@@ -56,6 +56,12 @@ const NOT_THE_PLANS_SWARM = 3;
 const ANOTHER_DEPLOY = 4;
 /** Exit status of a script that would stop a release command another deploy started. */
 const RELEASE_RUNS = 5;
+/** Exit status of a script that never got the lock ({@link TURN_LOCK}). */
+const LOCKED = 6;
+/** How long a script waits for that lock, well within what SSH gives it. */
+const LOCK_SECONDS = 60;
+/** The line that ends the values on a deploy's input; no variable has such a name. */
+const VALUES_END = ".";
 
 /**
  * The first lines of every script that changes the Swarm: it goes on only while this server is an
@@ -74,12 +80,25 @@ const variable = (name: "OPSCREW_RUN" | "OPSCREW_RELEASE") =>
   `{{range .Spec.TaskTemplate.ContainerSpec.Env}}{{$pair := split . "="}}{{if eq (index $pair 0) "${name}"}}{{index $pair 1}}{{end}}{{end}}`;
 
 /**
+ * The SHA-256 of the task settings on its input, the same for a service and its tasks: Docker shows
+ * a service with the defaults its file left out (Docker's `InterpolateService`) and a task without
+ * them, so they are left out here.
+ */
+const DIGEST = `
+_digest() {
+  sed -e 's/,"StopGracePeriod":10000000000//' -e 's/,"DNSConfig":{}//' -e 's/,"Resources":{}//' -e 's/,"Delay":5000000000//' -e 's/,"RestartPolicy":{"Condition":"any","MaxAttempts":0}//' -e 's/,"Placement":{}//' -e 's/,"Runtime":"container"//' | sha256sum | cut -d ' ' -f 1
+}
+`;
+
+/**
  * Goes on only while it is this deploy's turn (#619): the highest `OPSCREW_RUN` of the stack is
  * `LAST_RUN`, and, before the deploy's first change (`STARTED` is `false`), no release command of
- * another deploy runs, which any new stack file would stop halfway. Read-only; the values it looks
- * at stay on the manager.
+ * another deploy runs or is about to, which any new stack file would stop halfway: a `release` that
+ * holds the command counts as running until a task of its present settings has ended, unless it was
+ * scaled to none. Read-only; the values it looks at stay on the manager, and a read that fails stops
+ * the script.
  */
-const TURN_GUARD = `
+const TURN_GUARD = `${DIGEST}
 _ids="$(docker service ls --quiet --filter "label=com.docker.stack.namespace=$STACK_NAME")"
 _last=0
 for _id in $_ids; do
@@ -88,11 +107,24 @@ for _id in $_ids; do
 done
 if [ "$STARTED" = false ]; then
   for _id in $_ids; do
-    [ "$(docker service inspect --format '${variable("OPSCREW_RELEASE")}' "$_id")" = run ] || continue
+    _release="$(docker service inspect --format '${variable("OPSCREW_RELEASE")}' "$_id")"
+    [ "$_release" = run ] || continue
     _tasks="$(docker service ps --format '{{.DesiredState}} {{.CurrentState}}' "$_id")"
     if printf '%s\\n' "$_tasks" | grep -Eq '^(Running|Ready|Accepted) (New|Pending|Assigned|Accepted|Ready|Preparing|Starting|Running)( |$)'; then
       exit ${RELEASE_RUNS}
     fi
+    _copies="$(docker service inspect --format '{{.Spec.Mode.Replicated.Replicas}}' "$_id")"
+    [ "$_copies" != 0 ] || continue
+    _spec="$(docker service inspect --format '{{json .Spec.TaskTemplate}}' "$_id")"
+    _spec="$(printf '%s\\n' "$_spec" | _digest)"
+    _over=false
+    _tasks="$(docker service ps --quiet --no-trunc "$_id")"
+    for _task in $_tasks; do
+      _made="$(docker inspect --type task --format '{{json .Spec}}' "$_task")"
+      _made="$(printf '%s\\n' "$_made" | _digest)"
+      [ "$_made" != "$_spec" ] || _over=true
+    done
+    [ "$_over" = true ] || exit ${RELEASE_RUNS}
   done
 fi
 [ "$_last" = "$LAST_RUN" ] || exit ${ANOTHER_DEPLOY}
@@ -101,11 +133,20 @@ fi
 /** The file beside the stack file that {@link TURN_LOCK} locks. */
 const LOCK_NAME = ".swarm.lock";
 
-/** Lets one script of the app at a time look whose turn it is and change its stack. */
+/**
+ * Lets one script of the app at a time look whose turn it is and change its stack. It gives up
+ * after {@link LOCK_SECONDS}: one that waited on would change the stack after its user was told that
+ * it failed. Asked again each second, since BusyBox's `flock` knows no time limit.
+ */
 const TURN_LOCK = `
 if command -v flock > /dev/null 2>&1; then
   exec 9> "$LOCK_FILE"
-  flock 9
+  _tries=${LOCK_SECONDS}
+  until flock -n 9; do
+    [ "$_tries" -gt 0 ] || exit ${LOCKED}
+    _tries=$((_tries - 1))
+    sleep 1
+  done
 fi
 `;
 
@@ -584,8 +625,7 @@ const SwarmTaskSchema = z.object({
  * The state of each service of the stack `stack` and of its tasks, strictly read-only; `undefined`
  * when the manager gave no whole answer, as when a task went while it was read. A task's and its
  * service's settings are compared by their SHA-256, made on the manager: no value of them leaves
- * it but the run number and whether `release` is at rest. Docker shows a service with the defaults its file left out (Docker's
- * `InterpolateService`) and a task without them, so both are compared without.
+ * it but the run number and whether `release` is at rest.
  */
 export async function swarmStackState(
   remote: RemoteExec,
@@ -594,10 +634,7 @@ export async function swarmStackState(
   const script = buildScript(
     "swarm-state",
     { STACK: stack },
-    `
-_digest() {
-  sed -e 's/,"StopGracePeriod":10000000000//' -e 's/,"DNSConfig":{}//' -e 's/,"Resources":{}//' -e 's/,"Delay":5000000000//' -e 's/,"RestartPolicy":{"Condition":"any","MaxAttempts":0}//' -e 's/,"Placement":{}//' -e 's/,"Runtime":"container"//' | sha256sum | cut -d ' ' -f 1
-}
+    `${DIGEST}
 for _id in $(docker service ls --quiet --filter "label=com.docker.stack.namespace=$STACK"); do
   printf 'service '
   docker service inspect --format '{"name":{{json .Spec.Name}},"replicas":{{if .Spec.Mode.Replicated}}{{json .Spec.Mode.Replicated.Replicas}}{{else}}null{{end}},"update":"{{if .UpdateStatus}}{{.UpdateStatus.State}}{{end}}","run":"${variable("OPSCREW_RUN")}","release":"${variable("OPSCREW_RELEASE")}"}' "$_id"
@@ -1192,7 +1229,7 @@ function encodeEnvStdin(
     }
     lines.push(`${key}\t${Buffer.from(value, "utf8").toString("base64")}`);
   }
-  return `${lines.join("\n")}\n`;
+  return `${[...lines, VALUES_END].join("\n")}\n`;
 }
 
 /** Writes stdin to `FILE` atomically (mode 0640), once the guards passed. */
@@ -1227,6 +1264,15 @@ const turnParams = (stackName: string, turn: SwarmTurn) => ({
 function checkTurn(result: CommandResult, stackName: string, turn: SwarmTurn | undefined): void {
   if (turn === undefined || result.timedOut === true) return;
   if (result.exitCode === ANOTHER_DEPLOY) throw swarmOvertaken(turn.again);
+  if (result.exitCode === LOCKED) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `Another deploy of this app has been changing its stack on your Docker Swarm for over ${LOCK_SECONDS} seconds, so OpsCrew stopped this one before its next change.`,
+      {
+        hint: `Let the other one finish, then run \`${turn.again}\` again. If none is running, look on the manager whether Docker still answers (\`docker service ls\`).`,
+      },
+    );
+  }
   if (result.exitCode !== RELEASE_RUNS) return;
   const service = `${stackName}_release`;
   throw new OpsCrewError(
@@ -1405,7 +1451,8 @@ rm -rf "$CONFIGS_DIR"
   // 2. Stream secrets via stdin into memory and deploy the Swarm stack: with --prune, but for a
   // stage, whose file leaves out what it must not change. Swarm refuses an update of a service it
   // is changing itself at that moment ("update out of sequence"), so that is tried again. The files
-  // are checked once more under the lock: another deploy may have written its own meanwhile.
+  // are checked once more under the lock: another deploy may have written its own meanwhile. The
+  // values count only once their last line came: a connection that was cut ends them early.
   const deployScript = buildScript(
     "swarm-deploy",
     {
@@ -1422,12 +1469,18 @@ while [ $# -gt 1 ]; do
   [ "$(sha256sum < "$2" | cut -d ' ' -f 1)" = "$1" ] || exit ${ANOTHER_DEPLOY}
   shift 2
 done
+_whole=false
 while IFS='	' read -r _k _b64; do
   [ -n "$_k" ] || continue
+  if [ "$_k" = "${VALUES_END}" ]; then _whole=true; break; fi
   _v="$(printf '%s' "$_b64" | base64 -d)"
   export "$_k=$_v"
 done
-unset _k _b64 _v
+if [ "$_whole" != true ]; then
+  echo "The connection was cut while the stack's values were sent, so nothing was deployed." >&2
+  exit 1
+fi
+unset _k _b64 _v _whole
 _try=1
 until _out="$(docker stack deploy -c "$STACK_FILE" --with-registry-auth${stage === undefined ? " --prune" : ""} --resolve-image always "$STACK_NAME" 2>&1)"; do
   case "$_out" in *"update out of sequence"*) ;; *) _try=${DEPLOY_TRIES} ;; esac

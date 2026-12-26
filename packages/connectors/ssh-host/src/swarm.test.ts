@@ -569,6 +569,7 @@ describe("applySwarmPlan", () => {
       [
         `DATABASE_URL\t${Buffer.from(env.DATABASE_URL).toString("base64")}`,
         `OPSCREW_DB_PASSWORD\t${Buffer.from(env.OPSCREW_DB_PASSWORD).toString("base64")}`,
+        ".",
         "",
       ].join("\n"),
     );
@@ -782,6 +783,43 @@ esac`,
     }
   });
 
+  it("deploys nothing when the values arrive cut (#619)", async () => {
+    const plan = deployPlan();
+    for (const cut of [
+      /\.\n$/,
+      /\n\.\n$/,
+      /[A-Za-z0-9+/=]{4}\n\.\n$/,
+      /\nOPSCREW_DB[\s\S]*$/,
+      /[\s\S]+/,
+    ]) {
+      const h = harness(`active true ${CLUSTER_ID}`);
+      const shell = shellRemote(h);
+      const remote: RemoteExec = {
+        ...shell,
+        run: (command, options) => {
+          const input = String(options?.input ?? "");
+          return shell.run(command, {
+            ...options,
+            input: command.includes("swarm-deploy") ? input.replace(cut, "") : input,
+          });
+        },
+      };
+      try {
+        await expect(
+          applySwarmPlan(remote, plan, {
+            approvedHash: swarmPlanHash(plan),
+            stackContent: SAMPLE_YAML,
+            configFiles: [CADDYFILE],
+            env: values(),
+          }),
+        ).rejects.toMatchObject({ code: "COMMAND_FAILED" });
+        expect(h.calls().some((call) => call.startsWith("docker stack deploy"))).toBe(false);
+      } finally {
+        h.dispose();
+      }
+    }
+  });
+
   /** A plan with both files that go first, and what sends one of its files. */
   function staged(h: ShellHarness) {
     const contents = {
@@ -889,10 +927,19 @@ esac`,
         `case "$1 $2" in
   "info --format") cat "$S/swarm" ;;
   "service ls") cat "$S/services" ;;
-  "service inspect") case "$4" in *OPSCREW_RUN*) cat "$S/$5.run" ;; *) cat "$S/$5.release" ;; esac ;;
-  "service ps") cat "$S/$5.tasks" ;;
+  "service inspect") case "$4" in
+    *OPSCREW_RUN*) cat "$S/$5.run" ;;
+    *OPSCREW_RELEASE*) cat "$S/$5.release" ;;
+    *Replicas*) cat "$S/copies" ;;
+    *) echo '{"now":1}' ;;
+  esac ;;
+  "service ps") case "$3" in --quiet) cat "$S/made" ;; *) cat "$S/$5.tasks" ;; esac ;;
+  "inspect --type") [ "$6" = gone ] && exit 1; echo "{\\"$6\\":1}" ;;
 esac`,
       );
+      // Each task is named after the settings it was made with: `now` or an earlier one.
+      h.write("/state/made", "earlier\nnow\n");
+      h.write("/state/copies", "1\n");
       h.write("/state/services", services.map(([id]) => `${id}\n`).join(""));
       for (const [id, run, release, tasks] of services) {
         h.write(`/state/${id}.run`, `${run}\n`);
@@ -984,6 +1031,59 @@ esac`,
         } finally {
           h.dispose();
         }
+      }
+    });
+
+    it("waits for a release command whose task isn't made yet, and stops when it can't tell", async () => {
+      const failed: [string, string, string, string][] = [
+        ["release", "2", "run", "Shutdown Failed 5 minutes ago"],
+      ];
+      for (const [made, copies, runs] of [
+        ["earlier\n", "1", true],
+        ["", "1", true],
+        ["earlier\nnow\n", "1", false],
+        // Scaled to none, as the refusal says to stop one that hangs.
+        ["", "0", false],
+      ] as const) {
+        const h = busy(failed);
+        h.write("/state/made", made);
+        h.write("/state/copies", `${copies}\n`);
+        try {
+          const sent = send(h, "before", false);
+          if (runs) {
+            await expect(sent).rejects.toMatchObject({
+              message: expect.stringContaining("still runs on your Docker Swarm"),
+            });
+          } else await sent;
+          expect(changed(h)).toBe(!runs);
+        } finally {
+          h.dispose();
+        }
+      }
+      const h = busy(failed);
+      h.write("/state/made", "gone\n");
+      try {
+        await expect(send(h, "before", false)).rejects.toMatchObject({ code: "COMMAND_FAILED" });
+        expect(changed(h)).toBe(false);
+      } finally {
+        h.dispose();
+      }
+    });
+
+    it("gives up when another deploy holds the lock for a minute, and changes nothing", async () => {
+      const h = busy(idle("2"));
+      h.stub("flock", "exit 1");
+      h.stub("sleep", "");
+      try {
+        await expect(send(h, "before", false)).rejects.toMatchObject({
+          code: "PHASE_PRECONDITION",
+          message: expect.stringContaining("for over 60 seconds"),
+        });
+        expect(h.calls().filter((call) => call.startsWith("flock"))).toHaveLength(61);
+        expect(h.exists(swarmStageFilePath("shop", "before"))).toBe(false);
+        expect(changed(h)).toBe(false);
+      } finally {
+        h.dispose();
       }
     });
 
