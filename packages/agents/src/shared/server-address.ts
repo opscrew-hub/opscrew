@@ -3,9 +3,9 @@ import type { HostFacts } from "@opscrew/connector-ssh-host";
 import type { RemoteExec, VpsProviderId } from "@opscrew/contracts";
 import {
   escapeRegExp,
+  exists,
   normalizeHostName,
   OpsCrewError,
-  type ProjectPaths,
   type Redactor,
   readTextIfExists,
 } from "@opscrew/core";
@@ -22,15 +22,17 @@ import { hasPublicAddress } from "../network/endpoints";
 import { portainerCloudflare } from "../provision/credentials";
 import { type EngineDeps, infrastructureOutputs, type OutputsOptions } from "./engine";
 import { lastHostSetup, lastServerSetup } from "./host-plan";
-import { ownServerKeyFile } from "./own-server";
+import { ownServerKeyFile, requireServerKey } from "./own-server";
 import { SshRemoteExec, type SshRemoteExecOptions } from "./remote";
 import {
   readServerAddresses,
   recordServerAddress,
   type ServerAddress,
+  type ServerRecordPaths,
   type SshLogin,
 } from "./server-record";
 import { targetOf } from "./servers";
+import { deployKeyMissing } from "./ssh-keys";
 import { keysFor, knownHostsName, writeKnownHost } from "./wait";
 
 /**
@@ -85,7 +87,7 @@ export function setAddressVariables(
  * which a move adopted), else none.
  */
 export async function setPortainerRecordsAddress(
-  paths: Pick<ProjectPaths, "stateDir">,
+  paths: ServerRecordPaths,
   plan: Pick<DeployPlan, "target" | "dns">,
   env: Record<string, string | undefined>,
 ): Promise<void> {
@@ -465,6 +467,31 @@ async function pinPrivateName(file: string, from: string, to: string, server: st
 }
 
 /**
+ * Stops before connecting to the server `name` when the key file `login` uses is not on this
+ * computer: ssh would only say the server refused it, which reads as a server that doesn't answer.
+ */
+async function requireLoginKey(
+  deps: Pick<EngineDeps, "paths" | "env">,
+  name: string,
+  login: ServerLogin,
+): Promise<void> {
+  if (login.keyFile === undefined) return;
+  if (login.own) {
+    await requireServerKey({ agent: false, keyPath: login.keyFile }, deps.env, name);
+  } else await requireDeployKey(deps.paths, name);
+}
+
+/** {@link requireLoginKey} for a login with the project's deploy key. */
+async function requireDeployKey(paths: EngineDeps["paths"], name: string): Promise<void> {
+  if (await exists(paths.files.deployKey)) return;
+  throw deployKeyMissing(
+    paths,
+    `cannot log in to ${serverWords(name)}. Nothing was changed.`,
+    "then try again.",
+  );
+}
+
+/**
  * A shell on the server `name` (`app` or an extra server), with its {@link serverLogin} and the
  * host key pinned in the project's known_hosts. It connects to the public address, or, once
  * public SSH is closed, to the server's private address on the port sshd listens on there
@@ -472,6 +499,8 @@ async function pinPrivateName(file: string, from: string, to: string, server: st
  * this computer is a device on the network (`thisDevice`), a connection that fails says this
  * computer's tunnel looks down and how to check it. `options` are ssh's as other connections take
  * them: a new connection every time (`fresh`), keep-alive probes for long commands.
+ * @throws OpsCrewError `PHASE_PRECONDITION` before connecting when the login's key file is not on
+ * this computer.
  */
 export async function serverRemote(
   deps: EngineDeps,
@@ -480,6 +509,7 @@ export async function serverRemote(
   options: Pick<SshRemoteExecOptions, "fresh" | "keepAliveSeconds"> = {},
 ): Promise<RemoteExec> {
   const login = await serverLogin(deps, plan, name);
+  await requireLoginKey(deps, name, login);
   return remoteAt(
     deps,
     plan,
@@ -505,6 +535,7 @@ export async function serverRemote(
  * once public SSH is closed at its private address, as {@link serverRemote} connects, with the
  * hint of this computer's tunnel when that fails. `options.remote` replaces ssh in tests, given
  * the address it connects to.
+ * @throws OpsCrewError `PHASE_PRECONDITION` before connecting when that key is not on this computer.
  */
 export async function appServerShell(
   deps: Pick<EngineDeps, "paths" | "runner">,
@@ -513,6 +544,7 @@ export async function appServerShell(
   options: { remote?: (host: string) => RemoteExec; keepAliveSeconds?: number } = {},
   server: string = APP_SERVER,
 ): Promise<RemoteExec> {
+  if (options.remote === undefined) await requireDeployKey(deps.paths, server);
   return remoteAt(
     deps,
     plan,

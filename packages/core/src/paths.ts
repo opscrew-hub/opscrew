@@ -825,6 +825,144 @@ export function prepareProjectHome(
 }
 
 /**
+ * How OpsCrew records a file of the project's own folder in OpsCrew's home (`deploy_key`): from that
+ * folder, whatever its name is, so a later move of the folder, another computer or WSL still finds
+ * it. No such folder exists. An OpsCrew before 0.2.18 reads it as a key file under `~/`, which it
+ * reports as missing, and records its own path again with `opscrew interview`.
+ */
+const OWN_FILE_PREFIX = "~/.opscrew/this-project/";
+
+/** What {@link currentProjectFile} and {@link recordedProjectFile} need of a project's paths. */
+export type ProjectHomePaths = Pick<ProjectPaths, "root" | "homeDir" | "projectHomeDir">;
+
+/** An absolute path's parts, whichever system wrote it. */
+interface FileParts {
+  /** The Windows drive (`c`), also for WSL's `/mnt/c`; `""` on a POSIX system. */
+  drive: string;
+  /** Written the Windows way, where names have no case. */
+  windows: boolean;
+  names: string[];
+}
+
+/** True for a folder's or file's plain name on every system: no `..`, separator or stream. */
+function isPlainName(name: string): boolean {
+  return name !== "" && name !== "." && name !== ".." && !/[\\/:\0]/.test(name);
+}
+
+/**
+ * The parts of an absolute path (`/…`, `~/…`, `C:\…`, `C:/…`); `undefined` for any other, and for
+ * one with `.` or `..` in it.
+ */
+function fileParts(file: string): FileParts | undefined {
+  const text = /^~[\\/]/.test(file) ? path.join(osHomedir(), file.slice(2)) : file;
+  const split = (rest: string, by: RegExp) => rest.split(by).filter((name) => name !== "");
+  const windows = /^([A-Za-z]):[\\/](.*)$/s.exec(text);
+  const wsl = /^\/mnt\/([a-z])\/(.*)$/s.exec(text);
+  const [, drive = "", rest = ""] = windows ?? wsl ?? ["", "", text.slice(1)];
+  if (windows === null && !/^\/(?!\/)/.test(text)) return undefined;
+  const names = split(rest, windows === null ? /\// : /[\\/]/);
+  if (names.some((name) => name === "." || name === "..")) return undefined;
+  return { drive: drive.toLowerCase(), windows: windows !== null, names };
+}
+
+/** Where `file` is inside `<homeDir>/projects`: the project folder's name and the names below it. */
+function insideProjects(
+  homeDir: string,
+  file: string,
+): { folder: string; names: string[]; sameName: (a: string, b: string) => boolean } | undefined {
+  const base = fileParts(path.join(homeDir, "projects"));
+  const parts = fileParts(file);
+  if (base === undefined || parts === undefined || base.drive !== parts.drive) return undefined;
+  const anyCase = base.windows || parts.windows;
+  const sameName = (a: string, b: string) =>
+    anyCase ? a.toLowerCase() === b.toLowerCase() : a === b;
+  if (!base.names.every((name, i) => sameName(name, parts.names[i] ?? ""))) return undefined;
+  const [folder, ...names] = parts.names.slice(base.names.length);
+  if (folder === undefined || names.length === 0 || !names.every(isPlainName)) return undefined;
+  return { folder, names, sameName };
+}
+
+/**
+ * The names the project's folder `dir` had before OpsCrew moved it: the one its `project-id`
+ * preserves, the one from its first commit (a repository that got its `origin` later), and the one
+ * from this checkout's path. Never a name that only looks alike.
+ */
+function formerFolderNames(root: string, dir: string): string[] {
+  const names = [legacyProjectIdFor(root)];
+  try {
+    names.push(legacyProjectIdFor(realpathSync(root)));
+  } catch {
+    // The checkout may be gone; its path still says the name.
+  }
+  try {
+    const marker = readProjectIdMarker(dir);
+    if (marker !== undefined) names.push(marker);
+  } catch {
+    // A damaged marker names nothing; `prepareProjectHome` reports it.
+  }
+  const firstCommit = readFirstCommitMarker(dir);
+  if (firstCommit !== undefined) names.push(commitProjectIdFor(firstCommit));
+  return names;
+}
+
+/** True when `file` exists and links lead it out of the folder `dir`. */
+function leadsOutOf(dir: string, file: string): boolean {
+  try {
+    const rel = path.relative(realpathSync(dir), realpathSync(file));
+    return rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Where a path OpsCrew recorded is now (#641): a file of the project's own folder in OpsCrew's home,
+ * recorded from that folder ({@link recordedProjectFile}) or as a full path into it or into the one
+ * {@link prepareProjectHome} moved it from, is the same file in today's folder, whether or not it
+ * exists. Every other path comes back as it was recorded: a file of the user's elsewhere, one in
+ * another project's folder (a former folder that exists again is another's), one with `..`, and
+ * one that links would lead out of today's folder. Changes nothing on disk.
+ */
+export function currentProjectFile(paths: ProjectHomePaths, recorded: string): string {
+  const folder = projectHomeFolderId(paths);
+  if (folder === undefined) return recorded;
+  const projects = path.join(paths.homeDir, "projects");
+  const home = path.join(projects, folder);
+  if (recorded.startsWith(OWN_FILE_PREFIX)) {
+    const names = recorded.slice(OWN_FILE_PREFIX.length).split("/");
+    return names.every(isPlainName) ? path.join(home, ...names) : recorded;
+  }
+  const inside = insideProjects(paths.homeDir, recorded);
+  if (inside === undefined) return recorded;
+  const today = path.join(home, ...inside.names);
+  if (inside.sameName(inside.folder, folder)) {
+    // As recorded when this system reads it so; else written by the other side of WSL.
+    return path.isAbsolute(recorded) && path.resolve(recorded) === today ? recorded : today;
+  }
+  const former = formerFolderNames(paths.root, home).find((name) =>
+    inside.sameName(name, inside.folder),
+  );
+  if (former === undefined || existsSync(path.join(projects, inside.folder))) return recorded;
+  return leadsOutOf(home, today) ? recorded : today;
+}
+
+/**
+ * How a record keeps `file` (#641): from the project's own folder when it is in it, so
+ * {@link currentProjectFile} finds it wherever that folder is; any other path as it is, and one that
+ * links lead out of the folder.
+ */
+export function recordedProjectFile(paths: ProjectHomePaths, file: string): string {
+  const folder = projectHomeFolderId(paths);
+  const inside = folder === undefined ? undefined : insideProjects(paths.homeDir, file);
+  if (folder === undefined || inside === undefined || !inside.sameName(inside.folder, folder)) {
+    return file;
+  }
+  const home = path.join(paths.homeDir, "projects", folder);
+  if (leadsOutOf(home, path.join(home, ...inside.names))) return file;
+  return `${OWN_FILE_PREFIX}${inside.names.join("/")}`;
+}
+
+/**
  * Stable project id for `root`: derived from the repository's normalised `origin` remote URL, else
  * its first commit (so worktrees and clones of one repository share one id), falling back to
  * {@link legacyProjectIdFor} outside a git repository.

@@ -25,6 +25,7 @@ import {
   recordOldOwnServer,
   recordOwnServer,
   type ServerAddress,
+  type ServerRecordPaths,
   type SshLogin,
   updateServerAddresses,
 } from "./server-record";
@@ -111,7 +112,7 @@ export const OWN_SERVER_DAMAGED_HINT =
  * {@link OWN_SERVER_DAMAGED_HINT}.
  */
 export async function readOwnServerRecord(
-  paths: Pick<OwnServerDeps["paths"], "stateDir">,
+  paths: ServerRecordPaths,
   login: NonNullable<ConnectOwnServerOptions["login"]> = "own",
 ): Promise<OwnServerConnection | undefined> {
   try {
@@ -169,6 +170,10 @@ export interface LoginWords {
   gone?: string;
 }
 
+/** What to do when the key file of the extra server `name`'s login is missing. */
+const extraMissingKey = (name: string): string =>
+  `Remove ownServers.${name} from .opscrew/server.json and run \`opscrew design\` again, giving the path of your private key (or \`agent\`).`;
+
 /** The words for the user's own server, whose login the interview records. */
 const OWN_SERVER_WORDS: LoginWords = {
   noun: "your server",
@@ -197,6 +202,22 @@ export async function requireOwnServerKey(
       },
     );
   }
+}
+
+/**
+ * {@link requireOwnServerKey} for the server `name` (`app` or an extra server) the user owns, before
+ * a command opens its login's shell without confirming the host key.
+ */
+export async function requireServerKey(
+  connection: Pick<OwnServerConnection, "agent" | "keyPath">,
+  env: Record<string, string | undefined>,
+  name: string,
+): Promise<void> {
+  const words =
+    name === APP_SERVER
+      ? OWN_SERVER_WORDS
+      : { noun: `server ${name}`, missingKey: extraMissingKey(name) };
+  await requireOwnServerKey(connection, env, undefined, words);
 }
 
 /** The admin login's shell on the server: never reuses a connection, keeps long commands alive. */
@@ -279,7 +300,7 @@ export async function connectOwnServer(
  * {@link ownServerNotSetUp}, or for a move's old side that its login is not here.
  */
 export async function requireOwnServerRecord(
-  paths: Pick<OwnServerDeps["paths"], "stateDir">,
+  paths: ServerRecordPaths,
   login: NonNullable<ConnectOwnServerOptions["login"]> = "own",
 ): Promise<OwnServerConnection> {
   const connection = await readOwnServerRecord(paths, login);
@@ -524,7 +545,7 @@ export async function connectExtraServer(
       words: {
         noun: `server ${name}`,
         fix: `\`opscrew design\` (remove ownServers.${name} from .opscrew/server.json first, so it asks again)`,
-        missingKey: `Remove ownServers.${name} from .opscrew/server.json and run \`opscrew design\` again, giving the path of your private key (or \`agent\`).`,
+        missingKey: extraMissingKey(name),
         gone: extraLostWay(name),
       },
       ...(reach !== undefined ? { reach } : {}),
