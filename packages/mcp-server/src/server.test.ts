@@ -149,7 +149,7 @@ describe("createOpscrewMcpServer", () => {
       '"your Portainer"',
       "never write the address into a file",
       "Never run tofu, terraform, hcloud, doctl, cntb, ssh or curl against Portainer yourself",
-      `\`npx opscrew retarget --to <${[...CLOUD_TARGET_PROVIDERS.map(({ id }) => id), "own", "portainer"].join("|")}>\``,
+      `\`npx opscrew retarget --to <${[...CLOUD_TARGET_PROVIDERS.map(({ id }) => id), "own", "portainer", "aws", "azure", "gcp"].join("|")}>\``,
       "`--server-lost app` when its server is gone for good",
       "or to another Cloudflare account, `npx opscrew cloudflare move --to <account>`",
       "continue, switch, finish or abort",

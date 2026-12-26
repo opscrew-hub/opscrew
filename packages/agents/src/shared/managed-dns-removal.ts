@@ -351,9 +351,11 @@ export async function removeManagedDns(
     fromPlan?: true;
     records: readonly ManagedDnsRecord[];
     rootRecord?: ManagedDnsRecord;
+    /** The place, in words, where the app itself serves the domain again after a move was undone. */
+    backAt?: string;
   },
 ): Promise<ManagedDnsRemoval> {
-  const { plan, provider, domain, fromPlan, records, rootRecord } = input;
+  const { plan, provider, domain, fromPlan, records, rootRecord, backAt } = input;
   if (domain === undefined || (records.length === 0 && rootRecord === undefined)) return {};
   const app = plan.app.name;
   const planned = plan.dns.domain;
@@ -438,7 +440,9 @@ export async function removeManagedDns(
     let keptLine: string | undefined;
     if (keptThere.length > 0) {
       keptLine = deps.redactor.redact(
-        `Kept the validation records ${listText(keptThere.map(recordText))} at Cloudflare: another deployment's record at ${domain} (${listText(others)}) may use the same ones. Delete them ${DASHBOARD} once nothing at ${domain} needs them.`,
+        backAt === undefined
+          ? `Kept the validation records ${listText(keptThere.map(recordText))} at Cloudflare: another deployment's record at ${domain} (${listText(others)}) may use the same ones. Delete them ${DASHBOARD} once nothing at ${domain} needs them.`
+          : `The validation records ${listText(keptThere.map(recordText))} are still at Cloudflare. They proved ${domain} to ${provider}, and the app on ${backAt}, where the domain leads, doesn't need them. Delete them ${DASHBOARD}.`,
       );
       deps.reporter.warn(keptLine);
     }

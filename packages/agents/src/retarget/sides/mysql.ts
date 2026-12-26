@@ -149,6 +149,27 @@ export async function dumpMysql(
   return dumpDigest(client, db);
 }
 
+/**
+ * The old side: dumps the app's one database, as a managed cloud's data task loads it (feature 104).
+ * The same as {@link dumpMysql} otherwise, but without a word on its server: no other database, no
+ * login and no `USE`. MySQL alone, since no cloud runs a MariaDB for an app.
+ */
+export async function dumpMysqlDatabase(
+  docker: Pick<SideDocker, "client">,
+  db: MoveMysql & { kind: "mysql" },
+): Promise<string> {
+  const { client } = docker;
+  const volume = mysqlDumpVolume(db);
+  if (!(await client.volumeExists(volume))) await client.createVolume(volume);
+  const result = await mysqlOneOff(
+    client,
+    db,
+    `umask 077 && exec ${TOOLS.mysql.dump} --defaults-extra-file=${LOGIN} -h "$1" --single-transaction --quick --routines --triggers --events --hex-blob --no-tablespaces --set-gtid-purged=OFF --result-file=${DUMP} app`,
+  );
+  if (result.exitCode !== 0) throw failed(db, "dump the database", result, DATABASE_HINT);
+  return dumpDigest(client, db);
+}
+
 /** The new side's copy of the dump: it must be whole and its SHA-256 `sha256`, the old side's. */
 export async function checkCopiedMysqlDump(
   docker: Pick<SideDocker, "client">,
