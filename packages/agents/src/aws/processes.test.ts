@@ -297,6 +297,7 @@ interface TaskDefinition {
   }[];
 }
 interface FakeState {
+  clock: number;
   changes: string[];
   tasks: Record<string, TaskDefinition>;
   services: Record<string, { deployments: { taskDefinition: string; up?: boolean }[] }>;
@@ -344,10 +345,13 @@ async function cloudAfter(
         return [idOf(name), ...rest].join(" ");
       }),
     ]);
+    const was = await read();
     await writeFile(
       state,
       JSON.stringify({
-        ...(await read()),
+        ...was,
+        // Ten minutes after the run before it, so what works has started.
+        clock: was.clock + 600,
         ...{ ...none, retimed: [], changed: [], changes: [] },
         ...Object.fromEntries(goesWrong),
       }),
