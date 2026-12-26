@@ -738,6 +738,13 @@ export function renderPortainerStack(plan: DeployPlan, ctx: RuntimeContext): Ren
   const release = plan.app.releaseCommand;
   const appDependsOn: Record<string, { condition: string }> = { ...ready };
   if (release !== undefined) {
+    // And the companions of `app.dependsOn`, whose own `depends_on` brings those they need.
+    const releaseReady = { ...ready };
+    for (const { name, healthCheck } of companionsOf(plan)) {
+      if (plan.app.dependsOn?.includes(name) !== true) continue;
+      const condition = healthCheck === undefined ? "service_started" : "service_healthy";
+      releaseReady[name] = { condition };
+    }
     // A one-off container of the new image: Compose starts the app only after it succeeded. A
     // rollback's stack says `skip`, and it exits at once: Compose recreates it when only that
     // value changes (research R6, S5).
@@ -756,7 +763,7 @@ export function renderPortainerStack(plan: DeployPlan, ctx: RuntimeContext): Ren
       // `$$` keeps Compose from substituting variables: the shell in the container sees `$`.
       ...oneOffStart(plan, `if [ "$OPSCREW_RELEASE" = skip ]; then exit 0; fi; ${release}`),
       ...memoryLimit(plan.app.memoryMb),
-      ...(Object.keys(ready).length > 0 ? { depends_on: ready } : {}),
+      ...(Object.keys(releaseReady).length > 0 ? { depends_on: releaseReady } : {}),
       ...hardened({ noCapabilities: true, internal: true }),
     };
     appDependsOn.release = { condition: "service_completed_successfully" };

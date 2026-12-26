@@ -92,6 +92,12 @@ import { GAME_AGENT_SERVICE } from "../runtime/game-agent";
 import { commandHealthWaitSeconds } from "../runtime/healthcheck";
 import { servicesRunningOn } from "../runtime/move";
 import { privateAddress } from "../runtime/network";
+import {
+  companionsStartedLines,
+  migrationCompanionLines,
+  releaseCompanionLines,
+  releaseCompanionsStay,
+} from "../runtime/release-companions";
 import { shellQuote } from "../runtime/services";
 import { runtimeDir } from "../runtime-dir";
 import {
@@ -213,7 +219,7 @@ export function dockerConfig(plan: DeployPlan): string {
  * stopped partway means, and the ways forward; names neither the server nor any secret.
  */
 function releaseFailed(plan: DeployPlan): string {
-  return `::error::The release command (app.releaseCommand in ${planFilePath(plan)}) failed, so the new version was not started and the previous version keeps serving. Its output stays on the server in ${releaseLog(plan)} (it can quote data from the database, so it is not printed here; ${runbookFilePath(plan)} has the SSH command). A migration that stopped partway may have applied some of its changes, and the previous version now runs with them: read release.log to see how far it got, then fix the migration and push again to deploy forward, or restore a backup taken before this deploy.`;
+  return `::error::The release command (app.releaseCommand in ${planFilePath(plan)}) failed, so the new version was not started and the previous version keeps serving. Its output stays on the server in ${releaseLog(plan)} (it can quote data from the database, so it is not printed here; ${runbookFilePath(plan)} has the SSH command). A migration that stopped partway may have applied some of its changes, and the previous version now runs with them: read release.log to see how far it got, then fix the migration and push again to deploy forward, or restore a backup taken before this deploy.${releaseCompanionsStay(plan)}`;
 }
 
 /** Printed by a rollback's start script instead of running the release command. */
@@ -3272,6 +3278,7 @@ function databaseStep(plan: DeployPlan, others: boolean, o: ScriptOptions): stri
           "    migrations)",
           '      what="Migrating the database down"',
           "      if ! (",
+          ...migrationCompanionLines(plan).map((line) => `        ${line}`),
           ...migrationDown(plan, migrations).map((line) => `        ${line}`),
           "      ); then failed=1; fi ;;",
         ]),
@@ -3361,7 +3368,8 @@ function cryptHostDirs(plan: DeployPlan): string[] {
  * 5. in mode `deploy`, the snapshot of the data under the running version ({@link
  *    snapshotStep}, through the uploaded `snapshot.sh`);
  * 6. the release command in a one-off container of the new image, never in mode `rollback`: an
- *    earlier version's migrations must not run against a newer schema; then the migrations' record
+ *    earlier version's migrations must not run against a newer schema; before it the companions it
+ *    needs, up and healthy ({@link releaseCompanionLines}); then the migrations' record
  *    ({@link migrationRecord});
  * 7. in mode `rollback` with the one-time approval ({@link approvalCheck}, first in the script),
  *    the database step ({@link databaseStep}), after recording which workers and cron run
@@ -3421,6 +3429,7 @@ export function switchCommands(
             : `  echo ${shellQuote(NO_RELEASE)}`,
           "else",
           ...(agent ? ["  progress release running"] : []),
+          ...releaseCompanionLines(plan).map((line) => `  ${line}`),
           ...(hasManagedRelease(plan)
             ? managedReleaseCommands(plan, plan.app.releaseCommand)
             : [
@@ -3614,6 +3623,7 @@ export function switchCommands(
     ...(companionServices(plan).length > 0
       ? [`docker compose up -d --wait ${companionServices(plan).join(" ")}`]
       : []),
+    ...companionsStartedLines(plan),
     ...(agent ? ["progress start running"] : []),
     ...switching,
     // FR-6808: only once the no-web container passes its checks, remove any earlier web site files

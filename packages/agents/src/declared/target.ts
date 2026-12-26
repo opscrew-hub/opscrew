@@ -43,6 +43,7 @@ const APP_FIELD_ORDER: readonly (keyof DeclaredWeb)[] = [
   "buildContext",
   "dockerfile",
   "releaseCommand",
+  "dependsOn",
   "memoryMb",
   "maxBodyMb",
   "capAdd",
@@ -67,7 +68,7 @@ const APP_FIELD_ORDER: readonly (keyof DeclaredWeb)[] = [
  *   (`healthTimeoutSeconds`, `dockerfile`, `memoryMb`, `maxBodyMb`, `build`).
  * - `runs` keeps `processes.workers` and `processes.cron`, for a managed cloud's compute that runs
  *   them.
- * Every kind strips `companions` and `game` (the game-server action agent runs only on a server).
+ * Every kind strips `companions`, `app.dependsOn` that names them, and `game` (the game-server action agent runs only on a server).
  * Undefined `declared` returns `{ declared: undefined, notUsed: [] }`.
  */
 export function declaredForTarget(

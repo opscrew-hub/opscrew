@@ -96,26 +96,40 @@ function ownScript(folders: readonly CompanionFolder[]): string {
  * Compose may have made them anew, and the deploy stops. Nothing without such a folder.
  */
 export function companionFolderLines(plan: DeployPlan): string[] {
-  const folders = companionFolders(plan);
-  if (folders.length === 0) return [];
-  const encrypted = plan.dataEncryption !== undefined;
+  const own = companionOwnerCommand(plan, companionFolders(plan));
+  if (own === undefined) return [];
   const names = companionsOf(plan)
     .map((companion) => companion.name)
     .join(" ");
-  const own = ownFoldersCommand(
-    folders,
-    (key) => (encrypted ? cryptVolumeName(plan.app.name, key) : `"$_folders_of"_${key}`),
-    encrypted,
-  );
   return [
     `_companions_ran="$(docker compose ps --status running --services ${names} 2> /dev/null | tr '\\n' ' ')"`,
-    ...(encrypted ? [] : [`_folders_of="${composeProjectShell(plan)}"`]),
-    `if ! docker compose up --no-start --no-deps ${names} || ! ${own}; then`,
+    ...own.before,
+    `if ! docker compose up --no-start --no-deps ${names} || ! ${own.command}; then`,
     '  if [ -n "$_companions_ran" ]; then docker compose up -d --no-deps $_companions_ran || true; fi',
     `  echo ${shellQuote("OpsCrew could not give the companions' folders their owner, so this deploy stopped. The companions that ran before were started again. Fix what Docker says above, then deploy again.")} >&2`,
     "  exit 1",
     "fi",
   ];
+}
+
+/**
+ * The command in the app's folder that gives `folders`, whose volumes exist, their owner, and the
+ * line to run `before` it. `undefined` without folders.
+ */
+export function companionOwnerCommand(
+  plan: DeployPlan,
+  folders: readonly CompanionFolder[],
+): { before: string[]; command: string } | undefined {
+  if (folders.length === 0) return undefined;
+  const encrypted = plan.dataEncryption !== undefined;
+  return {
+    before: encrypted ? [] : [`_folders_of="${composeProjectShell(plan)}"`],
+    command: ownFoldersCommand(
+      folders,
+      (key) => (encrypted ? cryptVolumeName(plan.app.name, key) : `"$_folders_of"_${key}`),
+      encrypted,
+    ),
+  };
 }
 
 /** `docker run` of {@link ownScript} on the volumes `volume` names. */

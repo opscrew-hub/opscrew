@@ -468,6 +468,7 @@ export function applyDeclared(
     healthPath: prevHealthPath,
     healthCheck: prevHealthCheck,
     publicPorts: prevPublicPorts,
+    dependsOn: prevDependsOn,
     ...restApp
   } = merged.app;
   const noWeb = own.healthCheck !== undefined;
@@ -484,6 +485,12 @@ export function applyDeclared(
       port: movedGamePort(entry.port, ports, 0, offset, entry.protocol),
     })) ?? prevPublicPorts;
   const companions = declared.companions ?? merged.companions;
+  // Those the plan had stay while their companions do, as the file's own list replaces them.
+  const enabled = new Set((companions ?? []).filter((c) => c.enabled).map((c) => c.name));
+  const stillThere = prevDependsOn?.filter((name) => enabled.has(name)) ?? [];
+  const dependsOn = own.dependsOn ?? (stillThere.length === 0 ? undefined : stillThere);
+  const gone =
+    own.dependsOn === undefined ? (prevDependsOn ?? []).filter((name) => !enabled.has(name)) : [];
   const hasCompanionPorts = (companions ?? []).some(
     (c) => c.enabled && (c.publicPorts?.length ?? 0) > 0,
   );
@@ -504,6 +511,7 @@ export function applyDeclared(
           buildContext: own.buildContext,
           dockerfile: own.dockerfile,
           releaseCommand: own.releaseCommand,
+          dependsOn,
           maxBodyMb: own.maxBodyMb,
           capAdd: own.capAdd,
         }),
@@ -530,6 +538,11 @@ export function applyDeclared(
     file,
   );
   const lines = overrideLines(declared, facts, file);
+  if (gone.length > 0) {
+    lines.push(
+      `Took ${gone.join(", ")} out of app.dependsOn: ${file} has no such companion any more.`,
+    );
+  }
   if (notWaited !== undefined) {
     lines.push(`app.healthTimeoutSeconds from ${file} is not used for ${notWaited}.`);
   }
