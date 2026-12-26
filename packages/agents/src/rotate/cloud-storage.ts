@@ -30,7 +30,7 @@ import {
   withFileKeys,
 } from "../gcp/file-key";
 import { requestApproval } from "../shared/approvals";
-import { type DispatchRepository, dispatchAndFollow } from "../shared/deploy-run";
+import { type DispatchRepository, deployWaitMs, dispatchAndFollow } from "../shared/deploy-run";
 import { chooseEngine } from "../shared/engine";
 import { codeOf, hintOf } from "../shared/errors";
 import {
@@ -182,6 +182,7 @@ export async function rotateCloudStorageKey(
       target: environment,
       command,
       detail: `${workflow} on ${plan.cicd.branch}, for the new storage key`,
+      timeoutMs: deployWaitMs(plan),
     });
     if (run.status === "waiting") {
       throw new OpsCrewError(
