@@ -950,9 +950,12 @@ export {
   type SwarmServiceEntry,
   SwarmServiceEntrySchema,
   type SwarmServiceLogsQuery,
+  type SwarmServiceState,
   type SwarmServiceVersion,
   type SwarmStackEntry,
   SwarmStackEntrySchema,
+  type SwarmStageName,
+  type SwarmTask,
   swarmImageAccess,
   swarmPlanHash,
   swarmServiceEnv,
@@ -962,6 +965,9 @@ export {
   swarmServiceVersions,
   swarmStackFilePath,
   swarmStackName,
+  swarmStackState,
+  swarmStageFilePath,
+  swarmTaskLogs,
 } from "./swarm";
 export {
   DEFAULT_HEADSCALE_POLICY_PATH,

@@ -23,6 +23,9 @@ import {
   swarmServiceName,
   swarmServiceVersions,
   swarmStackFilePath,
+  swarmStackState,
+  swarmStageFilePath,
+  swarmTaskLogs,
 } from "./swarm";
 
 const CLUSTER_ID = "jpofkc0i9uo9wtx1zesuk649w";
@@ -238,6 +241,45 @@ describe("swarmServiceVersions (#619)", () => {
   });
 });
 
+describe("swarmStackState and swarmTaskLogs (#619)", () => {
+  const TASK = "t".repeat(25);
+
+  it("reads one task's own lines only, and takes no other name", async () => {
+    const { remote, calls } = fakeRemote(() => ({ exitCode: 0, stdout: "one\ntwo\n" }));
+    expect(await swarmTaskLogs(remote, TASK, 60)).toBe("one\ntwo");
+    expect(calls.map(({ command }) => command)).toEqual([
+      `docker service logs --raw --tail 60 ${TASK} 2>&1`,
+    ]);
+    for (const [task, tail] of [
+      ["opscrew-shop_app", 60],
+      [`${"t".repeat(24)};`, 60],
+      [TASK, 0],
+    ] as const) {
+      await expect(swarmTaskLogs(remote, task, tail), task).rejects.toThrow(/Not a task/);
+    }
+    expect(calls).toHaveLength(1);
+    const failed = fakeRemote(() => ({ exitCode: 1, stdout: "no such task" }));
+    expect(await swarmTaskLogs(failed.remote, TASK, 60)).toBe("");
+  });
+
+  it("answers nothing rather than half a state", async () => {
+    const service = `service ${JSON.stringify({ name: "opscrew-shop_app", replicas: 1, update: "", run: "" })}`;
+    for (const stdout of [
+      "",
+      `${service}\n`,
+      `${service}\nspec a\ntask \nmade b\nend\n`,
+      "service oops\nend\n",
+    ]) {
+      const { remote } = fakeRemote(() => ({ exitCode: 0, stdout }));
+      expect(await swarmStackState(remote, "opscrew-shop"), stdout).toBeUndefined();
+    }
+    const cut = fakeRemote(() => ({ exitCode: 255, stdout: "end\n" }));
+    expect(await swarmStackState(cut.remote, "opscrew-shop")).toBeUndefined();
+    const none = fakeRemote(() => ({ exitCode: 0, stdout: "end\n" }));
+    expect(await swarmStackState(none.remote, "opscrew-shop")).toEqual([]);
+  });
+});
+
 describe("Swarm service log reads (#619)", () => {
   it("builds fixed, read-only docker service logs commands with --raw and --timestamps", () => {
     expect(swarmServiceName("opscrew-shop", "app")).toBe("opscrew-shop_app");
@@ -385,6 +427,35 @@ describe("planSwarmDeploy", () => {
     expect(plan.envKeys).toEqual(["DATABASE_URL", "OPSCREW_DB_PASSWORD"]);
     // A rotation's previous value, named bare: given only once a rotation keeps one.
     expect(plan.optionalEnvKeys).toEqual(["APP_PREVIOUS_KEYS"]);
+  });
+
+  it("binds the stack files that go first, with their variables and nodes, and nothing without them (#619)", () => {
+    const before = SAMPLE_YAML.replace("${DATABASE_URL}", "${OPSCREW_DB_OWNER_PASSWORD}");
+    const stages = [
+      { name: "before", content: before },
+      { name: "release", content: SAMPLE_YAML },
+    ] as const;
+    const staged = (list: readonly { name: "before" | "release"; content: string }[]) =>
+      planSwarmDeploy(managerFacts(), {
+        app: "shop",
+        stackContent: SAMPLE_YAML,
+        stages: list,
+        configFiles: [CADDYFILE],
+        ports: [8080],
+      });
+    const plan = staged(stages);
+    expect(plan.stages).toEqual([
+      { name: "before", sha256: sha256Hex(before) },
+      { name: "release", sha256: sha256Hex(SAMPLE_YAML) },
+    ]);
+    expect(plan.envKeys).toContain("OPSCREW_DB_OWNER_PASSWORD");
+    // Without a stage, the plan is the one it always was.
+    expect(staged([])).toEqual(deployPlan());
+    expect(deployPlan()).not.toHaveProperty("stages");
+    expect(() =>
+      staged([{ name: "before", content: before.replace(NODE_ID, "othernode0000000000000000") }]),
+    ).toThrow(/keeps data on the node othernode0000000000000000/);
+    expect(() => staged([{ name: "before", content: " " }])).toThrow();
   });
 
   it("never plans a node it could not read, and still checks where the stack keeps its data", () => {
@@ -704,6 +775,161 @@ esac`,
         `docker stack deploy -c ${h.root}/srv/apps/shop/swarm-stack.yaml --with-registry-auth --prune --resolve-image always opscrew-shop`,
       );
       expect(h.calls().join("\n")).not.toContain(env.DATABASE_URL);
+    } finally {
+      h.dispose();
+    }
+  });
+
+  /** A plan with both files that go first, and what sends one of its files. */
+  function staged(h: ShellHarness) {
+    const contents = {
+      before: `${SAMPLE_YAML}\n# before\n`,
+      release: `${SAMPLE_YAML}\n# release\n`,
+    };
+    const plan = planSwarmDeploy(managerFacts(), {
+      app: "shop",
+      stackContent: SAMPLE_YAML,
+      stages: [
+        { name: "before", content: contents.before },
+        { name: "release", content: contents.release },
+      ],
+      configFiles: [CADDYFILE],
+    });
+    return {
+      contents,
+      send: (stage: "before" | "release", stackContent = contents[stage]) =>
+        applySwarmPlan(shellRemote(h), plan, {
+          approvedHash: swarmPlanHash(plan),
+          stage,
+          stackContent,
+          configFiles: [CADDYFILE],
+          env: values(),
+        }),
+    };
+  }
+
+  it("sends a file that goes first beside the stack's own, never with --prune, and only as approved (#619)", async () => {
+    const h = harness(`active true ${CLUSTER_ID}`);
+    try {
+      const { contents, send } = staged(h);
+      await send("release");
+      const file = swarmStageFilePath("shop", "release");
+      expect(file).toBe("/srv/apps/shop/swarm-stack.release.yaml");
+      expect(h.read(file)).toBe(contents.release);
+      expect(h.exists("/srv/apps/shop/swarm-stack.yaml")).toBe(false);
+      expect(h.calls()).toContainEqual(
+        `docker stack deploy -c ${h.root}${file} --with-registry-auth --resolve-image always opscrew-shop`,
+      );
+      h.clearCalls();
+      // Another content than the approved one, the other stage's included.
+      await expect(send("before", contents.release)).rejects.toMatchObject({
+        code: "PLAN_HASH_MISMATCH",
+      });
+      const plain = deployPlan();
+      await expect(
+        applySwarmPlan(shellRemote(h), plain, {
+          approvedHash: swarmPlanHash(plain),
+          stage: "before",
+          stackContent: contents.before,
+          configFiles: [CADDYFILE],
+          env: values(),
+        }),
+      ).rejects.toMatchObject({ code: "PLAN_HASH_MISMATCH" });
+      expect(h.calls()).toEqual([]);
+    } finally {
+      h.dispose();
+    }
+  });
+
+  it("tries again only while Swarm changes the service itself, five times at most (#619)", async () => {
+    const h = harness(`active true ${CLUSTER_ID}`);
+    try {
+      h.stub("sleep", ":");
+      h.stub(
+        "docker",
+        `case "$1 $2" in
+  "info --format") cat "$S/swarm" ;;
+  "stack deploy") echo x >> "$S/tries"
+    [ "$(wc -l < "$S/tries")" -gt "$(cat "$S/refusals")" ] || { cat "$S/refusal" >&2; exit 1; } ;;
+esac`,
+      );
+      const busy = "failed to update service: rpc error: update out of sequence";
+      const { send } = staged(h);
+      const tries = async (refusals: number, refusal: string) => {
+        h.write("/state/tries", "");
+        h.write("/state/refusals", `${refusals}`);
+        h.write("/state/refusal", refusal);
+        const error = await send("before").then(
+          () => undefined,
+          (e: unknown) => e,
+        );
+        return [(h.read("/state/tries") ?? "").split("\n").length - 1, error] as const;
+      };
+      expect(await tries(2, busy)).toEqual([3, undefined]);
+      const [often, gaveUp] = await tries(9, busy);
+      expect(often).toBe(5);
+      expect(JSON.stringify(gaveUp) + String(gaveUp)).toContain("update out of sequence");
+      const [once, refused] = await tries(9, "no such image");
+      expect(once).toBe(1);
+      expect(refused).toBeInstanceOf(Error);
+    } finally {
+      h.dispose();
+    }
+  });
+
+  it("reads each service's state and whether a task has its present settings (#619)", async () => {
+    const h = new ShellHarness();
+    const [old, now] = ["o".repeat(25), "n".repeat(25)];
+    try {
+      const secret = sha256Hex("owner");
+      const spec = `{"ContainerSpec":{"Env":["OWNER=${secret}","OPSCREW_RUN=7"]}}`;
+      h.stub(
+        "docker",
+        `case "$1 $2" in
+  "service ls") echo id1 ;;
+  "service ps") printf '%s\\n' ${now} ${old} ;;
+  "service inspect") case "$4" in
+    '{{json .Spec.TaskTemplate}}') echo '${spec}' ;;
+    *) echo '{"name":"opscrew-shop_release","replicas":1,"update":"completed","run":"7"}' ;;
+  esac ;;
+  "inspect --type") case "$5 $6" in
+    '{{json .Spec}} ${now}') echo '${spec}' ;;
+    '{{json .Spec}} ${old}') echo '{"ContainerSpec":{"Env":["OPSCREW_RUN=6"]}}' ;;
+    *${now}) echo '{"id":"${now}","state":"failed","exit":3,"error":"task: non-zero exit (3)"}' ;;
+    *) echo '{"id":"${old}","state":"complete","exit":0,"error":""}' ;;
+  esac ;;
+esac`,
+      );
+      const seen: string[] = [];
+      const remote: RemoteExec = {
+        host: "203.0.113.10",
+        async run(command) {
+          const { status, stdout, stderr } = h.run(command);
+          seen.push(stdout);
+          return { exitCode: status ?? 1, stdout, stderr };
+        },
+      };
+      expect(await swarmStackState(remote, "opscrew-shop")).toEqual([
+        {
+          name: "opscrew-shop_release",
+          replicas: 1,
+          update: "completed",
+          run: "7",
+          tasks: [
+            {
+              id: now,
+              state: "failed",
+              exitCode: 3,
+              error: "task: non-zero exit (3)",
+              current: true,
+            },
+            { id: old, state: "complete", exitCode: 0, current: false },
+          ],
+        },
+      ]);
+      // The settings hold the owner's password: only their digest leaves the manager.
+      expect(seen.join("")).not.toContain(secret);
+      expect(h.calls()[0]).toContain("label=com.docker.stack.namespace=opscrew-shop");
     } finally {
       h.dispose();
     }

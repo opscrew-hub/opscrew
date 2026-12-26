@@ -1,21 +1,31 @@
 import { isAbsolute, join, posix } from "node:path";
+import { setTimeout } from "node:timers/promises";
 import {
   applySwarmPlan,
   inspectSwarmHost,
   planSwarmDeploy,
   type SwarmHostPlan,
+  type SwarmStageName,
   swarmImageAccess,
   swarmPlanHash,
   swarmServiceEnv,
+  swarmStackName,
+  swarmStageFilePath,
 } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
 import { OpsCrewError, readTextIfExists, toPosixRelative, writeFileAtomic } from "@opscrew/core";
 import {
   PORTAINER_STACK_VARIABLES,
+  POSTGRES_OWNER,
   portainerSecretVariables,
+  releaseVariables,
+  SWARM_RELEASE_SERVICE,
   secretVariables,
+  swarmOneShots,
 } from "@opscrew/iac-templates";
 import type { DeployPlan, Requirements } from "@opscrew/plan-schema";
+import { parse as parseYaml } from "yaml";
+import { z } from "zod";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import {
@@ -27,6 +37,14 @@ import {
   resolveOwnSwarmNode,
   runningStackValues,
 } from "../own/swarm";
+import {
+  lastSwarmRun,
+  RELEASE_LIMIT_MINUTES,
+  runSwarmStages,
+  SWARM_HEALTHY_MINUTES,
+  type SwarmWatch,
+  waitSwarmHealthy,
+} from "../own/swarm-stages";
 import {
   assembleAppEnv,
   type GeneratedValues,
@@ -51,6 +69,9 @@ import { clearDestroyedAt } from "./plan-apply";
 import type { PublishResult } from "./publish";
 import { deploymentRecord } from "./steps";
 import type { ProvisionOptions, ProvisionResult } from "./types";
+
+/** The services of a stack file OpsCrew rendered. */
+const StackServicesSchema = z.object({ services: z.record(z.string(), z.unknown()) });
 
 function swarmPlanFile(deps: Pick<PhaseDeps, "paths">, hash: string): string {
   return join(deps.paths.stateDir, "plans", `swarm-${hash}.json`);
@@ -212,7 +233,33 @@ export async function valuesOfRunningStack(
   return adopted;
 }
 
+/** What the approval says of the stages before the app's new version. */
+function stageLines(app: DeployPlan, plan: SwarmHostPlan): string[] {
+  if (plan.stages === undefined) return [];
+  const setups = swarmOneShots(app).filter((name) => name !== SWARM_RELEASE_SERVICE);
+  const command = app.app.releaseCommand;
+  const owner = Object.keys(releaseVariables(app, () => "")).length > 0;
+  return [
+    "",
+    "Before the new version starts, in this order:",
+    `- the data services run with this plan's settings${setups.length === 0 ? "" : `, and their one-time setup runs (${setups.join(", ")}): safe to repeat`}.`,
+    ...(command === undefined
+      ? []
+      : [
+          `- the release command \`${command}\` runs once in the new image${owner ? `, with the login that owns the database (${POSTGRES_OWNER}), which the app never gets` : ""}. It is stopped after ${RELEASE_LIMIT_MINUTES} minutes.`,
+        ]),
+    plan.replacingExisting
+      ? "If one of them fails, the version that runs now goes on, and the new one isn't started."
+      : "If one of them fails, the app isn't started.",
+    ...plan.stages.map(
+      ({ name, sha256 }) =>
+        `Stack file of that step: ${swarmStageFilePath(plan.app, name)} (sha256 ${sha256.slice(0, 12)})`,
+    ),
+  ];
+}
+
 function formatSwarmPlanDetails(
+  app: DeployPlan,
   plan: SwarmHostPlan,
   image: string,
   build: OwnSwarmRepository["build"],
@@ -235,6 +282,7 @@ function formatSwarmPlanDetails(
     ...(plan.envKeys.length > 0
       ? [`Environment keys (streamed on stdin only): ${plan.envKeys.join(", ")}`]
       : []),
+    ...stageLines(app, plan),
     ...(multiManagerNote !== undefined ? ["", multiManagerNote] : []),
     ...(plan.replacingExisting
       ? [
@@ -379,15 +427,34 @@ export async function provisionOwnSwarm(
   }
 
   const runtimeCtx = requirements?.contactEmail ? { acmeEmail: requirements.contactEmail } : {};
+  // Read from a stack of OpsCrew's own only; the plan below refuses another's of the same name.
+  const stackName = swarmStackName(plan.app.name);
+  const runs = resolved.pinned && facts.stacks.some(({ name }) => name === stackName);
+  const services = runs
+    ? await swarmServiceEnv(session.remote, stackName)
+    : new Map<string, ReadonlyMap<string, string>>();
+  const run = String(lastSwarmRun(services) + 1);
   const { rendered, configFiles, ports } = ownSwarmStack(
     plan,
     runtimeCtx,
     resolved.dataNodeId,
     image,
+    run,
   );
+  const { stages } = rendered;
   const swarmPlan = planSwarmDeploy(facts, {
     app: plan.app.name,
     stackContent: rendered.stack.content,
+    ...(stages === undefined
+      ? {}
+      : {
+          stages: [
+            { name: "before" as const, content: stages.before },
+            ...(stages.release === undefined
+              ? []
+              : [{ name: "release" as const, content: stages.release }]),
+          ],
+        }),
     configFiles,
     ports,
     ownedByOpsCrew: resolved.pinned,
@@ -405,8 +472,6 @@ export async function provisionOwnSwarm(
   // a stack that runs keeps its values.
   let running: GeneratedValues = {};
   if (swarmPlan.replacingExisting) {
-    const { stackName } = swarmPlan;
-    const services = await swarmServiceEnv(session.remote, stackName);
     running = await valuesOfRunningStack(deps, plan, {
       running: runningStackValues(rendered, stackName, services),
       services: new Map(
@@ -453,6 +518,7 @@ export async function provisionOwnSwarm(
   await writeFileAtomic(savedFile, `${JSON.stringify(swarmPlan, null, 2)}\n`);
 
   const details = formatSwarmPlanDetails(
+    plan,
     swarmPlan,
     image,
     repository.build,
@@ -496,26 +562,55 @@ export async function provisionOwnSwarm(
 
   // Record the L1 cluster+node pin immediately after approval and before apply, so even a partial
   // failure preserves ownership and prevents silent data-node drift on retry.
+  const pin = { clusterId: resolved.clusterId, dataNodeId: resolved.dataNodeId, image };
   await recordOwnSwarmPin(deps.paths, {
-    clusterId: resolved.clusterId,
-    dataNodeId: resolved.dataNodeId,
-    image,
+    ...pin,
+    ...(stages === undefined ? {} : { unfinished: true as const }),
   });
 
+  const send = async (stage: SwarmStageName | undefined, stackContent: string) => {
+    await applySwarmPlan(session.remote, swarmPlan, {
+      approvedHash: hash,
+      ...(stage === undefined ? {} : { stage }),
+      stackContent,
+      configFiles,
+      env,
+    });
+    await deps.audit.append({
+      kind: "remote-exec",
+      actor: "opscrew",
+      action: `deploy ${stage === undefined ? "" : `the stage "${stage}" of `}Swarm stack "${swarmPlan.stackName}" (${hash.slice(0, 12)})`,
+      target: "own server",
+      decision: "allow",
+    });
+  };
+  const watch: SwarmWatch = {
+    remote: session.remote,
+    stack: stackName,
+    clock: deps.clock,
+    sleep: options.services?.sleep ?? ((ms) => setTimeout(ms)),
+    redact: (text) => deps.redactor.redact(text),
+  };
+  if (stages !== undefined) {
+    try {
+      await runSwarmStages(watch, plan, {
+        stages,
+        run,
+        replacing: services.has(`${stackName}_app`),
+        rerun,
+        send: (stage) => send(stage, stage === "release" ? (stages.release ?? "") : stages.before),
+        reporter: deps.reporter,
+      });
+    } catch (error) {
+      // What the next image needs of this run still goes out, or its failure would come back.
+      await repository.publish(values.environment, plan);
+      throw error;
+    }
+  }
+
   deps.reporter.step(`Deploying Swarm stack "${swarmPlan.stackName}"`);
-  await applySwarmPlan(session.remote, swarmPlan, {
-    approvedHash: hash,
-    stackContent: rendered.stack.content,
-    configFiles,
-    env,
-  });
-  await deps.audit.append({
-    kind: "remote-exec",
-    actor: "opscrew",
-    action: `deploy Swarm stack "${swarmPlan.stackName}" (${hash.slice(0, 12)})`,
-    target: "own server",
-    decision: "allow",
-  });
+  await send(undefined, rendered.stack.content);
+  if (stages !== undefined) await recordOwnSwarmPin(deps.paths, pin);
 
   // Recorded before anything else can stop the run: every command goes by it.
   const deployed = deploymentRecord(deps, {
@@ -526,6 +621,15 @@ export async function provisionOwnSwarm(
   })(true);
   await writePlanIfChanged(deps, deployed);
 
+  const oneShots = swarmOneShots(plan);
+  const trouble = await waitSwarmHealthy(
+    watch,
+    Object.keys(StackServicesSchema.parse(parseYaml(rendered.stack.content)).services).filter(
+      (name) => !oneShots.includes(name),
+    ),
+    SWARM_HEALTHY_MINUTES,
+  );
+
   if (
     plan.dns.domain !== undefined &&
     plan.target.provider === "own" &&
@@ -535,10 +639,21 @@ export async function provisionOwnSwarm(
       `Point DNS for ${plan.dns.domain} to your Swarm manager's public address; OpsCrew deploys the Swarm stack over SSH without modifying external DNS records.`,
     );
   }
-  deps.reporter.success(
-    `Deployed Swarm stack "${swarmPlan.stackName}" on cluster ${resolved.clusterId} (data pinned to node ${resolved.dataNodeId}).`,
-  );
+  if (trouble === undefined) {
+    deps.reporter.success(
+      `Deployed Swarm stack "${swarmPlan.stackName}" on cluster ${resolved.clusterId} (data pinned to node ${resolved.dataNodeId}).`,
+    );
+  }
   const published = await repository.publish(values.environment, deployed);
+  if (trouble !== undefined) {
+    throw new OpsCrewError(
+      "COMMAND_FAILED",
+      `The Swarm stack "${swarmPlan.stackName}" was deployed, but it doesn't run as it should. ${trouble}`,
+      {
+        hint: `\`opscrew logs --service <name>\` shows a service's lines, and \`docker stack ps ${swarmPlan.stackName} --no-trunc\` on the manager what Swarm did. Fix it, push, and run \`${rerun}\` once the workflow has built the image.`,
+      },
+    );
+  }
   if (published.storedNow && published.prUrl === undefined && !published.published) {
     // No file changed, so no push starts a build with them.
     deps.reporter.info(

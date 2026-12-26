@@ -610,6 +610,86 @@ describe("renderSwarmStack", () => {
     expect(app).not.toMatch(/OWNER_PASSWORD/);
   });
 
+  it("gives the user's own Swarm the files that go first, and the owner's login to the release command alone (#619)", () => {
+    const target = {
+      provider: "own",
+      mode: "vps-compose",
+      arch: "amd64",
+      access: "public",
+      swarm: true,
+    } as DeployPlan["target"];
+    const plain = noSnapshots(
+      withServices(
+        [
+          { name: "db", kind: "postgres", enabled: true, options: { logins: "separate" } },
+          { name: "cache", kind: "valkey", enabled: true },
+        ],
+        { target },
+      ),
+    );
+    const plan = DeployPlanSchema.parse({
+      ...plain,
+      app: { ...plain.app, releaseCommand: "bin/migrate --all" },
+      processes: {
+        ...plain.processes,
+        workers: [{ name: "mail", command: "node w.js", count: 1 }],
+      },
+    });
+    const { stack, stages, doc } = render(plan, { image: IMAGE, run: "7" });
+    const before = parse(stages?.before ?? "") as SwarmDoc;
+    const release = parse(stages?.release ?? "") as SwarmDoc;
+
+    // The app, its worker and Caddy aren't named in a file that goes first: they stay as they run.
+    expect(Object.keys(before.services).sort()).toEqual(["cache", "db", "db-init", "release"]);
+    expect(Object.keys(release.services)).toEqual(["release"]);
+    for (const name of Object.keys(before.services)) {
+      expect(before.services[name], name).toEqual(doc.services[name]);
+    }
+    // Each file has what its services name, and nothing else.
+    expect(Object.keys(before.networks)).toEqual(["internal"]);
+    for (const name of Object.keys(before.volumes ?? {})) {
+      expect(JSON.stringify(before.services), name).toContain(`"${name}:`);
+    }
+    expect(release).not.toHaveProperty("volumes");
+    expect(stages?.before).not.toContain("--prune");
+    expect(stages?.release).not.toContain("--prune");
+    expect(stack.content).toContain("--prune");
+
+    // At rest: another image, nothing to run, no password.
+    expect(doc.services.release).toMatchObject({
+      image: IMAGES.curl.ref,
+      entrypoint: ["/bin/true"],
+      environment: { OPSCREW_RELEASE: "skip", OPSCREW_RUN: "7" },
+    });
+    expect(JSON.stringify(doc.services.release)).not.toContain("PASSWORD");
+    // Running: the new image with the app's environment, the owner's login instead of the app's.
+    const running = release.services.release;
+    expect(running).toMatchObject({
+      image: IMAGE,
+      environment: { OPSCREW_RELEASE: "run", OPSCREW_RUN: "7" },
+      healthcheck: { disable: true },
+      cap_drop: ["ALL"],
+      networks: ["edge", "internal"],
+      deploy: { replicas: 1, restart_policy: { condition: "none", max_attempts: 1 } },
+    });
+    expect(running?.ports).toBeUndefined();
+    expect(JSON.stringify(running)).toContain("bin/migrate --all");
+    const url = (service: Record<string, unknown> | undefined) =>
+      String((service?.environment as Record<string, string> | undefined)?.DATABASE_URL);
+    expect(url(running)).toContain("app_owner");
+    expect(url(doc.services.app)).toContain("app_runtime");
+    for (const [name, service] of Object.entries(doc.services)) {
+      if (name === "db" || name === "db-init") continue;
+      expect(JSON.stringify(service), name).not.toMatch(/OWNER_PASSWORD|app_owner/);
+    }
+    // Neither a setup nor a command: the one file it always was.
+    const cacheOnly = noSnapshots(
+      withServices([{ name: "cache", kind: "valkey", enabled: true }], { target }),
+    );
+    expect(render(cacheOnly).stages).toBeUndefined();
+    expect(render(cacheOnly, { run: "7" }).stack).toEqual(render(cacheOnly).stack);
+  });
+
   it("refuses each plan feature a Swarm stack does not do yet, naming it, rather than leaving it out", () => {
     const PROXY_TARGET = portainerTestPlan({ web: { mode: "proxy", port: 8080 } }).target;
     /** The render's refusal, which the check before any render gives too ("rendered" for none). */

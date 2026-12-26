@@ -19,6 +19,7 @@ import {
   type RenderedSwarmStack,
   type RuntimeContext,
   renderSwarmStack,
+  swarmOneShots,
   swarmStackEnvKeys,
 } from "@opscrew/iac-templates";
 import { type DeployPlan, webProcessOf } from "@opscrew/plan-schema";
@@ -43,6 +44,8 @@ export const OwnSwarmPinSchema = z.strictObject({
     .string()
     .regex(/^[a-z0-9][a-z0-9._/:-]*@sha256:[0-9a-f]{64}$/)
     .optional(),
+  /** Set while a deploy's first stages run, so one cut there is told from a finished one (#619). */
+  unfinished: z.literal(true).optional(),
 });
 export type OwnSwarmPin = z.output<typeof OwnSwarmPinSchema>;
 
@@ -300,6 +303,18 @@ export function swarmVersionDifferences(
   return { differences, updating };
 }
 
+/** What a deploy that stopped before the app's new version left, and the command that goes on. */
+export const SWARM_UNFINISHED =
+  "The last deploy stopped before the app's new version: in the data services, their one-time setup or the release command. What ran before goes on. `opscrew provision` does the whole deploy again.";
+
+/** The services among `all` that should run: all but those `plan`'s stack runs once. */
+export function longRunning<T extends { name: string }>(plan: DeployPlan, all: readonly T[]): T[] {
+  const once = new Set(
+    swarmOneShots(plan).map((name) => `${swarmStackName(plan.app.name)}_${name}`),
+  );
+  return all.filter(({ name }) => !once.has(name));
+}
+
 /** Parses Docker Swarm replica counts (`"1/1"`, `"2/3"`) consistently across verify and drift. */
 export function parseSwarmReplicas(
   replicas: string,
@@ -319,18 +334,21 @@ export function ownSwarmPublishedPorts(plan: DeployPlan): number[] {
 /**
  * Renders the Swarm stack for the user's own Swarm manager over SSH:
  * settings files use `configs: "file"` (`./configs/<key>`) written beside `/srv/apps/<app>/swarm-stack.yaml`,
- * and stateful services are pinned to `dataNodeId`.
+ * and stateful services are pinned to `dataNodeId`. `run` tells this deploy's one-time setups and
+ * release command from the last one's.
  */
 export function ownSwarmStack(
   plan: DeployPlan,
   ctx: Pick<RuntimeContext, "acmeEmail" | "originTls">,
   dataNodeId: string,
   image?: string,
+  run?: string,
 ): { rendered: RenderedSwarmStack; configFiles: SwarmConfigFile[]; ports: number[] } {
   const rendered = renderSwarmStack(plan, ctx, {
     configs: "file",
     dataNodeId,
     ...(image !== undefined ? { image } : {}),
+    ...(run !== undefined ? { run } : {}),
   });
   const configFiles: SwarmConfigFile[] = rendered.configs.map(({ path, content }) => ({
     path,
@@ -399,7 +417,11 @@ export function ownSwarmStackEnv(
 ): Record<string, string> {
   const env: Record<string, string> = {};
   const missing: string[] = [];
-  const keys = [...new Set([...swarmStackEnvKeys(swarm.stack.content), ...held])].sort();
+  const files = [swarm.stages?.before, swarm.stages?.release, swarm.stack.content];
+  const named = files.flatMap((content) =>
+    content === undefined ? [] : swarmStackEnvKeys(content),
+  );
+  const keys = [...new Set([...named, ...held])].sort();
   const appNames = new Set([...values.appNames, ...Object.keys(values.app)]);
   for (const key of keys) {
     if (Object.hasOwn(values.opscrew, key)) {

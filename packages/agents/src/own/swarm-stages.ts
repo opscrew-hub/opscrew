@@ -1,0 +1,315 @@
+/**
+ * How a deploy to the user's own Docker Swarm goes on, and what it says when it doesn't (#619): each
+ * stack file is sent only once what the one before it started is done. The data services and their
+ * one-time setups come first, then the release command, then the app's new version; a failure
+ * before that last one leaves the version that runs as it is.
+ */
+import {
+  type SwarmServiceState,
+  type SwarmStageName,
+  type SwarmTask,
+  swarmStackState,
+  swarmTaskLogs,
+} from "@opscrew/connector-ssh-host";
+import type { Clock, RemoteExec, Reporter } from "@opscrew/contracts";
+import { listText, OpsCrewError } from "@opscrew/core";
+import {
+  SWARM_RELEASE_SERVICE,
+  type SwarmStages,
+  swarmInitService,
+  swarmOneShots,
+} from "@opscrew/iac-templates";
+import type { DeployPlan } from "@opscrew/plan-schema";
+import { parse as parseYaml } from "yaml";
+import { SWARM_UPDATES } from "./swarm";
+
+const POLL_MS = 5_000;
+/** How long the data services and their setups may take, their images' pull included. */
+const BEFORE_MINUTES = 20;
+/** How long the release command may wait for its image and a node, before its own limit starts. */
+const RELEASE_START_MINUTES = 15;
+/** How long the release command may run, as on a server. */
+export const RELEASE_LIMIT_MINUTES = 60;
+/** How long the app's services may take to run and pass their health checks. */
+export const SWARM_HEALTHY_MINUTES = 10;
+/** An update Swarm paused is given a minute: its next try may still succeed. */
+const PAUSED_POLLS = 12;
+/** How many of a failed task's last lines are shown. */
+const OUTPUT_LINES = 60;
+
+/** What waiting on the Swarm needs. */
+export interface SwarmWatch {
+  remote: RemoteExec;
+  /** `opscrew-<app>`. */
+  stack: string;
+  clock: Clock;
+  sleep: (ms: number) => Promise<void>;
+  /** Takes known secrets out of a command's output. */
+  redact: (text: string) => string;
+}
+
+/** The highest run any service of the stack has had, 0 without one. */
+export function lastSwarmRun(services: ReadonlyMap<string, ReadonlyMap<string, string>>): number {
+  const runs = [...services.values()].map((env) => Number(env.get("OPSCREW_RUN") ?? 0));
+  return Math.max(0, ...runs.filter(Number.isSafeInteger));
+}
+
+/**
+ * Asks for the stack's state every few seconds until `look` answers, at most `minutes`; undefined
+ * when time is up. A read that fails is only asked again: SSH may drop during a long command.
+ */
+async function waitFor<T>(
+  watch: SwarmWatch,
+  minutes: number,
+  look: (services: Map<string, SwarmServiceState>) => T | undefined,
+): Promise<T | undefined> {
+  const deadline = watch.clock.now().getTime() + minutes * 60_000;
+  const polls = Math.ceil((minutes * 60_000) / POLL_MS);
+  for (let poll = 0; poll <= polls; poll += 1) {
+    if (poll > 0) await watch.sleep(POLL_MS);
+    const state = await swarmStackState(watch.remote, watch.stack).catch(() => undefined);
+    if (state !== undefined) {
+      const answer = look(
+        new Map(state.map((service) => [service.name.slice(watch.stack.length + 1), service])),
+      );
+      if (answer !== undefined) return answer;
+    }
+    if (watch.clock.now().getTime() > deadline) break;
+  }
+  return undefined;
+}
+
+/** The task of this deploy of the one-shot `service` that ended, or undefined while none did. */
+function ended(service: SwarmServiceState): SwarmTask | undefined {
+  const running = [
+    "new",
+    "pending",
+    "assigned",
+    "accepted",
+    "ready",
+    "preparing",
+    "starting",
+    "running",
+  ];
+  return service.tasks.find((task) => task.current && !running.includes(task.state));
+}
+
+/** Whether every copy `service` should have runs its present settings and is healthy. */
+function healthy(service: SwarmServiceState): boolean {
+  if (service.update === "updating" || service.update === "rollback_started") return false;
+  return (
+    service.tasks.filter((task) => task.current && task.state === "running").length >=
+    service.replicas
+  );
+}
+
+/** What Docker last said of `service`'s tasks, when it said anything. */
+function lastError(service: SwarmServiceState | undefined): string {
+  const error = service?.tasks.find((task) => task.error !== undefined)?.error;
+  return error === undefined ? "" : ` Docker says: ${error.replace(/\.$/, "")}.`;
+}
+
+/** Why the services `names` don't all run, one sentence each. */
+function notHealthy(
+  names: readonly string[],
+  services: ReadonlyMap<string, SwarmServiceState>,
+): string {
+  return names
+    .flatMap((name) => {
+      const service = services.get(name);
+      if (service === undefined) return [`${name} isn't on the Swarm.`];
+      const said = SWARM_UPDATES[service.update ?? ""];
+      if (healthy(service) && (said === undefined || service.update === "paused")) return [];
+      const what =
+        service.update === "updating" || said === undefined
+          ? "didn't start, or didn't pass its health check, in time"
+          : said;
+      return [`${name}: ${what}.${lastError(service)}`];
+    })
+    .join(" ");
+}
+
+/**
+ * Waits until every one of `names` runs its present settings on each of its copies, healthy where it
+ * has a health check. Answers what is wrong, or undefined when all is well. Swarm going back to the
+ * version before ends the wait at once.
+ */
+export async function waitSwarmHealthy(
+  watch: SwarmWatch,
+  names: readonly string[],
+  minutes: number,
+): Promise<string | undefined> {
+  let paused = 0;
+  let last: ReadonlyMap<string, SwarmServiceState> = new Map();
+  const answer = await waitFor(watch, minutes, (services) => {
+    last = services;
+    const all = names.map((name) => services.get(name));
+    const back = all.some(
+      (service) =>
+        service?.update === "rollback_completed" || service?.update === "rollback_paused",
+    );
+    if (back) return "failed";
+    if (all.every((service) => service !== undefined && healthy(service))) return "healthy";
+    paused = all.some((service) => service?.update === "paused") ? paused + 1 : 0;
+    return paused >= PAUSED_POLLS ? "failed" : undefined;
+  });
+  if (answer === "healthy") return undefined;
+  return (
+    notHealthy(names, last) ||
+    "OpsCrew couldn't read the stack's state from the Swarm manager, so it doesn't know whether it runs."
+  );
+}
+
+/** Sends one stack file of the approved plan. */
+export type SendSwarmStage = (stage: SwarmStageName) => Promise<void>;
+
+/** The last lines `task` wrote, redacted, to end an error's message with. */
+async function outputOf(watch: SwarmWatch, task: SwarmTask): Promise<string> {
+  const text = await swarmTaskLogs(watch.remote, task.id, OUTPUT_LINES).catch(() => "");
+  return text === "" ? "" : `\n\nIts last lines:\n${watch.redact(text)}`;
+}
+
+/** What stays true for the app that runs when a stage fails before the new version starts. */
+function unchanged(replacing: boolean): string {
+  return replacing
+    ? "The new version was not started, and the previous one keeps serving."
+    : "The app was not started.";
+}
+
+/** How the last run of each service that `plan`'s stack runs once went. */
+export function oneShotResults(
+  plan: DeployPlan,
+  stack: string,
+  state: readonly SwarmServiceState[],
+): { name: string; ok: boolean; text: string }[] {
+  return swarmOneShots(plan).flatMap((name): { name: string; ok: boolean; text: string }[] => {
+    const service = state.find((one) => one.name === `${stack}_${name}`);
+    if (service === undefined) return [];
+    const task = ended(service);
+    const what =
+      name === SWARM_RELEASE_SERVICE ? "the release command's service" : "the one-time setup";
+    if (task === undefined)
+      return [{ name, ok: true, text: `${name}: ${what} is running or waiting` }];
+    if (task.state === "complete") return [{ name, ok: true, text: `${name}: ${what} is done` }];
+    const why = task.exitCode ? `exit code ${task.exitCode}` : (task.error ?? task.state);
+    return [{ name, ok: false, text: `${name}: ${what} failed (${why})` }];
+  });
+}
+
+/** The failure of another deploy of the same app that began meanwhile. */
+function overtaken(rerun: string): OpsCrewError {
+  return new OpsCrewError(
+    "PHASE_PRECONDITION",
+    "Another deploy of this app to your Docker Swarm started meanwhile, so OpsCrew stopped this one before its new version.",
+    { hint: `Let the other one finish, then run \`${rerun}\` again.` },
+  );
+}
+
+/**
+ * The stages before the app's new version. Each is sent through `send`, which holds the approved
+ * plan. Returns once the new version may start.
+ * @throws OpsCrewError `COMMAND_FAILED` naming what failed, with its output, when it may not;
+ * `PHASE_PRECONDITION` when another deploy took over.
+ */
+export async function runSwarmStages(
+  watch: SwarmWatch,
+  plan: DeployPlan,
+  o: {
+    stages: SwarmStages;
+    /** This deploy's run, which its one-shots carry. */
+    run: string;
+    /** Whether a version of the app runs already. */
+    replacing: boolean;
+    rerun: string;
+    send: SendSwarmStage;
+    reporter: Pick<Reporter, "step" | "warn">;
+  },
+): Promise<void> {
+  const oneShots = swarmOneShots(plan);
+  const setups = oneShots.filter((name) => name !== SWARM_RELEASE_SERVICE);
+  const { services } = parseYaml(o.stages.before) as { services: Record<string, unknown> };
+  const data = Object.keys(services).filter((name) => !oneShots.includes(name));
+  const kept = unchanged(o.replacing);
+
+  if (data.length > 0) {
+    o.reporter.step(
+      `Updating ${listText(data)}${setups.length === 0 ? "" : ", then the one-time setup"}`,
+    );
+  }
+  await o.send("before");
+  const trouble =
+    data.length === 0 ? undefined : await waitSwarmHealthy(watch, data, BEFORE_MINUTES);
+  if (trouble !== undefined) {
+    throw new OpsCrewError("COMMAND_FAILED", `${trouble} ${kept}`, {
+      hint: `\`opscrew logs --service <name>\` shows its lines. Then run \`${o.rerun}\` again.`,
+    });
+  }
+  for (const name of setups) {
+    const service = plan.services.find((one) => swarmInitService(one.name) === name)?.name ?? name;
+    const done = await waitFor(watch, BEFORE_MINUTES, (all) => {
+      const setup = all.get(name);
+      if (setup === undefined) return undefined;
+      return setup.run === o.run ? ended(setup) : "overtaken";
+    });
+    if (done === "overtaken") throw overtaken(o.rerun);
+    if (done?.state === "complete") continue;
+    const why =
+      done === undefined
+        ? `didn't finish within ${BEFORE_MINUTES} minutes`
+        : `failed${done.error === undefined ? "" : ` (${done.error})`}`;
+    throw new OpsCrewError(
+      "COMMAND_FAILED",
+      `The one-time setup of ${service} ${why}. ${kept}${done === undefined ? "" : await outputOf(watch, done)}`,
+      {
+        hint: `Fix what it names, then run \`${o.rerun}\` again: the setup is safe to repeat. \`opscrew logs --service ${name}\` shows all its lines.`,
+      },
+    );
+  }
+
+  const command = plan.app.releaseCommand;
+  if (o.stages.release === undefined || command === undefined) return;
+  o.reporter.step(
+    `Running the release command \`${command}\` (at most ${RELEASE_LIMIT_MINUTES} minutes)`,
+  );
+  await o.send("release");
+  const release = (minutes: number, over: (task: SwarmTask) => boolean) =>
+    waitFor(watch, minutes, (all) => {
+      const service = all.get(SWARM_RELEASE_SERVICE);
+      if (service === undefined) return undefined;
+      if (service.run !== o.run) return "overtaken";
+      return ended(service) ?? service.tasks.find((task) => task.current && over(task));
+    });
+  const started = await release(RELEASE_START_MINUTES, ({ state }) => state === "running");
+  const result =
+    started !== undefined && started !== "overtaken" && started.state === "running"
+      ? await release(RELEASE_LIMIT_MINUTES, () => false)
+      : started;
+  if (result === "overtaken") throw overtaken(o.rerun);
+  if (result?.state === "complete") return;
+
+  const output = result === undefined ? "" : await outputOf(watch, result);
+  // Back to the idle `release`, which stops a command that still runs and holds no password.
+  const stopped = await o.send("before").then(
+    () => true,
+    () => false,
+  );
+  const what =
+    result !== undefined
+      ? `The release command \`${command}\` failed${
+          result.exitCode === undefined || result.exitCode === 0
+            ? result.error === undefined
+              ? ""
+              : ` (${result.error})`
+            : ` with exit code ${result.exitCode}`
+        }.`
+      : started === undefined
+        ? `The release command \`${command}\` didn't start within ${RELEASE_START_MINUTES} minutes.`
+        : `The release command \`${command}\` didn't finish within ${RELEASE_LIMIT_MINUTES} minutes, ${stopped ? "so it was stopped" : "and OpsCrew couldn't stop it, so it may still run"}. Check that it exits when its work is done.`;
+  throw new OpsCrewError(
+    "COMMAND_FAILED",
+    `${what} ${kept} A migration that stopped partway may have made some of its changes already.${output}`,
+    {
+      hint: `\`opscrew logs --service ${SWARM_RELEASE_SERVICE}\` shows all its lines. Fix it, push, and run \`${o.rerun}\` once the workflow has built the image.`,
+    },
+  );
+}

@@ -2,12 +2,21 @@ import {
   inspectSwarmHost,
   swarmServiceVersions,
   swarmStackName,
+  swarmStackState,
 } from "@opscrew/connector-ssh-host";
 import { errorText, isUserFacingError } from "@opscrew/core";
+import { swarmOneShots } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { checkLeftOut } from "../check/settings";
 import type { PhaseDeps } from "../context";
-import { SWARM_SHOWS, SWARM_UPDATES } from "../own/swarm";
+import {
+  longRunning,
+  readOwnSwarmPin,
+  SWARM_SHOWS,
+  SWARM_UNFINISHED,
+  SWARM_UPDATES,
+} from "../own/swarm";
+import { oneShotResults } from "../own/swarm-stages";
 import { hasDeployment } from "../shared";
 import { connectOwnServer } from "../shared/own-server";
 import { componentStatusLines } from "./components";
@@ -55,7 +64,11 @@ export async function ownSwarmStatusReport(
         ],
       };
     }
-    const lines = services.map(({ name, replicas }) => {
+    const state =
+      swarmOneShots(plan).length === 0 ? [] : ((await swarmStackState(remote, stack)) ?? []);
+    const once = oneShotResults(plan, stack, state).map(({ text }) => `  ${text}`);
+    const pin = await readOwnSwarmPin(deps.paths);
+    const lines = longRunning(plan, services).map(({ name, replicas }) => {
       const update = versions.find((version) => version.name === name)?.update ?? "";
       const said = SWARM_UPDATES[update];
       return `  ${name.slice(prefix.length)}: ${replicas} running${said === undefined ? "" : `; ${said}`}`;
@@ -69,7 +82,8 @@ export async function ownSwarmStatusReport(
     return {
       lines: [
         `Services of the stack ${stack} on your Docker Swarm:`,
-        ...lines.map((line) => deps.redactor.redact(line)),
+        ...[...lines, ...once].map((line) => deps.redactor.redact(line)),
+        ...(pin?.unfinished === true ? [`  ${SWARM_UNFINISHED}`] : []),
         `  ${SWARM_SHOWS}`,
         "",
         ...deploys.lines,

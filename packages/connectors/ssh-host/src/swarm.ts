@@ -38,6 +38,8 @@ const MAX_ENV_VALUE_BYTES = 64 * 1024;
 const INSPECT_TIMEOUT_MS = 30_000;
 const LOGS_TIMEOUT_MS = 60_000;
 const DEPLOY_TIMEOUT_MS = 5 * 60_000;
+/** How often a deploy is sent while Swarm refuses it as "update out of sequence". */
+const DEPLOY_TRIES = 5;
 
 const SECTION_SWARM = "---OPSCREW_SWARM_INFO---";
 const SECTION_STACKS = "---OPSCREW_SWARM_STACKS---";
@@ -456,6 +458,129 @@ docker service inspect --format '{"name":{{json .Spec.Name}},"image":{{json .Spe
   }
 }
 
+/** One task of a service: a container Swarm made for it, on any node. */
+export interface SwarmTask {
+  id: string;
+  /** Swarm's `Status.State`: `running` only once its health check passed, `complete`, `failed`, … */
+  state: string;
+  /** The command's exit code, once it ended. */
+  exitCode?: number;
+  /** What Docker says of a task that didn't start or failed. */
+  error?: string;
+  /** Whether it was made from the service's settings as they are now, not from earlier ones. */
+  current: boolean;
+}
+
+/** How one service of a stack is doing. */
+export interface SwarmServiceState {
+  /** `<stack>_<service>`. */
+  name: string;
+  /** The tasks it should have. */
+  replicas: number;
+  /** Swarm's `UpdateStatus.State`; absent before its first update. */
+  update?: string;
+  /** Its `OPSCREW_RUN`, for a service that runs once per deploy. */
+  run?: string;
+  tasks: SwarmTask[];
+}
+
+const SwarmServiceStateSchema = z.object({
+  name: z.string().min(1),
+  replicas: z.number().int().nonnegative().nullable(),
+  update: z.string(),
+  run: z.string(),
+});
+const SwarmTaskSchema = z.object({
+  id: z.string().regex(/^[a-z0-9]{25}$/),
+  state: z.string().min(1),
+  exit: z.number().int().nullable(),
+  error: z.string(),
+});
+
+/**
+ * The state of each service of the stack `stack` and of its tasks, strictly read-only; `undefined`
+ * when the manager gave no whole answer, as when a task went while it was read. A task's and its
+ * service's settings are compared by their SHA-256, made on the manager: no value of them leaves
+ * it but the run number.
+ */
+export async function swarmStackState(
+  remote: RemoteExec,
+  stack: string,
+): Promise<SwarmServiceState[] | undefined> {
+  const script = buildScript(
+    "swarm-state",
+    { STACK: stack },
+    `
+for _id in $(docker service ls --quiet --filter "label=com.docker.stack.namespace=$STACK"); do
+  printf 'service '
+  docker service inspect --format '{"name":{{json .Spec.Name}},"replicas":{{if .Spec.Mode.Replicated}}{{json .Spec.Mode.Replicated.Replicas}}{{else}}null{{end}},"update":"{{if .UpdateStatus}}{{.UpdateStatus.State}}{{end}}","run":"{{range .Spec.TaskTemplate.ContainerSpec.Env}}{{$pair := split . "="}}{{if eq (index $pair 0) "OPSCREW_RUN"}}{{index $pair 1}}{{end}}{{end}}"}' "$_id"
+  printf 'spec %s\\n' "$(docker service inspect --format '{{json .Spec.TaskTemplate}}' "$_id" | sha256sum | cut -d ' ' -f 1)"
+  for _task in $(docker service ps --quiet --no-trunc "$_id"); do
+    printf 'task '
+    docker inspect --type task --format '{"id":{{json .ID}},"state":{{json .Status.State}},"exit":{{if .Status.ContainerStatus}}{{json .Status.ContainerStatus.ExitCode}}{{else}}null{{end}},"error":{{json .Status.Err}}}' "$_task"
+    printf 'made %s\\n' "$(docker inspect --type task --format '{{json .Spec}}' "$_task" | sha256sum | cut -d ' ' -f 1)"
+  done
+done
+echo end
+`,
+  );
+  const result = await remote.run(`sh -c ${shellQuote(script)}`, { timeoutMs: INSPECT_TIMEOUT_MS });
+  if (result.timedOut || result.exitCode !== 0) return undefined;
+  const services: SwarmServiceState[] = [];
+  let spec = "";
+  try {
+    const lines = result.stdout.split(/\r?\n/).filter((line) => line.trim() !== "");
+    if (lines.pop() !== "end") return undefined;
+    for (const line of lines) {
+      const kind = line.slice(0, line.indexOf(" "));
+      const rest = line.slice(kind.length + 1);
+      const service = services.at(-1);
+      if (kind === "service") {
+        const { name, replicas, update, run } = SwarmServiceStateSchema.parse(JSON.parse(rest));
+        services.push({
+          name,
+          replicas: replicas ?? 1,
+          ...(update === "" ? {} : { update }),
+          ...(run === "" ? {} : { run }),
+          tasks: [],
+        });
+      } else if (kind === "spec") {
+        spec = rest;
+      } else if (kind === "task") {
+        const { id, state, exit, error } = SwarmTaskSchema.parse(JSON.parse(rest));
+        service?.tasks.push({
+          id,
+          state,
+          ...(exit === null ? {} : { exitCode: exit }),
+          ...(error === "" ? {} : { error }),
+          current: false,
+        });
+      } else if (kind === "made") {
+        const task = service?.tasks.at(-1);
+        if (task !== undefined) task.current = rest === spec;
+      }
+    }
+  } catch {
+    return undefined;
+  }
+  return services;
+}
+
+/** The last `tail` lines one task wrote, strictly read-only: not those of the service's other tasks. */
+export async function swarmTaskLogs(
+  remote: RemoteExec,
+  task: string,
+  tail: number,
+): Promise<string> {
+  if (!/^[a-z0-9]{25}$/.test(task) || !Number.isSafeInteger(tail) || tail <= 0) {
+    throw new OpsCrewError("INTERNAL", "Not a task of a Docker Swarm OpsCrew reads.");
+  }
+  const result = await remote.run(`docker service logs --raw --tail ${tail} ${task} 2>&1`, {
+    timeoutMs: LOGS_TIMEOUT_MS,
+  });
+  return result.timedOut || result.exitCode !== 0 ? "" : result.stdout.trimEnd();
+}
+
 /** One service of {@link swarmServiceEnv}; an unexpected line stops without being shown. */
 function parseServiceEnv(line: string): z.output<typeof SwarmServiceEnvSchema> {
   try {
@@ -587,6 +712,18 @@ export function swarmStackFilePath(app: string): string {
   return `${APPS_DIR}/${parsed.data}/swarm-stack.yaml`;
 }
 
+/**
+ * A stack file that goes to the Swarm before the stack's own (#619): `before`, the data services
+ * with their one-time setups; `release`, the release command.
+ */
+const SwarmStageNameSchema = z.enum(["before", "release"]);
+export type SwarmStageName = z.infer<typeof SwarmStageNameSchema>;
+
+/** Where the stage `name` of `app`'s stack is written on the manager, beside the stack file. */
+export function swarmStageFilePath(app: string, name: SwarmStageName): string {
+  return swarmStackFilePath(app).replace(/\.yaml$/, `.${name}.yaml`);
+}
+
 /** Hash-bound plan for deploying or removing a Swarm stack on the user's own Swarm manager. */
 export const SwarmHostPlanSchema = z.strictObject({
   schemaVersion: z.literal(SWARM_HOST_PLAN_VERSION),
@@ -604,6 +741,20 @@ export const SwarmHostPlanSchema = z.strictObject({
   stackFileSha256: z
     .string()
     .regex(/^[0-9a-f]{64}$/)
+    .optional(),
+  /**
+   * The stack files deployed before the stack's own, in this order, each without `--prune`, so that
+   * what a file doesn't name stays as it runs (#619). Absent for a stack that needs none.
+   */
+  stages: z
+    .array(
+      z.strictObject({
+        name: SwarmStageNameSchema,
+        sha256: z.string().regex(/^[0-9a-f]{64}$/),
+      }),
+    )
+    .min(1)
+    .max(2)
     .optional(),
   /** The settings files written beside the stack file (`configs/<key>`), by SHA-256. */
   configFiles: z
@@ -642,6 +793,8 @@ export interface PlanSwarmDeployInput {
   app: string;
   /** Rendered Swarm v3.8 YAML (contains no secrets); its `${VARS}` become the plan's env keys. */
   stackContent: string;
+  /** The stack files that go before the stack's own, in order (contain no secrets either). */
+  stages?: readonly { name: SwarmStageName; content: string }[];
   /** The settings files the stack reads (`file: ./configs/<key>`). */
   configFiles?: readonly SwarmConfigFile[];
   /** Host/ingress ports this stack publishes (e.g. `[80, 443]`), checked for conflicts. */
@@ -703,10 +856,14 @@ function checkEnvNames(keys: readonly string[]): void {
 export function planSwarmDeploy(facts: SwarmHostFacts, input: PlanSwarmDeployInput): SwarmHostPlan {
   const stackName = swarmStackName(input.app);
   const stackFilePath = swarmStackFilePath(input.app);
+  const files = [...(input.stages ?? []).map(({ content }) => content), input.stackContent];
   if (
-    input.stackContent.trim() === "" ||
-    input.stackContent.includes("\0") ||
-    Buffer.byteLength(input.stackContent, "utf8") > MAX_STACK_BYTES
+    files.some(
+      (content) =>
+        content.trim() === "" ||
+        content.includes("\0") ||
+        Buffer.byteLength(content, "utf8") > MAX_STACK_BYTES,
+    )
   ) {
     throw new OpsCrewError(
       "INVALID_INPUT",
@@ -714,8 +871,9 @@ export function planSwarmDeploy(facts: SwarmHostFacts, input: PlanSwarmDeployInp
       { hint: "Render the stack again with OpsCrew, then plan again." },
     );
   }
-  const envKeys = stackVariables(input.stackContent);
-  const optionalEnvKeys = bareVariables(input.stackContent, envKeys);
+  const all = files.join("\n");
+  const envKeys = stackVariables(all);
+  const optionalEnvKeys = bareVariables(all, envKeys);
   checkEnvNames([...envKeys, ...optionalEnvKeys]);
   const configFiles = (input.configFiles ?? []).map((file) => {
     if (!CONFIG_PATH_RE.test(file.path)) {
@@ -726,7 +884,7 @@ export function planSwarmDeploy(facts: SwarmHostFacts, input: PlanSwarmDeployInp
     return { path: file.path, sha256: sha256Hex(file.content) };
   });
   // Every pin must be the inspected node's id; without one, no pin is.
-  const elsewhere = [...input.stackContent.matchAll(/node\.id\s*==\s*([A-Za-z0-9]+)/g)]
+  const elsewhere = [...all.matchAll(/node\.id\s*==\s*([A-Za-z0-9]+)/g)]
     .map((match) => match[1])
     .filter((id) => id !== facts.nodeId);
   if (elsewhere.length > 0) {
@@ -782,6 +940,11 @@ export function planSwarmDeploy(facts: SwarmHostFacts, input: PlanSwarmDeployInp
     ...(facts.nodeId !== undefined && { nodeId: facts.nodeId }),
     stackFilePath,
     stackFileSha256: sha256Hex(input.stackContent),
+    ...(input.stages === undefined || input.stages.length === 0
+      ? {}
+      : {
+          stages: input.stages.map(({ name, content }) => ({ name, sha256: sha256Hex(content) })),
+        }),
     configFiles: configFiles.sort((a, b) => a.path.localeCompare(b.path)),
     envKeys,
     optionalEnvKeys,
@@ -830,7 +993,9 @@ export function planSwarmRemove(
 
 export interface ApplySwarmDeployOptions {
   approvedHash: string;
-  /** Must match `plan.stackFileSha256`. */
+  /** The stage of `plan.stages` to deploy, which `stackContent` is then; the stack itself without. */
+  stage?: SwarmStageName;
+  /** Must match `plan.stackFileSha256`, or its stage's SHA-256. */
   stackContent: string;
   /** Exactly the files of `plan.configFiles`, each with its SHA-256. */
   configFiles?: readonly SwarmConfigFile[];
@@ -978,11 +1143,13 @@ export async function applySwarmPlan(
         ...guard,
         STACK_NAME: valid.stackName,
         STACK_FILE: valid.stackFilePath,
+        BEFORE_FILE: swarmStageFilePath(valid.app, "before"),
+        RELEASE_FILE: swarmStageFilePath(valid.app, "release"),
         CONFIGS_DIR: `${APPS_DIR}/${valid.app}/configs`,
       },
       `${SWARM_GUARD}
 docker stack rm "$STACK_NAME"
-rm -f "$STACK_FILE"
+rm -f "$STACK_FILE" "$BEFORE_FILE" "$RELEASE_FILE"
 rm -rf "$CONFIGS_DIR"
 `,
     );
@@ -992,9 +1159,14 @@ rm -rf "$CONFIGS_DIR"
 
   const deployOpts = options as ApplySwarmDeployOptions;
   const files = new Map((deployOpts.configFiles ?? []).map((file) => [file.path, file.content]));
+  const { stage } = deployOpts;
+  const digest =
+    stage === undefined
+      ? valid.stackFileSha256
+      : valid.stages?.find(({ name }) => name === stage)?.sha256;
   if (
-    valid.stackFileSha256 === undefined ||
-    sha256Hex(deployOpts.stackContent) !== valid.stackFileSha256 ||
+    digest === undefined ||
+    sha256Hex(deployOpts.stackContent) !== digest ||
     files.size !== valid.configFiles.length ||
     valid.configFiles.some((file) => {
       const content = files.get(file.path);
@@ -1012,18 +1184,22 @@ rm -rf "$CONFIGS_DIR"
 
   // 1. Write the non-secret stack YAML and its settings files atomically (mode 0640).
   const appDir = `${APPS_DIR}/${valid.app}`;
+  const stackFile =
+    stage === undefined ? valid.stackFilePath : swarmStageFilePath(valid.app, stage);
   for (const [file, content] of [
-    [valid.stackFilePath, deployOpts.stackContent],
+    [stackFile, deployOpts.stackContent],
     ...valid.configFiles.map((config) => [`${appDir}/${config.path}`, files.get(config.path)]),
   ] as [string, string][]) {
     const writeScript = buildScript("swarm-write-file", { ...guard, FILE: file }, WRITE_FILE);
     await runChange(remote, valid, writeScript, content, `write ${file}`);
   }
 
-  // 2. Stream secrets via stdin into memory and deploy the Swarm stack with --prune.
+  // 2. Stream secrets via stdin into memory and deploy the Swarm stack: with --prune, but for a
+  // stage, whose file leaves out what it must not change. Swarm refuses an update of a service it
+  // is changing itself at that moment ("update out of sequence"), so that is tried again.
   const deployScript = buildScript(
     "swarm-deploy",
-    { ...guard, STACK_NAME: valid.stackName, STACK_FILE: valid.stackFilePath },
+    { ...guard, STACK_NAME: valid.stackName, STACK_FILE: stackFile },
     `${SWARM_GUARD}
 while IFS='	' read -r _k _b64; do
   [ -n "$_k" ] || continue
@@ -1031,9 +1207,26 @@ while IFS='	' read -r _k _b64; do
   export "$_k=$_v"
 done
 unset _k _b64 _v
-docker stack deploy -c "$STACK_FILE" --with-registry-auth --prune --resolve-image always "$STACK_NAME"
+_try=1
+until _out="$(docker stack deploy -c "$STACK_FILE" --with-registry-auth${stage === undefined ? " --prune" : ""} --resolve-image always "$STACK_NAME" 2>&1)"; do
+  case "$_out" in *"update out of sequence"*) ;; *) _try=${DEPLOY_TRIES} ;; esac
+  if [ "$_try" -ge ${DEPLOY_TRIES} ]; then
+    printf '%s\\n' "$_out" >&2
+    exit 1
+  fi
+  _try=$((_try + 1))
+  sleep 3
+done
 `,
   );
-  await runChange(remote, valid, deployScript, envStdin, `deploy Swarm stack "${valid.stackName}"`);
+  await runChange(
+    remote,
+    valid,
+    deployScript,
+    envStdin,
+    stage === undefined
+      ? `deploy Swarm stack "${valid.stackName}"`
+      : `deploy ${stage === "before" ? "the data services" : "the release command"} of Swarm stack "${valid.stackName}"`,
+  );
   return { action: "deploy", stackName: valid.stackName };
 }

@@ -164,7 +164,9 @@ describe.skipIf(SKIP !== undefined)("an app on the user's own Swarm", () => {
     };
     await until("v2's update to end", () => (state() === "completed" ? true : undefined));
     expect(await version()).toMatchObject({ status: "pass" });
-    await provision(nodes.build("broken"));
+    await expect(provision(nodes.build("broken"))).rejects.toThrow(
+      /it doesn't run as it should\. app: its last update failed, so Swarm went back/,
+    );
     await until("Swarm to go back", () => (state() === "rollback_completed" ? true : undefined), 8);
     const back = await version();
     expect(back).toMatchObject({ status: "fail" });

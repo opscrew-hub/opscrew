@@ -8,9 +8,11 @@ import { listText } from "@opscrew/core";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import {
+  longRunning,
   ownSwarmStack,
   parseSwarmReplicas,
   readOwnSwarmPin,
+  SWARM_UNFINISHED,
   swarmVersionDifferences,
 } from "../own/swarm";
 import { connectOwnServer } from "../shared/own-server";
@@ -104,7 +106,7 @@ export async function ownSwarmDrift(
       });
     } else {
       const services = facts.services.filter((s) => s.stack === stackName);
-      for (const svc of services) {
+      for (const svc of longRunning(plan, services)) {
         const parsed = parseSwarmReplicas(svc.replicas);
         if (parsed === undefined || parsed.desired === 0 || parsed.running < parsed.desired) {
           differences.push({
@@ -115,7 +117,7 @@ export async function ownSwarmDrift(
           });
         }
       }
-      const versions = await swarmServiceVersions(session.remote, stackName);
+      const versions = longRunning(plan, await swarmServiceVersions(session.remote, stackName));
       const { differences: other, updating } = swarmVersionDifferences(
         stackName,
         versions,
@@ -126,6 +128,14 @@ export async function ownSwarmDrift(
           area: "app",
           title: "Version on the Swarm",
           detail,
+          restoredByProvision: true,
+        });
+      }
+      if (pin?.unfinished === true) {
+        differences.push({
+          area: "app",
+          title: "Unfinished deploy",
+          detail: SWARM_UNFINISHED,
           restoredByProvision: true,
         });
       }

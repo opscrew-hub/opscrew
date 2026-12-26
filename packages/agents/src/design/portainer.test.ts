@@ -470,7 +470,9 @@ describe("runDesign on a Docker Swarm in Portainer (FR-7513)", () => {
     // One that ran with a single login before keeps it.
     await writeArtifact("plan", deps.paths.files.plan, {
       ...plan,
-      services: plan.services.map((service) => ({ ...service, options: {} })),
+      services: plan.services.map((service) =>
+        service.kind === "postgres" ? { ...service, options: {} } : service,
+      ),
     });
     expect(serviceOf((await runDesign(deps)).plan, "postgres")?.options).toEqual({});
   });

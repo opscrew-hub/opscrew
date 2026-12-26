@@ -14,6 +14,7 @@ import {
   type DeployPlan,
   DeviceNameSchema,
   type PlanService,
+  type PostgresExtension,
   poolerName,
   postgresExtensions,
   postgresLogins,

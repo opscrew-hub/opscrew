@@ -1,8 +1,9 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { OpsCrewError } from "@opscrew/core";
-import { type DeployPlan, readArtifact } from "@opscrew/plan-schema";
+import { type DeployPlan, DeployPlanSchema, readArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { parse } from "yaml";
 import { requireServerTarget } from "../addons/settings";
 import { runAdvise } from "../advise/run";
 import { runDestroy } from "../destroy/run";
@@ -211,10 +212,10 @@ describe("provision onto the user's own Swarm, from the repository to the stack 
     app.update = "rollback_completed";
     const back = await stack();
     expect(back).toMatchObject({ status: "fail" });
-    expect(back?.detail).toContain(
+    expect(back?.message).toContain(
       "app runs sha256:bbbbbbbbbbbb, not the approved sha256:aaaaaaaaaaaa",
     );
-    expect(back?.detail).toContain("Swarm went back to the version before");
+    expect(back?.message).toContain("Swarm went back to the version before");
     expect(await drift()).toContain("app runs sha256:bbbbbbbbbbbb");
     // The right image, half-way: also not what was approved.
     app.image = approved;
@@ -310,5 +311,125 @@ describe("provision onto the user's own Swarm, from the repository to the stack 
     expect(s.handler.requests).toEqual([]);
     expect(s.github.pulls).toEqual([]);
     await expect(readFile(join(s.root, WORKFLOW), "utf8")).rejects.toThrow();
+  });
+
+  describe("with a one-time setup and a release command", () => {
+    /** `ownSwarmPlan()` whose database has its two logins, and the app a release command. */
+    const releasing = () => {
+      const plan = ownSwarmPlan();
+      return DeployPlanSchema.parse({
+        ...plan,
+        app: { ...plan.app, releaseCommand: "node migrate.js" },
+        services: plan.services.map((service) =>
+          service.kind === "postgres" ? { ...service, options: { logins: "separate" } } : service,
+        ),
+      });
+    };
+    /** The app's repository with its workflow merged and an image built, and nothing on the Swarm. */
+    async function ready() {
+      const s = await project(releasing());
+      const services = { ...s.services, sleep: async () => undefined };
+      const { branch = "" } = await runProvision(s.deps, { services });
+      await s.git(s.root, "checkout", "main");
+      await s.git(s.root, "merge", branch);
+      await s.git(s.root, "push", "origin", "main");
+      built(s.github);
+      s.handler.requests.length = 0;
+      const provision = () => runProvision(s.deps, { services });
+      const deploys = () =>
+        s.manager.calls
+          .map(({ command }) =>
+            /^STACK_FILE='[^']*\/([^']+)'$/m.exec(command.replaceAll("'\\''", "'")),
+          )
+          .flatMap((match) => (match?.[1] === undefined ? [] : [match[1]]));
+      return { ...s, provision, deploys };
+    }
+
+    it("runs the setup, then the release command with the owner's login, then starts the app", async () => {
+      const s = await ready();
+      expect(await s.provision()).toMatchObject({ stackApplied: true });
+      expect(s.deploys()).toEqual([
+        "swarm-stack.before.yaml",
+        "swarm-stack.release.yaml",
+        "swarm-stack.yaml",
+      ]);
+      const file = (name: string) => {
+        const text = s.manager.files.get(`/srv/apps/shop/${name}`) ?? "";
+        return Object.entries(
+          (parse(text) as { services: Record<string, { environment?: object }> }).services,
+        );
+      };
+      const names = (name: string) => file(name).map(([service]) => service);
+      expect(names("swarm-stack.before.yaml")).toEqual(["db", "db-init", "release"]);
+      expect(names("swarm-stack.release.yaml")).toEqual(["release"]);
+      // Only the running command has the owner's login; at rest, and in the app, nothing has.
+      const holders = ["swarm-stack.before.yaml", "swarm-stack.release.yaml", "swarm-stack.yaml"]
+        .flatMap((name) =>
+          file(name).map(([service, spec]) => ({ at: `${name} ${service}`, spec })),
+        )
+        .filter(({ spec }) => JSON.stringify(spec).includes("app_owner"))
+        .map(({ at }) => at)
+        .filter((at) => !at.includes(" db"));
+      expect(holders).toEqual(["swarm-stack.release.yaml release"]);
+      // The approval names every file and what runs with which login.
+      const asked = s.handler.requests.find(({ kind }) => kind === "host-apply")?.details ?? "";
+      expect(asked).toContain(
+        "the release command `node migrate.js` runs once in the new image, with the login that owns the database (app_owner)",
+      );
+      expect(asked).toContain("/srv/apps/shop/swarm-stack.release.yaml");
+      // The next deploy's run is a new one, so both run again.
+      expect(s.manager.services.get("db-init")?.env.OPSCREW_RUN).toBe("1");
+      await s.provision();
+      expect(s.manager.services.get("db-init")?.env.OPSCREW_RUN).toBe("2");
+      const checks = await verifyOwnSwarmStack(s.deps, releasing(), { own: s.services.own });
+      expect(checks.filter(({ status }) => status !== "pass")).toEqual([]);
+    });
+
+    it("starts no new version when the release command fails, and shows its output without secrets", async () => {
+      const s = await ready();
+      await s.provision();
+      const before = s.manager.services.get("app");
+      const password = s.manager.services.get("db")?.env.OPSCREW_OWNER_PASSWORD ?? "";
+      expect(password).not.toBe("");
+      s.manager.ends.set("release", { state: "failed", exit: 3 });
+      s.manager.output.set("release", `could not log in with ${password}\ncolumn exists`);
+      s.manager.calls.length = 0;
+      const error = (await s.provision().catch((e: unknown) => e)) as OpsCrewError;
+      expect(error.message).toContain(
+        "The release command `node migrate.js` failed with exit code 3.",
+      );
+      expect(error.message).toContain("the previous one keeps serving");
+      expect(error.message).toContain("column exists");
+      expect(error.message).not.toContain(password);
+      // The stack rests again without the owner's login, and the app wasn't touched.
+      expect(s.deploys()).toEqual([
+        "swarm-stack.before.yaml",
+        "swarm-stack.release.yaml",
+        "swarm-stack.before.yaml",
+      ]);
+      expect(s.manager.services.get("release")?.env).toMatchObject({ OPSCREW_RELEASE: "skip" });
+      expect(s.manager.services.get("app")).toBe(before);
+      const drift = await runDrift(s.deps, { services: { own: s.services.own } });
+      expect(JSON.stringify(drift)).toContain("stopped before the app's new version");
+    });
+
+    it("stops a release command that doesn't end, and says so", async () => {
+      const s = await ready();
+      s.manager.ends.set("release", { state: "running", exit: 0 });
+      const error = (await s.provision().catch((e: unknown) => e)) as OpsCrewError;
+      expect(error.message).toContain("didn't finish within 60 minutes, so it was stopped");
+      expect(error.message).toContain("The app was not started.");
+      expect(s.manager.services.has("app")).toBe(false);
+    });
+
+    it("runs no release command when the one-time setup fails", async () => {
+      const s = await ready();
+      s.manager.ends.set("db-init", { state: "failed", exit: 1 });
+      s.manager.output.set("db-init", "db has event triggers");
+      await expect(s.provision()).rejects.toThrow(
+        /The one-time setup of db failed.*The app was not started\.[\s\S]*event triggers/,
+      );
+      expect(s.deploys()).toEqual(["swarm-stack.before.yaml"]);
+    });
   });
 });

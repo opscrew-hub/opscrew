@@ -5,6 +5,7 @@
  * the stack waits until its task has ended.
  */
 import type { PlanService } from "@opscrew/plan-schema";
+import { IMAGES } from "../pins";
 import { composeLiteral, serviceLogging, shellQuote } from "../runtime/services";
 import type { ServiceInitStep } from "../workflow/switch";
 
@@ -12,6 +13,9 @@ import type { ServiceInitStep } from "../workflow/switch";
 export function swarmInitService(service: string): string {
   return `${service}-init`;
 }
+
+/** The service that runs the app's release command. */
+export const SWARM_RELEASE_SERVICE = "release";
 
 /** What tells one run of a one-shot service from the next: Swarm starts it again on a new value. */
 export const SWARM_RUN_VARIABLE = "OPSCREW_RUN";
@@ -111,5 +115,61 @@ export function swarmInit(
     logging: serviceLogging(),
     deploy: oneShotDeploy(`${service.memoryMb}M`, options.dataNodeId),
     networks: ["internal"],
+  };
+}
+
+/** The memory limit of an idle {@link SWARM_RELEASE_SERVICE}, which runs `/bin/true`. */
+const IDLE_MEMORY_MB = 16;
+
+/** How long a stopped release command may take to end by itself. */
+const RELEASE_STOP_GRACE_SECONDS = 30;
+
+/**
+ * `release` at rest: the pinned curl image runs `/bin/true`. A stack keeps this service so that the
+ * command's output stays readable; it holds no password, and no later change of the stack can run
+ * the command again.
+ */
+export function swarmReleaseIdle(run: string, dataNodeId: string): Record<string, unknown> {
+  return {
+    image: IMAGES.curl.ref,
+    entrypoint: ["/bin/true"],
+    environment: { OPSCREW_RELEASE: "skip", [SWARM_RUN_VARIABLE]: run },
+    cap_drop: ["ALL"],
+    logging: serviceLogging(),
+    deploy: oneShotDeploy(`${IDLE_MEMORY_MB}M`, dataNodeId),
+    networks: ["internal"],
+  };
+}
+
+/**
+ * `release` with the app's release command: the new image, `app` (what a container of it gets:
+ * its environment, volumes and capabilities) and the owner's logins (`owner`, the catalog's
+ * `releaseVariables`), which no other service of the stack has. Pinned to `dataNodeId` when the app
+ * keeps data in volumes there.
+ */
+export function swarmRelease(
+  app: { image: string; environment: Record<string, string | null> } & Record<string, unknown>,
+  options: {
+    start: { entrypoint?: string[]; command: string[] };
+    owner: Record<string, string>;
+    run: string;
+    memoryMb: number;
+    dataNodeId: string | undefined;
+  },
+): Record<string, unknown> {
+  return {
+    ...app,
+    environment: {
+      ...app.environment,
+      ...options.owner,
+      OPSCREW_RELEASE: "run",
+      [SWARM_RUN_VARIABLE]: options.run,
+    },
+    ...options.start,
+    healthcheck: { disable: true },
+    logging: serviceLogging(),
+    stop_grace_period: `${RELEASE_STOP_GRACE_SECONDS}s`,
+    deploy: oneShotDeploy(`${options.memoryMb}M`, options.dataNodeId),
+    networks: ["edge", "internal"],
   };
 }

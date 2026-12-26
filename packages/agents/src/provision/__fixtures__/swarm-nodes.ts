@@ -24,9 +24,19 @@ const LOGIN = "opscrew-test";
  */
 const WEB = `set -eu
 [ "$VERSION" != broken ] || exit 1
-until psql "$DATABASE_URL" -qc "create table if not exists starts(kind text, version text, login text, at timestamptz default now())" 2>/dev/null; do sleep 1; done
+until psql "$DATABASE_URL" -qc "select 1 from starts limit 1" >/dev/null 2>&1 || psql "$DATABASE_URL" -qc "$STARTS" 2>/dev/null; do sleep 1; done
 psql "$DATABASE_URL" -qc "insert into starts(kind, version, login) values ('web', '$VERSION', current_user)"
 exec nc -lk -p "$PORT" -e /app/answer.sh
+`;
+/**
+ * The release command: makes the table the app writes to, as the app's own login can't, and writes
+ * itself there. The version `bad-release` fails after that.
+ */
+const MIGRATE = `set -eu
+echo "migrating to $VERSION"
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -qc "$STARTS"
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -qc "insert into starts(kind, version, login) values ('release', '$VERSION', current_user)"
+if [ "$VERSION" = bad-release ]; then echo "column exists" >&2; exit 3; fi
 `;
 const ANSWER = `#!/bin/sh
 while IFS= read -r line; do [ "\${#line}" -gt 1 ] || break; done
@@ -35,7 +45,8 @@ printf 'HTTP/1.1 200 OK\\r\\nContent-Length: %s\\r\\nConnection: close\\r\\n\\r\
 const DOCKERFILE = `FROM ${IMAGES.postgres.ref}
 ARG VERSION
 ENV VERSION=$VERSION
-COPY --chmod=755 web.sh answer.sh /app/
+ENV STARTS="create table if not exists starts(kind text, version text, login text, at timestamptz default clock_timestamp())"
+COPY --chmod=755 web.sh migrate.sh answer.sh /app/
 USER postgres
 ENTRYPOINT []
 CMD ["sh", "/app/web.sh"]
@@ -111,6 +122,7 @@ export async function swarmNodes(): Promise<SwarmNodes> {
     const files = {
       "make.sh": `openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=ghcr.io -addext subjectAltName=DNS:ghcr.io -keyout /srv/key.pem -out /srv/cert.pem 2>/dev/null`,
       "web.sh": WEB,
+      "migrate.sh": MIGRATE,
       "answer.sh": ANSWER,
       Dockerfile: DOCKERFILE,
     };
@@ -173,7 +185,7 @@ export async function swarmNodes(): Promise<SwarmNodes> {
       on(node, [...command, "login", "ghcr.io", "--username", LOGIN, "--password-stdin"], password);
     signIn(names.worker, builder);
     on(names.worker, ["mkdir", "-p", "/srv/app"]);
-    for (const file of ["Dockerfile", "web.sh", "answer.sh"]) {
+    for (const file of ["Dockerfile", "web.sh", "migrate.sh", "answer.sh"]) {
       docker(["cp", join(dir, file), `${names.worker}:/srv/app/${file}`]);
     }
 

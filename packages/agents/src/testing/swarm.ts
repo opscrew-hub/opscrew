@@ -20,6 +20,9 @@ export function ownSwarmPlan() {
   });
 }
 
+/** The id of the one task the fake manager has for the service `name`. */
+const taskId = (name: string) => name.replaceAll(/[^a-z0-9]/g, "0").padEnd(25, "0");
+
 /** What the fake manager runs for one service of the stack. */
 export interface FakeSwarmService {
   image: string;
@@ -28,6 +31,8 @@ export interface FakeSwarmService {
   replicas: string;
   /** Swarm's `UpdateStatus.State`; undefined as after a create. */
   update?: string;
+  /** For a service that runs once: how its task ended. */
+  ended?: { state: string; exit: number; error?: string };
 }
 
 /**
@@ -42,6 +47,13 @@ export class FakeSwarmManager {
   readonly files = new Map<string, string>();
   /** The stack's services by their name in the stack; empty without a stack. */
   readonly services = new Map<string, FakeSwarmService>();
+  /**
+   * How the task of a service that runs once ends, by its name: `complete` unless a test says
+   * otherwise; `running` for one that never ends.
+   */
+  readonly ends = new Map<string, { state: string; exit: number; error?: string }>();
+  /** What `docker service logs` answers for the task of a service, by the service's name. */
+  readonly output = new Map<string, string>();
   readonly remote: RemoteExec = {
     host: OWN_IPV4,
     run: async (command, options) => {
@@ -63,7 +75,15 @@ export class FakeSwarmManager {
     if (script.includes("swarm-image-access")) return `${this.access}\n`;
     if (script.includes("id -u")) return "0\n";
     if (script.includes("swarm-write-file")) this.files.set(param("FILE"), input);
-    if (script.includes("swarm-deploy")) this.#deploy(param("STACK_FILE"), input);
+    if (script.includes("swarm-deploy")) {
+      this.#deploy(param("STACK_FILE"), input, script.includes("--prune"));
+    }
+    const logs = /^docker service logs --raw --tail \d+ (\w+) /.exec(script)?.[1];
+    if (logs !== undefined) {
+      const name = [...this.services.keys()].find((one) => taskId(one) === logs) ?? "";
+      return this.output.get(name) ?? "";
+    }
+    if (script.includes("swarm-state")) return this.#state(stack);
     if (script.includes("swarm-remove")) {
       this.services.clear();
       this.files.clear();
@@ -109,8 +129,29 @@ export class FakeSwarmManager {
     ].join("\n");
   }
 
-  /** `docker stack deploy --prune` of the file `path` with the values on `input`. */
-  #deploy(path: string, input: string): void {
+  /** Each service with one task of its present settings. */
+  #state(stack: string): string {
+    const lines = [...this.services].flatMap(([name, { env, update, ended, replicas }]) => [
+      `service ${JSON.stringify({
+        name: `${stack}_${name}`,
+        replicas: Number(replicas.split("/")[1]),
+        update: update ?? "",
+        run: env.OPSCREW_RUN ?? "",
+      })}`,
+      "spec now",
+      `task ${JSON.stringify({
+        id: taskId(name),
+        state: ended?.state ?? "running",
+        exit: ended === undefined || ended.state === "running" ? null : ended.exit,
+        error: ended?.error ?? "",
+      })}`,
+      "made now",
+    ]);
+    return [...lines, "end"].join("\n");
+  }
+
+  /** `docker stack deploy` of the file `path` with the values on `input`. */
+  #deploy(path: string, input: string, prune: boolean): void {
     const values = new Map(
       input
         .split("\n")
@@ -123,10 +164,14 @@ export class FakeSwarmManager {
     const { services } = parse(this.files.get(path) ?? "") as {
       services: Record<
         string,
-        { image: string; environment?: Record<string, string | null>; deploy: { replicas: number } }
+        {
+          image: string;
+          environment?: Record<string, string | null>;
+          deploy: { replicas: number; restart_policy: { condition: string } };
+        }
       >;
     };
-    this.services.clear();
+    if (prune) this.services.clear();
     for (const [name, { image, environment, deploy }] of Object.entries(services)) {
       const env = Object.entries(environment ?? {}).flatMap(([key, text]): [string, string][] => {
         const value =
@@ -135,11 +180,15 @@ export class FakeSwarmManager {
             : text.replaceAll(/\$\{(\w+)\}/g, (_, variable) => values.get(variable) ?? "");
         return value === undefined ? [] : [[key, value]];
       });
-      const { replicas } = deploy;
+      const { replicas, restart_policy } = deploy;
+      const once = restart_policy.condition === "none";
+      const idle = Object.fromEntries(env).OPSCREW_RELEASE === "skip";
+      const complete = { state: "complete", exit: 0 };
       this.services.set(name, {
         image,
         env: Object.fromEntries(env),
-        replicas: `${replicas}/${replicas}`,
+        replicas: `${once ? 0 : replicas}/${replicas}`,
+        ...(once ? { ended: idle ? complete : (this.ends.get(name) ?? complete) } : {}),
       });
     }
   }

@@ -2,12 +2,21 @@ import {
   inspectSwarmHost,
   swarmServiceVersions,
   swarmStackName,
+  swarmStackState,
 } from "@opscrew/connector-ssh-host";
 import type { CheckResult } from "@opscrew/contracts";
 import { listText } from "@opscrew/core";
+import { swarmOneShots } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
-import { parseSwarmReplicas, readOwnSwarmPin, swarmVersionDifferences } from "../own/swarm";
+import {
+  longRunning,
+  parseSwarmReplicas,
+  readOwnSwarmPin,
+  SWARM_UNFINISHED,
+  swarmVersionDifferences,
+} from "../own/swarm";
+import { oneShotResults } from "../own/swarm-stages";
 import type { OwnServerServices } from "../provision/types";
 import { checkResult, summarizeChecks } from "../shared";
 import { connectOwnServer } from "../shared/own-server";
@@ -123,7 +132,7 @@ export async function verifyOwnSwarmStack(
   }
 
   const services = facts.services.filter((s) => s.stack === stackName);
-  const unhealthy = services.filter((s) => {
+  const unhealthy = longRunning(plan, services).filter((s) => {
     const parsed = parseSwarmReplicas(s.replicas);
     return parsed === undefined || parsed.desired === 0 || parsed.running < parsed.desired;
   });
@@ -152,7 +161,7 @@ export async function verifyOwnSwarmStack(
     );
   }
 
-  const versions = await swarmServiceVersions(session.remote, stackName);
+  const versions = longRunning(plan, await swarmServiceVersions(session.remote, stackName));
   const { differences, updating } = swarmVersionDifferences(stackName, versions, pin?.image);
   const title = "Version on the Swarm";
   if (differences.length > 0) {
@@ -185,6 +194,24 @@ export async function verifyOwnSwarmStack(
         ? "No update of a service failed."
         : "The app's services run the version of the last approved deploy, and no update of a service failed.";
     checks.push(checkResult("swarm-version", title, "info", "pass", what));
+  }
+
+  if (swarmOneShots(plan).length > 0) {
+    const state = (await swarmStackState(session.remote, stackName)) ?? [];
+    const failed = oneShotResults(plan, stackName, state).filter(({ ok }) => !ok);
+    const stopped = [
+      ...(pin?.unfinished === true ? [SWARM_UNFINISHED] : []),
+      ...failed.map(({ text }) => `${text}.`),
+    ];
+    const setup = "One-time setup and release command";
+    checks.push(
+      stopped.length > 0
+        ? checkResult("swarm-setup", setup, "high", "fail", stopped.join(" "), {
+            remediation:
+              "`opscrew logs --service <name>` shows what it said. Fix it, then run `opscrew provision` again.",
+          })
+        : checkResult("swarm-setup", setup, "info", "pass", "Each one-time setup is done."),
+    );
   }
 
   return checks;
