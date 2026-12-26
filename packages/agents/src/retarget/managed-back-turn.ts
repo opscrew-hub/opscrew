@@ -39,6 +39,7 @@ import {
 } from "./managed-turn";
 import { moveOf, saveMove, waitsOf } from "./session";
 import { moveSide } from "./sides";
+import { ABORT_COMMAND } from "./texts";
 import {
   asOpsCrewError,
   audited,

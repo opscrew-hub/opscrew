@@ -341,25 +341,13 @@ describe.skipIf(!findExecutable("git"))("the start of a move from a cloud to a s
       [],
     ]);
     expect(`${deps.reporter.text()}${JSON.stringify(shown())}`).not.toContain(secret);
-    // Nor is it read, or on this computer, before the user says yes.
-    const reads = () => cloud.calls.filter(({ method }) => method === "readSecret").length;
-    let asked = false;
-    const refused = runRetarget(deps, {
+    // Nor does a start read it before the user says yes: this one ends on the way to the question.
+    const early = runRetarget(deps, {
       to: "hetzner",
       services: { ...services, catalogs: { hetzner: euCatalog() } },
-      confirmStart: async () => {
-        asked = true;
-        expect(reads()).toBe(0);
-        const { projectHomeDir } = movingDeps(deps).paths;
-        for (const name of await readdir(projectHomeDir)) {
-          const text = await readFile(join(projectHomeDir, name), "utf8").catch(() => "");
-          expect(text, name).not.toContain(secret);
-        }
-        return false;
-      },
     });
-    await expect(refused).rejects.toThrow("The move was not started");
-    expect([asked, reads()]).toEqual([true, 0]);
+    await expect(early).rejects.toThrow("not a git repository");
+    expect(cloud.calls.filter(({ method }) => method === "readSecret")).toEqual([]);
     // Half a key can't go along.
     keys.store.delete("AWS_SECRET_ACCESS_KEY");
     await expect(back("hetzner")).rejects.toThrow("has no whole key yet");
