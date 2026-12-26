@@ -36,7 +36,7 @@ import { gitClient } from "../shared/github";
 import { portainerClientFor } from "../shared/portainer-stacks";
 import { hidePortainerAddress } from "../shared/server-address";
 import { partlyChanged, placeOf, readStopped, stackContainers } from "../snapshot/portainer";
-import { withAppRecord } from "./app-values";
+import { isAppName, withAppRecord } from "./app-values";
 import {
   boundHash,
   type DockerRotation,
@@ -139,7 +139,15 @@ export async function rotatePortainerServices(
   options: DockerRotationOptions & { services?: PortainerRotationServices } = {},
 ): Promise<DockerRotation | DockerUndo> {
   requireNoCloudflareMove(plan);
-  const { environmentId } = portainerTarget(plan.target);
+  const { environmentId, swarm } = portainerTarget(plan.target);
+  // Its containers aren't Compose's, so a service would seem not to run.
+  if (swarm === true && options.undo !== true && !names.every(isAppName)) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `${plan.app.name} runs on a Docker Swarm ${WHERE}, where OpsCrew can't change a service's password yet. Nothing was changed.`,
+      { hint: "There is no way through OpsCrew yet. On a server without Swarm there is." },
+    );
+  }
   const stack = portainerStackName(plan);
   // The rotation never asks for the app's values: one missing shows as a change of the stack.
   const { askEnv: _ask, askEnvBatch: _askBatch, ...provision } = options.services?.provision ?? {};

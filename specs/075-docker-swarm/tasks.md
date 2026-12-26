@@ -34,6 +34,7 @@
   - T7508, after T7506 and T7511;
   - T7512, last.
 - **Next release:** T7513, then T7507.
+- **#619:** T7517, then T7518, T7519 and T7520, then T7521.
 
 ## Wave 1: specification
 
@@ -226,3 +227,39 @@
       server;
     - the data node recorded, and a plan whose node differs refused (L1);
     - more than one manager handled as T7513 decides.
+
+## Release commands and one-time setups (#619)
+
+The design is in `plan.md`, "Release commands and one-time setups (#619)"; the evidence in
+`research.md`, R5.
+
+- [ ] T7517 [US3] The own Swarm runs the app's image
+  - **Accept:**
+    - the environment's workflow builds, scans and pushes the image and has no login to the Swarm;
+    - provision deploys the newest image by its digest, only when its own record says that this
+      repository's workflow built it from the environment's branch;
+    - the apply and the destroy are recorded; status, verify and drift compare the running image with
+      the approved one; a private image is checked before the approval.
+  - **Verify:** `pnpm --filter @opscrew/agents exec vitest run src/provision/own-swarm`, with
+    `OPSCREW_DOCKER_TESTS=1` for the container tests.
+- [ ] T7518 [US1] The one-time setups on a Swarm
+  - **Accept:** a new app gets PostgreSQL's two logins, extensions and MongoDB's replica set, as on a
+    server, from `<service>-init`; it is safe to repeat; an app with one login keeps it and is told how
+    to get two; a plan without a setup renders the same bytes as before.
+  - **Verify:** `pnpm --filter @opscrew/iac-templates exec vitest run src/swarm`.
+- [ ] T7519 [US3] The release command on the own Swarm
+  - **Accept:** one approval covers every stack file; the command runs once with the owner's login
+    after the setups and before the new version; when it fails, the old version keeps serving and
+    provision shows its output, redacted; the app never gets the owner's password; "Deployed" is said
+    only once every service is healthy.
+  - **Verify:** as T7517.
+- [ ] T7520 [US2] The release command on a Swarm in Portainer
+  - **Accept:** the deploy job sends the stages and learns their state from the site; `stamp` never
+    writes, prints or stores an answer of Docker's; every wait and repeat is bounded; a rollback skips
+    both stages; design refuses a release command without a site GitHub can reach; drift names a stack
+    that rests between stages.
+  - **Verify:** `pnpm --filter @opscrew/iac-templates exec vitest run src/swarm src/workflow src/portainer-target`.
+- [ ] T7521 The guide, the ADRs and the live checks
+  - **Accept:** `docs/guide/docker-swarm.md`, ADR 0012 and ADR 0045 say what was built; what only a
+    live run can show is in `docs/e2e-coverage.md`.
+  - **Verify:** `pnpm lint`.

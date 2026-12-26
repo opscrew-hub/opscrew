@@ -13,6 +13,7 @@ import { remoteWith } from "./__fixtures__/remote";
 import {
   builderBranch,
   builderCicd,
+  builtOnPush,
   defaultBranchOf,
   matchBranches,
   remoteEnvironmentBranches,
@@ -328,5 +329,14 @@ describe("builderBranch", () => {
     }
     const error = await failure(builderBranch(environmentPaths(deps.paths, "a"), a));
     expect(error.message).toContain("it is promoted along a ← b ← a, and a comes round again");
+  });
+});
+
+describe("builtOnPush", () => {
+  it("says that a push deploys, but on the user's own Docker Swarm only builds (#619)", () => {
+    expect(builtOnPush("main", false)).toBe("built and deployed on each push to main");
+    expect(builtOnPush("main", true)).toBe(
+      "built on each push to main, and goes live when you run `opscrew provision`",
+    );
   });
 });
