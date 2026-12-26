@@ -357,7 +357,9 @@ describe.skipIf(!IT_ENABLED)("what a plan on Google Cloud does (#540)", () => {
       // The next plan doesn't name the address again, and keeps it.
       const next = await tofuPlan(files(size, false), applied(plan));
       for (const name of ["google_compute_instance.app", "google_compute_address.app"]) {
-        expect([name, ...(does(next, name).actions ?? [])]).toEqual([name, "no-op"]);
+        const { actions = [], fields, before, after } = does(next, name);
+        const differ = fields.map((one) => [one, before?.[one], after?.[one]]);
+        expect({ name, actions, differ }).toEqual({ name, actions: ["no-op"], differ: [] });
       }
     }
   }, 600_000);
