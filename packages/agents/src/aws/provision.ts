@@ -103,6 +103,7 @@ import { AWS_RENDERED_FILES, removedText, removeUnrendered } from "../shared/man
 import { deployedResources } from "../shared/managed-place";
 import { managedAppServices } from "../shared/managed-services";
 import { releaseTaskText, serverReleaseText } from "../shared/release-task";
+import { type RunEnd, sayingAtTheEnd } from "../shared/run-end";
 import { isWordPressSite } from "../shared/wordpress-site";
 import { fileRulesInput } from "../snapshot/cloud-files-rules";
 import { deletesOldVersions, fileVersionsText } from "../snapshot/cloud-files-text";
@@ -1299,9 +1300,17 @@ function createdBeforeServerDeploy(summary: PlanSummary): boolean {
  * records plan approved by its own hash. With the domain on Cloudflare and no zone, stops before
  * anything changes.
  */
-export async function runAwsProvision(
+export function runAwsProvision(
   deps: PhaseDeps,
   options: RunAwsProvisionOptions,
+): Promise<AwsProvisionResult> {
+  return sayingAtTheEnd(deps, (end) => provision(deps, options, end));
+}
+
+async function provision(
+  deps: PhaseDeps,
+  options: RunAwsProvisionOptions,
+  end: RunEnd,
 ): Promise<AwsProvisionResult> {
   const plan = options.plan ?? (await readArtifact("plan", deps.paths.files.plan));
   const target = requireAwsTarget(plan);
@@ -1654,6 +1663,8 @@ export async function runAwsProvision(
     planOnly: options.planOnly,
     connector,
     region: target.region,
+    state: planned.state,
+    end,
   });
   if (ec2Compose && createdBeforeServerDeploy(planSummary)) {
     deps.reporter.warn(

@@ -167,6 +167,27 @@ export function samePlace(
     : false;
 }
 
+/** Which state it is: an engine gives each it writes the next serial, and each new one a lineage. */
+export const StateVersionSchema = z.object({
+  lineage: z.string().min(1),
+  serial: z.number().int().nonnegative(),
+});
+export type StateVersion = z.infer<typeof StateVersionSchema>;
+
+/** Which state the root module in `dir` has; `undefined` without one that can be read here. */
+export async function stateVersion(dir: string): Promise<StateVersion | undefined> {
+  const text = await readTextIfExists(path.join(dir, "terraform.tfstate"));
+  try {
+    return StateVersionSchema.safeParse(JSON.parse(text ?? "{}")).data;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Whether both are the same state: never for one that isn't known. */
+export const sameState = (one: StateVersion | undefined, other: StateVersion | undefined) =>
+  one !== undefined && one.lineage === other?.lineage && one.serial === other.serial;
+
 /** The state beside the plan's infrastructure files; empty without one that can be read here. */
 async function readState(paths: Pick<PhaseDeps["paths"], "root">, plan: Pick<DeployPlan, "infra">) {
   const text = await readTextIfExists(stateFile(paths, plan));

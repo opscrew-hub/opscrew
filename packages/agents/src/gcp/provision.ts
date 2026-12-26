@@ -69,6 +69,7 @@ import {
 import { GCP_RENDERED_FILES, removedText, removeUnrendered } from "../shared/managed-files";
 import { placeOf } from "../shared/managed-place";
 import { releaseTaskText, serverReleaseText } from "../shared/release-task";
+import { type RunEnd, sayingAtTheEnd } from "../shared/run-end";
 import { fileRulesInput } from "../snapshot/cloud-files-rules";
 import { deletesOldVersions, fileVersionsText } from "../snapshot/cloud-files-text";
 import { planFileKey, writeFileKey } from "./file-key";
@@ -287,9 +288,17 @@ function syncGcpDns(
  * approved by its own hash. With the domain on Cloudflare and no zone, stops before anything
  * changes.
  */
-export async function runGcpProvision(
+export function runGcpProvision(
   deps: PhaseDeps,
   options: RunGcpProvisionOptions,
+): Promise<GcpProvisionResult> {
+  return sayingAtTheEnd(deps, (end) => provision(deps, options, end));
+}
+
+async function provision(
+  deps: PhaseDeps,
+  options: RunGcpProvisionOptions,
+  end: RunEnd,
 ): Promise<GcpProvisionResult> {
   const plan = options.plan ?? (await readArtifact("plan", deps.paths.files.plan));
   const target = requireGcpTarget(plan);
@@ -500,6 +509,8 @@ export async function runGcpProvision(
     planOnly: options.planOnly,
     connector,
     region: target.region,
+    state: planned.state,
+    end,
   });
   await requireProject(deps, plan, planSummary.planJson);
 

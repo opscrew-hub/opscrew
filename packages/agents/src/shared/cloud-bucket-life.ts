@@ -31,9 +31,10 @@ import { COPY_AGAIN, connectedBucket, connectedBucketValue, MANAGED_BUCKET } fro
 import { DATA_TASK_NAME } from "./data-task";
 import { hintOf } from "./errors";
 import { readValidJson } from "./files";
-import { beforeChanges, managedCloudName } from "./managed-cloud";
-import { deployedResources } from "./managed-place";
+import { beforeChanges, managedCloudName, provisionCommand } from "./managed-cloud";
+import { deployedResources, type StateVersion, sameState, stateVersion } from "./managed-place";
 import { planningCopy, removeLeftCopies } from "./planning-copy";
+import type { RunEnd } from "./run-end";
 
 type Connector = Pick<ManagedCloudConnector, "bucket" | "emptyBucket" | "fileStore">;
 type Cloud = "aws" | "azure" | "gcp";
@@ -217,7 +218,11 @@ export interface BucketDrop {
   readonly name: string;
   /** What the approval says of it. */
   readonly text: string;
-  /** Deletes the files, right before the approved plan's apply deletes the bucket. */
+  /**
+   * Deletes the files, right before the approved plan's apply deletes the bucket (Azure deletes them
+   * with it, in the apply). Every end of the run says from then on that they are gone.
+   * @throws OpsCrewError `PLAN_HASH_MISMATCH` when the plan no longer fits the state.
+   */
   empty(hash: string): Promise<void>;
 }
 
@@ -233,7 +238,14 @@ export async function requireBucketKept(
   deps: Pick<PhaseDeps, "audit" | "clock" | "paths" | "redactor" | "reporter">,
   plan: DeployPlan,
   changes: readonly Pick<ResourceChange, "type" | "action" | "name">[],
-  options: { planOnly?: boolean | undefined; connector?: Connector; region?: string } = {},
+  options: {
+    planOnly?: boolean | undefined;
+    connector: Connector;
+    region: string;
+    /** The state the plan was made from. */
+    state: StateVersion | undefined;
+    end: RunEnd;
+  },
 ): Promise<BucketDrop | undefined> {
   const its = cloudOf(plan);
   // Azure's provision names its storage among what its plan deletes.
@@ -244,7 +256,7 @@ export async function requireBucketKept(
   if (lost === undefined) return undefined;
   const cloud = nameOf(plan);
   const name = await appBucketName(deps.paths, plan);
-  const { connector, region, planOnly } = options;
+  const { connector, region, planOnly, state, end } = options;
   const again = lost.action === "replace";
   const kept = again
     ? "A cloud makes a bucket anew when a setting changes that it can't change in place, such as the region. To keep it, put `target.region`, or what else changed under `target`, in opscrew/plan.yaml back as it is in an earlier commit."
@@ -252,8 +264,7 @@ export async function requireBucketKept(
   if (
     again ||
     name === undefined ||
-    region === undefined ||
-    connector?.emptyBucket === undefined ||
+    connector.emptyBucket === undefined ||
     (isManagedCloudTarget(plan.target) && plan.target.components.storage !== undefined)
   ) {
     const message = `This plan ${again ? "replaces" : "deletes"} the app's bucket${name === undefined ? "" : ` ${name}`} on ${cloud}. It holds the app's files, and OpsCrew doesn't do that in a provision. Nothing was changed.`;
@@ -266,14 +277,28 @@ export async function requireBucketKept(
   const at = { plan, connector, region };
   const { emptyBucket } = connector;
   const count = await beforeChanges(deps, () => lossText(deps, at, { name, whose: "app" }));
-  const what = `This design has no bucket for the app, so this plan deletes the app's bucket ${name} on ${cloud} with ${count}. ${goneText(plan)}`;
+  // The app goes on until the apply takes its right to the files away.
+  const meanwhile = `The app can store files until the apply takes its right to them away: one that comes in after OpsCrew deleted the files makes ${cloud} keep the bucket and the apply fail, and another \`opscrew provision\` then deletes both.`;
+  const what = `This design has no bucket for the app, so this plan deletes the app's bucket ${name} on ${cloud} with ${count}. ${goneText(plan)} ${meanwhile}`;
   deps.reporter.warn(`${what} ${kept}`);
   return {
     name,
     text: ` ${what} Type "${name}" to confirm.`,
     empty: async (hash) => {
+      // The engine would refuse the plan too, but only once the files are gone.
+      if (!sameState(state, await stateVersion(path.join(deps.paths.root, plan.infra.dir)))) {
+        throw new OpsCrewError(
+          "PLAN_HASH_MISMATCH",
+          `The infrastructure changed after this plan was made, so OpsCrew deletes no file in ${name}. Nothing was changed.`,
+          {
+            hint: `Run \`${await provisionCommand(deps)}\` again: it plans anew and asks for your approval.`,
+          },
+        );
+      }
       deps.reporter.step(`Deleting the files in ${name}`);
+      end.says({ said: `Some of the files in ${name} may be deleted already.` });
       await erase(deps, { ...at, connector: { emptyBucket } }, name, hash, false);
+      end.says({ said: `The files in ${name} are deleted already.` });
     },
   };
 }
