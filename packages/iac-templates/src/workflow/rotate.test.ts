@@ -496,6 +496,26 @@ const routedEnv = () => {
 };
 const held = () => existsSync(at(".snapshots/.held"));
 
+/**
+ * Each service takes one value only, the one the app that gets the requests was started with. A
+ * `restart` service takes the value of the env file it was created with: no command changes it, so
+ * the fake's `values/` keeps its old one.
+ */
+function expectAppLogsIn(which: "old" | "new"): void {
+  const app = new Map(
+    (routedEnv() ?? "").split("\n").map((line) => line.split("=", 2) as [string, string]),
+  );
+  expect(read(at("app.env"))).toBe(routedEnv());
+  for (const { service, mode } of STEPS) {
+    const takes =
+      mode === "restart"
+        ? lines(`${work}/created/${service}`).map((line) => line.replace(/^SECRET=/, ""))
+        : valid(service);
+    expect(takes, service).toEqual([value(service)[which]]);
+    expect(app.get(`${service.toUpperCase()}_SECRET`), service).toBe(takes[0]);
+  }
+}
+
 /** The server holds the new values everywhere and the old ones nowhere: the rotation is done. */
 function expectRotated(): void {
   const fresh = envFiles("new");
@@ -2356,7 +2376,7 @@ describe.skipIf(!shWorks())("rotate.sh", { timeout: 180_000 }, () => {
         const again = run(args, OLD_RUNS, { plan: own });
         expect(again.status, again.output).toBe(0);
         expect(held()).toBe(false);
-        for (const { service } of STEPS) expect(valid(service)).toEqual([value(service)[which]]);
+        expectAppLogsIn(which);
       },
     );
 
