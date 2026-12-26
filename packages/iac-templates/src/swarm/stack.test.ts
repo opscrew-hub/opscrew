@@ -810,15 +810,15 @@ describe("app.single on Docker Swarm (#623)", () => {
     });
   });
 
-  it("refuses a stop time of 60 seconds or more, both in requireSwarmStackSupport and renderSwarmStack", () => {
-    // 54 + 5 = 59s -> allowed.
-    expect(() => requireSwarmStackSupport(singleSwarmPlan(54), {})).not.toThrow();
-    // 55 + 5 = 60s -> refused.
-    expect(() => requireSwarmStackSupport(singleSwarmPlan(55), {})).toThrow(
+  it("refuses a stop time above 55 seconds, both in requireSwarmStackSupport and renderSwarmStack", () => {
+    // 50 + 5 = 55s -> allowed.
+    expect(() => requireSwarmStackSupport(singleSwarmPlan(50), {})).not.toThrow();
+    // 51 + 5 = 56s -> refused.
+    expect(() => requireSwarmStackSupport(singleSwarmPlan(51), {})).toThrow(
       expect.objectContaining({
         code: "PHASE_PRECONDITION",
-        message: expect.stringContaining("60-second stop time"),
-        hint: expect.stringContaining("to 54 or less"),
+        message: expect.stringContaining("56-second stop time"),
+        hint: expect.stringContaining("to 50 or less"),
       }),
     );
     expect(() => render(singleSwarmPlan(60))).toThrow(/65-second stop time/);

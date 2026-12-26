@@ -295,12 +295,12 @@ function unsupported(
       fix: `rename ${taken.join(", ")} in the app and in ${file} (app.env)`,
     });
   }
-  if (plan.app.single !== undefined && appStopGraceSeconds(plan) >= 60) {
+  if (plan.app.single !== undefined && appStopGraceSeconds(plan) > 55) {
     const grace = appStopGraceSeconds(plan);
-    const maxDrain = Math.max(5, 59 - (grace - plan.deploy.drainSeconds));
+    const maxDrain = Math.max(5, 55 - (grace - plan.deploy.drainSeconds));
     found.push({
-      problem: `app.single with a ${grace}-second stop time (from deploy.drainSeconds: ${plan.deploy.drainSeconds}): Docker Swarm waits at most a minute for the old task to stop`,
-      fix: `lower deploy.drainSeconds in ${file} to ${maxDrain} or less (keeping the stop time under 60 seconds), or remove app.single`,
+      problem: `app.single with a ${grace}-second stop time (from deploy.drainSeconds: ${plan.deploy.drainSeconds}): Docker Swarm waits at most a minute for the old task to stop, so OpsCrew keeps the stop time at 55 seconds or less`,
+      fix: `lower deploy.drainSeconds in ${file} to ${maxDrain} or less (keeping the stop time at 55 seconds or less), or remove app.single`,
     });
   }
   if (image !== undefined && !new RegExp(DIGEST_REF_PATTERN).test(image)) {
@@ -378,31 +378,21 @@ function swarmDeployBlock(
   dataNodeId: string,
 ): Record<string, unknown> {
   const { stopFirst, rollback } = placement;
+  const order = stopFirst ? "stop-first" : "start-first";
+  const rollsBack = !stopFirst || rollback === true;
   return {
     mode: "replicated",
     replicas: placement.replicas,
-    update_config: stopFirst
-      ? rollback
-        ? {
-            parallelism: 1,
-            delay: "10s",
-            failure_action: "rollback",
-            monitor: "30s",
-            order: "stop-first",
-          }
-        : { parallelism: 1, delay: "10s", failure_action: "pause", order: "stop-first" }
-      : {
+    update_config: rollsBack
+      ? {
           parallelism: 1,
           delay: "10s",
           failure_action: "rollback",
           monitor: "30s",
-          order: "start-first",
-        },
-    ...(stopFirst
-      ? rollback
-        ? { rollback_config: { parallelism: 1, order: "stop-first" } }
-        : {}
-      : { rollback_config: { parallelism: 1, order: "start-first" } }),
+          order,
+        }
+      : { parallelism: 1, delay: "10s", failure_action: "pause", order },
+    ...(rollsBack ? { rollback_config: { parallelism: 1, order } } : {}),
     restart_policy: { condition: "any", delay: "5s" },
     resources: { limits: { memory } },
     ...(placement.pinned
