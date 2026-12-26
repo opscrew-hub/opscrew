@@ -4235,18 +4235,39 @@ function declaredGameAgent(
 /**
  * `agent` as a native game's (089, FR-8967): console commands go through the game's tmux session,
  * so an agent kept from a Docker plan takes that console, and RCON stays only with a dialect, for
- * controls. `console: rcon` stays where it was asked for natively (`rconAsked`, #600): in
+ * controls, without `rcon.commands`, which is for Docker (#666). `console: rcon` stays where it was
+ * asked for natively (`rconAsked`, #600): in
  * `game.agent`, or in the native plan before. The plan's schema refuses anything else natively.
  */
 function nativeGameAgent(agent: GameAgent | undefined, rconAsked: boolean): GameAgent | undefined {
-  if (agent === undefined || agent.console === "linuxgsm") return agent;
+  if (agent === undefined) return agent;
+  if (agent.console === "linuxgsm" && agent.rcon?.commands === undefined) return agent;
   if (agent.console === "rcon" && rconAsked) return agent;
   const { rcon, ...rest } = agent;
-  return {
-    ...rest,
-    console: "linuxgsm",
-    ...(rcon?.dialect === undefined ? {} : { rcon }),
-  };
+  if (rcon?.dialect === undefined) return { ...rest, console: "linuxgsm" };
+  const { commands: _commands, ...controls } = rcon;
+  return { ...rest, console: "linuxgsm", rcon: controls };
+}
+
+/**
+ * What design says when it takes `rcon.commands` out of the plan (#666), so console commands stop
+ * bringing back the game's answer: a move to bare metal, or a declared console without it.
+ */
+function droppedRconCommands(
+  previous: DeployPlan,
+  gameServer: DeployPlan["gameServer"],
+  file: string,
+): string[] {
+  const agent = gameServer?.agent;
+  if (previous.gameServer?.agent?.rcon?.commands !== true || agent === undefined) return [];
+  if (agent.rcon?.commands === true || agent.console !== "linuxgsm") return [];
+  const why =
+    gameServer?.runtime === "linuxgsm"
+      ? "it works only in Docker"
+      : `game.console in ${file} replaces the plan's console settings, and game.rcon there doesn't have it. To keep it, set game.rcon with commands: true`;
+  return [
+    `Left out gameServer.agent.rcon.commands, so console commands go through the game's tmux session again and no longer return the game's answer: ${why}.`,
+  ];
 }
 
 /**
@@ -5009,6 +5030,7 @@ function keepPlanSettings(
             "security.wafCustomRules is turned on: where the app was planned before, no probe rule could guard it.",
           ]
         : [];
+    notes.push(...droppedRconCommands(previous, gameServer, declaredFile(previous.app.key)));
     return { plan: kept.data, added: names, notes };
   }
   const portainer = previous.portainer;

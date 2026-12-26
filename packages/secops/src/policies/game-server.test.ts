@@ -720,6 +720,44 @@ describe("evaluateGameServerPolicies with RCON protocols, dialects and controls 
     expect(rule(nativePlan(), "game-server-rcon-port-private")?.message).toContain("loopback");
   });
 
+  it("takes rcon.commands only as true, with console: linuxgsm in Docker, and keeps RCON private there (#666)", () => {
+    const rcon = { port: 25575, passwordVar: "RCON_PASSWORD", commands: true };
+    const agent = {
+      console: "linuxgsm",
+      rcon,
+      allowedActions: ["status", "console-command"],
+      controls: undefined,
+    };
+    const passing = dockerPlan({}, agent);
+    expect(blockingPolicyFailures(evaluateGameServerPolicies(passing))).toEqual([]);
+    expect(rule(passing, "game-server-rcon-combination")?.passed).toBe(true);
+    expect(rule(passing, "game-server-rcon-port-private")?.message).toBe(
+      "RCON's port 25575/tcp is reached only on the game-server agent's private network.",
+    );
+    const publicPorts = [{ port: 25575, protocol: "tcp" }];
+    expect(rule(dockerPlan({ publicPorts }, agent), "game-server-rcon-port-private")?.passed).toBe(
+      false,
+    );
+    expect(
+      rule(dockerPlan({ env: [] }, agent), "game-server-rcon-password-generated")?.passed,
+    ).toBe(false);
+    const dialect = { ...BERCON, commands: true };
+    expect(
+      rule(dockerPlan({}, { rcon: dialect, console: "linuxgsm" }), "game-server-rcon-combination")
+        ?.passed,
+    ).toBe(true);
+    for (const plan of [
+      dockerPlan({}, { ...agent, console: "rcon" }),
+      dockerPlan({}, { ...agent, console: "attach" }),
+      dockerPlan({}, { ...agent, rcon: { ...rcon, commands: false } }),
+      nativePlan({}, { rcon: dialect }),
+    ]) {
+      const result = rule(plan, "game-server-rcon-combination");
+      expect(result).toMatchObject({ passed: false, severity: "critical" });
+      expect(result?.message).toContain("gameServer.agent.rcon.commands takes only true");
+    }
+  });
+
   it("blocks a protocol, dialect and runtime combination outside FR-9101 and FR-9102", () => {
     const cases: Array<[DeployPlan, string]> = [
       [

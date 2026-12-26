@@ -141,6 +141,7 @@ import {
   readDestinationPlan,
 } from "./plans";
 import { buildGameMigrationPreview, formatGameMigrationPreview } from "./preview";
+import { withRconVariable } from "./rcon-commands";
 import {
   type A2SBaselineResult,
   assertNoGameMigrationRefusals,
@@ -1783,7 +1784,10 @@ export async function runGameMigration(
       const { healthTimeoutSeconds: _dropTimeout, ...baseDeploy } = loaded.source.deploy;
       source = DeployPlanSchema.parse({
         ...loaded.source,
-        app: restoredSourceApp(loaded.source.app, recorded.from),
+        app: withRconVariable(
+          restoredSourceApp(loaded.source.app, recorded.from),
+          recorded.from.agent,
+        ),
         deploy:
           recorded.from.healthTimeoutSeconds !== undefined
             ? { ...baseDeploy, healthTimeoutSeconds: recorded.from.healthTimeoutSeconds }
@@ -1812,7 +1816,7 @@ export async function runGameMigration(
     const { healthTimeoutSeconds: _dropTimeout, ...baseDeploy } = destination.deploy;
     source = DeployPlanSchema.parse({
       ...destination,
-      app: restoredSourceApp(destination.app, recorded.from),
+      app: withRconVariable(restoredSourceApp(destination.app, recorded.from), recorded.from.agent),
       deploy:
         recorded.from.healthTimeoutSeconds !== undefined
           ? { ...baseDeploy, healthTimeoutSeconds: recorded.from.healthTimeoutSeconds }

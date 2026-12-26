@@ -18,6 +18,7 @@ import {
 } from "@opscrew/plan-schema";
 import { parse as parseYaml } from "yaml";
 import type { PhaseDeps } from "../context";
+import { withoutDockerRconCommands } from "./rcon-commands";
 import { MIGRATE_COMMAND, refused } from "./texts";
 
 /**
@@ -338,14 +339,18 @@ function isLinuxGsmProcessHealthCheckSwitch(source: DeployPlan, destination: Dep
  * is compared after rebasing `serverfiles/` vs `/data` so widening grants or keys is refused while
  * pure path rebasing is allowed. Switching `app.healthCheck` strictly between `linuxgsm` and
  * `process` as part of a Docker <-> native move is allowed; every other `app.healthCheck` change
- * is refused.
+ * is refused. A move to bare metal loses `rcon.commands` ({@link withoutDockerRconCommands}), which
+ * is no other change.
  */
 export function nonRuntimePlanDiff(
   source: DeployPlan,
   destination: DeployPlan,
   runtimeFields: readonly string[] = RUNTIME_FIELDS,
 ): string[] {
-  const strippedSource = stripRuntimeFields(source, runtimeFields);
+  const strippedSource = stripRuntimeFields(
+    withoutDockerRconCommands(source, destination),
+    runtimeFields,
+  );
   const strippedDest = stripRuntimeFields(destination, runtimeFields);
   if (isLinuxGsmProcessHealthCheckSwitch(source, destination)) {
     deleteDotPath(strippedSource, "app.healthCheck");
