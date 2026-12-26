@@ -327,7 +327,12 @@ describe.skipIf(!IT_ENABLED)("what a plan on Google Cloud does (#540)", () => {
       const plan = await tofuPlan(files(size, false), state, { TF_VAR_server_address: lent });
       const server = does(plan, "google_compute_instance.app");
       expect(server.fields).toEqual(differs);
-      expect(server.actions).toEqual([differs.length === 0 ? "no-op" : "update"]);
+      const whole = plan.resource_changes.find(
+        ({ address }) => address === "google_compute_instance.app",
+      );
+      expect(server.actions, JSON.stringify(whole)).toEqual([
+        differs.length === 0 ? "no-op" : "update",
+      ]);
       const address = does(plan, "google_compute_address.app");
       expect([address.actions, address.after?.address]).toEqual([["create"], lent]);
       // The next plan doesn't name the address again, and keeps it.
