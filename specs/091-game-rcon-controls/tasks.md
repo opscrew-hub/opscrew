@@ -550,3 +550,42 @@ reuse them.
     - Satisfactory's token is the owner's, and the agent runs without it.
   - **Verify:** `pnpm check`.
   - **Effort:** max.
+
+## Wave 6: more dialects (#634)
+
+- [ ] T9119 Each dialect sets its ids, its scripts and its transport
+  - **Owns:** `packages/plan-schema/src/game-server.ts` and its schema; `packages/server-agent/src/game-controls/**`
+    and `src/game-rcon/dialects/**`; `packages/iac-templates/src/runtime/native-game-*.ts`, `game-agent*.ts`;
+    `packages/secops/src/policies/game-server.ts`; the approval note and design's summary in `packages/agents`.
+  - **Reads:** plan.md D5, D9, D10, D11; ADR 0043; #634 section 1.
+  - **Accept:**
+    - string and integer ids, checked by the dialect's own pattern in the plan, the manifest and the agent,
+      with the parity test over every dialect;
+    - `nativeServerScripts` is a list everywhere `nativeServerScript` was read;
+    - every plan without a dialect keeps its bytes and hashes;
+    - names are cleaned of control, line-separator and direction characters, cut to 64 characters and compared
+      in that form, so that a player with an empty or a long name can be chosen;
+    - `config-edit` can't be granted a setting that OpsCrew writes for RCON, with a dialect as with
+      `console: rcon`, nor a parent of one; the plan and SecOps refuse it.
+  - **Verify:** `pnpm check`.
+  - **Effort:** high.
+- [ ] T9120 Minecraft Java
+  - **Owns:** T9119's files; the guide.
+  - **Depends:** T9119.
+  - **Accept:**
+    - the roster, kick, permanent ban, ban list and unban, each by UUID and with no name on a line; a handler
+      that needs a name is left out and reported on #634;
+    - Docker and `mcserver`, `pmcserver`; a changed language, a plugin's text or a forged name is `ambiguous`;
+    - a container test against a real server started with no player: an empty roster, a kick of someone gone.
+  - **Verify:** `pnpm check`, and `docker-tests.yml` for the container test.
+  - **Effort:** high.
+- [ ] T9121 Quake III, RTCW, Enemy Territory, Quake 2, QuakeWorld, CoD4x, and Rust's roster
+  - **Owns:** T9119's files; the guide.
+  - **Depends:** T9119.
+  - **Accept:**
+    - only the handlers #634 confirms for each; fixtures written from the quoted source, with its address;
+    - no address of a player in a reply, a log, an audit entry or an error;
+    - names that imitate a row, a slot that changed hands and CoD4x's `sv_legacymode` fail closed;
+    - the guide lists which game has which control, and that none was tried on a live server.
+  - **Verify:** `pnpm check`.
+  - **Effort:** high.

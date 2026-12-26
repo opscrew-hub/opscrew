@@ -22,7 +22,28 @@ const VARIANTS: ReadonlyArray<{
   preset: "lean" | "balanced" | "production-ha";
   sets: string[];
   appKind?: "fullstack" | "worker";
+  /** With a bucket for the app's files (feature 109). */
+  files?: true;
 }> = [
+  { name: "ecs-fargate with a bucket", preset: "balanced", sets: [], files: true },
+  {
+    name: "ecs-ec2 with a bucket",
+    preset: "balanced",
+    sets: ["compute.service=ecs-ec2"],
+    files: true,
+  },
+  {
+    name: "ec2-compose with a bucket",
+    preset: "lean",
+    sets: ["compute.service=ec2-compose"],
+    files: true,
+  },
+  {
+    name: "lambda-web with a bucket",
+    preset: "lean",
+    sets: ["compute.service=lambda-web"],
+    files: true,
+  },
   { name: "lambda-web", preset: "lean", sets: ["compute.service=lambda-web"] },
   {
     name: "lambda-web, Secrets Manager",
@@ -54,7 +75,7 @@ const VARIANTS: ReadonlyArray<{
       "pins.budgetCapUsd=200",
     ],
   },
-  // Not ec2-compose: it has no IAM documents at all, as it deploys over SSH like OpsCrew's servers.
+  // Not ec2-compose without a bucket: it has no IAM documents at all, as it deploys over SSH like OpsCrew's servers.
 ];
 
 function renderVariant(variant: (typeof VARIANTS)[number], createOidcProvider: boolean): string {
@@ -70,6 +91,9 @@ function renderVariant(variant: (typeof VARIANTS)[number], createOidcProvider: b
     },
     requirements,
     preset: variant.preset,
+    ...(variant.files === true
+      ? { appBucket: { browserUploads: true, storageGb: 10, egressGbPerMonth: 50 } }
+      : {}),
   });
   const files = renderAwsHcl({
     appName: "shop",
@@ -246,11 +270,14 @@ describe("034 AWS IAM statements pass the policy gate's wildcard rule (#87)", ()
   for (const variant of VARIANTS) {
     it(variant.name, () => {
       const all = iamDocuments(renderVariant(variant, false)).flatMap((doc) =>
-        statements(doc.body).map((statement) => ({
-          where: doc.where,
-          actions: strings(statement, "Action"),
-          resources: strings(statement, "Resource"),
-        })),
+        // A Deny, such as the bucket's for connections without TLS, grants nothing.
+        statements(doc.body)
+          .filter((statement) => !/Effect\s*=\s*"Deny"/.test(statement))
+          .map((statement) => ({
+            where: doc.where,
+            actions: strings(statement, "Action"),
+            resources: strings(statement, "Resource"),
+          })),
       );
       expect(all.length).toBeGreaterThan(2);
       expect(all.filter((s) => s.actions.length === 0)).toEqual([]);

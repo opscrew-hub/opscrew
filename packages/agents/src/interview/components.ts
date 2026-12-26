@@ -17,6 +17,7 @@ import {
   ServiceKindSchema,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
+import { appKeepsOwnStorage, usesMinioClient } from "../design/cloud-storage";
 import {
   type HostedChoice,
   hostedChoices,
@@ -34,6 +35,7 @@ import {
   storagePrice,
 } from "../design/storage";
 import { vpsConnector } from "../providers";
+import { COPY_ORDER } from "../shared/cloud-bucket";
 import {
   booleanAnswer,
   FIX_ANSWERS_HINT,
@@ -183,6 +185,8 @@ export function answeredKinds(requirements: Requirements, keep: boolean): Servic
 export function storageAnswerText(requirements: Requirements): string | undefined {
   if (requirements.keepExternalServices.s3 !== false) return undefined;
   const storage = requirements.objectStorage;
+  const cloud = CLOUD_BUCKETS[requirements.provider];
+  if (cloud !== undefined) return `a new private bucket on ${cloud}`;
   return storage === undefined
     ? "a new bucket, at the storage design picks"
     : `a new bucket in ${STORAGE_NAMES[storage]}`;
@@ -336,19 +340,56 @@ const OFFERED_WHERE: Readonly<Record<StorageOffer["provider"], string>> = {
   r2: "with the domain on Cloudflare",
 };
 
+/** The clouds where OpsCrew makes the app a bucket of its own (feature 109), as they are named. */
+const CLOUD_BUCKETS: Readonly<Record<string, string>> = {
+  aws: "AWS",
+  gcp: "Google Cloud",
+};
+
+/** What No means for an app that has files. */
+const EMPTY_BUCKET = ` The app then looks for its files in that new bucket, which is empty, and may do so right after \`opscrew provision\`: new copies of the version that runs now use it already. So ${COPY_ORDER}.`;
+
+/** Whether the app has storage of its own already, where `provider` has a bucket for it. */
+export async function keepsOwnStorage(
+  deps: Pick<PhaseDeps, "paths" | "env">,
+  facts: ProjectFacts,
+  provider: string,
+): Promise<boolean> {
+  return (
+    Object.hasOwn(CLOUD_BUCKETS, provider) && (await appKeepsOwnStorage(deps, facts, provider))
+  );
+}
+
 /**
- * For an app with an S3 client (FR-1316a): keep the storage it uses now (the default, named when
+ * For an app with an S3 client, or on Google Cloud with its own client (FR-1316a): keep the storage it uses now (the default, named when
  * its endpoint is at a known host), or let OpsCrew create a bucket; and where, with each offer's
  * price for where the app runs, or every storage with where it is offered when `defaults` has no
  * target (before it is known, or when the same answers may change it). Garage on a cloud server
- * is listed, never the default.
+ * is listed, never the default. On a cloud with a bucket of the app's own, only whether to keep: No
+ * is the default only for an app without a storage OpsCrew knows of.
  */
 function storageQuestions(
   facts: ProjectFacts,
   defaults:
     | Requirements
     | Pick<Requirements, "keepExternalServices" | "workerCommands" | "objectStorage">,
+  keepsOwn: boolean,
 ): ComponentQuestion[] {
+  const cloud = "provider" in defaults ? CLOUD_BUCKETS[defaults.provider] : undefined;
+  const google =
+    "provider" in defaults && defaults.provider === "gcp" ? facts.googleStorage : undefined;
+  if (google !== undefined && cloud !== undefined) {
+    return [
+      {
+        id: `${KEEP}.s3`,
+        prompt: "Keep the storage the app uses now for its files?",
+        help: `The app stores files with Google's own client (${google.client}). Yes keeps that storage: OpsCrew creates no bucket, and you set its name and sign-in in the app's production environment. No lets OpsCrew create a private bucket for the app on ${cloud}, which the app signs in to as itself, so there is no key.${keepsOwn ? EMPTY_BUCKET : ""}`,
+        kind: "confirm",
+        default: defaults.keepExternalServices.s3 ?? keepsOwn,
+        required: false,
+      },
+    ];
+  }
   const found = facts.objectStorage;
   if (found === undefined) return [];
   const hosted = (facts.hostedServices ?? []).filter((h) => h.kind === "s3");
@@ -367,6 +408,20 @@ function storageQuestions(
     required: false,
   };
   const known = "provider" in defaults;
+  if (known && cloud !== undefined) {
+    const signsIn =
+      defaults.provider === "gcp"
+        ? ", with a key for this bucket alone, which OpsCrew writes to Secret Manager"
+        : ", which the app signs in to as itself, so there is no key";
+    const keeps = hosted.length > 0 || keepsOwn || usesMinioClient(facts);
+    return [
+      {
+        ...keep,
+        help: `The app stores files through S3 (${found.client})${where}. Yes keeps that storage: OpsCrew creates no bucket, and you set its address and keys in the app's production environment. No lets OpsCrew create a private bucket for the app on ${cloud}${signsIn}.${keeps ? EMPTY_BUCKET : ""}`,
+        default: defaults.keepExternalServices.s3 ?? keeps,
+      },
+    ];
+  }
   const expected = expectedStorageUse(known ? defaults.expectedMonthlyUsers : "<1k");
   const offers: StorageOffer[] = known
     ? storageOffers(defaults, expected)
@@ -403,6 +458,7 @@ function storageQuestions(
  * with an S3 client, and one per worker no convention gives a command (BullMQ, asynq, river).
  * Defaults come from `defaults`: the answers so far with their target, or only some of them
  * without one (then the storage choices are every storage, with where each is offered).
+ * `keepsOwn` is whether the app has storage already ({@link keepsOwnStorage}).
  */
 export function buildComponentQuestions(
   facts: ProjectFacts,
@@ -410,11 +466,12 @@ export function buildComponentQuestions(
     | Requirements
     | Pick<Requirements, "keepExternalServices" | "workerCommands" | "objectStorage">,
   additions: ReadonlyMap<ServiceKind, string> = new Map(),
+  keepsOwn = false,
 ): ComponentQuestion[] {
   const questions: ComponentQuestion[] = hostedChoices(facts).map((choice) =>
     hostedQuestion(choice, defaults, additions.get(choice.kind)),
   );
-  questions.push(...storageQuestions(facts, defaults));
+  questions.push(...storageQuestions(facts, defaults, keepsOwn));
   for (const worker of facts.workers ?? []) {
     if (worker.command !== undefined) continue;
     const name = workerName(worker.name);

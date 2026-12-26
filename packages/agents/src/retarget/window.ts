@@ -3,7 +3,15 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 import type { DockerClient } from "@opscrew/connector-docker";
 import { COMPOSE_PROJECT_LABEL, COMPOSE_SERVICE_LABEL } from "@opscrew/connector-portainer";
-import { listText, OpsCrewError, replaceNames, upperFirst, writeFileAtomic } from "@opscrew/core";
+import {
+  type ErrorCode,
+  isUserFacingError,
+  listText,
+  OpsCrewError,
+  replaceNames,
+  upperFirst,
+  writeFileAtomic,
+} from "@opscrew/core";
 import {
   checkEnvironmentKey,
   POSTGRES_OWNER,
@@ -179,7 +187,7 @@ interface MountCopy {
 }
 
 /** A MySQL or MariaDB service of the app's server, which the copy before the window dumps. */
-interface DumpedService {
+export interface DumpedService {
   name: string;
   kind: "mysql" | "mariadb";
 }
@@ -318,7 +326,7 @@ export async function postgresOn(
  * A MySQL or MariaDB service's root login on one side, as {@link postgresOn}: its generated root
  * password (registered with the redactor) and the Compose project there.
  */
-async function mysqlOn(
+export async function mysqlOn(
   session: MoveBase,
   side: MoveSide,
   service: DumpedService,
@@ -375,7 +383,10 @@ function postgresDump(
     volume: moveDumpVolume(app),
     dump: (old) => dumpPostgres(old, logins.old),
     check: (fresh, sha256) => checkCopiedDump(fresh, logins.fresh, sha256),
-    restore: (fresh) => restoreCheckedDump(fresh, logins.fresh, waitsOf(session.services)),
+    restore: async (fresh) => {
+      const notes = await restoreCheckedDump(fresh, logins.fresh, waitsOf(session.services));
+      for (const note of notes) session.deps.reporter.warn(note);
+    },
     remove: (client) => removeDumpVolume(client, app),
   };
 }
@@ -1770,6 +1781,14 @@ export async function recoverInterruptedWindow(
 /** `error` itself when it is an `OpsCrewError`, else a plain internal error. */
 export function asOpsCrewError(error: unknown): OpsCrewError {
   if (error instanceof OpsCrewError) return error;
+  // A provider's package has an error class of its own, with a code and a hint like ours.
+  if (isUserFacingError(error)) {
+    const { code, message, hint } = error;
+    return new OpsCrewError(code as ErrorCode, message, {
+      ...(hint === undefined ? {} : { hint }),
+      cause: error,
+    });
+  }
   return new OpsCrewError("INTERNAL", "OpsCrew stopped because of an unexpected error.", {
     hint: "This is a bug in OpsCrew; please report it.",
     cause: error,

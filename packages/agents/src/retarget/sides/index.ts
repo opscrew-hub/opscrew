@@ -14,6 +14,7 @@ import {
   serverlessName,
   updateServerAddresses,
 } from "../../shared";
+import { managedCloudName } from "../../shared/managed-cloud";
 import { oldSideTarget } from "../layouts";
 import type { MoveServer } from "../removal";
 import { type MoveBase, moveOf } from "../session";
@@ -130,6 +131,8 @@ export function placeWords(target: Pick<DeployTarget, "provider">): string {
   const { provider } = target;
   if (isCloudProvider(provider)) return providerWords(provider).name;
   if (isServerlessProvider(provider)) return serverlessName(provider);
+  const cloud = managedCloudName(provider);
+  if (cloud !== undefined) return cloud;
   return provider === "own" ? "your own server" : "your Portainer";
 }
 
@@ -144,5 +147,7 @@ export function sideWords(target: Pick<DeployTarget, "provider">, which: MoveSer
     return `the ${which} ${words.noun} on ${words.name}`;
   }
   if (isServerlessProvider(provider)) return serverlessName(provider);
+  const cloud = managedCloudName(provider);
+  if (cloud !== undefined) return cloud;
   return provider === "own" ? `your ${which} server` : "your Portainer";
 }

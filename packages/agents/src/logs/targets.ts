@@ -9,18 +9,33 @@
 import { readFile } from "node:fs/promises";
 import { join, posix } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { type ContainerLogLine, sinceAfter } from "@opscrew/connector-portainer";
+import {
+  type ContainerLogLine,
+  incompleteLogWarning,
+  type ServiceLogResult,
+  sinceAfter,
+} from "@opscrew/connector-portainer";
+import {
+  followSwarmServiceLogs,
+  inspectSwarmHost,
+  readSwarmServiceLogs,
+  type SwarmHostFacts,
+  swarmServiceName,
+  swarmStackName,
+} from "@opscrew/connector-ssh-host";
 import type { CommandResult, RemoteExec } from "@opscrew/contracts";
-import { OpsCrewError, type Redactor, redactOutput } from "@opscrew/core";
+import { listText, OpsCrewError, type Redactor, redactOutput } from "@opscrew/core";
 import { appDir, portainerTarget, shellQuote } from "@opscrew/iac-templates";
 import { APP_SERVER, type DeployPlan, isCloudProvider } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { appFolder } from "../localhost/services";
+import { readOwnSwarmPin } from "../own/swarm";
+import { readSwarmDataNode } from "../portainer/swarm";
 import { previewServer } from "../previews/host";
 import { requirePortainerConnection, requirePortainerToken } from "../provision/portainer";
 import type { ProvisionServices } from "../provision/types";
 import { appServerShell, portainerClientFor, serverAddress } from "../shared";
-import { connectAndInspectOwnServer } from "../shared/own-server";
+import { connectAndInspectOwnServer, connectOwnServer } from "../shared/own-server";
 import { hasExtraServers } from "../shared/servers";
 import { serverShell } from "../status/servers";
 import {
@@ -34,6 +49,7 @@ import {
   remoteFollow,
   remoteRead,
 } from "./commands";
+import { isSwarmPlan, presentSwarmParts } from "./parts";
 
 /** The fakes `logs` takes in tests. */
 export type LogServices = Pick<
@@ -41,33 +57,261 @@ export type LogServices = Pick<
   "remote" | "own" | "portainer" | "sleep" | "cloudflare" | "sharedCloudflare" | "engine"
 >;
 
-/** The containers of one part of the app: their Compose project and service. */
+/** The containers (or Swarm service) of one part of the app: its Compose project / stack and service. */
 export interface ContainersOf {
   project: string;
   composeService: string;
+  /** Human-readable description of the part (present on `LogPart`, used in Swarm errors). */
+  what?: string;
+  /** True for Swarm one-shot services (`release`, `<service>-init`). */
+  oneShot?: true;
 }
 
-/** A place whose containers' lines `logs` reads. */
+/** Options for {@link DockerLogs.read}. */
+export interface ReadLogsQuery extends Omit<LogsQuery, "follow"> {
+  /** Called when a Swarm service returns a partial log stream (e.g. an unavailable node). */
+  onWarning?: (warning: string) => void;
+}
+
+/** Options for {@link DockerLogs.follow}. */
+export interface FollowLogsQuery extends ReadLogsQuery {
+  /** Original `--since` lower bound (whole Unix seconds), so overlap polling never asks before it. */
+  minSince?: string;
+  /** Lines already shown from the initial read, so overlap-window polling skips them. */
+  initial?: readonly ContainerLogLine[];
+}
+
+/** A place whose containers' or Swarm services' lines `logs` reads. */
 export interface DockerLogs {
   /** Where the containers are: `on the server`, `in your Portainer`, `on this computer`. */
   where: string;
   /** The audit entry's target, never an address. */
   audit: string;
-  /** The containers of the part: checked names, or Portainer's ids. */
+  /** How logs are retained here (replaces the default Compose sentence when set). */
+  kept?: string;
+  /** The containers (or Swarm service targets) of the part: checked names, or Portainer's ids. */
   containers(part: ContainersOf): Promise<string[]>;
-  /** One container's latest lines. */
-  read(container: string, query: Omit<LogsQuery, "follow">): Promise<ContainerLogLine[]>;
-  /** One container's new lines, each to `push`, until `signal` aborts (or the container stops). */
+  /** One container's or Swarm service's latest lines. */
+  read(container: string, query: ReadLogsQuery): Promise<ContainerLogLine[]>;
+  /** One container's or Swarm service's new lines, each to `push`, until `signal` aborts. */
   follow(
     container: string,
-    query: Omit<LogsQuery, "follow">,
+    query: FollowLogsQuery,
     push: (line: ContainerLogLine) => void,
     signal: AbortSignal,
   ): Promise<void>;
 }
 
+/** Retention explanation shown in the first line for Docker Swarm service logs. */
+const SWARM_KEPT =
+  "Swarm combines the service's tasks across all nodes, the finished ones Swarm still keeps included, and each keeps up to 30 MB of logs.";
+
 /** How often a follow asks Portainer for new lines (it buffers `follow=1`, spike result 7). */
 const POLL_MS = 2_000;
+
+/**
+ * Overlap window (seconds) when polling a Swarm service through Portainer: re-asks from this many
+ * seconds before the newest timestamp seen (clamped to `minSince`) so lines from a task on a node
+ * with slight clock skew or millisecond-close writes are not skipped, deduplicating lines already
+ * shown by `(time, stream, line)` count. Remaining limit: a line arriving more than 5 seconds
+ * behind the newest timestamp already shown (or pushed past the poll tail, at least 1,000 lines,
+ * within those 5 seconds) can still be missed.
+ */
+const SWARM_FOLLOW_OVERLAP_SECONDS = 5;
+
+/** Minimum `tail` asked of Portainer's Swarm service logs API (first read and polls alike). */
+const SWARM_POLL_MIN_TAIL = 1_000;
+
+const DOCKER_TIME = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2})$/;
+
+/**
+ * Shifts a Docker RFC3339Nano timestamp back by `seconds` (clamped at Unix epoch 0), returning
+ * both Docker's `since` value (`<seconds>.<nanoseconds>`) and its fixed-width UTC ISO string for
+ * pruning dedup keys older than the overlap window.
+ */
+function shiftBack(time: string, seconds: number): { since: string; iso: string } {
+  const match = DOCKER_TIME.exec(time);
+  const ms = match === null ? Number.NaN : Date.parse(`${match[1]}${match[3]}`);
+  if (match === null || Number.isNaN(ms)) {
+    throw new OpsCrewError("INTERNAL", `"${time}" is not a Docker log timestamp.`);
+  }
+  const nanos = (match[2] ?? "").padEnd(9, "0");
+  const shifted = Math.max(0, Math.floor(ms / 1000) - seconds);
+  const iso = `${new Date(shifted * 1000).toISOString().slice(0, 19)}.${nanos}Z`;
+  return { since: `${shifted}.${nanos}`, iso };
+}
+
+/** Splits a Docker `since` value (`<s>` or `<s>.<ns>`) into whole seconds and nanoseconds. */
+function sinceParts(value: string): { seconds: number; nanos: number } {
+  const [sec, frac = ""] = value.split(".");
+  return { seconds: Number(sec), nanos: Number(frac.padEnd(9, "0")) };
+}
+
+/** Ensures overlap-window `since` never reaches earlier than the caller's original `--since`. */
+function clampSince(
+  shifted: { since: string; iso: string },
+  minSince: string | undefined,
+): { since: string; iso: string } {
+  if (minSince === undefined) return shifted;
+  const a = sinceParts(shifted.since);
+  const b = sinceParts(minSince);
+  if (a.seconds > b.seconds || (a.seconds === b.seconds && a.nanos >= b.nanos)) return shifted;
+  const nanos = String(b.nanos).padStart(9, "0");
+  const iso = `${new Date(b.seconds * 1000).toISOString().slice(0, 19)}.${nanos}Z`;
+  return { since: minSince, iso };
+}
+
+/**
+ * Docker's own incomplete-stream warning from `docker service logs` over SSH: accepted only on
+ * exit code 1 without timeout, looking solely at non-empty stderr lines without Docker's timestamp
+ * and requiring the phrase in the last such line, with the reason masked via `redactOutput`.
+ */
+function sshIncompleteWarning(result: CommandResult, redactor: Redactor): string | undefined {
+  if (result.exitCode !== 1 || result.timedOut === true) return undefined;
+  const last = result.stderr
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line !== "" && dockerLogLine("stderr", line) === undefined)
+    .at(-1);
+  if (last === undefined) return undefined;
+  return incompleteLogWarning(last, (text) => redactOutput(text, redactor.redact));
+}
+
+/**
+ * Shared read & follow stream runner for Docker CLI commands (both Compose `docker logs` and
+ * Swarm `docker service logs`). When `incomplete` is set (Swarm service reads only), an incomplete
+ * log stream warning on stderr is reported via `onWarning` while keeping all valid lines received.
+ */
+function streamLogs(
+  readCmd: (target: string, query: Omit<LogsQuery, "follow">) => Promise<CommandResult>,
+  followCmd: (
+    target: string,
+    query: Omit<LogsQuery, "follow">,
+    options: { onLine: (stream: "stdout" | "stderr", line: string) => void; signal: AbortSignal },
+  ) => Promise<CommandResult>,
+  failed: (result: CommandResult) => OpsCrewError,
+  options: { incomplete?: (result: CommandResult) => string | undefined } = {},
+): Pick<DockerLogs, "read" | "follow"> {
+  return {
+    async read(target, query) {
+      const result = await readCmd(target, {
+        tail: query.tail,
+        ...(query.since === undefined ? {} : { since: query.since }),
+      });
+      if (result.exitCode !== 0) {
+        const partial = options.incomplete?.(result);
+        if (partial === undefined) throw failed(result);
+        query.onWarning?.(partial);
+      }
+      return resultLines(result);
+    },
+    async follow(target, query, push, signal) {
+      let result: CommandResult;
+      try {
+        result = await followCmd(
+          target,
+          { tail: query.tail, ...(query.since === undefined ? {} : { since: query.since }) },
+          {
+            onLine: (stream, text) => {
+              const line = dockerLogLine(stream, text);
+              if (line !== undefined) push(line);
+            },
+            signal,
+          },
+        );
+      } catch (error) {
+        if (signal.aborted) return;
+        throw error;
+      }
+      if (result.exitCode !== 0 && !signal.aborted) throw failed(result);
+    },
+  };
+}
+
+/**
+ * Shared Portainer read & polling follow loop (for both standalone containers and Swarm services).
+ * When `overlapSeconds > 0`, each poll asks from `overlapSeconds` before the newest timestamp seen
+ * (never earlier than `query.minSince`) and skips lines already emitted by `(time, stream, line)`
+ * count, forgetting keys older than the overlap window. When `minTail` is set, both the initial
+ * read and every poll request at least `minTail` lines so a small `--tail` only limits initial
+ * display (trimmed in `read.ts`) without dropping bursts during `--follow`.
+ */
+function pollPortainerLogs(
+  read: (target: string, query: { tail: number; since?: string }) => Promise<ServiceLogResult>,
+  options: {
+    now: () => Date;
+    sleep: (ms: number, signal: AbortSignal) => Promise<unknown>;
+    overlapSeconds: number;
+    minTail?: number;
+  },
+): Pick<DockerLogs, "read" | "follow"> {
+  const { now, sleep, overlapSeconds, minTail } = options;
+  const effectiveTail = (tail: number) => (minTail === undefined ? tail : Math.max(tail, minTail));
+  return {
+    async read(target, query) {
+      const result = await read(target, {
+        tail: effectiveTail(query.tail),
+        ...(query.since === undefined ? {} : { since: query.since }),
+      });
+      if (result.warning !== undefined) query.onWarning?.(result.warning);
+      return result.lines;
+    },
+    async follow(target, query, push, signal) {
+      const keyOf = (line: ContainerLogLine) => `${line.time}\0${line.stream}\0${line.line}`;
+      const shown = new Map<string, { time: string; count: number }>();
+      let newestTime: string | undefined;
+      if (overlapSeconds > 0 && query.initial !== undefined) {
+        for (const line of query.initial) {
+          const key = keyOf(line);
+          const prev = shown.get(key);
+          shown.set(key, { time: line.time, count: (prev?.count ?? 0) + 1 });
+          if (newestTime === undefined || line.time > newestTime) newestTime = line.time;
+        }
+        if (newestTime !== undefined) {
+          const cutoff = clampSince(shiftBack(newestTime, overlapSeconds), query.minSince).iso;
+          for (const [key, entry] of shown) {
+            if (entry.time < cutoff) shown.delete(key);
+          }
+        }
+      }
+      let since =
+        overlapSeconds > 0 && newestTime !== undefined
+          ? clampSince(shiftBack(newestTime, overlapSeconds), query.minSince).since
+          : (query.since ?? String(Math.floor(now().getTime() / 1000)));
+      const tail = effectiveTail(query.tail);
+      for (;;) {
+        await sleep(POLL_MS, signal);
+        if (signal.aborted) return;
+        const result = await read(target, { tail, since });
+        if (result.warning !== undefined) query.onWarning?.(result.warning);
+        if (overlapSeconds === 0) {
+          for (const line of result.lines) push(line);
+          const last = result.lines.at(-1);
+          if (last !== undefined) since = sinceAfter(last.time);
+          continue;
+        }
+        const inPoll = new Map<string, number>();
+        for (const line of result.lines) {
+          const key = keyOf(line);
+          const count = (inPoll.get(key) ?? 0) + 1;
+          inPoll.set(key, count);
+          const already = shown.get(key)?.count ?? 0;
+          if (count <= already) continue;
+          shown.set(key, { time: line.time, count });
+          if (newestTime === undefined || line.time > newestTime) newestTime = line.time;
+          push(line);
+        }
+        if (newestTime !== undefined) {
+          const shifted = clampSince(shiftBack(newestTime, overlapSeconds), query.minSince);
+          since = shifted.since;
+          for (const [key, entry] of shown) {
+            if (entry.time < shifted.iso) shown.delete(key);
+          }
+        }
+      }
+    },
+  };
+}
 
 /** Runs `docker <args>`, read-only: a read, or a follow sending each line to `onLine`. */
 type DockerExec = (
@@ -111,28 +355,12 @@ function commandLogs(
         .map((name) => name.trim())
         .filter(isContainerName);
     },
-    async read(container, query) {
-      const result = await exec(logsArgs(container, query), { follow: false });
-      if (result.exitCode !== 0) throw failed(result);
-      return resultLines(result);
-    },
-    async follow(container, query, push, signal) {
-      let result: CommandResult;
-      try {
-        result = await exec(logsArgs(container, { ...query, follow: true }), {
-          follow: true,
-          onLine: (stream, text) => {
-            const line = dockerLogLine(stream, text);
-            if (line !== undefined) push(line);
-          },
-          signal,
-        });
-      } catch (error) {
-        if (signal.aborted) return;
-        throw error;
-      }
-      if (result.exitCode !== 0 && !signal.aborted) throw failed(result);
-    },
+    ...streamLogs(
+      (container, query) => exec(logsArgs(container, query), { follow: false }),
+      (container, query, { onLine, signal }) =>
+        exec(logsArgs(container, { ...query, follow: true }), { follow: true, onLine, signal }),
+      failed,
+    ),
   };
 }
 
@@ -340,22 +568,12 @@ async function portainerLogs(
         .filter((container) => container.service === composeService)
         .map((container) => container.id);
     },
-    read: (container, query) => client.containerLogs(environmentId, container, query),
-    async follow(container, query, push, signal) {
-      // Without a line yet, from the second the lines were read.
-      let since = query.since ?? String(Math.floor(deps.clock.now().getTime() / 1000));
-      for (;;) {
-        await sleep(POLL_MS, signal);
-        if (signal.aborted) return;
-        const lines = await client.containerLogs(environmentId, container, {
-          tail: query.tail,
-          since,
-        });
-        for (const line of lines) push(line);
-        const last = lines.at(-1);
-        if (last !== undefined) since = sinceAfter(last.time);
-      }
-    },
+    ...pollPortainerLogs(
+      async (container, query) => ({
+        lines: await client.containerLogs(environmentId, container, query),
+      }),
+      { now: () => deps.clock.now(), sleep, overlapSeconds: 0 },
+    ),
   };
 }
 
@@ -399,8 +617,250 @@ async function serverSsh(
 }
 
 /**
- * The containers' place of the plan's target, connected (an own server's host key checked): the
- * app's server, or the extra server `server` that runs the part.
+ * Plain-English error when a requested Swarm service is not in the app's stack right now,
+ * listing the readable services of the stack that are present now.
+ */
+function missingSwarmService(
+  plan: DeployPlan,
+  part: ContainersOf,
+  where: string,
+  stackServiceNames: readonly string[],
+): OpsCrewError {
+  const what = part.what ?? part.composeService;
+  const present = presentSwarmParts(plan, part.project, stackServiceNames);
+  const message =
+    stackServiceNames.length === 0
+      ? `There is no Swarm service for ${what} ${where} right now (stack ${part.project} has no services there), so it has no lines.`
+      : present.length > 0
+        ? `There is no Swarm service for ${what} ${where} right now, so it has no lines. The services of ${part.project} there now are ${listText(present)}.`
+        : `There is no Swarm service for ${what} ${where} right now, so it has no lines.`;
+  const hint =
+    part.oneShot === true
+      ? "It is added by the next deploy of a plan that needs it. `opscrew status` shows what runs."
+      : "`opscrew status` shows what runs. A part starts with the app's next deploy.";
+  return new OpsCrewError("PHASE_PRECONDITION", message, { hint });
+}
+
+/**
+ * Read-only Swarm state and `.opscrew/own-swarm.json` pin verification for `opscrew logs`:
+ * refuses inactive Swarm, worker nodes, missing IDs, damaged pin files, and cluster or node
+ * mismatches with read-only guidance (never suggesting volume moves or re-pinning via `logs`).
+ */
+async function checkOwnSwarmForLogs(
+  paths: PhaseDeps["paths"],
+  facts: SwarmHostFacts,
+): Promise<void> {
+  if (!facts.active) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "This app deploys to your own Docker Swarm, but Docker Swarm is not active on this server, so OpsCrew cannot read its Swarm service logs.",
+      { hint: "Check `docker info` on your server, or run `opscrew status` to inspect it." },
+    );
+  }
+  if (!facts.controlAvailable) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "This server is a Docker Swarm worker node, which cannot read Swarm service logs.",
+      { hint: "Connect OpsCrew to a Swarm manager node, then run `opscrew logs` again." },
+    );
+  }
+  if (facts.clusterId === undefined || facts.nodeId === undefined) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "Docker did not report this manager's Swarm cluster ID and node ID, so OpsCrew cannot verify which Swarm it reached.",
+      { hint: "Check `docker info` on the Swarm manager and ensure the cluster is healthy." },
+    );
+  }
+  const recorded = await readOwnSwarmPin(paths);
+  if (recorded === undefined) return;
+  if (recorded.clusterId !== facts.clusterId) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `This app is pinned to Docker Swarm cluster ${recorded.clusterId}, but SSH now reaches cluster ${facts.clusterId}. OpsCrew did not read logs from another Swarm.`,
+      {
+        hint: `Connect OpsCrew back to a manager of cluster ${recorded.clusterId}, then run \`opscrew logs\` again.`,
+      },
+    );
+  }
+  if (recorded.dataNodeId !== facts.nodeId) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `Your app's data is pinned to Swarm node ${recorded.dataNodeId}, where OpsCrew first deployed it, but SSH now reaches node ${facts.nodeId}. OpsCrew did not read logs from another node.`,
+      {
+        hint: `Connect OpsCrew back to manager node ${recorded.dataNodeId}, then run \`opscrew logs\` again.`,
+      },
+    );
+  }
+}
+
+/**
+ * The user's own Docker Swarm manager over SSH (`target.provider === "own"`, `target.swarm: true`):
+ * connects with the pinned host key, checks Swarm state and the recorded `.opscrew/own-swarm.json`
+ * cluster and data-node pin, scopes strictly to stack `opscrew-<app>`, and reads or follows one
+ * service via `docker service logs --raw --timestamps` (covering tasks on all nodes, the finished
+ * ones Swarm still keeps included).
+ */
+async function ownSwarmLogs(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  services: LogServices,
+  hostKey: string | undefined,
+): Promise<DockerLogs> {
+  let session: Awaited<ReturnType<typeof connectOwnServer>>;
+  try {
+    deps.reporter.step("Connecting to your server");
+    session = await connectOwnServer(deps, { hostKey, services: services.own });
+  } catch (error) {
+    if (error instanceof OpsCrewError && error.code === "COMMAND_FAILED") {
+      throw new OpsCrewError("COMMAND_FAILED", error.message, {
+        hint: `${error.hint === undefined ? "" : `${error.hint} `}Then run \`opscrew verify\`: it checks the app from the outside and says what fails.`,
+        cause: error,
+      });
+    }
+    throw error;
+  }
+  const facts = await inspectSwarmHost(session.remote);
+  await deps.audit.append({
+    kind: "remote-exec",
+    actor: "opscrew",
+    action: "inspect Docker Swarm manager (read-only)",
+    target: "own server",
+    decision: "allow",
+    detail: "the app's logs",
+  });
+  await checkOwnSwarmForLogs(deps.paths, facts);
+
+  const stack = swarmStackName(plan.app.name);
+  const failed = (result: CommandResult) =>
+    result.exitCode === 255 || result.timedOut === true
+      ? noAnswer("Your server")
+      : new OpsCrewError(
+          "COMMAND_FAILED",
+          `Docker on your server could not read the app's logs (exit code ${result.exitCode})${dockerSaid(result, deps.redactor)}.`,
+          { hint: "Run `opscrew status` to see what runs there, then try again." },
+        );
+
+  return {
+    where: "on your server",
+    audit: "own server",
+    kept: SWARM_KEPT,
+    async containers(part) {
+      const stackServices = facts.services.filter((svc) => svc.stack === stack);
+      const wanted = swarmServiceName(stack, part.composeService);
+      if (!stackServices.some((svc) => svc.name === wanted)) {
+        throw missingSwarmService(
+          plan,
+          part,
+          "on your server",
+          stackServices.map((svc) => svc.name),
+        );
+      }
+      return [part.composeService];
+    },
+    ...streamLogs(
+      (service, query) => readSwarmServiceLogs(session.remote, stack, service, query),
+      (service, query, opts) => followSwarmServiceLogs(session.remote, stack, service, query, opts),
+      failed,
+      { incomplete: (result) => sshIncompleteWarning(result, deps.redactor) },
+    ),
+  };
+}
+
+/**
+ * A Docker Swarm environment in the user's Portainer (`target.provider === "portainer"`,
+ * `target.swarm: true`): checks the Swarm manager and recorded `.opscrew/portainer-swarm.json` node
+ * pin, lists services of stack `opscrew-<app>` only, and reads `/docker/services/{id}/logs`
+ * (covering tasks across all nodes, the finished ones Swarm still keeps included); a follow polls
+ * every 2 seconds with a 5-second overlap window and counted deduplication.
+ */
+async function portainerSwarmLogs(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  services: LogServices,
+): Promise<DockerLogs> {
+  const client = portainerClientFor(deps, {
+    connection: await requirePortainerConnection(deps, plan),
+    token: requirePortainerToken(deps),
+    client: services.portainer?.client,
+  });
+  const environmentId = portainerTarget(plan.target).environmentId;
+  const info = await client.dockerInfo(environmentId);
+  if (!info.swarmActive) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "This app deploys to a Docker Swarm, but Portainer's environment is not an active Swarm now, so OpsCrew cannot read its Swarm service logs.",
+      { hint: "Check the environment in Portainer, or run `opscrew status` to inspect it." },
+    );
+  }
+  if (info.swarmControlAvailable === false) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "Portainer's environment points to a Docker Swarm worker node, which cannot read Swarm service logs.",
+      {
+        hint: "Point Portainer's environment at a Swarm manager node, then run `opscrew logs` again.",
+      },
+    );
+  }
+  const recordedNode = await readSwarmDataNode(deps.paths);
+  if (
+    recordedNode !== undefined &&
+    info.swarmNodeId !== undefined &&
+    recordedNode !== info.swarmNodeId
+  ) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `Your app's data is on the Swarm node ${recordedNode}, where OpsCrew first deployed it, but Portainer now reaches the node ${info.swarmNodeId}. OpsCrew did not read logs from another node.`,
+      {
+        hint: `Connect Portainer's environment to the node ${recordedNode} again, then run \`opscrew logs\` again.`,
+      },
+    );
+  }
+  const sleep = (ms: number, signal: AbortSignal) =>
+    services.sleep?.(ms) ?? delay(ms, undefined, { signal }).catch(() => undefined);
+  return {
+    where: "in your Portainer",
+    audit: "portainer",
+    kept: SWARM_KEPT,
+    async containers(part) {
+      const stackServices = (await client.listSwarmServices(environmentId)).filter(
+        (svc) => svc.stack === part.project,
+      );
+      if (stackServices.length === 0) {
+        throw new OpsCrewError(
+          "PHASE_PRECONDITION",
+          `Your Portainer shows this access token no Swarm services for stack ${part.project}: a standard user's token sees only that user's own stacks, and the app may not be deployed yet.`,
+          {
+            hint: "Use an administrator's access token, or the token of the user who deployed the app's stack, as PORTAINER_API_KEY, then try again. `opscrew status` shows whether the app runs.",
+          },
+        );
+      }
+      const wanted = swarmServiceName(part.project, part.composeService);
+      const found = stackServices.find((svc) => svc.name === wanted);
+      if (found === undefined) {
+        throw missingSwarmService(
+          plan,
+          part,
+          "in your Portainer",
+          stackServices.map((svc) => svc.name),
+        );
+      }
+      return [found.id];
+    },
+    ...pollPortainerLogs(
+      (serviceId, query) => client.serviceLogs(environmentId, serviceId, query),
+      {
+        now: () => deps.clock.now(),
+        sleep,
+        overlapSeconds: SWARM_FOLLOW_OVERLAP_SECONDS,
+        minTail: SWARM_POLL_MIN_TAIL,
+      },
+    ),
+  };
+}
+
+/**
+ * The containers' (or Swarm services') place of the plan's target, connected (an own server's host
+ * key checked): the app's server, or the extra server `server` that runs the part.
  */
 export async function dockerLogs(
   deps: PhaseDeps,
@@ -412,6 +872,11 @@ export async function dockerLogs(
   },
 ): Promise<DockerLogs> {
   const services = options.services ?? {};
+  if (isSwarmPlan(plan)) {
+    return plan.target.provider === "own"
+      ? ownSwarmLogs(deps, plan, services, options.hostKey)
+      : portainerSwarmLogs(deps, plan, services);
+  }
   if (options.server !== undefined && options.server !== APP_SERVER) {
     return extraServerLogs(deps, plan, options.server, services);
   }

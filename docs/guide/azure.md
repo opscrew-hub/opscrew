@@ -167,6 +167,12 @@ An app with a database needs OpenTofu or Terraform 1.11 or newer on your compute
 
 Supported compute kinds: `container-apps` (default), `app-service` (Linux B1/P0v3), and `vm-compose` (`Standard_B2ats_v2` bridge for VPS/Compose apps moving to Azure).
 
+An app with [`app.single: true`](zero-downtime.md#an-app-whose-web-process-must-never-run-twice-appsingle)
+(whose web process must never run twice) is refused on Azure Container Apps (`container-apps`) and
+Azure App Service (`app-service`), because they can start a new copy beside the old one. Choose a
+server with `opscrew design --set compute=vm-compose` (which stops the old container first), or
+remove `app.single`.
+
 ### The app's settings
 
 `npx opscrew design` lists every environment variable the app reads under `app.env` in
@@ -311,7 +317,7 @@ usual ones, such as `prisma migrate deploy`; set another in
   machine the deploy runs it in a container beside the app.
 - **When it fails,** or takes longer than 30 minutes, the deploy stops there. The new version isn't
   started, and the one before it goes on. What a migration changed until then stays: fix it and push
-  again.
+  again. A command that takes too long is stopped: check that it exits when its work is done.
 - **What it wrote:** the run on GitHub shows its last lines when it fails. The app's secrets, the
   passwords in its addresses, e-mail addresses and the rows that a database quotes in its errors are
   taken out inside the app's own container, before anything is logged. An image without a shell and
@@ -393,6 +399,8 @@ command does what is left.
 `npx opscrew restore <snapshot id or moment> --only files` does it, and `npx opscrew restore <id> --files`
 puts the database back first, then the files: see
 [A restore on AWS, Azure or Google Cloud](snapshots.md#a-restore-on-aws-azure-or-google-cloud).
+Until a restore of files that you began on this computer has ended, `npx opscrew provision` doesn't take the app's storage from
+it or delete it, and `npx opscrew destroy` doesn't start. OpsCrew doesn't know of one that began on another computer.
 
 What can't come back:
 
@@ -433,6 +441,55 @@ On Container Apps, every app with a storage has the task. On App Service and a v
 the environment of the database's data task, which you ask for with
 `--set network.dataSubnetCidr=10.42.14.0/27` (about $22 a month). An app there without a database of
 OpsCrew's has no files task.
+
+#### When you no longer need the files, or the app
+
+`opscrew destroy` deletes the app and **keeps its storage account**: the destroy's approval and the end
+of the run name it, what it holds, and that Azure bills it. To delete it as well, with every file, old
+version and unfinished upload in it, run:
+
+```bash
+npx opscrew destroy --delete-data
+```
+
+It asks for the app's name a second time for that (in a script, `--confirm <app>` covers both), and says
+how many files go by Azure's own count. The storage account goes last, when no app is left that writes
+to it, so nothing stops halfway because of the files. When the cloud stops answering during it, run the
+same command again: it goes on with the rest. It also works later, for a storage account that an earlier
+destroy kept. OpsCrew can't bring the files back afterwards. The resource group goes with it, unless
+something else is in it.
+
+When somebody deleted the storage account at Azure by hand, the destroy says that it is gone and deletes the rest. When a
+destroy stops halfway, it says where the files are and which command goes on. `--delete-data` works only on
+a computer that has the app's state, or that ran the destroy which kept the files: on any other one OpsCrew
+can't tell whether the app still runs, so it stops and names the storage account.
+
+A storage account that stays is reached only from inside a network, and the app's is gone: to copy files
+out, allow your address under Networking in the Azure portal.
+
+**`provision` deletes the storage account only when you type its name.** That happens for a design without
+storage, and for an app from OpsCrew 0.2.17, whose storage account gets a name of the app's own: Azure can't
+rename one, so an empty one takes its place. The approval names the account and how many files are in it by
+Azure's own count, says that they are gone afterwards, and asks for its name. For an app from 0.2.17 every
+later `provision` plans the same, so to keep the files, copy them out first (allow your address under
+Networking in the Azure portal), then approve. In a script that is
+`--approve <hash> --confirm <storage account's name>`. Without it nothing changes. While a restore of the
+app's files that you began on this computer hasn't ended, `provision` stops instead. When
+`opscrew/plan.yaml` only lost the storage, `opscrew design` puts it back.
+
+**Reconnecting.** When you deploy the app again, `opscrew provision` finds a storage account that a
+destroy kept, says what is in it, and connects the app to it again with every file. It only takes one in
+your own subscription with the marks OpsCrew gives this app's storage account (the tags `managed_by`,
+`app` and `environment` on its resource group), or, when marks are missing, the one that a destroy on this
+computer kept. At any other of that name it stops, before anything is made, and says what it found. It
+never empties one.
+
+Azure can't move a storage account. When the new design puts the app in another region than the files are
+in, `provision` stops, names that region and gives you the choice: put the app there
+(`opscrew design --set region=<region>`), or delete the files on purpose first.
+
+**`opscrew status`** shows whether the app can reach its storage account, whether it is private, and
+what it holds by Azure's own count, which is free.
 
 ### Workers and cron jobs
 
@@ -614,6 +671,16 @@ When your domain stays on Cloudflare (`dns.provider: cloudflare`), `npx opscrew 
 Cloudflare token that can edit DNS in the domain's zone (`CLOUDFLARE_API_TOKEN`). Without the token,
 or when the token can't see the zone, it stops before it changes anything.
 
+**When the app gets another domain,** `npx opscrew provision` first deletes the records it wrote at the
+domain before, right before it applies the infrastructure plan: a Cloudflare plan of its own that you
+approve by its hash with the app's name typed (`--confirm <app>` in a script). Only records with OpsCrew's
+comment that lead to this app go. If you refuse, or a record at the new domain is in the way
+of the app's, nothing is changed. The records for the certificate check stay while anything else is at
+the domain before. When OpsCrew can't reach that domain's zone, it lists the records for you to delete and goes on.
+For an app on a server, it knows the domain before from the last run on the same computer.
+While a [move](retarget.md) from a server to the cloud is under way it deletes none of them, and lists them for you to
+delete once the move has ended.
+
 After the infrastructure apply, OpsCrew shows a **Cloudflare records plan** with the two records your
 domain needs, both DNS only (not proxied):
 
@@ -672,7 +739,7 @@ that address when there's no domain.
 - `opscrew snapshot list` and `opscrew snapshot`: list the backups Azure keeps of the app's Flexible Server database, and take one once you approve its hash. The approval names your Azure subscription, the database and the backup, and OpsCrew checks the subscription again right before it takes it. `opscrew restore --drill` proves that one restores, in a throwaway database server that costs money while it runs, `opscrew snapshot delete <id>` deletes one you took, and `opscrew snapshot schedule on --keep <days>` sets how long Azure keeps its daily ones: see [Snapshots and restores](snapshots.md#on-aws-azure-and-google-cloud). `opscrew restore <id>` puts one back in the app's own database, which keeps its address and login: see [A restore on AWS, Azure or Google Cloud](snapshots.md#a-restore-on-aws-azure-or-google-cloud).
 - `opscrew rotate app:<NAME>`: writes a secret's new value to the app's Key Vault once you approve its hash, which also names the vault and your Azure subscription. Set the variable to the new value in your terminal first, and start a deploy afterwards; for a value OpsCrew generates, set nothing: it makes a new one. OpsCrew keeps no old value, so there is no undo. If Azure stops answering halfway, OpsCrew says which secrets were written and which aren't confirmed; run the same command again, which is safe. `opscrew rotate database` gives the database a new password first, then writes it to the vault. The running app may keep the old value for up to 30 minutes on Container Apps and a day on App Service, and on VM + Compose until the next deploy; a deploy gives it the new one at once. After a new database password, start that deploy right away: the old one no longer works. A name's underscores are dashes there (`APP-SECRET` for `APP_SECRET`).
 - The infrastructure's state (`terraform.tfstate`, beside the files in the app's infrastructure folder) stays on the computer that ran `opscrew provision`, and the [recovery copy](secrets-recovery.md) doesn't hold it: keep a copy of it yourself. On a computer without it, `status`, `drift`, `advise`, `snapshot` and `rotate` say so and read nothing.
-- Not on Azure: `opscrew rollback` (revert the commit and push instead), `opscrew start`, `stop` and `restart`, and `opscrew retarget`. To move the app away, copy its data out yourself, run `opscrew destroy`, then `opscrew interview`, `opscrew design` and `opscrew provision` for the new place.
+- Not on Azure: `opscrew rollback` (revert the commit and push instead), and `opscrew start`, `stop` and `restart`. `opscrew retarget` [moves an app to Azure](retarget.md#moving-to-aws-azure-or-google-cloud) from a server or your Portainer, and not away from it: for that, copy its data out yourself, run `opscrew destroy`, then `opscrew interview`, `opscrew design` and `opscrew provision` for the new place.
 - OpsCrew also refuses these on Azure, changing nothing, and says what to do instead: `opscrew dns` (set `dns.domain` in `opscrew/plan.yaml` and run `opscrew provision`), `opscrew values set` and `unset` (use `rotate`, or `app.env` and `opscrew provision`), `opscrew promote` and `env set --from <environment>` (each environment deploys its own branch), `opscrew db promote`, `db replica rebuild` and `db retire-source` (Azure runs the database), `opscrew portainer`, `addon` and `unlock` (OpsCrew puts none of those beside the app), and `opscrew cloudflare move` (move the zone with its records in the Cloudflare dashboard).
-- `opscrew destroy` — requires SHA-256 plan-hash approval plus typing your app's name (`allowDestroy: true`). Once the Azure resources are gone, it shows a Cloudflare plan that deletes the records OpsCrew wrote for your domain (the `asuid` TXT record and the domain's record), approved with the same typed name (`--confirm <app>` in a script). It deletes only the records this deployment wrote, those with OpsCrew's comment (Managed by OpsCrew) and the exact name, type and content the deployment's outputs gave them. Every other record in the zone stays, including another deployment's record at the same name. It keeps the validation records while another deployment's address record sits at the domain (they can be the same for both), and when the outputs list validation records, it removes the records of the domain the deployment was provisioned for, even when the plan now names another domain or none. Without validation records it uses the plan's domain and says which domain it looked at. Without a Cloudflare token, when the token can't see the zone, or when your DNS isn't on Cloudflare, the destroy still finishes and lists the records for you to delete yourself. Delete them: left behind, a CNAME points your domain at an App Service (`*.azurewebsites.net`) name that anyone in Azure can create again once it is released, or at a Container App name (`*.azurecontainerapps.io`) that can often be created again, and an A record (a Container App's at the zone's root, or a VM's) points at an IP Azure may give to another customer. Either way, someone else could then serve their own site at your domain. If you refuse the records plan or a Cloudflare call fails, OpsCrew names the records left, and a later destroy has nothing left to delete, so it won't ask again: delete them in the Cloudflare dashboard (DNS → Records).
+- `opscrew destroy` — requires SHA-256 plan-hash approval plus typing your app's name (`allowDestroy: true`). Once the Azure resources are gone, it shows a Cloudflare plan that deletes the records OpsCrew wrote for your domain (the `asuid` TXT record and the domain's record), approved with the same typed name (`--confirm <app>` in a script). It deletes only the records this deployment wrote, those with OpsCrew's comment (Managed by OpsCrew) and the exact name, type and content the deployment's outputs gave them. Every other record in the zone stays, including another deployment's record at the same name. It keeps the validation records while another deployment's address record sits at the domain (they can be the same for both), and when the outputs list validation records, it removes the records of the domain the deployment was provisioned for, even when the plan now names another domain or none. Without validation records it uses the domain of the last `opscrew provision` on this computer; without one, the plan's, and it says so. Without a Cloudflare token, when the token can't see the zone, or when your DNS isn't on Cloudflare, the destroy still finishes and lists the records for you to delete yourself. Delete them: left behind, a CNAME points your domain at an App Service (`*.azurewebsites.net`) name that anyone in Azure can create again once it is released, or at a Container App name (`*.azurecontainerapps.io`) that can often be created again, and an A record (a Container App's at the zone's root, or a VM's) points at an IP Azure may give to another customer. Either way, someone else could then serve their own site at your domain. If you refuse the records plan or a Cloudflare call fails, OpsCrew names the records left, and a later destroy has nothing left to delete, so it won't ask again: delete them in the Cloudflare dashboard (DNS → Records).
 

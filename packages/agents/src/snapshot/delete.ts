@@ -26,6 +26,7 @@ import {
 } from "./restore-offsite";
 import {
   requireNoDeployOrMove,
+  requireNoRetarget,
   type SnapshotRun,
   snapshotRun,
   snapshotTarget,
@@ -155,6 +156,7 @@ export async function deleteSnapshot(
   options: DeleteSnapshotOptions = {},
 ): Promise<DeletedSnapshot> {
   const run = await snapshotRun(deps, options.services);
+  requireNoRetarget(run, "delete a snapshot");
   if (snapshotsAtCloud(run)) return deleteCloudSnapshot(run, id);
   requireSnapshotId(id, { server: true });
   // Only data snapshot IDs can name copies on a machine or in the off-server bucket.

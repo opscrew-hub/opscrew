@@ -156,7 +156,7 @@ jobs:
             echo "::error::The build job did not report the image digest; re-run the workflow."
             exit 1
           fi
-          ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20)
+          ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=30 -o ServerAliveCountMax=10)
           code=0
           # The registry token goes on stdin, never in a command line; the server keeps it only while
           # up runs. The server's answer is read, never shown.
@@ -520,7 +520,7 @@ jobs:
           NUMBER: \${{ github.event.pull_request.number }}
         run: |
           set -uo pipefail
-          ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20)
+          ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=30 -o ServerAliveCountMax=10)
           code=0
           out="$(ssh "\${ssh_opts[@]}" "deploy@\${HOST}" "down $NUMBER" < /dev/null)" || code=$?
           state=error

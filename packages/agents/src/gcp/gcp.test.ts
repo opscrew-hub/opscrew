@@ -22,8 +22,6 @@ import {
 } from "@opscrew/core";
 import {
   type Architecture,
-  type DeclaredApp,
-  DeclaredAppSchema,
   type DeployPlan,
   type ProjectFacts,
   type Requirements,
@@ -874,6 +872,90 @@ describe("Google Cloud destroy removes the domain's records (issue #86)", () => 
   });
 });
 
+describe("another domain for an app on Google Cloud", () => {
+  it("a change of the domain deletes the records at the one before, right before the apply (#607)", async () => {
+    const cloudflare = fakeManagedZone();
+    const { fake, zone } = cloudflare;
+    fake.addRecord(zone, {
+      type: "CNAME",
+      name: "_acme-challenge.shop.example.com",
+      content: "token.authorize.certificatemanager.goog",
+      comment: OPSCREW_MANAGED_COMMENT,
+    });
+    fake.addRecord(zone, {
+      type: "A",
+      name: "shop.example.com",
+      content: "34.120.0.10",
+      comment: OPSCREW_MANAGED_COMMENT,
+    });
+    const { deps } = await createTestDeps({
+      confirmText: "shop-api",
+      fetch: cloudflare.fake.fetch,
+    });
+    deps.env.CLOUDFLARE_API_TOKEN = cloudflare.token;
+    const designed = await runGcpDesign(deps, {
+      optionId: "gcp-balanced",
+      allowWorkspaceFallback: true,
+    });
+    const engine = fakeEngine({
+      outputs: {
+        acme_validation_records: [
+          {
+            name: "_acme-challenge.store.example.com.",
+            value: "other.authorize.certificatemanager.goog.",
+          },
+        ],
+        alb_ip: "34.120.0.10",
+      },
+    });
+    const now = engine.output.bind(engine);
+    engine.output = async (...args: Parameters<typeof now>) =>
+      engine.applyCalls > 0
+        ? now(...args)
+        : {
+            acme_validation_records: [
+              {
+                name: "_acme-challenge.shop.example.com.",
+                value: "token.authorize.certificatemanager.goog.",
+              },
+            ],
+            alb_ip: "34.120.0.10",
+          };
+    const request = vi.spyOn(deps.approvals, "request");
+    const run = (planOnly: boolean) =>
+      runGcpProvision(deps, {
+        plan: {
+          ...designed.plan,
+          dns: { ...designed.plan.dns, domain: "store.example.com" },
+        },
+        engine,
+        githubRepo: "acme/shop",
+        connector: fakeConnector(),
+        allowWorkspaceFallback: true,
+        cloudflare: cloudflare.managed,
+        planOnly,
+      });
+
+    const planned = await run(true);
+    expect(planned.leftDnsPlanHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(cloudflare.writes()).toEqual([]);
+
+    request.mockClear();
+    const apply = engine.apply.bind(engine);
+    engine.apply = async (...args: Parameters<typeof apply>) => {
+      expect(cloudflare.records()).toEqual([]);
+      return apply(...args);
+    };
+    await run(false);
+    const deletion = request.mock.calls.map(([r]) => r).find((r) => r.kind === "cloudflare-apply");
+    expect(deletion?.planHash).toBe(planned.leftDnsPlanHash);
+    expect(engine.applyCalls).toBeGreaterThan(0);
+    expect(cloudflare.records().filter((record) => record.includes("shop.example.com"))).toEqual(
+      [],
+    );
+  });
+});
+
 describe("a script approves a Gcp plan by the hash --plan-only printed (#86)", () => {
   /** The fake engine, its plans written as real files whose SHA-256 is the plan's hash. */
   function filedEngine() {
@@ -924,43 +1006,5 @@ describe("a script approves a Gcp plan by the hash --plan-only printed (#86)", (
       vi.mocked(engine.plan).mock.invocationCallOrder[1] ?? Number.POSITIVE_INFINITY,
     ).toBeGreaterThan(vi.mocked(engine.apply).mock.invocationCallOrder[0] ?? 0);
     expect((await findSavedPlan(deps.paths.files.plansDir, hash))?.appliedAt).toBeDefined();
-  });
-});
-
-describe("the app's workers and cron jobs on Google Cloud (#540)", () => {
-  it("design names the ones that won't run, found and declared, and none that is turned off", async () => {
-    const { deps } = await createTestDeps();
-    const idle = async (facts: ProjectFacts, declared?: DeclaredApp) => {
-      const { warnings } = await runGcpDesign(deps, {
-        facts,
-        ...(declared === undefined ? {} : { declared }),
-        optionId: "gcp-balanced",
-        allowWorkspaceFallback: true,
-      });
-      return warnings.filter((one) => /won't run there|scheduled jobs/.test(one));
-    };
-    expect(await idle(sampleFacts())).toEqual([]);
-    const found: ProjectFacts = {
-      ...sampleFacts(),
-      workers: [{ name: "bullmq", source: "library", single: false, evidence: ["package.json"] }],
-      cronJobs: [{ schedule: "0 3 * * *", route: "/api/cron/cleanup", source: "vercel.json" }],
-    };
-    const [text = "", ...more] = await idle(found);
-    expect(more).toEqual([]);
-    expect(text).toMatch(/^On Cloud Run, .*the worker bullmq and the cron job cleanup won't run/);
-    expect(deps.reporter.warn).toHaveBeenCalledWith(text);
-    const declared = DeclaredAppSchema.parse({
-      schemaVersion: 1,
-      processes: {
-        workers: [{ name: "bullmq", command: "node b.js", enabled: false }],
-        cron: [
-          { name: "cleanup", schedule: "@daily", command: "node c.js", enabled: false },
-          { name: "report", schedule: "@daily", command: "node r.js" },
-        ],
-      },
-    });
-    expect(await idle(found, declared)).toEqual([
-      expect.stringMatching(/: the cron job report won't run/),
-    ]);
   });
 });

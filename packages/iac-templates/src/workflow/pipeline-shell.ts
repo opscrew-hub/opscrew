@@ -31,6 +31,7 @@ import {
   hasWorkerDbEnv,
   provisionCommand,
   RELEASE_DB_ENV,
+  SSH_KEEP_ALIVE,
   serviceEnvSecret,
   WORKER_DB_ENV,
 } from "./shared";
@@ -125,7 +126,7 @@ export function sshPreamble(
     `chmod 600 ${dir}/id_deploy`,
     ...knownHostsLines,
     `chmod 644 ${dir}/known_hosts`,
-    `SSH_OPTS="-i ${dir}/id_deploy -p ${sshPort} -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${dir}/known_hosts"`,
+    `SSH_OPTS="-i ${dir}/id_deploy -p ${sshPort} -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${dir}/known_hosts ${SSH_KEEP_ALIVE}"`,
     deployHostLine,
   ];
 }
@@ -471,7 +472,7 @@ export function serverSteps(
     : [
         onSsh(`mkdir -p ${targetDir}`),
         ...composeTakeOver(plan, targetDir, onSsh),
-        `scp -P ${sshPort} -i ${sshDir}/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${sshDir}/known_hosts -r ${uploadPaths.map(shellQuote).join(" ")} "deploy@$DEPLOY_HOST:${targetDir}/"`,
+        `scp -P ${sshPort} -i ${sshDir}/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${sshDir}/known_hosts ${SSH_KEEP_ALIVE} -r ${uploadPaths.map(shellQuote).join(" ")} "deploy@$DEPLOY_HOST:${targetDir}/"`,
       ];
   const pullTarget = onServer
     ? `DOCKER_CONFIG=${targetDockerConfig} docker pull -q "$TARGET_IMAGE" > /dev/null`

@@ -758,3 +758,162 @@ describe("portainerClient: a secret at the cut of an error text", () => {
     expect((error as OpsCrewError).message).not.toContain("ghp_");
   });
 });
+
+describe("Swarm service log reads (#619)", () => {
+  const T1 = "2026-10-28T09:00:01.000000001Z";
+  const T2 = "2026-10-28T09:00:02.000000002Z";
+  const swarmEnv = {
+    Id: 3,
+    Name: "swarm-prod",
+    Type: 2,
+    Status: 1 as const,
+    swarm: true,
+    swarmId: "jpofkc0i9uo9wtx1zesuk649w",
+    swarmNodeId: "x7g2m9k4p1q8r5t3v6w0y2z4a",
+    swarmManager: true,
+    arch: "x86_64",
+    dockerVersion: "29.0.0",
+    users: [2],
+  };
+  const swarmStack = (ownerId: number) => ({
+    Id: 7,
+    Name: "opscrew-shop",
+    Type: 1 as const,
+    EndpointId: 3,
+    Env: [],
+    Status: 1 as const,
+    DeploymentStatus: [],
+    AutoUpdate: null,
+    GitConfig: null,
+    file: "services: {}",
+    ownerId,
+    containers: "none" as const,
+    ports: [],
+    deploys: 1,
+    swarmId: swarmEnv.swarmId,
+  });
+
+  it("reads a Swarm service's log lines with the fixed query, since in nanoseconds", async () => {
+    const { client, fake } = setup({
+      environments: [swarmEnv],
+      stacks: [swarmStack(1)],
+      swarmServices: [
+        {
+          EndpointId: 3,
+          id: "svc-app-1",
+          name: "opscrew-shop_app",
+          stack: "opscrew-shop",
+          ports: [],
+          logs: dockerFrames(
+            [1, `${T1} task-1 up\n${T2} task-2 GET /`],
+            [2, `${T2} slow\n`],
+            [1, " 200\n"],
+          ),
+        },
+      ],
+    });
+    const since = sinceAfter(T1);
+    expect(await client.serviceLogs(3, "svc-app-1", { tail: 50, since })).toEqual({
+      lines: [
+        { stream: "stdout", time: T1, line: "task-1 up" },
+        { stream: "stderr", time: T2, line: "slow" },
+        { stream: "stdout", time: T2, line: "task-2 GET / 200" },
+      ],
+    });
+    await client.serviceLogs(3, "svc-app-1", { tail: 200, since: 1_761_642_000 });
+    await client.serviceLogs(3, "svc-app-1", { tail: 200 });
+    const logs = "/api/endpoints/3/docker/services/svc-app-1/logs";
+    expect(fake.calls.map((call) => [call.path, call.query.toString()])).toEqual([
+      [logs, `stdout=1&stderr=1&timestamps=1&tail=50&since=${since}`],
+      [logs, "stdout=1&stderr=1&timestamps=1&tail=200&since=1761642000"],
+      [logs, "stdout=1&stderr=1&timestamps=1&tail=200"],
+    ]);
+    for (const bad of ["1&follow=1", "-5", "1.1234567890", "", -1, 1.5]) {
+      await expect(
+        client.serviceLogs(3, "svc-app-1", { tail: 10, since: bad }),
+        String(bad),
+      ).rejects.toThrow(/since/);
+    }
+    await expect(client.serviceLogs(3, "svc-app-1", { tail: 0 })).rejects.toThrow(/tail/);
+    await expect(client.serviceLogs(3, "../../info", { tail: 10 })).rejects.toThrow(/service id/);
+    expect(fake.calls).toHaveLength(3);
+  });
+
+  it("redacts Docker's error frame and says on 403 that a standard token sees only its own stacks", async () => {
+    const secret = fakeSecret("stripe-live-key", "swarm-frame");
+    const { client } = setup({
+      environments: [swarmEnv],
+      swarmServices: [
+        {
+          EndpointId: 3,
+          id: "svc-rel-1",
+          name: "opscrew-shop_release",
+          stack: "opscrew-shop",
+          ports: [],
+          logs: dockerFrames([3, `log driver failed near ${secret}`]),
+        },
+      ],
+    });
+    client.registerSecret(secret, "STRIPE_KEY");
+    const error = (await client
+      .serviceLogs(3, "svc-rel-1", { tail: 10 })
+      .catch((caught: unknown) => caught)) as Error;
+    expect(error.message).toMatch(/Docker could not read the Swarm service's logs: log driver/);
+    expect(error.message).toContain("[REDACTED:STRIPE_KEY]");
+    expect(error.message).not.toContain(secret);
+
+    // An incomplete log stream frame returns the lines already parsed plus a redacted warning.
+    const partial = setup({
+      environments: [swarmEnv],
+      swarmServices: [
+        {
+          EndpointId: 3,
+          id: "svc-part-1",
+          name: "opscrew-shop_worker",
+          stack: "opscrew-shop",
+          ports: [],
+          logs: dockerFrames(
+            [1, `${T1} node-a ok\n`],
+            [
+              3,
+              `warning: incomplete log stream. some logs could not be retrieved for the following reasons: node ${secret} is not available`,
+            ],
+          ),
+        },
+      ],
+    });
+    partial.client.registerSecret(secret, "STRIPE_KEY");
+    const got = await partial.client.serviceLogs(3, "svc-part-1", { tail: 10 });
+    expect(got).toEqual({
+      lines: [{ stream: "stdout", time: T1, line: "node-a ok" }],
+      warning: "Some lines are missing: node [REDACTED:STRIPE_KEY] is not available.",
+    });
+    expect(JSON.stringify(got)).not.toContain(secret);
+
+    const limited = setup(
+      {
+        environments: [swarmEnv],
+        stacks: [swarmStack(1)],
+        swarmServices: [
+          {
+            EndpointId: 3,
+            id: "svc-app-1",
+            name: "opscrew-shop_app",
+            stack: "opscrew-shop",
+            ports: [],
+          },
+        ],
+      },
+      "limited",
+    );
+    const denied = (await limited.client
+      .serviceLogs(3, "svc-app-1", { tail: 10 })
+      .catch((caught: unknown) => caught)) as PortainerApiError;
+    expect(denied.status).toBe(403);
+    expect(denied.message).toMatch(/may not read this Swarm service/);
+    expect(denied.message).toMatch(
+      /a standard user's token sees only the services of that user's own stacks/,
+    );
+    expect(denied.hint).toMatch(/administrator's access token/);
+  });
+});

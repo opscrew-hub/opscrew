@@ -32,7 +32,13 @@ Swarm stack in the environment you picked") with `target.swarm: true` in `opscre
 - **The app and its workers** update with the new task started first, one at a time, 10 seconds
   apart. Swarm watches each new task for 30 seconds and rolls the update back when one fails. An app
   that must stop before its new version starts (`deploy.strategy: recreate`, which SQLite needs)
-  stops first, so it is briefly down during a deploy.
+  stops first, so it is briefly down during a deploy. With `app.single: true`, the app is also
+  pinned to the data node (`node.id == <dataNodeId>`), always renders `stop_grace_period`, and rolls
+  back a failed update with `order: stop-first` (instead of pausing) so the previous version comes
+  back only after the broken one stops. On a Swarm with several nodes, if the data node becomes
+  unreachable and later comes back, Swarm does not wait for the old task on a node that was down, so
+  both tasks can briefly overlap on that node when it returns; no stack setting prevents this, while
+  a single-node Swarm is not affected.
 - **The app's health check** asks its health route with a tool its image has, as on a single server.
   OpsCrew's own Java, Go, Rust and .NET images have no shell to run a check in, so there Swarm
   only sees whether the new task keeps running. Your own Dockerfile's image is asked with `wget` or
@@ -70,6 +76,7 @@ that names every feature it can't carry and what to change. For each one:
 | Snapshots (`deploy.snapshots`, `snapshots`) | Back the data up yourself (see [Backups](#backups)), set `deploy.snapshots: false` and remove `snapshots` from the plan. `npx opscrew design` already does this for a Swarm. |
 | App variables whose names start with `OPSCREW_` or `COMPOSE_`, which a Swarm stack can't keep apart from OpsCrew's and Docker Compose's own, since it has one environment for all its services | Rename them in the app and in the plan's `app.env`. |
 | An image that isn't a GitHub Container Registry image pinned by its digest (`ghcr.io/<owner>/<repo>@sha256:…`) | Use the digest the deploy workflow pushed; its build job reports it. |
+| `app.single: true` with a stop time above 55 seconds (`deploy.drainSeconds` above 50 for most runtimes, above 45 for Elixir) | Docker Swarm waits at most a minute for the old task to stop, and starts that timer before the node begins stopping the container; lower `deploy.drainSeconds` in `opscrew/plan.yaml` so the stop time stays at 55 seconds or less, or remove `app.single`. Note that the first deploy after lowering `deploy.drainSeconds` still stops the running container with its previous stop time. |
 
 Then run the command again. If the app needs one of these as it is, deploy it to a server or a
 Docker host without Swarm.
@@ -90,7 +97,20 @@ over SSH (`target.provider: own`, `target.swarm: true` in `opscrew/plan.yaml`):
 3. Run `npx opscrew provision`. OpsCrew inspects the manager read-only (`docker info`, `docker stack
    ls`, `docker service ls`), renders `swarm-stack.yaml` with local config files (`./configs/<key>`),
    builds a SHA-256 hash-bound Swarm host plan (ADR 0045), asks for approval, and streams secrets
-   solely over stdin into `docker stack deploy` (never written to disk or CLI arguments).
+   solely over stdin into `docker stack deploy` (never written to disk or CLI arguments). For
+   `app.single: true`, if a standalone Docker Compose copy of the app is still running in
+   `/srv/apps/<app>` (or Docker cannot check), `provision` refuses before changing anything until
+   you run `docker compose down` in `/srv/apps/<app>` (without `-v`, so your Compose volumes stay).
+   If you later switch back from Swarm to standalone Compose (`server.swarm` set to `no`),
+   `provision` likewise refuses for every app while `.opscrew/own-swarm.json` or stack
+   `opscrew-<app>` still exists (or if `docker stack ls` fails on an active Swarm manager): run
+   `docker stack rm opscrew-<app>`, wait until `docker ps` no longer shows its containers, and
+   delete `.opscrew/own-swarm.json` if present — or, when `.opscrew/own-swarm.json` is still on
+   this computer, set `server.swarm` back to `yes`, run `opscrew design` and `opscrew destroy`,
+   then set `server.swarm` back to `no` and run `opscrew design` before `opscrew provision`.
+   Nothing is deleted from your volumes when switching in either direction, but Compose (`<app>_…`)
+   and Swarm (`opscrew-<app>_…`) use different volume names, so the new side starts empty — copy
+   your data first if you want to keep it.
 
 ### Multi-manager Swarms over SSH
 
@@ -116,6 +136,43 @@ managers), **your own Swarm over SSH supports multi-manager clusters (`managers 
 - `npx opscrew destroy` builds a hash-bound removal plan requiring `allowDestroy` and typing
   `opscrew-<app>`, runs `docker stack rm`, cleans up the stack files and `.opscrew/own-swarm.json`,
   and leaves your server, Swarm cluster, and named data volumes intact.
+
+## Reading logs
+
+`npx opscrew logs` works for an app on your own Docker Swarm over SSH and on a Swarm in Portainer,
+read-only, with every line masked by the redactor, and scoped strictly to this app's stack
+(`opscrew-<app>`, or the environment's stack name):
+
+```bash
+npx opscrew logs                             # the web process's latest 200 lines
+npx opscrew logs --service worker --tail 50  # a worker's latest 50 lines
+npx opscrew logs --service db --since 15m    # a backing service's lines of the last 15 minutes
+npx opscrew logs --service release           # the one-shot release command service
+npx opscrew logs --service db-init           # a service's one-time setup (<service>-init)
+npx opscrew logs --follow                    # stream new lines until Ctrl-C
+```
+
+- **What it reads:** the web process (`app`, default), enabled workers, cron (`cron` or any cron
+  job's name), companions, backing services, `edge` (the Caddy in the app's stack), and by name
+  also the one-shot services `release` and `<service>-init`. Tasks on all nodes of the Swarm are
+  included, the finished ones Swarm still keeps too (five finished tasks per replica by default).
+- **When a service isn't there right now:** a deploy adds `release` (which stays idle so its last
+  output remains readable) and `<service>-init` when the plan needs them, and a newly added part
+  isn't on the Swarm until the next deploy. When a requested service isn't in the stack yet,
+  `opscrew logs` says so plainly and lists the stack's services that are.
+- **When a node is unavailable:** if one node in the Swarm is down, `opscrew logs` still shows the
+  lines from the reachable nodes and notes which node could not be reached in the first line.
+  During `--follow`, a node that goes down over SSH simply stops sending lines; through Portainer
+  (which polls), `opscrew logs` notes the unavailable node once and keeps streaming from the
+  remaining nodes.
+- **How it reads:** over SSH, `docker service logs` on the Swarm manager after checking the
+  recorded Swarm cluster and data-node pin; in Portainer, through Portainer's Docker API with
+  `PORTAINER_API_KEY` (checking the manager and recorded node pin, and polling every 2 seconds when
+  following).
+- **Options:** `--tail`, `--since` and `--follow` work on both paths. `--failed` keeps no separate
+  `.failed-deploy/` file on a Swarm because Swarm rolls failed tasks back itself and keeps the logs
+  of the finished tasks Swarm still keeps on each service. The MCP tool `opscrew_logs` reads the
+  same Swarm services (without following), capped at 500 lines and 64 KiB.
 
 ## Moves
 

@@ -61,6 +61,7 @@ import {
   hostValues,
   type LeftPlace,
   lackingVariables,
+  leftStorageKeys,
   type ManagedStore,
   type ManagedValue,
   managedBuildInputs,
@@ -77,6 +78,7 @@ import type { ProvisionServices } from "../provision/types";
 import { ensureDeployKey, writePlanIfChanged } from "../shared";
 import { addedProcesses, keepProcesses } from "../shared/added-processes";
 import type { AppEnvironment } from "../shared/app-env";
+import { findKeptBucket, requireBucketKept, switchApprovalText } from "../shared/cloud-bucket-life";
 import { deletedDataTexts, resizedServerTexts } from "../shared/cloud-data";
 import { dataTaskInput, dataTaskText } from "../shared/data-task";
 import { deployedDatabaseInput } from "../shared/deployed-database";
@@ -90,6 +92,8 @@ import {
   writeManagedSecrets,
 } from "../shared/managed-cloud";
 import {
+  appRecords,
+  type HeldAddress,
   type ManagedDnsRecord,
   type ManagedDnsZone,
   planChangesNothing,
@@ -97,10 +101,12 @@ import {
   syncManagedDns,
   validationPairs,
 } from "../shared/managed-dns";
+import { noteManagedDomain, removeEarlierDns } from "../shared/managed-dns-left";
 import { AWS_RENDERED_FILES, removedText, removeUnrendered } from "../shared/managed-files";
 import { deployedResources } from "../shared/managed-place";
 import { managedAppServices } from "../shared/managed-services";
 import { releaseTaskText, serverReleaseText } from "../shared/release-task";
+import { type RunEnd, sayingAtTheEnd } from "../shared/run-end";
 import { isWordPressSite } from "../shared/wordpress-site";
 import { fileRulesInput } from "../snapshot/cloud-files-rules";
 import { deletesOldVersions, fileVersionsText } from "../snapshot/cloud-files-text";
@@ -138,6 +144,8 @@ export interface RunAwsProvisionOptions extends AwsPluginOptions {
   readonly valueServices?: Pick<ProvisionServices, "askEnv" | "askEnvBatch">;
   /** The domain's Cloudflare zone, required when the plan's DNS is on Cloudflare. */
   readonly cloudflare?: ManagedDnsZone;
+  /** A move's new side (feature 104): the domain keeps leading to the old one. */
+  readonly holdAddress?: boolean;
   /** Optional custom AWS endpoint URL (e.g., `http://localhost:4566` for `floci`). */
   readonly endpointUrl?: string;
   /** When true, stops after rendering, planning, and policy checks without applying. */
@@ -268,8 +276,12 @@ export interface AwsProvisionResult {
   readonly writtenSecretNames: readonly string[];
   /** The records the domain needs (validation, then the app's), as far as the outputs tell. */
   readonly dnsRecords: readonly ManagedDnsRecord[];
+  /** With `holdAddress`: the records that send visitors to the app here, for later. */
+  readonly heldDnsRecords?: readonly ManagedDnsRecord[];
   /** The Cloudflare records plan's hash while it waits for approval (`planOnly`). */
   readonly dnsPlanHash?: string;
+  /** The hash of the deletion of the records at the domain before, while it waits (`planOnly`). */
+  readonly leftDnsPlanHash?: string;
   /** What the approval of the plan takes typed, when it takes something (`planOnly`). */
   readonly typedName?: string;
   /**
@@ -1083,6 +1095,25 @@ function cloudFrontInRoute53(target: AwsTarget): boolean {
   return edge?.service === AWS_CLOUDFRONT_EDGE_SERVICE && edge.config.keepCloudflareDns === false;
 }
 
+/** The address the domain points at: the load balancer's DNS name, or another compute's address. */
+const awsAddress = ({ app_endpoint: endpoint }: Record<string, unknown>): string | undefined =>
+  typeof endpoint === "string" && endpoint !== "" ? endpoint : undefined;
+
+/**
+ * `www.<domain>`'s record, once CloudFront's distribution serves it: it points where the domain does,
+ * and goes with the records written before the domain's own.
+ */
+function wwwRecord(
+  plan: DeployPlan,
+  target: AwsTarget,
+  address: string | undefined,
+): ManagedDnsRecord[] {
+  const name = `www.${plan.dns.domain}`;
+  if (plan.dns.domain === undefined || address === undefined) return [];
+  if (awsCloudFrontLiveNames(target)?.includes(name) !== true) return [];
+  return [{ type: "CNAME", name, content: address, purpose: `Points ${name} at the app on AWS.` }];
+}
+
 /**
  * The domain's records from the outputs: ACM's validation CNAMEs, and `app_endpoint` (the load
  * balancer's DNS name, or another compute's address) for the domain to point at. With CloudFront
@@ -1096,32 +1127,23 @@ async function syncAwsDns(
     zone: ManagedDnsZone | undefined;
     outputs: Record<string, unknown>;
     planOnly: boolean;
+    hold?: HeldAddress | undefined;
   },
 ) {
   const { outputs, plan, target } = input;
+  // The next run finds these records by it, once the plan names another domain (#607).
+  if (!input.planOnly) await noteManagedDomain(deps.paths, plan);
   if (plan.dns.domain !== undefined && cloudFrontInRoute53(target)) {
     deps.reporter.info(
       `OpenTofu writes ${plan.dns.domain}'s records in its Route 53 zone: the certificates' validation record, and the alias records to CloudFront once the distribution exists.`,
     );
-    return { applied: false, records: [] as ManagedDnsRecord[] };
+    return {
+      applied: false,
+      records: [] as ManagedDnsRecord[],
+      held: undefined as ManagedDnsRecord[] | undefined,
+    };
   }
-  const endpoint = outputs.app_endpoint;
-  const address = typeof endpoint === "string" ? endpoint : undefined;
-  // Once CloudFront's distribution serves www.<domain>, it points where the domain does; it goes
-  // with the records written before the domain's own.
-  const www: ManagedDnsRecord[] =
-    plan.dns.domain !== undefined &&
-    address !== undefined &&
-    awsCloudFrontLiveNames(target)?.includes(`www.${plan.dns.domain}`) === true
-      ? [
-          {
-            type: "CNAME",
-            name: `www.${plan.dns.domain}`,
-            content: address,
-            purpose: `Points www.${plan.dns.domain} at the app on AWS.`,
-          },
-        ]
-      : [];
+  const address = awsAddress(outputs);
   return syncManagedDns(deps, {
     plan,
     provider: "AWS",
@@ -1134,11 +1156,12 @@ async function syncAwsDns(
         purpose:
           "AWS Certificate Manager checks this record before it issues the domain's certificate.",
       })),
-      ...www,
+      ...wwwRecord(plan, target, address),
     ],
     address,
     noAddress: `The AWS ${target.compute} setup has no address (the \`app_endpoint\` output) for ${plan.dns.domain} to point at, so OpsCrew wrote no record for the domain itself: the domain does not reach the app yet.`,
     planOnly: input.planOnly,
+    hold: input.hold,
   });
 }
 
@@ -1297,9 +1320,17 @@ function createdBeforeServerDeploy(summary: PlanSummary): boolean {
  * records plan approved by its own hash. With the domain on Cloudflare and no zone, stops before
  * anything changes.
  */
-export async function runAwsProvision(
+export function runAwsProvision(
   deps: PhaseDeps,
   options: RunAwsProvisionOptions,
+): Promise<AwsProvisionResult> {
+  return sayingAtTheEnd(deps, (end) => provision(deps, options, end));
+}
+
+async function provision(
+  deps: PhaseDeps,
+  options: RunAwsProvisionOptions,
+  end: RunEnd,
 ): Promise<AwsProvisionResult> {
   const plan = options.plan ?? (await readArtifact("plan", deps.paths.files.plan));
   const target = requireAwsTarget(plan);
@@ -1477,6 +1508,13 @@ export async function runAwsProvision(
       ),
     );
   }
+  const keptBucket = await findKeptBucket(deps, {
+    plan,
+    connector,
+    region: target.region,
+    held,
+    outputs: previous,
+  });
   const hclInput = {
     appName: plan.app.name,
     environment: deps.paths.environment,
@@ -1506,7 +1544,13 @@ export async function runAwsProvision(
     // CloudFront's probe rule leaves a WordPress site's sign-in open (T8313).
     ...((await isWordPressSite(deps.paths)) ? { wordpress: true } : {}),
     ...probeRenderInputs(plan),
-    ...(await fileRulesInput(deps, { plan, connector, outputs: previous, held })),
+    ...keptBucket.input,
+    ...(await fileRulesInput(deps, {
+      plan,
+      connector,
+      outputs: keptBucket.outputs,
+      held: keptBucket.held,
+    })),
     ...(await deployedDatabaseInput(deps, {
       plan,
       connector,
@@ -1635,6 +1679,14 @@ export async function runAwsProvision(
     throw error;
   });
   const planSummary = planned.summary;
+  const dropped = await requireBucketKept(deps, plan, planSummary.changes, {
+    planOnly: options.planOnly,
+    connector,
+    region: target.region,
+    state: planned.state,
+    end,
+    kept: keptBucket.input.keptBucket,
+  });
   if (ec2Compose && createdBeforeServerDeploy(planSummary)) {
     deps.reporter.warn(
       `The ec2-compose host was created before OpsCrew deployed it over SSH, so it has no deploy key and a deploy can't reach it. ${replaceHostHint(plan.infra.dir)}`,
@@ -1702,13 +1754,37 @@ export async function runAwsProvision(
 
   // Saved like a server target's plan, so the hash shown can be approved by a later run.
   await saveManagedPlan(deps, planned, policyResults);
-  const effects = [
-    ...deletedDataTexts(plan, planSummary.changes),
-    ...resizedServerTexts(planSummary),
-  ];
+  if (!ec2Compose) {
+    const old = await leftStorageKeys(deps, {
+      plan,
+      connector: reader,
+      region,
+      store: STORE,
+      outputs: previous,
+      kept: true,
+    });
+    if (old !== undefined) deps.reporter.warn(old);
+  }
+  const effects = [...deletedDataTexts(planSummary.changes), ...resizedServerTexts(planSummary)];
 
   values.newDatabase?.(planSummary.changes);
-  const dnsInput = { plan, target: rendered, zone: options.cloudflare };
+  const hold = options.holdAddress === true ? { issuer: "amazon.com" } : undefined;
+  const dnsInput = { plan, target: rendered, zone: options.cloudflare, hold };
+  const heldRecords = (dns: Awaited<ReturnType<typeof syncAwsDns>>) =>
+    dns.held === undefined ? {} : { heldDnsRecords: dns.held };
+  // The domain before the plan's: its records go right before the apply (#607). Those in Route 53 are
+  // OpenTofu's, and go with it.
+  const leaveDomain = async (
+    outputs: Record<string, unknown>,
+    planOnly: boolean,
+  ): Promise<{ applied: boolean; pendingHash?: string }> => {
+    if (cloudFrontInRoute53(rendered)) return { applied: false };
+    const address = awsAddress(outputs);
+    const records = [...appRecords(plan, address), ...wwwRecord(plan, rendered, address)];
+    const moving = options.holdAddress !== undefined;
+    const input = { plan, provider: "AWS", outputs, records, planOnly, moving, command: again };
+    return removeEarlierDns(deps, input);
+  };
   const serviceName = `opscrew-${plan.app.name}-${deps.paths.environment}`;
   const autoscale = plugin.describeAutoscale?.({ target, serviceName });
   const scaleInRemoval =
@@ -1716,17 +1792,15 @@ export async function runAwsProvision(
     target.components.compute?.config.allowScaleInRemoval === true;
   const requiresDestroyApproval =
     planSummary.hasDestroy || scaleInRemoval || deletesOldVersions(planSummary);
-  const confirmPhrase = scaleInRemoval
-    ? `${plan.app.name}-${deps.paths.environment}`
-    : plan.app.name;
+  const confirmPhrase =
+    dropped?.name ??
+    (scaleInRemoval ? `${plan.app.name}-${deps.paths.environment}` : plan.app.name);
   if (options.planOnly === true) {
     for (const text of effects) deps.reporter.warn(text);
     // The records plan of what an earlier apply left in the state, so a script can approve it too.
-    const dns = await syncAwsDns(deps, {
-      ...dnsInput,
-      outputs: await options.engine.output(infraDir, { env: deps.env }),
-      planOnly: true,
-    });
+    const outputs = await options.engine.output(infraDir, { env: deps.env });
+    const leaving = await leaveDomain(outputs, true);
+    const dns = await syncAwsDns(deps, { ...dnsInput, outputs, planOnly: true });
     return {
       ...(identity.accountId === undefined ? {} : { accountId: identity.accountId }),
       renderedFiles,
@@ -1735,8 +1809,10 @@ export async function runAwsProvision(
       applied: false,
       writtenSecretNames: [],
       dnsRecords: dns.records,
+      ...heldRecords(dns),
       ...(requiresDestroyApproval ? { typedName: confirmPhrase } : {}),
       ...(dns.pendingHash === undefined ? {} : { dnsPlanHash: dns.pendingHash }),
+      ...(leaving.pendingHash === undefined ? {} : { leftDnsPlanHash: leaving.pendingHash }),
     };
   }
 
@@ -1748,6 +1824,7 @@ export async function runAwsProvision(
     const recorded = await recordOidcProvider(deps, plan, target, createOidcProvider);
     await recordValidatedNames(deps, recorded, rendered);
     const outputs = await options.engine.output(infraDir, { env: deps.env });
+    await leaveDomain(outputs, false);
     const dns = await syncAwsDns(deps, { ...dnsInput, outputs, planOnly: false });
     const serverHost = ec2Compose ? serverHostOf(outputs) : undefined;
     return {
@@ -1758,13 +1835,23 @@ export async function runAwsProvision(
       applied: false,
       writtenSecretNames: [],
       dnsRecords: dns.records,
+      ...heldRecords(dns),
       ...(serverHost === undefined ? {} : { serverHost }),
       ...(await hostSettings(outputs)),
     };
   }
 
+  // A server reads its settings at a deploy; every other compute, as a copy of the app starts.
+  const creates = planSummary.changes.some(
+    ({ type, name, action }) =>
+      type === "aws_s3_bucket" && name === "uploads" && action === "create",
+  );
+  const filesText =
+    runs === undefined || ec2Compose
+      ? ""
+      : await switchApprovalText(plan, { outputs: previous, values, creates });
   const approvalTitle = `Apply AWS ${target.preset} plan for ${plan.app.name} (${target.region})`;
-  const baseDetails = `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).${effects.map((text) => ` ${text}`).join("")}${dataTaskText(planSummary.changes)}${releaseTaskText(plan, planSummary)}${fileVersionsText(planSummary)}${databaseTlsText(target)}${await managedValuesText(values, previous, STORE)}`;
+  const baseDetails = `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).${dropped?.text ?? ""}${keptBucket.text}${effects.map((text) => ` ${text}`).join("")}${dataTaskText(planSummary.changes)}${releaseTaskText(plan, planSummary)}${fileVersionsText(planSummary)}${databaseTlsText(target)}${await managedValuesText(values, previous, STORE)}${filesText}`;
   const approvalDetails =
     autoscale === undefined ? baseDetails : `${baseDetails} ${autoscale.summary}`;
   const decision = await deps.approvals.request({
@@ -1784,6 +1871,7 @@ export async function runAwsProvision(
   await deps.approvals.assertApprovedPlan(planSummary.planHash, {
     allowDestroy: requiresDestroyApproval,
   });
+  await leaveDomain(await options.engine.output(infraDir, { env: deps.env }), false);
 
   await values.keep();
   if (left !== undefined && (left.at !== "ssm" || left.fills === true) && !ec2Compose) {
@@ -1816,6 +1904,7 @@ export async function runAwsProvision(
       });
     }
   }
+  await dropped?.empty(planSummary.planHash);
   deps.reporter.step("Applying approved AWS plan");
   const applyResult = await options.engine.apply(
     infraDir,
@@ -1892,6 +1981,7 @@ export async function runAwsProvision(
     applyResult,
     writtenSecretNames,
     dnsRecords: dns.records,
+    ...heldRecords(dns),
     ...(serverHost === undefined ? {} : { serverHost }),
     ...(serverCreated ? { serverCreated: true } : {}),
     ...(await hostSettings(applyResult.outputs)),

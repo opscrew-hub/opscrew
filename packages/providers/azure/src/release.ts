@@ -262,7 +262,7 @@ if end is None:
         stop(LATE)
     stop(f"{TOO_LONG}, and Azure didn't confirm that it was stopped. It may still run.")
 if status(end) != "Succeeded":
-    stop(f"The release command (app.releaseCommand) failed, or took longer than {MINUTES} minutes: Azure says {status(end)} of it. The next step shows what it wrote.")
+    stop(f"The release command (app.releaseCommand) failed, or didn't finish within {MINUTES} minutes and was stopped: Azure says {status(end)} of it. {EXITS} The next step shows what it wrote.")
 print("The release command (app.releaseCommand) finished.")`;
 
 const SHOW = `

@@ -165,6 +165,7 @@ export const AZURE_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
       ...(input.release === undefined ? {} : { release: input.release }),
       ...(input.filesImage === undefined ? {} : { filesImage: input.filesImage }),
       ...(input.fileRules === undefined ? {} : { fileRules: input.fileRules }),
+      ...(input.keptBucket === undefined ? {} : { keptBucket: input.keptBucket }),
       ...(input.stateResources === undefined ? {} : { stateResources: input.stateResources }),
       ...(input.deployedDatabase === undefined ? {} : { deployedDatabase: input.deployedDatabase }),
       github: {
@@ -194,6 +195,7 @@ export const AZURE_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
       ...(input.healthPath === undefined ? {} : { healthPath: input.healthPath }),
       ...(input.secretNames === undefined ? {} : { secretNames: input.secretNames }),
       ...(input.appEnv === undefined ? {} : { appEnv: input.appEnv }),
+      ...(input.stopGraceSeconds === undefined ? {} : { stopGraceSeconds: input.stopGraceSeconds }),
       ...(input.processes === undefined ? {} : { processes: input.processes }),
       ...(input.workers === undefined ? {} : { workers: input.workers }),
       ...(input.jobs === undefined ? {} : { jobs: input.jobs }),

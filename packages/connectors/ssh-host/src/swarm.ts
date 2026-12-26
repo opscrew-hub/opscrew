@@ -15,7 +15,7 @@
  *   `docker stack deploy -c <path> --with-registry-auth --prune --resolve-image always <stack>`.
  * - Teardown (`action: "remove"`) requires `allowDestroy: true` and typed `confirmStackName`.
  */
-import type { RemoteExec } from "@opscrew/contracts";
+import type { CommandResult, RemoteExec } from "@opscrew/contracts";
 import { canonicalJson, isPlanHash, OpsCrewError, sha256Hex, zodIssues } from "@opscrew/core";
 import { z } from "zod";
 import { APPS_DIR } from "./constants";
@@ -29,15 +29,21 @@ const SwarmAppNameSchema = z
   .regex(/^[a-z0-9][a-z0-9-]{0,62}$/, { message: "must be a lowercase app name" });
 
 const SWARM_STACK_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,62}$/;
+const SWARM_SERVICE_PART_RE = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$/;
+const SWARM_SERVICE_FULL_RE = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/;
+const SWARM_LOG_SINCE_RE = /^\d{1,12}(\.\d{9})?$/;
 const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const MAX_STACK_BYTES = 64 * 1024;
 const MAX_ENV_VALUE_BYTES = 64 * 1024;
 const INSPECT_TIMEOUT_MS = 30_000;
+const LOGS_TIMEOUT_MS = 60_000;
 const DEPLOY_TIMEOUT_MS = 5 * 60_000;
 
 const SECTION_SWARM = "---OPSCREW_SWARM_INFO---";
 const SECTION_STACKS = "---OPSCREW_SWARM_STACKS---";
 const SECTION_SERVICES = "---OPSCREW_SWARM_SERVICES---";
+const SECTION_COMPOSE = "---OPSCREW_SWARM_COMPOSE---";
+const COMPOSE_CHECK_FAILED = "---OPSCREW_SWARM_COMPOSE_FAILED---";
 
 /** Where a stack's settings files lie, relative to the stack file's folder: `configs/<key>`. */
 const CONFIG_PATH_RE = /^configs\/[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
@@ -99,6 +105,8 @@ export const SwarmFindingCodeSchema = z.enum([
   "stack-name-taken",
   "ports-taken",
   "stack-not-found",
+  "compose-app-running",
+  "compose-app-check-failed",
 ]);
 export type SwarmFindingCode = z.infer<typeof SwarmFindingCodeSchema>;
 
@@ -134,6 +142,10 @@ export const SwarmHostFactsSchema = z.strictObject({
   managers: z.number().int().nonnegative().optional(),
   stacks: z.array(SwarmStackEntrySchema),
   services: z.array(SwarmServiceEntrySchema),
+  /** Working directories of running standalone Docker Compose `app` containers (not Swarm tasks). */
+  composeAppDirs: z.array(z.string().min(1)).optional(),
+  /** True when `docker ps` failed while checking for standalone Compose `app` containers. */
+  composeCheckFailed: z.literal(true).optional(),
   findings: z.array(SwarmFindingSchema),
 });
 export type SwarmHostFacts = z.infer<typeof SwarmHostFactsSchema>;
@@ -180,6 +192,10 @@ echo ${shellQuote(SECTION_STACKS)}
 docker stack ls --format '{{json .}}' 2>/dev/null || true
 echo ${shellQuote(SECTION_SERVICES)}
 docker service ls --format '{{json .}}' 2>/dev/null || true
+echo ${shellQuote(SECTION_COMPOSE)}
+if ! docker ps --filter 'label=com.docker.compose.service=app' --format '{{.Label "com.docker.compose.project.working_dir"}}|{{.Label "com.docker.swarm.service.id"}}' 2>/dev/null; then
+  echo ${shellQuote(COMPOSE_CHECK_FAILED)}
+fi
 `,
   { tolerant: true },
 );
@@ -215,6 +231,7 @@ export function parseSwarmInspectOutput(stdout: string): SwarmHostFacts {
   const swarmIdx = stdout.indexOf(SECTION_SWARM);
   const stacksIdx = stdout.indexOf(SECTION_STACKS);
   const servicesIdx = stdout.indexOf(SECTION_SERVICES);
+  const composeIdx = stdout.indexOf(SECTION_COMPOSE);
   if (swarmIdx === -1 || stacksIdx === -1 || servicesIdx === -1) {
     throw new OpsCrewError(
       "COMMAND_FAILED",
@@ -224,7 +241,13 @@ export function parseSwarmInspectOutput(stdout: string): SwarmHostFacts {
   }
   const swarmBlock = stdout.slice(swarmIdx + SECTION_SWARM.length, stacksIdx).trim();
   const stacksBlock = stdout.slice(stacksIdx + SECTION_STACKS.length, servicesIdx).trim();
-  const servicesBlock = stdout.slice(servicesIdx + SECTION_SERVICES.length).trim();
+  const servicesBlock = (
+    composeIdx === -1
+      ? stdout.slice(servicesIdx + SECTION_SERVICES.length)
+      : stdout.slice(servicesIdx + SECTION_SERVICES.length, composeIdx)
+  ).trim();
+  const composeBlock =
+    composeIdx === -1 ? "" : stdout.slice(composeIdx + SECTION_COMPOSE.length).trim();
 
   const swarmRows = parseJsonLines(swarmBlock, DockerSwarmInfoSchema, "docker info");
   const info = swarmRows[0];
@@ -297,6 +320,21 @@ export function parseSwarmInspectOutput(stdout: string): SwarmHostFacts {
           .sort((a, b) => a.name.localeCompare(b.name))
       : [];
 
+  const composeLines = composeBlock
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const composeCheckFailed = composeLines.includes(COMPOSE_CHECK_FAILED);
+  const composeAppDirs = [
+    ...new Set(
+      composeLines.flatMap((line) => {
+        if (line === COMPOSE_CHECK_FAILED) return [];
+        const [workingDir = "", swarmServiceId = ""] = line.split("|");
+        return workingDir !== "" && swarmServiceId === "" ? [workingDir] : [];
+      }),
+    ),
+  ].sort();
+
   return SwarmHostFactsSchema.parse({
     active,
     controlAvailable,
@@ -306,6 +344,8 @@ export function parseSwarmInspectOutput(stdout: string): SwarmHostFacts {
     ...(info.Managers !== undefined && { managers: info.Managers }),
     stacks,
     services,
+    ...(composeAppDirs.length > 0 ? { composeAppDirs } : {}),
+    ...(composeCheckFailed ? { composeCheckFailed: true as const } : {}),
     findings,
   });
 }
@@ -394,6 +434,107 @@ export function swarmStackName(app: string): string {
   return `opscrew-${parsed.data}`;
 }
 
+/**
+ * Full Swarm service name `<stack>_<service>` for a validated stack and service name, so no
+ * unchecked text or other stack's service can reach a Docker command.
+ */
+export function swarmServiceName(stack: string, service: string): string {
+  if (!SWARM_STACK_NAME_RE.test(stack)) {
+    throw new OpsCrewError("INTERNAL", "A Swarm stack name OpsCrew does not read logs of.");
+  }
+  if (!SWARM_SERVICE_PART_RE.test(service)) {
+    throw new OpsCrewError("INTERNAL", "A Swarm service name OpsCrew does not read logs of.");
+  }
+  return `${stack}_${service}`;
+}
+
+/** What `docker service logs` reads: the latest `tail` lines, after `since`, and whether it follows. */
+export interface SwarmServiceLogsQuery {
+  tail: number;
+  /** Whole Unix seconds, or `<seconds>.<nanoseconds>`. */
+  since?: string;
+  follow?: boolean;
+}
+
+/**
+ * `docker service logs --raw --timestamps --tail <n> [--since <unix>] [--follow] <service>` as
+ * fixed, checked arguments. `--raw` omits Swarm's `service.slot.id@node | ` prefix so each line
+ * carries Docker's RFC3339Nano timestamp directly across all tasks (all nodes, the finished ones
+ * Swarm still keeps included).
+ * @throws OpsCrewError `INTERNAL` for an unchecked service name, tail or `since`.
+ */
+export function swarmServiceLogsArgs(serviceName: string, query: SwarmServiceLogsQuery): string[] {
+  if (!SWARM_SERVICE_FULL_RE.test(serviceName)) {
+    throw new OpsCrewError("INTERNAL", "A Swarm service name OpsCrew does not read logs of.");
+  }
+  const { tail, since } = query;
+  if (!Number.isSafeInteger(tail) || tail <= 0) {
+    throw new OpsCrewError("INTERNAL", "The log tail is a positive whole number of lines.");
+  }
+  if (since !== undefined && !SWARM_LOG_SINCE_RE.test(since)) {
+    throw new OpsCrewError("INTERNAL", "The log since is whole Unix seconds or <s>.<ns>.");
+  }
+  return [
+    "service",
+    "logs",
+    "--raw",
+    "--timestamps",
+    "--tail",
+    String(tail),
+    ...(since === undefined ? [] : ["--since", since]),
+    ...(query.follow === true ? ["--follow"] : []),
+    serviceName,
+  ];
+}
+
+/**
+ * The fixed, read-only shell command line for `docker service logs` over SSH. When following,
+ * wraps the follower in a background loop watching `$PPID` so a quiet follow exits within a
+ * second of SSH disconnecting.
+ */
+export function swarmServiceLogsCommand(serviceName: string, query: SwarmServiceLogsQuery): string {
+  const command = ["docker", ...swarmServiceLogsArgs(serviceName, query)].join(" ");
+  if (query.follow !== true) return command;
+  return `${command} & p=$!; while kill -0 $PPID 2>/dev/null && kill -0 $p 2>/dev/null; do sleep 1; done; kill $p 2>/dev/null; wait $p`;
+}
+
+/**
+ * Reads the latest logs of one Swarm service (`<stack>_<service>`) on the manager over SSH
+ * (strictly read-only; covers tasks across all nodes, the finished ones Swarm still keeps
+ * included).
+ */
+export async function readSwarmServiceLogs(
+  remote: RemoteExec,
+  stack: string,
+  service: string,
+  query: Omit<SwarmServiceLogsQuery, "follow">,
+): Promise<CommandResult> {
+  const serviceName = swarmServiceName(stack, service);
+  return remote.run(swarmServiceLogsCommand(serviceName, query), { timeoutMs: LOGS_TIMEOUT_MS });
+}
+
+/**
+ * Follows new log lines of one Swarm service (`<stack>_<service>`) on the manager over SSH
+ * (strictly read-only) until `signal` aborts.
+ */
+export async function followSwarmServiceLogs(
+  remote: RemoteExec,
+  stack: string,
+  service: string,
+  query: Omit<SwarmServiceLogsQuery, "follow">,
+  options: {
+    onLine: (stream: "stdout" | "stderr", line: string) => void;
+    signal: AbortSignal;
+  },
+): Promise<CommandResult> {
+  const serviceName = swarmServiceName(stack, service);
+  return remote.run(swarmServiceLogsCommand(serviceName, { ...query, follow: true }), {
+    timeoutMs: Number.POSITIVE_INFINITY,
+    onLine: options.onLine,
+    signal: options.signal,
+  });
+}
+
 /** Canonical stack YAML path on the Swarm manager (`/srv/apps/<app>/swarm-stack.yaml`). */
 export function swarmStackFilePath(app: string): string {
   const parsed = SwarmAppNameSchema.safeParse(app);
@@ -464,6 +605,37 @@ export interface PlanSwarmDeployInput {
   ports?: readonly number[];
   /** Whether OpsCrew already recorded owning this Swarm stack on this cluster. */
   ownedByOpsCrew?: boolean;
+  /** True for `app.single: true`: refuse when a Compose copy of `app` runs in `/srv/apps/<app>` (or can't be checked). */
+  singleWeb?: boolean;
+}
+
+/**
+ * For `app.single` (#623), checks whether a standalone Docker Compose copy of `app` is still
+ * running in `/srv/apps/<app>` (or whether Docker could not check). Kept in a function of its own
+ * so callers can gate it on `app.single` and on whether an image is being deployed (#619).
+ */
+export function composeAppRunningFinding(
+  facts: Pick<SwarmHostFacts, "composeAppDirs" | "composeCheckFailed">,
+  app: string,
+): SwarmFinding | undefined {
+  const appDir = `${APPS_DIR}/${app}`;
+  const stackName = swarmStackName(app);
+  const volumeNote = `Swarm uses different volume names (\`${stackName}_…\`) than Compose (\`${app}_…\`), so the new Swarm stack starts empty; copy the data from your Compose volumes first if you want to keep it.`;
+  if (facts.composeCheckFailed === true) {
+    return {
+      code: "compose-app-check-failed",
+      message: `OpsCrew could not check whether a standalone Docker Compose copy of "${app}" is running in ${appDir}, so it stopped to keep two copies of an app.single web process from running at once.`,
+      hint: `Check \`docker ps\` on the server and, if a Compose copy is running in ${appDir}, stop it with \`docker compose down\` in ${appDir} (without \`-v\`, so your Compose volumes stay), then run the command again. ${volumeNote}`,
+    };
+  }
+  if (facts.composeAppDirs?.includes(appDir)) {
+    return {
+      code: "compose-app-running",
+      message: `A standalone Docker Compose copy of "${app}" is still running in ${appDir}, so deploying it as a Docker Swarm stack would run two copies of an app.single web process at once.`,
+      hint: `Run \`docker compose down\` in ${appDir} (without \`-v\`, so your Compose volumes stay), then run the command again. ${volumeNote}`,
+    };
+  }
+  return undefined;
 }
 
 /**
@@ -557,6 +729,9 @@ export function planSwarmDeploy(facts: SwarmHostFacts, input: PlanSwarmDeployInp
   }
 
   const findings: SwarmFinding[] = [...facts.findings];
+  const composeFinding =
+    input.singleWeb === true ? composeAppRunningFinding(facts, input.app) : undefined;
+  if (composeFinding !== undefined) findings.push(composeFinding);
   const existing = facts.stacks.find((s) => s.name === stackName);
   if (existing !== undefined && input.ownedByOpsCrew !== true) {
     findings.push({

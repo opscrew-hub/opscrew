@@ -228,7 +228,9 @@ function moveInProgress(plan: DeployPlan): OpsCrewError {
       hint:
         plan.retarget?.lost !== undefined
           ? `${LOST_MOVE_WAYS} Then run \`opscrew destroy\` again if you still want to delete the deployment.`
-          : "Run `opscrew retarget` to continue the move, `opscrew retarget --finish` to complete it once traffic reaches the new server, or `opscrew retarget --abort` to go back before the DNS switch. Then run `opscrew destroy` again if you still want to delete the deployment.",
+          : plan.retarget?.from.plan !== undefined
+            ? "Run `opscrew retarget` to continue the move, `opscrew retarget --finish` to complete it after the switch, or `opscrew retarget --abort` to go back until then. Then run `opscrew destroy` again if you still want to delete the deployment."
+            : "Run `opscrew retarget` to continue the move, `opscrew retarget --finish` to complete it once traffic reaches the new server, or `opscrew retarget --abort` to go back before the DNS switch. Then run `opscrew destroy` again if you still want to delete the deployment.",
     },
   );
 }
@@ -696,7 +698,11 @@ async function destroyAtCloud(
   );
   deps.reporter.info(`Using ${engineLabel(chosen.info.name)} ${chosen.info.version}.`);
   await requireOwnPlace(deps, plan, { command: "destroy", engine: chosen });
-  const input = { plan, engine: placedEngine(deps, plan, chosen) };
+  const input = {
+    plan,
+    engine: placedEngine(deps, plan, chosen),
+    deleteData: options.deleteData === true,
+  };
   const { provider } = plan.target;
   const { destroyed, planSummary, recordsLeft } =
     provider === "aws"
@@ -717,11 +723,11 @@ async function destroyDeployment(
   plan: DeployPlan,
   options: DestroyOptions,
 ): Promise<DestroyResult> {
-  if (isManagedCloudTarget(plan.target)) return destroyAtCloud(deps, plan, options);
-  const services = options.services ?? {};
   // 0. Never during a move: it has its own deletions (`opscrew retarget --finish` / `--abort`,
   // and `opscrew cloudflare move --finish` / `--abort` for a move to another Cloudflare account).
   if (plan.retarget !== undefined) throw moveInProgress(plan);
+  if (isManagedCloudTarget(plan.target)) return destroyAtCloud(deps, plan, options);
+  const services = options.services ?? {};
   requireNoCloudflareMove(plan);
   // Nor while other environments send to this one's monitoring server.
   await requireNoMonitoringSenders(deps, plan);

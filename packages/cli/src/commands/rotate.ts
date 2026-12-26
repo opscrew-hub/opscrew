@@ -683,6 +683,12 @@ async function rotate(
         undo,
         dropPrevious: flags.dropPrevious === true,
         ...(engine === undefined ? {} : { engine }),
+        github: async () => {
+          const git = await requireGitRepo(deps);
+          const repository = await setupGitHub(deps, git, provision);
+          return { ...repository, api: services.rotate?.github ?? (await followingApi(deps)) };
+        },
+        ...(provision.sleep === undefined ? {} : { sleep: provision.sleep }),
       },
     );
     ctx.stdout(

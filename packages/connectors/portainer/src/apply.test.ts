@@ -508,6 +508,30 @@ describe("applyStackPlan: setup", () => {
     expect(error.record.stacks).toEqual([{ id: 101, name: "opscrew-shop", role: "app" }]);
   });
 
+  it.each([
+    { again: undefined, named: "opscrew provision" },
+    { again: "opscrew retarget --env staging", named: "opscrew retarget --env staging" },
+  ])("names the command to run again after a deploy it waited for ($named)", async (given) => {
+    const hintAfter = async (outcome: "slow" | "port-conflict") => {
+      const w = world(outcome === "slow" ? { deployPolls: 10_000 } : {});
+      if (outcome === "port-conflict") w.fake.state.outcomes.push({ kind: "port-conflict" });
+      const s = secrets();
+      const plan = planStacks(await w.inspect(), bound(s));
+      const clock = fakeClock();
+      const error = await failure(
+        apply(w.client(), plan, {
+          approvedHash: stackPlanHash(plan),
+          secrets: s,
+          wait: { timeoutMs: 20_000, intervalMs: 5_000, now: clock.now, sleep: clock.sleep },
+          ...(given.again === undefined ? {} : { again: given.again }),
+        }),
+      );
+      return error.hint;
+    };
+    expect(await hintAfter("slow")).toContain(`Then run ${given.named} again.`);
+    expect(await hintAfter("port-conflict")).toContain(`then run ${given.named} again.`);
+  });
+
   it("records what it created when a later call fails, and redacts echoed secrets", async () => {
     const s = secrets();
     const w = world({

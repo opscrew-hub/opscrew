@@ -10,7 +10,7 @@ One pull request, `claude/575-cloud-workers`.
   - **Accept:** decisions 1 to 3, 5; US1, US2 and US3 on these servers; FR-11005 to FR-11008; SC-11002,
     SC-11003. `design` names what a compute can't run until its own task below lands.
   - **Effort:** high.
-- [ ] T11002 Google Cloud Run (after T11001 and 104's T10408)
+- [X] T11002 Google Cloud Run (after T11001 and 104's T10408)
   - **Owns:** `packages/providers/gcp/src/**`, `packages/agents/src/gcp/**`, their tests, the guide
   - **Accept:** decisions 4 to 8, 10; FR-11001 to FR-11004, FR-11009, FR-11010; SC-11001.
   - **Effort:** high.

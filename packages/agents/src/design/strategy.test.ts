@@ -6,6 +6,8 @@ import {
   keptDeploy,
   PORTAINER_RECREATE_NOTE,
   ROLLING_NOTE,
+  singleWebDeploy,
+  singleWebRecreateNote,
 } from "./strategy";
 
 function target(provider: DesignOption["target"]["provider"], memoryGb: number) {
@@ -58,6 +60,26 @@ describe("deployStrategyFor", () => {
     expect(deployStrategyFor(target("portainer", 0.01))).toEqual({
       strategy: "recreate",
       reason: PORTAINER_RECREATE_NOTE,
+    });
+  });
+
+  it("always recreates when app.single is set, with the app.single reason (#623)", () => {
+    expect(deployStrategyFor(target("hetzner", 4), false, true)).toEqual({
+      strategy: "recreate",
+      reason: singleWebRecreateNote({ provider: "hetzner" }),
+    });
+    expect(singleWebRecreateNote({ provider: "hetzner" })).toContain(
+      "Requests wait meanwhile, so visitors see a short pause, not an error.",
+    );
+    expect(singleWebRecreateNote({ provider: "gcp" })).toContain(
+      "Visitors get an error for that moment.",
+    );
+    expect(
+      singleWebDeploy({ provider: "hetzner" }, { strategy: "rolling", drainSeconds: 45 }),
+    ).toEqual({
+      strategy: "recreate",
+      drainSeconds: 45,
+      reason: singleWebRecreateNote({ provider: "hetzner" }),
     });
   });
 });
@@ -145,6 +167,23 @@ describe("keptDeploy", () => {
       deploy: { strategy: "rolling", drainSeconds: 30 },
     };
     expect(keptDeploy(fresh, user)).toEqual(fresh.deploy);
+  });
+
+  it("never keeps rolling when app.single is set (#623)", () => {
+    const fresh = {
+      ...planOn(HETZNER, 4),
+      app: { single: true as const },
+      deploy: singleWebDeploy(HETZNER, { drainSeconds: 30 }),
+    };
+    const user: PlanDeploy = {
+      target: HETZNER,
+      deploy: { strategy: "rolling", drainSeconds: 45 },
+    };
+    expect(keptDeploy(fresh, user)).toEqual({
+      strategy: "recreate",
+      reason: singleWebRecreateNote(HETZNER),
+      drainSeconds: 45,
+    });
   });
 });
 

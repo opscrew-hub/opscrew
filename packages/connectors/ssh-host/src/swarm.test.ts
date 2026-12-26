@@ -6,15 +6,20 @@ import { SH_AVAILABLE } from "./__fixtures__/helpers";
 import { ShellHarness } from "./__fixtures__/shell-harness";
 import {
   applySwarmPlan,
+  followSwarmServiceLogs,
   inspectSwarmHost,
   parseSwarmInspectOutput,
   parseSwarmPublishedPorts,
   planSwarmDeploy,
   planSwarmRemove,
+  readSwarmServiceLogs,
   SWARM_INSPECT_SCRIPT,
   type SwarmHostPlan,
   swarmPlanHash,
   swarmServiceEnv,
+  swarmServiceLogsArgs,
+  swarmServiceLogsCommand,
+  swarmServiceName,
   swarmStackFilePath,
 } from "./swarm";
 
@@ -208,6 +213,123 @@ describe("swarmServiceEnv (#580)", () => {
     expect(String(error)).not.toContain("shown");
     const none = fakeRemote(() => ({ exitCode: 0, stdout: "" }));
     expect((await swarmServiceEnv(none.remote, "opscrew-shop")).size).toBe(0);
+  });
+});
+
+describe("Swarm service log reads (#619)", () => {
+  it("builds fixed, read-only docker service logs commands with --raw and --timestamps", () => {
+    expect(swarmServiceName("opscrew-shop", "app")).toBe("opscrew-shop_app");
+    expect(swarmServiceName("opscrew-shop-staging", "db-init")).toBe(
+      "opscrew-shop-staging_db-init",
+    );
+    expect(swarmServiceName("opscrew-shop", "release")).toBe("opscrew-shop_release");
+    expect(swarmServiceLogsArgs("opscrew-shop_app", { tail: 200 })).toEqual([
+      "service",
+      "logs",
+      "--raw",
+      "--timestamps",
+      "--tail",
+      "200",
+      "opscrew-shop_app",
+    ]);
+    expect(
+      swarmServiceLogsCommand("opscrew-shop_release", {
+        tail: 50,
+        since: "1761642000.000000124",
+      }),
+    ).toBe(
+      "docker service logs --raw --timestamps --tail 50 --since 1761642000.000000124 opscrew-shop_release",
+    );
+    expect(
+      swarmServiceLogsCommand("opscrew-shop_app", {
+        tail: 200,
+        since: "1761642000",
+        follow: true,
+      }),
+    ).toBe(
+      "docker service logs --raw --timestamps --tail 200 --since 1761642000 --follow opscrew-shop_app & p=$!; while kill -0 $PPID 2>/dev/null && kill -0 $p 2>/dev/null; do sleep 1; done; kill $p 2>/dev/null; wait $p",
+    );
+  });
+
+  it("refuses unchecked stack names, service names, tail or since before building a command", () => {
+    for (const bad of [
+      "opscrew-shop; reboot",
+      "$(reboot)",
+      "`reboot`",
+      "-v",
+      "--follow",
+      "shop app",
+      "shop\nreboot",
+      "",
+    ]) {
+      expect(() => swarmServiceName(bad, "app"), bad).toThrow(/Swarm stack name/);
+      expect(() => swarmServiceName("opscrew-shop", bad), bad).toThrow(/Swarm service name/);
+      expect(() => swarmServiceLogsArgs(bad, { tail: 10 }), bad).toThrow(/Swarm service name/);
+    }
+    for (const tail of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(() => swarmServiceLogsArgs("opscrew-shop_app", { tail }), String(tail)).toThrow(
+        /tail/,
+      );
+    }
+    for (const since of ["15m", "1761642000;id", "-5", "1761642000.1", ""]) {
+      expect(() => swarmServiceLogsArgs("opscrew-shop_app", { tail: 10, since }), since).toThrow(
+        /since/,
+      );
+    }
+  });
+
+  it("runs readSwarmServiceLogs and followSwarmServiceLogs over RemoteExec read-only", async () => {
+    const received: { command: string; followSignal?: boolean; hasOnLine?: boolean }[] = [];
+    const lines: [string, string][] = [];
+    const remote: RemoteExec = {
+      host: "203.0.113.10",
+      async run(command, options) {
+        received.push({
+          command,
+          followSignal: options?.signal !== undefined,
+          hasOnLine: options?.onLine !== undefined,
+        });
+        options?.onLine?.("stdout", "2026-10-11T11:00:00.000000001Z live");
+        return {
+          exitCode: 0,
+          stdout: "2026-10-11T11:00:00.000000001Z ready\n",
+          stderr: "",
+        };
+      },
+    };
+    const read = await readSwarmServiceLogs(remote, "opscrew-shop", "db-init", {
+      tail: 100,
+      since: "1761642000",
+    });
+    expect(read.exitCode).toBe(0);
+    expect(read.stdout).toContain("ready");
+
+    const controller = new AbortController();
+    await followSwarmServiceLogs(
+      remote,
+      "opscrew-shop",
+      "app",
+      { tail: 200 },
+      {
+        onLine: (stream, line) => lines.push([stream, line]),
+        signal: controller.signal,
+      },
+    );
+    expect(lines).toEqual([["stdout", "2026-10-11T11:00:00.000000001Z live"]]);
+    expect(received).toEqual([
+      {
+        command:
+          "docker service logs --raw --timestamps --tail 100 --since 1761642000 opscrew-shop_db-init",
+        followSignal: false,
+        hasOnLine: false,
+      },
+      {
+        command:
+          "docker service logs --raw --timestamps --tail 200 --follow opscrew-shop_app & p=$!; while kill -0 $PPID 2>/dev/null && kill -0 $p 2>/dev/null; do sleep 1; done; kill $p 2>/dev/null; wait $p",
+        followSignal: true,
+        hasOnLine: true,
+      },
+    ]);
   });
 });
 
@@ -610,5 +732,123 @@ esac`,
         h.dispose();
       }
     }
+  });
+
+  it("refuses deploying an app.single Swarm stack while a Compose app container runs in /srv/apps/<app>, and fails closed when docker ps fails (#623)", () => {
+    expect(SWARM_INSPECT_SCRIPT).toContain("--filter 'label=com.docker.compose.service=app'");
+    expect(SWARM_INSPECT_SCRIPT).toContain("com.docker.compose.project.working_dir");
+    expect(SWARM_INSPECT_SCRIPT).not.toMatch(/docker ps.*\|\| true/);
+
+    const stdout = [
+      inspectOutput({ swarm: MANAGER, stacks: [{ Name: "opscrew-shop", Services: "2" }] }),
+      "---OPSCREW_SWARM_COMPOSE---",
+      "/srv/apps/shop|",
+      "/srv/apps/other|swarm-svc-123",
+      "/home/alice/shop|",
+    ].join("\n");
+    const facts = parseSwarmInspectOutput(stdout);
+    expect(facts.composeAppDirs).toEqual(["/home/alice/shop", "/srv/apps/shop"]);
+    expect(facts.composeCheckFailed).toBeUndefined();
+
+    // Only app.single is blocked, and the hint gives only the working command (without -v).
+    const singlePlan = planSwarmDeploy(facts, {
+      app: "shop",
+      stackContent: SAMPLE_YAML,
+      configFiles: [CADDYFILE],
+      ownedByOpsCrew: true,
+      singleWeb: true,
+    });
+    expect(singlePlan.findings).toEqual([
+      expect.objectContaining({
+        code: "compose-app-running",
+        message: expect.stringContaining("/srv/apps/shop"),
+        hint: expect.stringMatching(
+          /docker compose down.*\/srv\/apps\/shop.*without `-v`.*opscrew-shop_….*starts empty/,
+        ),
+      }),
+    ]);
+    expect(singlePlan.findings[0]?.hint).not.toContain("opscrew stop");
+    expect(singlePlan.findings[0]?.hint).not.toContain("opscrew destroy");
+
+    // Non-app.single deploys are NOT blocked.
+    expect(
+      planSwarmDeploy(facts, {
+        app: "shop",
+        stackContent: SAMPLE_YAML,
+        configFiles: [CADDYFILE],
+        ownedByOpsCrew: true,
+      }).findings,
+    ).toEqual([]);
+
+    // Swarm removal (opscrew destroy) is NEVER blocked by a running Compose project.
+    expect(planSwarmRemove(facts, { app: "shop", ownedByOpsCrew: true }).findings).toEqual([]);
+
+    // An unrelated Compose project of the same app name outside /srv/apps/<app> is NOT blocked.
+    const foreignDir = parseSwarmInspectOutput(
+      [inspectOutput({ swarm: MANAGER }), "---OPSCREW_SWARM_COMPOSE---", "/home/alice/shop|"].join(
+        "\n",
+      ),
+    );
+    expect(
+      planSwarmDeploy(foreignDir, {
+        app: "shop",
+        stackContent: SAMPLE_YAML,
+        configFiles: [CADDYFILE],
+        singleWeb: true,
+      }).findings,
+    ).toEqual([]);
+
+    // A Swarm task (non-empty swarm service id) is NOT flagged as standalone Compose.
+    const swarmOnly = parseSwarmInspectOutput(
+      [
+        inspectOutput({ swarm: MANAGER }),
+        "---OPSCREW_SWARM_COMPOSE---",
+        "/srv/apps/shop|svc-id-1",
+      ].join("\n"),
+    );
+    expect(swarmOnly.composeAppDirs).toBeUndefined();
+    expect(
+      planSwarmDeploy(swarmOnly, {
+        app: "shop",
+        stackContent: SAMPLE_YAML,
+        configFiles: [CADDYFILE],
+        singleWeb: true,
+      }).findings,
+    ).toEqual([]);
+
+    // When docker ps fails, parseSwarmInspectOutput sets composeCheckFailed and refuses app.single.
+    const failedPs = parseSwarmInspectOutput(
+      [
+        inspectOutput({ swarm: MANAGER, stacks: [{ Name: "opscrew-shop", Services: "2" }] }),
+        "---OPSCREW_SWARM_COMPOSE---",
+        "---OPSCREW_SWARM_COMPOSE_FAILED---",
+      ].join("\n"),
+    );
+    expect(failedPs.composeCheckFailed).toBe(true);
+    expect(
+      planSwarmDeploy(failedPs, {
+        app: "shop",
+        stackContent: SAMPLE_YAML,
+        configFiles: [CADDYFILE],
+        ownedByOpsCrew: true,
+        singleWeb: true,
+      }).findings,
+    ).toEqual([
+      expect.objectContaining({
+        code: "compose-app-check-failed",
+        message: expect.stringContaining("/srv/apps/shop"),
+        hint: expect.stringContaining("docker compose down"),
+      }),
+    ]);
+    // Non-app.single and Swarm removal are not blocked when compose check fails.
+    expect(
+      planSwarmDeploy(failedPs, {
+        app: "shop",
+        stackContent: SAMPLE_YAML,
+        configFiles: [CADDYFILE],
+        ownedByOpsCrew: true,
+      }).findings,
+    ).toEqual([]);
+    expect(planSwarmRemove(failedPs, { app: "shop", ownedByOpsCrew: true }).findings).toEqual([]);
   });
 });

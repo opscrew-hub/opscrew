@@ -33,6 +33,7 @@ import {
   serviceVariableNames,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
+import { connectedBucketValue } from "./cloud-bucket";
 import { randomPassword } from "./ssh-keys";
 
 /** Parses a dotenv file (quotes, `export` prefixes, `#` comments, escaped newlines). */
@@ -574,15 +575,17 @@ export function storageEndpoint(
 /**
  * The value of a derived object storage variable from the plan's bucket and the user's `login`,
  * or undefined: Garage's keys come from its catalog entry, and without `login` a provider's keys
- * and R2's endpoint are not known.
+ * and R2's endpoint are not known. A managed cloud's own bucket has no key at all.
  */
-function storageValue(
+export function storageValue(
   name: string,
   plan: DeployPlan,
   login: StorageLogin | undefined,
 ): string | undefined {
   const storage = plan.storage?.objectStorage;
-  if (storage === undefined) return undefined;
+  if (storage === undefined) {
+    return connectedBucketValue(name, storageVariableKind(name), plan);
+  }
   switch (storageVariableKind(name)) {
     case "bucket":
       return storage.bucket;

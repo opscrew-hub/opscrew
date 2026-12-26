@@ -5,8 +5,10 @@ import type {
   ManagedCloudFileStore,
   ManagedCloudFileVersion,
 } from "@opscrew/contracts";
+import { readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { keepDatabasePassword } from "../provision/managed-values";
+import { runProvision } from "../provision/run";
 import {
   DATA_TASK_OUTPUTS,
   fakeRestorableDatabase,
@@ -143,6 +145,21 @@ async function deployed(
     requests: () => approvals.requests.slice(before),
     details: () => approvals.requests.slice(before).map(({ details }) => details ?? ""),
     record: () => readRestoreRecord(deps),
+    /** `opscrew provision`, with the bucket's `config` in the design, or without the bucket. */
+    provision: async (config: Record<string, boolean> | undefined) => {
+      const plan = await readArtifact("plan", deps.paths.files.plan);
+      if (!("components" in plan.target)) throw new Error("a plan for a cloud");
+      const { storage, ...others } = plan.target.components;
+      const components = {
+        ...others,
+        ...(config === undefined || storage === undefined
+          ? {}
+          : { storage: { ...storage, config } }),
+      };
+      const changed = { ...plan, target: { ...plan.target, components } } as typeof plan;
+      await writeArtifact("plan", deps.paths.files.plan, changed);
+      return runProvision(deps, { services: project.services, push: false });
+    },
   };
 }
 type Project = Awaited<ReturnType<typeof deployed>>;
@@ -275,6 +292,48 @@ describe.each(MANAGED_CLOUDS)("a restore of files on %s", (id) => {
       // The two runs together are undone from before the first one.
       expect(project.deps.reporter.text()).toMatch(/An earlier run of it.*began at 2026-10-11T12/);
     }
+  });
+});
+
+describe.each(MANAGED_CLOUDS)("a provision on %s while files haven't all gone back", (id) => {
+  const stopped = async () => {
+    const project = await deployed(id);
+    project.failing.add("a.png");
+    await expect(project.restore(ID, { only: "files" })).rejects.toThrow(/Not all/);
+    return { ...project, asked: project.requests().length };
+  };
+
+  it("doesn't take the app from its bucket, nor the bucket away", async () => {
+    for (const config of [{ appAccess: false }, undefined]) {
+      const project = await stopped();
+      await expect(project.provision(config)).rejects.toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringMatching(
+          /^A restore of the app's files on .* to backup-1 was begun here at 2026-10-11T.* and hasn't ended, so OpsCrew doesn't take the app's bucket from it now\. Nothing was changed\.$/,
+        ),
+        hint: expect.stringMatching(
+          /another terminal.*`opscrew restore backup-1 --only files`.*cloud-restore\.json/,
+        ),
+      });
+      expect(project.requests()).toHaveLength(project.asked);
+    }
+  });
+
+  it("goes on when the app stays on it, and once the restore has ended", async () => {
+    const unfinished = /restore of the app's files/;
+    const project = await stopped();
+    const outcome = (config: Record<string, boolean>) =>
+      project.provision(config).then(
+        () => "done",
+        (error: unknown) => String(error),
+      );
+    const stays: Record<string, boolean>[] = [{}, { appAccess: true }];
+    for (const config of stays) {
+      expect(await outcome(config)).not.toMatch(unfinished);
+    }
+    project.failing.clear();
+    await project.restore(ID, { only: "files" });
+    expect(await outcome({ appAccess: false })).not.toMatch(unfinished);
   });
 });
 

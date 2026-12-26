@@ -58,6 +58,7 @@ export function rebaseAgentForRuntimeSwitch(
   agent: GameAgent | undefined,
   fromRuntime: "docker" | "linuxgsm" | undefined,
   toRuntime: "docker" | "linuxgsm" | undefined,
+  options: { skipBuildMarker?: boolean } = {},
 ): GameAgent | undefined {
   if (
     agent === undefined ||
@@ -102,7 +103,7 @@ export function rebaseAgentForRuntimeSwitch(
     writableConfigs = next;
   }
   let buildMarkerPath = agent.updateLimits?.buildMarkerPath;
-  if (agent.updateLimits?.buildMarkerPath !== undefined) {
+  if (options.skipBuildMarker !== true && agent.updateLimits?.buildMarkerPath !== undefined) {
     const rebased = rebaseAgentDataPath(agent.updateLimits.buildMarkerPath, fromRuntime, toRuntime);
     if (rebased === undefined) {
       unmappable.push(

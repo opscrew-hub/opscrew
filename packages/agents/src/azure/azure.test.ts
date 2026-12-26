@@ -1304,7 +1304,6 @@ describe("Azure core phase orchestration (Feature 038 T3806)", () => {
       ],
       ["azurerm_container_app", "app", ANEW, {}, {}],
       ["azurerm_managed_redis", "app", ["delete"], { sku_name: "Balanced_B0" }],
-      ["azurerm_storage_account", "app", ["delete"], { account_replication_type: "LRS" }],
       ["azurerm_key_vault", "app", ANEW, {}, {}],
       ["azurerm_container_registry", "app", ANEW, {}, {}],
       ["azurerm_log_analytics_workspace", "app", ANEW, {}, { retention_in_days: 30 }],
@@ -1312,7 +1311,6 @@ describe("Azure core phase orchestration (Feature 038 T3806)", () => {
     for (const said of [
       /Container App is deleted and made anew.*--set compute\.zoneRedundant=false.*another address/,
       /cache is deleted with everything in it/,
-      /storage account is deleted with all the files in it/,
       /Key Vault is deleted and made anew/,
       /container registry is deleted with the images/,
       /workspace is deleted with the app's logs/,
@@ -1429,6 +1427,40 @@ describe("Azure core phase orchestration (Feature 038 T3806)", () => {
     expect(JSON.stringify(audit.entries)).not.toContain("super-secret-azure-xyz");
     const iamTf = await readFile(path.join(root, designed.plan.infra.dir, "iam.tf"), "utf8");
     expect(iamTf).toContain("repo:acme/shop:environment:prod");
+  });
+
+  it("holds the domain's record back for a move, and binds nothing until it leads here (feature 104)", async () => {
+    const { deps, root } = await createTestDeps();
+    const designed = await runAzureDesign(deps, {
+      optionId: "azure-lean",
+      setFlags: ["compute=container-apps"],
+      allowWorkspaceFallback: true,
+    });
+    const fqdn = "opscrew-shop-api-prod.blueriver-1a2b3c.westeurope.azurecontainerapps.io";
+    const engine = fakeEngine({
+      outputs: {
+        asuid_validation_records: [{ name: "asuid.shop.example.com", value: "TOKEN-123" }],
+        app_fqdn: fqdn,
+      },
+    });
+    const cloudflare = fakeManagedZone();
+    const result = await runAzureProvision(deps, {
+      plan: designed.plan,
+      engine,
+      githubRepo: "acme/shop",
+      connector: fakeConnector(),
+      allowWorkspaceFallback: true,
+      cloudflare: cloudflare.managed,
+      holdAddress: true,
+    });
+    expect(cloudflare.records()).toEqual(['TXT asuid.shop.example.com "TOKEN-123"']);
+    expect(result.heldDnsRecords).toEqual([
+      expect.objectContaining({ type: "CNAME", name: "shop.example.com", content: fqdn }),
+    ]);
+    expect(result.domainBound).toBe(false);
+    expect(engine.applyCalls).toBe(1);
+    const files = await readdir(path.join(root, designed.plan.infra.dir));
+    expect(files).not.toContain("custom-domain.tf");
   });
 
   it("asks about a hand-edited deploy workflow only once even when custom-domain binding runs two rounds", async () => {
@@ -1675,6 +1707,84 @@ describe("Azure apply result ok=false fails closed (issue #87)", () => {
     await expect(
       readFile(path.join(root, designed.plan.infra.dir, "custom-domain.tf"), "utf8"),
     ).resolves.toContain("azurerm_container_app_custom_domain");
+  });
+
+  it("a change of the domain deletes the records at the one before, right before the apply (#607)", async () => {
+    const cloudflare = fakeManagedZone();
+    const { fake, zone } = cloudflare;
+    fake.addRecord(zone, {
+      type: "TXT",
+      name: "asuid.shop.example.com",
+      content: '"VERIFICATION-TOKEN-123"',
+      comment: OPSCREW_MANAGED_COMMENT,
+    });
+    fake.addRecord(zone, {
+      type: "CNAME",
+      name: "shop.example.com",
+      content: "opscrew-shop-api-prod.blueriver-1a2b3c.westeurope.azurecontainerapps.io",
+      comment: OPSCREW_MANAGED_COMMENT,
+    });
+    const { deps } = await createTestDeps({
+      confirmText: "shop-api",
+      fetch: cloudflare.fake.fetch,
+    });
+    deps.env.CLOUDFLARE_API_TOKEN = cloudflare.token;
+    const designed = await runAzureDesign(deps, {
+      optionId: "azure-lean",
+      setFlags: ["compute=container-apps"],
+      allowWorkspaceFallback: true,
+    });
+    const engine = fakeEngine({
+      outputs: {
+        asuid_validation_records: [
+          { name: "asuid.store.example.com", value: "VERIFICATION-TOKEN-123" },
+        ],
+        app_fqdn: "opscrew-shop-api-prod.blueriver-1a2b3c.westeurope.azurecontainerapps.io",
+      },
+    });
+    const now = engine.output.bind(engine);
+    engine.output = async (...args: Parameters<typeof now>) =>
+      engine.applyCalls > 0
+        ? now(...args)
+        : {
+            asuid_validation_records: [
+              { name: "asuid.shop.example.com", value: "VERIFICATION-TOKEN-123" },
+            ],
+            app_fqdn: "opscrew-shop-api-prod.blueriver-1a2b3c.westeurope.azurecontainerapps.io",
+          };
+    const request = vi.spyOn(deps.approvals, "request");
+    const run = (planOnly: boolean) =>
+      runAzureProvision(deps, {
+        plan: {
+          ...designed.plan,
+          dns: { ...designed.plan.dns, domain: "store.example.com" },
+        },
+        engine,
+        githubRepo: "acme/shop",
+        connector: fakeConnector(),
+        allowWorkspaceFallback: true,
+        cloudflare: cloudflare.managed,
+        planOnly,
+      });
+
+    const planned = await run(true);
+    expect(planned.leftDnsPlanHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(cloudflare.writes()).toEqual([]);
+
+    request.mockClear();
+    const apply = engine.apply.bind(engine);
+    engine.apply = async (...args: Parameters<typeof apply>) => {
+      // The second one binds the new domain, whose records are there by then.
+      if (engine.applyCalls === 0) expect(cloudflare.records()).toEqual([]);
+      return apply(...args);
+    };
+    await run(false);
+    const deletion = request.mock.calls.map(([r]) => r).find((r) => r.kind === "cloudflare-apply");
+    expect(deletion?.planHash).toBe(planned.leftDnsPlanHash);
+    expect(engine.applyCalls).toBeGreaterThan(0);
+    expect(cloudflare.records().filter((record) => record.includes("shop.example.com"))).toEqual(
+      [],
+    );
   });
 
   it("asks for and applies a plan without changes when there are secrets to write, and writes them", async () => {

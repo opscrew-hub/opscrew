@@ -963,9 +963,11 @@ export interface GameAgentScriptOptions {
  * - serializes `game-update` with an in-flight lock, stops the container before backing up for a
  *   consistent world snapshot, then writes the request id atomically to
  *   `/game-control/update-request` (never on a failed backup) and starts the container, whose
- *   entrypoint runs the game's own update once per new id, and audits `backupId`, `updateRequestId`, `buildBefore`, and
- *   `buildAfter` (from `buildMarkerPath` or `Image@StartedAt`); the reply carries the builds only
- *   from `buildMarkerPath`;
+ *   entrypoint runs the game's own update once per new id, and audits `backupId`, `updateRequestId`,
+ *   `buildBefore`, and `buildAfter` (from `buildMarkerPath` or `Image@StartedAt`); when the build
+ *   file still says the same as before, `buildAfter` is left out of both the reply and the audit
+ *   entry (the update may still be running; the next update's `buildBefore` shows the new build);
+ *   the reply carries the builds only from `buildMarkerPath`;
  * - implements bounded redacted `console-stream` and single-line `console-command`, refusing a
  *   newline or a control character. How the line reaches the game follows the bounds' `console`
  *   (`gameServer.agent.console`, absent for `attach`):
@@ -1706,7 +1708,9 @@ ${typed ? TYPED_CONFIG_EDIT : ""}      applyConfigEdit(bounds, request.path, req
           throw new Error(\`game-update start failed with status \${startRes.status}.\`);
         }
         const afterInfo = await refreshSecretsFromContainer();
-        const markerAfter = readBuildMarker(bounds);
+        const rawMarkerAfter = readBuildMarker(bounds);
+        const sameMarker = markerBefore !== undefined && rawMarkerAfter === markerBefore;
+        const markerAfter = sameMarker ? undefined : rawMarkerAfter;
         appendAudit({
           requestId,
           action,
@@ -1715,10 +1719,10 @@ ${typed ? TYPED_CONFIG_EDIT : ""}      applyConfigEdit(bounds, request.path, req
           replacedPin: pinned?.replacedPin,
           updateRequestId: requestId,
           buildBefore: auditBuildId(markerBefore, info),
-          buildAfter: auditBuildId(markerAfter, afterInfo),
+          ...(sameMarker ? {} : { buildAfter: auditBuildId(markerAfter, afterInfo) }),
           outcome: "ok",
         });
-        // The reply names a build only from the marker.
+        // The reply names a build only from the marker, leaving buildAfter out when unchanged.
         return {
           ok: true,
           requestId,

@@ -214,6 +214,8 @@ describe("opscrew logs", () => {
       "--app <key>",
       "--env <name>",
       "--host-key <fingerprint>",
+      "release",
+      "<service>-init",
     ]) {
       expect(ctx.output).toContain(option);
     }

@@ -60,6 +60,8 @@ const identity = (text: string) => text;
 const MIN = 60_000;
 const MB = 1024 * 1024;
 const FOLDER = "/srv/apps/shop";
+/** What the release command's run takes. */
+const RELEASE_OPS = { folder: FOLDER, app: "shop" };
 
 async function caught(promise: Promise<unknown>): Promise<OpsCrewError> {
   try {
@@ -418,6 +420,10 @@ describe("database", () => {
         timeoutMs: moveTimeoutMs(250 * MB),
       },
     ]);
+    // With the app's two logins, whatever role the database gives its sessions.
+    const own = new FakeRemote("h");
+    await dumpDatabase(own, 0, { redact: identity, folder: FOLDER, logins: true });
+    expect(own.calls[0]?.command).toContain("pg_dump -U app --role=app -Fc app >");
   });
 
   it("restores into the app database in one transaction", async () => {
@@ -433,8 +439,14 @@ describe("database", () => {
   });
 
   it("with two logins, loads the dump in the database's container, owned by app_owner with its grants", async () => {
-    const remote = new FakeRemote("h");
-    await restoreDatabase(remote, 0, { redact: identity, folder: FOLDER, logins: true });
+    const note =
+      "OpsCrew left out of the database in PostgreSQL db: the settings app.tenant (every login). They belong to a login other than app_owner and app_runtime, or PostgreSQL did not let these two make them. If the app needs them, make them again as the superuser.";
+    const remote = new FakeRemote("h", () => ({
+      ...ok(),
+      stderr: `ERROR: a row of data\n${note}\n`,
+    }));
+    const options = { redact: identity, folder: FOLDER, logins: true } as const;
+    expect(await restoreDatabase(remote, 0, options)).toEqual([note]);
     const load = `export PGPASSWORD="$POSTGRES_PASSWORD" && ${loginsLoad({ host: "db", file: "/dev/stdin", setup: true })}`;
     expect(remote.calls).toEqual([
       {
@@ -818,15 +830,156 @@ describe("the release command in the maintenance window", () => {
     expect(error.message).toContain("read the Compose services on h");
   });
 
-  it("runs the release service in a one-off container with a size-scaled timeout", async () => {
+  it("runs the release service in a one-off container with a deploy's time at least", async () => {
     const remote = new FakeRemote("h");
-    await runRelease(remote, 250 * MB, { folder: FOLDER });
-    expect(remote.calls).toEqual([
-      {
-        command: "cd /srv/apps/shop && docker compose run --rm --no-deps -T release",
-        timeoutMs: moveTimeoutMs(250 * MB),
-      },
-    ]);
+    await runRelease(remote, 250 * MB, RELEASE_OPS);
+    expect(remote.calls).toHaveLength(1);
+    const { command, timeoutMs } = remote.calls[0] ?? { command: "" };
+    // The server ends the command at its limit; this computer waits longer, for the lock too.
+    expect(timeoutMs).toBe(67 * MIN);
+    // Under the app's start lock, a release container left there goes first (#622).
+    const steps = [
+      "cd /srv/apps/shop && exec 7> .start.lock && ",
+      "flock -w 300 7",
+      "--filter label=com.docker.compose.project=shop --filter label=com.docker.compose.service=release --filter label=com.docker.compose.oneoff=True",
+      "docker rm --force",
+      "timeout -s KILL 3600 docker compose run --rm --no-deps -T release ",
+    ].map((step) => command.indexOf(step));
+    expect(steps[0]).toBe(0);
+    expect(steps).toEqual([...steps].sort((a, b) => a - b));
+    // A larger database gets more, up to the move's 6 hours.
+    const large = new FakeRemote("h");
+    await runRelease(large, 10 * 1024 * MB, RELEASE_OPS);
+    await runRelease(large, Number.POSITIVE_INFINITY, RELEASE_OPS);
+    expect(large.calls.map((call) => call.timeoutMs)).toEqual([115 * MIN, 367 * MIN]);
+    expect(large.calls[0]?.command).toContain(`timeout -s KILL ${108 * 60} docker compose run`);
+    expect(large.calls[1]?.command).toContain(`timeout -s KILL ${360 * 60} docker compose run`);
+  });
+
+  /**
+   * Runs what {@link runRelease} sends in a real shell, with a fake Docker, clock and lock: the
+   * release command exits with `exitCode` after `seconds`.
+   */
+  const onServer = async (
+    given: { exitCode: number; seconds: number; busy?: boolean; stuck?: boolean; gone?: boolean },
+    use: (run: () => Promise<void>, seen: () => Promise<string>) => Promise<void>,
+  ) => {
+    const folder = await mkdtemp(join(tmpdir(), "opscrew-release-"));
+    try {
+      const bin = join(folder, "bin");
+      await mkdir(bin);
+      const tool = (name: string, lines: string[]) =>
+        writeFile(join(bin, name), `${["#!/bin/sh", ...lines].join("\n")}\n`, { mode: 0o755 });
+      const log = join(folder, "calls");
+      await writeFile(log, "");
+      await writeFile(join(folder, "now"), "1000");
+      await tool("date", [`cat "${folder}/now"`]);
+      await tool("flock", [`echo "flock $*" >> "${log}"`, `exit ${given.busy === true ? 1 : 0}`]);
+      await tool("timeout", [`echo "timeout $1 $2 $3" >> "${log}"`, "shift 3", 'exec "$@"']);
+      await tool("docker", [
+        `echo "docker $1 $2" >> "${log}"`,
+        'case "$1" in',
+        // A release container is there once the command ran, until it is removed.
+        `  ps) if [ -f "${folder}/left" ]; then echo c1; fi ;;`,
+        `  rm) ${given.stuck === true ? "exit 1" : `rm -f "${folder}/left"`} ;;`,
+        `  compose) echo "opscrew: busy"; : > "${folder}/left"`,
+        `    echo ${1000 + given.seconds} > "${folder}/now"; exit ${given.exitCode} ;;`,
+        "esac",
+      ]);
+      const remote = new FakeRemote("h", (command) => {
+        const done = spawnSync(
+          "sh",
+          ["-c", given.gone === true ? `exec >&-; ${command}` : command],
+          {
+            encoding: "utf8",
+            env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}` },
+          },
+        );
+        return { exitCode: done.status ?? 1, stdout: done.stdout, stderr: done.stderr };
+      });
+      await use(
+        () => runRelease(remote, 0, { ...RELEASE_OPS, folder }),
+        () => readFile(log, "utf8"),
+      );
+    } finally {
+      await rm(folder, { recursive: true, force: true });
+    }
+  };
+
+  it.skipIf(process.platform === "win32")(
+    "the server itself ends a release command at its limit, and tells that by the time it took",
+    async () => {
+      await onServer({ exitCode: 0, seconds: 30 }, async (run, seen) => {
+        await run();
+        expect(await seen()).toContain("timeout -s KILL 3600\ndocker compose run");
+      });
+      // Killed at the limit: its container goes, on the server, whatever became of the connection.
+      await onServer({ exitCode: 137, seconds: 3600 }, async (run, seen) => {
+        expect((await caught(run())).message).toContain(
+          "it didn't finish within 60 minutes, so it was stopped;",
+        );
+        expect(await seen()).toContain("docker rm --force");
+      });
+      await onServer({ exitCode: 137, seconds: 3600, stuck: true }, async (run) => {
+        expect((await caught(run())).message).toContain(
+          "it didn't finish within 60 minutes, and it may still run there;",
+        );
+      });
+      // The kernel kills one that takes too much memory with the same code, long before.
+      await onServer({ exitCode: 137, seconds: 30 }, async (run) => {
+        expect((await caught(run())).message).toContain("it exited with code 137 ");
+      });
+      // Its own 255 and 75 are its exit codes, not a lost connection or a held lock.
+      for (const exitCode of [255, 75]) {
+        await onServer({ exitCode, seconds: 30 }, async (run) => {
+          expect((await caught(run())).message).toContain(`it exited with code ${exitCode} `);
+        });
+      }
+      // Nobody listens any more once it has the lock: the command never starts.
+      await onServer({ exitCode: 0, seconds: 0, gone: true }, async (run, seen) => {
+        await caught(run());
+        expect(await seen()).not.toContain("docker compose");
+      });
+      await onServer({ exitCode: 0, seconds: 0, busy: true }, async (run, seen) => {
+        expect((await caught(run())).message).toContain("still runs there");
+        expect(await seen()).toBe("flock -w 300 7\n");
+      });
+    },
+  );
+
+  it("a lost connection stops the release command, or says how long it may still run", async () => {
+    const lost = (command: string): CommandResult =>
+      command.includes("-T release")
+        ? { exitCode: 255, stdout: "", stderr: "client_loop: send disconnect: Broken pipe" }
+        : ok();
+    const back = new FakeRemote("h", lost);
+    const stopped = await caught(runRelease(back, 0, RELEASE_OPS));
+    expect(stopped.message).toContain("the SSH connection was lost, so OpsCrew stopped it");
+    expect(back.calls).toHaveLength(2);
+    expect(back.calls[1]?.command).toContain("docker rm --force");
+    // The connection is gone for the removal too.
+    const gone = new FakeRemote("h", () => ({ exitCode: 255, stdout: "", stderr: "" }));
+    const left = await caught(runRelease(gone, 0, RELEASE_OPS));
+    expect(left.message).toContain(
+      "the SSH connection was lost, so it may still run there; the server ends it after 60 minutes",
+    );
+    for (const error of [stopped, left]) {
+      expect(error.hint).toContain("run `opscrew retarget` again");
+    }
+  });
+
+  it("waits for the start lock, then says what may hold it and to run the move again", async () => {
+    const held = new FakeRemote("h", () => ({
+      exitCode: 75,
+      stdout: "opscrew: busy\n",
+      stderr: "",
+    }));
+    const error = await caught(runRelease(held, 0, RELEASE_OPS));
+    expect(error.message).toContain(
+      "a deploy, a snapshot or an earlier run of the release command still runs there",
+    );
+    expect(error.message).not.toContain("it ran only on the copy");
+    expect(error.hint).toBe("Let it end, then run `opscrew retarget` again.");
   });
 
   it.each([
@@ -838,7 +991,7 @@ describe("the release command in the maintenance window", () => {
       stdout: stderr,
       stderr,
     }));
-    const error = await caught(runRelease(remote, 0, { folder: FOLDER }));
+    const error = await caught(runRelease(remote, 0, RELEASE_OPS));
     expect(error.code).toBe("COMMAND_FAILED");
     expect(error.message).toBe(
       "Could not run the release command (app.releaseCommand in opscrew/plan.yaml) on 198.51.100.7: it exited with code 1 (it ran only on the copy of the database on the new server; your users' data on the old server is untouched).",
@@ -860,12 +1013,34 @@ describe("the release command in the maintenance window", () => {
       stderr: SQLALCHEMY_ERROR,
       timedOut: true,
     }));
-    const late = await caught(runRelease(slow, 0, { folder: FOLDER }));
-    expect(late.message).toContain("it did not finish within 5 minutes");
+    const late = await caught(runRelease(slow, 0, RELEASE_OPS));
+    expect(late.message).toContain(
+      "it didn't finish within 60 minutes, and it may still run there; check that it exits when its work is done",
+    );
+    // Its container outlives the connection: the move stops it.
+    const hangs = new FakeRemote("h", (command: string) => ({
+      exitCode: command.includes("-T release") ? 1 : 0,
+      stdout: "",
+      stderr: "",
+      timedOut: command.includes("-T release"),
+    }));
+    const stopped = await caught(runRelease(hangs, 0, RELEASE_OPS));
+    expect(stopped.message).toContain("it didn't finish within 60 minutes, so it was stopped;");
+    expect(hangs.calls[1]?.command).toContain(
+      "--filter label=com.docker.compose.project=shop --filter label=com.docker.compose.service=release --filter label=com.docker.compose.oneoff=True",
+    );
+    // Nothing ran: an earlier command couldn't be stopped.
+    for (const [exitCode, stdout, why] of [
+      [76, "opscrew: stuck\n", "one of an earlier run may still run there and couldn't be stopped"],
+      [75, "", "it exited with code 75"],
+    ] as const) {
+      const held = new FakeRemote("h", () => ({ exitCode, stdout, stderr: "" }));
+      expect((await caught(runRelease(held, 0, RELEASE_OPS))).message).toContain(why);
+    }
     const broken = new FakeRemote("h", () => {
       throw new Error(SQLALCHEMY_ERROR);
     });
-    const lost = await caught(runRelease(broken, 0, { folder: FOLDER }));
+    const lost = await caught(runRelease(broken, 0, RELEASE_OPS));
     expect(lost.message).toContain("the SSH connection failed");
     for (const fragment of RELEASE_OUTPUT_FRAGMENTS) {
       expect(`${late.message}${late.hint}${lost.message}${lost.hint}`).not.toContain(fragment);

@@ -280,6 +280,28 @@ export interface ManagedRunningApp {
   readonly workers?: readonly string[];
 }
 
+/** What one part of an app had before it was stopped, in the provider's own words; JSON as it is. */
+export type ManagedStoppedPart = Readonly<Record<string, string | number | boolean>>;
+
+/** What {@link ManagedCloudConnector.stopApp} stopped, which the way back takes. */
+export interface ManagedStoppedApp {
+  /** The web process. */
+  readonly web?: ManagedStoppedPart;
+  /** The workers, by name. */
+  readonly workers?: Readonly<Record<string, ManagedStoppedPart>>;
+}
+
+/**
+ * An app's workers and scheduled jobs whose lines a log query also reads, by their names in the plan.
+ * Each such line has that name as its `stream`.
+ */
+export interface ManagedCloudLogsBeside {
+  readonly appName: string;
+  readonly environment: string;
+  readonly workers?: readonly string[];
+  readonly jobs?: readonly string[];
+}
+
 /** One variable the running app has on its compute, compared with what OpsCrew has for it. */
 export interface ManagedRunningVariable {
   readonly name: string;
@@ -342,6 +364,8 @@ export interface ManagedCloudConnector {
     readonly since?: Date;
     readonly limit?: number;
     readonly filterPattern?: string;
+    /** What runs beside the web process, for a compute whose log service keeps each one's apart. */
+    readonly beside?: ManagedCloudLogsBeside;
   }): Promise<readonly ManagedCloudLogLine[]>;
   /**
    * Writes the secrets one after another, in their order. A failure's error carries `written`: the
@@ -370,6 +394,25 @@ export interface ManagedCloudConnector {
     readonly environment: string;
     readonly names: readonly string[];
   }): Promise<readonly string[]>;
+  /**
+   * Stops the app's web process and its `workers`, without a change of its infrastructure, and
+   * returns once none of them runs. `note` gets what ran, before anything stops: a part that was
+   * stopped already isn't in it, so a caller keeps what it noted earlier. Asked again it changes
+   * nothing. An app that isn't there runs nothing. Throws where the compute can't be stopped, or
+   * when something still runs. Optional.
+   */
+  stopApp?(
+    input: ManagedRunningApp & {
+      /** Stops the workers alone. */
+      readonly keepWeb?: boolean;
+      readonly note: (ran: ManagedStoppedApp) => Promise<void>;
+    },
+  ): Promise<void>;
+  /**
+   * Starts the parts that `stopped` names, each as it was; the version is the last one deployed.
+   * Returns once the cloud took it, which may be before they answer. With {@link stopApp}. Optional.
+   */
+  startApp?(input: ManagedRunningApp & { readonly stopped: ManagedStoppedApp }): Promise<void>;
   /**
    * The app's values in the store that keeps each by itself, whoever wrote them, each registered with
    * the redactor: for an app whose values move from there. Read-only. Optional.
@@ -439,6 +482,18 @@ export interface ManagedCloudConnector {
    */
   runDataTask?(input: ManagedCloudDataTaskRun): Promise<ManagedCloudDataTaskEnd>;
   /**
+   * Opens the way for one dump from the app's old server into the data task's bucket (for Azure the
+   * app's container registry, see `ManagedCloudDumpUpload.sealed`), where a `load`
+   * finds it as `file`: addresses that take the file and give nothing, for a few hours. Whoever has
+   * one can write that file, so they are secret. Called only after an approval that names the move
+   * (feature 104). Optional.
+   */
+  startDumpUpload?(
+    input: ManagedCloudDumpPlace & { readonly bytes: number },
+  ): Promise<ManagedCloudDumpUpload>;
+  /** Deletes such a file; one that isn't there is no error. Optional. */
+  deleteDump?(input: ManagedCloudDumpPlace): Promise<void>;
+  /**
    * The app's file bucket with its old versions, for a cloud whose bucket this computer reaches
    * (feature 104). `files` is the infrastructure's output `files`, as the provider wrote it. Its
    * two writes are called only after an approval. Optional: see `putFilesBack`.
@@ -464,6 +519,42 @@ export interface ManagedCloudConnector {
     readonly target: unknown;
     readonly outputs: Readonly<Record<string, unknown>>;
   }): Promise<ManagedCloudFileRules>;
+  /**
+   * The keys of the identity `account` (the output `files_key_account`), for an app whose S3 client
+   * reads one. `idVariable` is the app's variable with the key's id. Optional.
+   */
+  fileKeys?(input: {
+    readonly appName: string;
+    readonly environment: string;
+    readonly account: string;
+    readonly idVariable: string;
+  }): ManagedCloudFileKeys;
+  /**
+   * The app's file bucket as the cloud shows it, from calls that only read and cost nothing;
+   * `undefined` when there is none (feature 109). Without `name` it is the one that `target`'s
+   * infrastructure would make, for a bucket that outlived the infrastructure: `undefined` too where
+   * only the cloud knows that name. Optional.
+   */
+  bucket?(input: {
+    readonly region: string;
+    readonly appName: string;
+    readonly environment: string;
+    readonly target: unknown;
+    readonly name?: string;
+    /** Who the app signs in to it as, and the right it has there, as the infrastructure's state says. */
+    readonly access?: { readonly identity: string; readonly right?: string };
+  }): Promise<ManagedCloudBucket | undefined>;
+  /**
+   * Deletes every version of every file in the bucket, for good, and with `remove` the bucket too. Run
+   * again, it goes on with what is left. Called only after an approval that names the bucket. Optional.
+   */
+  emptyBucket?(input: {
+    readonly region: string;
+    readonly appName: string;
+    readonly environment: string;
+    readonly name: string;
+    readonly remove: boolean;
+  }): Promise<void>;
   listSnapshots(input: {
     readonly region: string;
     readonly identifierPrefix: string;
@@ -534,6 +625,28 @@ export interface ManagedCloudConnector {
   ): Promise<void>;
 }
 
+/** An app's file bucket as its cloud shows it. What the cloud didn't say is absent. */
+export interface ManagedCloudBucket {
+  readonly name: string;
+  /**
+   * `app`: in the app's account, with the marks OpsCrew gives this app's bucket. `unmarked`: in that
+   * account, with some or all of them missing. `other`: in that account, with the marks of another
+   * app or environment. `closed`: of another account, or not for these credentials to read.
+   */
+  readonly whose: "app" | "unmarked" | "other" | "closed";
+  /** Where it is, on a cloud where an app in another region would need another one. */
+  readonly region?: string;
+  /** Nobody on the internet can be let into it. */
+  readonly private?: boolean;
+  /** Whether the app has its right to the files. */
+  readonly reachable?: boolean;
+  /** What it holds by the cloud's own count, old versions included, which can be a day old. */
+  readonly bytes?: number;
+  readonly files?: number;
+  /** What holding that costs a month. */
+  readonly monthlyUsd?: number;
+}
+
 /** What the data task runs, from core: the images by digest, and the programs `sh -c` runs in them. */
 export interface ManagedCloudDataTask {
   /** The database's own programs, and the job (its settings are variables). */
@@ -579,6 +692,55 @@ export interface ManagedCloudDataTaskRun {
   readonly lookOnly?: boolean;
   /** Once aborted, it waits no longer, takes the login back and throws. */
   readonly stop?: AbortSignal;
+}
+
+/** A dump's file in the data task's bucket. */
+export interface ManagedCloudDumpPlace {
+  readonly region: string;
+  /** The infrastructure's output `data_task`, as the provider wrote it. */
+  readonly task: unknown;
+  /** The run's `DATA_FILE`: letters, digits, dots, hyphens and underscores. */
+  readonly file: string;
+}
+
+/** An upload of a dump that was opened: the old server sends the parts, one after another. */
+export interface ManagedCloudDumpUpload {
+  /** Empty with `sealed`. */
+  readonly parts: readonly ManagedCloudDumpPart[];
+  /** Set where the file goes encrypted to the app's container registry instead. */
+  readonly sealed?: ManagedCloudSealedDump;
+  /**
+   * Once every part is there: `etags` is each answer's `ETag` header, in the order of the parts. With
+   * `sealed` it is the one digest (`sha256:…`) of what was sent.
+   */
+  finish(etags: readonly (string | undefined)[]): Promise<void>;
+  /** Leaves nothing of an upload that wasn't finished. */
+  cancel(): Promise<void>;
+}
+
+/**
+ * How a dump travels as one blob of a container registry (feature 104), where others than the data
+ * task may read: 12 random bytes, the file encrypted with AES-256-GCM under `key` and those bytes,
+ * with `name` as its additional data, and the 16 bytes of its tag.
+ */
+export interface ManagedCloudSealedDump {
+  /** The registry's address, as `https://<host>`. */
+  readonly registry: string;
+  /** The one repository that `token` is for. */
+  readonly repository: string;
+  readonly name: string;
+  /** 32 random bytes in Base64, made for this one file. Secret. */
+  readonly key: string;
+  /** A new sign-in for the repository, for about an hour; asked again while the upload runs. Secret. */
+  token(): Promise<string>;
+}
+
+/** A piece of the file, which one `PUT` to `url` sends. */
+export interface ManagedCloudDumpPart {
+  readonly url: string;
+  readonly headers: Readonly<Record<string, string>>;
+  readonly offset: number;
+  readonly bytes: number;
 }
 
 /** How a run of the data task ended. */
@@ -638,6 +800,11 @@ export interface ManagedCloudFileStore {
   ): Promise<ManagedCloudFileWrite>;
   /** Deletes the file while it is `current`, which stays as an old version. */
   remove(current: ManagedCloudFileVersion): Promise<ManagedCloudFileWrite>;
+  /**
+   * How many uploads in parts nobody finished: the cloud keeps and bills their parts, and no version
+   * shows them (feature 109). Optional.
+   */
+  unfinished?(): Promise<number>;
 }
 
 /** The moment files go back to, and what is known of it. */
@@ -705,6 +872,50 @@ export interface ManagedCloudFilesResult {
   readonly stopped?: string;
 }
 
+/** A bucket for an app's files, as the design asks a provider for it. */
+export interface ManagedCloudAppBucket {
+  /** Browsers upload to it with addresses the app signs: it then takes them from the app's pages. */
+  readonly browserUploads: boolean;
+  /** What it is priced for, in GB: the files, and what is sent to the internet a month. */
+  readonly storageGb: number;
+  readonly egressGbPerMonth: number;
+  /** The app's infrastructure has one already whose name the cloud completed: it keeps its name. */
+  readonly existing?: true;
+  /** The app no longer uses it: it stays with its files, without the app's way in. */
+  readonly connected?: false;
+  /** The app signs links to its files, for a cloud where that takes a right of its own. */
+  readonly signsLinks?: boolean;
+  /** The app's client is one for S3, for a cloud whose own sign-in only its own client knows. */
+  readonly s3Key?: boolean;
+}
+
+/** One key of an app's bucket at a cloud where an S3 client needs one. */
+export interface ManagedCloudFileKey {
+  /** Its public half. */
+  readonly id: string;
+  /** ISO 8601. */
+  readonly createdAt: string;
+  readonly active: boolean;
+}
+
+/** The keys of the identity that only an app's bucket knows. */
+export interface ManagedCloudFileKeys {
+  /** The id of the key among the app's values in the cloud's store; undefined without one. */
+  stored(): Promise<string | undefined>;
+  list(): Promise<readonly ManagedCloudFileKey[]>;
+  /** Makes one. The cloud shows its secret this once, so no error may hold the answer. */
+  make(): Promise<{ readonly id: string; readonly secret: string }>;
+  /** Deletes one; one that is gone already is fine. */
+  remove(id: string): Promise<void>;
+  /** Until when at most another run changes them (ISO 8601), whichever computer it is on. */
+  busyUntil(): Promise<string | undefined>;
+  /**
+   * Has them for this run alone, on every computer, until `release` or for some minutes at most.
+   * With `busyUntil`, another run has them.
+   */
+  lock(): Promise<{ release(): Promise<void> } | { readonly busyUntil: string }>;
+}
+
 /** Plain-data definition exported as default / named export by `@opscrew/provider-<id>`. */
 export interface ManagedCloudProviderDefinition {
   readonly contractVersion: typeof MANAGED_CLOUD_CONTRACT_VERSION;
@@ -732,6 +943,11 @@ export interface ManagedCloudProviderDefinition {
      * without such a rule. Absent: true.
      */
     readonly wafCustomRules?: boolean;
+    /**
+     * The bucket to make for the app's files, and let the app into with the identity it runs as.
+     * Absent: the design has none. A provider that makes none ignores it.
+     */
+    readonly appBucket?: ManagedCloudAppBucket;
   }) => {
     readonly target: unknown;
     readonly estimatedMonthlyUsd: number;
@@ -886,6 +1102,11 @@ export interface ManagedCloudProviderDefinition {
      * `stateResources` holds. Absent: OpsCrew's own rule ends the old versions.
      */
     readonly fileRules?: ManagedCloudFileRules;
+    /**
+     * The name of the app's file bucket that is there and that the state doesn't hold, which the
+     * files take over with what is in it (feature 109). Absent: they make a new one.
+     */
+    readonly keptBucket?: string;
     /**
      * The database that the app has already: the files keep its version. Absent: it has none, and a
      * new one gets the version that OpsCrew runs on a server.

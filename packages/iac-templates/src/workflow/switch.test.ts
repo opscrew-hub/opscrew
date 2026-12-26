@@ -26,6 +26,7 @@ import {
   rollbackCommands,
   STOPPED_MARKER,
   switchCommands,
+  writeEnvKeepingExisting,
 } from "./switch";
 
 const ROOTS = [
@@ -94,6 +95,39 @@ describe("the scripts' root folders", () => {
       "Its output stays on the server in '\"$APPS_DIR\"'/shop/release.log (it can quote data",
     );
   });
+});
+
+describe.skipIf(!shWorks())("the image's line in .env", () => {
+  let work: string;
+  beforeEach(() => {
+    work = mkdtempSync(join(tmpdir(), "opscrew-env-line-")).replaceAll("\\", "/");
+    fakeBin(work, { docker: "#!/bin/sh" });
+  });
+  afterEach(() => rmSync(work, { recursive: true, force: true }));
+
+  it.each([{}, { withIds: true }, { withPrivateIpv4: true }])(
+    "keeps the other lines, or the whole file when it can't be written (%j)",
+    (options) => {
+      const line = writeEnvKeepingExisting(options);
+      const run = (env = {}) =>
+        runSh(['cd "$WORK"', line], [], { WORK: work, APP_IMAGE: "new", ...env });
+      // Without a .env yet.
+      expect(run()).toMatchObject({ status: 0, output: "" });
+      expect(readFileSync(`${work}/.env`, "utf8")).toContain("APP_IMAGE=new\n");
+      const before = "APP_IMAGE=old\nOPSCREW_PRIVATE_IPV4=10.0.0.2\nOTHER=1\n";
+      write(`${work}/.env`, before);
+      expect(run()).toMatchObject({ status: 0, output: "" });
+      const after = readFileSync(`${work}/.env`, "utf8").split("\n");
+      expect(after).toEqual(
+        expect.arrayContaining(["APP_IMAGE=new", "OPSCREW_PRIVATE_IPV4=10.0.0.2", "OTHER=1"]),
+      );
+      expect(after).not.toContain("APP_IMAGE=old");
+      write(`${work}/.env`, before);
+      fakeBin(work, { sed: "#!/bin/sh\necho OTHER=part; exit 4" });
+      expect(run().status).not.toBe(0);
+      expect(readFileSync(`${work}/.env`, "utf8")).toBe(before);
+    },
+  );
 });
 
 describe("the failed copy's folder", () => {
@@ -896,6 +930,107 @@ describe.skipIf(!shWorks())(
         ...extra,
       });
     }
+
+    /**
+     * The fake Docker with a release container: `compose run` leaves it (`run` says how that ends),
+     * `ps` finds it only by the project in the app's `compose.yaml`, its service and as a one-off,
+     * and `rm` removes it, unless STUCK.
+     */
+    function withRelease(run: string): void {
+      const file = `${work}/bin/docker`;
+      const one = [
+        '  "ps -aq"|"ps -q")',
+        '    named="$(sed -n "s/^name: //p" compose.yaml)"',
+        '    for label in "project=$named" service=release oneoff=True; do',
+        '      case " $* " in *" label=com.docker.compose.$label "*) ;; *) exit 0 ;; esac',
+        "    done",
+        '    if [ -f "$WORK/release-runs" ]; then echo c-release; fi ;;',
+        '  "rm --force")',
+        '    if [ -n "${STUCK:-}" ]; then exit 1; fi',
+        '    if [ "$3" = c-release ]; then rm -f "$WORK/release-runs"; fi ;;',
+        `  "compose run") touch "$WORK/release-runs"; ${run} ;;`,
+      ].join("\n");
+      const docker = readFileSync(file, "utf8").replace('  "compose run") exit 0 ;;', () => one);
+      expect(docker).toContain(one);
+      fakeBin(work, { docker });
+    }
+    const releaseRuns = () => existsSync(`${work}/release-runs`);
+    const calls = () => (read(`${work}/docker.log`) ?? "").split("\n");
+    /** The start script with the release command's limit at `seconds`. */
+    function limitedTo(seconds: number): string[] {
+      const plan = dbAndCachePlan();
+      upload(plan, "shop.localhost");
+      const script = switchCommands(plan, [], localFiles("shop.localhost"));
+      const short = script.map((line) =>
+        line
+          .replace("-s KILL 3600", `-s KILL ${seconds}`)
+          .replace("-ge 3600 ]", `-ge ${seconds} ]`),
+      );
+      expect(short.filter((line, i) => line !== script[i])).toHaveLength(2);
+      return short;
+    }
+
+    it("stops a release command that never ends, removes its container and keeps the app (#622)", () => {
+      withRelease("echo migrated; exec sleep 30");
+      const began = Date.now();
+      const res = run(limitedTo(1));
+      expect(Date.now() - began).toBeLessThan(25_000);
+      expect(res.status, res.output).toBe(1);
+      expect(res.output).toContain(
+        "::error::The release command (app.releaseCommand in opscrew/plan.yaml) didn't finish within 60 minutes, so it was stopped. Check that it exits when its work is done. The new version was not started and the previous version keeps serving.",
+      );
+      expect(read(`${appsDir()}/shop/release.log`)).toContain("migrated");
+      expect(releaseRuns()).toBe(false);
+      const at = calls().indexOf("docker rm --force c-release");
+      expect(at).toBeGreaterThan(
+        calls().findIndex((line) => line.startsWith("docker compose run")),
+      );
+      expect(calls().slice(at).join("\n")).not.toContain("compose up");
+    });
+
+    it("says that a release command it couldn't stop may still run (#622)", () => {
+      withRelease("exec sleep 30");
+      const res = run(limitedTo(1), { STUCK: "1" });
+      expect(res.status, res.output).toBe(1);
+      expect(res.output).toContain(
+        "didn't finish within 60 minutes, and OpsCrew couldn't stop it, so it may still run.",
+      );
+      expect(res.output).not.toContain("so it was stopped");
+    });
+
+    it("removes a release container an earlier deploy left before it runs its own (#622)", () => {
+      withRelease('rm -f "$WORK/release-runs"');
+      write(`${work}/release-runs`, "");
+      const res = run(limitedTo(60));
+      expect(res.status, res.output).toBe(0);
+      const removed = calls().indexOf("docker rm --force c-release");
+      expect(removed).toBeGreaterThanOrEqual(0);
+      expect(removed).toBeLessThan(
+        calls().findIndex((line) => line.startsWith("docker compose run")),
+      );
+    });
+
+    it("runs no second release command beside one it couldn't stop (#622)", () => {
+      withRelease("exit 0");
+      write(`${work}/release-runs`, "");
+      const res = run(limitedTo(60), { STUCK: "1" });
+      expect(res.status, res.output).toBe(1);
+      expect(res.output).toContain(
+        "::error::The release command (app.releaseCommand in opscrew/plan.yaml) of an earlier deploy may still run, and OpsCrew couldn't stop it",
+      );
+      expect(calls().some((line) => line.startsWith("docker compose run"))).toBe(false);
+    });
+
+    it("says a slow command failed, not that it was stopped, where it has no limit (#622)", () => {
+      withRelease("sleep 2; exit 3");
+      const script = limitedTo(1).map((line) =>
+        line.replace("command -v timeout", "command -v no-such-timeout"),
+      );
+      const res = run(script);
+      expect(res.status, res.output).toBe(1);
+      expect(res.output).toContain("(app.releaseCommand in opscrew/plan.yaml) failed, so the");
+      expect(res.output).not.toContain("didn't finish");
+    });
 
     it("starts data services with docker compose start --wait before release and removes .stopped", () => {
       const plan = dbAndCachePlan();

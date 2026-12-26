@@ -289,7 +289,7 @@ type ManagedCloudVariableInput =
   | "deployServiceAccountVar"
   | "projectIdVar";
 
-interface ManagedCloudVariable {
+export interface ManagedCloudVariable {
   /** The field of `renderWorkflow`'s input that takes the name. */
   readonly input: ManagedCloudVariableInput;
   readonly name: string;

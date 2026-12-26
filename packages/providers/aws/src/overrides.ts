@@ -19,6 +19,7 @@ import {
   ecsAutoscaleInitialDesiredCount,
 } from "./ecs-autoscale";
 import { checkEcsEc2Fit } from "./ecs-task";
+import { awsBucketPrice, checkBucketSetting } from "./file-access";
 import {
   AWS_CLOUDFRONT_TRAFFIC,
   AWS_UNIT_RATES_USD,
@@ -219,6 +220,10 @@ export function applyAwsOverrides(
           `Unknown AWS component "${head}" in --set ${expr}. Available components: ${known}.`,
         );
       }
+      const configKey = field === "config" && sub !== undefined ? sub : field;
+      if (head === "storage" && typeof comp.config.appAccess === "boolean") {
+        checkBucketSetting(configKey, expr);
+      }
       if (field === "service" && parts.length === 2 && typeof entry.value === "string") {
         const prev = comp.service;
         if (head === "compute") {
@@ -236,7 +241,6 @@ export function applyAwsOverrides(
         changes.push(`${head}.service: ${prev} → ${entry.value}`);
         continue;
       }
-      const configKey = field === "config" && sub !== undefined ? sub : field;
       const prev = comp.config[configKey];
       comp.config[configKey] = entry.value;
       comp.monthlyCostUsd = repriceComponent(
@@ -309,7 +313,8 @@ export function applyAwsOverrides(
   requireAwsAppServices(parsed.data);
   // And an ECS on EC2 task size two copies of which don't fit one instance.
   checkEcsEc2Fit(parsed.data);
-  const { network } = parsed.data.components;
+  const { network, storage } = parsed.data.components;
+  if (storage !== undefined) Object.assign(storage, awsBucketPrice(parsed.data));
   if (network !== undefined) network.monthlyCostUsd = natMonthlyUsd(parsed.data);
   // Reprices the compute once all its fields are set: its architecture, instance type or size.
   const compute = parsed.data.components.compute;

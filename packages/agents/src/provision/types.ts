@@ -519,10 +519,10 @@ export interface ProvisionResult {
   newServer?: boolean;
   /**
    * With `--plan-only`, leaving home: the host plan that removes the address updater while it still
-   * has to run, and the deletion of the updater's records, which needs the app's name typed.
+   * has to run, and the deletion of the updater's records at each name it kept, which needs the app's name typed.
    */
   leaveHomeHostPlanHash?: string;
-  homeRecordsPlanHash?: string;
+  homeRecordsPlanHashes?: string[];
   /**
    * With `--plan-only`: the plan that takes away the servers on demand that left `plan.yaml`, to
    * approve too, with the name `typedNames` has for it when it deletes any.
@@ -545,8 +545,9 @@ export interface ProvisionResult {
   /** With `--plan-only`: the hash of the OpsCrew Managed DNS records' plan, to approve too. */
   dnsRecordsPlanHash?: string;
   /**
-   * With `--plan-only`: the deletion of the records in OpsCrew Managed DNS that an edit of the plan
-   * left at an edge, to approve too, with the app's name typed. It goes before the infrastructure.
+   * With `--plan-only`: the deletion of the records that an edit of the plan leaves at the domain
+   * before (OpsCrew Managed DNS, or Cloudflare for a managed cloud), to approve too, with the app's
+   * name typed. It goes before the infrastructure.
    */
   leftRecordsPlanHash?: string;
   /**
@@ -682,4 +683,6 @@ export interface SavedPlan {
   planJson?: unknown;
   /** When this plan was applied; absent while it waits for its approval. */
   appliedAt?: string;
+  /** The state a managed cloud's plan was made from. */
+  state?: { lineage: string; serial: number };
 }

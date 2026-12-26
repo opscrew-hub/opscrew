@@ -64,6 +64,11 @@ export function webCopyBlockers(
       : [
           `The app has no web process (app.healthCheck), so there are no web requests for a second server to take: ${larger}`,
         ]),
+    ...(app.single === undefined
+      ? []
+      : [
+          `The app's web process must never run twice (app.single), so it can't have a copy on a second server: ${larger}`,
+        ]),
     ...((app.publicPorts?.length ?? 0) === 0
       ? []
       : [

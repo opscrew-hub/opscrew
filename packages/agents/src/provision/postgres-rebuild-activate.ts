@@ -1,6 +1,6 @@
 import type { RemoteExec } from "@opscrew/contracts";
 import { canonicalJson, OpsCrewError, sha256Hex } from "@opscrew/core";
-import { runtimeDir } from "@opscrew/iac-templates";
+import { loginsLoadNotes, runtimeDir } from "@opscrew/iac-templates";
 import { type DeployPlan, postgresExtensions } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { moveTimeoutMs } from "../retarget/server-ops";
@@ -204,6 +204,7 @@ export async function activatePostgres(
     await saveCheckpoint(deps, remote, plan, saved, { ...prior, previousWindow: window.hash });
     throw new PostgresRecoveryError("recovered");
   }
+  for (const note of loginsLoadNotes(reply.stderr)) deps.reporter.warn(note);
   const latest = await deployPauseOf(release.github, plan);
   if (
     latest?.reason !== "postgres-rebuild" ||

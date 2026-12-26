@@ -6,6 +6,7 @@ import {
   toPosixRelative,
 } from "@opscrew/core";
 import { type DeployPlan, type PlanService, readOptionalArtifact } from "@opscrew/plan-schema";
+import { singleWebDeploy } from "../design/strategy";
 import { requireNoUnmigratedRuntimeSwitch } from "../game-migrate/guard";
 import { imageSource } from "../localhost/image";
 import { environmentPaths } from "./paths";
@@ -22,6 +23,7 @@ const SHARED_PARTS = {
   "app.port": (plan) => plan.app.port,
   "app.healthPath": (plan) => plan.app.healthPath,
   "app.healthCheck": (plan) => plan.app.healthCheck,
+  "app.single": (plan) => plan.app.single,
   "app.publicPorts": (plan) => plan.app.publicPorts,
   "app.releaseCommand": (plan) => plan.app.releaseCommand,
   processes: (plan) => plan.processes,
@@ -85,6 +87,7 @@ export function withSharedParts(
     port: _port,
     healthPath: _healthPath,
     healthCheck: _healthCheck,
+    single: _single,
     publicPorts: _publicPorts,
     ...app
   } = plan.app;
@@ -97,6 +100,7 @@ export function withSharedParts(
       ...(source.app.port === undefined ? {} : { port: source.app.port }),
       ...(source.app.healthPath === undefined ? {} : { healthPath: source.app.healthPath }),
       ...(source.app.healthCheck === undefined ? {} : { healthCheck: source.app.healthCheck }),
+      ...(source.app.single === undefined ? {} : { single: source.app.single }),
       ...(source.app.publicPorts === undefined ? {} : { publicPorts: source.app.publicPorts }),
       ...(source.app.build === undefined ? {} : { build: source.app.build }),
       ...(source.app.releaseCommand === undefined
@@ -106,6 +110,9 @@ export function withSharedParts(
     processes: source.processes,
     services: [...source.services, ...kept],
     externalServices: source.externalServices,
+    ...(source.app.single === undefined
+      ? {}
+      : { deploy: singleWebDeploy(plan.target, plan.deploy) }),
     ...(Object.keys(storage).length === 0 ? {} : { storage }),
     ...(source.companions === undefined ? {} : { companions: source.companions }),
     supplyChain: { ...plan.supplyChain, sign: source.supplyChain.sign },

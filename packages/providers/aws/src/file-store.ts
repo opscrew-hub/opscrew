@@ -14,7 +14,7 @@ import { AwsProviderError } from "./connector";
 const GIB = 1024 ** 3;
 /** S3 copies a larger file only in parts, of which it takes 10,000. */
 const ONE_COPY = 5 * GIB;
-const PART = GIB / 2;
+export const PART = GIB / 2;
 const PARTS = 10_000;
 /** The tries of one call that S3 is too busy for: about a minute in all. */
 const TRIES = 7;
@@ -46,7 +46,7 @@ interface Asked {
   readonly conflictEnds?: true;
 }
 
-const encode = (text: string) =>
+export const encode = (text: string) =>
   encodeURIComponent(text).replace(
     /[!'()*]/g,
     (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`,
@@ -61,13 +61,13 @@ const plain = (xml: string) =>
     .replaceAll("&gt;", ">")
     .replace(/&#x?22;|&#34;/g, '"')
     .replaceAll("&amp;", "&");
-const escaped = (text: string) =>
+export const escaped = (text: string) =>
   text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
-const tag = (xml: string, name: string) => {
+export const tag = (xml: string, name: string) => {
   const value = new RegExp(`<${name}>([^<]*)</${name}>`).exec(xml)?.[1];
   return value === undefined ? undefined : plain(value);
 };
-const errorCode = ({ text }: Answer) =>
+export const errorCode = ({ text }: Answer) =>
   /<Error>/.test(text) ? (tag(text, "Code") ?? "unknown") : undefined;
 
 export interface Tools {
@@ -84,10 +84,10 @@ export interface Tools {
   readonly sleep: (ms: number) => Promise<void>;
 }
 
-const succeeded = ({ status }: Answer) => status >= 200 && status < 300;
+export const succeeded = ({ status }: Answer) => status >= 200 && status < 300;
 
 /** The calls to one bucket. */
-function bucketCalls(tools: Tools, bucket: string) {
+export function bucketCalls(tools: Tools, bucket: string) {
   /** One call, tried again while S3 is busy. */
   async function ask(input: Asked): Promise<Answer> {
     const { method, headers = {}, body = "" } = input;
@@ -100,7 +100,12 @@ function bucketCalls(tools: Tools, bucket: string) {
         const answer = { ...(await tools.send({ method, path, headers, body })), again: tries > 1 };
         const code = errorCode(answer);
         // S3 can find out that a copy fails after it said 200.
-        const late = answer.status === 200 && code !== undefined && method !== "GET";
+        const late =
+          answer.status === 200 &&
+          code !== undefined &&
+          method !== "GET" &&
+          // What it says of single files, in a list of them, is the caller's to read.
+          !/<DeleteResult[\s>]/.test(answer.text);
         if (late && code === "PreconditionFailed") return { ...answer, status: 412 };
         const busy =
           late ||
@@ -138,6 +143,27 @@ function bucketCalls(tools: Tools, bucket: string) {
     return answer;
   }
   return { ask, refused, must };
+}
+
+/** Every upload in parts that nobody finished: S3 keeps and bills its parts, and lists no version. */
+export async function* unfinishedUploads({
+  must,
+}: Pick<ReturnType<typeof bucketCalls>, "must">): AsyncGenerator<{ name: string; id: string }> {
+  let from: Record<string, string> = {};
+  for (;;) {
+    const { text } = await must(
+      "S3 didn't list the unfinished uploads",
+      "s3:ListBucketMultipartUploads",
+      { method: "GET", query: { uploads: "", "encoding-type": "url", ...from } },
+    );
+    for (const [, one = ""] of text.matchAll(/<Upload>([\s\S]*?)<\/Upload>/g)) {
+      yield { name: decode(tag(one, "Key") ?? ""), id: tag(one, "UploadId") ?? "" };
+    }
+    const key = tag(text, "NextKeyMarker");
+    const id = tag(text, "NextUploadIdMarker");
+    if (tag(text, "IsTruncated") !== "true" || key === undefined || id === undefined) return;
+    from = { "key-marker": decode(key), "upload-id-marker": id };
+  }
 }
 
 /** The connector's `fileRules`. */
@@ -325,6 +351,12 @@ export function awsFileStore(tools: Tools, files: unknown): ManagedCloudFileStor
   }
 
   return {
+    async unfinished() {
+      let count = 0;
+      for await (const _ of unfinishedUploads({ must })) count += 1;
+      return count;
+    },
+
     async time() {
       const { headers } = await must("S3 didn't answer", "s3:ListBucketVersions", {
         method: "GET",

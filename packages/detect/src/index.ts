@@ -53,6 +53,7 @@ export {
   isSecretLikely,
   parseEnvExampleKeys,
 } from "./env";
+export { isExampleValue } from "./examples";
 export {
   type ListProjectFilesOptions,
   listProjectFiles,
@@ -110,6 +111,7 @@ export {
   type StatelessContext,
   type StatelessIssue,
 } from "./stateless";
+export { isStorageKeyName, isStorageRegionName, storageCode } from "./storage";
 export {
   type DetectTrustedProxyOptions,
   DJANGO_SETTINGS,

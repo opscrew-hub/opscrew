@@ -140,6 +140,11 @@ export interface MoveSession {
     /** The new side is gone as well (`both-lost.ts`): nothing asks it either. */
     both?: true;
   };
+  /**
+   * A move to AWS, Azure or Google Cloud (feature 104): `plan` is the old side's, and the move is
+   * recorded in the new side's, which this writes.
+   */
+  record?: (move: Retarget) => Promise<void>;
   /** The version a lost server's copy was made with, and when, before the move is recorded. */
   copyVersion?: { version: string; taken: string };
 }
@@ -206,7 +211,7 @@ export async function userRecords(
  */
 export type MoveBase = Pick<
   MoveSession,
-  "deps" | "plan" | "services" | "deployKey" | "servers" | "command"
+  "deps" | "plan" | "services" | "deployKey" | "servers" | "command" | "record"
 >;
 
 /**
@@ -247,7 +252,7 @@ export async function requireState(deps: PhaseDeps, plan: DeployPlan): Promise<v
 }
 
 /** The project's deploy key; stops when it is not on this computer (it is never created here). */
-async function readDeployKey(deps: PhaseDeps, command: string): Promise<DeployKey> {
+export async function readDeployKey(deps: PhaseDeps, command: string): Promise<DeployKey> {
   try {
     await access(deps.paths.files.deployKey);
     await access(deps.paths.files.deployKeyPub);
@@ -263,7 +268,8 @@ async function readDeployKey(deps: PhaseDeps, command: string): Promise<DeployKe
 
 /**
  * The deploy user's shell on `host`:`port`: the injected one, else SSH with the deploy key and
- * the pinned host keys.
+ * the pinned host keys, kept alive while a command prints nothing for long (the release command, a
+ * database restore).
  */
 export function remoteFor(
   deps: Pick<PhaseDeps, "paths" | "runner">,
@@ -280,6 +286,7 @@ export function remoteFor(
       keyFile,
       knownHostsFile: deps.paths.files.knownHosts,
       runner: deps.runner,
+      keepAliveSeconds: 15,
     })
   );
 }
@@ -649,18 +656,20 @@ export function planFilePath(session: MoveSession): string {
 
 /** Writes `plan` (atomically) and keeps it as the session's plan. */
 export async function savePlan(
-  session: Pick<MoveSession, "deps" | "plan">,
+  session: Pick<MoveSession, "deps" | "plan" | "record">,
   plan: DeployPlan,
 ): Promise<DeployPlan> {
   const next = { ...plan, updatedAt: session.deps.clock.now().toISOString() };
-  await writePlan(session.deps, session.deps.paths.files.plan, next);
+  if (session.record === undefined) {
+    await writePlan(session.deps, session.deps.paths.files.plan, next);
+  } else await session.record(moveOf({ plan: next }));
   session.plan = next;
   return next;
 }
 
 /** Writes the move record (and optional other plan changes) to `opscrew/plan.yaml`. */
 export async function saveMove(
-  session: Pick<MoveSession, "deps" | "plan">,
+  session: Pick<MoveSession, "deps" | "plan" | "record">,
   retarget: Retarget,
   extra: Partial<Omit<DeployPlan, "retarget">> = {},
 ): Promise<DeployPlan> {

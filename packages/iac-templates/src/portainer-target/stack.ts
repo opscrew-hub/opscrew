@@ -50,6 +50,7 @@ import {
   pythonTmpfs,
 } from "../python/server";
 import { imageEnvironment } from "../railpack-laravel";
+import { PORTAINER_RELEASE_MINUTES, releaseUnfinished } from "../release-task/limit";
 import { rubyRuntimeEnvironment, rubyRuntimeOf, rubyTmpfs } from "../ruby/server";
 import { type RuntimeContext, siteHosts } from "../runtime";
 import { renderCompanions } from "../runtime/companions";
@@ -118,6 +119,26 @@ export const PORTAINER_IMAGE_PLACEHOLDER = "__OPSCREW_APP_IMAGE__";
 
 /** Stands for {@link portainerImageVersion} of that image in the template. */
 export const PORTAINER_VERSION_PLACEHOLDER = "__OPSCREW_APP_VERSION__";
+
+/**
+ * `command` with its limit ({@link PORTAINER_RELEASE_MINUTES}). Portainer deploys nothing else, the
+ * previous version neither, while it runs, and nothing outside the container can stop it. It runs in
+ * the shell its container starts; an image without `timeout` runs it without a limit.
+ */
+function limitedRelease(command: string): string {
+  const seconds = PORTAINER_RELEASE_MINUTES * 60;
+  const late = releaseUnfinished(
+    "The release command (app.releaseCommand)",
+    PORTAINER_RELEASE_MINUTES,
+  );
+  return [
+    'began="$(date +%s)"; limit=""',
+    `if command -v timeout > /dev/null 2>&1; then limit="timeout -s KILL ${seconds}"; fi`,
+    `ended=0; $limit "\${BASH:-sh}" -c ${shellQuote(command)} || ended=$?`,
+    `if [ "$ended" -ne 0 ] && [ -n "$limit" ] && [ "$(($(date +%s) - began))" -ge ${seconds} ]; then echo ${shellQuote(late)} >&2; fi`,
+    'exit "$ended"',
+  ].join("; ");
+}
 
 /**
  * Stands for the `release` service's switch (`OPSCREW_RELEASE`) in the template: the deploy
@@ -719,9 +740,11 @@ export function renderPortainerStack(plan: DeployPlan, ctx: RuntimeContext): Ren
     ...elixirTmpfs(plan),
     ...compiledRuntimeSecurity(plan),
     ...jsRuntimeSecurity(plan),
-    // A PHP, Python, Ruby, Elixir, compiled or JavaScript runtime drains its requests on SIGTERM;
+    // A PHP, Python, Ruby, Elixir, compiled or JavaScript runtime drains its requests on SIGTERM,
+    // and an app with `app.single` (#623) must finish stopping before the new copy starts;
     // Docker's own 10 s would cut them.
-    ...(phpRuntimeOf(plan) === undefined &&
+    ...(plan.app.single === undefined &&
+    phpRuntimeOf(plan) === undefined &&
     pythonRuntimeOf(plan) === undefined &&
     rubyRuntimeOf(plan) === undefined &&
     !isElixirPlan(plan) &&
@@ -753,7 +776,10 @@ export function renderPortainerStack(plan: DeployPlan, ctx: RuntimeContext): Ren
       ...elixirTmpfs(plan),
       ...jsRuntimeSecurity(plan),
       // `$$` keeps Compose from substituting variables: the shell in the container sees `$`.
-      ...oneOffStart(plan, `if [ "$OPSCREW_RELEASE" = skip ]; then exit 0; fi; ${release}`),
+      ...oneOffStart(
+        plan,
+        `if [ "$OPSCREW_RELEASE" = skip ]; then exit 0; fi; ${limitedRelease(release)}`,
+      ),
       ...memoryLimit(plan.app.memoryMb),
       ...(Object.keys(ready).length > 0 ? { depends_on: ready } : {}),
       ...hardened({ noCapabilities: true, internal: true }),

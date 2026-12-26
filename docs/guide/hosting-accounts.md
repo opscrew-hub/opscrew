@@ -89,7 +89,7 @@ When you push to the deploy branch:
    that key, or one older than the last it tried, is refused and never deployed.
 4. **It prepares the release** in a folder of its own, runs the release command (Laravel's
    migrations, for example) with the hostname's PHP, then **switches** the hostname to it with one
-   rename.
+   rename. The release command has 60 minutes: then it is stopped, and `npx opscrew status` says so.
 5. **It checks the app** over HTTPS until it answers with the new release (the
    `X-OpsCrew-Release` header). When it doesn't, the agent switches back. A failed release command
    leaves the running release untouched.
