@@ -179,7 +179,7 @@ export function linuxgsmFailed(plan: DeployPlan, logs: string): string[] {
     'if [ "$_restarts" -gt 0 ]; then _again=" Restarts of the container while OpsCrew waited: $_restarts."; fi',
     byMode(
       `_next=${shellQuote(`${failed} ${read} push again.`)}`,
-      `_next=${shellQuote(`The container stays as it is. ${read} try again.`)}`,
+      `_next=${shellQuote(`The rollback failed, and OpsCrew puts the version that ran before it back, if it can. ${read} try again.`)}`,
     ),
     'case "$_why" in',
     `  working) ${byMode(

@@ -35,7 +35,8 @@ const IDLE_PROGRAMS =
  *
  * It asks tmux only as the game's user, whose server could have a client that is root write files or
  * run programs as root; without `gosu` or that user there is no answer, so the game counts as down.
- * And it does so only once `entrypoint-user.sh` runs, before which there is no session. In a new
+ * A server that doesn't answer has 5 seconds, since Docker ends only the check's shell at its limit
+ * and would leave the client there. And it does so only once `entrypoint-user.sh` runs, before which there is no session. In a new
  * container the image's entrypoint first moves that user's home to `/data` with `usermod`, which
  * refuses, unseen, while it sees a process of the user: the game would then save in a home that goes
  * with the container. `usermod` sees one only with `CAP_SYS_PTRACE`, which OpsCrew gives no app; the
@@ -49,7 +50,7 @@ export const LINUXGSM_CHECK = [
   "working() { echo working; exit 1; }",
   "if pgrep -f '^([^ ]*/)?bash ([^ ]*/)?entrypoint-user[.]sh( |$)' > /dev/null; then",
   `  if [ "\${u:-0}" != 0 ]; then for s in ${GAME_APP_TMUX_ROOT}/tmux-"$u"/"$g"-*; do`,
-  '    if TERM=screen gosu "$USER" tmux -S "$s" has-session -t "=$g" > /dev/null 2>&1; then echo running; exit 0; fi',
+  '    if TERM=screen gosu "$USER" timeout 5 tmux -S "$s" has-session -t "=$g" > /dev/null 2>&1; then echo running; exit 0; fi',
   "  done; fi",
   // The image's own steps before LinuxGSM, such as `chown -R /data`, and a script that comes first.
   "else",

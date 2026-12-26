@@ -30,12 +30,13 @@ beforeEach(() => {
   mkdirSync(join(work, "lock"));
   fakeBin(work, {
     // Only the game's own session on its own socket answers, and only to the game's user.
-    tmux: `#!/bin/sh\necho "\${AS:-root}" >> "$WORK/tmux-ran"; [ "\${AS:-}" = linuxgsm ] && [ "$*" = "-S $WORK/tmux-1000/armarserver-ab12 has-session -t =armarserver" ] && [ -e "$WORK/session" ]`,
+    tmux: `#!/bin/sh\necho "\${AS:-root} \${LIMIT:-}" >> "$WORK/tmux-ran"; [ "\${AS:-}" = linuxgsm ] && [ "$*" = "-S $WORK/tmux-1000/armarserver-ab12 has-session -t =armarserver" ] && [ -e "$WORK/session" ]`,
     id: '#!/bin/sh\ncase "$*" in "-u linuxgsm") echo 1000 ;; "-u root") echo 0 ;; *) exit 1 ;; esac',
     // procps' pgrep and ps on the processes in $WORK/ps: "<pid> <seconds> <state> <command line>".
     pgrep: `#!/bin/sh\nif [ "$1" = -u ]; then [ "$2" = 1000 ] || exit 2; shift 2; fi\n[ "$1" = -f ] || exit 2\nout="$(while read -r pid age stat args; do if echo "$args" | grep -Eq -- "$2"; then echo "$pid"; fi; done < "$WORK/ps")"\n[ -n "$out" ] && echo "$out"`,
     ps: `#!/bin/sh\nif [ "$1" = -eo ]; then cut -d " " -f 3- "$WORK/ps"; else while read -r pid age rest; do if [ "$pid" = "$4" ]; then echo "    $age"; fi; done < "$WORK/ps"; fi`,
     gosu: '#!/bin/sh\nAS="$1"; export AS; shift; exec "$@"',
+    timeout: '#!/bin/sh\nLIMIT="$1"; export LIMIT; shift; exec "$@"',
   });
   processes(UP, USER_SCRIPT, "tail -F /data/log/console/armarserver-console.log");
 });
@@ -80,7 +81,7 @@ describe.skipIf(!shWorks())("the check inside LinuxGSM's image", () => {
     file("tmux-1000/armarserver-ab12");
     file("session");
     expect(check()).toEqual(["running", 0]);
-    expect(readFileSync(join(work, "tmux-ran"), "utf8")).toBe("linuxgsm\n");
+    expect(readFileSync(join(work, "tmux-ran"), "utf8")).toBe("linuxgsm 5\n");
     rmSync(join(work, "tmux-ran"));
     // The image may still move that user's home, and no session of this start can exist.
     processes(UP, "/usr/sbin/cron");

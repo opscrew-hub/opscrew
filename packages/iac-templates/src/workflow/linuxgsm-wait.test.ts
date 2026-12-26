@@ -314,6 +314,7 @@ describe.skipIf(!shWorks())("the wait for a game in LinuxGSM's image", () => {
       expect(result.output).not.toMatch(/first deploy|previous version/);
       const down = run([{ at: 0, log: [[5, "down"]] }], { mode });
       expect(down.output).not.toContain("previous version");
+      expect(down.output).toContain("puts the version that ran before it back, if it can.");
       const again = run(failing(40, 100, 85), { mode });
       expect(again).toMatchObject({ status: 1, removed: false });
       expect(again.output).toMatch(/The game failed to start \d times/);

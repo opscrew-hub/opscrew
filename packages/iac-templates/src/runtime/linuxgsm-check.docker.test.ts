@@ -227,6 +227,20 @@ describe.skipIf(Boolean(reason))("the check in LinuxGSM's image", () => {
     expect(inImage(attack).split("\n")).toEqual(["running", "linuxgsm", "root"]);
   }, 120_000);
 
+  it("leaves no tmux client behind when the game's tmux server doesn't answer", () => {
+    const frozen = [
+      'mkdir -p /opt/f && printf "#!/bin/bash\\nsleep 1000\\n:\\n" > /opt/f/entrypoint-user.sh && chmod -R 755 /opt/f',
+      '(cd /opt/f && exec gosu "$USER" bash entrypoint-user.sh) &',
+      'g="$GAMESERVER"; d="/tmp/tmux-$(id -u "$USER")"; mkdir -m 700 "$d"; chown "$USER" "$d"',
+      'TERM=screen gosu "$USER" tmux -S "$d/$g-x" new-session -d -s "$g" "sleep 1000"; sleep 1',
+      'gosu "$USER" kill -STOP "$(pgrep -o tmux)"',
+      'sh -c "$CHECK"; pgrep -c tmux',
+      // Without the limit: Docker ends only the shell after 10 seconds.
+      `sh -c "\${CHECK/timeout 5 /}" & sleep 8; kill -9 $!; sleep 1; pgrep -c tmux; exit 0`,
+    ].join("\n");
+    expect(inImage(frozen).split("\n")).toEqual(["down", "1", "2"]);
+  }, 120_000);
+
   it("tells work before LinuxGSM's part from a wait, and gives a hung start five minutes", () => {
     const word = 'sh -c "$CHECK"';
     expect(inImage(`sleep 60 & sleep 1; ${word}; exit 0`)).toBe("down");
