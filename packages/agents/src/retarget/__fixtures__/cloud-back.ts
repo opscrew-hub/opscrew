@@ -9,7 +9,7 @@ import { join } from "node:path";
 import type { FakeContainer, FakeRun } from "@opscrew/connector-docker/testing";
 import type { IacEngine, ManagedCloudFileStore, ManagedCloudFileVersion } from "@opscrew/contracts";
 import { IMAGES } from "@opscrew/iac-templates";
-import { tfstateFile } from "@opscrew/core";
+import { OpsCrewError, tfstateFile } from "@opscrew/core";
 import { readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { expect } from "vitest";
 import { APP, cliAnswer, DOMAIN, deployedResources, ScriptedDestroyEngine } from "../../testing";
@@ -214,10 +214,11 @@ export async function backHarness(options: BackHarnessOptions = {}) {
     h.hosts.breakDocker(server.ipv4, why);
   };
   const reached = h.hosts.run.bind(h.hosts);
-  h.hosts.run = async (ip, command) => {
-    if (dead.on && ip === server.ipv4) throw new Error("Connection timed out");
-    return reached(ip, command);
-  };
+  h.hosts.run = async (ip, command, input) =>
+    dead.on && ip === server.ipv4
+      ? // What ssh itself ends with.
+        { exitCode: 255, stdout: "", stderr: "Connection timed out" }
+      : reached(ip, command, input);
   const sides = new Proxy(h.engine as unknown as IacEngine, {
     get: (own, name) => {
       const mine = ending.on ? (undo as unknown as IacEngine) : own;
@@ -260,7 +261,7 @@ export async function backHarness(options: BackHarnessOptions = {}) {
     otherApps: {
       ...look,
       inspect: async (...args: Parameters<NonNullable<NonNullable<typeof look>["inspect"]>>) => {
-        if (dead.on) throw new Error("Connection timed out");
+        if (dead.on) throw new OpsCrewError("COMMAND_FAILED", "The server didn't answer.");
         return look?.inspect?.(...args);
       },
     },

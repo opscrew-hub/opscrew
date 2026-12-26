@@ -168,9 +168,15 @@ describe.skipIf(!findExecutable("git"))("which side runs on the way back from a 
 
   it("12: so does one that is gone in the window, with no newer data to lose", async () => {
     const h = await ready();
+    const append = h.audit.append.bind(h.audit);
+    let window = false;
     h.fail.job = (job, name) => {
-      if (job === "dump" && name === "move-window") h.die();
+      window ||= job === "dump" && name === "move-window";
       return undefined;
+    };
+    h.audit.append = async (entry) => {
+      if (window && entry.action.startsWith("load ")) h.die();
+      await append(entry);
     };
     const { message } = await caught(run(h));
     expect(message).toContain("The maintenance window failed");
@@ -178,7 +184,6 @@ describe.skipIf(!findExecutable("git"))("which side runs on the way back from a 
     expect(phrases(h).filter((phrase) => GONE.test(phrase))).toHaveLength(1);
     expect(phrases(h).filter((phrase) => NEWER.test(phrase))).toEqual([]);
     expect(await givenUpServer(h.deps, await planOf(h))).toContain("If that server comes back");
-    h.fail.job = undefined;
     expect(await abort(h)).toMatchObject({ step: "aborted", done: true });
     expect(running(h).cloud).toBe(true);
   });
