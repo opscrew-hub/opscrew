@@ -26,7 +26,7 @@ const withProcesses = (plan: DeployPlan) =>
     ...plan,
     processes: {
       ...plan.processes,
-      workers: [{ name: "mailer", command: "node m.js" }],
+      workers: [{ name: "mailer", command: "node m.js", source: "user" }],
       cron: [{ name: "report", schedule: "@daily", command: "node r.js" }],
     },
   });

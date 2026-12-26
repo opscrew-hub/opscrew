@@ -4,8 +4,13 @@
  * own way to stop it. Nothing of the infrastructure changes and the data isn't touched. No mark says
  * that the app was stopped: the cloud does, when nothing of the app is on.
  */
-import type { IacEngine, ManagedAppPart, ManagedStoppedApp } from "@opscrew/contracts";
-import { type ApprovalRequest, listText, OpsCrewError, realSleep } from "@opscrew/core";
+import type {
+  ApprovalRequest,
+  IacEngine,
+  ManagedAppPart,
+  ManagedStoppedApp,
+} from "@opscrew/contracts";
+import { listText, OpsCrewError, realSleep } from "@opscrew/core";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { awsApp, runAwsVerify } from "../aws/operations";
 import { azureApp, runAzureVerify } from "../azure/operations";

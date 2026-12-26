@@ -378,7 +378,7 @@ describe("the app's variables on Google Cloud (#540)", () => {
     const file = render(target, { secretNames: ["APP_SECRET"], appEnv: { APP_ENV: "prod" } });
     expect(file("secrets.tf")).toContain('secret_id = "opscrew_shop_prod_${each.value}"');
     expect(file("compute.tf")).not.toContain("secret_key_ref");
-    expect(file("compute.tf")).toMatch(/ignore_changes = \[\s+.*\.image,\s+.*\.env,/);
+    expect(file("compute.tf")).toMatch(/ignore_changes = \[\s+scaling,\s+.*\.image,\s+.*\.env,/);
     const deploy = workflow(target, { secretNames: ["B", "A"], appEnv: { X: "1,2", Y: "a=b" } });
     expect(deploy).toContain(
       'APP_SECRETS: "A=opscrew_shop_prod_A:latest,B=opscrew_shop_prod_B:latest"',

@@ -4,7 +4,7 @@
 # and again, `cancels` each whose change ends the run that asked for it, while AWS goes on with it.
 # After the first change nobody is told of those in `silent`, those in `gone` aren't there, and a new
 # version of those in `refuses` is an error. A provision gives those in `retimed` other times once
-# somebody asked for them.
+# somebody asked for them. The user turned those in `changed` off, and gave them a time zone and a text.
 import atexit, copy, json, os, subprocess, time
 
 with open(os.environ["FAKE_CLOUD"]) as file:
@@ -60,8 +60,9 @@ def fake_service(name):
     works, age = f"{name} {fake_image(first['taskDefinition'])}", CLOUD["clock"] - first["at"]
     up = age >= 30 and works not in CLOUD.get("fails", [])
     if works in CLOUD.get("flaps", []):
-        up = up and age // 15 % 2 == 0
-    elif up:
+        # Long enough to be seen running twice.
+        up = up and age // 15 % 3 != 1
+    if up:
         # ECS stops the version before it once this one runs.
         others = service["deployments"][1:] = []
     first["up"] = up
@@ -147,6 +148,8 @@ def fake_answer(service, action, words):
         assert given["--group-name"] == APP_ID
         if name in CLOUD.get("gone", []):
             fake_refused("ResourceNotFoundException", f"Schedule {name} does not exist.")
+        if name in CLOUD.get("changed", []) and not CLOUD["changes"]:
+            fake_schedule(name).update(State="DISABLED", ScheduleExpressionTimezone="Asia/Tokyo", Description="Mine")
         shown = copy.deepcopy(fake_schedule(name))
         if name in CLOUD.get("retimed", []):
             CLOUD["schedules"][name]["ScheduleExpression"] = "cron(0 9 * * ? *)"

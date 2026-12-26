@@ -9,6 +9,7 @@ import {
   MANAGED_CLOUDS,
   managedCloudProject,
   type ScriptedApprovalHandler,
+  ScriptedRunner,
   type TestPhaseDeps,
   writeManagedState,
 } from "../testing";
@@ -22,7 +23,7 @@ const withProcesses = (plan: DeployPlan) =>
     ...plan,
     processes: {
       ...plan.processes,
-      workers: [{ name: "mailer", command: "node m.js", count: 2 }],
+      workers: [{ name: "mailer", command: "node m.js", source: "user", count: 2 }],
       cron: [{ name: "report", schedule: "@daily", command: "node r.js" }],
     },
   });
@@ -131,7 +132,14 @@ describe.each(MANAGED_CLOUDS)("an app on %s", (id) => {
       return decision;
     };
     await expect(control("stop")).rejects.toMatchObject({ code: "PLAN_HASH_MISMATCH" });
-    deps.approvals.request = async () => ({ approved: false, approver: "x", decidedAt: "" });
+    deps.approvals.request = async ({ kind, title }) => ({
+      id: "one",
+      kind,
+      title,
+      approved: false,
+      approver: "x",
+      decidedAt: "",
+    });
     await expect(control("stop")).rejects.toMatchObject({ code: "APPROVAL_REFUSED" });
     expect(asked).toEqual([]);
     expect(asks()).toHaveLength(2);
@@ -184,6 +192,12 @@ describe("an app on an EC2 server of AWS", () => {
       facts: { services: [] },
     });
     deps.fetch = answered;
+    deps.runner = new ScriptedRunner((command, args) => ({
+      exitCode: 0,
+      stdout:
+        command === "git" && args.includes("origin") ? "https://github.com/acme/shop.git" : "",
+      stderr: "",
+    }));
     await writeManagedState(deps, plan);
     await recordServerAddress(deps.paths, { ipv4: address });
     const { remote, executed } = makeFakeHostFactory({

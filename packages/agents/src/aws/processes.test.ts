@@ -276,7 +276,10 @@ describe("provision of an app with workers and jobs on AWS", () => {
 
 /** What goes wrong in one run: see `__fixtures__/ecs.py`. */
 type Wrong = Partial<
-  Record<"fails" | "flaps" | "cancels" | "silent" | "gone" | "refuses" | "retimed", string[]>
+  Record<
+    "fails" | "flaps" | "cancels" | "silent" | "gone" | "refuses" | "retimed" | "changed",
+    string[]
+  >
 >;
 interface Schedule {
   Arn?: string;
@@ -345,7 +348,7 @@ async function cloudAfter(
       state,
       JSON.stringify({
         ...(await read()),
-        ...{ ...none, retimed: [], changes: [] },
+        ...{ ...none, retimed: [], changed: [], changes: [] },
         ...Object.fromEntries(goesWrong),
       }),
     );
@@ -438,6 +441,17 @@ describe.skipIf(python === undefined)("a deploy of the workers and jobs on ECS",
     expect(limit).toMatchObject({ essential: true });
     expect(limit?.command?.at(-1)).toContain("sleep 300 ");
     expect(limit?.image).toContain("busybox");
+  });
+
+  it("changes nothing else of a schedule, such as whether it is on", async () => {
+    const { workflow } = await provisioned(DECLARED);
+    const { job, all, log } = await cloudAfter(workflow, ["app:1"], { 0: { changed: ["tick"] } });
+    expect(all(), log).toEqual(everywhere("app:1"));
+    expect(job("tick").schedule).toMatchObject({
+      State: "DISABLED",
+      ScheduleExpressionTimezone: "Asia/Tokyo",
+      Description: "Mine",
+    });
   });
 
   it("puts everything back when a worker doesn't start, and leaves the schedules as they are", async () => {

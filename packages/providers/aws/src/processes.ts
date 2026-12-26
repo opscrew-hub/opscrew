@@ -116,7 +116,7 @@ def runs(service, revision):
 
 
 def work(wanted, minutes):
-    """Those of \`wanted\`, each with its revision, that run it, looked at twice."""
+    """Those of \`wanted\`, each with its revision, that run it at three looks in a row."""
     good, looks = [], 0
     for _ in range(minutes * 4):
         try:
