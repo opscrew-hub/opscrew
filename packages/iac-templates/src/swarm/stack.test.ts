@@ -890,7 +890,22 @@ describe("the app's health check on a Swarm", () => {
       test: ["CMD", "sh", "-c", 'test "$$READY" = 1'],
       start_period: "300s",
     });
-    expect(check({ kind: "process" })).toBeUndefined();
+    // Not the image's own either, as in Compose: the user chose to look at the process alone.
+    expect(check({ kind: "process" })).toEqual({ disable: true });
+  });
+
+  it("goes back by itself when an app without a web process fails, the old copy stopped first", () => {
+    for (const check of [
+      { kind: "process" },
+      { kind: "command", command: "node check.js" },
+    ] as const) {
+      const { doc } = render(nonWebPlan(check), { web: { mode: "none" } });
+      expect(doc.services.app?.deploy).toMatchObject({
+        replicas: 1,
+        update_config: { order: "stop-first", failure_action: "rollback", monitor: "30s" },
+        rollback_config: { parallelism: 1, order: "stop-first" },
+      });
+    }
   });
 
   it("asks the user's own image with wget or curl, unless the plan names a probe", () => {

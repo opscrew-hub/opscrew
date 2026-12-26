@@ -457,7 +457,7 @@ interface Placement {
   pinned: boolean;
   /**
    * With `stopFirst`, roll back on failure with `stop-first` instead of pausing (`app.single`,
-   * #623), so the previous task returns only after the broken one stops.
+   * #623, and an app without a web process, #619), so the previous task returns only after the broken one stops.
    */
   rollback?: boolean;
   /**
@@ -566,12 +566,13 @@ function swarmAppHealthcheck(
 }
 
 /**
- * The check of an app without a web process that has a command for it (`app.healthCheck`): Compose's
- * own, start period included. Without `start_interval`, which `docker stack deploy` refuses in a
- * file of version 3.8, so the first look comes after one interval.
+ * The check of an app without a web process (`app.healthCheck`), as Compose has it: its command,
+ * start period included, or for `process` none, not even the image's own. Without `start_interval`,
+ * which `docker stack deploy` refuses in a file of version 3.8, so a command's first look comes after
+ * one interval.
  */
-function swarmCommandHealthcheck(plan: DeployPlan): Record<string, unknown> | undefined {
-  if (plan.app.healthCheck?.kind !== "command") return undefined;
+function swarmNoWebHealthcheck(plan: DeployPlan): Record<string, unknown> | undefined {
+  if (plan.app.healthCheck === undefined) return undefined;
   const { start_interval: _, ...check } = appHealthcheck(plan) as Record<string, unknown>;
   return check;
 }
@@ -906,7 +907,7 @@ export function renderSwarmStack(
   });
 
   const services: Record<string, Record<string, unknown>> = {};
-  const commandCheck = swarmCommandHealthcheck(plan);
+  const noWebCheck = swarmNoWebHealthcheck(plan);
 
   // 1. App service (zero-downtime start-first rolling updates when stateless)
   const appBase: Record<string, unknown> = {
@@ -916,7 +917,7 @@ export function renderSwarmStack(
     cap_drop: ["ALL"],
     ...appCapAdd(plan),
     logging: serviceLogging(),
-    ...(commandCheck === undefined ? {} : { healthcheck: commandCheck }),
+    ...(noWebCheck === undefined ? {} : { healthcheck: noWebCheck }),
     ...(appWeb === undefined || (probe === undefined && isBuiltImage(plan))
       ? {}
       : {
@@ -949,7 +950,8 @@ export function renderSwarmStack(
       replicas: recreate ? 1 : Math.max(1, options.replicas ?? 1),
       stopFirst: recreate,
       pinned: appHasLocalVolumes || singleWeb,
-      ...(singleWeb ? { rollback: true } : {}),
+      // Both stop the old copy first, so going back never runs two either.
+      ...(singleWeb || plan.app.healthCheck !== undefined ? { rollback: true } : {}),
     },
     dataNodeId,
     networks: appNetworks,

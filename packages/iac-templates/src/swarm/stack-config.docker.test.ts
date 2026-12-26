@@ -114,6 +114,9 @@ describe.skipIf(reason !== undefined)("docker stack config (OPSCREW_DOCKER_TESTS
         expect(result.stderr).toBe("");
         expect(result.status).toBe(0);
         expect(result.stdout).toContain(`node.id == ${NODE}`);
+        if (plan.app.healthCheck?.kind === "process") {
+          expect(result.stdout).toMatch(/healthcheck:\n\s+disable: true/);
+        }
         if (options.web?.mode === "none") {
           expect(result.stdout).not.toContain("docker.sock");
           return;
