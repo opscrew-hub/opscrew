@@ -89,7 +89,9 @@ describe("CLI --report, sealed secrets, and Actions guard (Feature 041)", () => 
       const file = path.join(dir, "report.json");
       const ctx = withServices(createTestContext({ cwd: dir, env }), {
         fetch: async () =>
-          new Response(JSON.stringify({ uuid: "{p}", build_number: 12, ...answer })),
+          new Response(
+            JSON.stringify({ uuid: env.BITBUCKET_PIPELINE_UUID, build_number: 12, ...answer }),
+          ),
       });
       const args = ["node", "opscrew", "--report", file, "workflows", "check"];
       const code = await main(args, ctx);
