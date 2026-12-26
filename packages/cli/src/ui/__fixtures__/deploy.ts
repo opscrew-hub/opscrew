@@ -87,16 +87,17 @@ export interface DeployProject extends TempProject {
 
 /**
  * Creates a {@link DeployProject} for `plan` (see {@link writeProjectPlan}); by default the
- * shared test plan without a secret the user supplies.
+ * shared test plan without a secret the user supplies. `origin` is its repository.
  */
 export async function deployProject(
   plan: DeployPlan = testPlan({ userSecret: false }),
+  origin = "https://github.com/acme/shop.git",
 ): Promise<DeployProject> {
   const project = await tempProject();
   const bare = path.join(project.dir, "remote.git");
   await git(project.env, project.dir, "init", "-q", "--bare", "-b", "main", bare);
   await git(project.env, project.root, "init", "-q", "-b", "main");
-  await git(project.env, project.root, "remote", "add", "origin", "https://github.com/acme/shop.git");
+  await git(project.env, project.root, "remote", "add", "origin", origin);
   await git(project.env, project.root, "remote", "set-url", "--push", "origin", bare);
   await writeFile(path.join(project.root, "Dockerfile"), "FROM node:22-alpine\nUSER node\n");
   await writeFile(path.join(project.root, ".gitignore"), ".opscrew/\n.env\n");

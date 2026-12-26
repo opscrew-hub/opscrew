@@ -37,7 +37,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { CliServices } from "../deps";
 import { DeployRunner, deployProject } from "../ui/__fixtures__/deploy";
 import { localPlan, withEnvironments } from "../ui/__fixtures__/environments";
-import { GIT, git, projectContext, run, type TempProject } from "../ui/__fixtures__/harness";
+import { GIT, projectContext, run, type TempProject } from "../ui/__fixtures__/harness";
 import { rotationApprovals } from "./rotate";
 
 let project: TempProject | undefined;
@@ -81,10 +81,8 @@ class RunsPass extends FakeGitHub {
 
 /** A git project for `plan` with the database's password and the session secret kept here. */
 async function setup(plan: DeployPlan, origin?: string) {
-  const p = await deployProject(plan);
+  const p = await deployProject(plan, origin);
   project = p;
-  // Before anything is kept here: a project's folder follows its repository.
-  if (origin !== undefined) await git(p.env, p.root, "remote", "set-url", "origin", origin);
   p.env.OPSCREW_SOPS_BIN = FAKE_SOPS;
   const paths = resolveProjectPaths(p.root, { env: p.env });
   await mkdir(paths.projectHomeDir, { recursive: true });

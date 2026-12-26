@@ -356,7 +356,9 @@ async function platformHost(
     name: displayName,
     ready: async () =>
       // One file deploys every environment of the branch there.
-      plan.cicd.provider === "gitlab-ci" ? { target: gitlabEnvironmentName(plan) } : {},
+      Object.fromEntries(
+        plan.cicd.provider === "gitlab-ci" ? [["target", gitlabEnvironmentName(plan)]] : [],
+      ),
     branch,
     secretsText: `${remote.fullPath}'s ${displayName} secret${secrets.length === 1 ? "" : "s"} ${listText(secrets.map((secret) => secret.name))}${where}`,
     notes:
