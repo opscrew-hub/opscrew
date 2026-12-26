@@ -819,6 +819,7 @@ again, and it asks only for what is left.
 | Part | Where it comes from |
 |---|---|
 | Databases, the app's own files | The copy off the server, as at the time it was made. Everything written after it is lost |
+| Folders with [`snapshot: none`](snapshots.md#folders-a-database-writes-to) | Lost for good, as no copy has them. The approval names each one, and it starts empty |
 | A database on another server of the app | It stays there, with its data |
 | Your files in a [bucket](object-storage.md) | They stay in the bucket, which doesn't move |
 | [Monitoring](monitoring.md) on the app's server | Not in the copies: it starts empty (`--empty monitoring`) |

@@ -6,14 +6,20 @@
 import { join } from "node:path";
 import { durationText, listText, OpsCrewError, readTextIfExists } from "@opscrew/core";
 import {
-  DRILL_HEALTH_SECONDS,
+  companionsInOrder,
   DRILL_RUNNING_SECONDS,
   databaseCount,
   drillHealthSeconds,
+  isDatabaseCompanion,
   localBuildImage,
   type SnapshotPart,
 } from "@opscrew/iac-templates";
-import { type DeployPlan, webProcessOf } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  storageVolumeKey,
+  storageVolumesOf,
+  webProcessOf,
+} from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { NOTHING_CHANGED } from "../promote/shared";
 import { serviceEnvFiles } from "../provision/secrets";
@@ -180,11 +186,22 @@ export function drillApprovalLines(c: {
 }): { memory: string; health: string; values: string[] } {
   const { plan, parts, valueNames } = c;
   const databases = parts.filter((part) => databaseCount(part) !== undefined);
+  const companions = companionsInOrder(plan);
+  const folders = companions
+    .filter((companion) => isDatabaseCompanion(companion))
+    .map((companion) => companion.name);
+  const empty = storageVolumesOf(plan)
+    .map((volume) => volume.name)
+    .filter((volume) => !parts.some((part) => part.name === storageVolumeKey(volume)));
   const limits = [
     { name: "the app", mb: plan.app.memoryMb },
     ...plan.services
       .filter((service) => parts.some((part) => part.name === service.name))
       .map((service) => ({ name: service.name, mb: service.memoryMb })),
+    ...companions.map((companion) => ({
+      name: `the companion ${companion.name}`,
+      mb: companion.memoryMb,
+    })),
   ];
   const total = limits.reduce((sum, limit) => sum + limit.mb, 0);
   const logins = ownLogins(parts);
@@ -193,14 +210,14 @@ export function drillApprovalLines(c: {
   const appHealth =
     web !== undefined
       ? c.checked
-        ? `the app's own health check (${web.healthPath}) until healthy, at most ${DRILL_HEALTH_SECONDS / 60} minutes`
+        ? `the app's own health check (${web.healthPath}) until healthy, at most ${durationText(drillHealthSeconds(plan) * 1000)}`
         : `the app has none, so it must still run after ${DRILL_RUNNING_SECONDS} seconds`
       : check?.kind === "command" && c.checked
         ? `the app's own health check (${check.command}) until healthy, at most ${durationText(drillHealthSeconds(plan) * 1000)}`
         : `the process keeps running for ${DRILL_RUNNING_SECONDS} seconds`;
   return {
     memory: `  Memory: ${listText(limits.map((limit) => `${limit.name} ${limit.mb} MB`))} (${total} MB in all)`,
-    health: `  Health check: ${appHealth}${databases.length === 0 ? "" : `; then ${listText(databases.map((part) => part.name))} must answer and hold at least one table`}.`,
+    health: `  Health check: ${companions.length === 0 ? "" : `${listText(companions.map((each) => each.name))} first, each until it runs and is healthy; then `}${appHealth}${databases.length === 0 ? "" : `; then ${listText(databases.map((part) => part.name))} must answer and hold at least one table`}.`,
     values: [
       "The copy runs with no internet and without your production `.env`. The app may need some values to start; add them to `.env.preview` with test values.",
       valueNames.length === 0
@@ -210,6 +227,16 @@ export function drillApprovalLines(c: {
         ? []
         : [
             `${listText(logins)} ${logins.length === 1 ? "is" : "are"} restored from a copy of ${logins.length === 1 ? "its" : "their"} files, which keeps production's logins, so the copy can't sign in to ${logins.length === 1 ? "it" : "them"}.`,
+          ]),
+      ...(folders.length === 0
+        ? []
+        : [
+            `${listText(folders)} ${folders.length === 1 ? "opens" : "open"} the restored files, which keep production's logins: what the app needs to sign in goes in .env.preview.`,
+          ]),
+      ...(empty.length === 0
+        ? []
+        : [
+            `The copy starts with an empty folder for ${listText(empty)}: the snapshot holds none.`,
           ]),
     ],
   };

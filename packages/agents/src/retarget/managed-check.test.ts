@@ -1,5 +1,6 @@
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { keptHealthTimeout } from "../design/strategy";
 import { movePlan } from "../testing";
 import { isMoveCompute, movedCache, movedDatabase, requireMovable } from "./managed-check";
 
@@ -24,9 +25,26 @@ describe("what a move to a cloud takes (feature 104)", () => {
     expect(() => requireMovable(DeployPlanSchema.parse(base), "aws", "AWS")).not.toThrow();
   });
 
+  it("takes a health check's longer wait, which the new plan leaves out (#617)", () => {
+    const { deploy } = base;
+    const plan = { ...base, deploy: { ...deploy, healthTimeoutSeconds: 600 } } as DeployPlan;
+    expect(() => requireMovable(plan, "aws", "AWS")).not.toThrow();
+    expect(keptHealthTimeout({ provider: "aws" }, plan.deploy)).toEqual({});
+  });
+
   it.each<[string, Partial<Record<keyof DeployPlan, unknown>>, string]>([
     ["an app folder", { storage: { files: { dir: "/app/uploads" } } }, "files in /app/uploads"],
     ["SQLite", { storage: { sqlite: { dir: "/data", file: "app.db" } } }, "a SQLite file in /data"],
+    [
+      "a folder that is in no snapshot (#617)",
+      { storage: { volumes: [{ name: "cache", dir: "/app/cache", snapshot: "none" }] } },
+      "files in /app/cache",
+    ],
+    [
+      "a companion the release command needs (#617)",
+      { companions: [{ name: "pg" }], app: { ...base.app, dependsOn: ["pg"] } },
+      "it has companions (companions)",
+    ],
     ["a private network", { network: {} }, "a private network"],
     ["a game server", { gameServer: {} }, "a game server"],
     [

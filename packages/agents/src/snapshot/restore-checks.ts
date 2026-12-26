@@ -20,6 +20,7 @@ import { APPROVAL_SECONDS } from "../rollback/database";
 import { shortDigest } from "../rollback/versions";
 import { serverWords } from "../shared";
 import type { ColdPostgres } from "./cold-postgres";
+import { notCopiedText } from "./folders";
 import { type Relogin, reloginLines } from "./generations";
 import { type NativeGame, nativeGameLines } from "./native-game";
 import { offsiteNoun, type RestoreServices } from "./restore-offsite";
@@ -219,7 +220,8 @@ export function checkImages(
   allow: boolean,
 ): void {
   for (const holder of holders) {
-    for (const part of holder.parts.filter((each) => !each.online)) {
+    // A folder has no image of its own, also one the app stops for (`snapshot: "stopped"`).
+    for (const part of holder.parts.filter((each) => !each.online && each.kind !== "volume")) {
       const entry = holder.about.services.find((each) => each.name === part.name);
       const then = entry !== undefined && "image" in entry ? entry.image : undefined;
       const now = holder.images.get(part.name) ?? part.image;
@@ -326,6 +328,7 @@ export async function approveRestore(run: SnapshotRun, input: RestoreApproval): 
   const names = holders.flatMap((holder) => holder.parts.map((part) => part.name));
   const hash = restoreHash(run, input);
   const name = plan.app.name;
+  const notCopied = notCopiedText(plan);
   const lines = [
     `The snapshot ${id} ${KIND_WORDS[about.kind]}, ${formatUtc(about.taken)}${options.from === "offsite" ? `, from its copy in the off-server ${offsiteNoun(plan)}` : ""}.`,
     `It puts back exactly as they were then: ${listText(parts)}.`,
@@ -345,6 +348,7 @@ export async function approveRestore(run: SnapshotRun, input: RestoreApproval): 
             `The standby of ${service} on ${where} follows this restore through replication: it needs nothing more.`,
           ];
     }),
+    ...(notCopied === undefined || options.only !== undefined ? [] : [notCopied]),
     ...(options.from === "offsite"
       ? [
           `This computer downloads the copy and decrypts it with your key, then sends it ${where}; the key never leaves this computer.`,

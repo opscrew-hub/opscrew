@@ -36,6 +36,7 @@ import {
   AppNameSchema,
   type DesiredCrashLoop,
   DesiredCrashLoopSchema,
+  HealthTimeoutSecondsSchema,
   HOST_PLAN_SCHEMA_VERSION,
   type HostPlan,
   type HostStep,
@@ -44,7 +45,7 @@ import {
 } from "./types";
 
 /** The crash-loop script and units' version: a step never replaces a newer copy on the server. */
-export const CRASH_LOOP_SCRIPT_VERSION = 7;
+export const CRASH_LOOP_SCRIPT_VERSION = 8;
 
 /** Default timer interval in seconds (ADR 0042 D1). */
 export const CRASH_LOOP_DEFAULT_TIMER_INTERVAL_SEC = 30;
@@ -122,6 +123,9 @@ export function crashLoopRecipeText(app: string, desired: DesiredCrashLoop): str
       observationWindowSeconds: desired.observationWindowSeconds,
       previousReleaseSource: desired.previousReleaseSource,
     },
+    ...(desired.healthTimeoutSeconds === undefined
+      ? {}
+      : { healthTimeoutSeconds: desired.healthTimeoutSeconds }),
   };
   return `${JSON.stringify(recipe, null, 2)}\n`;
 }
@@ -169,6 +173,8 @@ export function crashLoopServiceDropInText(options: {
   recipeSha256: string;
   bundleSha256: string;
   nodeImage: string;
+  /** The plan's `deploy.healthTimeoutSeconds`, when it has one. */
+  healthTimeoutSeconds?: number | undefined;
 }): string {
   return [
     `# ${crashLoopServiceDropInPath(options.app)}`,
@@ -177,6 +183,10 @@ export function crashLoopServiceDropInText(options: {
     `Environment=OPSCREW_RECIPE_SHA256=${options.recipeSha256}`,
     `Environment=OPSCREW_BUNDLE_SHA256=${options.bundleSha256}`,
     `Environment=OPSCREW_NODE_IMAGE=${options.nodeImage}`,
+    // The rollback waits that long for the previous version, and again when it puts this one back.
+    ...(options.healthTimeoutSeconds === undefined
+      ? []
+      : [`TimeoutStartSec=${900 + 2 * options.healthTimeoutSeconds}`]),
     "",
   ].join("\n");
 }
@@ -497,11 +507,15 @@ R_ENV=$(json_str_of environment "$RECIPE_TEXT")
 R_THRESHOLD=$(json_num_of restartThreshold "$RECIPE_TEXT")
 R_WINDOW=$(json_num_of observationWindowSeconds "$RECIPE_TEXT")
 R_SOURCE=$(json_str_of previousReleaseSource "$RECIPE_TEXT")
+R_HEALTH=$(json_num_of healthTimeoutSeconds "$RECIPE_TEXT")
 if [ "$R_APP" != "$APP" ] || [ -z "$R_ENV" ] || ! digits "$R_THRESHOLD" || ! digits "$R_WINDOW" || [ "$R_SOURCE" != "recorded-digest" ]; then
   append_action_once "recipe-invalid:$ACTUAL_RECIPE_SHA" "recipe-changed" "Recipe file contents failed validation; refusing to run." true
   echo "crash-loop: invalid recipe contents for $APP" >&2
   exit 2
 fi
+
+# A rollback of an app that may start slowly takes longer, as its unit's limit does.
+if digits "$R_HEALTH"; then LEASE_TTL_MS=$((LEASE_TTL_MS + 2000 * R_HEALTH)); fi
 
 # 2. Take non-blocking .start.lock (ADR 0042 D6). Skip silently when held or app folder absent.
 [ -d "$APP_DIR" ] && [ ! -L "$APP_DIR" ] || exit 0
@@ -684,7 +698,16 @@ case "$DEC_ACTION" in
     # rollback never retries automatically (ADR 0042 D6 step 3, D7 "once").
     write_state true "rolled back $DEC_FROM to $DEC_TO" "$NEXT_ROLLED_JSON" "$HOLDER" "$LEASE_EXPIRES_MS" "$NOW_ISO"
     # Execute feature 019 rollback switch with OPSCREW_CONTROLLER_ROLLBACK=1 (never touches DB, servers, or volumes).
-    if ! (cd "$APP_DIR" && OPSCREW_CONTROLLER_ROLLBACK=1 "$START_SCRIPT" "$DEC_TO" rollback); then
+    (cd "$APP_DIR" && OPSCREW_CONTROLLER_ROLLBACK=1 "$START_SCRIPT" "$DEC_TO" rollback) &
+    _rb_pid=$!
+    _rb_sec=0
+    while kill -0 "$_rb_pid" 2>/dev/null; do
+      sleep 1
+      _rb_sec=$((_rb_sec + 1))
+      # A long one isn't taken for a controller that stopped.
+      if [ $((_rb_sec % 240)) -eq 0 ]; then mark_run 0 || true; fi
+    done
+    if ! wait "$_rb_pid"; then
       write_paused "$DEC_FROM" "$DEC_TO" "crash-loop-rollback-failed"
       write_state true "rollback failed from $DEC_FROM to $DEC_TO" "$NEXT_ROLLED_JSON" "$HOLDER" "$LEASE_EXPIRES_MS" "$NOW_ISO"
       rm -f "$ALERTED_FILE" 2>/dev/null || true
@@ -884,6 +907,7 @@ export const CrashLoopInstallParamsSchema = z.strictObject({
   observationWindowSeconds: z.number().int().min(60).max(3600),
   previousReleaseSource: z.literal("recorded-digest"),
   timerIntervalSec: z.number().int().min(10).max(300),
+  healthTimeoutSeconds: HealthTimeoutSecondsSchema.optional(),
   scriptVersion: z.literal(CRASH_LOOP_SCRIPT_VERSION),
   scriptSha256: Sha256Schema,
   bundleVersion: z.literal(CONTROLLER_DECISION_VERSION),
@@ -1000,6 +1024,7 @@ export function crashLoopStep(
       recipeSha256,
       bundleSha256: hashes.bundle,
       nodeImage: d.nodeImage,
+      healthTimeoutSeconds: d.healthTimeoutSeconds,
     }),
   );
   const timerDropInSha = sha256Hex(crashLoopTimerDropInText(app, d.timerIntervalSec));
@@ -1012,6 +1037,9 @@ export function crashLoopStep(
     observationWindowSeconds: d.observationWindowSeconds,
     previousReleaseSource: d.previousReleaseSource,
     timerIntervalSec: d.timerIntervalSec,
+    ...(d.healthTimeoutSeconds === undefined
+      ? {}
+      : { healthTimeoutSeconds: d.healthTimeoutSeconds }),
     scriptVersion: CRASH_LOOP_SCRIPT_VERSION,
     scriptSha256: hashes.script,
     bundleVersion: CONTROLLER_DECISION_VERSION,
@@ -1356,6 +1384,7 @@ fi`,
     observationWindowSeconds: p.observationWindowSeconds,
     previousReleaseSource: p.previousReleaseSource,
     timerIntervalSec: p.timerIntervalSec,
+    healthTimeoutSeconds: p.healthTimeoutSeconds,
     nodeImage: p.nodeImage,
   });
   if (sha256Hex(recipeText) !== p.recipeSha256) {
@@ -1369,6 +1398,7 @@ fi`,
     recipeSha256: p.recipeSha256,
     bundleSha256: p.bundleSha256,
     nodeImage: p.nodeImage,
+    healthTimeoutSeconds: p.healthTimeoutSeconds,
   });
   const timerDropInText = crashLoopTimerDropInText(p.app, p.timerIntervalSec);
   const dropInSha = sha256Hex(dropInText);

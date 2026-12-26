@@ -44,7 +44,11 @@ export const CREATED_HOSTS_DIR = "created.hosts";
 /** Where root says whether the private network of an app's server works; empty after a restart. */
 export const TUNNEL_DIR = "/run/opscrew/tunnel";
 
-/** What the controller gives one `round`, and one copy at most. */
+/**
+ * What the controller gives one `round`, and one copy at most; with the plan's
+ * `deploy.healthTimeoutSeconds` in the recipe, the program gives both, and `bring-all`, that much more
+ * (#621).
+ */
 export const CREATED_ROUND_SEC = 600;
 const COPY_SEC = 600;
 /** A copy on another release whose server is silent this long is given up (point 6). */
@@ -208,9 +212,13 @@ clock() { date -u +%s; }
 START=$(clock)
 LIMIT=\${3:-${CREATED_ROUND_SEC}}
 case "$LIMIT" in *[!0-9]*) LIMIT=${COPY_SEC} ;; esac
+# A slow app's copies get the plan's deploy.healthTimeoutSeconds on top, which the recipe has then.
+SLOW=$(sed -n 's/.*"healthTimeoutSeconds"[[:space:]]*:[[:space:]]*\\([0-9][0-9]*\\).*/\\1/p' "$CTRL_DIR/autoscale.json" 2>/dev/null | head -n 1)
+COPY_LIMIT=$((${COPY_SEC} + \${SLOW:-0}))
+LIMIT=$((LIMIT + \${SLOW:-0}))
 left() { # the seconds left for all of them, at most what one copy may take
   _l=$((START + LIMIT - $(clock)))
-  if [ "$_l" -gt ${COPY_SEC} ]; then _l=${COPY_SEC}; fi
+  if [ "$_l" -gt "$COPY_LIMIT" ]; then _l=$COPY_LIMIT; fi
   if [ "$_l" -lt 1 ]; then _l=1; fi
   printf '%s' "$_l"
 }

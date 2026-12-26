@@ -252,6 +252,7 @@ export { copyServerEnvSecrets, serverDeploySecrets, standbysPublished } from "./
 export {
   buildRunner,
   CANARY_INPUTS,
+  companionServices,
   DEPLOY_SECRETS,
   deploySecretName,
   deploysInPlace,

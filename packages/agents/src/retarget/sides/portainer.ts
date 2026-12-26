@@ -22,8 +22,9 @@ import {
   stackPlanHash,
 } from "@opscrew/connector-portainer";
 import type { DockerTransport } from "@opscrew/contracts";
-import { listText, OpsCrewError } from "@opscrew/core";
+import { durationText, listText, OpsCrewError } from "@opscrew/core";
 import {
+  companionsInOrder,
   fillPortainerStack,
   IMAGES,
   portainerStackName,
@@ -55,6 +56,7 @@ import {
   portainerClientFor,
 } from "../../shared";
 import { partlyChanged, placeOf, readStopped, stackContainers } from "../../snapshot/portainer";
+import { webReadyTimeoutMs } from "../server-ops";
 import { auditMove, type MoveBase, type MoveSession, renderFiles, waitsOf } from "../session";
 import { pendingStop } from "../steps";
 import { sideTarget } from ".";
@@ -283,6 +285,14 @@ export function portainerSide(input: PortainerSideInput): MoveSide {
   /** The app, its workers and its cron, which use its data. */
   const appServices = (session: MoveBase) => ["app", ...processServices(sidePlan(session))];
 
+  /** The app's companions, in the order they start in. */
+  const companions = (session: MoveBase) =>
+    companionsInOrder(sidePlan(session)).map(({ name }) => name);
+
+  async function startCompanions(session: MoveBase): Promise<void> {
+    for (const name of companions(session)) await start(session, [name]);
+  }
+
   async function healthy(session: MoveBase): Promise<boolean> {
     const plan = sidePlan(session);
     const { client } = await sideDocker(session);
@@ -403,7 +413,7 @@ export function portainerSide(input: PortainerSideInput): MoveSide {
       if (applied.approval !== undefined) session.approve = undefined;
       deps.reporter.step("Checking the app in your Portainer");
       const answered = await pollUntil(async () => ((await healthy(session)) ? true : undefined), {
-        timeoutMs: HEALTH_TIMEOUT_MS,
+        timeoutMs: webReadyTimeoutMs(plan),
         intervalMs: 5000,
         ...waitsOf(session.services),
       });
@@ -411,7 +421,7 @@ export function portainerSide(input: PortainerSideInput): MoveSide {
         const web = requireWebProcess(plan, "the Portainer move");
         throw new OpsCrewError(
           "COMMAND_FAILED",
-          `The app in your Portainer did not answer on http://app:${web.port}${web.healthPath} within 5 minutes. The old side still serves your users.`,
+          `The app in your Portainer did not answer on http://app:${web.port}${web.healthPath} within ${durationText(webReadyTimeoutMs(plan))}. The old side still serves your users.`,
           {
             hint: `See why in Portainer (the stack ${portainerStackName(plan)}, the app container's logs), push a fix, then run \`${session.command}\` again.`,
           },
@@ -430,8 +440,15 @@ export function portainerSide(input: PortainerSideInput): MoveSide {
       return undefined;
     },
 
-    stopApp: (session) => stop(session, appServices(session)),
-    startApp: (session) => start(session, appServices(session)),
+    async stopApp(session) {
+      await stop(session, appServices(session));
+      for (const name of companions(session).reverse()) await stop(session, [name], STOP_SECONDS);
+    },
+    async startApp(session) {
+      await startCompanions(session);
+      await start(session, appServices(session));
+    },
+    startCompanions,
     // A stateful service gets 120 s to stop cleanly (T2306), so its files are whole.
     stopServices: (session, names) => stop(session, names, STOP_SECONDS),
     startServices: (session, names) => start(session, names),
