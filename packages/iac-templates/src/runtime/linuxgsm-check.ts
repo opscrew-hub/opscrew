@@ -8,9 +8,13 @@ import { GAME_APP_TMUX_ROOT } from "@opscrew/plan-schema";
 /** Where LinuxGSM's image keeps the game script's lock files; new with each container. */
 export const LINUXGSM_LOCK_FOLDER = "/app/lgsm/lock";
 
-/** LinuxGSM's commands, long and short, that end with the game running or a changed installation. */
+/**
+ * LinuxGSM's commands, long and short, that end with the game running or a changed installation. The
+ * check looks for their processes, never for LinuxGSM's `-starting.lock` or `updating.lock`: a hung
+ * start or a killed container leaves those behind, and a process id in one may be another's by then.
+ */
 const WORKING_COMMANDS =
-  "auto-install|ai|install|i|update|u|update-lgsm|ul|force-update|fu|validate|v|start|st|restart|r";
+  "auto-install|ai|install|i|update|u|update-lgsm|ul|force-update|fu|update-restart|ur|workshop-update|wu|validate|v|start|st|restart|r";
 
 /**
  * The check (POSIX sh, as the game's user). It prints `running` and passes while the game's tmux

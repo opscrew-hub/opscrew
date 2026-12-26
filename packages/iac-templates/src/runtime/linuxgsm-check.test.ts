@@ -57,7 +57,7 @@ describe.skipIf(!shWorks())("the check inside LinuxGSM's image", () => {
   });
 
   it("says that LinuxGSM works on the game while one of its commands runs", () => {
-    for (const command of ["auto-install", "update", "validate", "start"]) {
+    for (const command of ["auto-install", "update", "update-restart", "wu", "validate", "start"]) {
       file("ps", `/bin/bash ./armarserver ${command}\n`);
       expect(check()).toEqual(["working", 1]);
     }
@@ -65,6 +65,15 @@ describe.skipIf(!shWorks())("the check inside LinuxGSM's image", () => {
       file("ps", `${other}\n`);
       expect(check()).toEqual(["down", 1]);
     }
+  });
+
+  it("takes no lock file for work: one is old, or its process id is another program's", () => {
+    file("lock/armarserver-starting.lock", "1766700000\n");
+    file("lock/updating.lock", "4242\n");
+    file("lock/update.lock", "1766700000\n");
+    expect(check()).toEqual(["down", 1]);
+    file("ps", "/bin/bash /app/entrypoint-user.sh\n/usr/sbin/cron -f -l 2\n");
+    expect(check()).toEqual(["down", 1]);
   });
 
   it("tells LinuxGSM's stop from a start that failed", () => {
