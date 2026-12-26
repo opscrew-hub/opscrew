@@ -167,6 +167,12 @@ An app with a database needs OpenTofu or Terraform 1.11 or newer on your compute
 
 Supported compute kinds: `container-apps` (default), `app-service` (Linux B1/P0v3), and `vm-compose` (`Standard_B2ats_v2` bridge for VPS/Compose apps moving to Azure).
 
+An app with [`app.single: true`](zero-downtime.md#an-app-whose-web-process-must-never-run-twice-appsingle)
+(whose web process must never run twice) is refused on Azure Container Apps (`container-apps`) and
+Azure App Service (`app-service`), because they can start a new copy beside the old one. Choose a
+server with `opscrew design --set compute=vm-compose` (which stops the old container first), or
+remove `app.single`.
+
 ### The app's settings
 
 `npx opscrew design` lists every environment variable the app reads under `app.env` in
