@@ -240,7 +240,9 @@ describe.skipIf(reason !== undefined)(
           ...snapshotScript(planFor([database("pg")])),
           "SCRIPT",
           SNAPSHOT_FUNCTIONS,
-          "if part_restore vol_pgdata none; then echo restored; fi",
+          "mkdir -p .snapshots/copy",
+          'echo copy > ".snapshots/copy/$(part_file vol_pgdata)"',
+          "if part_restore vol_pgdata copy; then echo restored; fi",
         ].join("\n"),
       });
       expect(`${restore.stdout}${restore.stderr}`).toContain(
