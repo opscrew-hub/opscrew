@@ -115,6 +115,16 @@ describe.skipIf(!findExecutable("git"))("moving an app from a server to AWS (fea
     expect(await planOf(h)).toEqual(plan);
   });
 
+  it("refuses an app whose web process must never run twice, before anything is asked or made", async () => {
+    const h = await cloudHarness();
+    const plan = { ...h.plan, app: { ...h.plan.app, single: true as const } };
+    await writeArtifact("plan", h.paths.files.plan, plan);
+    expect((await caught(run(h, { to: "aws" }))).message).toContain("app.single");
+    expect(h.cloud.calls).toEqual([]);
+    expect(h.applied).toEqual([]);
+    expect(h.handler.requests).toEqual([]);
+  });
+
   it("changes nothing when the user doesn't start it", async () => {
     const h = await cloudHarness();
     const before = await readFile(h.paths.files.plan, "utf8");

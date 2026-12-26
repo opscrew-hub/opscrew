@@ -301,10 +301,10 @@ export function cloudNoMove(provider: ManagedCloudProvider): OpsCrewError {
  * An app whose web process must never run twice (`app.single`, #623) doesn't move while the old
  * side runs: both sides run for some minutes during a move. A move off a lost server is allowed.
  */
-function singleWebNoMove(plan: Pick<DeployPlan, "app">): OpsCrewError {
+export function singleWebNoMove(plan: Pick<DeployPlan, "app">): OpsCrewError {
   return new OpsCrewError(
     "PHASE_PRECONDITION",
-    `${plan.app.name} has app.single set, so its web process must never run twice, and during a move both sides run for some minutes while the new server is checked and before traffic switches. Nothing was changed.`,
+    `${plan.app.name} has app.single set, so its web process must never run twice, and during a move both sides run for some minutes while the new side is checked and before traffic switches. Nothing was changed.`,
     {
       hint: "If you can accept both sides running briefly for the move, take app.single out of opscrew/plan.yaml (and opscrew/declared.yaml if set there), run the move, and set app.single again after it finishes.",
     },
