@@ -5,6 +5,7 @@ import {
   CANARY_PROMOTED_FILE,
   CLOSED_FILE,
   closedTest,
+  finishesAlone,
   HOLD_FILE,
   NOT_DEPLOYED_REASONS,
 } from "@opscrew/core";
@@ -1408,32 +1409,6 @@ const QUIETLY = [
   '  return "$_rc"',
   "}",
 ];
-
-/**
- * `body` as a script that goes on to its end when the SSH connection it runs over is lost
- * ({@link QUIETLY} says what a lost output does): it runs in a subshell whose messages go through a
- * loop that reads them to the end, also when it can't print them any more. Its stdout stays the
- * script's own, so `body` may only write its result there, as the last thing it does. The script
- * exits with `body`'s exit code. For a rollback: nothing comes after it to finish what it left.
- */
-function finishesAlone(body: readonly string[]): string[] {
-  return [
-    ...SCRIPT_ROOTS,
-    "roll_back() (",
-    ...body,
-    ")",
-    "exec 3>&1",
-    '_rc="$({ {',
-    '  roll_back "$@" < /dev/null 2>&1 >&3 3>&- 4>&-',
-    '  echo "$?" >&4',
-    "} | (",
-    "  trap '' PIPE",
-    `  while IFS= read -r _line; do printf '%s\\n' "$_line" 2> /dev/null || break; done`,
-    "  cat > /dev/null",
-    ') >&2 3>&- 4>&-; } 4>&1)"',
-    'exit "${_rc:-1}"',
-  ];
-}
 
 /** Printed when the workers and cron of {@link STOPPED_PROCESSES} could not start; the file stays. */
 const PROCESSES_LEFT =
@@ -4252,7 +4227,8 @@ export function serverCommands(
  *   running version) says the data may have changed, `none` otherwise;
  * - `back <target> <running>` restores this run's copy where its marker says the data may have
  *   changed, and removes the marker; with no such marker it changes nothing.
- * Messages go to stderr and never quote data.
+ * Messages go to stderr and never quote data. It goes on to its end when the connection is lost
+ * ({@link finishesAlone}).
  */
 export function serverRollbackCommands(plan: DeployPlan, server: string): string[] {
   const folder = appFolder(plan);
@@ -4276,144 +4252,149 @@ export function serverRollbackCommands(plan: DeployPlan, server: string): string
   const versions = ['    target="${2##*@sha256:}"', '    running="${3##*@sha256:}"'];
   return [
     ...SCRIPT_ROOTS,
-    "set -eu",
-    // The storage server's volume first: nothing changes there without it (076).
-    ...storageVolumeCheck(plan, server),
-    `cd ${folder}`,
-    ...IMAGE_REF,
-    SNAPSHOT_FUNCTIONS,
-    ...startLock(
-      plan,
-      `::error::A deploy, a snapshot or a restore on ${where} kept the app's start lock there for 15 minutes, so the rollback changed nothing there. Let it end, then run opscrew rollback again.`,
+    ...finishesAlone(
+      [
+        "set -eu",
+        // The storage server's volume first: nothing changes there without it (076).
+        ...storageVolumeCheck(plan, server),
+        `cd ${folder}`,
+        ...IMAGE_REF,
+        SNAPSHOT_FUNCTIONS,
+        ...startLock(
+          plan,
+          `::error::A deploy, a snapshot or a restore on ${where} kept the app's start lock there for 15 minutes, so the rollback changed nothing there. Let it end, then run opscrew rollback again.`,
+        ),
+        "mark() {",
+        `  (umask 077; printf 'target=%s\\nsaved=%s\\nchanged=%s\\nchoice=%s\\n' "$target" "$running" "$1" "$2" > ${marker})`,
+        "}",
+        "ours() {",
+        `  [ -f ${marker} ] && [ "$(sed -n 's/^target=//p' ${marker})" = "$target" ] && [ "$(sed -n 's/^saved=//p' ${marker})" = "$running" ]`,
+        "}",
+        "changed() {",
+        `  ours && [ "$(sed -n 's/^changed=//p' ${marker})" = 1 ]`,
+        "}",
+        'case "${1:-}" in',
+        "  check)",
+        ...usage("the image it goes back to", '[ "$#" -ne 2 ] || [ -z "$2" ] || ! image_ref "$2"'),
+        '    target="${2##*@sha256:}"',
+        `    if [ ! -f ${file} ]; then echo keep; exit 0; fi`,
+        ...readApproval(file).map((line) => `    ${line}`),
+        '    if [ "$approved" != "$target" ]; then',
+        `      echo ${shellQuote(`::warning::The approval to change the data on ${where} on a rollback (${file} there) is for another version, so OpsCrew removed it: this rollback keeps the data there as it is.`)} >&2`,
+        "      echo keep",
+        "      exit 0",
+        "    fi",
+        // A server a rollback changes ({@link rollbackServers}) has at least one of them.
+        `    case "$choice" in ${choices.join(" | ")}) ;; *)`,
+        `      echo ${shellQuote(`::error::The one-time approval on ${where} (${file}) names a choice it can't carry out, so nothing was changed. Run opscrew rollback again.`)} >&2`,
+        "      exit 1 ;;",
+        "    esac",
+        ...keptCheck(plan, [
+          `echo ${shellQuote(`::error::The one-time approval on ${where} (${file}) keeps a service that isn't one of the app's queues, so nothing was changed. Run opscrew rollback again.`)} >&2`,
+          "exit 1",
+        ]),
+        ...approvalExpiry([
+          `echo ${shellQuote(`::error::The one-time approval to change the data on ${where} on this rollback expired before the run started, so nothing was changed. Run opscrew rollback again.`)} >&2`,
+          "exit 1",
+        ]).map((line) => `    ${line}`),
+        '    if [ "$choice" = snapshot ] && ! snapshot_complete "$target"; then',
+        `      echo ${shellQuote(`::error::The snapshot this rollback was approved to restore is no longer complete on ${where} (in ${SNAPSHOTS_DIR}), so the rollback changed nothing. Run opscrew rollback again to choose again.`)} >&2`,
+        "      exit 1",
+        "    fi",
+        // `change` runs after `check` removed the approval: it reads the queues kept there.
+        ...(keeps
+          ? [
+              `    rm -f ${ROLLBACK_KEPT_FILE}`,
+              '    if [ "$choice" = snapshot ] && [ -n "$kept" ]; then',
+              `      (umask 077; printf '%s %s\\n' "$target" "$kept" > ${ROLLBACK_KEPT_FILE})`,
+              "    fi",
+            ]
+          : []),
+        '    echo "$choice" ;;',
+        "  change)",
+        ...usage(
+          "a choice, the image it goes back to and the one that runs",
+          '[ "$#" -ne 4 ] || [ -z "$3" ] || [ -z "$4" ] || ! image_ref "$3" || ! image_ref "$4" || [ "${3##*@sha256:}" = "${4##*@sha256:}" ]',
+        ),
+        '    target="${3##*@sha256:}"',
+        '    running="${4##*@sha256:}"',
+        ...(keeps
+          ? [
+              '    kept=""; kept_for=""',
+              `    if [ -f ${ROLLBACK_KEPT_FILE} ]; then read -r kept_for kept < ${ROLLBACK_KEPT_FILE} || true; rm -f ${ROLLBACK_KEPT_FILE}; fi`,
+              '    if [ "$kept_for" != "$target" ]; then kept=""; fi',
+              ...keptCheck(plan, [
+                `echo ${shellQuote(`::error::The queues the rollback keeps on ${where} (${ROLLBACK_KEPT_FILE}) name a service that isn't one of the app's queues, so nothing was changed there. Run opscrew rollback again.`)} >&2`,
+                "exit 1",
+              ]),
+            ]
+          : []),
+        '    case "$2" in',
+        `      snapshot) snapshot_complete "$target" || exit 1; parts="$(snapshot_parts "$target")"${keeps ? `; ${KEPT_OUT}` : ""} ;;`,
+        `      migrations) parts=${shellQuote(migrated.join(" "))} ;;`,
+        "      *) exit 1 ;;",
+        "    esac",
+        ...(keeps
+          ? [
+              '    if [ -z "$parts" ]; then',
+              `      echo ${shellQuote(`OpsCrew kept the data on ${where} as it is: the rollback keeps the app's queues there.`)} >&2`,
+              "      exit 0",
+              "    fi",
+            ]
+          : []),
+        '    mark 0 "$2"',
+        '    if ! snapshot_take "$running" release "$running" $parts; then',
+        `      rm -f ${marker}`,
+        `      ${said(`::error::OpsCrew could not save the data on ${where} before changing it (a copy failed, or the disk is too full), so the rollback changed nothing there. ${log}`)} ${folder} >&2`,
+        "      exit 1",
+        "    fi",
+        '    mark 1 "$2"',
+        '    if [ "$2" = migrations ]; then',
+        `      echo ${shellQuote(`OpsCrew saved the data on ${where} before the down migrations change it.`)} >&2`,
+        "      exit 0",
+        "    fi",
+        '    if snapshot_restore "$target" $parts; then',
+        `      echo "OpsCrew restored the data on ${where} from the snapshot taken $(cat ${snapshotTakenPath('"$target"')})." >&2`,
+        "      exit 0",
+        "    fi",
+        '    if snapshot_restore "$running" $parts; then',
+        `      rm -f ${marker}`,
+        `      ${said(`::error::Restoring the snapshot on ${where} failed, so OpsCrew put its data back as it was before the rollback. ${log}`)} ${folder} >&2`,
+        "      exit 1",
+        "    fi",
+        `    ${said(`::error::Restoring the snapshot on ${where} failed, and putting its data back as it was before the rollback failed too, so it may be partly changed. Its copy from before the rollback stays there in %s/${SNAPSHOTS_DIR}/%s. ${log}`)} ${folder} "$running" ${folder} >&2`,
+        "    exit 2 ;;",
+        "  marked)",
+        ...usage(
+          "the image it goes back to and the one that ran before",
+          '[ "$#" -ne 3 ] || [ -z "$2" ] || [ -z "$3" ] || ! image_ref "$2" || ! image_ref "$3"',
+        ),
+        ...versions,
+        `    if changed; then echo "marked $(sed -n 's/^choice=//p' ${marker})"; else echo none; fi ;;`,
+        "  back)",
+        ...usage(
+          "the image it went back to and the one that ran before",
+          '[ "$#" -ne 3 ] || [ -z "$2" ] || [ -z "$3" ] || ! image_ref "$2" || ! image_ref "$3"',
+        ),
+        ...versions,
+        "    if ! changed; then",
+        `      if ours; then rm -f ${marker}; fi`,
+        "      exit 0",
+        "    fi",
+        '    if snapshot_complete "$running" && snapshot_restore "$running" $(snapshot_parts "$running"); then',
+        `      rm -f ${marker}`,
+        `      echo ${shellQuote(`OpsCrew put the data on ${where} back as it was before the rollback.`)} >&2`,
+        "      exit 0",
+        "    fi",
+        `    ${said(`::error::Putting the data on ${where} back as it was before the rollback failed, so it may be partly changed. Its copy from before the rollback stays there in %s/${SNAPSHOTS_DIR}/%s. ${log}`)} ${folder} "$running" ${folder} >&2`,
+        "    exit 1 ;;",
+        "  *)",
+        `    echo ${shellQuote(`::error::The rollback's script on ${where} knows only check, change, marked and back, so nothing was changed there.`)} >&2`,
+        "    exit 1 ;;",
+        "esac",
+      ],
+      { resultsMidway: true },
     ),
-    "mark() {",
-    `  (umask 077; printf 'target=%s\\nsaved=%s\\nchanged=%s\\nchoice=%s\\n' "$target" "$running" "$1" "$2" > ${marker})`,
-    "}",
-    "ours() {",
-    `  [ -f ${marker} ] && [ "$(sed -n 's/^target=//p' ${marker})" = "$target" ] && [ "$(sed -n 's/^saved=//p' ${marker})" = "$running" ]`,
-    "}",
-    "changed() {",
-    `  ours && [ "$(sed -n 's/^changed=//p' ${marker})" = 1 ]`,
-    "}",
-    'case "${1:-}" in',
-    "  check)",
-    ...usage("the image it goes back to", '[ "$#" -ne 2 ] || [ -z "$2" ] || ! image_ref "$2"'),
-    '    target="${2##*@sha256:}"',
-    `    if [ ! -f ${file} ]; then echo keep; exit 0; fi`,
-    ...readApproval(file).map((line) => `    ${line}`),
-    '    if [ "$approved" != "$target" ]; then',
-    `      echo ${shellQuote(`::warning::The approval to change the data on ${where} on a rollback (${file} there) is for another version, so OpsCrew removed it: this rollback keeps the data there as it is.`)} >&2`,
-    "      echo keep",
-    "      exit 0",
-    "    fi",
-    // A server a rollback changes ({@link rollbackServers}) has at least one of them.
-    `    case "$choice" in ${choices.join(" | ")}) ;; *)`,
-    `      echo ${shellQuote(`::error::The one-time approval on ${where} (${file}) names a choice it can't carry out, so nothing was changed. Run opscrew rollback again.`)} >&2`,
-    "      exit 1 ;;",
-    "    esac",
-    ...keptCheck(plan, [
-      `echo ${shellQuote(`::error::The one-time approval on ${where} (${file}) keeps a service that isn't one of the app's queues, so nothing was changed. Run opscrew rollback again.`)} >&2`,
-      "exit 1",
-    ]),
-    ...approvalExpiry([
-      `echo ${shellQuote(`::error::The one-time approval to change the data on ${where} on this rollback expired before the run started, so nothing was changed. Run opscrew rollback again.`)} >&2`,
-      "exit 1",
-    ]).map((line) => `    ${line}`),
-    '    if [ "$choice" = snapshot ] && ! snapshot_complete "$target"; then',
-    `      echo ${shellQuote(`::error::The snapshot this rollback was approved to restore is no longer complete on ${where} (in ${SNAPSHOTS_DIR}), so the rollback changed nothing. Run opscrew rollback again to choose again.`)} >&2`,
-    "      exit 1",
-    "    fi",
-    // `change` runs after `check` removed the approval: it reads the queues kept there.
-    ...(keeps
-      ? [
-          `    rm -f ${ROLLBACK_KEPT_FILE}`,
-          '    if [ "$choice" = snapshot ] && [ -n "$kept" ]; then',
-          `      (umask 077; printf '%s %s\\n' "$target" "$kept" > ${ROLLBACK_KEPT_FILE})`,
-          "    fi",
-        ]
-      : []),
-    '    echo "$choice" ;;',
-    "  change)",
-    ...usage(
-      "a choice, the image it goes back to and the one that runs",
-      '[ "$#" -ne 4 ] || [ -z "$3" ] || [ -z "$4" ] || ! image_ref "$3" || ! image_ref "$4" || [ "${3##*@sha256:}" = "${4##*@sha256:}" ]',
-    ),
-    '    target="${3##*@sha256:}"',
-    '    running="${4##*@sha256:}"',
-    ...(keeps
-      ? [
-          '    kept=""; kept_for=""',
-          `    if [ -f ${ROLLBACK_KEPT_FILE} ]; then read -r kept_for kept < ${ROLLBACK_KEPT_FILE} || true; rm -f ${ROLLBACK_KEPT_FILE}; fi`,
-          '    if [ "$kept_for" != "$target" ]; then kept=""; fi',
-          ...keptCheck(plan, [
-            `echo ${shellQuote(`::error::The queues the rollback keeps on ${where} (${ROLLBACK_KEPT_FILE}) name a service that isn't one of the app's queues, so nothing was changed there. Run opscrew rollback again.`)} >&2`,
-            "exit 1",
-          ]),
-        ]
-      : []),
-    '    case "$2" in',
-    `      snapshot) snapshot_complete "$target" || exit 1; parts="$(snapshot_parts "$target")"${keeps ? `; ${KEPT_OUT}` : ""} ;;`,
-    `      migrations) parts=${shellQuote(migrated.join(" "))} ;;`,
-    "      *) exit 1 ;;",
-    "    esac",
-    ...(keeps
-      ? [
-          '    if [ -z "$parts" ]; then',
-          `      echo ${shellQuote(`OpsCrew kept the data on ${where} as it is: the rollback keeps the app's queues there.`)} >&2`,
-          "      exit 0",
-          "    fi",
-        ]
-      : []),
-    '    mark 0 "$2"',
-    '    if ! snapshot_take "$running" release "$running" $parts; then',
-    `      rm -f ${marker}`,
-    `      ${said(`::error::OpsCrew could not save the data on ${where} before changing it (a copy failed, or the disk is too full), so the rollback changed nothing there. ${log}`)} ${folder} >&2`,
-    "      exit 1",
-    "    fi",
-    '    mark 1 "$2"',
-    '    if [ "$2" = migrations ]; then',
-    `      echo ${shellQuote(`OpsCrew saved the data on ${where} before the down migrations change it.`)} >&2`,
-    "      exit 0",
-    "    fi",
-    '    if snapshot_restore "$target" $parts; then',
-    `      echo "OpsCrew restored the data on ${where} from the snapshot taken $(cat ${snapshotTakenPath('"$target"')})." >&2`,
-    "      exit 0",
-    "    fi",
-    '    if snapshot_restore "$running" $parts; then',
-    `      rm -f ${marker}`,
-    `      ${said(`::error::Restoring the snapshot on ${where} failed, so OpsCrew put its data back as it was before the rollback. ${log}`)} ${folder} >&2`,
-    "      exit 1",
-    "    fi",
-    `    ${said(`::error::Restoring the snapshot on ${where} failed, and putting its data back as it was before the rollback failed too, so it may be partly changed. Its copy from before the rollback stays there in %s/${SNAPSHOTS_DIR}/%s. ${log}`)} ${folder} "$running" ${folder} >&2`,
-    "    exit 2 ;;",
-    "  marked)",
-    ...usage(
-      "the image it goes back to and the one that ran before",
-      '[ "$#" -ne 3 ] || [ -z "$2" ] || [ -z "$3" ] || ! image_ref "$2" || ! image_ref "$3"',
-    ),
-    ...versions,
-    `    if changed; then echo "marked $(sed -n 's/^choice=//p' ${marker})"; else echo none; fi ;;`,
-    "  back)",
-    ...usage(
-      "the image it went back to and the one that ran before",
-      '[ "$#" -ne 3 ] || [ -z "$2" ] || [ -z "$3" ] || ! image_ref "$2" || ! image_ref "$3"',
-    ),
-    ...versions,
-    "    if ! changed; then",
-    `      if ours; then rm -f ${marker}; fi`,
-    "      exit 0",
-    "    fi",
-    '    if snapshot_complete "$running" && snapshot_restore "$running" $(snapshot_parts "$running"); then',
-    `      rm -f ${marker}`,
-    `      echo ${shellQuote(`OpsCrew put the data on ${where} back as it was before the rollback.`)} >&2`,
-    "      exit 0",
-    "    fi",
-    `    ${said(`::error::Putting the data on ${where} back as it was before the rollback failed, so it may be partly changed. Its copy from before the rollback stays there in %s/${SNAPSHOTS_DIR}/%s. ${log}`)} ${folder} "$running" ${folder} >&2`,
-    "    exit 1 ;;",
-    "  *)",
-    `    echo ${shellQuote(`::error::The rollback's script on ${where} knows only check, change, marked and back, so nothing was changed there.`)} >&2`,
-    "    exit 1 ;;",
-    "esac",
   ];
 }
 
@@ -4439,7 +4420,8 @@ export const OTHERS_HELD = ".others.held";
  * - `requests`: lets the requests through, the app left stopped;
  * - `held <run>` prints `held` when the record names the run, `none` otherwise;
  * - `forget` removes the record.
- * kamal-proxy lets the requests through itself after its longest hold. While a restore or a rotation
+ * It goes on to its end when the connection is lost ({@link finishesAlone}). kamal-proxy lets the
+ * requests through itself after its longest hold. While a restore or a rotation
  * holds the app ({@link RESTORE_HELD}), `hold`, `stop`, `resume` and `requests` fail before any
  * change.
  */
@@ -4462,33 +4444,40 @@ export function appHoldCommands(plan: DeployPlan): string[] {
   );
   return [
     ...SCRIPT_ROOTS,
-    "set -eu",
-    `cd ${appFolder(plan)}`,
-    EDGE_FUNCTION,
-    ...refusal.map((line) => `case "\${1:-}" in hold | stop | resume | requests) ${line} ;; esac`),
-    'case "${1:-}" in',
-    "  hold | stop)",
-    ...[...lock, ...(again ? refusal : [])].map((line) => `    ${line}`),
-    '    if [ "$1" = hold ]; then',
-    '      case "${2:-}" in "" | *[!0-9.]*)',
-    `        echo ${shellQuote("::error::The app's hold script needs the workflow run that holds the app, so nothing was changed.")} >&2`,
-    "        exit 1 ;;",
-    "      esac",
-    `      (umask 077; printf '%s\\n' "$2" > ${OTHERS_HELD})`,
-    ...record.map((line) => `      ${line}`),
-    "    fi",
-    ...holdApp(plan).map((line) => `    ${line}`),
-    "    ;;",
-    "  resume)",
-    ...resumeApp(plan).map((line) => `    ${line}`),
-    `    rm -f ${OTHERS_HELD} ;;`,
-    `  requests) ${resumeRequests(plan)} ;;`,
-    `  held) if [ -n "\${2:-}" ] && [ "$(cat ${OTHERS_HELD} 2> /dev/null)" = "$2" ]; then echo held; else echo none; fi ;;`,
-    `  forget) rm -f ${OTHERS_HELD} ;;`,
-    "  *)",
-    `    echo ${shellQuote("::error::The app's hold script knows only hold, stop, resume, requests, held and forget.")} >&2`,
-    "    exit 1 ;;",
-    "esac",
+    ...finishesAlone(
+      [
+        "set -eu",
+        `cd ${appFolder(plan)}`,
+        EDGE_FUNCTION,
+        ...refusal.map(
+          (line) => `case "\${1:-}" in hold | stop | resume | requests) ${line} ;; esac`,
+        ),
+        'case "${1:-}" in',
+        "  hold | stop)",
+        ...[...lock, ...(again ? refusal : [])].map((line) => `    ${line}`),
+        '    if [ "$1" = hold ]; then',
+        '      case "${2:-}" in "" | *[!0-9.]*)',
+        `        echo ${shellQuote("::error::The app's hold script needs the workflow run that holds the app, so nothing was changed.")} >&2`,
+        "        exit 1 ;;",
+        "      esac",
+        `      (umask 077; printf '%s\\n' "$2" > ${OTHERS_HELD})`,
+        ...record.map((line) => `      ${line}`),
+        "    fi",
+        ...holdApp(plan).map((line) => `    ${line}`),
+        "    ;;",
+        "  resume)",
+        ...resumeApp(plan).map((line) => `    ${line}`),
+        `    rm -f ${OTHERS_HELD} ;;`,
+        `  requests) ${resumeRequests(plan)} ;;`,
+        `  held) if [ -n "\${2:-}" ] && [ "$(cat ${OTHERS_HELD} 2> /dev/null)" = "$2" ]; then echo held; else echo none; fi ;;`,
+        `  forget) rm -f ${OTHERS_HELD} ;;`,
+        "  *)",
+        `    echo ${shellQuote("::error::The app's hold script knows only hold, stop, resume, requests, held and forget.")} >&2`,
+        "    exit 1 ;;",
+        "esac",
+      ],
+      { resultsMidway: true },
+    ),
   ];
 }
 
@@ -4586,53 +4575,56 @@ export function rollbackCommands(
   const data = databaseRollback(plan, o);
   const takenBack = (file: string) =>
     companionsWrite(plan) ? [`companions_back ${file} >&2 || true`] : [];
-  return finishesAlone([
-    "set -eu",
-    `cd ${appFolder(plan)}`,
-    ...startLock(
-      plan,
-      `::error::The start script of this run is still running on the server after ${startLockWaitMinutes(plan)} minutes, so the rollback step changed nothing. Check the app on the server (${runbookFilePath(plan)} has the SSH command), then run the deploy or opscrew rollback again.`,
-    ),
-    ...heldRefusal(plan, o, "held"),
-    ...(single
-      ? [
-          ...processesBack(plan, closes, { restore }),
-          `trap '${PROCESSES_BACK}' EXIT`,
-          ...EXIT_ON_SIGNALS,
-        ]
-      : []),
-    ...(closes ? staysClosed(plan, APP_SERVER, onExit) : []),
-    ...(agent ? [rollbackProgress(START_OUTCOME)] : []),
-    'RUN_IMAGE="$1"',
-    ...keepFailed(plan),
-    ...idleWorkerFunctions(plan),
-    EDGE_FUNCTION,
-    ...takeoverFunctions(plan),
-    ...takenBack(COMPANIONS_OLD),
-    ...valuesChanged(plan, APP_SERVER),
-    ...(data
-      ? databaseBack(
-          plan,
-          keepLines,
-          [...takenBack(COMPANIONS_REPLACED), "restore_values", ...back(recreatePlan(plan))],
-          o,
-        )
-      : []),
-    ...BEFORE_SWITCH_BACK,
-    // The deploy finished, and the check after it failed: the version before had these.
-    ...takenBack(COMPANIONS_REPLACED),
-    ...keepLines,
-    "APP_IMAGE=\"$(sed -n 's/^APP_IMAGE=//p' .env.previous)\"",
-    "export APP_IMAGE",
-    "restore_values",
-    "{",
-    ...back(plan).map((line) => `  ${line}`),
-    "} >&2",
-    ...restoreCreatedSet(plan),
-    ...restoreReleaseRecord(o),
-    `rm -f .env.previous ${PREVIOUS_PROCESSES} ${START_SWITCHED}`,
-    "echo restored",
-  ]);
+  return [
+    ...SCRIPT_ROOTS,
+    ...finishesAlone([
+      "set -eu",
+      `cd ${appFolder(plan)}`,
+      ...startLock(
+        plan,
+        `::error::The start script of this run is still running on the server after ${startLockWaitMinutes(plan)} minutes, so the rollback step changed nothing. Check the app on the server (${runbookFilePath(plan)} has the SSH command), then run the deploy or opscrew rollback again.`,
+      ),
+      ...heldRefusal(plan, o, "held"),
+      ...(single
+        ? [
+            ...processesBack(plan, closes, { restore }),
+            `trap '${PROCESSES_BACK}' EXIT`,
+            ...EXIT_ON_SIGNALS,
+          ]
+        : []),
+      ...(closes ? staysClosed(plan, APP_SERVER, onExit) : []),
+      ...(agent ? [rollbackProgress(START_OUTCOME)] : []),
+      'RUN_IMAGE="$1"',
+      ...keepFailed(plan),
+      ...idleWorkerFunctions(plan),
+      EDGE_FUNCTION,
+      ...takeoverFunctions(plan),
+      ...takenBack(COMPANIONS_OLD),
+      ...valuesChanged(plan, APP_SERVER),
+      ...(data
+        ? databaseBack(
+            plan,
+            keepLines,
+            [...takenBack(COMPANIONS_REPLACED), "restore_values", ...back(recreatePlan(plan))],
+            o,
+          )
+        : []),
+      ...BEFORE_SWITCH_BACK,
+      // The deploy finished, and the check after it failed: the version before had these.
+      ...takenBack(COMPANIONS_REPLACED),
+      ...keepLines,
+      "APP_IMAGE=\"$(sed -n 's/^APP_IMAGE=//p' .env.previous)\"",
+      "export APP_IMAGE",
+      "restore_values",
+      "{",
+      ...back(plan).map((line) => `  ${line}`),
+      "} >&2",
+      ...restoreCreatedSet(plan),
+      ...restoreReleaseRecord(o),
+      `rm -f .env.previous ${PREVIOUS_PROCESSES} ${START_SWITCHED}`,
+      "echo restored",
+    ]),
+  ];
 }
 
 /** `plan` with the `recreate` strategy: a rollback that changes the database always recreates. */
@@ -5026,28 +5018,31 @@ export function copyServerRollbackCommands(plan: DeployPlan, server: string): st
     ...restoreProcesses(workers, scaledWorkers(plan, server).length > 0, canClose(plan)),
     ...stayClosed(plan, server),
   ];
-  return finishesAlone([
-    "set -eu",
-    `cd ${appFolder(plan)}`,
-    ...startLock(
-      plan,
-      `::error::The start script of this run is still running on the copy server ${server} after ${startLockWaitMinutes(plan)} minutes, so the rollback step changed nothing there.`,
-    ),
-    ...heldRefusal(plan, {}, "held"),
-    ...staysClosed(plan, server, onExit),
-    'RUN_IMAGE="$1"',
-    ...keepFailed(plan),
-    ...idleWorkerFunctions(plan, server),
-    ...valuesChanged(plan, server),
-    ...BEFORE_SWITCH_BACK,
-    ...keepLines,
-    "APP_IMAGE=\"$(sed -n 's/^APP_IMAGE=//p' .env.previous)\"",
-    "export APP_IMAGE",
-    "restore_values",
-    "{",
-    ...back.map((line) => `  ${line}`),
-    "} >&2",
-    `rm -f .env.previous ${PREVIOUS_PROCESSES} ${START_SWITCHED}`,
-    "echo restored",
-  ]);
+  return [
+    ...SCRIPT_ROOTS,
+    ...finishesAlone([
+      "set -eu",
+      `cd ${appFolder(plan)}`,
+      ...startLock(
+        plan,
+        `::error::The start script of this run is still running on the copy server ${server} after ${startLockWaitMinutes(plan)} minutes, so the rollback step changed nothing there.`,
+      ),
+      ...heldRefusal(plan, {}, "held"),
+      ...staysClosed(plan, server, onExit),
+      'RUN_IMAGE="$1"',
+      ...keepFailed(plan),
+      ...idleWorkerFunctions(plan, server),
+      ...valuesChanged(plan, server),
+      ...BEFORE_SWITCH_BACK,
+      ...keepLines,
+      "APP_IMAGE=\"$(sed -n 's/^APP_IMAGE=//p' .env.previous)\"",
+      "export APP_IMAGE",
+      "restore_values",
+      "{",
+      ...back.map((line) => `  ${line}`),
+      "} >&2",
+      `rm -f .env.previous ${PREVIOUS_PROCESSES} ${START_SWITCHED}`,
+      "echo restored",
+    ]),
+  ];
 }

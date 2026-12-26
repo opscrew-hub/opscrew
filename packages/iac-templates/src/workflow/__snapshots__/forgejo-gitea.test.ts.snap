@@ -1289,9 +1289,45 @@ jobs:
               shift
               case "$_command" in
                 take) snapshot_cmd_take "$@" ;;
-                restore) snapshot_cmd_restore "$@" ;;
-                hold) [ "$#" -eq 0 ] || { snapshot_usage; exit 1; }; snapshot_cmd_hold ;;
-                resume) [ "$#" -eq 0 ] || { snapshot_usage; exit 1; }; snapshot_cmd_resume ;;
+                restore)
+          roll_back() (
+          set -eu
+          snapshot_cmd_restore "$@"
+          )
+          print_while_read() (
+            trap '' PIPE
+            while IFS= read -r _line; do printf '%s\\n' "$_line" 2> /dev/null || break; done
+            cat > /dev/null
+          )
+          set +e
+          exec 3>&1
+          _rc="$({ { {
+            roll_back "$@" < /dev/null 2>&1 >&5 3>&- 4>&- 5>&-
+            echo "$?" >&4
+          } | print_while_read >&2 3>&- 4>&- 5>&-
+          } 5>&1 | print_while_read >&3 3>&- 4>&-; } 4>&1)"
+          exit "\${_rc:-1}"
+                ;;
+                hold | resume)
+                  [ "$#" -eq 0 ] || { snapshot_usage; exit 1; }
+          roll_back() (
+          set -eu
+          snapshot_cmd_"$_command"
+          )
+          print_while_read() (
+            trap '' PIPE
+            while IFS= read -r _line; do printf '%s\\n' "$_line" 2> /dev/null || break; done
+            cat > /dev/null
+          )
+          set +e
+          exec 3>&1
+          _rc="$({ { {
+            roll_back "$@" < /dev/null 2>&1 >&5 3>&- 4>&- 5>&-
+            echo "$?" >&4
+          } | print_while_read >&2 3>&- 4>&- 5>&-
+          } 5>&1 | print_while_read >&3 3>&- 4>&-; } 4>&1)"
+          exit "\${_rc:-1}"
+                ;;
                 delete)
                   [ "$#" -eq 1 ] || { snapshot_usage; exit 1; }
                   snapshot_id "$1"
@@ -3371,9 +3407,45 @@ jobs:
               shift
               case "$_command" in
                 take) snapshot_cmd_take "$@" ;;
-                restore) snapshot_cmd_restore "$@" ;;
-                hold) [ "$#" -eq 0 ] || { snapshot_usage; exit 1; }; snapshot_cmd_hold ;;
-                resume) [ "$#" -eq 0 ] || { snapshot_usage; exit 1; }; snapshot_cmd_resume ;;
+                restore)
+          roll_back() (
+          set -eu
+          snapshot_cmd_restore "$@"
+          )
+          print_while_read() (
+            trap '' PIPE
+            while IFS= read -r _line; do printf '%s\\n' "$_line" 2> /dev/null || break; done
+            cat > /dev/null
+          )
+          set +e
+          exec 3>&1
+          _rc="$({ { {
+            roll_back "$@" < /dev/null 2>&1 >&5 3>&- 4>&- 5>&-
+            echo "$?" >&4
+          } | print_while_read >&2 3>&- 4>&- 5>&-
+          } 5>&1 | print_while_read >&3 3>&- 4>&-; } 4>&1)"
+          exit "\${_rc:-1}"
+                ;;
+                hold | resume)
+                  [ "$#" -eq 0 ] || { snapshot_usage; exit 1; }
+          roll_back() (
+          set -eu
+          snapshot_cmd_"$_command"
+          )
+          print_while_read() (
+            trap '' PIPE
+            while IFS= read -r _line; do printf '%s\\n' "$_line" 2> /dev/null || break; done
+            cat > /dev/null
+          )
+          set +e
+          exec 3>&1
+          _rc="$({ { {
+            roll_back "$@" < /dev/null 2>&1 >&5 3>&- 4>&- 5>&-
+            echo "$?" >&4
+          } | print_while_read >&2 3>&- 4>&- 5>&-
+          } 5>&1 | print_while_read >&3 3>&- 4>&-; } 4>&1)"
+          exit "\${_rc:-1}"
+                ;;
                 delete)
                   [ "$#" -eq 1 ] || { snapshot_usage; exit 1; }
                   snapshot_id "$1"

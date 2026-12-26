@@ -553,7 +553,25 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
               shift
               case "$_command" in
                 take) snapshot_cmd_take "$@" ;;
-                restore) snapshot_cmd_restore "$@" ;;
+                restore)
+          roll_back() (
+          set -eu
+          snapshot_cmd_restore "$@"
+          )
+          print_while_read() (
+            trap '' PIPE
+            while IFS= read -r _line; do printf '%s\\n' "$_line" 2> /dev/null || break; done
+            cat > /dev/null
+          )
+          set +e
+          exec 3>&1
+          _rc="$({ { {
+            roll_back "$@" < /dev/null 2>&1 >&5 3>&- 4>&- 5>&-
+            echo "$?" >&4
+          } | print_while_read >&2 3>&- 4>&- 5>&-
+          } 5>&1 | print_while_read >&3 3>&- 4>&-; } 4>&1)"
+          exit "\${_rc:-1}"
+                ;;
                 delete)
                   [ "$#" -eq 1 ] || { snapshot_usage; exit 1; }
                   snapshot_id "$1"
@@ -1063,7 +1081,25 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
               shift
               case "$_command" in
                 take) snapshot_cmd_take "$@" ;;
-                restore) snapshot_cmd_restore "$@" ;;
+                restore)
+          roll_back() (
+          set -eu
+          snapshot_cmd_restore "$@"
+          )
+          print_while_read() (
+            trap '' PIPE
+            while IFS= read -r _line; do printf '%s\\n' "$_line" 2> /dev/null || break; done
+            cat > /dev/null
+          )
+          set +e
+          exec 3>&1
+          _rc="$({ { {
+            roll_back "$@" < /dev/null 2>&1 >&5 3>&- 4>&- 5>&-
+            echo "$?" >&4
+          } | print_while_read >&2 3>&- 4>&- 5>&-
+          } 5>&1 | print_while_read >&3 3>&- 4>&-; } 4>&1)"
+          exit "\${_rc:-1}"
+                ;;
                 delete)
                   [ "$#" -eq 1 ] || { snapshot_usage; exit 1; }
                   snapshot_id "$1"
@@ -1960,9 +1996,45 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
               shift
               case "$_command" in
                 take) snapshot_cmd_take "$@" ;;
-                restore) snapshot_cmd_restore "$@" ;;
-                hold) [ "$#" -eq 0 ] || { snapshot_usage; exit 1; }; snapshot_cmd_hold ;;
-                resume) [ "$#" -eq 0 ] || { snapshot_usage; exit 1; }; snapshot_cmd_resume ;;
+                restore)
+          roll_back() (
+          set -eu
+          snapshot_cmd_restore "$@"
+          )
+          print_while_read() (
+            trap '' PIPE
+            while IFS= read -r _line; do printf '%s\\n' "$_line" 2> /dev/null || break; done
+            cat > /dev/null
+          )
+          set +e
+          exec 3>&1
+          _rc="$({ { {
+            roll_back "$@" < /dev/null 2>&1 >&5 3>&- 4>&- 5>&-
+            echo "$?" >&4
+          } | print_while_read >&2 3>&- 4>&- 5>&-
+          } 5>&1 | print_while_read >&3 3>&- 4>&-; } 4>&1)"
+          exit "\${_rc:-1}"
+                ;;
+                hold | resume)
+                  [ "$#" -eq 0 ] || { snapshot_usage; exit 1; }
+          roll_back() (
+          set -eu
+          snapshot_cmd_"$_command"
+          )
+          print_while_read() (
+            trap '' PIPE
+            while IFS= read -r _line; do printf '%s\\n' "$_line" 2> /dev/null || break; done
+            cat > /dev/null
+          )
+          set +e
+          exec 3>&1
+          _rc="$({ { {
+            roll_back "$@" < /dev/null 2>&1 >&5 3>&- 4>&- 5>&-
+            echo "$?" >&4
+          } | print_while_read >&2 3>&- 4>&- 5>&-
+          } 5>&1 | print_while_read >&3 3>&- 4>&-; } 4>&1)"
+          exit "\${_rc:-1}"
+                ;;
                 delete)
                   [ "$#" -eq 1 ] || { snapshot_usage; exit 1; }
                   snapshot_id "$1"
@@ -2003,6 +2075,7 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
           cat > "$RUNNER_TEMP/opscrew-hold.sh" <<'REMOTE'
           APPS_DIR="\${OPSCREW_APPS_DIR:-/srv/apps}"
           EDGE_DIR="\${OPSCREW_EDGE_DIR:-/srv/edge}"
+          roll_back() (
           set -eu
           cd "$APPS_DIR"/shop
           edge() { docker compose -p opscrew-edge -f "$EDGE_DIR"/compose.yaml "$@"; }
@@ -2032,10 +2105,25 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
               echo '::error::The app'\\''s hold script knows only hold, stop, resume, requests, held and forget.' >&2
               exit 1 ;;
           esac
+          )
+          print_while_read() (
+            trap '' PIPE
+            while IFS= read -r _line; do printf '%s\\n' "$_line" 2> /dev/null || break; done
+            cat > /dev/null
+          )
+          set +e
+          exec 3>&1
+          _rc="$({ { {
+            roll_back "$@" < /dev/null 2>&1 >&5 3>&- 4>&- 5>&-
+            echo "$?" >&4
+          } | print_while_read >&2 3>&- 4>&- 5>&-
+          } 5>&1 | print_while_read >&3 3>&- 4>&-; } 4>&1)"
+          exit "\${_rc:-1}"
           REMOTE
           cat > "$RUNNER_TEMP/opscrew-rollback-data.sh" <<'REMOTE'
           APPS_DIR="\${OPSCREW_APPS_DIR:-/srv/apps}"
           EDGE_DIR="\${OPSCREW_EDGE_DIR:-/srv/edge}"
+          roll_back() (
           set -eu
           cd "$APPS_DIR"/shop
           image_ref() {
@@ -2155,10 +2243,25 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
               echo '::error::The rollback'\\''s script on the server data knows only check, change, marked and back, so nothing was changed there.' >&2
               exit 1 ;;
           esac
+          )
+          print_while_read() (
+            trap '' PIPE
+            while IFS= read -r _line; do printf '%s\\n' "$_line" 2> /dev/null || break; done
+            cat > /dev/null
+          )
+          set +e
+          exec 3>&1
+          _rc="$({ { {
+            roll_back "$@" < /dev/null 2>&1 >&5 3>&- 4>&- 5>&-
+            echo "$?" >&4
+          } | print_while_read >&2 3>&- 4>&- 5>&-
+          } 5>&1 | print_while_read >&3 3>&- 4>&-; } 4>&1)"
+          exit "\${_rc:-1}"
           REMOTE
           cat > "$RUNNER_TEMP/opscrew-rollback-box-2.sh" <<'REMOTE'
           APPS_DIR="\${OPSCREW_APPS_DIR:-/srv/apps}"
           EDGE_DIR="\${OPSCREW_EDGE_DIR:-/srv/edge}"
+          roll_back() (
           set -eu
           cd "$APPS_DIR"/shop
           image_ref() {
@@ -2278,6 +2381,20 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
               echo '::error::The rollback'\\''s script on the server box-2 knows only check, change, marked and back, so nothing was changed there.' >&2
               exit 1 ;;
           esac
+          )
+          print_while_read() (
+            trap '' PIPE
+            while IFS= read -r _line; do printf '%s\\n' "$_line" 2> /dev/null || break; done
+            cat > /dev/null
+          )
+          set +e
+          exec 3>&1
+          _rc="$({ { {
+            roll_back "$@" < /dev/null 2>&1 >&5 3>&- 4>&- 5>&-
+            echo "$?" >&4
+          } | print_while_read >&2 3>&- 4>&- 5>&-
+          } 5>&1 | print_while_read >&3 3>&- 4>&-; } 4>&1)"
+          exit "\${_rc:-1}"
           REMOTE
           got=""
           for server in data box-2; do
@@ -2889,6 +3006,7 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
           cat > "$RUNNER_TEMP/opscrew-hold.sh" <<'REMOTE'
           APPS_DIR="\${OPSCREW_APPS_DIR:-/srv/apps}"
           EDGE_DIR="\${OPSCREW_EDGE_DIR:-/srv/edge}"
+          roll_back() (
           set -eu
           cd "$APPS_DIR"/shop
           edge() { docker compose -p opscrew-edge -f "$EDGE_DIR"/compose.yaml "$@"; }
@@ -2918,10 +3036,25 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
               echo '::error::The app'\\''s hold script knows only hold, stop, resume, requests, held and forget.' >&2
               exit 1 ;;
           esac
+          )
+          print_while_read() (
+            trap '' PIPE
+            while IFS= read -r _line; do printf '%s\\n' "$_line" 2> /dev/null || break; done
+            cat > /dev/null
+          )
+          set +e
+          exec 3>&1
+          _rc="$({ { {
+            roll_back "$@" < /dev/null 2>&1 >&5 3>&- 4>&- 5>&-
+            echo "$?" >&4
+          } | print_while_read >&2 3>&- 4>&- 5>&-
+          } 5>&1 | print_while_read >&3 3>&- 4>&-; } 4>&1)"
+          exit "\${_rc:-1}"
           REMOTE
           cat > "$RUNNER_TEMP/opscrew-rollback-data.sh" <<'REMOTE'
           APPS_DIR="\${OPSCREW_APPS_DIR:-/srv/apps}"
           EDGE_DIR="\${OPSCREW_EDGE_DIR:-/srv/edge}"
+          roll_back() (
           set -eu
           cd "$APPS_DIR"/shop
           image_ref() {
@@ -3041,10 +3174,25 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
               echo '::error::The rollback'\\''s script on the server data knows only check, change, marked and back, so nothing was changed there.' >&2
               exit 1 ;;
           esac
+          )
+          print_while_read() (
+            trap '' PIPE
+            while IFS= read -r _line; do printf '%s\\n' "$_line" 2> /dev/null || break; done
+            cat > /dev/null
+          )
+          set +e
+          exec 3>&1
+          _rc="$({ { {
+            roll_back "$@" < /dev/null 2>&1 >&5 3>&- 4>&- 5>&-
+            echo "$?" >&4
+          } | print_while_read >&2 3>&- 4>&- 5>&-
+          } 5>&1 | print_while_read >&3 3>&- 4>&-; } 4>&1)"
+          exit "\${_rc:-1}"
           REMOTE
           cat > "$RUNNER_TEMP/opscrew-rollback-box-2.sh" <<'REMOTE'
           APPS_DIR="\${OPSCREW_APPS_DIR:-/srv/apps}"
           EDGE_DIR="\${OPSCREW_EDGE_DIR:-/srv/edge}"
+          roll_back() (
           set -eu
           cd "$APPS_DIR"/shop
           image_ref() {
@@ -3164,6 +3312,20 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
               echo '::error::The rollback'\\''s script on the server box-2 knows only check, change, marked and back, so nothing was changed there.' >&2
               exit 1 ;;
           esac
+          )
+          print_while_read() (
+            trap '' PIPE
+            while IFS= read -r _line; do printf '%s\\n' "$_line" 2> /dev/null || break; done
+            cat > /dev/null
+          )
+          set +e
+          exec 3>&1
+          _rc="$({ { {
+            roll_back "$@" < /dev/null 2>&1 >&5 3>&- 4>&- 5>&-
+            echo "$?" >&4
+          } | print_while_read >&2 3>&- 4>&- 5>&-
+          } 5>&1 | print_while_read >&3 3>&- 4>&-; } 4>&1)"
+          exit "\${_rc:-1}"
           REMOTE
             held="$(ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s -- held "$GITHUB_RUN_ID.\${GITHUB_RUN_ATTEMPT:-1}" < "$RUNNER_TEMP/opscrew-hold.sh")" || held=unknown
           fi

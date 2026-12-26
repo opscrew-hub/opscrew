@@ -1,0 +1,89 @@
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { finishesAlone } from "./finishes-alone";
+
+/** The servers' shells and macOS's `sh`. CI has all of them; elsewhere those there are. */
+const SHELLS = ["dash", "busybox sh", "bash --posix"].filter(
+  (shell) =>
+    (process.env.CI !== undefined && process.platform === "linux") ||
+    spawnSync("sh", ["-c", `${shell} -c true`], { stdio: "ignore" }).status === 0,
+);
+
+let work: string;
+beforeEach(() => {
+  work = mkdtempSync(join(tmpdir(), "finishes-alone-"));
+});
+afterEach(() => rmSync(work, { recursive: true, force: true }));
+
+/** Stops an app, prints on both streams, also from a command, starts the app and ends with `$1`. */
+const BODY = [
+  "set -eu",
+  'touch "$WORK/stopped"',
+  'for _ in 1 2 3 4 5 6 7 8 9 10; do if [ -z "${LOST:-}" ] || [ -f "$WORK/gone" ]; then break; fi; sleep 0.1; done',
+  "echo message >&2",
+  "sh -c 'echo from a command >&2'",
+  'touch "$WORK/started"',
+  'sh -c "exit $1"',
+  'touch "$WORK/after"',
+];
+
+function run(shell: string, lines: readonly string[], code: number, lost: boolean) {
+  writeFileSync(join(work, "script.sh"), `${lines.join("\n")}\n`);
+  const command = `${shell} script.sh ${code}`;
+  const result = spawnSync(
+    "bash",
+    [
+      "-c",
+      lost
+        ? // The reader has gone before the script writes anything.
+          `mkfifo pipe; (exec < pipe; touch gone) & LOST=1 ${command} > pipe 2>&1; exit $?`
+        : command,
+    ],
+    { cwd: work, env: { ...process.env, WORK: work }, encoding: "utf8", timeout: 20_000 },
+  );
+  return { status: result.status, stdout: result.stdout, stderr: result.stderr };
+}
+
+const there = (file: string) => existsSync(join(work, file));
+
+describe.each(SHELLS)("finishesAlone under %s", (shell) => {
+  describe.each([
+    ["its result last", {}, BODY],
+    [
+      "results midway",
+      { resultsMidway: true },
+      BODY.flatMap((line) =>
+        line.startsWith("echo message") ? [line, "echo saved 1", "sh -c 'echo more'"] : [line],
+      ),
+    ],
+  ] as const)("with %s", (_what, options, body) => {
+    it.each([0, 1, 3])("goes on to its end and exits %d when the connection is lost", (code) => {
+      expect(run(shell, finishesAlone(body, options), code, true).status).toBe(code);
+      expect(there("started")).toBe(true);
+      // The body's own `set -e` still ends it at a command that fails.
+      expect(there("after")).toBe(code === 0);
+    });
+
+    it("prints everything while somebody reads it", () => {
+      const { status, stdout, stderr } = run(shell, finishesAlone(body, options), 3, false);
+      expect(status).toBe(3);
+      expect(stderr).toBe("message\nfrom a command\n");
+      expect(stdout).toBe("resultsMidway" in options ? "saved 1\nmore\n" : "");
+    });
+  });
+
+  it("is needed: without it the app stays stopped", () => {
+    run(shell, BODY, 0, true);
+    expect(there("stopped")).toBe(true);
+    expect(there("started")).toBe(false);
+  });
+
+  it("keeps the exit code under the script's own `set -e`", () => {
+    const lines = ["set -eu", ...finishesAlone(["set -eu", "exit 3"], { resultsMidway: true })];
+    expect(run(shell, lines, 0, false).status).toBe(3);
+    expect(readFileSync(join(work, "script.sh"), "utf8")).toContain("set +e");
+  });
+});
