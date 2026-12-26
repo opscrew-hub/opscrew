@@ -96,9 +96,11 @@ host's API and leaves `report.json`'s `secrets[]` empty:
   `--confirm <workspace>/<repository>`, since everyone who can push can read it
   ([details](bitbucket.md#the-recovery-copy-of-the-apps-secrets)). Every command in such a job first
   checks that the repository is private and that the run brought no value of its own for a provider's
-  token or any `OPSCREW_*` name. Only `OPSCREW_ACTIONS_RUN` and `OPSCREW_REPORT_PATH` may come with
-  the run. It asks Bitbucket with the step's own token (`BITBUCKET_OAUTH_TOKEN`), so give every step
-  that runs OpsCrew the scope `read:pipeline:bitbucket`:
+  token or any `OPSCREW_*` name. Your job's own inputs may come with the run when their names start
+  with `OPSCREW_RUN_`; OpsCrew doesn't read those, and refuses only `OPSCREW_RUN_ID`, which its deploy
+  uses. Set `OPSCREW_ACTIONS_RUN` and `OPSCREW_REPORT_PATH` in the pipeline file. OpsCrew asks
+  Bitbucket with the step's own token (`BITBUCKET_OAUTH_TOKEN`), so give every step that runs OpsCrew
+  the scope `read:pipeline:bitbucket`:
 
   ```yaml
   auth:

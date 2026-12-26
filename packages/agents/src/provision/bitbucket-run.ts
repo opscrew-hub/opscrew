@@ -14,13 +14,14 @@ import { DASHBOARD_ENVIRONMENT } from "@opscrew/iac-templates";
 const STEP_TOKEN = "BITBUCKET_OAUTH_TOKEN";
 
 /**
- * The only `OPSCREW_*` names a run may bring: the job's inputs, as docs/guide/actions-runs.md lists
- * them for Bitbucket. Every other one is refused, so a new secret is covered from the start.
+ * How the names of a job's own inputs start, the only `OPSCREW_*` names a run may bring. Every other
+ * one is refused, so a new secret is covered from the start. OpsCrew itself reads none with this
+ * start (a run can give them any value), except {@link DEPLOY_RUN_ID}, which is refused too.
  */
-export const BITBUCKET_RUN_INPUTS: readonly string[] = [
-  "OPSCREW_ACTIONS_RUN",
-  "OPSCREW_REPORT_PATH",
-];
+const RUN_INPUT_PREFIX = "OPSCREW_RUN_";
+
+/** The run's id that OpsCrew's own deploy passes to its start script. */
+const DEPLOY_RUN_ID = "OPSCREW_RUN_ID";
 
 /** How long Bitbucket may take to answer. */
 const ANSWER_MS = 15_000;
@@ -74,10 +75,10 @@ interface CheckDeps {
 
 /**
  * Stops a job of the dashboard's in a Bitbucket pipeline when the repository isn't private, or when
- * the run was started with its own value for an `OPSCREW_*` name that isn't one of
- * {@link BITBUCKET_RUN_INPUTS}, or for one of `tokens` (the providers' token names). A job is one
- * with `OPSCREW_ACTIONS_RUN`, which a run could turn off, or in the environment `opscrew-cloud`.
- * Does nothing anywhere else.
+ * the run was started with its own value for an `OPSCREW_*` name that isn't an input
+ * ({@link RUN_INPUT_PREFIX}), or for one of `tokens` (the providers' token names). A job is one with
+ * `OPSCREW_ACTIONS_RUN`, which a run could turn off, or in the environment `opscrew-cloud`. Does
+ * nothing anywhere else.
  * @returns what to tell the user when Bitbucket doesn't say which variables the run has; the job
  *   goes on then.
  * @throws OpsCrewError `PHASE_PRECONDITION`; it names variables and never a value.
@@ -112,7 +113,8 @@ export async function checkBitbucketRun(
   const refused = (name: string) =>
     name === STEP_TOKEN ||
     tokens.includes(name) ||
-    (name.startsWith("OPSCREW_") && !BITBUCKET_RUN_INPUTS.includes(name));
+    name === DEPLOY_RUN_ID ||
+    (name.startsWith("OPSCREW_") && !name.startsWith(RUN_INPUT_PREFIX));
   const brought = [...new Set(read.names)].filter(refused).sort();
   if (brought.length === 0) return undefined;
   throw new OpsCrewError(

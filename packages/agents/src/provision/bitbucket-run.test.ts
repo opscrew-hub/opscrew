@@ -1,10 +1,13 @@
+import { readdir, readFile } from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import type { FetchLike } from "@opscrew/contracts";
 import { Redactor } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { gitPlatform, gitPlatformWording } from "@opscrew/git-platforms";
 import { DASHBOARD_ENVIRONMENT } from "@opscrew/iac-templates";
 import { describe, expect, it } from "vitest";
-import { BITBUCKET_RUN_INPUTS, checkBitbucketRun } from "./bitbucket-run";
+import { checkBitbucketRun } from "./bitbucket-run";
 
 const STEP_TOKEN = fakeSecret("bitbucket-token", "step");
 const ENV = {
@@ -46,7 +49,7 @@ const variables = (...names: string[]) => ({
 
 describe("a dashboard job in a Bitbucket pipeline (#638)", () => {
   it("goes on with the job's own inputs, asking with the step's token", async () => {
-    const { note, asked } = await check(variables("OP", "JOB_KEY", ...BITBUCKET_RUN_INPUTS), {
+    const { note, asked } = await check(variables("OP", "OPSCREW_RUN_HASH"), {
       BITBUCKET_TOKEN: fakeSecret("bitbucket-token", "stored"),
     });
     expect(note).toBeUndefined();
@@ -68,6 +71,9 @@ describe("a dashboard job in a Bitbucket pipeline (#638)", () => {
       "OPSCREW_REGISTRY_TOKEN",
       "OPSCREW_DATA_KEY",
       "OPSCREW_SECRETS_KEY",
+      "OPSCREW_ACTIONS_RUN",
+      "OPSCREW_RUNTIME",
+      "OPSCREW_RUN_ID",
       "OPSCREW_A_LATER_ONE",
       "BITBUCKET_OAUTH_TOKEN",
     ]) {
@@ -137,6 +143,20 @@ describe("a dashboard job in a Bitbucket pipeline (#638)", () => {
       expect(note).toBeUndefined();
       expect(asked).toEqual([]);
     }
+  });
+
+  it("lets a run bring only names that OpsCrew's own code never reads", async () => {
+    const read = new Set<string>();
+    for (const name of ["agents", "cli", "core", "iac-templates"]) {
+      const src = fileURLToPath(new URL(`../../../${name}/src/`, import.meta.url));
+      for (const file of await readdir(src, { recursive: true })) {
+        if (!file.endsWith(".ts") || file.endsWith(".test.ts")) continue;
+        const text = await readFile(path.join(src, file), "utf8");
+        for (const [found] of text.matchAll(/OPSCREW_RUN_[A-Z0-9_]*/g)) read.add(found);
+      }
+    }
+    // The check's own prefix, and the id the deploy's start script gets, which a run may not bring.
+    expect([...read].sort()).toEqual(["OPSCREW_RUN_", "OPSCREW_RUN_ID"]);
   });
 
   it("takes its secrets from the environment the dashboard's pipelines may name", () => {
