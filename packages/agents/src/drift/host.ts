@@ -171,6 +171,7 @@ export const AREA_TITLES: Readonly<Record<HostStepId, string>> = {
   "game-migrate": "Game-server runtime migration between Docker and native LinuxGSM",
   linuxgsm:
     "Bare-metal LinuxGSM game server (its user, /srv/gamesrv, linuxgsm.sh and systemd unit)",
+  "steam-login": "The game user's Steam login",
   "mailcow-install": "mailcow (its folder, release and containers)",
   "mailcow-admin": "mailcow's admin password and mail domain",
   "mailcow-open": "mailcow's ports",
@@ -999,6 +1000,7 @@ function stepDetails(
     case "headscale":
     case "previews":
     case "canary-rollout":
+    case "steam-login":
       return [];
     case "game-agent":
       return [

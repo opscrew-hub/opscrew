@@ -132,6 +132,7 @@ import { commandFlags } from "../environments/choice";
 import { requireOwnHostnames } from "../environments/hostnames";
 import { requireSharedParts, sharedPartsSource } from "../environments/shared-parts";
 import { hasGameMigration, requireNoGameMigration } from "../game-migrate";
+import { requireSteamLogin } from "../game-steam/login";
 import { runGcpProvision } from "../gcp";
 import { removeUnusedOutsideCheck } from "../home/outside-check";
 import { provisionHosting } from "../hosting/provision";
@@ -830,6 +831,8 @@ async function provisionFlow(
   };
   const services = options.services ?? {};
   if (linuxGsmOf(plan) !== undefined) checkGameServerAgent(plan);
+  // Before any plan is shown: a game whose files need a Steam login has both values (#636).
+  if (phase === "provision") await requireSteamLogin(deps, plan);
   // A live service's move stops the app's containers during its window; a native game has none,
   // so it would go on writing to the old copy (093, D7): neither a placement edited by hand nor a
   // move goes on, before any change.
