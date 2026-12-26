@@ -505,9 +505,9 @@ On a virtual machine (`--set compute=vm-compose`), they run in the same Docker C
   the earlier version runs again, because that deploy can't tell whether they run. Open the app to see.
 - **A job that still runs** when a deploy or a restart stops the jobs' program is cut off after
   10 seconds. See [Workers and cron jobs](workers-and-cron.md#cron-jobs).
-- **Their logs** are on the server: in the Azure portal, open its Run command, choose RunShellScript
-  and run `docker logs --tail 100 opscrew-<worker>-1`, or `opscrew-cron-1` for the jobs.
-  `npx opscrew logs` and `status` don't show them.
+- **Their logs and status:** `npx opscrew logs` shows the lines of the app, its workers (by name) and
+  its jobs (`cron`), and `--service <name>` those of one of them. `status` says how many copies of each
+  run and how often they restarted. Both ask [the server itself](#a-servers-logs).
 
 ### Message queues
 
@@ -592,7 +592,22 @@ With `--set compute=vm-compose`, the app runs on one Ubuntu server with Docker C
   the server and doesn't back the server up.
 - **Who can read the values:** the workflow's identity can run commands on the server, so whoever can
   change the workflow or deploy to its GitHub environment can read them there.
-- `opscrew logs` can't read a server's logs yet, and says where to find them in the Azure portal.
+
+### A server's logs
+
+The lines stay on the server. `opscrew logs`, and `status` for an app with workers or jobs, ask it
+through Azure's [Run Command](https://learn.microsoft.com/azure/virtual-machines/linux/run-command),
+as each deploy does.
+
+- **It runs as root on the server.** It is one fixed script of OpsCrew's that only reads: which of the
+  app's containers run, and their lines. It never prints their settings, and ends after 45 seconds. The
+  identity you run OpsCrew with needs the right to use Run Command, such as the role Virtual Machine
+  Contributor on the app's resource group. That right also lets it run any other script there.
+- **The newest lines only:** Azure gives back 4 KB at most. OpsCrew packs the lines, and shows the
+  newest that fit; `--service <name>` and `--since` narrow them down.
+- **One script at a time:** while a deploy runs on the server, `logs` says so and changes nothing. A
+  deploy that finds `logs` there waits for it.
+- **No `--follow`** and no `--failed`. An answer takes about half a minute.
 
 ## 4. Guardrails & security checks
 
@@ -665,7 +680,7 @@ that address when there's no domain.
 ## 6. Day-2 operations & destroy
 
 - `opscrew status`: whether the Container App runs, its address and the managed services, read through Azure's API. `opscrew verify` checks your access and that the app answers over HTTPS.
-- `opscrew logs`: the app's lines from the app's Log Analytics workspace, secrets masked, oldest first (not on VM + Compose). On App Service it shows nothing until a `provision` has turned the workspace on for the app, which OpsCrew 0.2.17 and earlier didn't do; `--since` and `--tail` work. It can't follow (`--follow`), read one service (`--service`) or a failed release (`--failed`), and says so. It reads the workspace of the environment's own infrastructure, so run it on the computer that provisioned the app. When OpsCrew can't read which one that is, `logs` uses `AZURE_LOG_ANALYTICS_WORKSPACE_ID` and says so; `rotate` stops before any change, whatever `AZURE_KEY_VAULT_URL` names, also after a first provision that stopped before the Key Vault was there.
+- `opscrew logs`: the app's lines from the app's Log Analytics workspace, secrets masked, oldest first. On VM + Compose it [asks the server](#a-servers-logs). On App Service it shows nothing until a `provision` has turned the workspace on for the app, which OpsCrew 0.2.17 and earlier didn't do; `--since` and `--tail` work. It can't follow (`--follow`), read one service (`--service`, except on VM + Compose) or a failed release (`--failed`), and says so. It reads the workspace of the environment's own infrastructure, so run it on the computer that provisioned the app. When OpsCrew can't read which one that is, `logs` uses `AZURE_LOG_ANALYTICS_WORKSPACE_ID` and says so; `rotate` stops before any change, whatever `AZURE_KEY_VAULT_URL` names, also after a first provision that stopped before the Key Vault was there.
 - `opscrew drift`: compares the infrastructure files with your plan and names what was changed at Azure outside OpsCrew, setting by setting, the fewest and most copies (`minReplicas`, `maxReplicas`) included. It changes nothing.
 - `opscrew advise`: advice on cost and safety, and to raise the most copies once autoscaling has run all of them for 24 hours. It changes nothing.
 - `opscrew secure`: scans the repository and your domain's settings. Azure runs the servers, so there is no server check.

@@ -456,13 +456,23 @@ ${blockEnv("SERVER_SCRIPT", server)}
 ${given.map(([name, value]) => `            printf "export %s='%s'\\n" ${name} "${value}"`).join("\n")}
             printf '%s' "$SERVER_SCRIPT"
           } >"$RUNNER_TEMP/opscrew-server.sh"
-          said=$(az vm run-command invoke \\
+          # Azure runs one script on a server at a time, and opscrew logs and status are one too.
+          asked_at=$SECONDS
+          until said=$(az vm run-command invoke \\
             --resource-group "$RG_NAME" \\
             --name "$VM_NAME" \\
             --command-id RunShellScript \\
             --query "value[0].message" \\
             --output tsv \\
-            --scripts "@$RUNNER_TEMP/opscrew-server.sh")
+            --scripts "@$RUNNER_TEMP/opscrew-server.sh" 2>"$RUNNER_TEMP/opscrew-asked"); do
+            cat "$RUNNER_TEMP/opscrew-asked" >&2
+            if ! grep -qE "Conflict|in progress" "$RUNNER_TEMP/opscrew-asked" || [ $((SECONDS - asked_at)) -ge 600 ]; then
+              echo "::error title=The deploy to the server failed::Azure's message above says why. Run this workflow again."
+              exit 1
+            fi
+            echo "Another script runs on the server now, such as opscrew logs or an earlier deploy. This one waits for it, 10 minutes at most."
+            sleep 15
+          done
           printf '%s\\n' "$said"
           # Azure reports a script that failed as a success, so the script says so once the app runs.
           case "$said" in

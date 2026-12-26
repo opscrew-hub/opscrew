@@ -15,7 +15,7 @@ import type {
   ManagedCloudStatusSummary,
   PlanSummary,
 } from "@opscrew/contracts";
-import { OpsCrewError } from "@opscrew/core";
+import { listText, OpsCrewError } from "@opscrew/core";
 import {
   type AzurePreset,
   type AzureTarget,
@@ -127,20 +127,50 @@ export async function runAzureLogs(
     readonly since?: Date;
     readonly limit?: number;
     readonly filterPattern?: string;
+    /** One part of the app, on a server alone. */
+    readonly service?: string;
   } = {},
-): Promise<{ workspaceId: string; lines: readonly ManagedCloudLogLine[] }> {
+): Promise<{ workspaceId?: string; server?: string; lines: readonly ManagedCloudLogLine[] }> {
   const { plan, target } = await resolvePlanAndTarget(deps, options);
-  if (target.compute === "vm-compose") {
-    throw new OpsCrewError(
-      "PHASE_PRECONDITION",
-      "OpsCrew can't read the logs of an app on a virtual machine at Azure yet: they stay on the server.",
-      {
-        hint: "In the Azure portal, open the server's Run command, choose RunShellScript and run `docker logs --tail 100 opscrew-app-1`.",
-      },
-    );
-  }
   const plugin = await loadAzurePlugin(deps, options);
   const connector = resolveAzureConnector(plugin, deps, options);
+  if (target.compute === "vm-compose") {
+    // They stay on the server, which is asked itself.
+    const { environment } = deps.paths;
+    const beside = cloudWorkerAndJobNames(plan);
+    const parts = [
+      "app",
+      ...(beside.workers ?? []),
+      ...(beside.jobs === undefined ? [] : ["cron"]),
+    ];
+    const { service } = options;
+    if (service !== undefined && !parts.includes(service)) {
+      throw new OpsCrewError(
+        "INVALID_INPUT",
+        `The app has no part called ${service} on its server at Azure.`,
+        { hint: `Its parts there: ${listText(parts)}.` },
+      );
+    }
+    const server = `opscrew-${plan.app.name}-${environment}`;
+    await deps.audit.append({
+      kind: "remote-exec",
+      actor: "opscrew",
+      action: "read the app's logs through Azure's Run Command (read-only)",
+      target: server,
+      decision: "allow",
+      detail: service ?? parts.join(", "),
+    });
+    const lines = await connector.readLogs({
+      logGroup: server,
+      region: target.region,
+      computeKind: target.compute,
+      beside: { appName: plan.app.name, environment, ...beside },
+      ...(service === undefined ? {} : { service }),
+      ...(options.since === undefined ? {} : { since: options.since }),
+      ...(options.limit === undefined ? {} : { limit: options.limit }),
+    });
+    return { server, lines };
+  }
   const workspaceId =
     options.workspaceId ??
     (await readOwnId(deps, plan, {

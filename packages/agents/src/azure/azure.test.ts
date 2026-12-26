@@ -1572,11 +1572,13 @@ describe("Azure core phase orchestration (Feature 038 T3806)", () => {
       facts: sampleFacts(),
     });
     expect(retarget.target.compute).toBe("vm-compose");
-    // A server's logs stay on it, and nothing else is read in their place.
+    // A server's logs stay on it: it is asked itself, and for a part that the app has.
     const onServer = { ...designed.plan, target: retarget.target } as DeployPlan;
-    await expect(
-      runAzureLogs(deps, { plan: onServer, workspaceId: "ws", allowWorkspaceFallback: true }),
-    ).rejects.toMatchObject({ hint: expect.stringContaining("docker logs") });
+    const input = { plan: onServer, workspaceId: "ws", allowWorkspaceFallback: true };
+    await expect(runAzureLogs(deps, { ...input, service: "x; reboot" })).rejects.toMatchObject({
+      code: "INVALID_INPUT",
+      hint: "Its parts there: app.",
+    });
 
     const destroyEngine = fakeEngine({ hasDestroy: true, deleteCount: 3 });
     const destroyed = await runAzureDestroy(deps, {

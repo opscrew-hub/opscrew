@@ -77,6 +77,8 @@ deploy starts no copy that could fail a health check.
 | [Cloudflare's hosting](cloudflare-hosting.md), server-rendered | Cloudflare's logs of the Worker's requests; `--follow` uses Cloudflare's live tail |
 | Cloudflare's hosting with a static site, and [GitHub Pages](github-pages.md) | No request logs: the last deploy runs instead |
 | [A hosting account](hosting-accounts.md) with a panel | The agent's log on the account, through the panel's API (or SFTP on Plesk) |
+| [AWS](aws.md), [Azure](azure.md) and [Google Cloud](gcp.md) | The cloud's own log store |
+| A server there | On AWS (EC2), `docker logs` as on a server OpsCrew created; at Google Cloud, [Cloud Logging](gcp.md#a-servers-logs-in-cloud-logging), up to a minute late; at Azure, [the server itself](azure.md#a-servers-logs), the newest lines only |
 | [An SFTP host](sftp.md) | Nothing: no agent runs there |
 
 On a server, `logs` runs fixed, read-only Docker commands (a listing of the part's containers, and

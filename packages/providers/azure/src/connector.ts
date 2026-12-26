@@ -23,6 +23,7 @@ import { azureAppParts, startAzureApp, stopAzureApp } from "./app-stop";
 import { runAzureDataTask } from "./data-task";
 import { azureDatabaseCopies } from "./database-copy";
 import { runAzureFilesTask } from "./files-task";
+import { type ServerQuestion, type ServerSaid, serverReadRequest, serverSaid } from "./server-read";
 
 const ARM_BASE = "https://management.azure.com";
 /** The keys of an Azure Managed Redis are read with this version of its API. */
@@ -412,7 +413,7 @@ export function createAzureConnector(deps: ManagedCloudConnectorDeps): ManagedCl
    * Waits for the change `started` began to finish at Azure, where its headers say: at
    * `Azure-AsyncOperation`, whose answer has a status, or else at `Location`, which answers 202
    * until then. `wait.silent` polls in a row without an answer end the wait, and so does
-   * `wait.stop`.
+   * `wait.stop`. Its last answer, unless `started` was all.
    */
   async function finished(
     started: { status: number; headers: Headers },
@@ -425,7 +426,7 @@ export function createAzureConnector(deps: ManagedCloudConnectorDeps): ManagedCl
   ) {
     const operation = started.headers.get("azure-asyncoperation");
     const link = operation ?? started.headers.get("location");
-    if (started.status !== 202 && operation === null) return;
+    if (started.status !== 202 && operation === null) return undefined;
     if (link === null || !link.startsWith(`${ARM_BASE}/`)) {
       // The token goes to Azure's own API alone.
       throw new AzureProviderError(
@@ -459,7 +460,7 @@ export function createAzureConnector(deps: ManagedCloudConnectorDeps): ManagedCl
           `Azure could not finish ${what} (HTTP ${poll.status}): ${answered(poll.text)}`,
         );
       }
-      if (operation === null ? poll.status !== 202 : status === "Succeeded") return;
+      if (operation === null ? poll.status !== 202 : status === "Succeeded") return poll;
       await sleep(wait.ms);
     }
     throw new AzureProviderError(
@@ -592,6 +593,91 @@ export function createAzureConnector(deps: ManagedCloudConnectorDeps): ManagedCl
         detail: `${trigger.cronExpression} UTC${last === undefined ? "" : `, started ${last.startTime}`}`,
       });
     }
+    return { runs, services };
+  }
+
+  /**
+   * What the app's own server says of its containers. Azure runs one script on it at a time: one of
+   * a deploy's, or another, is never waited for and nothing is changed.
+   */
+  async function readServer(
+    app: { readonly appName: string; readonly environment: string },
+    question: ServerQuestion,
+  ): Promise<ServerSaid> {
+    const path = `/subscriptions/{subscriptionId}/resourceGroups/${encodeURIComponent(azureResourceGroupName(app.appName, app.environment))}/providers/Microsoft.Compute/virtualMachines/${encodeURIComponent(azureAppResourceName(app.appName, app.environment))}/runCommand?api-version=2024-03-01`;
+    const started = await armRequest("POST", path, serverReadRequest(question));
+    if (started.status === 409) {
+      const off = /not running|deallocat|stopped/i.test(started.text);
+      throw new AzureProviderError(
+        "PHASE_PRECONDITION",
+        off
+          ? "The app's server is off, so nothing could be read on it. Nothing was changed."
+          : "Azure runs one script at a time on the app's server, and another one runs there now, such as a deploy. Nothing was read, and nothing was changed.",
+        {
+          hint: off
+            ? "Start the app with `opscrew start`."
+            : "Run the command again in some minutes.",
+        },
+      );
+    }
+    if (!succeeded(started.status)) {
+      throw refused(
+        "Azure didn't read the app's server",
+        started,
+        azureResourceGroupName(app.appName, app.environment),
+      );
+    }
+    // The answer itself is where `Location` says; the other header's has only a status.
+    const headers = new Headers(started.headers);
+    if (headers.has("location")) headers.delete("azure-asyncoperation");
+    const ended = await finished({ status: started.status, headers }, "reading the app's server", {
+      polls: 40,
+      ms: 3_000,
+      silent: 3,
+    });
+    const said = serverSaid((ended ?? started).json);
+    if (said === undefined) {
+      throw new AzureProviderError(
+        "COMMAND_FAILED",
+        "The app's server didn't say what its containers do: Docker may not answer there, or no deploy has run yet.",
+        { hint: "Run the command again, or the app's deploy workflow." },
+      );
+    }
+    return said;
+  }
+
+  /** The app's workers and the program that starts its jobs on its own server. */
+  async function readOnServer(input: Parameters<ManagedCloudConnector["readStatus"]>[0]) {
+    const parts = [
+      ...(input.workers ?? []).map((name) => ({ name, service: "worker" })),
+      ...((input.jobs ?? []).length === 0 ? [] : [{ name: "cron", service: "scheduled jobs" }]),
+    ];
+    if (parts.length === 0) return { runs: true, services: [] };
+    let said: ServerSaid;
+    try {
+      said = await readServer(input, { names: parts.map(({ name }) => name), lines: 0 });
+    } catch (error) {
+      const detail = deps.redactor.redact(error instanceof Error ? error.message : String(error));
+      return {
+        runs: false,
+        services: parts.map((part) => ({ ...part, status: "not known", detail })),
+      };
+    }
+    let runs = true;
+    const services = parts.map((part) => {
+      const own = said.parts.filter((one) => one.part === part.name);
+      const up = own.filter(({ running, restarting }) => running && !restarting).length;
+      const restarts = own.reduce((sum, one) => sum + one.restarts, 0);
+      if (own.length === 0 || up < own.length) runs = false;
+      return {
+        ...part,
+        status: own.length === 0 ? "MISSING" : up === own.length ? "Running" : "Not running",
+        detail: [
+          `${up} of ${own.length} ${own.length === 1 ? "copy runs" : "copies run"}`,
+          ...(restarts === 0 ? [] : [`restarted ${restarts} times since its deploy`]),
+        ].join(", "),
+      };
+    });
     return { runs, services };
   }
 
@@ -954,7 +1040,11 @@ export function createAzureConnector(deps: ManagedCloudConnectorDeps): ManagedCl
             : undefined;
 
       const onContainerApps = input.computeKind === "container-apps";
-      const beside = onContainerApps ? await readBeside(input) : { runs: true, services: [] };
+      const beside = onContainerApps
+        ? await readBeside(input)
+        : input.computeKind === "vm-compose" && healthy
+          ? await readOnServer(input)
+          : { runs: true, services: [] };
 
       return {
         healthy: healthy && beside.runs,
@@ -1016,6 +1106,25 @@ export function createAzureConnector(deps: ManagedCloudConnectorDeps): ManagedCl
     },
 
     async readLogs(input): Promise<readonly ManagedCloudLogLine[]> {
+      if (input.computeKind === "vm-compose" && input.beside !== undefined) {
+        const { workers = [], jobs = [] } = input.beside;
+        const names = ["app", ...workers, ...(jobs.length === 0 ? [] : ["cron"])];
+        const { lines } = await readServer(input.beside, {
+          names: input.service === undefined ? names : [input.service],
+          lines: Math.max(1, Math.min(input.limit ?? 100, 1000)),
+          ...(input.since === undefined ? {} : { since: input.since }),
+        });
+        return lines
+          .map(([timestamp, stream, text]) => ({
+            timestamp,
+            stream,
+            message: deps.redactor.redact(text),
+          }))
+          .filter(
+            ({ message }) =>
+              input.filterPattern === undefined || message.includes(input.filterPattern),
+          );
+      }
       const { token } = await acquireToken("https://api.loganalytics.io/.default");
       const limit = Math.max(1, Math.min(input.limit ?? 100, 1000));
       const sinceClause =
