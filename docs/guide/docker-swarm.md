@@ -141,8 +141,10 @@ npx opscrew logs --follow                    # stream new lines until Ctrl-C
   isn't on the Swarm until the next deploy. When a requested service isn't in the stack yet,
   `opscrew logs` says so plainly and lists the stack's services that are.
 - **When a node is unavailable:** if one node in the Swarm is down, `opscrew logs` still shows the
-  lines from the reachable nodes and notes which node could not be reached in the first line (or
-  once during `--follow`).
+  lines from the reachable nodes and notes which node could not be reached in the first line.
+  During `--follow`, a node that goes down over SSH simply stops sending lines; through Portainer
+  (which polls), `opscrew logs` notes the unavailable node once and keeps streaming from the
+  remaining nodes.
 - **How it reads:** over SSH, `docker service logs` on the Swarm manager after checking the
   recorded Swarm cluster and data-node pin; in Portainer, through Portainer's Docker API with
   `PORTAINER_API_KEY` (checking the manager and recorded node pin, and polling every 2 seconds when
