@@ -96,7 +96,8 @@ export type GameMigrationRefusalCode =
   | "layout-collision"
   | "unsafe-filenames"
   | "old-paths-in-config"
-  | "agent-paths-not-carried";
+  | "agent-paths-not-carried"
+  | "native-image-processes";
 
 export interface GameMigrationRefusal {
   readonly code: GameMigrationRefusalCode;
@@ -447,6 +448,42 @@ export function evaluatePlanRefusals(ctx: GameMigrationRefusalContext): GameMigr
         code: "docker-destination-dockerfile",
         message: `The Docker destination's Dockerfile ("${dockerfilePath}") is missing from this repository (or points outside it).`,
         hint: `Create "${dockerfilePath}" inside the repository with your LinuxGSM image (see docs/guide/game-server-agent.md), commit it, then run \`${MIGRATE_COMMAND}\` again.`,
+      });
+    }
+  }
+
+  // 8b. Native destination cannot run image-based processes (enabled workers, enabled cron jobs,
+  //     releaseCommand, or preview seed; matches `renderCompose` in `@opscrew/iac-templates`).
+  if (toRuntime === "linuxgsm") {
+    const enabledWorkers = destination.processes.workers.filter((w) => w.enabled);
+    const enabledCron = destination.processes.cron.filter((c) => c.enabled);
+    const releaseCommand = destination.app.releaseCommand;
+    const previewSeed = destination.environment?.previews?.seed;
+    const items: string[] = [];
+    const removals: string[] = [];
+    if (enabledWorkers.length > 0) {
+      const names = enabledWorkers.map((w) => `"${w.name}"`).join(", ");
+      items.push(enabledWorkers.length === 1 ? `worker ${names}` : `workers ${names}`);
+      removals.push(`remove ${names} from \`processes.workers\` (or set \`enabled: false\`)`);
+    }
+    if (enabledCron.length > 0) {
+      const names = enabledCron.map((c) => `"${c.name}"`).join(", ");
+      items.push(enabledCron.length === 1 ? `cron job ${names}` : `cron jobs ${names}`);
+      removals.push(`remove ${names} from \`processes.cron\` (or set \`enabled: false\`)`);
+    }
+    if (releaseCommand !== undefined) {
+      items.push(`release command (\`app.releaseCommand\`)`);
+      removals.push("remove `app.releaseCommand`");
+    }
+    if (previewSeed !== undefined) {
+      items.push(`preview seed (\`environment.previews.seed\`)`);
+      removals.push("remove `environment.previews.seed`");
+    }
+    if (items.length > 0) {
+      refusals.push({
+        code: "native-image-processes",
+        message: `Bare-metal LinuxGSM has no app image, so the destination plan cannot keep ${items.join(", ")}.`,
+        hint: `In opscrew/declared.yaml and opscrew/plan.yaml, ${removals.join("; ")}, then run \`${MIGRATE_COMMAND}\` again.`,
       });
     }
   }

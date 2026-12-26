@@ -1058,4 +1058,99 @@ describe("game-migrate refusals (T9209, FR-9212, SC-9205)", () => {
       /move or remove/i,
     );
   });
+
+  it("refuses enabled workers, cron jobs, releaseCommand, or preview seed on a native destination by name before any change (issue #632 item 2)", async () => {
+    await expectRefusedWithNoChanges(
+      {
+        direction: "docker-to-native",
+        mutateDest: (dest) =>
+          DeployPlanSchema.parse({
+            ...dest,
+            processes: {
+              ...dest.processes,
+              workers: [
+                {
+                  name: "discord-bot",
+                  command: "node bot.mjs",
+                  source: "user",
+                  count: 1,
+                  single: false,
+                  stopGraceSeconds: 30,
+                  memoryMb: 128,
+                  enabled: true,
+                },
+              ],
+            },
+          }),
+      },
+      "native-image-processes",
+      /worker "discord-bot"/i,
+      /processes\.workers/i,
+    );
+
+    await expectRefusedWithNoChanges(
+      {
+        direction: "docker-to-native",
+        mutateDest: (dest) =>
+          DeployPlanSchema.parse({
+            ...dest,
+            processes: {
+              ...dest.processes,
+              cron: [
+                {
+                  name: "nightly-sync",
+                  schedule: "0 3 * * *",
+                  command: "node sync.mjs",
+                  enabled: true,
+                },
+              ],
+            },
+          }),
+      },
+      "native-image-processes",
+      /cron job "nightly-sync"/i,
+      /processes\.cron/i,
+    );
+
+    await expectRefusedWithNoChanges(
+      {
+        direction: "docker-to-native",
+        mutateDest: (dest) =>
+          DeployPlanSchema.parse({
+            ...dest,
+            app: {
+              ...dest.app,
+              releaseCommand: "npm run db:migrate",
+            },
+          }),
+      },
+      "native-image-processes",
+      /release command/i,
+      /app\.releaseCommand/i,
+    );
+
+    await expectRefusedWithNoChanges(
+      {
+        direction: "docker-to-native",
+        mutateDest: (dest) =>
+          DeployPlanSchema.parse({
+            ...dest,
+            environment: {
+              name: "preview",
+              deploySource: { from: "main" },
+              runner: "github",
+              previews: {
+                domain: "preview.example.com",
+                cap: 3,
+                lifetimeDays: 7,
+                seed: "npm run seed",
+              },
+            },
+          }),
+      },
+      "native-image-processes",
+      /preview seed/i,
+      /environment\.previews\.seed/i,
+    );
+  });
 });
