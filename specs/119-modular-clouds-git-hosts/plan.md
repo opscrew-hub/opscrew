@@ -202,9 +202,8 @@ way.
   `plan-schema/src/edges.ts`. The order of the ids stays, so the schemas do too. The edges already have packages and a registry.
 - **Edges, left out:** comparisons with `"cloudflare"`. Cloudflare is also a DNS host, a tunnel, a
   hosting target and a registrar, and most of them mean one of those.
-- **Databases, left out:** 234 hits, nearly all real differences between the engines (dump commands,
-  users, replication) inside code written for one engine. There is no "else means MySQL" of the clouds'
-  kind that a table would fix cheaply. One duplicate, which engines count as databases
+- **Databases, left out:** 234 hits, not sorted line by line. Those read are real differences between the
+  engines (dump commands, users, replication), which a table wouldn't fix cheaply. One duplicate, which engines count as databases
   (`advise/rules/benchmark.ts:15`, `plan.ts:2709`), goes into T11912.
 
 ### 6. Three differences, for the lead to accept
