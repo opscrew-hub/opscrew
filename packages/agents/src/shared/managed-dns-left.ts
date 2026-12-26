@@ -3,24 +3,42 @@
  * longer names (#607). The outputs of the last apply, read before this one, say which domain they
  * were made for and where its records lead; right before the new infrastructure plan is applied,
  * exactly those go, through a Cloudflare plan of their own approved by its hash with the app's name
- * typed. A run that stops in between finds the same outputs and goes on.
+ * typed. A run that stops in between finds the same outputs and goes on. A cloud's own server has no
+ * output that names the domain, so each finished run notes it on this computer, where the outputs are.
  */
-import { type CloudflareClient, cloudflareConnector } from "@opscrew/connector-cloudflare";
+import { join } from "node:path";
 import {
+  type CloudflareClient,
+  cloudflareConnector,
+  OPSCREW_MANAGED_COMMENT,
+} from "@opscrew/connector-cloudflare";
+import {
+  ensureStateDir,
   errorMessage,
   isUserFacingError,
   listText,
   normalizeHostName,
   OpsCrewError,
+  type ProjectPaths,
+  readTextIfExists,
+  writeFileAtomic,
 } from "@opscrew/core";
 import type { DeployPlan } from "@opscrew/plan-schema";
+import { z } from "zod";
 import type { PhaseDeps } from "../context";
-import { servedDomain } from "../dnssrv/edge";
 import { requestApproval } from "./approvals";
-import { appRecord, type ManagedDnsRecord, validationPairs } from "./managed-dns";
 import {
+  ADDRESS_TYPES,
+  appRecord,
+  blocked,
+  comparable,
+  type ManagedDnsRecord,
+  validationPairs,
+} from "./managed-dns";
+import {
+  keptValidations,
   type ManagedDnsDeletion,
-  otherDeployments,
+  otherAddresses,
   planManagedDnsDeletion,
   recordText,
 } from "./managed-dns-removal";
@@ -35,9 +53,43 @@ const VALIDATIONS = {
 /** The outputs that say where a domain's record leads, whatever the app ran on then. */
 const ADDRESSES = ["app_endpoint", "alb_ip", "static_ip", "app_fqdn"] as const;
 
-/** An address the cloud gave the app, which is no domain of the user's. */
-const CLOUD_HOST =
-  /\.(?:run\.app|amazonaws\.com|awsapprunner\.com|cloudfront\.net|azurewebsites\.net|azurecontainerapps\.io|cloudapp\.azure\.com)$/;
+/** The domain the last finished run left the app at; null when its plan had none. */
+const NoteSchema = z.object({ domain: z.string().nullable() });
+
+/** `.opscrew/managed-domain.json`. */
+const noteFile = (paths: Pick<ProjectPaths, "stateDir">): string =>
+  join(paths.stateDir, "managed-domain.json");
+
+/** The noted domain: null for none, undefined when no run noted it. */
+async function notedDomain(
+  paths: Pick<ProjectPaths, "stateDir">,
+): Promise<string | null | undefined> {
+  try {
+    const text = await readTextIfExists(noteFile(paths));
+    return text === undefined ? undefined : NoteSchema.safeParse(JSON.parse(text)).data?.domain;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Notes the plan's domain once its infrastructure and records are applied. */
+export async function noteManagedDomain(
+  paths: ProjectPaths,
+  plan: Pick<DeployPlan, "dns">,
+): Promise<void> {
+  await ensureStateDir(paths);
+  const { domain } = plan.dns;
+  const note = { domain: domain === undefined ? null : normalizeHostName(domain) };
+  await writeFileAtomic(noteFile(paths), `${JSON.stringify(note)}\n`);
+}
+
+const addressesOf = (outputs: Readonly<Record<string, unknown>>): string[] => [
+  ...new Set(
+    ADDRESSES.map((output) => outputs[output]).filter(
+      (address): address is string => typeof address === "string" && address !== "",
+    ),
+  ),
+];
 
 /** The records of the domain before the plan's. */
 export interface EarlierRecords {
@@ -45,73 +97,148 @@ export interface EarlierRecords {
   records: ManagedDnsRecord[];
 }
 
-/**
- * The domain the earlier apply's `outputs` were made for when the plan names another or none, with
- * its records as provision wrote them; undefined when there is nothing to leave. The validation
- * records' names say the domain; a cloud that checks none leaves the one deployed last.
- */
-export function earlierRecords(
-  plan: Pick<DeployPlan, "dns" | "deployment">,
-  outputs: Readonly<Record<string, unknown>>,
-): EarlierRecords | undefined {
-  const planned = plan.dns.domain === undefined ? undefined : normalizeHostName(plan.dns.domain);
-  const own = (name: string) =>
-    planned !== undefined && (name === planned || name === `www.${planned}`);
-  const purpose = "Written for the domain before.";
-  const checks = Object.entries(VALIDATIONS).flatMap(([output, type]) =>
+/** The validation records of an apply, each with the name the cloud checks it for. */
+const validationsOf = (outputs: Readonly<Record<string, unknown>>) =>
+  Object.entries(VALIDATIONS).flatMap(([output, type]) =>
     validationPairs(outputs[output]).map(({ name, value }) => ({
       // The name without its first label: `_x.`, `_acme-challenge.`, `asuid.`.
-      base: normalizeHostName(name).split(".").slice(1).join("."),
+      base: baseOf(name),
       record: {
         type,
         name,
         content: value,
-        purpose,
+        purpose: "Written for the domain before.",
         ...(type === "TXT" ? { hideContent: true } : {}),
       } satisfies ManagedDnsRecord,
     })),
   );
-  const left = checks.filter(({ base }) => base !== "" && !own(base));
+
+const baseOf = (name: string): string => normalizeHostName(name).split(".").slice(1).join(".");
+
+/**
+ * The domain the earlier apply's `outputs` were made for when the plan names another or none, with
+ * its records as provision wrote them; undefined when there is nothing to leave. The validation
+ * records' names say the domain; a cloud that checks none leaves the `noted` one. `www.` of the
+ * plan's domain is another name unless the plan serves both, or the earlier apply did.
+ */
+export function earlierRecords(
+  plan: Pick<DeployPlan, "dns">,
+  outputs: Readonly<Record<string, unknown>>,
+  noted?: string | null,
+): EarlierRecords | undefined {
+  const planned = plan.dns.domain === undefined ? undefined : normalizeHostName(plan.dns.domain);
+  const checks = validationsOf(outputs).filter(({ base }) => base !== "");
+  const both = plan.dns.www || checks.some(({ base }) => base === planned);
+  const own = (name: string) =>
+    planned !== undefined && (name === planned || (both && name === `www.${planned}`));
+  const left = checks.filter(({ base }) => !own(base));
   const [named] = left.map(({ base }) => base).sort((x, y) => x.length - y.length);
-  const served = servedDomain(plan);
-  const domain =
-    named ?? (served === undefined || own(served) || CLOUD_HOST.test(served) ? undefined : served);
+  const last = checks.length > 0 || !noted || own(noted) ? undefined : noted;
+  const domain = named ?? last;
   if (domain === undefined) return undefined;
-  const addresses = ADDRESSES.map((output) => outputs[output]).filter(
-    (address): address is string => typeof address === "string" && address !== "",
-  );
+  const purpose = "Written for the domain before.";
+  const addresses = addressesOf(outputs);
   const records = [
     ...left.map(({ record }) => record),
     ...[domain, `www.${domain}`]
       .filter((name) => !own(name))
-      .flatMap((name) =>
-        [...new Set(addresses)].map((address) => appRecord(name, address, purpose)),
-      ),
+      .flatMap((name) => addresses.map((address) => appRecord(name, address, purpose))),
   ];
   return records.length === 0 ? undefined : { domain, records };
 }
 
 type LeftClient = Pick<CloudflareClient, "listDnsRecords">;
 
+/** What goes from the zone, and what is said of the validation records that stay. */
+interface Leaving {
+  deletion: ManagedDnsDeletion | undefined;
+  kept: string[];
+}
+
 /**
- * The deletion of `records` read from the zone now. While another deployment's record is at the
- * domain, the validation records stay: it may use the same ones.
+ * The deletion of `records` read from the zone now. While another address record is at a name, or at
+ * the domain, the name's validation records stay: what it leads to may use the same ones.
  */
 async function planNow(
   client: LeftClient,
   input: { app: string; zoneId: string } & EarlierRecords,
-): Promise<ManagedDnsDeletion | undefined> {
+): Promise<Leaving> {
   const { app, zoneId, domain, records } = input;
-  const others = await otherDeployments(client, zoneId, domain, records);
   const names = [domain, `www.${domain}`];
-  return planManagedDnsDeletion(client, {
-    app,
-    zoneId,
-    records:
-      others.length === 0
-        ? records
-        : records.filter(({ name }) => names.includes(normalizeHostName(name))),
-  });
+  const isAddress = ({ name }: ManagedDnsRecord) => names.includes(normalizeHostName(name));
+  const others = new Map<string, string[]>();
+  for (const name of new Set([domain, ...records.map(({ name }) => baseOf(name))])) {
+    if (names.includes(name)) others.set(name, await otherAddresses(client, zoneId, name, records));
+  }
+  const atDomain = others.get(domain) ?? [];
+  const inUse = (record: ManagedDnsRecord) =>
+    !isAddress(record) && atDomain.length + (others.get(baseOf(record.name)) ?? []).length > 0;
+  const kept = records.filter(inUse);
+  const there =
+    kept.length === 0
+      ? undefined
+      : await planManagedDnsDeletion(client, { app, zoneId, records: kept });
+  return {
+    deletion: await planManagedDnsDeletion(client, {
+      app,
+      zoneId,
+      records: records.filter((record) => !inUse(record)),
+    }),
+    kept:
+      there === undefined
+        ? []
+        : [keptValidations(domain, there.found, [...others.values()].flat())],
+  };
+}
+
+/**
+ * Stops while an address record that isn't OpsCrew's, and leads elsewhere, is at the plan's domain:
+ * the records of the app there couldn't be written, after those at the domain before were gone.
+ */
+async function requireFreeName(
+  client: Pick<CloudflareClient, "findZone" | "listDnsRecords">,
+  plan: Pick<DeployPlan, "app" | "dns">,
+  outputs: Readonly<Record<string, unknown>>,
+  command: string,
+): Promise<void> {
+  const { domain, provider } = plan.dns;
+  if (domain === undefined || provider !== "cloudflare") return;
+  const zone = await client.findZone(domain);
+  if (zone === undefined) return;
+  const name = normalizeHostName(domain);
+  const leadsHere = addressesOf(outputs).map((address) => appRecord(name, address, ""));
+  const others = (await client.listDnsRecords(zone.id, { name })).filter(
+    (there) =>
+      ADDRESS_TYPES.has(there.type) &&
+      there.comment !== OPSCREW_MANAGED_COMMENT &&
+      !leadsHere.some(
+        ({ type, content }) =>
+          type === there.type &&
+          comparable(type, content) === comparable(there.type, there.content),
+      ),
+  );
+  if (others.length > 0) throw blocked(plan.app.name, command, others);
+}
+
+/**
+ * Says which records to look for when neither the outputs nor a note name the domain before: an
+ * older OpsCrew's last run. Cloud Run's own address never had a record.
+ */
+function sayUnknown(
+  deps: Pick<PhaseDeps, "reporter" | "redactor">,
+  app: string,
+  outputs: Readonly<Record<string, unknown>>,
+): void {
+  if (validationsOf(outputs).length > 0) return;
+  const records = addressesOf(outputs)
+    .map((address) => appRecord("", address, ""))
+    .filter(({ content }) => !content.endsWith(".run.app"));
+  if (records.length === 0) return;
+  deps.reporter.info(
+    deps.redactor.redact(
+      `OpsCrew doesn't know which domain ${app} was last deployed at. If its domain changed since then, look at the domain before for ${listText(records.map(({ type, content }) => `${type === "CNAME" ? "a" : "an"} ${type} record that leads to ${content}`))}, and delete it by hand.`,
+    ),
+  );
 }
 
 /**
@@ -119,15 +246,16 @@ async function planNow(
  * `planOnly` the deletion is shown with its hash. Where OpsCrew can't reach the domain's zone, the
  * user is told which records to delete and the run goes on.
  * @throws PlanRefusedError when the deletion is refused, `PLAN_HASH_MISMATCH` when the records changed
- * since it was shown: nothing is deleted, and the caller has applied nothing yet.
+ * since it was shown, `PHASE_PRECONDITION` when a record that isn't OpsCrew's is at the plan's domain:
+ * nothing is deleted, and the caller has applied nothing yet.
  */
 export async function removeEarlierDns(
   deps: Pick<
     PhaseDeps,
-    "approvals" | "audit" | "reporter" | "redactor" | "env" | "fetch" | "version"
+    "approvals" | "audit" | "reporter" | "redactor" | "env" | "fetch" | "version" | "paths"
   >,
   input: {
-    plan: Pick<DeployPlan, "app" | "dns" | "deployment">;
+    plan: Pick<DeployPlan, "app" | "dns">;
     provider: string;
     /** The outputs of the last apply. */
     outputs: Readonly<Record<string, unknown>>;
@@ -135,9 +263,13 @@ export async function removeEarlierDns(
     command: string;
   },
 ): Promise<{ applied: boolean; pendingHash?: string }> {
-  const { plan, provider, planOnly, command } = input;
-  const earlier = earlierRecords(plan, input.outputs);
-  if (earlier === undefined) return { applied: false };
+  const { plan, provider, planOnly, command, outputs } = input;
+  const noted = await notedDomain(deps.paths);
+  const earlier = earlierRecords(plan, outputs, noted);
+  if (earlier === undefined) {
+    if (noted === undefined && !planOnly) sayUnknown(deps, plan.app.name, outputs);
+    return { applied: false };
+  }
   const app = plan.app.name;
   const { domain, records } = earlier;
   const byHand = (why: string) => {
@@ -158,18 +290,21 @@ export async function removeEarlierDns(
   const { client } = cloudflareConnector(deps);
   if (client === undefined) return byHand("OpsCrew has no access to its DNS records here");
   let zone: Awaited<ReturnType<typeof client.findZone>>;
-  let deletion: ManagedDnsDeletion | undefined;
+  let leaving: Leaving;
   try {
     zone = await client.findZone(domain);
     if (zone === undefined) return byHand("Cloudflare shows this token no zone for it");
-    deletion = await planNow(client, { app, zoneId: zone.id, ...earlier });
+    leaving = await planNow(client, { app, zoneId: zone.id, ...earlier });
   } catch (error) {
     if (!isUserFacingError(error)) throw error;
     return byHand(
       `OpsCrew couldn't read its DNS records at Cloudflare (${errorMessage(error).replace(/\.$/, "")})`,
     );
   }
+  const { deletion, kept } = leaving;
+  for (const text of kept) deps.reporter.warn(deps.redactor.redact(text));
   if (deletion === undefined) return { applied: false };
+  await requireFreeName(client, plan, outputs, command);
   const listed = deletion.found.map(recordText);
   const details = deps.redactor.redact(
     [
@@ -197,11 +332,12 @@ export async function removeEarlierDns(
       plan: `deletion of the DNS records at ${domain}`,
       unchanged,
       again: command,
+      confirm: app,
     },
   });
   await deps.approvals.assertApprovedCloudflarePlan(planHash, { allowDestroy: true });
   const again = await planNow(client, { app, zoneId, ...earlier });
-  if (again?.planHash !== planHash) {
+  if (again.deletion?.planHash !== planHash) {
     throw new OpsCrewError(
       "PLAN_HASH_MISMATCH",
       `The DNS records of ${app} at ${domain} changed at Cloudflare since their deletion was shown, so OpsCrew deleted none of them. ${unchanged}`,

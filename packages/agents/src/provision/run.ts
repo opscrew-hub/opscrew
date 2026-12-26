@@ -240,6 +240,7 @@ import {
 } from "../shared/git-platform";
 import { hostPlanFile } from "../shared/host-plan";
 import { hostView, managedDeployed } from "../shared/managed-cloud";
+import { noteManagedDomain } from "../shared/managed-dns-left";
 import { placedEngine, requireOwnPlace } from "../shared/managed-place";
 import { cacheTlsNote, managedAppServices } from "../shared/managed-services";
 import {
@@ -2589,8 +2590,9 @@ async function provisionFlow(
               hostHash: appPending ? host.hash : undefined,
             });
           }
-          const [first] = planned;
-          if (first !== undefined) leavingHome = { recordsPlanHash: first.planHash };
+          if (planned.length > 0) {
+            leavingHome = { recordsPlanHashes: planned.map(({ planHash }) => planHash) };
+          }
         }
         linuxGsmHost = await applyOwnLinuxGsm(deps, {
           plan,
@@ -4838,6 +4840,8 @@ async function provisionManagedCloud(
       : plan.target.provider === "azure"
         ? await runAzureProvision(deps, common)
         : await runGcpProvision(deps, common);
+  // The next run finds the domain's records by it, once the plan names another (#607).
+  if (options.planOnly !== true) await noteManagedDomain(deps.paths, plan);
   // Then its SSH host key is pinned, its address recorded for the commands that reach it later
   // (status, logs, verify), and the deploy secrets stored in GitHub, before the pull request.
   const serverHost =
@@ -5024,11 +5028,11 @@ function typedNamesOf(outcomes: readonly (HostPlanOutcome | undefined)[]) {
 /** The plans of leaving home a `--plan-only` run names for its approval command. */
 function leavingHashes(
   leaving: LeavingHome | undefined,
-): Pick<ProvisionResult, "leaveHomeHostPlanHash" | "homeRecordsPlanHash"> {
+): Pick<ProvisionResult, "leaveHomeHostPlanHash" | "homeRecordsPlanHashes"> {
   return {
     ...(leaving?.hostPlanHash !== undefined ? { leaveHomeHostPlanHash: leaving.hostPlanHash } : {}),
-    ...(leaving?.recordsPlanHash !== undefined
-      ? { homeRecordsPlanHash: leaving.recordsPlanHash }
+    ...(leaving?.recordsPlanHashes !== undefined
+      ? { homeRecordsPlanHashes: leaving.recordsPlanHashes }
       : {}),
   };
 }

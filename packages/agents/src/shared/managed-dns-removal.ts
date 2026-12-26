@@ -12,7 +12,7 @@
  * whatever the plan says now. Only a record in the zone with OpsCrew's comment and the same type,
  * name and content is deleted: OpsCrew's comment is the same for every app, so another
  * deployment's record at the same name (another address) stays, and so do the validation records
- * while another deployment's address record sits at the domain (they can be the same for both).
+ * while any other address record sits at the domain (what it leads to may need the same ones).
  * The deletion plan holds the records' ids, types and names; it is hashed, approved as
  * `cloudflare-apply` with `allowDestroy` and the app's name typed (the name the destroy asks for;
  * `--confirm <app>` in a script), read again after the approval, and nothing is deleted when it
@@ -180,10 +180,10 @@ export async function planManagedDnsDeletion(
 }
 
 /**
- * OpsCrew's address records at `domain` that are not among `records` (another deployment's, with
- * other content), in words: while one is there, the validation records may be its too.
+ * The address records at `domain` that are not among `records` (another deployment's or the user's
+ * own), in words: while one is there, what it leads to may need the validation records too.
  */
-export async function otherDeployments(
+export async function otherAddresses(
   client: Pick<ManagedDnsRemovalClient, "listDnsRecords">,
   zoneId: string,
   domain: string,
@@ -194,7 +194,6 @@ export async function otherDeployments(
   return (await client.listDnsRecords(zoneId, { name }))
     .filter(
       (there) =>
-        there.comment === OPSCREW_MANAGED_COMMENT &&
         ADDRESS_TYPES.has(there.type) &&
         normalizeHostName(there.name) === name &&
         !ours.some(
@@ -262,6 +261,14 @@ const DASHBOARD =
 /** Where the records are deleted by hand when the plan doesn't say Cloudflare. */
 const DNS_PROVIDER = "at your DNS provider";
 
+/** Says which validation records stay for what `others` at `domain` lead to. */
+export const keptValidations = (
+  domain: string,
+  kept: readonly ManagedDnsRecord[],
+  others: readonly string[],
+): string =>
+  `Kept the validation records ${listText(kept.map(recordText))} at Cloudflare: what is at ${domain} now (${listText(others)}) may use the same ones. Delete them ${DASHBOARD} once nothing at ${domain} needs them.`;
+
 /** Who still needs the validation records: anything else that serves the domain. */
 function validationNote(domain: string, records: readonly ManagedDnsRecord[]): string {
   const name = normalizeHostName(domain);
@@ -328,8 +335,8 @@ export interface ManagedDnsRemoval {
  * After a managed destroy's infrastructure apply succeeded: deletes the `records` OpsCrew wrote
  * for `domain` ({@link writtenRecords}, from the outputs read before the destroy), saying so when
  * the plan names another domain or none. A `rootRecord` takes the place of the domain's record
- * when the domain is the root of its zone (a Container App's A record). While another
- * deployment's address record sits at the domain, the validation records stay. The plan
+ * when the domain is the root of its zone (a Container App's A record). While any other
+ * address record sits at the domain, the validation records stay. The plan
  * ({@link planManagedDnsDeletion}) is approved as `cloudflare-apply` with `allowDestroy` and the
  * app's name typed, read again, then each record goes through `deleteRecord` and the audit log.
  * With the domain's DNS elsewhere, no `CLOUDFLARE_API_TOKEN` or no zone for the domain, the
@@ -416,9 +423,9 @@ export async function removeManagedDns(
         ? [...records.filter((record) => !atDomain(record)), rootRecord]
         : [...records];
     pending = { items: wanted.map(recordText), records: wanted };
-    /** The deletion read from the zone now, without the validation records another uses. */
+    /** The deletion read from the zone now, without the validation records another may use. */
     const planNow = async () => {
-      const others = await otherDeployments(client, zone.id, domain, wanted);
+      const others = await otherAddresses(client, zone.id, domain, wanted);
       const kept = others.length > 0 ? wanted.filter((record) => !atDomain(record)) : [];
       const deletable = wanted.filter((record) => !kept.includes(record));
       const deletion = await planManagedDnsDeletion(client, {
@@ -437,9 +444,7 @@ export async function removeManagedDns(
           []);
     let keptLine: string | undefined;
     if (keptThere.length > 0) {
-      keptLine = deps.redactor.redact(
-        `Kept the validation records ${listText(keptThere.map(recordText))} at Cloudflare: another deployment's record at ${domain} (${listText(others)}) may use the same ones. Delete them ${DASHBOARD} once nothing at ${domain} needs them.`,
-      );
+      keptLine = deps.redactor.redact(keptValidations(domain, keptThere, others));
       deps.reporter.warn(keptLine);
     }
     const keptOnly = keptLine === undefined ? {} : { left: keptLine };

@@ -118,7 +118,7 @@ interface Blocking {
  * target, address records OpsCrew did not create, and other records (mail, text) that a CNAME
  * can't sit beside, which are never suggested for deletion.
  */
-function blocked(app: string, command: string, records: readonly Blocking[]): OpsCrewError {
+export function blocked(app: string, command: string, records: readonly Blocking[]): OpsCrewError {
   const label = (r: Blocking) => `${r.type} ${r.name}`;
   const own = records.filter((r) => r.comment === OPSCREW_MANAGED_COMMENT);
   const theirs = records.filter((r) => r.comment !== OPSCREW_MANAGED_COMMENT);
