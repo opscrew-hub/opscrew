@@ -13,9 +13,11 @@ import {
   readOwnSwarmPin,
   recordOwnSwarmPin,
   removeOwnSwarmPin,
+  requireOwnSwarmDeploys,
   requireOwnSwarmStack,
   resolveOwnSwarmNode,
 } from "./swarm";
+import { swarmHealthyMinutes } from "./swarm-stages";
 
 const NODE_A = "aaaaaaaaaaaaaaaaaaaaaaaaa";
 const NODE_B = "bbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -65,6 +67,32 @@ function activeManagerFacts(overrides: Partial<SwarmHostFacts> = {}): SwarmHostF
   };
 }
 
+describe("how long provision waits for the Swarm's services (#619)", () => {
+  it("gives an app's own health check its start period and its tries on top, also to go back", async () => {
+    const plan = await makeOwnSwarmPlan();
+    expect(swarmHealthyMinutes(plan)).toBe(10);
+    const { port: _port, healthPath: _path, ...app } = plan.app;
+    const checked = (healthCheck: typeof plan.app.healthCheck) =>
+      swarmHealthyMinutes({ ...plan, app: { ...app, healthCheck } });
+    expect(checked({ kind: "process" })).toBe(10);
+    expect(checked({ kind: "command", command: "true" })).toBe(15);
+    expect(checked({ kind: "command", command: "true", startPeriodSeconds: 900 })).toBe(43);
+  });
+
+  it("counts deploy.healthTimeoutSeconds and the companions' own checks too", async () => {
+    const plan = await makeOwnSwarmPlan();
+    const slow = { ...plan, deploy: { ...plan.deploy, healthTimeoutSeconds: 900 } };
+    expect(swarmHealthyMinutes(slow)).toBe(40);
+    const image = { repository: "example/search", tag: "1", digest: `sha256:${"b".repeat(64)}` };
+    const beside = DeployPlanSchema.parse({
+      ...plan,
+      companions: [{ name: "search", image, memoryMb: 128 }],
+    });
+    expect(swarmHealthyMinutes(beside)).toBe(20);
+    expect(swarmHealthyMinutes({ ...beside, deploy: slow.deploy })).toBe(40);
+  });
+});
+
 describe("own Swarm helpers (T7507 / ADR 0045)", () => {
   const dirs: string[] = [];
   afterEach(async () => {
@@ -72,6 +100,26 @@ describe("own Swarm helpers (T7507 / ADR 0045)", () => {
       const dir = dirs.pop();
       if (dir !== undefined) await rm(dir, { recursive: true, force: true });
     }
+  });
+
+  it("deploys only what the environment's own workflow on GitHub built (#619)", async () => {
+    const plan = await makeOwnSwarmPlan();
+    expect(() => requireOwnSwarmDeploys(plan)).not.toThrow();
+    const gitlab = { ...plan, cicd: { ...plan.cicd, provider: "gitlab-ci" as const } };
+    expect(() => requireOwnSwarmDeploys(gitlab)).toThrow(/only from a repository on GitHub/);
+    const environment = {
+      name: "staging",
+      deploySource: { from: "promote" as const, source: "prod" },
+    };
+    const promoted = { ...plan, environment } as typeof plan;
+    expect(() => requireOwnSwarmDeploys(promoted)).toThrow(/staging takes the versions prod ran/);
+    for (const own of [{ runner: "server" }, { runner: "host" }]) {
+      const runner = { ...plan, environment: { name: "prod", ...own } } as unknown as typeof plan;
+      expect(() => requireOwnSwarmDeploys(runner)).toThrow(/a runner of your own/);
+    }
+    // Any other target keeps both.
+    const compose = { ...promoted, target: { ...plan.target, swarm: undefined } };
+    expect(() => requireOwnSwarmDeploys(compose as typeof plan)).not.toThrow();
   });
 
   async function tempPaths() {

@@ -141,7 +141,12 @@ import { localPlanFile } from "../localhost/plan";
 import { provisionLocalhost } from "../localhost/provision";
 import { finishMove, recordSwitchedMove, requireMovable, runMove } from "../move";
 import { moveShell } from "../move/shells";
-import { isOwnSwarmPlan, requireNoOwnSwarmPin, requireNoOwnSwarmStackOnHost } from "../own/swarm";
+import {
+  isOwnSwarmPlan,
+  requireNoOwnSwarmPin,
+  requireNoOwnSwarmStackOnHost,
+  requireOwnSwarmDeploys,
+} from "../own/swarm";
 import { cloudConnectorRemoval } from "../portainer/run";
 import { appZoneDomain, requireAppZonePreviews, waitForPreviewsPack } from "../previews/app-zone";
 import {
@@ -449,6 +454,7 @@ import {
 } from "./own";
 import { ownDnsNote } from "./own-dns";
 import { provisionOwnSwarm } from "./own-swarm";
+import { ownSwarmRepository } from "./own-swarm-repository";
 import { keepShownHashes, shownHashFile } from "./pending-plans";
 import {
   findSavedPlan,
@@ -881,14 +887,14 @@ async function provisionFlow(
   requireCheckSettingsPlace(deps.paths, plan);
   await requireUptimeSettings(deps.paths, plan);
   const requirements = await readRequirements(deps);
-  if (isOwnSwarmPlan(plan)) {
-    return provisionOwnSwarm(deps, plan, options, requirements);
-  }
+  // What its image needs and doesn't have (another Git host, a promotion), before anything is read.
+  requireOwnSwarmDeploys(plan);
   const ownServer = plan.target.provider === "own";
   const flags = await commandFlags(root, deps.paths.environment, deps.paths.app);
   /** The command again for this environment. */
   const rerun = `${command}${flags}`;
-  if (ownServer && phase === "provision") {
+  // Back from a Swarm to Compose (#623): before anything is read or changed.
+  if (ownServer && !isOwnSwarmPlan(plan) && phase === "provision") {
     await requireNoOwnSwarmPin(deps.paths, plan, flags);
   }
   /** What pauses the environment's deploys, once it is read below. */
@@ -947,6 +953,21 @@ async function provisionFlow(
   // A run that commits stops off the environment's branch before it reaches anything.
   if (!options.planOnly || (options.approveHashes ?? []).length > 0) {
     await requireDeployCheckout(git, plan, phase);
+  }
+  // The user's own Docker Swarm (ADR 0045): the workflow only builds the image; this computer
+  // deploys it over SSH.
+  if (isOwnSwarmPlan(plan)) {
+    await requireDockerfile(deps, git, plan);
+    const noCheck = checkLeftOut(plan);
+    if (noCheck !== undefined) deps.reporter.warn(noCheck);
+    const input = { plan, git, options, phase, requirements };
+    return provisionOwnSwarm(
+      deps,
+      plan,
+      options,
+      await ownSwarmRepository(deps, input),
+      requirements,
+    );
   }
   // What the plan has on and OpsCrew does only for a repository on GitHub.
   const checkOff = checkLeftOut(plan);

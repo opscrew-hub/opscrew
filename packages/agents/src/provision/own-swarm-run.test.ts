@@ -1,0 +1,764 @@
+import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { OpsCrewError } from "@opscrew/core";
+import { type DeployPlan, DeployPlanSchema, readArtifact } from "@opscrew/plan-schema";
+import { describe, expect, it } from "vitest";
+import { parse } from "yaml";
+import { requireServerTarget } from "../addons/settings";
+import { runAdvise } from "../advise/run";
+import { targetRefusal } from "../app-control/plan";
+import { controlApp } from "../app-control/run";
+import { runDestroy } from "../destroy/run";
+import { runDrift } from "../drift/run";
+import { environmentDeployed, listEnvironments } from "../environments/list";
+import { requireMonitoringTarget } from "../monitoring/settings";
+import { readOwnSwarmPin, recordOwnSwarmPin } from "../own/swarm";
+import { rollback } from "../rollback";
+import { rotateServices } from "../rotate/server";
+import { recordOwnServer } from "../shared";
+import { componentStatusReport } from "../status/run";
+import {
+  createProject,
+  createTestPhaseDeps,
+  ED25519,
+  ED25519_FINGERPRINT,
+  FakeGitHub,
+  FakeSwarmManager,
+  OWN_IPV4,
+  ownSwarmPlan,
+  projectRunner,
+  ScriptedApprovalHandler,
+} from "../testing";
+import { verifyOwnSwarmStack } from "../verify/own-swarm";
+import { requireServers } from "../vpn/servers";
+import { provisionOwnSwarm } from "./own-swarm";
+import { runProvision } from "./run";
+
+const WORKFLOW = ".github/workflows/opscrew-deploy.yml";
+const DIGEST = `sha256:${"a".repeat(64)}`;
+const COMMIT = "c".repeat(40);
+
+/** The image {@link DIGEST}, as the deploy workflow's run on `branch` built, tagged and recorded it. */
+function built(github: FakeGitHub, branch = "main") {
+  const build = { runId: 42, commit: COMMIT, environment: "prod", branch };
+  github.registry.build(DIGEST, build);
+  github.registry.tags.set("opscrew-prod.next", DIGEST);
+}
+
+/** A repository on GitHub whose app `plan` runs on the user's own Swarm, and every approval asked. */
+async function project(plan: DeployPlan = ownSwarmPlan()) {
+  const created = await createProject(plan);
+  const handler = new ScriptedApprovalHandler(() => true);
+  const deps = await createTestPhaseDeps({
+    root: created.root,
+    env: { ...process.env, OPSCREW_HOME: join(created.root, ".home-opscrew") },
+    runner: projectRunner(`ssh-ed25519 ${ED25519}`),
+    approvalHandler: handler,
+  });
+  await recordOwnServer(deps.paths, {
+    host: OWN_IPV4,
+    port: 22,
+    user: "root",
+    agent: true,
+    reachable: true,
+    serve: "dns-only",
+    hostKey: ED25519_FINGERPRINT,
+    swarm: true,
+  });
+  const github = new FakeGitHub();
+  const manager = new FakeSwarmManager();
+  const services = {
+    github,
+    own: { remote: () => manager.remote },
+    sleep: async () => undefined,
+  };
+  return { ...created, deps, handler, github, manager, services };
+}
+
+describe("provision onto the user's own Swarm, from the repository to the stack (#619)", () => {
+  it("first opens the workflow's pull request, then deploys the image it built", async () => {
+    const s = await project();
+    const first = await runProvision(s.deps, { services: s.services });
+    expect(first).toMatchObject({ applied: false, stackApplied: false, published: true });
+    expect(s.manager.inputs("swarm-deploy")).toEqual([]);
+    expect(s.handler.requests.map(({ kind }) => kind)).toEqual([
+      "repo-write",
+      "git-push",
+      "pull-request",
+    ]);
+    // GitHub gets the workflow and no way to reach the Swarm.
+    expect([...s.github.secrets.keys()]).toEqual([]);
+    const branch = first.branch ?? "";
+    const changed = await s.git(s.root, "diff", "--name-only", "main", branch);
+    expect(changed.split("\n")).toContain(WORKFLOW);
+    expect(changed).not.toContain("compose");
+    const body = s.github.pulls[0]?.body ?? "";
+    expect(body).toContain("**Merging this pull request does not deploy the app; it builds the");
+    expect(body).toContain("`opscrew provision`");
+    expect(body).not.toContain(OWN_IPV4);
+    expect(s.deps.reporter.text()).toContain("Nothing runs on your Swarm yet");
+
+    // The user merges it, and the workflow builds and tags the image.
+    await s.git(s.root, "checkout", "main");
+    await s.git(s.root, "merge", branch);
+    await s.git(s.root, "push", "origin", "main");
+    built(s.github);
+    s.handler.requests.length = 0;
+    const second = await runProvision(s.deps, { services: s.services });
+    expect(second).toMatchObject({ applied: true, stackApplied: true });
+    const deploy = s.handler.requests.find(({ kind }) => kind === "host-apply");
+    expect(deploy?.planHash).toBe(second.swarmPlanHash);
+    expect(deploy?.details).toContain(`ghcr.io/acme/shop@${DIGEST}`);
+    // Whose build it is, as the image's own record says.
+    expect(deploy?.details).toContain(`built from commit ${COMMIT} on main`);
+    expect(deploy?.details).toContain("https://github.com/acme/shop/actions/runs/42/attempts/1");
+    const [stack] = s.manager.inputs("swarm-write-file");
+    expect(stack).toContain(`image: ghcr.io/acme/shop@${DIGEST}`);
+    expect(s.manager.inputs("swarm-deploy")).toHaveLength(1);
+  });
+
+  /** The app live on the Swarm, with its workflow on main. */
+  async function live() {
+    const s = await project();
+    const { branch = "" } = await runProvision(s.deps, { services: s.services });
+    await s.git(s.root, "checkout", "main");
+    await s.git(s.root, "merge", branch);
+    await s.git(s.root, "push", "origin", "main");
+    built(s.github);
+    const deployed = await runProvision(s.deps, { services: s.services });
+    const plan = () => readArtifact("plan", s.deps.paths.files.plan);
+    return { ...s, deployed, plan };
+  }
+
+  it("records the apply, so nothing takes the running app for one never deployed", async () => {
+    const s = await live();
+    const plan = await s.plan();
+    expect(plan.deployment).toMatchObject({
+      lastApplyAt: expect.any(String),
+      lastPlanHash: s.deployed.swarmPlanHash,
+    });
+    expect(plan.approvals.map(({ planHash }) => planHash)).toContain(s.deployed.swarmPlanHash);
+    expect(await environmentDeployed(s.deps.paths, plan)).toBe(true);
+    expect(await listEnvironments(s.deps.paths)).toEqual([
+      expect.objectContaining({ name: "prod", deployed: true }),
+    ]);
+    // A deploy of a new version proposes no change of the plan: its record goes with the next one.
+    expect(s.github.pulls).toHaveLength(1);
+    expect(s.deps.reporter.text()).toContain("Only the plan's records changed");
+    // Read-only commands work on it now.
+    const own = { remote: () => s.manager.remote };
+    expect(await runDrift(s.deps, { services: { own } })).toMatchObject({ clean: true });
+    const read = await componentStatusReport(s.deps, plan, { services: s.services });
+    const status = read.lines.join("\n");
+    expect(status).toContain(`Running: sha256:${"a".repeat(12)}`);
+    expect(status).toContain("A push deploys nothing by itself");
+  });
+
+  it("counts an apply that was cut before its record as deployed", async () => {
+    const s = await project();
+    await recordOwnSwarmPin(s.deps.paths, {
+      clusterId: "cluster-11111111111111111",
+      dataNodeId: "a".repeat(25),
+    });
+    const plan = await readArtifact("plan", s.deps.paths.files.plan);
+    expect(plan.deployment.lastApplyAt).toBeUndefined();
+    expect(await environmentDeployed(s.deps.paths, plan)).toBe(true);
+  });
+
+  it("says how to go back to an earlier version, and leaves what needs Docker Compose alone", async () => {
+    const s = await live();
+    const refusal = async (run: Promise<unknown>) => (await run.catch((e) => e)) as OpsCrewError;
+    const back = await refusal(rollback(s.deps, {}));
+    expect(back).toMatchObject({ code: "PHASE_PRECONDITION" });
+    expect(back.message).toContain("on your own Docker Swarm");
+    expect(back.message).not.toContain("not provisioned");
+    expect(back.hint).toContain("git revert <commit>");
+    expect(back.hint).toContain("has built the image, then run `opscrew provision");
+    const plan = await s.plan();
+    for (const refuse of [
+      () => requireServerTarget(plan, "beszel", "opscrew addon enable beszel"),
+      () => requireMonitoringTarget(plan, "opscrew addon enable monitoring"),
+      () => requireServers(plan),
+    ]) {
+      expect(refuse).toThrow(/on your own Docker Swarm/);
+    }
+    expect((await refusal(runAdvise(s.deps, plan))).message).toContain("on your own Docker Swarm");
+
+    // Both would look for a Compose project on the manager, and stop would find the app "stopped".
+    s.manager.calls.length = 0;
+    const { github } = s;
+    const git = { github, repo: { owner: "acme", repo: "shop" }, api: github };
+    for (const names of [["db"], ["app"]]) {
+      const rotate = await refusal(rotateServices(s.deps, plan, names, { github: git } as never));
+      expect(rotate).toMatchObject({ code: "PHASE_PRECONDITION" });
+      expect(rotate.message).toContain("on your own Docker Swarm");
+      expect(rotate.hint).toContain("OPSCREW_APP_ENV_FILE");
+    }
+    for (const [verb, way] of [
+      ["stop", "docker service scale opscrew-shop_app=0`"],
+      ["start", "docker service scale opscrew-shop_app=1`"],
+      ["restart", "docker service update --force opscrew-shop_app`"],
+    ] as const) {
+      const control = await refusal(controlApp(s.deps, { verb, services: { github } }));
+      expect(control).toMatchObject({ code: "PHASE_PRECONDITION" });
+      expect(control.message).toContain("on your own Docker Swarm, nothing was changed");
+      expect(control.hint).toContain(way);
+    }
+    expect(s.manager.calls).toEqual([]);
+  });
+
+  it("names each worker with its own count, and cron, to stop and start the app by hand", () => {
+    const plan = ownSwarmPlan();
+    const processes = {
+      ...plan.processes,
+      workers: [{ name: "mail", command: "node mail.js", count: 2, source: "user" }],
+      cron: [{ name: "nightly", schedule: "0 3 * * *", command: "node night.js" }],
+    };
+    const full = DeployPlanSchema.parse({ ...plan, processes });
+    const hint = (verb: "stop" | "start" | "restart") => targetRefusal(full, verb)?.hint;
+    const scaled = (app: number, mail: number, cron: number) =>
+      `\`docker service scale opscrew-shop_app=${app} opscrew-shop_mail=${mail} opscrew-shop_cron=${cron}\``;
+    expect(hint("stop")).toContain(`${scaled(0, 0, 0)} stops the app with its workers and cron`);
+    expect(hint("start")).toContain(`${scaled(1, 2, 1)} starts them again`);
+    expect(hint("restart")).toContain("docker service update --force opscrew-shop_cron");
+  });
+
+  it("deploys only an image the workflow built from the environment's branch", async () => {
+    const s = await project();
+    const refused = async () =>
+      (await runProvision(s.deps, { services: s.services }).catch((e) => e)) as OpsCrewError;
+    // Tagged by something else than the workflow: the image has no record of a build.
+    s.github.registry.tags.set("opscrew-prod.next", DIGEST);
+    const unknown = await refused();
+    expect(unknown).toMatchObject({ code: "PHASE_PRECONDITION" });
+    expect(unknown.message).toContain("carries no SLSA build provenance");
+    expect(unknown.message).toContain("Nothing on your Docker Swarm was changed.");
+    expect(unknown.hint).toContain("Run the deploy workflow on main in GitHub Actions");
+    expect(unknown.hint).not.toContain("romote");
+    built(s.github, "feature");
+    const branch = await refused();
+    expect(branch.message).toContain("built from the branch feature, not from main");
+    expect(branch.message).not.toContain("promoted");
+    expect(s.handler.requests).toEqual([]);
+    expect(s.manager.calls).toEqual([]);
+  });
+
+  it("sees that Swarm went back to the version before, though every copy runs", async () => {
+    const s = await live();
+    const own = { remote: () => s.manager.remote };
+    const plan = await s.plan();
+    const stack = async () =>
+      (await verifyOwnSwarmStack(s.deps, plan, { own })).find(({ id }) => id === "swarm-version");
+    const drift = async () => {
+      const { host } = await runDrift(s.deps, { services: { own } });
+      return host?.differences.map(({ detail }) => detail).join("\n") ?? "";
+    };
+    expect(await stack()).toMatchObject({ status: "pass" });
+    expect(await drift()).toBe("");
+    const app = s.manager.services.get("app");
+    if (app === undefined) throw new Error("no app service");
+    const approved = app.image;
+    app.image = `ghcr.io/acme/shop@sha256:${"b".repeat(64)}`;
+    app.update = "rollback_completed";
+    const back = await stack();
+    expect(back).toMatchObject({ status: "fail" });
+    expect(back?.message).toContain(
+      "app runs sha256:bbbbbbbbbbbb, not the approved sha256:aaaaaaaaaaaa",
+    );
+    expect(back?.message).toContain("Swarm went back to the version before");
+    expect(await drift()).toContain("app runs sha256:bbbbbbbbbbbb");
+    // The right image, half-way: also not what was approved.
+    app.image = approved;
+    app.update = "paused";
+    expect(await stack()).toMatchObject({ status: "fail" });
+    expect(await drift()).toContain("stopped half-way");
+    app.update = "updating";
+    expect(await stack()).toMatchObject({ status: "warn" });
+    app.update = "completed";
+    expect(await stack()).toMatchObject({ status: "pass" });
+  });
+
+  it("doesn't say that nothing runs while the stack is there and only its image's tag is gone", async () => {
+    const s = await live();
+    s.github.registry.tags.delete("opscrew-prod.next");
+    const before = s.deps.reporter.text().length;
+    const again = await runProvision(s.deps, { services: s.services });
+    expect(again).toMatchObject({ applied: false });
+    const said = s.deps.reporter.text().slice(before);
+    expect(said).not.toContain("Nothing runs on your Swarm yet");
+    expect(said).toContain("Your Swarm goes on running the version it has");
+  });
+
+  it("says once that the scheduled check doesn't run there", async () => {
+    const plan = ownSwarmPlan();
+    const s = await project({
+      ...plan,
+      observability: { ...plan.observability, check: { enabled: true } },
+    } as DeployPlan);
+    await runProvision(s.deps, { services: s.services });
+    const said = s.deps.reporter.text();
+    expect(said.split("The scheduled check does NOT run")).toHaveLength(2);
+    expect(said).toContain("on your own Docker Swarm yet");
+  });
+
+  it("isn't done while a container ends and starts again, also without a health check", async () => {
+    const s = await live();
+    s.manager.restarting.add("app");
+    const error = (await runProvision(s.deps, { services: s.services }).catch(
+      (e: unknown) => e,
+    )) as OpsCrewError;
+    expect(error).toMatchObject({ code: "COMMAND_FAILED" });
+    expect(error.message).toContain(
+      "app: its container starts, but doesn't stay up for 30 seconds.",
+    );
+    expect(s.deps.reporter.text().split("Deployed Swarm stack")).toHaveLength(2);
+    s.manager.restarting.clear();
+    await runProvision(s.deps, { services: s.services });
+    expect(s.deps.reporter.text().split("Deployed Swarm stack")).toHaveLength(3);
+  });
+
+  it("records the destroy", async () => {
+    const s = await live();
+    const own = { remote: () => s.manager.remote };
+    const { remaining } = await runDestroy(s.deps, { services: { own } });
+    expect(remaining.join("\n")).toContain(`${WORKFLOW}: it goes on building an image`);
+    const plan = await s.plan();
+    expect(plan.deployment.destroyedAt).toBeDefined();
+    expect(await environmentDeployed(s.deps.paths, plan)).toBe(false);
+    // And the next provision deploys it again.
+    await runProvision(s.deps, { services: s.services });
+    expect((await s.plan()).deployment.destroyedAt).toBeUndefined();
+  });
+
+  it("stores only the values the image's build needs in GitHub", async () => {
+    const plan = ownSwarmPlan();
+    const s = await project({
+      ...plan,
+      app: {
+        ...plan.app,
+        env: [...plan.app.env, { name: "VITE_SITE_NAME", secret: false, source: "user" }],
+      },
+    } as DeployPlan);
+    s.deps.env.OPSCREW_APP_ENV_FILE = "production.env";
+    await writeFile(join(s.root, "production.env"), "VITE_SITE_NAME=Shop\n");
+    const first = await runProvision(s.deps, { services: s.services });
+    const stored = [...s.github.secrets.keys()].sort();
+    expect(stored).toEqual(["OPSCREW_BUILD_ENV", "OPSCREW_BUILD_SECRETS"]);
+    expect(s.github.secrets.get("OPSCREW_BUILD_ENV")).not.toContain("SESSION_SECRET");
+
+    // A changed value alone changes no file, so nothing would build an image with it.
+    await s.git(s.root, "checkout", "main");
+    await s.git(s.root, "merge", first.branch ?? "");
+    await s.git(s.root, "push", "origin", "main");
+    built(s.github);
+    await runProvision(s.deps, { services: s.services });
+    await s.git(s.root, "checkout", "main");
+    await writeFile(join(s.root, "production.env"), "VITE_SITE_NAME=New shop\n");
+    const before = s.deps.reporter.text().length;
+    await runProvision(s.deps, { services: s.services });
+    expect(s.deps.reporter.text().slice(before)).toContain(
+      "run opscrew-deploy.yml on main in GitHub Actions",
+    );
+
+    // And destroy names what stays in GitHub.
+    const own = { remote: () => s.manager.remote };
+    const { remaining } = await runDestroy(s.deps, { services: { own } });
+    expect(remaining.join("\n")).toContain("OPSCREW_BUILD_ENV, OPSCREW_BUILD_SECRETS");
+  });
+
+  it("stops before anything changes when the manager can't pull the image", async () => {
+    const s = await project();
+    built(s.github);
+    s.manager.access = "denied";
+    const error = (await runProvision(s.deps, { services: s.services }).catch(
+      (e: unknown) => e,
+    )) as OpsCrewError;
+    expect(error.hint).toContain("docker login ghcr.io");
+    expect(s.handler.requests).toEqual([]);
+    expect(s.github.pulls).toEqual([]);
+    await expect(readFile(join(s.root, WORKFLOW), "utf8")).rejects.toThrow();
+  });
+
+  describe("with a one-time setup and a release command", () => {
+    /** `ownSwarmPlan()` whose database has its two logins, and the app a release command. */
+    const releasing = () => {
+      const plan = ownSwarmPlan();
+      return DeployPlanSchema.parse({
+        ...plan,
+        app: { ...plan.app, releaseCommand: "node migrate.js" },
+        services: plan.services.map((service) =>
+          service.kind === "postgres" ? { ...service, options: { logins: "separate" } } : service,
+        ),
+      });
+    };
+    /** The app's repository with its workflow merged and an image built, and nothing on the Swarm. */
+    async function ready(plan = releasing()) {
+      const s = await project(plan);
+      const { services } = s;
+      const { branch = "" } = await runProvision(s.deps, { services });
+      await s.git(s.root, "checkout", "main");
+      await s.git(s.root, "merge", branch);
+      await s.git(s.root, "push", "origin", "main");
+      built(s.github);
+      s.handler.requests.length = 0;
+      const provision = () => runProvision(s.deps, { services });
+      const deploys = () =>
+        s.manager.calls
+          .map(({ command }) =>
+            /^STACK_FILE='[^']*\/([^']+)'$/m.exec(command.replaceAll("'\\''", "'")),
+          )
+          .flatMap((match) => (match?.[1] === undefined ? [] : [match[1]]));
+      return { ...s, provision, deploys };
+    }
+
+    it("runs the setup, then the release command with the owner's login, then starts the app", async () => {
+      const s = await ready();
+      expect(await s.provision()).toMatchObject({ stackApplied: true });
+      expect(s.deploys()).toEqual([
+        "swarm-stack.before.yaml",
+        "swarm-stack.release.yaml",
+        "swarm-stack.yaml",
+      ]);
+      const file = (name: string) => {
+        const text = s.manager.files.get(`/srv/apps/shop/${name}`) ?? "";
+        return Object.entries(
+          (parse(text) as { services: Record<string, { environment?: object }> }).services,
+        );
+      };
+      const names = (name: string) => file(name).map(([service]) => service);
+      expect(names("swarm-stack.before.yaml")).toEqual(["db", "db-init", "release"]);
+      expect(names("swarm-stack.release.yaml")).toEqual(["release"]);
+      // Only the running command has the owner's login; at rest, and in the app, nothing has.
+      const holders = ["swarm-stack.before.yaml", "swarm-stack.release.yaml", "swarm-stack.yaml"]
+        .flatMap((name) =>
+          file(name).map(([service, spec]) => ({ at: `${name} ${service}`, spec })),
+        )
+        .filter(({ spec }) => JSON.stringify(spec).includes("app_owner"))
+        .map(({ at }) => at)
+        .filter((at) => !at.includes(" db"));
+      expect(holders).toEqual(["swarm-stack.release.yaml release"]);
+      // The approval names every file and what runs with which login.
+      const asked = s.handler.requests.find(({ kind }) => kind === "host-apply")?.details ?? "";
+      expect(asked).toContain(
+        "the release command `node migrate.js` runs once in the new image, with the login that owns the database (app_owner)",
+      );
+      expect(asked).toContain("/srv/apps/shop/swarm-stack.release.yaml");
+      // The next deploy's run is a new one, so both run again.
+      expect(s.manager.services.get("db-init")?.env.OPSCREW_RUN).toBe("1");
+      await s.provision();
+      expect(s.manager.services.get("db-init")?.env.OPSCREW_RUN).toBe("2");
+      const checks = await verifyOwnSwarmStack(s.deps, releasing(), { own: s.services.own });
+      expect(checks.filter(({ status }) => status !== "pass")).toEqual([]);
+    });
+
+    describe("that needs a companion (app.dependsOn)", () => {
+      const dependent = () => {
+        const plan = releasing();
+        const image = {
+          repository: "example/search",
+          tag: "1",
+          digest: `sha256:${"b".repeat(64)}`,
+        };
+        return DeployPlanSchema.parse({
+          ...plan,
+          app: {
+            ...plan.app,
+            dependsOn: ["search"],
+            build: {
+              builder: "own-dockerfile",
+              chosen: "auto",
+              reason: "test",
+              runtime: { language: "node", version: "22" },
+              probe: "none",
+              workdir: "/app",
+            },
+          },
+          deploy: { ...plan.deploy, strategy: "recreate" },
+          storage: { volumes: [{ name: "index", dir: "index" }] },
+          companions: [
+            {
+              name: "search",
+              image,
+              memoryMb: 128,
+              volumes: [{ volume: "index", target: "/index" }],
+            },
+            { name: "idle", image, memoryMb: 64 },
+          ],
+        });
+      };
+      const failure = async (run: Promise<unknown>) =>
+        (await run.catch((e: unknown) => e)) as OpsCrewError;
+      /** The services of the file that goes before the release command. */
+      const before = (manager: FakeSwarmManager) =>
+        Object.keys(
+          parse(manager.files.get("/srv/apps/shop/swarm-stack.before.yaml") ?? "").services,
+        );
+
+      it("starts it first, and changes one a version uses only after the command", async () => {
+        const s = await ready(dependent());
+        const marked: unknown[] = [];
+        s.manager.onDeploy = () => {
+          marked.push(s.manager.services.get("search")?.labels);
+          return undefined;
+        };
+        await s.provision();
+        expect(s.deploys()).toEqual([
+          "swarm-stack.before.yaml",
+          "swarm-stack.release.yaml",
+          "swarm-stack.yaml",
+        ]);
+        expect(before(s.manager)).toEqual(expect.arrayContaining(["db", "search", "release"]));
+        expect(before(s.manager)).not.toContain("idle");
+        expect(marked).toEqual([["opscrew.companion.new"], ["opscrew.companion.new"], []]);
+        const asked = s.handler.requests.find(({ kind }) => kind === "host-apply")?.details ?? "";
+        expect(asked).toContain(
+          "the companions the release command needs (search) start when they are missing or stopped",
+        );
+        await s.provision();
+        expect(before(s.manager)).not.toContain("search");
+        // One that someone stopped starts with this version's settings.
+        const search = s.manager.services.get("search");
+        if (search === undefined) throw new Error("no companion");
+        search.replicas = "0/0";
+        await s.provision();
+        expect(before(s.manager)).toContain("search");
+        expect(s.manager.services.get("search")?.replicas).toBe("1/1");
+      });
+
+      it("stops before the command and names one that doesn't stay up", async () => {
+        const s = await ready(dependent());
+        s.manager.restarting.add("search");
+        const first = await failure(s.provision());
+        expect(first.message).toContain(
+          "search: its container starts, but doesn't stay up for 30 seconds.",
+        );
+        expect(first.hint).not.toContain("docker service scale");
+        expect(s.deploys()).toEqual(["swarm-stack.before.yaml"]);
+        // No version uses it yet, so the fix reaches it before the command.
+        s.manager.restarting.clear();
+        await s.provision();
+        expect(before(s.manager)).toContain("search");
+        s.manager.restarting.add("search");
+        const later = await failure(s.provision());
+        expect(later.message).toContain("search: its container starts");
+        expect(before(s.manager)).not.toContain("search");
+        expect(later.hint).toContain("`docker service scale opscrew-shop_search=0`");
+      });
+
+      it("leaves it running when the command fails, and says so", async () => {
+        const s = await ready(dependent());
+        s.manager.ends.set("release", { state: "failed", exit: 3 });
+        const error = await failure(s.provision());
+        expect(error.message).toContain(
+          "The companions it needs (search) go on running, also after a first deploy",
+        );
+        expect(s.manager.services.get("search")?.replicas).toBe("1/1");
+      });
+
+      it("refuses one under a new name while the old one still writes to its folder", async () => {
+        const s = await ready(dependent());
+        await s.provision();
+        const search = s.manager.services.get("search");
+        if (search === undefined) throw new Error("no companion");
+        s.manager.services.delete("search");
+        s.manager.services.set("finder", search);
+        s.manager.calls.length = 0;
+        s.handler.requests.length = 0;
+        const error = await failure(s.provision());
+        expect(error).toMatchObject({ code: "PHASE_PRECONDITION" });
+        expect(error.message).toContain(
+          "The companion search writes to the folder index, where finder of the version before still runs.",
+        );
+        expect(error.hint).toContain("`docker service scale opscrew-shop_finder=0`");
+        expect(s.deploys()).toEqual([]);
+        expect(s.handler.requests).toEqual([]);
+        // Stopped first, as the hint says.
+        search.replicas = "0/0";
+        expect(await s.provision()).toMatchObject({ stackApplied: true });
+        expect(s.manager.services.has("finder")).toBe(false);
+      });
+    });
+
+    it("starts no new version when the release command fails, and shows its output without secrets", async () => {
+      const s = await ready();
+      await s.provision();
+      const before = s.manager.services.get("app");
+      const password = s.manager.services.get("db")?.env.OPSCREW_OWNER_PASSWORD ?? "";
+      expect(password).not.toBe("");
+      s.manager.ends.set("release", { state: "failed", exit: 3 });
+      s.manager.output.set("release", `could not log in with ${password}\ncolumn exists`);
+      s.manager.calls.length = 0;
+      const error = (await s.provision().catch((e: unknown) => e)) as OpsCrewError;
+      expect(error.message).toContain(
+        "The release command `node migrate.js` failed with exit code 3.",
+      );
+      expect(error.message).toContain("the previous one keeps serving");
+      expect(error.message).toContain("column exists");
+      expect(error.message).not.toContain(password);
+      // The stack rests again without the owner's login, and the app wasn't touched.
+      expect(s.deploys()).toEqual([
+        "swarm-stack.before.yaml",
+        "swarm-stack.release.yaml",
+        "swarm-stack.before.yaml",
+      ]);
+      expect(s.manager.services.get("release")?.env).toMatchObject({ OPSCREW_RELEASE: "skip" });
+      expect(s.manager.services.get("app")).toBe(before);
+      const drift = await runDrift(s.deps, { services: { own: s.services.own } });
+      expect(JSON.stringify(drift)).toContain("stopped before the app's new version");
+    });
+
+    it("stops a release command that doesn't end, and says so", async () => {
+      const s = await ready();
+      s.manager.ends.set("release", { state: "running", exit: 0 });
+      const error = (await s.provision().catch((e: unknown) => e)) as OpsCrewError;
+      expect(error.message).toContain("didn't finish within 60 minutes, so it was stopped");
+      expect(error.message).toContain("The app was not started.");
+      expect(s.manager.services.has("app")).toBe(false);
+    });
+
+    it("runs no release command when the one-time setup fails", async () => {
+      const s = await ready();
+      s.manager.ends.set("db-init", { state: "failed", exit: 1 });
+      s.manager.output.set("db-init", "db has event triggers");
+      await expect(s.provision()).rejects.toThrow(
+        /The one-time setup of db failed.*The app was not started\.[\s\S]*event triggers/,
+      );
+      expect(s.deploys()).toEqual(["swarm-stack.before.yaml"]);
+    });
+
+    const failure = async (run: Promise<unknown>) =>
+      (await run.then(
+        () => new Error("it went on"),
+        (e: unknown) => e,
+      )) as OpsCrewError;
+
+    it("never takes another deploy's idle `release` for its own finished command", async () => {
+      const s = await ready();
+      s.manager.ends.set("release", { state: "running", exit: 0 });
+      // Another deploy that planned the same run puts `release` at rest while this one's runs.
+      s.manager.onDeploy = (file) => {
+        const release = s.manager.services.get("release");
+        if (file !== "swarm-stack.release.yaml" || release === undefined) return undefined;
+        release.env = { OPSCREW_RELEASE: "skip", OPSCREW_RUN: release.env.OPSCREW_RUN ?? "" };
+        release.ended = { state: "complete", exit: 0 };
+        return undefined;
+      };
+      const error = await failure(s.provision());
+      expect(error.message).toContain("Another deploy of this app to your Docker Swarm started");
+      expect(s.deploys()).toEqual(["swarm-stack.before.yaml", "swarm-stack.release.yaml"]);
+      expect(s.manager.services.has("app")).toBe(false);
+    });
+
+    it("changes nothing when another deploy began while its approval waited", async () => {
+      const s = await ready();
+      await s.provision();
+      const pinned = await readOwnSwarmPin(s.deps.paths);
+      s.manager.calls.length = 0;
+      const ask = s.handler.request.bind(s.handler);
+      s.handler.request = async (request) => {
+        const setup = s.manager.services.get("db-init");
+        if (request.kind === "host-apply" && setup !== undefined) setup.env.OPSCREW_RUN = "2";
+        return ask(request);
+      };
+      const error = await failure(s.provision());
+      expect(error).toMatchObject({ code: "PHASE_PRECONDITION" });
+      expect(error.message).toContain("Another deploy of this app to your Docker Swarm started");
+      expect(s.manager.inputs("swarm-write-file")).toEqual([]);
+      expect(s.deploys()).toEqual([]);
+      expect(await readOwnSwarmPin(s.deps.paths)).toEqual(pinned);
+    });
+
+    it("never stops the release command of another deploy that still runs", async () => {
+      const s = await ready();
+      await s.provision();
+      const release = s.manager.services.get("release");
+      if (release === undefined) throw new Error("no release service");
+      release.env.OPSCREW_RELEASE = "run";
+      release.ended = { state: "running", exit: 0 };
+      s.manager.calls.length = 0;
+      const error = await failure(s.provision());
+      expect(error).toMatchObject({ code: "PHASE_PRECONDITION" });
+      expect(error.message).toContain(
+        "The release command of another deploy of this app still runs",
+      );
+      expect(error.hint).toContain("docker service scale opscrew-shop_release=0");
+      expect(s.deploys()).toEqual([]);
+      expect(s.manager.services.get("release")).toBe(release);
+    });
+
+    it("puts `release` back to rest when sending its command was cut, or says that it couldn't", async () => {
+      const s = await ready();
+      s.manager.onDeploy = (file) =>
+        file === "swarm-stack.release.yaml" ? "connection lost" : undefined;
+      const cut = await failure(s.provision());
+      expect(cut).toMatchObject({ code: "COMMAND_FAILED" });
+      expect(cut.message).toContain("could not start the release command `node migrate.js`");
+      expect(cut.message).toContain("The app was not started.");
+      expect(s.deploys()).toEqual([
+        "swarm-stack.before.yaml",
+        "swarm-stack.release.yaml",
+        "swarm-stack.before.yaml",
+      ]);
+      expect(s.manager.services.get("release")?.env.OPSCREW_RELEASE).toBe("skip");
+
+      let sent = 0;
+      s.manager.onDeploy = () => {
+        sent += 1;
+        return sent > 1 ? "connection lost" : undefined;
+      };
+      const left = await failure(s.provision());
+      expect(left.message).toContain("could not put the service `release` back to rest");
+      expect(left.hint).toContain("docker service scale opscrew-shop_release=0");
+    });
+
+    it("shows what failed on the Swarm, also when publishing fails after it", async () => {
+      const s = await ready();
+      s.manager.output.set("release", "column exists");
+      const run = () =>
+        failure(
+          provisionOwnSwarm(
+            s.deps,
+            releasing(),
+            { services: { own: s.services.own, sleep: async () => undefined } },
+            {
+              image: `ghcr.io/acme/shop@${DIGEST}`,
+              build: undefined,
+              private: false,
+              write: async () => undefined,
+              publish: async () => {
+                throw new OpsCrewError("COMMAND_FAILED", "GitHub is down.");
+              },
+            },
+          ),
+        );
+      s.manager.ends.set("release", { state: "failed", exit: 3 });
+      const release = await run();
+      expect(release.message).toContain("failed with exit code 3");
+      expect(release.message).toContain("column exists");
+      expect(s.deps.reporter.text().split("GitHub is down.")).toHaveLength(2);
+
+      s.manager.ends.clear();
+      s.manager.onDeploy = (file) => {
+        const app = s.manager.services.get("app");
+        if (file === "swarm-stack.yaml" && app !== undefined) app.update = "rollback_completed";
+        return undefined;
+      };
+      const back = (await run()).message;
+      expect(back).toContain("it doesn't run as it should");
+      expect(back).toContain("so Swarm went back to the version before. That version runs now.");
+      expect(s.deps.reporter.text().split("GitHub is down.")).toHaveLength(3);
+    });
+
+    it("names a first deploy that stopped between its stages in status and drift", async () => {
+      const s = await ready();
+      s.manager.ends.set("release", { state: "failed", exit: 3 });
+      await failure(s.provision());
+      const plan = await readArtifact("plan", s.deps.paths.files.plan);
+      expect(plan.deployment.lastApplyAt).toBeUndefined();
+      const read = await componentStatusReport(s.deps, plan, { services: s.services });
+      expect(read.lines.join("\n")).toContain("stopped before the app's new version");
+      const drift = await runDrift(s.deps, { services: { own: s.services.own } });
+      expect(JSON.stringify(drift)).toContain("stopped before the app's new version");
+    });
+  });
+});

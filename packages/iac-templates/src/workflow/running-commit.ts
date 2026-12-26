@@ -1,5 +1,6 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are shell syntax, not JavaScript templates.
 import type { DeployPlan } from "@opscrew/plan-schema";
+import { isOwnSwarmPlan, ownSwarmImageTag } from "../swarm/own";
 import { environmentName, imageSubpath, run } from "./shared";
 
 /**
@@ -32,13 +33,16 @@ const VCS_REVISION = [
  * job deploys. POSIX shell, for any runner.
  */
 export function readRunningCommit(plan: DeployPlan): string[] {
+  const environment = environmentName(plan);
+  // GitHub doesn't know what an own Docker Swarm runs: the newest version built for it counts.
+  const tag = isOwnSwarmPlan(plan) ? ownSwarmImageTag(environment) : `opscrew-${environment}`;
   return [
     "- id: running",
     "  name: Read the commit the running version was built from",
     ...run([
       `name="ghcr.io/$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')${imageSubpath(plan)}"`,
       "# One read, so the digest and the provenance are the same image's even if the label moves.",
-      `if ! inspected="$(docker buildx imagetools inspect "$name:opscrew-${environmentName(plan)}" --format '{{.Manifest.Digest}}{{"\\n"}}{{json .Provenance}}' 2> /dev/null)"; then exit 0; fi`,
+      `if ! inspected="$(docker buildx imagetools inspect "$name:${tag}" --format '{{.Manifest.Digest}}{{"\\n"}}{{json .Provenance}}' 2> /dev/null)"; then exit 0; fi`,
       `digest="$(printf '%s\\n' "$inspected" | sed -n 1p | grep -Ex 'sha256:[0-9a-f]{64}')" || exit 0`,
       "commit=\"$(printf '%s\\n' \"$inspected\" | sed 1d | tr -d '\\r\\n' | awk '",
       ...VCS_REVISION.map((line) => `  ${line}`),

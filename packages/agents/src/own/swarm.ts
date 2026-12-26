@@ -4,6 +4,8 @@ import {
   type HostFacts,
   type SwarmConfigFile,
   type SwarmHostFacts,
+  type SwarmServiceUse,
+  type SwarmServiceVersion,
   swarmStackName,
 } from "@opscrew/connector-ssh-host";
 import {
@@ -13,17 +15,26 @@ import {
   toPosixRelative,
   writeFileAtomic,
 } from "@opscrew/core";
+import { gitPlatformByCicdProvider } from "@opscrew/git-platforms";
 import {
+  COMPANION_FOLDERS_SERVICE,
+  isOwnSwarmPlan,
+  oldCompanions,
+  portainerSecretVariables,
   type RenderedSwarmStack,
   type RuntimeContext,
   renderSwarmStack,
+  SWARM_NEW_COMPANION,
+  swarmOneShots,
   swarmStackEnvKeys,
 } from "@opscrew/iac-templates";
-import { type DeployPlan, type OwnDeployTarget, webProcessOf } from "@opscrew/plan-schema";
+import { companionsOf, type DeployPlan, webProcessOf } from "@opscrew/plan-schema";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
 import { requireSwarmStack } from "../portainer/swarm";
 import { planFile } from "../runners/words";
+
+export { isOwnSwarmPlan };
 
 /**
  * `.opscrew/own-swarm.json`: the Swarm cluster and manager node that keeps the app's data,
@@ -34,19 +45,19 @@ export const OwnSwarmPinSchema = z.strictObject({
   clusterId: z.string().min(1).max(128),
   /** Swarm node ID (`docker info` → `Swarm.NodeID`): 25 lower-case letters and digits. */
   dataNodeId: z.string().regex(/^[a-z0-9]{25}$/),
+  /** The app's image the last approved deploy named; absent in a record of an earlier OpsCrew. */
+  image: z
+    .string()
+    .regex(/^[a-z0-9][a-z0-9._/:-]*@sha256:[0-9a-f]{64}$/)
+    .optional(),
+  /** Set while a deploy's first stages run, so one cut there is told from a finished one (#619). */
+  unfinished: z.literal(true).optional(),
 });
 export type OwnSwarmPin = z.output<typeof OwnSwarmPinSchema>;
 
 /** Path to `.opscrew/own-swarm.json` inside the environment's state directory. */
 export function ownSwarmPinFile(paths: Pick<ProjectPaths, "stateDir">): string {
   return join(paths.stateDir, "own-swarm.json");
-}
-
-/** True when `plan` targets the user's own Docker Swarm manager over SSH (ADR 0045). */
-export function isOwnSwarmPlan(
-  plan: Pick<DeployPlan, "target">,
-): plan is { target: OwnDeployTarget & { swarm: true } } {
-  return plan.target.provider === "own" && plan.target.swarm === true;
 }
 
 /**
@@ -246,6 +257,134 @@ export function requireOwnSwarmStack(plan: DeployPlan): void {
   requireSwarmStack(plan);
 }
 
+/**
+ * Stops when OpsCrew has no way to bring `plan`'s image to the user's own Swarm: the image comes from
+ * GitHub Container Registry, built by the environment's own workflow on GitHub Actions
+ * ({@link ownSwarmImageTag}). A plan that is promoted from another environment builds none.
+ */
+export function requireOwnSwarmDeploys(
+  plan: Pick<DeployPlan, "target" | "cicd" | "environment" | "app">,
+): void {
+  if (!isOwnSwarmPlan(plan)) return;
+  if (plan.cicd.provider !== "github-actions") {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `OpsCrew can deploy to your own Docker Swarm only from a repository on GitHub so far, and this plan is for ${gitPlatformByCicdProvider(plan.cicd.provider).displayName}. Nothing was changed.`,
+      {
+        hint: "Host the repository on GitHub, or set `server.swarm` to `no` in `opscrew interview` and run `opscrew design` again to run the app on that server with Docker Compose.",
+      },
+    );
+  }
+  const from = plan.environment?.deploySource;
+  const name = plan.environment?.name ?? "prod";
+  const key = plan.app.key === undefined ? "" : ` --app ${plan.app.key}`;
+  if ((plan.environment?.runner ?? "github") !== "github" || plan.environment?.build === "runner") {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `${name}'s workflow would run on a runner of your own, which OpsCrew doesn't set up for an environment on your own Docker Swarm yet. Nothing was changed.`,
+      {
+        hint: `Have GitHub's machines build it: run \`opscrew env set ${name}${key} --runner github\`, then the command again.`,
+      },
+    );
+  }
+  if (from?.from === "promote") {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `${name} takes the versions ${from.source} ran (\`opscrew promote\`), which OpsCrew can't do yet for an environment on your own Docker Swarm. Nothing was changed.`,
+      {
+        hint: `Have ${name} built from its branch: run \`opscrew env set ${name}${key} --from main\`, then the command again. Each version still goes live only when you run \`opscrew provision\`.`,
+      },
+    );
+  }
+}
+
+/** Where the user sees how an app on their own Docker Swarm runs. */
+export const SWARM_SHOWS =
+  "`opscrew status` and `opscrew verify` check the stack, `opscrew logs` shows its services' lines, and `docker stack ps` on the Swarm manager shows how they run.";
+
+/**
+ * Stops a command that works with the app's containers in Docker Compose, which an app on the user's
+ * own Docker Swarm has none of: `what` it does, as the end of "OpsCrew can't …", and what to do
+ * instead.
+ */
+export function refuseOnOwnSwarm(
+  plan: Pick<DeployPlan, "target" | "app">,
+  what: string,
+  hint: string,
+): void {
+  if (!isOwnSwarmPlan(plan)) return;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `${plan.app.name} runs on your own Docker Swarm, where OpsCrew can't ${what} yet. Nothing was changed.`,
+    { hint },
+  );
+}
+
+/** What design says of the services' passwords in a stack on a Docker Swarm; none without any. */
+export function swarmPasswordLines(plan: DeployPlan): string[] {
+  const { target } = plan;
+  if (!("swarm" in target) || target.swarm !== true) return [];
+  const services = [...new Set(portainerSecretVariables(plan).map(({ service }) => service))];
+  if (services.length === 0) return [];
+  return [
+    `OpsCrew can't change the password of a service (${services.join(", ")}) on a Docker Swarm yet, not even after it leaked: \`opscrew rotate <service>\` refuses there. If you need that, choose a server without Swarm.`,
+  ];
+}
+
+/** Swarm's words for the state of a service's last update, where it says more than "done". */
+export const SWARM_UPDATES: Readonly<Record<string, string>> = {
+  updating: "an update is running",
+  paused: "its last update failed and stopped half-way",
+  rollback_started: "its last update failed, and Swarm is going back to the version before",
+  rollback_paused: "its last update failed, and so did going back to the version before",
+  rollback_completed: "its last update failed, so Swarm went back to the version before",
+};
+
+/**
+ * What the services of the stack `stack` run otherwise than `approved`, the app's image in the last
+ * approved deploy, one sentence for each: another version of the app, or an update that didn't end
+ * well. `updating` names the services an update still runs for. The number of copies says none of it:
+ * after Swarm went back, every copy of the old version runs.
+ */
+export function swarmVersionDifferences(
+  stack: string,
+  versions: readonly SwarmServiceVersion[],
+  approved: string | undefined,
+): { differences: string[]; updating: string[] } {
+  const nameOf = (image: string) => image.replace(/@.*$/, "").replace(/:[^/:]*$/, "");
+  const digestOf = (image: string) => /@(sha256:[0-9a-f]{12})/.exec(image)?.[1] ?? image;
+  const differences: string[] = [];
+  const updating: string[] = [];
+  for (const { name, image, update } of versions) {
+    const service = name.slice(stack.length + 1);
+    if (update === "updating") updating.push(service);
+    const said = update === undefined || update === "updating" ? undefined : SWARM_UPDATES[update];
+    const other =
+      approved !== undefined && nameOf(image) === nameOf(approved) && image !== approved
+        ? `runs ${digestOf(image)}, not the approved ${digestOf(approved)}`
+        : undefined;
+    if (other === undefined && said === undefined) continue;
+    differences.push(
+      other === undefined
+        ? `${service}: ${said}.`
+        : `${service} ${other}${said === undefined ? "" : `: ${said}`}.`,
+    );
+  }
+  return { differences, updating };
+}
+
+/** What a deploy that stopped before the app's new version left, and the command that goes on. */
+export const SWARM_UNFINISHED =
+  "The last deploy stopped before the app's new version: in the data services, their one-time setup or the release command. What ran before goes on. `opscrew provision` does the whole deploy again.";
+
+/** The services among `all` that should run: all but those `plan`'s stack runs once. */
+export function longRunning<T extends { name: string }>(plan: DeployPlan, all: readonly T[]): T[] {
+  const once = new Set(
+    swarmOneShots(plan).map((name) => `${swarmStackName(plan.app.name)}_${name}`),
+  );
+  return all.filter(({ name }) => !once.has(name));
+}
+
 /** Parses Docker Swarm replica counts (`"1/1"`, `"2/3"`) consistently across verify and drift. */
 export function parseSwarmReplicas(
   replicas: string,
@@ -265,18 +404,24 @@ export function ownSwarmPublishedPorts(plan: DeployPlan): number[] {
 /**
  * Renders the Swarm stack for the user's own Swarm manager over SSH:
  * settings files use `configs: "file"` (`./configs/<key>`) written beside `/srv/apps/<app>/swarm-stack.yaml`,
- * and stateful services are pinned to `dataNodeId`.
+ * and stateful services are pinned to `dataNodeId`. `run` tells this deploy's one-time setups and
+ * release command from the last one's.
  */
 export function ownSwarmStack(
   plan: DeployPlan,
   ctx: Pick<RuntimeContext, "acmeEmail" | "originTls">,
   dataNodeId: string,
   image?: string,
+  run?: string,
+  /** The companions a version uses there now ({@link usedCompanions}). */
+  keptCompanions?: readonly string[],
 ): { rendered: RenderedSwarmStack; configFiles: SwarmConfigFile[]; ports: number[] } {
   const rendered = renderSwarmStack(plan, ctx, {
     configs: "file",
     dataNodeId,
     ...(image !== undefined ? { image } : {}),
+    ...(run !== undefined ? { run } : {}),
+    ...(keptCompanions !== undefined ? { keptCompanions } : {}),
   });
   const configFiles: SwarmConfigFile[] = rendered.configs.map(({ path, content }) => ({
     path,
@@ -287,6 +432,60 @@ export function ownSwarmStack(
     configFiles,
     ports: ownSwarmPublishedPorts(plan),
   };
+}
+
+/** The companions among `uses` that run and that a finished deploy started, by their plan's names. */
+export function usedCompanions(
+  plan: DeployPlan,
+  stackName: string,
+  uses: readonly SwarmServiceUse[],
+): string[] {
+  return companionsOf(plan)
+    .map(({ name }) => name)
+    .filter((name) =>
+      uses.some(
+        (use) =>
+          use.name === `${stackName}_${name}` &&
+          use.runs &&
+          !use.labels.includes(SWARM_NEW_COMPANION),
+      ),
+    );
+}
+
+/**
+ * Stops when a companion of `plan` writes to a folder that another one still writes to on the Swarm
+ * (#621), as after a change of its name. Swarm starts the new one while the old one still stops, and
+ * two database servers on one folder damage its data. Nothing was changed yet.
+ * @throws OpsCrewError `PHASE_PRECONDITION` naming both, and how to stop the old one first.
+ */
+export function requireNoOldSwarmCompanion(
+  plan: DeployPlan,
+  stackName: string,
+  uses: readonly SwarmServiceUse[],
+  rerun: string,
+): void {
+  const containers = uses.map(({ name, image, runs, writes }) => ({
+    container: name,
+    service: name.slice(stackName.length + 1),
+    image,
+    running: runs,
+    writes,
+  }));
+  const olds = oldCompanions(plan, stackName, containers).filter(
+    // It only gives new folders their owner.
+    ({ service }) => service !== COMPANION_FOLDERS_SERVICE,
+  );
+  const [old] = olds;
+  if (old === undefined) return;
+  const { service, companion, folder } = old;
+  const names = [...new Set(olds.map(({ container }) => `${container}=0`))].join(" ");
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `The companion ${companion} writes to the folder ${folder}, where ${service} of the version before still runs. Docker Swarm would start ${companion} while ${service} still stops, and two at once can damage the data. Nothing was changed.`,
+    {
+      hint: `Keep the old companion's name and folder in ${planFile(plan)}. Or stop it first on the Swarm manager, which takes it from the app until the deploy is done: \`docker service scale ${names}\`. Then run \`${rerun}\` again.`,
+    },
+  );
 }
 
 /**
@@ -345,7 +544,11 @@ export function ownSwarmStackEnv(
 ): Record<string, string> {
   const env: Record<string, string> = {};
   const missing: string[] = [];
-  const keys = [...new Set([...swarmStackEnvKeys(swarm.stack.content), ...held])].sort();
+  const files = [swarm.stages?.before, swarm.stages?.release, swarm.stack.content];
+  const named = files.flatMap((content) =>
+    content === undefined ? [] : swarmStackEnvKeys(content),
+  );
+  const keys = [...new Set([...named, ...held])].sort();
   const appNames = new Set([...values.appNames, ...Object.keys(values.app)]);
   for (const key of keys) {
     if (Object.hasOwn(values.opscrew, key)) {

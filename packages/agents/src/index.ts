@@ -34,6 +34,7 @@ export * from "./localhost";
 export * from "./logs";
 export * from "./monitoring";
 export * from "./network";
+export { isOwnSwarmPlan } from "./own/swarm";
 export * from "./portainer";
 export * from "./previews";
 export * from "./promote";

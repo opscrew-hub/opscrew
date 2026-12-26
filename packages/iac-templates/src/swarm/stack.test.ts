@@ -15,14 +15,19 @@ import {
 import { portainerTestPlan, TEST_ENV } from "../portainer-target/__fixtures__/plans";
 import type { RuntimeContext } from "../runtime";
 import { appHealthcheck } from "../runtime/healthcheck";
+import { withOwnDatabase } from "../workflow/__fixtures__/own-database";
 import { withBuild, withProcesses, withSqlite } from "../workflow/__fixtures__/plans";
 import {
   hasSwarmCaddyCapabilities,
   isSwarmStatusService,
   renderSwarmStack,
   requireSwarmStackSupport,
+  SWARM_NEW_COMPANION,
+  SWARM_RELEASE_MARK,
   SWARM_STATUS_SERVICE,
   type SwarmStackOptions,
+  swarmBeforeMinutes,
+  swarmReleaseCompanions,
   swarmStackEnvKeys,
 } from "./index";
 
@@ -53,14 +58,14 @@ function render(plan: DeployPlan, options: Partial<SwarmStackOptions> = {}) {
   return { ...rendered, doc: parse(rendered.stack.content) as SwarmDoc };
 }
 
-/** A non-web `shop` (process health check, recreate) on a Hetzner plan with Postgres. */
-function nonWebPlan(): DeployPlan {
+/** A non-web `shop` (process health check by default, recreate) on a Hetzner plan with Postgres. */
+function nonWebPlan(healthCheck: DeployPlan["app"]["healthCheck"] = { kind: "process" }) {
   const base = testPlan();
   const { port: _port, healthPath: _hp, ...restApp } = base.app;
   return noSnapshots(
     DeployPlanSchema.parse({
       ...base,
-      app: { ...restApp, healthCheck: { kind: "process" } },
+      app: { ...restApp, healthCheck },
       deploy: { ...base.deploy, strategy: "recreate" },
       dns: { provider: "none", proxied: false },
     }),
@@ -548,6 +553,231 @@ describe("renderSwarmStack", () => {
     }
   });
 
+  it("runs each service's one-time setup beside it, over the network, with nothing of its data (#619)", () => {
+    const target = {
+      ...portainerTestPlan({ web: { mode: "proxy", port: 8080 } }).target,
+      swarm: true,
+    } as DeployPlan["target"];
+    const plan = noSnapshots(
+      withServices(
+        [
+          {
+            name: "db",
+            kind: "postgres",
+            enabled: true,
+            options: { logins: "separate", extensions: ["vector"] },
+          },
+          { name: "docs", kind: "mongodb", enabled: true, options: { replicaSet: true } },
+          { name: "cache", kind: "valkey", enabled: true },
+        ],
+        { target },
+      ),
+    );
+    const { doc } = render(plan, { image: IMAGE });
+    const { "db-init": db, "docs-init": docs } = doc.services;
+    expect(Object.keys(doc.services).filter((name) => name.endsWith("-init"))).toEqual([
+      "db-init",
+      "docs-init",
+    ]);
+    expect(db).toMatchObject({
+      image: doc.services.db?.image,
+      environment: {
+        POSTGRES_PASSWORD: "${OPSCREW_DB_PASSWORD}",
+        OPSCREW_RUN: portainerImageVersion(IMAGE),
+      },
+      volumes: [{ type: "tmpfs", target: "/var/lib/postgresql/data" }],
+      healthcheck: { disable: true },
+      cap_drop: ["ALL"],
+      networks: ["internal"],
+      deploy: {
+        replicas: 1,
+        restart_policy: { condition: "none", max_attempts: 1 },
+        placement: { constraints: [`node.id == ${NODE}`] },
+      },
+    });
+    // No published port, no socket, no way out; nothing of the image's data but empty folders.
+    for (const setup of [db, docs]) {
+      expect(setup?.ports).toBeUndefined();
+      expect(setup?.volumes).toSatisfy((volumes: { type: string }[]) =>
+        volumes.every(({ type }) => type === "tmpfs"),
+      );
+    }
+    const script = (setup: Record<string, unknown> | undefined) =>
+      String((setup?.entrypoint as string[] | undefined)?.[2]).replaceAll("$$", "$");
+    // The server asks for a password at its own name: the superuser's, from the stack's variables.
+    expect(script(db)).toContain('PGPASSWORD="$POSTGRES_PASSWORD"');
+    expect(script(db)).toContain("export PGHOST=db;");
+    expect(script(db)).not.toContain("127.0.0.1");
+    expect(script(docs)).toContain("mongosh --quiet --host docs ");
+    // The app never gets the superuser's or the owner's password.
+    const app = JSON.stringify(doc.services.app);
+    expect(app).not.toContain("OPSCREW_DB_PASSWORD");
+    expect(app).not.toMatch(/OWNER_PASSWORD/);
+  });
+
+  it("gives the user's own Swarm the files that go first, and the owner's login to the release command alone (#619)", () => {
+    const target = {
+      provider: "own",
+      mode: "vps-compose",
+      arch: "amd64",
+      access: "public",
+      swarm: true,
+    } as DeployPlan["target"];
+    const plain = noSnapshots(
+      withServices(
+        [
+          { name: "db", kind: "postgres", enabled: true, options: { logins: "separate" } },
+          { name: "cache", kind: "valkey", enabled: true },
+        ],
+        { target },
+      ),
+    );
+    const plan = DeployPlanSchema.parse({
+      ...plain,
+      app: { ...plain.app, releaseCommand: "bin/migrate --all" },
+      processes: {
+        ...plain.processes,
+        workers: [{ name: "mail", command: "node w.js", count: 1, source: "user" }],
+      },
+    });
+    const { stack, stages, doc } = render(plan, { image: IMAGE, run: "7" });
+    const before = parse(stages?.before ?? "") as SwarmDoc;
+    const release = parse(stages?.release ?? "") as SwarmDoc;
+
+    // The app, its worker and Caddy aren't named in a file that goes first: they stay as they run.
+    expect(Object.keys(before.services).sort()).toEqual(["cache", "db", "db-init", "release"]);
+    expect(Object.keys(release.services)).toEqual(["release"]);
+    for (const name of Object.keys(before.services)) {
+      expect(before.services[name], name).toEqual(doc.services[name]);
+    }
+    // Each file has what its services name, and nothing else.
+    expect(Object.keys(before.networks)).toEqual(["internal"]);
+    for (const name of Object.keys(before.volumes ?? {})) {
+      expect(JSON.stringify(before.services), name).toContain(`"${name}:`);
+    }
+    expect(release).not.toHaveProperty("volumes");
+    expect(stages?.before).not.toContain("--prune");
+    expect(stages?.release).not.toContain("--prune");
+    expect(stack.content).toContain("--prune");
+
+    // At rest: another image, nothing to run, no password.
+    expect(doc.services.release).toMatchObject({
+      image: IMAGES.curl.ref,
+      entrypoint: ["/bin/true"],
+      environment: { OPSCREW_RELEASE: "skip", OPSCREW_RUN: "7" },
+    });
+    expect(JSON.stringify(doc.services.release)).not.toContain("PASSWORD");
+    // Running: the new image with the app's environment, the owner's login instead of the app's.
+    const running = release.services.release;
+    expect(running).toMatchObject({
+      image: IMAGE,
+      environment: { OPSCREW_RELEASE: "run", OPSCREW_RUN: "7" },
+      healthcheck: { disable: true },
+      cap_drop: ["ALL"],
+      networks: ["edge", "internal"],
+      deploy: { replicas: 1, restart_policy: { condition: "none", max_attempts: 1 } },
+    });
+    expect(running?.ports).toBeUndefined();
+    expect(running?.command).toEqual(["bin/migrate", "--all"]);
+    const url = (service: Record<string, unknown> | undefined) =>
+      String((service?.environment as Record<string, string> | undefined)?.DATABASE_URL);
+    expect(url(running)).toContain("app_owner");
+    // The app's own address comes from its environment file, with the login it always runs with.
+    expect(url(doc.services.app)).toBe("${DATABASE_URL}");
+    for (const [name, service] of Object.entries(doc.services)) {
+      if (name === "db" || name === "db-init") continue;
+      expect(JSON.stringify(service), name).not.toMatch(/OWNER_PASSWORD|app_owner/);
+    }
+    // In Portainer the deploy workflow makes the stages, from the one file the plan binds: at rest
+    // too, with the running release in a comment.
+    const portainer = DeployPlanSchema.parse({
+      ...swarmPlan({ web: { mode: "caddy" }, releaseCommand: "bin/migrate --all" }),
+      services: plan.services,
+    });
+    const inPortainer = render(portainer);
+    expect(inPortainer.stages).toBeUndefined();
+    expect(inPortainer.doc.services.release).toMatchObject({
+      image: IMAGES.curl.ref,
+      environment: { OPSCREW_RELEASE: "skip", OPSCREW_RUN: "__OPSCREW_DEPLOY_RUN__" },
+    });
+    const comment = inPortainer.stack.content
+      .split("\n")
+      .filter((line) => line.startsWith(SWARM_RELEASE_MARK))
+      .map((line) => line.slice(SWARM_RELEASE_MARK.length));
+    const commented = (parse(`services:\n${comment.join("\n")}\n`) as SwarmDoc).services.release;
+    expect(commented).toMatchObject({
+      image: "__OPSCREW_APP_IMAGE__",
+      environment: { OPSCREW_RELEASE: "run", OPSCREW_RUN: "__OPSCREW_DEPLOY_RUN__" },
+      deploy: { restart_policy: { condition: "none", max_attempts: 1 } },
+    });
+    expect(url(commented)).toContain("app_owner");
+    // Neither a setup nor a command: the one file it always was.
+    const cacheOnly = noSnapshots(
+      withServices([{ name: "cache", kind: "valkey", enabled: true }], { target }),
+    );
+    expect(render(cacheOnly).stages).toBeUndefined();
+    expect(render(cacheOnly, { run: "7" }).stack).toEqual(render(cacheOnly).stack);
+  });
+
+  it("starts the companions the release command needs before it, but none a version uses (#619)", () => {
+    const base = withBuild(
+      swarmPlan({ postgres: false, releaseCommand: "bin/migrate" }),
+      "railpack",
+    );
+    const own = withOwnDatabase(base, {
+      deploy: { snapshots: false },
+      volumes: [
+        { name: "pgdata", dir: "pgdata" },
+        { name: "scratch", dir: "scratch" },
+      ],
+    });
+    const plan = DeployPlanSchema.parse({
+      ...own,
+      target: {
+        provider: "own",
+        mode: "vps-compose",
+        arch: "amd64",
+        access: "public",
+        swarm: true,
+      },
+      // It needs `pg` itself.
+      app: { ...own.app, dependsOn: ["indexer"] },
+    });
+    expect(swarmReleaseCompanions(plan)).toEqual(["pg", "indexer"]);
+    expect(swarmBeforeMinutes(plan)).toBe(30);
+    const { stages, doc } = render(plan, { image: IMAGE, run: "7" });
+    const before = parse(stages?.before ?? "") as SwarmDoc;
+    // Together with what gives their folders an owner; `idle` waits for the new version.
+    expect(Object.keys(before.services).sort()).toEqual([
+      "companion_folders",
+      "indexer",
+      "pg",
+      "release",
+    ]);
+    const { pg } = before.services;
+    // Nothing else tells it from the version's own.
+    const labels = { [SWARM_NEW_COMPANION]: "true" };
+    expect(pg).toEqual({
+      ...doc.services.pg,
+      deploy: { ...(doc.services.pg?.deploy as object), labels },
+    });
+    // Once the version runs, nothing marks them.
+    expect(JSON.stringify(doc)).not.toContain(SWARM_NEW_COMPANION);
+
+    const names = (keptCompanions: string[]) => {
+      const kept = render(plan, { image: IMAGE, run: "7", keptCompanions });
+      expect(kept.stack).toEqual(render(plan, { image: IMAGE, run: "7" }).stack);
+      return Object.keys((parse(kept.stages?.before ?? "") as SwarmDoc).services).sort();
+    };
+    expect(names(["pg"])).toEqual(["companion_folders", "indexer", "release"]);
+    expect(names(["pg", "indexer"])).toEqual(["release"]);
+    // Without a release command nothing of it.
+    const { releaseCommand: _command, ...app } = plan.app;
+    const plain = DeployPlanSchema.parse({ ...plan, app });
+    expect(swarmReleaseCompanions(plain)).toEqual([]);
+    expect(render(plain, { image: IMAGE, run: "7" }).stages).toBeUndefined();
+  });
+
   it("refuses each plan feature a Swarm stack does not do yet, naming it, rather than leaving it out", () => {
     const PROXY_TARGET = portainerTestPlan({ web: { mode: "proxy", port: 8080 } }).target;
     /** The render's refusal, which the check before any render gives too ("rendered" for none). */
@@ -573,31 +803,39 @@ describe("renderSwarmStack", () => {
       expect(checked).toBe("rendered");
       return checked;
     };
-    expect(refusal(swarmPlan({ releaseCommand: "bin/migrate" }))).toMatch(
-      /cannot deploy shop to a Docker Swarm yet: it uses a release command/,
+    // Portainer's deploy workflow learns on the site whether the command has ended.
+    expect(refusal(swarmPlan({ releaseCommand: "bin/migrate" }))).toBe("rendered");
+    const unreachable = DeployPlanSchema.parse({
+      ...swarmPlan({ web: { mode: "proxy", port: 8080 }, releaseCommand: "bin/migrate" }),
+      dns: { provider: "none", proxied: false },
+    });
+    expect(refusal(unreachable)).toMatch(
+      /cannot deploy shop to a Docker Swarm yet: it uses a release command \(app\.releaseCommand\) and no site that GitHub can reach/,
     );
-    // The way through: the migrations in the app's start command, or a host without Swarm.
-    expect(() =>
-      requireSwarmStackSupport(swarmPlan({ releaseCommand: "bin/migrate" }), {}),
-    ).toThrow(
+    expect(() => requireSwarmStackSupport(unreachable, {})).toThrow(
       expect.objectContaining({
         hint: expect.stringMatching(
-          /run the migrations in the app's start command instead of app\.releaseCommand .*; or deploy it to a server or a Docker host without Swarm\.$/,
+          /give the app a domain that answers on the internet .*, or run the migrations in the app's start command instead of app\.releaseCommand .*; or deploy it to a server or a Docker host without Swarm\.$/,
         ),
       }),
     );
+    // A worker with the name of a service's setup would take its place in the stack.
+    const named = withServices(
+      [{ name: "docs", kind: "mongodb", enabled: true, options: { replicaSet: true } }],
+      { target: { ...PROXY_TARGET, swarm: true } as DeployPlan["target"] },
+    );
+    expect(refusal(noSnapshots(named))).toBe("rendered");
     expect(
       refusal(
-        noSnapshots(
-          withServices(
-            [{ name: "docs", kind: "mongodb", enabled: true, options: { replicaSet: true } }],
-            {
-              target: PROXY_TARGET,
-            },
-          ),
-        ),
+        noSnapshots({
+          ...named,
+          processes: {
+            ...named.processes,
+            workers: [{ name: "docs-init", command: "node w.js", count: 1, source: "user" }],
+          },
+        } as DeployPlan),
       ),
-    ).toMatch(/MongoDB docs's one-time setup/);
+    ).toMatch(/the name docs-init, which the stack gives a service's one-time setup/);
     expect(
       refusal(
         noSnapshots(
@@ -696,6 +934,63 @@ describe("the app's health check on a Swarm", () => {
       expect(healthcheckOf(builtPlan("generated-dockerfile", language, "none"))).toBeUndefined();
     },
   );
+
+  it("checks an app without a web process by its command, as Compose does", () => {
+    const check = (healthCheck: DeployPlan["app"]["healthCheck"]) => {
+      const { doc } = render(nonWebPlan(healthCheck), { web: { mode: "none" } });
+      return doc.services.app?.healthcheck;
+    };
+    expect(check({ kind: "command", command: "node check.js" })).toEqual({
+      test: ["CMD", "node", "check.js"],
+      interval: "30s",
+      timeout: "10s",
+      retries: 3,
+      start_period: "60s",
+    });
+    expect(
+      check({ kind: "command", command: 'test "$READY" = 1', startPeriodSeconds: 300 }),
+    ).toMatchObject({
+      test: ["CMD", "sh", "-c", 'test "$$READY" = 1'],
+      start_period: "300s",
+    });
+    // Not the image's own either, as in Compose: the user chose to look at the process alone.
+    expect(check({ kind: "process" })).toEqual({ disable: true });
+  });
+
+  it("goes back by itself when an app without a web process fails, the old copy stopped first", () => {
+    for (const check of [
+      { kind: "process" },
+      { kind: "command", command: "node check.js" },
+    ] as const) {
+      const { doc } = render(nonWebPlan(check), { web: { mode: "none" } });
+      expect(doc.services.app?.deploy).toMatchObject({
+        replicas: 1,
+        update_config: { order: "stop-first", failure_action: "rollback", monitor: "30s" },
+        rollback_config: { parallelism: 1, order: "stop-first" },
+      });
+    }
+  });
+
+  it("lets the workers and cron go back by themselves too, never two of what stops first", () => {
+    const processes = {
+      workers: [{ name: "worker", command: "bin/jobs", count: 2 }],
+      cron: [{ name: "nightly", schedule: "0 3 * * *", command: "bin/nightly" }],
+    };
+    const web = swarmPlan();
+    const files = withSqlite(withBuild(web, "railpack"), { dir: "data" });
+    for (const [plan, name, order] of [
+      [web, "worker", "start-first"],
+      [web, "cron", "stop-first"],
+      [files, "worker", "stop-first"],
+      [files, "cron", "stop-first"],
+    ] as const) {
+      const { doc } = render(withProcesses(plan, processes));
+      expect(doc.services[name]?.deploy, `${name} ${order}`).toMatchObject({
+        update_config: { parallelism: 1, order, failure_action: "rollback", monitor: "30s" },
+        rollback_config: { parallelism: 1, order },
+      });
+    }
+  });
 
   it("asks the user's own image with wget or curl, unless the plan names a probe", () => {
     const today = {

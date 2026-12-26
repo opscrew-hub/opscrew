@@ -194,6 +194,10 @@ app:
   before the command, and so is the app's container, which then waits for the command. The app is
   down meanwhile. When the command fails, OpsCrew writes the previous version back, and that one
   starts again.
+- **On a [Docker Swarm](docker-swarm.md#migrations-and-one-time-setups),** in your Portainer or your
+  own, a companion that a version uses stays as it is until the command is done, as on a server. The
+  missing ones start together, not one after the other: Swarm starts one again that needs another
+  until that one is up.
 - **Without `app.releaseCommand`** the setting changes nothing: the companions are always up before
   the new version starts on a server and on your computer. On Portainer the app itself does not wait
   for them.
@@ -218,6 +222,14 @@ two companions swap folders.
   on running beside the new one. Keep the companion's name there. If you must change it, stop the
   app's stack in Portainer first, remove the old companion's container under **Containers**, and
   only then merge the change.
+- **On a Docker Swarm,** the new one would start while the old one still stops, so the deploy stops
+  before it changes anything. Keep the companion's name, or stop the old one first:
+  - in your Portainer, with two deploys: one without the companion and without `app.releaseCommand`
+    and `app.dependsOn`, then one with the new name;
+  - on your own Swarm, with `docker service scale opscrew-<app>_<old name>=0` on the manager, then
+    `npx opscrew provision`.
+
+  Either way the app is without the companion until the new one is up.
 
 ## Supported targets
 

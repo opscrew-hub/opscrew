@@ -142,6 +142,38 @@ describe("promote", () => {
     expect(await recordedPromotion(world.deps.paths)).toBeUndefined();
   });
 
+  it("promotes neither to nor from an environment on the user's own Swarm (#619)", async () => {
+    const world = await promoteWorld();
+    const onSwarm = (plan: typeof world.prodPlan) =>
+      DeployPlanSchema.parse({
+        ...plan,
+        target: {
+          provider: "own",
+          mode: "vps-compose",
+          arch: "amd64",
+          access: "public",
+          swarm: true,
+        },
+        dns: { ...plan.dns, proxied: false },
+        deploy: { ...plan.deploy, snapshots: false },
+      });
+    const run = () => failure(promote(world.deps, { target: "prod", services: world.services }));
+    await world.writePlan("prod", onSwarm(world.prodPlan));
+    const to = await run();
+    expect(to.message).toContain(
+      "which OpsCrew can't do yet for an environment on your own Docker",
+    );
+    expect(to.hint).toContain("opscrew env set prod --from main");
+
+    await world.writePlan("prod", world.prodPlan);
+    await world.writePlan("staging", onSwarm(world.stagingPlan));
+    const from = await run();
+    expect(from.message).toContain("staging runs on your own Docker Swarm");
+    expect(from.message).toContain("Nothing was");
+    expect(world.handler.requests).toEqual([]);
+    expect(world.github.dispatches).toEqual([]);
+  });
+
   it("rolls back to the target's previous image the same way, with the same checks and approval", async () => {
     const world = await promoteWorld();
 
@@ -467,7 +499,7 @@ describe("promote", () => {
         "The image was built from the branch main, not from develop, the branch whose pushes build the images this environment is promoted with. Nothing was deployed.",
       );
       expect(error.hint).toBe(
-        "OpsCrew promotes only images acme/shop's deploy workflow built from develop. Promote the image another environment runs, built by a push or a run started by hand on develop.",
+        "OpsCrew promotes only an image built from develop by a GitHub Actions run of acme/shop, started by a push or by hand. Promote the image another environment runs.",
       );
       expect(world.handler.requests).toEqual([]);
       expect(world.github.dispatches).toEqual([]);

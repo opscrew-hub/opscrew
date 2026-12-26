@@ -4,10 +4,12 @@
  * they hold no data a snapshot could copy. A switch to PostgreSQL's own logins made before any
  * deploy reads it, so that it does not stop on a snapshot of a database that never ran.
  */
+import { swarmStackName } from "@opscrew/connector-ssh-host";
 import { OpsCrewError } from "@opscrew/core";
 import { localComposeProject, shellQuote, snapshotParts } from "@opscrew/iac-templates";
 import { isCloudTarget } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
+import { isOwnSwarmPlan } from "../own/swarm";
 import { hasDeployment, serverWords } from "../shared/server-address";
 import { serverShell } from "../status/servers";
 import { dataServers, READ_TIMEOUT_MS } from "./hosts";
@@ -45,16 +47,17 @@ async function localDocker(deps: PhaseDeps, args: string[]): Promise<string[]> {
 /**
  * The command that prints `data <service>` for each of `names` with a container, a data volume or
  * a data folder on the server of the app `app` (read-only). A data folder it can't look into counts
- * as data.
+ * as data. `project` is what its volumes' names start with: a Docker Swarm's stack, which has no
+ * Compose project and no data folder.
  */
-function dataCommand(app: string, names: readonly string[]): string {
-  const project = `--filter label=com.docker.compose.project=${app}`;
+function dataCommand(app: string, names: readonly string[], project = app): string {
+  const compose = `--filter label=com.docker.compose.project=${app}`;
   const folder = `/srv/data/${app}`;
   return [
     'volumes="$(docker volume ls -q)" || exit 1',
     `for s in ${names.map(shellQuote).join(" ")}; do`,
-    `  ids="$(docker ps -aq ${project} --filter "label=com.docker.compose.service=$s")" || exit 1`,
-    `  if [ -n "$ids" ] || [ -e ${folder}/"$s" ] || { [ -e ${folder} ] && [ ! -x ${folder} ]; } || printf '%s\\n' "$volumes" | grep -q "^${app}_$s"_; then echo "data $s"; fi`,
+    `  ids="$(docker ps -aq ${compose} --filter "label=com.docker.compose.service=$s")" || exit 1`,
+    `  if [ -n "$ids" ] || [ -e ${folder}/"$s" ] || { [ -e ${folder} ] && [ ! -x ${folder} ]; } || printf '%s\\n' "$volumes" | grep -q "^${project}_$s"_; then echo "data $s"; fi`,
     "done",
   ].join("\n");
 }
@@ -116,6 +119,7 @@ export async function neverRan(
       ),
     );
   }
+  const project = isOwnSwarmPlan(plan) ? swarmStackName(plan.app.name) : plan.app.name;
   const ran = new Set<string>();
   const probed: string[] = [];
   for (const server of dataServers(plan)) {
@@ -126,7 +130,7 @@ export async function neverRan(
     probed.push(...here);
     const { docker, login } = await serverShell(deps, plan, server, services);
     deps.redactor.addName(login.host, "server-address");
-    const result = await docker.run(dataCommand(plan.app.name, here), {
+    const result = await docker.run(dataCommand(plan.app.name, here, project), {
       timeoutMs: READ_TIMEOUT_MS,
     });
     if (result.exitCode !== 0) {

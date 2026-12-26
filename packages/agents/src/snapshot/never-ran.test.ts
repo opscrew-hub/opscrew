@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { FakeComputer, localPlan, localProject } from "../localhost/__fixtures__/computer";
 import { recordOwnServer } from "../shared";
-import { OWN_IPV4, ownPlan, portainerPlan, testPlan } from "../testing";
+import { OWN_IPV4, ownPlan, ownSwarmPlan, portainerPlan, testPlan } from "../testing";
 import { portainerWorld } from "./__fixtures__/portainer";
 import { SH_AVAILABLE } from "./__fixtures__/server";
 import { snapshotWorld, stagingPlan } from "./__fixtures__/world";
@@ -17,6 +17,24 @@ describe.skipIf(!SH_AVAILABLE)("which switching databases never ran (047)", () =
     expect(command).toContain("[ -e /srv/data/");
     // Read wherever the app's folder is or not: no `cd` into it first.
     expect(command).not.toMatch(/^cd /);
+  });
+
+  it("on the user's own Docker Swarm: reads the volumes of the app's stack (#619)", async () => {
+    const world = await snapshotWorld(
+      stagingPlan([{ kind: "postgres", name: "db" }], {
+        base: { ...ownSwarmPlan(), services: [] },
+      }),
+    );
+    await recordOwnServer(world.deps.paths, {
+      host: OWN_IPV4,
+      port: 22,
+      user: "alice",
+      agent: true,
+      reachable: true,
+    });
+    await neverRan(world.deps, ["db"], world.services);
+    const command = world.servers.app?.commands.find((one) => one.includes("docker volume ls"));
+    expect(command).toMatch(/grep -q "\^opscrew-[a-z-]+_\$s"_/);
   });
 
   it("on a cloud server whose infrastructure was never applied: never ran, with no server reached", async () => {

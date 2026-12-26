@@ -58,6 +58,7 @@ import { privateAddress } from "../runtime/network";
 import { shellQuote } from "../runtime/services";
 import { artefactsFolder, runtimeDir } from "../runtime-dir";
 import { siteEnvSecret } from "../serverless/site";
+import { isOwnSwarmPlan } from "../swarm/own";
 import { sshHostname, tunnelMode } from "../tunnel";
 import type { RenderedFile } from "../types";
 import { agentUploadEnv, agentUploadLines, WITH_RUN_ID } from "./agent";
@@ -106,6 +107,7 @@ import { afterDeployJobs, deployJob, jobsBeforeDeploy } from "./jobs";
 import { linuxGsmCheckScript } from "./linuxgsm";
 import { moveLongRuns, runsFromFile, STEP_SCRIPTS_FOLDER } from "./long-runs";
 import { closedPagePath } from "./maintenance";
+import { renderOwnSwarmWorkflow } from "./own-swarm";
 import { inFolder, pushPaths } from "./paths";
 import { unpaused } from "./pause";
 import {
@@ -247,7 +249,12 @@ export {
   PORTAINER_DEPLOY_SECRETS,
   PORTAINER_DEPLOY_SECRETS_NEW,
   portainerHealthUrl,
+  portainerStagesWhen,
 } from "./portainer";
+export {
+  deploysInStages,
+  PORTAINER_STAGE_MARK,
+} from "./portainer-stages";
 export { copyServerEnvSecrets, serverDeploySecrets, standbysPublished } from "./servers";
 export {
   buildRunner,
@@ -2607,6 +2614,7 @@ export function deploySecretNamesFor(plan: DeployPlan): string[] {
     const cloudflare = plan.target.redeploy === "cloudflare";
     return [...build, ...(cloudflare ? Object.values(PORTAINER_DEPLOY_SECRETS) : [])];
   }
+  if (isOwnSwarmPlan(plan)) return build;
   const tunnel = tunnelMode(plan);
   const connection = deploysInPlace(plan)
     ? []
@@ -2766,6 +2774,7 @@ export function renderWorkflowFiles(
         : renderHostingWorkflow(plan, ctx),
     ];
   if (plan.target.provider === "portainer") return [renderPortainerWorkflow(plan, ctx)];
+  if (isOwnSwarmPlan(plan)) return [renderOwnSwarmWorkflow(plan, ctx)];
   return renderVpsFiles(plan, ctx, true);
 }
 

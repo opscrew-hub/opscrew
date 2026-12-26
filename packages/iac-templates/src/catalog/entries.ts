@@ -14,6 +14,7 @@ import {
   type DeployPlan,
   DeviceNameSchema,
   type PlanService,
+  type PostgresExtension,
   poolerName,
   postgresExtensions,
   postgresLogins,
@@ -22,6 +23,7 @@ import {
 import { appServerOf, placedReplica } from "../runtime/move";
 import { privateAddress } from "../runtime/network";
 import { shellQuote } from "../runtime/services";
+import { onSwarm } from "../swarm/own";
 import { planFilePath } from "../workflow/shared";
 import type { ServiceInitStep } from "../workflow/switch";
 import { POOLER_PORT } from "./pooler";
@@ -370,28 +372,57 @@ export const POSTGRES_LOGINS: { secrets: GeneratedSecret[]; rotation: SecretRota
 const LOOPBACK = "127.0.0.1";
 
 /**
+ * On a Docker Swarm, whether the PostgreSQL that answers at `host` runs the setup container's own
+ * image: the same version and build, and each of `extensions` at the version this image ships. The
+ * container before it still answers while the new image is pulled, and what an old image says of its
+ * extensions must not count as done.
+ */
+function postgresReady(host: string, extensions: readonly PostgresExtension[]): string {
+  const ask = (sql: string) => `"$(psql -X -At -w -h ${host} -U app -d app -c ${shellQuote(sql)})"`;
+  return [
+    'export PGPASSWORD="$POSTGRES_PASSWORD"',
+    // `postgres (PostgreSQL) 17.6 (Debian …)`, which the server says as `PostgreSQL 17.6 (Debian …) on …`.
+    `mine="$(postgres --version | sed 's/^postgres (PostgreSQL) /PostgreSQL /')"`,
+    `case ${ask("select version()")} in "$mine on "*) ;; *) exit 1 ;; esac`,
+    // Where the Debian and the Alpine images keep an extension's version.
+    ...extensions.map(
+      (name) =>
+        `[ ${ask(`select default_version from pg_available_extensions where name = '${name}'`)} = "$(cat /usr/share/postgresql/*/extension/${name}.control /usr/local/share/postgresql/extension/${name}.control 2> /dev/null | sed -n "s/^default_version *= *'\\(.*\\)'.*/\\1/p")" ] || exit 1`,
+    ),
+  ].join("; ");
+}
+
+/**
  * PostgreSQL's one-time setup (045 extensions + 047 separate logins):
  * - With `options.extensions`: checks collation version & installed extensions, reindexing and
  *   refreshing collation when switching libc (Alpine -> Debian) and creating each extension as the
  *   superuser before migrations.
  * - With `logins: separate`: creates the two logins, moves owners and grants rights in one
  *   transaction (`loginsSetup`), unless its check finds them in place.
- * Runs over the container's socket on servers/localhost, or over {@link LOOPBACK} in a Portainer
- * stack's `<service>-init` container.
+ * Runs over the container's socket on servers/localhost, over {@link LOOPBACK} in a Portainer
+ * stack's `<service>-init` container, and on a Docker Swarm, where that container has only the
+ * network, at the service's name, which asks for the superuser's password.
  */
 function postgresInit(ctx: ServiceContext): ServiceInitStep[] {
   const extensions = postgresExtensions(ctx.service);
   const logins = postgresLogins(ctx.service);
   const replica = placedReplica(ctx.plan, ctx.service) !== undefined;
   if (!logins && extensions.length === 0 && !replica) return [];
-  const portainer = ctx.plan.target.provider === "portainer";
-  const host = portainer ? LOOPBACK : undefined;
-  const prefix = portainer ? `export PGHOST=${LOOPBACK}; ` : "";
+  const swarm = onSwarm(ctx.plan);
+  const host = swarm
+    ? ctx.service.name
+    : ctx.plan.target.provider === "portainer"
+      ? LOOPBACK
+      : undefined;
+  const login = swarm ? 'export PGPASSWORD="$POSTGRES_PASSWORD"; ' : "";
+  const prefix = host === undefined ? "" : `${login}export PGHOST=${host}; `;
+  const ready = swarm ? { ready: sh(postgresReady(ctx.service.name, extensions)) } : {};
   const steps: ServiceInitStep[] = [];
   if (extensions.length > 0) {
     steps.push({
       service: ctx.service.name,
-      check: sh(extensionsCheck(extensions, host)),
+      ...ready,
+      check: sh(`${login}${extensionsCheck(extensions, host)}`),
       run: sh(
         `${prefix}${extensionsSetup(ctx.service.name, extensions, { guardEventTriggers: logins })}`,
       ),
@@ -399,7 +430,8 @@ function postgresInit(ctx: ServiceContext): ServiceInitStep[] {
     if (extensions.includes("vector")) {
       steps.push({
         service: ctx.service.name,
-        check: sh(extensionsUpdateCheck(["vector"], host)),
+        ...ready,
+        check: sh(`${login}${extensionsUpdateCheck(["vector"], host)}`),
         run: sh(
           `${prefix}${extensionsUpdate(ctx.service.name, ["vector"], { guardEventTriggers: logins }, host)}`,
         ),
@@ -409,7 +441,8 @@ function postgresInit(ctx: ServiceContext): ServiceInitStep[] {
   if (logins) {
     steps.push({
       service: ctx.service.name,
-      check: sh(loginsCheck(host)),
+      ...ready,
+      check: sh(`${login}${loginsCheck(host)}`),
       run: sh(`${prefix}${loginsSetup(ctx.service.name)}`),
     });
   }
@@ -1108,13 +1141,13 @@ function mongoCommand(ctx: ServiceContext): string[] {
  * service's own start writes and a rotation rewrites (a server runs the steps in that container),
  * or, where the file isn't (a Portainer stack's `<service>-init` container, which shares only the
  * service's network), the stack's variable. Its bash reads either, so the password is in no
- * repository file and no log.
+ * repository file and no log. On a Docker Swarm the setup's container reaches the service at `host`.
  */
-function mongosh(script: string): string[] {
+function mongosh(script: string, host?: string): string[] {
   return [
     "bash",
     "-c",
-    `mongosh --quiet -u "$MONGO_INITDB_ROOT_USERNAME" -p "$(cat ${PASSWORD_FILE} 2> /dev/null || printf %s "$MONGO_INITDB_ROOT_PASSWORD")" --authenticationDatabase admin --eval '${script}'`,
+    `mongosh --quiet${host === undefined ? "" : ` --host ${host}`} -u "$MONGO_INITDB_ROOT_USERNAME" -p "$(cat ${PASSWORD_FILE} 2> /dev/null || printf %s "$MONGO_INITDB_ROOT_PASSWORD")" --authenticationDatabase admin --eval '${script}'`,
   ];
 }
 
@@ -1126,12 +1159,16 @@ function mongosh(script: string): string[] {
 function mongoInit(ctx: ServiceContext): ServiceInitStep[] {
   if (!replicaSet(ctx)) return [];
   const member = `${serviceHost(ctx)}:27017`;
+  const host = onSwarm(ctx.plan) ? ctx.service.name : undefined;
+  const ping = ["--quiet", "--eval", "db.adminCommand('ping').ok"];
   return [
     {
       service: ctx.service.name,
-      check: mongosh("rs.status().ok"),
+      ...(host === undefined ? {} : { ready: ["mongosh", "--host", host, ...ping] }),
+      check: mongosh("rs.status().ok", host),
       run: mongosh(
         `rs.initiate({ _id: "${REPLICA_SET}", members: [{ _id: 0, host: "${member}" }] }); for (let i = 0; i < 60 && !db.hello().isWritablePrimary; i++) sleep(500)`,
+        host,
       ),
     },
   ];

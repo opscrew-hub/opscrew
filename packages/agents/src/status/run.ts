@@ -3,6 +3,7 @@ import type { ManagedCloudStatusSummary, RemoteExec } from "@opscrew/contracts";
 import { errorText, isUserFacingError, OpsCrewError } from "@opscrew/core";
 import {
   homeMode,
+  isOwnSwarmPlan,
   portainerStackName,
   portainerTarget,
   publishedOnNetwork,
@@ -74,6 +75,7 @@ import { monitoringStatusReport } from "./monitoring";
 import { networkStatusLines, type UnpublishedPort } from "./network";
 import { readOriginRenewal } from "./origin-renewal";
 import { otherAppsLines, secondAppPortsLines } from "./other-apps";
+import { ownSwarmStatusReport } from "./own-swarm";
 import { promotionStatusReport } from "./promotion";
 import { replicaStatusLines } from "./replica";
 import {
@@ -389,6 +391,7 @@ export async function componentStatusReport(
       : await checkStateReport(deps, plan, options.services?.github);
     return { ...rest, ...cloud, lines: joinBlocks(cloud.lines, rest.lines) };
   }
+  if (isOwnSwarmPlan(plan)) return ownSwarmStatusReport(deps, plan, options);
   return serverStatusReport(deps, plan, options);
 }
 

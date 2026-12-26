@@ -179,14 +179,15 @@ describe("renderWorkflow for a Portainer target", () => {
           )
           .replaceAll(`within ${attempts / 6} minutes`, "within 25 minutes"),
       );
-      // A Swarm's release command is another feature's (#619).
+      // On a Swarm the command has a stage of its own, before the wait for the new version (#619).
       const swarm = (plan: typeof release) => ({
         ...plan,
         target: { ...plan.target, swarm: true } as typeof plan.target,
       });
-      expect(renderWorkflow(swarm(release), ctx).content).toBe(
-        renderWorkflow(swarm(without), ctx).content,
-      );
+      expect(renderWorkflow(swarm(without), ctx).content).not.toContain("- id: before");
+      const staged = renderWorkflow(swarm(release), ctx).content;
+      expect(staged).toContain("- id: before");
+      expect(staged).toContain(`$(seq 1 ${attempts})`);
     }
   });
 

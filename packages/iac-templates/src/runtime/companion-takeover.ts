@@ -9,6 +9,9 @@
  * - In the deploy's own step the old one stops first ({@link takeoverLines}). It stays, stopped,
  *   until the next deploy, and starts again in the new one's place when this deploy fails
  *   ({@link takenBackLines}).
+ * - A Docker Swarm starts the new one while the old one still stops, so a deploy there refuses
+ *   first: `requireNoOldSwarmCompanion` (agents) on the user's own, `renamedCompanionLines` in
+ *   Portainer.
  */
 import { companionsOf, type DeployPlan, storageVolumeKey } from "@opscrew/plan-schema";
 import { planFilePath } from "../workflow/shared";
@@ -47,7 +50,7 @@ interface WrittenFolder {
 }
 
 /** The folders the plan's companions write to. */
-function writtenFolders(plan: DeployPlan): WrittenFolder[] {
+export function writtenFolders(plan: DeployPlan): WrittenFolder[] {
   const folders = new Map<string, WrittenFolder>();
   for (const companion of companionsOf(plan)) {
     for (const mount of companion.volumes ?? []) {

@@ -828,6 +828,23 @@ export async function runInfraCommand(
     return;
   }
 
+  const target = result.plan?.target;
+  if (target?.provider === "own" && target.swarm === true) {
+    // The run itself deploys to the user's Swarm; merging only builds the next image.
+    const live = result.result.stackApplied === true;
+    printNextSteps(ctx, [
+      ...(push.length > 0
+        ? [
+            `push ${branch} (\`git push -u origin ${branch}\`) and open a pull request into ${base}; merging it builds the app's image.`,
+          ]
+        : []),
+      live
+        ? verifyStep(flag, result.runbook, false)
+        : `once the image is built, run \`opscrew ${command}${flag}\` again on the updated ${base}: it deploys the app to your Swarm after you approve the plan.`,
+    ]);
+    return;
+  }
+
   if (result.hosting) {
     printNextSteps(ctx, [
       ...push,

@@ -19,6 +19,7 @@ import {
 import type { PhaseDeps } from "../context";
 import { environmentPaths, sharedPartsDiffer } from "../environments";
 import { builderBranch, followsBranch } from "../environments/branches";
+import { isOwnSwarmPlan, requireOwnSwarmDeploys } from "../own/swarm";
 import { hasDeployment, PlanRefusedError } from "../shared";
 import { shellWord } from "../shared/apply-command";
 import {
@@ -387,6 +388,16 @@ export async function promote(deps: PhaseDeps, options: PromoteOptions): Promise
     `promote ${source}'s releases: ${source} runs`,
     `Deploy ${target} from its branch: \`opscrew env set ${target} --from main\`, then \`opscrew provision --env ${target}\`.`,
   );
+  requireOwnSwarmDeploys(plan);
+  if (isOwnSwarmPlan(sourcePlan)) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `${source} runs on your own Docker Swarm, and GitHub doesn't know which version that Swarm runs, so OpsCrew can't promote ${source}'s versions yet. ${NOTHING}`,
+      {
+        hint: `Deploy ${target} from its branch: \`opscrew env set ${target} --from main\`, then \`opscrew provision --env ${target}\`.`,
+      },
+    );
+  }
   // The branch whose pushes build the images the target is promoted with, as its workflow's verify
   // job checks it (a promoted plan always has one: `builderBranch` stops otherwise).
   const branch = (await builderBranch(targetPaths, plan)) as string;

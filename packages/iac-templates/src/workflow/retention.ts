@@ -184,8 +184,12 @@ export function registryCode(plan: AppEnvironment): string {
  * Container Registry, and deletes what `prunable` selects. Any error before the first deletion
  * deletes nothing. The image reference pattern and the manifest types are OpsCrew's own
  * ({@link DIGEST_REF_PATTERN}, {@link MANIFEST_ACCEPT}), written into the program as literals.
+ * `deploys` false: its workflow only builds, so its messages speak of the build.
  */
-export function retentionScript(plan: AppEnvironment): string {
+export function retentionScript(plan: AppEnvironment, deploys = true): string {
+  // On the user's own Docker Swarm the workflow only builds, and its next run is no deploy.
+  const succeeded = deploys ? "The deploy itself succeeded" : "The build itself succeeded";
+  const next = deploys ? "the next deploy" : "the next build";
   const own = (commit: string) => environmentTag(commit, environmentName(plan));
   /** The app's prod workflow's name; another environment's adds ` (<env>)`. */
   const workflow = workflowName({ app: plan.app });
@@ -266,7 +270,7 @@ async function main() {
   const running = digestOf(process.env.IMAGE || "");
   const previous = process.env.PREVIOUS ? digestOf(process.env.PREVIOUS) : null;
   if (running === undefined || previous === undefined) {
-    fail("OpsCrew could not tell which images the server runs, so it deleted none. The deploy itself succeeded.");
+    fail("OpsCrew could not tell which images ${deploys ? "the server runs" : "this run built"}, so it deleted none. ${succeeded}.");
     return;
   }
   const protect = previous === null ? [running] : [running, previous];
@@ -290,7 +294,7 @@ async function main() {
     // None found means the workflows were renamed: no environment's labels could be kept.
     if (environments.length === 0) {
       fail(
-        'OpsCrew found no workflow named "${workflow}" in this repository, so it cannot tell which images the environments run, and it deleted none. The deploy itself succeeded; run "opscrew provision${appFlag(plan)}" to write the deploy workflow again.',
+        'OpsCrew found no workflow named "${workflow}" in this repository, so it cannot tell which images the environments run, and it deleted none. ${succeeded}; run "opscrew provision${appFlag(plan)}" to write the deploy workflow again.',
       );
       return;
     }
@@ -300,12 +304,12 @@ async function main() {
     console.log("The package has " + versions.length + " image versions; deleting " + ids.size + ".");
     deleting = true;
     const failed = await deleteVersions(base, versions, ids);
-    // Retention is not broken: the next deploy deletes them, so the deploy stays green.
+    // Retention is not broken: ${next} deletes them, so the ${deploys ? "deploy" : "build"} stays green.
     if (failed > 0) {
-      console.log("::warning::" + failed + " image versions were not deleted; the next deploy tries again. The deploy itself succeeded.");
+      console.log("::warning::" + failed + " image versions were not deleted; ${next} tries again. ${succeeded}.");
     }
   } catch (error) {
-    const words = error.message + ". The deploy itself succeeded; the next deploy tries again.";
+    const words = error.message + ". ${succeeded}; ${next} tries again.";
     // A deletion cut off (the network) is a warning, as GitHub's own refusals are; not being
     // able to list the images means retention is broken until someone looks.
     if (deleting) console.log("::warning::OpsCrew stopped deleting old images: " + words);

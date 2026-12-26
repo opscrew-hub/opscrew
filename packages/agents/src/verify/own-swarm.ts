@@ -1,9 +1,23 @@
-import { inspectSwarmHost, swarmStackName } from "@opscrew/connector-ssh-host";
+import {
+  inspectSwarmHost,
+  swarmServiceVersions,
+  swarmStackName,
+  swarmStackState,
+} from "@opscrew/connector-ssh-host";
 import type { CheckResult } from "@opscrew/contracts";
+import { listText } from "@opscrew/core";
+import { swarmOneShots } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
-import { parseSwarmReplicas, readOwnSwarmPin } from "../own/swarm";
+import {
+  longRunning,
+  parseSwarmReplicas,
+  readOwnSwarmPin,
+  SWARM_UNFINISHED,
+  swarmVersionDifferences,
+} from "../own/swarm";
+import { oneShotResults } from "../own/swarm-stages";
 import type { OwnServerServices } from "../provision/types";
 import { checkResult, summarizeChecks } from "../shared";
 import { connectOwnServer } from "../shared/own-server";
@@ -16,6 +30,8 @@ import { docker32BitChecks } from "./docker-32bit";
  * - Confirms the server is an active Swarm manager with cluster and node IDs.
  * - Confirms the recorded `.opscrew/own-swarm.json` pin matches the inspected cluster and node.
  * - Confirms the `opscrew-<app>` stack exists and all of its services have their desired replicas running.
+ * - Confirms the app's services run the version of the last approved deploy, and no update of a
+ *   service failed ({@link swarmVersionDifferences}).
  */
 export async function verifyOwnSwarmStack(
   deps: PhaseDeps,
@@ -127,7 +143,7 @@ export async function verifyOwnSwarmStack(
   }
 
   const services = facts.services.filter((s) => s.stack === stackName);
-  const unhealthy = services.filter((s) => {
+  const unhealthy = longRunning(plan, services).filter((s) => {
     const parsed = parseSwarmReplicas(s.replicas);
     return parsed === undefined || parsed.desired === 0 || parsed.running < parsed.desired;
   });
@@ -153,6 +169,59 @@ export async function verifyOwnSwarmStack(
         "pass",
         `Swarm stack "${stackName}" is running (${services.length} service${services.length === 1 ? "" : "s"} healthy).`,
       ),
+    );
+  }
+
+  const versions = longRunning(plan, await swarmServiceVersions(session.remote, stackName));
+  const { differences, updating } = swarmVersionDifferences(stackName, versions, pin?.image);
+  const title = "Version on the Swarm";
+  if (differences.length > 0) {
+    checks.push(
+      checkResult(
+        "swarm-version",
+        title,
+        "high",
+        "fail",
+        `The stack doesn't run what the last deploy was approved for. ${differences.join(" ")}`,
+        {
+          remediation: `Run \`docker stack ps ${stackName} --no-trunc\` on the Swarm manager and \`opscrew logs\` to see why the new version didn't start. Fix it, push, and run \`opscrew provision\` once the workflow has built the image.`,
+        },
+      ),
+    );
+  } else if (updating.length > 0) {
+    checks.push(
+      checkResult(
+        "swarm-version",
+        title,
+        "medium",
+        "warn",
+        `Swarm still updates ${listText(updating)}.`,
+        { remediation: "Run `opscrew verify` again in a few minutes." },
+      ),
+    );
+  } else {
+    const what =
+      pin?.image === undefined
+        ? "No update of a service failed."
+        : "The app's services run the version of the last approved deploy, and no update of a service failed.";
+    checks.push(checkResult("swarm-version", title, "info", "pass", what));
+  }
+
+  if (swarmOneShots(plan).length > 0) {
+    const state = (await swarmStackState(session.remote, stackName)) ?? [];
+    const failed = oneShotResults(plan, stackName, state).filter(({ ok }) => !ok);
+    const stopped = [
+      ...(pin?.unfinished === true ? [SWARM_UNFINISHED] : []),
+      ...failed.map(({ text }) => `${text}.`),
+    ];
+    const setup = "One-time setup and release command";
+    checks.push(
+      stopped.length > 0
+        ? checkResult("swarm-setup", setup, "high", "fail", stopped.join(" "), {
+            remediation:
+              "`opscrew logs --service <name>` shows what it said. Fix it, then run `opscrew provision` again.",
+          })
+        : checkResult("swarm-setup", setup, "info", "pass", "Each one-time setup is done."),
     );
   }
 

@@ -64,6 +64,16 @@ export function branchRoleOf(name: string): Exclude<BranchRole, "prod"> | undefi
  */
 const BRANCH_NAME = /^[A-Za-z0-9._/-]+$/;
 
+/**
+ * How an environment built from `branch` gets a new version, after "is": a push builds and deploys
+ * it, but on the user's own Docker Swarm it only builds it, since GitHub has no login there.
+ */
+export function builtOnPush(branch: string, ownSwarm: boolean): string {
+  return ownSwarm
+    ? `built on each push to ${branch}, and goes live when you run \`opscrew provision\``
+    : `built and deployed on each push to ${branch}`;
+}
+
 /** True when the plan is deployed on each push to its `cicd.branch` (not promoted). */
 export function followsBranch(plan: Pick<DeployPlan, "environment">): boolean {
   return plan.environment?.deploySource.from !== "promote";

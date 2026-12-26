@@ -1139,6 +1139,11 @@ export interface ServiceInitStep {
   /** Exits 0 when the step is already done. */
   check: readonly string[];
   run: readonly string[];
+  /**
+   * On a Docker Swarm, where the steps run in a container beside the service: exits 0 once the
+   * service answers there with the version this image has.
+   */
+  ready?: readonly string[];
 }
 
 /** `words` in the running `service`, without a TTY and with no stdin (the script arrives on it). */

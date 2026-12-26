@@ -13,6 +13,7 @@ export {
   type EnvironmentQuestionId,
   environmentQuestions,
 } from "./add";
+export { builtOnPush } from "./branches";
 export {
   commandFlags,
   type EnvironmentChoiceDeps,

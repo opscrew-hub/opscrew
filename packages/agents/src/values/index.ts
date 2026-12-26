@@ -13,6 +13,7 @@ import {
   deploySecretNamesFor,
   GAME_RCON_PASSWORD_SECRET,
   isBuildValue,
+  isOwnSwarmPlan,
   nativeRconVariable,
   providerBucket,
   siteEnvSecret,
@@ -108,6 +109,7 @@ function elsewhere(plan: DeployPlan): string | undefined {
   if (plan.environment?.previews !== undefined) return "in each preview's own values file";
   if (isHostingTarget(plan.target)) return "on the hosting account";
   if (plan.target.provider === "portainer") return "in the app's stack in your Portainer";
+  if (isOwnSwarmPlan(plan)) return "in the app's stack on your Docker Swarm";
   if (plan.target.provider === "localhost") return "on this computer";
   return undefined;
 }
@@ -170,7 +172,7 @@ export async function checkValueChange(
   if (where !== undefined) {
     throw stop(
       `The app's values of ${environment} live ${where}, not in GitHub's secrets, so \`opscrew values\` can't change them.`,
-      `Change the value in the file provision reads (.env or .env.${environment}, or the file OPSCREW_APP_ENV_FILE names), then run \`${provision}\`.`,
+      `Change the value in the file ${isOwnSwarmPlan(plan) ? "OPSCREW_APP_ENV_FILE names" : `provision reads (.env or .env.${environment}, or the file OPSCREW_APP_ENV_FILE names)`}, then run \`${provision}\`.`,
     );
   }
   if (!hasDeployment(plan)) {

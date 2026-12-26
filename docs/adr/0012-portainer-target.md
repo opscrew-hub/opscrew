@@ -59,8 +59,7 @@ The standalone path above is unchanged.
   That way Portainer's facts can't come from another manager between plans. The node recorded at
   the first deploy is the only one a later plan may use; moving data is a deliberate step.
 - **Refused, never dropped.** A plan feature a Swarm stack can't carry yet is refused, in one
-  message naming each feature and what to change. The refused features are: a release command, a
-  service's one-time setup, a kernel setting, `security.basicAuth`, Cloudflare origin TLS to the
+  message naming each feature and what to change. The refused features are: a kernel setting, `security.basicAuth`, Cloudflare origin TLS to the
   stack's Caddy, snapshots, variables with reserved prefixes, and an image that isn't a GHCR image
   pinned by digest. Leaving any of them out would deploy something other than what was approved;
   leaving out basic auth would open the app.
@@ -73,3 +72,48 @@ The standalone path above is unchanged.
 Consequences: the refusals above stay until each feature has a Swarm form. Swarms with several
 managers wait for a way to bind the plan to the cluster rather than to one manager. The user's own
 Swarm over SSH needs a second host-plan type, with its own ADR (T7513).
+
+## Addendum (2026-12-26, #619): release commands and one-time setups on a Swarm
+
+A Swarm starts everything in a stack file at once, and Portainer deploys one file: the deploy
+branch's. So a plan with a release command or a service's one-time setup is deployed in stages, each
+its own commit of the deploy job, sent only once the stage before is done: the data services with
+their setups, the release command, the new version. The refusals of the addendum above for these two
+end here, with one exception below.
+
+- **What is approved.** The stack plan still binds one template. The running form of the service
+  `release` is in it as a comment (lines that start with `#release# `), so `stackSha256` covers the
+  command and the login it gets. The deploy job makes the stage files from the approved template and
+  the file the branch holds; it adds nothing of its own but the image, the version and the deploy's
+  number. The approval text names the command and that it runs with the owner's login.
+- **No new credential and no new right.** GitHub still can't reach Portainer's API. The job learns
+  how far the stack is from the app's site: the file `/.well-known/opscrew-version` gets a second
+  line with the deploy's number, the stage and, for a failure, the service and its exit code.
+- **What reads Docker.** `swarm-status` stays a proxy that answers only GET, for paths named one by
+  one: now also this app's data services, setups and `release`, and their tasks. Only `stamp`
+  reaches it, on a network with no way out. Docker's answers hold the services' variables, passwords
+  included, so `stamp` keeps them in memory and takes only a run, a state, an exit code and an image
+  out of them; a test looks for the owner's password in everything it writes, also when it can't
+  read an answer.
+- **The owner's password** is in the stack's variables in Portainer, as before. In the Swarm, the
+  database's own service and its setup, `<service>-init`, hold it all the time, since they set it.
+  `release` gets it while its command runs; after it, in the new version and after a failure,
+  `release` is an idle container without it. Docker still keeps it for a while where only somebody
+  with the manager's Docker can read it: in the service's previous settings (`PreviousSpec`), until
+  the next update, and in the ended task, until Swarm drops it from its history. The app, its workers
+  and its cron never get it.
+- **Without a way for GitHub to the site** there are no stages to follow. Behind the user's own proxy
+  the job looks first. A plan with a release command then stops before any change. One with only
+  setups goes in one step, as does an app without a domain: the approval says so beforehand, and the
+  run in a notice.
+- **A run that is cut** can leave the running `release` on the branch. The next run never goes back to
+  that file as it is: it puts the idle `release` in it first, so an old migration doesn't run again.
+- **Failure.** The new version is never written to the branch. After a failed command the branch
+  keeps the first stage, in which the app is as it was; after a failed setup it gets the file before
+  back. Drift names a stack that rests between stages.
+- **Refused:** a release command when the app has no site that GitHub can reach (no domain, or no web
+  process). Without the state the job would have to guess when the command ended.
+
+Rejected: the updater reporting the state (another stack, with a way out to the internet), a
+Portainer API key in GitHub Actions (Portainer CE has no read-only role), and a one-shot container
+that asks Docker's API to run the command (it would need write access to the manager's Docker).

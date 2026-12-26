@@ -103,7 +103,9 @@ reference file before giving target-specific or day-2 guidance:
 
    It checks credentials, shows each plan and asks for approval, creates/configures the target,
    stores deploy secrets in CI, and opens a pull request with the infrastructure and deploy
-   workflow. Merging that pull request deploys the app.
+   workflow. Merging that pull request deploys the app, except on the user's own Docker Swarm: there
+   it only builds the image, and `npx opscrew provision` run again afterwards puts it live (so does
+   every later version).
 
    If the user wants to approve from chat instead, call `opscrew_plan`, show them the plan, cost
    and policy results, then call `opscrew_apply` with every returned plan hash (`planHash`, plus

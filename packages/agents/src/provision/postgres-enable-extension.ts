@@ -25,6 +25,7 @@ import {
   postgresLogins,
 } from "@opscrew/plan-schema";
 import { z } from "zod";
+import { isOwnSwarmPlan } from "../own/swarm";
 import { withoutData } from "../retarget/server-ops";
 import { planFile } from "../runners/words";
 import { requestApproval } from "../shared/approvals";
@@ -83,6 +84,9 @@ export function enableExtensionRefusals(
     reasons.push(
       `it runs on ${plan.target.provider}, and in-place extension enablement covers only a cloud server OpsCrew created or your own Linux server with Docker Compose`,
     );
+  }
+  if (isOwnSwarmPlan(plan)) {
+    reasons.push("it runs on a Docker Swarm, and this covers only Docker Compose");
   }
   if (!hasDeployment(plan)) reasons.push("the plan records no deployment of it");
   if (plan.move !== undefined) reasons.push(`a move of ${plan.move.service} is in progress`);

@@ -936,7 +936,7 @@ async function freshPlan(
  * Removes `deployment.destroyedAt` from `opscrew/plan.yaml` before a new apply starts: from then on
  * the deployment may have resources again, even when the apply fails half-way.
  */
-async function clearDestroyedAt(deps: PhaseDeps): Promise<void> {
+export async function clearDestroyedAt(deps: PhaseDeps): Promise<void> {
   const onDisk = await readArtifact("plan", deps.paths.files.plan);
   if (onDisk.deployment.destroyedAt === undefined) return;
   const { destroyedAt: _destroyedAt, ...deployment } = onDisk.deployment;
