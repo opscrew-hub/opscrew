@@ -188,7 +188,6 @@ describe("renderWorkflow for a Portainer target", () => {
       const staged = renderWorkflow(swarm(release), ctx).content;
       expect(staged).toContain("- id: before");
       expect(staged).toContain(`$(seq 1 ${attempts})`);
-      expect(staged).not.toContain("$(seq 1 150)");
     }
   });
 

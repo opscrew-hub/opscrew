@@ -28,7 +28,7 @@ import { recordOwnServer } from "../shared";
 import { changeGenerated } from "../shared/app-secrets";
 import { writeAppValues } from "../values/record";
 import { verifyOwnSwarmStack } from "../verify/own-swarm";
-import { ownSwarmNextVersion, provisionOwnSwarm as provisionWith } from "./own-swarm";
+import { ownSwarmNextVersion, provisionOwnSwarm as provisionForReal } from "./own-swarm";
 import type { OwnSwarmRepository } from "./own-swarm-repository";
 import type { ProvisionOptions } from "./types";
 
@@ -65,6 +65,15 @@ function fakeRepository(changes: Partial<OwnSwarmRepository> = {}) {
   return { repository, calls };
 }
 
+/** The provisioning, which looks at the stack's state again at once instead of seconds later. */
+const provisionWith: typeof provisionForReal = (deps, plan, options, repository) =>
+  provisionForReal(
+    deps,
+    plan,
+    { ...options, services: { sleep: async () => undefined, ...options.services } },
+    repository,
+  );
+
 const provisionOwnSwarm = (deps: PhaseDeps, plan: DeployPlan, options: ProvisionOptions) =>
   provisionWith(deps, plan, options, fakeRepository().repository);
 
@@ -100,8 +109,7 @@ function swarmInspectStdout(opts: {
 }
 
 /** What the manager says of the stack file `stack` once each of its services runs, or has ended. */
-function runningState(command: string, stack: string): string {
-  const name = /STACK='([^']*)'/.exec(command.replaceAll("'\\''", "'"))?.[1] ?? "";
+function runningState(name: string, stack: string): string {
   const { services } = parse(stack) as {
     services: Record<
       string,
@@ -144,6 +152,7 @@ function makeFakeRemote(
   calls: { cmd: string; input?: string }[];
 } {
   const calls: { cmd: string; input?: string }[] = [];
+  const files = new Map<string, string>();
   let stack = "";
   const remote: RemoteExec = {
     host: "203.0.113.10",
@@ -161,9 +170,15 @@ function makeFakeRemote(
       if (command.includes("id -u")) {
         return { exitCode: 0, stdout: "0\n", stderr: "", timedOut: false };
       }
-      if (command.includes("swarm-write-file")) stack = String(options?.input ?? "");
+      const param = (name: string) =>
+        new RegExp(`^${name}='([^']*)'$`, "m").exec(command.replaceAll("'\\''", "'"))?.[1] ?? "";
+      if (command.includes("swarm-write-file")) {
+        files.set(param("FILE"), String(options?.input ?? ""));
+      }
+      if (command.includes("swarm-deploy")) stack = files.get(param("STACK_FILE")) ?? "";
       if (command.includes("swarm-state")) {
-        return { exitCode: 0, stdout: runningState(command, stack), stderr: "", timedOut: false };
+        const stdout = runningState(param("STACK"), stack);
+        return { exitCode: 0, stdout, stderr: "", timedOut: false };
       }
       return { exitCode: 0, stdout: "", stderr: "", timedOut: false };
     },
