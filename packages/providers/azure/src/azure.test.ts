@@ -158,8 +158,8 @@ describe("@opscrew/provider-azure (Wave 2: T3802, T3803, T3805)", () => {
       containerPort: 3000,
     };
     expect(renderAzureDeployWorkflow(base).content).not.toContain("stop_grace_period:");
-    expect(renderAzureDeployWorkflow({ ...base, stopGraceSeconds: 35 }).content).toContain(
-      "    restart: unless-stopped\n    stop_grace_period: 35s\n",
+    expect(renderAzureDeployWorkflow({ ...base, stopGraceSeconds: 35 }).content).toMatch(
+      /^ {16}restart: unless-stopped\n {16}stop_grace_period: 35s$/m,
     );
     expect(() => renderAzureDeployWorkflow({ ...base, stopGraceSeconds: 0 })).toThrow(
       /whole number above 0/,
