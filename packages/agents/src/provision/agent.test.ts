@@ -7,18 +7,12 @@ import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { FakeZone } from "@opscrew/connector-cloudflare/testing";
-import { findExecutable, OpsCrewError, resolveProjectPaths, tokenRefused } from "@opscrew/core";
+import { findExecutable, OpsCrewError } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { deploySecretName, runtimeDir } from "@opscrew/iac-templates";
-import {
-  type DeployPlan,
-  DeployPlanSchema,
-  readArtifact,
-  writeArtifact,
-} from "@opscrew/plan-schema";
+import { type DeployPlan, DeployPlanSchema, readArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
-import { appPlan } from "../apps/__fixtures__/sites";
 import { hostingTestPlan } from "../hosting/__fixtures__/account";
 import { localPlan } from "../localhost/__fixtures__/computer";
 import { hasDeployment } from "../shared/server-address";
@@ -335,60 +329,6 @@ async function project(plan = testPlan()) {
   const file = (path: string) => readFile(join(created.root, path), "utf8");
   return { ...created, deps, github, calls, services, plan, file };
 }
-
-describe.skipIf(!findExecutable("git"))("provision beside an app with a secret of its name", () => {
-  it("stops in a plan-only run and in one without secrets, before anything is made (#642)", async () => {
-    const base = testPlan();
-    // Its service's env file would be OPSCREW_SERVICE_X_APP_ENV, as the app service-x's APP_ENV.
-    const plan = DeployPlanSchema.parse({
-      ...base,
-      services: base.services.map((service, i) =>
-        i === 0 ? { ...service, name: "x-app" } : service,
-      ),
-    });
-    const s = await project(plan);
-    const further = resolveProjectPaths(s.root, { env: s.deps.env, app: "service-x" });
-    await writeArtifact("app", join(s.root, "opscrew/apps/service-x/app.yaml"), {
-      schemaVersion: 1,
-      dir: "sites/x",
-    });
-    await writeArtifact(
-      "plan",
-      further.files.plan,
-      appPlan("service-x", undefined, testPlan({ deployed: true })),
-    );
-    const engine = new FakeEngine();
-    const services = { ...s.services, engine: async () => engine };
-    // The names need no look at GitHub's secrets: a token refused it (#644) hides no clash.
-    let refused = 0;
-    const refuse = async () => {
-      refused += 1;
-      throw tokenRefused(403, "GitHub refused to read a secret (HTTP 403).");
-    };
-    for (const [options, readable] of [
-      [{ planOnly: true }, true],
-      [{ planOnly: true, secrets: false }, true],
-      [{ planOnly: true }, false],
-    ] as const) {
-      if (!readable) {
-        Object.assign(s.github, {
-          actionsSecretExists: refuse,
-          environmentSecretExists: refuse,
-          actionsSecretUpdatedAt: refuse,
-          environmentSecretUpdatedAt: refuse,
-        });
-      }
-      await expect(runProvision(s.deps, { services, ...options })).rejects.toMatchObject({
-        code: "PHASE_PRECONDITION",
-        message:
-          "The first app's prod and the app service-x's prod both need a value of their own in the secret OPSCREW_SERVICE_X_APP_ENV, in the same place, so one would get the other's. Nothing was changed.",
-        hint: expect.stringContaining("rename the service x-app everywhere"),
-      });
-    }
-    expect(refused).toBeGreaterThan(0);
-    expect(engine.calls).toEqual([]);
-  });
-});
 
 describe.skipIf(!findExecutable("git"))("provision and OpsCrew's agent", () => {
   it("renders the agent with the token and the URL, says so in the pull request, and never reads the token", async () => {

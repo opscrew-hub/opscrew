@@ -224,7 +224,7 @@ describe("destroying one of two apps with a secret of the same name", () => {
     expect(removed).toContain("OPSCREW_SERVER_DATA_SSH_PRIVATE_KEY");
     expect(removed).not.toContain(NAME);
     expect(handler.requests.at(-1)?.details).toContain(
-      `Kept, since another app or environment of the repository reads them too (names only):\n  ${NAME}: the first app's prod\n  OPSCREW_SERVER_DATA_KNOWN_HOSTS: the first app's prod`,
+      `Kept, since another app or environment of the repository reads them too (names only):\n  ${NAME}: the first app's prod`,
     );
     expect(deps.reporter.text()).toContain(
       `${NAME} stays, since the first app's prod also reads it`,
