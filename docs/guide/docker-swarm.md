@@ -112,8 +112,14 @@ itself say so too.
 - **Old images** of this environment stay in the registry: GitHub doesn't know which one your Swarm
   runs, so the workflow deletes none of them. Delete the ones you no longer need in the package's
   settings on GitHub.
+- **Going back to an earlier version:** `opscrew rollback` can't do it here. Revert the change
+  (`git revert <commit>`), push, wait until the workflow has built the image, and run
+  `npx opscrew provision`.
+- **The scheduled check** (`opscrew scan` in GitHub Actions, with its alert issues) isn't set up for
+  an app on your own Swarm yet, and provision says so. Run `npx opscrew verify` and
+  `npx opscrew drift` yourself.
 - **Only from GitHub:** the repository must be on GitHub, and the environment built from its own
-  branch. `opscrew promote` to or from an environment on your own Swarm isn't there yet; OpsCrew says
+  branch by GitHub's machines, not by a runner of your own. `opscrew promote` to or from an environment on your own Swarm isn't there yet; OpsCrew says
   so before it changes anything.
 
 An app you set up with an earlier OpsCrew, which had no image to run, needs no change: run
@@ -132,8 +138,13 @@ docker login ghcr.io
 
 Give your GitHub user name and, as the password, a classic token with only `read:packages`. Docker
 keeps that login on the manager and hands it to the nodes with each deploy
-(`--with-registry-auth`); OpsCrew never sees or stores it. Renew it before the token expires, or a
-node that restarts later can't pull the image.
+(`--with-registry-auth`); OpsCrew never sees or stores it. Docker writes it to `~/.docker/config.json`
+there without encryption, unless you set up one of
+[Docker's credential helpers](https://docs.docker.com/reference/cli/docker/login/#credential-stores).
+
+Swarm keeps the login it got with the last deploy. So before the token expires, log in with a new one
+**and run `npx opscrew provision` once more**; otherwise a node that has to pull the image later
+can't.
 
 Before it asks for your approval, `npx opscrew provision` checks that the manager can read the image,
 and stops with this command when it can't. Making the package public on GitHub works too.
