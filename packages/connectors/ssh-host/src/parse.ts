@@ -1124,18 +1124,24 @@ export function parseGameData(text: string): HostFacts["gameData"] {
 
 /**
  * The apps' bare-metal LinuxGSM game servers from the `linuxgsm` section (`<app> unit`,
- * `<app> home`, `<app> env` and `<app> journal` lines), by app name.
+ * `<app> home`, `<app> env`, `<app> journal` and `<app> steam` lines), by app name.
  */
 export function parseLinuxGsmInstalls(
   text: string,
-): { app: string; unit: boolean; home: boolean; env?: true; journal?: true }[] {
-  type Install = { app: string; unit: boolean; home: boolean; env?: true; journal?: true };
+): { app: string; unit: boolean; home: boolean; env?: true; journal?: true; steam?: true }[] {
+  type Install = ReturnType<typeof parseLinuxGsmInstalls>[number];
   const found = new Map<string, Install>();
   for (const line of linesOf(text)) {
     const [app = "", what, ...rest] = line.split(" ");
     if (
       rest.length > 0 ||
-      !(what === "unit" || what === "home" || what === "env" || what === "journal")
+      !(
+        what === "unit" ||
+        what === "home" ||
+        what === "env" ||
+        what === "journal" ||
+        what === "steam"
+      )
     )
       continue;
     if (!AppNameSchema.safeParse(app).success) continue;

@@ -166,6 +166,15 @@ export {
   linuxGsmRconRefusal,
   linuxGsmRconTransport,
 } from "./linuxgsm-rcon";
+export {
+  GAME_STEAM_LOGIN_NAMES,
+  GAME_STEAM_PASSWORD,
+  GAME_STEAM_USER,
+  gameNeedsSteamLogin,
+  isGameSteamLoginName,
+  LINUXGSM_STEAM_LOGIN_SCRIPTS,
+  linuxGsmNeedsSteamLogin,
+} from "./linuxgsm-steam-login";
 export * from "./mail-server";
 export { mailServerEnabled } from "./mail-server-gate";
 export {

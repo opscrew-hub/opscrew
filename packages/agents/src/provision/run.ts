@@ -132,6 +132,7 @@ import { commandFlags } from "../environments/choice";
 import { requireOwnHostnames } from "../environments/hostnames";
 import { requireSharedParts, sharedPartsSource } from "../environments/shared-parts";
 import { hasGameMigration, requireNoGameMigration } from "../game-migrate";
+import { requireSteamLogin } from "../game-steam/login";
 import { runGcpProvision } from "../gcp";
 import { deleteLeftNames, previewLeftNames } from "../home/left";
 import { removeUnusedOutsideCheck } from "../home/outside-check";
@@ -4499,6 +4500,14 @@ export async function runPhaseFlow(
   extras: PhaseFlowExtras = {},
 ): Promise<ProvisionResult> {
   return runPhase(deps, phase, async () => {
+    // Before any plan is shown or anything changes, in both phases: a game whose files need a Steam
+    // login has both values (#636). Cancelling a PostgreSQL upgrade never touches the game.
+    if (options.cancelPostgresRebuild !== true) {
+      await requireSteamLogin(
+        deps,
+        extras.plan ?? (await readArtifact("plan", deps.paths.files.plan)),
+      );
+    }
     const logins = await loginsFirst(deps, phase, options, extras);
     if (logins.stop !== undefined) return logins.stop;
     const lastFiles: LastRootFiles = {};

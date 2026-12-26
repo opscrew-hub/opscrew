@@ -160,6 +160,7 @@ import { giteaStepScripts } from "./gitea";
 import { GrantParamsSchema, grantEngine } from "./grant";
 import { headscaleStepScripts } from "./headscale";
 import { linuxGsmStepScripts } from "./linuxgsm";
+import { steamGuardStepScripts } from "./linuxgsm-steam-plan";
 import { mailcowStepScripts } from "./mailcow";
 import { mailcowDataStepScripts } from "./mailcow-data";
 import { nativeAgentScripts } from "./native-game-agent";
@@ -6358,6 +6359,8 @@ export function stepScripts(plan: HostPlan, step: HostStep): StepScripts {
     }
     case "linuxgsm":
       return linuxGsmStepScripts(step);
+    case "steam-login":
+      return steamGuardStepScripts(step);
     case "mailcow-install":
     case "mailcow-admin":
     case "mailcow-open":

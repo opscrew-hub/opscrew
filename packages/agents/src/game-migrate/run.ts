@@ -45,6 +45,7 @@ import {
   planLinuxGsm,
   readGameAgentBoundsSha256,
   readGameMigrateState,
+  type SteamLogin,
 } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
 import { OpsCrewError, readTextIfExists, writeFileAtomic } from "@opscrew/core";
@@ -70,6 +71,7 @@ import {
   DeployPlanSchema,
   type GameMigration,
   type GameMigrationArchive,
+  gameNeedsSteamLogin,
   gameServerAgentOf,
   gameServerMigrationOf,
   gameServerRuntimeOf,
@@ -82,6 +84,7 @@ import type { CreateQuerySocket } from "@opscrew/server-agent";
 import { parse as parseYaml } from "yaml";
 import type { PhaseDeps } from "../context";
 import { workflowBranch } from "../environments/branches";
+import { keepSteamLogin, requireSteamLogin } from "../game-steam/login";
 import { imageInputs } from "../promote/redeploy";
 import type { ImageReads } from "../promote/types";
 import {
@@ -246,6 +249,8 @@ export interface GameMigrationHostApi {
     app: string,
     serverScript?: string,
     ports?: DesiredLinuxGsmPorts,
+    /** The game's Steam login, compared on the server (#636). */
+    steamLogin?: SteamLogin,
   ): Promise<LinuxGsmFacts>;
   readGameAgentBoundsSha256?(remote: RemoteExec, app: string): Promise<string | undefined>;
   readDeployedImageDigest?(remote: RemoteExec, app: string): Promise<string | undefined>;
@@ -937,12 +942,14 @@ export function buildCutoverHostPlan(input: {
               boundsJson: bounds.content,
               script: renderNativeGameAgentScript(destination),
               ...(startScript === undefined ? {} : { startScript: true }),
+              ...(gameNeedsSteamLogin(destination) ? { steamLogin: true } : {}),
             },
           }),
       ...(startScript === undefined ? {} : { startScript }),
       seedFrom: baseParams.id,
       ...(ports === undefined ? {} : { ports }),
       ...(ufwPublicPorts === undefined ? {} : { ufwPublicPorts }),
+      ...(gameNeedsSteamLogin(destination) ? { steamLogin: true } : {}),
       current: input.linuxGsmFacts,
     });
     steps.push(...nativePlan.steps);
@@ -1211,8 +1218,8 @@ function defaultGameMigrationHost(
         );
       }
     },
-    readLinuxGsm: (remote, app, serverScript, ports) =>
-      inspectLinuxGsm(remote, app, serverScript, privilege, effectiveImage, ports),
+    readLinuxGsm: (remote, app, serverScript, ports, steamLogin) =>
+      inspectLinuxGsm(remote, app, serverScript, privilege, effectiveImage, ports, steamLogin),
     readGameAgentBoundsSha256: (remote, app) =>
       readGameAgentBoundsSha256(remote, app, privilege, effectiveImage),
     readDeployedImageDigest: async (remote, _app) => {
@@ -1341,6 +1348,7 @@ async function applyApprovedMigrationPlan(
   host: GameMigrationHostApi,
   remote: RemoteExec,
   entry: GameMigrationPlanEntry,
+  secrets: ApplyOptions["secrets"] = {},
 ): Promise<ApplyResult | undefined> {
   if (!entry.hasChanges) return undefined;
   await deps.approvals.assertApprovedHostPlan(entry.hash, { allowDestroy: false });
@@ -1349,7 +1357,7 @@ async function applyApprovedMigrationPlan(
     const result = await host.apply(remote, entry.plan, {
       approvedHash: entry.hash,
       command: MIGRATE_COMMAND,
-      secrets: {},
+      secrets,
       verifyLogin: async () => true,
       version: deps.version,
       now: () => deps.clock.now(),
@@ -2081,6 +2089,8 @@ export async function runGameMigration(
     allowRecordedMigration: recorded !== undefined,
   });
   assertNoGameMigrationRefusals(staticRefusals);
+  // A native game whose files need a Steam login has both values before anything moves (#636).
+  const steamLogin = await requireSteamLogin(deps, destination);
 
   if (serverScript === undefined) {
     throw refused(
@@ -2423,7 +2433,13 @@ export async function runGameMigration(
   // The same ports as the cutover's `linuxgsm` step, so the inspection reads what it would write.
   const linuxGsmFacts =
     toRuntime === "linuxgsm"
-      ? await host.readLinuxGsm?.(remote, app, serverScript, linuxGsmPortsOf(destination))
+      ? await host.readLinuxGsm?.(
+          remote,
+          app,
+          serverScript,
+          linuxGsmPortsOf(destination),
+          ...(steamLogin === undefined ? [] : [steamLogin]),
+        )
       : undefined;
   const currentBoundsSha256 = await host.readGameAgentBoundsSha256?.(remote, app);
 
@@ -2624,7 +2640,16 @@ export async function runGameMigration(
 
   // 8a. Apply cutover host plan (`hold`, `backup`, `seed-docker` or `linuxgsm(seedFrom)`, agent).
   try {
-    await applyApprovedMigrationPlan(deps, host, remote, cutoverEntry);
+    if (steamLogin !== undefined) await keepSteamLogin(deps, steamLogin);
+    await applyApprovedMigrationPlan(
+      deps,
+      host,
+      remote,
+      cutoverEntry,
+      steamLogin === undefined
+        ? {}
+        : { steamUser: steamLogin.user, steamPassword: steamLogin.password },
+    );
   } catch (error) {
     return maybeRollbackOrThrow(error, "A cutover step failed on the server.");
   }

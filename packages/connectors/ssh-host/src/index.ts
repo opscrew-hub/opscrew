@@ -775,6 +775,14 @@ export {
   renderLinuxGsmUnit,
 } from "./linuxgsm";
 export { type DesiredLinuxGsmPorts, linuxGsmUfwComment } from "./linuxgsm-ports";
+export {
+  planSteamGuardLogin,
+  STEAM_LOGIN_BEGIN,
+  STEAM_LOGIN_END,
+  type SteamLogin,
+  steamMessages,
+  steamValueIssue,
+} from "./linuxgsm-steam-plan";
 export { localExec } from "./local";
 export {
   askMailcowPassword,

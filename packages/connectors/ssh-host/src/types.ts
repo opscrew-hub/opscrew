@@ -73,6 +73,7 @@ export const HOST_STEP_IDS = [
   "game-agent",
   "game-migrate",
   "linuxgsm",
+  "steam-login",
   "mailcow-install",
   "mailcow-admin",
   "mailcow-open",
@@ -1226,6 +1227,14 @@ export interface ApplySecrets {
    * it: lines of `NAME=value`.
    */
   mailcowOffsiteEnv?: string;
+  /**
+   * The Steam login of a bare-metal game whose files need one (`linuxgsm`, `steam-login`, #636):
+   * written only to the game's own `secrets-<script>.cfg`, never in the plan.
+   */
+  steamUser?: string;
+  steamPassword?: string;
+  /** A Steam Guard code (`steam-login`): used once, then gone. OpsCrew keeps it nowhere. */
+  steamGuardCode?: string;
 }
 
 export type SecretName = keyof ApplySecrets;

@@ -151,7 +151,7 @@ class StatefulFakeGameServer {
   readonly fromRuntime: GameMigrationRuntime;
   readonly toRuntime: GameMigrationRuntime;
   readonly appName: string;
-  readonly serverScript: string;
+  serverScript: string;
   readonly gameId: FixtureGameId;
 
   sourceRunning = true;
@@ -2462,5 +2462,87 @@ describe("094: a game migration's ports and ufw rules (the core lead's 092 rulin
     // Allowed by the cutover under the game's own comment, then kept for the Docker source.
     expect(h.server.ufwOpen).toEqual(["2001/udp", "17777/udp"]);
     expect(h.server.ufwOwn).toEqual([]);
+  });
+});
+
+describe("a game whose files need a Steam login (#636)", () => {
+  const setup = async () => {
+    const h = await createRunHarness({
+      gameId: "armarserver",
+      direction: "docker-to-native",
+      destination: (plan) =>
+        DeployPlanSchema.parse({
+          ...plan,
+          gameServer: {
+            ...plan.gameServer,
+            linuxgsm: { ...plan.gameServer?.linuxgsm, serverScript: "arma3server" },
+          },
+        }),
+    });
+    await writeFile(
+      join(h.deps.paths.root, "Dockerfile"),
+      "FROM gameservermanagers/gameserver:arma3\n",
+    );
+    h.server.serverScript = "arma3server";
+    return h;
+  };
+
+  it("doesn't move to native LinuxGSM before both values are set", async () => {
+    const h = await setup();
+    const error = await runGameMigration(h.deps, h.buildOptions()).then(
+      () => undefined,
+      (reason: unknown) => reason,
+    );
+    if (!(error instanceof OpsCrewError)) throw new Error(`Expected a refusal: ${String(error)}`);
+    expect(error.code).toBe("CREDENTIALS_MISSING");
+    expect(error.hint).toContain("opscrew values set OPSCREW_GAME_STEAM_USER");
+    expect(error.hint).toContain("opscrew values set OPSCREW_GAME_STEAM_PASSWORD");
+    expect(h.approvalRequests).toEqual([]);
+    expect(h.server.appliedPlans).toEqual([]);
+  });
+
+  it("sends the login with the cutover only, and shows it nowhere", async () => {
+    const h = await setup();
+    const password = fakeSecret("generic-password", "migrate-steam");
+    const file = join(h.deps.paths.projectHomeDir, "steam_login.json");
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(
+      file,
+      JSON.stringify({
+        OPSCREW_GAME_STEAM_USER: "opscrew_games",
+        OPSCREW_GAME_STEAM_PASSWORD: password,
+      }),
+    );
+    const options = h.buildOptions();
+    const host = h.server.asHostApi();
+    const sent: unknown[] = [];
+    const result = await runGameMigration(h.deps, {
+      ...options,
+      services: {
+        ...options.services,
+        host: {
+          ...host,
+          apply: async (remote, plan, applyOptions) => {
+            if (Object.keys(applyOptions.secrets ?? {}).length > 0) {
+              sent.push([plan.steps.map((step) => step.id), applyOptions.secrets]);
+            }
+            return host.apply(remote, plan, applyOptions);
+          },
+        },
+      },
+    });
+    expect(result.outcome).toBe("cut-over");
+    expect(sent).toEqual([
+      [
+        ["game-migrate", "game-migrate", "linuxgsm", "game-agent"],
+        { steamUser: "opscrew_games", steamPassword: password },
+      ],
+    ]);
+    const shown = [
+      h.deps.reporter.text(),
+      JSON.stringify([h.deps.audit.entries, h.approvalRequests, result]),
+      await readFile(h.deps.paths.files.plan, "utf8"),
+    ].join("\n");
+    expect(shown).not.toContain(password);
   });
 });
