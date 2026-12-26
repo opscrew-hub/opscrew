@@ -207,6 +207,10 @@ after each:
   the build checks first. Provision stops before any change when a plan on Server has no
   `cicd.pool`. OpsCrew registers no agent. On Services, `cicd.pool` is optional and replaces the
   hosted agents.
+- **A [server at home](home-hosting.md)** needs `cicd.pool` on Services too: Microsoft's machines
+  can't reach it. Put only agents on your home network in that pool, since Azure DevOps may give the
+  job to any of its agents. The pipeline first checks that its agent reaches the server over SSH,
+  before it builds anything.
 - **HTTPS only.** OpsCrew talks to Server over `https://` alone. An SSH `origin` works: OpsCrew uses
   the same host over HTTPS for the API.
 - **A current release.** OpsCrew needs Azure DevOps Server's pipeline environments API: the release
@@ -276,7 +280,8 @@ command in a terminal.
   needs a branch policy), so `environment.previews` is refused.
 - **No agents on your server.** Azure DevOps has no short-lived agent registration token, so OpsCrew
   would have to put your personal access token on the server. `environment.runner` must be
-  `github` (the platform's hosted machines) or absent; on Server, use `cicd.pool`.
+  `github` (the platform's hosted machines) or absent; on Server and for a
+  [server at home](home-hosting.md), use `cicd.pool`.
 - **No Microsoft Entra sign-in**, service principals or managed identities: a personal access token
   only.
 - **Targets:** a server OpsCrew created or a server of yours only. The schema also refuses three

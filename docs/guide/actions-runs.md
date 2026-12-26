@@ -88,6 +88,45 @@ host's API and leaves `report.json`'s `secrets[]` empty:
 Every secret write remains gated behind a `github-secrets` approval listing only secret names,
 and zero plaintext secret values appear in `report.json`, logs, or audit entries.
 
+### Bitbucket runs
+
+Bitbucket has no private place for a report: logs and artifacts can be read by everyone who can read
+the repository. A step therefore sends its command's output to a file and prints the result encrypted,
+in its `after-script`:
+
+```bash
+opscrew result print --report opscrew-report.json --output opscrew-output.txt
+```
+
+`OPSCREW_REPORT_PATH` works in place of `--report`. The run is started with two variables:
+
+- `OPSCREW_RESULT_ID`: a new id for each run, 16 to 64 letters, digits, `-` or `_`.
+- `OPSCREW_RESULT_KEY`: the public key of a new [age](https://age-encryption.org) X25519 key for each
+  run (`age1…`; not a post-quantum `age1pq1…` one).
+
+The log then holds one plain line (`OpsCrew: ok`, `OpsCrew: needs approval` or
+`OpsCrew: failed (<code>). …`) and:
+
+```text
+-----BEGIN OPSCREW RESULT v1-----
+<the age file in base64, 76 characters per line>
+-----END OPSCREW RESULT v1 sha256=<SHA-256 of the age file> lines=<number of lines>-----
+```
+
+Decrypted, it is one JSON object, at most 1 MiB: `schemaVersion` (1), `kind`
+(`opscrew-run-result`), `requestId`, `repository`, `pipelineUuid`, `buildNumber`, `stepUuid`,
+`stepRunNumber`, `commit`, `exitCode`, `output` (the last 64 KiB, with known secrets masked) and
+`report`, the same `report.json` as above.
+
+- **Accept a result only for the run you started:** compare `requestId`, `repository`, `pipelineUuid`
+  and `commit`, and use each id once. The encryption doesn't prove who wrote it.
+- **No report file, or a damaged one:** the report says `failed` with the code `REPORT_MISSING`. No
+  block at all means the step was stopped first. Either way, what the run changed is unknown.
+- **Too large:** the output is left out first. A plan that still doesn't fit is never shortened: the
+  report says `failed` with the code `RESULT_TOO_LARGE`, and the plan is made on your computer
+  instead. A run that already changed something keeps its status and loses only its plans' details.
+- **Sealed secrets** (`secrets[]`) are refused. Don't pass `--secrets-key` on Bitbucket.
+
 ## State across ephemeral runners (`OPSCREW_RECOVERY_KEY`)
 
 GitHub-hosted runners start with an empty `~/.opscrew`. OpsCrew keeps its persistent state

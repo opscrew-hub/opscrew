@@ -98,6 +98,82 @@ your next deploy. Let only people you trust with the game start pipelines. On Bi
 can include people who can't push to the deploy branch, so
 [restrict the environment](#deployment-environments-secret-exposure-and-security) too.
 
+## Deploy from your own runner
+
+By default the pipeline runs on Bitbucket's machines. To run it on a machine of yours, for example to
+reach a [server at home](home-hosting.md) or to build for an ARM server, register a runner and name
+its labels in the plan. OpsCrew doesn't install Bitbucket runners: Bitbucket's token for one is shown
+only on its own page.
+
+1. **Pick the machine.** It needs Linux, Docker 19.03 or later, 8 GB of memory and the app server's
+   CPU type, and it must reach the app's server over SSH. Don't use the app's server itself: a
+   build would take its memory, and whoever can push to the repository can run code there.
+2. **Register the runner.** In Bitbucket, open **Repository settings > Runners > Add runner**, choose
+   **Linux Docker** (x86_64 or arm64), and give it a label of your own, such as `home`. Run the
+   command Bitbucket shows on the machine. Linux Shell, Windows and macOS runners aren't supported.
+3. **Name your labels in the plan**, only your own ones. OpsCrew adds `self.hosted` and `linux` (or
+   `linux.arm64`):
+
+   ```bash
+   npx opscrew design --set cicd.runnerLabels=home
+   npx opscrew provision
+   ```
+
+   For several labels, put commas between them. A step runs on a runner that has all of them. Labels
+   are lower-case letters and digits, with single dots between them.
+
+What to know:
+
+- **Private repositories only.** Provision stops before any change when the repository isn't private,
+  and each step stops when it stops being private later. In a public one, anyone could propose code
+  that runs on your machine.
+- **A runner must be online.** Bitbucket fails a step at once when no runner with the labels is.
+  Provision warns when it can't see one online.
+- **The server is reached before the build.** The build first checks that the runner reaches the
+  server over SSH and that its host key is the known one, and stops there if not.
+- **120 minutes per step** is Bitbucket's default limit, on your runner too.
+- **Clean up its disk.** Docker keeps the images of old builds. Remove them on a schedule, for
+  example each week with `docker image prune --all --force --filter "until=168h"`.
+- **Everyone who can push to the repository can run code on the runner.** Keep other things off that
+  machine.
+- `environment.runner` stays `github` or absent on Bitbucket.
+
+To go back to Bitbucket's machines, remove `cicd.runnerLabels` from `opscrew/plan.yaml` and run
+`npx opscrew provision`. A server at home can't: Bitbucket's machines don't reach it.
+
+## The dashboard's part of the pipeline file
+
+The OpsCrew dashboard's jobs are custom pipelines at the very end of `bitbucket-pipelines.yml`,
+between the lines `# opscrew-dashboard: begin v1 sha256=…` and `# opscrew-dashboard: end`. Their
+names start with `opscrew-cloud-`.
+
+- **OpsCrew keeps them as they are** when it writes the file again, and the approval names them. They
+  don't count as a change of yours to the file.
+- **Don't edit between the two lines.** When that part doesn't match its first line, OpsCrew stops
+  before any change. Let the dashboard write its part again, or remove both lines and everything
+  between them.
+- **One dashboard part per repository.** OpsCrew supports one app and one environment per repository
+  on Bitbucket, so its jobs belong to that app.
+- **`opscrew-cloud` is reserved** for the deployment environment of those jobs, so an environment of
+  your app can't be called `cloud`.
+- **Who can read that environment's secrets:** on Free and Standard, everyone who can push to the
+  repository. On Premium, limit `opscrew-cloud` to named people, as
+  [above](#deployment-environments-secret-exposure-and-security).
+- **A plan for a server at home** can't be changed from these jobs. Run OpsCrew on your computer.
+
+### What a job's log shows
+
+Everyone who can read the repository can read its pipelines' logs. A job of the dashboard therefore
+sends its command's output to a file and ends with:
+
+```bash
+opscrew result print --report <report.json> --output <file>
+```
+
+It prints one plain line, such as `OpsCrew: ok` or `OpsCrew: needs approval`, and then the report and
+the end of the output, encrypted to a key made for that one run. Known secrets are masked before
+that. See [the format](actions-runs.md#bitbucket-runs).
+
 ## Roll back
 
 `opscrew rollback` works only for a repository on GitHub so far. On Bitbucket it stops before
@@ -145,10 +221,11 @@ terminal.
   at the repository root, so v1 supports one production environment and one app per repository (no
   `app.key` or additional non-production environments yet). Its pipeline promotes no image either:
   prod is deployed on each push to its branch, never promoted from another environment.
-- **Hosted runners only:** v1 runs on Bitbucket-hosted Pipelines runners (`runner: github`);
-  self-hosted runners (`runner: server` / `runner: host`) and pull-request previews are refused
-  until built.
-- **x86-64 servers for an app OpsCrew builds:** the image is built on Bitbucket's runners, so it has
-  their CPU type. The build checks it first and stops when the server's is another.
+- **No runner set up by OpsCrew:** `environment.runner: server` and `host` are refused. Register
+  [a runner of your own](#deploy-from-your-own-runner) instead.
+- **No pull-request previews:** they are refused until built.
+- **The image has the CPU type of the machine that builds it:** x86-64 on Bitbucket's runners. For an
+  ARM server, use [your own runner](#deploy-from-your-own-runner) on an ARM machine. The build checks
+  it first and stops when the server's is another.
 - **Bitbucket Data Center:** Bitbucket Data Center does not include native Bitbucket Pipelines.
   OpsCrew's v1 Bitbucket adapter targets **Bitbucket Cloud (`bitbucket.org`)** only.
