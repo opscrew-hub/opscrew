@@ -204,11 +204,10 @@ export async function monitoringHostPlans(
   const kept = await monitoringValues(deps);
   if (monitoring === undefined && kept === undefined) return [];
   if (input.planOnly && !(await serversKnown(deps, plan, input))) {
-    follows(
-      deps,
-      input.later,
-      "The monitoring's host plans follow once every server exists: they need each server's address and what it runs. Applying the plans above shows them and asks for their approval.",
-    );
+    follows(deps, input.later, {
+      plan: "the monitoring's host plans",
+      why: "The monitoring's host plans follow once every server exists: they need each server's address and what it runs. Applying the plans above shows them and asks for their approval.",
+    });
     return [];
   }
   const servers: Reached[] = [];

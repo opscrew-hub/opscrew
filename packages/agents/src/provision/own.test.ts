@@ -70,6 +70,7 @@ import {
   writeArchitecture,
 } from "../testing";
 import { installedCrashLoopFacts } from "../testing/controllers";
+import { followingPlans } from "./more-plans";
 import { applyOwnHostPlan, prepareExtraOwnServer, prepareOwnServer } from "./own";
 import { runProvision } from "./run";
 import { zeroTrustAuthDomain } from "./shared-cloudflare";
@@ -1229,6 +1230,7 @@ describe.skipIf(!findExecutable("git"))("runProvision on a server the user owns"
     expect(result.planHash).toMatch(/^[0-9a-f]{64}$/);
     expect(result.hostPlanHash).toMatch(/^[0-9a-f]{64}$/);
     expect(result.cloudflarePlanHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(followingPlans(result)).toEqual([]);
     expect(result.applied).toBe(false);
     expect(kinds(s)).toEqual(["repo-write"]);
     expect(s.zone.writes()).toEqual([]);
@@ -1257,6 +1259,9 @@ describe.skipIf(!findExecutable("git"))("runProvision on a server the user owns"
     });
     expect(result.planHash).toBeDefined();
     expect(result.hostPlanHash).toBeUndefined();
+    expect(followingPlans(result)).toEqual([
+      { plan: "the host plan for your server", certain: true },
+    ]);
     expect(s.deps.reporter.text()).toContain("needs the Cloudflare Tunnel's id");
   });
 
@@ -1424,6 +1429,9 @@ describe.skipIf(!findExecutable("git"))("runProvision on a server the user owns"
     expect(s.engine.applies).toHaveLength(0);
     expect(kinds(s)).toEqual([]);
     expect(s.deps.reporter.text()).toContain("After this removal is applied");
+    expect(followingPlans(planned)).toEqual([
+      { plan: "the plans of the new setup", certain: true },
+    ]);
 
     await runProvision(s.deps, {
       services: s.services,

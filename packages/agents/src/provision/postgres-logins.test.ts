@@ -515,7 +515,7 @@ describe.skipIf(!findExecutable("git"))("provision's switch of an existing datab
       push: false,
     });
     expect(s.handler.requests.map((request) => request.planHash)).not.toContain(change?.hash);
-    expect(left.later?.join("\n")).toContain(
+    expect(left.later?.map(({ why }) => why).join("\n")).toContain(
       "The switch of db to separate logins isn't made: it needs the app's secrets, which this run doesn't store. `opscrew provision` in a terminal shows it",
     );
     expect(s.atSnapshot).toEqual([]);

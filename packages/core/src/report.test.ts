@@ -196,6 +196,25 @@ describe("report.json v1 (Feature 041)", () => {
     );
     expect(countValidCostEntriesSync(file)).toBe(2);
   });
+  it("keeps the plans that follow, with their secrets masked", () => {
+    const name = fakeSecret("generic-password", "report-more-plans");
+    const redactor = new Redactor();
+    redactor.addLiteral(name, "SERVER_NAME");
+    const morePlans = [
+      { plan: `the host plan for ${name}`, certain: true },
+      { plan: "the records' plan", certain: false, when: `if ${name}'s address changes` },
+    ];
+    const report = RunReportSchema.parse(sampleReport({ morePlans }));
+    expect(report.morePlans).toEqual(morePlans);
+    expect(redactRunReport(report, redactor).morePlans).toEqual([
+      { plan: "the host plan for [REDACTED:SERVER_NAME]", certain: true },
+      {
+        plan: "the records' plan",
+        certain: false,
+        when: "if [REDACTED:SERVER_NAME]'s address changes",
+      },
+    ]);
+  });
   describe("feature 095's fields", () => {
     const key = `ssh-ed25519 ${Buffer.alloc(32, 7).toString("base64").replace(/=+$/, "")}`;
     const joinRequest = {

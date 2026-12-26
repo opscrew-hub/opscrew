@@ -63,6 +63,7 @@ import {
   assumeYesHint,
   collect,
   type PlannedHash,
+  printMorePlans,
   printPlanHashes,
   runPhaseCommand,
   runPlanOnlyCommand,
@@ -736,6 +737,7 @@ export async function runInfraCommand(
       }
       const unchecked = notCheckedText(result.result);
       if (unchecked !== undefined) ctx.stdout(`${unchecked}\n`);
+      printMorePlans(ctx, result.result);
       return;
     }
     if (result.result.mailServer !== undefined) {

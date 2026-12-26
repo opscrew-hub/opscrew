@@ -258,7 +258,7 @@ export function restText(
   provision: string,
   next: string,
 ): string | undefined {
-  const { later = [] } = result;
+  const later = laterTexts(result.later);
   const unchecked = notCheckedText(result);
   if (later.length > 0) {
     return `No plan waits for approval now, but something is left. ${later.join(" ")} \`${provision}\` goes on from what is there, and asks before each change.${unchecked === undefined ? "" : ` ${unchecked}`}`;

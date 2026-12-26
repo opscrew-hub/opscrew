@@ -27,6 +27,7 @@ import { recordOwnServer } from "../shared";
 import { changeGenerated } from "../shared/app-secrets";
 import { writeAppValues } from "../values/record";
 import { verifyOwnSwarmStack } from "../verify/own-swarm";
+import { followingPlans } from "./more-plans";
 import { provisionOwnSwarm } from "./own-swarm";
 
 const NODE_A = "aaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -483,6 +484,7 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
     });
     expect(preview.applied).toBe(false);
     expect(preview.swarmPlanHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(followingPlans(preview)).toEqual([]);
     expect(preview.planHash).toBeUndefined();
     expect(preview.stackPlanHash).toBeUndefined();
     expect(await readOwnSwarmPin(deps.paths)).toBeUndefined();

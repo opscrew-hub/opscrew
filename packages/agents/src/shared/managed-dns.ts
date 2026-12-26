@@ -18,6 +18,8 @@ import type { PhaseName, PlanSummary } from "@opscrew/contracts";
 import { canonicalJson, listText, normalizeHostName, OpsCrewError, sha256Hex } from "@opscrew/core";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
+import { follows } from "../provision/plan-steps";
+import type { LaterPlan } from "../provision/types";
 import { type AdapterPlanItem, describeAdapterPlan } from "./adapter-plan";
 import { requestApproval } from "./approvals";
 
@@ -548,6 +550,52 @@ async function syncHeldDns(
   return { applied: false, records, held };
 }
 
+/** What {@link recordsFollow} compares: the plan shown, and what the records are read from. */
+export interface RecordsAfterPlan {
+  later: LaterPlan[];
+  planJson: unknown;
+  /** The infrastructure outputs the domain's records are read from. */
+  names: readonly string[];
+}
+
+/**
+ * With `--plan-only`: says that the records plan follows the infrastructure plan, when that plan
+ * makes an output the records are read from, or may when it changes one.
+ */
+function recordsFollow(
+  deps: Pick<PhaseDeps, "reporter">,
+  domain: string,
+  outputs: Readonly<Record<string, unknown>>,
+  { later, planJson, names }: RecordsAfterPlan,
+): void {
+  const changes = (planJson as { output_changes?: Record<string, unknown> } | null | undefined)
+    ?.output_changes;
+  const empty = (value: unknown) =>
+    value === undefined ||
+    value === null ||
+    value === "" ||
+    (Array.isArray(value) && value.length === 0);
+  const changed = names.filter((name) => {
+    const change = changes?.[name] as
+      | { actions?: unknown; after?: unknown; after_unknown?: unknown }
+      | undefined;
+    const { actions, after, after_unknown: unknown } = change ?? {};
+    const acts =
+      Array.isArray(actions) &&
+      actions.some((action) => action === "create" || action === "update");
+    return acts && (!empty(after) || !(empty(unknown) || unknown === false));
+  });
+  if (changed.length === 0) return;
+  const first = changed.some((name) => empty(outputs[name]));
+  follows(deps, later, {
+    plan: `the plan for ${domain}'s records at Cloudflare`,
+    why: first
+      ? `The plan for ${domain}'s records at Cloudflare follows once this infrastructure plan is applied, because they are read from what it makes: \`${PROVISION}\` then shows it and asks for its approval separately.`
+      : `This infrastructure plan may change where ${domain} has to point. If it does, the plan for the records at Cloudflare follows once it is applied, with an approval of its own.`,
+    ...(first ? {} : { when: "if its address changes" }),
+  });
+}
+
 /**
  * The domain's records after the infrastructure apply: the cloud's `validation` records and the
  * record pointing the domain at the app's `address`, written through the records plan
@@ -572,11 +620,17 @@ export async function syncManagedDns(
     rootRecord?: ManagedDnsRecord;
     /** A move's new side (feature 104): see {@link HeldAddress}. */
     hold?: HeldAddress | undefined;
+    /** With `planOnly`: see {@link recordsFollow}. */
+    after?: (RecordsAfterPlan & { outputs: Readonly<Record<string, unknown>> }) | undefined;
   },
 ): Promise<ManagedDnsOutcome & { records: ManagedDnsRecord[]; held?: ManagedDnsRecord[] }> {
   const domain = input.plan.dns.domain;
   if (domain === undefined) return { applied: false, records: [] };
   if (input.hold !== undefined) return syncHeldDns(deps, { ...input, domain });
+  const { after } = input;
+  if (input.planOnly && input.zone !== undefined && after !== undefined) {
+    recordsFollow(deps, domain, after.outputs, after);
+  }
   const records = [...input.validation];
   if (input.address !== undefined && input.address !== "") {
     records.push(

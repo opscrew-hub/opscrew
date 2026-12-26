@@ -71,10 +71,11 @@ import {
   storeVariables,
   tooLong,
 } from "../provision/managed-values";
+import { follows } from "../provision/plan-steps";
 import { managedCloudVariableInputs } from "../provision/publish";
 import { deploymentRenderContext, readRequirements } from "../provision/render";
 import { type RunningCompute, runningVariables } from "../provision/running-variables";
-import type { ProvisionServices } from "../provision/types";
+import type { LaterPlan, ProvisionServices } from "../provision/types";
 import { ensureDeployKey, writePlanIfChanged } from "../shared";
 import { addedProcesses, keepProcesses } from "../shared/added-processes";
 import type { AppEnvironment } from "../shared/app-env";
@@ -97,6 +98,7 @@ import {
   type ManagedDnsRecord,
   type ManagedDnsZone,
   planChangesNothing,
+  type RecordsAfterPlan,
   requireManagedZone,
   syncManagedDns,
   validationPairs,
@@ -285,6 +287,8 @@ export interface AwsProvisionResult {
   readonly dnsPlanHash?: string;
   /** The hash of the deletion of the records at the domain before, while it waits (`planOnly`). */
   readonly leftDnsPlanHash?: string;
+  /** With `planOnly`: the plans that can only be made after this one (`ProvisionResult.later`). */
+  readonly later?: LaterPlan[];
   /** What the approval of the plan takes typed, when it takes something (`planOnly`). */
   readonly typedName?: string;
   /**
@@ -1131,6 +1135,7 @@ async function syncAwsDns(
     outputs: Record<string, unknown>;
     planOnly: boolean;
     hold?: HeldAddress | undefined;
+    after?: Omit<RecordsAfterPlan, "names"> | undefined;
   },
 ) {
   const { outputs, plan, target } = input;
@@ -1165,6 +1170,33 @@ async function syncAwsDns(
     noAddress: `The AWS ${target.compute} setup has no address (the \`app_endpoint\` output) for ${plan.dns.domain} to point at, so OpsCrew wrote no record for the domain itself: the domain does not reach the app yet.`,
     planOnly: input.planOnly,
     hold: input.hold,
+    ...(input.after === undefined
+      ? {}
+      : { after: { ...input.after, outputs, names: ["app_endpoint", "acm_validation_records"] } }),
+  });
+}
+
+/** With `--plan-only`: the infrastructure plans that wait for something this one doesn't make. */
+function furtherAwsPlans(
+  deps: Pick<PhaseDeps, "reporter">,
+  later: LaterPlan[],
+  input: { plan: DeployPlan; target: AwsTarget; appImage: string | undefined },
+): void {
+  const { plan, target } = input;
+  if (target.compute === "lambda-web" && input.appImage === undefined) {
+    follows(deps, later, {
+      plan: "the infrastructure plan for the Lambda function",
+      why: "The infrastructure plan for the Lambda function follows once the first deploy has pushed the app's image: `opscrew provision` then shows it and asks for its approval separately.",
+    });
+  }
+  const { domain, www } = plan.dns;
+  const edge = target.components.edge;
+  if (edge?.service !== AWS_CLOUDFRONT_EDGE_SERVICE || domain === undefined) return;
+  const names = awsCloudFrontNames(domain, www);
+  if (edge.config[AWS_CLOUDFRONT_VALIDATED_NAMES] === names.join(" ")) return;
+  follows(deps, later, {
+    plan: `the infrastructure plan that serves ${names.join(" and ")} through CloudFront`,
+    why: `The infrastructure plan that serves ${names.join(" and ")} through CloudFront follows once the certificate's validation records are in DNS: \`opscrew provision\` then shows it and asks for its approval separately.`,
   });
 }
 
@@ -1803,7 +1835,12 @@ async function provision(
     // The records plan of what an earlier apply left in the state, so a script can approve it too.
     const outputs = await options.engine.output(infraDir, { env: deps.env });
     const leaving = await leaveDomain(outputs, true);
-    const dns = await syncAwsDns(deps, { ...dnsInput, outputs, planOnly: true });
+    const later: LaterPlan[] = [];
+    // A move has plans of its own (`opscrew retarget`), and says what follows itself.
+    const after =
+      options.holdAddress === undefined ? { later, planJson: planSummary.planJson } : undefined;
+    const dns = await syncAwsDns(deps, { ...dnsInput, outputs, planOnly: true, after });
+    if (after !== undefined) furtherAwsPlans(deps, later, { plan, target: rendered, appImage });
     return {
       ...(identity.accountId === undefined ? {} : { accountId: identity.accountId }),
       renderedFiles,
@@ -1816,6 +1853,7 @@ async function provision(
       ...(requiresDestroyApproval ? { typedName: confirmPhrase } : {}),
       ...(dns.pendingHash === undefined ? {} : { dnsPlanHash: dns.pendingHash }),
       ...(leaving.pendingHash === undefined ? {} : { leftDnsPlanHash: leaving.pendingHash }),
+      ...(later.length > 0 ? { later } : {}),
     };
   }
 

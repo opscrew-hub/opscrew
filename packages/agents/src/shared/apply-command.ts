@@ -5,6 +5,9 @@ export const REPLACEABLE_TOKENS = ["repository", "registry"] as const;
 /** One value of `--replace-token`. */
 export type ReplaceableToken = (typeof REPLACEABLE_TOKENS)[number];
 
+/** What the list of the plans that follow calls that plan. */
+export const STACK_PLAN = "the stack plan for your Portainer";
+
 /** How each sentence starts that says why Portainer's stack plan comes later (`later`). */
 export const STACK_FOLLOWS = "The stack plan for your Portainer follows";
 

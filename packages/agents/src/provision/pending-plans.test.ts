@@ -250,7 +250,7 @@ describe("what a --plan-only run without a plan to approve says", () => {
   });
 
   it("says that something is left only when something is", () => {
-    const text = say({ later: ["The host plan follows once the server exists."] });
+    const text = say({ later: [{ why: "The host plan follows once the server exists." }] });
     expect(text).toContain("something is left");
     expect(text).toContain("The host plan follows once the server exists.");
     expect(text).toContain("`opscrew provision` goes on from what is there");
@@ -267,7 +267,7 @@ describe("what a --plan-only run without a plan to approve says", () => {
 
   it("keeps the two apart when both apply", () => {
     const text = say({
-      later: ["The move isn't finished."],
+      later: [{ why: "The move isn't finished." }],
       notChecked: ["The filters (offline)"],
     });
     expect(text).toContain("something is left. The move isn't finished.");

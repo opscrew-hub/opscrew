@@ -94,6 +94,16 @@ export const EventLineSchema = z.union([
       .min(1)
       .optional(),
     approve: z.string().optional(),
+    morePlans: z
+      .array(
+        z.strictObject({
+          plan: z.string(),
+          certain: z.boolean(),
+          when: z.string().optional(),
+        }),
+      )
+      .min(1)
+      .optional(),
     running: z
       .strictObject({
         what: z.enum(RUNNING_KINDS),

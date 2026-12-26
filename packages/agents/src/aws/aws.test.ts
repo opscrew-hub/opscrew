@@ -43,6 +43,7 @@ import { runDestroy } from "../destroy";
 import type { DriftReport } from "../drift";
 import { environmentPaths } from "../environments";
 import { findSavedPlan, runProvision } from "../provision";
+import { followingPlans } from "../provision/more-plans";
 import { ensureStatePassphrase, readServerAddresses } from "../shared";
 import { fakeManagedZone } from "../shared/__fixtures__/cloudflare-zone";
 import {
@@ -1046,6 +1047,42 @@ describe("AWS core phase orchestration (Feature 034 T3408 & T3409)", () => {
     expect(request.mock.calls.map(([r]) => r.kind)).toEqual(["repo-write"]);
     expect(engine.applyCalls).toBe(0);
     expect(cloudflare.writes()).toEqual([]);
+  });
+
+  it("--plan-only says that the records' plan follows when this one makes the address, or may when it changes it", async () => {
+    const { deps } = await createTestDeps();
+    const designed = await runAwsDesign(deps, {
+      optionId: "aws-balanced",
+      allowWorkspaceFallback: true,
+    });
+    const follow = async (outputs: Record<string, unknown>, action?: string) => {
+      const engine = fakeEngine({
+        outputs,
+        planJson: {
+          resource_changes: [],
+          output_changes:
+            action === undefined
+              ? {}
+              : { app_endpoint: { actions: [action], after_unknown: true } },
+        },
+      });
+      const result = await runAwsProvision(deps, {
+        plan: designed.plan,
+        engine,
+        githubRepo: "acme/shop",
+        connector: fakeConnector(),
+        allowWorkspaceFallback: true,
+        cloudflare: fakeManagedZone().managed,
+        planOnly: true,
+      });
+      return followingPlans(result).filter(({ plan }) => plan.includes("records"));
+    };
+    const plan = `the plan for ${designed.plan.dns.domain}'s records at Cloudflare`;
+    expect(await follow({}, "create")).toEqual([{ plan, certain: true }]);
+    expect(await follow({ app_endpoint: "lb-1.eu-central-1.elb.amazonaws.com" }, "update")).toEqual(
+      [{ plan, certain: false, when: "if its address changes" }],
+    );
+    expect(await follow({ app_endpoint: "lb-1.eu-central-1.elb.amazonaws.com" })).toEqual([]);
   });
 
   it("stops before planning when the domain is on Cloudflare and there is no zone", async () => {
@@ -2654,7 +2691,12 @@ describe("AWS lambda-web plans its function once the app's first image exists (#
     return { deps, root, plan: designed.plan, region };
   }
 
-  const provision = (deps: PhaseDeps, plan: DeployPlan, connector: ManagedCloudConnector) =>
+  const provision = (
+    deps: PhaseDeps,
+    plan: DeployPlan,
+    connector: ManagedCloudConnector,
+    planOnly = false,
+  ) =>
     runAwsProvision(deps, {
       plan,
       engine: fakeEngine(),
@@ -2662,11 +2704,17 @@ describe("AWS lambda-web plans its function once the app's first image exists (#
       connector,
       allowWorkspaceFallback: true,
       cloudflare: fakeManagedZone().managed,
+      planOnly,
     });
 
   it("leaves the function out while the repository has no image, and says what to do next", async () => {
     const { deps, root, plan, region } = await lambda();
     const connector = fakeConnector({ latestImage: vi.fn(async () => undefined) });
+    const planned = await provision(deps, plan, connector, true);
+    expect(followingPlans(planned)).toContainEqual({
+      plan: "the infrastructure plan for the Lambda function",
+      certain: true,
+    });
 
     await provision(deps, plan, connector);
 

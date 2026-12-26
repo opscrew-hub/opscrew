@@ -77,6 +77,7 @@ import {
 import { firstAppLook, noOtherApps } from "../testing/other-apps";
 import { nativeServersPlan } from "./__fixtures__/native-servers";
 import { type GiveUpServerOptions, giveUpExtraServer } from "./lost-extra";
+import { followingPlans } from "./more-plans";
 import { runProvision } from "./run";
 import { isRemovalLiftRequest } from "./servers";
 import type { ProvisionOptions, ProvisionServices } from "./types";
@@ -496,6 +497,9 @@ describe.skipIf(!findExecutable("git"))("runProvision with extra servers", () =>
       "The private network's host plans follow once every server exists and is set up",
     );
     expect(result.serverHostPlanHashes).toBeUndefined();
+    expect(followingPlans(result)).toEqual([
+      { plan: "the private network's host plans", certain: true },
+    ]);
   });
 
   it("with --plan-only on servers that exist, shows each server's plan, and --approve takes one hash per server", async () => {

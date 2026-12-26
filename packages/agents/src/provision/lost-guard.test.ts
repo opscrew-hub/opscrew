@@ -26,6 +26,7 @@ import {
   writeStagingPlan,
 } from "../testing";
 import { infraConfirmPhrase, lostServerNotes, remakesLostServer } from "./lost-guard";
+import { followingPlans } from "./more-plans";
 import { runProvision } from "./run";
 import type { ProvisionServices } from "./types";
 
@@ -245,6 +246,8 @@ describe.skipIf(!findExecutable("git"))("opscrew provision after the app's serve
     await writeFile(generatedValuesFile(deps), JSON.stringify(migratedValues()));
     const seen = await runProvision(deps, { services, planOnly: true });
     expect(seen.planHash).toBeDefined();
+    // The remade server has its one plan: its first boot sets it up.
+    expect(followingPlans(seen)).toEqual([]);
     expect(deps.reporter.text()).toContain("What was on it starts empty: db");
     expect(engine.applied).toEqual([]);
     await runProvision(deps, { services }).catch(() => undefined);
@@ -306,7 +309,11 @@ describe.skipIf(!findExecutable("git"))("opscrew provision after the app's serve
         planOnly,
       });
       if (planOnly) {
-        expect((await run).planHash).toBeDefined();
+        const seen = await run;
+        expect(seen.planHash).toBeDefined();
+        expect(followingPlans(seen)).toEqual([
+          { plan: "the new server's own host plans", certain: true },
+        ]);
         expect(deps.reporter.text()).toContain("shown once that server exists");
       } else {
         await run.catch(() => undefined);

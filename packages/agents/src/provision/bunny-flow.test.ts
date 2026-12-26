@@ -300,7 +300,7 @@ describe.skipIf(!findExecutable("git"))("Bunny.net end-to-end provision and dest
     const planned = await runProvision(deps, { services, planOnly: true });
     expect(planned.planHash).toBeDefined();
     expect(planned.originHeaderPlanHash).toBeUndefined();
-    expect(planned.later?.join("\n")).toMatch(
+    expect(planned.later?.map(({ why }) => why).join("\n")).toMatch(
       /The plan for the header .* follows once the infrastructure plan is applied/,
     );
     expect(bunny.getHeaderUpserts()).toBe(0);

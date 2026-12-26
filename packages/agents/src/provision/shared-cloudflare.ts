@@ -43,7 +43,8 @@ import {
 import { siteForProbeRule } from "../shared/wordpress-site";
 import { type CloudflareSetup, cloudflareTokenMissing, portainerCloudflare } from "./credentials";
 import { approveLaterHint } from "./plan-apply";
-import type { ProvisionResult, ProvisionServices } from "./types";
+import { follows } from "./plan-steps";
+import type { LaterPlan, ProvisionResult, ProvisionServices } from "./types";
 
 /** OpsCrew's shared rules, by their fixed `ref`. */
 export const REFS = Object.keys(SHARED_RULES) as SharedRuleRef[];
@@ -653,9 +654,11 @@ export interface SharedCloudflareResult {
   /**
    * With `planOnly`: the infrastructure plan cannot be made before this Cloudflare plan is applied
    * (it needs the one-time PIN login the Cloudflare plan adds, or the app leaves another zone for
-   * a new one first); the step already said so.
+   * a new one first); the step already said so, and `later` has it.
    */
   infrastructureWaits: boolean;
+  /** With `planOnly`: the plans that wait for this one (`ProvisionResult.later`). */
+  later: LaterPlan[];
 }
 
 /** One zone's plan shown, then approved by its hash, applied and recorded (unless `planOnly`). */
@@ -780,6 +783,7 @@ export async function applySharedCloudflare(
   let fields: SharedCloudflareResult["fields"] = {};
   let applied = false;
   let oneTimePinId: string | undefined;
+  const later: LaterPlan[] = [];
   for (const zone of [planned.leave, planned.main]) {
     if (zone === undefined) continue;
     const { plan } = zone;
@@ -792,10 +796,11 @@ export async function applySharedCloudflare(
     }
     // The new zone's plan is shown once this one is applied: one Cloudflare plan per run.
     if (input.planOnly && plan.changes.length > 0 && zone === planned.leave && planned.main) {
-      deps.reporter.info(
-        `After this Cloudflare plan is applied (\`${command} --approve ${plan.hash}\`), run \`${command}\` again for the plans that follow.`,
-      );
-      return { fields, applied: false, approvals, infrastructureWaits: true };
+      follows(deps, later, {
+        plan: "the plans of the new zone and the infrastructure",
+        why: `After this Cloudflare plan is applied (\`${command} --approve ${plan.hash}\`), run \`${command}\` again for the plans that follow.`,
+      });
+      return { fields, applied: false, approvals, infrastructureWaits: true, later };
     }
     if (change.approval !== undefined) approvals.push(change.approval);
     applied ||= change.applied !== undefined;
@@ -806,9 +811,10 @@ export async function applySharedCloudflare(
   const waits =
     input.planOnly && main?.desired.access?.oneTimePin === true && oneTimePinId === undefined;
   if (waits) {
-    deps.reporter.info(
-      `The infrastructure plan follows once this Cloudflare plan is applied, because it needs the one-time PIN login the Cloudflare plan adds (in scripts: run \`${command} --approve ${main.plan.hash}\`, then again with \`--approve\` and the infrastructure plan's hash).`,
-    );
+    follows(deps, later, {
+      plan: "the infrastructure plan",
+      why: `The infrastructure plan follows once this Cloudflare plan is applied, because it needs the one-time PIN login the Cloudflare plan adds (in scripts: run \`${command} --approve ${main.plan.hash}\`, then again with \`--approve\` and the infrastructure plan's hash).`,
+    });
   }
   return {
     fields,
@@ -816,5 +822,6 @@ export async function applySharedCloudflare(
     approvals,
     ...(oneTimePinId !== undefined ? { oneTimePinId } : {}),
     infrastructureWaits: waits,
+    later,
   };
 }

@@ -42,7 +42,7 @@ import {
 } from "../provision/managed-values";
 import { managedCloudVariableInputs } from "../provision/publish";
 import { type RunningCompute, runningVariables } from "../provision/running-variables";
-import type { ProvisionServices } from "../provision/types";
+import type { LaterPlan, ProvisionServices } from "../provision/types";
 import { addedProcesses, keepProcesses, mergeFirstText } from "../shared/added-processes";
 import { changeGenerated, GeneratedValuesSchema, generatedValuesFile } from "../shared/app-secrets";
 import { bucketSignIn, SIGN_LINKS_TEXT, sharedServerText } from "../shared/cloud-bucket";
@@ -65,6 +65,7 @@ import {
   type ManagedDnsRecord,
   type ManagedDnsZone,
   planChangesNothing,
+  type RecordsAfterPlan,
   requireManagedZone,
   syncManagedDns,
   validationPairs,
@@ -151,6 +152,8 @@ export interface GcpProvisionResult {
   readonly dnsPlanHash?: string;
   /** The hash of the deletion of the records at the domain before, while it waits (`planOnly`). */
   readonly leftDnsPlanHash?: string;
+  /** With `planOnly`: the plans that can only be made after this one (`ProvisionResult.later`). */
+  readonly later?: LaterPlan[];
   /** What approving the plan makes the user type, when that is the bucket it deletes. */
   readonly typedName?: string;
   /** What to do before the next push, when the workflow on the branch no longer fits. */
@@ -274,6 +277,7 @@ async function syncGcpDns(
     outputs: Record<string, unknown>;
     planOnly: boolean;
     hold?: HeldAddress | undefined;
+    after?: Omit<RecordsAfterPlan, "names"> | undefined;
   },
 ) {
   const { outputs, plan, compute } = input;
@@ -297,6 +301,20 @@ async function syncGcpDns(
         : `The Google Cloud ${compute} setup has no address for ${plan.dns.domain} to point at, so OpsCrew wrote no record for the domain itself: the domain does not reach the app yet.`,
     planOnly: input.planOnly,
     hold: input.hold,
+    ...(input.after === undefined
+      ? {}
+      : {
+          after: {
+            ...input.after,
+            outputs,
+            // Cloud Run's own `app_endpoint` is no address a domain can point at.
+            names: [
+              "alb_ip",
+              "acme_validation_records",
+              ...(compute === "compute-engine" ? ["app_endpoint"] : []),
+            ],
+          },
+        }),
   });
 }
 
@@ -654,10 +672,15 @@ async function provision(
     if (fileKey.due) deps.reporter.info(`After the apply:${fileKey.text}`);
     // The records plan of what an earlier apply left in the state, so a script can approve it too.
     const leaving = await leaveDomain(earlier, true);
+    const later: LaterPlan[] = [];
     const dns = await syncGcpDns(deps, {
       ...dnsInput,
       outputs: earlier,
       planOnly: true,
+      // A move has plans of its own (`opscrew retarget`), and says what follows itself.
+      ...(options.holdAddress === undefined
+        ? { after: { later, planJson: planSummary.planJson } }
+        : {}),
     });
     return {
       ...(identity.accountId === undefined ? {} : { accountId: identity.accountId }),
@@ -671,6 +694,7 @@ async function provision(
       ...(dropped === undefined ? {} : { typedName: dropped.name }),
       ...(dns.pendingHash === undefined ? {} : { dnsPlanHash: dns.pendingHash }),
       ...(leaving.pendingHash === undefined ? {} : { leftDnsPlanHash: leaving.pendingHash }),
+      ...(later.length > 0 ? { later } : {}),
     };
   }
 

@@ -51,6 +51,7 @@ import {
   backupsBucketOf,
   type CloudProvider,
   type DeployPlan,
+  gameServerAgentOf,
   isCloudProvider,
   isCloudTarget,
   isHostingTarget,
@@ -398,7 +399,7 @@ import { managedCacheConnected } from "./managed-values";
 import { monitoringHostPlans } from "./monitoring";
 import { markMeshNodesFiltered } from "./network";
 import { checkOffsiteWriteOnServers } from "./offsite-check";
-import { rebuildOrdered, resolveEarlierOrder } from "./ordered";
+import { orderedServerFollows, ordersServer, rebuildOrdered, resolveEarlierOrder } from "./ordered";
 import {
   deployRenewedCertificate,
   edgeSwitch,
@@ -559,7 +560,13 @@ import {
   sinceStoppedApply,
   takeoverNotes,
 } from "./takeover";
-import type { ProvisionOptions, ProvisionResult, ProvisionServices, SavedPlan } from "./types";
+import type {
+  LaterPlan,
+  ProvisionOptions,
+  ProvisionResult,
+  ProvisionServices,
+  SavedPlan,
+} from "./types";
 
 /**
  * After a failed apply: the apply may have replaced the server before it stopped, so the address
@@ -1669,15 +1676,19 @@ async function provisionFlow(
           if (zone !== undefined && zone.plan.changes.length > 0) deps.reporter.info(zone.details);
         }
         const first = removal.host;
-        deps.reporter.info(
-          first !== undefined
-            ? `After this removal and the host plan are applied (\`${command} --approve ${removal.planHash} --approve ${first.hash}\`, typing the app name to confirm; the host plan goes first, because Cloudflare deletes the tunnel only after its connector on your server has stopped), run \`${command}\` again for the plan of the new setup.`
-            : `After this removal is applied (\`${command} --approve ${removal.planHash}\`, typing the app name to confirm), run \`${command}\` again for the plan of the new setup.`,
-        );
+        const later: LaterPlan[] = [];
+        follows(deps, later, {
+          plan: "the plans of the new setup",
+          why:
+            first !== undefined
+              ? `After this removal and the host plan are applied (\`${command} --approve ${removal.planHash} --approve ${first.hash}\`, typing the app name to confirm; the host plan goes first, because Cloudflare deletes the tunnel only after its connector on your server has stopped), run \`${command}\` again for the plan of the new setup.`
+              : `After this removal is applied (\`${command} --approve ${removal.planHash}\`, typing the app name to confirm), run \`${command}\` again for the plan of the new setup.`,
+        });
         return {
           ...(removal.planHash ? { planHash: removal.planHash } : {}),
           ...(first !== undefined ? { hostPlanHash: first.hash } : {}),
           ...leavingHashes(leavingHome),
+          later,
           applied: false,
           outputs: {},
         };
@@ -1726,7 +1737,8 @@ async function provisionFlow(
         });
   const cloudflareHash = sharedResult?.fields ?? {};
   if (sharedResult?.infrastructureWaits) {
-    return { ...cloudflareHash, ...leavingHashes(leavingHome), applied: false, outputs: {} };
+    const { later } = sharedResult;
+    return { ...cloudflareHash, ...leavingHashes(leavingHome), later, applied: false, outputs: {} };
   }
   for (const approval of sharedResult?.approvals ?? []) approvals.push(approvalEntry(approval));
   if (sharedResult?.oneTimePinId !== undefined) {
@@ -2496,6 +2508,20 @@ async function provisionFlow(
     /** Why something may be left although no plan of this run waits. */
     const unplanned: Unplanned = { later: [], notChecked: [] };
     const { later, notChecked } = unplanned;
+    if (orderPlanHash !== undefined) {
+      follows(deps, later, {
+        plan: "the plan of the app's bucket",
+        why: "The plan of the app's bucket follows once the storage is ordered, because the bucket goes in it: applying the order shows the bucket's plan and asks for its approval separately.",
+      });
+    }
+    /** The LinuxGSM server of a server the user owns, whose own setup can't be planned yet. */
+    const gameFollows = () => {
+      if (linuxGsmOf(plan) === undefined) return;
+      follows(deps, later, {
+        plan: "the host plan for the LinuxGSM game server",
+        why: "The host plan that installs the LinuxGSM game server follows once the server's own host plan is applied: applying that shows it and asks for its approval separately.",
+      });
+    };
     /** The host plan of the app's server, when it has one. */
     let appHost: HostPlanOutcome | undefined;
     /** The controllers' host plans on a server OpsCrew created. */
@@ -2520,11 +2546,10 @@ async function provisionFlow(
       // While an edge is being replaced, the outputs still name the old one.
       const edge = before === undefined ? await managedDnsEdge() : undefined;
       if (known !== undefined && plan.dns.edge !== undefined && edge === undefined) {
-        follows(
-          deps,
-          later,
-          `The domain's records in OpsCrew Managed DNS follow once this infrastructure plan is applied, because they point at ${edgeProvider(plan.dns.edge).displayName}'s hostname: \`opscrew provision\` then shows their plan and asks for its approval separately.`,
-        );
+        follows(deps, later, {
+          plan: "the records in OpsCrew Managed DNS",
+          why: `The domain's records in OpsCrew Managed DNS follow once this infrastructure plan is applied, because they point at ${edgeProvider(plan.dns.edge).displayName}'s hostname: \`opscrew provision\` then shows their plan and asks for its approval separately.`,
+        });
       } else if (known !== undefined && before === undefined) {
         // The server exists: the records plan and its hash, for `--approve` in a script.
         dnsRecordsPlanHash = (
@@ -2540,22 +2565,20 @@ async function provisionFlow(
           })
         ).pendingHash;
       } else if (known === undefined) {
-        follows(
-          deps,
-          later,
-          "The domain's records in OpsCrew Managed DNS follow once this infrastructure plan is applied, because they point at the server's address: `opscrew provision` then shows their plan and asks for its approval separately.",
-        );
+        follows(deps, later, {
+          plan: "the records in OpsCrew Managed DNS",
+          why: "The domain's records in OpsCrew Managed DNS follow once this infrastructure plan is applied, because they point at the server's address: `opscrew provision` then shows their plan and asks for its approval separately.",
+        });
       }
     }
     const waiting = certificateLaterHosts(plan);
     const waitingAt = proxyingEdge(plan);
     if (waiting.length > 0 && waitingAt !== undefined) {
       const { displayName } = edgeProvider(waitingAt);
-      follows(
-        deps,
-        later,
-        `A second infrastructure plan for ${displayName}'s certificate of ${listText(waiting)} follows once the records point there, because ${displayName} issues it only then: \`opscrew provision\` waits for the records, shows the plan and asks for its approval separately. Until it is applied, HTTPS doesn't work there.`,
-      );
+      follows(deps, later, {
+        plan: `the infrastructure plan for ${displayName}'s certificate`,
+        why: `A second infrastructure plan for ${displayName}'s certificate of ${listText(waiting)} follows once the records point there, because ${displayName} issues it only then: \`opscrew provision\` waits for the records, shows the plan and asks for its approval separately. Until it is applied, HTTPS doesn't work there.`,
+      });
     }
     let hostPlanHash: string | undefined;
     /** The app's server the user owns has setup changes to apply first. */
@@ -2616,23 +2639,28 @@ async function provisionFlow(
         });
       } else {
         appPending = true;
-        follows(
-          deps,
-          later,
-          "The host plan for your server follows once this infrastructure plan is applied, because it needs the Cloudflare Tunnel's id. Applying it shows the host plan and asks for its approval separately (in scripts: run with `--approve` and this hash, then again with `--approve` and the host plan's hash).",
-        );
+        follows(deps, later, {
+          plan: "the host plan for your server",
+          why: "The host plan for your server follows once this infrastructure plan is applied, because it needs the Cloudflare Tunnel's id. Applying it shows the host plan and asks for its approval separately (in scripts: run with `--approve` and this hash, then again with `--approve` and the host plan's hash).",
+        });
+        gameFollows();
       }
     } else if (creating) {
       appPending = true;
-      follows(
-        deps,
-        later,
-        "The host plan for the new server follows once this infrastructure plan is applied and the server answers SSH: applying it shows the host plan and asks for its approval separately.",
-      );
+      if (ordersServer(plan)) follows(deps, later, orderedServerFollows());
+      follows(deps, later, {
+        plan: "the host plan for the new server",
+        why: "The host plan for the new server follows once this infrastructure plan is applied and the server answers SSH: applying it shows the host plan and asks for its approval separately.",
+      });
+      gameFollows();
     } else if (applied.plan !== undefined && remakesLostServer(plan, applied.plan)) {
-      deps.reporter.info(
-        "What OpsCrew sets up on the new server itself (a runner, restore drills, a game's own runtime) has host plans of its own, shown once that server exists.",
-      );
+      const why =
+        "What OpsCrew sets up on the new server itself (a runner, restore drills, a game's own runtime) has host plans of its own, shown once that server exists.";
+      if (setsUpNewServer(plan)) {
+        follows(deps, later, { plan: "the new server's own host plans", why });
+      } else {
+        deps.reporter.info(why);
+      }
     } else if (sharedRun === undefined) {
       // The server's runner on a server OpsCrew created: its own host plan, shown and saved.
       appHost ??= await applyCloudRunner(deps, {
@@ -2641,6 +2669,7 @@ async function provisionFlow(
         phase,
         command,
         planOnly: true,
+        later,
         repository: runnerRepository,
       });
       hostPlanHash = appHost?.hash;
@@ -2661,6 +2690,7 @@ async function provisionFlow(
             command,
             phase,
             planOnly: true,
+            later,
           }),
         ),
       ]) {
@@ -2672,6 +2702,7 @@ async function provisionFlow(
         phase,
         command,
         planOnly: true,
+        later,
         hadLinuxGsm,
         skipNativeToDockerNote: nativeToDockerNoteShown,
       });
@@ -2707,7 +2738,12 @@ async function provisionFlow(
       }
     }
     // The Cloudflare uptime Worker's plan, shown with its hash (applied at the check's step).
-    const uptimePlans = await provisionUptime(deps, uptime, { command, phase, planOnly: true });
+    const uptimePlans = await provisionUptime(deps, uptime, {
+      command,
+      phase,
+      planOnly: true,
+      later,
+    });
     // The environment's runner on the runner machines it leaves and on its own: their host plans,
     // shown and saved.
     const machines = await provisionRunnerMachines(deps, {
@@ -2791,17 +2827,15 @@ async function provisionFlow(
     }
     let lbCertDeletePlanHash: string | undefined;
     if (lbStage === "prepare") {
-      follows(
-        deps,
-        later,
-        "Managed load balancer cutover run 2 (health gate + DNS cutover) follows on a later `opscrew provision` after this prepare plan is applied and the deploy publishes port 18090.",
-      );
+      follows(deps, later, {
+        plan: "the switch of the traffic to the load balancer",
+        why: "Managed load balancer cutover run 2 (health gate + DNS cutover) follows on a later `opscrew provision` after this prepare plan is applied and the deploy publishes port 18090.",
+      });
     } else if (lbStage === "rollback") {
-      follows(
-        deps,
-        later,
-        "Managed load balancer removal run 2 (destroying the idle load balancer) follows on a later `opscrew provision` after this rollback plan is applied, the deploy unbinds port 18090, and DNS TTL (5 minutes) elapses.",
-      );
+      follows(deps, later, {
+        plan: "the removal of the load balancer",
+        why: "Managed load balancer removal run 2 (destroying the idle load balancer) follows on a later `opscrew provision` after this rollback plan is applied, the deploy unbinds port 18090, and DNS TTL (5 minutes) elapses.",
+      });
     } else if (lbStage === "edge" && previousLb !== undefined && !pending) {
       const certDelPreview = await deleteLoadBalancerOriginCertificate(
         deps,
@@ -4444,6 +4478,7 @@ async function loginsFirst(
         outputs: {},
         postgresRebuildPlanHash: rebuild.hash,
         postgresRebuildSummary: rebuild.summary,
+        ...(options.planOnly === true ? { later: afterRebuild(deps, rebuild.summary.phase) } : {}),
         ...(rebuild.preparedChecksum === undefined
           ? {}
           : { postgresRebuildArchive: rebuild.preparedChecksum }),
@@ -4483,6 +4518,32 @@ async function loginsFirst(
   };
 }
 
+/** With `--plan-only`: what follows the PostgreSQL plan of `phase`, which goes before every other. */
+function afterRebuild(
+  deps: Pick<PhaseDeps, "reporter">,
+  phase: PostgresRebuildSummary["phase"],
+): LaterPlan[] {
+  const later: LaterPlan[] = [];
+  if (phase === "rehearsal") {
+    follows(deps, later, {
+      plan: "the plan that stages the PostgreSQL release",
+      why: "The plan that stages the PostgreSQL release files follows once the rehearsal passed.",
+    });
+  }
+  if (phase === "rehearsal" || phase === "staging") {
+    follows(deps, later, {
+      plan: "the PostgreSQL cutover",
+      why: "The PostgreSQL cutover has a plan of its own, which follows once the release files are staged and merged.",
+    });
+  }
+  follows(deps, later, {
+    plan: "provision's other plans",
+    why: "OpsCrew looks at the rest of the deployment once this PostgreSQL plan is done: `opscrew provision` then shows a plan for each change that is left.",
+    when: "if anything else has to change",
+  });
+  return later;
+}
+
 /** Runs the shared flow and records the phase outcome (`ok`, or `failed` with the reason). */
 export async function runPhaseFlow(
   deps: PhaseDeps,
@@ -4514,7 +4575,9 @@ export async function runPhaseFlow(
       const whole: ProvisionResult = {
         ...result,
         ...(logins.switchHash === undefined ? {} : { postgresLoginsPlanHash: logins.switchHash }),
-        ...(logins.waits === undefined ? {} : { later: [...(result.later ?? []), logins.waits] }),
+        ...(logins.waits === undefined
+          ? {}
+          : { later: [...(result.later ?? []), { why: logins.waits }] }),
       };
       if (options.planOnly === true) await keepShownHashes(deps.paths, whole);
       return whole;
@@ -4933,6 +4996,7 @@ async function provisionManagedCloud(
     ...(result.leftDnsPlanHash === undefined
       ? {}
       : { leftRecordsPlanHash: result.leftDnsPlanHash }),
+    ...(result.later === undefined ? {} : { later: result.later }),
     ...pr,
   };
 }
@@ -5011,19 +5075,34 @@ async function knownBitbucketTarget(
   return { host, knownHosts: `${keys.map((key) => `${name} ${key}`).join("\n")}\n` };
 }
 
-/** What an earlier run of `plan` left unfinished, a sentence each: only a run that applies goes on. */
-export function unfinished(plan: DeployPlan, phase: ProvisionPhase): string[] {
-  const notes: string[] = [];
+/** What an earlier run of `plan` left unfinished: only a run that applies goes on. */
+export function unfinished(plan: DeployPlan, phase: ProvisionPhase): LaterPlan[] {
+  const notes: LaterPlan[] = [];
   if (plan.move !== undefined && plan.move.step !== "switched") {
-    notes.push(`The move of ${plan.move.service} to another server isn't finished.`);
+    notes.push({
+      plan: `the switch of ${plan.move.service} to another server`,
+      why: `The move of ${plan.move.service} to another server isn't finished.`,
+    });
   }
   const standbys = phase === "provision" ? replicasLeft(plan) : [];
   if (standbys.length > 0) {
-    notes.push(
-      `The standby of ${listText(standbys)} still has to be copied or removed, which has approvals of its own.`,
-    );
+    notes.push({
+      plan: `the copy or the removal of the standby of ${listText(standbys)}`,
+      why: `The standby of ${listText(standbys)} still has to be copied or removed, which has approvals of its own.`,
+    });
   }
   return notes;
+}
+
+/** True when a server OpsCrew created gets a host plan of its own besides its first boot. */
+function setsUpNewServer(plan: DeployPlan): boolean {
+  return (
+    plan.environment?.runner === "server" ||
+    plan.snapshots?.drills?.schedule !== undefined ||
+    linuxGsmOf(plan) !== undefined ||
+    gameServerAgentOf(plan) !== undefined ||
+    plan.scaling?.crashLoopRollback !== undefined
+  );
 }
 
 /** What approving each host plan of `outcomes` needs typed, by the plan's hash. */

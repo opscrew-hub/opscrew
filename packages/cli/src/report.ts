@@ -10,6 +10,7 @@ import {
   type RunReport,
   type RunReportFailure,
   type RunReportJoinRequest,
+  type RunReportMorePlan,
   type RunReportPlan,
   type RunReportPullRequest,
   type RunReportSecret,
@@ -188,6 +189,7 @@ export class ReportCollector {
   private readonly plans: RunReportPlan[] = [];
   private readonly changes: string[] = [];
   private readonly nextSteps: string[] = [];
+  private morePlans: readonly RunReportMorePlan[] = [];
   private pullRequest: RunReportPullRequest | undefined;
   private verify: RunReportVerify | undefined;
   private joinRequest: RunReportJoinRequest | undefined;
@@ -350,6 +352,11 @@ export class ReportCollector {
     };
   }
 
+  /** Records the plans that can only be made once this run's are applied. */
+  recordMorePlans(plans: readonly RunReportMorePlan[]): void {
+    this.morePlans = plans;
+  }
+
   /** Builds and atomically writes `report.json` when `filePath` was configured. */
   async finalize(outcome: { exitCode: number; error?: unknown }): Promise<RunReport | undefined> {
     if (this.filePath === undefined) return undefined;
@@ -405,6 +412,7 @@ export class ReportCollector {
       ...(this.verify === undefined ? {} : { verify: this.verify }),
       ...(failure === undefined ? {} : { failure }),
       ...(this.joinRequest === undefined ? {} : { joinRequest: this.joinRequest }),
+      ...(this.morePlans.length === 0 ? {} : { morePlans: [...this.morePlans] }),
       nextSteps: this.nextSteps,
     };
 

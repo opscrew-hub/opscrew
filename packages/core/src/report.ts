@@ -159,6 +159,10 @@ export const RunReportSchema: z.ZodType<RunReport> = z.object({
   verify: z.object({ passed: z.boolean(), summary: z.string() }).optional(),
   failure: RunReportFailureSchema.optional(),
   joinRequest: RunReportJoinRequestSchema.optional(),
+  morePlans: z
+    .array(z.object({ plan: z.string().min(1), certain: z.boolean(), when: z.string().optional() }))
+    .min(1)
+    .optional(),
   nextSteps: z.array(z.string()),
 });
 
@@ -317,6 +321,15 @@ export function redactRunReport(report: RunReport, redactor: Pick<Redactor, "red
         ...(entry.model === undefined ? {} : { model: r(entry.model) }),
       })),
     },
+    ...(report.morePlans === undefined
+      ? {}
+      : {
+          morePlans: report.morePlans.map((item) => ({
+            ...item,
+            plan: r(item.plan),
+            ...(item.when === undefined ? {} : { when: r(item.when) }),
+          })),
+        }),
     ...(report.pullRequest === undefined
       ? {}
       : { pullRequest: { ...report.pullRequest, url: r(report.pullRequest.url) } }),

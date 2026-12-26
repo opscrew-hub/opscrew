@@ -38,7 +38,7 @@ import type { ExtraOwnServerRun, OwnServerRun } from "../provision/own";
 import { follows } from "../provision/plan-steps";
 import type { ServerReach } from "../provision/secrets";
 import { serverForNetwork } from "../provision/servers";
-import type { ProvisionServices, SavedPlan } from "../provision/types";
+import type { LaterPlan, ProvisionServices, SavedPlan } from "../provision/types";
 import {
   approveAndApplyHostPlan,
   type HostPlanOutcome,
@@ -341,7 +341,7 @@ export interface StorageServerHostPlansInput {
   command: string;
   phase: Extract<PhaseName, "provision" | "dns" | "retarget">;
   /** With `planOnly`: told why a plan can't be shown yet (`ProvisionResult.later`). */
-  later?: string[];
+  later?: LaterPlan[];
   /** Injectable inspection functions for tests (default ssh-host's). */
   inspectDataVolume?: typeof inspectDataVolume;
   inspectStorageServer?: typeof inspectStorageServer;
@@ -393,11 +393,10 @@ export async function storageServerHostPlans(
   if (server === undefined) return { outcomes: [], keysWritten: false };
 
   if (input.planOnly && !(await storageServerReady(deps, server, input))) {
-    follows(
-      deps,
-      input.later,
-      "The storage server's host plans follow once every server exists and the volume's device path is known: they need the server's address, the volume's device path and what it runs. Applying the plans above shows them and asks for their approval.",
-    );
+    follows(deps, input.later, {
+      plan: "the storage server's host plans",
+      why: "The storage server's host plans follow once every server exists and the volume's device path is known: they need the server's address, the volume's device path and what it runs. Applying the plans above shows them and asks for their approval.",
+    });
     return { outcomes: [], keysWritten: false };
   }
 

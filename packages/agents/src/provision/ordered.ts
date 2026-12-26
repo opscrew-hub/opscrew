@@ -16,14 +16,22 @@ import {
 } from "./created";
 import { type PlanAndApplyOptions, type PlanAndApplyResult, planAndApply } from "./plan-apply";
 import { currentOutputs } from "./steps";
-import type { ProvisionServices } from "./types";
+import type { LaterPlan, ProvisionServices } from "./types";
 
 /** True for a server OpsCrew orders with two plans. */
-function ordered(plan: Pick<DeployPlan, "target">): boolean {
+export function ordersServer(plan: Pick<DeployPlan, "target">): boolean {
   const created = createdTarget(plan);
   return (
     created !== undefined && ordersInLocation(created.provider) && !adoptsServers(created.provider)
   );
+}
+
+/** What a `--plan-only` run that shows the first of the two plans says of the second. */
+export function orderedServerFollows(): LaterPlan & { plan: string } {
+  return {
+    plan: "the infrastructure plan that installs the new server with your SSH key",
+    why: "A second infrastructure plan, which installs the ordered server again with your admin SSH key, follows once the order is applied, because OpsCrew can read its system image's id only then: applying the order shows it and asks for its approval separately.",
+  };
 }
 
 async function resolveImage(
@@ -55,7 +63,7 @@ export async function resolveEarlierOrder(
   },
 ): Promise<void> {
   const { plan, outputs } = input;
-  if (!ordered(plan) || outputs === undefined) return;
+  if (!ordersServer(plan) || outputs === undefined) return;
   const serverId = stringOutput(outputs, "server_id");
   if (serverId === undefined) return;
   const record = await readCreatedServer(deps.paths);
@@ -95,7 +103,7 @@ export async function rebuildOrdered(
 ): Promise<PlanAndApplyResult> {
   const { applied, main } = input;
   const { deployPlan: plan, env } = main;
-  if (!ordered(plan)) return applied;
+  if (!ordersServer(plan)) return applied;
   const outputs = await currentOutputs(applied, main.engine, main.dir, env);
   const serverId = stringOutput(outputs, "server_id");
   if (serverId === undefined) return applied;

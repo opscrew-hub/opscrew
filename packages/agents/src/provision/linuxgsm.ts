@@ -54,8 +54,9 @@ import { approveAndApplyHostPlan, type HostAdapterApi, type HostPlanOutcome } fr
 import { SECOND_APP_ROOT_IMAGE } from "../shared/own-server";
 import { deployShell } from "../status/certificates";
 import { requireValidGameServerPolicies } from "./game-agent";
+import { follows } from "./plan-steps";
 import { otherReleaseWaitsNote, readStartScript, startScriptApprovalNote } from "./start-script";
-import type { ProvisionServices } from "./types";
+import type { LaterPlan, ProvisionServices } from "./types";
 
 /** Optional host adapter overrides for testing {@link applyCloudLinuxGsm} and {@link applyOwnLinuxGsm}. */
 export interface CloudLinuxGsmHost {
@@ -411,6 +412,8 @@ export async function applyCloudLinuxGsm(
     phase: PhaseName;
     command: string;
     planOnly?: boolean;
+    /** With `planOnly`: told why the plan can't be shown yet (`ProvisionResult.later`). */
+    later?: LaterPlan[];
     hadLinuxGsm?: boolean;
     removing?: boolean;
     purgeData?: boolean;
@@ -436,9 +439,10 @@ export async function applyCloudLinuxGsm(
   if (remote === undefined) {
     if (probe) return undefined;
     if (input.planOnly === true) {
-      deps.reporter.info(
-        `The server does not exist yet, so the bare-metal LinuxGSM host plan (${unit}) will be shown and approved once the server is created.`,
-      );
+      follows(deps, input.later, {
+        plan: "the host plan for the LinuxGSM game server",
+        why: `The server does not exist yet, so the bare-metal LinuxGSM host plan (${unit}) will be shown and approved once the server is created.`,
+      });
       return undefined;
     }
     throw new OpsCrewError(

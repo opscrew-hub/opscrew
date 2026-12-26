@@ -79,6 +79,7 @@ import {
   writeFakeState,
 } from "../testing";
 import { bucketEngine, RootEngine, withBucket } from "../testing/storage";
+import { followingPlans } from "./more-plans";
 import { readOriginTlsValues, stackServed } from "./origin-tls";
 import {
   portainerContainerUrl,
@@ -857,6 +858,7 @@ describe.skipIf(!findExecutable("git"))("opscrew provision for the user's Portai
     const planned = await s.run({ planOnly: true });
 
     expect(planned.stackPlanHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(followingPlans(planned)).toEqual([]);
     expect(planned.planHash).toBeUndefined();
     expect(s.fake.mutations()).toEqual([]);
     expect(s.github.branches).toEqual([]);
@@ -1221,6 +1223,9 @@ describe.skipIf(!findExecutable("git"))("opscrew provision for the user's Portai
     const planned = await s.run({ planOnly: true });
     expect(planned.planHash).toMatch(/^[0-9a-f]{64}$/);
     expect(planned.stackPlanHash).toBeUndefined();
+    expect(followingPlans(planned)).toEqual([
+      { plan: "the stack plan for your Portainer", certain: true },
+    ]);
     expect(s.engine.calls).not.toContain("apply");
     expect(s.fake.mutations()).toEqual([]);
     expect(s.deps.reporter.text()).toContain(
@@ -1439,6 +1444,9 @@ describe.skipIf(!findExecutable("git"))("the components in the user's Portainer"
     const planned = await s.run({ planOnly: true });
     expect(planned.storagePlanHash).toMatch(/^[0-9a-f]{64}$/);
     expect(planned.stackPlanHash).toBeUndefined();
+    expect(followingPlans(planned)).toEqual([
+      { plan: "the stack plan for your Portainer", certain: true },
+    ]);
     expect(storage.applied).toEqual([]);
     expect(s.fake.mutations()).toEqual([]);
     expect(s.deps.reporter.text()).toContain(
@@ -1503,7 +1511,7 @@ describe.skipIf(!findExecutable("git"))("the off-server copy in the user's Porta
     expect(s.deps.reporter.text()).toContain(
       "The stack plan for your Portainer follows once the recovery copy's age key exists",
     );
-    expect(result.later?.join("\n")).toContain(
+    expect(result.later?.map(({ why }) => why).join("\n")).toContain(
       "The stack plan for your Portainer follows once the recovery copy's age key exists",
     );
     expect(s.fake.mutations()).toEqual([]);
@@ -2650,6 +2658,9 @@ describe.skipIf(!findExecutable("git"))(
       expect(planned.stackPlanHash).toBeUndefined();
       expect(s.deps.reporter.text()).toContain(FOLLOWS_NOTE);
       expect(s.zone.writes()).toEqual([]);
+      expect(followingPlans(planned)).toEqual([
+        { plan: "the stack plan for your Portainer", certain: true },
+      ]);
 
       // The Cloudflare plan is applied. The stack plan, with the stack Caddy's origin TLS, has a hash
       // that was not given: the run stops at it, before anything changes in Portainer.

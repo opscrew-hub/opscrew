@@ -157,6 +157,10 @@ approval, and `approve`, the exact command that applies them, when the terminal 
 {"type":"result","ok":true,"exitCode":0,"plans":[{"label":"infrastructure","hash":"3a7bd3e2…"},{"label":"host plan for your server","hash":"5feceb66…"}],"approve":"opscrew provision --approve 3a7bd3e2… --approve 5feceb66…"}
 ```
 
+`morePlans` is there when a further plan can only be made once these are applied: each has its
+`plan` (what it is), `certain`, and `when` (the only case in which it needs an approval) when it
+isn't certain.
+
 A run on a server of the user's own makes two plans, so there is no single plan hash. The `result`
 repeats none of the run's output: that has already gone out as `progress` lines.
 

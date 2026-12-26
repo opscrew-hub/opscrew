@@ -29,7 +29,8 @@ import {
   snapshotScheduleOf,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
-import type { ProvisionServices } from "../provision/types";
+import { follows } from "../provision/plan-steps";
+import type { LaterPlan, ProvisionServices } from "../provision/types";
 import { readCredentialsRecord } from "../rotate/record";
 import {
   approveAndApplyHostPlan,
@@ -287,6 +288,8 @@ export async function reportHostPlan(
     command: string;
     phase: PhaseName;
     planOnly?: boolean;
+    /** With `planOnly`: told why the plan can't be shown yet (`ProvisionResult.later`). */
+    later?: LaterPlan[] | undefined;
   },
 ): Promise<HostPlanOutcome | undefined> {
   const { plan, report, planOnly } = input;
@@ -295,9 +298,10 @@ export async function reportHostPlan(
     plan.target.provider !== "own" &&
     (await serverAddress(deps, plan)) === undefined
   ) {
-    deps.reporter.info(
-      "The uptime report's host plan is shown once the server exists: run the command again after it was created.",
-    );
+    follows(deps, input.later, {
+      plan: "the host plan for the uptime report",
+      why: "The uptime report's host plan is shown once the server exists: run the command again after it was created.",
+    });
     return undefined;
   }
   const { remote, login } = await loginShell(deps, plan, APP_SERVER, input.services);

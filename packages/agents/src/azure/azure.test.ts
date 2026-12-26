@@ -37,6 +37,7 @@ import type { PhaseDeps } from "../context";
 import { applyCloudChoices } from "../design/cloud-choices";
 import type { DriftReport } from "../drift";
 import { findSavedPlan } from "../provision";
+import { followingPlans } from "../provision/more-plans";
 import { fakeManagedZone } from "../shared/__fixtures__/cloudflare-zone";
 import { writeManagedState } from "../testing/managed-cloud";
 import {
@@ -2368,6 +2369,40 @@ describe("a script approves a Azure plan by the hash --plan-only printed (#86)",
     });
     return engine;
   }
+
+  it("--plan-only says that the records' plan follows when this one makes the address, or may when it changes it", async () => {
+    const { deps } = await createTestDeps();
+    const designed = await runAzureDesign(deps, {
+      optionId: "azure-lean",
+      allowWorkspaceFallback: true,
+    });
+    const follow = async (outputs: Record<string, unknown>, action?: string) => {
+      const engine = fakeEngine({
+        outputs,
+        planJson: {
+          resource_changes: [],
+          output_changes:
+            action === undefined ? {} : { app_fqdn: { actions: [action], after_unknown: true } },
+        },
+      });
+      const result = await runAzureProvision(deps, {
+        plan: designed.plan,
+        engine,
+        githubRepo: "acme/shop",
+        connector: fakeConnector(),
+        allowWorkspaceFallback: true,
+        cloudflare: fakeManagedZone().managed,
+        planOnly: true,
+      });
+      return followingPlans(result).filter(({ plan }) => plan.includes("records"));
+    };
+    const plan = `the plan for ${designed.plan.dns.domain}'s records at Cloudflare`;
+    expect(await follow({}, "create")).toEqual([{ plan, certain: true }]);
+    expect(await follow({ app_fqdn: "shop.example.azurecontainerapps.io" }, "update")).toEqual([
+      { plan, certain: false, when: "if its address changes" },
+    ]);
+    expect(await follow({ app_fqdn: "shop.example.azurecontainerapps.io" })).toEqual([]);
+  });
 
   it("--plan-only saves the plan, and --approve with its hash applies it without planning again", async () => {
     const { deps } = await createTestDeps();

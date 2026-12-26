@@ -46,9 +46,10 @@ import {
   storeManagedValues,
   tooLong,
 } from "../provision/managed-values";
+import { follows } from "../provision/plan-steps";
 import { managedCloudVariableInputs } from "../provision/publish";
 import { type RunningCompute, runningVariables } from "../provision/running-variables";
-import type { ProvisionServices } from "../provision/types";
+import type { LaterPlan, ProvisionServices } from "../provision/types";
 import { addedProcesses, keepProcesses, mergeFirstText } from "../shared/added-processes";
 import { type BucketDrop, findKeptBucket, requireBucketKept } from "../shared/cloud-bucket-life";
 import { resizedServerTexts } from "../shared/cloud-data";
@@ -133,6 +134,8 @@ export interface AzureProvisionResult {
   readonly dnsPlanHash?: string;
   /** The hash of the deletion of the records at the domain before, while it waits (`planOnly`). */
   readonly leftDnsPlanHash?: string;
+  /** With `planOnly`: the plans that can only be made after this one (`ProvisionResult.later`). */
+  readonly later?: LaterPlan[];
   /** What a script passes to `--confirm` when this plan deletes the app's files. */
   readonly typedName?: string;
   /** The domain is bound to the app (its binding rendered in this run's last plan). */
@@ -755,10 +758,23 @@ async function provision(
   const staticIp = last.outputs.static_ip;
   // The next run finds these records by it, once the plan names another domain (#607).
   if (!planOnly) await noteManagedDomain(deps.paths, plan);
+  // A move has plans of its own (`opscrew retarget`), and says what follows itself.
+  const later: LaterPlan[] = [];
+  const shows = planOnly && options.holdAddress === undefined;
   const dns = await syncManagedDns(deps, {
     plan,
     provider: "Azure",
     zone,
+    ...(shows
+      ? {
+          after: {
+            later,
+            planJson: last.planSummary.planJson,
+            outputs: last.outputs,
+            names: [byAddress ? "static_ip" : "app_fqdn", "asuid_validation_records"],
+          },
+        }
+      : {}),
     validation: asuidRecords(last.outputs),
     address: typeof address === "string" ? address : undefined,
     noAddress: `The Azure ${target.compute} setup has no address (the \`${byAddress ? "static_ip" : "app_fqdn"}\` output) for ${domain} to point at, so OpsCrew wrote no record for the domain itself: the domain does not reach the app yet.`,
@@ -772,6 +788,13 @@ async function provision(
       ? { rootRecord: appRecord(domain, staticIp, "") }
       : {}),
   });
+
+  if (shows && bindable && !bound && (zone !== undefined || chosenBinding)) {
+    follows(deps, later, {
+      plan: `the infrastructure plan that binds ${domain} to the app`,
+      why: `A second infrastructure plan, which binds ${domain} to the app with its managed certificate, follows once the domain's records are in DNS: \`opscrew provision\` then shows it and asks for its approval separately.`,
+    });
+  }
 
   // The records are in DNS now (written or already there): the binding can follow.
   const verified =
@@ -813,6 +836,7 @@ async function provision(
     ...(dns.held === undefined ? {} : { heldDnsRecords: dns.held }),
     ...(dns.pendingHash === undefined ? {} : { dnsPlanHash: dns.pendingHash }),
     ...(leftDnsPlanHash === undefined ? {} : { leftDnsPlanHash }),
+    ...(later.length > 0 ? { later } : {}),
     domainBound: bound,
     ...(planOnly && last.dropped !== undefined ? { typedName: last.dropped.name } : {}),
     ...(bindingPlanHash === undefined ? {} : { bindingPlanHash }),

@@ -1,7 +1,8 @@
+import { followingPlans, morePlansText, type ProvisionResult } from "@opscrew/agents";
 import { isUserFacingError, OpsCrewError } from "@opscrew/core";
 import type { CliContext } from "../context";
 import { CliExit, exitCodeFor, printError } from "../exit";
-import { recordPlans } from "./events/result";
+import { recordMorePlans, recordPlans } from "./events/result";
 
 /**
  * Runs a phase and turns any error into plain-English output (see `printError`) and a
@@ -184,6 +185,22 @@ export function printPlanHashes(
       "",
     ].join("\n"),
   );
+}
+
+/**
+ * The last line of a `--plan-only` run after its hashes: the plans that can only be made once these
+ * are applied, from the result's data. Nothing when none follows.
+ */
+export function printMorePlans(
+  ctx: CliContext,
+  result: Pick<ProvisionResult, "later" | "mailServer">,
+): void {
+  const plans = followingPlans(result);
+  const text = morePlansText(plans);
+  if (text === undefined) return;
+  ctx.report?.recordMorePlans(plans);
+  recordMorePlans(ctx, plans);
+  ctx.stdout(`${text}\n`);
 }
 
 /**

@@ -22,9 +22,15 @@ import { hostingDatabaseVariables } from "../design/hosting";
 import { commandFlags } from "../environments/choice";
 import { reportServerAgent, serverAgentOf } from "../provision/agent";
 import { missing, setupCloudflare, setupGitHub } from "../provision/credentials";
+import { follows } from "../provision/plan-steps";
 import { buildAppEnvironment } from "../provision/secrets";
 import { deployBranchFor, deploymentRecord } from "../provision/steps";
-import type { ProvisionOptions, ProvisionResult, ProvisionServices } from "../provision/types";
+import type {
+  LaterPlan,
+  ProvisionOptions,
+  ProvisionResult,
+  ProvisionServices,
+} from "../provision/types";
 import { approvalEntry, githubClientFromToken, writePlanIfChanged } from "../shared";
 import { applyHostingPlan, type SigningKeyPair, valuesDigest } from "./apply";
 import {
@@ -216,10 +222,19 @@ export async function provisionHosting(
       applyHostingPlan(agentPlan, { ...applyContext, contents: agentFiles, approvedHash: hash }),
   });
   if (planOnly && agentPlan.steps.length > 0) {
-    deps.reporter.info(
-      "Plan B, the app's part, is built from the agent's first report, so it comes once plan A is applied: run the command without --plan-only.",
-    );
-    return { applied: false, outputs: {}, ...changingPlans(a) };
+    const later: LaterPlan[] = [];
+    follows(deps, later, {
+      plan: "hosting plan B (the app)",
+      why: "Plan B, the app's part, is built from the agent's first report, so it comes once plan A is applied: run the command without --plan-only.",
+    });
+    if (cloudflare !== undefined) {
+      follows(deps, later, {
+        plan: "the plan for the domain's DNS records",
+        why: "The plan for the domain's DNS records at Cloudflare, when they need a change, is shown with plan B.",
+        when: "if they need a change",
+      });
+    }
+    return { applied: false, outputs: {}, ...changingPlans(a), later };
   }
   if (stopsForPanelSteps(deps, panel, panelSteps(agentPlan), command)) {
     return { applied: a.applied.length > 0, outputs: {}, ...changingPlans(a) };

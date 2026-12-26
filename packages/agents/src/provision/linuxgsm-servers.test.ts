@@ -57,6 +57,7 @@ import {
   ownGameHostFacts,
 } from "./__fixtures__/native-servers";
 import { cloudLinuxGsmPlan } from "./linuxgsm";
+import { followingPlans } from "./more-plans";
 import { runProvision } from "./run";
 import type { ProvisionServices } from "./types";
 
@@ -426,6 +427,10 @@ describe.skipIf(!findExecutable("git"))(
       expect(s.hosts.applies).toEqual([]);
       const main = await readFile(join(s.root, s.plan.infra.dir, "main.tf"), "utf8");
       expect(main).toContain('module "server_data"');
+      expect(followingPlans(result)).toContainEqual({
+        plan: "the host plan for the LinuxGSM game server",
+        certain: true,
+      });
     });
 
     /** `plan` deployed before 093: no placement recorded. */

@@ -49,6 +49,12 @@ export {
   mailServerRest,
 } from "./mail-outcome";
 export {
+  type FollowingPlan,
+  followingPlans,
+  laterTexts,
+  morePlansText,
+} from "./more-plans";
+export {
   applyOwnHostPlan,
   desiredHost,
   ensurePortainerPassword,

@@ -42,7 +42,7 @@ import {
 import type { PhaseDeps } from "../context";
 import type { HostDifference } from "../drift/host";
 import { follows } from "../provision/plan-steps";
-import type { ProvisionServices } from "../provision/types";
+import type { LaterPlan, ProvisionServices } from "../provision/types";
 import {
   approveAndApplyHostPlan,
   checkResult,
@@ -268,7 +268,7 @@ export async function tuneCreatedServers(
     command: string;
     planOnly?: boolean;
     /** With `planOnly`: why a plan can't be shown yet. */
-    later?: string[];
+    later?: LaterPlan[];
   },
 ): Promise<HostPlanOutcome[]> {
   const { plan, services } = input;
@@ -285,11 +285,10 @@ export async function tuneCreatedServers(
         : addresses?.servers?.[name] !== undefined;
     if (input.planOnly === true && !exists) {
       if (desiredTuning(plan, name) !== undefined) {
-        follows(
-          deps,
-          input.later,
-          `The host plan that tunes ${where} follows once it exists: the run that creates it shows the plan and asks for its approval separately.`,
-        );
+        follows(deps, input.later, {
+          plan: `the host plan that tunes ${where}`,
+          why: `The host plan that tunes ${where} follows once it exists: the run that creates it shows the plan and asks for its approval separately.`,
+        });
       }
       continue;
     }

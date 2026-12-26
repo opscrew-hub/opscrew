@@ -30,6 +30,7 @@ import {
   mailZone,
 } from "./__fixtures__/mail-server";
 import { mailcowSecretsFile } from "./mailcow-secrets";
+import { laterTexts } from "./more-plans";
 import { runProvision } from "./run";
 import { OFFSITE_KEY_VARS } from "./storage";
 import type { ProvisionOptions, ProvisionServices } from "./types";
@@ -169,7 +170,12 @@ describe.skipIf(!findExecutable("git"))("provision of a mail server (103)", () =
     expect(result.serverHostPlanHashes).toHaveLength(1);
     expect(result.mailServer).toMatchObject({
       dns: true,
-      later: [expect.stringContaining("DKIM key")],
+      later: [
+        {
+          plan: "the plan for the mail domain's DKIM record",
+          why: expect.stringContaining("DKIM key"),
+        },
+      ],
       replaces: [],
     });
     expect(s.engine.calls).not.toContain("apply");
@@ -415,7 +421,7 @@ describe.skipIf(!findExecutable("git"))("provision of a mail server (103)", () =
     expect(result.planHash).toBeDefined();
     expect(result.serverHostPlanHashes).toBeUndefined();
     expect(engine.applied).toEqual([]);
-    expect(result.mailServer?.later).toEqual([
+    expect(laterTexts(result.mailServer?.later)).toEqual([
       expect.stringContaining("The host plan that installs mailcow follows"),
       expect.stringContaining("DKIM key"),
     ]);

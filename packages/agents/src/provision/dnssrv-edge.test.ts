@@ -58,6 +58,7 @@ import {
   preflightOriginCertificate,
   withServedEdgeNames,
 } from "./dnssrv-edge";
+import { followingPlans } from "./more-plans";
 import { ownDnsNote } from "./own-dns";
 import { runProvision } from "./run";
 import type { ProvisionServices } from "./types";
@@ -353,7 +354,11 @@ describe.skipIf(!findExecutable("git"))(
 
     it("says in a plan-only run what follows the infrastructure plan, and changes nothing", async () => {
       const w = await setup();
-      await runProvision(w.deps, { services: w.services, planOnly: true });
+      const planned = await runProvision(w.deps, { services: w.services, planOnly: true });
+      expect(followingPlans(planned)).toContainEqual({
+        plan: "the infrastructure plan for Bunny.net's certificate",
+        certain: true,
+      });
       const text = w.deps.reporter.text();
       expect(text).toContain("A second infrastructure plan for Bunny.net's certificate");
       expect(w.dns.writes).toEqual([]);

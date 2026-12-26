@@ -1,24 +1,28 @@
 /** What a `--plan-only` run says of the plans it can't show, and its steps that may stop alone. */
 import { type ErrorCode, errorText, isUserFacingError } from "@opscrew/core";
 import type { PhaseDeps } from "../context";
+import type { LaterPlan } from "./types";
 
-/** Says why a plan follows only later, and keeps it for the run's result (`later`). */
+/**
+ * Says why a plan follows only later, and keeps it for the run's result (`later`), which the last
+ * line of a `--plan-only` run is printed from. Every such sentence goes through here.
+ */
 export function follows(
   deps: Pick<PhaseDeps, "reporter">,
-  later: string[] | undefined,
-  why: string,
+  later: LaterPlan[] | undefined,
+  plan: LaterPlan & { plan: string },
 ): void {
-  deps.reporter.info(why);
-  later?.push(why);
+  deps.reporter.info(plan.why);
+  later?.push(plan);
 }
 
 /**
- * What a `--plan-only` run leaves open besides the plans that wait: `later`, a sentence for each
- * plan that can only be made after something else is done, and `notChecked`, one for each step it
+ * What a `--plan-only` run leaves open besides the plans that wait: `later`, each plan
+ * that can only be made after something else is done, and `notChecked`, one for each step it
  * could not look at, which may have nothing to change.
  */
 export interface Unplanned {
-  later: string[];
+  later: LaterPlan[];
   notChecked: string[];
 }
 
@@ -39,13 +43,14 @@ const STOPS: Partial<Record<ErrorCode, keyof Unplanned>> = {
 /**
  * Runs one read-only step of a `--plan-only` run. One that stops with a plain reason doesn't take
  * the run's other plans with it: the reason and its hint are kept in `unplanned` instead. `what`
- * names the step's plan, as the start of a sentence.
+ * names the step's plan, as the start of a sentence; `noPlan` is for a step that makes none itself.
  */
 export async function planStep<T>(
   deps: Pick<PhaseDeps, "reporter" | "redactor">,
   unplanned: Unplanned,
   what: string,
   step: () => Promise<T>,
+  noPlan = false,
 ): Promise<T | undefined> {
   try {
     return await step();
@@ -53,11 +58,19 @@ export async function planStep<T>(
     const kind = isUserFacingError(error) ? STOPS[error.code as ErrorCode] : undefined;
     if (kind === undefined) throw error;
     const reason = deps.redactor.redact(errorText(error));
-    follows(
-      deps,
-      unplanned[kind],
-      kind === "later" ? `${what} can't be made yet: ${reason}` : `${what} (${reason})`,
-    );
+    if (kind === "later" && noPlan) {
+      const why = `${what} can't be made yet: ${reason}`;
+      deps.reporter.info(why);
+      unplanned.later.push({ why });
+    } else if (kind === "later") {
+      const plan = `${what.charAt(0).toLowerCase()}${what.slice(1)}`;
+      const why = `${what} can't be made yet: ${reason}`;
+      follows(deps, unplanned.later, { plan, why, when: "if it needs a change" });
+    } else {
+      const open = `${what} (${reason})`;
+      deps.reporter.info(open);
+      unplanned.notChecked.push(open);
+    }
     return undefined;
   }
 }

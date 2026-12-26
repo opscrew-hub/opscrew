@@ -13,6 +13,7 @@ import {
   allocateNetwork,
   describeLocalPlan,
   hostPlanFile,
+  type LaterPlan,
   type LocalPlan,
   localPlanFile,
   localPlanHash,
@@ -1290,7 +1291,7 @@ describe.skipIf(!findExecutable("git"))("a mail server (103)", () => {
   const DONE = {
     dns: true,
     applied: { mailcow: false, dns: false },
-    later: [] as string[],
+    later: [] as LaterPlan[],
     replaces: [] as { record: string; hash: string }[],
   };
 
@@ -1347,11 +1348,18 @@ describe.skipIf(!findExecutable("git"))("a mail server (103)", () => {
     const later = ["The host plan that installs mailcow follows."];
     const { text, data } = await planned({
       hostPlanHash: SETUP,
-      mailServer: { ...DONE, later },
+      mailServer: {
+        ...DONE,
+        later: later.map((why) => ({ plan: "the host plan that installs mailcow", why })),
+      },
     });
     expect(text).toContain(`call opscrew_apply with planHash ${SETUP}`);
     expect(text).toContain(later[0]);
-    expect(data).toMatchObject({ hostPlanHash: SETUP, later });
+    expect(data).toMatchObject({
+      hostPlanHash: SETUP,
+      later,
+      morePlans: [{ plan: "the host plan that installs mailcow", certain: true }],
+    });
     expect(data).not.toHaveProperty("upToDate");
   });
 
@@ -1361,7 +1369,7 @@ describe.skipIf(!findExecutable("git"))("a mail server (103)", () => {
     expect(done.text).toContain("opscrew_verify");
     expect(done.text).not.toMatch(/GitHub|pull request/);
     const waiting = await planned({
-      mailServer: { ...DONE, later: ["The host plan that installs mailcow follows."] },
+      mailServer: { ...DONE, later: [{ why: "The host plan that installs mailcow follows." }] },
     });
     expect(waiting.data).not.toHaveProperty("upToDate");
     expect(waiting.text).toContain("npx opscrew provision");
@@ -1551,7 +1559,9 @@ describe.skipIf(!findExecutable("git"))("every plan a run leaves to approve (536
     const later = "The private network's host plans follow once every server exists.";
     const h = await connect({
       plan: serversPlan(),
-      tools: { runProvision: async () => ({ applied: false, outputs: {}, later: [later] }) },
+      tools: {
+        runProvision: async () => ({ applied: false, outputs: {}, later: [{ why: later }] }),
+      },
     });
     const reply = await h.call("opscrew_plan");
     expect(reply.isError, textOf(reply)).toBeFalsy();
@@ -1588,7 +1598,10 @@ describe.skipIf(!findExecutable("git"))("every plan a run leaves to approve (536
       tools: {
         runProvision: async (phase, options) => ({
           ...(await provision(phase, options)),
-          later: [later],
+          later: [
+            { plan: "the autoscaling controller's host plans", why: later },
+            { plan: "the previews' host plan", why: later, when: "if it needs a change" },
+          ],
           notChecked,
         }),
       },
@@ -1596,7 +1609,11 @@ describe.skipIf(!findExecutable("git"))("every plan a run leaves to approve (536
     const reply = await h.call("opscrew_plan");
     expect(dataOf(reply)).toMatchObject({
       otherPlanHashes: [SERVER],
-      later: [later],
+      later: [later, later],
+      morePlans: [
+        { plan: "the autoscaling controller's host plans", certain: true },
+        { plan: "the previews' host plan", certain: false, when: "if it needs a change" },
+      ],
       notChecked,
     });
     expect(textOf(reply)).toContain(describeHost(SERVER));
@@ -1746,7 +1763,7 @@ describe.skipIf(!findExecutable("git"))("every plan a run leaves to approve (536
         tools: {
           runProvision: async (phase, options) => ({
             ...(await provision(phase, options)),
-            ...(options?.planOnly === true ? {} : { later: [later] }),
+            ...(options?.planOnly === true ? {} : { later: [{ why: later }] }),
           }),
         },
       });

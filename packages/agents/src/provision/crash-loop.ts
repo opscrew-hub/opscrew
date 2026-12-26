@@ -48,7 +48,7 @@ import {
 } from "../status/controllers";
 import { readDeployWorkflow } from "./deploy-workflow";
 import { follows } from "./plan-steps";
-import type { ProvisionServices } from "./types";
+import type { LaterPlan, ProvisionServices } from "./types";
 
 /** Inspected context needed on a cloud server before installing or removing the crash-loop controller. */
 export interface CloudCrashLoopContext {
@@ -431,7 +431,7 @@ export async function applyCloudCrashLoop(
     command: string;
     planOnly?: boolean;
     /** With `planOnly`: why its plan can't be shown yet is kept here for the run's result. */
-    later?: string[];
+    later?: LaterPlan[];
     /** Optional pre-checked flag indicating the previous plan had crash-loop enabled (for removal). */
     hadCrashLoop?: boolean;
     host?: CloudCrashLoopHost;
@@ -452,11 +452,10 @@ export async function applyCloudCrashLoop(
   const remote = await deployShell(deps, plan, input.services);
   if (remote === undefined) {
     if (input.planOnly === true) {
-      follows(
-        deps,
-        input.later,
-        "The server does not exist yet, so the crash-loop rollback controller host plan will be shown and approved once the server is created.",
-      );
+      follows(deps, input.later, {
+        plan: "the crash-loop controller's host plan",
+        why: "The server does not exist yet, so the crash-loop rollback controller host plan will be shown and approved once the server is created.",
+      });
       return undefined;
     }
     throw new OpsCrewError(

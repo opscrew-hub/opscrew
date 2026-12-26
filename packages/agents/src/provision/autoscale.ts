@@ -107,7 +107,7 @@ import {
   unlistedServersText,
 } from "./pool-install";
 import type { ServerReach } from "./secrets";
-import type { ProvisionServices } from "./types";
+import type { LaterPlan, ProvisionServices } from "./types";
 
 /** Inspected isolation, alert-path, and installed-controller context for one server. */
 export interface AutoscaleServerContext {
@@ -1176,7 +1176,7 @@ export async function applyAutoscaleController(
     next?: string[];
     planOnly?: boolean;
     /** With `planOnly`: why its plan can't be shown yet is kept here for the run's result. */
-    later?: string[];
+    later?: LaterPlan[];
     hadAutoscale?: boolean;
     serverReach?: readonly ServerReach[];
     /**
@@ -1216,11 +1216,10 @@ export async function applyAutoscaleController(
   }
   if (appRemote === undefined) {
     if (input.planOnly === true) {
-      follows(
-        deps,
-        input.later,
-        "The server does not exist yet, so the bounded autoscaling controller host plan will be shown and approved once the server is created.",
-      );
+      follows(deps, input.later, {
+        plan: "the autoscaling controller's host plans",
+        why: "The server does not exist yet, so the bounded autoscaling controller host plan will be shown and approved once the server is created.",
+      });
       // The credential of its servers on demand waits for no server.
       if (enabled) {
         await preparePool(deps, {
@@ -1427,11 +1426,10 @@ export async function applyAutoscaleController(
     (input.planOnly === true ? readCopyControlKeyOnApp : ensureCopyControlKeyOnApp);
   const copyKey = await ensureKey(appRemote, plan.app.name);
   if (copyKey === undefined) {
-    follows(
-      deps,
-      input.later,
-      `The autoscaling controller's host plans follow once its SSH key is on the app's server: \`${input.command}\` makes the key there, then shows each plan and asks for its approval separately.`,
-    );
+    follows(deps, input.later, {
+      plan: "the autoscaling controller's host plans",
+      why: `The autoscaling controller's host plans follow once its SSH key is on the app's server: \`${input.command}\` makes the key there, then shows each plan and asks for its approval separately.`,
+    });
     return outcomes;
   }
 
@@ -1584,11 +1582,10 @@ export async function applyAutoscaleController(
       ),
     );
     if (input.planOnly === true && changes) {
-      follows(
-        deps,
-        input.later,
-        "The host plans of the app's private network and of the scaling controller follow once this one is applied: they need the keys it makes on the app's server.",
-      );
+      follows(deps, input.later, {
+        plan: "the host plans of the app's private network and of the scaling controller",
+        why: "The host plans of the app's private network and of the scaling controller follow once this one is applied: they need the keys it makes on the app's server.",
+      });
       return outcomes;
     }
     facts = (await inspectApp(appRemote, plan.app.name)).autoscaleFacts;
@@ -1616,7 +1613,11 @@ export async function applyAutoscaleController(
           ? ""
           : ` ${prepared.access.provider.displayName} still has ${listText(prepared.listed.map(resourceText))} from before app was made anew: that run names them for your approval and deletes them first, and until then they cost money.`;
       const waits = `Servers on demand wait for a release of this plan: merge OpsCrew's pull request if it is open, and let it deploy. Then run \`${input.command}\` again: it tries one server on demand and then turns scaling on. Until then no server is made, and scaling is off.${before}`;
-      if (input.planOnly === true) follows(deps, input.later, waits);
+      if (input.planOnly === true)
+        follows(deps, input.later, {
+          plan: "the scaling controller's plan for servers on demand",
+          why: waits,
+        });
       else if (input.next !== undefined) input.next.push(waits);
       else deps.reporter.info(waits);
       return outcomes;

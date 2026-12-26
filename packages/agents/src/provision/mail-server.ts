@@ -94,7 +94,7 @@ import { checkProvider, setupCloudflare, setupGitHub } from "./credentials";
 import { judgedByPlan, refuseFixedResize, requireNoSmallerDisk, tfvarsText } from "./disk-guard";
 import { mailcowApplySecrets, mailcowSecretsFile, readMailcowSecrets } from "./mailcow-secrets";
 import { checkOffsiteWriteOnServers } from "./offsite-check";
-import { rebuildOrdered, resolveEarlierOrder } from "./ordered";
+import { orderedServerFollows, ordersServer, rebuildOrdered, resolveEarlierOrder } from "./ordered";
 import {
   applyOwnHostPlan,
   connectForProvision,
@@ -105,6 +105,7 @@ import {
 } from "./own";
 import { findSavedPlan, planAndApply } from "./plan-apply";
 import { plannedImports } from "./plan-json";
+import { follows } from "./plan-steps";
 import { deploymentFiles, deploymentRenderContext, requireSavedWebPorts } from "./render";
 import { type LastRootFiles, lastRootFiles } from "./root-files";
 import { sharedCloudflareClient } from "./shared-cloudflare";
@@ -130,7 +131,13 @@ import {
   NOTHING_LOST,
   takeoverNotes,
 } from "./takeover";
-import type { MailServerOutcome, ProvisionOptions, ProvisionResult, SavedPlan } from "./types";
+import type {
+  LaterPlan,
+  MailServerOutcome,
+  ProvisionOptions,
+  ProvisionResult,
+  SavedPlan,
+} from "./types";
 
 /** What provision's own flow hands over once its first checks passed. */
 export interface MailServerRun {
@@ -625,7 +632,7 @@ export async function provisionMailServer(
   const outcomeOf = (
     dns: MailDnsOutcome | undefined,
     mailcowApplied: boolean,
-    later: string[],
+    later: LaterPlan[],
   ): MailServerOutcome => ({
     dns: cloudflareZone !== undefined,
     applied: { mailcow: mailcowApplied, dns: dns?.applied === true },
@@ -635,11 +642,8 @@ export async function provisionMailServer(
   });
 
   if (planOnly) {
-    const later: string[] = [];
-    const follows = (why: string) => {
-      later.push(why);
-      deps.reporter.info(why);
-    };
+    const later: LaterPlan[] = [];
+    if (creating && ordersServer(plan)) follows(deps, later, orderedServerFollows());
     let hostPlanHash: string | undefined;
     if (ownRun !== undefined) {
       hostPlanHash = (
@@ -677,13 +681,15 @@ export async function provisionMailServer(
             offsiteEnv,
           });
     if (shell === undefined || current === undefined) {
-      follows(
-        "The host plan that installs mailcow follows once the infrastructure plan is applied and the server answers SSH: `opscrew provision` then shows it and asks for its approval separately.",
-      );
+      follows(deps, later, {
+        plan: "the host plan that installs mailcow",
+        why: "The host plan that installs mailcow follows once the infrastructure plan is applied and the server answers SSH: `opscrew provision` then shows it and asks for its approval separately.",
+      });
     } else if (mailcow === undefined) {
-      follows(
-        "The host plan that installs mailcow follows once the server's own setup is applied, because that setup installs Docker.",
-      );
+      follows(deps, later, {
+        plan: "the host plan that installs mailcow",
+        why: "The host plan that installs mailcow follows once the server's own setup is applied, because that setup installs Docker.",
+      });
     }
     const dns =
       current?.dkim === undefined
@@ -696,11 +702,13 @@ export async function provisionMailServer(
             true,
           );
     if (cloudflareZone !== undefined && dns === undefined) {
-      follows(
-        current?.installed === true
-          ? "The plan for the mail domain's DNS records follows once OpsCrew can read the DKIM key one of them holds from mailcow, which it could not now."
-          : "The plan for the mail domain's DNS records follows once mailcow is set up, because mailcow makes the DKIM key one of them holds.",
-      );
+      follows(deps, later, {
+        plan: "the plan for the mail domain's DNS records",
+        why:
+          current?.installed === true
+            ? "The plan for the mail domain's DNS records follows once OpsCrew can read the DKIM key one of them holds from mailcow, which it could not now."
+            : "The plan for the mail domain's DNS records follows once mailcow is set up, because mailcow makes the DKIM key one of them holds.",
+      });
     }
     const hashes = [...firewallHashes, ...(mailcow === undefined ? [] : [mailcow.hash])];
     return {
@@ -889,13 +897,16 @@ export async function provisionMailServer(
 
   const after = mailcow?.applied === true ? await readMailcow(deps, shell, plan, mail) : current;
   const { dkim } = after;
-  const later =
+  const later: LaterPlan[] =
     dkim === undefined
       ? [
-          `OpsCrew could not read mailcow's DKIM key for ${mail.domain}, so no DKIM record is set. It is on mailcow's web page under Configuration, ARC/DKIM keys; run \`${command}\` again to write the record.`,
+          {
+            plan: "the plan for the mail domain's DKIM record",
+            why: `OpsCrew could not read mailcow's DKIM key for ${mail.domain}, so no DKIM record is set. It is on mailcow's web page under Configuration, ARC/DKIM keys; run \`${command}\` again to write the record.`,
+          },
         ]
       : [];
-  for (const why of later) deps.reporter.warn(why);
+  for (const { why } of later) deps.reporter.warn(why);
   const dns = await mailDns(dkim, address, false);
   for (const approval of dns?.approvals ?? []) approvals.push(approvalEntry(approval));
   if (dns === undefined) {

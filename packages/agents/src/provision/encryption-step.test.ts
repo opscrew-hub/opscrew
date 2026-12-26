@@ -24,6 +24,8 @@ import {
   UNLOCK_SSH_KEY_SECRET_NAME,
 } from "./data-encryption";
 import { type DataEncryptionStepInput, dataEncryptionStep } from "./encryption-step";
+import { laterTexts } from "./more-plans";
+import type { LaterPlan } from "./types";
 
 const APPLY = /opscrew-host: \S*apply/;
 
@@ -326,10 +328,10 @@ describe("unencrypted data that hasn't been moved (#536)", () => {
 
   it("looks inside a locked volume once it is open, before any move", async () => {
     const s = await server(encrypted, { ...ENCRYPTED, plain: true, mounted: false });
-    const later: string[] = [];
+    const later: LaterPlan[] = [];
     const shown = await dataEncryptionStep(s.deps, { ...s.input, planOnly: true, later });
     expect(shown.move).toBeUndefined();
-    expect(later.join("\n")).toMatch(/locked/);
+    expect(laterTexts(later).join("\n")).toMatch(/locked/);
     s.expectOnlyRead();
 
     await expect(dataEncryptionStep(s.deps, s.local)).rejects.toMatchObject({
@@ -468,10 +470,10 @@ describe("turning encryption off (#536)", () => {
 
   it("asks to unlock a locked volume first, and says so in a plan-only run", async () => {
     const s = await server(plain, { ...ENCRYPTED, mounted: false });
-    const later: string[] = [];
+    const later: LaterPlan[] = [];
     const shown = await dataEncryptionStep(s.deps, { ...s.input, planOnly: true, later });
     expect(shown.move).toBeUndefined();
-    expect(later.join("\n")).toContain("opscrew unlock");
+    expect(laterTexts(later).join("\n")).toContain("opscrew unlock");
     await expect(dataEncryptionStep(s.deps, s.local)).rejects.toMatchObject({
       code: "PHASE_PRECONDITION",
       hint: expect.stringContaining("opscrew unlock"),
@@ -622,14 +624,16 @@ describe("the data key (#536)", () => {
 describe("encryption at rest before the server exists (#536)", () => {
   it("says that its plans follow", async () => {
     const s = await server(encrypted, {}, { noServer: true });
-    const later: string[] = [];
+    const later: LaterPlan[] = [];
     const shown = await dataEncryptionStep(s.deps, { ...s.input, planOnly: true, later });
     expect(shown).toMatchObject({ hostPlans: [], applied: false });
-    expect(later).toEqual([expect.stringMatching(/encryption at rest.*once the server/)]);
+    expect(laterTexts(later)).toEqual([
+      expect.stringMatching(/encryption at rest.*once the server/),
+    ]);
     s.expectOnlyRead();
 
     // A plan without encryption has nothing to say.
-    const none: string[] = [];
+    const none: LaterPlan[] = [];
     const p = await server(plain, {}, { noServer: true });
     await dataEncryptionStep(p.deps, { ...p.input, planOnly: true, later: none });
     expect(none).toEqual([]);

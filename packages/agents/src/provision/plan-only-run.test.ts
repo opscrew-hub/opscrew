@@ -236,7 +236,7 @@ describe.skipIf(!findExecutable("git"))("provision --plan-only on a created serv
       },
     };
     const planned = await runProvision(s.deps, { services: shared, planOnly: true });
-    expect(planned.later?.join("\n")).toMatch(
+    expect(planned.later?.map(({ why }) => why).join("\n")).toMatch(
       /The crash-loop controller's host plan can't be made yet: [\s\S]*blog/,
     );
   });
@@ -251,7 +251,10 @@ describe("what a plan-only run says is unfinished", () => {
         move: { service: "db", from: "app", to: "data", step, copy: "dump" },
       }) as DeployPlan;
     expect(unfinished(moving("started"), "provision")).toEqual([
-      "The move of db to another server isn't finished.",
+      {
+        plan: "the switch of db to another server",
+        why: "The move of db to another server isn't finished.",
+      },
     ]);
     expect(unfinished(moving("switched"), "provision")).toEqual([]);
     expect(unfinished(plan, "provision")).toEqual([]);

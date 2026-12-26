@@ -56,9 +56,10 @@ import { committableUrl } from "../shared/server-address";
 import type { ServerAddress } from "../shared/server-record";
 import { pollUntil } from "../shared/wait";
 import type { NetworkServer } from "./network";
+import { follows } from "./plan-steps";
 import { serverForNetwork } from "./servers";
 import type { ProvisionPhase } from "./steps";
-import type { ProvisionServices } from "./types";
+import type { LaterPlan, ProvisionServices } from "./types";
 
 /** How long provision waits for the names to resolve to the edge, and how often it looks. */
 export const EDGE_NAMES_WAIT_MS = 10 * 60_000;
@@ -505,6 +506,8 @@ export async function originCertificateStep(
     command: string;
     phase: ProvisionPhase | "retarget";
     planOnly?: boolean;
+    /** With `planOnly`: told what follows this plan (`ProvisionResult.later`). */
+    later?: LaterPlan[];
   },
 ): Promise<HostPlanOutcome | undefined> {
   const { plan, zone, command, phase } = input;
@@ -534,6 +537,13 @@ export async function originCertificateStep(
         await recordCertificate(deps.paths, undefined);
       }
       return undefined;
+    }
+    if (input.planOnly === true) {
+      follows(deps, input.later, {
+        plan: "the host plan that removes the old certificate's files",
+        why: "The certificate's files follow in a host plan of their own once a deploy has changed the site.",
+        when: "if the app's site still uses them",
+      });
     }
     return approveAndApplyHostPlan(deps, {
       plan: removal,

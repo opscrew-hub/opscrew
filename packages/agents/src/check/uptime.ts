@@ -54,7 +54,7 @@ import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import { approveLaterHint } from "../provision/plan-apply";
 import { sharedCloudflareClient } from "../provision/shared-cloudflare";
-import type { ProvisionResult, ProvisionServices } from "../provision/types";
+import type { LaterPlan, ProvisionResult, ProvisionServices } from "../provision/types";
 import { adapterBlocked, PlanRefusedError, repositoryOf } from "../shared";
 import { readValidJson } from "../shared/files";
 import { ensureReportKey, type ReportKey, readReportKey } from "./key";
@@ -610,7 +610,7 @@ export async function planProvisionUptime(
 export async function provisionUptime(
   deps: PhaseDeps,
   step: UptimeStep | undefined,
-  input: { command: string; phase: PhaseName; planOnly?: boolean },
+  input: { command: string; phase: PhaseName; planOnly?: boolean; later?: LaterPlan[] },
 ): Promise<Pick<ProvisionResult, "uptimePlanHash" | "uptimeReportPlanHash">> {
   if (step === undefined) return {};
   const hash = await provisionWorker(deps, step, input);
@@ -645,7 +645,7 @@ export async function provisionUptime(
         }),
     command: input.command,
     phase: input.phase,
-    ...(input.planOnly === true ? { planOnly: true } : {}),
+    ...(input.planOnly === true ? { planOnly: true, later: input.later } : {}),
   });
   if (input.planOnly === true && outcome?.plan.steps.some((item) => item.state === "change")) {
     deps.reporter.info(

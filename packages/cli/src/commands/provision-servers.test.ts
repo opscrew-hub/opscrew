@@ -1,7 +1,12 @@
 import { randomBytes } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { allocateNetwork, type ProvisionResult, type RunProvisionOptions } from "@opscrew/agents";
+import {
+  allocateNetwork,
+  type LaterPlan,
+  type ProvisionResult,
+  type RunProvisionOptions,
+} from "@opscrew/agents";
 import { mailPlan, testKeyMaker, testPlan } from "@opscrew/agents/testing";
 import type { ApprovalRequest, RemoteExec } from "@opscrew/contracts";
 import { resolveProjectPaths } from "@opscrew/core";
@@ -12,6 +17,7 @@ import type { CliContext } from "../context";
 import { withServices } from "../deps";
 import { writeProjectPlan } from "../ui/__fixtures__/deploy";
 import { projectContext, run, type TempProject, tempProject } from "../ui/__fixtures__/harness";
+import { resultLine } from "../ui/events/result";
 import { type InfraFlags, runInfraCommand } from "./provision";
 
 let project: TempProject | undefined;
@@ -437,6 +443,45 @@ describe("opscrew provision --plan-only with several servers", () => {
     expect(ctx.output).toContain(`opscrew provision --approve ${hashes[0]} --approve ${hashes[1]}`);
   });
 
+  it("ends with the plans that follow, from the result's data, after the hashes", async () => {
+    const HOST = { plan: "the host plan for the new server", why: "It follows." };
+    const RECORDS = { plan: "the records' plan", why: "It may.", when: "if the address changes" };
+    const lastLine = async (later: LaterPlan[] | undefined) => {
+      const { ctx } = await setup(testPlan({ userSecret: false }));
+      await runInfraCommand(ctx, "provision", { planOnly: true }, async () => ({
+        applied: false,
+        outputs: {},
+        planHash: "1".repeat(64),
+        ...(later === undefined ? {} : { later }),
+      }));
+      const { output } = ctx;
+      const result = resultLine(ctx, 0);
+      await project?.cleanup();
+      project = undefined;
+      expect(output).toContain("1".repeat(64));
+      expect(output.match(/More plans/g)?.length ?? 0).toBeLessThanOrEqual(1);
+      return { line: output.trimEnd().split("\n").at(-1), result };
+    };
+    const certain = await lastLine([RECORDS, HOST]);
+    expect(certain.line).toBe(
+      "More plans follow after this one: the records' plan (if the address changes) and the host plan for the new server.",
+    );
+    expect(certain.result).toMatchObject({
+      morePlans: [
+        { plan: RECORDS.plan, certain: false, when: RECORDS.when },
+        { plan: HOST.plan, certain: true },
+      ],
+    });
+    expect((await lastLine([RECORDS])).line).toBe(
+      "More plans may follow after this one: the records' plan (if the address changes).",
+    );
+    for (const none of [undefined, [{ why: "Something else is left." }]]) {
+      const { line, result } = await lastLine(none);
+      expect(line).not.toContain("More plans");
+      expect(result).not.toHaveProperty("morePlans");
+    }
+  });
+
   it("names the plans only a message named before: the uptime report's, the records' and the logins'", async () => {
     const { ctx, root } = await setup(switchedPlan());
     const paths = resolveProjectPaths(root, { env: ctx.env });
@@ -465,7 +510,7 @@ describe("opscrew provision --plan-only with several servers", () => {
     await runInfraCommand(ctx, "provision", { planOnly: true }, async () => ({
       applied: false,
       outputs: {},
-      later: [later],
+      later: [{ plan: "the host plans of the private network", why: later }],
     }));
     expect(ctx.output).toContain(later);
     expect(ctx.output).not.toContain("already match");
@@ -514,7 +559,7 @@ describe("opscrew provision's last words for a mail server (103)", () => {
   const DONE = {
     dns: true,
     applied: { mailcow: false, dns: false },
-    later: [] as string[],
+    later: [] as LaterPlan[],
     replaces: [] as { record: string; hash: string }[],
   };
 
@@ -569,7 +614,8 @@ describe("opscrew provision's last words for a mail server (103)", () => {
     const text = await said({ planOnly: true }, {});
     expect(text).toContain("Nothing to apply: the server, mailcow and the mail DNS records");
     const later = "The host plan that installs mailcow follows.";
-    const waiting = await said({ planOnly: true }, { mailServer: { ...DONE, later: [later] } });
+    const mail = { ...DONE, later: [{ plan: "the host plan that installs mailcow", why: later }] };
+    const waiting = await said({ planOnly: true }, { mailServer: mail });
     expect(waiting).toContain(`Nothing to approve yet. ${later}`);
     expect(waiting).not.toContain("already match");
     const replaces = [{ record: "MX example.com", hash: RECORDS }];

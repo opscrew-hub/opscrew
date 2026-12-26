@@ -58,7 +58,7 @@ import {
 } from "./own";
 import { follows } from "./plan-steps";
 import type { ServerReach } from "./secrets";
-import type { ProvisionServices, SavedPlan } from "./types";
+import type { LaterPlan, ProvisionServices, SavedPlan } from "./types";
 
 /** The root module's `extra_servers` output: each extra cloud server's addresses, by name. */
 const ExtraServersOutputSchema = z.record(
@@ -510,7 +510,7 @@ export interface ServerHostPlansInput {
    */
   app?: NetworkServer;
   /** With `planOnly`: told why a plan can't be shown yet (`ProvisionResult.later`). */
-  later?: string[];
+  later?: LaterPlan[];
 }
 
 /**
@@ -564,11 +564,10 @@ export async function serverHostPlans(
   const hasMeshNodes = (plan.network?.mesh?.nodes.length ?? 0) > 0;
   if (plan.network === undefined || (!hasWireGuard && !hasMeshNodes)) return outcomes;
   if (planOnly && (pending || !(await serversExist(deps, plan)))) {
-    follows(
-      deps,
-      input.later,
-      "The private network's host plans follow once every server exists and is set up: they need each server's address and what it runs. Applying the plans above shows them and asks for their approval (in scripts: run with `--approve` and these hashes, then again with `--approve` and theirs).",
-    );
+    follows(deps, input.later, {
+      plan: "the private network's host plans",
+      why: "The private network's host plans follow once every server exists and is set up: they need each server's address and what it runs. Applying the plans above shows them and asks for their approval (in scripts: run with `--approve` and these hashes, then again with `--approve` and theirs).",
+    });
     return outcomes;
   }
   const servers: NetworkServer[] = [];

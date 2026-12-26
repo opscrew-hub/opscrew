@@ -443,14 +443,27 @@ export interface ProvisionOptions {
   services?: ProvisionServices;
 }
 
+/** Something a run leaves for later, most often a plan that can only be made then. */
+export interface LaterPlan {
+  /**
+   * What the plan is, as the list of what follows names it (`the host plan for the new server`).
+   * Absent when what is left is no plan.
+   */
+  plan?: string;
+  /** Why it comes later, a sentence. */
+  why: string;
+  /** The case in which there is anything to plan (`if it needs a change`); absent when there is. */
+  when?: string;
+}
+
 /** What a run left of a mail server (feature 103), which has no deploy run or pull request. */
 export interface MailServerOutcome {
   /** OpsCrew manages the mail domain's DNS records (on Cloudflare). */
   dns: boolean;
   /** What this run applied. */
   applied: { mailcow: boolean; dns: boolean };
-  /** Why a plan can't be made yet, a sentence each; empty once there is none to follow. */
-  later: string[];
+  /** The plans that can't be made yet; empty once there is none to follow. */
+  later: LaterPlan[];
   /** Someone else's records the mail server's would replace, each with the hash of its own plan. */
   replaces: { record: string; hash: string }[];
   /** The hashes among `serverHostPlanHashes` that are the server's firewall, not mailcow. */
@@ -635,11 +648,11 @@ export interface ProvisionResult {
    */
   typedNames?: Record<string, TypedApproval>;
   /**
-   * With `--plan-only`: what is left although no plan waits for it, a sentence each: a plan that can
+   * With `--plan-only`: what is left although no plan waits for it: most often a plan that can
    * only be made after something else is done. Absent when nothing is. After an apply: what that
    * run left for another one.
    */
-  later?: string[];
+  later?: LaterPlan[];
   /**
    * With `--plan-only`: what OpsCrew could not look at, each with the reason, as the items of a
    * list. It may have nothing to change. Absent when it looked at everything.

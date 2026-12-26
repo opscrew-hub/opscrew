@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { CliExit, exitCodeFor } from "../../exit";
 import { createTestContext } from "../../test-context";
 import { EventLineSchema } from "./protocol";
-import { recordFailure, recordPlans, resultLine } from "./result";
+import { recordFailure, recordMorePlans, recordPlans, resultLine } from "./result";
 
 const HASH = "ab".repeat(32);
 
@@ -37,6 +37,25 @@ describe("resultLine", () => {
         { label: "host plan for your server", hash: other },
       ],
       approve: "opscrew provision --approve a --approve b",
+    });
+    expect(EventLineSchema.parse(line)).toEqual(line);
+  });
+
+  it("carries the plans that follow, with their secrets masked", () => {
+    const ctx = createTestContext();
+    const name = fakeSecret("generic-password", "events-more-plans");
+    ctx.redactor.addLiteral(name, "SERVER_NAME");
+    recordPlans(ctx, [{ label: "infrastructure", hash: HASH }]);
+    recordMorePlans(ctx, [
+      { plan: `the host plan for ${name}`, certain: true },
+      { plan: "the records' plan", certain: false, when: "if the address changes" },
+    ]);
+    const line = resultLine(ctx, 0);
+    expect(line).toMatchObject({
+      morePlans: [
+        { plan: "the host plan for [REDACTED:SERVER_NAME]", certain: true },
+        { plan: "the records' plan", certain: false, when: "if the address changes" },
+      ],
     });
     expect(EventLineSchema.parse(line)).toEqual(line);
   });

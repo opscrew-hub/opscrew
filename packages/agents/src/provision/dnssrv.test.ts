@@ -23,6 +23,7 @@ import {
 } from "../testing";
 import { noOtherApps } from "../testing/other-apps";
 import { portainerPlan } from "../testing/portainer";
+import { followingPlans } from "./more-plans";
 import { runProvision } from "./run";
 
 const HCLOUD = fakeSecret("hcloud-token");
@@ -121,7 +122,10 @@ describe.skipIf(!findExecutable("git"))("opscrew provision on OpsCrew Managed DN
 
   it("says in a plan-only run that the records follow the apply, and writes none", async () => {
     const { deps, dns, services } = await setup();
-    await runProvision(deps, { services, planOnly: true });
+    const planned = await runProvision(deps, { services, planOnly: true });
+    expect(followingPlans(planned)).toEqual([
+      { plan: "the records in OpsCrew Managed DNS", certain: true },
+    ]);
     expect(deps.reporter.text()).toContain(
       "The domain's records in OpsCrew Managed DNS follow once this infrastructure plan is applied",
     );

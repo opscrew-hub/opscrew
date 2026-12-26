@@ -638,7 +638,7 @@ describe.skipIf(!findExecutable("git"))("provisioning previews (ADR 0026)", () =
     expect(app.github.probes).toEqual([]);
     expect(app.server.applies).toEqual([]);
     expect(result.previewsHostPlanHash).toBeUndefined();
-    expect(result.later?.join("\n")).toContain(
+    expect(result.later?.map(({ why }) => why).join("\n")).toContain(
       "The previews' host plan follows once the Cloudflare plan is applied",
     );
     expect(existsSync(join(app.root, PREVIEW_WORKFLOW))).toBe(true);
