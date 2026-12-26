@@ -135,7 +135,7 @@ function limitedRelease(command: string): string {
     'began="$(date +%s)"; limit=""',
     `if command -v timeout > /dev/null 2>&1; then limit="timeout -s KILL ${seconds}"; fi`,
     `ended=0; $limit "\${BASH:-sh}" -c ${shellQuote(command)} || ended=$?`,
-    `if [ "$ended" -ne 0 ] && [ "$(($(date +%s) - began))" -ge ${seconds} ]; then echo ${shellQuote(late)} >&2; fi`,
+    `if [ "$ended" -ne 0 ] && [ -n "$limit" ] && [ "$(($(date +%s) - began))" -ge ${seconds} ]; then echo ${shellQuote(late)} >&2; fi`,
     'exit "$ended"',
   ].join("; ");
 }

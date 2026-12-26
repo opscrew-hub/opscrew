@@ -3449,7 +3449,7 @@ export function switchCommands(
                 `  if ! release_gone; then echo ${shellMessage(releaseLeft(plan))}; exit 1; fi`,
                 ...RELEASE_LIMIT,
                 `  if ! (umask 077; $_release_limit docker compose run --rm --no-deps -T release < /dev/null > ${releaseLog(plan)} 2>&1); then`,
-                `    if [ "$(($(date +%s) - _release_began))" -ge ${RELEASE_LIMIT_MINUTES * 60} ]; then`,
+                `    if [ -n "$_release_limit" ] && [ "$(($(date +%s) - _release_began))" -ge ${RELEASE_LIMIT_MINUTES * 60} ]; then`,
                 // The limit ends Docker's client: its container goes on until it is removed.
                 `      if release_gone; then echo ${shellMessage(releaseLate(plan, true))}; else echo ${shellMessage(releaseLate(plan, false))}; fi`,
                 "    else",
