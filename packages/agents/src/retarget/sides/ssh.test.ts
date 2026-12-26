@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { dockerClient, type MountSpec } from "@opscrew/connector-docker";
-import { FakeDocker, fakeDialStdio } from "@opscrew/connector-docker/testing";
+import { type FakeContainer, FakeDocker, fakeDialStdio } from "@opscrew/connector-docker/testing";
 import { findExecutable, OpsCrewError } from "@opscrew/core";
 import { IMAGES } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
@@ -409,19 +409,30 @@ describe.skipIf(!findExecutable("git"))("a side over SSH", () => {
 describe.skipIf(!findExecutable("git"))("the companions of a moved app (#617)", () => {
   it("starts none beside one under an earlier name that still writes to its folder (#621)", async () => {
     const h = await moveHarness();
-    const { session } = await moving(h);
+    const { session, docker } = await moving(h);
     const own = withOwnDatabase(h.plan);
     const renamed = {
       ...session,
       plan: { ...session.plan, storage: own.storage, companions: own.companions },
     } as MoveSession;
-    h.hosts.services = ["db", "olddb"];
-    h.hosts.seed(OLD_IPV4);
-    for (const container of h.hosts.docker(OLD_IPV4).containers.values()) {
-      if (container.name?.includes("-olddb-")) {
-        container.mounts = [{ type: "volume", source: "shop_vol_pgdata", target: "/data" }];
-      }
-    }
+    const container: FakeContainer = {
+      id: "0".repeat(64),
+      name: "shop-olddb-1",
+      image: IMAGES.postgres.ref,
+      cmd: [],
+      env: [],
+      labels: {
+        "com.docker.compose.project": "shop",
+        "com.docker.compose.service": "olddb",
+      },
+      binds: [],
+      mounts: [{ type: "volume", source: "shop_vol_pgdata", target: "/data" }],
+      state: "running",
+      exitCode: 0,
+      stdout: "",
+      stderr: "",
+    };
+    docker.containers.set(container.id, container);
     const side = cloudSide("old");
     const before = ops(h, OLD_IPV4).length;
     for (const start of [side.startCompanions, side.startApp]) {
@@ -440,11 +451,8 @@ describe.skipIf(!findExecutable("git"))("the companions of a moved app (#617)", 
     const onServer = await refusal(side);
     expect(onServer.message).toMatch(/ does not copy that folder\. Nothing was changed\.$/);
     expect(onServer.hint).toContain("give pg its old name olddb again and deploy");
-    for (const container of h.hosts.docker(OLD_IPV4).containers.values()) {
-      if (!container.name?.includes("-olddb-")) continue;
-      container.labels["com.docker.compose.project"] = "opscrew-shop";
-      container.mounts = [{ type: "volume", source: "opscrew-shop_vol_pgdata", target: "/data" }];
-    }
+    container.labels["com.docker.compose.project"] = "opscrew-shop";
+    container.mounts = [{ type: "volume", source: "opscrew-shop_vol_pgdata", target: "/data" }];
     const inPortainer = await refusal({ ...side, kind: "portainer" });
     expect(inPortainer.hint).toContain("remove the container of olddb under Containers");
   });

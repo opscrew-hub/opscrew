@@ -532,25 +532,43 @@ describe.skipIf(!findExecutable("git"))("runRetarget", () => {
     container.mounts = [{ type: "volume", source: `${APP}_vol_pgdata`, target: "/data" }];
     h.hosts.docker(OLD_IPV4).addVolume(`${APP}_vol_pgdata`, {});
 
-    const error = await caught(run(h));
-    expect(error.message).toContain(
-      "the container of the companion olddb still writes to the folder pgdata, which opscrew/plan.yaml now gives to the companion pg",
-    );
-    expect(error.message).toContain("nothing on the old server on Hetzner Cloud was stopped");
-    expect(error.hint).toContain("--abort` first");
-    expect(error.hint).toContain("give pg its old name olddb again and deploy");
-    // Nothing stopped or started there, and no folder copied.
-    expect(
-      trail(h.events).filter(
-        (line) => /^\S+ (stop|start) /.test(line) && line.startsWith(OLD_IPV4),
-      ),
-    ).toEqual([]);
-    expect((await move(h))?.oldAppStoppedAt).toBeUndefined();
-    expect(h.hosts.host(OLD_IPV4).app).toBe(true);
+    const says =
+      "the container of the companion olddb still writes to the folder pgdata, which opscrew/plan.yaml now gives to the companion pg";
+    const untouched = async () => {
+      expect(
+        trail(h.events).filter(
+          (line) => line.startsWith(`${OLD_IPV4} stop`) || line.startsWith(`${OLD_IPV4} start`),
+        ),
+      ).toEqual([]);
+      expect((await move(h))?.oldAppStoppedAt).toBeUndefined();
+      expect(h.hosts.host(OLD_IPV4).app).toBe(true);
+    };
+
+    // Before the move starts.
+    const atStart = await caught(run(h));
+    expect(atStart.message).toContain(says);
+    expect(atStart.message).toContain("Nothing was changed.");
+    expect(atStart.hint).toContain("give pg its old name olddb again and deploy");
+    expect(await move(h)).toBeUndefined();
+    await untouched();
+
+    // It comes back once the window is approved, before anything stops there.
+    const { containers } = h.hosts.docker(OLD_IPV4);
+    containers.delete(container.id);
+    h.handler.answer = (request) => {
+      if (request.title.startsWith("Maintenance window")) containers.set(container.id, container);
+      return true;
+    };
+    const inWindow = await caught(run(h));
+    expect(inWindow.message).toContain(says);
+    expect(inWindow.message).toContain("nothing on the old server on Hetzner Cloud was stopped");
+    expect(inWindow.hint).toContain("--abort` first");
     expect(container.state).toBe("running");
+    await untouched();
 
     // Once it is gone, the move goes on.
-    h.hosts.docker(OLD_IPV4).containers.delete(container.id);
+    containers.delete(container.id);
+    h.handler.answer = () => true;
     expect(await run(h)).toMatchObject({ step: "switched", done: true });
   });
 

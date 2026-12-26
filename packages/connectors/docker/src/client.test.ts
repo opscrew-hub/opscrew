@@ -184,6 +184,7 @@ describe("dockerClient: containers", () => {
         type: "bind",
         source: "/srv/data/example-app/postgres",
         destination: "/var/lib/postgresql/data",
+        readOnly: true,
       },
     ]);
 
