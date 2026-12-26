@@ -20,8 +20,10 @@ export BITBUCKET_TOKEN="ATCTT..."
 
 - **Repository:** Read and Write (push setup branch, read metadata, deploy keys)
 - **Pull requests:** Write (open and update the deployment pull request)
-- **Pipelines:** Edit variables and Write (create deployment environments, store secured variables,
-  trigger and read pipelines)
+- **Pipelines:** Read, Write and Edit variables (create deployment environments, store secured variables,
+  start and read pipelines). Since 2026-10-28 Bitbucket starts a pipeline only for a token with both
+  Read and Write ([Atlassian's page](https://www.atlassian.com/blog/bitbucket/more-control-over-permissions-in-bitbucket-pipelines-new-features-and-upcoming-changes)).
+  If Bitbucket refuses to start your deploy, create a new token with both.
 
 ## Container registries
 

@@ -2,6 +2,7 @@ import { fakeFetch, fakeSecret, fakeToken } from "@opscrew/core/testing";
 import { describe, expect, it } from "vitest";
 import {
   BITBUCKET_PACKAGES_REGISTRY,
+  BITBUCKET_TOKEN_SCOPES,
   BitbucketClient,
   bitbucketContainerImage,
   definition,
@@ -148,6 +149,29 @@ describe("BitbucketClient REST API 2.0", () => {
       identity: "repo-token:acme/shop",
       message: "Bitbucket token works on bitbucket.org (signed in as repo-token:acme/shop).",
     });
+  });
+
+  it("names the scope a refused start of a pipeline likely lacks", async () => {
+    const refused = (status: number) =>
+      new BitbucketClient({
+        token: accessToken,
+        fetch: async () => new Response(JSON.stringify({ error: { message: "Forbidden" } }), { status }),
+      });
+    await expect(refused(403).triggerPipeline(remote, { ref: "main" })).rejects.toMatchObject({
+      code: "CREDENTIALS_INVALID",
+      message: "Bitbucket refused to start a pipeline on main: Forbidden.",
+      hint: expect.stringContaining("both `pipeline` and `pipeline:write`"),
+    });
+    // A token Bitbucket doesn't know, and other requests, get the general advice.
+    for (const other of [
+      refused(401).triggerPipeline(remote, { ref: "main" }),
+      refused(403).getRepo(remote),
+    ]) {
+      await expect(other).rejects.toMatchObject({
+        hint: expect.stringContaining("Check BITBUCKET_TOKEN"),
+      });
+    }
+    expect(BITBUCKET_TOKEN_SCOPES.join()).toContain("pipeline, pipeline:write");
   });
 
   it("takes a repository for private only when Bitbucket says so", async () => {

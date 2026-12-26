@@ -19,9 +19,17 @@ import { BITBUCKET_CLOUD_HOST } from "./remote";
 export const BITBUCKET_TOKEN_SCOPES = [
   "repository:read and repository:write (clone, branch push, deploy keys)",
   "pullrequest:write (open and update pull requests)",
-  "pipeline:write and pipeline:variable (trigger pipelines, manage deployment environments and secured variables)",
+  "pipeline, pipeline:write and pipeline:variable (trigger pipelines, manage deployment environments and secured variables)",
   "runner:write (only when registering a self-hosted Bitbucket Pipelines runner)",
 ] as const;
+
+/**
+ * What a refused start of a pipeline says to do. Since 2026-10-28 Bitbucket starts one only for an
+ * access token with both scopes; before, `pipeline` was enough
+ * (https://www.atlassian.com/blog/bitbucket/more-control-over-permissions-in-bitbucket-pipelines-new-features-and-upcoming-changes).
+ */
+const START_SCOPES_HINT =
+  "The likely reason is a missing scope: since 2026-10-28 Bitbucket starts a pipeline only for an access token with both `pipeline` and `pipeline:write`. Create a new Repository Access Token with Read and Write for Pipelines, set BITBUCKET_TOKEN to it, and run the command again.";
 
 /** A Bitbucket Cloud repository deploy/access key. */
 export interface BitbucketDeployKey {
@@ -256,7 +264,7 @@ export class BitbucketClient implements GitPlatformClient {
     method: string,
     pathOrUrl: string,
     what: string,
-    options: { body?: unknown; ok?: readonly number[] } = {},
+    options: { body?: unknown; ok?: readonly number[]; refusedHint?: string } = {},
   ): Promise<{ status: number; json: unknown }> {
     const url = pathOrUrl.startsWith("https://") ? pathOrUrl : `${BITBUCKET_API_BASE}${pathOrUrl}`;
     const headers: Record<string, string> = {
@@ -301,7 +309,9 @@ export class BitbucketClient implements GitPlatformClient {
     const detail = this.#redactor.redact(rawDetail);
     if (response.status === 401 || response.status === 403) {
       throw new OpsCrewError("CREDENTIALS_INVALID", `Bitbucket refused to ${what}: ${detail}.`, {
-        hint: "Check BITBUCKET_TOKEN (use a Bitbucket Repository Access Token with Bearer auth) and its scopes.",
+        hint:
+          (response.status === 403 ? options.refusedHint : undefined) ??
+          "Check BITBUCKET_TOKEN (use a Bitbucket Repository Access Token with Bearer auth) and its scopes.",
       });
     }
     throw new OpsCrewError("PROVIDER_ERROR", `Bitbucket could not ${what}: ${detail}.`);
@@ -680,7 +690,10 @@ export class BitbucketClient implements GitPlatformClient {
       },
       ...(variables.length > 0 ? { variables } : {}),
     };
-    const { json } = await this.#request("POST", `${repoPath(remote)}/pipelines`, what, { body });
+    const { json } = await this.#request("POST", `${repoPath(remote)}/pipelines`, what, {
+      body,
+      refusedHint: START_SCOPES_HINT,
+    });
     return toPipelineRun(remote, this.#parse(PipelineSchema, json, what));
   }
 
@@ -740,6 +753,7 @@ export class BitbucketClient implements GitPlatformClient {
     };
     await this.#request("POST", `${repoPath(remote)}/pipelines`, `retry pipeline #${runId}`, {
       body: { target },
+      refusedHint: START_SCOPES_HINT,
     });
   }
 

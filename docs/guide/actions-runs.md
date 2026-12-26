@@ -112,7 +112,8 @@ host's API and leaves `report.json`'s `secrets[]` empty:
   Without it, OpsCrew can only warn that it couldn't check. A step with no `auth` block still has the
   scope until 2027-04-30, when Atlassian
   [takes it away](https://www.atlassian.com/blog/bitbucket/more-control-over-permissions-in-bitbucket-pipelines-new-features-and-upcoming-changes).
-  A step that also pushes needs the scopes for that listed too.
+  On a runner of your own, `auth` needs runner version 6.1.0 or later. A step that also pushes needs
+  the scopes for that listed too.
 
 On all five, a run that has to make the first `OPSCREW_RECOVERY_KEY` settles that before its first
 change, and stops there otherwise: when the approval is declined, the repository isn't private, an
