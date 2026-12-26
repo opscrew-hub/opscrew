@@ -31,14 +31,14 @@ export function providerStorage(id: string): ProviderObjectStorageSpec | undefin
 }
 
 /** `of` each cloud provider's object storage, by the provider's id. */
-export function byStorageProvider<T, Id extends string = ObjectStorageProviderId>(
+export function byStorageProvider<T>(
   of: (storage: ProviderObjectStorageSpec) => T,
-): Record<Id, T> {
+): Record<ObjectStorageProviderId, T> {
   return Object.fromEntries(
     CLOUD_PROVIDERS.flatMap(({ id, objectStorage }) =>
       objectStorage === undefined ? [] : [[id, of(objectStorage)]],
     ),
-  ) as Record<Id, T>;
+  ) as Record<ObjectStorageProviderId, T>;
 }
 
 /** The part of `used` beyond the `included` amount. */
