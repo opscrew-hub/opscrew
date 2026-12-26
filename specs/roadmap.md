@@ -103,6 +103,39 @@ Docker Swarm in Portainer.
     Settle first how the program can change only this app's copy counts.
   - **On the user's own Swarm and on one in a Portainer.** Adding nodes to a Swarm on demand is
     research, not part of the first version.
+- **`114` More services for apps on AWS** (the founder, 2026-12-26: the version after 0.2.18; no issue
+  yet). They were in 034's plan and were taken out on 2026-12-24 (#564), because design priced them
+  and nothing made or connected them. Each one comes back only with its connection, `rotate`, restore,
+  drill, `destroy` and price:
+  - **a database in a container on EC2** with its own disk, the cheaper choice 034 promised;
+  - **Aurora Serverless v2,** for PostgreSQL and MySQL whose load comes and goes;
+  - **SES** for the app's mail;
+  - **MongoDB:** Atlas on AWS, or DocumentDB with a warning about what differs. The research picks.
+  - Keyspaces stays out: it lacks much of what Cassandra's apps use, and none has asked for it.
+- **`115` The crash-loop rollback for an app on several servers** (the founder, 2026-12-26: the version
+  after 0.2.18; no issue yet). ADR 0042 accepted it, but it was never connected, so 0.2.18 refuses it
+  (#525, #529). One controller takes the crashing copy out of the load, then puts the last good
+  version back on one server after another, once per release. It shares its design with `112`. It
+  widens a standing approval, so ADR 0042 is amended first.
+- **`116` Repositories that keep their sensitive files encrypted** (#384's open part; the founder,
+  2026-12-26: the version after 0.2.18; no issue yet). `scan`, `design` and deploys work with files
+  that the user's own tool encrypts, and the key stays with the user and their own runner. The Git
+  host never gets it, and nothing falls back to plain text unseen. Starts with a threat model. Trust
+  grants for further devices follow only if that model needs them.
+- **`117` Servers on demand at Linode and Vultr** (#502's open part; the founder, 2026-12-26: the
+  version after 0.2.18; no issue yet). Both bill by the hour, but only a separate account or
+  organization keeps the pool's key away from the user's other servers, as DigitalOcean needs a
+  separate team. Until then an app there can use a pool at another provider. Kamatera stays out while
+  it documents no way to limit a key.
+- **`118` An own server's host key in a CI job** (#403's third part; the founder, 2026-12-26: the version
+  after 0.2.18; no issue yet). The user passes the fingerprint they confirmed (`--host-key`), and a
+  job stops when the server shows another one. Nothing is trusted on first contact.
+- **`119` Clouds, Git hosts and object storage from their own packages** (the founder, 2026-12-26: things
+  should be modular and extendable wherever possible; the version after 0.2.18; no issue yet).
+  - **Managed clouds:** one table by cloud, which doesn't compile when an entry is missing, instead of
+    Google Cloud as the case that is left over.
+  - **Git hosts:** what shared code asks by name moves to each platform's definition.
+  - **Object storage:** a provider's endpoint, regions and prices come from its `declaration.json`.
 
 - **Completed release blocker (2026-11-29).** The fix for [#96](https://github.com/opscrew-hub/opscrew/issues/96) landed
   before further feature work. GitHub rejected affected deploy workflows before starting
@@ -1098,7 +1131,8 @@ with it unchanged; the app's code is never rewritten for a cloud service:
   up to 7.10), else Elastic Cloud on AWS or a container;
 - ClickHouse → ClickHouse Cloud (AWS Marketplace) or a container on EC2 (Redshift's SQL differs);
 - Neo4j → Neo4j AuraDB or a container on EC2 (never Neptune: Neo4j's drivers can't talk to it);
-- Cassandra → Amazon Keyspaces (CQL).
+- Cassandra → Amazon Keyspaces (CQL). Aurora, DocumentDB, Keyspaces, SES and
+  the container on EC2 aren't built: see `114`.
 - A container on EC2 with EBS stays a cheaper choice the user can pick; Fargate is not used for
   databases.
 
