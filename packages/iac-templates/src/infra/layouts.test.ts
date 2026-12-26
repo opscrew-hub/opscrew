@@ -5,9 +5,10 @@ import { describe, expect, it } from "vitest";
 import { DIRECTIONS, SNAPSHOT_DIRECTIONS, testTarget } from "../__fixtures__/layouts";
 import { CF_RANGES, testCloudflare, testContext, testPlan } from "../__fixtures__/plans";
 import { renderDeployment } from "../render";
-import type { InfraLayout, RenderedFile, ServerModule } from "../types";
+import type { InfraLayout, RenderContext, RenderedFile, ServerModule } from "../types";
 import { sideTarget } from "./__fixtures__/sides";
 import {
+  arrivalLayout,
   MOVE_LAYOUTS as LAYOUT_NAMES,
   type MoveLayoutName as LayoutName,
   lostLayout,
@@ -613,5 +614,57 @@ describe("a deploy key the root still holds for servers that were given up (105)
       expect(declared).toContain(`variable "${used}"`);
     }
     expect(content(files, "/prod/terraform.tfvars.json")).toContain("deploy_ssh_public_key");
+  });
+});
+
+describe("the layout of a move from a managed cloud (feature 104)", () => {
+  const root = (to: CloudProvider, holdDns: boolean, extra: Partial<RenderContext> = {}) =>
+    renderInfra(
+      movePlan(to),
+      testContext({
+        ...(holdDns ? {} : { cloudflare: testCloudflare() }),
+        cloudflareRanges: CF_RANGES,
+        layout: arrivalLayout(testTarget(to), { holdDns }),
+        ...extra,
+      }),
+    );
+
+  it.each(CLOUD_IDS)("%s: has the new server alone, and none of the domain's records", (to) => {
+    const files = root(to, true);
+    const main = content(files, "/prod/main.tf");
+    expect(moduleBlock(main, "server")).toBeDefined();
+    expect(main).not.toContain("server_previous");
+    expect(
+      files.filter(({ content: text }) => /provider "cloudflare"|module "dns"/.test(text)),
+    ).toEqual([]);
+    expect(files.some(({ path }) => path.includes("cloudflare-dns"))).toBe(false);
+    expect(outputs(content(files, "/prod/outputs.tf")).url).toContain("ipv4_address");
+    // What the web ports let in is final from the start.
+    const values = JSON.parse(content(files, "/prod/terraform.tfvars.json"));
+    const last = JSON.parse(content(root(to, false), "/prod/terraform.tfvars.json"));
+    expect(values.http_allowed_cidrs).toEqual(last.http_allowed_cidrs);
+    expect(checkDialect(files.filter((file) => file.path.endsWith(".tf")))).toEqual([]);
+  });
+
+  it("ends as the server's own root, with the records it takes over", () => {
+    const ids = { a: "a".repeat(32), www: "c".repeat(32) };
+    const main = content(root("hetzner", false, { adoptRecords: ids }), "/prod/main.tf");
+    const own = content(
+      renderInfra(
+        movePlan("hetzner"),
+        testContext({ cloudflare: testCloudflare(), cloudflareRanges: CF_RANGES }),
+      ),
+      "/prod/main.tf",
+    );
+    for (const name of ["server", "dns"]) {
+      expect(moduleBlock(main, name)).toBe(moduleBlock(own, name));
+    }
+    expect(main).toContain("to = module.dns.cloudflare_dns_record.a[0]");
+    expect(main).toContain("to = module.dns.cloudflare_dns_record.www[0]");
+  });
+
+  it("holds the address of a server the user owns", () => {
+    const layout = arrivalLayout(sideTarget("own"), { holdDns: true });
+    expect(layout).toMatchObject({ live: "server", providers: [], holdDns: true });
   });
 });

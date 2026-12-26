@@ -89,6 +89,10 @@ implementation subagents and whoever acts as the core's lead (Claude Code or a s
 - **Handing over the review role** (Mihailo, 2026-12-09). When a weekly limit stops the lead, the
   founder may start a stand-in, another agent posting as `softzer0`, to review and merge until the
   lead is back.
+  - **Step by step, when the stand-in already works beside the lead** (Mihailo, 2026-12-26): it
+    builds as an implementer first. As the lead nears its weekly limit, it hands over one piece at
+    a time, each with the handover comment on that piece's own pull request or issue. At about 99%
+    it hands over the rest and the lead role. After its reset the role comes back.
   - **Before the lead stops:**
     - **Each open pull request:** one signed comment with where its review stands: the commit
       reviewed, the findings still open, and the next step (fixes, a re-review, the merge).

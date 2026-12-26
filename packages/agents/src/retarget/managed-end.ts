@@ -22,7 +22,6 @@ import {
 } from "@opscrew/core";
 import { providerBucket, type RenderedFile, runtimeDir } from "@opscrew/iac-templates";
 import { type DeployPlan, isCloudProvider, readArtifact } from "@opscrew/plan-schema";
-import { resumeCheck } from "../check/provision";
 import type { PhaseDeps } from "../context";
 import { LIFT_PROTECTION_TITLE } from "../destroy/deletion";
 import { runDestroy } from "../destroy/run";
@@ -45,6 +44,7 @@ import { pollUntil } from "../shared/wait";
 import { reportAborted } from "./abort";
 import { openCloudMove, recordedSide } from "./managed";
 import { finishCloud } from "./managed-copy";
+import { completeEnd, noteEnded } from "./managed-ended";
 import {
   bringOldBack,
   clearLeft,
@@ -59,7 +59,6 @@ import {
   cloudDatabaseOf,
   cloudZone,
   destroyCloud,
-  forgetMovingFiles,
   movingDir,
   movingWorkflowText,
   noteMove,
@@ -69,12 +68,19 @@ import {
   stateIn,
 } from "./managed-side";
 import { lostByAbort, requireServed } from "./managed-switch";
-import { bringBack, isWhole, keepFrom, orRunTo, TurnRefused, withoutNewer } from "./managed-turn";
+import {
+  bringBack,
+  isWhole,
+  keepFrom,
+  orRunTo,
+  TurnRefused,
+  type TurnSides,
+  withoutNewer,
+} from "./managed-turn";
 import { noteVisitors, oldAddresses, whereLeads } from "./managed-where";
 import { endMoveServers } from "./servers";
 import {
   auditMove,
-  auditStep,
   type MoveSession,
   moveOf,
   planFilePath,
@@ -104,7 +110,7 @@ const oldPlanFile = (side: Pick<CloudSide, "fresh">) =>
   join(side.fresh.paths.stateDir, "old-plan.yaml");
 
 /** What `opscrew destroy` takes of the move's services, for the old side's provider. */
-function destroyServices(services: RetargetServices, old: DeployPlan): DestroyServices {
+export function destroyServices(services: RetargetServices, old: DeployPlan): DestroyServices {
   const { provider } = old.target;
   const at = isCloudProvider(provider)
     ? { provider: services.providers?.[provider], servers: services.servers?.[provider] }
@@ -118,7 +124,7 @@ function destroyServices(services: RetargetServices, old: DeployPlan): DestroySe
 }
 
 /** Whether `request`, of the old side's removal, deletes something: from there on it only goes on. */
-const removes = ({ allowDestroy, kind }: ApprovalRequest): boolean =>
+export const removes = ({ allowDestroy, kind }: ApprovalRequest): boolean =>
   allowDestroy === true || kind === "host-apply" || kind === "stack-apply";
 
 /** Deletes the old side as `opscrew destroy` does; a finished one is recorded in its plan's file. */
@@ -164,6 +170,7 @@ async function destroyOldSide(
       paths: { ...deps.paths, files: { ...deps.paths.files, plan: file } },
     },
     {
+      moved: true,
       services: destroyServices(services, old),
       ...(options.snapshot === undefined ? {} : { snapshot: options.snapshot }),
       ...(options.engine === undefined ? {} : { engine: options.engine }),
@@ -188,27 +195,37 @@ async function swapInfrastructure(root: string, dir: string): Promise<void> {
 }
 
 /** What the move alone needed, of the files the new side kept on this computer. */
-const OWN_FILES = new Set(["plan.yaml", "move.json", "deploy.yml", "old-plan.yaml", "server.json"]);
+const OWN_FILES = [
+  "plan.yaml",
+  "move.json",
+  "deploy.yml",
+  "old-plan.yaml",
+  "server.json",
+  "ended.json",
+];
 
 /** The new side's records and values in the place of the old side's. */
-async function keepMovingFiles(side: CloudSide): Promise<void> {
-  const { paths } = side.base.deps;
+export async function keepMovingFiles(
+  { paths: fresh }: Pick<PhaseDeps, "paths">,
+  { paths }: Pick<PhaseDeps, "paths">,
+  own: readonly string[] = OWN_FILES,
+): Promise<void> {
   const moved: [string, string][] = [
-    [side.fresh.paths.stateDir, paths.stateDir],
-    [side.fresh.paths.projectHomeDir, paths.projectHomeDir],
+    [fresh.stateDir, paths.stateDir],
+    [fresh.projectHomeDir, paths.projectHomeDir],
   ];
   for (const [from, to] of moved) {
     if (!(await exists(from))) continue;
     await cp(from, to, {
       recursive: true,
       force: true,
-      filter: (source) => !OWN_FILES.has(relative(from, source)),
+      filter: (source) => !own.includes(relative(from, source)),
     });
   }
 }
 
 /** Publishes `paths` for `plan`; a failure is said, and what to do by hand is the next step. */
-async function publishFiles(
+export async function publishFiles(
   session: MoveSession,
   plan: DeployPlan,
   paths: readonly string[],
@@ -241,7 +258,7 @@ async function publishFiles(
 }
 
 /** The files of `dirs` that Git has: what a side leaves in the repository. */
-const filesInGit = async (deps: PhaseDeps, dirs: readonly string[]): Promise<string[]> =>
+export const filesInGit = async (deps: PhaseDeps, dirs: readonly string[]): Promise<string[]> =>
   (await trackedFiles(deps, dirs)).map((path) => path.replaceAll("\\", "/"));
 
 async function finish(
@@ -275,7 +292,7 @@ async function finish(
   await swapInfrastructure(root, dir);
   await rm(join(root, runtimeDir(old)), { recursive: true, force: true });
   await writeRenderedFiles(root, [workflow], { version: deps.version });
-  await keepMovingFiles(move);
+  await keepMovingFiles(move.fresh, deps);
   const approved = new Set(move.plan.approvals.map(({ planHash }) => planHash));
   const until = removed.plan.deployment.destroyedAt ?? deps.clock.now().toISOString();
   const plan: DeployPlan = {
@@ -288,16 +305,9 @@ async function finish(
     cost: endBilling(move.plan.cost, from.running ?? [], until),
     updatedAt: deps.clock.now().toISOString(),
   };
-  await writePlan(deps, deps.paths.files.plan, plan);
   await endMoveServers(deps, undefined);
-  await forgetMovingFiles(deps);
-  await deps.state.markPhase("retarget", "ok", `moved to ${cloud}`);
-  await auditStep(base, "finished", `the old side is removed; the app runs on ${cloud}`);
-  deps.reporter.success(`The move of ${plan.app.name} to ${cloud} is finished.`);
-  await resumeCheck(deps, base.github, plan, { command: "opscrew provision", phase: "retarget" });
   const infra = rendered.map((path) => path.replace(`${movingDir(dir)}/`, `${dir}/`));
   const paths = [...new Set([workflow.path, planFilePath(base), ...infra, ...gone])];
-  const publish = await publishFiles(base, plan, paths, "The move is finished");
   const bucket = providerBucket(old);
   const remaining = [
     ...removed.remaining,
@@ -312,12 +322,19 @@ async function finish(
           `The app's data on ${words} is still there. Delete it yourself once you no longer need it.`,
         ]),
   ];
-  return {
-    step: "finished",
-    done: true,
+  const ended = {
+    step: "finished" as const,
+    phase: `moved to ${cloud}`,
+    detail: `the old side is removed; the app runs on ${cloud}`,
+    dirs: [],
+    paths,
     ...(removed.snapshotId === undefined ? {} : { snapshotId: removed.snapshotId }),
-    next: [publish, ...remaining],
+    next: remaining,
   };
+  await noteEnded(deps, ended);
+  await writePlan(deps, deps.paths.files.plan, plan);
+  deps.reporter.success(`The move of ${plan.app.name} to ${cloud} is finished.`);
+  return completeEnd(base, plan, ended);
 }
 
 /** Said before the old side goes. */
@@ -337,14 +354,10 @@ async function workflowFile(move: CloudMove): Promise<RenderedFile> {
   };
 }
 
-/** `opscrew retarget --finish` of a move to a cloud, once the app is switched there. */
-export async function finishCloudMove(
-  deps: PhaseDeps,
-  plan: DeployPlan,
-  options: FinishRetargetOptions,
-): Promise<RetargetResult> {
+/** Stops `--finish` of a move with a cloud on one side before its switch, or once it is aborted. */
+export function requireFinishable(plan: DeployPlan, options: FinishRetargetOptions): void {
   const { abort, step } = plan.retarget ?? {};
-  const cloud = placeWords(plan.target);
+  const there = placeWords(plan.target);
   if (abort !== undefined) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
@@ -356,10 +369,19 @@ export async function finishCloudMove(
   if (step !== "switched") {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
-      `Traffic does not go to ${cloud} yet, so the move cannot be finished. Nothing was changed.`,
+      `Traffic does not go to ${there} yet, so the move cannot be finished. Nothing was changed.`,
       { hint: `Run \`${RUN_COMMAND}\` to continue the move, or \`${ABORT_COMMAND}\` to undo it.` },
     );
   }
+}
+
+/** `opscrew retarget --finish` of a move to a cloud, once the app is switched there. */
+export async function finishCloudMove(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  options: FinishRetargetOptions,
+): Promise<RetargetResult> {
+  requireFinishable(plan, options);
   return runPhase(deps, "retarget", async () => {
     const { side, old } = await recordedSide(deps, plan, { ...options, command: FINISH_COMMAND });
     const move = await openCloudMove(side, old, options);
@@ -369,12 +391,12 @@ export async function finishCloudMove(
   });
 }
 
-/** `--server-lost` has no way on in a move to a cloud. */
-function refuseLost(options: Pick<AbortRetargetOptions, "serverLost">): void {
+/** `--server-lost` has no way on in a move with a cloud on one side. */
+export function refuseLost(options: Pick<AbortRetargetOptions, "serverLost">): void {
   if (options.serverLost === undefined) return;
   throw new OpsCrewError(
     "INVALID_INPUT",
-    "--server-lost isn't for a move to a cloud. Nothing was changed.",
+    "--server-lost isn't for a move to a cloud or from one. Nothing was changed.",
     { hint: "Run the command without it." },
   );
 }
@@ -561,7 +583,7 @@ async function goBack(move: CloudMove, old: DeployPlan): Promise<RetargetResult 
   }
   if (byHand) {
     await sides.note({ visitors: "unsure", newest: "from" });
-    const waits = await awaitOldRecord(move, domain, words, sides);
+    const waits = await awaitOldRecord(wayBack(move, domain, words, sides), domain);
     // The copy stays until then: it is what is left if the old server dies.
     if (waits !== undefined) return waits;
     // That may have taken a while: the app has to answer there still, and the other to be stopped.
@@ -573,25 +595,58 @@ async function goBack(move: CloudMove, old: DeployPlan): Promise<RetargetResult 
   return undefined;
 }
 
-/**
- * The domain's addresses are neither side's, as behind a proxy: only the user can say that it leads
- * back. The old app answered on its own side before, or is `closed` for maintenance there.
- */
-async function confirmBack(
+/** The user changes the domain's record on the way back: what OpsCrew looks at and says meanwhile. */
+export interface WayBack {
+  readonly base: MoveSession;
+  /** Where the app is stopped now, in words. */
+  readonly from: string;
+  /** Where it runs again, in words. It answered there before, or is `closed`. */
+  readonly to: string;
+  /** Whether it is closed for maintenance there. */
+  readonly closed: () => boolean;
+  readonly sides: TurnSides;
+  /** Where the domain leads from this computer: `hidden` when its addresses are neither side's. */
+  readonly leads: () => Promise<"back" | "away" | "hidden" | "nowhere">;
+  /** Whether OpsCrew knows the address that the domain has to lead to. */
+  readonly known: boolean;
+  /** The records that lead there, a line for each. */
+  readonly records: readonly string[];
+}
+
+/** The way back to the old side of a move to a cloud. */
+function wayBack(
   move: CloudMove,
   domain: string,
   words: string,
   sides: ReturnType<typeof cloudSides>,
-): Promise<void> {
-  const { base, cloud } = move;
+): WayBack {
+  const old = oldAddresses(move.base);
+  const at = { old: "back", cloud: "away", hidden: "hidden", nowhere: "nowhere" } as const;
+  return {
+    base: move.base,
+    from: move.cloud,
+    to: words,
+    closed: sides.closed,
+    sides,
+    known: old.length > 0,
+    records: old.map((ip) => `  ${ip.includes(":") ? "AAAA" : "A"} ${domain} → ${ip}`),
+    leads: async () => at[await whereLeads(move, domain)],
+  };
+}
+
+/**
+ * The domain's addresses are neither side's, as behind a proxy: only the user can say that it leads
+ * back. The old app answered on its own side before, or is `closed` for maintenance there.
+ */
+async function confirmBack(way: WayBack, domain: string): Promise<void> {
+  const { base, from: cloud, to: words } = way;
   const { deps } = base;
-  const why =
-    oldAddresses(base).length === 0
-      ? `OpsCrew doesn't know the public address of ${words}, so it can't check that ${domain} leads there.`
-      : `The public addresses of ${domain} are neither those of ${words} nor those of ${cloud}, as behind a proxy, so OpsCrew can't check where it leads.`;
-  const closed = sides.closed();
+  const why = !way.known
+    ? `OpsCrew doesn't know the public address of ${words}, so it can't check that ${domain} leads there.`
+    : `The public addresses of ${domain} are neither those of ${words} nor those of ${cloud}, as behind a proxy, so OpsCrew can't check where it leads.`;
+  const closed = way.closed();
   const there =
-    (await sides.read()).to === "stopped"
+    (await way.sides.read()).to === "stopped"
       ? `is stopped on ${cloud}`
       : `may still run on ${cloud}, where OpsCrew couldn't stop it`;
   const state = `The app runs on ${words} and ${there}. Nothing was deleted on ${cloud}.`;
@@ -635,41 +690,35 @@ async function confirmBack(
 }
 
 /** The user's own record leads back before the side that it leads to now is deleted. */
-async function awaitOldRecord(
-  move: CloudMove,
+export async function awaitOldRecord(
+  way: WayBack,
   domain: string,
-  words: string,
-  sides: ReturnType<typeof cloudSides>,
 ): Promise<RetargetResult | undefined> {
-  const { base, cloud } = move;
+  const { base, from: cloud, to: words } = way;
   const { services, deps } = base;
-  const old = oldAddresses(base);
-  let where = await whereLeads(move, domain);
-  if (where === "old") return undefined;
-  const lines = [
-    `Point ${domain} at ${words} again at your DNS provider:`,
-    ...old.map((ip) => `  ${ip.includes(":") ? "AAAA" : "A"} ${domain} → ${ip}`),
-  ];
+  let where = await way.leads();
+  if (where === "back") return undefined;
+  const lines = [`Point ${domain} at ${words} again at your DNS provider:`, ...way.records];
   if (deps.interactive) deps.reporter.info(lines.join("\n"));
   if (deps.interactive && where !== "hidden") {
     deps.reporter.step(`Waiting until ${domain} leads there (up to 10 minutes)`);
     const led = await pollUntil(
       async () => {
         // A push may start the app there again. What can't be stopped now is, before anything goes.
-        await keepFrom(sides).catch(() => undefined);
-        const now = await whereLeads(move, domain);
-        return now === "old" || now === "hidden" ? now : undefined;
+        await keepFrom(way.sides).catch(() => undefined);
+        const now = await way.leads();
+        return now === "back" || now === "hidden" ? now : undefined;
       },
       { timeoutMs: 10 * 60_000, intervalMs: 15_000, ...waitsOf(services) },
     );
-    if (led === "old") return undefined;
+    if (led === "back") return undefined;
     where = led ?? where;
   }
   if (where === "hidden") {
-    await confirmBack(move, domain, words, sides);
+    await confirmBack(way, domain);
     return undefined;
   }
-  const { to } = await sides.read();
+  const { to } = await way.sides.read();
   return {
     step: moveOf(base).step,
     done: false,
@@ -790,22 +839,22 @@ async function abort(move: CloudMove, old: DeployPlan, sent: boolean): Promise<R
       : [];
   const workflow = await oldWorkflow(move, old.cicd.workflowPath);
   await restoreOldConnection(deps.paths, sidesOf(move, old));
-  await writePlan(deps, deps.paths.files.plan, plan);
   await endMoveServers(deps, base.servers.from);
-  await forgetMovingFiles(deps);
-  await deps.state.markPhase("retarget", "skipped", `the move to ${cloud} was aborted`);
-  await auditStep(base, "aborted", `the app stays on ${words}; nothing of it is left on ${cloud}`);
-  await resumeCheck(deps, base.github, plan, { command: "opscrew provision", phase: "retarget" });
+  const ended = {
+    step: "aborted" as const,
+    phase: `the move to ${cloud} was aborted`,
+    detail: `the app stays on ${words}; nothing of it is left on ${cloud}`,
+    dirs: [],
+    paths: workflow.paths.length === 0 ? [] : [...workflow.paths, planFilePath(base)],
+    after: `Until then pushes to ${plan.cicd.branch} may still try to deploy to ${cloud}, which fails.`,
+    next: [...workflow.next, ...protect, ...left],
+  };
+  await noteEnded(deps, ended);
+  await writePlan(deps, deps.paths.files.plan, plan);
   // The old side is the plan's target again.
   const { record: _moved, ...session } = base;
   await reportAborted({ ...session, plan }, base.servers.from);
-  const publish =
-    workflow.paths.length === 0
-      ? []
-      : [
-          `${await publishFiles(base, plan, [...workflow.paths, planFilePath(base)], "The move is aborted")} Until then pushes to ${plan.cicd.branch} may still try to deploy to ${cloud}, which fails.`,
-        ];
-  return { step: "aborted", done: true, next: [...publish, ...workflow.next, ...protect, ...left] };
+  return completeEnd(base, plan, ended);
 }
 
 /** `opscrew retarget --abort` of a move to a cloud: until `--finish`, also after the switch. */

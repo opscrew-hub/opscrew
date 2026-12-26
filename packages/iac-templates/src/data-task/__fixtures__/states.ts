@@ -41,7 +41,7 @@ function said(last: string, app: string): string {
 function looked(state: CutState, tools: Pick<Parameters<typeof walk>[1], "app" | "run">): void {
   state.make();
   const { last } = tools.run("look", { ...state.env });
-  expect(last, state.name).toMatch(/^done job=look run=(snap-1|-) at=\S+ app=\S+ .*others=(\d+|-)$/);
+  expect(last, state.name).toMatch(/^done job=look run=(snap-1|-) at=\S+ app=\S+ .*others=(\d+|-)( extensions=\S+)?$/);
   const say = (name: string) => new RegExp(` ${name}=(\\S+)`).exec(last)?.[1];
   const { undo, "copy other": other } = state.after;
   expect({ last, app: say("app"), none: say("at") === "-", back: say("back"), free: say("free") }).toEqual({

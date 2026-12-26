@@ -70,18 +70,19 @@ function task(db: CloudDatabase, run: string, job: DataTaskJob): Promise<DataTas
 }
 
 /** Runs `job` and throws what it says when it didn't do it. */
-async function must(db: CloudDatabase, run: string, job: DataTaskJob, what: string) {
+export async function must(db: CloudDatabase, run: string, job: DataTaskJob, what: string) {
   const result = await task(db, run, job);
   if (result.ok) return result;
   throw new OpsCrewError("COMMAND_FAILED", `${what}: ${result.message}`, { hint: result.hint });
 }
 
 /** Waits for a run of the data task that an earlier run of this command started. */
-async function waitUntilFree(db: CloudDatabase): Promise<void> {
+async function waitUntilFree(db: CloudDatabase, file?: string): Promise<void> {
   const { connector, appName, environment, region, outputs } = db;
+  const input = { connector, appName, environment, region, outputs };
   for (let poll = 0; ; poll++) {
     try {
-      return await requireFreeDataTask({ connector, appName, environment, region, outputs });
+      return await requireFreeDataTask({ ...input, ...(file === undefined ? {} : { file }) });
     } catch (error) {
       if (poll >= POLLS || !errorText(error).includes("still runs")) throw error;
       if (poll === 0) {
@@ -94,9 +95,12 @@ async function waitUntilFree(db: CloudDatabase): Promise<void> {
   }
 }
 
-/** What the database there holds of a run of OpsCrew's. */
-export async function lookAtCloud(db: CloudDatabase): Promise<DataTaskFound> {
-  await waitUntilFree(db);
+/**
+ * What the database there holds of a run of OpsCrew's. It stops where the infrastructure has no place
+ * for `file`, which a dump will leave there.
+ */
+export async function lookAtCloud(db: CloudDatabase, file?: string): Promise<DataTaskFound> {
+  await waitUntilFree(db, file);
   const what = `OpsCrew couldn't look at the app's database on ${db.cloud}`;
   const { found } = await must(db, "look", { job: "look" }, what);
   if (found !== undefined) return found;
@@ -109,13 +113,13 @@ const moves = (run: string | undefined): run is string =>
   run !== undefined && (Object.values(MOVE_RUNS) as string[]).includes(run);
 
 /** Where the data task finds `file`. */
-const placeOf = (db: CloudDatabase, file: string): ManagedCloudDumpPlace => ({
+export const placeOf = (db: CloudDatabase, file: string): ManagedCloudDumpPlace => ({
   region: db.region,
   task: requireDataTask(db.connector, db.outputs).task,
   file,
 });
 
-const fileOf = (db: CloudDatabase, run: string) =>
+export const fileOf = (db: CloudDatabase, run: string) =>
   `${run}.${db.kind === "postgres" ? "dump" : "sql"}`;
 
 /** Azure has no bucket that forgets by itself: the dump is in the app's own container registry. */
@@ -125,7 +129,7 @@ const inRegistry = ({ outputs }: Pick<CloudDatabase, "outputs">) =>
   "registry" in outputs.data_task;
 
 /** Deletes `file` at the cloud. What is left is named, and never stops the move. */
-async function dropDump(db: CloudDatabase, file: string): Promise<void> {
+export async function dropDump(db: CloudDatabase, file: string): Promise<void> {
   await db.connector.deleteDump(placeOf(db, file)).catch((error: unknown) => {
     const why = db.deps.redactor.redact(errorText(error)).replace(/\.?$/, ".");
     db.deps.reporter.warn(

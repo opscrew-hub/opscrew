@@ -370,7 +370,8 @@ function remainingInPortainer(input: {
   branchDeleted: boolean;
   /** This run approved nothing, so OpsCrew did not delete the branch (it never does unapproved). */
   branchUnapproved: boolean;
-  files: DeploymentFiles;
+  /** Absent when the app goes on elsewhere. */
+  files: DeploymentFiles | undefined;
 }): string[] {
   const { plan, github, files } = input;
   const items = [
@@ -398,7 +399,11 @@ function remainingInPortainer(input: {
   items.push(
     containerImagesLeft(github, plan),
     ...zeroTrustLeft(plan),
-    `The deployment files in the repository (${files.folder}/ and ${plan.cicd.workflowPath}). Pushes still build an image, but the deploy fails until \`${files.provision}\` sets up the app's stacks again from these files.`,
+    ...(files === undefined
+      ? []
+      : [
+          `The deployment files in the repository (${files.folder}/ and ${plan.cicd.workflowPath}). Pushes still build an image, but the deploy fails until \`${files.provision}\` sets up the app's stacks again from these files.`,
+        ]),
     "How OpsCrew reaches your Portainer (.opscrew/server.json) with its confirmed certificate, kept so a new deployment can reuse it.",
   );
   return items;
@@ -774,7 +779,7 @@ export async function destroyPortainer(
     removedApp: removeApp,
     branchDeleted,
     branchUnapproved,
-    files: await deploymentFiles(deps, plan),
+    files: options.moved === true ? undefined : await deploymentFiles(deps, plan),
   });
   remaining.push(...bucketStillListed(bucketDeleted));
   remaining.push(

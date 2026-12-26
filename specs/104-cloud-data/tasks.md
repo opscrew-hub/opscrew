@@ -50,7 +50,7 @@ Starts once #540 is merged. One pull request for T10401 to T10404 and T10408
     `finish.ts` and `abort.ts` that choose it, their tests, `docs/guide/retarget.md`
   - **Accept:** decision 10; US4; FR-10409, FR-10410. Every refusal comes before anything is made.
   - **Effort:** xhigh.
-- [ ] T10406 Moving from a cloud (after T10405)
+- [x] T10406 Moving from a cloud (after T10405)
   - **Owns:** the same files
   - **Accept:** decision 10; US4, to a server OpsCrew creates and to the user's own.
   - **Effort:** high.

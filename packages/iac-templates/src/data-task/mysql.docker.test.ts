@@ -857,6 +857,7 @@ ALTER DATABASE app CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;`,
   it.each(["app.sql", "app.sql.gz"])("dumps to %s and loads it, without its users", (name) => {
     fresh(live, 40);
     sql(live, "CREATE DEFINER = 'root'@'localhost' VIEW theirs AS SELECT 1;", "app");
+    sql(live, "ALTER DATABASE app CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;");
     const dump = run("dump", { DATA_FILE: name });
     expect(dump.last).toMatch(/^done job=dump tables=3 rows=80 bytes=\d+$/);
     const [, sha = ""] = /sha256=([0-9a-f]{64})/.exec(dump.output) ?? [];
@@ -875,6 +876,8 @@ ALTER DATABASE app CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;`,
     expect(run("load", { ...load, DATA_SHA256: sha }).last).toBe("done job=load tables=3 rows=80");
     expect(orders()).toBe("40");
     expect(look()).toContain("theirs\topscrew@%");
+    // The database's own settings come along, which a table made later has too.
+    expect(sql(live, "SHOW CREATE DATABASE app;")).toContain("COLLATE utf8mb4_bin");
     expect(sql(live, "SELECT note LIKE '%DEFINER=`a`@`b`%' FROM orders WHERE id = 1;", "app")).toBe(
       "1",
     );

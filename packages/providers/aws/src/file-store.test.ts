@@ -566,6 +566,20 @@ describe("the files of an S3 bucket (feature 104)", () => {
     ).rejects.toMatchObject({ hint: expect.stringContaining("s3:GetLifecycleConfiguration") });
   });
 
+  it("gives an address that reads one version of a file, and asks S3 nothing", () => {
+    const { store, calls } = s3({});
+    const version = { id: "v+1", at: DAY(1), current: true, bytes: 1, checksum: "x" };
+    const read = store.open?.({ ...version, name: "a b/c.txt" });
+    const url = new URL(read?.url ?? "");
+    expect(url.pathname).toBe("/uploads/a%20b/c.txt");
+    expect(url.searchParams.get("versionId")).toBe("v+1");
+    expect(url.searchParams.get("X-Amz-Signature")).toMatch(/^[0-9a-f]{64}$/);
+    expect(read?.headers).toEqual({});
+    expect(store.open?.({ ...version, name: "a b/c.txt", id: "v2" }).url).not.toBe(read?.url);
+    expect(calls).toHaveLength(0);
+    expect(() => store.open?.({ ...version, name: "a/../b" })).toThrow(/as a part of its path/);
+  });
+
   it("refuses a name that an address can't have, and an infrastructure without a bucket", async () => {
     const { store, calls, connector } = s3({});
     for (const name of ["a/../b", "./a", ".."]) {
