@@ -67,6 +67,12 @@ variable "wordpress_xmlrpc" {
   default     = false
 }
 
+variable "probe_root" {
+  description = "The probe rule blocks its paths only at the start of the request's path, for an app whose own paths hold a probe's name below the root. Not with wordpress."
+  type        = bool
+  default     = false
+}
+
 variable "manage_dns" {
   description = "Manage DNS records in a Bunny DNS zone (true when dns.provider is bunny)."
   type        = bool
@@ -174,6 +180,30 @@ resource "bunnynet_pullzone_hostname" "www" {
   force_ssl   = !contains(var.certificate_later, "www.\${var.domain}")
 }
 
+locals {
+  # With probe_root: the probes at the start of the path, in either case, as Lua patterns
+  # (Bunny's "pattern:" prefix), whatever hostname of the Pull Zone they are asked at.
+  root_probes = [
+    "pattern:^https?://[^/]+/%.[eE][nN][vV]",
+    "pattern:^https?://[^/]+/%.[gG][iI][tT]/",
+    "pattern:^https?://[^/]+/[wW][pP]%-[aA][dD][mM][iI][nN]",
+    "pattern:^https?://[^/]+/[wW][pP]%-[lL][oO][gG][iI][nN]%.[pP][hH][pP]",
+    "pattern:^https?://[^/]+/[xX][mM][lL][rR][pP][cC]%.[pP][hH][pP]",
+    "pattern:^https?://[^/]+/[pP][hH][pP][mM][yY][aA][dD][mM][iI][nN]",
+  ]
+  # Paths a server may read as one closer to the root than they look: a second slash at the start,
+  # a "." or ".." segment, or an encoded dot. A probe anywhere in one of them stays blocked.
+  odd_paths = [
+    "pattern:^https?://[^/]+/[/;\\\\]",
+    "pattern:^https?://[^/]+/%%2[fF]",
+    "pattern:^https?://[^/]+/%%5[cC]",
+    "pattern:[/.]%.[/;\\\\]",
+    "pattern:[/.]%.%%2[fF]",
+    "pattern:[/.]%.%%5[cC]",
+    "pattern:%%2[eE]",
+  ]
+}
+
 # Included free on every Pull Zone: blocks common secret and admin-panel probes at the edge.
 resource "bunnynet_pullzone_edgerule" "block_probes" {
   count       = var.proxied && var.waf_custom_rules ? 1 : 0
@@ -197,11 +227,53 @@ resource "bunnynet_pullzone_edgerule" "block_probes" {
       match_type = "MatchAny"
       # A WordPress site signs in at /wp-login.php and is run from /wp-admin: open for it alone.
       # Its xmlrpc.php is open only with wordpress_xmlrpc (Jetpack, the WordPress mobile apps).
-      patterns = var.wordpress ? concat(
+      patterns = var.probe_root ? local.root_probes : var.wordpress ? concat(
         ["*/.env*", "*/.git/*"],
         var.wordpress_xmlrpc ? [] : ["*/xmlrpc.php*"],
         ["*/phpmyadmin*"],
         ) : [
+        "*/.env*",
+        "*/.git/*",
+        "*/wp-admin*",
+        "*/wp-login.php*",
+        "*/xmlrpc.php*",
+        "*/phpmyadmin*",
+      ]
+      parameter1 = null
+      parameter2 = null
+    }
+  ]
+}
+
+# The second part of probe_root: the probes anywhere in a path that a server may read as another.
+resource "bunnynet_pullzone_edgerule" "block_probes_odd_paths" {
+  count       = var.proxied && var.waf_custom_rules && var.probe_root ? 1 : 0
+  pullzone    = bunnynet_pullzone.this[0].id
+  description = "OpsCrew block common probes in paths with dot segments or double slashes"
+  enabled     = true
+  match_type  = "MatchAll"
+
+  actions = [
+    {
+      type       = "BlockRequest"
+      parameter1 = null
+      parameter2 = null
+      parameter3 = null
+    }
+  ]
+
+  triggers = [
+    {
+      type       = "Url"
+      match_type = "MatchAny"
+      patterns   = local.odd_paths
+      parameter1 = null
+      parameter2 = null
+    },
+    {
+      type       = "Url"
+      match_type = "MatchAny"
+      patterns = [
         "*/.env*",
         "*/.git/*",
         "*/wp-admin*",

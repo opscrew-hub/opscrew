@@ -56,14 +56,50 @@ function cloudFrontProbePaths(
   return CLOUDFRONT_PROBE_PATHS.filter((path) => !open.includes(path));
 }
 
-/** The CloudFront Function (viewer request, `cloudfront-js-2.0`) that blocks the probe `paths`. */
-function probeFunctionCode(paths: readonly string[]): string {
-  return `var BLOCKED = ${JSON.stringify(paths)};
+/** What a server may read as the slash that ends a path segment, or as the end of its name. */
+const SEPARATORS = ["/", "\\", ";", "%2f", "%5c"];
 
+/**
+ * Parts of a path (in lower case) a server may read as one closer to the root than it looks: a
+ * second slash at the start (`ODD_START`), a `.` or `..` segment or an encoded dot (`ODD`). CloudFront
+ * hands the Function the path as the viewer sent it, so the Function that checks only the start
+ * of the path (`security.probeRule: root`, #629) blocks a probe anywhere in such a path.
+ */
+const ROOT_DECLARATIONS = `var ODD_START = ${JSON.stringify(SEPARATORS.map((mark) => `/${mark}`))};
+var ODD = ${JSON.stringify([...SEPARATORS.flatMap((mark) => [`..${mark}`, `/.${mark}`]), "%2e"])};
+`;
+const ROOT_CHECK = `  var odd = false;
+  for (var s = 0; s < ODD_START.length; s++) {
+    if (uri.indexOf(ODD_START[s]) === 0) odd = true;
+  }
+  for (var o = 0; o < ODD.length; o++) {
+    if (uri.indexOf(ODD[o]) !== -1) odd = true;
+  }
+`;
+
+/** What the Function needs, and when it blocks, for `root` (the start of the path) or not. */
+function probeCheck(root: boolean): { declarations: string; check: string; blocks: string } {
+  return root
+    ? {
+        declarations: ROOT_DECLARATIONS,
+        check: ROOT_CHECK,
+        blocks: "uri.indexOf(BLOCKED[i]) === 0 || (odd && uri.indexOf(BLOCKED[i]) !== -1)",
+      }
+    : { declarations: "", check: "", blocks: "uri.indexOf(BLOCKED[i]) !== -1" };
+}
+
+/**
+ * The CloudFront Function (viewer request, `cloudfront-js-2.0`) that blocks the probe `paths`:
+ * anywhere in the request's path, or with `root` only at its start.
+ */
+function probeFunctionCode(paths: readonly string[], root = false): string {
+  const { declarations, check, blocks } = probeCheck(root);
+  return `var BLOCKED = ${JSON.stringify(paths)};
+${declarations}
 function handler(event) {
   var uri = event.request.uri.toLowerCase();
-  for (var i = 0; i < BLOCKED.length; i++) {
-    if (uri.indexOf(BLOCKED[i]) !== -1) {
+${check}  for (var i = 0; i < BLOCKED.length; i++) {
+    if (${blocks}) {
       return { statusCode: 403, statusDescription: "Forbidden" };
     }
   }
@@ -80,15 +116,16 @@ export const CLOUDFRONT_PROBE_FUNCTION_CODE = probeFunctionCode(CLOUDFRONT_PROBE
  * blocks the probe `paths` with 403 and injects `X-OpsCrew-Origin-Verify` from the attached
  * CloudFront KeyValueStore so the secret never enters Terraform HCL or state (Constitution IV).
  */
-function ec2FunctionCode(paths: readonly string[]): string {
+function ec2FunctionCode(paths: readonly string[], root = false): string {
+  const { declarations, check, blocks } = probeCheck(root);
   return `import cf from 'cloudfront';
 var BLOCKED = ${JSON.stringify(paths)};
-var kvsHandle = cf.kvs();
+${declarations}var kvsHandle = cf.kvs();
 
 async function handler(event) {
   var uri = event.request.uri.toLowerCase();
-  for (var i = 0; i < BLOCKED.length; i++) {
-    if (uri.indexOf(BLOCKED[i]) !== -1) {
+${check}  for (var i = 0; i < BLOCKED.length; i++) {
+    if (${blocks}) {
       return { statusCode: 403, statusDescription: "Forbidden" };
     }
   }
@@ -319,6 +356,7 @@ export function renderCloudFrontTf(ctx: RenderAwsHclContext): string | undefined
   if (!awsCloudFrontInFront(ctx.target)) return undefined;
   const isEc2 = ctx.target.compute === "ec2-compose";
   const probePaths = cloudFrontProbePaths(ctx);
+  const rootOnly = ctx.probeRule === "root" && ctx.wordpress !== true && probePaths.length > 0;
   // Behind a load balancer the Function only blocks probes; on ec2-compose it also carries the
   // origin's header, so it stays when `security.wafCustomRules` is off (T8315).
   const hasFunction = isEc2 || probePaths.length > 0;
@@ -434,7 +472,7 @@ resource "aws_cloudfront_function" "block_probes" {
   comment = "${functionComment}"
   publish = true
 ${isEc2 ? "  key_value_store_associations = [aws_cloudfront_key_value_store.origin_verify.arn]\n" : ""}  code    = <<-EOT
-${(isEc2 ? ec2FunctionCode(probePaths) : probeFunctionCode(probePaths))
+${(isEc2 ? ec2FunctionCode(probePaths, rootOnly) : probeFunctionCode(probePaths, rootOnly))
   .trimEnd()
   .split("\n")
   .map((line) => (line === "" ? "" : `    ${line}`))

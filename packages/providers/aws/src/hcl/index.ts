@@ -209,6 +209,11 @@ export interface RenderAwsHclContext {
    */
   readonly wordpressXmlrpc?: boolean;
   /**
+   * `root`: CloudFront's probe Function blocks its paths only at the start of the request's path
+   * (the plan's `security.probeRule`). Absent: anywhere in the path.
+   */
+  readonly probeRule?: "root";
+  /**
    * The plan's `security.wafCustomRules`. False: CloudFront blocks no probe path (behind a load
    * balancer it then has no Function; on `ec2-compose` the Function stays, for the origin's
    * header). Absent or true: it blocks them.

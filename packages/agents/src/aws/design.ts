@@ -51,6 +51,7 @@ import { writePlan } from "../shared";
 import { designLossTexts, oldMysqlText } from "../shared/cloud-data";
 import { type NewEnvironment, planApp, planEnvironment } from "../shared/managed-environment";
 import { managedAppServices } from "../shared/managed-services";
+import { refuseRootProbes } from "../shared/wordpress-site";
 import { type AwsPluginOptions, type LoadedAwsPlugin, loadAwsPlugin } from "./loader";
 
 const PRESETS: readonly AwsPreset[] = ["lean", "balanced", "production-ha"];
@@ -582,6 +583,10 @@ export async function runAwsDesign(
   const applied = applyDeclared(basePlan, declared, rawFacts, previous?.app);
   const needs = withCronNeeds(applied.plan, facts, previous);
   const { plan } = needs;
+  refuseRootProbes(
+    plan,
+    facts.frameworks.some((framework) => framework.name === "wordpress"),
+  );
   for (const warning of needs.warnings) {
     warnings.push(warning);
     deps.reporter.warn(warning);

@@ -66,6 +66,7 @@ const APP_FIELD_ORDER: readonly (keyof DeclaredWeb)[] = [
  * - `runs` keeps `processes.workers` and `processes.cron`, for a managed cloud's compute that runs
  *   them.
  * Every kind strips `companions` and `game` (the game-server action agent runs only on a server).
+ * `security` is kept on every target.
  * Undefined `declared` returns `{ declared: undefined, notUsed: [] }`.
  */
 export function declaredForTarget(
@@ -137,9 +138,11 @@ export function declaredForTarget(
     if (Object.keys(restStorage).length > 0) keptStorage = restStorage;
   }
 
+  // Whether an edge's probe rule is there to use it is the plan's to say (`applyDeclared`).
+  const { security } = declared;
   const hasApp = Object.keys(keptApp).length > 0;
   const hasStorage = keptStorage !== undefined;
-  if (!hasApp && !hasStorage && Object.keys(processes).length === 0) {
+  if (!hasApp && !hasStorage && security === undefined && Object.keys(processes).length === 0) {
     return { declared: undefined, notUsed };
   }
   return {
@@ -148,6 +151,7 @@ export function declaredForTarget(
       ...(hasApp ? { app: keptApp as DeclaredWeb } : {}),
       ...(Object.keys(processes).length === 0 ? {} : { processes }),
       ...(hasStorage ? { storage: keptStorage } : {}),
+      ...(security === undefined ? {} : { security }),
     },
     notUsed,
   };

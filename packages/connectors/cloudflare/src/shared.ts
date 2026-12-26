@@ -42,14 +42,16 @@ import {
 
 /**
  * OpsCrew's shared rules by their fixed `ref`, and the phase each is in: one rule per phase, but
- * three in the WAF phase (the probe block, then the WordPress sites' probe block, T8313, then the
- * one of the WordPress sites that leave `/xmlrpc.php` open, T8315) and two in the redirect phase
+ * four in the WAF phase (the probe block, then the WordPress sites' probe block, T8313, then the
+ * one of the WordPress sites that leave `/xmlrpc.php` open, T8315, then the one of the apps that
+ * check only the start of the path, #629) and two in the redirect phase
  * (the `www` redirect, then plain HTTP to HTTPS).
  */
 export const SHARED_RULES = {
   "opscrew-block-probes": { phase: "http_request_firewall_custom" },
   "opscrew-block-probes-wordpress": { phase: "http_request_firewall_custom" },
   "opscrew-block-probes-wordpress-xmlrpc": { phase: "http_request_firewall_custom" },
+  "opscrew-block-probes-root": { phase: "http_request_firewall_custom" },
   "opscrew-strict-tls": { phase: "http_config_settings" },
   "opscrew-www-redirect": { phase: "http_request_dynamic_redirect" },
   "opscrew-https-redirect": { phase: "http_request_dynamic_redirect" },
@@ -61,14 +63,15 @@ const REFS = Object.keys(SHARED_RULES) as SharedRuleRef[];
 /** The phases of OpsCrew's rules, each once, in the order of {@link SHARED_RULES}. */
 const PHASES = [...new Set(REFS.map((ref) => SHARED_RULES[ref].phase))];
 /**
- * The three probe rules. A hostname is in one of them, never two: the common one would go on
- * blocking a WordPress site's sign-in (T8313), and the WordPress sites' one its `/xmlrpc.php`
- * (T8315).
+ * The four probe rules. A hostname is in one of them, never two: the common one would go on
+ * blocking a WordPress site's sign-in (T8313) or an app's own paths below the root (#629), and the
+ * WordPress sites' one its `/xmlrpc.php` (T8315).
  */
 const PROBE_RULES: readonly SharedRuleRef[] = [
   "opscrew-block-probes",
   "opscrew-block-probes-wordpress",
   "opscrew-block-probes-wordpress-xmlrpc",
+  "opscrew-block-probes-root",
 ];
 /** The phase of the redirect rules, read only for a site hosted on Cloudflare. */
 const REDIRECT_PHASE = SHARED_RULES["opscrew-www-redirect"].phase;
@@ -111,6 +114,32 @@ const WORDPRESS_PROBE_PATHS = WORDPRESS_PROBE_MATCHES.join(" or ");
 const WORDPRESS_XMLRPC_PROBE_PATHS = WORDPRESS_PROBE_MATCHES.filter(
   (match) => match !== 'http.request.uri.path contains "/xmlrpc.php"',
 ).join(" or ");
+
+/** The probe paths of {@link PROBE_MATCHES}, for the rule that looks only at the path's start. */
+const ROOT_PROBES = ["/.env", "/.git", "/wp-admin", "/wp-login.php", "/xmlrpc.php", "/phpmyadmin"];
+
+/** What a server may read as the slash that ends a path segment, or as the end of its name. */
+const SEPARATORS = ["/", "\\\\", ";", "%2f", "%2F", "%5c", "%5C"];
+
+/**
+ * Paths a server may read as one closer to the root than they look: a second slash at the start, a
+ * `.` or `..` segment, or an encoded dot. By default Cloudflare removes the segments and decodes the
+ * dots before the rules see the path, but merges no slashes; a zone can turn that off, and the
+ * server gets the path as it was sent (Cloudflare's URL normalization).
+ */
+const ODD_PATHS = [
+  ...SEPARATORS.map((mark) => `starts_with(http.request.uri.path, "/${mark}")`),
+  ...SEPARATORS.flatMap((mark) => [`..${mark}`, `/.${mark}`])
+    .concat("%2e", "%2E")
+    .map((part) => `http.request.uri.path contains "${part}"`),
+].join(" or ");
+
+/**
+ * The paths the block rule matches for the apps that check only the start of the path (#629, the
+ * plan's `security.probeRule: root`): each probe there, and anywhere in one of {@link ODD_PATHS},
+ * so no path is let through that a server reads as a probe at the root.
+ */
+const ROOT_PROBE_PATHS = `${ROOT_PROBES.map((path) => `starts_with(http.request.uri.path, "${path}")`).join(" or ")} or ((${ODD_PATHS}) and (${ROOT_PROBES.map((path) => `http.request.uri.path contains "${path}"`).join(" or ")}))`;
 
 /**
  * Where the redirect rule sends a `www` hostname: the same URL over HTTPS without `www.` (spike
@@ -185,6 +214,15 @@ const TEMPLATES: Record<SharedRuleRef, RuleTemplate> = {
     permission: "Zone → Zone WAF → Edit",
     restore: `set it back to the action Block, turned on, with the expression (http.host in {…its quoted hostnames…}) and (${WORDPRESS_XMLRPC_PROBE_PATHS})`,
   },
+  "opscrew-block-probes-root": {
+    description:
+      "OpsCrew: block probes for secrets and admin panels (at the start of the path only)",
+    action: "block",
+    suffix: ` and (${ROOT_PROBE_PATHS})`,
+    label: "WAF custom rules",
+    permission: "Zone → Zone WAF → Edit",
+    restore: `set it back to the action Block, turned on, with the expression (http.host in {…its quoted hostnames…}) and (${ROOT_PROBE_PATHS})`,
+  },
   "opscrew-strict-tls": {
     description: "OpsCrew: verify the origin certificate (Full (strict) TLS)",
     action: "set_config",
@@ -239,6 +277,7 @@ const RULE_LIMITS = new Map<string, PlanLimits>([
         "opscrew-block-probes": 5,
         "opscrew-block-probes-wordpress": 5,
         "opscrew-block-probes-wordpress-xmlrpc": 5,
+        "opscrew-block-probes-root": 5,
         "opscrew-strict-tls": 10,
         "opscrew-www-redirect": 10,
         "opscrew-https-redirect": 10,
@@ -253,6 +292,7 @@ const RULE_LIMITS = new Map<string, PlanLimits>([
         "opscrew-block-probes": 20,
         "opscrew-block-probes-wordpress": 20,
         "opscrew-block-probes-wordpress-xmlrpc": 20,
+        "opscrew-block-probes-root": 20,
         "opscrew-strict-tls": 25,
         "opscrew-www-redirect": 25,
         "opscrew-https-redirect": 25,
@@ -267,6 +307,7 @@ const RULE_LIMITS = new Map<string, PlanLimits>([
         "opscrew-block-probes": 100,
         "opscrew-block-probes-wordpress": 100,
         "opscrew-block-probes-wordpress-xmlrpc": 100,
+        "opscrew-block-probes-root": 100,
         "opscrew-strict-tls": 50,
         "opscrew-www-redirect": 50,
         "opscrew-https-redirect": 50,
@@ -281,6 +322,7 @@ const RULE_LIMITS = new Map<string, PlanLimits>([
         "opscrew-block-probes": 1000,
         "opscrew-block-probes-wordpress": 1000,
         "opscrew-block-probes-wordpress-xmlrpc": 1000,
+        "opscrew-block-probes-root": 1000,
         "opscrew-strict-tls": 300,
         "opscrew-www-redirect": 300,
         "opscrew-https-redirect": 300,
@@ -435,6 +477,7 @@ export const SharedRecordSchema: z.ZodType<SharedRecord> = z.strictObject({
     "opscrew-block-probes": Hostnames,
     "opscrew-block-probes-wordpress": Hostnames,
     "opscrew-block-probes-wordpress-xmlrpc": Hostnames,
+    "opscrew-block-probes-root": Hostnames,
     "opscrew-strict-tls": Hostnames,
     "opscrew-www-redirect": Hostnames,
     "opscrew-https-redirect": Hostnames,
@@ -1094,7 +1137,8 @@ function deletesRule(
  * The finding for the hostnames the app wants in one probe rule while another one lists them and
  * the app's record does not hold them there: another app's, or this app's from an earlier
  * provision whose record is gone. Adding them would leave them in both rules, and the common one
- * would go on blocking a WordPress site's sign-in (the WordPress sites' one its `/xmlrpc.php`).
+ * would go on blocking a WordPress site's sign-in (the WordPress sites' one its `/xmlrpc.php`) or
+ * an app's own paths below the root.
  * With the record, the plan takes them out of the other rule itself.
  */
 function claimedInOtherProbeRule(
@@ -1288,9 +1332,11 @@ function noRuleSlot(ref: SharedRuleRef, count: number, plan: PlanLimits): Shared
     hint: `Delete or merge one of the zone's ${label} in the Cloudflare dashboard${upgrade}, then run the command again. ${
       ref === "opscrew-block-probes-wordpress-xmlrpc"
         ? "OpsCrew needs one rule there for all its apps in the zone, one more when a WordPress site is among them, and a third when one of those sites leaves xmlrpc.php open."
-        : PROBE_RULES.includes(ref)
-          ? "OpsCrew needs one rule there for all its apps in the zone, and one more when a WordPress site is among them."
-          : "OpsCrew needs one rule there for all its apps in the zone."
+        : ref === "opscrew-block-probes-root"
+          ? "OpsCrew needs one rule there for all its apps in the zone, and one more when an app among them sets security.probeRule: root."
+          : PROBE_RULES.includes(ref)
+            ? "OpsCrew needs one rule there for all its apps in the zone, and one more when a WordPress site is among them."
+            : "OpsCrew needs one rule there for all its apps in the zone."
     }`,
   };
 }

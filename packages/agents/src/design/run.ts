@@ -214,6 +214,7 @@ import type { OwnServerSession } from "../shared/own-server";
 import { requireSecondAppFits } from "../shared/own-server-design";
 import { buildStatusLines, runPhase, supplyChainLines } from "../shared/phase-status";
 import { releaseText, runningRelease } from "../shared/running-release";
+import { refuseRootProbes } from "../shared/wordpress-site";
 import { servesWeb } from "../shares/first-app";
 import type { OtherAppsServices } from "../shares/guard";
 import type { ServingThere } from "../shares/serving";
@@ -2903,6 +2904,10 @@ async function design(
   }
   const portNote = unknownPortWarning(facts, plan.app, inputs.declared?.app?.port);
   if (portNote !== undefined) warn(portNote);
+  refuseRootProbes(
+    plan,
+    facts.frameworks.some((framework) => framework.name === "wordpress"),
+  );
   // A WordPress site behind Cloudflare's, Bunny.net's, Gcore's or Fastly's probe rule (T8313).
   const probes = wordpressProbeNote(
     facts,

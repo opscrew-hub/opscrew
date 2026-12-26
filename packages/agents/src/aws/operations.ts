@@ -50,7 +50,7 @@ import {
   writtenRecords,
 } from "../shared/managed-dns-removal";
 import { nothingToDestroy } from "../shared/managed-place";
-import { isWordPressSite } from "../shared/wordpress-site";
+import { siteForProbeRule } from "../shared/wordpress-site";
 import { requireNoCopies } from "../snapshot/cloud-copy";
 import { fileRulesRenders } from "../snapshot/cloud-files-rules";
 import {
@@ -333,7 +333,7 @@ export async function runAwsDrift(
     ...(target.createOidcProvider === true ? { createOidcProvider: true } : {}),
     ...managedRenderInputs(plan),
     ...dataTaskInput(plugin, target),
-    ...((await isWordPressSite(deps.paths)) ? { wordpress: true } : {}),
+    ...((await siteForProbeRule(deps.paths, plan)) ? { wordpress: true } : {}),
     ...probeRenderInputs(plan),
   };
 
