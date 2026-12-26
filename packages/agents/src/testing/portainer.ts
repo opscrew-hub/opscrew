@@ -101,6 +101,8 @@ export interface FakePortainerOptions {
   architecture?: string;
   version?: string;
   composeVersion?: string;
+  /** The Docker Engine of the environment's host (default 28.5.1). */
+  dockerVersion?: string;
   stacks?: Omit<FakeStack, "owner">[];
   registries?: FakeRegistry[];
   /** Containers on the environment (administrators see them): project and published ports. */
@@ -213,7 +215,7 @@ export function fakePortainer(options: FakePortainerOptions): FakePortainer {
         return json(200, {
           Architecture: options.architecture ?? "x86_64",
           OSType: "linux",
-          ServerVersion: "28.5.1",
+          ServerVersion: options.dockerVersion ?? "28.5.1",
           Swarm: { LocalNodeState: "inactive" },
         });
       }

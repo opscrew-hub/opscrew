@@ -1,0 +1,88 @@
+import type { RemoteExec } from "@opscrew/contracts";
+import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
+import { describe, expect, it } from "vitest";
+import { gamePlan } from "../shares/__fixtures__/first-apps";
+import { createTestPhaseDeps, ownPlan, testPlan } from "../testing";
+import { docker32BitChecks } from "../verify/docker-32bit";
+import { checkDockerFor32Bit, isDockerGame, PORTAINER_DOCKER_HINT } from "./docker-32bit";
+
+const asGame = (base: DeployPlan) =>
+  DeployPlanSchema.parse({
+    ...base,
+    deploy: { ...base.deploy, strategy: "recreate" },
+    gameServer: { runtime: "docker" },
+  });
+const where = { where: "Your server", command: "opscrew provision" };
+
+function look(plan: DeployPlan, version: string, hint?: string): string[] {
+  const warnings: string[] = [];
+  checkDockerFor32Bit((text) => warnings.push(text), plan, version, {
+    ...where,
+    ...(hint === undefined ? {} : { hint }),
+  });
+  return warnings;
+}
+
+describe("Docker 29.4.2 (#653)", () => {
+  it("tells a game in Docker from a native one and from another app", () => {
+    expect(isDockerGame(asGame(testPlan()))).toBe(true);
+    expect(isDockerGame(gamePlan())).toBe(false);
+    expect(isDockerGame(testPlan())).toBe(false);
+  });
+
+  it("stops a game with how to update, and never names an older version", () => {
+    let error: unknown;
+    try {
+      look(asGame(testPlan()), "29.4.2");
+    } catch (e) {
+      error = e;
+    }
+    expect(error).toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringMatching(/^Your server runs Docker 29\.4\.2.*Nothing was changed\.$/),
+      hint: expect.stringMatching(
+        /29\.4\.3 or newer.*--only-upgrade docker-ce.*opscrew provision/s,
+      ),
+    });
+    expect(() => look(asGame(testPlan()), "29.4.2", PORTAINER_DOCKER_HINT)).toThrow();
+  });
+
+  it("warns another app, and says nothing for a native game or another version", () => {
+    expect(look(testPlan(), "29.4.2")).toEqual([
+      expect.stringMatching(/^Your server runs Docker 29\.4\.2.*If your app's image has one/),
+    ]);
+    expect(look(gamePlan(), "29.4.2")).toEqual([]);
+    expect(look(testPlan(), "29.4.3")).toEqual([]);
+    expect(look(asGame(testPlan()), "29.4.3")).toEqual([]);
+  });
+
+  it("verify warns with the command, and leaves every other version's checks as they were", async () => {
+    const deps = await createTestPhaseDeps({});
+    const shell =
+      (answer: string, exitCode = 0) =>
+      async (): Promise<RemoteExec> => ({
+        host: "server",
+        run: async () => ({ exitCode, stdout: `${answer}\n`, stderr: "" }),
+      });
+    const checks = (plan: DeployPlan, answer: string, exitCode?: number) =>
+      docker32BitChecks(deps, plan, shell(answer, exitCode), " --env prod");
+    expect(await checks(testPlan(), "29.4.2")).toMatchObject([
+      { status: "warn", remediation: expect.stringContaining("apt-get install --only-upgrade") },
+    ]);
+    // Its own server's host plan does it.
+    expect(await checks(asGame(ownPlan()), "29.4.2")).toMatchObject([
+      {
+        status: "warn",
+        message: expect.stringContaining("SteamCMD"),
+        remediation: expect.stringContaining("`opscrew provision --env prod`"),
+      },
+    ]);
+    expect(await checks(asGame(testPlan()), "29.4.2")).toMatchObject([
+      { remediation: expect.stringContaining("apt-get install --only-upgrade") },
+    ]);
+    expect(await checks(gamePlan(), "29.4.2")).toEqual([]);
+    expect(await checks(testPlan(), "29.4.3")).toEqual([]);
+    expect(await checks(testPlan(), "29.4.2", 1)).toEqual([]);
+    expect(await docker32BitChecks(deps, testPlan(), async () => undefined, "")).toEqual([]);
+  });
+});

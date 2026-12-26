@@ -722,6 +722,49 @@ describe.skipIf(!findExecutable("git"))("runProvision on a server the user owns"
       }
     });
 
+    it("upgrades Docker 29.4.2 in a game's host plan, and only warns another app (#653)", async () => {
+      const base = freshFacts();
+      const facts = HostFactsSchema.parse({
+        ...base,
+        docker: {
+          ...base.docker,
+          kind: "docker-repo",
+          version: "29.4.2",
+          composePlugin: true,
+          buildxPlugin: true,
+          running: true,
+        },
+      });
+      const app = ownPlan({ postgres: false });
+      const game = DeployPlanSchema.parse({
+        ...app,
+        deploy: { ...app.deploy, strategy: "recreate" },
+        gameServer: { runtime: "docker" },
+      });
+      for (const plan of [app, game]) {
+        const s = await setup({ plan, facts });
+        const input = { plan, deployPublicKey: OTHER_DEPLOY_KEY, phase: "provision" as const };
+        const run = await prepareOwnServer(s.deps, {
+          ...input,
+          options: { hostKey: ED25519_FINGERPRINT },
+          services: s.services,
+          deployKeyFile: s.deps.paths.files.deployKey,
+          command: "opscrew provision",
+          placesServices: true,
+        });
+        await applyOwnHostPlan(s.deps, run, {
+          ...input,
+          outputs: publicOutputs(),
+          command: "opscrew provision",
+          planOnly: true,
+        });
+        const text = s.deps.reporter.text();
+        expect(text.includes("Your server runs Docker 29.4.2")).toBe(plan === app);
+        expect(text.includes("Upgrade Docker Engine to 29.4.3 or newer")).toBe(plan === game);
+        expect(s.host.applies).toHaveLength(0);
+      }
+    });
+
     type Kernel = { release: string; upstream?: string };
     /** Provision's own look at a server with `kernel`, and what stopped it. */
     const prepare = async (

@@ -231,6 +231,7 @@ import {
   readableDeployPause,
   rotationPauseRefusal,
 } from "../shared/deploy-pause";
+import { isDockerGame, readDockerVersion, requireDockerFor32Bit } from "../shared/docker-32bit";
 import {
   gitHubOnlySettingWarnings,
   repositoryOf,
@@ -1686,6 +1687,12 @@ async function provisionFlow(
       if (removal.host?.approval) approvals.push(approvalEntry(removal.host.approval));
     }
   } else {
+    // A game in Docker on a server that is there already: its Docker must let SteamCMD connect.
+    if (phase === "provision" && isDockerGame(plan)) {
+      const remote = await deployShell(deps, plan, services);
+      const version = remote === undefined ? undefined : await readDockerVersion(remote);
+      requireDockerFor32Bit(version, "The server", command);
+    }
     // A server OpsCrew creates with the server's runner, before any change: an existing server's
     // first-boot parts the runner needs, and the repository's check (a public one needs its own
     // approval, FR-1527). One that can't be read may be gone: the plan says so further on.

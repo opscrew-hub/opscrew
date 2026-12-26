@@ -110,6 +110,7 @@ import {
   requireNoBlockers,
   writePlan,
 } from "../shared";
+import { readDockerVersion, requireDockerFor32Bit } from "../shared/docker-32bit";
 import { deployShell } from "../status/certificates";
 import {
   checkDestinationListeners,
@@ -1718,6 +1719,11 @@ export async function runGameMigration(
       `Another game migration run for "${app}" (${recorded.id}) is already in progress on the server.`,
       `Wait for the running migration to finish, then run \`${MIGRATE_COMMAND}\` again.`,
     );
+  }
+
+  // A move to Docker, before any work: SteamCMD must be able to connect there (#653).
+  if (recorded === undefined && toRuntime === "docker") {
+    requireDockerFor32Bit(await readDockerVersion(remote), "The server", MIGRATE_COMMAND);
   }
 
   // Helper to run rollback & post-rollback verification cleanly.

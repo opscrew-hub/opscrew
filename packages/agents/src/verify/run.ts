@@ -74,6 +74,7 @@ import {
   skippedSiteChecks,
   UNKNOWN_ADDRESS_REMEDIATION,
 } from "./checks";
+import { docker32BitChecks } from "./docker-32bit";
 import { homeChecks } from "./home";
 import { type MailDnsResolver, verifyMailServer } from "./mail-server";
 import { monitoringChecks } from "./monitoring";
@@ -503,6 +504,15 @@ async function verify(deps: PhaseDeps, options: RunVerifyOptions): Promise<Verif
       ...(options.network !== undefined ? { network: options.network } : {}),
       flag,
     })),
+  );
+  // Docker 29.4.2, in which 32-bit programs can't use the network (#653).
+  checked.push(
+    ...(await docker32BitChecks(
+      deps,
+      plan,
+      () => deployShell(deps, plan, options.remote ? { remote: options.remote } : {}),
+      flag,
+    )),
   );
   // The kernel settings of `tuning` (feature 106), on every server that has any.
   checked.push(

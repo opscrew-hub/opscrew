@@ -126,6 +126,31 @@ function everythingPrinted(deps: Awaited<ReturnType<typeof setup>>["deps"]) {
 }
 
 describe.skipIf(!findExecutable("git"))("runProvision", () => {
+  it("stops a game in Docker before any change when its server runs Docker 29.4.2 (#653)", async () => {
+    const base = testPlan({ deployed: true });
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      deploy: { ...base.deploy, strategy: "recreate" },
+      gameServer: { runtime: "docker" },
+    });
+    const { deps, services, engine, handler } = await setup({
+      plan,
+      services: {
+        remote: (host) => ({
+          host,
+          run: async () => ({ exitCode: 0, stdout: "29.4.2\n", stderr: "" }),
+        }),
+      },
+    });
+    await expect(runProvision(deps, { services })).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("The server runs Docker 29.4.2"),
+      hint: expect.stringContaining("from the provider's console"),
+    });
+    expect(engine.calls).not.toContain("apply");
+    expect(handler.requests).toEqual([]);
+  });
+
   it("renders, plans, applies, waits, stores secrets, commits, pushes and opens a pull request", async () => {
     const { deps, engine, github, handler, services, root, bare, git } = await setup();
     const result = await runProvision(deps, { services });

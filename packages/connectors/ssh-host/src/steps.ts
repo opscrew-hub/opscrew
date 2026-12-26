@@ -514,6 +514,11 @@ done`,
 const DockerParams = z.object({
   distro: z.enum(["ubuntu", "debian"]),
   action: z.enum(["install", "upgrade", "plugins", "start"]),
+  /** The upgrade of a game's Docker (#653): the engine must be at least this afterwards. */
+  minVersion: z
+    .string()
+    .regex(/^\d+\.\d+\.\d+$/)
+    .optional(),
 });
 
 /** Packages each Docker action installs: plugins and start never touch the running engine. */
@@ -526,14 +531,29 @@ const DOCKER_ACTION_PACKAGES = {
 
 function dockerScripts(step: HostStep): StepScripts {
   const p = params(step, DockerParams);
+  const min = p.minVersion;
   return scripts({
     name: "docker",
     params: {
       DISTRO: p.distro,
       MIN_MAJOR: MIN_DOCKER_MAJOR,
       PACKAGES: DOCKER_ACTION_PACKAGES[p.action],
+      ...(min === undefined ? {} : { MIN_VERSION: min }),
     },
-    helpers: `docker_major() {
+    helpers: `${
+      min === undefined
+        ? ""
+        : `# Both the installed package and the daemon that runs are MIN_VERSION or newer.
+engine_new() {
+  v=$(dpkg-query -W -f='\${Version}' docker-ce 2>/dev/null) || return 1
+  dpkg --compare-versions "$(printf '%s' "$v" | sed -e 's/^[0-9]*://')" ge "$MIN_VERSION"
+}
+daemon_new() {
+  v=$(docker version --format '{{.Server.Version}}' 2>/dev/null) || return 1
+  [ -n "$v" ] && dpkg --compare-versions "$v" ge "$MIN_VERSION"
+}
+`
+    }docker_major() {
   v=$(dpkg-query -W -f='\${Version}' docker-ce 2>/dev/null) || return 1
   printf '%s' "$v" | sed -e 's/^[0-9]*://' -e 's/^\\([0-9]*\\).*/\\1/'
 }`,
@@ -542,7 +562,7 @@ function dockerScripts(step: HostStep): StepScripts {
   is_installed docker-compose-plugin || return 1
   is_installed docker-buildx-plugin || return 1
   systemctl is-active --quiet docker || return 1
-  docker version --format '{{.Server.Version}}' >/dev/null 2>&1 || return 1`,
+  docker version --format '{{.Server.Version}}' >/dev/null 2>&1 || return 1${min === undefined ? "" : "\n  engine_new && daemon_new || return 1"}`,
     snapshot: `v=$(dpkg-query -W -f='\${Version}' docker-ce 2>/dev/null) || v=''
 echo "prev.engine=\${v:-absent}"
 if grep -qs 'download.docker.com' /etc/apt/sources.list /etc/apt/sources.list.d/*; then echo prev.repository=present; else echo prev.repository=absent; fi`,
@@ -596,8 +616,14 @@ if [ -n "$PACKAGES" ]; then
 fi
 systemctl enable --now docker
 major=$(docker_major) || major=0
-[ "\${major:-0}" -ge "$MIN_MAJOR" ] || fail "Docker's repository did not offer Docker Engine $MIN_MAJOR or newer for this release."`,
-    failed: `Docker Engine ${MIN_DOCKER_MAJOR} or newer with the Compose plugin is not running after the install.`,
+[ "\${major:-0}" -ge "$MIN_MAJOR" ] || fail "Docker's repository did not offer Docker Engine $MIN_MAJOR or newer for this release."${
+      min === undefined
+        ? ""
+        : `
+engine_new || fail "Docker Engine is still older than $MIN_VERSION: Docker's repository did not offer a newer one for this release, or the server keeps its version (see apt-mark showhold and /etc/apt/preferences.d)."
+daemon_new || systemctl restart docker`
+    }`,
+    failed: `Docker Engine ${min ?? MIN_DOCKER_MAJOR} or newer with the Compose plugin is not running after the install.`,
     doing: "installing Docker Engine",
     timeoutMs: 30 * MINUTE,
   });

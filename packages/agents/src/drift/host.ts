@@ -9,6 +9,7 @@ import {
   dnsUpdaterConfig,
   dnsUpdaterFileHashes,
   dnsUpdaterTimer,
+  dockerStops32Bit,
   type HASHED_RUNTIME_FILES,
   type HostFacts,
   type HostPlan,
@@ -200,6 +201,11 @@ function dockerDetails(facts: HostFacts): string[] {
   if (docker.version === null || !(major >= MIN_DOCKER_MAJOR)) {
     out.push(
       `Docker Engine ${docker.version ?? "(unknown version)"} is older than ${MIN_DOCKER_MAJOR}.`,
+    );
+  }
+  if (dockerStops32Bit(docker.version)) {
+    out.push(
+      `Docker Engine ${docker.version} stops 32-bit programs in containers, such as SteamCMD, from using the network.`,
     );
   }
   if (!docker.composePlugin || !docker.buildxPlugin) {

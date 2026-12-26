@@ -110,6 +110,7 @@ import {
   stringOutput,
   updateServerAddresses,
 } from "../shared";
+import { checkDockerFor32Bit, isDockerGame } from "../shared/docker-32bit";
 import { boundHostAdapter, keepServerSetup } from "../shared/host-plan";
 import {
   connectAndInspectOwnServer,
@@ -493,6 +494,7 @@ export async function desiredHost(
     ...(servesWeb(plan) ? {} : { web: false as const }),
     ...(publicPorts.length > 0 ? { publicPorts } : {}),
     ...(linuxGsmOf(plan) !== undefined ? { linuxGsm: true } : {}),
+    ...(isDockerGame(plan) ? { dockerGame: true as const } : {}),
     ...(linuxGsmPorts.length > 0 ? { linuxGsmPorts } : {}),
     ...(rconPort !== undefined ? { rconPort } : {}),
     ...(tunnel !== undefined ? { tunnel } : {}),
@@ -870,7 +872,16 @@ export async function prepareOwnServer(
     );
   }
   requireMongoAvx(plan, facts);
-  if (input.placesServices === true) requireMongoKernel(plan, facts);
+  if (input.placesServices === true) {
+    requireMongoKernel(plan, facts);
+    // Its own server's host plan upgrades Docker for a game; a second app's plan never does.
+    if (!isDockerGame(plan) || target.shares !== undefined) {
+      checkDockerFor32Bit((text) => deps.reporter.warn(text), plan, facts.docker.version, {
+        where: target.shares === undefined ? "Your server" : `The server of "${target.shares.app}"`,
+        command: input.command,
+      });
+    }
+  }
   if (facts.arch === "amd64" || facts.arch === "arm64") {
     requirePostgisArch(servicesOn(plan, APP_SERVER), facts.arch, "your server", {
       unchanged: "Nothing was changed.",

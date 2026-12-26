@@ -857,6 +857,11 @@ export const DesiredHostSchema = z
     /** The desired game runs under OpsCrew's native LinuxGSM service. */
     linuxGsm: z.literal(true).optional(),
     /**
+     * The app is a game in Docker: the `docker` step upgrades exactly Docker 29.4.2, in which
+     * SteamCMD cannot use the network (#653). Absent for every other app and a native game.
+     */
+    dockerGame: z.literal(true).optional(),
+    /**
      * The app is a mail server (feature 103), set up by its own host plan (`planMailcow`): it needs
      * the server to itself, and ufw stays as it is, since mailcow manages the firewall's rules.
      */
