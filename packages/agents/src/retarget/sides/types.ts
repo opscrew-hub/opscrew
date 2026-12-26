@@ -91,6 +91,11 @@ export interface MoveSide {
    * Portainer's side has none.
    */
   markMove?(session: MoveBase, marker: MoveMarker): Promise<void>;
+  /**
+   * A server's new side in a move from a cloud: while `held`, the deploys there only make the
+   * containers of the app's workers and cron, and OpsCrew's controllers leave the app alone.
+   */
+  markBeside?(session: MoveBase, held: boolean): Promise<void>;
   /** A server's side: the deploy user's shell there. */
   shell?(session: MoveBase): Promise<RemoteExec>;
   /** A server's side: what its last deploy left in the app's folder. */
@@ -100,8 +105,11 @@ export interface MoveSide {
    * too (not its stateful services, not the edge).
    */
   stopApp(session: MoveBase): Promise<void>;
-  /** Starts what {@link stopApp} stopped, in place (the app's container and its route stay). */
-  startApp(session: MoveBase): Promise<void>;
+  /**
+   * Starts what {@link stopApp} stopped, in place (the app's container and its route stay);
+   * `webOnly` leaves the workers and cron stopped on a server.
+   */
+  startApp(session: MoveBase, how?: { webOnly?: boolean }): Promise<void>;
   /** Starts the app's companions alone, in their order, each ready before the next. */
   startCompanions(session: MoveBase): Promise<void>;
   /**

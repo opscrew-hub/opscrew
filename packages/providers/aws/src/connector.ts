@@ -30,7 +30,7 @@ import { awsAppParts, type RestCall, startAwsApp, stopAwsApp } from "./app-stop"
 import { awsFilesBucket, emptyAwsBucket, readAwsBucket } from "./bucket";
 import { runAwsDataTask } from "./data-task";
 import { awsDatabaseCopies } from "./database-copy";
-import { deleteAwsDump, startAwsDumpUpload } from "./dump-upload";
+import { deleteAwsDump, openAwsDump, startAwsDumpUpload } from "./dump-upload";
 import { AWS_JOB_FAMILY } from "./ecs-task";
 import { awsNamesBucket } from "./file-access";
 import { awsFileRules, awsFileStore, type Tools } from "./file-store";
@@ -96,7 +96,7 @@ function signatureV4(
  * 4 in the query, over the host alone.
  */
 export function presignAwsV4Url(input: {
-  readonly method: "PUT";
+  readonly method: "GET" | "PUT";
   /** Its path is already encoded. */
   readonly url: string;
   readonly service: string;
@@ -286,7 +286,7 @@ const LOG_LOOKBACK_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_PAGES = 20;
 /** How often RDS is asked whether it has a new password: for ten minutes at most. */
 const PASSWORD_POLL_MS = 5_000;
-/** How long an address takes a part of a dump: a large one over a slow line needs hours. */
+/** How long an address of a dump works: a large one over a slow line needs hours. */
 const DUMP_SECONDS = 6 * 60 * 60;
 /** The most services one `DescribeServices` takes. */
 const SERVICES_AT_ONCE = 10;
@@ -335,6 +335,22 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
 } {
   const now = () => deps.now?.() ?? new Date();
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  /** The secret address of one object in S3, for one `method` alone. */
+  const address = (method: "PUT" | "GET", region: string) => (path: string) =>
+    presignAwsV4Url({
+      method,
+      url: `${endpointFor(deps, "s3", region)}${path}`,
+      service: "s3",
+      region,
+      credentials: readAwsCredentials(deps),
+      now: now(),
+      seconds: DUMP_SECONDS,
+    });
+  const dumpAddress = (method: "PUT" | "GET", region: string) => (path: string) => {
+    const url = address(method, region)(path);
+    deps.redactor.addLiteral(url, "upload-address");
+    return url;
+  };
   /** What the calls to the app's file bucket need. */
   const s3Tools = (region: string): Tools => ({
     async send({ method, path, headers, body }) {
@@ -1208,27 +1224,13 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
     runDataTask: (input) => runAwsDataTask({ call: callJsonApi, deps, sleep }, input),
 
     startDumpUpload: (input) =>
-      startAwsDumpUpload(
-        s3Tools(input.region),
-        (path) => {
-          const url = presignAwsV4Url({
-            method: "PUT",
-            url: `${endpointFor(deps, "s3", input.region)}${path}`,
-            service: "s3",
-            region: input.region,
-            credentials: readAwsCredentials(deps),
-            now: now(),
-            seconds: DUMP_SECONDS,
-          });
-          deps.redactor.addLiteral(url, "upload-address");
-          return url;
-        },
-        input,
-      ),
+      startAwsDumpUpload(s3Tools(input.region), dumpAddress("PUT", input.region), input),
+
+    openDump: async (input) => openAwsDump(dumpAddress("GET", input.region), input),
 
     deleteDump: (input) => deleteAwsDump(s3Tools(input.region), input),
 
-    fileStore: ({ region, files }) => awsFileStore(s3Tools(region), files),
+    fileStore: ({ region, files }) => awsFileStore(s3Tools(region), files, address("GET", region)),
 
     async bucket({ target, name, ...input }) {
       const own = awsNamesBucket(target as AwsTarget);

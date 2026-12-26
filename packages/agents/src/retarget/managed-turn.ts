@@ -11,7 +11,8 @@
  * 2. A whole copy is emptied only once the old app runs and answers again.
  * 3. A copy that was not loaded whole, or that OpsCrew began to empty, is never started.
  * 4. When neither side can be proven, nothing changes. {@link runFrom}, {@link runTo} or
- *    {@link bringBack} goes on from there; where only the user can know, they type it.
+ *    {@link bringBack} goes on from there; where only the user can know, they type it: that the app is
+ *    off at the old side, or at a new one whose server gives no answer at all.
  * 5. What only one side has is lost only when the user said so: also what an app wrote that ran
  *    again after its stop, or that nobody can say didn't.
  * 6. Visitors are led back only to an app that answers.
@@ -90,9 +91,15 @@ export interface TurnSides {
   empty(): Promise<void>;
   /**
    * Has the user type each of these; throws unless they do. `gone` says why OpsCrew can't see whether
-   * the app at the old side is off: they say that it is. `lost` is the side whose newer data goes.
+   * the app at the old side is off, and `silent` the same of the new one: they say that it is.
+   * `lost` is the side whose newer data goes.
    */
-  confirm(why: { gone?: unknown; lost?: TurnSide }): Promise<void>;
+  confirm(why: { gone?: unknown; silent?: string; lost?: TurnSide }): Promise<void>;
+  /**
+   * After a stop at the new side failed: why its server is taken for gone, in words, once nothing
+   * answers there. `undefined` when something does. Absent where the new side can't disappear.
+   */
+  silent?(): Promise<string | undefined>;
   /** Says that the app at the new side may still run beside the old one, which shares no data. */
   unstopped(error: unknown): Promise<void>;
 }
@@ -213,10 +220,21 @@ export async function runFrom(sides: TurnSides, { loses = false } = {}): Promise
   const { copy, visitors } = await sides.read();
   // Until the window the app there works on an empty database of its own.
   if (copy !== "none" || !sides.data) {
+    const { to: before } = await sides.read();
     try {
       await proveStopped(sides, "to", { approved: loses });
     } catch (stop) {
-      if (sides.data) {
+      // Otherwise the old app starts, or runs, whatever the other one does.
+      const matters = sides.data || (sides.beside && !(await sides.runs()));
+      const silent = matters ? await sides.silent?.() : undefined;
+      if (silent !== undefined) {
+        // What it had is out of reach for good: an earlier approval counted on a stop.
+        const may = isWhole({ copy }) && before === "may-run" && visitors !== "from";
+        const lost = !approved && sides.data && (may || hasNewer(await sides.read(), "to"));
+        await sides.confirm({ silent, ...(lost ? { lost: "to" } : {}) });
+        if (lost) approved = true;
+        await sides.note({ to: "stopped" });
+      } else if (sides.data) {
         let whole: boolean;
         try {
           whole = await provenWhole(sides);
@@ -225,11 +243,13 @@ export async function runFrom(sides: TurnSides, { loses = false } = {}): Promise
           throw new TurnRefused("not-emptied", { stop, empty });
         }
         if (whole) throw new TurnRefused("not-stopped", { stop });
-      } else if (sides.beside && !(await sides.runs())) {
+      } else if (matters) {
         throw new TurnRefused("beside", { stop });
       }
-      await sides.note({ to: "may-run" });
-      if (!sides.data) await sides.unstopped(stop);
+      if (silent === undefined) {
+        await sides.note({ to: "may-run" });
+        if (!sides.data) await sides.unstopped(stop);
+      }
     }
     await approve();
   }

@@ -1914,6 +1914,29 @@ describe("DeployPlan retarget", () => {
     const bad = { ...moving, retarget: { ...moving.retarget, step: "halfway" } };
     expect(pathsOf(DeployPlanSchema.safeParse(bad))).toEqual(["retarget.step"]);
   });
+
+  it("takes a move from AWS, Azure or Google Cloud to a server (feature 104)", async () => {
+    const plan = parseArtifact("plan", await fixture("plan.yaml"), "fixture");
+    const target = {
+      provider: "aws",
+      mode: "aws-managed",
+      region: "eu-central-1",
+      preset: "balanced",
+      compute: "ecs-fargate",
+      components: {},
+    };
+    const from = (more: object) => ({
+      ...plan,
+      retarget: {
+        from: { target: { ...target, ...more } },
+        step: "started",
+        startedAt: plan.createdAt,
+      },
+    });
+    const kept = DeployPlanSchema.parse(from({}));
+    expect(kept.retarget?.from.target).toMatchObject(target);
+    expect(DeployPlanSchema.safeParse(from({ compute: "a-toaster" })).success).toBe(false);
+  });
 });
 
 describe("DeployPlan keeps the server's address out of the repository", () => {

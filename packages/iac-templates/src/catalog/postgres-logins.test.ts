@@ -421,6 +421,31 @@ describe.skipIf(!shWorks())("the load of a dump", () => {
     expect(ran.psqlStdin.match(/GRANT USAGE ON SCHEMA topology TO app_owner;/g)).toHaveLength(2);
   });
 
+  it("leaves out the rights in a cloud's dump, and nothing else (104)", () => {
+    const load = loginsLoad({ host: "db", file, setup: true, foreign: true });
+    const ran = run(load, {
+      PG_RESTORE_PRINTS: [...TOC, "219; 1259 16471 TABLE public a app_runtime"].join("\n"),
+      PG_RESTORE_WRITES: [
+        "REVOKE CONNECT,TEMPORARY ON DATABASE app FROM PUBLIC;",
+        "GRANT CONNECT ON DATABASE app TO cloud_app;",
+        "ALTER DATABASE app CONNECTION LIMIT = 40;",
+        "ALTER DATABASE app SET \"TimeZone\" TO 'Europe/Belgrade';",
+      ].join("\n"),
+    });
+    expect(ran.status, ran.output).toBe(0);
+    const restores = ran.calls.filter((call) => /^pg_restore \[-h\]/.test(call));
+    expect(restores.filter((call) => call.includes("[--no-privileges]"))).toHaveLength(1);
+    // The runtime login's object stays its own.
+    expect(
+      restores.some((call) => call.includes("[app_owner]") && !call.includes("[--no-owner]")),
+    ).toBe(true);
+    expect(ran.psqlStdin).not.toContain("REVOKE CONNECT,TEMPORARY");
+    expect(ran.psqlStdin).not.toContain("cloud_app");
+    expect(ran.psqlStdin).toContain("SET \"TimeZone\" TO 'Europe/Belgrade';");
+    expect(ran.calls.at(-1)).toContain("[limit=40]");
+    expect(loginsLoadNotes(ran.output)).toEqual([]);
+  });
+
   it("without objects of the runtime login's, lends no rights", () => {
     const sql = run(loginsLoad({ host: "db", file, setup: true }), DUMP).psqlStdin;
     expect(sql).not.toContain("ALTER ROLE app_owner INHERIT;");
