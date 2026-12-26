@@ -247,10 +247,13 @@ describe.skipIf(SKIP !== undefined)("a deploy in stages to a Swarm in Portainer"
     await nodes?.remove();
   }, 5 * MINUTES);
 
+  /** The first version's image, which the rollback asks for again: nothing is built then. */
+  let v1 = "";
   it("runs the setup and the release command before the app's first start", {
     timeout: 45 * MINUTES,
   }, () => {
-    const first = deploy(nodes.build("v1"));
+    v1 = nodes.build("v1");
+    const first = deploy(v1);
     expect(first.failed, first.output).toBe(false);
     expect(starts().split("\n").slice(0, 2)).toEqual([
       "release|v1|app_owner",
@@ -310,7 +313,7 @@ describe.skipIf(SKIP !== undefined)("a deploy in stages to a Swarm in Portainer"
         .split("\n")
         .filter((line) => line.startsWith("release|")).length;
     const before = releases();
-    const back = deploy(nodes.build("v1"), "rollback");
+    const back = deploy(v1, "rollback");
     expect(back.failed, back.output).toBe(false);
     expect(nodes.site()).toBe("v1");
     expect(releases()).toBe(before);
