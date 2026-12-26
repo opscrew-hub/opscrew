@@ -2781,7 +2781,11 @@ async function design(
     whole !== undefined && !answeredLater && samePlan(designed, whole) ? whole : designed;
   // Reject grants the native backend cannot enforce before replacing a working plan.
   const declaredGame = inputs.declared?.game;
-  if (declaredGame?.agent?.enabled || declaredGame?.writableConfigs !== undefined) {
+  if (
+    declaredGame?.agent?.enabled ||
+    declaredGame?.writableConfigs !== undefined ||
+    declaredGame?.buildMarkerPath !== undefined
+  ) {
     checkGameServerAgent(plan);
   }
   checkPoolSize(plan, {
@@ -2870,6 +2874,8 @@ async function design(
   for (const line of keptLines) reporter.info(say(line));
   for (const warning of keptWarnings) warn(warning);
   // Values taken from opscrew/declared.yaml over analysis, and declared parts not used here.
+  const unusedBuildMarker = unusedBuildMarkerLine(plan, inputs.declared);
+  if (unusedBuildMarker !== undefined) declaredLines.push(say(unusedBuildMarker));
   for (const line of declaredLines) reporter.info(line);
   // What the previews are, and what a preview environment left out of plan.yaml.
   const previewLines = [
@@ -4202,7 +4208,54 @@ function withDeclaredConfigs(
 }
 
 /**
- * Merges `declared.game` (runtime, linuxgsm, agent console/rcon, writableConfigs) into `existing` `gameServer`,
+ * `agent` with a declared `game.buildMarkerPath` in `updateLimits.buildMarkerPath` (#635).
+ * Only applies when `agent` is enabled and allows `game-update`, keeping every other bound of the
+ * plan as it is. Left out, `agent` stays as it is; without an enabled `game-update` agent, nothing
+ * is created or changed.
+ */
+function withDeclaredBuildMarker(
+  agent: GameAgent | undefined,
+  buildMarkerPath: NonNullable<DeclaredApp["game"]>["buildMarkerPath"],
+): GameAgent | undefined {
+  if (buildMarkerPath === undefined) return agent;
+  if (
+    agent === undefined ||
+    !agent.enabled ||
+    !agent.allowedActions.includes("game-update") ||
+    agent.updateLimits === undefined
+  ) {
+    return agent;
+  }
+  return {
+    ...agent,
+    updateLimits: {
+      ...agent.updateLimits,
+      buildMarkerPath,
+    },
+  };
+}
+
+/**
+ * One-line note when `game.buildMarkerPath` was declared but the plan has no enabled action agent
+ * allowing `game-update` (#635).
+ */
+function unusedBuildMarkerLine(
+  plan: DeployPlan,
+  declared: DeclaredApp | undefined,
+): string | undefined {
+  if (declared?.game?.buildMarkerPath === undefined) return undefined;
+  const agent = gameServerAgentOf(plan);
+  if (agent === undefined) {
+    return `game.buildMarkerPath from ${declaredFile(plan.app.key)} is not used: this plan has no enabled game-server action agent.`;
+  }
+  if (!agent.allowedActions.includes("game-update")) {
+    return `game.buildMarkerPath from ${declaredFile(plan.app.key)} is not used: the game-server action agent does not allow game-update.`;
+  }
+  return undefined;
+}
+
+/**
+ * Merges `declared.game` (runtime, linuxgsm, agent console/rcon, writableConfigs, buildMarkerPath) into `existing` `gameServer`,
  * keeping any active `migration` record. A native game's declared `ports` keep `existing`'s
  * `portOffset`, which is design's (feature 094), and a declared agent's query and RCON ports move
  * with it ({@link movedAgentPorts}), so the plan's ports stay where the previous plan put them
@@ -4228,9 +4281,9 @@ function withDeclaredGameServer(
     );
   }
   const runtime = game.runtime ?? existing?.runtime;
-  const declared = withDeclaredConfigs(
-    declaredGameAgent(existing?.agent, game),
-    game.writableConfigs,
+  const declared = withDeclaredBuildMarker(
+    withDeclaredConfigs(declaredGameAgent(existing?.agent, game), game.writableConfigs),
+    game.buildMarkerPath,
   );
   // A declared console replaces the plan's: natively that is the game's tmux session.
   const rconAsked =

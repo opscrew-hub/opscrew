@@ -36,6 +36,7 @@ import {
   checkLinuxGsmPortGrants,
   checkLinuxGsmRconGrants,
   GameServerAgentSchema,
+  GameServerBuildMarkerPathSchema,
   GameServerConsoleSchema,
   GameServerRconSchema,
   GameServerRuntimeSchema,
@@ -420,7 +421,7 @@ function declaredGameAgentError(issue: z.core.$ZodRawIssue): string | undefined 
 
 /**
  * Refuses a declared native agent's paths that name `serverfiles` again, where they already start:
- * `agent`'s files, world and build marker, or `game.writableConfigs`' files.
+ * `agent`'s files, world and build marker, `game.writableConfigs`' files, or `game.buildMarkerPath`.
  */
 function checkNativeGamePaths(
   game: {
@@ -429,6 +430,7 @@ function checkNativeGamePaths(
       | { readonly enabled: false }
       | undefined;
     readonly writableConfigs?: readonly GameServerWritableConfig[] | undefined;
+    readonly buildMarkerPath?: string | undefined;
   },
   ctx: z.core.$RefinementCtx,
 ): void {
@@ -439,6 +441,7 @@ function checkNativeGamePaths(
   for (const [index, entry] of (game.writableConfigs ?? []).entries()) {
     if (gameConfigRoot(entry) === "data") check(entry.path, ["writableConfigs", index, "path"]);
   }
+  check(game.buildMarkerPath, ["buildMarkerPath"]);
   if (game.agent === undefined || !("allowedActions" in game.agent)) return;
   for (const [index, entry] of (game.agent.writableConfigs ?? []).entries()) {
     if (gameConfigRoot(entry) === "home") continue;
@@ -513,6 +516,9 @@ export const DeclaredAppSchema = z
           .describe(
             "Native LinuxGSM only, and never beside game.agent. The config files and fields the action agent may change, replacing the plan's list and keeping its other bounds: a non-empty list allows config-edit (creating an agent with status and config-edit when the plan has none), [] takes the grants away, and leaving it out keeps the plan's.",
           ),
+        buildMarkerPath: GameServerBuildMarkerPathSchema.optional().describe(
+          "Relative path inside the game's data folder to the one-line file recording its current build (for example version.txt), never beside game.agent. When the plan's action agent allows game-update, design writes it into gameServer.agent.updateLimits.buildMarkerPath and keeps its other bounds; otherwise design notes it is not used and creates nothing.",
+        ),
         console: GameServerConsoleSchema.optional().describe(
           'How console-command reaches the game: "linuxgsm" (tmux session; default on bare-metal LinuxGSM), "rcon" (the game\'s RCON; on bare metal only for the games OpsCrew sets RCON up for, in game.agent), or "attach" (Docker container stdin, Docker runtime only).',
         ),
@@ -552,6 +558,16 @@ export const DeclaredAppSchema = z
                   : "can't be set beside game.agent: { enabled: false }, which removes the agent; keep game.agent and remove writableConfigs for no agent, or remove game.agent to grant these files",
             });
           }
+        }
+        if (game.buildMarkerPath !== undefined && game.agent !== undefined) {
+          ctx.addIssue({
+            code: "custom",
+            path: ["buildMarkerPath"],
+            message:
+              "allowedActions" in game.agent
+                ? "can't be set beside game.agent, which already declares every bound; keep game.agent and set game.agent.updateLimits.buildMarkerPath, or remove game.agent to change only the marker path and keep the plan's other bounds"
+                : "can't be set beside game.agent: { enabled: false }, which removes the agent; keep game.agent and remove buildMarkerPath for no agent, or remove game.agent to set the marker path",
+          });
         }
         if (game.runtime === "linuxgsm") checkNativeGamePaths(game, ctx);
         if (game.agent !== undefined) {
