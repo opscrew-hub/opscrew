@@ -478,8 +478,8 @@ describe.skipIf(!shWorks())("the load of a dump", () => {
     });
     expect(ran.status, ran.output).toBe(0);
     // `my` counts too: the list doesn't say where a schema's name ends.
-    expect(ran.calls.find((call) => call.includes("create_in"))).toContain(
-      "[-v] [create_in=16440,16442]",
+    expect(ran.calls.find((call) => call.includes("create_in"))).toMatch(
+      /\[-v\] \[create_in=(16440,16442|16442,16440)\]/,
     );
     expect(ran.psqlStdin).toContain("n.oid IN (:create_in)");
     const none = run(loginsLoad({ host: "db", file, setup: true }), {

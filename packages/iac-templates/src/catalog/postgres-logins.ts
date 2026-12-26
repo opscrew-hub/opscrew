@@ -586,38 +586,45 @@ const OPENED = [
   `ALTER DATABASE ${DATABASE} CONNECTION LIMIT :limit;`,
 ];
 
+/** The rights that name only `PUBLIC` and the two logins, which every server with them can give. */
+const OWN_RIGHTS = `^(GRANT|REVOKE) [A-Z, ]+ ON DATABASE ${DATABASE} (TO|FROM) (PUBLIC|${OWNER}|${RUNTIME})( WITH GRANT OPTION)?;$`;
+
 /**
  * The rights, the settings and the connection limit out of what `pg_restore --create` writes for the
  * database. The runtime login may choose a setting's value, line breaks included, so only a
- * statement that starts and ends outside quotes counts. PostgreSQL writes a quote inside quoted text
- * twice, so each one opens or closes it.
- * - `rights`: one statement a line;
+ * statement that starts and ends outside quotes counts. A statement's first line says what it is,
+ * and each line goes to its file at once. A value can have several megabytes, on one line too, and
+ * each `substr` copies its text: so a line is looked through in short parts, without the pairs of
+ * quotes, which change nothing about what is quoted (PostgreSQL writes a quote inside quoted text
+ * twice). Its bytes are taken as they are, whatever their encoding.
+ * - `rights` ({@link OWN_RIGHTS}) and `other-rights`: the statements;
  * - `setting.<number>.<owner|runtime|other>`: one statement each, by the login that may run it, with
  *   the setting's name and whose it is in `<file>.name`. PostgreSQL's own names hold only the
  *   characters looked for here. A setting of the runtime login's asks for the loan (`own`);
  * - `limit`, or `no-limit` for 0, which would keep the app out.
  */
 const DATABASE_PARTS = [
-  `awk -v d="$d" -v q="'" 'quote == "" && /^--/ { next }`,
-  `{ one = quote == ""; text = one ? $0 : text "\\n" $0`,
-  `for (i = 1; i <= length($0); i++) { c = substr($0, i, 1); if (quote != "") { if (c == quote) quote = "" } else if (c == q || c == "\\"") quote = c } }`,
-  `quote != "" || $0 !~ /;$/ { next }`,
-  `one && /^(GRANT|REVOKE) [A-Z, ]+ ON DATABASE ${DATABASE} (TO|FROM) / { print > (d "/rights"); next }`,
-  `one && /^ALTER DATABASE ${DATABASE} CONNECTION LIMIT = [0-9]+;$/ { gsub(/[^0-9]/, ""); print > (d ($0 + 0 == 0 ? "/no-limit" : "/limit")); next }`,
-  `{ rest = text`,
+  `LC_ALL=C awk -v d="$d" -v q="'" 'quote == "" && /^--/ { next }`,
+  `{ one = quote == ""; if (one) file = ""; size = length($0)`,
+  `for (from = 1; from <= size; from += 4096) { rest = substr($0, from, 4096); gsub(q q, "", rest); gsub(/""/, "", rest)`,
+  `while (1) { if (quote == "") { at = match(rest, "[\\"" q "]"); if (at) quote = substr(rest, at, 1) } else { at = index(rest, quote); if (at) quote = "" }`,
+  `if (!at) break; rest = substr(rest, at + 1) } } }`,
+  // A statement's later line.
+  `!one { if (file != "") { print >> file; if (quote == "") close(file) } next }`,
+  `quote == "" && !/;$/ { next }`,
+  `/^(GRANT|REVOKE) [A-Z, ]+ ON DATABASE ${DATABASE} (TO|FROM) / { file = d (/${OWN_RIGHTS}/ ? "/rights" : "/other-rights"); print >> file; if (quote == "") close(file); next }`,
+  `/^ALTER DATABASE ${DATABASE} CONNECTION LIMIT = [0-9]+;$/ { gsub(/[^0-9]/, ""); print > (d ($0 + 0 == 0 ? "/no-limit" : "/limit")); next }`,
+  `{ rest = $0`,
   `if (sub(/^ALTER DATABASE ${DATABASE} SET /, "", rest)) { by = "owner"; whose = "every login" }`,
   `else if (sub(/^ALTER ROLE ${OWNER} IN DATABASE ${DATABASE} SET /, "", rest)) { by = "owner"; whose = "${OWNER}" }`,
   `else if (sub(/^ALTER ROLE ${RUNTIME} IN DATABASE ${DATABASE} SET /, "", rest)) { by = "runtime"; whose = "${RUNTIME}"; printf "" > (d "/own") }`,
-  `else if (sub(/^ALTER ROLE ([^" ]+|"([^"]|"")*") IN DATABASE ${DATABASE} SET /, "", rest)) { by = "other"; whose = "another login" }`,
+  `else if (/^ALTER ROLE /) { by = "other"; whose = "another login"; if (!sub(/^ALTER ROLE ([^" ]+|"([^"]|"")*") IN DATABASE ${DATABASE} SET /, "", rest)) rest = "" }`,
   "else next",
   `name = substr(rest, 1, index(rest, " TO ") - 1); gsub(/"/, "", name)`,
   `if (name !~ /^[A-Za-z_][A-Za-z0-9_.$]*$/) name = "one with an unusual name"`,
-  `file = sprintf("%s/setting.%06d.%s", d, ++n, by); print text > file; close(file)`,
-  `print name " (" whose ")" > (file ".name"); close(file ".name") }' "$d/database-text"`,
+  `file = sprintf("%s/setting.%06d.%s", d, ++n, by); print name " (" whose ")" > (file ".name"); close(file ".name")`,
+  `print >> file; if (quote == "") close(file) }' "$d/database-text"`,
 ].join("\n");
-
-/** Those that name only `PUBLIC` and the two logins, which every server with them can run. */
-const OWN_RIGHTS = `'^(GRANT|REVOKE) [A-Z, ]+ ON DATABASE ${DATABASE} (TO|FROM) (PUBLIC|${OWNER}|${RUNTIME})( WITH GRANT OPTION)?;$'`;
 
 /** How each message of a load about what it left out starts, before the service and what that is. */
 const LEFT_OUT = "OpsCrew left out of the database in PostgreSQL";
@@ -767,11 +774,11 @@ export function loginsLoad(o: LoginsLoad): string {
     `{ [ ! -e "$d/refresh" ] || ${asOwner("refresh", " --no-owner")}; }`,
     `{ pg_restore -C -l ${file} | grep -E ${entries("ACL - DATABASE")} || true; } > "$d/rights-list"`,
     `pg_restore -C -f "$d/database-text" -L "$d/rights-list" ${file}`,
-    ': > "$d/rights"',
+    ': > "$d/rights"; : > "$d/other-rights"',
     DATABASE_PARTS,
     piped(transaction(NEW_RIGHTS), DATABASE, host),
-    `{ grep -E ${OWN_RIGHTS} "$d/rights" || true; } | ${psql(DATABASE, host, " -1")}`,
-    `if grep -vE ${OWN_RIGHTS} "$d/rights" > "$d/other-rights"; then ${psql(DATABASE, host, " -1")} < "$d/other-rights" 2> /dev/null || echo ${shellQuote(otherRights(host))} >&2; fi`,
+    `${psql(DATABASE, host, " -1")} < "$d/rights"`,
+    `{ [ ! -s "$d/other-rights" ] || ${psql(DATABASE, host, " -1")} < "$d/other-rights" 2> /dev/null || echo ${shellQuote(otherRights(host))} >&2; }`,
     ifOwn(piped(transaction(LEND_MEMBERSHIP), "postgres", host)),
     giveSettings(host),
     ifOwn(piped(transaction(TAKE_BACK_MEMBERSHIP.map((sql) => `${sql};`)), "postgres", host)),
