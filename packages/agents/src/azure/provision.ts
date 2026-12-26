@@ -64,6 +64,7 @@ import {
 } from "../shared/managed-cloud";
 import {
   appRecord,
+  appRecords,
   type ManagedDnsRecord,
   type ManagedDnsZone,
   planChangesNothing,
@@ -72,7 +73,7 @@ import {
   validationPairs,
   zoneHolds,
 } from "../shared/managed-dns";
-import { removeEarlierDns } from "../shared/managed-dns-left";
+import { noteManagedDomain, removeEarlierDns } from "../shared/managed-dns-left";
 import { AZURE_RENDERED_FILES, removedText, removeUnrendered } from "../shared/managed-files";
 import { managedAddresses } from "../shared/managed-services";
 import { releaseTaskText, serverReleaseText } from "../shared/release-task";
@@ -438,6 +439,7 @@ export async function runAzureProvision(
       plan,
       provider: "Azure",
       outputs,
+      records: appRecords(plan, addressOf(outputs)),
       planOnly,
       command: again,
     });
@@ -696,6 +698,8 @@ export async function runAzureProvision(
   if (!planOnly) await keepProcesses(deps, plan, computeRuns(target.compute).cron);
   const address = addressOf(last.outputs);
   const staticIp = last.outputs.static_ip;
+  // The next run finds these records by it, once the plan names another domain (#607).
+  if (!planOnly) await noteManagedDomain(deps.paths, plan);
   const dns = await syncManagedDns(deps, {
     plan,
     provider: "Azure",

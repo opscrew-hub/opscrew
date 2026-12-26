@@ -240,7 +240,6 @@ import {
 } from "../shared/git-platform";
 import { hostPlanFile } from "../shared/host-plan";
 import { hostView, managedDeployed } from "../shared/managed-cloud";
-import { noteManagedDomain } from "../shared/managed-dns-left";
 import { placedEngine, requireOwnPlace } from "../shared/managed-place";
 import { cacheTlsNote, managedAppServices } from "../shared/managed-services";
 import {
@@ -4840,8 +4839,6 @@ async function provisionManagedCloud(
       : plan.target.provider === "azure"
         ? await runAzureProvision(deps, common)
         : await runGcpProvision(deps, common);
-  // The next run finds the domain's records by it, once the plan names another (#607).
-  if (options.planOnly !== true) await noteManagedDomain(deps.paths, plan);
   // Then its SSH host key is pinned, its address recorded for the commands that reach it later
   // (status, logs, verify), and the deploy secrets stored in GitHub, before the pull request.
   const serverHost =

@@ -53,6 +53,7 @@ import {
   stateAddresses,
 } from "../shared/managed-cloud";
 import {
+  appRecords,
   type ManagedDnsRecord,
   type ManagedDnsZone,
   planChangesNothing,
@@ -60,7 +61,7 @@ import {
   syncManagedDns,
   validationPairs,
 } from "../shared/managed-dns";
-import { removeEarlierDns } from "../shared/managed-dns-left";
+import { noteManagedDomain, removeEarlierDns } from "../shared/managed-dns-left";
 import { GCP_RENDERED_FILES, removedText, removeUnrendered } from "../shared/managed-files";
 import { placeOf } from "../shared/managed-place";
 import { releaseTaskText, serverReleaseText } from "../shared/release-task";
@@ -190,12 +191,19 @@ function safeRepoPath(root: string, rel: string): string {
   return resolved;
 }
 
+/** The address the domain points at, from the outputs: {@link syncGcpDns}. */
+function gcpAddress(compute: string, outputs: Record<string, unknown>): string | undefined {
+  if (typeof outputs.alb_ip === "string") return outputs.alb_ip;
+  const { app_endpoint: endpoint } = outputs;
+  return compute === "compute-engine" && typeof endpoint === "string" ? endpoint : undefined;
+}
+
 /**
  * The domain's records from the outputs: Certificate Manager's DNS authorization CNAME, and the
  * address the domain points at: the global load balancer's IP (`alb_ip`), else a Compute Engine
  * server's (`app_endpoint`). Cloud Run without the load balancer serves only its `run.app` address.
  */
-function syncGcpDns(
+async function syncGcpDns(
   deps: PhaseDeps,
   input: {
     plan: DeployPlan;
@@ -206,12 +214,8 @@ function syncGcpDns(
   },
 ) {
   const { outputs, plan, compute } = input;
-  const address =
-    typeof outputs.alb_ip === "string"
-      ? outputs.alb_ip
-      : compute === "compute-engine" && typeof outputs.app_endpoint === "string"
-        ? outputs.app_endpoint
-        : undefined;
+  // The next run finds these records by it, once the plan names another domain (#607).
+  if (!input.planOnly) await noteManagedDomain(deps.paths, plan);
   return syncManagedDns(deps, {
     plan,
     provider: "Google Cloud",
@@ -223,7 +227,7 @@ function syncGcpDns(
       purpose:
         "Google Certificate Manager checks this record before it issues the domain's certificate.",
     })),
-    address,
+    address: gcpAddress(compute, outputs),
     noAddress:
       compute === "cloud-run"
         ? `Cloud Run without the global load balancer serves only its run.app address, so OpsCrew wrote no record for ${plan.dns.domain}: the domain does not reach the app. Choose the load balancer with \`opscrew design --set edge.service=global-alb-cloud-cdn\`, then run \`opscrew provision\` again.`
@@ -476,7 +480,14 @@ export async function runGcpProvision(
   const dnsInput = { plan, compute: target.compute, zone: options.cloudflare };
   // The domain before the plan's: its records go right before the apply (#607).
   const leaveDomain = (outputs: Record<string, unknown>, planOnly: boolean) =>
-    removeEarlierDns(deps, { plan, provider: "Google Cloud", outputs, planOnly, command: again });
+    removeEarlierDns(deps, {
+      plan,
+      provider: "Google Cloud",
+      outputs,
+      records: appRecords(plan, gcpAddress(target.compute, outputs)),
+      planOnly,
+      command: again,
+    });
   if (options.planOnly === true) {
     for (const text of effects) deps.reporter.warn(text);
     // The records plan of what an earlier apply left in the state, so a script can approve it too.

@@ -74,6 +74,14 @@ export function appRecord(domain: string, address: string, purpose: string): Man
   return { type: "CNAME", name: domain, content: host, purpose };
 }
 
+/** The app's record at the plan's domain, from the `address` of an apply; none without either. */
+export function appRecords(plan: Pick<DeployPlan, "dns">, address: unknown): ManagedDnsRecord[] {
+  const { domain } = plan.dns;
+  return domain === undefined || typeof address !== "string" || address === ""
+    ? []
+    : [appRecord(domain, address, "Points the domain at the app.")];
+}
+
 /** The name/value pairs a validation output lists (`[{ name, value }]`); none when it is absent. */
 export function validationPairs(output: unknown): { name: string; value: string }[] {
   if (!Array.isArray(output)) return [];

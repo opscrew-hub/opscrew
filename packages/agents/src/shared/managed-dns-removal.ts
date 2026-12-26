@@ -261,13 +261,13 @@ const DASHBOARD =
 /** Where the records are deleted by hand when the plan doesn't say Cloudflare. */
 const DNS_PROVIDER = "at your DNS provider";
 
-/** Says which validation records stay for what `others` at `domain` lead to. */
+/** Says which validation records stay for what `others`, at `names`, lead to. */
 export const keptValidations = (
-  domain: string,
+  names: readonly string[],
   kept: readonly ManagedDnsRecord[],
   others: readonly string[],
 ): string =>
-  `Kept the validation records ${listText(kept.map(recordText))} at Cloudflare: what is at ${domain} now (${listText(others)}) may use the same ones. Delete them ${DASHBOARD} once nothing at ${domain} needs them.`;
+  `Kept the validation records ${listText(kept.map(recordText))} at Cloudflare: what is at ${listText(names)} now (${listText(others)}) may use the same ones. Delete them ${DASHBOARD} once nothing at ${listText(names)} needs them.`;
 
 /** Who still needs the validation records: anything else that serves the domain. */
 function validationNote(domain: string, records: readonly ManagedDnsRecord[]): string {
@@ -444,7 +444,7 @@ export async function removeManagedDns(
           []);
     let keptLine: string | undefined;
     if (keptThere.length > 0) {
-      keptLine = deps.redactor.redact(keptValidations(domain, keptThere, others));
+      keptLine = deps.redactor.redact(keptValidations([domain], keptThere, others));
       deps.reporter.warn(keptLine);
     }
     const keptOnly = keptLine === undefined ? {} : { left: keptLine };
