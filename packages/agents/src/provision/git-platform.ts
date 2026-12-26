@@ -219,9 +219,8 @@ export function platformRepository(
       findOpenPullRequest: (_owner, _repo, head) => client.findOpenChangeRequest(remote, head),
       createPullRequest: ({ title, body, head, base }) =>
         client.createChangeRequest(remote, { title, body, head, base }),
-      updatePullRequest: async ({ number, title, body }) => {
-        await client.updateChangeRequest(remote, number, { title, body });
-      },
+      updatePullRequest: ({ number, title, body }) =>
+        client.updateChangeRequest(remote, number, { title, body }),
     },
   };
 }
@@ -327,16 +326,6 @@ export async function setPlatformDeploySecrets(
   });
   const envScope = capability.available ? input.environment : undefined;
   const wording = gitPlatformWording(setup.platform);
-  if (envScope !== undefined && envScope === wording.sharedSecrets?.environment) {
-    const key = { environment: envScope };
-    if (await setup.client.secretExists(setup.remote, RECOVERY_KEY_SECRET, key)) {
-      throw new OpsCrewError(
-        "PHASE_PRECONDITION",
-        `${setup.platform.displayName}'s deployment environment ${envScope} holds ${RECOVERY_KEY_SECRET}, and this environment's deploys would get it too. Nothing was stored.`,
-        { hint: "Add the environment under another name with `opscrew env add`." },
-      );
-    }
-  }
   // Where pushing the file runs nothing (Azure DevOps): the pipeline and what only it may use.
   const pipeline =
     setup.client.ensurePipeline === undefined
@@ -579,7 +568,7 @@ export async function publishPlatformChangeRequest(
  * logs, audits, or prints the key value (Constitution IV).
  */
 export async function storePlatformRecoveryKey(
-  deps: Pick<PhaseDeps, "approvals" | "audit" | "env" | "paths" | "redactor" | "reporter">,
+  deps: Pick<PhaseDeps, "approvals" | "audit" | "env" | "redactor" | "reporter">,
   setup: Pick<GitPlatformSetup, "platform" | "remote" | "client"> & { defaultBranch?: string },
   identity: string,
   phase?: PhaseName,

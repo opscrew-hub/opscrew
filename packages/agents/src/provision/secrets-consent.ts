@@ -6,7 +6,7 @@
 import type { ApprovalRequest } from "@opscrew/contracts";
 import { listText, OpsCrewError } from "@opscrew/core";
 import { gitPlatformByCicdProvider, gitPlatformWording } from "@opscrew/git-platforms";
-import { type DeployPlan, environmentsOf } from "@opscrew/plan-schema";
+import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import type { GitPlatformSetup } from "./git-platform";
 
@@ -29,11 +29,11 @@ export function asksSharedSecretsConsent(plan: Pick<DeployPlan, "cicd">): boolea
  * provision` with `--confirm` in a script; `--yes` never grants it. The approval gate records who
  * agreed and when. Then makes that environment when it is missing. Call it before storing any.
  * @returns the environment to store them in.
- * @throws OpsCrewError `PHASE_PRECONDITION` for a repository that isn't private, or when an
- *   environment of the app has the same name; `APPROVAL_REFUSED` when the user doesn't agree.
+ * @throws OpsCrewError `PHASE_PRECONDITION` for a repository that isn't private;
+ *   `APPROVAL_REFUSED` when the user doesn't agree.
  */
 export async function consentToSharedSecrets(
-  deps: Pick<PhaseDeps, "approvals" | "paths">,
+  deps: Pick<PhaseDeps, "approvals">,
   setup: Pick<GitPlatformSetup, "platform" | "remote" | "client">,
   input: { names: readonly string[]; purpose: string },
 ): Promise<string> {
@@ -49,17 +49,6 @@ export async function consentToSharedSecrets(
       "PHASE_PRECONDITION",
       `OpsCrew doesn't store ${names} in ${platform.displayName} for ${remote.fullPath}, because that repository isn't private. Nothing was stored.`,
       { hint: "Keep it on your computer, or make the repository private and run this again." },
-    );
-  }
-  // The deploys of an environment of the same name would get these secrets too.
-  const taken = (await environmentsOf(deps.paths.root)).find(
-    (name) => `opscrew-${name}` === environment,
-  );
-  if (taken !== undefined) {
-    throw new OpsCrewError(
-      "PHASE_PRECONDITION",
-      `The app's environment ${taken} already uses ${platform.displayName}'s deployment environment ${environment}, so its deploys would get ${names} too. Nothing was stored.`,
-      { hint: "Keep it on your computer instead." },
     );
   }
   const approval = await deps.approvals.request({

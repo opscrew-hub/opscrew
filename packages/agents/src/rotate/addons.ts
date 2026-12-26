@@ -19,7 +19,7 @@ import {
   usesDirectPlatformSecrets,
 } from "../provision/git-platform";
 import { requireNoCloudflareMove } from "../provision/guard";
-import { chooseDeployBranch, commitAndPropose } from "../provision/publish";
+import { chooseDeployBranch, commitAndPropose, type PullRequestGitHub } from "../provision/publish";
 import type { ProvisionServices } from "../provision/types";
 import { oldCommitsNote, rotateRecoveryKey } from "../secrets/copy";
 import { copyPath } from "../secrets/files";
@@ -148,7 +148,8 @@ export async function publishRotatedKey(
   const { git, repository, plan } = input;
   requireNoCloudflareMove(plan);
   const setup = "platform" in repository ? repository : undefined;
-  const github = "platform" in repository ? platformRepository(repository) : repository;
+  const github: PullRequestGitHub =
+    "platform" in repository ? platformRepository(repository) : repository;
   const noun = github.words?.noun ?? "pull request";
   const chosen = await chooseDeployBranch(deps, git, github, plan);
   const recordFile = credentialsRecordFile(deps.paths);

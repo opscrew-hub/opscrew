@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { FakeZone } from "@opscrew/connector-cloudflare/testing";
 import type { GitPlatformClient, SealedSecretSink } from "@opscrew/contracts";
@@ -12,14 +13,13 @@ import {
   findExecutable,
   generateAgeIdentity,
   OpsCrewError,
-  resolveProjectPaths,
   shortAgeRecipient,
 } from "@opscrew/core";
 import { fakeFetch, fakeSecret } from "@opscrew/core/testing";
 import { EDGE_PROVIDERS } from "@opscrew/edge-providers";
 import { GIT_PLATFORMS, gitPlatform } from "@opscrew/git-platforms";
 import { gitlabEnvironmentName, usesSharedOriginHeader } from "@opscrew/iac-templates";
-import { DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
+import { DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { FAKE_SOPS, FakeSops } from "../secrets/__fixtures__/fake-sops";
 import { provisionedFiles, writeLocal } from "../secrets/__fixtures__/world";
@@ -2218,7 +2218,7 @@ describe.skipIf(!findExecutable("git"))("the recovery copy on Azure DevOps and B
       },
       hasStagedChanges: async () => false,
     } as unknown as Parameters<typeof publishPlatformDeployment>[1]["git"];
-    const keyFile = join(project.root, ".home-opscrew", "recovery-key.txt");
+    const keyFile = join(await mkdtemp(join(tmpdir(), "opscrew-key-")), "recovery-key.txt");
     const error = await publishPlatformDeployment(deps, {
       git,
       setup: platformSetup(id, calls, {
@@ -2368,27 +2368,10 @@ describe.skipIf(!findExecutable("git"))("the recovery copy on Azure DevOps and B
 });
 
 describe("the consent to store secrets everyone who can push can read", () => {
-  const ask = async (
-    options: { approve?: boolean; client?: Record<string, unknown>; environment?: string } = {},
-  ) => {
+  const ask = async (options: { approve?: boolean; client?: Record<string, unknown> } = {}) => {
     const calls: string[] = [];
     const handler = new ScriptedApprovalHandler(() => options.approve ?? true);
     const deps = await createTestPhaseDeps({ approvalHandler: handler });
-    if (options.environment !== undefined) {
-      await mkdir(dirname(deps.paths.files.plan), { recursive: true });
-      await writeArtifact("plan", deps.paths.files.plan, platformPlan("bitbucket"));
-      const plan = platformPlan("bitbucket");
-      const paths = resolveProjectPaths(deps.paths.root, {
-        env: deps.env,
-        environment: options.environment,
-      });
-      await mkdir(dirname(paths.files.plan), { recursive: true });
-      await writeArtifact(
-        "plan",
-        paths.files.plan,
-        DeployPlanSchema.parse({ ...plan, environment: { name: options.environment } }),
-      );
-    }
     const asked = consentToSharedSecrets(deps, platformSetup("bitbucket", calls, options.client), {
       names: ["HCLOUD_TOKEN"],
       purpose: "Jobs reach the provider with it.",
@@ -2424,28 +2407,6 @@ describe("the consent to store secrets everyone who can push can read", () => {
     expect(r).toMatchObject({ error: { code: "PHASE_PRECONDITION" } });
     expect(r.requests).toEqual([]);
     expect(r.calls).toEqual([]);
-  });
-
-  it("isn't asked when the deploys of an environment named cloud would get the secrets too", async () => {
-    const r = await ask({ environment: "cloud" });
-    expect(r).toMatchObject({
-      error: { code: "PHASE_PRECONDITION", message: expect.stringContaining("environment cloud") },
-    });
-    expect(r.requests).toEqual([]);
-  });
-
-  it("keeps deploy secrets out of the environment that holds the recovery key", async () => {
-    const calls: string[] = [];
-    const deps = await createTestPhaseDeps();
-    await expect(
-      setPlatformDeploySecrets(
-        deps,
-        platformSetup("bitbucket", calls, { secretExists: async () => true }),
-        platformPlan("bitbucket"),
-        { environment: "opscrew-cloud", secrets: { OPSCREW_HOST: "198.51.100.10" } },
-      ),
-    ).rejects.toMatchObject({ code: "PHASE_PRECONDITION" });
-    expect(calls).toEqual([]);
   });
 });
 
