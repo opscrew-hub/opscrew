@@ -280,12 +280,13 @@ export function renderGitLabPipeline(plan: DeployPlan, ctx: RuntimeContext): Ren
     },
   };
 
+  // A project's own limit is an hour by default, as the release command's.
+  const releaseTimeout = plan.app.releaseCommand === undefined ? {} : { timeout: "2 hours" };
   const deployJob: Record<string, unknown> = {
     stage: "deploy",
     ...sshMachine,
     needs: [{ job: jobId("build"), artifacts: true }],
-    // A project's own limit is an hour by default, as the release command's.
-    ...(plan.app.releaseCommand === undefined ? {} : { timeout: "2 hours" }),
+    ...releaseTimeout,
     resource_group: `opscrew-${app}`,
     environment: {
       name: envName,
@@ -436,6 +437,7 @@ export function renderGitLabPipeline(plan: DeployPlan, ctx: RuntimeContext): Ren
       stage: "deploy",
       image: IMAGES.dockerCli.ref,
       services: [IMAGES.dockerDind.ref],
+      ...releaseTimeout,
       variables: { DOCKER_TLS_CERTDIR: "/certs" },
       rules: [CLOUD_JOB_SKIP, { if: mrGuard }],
       environment: {
