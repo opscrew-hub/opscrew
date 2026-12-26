@@ -1395,6 +1395,8 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
             out[key] = { ...metric, enum: [...metric.enum, "request_latency_ms"] };
             continue;
           }
+          // Feature 109: the app's own client for Google Cloud Storage.
+          if (key === "googleStorage" && "objectStorage" in node) continue;
           // Issue #540: what the user chose with `--set`, which a cloud's target keeps.
           if (key === "choices" && "preset" in node && "pins" in node) continue;
           // Issue #617: how a folder is copied, a companion's shared memory, a new copy's time.

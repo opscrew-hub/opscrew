@@ -55,6 +55,11 @@ export const GCP_UNIT_RATES_USD = {
   secretManagerMonthly: 0.5,
   cloudLoggingMonthly: 1,
   globalAlbMonthly: 18,
+  /** Cloud Storage's Standard class in one region, its requests, and traffic to the internet. */
+  storageGbMonthly: 0.02,
+  storagePerThousandWrites: 0.005,
+  storagePerThousandReads: 0.0004,
+  egressPerGb: 0.12,
   cloudNatMonthly: 32,
   /** A worker pool's CPU and GB of memory, a second: https://cloud.google.com/run/pricing */
   workerCpuSecond: 0.000011244,

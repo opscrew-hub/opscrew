@@ -146,6 +146,58 @@ describe("the object storage questions (FR-1316a)", () => {
     expect(earlier.map((q) => q.default)).toEqual([false, "garage"]);
   });
 
+  it("offer the cloud's own bucket on AWS, and no storage elsewhere (109)", () => {
+    const aws = makeRequirements({ provider: "aws" });
+    const [bucket, ...rest] = buildComponentQuestions(s3(), aws);
+    expect(rest).toEqual([]);
+    expect(bucket).toMatchObject({ id: "keepExternalServices.s3", default: false });
+    expect(bucket?.help).toMatch(/No.*private bucket.*AWS.*signs in.*no key/);
+    // One the app uses already stays by default.
+    const [keep] = buildComponentQuestions(
+      s3([{ kind: "s3", variable: "S3_ENDPOINT", provider: "Cloudflare R2" }]),
+      aws,
+    );
+    expect(keep?.default).toBe(true);
+    // And one of an app that may run already, or that its own values name.
+    const [runs] = buildComponentQuestions(s3(), aws, new Map(), true);
+    expect(runs?.default).toBe(true);
+    expect(runs?.help).toMatch(
+      /new.*empty.*right after.*provision.*copy.*then deploy.*once more.*without overwriting/i,
+    );
+    expect(runs?.help).not.toMatch(/from the next deploy/i);
+    const minio = s3();
+    minio.objectStorage = { client: "minio", presignedUploads: false, variables: [] };
+    expect(buildComponentQuestions(minio, aws)[0]?.default).toBe(true);
+    const chosen = makeRequirements({ provider: "aws", keepExternalServices: { s3: true } });
+    expect(buildComponentQuestions(s3(), chosen)[0]?.default).toBe(true);
+    expect(storageAnswerText({ ...aws, keepExternalServices: { s3: false } })).toBe(
+      "a new private bucket on AWS",
+    );
+  });
+
+  it("offer Google Cloud's bucket for either client, and say how the app signs in (109)", () => {
+    const gcp = makeRequirements({ provider: "gcp" });
+    const [s3Client, ...rest] = buildComponentQuestions(s3(), gcp);
+    expect(rest).toEqual([]);
+    expect(s3Client).toMatchObject({ id: "keepExternalServices.s3", default: false });
+    expect(s3Client?.help).toMatch(/private bucket.*Google Cloud.*key.*Secret Manager/);
+    const { objectStorage: _none, ...facts } = s3();
+    const google = {
+      ...facts,
+      googleStorage: {
+        client: "@google-cloud/storage",
+        presignedUploads: false,
+        signsLinks: false,
+        variables: ["GCS_BUCKET"],
+      },
+    };
+    expect(buildComponentQuestions(google, gcp)[0]?.help).toMatch(
+      /@google-cloud\/storage.*signs in.*no key/,
+    );
+    // It is no S3 client: nowhere else is there a bucket for it.
+    expect(buildComponentQuestions(google, makeRequirements({ provider: "aws" }))).toEqual([]);
+  });
+
   it("name the known host the app stores its files at", () => {
     const amazon = s3([{ kind: "s3", variable: "S3_ENDPOINT", provider: "Amazon S3" }]);
     const [keep] = buildComponentQuestions(amazon, makeRequirements());
@@ -239,6 +291,34 @@ describe("the object storage questions (FR-1316a)", () => {
     await runDesign(deps, { catalog: euCatalog() });
     expect(await readFile(deps.paths.files.plan, "utf8")).toBe(before);
   });
+
+  it.each(["aws", "gcp"])(
+    "keep a deployed app's storage on %s when the user only presses Enter (109)",
+    async (provider) => {
+      const deps = await withFacts(s3());
+      await runInterview(deps, { answers: { ...ANSWERS, "keepExternalServices.s3": true } });
+      await runDesign(deps, { catalog: euCatalog() });
+      const plan = await readArtifact("plan", deps.paths.files.plan);
+      await writeArtifact("plan", deps.paths.files.plan, {
+        ...plan,
+        deployment: { ...plan.deployment, lastApplyAt: "2026-12-20T00:00:00.000Z" },
+      });
+      const requirements = await readArtifact("requirements", deps.paths.files.requirements);
+      await writeArtifact("requirements", deps.paths.files.requirements, {
+        ...requirements,
+        keepExternalServices: {},
+      });
+      let defaults: unknown[] = [];
+      await runInterview(deps, {
+        answers: { ...ANSWERS, provider },
+        askComponents: async (questions) => {
+          defaults = questions.map((q) => q.default);
+          return Object.fromEntries(questions.map((q) => [q.id, q.default]));
+        },
+      });
+      expect(defaults).toEqual([true]);
+    },
+  );
 
   it("default to where the plan's bucket is, so accepting the defaults never moves it", async () => {
     const deps = await withFacts(s3());

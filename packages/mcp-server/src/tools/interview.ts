@@ -8,6 +8,7 @@ import {
   buildQuestions,
   buildServerQuestions,
   CHECK_PORTAINER_CERTIFICATE,
+  COPY_ORDER,
   type ConfirmPortainerCertificate,
   componentAnswerLines,
   createPortainerAccess,
@@ -145,8 +146,7 @@ const ANSWER_HELP: Record<string, string> = {
   domain: "Domain name, for example app.example.com.",
   dnsProvider:
     "DNS provider (a choice value from the question). Skip if the user leaves domain empty.",
-  keepExternalServices:
-    "Not answered as one value: answer each hosted service of componentQuestions as keepExternalServices.<kind>, true to keep it where it is hosted, false to let OpsCrew run one on the server. An unanswered hosted service is kept. keepExternalServices.s3: false lets OpsCrew create a bucket for the app's files; true or no answer keeps the storage the app uses now, and no bucket is planned.",
+  keepExternalServices: `Not answered as one value: answer each hosted service of componentQuestions as keepExternalServices.<kind>, true to keep it where it is hosted, false to let OpsCrew run one on the server. An unanswered hosted service is kept. keepExternalServices.s3: false lets OpsCrew create a bucket for the app's files; true keeps the storage the app uses now, and no bucket is planned; so does no answer, except on AWS and Google Cloud, where a new app that names no storage of its own gets a private bucket. With false on AWS or Google Cloud, a deployed app looks for its files in a new, empty bucket, and new copies of the version that runs may do so right after opscrew provision: tell the user to ${COPY_ORDER}.`,
   objectStorage:
     'Where OpsCrew creates the bucket when keepExternalServices.s3 is false: one of the choices of the objectStorage component question ("garage", "hetzner", "digitalocean" or "r2", as offered where the app runs). Without it, design picks the cheapest offer, but never Garage on a cloud server.',
   workerCommands:
@@ -518,7 +518,7 @@ export function registerInterviewTools(
           "",
           ...(componentQuestions.length > 0
             ? [
-                "Also ask these about the app's components and pass them under their answer ids (keepExternalServices.<kind>: true keeps the hosted service, false lets OpsCrew run one on the server; keepExternalServices.s3: false lets OpsCrew create a bucket for the app's files, and objectStorage says where, from the choices offered for the provider the user picks; workerCommands.<worker>: the command that starts the worker). Never replace the app's storage unasked: without an answer it is kept.",
+                `Also ask these about the app's components and pass them under their answer ids (keepExternalServices.<kind>: true keeps the hosted service, false lets OpsCrew run one on the server; keepExternalServices.s3: false lets OpsCrew create a bucket for the app's files, and objectStorage says where, from the choices offered for the provider the user picks; workerCommands.<worker>: the command that starts the worker). Never replace the app's storage unasked: without an answer it is kept. On AWS and Google Cloud OpsCrew asks for no objectStorage, and a new app that names no storage gets a private bucket without an answer. With false there, a deployed app looks for its files in a new, empty bucket, and new copies of the version that runs may do so right after opscrew provision: tell the user to ${COPY_ORDER}.`,
                 "",
                 ...componentQuestions.map(renderQuestion),
                 "",

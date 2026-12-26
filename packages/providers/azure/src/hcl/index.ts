@@ -92,6 +92,8 @@ export interface RenderAzureHclContext {
   readonly filesImage?: string;
   /** The rules already on the bucket (the contract's `fileRules`). */
   readonly fileRules?: ManagedCloudFileRules;
+  /** The app's bucket that is there already (the contract's `keptBucket`). */
+  readonly keptBucket?: string;
   /** What the state holds (the contract's `stateResources`). */
   readonly stateResources?: readonly string[];
   /** The database the app has already (the contract's `deployedDatabase`). */
@@ -339,7 +341,22 @@ locals {
   unique = substr(sha256("${"$"}{lower(data.azurerm_client_config.current.subscription_id)}/${hclString(`${ctx.appName}/${ctx.environment}`).slice(1, -1)}"), 0, 8)
 }
 
-resource "azurerm_resource_group" "app" {
+${
+  ctx.keptBucket === undefined
+    ? ""
+    : `# The app's storage account from before is still there, with its files, in its resource group.
+import {
+  to = azurerm_resource_group.app
+  id = "/subscriptions/${"$"}{data.azurerm_client_config.current.subscription_id}/resourceGroups/${rgName}"
+}
+
+import {
+  to = azurerm_storage_account.app
+  id = "/subscriptions/${"$"}{data.azurerm_client_config.current.subscription_id}/resourceGroups/${rgName}/providers/Microsoft.Storage/storageAccounts/${ctx.keptBucket}"
+}
+
+`
+}resource "azurerm_resource_group" "app" {
   name     = ${hclString(rgName)}
   location = var.location
 

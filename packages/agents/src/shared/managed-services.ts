@@ -12,6 +12,7 @@ import {
   type ProjectFacts,
 } from "@opscrew/plan-schema";
 import { splitSettingOf } from "./app-env";
+import { MANAGED_BUCKET } from "./cloud-bucket";
 
 /** The services' names, which stand for their hosts until the infrastructure is there. */
 export const MANAGED_DATABASE = "database";
@@ -59,8 +60,10 @@ export function managedPlanServices(
   ];
 }
 
-/** Where the cloud's database and cache are, from the infrastructure's outputs. */
+/** Where the cloud's database, cache and bucket are, from the infrastructure's outputs. */
 export interface ManagedAddresses {
+  /** The name of the bucket for the app's files. */
+  bucket?: string;
   database?: { host: string; port: string; name: string; user: string; instance: string };
   cache?: { host: string; port: string; password?: string };
 }
@@ -88,7 +91,11 @@ export function managedAddresses(outputs: Readonly<Record<string, unknown>>): Ma
       ? (part as { [K in keyof T]: string })
       : undefined;
   const [db, redis] = [whole(database), whole(cache)];
+  const { files } = outputs;
+  const bucket =
+    typeof files === "object" && files !== null && "bucket" in files ? files.bucket : undefined;
   return {
+    ...(typeof bucket === "string" && bucket !== "" ? { bucket } : {}),
     ...(db === undefined ? {} : { database: db }),
     ...(redis === undefined ? {} : { cache: redis }),
   };
@@ -224,8 +231,8 @@ export interface ManagedAddressRules {
 const URL_PARTS = /^([a-z][a-z0-9+.-]*):\/\/(?:([^:@/]*)(?::([^@/]*))?@)?([^:/?#]+)(?::\d+)?/i;
 
 /**
- * `value` of the variable `name` with the stand-ins replaced by where the database, the cache and
- * the app are; `undefined` while the one it needs isn't known, and `null` for a password that the
+ * `value` of the variable `name` with the stand-ins replaced by where the database, the cache, the
+ * bucket and the app are; `undefined` while the one it needs isn't known, and `null` for a password that the
  * cloud's cache doesn't have.
  */
 export function atManagedAddress(
@@ -241,6 +248,7 @@ export function atManagedAddress(
       .replaceAll(`http://${MANAGED_APP_HOST}`, origin)
       .replaceAll(MANAGED_APP_HOST, hostname);
   }
+  if (value === MANAGED_BUCKET) return at.bucket;
   const { database, cache } = at;
   const url = URL_PARTS.exec(value);
   const [, scheme = "", , password = "", host] = url ?? [];
