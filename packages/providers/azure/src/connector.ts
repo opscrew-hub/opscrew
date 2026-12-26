@@ -876,6 +876,14 @@ export function createAzureConnector(deps: ManagedCloudConnectorDeps): ManagedCl
     redactor: deps.redactor,
   };
 
+  const stopTools = {
+    arm: armRequest,
+    refused,
+    finished,
+    sleep,
+    webApp: (app: ManagedRunningApp) => uniqueNames(app.appName, app.environment).webApp,
+  };
+
   return {
     async verifyCredentials() {
       try {
@@ -1304,8 +1312,8 @@ export function createAzureConnector(deps: ManagedCloudConnectorDeps): ManagedCl
         input,
       ),
 
-    stopApp: (input) => stopAzureApp({ arm: armRequest, refused, finished, sleep }, input),
-    startApp: (input) => startAzureApp({ arm: armRequest, refused, finished, sleep }, input),
+    stopApp: (input) => stopAzureApp(stopTools, input),
+    startApp: (input) => startAzureApp(stopTools, input),
 
     startDumpUpload: (input) => startAzureDumpUpload(dumpTools, input),
     openDump: (input) => openAzureDump(dumpTools, input),
