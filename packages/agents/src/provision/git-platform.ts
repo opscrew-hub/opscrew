@@ -21,7 +21,6 @@ import {
 } from "@opscrew/core";
 import { gitPlatformByCicdProvider, gitPlatformWording } from "@opscrew/git-platforms";
 import {
-  bitbucketEnvironmentName,
   DEPLOY_SECRETS,
   deploySecretName,
   deploySecretNamesFor,
@@ -32,17 +31,6 @@ import {
   REGISTRY_USER_SECRET,
   type RenderedFile,
 } from "@opscrew/iac-templates";
-
-/**
- * The deployment environment name OpsCrew manages on the plan's non-GitHub git platform:
- * Bitbucket uses `opscrew-<env>` so OpsCrew never adopts a user-created environment; other
- * platforms use `gitlabEnvironmentName`.
- */
-export function platformEnvironmentName(plan: DeployPlan): string {
-  return plan.cicd.provider === "bitbucket-pipelines"
-    ? bitbucketEnvironmentName(plan)
-    : gitlabEnvironmentName(plan);
-}
 
 import {
   type DeployPlan,
@@ -59,6 +47,7 @@ import { consumeApprovedArtifacts, writePlanIfChanged } from "../shared";
 import { gitPlatformConnectorFor, requirePlanRemote } from "../shared/git-platform";
 import { trackedFiles } from "../shared/github";
 import { recordStoredValues } from "../values/record";
+import { platformEnvironmentName } from "./platform-environment";
 import {
   DEPLOY_SETUP_BRANCH,
   deploySetupPullRequestBody,

@@ -360,7 +360,6 @@ import { setupThirdPartyEdge } from "./edge-origin-token";
 import { dataEncryptionStep, refuseDataVolumeDeletion } from "./encryption-step";
 import { applyCloudGameAgent, committedHasGameAgent } from "./game-agent";
 import {
-  platformEnvironmentName,
   publishPlatformDeployment,
   registryLoginSecrets,
   removeGitHubWorkflow,
@@ -449,6 +448,7 @@ import {
 import { plannedImports } from "./plan-json";
 import { planAfterInfrastructure } from "./plan-only";
 import { follows, planStep, type Unplanned } from "./plan-steps";
+import { platformEnvironmentName } from "./platform-environment";
 import { poolDeletionFile } from "./pool-from-here";
 import { preparePool } from "./pool-install";
 import {

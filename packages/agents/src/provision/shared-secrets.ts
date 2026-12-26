@@ -28,15 +28,15 @@ import { type AppEnvironmentPlan, environmentText, othersOf, selfOf } from "../a
 import { nameSource } from "../apps/secret-names";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
-import { hasDeployment } from "../shared";
 import {
   type DatedRepository,
   keptSecretDate,
   readSecretDates,
   type SecretDates,
 } from "../shared/secret-dates";
+import { hasDeployment } from "../shared/server-address";
 import { type AgentGitHub, agentTokenPlaces } from "./agent";
-import { platformEnvironmentName } from "./git-platform";
+import { platformEnvironmentName } from "./platform-environment";
 import {
   placementChecked,
   readSecretsRecord,
@@ -45,7 +45,7 @@ import {
 } from "./secrets";
 
 /** Where a repository's deploy secrets are: GitHub's `owner` and `repo`, another host's full path. */
-type SecretRepository = DatedRepository | string;
+type SecretRepository = Pick<DatedRepository, "owner" | "repo"> | string;
 
 /** The build values, repository secrets on GitHub also beside a GitHub environment. */
 const BUILD_VALUES: readonly string[] = [DEPLOY_SECRETS.buildEnv, DEPLOY_SECRETS.buildSecrets];
@@ -204,7 +204,7 @@ async function stopSharedPlace<P extends SecretPlace>(
     placeOf: (plan: DeployPlan) => string | undefined;
     state: string;
     /** The other app's secret at `place` holds another value, as far as its `dates` say. */
-    differs: (place: P, dates: SecretDates) => boolean;
+    differs: (place: P, dates: SecretDates | undefined) => boolean;
   },
 ): Promise<void> {
   for (const { other, paths, stored, read } of await othersSecrets(
