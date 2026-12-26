@@ -38,6 +38,8 @@ const MAX_ENV_VALUE_BYTES = 64 * 1024;
 const INSPECT_TIMEOUT_MS = 30_000;
 const LOGS_TIMEOUT_MS = 60_000;
 const DEPLOY_TIMEOUT_MS = 5 * 60_000;
+/** How often a deploy is sent while Swarm refuses it as "update out of sequence". */
+const DEPLOY_TRIES = 5;
 
 const SECTION_SWARM = "---OPSCREW_SWARM_INFO---";
 const SECTION_STACKS = "---OPSCREW_SWARM_STACKS---";
@@ -50,6 +52,16 @@ const CONFIG_PATH_RE = /^configs\/[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
 /** Exit status of a script whose server is no longer an active manager of the plan's Swarm. */
 const NOT_THE_PLANS_SWARM = 3;
+/** Exit status of a script that found another deploy of the app at work ({@link TURN_GUARD}). */
+const ANOTHER_DEPLOY = 4;
+/** Exit status of a script that would stop a release command another deploy started. */
+const RELEASE_RUNS = 5;
+/** Exit status of a script that never got the lock ({@link TURN_LOCK}). */
+const LOCKED = 6;
+/** How long a script waits for that lock, well within what SSH gives it. */
+const LOCK_SECONDS = 60;
+/** The line that ends the values on a deploy's input; no variable has such a name. */
+const VALUES_END = ".";
 
 /**
  * The first lines of every script that changes the Swarm: it goes on only while this server is an
@@ -63,11 +75,86 @@ if [ "$_swarm" != "active true $CLUSTER_ID" ]; then
 fi
 `;
 
+/** The Go template that prints a service's environment variable `name`, one without `=` in it. */
+const variable = (name: "OPSCREW_RUN" | "OPSCREW_RELEASE") =>
+  `{{range .Spec.TaskTemplate.ContainerSpec.Env}}{{$pair := split . "="}}{{if eq (index $pair 0) "${name}"}}{{index $pair 1}}{{end}}{{end}}`;
+
+/**
+ * The SHA-256 of the task settings on its input, the same for a service and its tasks: Docker shows
+ * a service with the defaults its file left out (Docker's `InterpolateService`) and a task without
+ * them, so they are left out here.
+ */
+const DIGEST = `
+_digest() {
+  sed -e 's/,"StopGracePeriod":10000000000//' -e 's/,"DNSConfig":{}//' -e 's/,"Resources":{}//' -e 's/,"Delay":5000000000//' -e 's/,"RestartPolicy":{"Condition":"any","MaxAttempts":0}//' -e 's/,"Placement":{}//' -e 's/,"Runtime":"container"//' | sha256sum | cut -d ' ' -f 1
+}
+`;
+
+/**
+ * Goes on only while it is this deploy's turn (#619): the highest `OPSCREW_RUN` of the stack is
+ * `LAST_RUN`, and, before the deploy's first change (`STARTED` is `false`), no release command of
+ * another deploy runs or is about to, which any new stack file would stop halfway: a `release` that
+ * holds the command counts as running until a task of its present settings has ended, unless it was
+ * scaled to none. Read-only; the values it looks at stay on the manager, and a read that fails stops
+ * the script.
+ */
+const TURN_GUARD = `${DIGEST}
+_ids="$(docker service ls --quiet --filter "label=com.docker.stack.namespace=$STACK_NAME")"
+_last=0
+for _id in $_ids; do
+  _run="$(docker service inspect --format '${variable("OPSCREW_RUN")}' "$_id")"
+  case "$_run" in "" | *[!0-9]*) ;; *) [ "$_run" -le "$_last" ] || _last="$_run" ;; esac
+done
+if [ "$STARTED" = false ]; then
+  for _id in $_ids; do
+    _release="$(docker service inspect --format '${variable("OPSCREW_RELEASE")}' "$_id")"
+    [ "$_release" = run ] || continue
+    _tasks="$(docker service ps --format '{{.DesiredState}} {{.CurrentState}}' "$_id")"
+    if printf '%s\\n' "$_tasks" | grep -Eq '^(Running|Ready|Accepted) (New|Pending|Assigned|Accepted|Ready|Preparing|Starting|Running)( |$)'; then
+      exit ${RELEASE_RUNS}
+    fi
+    _copies="$(docker service inspect --format '{{.Spec.Mode.Replicated.Replicas}}' "$_id")"
+    [ "$_copies" != 0 ] || continue
+    _spec="$(docker service inspect --format '{{json .Spec.TaskTemplate}}' "$_id")"
+    _spec="$(printf '%s\\n' "$_spec" | _digest)"
+    _over=false
+    _tasks="$(docker service ps --quiet --no-trunc "$_id")"
+    for _task in $_tasks; do
+      _made="$(docker inspect --type task --format '{{json .Spec}}' "$_task")"
+      _made="$(printf '%s\\n' "$_made" | _digest)"
+      [ "$_made" != "$_spec" ] || _over=true
+    done
+    [ "$_over" = true ] || exit ${RELEASE_RUNS}
+  done
+fi
+[ "$_last" = "$LAST_RUN" ] || exit ${ANOTHER_DEPLOY}
+`;
+
+/** The file beside the stack file that {@link TURN_LOCK} locks. */
+const LOCK_NAME = ".swarm.lock";
+
+/**
+ * Lets one script of the app at a time look whose turn it is and change its stack. It gives up
+ * after {@link LOCK_SECONDS}: one that waited on would change the stack after its user was told that
+ * it failed. Asked again each second, since BusyBox's `flock` knows no time limit.
+ */
+const TURN_LOCK = `
+if command -v flock > /dev/null 2>&1; then
+  exec 9> "$LOCK_FILE"
+  _tries=${LOCK_SECONDS}
+  until flock -n 9; do
+    [ "$_tries" -gt 0 ] || exit ${LOCKED}
+    _tries=$((_tries - 1))
+    sleep 1
+  done
+fi
+`;
+
 /**
  * Names a stack's value may not have over SSH, compared whatever their case: what the deploy's
  * shell, the Docker CLI or its Go runtime read (another Docker daemon, other programs or libraries,
- * another way to split the input, a proxy or certificate authorities for the registry), and the
- * deploy script's own variables.
+ * another way to split the input, a proxy or certificate authorities for the registry), and every
+ * variable the deploy script itself uses from its first value on, which a test compares.
  */
 const HIJACKING_NAMES = new Set([
   "PATH",
@@ -93,6 +180,9 @@ const HIJACKING_NAMES = new Set([
   "_K",
   "_B64",
   "_V",
+  "_WHOLE",
+  "_TRY",
+  "_OUT",
 ]);
 const HIJACKING_PREFIXES = ["DOCKER_", "LD_"];
 
@@ -413,6 +503,277 @@ docker service inspect --format '{"name":{{json .Spec.Name}},"env":{{json .Spec.
   );
 }
 
+/**
+ * Whether the manager can read `image` (`<name>@sha256:…`) in its registry, with the registry login
+ * the SSH user's Docker has there, which the deploy hands on to the nodes (`--with-registry-auth`):
+ * `denied` when the registry refuses it, `missing` when it has no such image, `unknown` when the
+ * manager couldn't ask (no network, an old Docker). Pulls nothing and shows none of Docker's output.
+ */
+export async function swarmImageAccess(
+  remote: RemoteExec,
+  image: string,
+): Promise<"ok" | "denied" | "missing" | "unknown"> {
+  const script = buildScript(
+    "swarm-image-access",
+    { IMAGE: image },
+    `
+if out="$(docker manifest inspect "$IMAGE" 2>&1 >/dev/null)"; then
+  echo ok
+else
+  case "$out" in
+    *denied* | *unauthorized* | *"authentication required"* | *"no basic auth credentials"* | *orbidden*) echo denied ;;
+    *"no such manifest"* | *"manifest unknown"* | *"not found"*) echo missing ;;
+    *) echo unknown ;;
+  esac
+fi
+`,
+  );
+  const result = await remote.run(`sh -c ${shellQuote(script)}`, { timeoutMs: INSPECT_TIMEOUT_MS });
+  const answer = result.timedOut || result.exitCode !== 0 ? "" : result.stdout.trim();
+  return answer === "ok" || answer === "denied" || answer === "missing" ? answer : "unknown";
+}
+
+/** What one service of a stack runs, and how Swarm's last update of it went. */
+export interface SwarmServiceVersion {
+  /** `<stack>_<service>`. */
+  name: string;
+  /** The image it is set to now, with its digest: the earlier one again once Swarm went back. */
+  image: string;
+  /** Swarm's `UpdateStatus.State` (`completed`, `updating`, `paused`, `rollback_completed`, …); absent before its first update. */
+  update?: string;
+}
+
+const SwarmServiceVersionSchema = z.object({
+  name: z.string().min(1),
+  image: z.string().min(1),
+  update: z.string(),
+});
+
+/** What a service of a stack keeps from one deploy to the next: whether it runs, and its volumes. */
+export interface SwarmServiceUse {
+  /** `<stack>_<service>`. */
+  name: string;
+  image: string;
+  /** Whether it should have a task: not one that was scaled to 0. */
+  runs: boolean;
+  /** The Docker volumes it writes to. */
+  writes: string[];
+  /** The names of its own labels, without Docker's. */
+  labels: string[];
+}
+
+const SwarmServiceUseSchema = z.object({
+  name: z.string().min(1),
+  image: z.string().min(1),
+  replicas: z.number().int().nonnegative().nullable(),
+  writes: z.string(),
+  labels: z.string(),
+});
+
+/** {@link SwarmServiceUse} of each service of the stack `stack`, strictly read-only. */
+export async function swarmServiceUses(
+  remote: RemoteExec,
+  stack: string,
+): Promise<SwarmServiceUse[]> {
+  const script = buildScript(
+    "swarm-uses",
+    { STACK: stack },
+    `
+ids="$(docker service ls --quiet --filter "label=com.docker.stack.namespace=$STACK")"
+[ -n "$ids" ] || exit 0
+docker service inspect --format '{"name":{{json .Spec.Name}},"image":{{json .Spec.TaskTemplate.ContainerSpec.Image}},"replicas":{{if .Spec.Mode.Replicated}}{{json .Spec.Mode.Replicated.Replicas}}{{else}}null{{end}},"writes":"{{range .Spec.TaskTemplate.ContainerSpec.Mounts}}{{if and (eq .Type "volume") (not .ReadOnly)}}{{.Source}} {{end}}{{end}}","labels":"{{range $name, $value := .Spec.Labels}}{{$name}} {{end}}"}' $ids
+`,
+  );
+  const result = await remote.run(`sh -c ${shellQuote(script)}`, { timeoutMs: INSPECT_TIMEOUT_MS });
+  const words = (text: string) => text.split(" ").filter((word) => word !== "");
+  try {
+    if (result.timedOut || result.exitCode !== 0) throw new Error("not read");
+    return result.stdout
+      .split(/\r?\n/)
+      .filter((line) => line.trim() !== "")
+      .map((line) => {
+        const { name, image, replicas, writes, labels } = SwarmServiceUseSchema.parse(
+          JSON.parse(line),
+        );
+        return {
+          name,
+          image,
+          runs: replicas !== 0,
+          writes: words(writes),
+          labels: words(labels).filter((label) => !label.startsWith("com.docker.")),
+        };
+      });
+  } catch {
+    throw new OpsCrewError(
+      "COMMAND_FAILED",
+      "OpsCrew could not read which of the app's Docker Swarm services run and which volumes they use. Nothing was changed.",
+      { hint: "Check SSH connectivity and that the login can run `docker service inspect`." },
+    );
+  }
+}
+
+/** The image and the last update's state of each service of the stack `stack`, strictly read-only. */
+export async function swarmServiceVersions(
+  remote: RemoteExec,
+  stack: string,
+): Promise<SwarmServiceVersion[]> {
+  const script = buildScript(
+    "swarm-versions",
+    { STACK: stack },
+    `
+ids="$(docker service ls --quiet --filter "label=com.docker.stack.namespace=$STACK")"
+[ -n "$ids" ] || exit 0
+docker service inspect --format '{"name":{{json .Spec.Name}},"image":{{json .Spec.TaskTemplate.ContainerSpec.Image}},"update":"{{if .UpdateStatus}}{{.UpdateStatus.State}}{{end}}"}' $ids
+`,
+  );
+  const result = await remote.run(`sh -c ${shellQuote(script)}`, { timeoutMs: INSPECT_TIMEOUT_MS });
+  try {
+    if (result.timedOut || result.exitCode !== 0) throw new Error("not read");
+    return result.stdout
+      .split(/\r?\n/)
+      .filter((line) => line.trim() !== "")
+      .map((line) => {
+        const { name, image, update } = SwarmServiceVersionSchema.parse(JSON.parse(line));
+        return { name, image, ...(update === "" ? {} : { update }) };
+      });
+  } catch {
+    throw new OpsCrewError(
+      "COMMAND_FAILED",
+      "OpsCrew could not read which version the app's Docker Swarm services run. Nothing was changed.",
+      { hint: "Check SSH connectivity and that the login can run `docker service inspect`." },
+    );
+  }
+}
+
+/** One task of a service: a container Swarm made for it, on any node. */
+export interface SwarmTask {
+  id: string;
+  /** Swarm's `Status.State`: `running` only once its health check passed, `complete`, `failed`, … */
+  state: string;
+  /** The command's exit code, once it ended. */
+  exitCode?: number;
+  /** What Docker says of a task that didn't start or failed. */
+  error?: string;
+  /** Whether it was made from the service's settings as they are now, not from earlier ones. */
+  current: boolean;
+}
+
+/** How one service of a stack is doing. */
+export interface SwarmServiceState {
+  /** `<stack>_<service>`. */
+  name: string;
+  /** The tasks it should have. */
+  replicas: number;
+  /** Swarm's `UpdateStatus.State`; absent before its first update. */
+  update?: string;
+  /** Its `OPSCREW_RUN`, for a service that runs once per deploy. */
+  run?: string;
+  /** Its `OPSCREW_RELEASE`: `run` while it holds the release command, `skip` at rest. */
+  release?: string;
+  tasks: SwarmTask[];
+}
+
+const SwarmServiceStateSchema = z.object({
+  name: z.string().min(1),
+  replicas: z.number().int().nonnegative().nullable(),
+  update: z.string(),
+  run: z.string(),
+  release: z.string(),
+});
+const SwarmTaskSchema = z.object({
+  id: z.string().regex(/^[a-z0-9]{25}$/),
+  state: z.string().min(1),
+  exit: z.number().int().nullable(),
+  error: z.string(),
+});
+
+/**
+ * The state of each service of the stack `stack` and of its tasks, strictly read-only; `undefined`
+ * when the manager gave no whole answer, as when a task went while it was read. A task's and its
+ * service's settings are compared by their SHA-256, made on the manager: no value of them leaves
+ * it but the run number and whether `release` is at rest.
+ */
+export async function swarmStackState(
+  remote: RemoteExec,
+  stack: string,
+): Promise<SwarmServiceState[] | undefined> {
+  const script = buildScript(
+    "swarm-state",
+    { STACK: stack },
+    `${DIGEST}
+for _id in $(docker service ls --quiet --filter "label=com.docker.stack.namespace=$STACK"); do
+  printf 'service '
+  docker service inspect --format '{"name":{{json .Spec.Name}},"replicas":{{if .Spec.Mode.Replicated}}{{json .Spec.Mode.Replicated.Replicas}}{{else}}null{{end}},"update":"{{if .UpdateStatus}}{{.UpdateStatus.State}}{{end}}","run":"${variable("OPSCREW_RUN")}","release":"${variable("OPSCREW_RELEASE")}"}' "$_id"
+  printf 'spec %s\\n' "$(docker service inspect --format '{{json .Spec.TaskTemplate}}' "$_id" | _digest)"
+  for _task in $(docker service ps --quiet --no-trunc "$_id"); do
+    printf 'task '
+    docker inspect --type task --format '{"id":{{json .ID}},"state":{{json .Status.State}},"exit":{{if .Status.ContainerStatus}}{{json .Status.ContainerStatus.ExitCode}}{{else}}null{{end}},"error":{{json .Status.Err}}}' "$_task"
+    printf 'made %s\\n' "$(docker inspect --type task --format '{{json .Spec}}' "$_task" | _digest)"
+  done
+done
+echo end
+`,
+  );
+  const result = await remote.run(`sh -c ${shellQuote(script)}`, { timeoutMs: INSPECT_TIMEOUT_MS });
+  if (result.timedOut || result.exitCode !== 0) return undefined;
+  const services: SwarmServiceState[] = [];
+  let spec = "";
+  try {
+    const lines = result.stdout.split(/\r?\n/).filter((line) => line.trim() !== "");
+    if (lines.pop() !== "end") return undefined;
+    for (const line of lines) {
+      const kind = line.slice(0, line.indexOf(" "));
+      const rest = line.slice(kind.length + 1);
+      const service = services.at(-1);
+      if (kind === "service") {
+        const { name, replicas, update, run, release } = SwarmServiceStateSchema.parse(
+          JSON.parse(rest),
+        );
+        services.push({
+          name,
+          replicas: replicas ?? 1,
+          ...(update === "" ? {} : { update }),
+          ...(run === "" ? {} : { run }),
+          ...(release === "" ? {} : { release }),
+          tasks: [],
+        });
+      } else if (kind === "spec") {
+        spec = rest;
+      } else if (kind === "task") {
+        const { id, state, exit, error } = SwarmTaskSchema.parse(JSON.parse(rest));
+        service?.tasks.push({
+          id,
+          state,
+          ...(exit === null ? {} : { exitCode: exit }),
+          ...(error === "" ? {} : { error }),
+          current: false,
+        });
+      } else if (kind === "made") {
+        const task = service?.tasks.at(-1);
+        if (task !== undefined) task.current = rest === spec;
+      }
+    }
+  } catch {
+    return undefined;
+  }
+  return services;
+}
+
+/** The last `tail` lines one task wrote, strictly read-only: not those of the service's other tasks. */
+export async function swarmTaskLogs(
+  remote: RemoteExec,
+  task: string,
+  tail: number,
+): Promise<string> {
+  if (!/^[a-z0-9]{25}$/.test(task) || !Number.isSafeInteger(tail) || tail <= 0) {
+    throw new OpsCrewError("INTERNAL", "Not a task of a Docker Swarm OpsCrew reads.");
+  }
+  const result = await remote.run(`docker service logs --raw --tail ${tail} ${task} 2>&1`, {
+    timeoutMs: LOGS_TIMEOUT_MS,
+  });
+  return result.timedOut || result.exitCode !== 0 ? "" : result.stdout.trimEnd();
+}
+
 /** One service of {@link swarmServiceEnv}; an unexpected line stops without being shown. */
 function parseServiceEnv(line: string): z.output<typeof SwarmServiceEnvSchema> {
   try {
@@ -544,6 +905,18 @@ export function swarmStackFilePath(app: string): string {
   return `${APPS_DIR}/${parsed.data}/swarm-stack.yaml`;
 }
 
+/**
+ * A stack file that goes to the Swarm before the stack's own (#619): `before`, the data services
+ * with their one-time setups; `release`, the release command.
+ */
+const SwarmStageNameSchema = z.enum(["before", "release"]);
+export type SwarmStageName = z.infer<typeof SwarmStageNameSchema>;
+
+/** Where the stage `name` of `app`'s stack is written on the manager, beside the stack file. */
+export function swarmStageFilePath(app: string, name: SwarmStageName): string {
+  return swarmStackFilePath(app).replace(/\.yaml$/, `.${name}.yaml`);
+}
+
 /** Hash-bound plan for deploying or removing a Swarm stack on the user's own Swarm manager. */
 export const SwarmHostPlanSchema = z.strictObject({
   schemaVersion: z.literal(SWARM_HOST_PLAN_VERSION),
@@ -561,6 +934,20 @@ export const SwarmHostPlanSchema = z.strictObject({
   stackFileSha256: z
     .string()
     .regex(/^[0-9a-f]{64}$/)
+    .optional(),
+  /**
+   * The stack files deployed before the stack's own, in this order, each without `--prune`, so that
+   * what a file doesn't name stays as it runs (#619). Absent for a stack that needs none.
+   */
+  stages: z
+    .array(
+      z.strictObject({
+        name: SwarmStageNameSchema,
+        sha256: z.string().regex(/^[0-9a-f]{64}$/),
+      }),
+    )
+    .min(1)
+    .max(2)
     .optional(),
   /** The settings files written beside the stack file (`configs/<key>`), by SHA-256. */
   configFiles: z
@@ -599,6 +986,8 @@ export interface PlanSwarmDeployInput {
   app: string;
   /** Rendered Swarm v3.8 YAML (contains no secrets); its `${VARS}` become the plan's env keys. */
   stackContent: string;
+  /** The stack files that go before the stack's own, in order (contain no secrets either). */
+  stages?: readonly { name: SwarmStageName; content: string }[];
   /** The settings files the stack reads (`file: ./configs/<key>`). */
   configFiles?: readonly SwarmConfigFile[];
   /** Host/ingress ports this stack publishes (e.g. `[80, 443]`), checked for conflicts. */
@@ -691,10 +1080,14 @@ function checkEnvNames(keys: readonly string[]): void {
 export function planSwarmDeploy(facts: SwarmHostFacts, input: PlanSwarmDeployInput): SwarmHostPlan {
   const stackName = swarmStackName(input.app);
   const stackFilePath = swarmStackFilePath(input.app);
+  const files = [...(input.stages ?? []).map(({ content }) => content), input.stackContent];
   if (
-    input.stackContent.trim() === "" ||
-    input.stackContent.includes("\0") ||
-    Buffer.byteLength(input.stackContent, "utf8") > MAX_STACK_BYTES
+    files.some(
+      (content) =>
+        content.trim() === "" ||
+        content.includes("\0") ||
+        Buffer.byteLength(content, "utf8") > MAX_STACK_BYTES,
+    )
   ) {
     throw new OpsCrewError(
       "INVALID_INPUT",
@@ -702,8 +1095,9 @@ export function planSwarmDeploy(facts: SwarmHostFacts, input: PlanSwarmDeployInp
       { hint: "Render the stack again with OpsCrew, then plan again." },
     );
   }
-  const envKeys = stackVariables(input.stackContent);
-  const optionalEnvKeys = bareVariables(input.stackContent, envKeys);
+  const all = files.join("\n");
+  const envKeys = stackVariables(all);
+  const optionalEnvKeys = bareVariables(all, envKeys);
   checkEnvNames([...envKeys, ...optionalEnvKeys]);
   const configFiles = (input.configFiles ?? []).map((file) => {
     if (!CONFIG_PATH_RE.test(file.path)) {
@@ -714,7 +1108,7 @@ export function planSwarmDeploy(facts: SwarmHostFacts, input: PlanSwarmDeployInp
     return { path: file.path, sha256: sha256Hex(file.content) };
   });
   // Every pin must be the inspected node's id; without one, no pin is.
-  const elsewhere = [...input.stackContent.matchAll(/node\.id\s*==\s*([A-Za-z0-9]+)/g)]
+  const elsewhere = [...all.matchAll(/node\.id\s*==\s*([A-Za-z0-9]+)/g)]
     .map((match) => match[1])
     .filter((id) => id !== facts.nodeId);
   if (elsewhere.length > 0) {
@@ -773,6 +1167,11 @@ export function planSwarmDeploy(facts: SwarmHostFacts, input: PlanSwarmDeployInp
     ...(facts.nodeId !== undefined && { nodeId: facts.nodeId }),
     stackFilePath,
     stackFileSha256: sha256Hex(input.stackContent),
+    ...(input.stages === undefined || input.stages.length === 0
+      ? {}
+      : {
+          stages: input.stages.map(({ name, content }) => ({ name, sha256: sha256Hex(content) })),
+        }),
     configFiles: configFiles.sort((a, b) => a.path.localeCompare(b.path)),
     envKeys,
     optionalEnvKeys,
@@ -819,9 +1218,27 @@ export function planSwarmRemove(
   });
 }
 
+/** A deploy's place among those of the same app, which all start from the Swarm itself (#619). */
+export interface SwarmTurn {
+  /** This deploy's run: one more than the highest on the Swarm when it was planned. */
+  run: number;
+  /** Whether it has changed the stack already, so that its own run is the highest there. */
+  started: boolean;
+  /** The command that runs the deploy again, for a refusal's hint. */
+  again: string;
+}
+
 export interface ApplySwarmDeployOptions {
   approvedHash: string;
-  /** Must match `plan.stackFileSha256`. */
+  /**
+   * Refuses, on the manager and before each change, once another deploy of the app took over. A
+   * plan with `stages` needs it: two deploys at once would take each other's release command for
+   * their own.
+   */
+  turn?: SwarmTurn;
+  /** The stage of `plan.stages` to deploy, which `stackContent` is then; the stack itself without. */
+  stage?: SwarmStageName;
+  /** Must match `plan.stackFileSha256`, or its stage's SHA-256. */
   stackContent: string;
   /** Exactly the files of `plan.configFiles`, each with its SHA-256. */
   configFiles?: readonly SwarmConfigFile[];
@@ -878,12 +1295,13 @@ function encodeEnvStdin(
     }
     lines.push(`${key}\t${Buffer.from(value, "utf8").toString("base64")}`);
   }
-  return `${lines.join("\n")}\n`;
+  return `${[...lines, VALUES_END].join("\n")}\n`;
 }
 
-/** Writes stdin to `FILE` atomically (mode 0640), once the guard passed. */
-const WRITE_FILE = `${SWARM_GUARD}
+/** Writes stdin to `FILE` atomically (mode 0640), once the guards passed. */
+const writeFile = (turn: string) => `${SWARM_GUARD}
 mkdir -p "$(dirname "$FILE")"
+${turn}
 TMP_FILE="$FILE.tmp.$$"
 trap 'rm -f "$TMP_FILE"' EXIT
 cat > "$TMP_FILE"
@@ -892,13 +1310,75 @@ mv "$TMP_FILE" "$FILE"
 trap - EXIT
 `;
 
-/** Runs one script that changes the Swarm; the guard's refusal and failures become errors. */
+/** The refusal of a deploy once another one of the same app changed its stack. */
+export function swarmOvertaken(again: string): OpsCrewError {
+  return new OpsCrewError(
+    "PHASE_PRECONDITION",
+    "Another deploy of this app to your Docker Swarm started meanwhile, so OpsCrew stopped this one before its new version.",
+    { hint: `Let the other one finish, then run \`${again}\` again.` },
+  );
+}
+
+/** What {@link TURN_GUARD} gets of `turn`. */
+const turnParams = (stackName: string, turn: SwarmTurn) => ({
+  STACK_NAME: stackName,
+  LAST_RUN: turn.started ? turn.run : turn.run - 1,
+  STARTED: turn.started,
+});
+
+/** Throws the refusal {@link TURN_GUARD} ended with, if it did. */
+function checkTurn(result: CommandResult, stackName: string, turn: SwarmTurn | undefined): void {
+  if (turn === undefined || result.timedOut === true) return;
+  if (result.exitCode === ANOTHER_DEPLOY) throw swarmOvertaken(turn.again);
+  if (result.exitCode === LOCKED) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `Another deploy of this app has been changing its stack on your Docker Swarm for over ${LOCK_SECONDS} seconds, so OpsCrew stopped this one before its next change.`,
+      {
+        hint: `Let the other one finish, then run \`${turn.again}\` again. If none is running, look on the manager whether Docker still answers (\`docker service ls\`).`,
+      },
+    );
+  }
+  if (result.exitCode !== RELEASE_RUNS) return;
+  const service = `${stackName}_release`;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    "The release command of another deploy of this app still runs on your Docker Swarm, and a new deploy would stop it halfway. OpsCrew changed nothing there.",
+    {
+      hint: `Wait until it has ended (\`docker service ps ${service}\` on the manager shows it), then run \`${turn.again}\` again. If it hangs, stop it on the manager first: \`docker service scale ${service}=0\`.`,
+    },
+  );
+}
+
+/**
+ * Refuses, strictly read-only, when it isn't `turn`'s to change the stack `stackName`: for right
+ * after an approval, which may have waited long. {@link applySwarmPlan} looks again itself.
+ */
+export async function requireSwarmTurn(
+  remote: RemoteExec,
+  stackName: string,
+  turn: SwarmTurn,
+): Promise<void> {
+  const script = buildScript("swarm-turn", turnParams(stackName, turn), TURN_GUARD);
+  const result = await remote.run(`sh -c ${shellQuote(script)}`, { timeoutMs: INSPECT_TIMEOUT_MS });
+  checkTurn(result, stackName, turn);
+  if (result.timedOut || result.exitCode !== 0) {
+    throw new OpsCrewError(
+      "COMMAND_FAILED",
+      `Failed to look for other deploys of the app on your Docker Swarm (${result.timedOut ? "timed out" : `exit code ${result.exitCode}`}). Nothing was changed.`,
+      { hint: `Check the SSH connection to the Swarm manager, then run \`${turn.again}\` again.` },
+    );
+  }
+}
+
+/** Runs one script that changes the Swarm; the guards' refusals and failures become errors. */
 async function runChange(
   remote: RemoteExec,
   plan: SwarmHostPlan,
   script: string,
   input: string,
   what: string,
+  turn?: SwarmTurn,
 ): Promise<void> {
   const result = await remote.run(`sh -c ${shellQuote(script)}`, {
     input,
@@ -913,6 +1393,7 @@ async function runChange(
       },
     );
   }
+  checkTurn(result, plan.stackName, turn);
   if (result.timedOut || result.exitCode !== 0) {
     throw new OpsCrewError(
       "COMMAND_FAILED",
@@ -969,11 +1450,14 @@ export async function applySwarmPlan(
         ...guard,
         STACK_NAME: valid.stackName,
         STACK_FILE: valid.stackFilePath,
+        BEFORE_FILE: swarmStageFilePath(valid.app, "before"),
+        RELEASE_FILE: swarmStageFilePath(valid.app, "release"),
+        LOCK_FILE: `${APPS_DIR}/${valid.app}/${LOCK_NAME}`,
         CONFIGS_DIR: `${APPS_DIR}/${valid.app}/configs`,
       },
       `${SWARM_GUARD}
 docker stack rm "$STACK_NAME"
-rm -f "$STACK_FILE"
+rm -f "$STACK_FILE" "$BEFORE_FILE" "$RELEASE_FILE" "$LOCK_FILE"
 rm -rf "$CONFIGS_DIR"
 `,
     );
@@ -983,9 +1467,14 @@ rm -rf "$CONFIGS_DIR"
 
   const deployOpts = options as ApplySwarmDeployOptions;
   const files = new Map((deployOpts.configFiles ?? []).map((file) => [file.path, file.content]));
+  const { stage } = deployOpts;
+  const digest =
+    stage === undefined
+      ? valid.stackFileSha256
+      : valid.stages?.find(({ name }) => name === stage)?.sha256;
   if (
-    valid.stackFileSha256 === undefined ||
-    sha256Hex(deployOpts.stackContent) !== valid.stackFileSha256 ||
+    digest === undefined ||
+    sha256Hex(deployOpts.stackContent) !== digest ||
     files.size !== valid.configFiles.length ||
     valid.configFiles.some((file) => {
       const content = files.get(file.path);
@@ -1001,30 +1490,84 @@ rm -rf "$CONFIGS_DIR"
   checkEnvNames([...valid.envKeys, ...valid.optionalEnvKeys]);
   const envStdin = encodeEnvStdin(deployOpts.env, valid);
 
-  // 1. Write the non-secret stack YAML and its settings files atomically (mode 0640).
+  // 1. Write the non-secret stack YAML and its settings files atomically (mode 0640), each only
+  // while it is this deploy's turn.
   const appDir = `${APPS_DIR}/${valid.app}`;
-  for (const [file, content] of [
-    [valid.stackFilePath, deployOpts.stackContent],
+  const stackFile =
+    stage === undefined ? valid.stackFilePath : swarmStageFilePath(valid.app, stage);
+  const { turn } = deployOpts;
+  const turnGuard = turn === undefined ? "" : `${TURN_LOCK}${TURN_GUARD}`;
+  const turnGuardParams =
+    turn === undefined
+      ? {}
+      : { ...turnParams(valid.stackName, turn), LOCK_FILE: `${appDir}/${LOCK_NAME}` };
+  const written = [
+    [stackFile, deployOpts.stackContent],
     ...valid.configFiles.map((config) => [`${appDir}/${config.path}`, files.get(config.path)]),
-  ] as [string, string][]) {
-    const writeScript = buildScript("swarm-write-file", { ...guard, FILE: file }, WRITE_FILE);
-    await runChange(remote, valid, writeScript, content, `write ${file}`);
+  ] as [string, string][];
+  for (const [file, content] of written) {
+    const writeScript = buildScript(
+      "swarm-write-file",
+      { ...guard, ...turnGuardParams, FILE: file },
+      writeFile(turnGuard),
+    );
+    await runChange(remote, valid, writeScript, content, `write ${file}`, turn);
   }
 
-  // 2. Stream secrets via stdin into memory and deploy the Swarm stack with --prune.
+  // 2. Stream secrets via stdin into memory and deploy the Swarm stack: with --prune, but for a
+  // stage, whose file leaves out what it must not change. Swarm refuses an update of a service it
+  // is changing itself at that moment ("update out of sequence"), so that is tried again. The files
+  // are checked once more under the lock: another deploy may have written its own meanwhile. The
+  // values count only once their last line came: a connection that was cut ends them early.
   const deployScript = buildScript(
     "swarm-deploy",
-    { ...guard, STACK_NAME: valid.stackName, STACK_FILE: valid.stackFilePath },
+    {
+      ...guard,
+      ...turnGuardParams,
+      STACK_NAME: valid.stackName,
+      STACK_FILE: stackFile,
+      FILES: written.map(([file, content]) => `${sha256Hex(content)} ${file}`).join(" "),
+    },
     `${SWARM_GUARD}
+${turnGuard}
+set -- $FILES
+while [ $# -gt 1 ]; do
+  [ "$(sha256sum < "$2" | cut -d ' ' -f 1)" = "$1" ] || exit ${ANOTHER_DEPLOY}
+  shift 2
+done
+_whole=false
 while IFS='	' read -r _k _b64; do
   [ -n "$_k" ] || continue
+  if [ "$_k" = "${VALUES_END}" ]; then _whole=true; break; fi
   _v="$(printf '%s' "$_b64" | base64 -d)"
   export "$_k=$_v"
 done
-unset _k _b64 _v
-docker stack deploy -c "$STACK_FILE" --with-registry-auth --prune --resolve-image always "$STACK_NAME"
+if [ "$_whole" != true ]; then
+  echo "The connection was cut while the stack's values were sent, so nothing was deployed." >&2
+  exit 1
+fi
+unset _k _b64 _v _whole
+_try=1
+until _out="$(docker stack deploy -c "$STACK_FILE" --with-registry-auth${stage === undefined ? " --prune" : ""} --resolve-image always "$STACK_NAME" 2>&1)"; do
+  case "$_out" in *"update out of sequence"*) ;; *) _try=${DEPLOY_TRIES} ;; esac
+  if [ "$_try" -ge ${DEPLOY_TRIES} ]; then
+    printf '%s\\n' "$_out" >&2
+    exit 1
+  fi
+  _try=$((_try + 1))
+  sleep 3
+done
 `,
   );
-  await runChange(remote, valid, deployScript, envStdin, `deploy Swarm stack "${valid.stackName}"`);
+  await runChange(
+    remote,
+    valid,
+    deployScript,
+    envStdin,
+    stage === undefined
+      ? `deploy Swarm stack "${valid.stackName}"`
+      : `deploy ${stage === "before" ? "the data services" : "the release command"} of Swarm stack "${valid.stackName}"`,
+    turn,
+  );
   return { action: "deploy", stackName: valid.stackName };
 }

@@ -5,9 +5,11 @@ import {
   FakeEngine,
   FakeGitHub,
   FakeHostServer,
+  FakeSwarmManager,
   freshFacts,
   OWN_IPV4,
   ownPlan,
+  ownSwarmPlan,
   PUBLIC_CHANGES,
 } from "@opscrew/agents/testing";
 import type { ApprovalHandler } from "@opscrew/contracts";
@@ -16,7 +18,7 @@ import { readArtifact } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
 import { withServices } from "../deps";
 import { type DeployProject, deployProject } from "../ui/__fixtures__/deploy";
-import { GIT, projectContext, run } from "../ui/__fixtures__/harness";
+import { GIT, git, projectContext, run } from "../ui/__fixtures__/harness";
 import {
   fakeHome,
   OwnRunner,
@@ -57,6 +59,16 @@ async function ownProject(): Promise<DeployProject> {
   await recordOwnLogin(p);
   return p;
 }
+
+/** Approves every request, with what a plan asks the user to type. */
+const APPROVE_ALL: ApprovalHandler = {
+  request: async (request) => ({
+    approved: true,
+    approver: "test",
+    decidedAt: "2026-12-26T00:00:00.000Z",
+    ...(request.confirmPhrase === undefined ? {} : { confirmation: request.confirmPhrase }),
+  }),
+};
 
 /** The labelled hashes printed by a `--plan-only` run on an own server. */
 function printedHashes(output: string): { cloudflare: string; infra: string; host: string } {
@@ -197,3 +209,52 @@ describe.skipIf(GIT === undefined)("opscrew provision on a server the user owns"
     expect(ctx.output).toMatch(/once per plan/);
   });
 });
+
+describe.skipIf(GIT === undefined)(
+  "opscrew provision on the user's own Docker Swarm (#619)",
+  () => {
+    it("says at the end of each run which command puts a version live", async () => {
+      project = await deployProject(ownSwarmPlan());
+      await recordOwnLogin(project, { serve: "dns-only", swarm: true });
+      const manager = new FakeSwarmManager();
+      const github = new FakeGitHub();
+      const provision = async (...args: string[]) => {
+        const ctx = projectContext(project as DeployProject, {
+          services: { runner: new OwnRunner(), approvalHandler: APPROVE_ALL },
+        });
+        withServices(ctx, {
+          provision: {
+            github,
+            own: { remote: () => manager.remote },
+            sleep: async () => undefined,
+          },
+        });
+        const code = await run(ctx, "provision", "--host-key", ED25519_FINGERPRINT, ...args);
+        expect(code, ctx.errors).toBe(0);
+        return ctx.output;
+      };
+      expect(await provision("--plan-only")).toContain("has no image of the app");
+      expect(await provision()).toContain(
+        "run `opscrew provision` again on the updated main: it deploys the app to your Swarm",
+      );
+      // The user merges the pull request, and the workflow builds the image.
+      const { env, root } = project;
+      await git(env, root, "checkout", "main");
+      await git(env, root, "merge", "opscrew/deploy-setup");
+      await git(env, root, "push", "origin", "main");
+      const digest = `sha256:${"a".repeat(64)}`;
+      github.registry.build(digest, {
+        runId: 42,
+        commit: "c".repeat(40),
+        environment: "prod",
+        branch: "main",
+      });
+      github.registry.tags.set("opscrew-prod.next", digest);
+      const live = await provision();
+      expect(manager.inputs("swarm-deploy")).toHaveLength(1);
+      expect(live).toContain("`opscrew verify`");
+      expect(live).toContain("A push deploys nothing by itself");
+      expect(live).not.toContain("merging it deploys the app");
+    });
+  },
+);

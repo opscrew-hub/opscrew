@@ -9,6 +9,7 @@ import {
   makeRequirements,
   nextPostgresFacts,
   OWN_IPV4,
+  ownSwarmPlan,
   TOKEN,
   testPlan,
 } from "@opscrew/agents/testing";
@@ -158,6 +159,18 @@ describe("opscrew env set", () => {
     expect(await run(ctx, "env", "set", "staging", "--from", "staging")).not.toBe(0);
     expect(ctx.errors).toContain("cannot be promoted from itself");
     expect(await readFile(planFile(project.root, "staging"), "utf8")).toBe(before);
+  });
+
+  it("never says that a push deploys to the user's own Docker Swarm (#619)", async () => {
+    project = await withEnvironments({ staging: inEnvironment(ownSwarmPlan(), "staging") });
+    const ctx = projectContext(project, { services: { runner: remoteWith(["main", "staging"]) } });
+    expect(await run(ctx, "env", "set", "staging", "--branch", "staging"), ctx.errors).toBe(0);
+    expect(ctx.output).toContain(
+      "The staging environment is built on each push to staging, and goes live when you run `opscrew provision`.",
+    );
+    const list = projectContext(project);
+    expect(await run(list, "env", "list"), list.errors).toBe(0);
+    expect(list.output).toContain("built on each push to staging, live with `opscrew provision`");
   });
 
   it("sets the branch the environment follows with --branch", async () => {
