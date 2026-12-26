@@ -17,7 +17,8 @@ import type * as Providers from "@opscrew/providers";
 import { cloudProvider } from "@opscrew/providers";
 import { describe, expect, it, vi } from "vitest";
 import { requireStorageKey } from "../provision/storage";
-import { s3Remote, storageEndpoint, storageValue } from "../shared";
+import { storageEndpoint, storageValue } from "../shared";
+import { s3Remote } from "../shared/rclone";
 import { createTestPhaseDeps, testPlan } from "../testing";
 import { storageOffers, storageOfferText } from "./storage";
 
@@ -86,7 +87,10 @@ describe("a cloud provider's object storage, from its definition alone", () => {
   };
 
   it("is offered, priced and named", () => {
-    const offers = storageOffers({ provider: "linode", region: "eu-central" }, EXPECTED);
+    const offers = storageOffers(
+      { provider: "linode", region: "eu-central", dnsProvider: "none" },
+      EXPECTED,
+    );
     const offer = offers.find(({ provider }) => provider === ("linode" as string));
     expect(offer).toMatchObject({ region: expect.stringMatching(/-1$/), price: { amount: 5 } });
     expect(offer && storageOfferText(offer)).toBe("Oak Storage $5.00/month");
@@ -131,15 +135,16 @@ describe("a cloud provider's object storage, from its definition alone", () => {
     expect(Object.values(STORAGE_NAMES)).toEqual(expect.arrayContaining(["Elm Storage"]));
     expect(storageValue("AWS_REGION", withBucketAt("vultr"), undefined)).toBe("elm-1");
     const offered = (storageGb: number) =>
-      storageOffers({ provider: "vultr", region: "eu-central" }, { ...EXPECTED, storageGb }).some(
-        ({ provider }) => provider === ("vultr" as string),
-      );
+      storageOffers(
+        { provider: "vultr", region: "eu-central", dnsProvider: "none" },
+        { ...EXPECTED, storageGb },
+      ).some(({ provider }) => provider === ("vultr" as string));
     expect([offered(500), offered(501)]).toEqual([true, false]);
   });
 
   it("is refused by name when the provider's connector can't order it", async () => {
-    const ask = (env: Record<string, string>) => {
-      const { deps } = createTestPhaseDeps({ env });
+    const ask = async (env: Record<string, string>) => {
+      const deps = await createTestPhaseDeps({ env });
       return requireStorageKey(deps, withBucketAt("vultr"), {}, { command: "opscrew provision" });
     };
     const { envVars } = cloudProvider("vultr").credentials;
