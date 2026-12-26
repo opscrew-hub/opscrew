@@ -83,6 +83,7 @@ import {
   cryptVolumeDevice,
   FILES_VOLUME,
   hostSettingsServices,
+  localComposeProject,
   SQLITE_VOLUME,
   serverDataFolder,
   siteHosts,
@@ -224,6 +225,11 @@ function releaseLate(plan: DeployPlan): string {
 /** The release command, as both messages name it (the previews look for these words). */
 function releaseName(plan: DeployPlan): string {
   return `The release command (app.releaseCommand in ${planFilePath(plan)})`;
+}
+
+/** The app's Compose project, as its `compose.yaml` names it. */
+function composeProject(plan: DeployPlan): string {
+  return plan.target.provider === "localhost" ? localComposeProject(plan) : plan.app.name;
 }
 
 /** What a release command that didn't finish leaves, and the ways forward. */
@@ -3437,7 +3443,7 @@ export function switchCommands(
                 `  if ! (umask 077; $_release_limit docker compose run --rm --no-deps -T release < /dev/null > ${releaseLog(plan)} 2>&1); then`,
                 `    if [ "$(($(date +%s) - _release_began))" -ge ${RELEASE_LIMIT_MINUTES * 60} ]; then`,
                 // The limit ends Docker's client: its container goes on until it is removed.
-                `      docker rm --force $(docker ps -q --filter label=com.docker.compose.project=${plan.app.name} --filter label=com.docker.compose.service=release) > /dev/null 2>&1 || true`,
+                `      docker rm --force $(docker ps -q --filter label=com.docker.compose.project=${composeProject(plan)} --filter label=com.docker.compose.service=release) > /dev/null 2>&1 || true`,
                 `      echo ${shellMessage(releaseLate(plan))}`,
                 "    else",
                 `      echo ${shellMessage(releaseFailed(plan))}`,
