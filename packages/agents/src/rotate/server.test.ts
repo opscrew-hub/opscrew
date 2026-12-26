@@ -30,6 +30,7 @@ import { updateServerAddresses } from "../shared";
 import { appEnvText, assembleAppEnv } from "../shared/app-env";
 import { generatedValuesFile, recordGeneratedEntries } from "../shared/app-secrets";
 import { writePoolRecord } from "../shared/pool-record";
+import { provisionedPlanSha256 } from "../shared/provisioned-plan";
 import { readSecretDates } from "../shared/secret-dates";
 import {
   DATA_IPV4,
@@ -1214,15 +1215,27 @@ describe("rotateServices of a native LinuxGSM game (093)", () => {
   /** Arma Reforger in staging with PostgreSQL `db` on server data, or on the game host. */
   function nativeGame(where: "data" | "game host"): DeployPlan {
     const { plan } = nativeServersPlan({ host: "hetzner", game: "armarserver" });
-    if (where === "data") return inEnvironment(plan, "staging");
-    const { servers: _servers, network: _network, ...rest } = plan;
-    return inEnvironment(
-      DeployPlanSchema.parse({
-        ...rest,
-        services: plan.services.map(({ server: _server, ...service }) => service),
-      }),
-      "staging",
-    );
+    const raw =
+      where === "data"
+        ? inEnvironment(plan, "staging")
+        : inEnvironment(
+            DeployPlanSchema.parse({
+              ...(() => {
+                const { servers: _servers, network: _network, ...rest } = plan;
+                return rest;
+              })(),
+              services: plan.services.map(({ server: _server, ...service }) => service),
+            }),
+            "staging",
+          );
+    return DeployPlanSchema.parse({
+      ...raw,
+      deployment: {
+        ...raw.deployment,
+        provisionedPlanSha256: provisionedPlanSha256(raw, "0.2.18"),
+        provisionedBy: "0.2.18",
+      },
+    });
   }
 
   it.each([
@@ -1291,7 +1304,7 @@ describe("rotateServices of a native LinuxGSM game (093)", () => {
   });
 
   it("says how to replace a token the game makes for its own console (#601)", async () => {
-    const plan = {
+    const rawPlan = {
       ...grantedPlan(),
       gameServer: {
         runtime: "linuxgsm",
@@ -1301,6 +1314,14 @@ describe("rotateServices of a native LinuxGSM game (093)", () => {
           console: "rcon",
           rcon: { port: 7777, passwordVar: "RCON_PASSWORD", protocol: "satisfactory" },
         },
+      },
+    } as unknown as DeployPlan;
+    const plan = {
+      ...rawPlan,
+      deployment: {
+        ...rawPlan.deployment,
+        provisionedPlanSha256: provisionedPlanSha256(rawPlan, "0.2.18"),
+        provisionedBy: "0.2.18",
       },
     } as unknown as DeployPlan;
     const w = await world(grantedPlan());

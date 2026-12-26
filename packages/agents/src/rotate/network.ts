@@ -22,6 +22,7 @@ import {
 import { APP_SERVER, type DeployPlan, type Network, networkInterface } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
+import { requireNoUnmigratedRuntimeSwitch } from "../game-migrate/guard";
 import {
   applyNetworkPlansTogether,
   deviceConfig,
@@ -454,6 +455,7 @@ export async function rotateNetwork(
   const { root, environment, app } = deps.paths;
   const flags = await commandFlags(root, environment, app);
   const again = `opscrew rotate network${flags}`;
+  await requireNoUnmigratedRuntimeSwitch(deps, plan, again, { flags });
   const network = requireNetwork(plan, flags);
   requireServers(plan);
   requireReachable(plan, network);
@@ -606,6 +608,9 @@ export async function rotateDevice(
   requireNoCloudflareMove(plan);
   const { root, environment, app } = deps.paths;
   const flags = await commandFlags(root, environment, app);
+  await requireNoUnmigratedRuntimeSwitch(deps, plan, `opscrew rotate device:${device}${flags}`, {
+    flags,
+  });
   const entry = plan.network?.devices.find((d) => d.name === device);
   if (entry === undefined) {
     throw new OpsCrewError(

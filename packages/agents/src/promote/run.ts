@@ -19,6 +19,8 @@ import {
 import type { PhaseDeps } from "../context";
 import { environmentPaths, sharedPartsDiffer } from "../environments";
 import { builderBranch, followsBranch } from "../environments/branches";
+import { commandFlags } from "../environments/choice";
+import { requireNoUnmigratedRuntimeSwitch } from "../game-migrate/guard";
 import { hasDeployment, PlanRefusedError } from "../shared";
 import { shellWord } from "../shared/apply-command";
 import {
@@ -314,6 +316,17 @@ export async function promote(deps: PhaseDeps, options: PromoteOptions): Promise
     app: deps.paths.app,
   });
   const plan = await readArtifact("plan", targetPaths.files.plan);
+  const targetFlags = await commandFlags(
+    targetPaths.root,
+    targetPaths.environment,
+    targetPaths.app,
+  );
+  await requireNoUnmigratedRuntimeSwitch(
+    { paths: targetPaths, runner: deps.runner },
+    plan,
+    command,
+    { flags: targetFlags },
+  );
   refuseMailServer(
     plan,
     "opscrew promote",
@@ -381,7 +394,19 @@ export async function promote(deps: PhaseDeps, options: PromoteOptions): Promise
     );
   }
   const { source } = deploySource;
-  const sourcePlan = await readArtifact("plan", environmentPaths(deps.paths, source).files.plan);
+  const sourcePaths = environmentPaths(deps.paths, source);
+  const sourcePlan = await readArtifact("plan", sourcePaths.files.plan);
+  const sourceFlags = await commandFlags(
+    sourcePaths.root,
+    sourcePaths.environment,
+    sourcePaths.app,
+  );
+  await requireNoUnmigratedRuntimeSwitch(
+    { paths: sourcePaths, runner: deps.runner },
+    sourcePlan,
+    command,
+    { flags: sourceFlags },
+  );
   refuseOnCloud(
     sourcePlan,
     `promote ${source}'s releases: ${source} runs`,

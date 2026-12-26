@@ -60,6 +60,7 @@ import {
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
+import { requireNoUnmigratedRuntimeSwitch } from "../game-migrate/guard";
 import { requireNoOtherPause, withDeploysPausedUntilDone } from "../move/deploys";
 import type { GitHubSetup } from "../provision/credentials";
 import { requireNoCloudflareMove } from "../provision/guard";
@@ -1064,6 +1065,7 @@ export async function rotateServices(
   requireNoCloudflareMove(plan);
   const { root, environment, app: key } = deps.paths;
   const flags = await commandFlags(root, environment, key);
+  await requireNoUnmigratedRuntimeSwitch(deps, plan, `opscrew rotate${flags}`, { flags });
   const serviceNames = names.filter((name) => !isAppName(name));
   const appNames = names.filter(isAppName);
   const services = serviceNames.length === 0 ? [] : namedServices(plan, serviceNames, flags);
@@ -1118,6 +1120,7 @@ export async function rotateDeviceLogin(
   requireNoCloudflareMove(plan);
   const { root, environment, app } = deps.paths;
   const flags = await commandFlags(root, environment, app);
+  await requireNoUnmigratedRuntimeSwitch(deps, plan, `opscrew rotate${flags}`, { flags });
   const { values, ...rotation } = await runRotation(
     deps,
     plan,

@@ -31,6 +31,7 @@ import {
   requireDeploysGo,
   requireGitRepo,
   requireNewestValues,
+  requireNoUnmigratedRuntimeSwitch,
   requireRotationOnGitHub,
   rotateAccessToken,
   rotateAutoscaleControllerToken,
@@ -611,6 +612,7 @@ async function rotate(
     wrapApprovals: rotationApprovals(ctx, { hashes, confirm, yes: flags.yes === true }),
   });
   const plan = await readArtifact("plan", deps.paths.files.plan);
+  await requireNoUnmigratedRuntimeSwitch(deps, plan, `opscrew rotate${flag}`, { flags: flag });
   // The controller token's plan asks for the app and its environment, as every controller's does.
   const [typed, what] =
     request.kind === "controller-token"

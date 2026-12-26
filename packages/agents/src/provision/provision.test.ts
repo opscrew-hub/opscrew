@@ -19,6 +19,7 @@ import { networked } from "../network/__fixtures__/plans";
 import { keepPendingRotation } from "../rotate/values-pending";
 import { boundHostAdapter, hostPlanFile, parseDotenv, readServerAddresses } from "../shared";
 import { readPoolRecord, writePoolRecord } from "../shared/pool-record";
+import { provisionedPlanSha256 } from "../shared/provisioned-plan";
 import { hasDeployment } from "../shared/server-address";
 import {
   CF_V4,
@@ -1089,11 +1090,19 @@ describe.skipIf(!findExecutable("git"))("runProvision", () => {
 
   it("--plan-only previews the LinuxGSM host plan applied on an existing Hetzner server", async () => {
     const base = testPlan({ provider: "hetzner", deployed: true, postgres: false });
-    const plan = DeployPlanSchema.parse({
+    const rawPlan = DeployPlanSchema.parse({
       ...base,
       app: { name: base.app.name, healthCheck: { kind: "process" }, env: [] },
       deploy: { ...base.deploy, strategy: "recreate" },
       gameServer: { runtime: "linuxgsm", linuxgsm: { serverScript: "armarserver" } },
+    });
+    const plan = DeployPlanSchema.parse({
+      ...rawPlan,
+      deployment: {
+        ...rawPlan.deployment,
+        provisionedPlanSha256: provisionedPlanSha256(rawPlan, "0.2.18"),
+        provisionedBy: "0.2.18",
+      },
     });
     const host = new FakeHostServer();
     let hash = "";

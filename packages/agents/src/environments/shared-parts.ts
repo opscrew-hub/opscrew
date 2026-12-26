@@ -6,6 +6,7 @@ import {
   toPosixRelative,
 } from "@opscrew/core";
 import { type DeployPlan, type PlanService, readOptionalArtifact } from "@opscrew/plan-schema";
+import { requireNoUnmigratedRuntimeSwitch } from "../game-migrate/guard";
 import { imageSource } from "../localhost/image";
 import { environmentPaths } from "./paths";
 
@@ -160,6 +161,11 @@ export async function sharedPartsSource(
 export async function requireSharedParts(paths: ProjectPaths, plan: DeployPlan): Promise<void> {
   const source = await sharedPartsSource(paths, plan);
   if (source === undefined) return;
+  await requireNoUnmigratedRuntimeSwitch(
+    { paths: environmentPaths(paths, source.name) },
+    source.plan,
+    `deploying ${paths.environment} from ${source.name}`,
+  );
   const differ = sharedPartsDiffer(source.plan, plan);
   if (differ.length === 0) return;
   const name = paths.environment;

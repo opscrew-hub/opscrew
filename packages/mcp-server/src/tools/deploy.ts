@@ -30,6 +30,7 @@ import {
   readSavedLocalPlan,
   readSavedPlanChanges,
   remakesLostServer,
+  requireNoUnmigratedRuntimeSwitch,
   restText,
   runProvision,
   runSecure,
@@ -1084,6 +1085,22 @@ export function registerDeployTools(
             );
           const hash = postgresRebuildPlanHash.toLowerCase();
           const { appKey, name, flag } = await toolEnvironment(call.projectDir, app, environment);
+          const rebuildPaths = resolveProjectPaths(call.projectDir, {
+            env: deps.env,
+            app: appKey,
+            environment: name,
+          });
+          const rebuildTarget = await readArtifact("plan", rebuildPaths.files.plan).catch(
+            () => undefined,
+          );
+          if (rebuildTarget !== undefined) {
+            await requireNoUnmigratedRuntimeSwitch(
+              { paths: rebuildPaths, runner: deps.runner },
+              rebuildTarget,
+              `opscrew_apply${flag}`,
+              { flags: flag },
+            );
+          }
           requireDialogs(ctx, `opscrew provision${flag}`);
           const dialogs = dialogHandler(deps, ctx);
           const phase = await call.phaseDeps({
@@ -1192,6 +1209,14 @@ export function registerDeployTools(
         // A hosting account is set up in the terminal, before any dialog.
         const target = await readArtifact("plan", paths.files.plan).catch(() => undefined);
         if (target?.target.provider === "hosting") throw hostingInTerminal(flag);
+        if (target !== undefined) {
+          await requireNoUnmigratedRuntimeSwitch(
+            { paths: paths, runner: deps.runner },
+            target,
+            `opscrew_apply${flag}`,
+            { flags: flag },
+          );
+        }
         const terminal = `${applyCommand(`provision${flag}`, hashes, {
           ...(passwordLogins === undefined ? {} : { passwordLogins }),
           ...(publicImage === undefined ? {} : { publicImage }),

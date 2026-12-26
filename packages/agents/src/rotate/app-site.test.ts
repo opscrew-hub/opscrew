@@ -14,6 +14,7 @@ import {
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { generatedValuesFile } from "../shared/app-secrets";
+import { provisionedPlanSha256 } from "../shared/provisioned-plan";
 import { everythingShown } from "../snapshot/__fixtures__/world";
 import {
   createTestPhaseDeps,
@@ -446,7 +447,7 @@ describe("a native game's RCON password (feature 091)", () => {
   /** A LinuxGSM game on the server whose agent has RCON, with `more` app variables. */
   function native(more: object[] = []): DeployPlan {
     const base = testPlan({ deployed: true, userSecret: false });
-    return DeployPlanSchema.parse({
+    const raw = DeployPlanSchema.parse({
       ...base,
       app: {
         ...base.app,
@@ -470,6 +471,14 @@ describe("a native game's RCON password (feature 091)", () => {
           },
           controls: [{ id: "players.list", version: 1, handler: "players.list" }],
         },
+      },
+    });
+    return DeployPlanSchema.parse({
+      ...raw,
+      deployment: {
+        ...raw.deployment,
+        provisionedPlanSha256: provisionedPlanSha256(raw, "0.2.18"),
+        provisionedBy: "0.2.18",
       },
     });
   }
@@ -512,9 +521,17 @@ describe("a native game's RCON password (feature 091)", () => {
         rcon: { port, passwordVar: "RCON_PASSWORD", protocol: "source" },
         controls: undefined,
       };
-      return DeployPlanSchema.parse({
+      const updated = DeployPlanSchema.parse({
         ...plan,
         gameServer: { ...plan.gameServer, linuxgsm: { serverScript }, agent },
+      });
+      return DeployPlanSchema.parse({
+        ...updated,
+        deployment: {
+          ...updated.deployment,
+          provisionedPlanSha256: provisionedPlanSha256(updated, "0.2.18"),
+          provisionedBy: "0.2.18",
+        },
       });
     };
     for (const [plan, words] of [

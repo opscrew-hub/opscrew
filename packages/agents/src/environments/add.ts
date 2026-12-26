@@ -36,6 +36,7 @@ import {
   requireEnvironmentsGitHost,
   runDesign,
 } from "../design/run";
+import { requireNoUnmigratedRuntimeSwitch } from "../game-migrate/guard";
 import { answersToRequirements } from "../interview/answers";
 import { hasFollowUps, splitFollowUps } from "../interview/follow-ups";
 import {
@@ -682,6 +683,11 @@ export async function addEnvironment(
   options: AddEnvironmentOptions = {},
 ): Promise<AddEnvironmentResult> {
   const context = await addContext(deps);
+  await requireNoUnmigratedRuntimeSwitch(
+    { paths: context.prodPaths, runner: deps.runner },
+    context.prodPlan,
+    `opscrew env add ${context.name}`,
+  );
   if (options.previews === true) return addPreviewEnvironment(deps, context, options);
   const { paths } = deps;
   const { name, environments, app, prodPaths, prodPlan, base, facts } = context;

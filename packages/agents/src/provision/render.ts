@@ -37,7 +37,9 @@ import { z } from "zod";
 import { renderedCheckKeyLine } from "../check/provision";
 import type { PhaseDeps } from "../context";
 import { builderBranch } from "../environments/branches";
+import { commandFlags } from "../environments/choice";
 import { readEnvironmentRequirements } from "../environments/requirements";
+import { requireNoUnmigratedRuntimeSwitch } from "../game-migrate/guard";
 import { previewLocalStack } from "../localhost/stack";
 import { previewServer } from "../previews/host";
 import { previewEnvironment } from "../previews/setup";
@@ -641,6 +643,8 @@ export async function previewDeploymentFiles(
   } = {},
 ): Promise<DeploymentPreview> {
   let plan = await readArtifact("plan", deps.paths.files.plan);
+  const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
+  await requireNoUnmigratedRuntimeSwitch(deps, plan, `opscrew render${flags}`, { flags });
   if (plan.target.provider === "localhost") return previewLocalStack(deps, plan);
   if (isServerlessProvider(plan.target.provider)) {
     const files = [plan.cicd.workflowPath];

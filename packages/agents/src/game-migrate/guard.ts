@@ -1,19 +1,26 @@
 /**
- * Precondition guard refusing operational commands while a game-server runtime migration is
- * recorded in `opscrew/plan.yaml` (`plan.gameServer.migration`, feature 092, FR-9270, plan.md D10).
- *
- * Mirrors the guard pattern of `crypt/guard.ts` and `provision/guard.ts`: returns immediately when
- * no migration is recorded, and refuses before any change with `PHASE_PRECONDITION` naming
- * `opscrew game migrate`, `--finish`, and `--abort` when one is active.
+ * Precondition guards refusing operational commands while a game-server runtime migration is
+ * recorded (`plan.gameServer.migration`, feature 092, FR-9270, plan.md D10) OR when a deployed
+ * Docker game was switched to bare-metal LinuxGSM in `opscrew/plan.yaml` without migrating it
+ * through `opscrew game migrate` (issue #632: two games must never run together).
  */
-import { OpsCrewError } from "@opscrew/core";
+import { join } from "node:path";
+import { OpsCrewError, readTextIfExists } from "@opscrew/core";
+import { runtimeDir, workflowStepPaths } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
+  DeployPlanSchema,
   type GameMigration,
   gameServerMigrationOf,
   gameServerRuntimeOf,
+  linuxGsmOf,
 } from "@opscrew/plan-schema";
+import { parse as parseYaml } from "yaml";
+import type { PhaseDeps } from "../context";
 import { NOTHING_CHANGED } from "../promote/shared";
+import { planFile } from "../runners/words";
+import { hasDeployment } from "../shared";
+import { asLastProvisioned } from "../shared/provisioned-plan";
 import { ABORT_COMMAND, FINISH_COMMAND, MIGRATE_COMMAND, runtimeLabel } from "./texts";
 
 /** Plain-English notice for an active game-server runtime migration (`plan.gameServer.migration`). */
@@ -69,4 +76,187 @@ export function requireNoGameMigration(
   const notice = gameMigrationInProgress(plan, { ...options, command });
   if (notice === undefined) return;
   throw new OpsCrewError("PHASE_PRECONDITION", notice.message, { hint: notice.hint });
+}
+
+// ---------------------------------------------------------------------------------------------
+// Issue #632: refuse applying an unmigrated Docker -> bare-metal LinuxGSM switch outside
+// `opscrew game migrate` (works without `.opscrew` state, and fails closed when unknown).
+
+const CONTAINER_DEPLOY_RE =
+  /\bdocker[\s-]+compose\b|\bdocker\s+stack\b|\bdocker\s+run\b|\bportainer\b|\/api\/stacks\b|\bAPP_IMAGE\b/i;
+
+async function readRepoFile(
+  root: string,
+  relPath: string,
+  runner?: Pick<PhaseDeps["runner"], "run">,
+): Promise<{ text: string; source: "git" | "disk" } | undefined> {
+  if (runner !== undefined) {
+    try {
+      const res = await runner.run("git", ["show", `HEAD:${relPath}`], { cwd: root });
+      if (res.exitCode === 0) return { text: res.stdout, source: "git" };
+    } catch {
+      // Not a git checkout or git is unavailable; fall back to disk.
+    }
+  }
+  const disk = await readTextIfExists(join(root, relPath));
+  return disk !== undefined ? { text: disk, source: "disk" } : undefined;
+}
+
+function classifyComposeRuntime(text: string): "docker" | "linuxgsm" | "unknown" {
+  try {
+    const parsed = parseYaml(text) as { services?: Record<string, unknown> } | null;
+    if (
+      parsed !== null &&
+      typeof parsed === "object" &&
+      parsed.services !== null &&
+      typeof parsed.services === "object" &&
+      "app" in parsed.services
+    ) {
+      return "docker";
+    }
+    if (text.includes("LinuxGSM runs under systemd")) {
+      return "linuxgsm";
+    }
+  } catch {
+    // Unparseable compose: treat as unknown (fail closed).
+  }
+  return "unknown";
+}
+
+async function classifyWorkflowRuntime(
+  root: string,
+  plan: DeployPlan,
+  workflowText: string,
+  source: "git" | "disk",
+  runner?: Pick<PhaseDeps["runner"], "run">,
+): Promise<"docker" | "linuxgsm" | "unknown"> {
+  const parts = [workflowText];
+  const stepScripts = workflowStepPaths(plan, workflowText).filter((p) => p.endsWith(".sh"));
+  for (const scriptPath of stepScripts) {
+    const file =
+      source === "git"
+        ? await readRepoFile(root, scriptPath, runner)
+        : await readTextIfExists(join(root, scriptPath)).then((text) =>
+            text === undefined ? undefined : { text, source: "disk" as const },
+          );
+    if (file === undefined) return "unknown";
+    parts.push(file.text);
+  }
+  const combined = parts.join("\n");
+  const nativeMarker = `opscrew-gamesrv-${plan.app.name}.service`;
+  const hasNative = combined.includes(nativeMarker);
+  const hasContainer = CONTAINER_DEPLOY_RE.test(combined);
+  if (hasNative && !hasContainer) return "linuxgsm";
+  if (hasContainer && !hasNative) return "docker";
+  return "unknown";
+}
+
+/**
+ * Determines the currently deployed runtime of an existing deployment whose working-copy plan asks
+ * for bare-metal LinuxGSM, without relying on `.opscrew/` local state:
+ * - `"linuxgsm"`: proven to already be deployed as bare-metal LinuxGSM (`asLastProvisioned(plan)`,
+ *   a committed native LinuxGSM workflow without a Docker `app` Compose service, or a committed
+ *   `HEAD` plan with `asLastProvisioned(headPlan)` on `linuxgsm`).
+ * - `"docker"`: proven to be deployed as Docker (committed `HEAD` plan is not `linuxgsm`,
+ *   committed workflow deploys containers, or committed Compose defines an `app` service).
+ * - `"unknown"`: cannot be confirmed from the plan's provision record or committed deploy files
+ *   (fail closed!).
+ */
+export async function detectDeployedGameRuntime(
+  root: string,
+  plan: DeployPlan,
+  runner?: Pick<PhaseDeps["runner"], "run">,
+): Promise<"linuxgsm" | "docker" | "unknown"> {
+  // 1. Cryptographic proof in plan.yaml itself: the last finished provision applied this exact
+  //    native LinuxGSM plan.
+  if (asLastProvisioned(plan)) return "linuxgsm";
+
+  // 2. Check git HEAD's plan.yaml (if inside a git checkout).
+  const relPlan = planFile(plan);
+  let headProvisionedNative = false;
+  if (runner !== undefined) {
+    try {
+      const headRes = await runner.run("git", ["show", `HEAD:${relPlan}`], { cwd: root });
+      if (headRes.exitCode === 0) {
+        const rawHead = parseYaml(headRes.stdout) as { gameServer?: { runtime?: unknown } } | null;
+        if (rawHead !== null && typeof rawHead === "object") {
+          if (rawHead.gameServer?.runtime !== "linuxgsm") {
+            return "docker";
+          }
+          const parsedHead = DeployPlanSchema.safeParse(rawHead);
+          if (parsedHead.success && asLastProvisioned(parsedHead.data)) {
+            headProvisionedNative = true;
+          }
+        }
+      }
+    } catch {
+      // Git unavailable or not a git checkout; continue to committed deploy files.
+    }
+  }
+
+  // 3. Inspect committed (or on-disk) Compose and deploy workflow.
+  const composeRel = `${runtimeDir(plan)}/compose.yaml`;
+  const composeFile = await readRepoFile(root, composeRel, runner);
+  const composeKind =
+    composeFile === undefined ? "unknown" : classifyComposeRuntime(composeFile.text);
+  if (composeKind === "docker") return "docker";
+
+  const workflowFile = await readRepoFile(root, plan.cicd.workflowPath, runner);
+  const workflowKind =
+    workflowFile === undefined
+      ? "unknown"
+      : await classifyWorkflowRuntime(root, plan, workflowFile.text, workflowFile.source, runner);
+  if (workflowKind === "docker") return "docker";
+
+  // 4. Require positive proof that the deployed app is already native LinuxGSM.
+  if (workflowKind === "linuxgsm") return "linuxgsm";
+  if (headProvisionedNative) return "linuxgsm";
+  if (composeKind === "linuxgsm") return "linuxgsm";
+
+  return "unknown";
+}
+
+/**
+ * Refuses (`PHASE_PRECONDITION`, before any change) when `plan` has an existing deployment
+ * (`hasDeployment(plan)`) and asks for `gameServer.runtime: "linuxgsm"`, unless OpsCrew can
+ * confirm the deployment already runs bare-metal LinuxGSM (not Docker).
+ *
+ * Works on a computer without `.opscrew/` state and fails closed when the deployed runtime cannot
+ * be determined, guaranteeing two game servers never run together on the same ports (issue #632).
+ */
+export async function requireNoUnmigratedRuntimeSwitch(
+  deps: Pick<PhaseDeps, "paths"> & { runner?: Pick<PhaseDeps["runner"], "run"> | undefined },
+  plan: DeployPlan,
+  command: string,
+  options: { flags?: string } = {},
+): Promise<void> {
+  if (!hasDeployment(plan) || linuxGsmOf(plan) === undefined) return;
+  if (hasGameMigration(plan)) {
+    requireNoGameMigration(plan, command, options);
+    return;
+  }
+  const deployed = await detectDeployedGameRuntime(deps.paths.root, plan, deps.runner);
+  if (deployed === "linuxgsm") return;
+
+  const flags = migrationFlags(plan, options);
+  const migrateCmd = `${MIGRATE_COMMAND}${flags}`;
+  const file = planFile(plan);
+
+  if (deployed === "docker") {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `${file} switches ${plan.app.name} from Docker to bare-metal LinuxGSM, so OpsCrew refuses to run ${command}: applying it outside \`${migrateCmd}\` would run both game servers together on the same ports. ${NOTHING_CHANGED}`,
+      {
+        hint: `Run \`${migrateCmd}\` to move the game safely from Docker to bare-metal LinuxGSM, or set game.runtime back to docker in opscrew/declared.yaml and run \`opscrew design${flags}\`.`,
+      },
+    );
+  }
+
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `${file} asks for bare-metal LinuxGSM on an existing deployment (${plan.app.name}), but OpsCrew cannot confirm from ${file}'s provision record or committed deploy files that the deployed game already runs bare-metal LinuxGSM rather than Docker. OpsCrew refuses to run ${command} so two game servers never run together. ${NOTHING_CHANGED}`,
+    {
+      hint: `If ${plan.app.name} currently runs in Docker, move it with \`${migrateCmd}\`. If it already runs bare-metal LinuxGSM, run from a checkout that includes its committed deploy workflow (${plan.cicd.workflowPath}) or provision record.`,
+    },
+  );
 }

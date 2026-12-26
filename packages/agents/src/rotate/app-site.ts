@@ -36,6 +36,7 @@ import {
 import type { PhaseDeps } from "../context";
 import { followsBranch, workflowBranch } from "../environments/branches";
 import { commandFlags } from "../environments/choice";
+import { requireNoUnmigratedRuntimeSwitch } from "../game-migrate/guard";
 import { type RunningReads, runningInputs } from "../promote/running";
 import { moveInProgress, requireNoCloudflareMove } from "../provision/guard";
 import { requireNewestValues } from "../provision/known-values";
@@ -306,14 +307,15 @@ export async function rotateSiteAppSecrets(
   options: SiteRotationOptions,
 ): Promise<SiteRotation> {
   requireNoCloudflareMove(plan);
+  const { root, environment, app } = deps.paths;
+  const flags = await commandFlags(root, environment, app);
+  await requireNoUnmigratedRuntimeSwitch(deps, plan, `opscrew rotate${flags}`, { flags });
   const rcon = rotatesNativeRcon(plan, names);
   if (!isServerlessTarget(plan.target) && !rcon) {
     throw new Error(
       `rotateSiteAppSecrets rotates a site's secrets, not on ${plan.target.provider}.`,
     );
   }
-  const { root, environment, app } = deps.paths;
-  const flags = await commandFlags(root, environment, app);
   const others = names.filter((name) => !isAppName(name));
   if (others.length > 0) {
     throw new OpsCrewError(

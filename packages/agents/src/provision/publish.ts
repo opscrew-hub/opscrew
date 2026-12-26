@@ -40,6 +40,7 @@ import type { PhaseDeps } from "../context";
 import { OWN_SERVER_BACKUPS_NOTE } from "../design/own";
 import { PORTAINER_HOST_NOTE, portainerBackupsNote, portainerHasData } from "../design/portainer";
 import { followsBranch, workflowBranch } from "../environments/branches";
+import { requireNoUnmigratedRuntimeSwitch } from "../game-migrate/guard";
 import { homeForwards } from "../home/forwards";
 import { hostingPullRequestBody } from "../hosting/provision-pr";
 import { planProvider, providerProfile } from "../providers";
@@ -1383,6 +1384,7 @@ export async function publishDeploySetup(
 ): Promise<PublishResult> {
   const { git, github, plan } = input;
   const phase = input.phase ?? "provision";
+  await requireNoUnmigratedRuntimeSwitch(deps, plan, `publishing a ${phase} pull request`);
   const chosen =
     input.branch ??
     (input.push
