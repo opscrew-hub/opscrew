@@ -433,7 +433,7 @@ describe.skipIf(!shWorks())("snapshot.sh take with a stopped folder", { timeout:
     const restore = snapshotScript(PLAN).join("\n");
     const alone = restore.indexOf("if ! snapshot_alone $_parts; then return 1; fi");
     expect(alone).toBeGreaterThan(restore.indexOf('_parts="$(snapshot_parts "$_id")"'));
-    expect(alone).toBeLessThan(restore.indexOf("the app's requests wait, and the app stops"));
+    expect(alone).toBeLessThan(restore.indexOf("OpsCrew restores the snapshot %s:"));
     const rollback = switchCommands(
       DeployPlanSchema.parse({ ...PLAN, deploy: { ...PLAN.deploy, snapshots: true } }),
       [],
