@@ -5415,7 +5415,17 @@
                 },
                 "dialect": {
                   "type": "string",
-                  "enum": ["arma-reforger"]
+                  "enum": [
+                    "arma-reforger",
+                    "minecraft-java",
+                    "quake3",
+                    "rtcw",
+                    "enemy-territory",
+                    "quake2",
+                    "quakeworld",
+                    "cod4x",
+                    "rust"
+                  ]
                 }
               },
               "required": ["port", "passwordVar"],
@@ -5709,7 +5719,17 @@
                       },
                       "dialect": {
                         "type": "string",
-                        "enum": ["arma-reforger"]
+                        "enum": [
+                          "arma-reforger",
+                          "minecraft-java",
+                          "quake3",
+                          "rtcw",
+                          "enemy-territory",
+                          "quake2",
+                          "quakeworld",
+                          "cod4x",
+                          "rust"
+                        ]
                       }
                     },
                     "additionalProperties": false
@@ -6118,7 +6138,17 @@
                         },
                         "dialect": {
                           "type": "string",
-                          "enum": ["arma-reforger"]
+                          "enum": [
+                            "arma-reforger",
+                            "minecraft-java",
+                            "quake3",
+                            "rtcw",
+                            "enemy-territory",
+                            "quake2",
+                            "quakeworld",
+                            "cod4x",
+                            "rust"
+                          ]
                         }
                       },
                       "required": ["port", "passwordVar"],
@@ -6412,7 +6442,17 @@
                               },
                               "dialect": {
                                 "type": "string",
-                                "enum": ["arma-reforger"]
+                                "enum": [
+                                  "arma-reforger",
+                                  "minecraft-java",
+                                  "quake3",
+                                  "rtcw",
+                                  "enemy-territory",
+                                  "quake2",
+                                  "quakeworld",
+                                  "cod4x",
+                                  "rust"
+                                ]
                               }
                             },
                             "additionalProperties": false
