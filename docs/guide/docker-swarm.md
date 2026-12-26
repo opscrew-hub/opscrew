@@ -134,8 +134,9 @@ What differs between the two kinds of Swarm:
 | Going back to an earlier version | `npx opscrew rollback` runs no release command | Not with `rollback`: see [below](#a-new-version-goes-live-with-opscrew-provision) |
 
 In your Portainer, the workflow learns how far the stack is from the app's site: the file
-`/.well-known/opscrew-version` has a second line with the deploy's number, the stage, and for a
-failure the service and its exit code. It never has a password or a line of output. That is why
+`/.well-known/opscrew-version` has a second line with the deploy's number, the stage, and the
+service it waits for, or for a failure the service and its exit code. Everyone who can open the site
+can read it. It never has a password or a line of output. That is why
 GitHub must reach the site for a release command. What happens when it can't depends on how visitors
 reach the app:
 

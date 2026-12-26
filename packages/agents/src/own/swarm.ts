@@ -25,6 +25,7 @@ import {
   type RuntimeContext,
   renderSwarmStack,
   SWARM_NEW_COMPANION,
+  SWARM_RELEASE_SERVICE,
   swarmOneShots,
   swarmStackEnvKeys,
 } from "@opscrew/iac-templates";
@@ -472,8 +473,9 @@ export function requireNoOldSwarmCompanion(
     writes,
   }));
   const olds = oldCompanions(plan, stackName, containers).filter(
-    // It only gives new folders their owner.
-    ({ service }) => service !== COMPANION_FOLDERS_SERVICE,
+    // One only gives new folders their owner. The other has the app's folders while its command runs,
+    // also when a first deploy was cut there and no `app` tells whose image it runs.
+    ({ service }) => service !== COMPANION_FOLDERS_SERVICE && service !== SWARM_RELEASE_SERVICE,
   );
   const [old] = olds;
   if (old === undefined) return;

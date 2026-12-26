@@ -24,6 +24,7 @@ import {
   ED25519_FINGERPRINT,
   FakeGitHub,
   FakeSwarmManager,
+  type FakeSwarmService,
   OWN_IPV4,
   ownSwarmPlan,
   projectRunner,
@@ -553,6 +554,26 @@ describe("provision onto the user's own Swarm, from the repository to the stack 
           "The companions it needs (search) go on running, also after a first deploy",
         );
         expect(s.manager.services.get("search")?.replicas).toBe("1/1");
+      });
+
+      it("goes on after a first deploy that was cut while its release command ran", async () => {
+        const s = await ready(dependent());
+        const held: (FakeSwarmService | undefined)[] = [];
+        s.manager.onDeploy = (file) => {
+          if (file === "swarm-stack.release.yaml") held.push(s.manager.services.get("release"));
+          if (held.length > 0) throw new Error("the connection is gone");
+          return undefined;
+        };
+        await failure(s.provision());
+        s.manager.onDeploy = undefined;
+        // Nothing put it back to rest: it ended with the app's image and folders, and no `app` runs.
+        const [release] = held;
+        if (release === undefined) throw new Error("no release command ran");
+        s.manager.services.set("release", release);
+        expect(release.writes).toEqual(["vol_index"]);
+        expect(s.manager.services.has("app")).toBe(false);
+        expect(await s.provision()).toMatchObject({ stackApplied: true });
+        expect(s.manager.services.has("app")).toBe(true);
       });
 
       it("refuses one under a new name while the old one still writes to its folder", async () => {

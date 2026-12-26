@@ -647,6 +647,31 @@ describe.skipIf(!bashWorks())("app.dependsOn on a Portainer Swarm (bash + git)",
   );
 
   it(
+    "takes no container of the app for a companion after the repository got another name",
+    () => {
+      expect(deploy(plan, V1).failed).toBe(false);
+      const old = (history().at(-1)?.text ?? "").replaceAll(
+        "ghcr.io/acme/shop@",
+        "ghcr.io/acme/old@",
+      );
+      expect(old).toContain(V1.replace("shop@", "old@"));
+      // In stages, and in the one step of a deploy without a release command.
+      for (const next of [plan, dependent("pg", null)]) {
+        pushBranch(`${old}\n`);
+        use(next);
+        const run = deploy(next, V2);
+        expect(run.failed, run.output).toBe(false);
+        expect(history().at(-1)?.stack.services.app?.image).toBe(V2);
+      }
+      // A companion under a new name is still one.
+      pushBranch(`${old}\n`);
+      use(dependent("store"));
+      expect(deploy(dependent("store"), V2).output).toContain("where pg of the version before");
+    },
+    timeout,
+  );
+
+  it(
     "refuses one under a new name while the old one still writes to its folder",
     () => {
       expect(deploy(plan, V1).failed).toBe(false);

@@ -205,15 +205,20 @@ function outputOf(plan: DeployPlan, service: string): string {
   return `\\\`opscrew logs --service ${service}\\\` shows its output, as does Portainer under Stacks → ${portainerStackName(plan)} → ${service} → Logs.`;
 }
 
-/** The companions of the stack file on its input that write to a folder: `<service> <volume>` each. */
+/**
+ * The companions of the stack file on its input that write to a folder: `<service> <volume>` each.
+ * The app's own containers write to every folder too. They run the image `new` or, in a file from
+ * before the repository got another name on GitHub, the one its service `app` has.
+ */
 const WRITERS_AWK = `
 /^[^ #]/ { services = /^services:/ }
 /^  [^ ]/ { name = $1; sub(/:$/, "", name); image = "" }
-services && $1 == "image:" { image = $2 }
+services && $1 == "image:" { image = $2; sub(/@.*/, "", image); if (name == "app") app = image }
 services && /^      - "?vol_[^:]*:/ {
   mount = $2; gsub(/"/, "", mount)
-  if (mount !~ /:ro$/ && index(image, app "@") != 1 && name != "${COMPANION_FOLDERS_SERVICE}") { split(mount, part, ":"); print name, part[1] }
-}`;
+  if (mount !~ /:ro$/ && name != "${COMPANION_FOLDERS_SERVICE}") { split(mount, part, ":"); images[++n] = image; writers[n] = name " " part[1] }
+}
+END { for (i = 1; i <= n; i++) if (images[i] != new && images[i] != app) print writers[i] }`;
 
 /**
  * Stops a deploy to a Swarm, before it writes anything, when a companion of `plan` writes to a
@@ -236,7 +241,7 @@ export function renamedCompanionLines(plan: DeployPlan, file: string): string[] 
     '  if [[ "$writers" == *" $old "* ]]; then continue; fi',
     `  echo "::error::The companion $new writes to the folder $folder, where $old of the version before still runs. Docker Swarm would start $new while $old still stops, and two at once can damage the data, so OpsCrew deployed nothing and the version before goes on. Keep the old companion's name and folder in ${planFilePath(plan)}. Or change them in two deploys: the first without $old and $new, and without app.releaseCommand and app.dependsOn, the second with $new."`,
     "  exit 1",
-    `done <<< "$(awk -v app="\${IMAGE%@*}" '`,
+    `done <<< "$(awk -v new="\${IMAGE%@*}" '`,
     ...WRITERS_AWK.trim().split("\n"),
     `' ${file})"`,
   ];

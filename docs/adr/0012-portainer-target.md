@@ -88,9 +88,11 @@ end here, with one exception below.
   number. The approval text names the command and that it runs with the owner's login.
 - **No new credential and no new right.** GitHub still can't reach Portainer's API. The job learns
   how far the stack is from the app's site: the file `/.well-known/opscrew-version` gets a second
-  line with the deploy's number, the stage and, for a failure, the service and its exit code.
+  line with the deploy's number, the stage and the service it waits for, or for a failure the
+  service and its exit code.
 - **What reads Docker.** `swarm-status` stays a proxy that answers only GET, for paths named one by
-  one: now also this app's data services, setups and `release`, and their tasks. Only `stamp`
+  one: now also this app's data services, setups, `release` and the companions it needs, and their
+  tasks. Only `stamp`
   reaches it, on a network with no way out. Docker's answers hold the services' variables, passwords
   included, so `stamp` keeps them in memory and takes only a run, a state, an exit code and an image
   out of them; a test looks for the owner's password in everything it writes, also when it can't
