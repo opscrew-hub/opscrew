@@ -24,11 +24,13 @@ import {
 } from "@opscrew/connector-ssh-host";
 import type { PhaseName } from "@opscrew/contracts";
 import {
+  currentProjectFile,
   listText,
   normalizeHostName,
   OpsCrewError,
   type ProjectPaths,
   readTextIfExists,
+  recordedProjectFile,
   stripBom,
   upperFirst,
   writeFileAtomic,
@@ -54,6 +56,7 @@ import {
   requireNoBlockers,
   type SshLogin,
   SshLoginSchema,
+  withKeyPath,
 } from "../shared";
 import { refuseMailServer } from "../shared/mail-server";
 import {
@@ -194,7 +197,8 @@ export async function readRunnerHost(
       },
     );
   }
-  return parsed.data;
+  const { data } = parsed;
+  return { ...data, login: withKeyPath(data.login, (key) => currentProjectFile(paths, key)) };
 }
 
 /**
@@ -218,7 +222,9 @@ export async function requireRunnerHost(
 
 async function writeRunnerHost(paths: ProjectPaths, record: RunnerHostRecord): Promise<void> {
   const valid = RunnerHostRecordSchema.parse(record);
-  await writeFileAtomic(recordFile(paths, valid.name), `${JSON.stringify(valid, null, 2)}\n`, {
+  const login = withKeyPath(valid.login, (key) => recordedProjectFile(paths, key));
+  const kept = { ...valid, login };
+  await writeFileAtomic(recordFile(paths, valid.name), `${JSON.stringify(kept, null, 2)}\n`, {
     mode: 0o600,
   });
 }

@@ -22,6 +22,7 @@ import type { PreviewEnvTemplates } from "../previews";
 import { wrongTarget } from "../providers";
 import { noStartMigrations } from "../railpack-laravel";
 import { renderCompose } from "../runtime";
+import { companionsInOrder } from "../runtime/companions";
 import { renderServices } from "../runtime/components";
 import { drillDataRoot } from "../runtime/data-root";
 import { GAME_AGENT_BACKUP_PREFIX, GAME_AGENT_DATA_PREFIX } from "../runtime/game-agent";
@@ -154,7 +155,8 @@ export function drillProject(plan: DeployPlan, id: string): RestoreProject {
  * The plan a drill's copy is rendered from, which its env files are built for: the app as
  * `<app>-drill` without its release command, workers or cron, and only the enabled services the
  * snapshot holds, all on the server the drill runs on, with no extra servers, private network or
- * move. Not parsed again: the fields it changes stay valid.
+ * move. LinuxGSM's game counts as `process` there (#650): the copy has no internet, which LinuxGSM may
+ * need to start it. Its companions stay ({@link drillCompanions}), with no published port. Not parsed again: the fields it changes stay valid.
  * @throws OpsCrewError for a snapshot part the plan has no service or volume of.
  */
 export function drillPlan(plan: DeployPlan, snapshot: DrillSnapshot): DeployPlan {
@@ -180,9 +182,19 @@ export function drillPlan(plan: DeployPlan, snapshot: DrillSnapshot): DeployPlan
   }
   return {
     ...plan,
-    app: { ...plan.app, name: drillName(plan.app.name), releaseCommand: undefined },
+    app: {
+      ...plan.app,
+      name: drillName(plan.app.name),
+      releaseCommand: undefined,
+      ...(plan.app.healthCheck?.kind === "linuxgsm" ? { healthCheck: { kind: "process" } } : {}),
+    },
     processes: { workers: [], cron: [] },
     services: services.map((service) => ({ ...service, server: undefined })),
+    ...(plan.companions === undefined
+      ? {}
+      : {
+          companions: plan.companions.map(({ publicPorts: _ports, ...companion }) => companion),
+        }),
     servers: undefined,
     network: undefined,
     move: undefined,
@@ -199,6 +211,15 @@ export function drillServices(drill: DeployPlan): string[] {
   );
 }
 
+/**
+ * The companions a drill's copy runs, in the order they start in (#617, T7010): every enabled one,
+ * each after those it depends on, on the restored folders and an empty one of each folder the
+ * snapshot has no copy of.
+ */
+export function drillCompanions(plan: Pick<DeployPlan, "companions">): string[] {
+  return companionsInOrder(plan).map((companion) => companion.name);
+}
+
 /** A service of a rendered Compose file. */
 type ComposeService = Record<string, unknown> & { depends_on?: Record<string, unknown> };
 
@@ -208,7 +229,8 @@ type ComposeService = Record<string, unknown> & { depends_on?: Record<string, un
  * services' files) from {@link drillPlan}:
  * - `compose.yaml`, the project `<app>-drill`: the app at `o.image`, with its health check and
  *   memory limit, and the snapshot's services with their pinned images, health checks and limits
- *   (a PostgreSQL's pooler with its database, {@link drillServices}), their data in
+ *   (a PostgreSQL's pooler with its database, {@link drillServices}), and the plan's companions
+ *   ({@link drillCompanions}), each with its own settings of `app.env` alone, their data in
  *   `/srv/data/<app>-drill/` (on this computer in the project's own volumes); no workers, cron, release command or host-settings container; one network, `internal: true` (no
  *   internet), and no published port or site; every container `restart: "no"`, so a kept copy
  *   never comes back after a reboot, and a local build's image is never pulled. The app reads
@@ -247,7 +269,8 @@ export function renderDrill(
     services: Record<string, ComposeService>;
     volumes?: Record<string, unknown>;
   };
-  const kept = ["app", ...drillServices(drill)];
+  const companions = drillCompanions(drill);
+  const kept = ["app", ...drillServices(drill), ...companions];
   const services = Object.fromEntries(
     kept.map((name) => {
       const {

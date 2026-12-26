@@ -13,7 +13,7 @@ import type {
   GitPlatformSetSecretResult,
   ProviderRedactor,
 } from "@opscrew/contracts";
-import { OpsCrewError, Redactor } from "@opscrew/core";
+import { OpsCrewError, Redactor, tokenRefused } from "@opscrew/core";
 import { z } from "zod";
 
 const UserSchema = z.looseObject({ username: z.string().min(1) });
@@ -226,8 +226,12 @@ export class GitLabClient implements GitPlatformClient {
         : `HTTP ${response.status}`,
     );
     if (response.status === 401 || response.status === 403) {
-      throw new OpsCrewError("CREDENTIALS_INVALID", `GitLab refused to ${what}: ${detail}.`, {
-        hint: "Check GITLAB_TOKEN (needs api scope, or create_runner for self-hosted runners) and your project role (Maintainer or Owner).",
+      throw tokenRefused(response.status, `GitLab refused to ${what}: ${detail}.`, {
+        // A plan only reads: its hint must not ask for a token that may do more.
+        hint:
+          method === "GET"
+            ? "Check GITLAB_TOKEN and your project role. `opscrew provision --plan-only` needs only the read_api scope and the Reporter role (Maintainer when the plan reads the project's runners). Everything else needs the api scope, or create_runner for self-hosted runners, and Maintainer or Owner."
+            : "Check GITLAB_TOKEN (needs api scope, or create_runner for self-hosted runners) and your project role (Maintainer or Owner).",
       });
     }
     throw new OpsCrewError("PROVIDER_ERROR", `GitLab could not ${what}: ${detail}.`);

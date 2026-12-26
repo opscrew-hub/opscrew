@@ -15,19 +15,24 @@ import { dirname, join } from "node:path";
 import { OpsCrewError, readTextIfExists, redactOutput, writeFileAtomic } from "@opscrew/core";
 import {
   companionEnvFile,
+  companionsWrite,
   filterCompanionEnv,
   localComposeProject,
+  type OldCompanionContainer,
+  oldCompanions,
+  oldCompanionText,
   POSTGRES_RUNTIME_SECRET,
   processServices,
   RESTORE_HELD,
   ROTATION_HOLDER,
   SNAPSHOT_GENERATIONS,
   serviceRotation,
+  stopOldCompanionText,
 } from "@opscrew/iac-templates";
 import { companionsOf, type DeployPlan, poolerName, postgresPooler } from "@opscrew/plan-schema";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
-import { projectObjects } from "../localhost/docker";
+import { projectObjects, projectWriters } from "../localhost/docker";
 import { withLocalLock } from "../localhost/lock";
 import {
   appFolder,
@@ -45,7 +50,7 @@ import {
   rotateThroughDocker,
 } from "./portainer-localhost";
 import { serviceEnvTexts, serviceSides, serviceValues, swapAppEnv } from "./values";
-import type { RotationValues, ValuePair } from "./values-pending";
+import { type RotationValues, readPendingRotation, type ValuePair } from "./values-pending";
 
 const WHERE = "on this computer";
 
@@ -190,6 +195,37 @@ export async function rotateLocalServices(
     )
     .map(poolerName);
 
+  /** The companions the switch creates again from their env files. */
+  const envCompanions = companionsOf(plan)
+    .filter((companion) => (companion.envFrom?.length ?? 0) > 0)
+    .map((companion) => companion.name);
+  /** An old companion that still writes to a companion's folder: a second one there damages it. */
+  const oldCompanion = async (): Promise<OldCompanionContainer | undefined> =>
+    envCompanions.length > 0 && companionsWrite(plan)
+      ? oldCompanions(plan, project, await projectWriters(deps, project))[0]
+      : undefined;
+  /** The rotation began in an earlier run, so it keeps the deploys out: no deploy helps then. */
+  let begun = false;
+  /** The refusal then, and in an undo. */
+  const besideOld = (found: OldCompanionContainer) =>
+    new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `On this computer, ${oldCompanionText(plan, found).problem}, so OpsCrew did not start ${found.companion}.`,
+      { hint: `${stopOldCompanionText(found.container)}, then run the command again.` },
+    );
+  /** Refuses while there is one; `first` is what one that begins needs before a deploy. */
+  const requireNoOldCompanion = async (first = "") => {
+    const found = await oldCompanion();
+    if (found === undefined) return;
+    if (begun) throw besideOld(found);
+    const { problem, wayOut } = oldCompanionText(plan, found);
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `On this computer, ${problem}, so OpsCrew does not start ${found.companion} again with a new value. Nothing was changed.`,
+      { hint: `${first}${wayOut}. Then run the command again.` },
+    );
+  };
+
   return rotateThroughDocker(
     deps,
     plan,
@@ -224,6 +260,9 @@ export async function rotateLocalServices(
             },
           );
         }
+        // An undo starts them again only once the rotation had: its switch looks then.
+        begun = ((await readPendingRotation(deps))?.step ?? "planned") !== "planned";
+        if (options.undo !== true) await requireNoOldCompanion();
         for (const service of new Set(steps.filter((s) => s.runs).map((s) => s.service.name))) {
           const file = `${service}.env`;
           const text = (await readTextIfExists(join(folder, file))) ?? "";
@@ -245,7 +284,14 @@ export async function rotateLocalServices(
         const app = await readTextIfExists(join(folder, "app.env"));
         if (app !== undefined) await appEnvWith(values, "new", app);
       },
-      locked: (fn) => withLocalLock(deps.paths, computer(deps, options.services).sleep, fn),
+      locked: (fn, { command }) =>
+        withLocalLock(deps.paths, computer(deps, options.services).sleep, async () => {
+          // Again now that no deploy runs here: one may have failed since the check.
+          if (options.undo !== true) {
+            await requireNoOldCompanion(`Run \`${command} --undo\` first. `);
+          }
+          return fn();
+        }),
       async startCommand(service) {
         const container = await containerOf(service);
         if (container === undefined) return undefined;
@@ -326,10 +372,9 @@ export async function rotateLocalServices(
       },
       // The switch, and its undo's, once the databases and the env files have the values.
       async switchApp() {
+        const found = await oldCompanion();
+        if (found !== undefined) throw besideOld(found);
         await compose(poolers, true);
-        const envCompanions = companionsOf(plan)
-          .filter((companion) => (companion.envFrom?.length ?? 0) > 0)
-          .map((companion) => companion.name);
         await compose(["app", ...processServices(plan), ...envCompanions]);
       },
     },

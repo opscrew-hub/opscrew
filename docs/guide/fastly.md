@@ -2,7 +2,8 @@
 
 OpsCrew can serve your app through **Fastly** instead of Cloudflare's proxy. Because Fastly does not
 host authoritative DNS zones, you pair `dns.edge: fastly` with a supported DNS host
-(`dns.provider`: `bunny`, `gcore` or `dnssrv`, [OpsCrew Managed DNS](managed-dns.md#an-edge-proxy-in-front)).
+(`dns.provider`: `bunny`, `gcore` or `dnssrv`, [OpsCrew Managed DNS](managed-dns.md#an-edge-proxy-in-front),
+which isn't available yet).
 
 > **Note:** Interactive selection in `opscrew interview` / `opscrew design` is not wired for Fastly
 > yet, and combining `dns.provider: cloudflare` with `dns.edge: fastly` is refused until Cloudflare

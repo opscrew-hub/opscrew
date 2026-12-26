@@ -28,7 +28,7 @@ import { snapshotWorld, splitStagingPlan } from "../snapshot/__fixtures__/world"
 import { restoreSnapshot } from "../snapshot/restore";
 import { createTestPhaseDeps, testPlan } from "../testing";
 import { withCreatedCopies } from "../testing/on-demand";
-import { createdCopiesLine, requireNoCreatedCopies } from "./created-copies";
+import { bringCreatedCopies, createdCopiesLine, requireNoCreatedCopies } from "./created-copies";
 
 /** What a command reads from the plan's file, for plans whose network the schema would ask for. */
 const read = vi.hoisted(() => ({ change: undefined as ((plan: never) => unknown) | undefined }));
@@ -80,6 +80,23 @@ describe("requireNoCreatedCopies", () => {
       hint: 'Take scaling.pool and each scaling policy with poolMode: "on-demand" (scaling.autoscale, scaling.workerAutoscale) out of opscrew/plan.yaml, run `opscrew design` and `opscrew provision`, then run `opscrew stop` again. Put them back afterwards.',
     });
     await requireNoCreatedCopies(deps, testPlan(), words);
+  });
+});
+
+describe("bringCreatedCopies", () => {
+  it("waits deploy.healthTimeoutSeconds longer when it is set (#621)", async () => {
+    const deps = await createTestPhaseDeps();
+    const plan = withCreatedCopies(testPlan());
+    const waits: (number | undefined)[] = [];
+    for (const healthTimeoutSeconds of [undefined, 300]) {
+      const { healthTimeoutSeconds: _, ...deploy } = plan.deploy;
+      const own = { ...deploy, ...(healthTimeoutSeconds ? { healthTimeoutSeconds } : {}) };
+      await bringCreatedCopies(deps, { ...plan, deploy: own }, async (_command, options) => {
+        waits.push(options.timeoutMs);
+        return { exitCode: 0, stdout: "", stderr: "", timedOut: false };
+      });
+    }
+    expect(waits).toEqual([1_200_000, 1_500_000]);
   });
 });
 

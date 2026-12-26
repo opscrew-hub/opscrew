@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest";
 import { testContext, testPlan } from "../__fixtures__/plans";
 import { portainerImageVersion } from "../portainer-target";
 import { portainerTestPlan, TEST_ENV } from "../portainer-target/__fixtures__/plans";
+import { withOwnDatabase } from "../workflow/__fixtures__/own-database";
 import { withBuild, withProcesses, withSqlite } from "../workflow/__fixtures__/plans";
 import { type RenderedSwarmStack, renderSwarmStack, swarmStackEnvKeys } from "./index";
 
@@ -62,13 +63,13 @@ function noSnapshots(plan: DeployPlan): DeployPlan {
   return DeployPlanSchema.parse({ ...plan, deploy: { ...plan.deploy, snapshots: false } });
 }
 
-function nonWebPlan(): DeployPlan {
+function nonWebPlan(healthCheck: DeployPlan["app"]["healthCheck"] = { kind: "process" }) {
   const base = testPlan();
   const { port: _port, healthPath: _hp, ...restApp } = base.app;
   return noSnapshots(
     DeployPlanSchema.parse({
       ...base,
-      app: { ...restApp, healthCheck: { kind: "process" } },
+      app: { ...restApp, healthCheck },
       deploy: { ...base.deploy, strategy: "recreate" },
       dns: { provider: "none", proxied: false },
     }),
@@ -94,6 +95,25 @@ describe.skipIf(reason !== undefined)("docker stack config (OPSCREW_DOCKER_TESTS
       {},
     ],
     ["a non-web app", nonWebPlan(), { web: { mode: "none" } }],
+    [
+      "a non-web app with a health check of its own",
+      nonWebPlan({ kind: "command", command: 'test "$READY" = 1', startPeriodSeconds: 300 }),
+      { web: { mode: "none" } },
+    ],
+    [
+      "an app that brings its own database",
+      withOwnDatabase(
+        withBuild(portainerTestPlan({ postgres: false, web: { mode: "caddy" } }), "railpack"),
+        {
+          deploy: { snapshots: false },
+          volumes: [
+            { name: "pgdata", dir: "pgdata" },
+            { name: "scratch", dir: "scratch", snapshot: "none" },
+          ],
+        },
+      ),
+      {},
+    ],
   ];
 
   for (const configs of ["file", "external"] as const) {
@@ -109,6 +129,9 @@ describe.skipIf(reason !== undefined)("docker stack config (OPSCREW_DOCKER_TESTS
         expect(result.stderr).toBe("");
         expect(result.status).toBe(0);
         expect(result.stdout).toContain(`node.id == ${NODE}`);
+        if (plan.app.healthCheck?.kind === "process") {
+          expect(result.stdout).toMatch(/healthcheck:\n\s+disable: true/);
+        }
         if (options.web?.mode === "none") {
           expect(result.stdout).not.toContain("docker.sock");
           return;

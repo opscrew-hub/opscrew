@@ -25,9 +25,11 @@ const EVERY_FIELD = `schemaVersion: 1
 app:
   port: 8080
   healthPath: /healthz
+  healthTimeoutSeconds: 300
   buildContext: apps/web
   dockerfile: apps/web/Dockerfile
   releaseCommand: npm run migrate
+  dependsOn: [search]
   memoryMb: 768
   maxBodyMb: 250
   capAdd: [CHOWN, SETUID]
@@ -110,9 +112,11 @@ describe("DeclaredAppSchema", () => {
       app: {
         port: 8080,
         healthPath: "/healthz",
+        healthTimeoutSeconds: 300,
         buildContext: "apps/web",
         dockerfile: "apps/web/Dockerfile",
         releaseCommand: "npm run migrate",
+        dependsOn: ["search"],
         memoryMb: 768,
         maxBodyMb: 250,
         capAdd: ["CHOWN", "SETUID"],
@@ -433,7 +437,8 @@ processes:
     const plan = DeployPlanSchema.in.shape;
     // `game` alone is the fragment's own: design copies it into gameServer.agent.console.
     expect(keys(declared)).toEqual([...keys(plan), "game"].sort());
-    expect(keys(app)).toEqual(keys(plan.app.shape));
+    // `healthTimeoutSeconds` stands beside the health check here, and in the plan's `deploy`.
+    expect(keys(app)).toEqual([...keys(plan.app.shape), "healthTimeoutSeconds"].sort());
     expect(keys(app.env.unwrap().element.shape)).toEqual(keys(AppVariableSchema.shape));
     expect(keys(app.build.unwrap().shape)).toEqual(keys(AppBuildSchema.shape));
     const processes = declared.processes.unwrap().shape;
@@ -451,10 +456,10 @@ processes:
     const text = await readFile(new URL("./__fixtures__/plan.yaml", import.meta.url), "utf8");
     const plan = parse(text) as Record<string, Record<string, unknown>>;
     const fragment = parseArtifact("declared", EVERY_FIELD, FILE);
-    const { env = [], build, ...app } = fragment.app ?? {};
+    const { env = [], build, healthTimeoutSeconds, ...app } = fragment.app ?? {};
     const result = DeployPlanSchema.safeParse({
       ...plan,
-      deploy: { ...plan.deploy, strategy: "recreate" },
+      deploy: { ...plan.deploy, strategy: "recreate", healthTimeoutSeconds },
       app: {
         ...plan.app,
         ...app,
@@ -481,6 +486,13 @@ processes:
         licence: "MIT",
       })),
       storage: fragment.storage,
+      companions: [
+        {
+          name: "search",
+          image: { repository: "example/search", tag: "1", digest: `sha256:${"a".repeat(64)}` },
+          memoryMb: 256,
+        },
+      ],
     });
     expect(result.error?.issues ?? []).toEqual([]);
   });
@@ -503,6 +515,20 @@ processes:
         agent: { rcon: { port: 19999, protocol: "bercon" } },
       },
     });
+  });
+
+  it("bounds app.healthTimeoutSeconds as the plan does, with or without a web process (#617)", () => {
+    for (const seconds of [59, 901, 90.5]) {
+      expect(
+        issuesOf(`schemaVersion: 1\napp:\n  healthTimeoutSeconds: ${seconds}\n`).map(
+          (issue) => issue.path,
+        ),
+        String(seconds),
+      ).toEqual(["app.healthTimeoutSeconds"]);
+    }
+    const text =
+      "schemaVersion: 1\napp:\n  healthTimeoutSeconds: 900\n  healthCheck:\n    kind: process\n";
+    expect(parseArtifact("declared", text, FILE).app?.healthTimeoutSeconds).toBe(900);
   });
 
   it("accepts app.healthCheck and refuses it together with port, healthPath or maxBodyMb (FR-6805)", () => {

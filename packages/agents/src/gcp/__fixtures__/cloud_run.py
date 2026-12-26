@@ -6,7 +6,7 @@
 # `breaks` ends halfway once they changed. A provision makes those in `turns` single once somebody
 # asked for them, and a run of the jobs in `starts` begins then, which gives them another etag. The
 # deploy's login may only change what `rights` has, and not those in `denied`, nor those in `loses` once the run changed something. `twice` gets the name of a
-# worker that may run only once and would have run beside its other version.
+# worker that may run only once and would have run beside its other version. OpsCrew stopped those in `held`, and somebody started those in `woken` by hand since.
 import atexit, copy, http.client, io, json, os, subprocess, time, urllib.error, urllib.request
 
 with open(os.environ["FAKE_CLOUD"]) as file:
@@ -55,11 +55,11 @@ def fake_part(path):
             "generation": "1",
             "observedGeneration": "1",
             "uri": "https://shop.example.run.app",
-            "labels": {"opscrew-single": CLOUD["singles"].get(path, "false")},
+            "labels": {"opscrew-single": CLOUD["singles"].get(path, "false"), **({"opscrew-stopped": "true"} if path in CLOUD.get("held", []) else {})},
             "template": template,
             "terminalCondition": {"state": "CONDITION_SUCCEEDED"},
             **({} if kind == "jobs" else {"latestReadyRevision": "r1", "latestCreatedRevision": "r1"}),
-            **({"scaling": {}} if kind == "workerPools" else {}),
+            **({"scaling": {"manualInstanceCount": 1} if path in CLOUD.get("woken", []) else {}} if kind == "workerPools" else {}),
             # The last change that Google Cloud is done with, until when it works on the next, each
             # version by its name, and each copy's image with when it is gone.
             "_done": "1",
@@ -102,6 +102,8 @@ def fake_change(path, now, body):
         now["labels"] = body.get("labels", {})
         now["template"].setdefault("taskCount", 1)
         now["template"]["template"].setdefault("maxRetries", 3)
+    elif "labels" in body:
+        now["labels"] = body["labels"]
     if "scaling" in body:
         assert body["scaling"]["scalingMode"] == "MANUAL", body
         now["scaling"] = body["scaling"]
@@ -177,7 +179,7 @@ def fake_open(request, timeout):
         fake_refuse(address, 400, f'Invalid JSON payload received. Unknown name "{unknown[0]}" at \'worker_pool.template\': Cannot find field.')
     if "template" in body and name in CLOUD.get("refuses", []):
         fake_refuse(address, 409, "Conflict.")
-    CLOUD["changes"].append(f"{'stop' if list(body) == ['scaling'] else 'release'} {name}")
+    CLOUD["changes"].append(f"{'release' if 'template' in body else 'stop'} {name}")
     fake_change(path, now, body)
     if "template" in body and f"{name} {fake_image(body['template'])}" in CLOUD.get("cancels", []):
         now["_until"] = CLOUD["clock"] + 120

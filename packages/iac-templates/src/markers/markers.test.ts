@@ -211,20 +211,21 @@ describe("classifyCopy", () => {
 describe("TEMPLATE_REVISIONS", () => {
   it("lists every template at its current revision", () => {
     expect(TEMPLATE_REVISIONS).toEqual({
-      "gha-deploy": 18,
+      "gha-deploy": 20,
       "gha-preview": 2,
       "gha-check": 3,
       "gha-outside-check": 1,
       "gha-portainer": 6,
+      "gha-own-swarm": 1,
       "gha-cloudflare-workers": 1,
       "gha-pages": 1,
       "gha-hosting": 2,
       "gha-sftp": 2,
-      "gitlab-deploy": 17,
-      "forgejo-gitea-deploy": 22,
-      "azure-pipelines-deploy": 17,
-      "bitbucket-deploy": 17,
-      "deploy-steps": 24,
+      "gitlab-deploy": 18,
+      "forgejo-gitea-deploy": 25,
+      "azure-pipelines-deploy": 19,
+      "bitbucket-deploy": 18,
+      "deploy-steps": 27,
       "check-script": 10,
       "linuxgsm-ports": 3,
     });

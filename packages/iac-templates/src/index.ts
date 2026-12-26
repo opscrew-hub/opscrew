@@ -172,8 +172,19 @@ export {
   AGENT_SERVICE,
   agentUnavailable,
 } from "./runtime/agent";
+export { COMPANION_FOLDERS_SERVICE, isDatabaseCompanion } from "./runtime/companion-folders";
+export {
+  companionsWrite,
+  type OldCompanion,
+  type OldCompanionContainer,
+  oldCompanions,
+  oldCompanionText,
+  type ProjectContainerFacts,
+  stopOldCompanionText,
+} from "./runtime/companion-takeover";
 export {
   companionEnvFile,
+  companionsInOrder,
   filterCompanionEnv,
   writeCompanionEnvFilesScript,
 } from "./runtime/companions";
@@ -219,6 +230,7 @@ export {
   appHealthcheck,
   commandHealthStartPeriodSeconds,
   commandHealthWaitSeconds,
+  linuxgsmInstallSeconds,
 } from "./runtime/healthcheck";
 export {
   hasRemoteServices,
@@ -244,6 +256,7 @@ export {
   renderLinuxGsmPortsHelper,
 } from "./runtime/linuxgsm-ports";
 export { renderNativeGameAgentScript } from "./runtime/native-game-agent-script";
+export { companionWaitSeconds, releaseCompanionsStay } from "./runtime/release-companions";
 export { runtimeDir } from "./runtime-dir";
 export * from "./serverless";
 export * from "./storage";
@@ -258,6 +271,7 @@ export {
   bitbucketEnvironmentName,
   bitbucketImageBase,
   renderBitbucketPipeline,
+  runnerLabelsOf,
 } from "./workflow/bitbucket-pipelines";
 export {
   activateCreatedSet,
@@ -277,6 +291,7 @@ export {
   restoreCreatedSet,
 } from "./workflow/created";
 export {
+  GAME_AGENT_CONNECTION_VARIABLE,
   GAME_AGENT_TOKEN_SECRET,
   GAME_AGENT_URL_VARIABLE,
   GAME_RCON_PASSWORD_SECRET,

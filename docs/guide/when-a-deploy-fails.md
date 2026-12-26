@@ -95,6 +95,10 @@ where you can see it, for example in
 [your app's production stack on your own computer](localhost.md).
 Fix the cause and push again.
 
+When the lines show that the app was only slow, for example still migrating its database, give new
+versions more time with `deploy.healthTimeoutSeconds` (see
+[An app that starts slowly](zero-downtime.md#an-app-that-starts-slowly)).
+
 ### On a small server, or with SQLite
 
 There the old version stops before the new one starts (`deploy.strategy: recreate`), so when the
@@ -107,9 +111,13 @@ migration the release command already ran stays applied; see
 For an [app without a web process](apps-without-web.md) (`app.healthCheck` instead of `app.port`),
 deploys always use `deploy.strategy: recreate`. With `kind: process`, the deploy fails if the
 container exits or restarts within 30 seconds of starting; with `kind: command`, it fails if
-Docker does not report `healthy` within `startPeriodSeconds` + 90 seconds (150 by default; see
+Docker does not report `healthy` within `startPeriodSeconds` (or `deploy.healthTimeoutSeconds`, when
+that is longer) + 90 seconds (150 by default; see
 [Choosing a health check](apps-without-web.md#choosing-a-health-check)) or if the container restarts during the
-30-second stability window. In both cases OpsCrew saves the failed container's last 500 lines for
+30-second stability window. With `kind: linuxgsm`, it fails when LinuxGSM's game doesn't run: the
+message says whether it was still installing, never started or went down again, and how often its
+container restarted (see [A game on LinuxGSM's image](apps-without-web.md#a-game-on-linuxgsms-image)).
+In each case OpsCrew saves the failed container's last 500 lines for
 `npx opscrew logs --failed` and automatically rolls back to the previous image.
 
 ## The migration fails
@@ -350,6 +358,27 @@ again: it continues where it stopped.
 The third message means the setup succeeded, but the one restart it ends with, for the updates
 the server installed, never came. Restart the server from your provider's console, then run the same
 command again: OpsCrew waits for the server to answer and goes on.
+
+### The provider already has the app's server
+
+OpsCrew knows the app's servers from the infrastructure state on your computer. When a first
+`provision` finds no state there, it asks your provider for servers of this app before it plans
+anything, also with `--plan-only`. If there is one, it stops, names it and buys nothing. It never
+takes that server over without the state and the deploy key. What to do depends on where the server
+came from:
+
+- **The app was deployed from another computer or a CI job:** run `npx opscrew secrets restore`
+  first (with the same `--env`), which brings the state and the keys from the
+  [recovery copy](secrets-recovery.md#restoring-on-a-new-computer).
+- **A first setup never finished,** and the computer or job that ran it is gone: its key is gone too,
+  so delete the server in your provider's console (at a provider that bills by the term, cancel it).
+- **It belongs to another app with the same name in that account:** give this app another name
+  (`app.name` in `opscrew/plan.yaml`, then `npx opscrew design`).
+
+Then run `npx opscrew provision` again. Some providers have no tags for servers, or OpsCrew can't
+read them. There, a server with the same name is enough to stop, since nothing could tell the two
+apart later; if it isn't this app's, rename it. A server that is already cancelled doesn't stop you:
+the plan buys a new one and says so.
 
 ### On AWS, Azure or Google Cloud
 

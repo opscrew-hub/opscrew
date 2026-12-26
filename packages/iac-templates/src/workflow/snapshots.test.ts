@@ -19,7 +19,7 @@ import { parse } from "yaml";
 import { testContext, testPlan } from "../__fixtures__/plans";
 import { serviceSpec } from "../catalog";
 import { garageStoragePlan, withServices } from "../catalog/__fixtures__/plans";
-import { localhostPlan } from "../edge/__fixtures__/localhost";
+import { localhostPlan, onThisComputer } from "../edge/__fixtures__/localhost";
 import { IMAGES } from "../pins";
 import { renderCompose, renderEdgeSite, renderRuntimeFiles } from "../runtime";
 import { runtimeDir } from "../runtime-dir";
@@ -2033,12 +2033,18 @@ describe("the scripts' database commands", () => {
     expect(line("db", "rw")).toContain(
       `'umask 077 && export PGPASSWORD="$POSTGRES_PASSWORD" && pg_dump -h db -U app -Fc -f /snapshot/db.dump app'`,
     );
-    expect(line("orders", "rw")).toContain(
-      `'umask 077 && export MYSQL_PWD="$MYSQL_ROOT_PASSWORD" && mysqldump -h orders -u root --single-transaction --routines --events --triggers --no-tablespaces app > /snapshot/orders.dump'`,
-    );
-    expect(line("shopdb", "rw")).toContain(
-      `'umask 077 && export MYSQL_PWD="$MARIADB_ROOT_PASSWORD" && mariadb-dump -h shopdb -u root --single-transaction --routines --events --triggers --no-tablespaces app > /snapshot/shopdb.dump'`,
-    );
+    for (const [service, client, dump, password] of [
+      ["orders", "mysql", "mysqldump", "MYSQL_ROOT_PASSWORD"],
+      ["shopdb", "mariadb", "mariadb-dump", "MARIADB_ROOT_PASSWORD"],
+    ] as const) {
+      // The database's character set first, which the tools leave out.
+      expect(line(service, "rw")).toContain(
+        `'umask 077 && export MYSQL_PWD="$${password}" && { ${client} -h ${service} -u root -N -B -e "SELECT CONCAT('\\''ALTER DATABASE CHARACTER SET '\\'', DEFAULT_CHARACTER_SET_NAME, `,
+      );
+      expect(line(service, "rw")).toContain(
+        ` && ${dump} -h ${service} -u root --max-allowed-packet=1G --single-transaction --routines --events --triggers --no-tablespaces app; } > /snapshot/${service}.dump'`,
+      );
+    }
     expect(line("docs", "rw")).toContain(
       `mongodump --host docs --username app --authenticationDatabase admin --config /tmp/opscrew-mongo.yaml --db app --archive=/snapshot/docs.dump --gzip`,
     );
@@ -2051,12 +2057,15 @@ describe("the scripts' database commands", () => {
     expect(line("db", "ro")).toContain(
       `-d postgres -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS app WITH (FORCE)" -c "CREATE DATABASE app OWNER app" && pg_restore -h db -U app -d app --no-owner --single-transaction /snapshot/db.dump`,
     );
-    expect(line("orders", "ro")).toContain(
-      `mysql -h orders -u root -e "DROP DATABASE IF EXISTS app; CREATE DATABASE app" && mysql -h orders -u root app < /snapshot/orders.dump`,
-    );
-    expect(line("shopdb", "ro")).toContain(
-      `mariadb -h shopdb -u root -e "DROP DATABASE IF EXISTS app; CREATE DATABASE app" && mariadb -h shopdb -u root app < /snapshot/shopdb.dump`,
-    );
+    for (const [service, client] of [
+      ["orders", "mysql"],
+      ["shopdb", "mariadb"],
+    ] as const) {
+      const run = `${client} -h ${service} -u root`;
+      expect(line(service, "ro")).toContain(
+        `{ tries=0; until ${run} -e "SELECT 1" > /dev/null 2>&1; do tries=$((tries + 1)); [ "$tries" -lt 60 ] || break; sleep 1; done; } && most="$(${run} -N -B -e "SELECT @@GLOBAL.max_allowed_packet")" && ${run} -e "SET GLOBAL max_allowed_packet = 1073741824; DROP DATABASE IF EXISTS app; CREATE DATABASE app" && { loaded=yes; ${run} --max-allowed-packet=1G app < /snapshot/${service}.dump || loaded=no; ${run} -e "SET GLOBAL max_allowed_packet = $most" && [ "$loaded" = yes ]; }`,
+      );
+    }
     expect(line("docs", "ro")).toContain(`c.getSiblingDB("app").dropDatabase()`);
     expect(line("docs", "ro")).toContain(
       `mongorestore --host docs --username app --authenticationDatabase admin --config /tmp/opscrew-mongo.yaml --nsInclude="app.*" --archive=/snapshot/docs.dump --gzip`,
@@ -2233,6 +2242,13 @@ describe("the kept folder's part of a snapshot", () => {
       "      snapshot_files_volume || return 3",
       "      snapshot_files_volume || return 1",
     ]);
+  });
+
+  it("is this computer's Compose project's volume, which the app's folder isn't called (#617)", () => {
+    const text = functions(onThisComputer(kept));
+    expect(text).toContain(`_volume="\${COMPOSE_PROJECT_NAME:-opscrew-shop}_files"`);
+    expect(text).toContain(`_volume="\${COMPOSE_PROJECT_NAME:-opscrew-shop}_sqlite"`);
+    expect(text).not.toContain("basename");
   });
 
   it("leaves a plan without it as it was", () => {
@@ -2724,5 +2740,34 @@ describe("storage server snapshots (feature 076, T7617)", () => {
     expect(infoAt).toBeGreaterThan(-1);
     expect(tarAt).toBeGreaterThan(infoAt);
     expect(script).toContain(',"objects":%s,"objectSize":"%s"');
+  });
+
+  it.skipIf(!shWorks())("starts a stop-only service again whatever signals come (#621)", () => {
+    const script = snapshotScript(s3StoragePlan(), "files").join("\n");
+    const [tar = ""] = /^snapshot_tar\(\) \{\n[\s\S]*?\n\}$/m.exec(script) ?? [];
+    const root = mkdtempSync(join(tmpdir(), "opscrew-tar-"));
+    try {
+      const result = spawnSync("sh", ["-s"], {
+        cwd: root,
+        encoding: "utf8",
+        input: [
+          "docker() { echo c-bucket; }",
+          "snapshot_stop() { :; }",
+          // The run is cancelled during the copy, and again while the service starts, which also
+          // ends Docker's own command.
+          'snapshot_box() { kill -s TERM "$$"; }',
+          "snapshot_start() {",
+          '  if [ ! -e cut ]; then : > cut; kill -s INT "$$"; return 130; fi',
+          "  echo started",
+          "}",
+          tar.replace(/> \S*\.tar;/, "> copy.tar;"),
+          "snapshot_tar bucket version",
+        ].join("\n"),
+      });
+      expect(result.stdout, result.stderr).toBe("started\n");
+      expect(result.status).toBe(143);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

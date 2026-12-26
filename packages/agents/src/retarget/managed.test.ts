@@ -60,6 +60,8 @@ describe.skipIf(!findExecutable("git"))("moving an app from a server to AWS (fea
 
     const finished = await finish(h);
     expect(finished).toMatchObject({ step: "finished", done: true });
+    // The app goes on: its deploys work.
+    expect([...finished.next, h.reporter.text()].join("\n")).not.toContain("the deploy step fails");
     expect(h.destroyer.applied.map(({ kind }) => kind)).toContain("destroy");
     expect(h.infra.up).toBe(true);
     const plan = await planOf(h);
@@ -113,6 +115,16 @@ describe.skipIf(!findExecutable("git"))("moving an app from a server to AWS (fea
     expect(h.applied).toEqual([]);
     expect(h.handler.requests).toEqual([]);
     expect(await planOf(h)).toEqual(plan);
+  });
+
+  it("leaves the health check's longer wait out at the cloud, and brings it back on the way back (#617)", async () => {
+    const h = await cloudHarness();
+    const deploy = { ...h.plan.deploy, healthTimeoutSeconds: 600 };
+    await writeArtifact("plan", h.paths.files.plan, { ...h.plan, deploy });
+    expect(await run(h, { to: "aws" })).toMatchObject({ step: "created" });
+    expect((await planOf(h)).deploy.healthTimeoutSeconds).toBeUndefined();
+    expect(await abort(h)).toMatchObject({ step: "aborted", done: true });
+    expect((await planOf(h)).deploy.healthTimeoutSeconds).toBe(600);
   });
 
   it("refuses an app whose web process must never run twice, before anything is asked or made", async () => {

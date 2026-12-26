@@ -405,6 +405,13 @@ describe("crash-loop controller provision approval and install checks (ADR 0042 
     expect(crashLoopApprovalDetails(plan).join("\n")).toContain(CRASH_LOOP_CREDENTIAL_DISCLOSURE);
   });
 
+  it("carries deploy.healthTimeoutSeconds to the controller when the plan sets it (#621)", () => {
+    const plan = crashLoopCloudPlan();
+    expect(desiredCrashLoopOf(plan)).not.toHaveProperty("healthTimeoutSeconds");
+    const slow = { ...plan, deploy: { ...plan.deploy, healthTimeoutSeconds: 600 } };
+    expect(desiredCrashLoopOf(slow)).toMatchObject({ healthTimeoutSeconds: 600 });
+  });
+
   it("removes an installed cloud crash-loop controller when scaling.crashLoopRollback is removed from plan.yaml", async () => {
     const plain = testPlan();
     const project = await createProject(plain);

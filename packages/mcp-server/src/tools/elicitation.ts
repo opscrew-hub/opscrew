@@ -1,5 +1,5 @@
 import type { ElicitRequestFormParams, ElicitResult } from "@modelcontextprotocol/server";
-import { approvalRequestLines, readOwnServer } from "@opscrew/agents";
+import { approvalRequestLines, readOwnServer, type ServerRecordPaths } from "@opscrew/agents";
 import type {
   ApprovalDecision,
   ApprovalHandler,
@@ -13,7 +13,6 @@ import {
   DECLINED_BY_USER,
   OpsCrewError,
   PHRASE_MISMATCH,
-  type ProjectPaths,
 } from "@opscrew/core";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { z } from "zod";
@@ -59,7 +58,7 @@ export function hostKeyNeedsTerminal(command: string, unchanged: string): OpsCre
  */
 export async function refuseUnconfirmedOwnServer(
   plan: Pick<DeployPlan, "target">,
-  paths: Pick<ProjectPaths, "stateDir">,
+  paths: ServerRecordPaths,
   command: string,
   unchanged: string,
 ): Promise<void> {

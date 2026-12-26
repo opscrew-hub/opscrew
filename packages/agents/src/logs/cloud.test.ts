@@ -6,14 +6,21 @@ import { createTestPhaseDeps, testPlan } from "../testing";
 import { cloudLogs } from "./cloud";
 
 /** What the cloud's log store answers. */
-const store = vi.hoisted(() => ({ lines: [] as ManagedCloudLogLine[] }));
+const store = vi.hoisted(() => ({
+  lines: [] as ManagedCloudLogLine[],
+  asked: {} as object,
+}));
 vi.mock("../aws", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../aws")>()),
   runAwsLogs: async () => ({ logGroup: "group", lines: store.lines }),
 }));
 vi.mock("../azure", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../azure")>()),
-  runAzureLogs: async () => ({ workspaceId: "workspace", lines: store.lines }),
+  runAzureLogs: async (_deps: unknown, { plan, ...asked }: { plan: DeployPlan }) => {
+    store.asked = asked;
+    const onServer = plan.target.provider === "azure" && plan.target.compute === "vm-compose";
+    return { ...(onServer ? { server: "vm" } : { workspaceId: "workspace" }), lines: store.lines };
+  },
 }));
 vi.mock("../gcp", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../gcp")>()),
@@ -36,6 +43,37 @@ async function read(provider: "aws" | "azure" | "gcp"): Promise<string[]> {
   for await (const line of await cloudLogs(deps, plan, { tail: 100 })) texts.push(line.text);
   return texts;
 }
+
+describe("the logs of an app on its own server at a cloud (feature 110)", () => {
+  const readOn = async (provider: string, compute: string, options: object = {}) => {
+    const base = testPlan({ deployed: true });
+    const target = { ...base.target, provider, compute };
+    const plan = { ...base, target } as unknown as DeployPlan;
+    return (await cloudLogs(await createTestPhaseDeps(), plan, { tail: 100, ...options })).first;
+  };
+
+  it("says what of them can be missing", async () => {
+    store.lines = logged(["one"]);
+    expect(await readOn("gcp", "compute-engine")).toMatch(/1 line\. .*about a minute late\.$/);
+    expect(await readOn("gcp", "cloud-run")).toMatch(/1 line$/);
+    expect(await readOn("azure", "vm-compose")).toMatch(/^The server vm: 1 line\. .*4 KB.*newest/);
+    expect(await readOn("azure", "container-apps")).toMatch(/1 line$/);
+    store.lines = [];
+    expect(await readOn("gcp", "compute-engine")).toMatch(/0 lines\. .*opscrew provision.*deploy/);
+  });
+
+  it("reads one part on Azure's alone, and follows none", async () => {
+    await readOn("azure", "vm-compose", { service: "mailer" });
+    expect(store.asked).toMatchObject({ service: "mailer", limit: 100 });
+    for (const [provider, compute, option, said] of [
+      ["azure", "vm-compose", { follow: true }, /can't follow/],
+      ["azure", "container-apps", { service: "mailer" }, /can't pick/],
+      ["gcp", "compute-engine", { service: "mailer" }, /can't pick/],
+    ] as const) {
+      await expect(readOn(provider, compute, option)).rejects.toThrow(said);
+    }
+  });
+});
 
 describe("cloudLogs", () => {
   beforeEach(() => {

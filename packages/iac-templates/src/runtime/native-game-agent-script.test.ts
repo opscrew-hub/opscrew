@@ -481,6 +481,56 @@ describe("native LinuxGSM action agent (#381)", () => {
     expect(await socket.ask("game-update")).not.toHaveProperty("backupId");
     expect(JSON.stringify([s.audit.mock.calls, socket.frames])).not.toContain("private-output");
   });
+  it("says why Steam refused an update, only for a game with a Steam login (#636)", async () => {
+    const renderFor = (serverScript: string) =>
+      renderNativeGameAgentScript(
+        DeployPlanSchema.parse({
+          ...noWebProcessPlan({ provider: "own" }),
+          gameServer: {
+            runtime: "linuxgsm",
+            linuxgsm: { serverScript },
+            agent: {
+              enabled: true,
+              console: "linuxgsm",
+              ...dataBounds,
+              allowedActions: ["game-update"],
+            },
+          },
+        }),
+      );
+    const script = renderFor("arma3server");
+    expect(renderFor("armarserver")).not.toMatch(/steam/i);
+    const main = script.indexOf("// Start the approved service or one of its fixed helpers.");
+    const file = join(dir, "steam-agent.mjs");
+    writeFileSync(file, `${script.slice(0, main)}export { createAgent };\n`);
+    const steam = await import(pathToFileURL(file).href);
+    const s = setup(["game-update"], { create: steam.createAgent });
+    const socket = s.open();
+    const backupId = "world-2026-10-01T12-00-00-000Z-0123456789ab";
+    const before = { ok: true, backupId, buildBefore: `sha256:${sha256Hex("before")}` };
+    const answer = async (why: unknown) => {
+      s.execute.mockResolvedValueOnce({
+        code: 1,
+        stdout: [before, { ok: false, steam: why }].map((part) => JSON.stringify(part)).join("\n"),
+      });
+      return socket.ask("game-update");
+    };
+    const why = "Steam asks for a Steam Guard code for the game's Steam account.";
+    expect(await answer(why)).toEqual({
+      type: "result",
+      requestId: "request-1",
+      ok: false,
+      error: why,
+      backupId,
+    });
+    expect(s.audit.mock.calls.at(-1)?.[1]).toMatchObject({ outcome: "failed", backupId });
+    // Anything but the helper's own plain words gets the usual message.
+    for (const odd of ["two\nlines", "x".repeat(601), 7]) {
+      expect(await answer(odd)).toMatchObject({
+        error: expect.stringContaining("The game data action failed."),
+      });
+    }
+  });
   it("uses fixed data commands, audits backup and builds even when the updater fails, and never logs values", async () => {
     const s = setup(dataBounds.allowedActions);
     const socket = s.open();
@@ -709,6 +759,7 @@ describe("native LinuxGSM action agent (#381)", () => {
       type: "hello",
       app: "bot",
       environment: "prod",
+      runtime: "linuxgsm",
       actions: ["status", "start", "stop", "restart"],
     });
     s.execute
@@ -2453,7 +2504,13 @@ describe("native game query in status (feature 090)", () => {
 
   it("announces the query in its hello only with a query in the bounds", async () => {
     const game = await fakeGame();
-    const hello = { type: "hello", app: "bot", environment: "prod", actions: ACTIONS };
+    const hello = {
+      type: "hello",
+      app: "bot",
+      environment: "prod",
+      runtime: "linuxgsm",
+      actions: ACTIONS,
+    };
     expect(start(queried, queryBounds(game.port)).socket.frames[0]).toEqual({
       ...hello,
       query: { v: 1, protocol: "a2s" },
@@ -2466,6 +2523,7 @@ describe("native game query in status (feature 090)", () => {
     expect(queried.queryHello({})).toEqual({});
     const typed = start(both, queryBounds(game.port, { typed: true }));
     expect(typed.socket.frames[0]).toMatchObject({
+      runtime: "linuxgsm",
       config: { protocol: 1 },
       query: { v: 1, protocol: "a2s" },
     });
@@ -2487,6 +2545,7 @@ describe("native game query in status (feature 090)", () => {
     const game = await fakeGame();
     const a = start(older, queryBounds(game.port));
     expect(a.socket.frames[0]).not.toHaveProperty("query");
+    expect(a.socket.frames[0]).not.toHaveProperty("runtime");
     expect(await a.ask("q-16")).toEqual({
       type: "result",
       requestId: "q-16",

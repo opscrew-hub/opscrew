@@ -50,6 +50,8 @@ const HOME_FILES = [
   "gitea_secrets.json",
   // mailcow's database, Redis and API secrets and its admin password (feature 103).
   "mailcow_secrets.json",
+  // The Steam login of a native game whose files need one (#636).
+  "steam_login.json",
   "grafana_cloud_token",
   // The uptime Worker's report key (feature 046), which the entry's secret and the servers hold.
   "uptime_report_key",
@@ -201,12 +203,15 @@ const GITEA_SECRETS = "home/gitea_secrets.json";
 /** The copy's path of a mail server's secrets, registered one by one with the redactor. */
 const MAILCOW_SECRETS = "home/mailcow_secrets.json";
 
+/** The copy's path of the game's Steam login, registered value by value with the redactor. */
+const STEAM_LOGIN = "home/steam_login.json";
+
 /**
  * Registers every value inside `files`' generated values with the redactor, each by itself, and
  * each entry of an app's previous-value variable on its own too (`previousEntries`), under the
  * label provision gives them (`app-env`); and the app's recorded values (`registerNamedValues`,
  * which leaves `publicNames` readable: the plan's non-secret mapped service variables); and
- * self-hosted Gitea's and a mail server's secrets when present.
+ * self-hosted Gitea's and a mail server's secrets and a game's Steam login when present.
  */
 export function registerGeneratedValues(
   redactor: Redactor,
@@ -231,6 +236,9 @@ export function registerGeneratedValues(
   }
   for (const [, value] of generatedLeaves(files[MAILCOW_SECRETS])) {
     redactor.addLiteral(value, "mailcow-secret");
+  }
+  for (const [, value] of generatedLeaves(files[STEAM_LOGIN])) {
+    redactor.addLiteral(value, "steam-login");
   }
   const dataKey = files["home/OPSCREW_DATA_KEY"]?.trim();
   if (dataKey !== undefined && dataKey !== "") {

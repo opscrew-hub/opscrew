@@ -106,6 +106,9 @@ checkout.
   package extends `tsconfig.base.json` and exports from `src/index.ts`.
 - Packages are consumed from source (`"exports": { ".": "./src/index.ts" }`); only the CLI is built.
 - Never import another package's internals (`@opscrew/x/src/...`); use its root export.
+- Modular and extendable, nothing hardcoded (founder, 2026-12-26): a fact about a provider, cloud, Git
+  host, edge, database, framework or game lives once, in its own package or table. Shared code reads
+  it there and never treats one of them as the default for the rest.
 - Inject side effects (fs, fetch, child processes, clock, randomness, env) through parameters or
   small interfaces, so tests never touch the network, real clouds or real models.
 - Validate every external input and every model output with zod before use.
@@ -178,6 +181,17 @@ reviews and merges every pull request; nothing reaches `main` any other way.
      (Gemini)"), name your branch, and give branches your own prefix (`claude/`, `gemini/`, …).
      Read the open issues' claims and open pull requests first; never take or edit what another
      agent has claimed, except by taking it over as below.
+   - **Several sessions on one GitHub account** (Mihailo, 2026-12-26), on one machine or several:
+     the login no longer says who wrote something, so the signature does.
+     - **One name per session:** add it to your signature and keep it (the lead's is "OpsCrew core
+       lead", another session's for example "second core session").
+     - **Coordinate where the work is:** claims, questions and handovers are comments on the
+       feature's own issue or pull request. Never open an issue only to coordinate, and don't
+       repeat these rules in comments.
+     - **One lead at a time:** only the lead reviews, merges, pushes to `main` and answers new
+       issues. Another session with the same rights on GitHub is an implementer until the lead's
+       handover comment gives it the role (`CLAUDE.md`, "Handing over the review role").
+     - **Push what others may need:** another machine sees no local branch, file or agent memory.
    - **Taking over work someone else claimed** (the lead's included, say while its agent waits out
      a usage limit): before you change anything, comment once. Comment on its pull request if
      there is one, since the pull request links the issue; otherwise comment on the issue. Never
@@ -315,9 +329,9 @@ contributor's, a user's or a bot's), which wakes your session; start it again af
   your issue is yours to answer too.
 - **An issue without a feature number** (a `[core] …` issue): use a distinctive part of its title
   and of its pull request's, or one watcher for each.
-- **An agent posting as `softzer0`** (the lead, a stand-in): `--except softzer0` would miss the
-  lead's own activity, so use `--except opscrew-none-placeholder`, which wakes on everyone, and
-  skip the events that are your own.
+- **An agent posting as `softzer0`** (the lead, a stand-in, any other session on that account):
+  `--except softzer0` would miss the others' activity, so use `--except opscrew-none-placeholder`,
+  which wakes on everyone, and skip the events that carry your own signature.
 - Use the number alone (`--title "044"`, not `"[044]"`): it matches both your `[044] …` issue and
   your pull request, whose title should name it too, as the scope of any type (`feat(044): …`,
   `fix(044): …`, `docs(044): …`). With the brackets, a review on your pull request never wakes you.

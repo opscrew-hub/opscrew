@@ -1,5 +1,6 @@
 // The own-server connection helpers live in `shared/own-server.ts`; they are exported here so the
 // package root offers them (design's callers, drift, destroy and Portainer use them).
+
 export {
   type ConnectOwnServerOptions,
   connectOwnServer,
@@ -23,6 +24,7 @@ export {
   reprobeAutoscalePoolToken,
   rotateAutoscaleControllerToken,
 } from "./autoscale-pool";
+export { checkBitbucketRun } from "./bitbucket-run";
 export {
   type CloudflareSetup,
   checkProvider,
@@ -123,6 +125,11 @@ export {
   setDeploySecrets,
   storeNativeRconPassword,
 } from "./secrets";
+export {
+  asksSharedSecretsConsent,
+  consentToSharedSecrets,
+  isSharedSecretsConsent,
+} from "./secrets-consent";
 export { isRemovalLiftRequest, removalConfirmPhrase } from "./servers";
 export { describeStackPlan, ROUTE_CHANGE_NOTE } from "./stack-plan";
 export {

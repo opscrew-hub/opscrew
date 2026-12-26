@@ -53,6 +53,7 @@ import { addedProcesses, keepProcesses, mergeFirstText } from "../shared/added-p
 import { type BucketDrop, findKeptBucket, requireBucketKept } from "../shared/cloud-bucket-life";
 import { resizedServerTexts } from "../shared/cloud-data";
 import { cloudWorkerAndJobNames, cloudWorkersAndJobs } from "../shared/cloud-jobs";
+import { provisionOfStopped } from "../shared/cloud-parts";
 import { dataTaskInput, dataTaskText } from "../shared/data-task";
 import { deployedDatabaseInput } from "../shared/deployed-database";
 import { approveAndWriteRenderedFiles } from "../shared/files";
@@ -341,6 +342,21 @@ async function provision(
           cache_port: 10_000,
         }
       : outputs;
+  // The infrastructure doesn't say whether an app runs in Azure, so an apply leaves what is there as
+  // it is. What it makes anew runs at once: `requireKept` refuses that while the app is stopped.
+  const stop = await provisionOfStopped(deps, {
+    cloud: "azure",
+    connector,
+    app: {
+      appName: plan.app.name,
+      environment: deps.paths.environment,
+      region: target.region,
+      computeKind: target.compute,
+      ...cloudWorkerAndJobNames(plan),
+    },
+    held,
+    again,
+  });
   const vault = vaultOf(before);
   // While the app moves to another compute, the old one is still what it runs on.
   const computes = COMPUTES.filter(({ address }) => held.includes(address));
@@ -599,6 +615,7 @@ async function provision(
       dir: infraDir,
       ...(options.approveHashes === undefined ? {} : { approveHashes: options.approveHashes }),
     });
+    stop.requireKept(planned);
     const planSummary = planned.summary;
     const { text: changes, refused } = plannedChanges(planSummary, target);
     if (refused !== undefined) {
@@ -662,6 +679,7 @@ async function provision(
       if (options.planOnly !== true) {
         deps.reporter.success(`The Azure infrastructure of ${plan.app.name} is up to date.`);
       }
+      for (const text of stop.texts) deps.reporter.info(text);
       if (!binding) await leaveDomain(earlier);
       // What an earlier apply left in the state.
       return {
@@ -674,7 +692,7 @@ async function provision(
 
     const deletes = planSummary.hasDestroy || deletesOldVersions(planSummary);
     const approvalTitle = `Apply Azure ${target.preset} plan for ${plan.app.name} (${target.region})`;
-    const approvalDetails = `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).${dropped?.text ?? ""}${binding ? "" : keptBucket.text}${lost === "" ? "" : ` ${lost}`}${dataTaskText(planSummary.changes)}${releaseTaskText(plan, planSummary)}${fileVersionsText(planSummary)}${databaseTlsText(target)}${options.holdAddress === false && bind ? ` ${domain} leads to this app already: visitors see an error in the place of the app until this is applied.` : ""}${binding ? "" : await managedValuesText(values, withCache(earlier), STORE)}`;
+    const approvalDetails = `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).${dropped?.text ?? ""}${binding ? "" : keptBucket.text}${lost === "" ? "" : ` ${lost}`}${stop.texts.map((text) => ` ${text}`).join("")}${dataTaskText(planSummary.changes)}${releaseTaskText(plan, planSummary)}${fileVersionsText(planSummary)}${databaseTlsText(target)}${options.holdAddress === false && bind ? ` ${domain} leads to this app already: visitors see an error in the place of the app until this is applied.` : ""}${binding ? "" : await managedValuesText(values, withCache(earlier), STORE)}`;
     const decision = await deps.approvals.request({
       kind: "iac-apply",
       title: approvalTitle,
@@ -697,6 +715,7 @@ async function provision(
     await deps.approvals.assertApprovedPlan(planSummary.planHash, {
       allowDestroy: deletes,
     });
+    await stop.requireStill();
 
     if (!binding) await leaveDomain(earlier);
     if (!binding) await values.keep();

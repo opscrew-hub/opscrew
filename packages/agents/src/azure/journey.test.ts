@@ -409,6 +409,8 @@ interface DeployOptions {
   refuses?: string;
   /** Azure doesn't finish what a cancelled run asked of it while this one waits. */
   busy?: boolean;
+  /** How often Azure says that another script runs on the server. */
+  holds?: number;
 }
 
 /** Runs the deploy workflow's steps in a shell, up to one that fails, and then those for that. */
@@ -492,7 +494,8 @@ az() {
         if [ "$REFUSES" = INT ] && [ ! -e "$FAKE/ended" ]; then touch "$FAKE/ended"; kill -INT $$; kill -TERM $$; fi ;;
       "webapp stop"*)
         # The run is cancelled before Azure has the stop.
-        if [ "$REFUSES" = "INT before the stop" ]; then kill -INT $$; command sleep 3; fi ;;
+        if [ "$REFUSES" = "INT before the stop" ]; then kill -INT $$; command sleep 3; fi
+        if [ "$REFUSES" = "INT as the stop is asked" ]; then command sleep 3; fi ;;
     esac
   fi
   revision() { local name; name=$(of --"$1" "\${@:2}"); sed -n "\${name##*--}p" "$STATE/revisions"; }
@@ -551,15 +554,22 @@ az() {
       esac ;;
   esac
   case "$1 $2" in
+    "rest --method") echo Running ;;
     "network public-ip") echo "${SERVER_NAME}" ;;
     "vm run-command")
+      echo x >> "$FAKE/invoked"
+      if [ "$(wc -l < "$FAKE/invoked")" -le "$HOLDS" ]; then
+        echo "ERROR: (Conflict) Run command extension execution is in progress. Please wait for completion before invoking a run command." >&2
+        return 1
+      fi
       while [ "$1" != --scripts ]; do shift; done
       sed "s#/opt/opscrew#$STATE/opscrew#g" "\${2#@}" > "$FAKE/server.sh"
       printf 'Enable succeeded: \\n%s\\n' "$(PATH="$FAKE/bin:$PATH" sh "$FAKE/server.sh" 2>&1)" ;;
   esac
 }
 docker() { :; }
-sleep() { :; }
+# Nothing waits, and the time goes on as if it did.
+sleep() { SECONDS=$((SECONDS + \${1%.*})); }
 curl() {
   echo "$*" >> "$FAKE/curl"
   local url="\${@: -1}" image="" page status=503 asked
@@ -581,6 +591,11 @@ curl() {
   esac
   printf %s "$status"
 }
+if [ "$RESTORING $REFUSES" = "true INT as the stop is asked" ]; then
+  # Before the shell's next command once it has put the stop in the background.
+  set -T
+  trap 'if [ "\${!:-}" != "" ] && [ "$BASHPID" = "$$" ] && [ ! -e "$FAKE/ended" ]; then touch "$FAKE/ended"; kill -INT $$; fi' DEBUG
+fi
 ${filled(step.run)}`;
     const env = Object.entries(step.env ?? {}).map(([name, value]) => [
       name,
@@ -599,6 +614,7 @@ ${filled(step.run)}`;
         RESTORING: String(step.if !== undefined),
         REFUSES: options.refuses ?? "nothing",
         BUSY: String(options.busy ?? false),
+        HOLDS: String(options.holds ?? 0),
         GITHUB_OUTPUT: output,
         GITHUB_RUN_ID: "77",
         GITHUB_RUN_ATTEMPT: "2",
@@ -1080,6 +1096,21 @@ describe.skipIf(process.platform !== "linux")("an app on a virtual machine at Az
     }
   });
 
+  it("waits for another script on the server, such as `opscrew logs`, 10 minutes at most", async () => {
+    const { deps, azure, provision, workflow } = await project(vm);
+    await provision();
+    const run = async (holds: number) =>
+      deploy(deps.paths.root, await workflow(), azure, { holds });
+    const waited = await run(3);
+    expect(waited.failed).toBe(false);
+    expect(waited.log).toContain("opscrew-ready 77-2");
+    expect(waited.log.match(/Another script runs on the server now/g)).toHaveLength(3);
+    const never = await run(1_000);
+    expect(never.failed).toBe(true);
+    expect(never.log).toMatch(/::error title=The deploy to the server failed::.*Run this workflow/);
+    expect(never.log.match(/Another script runs on the server now/g)).toHaveLength(40);
+  });
+
   it("stays as it was when a value is gone from the vault, and the run says which", async () => {
     const { deps, azure, provision, workflow } = await project(vm);
     await provision();
@@ -1199,6 +1230,7 @@ describe("a new version that doesn't start on Azure (#540)", () => {
     "webapp config container set",
     "INT",
     "INT before the stop",
+    "INT as the stop is asked",
   ])(
     "starts App Service also when putting the version back ends at %s, and says so",
     async (refuses) => {

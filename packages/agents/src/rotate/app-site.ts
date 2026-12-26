@@ -39,14 +39,12 @@ import {
 import type { PhaseDeps } from "../context";
 import { followsBranch, workflowBranch } from "../environments/branches";
 import { commandFlags } from "../environments/choice";
+import { requireNoUnmigratedRuntimeSwitch } from "../game-migrate/guard";
 import { type RunningReads, runningInputs } from "../promote/running";
-import {
-  type GitPlatformSetup,
-  platformEnvironmentName,
-  warnIfUnmaskedSecret,
-} from "../provision/git-platform";
+import { type GitPlatformSetup, warnIfUnmaskedSecret } from "../provision/git-platform";
 import { moveInProgress, requireNoCloudflareMove } from "../provision/guard";
 import { requireNewestValues } from "../provision/known-values";
+import { platformEnvironmentName } from "../provision/platform-environment";
 import {
   deploySecretPlace,
   forgetSecretAt,
@@ -445,14 +443,15 @@ export async function rotateSiteAppSecrets(
   options: SiteRotationOptions | PlatformRconOptions,
 ): Promise<SiteRotation> {
   requireNoCloudflareMove(plan);
+  const { root, environment, app } = deps.paths;
+  const flags = await commandFlags(root, environment, app);
+  await requireNoUnmigratedRuntimeSwitch(deps, plan, `opscrew rotate${flags}`, { flags });
   const rcon = rotatesNativeRcon(plan, names);
   if (!rcon && ("platform" in options || !isServerlessTarget(plan.target))) {
     throw new Error(
       `rotateSiteAppSecrets rotates a site's secrets, not on ${plan.target.provider}.`,
     );
   }
-  const { root, environment, app } = deps.paths;
-  const flags = await commandFlags(root, environment, app);
   const others = names.filter((name) => !isAppName(name));
   if (others.length > 0) {
     throw new OpsCrewError(

@@ -27,6 +27,7 @@ import {
 } from "../drill";
 import { DRILL_RECIPE_DIR, drillRecipe } from "../drill/script";
 import { onThisComputer } from "../edge/__fixtures__/localhost";
+import { withOwnDatabase } from "./__fixtures__/own-database";
 import { withBuild, withSqlite } from "./__fixtures__/plans";
 import { FAKE_DF, fakeBin, shWorks, write } from "./__fixtures__/sh";
 import { snapshotScript } from "./snapshot-script";
@@ -73,7 +74,7 @@ const REAL_SLEEP = real("sleep");
  * default true), `volumes/<name>` each volume (DRILL_VOLUMES), `data/<part>` what each restore put
  * in. DRILL_SERVICES names the project's services. NO_IMAGE: the app's image is not here (until a
  * pull, which PULL_FAIL fails); CREATE_FAIL, UP_FAIL fail `create` and the services' `up`;
- * RESTORE_FAIL names a part whose restore fails; PORTS names a container with a published port;
+ * COMPANION_FAIL names a companion that never gets healthy; RESTORE_FAIL names a part whose restore fails; PORTS names a container with a published port;
  * NO_HEALTH: the app has no health check; APP_HEALTH its health (default healthy); APP_EXITS: it
  * stops; TABLES the restored database's table count (default 3). With DRILL_TIMEOUT, `create`
  * waits for the time limit's mark, then fails, as when its containers are killed.
@@ -109,6 +110,7 @@ const FAKE_DOCKER = [
   '    for v in ${DRILL_VOLUMES:-}; do : > "$d/volumes/$v"; done',
   '    echo "${NET_INTERNAL:-true}" > "$d/network" ;;',
   '  "compose up")',
+  '    if [ "$last" = "${COMPANION_FAIL:-}" ]; then exit 1; fi',
   '    case " $* " in *" app "*) [ -z "${APP_START_FAIL:-}" ] || exit 1 ;; *) [ -z "${UP_FAIL:-}" ] || exit 1 ;; esac',
   '    for s in "$@"; do [ -f "$d/containers/$s" ] && : > "$d/running/$s"; done',
   "    true ;;",
@@ -405,6 +407,83 @@ describe.skipIf(!shWorks())("snapshot.sh drill", { timeout: 300_000 }, () => {
     noProduction();
     expect(result.output).not.toContain(VALUES.trim());
     expect(read(at(DRILLS_LOG))).not.toContain(VALUES.trim());
+  });
+
+  describe("of an app that brings its own database (#617)", () => {
+    const OWN = withOwnDatabase({ ...PLAN, services: [] });
+    const ENV_OWN = { DRILL_SERVICES: "app pg indexer idle", DRILL_VOLUMES: "" };
+    const stdin = () => {
+      const files = renderDrill(
+        OWN,
+        { id: ID, parts: ["vol_pgdata", "vol_uploads"] },
+        {
+          image: IMAGE,
+          env: { app: "POSTGRES_PASSWORD=@SECRET:pg:hex32@\nOTHER=1\n", services: {} },
+          previewValues: true,
+        },
+      );
+      return [
+        `image ${IMAGE}`,
+        ...files.map(
+          (file) =>
+            `file ${file.path.slice(`.drill/${ID}/`.length)} ${Buffer.from(file.content).toString("base64")}`,
+        ),
+        `file values.env ${Buffer.from(VALUES).toString("base64")}`,
+        "",
+      ].join("\n");
+    };
+    const volumes = [`${DRILL}_vol_pgdata`, `${DRILL}_vol_uploads`, `${DRILL}_vol_scratch`];
+
+    it("starts each companion after those it needs, once the data is back, then the app", () => {
+      machine(OWN);
+      approve({}, OWN);
+      const result = drill([ID], {
+        stdin: stdin(),
+        plan: OWN,
+        env: { ...ENV_OWN, DRILL_VOLUMES: volumes.join(" ") },
+      });
+      expect(result.status, result.output).toBe(0);
+      expect(result.record).toMatchObject({
+        result: "healthy",
+        parts: [{ name: "vol_pgdata" }, { name: "vol_uploads" }],
+      });
+      expect(result.record).not.toHaveProperty("companion");
+      const order = (text: string) => calls().findIndex((call) => call.includes(text));
+      const steps = [
+        order(`${DRILL}_vol_pgdata:/data`),
+        order(`${DRILL}_vol_scratch:/f1`),
+        order("up -d --no-deps --wait pg"),
+        order("up -d --no-deps --wait indexer"),
+        order("up -d --no-deps --wait idle"),
+        order("up -d --no-deps --force-recreate app"),
+      ];
+      expect(steps[0]).toBeGreaterThan(-1);
+      expect(steps).toEqual([...steps].sort((a, b) => a - b));
+      // The companion's own settings alone, the generated value filled in.
+      expect(read(`${work}/seen/${ID}/companion-pg.env`)).toMatch(
+        /^POSTGRES_PASSWORD=[0-9a-f]{64}\n$/,
+      );
+      noProduction(OWN);
+    });
+
+    it("fails as `start` and names the companion that doesn't get healthy, and removes the copy", () => {
+      machine(OWN);
+      approve({}, OWN);
+      const result = drill([ID], {
+        stdin: stdin(),
+        plan: OWN,
+        env: { ...ENV_OWN, DRILL_VOLUMES: volumes.join(" "), COMPANION_FAIL: "indexer" },
+      });
+      expect(result.status, result.output).toBe(2);
+      expect(result.record).toMatchObject({
+        result: "failed",
+        reason: "start",
+        companion: "indexer",
+        removal: "removed",
+      });
+      expect(calls().some((call) => call.endsWith(" app") && call.includes(" up "))).toBe(false);
+      expect(readdirSync(`${work}/drill/containers`)).toEqual([]);
+    });
   });
 
   it("keeps the copy with --keep, its generated values new and filled in, owner-only, until --remove", () => {

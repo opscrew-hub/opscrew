@@ -19,6 +19,7 @@ import { networked } from "../network/__fixtures__/plans";
 import { keepPendingRotation } from "../rotate/values-pending";
 import { boundHostAdapter, hostPlanFile, parseDotenv, readServerAddresses } from "../shared";
 import { readPoolRecord, writePoolRecord } from "../shared/pool-record";
+import { provisionedPlanSha256 } from "../shared/provisioned-plan";
 import { hasDeployment } from "../shared/server-address";
 import {
   CF_V4,
@@ -126,6 +127,65 @@ function everythingPrinted(deps: Awaited<ReturnType<typeof setup>>["deps"]) {
 }
 
 describe.skipIf(!findExecutable("git"))("runProvision", () => {
+  it.each([
+    ["gameServer in the plan", false],
+    ["only game in declared.yaml, as at its first deploy", true],
+  ])(
+    "stops a game in Docker before any change on Docker 29.4.2 (#653): %s",
+    async (_, declared) => {
+      const base = testPlan({ deployed: true });
+      const plan = DeployPlanSchema.parse({
+        ...base,
+        deploy: { ...base.deploy, strategy: "recreate" },
+        ...(declared ? {} : { gameServer: { runtime: "docker" } }),
+      });
+      const { deps, services, engine, handler } = await setup({
+        plan,
+        services: {
+          remote: (host) => ({
+            host,
+            run: async () => ({ exitCode: 0, stdout: "29.4.2\n", stderr: "" }),
+          }),
+        },
+      });
+      if (declared) {
+        await writeFile(
+          deps.paths.files.declared,
+          "schemaVersion: 1\ngame:\n  runtime: docker\n  console: attach\n",
+        );
+      }
+      await expect(runProvision(deps, { services })).rejects.toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringContaining("The server runs Docker 29.4.2"),
+        hint: expect.stringContaining("from the provider's console"),
+      });
+      expect(engine.calls).not.toContain("apply");
+      expect(handler.requests).toEqual([]);
+    },
+  );
+
+  it("connects to no server before the first plan of a game in Docker (#653)", async () => {
+    const base = testPlan();
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      deploy: { ...base.deploy, strategy: "recreate" },
+      gameServer: { runtime: "docker" },
+    });
+    const connected: string[] = [];
+    const { deps, services } = await setup({
+      plan,
+      services: {
+        remote: (host) => {
+          connected.push(host);
+          return readyRemote(host);
+        },
+      },
+    });
+    const { planHash } = await runProvision(deps, { services, planOnly: true });
+    expect(planHash).toBeDefined();
+    expect(connected).toEqual([]);
+  });
+
   it("renders, plans, applies, waits, stores secrets, commits, pushes and opens a pull request", async () => {
     const { deps, engine, github, handler, services, root, bare, git } = await setup();
     const result = await runProvision(deps, { services });
@@ -1089,11 +1149,19 @@ describe.skipIf(!findExecutable("git"))("runProvision", () => {
 
   it("--plan-only previews the LinuxGSM host plan applied on an existing Hetzner server", async () => {
     const base = testPlan({ provider: "hetzner", deployed: true, postgres: false });
-    const plan = DeployPlanSchema.parse({
+    const rawPlan = DeployPlanSchema.parse({
       ...base,
       app: { name: base.app.name, healthCheck: { kind: "process" }, env: [] },
       deploy: { ...base.deploy, strategy: "recreate" },
       gameServer: { runtime: "linuxgsm", linuxgsm: { serverScript: "armarserver" } },
+    });
+    const plan = DeployPlanSchema.parse({
+      ...rawPlan,
+      deployment: {
+        ...rawPlan.deployment,
+        provisionedPlanSha256: provisionedPlanSha256(rawPlan, "0.2.18"),
+        provisionedBy: "0.2.18",
+      },
     });
     const host = new FakeHostServer();
     let hash = "";
@@ -2226,6 +2294,8 @@ describe.skipIf(!findExecutable("git"))("runProvision on DigitalOcean", () => {
           { status: options.status, headers: { "content-type": "application/json" } },
         );
       }
+      // No Droplet of the app's yet.
+      if (String(input).includes("/v2/droplets")) return Response.json({ droplets: [] });
       return new Response(
         JSON.stringify({
           account: {
@@ -2300,6 +2370,8 @@ describe.skipIf(!findExecutable("git"))("runProvision on DigitalOcean", () => {
 
     expect(api.calls).toEqual([
       { url: "https://api.digitalocean.com/v2/account", authorized: true },
+      // Before a first setup: whether the app has a Droplet already (#663).
+      { url: expect.stringContaining("/v2/droplets?"), authorized: true },
     ]);
     expect(run.handler.requests.map((r) => r.kind)).toEqual([
       "repo-write",

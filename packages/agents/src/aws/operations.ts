@@ -19,6 +19,7 @@ import {
   type AwsPreset,
   type AwsTarget,
   AwsTargetSchema,
+  awsCloudFrontLiveNames,
   type DeployPlan,
   type ProjectFacts,
   readArtifact,
@@ -35,13 +36,16 @@ import {
   bucketAtDestroy,
   bucketStatusLines,
   endDestroy,
+  type MovedAway,
 } from "../shared/cloud-bucket-life";
+import { cloudWorkerAndJobNames } from "../shared/cloud-jobs";
 import { dataTaskInput } from "../shared/data-task";
 import { deployedDatabaseInput } from "../shared/deployed-database";
 import { addressUrl, readManagedAddress } from "../shared/managed-address";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import {
   approveManagedRotation,
+  type ManagedAppAt,
   type ManagedDatabaseAt,
   previousOutputs,
   requireManagedAccess,
@@ -70,6 +74,7 @@ import {
   type AwsAppSecretValue,
   awsAppImage,
   awsBundleValues,
+  awsProcesses,
   awsSecretBundleName,
   awsSecretNames,
   awsSecretsBundled,
@@ -104,6 +109,22 @@ function readsCompute(target: AwsTarget): boolean {
   return target.compute === "ecs-fargate" || target.compute === "ecs-ec2";
 }
 
+/** What the connector reads the status of: the app, its workers and its scheduled jobs. */
+function statusInput(deps: Pick<PhaseDeps, "paths">, plan: DeployPlan, target: AwsTarget) {
+  const { jobs } = readsCompute(target) ? cloudWorkerAndJobNames(plan) : {};
+  return {
+    appName: plan.app.name,
+    environment: deps.paths.environment,
+    region: target.region,
+    computeKind: target.compute,
+    workers: awsWorkers(plan).map((worker) => worker.name),
+    ...(jobs === undefined ? {} : { jobs }),
+  };
+}
+
+const serviceLine = (s: ManagedCloudStatusSummary["services"][number]) =>
+  `Service ${s.name} (${s.service}): ${s.status}${s.detail === undefined ? "" : ` — ${s.detail}`}`;
+
 /**
  * `opscrew status` for AWS targets: compute health, the app's address (`app_endpoint`), managed
  * services, and CloudWatch alarms.
@@ -124,29 +145,26 @@ export async function runAwsStatus(
   if (!readsCompute(target)) {
     await requireManagedAccess(deps, plugin, connector);
     const address = await readManagedAddress(deps, plan, ADDRESS_OUTPUTS, options.engine);
+    const { jobs } = cloudWorkerAndJobNames(plan);
+    const { services } =
+      jobs === undefined
+        ? { services: [] }
+        : await connector.readStatus({ ...statusInput(deps, plan, target), jobs });
     const lines = [
       `AWS ${target.preset} (${target.compute}) in ${target.region}: your AWS access works. OpsCrew doesn't read whether this compute runs; \`opscrew verify\` checks that the app answers.`,
       ...(address === undefined ? [] : [`App address: ${address}`]),
+      ...services.map(serviceLine),
       ...files,
     ].map((line) => deps.redactor.redact(line));
     return { lines, ...(address === undefined ? {} : { address }) };
   }
-  const status = await connector.readStatus({
-    appName: plan.app.name,
-    environment: deps.paths.environment,
-    region: target.region,
-    computeKind: target.compute,
-    workers: awsWorkers(plan).map((worker) => worker.name),
-  });
+  const status = await connector.readStatus(statusInput(deps, plan, target));
   const address = await readManagedAddress(deps, plan, ADDRESS_OUTPUTS, options.engine);
   const lines = [
     `AWS ${target.preset} (${target.compute}) in ${status.region}: ${status.healthy ? "healthy" : "unhealthy"}`,
     ...(address === undefined ? [] : [`App address: ${address}`]),
     `Compute: ${status.compute.kind} — ${status.compute.status}${status.compute.runningCount === undefined ? "" : ` (${status.compute.runningCount}/${status.compute.desiredCount ?? status.compute.runningCount} running)`}`,
-    ...status.services.map(
-      (s) =>
-        `Service ${s.name} (${s.service}): ${s.status}${s.detail === undefined ? "" : ` — ${s.detail}`}`,
-    ),
+    ...status.services.map(serviceLine),
     ...(status.alarms ?? []).map(
       (a) => `Alarm ${a.name}: ${a.state}${a.reason === undefined ? "" : ` — ${a.reason}`}`,
     ),
@@ -231,13 +249,7 @@ export async function runAwsVerify(
     return { ok: false, checks };
   }
 
-  const status = await connector.readStatus({
-    appName: plan.app.name,
-    environment: deps.paths.environment,
-    region: target.region,
-    computeKind: target.compute,
-    workers: awsWorkers(plan).map((worker) => worker.name),
-  });
+  const status = await connector.readStatus(statusInput(deps, plan, target));
   // Only what was read is a check: the login alone says nothing about the compute.
   if (readsCompute(target)) {
     checks.push({
@@ -334,7 +346,7 @@ export async function runAwsDrift(
           awsStoreReader(deps, plan, target, connector),
           target.region,
         ),
-    workers: awsWorkers(plan),
+    ...awsProcesses(plan),
     ...(endpointUrl === undefined ? {} : { endpointUrl }),
     ...(appImage === undefined ? {} : { appImage }),
     ...(ec2Compose
@@ -358,6 +370,7 @@ export async function runAwsDrift(
   return managedDrift(deps, {
     plan,
     engine: options.engine,
+    at: await awsApp(deps, options),
     renders: fileRulesRenders(target, {}, await appBucketName(deps.paths, plan)).map((rules) =>
       plugin.renderHcl({ ...hclInput, ...rules, ...database }),
     ),
@@ -399,6 +412,23 @@ export async function runAwsSnapshotTake(
     instanceId: options.instanceId ?? awsDbIdentifier(plan.app.name, deps.paths.environment),
     ...(options.snapshotId === undefined ? {} : { snapshotId: options.snapshotId }),
   });
+}
+
+/** The app with its workers and scheduled jobs, for what starts and stops it. */
+export async function awsApp(deps: PhaseDeps, options: AwsPlanInput = {}): Promise<ManagedAppAt> {
+  const { plan, target } = await resolvePlanAndTarget(deps, options);
+  const plugin = await loadAwsPlugin(deps, options);
+  return {
+    plugin,
+    connector: resolveAwsConnector(plugin, deps, options),
+    app: {
+      appName: plan.app.name,
+      environment: deps.paths.environment,
+      region: target.region,
+      computeKind: target.compute,
+      ...cloudWorkerAndJobNames(plan),
+    },
+  };
 }
 
 /** The app's RDS database, for what OpsCrew does with its backups. */
@@ -755,6 +785,8 @@ type AwsDestroyOptions = AwsPlanInput & {
   readonly deleteData?: boolean;
   /** The place, in words, that the domain leads to again: a move there was undone. */
   readonly backAt?: string;
+  /** The app runs elsewhere: what becomes of its bucket then. */
+  readonly moved?: MovedAway;
 };
 
 interface AwsDestroyResult {
@@ -806,6 +838,7 @@ async function destroy(
     engine: options.engine,
     infraDir,
     deleteData: options.deleteData === true,
+    moved: options.moved,
     end,
   });
   try {
@@ -863,6 +896,8 @@ async function destroy(
     if (clearRecordAfterDestroy) await clearOidcRecord(deps, plan, target);
     // Only now that the resources are gone: the records OpsCrew wrote for them.
     // As `runAwsProvision` wrote them: ACM's validation CNAMEs and the record to `app_endpoint`.
+    const noted = await notedDomain(deps.paths);
+    const live = awsCloudFrontLiveNames(target) ?? [];
     const written = writtenRecords(
       plan,
       outputs,
@@ -870,8 +905,9 @@ async function destroy(
         validation: "acm_validation_records",
         type: "CNAME",
         address: outputs.app_endpoint,
+        www: [plan.dns.domain, noted].some((name) => live.includes(`www.${name}`)),
       },
-      await notedDomain(deps.paths),
+      noted,
     );
     const records = () =>
       removeManagedDns(deps, {

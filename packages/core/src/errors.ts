@@ -46,6 +46,26 @@ export class OpsCrewError extends Error implements UserFacingError {
 }
 
 /**
+ * The error for a service that refused the token with `status`: 401 for a wrong or expired one, or
+ * 403 for one that works and may not do this, which {@link isForbidden} tells apart. A mark rather
+ * than a field of the class: programs OpsCrew installs on servers have the class in their text, so
+ * a change to it would change their plans.
+ */
+export function tokenRefused(
+  status: number,
+  message: string,
+  options?: { hint?: string },
+): OpsCrewError {
+  const error = new OpsCrewError("CREDENTIALS_INVALID", message, options);
+  return status === 403 ? Object.assign(error, { forbidden: true as const }) : error;
+}
+
+/** Whether a service refused a working token for want of a permission ({@link tokenRefused}). */
+export function isForbidden(error: unknown): error is OpsCrewError {
+  return error instanceof OpsCrewError && "forbidden" in error;
+}
+
+/**
  * True for errors that are safe and meaningful to show as-is: an `OpsCrewError` (such as
  * `ArtifactError` from plan-schema) or a lookalike whose `code` is one of {@link ERROR_CODES}.
  * Node system errors such as `ENOENT` also carry `code` and `message` but are not user-facing.

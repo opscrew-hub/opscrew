@@ -344,3 +344,19 @@ T6 terraform-provider-azurerm/website/docs/r/container_app.html.markdown
 T7 .../website/docs/r/container_app_job.html.markdown
 T8 terraform-provider-azurerm/internal/services/containerapps/validate/validate.go
 ```
+
+## Stopping an app on each cloud (T11005, 2026-12-26, official documentation)
+
+- **AWS:** ECS services go to zero tasks and back to their count. EventBridge's `UpdateSchedule`
+  resets every field left out, so the whole schedule is sent back with its `State` changed.
+  Lightsail services are disabled and still billed.
+- **Google Cloud:** Cloud Run uses manual scaling, with zero instances when stopped. Cloud Scheduler
+  has pause and resume, but not in every Cloud Run region. Compute Engine stops and starts the
+  instance.
+- **Azure:** Container Apps have stop and start, and jobs suspend and resume (API 2026-07-01). App
+  Service has stop, and its plan still costs. A VM must be deallocated to stop its compute charges.
+- **Azure's run command** returns the last 4,096 bytes, runs one script at a time, takes about 20
+  seconds at least and 90 minutes at most, runs elevated and can't be cancelled.
+- **Cloud Logging:** 50 GiB free per project a month, then 0.50 USD per GiB, kept 30 days. Entries
+  with the same `insertId` and timestamp show once. Docker's `gcplogs` driver isn't used.
+- More on stopping is in `specs/104-cloud-data/research.md`, section 9.

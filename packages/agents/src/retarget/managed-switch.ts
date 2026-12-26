@@ -9,6 +9,7 @@ import type { ManagedCloudProviderDefinition } from "@opscrew/contracts";
 import {
   errorMessage,
   errorText,
+  listText,
   normalizeHostName,
   OpsCrewError,
   upperFirst,
@@ -39,14 +40,17 @@ import {
 } from "./managed-copy";
 import { awaitApp } from "./managed-probe";
 import {
+  besideHalted,
   bringOldBack,
   clearLeft,
   cloudSides,
+  deploysLeaveStopped,
+  enabledBeside,
   isHalted,
   notBack,
   resumeCloud,
-  startThere,
-  stopWorkers,
+  startWeb,
+  stopBeside,
 } from "./managed-rest";
 import {
   type CloudMove,
@@ -107,6 +111,20 @@ const UNTIL_BOUND = "Visitors see an error in the place of the app until this pl
 
 /** The minutes that a copy of `bytes` takes at most, before one showed how long it is. */
 export const copyMinutes = (bytes: number): number => 10 + 2 * Math.ceil(bytes / MB_100);
+
+/** Whether one more deploy follows the switch, for the workers and jobs. */
+export const deploysTwice = (plan: DeployPlan): boolean =>
+  deploysLeaveStopped(plan) && enabledBeside(plan).length > 0;
+
+/** What the window's approval says of the workers and jobs: when they start, and how long they stand still. */
+function besideWaits(plan: DeployPlan, cloud: string): string {
+  const names = enabledBeside(plan);
+  const [it, runs] = names.length === 1 ? ["it", "runs"] : ["them", "run"];
+  const last = deploysTwice(plan)
+    ? ` and deploys once more, which gives ${it} the app (about ${DEPLOY_RUN_MINUTES} minutes)`
+    : "";
+  return `After the switch, once the app answers its visitors on ${cloud}, OpsCrew starts ${listText(names)} there${last}. From step 1 until then ${listText(names)} ${runs} on neither side, so for longer than the minutes above.`;
+}
 
 const oldWords = ({ base }: Pick<CloudSide, "base">) => sideWords(moveOf(base).from.target, "old");
 
@@ -251,7 +269,7 @@ export async function makeStep(move: CloudMove): Promise<RetargetResult | undefi
     }
   }
   // After the last apply, which would set their counts again. Only a placeholder ran until now.
-  await stopWorkers(move);
+  await stopBeside(move);
   if (domain !== undefined && httpsGap(plan, cloud) === undefined) {
     base.deps.reporter.step(`Checking the certificate of ${domain} on ${cloud}`);
     await awaitApp(
@@ -458,12 +476,22 @@ async function deployThere(move: CloudMove, still: string): Promise<void> {
   );
 }
 
+/**
+ * Gives the workers and jobs there the app where the deploys so far left them out, with one more:
+ * until then they run a sample that does nothing.
+ */
+async function deployBeside(move: CloudMove, still: string): Promise<void> {
+  if ((await readMoveRecord(move)).undeployed !== true) return;
+  await deployThere(move, still);
+  await noteMove(move, { undeployed: false });
+}
+
 /** Step `deployed`: the trial copy, the deploy workflow, and the app there on an empty database. */
 export async function deployStep(move: CloudMove): Promise<RetargetResult | undefined> {
   const { base, cloud } = move;
   await trialCopy(move);
   // Again before the workflow is there, which a merge runs by itself: nobody else may have started them.
-  await stopWorkers(move);
+  await stopBeside(move);
   await cloudSides(move).note({ to: "may-run" });
   const waits = await publishWorkflow(move);
   if (waits !== undefined) return waits;
@@ -631,12 +659,11 @@ async function releaseThere(move: CloudMove): Promise<void> {
   const sides = cloudSides(move);
   await sides.note({ to: "may-run" });
   // An earlier window that failed stopped it.
-  await startThere(move, "web");
+  await startWeb(move);
   // With the deploys on again: this one runs the release command on the copied data, then starts the
   // app there on it.
   await deployThere(move, "Nothing was switched.");
   await sides.note({ copy: "released" });
-  await startThere(move, "workers");
   await saveMove(base, { ...moveOf(base), step: "migrated" });
   base.deps.reporter.success(
     `The app runs on ${cloud} with its data. The one on ${words} is stopped.`,
@@ -688,6 +715,7 @@ export async function windowStep(
     await emptyCopy(sides);
     requireCloudRoom(db, await lookAtCloud(db), await databaseBytes(move), serves(move));
     const { seconds } = await readMoveRecord(move);
+    const beside = enabledBeside(plan);
     const minutes =
       seconds === undefined
         ? copyMinutes(await databaseBytes(move))
@@ -726,6 +754,7 @@ export async function windowStep(
           : `3. Deploy the app on ${cloud} again, which first runs the release command (app.releaseCommand) on the copied data, and check it at its own address. What that command takes on all the data comes on top of the minutes above.`,
         `If a step fails, the app on ${words} starts again with its data as it was.`,
         ...(byHand ? [`The app is offline for that long${after}.`] : []),
+        ...(beside.length === 0 ? [] : [besideWaits(plan, cloud)]),
         ...(gap === undefined ? [] : [gap]),
       ].join("\n"),
     });
@@ -942,10 +971,14 @@ export async function requireServed(move: CloudMove): Promise<OrStop<string>> {
   const waits = waitsOf(services);
   // A way back that was undone halfway left it stopped.
   await resumeCloud(move);
+  const names = listText(enabledBeside(plan));
+  const waiting = (await besideHalted(move))
+    ? ` Until it is, OpsCrew doesn't start ${names} there.`
+    : "";
   const refuse = (problem: string, hint: string) =>
     new OpsCrewError(
       "COMMAND_FAILED",
-      `The switch to ${cloud} is recorded, but the app isn't served from there yet: ${problem}. The app's old side is kept.`,
+      `The switch to ${cloud} is recorded, but the app isn't served from there yet: ${problem}. The app's old side is kept.${waiting}`,
       {
         hint: `${hint} Then run \`${base.command}\` again. \`${ABORT_COMMAND}\` goes back.${lostByAbort(move)}`,
       },
@@ -980,8 +1013,8 @@ export async function requireServed(move: CloudMove): Promise<OrStop<string>> {
     }
   }
   try {
-    const waiting = await bindDomain(move);
-    if (waiting !== undefined) return { stop: waiting };
+    const waits = await bindDomain(move);
+    if (waits !== undefined) return { stop: waits };
   } catch (error) {
     const why = deps.redactor.redact(errorMessage(error)).replace(/\.$/, "");
     const { code, hint } = asOpsCrewError(error);
@@ -1005,20 +1038,9 @@ export async function requireServed(move: CloudMove): Promise<OrStop<string>> {
       `Look at the app's logs on ${cloud}.`,
     );
   }
-  const sides = cloudSides(move);
-  try {
-    await keepTo(sides);
-  } catch (error) {
-    if (sides.data) throw error;
-    const clean = await withoutAddresses(base);
-    const reason = deps.redactor.redact(clean(errorText(error)));
-    throw refuse(
-      `the app on ${oldWords(move)} still runs beside it (${reason})`,
-      "Check that server.",
-    );
-  }
-  // Without a window they waited for the old app to stop.
-  await startThere(move, "workers");
+  // The workers and jobs start here: only now what they do can't be lost without a word any more.
+  await keepTo(cloudSides(move));
+  await deployBeside(move, `The app runs on ${cloud}, and ${names} may not yet.`);
   return { value: site };
 }
 

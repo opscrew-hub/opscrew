@@ -102,6 +102,22 @@ async function withWeb(options: { dialogs?: boolean; typed?: string } = {}) {
 const webDir = (root: string) => path.join(root, "opscrew", "apps", "web");
 
 describe("the app tools", () => {
+  it("refuse an app or environment whose secret could have another's name (#642)", async () => {
+    const h = await connect();
+    await writeArtifact("plan", path.join(h.root, "opscrew", "plan.yaml"), testPlan());
+    const secret = "could have the secret OPSCREW_GAME_AGENT_TOKEN, which the first app's prod";
+    const app = await h.call("opscrew_app_add", { key: "game", dir: "apps/web" });
+    expect(app.isError).toBe(true);
+    expect(textOf(app)).toContain(`The app game's prod ${secret}`);
+    const environment = await h.call("opscrew_env_add", {
+      name: "game",
+      answers: { provider: "hetzner" },
+    });
+    expect(environment.isError).toBe(true);
+    expect(textOf(environment)).toContain(`The first app's environment game ${secret}`);
+    expect(await exists(path.join(h.root, "opscrew", "apps"))).toBe(false);
+  });
+
   it("are listed, and every tool that takes environment takes app too", async () => {
     const dir = await mkdtemp(path.join(tmpdir(), "opscrew-mcp-apps-list-"));
     cleanups.push(() => rm(dir, { recursive: true, force: true, maxRetries: 3 }));

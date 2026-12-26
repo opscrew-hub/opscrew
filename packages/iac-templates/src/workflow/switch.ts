@@ -2,6 +2,7 @@
 
 import {
   APP_MARKERS,
+  besideHeldTest,
   CANARY_PROMOTED_FILE,
   CLOSED_FILE,
   closedTest,
@@ -88,11 +89,29 @@ import {
   serverDataFolder,
   siteHosts,
 } from "../runtime";
+import { companionFolderLines } from "../runtime/companion-folders";
+import {
+  COMPANIONS_OLD,
+  COMPANIONS_REPLACED,
+  companionsWrite,
+  forgetReplacedLines,
+  takenBackLines,
+  takeoverDone,
+  takeoverFunctions,
+  takeoverLines,
+} from "../runtime/companion-takeover";
 import { writeCompanionEnvFilesScript } from "../runtime/companions";
 import { GAME_AGENT_SERVICE } from "../runtime/game-agent";
-import { commandHealthWaitSeconds } from "../runtime/healthcheck";
+import { commandHealthWaitSeconds, linuxgsmInstallSeconds } from "../runtime/healthcheck";
 import { servicesRunningOn } from "../runtime/move";
 import { privateAddress } from "../runtime/network";
+import {
+  allCompanionLines,
+  companionsStartedLines,
+  migrationCompanionLines,
+  releaseCompanionLines,
+  releaseCompanionsStay,
+} from "../runtime/release-companions";
 import { shellQuote } from "../runtime/services";
 import { runtimeDir } from "../runtime-dir";
 import {
@@ -114,6 +133,12 @@ import { sayHeld, sayNotDeployed, saysDeployed } from "./deployed-line";
 import { maskFileScript } from "./env-files";
 import { gameAgentRemoval, gameAgentRestart } from "./game-agent";
 import { TARGET_TIMEOUT_SECONDS } from "./kamal-proxy";
+import {
+  linuxgsmFailed,
+  linuxgsmImageCheck,
+  linuxgsmRecreate,
+  linuxgsmWait,
+} from "./linuxgsm-wait";
 import { closedPagePlace } from "./maintenance";
 import { hasManagedRelease, managedReleaseCommands } from "./managed-release";
 import { migrationDown, migrationRecord, SCHEMA_DIR } from "./migrations";
@@ -135,6 +160,7 @@ import {
   planFilePath,
   printfFormat,
   processServices,
+  processStopSeconds,
   RELEASE_LOG,
   runbookFilePath,
   said,
@@ -142,6 +168,7 @@ import {
   serverLogNote,
 } from "./shared";
 import {
+  aloneLines,
   holdsData,
   migratedParts,
   pgvectorUpgradeSnapshotStep,
@@ -239,7 +266,7 @@ function composeProject(plan: DeployPlan): string {
 
 /** What a release command that didn't finish leaves, and the ways forward. */
 function releaseEnd(plan: DeployPlan): string {
-  return `new version was not started and the previous version keeps serving. Its output stays on the server in ${releaseLog(plan)} (it can quote data from the database, so it is not printed here; ${runbookFilePath(plan)} has the SSH command). A migration that stopped partway may have applied some of its changes, and the previous version now runs with them: read release.log to see how far it got, then fix the migration and push again to deploy forward, or restore a backup taken before this deploy.`;
+  return `new version was not started and the previous version keeps serving. Its output stays on the server in ${releaseLog(plan)} (it can quote data from the database, so it is not printed here; ${runbookFilePath(plan)} has the SSH command). A migration that stopped partway may have applied some of its changes, and the previous version now runs with them: read release.log to see how far it got, then fix the migration and push again to deploy forward, or restore a backup taken before this deploy.${releaseCompanionsStay(plan)}`;
 }
 
 /**
@@ -1027,11 +1054,13 @@ function failedLogs(plan: DeployPlan, service?: string): string {
 const DEPLOY_TIMEOUT_SECONDS = 60;
 
 /**
- * How long kamal-proxy waits for the plan's new copy to pass its health check: on a PHP runtime
- * {@link PHP_DEPLOY_TIMEOUT_SECONDS}, which covers its boot's cache warm-up, else
- * {@link DEPLOY_TIMEOUT_SECONDS}.
+ * How long kamal-proxy waits for the plan's new copy to pass its health check:
+ * `deploy.healthTimeoutSeconds`, else on a PHP runtime {@link PHP_DEPLOY_TIMEOUT_SECONDS}, which
+ * covers its boot's cache warm-up, else {@link DEPLOY_TIMEOUT_SECONDS}.
  */
 function deployTimeoutSeconds(plan: DeployPlan): number {
+  const { healthTimeoutSeconds } = plan.deploy;
+  if (healthTimeoutSeconds !== undefined) return healthTimeoutSeconds;
   return phpRuntimeOf(plan) === undefined ? DEPLOY_TIMEOUT_SECONDS : PHP_DEPLOY_TIMEOUT_SECONDS;
 }
 
@@ -1118,6 +1147,11 @@ export interface ServiceInitStep {
   /** Exits 0 when the step is already done. */
   check: readonly string[];
   run: readonly string[];
+  /**
+   * On a Docker Swarm, where the steps run in a container beside the service: exits 0 once the
+   * service answers there with the version this image has.
+   */
+  ready?: readonly string[];
 }
 
 /** `words` in the running `service`, without a TTY and with no stdin (the script arrives on it). */
@@ -1160,9 +1194,13 @@ const PROCESS_CHECK_SECONDS = 30;
 /**
  * printf's format for a worker that stopped: `%s` is its Compose service, twice. It points to the
  * worker's kept lines, since after the switch back its Compose logs are the previous version's.
+ * `stays`: nothing switches back ({@link leaveProcesses}).
  */
-function processFailed(plan: DeployPlan): string {
-  return `::error::The %s container did not keep running for ${PROCESS_CHECK_SECONDS} seconds after it started with the new version, so the deploy failed and OpsCrew puts the web and the workers back on the previous version, if there is one. Read its last lines, from before OpsCrew put the previous version back, with \`${failedLogs(plan, "%s")}\`, then fix its command (processes in ${planFilePath(plan)}) or the app, and push again.\\n`;
+function processFailed(plan: DeployPlan, stays = false): string {
+  const next = stays
+    ? "so the deploy failed. Read its last lines"
+    : "so the deploy failed and OpsCrew puts the web and the workers back on the previous version, if there is one. Read its last lines, from before OpsCrew put the previous version back,";
+  return `::error::The %s container did not keep running for ${PROCESS_CHECK_SECONDS} seconds after it started with the new version, ${next} with \`${failedLogs(plan, "%s")}\`, then fix its command (processes in ${planFilePath(plan)}) or the app, and push again.\\n`;
 }
 
 /**
@@ -1192,10 +1230,14 @@ export function recordProcesses(services: readonly string[], scaled = false): st
   ];
 }
 
-/** `closed` while `opscrew maintenance on` keeps the app closed, `open` otherwise. */
-function whileClosed(closed: readonly string[], open: readonly string[]): string[] {
+/** `closed` while `opscrew maintenance on` keeps the app closed (`test`), `open` otherwise. */
+function whileClosed(
+  closed: readonly string[],
+  open: readonly string[],
+  test = closedTest(),
+): string[] {
   return [
-    `if ${closedTest()}; then`,
+    `if ${test}; then`,
     ...closed.map((line) => `  ${line}`),
     "else",
     ...open.map((line) => `  ${line}`),
@@ -1210,31 +1252,51 @@ function whileClosed(closed: readonly string[], open: readonly string[]): string
  * created on `$APP_IMAGE` and not started, and one it started since the deploy goes back too. With
  * `closes` ({@link canClose}), all of them are only created while the app is closed.
  */
-function restoreProcesses(services: readonly string[], scaled = false, closes = false): string[] {
+function restoreProcesses(
+  services: readonly string[],
+  scaled = false,
+  closes = false,
+  /** They stopped before the switch back: {@link STOPPED_PROCESSES} says what ran until then. */
+  stoppedFirst = false,
+): string[] {
   if (services.length === 0) return [];
+  // In `processes_back`, which has {@link QUIETLY}.
+  const quiet = stoppedFirst ? "quietly " : "";
   if (closes) {
     return whileClosed(
-      [`docker compose up --no-start --no-deps ${services.join(" ")}`],
-      restoreProcesses(services, scaled),
+      [`${quiet}docker compose up --no-start --no-deps ${services.join(" ")}`],
+      restoreProcesses(services, scaled, false, stoppedFirst),
     );
   }
+  const ran = stoppedFirst
+    ? `grep -qxF "$service" ${STOPPED_PROCESSES}`
+    : '[ -n "$(docker compose ps -q "$service")" ]';
   return [
     'up=""',
     'stop=""',
     `for service in ${services.join(" ")}; do`,
     ...(scaled
       ? [
-          '  if idle_worker "$service"; then park_worker "$service"; continue; fi',
+          `  if idle_worker "$service"; then ${quiet}park_worker "$service"; continue; fi`,
           `  if grep -qxF "$service" ${IDLE_PROCESSES} 2> /dev/null; then`,
-          '    if [ -n "$(docker compose ps -q "$service")" ]; then up="$up $service"; else park_worker "$service"; fi',
+          `    if ${ran}; then up="$up $service"; else ${quiet}park_worker "$service"; fi`,
           "    continue",
           "  fi",
         ]
       : []),
     `  if grep -qxF "$service" ${PREVIOUS_PROCESSES} 2> /dev/null; then up="$up $service"; else stop="$stop $service"; fi`,
     "done",
-    'if [ -n "$up" ]; then docker compose up -d --no-deps $up; fi',
-    'if [ -n "$stop" ]; then docker compose stop $stop; fi',
+    ...(stoppedFirst
+      ? [
+          'if [ -n "$up" ] && ! quietly docker compose up -d --no-deps $up; then',
+          // Once is enough: the EXIT trap doesn't try again, and the next deploy does.
+          "  _processes=later",
+          `  (echo ${shellQuote(PROCESSES_LEFT)}) >&2 || true`,
+          "  return 1",
+          "fi",
+        ]
+      : ['if [ -n "$up" ]; then docker compose up -d --no-deps $up; fi']),
+    `if [ -n "$stop" ]; then ${quiet}docker compose stop $stop; fi`,
   ];
 }
 
@@ -1245,19 +1307,22 @@ function restoreProcesses(services: readonly string[], scaled = false, closes = 
  * that did not (`$service`, its container `$id`: they say why) and the script exits 1. With
  * `scaled` ({@link idleWorkerFunctions}), a worker the controller stopped gets its container
  * created on `$APP_IMAGE` and not started. With `closes` ({@link canClose}), so do all of them while
- * `opscrew maintenance on` keeps the app closed.
+ * `opscrew maintenance on` keeps the app closed; with `moves` also while a move from a cloud keeps
+ * them stopped until its switch ({@link besideHeldTest}).
  */
 export function startProcesses(
   services: readonly string[],
   failed: readonly string[],
   scaled = false,
   closes = false,
+  moves = false,
 ): string[] {
   if (services.length === 0) return [];
   if (closes) {
     return whileClosed(
       [`docker compose up --no-start --no-deps ${services.join(" ")}`],
       startProcesses(services, failed, scaled),
+      moves ? `${closedTest()} || ${besideHeldTest()}` : closedTest(),
     );
   }
   if (scaled) {
@@ -1297,6 +1362,250 @@ function watched(each: readonly string[], failed: readonly string[]): string[] {
     "    exit 1",
     "  done",
     "done",
+  ];
+}
+
+/**
+ * Beside {@link PREVIOUS_PROCESSES}, only while the switch of an app with `app.single` has its
+ * workers and cron stopped ({@link stopsProcessesFirst}): those that ran, one service per line. It is
+ * there before they stop and goes once they, or the new version's, run again, so whatever ends a
+ * script in between, the rollback script or the next deploy starts them.
+ */
+const STOPPED_PROCESSES = ".processes.stopped";
+
+/**
+ * Whether the workers and cron stop before the web's switch and start after it (#623): with
+ * `app.single` the web may upgrade its own files and tables when it starts, which nothing of
+ * another version may use meanwhile.
+ */
+function stopsProcessesFirst(plan: DeployPlan): boolean {
+  return plan.app.single === true && processServices(plan).length > 0;
+}
+
+/** What the EXIT trap runs for {@link stopsProcessesFirst}: whatever fails, the trap goes on. */
+const PROCESSES_BACK = "processes_back || true";
+
+/** The signals that end a script through its EXIT trap, which dash skips for one it doesn't trap. */
+const EXIT_ON_SIGNALS = (
+  [
+    ["HUP", 129],
+    ["INT", 130],
+    ["PIPE", 141],
+    ["TERM", 143],
+  ] as const
+).map(([signal, code]) => `trap 'exit ${code}' ${signal}`);
+
+/** The line in {@link STOPPED_PROCESSES} from the switch on. No service has such a name. */
+const WEB_SWITCHED = "#switched";
+
+/** The start script's line right before the switch point ({@link WEB_SWITCHED}). */
+const MARK_SWITCH = `if [ -f ${STOPPED_PROCESSES} ]; then echo ${shellQuote(WEB_SWITCHED)} >> ${STOPPED_PROCESSES}; fi`;
+
+/**
+ * The sh function `quietly <command>`: runs it with its output kept in a variable, and only then
+ * prints that, in a subshell. When the SSH connection of a cancelled job is gone, the script's
+ * output is a pipe nobody reads: the first write to it ends whatever writes, Docker Compose before
+ * it starts anything and this shell in the middle of its EXIT trap. So nothing `processes_back`
+ * runs writes to the script's own output, and what it says ends only a subshell.
+ */
+const QUIETLY = [
+  "quietly() {",
+  "  _rc=0",
+  '  _said="$("$@" 2>&1)" || _rc=$?',
+  `  if [ -n "$_said" ]; then (printf '%s\\n' "$_said") >&2 || true; fi`,
+  '  return "$_rc"',
+  "}",
+];
+
+/**
+ * `body` as a script that goes on to its end when the SSH connection it runs over is lost
+ * ({@link QUIETLY} says what a lost output does): it runs in a subshell whose messages go through a
+ * loop that reads them to the end, also when it can't print them any more. Its stdout stays the
+ * script's own, so `body` may only write its result there, as the last thing it does. The script
+ * exits with `body`'s exit code. For a rollback: nothing comes after it to finish what it left.
+ */
+function finishesAlone(body: readonly string[]): string[] {
+  return [
+    ...SCRIPT_ROOTS,
+    "roll_back() (",
+    ...body,
+    ")",
+    "exec 3>&1",
+    '_rc="$({ {',
+    '  roll_back "$@" < /dev/null 2>&1 >&3 3>&- 4>&-',
+    '  echo "$?" >&4',
+    "} | (",
+    "  trap '' PIPE",
+    `  while IFS= read -r _line; do printf '%s\\n' "$_line" 2> /dev/null || break; done`,
+    "  cat > /dev/null",
+    ') >&2 3>&- 4>&-; } 4>&1)"',
+    'exit "${_rc:-1}"',
+  ];
+}
+
+/** Printed when the workers and cron of {@link STOPPED_PROCESSES} could not start; the file stays. */
+const PROCESSES_LEFT =
+  "::warning::The workers and cron that OpsCrew stopped for the switch did not start again. Run the deploy again, which starts them.";
+
+/**
+ * The start script's line right after the switch point: the web is no longer the old one, so the
+ * rollback script brings the old web back first and the workers and cron after it. Where none runs
+ * after a failure, this script starts them itself, on the version `.env` names: in the crash-loop
+ * controller's rollback, and in every run of a pipeline without that step (`stays`).
+ */
+function leaveProcesses(stays: boolean): string {
+  return stays
+    ? "_processes=stay"
+    : `if [ "\${OPSCREW_CONTROLLER_ROLLBACK:-}" != 1 ]; then _processes=later; fi`;
+}
+
+/**
+ * What a script without a rollback step says of the web after a failure from the switch on: the
+ * earlier version is gone, and nothing brings it back.
+ */
+function webAfterFailure(plan: DeployPlan): string[] {
+  const back = `Fix the cause and push again, or start the rollback pipeline with the digest of the image your registry tags opscrew-${environmentName(plan)}, the last one that deployed.`;
+  const { name } = plan.app;
+  return [
+    'if [ -n "$(docker compose ps -q app)" ]; then',
+    `  echo ${shellQuote(`::warning::The switch to the new version of ${name} did not finish, and OpsCrew does not put the earlier version back on this CI host. The web process runs and stays as it is. ${back}`)}`,
+    "else",
+    `  echo ${shellQuote(`::error::${name} is down: its web process does not run, and OpsCrew does not put the earlier version back on this CI host. ${back}`)}`,
+    "fi",
+  ];
+}
+
+/**
+ * The sh function `processes_back`: starts those of {@link STOPPED_PROCESSES} again, unless the app
+ * is closed for maintenance, when they stay stopped. Before the switch these are the same
+ * containers; from then on they get the version `.env` names, as the web. `$_processes` can say
+ * otherwise: `later` leaves them to the rollback script, `stay` also says what became of the web
+ * ({@link webAfterFailure}), and `restore` runs `restore`, the rollback script's lines for the
+ * version it goes back to. The file goes only once they run. A script whose connection is lost ends
+ * here too, so everything runs before anything is printed ({@link QUIETLY}).
+ */
+function processesBack(
+  plan: DeployPlan,
+  closes: boolean,
+  o: { restore?: readonly string[]; stays?: boolean } = {},
+): string[] {
+  return [
+    ...QUIETLY,
+    "_processes=start",
+    "processes_back() {",
+    `  if [ ! -f ${STOPPED_PROCESSES} ] || [ "$_processes" = later ]; then return 0; fi`,
+    ...(o.restore === undefined
+      ? []
+      : [
+          '  if [ "$_processes" = restore ]; then',
+          ...o.restore.map((line) => `    ${line}`),
+          `    rm -f ${STOPPED_PROCESSES}`,
+          "    return 0",
+          "  fi",
+        ]),
+    ...(closes ? [`  if ${closedTest()}; then rm -f ${STOPPED_PROCESSES}; return 0; fi`] : []),
+    // Cut off in the middle, some of them still run and only end now: they'd stop after the start.
+    `  if [ -n "\${_stopping:-}" ]; then quietly docker compose stop ${processServices(plan).join(" ")} || true; fi`,
+    '  _back=""',
+    `  for service in ${processServices(plan).join(" ")}; do`,
+    `    if grep -qxF "$service" ${STOPPED_PROCESSES}; then _back="$_back $service"; fi`,
+    "  done",
+    '  if [ -n "$_back" ]; then',
+    `    if grep -qxF ${shellQuote(WEB_SWITCHED)} ${STOPPED_PROCESSES}; then`,
+    `      _back="env APP_IMAGE=$(sed -n 's/^APP_IMAGE=//p' .env) docker compose up -d --no-deps$_back"`,
+    "    else",
+    '      _back="docker compose start$_back"',
+    "    fi",
+    "    if quietly $_back; then",
+    `      rm -f ${STOPPED_PROCESSES}`,
+    ...(o.stays === true
+      ? [
+          '      if [ "$_processes" = stay ]; then (echo "The workers and cron that ran before run again, on the new version.") >&2 || true; fi',
+        ]
+      : []),
+    "    else",
+    `      (echo ${shellQuote(PROCESSES_LEFT)}) >&2 || true`,
+    "    fi",
+    "  else",
+    `    rm -f ${STOPPED_PROCESSES}`,
+    "  fi",
+    ...(o.stays === true
+      ? [
+          '  if [ "$_processes" = stay ]; then',
+          "    (",
+          ...webAfterFailure(plan).map((line) => `      ${line}`),
+          "    ) >&2 || true",
+          "  fi",
+        ]
+      : []),
+    "}",
+  ];
+}
+
+/**
+ * The start script's first lines for {@link stopsProcessesFirst}: what a run that was cut off left
+ * stopped starts again, since this deploy may fail before its own switch. Not beside a web that
+ * doesn't run, such as one the user stopped since: the record then says nothing any more.
+ */
+const START_LEFT_PROCESSES = [
+  `if [ -f ${STOPPED_PROCESSES} ]; then`,
+  '  _web="$(docker compose ps -q app)"',
+  '  if [ -n "$_web" ]; then',
+  "    processes_back",
+  `    if [ ! -f ${STOPPED_PROCESSES} ]; then echo ${shellQuote("An earlier deploy was cut off while the workers and cron were stopped, so OpsCrew started them again first.")}; fi`,
+  "  else",
+  `    rm -f ${STOPPED_PROCESSES}`,
+  "  fi",
+  "fi",
+];
+
+/**
+ * The lines right before the switch that stop the workers and cron ({@link stopsProcessesFirst}),
+ * each with its usual time to finish a job. From here on, any end of the script runs `onExit`, which
+ * has {@link PROCESSES_BACK}. `$_stopping` says there that the stop was cut off.
+ */
+function stopProcesses(
+  plan: DeployPlan,
+  onExit: readonly string[],
+  record: readonly string[] = [
+    `cat ${PREVIOUS_PROCESSES} > ${STOPPED_PROCESSES} 2> /dev/null || true`,
+  ],
+): string[] {
+  return [
+    ...record,
+    `trap '${onExit.join("; ")}' EXIT`,
+    ...EXIT_ON_SIGNALS,
+    // Docker Compose says nothing until they stopped. A lost connection may end the script here.
+    `echo ${shellQuote(`The workers and cron stop now. Each gets its usual time to finish a job, so this takes up to ${processStopSeconds(plan)} seconds.`)} >&2`,
+    "_stopping=1",
+    `quietly docker compose stop ${processServices(plan).join(" ")}`,
+    "_stopping=",
+    // The last write before the switch: with the connection gone it ends the script here, and the
+    // same containers start again.
+    `echo ${shellQuote("The workers and cron stopped, so the web process can be replaced.")} >&2`,
+  ];
+}
+
+/**
+ * {@link stopProcesses}'s record in the rollback script. This run's switch has begun, so the web
+ * isn't the old one and the containers may be of either version: whatever ends the script from here
+ * on, they start on the version `.env` names then ({@link WEB_SWITCHED}). With `scaled`, also the
+ * workers the controller started since the deploy's record, which {@link restoreProcesses} reads.
+ */
+function recordBeforeBack(plan: DeployPlan, scaled: boolean): string[] {
+  return [
+    "{",
+    `  cat ${PREVIOUS_PROCESSES} 2> /dev/null || true`,
+    ...(scaled
+      ? [
+          `  for service in ${processServices(plan).join(" ")}; do`,
+          `    if grep -qxF "$service" ${IDLE_PROCESSES} 2> /dev/null && [ -n "$(docker compose ps -q "$service")" ]; then echo "$service"; fi`,
+          "  done",
+        ]
+      : []),
+    `  echo ${shellQuote(WEB_SWITCHED)}`,
+    `} > ${STOPPED_PROCESSES}.new`,
+    `mv -f ${STOPPED_PROCESSES}.new ${STOPPED_PROCESSES}`,
   ];
 }
 
@@ -1362,6 +1671,17 @@ export function proxyHosts(plan: DeployPlan, localhost: LocalhostSite | undefine
  */
 export const MAX_PAUSE_SECONDS = 90;
 
+/**
+ * How long kamal-proxy holds a request while a recreate replaces `plan`'s app:
+ * {@link MAX_PAUSE_SECONDS}, or with `deploy.healthTimeoutSeconds` (#617) at least the drain and that
+ * wait, so a slow start doesn't fail the requests it holds. An edge may give up sooner.
+ */
+export function maxPauseSeconds(plan: DeployPlan): number {
+  const { healthTimeoutSeconds } = plan.deploy;
+  if (healthTimeoutSeconds === undefined) return MAX_PAUSE_SECONDS;
+  return Math.max(MAX_PAUSE_SECONDS, drainSecondsOf(plan) + healthTimeoutSeconds);
+}
+
 /** `kamal-proxy <words>` in this app's own kamal-proxy, with no stdin (the script arrives on it). */
 export function kamalProxy(words: string): string {
   return `docker compose exec -T ${APP_KAMAL_PROXY_SERVICE} kamal-proxy ${words} < /dev/null`;
@@ -1424,19 +1744,26 @@ function ensureAppProxy(plan: DeployPlan): string[] {
  */
 export const START_LOCK = ".start.lock";
 
-/** How long the rollback script waits for the start script's lock. */
-const START_LOCK_WAIT_SECONDS = 900;
+/**
+ * How long the rollback script waits for the start script's lock: 15 minutes, and as much longer as
+ * `deploy.healthTimeoutSeconds` (#621) and LinuxGSM's install (#650) let the start script wait for
+ * its new copy.
+ */
+const startLockWaitSeconds = (plan: DeployPlan) =>
+  900 + (plan.deploy.healthTimeoutSeconds ?? 0) + linuxgsmInstallSeconds(plan);
+/** The same in a message, in whole minutes. */
+const startLockWaitMinutes = (plan: DeployPlan) => Math.ceil(startLockWaitSeconds(plan) / 60);
 
 /**
  * Takes {@link START_LOCK}: the start script waits as long as it takes; the rollback script, with
- * `timedOut` (its message), waits {@link START_LOCK_WAIT_SECONDS} and then stops, changing
+ * `timedOut` (its message), waits {@link startLockWaitSeconds} and then stops, changing
  * nothing. On this computer only where `flock` exists, as the edge's lock.
  */
 export function startLock(plan: DeployPlan, timedOut?: string): string[] {
   const take =
     timedOut === undefined
       ? "flock 7"
-      : `flock -w ${START_LOCK_WAIT_SECONDS} 7 || { echo ${shellQuote(timedOut)} >&2; exit 1; }`;
+      : `flock -w ${startLockWaitSeconds(plan)} 7 || { echo ${shellQuote(timedOut)} >&2; exit 1; }`;
   const acquire =
     plan.target.provider === "localhost"
       ? `if command -v flock > /dev/null 2>&1; then ${take}; fi`
@@ -1766,9 +2093,12 @@ function canaryStartLines(plan: DeployPlan, agent: boolean): string[] {
   const app = plan.app.name;
   const web = requireWebProcess(plan, "the canary rollout");
   const drain = `${drainSecondsOf(plan)}s`;
-  // kamal-proxy's own 30 s would remove a PHP runtime's canary still warming its caches.
+  // kamal-proxy's own 30 s would remove a PHP runtime's canary still warming its caches, or an app
+  // whose start the plan gives longer.
   const canaryDeployTimeout =
-    phpRuntimeOf(plan) === undefined ? "" : ` --deploy-timeout ${PHP_DEPLOY_TIMEOUT_SECONDS}s`;
+    phpRuntimeOf(plan) === undefined && plan.deploy.healthTimeoutSeconds === undefined
+      ? ""
+      : ` --deploy-timeout ${deployTimeoutSeconds(plan)}s`;
   const abort = `. Run \`${opscrew(plan, "canary abort")}\` to remove it.`;
   return [
     'if [ "$MODE" = canary ]; then',
@@ -1826,7 +2156,7 @@ export function canaryRollbackCommands(plan: DeployPlan): string[] {
     `cd ${appFolder(plan)}`,
     ...startLock(
       plan,
-      `::error::The start script of this run is still running on the server after ${START_LOCK_WAIT_SECONDS / 60} minutes, so the canary cleanup changed nothing.`,
+      `::error::The start script of this run is still running on the server after ${startLockWaitMinutes(plan)} minutes, so the canary cleanup changed nothing.`,
     ),
     `if [ -z "\${1:-}" ] || [ "$(cat ${CANARY_RUN_FILE} 2> /dev/null || true)" != "$1" ]; then`,
     "  echo unchanged",
@@ -1856,7 +2186,7 @@ const LOGOUT = "docker logout ghcr.io > /dev/null 2>&1";
 
 /**
  * kamal-proxy holds the app's requests (the requests in flight finish, new ones wait up to
- * {@link MAX_PAUSE_SECONDS}), and the script's EXIT trap, which also runs `onExit`, resumes them on
+ * {@link maxPauseSeconds}), and the script's EXIT trap, which also runs `onExit`, resumes them on
  * every exit, since kamal-proxy keeps a pause even across its restarts. A service kamal-proxy does
  * not have yet (the first deploy) has nothing to hold, and the script goes on.
  */
@@ -1869,7 +2199,7 @@ export function holdRequests(plan: DeployPlan, onExit: readonly string[]): strin
 /** kamal-proxy holds the app's requests: the line of {@link holdRequests} without its trap. */
 export function pauseRequests(plan: DeployPlan): string {
   if (webProcessOf(plan) === undefined) return "";
-  const args = `pause ${plan.app.name} --drain-timeout ${drainSecondsOf(plan)}s --max-pause ${MAX_PAUSE_SECONDS}s`;
+  const args = `pause ${plan.app.name} --drain-timeout ${drainSecondsOf(plan)}s --max-pause ${maxPauseSeconds(plan)}s`;
   return unlessClosed(
     plan,
     `${kamalProxy(args)} > /dev/null 2>&1 || true; ${sharedKamalProxy(args)} > /dev/null 2>&1 || true`,
@@ -1959,14 +2289,7 @@ export function staysClosed(plan: DeployPlan, server: string, onExit: readonly s
   return [
     `if ${closedTest()}; then`,
     `  trap '${onExit.join("; ")}' EXIT`,
-    ...(
-      [
-        ["HUP", 129],
-        ["INT", 130],
-        ["PIPE", 141],
-        ["TERM", 143],
-      ] as const
-    ).map(([signal, code]) => `  trap 'exit ${code}' ${signal}`),
+    ...EXIT_ON_SIGNALS.map((line) => `  ${line}`),
     `  sed 's/"services":\\[[^]]*\\]}$/${closedServicesField(plan, server)}/' ${CLOSED_FILE} > ${CLOSED_FILE}.new`,
     `  chmod 644 ${CLOSED_FILE}.new`,
     `  mv -f ${CLOSED_FILE}.new ${CLOSED_FILE}`,
@@ -2067,6 +2390,13 @@ export interface SwitchHooks {
   installEdge?: boolean;
   /** The line that writes `$APP_IMAGE` to `.env`; by default the image alone. */
   writeEnv?: string;
+  /**
+   * `recreate` only: a lost connection doesn't cut the new copy's start short ({@link QUIETLY},
+   * which the script then has).
+   */
+  quiet?: boolean;
+  /** `recreate` only: the lines right before kamal-proxy holds the requests. */
+  beforeHold?: readonly string[];
   /** The lines once kamal-proxy sends the requests to the new copy. */
   switched?: readonly string[];
   /** No-web plans only: lines printed when the 30-second stability check fails (defaults to `failed`). */
@@ -2122,6 +2452,12 @@ function switchLines(
 ): string[] {
   const { strategy } = plan.deploy;
   const app = plan.app.name;
+  // An old companion that this deploy stopped stays until the deploy is over ({@link takeoverLines}).
+  const keepsOld = companionsWrite(plan);
+  const orphans = keepsOld
+    ? '$(test -n "${_keep_old:-}" || echo --remove-orphans)'
+    : "--remove-orphans";
+  const leftovers = keepsOld ? ['if [ -n "${_keep_old:-}" ]; then other_leftovers; fi'] : [];
   const writeEnv = hooks.writeEnv ?? writeEnvFor(plan, APP_SERVER);
   const healthCheck = plan.app.healthCheck;
   if (webProcessOf(plan) === undefined && healthCheck !== undefined) {
@@ -2134,7 +2470,7 @@ function switchLines(
             "  exit 1",
             "fi",
             'start_restarts="$(docker inspect --format \'{{.RestartCount}}\' "$id")"',
-            `_deadline=$(( $(date +%s) + ${commandHealthWaitSeconds(healthCheck)} ))`,
+            `_deadline=$(( $(date +%s) + ${commandHealthWaitSeconds(healthCheck, plan.deploy.healthTimeoutSeconds)} ))`,
             "_healthy=0",
             'while [ "$(date +%s)" -lt "$_deadline" ]; do',
             `  _state="$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}:{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id")"`,
@@ -2152,9 +2488,19 @@ function switchLines(
           ]
         : [];
     const processLines = hooks.processFailed ?? failed;
+    if (healthCheck.kind === "linuxgsm") {
+      return [
+        writeEnv,
+        ...linuxgsmRecreate(),
+        `docker compose up -d --no-deps ${orphans} $_recreate app`,
+        ...leftovers,
+        ...linuxgsmWait(plan, failed),
+        ...(hooks.switched ?? []),
+      ];
+    }
+    const start = [writeEnv, `docker compose up -d --no-deps ${orphans} app`, ...leftovers];
     return [
-      writeEnv,
-      "docker compose up -d --no-deps --remove-orphans app",
+      ...start,
       ...waitCommand,
       'id="$(docker compose ps -aq app | head -n 1)"',
       'if [ -z "$id" ]; then',
@@ -2203,9 +2549,12 @@ function switchLines(
             "fi",
           ]
         : []),
+      // Before the hold, which visitors wait through: the workers may take long to stop.
+      ...(hooks.beforeHold ?? []),
       ...holdRequests(plan, onExit),
       writeEnv,
-      "docker compose up -d --no-deps --remove-orphans app",
+      `${hooks.quiet === true ? "quietly " : ""}docker compose up -d --no-deps ${orphans} app`,
+      ...leftovers,
       'new="$(docker compose ps -aq app)"',
       ...kamal,
       ...(hooks.installEdge === true
@@ -2218,7 +2567,8 @@ function switchLines(
   return [
     ...ensureAppProxy(plan),
     "old=\"$(docker compose ps -aq app | tr '\\n' ' ')\"",
-    'docker compose up -d --no-deps --no-recreate --remove-orphans --scale "app=$(( $(echo $old | wc -w) + 1 ))" app',
+    `docker compose up -d --no-deps --no-recreate ${orphans} --scale "app=$(( $(echo $old | wc -w) + 1 ))" app`,
+    ...leftovers,
     'new=""',
     "for id in $(docker compose ps -aq app); do",
     '  case " $old " in *" $id "*) ;; *) new="$id" ;; esac',
@@ -2957,17 +3307,21 @@ export interface ScriptOptions {
   serverAgent?: "on" | "removed" | undefined;
   /** Game-server action agent (`RenderContext.gameAgent`): `removed` when deleted from plan. */
   gameAgent?: "removed" | undefined;
+  /** No {@link rollbackCommands} runs after a failure: what stopped starts again in this script. */
+  noRollbackStep?: boolean;
   /** A deploy job's script: it prints the `opscrew-deployed:` line when it puts nothing live. */
   deployedLine?: boolean;
 }
 
 /**
  * What the start script's EXIT trap runs: with OpsCrew's agent, the progress's
- * {@link PROGRESS_EXIT} first, then {@link closedExit} and the registry logout.
+ * {@link PROGRESS_EXIT} first, then {@link PROCESSES_BACK}, {@link closedExit} and the registry
+ * logout.
  */
 function exitCommands(plan: DeployPlan, o: ScriptOptions): string[] {
   return [
     ...(o.serverAgent === "on" ? [PROGRESS_EXIT] : []),
+    ...(stopsProcessesFirst(plan) ? [PROCESSES_BACK] : []),
     ...(o.preview === true ? [] : closedExit(plan, APP_SERVER)),
     LOGOUT,
   ];
@@ -3275,6 +3629,12 @@ function databaseStep(plan: DeployPlan, others: boolean, o: ScriptOptions): stri
           `    echo ${shellQuote(`::error::The snapshot this rollback was approved to restore is no longer complete on the server (in ${SNAPSHOTS_DIR}), so the rollback changed nothing. Run opscrew rollback again to choose again.`)}`,
           "    exit 1",
           "  fi",
+          ...aloneLines(
+            plan,
+            APP_SERVER,
+            '$(if [ "$database" = snapshot ]; then snapshot_parts "$target"; else echo "$SNAPSHOT_PARTS"; fi)',
+            'echo "::error::The reason is above."; exit 1',
+          ).map((line) => `  ${line}`),
         ]),
     `  echo ${shellQuote("The rollback changes the database: the app's requests wait, and the app stops until the earlier version starts.")}`,
     '  saved=""',
@@ -3293,6 +3653,7 @@ function databaseStep(plan: DeployPlan, others: boolean, o: ScriptOptions): stri
           "    migrations)",
           '      what="Migrating the database down"',
           "      if ! (",
+          ...migrationCompanionLines(plan).map((line) => `        ${line}`),
           ...migrationDown(plan, migrations).map((line) => `        ${line}`),
           "      ); then failed=1; fi ;;",
         ]),
@@ -3382,7 +3743,8 @@ function cryptHostDirs(plan: DeployPlan): string[] {
  * 5. in mode `deploy`, the snapshot of the data under the running version ({@link
  *    snapshotStep}, through the uploaded `snapshot.sh`);
  * 6. the release command in a one-off container of the new image, never in mode `rollback`: an
- *    earlier version's migrations must not run against a newer schema; then the migrations' record
+ *    earlier version's migrations must not run against a newer schema; before it the companions it
+ *    needs, up and healthy ({@link releaseCompanionLines}); then the migrations' record
  *    ({@link migrationRecord});
  * 7. in mode `rollback` with the one-time approval ({@link approvalCheck}, first in the script),
  *    the database step ({@link databaseStep}), after recording which workers and cron run
@@ -3443,11 +3805,15 @@ export function switchCommands(
           "else",
           ...(agent ? ["  progress release running"] : []),
           ...(hasManagedRelease(plan)
-            ? managedReleaseCommands(plan, plan.app.releaseCommand)
+            ? [
+                ...releaseCompanionLines(plan).map((line) => `  ${line}`),
+                ...managedReleaseCommands(plan, plan.app.releaseCommand),
+              ]
             : [
                 // One left by a deploy that was cut off would run beside this one.
                 `  ${releaseGone(composeProject(plan))}`,
                 `  if ! release_gone; then echo ${shellMessage(releaseLeft(plan))}; exit 1; fi`,
+                ...releaseCompanionLines(plan).map((line) => `  ${line}`),
                 ...RELEASE_LIMIT,
                 `  if ! (umask 077; $_release_limit docker compose run --rm --no-deps -T release < /dev/null > ${releaseLog(plan)} 2>&1); then`,
                 `    if [ -n "$_release_limit" ] && [ "$(($(date +%s) - _release_began))" -ge ${RELEASE_LIMIT_MINUTES * 60} ]; then`,
@@ -3471,6 +3837,13 @@ export function switchCommands(
   const writeEnv = markSwitched(
     writeEnvFor(plan, APP_SERVER, keepIds ? WRITE_ENV_WITH_IDS : WRITE_ENV),
   );
+  const single = stopsProcessesFirst(plan);
+  const stays = o.noRollbackStep === true;
+  const stopLines = stopProcesses(plan, exitCommands(plan, o));
+  // The database step stopped them with the app already, and its rollback starts them.
+  const stopFirst = data
+    ? ['if [ "$database" = keep ]; then', ...stopLines.map((line) => `  ${line}`), "fi"]
+    : stopLines;
   /** The switch by `p`'s strategy, which names it when the new copy fails its health check. */
   const switchBy = (p: DeployPlan) => {
     const noWebCheck = webProcessOf(p) === undefined ? p.app.healthCheck : undefined;
@@ -3485,9 +3858,11 @@ export function switchCommands(
         noWebCheck.kind === "command"
           ? [
               keepCmd,
-              `echo ${cmdQuote(appCommandFailed(p, noWebCheck.command, commandHealthWaitSeconds(noWebCheck)))}`,
+              `echo ${cmdQuote(appCommandFailed(p, noWebCheck.command, commandHealthWaitSeconds(noWebCheck, plan.deploy.healthTimeoutSeconds)))}`,
             ]
-          : [keepProc, procMsg];
+          : noWebCheck.kind === "linuxgsm"
+            ? [keepCmd, ...linuxgsmFailed(p, failedLogs(p))]
+            : [keepProc, procMsg];
       return switchApp(p, "", failedLines, exitCommands(plan, o), {
         processFailed: [keepProc, procMsg],
         writeEnv,
@@ -3497,11 +3872,17 @@ export function switchCommands(
     return switchApp(
       p,
       hosts,
-      ['keep_failed app "$new" health', `echo ${shellQuote(healthFailed(p))}`],
+      [
+        'keep_failed app "$new" health',
+        single
+          ? `(echo ${shellQuote(healthFailed(p))}) || true`
+          : `echo ${shellQuote(healthFailed(p))}`,
+      ],
       exitCommands(plan, o),
       {
         installEdge: true,
-        writeEnv,
+        ...(single ? { beforeHold: stopFirst, quiet: true } : {}),
+        writeEnv: single ? [MARK_SWITCH, writeEnv, leaveProcesses(stays)].join("\n") : writeEnv,
         ...(agent ? { switched: ["progress switch running"] } : {}),
       },
     );
@@ -3568,7 +3949,9 @@ export function switchCommands(
         ]
       : []),
     ...heldRefusal(plan, o),
+    ...(single ? processesBack(plan, o.preview !== true && canClose(plan), { stays }) : []),
     ...(o.preview === true ? [] : staysClosed(plan, APP_SERVER, exitCommands(plan, o))),
+    ...(single ? START_LEFT_PROCESSES : []),
     ...(o.preview === true ? [] : moveRollbackRefusal(plan, o)),
     ...controllerPauseRefusal(plan, o),
     `rm -f ${START_SWITCHED}`,
@@ -3590,8 +3973,11 @@ export function switchCommands(
     ...(o.preview === true ? [] : wakeStoppedLines(plan, APP_SERVER, { canary })),
     ...keepFailed(plan),
     ...idleWorkerFunctions(plan),
+    ...takeoverFunctions(plan),
+    ...forgetReplacedLines(plan),
     ...(autoscaleCopies ? [] : [EDGE_FUNCTION]),
     ...pull,
+    ...linuxgsmImageCheck(plan),
     ...(canary && preReleaseServices.length > 0
       ? ['if [ "$MODE" != canary ]; then', ...preReleaseServices.map((line) => `  ${line}`), "fi"]
       : preReleaseServices),
@@ -3640,9 +4026,10 @@ export function switchCommands(
       : record),
     ...(data ? databaseStep(plan, others, o) : []),
     ...writeCompanionEnvFilesScript(plan),
-    ...(companionServices(plan).length > 0
-      ? [`docker compose up -d --wait ${companionServices(plan).join(" ")}`]
-      : []),
+    ...takeoverLines(plan),
+    ...companionFolderLines(plan, takenBackLines(plan)),
+    ...allCompanionLines(plan),
+    ...companionsStartedLines(plan),
     ...(agent ? ["progress start running"] : []),
     ...switching,
     // FR-6808: only once the no-web container passes its checks, remove any earlier web site files
@@ -3654,12 +4041,14 @@ export function switchCommands(
     ...startProcesses(
       processServices(plan),
       [
-        `printf ${shellMessage(processFailed(plan))} "$service" "$service"`,
+        `printf ${shellMessage(processFailed(plan, single && stays))} "$service" "$service"`,
         'keep_failed "$service" "$id" "process $service"',
       ],
       scaled,
       o.preview !== true && canClose(plan),
+      true,
     ),
+    ...(single ? [`rm -f ${STOPPED_PROCESSES}`] : []),
     ...activateCreatedSet(plan),
     ...writeReleaseRecord(o),
     ...(o.preview === true
@@ -3685,6 +4074,7 @@ export function switchCommands(
       : []),
     ...activeWorkersNotice(plan),
     ...(o.preview === true ? [] : [...endEncryptionHold(plan), ...stayClosed(plan, APP_SERVER)]),
+    ...takeoverDone(plan),
     `echo finished > ${START_OUTCOME}`,
     ...(agent ? ["progress switch done"] : []),
   ];
@@ -4065,7 +4455,7 @@ export const OTHERS_HELD = ".others.held";
 export function appHoldCommands(plan: DeployPlan): string[] {
   const lock = startLock(
     plan,
-    `::error::The start script is still running on the app's server after ${START_LOCK_WAIT_SECONDS / 60} minutes, so OpsCrew changed nothing. Check the app on the server (${runbookFilePath(plan)} has the SSH command), then run the deploy or opscrew rollback again.`,
+    `::error::The start script is still running on the app's server after ${startLockWaitMinutes(plan)} minutes, so OpsCrew changed nothing. Check the app on the server (${runbookFilePath(plan)} has the SSH command), then run the deploy or opscrew rollback again.`,
   );
   const record = recordRunning(plan);
   // The hold may have come while this waited for the lock. Only for an app with a controller or a
@@ -4152,7 +4542,8 @@ export function runningCommands(plan: DeployPlan, server?: string): string[] {
  * start script that finished, the progress says the switch failed ({@link rollbackProgress}).
  * Whenever it goes back, and when this run never switched, the values the app ran with before
  * this run's upload come back to `app.env` ({@link valuesChanged}); a rollout of new values with
- * the running image goes back as one of a new image does ({@link BEFORE_SWITCH_BACK}).
+ * the running image goes back as one of a new image does ({@link BEFORE_SWITCH_BACK}). It goes on to
+ * its end when the connection is lost ({@link finishesAlone}).
  */
 export function rollbackCommands(
   plan: DeployPlan,
@@ -4168,45 +4559,77 @@ export function rollbackCommands(
   ];
   const agent = o.serverAgent === "on";
   const closes = o.preview !== true && canClose(plan);
-  const onExit = closes ? closedExit(plan, APP_SERVER) : [];
+  const single = stopsProcessesFirst(plan);
+  const onExit = [
+    ...(single ? [PROCESSES_BACK] : []),
+    ...(closes ? closedExit(plan, APP_SERVER) : []),
+  ];
+  const scaled = scaledWorkers(plan).length > 0;
+  const restore = restoreProcesses(processServices(plan), scaled, closes, single);
+  const keepIds = agent || gameServerAgentOf(plan) !== undefined;
+  const writeEnv = writeEnvFor(plan, APP_SERVER, keepIds ? WRITE_ENV_WITH_IDS : WRITE_ENV);
   /** The switch to `$APP_IMAGE` by `p`'s strategy, then the workers and cron that ran. */
   const game = startGameAgent(plan);
+  const alsoFailed = `echo ${shellQuote("::error::The previous version did not pass its health check either.")}`;
   const back = (p: DeployPlan) => [
     ...switchApp(
       p,
       proxyHosts(plan, localhost),
-      [`echo ${shellQuote("::error::The previous version did not pass its health check either.")}`],
+      [single ? `(${alsoFailed}) || true` : alsoFailed],
       onExit,
-      agent || gameServerAgentOf(plan) !== undefined
-        ? { writeEnv: writeEnvFor(plan, APP_SERVER, WRITE_ENV_WITH_IDS) }
-        : {},
+      {
+        writeEnv: single ? [writeEnv, "_processes=restore"].join("\n") : writeEnv,
+        ...(single
+          ? {
+              beforeHold: stopProcesses(p, onExit, recordBeforeBack(plan, scaled)),
+              quiet: true,
+            }
+          : {}),
+      },
     ),
-    ...restoreProcesses(processServices(plan), scaledWorkers(plan).length > 0, closes),
+    ...(single ? ["processes_back"] : restore),
     // The game-server agent a database rollback stopped with the app (stopApp).
     ...(game === undefined ? [] : [game]),
     ...(o.preview === true ? [] : stayClosed(plan, APP_SERVER)),
   ];
   const data = databaseRollback(plan, o);
-  return [
-    ...SCRIPT_ROOTS,
+  const takenBack = (file: string) =>
+    companionsWrite(plan) ? [`companions_back ${file} >&2 || true`] : [];
+  return finishesAlone([
     "set -eu",
     `cd ${appFolder(plan)}`,
     ...startLock(
       plan,
-      `::error::The start script of this run is still running on the server after ${START_LOCK_WAIT_SECONDS / 60} minutes, so the rollback step changed nothing. Check the app on the server (${runbookFilePath(plan)} has the SSH command), then run the deploy or opscrew rollback again.`,
+      `::error::The start script of this run is still running on the server after ${startLockWaitMinutes(plan)} minutes, so the rollback step changed nothing. Check the app on the server (${runbookFilePath(plan)} has the SSH command), then run the deploy or opscrew rollback again.`,
     ),
     ...heldRefusal(plan, o, "held"),
+    ...(single
+      ? [
+          ...processesBack(plan, closes, { restore }),
+          `trap '${PROCESSES_BACK}' EXIT`,
+          ...EXIT_ON_SIGNALS,
+        ]
+      : []),
     ...(closes ? staysClosed(plan, APP_SERVER, onExit) : []),
     ...(agent ? [rollbackProgress(START_OUTCOME)] : []),
     'RUN_IMAGE="$1"',
     ...keepFailed(plan),
     ...idleWorkerFunctions(plan),
     EDGE_FUNCTION,
+    ...takeoverFunctions(plan),
+    ...takenBack(COMPANIONS_OLD),
     ...valuesChanged(plan, APP_SERVER),
     ...(data
-      ? databaseBack(plan, keepLines, ["restore_values", ...back(recreatePlan(plan))], o)
+      ? databaseBack(
+          plan,
+          keepLines,
+          [...takenBack(COMPANIONS_REPLACED), "restore_values", ...back(recreatePlan(plan))],
+          o,
+        )
       : []),
     ...BEFORE_SWITCH_BACK,
+    // The deploy finished, and the check after it failed: the version before had these.
+    ...takenBack(COMPANIONS_REPLACED),
     ...keepLines,
     "APP_IMAGE=\"$(sed -n 's/^APP_IMAGE=//p' .env.previous)\"",
     "export APP_IMAGE",
@@ -4218,7 +4641,7 @@ export function rollbackCommands(
     ...restoreReleaseRecord(o),
     `rm -f .env.previous ${PREVIOUS_PROCESSES} ${START_SWITCHED}`,
     "echo restored",
-  ];
+  ]);
 }
 
 /** `plan` with the `recreate` strategy: a rollback that changes the database always recreates. */
@@ -4355,7 +4778,7 @@ export function switchCopyApp(
   if (strategy === "recreate") {
     const pause = unlessClosed(
       plan,
-      `${kamalProxy(`pause ${app} --drain-timeout ${drainSeconds}s --max-pause ${MAX_PAUSE_SECONDS}s`)} > /dev/null 2>&1 || true`,
+      `${kamalProxy(`pause ${app} --drain-timeout ${drainSeconds}s --max-pause ${maxPauseSeconds(plan)}s`)} > /dev/null 2>&1 || true`,
     );
     const resume = unlessClosed(plan, `${kamalProxy(`resume ${app}`)} > /dev/null 2>&1 || true`);
     const trap = [resume, ...onExit].join("; ");
@@ -4612,13 +5035,12 @@ export function copyServerRollbackCommands(plan: DeployPlan, server: string): st
     ...restoreProcesses(workers, scaledWorkers(plan, server).length > 0, canClose(plan)),
     ...stayClosed(plan, server),
   ];
-  return [
-    ...SCRIPT_ROOTS,
+  return finishesAlone([
     "set -eu",
     `cd ${appFolder(plan)}`,
     ...startLock(
       plan,
-      `::error::The start script of this run is still running on the copy server ${server} after ${START_LOCK_WAIT_SECONDS / 60} minutes, so the rollback step changed nothing there.`,
+      `::error::The start script of this run is still running on the copy server ${server} after ${startLockWaitMinutes(plan)} minutes, so the rollback step changed nothing there.`,
     ),
     ...heldRefusal(plan, {}, "held"),
     ...staysClosed(plan, server, onExit),
@@ -4636,5 +5058,5 @@ export function copyServerRollbackCommands(plan: DeployPlan, server: string): st
     "} >&2",
     `rm -f .env.previous ${PREVIOUS_PROCESSES} ${START_SWITCHED}`,
     "echo restored",
-  ];
+  ]);
 }

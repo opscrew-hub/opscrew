@@ -32,6 +32,7 @@ import {
   hasSupportingServices,
   hasWorkerDbEnv,
   nativeRconVariable,
+  oldCompanionText,
   processServices,
   RELEASE_DB_ENV,
   ROTATE_APPROVAL_FILE,
@@ -60,7 +61,9 @@ import {
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
+import { requireNoUnmigratedRuntimeSwitch } from "../game-migrate/guard";
 import { requireNoOtherPause, withDeploysPausedUntilDone } from "../move/deploys";
+import { refuseOnOwnSwarm } from "../own/swarm";
 import type { GitHubSetup } from "../provision/credentials";
 import { requireNoCloudflareMove } from "../provision/guard";
 import { requireNewestValues } from "../provision/known-values";
@@ -460,6 +463,14 @@ async function requireReadyServers(
           `A deploy, a rollback, a restore or a snapshot is running on ${host.words}, which holds the app's start lock.`,
           `Wait until it has finished, then run \`${again}\` again.`,
         );
+      case "companion": {
+        const [service = "", companion = "", folder = ""] = rest;
+        const { problem, wayOut } = oldCompanionText(plan, { service, companion, folder });
+        throw refuse(
+          `On ${host.words}, ${problem}, so OpsCrew does not start ${companion} again with a new value.`,
+          `${wayOut}. Then run \`${again}\` again.`,
+        );
+      }
       case "missing":
         throw refuse(
           `${upperFirst(host.words)} has no ${what} in the app's folder (each deploy writes it), so OpsCrew can't change it there.`,
@@ -1064,6 +1075,7 @@ export async function rotateServices(
   requireNoCloudflareMove(plan);
   const { root, environment, app: key } = deps.paths;
   const flags = await commandFlags(root, environment, key);
+  await requireNoUnmigratedRuntimeSwitch(deps, plan, `opscrew rotate${flags}`, { flags });
   const serviceNames = names.filter((name) => !isAppName(name));
   const appNames = names.filter(isAppName);
   const services = serviceNames.length === 0 ? [] : namedServices(plan, serviceNames, flags);
@@ -1118,6 +1130,7 @@ export async function rotateDeviceLogin(
   requireNoCloudflareMove(plan);
   const { root, environment, app } = deps.paths;
   const flags = await commandFlags(root, environment, app);
+  await requireNoUnmigratedRuntimeSwitch(deps, plan, `opscrew rotate${flags}`, { flags });
   const { values, ...rotation } = await runRotation(
     deps,
     plan,
@@ -1142,6 +1155,12 @@ async function runRotation(
   flags: string,
   options: RotateServicesOptions,
 ): Promise<ServicesRotation & { values: RotationValues }> {
+  // Its containers aren't Compose's, and a deploy goes on with the values the stack runs with.
+  refuseOnOwnSwarm(
+    plan,
+    "rotate a service's password or the app's own secrets",
+    `A secret you gave the app yourself: change it in the file OPSCREW_APP_ENV_FILE names, then run \`opscrew provision${flags}\`. For the others there is no way through OpsCrew yet.`,
+  );
   requireRotationOnGitHub(plan, flags);
   const { environment } = deps.paths;
   const { services, grants, app = [] } = request;

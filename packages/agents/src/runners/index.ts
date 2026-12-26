@@ -73,6 +73,9 @@ export { type RunnerStatus, runnerChecks, runnerStatus, runnerStatusLines } from
 export {
   deployJobPlace,
   namedEnvironmentFlag,
+  type PipelineMachines,
+  pipelineBuilds,
+  pipelinePlace,
   planFile,
   planWhere,
   runnerSuffix,

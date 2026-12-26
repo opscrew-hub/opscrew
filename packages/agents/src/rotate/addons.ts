@@ -9,9 +9,19 @@ import type { GitClient } from "@opscrew/connector-github";
 import { readTextIfExists, toPosixRelative, writeFileAtomic } from "@opscrew/core";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
-import type { GitHubSetup } from "../provision/credentials";
+import { type GitHubSetup, setupGitHub } from "../provision/credentials";
+import {
+  type GitPlatformSetup,
+  platformRepository,
+  RECOVERY_KEY_SECRET,
+  recoveryKeyStored,
+  setupGitPlatform,
+  storedKeyPlace,
+  usesDirectPlatformSecrets,
+} from "../provision/git-platform";
 import { requireNoCloudflareMove } from "../provision/guard";
-import { chooseDeployBranch, commitAndPropose } from "../provision/publish";
+import { chooseDeployBranch, commitAndPropose, type PullRequestGitHub } from "../provision/publish";
+import type { ProvisionServices } from "../provision/types";
 import { oldCommitsNote, rotateRecoveryKey } from "../secrets/copy";
 import { copyPath } from "../secrets/files";
 import { type KeyHandover, SOPS_CONFIG_PATH } from "../secrets/store";
@@ -26,6 +36,55 @@ export interface RotatedKeyResult {
   branch: string;
   pushed: boolean;
   prUrl?: string;
+  /** What the repository's host calls a change request, for the line with its address. */
+  noun: string;
+}
+
+/** The repository the new copy is proposed in: on GitHub, or on another platform. */
+export type RotatedKeyRepository = GitHubSetup | GitPlatformSetup;
+
+/** `plan`'s repository on the platform it deploys from, with the user's token for it. */
+export async function rotatedKeyRepository(
+  deps: PhaseDeps,
+  git: GitClient,
+  plan: DeployPlan,
+  services: Pick<ProvisionServices, "github" | "gitPlatform"> = {},
+): Promise<RotatedKeyRepository> {
+  if (!usesDirectPlatformSecrets(plan.cicd.provider)) return setupGitHub(deps, git, services);
+  return setupGitPlatform(deps, plan, {
+    ...(services.gitPlatform !== undefined ? { client: services.gitPlatform } : {}),
+  });
+}
+
+/**
+ * What to do about the platform's own {@link RECOVERY_KEY_SECRET}, which a run stored or the user
+ * did, when it is there (or can't be read). OpsCrew never replaces it here: until the change is
+ * merged, the copy on the main branch opens only with the old key.
+ */
+async function storedKeyNote(
+  repository: RotatedKeyRepository,
+  keyFile: string,
+): Promise<string | undefined> {
+  const { host, noun, place, stored } =
+    "platform" in repository
+      ? {
+          host: repository.platform.displayName,
+          noun: repository.platform.texts.changeRequestNoun,
+          place: storedKeyPlace(repository),
+          stored: recoveryKeyStored(repository),
+        }
+      : {
+          host: "GitHub",
+          noun: "pull request",
+          place: "Settings > Secrets and variables > Actions",
+          stored: repository.api.actionsSecretExists(
+            repository.owner,
+            repository.repo,
+            RECOVERY_KEY_SECRET,
+          ),
+        };
+  if (!(await stored.catch(() => true))) return undefined;
+  return `If ${RECOVERY_KEY_SECRET} on ${host} holds the old key, leave it until the ${noun} is merged, since it opens the copy until then. Right after the merge, replace it with the key in ${keyFile} (${place}), or runs can't open the new copy.`;
 }
 
 const TITLE = "Rotate the recovery copy's key";
@@ -40,6 +99,7 @@ function body(
   paths: readonly string[],
   backup: string | null | undefined,
   version: string,
+  noun: string,
 ) {
   const backupLine =
     backup === null
@@ -48,7 +108,7 @@ function body(
         ? "The backup key, if there is one, is kept."
         : "The backup key is replaced.";
   return [
-    "This pull request moves the encrypted recovery copy of this app's secrets to a new age key.",
+    `This ${noun} moves the encrypted recovery copy of this app's secrets to a new age key.`,
     "",
     ...paths.map((path) =>
       path === copy
@@ -79,20 +139,27 @@ async function putBack(file: string, text: string | undefined, mode: number): Pr
  * the new key with `rotateRecoveryKey` (written only to `keyOut`), then commits the
  * copy, `opscrew/.sops.yaml` and the record on that branch, pushes it and opens a pull request
  * titled "Rotate the recovery copy's key", each after its own approval (`commitAndPropose`). A
- * refused push leaves the commit on the local branch and says how to finish.
+ * refused push leaves the commit on the local branch and says how to finish. The new key is in its
+ * file before the copy is sealed to it anywhere, and the old one opens the repository's copy until
+ * the merge, so a push or a request that fails loses nothing; off GitHub it says that too. When the
+ * platform holds a key ({@link storedKeyNote}), the message says when to replace it.
  */
 export async function publishRotatedKey(
   deps: PhaseDeps,
   input: {
     git: GitClient;
-    github: GitHubSetup;
+    repository: RotatedKeyRepository;
     plan: DeployPlan;
     keyOut: string;
     backup?: string | null;
   },
 ): Promise<RotatedKeyResult> {
-  const { git, github, plan } = input;
+  const { git, repository, plan } = input;
   requireNoCloudflareMove(plan);
+  const setup = "platform" in repository ? repository : undefined;
+  const github: PullRequestGitHub =
+    "platform" in repository ? platformRepository(repository) : repository;
+  const noun = github.words?.noun ?? "pull request";
   const chosen = await chooseDeployBranch(deps, git, github, plan);
   const recordFile = credentialsRecordFile(deps.paths);
   // The copy must hold the generation the record names, so the rotation is recorded first, and
@@ -107,7 +174,11 @@ export async function publishRotatedKey(
     rotated = await rotateRecoveryKey(deps, {
       keyOut: input.keyOut,
       ...(input.backup !== undefined ? { backup: input.backup } : {}),
-      repositoryPrivate: async () => (await github.api.getRepo(github.owner, github.repo)).private,
+      noun,
+      repositoryPrivate: async () =>
+        "platform" in repository
+          ? (await repository.client.getRepo(repository.remote)).private
+          : (await repository.api.getRepo(repository.owner, repository.repo)).private,
     });
   } catch (error) {
     await putBack(recordFile, before.record, 0o644);
@@ -120,7 +191,7 @@ export async function publishRotatedKey(
     { path: record, content: await readFile(recordFile, "utf8"), kind: "doc" as const },
   ];
   const paths = files.map((file) => file.path);
-  const published = await commitAndPropose(deps, {
+  const propose = commitAndPropose(deps, {
     git,
     github,
     plan,
@@ -130,12 +201,23 @@ export async function publishRotatedKey(
     commitMessage: `chore(opscrew): rotate the recovery copy's key for ${plan.app.name}\n\nGenerated by OpsCrew ${deps.version}.`,
     what: "the recovery copy with its new key",
     title: TITLE,
-    body: body(copyPath(deps.paths), record, paths, input.backup, deps.version),
+    body: body(copyPath(deps.paths), record, paths, input.backup, deps.version, noun),
     push: true,
   });
+  const published =
+    setup === undefined
+      ? await propose
+      : await propose.catch((error: unknown) => {
+          deps.reporter.warn(
+            `The new key is in ${rotated.handover.path}, but no ${noun} with the new copy is open on ${setup.platform.displayName}. Keep the old key: it opens the copy there. The new copy is on ${chosen.branch} in this clone: push the branch if it isn't there yet and open the ${noun} yourself, or run the command again with another key file.`,
+          );
+          throw error;
+        });
+  const stored = await storedKeyNote(repository, rotated.handover.path);
   return {
     handover: rotated.handover,
-    message: rotated.message,
+    message: stored === undefined ? rotated.message : `${rotated.message} ${stored}`,
+    noun,
     branch: published.branch,
     pushed: published.pushed,
     ...(published.prUrl !== undefined ? { prUrl: published.prUrl } : {}),

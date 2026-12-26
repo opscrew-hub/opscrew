@@ -6,8 +6,9 @@ import {
   OpsCrewError,
   type ProjectPaths,
   toPosixRelative,
+  upperFirst,
 } from "@opscrew/core";
-import { tunnelMode } from "@opscrew/iac-templates";
+import { isOwnSwarmPlan, tunnelMode } from "@opscrew/iac-templates";
 import {
   cloudflareEdgeCoverage,
   type DeployPlan,
@@ -36,6 +37,7 @@ import {
   requireEnvironmentsGitHost,
   runDesign,
 } from "../design/run";
+import { requireNoUnmigratedRuntimeSwitch } from "../game-migrate/guard";
 import { answersToRequirements } from "../interview/answers";
 import { hasFollowUps, splitFollowUps } from "../interview/follow-ups";
 import {
@@ -78,6 +80,7 @@ import { firstAppFolderNeeded } from "../shares/reference";
 import {
   type BranchMatches,
   branchRoleOf,
+  builtOnPush,
   remoteEnvironmentBranches,
   requireBranch,
 } from "./branches";
@@ -309,7 +312,9 @@ export function environmentQuestions(
       options: [
         {
           value: "main",
-          label: `Built and deployed on each push to ${context.branch ?? prodPlan.cicd.branch}`,
+          label: upperFirst(
+            builtOnPush(context.branch ?? prodPlan.cicd.branch, isOwnSwarmPlan(prodPlan)),
+          ),
         },
         ...(context.promotes === false ? [] : environments).map((source) => ({
           value: source,
@@ -522,7 +527,13 @@ async function branchProposal(
  * first (preselected), where only the first environment follows a branch, `trunk`, or each
  * environment following its own branch.
  */
-function setupQuestion(name: string, proposal: BranchProposal, trunk: string): EnvironmentQuestion {
+function setupQuestion(
+  name: string,
+  proposal: BranchProposal,
+  prodPlan: DeployPlan,
+): EnvironmentQuestion {
+  const trunk = prodPlan.cicd.branch;
+  const built = (from: string) => `${name} is ${builtOnPush(from, isOwnSwarmPlan(prodPlan))}`;
   const { matches, branch, source } = proposal;
   return {
     id: "setup",
@@ -535,12 +546,12 @@ function setupQuestion(name: string, proposal: BranchProposal, trunk: string): E
         hint:
           source !== undefined
             ? `${name} is promoted from ${source}, with exactly the image ${source} runs`
-            : `${name} is built and deployed on each push to ${trunk}, and the environments after it are promoted with exactly the image it ran`,
+            : `${built(trunk)}, and the environments after it are promoted with exactly the image it ran`,
       },
       {
         value: "branches",
         label: `Each environment follows its own branch (${followedBranches(matches, trunk)})`,
-        hint: `${name} is built and deployed on each push to ${branch}; each branch builds its own image`,
+        hint: `${built(branch)}; each branch builds its own image`,
       },
     ],
     default: "promotion",
@@ -682,6 +693,11 @@ export async function addEnvironment(
   options: AddEnvironmentOptions = {},
 ): Promise<AddEnvironmentResult> {
   const context = await addContext(deps);
+  await requireNoUnmigratedRuntimeSwitch(
+    { paths: context.prodPaths, runner: deps.runner },
+    context.prodPlan,
+    `opscrew env add ${context.name}`,
+  );
   if (options.previews === true) return addPreviewEnvironment(deps, context, options);
   const { paths } = deps;
   const { name, environments, app, prodPaths, prodPlan, base, facts } = context;
@@ -696,7 +712,7 @@ export async function addEnvironment(
     ask !== undefined && proposal !== undefined
       ? setupDefaults(
           promotes
-            ? text(await ask([setupQuestion(name, proposal, prodPlan.cicd.branch)]), "setup")
+            ? text(await ask([setupQuestion(name, proposal, prodPlan)]), "setup")
             : "branches",
           proposal,
         )
@@ -772,7 +788,7 @@ export async function addEnvironment(
   if (ask === undefined && proposal !== undefined) {
     const how =
       deploySource.from === "main"
-        ? `is built and deployed on each push to ${wanted ?? prodPlan.cicd.branch}`
+        ? `is ${builtOnPush(wanted ?? prodPlan.cicd.branch, isOwnSwarmPlan(prodPlan))}`
         : `is promoted from ${deploySource.source}`;
     const instead =
       deploySource.from === "main" && wanted !== proposal.branch

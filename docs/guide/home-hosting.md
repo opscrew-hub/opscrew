@@ -317,8 +317,32 @@ Deploys don't need SSH from outside: the [server's runner](runners.md#the-server
 GitHub for jobs over an outgoing connection, so GitHub never holds your home's address. A
 [runner machine](runners.md#runner-machines) on your home network also works
 (`environment.runner: host`); `github` is refused at home, since GitHub's machines can't reach SSH.
+On Azure DevOps and Bitbucket, see [below](#a-repository-on-azure-devops-or-bitbucket).
 The [scheduled check](alerts.md) reads the server's disk only when the deploys run on the server's
 own runner.
+
+### A repository on Azure DevOps or Bitbucket
+
+OpsCrew installs no runner of these two. Register one yourself on a machine of your home network,
+not on the app's server, and name it in the plan. Design asks for it:
+
+- **Azure DevOps:** `npx opscrew design --set cicd.pool=<pool>`, a pool whose agents are all on your
+  home network. See [Azure DevOps Server](azure-devops.md#azure-devops-server) for what an agent needs.
+- **Bitbucket:** `npx opscrew design --set cicd.runnerLabels=<label>`, in a private repository. See
+  [Deploy from your own runner](bitbucket.md#deploy-from-your-own-runner). The server's address on your
+  home network is then written in `bitbucket-pipelines.yml`, where everyone who can read the
+  repository sees it.
+
+**On both, everyone who can push to the repository can run code on that machine,** inside your home
+network: a pipeline file on any branch can use it. On Azure DevOps that also goes for every other
+pipeline the pool lets in. Keep other things off that machine.
+
+That machine's address must be among [SSH's sources](#ssh-only-from-your-home-network). The pipeline
+checks before the build that it reaches the server.
+
+With the app's DNS not behind Cloudflare's proxy, the pipeline checks a new release at the server's
+address on your home network, because many routers don't lead a request for your own public address
+back in. It proves nothing about visitors outside: run `npx opscrew verify`.
 
 ### If SSH stops answering after your network changed
 

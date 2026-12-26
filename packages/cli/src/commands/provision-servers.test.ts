@@ -116,8 +116,8 @@ describe("opscrew provision --finish-move in a script", () => {
 
 describe("opscrew provision --server-lost in a script", () => {
   /** The deployed app, with the login of the user's own server `old` that is out of its plan. */
-  async function lost() {
-    const s = await setup(testPlan({ deployed: true, userSecret: false }));
+  async function lost(plan = testPlan({ deployed: true, userSecret: false })) {
+    const s = await setup(plan);
     const paths = resolveProjectPaths(s.root, { env: s.ctx.env });
     const file = path.join(paths.stateDir, "server.json");
     await mkdir(paths.stateDir, { recursive: true });
@@ -152,6 +152,27 @@ describe("opscrew provision --server-lost in a script", () => {
     expect(await run(ctx, "provision", "--server-lost", "old", ...approved), ctx.errors).toBe(0);
     expect(ctx.output).toContain("run `opscrew provision` to take that server out");
     expect((await record()).ownServers).toBeUndefined();
+  });
+
+  it("refuses in a terminal without the Steam login its next run needs, and forgets nothing (#636)", async () => {
+    const base = testPlan({ deployed: true, userSecret: false });
+    const { record, root } = await lost(
+      DeployPlanSchema.parse({
+        ...base,
+        deploy: { ...base.deploy, strategy: "recreate" },
+        gameServer: { runtime: "linuxgsm", linuxgsm: { serverScript: "arma3server" } },
+      }),
+    );
+    if (project === undefined) throw new Error("No project.");
+    const terminal = projectContext(project, { interactive: true });
+    const paths = resolveProjectPaths(root, { env: terminal.env });
+    const before = await record();
+    expect(await run(terminal, "provision", "--server-lost", "old")).toBe(2);
+    expect(terminal.errors).toContain("arma3server needs a Steam login");
+    expect(terminal.errors).toContain("Nothing was changed.");
+    expect(terminal.output).not.toContain("Server old is given up");
+    expect(await record()).toEqual(before);
+    await expect(readFile(paths.files.approvals, "utf8")).rejects.toThrow("ENOENT");
   });
 
   it("refuses flags that say something else", async () => {

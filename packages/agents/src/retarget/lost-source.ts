@@ -19,6 +19,7 @@ import {
   type DeployPlan,
   giteaOf,
   snapshotOffsiteOf,
+  storageVolumesCopied,
 } from "@opscrew/plan-schema";
 import { formatUtc } from "@opscrew/secops";
 import { z } from "zod";
@@ -514,6 +515,13 @@ export function dataLines(plan: DeployPlan, data: LostData, flags: string): stri
       ? []
       : ["Your self-hosted Gitea was on that server too, and this move doesn't bring it back."];
   if (parts.length === 0) return [`Data: ${name} kept none on that server.`, ...gitea];
+  const uncopied = storageVolumesCopied(plan, "none").map((volume) => volume.name);
+  const none =
+    uncopied.length === 0
+      ? []
+      : [
+          `In no copy, as the plan says (storage.volumes[].snapshot: "none"), so ${uncopied.length === 1 ? "its files are lost for good and it starts" : "their files are lost for good and they start"} empty: ${listText(uncopied)}.`,
+        ];
   const loses = (part: string) => `  - ${upperFirst(partWords(part))}: ${partLoses(plan, part)}`;
   if (copy === undefined) {
     return [
@@ -521,6 +529,7 @@ export function dataLines(plan: DeployPlan, data: LostData, flags: string): stri
         ? "Data that was on that server. OpsCrew has no copy to bring back, so all of it is lost:"
         : "Data that was on that server. You start each part empty, so all of it is lost here:",
       ...parts.map(loses),
+      ...none,
       ...gitea,
     ];
   }
@@ -535,6 +544,7 @@ export function dataLines(plan: DeployPlan, data: LostData, flags: string): stri
     ...(empty.length === 0
       ? []
       : ["Data that starts empty, as you named it, so all of it is lost:", ...empty.map(loses)]),
+    ...none,
     `The SHA-256 of the copy's record: ${copy.sha256}.`,
     "This computer downloads the copy and opens it with your key, which never leaves this computer.",
     `${name} starts only once all of that is back. If the restore breaks off, the app stays off, and \`opscrew retarget${flags} --key-file <file>\` restores it again from the start.`,

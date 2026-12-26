@@ -1,9 +1,16 @@
 import { join } from "node:path";
 import { CloudflareClient } from "@opscrew/connector-cloudflare";
-import { exists, listText, OpsCrewError, toPosixRelative } from "@opscrew/core";
+import {
+  exists,
+  listText,
+  OpsCrewError,
+  projectHomeFolderId,
+  toPosixRelative,
+} from "@opscrew/core";
 import {
   additionsPath,
   homeMode,
+  isOwnSwarmPlan,
   onForge,
   type PreviewEnvTemplates,
   type RenderedFile,
@@ -37,7 +44,9 @@ import { z } from "zod";
 import { renderedCheckKeyLine } from "../check/provision";
 import type { PhaseDeps } from "../context";
 import { builderBranch } from "../environments/branches";
+import { commandFlags } from "../environments/choice";
 import { readEnvironmentRequirements } from "../environments/requirements";
+import { requireNoUnmigratedRuntimeSwitch } from "../game-migrate/guard";
 import { previewLocalStack } from "../localhost/stack";
 import { previewServer } from "../previews/host";
 import { previewEnvironment } from "../previews/setup";
@@ -270,7 +279,7 @@ export async function deploymentRenderContext(
     opscrewVersion: deps.version,
     github: { owner: input.github.owner, repo: input.github.repo },
     deploySshPublicKey: input.deployPublicKey,
-    projectId: deps.paths.projectId,
+    projectId: projectHomeFolderId(deps.paths) ?? deps.paths.projectId,
     ...(server !== undefined ? { serverIpv4: server.ipv4 } : {}),
     ...(server?.ipv6 !== undefined ? { serverIpv6: server.ipv6 } : {}),
     ...(requirements?.contactEmail ? { acmeEmail: requirements.contactEmail } : {}),
@@ -386,6 +395,8 @@ export function deploymentFiles(
       }),
     ];
   }
+  // Provision sends the Swarm stack to the manager itself (ADR 0045): only the workflow is a file.
+  if (isOwnSwarmPlan(plan)) return renderDeployment(plan, ctx);
   // mailcow brings its own containers, proxy and certificates: no workflow or runtime files.
   if (plan.mailServer !== undefined)
     return [...renderInfra(plan, ctx), ...renderBackups(plan, ctx)];
@@ -638,9 +649,15 @@ export async function previewDeploymentFiles(
     foreignRecords?: "stop" | "report";
     /** Create the project's deploy key when it is missing (default true; drift passes false). */
     createDeployKey?: boolean;
+    /** Allow an active or unmigrated game runtime switch in read-only drift comparisons (default false). */
+    allowGameRuntimeSwitch?: boolean;
   } = {},
 ): Promise<DeploymentPreview> {
   let plan = await readArtifact("plan", deps.paths.files.plan);
+  if (options.allowGameRuntimeSwitch !== true) {
+    const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
+    await requireNoUnmigratedRuntimeSwitch(deps, plan, `opscrew render${flags}`, { flags });
+  }
   if (plan.target.provider === "localhost") return previewLocalStack(deps, plan);
   if (isServerlessProvider(plan.target.provider)) {
     const files = [plan.cicd.workflowPath];

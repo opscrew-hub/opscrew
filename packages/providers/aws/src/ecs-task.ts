@@ -3,7 +3,11 @@
  * revision the deploy workflow registers, which can't read the HCL's back
  * (`ecs:DescribeTaskDefinition` has no resource type, so it can't be scoped to one app).
  */
-import type { ManagedCloudServerSizes, ManagedCloudWorker } from "@opscrew/contracts";
+import type {
+  ManagedCloudJob,
+  ManagedCloudServerSizes,
+  ManagedCloudWorker,
+} from "@opscrew/contracts";
 import type { AwsComponentDecision, AwsPins, AwsTarget } from "@opscrew/plan-schema";
 import { type AwsComputeShape, awsComputeArchitecture } from "./architecture";
 import { AwsProviderError } from "./connector";
@@ -184,10 +188,15 @@ function ecsAvailableMemoryMib(memoryGib: number): number {
  * as that share. Workers run at the web task's CPU (`compute.cpu`).
  *
  * `workerCopiesMb`: each worker copy's memory, one entry per copy (render knows the workers);
- * absent, design's (`ecsWorkerCopiesMb`). An instance type of unknown size is not checked: its
- * price already says OpsCrew doesn't know it.
+ * absent, design's (`ecsWorkerCopiesMb`). `jobsMb`: each scheduled job's memory, by the same rule;
+ * an instance also has room for one run of the largest. An instance type of unknown size is not
+ * checked: its price already says OpsCrew doesn't know it.
  */
-export function checkEcsEc2Fit(target: AwsComputeShape, workerCopiesMb?: readonly number[]): void {
+export function checkEcsEc2Fit(
+  target: AwsComputeShape,
+  workerCopiesMb?: readonly number[],
+  jobsMb: readonly number[] = ecsJobs(target).map((job) => job.memoryMb),
+): void {
   if (target.compute !== "ecs-ec2") return;
   const { instanceType, minInstances: instances } = ecsEc2Capacity(target);
   const size = AWS_EC2_INSTANCE_SIZES[instanceType];
@@ -201,8 +210,10 @@ export function checkEcsEc2Fit(target: AwsComputeShape, workerCopiesMb?: readonl
     .sort((a, b) => b - a)
     .slice(0, workersEach)
     .reduce((sum, mb) => sum + mb, 0);
-  const needMb = 2 * (memoryMb + share);
-  const needCpu = 2 * (1 + workersEach) * cpu;
+  const jobMb = Math.max(0, ...jobsMb);
+  const job = jobMb > 0 ? 1 : 0;
+  const needMb = 2 * (memoryMb + share) + jobMb;
+  const needCpu = (2 * (1 + workersEach) + job) * cpu;
   // ECS registers 1,024 CPU units per vCPU
   // (https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task_definition_parameters.html).
   const holds = (s: { readonly vcpus: number; readonly memoryGib: number }) =>
@@ -215,11 +226,12 @@ export function checkEcsEc2Fit(target: AwsComputeShape, workerCopiesMb?: readonl
   const larger = Object.entries(AWS_EC2_INSTANCE_SIZES)
     .filter(([type, s]) => type.split(".")[0] === family && holds(s))
     .sort(([, a], [, b]) => a.memoryGib - b.memoryGib || a.vcpus - b.vcpus)[0]?.[0];
+  const also = job === 0 ? "" : `, and one run of a scheduled job (${jobMb} MB)`;
   const tasks =
     workersEach === 0
       ? `one task per instance, ${cpu} CPU units and ${memoryMb} MB`
       : `the web and ${workersEach} worker task${workersEach === 1 ? "" : "s"} per instance, ${cpu} CPU units each and ${memoryMb + share} MB in all`;
-  const webMaxMb = Math.floor(available / 2 - share);
+  const webMaxMb = Math.floor((available - jobMb) / 2 - share);
   const options = [
     ...(needMb > available && webMaxMb >= 128
       ? [`set compute.memoryMb to at most ${webMaxMb}`]
@@ -228,7 +240,7 @@ export function checkEcsEc2Fit(target: AwsComputeShape, workerCopiesMb?: readonl
       ? ["lower the workers' memoryMb in processes.workers"]
       : []),
     ...(needCpu > units
-      ? [`set compute.cpu to at most ${Math.floor(units / (2 * (1 + workersEach)))}`]
+      ? [`set compute.cpu to at most ${Math.floor(units / (2 * (1 + workersEach) + job))}`]
       : []),
     ...(larger === undefined
       ? []
@@ -237,7 +249,7 @@ export function checkEcsEc2Fit(target: AwsComputeShape, workerCopiesMb?: readonl
   ];
   throw new AwsProviderError(
     "INVALID_INPUT",
-    `Two copies of the ECS tasks (${tasks}) need ${needMb} MB and ${needCpu} CPU units on one ${instanceType}, which gives ECS about ${available} MB and ${units} CPU units. A rolling deploy starts each new copy beside the old one, so it could never place them. To fix it, ${options.slice(0, -1).join(", ")}${options.length > 1 ? `, or ${options.at(-1)}` : options[0]}.`,
+    `Two copies of the ECS tasks (${tasks})${also} need ${needMb} MB and ${needCpu} CPU units on one ${instanceType}, which gives ECS about ${available} MB and ${units} CPU units. A rolling deploy starts each new copy beside the old one, so it could never place them. To fix it, ${options.slice(0, -1).join(", ")}${options.length > 1 ? `, or ${options.at(-1)}` : options[0]}.`,
   );
 }
 
@@ -302,6 +314,41 @@ export function ecsWorkerCopiesMb(target: AwsComputeShape): number[] {
 }
 
 /**
+ * The app's scheduled jobs as design prices them, from `compute.jobMemoryMb` and
+ * `compute.jobSeconds`: each job's memory, and the seconds that its runs take a month.
+ */
+export function ecsJobs(target: AwsComputeShape): { memoryMb: number; seconds: number }[] {
+  const { jobMemoryMb, jobSeconds } = target.components.compute?.config ?? {};
+  const list = (value: unknown) =>
+    value === undefined
+      ? []
+      : String(value)
+          .split(",")
+          .map((one) => Number(one.trim()));
+  const [memories, seconds] = [list(jobMemoryMb), list(jobSeconds)];
+  const whole = [...memories, ...seconds].every((one) => Number.isInteger(one) && one > 0);
+  if (!whole || memories.length !== seconds.length) {
+    throw new AwsProviderError(
+      "INVALID_INPUT",
+      `compute.jobMemoryMb (${jobMemoryMb}) and compute.jobSeconds (${jobSeconds}) must each have a whole number above 0 for every scheduled job. Run opscrew design again, which writes both from processes.cron in opscrew/plan.yaml.`,
+    );
+  }
+  return memories.map((memoryMb, at) => ({ memoryMb, seconds: seconds[at] ?? 0 }));
+}
+
+/**
+ * Between the app's name and a job's in its task definition's family. No worker's family has it: a
+ * worker's name has no `_`.
+ */
+export const AWS_JOB_FAMILY = "_job_";
+
+/** The settings of the task that runs the scheduled `job` once, sized as a worker's. */
+export const ecsJobTaskSettings = (
+  task: AwsEcsTaskSettings,
+  { name, memoryMb }: Pick<ManagedCloudJob, "name" | "memoryMb">,
+): AwsEcsTaskSettings => sizedTask(task, memoryMb, `scheduled job ${name}`, "app.memoryMb");
+
+/**
  * A worker's task settings (#87): the web task's, with no port and the worker's own memory when it
  * has one. On EC2 that memory as it is; on Fargate the smallest size AWS allows that holds it, at
  * the web task's CPU or, when that CPU takes too little memory, the next CPU that takes enough.
@@ -310,15 +357,28 @@ export function ecsWorkerTaskSettings(
   task: AwsEcsTaskSettings,
   worker: ManagedCloudWorker,
 ): AwsEcsTaskSettings {
+  return sizedTask(
+    task,
+    worker.memoryMb,
+    `worker ${worker.name}`,
+    "its memoryMb in processes.workers",
+  );
+}
+
+function sizedTask(
+  task: AwsEcsTaskSettings,
+  wanted: number | undefined,
+  what: string,
+  setting: string,
+): AwsEcsTaskSettings {
   const base = { ...task, port: undefined };
-  const wanted = worker.memoryMb;
   if (wanted === undefined) return base;
   if (task.launchType === "EC2") return { ...base, memoryMb: wanted };
   const size = fargateTaskSize(task.cpu, wanted);
   if (size !== undefined) return { ...base, ...size };
   throw new AwsProviderError(
     "INVALID_INPUT",
-    `The worker ${worker.name} asks for ${wanted} MB, more than OpsCrew runs a Fargate task with (120 GB at 16 vCPU). Lower its memoryMb in processes.workers of opscrew/plan.yaml, or run it on ECS on EC2 (--set compute.service=ecs-ec2).`,
+    `The ${what} asks for ${wanted} MB, more than OpsCrew runs a Fargate task with (120 GB at 16 vCPU). Lower ${setting} of opscrew/plan.yaml, or run it on ECS on EC2 (--set compute.service=ecs-ec2).`,
   );
 }
 

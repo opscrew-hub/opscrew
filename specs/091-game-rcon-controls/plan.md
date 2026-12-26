@@ -375,13 +375,25 @@ If 090 lands first, 091 keeps 090's hello field as it is; if 091 lands first, 09
 
 The commands and the answers, with their sources, are in #634, sections 2 and 3.
 
+- **The program that runs decides** (review of #658, 2026-12-26). A dialect follows the source of the server
+  program LinuxGSM installs, not id's original, where #634 quotes the latter: iortcw for `rtcwserver`,
+  ET: Legacy for `etlserver`, MVDSV for `qwserver`, and `hl2rcon.c`'s `status` for CoD4x over RCON. Fixtures
+  name the program, its version and a pinned commit. A script whose format can't be proven isn't offered.
+- **A kick's echo:** a dedicated server echoes its broadcasts into RCON's answer. They count only for the
+  matched name, and the second roster decides: the slot is gone, `ZMBI`, or under another name.
+- **A roster counts only when it is whole.** Answers in several packets are joined; Minecraft's own count or
+  CoD4x's `#end` proves the end, otherwise `ambiguous`.
 - **Each dialect sets its ids.** `playerId` is an integer or a string with an anchored pattern and at most 64
   characters, and so is `bans.remove`'s id; `players.list` and `bans.list` answer with the same type. An id
   that doesn't fit a JSON number is a string. Arma Reforger keeps its bounds and its bytes.
 - **No name on a console line** (FR-9153 stays). Where a game acts on names, use a form that takes the checked
   id: in Minecraft `kick <uuid>`, and `execute as <uuid> run ban @s` where `ban` refuses a UUID. The builder
   reads in Mojang's `server.jar` which forms the supported versions take. A handler that works only with a
-  name is left out, and the issue gets the finding: only the founder can widen that rule.
+  name is left out of T9119 to T9121, and the issue gets the finding.
+- **Games that act only on names** (the founder, 2026-12-26): later dialects may send one under ADR 0043's
+  #634 conditions. One shared function checks and places the name for every dialect; a dialect gives only its
+  allowed characters, its quoting and how the game compares names. Its tests feed it quotes, `;`, line breaks,
+  selectors, numbers, names that are part of another, and two players of one name: nothing is sent.
 - **Which handlers a dialect has** is only what #634 confirms. No `players.ban` in Minecraft, no bans in id's
   games, no kick in Enemy Territory.
 - **`nativeServerScript` becomes a list**, `nativeServerScripts`; the plan, SecOps and the config file's name

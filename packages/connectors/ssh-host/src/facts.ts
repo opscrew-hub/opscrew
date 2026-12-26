@@ -859,7 +859,8 @@ export const HostFactsSchema = z.object({
    * The apps' bare-metal LinuxGSM game servers (feature 082), by app: whether OpsCrew's unit
    * (`opscrew-gamesrv-<app>.service`), the game home (`/srv/gamesrv/<app>`), the empty
    * environment file older versions created (`/etc/opscrew/gamesrv/<app>.env`) and the read-only
-   * journal helper or its sudoers rule (`opscrew-linuxgsm-journal-<app>`) are there.
+   * journal helper or its sudoers rule (`opscrew-linuxgsm-journal-<app>`) are there, and whether
+   * a Steam login OpsCrew wrote is in the game's files (#636).
    */
   linuxGsm: z
     .array(
@@ -869,6 +870,7 @@ export const HostFactsSchema = z.object({
         home: z.boolean(),
         env: z.literal(true).optional(),
         journal: z.literal(true).optional(),
+        steam: z.literal(true).optional(),
       }),
     )
     .optional(),

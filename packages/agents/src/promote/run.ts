@@ -19,6 +19,9 @@ import {
 import type { PhaseDeps } from "../context";
 import { environmentPaths, sharedPartsDiffer } from "../environments";
 import { builderBranch, followsBranch } from "../environments/branches";
+import { commandFlags } from "../environments/choice";
+import { requireNoUnmigratedRuntimeSwitch } from "../game-migrate/guard";
+import { isOwnSwarmPlan, requireOwnSwarmDeploys } from "../own/swarm";
 import { hasDeployment, PlanRefusedError } from "../shared";
 import { shellWord } from "../shared/apply-command";
 import {
@@ -314,6 +317,17 @@ export async function promote(deps: PhaseDeps, options: PromoteOptions): Promise
     app: deps.paths.app,
   });
   const plan = await readArtifact("plan", targetPaths.files.plan);
+  const targetFlags = await commandFlags(
+    targetPaths.root,
+    targetPaths.environment,
+    targetPaths.app,
+  );
+  await requireNoUnmigratedRuntimeSwitch(
+    { paths: targetPaths, runner: deps.runner },
+    plan,
+    command,
+    { flags: targetFlags },
+  );
   refuseMailServer(
     plan,
     "opscrew promote",
@@ -381,12 +395,34 @@ export async function promote(deps: PhaseDeps, options: PromoteOptions): Promise
     );
   }
   const { source } = deploySource;
-  const sourcePlan = await readArtifact("plan", environmentPaths(deps.paths, source).files.plan);
+  const sourcePaths = environmentPaths(deps.paths, source);
+  const sourcePlan = await readArtifact("plan", sourcePaths.files.plan);
+  const sourceFlags = await commandFlags(
+    sourcePaths.root,
+    sourcePaths.environment,
+    sourcePaths.app,
+  );
+  await requireNoUnmigratedRuntimeSwitch(
+    { paths: sourcePaths, runner: deps.runner },
+    sourcePlan,
+    command,
+    { flags: sourceFlags },
+  );
   refuseOnCloud(
     sourcePlan,
     `promote ${source}'s releases: ${source} runs`,
     `Deploy ${target} from its branch: \`opscrew env set ${target} --from main\`, then \`opscrew provision --env ${target}\`.`,
   );
+  requireOwnSwarmDeploys(plan);
+  if (isOwnSwarmPlan(sourcePlan)) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `${source} runs on your own Docker Swarm, and GitHub doesn't know which version that Swarm runs, so OpsCrew can't promote ${source}'s versions yet. ${NOTHING}`,
+      {
+        hint: `Deploy ${target} from its branch: \`opscrew env set ${target} --from main\`, then \`opscrew provision --env ${target}\`.`,
+      },
+    );
+  }
   // The branch whose pushes build the images the target is promoted with, as its workflow's verify
   // job checks it (a promoted plan always has one: `builderBranch` stops otherwise).
   const branch = (await builderBranch(targetPaths, plan)) as string;

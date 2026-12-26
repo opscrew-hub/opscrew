@@ -15,6 +15,7 @@ import type {
   ManagedCloudRenderedFile,
 } from "@opscrew/contracts";
 import type { AzureTarget } from "@opscrew/plan-schema";
+import { APPS_VERSION, SHUT_DOWN } from "./app-stop";
 import {
   AzureProviderError,
   azureAppResourceName,
@@ -336,25 +337,26 @@ ${env}
             trap - EXIT
             trap '' INT TERM
             # What Azure was being asked ends first: a stop that got there after the start would win.
-            if [ -n "$asked" ]; then
-              kill -KILL -- "-$asked" 2>/dev/null || true
-              wait "$asked" 2>/dev/null || true
+            # $! is it from the moment it runs; a name of this script's would come a command later.
+            if [ "$asking" = true ] && [ -n "\${!:-}" ]; then
+              kill -KILL -- "-$!" 2>/dev/null || true
+              wait "$!" 2>/dev/null || true
             fi
             az webapp start --resource-group "$RG_NAME" --name "$WEBAPP_NAME" || true
             echo "::error title=The app may be down::$failed: Azure refused, or the run was cancelled, when it was to $doing. The app may be down until a deploy works. Revert the commit and push, or run this workflow again if you cancelled it."
             exit 1
           }
-          asked=""
+          asking=false
           trap undone EXIT INT TERM
           # In the background, so a cancelled run doesn't wait for Azure before the app is started, and
           # in a group of its own (set -m), so all of it can be ended: az starts another program.
           ask() {
+            asking=true
             set -m
             az "$@" &
-            asked=$!
             set +m
-            wait "$asked"
-            asked=""
+            wait "$!"
+            asking=false
           }
           if [ -z "$image" ]; then
             failed="No version ran before it, and the app wasn't started" doing="start the app"
@@ -458,13 +460,23 @@ ${blockEnv("SERVER_SCRIPT", server)}
 ${given.map(([name, value]) => `            printf "export %s='%s'\\n" ${name} "${value}"`).join("\n")}
             printf '%s' "$SERVER_SCRIPT"
           } >"$RUNNER_TEMP/opscrew-server.sh"
-          said=$(az vm run-command invoke \\
+          # Azure runs one script on a server at a time, and opscrew logs and status are one too.
+          asked_at=$SECONDS
+          until said=$(az vm run-command invoke \\
             --resource-group "$RG_NAME" \\
             --name "$VM_NAME" \\
             --command-id RunShellScript \\
             --query "value[0].message" \\
             --output tsv \\
-            --scripts "@$RUNNER_TEMP/opscrew-server.sh")
+            --scripts "@$RUNNER_TEMP/opscrew-server.sh" 2>"$RUNNER_TEMP/opscrew-asked"); do
+            cat "$RUNNER_TEMP/opscrew-asked" >&2
+            if ! grep -qE "Conflict|in progress" "$RUNNER_TEMP/opscrew-asked" || [ $((SECONDS - asked_at)) -ge 600 ]; then
+              echo "::error title=The deploy to the server failed::Azure's message above says why. Run this workflow again."
+              exit 1
+            fi
+            echo "Another script runs on the server now, such as opscrew logs or an earlier deploy. This one waits for it, 10 minutes at most."
+            sleep 15
+          done
           printf '%s\\n' "$said"
           # Azure reports a script that failed as a success, so the script says so once the app runs.
           case "$said" in
@@ -631,6 +643,42 @@ ${CONTAINER_APP_FUNCTIONS}
           signIn: signInAgain,
         });
   if (releaseSteps !== "") deployStep = `${signInAgain}\n${deployStep}`;
+  // A deploy would start some of an app that `opscrew stop` stopped, and its release command would
+  // run for an app that is off.
+  const { compute } = input.target;
+  const [resource, says, ...stopped]: [string, string, ...string[]] =
+    compute === "app-service"
+      ? [
+          `Microsoft.Web/sites/${names.webApp}?api-version=2023-12-01`,
+          "properties.state",
+          "Stopped",
+        ]
+      : compute === "vm-compose"
+        ? [
+            `Microsoft.Compute/virtualMachines/${appResourceName}/instanceView?api-version=2024-03-01`,
+            "statuses[?starts_with(code, 'PowerState/')].code | [0]",
+            "PowerState/deallocated",
+            // Shut down from inside.
+            SHUT_DOWN,
+          ]
+        : [
+            `Microsoft.App/containerApps/${appResourceName}?api-version=${APPS_VERSION}`,
+            "properties.runningStatus",
+            "Stopped",
+          ];
+  const stoppedStep = `      - name: End here when the app is stopped
+        env:
+          RESOURCE: ${yamlString(`${rgName}/providers/${resource}`)}
+          OPSCREW_ENVIRONMENT: ${yamlString(input.environment)}
+        run: |
+          set -euo pipefail
+          state=$(az rest --method get --url "/subscriptions/{subscriptionId}/resourceGroups/$RESOURCE" --query "${says}" --output tsv)
+          if ${stopped.map((state) => `[ "$state" = "${state}" ]`).join(" || ")}; then
+            echo "::error title=The app is stopped::Nothing was deployed. Start the app with npx opscrew start (its environment is $OPSCREW_ENVIRONMENT), then run this workflow again."
+            exit 1
+          fi
+
+`;
   const unique = `      # The part of the app's names that no two Azure customers can share, as the infrastructure has it.
       - name: Work out the app's names at Azure
         id: names
@@ -714,7 +762,7 @@ ${
     ? ""
     : `${signIn}
 `
-}${checkStep}${releaseSteps}${deployStep}
+}${stoppedStep}${checkStep}${releaseSteps}${deployStep}
 `;
 
   return {

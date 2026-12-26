@@ -322,8 +322,11 @@ with these differences, each explained in [Deploy to a Docker Swarm in your Port
 
 - **One manager:** OpsCrew stops when the Swarm has more than one, and when Portainer's
   environment points at a worker node.
-- **Refused, never left out:** a plan feature a Swarm stack can't carry yet (a release command,
-  HTTP Basic Auth, snapshots, and a few more) stops the plan with what to change instead.
+- **Refused, never left out:** a plan feature a Swarm stack can't carry yet (HTTP Basic Auth,
+  snapshots, and a few more) stops the plan with what to change instead.
+- **Migrations and one-time setups** run before the new version starts, in
+  [stages](docker-swarm.md#migrations-and-one-time-setups). A release command needs a site that
+  GitHub can reach.
 - **Data stays on its node:** each service that keeps data is pinned to the node OpsCrew first
   deployed it to, recorded in `.opscrew/portainer-swarm.json`; moving the data is a step you take
   on purpose.
@@ -332,7 +335,8 @@ with these differences, each explained in [Deploy to a Docker Swarm in your Port
 - **No snapshots:** back the data up yourself.
 - **No Cloudflare account move** for an app on a Swarm yet.
 
-Deploying to your own Swarm over SSH, without Portainer, comes in the next release.
+Without Portainer, OpsCrew can deploy to
+[your own Swarm over SSH](docker-swarm.md#deploying-to-your-own-swarm-over-ssh).
 
 ## Day 2
 
@@ -358,7 +362,9 @@ interview says the data matters, design proposes both.
 
 - **Scheduled snapshots and those before a release** copy only the services copied while they run
   (the databases, Valkey, Redis, Dragonfly and SQLite): stopping another service needs Docker on
-  the host, which the stack has no access to. A snapshot by hand copies every service.
+  the host, which the stack has no access to. A snapshot by hand copies every service. For the same
+  reason the plan refuses `storage.volumes[].snapshot: stopped` here (see
+  [Folders a database writes to](snapshots.md#folders-a-database-writes-to)).
 - **`npx opscrew restore <id>`** puts a snapshot back through Portainer's API. OpsCrew notes what it
   stops, for a restore or a snapshot, in the file `.stopped-by-opscrew` in the snapshots volume, so
   a later one starts it again if this one is cut short (see

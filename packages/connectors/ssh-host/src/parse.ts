@@ -9,6 +9,7 @@ import {
   type AlloyDestination,
   APPS_DIR,
   DATA_DIR,
+  DOCKER_WITHOUT_32BIT,
   HASHED_RUNTIME_FILES,
   RUNNERS_DIR,
   RUNTIME_FILE_NAMES,
@@ -409,6 +410,11 @@ export function parseDpkg(text: string): Map<string, string> {
 export function engineVersion(packageVersion: string): string | null {
   const match = /^(?:\d+:)?(\d+\.\d+\.\d+)/.exec(packageVersion.trim());
   return match?.[1] ?? null;
+}
+
+/** True for exactly the Docker Engine in which 32-bit programs cannot use the network (#653). */
+export function dockerStops32Bit(version: string | null | undefined): boolean {
+  return engineVersion(version ?? "") === DOCKER_WITHOUT_32BIT;
 }
 
 /** Major version number of `28.5.1`, or 0 when unknown. */
@@ -1124,18 +1130,24 @@ export function parseGameData(text: string): HostFacts["gameData"] {
 
 /**
  * The apps' bare-metal LinuxGSM game servers from the `linuxgsm` section (`<app> unit`,
- * `<app> home`, `<app> env` and `<app> journal` lines), by app name.
+ * `<app> home`, `<app> env`, `<app> journal` and `<app> steam` lines), by app name.
  */
 export function parseLinuxGsmInstalls(
   text: string,
-): { app: string; unit: boolean; home: boolean; env?: true; journal?: true }[] {
-  type Install = { app: string; unit: boolean; home: boolean; env?: true; journal?: true };
+): { app: string; unit: boolean; home: boolean; env?: true; journal?: true; steam?: true }[] {
+  type Install = ReturnType<typeof parseLinuxGsmInstalls>[number];
   const found = new Map<string, Install>();
   for (const line of linesOf(text)) {
     const [app = "", what, ...rest] = line.split(" ");
     if (
       rest.length > 0 ||
-      !(what === "unit" || what === "home" || what === "env" || what === "journal")
+      !(
+        what === "unit" ||
+        what === "home" ||
+        what === "env" ||
+        what === "journal" ||
+        what === "steam"
+      )
     )
       continue;
     if (!AppNameSchema.safeParse(app).success) continue;

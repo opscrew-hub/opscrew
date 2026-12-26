@@ -99,6 +99,7 @@ function toPosixPath(p: string): string {
 }
 
 interface FixtureRunOptions {
+  desired?: DesiredCrashLoop;
   nowSec?: number;
   nowIso?: string;
   release?: Record<string, unknown> | null;
@@ -117,6 +118,8 @@ interface FixtureRunOptions {
   tamperRecipe?: boolean;
   tamperBundle?: boolean;
   startExitCode?: number;
+  /** The rollback goes on until the controller marks its run, and seconds pass at once. */
+  startWaitsForMark?: boolean;
   overrideDecisionJson?: string;
   holder?: string;
 }
@@ -138,7 +141,7 @@ async function runCrashLoopFixture(opts: FixtureRunOptions = {}) {
   mkdirSync(lockDir, { recursive: true });
 
   const scriptText = renderCrashLoopScript();
-  const recipeText = crashLoopRecipeText("shop", BASE_DESIRED);
+  const recipeText = crashLoopRecipeText("shop", opts.desired ?? BASE_DESIRED);
   const expectedRecipeSha = sha256Hex(recipeText);
   const expectedBundleSha = CONTROLLER_DECISION_SHA256;
 
@@ -225,6 +228,13 @@ if [ "\${OPSCREW_CONTROLLER_ROLLBACK:-}" != 1 ] || [ "\${2:-}" != rollback ]; th
   flock -n 7 || { echo "deadlock: .start.lock already held" >&2; exit 99; }
 fi
 printf 'OPSCREW_CONTROLLER_ROLLBACK=%s args=%s %s\\n' "\${OPSCREW_CONTROLLER_ROLLBACK:-}" "\${1:-}" "\${2:-}" >> '${toPosixPath(startLog)}'
+${
+  opts.startWaitsForMark === true
+    ? `i=0
+while [ ! -f .controllers/crash-loop.run ] && [ "$i" -lt 600 ]; do i=$((i + 1)); command -p sleep 0.1; done
+if [ -f .controllers/crash-loop.run ]; then echo marked >> '${toPosixPath(startLog)}'; fi`
+    : ""
+}
 exit ${startExit}
 `,
     "utf8",
@@ -242,6 +252,8 @@ exit ${startExit}
   *) exec /usr/bin/date "$@" ;;
 esac`,
   );
+
+  if (opts.startWaitsForMark === true) writeShim(binDir, "sleep", "exit 0");
 
   // Conflict-modeling flock fake: acquires an exclusive directory lock so re-acquiring on a
   // second fd (like start.sh without OPSCREW_CONTROLLER_ROLLBACK=1) fails immediately.
@@ -433,6 +445,26 @@ describe("crash-loop controller files, hashes, and planning (ADR 0042 Follow-up 
       expect(hostPlanHash(planCrashLoop({ app: "shop", desired: mutated }))).not.toBe(baseHash);
     }
     expect(hostPlanHash(planCrashLoop({ app: "other", desired: BASE_DESIRED }))).not.toBe(baseHash);
+  });
+
+  it("gives the run the plan's deploy.healthTimeoutSeconds twice on top, only when it is set (#621)", () => {
+    const desired = { ...BASE_DESIRED, healthTimeoutSeconds: 900 };
+    const plain = planCrashLoop({ app: "shop", desired: BASE_DESIRED });
+    const plan = planCrashLoop({ app: "shop", desired });
+    expect(hostPlanHash(plan)).not.toBe(hostPlanHash(plain));
+    expect(plain.steps[0]?.params).not.toHaveProperty("healthTimeoutSeconds");
+    expect(plan.steps[0]?.params).toMatchObject({ healthTimeoutSeconds: 900 });
+    expect(crashLoopRecipeText("shop", BASE_DESIRED)).not.toContain("healthTimeoutSeconds");
+    const dropIn = {
+      app: "shop",
+      recipeSha256: "a".repeat(64),
+      bundleSha256: "b".repeat(64),
+      nodeImage: NODE_IMAGE,
+    };
+    expect(crashLoopServiceDropInText(dropIn)).not.toContain("TimeoutStartSec");
+    expect(crashLoopServiceDropInText({ ...dropIn, healthTimeoutSeconds: 900 })).toContain(
+      "TimeoutStartSec=2700\n",
+    );
   });
 
   it("plans install, settles cleanly to in-place, updates on bound change, and removes via planHost/teardown/undo", async () => {
@@ -1002,6 +1034,26 @@ describe.runIf(SH_AVAILABLE)(
       const second = first.runAgain();
       expect(second.status).toBe(0);
       expect(second.actions).toHaveLength(1);
+    });
+
+    it("says that it runs while a slow rollback goes on (#621)", async () => {
+      const res = await runCrashLoopFixture({ restartCount: 4, startWaitsForMark: true });
+      expect(res.status, res.stderr).toBe(0);
+      expect(res.startCalls).toContain("marked");
+      expect(res.actions).toMatchObject([{ action: "rollback-once" }]);
+    });
+
+    it("holds its lease as long as a rollback may take with deploy.healthTimeoutSeconds (#621)", async () => {
+      const nowSec = 1_760_000_120;
+      const res = await runCrashLoopFixture({
+        desired: { ...BASE_DESIRED, healthTimeoutSeconds: 900 },
+        nowSec,
+        restartCount: 4,
+        startExitCode: 1,
+      });
+      expect(res.state).toMatchObject({
+        lease: { expiresAtMs: nowSec * 1000 + CRASH_LOOP_LEASE_TTL_MS + 1_800_000 },
+      });
     });
 
     it("disarms and pauses even when start.sh fails (enforcing 'once'), while pre-action leases recover after expiry", async () => {

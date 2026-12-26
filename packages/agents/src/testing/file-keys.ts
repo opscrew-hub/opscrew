@@ -68,6 +68,10 @@ export function fakeFileKeys(
       reach();
       return names.filter((name) => fake.store.has(name));
     },
+    readSecret: async ({ name }) => {
+      reach();
+      return fake.store.get(name.replace(/^opscrew_.*?_prod_/, ""));
+    },
     writeSecrets: async ({ secrets }) => {
       const written: string[] = [];
       for (const { name, value } of secrets) {

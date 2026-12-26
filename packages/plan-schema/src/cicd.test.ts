@@ -626,7 +626,7 @@ describe("Bitbucket Pipelines (062)", () => {
 
     // runner: server and runner: host
     const runnerMessage =
-      'must be "github" (Bitbucket-hosted Pipelines runners) with cicd.provider "bitbucket-pipelines" in v1: self-hosted runners (runner: server or runner: host) are not built for Bitbucket yet; set environment.runner to "github", or remove it';
+      'must be "github" (the pipeline\'s own machines) with cicd.provider "bitbucket-pipelines": OpsCrew installs no Bitbucket runner; set environment.runner to "github", or remove it. To deploy from a runner you already have, name its labels in cicd.runnerLabels';
     expect(
       issuesOf(
         basePlan({
@@ -643,6 +643,70 @@ describe("Bitbucket Pipelines (062)", () => {
         }),
       ),
     ).toEqual([{ path: "environment.runner", message: runnerMessage }]);
+  });
+
+  it("takes the labels of the user's own runner, with bitbucket-pipelines alone", () => {
+    const plan = DeployPlanSchema.parse(
+      basePlan({ cicd: bitbucket({ runnerLabels: ["home", "shop.v2"] }) }),
+    );
+    expect(plan.cicd.runnerLabels).toEqual(["home", "shop.v2"]);
+    expect(DeployPlanSchema.parse(basePlan({ cicd: bitbucket() })).cicd).not.toHaveProperty(
+      "runnerLabels",
+    );
+    expect(
+      issuesOf(
+        basePlan({
+          cicd: {
+            provider: "github-actions",
+            registry: "ghcr",
+            runnerLabels: ["home"],
+            branch: "main",
+          },
+        }),
+      ),
+    ).toEqual([
+      {
+        path: "cicd.runnerLabels",
+        message:
+          'is only for cicd.provider "bitbucket-pipelines": the labels of your own Bitbucket runner; remove cicd.runnerLabels',
+      },
+    ]);
+  });
+
+  it("refuses runner labels Bitbucket doesn't take, its own, a repeat, none and too many", () => {
+    const refused = (runnerLabels: unknown) =>
+      issuesOf(basePlan({ cicd: bitbucket({ runnerLabels }) }));
+    for (const label of ["Home", "my-runner", "a b", "", ".a", "a.", "a..b", "${{X}}", "é"]) {
+      expect(refused([label]), label).toEqual([
+        { path: "cicd.runnerLabels.0", message: expect.stringMatching(/^must be 1-50 lower-case/) },
+      ]);
+    }
+    expect(refused(["a".repeat(51)])).toHaveLength(1);
+    expect(
+      DeployPlanSchema.safeParse(basePlan({ cicd: bitbucket({ runnerLabels: ["a".repeat(50)] }) }))
+        .success,
+    ).toBe(true);
+    for (const label of ["self.hosted", "linux", "linux.arm64"]) {
+      expect(refused(["home", label])).toEqual([
+        {
+          path: "cicd.runnerLabels.1",
+          message: expect.stringContaining("OpsCrew adds that label itself"),
+        },
+      ]);
+    }
+    for (const label of ["linux.shell", "windows", "macos"]) {
+      expect(refused([label])).toEqual([
+        {
+          path: "cicd.runnerLabels.0",
+          message: expect.stringContaining("need a Linux Docker runner"),
+        },
+      ]);
+    }
+    expect(refused(["home", "home"])).toEqual([
+      { path: "cicd.runnerLabels", message: "must name each label once" },
+    ]);
+    expect(refused([])).toHaveLength(1);
+    expect(refused(Array.from({ length: 11 }, (_, i) => `l${i}`))).toHaveLength(1);
   });
 
   it("refuses cicd.registryHost with bitbucket-packages so BITBUCKET_PACKAGES_TOKEN is never sent to an arbitrary host", () => {

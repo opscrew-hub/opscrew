@@ -20,7 +20,7 @@ import {
   type StorageInput,
 } from "@opscrew/connector-ssh-host";
 import type { PhaseName } from "@opscrew/contracts";
-import { OpsCrewError, type ProjectPaths, sha256Hex } from "@opscrew/core";
+import { OpsCrewError, sha256Hex } from "@opscrew/core";
 import {
   IMAGES,
   renderStorageDrill,
@@ -44,6 +44,7 @@ import {
   type HostPlanOutcome,
   readServerAddresses,
   type ServerAddress,
+  type ServerRecordPaths,
   serverWords,
 } from "../shared";
 import { appServerShell, serverLogin, setAddressVariables } from "../shared/server-address";
@@ -160,7 +161,7 @@ export function storageServerOf(plan: Pick<DeployPlan, "servers">): PlanStorageS
 
 /** Resolves an extra server's recorded public address (`.opscrew/server.json`). */
 async function recordedServerAddress(
-  paths: Pick<ProjectPaths, "stateDir">,
+  paths: ServerRecordPaths,
   name: string,
 ): Promise<ServerAddress | undefined> {
   const record = await readServerAddresses(paths);
@@ -177,7 +178,7 @@ async function recordedServerAddress(
  * `-input=false`). No-op for created storage servers or non-Cloudflare DNS.
  */
 export async function setOwnStorageServerAddress(
-  paths: Pick<ProjectPaths, "stateDir">,
+  paths: ServerRecordPaths,
   plan: Pick<DeployPlan, "servers" | "dns">,
   env: Record<string, string | undefined>,
 ): Promise<void> {

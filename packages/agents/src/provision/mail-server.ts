@@ -61,6 +61,8 @@ import {
   writePlanIfChanged,
   writeRenderedFiles,
 } from "../shared";
+import { detectProjectGitPlatform } from "../shared/git-platform";
+import { repositoryPrivate } from "../shared/github";
 import { requireDeployedMailName } from "../shared/mail-server";
 import { readOwnServerRecord } from "../shared/own-server";
 import { withAppliedWebPorts } from "../shared/provisioned-plan";
@@ -128,6 +130,7 @@ import {
   lostServers,
   markApplyStarted,
   NOTHING_LOST,
+  requireNoEarlierSetup,
   takeoverNotes,
 } from "./takeover";
 import type { MailServerOutcome, ProvisionOptions, ProvisionResult, SavedPlan } from "./types";
@@ -327,6 +330,8 @@ export async function provisionMailServer(
     `Checking the login to ${ownServer ? "your server" : `your ${profile.displayName} account`}${plan.dns.provider === "cloudflare" ? " and Cloudflare" : ""}`,
   );
   await checkProvider(deps, profile.id, services, plan);
+  // A server of this app's that no state on this computer knows: before any key is made (#663).
+  await requireNoEarlierSetup(deps, { plan, services, command });
   const disks = {
     root,
     plan,
@@ -837,9 +842,16 @@ export async function provisionMailServer(
   const copied: string[] = [];
   const refreshRecovery = async () => {
     const copy = await refreshRecoveryCopy(deps, plan, {
-      // Asked only before the copy's first commit; without a GitHub token it counts as public.
+      // Asked only before the copy's first commit; one its Git host
+      // doesn't tell OpsCrew about counts as public.
       repositoryPrivate: async () => {
         try {
+          const detected = await detectProjectGitPlatform(deps);
+          if (detected !== undefined && detected.platform.cicdProvider !== "github-actions") {
+            return services.gitPlatform
+              ? (await services.gitPlatform.getRepo(detected.remote)).private
+              : (await repositoryPrivate(deps)) === true;
+          }
           const github = await setupGitHub(deps, run.git, services);
           return (await github.api.getRepo(github.owner, github.repo)).private;
         } catch {

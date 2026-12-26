@@ -8,9 +8,9 @@ shows with its share of the server's price (see [Components](components.md)).
 
 They run on every server OpsCrew deploys to, also one at [AWS](aws.md) (EC2 + Compose), [Azure](azure.md#workers-and-cron-jobs)
 (`vm-compose`) or [Google Cloud](gcp.md#workers-and-cron-jobs) (`compute-engine`).
-[Azure Container Apps](azure.md#on-container-apps) and [Google Cloud Run](gcp.md#on-cloud-run) run both
-too, in their own way: each has a price there, and a job's run is stopped when the next one is due. Amazon ECS runs the workers. On the clouds' other
-computes only the web process runs, and design names what won't. The rest of this page is about servers.
+[Amazon ECS](aws.md#workers-and-cron-jobs), [Azure Container Apps](azure.md#on-container-apps) and [Google Cloud Run](gcp.md#on-cloud-run) run both
+too, in their own way: each has a price there, and a job's run is stopped when the next one is due. On AWS Lambda and Lightsail only
+the cron jobs that call a `route` run. On Azure App Service only the web process runs. Design names what won't run. The rest of this page is about servers.
 
 ## Where workers come from
 

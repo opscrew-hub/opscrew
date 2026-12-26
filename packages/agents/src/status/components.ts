@@ -2,6 +2,7 @@ import type { RemoteExec } from "@opscrew/contracts";
 import { listText, OpsCrewError, upperFirst } from "@opscrew/core";
 import {
   APP_KAMAL_PROXY_SERVICE,
+  COMPANION_FOLDERS_SERVICE,
   EDGE_PROJECT,
   hostSettingsServices,
   linuxGsmService,
@@ -11,6 +12,7 @@ import {
   APP_SERVER,
   companionsOf,
   type DeployPlan,
+  dockerChecksApp,
   linuxGsmOf,
   poolerName,
   postgresPooler,
@@ -140,18 +142,20 @@ export function containerService(app: string, name: string): string | undefined 
 }
 
 /**
- * Containers that run once and exit, so a stopped one is no fault: the release command and the
- * one-shot container that sets the host's kernel settings on a server OpsCrew created.
+ * Containers that run once and exit, so a stopped one is no fault: the release command, the
+ * one-shot container that sets the host's kernel settings on a server OpsCrew created and, in a
+ * stack, the one that gives the companions' new folders their owner.
  */
 export function oneShotServices(plan: DeployPlan): Set<string> {
-  return new Set(["release", ...hostSettingsServices(plan)]);
+  const folders = companionsOf(plan).length > 0 ? [COMPANION_FOLDERS_SERVICE] : [];
+  return new Set(["release", ...folders, ...hostSettingsServices(plan)]);
 }
 
 /** A planned component and how many of its containers there are and run. */
 export interface ComponentState extends PlannedComponent {
   containers: number;
   running: number;
-  /** Docker health status shown for `app` when `app.healthCheck.kind === "command"` (FR-6811). */
+  /** Docker health status shown for `app` when Docker checks it (`dockerChecksApp`, FR-6811). */
   health?: ContainerHealth;
 }
 
@@ -236,7 +240,7 @@ export function componentStatus(
       }
     }
   }
-  const showAppHealth = plan.app.healthCheck?.kind === "command";
+  const showAppHealth = dockerChecksApp(plan);
   const companionsWithHealth = new Set(
     companionsOf(plan)
       .filter((companion) => companion.healthCheck !== undefined)

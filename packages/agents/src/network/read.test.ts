@@ -1,3 +1,5 @@
+import { mkdir, writeFile } from "node:fs/promises";
+import { dirname } from "node:path";
 import type { WireGuardPeer } from "@opscrew/connector-ssh-host";
 import type { CommandResult, RemoteExec } from "@opscrew/contracts";
 import { resolveProjectPaths } from "@opscrew/core";
@@ -319,6 +321,10 @@ describe("readNetwork", () => {
       deployment: { ipv4: "203.0.113.10" },
       servers: { data: { ipv4: "203.0.113.20" } },
     }));
+    for (const { files } of [prod, deps.paths]) {
+      await mkdir(dirname(files.deployKey), { recursive: true });
+      await writeFile(files.deployKey, "the deploy key");
+    }
     const reads: string[] = [];
     await readNetwork(deps, sender, {
       async readWireGuard(shell) {

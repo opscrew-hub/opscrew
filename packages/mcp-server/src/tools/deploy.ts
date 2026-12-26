@@ -1,6 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import {
   applyCommand,
+  appRunsLine,
   BACKUPS_PLAN_SUFFIX,
   CHECK_MARK,
   describeChanges,
@@ -30,6 +31,7 @@ import {
   readSavedLocalPlan,
   readSavedPlanChanges,
   remakesLostServer,
+  requireNoUnmigratedRuntimeSwitch,
   restText,
   runProvision,
   runSecure,
@@ -1084,6 +1086,22 @@ export function registerDeployTools(
             );
           const hash = postgresRebuildPlanHash.toLowerCase();
           const { appKey, name, flag } = await toolEnvironment(call.projectDir, app, environment);
+          const rebuildPaths = resolveProjectPaths(call.projectDir, {
+            env: deps.env,
+            app: appKey,
+            environment: name,
+          });
+          const rebuildTarget = await readArtifact("plan", rebuildPaths.files.plan).catch(
+            () => undefined,
+          );
+          if (rebuildTarget !== undefined) {
+            await requireNoUnmigratedRuntimeSwitch(
+              { paths: rebuildPaths, runner: deps.runner },
+              rebuildTarget,
+              `opscrew_apply${flag}`,
+              { flags: flag },
+            );
+          }
           requireDialogs(ctx, `opscrew provision${flag}`);
           const dialogs = dialogHandler(deps, ctx);
           const phase = await call.phaseDeps({
@@ -1192,6 +1210,14 @@ export function registerDeployTools(
         // A hosting account is set up in the terminal, before any dialog.
         const target = await readArtifact("plan", paths.files.plan).catch(() => undefined);
         if (target?.target.provider === "hosting") throw hostingInTerminal(flag);
+        if (target !== undefined) {
+          await requireNoUnmigratedRuntimeSwitch(
+            { paths: paths, runner: deps.runner },
+            target,
+            `opscrew_apply${flag}`,
+            { flags: flag },
+          );
+        }
         const terminal = `${applyCommand(`provision${flag}`, hashes, {
           ...(passwordLogins === undefined ? {} : { passwordLogins }),
           ...(publicImage === undefined ? {} : { publicImage }),
@@ -1413,7 +1439,7 @@ export function registerDeployTools(
                 localOnlyRun
                   ? "Next: call opscrew_verify to check the app on the user's computer."
                   : swarmPlanHash !== undefined
-                    ? "Next: call opscrew_verify to check the live site. A Swarm app has no pull request or deploy secrets: opscrew_plan and opscrew_apply deploy each change."
+                    ? "Next: call opscrew_verify to check the live site. Merging builds a new version's image and deploys nothing on a Swarm: once the deploy workflow has built it, opscrew_plan and opscrew_apply put it live."
                     : nextLine(result, secrets),
               ]),
         ].join("\n");
@@ -1567,7 +1593,7 @@ export function registerDeployTools(
         const text = [
           result.passed
             ? checked === undefined
-              ? `${subject} is running (${summary}).`
+              ? appRunsLine(subject, checks, summary)
               : `${checked} is live and healthy (${summary}).`
             : `Verification of ${subject} found problems (${summary}). Fix them and call opscrew_verify again.`,
           ...checkLines(checks),

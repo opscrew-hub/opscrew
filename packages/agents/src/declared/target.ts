@@ -44,10 +44,12 @@ const APP_FIELD_ORDER: readonly (keyof DeclaredWeb)[] = [
   "port",
   "healthPath",
   "healthCheck",
+  "healthTimeoutSeconds",
   "single",
   "buildContext",
   "dockerfile",
   "releaseCommand",
+  "dependsOn",
   "memoryMb",
   "maxBodyMb",
   "capAdd",
@@ -65,13 +67,14 @@ const APP_FIELD_ORDER: readonly (keyof DeclaredWeb)[] = [
  *   managed design builds the PHP runtime's image from them); the rest of `app.build` is reported per field.
  * - Every kind strips `app.capAdd`: none runs a container of the app to add capabilities to.
  * - `serverless` (server-rendered Cloudflare hosting): strips `processes`, `services`, `storage`,
- *   and image/server-only `app` fields (`dockerfile`, `releaseCommand`, `memoryMb`, `maxBodyMb`, `build`).
+ *   and image/server-only `app` fields (`healthTimeoutSeconds`, `dockerfile`,
+ *   `releaseCommand`, `memoryMb`, `maxBodyMb`, `build`).
  * - `serverless-static` (static Cloudflare hosting, GitHub Pages): also strips `app.port` and `app.healthPath`.
  * - `hosting` (a hosting account): strips `processes`, `services`, and image-only `app` fields
- *   (`dockerfile`, `memoryMb`, `maxBodyMb`, `build`).
+ *   (`healthTimeoutSeconds`, `dockerfile`, `memoryMb`, `maxBodyMb`, `build`).
  * - `runs` keeps `processes.workers` and `processes.cron`, for a managed cloud's compute that runs
- *   them.
- * Every kind strips `companions` and `game` (the game-server action agent runs only on a server).
+ *   them; `runs.routes` keeps of the jobs those that call a route.
+ * Every kind strips `companions`, `app.dependsOn` that names them, and `game` (the game-server action agent runs only on a server).
  * `security` is kept on every target.
  * Undefined `declared` returns `{ declared: undefined, notUsed: [] }`.
  */
@@ -80,7 +83,7 @@ export function declaredForTarget(
   kind: DeclaredTargetKind,
   targetLabel: string,
   file: string,
-  runs: { readonly workers?: boolean; readonly cron?: boolean } = {},
+  runs: { readonly workers?: boolean; readonly cron?: boolean; readonly routes?: boolean } = {},
 ): { declared: DeclaredApp | undefined; notUsed: string[] } {
   if (declared === undefined) return { declared: undefined, notUsed: [] };
   const allowedApp =
@@ -120,16 +123,23 @@ export function declaredForTarget(
     }
   }
 
-  const { workers, cron } = declared.processes ?? {};
+  const { workers, cron: jobs } = declared.processes ?? {};
+  const cron = runs.routes === true ? jobs?.filter((job) => job.route !== undefined) : jobs;
+  const runsCron = runs.cron === true || (cron !== undefined && cron.length > 0 && runs.routes);
   const processes = {
     ...(runs.workers === true && workers !== undefined ? { workers } : {}),
-    ...(runs.cron === true && cron !== undefined ? { cron } : {}),
+    ...(runsCron && cron !== undefined ? { cron } : {}),
   };
-  if (runs.workers !== true && runs.cron !== true) {
+  if (runs.workers !== true && !runsCron) {
     if (declared.processes !== undefined) unused("processes");
   } else {
     if (runs.workers !== true && workers !== undefined) unused("processes.workers");
-    if (runs.cron !== true && cron !== undefined) unused("processes.cron");
+    if (!runsCron && cron !== undefined) unused("processes.cron");
+    else if (jobs !== undefined && cron !== jobs) {
+      for (const { name, route } of jobs) {
+        if (route === undefined) unused(`processes.cron (${name}, a command)`);
+      }
+    }
   }
   if (declared.services !== undefined) unused("services");
   if (declared.companions !== undefined) unused("companions");

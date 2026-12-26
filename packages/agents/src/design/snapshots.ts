@@ -24,6 +24,14 @@ import {
 } from "@opscrew/plan-schema";
 import { providerProfile } from "../providers";
 import { planFile } from "../runners/words";
+import {
+  appStopsText,
+  liveDatabaseFix,
+  liveDatabaseProblem,
+  liveDatabases,
+  notCopiedText,
+  stoppedVolumes,
+} from "../snapshot/folders";
 import { dataServers } from "../snapshot/hosts";
 import { backupsBucketName, offsitePriceText, offsiteText } from "../snapshot/offsite";
 import { scheduleText } from "../snapshot/schedule";
@@ -130,6 +138,28 @@ function stoppedForReleaseText(plan: DeployPlan): string | undefined {
 }
 
 /**
+ * What design says of the app's own folders in snapshots (#617): the app stops before each release
+ * for those copied `stopped`, no snapshot holds those with `none`, and a companion's database copied
+ * while it writes.
+ */
+function folderSnapshotLines(plan: DeployPlan): string[] {
+  if (dataServers(plan).length === 0 && plan.storage?.volumes === undefined) return [];
+  const stopped = snapshotsOn(plan) ? stoppedVolumes(plan) : [];
+  const notCopied = notCopiedText(plan);
+  return [
+    ...(stopped.length === 0
+      ? []
+      : [
+          `${appStopsText(plan, stopped, "at each deploy")} \`deploy.snapshots: false\` in ${planFile(plan)} deploys without that copy.`,
+        ]),
+    ...(notCopied === undefined ? [] : [notCopied]),
+    ...liveDatabases(plan).map(
+      (live) => `${liveDatabaseProblem(live)}. ${liveDatabaseFix(plan, live, planFile(plan))}.`,
+    ),
+  ];
+}
+
+/**
  * What design says of the plan's snapshots: the services the snapshot before each release stops
  * ({@link stoppedForReleaseText}), the schedule and the off-server copy with its expected cost, and
  * on an own server or Portainer with a schedule but no copy, how to add one; its commands carry
@@ -138,7 +168,10 @@ function stoppedForReleaseText(plan: DeployPlan): string | undefined {
 export function snapshotDesignLines(plan: DeployPlan, flags: string): string[] {
   if (onSwarm(plan)) return [SWARM_SNAPSHOTS_LINE];
   const stopped = stoppedForReleaseText(plan);
-  const lines: string[] = stopped === undefined ? [] : [stopped];
+  const lines: string[] = [
+    ...(stopped === undefined ? [] : [stopped]),
+    ...folderSnapshotLines(plan),
+  ];
   const { snapshots } = plan;
   if (snapshots === undefined) return lines;
   const where = plan.target.provider === "portainer" ? "the Portainer host" : "the server";

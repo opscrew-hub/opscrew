@@ -7,6 +7,7 @@ import {
 } from "@opscrew/core";
 import { type DeployPlan, type PlanService, readOptionalArtifact } from "@opscrew/plan-schema";
 import { singleWebDeploy } from "../design/strategy";
+import { requireNoUnmigratedRuntimeSwitch } from "../game-migrate/guard";
 import { imageSource } from "../localhost/image";
 import { environmentPaths } from "./paths";
 
@@ -25,6 +26,7 @@ const SHARED_PARTS = {
   "app.single": (plan) => plan.app.single,
   "app.publicPorts": (plan) => plan.app.publicPorts,
   "app.releaseCommand": (plan) => plan.app.releaseCommand,
+  "app.dependsOn": (plan) => plan.app.dependsOn,
   processes: (plan) => plan.processes,
   "storage.sqlite": (plan) => plan.storage?.sqlite,
   "storage.files": (plan) => plan.storage?.files,
@@ -83,6 +85,7 @@ export function withSharedParts(
   const {
     build: _build,
     releaseCommand: _release,
+    dependsOn: _dependsOn,
     port: _port,
     healthPath: _healthPath,
     healthCheck: _healthCheck,
@@ -105,6 +108,7 @@ export function withSharedParts(
       ...(source.app.releaseCommand === undefined
         ? {}
         : { releaseCommand: source.app.releaseCommand }),
+      ...(source.app.dependsOn === undefined ? {} : { dependsOn: source.app.dependsOn }),
     },
     processes: source.processes,
     services: [...source.services, ...kept],
@@ -167,6 +171,11 @@ export async function sharedPartsSource(
 export async function requireSharedParts(paths: ProjectPaths, plan: DeployPlan): Promise<void> {
   const source = await sharedPartsSource(paths, plan);
   if (source === undefined) return;
+  await requireNoUnmigratedRuntimeSwitch(
+    { paths: environmentPaths(paths, source.name) },
+    source.plan,
+    `deploying ${paths.environment} from ${source.name}`,
+  );
   const differ = sharedPartsDiffer(source.plan, plan);
   if (differ.length === 0) return;
   const name = paths.environment;

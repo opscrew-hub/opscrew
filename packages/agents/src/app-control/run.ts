@@ -21,10 +21,16 @@ import {
   OpsCrewError,
   parseHold,
 } from "@opscrew/core";
-import { APP_SERVER, type DeployPlan, readArtifact, webProcessOf } from "@opscrew/plan-schema";
+import {
+  APP_SERVER,
+  type DeployPlan,
+  isManagedCloudTarget,
+  readArtifact,
+  webProcessOf,
+} from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { requireUnlocked } from "../crypt";
-import { requireNoGameMigration } from "../game-migrate";
+import { requireNoUnmigratedRuntimeSwitch } from "../game-migrate";
 import { moveShell } from "../move/shells";
 import { NOTHING_CHANGED } from "../promote/shared";
 import { provisionedElsewhereHint, requireNoLeftPool } from "../shared";
@@ -32,9 +38,11 @@ import { closedRefusal } from "../shared/closed";
 import { createdCopiesOf, stopCreatedCopies } from "../shared/created-copies";
 import { holdUnit } from "../shared/hold-unit";
 import { refuseMailServer } from "../shared/mail-server";
+import { hostView, isCloudHost } from "../shared/managed-cloud";
 import { otherAppsOnServer } from "../shares/guard";
 import { requireNoDeployOrMove, snapshotRun } from "../snapshot/run";
 import { appHealth } from "../snapshot/server";
+import { controlCloudApp } from "./cloud";
 import {
   type AppControlVerb,
   appControlHash,
@@ -128,14 +136,17 @@ export async function controlApp(
       ? { portainer: { client: services.portainer.client } }
       : {}),
   });
+  // An EC2 host of ours is a server like the others, which goes by its plan's recorded apply.
+  if (isCloudHost(run.plan)) run.plan = await hostView(deps, run.plan);
   const { plan, environment, flags } = run;
-  requireNoGameMigration(plan, `opscrew ${verb}${flags}`, { flags });
+  await requireNoUnmigratedRuntimeSwitch(deps, plan, `opscrew ${verb}${flags}`, { flags });
 
   const refused = targetRefusal(plan, verb);
   if (refused !== undefined) throw refused;
 
   await requireNoDeployOrMove(run, `${verb} the app`);
 
+  if (isManagedCloudTarget(plan.target) && !isCloudHost(plan)) return controlCloudApp(run, options);
   if (plan.target.provider === "portainer") {
     return controlPortainerApp(run, options);
   }

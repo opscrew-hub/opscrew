@@ -68,6 +68,8 @@ export interface FakeAzureState {
   secureFiles: { id: string; name: string; properties?: Record<string, string>; content: string }[];
   environments: { id: number; name: string; description?: string }[];
   pipelines: { id: number; name: string; folder: string; configuration: unknown }[];
+  /** The project's queues, one per agent pool it may use. */
+  queues: { id: number; name: string }[];
   permissions: Map<string, Permission>;
   checks: { id: number; type: unknown; settings: unknown; resource: { type: string; id: string } }[];
   builds: Build[];
@@ -105,6 +107,7 @@ export function fakeAzureDevOps(options: { base: string; project: string }) {
     secureFiles: [],
     environments: [],
     pipelines: [],
+    queues: [],
     permissions: new Map(),
     checks: [],
     builds: [],
@@ -276,6 +279,23 @@ export function fakeAzureDevOps(options: { base: string; project: string }) {
           })),
         ),
       };
+    }
+    if ((m = /^\/build\/definitions\/(\d+)$/.exec(p)) && method === "GET") {
+      const found = state.pipelines.find((x) => x.id === Number(m?.[1]));
+      if (!found) return { status: 404, body: { message: "Definition not found." } };
+      const { repository } = found.configuration as { repository?: { id?: string } };
+      return {
+        body: {
+          id: found.id,
+          name: found.name,
+          path: found.folder,
+          repository: { id: repository?.id ?? "", type: "TfsGit" },
+        },
+      };
+    }
+    if (p === "/distributedtask/queues" && method === "GET") {
+      const names = (q.get("queueNames") ?? "").split(",");
+      return { body: list(state.queues.filter((x) => names.includes(x.name))) };
     }
     if (p === "/pipelines" && method === "POST") {
       // A pipeline's name is unique within its folder.

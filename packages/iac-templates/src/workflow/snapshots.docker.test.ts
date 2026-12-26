@@ -88,22 +88,25 @@ class Project {
   readonly name: string;
   readonly apps: string;
   readonly dir: string;
+  readonly plan: DeployPlan;
   constructor(
     root: string,
     kind: string,
-    readonly plan: DeployPlan,
+    plan: DeployPlan,
     readonly service: string,
   ) {
-    this.name = `opscrew-snap-${RUN}-${kind}`;
+    // Compose's project is `opscrew-<app>` here, not the folder's name, as on a user's computer.
+    const app = `snap-${RUN}-${kind}`;
+    this.plan = { ...plan, app: { ...plan.app, name: app } };
+    this.name = `opscrew-${app}`;
     this.apps = `${root.replaceAll("\\", "/")}/apps`;
-    this.dir = `${this.apps}/${plan.app.name}`;
+    this.dir = `${this.apps}/${app}`;
   }
 
   /** The environment of every docker call and script. */
   get env(): NodeJS.ProcessEnv {
     return {
       ...process.env,
-      COMPOSE_PROJECT_NAME: this.name,
       MSYS_NO_PATHCONV: "1",
       MSYS2_ARG_CONV_EXCL: "*",
       OPSCREW_APPS_DIR: this.apps,
@@ -232,6 +235,7 @@ function writeProject(project: Project, secrets: Record<string, string>, app: ob
   writeFileSync(
     join(project.dir, "compose.yaml"),
     stringify({
+      name: project.name,
       services,
       networks: { internal: {} },
       ...(Object.keys(volumes).length > 0 ? { volumes } : {}),
@@ -868,6 +872,51 @@ describe.skipIf(reason !== undefined)("snapshot.sh on Docker", { timeout: 3_600_
       );
     });
   }
+
+  it.each([
+    // Twice as long in the dump, each is more than its server takes in one statement by default.
+    ["mysql", 40],
+    ["mariadb", 12],
+  ] as const)(
+    "puts back a large row of %s (%i MB) and the database's own character set, and an older dump",
+    async (kind, mb) => {
+      const database = DATABASES.find((each) => each.kind === kind) as Database;
+      await withProject(
+        `${kind}-large`,
+        // A server reads such a statement into its memory, several times over.
+        casePlan([{ kind, name: "db", memoryMb: 1024 }]),
+        "db",
+        secretsOf(kind),
+        { image: IMAGES.busybox.ref, command: IDLE },
+        async (project) => {
+          const query = (Q: string) => project.sh(database.client, { Q }).trim();
+          const seen = () =>
+            query(
+              "SELECT LENGTH(body), MD5(body) FROM large; SELECT DEFAULT_COLLATION_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = 'app'; SELECT @@GLOBAL.max_allowed_packet;",
+            );
+          query(
+            `ALTER DATABASE CHARACTER SET latin1 COLLATE latin1_german1_ci; CREATE TABLE large (body longblob); INSERT INTO large SELECT REPEAT(CHAR(0), ${mb * 1024 * 1024});`,
+          );
+          const before = seen();
+          expect(before).toContain("latin1_german1_ci");
+          const { id } = project.take();
+          query("UPDATE large SET body = 'late'; ALTER DATABASE CHARACTER SET utf8mb4;");
+          project.restore(id);
+          expect(seen()).toBe(before);
+
+          // A dump of an earlier OpsCrew has no line on the character set.
+          const dump = join(project.dir, ".snapshots", id, "db.dump");
+          const text = readFileSync(dump);
+          const end = text.indexOf("\n") + 1;
+          expect(text.subarray(0, end).toString()).toContain("ALTER DATABASE CHARACTER SET latin1");
+          writeFileSync(dump, text.subarray(end));
+          query("UPDATE large SET body = 'late'");
+          project.restore(id);
+          expect(seen().split("\n")[0]).toBe(before.split("\n")[0]);
+        },
+      );
+    },
+  );
 
   it("never drops a MySQL database without a dump to load: mysqldump's own exit code 3, an empty dump, a missing one (#571)", async () => {
     const database = DATABASES.find((each) => each.kind === "mysql") as Database;

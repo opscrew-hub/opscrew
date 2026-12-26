@@ -569,7 +569,7 @@ reuse them.
       `console: rcon`, nor a parent of one; the plan and SecOps refuse it.
   - **Verify:** `pnpm check`.
   - **Effort:** high.
-- [ ] T9120 Minecraft Java
+- [ ] T9122 Minecraft Java
   - **Owns:** T9119's files; the guide.
   - **Depends:** T9119.
   - **Accept:**
@@ -593,3 +593,176 @@ reuse them.
     - the guide lists which game has which control, and that none was tried on a live server.
   - **Verify:** `pnpm check`.
   - **Effort:** high.
+
+## Wave 7: more games (#634)
+
+The formats and their sources are in research.md R12. Every task's Accept also includes, as for T9121: only
+the handlers listed; fixtures written from the quoted source with its address; no player address in a reply,
+log, audit entry or error; names that imitate a row make the answer `ambiguous`; a list that can't be shown
+whole is `ambiguous`; the guide lists the game's controls and says none was tried on a live server. A game is
+named only in the dialect's table entry, its own file and its fixtures. Owns "the dialect's own" means its
+entry in `packages/plan-schema/src/game-server.ts`, `packages/server-agent/src/game-rcon/dialects/<file>.ts`
+with its test and `__fixtures__/<id>/`, and the guide. All depend on #658.
+
+- [ ] T9123 One function checks and places a player's name, for every dialect
+  - **Owns:** `packages/server-agent/src/game-rcon/dialects/name-arg.ts` and its test; `dialects/common.ts`;
+    the dialect interface in `packages/plan-schema/src/game-server.ts`; the contract that carries a control's
+    refusal code; the guide.
+  - **Reads:** ADR 0043's #634 amendment, "Games that act only on names"; plan.md D11; research.md R12.
+  - **Depends:** T9119, #658.
+  - **Accept:**
+    - a dialect gives only its anchored pattern of allowed characters, an `encode` description (bare word, or
+      quoted with the game's escapes, if any) and how the game compares names (exact, without case, by part);
+    - the caller sends the chosen entry's id, never a name. For a list with names alone the id is the
+      first 32 hex characters of the raw name's SHA-256, so the text for the line comes from the roster or ban list read right
+      before;
+    - two refusals with fixed codes, promised to the dashboard on #634: `name-unsafe` (the name can't be sent
+      exactly as it is) and `name-shared` (more than one player or ban has a name the game would match).
+      Nothing is sent in either case. Both codes are in the contract, and the guide says what each means;
+    - nothing is removed, replaced or cut; line breaks, control and direction characters are always
+      `name-unsafe`, as is a name the game could read as a slot, an id or a selector;
+    - tests decode each encoded line the way the game splits it and get the listed name back exactly; quotes,
+      `;`, backslashes, line breaks, selectors, numbers, a name that is part of another and two players of one
+      name are covered, and every refusal shows zero command packets.
+  - **Verify:** `pnpm check`.
+  - **Effort:** xhigh.
+  - **Size:** M.
+- [ ] T9124 Source RCON answers in several packets are joined
+  - **Owns:** `packages/server-agent/src/game-rcon/source.ts` and its test; `__fixtures__/source/`.
+  - **Reads:** plan.md D11; research.md R12 (Source engine, Sandstorm, Squad).
+  - **Depends:** #658. Check first what #658 already joins.
+  - **Accept:**
+    - packets with the step's id are joined up to the step's byte limit, with a proven end (a dialect's end
+      marker or a follow-up packet the game answers, shown from a source); without the end, `ambiguous`;
+    - other packet types and ids are still skipped; no command is sent twice; dialects without joining keep
+      their behaviour and bytes;
+    - Garry's Mod's size byte: a dialect can ask for padding, so that no packet's size byte is 0x16.
+  - **Verify:** `pnpm check`.
+  - **Effort:** xhigh.
+  - **Size:** M.
+- [ ] T9125 Source engine: TF2, CS: Source, CS:GO, Garry's Mod, Left 4 Dead 2
+  - **Owns:** the dialect's own (`source-engine.ts`).
+  - **Reads:** research.md R12, "Source engine".
+  - **Depends:** T9119, T9124.
+  - **Accept:**
+    - list, kick, timed and permanent ban, `bans.list`, `bans.remove`; integers and fixed words only;
+    - the row count equals the status line's humans and bots; CS:GO's appended log lines are dropped;
+    - ban and unban are proven by `listid`, kick by `status`; permanent bans are followed by `writeid`, and the
+      guide says what makes them survive a restart;
+    - `l4dserver` isn't offered.
+  - **Verify:** `pnpm check`.
+  - **Effort:** high.
+  - **Size:** L.
+- [ ] T9126 GoldSrc
+  - **Owns:** the dialect's own (`goldsrc.ts`).
+  - **Reads:** research.md R11, R12 "Counter-Strike 1.6".
+  - **Depends:** T9119.
+  - **Accept:**
+    - all six handlers over the GoldSrc adapter, its split packets joined;
+    - unban by the number from a `listid` read right before, matched to the chosen id;
+    - a refused password is never sent again (R11).
+  - **Verify:** `pnpm check`.
+  - **Effort:** high.
+  - **Size:** M.
+- [ ] T9127 Counter-Strike 2: list and kick
+  - **Owns:** the dialect's own (`cs2.ts`).
+  - **Reads:** research.md R12, "Counter-Strike 2".
+  - **Depends:** T9119, T9124.
+  - **Accept:** `status` rows with names holding quotes; `kickid`, proven by a second `status`; no ban handler.
+  - **Verify:** `pnpm check`.
+  - **Effort:** high.
+  - **Size:** S.
+- [ ] T9128 BattlEye: Arma 3 and DayZ
+  - **Owns:** the dialect's own (`battleye.ts`).
+  - **Reads:** research.md R12, "Arma 3 and DayZ".
+  - **Depends:** T9119.
+  - **Accept:**
+    - all six handlers; the id is the GUID, the slot is read right before and must hold that GUID;
+    - `removeBan`'s number is read right before; a GUID banned twice or a changed list is `ambiguous`;
+    - IP bans are not listed and can't be removed.
+  - **Verify:** `pnpm check`.
+  - **Effort:** high.
+  - **Size:** M.
+- [ ] T9129 Squad and Squad 44
+  - **Owns:** the dialect's own (`squad.ts`).
+  - **Reads:** research.md R12, "Squad and Squad 44".
+  - **Depends:** T9119, T9124.
+  - **Accept:** list, kick and permanent ban by online id; success only on the quoted answer prefixes; the
+    second header proves the list; disconnected players are not listed; no ban list, unban or timed ban.
+  - **Verify:** `pnpm check`.
+  - **Effort:** high.
+  - **Size:** M.
+- [ ] T9130 ARK: Survival Evolved
+  - **Owns:** the dialect's own (`ark.ts`).
+  - **Reads:** research.md R12, "ARK".
+  - **Depends:** T9119, T9124.
+  - **Accept:** list, kick and permanent ban by SteamID64, success only on the exact answer; no `bans.remove`,
+    since no ban list shows whom to unban (the lead, 2026-12-26). The guide names the console command.
+  - **Verify:** `pnpm check`.
+  - **Effort:** high.
+  - **Size:** S.
+- [ ] T9131 Insurgency: Sandstorm
+  - **Owns:** the dialect's own (`sandstorm.ts`).
+  - **Reads:** research.md R12, "Insurgency: Sandstorm".
+  - **Depends:** T9119, T9124.
+  - **Accept:** all handlers but the timed ban; `bans.list` from `Bans.json`, read as Minecraft's ban file is;
+    ban and unban proven by the file, otherwise `ambiguous`; bots can't be chosen.
+  - **Verify:** `pnpm check`.
+  - **Effort:** high.
+  - **Size:** M.
+- [ ] T9132 Rust: kick, ban and unban
+  - **Owns:** #658's Rust dialect and its table entry; the guide.
+  - **Reads:** research.md R12, "Rust".
+  - **Depends:** T9119, T9121.
+  - **Accept:** kick, permanent ban with a fixed word as the name, `bans.list` from `banlistex`, unban;
+    `server.writecfg` after a change; names in ban rows that hold quotes make the answer `ambiguous`.
+  - **Verify:** `pnpm check`.
+  - **Effort:** high.
+  - **Size:** M.
+- [ ] T9133 Factorio (names)
+  - **Owns:** the dialect's own (`factorio.ts`).
+  - **Reads:** research.md R12, "Factorio"; ADR 0043's #634 amendment.
+  - **Depends:** T9119, T9123.
+  - **Accept:** list, kick, permanent ban, `bans.list` from `server-banlist.json`, `bans.remove`; names go
+    through T9123 alone, without spaces, compared without case; every line begins with a fixed `/` command.
+  - **Verify:** `pnpm check`.
+  - **Effort:** high.
+  - **Size:** M.
+- [ ] T9134 Project Zomboid (names): list and kick
+  - **Owns:** the dialect's own (`zomboid.ts`).
+  - **Reads:** research.md R12, "Project Zomboid".
+  - **Depends:** T9119, T9123.
+  - **Accept:** `kickuser` through T9123, quoted with no escape, `"`, `\` and `;` refused, compared by case
+    and part; the count line matches the rows; a kick is proven by a second list; no ban handler.
+  - **Verify:** `pnpm check`.
+  - **Effort:** high.
+  - **Size:** S.
+- [ ] T9135 Conan Exiles: list and kick
+  - **Owns:** the dialect's own (`conan.ts`).
+  - **Reads:** research.md R12, "Conan Exiles".
+  - **Depends:** T9119.
+  - **Accept:** the six columns, `kickplayer platformid`, proven by a second list; no ban handlers, since the
+    form of a filled `listbans` rests on one reading (the lead, 2026-12-26). The dialect passes
+    `zeroId` on over native `source` (`native-game-rcon.ts`; found reviewing #658).
+  - **Verify:** `pnpm check`.
+  - **Effort:** high.
+  - **Size:** S.
+- [ ] T9136 Palworld: list and kick
+  - **Owns:** the dialect's own (`palworld.ts`).
+  - **Reads:** research.md R12, "Palworld".
+  - **Depends:** T9119.
+  - **Accept:** rows split from the right, a row without a whole id is `ambiguous`; `KickPlayer`, proven by a
+    second list; the guide says RCON is deprecated. `zeroId` is passed on as in T9135.
+  - **Verify:** `pnpm check`.
+  - **Effort:** high.
+  - **Size:** S.
+- [ ] T9137 7 Days to Die: list and kick
+  - **Owns:** the dialect's own (`seven-days.ts`), over the telnet adapter.
+  - **Reads:** research.md R11, R12 "7 Days to Die".
+  - **Depends:** T9119.
+  - **Accept:** rows anchored around `id=` and `pos=`, `Total of N` equals the rows, log lines ignored;
+    `kick <entity id>`, proven by a second list; no ban handlers. Telnet respects `maxAnswerBytes`
+    (`game-rcon-native/main.ts`; found reviewing #658).
+  - **Verify:** `pnpm check`.
+  - **Effort:** high.
+  - **Size:** S.

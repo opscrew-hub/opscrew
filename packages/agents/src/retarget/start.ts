@@ -23,7 +23,6 @@ import {
   isManagedCloudProvider,
   isServerlessProvider,
   linuxGsmOf,
-  type ManagedCloudProvider,
   monitoringOf,
   monitoringServerName,
   PHP_RUNTIME_MATRIX,
@@ -44,7 +43,12 @@ import { pythonSettingsOf } from "../design/python-runtime";
 import { rubySettingsOf } from "../design/ruby-runtime";
 import { withoutServerCost } from "../design/servers";
 import { ownServerFreeDiskGb } from "../design/sizing";
-import { deployStrategyFor, ROLLING_NOTE, snapshotSettings } from "../design/strategy";
+import {
+  deployStrategyFor,
+  keptHealthTimeout,
+  ROLLING_NOTE,
+  snapshotSettings,
+} from "../design/strategy";
 import { forgetHostKeys } from "../destroy/deletion";
 import { followsBranch, workflowBranch } from "../environments/branches";
 import { commandFlags } from "../environments/choice";
@@ -76,7 +80,6 @@ import {
 } from "../shared";
 import { closedRefusal, readClosed } from "../shared/closed";
 import { requireNoOtherPause } from "../shared/deploy-pause";
-import { managedCloudName } from "../shared/managed-cloud";
 import { connectAndInspectOwnServer, ownServerFacts } from "../shared/own-server";
 import { serverWords } from "../shared/server-address";
 import type { OwnServerConnection } from "../shared/server-record";
@@ -119,6 +122,7 @@ import {
 } from "./lost-source";
 import type { StateEngine } from "./lost-state";
 import { recordMoveKey, startNetwork } from "./network";
+import { requireNoOldCompanion } from "./old-companions";
 import {
   type OldPrimary,
   oldPrimariesOn,
@@ -209,7 +213,7 @@ function portainerNoNetwork(plan: DeployPlan): OpsCrewError {
  * can't take. The plan is fine where the app runs now, so the text names the new side, each part
  * the rules name and what they say to do about it. Said before the move asks, approves or deletes.
  */
-function requireTakenPlan(
+export function requireTakenPlan(
   moving: DeployPlan,
   { lost, flags }: { lost: boolean; flags: string },
 ): void {
@@ -285,17 +289,8 @@ export function siteServerNoMove(plan: Pick<DeployPlan, "app">): OpsCrewError {
   );
 }
 
-/** The stop for an app that is on a managed cloud already. */
-export function cloudNoMove(provider: ManagedCloudProvider): OpsCrewError {
-  const cloud = managedCloudName(provider);
-  return new OpsCrewError(
-    "PHASE_PRECONDITION",
-    `OpsCrew doesn't move an app away from ${cloud} yet. Nothing was changed.`,
-    {
-      hint: "Copy the app's data out yourself, run `opscrew destroy`, then `opscrew interview`, `opscrew design` and `opscrew provision` for the new target, and put the data back there.",
-    },
-  );
-}
+/** A bug: `runRetarget` gives a move with a managed cloud on one side steps of its own (104). */
+const cloudHere = () => new Error("A move with a managed cloud on one side doesn't start here.");
 
 /**
  * An app whose web process must never run twice (`app.single`, #623) doesn't move while the old
@@ -316,7 +311,7 @@ export function singleWebNoMove(plan: Pick<DeployPlan, "app">): OpsCrewError {
  * own proxy with Cloudflare DNS: a move switches between address records only (FR-2301, plan.md
  * "4.").
  */
-function addressOnly(side: string, why: string, hint: string): OpsCrewError {
+export function addressOnly(side: string, why: string, hint: string): OpsCrewError {
   return new OpsCrewError(
     "PHASE_PRECONDITION",
     `${side} ${why}, and a move switches the app's DNS between address records only: switching to or from that needs two changes with an outage between them, which OpsCrew does not do yet. Nothing was changed.`,
@@ -455,7 +450,7 @@ function switchSentence(plan: DeployPlan, fresh: string): string {
 }
 
 /** What a move sets on the new side: its target and cost, the builder and deploy strategy. */
-interface NewSide {
+export interface NewSide {
   target: DeployTarget;
   cost: DeployPlan["cost"];
   build: AppBuild;
@@ -491,7 +486,7 @@ const dockerfileMissing = () =>
  * when the builder, or the plan's PHP or Ruby runtime, needs a Dockerfile (`app.dockerfile`) the repository
  * lacks.
  */
-async function builderFor(
+export async function builderFor(
   deps: PhaseDeps,
   facts: ProjectFacts,
   plan: DeployPlan,
@@ -634,6 +629,7 @@ async function cloudSide(
       ),
       drainSeconds: plan.deploy.drainSeconds,
       ...snapshotSettings(plan.deploy),
+      ...keptHealthTimeout(chosen.target, plan.deploy),
     },
   };
 }
@@ -734,7 +730,7 @@ async function newMachineThere(
  * Named through another app on it (`ownFirst`, spec US7 scenario 4), the answers are that app's
  * login, recorded with its pinned host key. The summary warns when other OpsCrew apps run there.
  */
-async function ownServerSide(
+export async function ownServerSide(
   deps: PhaseDeps,
   input: {
     plan: DeployPlan;
@@ -1185,7 +1181,11 @@ const GIB = 1024 ** 3;
  * dump sized by its data as the summary counts it), and the room the app keeps for its images and
  * updates (`ownServerFreeDiskGb`).
  */
-function requireRoomForCopy(plan: DeployPlan, next: NewSide, data: readonly MoveData[]): void {
+export function requireRoomForCopy(
+  plan: DeployPlan,
+  next: Pick<NewSide, "target" | "diskFreeGb">,
+  data: readonly MoveData[],
+): void {
   const free = next.diskFreeGb;
   if (free === undefined) return;
   const postgres = new Set(
@@ -1266,13 +1266,13 @@ async function newTargetId(
 ): Promise<MoveTargetId> {
   if (options.to !== undefined) {
     if (isServerlessProvider(options.to)) throw siteServerNoMove(plan);
-    if (isManagedCloudProvider(options.to)) throw cloudNoMove(options.to);
+    if (isManagedCloudProvider(options.to)) throw cloudHere();
     return options.to;
   }
   const { provider } = await requireRequirements(deps);
   if (provider === "localhost") throw thisComputerNoMove();
   if (provider === "hosting") throw hostingNotAvailable("`opscrew retarget`");
-  if (isManagedCloudProvider(provider)) throw cloudNoMove(provider);
+  if (isManagedCloudProvider(provider)) throw cloudHere();
   if (isServerlessProvider(provider)) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
@@ -1313,7 +1313,7 @@ export async function startMove(
   const from = plan.target;
   if (from.provider === "localhost") throw thisComputerNoMove();
   if (isServerlessProvider(from.provider)) throw siteServerNoMove(plan);
-  if (isManagedCloudProvider(from.provider)) throw cloudNoMove(from.provider);
+  if (isManagedCloudProvider(from.provider)) throw cloudHere();
   if (from.provider === "own" && from.home !== undefined) throw homeNoMove();
   if (from.provider === "portainer" && from.swarm === true) throw swarmNoMove(plan, "old");
   if (plan.app.single !== undefined && options.serverLost === undefined) {
@@ -1528,7 +1528,10 @@ export async function startMove(
     const old = moveSide(session, "old");
     const fresh = moveSide(session, "new");
     // Data a restore left partly changed is not copied. A lost side is never read.
-    if (lost === undefined) await requireWholeData(session, old, "start");
+    if (lost === undefined) {
+      await requireWholeData(session, old, "start");
+      await requireNoOldCompanion(session, old, "start");
+    }
     // The new Portainer's record and token, before any change.
     if (fresh.kind === "portainer") await (await fresh.docker(session)).close();
     // The version the new side starts with, when it is the one that runs now.

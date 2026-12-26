@@ -17,6 +17,7 @@ Everything OpsCrew keeps on your computer for the app and cannot rebuild:
 - the generated values (service passwords and keys, route-job secrets) and the deploy key;
 - on a server, the app's values as provision last stored them in GitHub, your own among them,
   which [`opscrew values`](environments.md#changing-one-value) changes one at a time;
+- a native game's [Steam login](game-server-agent.md#games-whose-files-need-a-steam-login);
 - the infrastructure state and its passphrase;
 - OpsCrew's records of the server and of the app's [Cloudflare](https://www.cloudflare.com/) settings;
 - in your [Portainer](https://www.portainer.io/), the stack's key, webhook and Portainer password files.
@@ -202,6 +203,11 @@ new key is post-quantum on Node.js 24.15 or later, legacy on Node.js 22. The bac
 Older commits of the copy can still be opened with the old key. If the old key may have leaked,
 change the secrets themselves too: the generated passwords, the deploy key and the state
 passphrase, each with `npx opscrew rotate` (see [Rotating your app's credentials](credential-rotation.md)).
+
+If `OPSCREW_RECOVERY_KEY` on your Git host holds the old key, leave it until the pull or merge
+request is merged, then replace it with the new key by hand: OpsCrew never replaces a stored key, and
+runs can't open the new copy without it. The command says where it is on your host.
+
 After every rotation the copy is refreshed in the same pull request.
 
 ## Moving to a post-quantum key

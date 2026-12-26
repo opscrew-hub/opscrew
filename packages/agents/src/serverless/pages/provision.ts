@@ -15,6 +15,7 @@ import type { PhaseDeps } from "../../context";
 import { reportServerAgent, serverAgentOf } from "../../provision/agent";
 import { missing, setupCloudflare, setupGitHub } from "../../provision/credentials";
 import { deploySetupDependabot } from "../../provision/dependabot";
+import { onlyPlans } from "../../provision/known-values";
 import { findSavedPlan, planAndApply, ROTATION_PLAN_SUFFIX } from "../../provision/plan-apply";
 import { deploymentFiles, deploymentRenderContext } from "../../provision/render";
 import {
@@ -202,7 +203,11 @@ export async function provisionPages(
   deps.reporter.step("Checking your Cloudflare and GitHub access");
   const github = await setupGitHub(deps, input.git, services);
   if (options.secrets !== false) {
-    await requireSiteValues(deps, plan, github, { again: command, planOnly });
+    await requireSiteValues(deps, plan, github, {
+      again: command,
+      planOnly,
+      mayRefuse: onlyPlans(options),
+    });
   }
   // OpsCrew's agent runs on servers only: with its token, say why there is none here.
   reportServerAgent(deps, await serverAgentOf(deps, plan, github));

@@ -267,6 +267,57 @@ describe("ForgejoGiteaClient protocol behavior (Forgejo vs Gitea)", () => {
     expect(await client.secretExists(remote, "OPSCREW_HOST")).toBe(true);
   });
 
+  it.each([
+    ["Forgejo", "8.0", parseForgejoRemote("https://codeberg.org/alice/demo.git")],
+    ["Gitea", "1.22", parseGiteaRemote("https://gitea.com/alice/demo.git")],
+  ])(
+    "says that an older %s can't list its secrets when it has to be sure",
+    async (name, version, remote) => {
+      if (!remote) throw new Error("expected a remote");
+      const { fetch } = makeFakeFetch(() => ({ status: 404, body: { message: "not found" } }));
+      const definition = name === "Forgejo" ? forgejoDefinition : giteaDefinition;
+      const { client } = definition.createConnector({
+        token: forgejoToken,
+        host: remote.host,
+        fetch,
+      });
+      if (!client) throw new Error("expected a client");
+      expect(await client.secretExists(remote, "OPSCREW_HOST")).toBe(false);
+      await expect(
+        client.secretExists(remote, "OPSCREW_RECOVERY_KEY", { sure: true }),
+      ).rejects.toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringContaining(`older than ${name} ${version}`),
+        hint: expect.stringContaining("--recipient <age1…>"),
+      });
+    },
+  );
+
+  it("reads every page of secrets, also when the server's pages are short", async () => {
+    const remote = parseForgejoRemote("https://codeberg.org/alice/demo.git");
+    if (!remote) throw new Error("expected Forgejo remote");
+    const pages = [["A", "B"], ["C", "OPSCREW_RECOVERY_KEY"], []];
+    let endless = false;
+    const { fetch } = makeFakeFetch((req) => {
+      const page = Number(new URL(req.url).searchParams.get("page"));
+      const names = endless ? [`A${page}`, `B${page}`] : (pages[page - 1] ?? []);
+      return { status: 200, body: names.map((name) => ({ name })) };
+    });
+    const { client } = forgejoDefinition.createConnector({
+      token: forgejoToken,
+      host: remote.host,
+      fetch,
+    });
+    if (!client) throw new Error("expected a client");
+    expect(await client.secretExists(remote, "OPSCREW_RECOVERY_KEY")).toBe(true);
+    expect(await client.secretExists(remote, "MISSING", { sure: true })).toBe(false);
+    endless = true;
+    expect(await client.secretExists(remote, "MISSING")).toBe(false);
+    await expect(client.secretExists(remote, "MISSING", { sure: true })).rejects.toMatchObject({
+      message: expect.stringContaining("can't tell whether MISSING is there"),
+    });
+  });
+
   it("handles Gitea POST registration-token, dispatch query return_run_details, and tasks fallback", async () => {
     const remote = parseGiteaRemote("https://gitea.com/bob/app.git");
     if (!remote) throw new Error("expected Gitea remote");

@@ -4,6 +4,7 @@ import {
   type DeployPlan,
   linuxGsmOf,
   storageVolumeKey,
+  storageVolumeSnapshotOf,
   storageVolumesOf,
   webProcessOf,
 } from "@opscrew/plan-schema";
@@ -20,6 +21,13 @@ import { runtimeDir } from "../runtime-dir";
 import { tunnelMode } from "../tunnel";
 import { planFilePath } from "../workflow/shared";
 import { appServerLabel, cell, opscrew, runbookFolders, servicesOnExtraServers } from "./shared";
+
+/** What the runbook adds to a folder whose `storage.volumes[].snapshot` isn't the default. */
+const SNAPSHOT_WORDS = {
+  live: "",
+  stopped: "; a snapshot stops the containers that use it for the copy",
+  none: "; not in snapshots",
+} as const;
 
 /** True for an app in the user's Portainer, whose components are the app's stack. */
 function inPortainer(plan: DeployPlan): boolean {
@@ -261,7 +269,7 @@ export function componentsSection(plan: DeployPlan, environments?: readonly stri
       ...extraVolumes.map((volume) => {
         const pathLabel = volume.dir.startsWith("/") ? volume.dir : `${volume.dir}/`;
         const purpose = volume.purpose === undefined ? "" : ` — ${volume.purpose}`;
-        return `- \`${volume.name}\` (\`${pathLabel}\`) on Docker volume \`${project}_${storageVolumeKey(volume.name)}\`${purpose}`;
+        return `- \`${volume.name}\` (\`${pathLabel}\`) on Docker volume \`${project}_${storageVolumeKey(volume.name)}\`${purpose}${SNAPSHOT_WORDS[storageVolumeSnapshotOf(volume)]}`;
       }),
       "",
     );

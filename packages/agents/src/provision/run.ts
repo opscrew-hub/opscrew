@@ -51,6 +51,7 @@ import {
   backupsBucketOf,
   type CloudProvider,
   type DeployPlan,
+  gameServerRuntimeOf,
   isCloudProvider,
   isCloudTarget,
   isHostingTarget,
@@ -131,7 +132,12 @@ import { builderBranch, followsBranch, workflowBranch } from "../environments/br
 import { commandFlags } from "../environments/choice";
 import { requireOwnHostnames } from "../environments/hostnames";
 import { requireSharedParts, sharedPartsSource } from "../environments/shared-parts";
-import { hasGameMigration, requireNoGameMigration } from "../game-migrate";
+import {
+  hasGameMigration,
+  requireNoGameMigration,
+  requireNoUnmigratedRuntimeSwitch,
+} from "../game-migrate";
+import { requireSteamLogin } from "../game-steam/login";
 import { runGcpProvision } from "../gcp";
 import { deleteLeftNames, previewLeftNames } from "../home/left";
 import { removeUnusedOutsideCheck } from "../home/outside-check";
@@ -140,7 +146,12 @@ import { localPlanFile } from "../localhost/plan";
 import { provisionLocalhost } from "../localhost/provision";
 import { finishMove, recordSwitchedMove, requireMovable, runMove } from "../move";
 import { moveShell } from "../move/shells";
-import { isOwnSwarmPlan, requireNoOwnSwarmPin, requireNoOwnSwarmStackOnHost } from "../own/swarm";
+import {
+  isOwnSwarmPlan,
+  requireNoOwnSwarmPin,
+  requireNoOwnSwarmStackOnHost,
+  requireOwnSwarmDeploys,
+} from "../own/swarm";
 import { cloudConnectorRemoval } from "../portainer/run";
 import { appZoneDomain, requireAppZonePreviews, waitForPreviewsPack } from "../previews/app-zone";
 import {
@@ -204,6 +215,7 @@ import {
   readyNewServer,
   recordOwnServer,
   recordServerAddress,
+  requireDashboardPart,
   requireGitRepo,
   type ServerAddress,
   sameRenderedCopy,
@@ -231,6 +243,7 @@ import {
   readableDeployPause,
   rotationPauseRefusal,
 } from "../shared/deploy-pause";
+import { dockerVersionOver, isDockerGame, requireDockerFor32Bit } from "../shared/docker-32bit";
 import {
   gitHubOnlySettingWarnings,
   repositoryOf,
@@ -295,6 +308,7 @@ import {
   agentPullRequestParagraph,
   removeAgentFiles,
   reportServerAgent,
+  requireOwnGameAgentToken,
   serverAgentOf,
 } from "./agent";
 import { applyAutoscaleController, hadAutoscaleController } from "./autoscale";
@@ -359,7 +373,8 @@ import { setupThirdPartyEdge } from "./edge-origin-token";
 import { dataEncryptionStep, refuseDataVolumeDeletion } from "./encryption-step";
 import { applyCloudGameAgent, committedHasGameAgent } from "./game-agent";
 import {
-  platformEnvironmentName,
+  checkOwnRunner,
+  prepareFirstRecoveryKey,
   publishPlatformDeployment,
   registryLoginSecrets,
   removeGitHubWorkflow,
@@ -368,7 +383,13 @@ import {
 } from "./git-platform";
 import { requireNoMoveInProgress, warnInTempFolder } from "./guard";
 import { type LeavingHome, sayDeletion, switchAccessMode } from "./home-switch";
-import { appSetUp, requireKnownValues, requireNewestValues, storedAppValues } from "./known-values";
+import {
+  appSetUp,
+  onlyPlans,
+  requireKnownValues,
+  requireNewestValues,
+  storedAppValues,
+} from "./known-values";
 import {
   applyCloudLinuxGsm,
   applyOwnLinuxGsm,
@@ -438,6 +459,7 @@ import {
 } from "./own";
 import { ownDnsNote } from "./own-dns";
 import { provisionOwnSwarm } from "./own-swarm";
+import { ownSwarmRepository } from "./own-swarm-repository";
 import { keepShownHashes, shownHashFile } from "./pending-plans";
 import {
   findSavedPlan,
@@ -448,6 +470,7 @@ import {
 import { plannedImports } from "./plan-json";
 import { planAfterInfrastructure } from "./plan-only";
 import { follows, planStep, type Unplanned } from "./plan-steps";
+import { platformEnvironmentName } from "./platform-environment";
 import { poolDeletionFile } from "./pool-from-here";
 import { preparePool } from "./pool-install";
 import {
@@ -476,7 +499,7 @@ import {
   stagePostgres,
 } from "./postgres-rebuild-stage";
 import { promotionNotRecorded, publishPromotionDuringMove } from "./promotion";
-import { type RecoveryCopy, requireDeployCheckout } from "./publish";
+import { pinnedAddressNote, type RecoveryCopy, requireDeployCheckout } from "./publish";
 import { workflowPushPaths } from "./push-paths";
 import {
   committedTfvars,
@@ -518,6 +541,7 @@ import {
   readCloudflareRecord,
   sharedCloudflareClient,
 } from "./shared-cloudflare";
+import { requireOwnSecretNames } from "./shared-secrets";
 import { readStartScript } from "./start-script";
 import {
   currentOutputs,
@@ -556,6 +580,7 @@ import {
   lostServers,
   markApplyStarted,
   NOTHING_LOST,
+  requireNoEarlierSetup,
   sinceStoppedApply,
   takeoverNotes,
 } from "./takeover";
@@ -830,6 +855,10 @@ async function provisionFlow(
     ...(initialRecovery === undefined ? {} : { recovery: initialRecovery }),
   };
   const services = options.services ?? {};
+  const flagsEarly = await commandFlags(root, deps.paths.environment, deps.paths.app);
+  await requireNoUnmigratedRuntimeSwitch(deps, plan, `opscrew ${phase}${flagsEarly}`, {
+    flags: flagsEarly,
+  });
   if (linuxGsmOf(plan) !== undefined) checkGameServerAgent(plan);
   // A live service's move stops the app's containers during its window; a native game has none,
   // so it would go on writing to the old copy (093, D7): neither a placement edited by hand nor a
@@ -870,14 +899,14 @@ async function provisionFlow(
   requireCheckSettingsPlace(deps.paths, plan);
   await requireUptimeSettings(deps.paths, plan);
   const requirements = await readRequirements(deps);
-  if (isOwnSwarmPlan(plan)) {
-    return provisionOwnSwarm(deps, plan, options, requirements);
-  }
+  // What its image needs and doesn't have (another Git host, a promotion), before anything is read.
+  requireOwnSwarmDeploys(plan);
   const ownServer = plan.target.provider === "own";
   const flags = await commandFlags(root, deps.paths.environment, deps.paths.app);
   /** The command again for this environment. */
   const rerun = `${command}${flags}`;
-  if (ownServer && phase === "provision") {
+  // Back from a Swarm to Compose (#623): before anything is read or changed.
+  if (ownServer && !isOwnSwarmPlan(plan) && phase === "provision") {
     await requireNoOwnSwarmPin(deps.paths, plan, flags);
   }
   /** What pauses the environment's deploys, once it is read below. */
@@ -936,6 +965,21 @@ async function provisionFlow(
   // A run that commits stops off the environment's branch before it reaches anything.
   if (!options.planOnly || (options.approveHashes ?? []).length > 0) {
     await requireDeployCheckout(git, plan, phase);
+  }
+  // The user's own Docker Swarm (ADR 0045): the workflow only builds the image; this computer
+  // deploys it over SSH.
+  if (isOwnSwarmPlan(plan)) {
+    await requireDockerfile(deps, git, plan);
+    const noCheck = checkLeftOut(plan);
+    if (noCheck !== undefined) deps.reporter.warn(noCheck);
+    const input = { plan, git, options, phase, requirements };
+    return provisionOwnSwarm(
+      deps,
+      plan,
+      options,
+      await ownSwarmRepository(deps, input),
+      requirements,
+    );
   }
   // What the plan has on and OpsCrew does only for a repository on GitHub.
   const checkOff = checkLeftOut(plan);
@@ -1058,6 +1102,8 @@ async function provisionFlow(
     const check = services.providers?.[provider];
     await checkProvider(deps, provider, check !== undefined ? { provider: check } : {});
   }
+  // A server of this app's that no state on this computer knows: before any key is made (#663).
+  await requireNoEarlierSetup(deps, { plan, services, command: rerun });
   // A deployed server never moves to a type with a smaller disk: the provider refuses only after
   // switching it off (research R5, S1). The same holds for the server OpsCrew created for an own
   // target, sized from its creator's catalogue as design reads it.
@@ -1170,15 +1216,19 @@ async function provisionFlow(
   }
   // The user's registry login (Azure Pipelines needs it, Forgejo and Gitea may take a token), read
   // before any change; `--plan-only`, which changes nothing, only warns when it is missing.
-  const registryLogin = registryLoginSecrets(deps, plan, {
-    planOnly: options.planOnly === true && (options.approveHashes ?? []).length === 0,
-  });
+  const refusable = onlyPlans(options);
+  const registryLogin = registryLoginSecrets(deps, plan, { planOnly: refusable });
   const gitPlatform =
     plan.cicd.provider === "github-actions"
       ? undefined
       : await setupGitPlatform(deps, plan, {
           ...(services.gitPlatform !== undefined ? { client: services.gitPlatform } : {}),
+          mayRefuse: refusable,
         });
+  if (gitPlatform !== undefined) {
+    await requireDashboardPart(root, plan);
+    await checkOwnRunner(deps, gitPlatform, plan);
+  }
   const github: GitHubSetup | undefined =
     gitPlatform === undefined ? await setupGitHub(deps, git, services) : undefined;
   const repoCoords =
@@ -1201,7 +1251,9 @@ async function provisionFlow(
     const look = {
       again: rerun,
       planOnly: options.planOnly,
-      there: () => appSetUp(plan, { facts: early?.facts, github, gitPlatform }),
+      mayRefuse: refusable,
+      there: () =>
+        appSetUp(plan, { facts: early?.facts, github, gitPlatform, mayRefuse: refusable }),
     };
     if (github !== undefined) await requireNewestValues(deps, plan, github, look);
     else {
@@ -1213,6 +1265,11 @@ async function provisionFlow(
   // its 96 MB count in the memory check, on the user's server and on one OpsCrew creates alone.
   const agent = await serverAgentOf(deps, plan, github);
   reportServerAgent(deps, agent);
+  if (github !== undefined) await requireOwnGameAgentToken(deps, plan, github);
+  // A deploy secret another app keeps a value of its own in stops here where the names say it
+  // (#642), also a run without secrets; once a server is there, only what the values show does.
+  const secretHost = gitPlatform?.remote.fullPath ?? (github as GitHubSetup);
+  await requireOwnSecretNames(deps, secretHost, plan);
   if (early !== undefined) requireServerFit(deps, plan, early, rerun, agent.serverAgent === "on");
   else if (agent.serverAgent === "on" && sharedHost === undefined) {
     await requireCloudServerFit(deps, plan, rerun);
@@ -1292,6 +1349,20 @@ async function provisionFlow(
     recovery: options.recovery,
     ...(options.rotateStorageKey === true ? { rotate: true } : {}),
   });
+  // Off GitHub, a run that has to make the recovery copy's first key can keep it and the copy, or
+  // stops here: what it creates would be lost with its runner.
+  const firstKey =
+    gitPlatform === undefined
+      ? undefined
+      : await prepareFirstRecoveryKey(deps, {
+          git,
+          setup: gitPlatform,
+          plan,
+          push: options.push !== false,
+          recovery,
+          planOnly: options.planOnly === true && (options.approveHashes ?? []).length === 0,
+          phase,
+        });
   // The app's own additions to its site, checked before any change (FR-1443) against the site
   // this run means to deploy.
   const cloudflareIntended = originTlsHostnames(plan);
@@ -1471,6 +1542,14 @@ async function provisionFlow(
           planOnly: !commits,
         })
       : { plan, branchRules: undefined, readable: [] as string[] };
+  if (placed.plan !== plan) {
+    await requireOwnSecretNames(
+      deps,
+      secretHost,
+      placed.plan,
+      "No server and no deploy secret was changed.",
+    );
+  }
   plan = placed.plan;
   const deployBranch =
     github !== undefined
@@ -1686,6 +1765,11 @@ async function provisionFlow(
       if (removal.host?.approval) approvals.push(approvalEntry(removal.host.approval));
     }
   } else {
+    // A game in Docker on a server that is there already: its Docker must let SteamCMD connect.
+    if (phase === "provision" && (await isDockerGame(deps, plan))) {
+      const version = await dockerVersionOver(() => deployShell(deps, plan, services));
+      requireDockerFor32Bit(version, "The server", command);
+    }
     // A server OpsCrew creates with the server's runner, before any change: an existing server's
     // first-boot parts the runner needs, and the repository's check (a public one needs its own
     // approval, FR-1527). One that can't be read may be gone: the plan says so further on.
@@ -1945,11 +2029,14 @@ async function provisionFlow(
     deps,
     root,
     approveHash === undefined ? files : files.filter((f) => f.kind !== "infra"),
-    cloudflareApplied.length === 0
-      ? {}
-      : {
-          refused: `OpsCrew applied the Cloudflare changes you approved (${cloudflareApplied.join("; ")}); it wrote no files and created nothing else. Run \`${command}\` again to finish.`,
-        },
+    {
+      note: pinnedAddressNote(plan),
+      ...(cloudflareApplied.length === 0
+        ? {}
+        : {
+            refused: `OpsCrew applied the Cloudflare changes you approved (${cloudflareApplied.join("; ")}); it wrote no files and created nothing else. Run \`${command}\` again to finish.`,
+          }),
+    },
   );
   // Another environment's previews on this server hold its edge in their recipe (spec.md US9).
   const staleEdge = await staleSharedEdge(deps.paths, plan, files);
@@ -2496,6 +2583,7 @@ async function provisionFlow(
     /** Why something may be left although no plan of this run waits. */
     const unplanned: Unplanned = { later: [], notChecked: [] };
     const { later, notChecked } = unplanned;
+    if (firstKey?.waits !== undefined) follows(deps, later, firstKey.waits);
     /** The host plan of the app's server, when it has one. */
     let appHost: HostPlanOutcome | undefined;
     /** The controllers' host plans on a server OpsCrew created. */
@@ -2838,6 +2926,7 @@ async function provisionFlow(
       ...serverHashes(serverPlans),
       ...(poolApproval === undefined ? {} : { poolPlanHash: poolApproval.hash }),
       ...(Object.keys(typedNames).length > 0 ? { typedNames } : {}),
+      ...(firstKey?.confirm === undefined ? {} : { confirmRepository: firstKey.confirm }),
       ...(later.length > 0 ? { later } : {}),
       ...(notChecked.length > 0 ? { notChecked } : {}),
       applied: false,
@@ -3657,6 +3746,7 @@ async function provisionFlow(
       ) {
         await approveAndWriteRenderedFiles(deps, deps.paths.root, [pinnedWorkflow], {
           what: "the deploy workflow",
+          note: pinnedAddressNote(plan),
           refused:
             "Stopped without updating the Bitbucket deploy pipeline to the new server address and host key. Infrastructure changes already applied remain in place.",
         });
@@ -3665,14 +3755,17 @@ async function provisionFlow(
   }
 
   // What this run provisioned, as it is committed, and with which OpsCrew, which
-  // `opscrew workflows update` compares the plan with.
+  // `opscrew workflows update` compares the plan with. For games, also record the deployed game
+  // runtime so the migration guard can trust it directly without looking at HEAD (#632).
   const provisioned = provisionedPlanSha256(persisted(plan), deps.version);
+  const { gameRuntime: _previousGameRuntime, ...restDeployment } = plan.deployment;
   plan = {
     ...plan,
     deployment: {
-      ...plan.deployment,
+      ...restDeployment,
       provisionedPlanSha256: provisioned,
       provisionedBy: deps.version,
+      ...(plan.gameServer !== undefined ? { gameRuntime: gameServerRuntimeOf(plan) } : {}),
     },
   };
 
@@ -3701,6 +3794,7 @@ async function provisionFlow(
           phase,
           ...(recovery !== undefined ? { recovery } : {}),
           ...(recoveryCopy !== undefined ? { recoveryCopy } : {}),
+          ...(firstKey?.store !== undefined ? { firstKey: firstKey.store } : {}),
         })
       : await publishDeployment(deps, {
           git,
@@ -4491,6 +4585,14 @@ export async function runPhaseFlow(
   extras: PhaseFlowExtras = {},
 ): Promise<ProvisionResult> {
   return runPhase(deps, phase, async () => {
+    // Before any plan is shown or anything changes, in both phases: a game whose files need a Steam
+    // login has both values (#636). Cancelling a PostgreSQL upgrade never touches the game.
+    if (options.cancelPostgresRebuild !== true) {
+      await requireSteamLogin(
+        deps,
+        extras.plan ?? (await readArtifact("plan", deps.paths.files.plan)),
+      );
+    }
     const logins = await loginsFirst(deps, phase, options, extras);
     if (logins.stop !== undefined) return logins.stop;
     const lastFiles: LastRootFiles = {};
@@ -4609,10 +4711,11 @@ export async function runProvision(
     const promotion = await publishPromotionDuringMove(deps, plan, options);
     if (promotion !== undefined) return promotion;
     requireNoMoveInProgress(plan);
+    const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
     if (hasGameMigration(plan)) {
-      const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
       requireNoGameMigration(plan, `opscrew provision${flags}`, { flags });
     }
+    await requireNoUnmigratedRuntimeSwitch(deps, plan, `opscrew provision${flags}`, { flags });
   }
   const pendingStorageRotation = await readPendingStorageRotation(deps);
   if (pendingStorageRotation !== undefined) {
@@ -4793,6 +4896,8 @@ async function provisionManagedCloud(
   // GitHub environment, created when missing, or repository secrets) is settled before anything is
   // rendered, since the deploy workflow reads them from there. A plan-only run asks GitHub nothing.
   let github: ManagedGitHubTarget | null | undefined;
+  // A deploy secret another app keeps a value of its own in stops here, before the server (#642).
+  if (owner && repo) await requireOwnSecretNames(deps, { owner, repo }, plan);
   if (
     plan.target.provider === "aws" &&
     plan.target.compute === "ec2-compose" &&
@@ -4813,6 +4918,13 @@ async function provisionManagedCloud(
         planOnly: false,
       });
       if (placed.plan !== plan) {
+        const { owner, repo } = github.github;
+        await requireOwnSecretNames(
+          deps,
+          { owner, repo },
+          placed.plan,
+          "No server and no deploy secret was changed.",
+        );
         plan = placed.plan;
         await writePlanIfChanged(deps, plan);
       }

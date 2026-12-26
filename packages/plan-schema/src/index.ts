@@ -17,6 +17,7 @@ export {
 } from "./catalogue";
 export {
   AbsContainerPathSchema,
+  AppDependsOnSchema,
   allCompanionsOf,
   COMPANION_CAP_ALLOWLIST,
   type CompanionCapability,
@@ -59,6 +60,7 @@ export {
   DATA_KEY_ENV_VAR,
   type DataEncryption,
   DataEncryptionSchema,
+  UNLOCK_SSH_KEY_ENV_VAR,
 } from "./data-encryption";
 export { DECLARED_BY_DESIGN, type DeclaredApp, DeclaredAppSchema } from "./declared";
 export * from "./design";
@@ -119,8 +121,10 @@ export {
   parseHeadscaleVersion,
 } from "./headscale";
 export {
+  dockerChecksApp,
   type HealthCheck,
   HealthCheckSchema,
+  LINUXGSM_INSTALL_SECONDS_DEFAULT,
   requireWebProcess,
   type WebProcess,
   webProcessOf,
@@ -165,6 +169,15 @@ export {
   linuxGsmRconRefusal,
   linuxGsmRconTransport,
 } from "./linuxgsm-rcon";
+export {
+  GAME_STEAM_LOGIN_NAMES,
+  GAME_STEAM_PASSWORD,
+  GAME_STEAM_USER,
+  gameNeedsSteamLogin,
+  isGameSteamLoginName,
+  LINUXGSM_STEAM_LOGIN_SCRIPTS,
+  linuxGsmNeedsSteamLogin,
+} from "./linuxgsm-steam-login";
 export * from "./mail-server";
 export { mailServerEnabled } from "./mail-server-gate";
 export {
@@ -277,6 +290,13 @@ export {
   type RubyVersion,
 } from "./ruby-runtime";
 export { ENABLED_RUBY_RUNTIMES } from "./ruby-runtime-gate";
+export {
+  MAX_RUNNER_LABEL_LENGTH,
+  MAX_RUNNER_LABELS,
+  ownMachineField,
+  RunnerLabelsSchema,
+  runsOnOwnMachine,
+} from "./runner-labels";
 export * from "./scan-config";
 export {
   cloudSchedule,
@@ -299,12 +319,16 @@ export {
   hasLocalStorage,
   MAX_STORAGE_VOLUMES,
   RESERVED_STORAGE_VOLUME_NAMES,
+  STORAGE_VOLUME_SNAPSHOTS,
   type StorageVolume,
   StorageVolumeNameSchema,
   StorageVolumeSchema,
+  type StorageVolumeSnapshot,
   StorageVolumesSchema,
   storageDirsOverlap,
   storageVolumeKey,
+  storageVolumeSnapshotOf,
+  storageVolumesCopied,
   storageVolumesOf,
 } from "./storage-volumes";
 export {

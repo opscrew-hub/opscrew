@@ -3,9 +3,9 @@ export { abortRetarget } from "./abort";
 export { moveServerAnswers } from "./answers";
 export { finishRetarget } from "./finish";
 export { isServerLostRequest, LOST_NAME } from "./lost";
+export { givenUpServer } from "./managed-back-side";
 export { runRetarget } from "./run";
 export { placeWords, sideWords } from "./sides";
-export { cloudNoMove } from "./start";
 export {
   ABORT_COMMAND,
   FINISH_COMMAND,

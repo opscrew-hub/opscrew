@@ -43,10 +43,12 @@ value) and refreshes the recovery copy. Both go into the deploy pull request. In
 itself. For an app on this computer that GitHub doesn't deploy, OpsCrew writes them and asks you
 to commit them.
 
-Rotating works only for a repository on GitHub so far, except `controller-token` and a bare-metal
-LinuxGSM game's [RCON password](game-server-agent.md#the-rcon-password), which work on every host. For one on GitLab, Forgejo, Gitea, Azure DevOps or Bitbucket, `opscrew rotate <name>` stops
-before anything changes: give the app a new value of one of its own secrets with
-`npx opscrew values set <name>`.
+Rotating works only for a repository on GitHub so far, except `controller-token`, `recovery-key` and a
+bare-metal LinuxGSM game's [RCON password](game-server-agent.md#the-rcon-password), which work on
+every host. For one on GitLab, Forgejo, Gitea, Azure DevOps or Bitbucket, any other
+`opscrew rotate <name>` stops before anything changes: give the app a new value of one of its own
+secrets with `npx opscrew values set <name>`. The RCON password's rotation starts the pipeline there
+and doesn't wait for its end, so check that it passes.
 
 While a deploy, a move or a snapshot runs, a rotation is refused, and they refuse a rotation in
 turn. On servers and in your Portainer, a rotation of services pauses the app's deploys in GitHub
@@ -104,7 +106,9 @@ its change there, and the app's server the new address. A service that is off ch
 OpsCrew's files and starts with the new value.
 
 This works on a cloud server, on a server you own, in your Portainer (through its Docker API and
-the stack plan) and on this computer (through Docker).
+the stack plan) and on this computer (through Docker). On a [Docker Swarm](docker-swarm.md), in your
+Portainer or your own, it doesn't work yet: `npx opscrew rotate <service>` refuses there before it
+changes anything, and OpsCrew has no other way to change a service's password.
 
 In your Portainer, the stack holds every service's values, so the stack plan's apply creates each
 service of the stack again, seamless ones included: each restarts with its new value and closes

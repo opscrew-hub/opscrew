@@ -1,10 +1,10 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: shell and Bitbucket Pipelines syntax, not JavaScript templates.
 import { spawnSync } from "node:child_process";
 import { findExecutable } from "@opscrew/core";
-import { DeployPlanSchema } from "@opscrew/plan-schema";
+import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { parseDocument } from "yaml";
-import { testContext, testPlan } from "../__fixtures__/plans";
+import { homePlan, testContext, testPlan } from "../__fixtures__/plans";
 import { IMAGES } from "../pins";
 import {
   bitbucketEnvironmentName,
@@ -197,4 +197,180 @@ describe("Bitbucket Cloud Pipelines renderer (Feature 062)", () => {
       }
     },
   );
+});
+
+describe("Bitbucket Pipelines on the user's own runner (#638)", () => {
+  const own = (plan: DeployPlan, runnerLabels: string[] = ["home", "shop.v2"]) =>
+    DeployPlanSchema.parse({ ...plan, cicd: { ...plan.cicd, runnerLabels } });
+  const render = (plan: DeployPlan) =>
+    renderBitbucketPipeline(plan, { ...testContext(), pinnedTarget: PINNED_TARGET }).content;
+  const stepsOf = (content: string): Node[] => {
+    const pipelines = parsedDoc(content).pipelines as {
+      branches: Record<string, Array<{ stage: { steps: Array<{ step: Node }> } }>>;
+      custom: { rollback: Array<{ step?: Node }> };
+    };
+    return [
+      ...(pipelines.branches.main ?? []).flatMap((entry) => entry.stage.steps.map((s) => s.step)),
+      ...pipelines.custom.rollback.flatMap((entry) =>
+        entry.step === undefined ? [] : [entry.step],
+      ),
+    ];
+  };
+  const atHome = (proxied: boolean) =>
+    DeployPlanSchema.parse({
+      ...homePlan({ proxied }),
+      environment: { runner: "github" },
+      cicd: {
+        provider: "bitbucket-pipelines",
+        registry: "bitbucket-packages",
+        branch: "main",
+        runnerLabels: ["home"],
+      },
+    });
+  /** Runs `script` with an `ssh` that prints `answer` (and a `docker` that says it was called). */
+  const run = (script: string, answer: string, env: Record<string, string> = {}) =>
+    spawnSync(SH_BIN as string, ["-s"], {
+      input: `ssh() { printf '%s\\n' "$SSH_ANSWER"; return 255; }\nuname() { echo x86_64; }\ndocker() { echo DOCKER; }\n${script}`,
+      encoding: "utf8",
+      env: { ...process.env, SSH_ANSWER: answer, BITBUCKET_REPO_IS_PRIVATE: "true", ...env },
+    });
+
+  it("names literal labels on every step, with the server's CPU type, and shares no list", () => {
+    const content = render(own(bitbucketPlan("bitbucket-packages")));
+    const steps = stepsOf(content);
+    expect(steps).toHaveLength(3);
+    for (const step of steps) {
+      expect(step["runs-on"], String(step.name)).toEqual([
+        "self.hosted",
+        "linux",
+        "home",
+        "shop.v2",
+      ]);
+    }
+    expect(content).not.toMatch(/[&*]a\d/);
+    // Words some YAML readers take for booleans stay text.
+    const words = render(own(bitbucketPlan("bitbucket-packages"), ["on", "yes"]));
+    expect(words.match(/^ +- "on"$/gm)).toHaveLength(3);
+    expect(words.match(/^ +- "yes"$/gm)).toHaveLength(3);
+    const arm = own(
+      DeployPlanSchema.parse({
+        ...bitbucketPlan("bitbucket-packages"),
+        target: { provider: "own", mode: "vps-compose", arch: "arm64", access: "public" },
+      }),
+      ["home"],
+    );
+    for (const step of stepsOf(render(arm))) {
+      expect(step["runs-on"]).toEqual(["self.hosted", "linux.arm64", "home"]);
+    }
+  });
+
+  it("without labels names no runner, no private check and no reach check", () => {
+    const content = render(bitbucketPlan("bitbucket-packages"));
+    for (const text of ["runs-on", "BITBUCKET_REPO_IS_PRIVATE", "REACH_DIR", "/etc/hosts"]) {
+      expect(content).not.toContain(text);
+    }
+  });
+
+  it("passes sh -n, at home and away", () => {
+    for (const plan of [own(bitbucketPlan("bitbucket-packages")), atHome(true), atHome(false)]) {
+      const content = render(plan);
+      if (SH_BIN === undefined) continue;
+      for (const { label, script } of collectScripts(parsedDoc(content))) {
+        const check = spawnSync(SH_BIN, ["-n"], { input: script, encoding: "utf8" });
+        expect(check.status, `${label}: ${check.stderr}`).toBe(0);
+      }
+    }
+  });
+
+  it("stops the build before it is pinned", () => {
+    const { content } = renderBitbucketPipeline(
+      own(bitbucketPlan("bitbucket-packages")),
+      testContext(),
+    );
+    const [build] = collectScripts(parsedDoc(content));
+    expect(build?.script).toContain("not pinned in this pipeline file yet");
+  });
+
+  it.skipIf(SH_BIN === undefined)("stops every step while the repository is not private", () => {
+    for (const { label, script } of collectScripts(
+      parsedDoc(render(own(bitbucketPlan("bitbucket-packages")))),
+    )) {
+      for (const value of ["false", ""]) {
+        const result = run(script, "", { BITBUCKET_REPO_IS_PRIVATE: value });
+        expect(result.status, label).toBe(1);
+        expect(result.stderr).toContain("This repository is not private");
+        expect(result.stdout).not.toContain("DOCKER");
+      }
+    }
+  });
+
+  it.skipIf(SH_BIN === undefined)(
+    "checks that the runner reaches the server before the build",
+    () => {
+      const [build] = collectScripts(parsedDoc(render(own(bitbucketPlan("bitbucket-packages")))));
+      const script = build?.script ?? "";
+      // Up to the registry's setup: nothing before it touches Docker.
+      const until = script.indexOf("export DOCKER_CONFIG");
+      expect(script.indexOf("REACHED=")).toBeGreaterThan(0);
+      expect(script.indexOf("REACHED=")).toBeLessThan(until);
+      const reach = script.slice(0, until);
+      expect(reach).not.toContain("OPSCREW_SSH_PRIVATE_KEY");
+      expect(run(reach, "deploy@198.51.100.10: Permission denied (publickey).").status).toBe(0);
+      for (const [answer, message] of [
+        ["Host key verification failed.", "Another machine answered"],
+        [
+          "ssh: connect to host 198.51.100.10 port 22: Connection timed out",
+          "can't reach your server",
+        ],
+        [
+          "ssh: connect to host 198.51.100.10 port 22: Permission denied",
+          "can't reach your server",
+        ],
+        ["sh: ssh: not found", "has no SSH client"],
+        ["", "can't reach your server"],
+      ] as const) {
+        const result = run(reach, answer);
+        expect(result.status, answer).toBe(1);
+        expect(result.stderr).toContain(message);
+      }
+    },
+  );
+
+  it("finds a DNS-only home app at the server's own address, a proxied one through Cloudflare", () => {
+    const direct = collectScripts(parsedDoc(render(atHome(false))));
+    const deploy = direct.find((each) => each.label.includes("Deploy"))?.script ?? "";
+    expect(deploy).toContain('echo "$EDGE shop.example.com" >> /etc/hosts');
+    expect(deploy.indexOf("/etc/hosts")).toBeLessThan(deploy.indexOf("wget -qO"));
+    expect(render(atHome(true))).not.toContain("/etc/hosts");
+  });
+
+  it.skipIf(SH_BIN === undefined)(
+    "looks a home server's name up, and takes an address as it is",
+    () => {
+      const direct = collectScripts(parsedDoc(render(atHome(false))));
+      const deploy = direct.find((each) => each.label.includes("Deploy"))?.script ?? "";
+      const from = deploy.lastIndexOf('case "$DEPLOY_HOST" in');
+      const pick = deploy.slice(from, deploy.indexOf("esac", from) + 4);
+      for (const [host, edge] of [
+        ["192.168.1.20", "192.168.1.20"],
+        ["fd00::30", "fd00::30"],
+        ["nas.lan", "10.9.8.7"],
+        ["srv1.2nd.lan", "10.9.8.7"],
+      ]) {
+        const result = spawnSync(SH_BIN as string, ["-s"], {
+          input: `getent() { echo "10.9.8.7 $2"; }\nDEPLOY_HOST='${host}'\n${pick}\necho "$EDGE"\n`,
+          encoding: "utf8",
+        });
+        expect(result.stdout.trim(), `${host} ${result.stderr}`).toBe(edge);
+      }
+    },
+  );
+
+  it("removes the deploy key's folder with the registry login", () => {
+    const scripts = collectScripts(parsedDoc(render(own(bitbucketPlan("bitbucket-packages")))));
+    for (const each of scripts.slice(1)) {
+      expect(each.script, each.label).toMatch(/agent_logout\(\) \{.* remove_ssh_dir; \}/);
+    }
+    expect(scripts[0]?.script).not.toContain("remove_ssh_dir");
+  });
 });

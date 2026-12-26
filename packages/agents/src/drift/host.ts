@@ -9,6 +9,7 @@ import {
   dnsUpdaterConfig,
   dnsUpdaterFileHashes,
   dnsUpdaterTimer,
+  dockerStops32Bit,
   type HASHED_RUNTIME_FILES,
   type HostFacts,
   type HostPlan,
@@ -82,6 +83,7 @@ import {
 import { readRequirements, recordedEdge, siteContext } from "../provision/render";
 import type { CloudflareApi } from "../provision/types";
 import { type CloudRunnerServices, cloudRunnerPlan, runnerPlace, serverRunner } from "../runners";
+import { namedEnvironmentFlag } from "../runners/words";
 import { committedText, lastHostSetup, passwordLoginChoice, readDeployPublicKey } from "../shared";
 import { connectAndInspectOwnServer, type OwnServerSession } from "../shared/own-server";
 import { servesWeb } from "../shares/first-app";
@@ -171,6 +173,7 @@ export const AREA_TITLES: Readonly<Record<HostStepId, string>> = {
   "game-migrate": "Game-server runtime migration between Docker and native LinuxGSM",
   linuxgsm:
     "Bare-metal LinuxGSM game server (its user, /srv/gamesrv, linuxgsm.sh and systemd unit)",
+  "steam-login": "The game user's Steam login",
   "mailcow-install": "mailcow (its folder, release and containers)",
   "mailcow-admin": "mailcow's admin password and mail domain",
   "mailcow-open": "mailcow's ports",
@@ -200,6 +203,11 @@ function dockerDetails(facts: HostFacts): string[] {
   if (docker.version === null || !(major >= MIN_DOCKER_MAJOR)) {
     out.push(
       `Docker Engine ${docker.version ?? "(unknown version)"} is older than ${MIN_DOCKER_MAJOR}.`,
+    );
+  }
+  if (dockerStops32Bit(docker.version)) {
+    out.push(
+      `Docker Engine ${docker.version} stops 32-bit programs in containers, such as SteamCMD, from using the network.`,
     );
   }
   if (!docker.composePlugin || !docker.buildxPlugin) {
@@ -999,6 +1007,7 @@ function stepDetails(
     case "headscale":
     case "previews":
     case "canary-rollout":
+    case "steam-login":
       return [];
     case "game-agent":
       return [
@@ -1122,9 +1131,13 @@ export function containerDifferences(
     })
     .map((c) => c.name);
   if (stopped.length > 0) {
+    // Docker starts the app again when it ends by itself: someone stopped this one.
+    const start = stopped.some((name) => containerService(plan.app.name, name) === "app")
+      ? ` Start the app with \`opscrew start${namedEnvironmentFlag(plan)}\`.`
+      : "";
     out.push({
       ...ofContainers,
-      detail: `${listText(stopped)} ${stopped.length === 1 ? "is" : "are"} stopped.`,
+      detail: `${listText(stopped)} ${stopped.length === 1 ? "is" : "are"} stopped.${start}`,
     });
   }
   if (status.onEdgeNetwork !== undefined && status.onEdgeNetwork.length > 0) {

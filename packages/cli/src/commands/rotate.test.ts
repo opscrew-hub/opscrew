@@ -26,6 +26,7 @@ import type {
   ApprovalDecision,
   ApprovalHandler,
   ApprovalRequest,
+  GitPlatformClient,
   IacRunOptions,
   RemoteExec,
 } from "@opscrew/contracts";
@@ -33,6 +34,7 @@ import {
   AGE_IDENTITY_LINE,
   ageKeyKind,
   agePostQuantumAvailable,
+  prepareProjectHome,
   resolveProjectPaths,
   tfstateFile,
 } from "@opscrew/core";
@@ -93,8 +95,16 @@ class SiteGitHub extends FakeGitHub {
 }
 
 /** A deployed Hetzner app (`plan`), with what provision leaves on this computer for it. */
-async function setup(plan: DeployPlan = testPlan({ deployed: true, userSecret: false })) {
+async function setup(
+  plan: DeployPlan = testPlan({ deployed: true, userSecret: false }),
+  origin?: string,
+) {
   project = await deployProject(plan);
+  if (origin !== undefined) {
+    await git(project.env, project.root, "remote", "set-url", "origin", origin);
+    // deployProject cached the GitHub origin's home for this project.
+    prepareProjectHome(project.root, { env: project.env });
+  }
   project.env.OPSCREW_SOPS_BIN = FAKE_SOPS;
   const home = resolveProjectPaths(project.root, { env: project.env }).projectHomeDir;
   await mkdir(home, { recursive: true });
@@ -797,6 +807,42 @@ describe("opscrew rotate", () => {
           await git(p.env, p.root, "show", "opscrew/deploy-setup:opscrew/credentials.yaml"),
         ).toContain("recovery-key:");
         expect(`${ctx.output}${ctx.errors}${await auditText(p)}`).not.toContain(fresh);
+      });
+
+      it("works on Bitbucket, and says when to replace the key stored there", async () => {
+        const base = testPlan({ deployed: true, userSecret: false });
+        const p = await setup(
+          DeployPlanSchema.parse({
+            ...base,
+            dns: { provider: "none", proxied: false },
+            supplyChain: { ...base.supplyChain, sign: false },
+            cicd: {
+              provider: "bitbucket-pipelines",
+              registry: "bitbucket-packages",
+              branch: "main",
+            },
+          }),
+          "https://bitbucket.org/acme/shop.git",
+        );
+        const sops = new FakeSops();
+        await withCopy(p, sops);
+        const url = "https://bitbucket.org/acme/shop/pull-requests/7";
+        const github = new FakeGitHub();
+        const gitPlatform = {
+          getRepo: async () => ({ private: true, defaultBranch: "main" }),
+          environmentCapability: async () => ({ available: true, protectedAvailable: false }),
+          secretExists: async (_remote: unknown, name: string, o?: { environment?: string }) =>
+            name === "OPSCREW_RECOVERY_KEY" && o?.environment === "opscrew-cloud",
+          findOpenChangeRequest: async () => undefined,
+          createChangeRequest: async () => ({ number: 7, url }),
+        } as unknown as GitPlatformClient;
+        const { ctx } = context(p, sops, { services: { provision: { github, gitPlatform } } });
+        const keyOut = path.join(p.dir, "new-key.txt");
+        expect(await run(ctx, "rotate", "recovery-key", "--key-out", keyOut), ctx.errors).toBe(0);
+        expect(ctx.output).toContain(`Pull request: ${url}`);
+        expect(ctx.output).toContain("Repository settings > Deployments > opscrew-cloud");
+        expect(github.pulls).toEqual([]);
+        expect(`${ctx.output}${ctx.errors}`).not.toContain(await identityIn(keyOut));
       });
 
       it("asks for the key file in a terminal and refuses a script without --key-out", async () => {

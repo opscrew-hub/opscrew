@@ -48,7 +48,7 @@ import { closeAgain } from "../app-control/maintenance";
 import { readMaintenancePage } from "../app-control/maintenance-page";
 import type { PhaseDeps } from "../context";
 import { destroyTexts } from "../destroy/texts";
-import { requireNoGameMigration } from "../game-migrate";
+import { requireNoUnmigratedRuntimeSwitch } from "../game-migrate";
 import { requireNoOtherPause, withDeploysPausedUntilDone } from "../move/deploys";
 import { refusedBeforeChange } from "../previews/host";
 import { NOTHING_CHANGED } from "../promote/shared";
@@ -103,6 +103,11 @@ import type { SnapshotEntry, SnapshotServices } from "./types";
 
 /** How long the app may take to answer after a rebuild, and how often it is asked. */
 const HEALTH_WAIT_MS = 5 * 60_000;
+
+/** {@link HEALTH_WAIT_MS}, or the plan's `deploy.healthTimeoutSeconds` when that is longer. */
+function healthWaitMs(plan: DeployPlan): number {
+  return Math.max(HEALTH_WAIT_MS, (plan.deploy.healthTimeoutSeconds ?? 0) * 1000);
+}
 const HEALTH_INTERVAL_MS = 10_000;
 
 /**
@@ -543,7 +548,9 @@ export async function takeServerSnapshot(
 ): Promise<TakenServerSnapshot> {
   const run = await snapshotRun(deps, options.services);
   const { environment, flags } = run;
-  requireNoGameMigration(run.plan, `opscrew snapshot --server${flags}`, { flags });
+  await requireNoUnmigratedRuntimeSwitch(deps, run.plan, `opscrew snapshot --server${flags}`, {
+    flags,
+  });
   refuseServerDisk(run);
   const which = options.serverName ?? APP_SERVER;
   const stop = options.stop === true;
@@ -729,7 +736,7 @@ export async function appHealth(
       return last.status === "fail" ? undefined : true;
     },
     {
-      timeoutMs: HEALTH_WAIT_MS,
+      timeoutMs: healthWaitMs(plan),
       intervalMs: HEALTH_INTERVAL_MS,
       ...(services.sleep === undefined ? {} : { sleep: services.sleep }),
       ...(services.now === undefined ? {} : { now: services.now }),
@@ -773,7 +780,9 @@ export async function restoreServerSnapshot(
   }
   const run = await snapshotRun(deps, options.services);
   const { environment, flags } = run;
-  requireNoGameMigration(run.plan, `opscrew restore --server${flags}`, { flags });
+  await requireNoUnmigratedRuntimeSwitch(deps, run.plan, `opscrew restore --server${flags}`, {
+    flags,
+  });
   refuseServerDisk(run);
   const first = firstAppOf(run);
   if (first !== undefined) throw sharedServer(run, first, "opscrew restore --server");
@@ -966,13 +975,14 @@ export async function restoreServerSnapshot(
     for (const standby of standbys) {
       plan = await runRebuild(deps, plan, standby, rebuildSteps(deps, plan, services));
     }
-    deps.reporter.step("Checking that the app answers (up to 5 minutes)");
+    const minutes = Math.ceil(healthWaitMs(plan) / 60_000);
+    deps.reporter.step(`Checking that the app answers (up to ${minutes} minutes)`);
     const health = await appHealth(run, services);
     if (health?.status === "fail") {
       throw new OpsCrewError(
         "COMMAND_FAILED",
         deps.redactor.redact(
-          `Rebuilt the ${noun} ${server.name} from the snapshot ${id}, but the app did not answer within 5 minutes: ${health.message}`,
+          `Rebuilt the ${noun} ${server.name} from the snapshot ${id}, but the app did not answer within ${minutes} minutes: ${health.message}`,
         ),
         health.remediation === undefined ? {} : { hint: deps.redactor.redact(health.remediation) },
       );

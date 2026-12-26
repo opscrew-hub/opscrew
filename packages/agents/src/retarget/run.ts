@@ -14,7 +14,11 @@ import { refuseBesideBenchmark } from "../benchmark/refusal";
 import type { PhaseDeps } from "../context";
 import { refuseEncryptedMove } from "../crypt";
 import { commandFlags } from "../environments/choice";
-import { hasGameMigration, requireNoGameMigration } from "../game-migrate";
+import {
+  hasGameMigration,
+  requireNoGameMigration,
+  requireNoUnmigratedRuntimeSwitch,
+} from "../game-migrate";
 import { lostWritesNote, requireNoCopiesElsewhere, requireNoRemovedServers } from "../move/copies";
 import { requireNoSharedPreviews } from "../previews/host";
 import { requireNoCloudflareMove } from "../provision/guard";
@@ -42,6 +46,7 @@ import { requireNoPostgresRebuild } from "./lost-leftovers";
 import { LOST_NAME } from "./lost-refusals";
 import { changeSources, requireRestoreOptions } from "./lost-restore";
 import { cloudMoveOf, runCloudMove } from "./managed";
+import { backMoveOf, runBackMove } from "./managed-back-run";
 import { type MoveSession, moveBase, moveOf, openSession, warnUnusedApproval } from "./session";
 import { cloudProviders, placeWords, sideWords } from "./sides";
 import { runSiteMove } from "./site";
@@ -278,7 +283,7 @@ async function requireOnGitHub(deps: PhaseDeps, plan: DeployPlan): Promise<void>
  * bound to its hash; non-interactive runs stop with the hash (`pendingPlanHash`) and continue
  * with `approvePlanHash`. A site moves between Cloudflare's hosting and GitHub Pages in steps of
  * its own (`runSiteMove`); between a site and a server nothing moves. A move to a cloud's managed
- * services has its own steps too (`runCloudMove`).
+ * services has its own steps too (`runCloudMove`), and so has one from there to a server (`runBackMove`).
  */
 export async function runRetarget(
   deps: PhaseDeps,
@@ -300,10 +305,13 @@ export async function runRetarget(
       await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app),
     );
   }
+  const retargetFlags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
   if (hasGameMigration(plan)) {
-    const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
-    requireNoGameMigration(plan, `opscrew retarget${flags}`, { flags });
+    requireNoGameMigration(plan, `opscrew retarget${retargetFlags}`, { flags: retargetFlags });
   }
+  await requireNoUnmigratedRuntimeSwitch(deps, plan, `opscrew retarget${retargetFlags}`, {
+    flags: retargetFlags,
+  });
   refuseMailServer(
     plan,
     "opscrew retarget",
@@ -394,11 +402,18 @@ export async function runRetarget(
     }
     // To a cloud's managed services in steps of its own, beside the old side (feature 104).
     const cloud = await cloudMoveOf(deps, plan, options.to);
-    if (cloud !== undefined) {
-      // Its trial there runs beside the old side.
-      if (plan.retarget === undefined && plan.app.single !== undefined) throw singleWebNoMove(plan);
-      return runCloudMove(deps, plan, cloud, options);
+    // From one to a server likewise.
+    const server = cloud === undefined ? await backMoveOf(deps, plan, options.to) : undefined;
+    // The trial of either runs beside the old side.
+    if (
+      (cloud ?? server) !== undefined &&
+      plan.retarget === undefined &&
+      plan.app.single !== undefined
+    ) {
+      throw singleWebNoMove(plan);
     }
+    if (cloud !== undefined) return runCloudMove(deps, plan, cloud, options);
+    if (server !== undefined) return runBackMove(deps, plan, server, options);
     const session =
       plan.retarget === undefined
         ? await startMove(deps, plan, options)

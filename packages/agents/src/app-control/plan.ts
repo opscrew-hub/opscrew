@@ -11,12 +11,17 @@
  * - {@link appControlHash}, {@link appControlRequest}, {@link isAppControlRequest}: single-use
  *   SHA-256 hash and `remote-exec` approval binding (FR-7902–FR-7904).
  */
-import type { AppControlFacts, AppControlStep } from "@opscrew/connector-ssh-host";
+import {
+  type AppControlFacts,
+  type AppControlStep,
+  swarmStackName,
+} from "@opscrew/connector-ssh-host";
 import type { ApprovalRequest } from "@opscrew/contracts";
 import { canonicalJson, isPlanHash, listText, OpsCrewError, sha256Hex } from "@opscrew/core";
 import {
   GAME_AGENT_PROXY_SERVICE,
   GAME_AGENT_SERVICE,
+  isOwnSwarmPlan,
   processServices,
   serviceSpec,
 } from "@opscrew/iac-templates";
@@ -28,7 +33,6 @@ import {
   type DeployPlan,
   gameServerAgentOf,
   isHostingProvider,
-  isManagedCloudProvider,
   isServerlessProvider,
   poolerName,
   postgresPooler,
@@ -85,6 +89,8 @@ export interface AppControlHashInput {
     readonly stackStatus?: number;
     /** The parts whose partly changed data keeps the app from starting with the stack (#571). */
     readonly held?: readonly string[];
+    /** The account of a managed cloud that the app is in (110). */
+    readonly account?: string;
   };
   readonly service?: string;
   readonly servers: readonly {
@@ -485,7 +491,7 @@ function verbGerund(verb: AppControlVerb): "Starting" | "Stopping" | "Restarting
   return "Restarting";
 }
 
-function verbTitle(verb: AppControlVerb): "Start" | "Stop" | "Restart" {
+export function verbTitle(verb: AppControlVerb): "Start" | "Stop" | "Restart" {
   if (verb === "start") return "Start";
   if (verb === "stop") return "Stop";
   return "Restart";
@@ -510,6 +516,26 @@ export function targetRefusal(plan: DeployPlan, verb: AppControlVerb): OpsCrewEr
     return undefined;
   }
 
+  if (isOwnSwarmPlan(plan)) {
+    const services = [
+      { name: "app", copies: 1 },
+      ...processServices(plan).map((name) => ({
+        name,
+        copies: plan.processes.workers.find((worker) => worker.name === name)?.count ?? 1,
+      })),
+    ].map(({ name, copies }) => ({ copies, name: `${swarmStackName(plan.app.name)}_${name}` }));
+    const scale = (copies: (service: { copies: number }) => number) =>
+      `docker service scale ${services.map((each) => `${each.name}=${copies(each)}`).join(" ")}`;
+    const all = services.length === 1 ? "the app" : "the app with its workers and cron";
+    return refusedBeforeChange(
+      "PHASE_PRECONDITION",
+      `${gerund} the app is not available on your own Docker Swarm, nothing was changed.`,
+      verb === "restart"
+        ? `On the Swarm manager, \`${services.map(({ name }) => `docker service update --force ${name}`).join(" && ")}\` restarts ${all}.`
+        : `On the Swarm manager, \`${scale(() => 0)}\` stops ${all}, and \`${scale(({ copies }) => copies)}\` starts ${services.length === 1 ? "it" : "them"} again. (\`opscrew provision\` does more than start: it deploys the newest image, and its release command runs again.)`,
+    );
+  }
+
   if (isHostingProvider(target.provider)) {
     return refusedBeforeChange(
       "PHASE_PRECONDITION",
@@ -530,16 +556,6 @@ export function targetRefusal(plan: DeployPlan, verb: AppControlVerb): OpsCrewEr
       "PHASE_PRECONDITION",
       `${gerund} the app is not available on Cloudflare's hosting, nothing was changed.`,
       "A site there has no process to stop. To take it offline, remove its custom domain or route in Cloudflare's dashboard.",
-    );
-  }
-
-  if (isManagedCloudProvider(target.provider)) {
-    const providerLabel =
-      target.provider === "aws" ? "AWS" : target.provider === "azure" ? "Azure" : "Google Cloud";
-    return refusedBeforeChange(
-      "PHASE_PRECONDITION",
-      `${gerund} the app is not available on ${providerLabel}, nothing was changed.`,
-      "Stop or scale the app's service in the provider's console.",
     );
   }
 
@@ -576,6 +592,7 @@ export function appControlHash(input: AppControlHashInput): string {
       ...(input.target.stackId !== undefined ? { stackId: input.target.stackId } : {}),
       ...(input.target.stackStatus !== undefined ? { stackStatus: input.target.stackStatus } : {}),
       ...(input.target.held !== undefined ? { held: input.target.held } : {}),
+      ...(input.target.account !== undefined ? { account: input.target.account } : {}),
     },
     selection: input.service ?? null,
     servers: input.servers.map((server) => ({
@@ -605,7 +622,7 @@ function shortImage(image: string): string {
 
 const APP_CONTROL_TITLE_RE = /^(Start|Stop|Restart) the app [a-z0-9][a-z0-9-]* in [^\n]+$/;
 const APP_CONTROL_TAIL_RE =
-  /\n- Containers: \d+ on \d+ servers?\. This approval works once: [^\n]*\nPlan hash: ([0-9a-f]{64})$/;
+  /\n- (?:Containers: \d+ on \d+ servers?|Parts: \d+ on (?:AWS|Azure|Google Cloud))\. This approval works once: [^\n]*\nPlan hash: ([0-9a-f]{64})$/;
 
 /** Builds the `remote-exec` approval request bound to `planHash` (FR-7902, FR-7904, design 4). */
 export function appControlRequest(input: AppControlRequestInput): ApprovalRequest {

@@ -5,6 +5,7 @@ import {
   readFileSync,
   realpathSync,
   renameSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
 import { access, mkdir, readFile, writeFile } from "node:fs/promises";
@@ -338,6 +339,12 @@ export const PROJECT_ID_MARKER = "project-id";
 /** Name of the marker file inside `<homeDir>/projects/<folderId>/` recording the repository's first commit SHA. */
 export const FIRST_COMMIT_MARKER = "first-commit";
 
+/**
+ * File in the project's folder with every name that folder had since OpsCrew keeps it, one on a
+ * line, so a path recorded under one of them is still known after a rename, also by hand (#641).
+ */
+export const FOLDER_NAMES_FILE = "folder-names";
+
 /** Matches `ProjectIdSchema` in `@opscrew/connector-ssh-host` (`1-100` safe characters). */
 const PROJECT_ID_MARKER_SCHEMA = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/);
 const COMMIT_SHA_RE = /^[0-9a-f]{40,64}$/;
@@ -631,6 +638,45 @@ function writeFirstCommitMarkerIfMissing(dir: string, firstCommit: string): void
   }
 }
 
+/** The valid names in `<dir>/folder-names`; none when it is missing or can't be read. */
+function readFolderNames(dir: string): string[] {
+  try {
+    return readFileSync(path.join(dir, FOLDER_NAMES_FILE), "utf8")
+      .split(/\r?\n/)
+      .filter((name) => PROJECT_ID_MARKER_SCHEMA.safeParse(name).success);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Adds the folder's own name to `<dir>/folder-names` when it isn't there yet. The file is replaced
+ * whole, so a command that is cut off leaves the list as it was, never half a name.
+ */
+function addFolderName(dir: string): void {
+  const names = readFolderNames(dir);
+  const name = path.basename(dir);
+  if (names.includes(name)) return;
+  const file = path.join(dir, FOLDER_NAMES_FILE);
+  const next = `${file}.${process.pid}.tmp`;
+  try {
+    writeFileSync(next, `${[...names, name].join("\n")}\n`);
+    renameSync(next, file);
+  } catch (error) {
+    rmSync(next, { force: true });
+    throw error;
+  }
+}
+
+/** {@link addFolderName} where nothing depends on it yet: the next command tries again. */
+function tryAddFolderName(dir: string): void {
+  try {
+    addFolderName(dir);
+  } catch {
+    // A folder that can't be written still works as it is.
+  }
+}
+
 /** Matches the 12-hex suffix of a legacy `<slug>-<12hex>` project home folder. */
 const LEGACY_HASH_SUFFIX_RE = /^[0-9a-f]{12}$/;
 
@@ -688,6 +734,8 @@ function findOrphanedHomes(
  *   stops and names any existing homes matching the same first commit (e.g. after renaming or
  *   removing `origin`) or the same `<slug>-*` without a marker (possible earlier home of another
  *   clone), never migrating them automatically.
+ * - Lists the folder's name in its own `<home>/folder-names`, before a rename and before a stop
+ *   that asks the user for one, so a path recorded under that name is found afterwards.
  * - Limit: when a second, separate clone of a pre-upgrade repository runs first, this checkout
  *   cannot know the first clone's path; OpsCrew surfaces any unmigrated `<slug>-*` folder above
  *   so the user can rename it to the repository home manually.
@@ -753,6 +801,7 @@ export function prepareProjectHome(
         ...existingLegacy,
       ];
       if (existing.length > 1) {
+        for (const { dir } of existing) tryAddFolderName(dir);
         const listed = existing.map((c) => `${c.dir} (${c.label})`).join(", ");
         throw new OpsCrewError(
           "PHASE_PRECONDITION",
@@ -774,6 +823,7 @@ export function prepareProjectHome(
         }
         const move = options.rename ?? renameSync;
         try {
+          addFolderName(source.dir);
           move(source.dir, targetDir);
         } catch (error) {
           if (!existsSync(targetDir) || existsSync(source.dir)) {
@@ -794,6 +844,7 @@ export function prepareProjectHome(
       // same first commit (e.g. renamed/removed origin) or same slug without a marker (L2, L3).
       const orphans = findOrphanedHomes(projectsDir, projectHomeId, repo.firstCommit);
       if (orphans.length > 0) {
+        for (const { dir } of orphans) tryAddFolderName(dir);
         const listed = orphans.map((o) => `${o.dir} (${o.reason})`).join(", ");
         const first = orphans[0]?.dir ?? "<existing-home>";
         throw new OpsCrewError(
@@ -810,6 +861,7 @@ export function prepareProjectHome(
   let result: PreparedProjectHome = { projectHomeId, projectId: projectHomeId };
   if (existsSync(targetDir)) {
     const marker = readProjectIdMarker(targetDir);
+    tryAddFolderName(targetDir);
     if (repo?.firstCommit !== undefined) {
       writeFirstCommitMarkerIfMissing(targetDir, repo.firstCommit);
     }
@@ -822,6 +874,176 @@ export function prepareProjectHome(
   preparedHomeCache.set(preparedCacheKey(homeDir, absRoot), result);
   gitIdCache.set(normaliseRoot(absRoot), projectHomeId);
   return result;
+}
+
+/**
+ * How OpsCrew records a file of the project's own folder in OpsCrew's home (`deploy_key`): from that
+ * folder, whatever its name is, so a later move of the folder, another computer or WSL still finds
+ * it. No such folder exists. An OpsCrew before 0.2.18 reads it as a key file under `~/`, which it
+ * reports as missing, and records its own path again with `opscrew interview`.
+ */
+const OWN_FILE_PREFIX = "~/.opscrew/this-project/";
+
+/** What {@link currentProjectFile} and {@link recordedProjectFile} need of a project's paths. */
+export type ProjectHomePaths = Pick<ProjectPaths, "root" | "homeDir" | "projectHomeDir">;
+
+/** An absolute path's parts, whichever system wrote it. */
+interface FileParts {
+  /** The Windows drive (`c`), also for WSL's `/mnt/c`; `""` on a POSIX system. */
+  drive: string;
+  /** Written the Windows way, where names have no case. */
+  windows: boolean;
+  names: string[];
+}
+
+/** True for a folder's or file's plain name on every system: no `..`, separator or stream. */
+function isPlainName(name: string): boolean {
+  return name !== "" && name !== "." && name !== ".." && !/[\\/:\0]/.test(name);
+}
+
+/**
+ * The parts of an absolute path (`/…`, `~/…`, `C:\…`, `C:/…`); `undefined` for any other, and for
+ * one with `.` or `..` in it.
+ */
+function fileParts(file: string): FileParts | undefined {
+  const text = /^~[\\/]/.test(file) ? path.join(osHomedir(), file.slice(2)) : file;
+  const split = (rest: string, by: RegExp) => rest.split(by).filter((name) => name !== "");
+  const windows = /^([A-Za-z]):[\\/](.*)$/s.exec(text);
+  const wsl = /^\/mnt\/([a-z])\/(.*)$/s.exec(text);
+  const [, drive = "", rest = ""] = windows ?? wsl ?? ["", "", text.slice(1)];
+  if (windows === null && !/^\/(?!\/)/.test(text)) return undefined;
+  const names = split(rest, windows === null ? /\// : /[\\/]/);
+  if (names.some((name) => name === "." || name === "..")) return undefined;
+  return { drive: drive.toLowerCase(), windows: windows !== null, names };
+}
+
+/** Where a path is in a `projects` folder of OpsCrew's: {@link insideProjects}. */
+interface InsideProjects {
+  /** The project folder's name. */
+  folder: string;
+  /** The names below it. */
+  names: string[];
+  sameName: (a: string, b: string) => boolean;
+}
+
+/** Where `file` is inside `<homeDir>/projects`: the project folder's name and the names below it. */
+function insideProjects(homeDir: string, file: string): InsideProjects | undefined {
+  const base = fileParts(path.join(homeDir, "projects"));
+  const parts = fileParts(file);
+  if (base === undefined || parts === undefined || base.drive !== parts.drive) return undefined;
+  const anyCase = base.windows || parts.windows;
+  const sameName = (a: string, b: string) =>
+    anyCase ? a.toLowerCase() === b.toLowerCase() : a === b;
+  if (!base.names.every((name, i) => sameName(name, parts.names[i] ?? ""))) return undefined;
+  const [folder, ...names] = parts.names.slice(base.names.length);
+  if (folder === undefined || names.length === 0 || !names.every(isPlainName)) return undefined;
+  return { folder, names, sameName };
+}
+
+/**
+ * Where `file` is inside another OpsCrew folder, `<any folder>/.opscrew/projects`: one of another
+ * computer or user, as a recovery copy brings it. `undefined` while something exists there.
+ */
+function insideOtherProjects(file: string): InsideProjects | undefined {
+  const parts = fileParts(file);
+  if (parts === undefined) return undefined;
+  const sameName = (a: string, b: string) =>
+    parts.windows ? a.toLowerCase() === b.toLowerCase() : a === b;
+  const at = parts.names.findIndex(
+    (name, i) => sameName(name, ".opscrew") && sameName(parts.names[i + 1] ?? "", "projects"),
+  );
+  const [folder, ...names] = at === -1 ? [] : parts.names.slice(at + 2);
+  if (folder === undefined || names.length === 0 || !names.every(isPlainName)) return undefined;
+  // The same path as this system reads it: WSL has `C:\` at `/mnt/c`, and Windows the reverse.
+  const drive =
+    parts.drive === ""
+      ? ""
+      : process.platform === "win32"
+        ? `${parts.drive}:`
+        : `/mnt/${parts.drive}`;
+  if (existsSync(file) || existsSync(`${drive}/${parts.names.join("/")}`)) return undefined;
+  return { folder, names, sameName };
+}
+
+/**
+ * The names the project's folder `dir` had before: those it lists itself (`folder-names`), the one
+ * its `project-id` preserves, the one from its first commit (a repository that got its `origin`
+ * later), and the one from this checkout's path. Never a name that only looks alike.
+ */
+function formerFolderNames(root: string, dir: string): string[] {
+  const names = [legacyProjectIdFor(root), ...readFolderNames(dir)];
+  try {
+    names.push(legacyProjectIdFor(realpathSync(root)));
+  } catch {
+    // The checkout may be gone; its path still says the name.
+  }
+  try {
+    const marker = readProjectIdMarker(dir);
+    if (marker !== undefined) names.push(marker);
+  } catch {
+    // A damaged marker names nothing; `prepareProjectHome` reports it.
+  }
+  const firstCommit = readFirstCommitMarker(dir);
+  if (firstCommit !== undefined) names.push(commitProjectIdFor(firstCommit));
+  return names;
+}
+
+/** True when `file` exists and links lead it out of the folder `dir`. */
+function leadsOutOf(dir: string, file: string): boolean {
+  try {
+    const rel = path.relative(realpathSync(dir), realpathSync(file));
+    return rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Where a path OpsCrew recorded is now (#641): a file of the project's own folder in OpsCrew's home,
+ * recorded from that folder ({@link recordedProjectFile}) or as a full path into it under today's
+ * name or one it had before, is the same file in today's folder, whether or not it exists. So is
+ * one in another computer's or user's OpsCrew folder under such a name, while nothing exists at
+ * that path. Every other path comes back as it was recorded: a file of the user's elsewhere, one in
+ * another project's folder, one with `..`, and one that links would lead out of today's folder. A
+ * former name that another project's folder has now still means this project's file: its key is
+ * never taken. Changes nothing on disk.
+ */
+export function currentProjectFile(paths: ProjectHomePaths, recorded: string): string {
+  const folder = projectHomeFolderId(paths);
+  if (folder === undefined) return recorded;
+  const projects = path.join(paths.homeDir, "projects");
+  const home = path.join(projects, folder);
+  if (recorded.startsWith(OWN_FILE_PREFIX)) {
+    const names = recorded.slice(OWN_FILE_PREFIX.length).split("/");
+    return names.every(isPlainName) ? path.join(home, ...names) : recorded;
+  }
+  const here = insideProjects(paths.homeDir, recorded);
+  const inside = here ?? insideOtherProjects(recorded);
+  if (inside === undefined) return recorded;
+  const today = path.join(home, ...inside.names);
+  if (here !== undefined && inside.sameName(inside.folder, folder)) {
+    // As recorded when this system reads it so; else written by the other side of WSL.
+    return path.isAbsolute(recorded) && path.resolve(recorded) === today ? recorded : today;
+  }
+  const ours = [folder, ...formerFolderNames(paths.root, home)];
+  if (!ours.some((name) => inside.sameName(name, inside.folder))) return recorded;
+  return leadsOutOf(home, today) ? recorded : today;
+}
+
+/**
+ * How a record keeps `file` (#641): from the project's own folder when it is in it, so
+ * {@link currentProjectFile} finds it wherever that folder is; any other path as it is, and one that
+ * links lead out of the folder.
+ */
+export function recordedProjectFile(paths: ProjectHomePaths, file: string): string {
+  const folder = projectHomeFolderId(paths);
+  const inside = folder === undefined ? undefined : insideProjects(paths.homeDir, file);
+  if (folder === undefined || inside === undefined || !inside.sameName(inside.folder, folder)) {
+    return file;
+  }
+  const home = path.join(paths.homeDir, "projects", folder);
+  if (leadsOutOf(home, path.join(home, ...inside.names))) return file;
+  return `${OWN_FILE_PREFIX}${inside.names.join("/")}`;
 }
 
 /**

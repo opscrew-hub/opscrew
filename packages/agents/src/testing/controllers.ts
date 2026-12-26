@@ -34,6 +34,9 @@ function installed(plan: HostPlan, id: "crash-loop" | "autoscale") {
       recipeSha256: String(params.recipeSha256),
       bundleSha256: String(params.bundleSha256),
       nodeImage: String(params.nodeImage),
+      ...(params.healthTimeoutSeconds === undefined
+        ? {}
+        : { healthTimeoutSeconds: Number(params.healthTimeoutSeconds) }),
     },
   };
 }

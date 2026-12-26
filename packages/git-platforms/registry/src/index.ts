@@ -42,7 +42,32 @@ export interface GitPlatformWording {
     workflowFile: string;
     environment: string;
     branch: string;
+    /** The agent pool `authorisePool` lets the pipeline use. */
+    pool?: string;
   }): string;
+  /**
+   * What the approval of a stored recovery key says of who can use it, where the client's
+   * `limitRepositorySecrets` limits that; every platform whose client has it has this.
+   */
+  recoveryKeyAccess?(input: {
+    remote: GitPlatformRemote;
+    branch: string;
+    env: Record<string, string | undefined>;
+  }): string;
+  /**
+   * Where secrets that belong to no environment of the app go on a platform that can't keep them
+   * from people who can push, stored only after the user typed the repository's name.
+   */
+  sharedSecrets?: {
+    /** The deployment environment that holds them, OpsCrew's own. */
+    environment: string;
+    /** What the user accepts. */
+    consent(remote: GitPlatformRemote): string;
+    /** How to limit who can use them, where the platform can. */
+    limit: string;
+  };
+  /** Where the user replaces the stored recovery key by hand. */
+  recoveryKeyPlace?(remote: GitPlatformRemote): string;
   /**
    * Optional platform-specific security notice shown in the secrets approval prompt (e.g.
    * Bitbucket Cloud's Free/Standard branch exposure limit and Premium manual restriction steps).
@@ -50,9 +75,20 @@ export interface GitPlatformWording {
   secretsNotice?(input: { environment: string; branch: string }): string;
 }
 
+/** Bitbucket's deployment environment for secrets that belong to no environment of the app. */
+const BITBUCKET_SHARED_ENVIRONMENT = "opscrew-cloud";
+
 const bitbucketWording: GitPlatformWording = {
   secretsNotice: ({ environment, branch }) =>
     `Bitbucket Cloud security note: on Free and Standard workspaces, anyone who can push a branch can add "deployment: ${environment}" in bitbucket-pipelines.yml and read these deployment secrets. On Bitbucket Cloud Premium, restrict "${environment}" manually in Repository settings > Deployments > ${environment} > Deployment permissions (allow branch "${branch}" and Admins only).`,
+  sharedSecrets: {
+    environment: BITBUCKET_SHARED_ENVIRONMENT,
+    consent: (remote) =>
+      `Everyone who can push to ${remote.fullPath} will be able to read these secrets and, with them, this app's servers and data. Bitbucket can only limit this on Premium.`,
+    limit: `On Premium, limit it to named people in Repository settings > Deployments > ${BITBUCKET_SHARED_ENVIRONMENT} > Deployment permissions.`,
+  },
+  recoveryKeyPlace: () =>
+    `Repository settings > Deployments > ${BITBUCKET_SHARED_ENVIRONMENT}, with Secured on`,
 };
 
 const WORDING: Readonly<Record<string, GitPlatformWording>> = {

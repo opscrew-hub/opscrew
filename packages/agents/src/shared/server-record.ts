@@ -2,12 +2,15 @@ import { rename, rm } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { canonicalSshSource, isPublicAddress, MAX_SSH_SOURCES } from "@opscrew/connector-ssh-host";
 import {
+  currentProjectFile,
   ensureStateDir,
   looksLikePrivateKey,
   OpsCrewError,
   orText,
+  type ProjectHomePaths,
   type ProjectPaths,
   readTextIfExists,
+  recordedProjectFile,
   stripBom,
   writeFileAtomic,
 } from "@opscrew/core";
@@ -817,14 +820,42 @@ export async function setAsideServerAddresses(paths: ProjectPaths): Promise<stri
   return copy;
 }
 
+/** What reading `.opscrew/server.json` needs of the paths: the file, and the project's own folder. */
+export type ServerRecordPaths = Pick<ProjectPaths, "stateDir"> & ProjectHomePaths;
+
+/** `login` with its key file's path through `change`; its other fields and their order stay. */
+export function withKeyPath<T extends { keyPath?: string | undefined }>(
+  login: T,
+  change: (path: string) => string,
+): T {
+  return login.keyPath === undefined ? login : { ...login, keyPath: change(login.keyPath) };
+}
+
+/** `record` with every login's key file through `change`. */
+function withKeyPaths(record: ServerAddresses, change: (path: string) => string): ServerAddresses {
+  const next = { ...record };
+  if (next.own !== undefined) next.own = withKeyPath(next.own, change);
+  if (next.created !== undefined) next.created = withKeyPath(next.created, change);
+  if (next.adopted !== undefined) next.adopted = withKeyPath(next.adopted, change);
+  if (next.retarget?.fromOwn !== undefined) {
+    next.retarget = { ...next.retarget, fromOwn: withKeyPath(next.retarget.fromOwn, change) };
+  }
+  if (next.ownServers !== undefined) {
+    next.ownServers = Object.fromEntries(
+      Object.entries(next.ownServers).map(([name, login]) => [name, withKeyPath(login, change)]),
+    );
+  }
+  return next;
+}
+
 /**
- * Reads `.opscrew/server.json`. A missing file reads as empty (a local record that
+ * Reads `.opscrew/server.json`. A key file in the project's own folder of OpsCrew's home is the one
+ * in today's folder, also when it was recorded before OpsCrew moved that folder
+ * (`currentProjectFile`, #641). A missing file reads as empty (a local record that
  * {@link serverAddress} rebuilds from the infrastructure state); a file that cannot be read or is
  * not a valid record stops with `ARTIFACT_INVALID`, never read as empty.
  */
-export async function readServerAddresses(
-  paths: Pick<ProjectPaths, "stateDir">,
-): Promise<ServerAddresses> {
+export async function readServerAddresses(paths: ServerRecordPaths): Promise<ServerAddresses> {
   let text: string | undefined;
   try {
     text = await readTextIfExists(serverAddressesFile(paths));
@@ -844,17 +875,21 @@ export async function readServerAddresses(
     const where = issue?.path.map(String).join(".") ?? "";
     throw damaged(where === "" ? "it is not a server record" : `${where} is not valid`);
   }
-  return parsed.data;
+  return withKeyPaths(parsed.data, (path) => currentProjectFile(paths, path));
 }
 
-/** Rewrites `.opscrew/server.json` (atomically, inside the gitignored `.opscrew/`). */
+/**
+ * Rewrites `.opscrew/server.json` (atomically, inside the gitignored `.opscrew/`). A key file in the
+ * project's own folder is recorded from that folder, not by its full path (`recordedProjectFile`).
+ */
 export async function updateServerAddresses(
   paths: ProjectPaths,
   update: (current: ServerAddresses) => z.input<typeof ServerAddressesSchema>,
 ): Promise<ServerAddresses> {
   const next = ServerAddressesSchema.parse(update(await readServerAddresses(paths)));
   await ensureStateDir(paths);
-  await writeFileAtomic(serverAddressesFile(paths), `${JSON.stringify(next, null, 2)}\n`);
+  const kept = withKeyPaths(next, (path) => recordedProjectFile(paths, path));
+  await writeFileAtomic(serverAddressesFile(paths), `${JSON.stringify(kept, null, 2)}\n`);
   return next;
 }
 
@@ -873,7 +908,7 @@ export async function recordServerAddress(
  * none is recorded. A damaged file stops with `ARTIFACT_INVALID` (see {@link readServerAddresses}).
  */
 export async function readOwnServer(
-  paths: Pick<ProjectPaths, "stateDir">,
+  paths: ServerRecordPaths,
 ): Promise<OwnServerConnection | undefined> {
   return (await readServerAddresses(paths)).own;
 }
@@ -894,7 +929,7 @@ export async function recordOwnServer(
  * `ARTIFACT_INVALID` (see {@link readServerAddresses}).
  */
 export async function readCreatedServer(
-  paths: Pick<ProjectPaths, "stateDir">,
+  paths: ServerRecordPaths,
 ): Promise<CreatedServer | undefined> {
   return (await readServerAddresses(paths)).created;
 }
@@ -914,7 +949,7 @@ export async function recordCreatedServer(
  * damaged file stops with `ARTIFACT_INVALID` (see {@link readServerAddresses}).
  */
 export async function readAdoptedServer(
-  paths: Pick<ProjectPaths, "stateDir">,
+  paths: ServerRecordPaths,
 ): Promise<AdoptedServer | undefined> {
   return (await readServerAddresses(paths)).adopted;
 }
@@ -935,7 +970,7 @@ export async function recordAdoptedServer(
  * {@link readServerAddresses}).
  */
 export async function readPortainerConnection(
-  paths: Pick<ProjectPaths, "stateDir">,
+  paths: ServerRecordPaths,
 ): Promise<PortainerConnection | undefined> {
   return (await readServerAddresses(paths)).portainer;
 }
@@ -1023,7 +1058,7 @@ export async function restoreOldConnection(
  * `undefined` when none is set aside. A damaged file stops with `ARTIFACT_INVALID`.
  */
 export async function readOldOwnServer(
-  paths: Pick<ProjectPaths, "stateDir">,
+  paths: ServerRecordPaths,
 ): Promise<OwnServerConnection | undefined> {
   return (await readServerAddresses(paths)).retarget?.fromOwn;
 }

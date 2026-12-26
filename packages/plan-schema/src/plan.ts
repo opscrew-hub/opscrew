@@ -4,7 +4,7 @@ import { z } from "zod";
 import { AppKeySchema, infraDirFor, workflowPathFor } from "./apps";
 import { AwsTargetSchema, isAwsGravitonInstanceType } from "./aws";
 import { AzureTargetSchema } from "./azure";
-import { CapAddSchema, CompanionsSchema, checkCompanions } from "./companions";
+import { AppDependsOnSchema, CapAddSchema, CompanionsSchema, checkCompanions } from "./companions";
 import { COMPILED_BUILD_FIELDS, compiledBuildIssues } from "./compiled-runtime";
 import {
   APP_SERVER,
@@ -67,6 +67,7 @@ import { AbsolutePathSchema } from "./facts";
 import {
   checkLinuxGsmPublicPorts,
   checkLinuxGsmRconPort,
+  GameServerRuntimeSchema,
   GameServerSchema,
   gameServerAgentOf,
   linuxGsmOf,
@@ -74,7 +75,7 @@ import {
 import { GcpTargetSchema } from "./gcp";
 import { GiteaSchema, giteaOf } from "./gitea";
 import { HeadscaleSchema, headscaleOf } from "./headscale";
-import { checkHealthCheck, HealthCheckSchema } from "./health-check";
+import { checkHealthCheck, HealthCheckSchema, HealthTimeoutSecondsSchema } from "./health-check";
 import { checkHome } from "./home";
 import { JS_BUILD_FIELDS, jsBuildIssues } from "./js-runtime";
 import { checkMailServer, MailServerSchema } from "./mail-server";
@@ -101,10 +102,11 @@ import {
 } from "./public-ports";
 import { PYTHON_BUILD_FIELDS, pythonBuildIssues } from "./python-runtime";
 import { RUBY_BUILD_FIELDS, rubyBuildIssues } from "./ruby-runtime";
+import { RunnerLabelsSchema } from "./runner-labels";
 import { checkServiceVariablesUnique, serviceVariableEntries } from "./service-variables";
 import { checkSingleWeb, SingleWebSchema } from "./single-web";
 import { StorageServerSchema } from "./storage-server";
-import { hasLocalStorage, storageDirsOverlap, storageVolumesOf } from "./storage-volumes";
+import { storageDirsOverlap, storageVolumeSnapshotOf, storageVolumesOf } from "./storage-volumes";
 import { TuningSchema, tuningIssues } from "./tuning";
 
 /** Services that conflict with a self-hosted Postgres container. */
@@ -2683,6 +2685,13 @@ export const DeploySettingsSchema = z.strictObject({
    * services, outside Portainer (read it with `snapshotStopOf`).
    */
   snapshotStop: z.array(ComponentNameSchema).optional(),
+  /**
+   * The longest a new copy may take to answer its health check, in seconds, wherever one is waited
+   * for: a deploy, a rollback, a canary, a copy the autoscaler adds, a restore drill (#617). Absent:
+   * 60, or 120 for a PHP app. With `app.healthCheck` of kind `linuxgsm`, the longest the game may be
+   * down while LinuxGSM installs and updates nothing (#650), 120 when absent.
+   */
+  healthTimeoutSeconds: HealthTimeoutSecondsSchema.optional(),
 });
 
 /** How many versions' snapshots stay on the server: `deploy.keepSnapshots`, or 3. */
@@ -2937,7 +2946,8 @@ export function snapshotsByDefault(plan: Pick<DeployPlan, "environment">): boole
  * True when each release snapshots the app's data: on a cloud server, the user's own server, this
  * computer or the user's Portainer, outside a preview environment, with `deploy.snapshots` true or
  * absent ({@link snapshotsByDefault}), and something a release snapshot copies, on the
- * app's server or an extra one: the `sqlite` or kept-files volume, an enabled service of the
+ * app's server or an extra one: the `sqlite` or kept-files volume, a `storage.volumes` folder not set to
+ * `none`, an enabled service of the
  * {@link ONLINE_SNAPSHOT_KINDS}, or one of a stop-only kind {@link snapshotStopOf} names.
  */
 export function snapshotsOn(
@@ -2952,7 +2962,11 @@ export function snapshotsOn(
       service.enabled &&
       (ONLINE_SNAPSHOT_KINDS.some((kind) => kind === service.kind) || stop.includes(service.name)),
   );
-  if (!copied && !hasLocalStorage(plan)) {
+  const folders =
+    plan.storage?.sqlite !== undefined ||
+    plan.storage?.files !== undefined ||
+    storageVolumesOf(plan).some((volume) => storageVolumeSnapshotOf(volume) !== "none");
+  if (!copied && !folders) {
     return false;
   }
   return plan.deploy.snapshots ?? snapshotsByDefault(plan);
@@ -2978,6 +2992,10 @@ export const RetargetSchema = z.strictObject({
       PortainerTargetSchema,
       CloudflareWorkersTargetSchema,
       GithubPagesTargetSchema,
+      // A move back to a server (feature 104).
+      AwsTargetSchema,
+      AzureTargetSchema,
+      GcpTargetSchema,
     ]),
     deploy: DeploySettingsSchema.prefault({}),
     build: AppBuildSchema.optional(),
@@ -2997,8 +3015,8 @@ export const RetargetSchema = z.strictObject({
     /** `tuning` before the move, which `--abort` gives back: what the old server needed stays there. */
     tuning: TuningSchema.optional(),
     /**
-     * In a move to AWS, Azure or Google Cloud, which changes more of the plan than its target: the
-     * whole plan of the old side. `--abort` gives it back, and `--finish` removes the old side by
+     * In a move to or from AWS, Azure or Google Cloud, which changes more of the plan than its
+     * target: the whole plan of the old side. `--abort` gives it back, and `--finish` removes the old side by
      * it. Whatever reads it parses it as a plan (`planOfOldSide`).
      */
     plan: z.record(z.string(), z.unknown()).optional(),
@@ -3236,6 +3254,14 @@ const DeployPlanFieldsSchema = z.strictObject({
      */
     releaseCommand: CommandLineSchema.optional(),
     /**
+     * The companions the release command needs (#617): these, and what they depend on, are up and
+     * healthy before it runs, started when they are missing or stopped. A changed one is still
+     * replaced after the release command. Absent: the companions start after it, as before.
+     */
+    dependsOn: AppDependsOnSchema.optional().describe(
+      "Companions that are up and healthy before the release command runs.",
+    ),
+    /**
      * How a rollback undoes the newer version's migrations: the tool, and its commands that print
      * the applied migrations and undo them. Requires `releaseCommand`.
      */
@@ -3390,6 +3416,12 @@ const DeployPlanFieldsSchema = z.strictObject({
      * no Microsoft-hosted agents); absent runs on `ubuntu-latest`. OpsCrew registers no agent.
      */
     pool: z.string().min(1).optional(),
+    /**
+     * Bitbucket Pipelines only, in a private repository: the labels the user gave their own Linux
+     * Docker runner, which then runs every step; absent runs on Bitbucket's own machines. OpsCrew
+     * registers no runner.
+     */
+    runnerLabels: RunnerLabelsSchema.optional(),
     /** Deploys run on pushes to this branch. */
     branch: z.string().min(1).default("main"),
     /** A `deploy-<UTC time>` tag on the commit after each healthy deploy. */
@@ -3531,6 +3563,14 @@ const DeployPlanFieldsSchema = z.strictObject({
       provisionedPlanSha256: PlanHashSchema.optional(),
       /** The OpsCrew version of that provision, which `provisionedPlanSha256` includes. */
       provisionedBy: z.string().min(1).optional(),
+      /**
+       * Which game runtime currently runs on the server (`"docker"` or `"linuxgsm"`, issue #632).
+       * Written only for a game (`plan.gameServer !== undefined`) by `opscrew provision`,
+       * `opscrew game migrate` when the runtime changes, `--finish`, and `--abort`, and cleared by
+       * `opscrew destroy`. Excluded from `provisionedPlanSha256`; absent on plans from 0.2.17 or
+       * older.
+       */
+      gameRuntime: GameServerRuntimeSchema.optional(),
       lastApplyAt: IsoDateTimeSchema.optional(),
       /**
        * Whom the last successful apply opened ports 80 and 443 of the server OpsCrew created to:
@@ -3844,6 +3884,7 @@ const DeployPlanObjectSchema = DeployPlanFieldsSchema.superRefine((plan, ctx) =>
   checkCicd(plan, ctx);
   checkDatabaseRollback(plan, ctx);
   checkSnapshots(plan, ctx);
+  checkHealthTimeout(plan, ctx);
   checkEnvironmentProtection(plan, ctx);
   checkDataEncryption(plan, ctx);
   for (const { path, message } of tuningIssues(plan)) {
@@ -4009,7 +4050,8 @@ const AZURE_PIPELINES_REGISTRY_HOSTS = {
 
 /**
  * CI/CD provider rules: `cicd.registry` matches `cicd.provider` (Azure Pipelines pushes to the
- * user's registry, `checkAzurePipelines`), `cicd.pool` is Azure Pipelines' alone, and non-GitHub
+ * user's registry, `checkAzurePipelines`), `cicd.pool` is Azure Pipelines' alone,
+ * `cicd.runnerLabels` Bitbucket's, and non-GitHub
  * CI/CD providers target only cloud VPS and own-server deployments until other targets have
  * matching pipelines. `cicd.skipPaths` needs a push path filter: none on GitLab, Azure or
  * Bitbucket pipelines, or in a managed cloud service's deploy workflow (one rule for every managed
@@ -4019,6 +4061,14 @@ const AZURE_PIPELINES_REGISTRY_HOSTS = {
 function checkCicd(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
   const { provider, registry } = plan.cicd;
   const skips = (plan.cicd.skipPaths?.length ?? 0) > 0;
+  if (plan.cicd.runnerLabels !== undefined && provider !== "bitbucket-pipelines") {
+    ctx.addIssue({
+      code: "custom",
+      path: ["cicd", "runnerLabels"],
+      message:
+        'is only for cicd.provider "bitbucket-pipelines": the labels of your own Bitbucket runner; remove cicd.runnerLabels',
+    });
+  }
   if (provider === "azure-pipelines") {
     checkAzurePipelines(plan, ctx);
   } else if (provider === "bitbucket-pipelines") {
@@ -4232,7 +4282,7 @@ function checkBitbucketPipelines(plan: DeployPlanFields, ctx: z.RefinementCtx): 
   if (plan.environment !== undefined && plan.environment.runner !== "github") {
     issue(
       ["environment", "runner"],
-      'must be "github" (Bitbucket-hosted Pipelines runners) with cicd.provider "bitbucket-pipelines" in v1: self-hosted runners (runner: server or runner: host) are not built for Bitbucket yet; set environment.runner to "github", or remove it',
+      'must be "github" (the pipeline\'s own machines) with cicd.provider "bitbucket-pipelines": OpsCrew installs no Bitbucket runner; set environment.runner to "github", or remove it. To deploy from a runner you already have, name its labels in cicd.runnerLabels',
     );
   }
 }
@@ -4311,6 +4361,26 @@ function checkDatabaseRollback(plan: DeployPlanFields, ctx: z.RefinementCtx): vo
   }
 }
 
+/** `deploy.healthTimeoutSeconds` only where OpsCrew waits for a new copy's health check. */
+function checkHealthTimeout(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
+  if (plan.deploy.healthTimeoutSeconds === undefined) return;
+  const { provider } = plan.target;
+  const where =
+    plan.mailServer !== undefined
+      ? "a mail server, which OpsCrew starts with mailcow's own files"
+      : plan.gameServer?.runtime === "linuxgsm"
+        ? "a game server on bare metal, which has no container to wait for"
+        : onOneServer(provider) || provider === "localhost" || provider === "portainer"
+          ? undefined
+          : `${targetName(provider)}, which has its own time for a new version to start`;
+  if (where === undefined) return;
+  ctx.addIssue({
+    code: "custom",
+    path: ["deploy", "healthTimeoutSeconds"],
+    message: `has no effect on ${where}; remove deploy.healthTimeoutSeconds`,
+  });
+}
+
 /**
  * The services a snapshot stops are the plan's, turned on, of the stop-only kinds. Scheduled
  * snapshots run on a server or a Portainer (which stops none: the stack has no Docker socket), not
@@ -4356,6 +4426,23 @@ function checkSnapshots(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
         message: `must be empty on a Portainer target: stopping a service needs Docker on the host, which the stack has no access to; snapshot those services by hand with opscrew snapshot, and remove ${path.join(".")}`,
       });
     }
+  }
+  const swarm =
+    (plan.target.provider === "own" || plan.target.provider === "portainer") &&
+    plan.target.swarm === true;
+  for (const [index, volume] of storageVolumesOf(plan).entries()) {
+    if (volume.snapshot !== "stopped") continue;
+    const refused = swarm
+      ? 'can\'t be "stopped" on a Docker Swarm: OpsCrew takes no snapshots there; use "none", or remove it'
+      : plan.target.provider === "portainer"
+        ? 'can\'t be "stopped" on a Portainer target: stopping the app for a copy needs Docker on the host, which the stack has no access to; use "none" and back the folder up yourself, or choose a server target'
+        : undefined;
+    if (refused === undefined) continue;
+    ctx.addIssue({
+      code: "custom",
+      path: ["storage", "volumes", index, "snapshot"],
+      message: refused,
+    });
   }
   const { snapshots } = plan;
   if (snapshots === undefined) return;

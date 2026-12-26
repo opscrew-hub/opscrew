@@ -813,7 +813,7 @@ async function checkOwnServerLogin(deps: PhaseDeps, choice: ServerChoice): Promi
     };
   }
   try {
-    await requireOwnServerKey(connection, deps.env);
+    await requireOwnServerKey(connection, deps.env, undefined, undefined, deps.paths);
   } catch (error) {
     if (!isUserFacingError(error)) throw error;
     return failFrom(error);

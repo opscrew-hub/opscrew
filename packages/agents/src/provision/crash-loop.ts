@@ -91,7 +91,7 @@ export function crashLoopApprovalDetails(
 
 /** Converts a plan's `scaling.crashLoopRollback` into {@link DesiredCrashLoop} for `planHost`/`planCrashLoop`. */
 export function desiredCrashLoopOf(
-  plan: Pick<DeployPlan, "scaling">,
+  plan: Pick<DeployPlan, "scaling" | "deploy">,
   options: { timerIntervalSec?: number; nodeImage?: string } = {},
 ): DesiredCrashLoop | undefined {
   const policy = plan.scaling?.crashLoopRollback;
@@ -103,6 +103,9 @@ export function desiredCrashLoopOf(
     observationWindowSeconds: policy.observationWindowSeconds,
     previousReleaseSource: policy.previousReleaseSource,
     timerIntervalSec: options.timerIntervalSec ?? CRASH_LOOP_DEFAULT_TIMER_INTERVAL_SEC,
+    ...(plan.deploy.healthTimeoutSeconds === undefined
+      ? {}
+      : { healthTimeoutSeconds: plan.deploy.healthTimeoutSeconds }),
     nodeImage: options.nodeImage ?? IMAGES.nodeAlpine.ref,
   };
 }

@@ -13,19 +13,23 @@ import {
 } from "@opscrew/connector-ssh-host";
 import type { CommandResult } from "@opscrew/contracts";
 import { listText, OpsCrewError, upperFirst } from "@opscrew/core";
+import { gitPlatformByCicdProvider } from "@opscrew/git-platforms";
 import {
   APP_SERVER,
   type DeployPlan,
   isMeshOnlyNetwork,
   networkMemberAddress,
+  ownMachineField,
   readArtifact,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
+import { requireSteamLogin } from "../game-steam/login";
 import { publicSshHostPlan, readNetwork } from "../network";
 import { refusedBeforeChange, requireNoSharedPreviews } from "../previews/host";
 import { runProvision } from "../provision/run";
 import type { ProvisionOptions, ProvisionResult } from "../provision/types";
+import { pipelinePlace } from "../runners/words";
 import {
   closedPlan,
   type HostPlanOutcome,
@@ -142,11 +146,17 @@ async function missingConditions(
   const missing: Missing[] = [];
   const environment = deps.paths.environment;
   const runner = plan.environment?.runner ?? "github";
-  if (runner !== "server" && runner !== "local") {
+  if (runner === "github" && ownMachineField(plan.cicd.provider) !== undefined) {
+    const { displayName } = gitPlatformByCicdProvider(plan.cicd.provider);
+    missing.push({
+      condition: `the deploys run on ${pipelinePlace(plan.cicd)}, outside the private network, and reach the servers over public SSH`,
+      fix: `Keep public SSH open while the repository is on ${displayName}, since OpsCrew installs no runner there, or move the repository to a Git host where it does (GitHub, GitLab, Forgejo or Gitea).`,
+    });
+  } else if (runner !== "server" && runner !== "local") {
     missing.push({
       condition:
         runner === "github"
-          ? "the deploys run on GitHub's machines, outside the private network, and reach the servers over public SSH"
+          ? `the deploys run on ${pipelinePlace(plan.cicd)}, outside the private network, and reach the servers over public SSH`
           : "the deploys run on a runner machine outside the private network, and reach the servers over public SSH",
       fix: `Run them on the server's own runner: \`opscrew env set ${environment} --runner server\`, then \`opscrew provision\`.`,
     });
@@ -446,6 +456,8 @@ export async function closePublicSsh(
   const plan = await readArtifact("plan", deps.paths.files.plan);
   requireServers(plan, "opscrew secure --close-public-ssh");
   const command = await commandOf(deps, "--close-public-ssh");
+  // Provision runs after the first change here, and stops without a native game's Steam login (#636).
+  await requireSteamLogin(deps, plan);
   // A second app's server is its first app's, and its deploys reach it over public SSH (FR-3011).
   const first = plan.target.provider === "own" ? plan.target.shares?.app : undefined;
   if (first !== undefined) {
@@ -543,6 +555,8 @@ export async function openPublicSsh(
     const provision = await provisionStep(deps, options, finish, privately);
     return { open: true, provision, hostPlanHashes: [], hostApplied: false };
   }
+  // Provision runs after the servers' own plans, and stops without a native game's Steam login (#636).
+  await requireSteamLogin(deps, plan);
   const command = await commandOf(deps, "--open-public-ssh");
   const open = reopenedPlan(plan);
   const reach = await openingReach(deps, plan, open, command);
