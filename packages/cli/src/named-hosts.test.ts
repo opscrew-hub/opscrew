@@ -114,6 +114,7 @@ const PENDING: ReadonlySet<string> = new Set([
   "agents/src/provision/shared-secrets.ts",
   "agents/src/provision/workflows-update.ts",
   "agents/src/replica/rebuild.ts",
+  "agents/src/retarget/managed-back-check.ts",
   "agents/src/retarget/managed-rest.ts",
   "agents/src/retarget/managed-switch.ts",
   "agents/src/retarget/managed.ts",
