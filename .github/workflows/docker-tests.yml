@@ -82,6 +82,8 @@ jobs:
       - name: The chosen tests
         env:
           OPSCREW_DOCKER_TESTS: "1"
+          # Tests that download Terraform providers and validate the rendered files; no cloud account.
+          OPSCREW_IT: "1"
           PACKAGE: ${{ inputs.package }}
           FILES: ${{ inputs.files }}
           EXAMPLES: ${{ inputs.examples }}
