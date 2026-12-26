@@ -251,8 +251,6 @@ describe.each(MANAGED_CLOUDS)("env remove and app remove on %s", (id) => {
       hint: expect.stringContaining("opscrew destroy --env staging"),
     });
     const app = await second({ app: "worker" });
-    const record = join(app.deps.paths.artefactsDir, "app.yaml");
-    await writeArtifact("app", record, { schemaVersion: 1, dir: "worker" });
     await expect(removeApp(app.deps)).rejects.toThrow(/The app worker is deployed/);
     expect((await listApps(app.deps.paths)).map((one) => one.deployed)).toEqual([true, true]);
   });

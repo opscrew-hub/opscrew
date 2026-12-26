@@ -246,6 +246,12 @@ describe("the secrets' whole names (#642)", () => {
     });
   }
   const FIRST = { environment: "prod" };
+  /** The record `opscrew app add` writes for the app `key`. */
+  const added = (root: string, key: string) =>
+    writeArtifact("app", join(root, "opscrew", "apps", key, "app.yaml"), {
+      schemaVersion: 1,
+      dir: "sites/docs",
+    });
 
   it.each(["forgejo", "github"] as const)(
     "refuses the app game beside a first app with a game server on %s, in either order",
@@ -268,10 +274,7 @@ describe("the secrets' whole names (#642)", () => {
 
       // The app game is there first (added by an earlier OpsCrew): the first app's design.
       const other = await twoSites();
-      await writeArtifact("app", join(other, "opscrew", "apps", "game", "app.yaml"), {
-        schemaVersion: 1,
-        dir: "sites/docs",
-      });
+      await added(other, "game");
       const paths = resolveProjectPaths(other, { env: {} });
       const design = await failure(
         requireUniqueNames(paths, { ...FIRST, plan: gamePlan(host) }, "Another key."),
@@ -309,6 +312,7 @@ describe("the secrets' whole names (#642)", () => {
       await requireUniqueNames(paths, { app: key, environment: "prod" }, "unused");
     }
     // `docs`'s staging and the app docs-staging: one prefix, refused as before.
+    await added(root, "docs");
     await writePlan(root, appPlan("docs", "staging"), "docs", "staging");
     const paths = resolveProjectPaths(root, { env: {}, app: "docs-staging" });
     const clash = await failure(
@@ -325,6 +329,7 @@ describe("the secrets' whole names (#642)", () => {
       deployment: { ...designed.deployment, lastApplyAt: "2026-10-11T11:00:00.000Z" },
     };
     const paths = resolveProjectPaths(root, { env: { OPSCREW_HOME: join(root, ".home") } });
+    await added(root, "server-data");
     await writePlan(root, appPlan("server-data"), "server-data");
     // `data` was just written into plan.yaml: none of the secrets stored so far names it.
     await writePlan(root, deployed);

@@ -79,7 +79,7 @@ describe("a deploy secret two apps would both store", () => {
       { api: github, ...REPO, defaultBranch: "main" },
       {
         ...apart.own,
-        environment: { ...apart.own.environment, secrets: "environment" },
+        environment: { deploySource: { from: "main" }, secrets: "environment" },
       } as DeployPlan,
       SECRETS,
       [],
@@ -144,11 +144,24 @@ describe("a deploy secret two apps would both store", () => {
     expect(stored).toEqual([]);
     expect(forgejo.handler.requests).toEqual([]);
 
-    const gitlab = await world({ cicd: { provider: "gitlab-ci", registry: "gitlab-registry" } });
-    await setPlatformDeploySecrets(gitlab.deps, platform("gitlab", stored), gitlab.own, {
-      environment: gitlabEnvironmentName(gitlab.own),
-      secrets: SECRETS,
-    });
+    // GitLab's pipeline deploys to no extra server yet, so the first app's record says it all.
+    const { deps, paths, own } = await world({ cicd });
+    const store = () =>
+      setPlatformDeploySecrets(deps, platform("gitlab", stored), own, {
+        environment: gitlabEnvironmentName(own),
+        secrets: SECRETS,
+      });
+    await mkdir(dirname(paths.files.deploySecrets), { recursive: true });
+    const recordIn = (environment: string) =>
+      writeFile(
+        paths.files.deploySecrets,
+        JSON.stringify({ repo: "acme/shop", names: [NAME], environment }),
+      );
+    await recordIn("server-data-production");
+    await expect(store()).rejects.toThrow(MESSAGE);
+    expect(stored).toEqual([]);
+    await recordIn("production");
+    await store();
     expect(stored).toEqual([`${NAME}@server-data-production`]);
   });
 });
