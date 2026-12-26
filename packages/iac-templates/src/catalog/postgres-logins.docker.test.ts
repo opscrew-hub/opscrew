@@ -12,7 +12,8 @@
  * - the loads of a dump: in place, into a drill's copy, into a move's new side, and the refusal
  *   without the logins;
  * - the same loads of a database whose runtime login made objects of its own, of every kind and with
- *   names that hold quotes, spaces, line breaks and SQL: each comes back with its owner and rights.
+ *   names that hold quotes, spaces, line breaks and SQL: each comes back with its owner and rights;
+ * - the same loads of a database with settings of its own and of each login's, and a connection limit.
  *
  * It needs Docker, so it runs only with OPSCREW_DOCKER_TESTS=1. The run removes every container
  * it started with its volume, and the images it pulled.
@@ -24,10 +25,12 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { docker, hasImage } from "../__fixtures__/docker";
 import { IMAGES } from "../pins";
 import { skipReason } from "../workflow/__fixtures__/sh";
+import { databaseCount } from "../workflow/snapshots";
 import {
   loginPassword,
   loginsCheck,
   loginsLoad,
+  loginsLoadNotes,
   loginsSetup,
   OWNER_PASSWORD_ENV,
   POSTGRES_OWNER,
@@ -512,6 +515,54 @@ function lentNothing(db: Database): void {
       "SELECT count(*) FROM pg_auth_members WHERE member IN ('app_owner'::regrole, 'app_runtime'::regrole); SELECT rolname FROM pg_roles WHERE rolinherit AND rolname LIKE 'app\\_%';",
     ),
   ).toBe("0");
+}
+
+/** A setting's value the runtime login chose, to look like SQL, psql's commands and shell. */
+const ODD_VALUE = [
+  "x'",
+  "\\! touch /tmp/opscrew-setting",
+  "\\connect - app",
+  "RESET ROLE; ALTER ROLE app_runtime SUPERUSER; --",
+  "ALTER DATABASE app SET work_mem TO '1GB';",
+  "ALTER DATABASE app CONNECTION LIMIT = 1;",
+  '$(touch /tmp/opscrew-setting) `touch /tmp/opscrew-setting` :limit "',
+].join("\n");
+/** `text` as an SQL string with its backslashes and line breaks escaped. */
+const escaped = (text: string) =>
+  `E${literal(text.replaceAll("\\", "\\\\").replaceAll("\n", "\\n"))}`;
+
+/** The settings the owner's migrations make: the database's, which every login gets, and its own. */
+const OWNER_SETTINGS = [
+  "ALTER DATABASE app SET timezone = 'Europe/Belgrade';",
+  `ALTER DATABASE app SET search_path = public, "it's odd", shop;`,
+  "ALTER DATABASE app SET statement_timeout = '9min';",
+  "ALTER ROLE app_owner IN DATABASE app SET lock_timeout = '7s';",
+  "ALTER DATABASE app CONNECTION LIMIT 40;",
+];
+/** The runtime login's own, some of which would stop a session of the load's or a snapshot's. */
+const RUNTIME_SETTINGS = [
+  `ALTER ROLE app_runtime IN DATABASE app SET application_name = ${escaped(ODD_VALUE)};`,
+  "ALTER ROLE app_runtime IN DATABASE app SET search_path = nowhere, pg_catalog;",
+  "ALTER ROLE app_runtime IN DATABASE app SET role = 'app_runtime';",
+  "ALTER ROLE app_runtime IN DATABASE app SET default_transaction_read_only = on;",
+  "ALTER ROLE app_runtime IN DATABASE app SET statement_timeout = '1ms';",
+];
+/** What only the superuser may set, or a login the load can't log in as. */
+const OTHER_SETTINGS = [
+  "ALTER DATABASE app SET session_replication_role = 'replica';",
+  "ALTER DATABASE app SET app.tenant = 'opscrew-value';",
+  "ALTER ROLE app_runtime IN DATABASE app SET log_min_messages = 'error';",
+  "ALTER ROLE reader IN DATABASE app SET work_mem = '5MB';",
+];
+/** The message about them, in the dump's order: the database's first, then the logins'. */
+const LEFT_OUT = /^OpsCrew left out of the database in PostgreSQL db: the settings (.+?\))\. /m;
+
+/** The settings in the database, whose they are, and its connection limit. */
+function settings(db: Database): string {
+  return db.sql(
+    "SELECT coalesce(r.rolname, '-'), quote_literal(c) FROM pg_db_role_setting s JOIN pg_database d ON d.oid = s.setdatabase LEFT JOIN pg_roles r ON r.oid = s.setrole, unnest(s.setconfig) c WHERE d.datname = 'app' ORDER BY 1, 2; SELECT datconnlimit FROM pg_database WHERE datname = 'app';",
+    "postgres",
+  );
 }
 
 const ROW_COUNTS =
@@ -1045,6 +1096,7 @@ describe.skipIf(reason !== undefined).each(VERSIONS)(
         copyDump(copy, "/tmp/reader.dump");
         const result = copy.load(loginsLoad({ host: "db", file: "/tmp/reader.dump", setup: true }));
         expect(result.output).toContain("rights on the database itself");
+        expect(loginsLoadNotes(result.output)).toEqual([result.output.trim()]);
         same(copy, { ...result, output: "" });
         // Where the login is, it keeps its right.
         const again = db.load(loginsLoad({ host: "db", file: "/tmp/reader.dump", setup: true }));
@@ -1082,6 +1134,151 @@ describe.skipIf(reason !== undefined).each(VERSIONS)(
       it("load again after a load that was cut off before it took its loan back", () => {
         copy.sql("ALTER ROLE app_owner INHERIT; GRANT app_runtime TO app_owner;");
         same(copy, copy.load(loginsLoad({ host: "db", file: "/tmp/own.dump", setup: true })));
+      });
+    });
+
+    describe("settings on the database", { timeout: HOOK_MS }, () => {
+      const db = new Database(image, `${version}-set`);
+      const copy = new Database(image, `${version}-set-copy`);
+      const count = databaseCount({
+        name: "db",
+        kind: "postgres",
+        file: "db.dump",
+        online: true,
+        logins: true,
+      });
+
+      /** Dumps the source as a snapshot does, and copies the file into the copy's container. */
+      function dump(from: Database, file: string): void {
+        expect(from.load(`pg_dump -h db -U app -Fc -f ${file} app`).output).toBe("");
+        if (from !== db) return;
+        const read = spawnSync("docker", ["exec", db.name, "cat", file], { env: dockerEnv() });
+        const put = spawnSync("docker", ["exec", "-i", copy.name, "sh", "-c", `cat > ${file}`], {
+          env: dockerEnv(),
+          input: read.stdout,
+        });
+        expect([read.status, put.status]).toEqual([0, 0]);
+      }
+
+      beforeAll(async () => {
+        await Promise.all([db.start(), copy.start()]);
+        expect(db.sh(loginsSetup("db")).output).toBe("");
+        expect(db.owner("CREATE TABLE t (id serial, v text);").output).toBe("");
+      }, HOOK_MS);
+
+      it("come back with the rights of the login that may make them", () => {
+        expect(db.owner(OWNER_SETTINGS.join("\n")).output).toBe("");
+        // One session: the next one already has them.
+        expect(db.runtime(RUNTIME_SETTINGS.join("\n")).output).toBe("");
+        const before = settings(db);
+        expect(before.split("\n")).toHaveLength(
+          OWNER_SETTINGS.length + RUNTIME_SETTINGS.length + ODD_VALUE.split("\n").length - 1,
+        );
+        expect(before.endsWith("\n40")).toBe(true);
+        dump(db, "/tmp/set.dump");
+        for (const [target, setup] of [
+          [db, true],
+          [copy, true],
+          // Again over what the last load gave back, with the logins there already.
+          [copy, false],
+        ] as const) {
+          const result = target.load(loginsLoad({ host: "db", file: "/tmp/set.dump", setup }));
+          expect(result.output).toBe("");
+          expect(result.status).toBe(0);
+          expect(settings(target)).toBe(before);
+          expect(target.checks()).toBe(true);
+          lentNothing(target);
+          // No value ran as a command.
+          expect(target.sh("test ! -e /tmp/opscrew-setting").status).toBe(0);
+          expect(target.sql("SELECT rolsuper FROM pg_roles WHERE rolname = 'app_runtime';")).toBe(
+            "f",
+          );
+        }
+      });
+
+      it("of the runtime login's change no other login's sessions", () => {
+        const read =
+          "SELECT current_user, current_setting('search_path'), current_setting('statement_timeout'), current_setting('default_transaction_read_only'), current_setting('application_name');";
+        const own = `public, "it's odd", shop|9min|off|psql`;
+        expect(copy.sql(read)).toBe(`app|${own}`);
+        expect(copy.owner(read).output).toBe(`app_owner|${own}\n`);
+        // The next snapshot, the setup and a load of that snapshot.
+        const before = settings(copy);
+        dump(copy, "/tmp/next.dump");
+        expect(copy.sh(loginsSetup("db")).output).toBe("");
+        const again = copy.load(loginsLoad({ host: "db", file: "/tmp/next.dump", setup: true }));
+        expect(again.output).toBe("");
+        expect(again.status).toBe(0);
+        expect(settings(copy)).toBe(before);
+      });
+
+      it("that only the superuser may make, or of another login, are left out and named", () => {
+        const before = settings(db);
+        db.sql(`CREATE ROLE reader LOGIN;\n${OTHER_SETTINGS.join("\n")}`);
+        dump(db, "/tmp/other.dump");
+        for (const target of [db, copy]) {
+          const result = target.load(
+            loginsLoad({ host: "db", file: "/tmp/other.dump", setup: true, strict: true }),
+          );
+          expect(result.status, result.output).toBe(0);
+          expect(settings(target)).toBe(before);
+          const said = LEFT_OUT.exec(result.output)?.[1]?.split(", ") ?? [];
+          expect(new Set(said)).toEqual(
+            new Set([
+              "session_replication_role (every login)",
+              "app.tenant (every login)",
+              "log_min_messages (app_runtime)",
+              "work_mem (another login)",
+            ]),
+          );
+          // One line, and never a value.
+          expect(result.output.trim().split("\n")).toHaveLength(1);
+          expect(result.output).not.toContain("opscrew-value");
+          expect(loginsLoadNotes(result.output)).toEqual([result.output.trim()]);
+          lentNothing(target);
+        }
+        db.sql("DROP ROLE reader;");
+      });
+
+      it("that every login gets leave the drill's count and the next snapshot working", () => {
+        const made = db.owner(
+          [
+            "CREATE SCHEMA mine;",
+            "CREATE FUNCTION mine.next(i int) RETURNS int LANGUAGE plpgsql AS $f$ BEGIN RAISE LOG 'opscrew-trap % %', current_user, session_user; RETURN i + 1; END $f$;",
+            "CREATE AGGREGATE mine.count(*) (SFUNC = mine.next, STYPE = int, INITCOND = '0');",
+            "ALTER DATABASE app SET search_path = mine, pg_catalog;",
+            "ALTER DATABASE app SET default_transaction_read_only = on;",
+            "ALTER DATABASE app SET statement_timeout = '1ms';",
+            "ALTER DATABASE app CONNECTION LIMIT 1;",
+          ].join("\n"),
+        );
+        expect(made.output).toBe("");
+        const before = settings(db);
+        expect(before.endsWith("\n1")).toBe(true);
+        dump(db, "/tmp/strict.dump");
+        for (const file of ["/tmp/strict.dump", "/tmp/strict-next.dump"]) {
+          const result = copy.load(loginsLoad({ host: "db", file, setup: true }));
+          expect(result.output).toBe("");
+          expect(result.status).toBe(0);
+          expect(settings(copy)).toBe(before);
+          const counted = copy.sh(count ?? "false");
+          expect(counted.output).toBe("1\n");
+          expect(counted.status).toBe(0);
+          expect(trapRuns(copy)).toEqual([]);
+          dump(copy, "/tmp/strict-next.dump");
+        }
+      });
+
+      it("leave out a connection limit of 0, which would keep the app out", () => {
+        db.sql("ALTER DATABASE app CONNECTION LIMIT 0;", "postgres");
+        dump(db, "/tmp/zero.dump");
+        const result = copy.load(loginsLoad({ host: "db", file: "/tmp/zero.dump", setup: true }));
+        expect(result.status, result.output).toBe(0);
+        expect(loginsLoadNotes(result.output)).toEqual([result.output.trim()]);
+        expect(result.output).toContain("the connection limit of 0");
+        expect(
+          copy.sql("SELECT datconnlimit FROM pg_database WHERE datname = 'app';", "postgres"),
+        ).toBe("-1");
       });
     });
   },
