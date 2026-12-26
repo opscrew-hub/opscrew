@@ -433,8 +433,14 @@ describe("database", () => {
   });
 
   it("with two logins, loads the dump in the database's container, owned by app_owner with its grants", async () => {
-    const remote = new FakeRemote("h");
-    await restoreDatabase(remote, 0, { redact: identity, folder: FOLDER, logins: true });
+    const note =
+      "OpsCrew left out of the database in PostgreSQL db: the settings app.tenant (every login). Make them again.";
+    const remote = new FakeRemote("h", () => ({
+      ...ok(),
+      stderr: `ERROR: a row of data\n${note}\n`,
+    }));
+    const options = { redact: identity, folder: FOLDER, logins: true };
+    expect(await restoreDatabase(remote, 0, options)).toEqual([note]);
     const load = `export PGPASSWORD="$POSTGRES_PASSWORD" && ${loginsLoad({ host: "db", file: "/dev/stdin", setup: true })}`;
     expect(remote.calls).toEqual([
       {

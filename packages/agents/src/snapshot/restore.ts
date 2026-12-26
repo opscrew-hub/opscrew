@@ -30,6 +30,7 @@ import {
 } from "@opscrew/core";
 import {
   canClose,
+  loginsLoadNotes,
   RESTORE_APPROVAL_FILE,
   RESTORE_STUCK,
   restoreApprovalLine,
@@ -394,6 +395,7 @@ async function restoreOnHosts(
         "COMMAND_FAILED",
         "The replacement server did not confirm installing the verified PostgreSQL generation. Keep the app offline; inspect the generation and retry the approved restore.",
       );
+    for (const note of loginsLoadNotes(restored.stderr)) deps.reporter.warn(note);
     await auditOn(
       run,
       app,
@@ -523,6 +525,9 @@ export async function restoreOn(
         ? "stuck"
         : "back";
   await auditOn(run, host, input.action, `${id}: ${input.parts.join(", ")}: ${state}`);
+  if (result.exitCode === 0) {
+    for (const note of loginsLoadNotes(result.stderr)) deps.reporter.warn(note);
+  }
   const saved = /^saved ([0-9A-Za-z]+)$/m.exec(result.stdout)?.[1];
   return {
     state,

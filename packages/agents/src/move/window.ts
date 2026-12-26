@@ -588,7 +588,7 @@ async function copyDatabase(run: MoveRun, ops: ServerOpOptions, size: number): P
     await recreateDatabase(to.remote, ops);
     await audited(deps, "empty database", to.name);
   }
-  await restoreDatabase(to.remote, size, ops);
+  for (const note of await restoreDatabase(to.remote, size, ops)) deps.reporter.warn(note);
   await audited(deps, "restore database", to.name);
   await removeDump(from.remote, ops);
   await removeDump(to.remote, ops);

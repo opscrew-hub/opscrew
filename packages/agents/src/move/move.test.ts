@@ -176,8 +176,20 @@ describe("runMove", () => {
 
   it("047: moves Postgres with two logins, loading it owned by app_owner and switching the release's settings too", async () => {
     const w = await moveWorld({ step: "deployed", logins: true });
+    const run = w.servers.data.run.bind(w.servers.data);
+    const note =
+      "OpsCrew left out of the database in PostgreSQL db: the settings app.tenant (every login). Make them again.";
+    w.servers.data.run = async (command, options) => {
+      const result = await run(command, options);
+      return command.includes("pg_restore -h db -U app_owner ")
+        ? { ...result, stderr: `ERROR: a row of data\n${note}\n` }
+        : result;
+    };
     await runMove(w.deps, { plan: w.plan, services: w.services });
 
+    // What the load left out of the database is shown, and nothing else it said.
+    expect(w.deps.reporter.lines).toContainEqual({ level: "warn", message: note });
+    expect(w.deps.reporter.text()).not.toContain("a row of data");
     expect(w.servers.data.data.get("db")).toBe("rows of the shop");
     expect(w.servers.app.env).toBe(w.env.after);
     expect(w.github.secrets.get("OPSCREW_APP_ENV")).toBe(w.env.after);

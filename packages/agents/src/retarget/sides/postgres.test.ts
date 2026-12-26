@@ -60,6 +60,8 @@ function fakeSide(project: string) {
     restore: "",
     checks: 0,
     startingChecks: 0,
+    /** What a logins' load (047) that ends well says on stderr. */
+    said: "",
     /** Whether the deploy made the two logins (047): a logins' load refuses without them. */
     roles: true,
     /** Whether the new side's image offers the plan's extensions (T4508). */
@@ -138,7 +140,7 @@ function fakeSide(project: string) {
       database.dropped += 1;
       if (database.restore !== "") return { exitCode: 1, stderr: database.restore };
       restored.push(file.data);
-      return { exitCode: 0 };
+      return { exitCode: 0, stderr: database.said };
     }
     // The plan's extensions (T4508): the image's offer read, then their install.
     if (container.cmd[0] === "sh" && script.includes("pg_available_extensions")) {
@@ -492,7 +494,10 @@ describe("Postgres in a move", () => {
     const digest = await dumpPostgres(old.docker, { ...old.db, ownerPassword: OWNER });
     await copyDump(old, next);
     await checkCopiedDump(next.docker, fresh, digest);
-    await restoreCheckedDump(next.docker, fresh);
+    const note =
+      "OpsCrew left out of the database in PostgreSQL db: the settings app.tenant (every login). Make them again.";
+    next.database.said = `ERROR: a row of data\n${note}\n`;
+    expect(await restoreCheckedDump(next.docker, fresh)).toEqual([note]);
     expect(next.restored.map(String)).toEqual(["PGDMP rows of example-app"]);
 
     const commands = next.ran

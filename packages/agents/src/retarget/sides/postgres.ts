@@ -22,6 +22,7 @@ import {
   extensionsInstall,
   IMAGES,
   loginsLoad,
+  loginsLoadNotes,
   OWNER_PASSWORD_ENV,
   shellQuote,
 } from "@opscrew/iac-templates";
@@ -297,7 +298,8 @@ export async function checkCopiedDump(
 }
 
 /**
- * The restore of a dump {@link checkCopiedDump} passed: once Postgres takes connections, the
+ * The restore of a dump {@link checkCopiedDump} passed, which returns what the logins' load left out
+ * of the database, for the user (`loginsLoadNotes`): once Postgres takes connections, the
  * `app` database is recreated empty and the dump restored into it in one transaction. With
  * {@link MovePostgres.ownerPassword}, one one-off container does it as `loginsLoad` says, refusing
  * before anything is dropped when the new side's deploy didn't make the logins.
@@ -306,7 +308,7 @@ export async function restoreCheckedDump(
   docker: SideDocker,
   db: MovePostgres,
   waits: Waits = {},
-): Promise<void> {
+): Promise<string[]> {
   const { client } = docker;
   await waitReady(client, db, waits);
   const extensions = db.extensions ?? [];
@@ -320,7 +322,7 @@ export async function restoreCheckedDump(
     const script = `. ${OWNER_ENV} && ${load}`;
     const loaded = await postgresOneOff(client, db, ["sh", "-c", script], true, db.ownerPassword);
     if (loaded.exitCode !== 0) throw failed(db, "restore the database", loaded, DATABASE_HINT);
-    return;
+    return loginsLoadNotes(loaded.stderr);
   }
   if (extensions.length > 0) {
     // Before anything is dropped: the new side's image must offer every extension.
@@ -361,6 +363,7 @@ export async function restoreCheckedDump(
       throw failed(db, "install the database's extensions", installed, DATABASE_HINT);
     }
   }
+  return [];
 }
 
 /**

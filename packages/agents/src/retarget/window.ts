@@ -375,7 +375,10 @@ function postgresDump(
     volume: moveDumpVolume(app),
     dump: (old) => dumpPostgres(old, logins.old),
     check: (fresh, sha256) => checkCopiedDump(fresh, logins.fresh, sha256),
-    restore: (fresh) => restoreCheckedDump(fresh, logins.fresh, waitsOf(session.services)),
+    restore: async (fresh) => {
+      const notes = await restoreCheckedDump(fresh, logins.fresh, waitsOf(session.services));
+      for (const note of notes) session.deps.reporter.warn(note);
+    },
     remove: (client) => removeDumpVolume(client, app),
   };
 }
