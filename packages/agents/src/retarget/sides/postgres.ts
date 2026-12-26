@@ -22,6 +22,7 @@ import {
   extensionsInstall,
   IMAGES,
   loginsLoad,
+  loginsLoadNotes,
   OWNER_PASSWORD_ENV,
   shellQuote,
 } from "@opscrew/iac-templates";
@@ -200,7 +201,8 @@ export async function ensureDumpVolume(client: DockerClient, app: string): Promi
 /**
  * The old side: dumps the `app` database (`pg_dump -Fc`, as the `app` user) into the move volume,
  * created when missing, while the database still runs. Returns the dump's SHA-256 once
- * `pg_restore --list` has read it.
+ * `pg_restore --list` has read it. With {@link MovePostgres.ownerPassword}, whatever role the database
+ * gives its sessions.
  */
 export async function dumpPostgres(docker: SideDocker, db: MovePostgres): Promise<string> {
   const { client } = docker;
@@ -209,7 +211,13 @@ export async function dumpPostgres(docker: SideDocker, db: MovePostgres): Promis
     client,
     db,
     // The service name reaches the shell as an argument, never as part of its script.
-    ["sh", "-c", `umask 077 && exec pg_dump -h "$1" -U app -Fc -f ${DUMP} app`, "sh", db.service],
+    [
+      "sh",
+      "-c",
+      `umask 077 && exec pg_dump -h "$1" -U app${db.ownerPassword !== undefined ? " --role=app" : ""} -Fc -f ${DUMP} app`,
+      "sh",
+      db.service,
+    ],
     true,
   );
   if (result.exitCode !== 0) throw failed(db, "dump the database", result, DATABASE_HINT);
@@ -297,7 +305,8 @@ export async function checkCopiedDump(
 }
 
 /**
- * The restore of a dump {@link checkCopiedDump} passed: once Postgres takes connections, the
+ * The restore of a dump {@link checkCopiedDump} passed, which returns what the logins' load left out
+ * of the database, for the user (`loginsLoadNotes`): once Postgres takes connections, the
  * `app` database is recreated empty and the dump restored into it in one transaction. With
  * {@link MovePostgres.ownerPassword}, one one-off container does it as `loginsLoad` says, refusing
  * before anything is dropped when the new side's deploy didn't make the logins.
@@ -306,7 +315,7 @@ export async function restoreCheckedDump(
   docker: SideDocker,
   db: MovePostgres,
   waits: Waits = {},
-): Promise<void> {
+): Promise<string[]> {
   const { client } = docker;
   await waitReady(client, db, waits);
   const extensions = db.extensions ?? [];
@@ -320,7 +329,7 @@ export async function restoreCheckedDump(
     const script = `. ${OWNER_ENV} && ${load}`;
     const loaded = await postgresOneOff(client, db, ["sh", "-c", script], true, db.ownerPassword);
     if (loaded.exitCode !== 0) throw failed(db, "restore the database", loaded, DATABASE_HINT);
-    return;
+    return loginsLoadNotes(loaded.stderr);
   }
   if (extensions.length > 0) {
     // Before anything is dropped: the new side's image must offer every extension.
@@ -361,6 +370,7 @@ export async function restoreCheckedDump(
       throw failed(db, "install the database's extensions", installed, DATABASE_HINT);
     }
   }
+  return [];
 }
 
 /**

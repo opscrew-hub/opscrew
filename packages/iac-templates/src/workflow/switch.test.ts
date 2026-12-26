@@ -26,6 +26,7 @@ import {
   rollbackCommands,
   STOPPED_MARKER,
   switchCommands,
+  writeEnvKeepingExisting,
 } from "./switch";
 
 const ROOTS = [
@@ -94,6 +95,39 @@ describe("the scripts' root folders", () => {
       "Its output stays on the server in '\"$APPS_DIR\"'/shop/release.log (it can quote data",
     );
   });
+});
+
+describe.skipIf(!shWorks())("the image's line in .env", () => {
+  let work: string;
+  beforeEach(() => {
+    work = mkdtempSync(join(tmpdir(), "opscrew-env-line-")).replaceAll("\\", "/");
+    fakeBin(work, { docker: "#!/bin/sh" });
+  });
+  afterEach(() => rmSync(work, { recursive: true, force: true }));
+
+  it.each([{}, { withIds: true }, { withPrivateIpv4: true }])(
+    "keeps the other lines, or the whole file when it can't be written (%j)",
+    (options) => {
+      const line = writeEnvKeepingExisting(options);
+      const run = (env = {}) =>
+        runSh(['cd "$WORK"', line], [], { WORK: work, APP_IMAGE: "new", ...env });
+      // Without a .env yet.
+      expect(run()).toMatchObject({ status: 0, output: "" });
+      expect(readFileSync(`${work}/.env`, "utf8")).toContain("APP_IMAGE=new\n");
+      const before = "APP_IMAGE=old\nOPSCREW_PRIVATE_IPV4=10.0.0.2\nOTHER=1\n";
+      write(`${work}/.env`, before);
+      expect(run()).toMatchObject({ status: 0, output: "" });
+      const after = readFileSync(`${work}/.env`, "utf8").split("\n");
+      expect(after).toEqual(
+        expect.arrayContaining(["APP_IMAGE=new", "OPSCREW_PRIVATE_IPV4=10.0.0.2", "OTHER=1"]),
+      );
+      expect(after).not.toContain("APP_IMAGE=old");
+      write(`${work}/.env`, before);
+      fakeBin(work, { sed: "#!/bin/sh\necho OTHER=part; exit 4" });
+      expect(run().status).not.toBe(0);
+      expect(readFileSync(`${work}/.env`, "utf8")).toBe(before);
+    },
+  );
 });
 
 describe("the failed copy's folder", () => {

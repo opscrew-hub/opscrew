@@ -111,6 +111,13 @@ function journal(world: SnapshotWorld): string[] {
   return seen;
 }
 
+/** What the load of a PostgreSQL with its own logins says it left out. */
+const LEFT_OUT =
+  "OpsCrew left out of the database in PostgreSQL db: the settings app.tenant (every login). They belong to a login other than app_owner and app_runtime, or PostgreSQL did not let these two make them. If the app needs them, make them again as the superuser.";
+/** The warnings shown so far. */
+const warnings = (deps: { reporter: { lines: { level: string; message: string }[] } }) =>
+  deps.reporter.lines.filter((line) => line.level === "warn").map((line) => line.message);
+
 describe.skipIf(!SH_AVAILABLE)("opscrew restore on servers", () => {
   it.each(["legacy", "admin", "deploy"] as const)(
     "binds the %s replacement path, the host and the archive before installing the generation",
@@ -186,7 +193,7 @@ describe.skipIf(!SH_AVAILABLE)("opscrew restore on servers", () => {
                       ? {}
                       : { fence: { ...identity, authority, ready: installedFence } }),
                   }),
-                stderr: "",
+                stderr: `${LEFT_OUT}\nERROR: a row of data\n`,
               };
             }
             return base.run(command, options);
@@ -195,6 +202,8 @@ describe.skipIf(!SH_AVAILABLE)("opscrew restore on servers", () => {
       };
       const options = { services: world.services, only: "db" };
       expect((await restoreSnapshot(world.deps, ID, options)).saved).toEqual({});
+      expect(warnings(world.deps)).toContain(LEFT_OUT);
+      expect(world.deps.reporter.text()).not.toContain("a row of data");
       expect(world.handler.requests.at(-1)).toMatchObject({
         kind: "remote-exec",
         confirmPhrase: migrated.app.name,
@@ -316,6 +325,14 @@ describe.skipIf(!SH_AVAILABLE)("opscrew restore on servers", () => {
     expect(unread.message).toContain("could not read");
     expect(await restores(moving)).toEqual(before);
     expect(await moving.servers.app?.read(".snapshots/.held")).toBe(held);
+  });
+
+  it("shows what the load left out of the database, and nothing else the server said", async () => {
+    const world = await snapshotWorld(plan());
+    await store(world, "app", about([DB, KAFKA]));
+    await world.servers.app?.write("restore.notes", `${LEFT_OUT}\nERROR: a row of data\n`);
+    await restoreSnapshot(world.deps, ID, { services: world.services });
+    expect(warnings(world.deps)).toEqual([LEFT_OUT]);
   });
 
   it("restores only the service --only names, its hash another than every part's", async () => {
