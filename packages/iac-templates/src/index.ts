@@ -265,7 +265,15 @@ export * from "./tunnel";
 export * from "./types";
 export * from "./uptime";
 export * from "./workflow";
-export { AGENT_TOKEN_SECRET, AGENT_URL_VARIABLE, agentReload } from "./workflow/agent";
+export {
+  AGENT_CONNECTION_VARIABLE,
+  AGENT_TOKEN_SECRET,
+  AGENT_URL_VARIABLE,
+  agentReload,
+  agentSecret,
+  agentVariables,
+} from "./workflow/agent";
+export { type AgentHost, agentHost } from "./workflow/agent-hosts";
 export { azureImageBase } from "./workflow/azure-pipelines";
 export {
   bitbucketEnvironmentName,
@@ -297,6 +305,7 @@ export {
   GAME_RCON_PASSWORD_SECRET,
   gameAgentRemoval,
   gameAgentRestart,
+  gameAgentSecret,
   gameAgentUploadEnv,
   gameAgentUploadLines,
   nativeRconVariable,

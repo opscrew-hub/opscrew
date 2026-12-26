@@ -956,6 +956,23 @@ export class AzureDevOpsClient implements GitPlatformClient {
     return group?.variables?.[name] !== undefined || file?.properties?.secret === name;
   }
 
+  async readVariable(
+    remote: GitPlatformRemote,
+    name: string,
+    options?: Pick<GitPlatformSecretOptions, "environment">,
+  ): Promise<string | undefined> {
+    const variable = (await this.#group(remote, options?.environment))?.variables?.[name];
+    if (variable === undefined) return undefined;
+    if (variable.isSecret !== true) return variable.value ?? "";
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `Azure DevOps hides the value of the variable ${name}, which is marked secret, so OpsCrew can't check it.`,
+      {
+        hint: `In Pipelines > Library, unlock ${name} in the group ${groupName(remote, options?.environment)} and enter its value again: it is no secret.`,
+      },
+    );
+  }
+
   async deleteSecret(
     remote: GitPlatformRemote,
     name: string,

@@ -111,6 +111,22 @@ allowed); when GitLab refuses, provision stops before it stores any secret and s
 `.gitlab/opscrew-cloud.yml` holds the jobs of OpsCrew's dashboard: in a pipeline it starts with
 the `cloud_job` input, every OpsCrew deploy job skips.
 
+### The dashboard's agent
+
+For [OpsCrew's agent on the server](server-agent.md), which shows the hosted dashboard the app's logs
+and state live, add two variables under **Settings > CI/CD > Variables**:
+
+- `OPSCREW_AGENT_URL`, the dashboard's address (`wss://…`), with visibility **Visible**, since
+  `opscrew provision` checks it and can't read a hidden one;
+- `OPSCREW_AGENT_TOKEN`, the agent's token, with visibility **Masked** or **Masked and hidden**. For
+  another app or environment its name has theirs, such as `OPSCREW_STAGING_AGENT_TOKEN`.
+
+Set each one's **Environments** to the app's own GitLab environment (`production` for prod): OpsCrew
+looks for them only there. With one left at **All (default)**, provision installs no agent and says
+which environment to set. Turn on **Protect variable** only when the deploy branch is protected.
+Then run `opscrew provision` again, and merge its request: the deploy after it starts the agent. To
+remove the agent, delete the token and do the same.
+
 ### A game server's agent
 
 For a game with [OpsCrew's agent](game-server-agent.md), add two variables under

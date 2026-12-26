@@ -542,17 +542,54 @@ export class GitLabClient implements GitPlatformClient {
   async secretExists(
     remote: GitPlatformRemote,
     name: string,
-    options?: Pick<GitPlatformSecretOptions, "environment">,
+    options?: Pick<GitPlatformSecretOptions, "environment"> & { sure?: boolean },
   ): Promise<boolean> {
+    const what = `check CI/CD variable ${name}`;
+    return (await this.#variable(remote, name, options, what)) !== undefined;
+  }
+
+  async readVariable(
+    remote: GitPlatformRemote,
+    name: string,
+    options?: Pick<GitPlatformSecretOptions, "environment">,
+  ): Promise<string | undefined> {
+    const what = `read CI/CD variable ${name}`;
+    const json = await this.#variable(remote, name, { ...options, sure: true }, what);
+    if (json === undefined) return undefined;
+    const { value } = this.#parse(z.object({ value: z.string().nullish() }), json, what);
+    if (typeof value === "string") return value;
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `GitLab hides the value of the CI/CD variable ${name}, so OpsCrew can't check it.`,
+      { hint: `Delete ${name} there and add it again with visibility Visible: it is no secret.` },
+    );
+  }
+
+  /** GitLab's answer about the variable `name`; `undefined` when it isn't there. */
+  async #variable(
+    remote: GitPlatformRemote,
+    name: string,
+    options: (Pick<GitPlatformSecretOptions, "environment"> & { sure?: boolean }) | undefined,
+    what: string,
+  ): Promise<unknown> {
     const scope = options?.environment ?? "*";
     const filter = new URLSearchParams({ "filter[environment_scope]": scope });
-    const { status } = await this.#request(
+    const { status, json } = await this.#request(
       "GET",
       `/projects/${this.#project(remote)}/variables/${encodeURIComponent(name)}?${filter}`,
-      `check CI/CD variable ${name}`,
+      what,
       { host: remote.host, ok: [404] },
     );
-    return status !== 404;
+    if (status !== 404) return json ?? {};
+    // "404 Project Not Found": this token can't see the project, so it says nothing of a variable.
+    if (options?.sure === true && /project not found/i.test(JSON.stringify(json ?? ""))) {
+      throw new OpsCrewError(
+        "PROVIDER_ERROR",
+        `GitLab could not ${what}: it found no project ${remote.fullPath} with this token.`,
+        { hint: "Check GITLAB_TOKEN and that its user is a member of the project." },
+      );
+    }
+    return undefined;
   }
 
   async deleteSecret(

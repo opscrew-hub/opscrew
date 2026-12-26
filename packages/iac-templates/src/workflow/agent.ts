@@ -1,6 +1,7 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are bash and GitHub Actions syntax, not JavaScript templates.
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { AGENT_PROXY_SERVICE, AGENT_SERVICE } from "../runtime/agent";
+import { agentSecretOf, agentVariablesOf, connectionLines } from "./agent-hosts";
 import { ACTIVE_WORKERS_DIR, printfFormat, scaledWorkers, secret } from "./shared";
 
 /**
@@ -12,6 +13,41 @@ export const AGENT_TOKEN_SECRET = "OPSCREW_AGENT_TOKEN";
 
 /** The repository variable with the dashboard's URL for the agent, shared by every app. */
 export const AGENT_URL_VARIABLE = "OPSCREW_AGENT_URL";
+
+/** The one variable with the agent's address, a space and its token, where the host needs one. */
+export const AGENT_CONNECTION_VARIABLE = "OPSCREW_AGENT_CONNECTION";
+
+const AGENT_NAMES = {
+  url: AGENT_URL_VARIABLE,
+  token: AGENT_TOKEN_SECRET,
+  connection: AGENT_CONNECTION_VARIABLE,
+} as const;
+
+/** The base name of the secret with the agent's token on `plan`'s Git host. */
+export function agentSecret(plan: Pick<DeployPlan, "cicd">): string {
+  return agentSecretOf(plan, AGENT_NAMES);
+}
+
+/** The variables `plan`'s pipeline reads for the agent ({@link agentVariablesOf}). */
+export function agentVariables(plan: DeployPlan): string[] {
+  return agentVariablesOf(plan, AGENT_NAMES);
+}
+
+/**
+ * Reads the one variable `name` into `$_dashboard_url` and `$_dashboard_token`
+ * ({@link connectionLines}), before anything reaches the server: provision can't read it back, so
+ * its form is checked here. One of another form leaves both empty with a warning, so the agent never
+ * fails a deploy or a rollback. The dashboard's tokens have no spaces.
+ */
+export function agentConnectionLines(name: string): string[] {
+  return connectionLines(name, {
+    into: "_dashboard",
+    tokenPattern: "^[!-~]+$",
+    whose: "OpsCrew's agent's",
+    wide: true,
+    goOn: "this run goes on without the agent, and the dashboard can't show this app's logs and status",
+  });
+}
 
 /** The agent's env file in the app's folder: its URL and token, owner-only. */
 export const AGENT_ENV_FILE = "agent.env";
@@ -37,8 +73,11 @@ const OUTPUT_BYTES = 262144;
  */
 export const RUN_ID_VARIABLE = "OPSCREW_RUN_ID";
 
-/** The words before `sh` that start a script's shell with {@link RUN_ID_VARIABLE} set. */
-export const WITH_RUN_ID = `env ${RUN_ID_VARIABLE}="$GITHUB_RUN_ID"`;
+/** The words before `sh` that start a script's shell with {@link RUN_ID_VARIABLE} from `variable`. */
+export const withRunId = (variable: string) => `env ${RUN_ID_VARIABLE}="$${variable}"`;
+
+/** {@link withRunId} with the id of a run on GitHub, Forgejo or Gitea. */
+export const WITH_RUN_ID = withRunId("GITHUB_RUN_ID");
 
 /** The run's id in a script started with {@link WITH_RUN_ID}. */
 const RUN_ID = `"$${RUN_ID_VARIABLE}"`;
@@ -58,13 +97,28 @@ export const PROGRESS_EXIT = "progress_exit";
  */
 export const WRITE_ENV_WITH_IDS = `printf 'APP_IMAGE=%s\\nOPSCREW_DEPLOY_UID=%s\\nOPSCREW_DEPLOY_GID=%s\\n' "$APP_IMAGE" "$(id -u)" "$(id -g)" > .env`;
 
+/** The services Compose starts without being named, but not the agent's two (a word list in sh). */
+const OTHER_SERVICES = `$(docker compose config --services | grep -vxE '${AGENT_SERVICE}|${AGENT_PROXY_SERVICE}')`;
+
 /**
  * The start script's pull with the agent: the images of every service Compose pulls without one
  * (those with a profile left out, as Compose leaves them out), but not the agent's two. Their own
  * `up` after the switch pulls them ({@link agentRestart}), where a failure only warns, so a
  * registry that refuses the agent's image never fails the deploy.
  */
-export const AGENT_PULL = `docker compose pull $(docker compose config --services | grep -vxE '${AGENT_SERVICE}|${AGENT_PROXY_SERVICE}')`;
+export const AGENT_PULL = `docker compose pull ${OTHER_SERVICES}`;
+
+/**
+ * The lines that give a script started without {@link WITH_RUN_ID} the run's id, in the app's
+ * folder: from the line this run's upload wrote to {@link PROGRESS_FILE} ({@link agentUploadLines}).
+ */
+export const RUN_ID_FROM_PROGRESS = `${RUN_ID_VARIABLE}="$(tail -n 1 ${PROGRESS_FILE} | cut -f 1)"`;
+
+/**
+ * Compose's `up` of every service but the agent's two, whose own `up` ({@link agentRestart}) only
+ * warns when it fails.
+ */
+export const AGENT_LEFT_OUT_UP = `docker compose up -d ${OTHER_SERVICES}`;
 
 /**
  * The upload step's `env:` lines for the agent: the dashboard's URL from the repository variable
@@ -89,11 +143,19 @@ export function agentUploadEnv(plan: DeployPlan): string[] {
  *   ({@link RUN_ID_VARIABLE});
  * - with workers that scale in `plan`, the folder the agent mounts their lists from, owned by the
  *   deploy user, whom the controller runs as too.
+ *
+ * `read` is the shell, inside double quotes, that gives each value: by default the step's own, as
+ * GitHub's `env:` names them ({@link agentUploadEnv}).
  */
 export function agentUploadLines(
   dir: string,
   on: (command: string) => string,
   plan?: DeployPlan,
+  read: { url: string; token: string; run: string } = {
+    url: `\${${AGENT_URL_VARIABLE}:-}`,
+    token: `\${${AGENT_TOKEN_SECRET}:-}`,
+    run: "$GITHUB_RUN_ID",
+  },
 ): string[] {
   const lists =
     plan !== undefined && scaledWorkers(plan).length > 0
@@ -103,8 +165,8 @@ export function agentUploadLines(
     '{ { [ ! -e .env ] || sed "/^OPSCREW_DEPLOY_[UG]ID=/d" .env; } && printf "OPSCREW_DEPLOY_UID=%s\\nOPSCREW_DEPLOY_GID=%s\\n" "$(id -u)" "$(id -g)"; } > .env.ids && mv -f .env.ids .env';
   const progress = `printf "%s\\tupload\\trunning\\t%s\\n" "$run" "${NOW}" > ${PROGRESS_FILE}`;
   return [
-    `    printf '${AGENT_URL_VARIABLE}=%s\\n${AGENT_TOKEN_SECRET}=%s\\n' "\${${AGENT_URL_VARIABLE}:-}" "\${${AGENT_TOKEN_SECRET}:-}" | ${on(`umask 077 && cat > ${dir}/${AGENT_ENV_FILE}`)}`,
-    `    printf '%s\\n' "$GITHUB_RUN_ID" | ${on(`cd ${dir} && IFS= read -r run && ${lists}${ids} && ${progress}`)}`,
+    `    printf '${AGENT_URL_VARIABLE}=%s\\n${AGENT_TOKEN_SECRET}=%s\\n' "${read.url}" "${read.token}" | ${on(`umask 077 && cat > ${dir}/${AGENT_ENV_FILE}`)}`,
+    `    printf '%s\\n' "${read.run}" | ${on(`cd ${dir} && IFS= read -r run && ${lists}${ids} && ${progress}`)}`,
   ];
 }
 
@@ -162,12 +224,12 @@ const AGENT_RECREATE = `docker compose up -d --no-deps --force-recreate ${AGENT_
 /**
  * After the switch: the agent and its proxy recreated, so the agent reads the new `agent.env` and
  * offers the new version. A failure only warns, naming the app's folder `folder` (a shell word):
- * the app's new version serves.
+ * the app's new version `serves`.
  */
-export function agentRestart(folder: string): string[] {
+export function agentRestart(folder: string, serves = "The new version serves"): string[] {
   return [
     `if ! ${AGENT_RECREATE}; then`,
-    `  printf ${printfFormat(`::warning::The new version serves, but OpsCrew's agent for the dashboard did not start again (the reason is above), so the dashboard can't show this app's logs and status. Deploy again; if it fails again, run docker compose logs ${AGENT_SERVICE} in %s on the server.`)} ${folder}`,
+    `  printf ${printfFormat(`::warning::${serves}, but OpsCrew's agent for the dashboard did not start again (the reason is above), so the dashboard can't show this app's logs and status. Deploy again; if it fails again, run docker compose logs ${AGENT_SERVICE} in %s on the server.`)} ${folder}`,
     "fi",
   ];
 }

@@ -1,8 +1,8 @@
 # OpsCrew's agent on the server: live logs for the dashboard
 
 OpsCrew's hosted dashboard shows your app's logs, its containers' state and each deploy's progress.
-Without help, each of those reads runs a job in your repository's GitHub Actions, which connects to
-the server: correct, but it takes most of a minute. OpsCrew's agent is a small process next to your
+Without help, each of those reads runs a job in your repository's CI (GitHub Actions, for example),
+which connects to the server: correct, but it takes most of a minute. OpsCrew's agent is a small process next to your
 app that answers the dashboard in about a second, and sends new log lines as they come.
 
 It runs only when you use the dashboard. A deployment that doesn't use it never runs an agent, and
@@ -11,7 +11,8 @@ don't need one.
 
 ## Where it runs
 
-On your app's server, when it is:
+From a repository on GitHub, GitLab, Forgejo, Gitea, Azure DevOps or Bitbucket, on your app's
+server, when it is:
 
 - a server OpsCrew created;
 - a [server you already have](own-server.md), served publicly or through a
@@ -27,7 +28,7 @@ Not yet:
 - **[a server of its own for a service](split-placement.md):** the agent offers only the parts of
   the app on the app's server.
 
-There, the dashboard keeps reading through GitHub Actions. When the environment has the
+There, on GitHub, the dashboard keeps reading through GitHub Actions. When the environment has the
 dashboard's token anyway, `npx opscrew provision` installs nothing and says why.
 
 ## What it reads, and what it can't do
@@ -138,7 +139,7 @@ until it is started again, as each deploy starts it.
 
 ## The token and the address
 
-The dashboard sets both, in your repository on GitHub:
+Both are stored where your repository is. On GitHub:
 
 - **The token:** one per app environment, a GitHub secret named as the environment's other deploy
   secrets are: `OPSCREW_AGENT_TOKEN` for the first app's prod, `OPSCREW_STAGING_AGENT_TOKEN` for its
@@ -148,6 +149,18 @@ The dashboard sets both, in your repository on GitHub:
   names exactly one app environment, so it reads only that environment's agent.
 - **The address:** the repository variable `OPSCREW_AGENT_URL`, the dashboard's `wss://` address
   (`wss://app.opscrew.dev/agent`), shared by every app in the repository.
+
+On the other hosts the names are the same, but for Bitbucket's:
+
+| Host | Address | Token | Where |
+|---|---|---|---|
+| [GitLab](gitlab.md#the-dashboards-agent) | `OPSCREW_AGENT_URL` | `OPSCREW_AGENT_TOKEN` | the project's CI/CD variables, for the app's GitLab environment |
+| [Azure DevOps](azure-devops.md#the-dashboards-agent) | `OPSCREW_AGENT_URL` | `OPSCREW_AGENT_TOKEN` | the environment's variable group |
+| [Forgejo](forgejo.md#the-dashboards-agent), [Gitea](gitea.md#the-dashboards-agent) | `OPSCREW_AGENT_URL` | `OPSCREW_AGENT_TOKEN` | the repository's Actions variables and secrets |
+| [Bitbucket](bitbucket.md#the-dashboards-agent) | in `OPSCREW_AGENT_CONNECTION` | in `OPSCREW_AGENT_CONNECTION` | one secured variable of the deployment environment, `<address> <token>` |
+
+When a host doesn't say whether the token is there (your token may not look, or the host is down),
+provision leaves the agent as the last one had it and says so. Only a token that is gone removes it.
 
 OpsCrew reads only whether the token exists, never its value. Each deploy writes the address and
 the token to `agent.env` in the app's folder on the server, readable only by the `deploy` user, and
@@ -179,22 +192,26 @@ the agent. The agent's image is OpsCrew's pinned Node image, and every later dep
 `agent.env` again and restarts the agent. The agent never fails a deploy: when its image can't be
 pulled or it doesn't start, the deploy says so, and the app's new version serves.
 
-When the environment has the token but the repository has no valid `OPSCREW_AGENT_URL`,
+When the environment has the token but no valid `OPSCREW_AGENT_URL`,
 provision installs no agent and says what to set. Without the token it installs none and says
-nothing, since the address serves every app in the repository.
+nothing, since the address serves every app in the repository; on GitLab it says so when the token
+is there for all environments instead of the app's own. On Bitbucket the deploy checks the
+variable's form instead: with one of another form it warns and goes on without the agent.
 
 `npx opscrew status` then shows `OpsCrew's agent for the dashboard: running` under the app's
 containers, or `stopped` with what to do.
 
-**Removing it:** delete the token, from the dashboard or from GitHub, then run
-`npx opscrew provision` again. Its pull request removes the two services and the agent's files
-(`agent/` in the runtime folder), and the deploy after it removes the agent's containers and
-deletes its files on the server: `agent.env`, the deploy's progress and the `agent/` folder.
+**Removing it:** delete the token (on Bitbucket the variable `OPSCREW_AGENT_CONNECTION`), from the
+dashboard or where your repository is, then run `npx opscrew provision` again. Its pull request
+removes the two services and the agent's files (`agent/` in the runtime folder), and the deploy after
+it removes the agent's containers and deletes its files on the server: `agent.env`, the deploy's
+progress and the `agent/` folder.
 
 `npx opscrew destroy`, and the removal of an app from a server you own or a shared server, remove
 the agent with the app's containers and delete `agent.env`, even when the data is kept. Destroy
-also deletes the environment's token on GitHub with its other deploy secrets. The repository
-variable `OPSCREW_AGENT_URL` stays, since every app shares it.
+also deletes the environment's token on GitHub with its other deploy secrets. On another host it
+deletes no secret: it lists the token with the others for you to delete. The variable
+`OPSCREW_AGENT_URL` stays.
 
 ## What it costs
 

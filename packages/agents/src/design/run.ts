@@ -180,6 +180,7 @@ import {
   vpsConnector,
 } from "../providers";
 import { type AgentGitHub, previewServerAgent } from "../provision/agent";
+import { platformAgentSource } from "../provision/agent-source";
 import { moveInProgress, requireNoMoveInProgress } from "../provision/guard";
 import type { ProvisionServices } from "../provision/types";
 import {
@@ -739,8 +740,8 @@ function warner(deps: PhaseDeps, warnings: string[]): (text: string) => void {
 /**
  * Whether OpsCrew's agent runs on the app's server, as provision decides it
  * (`previewServerAgent`), for the environment's plan; off for a first design, which has no plan
- * yet. `api` is GitHub (default: a client with the user's token; `null`: none, and the committed
- * files decide).
+ * yet. `api` is GitHub (default: a client with the user's token; `null`: none, also of another Git
+ * host, and the committed files decide).
  */
 async function designAgent(
   deps: PhaseDeps,
@@ -750,6 +751,9 @@ async function designAgent(
 ): Promise<boolean> {
   if (previous === undefined) return false;
   const agent = await previewServerAgent(deps, previous, async () => {
+    if (previous.cicd.provider !== "github-actions") {
+      return platformAgentSource(deps, previous, api === null ? null : undefined);
+    }
     const { owner, repo } = git;
     if (owner === undefined || repo === undefined || api === null) return undefined;
     const client = api ?? (await githubClientFromToken(deps));
