@@ -92,7 +92,7 @@ const CLOUD_RUN: RunningCompute = {
 /** The role OpsCrew makes before each server, since 0.2.18, and so before it updates an older one. */
 const SERVER_MARK = "google_project_iam_member.deploy_reads_project";
 
-/** Until 0.2.17, the deploys' role on the whole project; the plan can't put its end after the new ones. */
+/** The deploys' role on the project, which older versions made; the plan can't put its end after the new ones. */
 const EARLIER_DEPLOY_ROLE = "google_project_iam_member.deploy_role";
 
 /** Where the settings of an app on an earlier OpsCrew's server are. */
@@ -487,7 +487,7 @@ export async function runGcpProvision(
       ({ address, action }) => address === EARLIER_DEPLOY_ROLE && action === "delete",
     )
       ? [
-          "The deploys lose the role that let them change every app on Cloud Run in the project, and get it on this app's own service, workers and jobs instead. A deploy that runs during this change can be refused, so start none until some minutes after it. One that was refused only has to run again then; a `single` worker that it stopped stays stopped until then.",
+          "The deploys get rights on this app's own service, workers and jobs, in place of their role on the project. A deploy that runs during this change can be refused, so start none until some minutes after it. One that was refused only has to run again then; a `single` worker that it stopped stays stopped until then.",
         ]
       : []),
     ...(address.present === undefined

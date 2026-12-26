@@ -312,7 +312,7 @@ describe("provision of an app with workers and jobs on Cloud Run", () => {
     expect(`${other.asked} ${other.last}`).not.toContain("Merge the deploy workflow");
   });
 
-  it("says that an app from before loses its deploys' role on the whole project", async () => {
+  it("says that the deploys' rights change for an app from before", async () => {
     const { deps, engine, plan, infra } = await provisioned(DECLARED);
     expect(await infra("iam.tf")).not.toContain('"google_project_iam_member" "deploy_role"');
     const type = "google_project_iam_member";
@@ -330,10 +330,10 @@ describe("provision of an app with workers and jobs on Cloud Run", () => {
     };
     engine.pending = [{ ...role, action: "delete" }];
     const request = await asked();
-    expect(request?.details).toContain("The deploys lose the role that let them change every app");
+    expect(request?.details).toContain("in place of their role on the project");
     expect(request?.allowDestroy).toBe(true);
     engine.pending = [{ ...role, address: `${type}.other`, name: "other", action: "create" }];
-    expect((await asked())?.details).not.toContain("The deploys lose");
+    expect((await asked())?.details).not.toContain("their role on the project");
   });
 
   it("compares them with what Google Cloud has, and asks after each for a status and its logs", async () => {
