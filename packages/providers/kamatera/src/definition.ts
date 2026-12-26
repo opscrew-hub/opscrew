@@ -117,9 +117,8 @@ export const definition: BuiltInCloudProviderDefinition = {
   },
   offering: {
     currency: "USD",
-    // Kamatera bills an hourly server by the minute (research R4 §3), until it is terminated;
-    // "second" is the closer of the contract's two counts, and differs by under a cent.
-    billing: { model: "hourly", counts: "second", setupFee: false },
+    // Kamatera bills an hourly server by the minute (research R4 §3), until it is terminated.
+    billing: { model: "hourly", counts: "minute", setupFee: false },
     defaultImage: declaration.defaultImage,
     backupPercent: 0,
     // Kamatera's daily backups have a flag but no published price (research R4 §5); OpsCrew's
@@ -191,7 +190,11 @@ export const definition: BuiltInCloudProviderDefinition = {
       label: "Kamatera",
       hint: `servers in Frankfurt, Amsterdam, Stockholm, New York, Santa Clara and Singapore; billed by the hour, counted by the minute, until terminated (a stopped server still bills); prices in USD; ${FIREWALL_WORDS}, from ${FIREWALL_GAP}`,
     },
-    design: { summaryNoun: `Kamatera server (${FIREWALL_WORDS})`, titleSuffix: " on Kamatera" },
+    design: {
+      summaryNoun: `Kamatera server (${FIREWALL_WORDS})`,
+      titleSuffix: " on Kamatera",
+      livePricesPublic: true,
+    },
     init: {
       fix: `${KAMATERA_CREDENTIALS_HINT} Kamatera's steps: ${KAMATERA_CREDENTIALS.createUrl}. A key can't be limited: it can do everything on your Kamatera account, so a separate Kamatera account for OpsCrew is the safest.`,
       tokenSteps: `In Kamatera's console, open API → Keys and create a key (Kamatera's steps: ${KAMATERA_CREDENTIALS.createUrl}), then copy its access key and secret key. A key can't be limited in scope or permissions: it can do everything on your Kamatera account, so a separate Kamatera account for OpsCrew is the safest.`,

@@ -70,14 +70,20 @@ run the command it names in your terminal.
 Instead of editing `claude_desktop_config.json` by hand, you can install OpsCrew in Claude Desktop
 as a self-contained Desktop Extension (`.mcpb`, `manifest_version: "0.3"`):
 
-- **No download yet:** OpsCrew's releases don't include a ready-made `.mcpb` file, so for now you
-  build it from source, as below. Without that, use `claude_desktop_config.json` instead.
-- **Reproducible local build from source:** build the CLI bundle and pack the
-  deterministic `.mcpb` archive with `pnpm --filter opscrew run build && node scripts/pack-mcpb.mjs`
-  (two consecutive unsigned local builds produce identical bytes; pass `--sign-cert <pem> --sign-key <pem> [--sign-intermediate <pem>]`
-  to attach the `MCPB_SIG_V1` PKCS#7 signature trailer). A signed file can be
-  checked with `node scripts/pack-mcpb.mjs --verify <file>.mcpb`. Claude Desktop warns that an
-  unsigned build isn't signed.
+- **Download:** from version 0.2.18 on, each of
+  [OpsCrew's releases](https://github.com/opscrew-hub/opscrew/releases/latest) has the file
+  `opscrew-<version>.mcpb`. In Claude Desktop, open **Settings → Extensions**, choose
+  **Install Extension** and select it.
+- **Check the download:** the file `opscrew-<version>.mcpb.sha256` beside it holds its checksum.
+  Compare it with what `Get-FileHash opscrew-<version>.mcpb` (Windows PowerShell),
+  `shasum -a 256 opscrew-<version>.mcpb` (macOS) or `sha256sum opscrew-<version>.mcpb` (Linux) prints.
+- **It isn't signed:** Claude Desktop may warn about that. It can't recognize the signature of any
+  extension yet. If your organization allows only signed extensions, use
+  `claude_desktop_config.json` instead.
+- **A new version:** download its file and install it the same way.
+- **Build it yourself:** in a clone of the repository, run
+  `pnpm --filter opscrew run build && node scripts/pack-mcpb.mjs`. The same source gives the same
+  bytes every time.
 - **Zero tokens needed to start, OS credential store when you add them:** every credential field in
   the extension's settings (`user_config`, generated from OpsCrew's provider registry for all
   built-in cloud providers plus Cloudflare and GitHub) is optional (`required: false`) and marked

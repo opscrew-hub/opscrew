@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -10,10 +10,12 @@ import { describe, expect, it } from "vitest";
 const ROOT = fileURLToPath(new URL("../../../../", import.meta.url));
 
 interface PackMcpbModule {
+  checkMcpb(mcpbPath: string): { version: string };
   packMcpb(options?: {
     repoRoot?: string;
     outputPath?: string;
     cliBundlePath?: string;
+    releaseVersion?: string;
     signCertPath?: string;
     signKeyPath?: string;
     signIntermediatePath?: string;
@@ -148,6 +150,54 @@ describe("Claude Desktop Extension (.mcpb) manifest, validation, and determinist
         sensitive: false,
         required: false,
       });
+    } finally {
+      await rm(outDir, { recursive: true, force: true });
+    }
+  });
+
+  it("bundles the CLI's npm packages with their licenses, and stamps the release's version", async () => {
+    const { checkMcpb, packMcpb, readZipEntries } = await loadPacker();
+    const outDir = await mkdtemp(path.join(tmpdir(), "opscrew-mcpb-out-"));
+    try {
+      // A package in CommonJS that needs one of Node's own modules, as some of the CLI's do.
+      const dep = path.join(outDir, "cli/node_modules/left-behind");
+      await mkdir(dep, { recursive: true });
+      await writeFile(
+        path.join(dep, "package.json"),
+        JSON.stringify({ name: "left-behind", version: "2.0.0", license: "MIT", main: "i.js" }),
+      );
+      await writeFile(
+        path.join(dep, "i.js"),
+        'module.exports = { eol: require("node:os").EOL, version: "9.8.7" };\n',
+      );
+      await writeFile(path.join(dep, "LICENSE"), "Permission is hereby granted\n");
+      const cli = path.join(outDir, "cli/opscrew.js");
+      await writeFile(
+        cli,
+        [
+          "#!/usr/bin/env node",
+          'import dep from "left-behind";',
+          'if (process.argv[2] === "--version") process.stdout.write(dep.version + dep.eol);',
+          'else process.stdout.write(JSON.stringify({ result: { serverInfo: {} } }) + "\\n");',
+        ].join("\n"),
+      );
+
+      const out = path.join(outDir, "release.mcpb");
+      const pack = { repoRoot: ROOT, outputPath: out, cliBundlePath: cli };
+      expect((await packMcpb({ ...pack, releaseVersion: "9.8.7" })).version).toBe("9.8.7");
+      const entries = readZipEntries(await readFile(out));
+      const manifest = JSON.parse(entries.get("manifest.json")?.toString("utf8") ?? "{}");
+      expect(manifest.version).toBe("9.8.7");
+      const licenses = entries.get("THIRD_PARTY_LICENSES.txt")?.toString("utf8");
+      expect(licenses).toContain("left-behind 2.0.0 (MIT)");
+      expect(licenses).toContain("Permission is hereby granted");
+      expect(checkMcpb(out)).toEqual({ version: "9.8.7" });
+
+      await packMcpb({ ...pack, releaseVersion: "9.8.8" });
+      expect(() => checkMcpb(out)).toThrow("reports 9.8.7, its manifest 9.8.8");
+      await expect(packMcpb({ ...pack, releaseVersion: "v9.8.7" })).rejects.toThrow(
+        'without a "v"',
+      );
     } finally {
       await rm(outDir, { recursive: true, force: true });
     }

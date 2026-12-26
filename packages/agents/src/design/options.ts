@@ -531,7 +531,7 @@ function toOption(
       mixed
         ? `The ${wording.profile.serverNoun} price is live from ${wording.name}; ${notLive.map((r) => `${r.the} uses ${r.rate}, because ${r.reason}`).join("; ")}.`
         : wording.tokenVar === undefined
-          ? `Prices are an ${priceLabel(cost)} from ${wording.name}'s published price list (${wording.name} has no price API) and availability was not checked.`
+          ? `Prices are an ${priceLabel(cost)} from ${wording.name}'s published price list${wording.publicPrices ? "" : ` (${wording.name} has no price API)`} and availability was not checked.`
           : `Prices are an ${priceLabel(cost)} from ${wording.name}'s published price list and availability was not checked; set ${wording.tokenVar} for live prices.`,
     );
     const ageDays =
