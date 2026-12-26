@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { cicdHost } from "./cicd-hosts";
 
 /** The most labels of the user's own a Bitbucket runner takes (Atlassian's limit). */
 export const MAX_RUNNER_LABELS = 10;
@@ -58,8 +59,7 @@ export const RunnerLabelsSchema = z
  * installs no runner for (`environment.runner` stays `github` there); undefined on the others.
  */
 export function ownMachineField(provider: string | undefined): "pool" | "runnerLabels" | undefined {
-  if (provider === "azure-pipelines") return "pool";
-  return provider === "bitbucket-pipelines" ? "runnerLabels" : undefined;
+  return cicdHost(provider)?.ownMachine;
 }
 
 /** The parts of a plan {@link runsOnOwnMachine} reads. */
