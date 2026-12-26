@@ -240,7 +240,8 @@ describe("which side of a move may run the app (feature 104)", () => {
           if (data && isWhole(turn)) {
             // Nobody asks about what no side can tell where no visitor was, or where it was approved.
             const unknown = state.to === "ran" && w.asked.tells === false;
-            const quiet = unknown && !newer(turn, "to") && (approved || turn.visitors === "from");
+            const nobody = !newer(turn, "to") && turn.visitors === "from";
+            const quiet = unknown && (approved || nobody);
             if (end.at === "from" && w.only.to && !w.lost.to && !quiet) {
               say("lost what the new side has");
             }
