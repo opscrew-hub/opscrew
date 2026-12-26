@@ -132,7 +132,7 @@ describe("109 what Google Cloud shows of the app's bucket", () => {
   it("isn't the app's without the labels, and one can be open or out of the app's reach", async () => {
     expect(await project({ labels: {} }).look()).toMatchObject({ whose: "unmarked" });
     expect(await project({ labels: { ...LABELS, app: "blog" } }).look()).toMatchObject({
-      whose: "unmarked",
+      whose: "other",
     });
     const open = project({ guard: { publicAccessPrevention: "inherited" } });
     expect(

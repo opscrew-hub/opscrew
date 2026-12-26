@@ -37,7 +37,7 @@ function subscription(
     if (path.includes("/storageAccounts/")) {
       if (!there.account) return json({}, 404);
       if (method === "DELETE") there.account = false;
-      return json({ properties: { publicNetworkAccess: "Disabled" } });
+      return json({ location: "westeurope", properties: { publicNetworkAccess: "Disabled" } });
     }
     if (path.endsWith("/resources")) {
       return json({ value: Array.from({ length: o.others ?? 0 }, () => ({})) });
@@ -66,6 +66,7 @@ describe("109 the app's storage account on Azure", () => {
     expect(await look({ access: { identity: "principal-1" } })).toEqual({
       name: expect.stringMatching(/^[a-z0-9]{3,24}$/),
       whose: "app",
+      region: "westeurope",
       private: true,
       reachable: true,
       bytes: 4096,
@@ -76,6 +77,10 @@ describe("109 the app's storage account on Azure", () => {
 
   it("isn't the app's without its group's tags, closed to some, and nothing without one", async () => {
     expect(await subscription({ tags: {} }).look()).toMatchObject({ whose: "unmarked" });
+    expect(await subscription({ tags: { ...TAGS, app: "blog" } }).look()).toMatchObject({
+      whose: "other",
+      region: "westeurope",
+    });
     const closed = subscription({ answers: () => json({}, 403) });
     expect(await closed.look()).toMatchObject({ whose: "closed" });
     expect(await subscription({ exists: false }).look()).toBeUndefined();

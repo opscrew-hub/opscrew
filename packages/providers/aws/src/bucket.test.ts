@@ -151,11 +151,12 @@ describe("109 what AWS shows of the app's bucket", () => {
   });
 
   it.each([
-    ["no tags", {}],
-    ["another app's", { ...MARKS, App: "blog" }],
-    ["another environment's", { ...MARKS, Environment: "staging" }],
-  ])("isn't the app's with %s", async (_what, tags) => {
-    expect(await account({ tags }).look()).toMatchObject({ name: NAME, whose: "unmarked" });
+    ["no tags", {}, "unmarked"],
+    ["only some of them", { ManagedBy: "opscrew" }, "unmarked"],
+    ["another app's", { ...MARKS, App: "blog" }, "other"],
+    ["another environment's", { ...MARKS, Environment: "staging" }, "other"],
+  ])("isn't the app's with %s", async (_what, tags, whose) => {
+    expect(await account({ tags }).look()).toMatchObject({ name: NAME, whose });
   });
 
   it("is closed when another account has it, and nothing without one", async () => {

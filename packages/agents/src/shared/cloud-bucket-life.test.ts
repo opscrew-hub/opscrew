@@ -2,7 +2,8 @@
  * What becomes of an app's file bucket at a destroy, in a design without it, at a new provision and
  * in a status, on every managed cloud (feature 109, plan.md decisions 10 and 11).
  */
-import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { readFileSync, writeFileSync } from "node:fs";
+import { chmod, mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type {
   ManagedCloudBucket,
@@ -26,7 +27,7 @@ import {
   writeManagedState,
 } from "../testing/managed-cloud";
 
-const NAME = "the-apps-files";
+const NAME = "theappsfiles0a1b2c3d";
 type Cloud = (typeof MANAGED_CLOUDS)[number];
 
 const variable = (name: string) => ({
@@ -213,6 +214,16 @@ const restoring = async (deps: TestPhaseDeps) =>
     files: { of: "backup-1", withDatabase: false, began: "2026-12-24T10:00:00.000Z" },
   });
 
+/** As another run that changed the infrastructure: the state in `dir` is a newer one. */
+function anotherRun(dir: string) {
+  const file = join(dir, "terraform.tfstate");
+  const state = JSON.parse(readFileSync(file, "utf8")) as { serial: number };
+  writeFileSync(file, JSON.stringify({ ...state, serial: state.serial + 1 }));
+}
+
+/** Who listens for the end of this process outside any run. */
+const listeners = process.listenerCount("SIGINT");
+
 const lastDetails = (asked: ScriptedApprovalHandler) =>
   asked.requests.filter(({ kind }) => kind === "iac-apply").at(-1)?.details ?? "";
 
@@ -285,16 +296,148 @@ describe.each(MANAGED_CLOUDS)("109 opscrew destroy of an app with files on %s", 
     expect(deps.reporter.text().slice(said)).toMatch(/No .* resources to destroy/);
   });
 
-  it("never deletes one that it can't tell is the app's", async () => {
-    for (const whose of ["unmarked", "closed"] as const) {
-      const { destroy, empty, asked, bucket } = await app(id, { bucket: bucketAt({ whose }) });
+  it("never deletes one of another app, or one that it can't read, that it kept under this name", async () => {
+    for (const whose of ["other", "closed"] as const) {
+      const { destroy, empty, asked, bucket } = await app(id);
+      await destroy();
       await empty();
+      bucket.is = { name: NAME, whose };
+      const before = [asked.requests.length, bucket.done.length];
       await expect(destroy(true)).rejects.toMatchObject({
         code: "PHASE_PRECONDITION",
         message: expect.stringMatching(/can't tell.*Nothing was changed/),
       });
+      expect([asked.requests.length, bucket.done.length]).toEqual(before);
+    }
+  });
+
+  it("deletes the one it kept itself, also when it has no marks", async () => {
+    const { destroy, empty, bucket } = await app(id, { bucket: bucketAt({ whose: "unmarked" }) });
+    const { remaining } = await destroy();
+    expect(remaining.join("\n")).toContain("connects it to them again");
+    await empty();
+    await destroy(true);
+    expect(bucket.done.at(-1)).toBe(`deletes ${NAME}`);
+  });
+
+  it("deletes no files on a computer that neither has the state nor kept the bucket", async () => {
+    for (const whose of ["app", "unmarked", "closed"] as const) {
+      const { destroy, empty, asked, bucket } = await app(id, { bucket: bucketAt({ whose }) });
+      await empty();
+      await expect(destroy(true)).rejects.toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringMatching(
+          new RegExp(`can't tell .*whether the app still runs.*${NAME}.*Nothing was changed`, "s"),
+        ),
+        hint: expect.stringMatching(/computer/),
+      });
       expect([asked.requests, bucket.done]).toEqual([[], []]);
     }
+    const none = await app(id, { bucket: bucketAt("none") });
+    await none.empty();
+    await none.destroy(true);
+    expect(none.deps.reporter.text()).toMatch(/No .* resources to destroy/);
+  });
+
+  it("calls one that is gone at the cloud gone, and destroys the rest", async () => {
+    for (const deleteData of [false, true]) {
+      const { destroy, asked, bucket, deps } = await app(id, { bucket: bucketAt("none") });
+      const { remaining } = await destroy(deleteData);
+      expect(bucket.done).toEqual([
+        "lets go on a copy",
+        "plans on a copy",
+        "lets go in place",
+        "applies",
+      ]);
+      expect(asked.requests).toHaveLength(1);
+      expect(asked.requests[0]?.details).toMatch(new RegExp(`${NAME} .*is gone .*already`));
+      expect(asked.requests[0]?.details).not.toMatch(/stays with its files|go last/);
+      expect(remaining).toEqual([]);
+      expect(await readdir(deps.paths.stateDir)).not.toContain(`${id}-kept-bucket-prod.json`);
+    }
+  });
+
+  it("says where the files are when it stops halfway", async () => {
+    for (const deleteData of [false, true]) {
+      const { destroy, engine } = await app(id);
+      engine.apply = async () => ({ ok: false, outputs: {}, log: "Error: the network is in use" });
+      const error = await destroy(deleteData).catch((it: unknown) => it);
+      expect(error).toMatchObject({
+        message: expect.stringMatching(
+          new RegExp(
+            `failed part-way.*network is in use.*${NAME}.* still there with its files`,
+            "s",
+          ),
+        ),
+        hint: expect.stringContaining(`\`opscrew destroy${deleteData ? " --delete-data" : ""}\``),
+      });
+      expect(process.listenerCount("SIGINT")).toBe(listeners);
+    }
+  });
+
+  it("stops when its plan would delete the bucket all the same", async () => {
+    const { destroy, asked, bucket, engine } = await app(id);
+    const { type, name } = BUCKET[id];
+    engine.pending.push({ address: addressOf(id), type, name, provider: "x", action: "delete" });
+    await expect(destroy()).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringMatching(new RegExp(`${addressOf(id)}.*Nothing was deleted`)),
+    });
+    expect(asked.requests).toEqual([]);
+    expect(bucket.done).not.toContain("lets go in place");
+  });
+
+  it("stops when the state changed while the approval waited", async () => {
+    const made = await app(id, {
+      approve: new ScriptedApprovalHandler(() => {
+        anotherRun(made.infra);
+        return true;
+      }),
+    });
+    await expect(made.destroy()).rejects.toMatchObject({
+      message: expect.stringMatching(/changed after .*plan.*Nothing was deleted/),
+    });
+    expect(made.bucket.done).not.toContain("lets go in place");
+  });
+
+  it("says that only the bucket is left, and leaves the state as it is", async () => {
+    const { destroy, engine, bucket, deps, plan, infra, asked } = await app(id);
+    const { type, name } = BUCKET[id];
+    await writeManagedState(deps, plan, {
+      resources: [held(type, name, { bucket: NAME, name: NAME })],
+    });
+    engine.pending = [];
+    const state = await readFile(join(infra, "terraform.tfstate"), "utf8");
+    const { remaining } = await destroy();
+    expect(remaining.join("\n")).toMatch(new RegExp(`only .*${NAME}.* is left`, "i"));
+    expect(remaining.join("\n")).toContain("opscrew destroy --delete-data");
+    expect(await readFile(join(infra, "terraform.tfstate"), "utf8")).toBe(state);
+    expect(asked.requests).toEqual([]);
+    await destroy(true);
+    expect(bucket.done.at(-1)).toBe(`deletes ${NAME}`);
+  });
+
+  it("still stops when the cloud shows none of the rest", async () => {
+    const { destroy, engine } = await app(id);
+    engine.pending = [];
+    await expect(destroy()).rejects.toMatchObject({
+      message: expect.stringMatching(/shows none of them/),
+    });
+  });
+
+  it("removes what a killed destroy left, and nothing that one still uses", async () => {
+    const { destroy, deps } = await app(id);
+    // No process has this number; the parent runs as long as this test.
+    const dead = join(deps.paths.stateDir, "destroy-2147483646-abc123");
+    const runs = join(deps.paths.stateDir, `destroy-${process.ppid}-abc123`);
+    for (const dir of [dead, runs]) {
+      await mkdir(dir, { recursive: true });
+      await writeFile(join(dir, "terraform.tfstate"), "{}");
+    }
+    await destroy();
+    expect((await readdir(deps.paths.stateDir)).filter((one) => /^destroy-/.test(one))).toEqual([
+      `destroy-${process.ppid}-abc123`,
+    ]);
   });
 
   it("stops while a restore of the app's files hasn't ended", async () => {
@@ -359,7 +502,10 @@ const withoutBucket = (plan: DeployPlan): DeployPlan => {
   return { ...plan, target: { ...target, components } } as DeployPlan;
 };
 
-describe.each(["aws", "gcp"] as const)("109 a design without the bucket on %s", (id) => {
+describe.each(MANAGED_CLOUDS)("109 a design without the bucket on %s", (id) => {
+  const word = id === "azure" ? "storage account" : "bucket";
+  // Azure deletes a storage account with its files, in the apply itself.
+  const empties = id === "azure" ? [] : [`empties ${NAME}`];
   const dropping = async (options: Parameters<typeof app>[1] = {}, action = "delete") => {
     const made = await app(id, { edit: withoutBucket, ...options });
     const { deps, plan, engine } = made;
@@ -375,13 +521,17 @@ describe.each(["aws", "gcp"] as const)("109 a design without the bucket on %s", 
   };
 
   it("deletes it with its files once the bucket's own name is typed", async () => {
-    const { provision, asked, bucket } = await dropping();
+    const { provision, asked, bucket } = await dropping({
+      bucket: bucketAt({ files: 3, bytes: 3 * 1024 ** 2 }),
+    });
     await provision();
     const request = asked.requests.find(({ kind }) => kind === "iac-apply");
     expect(request).toMatchObject({ allowDestroy: true, confirmPhrase: NAME });
-    expect(request?.details).toContain("2 files and 1 old version of files (3.0 MB)");
+    expect(request?.details).toContain(
+      id === "azure" ? "3 files and 3.0 MB" : "2 files and 1 old version of files (3.0 MB)",
+    );
     expect(request?.details).toMatch(/They are gone/);
-    expect(bucket.done).toEqual([`empties ${NAME}`, "applies"]);
+    expect(bucket.done).toEqual([...empties, "applies"]);
   });
 
   it("deletes no file without that approval", async () => {
@@ -397,7 +547,7 @@ describe.each(["aws", "gcp"] as const)("109 a design without the bucket on %s", 
     await expect(provision()).rejects.toMatchObject({
       code: "PHASE_PRECONDITION",
       message: expect.stringMatching(
-        /hasn't ended, so OpsCrew doesn't delete the app's bucket now/,
+        new RegExp(`hasn't ended, so OpsCrew doesn't delete the app's ${word} now`),
       ),
     });
     expect(asked.requests.filter(({ kind }) => kind === "iac-apply")).toEqual([]);
@@ -407,22 +557,103 @@ describe.each(["aws", "gcp"] as const)("109 a design without the bucket on %s", 
   it("names it in a plan alone, for the script that approves it later", async () => {
     const { provision, bucket, deps } = await dropping();
     expect(await provision(true)).toMatchObject({ typedName: NAME });
-    expect(deps.reporter.text()).toMatch(/2 files.*opscrew design/s);
+    expect(deps.reporter.text()).toMatch(
+      id === "azure" ? /with every file in it.*opscrew design/s : /2 files.*opscrew design/s,
+    );
     expect(bucket.done).toEqual([]);
   });
 
-  it("counts an old version and an upload that never finished as content", async () => {
-    const bucket = bucketAt();
-    bucket.versions = [];
-    bucket.unfinished = 2;
-    const { provision, asked } = await dropping({ bucket });
-    await provision();
-    expect(lastDetails(asked)).toContain("no file, but 2 uploads that never finished");
-    expect(lastDetails(asked)).not.toContain("empty");
-    const none = await dropping({ bucket: Object.assign(bucketAt(), { versions: [] }) });
-    await none.provision();
-    expect(lastDetails(none.asked)).toContain("no file, as it is empty");
+  it("empties nothing when the state changed after the plan", async () => {
+    const approve = new ScriptedApprovalHandler(({ kind }) => {
+      if (kind === "iac-apply") anotherRun(made.infra);
+      return true;
+    });
+    const made = await dropping({ approve });
+    await expect(made.provision()).rejects.toMatchObject({
+      code: "PLAN_HASH_MISMATCH",
+      message: expect.stringMatching(/changed after .*plan.*Nothing was changed/),
+      hint: expect.stringContaining("opscrew provision"),
+    });
+    expect(made.bucket.done).toEqual([]);
   });
+
+  it("empties nothing for a saved plan of an older state", async () => {
+    const made = await dropping();
+    await made.provision(true);
+    anotherRun(made.infra);
+    const { deps, plan, engine } = made;
+    await expect(
+      provisionWithValues(id, deps, { plan, engine, approveHashes: ["a".repeat(64)] }),
+    ).rejects.toThrow(/changed after|out of date|changed since/);
+    expect(made.bucket.done).toEqual([]);
+  });
+
+  it("says that the files are gone after everything that fails later", async () => {
+    const stale = "Error: Saved plan is stale";
+    for (const [fails, says] of [
+      [async () => ({ ok: false, outputs: {}, log: stale }), /out of date/],
+      [async () => ({ ok: false, outputs: {}, log: "Error: no right to it" }), /no right to it/],
+      [
+        async () => {
+          throw new Error("the connection broke");
+        },
+        /the connection broke/,
+      ],
+    ] as const) {
+      const { provision, engine, deps, plan } = await dropping();
+      engine.apply = async () => {
+        // As after an apply that came as far as the bucket.
+        if (id === "azure") await writeManagedState(deps, plan, { resources: [] });
+        return fails();
+      };
+      const error = (await provision().catch((it: unknown) => it)) as Error;
+      expect(error.message).toMatch(says);
+      expect(error.message).toContain(`The files in ${NAME} are deleted already.`);
+      expect(error.message).not.toContain("Nothing was changed");
+      expect(process.listenerCount("SIGINT")).toBe(listeners);
+    }
+  });
+
+  it("says so when the user stops it, too", async () => {
+    const { provision, engine } = await dropping();
+    const { apply } = engine;
+    let during = 0;
+    engine.apply = async (...args) => {
+      during = process.listenerCount("SIGINT");
+      return apply(...args);
+    };
+    await provision();
+    expect(during).toBe(listeners + 1);
+    expect(process.listenerCount("SIGINT")).toBe(listeners);
+  });
+
+  it.skipIf(id === "azure")("says it when the emptying itself stops halfway", async () => {
+    const bucket = bucketAt();
+    bucket.fails = true;
+    const { provision } = await dropping({ bucket });
+    await expect(provision()).rejects.toMatchObject({
+      message: expect.stringMatching(
+        new RegExp(`too busy\\. Some of the files in ${NAME} may be deleted already`),
+      ),
+    });
+    expect(bucket.done).toEqual([`empties ${NAME}`]);
+  });
+
+  it.skipIf(id === "azure")(
+    "counts an old version and an upload that never finished as content",
+    async () => {
+      const bucket = bucketAt();
+      bucket.versions = [];
+      bucket.unfinished = 2;
+      const { provision, asked } = await dropping({ bucket });
+      await provision();
+      expect(lastDetails(asked)).toContain("no file, but 2 uploads that never finished");
+      expect(lastDetails(asked)).not.toContain("empty");
+      const none = await dropping({ bucket: Object.assign(bucketAt(), { versions: [] }) });
+      await none.provision();
+      expect(lastDetails(none.asked)).toContain("no file, as it is empty");
+    },
+  );
 
   it("never for a design that has the bucket, or to make it anew", async () => {
     for (const [edit, action] of [
@@ -511,8 +742,25 @@ describe.each(MANAGED_CLOUDS)("109 a new provision on %s beside a kept bucket", 
     expect(lastDetails(made.asked)).toContain("3 files and 3.0 MB");
   });
 
+  it("connects the app to the one that it kept itself, also when that has no marks", async () => {
+    const bucket = bucketAt({ whose: "unmarked" });
+    const first = await app(id, { bucket });
+    await first.destroy();
+    const file = `${id}-kept-bucket-prod.json`;
+    const kept = await readFile(join(first.deps.paths.stateDir, file), "utf8");
+    const made = await again(bucket);
+    await writeFile(join(made.deps.paths.stateDir, file), kept);
+    await made.provision();
+    expect(await made.files()).toContain("import {");
+
+    const other = await again(bucketAt({ whose: "other" }));
+    await writeFile(join(other.deps.paths.stateDir, file), kept);
+    await expect(other.provision()).rejects.toMatchObject({ code: "PHASE_PRECONDITION" });
+  });
+
   it("stops at one that isn't surely the app's, and says what it found", async () => {
     for (const [whose, says] of [
+      ["other", /marks of another app/],
       ["unmarked", /without the marks/],
       ["closed", /another account/],
     ] as const) {
@@ -659,20 +907,140 @@ describe("109 a destroy on Google Cloud beside a run that changes the bucket's k
   });
 });
 
-describe("109 on a computer with other files beside the infrastructure's", () => {
-  it("copies only what the plan needs", async () => {
+/** What the destroy plans on: its files, and how private the state is. */
+async function copyOf(made: Awaited<ReturnType<typeof app>>) {
+  const { plan } = made.engine;
+  let files: string[] = [];
+  let mode = 0;
+  made.engine.plan = async (dir, ...rest) => {
+    files = await readdir(dir, { recursive: true });
+    mode = (await stat(join(dir, "terraform.tfstate"))).mode & 0o777;
+    return plan(dir, ...rest);
+  };
+  await made.destroy();
+  return { files: files.map((one) => one.replaceAll("\\", "/")), mode };
+}
+
+describe("109 the copy that a destroy is planned on", () => {
+  const POSTGRES: Partial<ProjectFacts> = {
+    services: [
+      { kind: "s3", evidence: ["dependency:@aws-sdk/client-s3"] },
+      { kind: "postgres", evidence: ["DATABASE_URL"], variable: "DATABASE_URL" },
+    ],
+    envVars: [variable("S3_BUCKET"), { ...variable("DATABASE_URL"), secretLikely: true }],
+  };
+  it.each([
+    ["aws", [], ["data-task.sh"]],
+    ["aws", ["compute=ec2-compose"], ["cloud-init.yaml"]],
+    ["azure", [], ["data-task.sh", "files-task.mjs"]],
+    ["gcp", [], ["data-task.sh"]],
+  ] as const)("has every file that the module of %s reads (%s)", async (id, setFlags, atLeast) => {
+    const facts = id === "gcp" ? { ...GOOGLE, ...POSTGRES } : { ...S3, ...POSTGRES };
+    const made = await app(id, { facts, setFlags });
+    const reads = [...(await made.files()).matchAll(/\$\{path\.module\}\/([\w./-]+)/g)].map(
+      ([, file]) => file,
+    );
+    expect(reads).toEqual(expect.arrayContaining([...atLeast]));
+    expect((await copyOf(made)).files).toEqual(expect.arrayContaining(reads));
+  });
+
+  it("has what the module itself names, and no secret, older state or plan beside it", async () => {
     const made = await app("aws");
-    await writeFile(join(made.infra, "notes.txt"), "mine");
-    await mkdir(join(made.infra, "folder"));
-    const { plan } = made.engine;
-    let copied: string[] = [];
-    made.engine.plan = async (dir, ...rest) => {
-      copied = await readdir(dir);
-      return plan(dir, ...rest);
+    const write = async (file: string, text = "x") => {
+      await mkdir(join(made.infra, file, ".."), { recursive: true });
+      await writeFile(join(made.infra, file), text);
     };
-    await made.destroy();
-    expect(copied).toContain("terraform.tfstate");
-    expect(copied).not.toContain("notes.txt");
-    expect(copied).not.toContain("folder");
+    await write("mine.tf", 'module "mine" {\n  source = "./mine"\n}\n');
+    for (const one of ["mine/main.tf", "mine/rules.json", "notes.txt", "other/main.tf"]) {
+      await write(one);
+    }
+    const left = [
+      ...["terraform.tfstate.backup", "terraform.tfstate.1766700000.backup", "mine/x.tfstate"],
+      ...["saved.tfplan", ".env", ".env.prod", "deploy.pem", "id_ed25519", "server.key"],
+    ];
+    for (const one of left) await write(one);
+    await chmod(join(made.infra, "terraform.tfstate"), 0o600);
+    const { files, mode } = await copyOf(made);
+    expect(files).toEqual(
+      expect.arrayContaining(["terraform.tfstate", "notes.txt", "mine/main.tf", "mine/rules.json"]),
+    );
+    expect(files).toEqual(expect.not.arrayContaining([...left, "other"]));
+    for (const one of [...left, "other/main.tf"]) expect(files).not.toContain(one);
+    if (process.platform !== "win32") expect(mode).toBe(0o600);
+  });
+
+  it("has a file with a secret when the module reads that one", async () => {
+    const made = await app("aws");
+    await writeFile(
+      join(made.infra, "mine.tf"),
+      `locals { k = file("\${path.module}/public.key") }`,
+    );
+    await writeFile(join(made.infra, "public.key"), "x");
+    expect((await copyOf(made)).files).toContain("public.key");
+  });
+});
+
+describe("109 a kept storage account on Azure in another region", () => {
+  const elsewhere = async (region: string | undefined, pending: string[] = []) => {
+    const made = await app("azure", {
+      bucket: bucketAt(region === undefined ? {} : { region }),
+      inState: false,
+    });
+    made.engine.pending = pending.map((address) => {
+      const [type = "", name = ""] = address.split(".");
+      return { address, type, name, provider: "x", action: "replace" };
+    });
+    const { deps, plan, engine } = made;
+    return { ...made, provision: () => provisionWithValues("azure", deps, { plan, engine }) };
+  };
+  const says = {
+    code: "PHASE_PRECONDITION",
+    message: expect.stringMatching(new RegExp(`${NAME}.*eastus.*Nothing was changed`, "s")),
+    hint: expect.stringMatching(/opscrew design --set region=eastus.*delete/s),
+  };
+
+  it("stops before it plans anything, and names the region and the two ways", async () => {
+    const { provision, engine, asked, bucket } = await elsewhere("East US");
+    await expect(provision()).rejects.toMatchObject(says);
+    expect(engine.planned).toEqual([]);
+    expect(asked.requests.filter(({ kind }) => kind === "iac-apply")).toEqual([]);
+    expect(bucket.done).toEqual([]);
+  });
+
+  it("goes on in its own region, however Azure writes that", async () => {
+    const { provision, bucket } = await elsewhere("West Europe");
+    await provision();
+    expect(bucket.done).toEqual(["applies"]);
+  });
+
+  it.each([addressOf("azure"), "azurerm_resource_group.app"])(
+    "stops at a plan that would make %s anew for any other reason",
+    async (address) => {
+      const { provision, asked, bucket } = await elsewhere(undefined, [address]);
+      await expect(provision()).rejects.toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringMatching(new RegExp(`${NAME}.*Nothing was changed`, "s")),
+      });
+      expect(asked.requests.filter(({ kind }) => kind === "iac-apply")).toEqual([]);
+      expect(bucket.done).toEqual([]);
+    },
+  );
+});
+
+describe("109 the storage account of an app from OpsCrew 0.2.17 on Azure", () => {
+  it("is made anew under its present name only once its own name is typed", async () => {
+    const old = "stopscrewshopprod";
+    const made = await app("azure", { bucket: bucketAt({ name: old, files: 4, bytes: 1024 }) });
+    const { type, name } = BUCKET.azure;
+    await writeManagedState(made.deps, made.plan, { resources: [held(type, name, { name: old })] });
+    made.engine.pending = [
+      { address: addressOf("azure"), type, name, provider: "x", action: "replace" },
+    ];
+    const { plan: planned } = made.engine;
+    made.engine.plan = async (...args) => ({ ...(await planned(...args)), hasDestroy: true });
+    await provisionWithValues("azure", made.deps, { plan: made.plan, engine: made.engine });
+    const request = made.asked.requests.find(({ kind }) => kind === "iac-apply");
+    expect(request).toMatchObject({ allowDestroy: true, confirmPhrase: old });
+    expect(request?.details).toMatch(/4 files.*an empty one/s);
   });
 });
