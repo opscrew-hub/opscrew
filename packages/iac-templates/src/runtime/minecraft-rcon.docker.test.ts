@@ -11,8 +11,10 @@
  * 4. Direct console checks against the real Brigadier parser confirm `execute as <uuid> run kick
  *    @s[type=player]` and `execute as <uuid> run ban @s[type=player]` are accepted (empty reply for
  *    0 online matches), while bare `kick <uuid>` and `execute as <uuid> run ban @s` fail
- *    `Only players may be affected`, and `pardon <uuid>` fails `That player does not exist`
- *    (confirming why `bans.remove` is omitted under FR-9153).
+ *    `Only players may be affected`, and `pardon <uuid>` never unbans by UUID (offline-mode
+ *    `server.jar` synthesizes a profile named literally `<uuid>` and answers `Nothing changed. The
+ *    player isn't banned`, confirming why `bans.remove` resolves the name from `banned-players.json`
+ *    under ADR 0043's 2026-12-26 exception).
  *
  * Runs only with `OPSCREW_DOCKER_TESTS=1`; skips cleanly otherwise.
  */
@@ -189,7 +191,24 @@ afterAll(() => {
     spawnSync("docker", args, { env: DOCKER_ENV, stdio: "ignore" });
   for (const name of containers.reverse()) remove(["rm", "-f", "-v", name]);
   for (const name of networks) remove(["network", "rm", name]);
-  for (const dir of folders) rmSync(dir, { recursive: true, force: true });
+  // The Minecraft container creates root-owned files inside its bind-mounted folder, which a
+  // non-root host user (such as GitHub Actions' runner) cannot unlink directly. Wipe each temp
+  // folder's contents through the already-pulled Alpine image before removing the empty folder.
+  for (const dir of folders) {
+    if (hasImage(IMAGES.nodeAlpine.ref)) {
+      remove([
+        "run",
+        "--rm",
+        "-v",
+        `${dir}:/cleanup`,
+        IMAGES.nodeAlpine.ref,
+        "sh",
+        "-c",
+        "rm -rf /cleanup/* /cleanup/.[!.]* /cleanup/..?* 2>/dev/null || true",
+      ]);
+    }
+    rmSync(dir, { recursive: true, force: true });
+  }
   for (const ref of pulled) remove(["image", "rm", ref]);
 }, 120_000);
 
@@ -447,12 +466,17 @@ describe.skipIf(reason !== undefined)(
       expect(bareSelfBan).toMatchObject({ ok: true, delivery: "rcon", receipt: "answered" });
       expect(String(bareSelfBan.reply)).toContain("Only players may be affected");
 
+      // In offline-mode server.jar, `pardon <uuid>` treats the UUID string as a literal username
+      // instead of matching by UUID, answering "Nothing changed. The player isn't banned" (in
+      // online mode it answers "That player does not exist").
       const uuidPardon = await runner.ask({
         action: "console-command",
         command: `pardon ${ABSENT_UUID}`,
       });
       expect(uuidPardon).toMatchObject({ ok: true, delivery: "rcon", receipt: "answered" });
-      expect(String(uuidPardon.reply)).toContain("That player does not exist");
+      expect(String(uuidPardon.reply)).toMatch(
+        /Nothing changed\. The player isn't banned|That player does not exist/,
+      );
 
       // Ensure the RCON password never appears in the audit log.
       const auditText = docker([
