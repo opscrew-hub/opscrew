@@ -3,7 +3,8 @@
 OpsCrew can deploy your app as a [Docker Swarm](https://docs.docker.com/engine/swarm/) stack in two
 ways: through a [Portainer](portainer-target.md) that manages a Swarm, or directly to **your own
 Docker Swarm manager over SSH** (ADR 0045). New versions roll out one task at a time, with the new
-copy started before the old one stops, and Swarm rolls a failed update back by itself. Everything
+copy started before the old one stops, and Swarm rolls a failed update back by itself (an app that
+keeps files or uses SQLite is the exception, [below](#what-opscrew-deploys-on-a-swarm)). Everything
 else works with the same hash-bound plans and the same `verify`, `drift` and `destroy`.
 
 OpsCrew never creates a Swarm, never runs `docker swarm init` and never changes your Swarm's
@@ -32,7 +33,10 @@ Swarm stack in the environment you picked") with `target.swarm: true` in `opscre
 - **The app and its workers** update with the new task started first, one at a time, 10 seconds
   apart. Swarm watches each new task for 30 seconds and rolls the update back when one fails. An app
   that must stop before its new version starts (`deploy.strategy: recreate`, which SQLite needs)
-  stops first, so it is briefly down during a deploy. With `app.single: true`, the app is also
+  stops first, so it is briefly down during a deploy. When its new version fails, Swarm stops the
+  update there, and the app stays down until a version that works is deployed. An
+  [app without a web process](apps-without-web.md) stops first too, but goes back to the version
+  before by itself, once the broken one is stopped. With `app.single: true`, the app is also
   pinned to the data node (`node.id == <dataNodeId>`), always renders `stop_grace_period`, and rolls
   back a failed update with `order: stop-first` (instead of pausing) so the previous version comes
   back only after the broken one stops. On a Swarm with several nodes, if the data node becomes
@@ -80,6 +84,10 @@ that names every feature it can't carry and what to change. For each one:
 
 Then run the command again. If the app needs one of these as it is, deploy it to a server or a
 Docker host without Swarm.
+
+**A service's password can't be changed through OpsCrew on a Swarm yet,** in your Portainer or on your
+own, not even after it leaked: `npx opscrew rotate <service>` refuses there. If you need that, choose a
+server without Swarm.
 
 Each refusal above comes before anything changes: `npx opscrew design` checks the plan before it
 writes it, and `npx opscrew provision` before its first call to Cloudflare or Portainer.
@@ -172,7 +180,7 @@ over SSH (`target.provider: own`, `target.swarm: true` in `opscrew/plan.yaml`):
 
 `npx opscrew provision` then waits until every service runs and passes its health check, at most 10
 minutes (plus the start period and the tries of a [health check of your
-own](apps-without-web.md)), before it says that the app is deployed. When one doesn't, it names the service and what
+own](apps-without-web.md)) and the same containers stay up for 30 seconds, before it says that the app is deployed. When one doesn't, it names the service and what
 Docker says of it.
 
 ### Moving between Docker Compose and your Swarm
@@ -269,10 +277,12 @@ managers), **your own Swarm over SSH supports multi-manager clusters (`managers 
 - `npx opscrew destroy` builds a hash-bound removal plan requiring `allowDestroy` and typing
   `opscrew-<app>`, runs `docker stack rm`, cleans up the stack files and `.opscrew/own-swarm.json`,
   and leaves your server, Swarm cluster, and named data volumes intact.
-- `npx opscrew stop`, `start`, `restart` and `rotate <service>` don't work on your own Swarm yet. They
-  stop before they change anything and say what to run instead: `docker service scale` or
-  `docker service update --force` on the manager, or `npx opscrew provision` for a secret you gave the
-  app yourself.
+- `npx opscrew stop`, `start` and `restart` don't work on your own Swarm yet. They stop before they
+  change anything and name the command to run on the manager: `docker service scale` or
+  `docker service update --force`, with the app's services, its workers' and `cron`'s.
+- `npx opscrew rotate` doesn't work there yet either. For a secret you gave the app yourself, change it
+  in your file of values and run `npx opscrew provision`. For a service's password there is no way
+  through OpsCrew.
 
 ## Reading logs
 

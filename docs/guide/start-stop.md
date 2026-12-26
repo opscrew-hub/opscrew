@@ -97,7 +97,7 @@ npx opscrew start --env staging --approve <plan-hash> --report opscrew-report.js
 
 - A server OpsCrew created at a cloud server provider (single server, [split
   placement](split-placement.md), or [scaled copy servers](scaling.md));
-- [A server you already have](own-server.md), [a computer at home](home-hosting.md), or
+- [A server you already have](own-server.md) without Docker Swarm, [a computer at home](home-hosting.md), or
   [a second app sharing another app's server](shared-server.md);
 - [Your own computer (`localhost`)](localhost.md);
 - [Standalone Docker Compose on Portainer](portainer-target.md) (whole-app `start`, `stop` and
@@ -110,6 +110,7 @@ and tells you what to use instead:
 | Target | Why it is refused | What to do instead |
 |---|---|---|
 | [Docker Swarm in Portainer](docker-swarm.md) | Portainer's stack stop/start API is for standalone Compose stacks, not Swarm services. | Stop or start the stack in Portainer (`Stacks -> <app>`), or scale its services there. |
+| [Your own Docker Swarm](docker-swarm.md) over SSH | It has services, not a Compose stack. | On the manager, scale the app's services with `docker service scale` (0 stops them), or restart them with `docker service update --force`. The refusal names the whole command. |
 | [Hosting accounts](hosting-accounts.md) (cPanel, Plesk, DirectAdmin, SFTP) | OpsCrew uploads releases and does not own the host's process manager. | Use your hosting panel's own controls for the app. |
 | [Cloudflare Workers / Pages](cloudflare-hosting.md) | A serverless site has no long-running process to stop. | Remove its custom domain or route in Cloudflare's dashboard to take it offline. |
 | [GitHub Pages](github-pages.md) | A static Pages site has no server process to stop. | Unpublish the site in the repository's **Settings -> Pages**. |

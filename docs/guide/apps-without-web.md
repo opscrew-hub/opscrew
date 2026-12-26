@@ -125,6 +125,10 @@ it uses over 75% of either ([Tuning a server](tuning.md#the-settings-of-one-cont
   (`kind: command`) or 30 s stability (`kind: process`). If a check fails, OpsCrew saves the last
   500 log lines for `npx opscrew logs --failed`, removes the failed container, and automatically
   rolls back to the previous image (see [When a deploy fails](when-a-deploy-fails.md#an-app-without-a-web-process)).
+- **On [your own Docker Swarm](docker-swarm.md)** `npx opscrew provision` asks for the same: a healthy
+  container for `kind: command`, and for both the same container for 30 seconds. Docker first runs
+  the command there after 30 seconds, not after 2. When a new version fails, Swarm stops it and
+  starts the version before again, and `provision` says so.
 - **Switching from web to no-web:** if the same app previously ran as a web app on the server, the
   first no-web deploy removes its old site file from the shared edge, reloads the edge, and drops
   its route from `kamal-proxy` after the new container passes its check.

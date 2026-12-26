@@ -104,7 +104,9 @@ its change there, and the app's server the new address. A service that is off ch
 OpsCrew's files and starts with the new value.
 
 This works on a cloud server, on a server you own, in your Portainer (through its Docker API and
-the stack plan) and on this computer (through Docker).
+the stack plan) and on this computer (through Docker). On a [Docker Swarm](docker-swarm.md), in your
+Portainer or your own, it doesn't work yet: `npx opscrew rotate <service>` refuses there before it
+changes anything, and OpsCrew has no other way to change a service's password.
 
 In your Portainer, the stack holds every service's values, so the stack plan's apply creates each
 service of the stack again, seamless ones included: each restarts with its new value and closes

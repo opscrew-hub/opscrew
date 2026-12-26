@@ -96,8 +96,11 @@ deploying and removing an app's Docker Swarm stack over SSH on an existing Swarm
   after it, and again on the manager in each script that writes a file or deploys one, the highest
   number on the Swarm must be the one this deploy expects: the one it planned from before its first
   change, its own after it. Those scripts hold a lock on the app's folder, and the deploying one
-  checks the SHA-256 of the files it reads. Before a deploy's first change, a `release` that runs a
-  command stops it too: sending any stage would end that command halfway.
+  checks the SHA-256 of the files it reads. A script waits for the lock for a minute at most, so none
+  goes on after its user was told that it failed. The values on its input count only once their last
+  line came, so a connection that is cut never deploys empty ones. Before a deploy's first change, a
+  `release` that holds a command and has no ended task of its present settings stops it too: sending
+  any stage would end that command halfway.
 - **Reads** (`swarmStackState`, `swarmTaskLogs`): the stack's services and tasks by name, with
   states, exit codes and `OPSCREW_RUN` only; and a finished task's last lines, redacted, when it
   failed.
@@ -106,7 +109,8 @@ deploying and removing an app's Docker Swarm stack over SSH on an existing Swarm
   the error says what may still run. `.opscrew/own-swarm.json` marks a deploy that hasn't come to its last
   file, which `status` and `drift` name.
 - **Healthy, then "Deployed".** Provision waits until every service runs its present settings on
-  every copy. When one doesn't, the deploy is recorded, since it is on the Swarm, and the command
+  every copy, in the same containers for 30 seconds. An app without a web process is updated with the
+  old copy stopped first, as before, and Swarm goes back by itself when the new one fails. When one doesn't, the deploy is recorded, since it is on the Swarm, and the command
   fails and says what Docker says.
 - **`rotate`, `stop`, `start` and `restart`** are refused before any change: they work on the Compose
   project of a server, which a Swarm doesn't have. Each names the way that works.
