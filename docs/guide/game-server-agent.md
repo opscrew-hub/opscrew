@@ -799,8 +799,18 @@ On [Bitbucket Pipelines](bitbucket.md#a-game-servers-agent) one secured variable
 - **A new token** reaches the agent with the next deploy as well.
 - **`gameServer.agent.enabled: false`:** the next deploy removes the agent and `game-agent.env`. Then
   remove the values yourself.
-- **A bare-metal LinuxGSM game's agent** works only with GitHub Actions. On another platform the
-  plan is refused.
+- **A bare-metal LinuxGSM game's agent** takes them from the same places on every platform. Its deploy
+  is stricter: an address or token of another form stops it, and the agent's old credentials are
+  removed from the server. A missing token removes them too, and the agent waits. The deploy also
+  fails when the agent's service isn't running.
+- **RCON's password on bare metal** is a third value, `OPSCREW_GAME_RCON_PASSWORD` (with the
+  environment's name outside prod). `opscrew provision` stores it for you beside the other deploy
+  secrets.
+- **On Bitbucket, some bare-metal games can't have RCON** (`console: rcon`), and the plan is refused:
+  those whose [console answers on the game's public port](#consoles-on-the-games-public-port), and
+  those where RCON's password also makes a player an admin (ARK, Palworld). Anyone allowed to start a
+  pipeline there can replace the password for that run, with one that then works from the internet.
+  `console: linuxgsm` works for them. Satisfactory is allowed, since only the game can make its token.
 
 ## What the agent can do (target-enforced bounds)
 
@@ -1975,7 +1985,8 @@ only the game can make:
    `rcon: { port: 7777, passwordVar: RCON_PASSWORD, protocol: satisfactory }`, then run `opscrew design`,
    `opscrew provision` and the deploy. The agent works without the token meanwhile, and the deploy warns.
 2. In the game's own server console, run `server.GenerateAPIToken` and copy the token.
-3. Run `opscrew values set RCON_PASSWORD --redeploy` and paste it.
+3. Run `opscrew values set RCON_PASSWORD --redeploy` and paste it. On Azure Pipelines and Bitbucket run
+   `opscrew provision` instead, which asks for it, then run the pipeline again.
 
 Whoever has this token can use the whole API from anywhere: console commands, settings and passwords, saved
 games, and stopping the server. If it leaks, run `server.InvalidateAPITokens`, which ends every token, and
@@ -2234,7 +2245,8 @@ this agent, a `console-command` over RCON is recorded the same way.
   password for that, never the password.
 - **To change it,** run `npx opscrew rotate app:RCON_PASSWORD`, with your variable's name. In
   Docker the game's container is created again with the new password. On bare metal the command
-  replaces the deploy secret and runs the deploy, and you restart the game afterwards.
+  replaces the deploy secret and runs the deploy, and you restart the game afterwards. Outside GitHub
+  it starts the pipeline and doesn't wait for its end, so check there that it passes first.
 
 **Turning RCON off.** On bare metal LinuxGSM's own config for Arma Reforger starts with RCON on and
 with a password every install shares, so an empty password is the safe way to leave it. If the game

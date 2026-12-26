@@ -79,7 +79,7 @@ deployment variable (`secured: true`), masked in logs and unreadable via the UI 
 
 ### A game server's agent
 
-For a game in a container with [OpsCrew's agent](game-server-agent.md), add one variable to the
+For a game with [OpsCrew's agent](game-server-agent.md), add one variable to the
 deployment environment `opscrew-production` under **Repository settings > Deployments**:
 
 - **Name:** `OPSCREW_GAME_AGENT_CONNECTION`
@@ -97,6 +97,16 @@ value, and so connect the agent to another dashboard with that one's token, whic
 your next deploy. Let only people you trust with the game start pipelines. On Bitbucket Premium that
 can include people who can't push to the deploy branch, so
 [restrict the environment](#deployment-environments-secret-exposure-and-security) too.
+
+A LinuxGSM game on bare metal takes the same variable. When its agent has
+[RCON](game-server-agent.md#the-rcon-password), `opscrew provision` stores the password beside it as
+the secured `OPSCREW_GAME_RCON_PASSWORD`; don't set it yourself. A run can replace that one too:
+
+- **RCON that only the server can reach** then has a password that isn't your game's, and the agent's
+  RCON stops working. The next deploy puts yours back. Restart the game if it started meanwhile.
+- **RCON that works from the internet**, or whose password makes a player an admin in the game, would
+  have a password that person knows. OpsCrew refuses `console: rcon` for those games here:
+  [which ones](game-server-agent.md#where-the-agents-address-and-token-go).
 
 ## Roll back
 
