@@ -8,6 +8,7 @@ import {
   CREATED_ENV_SECRETS,
   DEPLOY_PAUSED_VARIABLE,
   RELEASE_DB_ENV,
+  runtimeDir,
   serviceSecrets,
   serviceSpec,
 } from "@opscrew/iac-templates";
@@ -1317,7 +1318,7 @@ describe("rotateServices of a native LinuxGSM game (093)", () => {
       },
     } as unknown as DeployPlan;
     const w = await world(grantedPlan());
-    const compose = join(w.deps.paths.root, "opscrew", "runtime", "compose.yaml");
+    const compose = join(w.deps.paths.root, runtimeDir(plan), "compose.yaml");
     await mkdir(dirname(compose), { recursive: true });
     await writeFile(compose, "# LinuxGSM runs under systemd.\nservices: {}\n");
     expect(rotatesNativeRcon(plan, ["app:RCON_PASSWORD"])).toBe(false);
