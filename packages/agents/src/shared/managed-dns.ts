@@ -36,9 +36,10 @@ export interface ManagedDnsZone {
 
 /** One record the app needs in its zone. */
 export interface ManagedDnsRecord {
-  type: "A" | "AAAA" | "CNAME" | "TXT";
+  type: "A" | "AAAA" | "CNAME" | "TXT" | "CAA";
   /** Full host name. */
   name: string;
+  /** A CAA record's is the authority that it lets issue certificates (`amazon.com`). */
   content: string;
   /** Why the record is there, in words. */
   purpose: string;
@@ -46,11 +47,16 @@ export interface ManagedDnsRecord {
   hideContent?: boolean;
 }
 
-/** One record of a {@link ManagedDnsPlan}: created, changed in place, or already there. */
+/**
+ * One record of a {@link ManagedDnsPlan}: created, changed in place, put in the place of others
+ * (deleted in the same transaction), or already there.
+ */
 export interface PlannedDnsRecord extends ManagedDnsRecord {
-  change: "create" | "update" | "in-place";
+  change: "create" | "update" | "replace" | "in-place";
   /** The record OpsCrew changes (`update`), with its content now. */
   existing?: { id: string; content: string };
+  /** OpsCrew's records that this one takes the place of (`replace`), with their content now. */
+  replaces?: { id: string; type: string; content: string }[];
 }
 
 /** The records plan: what the hash binds, including the current content of records it changes. */
@@ -72,6 +78,14 @@ export function appRecord(domain: string, address: string, purpose: string): Man
   // A host name may come as a URL (Cloud Run's `https://<service>.run.app`).
   const host = trimmed.replace(/^[a-z]+:\/\//i, "").replace(/[/:].*$/, "");
   return { type: "CNAME", name: domain, content: host, purpose };
+}
+
+/** The app's record at the plan's domain, from the `address` of an apply; none without either. */
+export function appRecords(plan: Pick<DeployPlan, "dns">, address: unknown): ManagedDnsRecord[] {
+  const { domain } = plan.dns;
+  return domain === undefined || typeof address !== "string" || address === ""
+    ? []
+    : [appRecord(domain, address, "Points the domain at the app.")];
 }
 
 /** The name/value pairs a validation output lists (`[{ name, value }]`); none when it is absent. */
@@ -102,8 +116,15 @@ export const ADDRESS_TYPES = new Set(["A", "AAAA", "CNAME"]);
  */
 function clashes(type: ManagedDnsRecord["type"], other: string): boolean {
   if (type === "CNAME" || other === "CNAME") return true;
+  if (type === "CAA") return false;
   if (type === "TXT") return other === "TXT";
   return ADDRESS_TYPES.has(other);
+}
+
+/** Whether a CAA record's `content` (`0 issue "amazon.com"`) lets `issuer` issue certificates. */
+function allows(content: string, issuer: string): boolean {
+  const [, tag, value = ""] = /^\d+\s+(\w+)\s+"?([^";\s]*)/.exec(content.trim()) ?? [];
+  return tag?.toLowerCase() === "issue" && value.toLowerCase() === issuer;
 }
 
 /** A record that stands in the way, as listed. */
@@ -118,7 +139,7 @@ interface Blocking {
  * target, address records OpsCrew did not create, and other records (mail, text) that a CNAME
  * can't sit beside, which are never suggested for deletion.
  */
-function blocked(app: string, command: string, records: readonly Blocking[]): OpsCrewError {
+export function blocked(app: string, command: string, records: readonly Blocking[]): OpsCrewError {
   const label = (r: Blocking) => `${r.type} ${r.name}`;
   const own = records.filter((r) => r.comment === OPSCREW_MANAGED_COMMENT);
   const theirs = records.filter((r) => r.comment !== OPSCREW_MANAGED_COMMENT);
@@ -162,7 +183,18 @@ function blocked(app: string, command: string, records: readonly Blocking[]): Op
  */
 export async function planManagedDns(
   client: Pick<ManagedDnsClient, "listDnsRecords">,
-  input: { app: string; zoneId: string; records: readonly ManagedDnsRecord[]; command: string },
+  input: {
+    app: string;
+    zoneId: string;
+    records: readonly ManagedDnsRecord[];
+    command: string;
+    /**
+     * A move's switch (feature 104): a record takes the place of the ones OpsCrew wrote for the old
+     * side, whatever their type. Those are deleted, never changed: the old side's infrastructure
+     * holds them by their ids and deletes them with it.
+     */
+    takesOver?: boolean;
+  },
 ): Promise<ManagedDnsPlan> {
   const blocking: Blocking[] = [];
   const records: PlannedDnsRecord[] = [];
@@ -174,12 +206,35 @@ export async function planManagedDns(
     }))
     .sort((x, y) => x.name.localeCompare(y.name) || x.type.localeCompare(y.type));
   for (const record of wanted) {
-    const there = (await client.listDnsRecords(input.zoneId, { name: record.name })).filter(
-      (other) => clashes(record.type, other.type),
-    );
+    const listed = await client.listDnsRecords(input.zoneId, { name: record.name });
+    if (record.type === "CAA") {
+      const lets = listed.some((one) => one.type === "CAA" && allows(one.content, record.content));
+      const alias = listed.filter((one) => one.type === "CNAME");
+      if (alias.length > 0) blocking.push(...alias);
+      else records.push({ ...record, change: lets ? "in-place" : "create" });
+      continue;
+    }
+    const there = listed.filter((other) => clashes(record.type, other.type));
     const [only] = there;
+    const same =
+      there.length === 1 &&
+      only !== undefined &&
+      only.type === record.type &&
+      comparable(only.type, only.content) === comparable(record.type, record.content);
     if (only === undefined) {
       records.push({ ...record, change: "create" });
+    } else if (
+      input.takesOver === true &&
+      !same &&
+      there.every((one) => one.comment === OPSCREW_MANAGED_COMMENT)
+    ) {
+      records.push({
+        ...record,
+        change: "replace",
+        replaces: there
+          .map(({ id, type, content }) => ({ id, type, content }))
+          .sort((x, y) => x.id.localeCompare(y.id)),
+      });
     } else if (there.length === 1 && only.type === record.type) {
       if (comparable(only.type, only.content) === comparable(record.type, record.content)) {
         records.push({ ...record, change: "in-place" });
@@ -212,7 +267,12 @@ export function describeManagedDns(plan: ManagedDnsPlan, zoneName: string): stri
     const content = record.hideContent === true ? "" : ` → ${record.content}`;
     const title = `${record.type} ${record.name}${content} (DNS only)`;
     if (record.change === "in-place") return { title, state: "in-place" };
-    const verb = record.change === "create" ? "Create" : "Change OpsCrew's record";
+    const verb =
+      record.change === "create"
+        ? "Create"
+        : record.change === "replace"
+          ? `In the place of OpsCrew's ${listText((record.replaces ?? []).map(({ type, content: now }) => `${type} → ${now}`))}, deleted in the same step`
+          : "Change OpsCrew's record";
     return { title: `${verb}: ${title}`, state: "change", reason: record.purpose };
   });
   return describeAdapterPlan({
@@ -254,6 +314,17 @@ export interface ManagedDnsOutcome {
   applied: boolean;
 }
 
+/** What {@link approveManagedDns} takes. */
+export interface ManagedDnsRequest {
+  app: string;
+  records: readonly ManagedDnsRecord[];
+  planOnly: boolean;
+  command: string;
+  phase: PhaseName;
+  /** See {@link planManagedDns}. */
+  takesOver?: boolean;
+}
+
 /**
  * The records plan shown, approved by its hash (`cloudflare-apply`), read again and written. With
  * `planOnly` it is only shown. Nothing is asked when every record is already in place.
@@ -263,17 +334,32 @@ export interface ManagedDnsOutcome {
 export async function applyManagedDns(
   deps: Pick<PhaseDeps, "approvals" | "audit" | "reporter">,
   zone: ManagedDnsZone,
-  input: {
-    app: string;
-    records: readonly ManagedDnsRecord[];
-    planOnly: boolean;
-    command: string;
-    phase: PhaseName;
-  },
+  input: ManagedDnsRequest,
 ): Promise<ManagedDnsOutcome> {
+  const { write, ...outcome } = await approveManagedDns(deps, zone, input);
+  if (write === undefined) return outcome;
+  await write();
+  return { ...outcome, applied: true };
+}
+
+/**
+ * The first half of {@link applyManagedDns}: the records plan shown and approved. `write` does the
+ * second one, whenever it is time; it is absent when nothing changes, or with `planOnly`.
+ */
+export async function approveManagedDns(
+  deps: Pick<PhaseDeps, "approvals" | "audit" | "reporter">,
+  zone: ManagedDnsZone,
+  input: ManagedDnsRequest,
+): Promise<ManagedDnsOutcome & { write?: () => Promise<void> }> {
   if (input.records.length === 0) return { applied: false };
   const { client, zoneId } = zone;
-  const request = { app: input.app, zoneId, records: input.records, command: input.command };
+  const request = {
+    app: input.app,
+    zoneId,
+    records: input.records,
+    command: input.command,
+    ...(input.takesOver === true ? { takesOver: true } : {}),
+  };
   const plan = await planManagedDns(client, request);
   const changes = plan.records.filter((record) => record.change !== "in-place");
   if (changes.length === 0) {
@@ -301,52 +387,62 @@ export async function applyManagedDns(
       again: input.command,
     },
   });
-  await deps.approvals.assertApprovedCloudflarePlan(plan.planHash);
-  const again = await planManagedDns(client, request);
-  if (again.planHash !== plan.planHash) {
-    throw new OpsCrewError(
-      "PLAN_HASH_MISMATCH",
-      `The DNS records at Cloudflare changed since the records plan of ${input.app} was shown, so OpsCrew wrote none of them. Nothing in Cloudflare was changed.`,
-      { hint: `Run \`${input.command}\` again to see what is there now.` },
-    );
-  }
-  const fields = (record: PlannedDnsRecord) => ({
-    content: record.type === "TXT" ? quoteTxt(record.content) : record.content,
-    proxied: false,
-    comment: OPSCREW_MANAGED_COMMENT,
-  });
-  const creates = changes.filter((record) => record.change === "create");
-  if (creates.length > 0) {
-    await client.createZoneRecords(
-      zoneId,
-      creates.map((record) => ({
+  const write = async () => {
+    await deps.approvals.assertApprovedCloudflarePlan(plan.planHash);
+    const again = await planManagedDns(client, request);
+    if (again.planHash !== plan.planHash) {
+      throw new OpsCrewError(
+        "PLAN_HASH_MISMATCH",
+        `The DNS records at Cloudflare changed since the records plan of ${input.app} was shown, so OpsCrew wrote none of them. Nothing in Cloudflare was changed.`,
+        { hint: `Run \`${input.command}\` again to see what is there now.` },
+      );
+    }
+    const fields = (record: PlannedDnsRecord) => ({
+      content: record.type === "TXT" ? quoteTxt(record.content) : record.content,
+      proxied: false,
+      comment: OPSCREW_MANAGED_COMMENT,
+    });
+    const creates = changes.filter(({ change }) => change === "create" || change === "replace");
+    if (creates.length > 0) {
+      const posts = creates.map((record) => ({
         type: record.type,
         name: record.name,
         ttl: 1,
-        ...fields(record),
-      })),
-    );
-  }
-  for (const record of changes) {
-    if (record.existing !== undefined) {
-      await client.updateRecord(zoneId, record.existing.id, fields(record));
+        ...(record.type === "CAA"
+          ? {
+              data: { flags: 0, tag: "issue", value: record.content },
+              comment: OPSCREW_MANAGED_COMMENT,
+            }
+          : fields(record)),
+      }));
+      const instead = creates.flatMap(({ replaces = [] }) => replaces.map(({ id }) => id));
+      if (instead.length > 0) await client.createZoneRecords(zoneId, posts, instead);
+      else await client.createZoneRecords(zoneId, posts);
     }
-  }
-  const written = changes.map((record) => `${record.type} ${record.name}`);
-  await deps.audit.append({
-    kind: "provider-call",
-    actor: "opscrew",
-    action: "cloudflare dns records written",
-    phase: input.phase,
-    target: plan.planHash,
-    decision: "approved",
-    detail: `zone ${zoneId}: ${written.join(", ")}`,
-  });
-  deps.reporter.success(`Wrote the Cloudflare DNS records of ${input.app}: ${listText(written)}.`);
-  return { plan, applied: true };
+    for (const record of changes) {
+      if (record.existing !== undefined) {
+        await client.updateRecord(zoneId, record.existing.id, fields(record));
+      }
+    }
+    const written = changes.map((record) => `${record.type} ${record.name}`);
+    await deps.audit.append({
+      kind: "provider-call",
+      actor: "opscrew",
+      action: "cloudflare dns records written",
+      phase: input.phase,
+      target: plan.planHash,
+      decision: "approved",
+      detail: `zone ${zoneId}: ${written.join(", ")}`,
+    });
+    deps.reporter.success(
+      `Wrote the Cloudflare DNS records of ${input.app}: ${listText(written)}.`,
+    );
+  };
+  return { plan, applied: false, write };
 }
 
 const PROVISION = "opscrew provision";
+const MOVE = "opscrew retarget";
 
 /**
  * True when a managed cloud's infrastructure plan has nothing to apply (no change, no state
@@ -390,6 +486,69 @@ export function requireManagedZone(
 }
 
 /**
+ * The domain still leads to the app's old side: only the records that prove the domain to the cloud
+ * are written, and the ones that would send visitors there come back as `held`.
+ */
+export interface HeldAddress {
+  /** The authority that issues the cloud's certificate, as a CAA record names it. */
+  issuer: string;
+}
+
+/** {@link syncManagedDns} for a move's new side. */
+async function syncHeldDns(
+  deps: Pick<PhaseDeps, "approvals" | "audit" | "reporter" | "redactor">,
+  input: Omit<Parameters<typeof syncManagedDns>[1], "hold"> & {
+    domain: string;
+    hold?: HeldAddress | undefined;
+  },
+): Promise<ManagedDnsOutcome & { records: ManagedDnsRecord[]; held: ManagedDnsRecord[] }> {
+  const { address, domain, hold, provider, zone } = input;
+  const names = [domain, `www.${domain}`].map(normalizeHostName);
+  const visits = (record: ManagedDnsRecord) =>
+    ADDRESS_TYPES.has(record.type) && names.includes(normalizeHostName(record.name));
+  const held = input.validation.filter(visits);
+  if (address !== undefined && address !== "") {
+    held.push(appRecord(domain, address, `Points ${domain} at the app on ${provider}.`));
+  }
+  const records = input.validation.filter((record) => !visits(record));
+  if (zone !== undefined) {
+    // The old server's records may let its own authority alone issue the domain's certificate.
+    const listed = await zone.client.listDnsRecords(zone.zoneId, { name: domain, type: "CAA" });
+    const lets = hold === undefined || listed.some(({ content }) => allows(content, hold.issuer));
+    if (records.length > 0 && listed.length > 0 && !lets) {
+      records.push({
+        type: "CAA",
+        name: domain,
+        content: hold.issuer,
+        purpose: `Lets the authority of ${provider}'s certificates issue one for ${domain}.`,
+      });
+    }
+  }
+  if (records.length === 0) return { applied: false, records, held };
+  if (zone !== undefined) {
+    const outcome = await applyManagedDns(deps, zone, {
+      app: input.plan.app.name,
+      records,
+      planOnly: input.planOnly,
+      command: MOVE,
+      phase: "retarget",
+    });
+    return { ...outcome, records, held };
+  }
+  if (!input.planOnly) {
+    deps.reporter.warn(
+      deps.redactor.redact(
+        [
+          `${provider} issues the certificate of ${domain} once it finds these records. Create them at your DNS provider, each DNS only (not proxied). ${domain} itself stays as it is until the switch:`,
+          ...records.map((r) => `  ${r.type} ${normalizeHostName(r.name)} → ${r.content}`),
+        ].join("\n"),
+      ),
+    );
+  }
+  return { applied: false, records, held };
+}
+
+/**
  * The domain's records after the infrastructure apply: the cloud's `validation` records and the
  * record pointing the domain at the app's `address`, written through the records plan
  * ({@link applyManagedDns}) in the app's Cloudflare `zone`, or, with the DNS elsewhere, listed for
@@ -411,10 +570,13 @@ export async function syncManagedDns(
      * zone: listed beside the others when the user creates them (a Container App's A record).
      */
     rootRecord?: ManagedDnsRecord;
+    /** A move's new side (feature 104): see {@link HeldAddress}. */
+    hold?: HeldAddress | undefined;
   },
-): Promise<ManagedDnsOutcome & { records: ManagedDnsRecord[] }> {
+): Promise<ManagedDnsOutcome & { records: ManagedDnsRecord[]; held?: ManagedDnsRecord[] }> {
   const domain = input.plan.dns.domain;
   if (domain === undefined) return { applied: false, records: [] };
+  if (input.hold !== undefined) return syncHeldDns(deps, { ...input, domain });
   const records = [...input.validation];
   if (input.address !== undefined && input.address !== "") {
     records.push(

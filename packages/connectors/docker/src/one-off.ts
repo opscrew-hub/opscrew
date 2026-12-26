@@ -44,18 +44,21 @@ export async function createPulled(client: DockerClient, spec: ContainerSpec): P
 /**
  * Runs a one-off container of `spec` to its end, pulling its image when the host lacks it, and
  * removes it afterwards, also when a step fails ({@link ContainerLeftError} when that removal fails
- * too). `before` runs once it is created and before it starts, such as an archive `PUT`.
+ * too). `before` runs once it is created and before it starts, such as an archive `PUT`, and
+ * `started` right after its start, such as one into its folder in memory.
  */
 export async function runOneOff(
   client: DockerClient,
   spec: ContainerSpec,
   before?: (id: string) => Promise<void>,
+  started?: (id: string) => Promise<void>,
 ): Promise<OneOffResult> {
   const id = await createPulled(client, spec);
   let result: OneOffResult;
   try {
     await before?.(id);
     await client.startContainer(id);
+    await started?.(id);
     const exitCode = await client.waitContainer(id);
     result = { exitCode, ...(await client.containerLogs(id)) };
   } catch (error) {

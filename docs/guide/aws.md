@@ -435,6 +435,16 @@ your DNS provider; your zone never moves to Route 53. `npx opscrew provision` th
 token that can edit DNS in the domain's zone (`CLOUDFLARE_API_TOKEN`). Without the token, or when the
 token can't see the zone, it stops before it changes anything.
 
+**When the app gets another domain,** `npx opscrew provision` first deletes the records it wrote at the
+domain before, right before it applies the infrastructure plan: a Cloudflare plan of its own that you
+approve by its hash with the app's name typed (`--confirm <app>` in a script). Only records with OpsCrew's
+comment that lead to this app go. If you refuse, or a record at the new domain is in the way
+of the app's, nothing is changed. The records for the certificate check stay while anything else is at
+the domain before. When OpsCrew can't reach that domain's zone, it lists the records for you to delete and goes on.
+For an app on a server, it knows the domain before from the last run on the same computer.
+While a [move](retarget.md) from a server to the cloud is under way it deletes none of them, and lists them for you to
+delete once the move has ended.
+
 After the infrastructure apply, OpsCrew shows a **Cloudflare records plan** with the records your
 domain needs, all DNS only (not proxied):
 
@@ -980,7 +990,8 @@ task or a deployment starts.
   [recovery copy](secrets-recovery.md) doesn't hold it. Keep a copy of it yourself. On a computer
   without it, `status`, `drift`, `advise`, `snapshot` and `rotate` say so and read nothing.
 - **Not on AWS:** `npx opscrew rollback` (revert the commit and push instead), `start`, `stop` and
-  `restart`, and `npx opscrew retarget`, to AWS or away from it. To move an app, copy its data out
+  `restart`, and `npx opscrew retarget` away from AWS (it moves an app
+  [to AWS](retarget.md#moving-to-aws-azure-or-google-cloud)). To move an app away, copy its data out
   yourself, run `npx opscrew destroy`, then `interview`, `design` and `provision` for the new place.
   OpsCrew also refuses these, changing nothing, and says what to do instead:
   - `npx opscrew dns`: set `dns.domain` in `opscrew/plan.yaml` and run `npx opscrew provision`.
@@ -1000,7 +1011,8 @@ task or a deployment starts.
   keeps the validation records while another deployment's address record sits at the domain (they
   can be the same for both), and when the outputs list validation records, it removes the records of
   the domain the deployment was provisioned for, even when the plan now names another domain or
-  none. Without validation records it uses the plan's domain and says which domain it looked at.
+  none. Without validation records it uses the domain of the last
+  `opscrew provision` on this computer; without one, the plan's, and it says so.
   Without a Cloudflare token, when the token can't see the zone, or when your DNS isn't on
   Cloudflare, the destroy still finishes and lists the records for you to delete yourself. Delete
   them: an EC2 instance's public DNS name carries its public IP, which AWS may give to another

@@ -35,6 +35,12 @@ export function moveInProgress(
   if (plan.retarget.lost !== undefined) {
     return { message: `A move to ${to} is in progress.`, hint: LOST_MOVE_WAYS };
   }
+  if (plan.retarget.from.plan !== undefined) {
+    return {
+      message: `A move to ${to} is in progress.`,
+      hint: "Run `opscrew retarget` to continue it and `opscrew retarget --finish` after the switch. Until then `opscrew retarget --abort` goes back.",
+    };
+  }
   return {
     message: `A move to ${to} is in progress.`,
     hint: "Run `opscrew retarget` to continue it, `opscrew retarget --finish` after the switch, or `opscrew retarget --abort` before it.",

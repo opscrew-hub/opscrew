@@ -19,8 +19,10 @@ import type {
   ManagedRunningApp,
   ManagedRunningVariable,
 } from "@opscrew/contracts";
+import { startAzureApp, stopAzureApp } from "./app-stop";
 import { runAzureDataTask } from "./data-task";
 import { azureDatabaseCopies } from "./database-copy";
+import { deleteAzureDump, startAzureDumpUpload } from "./dump-upload";
 import { runAzureFilesTask } from "./files-task";
 
 const ARM_BASE = "https://management.azure.com";
@@ -866,6 +868,18 @@ export function createAzureConnector(deps: ManagedCloudConnectorDeps): ManagedCl
     return input.names.filter((name) => there.has(azureVaultSecretName(name).toLowerCase()));
   }
 
+  const dumpTools = {
+    fetch: deps.fetch,
+    acquireToken,
+    vault: {
+      call: serviceCall,
+      vaultRoleHint,
+      redact: (text: string) => deps.redactor.redact(text),
+      apiVersion: VAULT_API_VERSION,
+    },
+    redactor: deps.redactor,
+  };
+
   return {
     async verifyCredentials() {
       try {
@@ -1292,6 +1306,12 @@ export function createAzureConnector(deps: ManagedCloudConnectorDeps): ManagedCl
         },
         input,
       ),
+
+    stopApp: (input) => stopAzureApp({ arm: armRequest, refused, finished, sleep }, input),
+    startApp: (input) => startAzureApp({ arm: armRequest, refused, finished, sleep }, input),
+
+    startDumpUpload: (input) => startAzureDumpUpload(dumpTools, input),
+    deleteDump: (input) => deleteAzureDump(dumpTools, input),
 
     putFilesBack: (input) =>
       runAzureFilesTask(

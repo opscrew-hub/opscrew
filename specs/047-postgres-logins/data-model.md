@@ -100,16 +100,46 @@ No step runs the app's code as the superuser: a CHECK, a domain or a trigger can
 1. a dump whose `pg_restore -l` lists event triggers is refused, with the setup's message;
 2. the setup's step 1, where the load is in the database's container; elsewhere, the check that
    both roles exist;
-3. `DROP DATABASE IF EXISTS app WITH (FORCE)`, then `CREATE DATABASE app`, the superuser's until
-   step 4 has made the extensions, so `app_owner` can't add anything before them;
-4. as `app`, `pg_restore --no-owner` of the dump's `SCHEMA` and `EXTENSION` entries (and the
-   extensions' comments), then step 2 (the owners);
+3. `DROP DATABASE IF EXISTS app WITH (FORCE)`, then `CREATE DATABASE app CONNECTION LIMIT 0`, the
+   superuser's until step 4 has made the extensions, so `app_owner` can't add anything before them;
+4. as `app`, `pg_restore` of `app_runtime`'s own schemas with their owner, then `pg_restore
+   --no-owner` of the dump's other `SCHEMA` and its `EXTENSION` entries (and their comments), then
+   step 2 (the owners), and the connections let in by a limit only a load sets (2147483646, which
+   keeps nobody out). A limit of 0 or that one after a load means it was cut off: the check doesn't
+   pass, and the setup refuses with a message that says to run the restore again;
 5. as `app_owner`, with `$OPSCREW_OWNER_PASSWORD`: `pg_restore --no-owner --single-transaction`
    of every other entry but the rights (`ACL`, `DEFAULT ACL`) and the rows of the extensions' own
    tables (`pg_extension_config_dump`), each entry matched whole with its owner (`TABLE DATA
    <schema> <table> app`), so no table of `app_owner`'s passes for one;
 6. as `app`, those rows and the rights;
-7. the grants part.
+7. the grants part;
+8. what the dump holds of the database itself, which `pg_restore` gives only with `--create`: it
+   writes it as text, and only the statements of these three kinds that start and end outside quotes
+   run, with nobody else connected:
+   - **its rights:** `GRANT` and `REVOKE … ON DATABASE app`, as `app`, those of other logins one by one;
+   - **its settings,** each alone, on the `postgres` database: `ALTER DATABASE app SET` and `ALTER
+     ROLE app_owner IN DATABASE app SET` as `app_owner`, `ALTER ROLE app_runtime IN DATABASE app
+     SET` by `app_owner` after `SET ROLE app_runtime` (a member of it for that time only). Never as
+     the superuser, so PostgreSQL refuses what only a superuser may set. Each session first gets the
+     dump's own `client_encoding` and `standard_conforming_strings`;
+   - **its connection limit,** last, which lets the app in: the dump's, but no limit for one of 0.
+
+**When the dump has objects of `app_runtime`'s** (#620), step 5 keeps the owners the dump names, and
+each object gets its owner in the transaction that makes it:
+
+- **Lent before step 5, by `app`:** `PUBLIC` loses `CONNECT` first. Then `app_owner` becomes a member
+  of `app_runtime` with `INHERIT`, and `app_runtime` gets `CREATE` on the database, `USAGE` on the
+  app's other schemas and `CREATE` on those where the dump lists objects of its own. The rights are taken back after step 5, and the membership at the end or
+  when the load fails. One that a killed load left is taken back by the next load that makes the
+  logins. The setup refuses it with a message that says to run the restore again.
+- **An object of any other login's** (a table the superuser made by hand) goes to `app_owner`. Step 5
+  is then several transactions, cut where the owners change, in the dump's order.
+- **The materialized views** are filled after step 7, once their owner has its rights again.
+
+**What can't be given back** (step 8) is left out with one line on stderr that starts `OpsCrew left
+out of the database in PostgreSQL <service>:`, and the load still ends well: a right or a setting of
+another login that isn't there, a setting PostgreSQL refuses, a limit of 0. The line names the
+setting, never its value. A restore, a move, a rollback and a rebuild show it.
 
 ## Provision's texts
 

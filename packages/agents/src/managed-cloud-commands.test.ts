@@ -567,7 +567,7 @@ describe.each(MANAGED_CLOUDS)("opscrew retarget from %s", (id) => {
     const { deps, plan, cloud } = await managedCloudProject(id);
     await expect(startMove(deps, plan, {})).rejects.toMatchObject({
       code: "PHASE_PRECONDITION",
-      message: expect.stringContaining(`to or away from ${CLOUD_FACTS[id].name}`),
+      message: expect.stringContaining(`away from ${CLOUD_FACTS[id].name} yet`),
       hint: expect.stringContaining("opscrew destroy"),
     });
     expect(cloud.calls).toEqual([]);
