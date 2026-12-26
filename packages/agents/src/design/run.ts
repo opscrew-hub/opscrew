@@ -288,6 +288,12 @@ import {
   takenPorts,
 } from "./game-ports";
 import {
+  checkDockerToNativeSwitch,
+  dockerToNativeDesignNote,
+  dropNativeCatalogAgentWorker,
+  rebaseAgentForRuntimeSwitch,
+} from "./game-runtime-switch";
+import {
   cicdSetFlags,
   type DesignedGitHost,
   designGitHost,
@@ -1244,6 +1250,15 @@ async function componentsFor(
           merge: (planned) => withDeclaredComponents(planned, declared, rawFacts, deps.paths.app),
         }),
   });
+  const targetIsNativeGame =
+    (declared?.game?.runtime ?? previous?.gameServer?.runtime) === "linuxgsm";
+  if (targetIsNativeGame) {
+    const stripped = dropNativeCatalogAgentWorker(designed.components.processes.workers, {
+      isNative: true,
+    });
+    designed.components.processes.workers = stripped.workers;
+    if (stripped.note !== undefined) designed.lines.push(stripped.note);
+  }
   const { sqlite, files, volumes } = designed.components.storage ?? {};
   if (sqlite !== undefined) await checkSqliteFolder(deps.paths.root, rawFacts, sqlite.dir);
   if (files !== undefined) await checkKeptFolder(deps.paths.root, rawFacts, files.dir);
@@ -1627,14 +1642,16 @@ async function priceOptions(
   const extraDiskGb = gameInstalled
     ? (cryptDiskGb ?? 0)
     : gameExtraDiskGb(
-        { gameServer: plannedGameServer(previous?.gameServer, inputs.declared) },
+        {
+          gameServer: plannedGameServer(previous?.gameServer, inputs.declared, { rebase: false }),
+        },
         cryptDiskGb,
       );
   // A server OpsCrew creates and then sets up as one the user owns (ADR 0029, D15), with room
   // for its native game's disk.
   if (isCloudProvider(requirements.provider) && setsUpByHostPlan(requirements.provider)) {
     const gameDiskGb = gameExtraDiskGb({
-      gameServer: plannedGameServer(previous?.gameServer, inputs.declared),
+      gameServer: plannedGameServer(previous?.gameServer, inputs.declared, { rebase: false }),
     });
     const created = await priceCreated(deps, {
       facts,
@@ -2646,12 +2663,33 @@ async function design(
       portFound: facts.port !== undefined,
     });
     const { plan, added, notes } = previous
-      ? keepPlanSettings(edited.plan, previous, requirements, inputs.declared, signals.files)
+      ? keepPlanSettings(
+          edited.plan,
+          previous,
+          requirements,
+          inputs.declared,
+          signals.files,
+          ownServer?.apps?.map((app) => app.name),
+        )
       : { plan: withFreshDeclaredGame(edited.plan, inputs.declared), added: [], notes: [] };
     const applied = applyDeclared(shaped(plan), inputs.declared, inputs.rawFacts, edits?.app);
+    const isNative = linuxGsmOf(applied.plan) !== undefined;
+    const catalogWorker = dropNativeCatalogAgentWorker(applied.plan.processes.workers, {
+      isNative,
+    });
+    const finalPlan = catalogWorker.dropped
+      ? {
+          ...applied.plan,
+          processes: { ...applied.plan.processes, workers: catalogWorker.workers },
+        }
+      : applied.plan;
     return {
-      plan: applied.plan,
-      lines: [...edited.lines, ...notes],
+      plan: finalPlan,
+      lines: [
+        ...edited.lines,
+        ...notes,
+        ...(catalogWorker.note === undefined ? [] : [catalogWorker.note]),
+      ],
       warnings: edited.warnings,
       declaredLines: applied.lines,
       added,
@@ -3372,6 +3410,11 @@ async function design(
     plan,
     (ownServer?.apps ?? []).map((app) => app.name).filter((app) => app !== plan.app.name),
   );
+  const dockerToNativeSwitch =
+    previous !== undefined &&
+    hasDeployment(previous) &&
+    previous.gameServer?.runtime !== "linuxgsm" &&
+    lgsm !== undefined;
   const steamLoginLine = steamLoginDesignLine(
     plan,
     await commandFlags(paths.root, name, paths.app),
@@ -3383,6 +3426,7 @@ async function design(
           say(
             `Bare-metal LinuxGSM runtime: ${lgsm.serverScript} (systemd unit opscrew-gamesrv-${plan.app.name}.service, dedicated unprivileged user; no Docker container for the game).`,
           ),
+          ...(dockerToNativeSwitch ? [say(dockerToNativeDesignNote(flags))] : []),
           ...(steamLoginLine === undefined ? [] : [say(steamLoginLine)]),
           ...(lgsm.startScript === undefined
             ? []
@@ -3425,13 +3469,15 @@ async function design(
     (env) => env !== name,
   );
   reporter.info(
-    mail !== undefined
-      ? `Next: run \`opscrew provision${flags}\`. There is no code to prepare.`
-      : name === "prod" || otherEnvironments.length === 0
-        ? "Next: run `opscrew adapt` to prepare the code in a pull request."
-        : prodPlan !== undefined
-          ? `Next: run \`opscrew provision --env ${name}\`. The code is prod's, which \`opscrew adapt\` prepares.`
-          : `Next: run \`opscrew provision --env ${name}\`. The code is shared across environments, which \`opscrew adapt\` prepares.`,
+    dockerToNativeSwitch
+      ? `Next: run \`opscrew game migrate${flags}\` to move the game from Docker to bare-metal LinuxGSM.`
+      : mail !== undefined
+        ? `Next: run \`opscrew provision${flags}\`. There is no code to prepare.`
+        : name === "prod" || otherEnvironments.length === 0
+          ? "Next: run `opscrew adapt` to prepare the code in a pull request."
+          : prodPlan !== undefined
+            ? `Next: run \`opscrew provision --env ${name}\`. The code is prod's, which \`opscrew adapt\` prepares.`
+            : `Next: run \`opscrew provision --env ${name}\`. The code is shared across environments, which \`opscrew adapt\` prepares.`,
   );
   await deps.state.markPhase(
     "design",
@@ -4296,6 +4342,7 @@ function unusedBuildMarkerLine(
 function withDeclaredGameServer(
   existing: DeployPlan["gameServer"],
   game: NonNullable<DeclaredApp["game"]>,
+  options: { rebase?: boolean } = {},
 ): DeployPlan["gameServer"] {
   if (
     game.rcon !== undefined &&
@@ -4312,6 +4359,14 @@ function withDeclaredGameServer(
     );
   }
   const runtime = game.runtime ?? existing?.runtime;
+  const existingRuntime: "docker" | "linuxgsm" | undefined =
+    existing === undefined ? undefined : (existing.runtime ?? "docker");
+  const inherited =
+    options.rebase !== false && game.agent === undefined
+      ? rebaseAgentForRuntimeSwitch(existing?.agent, existingRuntime, runtime, {
+          skipBuildMarker: game.buildMarkerPath !== undefined,
+        })
+      : existing?.agent;
   if (runtime === "linuxgsm" && game.buildMarkerPath !== undefined) {
     const issue = nativeGameRootIssue(game.buildMarkerPath);
     if (issue !== undefined) {
@@ -4324,8 +4379,26 @@ function withDeclaredGameServer(
       );
     }
   }
+  if (
+    options.rebase !== false &&
+    runtime === "linuxgsm" &&
+    game.buildMarkerPath === undefined &&
+    game.agent === undefined &&
+    inherited?.updateLimits?.buildMarkerPath !== undefined
+  ) {
+    const issue = nativeGameRootIssue(inherited.updateLimits.buildMarkerPath);
+    if (issue !== undefined) {
+      throw new OpsCrewError(
+        "INVALID_INPUT",
+        `gameServer.agent.updateLimits.buildMarkerPath ${issue}. plan.yaml was not changed.`,
+        {
+          hint: "Fix gameServer.agent.updateLimits.buildMarkerPath in opscrew/plan.yaml (or set game.buildMarkerPath in opscrew/declared.yaml) and run `opscrew design` again.",
+        },
+      );
+    }
+  }
   const declared = withDeclaredBuildMarker(
-    withDeclaredConfigs(declaredGameAgent(existing?.agent, game), game.writableConfigs),
+    withDeclaredConfigs(declaredGameAgent(inherited, game), game.writableConfigs),
     game.buildMarkerPath,
   );
   // A declared console replaces the plan's: natively that is the game's tmux session.
@@ -4374,8 +4447,11 @@ function withDeclaredGameServer(
 function plannedGameServer(
   existing: DeployPlan["gameServer"],
   declared: DeclaredApp | undefined,
+  options: { rebase?: boolean } = {},
 ): DeployPlan["gameServer"] {
-  return declared?.game === undefined ? existing : withDeclaredGameServer(existing, declared.game);
+  return declared?.game === undefined
+    ? existing
+    : withDeclaredGameServer(existing, declared.game, options);
 }
 
 /**
@@ -4659,9 +4735,17 @@ function withFreshDeclaredGame(fresh: DeployPlan, declared: DeclaredApp | undefi
   if (declared?.game?.runtime !== "linuxgsm" || declared.game.linuxgsm === undefined) return fresh;
   const gameServer = withDeclaredGameServer(undefined, declared.game);
   const rconPassword = rconSecretVariable(gameServer, declared, fresh);
+  const healthCheck =
+    fresh.app.healthCheck?.kind === "linuxgsm"
+      ? ({ kind: "process" } as const)
+      : fresh.app.healthCheck;
   return {
     ...fresh,
-    app: { ...fresh.app, env: withRconPassword(fresh.app.env, rconPassword) },
+    app: {
+      ...fresh.app,
+      ...(healthCheck === undefined ? {} : { healthCheck }),
+      env: withRconPassword(fresh.app.env, rconPassword),
+    },
     deploy: { ...fresh.deploy, strategy: "recreate" },
     ...(gameServer === undefined ? {} : { gameServer }),
   };
@@ -4749,6 +4833,7 @@ function keepPlanSettings(
   requirements: Requirements,
   declared: DeclaredApp | undefined,
   files: readonly string[] | undefined,
+  ownServerApps?: readonly string[] | undefined,
 ): { plan: DeployPlan; added: string[]; notes: string[] } {
   const key = (change: DeployPlan["codeChanges"][number]) =>
     `${change.id}\u0000${change.kind}\u0000${change.path}`;
@@ -4797,20 +4882,14 @@ function keepPlanSettings(
   const { registration } = previous.dns;
   // The game runtime, linuxgsm config, console and RCON the app declares (the dashboard's catalog
   // sets them) win, like every declared field; without them, plan.yaml's own stay.
+  const preRebaseGameServer = plannedGameServer(previous.gameServer, declared, { rebase: false });
+  checkDockerToNativeSwitch({
+    previous,
+    fresh,
+    gameServer: preRebaseGameServer,
+    ownServerApps,
+  });
   const gameServer = plannedGameServer(previous.gameServer, declared);
-  if (
-    gameServer?.runtime === "linuxgsm" &&
-    previous.gameServer?.runtime !== "linuxgsm" &&
-    hasDeployment(previous)
-  ) {
-    throw new OpsCrewError(
-      "PHASE_PRECONDITION",
-      "An existing Docker deployment cannot switch to LinuxGSM in place. Both would use the same game ports. plan.yaml was not changed.",
-      {
-        hint: "Set game.runtime back to docker in opscrew/declared.yaml and run `opscrew design` again. To switch, back up the game and use a fresh dedicated server.",
-      },
-    );
-  }
   const leavingWorkersDev =
     previous.target.provider === "cloudflare-workers" &&
     previous.dns.provider === "none" &&
@@ -4830,6 +4909,9 @@ function keepPlanSettings(
     target: keptTarget(fresh.target, previous.target, previous.app.name, leavingWorkersDev),
     app: {
       ...fresh.app,
+      ...(gameServer?.runtime === "linuxgsm" && fresh.app.healthCheck?.kind === "linuxgsm"
+        ? { healthCheck: { kind: "process" as const } }
+        : {}),
       name: previous.app.name,
       maxBodyMb: previous.app.maxBodyMb,
       // The capabilities the user added back, where the app still runs as a container.

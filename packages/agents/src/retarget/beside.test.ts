@@ -23,6 +23,7 @@ import {
   serverAddressesFile,
   updateServerAddresses,
 } from "../shared";
+import { provisionedPlanSha256 } from "../shared/provisioned-plan";
 import { exportFacts } from "../shares/facts";
 import { OLD_IPV4, OLD_IPV6, provisioned, secondAppRecord, testKeyPair } from "../testing";
 import {
@@ -471,11 +472,21 @@ const REFUSALS: readonly Refusal[] = [
   {
     what: "a native game, which joins another app's server only as a second app (094 T9412)",
     change: async (h) =>
-      editPlan(h, (plan) => ({
-        ...plan,
-        deploy: { ...plan.deploy, strategy: "recreate" },
-        gameServer: { runtime: "linuxgsm", linuxgsm: { serverScript: "vhserver" } },
-      })),
+      editPlan(h, (plan) => {
+        const native = DeployPlanSchema.parse({
+          ...plan,
+          deploy: { ...plan.deploy, strategy: "recreate" },
+          gameServer: { runtime: "linuxgsm", linuxgsm: { serverScript: "vhserver" } },
+        });
+        return {
+          ...native,
+          deployment: {
+            ...native.deployment,
+            provisionedPlanSha256: provisionedPlanSha256(native, "0.2.18"),
+            provisionedBy: "0.2.18",
+          },
+        };
+      }),
     says: "shop is a native game (gameServer.runtime: linuxgsm), and `opscrew retarget` doesn't move one onto another app's server.",
     hint: "Provision it as a second app there instead",
   },

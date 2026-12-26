@@ -133,6 +133,7 @@ import {
   lostServers,
   markApplyStarted,
   NOTHING_LOST,
+  requireNoEarlierSetup,
   takeoverNotes,
 } from "./takeover";
 import type {
@@ -338,6 +339,8 @@ export async function provisionMailServer(
     `Checking the login to ${ownServer ? "your server" : `your ${profile.displayName} account`}${plan.dns.provider === "cloudflare" ? " and Cloudflare" : ""}`,
   );
   await checkProvider(deps, profile.id, services, plan);
+  // A server of this app's that no state on this computer knows: before any key is made (#663).
+  await requireNoEarlierSetup(deps, { plan, services, command });
   const disks = {
     root,
     plan,
