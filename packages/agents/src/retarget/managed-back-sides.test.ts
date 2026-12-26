@@ -5,9 +5,12 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { findExecutable } from "@opscrew/core";
+import { writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { recordOwnServer } from "../shared";
 import { deleteSnapshot } from "../snapshot/delete";
 import { takeSnapshot } from "../snapshot/take";
+import { createdServerFacts, ED25519_FINGERPRINT, secondAppRecord } from "../testing";
 import { caught, crashOn, everythingPrinted, run } from "./__fixtures__/assert";
 import { planOf } from "./__fixtures__/cloud";
 import { type BackHarness, type BackHarnessOptions, backHarness } from "./__fixtures__/cloud-back";
@@ -186,6 +189,124 @@ describe.skipIf(!findExecutable("git"))("which side runs on the way back from a 
     expect(await givenUpServer(h.deps, await planOf(h))).toContain("If that server comes back");
     expect(await abort(h)).toMatchObject({ step: "aborted", done: true });
     expect(running(h).cloud).toBe(true);
+  });
+
+  /** The user's own server as the new side: as far as the end of the move asks it. */
+  async function onOwnServer(h: BackHarness): Promise<void> {
+    const plan = await planOf(h);
+    const own = { mode: "vps-compose", arch: "amd64", access: "public", edge: "caddy" } as const;
+    await writeArtifact("plan", h.paths.files.plan, {
+      ...plan,
+      target: { provider: "own", ...own },
+    });
+    await recordOwnServer(movingDeps(h.deps).paths, {
+      host: h.server.ipv4,
+      port: 22,
+      user: "root",
+      agent: true,
+      reachable: true,
+      serve: "dns-only",
+      hostKey: ED25519_FINGERPRINT,
+    });
+  }
+
+  it.each([
+    ["before the first window", false],
+    ["after the switch of an app that shares nothing", true],
+  ] as const)("16: a server that is gone %s doesn't keep the move from ending", async (_, sent) => {
+    const h = await ready(sent ? { postgres: false } : {});
+    if (sent) expect(await run(h)).toMatchObject({ step: "switched", done: true });
+    h.die();
+    h.handler.requests.length = 0;
+    expect(await abort(h)).toMatchObject({ step: "aborted", done: true });
+    expect(phrases(h).filter((phrase) => GONE.test(phrase))).toHaveLength(1);
+    expect(running(h)).toEqual({ server: false, cloud: true });
+    // Nobody could look for another app there: the approval says so, and the question before it.
+    const unseen = "OpsCrew couldn't look at this server. Everything on it is deleted";
+    const removal = h.handler.requests.find(({ kind }) => kind === "iac-apply");
+    expect(removal?.details).toContain(unseen);
+    expect(h.deps.reporter.text()).toContain(unseen);
+    expect(h.deps.reporter.text()).not.toContain("--skip-other-apps-check");
+  });
+
+  it.each([
+    ["before the first window", false],
+    ["after the switch of an app that shares nothing", true],
+  ] as const)("16: nor does the user's own server that is gone %s", async (_, sent) => {
+    const h = await ready(sent ? { postgres: false } : {});
+    if (sent) expect(await run(h)).toMatchObject({ step: "switched", done: true });
+    await onOwnServer(h);
+    h.die();
+    h.handler.requests.length = 0;
+    const { next } = await abort(h);
+    expect(phrases(h).filter((phrase) => GONE.test(phrase))).toHaveLength(1);
+    expect(next.join("\n")).toContain(
+      "the server gave no answer, so OpsCrew removed nothing there",
+    );
+    expect(running(h).cloud).toBe(true);
+    expect((await planOf(h)).retarget).toBeUndefined();
+  });
+
+  it("16: a no to that question removes nothing, and says that the app runs at the cloud", async () => {
+    const h = await ready();
+    h.die();
+    const { answer } = h.handler;
+    h.handler.answer = (request) => !GONE.test(request.confirmPhrase ?? "") && answer(request);
+    const { message } = await caught(abort(h));
+    expect(message).toContain("so OpsCrew removed nothing there; the app runs on AWS");
+    expect(h.undo.applied).toEqual([]);
+  });
+
+  it("17: a server that was given up and is back is asked again", async () => {
+    const h = await ready();
+    h.die();
+    const { answer } = h.handler;
+    h.handler.answer = (request) => request.kind !== "iac-apply" && answer(request);
+    await caught(abort(h));
+    expect(await recordOf(h)).toMatchObject({ serverOff: true });
+    h.revive();
+    await caught(abort(h));
+    expect(await recordOf(h)).toMatchObject({ serverOff: false });
+    expect(await givenUpServer(h.deps, await planOf(h))).toBeUndefined();
+  });
+
+  it("18: another app found on a server that is back is never deleted with it", async () => {
+    const h = await ready();
+    h.others.facts = createdServerFacts([secondAppRecord()]);
+    const { message, hint } = await caught(abort(h));
+    expect(message).toContain("destroying the server would break it");
+    expect(hint).toContain("then run `opscrew retarget --abort` again");
+    expect(h.undo.applied).toEqual([]);
+  });
+
+  it("19: a server that its provider deleted is gone, whoever has its address now", async () => {
+    const h = await switched();
+    h.die();
+    h.ports.ssh = "refused";
+    h.engine.gone.add(h.server.id);
+    h.handler.requests.length = 0;
+    expect(await abort(h)).toMatchObject({ step: "aborted", done: true });
+    const off = h.handler.requests.find(({ confirmPhrase }) => GONE.test(confirmPhrase ?? ""));
+    expect(off?.details).toContain("so it is deleted");
+    expect(running(h).cloud).toBe(true);
+    // There is nothing left to look at.
+    expect(h.deps.reporter.text()).not.toContain("OpsCrew couldn't look at this server");
+  });
+
+  it("20: a silent server that still serves behind an edge isn't given up", async () => {
+    const h = await switched();
+    const plan = await planOf(h);
+    await writeArtifact("plan", h.paths.files.plan, {
+      ...plan,
+      security: { ...plan.security, httpAllowedFrom: "edge" },
+    });
+    h.die();
+    Object.assign(h.host(), { app: true, caddy: true });
+    h.handler.requests.length = 0;
+    const { hint } = await caught(abort(h));
+    expect(hint).toContain("delete it or switch it off for good");
+    expect(phrases(h).filter((phrase) => GONE.test(phrase))).toEqual([]);
+    expect(h.clashes).toEqual([]);
   });
 
   it("12: stops a script with that question", async () => {

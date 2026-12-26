@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { FakeContainer, FakeRun } from "@opscrew/connector-docker/testing";
+import type { HostFacts } from "@opscrew/connector-ssh-host";
 import type { IacEngine, ManagedCloudFileStore, ManagedCloudFileVersion } from "@opscrew/contracts";
 import { IMAGES } from "@opscrew/iac-templates";
 import { OpsCrewError, tfstateFile } from "@opscrew/core";
@@ -201,11 +202,27 @@ export async function backHarness(options: BackHarnessOptions = {}) {
     const made = await plans(dir, file, how);
     const text = JSON.stringify([how?.destroy === true, made.changes]);
     await writeFile(file, text);
-    return { ...made, planHash: createHash("sha256").update(text).digest("hex") };
+    const lost = made.changes.filter(({ type }) => type === "hcloud_server");
+    return {
+      ...made,
+      planHash: createHash("sha256").update(text).digest("hex"),
+      // Only a look at the provider tells that somebody deleted the server there.
+      ...(how?.refreshOnly === true && h.engine.gone.has(server.id)
+        ? { changes: [], drift: lost.map((one) => ({ ...one, action: "delete" as const })) }
+        : {}),
+    };
   };
+  const inState = undo.script.resources?.map(({ address }) => address) ?? [];
+  Object.assign(undo, {
+    stateResources: async () => (undo.applied.some(({ kind }) => kind === "destroy") ? [] : inState),
+  });
   const ending = { on: false };
   /** The new server answers nothing from now on: it was deleted, or its disk died. */
   const dead = { on: false };
+  /** What the ports at its address say now; the usual when unset. */
+  const ports: { ssh?: "refused"; web?: "refused" } = {};
+  /** Other apps' records on the server, as the look at it finds them. */
+  const others: { facts?: HostFacts } = {};
   const die = () => {
     dead.on = true;
     Object.assign(host(), { app: false, beside: false, caddy: false });
@@ -213,6 +230,11 @@ export async function backHarness(options: BackHarnessOptions = {}) {
     const why = `ssh: connect to host ${server.ipv4} port 22: Connection timed out`;
     h.hosts.fail = (ip) => (ip === server.ipv4 ? new Error(why) : undefined);
     h.hosts.breakDocker(server.ipv4, why);
+  };
+  const revive = () => {
+    dead.on = false;
+    h.hosts.fail = undefined;
+    h.hosts.mendDocker(server.ipv4);
   };
   const reached = h.hosts.run.bind(h.hosts);
   h.hosts.run = async (ip, command, input) =>
@@ -263,14 +285,14 @@ export async function backHarness(options: BackHarnessOptions = {}) {
       ...look,
       inspect: async (...args: Parameters<NonNullable<NonNullable<typeof look>["inspect"]>>) => {
         if (dead.on) throw new OpsCrewError("COMMAND_FAILED", "The server didn't answer.");
-        return look?.inspect?.(...args);
+        return others.facts ?? look?.inspect?.(...args);
       },
     },
     // A machine that is on refuses at least; one that is gone says nothing.
     lostProbe: {
       port: async (name: string) =>
-        name === "github.com" ? "open" : dead.on ? "silent" : "refused",
-      web: async () => ({ kind: dead.on ? "silent" : "refused" }),
+        name === "github.com" ? "open" : (ports.ssh ?? (dead.on ? "silent" : "refused")),
+      web: async () => ({ kind: ports.web ?? (dead.on ? "silent" : "refused") }),
     },
     engine: async () => sides,
     cloudflare: h.services.sharedCloudflare,
@@ -320,6 +342,9 @@ export async function backHarness(options: BackHarnessOptions = {}) {
     undo,
     undoing: ending,
     die,
+    revive,
+    ports,
+    others,
     merge: async () => {
       // The clone stands on the branch that the command pushed.
       const head = (await readFile(join(h.root, ".git", "HEAD"), "utf8")).trim();

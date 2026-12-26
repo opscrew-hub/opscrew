@@ -558,8 +558,7 @@ describe.skipIf(!findExecutable("git"))("runDestroy on a server the user owns", 
       services: services(s),
       deleteData: true,
       moved: true,
-      serverOff: true,
-      skipOtherAppsCheck: true,
+      serverOff: "silent",
     });
     expect([s.host.inspections, s.host.applies.length]).toEqual(before);
     expect(kinds(s)).not.toContain("host-apply");

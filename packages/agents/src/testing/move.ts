@@ -1157,6 +1157,11 @@ export class FakeHosts {
     this.#dialers.delete(host);
   }
 
+  /** Undoes {@link breakDocker}. */
+  mendDocker(host: string): void {
+    this.#broken.delete(host);
+  }
+
   /** `ssh … deploy@<host> … docker system dial-stdio`: a byte pipe to that server's Docker. */
   readonly streams: StreamRunner = {
     open: (command, args, options) => {
