@@ -3,6 +3,7 @@
  * each compute the sign-in, the rights and the browser rules, or the refusal.
  */
 import { describe, expect, it } from "vitest";
+import { RELEASE } from "./__fixtures__/release";
 import { awsAppBucket, awsBucketMonthlyUsd } from "./file-access";
 import {
   AWS_MANAGED_PROVIDER,
@@ -130,12 +131,17 @@ describe("109 an app's bucket on AWS: its sign-in and rights, per compute", () =
         target,
         containerPort: 3000,
         workers: WORKERS,
+        release: RELEASE,
       }).content;
     const text = workflow(design());
     expect(text).toContain(
       '--arg task "arn:$PARTITION:iam::$ACCOUNT_ID:role/$SERVICE_NAME-ecs-app"',
     );
     expect(text).toContain(".executionRoleArn = $exec | .taskRoleArn = $task | ");
+    // The release command's, which a program of its own registers.
+    expect(text).toContain(
+      'task["taskRoleArn"] = f"arn:{partition}:iam::{account}:role/{service}-ecs-app"',
+    );
     expect(workflow(design([], "none"))).not.toMatch(/taskRoleArn|ecs-app/);
   });
 

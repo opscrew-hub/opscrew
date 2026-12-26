@@ -289,6 +289,41 @@ const inContainer = (given: readonly string[]) => given.slice(given.indexOf("ops
 const OWN = 2;
 const RUNS = ["docker-entrypoint.sh", "npx", "prisma", "migrate", "deploy"];
 
+it.skipIf(python === undefined)(
+  "the release command on AWS signs in to the app's bucket as the app does",
+  async () => {
+    const variable = { name: "S3_BUCKET", files: ["src/files.ts"], clientExposed: false };
+    const facts: ManagedCloudProjectOptions["facts"] = {
+      build: { releaseCommand: COMMAND },
+      services: [{ kind: "s3", evidence: ["dependency:@aws-sdk/client-s3"] }],
+      objectStorage: {
+        client: "@aws-sdk/client-s3",
+        presignedUploads: false,
+        variables: ["S3_BUCKET"],
+      },
+      envVars: [{ ...variable, secretLikely: false }],
+    };
+    const task = async (options: ManagedCloudProjectOptions) => {
+      const { steps } = await app("aws", options);
+      const step = steps.find(({ name }) => name === NAME);
+      const [given = []] = words(
+        await ranStep("aws", step as Step, {}),
+        "ecs",
+        "register-task-definition",
+      );
+      return JSON.parse(given[given.indexOf("--cli-input-json") + 1] ?? "");
+    };
+    const { plan } = await managedCloudProject("aws", { facts, deployed: false });
+    const its = await task({ facts, edit: () => plan });
+    const [container] = its.containerDefinitions;
+    const names = [...container.secrets, ...container.environment].map(({ name }) => name);
+    expect(names).toEqual(expect.arrayContaining(["S3_BUCKET", "AWS_REGION"]));
+    expect(its.taskRoleArn).toBe("arn:aws:iam::1:role/opscrew-shop-api-prod-ecs-app");
+    // Without a bucket there is no such role.
+    expect(await task({})).not.toHaveProperty("taskRoleArn");
+  },
+);
+
 describe.each(MANAGED_CLOUDS)("the release command on %s", (id) => {
   const skip = python === undefined;
   const run = async (world: World = {}, called = NAME) => {

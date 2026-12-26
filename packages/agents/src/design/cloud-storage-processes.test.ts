@@ -114,6 +114,18 @@ async function provisioned(id: Cloud, compute: string, facts: Partial<ProjectFac
   };
 }
 
+/** One resource's block. */
+const blockOf = (hcl: string, type: string, name: string) =>
+  hcl.split(`resource "${type}" "${name}" {`)[1]?.split("\n}\n")[0] ?? "";
+
+/** The steps of the deploy workflow's job. */
+const stepsOf = (workflow: string) =>
+  (parse(workflow) as { jobs: { deploy: { steps: Step[] } } }).jobs.deploy.steps;
+interface Step {
+  run?: string;
+  env?: Record<string, string>;
+}
+
 describe("109 the app's workers and jobs reach its bucket as the web process does", () => {
   it("on EC2 + Compose, with the same settings", async () => {
     const { deps, plan } = await provisioned("aws", "ec2-compose", S3);
@@ -134,6 +146,47 @@ describe("109 the app's workers and jobs reach its bucket as the web process doe
     }
   });
 
+  it("on ECS, with the same settings and the same role", async () => {
+    const { hcl, workflow } = await provisioned("aws", "ecs-fargate", S3);
+    const role = /task_role_arn\s+= aws_iam_role\.ecs_app\.arn/;
+    expect(blockOf(hcl, "aws_ecs_task_definition", "app")).toMatch(role);
+    expect(blockOf(hcl, "aws_ecs_task_definition", "worker")).toMatch(role);
+    expect(blockOf(hcl, "aws_iam_role_policy", "app_files")).toContain("aws_iam_role.ecs_app.id");
+    // And in what each deploy registers.
+    const { run = "", env = {} } =
+      stepsOf(workflow).find(({ env }) => env?.WORKER_TASK_DEFINITIONS !== undefined) ?? {};
+    const web = JSON.parse(env.TASK_DEFINITION ?? "");
+    const { worker } = JSON.parse(env.WORKER_TASK_DEFINITIONS ?? "");
+    const names = (task: typeof web) => {
+      const [{ secrets, environment }] = task.containerDefinitions;
+      return [...secrets, ...environment].map(({ name }: { name: string }) => name);
+    };
+    expect(names(web)).toEqual(expect.arrayContaining(["S3_BUCKET", "AWS_REGION"]));
+    expect(names(worker)).toEqual(names(web));
+    expect(run.match(/\.taskRoleArn = \$task/g)).toHaveLength(2);
+  });
+
+  it("on Azure's server, with the same settings and the same identity", async () => {
+    const { hcl, workflow } = await provisioned("azure", "vm-compose", S3);
+    const runs = stepsOf(workflow).map(({ run = "" }) => run);
+    const [, file = ""] =
+      /<<'OPSCREW_COMPOSE'\n([\s\S]*?)\nOPSCREW_COMPOSE/.exec(runs.join("\n")) ?? [];
+    const { services } = parse(file) as {
+      services: Record<string, { environment?: Record<string, string> }>;
+    };
+    expect(services.app?.environment).toHaveProperty("S3_BUCKET");
+    for (const name of ["worker", "cron"]) {
+      expect(services[name]?.environment, name).toEqual(services.app?.environment);
+    }
+    // Every container there signs in as the server, which has the identity with the right.
+    expect(blockOf(hcl, "azurerm_linux_virtual_machine", "app")).toContain(
+      "identity_ids = [azurerm_user_assigned_identity.runtime.id]",
+    );
+    expect(blockOf(hcl, "azurerm_role_assignment", "runtime_storage_blob")).toContain(
+      "azurerm_user_assigned_identity.runtime.principal_id",
+    );
+  });
+
   it.each([
     ["an S3 client", S3, ["S3_BUCKET", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"]],
     ["Google's client", GOOGLE, ["GCS_BUCKET"]],
@@ -147,14 +200,12 @@ describe("109 the app's workers and jobs reach its bucket as the web process doe
 
   it("on Azure Container Apps, with the identity that may use the storage account", async () => {
     const { hcl } = await provisioned("azure", "container-apps", S3);
-    const block = (type: string, name: string) =>
-      hcl.split(`resource "${type}" "${name}" {`)[1]?.split("\n}\n")[0] ?? "";
-    expect(block("azurerm_role_assignment", "runtime_storage_blob")).toContain(
+    expect(blockOf(hcl, "azurerm_role_assignment", "runtime_storage_blob")).toContain(
       "azurerm_user_assigned_identity.runtime.principal_id",
     );
     for (const one of [
-      block("azurerm_container_app", "worker"),
-      block("azurerm_container_app_job", "job"),
+      blockOf(hcl, "azurerm_container_app", "worker"),
+      blockOf(hcl, "azurerm_container_app_job", "job"),
     ]) {
       expect(one).toContain("identity_ids = [azurerm_user_assigned_identity.runtime.id]");
     }

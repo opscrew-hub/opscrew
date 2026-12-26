@@ -1051,5 +1051,9 @@ describe("109 the storage account of an app from OpsCrew 0.2.17 on Azure", () =>
     const request = made.asked.requests.find(({ kind }) => kind === "iac-apply");
     expect(request).toMatchObject({ allowDestroy: true, confirmPhrase: old });
     expect(request?.details).toMatch(/4 files.*an empty one/s);
+    // Every later provision plans the same, so it says how to have both.
+    expect(request?.details).toMatch(
+      /copy the files out first .*Networking in the Azure portal.*then approve/s,
+    );
   });
 });
