@@ -1,11 +1,11 @@
 import { access, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { type HostFacts, inspectHost, isPublicAddress } from "@opscrew/connector-ssh-host";
 import type { CommandResult, PhaseName, RemoteExec } from "@opscrew/contracts";
 import { errorMessage, OpsCrewError, redactOutput, upperFirst } from "@opscrew/core";
 import { IMAGES } from "@opscrew/iac-templates";
-import { APP_SERVER } from "@opscrew/plan-schema";
+import { APP_SERVER, readOptionalArtifact } from "@opscrew/plan-schema";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
 import {
@@ -15,6 +15,7 @@ import {
   sshKeyWords,
 } from "../providers";
 import type { OwnServerServices } from "../provision/types";
+import { restoreCommand } from "../secrets/store";
 import { SshRemoteExec } from "./remote";
 import { extraLostWay, ownServerReach, type SshReach, TUNNEL_DOWN_HINT } from "./server-address";
 import {
@@ -29,6 +30,7 @@ import {
   type SshLogin,
   updateServerAddresses,
 } from "./server-record";
+import { deployKeyMissing } from "./ssh-keys";
 import {
   HOST_KEY_FINGERPRINT,
   keyExchangeError,
@@ -182,18 +184,41 @@ const OWN_SERVER_WORDS: LoginWords = {
     "Run `opscrew interview` again and give the path of your private key (or `agent` to use the key in your SSH agent), then try again.",
 };
 
-/** Stops with a plain message when the login's key file is not on this computer. */
+/**
+ * {@link deployKeyMissing} before a login: OpsCrew `cannot` log in, with the command that restores
+ * the key from the app's recovery copy when this computer has one.
+ */
+export async function deployKeyStop(
+  paths: PhaseDeps["paths"],
+  cannot: string,
+): Promise<OpsCrewError> {
+  const plan = await readOptionalArtifact("plan", paths.files.plan).catch(() => undefined);
+  const restore = await restoreCommand(paths, plan?.app.name);
+  return deployKeyMissing(paths, cannot, "then try again.", restore);
+}
+
+/**
+ * Stops with a plain message when the login's key file is not on this computer. With the project's
+ * `paths`, its own deploy key is said as such, with the way to bring it here: it was never the
+ * user's to name. An app on another app's server that hasn't joined it yet needs no key of its own:
+ * it logs in with the first app's, and provision makes its own.
+ */
 export async function requireOwnServerKey(
-  connection: Pick<OwnServerConnection, "agent" | "keyPath">,
+  connection: Pick<OwnServerConnection, "agent" | "keyPath" | "shares" | "joined">,
   env: Record<string, string | undefined>,
   homeDir?: string,
   words: Pick<LoginWords, "noun" | "missingKey"> = OWN_SERVER_WORDS,
+  paths?: PhaseDeps["paths"],
 ): Promise<void> {
   const file = ownServerKeyFile(connection, env, homeDir);
   if (file === undefined) return;
   try {
     await access(file);
   } catch {
+    if (paths !== undefined && resolve(file) === resolve(paths.files.deployKey)) {
+      if (connection.shares !== undefined && connection.joined !== true) return;
+      throw await deployKeyStop(paths, `cannot log in to ${words.noun}.`);
+    }
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       `The SSH key ${connection.keyPath} that OpsCrew should log in to ${words.noun} with is not on this computer.`,
@@ -210,14 +235,14 @@ export async function requireOwnServerKey(
  */
 export async function requireServerKey(
   connection: Pick<OwnServerConnection, "agent" | "keyPath">,
-  env: Record<string, string | undefined>,
+  deps: Pick<PhaseDeps, "env" | "paths">,
   name: string,
 ): Promise<void> {
   const words =
     name === APP_SERVER
       ? OWN_SERVER_WORDS
       : { noun: `server ${name}`, missingKey: extraMissingKey(name) };
-  await requireOwnServerKey(connection, env, undefined, words);
+  await requireOwnServerKey(connection, deps.env, undefined, words, deps.paths);
 }
 
 /** The admin login's shell on the server: never reuses a connection, keeps long commands alive. */
@@ -359,7 +384,7 @@ export async function connectPinnedLogin(
       { hint: `${CHECK_ON_SERVER} Pass the SHA256:… part it prints.` },
     );
   }
-  await requireOwnServerKey(connection, deps.env, homeDir, words);
+  await requireOwnServerKey(connection, deps.env, homeDir, words, deps.paths);
 
   const at = login.reach ?? connection;
   const where = `${at.host} (SSH port ${at.port})`;

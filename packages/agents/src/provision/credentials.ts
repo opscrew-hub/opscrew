@@ -158,7 +158,7 @@ async function checkOwnServer(
   const connection = await readOwnServerRecord(deps.paths);
   if (connection === undefined && plan !== undefined && createdTarget(plan) !== undefined) return;
   if (connection === undefined) throw ownServerNotSetUp();
-  await requireOwnServerKey(connection, deps.env, services.own?.homeDir);
+  await requireOwnServerKey(connection, deps.env, services.own?.homeDir, undefined, deps.paths);
   const check = await vpsConnector("own", deps, {
     ownLogin: ownServerLogin(connection),
   }).verifyCredentials();

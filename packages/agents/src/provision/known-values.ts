@@ -37,9 +37,8 @@ import {
 } from "@opscrew/plan-schema";
 import type { z } from "zod";
 import type { PhaseDeps } from "../context";
-import { commandFlags } from "../environments/choice";
 import { isOwnSwarmPlan } from "../own/swarm";
-import { folderCopyPath, readFolder, readRepositoryCopy } from "../secrets/store";
+import { restoreCommand } from "../secrets/store";
 import { parseDotenv } from "../shared/app-env";
 import { GeneratedValuesSchema, generatedValuesFile } from "../shared/app-secrets";
 import { readValidJson } from "../shared/files";
@@ -184,17 +183,6 @@ async function bringHint(
   return ` Or bring them yourself: the running app has ${running.where}. Write them into ${file} as \`${running.file}\`${beside}, then run \`${again}\` again.${unread}`;
 }
 
-/** The recovery copy a restore on this computer would read: the command for it, if there is one. */
-async function restoreCommand(deps: PhaseDeps, plan: DeployPlan): Promise<string | undefined> {
-  const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
-  const restore = `opscrew secrets restore${flags}`;
-  if ((await readRepositoryCopy(deps.paths)) !== undefined) return restore;
-  const folder = await readFolder(deps.paths);
-  if (folder === undefined) return undefined;
-  const copy = folderCopyPath(folder, plan.app.name);
-  return (await readTextIfExists(copy)) === undefined ? undefined : `${restore} --from "${copy}"`;
-}
-
 /** The values file as a way on for the variables `names`, none of them a service's. */
 function fileHint(names: readonly string[], options: { terminalToo?: boolean } = {}): string {
   const file = "file that OPSCREW_APP_ENV_FILE names can give";
@@ -251,7 +239,7 @@ async function confirmNew(
 ): Promise<void> {
   const { again } = input;
   const what = `The app is set up already, but this computer doesn't have the values OpsCrew generated for it (${listText(labels(values))}), so \`${again}\` would give it new ones and it could lose access to its own data.`;
-  const restore = await restoreCommand(deps, plan);
+  const restore = await restoreCommand(deps.paths, plan.app.name);
   const hint = `${
     restore !== undefined
       ? `Run \`${restore}\` here with your age key, then \`${again}\` again; or run it on the computer that set the app up.`
@@ -665,7 +653,7 @@ async function confirmOlder(
     input.differ === true
       ? { app: [...lost.app, ...values.app], services: [...lost.services, ...values.services] }
       : lost;
-  const restore = await restoreCommand(deps, plan);
+  const restore = await restoreCommand(deps.paths, plan.app.name);
   const fromCopy =
     restore !== undefined
       ? `If another computer changed them, run \`opscrew provision\` there and merge its pull request, which brings the recovery copy up to date; then here \`git pull\`, \`${restore}\` and \`${again}\` again. If you did that already, the copy in this checkout is older than the app's values: the other computer's copy must be pushed and merged first.`

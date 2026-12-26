@@ -22,7 +22,7 @@ import { hasPublicAddress } from "../network/endpoints";
 import { portainerCloudflare } from "../provision/credentials";
 import { type EngineDeps, infrastructureOutputs, type OutputsOptions } from "./engine";
 import { lastHostSetup, lastServerSetup } from "./host-plan";
-import { ownServerKeyFile, requireServerKey } from "./own-server";
+import { deployKeyStop, ownServerKeyFile, requireServerKey } from "./own-server";
 import { SshRemoteExec, type SshRemoteExecOptions } from "./remote";
 import {
   readServerAddresses,
@@ -32,7 +32,6 @@ import {
   type SshLogin,
 } from "./server-record";
 import { targetOf } from "./servers";
-import { deployKeyMissing } from "./ssh-keys";
 import { keysFor, knownHostsName, writeKnownHost } from "./wait";
 
 /**
@@ -477,18 +476,14 @@ async function requireLoginKey(
 ): Promise<void> {
   if (login.keyFile === undefined) return;
   if (login.own) {
-    await requireServerKey({ agent: false, keyPath: login.keyFile }, deps.env, name);
+    await requireServerKey({ agent: false, keyPath: login.keyFile }, deps, name);
   } else await requireDeployKey(deps.paths, name);
 }
 
 /** {@link requireLoginKey} for a login with the project's deploy key. */
 async function requireDeployKey(paths: EngineDeps["paths"], name: string): Promise<void> {
   if (await exists(paths.files.deployKey)) return;
-  throw deployKeyMissing(
-    paths,
-    `cannot log in to ${serverWords(name)}. Nothing was changed.`,
-    "then try again.",
-  );
+  throw await deployKeyStop(paths, `cannot log in to ${serverWords(name)}. Nothing was changed.`);
 }
 
 /**
