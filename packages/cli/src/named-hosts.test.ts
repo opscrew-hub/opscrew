@@ -47,11 +47,6 @@ const NOT_SHIPPED =
 /** Each line that may name one, and why no table can hold it. */
 const EXCEPTIONS: readonly { file: string; line: string; why: string }[] = [
   {
-    file: "agents/src/design/serverless.ts",
-    line: 'if (found !== undefined && found.platform.id !== "github") {',
-    why: "GitHub Pages serves only a repository on GitHub, so nobody else is asked about it",
-  },
-  {
     file: "connectors/portainer/src/inspect.ts",
     line: 'case "azure":',
     why: "Portainer's name for a kind of environment, not the cloud",
