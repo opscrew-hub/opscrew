@@ -2258,12 +2258,12 @@
                       },
                       "scaleOutAbove": {
                         "type": "number",
-                        "minimum": 0.000001,
+                        "minimum": 1e-6,
                         "maximum": 1000000000
                       },
                       "scaleInBelow": {
                         "type": "number",
-                        "minimum": 0.000001
+                        "minimum": 1e-6
                       },
                       "sustainedSeconds": {
                         "default": 60,
@@ -7994,6 +7994,13 @@
                 "required": ["setting", "value"],
                 "additionalProperties": false
               }
+            },
+            "plan": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
             }
           },
           "required": ["target"],
