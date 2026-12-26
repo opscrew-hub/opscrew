@@ -356,7 +356,8 @@ A catalog template offers `gamesrv.restart-now` (handler `restart`) and `players
   sent.
 - **FR-9153:** **The console line** is built only from the fixed words of FR-9150, the validated
   integers and the checked `identityId`, separated by single spaces. No name, reason or other text
-  goes into it.
+  goes into it, with the two exceptions of ADR 0043's #634 amendment: Minecraft's unban, and a game
+  that acts only on names, whose name the agent takes from its own fresh list and checks in full.
 - **FR-9154:** **Parsing.** The roster parser returns `{ playerId, name }` entries; the ban list
   parser returns `{ identityId, name?, remaining? }` entries and the page. At most 256 entries. A
   shape the parser doesn't know is `ambiguous`, never a guess. Names pass through the redactor.

@@ -1007,7 +1007,7 @@ through its own control, for more games than Arma Reforger.
   roster. Each names its transport, its LinuxGSM scripts, its handlers and the form of its ids.
 - **Ids may be strings,** such as a UUID or a SteamID64, checked by the dialect's own anchored pattern.
 - **Unchanged:** the console line holds only fixed words, integers and checked ids, never a name or free
-  text, with the one exception below; the roster is read right before a kick or a ban; one attempt; an
+  text, with the two exceptions below; the roster is read right before a kick or a ban; one attempt; an
   unknown answer is `ambiguous`.
 - **One exception, for Minecraft's unban** (the founder, 2026-12-26). Its `pardon` command needs the
   player's name, so the agent may put a name on that one line, only when all of this holds:
@@ -1017,6 +1017,26 @@ through its own control, for more games than Arma Reforger.
   - the name matches `^[A-Za-z0-9_]{1,16}$` in full. Any other name is refused, never cleaned or cut to fit.
 
   The agent then reads the file again: it is a success only if that UUID is gone, otherwise `ambiguous`.
+- **Games that act only on names** (the founder, 2026-12-26: support them, made secure). A dialect may put a
+  player's name on the line of `players.kick`, `players.ban…` or `bans.remove`, only when all of this holds:
+  - the game has no form of that command that takes an id; where it has one, the id is used;
+  - the caller picks an entry of the list and never sends the text for the line. The agent reads the roster
+    or the ban list right before, and takes the name from there. Exactly one entry has that name, compared
+    as the game compares it, so also without regard to case, or as a part of a name, where the game does;
+  - the raw name, before any cleaning, matches the dialect's own anchored list of allowed characters in
+    full. The list has only characters that the game's own parser takes literally in that place, shown from
+    its code or a client made for it at a fixed commit. It never has quotes, backslashes, `;`, `$`, `%`,
+    line breaks, control or direction characters, and the first character is a letter or a digit;
+  - a name with a space is allowed only where the game's quoting is shown the same way, and then the name
+    goes in quotes; a name the game could read as something else, such as a slot's number, an id or a
+    selector, is refused;
+  - any other name is refused, never cleaned, cut or escaped to fit. The answer says that this player's name
+    can't be sent safely and nothing was sent;
+  - the agent reads the list again afterwards: it is a success only if that player is gone (or the ban is
+    there, or gone), otherwise `ambiguous`.
+
+  Minecraft's unban above keeps its own, stricter rule. A player can dodge these commands with an odd name;
+  the list still shows them, and the game's own console stays open to whoever the plan grants it.
 - **Players' addresses,** which some of these games print beside each player, never leave the server.
 - **What this widens:** a leaked agent token can do in these games what it already could in Arma Reforger,
   within the controls the plan grants. Where the plan grants `console-command`, it could already.
