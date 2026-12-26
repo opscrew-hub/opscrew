@@ -215,12 +215,19 @@ async function copyInWindow(
       decision: "approved",
       detail: `maintenance window started, about ${minutes} minutes`,
     });
-    const whole = await takeCopy(sides, async () => {
+    const copied = await takeCopy(sides, async () => {
       if (db === undefined) await sides.note({ copy: "loading" });
       else await copyDatabase(move, sides, db, docker, MOVE_RUNS.window);
       await copyBucketFiles(move, docker, `Nothing was switched to ${words}.`);
     });
-    if (!whole) {
+    if (copied === undefined) {
+      throw new OpsCrewError(
+        "COMMAND_FAILED",
+        `OpsCrew couldn't read whether the app on ${cloud} stayed stopped while its data was copied, so the copy may miss what it wrote`,
+        { hint: `Check that the app's server on ${cloud} answers.` },
+      );
+    }
+    if (!copied) {
       throw new OpsCrewError(
         "COMMAND_FAILED",
         `The app on ${cloud} was started again while its data was copied, so the copy may miss what it wrote`,

@@ -11,7 +11,8 @@
  *    org (`roles/owner`, `roles/editor`, `roles/viewer`, `roles/iam.securityAdmin`,
  *    `roles/resourcemanager.projectIamAdmin`, `roles/iam.serviceAccountTokenCreator`,
  *    `roles/iam.serviceAccountKeyAdmin`, `roles/iam.serviceAccountAdmin`,
- *    `roles/iam.workloadIdentityPoolAdmin`, project-level `roles/iam.serviceAccountUser`), plus
+ *    `roles/iam.workloadIdentityPoolAdmin`, project-level `roles/iam.serviceAccountUser`), Cloud
+ *    Run's roles that change every app of the project (`roles/run.admin`, `roles/run.developer`), plus
  *    `google_project_iam_policy`, and `allUsers`/`allAuthenticatedUsers` on GCS buckets and Secret
  *    Manager secrets.
  * 4. `gcp-cloudsql-private`: `google_sql_database_instance` requires `ipv4_enabled = false` unless
@@ -45,6 +46,9 @@ const DANGEROUS_GCP_ROLES = new Set([
   "roles/iam.workloadidentitypooladmin",
   "roles/iam.serviceaccountuser",
 ]);
+
+/** Roles that Google can also give on one service, worker pool or job. */
+const CLOUD_RUN_CHANGE_ROLES = new Set(["roles/run.admin", "roles/run.developer"]);
 
 const PROJECT_WIDE_IAM_TYPES = new Set([
   "google_project_iam_member",
@@ -170,17 +174,20 @@ function checkWifAndIam(resources: readonly PlannedResourceJson[]): PolicyResult
       const unknownRole = r.unknown?.role === true;
       const role = typeof r.values.role === "string" ? r.values.role.trim() : "";
       const dangerous = DANGEROUS_GCP_ROLES.has(role.toLowerCase());
+      const everyApp = CLOUD_RUN_CHANGE_ROLES.has(role.toLowerCase());
       out.push(
         policy(
           "gcp-iam-least-privilege",
           "GCP project IAM follows least privilege",
           "critical",
-          !unknownRole && !dangerous,
+          !unknownRole && !dangerous && !everyApp,
           unknownRole
             ? `${r.address} has unknown IAM role at plan time (fail-closed).`
-            : dangerous
-              ? `${r.address} grants overly broad or privilege-escalation role "${role}"; use a least-privilege resource-scoped role.`
-              : `${r.address} grants scoped role "${role}".`,
+            : everyApp
+              ? `${r.address} grants "${role}" on every app on Cloud Run in the project; grant it on the app's own service, worker pools and jobs.`
+              : dangerous
+                ? `${r.address} grants overly broad or privilege-escalation role "${role}"; use a least-privilege resource-scoped role.`
+                : `${r.address} grants scoped role "${role}".`,
           r.address,
         ),
       );

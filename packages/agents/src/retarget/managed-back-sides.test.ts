@@ -59,7 +59,7 @@ function refuse(h: BackHarness, text: string): () => void {
 const OFF = ", without the app on AWS";
 /** And how whether what only one side has may go. */
 const LOSS = "without the newer data on";
-const NEWER = "lose the newer data";
+const NEWER = /^lose the newer data on /m;
 const phrases = (h: BackHarness) =>
   h.handler.requests.flatMap(({ confirmPhrase }) => confirmPhrase ?? []);
 
@@ -324,7 +324,7 @@ describe.skipIf(!findExecutable("git"))("which side runs on the way back from a 
   it("25: asks nothing more when it goes on after a cut and nothing ran there", async () => {
     const h = await cutSwitch();
     expect(await run(h)).toMatchObject({ step: "switched", done: true });
-    expect(phrases(h)).not.toContain(NEWER);
+    expect(phrases(h).join("\n")).not.toMatch(NEWER);
     expect(h.clashes).toEqual([]);
   });
 
@@ -341,13 +341,32 @@ describe.skipIf(!findExecutable("git"))("which side runs on the way back from a 
     expect(await run(h)).toMatchObject({ step: "switched", done: true });
   });
 
+  it("25: an abort's approval doesn't cover what the server's app writes after it", async () => {
+    const h = await switchedByHand();
+    const data = h.host().db;
+    expect((await abort(h)).done).toBe(false);
+    startServer(h);
+    const usual = refuse(h, LOSS);
+    const { message } = await caught(abort(h));
+    expect(message).toMatch(/You didn't confirm that what only .+ has may be lost/);
+    expect(message).toContain("is stopped");
+    // Neither side's data went, and the cloud's app serves on.
+    expect(running(h)).toEqual({ server: false, cloud: true });
+    expect(h.host().db).toBe(data);
+    expect(h.undo.applied).toEqual([]);
+    usual();
+    h.byHand.moved = true;
+    expect(await abort(h)).toMatchObject({ step: "aborted", done: true });
+    expect(h.clashes).toEqual([]);
+  });
+
   it("26: asks for what the server has when a switch at the user's own DNS is declined", async () => {
     // From this computer the domain still leads to the cloud: that proves nothing.
     const h = await ready({ dns: "other" });
     const usualAnswer = refuse(h, "Switch shop");
     await caught(run(h));
     usualAnswer();
-    expect(phrases(h)).toContain(NEWER);
+    expect(phrases(h).some((phrase) => NEWER.test(phrase))).toBe(true);
     const kept = await ready({ dns: "other" });
     refuse(kept, "Switch shop");
     const usual = refuse(kept, LOSS);

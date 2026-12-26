@@ -187,7 +187,8 @@ export function backSides(side: BackSide): TurnSides {
         await docker.close();
       }
     },
-    confirm: (why) => confirmOnce(side, sideTexts(side), why),
+    confirm: (why) =>
+      confirmOnce(side, sideTexts(side), { read, halted: () => isHalted(side) }, why),
     unstopped: (error) => sayUnstopped(sideTexts(side), error),
   };
 }

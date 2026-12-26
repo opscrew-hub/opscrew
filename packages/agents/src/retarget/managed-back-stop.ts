@@ -116,7 +116,8 @@ async function controlHost(side: BackSide, verb: Extract<AppControlVerb, "start"
   const starts = ({ containers }: AppControlFacts) =>
     Object.fromEntries(
       containers.flatMap(({ id, service, startedAt }) =>
-        services.includes(service) ? [[id, startedAt]] : [],
+        // Docker's word for one that was made and never started.
+        services.includes(service) && !startedAt.startsWith("0001-") ? [[id, startedAt]] : [],
       ),
     );
   let ran: boolean | undefined;
@@ -208,10 +209,21 @@ export async function stopOld(side: BackSide): Promise<boolean | undefined> {
   return ran;
 }
 
-/** Starts at the cloud what OpsCrew stopped there, as it was; without a note it stopped nothing. */
+/** Whether somebody else stopped the app on its server at the cloud. */
+async function stoppedByOthers({ base, deps, old }: BackSide): Promise<boolean> {
+  if (!isCloudHost(old)) return false;
+  const { facts } = await hostShell(deps, old, base.services);
+  const web = facts.containers.filter(({ service }) => service === "app");
+  return web.length > 0 && web.every(({ state }) => isDown(state));
+}
+
+/**
+ * Starts at the cloud what OpsCrew stopped there, as it was. On a server there it also starts an app
+ * that somebody else stopped; what another compute ran before that, nobody noted.
+ */
 export async function startOld(side: BackSide): Promise<void> {
   const { stopped = {} } = await readMoveRecord(side);
-  if (Object.keys(stopped).length === 0) return;
+  if (Object.keys(stopped).length === 0 && !(await stoppedByOthers(side))) return;
   const { base, cloud, old } = side;
   base.deps.reporter.step(`Starting ${old.app.name} on ${cloud} again`);
   await audited(base, "start app", cloud, async () => {

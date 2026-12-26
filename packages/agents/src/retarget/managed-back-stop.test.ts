@@ -67,14 +67,14 @@ describe("the app on a server of AWS's, stopped for a move away (feature 104)", 
     expect(cloud.calls.filter(({ method }) => /App$/.test(method))).toEqual([]);
   });
 
-  it("leaves an app that the user stopped as it is", async () => {
+  it("stops nothing where the user stopped the app, and a way back starts it", async () => {
     const { applied, server, side } = await onServer({
       containers: [container("app", "exited")],
     });
     expect(await stopOld(side)).toBeUndefined();
-    await startOld(side);
     expect(applied()).toEqual([]);
-    expect(server.containers.map(({ state }) => state)).toEqual(["exited"]);
+    await startOld(side);
+    expect(server.containers.map(({ state }) => state)).toEqual(["running"]);
   });
 
   it("refuses while a deploy changes it, or when the server doesn't answer", async () => {

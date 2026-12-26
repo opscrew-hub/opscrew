@@ -76,7 +76,7 @@ import {
 } from "./managed-end";
 import { completeEnd, noteEnded } from "./managed-ended";
 import { noteMove, type OrStop, orStop, readMoveRecord, type SavedDnsRecord } from "./managed-side";
-import { bringBack, isWhole, orRunTo, TurnRefused } from "./managed-turn";
+import { bringBack, isWhole, orRunTo, TurnRefused, withoutNewer } from "./managed-turn";
 import { endMoveServers } from "./servers";
 import {
   auditMove,
@@ -417,6 +417,8 @@ async function goBack(move: BackMove): Promise<RetargetResult | undefined> {
     }
     approved = hash;
     await saveMove(base, { ...moveOf(base), step: "switched", abort: { step: "started" } });
+    // It covers what the app there wrote until now, and not what one writes that is started again.
+    await sides.note({ newest: withoutNewer((await sides.read()).newest, "to") });
   }
   const brought = await bringBack(sides, { loses: true });
   if (brought.at !== "from") throw await notBack(move, brought, { halted });
@@ -475,7 +477,7 @@ async function goBack(move: BackMove): Promise<RetargetResult | undefined> {
   // The copy stays until then: it is what is left if the cloud's app dies.
   if (waits !== undefined) return waits;
   // That may have taken a while: the app has to answer there still, and the other to be stopped.
-  const still = await bringBack(sides, { loses: true });
+  const still = await bringBack(sides);
   if (still.at !== "from") throw await notBack(move, still, { halted: false });
   return undefined;
 }

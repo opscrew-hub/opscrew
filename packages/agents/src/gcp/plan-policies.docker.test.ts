@@ -12,6 +12,7 @@ import os from "node:os";
 import path from "node:path";
 import { NodeCommandRunner } from "@opscrew/core";
 import { selectEngine } from "@opscrew/iac-engine";
+import type { ProjectFacts } from "@opscrew/plan-schema";
 import { blockingPolicyFailures } from "@opscrew/secops";
 import { afterAll, describe, expect, it } from "vitest";
 import { fakeManagedZone } from "../shared/__fixtures__/cloudflare-zone";
@@ -21,15 +22,36 @@ import { runGcpProvision } from "./index";
 const RUN = process.env.OPSCREW_DOCKER_TESTS === "1";
 const TMP = process.env.OPSCREW_TEST_TMP ?? os.tmpdir();
 
-const VARIANTS = [
+const BESIDE: Pick<ProjectFacts, "workers" | "cronJobs"> = {
+  workers: [
+    {
+      ...{ name: "mailer", command: "node m.js", source: "procfile", single: false },
+      evidence: ["Procfile"],
+    },
+  ],
+  cronJobs: [{ schedule: "0 3 * * *", route: "/api/cron/cleanup", source: "vercel.json" }],
+};
+const VARIANTS: readonly {
+  name: string;
+  kind: "postgres" | "mysql";
+  setFlags: readonly string[];
+  /** With a worker and a scheduled job. */
+  beside?: true;
+}[] = [
   { name: "cloud-run", kind: "postgres", setFlags: [] },
+  {
+    name: "cloud-run with a worker and a scheduled job",
+    kind: "postgres",
+    setFlags: [],
+    beside: true,
+  },
   {
     name: "cloud-run behind the load balancer, MySQL with a standby",
     kind: "mysql",
     setFlags: ["edge.service=global-alb-cloud-cdn", "database.regionalHa=true"],
   },
   { name: "compute-engine", kind: "postgres", setFlags: ["compute=compute-engine"] },
-] as const;
+];
 
 describe.skipIf(!RUN)("Google Cloud's first-provision policy gate on a real OpenTofu plan", () => {
   const roots: string[] = [];
@@ -37,7 +59,7 @@ describe.skipIf(!RUN)("Google Cloud's first-provision policy gate on a real Open
     await Promise.all(roots.map((root) => rm(root, { recursive: true, force: true })));
   });
 
-  for (const { name, kind, setFlags } of VARIANTS) {
+  for (const { name, kind, setFlags, beside } of VARIANTS) {
     it(`passes ${name} with no refusal and no value of the app in it`, async () => {
       const { deps, plan } = await managedCloudProject("gcp", {
         deployed: false,
@@ -47,6 +69,7 @@ describe.skipIf(!RUN)("Google Cloud's first-provision policy gate on a real Open
             { kind, evidence: ["DATABASE_URL"], variable: "DATABASE_URL" },
             { kind: "redis", evidence: ["REDIS_URL"], variable: "REDIS_URL" },
           ],
+          ...(beside ? BESIDE : {}),
         },
         env: {
           ...process.env,
@@ -71,6 +94,8 @@ describe.skipIf(!RUN)("Google Cloud's first-provision policy gate on a real Open
       expect(applied).toBe(false);
       expect(blockingPolicyFailures([...policyResults])).toEqual([]);
       const planJson = JSON.stringify(planSummary.planJson);
+      expect(planJson.includes('"google_cloud_run_v2_worker_pool"')).toBe(beside === true);
+      expect(planJson.includes('"google_cloud_scheduler_job"')).toBe(beside === true);
       expect(planJson).toContain('google_secret_manager_secret.env[\\"DATABASE_URL\\"]');
       expect(planJson.includes('"google_sql_database_instance"')).toBe(true);
       expect(planJson.match(/"(?:password|root_password|secret_data)":"[^"]+"/g)).toBeNull();

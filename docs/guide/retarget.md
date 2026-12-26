@@ -379,9 +379,8 @@ the new database gets a password of its own.
   that OpsCrew manages, an image built without a Dockerfile, and an environment that takes only
   promotions;
 - scheduled commands, on every cloud, and workers that run beside the web process, on Google Cloud and Azure.
-  A move doesn't take what OpsCrew can't run there yet (workers and scheduled commands on Cloud Run,
-  scheduled commands on Amazon ECS) or can't stop there yet (both on Azure Container Apps), because
-  then both sides could work on the same data. When the app can do without one, set `enabled: false` on it in `opscrew/plan.yaml` and run
+  A move doesn't take what OpsCrew can't run there yet (scheduled commands on Amazon ECS) or can't
+  stop there yet (both on Cloud Run and Azure Container Apps), because then both sides could work on the same data. When the app can do without one, set `enabled: false` on it in `opscrew/plan.yaml` and run
   `npx opscrew provision` first;
 - an option that runs the app on something else (Lambda, App Runner, App Service or a server), and with a
   domain, one that can't serve it over HTTPS (`gcp-lean`).
@@ -447,15 +446,16 @@ cloud's database only once the old app runs and answers again.
 A server that comes back, a push or a person can start an app that OpsCrew stopped. So OpsCrew stops
 it again each time that matters: before it starts the other side, before the switch, and while it
 waits for your domain to lead back. An app that ran again may have written something that the other
-side doesn't have. OpsCrew then asks before that is lost, and you type `lose the newer data`. It also
-asks when it can't tell whether the app in the cloud ran since an earlier run stopped it. A script
-stops there: run the command in a terminal.
+side doesn't have. OpsCrew then asks before that is lost, also when you approved the way back before
+it was written: you type the phrase it shows, such as `lose the newer data on AWS`. Once visitors may
+have been in the cloud, it also asks when it can't tell whether the app there ran since an earlier run
+stopped it. A script stops there: run the command in a terminal.
 
 **When the old server is gone for good** and the copy in the cloud is whole, `npx opscrew retarget`
 goes on with that copy, also after a window that was cut. OpsCrew can't see then whether the old app
 is off. It asks you to confirm that in a terminal, by typing the phrase it shows, such as
 `<app> is off on your old server`. If the old app may have written something since the copy, you also
-type `lose the newer data`. A copy that was cut before it was whole can't be used: then only the old
+type `lose the newer data on your old server`. A copy that was cut before it was whole can't be used: then only the old
 side has your data.
 
 **Going back after the switch** needs the old side. Before `--abort` asks for your approval, OpsCrew
@@ -572,9 +572,10 @@ cloud is off, you confirm that in a terminal by typing the phrase it shows, such
 **Only one side works on the data,** as on [the way to a
 cloud](#moving-to-aws-azure-or-google-cloud). OpsCrew stops an app that was started again, by a
 restart of the server, a deploy or a person. When it may have written something that the other side
-doesn't have, you type `lose the newer data` before that is lost. A server's containers say when
-they last started. Of an app at the cloud OpsCrew sees only whether it runs now, so if you start it
-there by hand and stop it again between two runs, copy what it wrote yourself.
+doesn't have, you type the phrase it shows, such as `lose the newer data on AWS`, before that is
+lost. A server's containers say when they last started. Of an app at the cloud OpsCrew sees only
+whether it runs now, so if you start it there by hand and stop it again between two runs, copy what
+it wrote yourself.
 
 **Until you finish,** `npx opscrew retarget --abort` brings the app at the cloud back, also after
 the switch, and removes what the move made: the server OpsCrew created, or only the app from your own.
