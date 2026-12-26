@@ -742,7 +742,8 @@ with its test and `__fixtures__/<id>/`, and the guide. All depend on #658.
   - **Reads:** research.md R12, "Conan Exiles".
   - **Depends:** T9119.
   - **Accept:** the six columns, `kickplayer platformid`, proven by a second list; no ban handlers, since the
-    form of a filled `listbans` rests on one reading (the lead, 2026-12-26).
+    form of a filled `listbans` rests on one reading (the lead, 2026-12-26). The dialect passes
+    `zeroId` on over native `source` (`native-game-rcon.ts`; found reviewing #658).
   - **Verify:** `pnpm check`.
   - **Effort:** high.
   - **Size:** S.
@@ -751,7 +752,7 @@ with its test and `__fixtures__/<id>/`, and the guide. All depend on #658.
   - **Reads:** research.md R12, "Palworld".
   - **Depends:** T9119.
   - **Accept:** rows split from the right, a row without a whole id is `ambiguous`; `KickPlayer`, proven by a
-    second list; the guide says RCON is deprecated.
+    second list; the guide says RCON is deprecated. `zeroId` is passed on as in T9135.
   - **Verify:** `pnpm check`.
   - **Effort:** high.
   - **Size:** S.
@@ -760,7 +761,8 @@ with its test and `__fixtures__/<id>/`, and the guide. All depend on #658.
   - **Reads:** research.md R11, R12 "7 Days to Die".
   - **Depends:** T9119.
   - **Accept:** rows anchored around `id=` and `pos=`, `Total of N` equals the rows, log lines ignored;
-    `kick <entity id>`, proven by a second list; no ban handlers.
+    `kick <entity id>`, proven by a second list; no ban handlers. Telnet respects `maxAnswerBytes`
+    (`game-rcon-native/main.ts`; found reviewing #658).
   - **Verify:** `pnpm check`.
   - **Effort:** high.
   - **Size:** S.
