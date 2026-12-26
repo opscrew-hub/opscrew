@@ -393,6 +393,8 @@ command does what is left.
 `npx opscrew restore <snapshot id or moment> --only files` does it, and `npx opscrew restore <id> --files`
 puts the database back first, then the files: see
 [A restore on AWS, Azure or Google Cloud](snapshots.md#a-restore-on-aws-azure-or-google-cloud).
+Until a restore of files that you began on this computer has ended, `npx opscrew provision` doesn't take the app's storage from
+it or delete it, and `npx opscrew destroy` doesn't start. OpsCrew doesn't know of one that began on another computer.
 
 What can't come back:
 
@@ -433,6 +435,55 @@ On Container Apps, every app with a storage has the task. On App Service and a v
 the environment of the database's data task, which you ask for with
 `--set network.dataSubnetCidr=10.42.14.0/27` (about $22 a month). An app there without a database of
 OpsCrew's has no files task.
+
+#### When you no longer need the files, or the app
+
+`opscrew destroy` deletes the app and **keeps its storage account**: the destroy's approval and the end
+of the run name it, what it holds, and that Azure bills it. To delete it as well, with every file, old
+version and unfinished upload in it, run:
+
+```bash
+npx opscrew destroy --delete-data
+```
+
+It asks for the app's name a second time for that (in a script, `--confirm <app>` covers both), and says
+how many files go by Azure's own count. The storage account goes last, when no app is left that writes
+to it, so nothing stops halfway because of the files. When the cloud stops answering during it, run the
+same command again: it goes on with the rest. It also works later, for a storage account that an earlier
+destroy kept. OpsCrew can't bring the files back afterwards. The resource group goes with it, unless
+something else is in it.
+
+When somebody deleted the storage account at Azure by hand, the destroy says that it is gone and deletes the rest. When a
+destroy stops halfway, it says where the files are and which command goes on. `--delete-data` works only on
+a computer that has the app's state, or that ran the destroy which kept the files: on any other one OpsCrew
+can't tell whether the app still runs, so it stops and names the storage account.
+
+A storage account that stays is reached only from inside a network, and the app's is gone: to copy files
+out, allow your address under Networking in the Azure portal.
+
+**`provision` deletes the storage account only when you type its name.** That happens for a design without
+storage, and for an app from OpsCrew 0.2.17, whose storage account gets a name of the app's own: Azure can't
+rename one, so an empty one takes its place. The approval names the account and how many files are in it by
+Azure's own count, says that they are gone afterwards, and asks for its name. For an app from 0.2.17 every
+later `provision` plans the same, so to keep the files, copy them out first (allow your address under
+Networking in the Azure portal), then approve. In a script that is
+`--approve <hash> --confirm <storage account's name>`. Without it nothing changes. While a restore of the
+app's files that you began on this computer hasn't ended, `provision` stops instead. When
+`opscrew/plan.yaml` only lost the storage, `opscrew design` puts it back.
+
+**Reconnecting.** When you deploy the app again, `opscrew provision` finds a storage account that a
+destroy kept, says what is in it, and connects the app to it again with every file. It only takes one in
+your own subscription with the marks OpsCrew gives this app's storage account (the tags `managed_by`,
+`app` and `environment` on its resource group), or, when marks are missing, the one that a destroy on this
+computer kept. At any other of that name it stops, before anything is made, and says what it found. It
+never empties one.
+
+Azure can't move a storage account. When the new design puts the app in another region than the files are
+in, `provision` stops, names that region and gives you the choice: put the app there
+(`opscrew design --set region=<region>`), or delete the files on purpose first.
+
+**`opscrew status`** shows whether the app can reach its storage account, whether it is private, and
+what it holds by Azure's own count, which is free.
 
 ### Workers and cron jobs
 

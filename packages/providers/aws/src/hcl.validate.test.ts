@@ -47,7 +47,41 @@ const VARIANTS: ReadonlyArray<{
   www?: true;
   /** The bucket has a lifecycle rule of the user's, and the state holds OpsCrew's. */
   ownFileRules?: true;
+  /** With a bucket the app signs in to (feature 109), instead of 0.2.17's; `existing`: that one. */
+  files?: "new" | "existing";
 }> = [
+  { name: "ecs-fargate with files", preset: "balanced", sets: [], files: "new", workers: true },
+  {
+    name: "ecs-fargate with files, the bucket of 0.2.17",
+    preset: "balanced",
+    sets: [],
+    files: "existing",
+  },
+  {
+    name: "ecs-ec2 with files",
+    preset: "balanced",
+    sets: ["compute.service=ecs-ec2"],
+    files: "new",
+  },
+  {
+    name: "ec2-compose with files",
+    preset: "lean",
+    sets: ["compute.service=ec2-compose"],
+    files: "new",
+  },
+  {
+    name: "ec2-compose with files behind CloudFront, Route 53",
+    preset: "lean",
+    sets: ["compute.service=ec2-compose", "pins.keepCloudflareDns=false", "pins.cloudFront=true"],
+    files: "new",
+  },
+  {
+    name: "lambda-web with files",
+    preset: "lean",
+    sets: ["compute.service=lambda-web"],
+    files: "new",
+    appImage: true,
+  },
   {
     name: "ecs-fargate, a bucket with a rule of the user's",
     preset: "balanced",
@@ -267,6 +301,16 @@ describe.skipIf(!IT_ENABLED)("034 AWS HCL passes tofu validate on every compute 
         },
         requirements,
         preset: variant.preset,
+        ...(variant.files === undefined
+          ? {}
+          : {
+              appBucket: {
+                browserUploads: true,
+                storageGb: 10,
+                egressGbPerMonth: 50,
+                ...(variant.files === "existing" ? { existing: true as const } : {}),
+              },
+            }),
       });
       const files = renderAwsHcl({
         appName: "shop",
@@ -274,10 +318,13 @@ describe.skipIf(!IT_ENABLED)("034 AWS HCL passes tofu validate on every compute 
         infraDir: ".",
         // With the bucket of an app that OpsCrew 0.2.17 or before designed.
         target: applyAwsOverrides(
-          { ...target, components: { ...target.components, storage: BUCKET } },
+          { ...target, components: { storage: BUCKET, ...target.components } },
           variant.sets,
         ).target,
-        domain: "shop.example.com",
+        // Without a domain, browsers upload from the address the cloud gives the app.
+        ...(variant.files === undefined || variant.sets.length > 1
+          ? { domain: "shop.example.com" }
+          : {}),
         ...(variant.www === true ? { wwwAlias: true } : {}),
         github: { owner: "acme", repo: "shop", environmentName: "prod" },
         containerPort: 3000,
@@ -289,6 +336,7 @@ describe.skipIf(!IT_ENABLED)("034 AWS HCL passes tofu validate on every compute 
           : { release: RELEASE }),
         // ec2-compose's SSH rule, with both address families (the plan's default).
         sshAllowedCidrs: ["0.0.0.0/0", "::/0"],
+        ...(variant.files === "existing" ? { keptBucket: "opscrew-files-0a1b" } : {}),
         ...(variant.ownFileRules === true
           ? {
               fileRules: { yours: true },

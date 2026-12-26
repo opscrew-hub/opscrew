@@ -23,6 +23,8 @@ const DANGEROUS_MANAGED_POLICIES = [
 ];
 
 const SENSITIVE_DB_AND_SSH_PORTS = new Set([22, 3306, 5432, 6379, 27017]);
+/** Files of more than one bucket: a wildcard in the bucket's own name. */
+const SEVERAL_BUCKETS = /^arn:[^:]*:s3:::[^/]*[*?]/;
 const OPEN_CIDRS = new Set(["0.0.0.0/0", "::/0"]);
 
 function policy(
@@ -72,6 +74,10 @@ function checkPolicyStatementsForWildcards(doc: Record<string, unknown>): string
       actions.length === 1 && actions[0] === "ecr:GetAuthorizationToken" && hasStarResource;
     if (hasStarAction || (hasStarResource && !onlyEcrAuth)) {
       return `Statement "${String(stmt.Sid ?? "unnamed")}" allows broad wildcard Action/Resource (${actions.join(", ")} on ${res.join(", ")}).`;
+    }
+    const buckets = res.filter((one) => SEVERAL_BUCKETS.test(one));
+    if (buckets.length > 0) {
+      return `Statement "${String(stmt.Sid ?? "unnamed")}" reaches more than one S3 bucket (${buckets.join(", ")}).`;
     }
   }
   return undefined;

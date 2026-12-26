@@ -222,6 +222,7 @@ import {
   requireBasicAuthSecret,
 } from "../shared/app-secrets";
 import { PlanRefusedError } from "../shared/approvals";
+import { partsFromBucket } from "../shared/cloud-bucket";
 import { deployedComputes } from "../shared/cloud-data";
 import {
   type DeployPause,
@@ -273,7 +274,10 @@ import { sharedWebProblem, webSourcesMisfit } from "../shares/web";
 import { letsIn } from "../shares/web-ports";
 import { restoredDatabase } from "../snapshot/cloud";
 import { deletesOldVersions } from "../snapshot/cloud-files-text";
-import { requireNoUnfinishedRestore } from "../snapshot/cloud-restore-record";
+import {
+  requireNoUnfinishedFiles,
+  requireNoUnfinishedRestore,
+} from "../snapshot/cloud-restore-record";
 import { neverRan } from "../snapshot/never-ran";
 import { takeSnapshot } from "../snapshot/take";
 import { deployShell } from "../status/certificates";
@@ -4750,6 +4754,9 @@ async function provisionManagedCloud(
       // `rotate database` leaves that to it, for a host and after a stop.
       { setsPassword: true },
     );
+    if (partsFromBucket(plan)) {
+      await requireNoUnfinishedFiles(deps, plan, "take the app's bucket from it");
+    }
   }
   // OpsCrew 0.2.17 and older designed a further app here without its key, which the names of its
   // GitHub variables and secrets need: without it they are the first app's.
