@@ -205,6 +205,7 @@ import {
   readyNewServer,
   recordOwnServer,
   recordServerAddress,
+  requireDashboardPart,
   requireGitRepo,
   type ServerAddress,
   sameRenderedCopy,
@@ -361,6 +362,7 @@ import { setupThirdPartyEdge } from "./edge-origin-token";
 import { dataEncryptionStep, refuseDataVolumeDeletion } from "./encryption-step";
 import { applyCloudGameAgent, committedHasGameAgent } from "./game-agent";
 import {
+  checkOwnRunner,
   platformEnvironmentName,
   prepareFirstRecoveryKey,
   publishPlatformDeployment,
@@ -485,7 +487,7 @@ import {
   stagePostgres,
 } from "./postgres-rebuild-stage";
 import { promotionNotRecorded, publishPromotionDuringMove } from "./promotion";
-import { type RecoveryCopy, requireDeployCheckout } from "./publish";
+import { pinnedAddressNote, type RecoveryCopy, requireDeployCheckout } from "./publish";
 import { workflowPushPaths } from "./push-paths";
 import {
   committedTfvars,
@@ -1188,6 +1190,10 @@ async function provisionFlow(
           ...(services.gitPlatform !== undefined ? { client: services.gitPlatform } : {}),
           mayRefuse: refusable,
         });
+  if (gitPlatform !== undefined) {
+    await requireDashboardPart(root, plan);
+    await checkOwnRunner(deps, gitPlatform, plan);
+  }
   const github: GitHubSetup | undefined =
     gitPlatform === undefined ? await setupGitHub(deps, git, services) : undefined;
   const repoCoords =
@@ -1975,11 +1981,14 @@ async function provisionFlow(
     deps,
     root,
     approveHash === undefined ? files : files.filter((f) => f.kind !== "infra"),
-    cloudflareApplied.length === 0
-      ? {}
-      : {
-          refused: `OpsCrew applied the Cloudflare changes you approved (${cloudflareApplied.join("; ")}); it wrote no files and created nothing else. Run \`${command}\` again to finish.`,
-        },
+    {
+      note: pinnedAddressNote(plan),
+      ...(cloudflareApplied.length === 0
+        ? {}
+        : {
+            refused: `OpsCrew applied the Cloudflare changes you approved (${cloudflareApplied.join("; ")}); it wrote no files and created nothing else. Run \`${command}\` again to finish.`,
+          }),
+    },
   );
   // Another environment's previews on this server hold its edge in their recipe (spec.md US9).
   const staleEdge = await staleSharedEdge(deps.paths, plan, files);
@@ -3689,6 +3698,7 @@ async function provisionFlow(
       ) {
         await approveAndWriteRenderedFiles(deps, deps.paths.root, [pinnedWorkflow], {
           what: "the deploy workflow",
+          note: pinnedAddressNote(plan),
           refused:
             "Stopped without updating the Bitbucket deploy pipeline to the new server address and host key. Infrastructure changes already applied remain in place.",
         });

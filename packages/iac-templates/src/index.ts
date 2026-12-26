@@ -269,6 +269,7 @@ export {
   bitbucketEnvironmentName,
   bitbucketImageBase,
   renderBitbucketPipeline,
+  runnerLabelsOf,
 } from "./workflow/bitbucket-pipelines";
 export {
   activateCreatedSet,

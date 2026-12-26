@@ -101,6 +101,7 @@ import {
 } from "./public-ports";
 import { PYTHON_BUILD_FIELDS, pythonBuildIssues } from "./python-runtime";
 import { RUBY_BUILD_FIELDS, rubyBuildIssues } from "./ruby-runtime";
+import { RunnerLabelsSchema } from "./runner-labels";
 import { checkServiceVariablesUnique, serviceVariableEntries } from "./service-variables";
 import { checkSingleWeb, SingleWebSchema } from "./single-web";
 import { StorageServerSchema } from "./storage-server";
@@ -3409,6 +3410,12 @@ const DeployPlanFieldsSchema = z.strictObject({
      * no Microsoft-hosted agents); absent runs on `ubuntu-latest`. OpsCrew registers no agent.
      */
     pool: z.string().min(1).optional(),
+    /**
+     * Bitbucket Pipelines only, in a private repository: the labels the user gave their own Linux
+     * Docker runner, which then runs every step; absent runs on Bitbucket's own machines. OpsCrew
+     * registers no runner.
+     */
+    runnerLabels: RunnerLabelsSchema.optional(),
     /** Deploys run on pushes to this branch. */
     branch: z.string().min(1).default("main"),
     /** A `deploy-<UTC time>` tag on the commit after each healthy deploy. */
@@ -4029,7 +4036,8 @@ const AZURE_PIPELINES_REGISTRY_HOSTS = {
 
 /**
  * CI/CD provider rules: `cicd.registry` matches `cicd.provider` (Azure Pipelines pushes to the
- * user's registry, `checkAzurePipelines`), `cicd.pool` is Azure Pipelines' alone, and non-GitHub
+ * user's registry, `checkAzurePipelines`), `cicd.pool` is Azure Pipelines' alone,
+ * `cicd.runnerLabels` Bitbucket's, and non-GitHub
  * CI/CD providers target only cloud VPS and own-server deployments until other targets have
  * matching pipelines. `cicd.skipPaths` needs a push path filter: none on GitLab, Azure or
  * Bitbucket pipelines, or in a managed cloud service's deploy workflow (one rule for every managed
@@ -4039,6 +4047,14 @@ const AZURE_PIPELINES_REGISTRY_HOSTS = {
 function checkCicd(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
   const { provider, registry } = plan.cicd;
   const skips = (plan.cicd.skipPaths?.length ?? 0) > 0;
+  if (plan.cicd.runnerLabels !== undefined && provider !== "bitbucket-pipelines") {
+    ctx.addIssue({
+      code: "custom",
+      path: ["cicd", "runnerLabels"],
+      message:
+        'is only for cicd.provider "bitbucket-pipelines": the labels of your own Bitbucket runner; remove cicd.runnerLabels',
+    });
+  }
   if (provider === "azure-pipelines") {
     checkAzurePipelines(plan, ctx);
   } else if (provider === "bitbucket-pipelines") {
@@ -4252,7 +4268,7 @@ function checkBitbucketPipelines(plan: DeployPlanFields, ctx: z.RefinementCtx): 
   if (plan.environment !== undefined && plan.environment.runner !== "github") {
     issue(
       ["environment", "runner"],
-      'must be "github" (Bitbucket-hosted Pipelines runners) with cicd.provider "bitbucket-pipelines" in v1: self-hosted runners (runner: server or runner: host) are not built for Bitbucket yet; set environment.runner to "github", or remove it',
+      'must be "github" (the pipeline\'s own machines) with cicd.provider "bitbucket-pipelines": OpsCrew installs no Bitbucket runner; set environment.runner to "github", or remove it. To deploy from a runner you already have, name its labels in cicd.runnerLabels',
     );
   }
 }
