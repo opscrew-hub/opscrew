@@ -486,7 +486,7 @@ async function confirmLoss(
   /** After the switch, with the app at the new side running: it does so whatever they say. */
   serves: boolean,
 ): Promise<void> {
-  const { base, beside, data, from: words, to: cloud, off } = texts;
+  const { base, beside, data, from: words, to: cloud, off, reach } = texts;
   const { deps } = base;
   const app = base.plan.app.name;
   const say = await sayer(base);
