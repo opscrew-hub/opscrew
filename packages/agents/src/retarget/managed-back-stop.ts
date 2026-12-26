@@ -137,7 +137,10 @@ async function controlHost(side: BackSide, verb: Extract<AppControlVerb, "start"
 }
 
 /** The app as the cloud's calls take it. */
-function runningApp({ deps, old }: BackSide, region: string): ManagedRunningApp {
+function runningApp(
+  { deps, old }: BackSide,
+  region: string,
+): ManagedRunningApp & { readonly computeKind: string } {
   if (!isManagedCloudTarget(old.target)) throw new Error("The old side is no managed cloud.");
   return {
     region,
