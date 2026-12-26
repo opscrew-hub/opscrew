@@ -94,7 +94,13 @@ export function askApp(
         return { shell, stdout: "", why: "this computer has no address or deploy key for it" };
       }
       const command = `${poolQuestion(name)}; ${installedQuestion(name)}`;
-      const { stdout } = await remote.run(command, { timeoutMs: 30_000 });
+      let stdout: string;
+      try {
+        ({ stdout } = await remote.run(command, { timeoutMs: 30_000 }));
+      } catch (error) {
+        // However the connection fails, the server didn't answer. A step that needs it says more.
+        return { shell, stdout: "", why: deps.redactor.redact(errorText(error)) };
+      }
       await deps.audit.append({
         kind: "remote-exec",
         actor: "opscrew",
