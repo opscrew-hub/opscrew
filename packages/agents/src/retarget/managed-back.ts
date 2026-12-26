@@ -209,6 +209,8 @@ async function designServer(
   const catalog = to === "own" ? undefined : services.catalogs?.[to];
   const design = await runDesign(deps, {
     branch: old.cicd.branch,
+    // The user's own workers and jobs are only in the plan, and so are their counts and sizes.
+    running: old,
     ...(option === undefined ? {} : { optionId: option }),
     ...(choose === undefined ? {} : { choose: (offered) => choose([...offered]) }),
     ...(catalog === undefined ? {} : { catalog }),

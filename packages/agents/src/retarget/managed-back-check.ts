@@ -17,6 +17,7 @@ import {
 } from "@opscrew/plan-schema";
 import { followsBranch } from "../environments/branches";
 import { managedCloudName, managedDatabase } from "../shared/managed-cloud";
+import { enabledBeside } from "./managed-rest";
 import { homeNoMove, siteServerNoMove, thisComputerNoMove } from "./start";
 import { RUN_COMMAND, sizeText } from "./texts";
 import type { MoveTargetId, RetargetOptions } from "./types";
@@ -323,6 +324,13 @@ export function requireFits(
   if (added.length > 0) {
     problems.push(
       `the server's design adds ${listText(added.map(({ name, kind }) => (name === kind ? name : `${name} (${kind})`)))}, which would start empty, and OpsCrew runs none for the app on ${cloud}. Keep the one the app uses now: answer keepExternalServices in \`opscrew interview\``,
+    );
+  }
+  const runs = enabledBeside(next);
+  const dropped = enabledBeside(old).filter((name) => !runs.includes(name));
+  if (dropped.length > 0) {
+    problems.push(
+      `the server's design doesn't run ${listText(dropped)}, which the app has on ${cloud}. To keep ${dropped.length === 1 ? "it" : "them"}, write ${dropped.length === 1 ? "it" : "them"} in opscrew/declared.yaml (processes). Otherwise set enabled: false there in opscrew/plan.yaml and run \`opscrew provision\``,
     );
   }
   problems.push(...fileProblems(old, next, cloud, files), ...setupProblems(next));

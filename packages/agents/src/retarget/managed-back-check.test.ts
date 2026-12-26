@@ -100,6 +100,16 @@ describe("what a move from a cloud takes (feature 104)", () => {
     expect(() => requireLeavable(plan as unknown as DeployPlan, "your new server")).not.toThrow();
   });
 
+  it("refuses a design without a worker or job that runs at the cloud", () => {
+    const old = cloud();
+    const one = (name: string, enabled = true) => ({ name, command: "node it.js", enabled });
+    const processes = { workers: [one("mailer"), one("off", false)], cron: [one("nightly")] };
+    const plan = { ...old, processes } as unknown as DeployPlan;
+    expect(() => fits(plan, server(POSTGRES))).toThrow("doesn't run mailer and nightly");
+    const same = { ...server(POSTGRES), processes } as unknown as DeployPlan;
+    expect(() => fits(plan, same)).not.toThrow();
+  });
+
   it.each([
     ["aws", "postgres", "17.5", POSTGRES],
     ["aws", "postgres", "16.9", POSTGRES],

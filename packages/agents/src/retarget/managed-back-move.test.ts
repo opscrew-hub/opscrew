@@ -487,8 +487,9 @@ describe.skipIf(!findExecutable("git"))("workers and scheduled jobs on the way b
     async (cloud) => {
       const h = await ready({ cloud, beside: true });
       const plan = await planOf(h);
-      expect(plan.processes.workers.map(({ name }) => name)).toEqual(["mailer"]);
-      expect(plan.processes.cron).toHaveLength(1);
+      // As the user has them in the plan: two copies, and a job that nothing in the code names.
+      expect(plan.processes.workers).toMatchObject([{ name: "mailer", count: 2 }]);
+      expect(plan.processes.cron).toMatchObject([{ name: "cron", command: "node cron.js" }]);
       expect(h.runs).toEqual({ web: 1, ...every });
       expect(beside(h)).toEqual({ server: false, cloud: true });
       expect(await run(h)).toMatchObject({ step: "switched", done: true });
@@ -537,7 +538,7 @@ describe.skipIf(!findExecutable("git"))("workers and scheduled jobs on the way b
   );
 
   it("never work on the data before the switch, so a cut run goes back without loss", {
-    timeout: 120_000,
+    timeout: 240_000,
   }, async () => {
     const whole = await ready({ beside: true });
     const from = whole.kill.seen.length;

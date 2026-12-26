@@ -254,6 +254,7 @@ import {
   dropUnsupportedAbsoluteStorage,
   keptChangesLine,
   memoryText,
+  type PlannedProcesses,
   routeJobsOffText,
   uncallableRouteJobs,
 } from "./components";
@@ -513,6 +514,8 @@ export interface RunDesignOptions extends PlacementOptions {
    * `inspectHost`; a fake in tests).
    */
   otherApps?: OtherAppsServices;
+  /** Where this design replaces no plan: the workers and cron jobs the app runs where it is now. */
+  running?: PlannedProcesses;
 }
 
 /**
@@ -1210,6 +1213,7 @@ async function componentsFor(
   vcpus: number | undefined,
   swarm: boolean,
   storageServer: string | undefined,
+  running: PlannedProcesses | undefined,
 ): Promise<Designed> {
   // mailcow brings everything a mail server runs.
   if (declared?.mailServer !== undefined) {
@@ -1229,6 +1233,7 @@ async function componentsFor(
     facts,
     requirements,
     previous,
+    running,
     vcpus,
     swarm,
     storageServer,
@@ -1255,6 +1260,8 @@ async function componentsFor(
 interface PlanBasis {
   previous: DeployPlan | undefined;
   shared: DeployPlan | undefined;
+  /** {@link RunDesignOptions.running}. */
+  running?: PlannedProcesses | undefined;
   /** Health check for an app without a web process (FR-6813); skips the edge in sizing and refuses unsupported targets. */
   noWeb?: HealthCheck | undefined;
   /**
@@ -1544,6 +1551,7 @@ async function priceOptions(
     vcpus,
     portainer?.swarm === true || ownSwarm,
     basis.storageServer,
+    basis.running,
   );
   if (noWeb !== undefined) requireNoWebCron(designed.components.processes.cron);
   // Caddy's memory limit: the user's, else 64 MB for a lone small site.
@@ -2089,6 +2097,7 @@ async function design(
   const sharedPreviews = previews === undefined ? await sharedPreviewsLimit(paths) : undefined;
   const planBasis: PlanBasis = {
     previous,
+    running: options.running,
     gitHost,
     shared: basis?.plan,
     agent:

@@ -522,7 +522,8 @@ a server at home and a Portainer aren't possible: move to a server of the app's 
 
 **What moves:** the app's PostgreSQL or MySQL database and, from AWS, the files in its S3 bucket when
 the server's design has a bucket for them. A cache starts empty; name it with `--empty <service>` when
-the app keeps queued jobs in it. The app's variables and secrets come along from this computer.
+the app keeps queued jobs in it. The app's variables and secrets come along from this computer. So do its
+workers and scheduled jobs, with the counts and settings that `opscrew/plan.yaml` has for them.
 
 **A bucket on Google Cloud** that the app reaches with an S3 client stays, and the app goes on using it
 from the server: the same bucket, address and [key](gcp.md#the-apps-files). No file is
