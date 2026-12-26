@@ -1217,7 +1217,10 @@ describe.skipIf(reason !== undefined).each(VERSIONS)(
       function dump(from: Database, file: string, env = ""): void {
         expect(from.load(`${env}pg_dump -h db -U app -Fc -f ${file} app`).output).toBe("");
         if (from !== db) return;
-        const read = spawnSync("docker", ["exec", db.name, "cat", file], { env: dockerEnv() });
+        const read = spawnSync("docker", ["exec", db.name, "cat", file], {
+          env: dockerEnv(),
+          maxBuffer: 64 * 1024 * 1024,
+        });
         const put = spawnSync("docker", ["exec", "-i", copy.name, "sh", "-c", `cat > ${file}`], {
           env: dockerEnv(),
           input: read.stdout,
