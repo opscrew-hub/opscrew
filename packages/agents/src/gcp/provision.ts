@@ -95,6 +95,8 @@ const SERVER_MARK = "google_project_iam_member.deploy_reads_project";
 
 /** Until 0.2.17, the deploys' role on the whole project; the plan can't put its end after the new ones. */
 const EARLIER_DEPLOY_ROLE = "google_project_iam_member.deploy_role";
+/** What lets the app's own server write log lines. */
+const SERVER_LOG_ROLE = "google_project_iam_member.runtime_log_writer";
 
 /** Where the settings of an app on an earlier OpsCrew's server are. */
 const SERVER_SETTINGS = "/opt/opscrew/compose.yml on the app's server";
@@ -504,6 +506,13 @@ export async function runGcpProvision(
     )
       ? [
           "The deploys lose the role that let them change every app on Cloud Run in the project, and get it on this app's own service, workers and jobs instead. A deploy that runs during this change can be refused, so start none until some minutes after it. One that was refused only has to run again then; a `single` worker that it stopped stays stopped until then.",
+        ]
+      : []),
+    ...(planSummary.changes.some(
+      ({ address, action }) => address === SERVER_LOG_ROLE && action === "create",
+    )
+      ? [
+          "The server's own account may from now on write log lines into the Google project (the role Logs Writer, roles/logging.logWriter), and gets no other right by it. The next deploy sets up a timer on the server, which once a minute sends the new lines of the app, its workers and its scheduled jobs, and of no database, to Cloud Logging. They are stored in your project then, 30 days unless you changed that, and whoever may read its logs can read them. Google charges nothing for the first 50 GiB of logs a month in a project, and 0.50 USD per GiB after that; this server sends at most about 42 GiB a month.",
         ]
       : []),
     ...(address.present === undefined

@@ -642,6 +642,13 @@ data "google_compute_address" "app" {
   depends_on = [google_project_iam_member.deploy_reads_project]
 }
 
+# The server sends the app's log lines to Cloud Logging itself: this lets it write them, and read none.
+resource "google_project_iam_member" "runtime_log_writer" {
+  project = var.project_id
+  role    = "roles/logging.logWriter"
+  member  = "serviceAccount:\${google_service_account.runtime.email}"
+}
+
 locals {
   app_endpoint = google_compute_instance.app.network_interface[0].access_config[0].nat_ip
 }

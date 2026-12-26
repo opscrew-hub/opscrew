@@ -541,7 +541,7 @@ socket.create_connection = to_app
 def sleep(seconds): clock[0] += seconds
 time.sleep = sleep
 time.monotonic = lambda: clock[0]
-program = ${JSON.stringify(deployProgram(processes))}.replace("/opt/opscrew", ${JSON.stringify(home)})
+program = ${JSON.stringify(deployProgram(processes))}.replace("/opt/opscrew-logs", ${JSON.stringify(`${home}-logs`)}).replace("/etc/systemd/system", ${JSON.stringify(`${home}-units`)}).replace("/opt/opscrew", ${JSON.stringify(home)})
 sys.argv = ["-", "europe-docker.pkg.dev/acme-1/shop/shop:abc", "acme-1", json.dumps({"KEY": "opscrew_shop_prod_KEY"}), "/up"]
 said = ""
 try: exec(program)
@@ -575,6 +575,7 @@ json.dump([said, calls, asked, clock[0]], open(${JSON.stringify(log)}, "w"))
       rmSync(dir, { recursive: true, force: true });
     }
   }
+  const LOGGING = { driver: "json-file", options: { "max-size": "10m", "max-file": "3" } };
   const up = (file: string) =>
     `docker compose -f ~/compose.yml -f ~/${file} up -d --remove-orphans`;
 
@@ -588,6 +589,7 @@ json.dump([said, calls, asked, clock[0]], open(${JSON.stringify(log)}, "w"))
         app: {
           image: "europe-docker.pkg.dev/acme-1/shop/shop:abc",
           environment: { KEY: value.replace("$", "$$$$") },
+          logging: LOGGING,
         },
       },
     });
@@ -650,7 +652,7 @@ json.dump([said, calls, asked, clock[0]], open(${JSON.stringify(log)}, "w"))
       const beside = { ...given, environment: { PORT: "8080", ...given.environment } };
       expect(JSON.parse(app ?? "")).toEqual({
         services: {
-          app: given,
+          app: { ...given, logging: LOGGING },
           mailer: { ...PROCESSES.services.mailer, ...beside },
           cron: { ...PROCESSES.services.cron, ...beside },
         },

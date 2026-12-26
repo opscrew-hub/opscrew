@@ -339,9 +339,31 @@ On a server (`--set compute=compute-engine`), they run in the same Docker Compos
   deploy fails.
 - **A job that still runs** when a deploy or a restart stops the jobs' program is cut off after
   10 seconds. See [Workers and cron jobs](workers-and-cron.md#cron-jobs).
-- **Their logs** are on the server: `sudo docker logs opscrew-<worker>-1`, and `opscrew-cron-1` for the
-  jobs, after `gcloud compute ssh <server> --tunnel-through-iap`. `npx opscrew logs` and `status`
-  don't show them.
+- **Their logs and status:** `npx opscrew logs` shows the lines of the app, its workers (by name) and
+  its jobs (`cron`). `status` says how many copies of each run and how often they restarted.
+
+### A server's logs in Cloud Logging
+
+On a server, nothing sends the containers' lines to Cloud Logging by itself, so OpsCrew sets that up.
+
+- **The right:** `provision` gives the server's own account the role Logs Writer
+  (`roles/logging.logWriter`), which lets it write log lines into the project and read none. The
+  approval names it.
+- **The timer:** the next deploy installs one, which once a minute sends the new lines of the app, its
+  workers and its jobs, and how their containers do. It sends nothing of a database or of the system.
+- **Late or missing lines:** a line can be about a minute late. One run sends at most 2,000 lines or
+  1 MB, the newest, cuts a line at 4,000 characters, and says when it left lines out. When it can't
+  reach Cloud Logging, it tries again the next minute; the app goes on either way.
+- **Where they are:** in your Google project, for 30 days unless you changed that. Whoever may read the
+  project's logs can read them, also what the app logs of its users.
+- **What it costs:** the [first 50 GiB of logs a month](https://cloud.google.com/stackdriver/pricing)
+  in a project are free, then 0.50 USD per GiB. One server sends about 42 GiB a month at most, and
+  usually far less.
+- **On the server** each container keeps up to 30 MB: `sudo docker logs opscrew-app-1`, after
+  `gcloud compute ssh <server> --tunnel-through-iap`.
+
+An app that was deployed before needs one `npx opscrew provision`, and then a deploy with the workflow
+that it writes. Until then `logs` shows nothing of it.
 
 ### The app's settings
 
@@ -457,7 +479,7 @@ when there's no domain.
 ## 6. Day-2 operations & destroy
 
 - `opscrew status`: whether the Cloud Run service runs, its address and the managed services, read through Google Cloud's API. `opscrew verify` checks your access and that the app answers over HTTPS.
-- `opscrew logs`: the app's lines from Google Cloud Logging, secrets masked, oldest first; `--since` and `--tail` work. It can't follow (`--follow`), read one service (`--service`) or a failed release (`--failed`), and says so.
+- `opscrew logs`: the app's lines from Google Cloud Logging, secrets masked, oldest first; `--since` and `--tail` work. On a server they [can be a minute late](#a-servers-logs-in-cloud-logging). It can't follow (`--follow`), read one service (`--service`) or a failed release (`--failed`), and says so.
 - `opscrew drift`: compares the infrastructure files with your plan and names what was changed at Google Cloud outside OpsCrew, setting by setting, the fewest and most copies (`minInstances`, `maxInstances`) included. It changes nothing.
 - `opscrew advise`: advice on cost and safety, and to raise the most copies once autoscaling has run all of them for 24 hours. It changes nothing.
 - `opscrew secure`: scans the repository and your domain's settings. Google Cloud runs the servers, so there is no server check.

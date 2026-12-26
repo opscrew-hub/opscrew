@@ -389,6 +389,8 @@ export interface ManagedCloudConnector {
     readonly filterPattern?: string;
     /** What runs beside the web process, for a compute whose log service keeps each one's apart. */
     readonly beside?: ManagedCloudLogsBeside;
+    /** On a server that is asked itself: this one of its Compose services, not all of the app's. */
+    readonly service?: string;
   }): Promise<readonly ManagedCloudLogLine[]>;
   /**
    * Writes the secrets one after another, in their order. A failure's error carries `written`: the

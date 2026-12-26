@@ -23,6 +23,7 @@ import { runGcpDataTask } from "./data-task";
 import { gcpDatabaseCopies } from "./database-copy";
 import { gcpFileRules, gcpFileStore } from "./file-store";
 import { gcpJobName, gcpWorkerPoolName } from "./processes";
+import { SERVER_LOG, SERVER_NAME_LABEL, SERVER_PART_LABEL, SERVER_STATUS_LOG } from "./server-logs";
 
 export class GcpProviderError extends Error {
   readonly code: string;
@@ -164,6 +165,28 @@ function cloudRunLogs(service: string, beside: ReadonlyMap<string, string>): str
   return `((${main}) OR (resource.type=("cloud_run_worker_pool" OR "cloud_run_workerpool") AND (resource.labels.worker_pool_name=(${names}) OR resource.labels.workerpool_name=(${names}))) OR (resource.type="cloud_run_job" AND resource.labels.job_name=(${names})))`;
 }
 
+/** Cloud Logging's filter for one of the logs that the app's own server writes. */
+const serverLogs = (log: string, server: string) =>
+  `log_id("${log}") AND resource.type="gce_instance" AND labels."${SERVER_NAME_LABEL}"=${JSON.stringify(server)}`;
+
+/** What the server says of its containers each minute (`server-logs.ts`). */
+const ServerReportSchema = z.object({
+  timestamp: z.string(),
+  jsonPayload: z.object({
+    containers: z.array(
+      z.object({
+        part: z.string(),
+        running: z.boolean(),
+        restarting: z.boolean(),
+        restarts: z.number(),
+        since: z.string(),
+      }),
+    ),
+  }),
+});
+/** An older report says nothing of now: the server sends one a minute. */
+const REPORT_MS = 5 * 60_000;
+
 /** The names in the plan of the app's workers and jobs, by those they have at Google Cloud. */
 function namesBeside(beside: ManagedCloudLogsBeside | undefined): Map<string, string> {
   if (beside === undefined) return new Map();
@@ -248,12 +271,67 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
     UPDATE_FAILED: "the last change of its schedule failed: run opscrew provision again",
   };
 
+  const objectOf = (value: unknown) => (isObject(value) ? value : {});
+
+  /**
+   * The app's workers and the program that starts its scheduled jobs on its own server, as the
+   * server's last report has them. One from before its last start says nothing of now.
+   */
+  async function readOnServer(
+    input: Parameters<ManagedCloudConnector["readStatus"]>[0],
+    server: string,
+    startedAt: unknown,
+  ) {
+    const parts = [
+      ...(input.workers ?? []).map((name) => ({ name, service: "worker" })),
+      ...((input.jobs ?? []).length === 0 ? [] : [{ name: "cron", service: "scheduled jobs" }]),
+    ];
+    if (parts.length === 0) return { runs: true, services: [] };
+    const started = typeof startedAt === "string" ? Date.parse(startedAt) : Number.NaN;
+    const oldest = now().getTime() - REPORT_MS;
+    const since = new Date(Number.isNaN(started) ? oldest : Math.max(oldest, started));
+    const res = await gcpFetch("POST", "https://logging.googleapis.com/v2/entries:list", {
+      resourceNames: [`projects/${readCredentials(deps.env).projectId}`],
+      filter: `${serverLogs(SERVER_STATUS_LOG, server)} AND timestamp>=${JSON.stringify(since.toISOString())}`,
+      orderBy: "timestamp desc",
+      pageSize: 1,
+    });
+    const entries = objectOf(res.json).entries;
+    const report = ServerReportSchema.safeParse(Array.isArray(entries) ? entries[0] : undefined);
+    if (!succeeded(res) || !report.success) {
+      const detail = succeeded(res)
+        ? "the server sent no report in the last 5 minutes: it sends one a minute, once opscrew provision and a deploy have set that up"
+        : `Cloud Logging answered HTTP ${res.status}`;
+      return {
+        runs: false,
+        services: parts.map((part) => ({ ...part, status: "not known", detail })),
+      };
+    }
+    const { containers } = report.data.jsonPayload;
+    let runs = true;
+    const services = parts.map((part) => {
+      const own = containers.filter((one) => one.part === part.name);
+      const up = own.filter(({ running, restarting }) => running && !restarting).length;
+      const restarts = own.reduce((sum, one) => sum + one.restarts, 0);
+      if (own.length === 0 || up < own.length) runs = false;
+      return {
+        ...part,
+        status: own.length === 0 ? "MISSING" : up === own.length ? "Running" : "Not running",
+        detail: [
+          `${up} of ${own.length} ${own.length === 1 ? "copy runs" : "copies run"}`,
+          ...(restarts === 0 ? [] : [`restarted ${restarts} times since its deploy`]),
+          `at ${report.data.timestamp}`,
+        ].join(", "),
+      };
+    });
+    return { runs, services };
+  }
+
   /**
    * The app's workers and scheduled jobs on Cloud Run, by their names in the plan, and whether every
    * worker has copies of a version that Google Cloud calls ready. A failed run of a job is said, and doesn't make the app unhealthy.
    */
   async function readBeside(input: Parameters<ManagedCloudConnector["readStatus"]>[0]) {
-    const objectOf = (value: unknown) => (isObject(value) ? value : {});
     const services: ManagedCloudStatusSummary["services"][number][] = [];
     let runs = true;
     const missing = ({ status }: { status: number }) =>
@@ -470,8 +548,12 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
             : succeeded(res) || input.reservedAs === undefined
               ? undefined
               : await reservationOf({ name: input.reservedAs }, input);
+        const on = succeeded(res) && state === "RUNNING";
+        const beside = on
+          ? await readOnServer(input, name, objectOf(res.json).lastStartTimestamp)
+          : { runs: true, services: [] };
         return {
-          healthy: res.status >= 200 && res.status < 300 && state === "RUNNING",
+          healthy: on && beside.runs,
           region: input.region,
           accountId: res.projectId,
           compute: {
@@ -480,7 +562,7 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
             ...(address === undefined ? {} : { address }),
             ...(reservedAs === undefined ? {} : { addressReservedAs: reservedAs }),
           },
-          services: [],
+          services: beside.services,
           alarms: [],
         };
       }
@@ -567,7 +649,7 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
       const beside = namesBeside(input.beside);
       const resourceFilter =
         input.computeKind === "compute-engine"
-          ? `resource.type="gce_instance" AND labels."compute.googleapis.com/resource_name"=${JSON.stringify(input.logGroup)}`
+          ? serverLogs(SERVER_LOG, input.logGroup)
           : cloudRunLogs(input.logGroup, beside);
       const parts = [
         resourceFilter,
@@ -596,6 +678,7 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
             : isObject(entry.jsonPayload)
               ? JSON.stringify(entry.jsonPayload)
               : "";
+        const part = isObject(entry.labels) ? entry.labels[SERVER_PART_LABEL] : undefined;
         const labels =
           isObject(entry.resource) && isObject(entry.resource.labels) ? entry.resource.labels : {};
         const own = beside.get(
@@ -606,9 +689,11 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
           stream:
             own !== undefined
               ? own
-              : typeof entry.logName === "string"
-                ? entry.logName
-                : input.logGroup,
+              : typeof part === "string"
+                ? part
+                : typeof entry.logName === "string"
+                  ? entry.logName
+                  : input.logGroup,
           message: deps.redactor.redact(textPayload),
         };
       });

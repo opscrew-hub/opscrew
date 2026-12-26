@@ -6,6 +6,7 @@
  */
 
 import type { ManagedCloudProcesses } from "@opscrew/contracts";
+import { installServerLogs } from "./server-logs";
 
 /** The server's metadata keys. */
 const COMPOSE_KEY = "opscrew-compose";
@@ -117,12 +118,15 @@ if not stays_up(container, port):
         again = "The version before it runs again. If the new version changed the database, that stays."
     sys.exit(f"The new version didn't answer {route} on port {port} three times in a row within 4 minutes, without an error or a restart. {again} What it logged is on the server, in {HOME}/failed.log.")`;
 
-const APP_ONLY = `json.dumps({"services": {"app": {"image": image, "environment": environment}}})`;
+/** What Docker keeps of the app's lines, as on OpsCrew's own servers: they never fill the disk. */
+const LOGGING = `"logging": {"driver": "json-file", "options": {"max-size": "10m", "max-file": "3"}}`;
+
+const APP_ONLY = `json.dumps({"services": {"app": {"image": image, "environment": environment, ${LOGGING}}}})`;
 
 /** The app's version with its workers and cron, which get the app's image and settings. */
 const WITH_PROCESSES = `json.dumps({
     "services": {
-        "app": {"image": image, "environment": environment},
+        "app": {"image": image, "environment": environment, ${LOGGING}},
         **{
             name: {**service, "image": image, "environment": {"PORT": str(port), **environment}}
             for name, service in PROCESSES["services"].items()
@@ -248,6 +252,7 @@ caddy = write("Caddyfile", metadata("attributes/${CADDY_KEY}"))
 write("next.json", ${processes === undefined ? APP_ONLY : WITH_PROCESSES})
 run("docker", "login", "-u", "oauth2accesstoken", "--password-stdin", "https://" + image.split("/")[0], input=token.encode())
 run(*compose("next.json", "pull", "app"))
+${installServerLogs(["app", ...Object.keys(processes?.services ?? {})])}
 ${processes === undefined ? START : START_WITH_PROCESSES}
 os.replace(HOME + "/next.json", HOME + "/app.json")
 run("docker", "image", "prune", "-af")
