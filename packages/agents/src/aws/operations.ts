@@ -30,7 +30,12 @@ import { managedDrift } from "../drift/managed";
 import type { DriftReport } from "../drift/types";
 import { forgetDatabaseLogin, managedStoreNames } from "../provision/managed-values";
 import { writePlanIfChanged } from "../shared";
-import { appBucketName, bucketAtDestroy, bucketStatusLines } from "../shared/cloud-bucket-life";
+import {
+  appBucketName,
+  bucketAtDestroy,
+  bucketStatusLines,
+  endDestroy,
+} from "../shared/cloud-bucket-life";
 import { dataTaskInput } from "../shared/data-task";
 import { deployedDatabaseInput } from "../shared/deployed-database";
 import { addressUrl, readManagedAddress } from "../shared/managed-address";
@@ -866,12 +871,9 @@ async function destroy(
       },
       await notedDomain(deps.paths),
     );
-    const { left } = await removeManagedDns(deps, { plan, provider: "AWS", ...written });
-    return {
-      planSummary,
-      destroyed: true,
-      recordsLeft: [...(left === undefined ? [] : [left]), ...(await bucket.finish())],
-    };
+    const records = () => removeManagedDns(deps, { plan, provider: "AWS", ...written });
+    const recordsLeft = await endDestroy(deps, records, bucket);
+    return { planSummary, destroyed: true, recordsLeft };
   } finally {
     await bucket.close();
   }

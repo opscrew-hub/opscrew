@@ -40,6 +40,7 @@ import {
   appBucketName,
   bucketAtDestroy,
   bucketStatusLines,
+  endDestroy,
   spareKeysText,
 } from "../shared/cloud-bucket-life";
 import { cloudWorkerAndJobNames, cloudWorkersAndJobs } from "../shared/cloud-jobs";
@@ -635,16 +636,14 @@ async function destroy(
       },
       await notedDomain(deps.paths),
     );
-    const { left } = await removeManagedDns(deps, {
-      plan,
-      provider: "Google Cloud",
-      ...written,
-    });
-    return {
-      planSummary,
-      destroyed: true,
-      recordsLeft: [...(left === undefined ? [] : [left]), ...(await bucket.finish())],
-    };
+    const records = () =>
+      removeManagedDns(deps, {
+        plan,
+        provider: "Google Cloud",
+        ...written,
+      });
+    const recordsLeft = await endDestroy(deps, records, bucket);
+    return { planSummary, destroyed: true, recordsLeft };
   } finally {
     await release();
     await bucket.close();

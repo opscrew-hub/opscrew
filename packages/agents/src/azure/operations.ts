@@ -30,7 +30,12 @@ import { managedRenderInputs } from "../design/managed-php";
 import { managedDrift } from "../drift/managed";
 import type { DriftReport } from "../drift/types";
 import { forgetDatabaseLogin, managedStoreNames } from "../provision/managed-values";
-import { appBucketName, bucketAtDestroy, bucketStatusLines } from "../shared/cloud-bucket-life";
+import {
+  appBucketName,
+  bucketAtDestroy,
+  bucketStatusLines,
+  endDestroy,
+} from "../shared/cloud-bucket-life";
 import { cloudWorkerAndJobNames, cloudWorkersAndJobs } from "../shared/cloud-jobs";
 import { dataTaskInput } from "../shared/data-task";
 import { deployedDatabaseInput } from "../shared/deployed-database";
@@ -577,22 +582,20 @@ async function destroy(
       await notedDomain(deps.paths),
     );
     const staticIp = outputs.static_ip;
-    const { left } = await removeManagedDns(deps, {
-      plan,
-      provider: "Azure",
-      ...written,
-      ...(written.domain !== undefined &&
-      target.compute === "container-apps" &&
-      typeof staticIp === "string" &&
-      staticIp !== ""
-        ? { rootRecord: appRecord(written.domain, staticIp, "Pointed the domain at the app.") }
-        : {}),
-    });
-    return {
-      planSummary,
-      destroyed: true,
-      recordsLeft: [...(left === undefined ? [] : [left]), ...(await bucket.finish())],
-    };
+    const records = () =>
+      removeManagedDns(deps, {
+        plan,
+        provider: "Azure",
+        ...written,
+        ...(written.domain !== undefined &&
+        target.compute === "container-apps" &&
+        typeof staticIp === "string" &&
+        staticIp !== ""
+          ? { rootRecord: appRecord(written.domain, staticIp, "Pointed the domain at the app.") }
+          : {}),
+      });
+    const recordsLeft = await endDestroy(deps, records, bucket);
+    return { planSummary, destroyed: true, recordsLeft };
   } finally {
     await bucket.close();
   }
