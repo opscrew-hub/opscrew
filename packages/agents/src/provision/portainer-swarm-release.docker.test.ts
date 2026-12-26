@@ -198,6 +198,8 @@ describe.skipIf(SKIP !== undefined)("a deploy in stages to a Swarm in Portainer"
     const app = Object.fromEntries(
       swarmEnvKeys(rendered).map((key) => [key, randomBytes(16).toString("hex")]),
     );
+    // As `provision` sends it: the app's own login, which can't change the tables.
+    app.DATABASE_URL = `postgresql://app_runtime:${secrets.get("OPSCREW_SVC_DB_RUNTIME_PASSWORD")}@db:5432/app`;
     env = swarmStackEnv(rendered, {
       app,
       appNames: plan.app.env.map(({ name }) => name),
