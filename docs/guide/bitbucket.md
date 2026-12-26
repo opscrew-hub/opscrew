@@ -100,7 +100,9 @@ can include people who can't push to the deploy branch, so
 
 A LinuxGSM game on bare metal takes the same variable. When its agent has
 [RCON](game-server-agent.md#the-rcon-password), `opscrew provision` stores the password beside it as
-the secured `OPSCREW_GAME_RCON_PASSWORD`; don't set it yourself. A run can replace that one too:
+the secured `OPSCREW_GAME_RCON_PASSWORD`; don't set it yourself. On bare metal a value of another
+form, or none, also removes the agent's old credentials from the server, so a run started with a
+wrong value takes the agent offline until the next deploy. A run can replace RCON's password too:
 
 - **RCON that only the server can reach** then has a password that isn't your game's, and the agent's
   RCON stops working. The next deploy puts yours back. Restart the game if it started meanwhile.
