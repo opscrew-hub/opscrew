@@ -369,7 +369,7 @@ export async function findKeptBucket(
  * the version that runs already use the bucket then. After a space; empty when nothing changes that.
  */
 export async function switchApprovalText(
-  plan: Pick<DeployPlan, "app" | "target">,
+  plan: Pick<DeployPlan, "app" | "target" | "processes">,
   input: {
     outputs: Readonly<Record<string, unknown>>;
     values: {
@@ -392,7 +392,9 @@ export async function switchApprovalText(
   if (named.size === 0) return "";
   const { values, waiting } = await input.values.changes(input.outputs);
   if (![...values.map(({ name }) => name), ...waiting].some((name) => named.has(name))) return "";
-  return ` The app then looks for its files in its bucket: new copies of the version that runs now do so right after this apply, before any deploy. ${
+  const workers = plan.processes.workers.some(({ enabled }) => enabled);
+  const copies = `new copies of the version that runs now${workers ? ", also of its workers," : ""} do so right after this apply`;
+  return ` The app then looks for its files in its bucket: ${copies}, before any deploy. ${
     input.creates
       ? `OpsCrew makes the bucket, and it is empty: approve this when nobody uploads files, copy the files as soon as the bucket is there, then deploy, and ${COPY_AGAIN}.`
       : `So copy the files that the app needs to the bucket before you approve this, deploy after it, and ${COPY_AGAIN}.`

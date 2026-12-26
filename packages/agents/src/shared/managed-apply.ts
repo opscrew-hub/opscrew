@@ -70,9 +70,8 @@ export async function requireManagedApplySucceeded(
     });
   }
   const advice = outcome.advice?.(result.log);
-  // Only an app designed before issue #540 has a bucket in its plan.
   const bucket = BUCKET_NAME_TAKEN.test(result.log)
-    ? " Another customer of the cloud has a bucket with the name the plan gives the app's. OpsCrew no longer makes buckets: remove `components.storage` from `target` in opscrew/plan.yaml, and give the app a bucket you have through its own variables."
+    ? " Another customer of the cloud has a bucket with the name the plan gives the app's. Remove `components.storage` from `target` in opscrew/plan.yaml and run `opscrew design`, which gives the bucket a name of the app's own."
     : "";
   const head = `Applying the approved ${provider} plan for ${appName} failed part-way. ${provider} may already have created, changed or deleted some of its resources, and what it created is billed.`;
   throw new OpsCrewError("ENGINE_FAILED", log === "" ? head : `${head}\n${log}`, {
