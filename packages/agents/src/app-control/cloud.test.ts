@@ -31,6 +31,14 @@ const withProcesses = (plan: DeployPlan) =>
 const asks = (deps: TestPhaseDeps) => (deps.approvalHandler as ScriptedApprovalHandler).requests;
 const answered: FetchLike = async () => new Response("ok");
 
+/** Git of a repository on GitHub, where a stop looks for a deploy. */
+const onGitHub = () =>
+  new ScriptedRunner((command, args) => ({
+    exitCode: 0,
+    stdout: command === "git" && args.includes("origin") ? "https://github.com/acme/shop.git" : "",
+    stderr: "",
+  }));
+
 async function project(
   id: (typeof MANAGED_CLOUDS)[number],
   parts: Parameters<typeof fakeStops>[0] = { app: "on", mailer: "on", report: "on" },
@@ -42,6 +50,7 @@ async function project(
     cloud: { ...stops.cloud, ...answers },
   });
   made.deps.fetch = answered;
+  made.deps.runner = onGitHub();
   let now = 0;
   const services = {
     ...made.services,
@@ -192,12 +201,7 @@ describe("an app on an EC2 server of AWS", () => {
       facts: { services: [] },
     });
     deps.fetch = answered;
-    deps.runner = new ScriptedRunner((command, args) => ({
-      exitCode: 0,
-      stdout:
-        command === "git" && args.includes("origin") ? "https://github.com/acme/shop.git" : "",
-      stderr: "",
-    }));
+    deps.runner = onGitHub();
     await writeManagedState(deps, plan);
     await recordServerAddress(deps.paths, { ipv4: address });
     const { remote, executed } = makeFakeHostFactory({
