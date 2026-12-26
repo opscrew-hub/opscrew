@@ -457,7 +457,8 @@ interface Placement {
   pinned: boolean;
   /**
    * With `stopFirst`, roll back on failure with `stop-first` instead of pausing (`app.single`,
-   * #623, and an app without a web process, #619), so the previous task returns only after the broken one stops.
+   * #623, an app without a web process, the workers and cron, #619), so the previous task returns
+   * only after the broken one stops.
    */
   rollback?: boolean;
   /**
@@ -979,6 +980,8 @@ export function renderSwarmStack(
         replicas: isCron ? 1 : (counts.get(name) ?? 1),
         stopFirst: isCron || appHasLocalVolumes,
         pinned: appHasLocalVolumes,
+        // Never two at once either way, and none stays on a version the app went back from.
+        rollback: true,
       },
       dataNodeId,
       networks: appNetworks,

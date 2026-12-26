@@ -109,9 +109,10 @@ deploying and removing an app's Docker Swarm stack over SSH on an existing Swarm
   the error says what may still run. `.opscrew/own-swarm.json` marks a deploy that hasn't come to its last
   file, which `status` and `drift` name.
 - **Healthy, then "Deployed".** Provision waits until every service runs its present settings on
-  every copy, in the same containers for 30 seconds. An app without a web process is updated with the
-  old copy stopped first, as before, and Swarm goes back by itself when the new one fails. When one doesn't, the deploy is recorded, since it is on the Swarm, and the command
-  fails and says what Docker says.
+  every copy, in the same containers for 30 seconds. When one doesn't, the deploy is recorded, since
+  it is on the Swarm, and the command fails and says what Docker says. An app without a web process,
+  `cron` and the workers of an app that keeps files are updated with the old copy stopped first, as
+  before, and Swarm goes back by itself when the new one fails.
 - **`rotate`, `stop`, `start` and `restart`** are refused before any change: they work on the Compose
   project of a server, which a Swarm doesn't have. Each names the way that works.
 - **Rollback and promotion** are refused: both start from GitHub, which doesn't know what this Swarm

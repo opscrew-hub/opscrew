@@ -636,6 +636,35 @@ describe("applySwarmPlan", () => {
     for (const call of calls) expect(call.command).not.toContain(previous);
   });
 
+  it("refuses every variable the deploy's script uses itself once it reads the values (#619)", async () => {
+    const plan = deployPlan();
+    const { remote, calls } = fakeRemote(() => ({ exitCode: 0, stdout: "" }));
+    await applySwarmPlan(remote, plan, {
+      approvedHash: swarmPlanHash(plan),
+      stackContent: SAMPLE_YAML,
+      configFiles: [CADDYFILE],
+      env: values(),
+      turn: { run: 1, started: false, again: "opscrew provision" },
+    });
+    const script = calls.at(-1)?.command ?? "";
+    const reads = script.slice(script.indexOf("while IFS="));
+    const used = new Set(
+      [
+        ...reads.matchAll(/(?<![\w$-])([A-Za-z_]\w*)=/g),
+        ...reads.matchAll(/\$\{?([A-Za-z_]\w*)/g),
+        ...reads.matchAll(/\bread -r (\w+) (\w+)/g),
+      ].flatMap(([, ...names]) => names),
+    );
+    expect([...used].sort()).toEqual(
+      ["IFS", "STACK_FILE", "STACK_NAME", "_b64", "_k", "_out", "_try", "_v", "_whole"].sort(),
+    );
+    for (const name of used) {
+      expect(() => deployPlan(SAMPLE_YAML.replace("${DATABASE_URL}", `\${${name}}`)), name).toThrow(
+        new RegExp(`uses the variable ${name},`),
+      );
+    }
+  });
+
   it("refuses a hand-made plan whose variables would change how the deploy runs", async () => {
     const { remote, calls } = fakeRemote(() => ({ exitCode: 0, stdout: "" }));
     const required = handMade({

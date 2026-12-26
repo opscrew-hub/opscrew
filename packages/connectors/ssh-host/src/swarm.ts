@@ -153,8 +153,8 @@ fi
 /**
  * Names a stack's value may not have over SSH, compared whatever their case: what the deploy's
  * shell, the Docker CLI or its Go runtime read (another Docker daemon, other programs or libraries,
- * another way to split the input, a proxy or certificate authorities for the registry), and the
- * deploy script's own variables.
+ * another way to split the input, a proxy or certificate authorities for the registry), and every
+ * variable the deploy script itself uses from its first value on, which a test compares.
  */
 const HIJACKING_NAMES = new Set([
   "PATH",
@@ -180,6 +180,9 @@ const HIJACKING_NAMES = new Set([
   "_K",
   "_B64",
   "_V",
+  "_WHOLE",
+  "_TRY",
+  "_OUT",
 ]);
 const HIJACKING_PREFIXES = ["DOCKER_", "LD_"];
 

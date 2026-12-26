@@ -34,7 +34,9 @@ Swarm stack in the environment you picked") with `target.swarm: true` in `opscre
   apart. Swarm watches each new task for 30 seconds and rolls the update back when one fails. An app
   that must stop before its new version starts (`deploy.strategy: recreate`, which SQLite needs)
   stops first, so it is briefly down during a deploy. When its new version fails, Swarm stops the
-  update there, and the app stays down until a version that works is deployed. An
+  update there, and the app stays down until a version that works is deployed. The workers of an app
+  that keeps files, and `cron` always, stop first as well, so none runs beside the copy that replaces
+  it, but each goes back to the version before by itself. An
   [app without a web process](apps-without-web.md) stops first too, but goes back to the version
   before by itself, once the broken one is stopped. With `app.single: true`, the app is also
   pinned to the data node (`node.id == <dataNodeId>`), always renders `stop_grace_period`, and rolls
@@ -179,9 +181,10 @@ over SSH (`target.provider: own`, `target.swarm: true` in `opscrew/plan.yaml`):
    one-time setup, the approval covers [every stage](#migrations-and-one-time-setups).
 
 `npx opscrew provision` then waits until every service runs and passes its health check, at most 10
-minutes (plus the start period and the tries of a [health check of your
-own](apps-without-web.md)) and the same containers stay up for 30 seconds, before it says that the app is deployed. When one doesn't, it names the service and what
-Docker says of it.
+minutes (plus twice the start period and the tries of a [health check of your
+own](apps-without-web.md), since a version that Swarm goes back to has to pass it again) and the
+same containers stay up for 30 seconds, before it says that the app is deployed. When one doesn't,
+it names the service and what Docker says of it.
 
 ### Moving between Docker Compose and your Swarm
 

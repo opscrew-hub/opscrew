@@ -908,6 +908,31 @@ describe("the app's health check on a Swarm", () => {
     }
   });
 
+  it("lets the workers and cron go back by themselves too, never two of what stops first", () => {
+    const processes = {
+      workers: [{ name: "worker", command: "bin/jobs", count: 2 }],
+      cron: [{ name: "nightly", schedule: "0 3 * * *", command: "bin/nightly" }],
+    };
+    const web = swarmPlan();
+    const files = DeployPlanSchema.parse({
+      ...web,
+      storage: { volumes: [{ name: "uploads", dir: "uploads" }] },
+      deploy: { ...web.deploy, strategy: "recreate" },
+    });
+    for (const [plan, name, order] of [
+      [web, "worker", "start-first"],
+      [web, "cron", "stop-first"],
+      [files, "worker", "stop-first"],
+      [files, "cron", "stop-first"],
+    ] as const) {
+      const { doc } = render(withProcesses(plan, processes));
+      expect(doc.services[name]?.deploy, `${name} ${order}`).toMatchObject({
+        update_config: { parallelism: 1, order, failure_action: "rollback", monitor: "30s" },
+        rollback_config: { parallelism: 1, order },
+      });
+    }
+  });
+
   it("asks the user's own image with wget or curl, unless the plan names a probe", () => {
     const today = {
       test: [
