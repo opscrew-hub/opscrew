@@ -1075,7 +1075,7 @@ describe.skipIf(!findExecutable("git"))("a way back that can't be walked (featur
 describe.skipIf(!findExecutable("git"))("the workers of an app that moves (feature 104)", () => {
   const workers = { found: "mailer", own: "reports" };
 
-  it("wait on AWS until the window's deploy", async () => {
+  it("wait on AWS until the switch", async () => {
     const h = await cloudHarness({ workers });
     let said = "";
     await run(h, {
@@ -1085,7 +1085,7 @@ describe.skipIf(!findExecutable("git"))("the workers of an app that moves (featu
         return true;
       },
     });
-    expect(said).toContain("mailer and reports stay stopped on AWS until the window");
+    expect(said).toContain("mailer and reports stay stopped on AWS until the switch is done");
     expect(said).toContain("a placeholder that does nothing, never the app's code");
     // Right after the last apply: before the trial copy, too.
     const stopped = h.kill.seen.indexOf("stopApp");
@@ -1180,6 +1180,132 @@ describe.skipIf(!findExecutable("git"))("the workers of an app that moves (featu
     },
   );
 
+  it.each(["aws", "azure", "gcp"] as const)(
+    "never work on the data before the switch, so a cut run goes back without loss: %s",
+    { timeout: 60_000 },
+    async (cloud) => {
+      const prepare = async () => {
+        const h = await cloudHarness({ cloud, ...all });
+        await run(h, { to: cloud });
+        await h.merge();
+        h.kill.seen.length = 0;
+        return h;
+      };
+      const whole = await prepare();
+      expect(await run(whole)).toMatchObject({ step: "switched", done: true });
+      const { seen } = whole.kill;
+      const copied = seen.indexOf("runDataTask load");
+      const written = seen.findIndex((name) => name.startsWith("Cloudflare"));
+      expect(copied).toBeGreaterThanOrEqual(0);
+      // The first one that is cut before the records' change dies right after `migrated`.
+      expect(written).toBeGreaterThan(copied);
+      expect(seen.lastIndexOf("startApp")).toBeGreaterThan(written);
+      for (let at = copied; at <= written; at++) {
+        for (const after of [false, true]) {
+          const where = `cut ${after ? "after" : "before"} ${seen[at]} (${at + 1})`;
+          const h = await prepare();
+          Object.assign(h.kill, { at: at + 1, after });
+          await run(h).catch(() => undefined);
+          expect(h.kill.dead, where).toBe(true);
+          if (at === written) expect((await planOf(h)).retarget?.step, where).toBe("migrated");
+          expect(h.runs, where).toMatchObject(none);
+          Object.assign(h.kill, { at: Number.POSITIVE_INFINITY, after: false, dead: false });
+          const asked = h.handler.requests.length;
+          expect(await abort(h), where).toMatchObject({ step: "aborted", done: true });
+          backAtOld(h, where);
+          // Nothing newer is at the cloud, unless visitors may have been there.
+          const phrases = h.handler.requests.slice(asked).map((one) => one.confirmPhrase ?? "");
+          expect(
+            phrases.filter((phrase) => phrase.startsWith("lose")),
+            where,
+          ).toEqual([]);
+          expect(h.clashes, where).toEqual([]);
+        }
+      }
+    },
+  );
+
+  it("may lose work on Azure only after the switch, when the last deploy reached one of them", async () => {
+    const h = await cloudHarness({ cloud: "azure", ...all });
+    await run(h, { to: "azure" });
+    await h.merge();
+    const { waitForWorkflowRun } = h.github;
+    h.github.waitForWorkflowRun = async (...input) => {
+      if (Object.values(h.runs.workers).some((count) => count > 0)) {
+        h.filled.add("mailer");
+        h.deploys.conclusion = "failure";
+      }
+      return waitForWorkflowRun(...input);
+    };
+    const error = await caught(run(h));
+    expect(`${error.message} ${error.hint}`).toContain("mailer, reports and nightly may not yet");
+    expect((await planOf(h)).retarget?.step).toBe("switched");
+    expect([...h.filled]).toEqual(["mailer"]);
+    expect([old(h).app, h.runs.web]).toEqual([false, 1]);
+    expect(await abort(h)).toMatchObject({ step: "aborted", done: true });
+    const asked = h.handler.requests.find(({ title }) => title.startsWith("Go back to"));
+    expect(asked?.details).toContain("What the app wrote on Azure is lost with that");
+    backAtOld(h, "");
+    expect(h.clashes).toEqual([]);
+  });
+
+  it("wait on the cloud for the switch when the old app can't come back before it", async () => {
+    const h = await cloudHarness({ ...all, dns: "other" });
+    h.byHand.proved = true;
+    await run(h, { to: "aws" });
+    await h.merge();
+    const usual = refuse(h, "Switch shop");
+    h.hosts.fail = (_host, op) => (op === "start app" ? new Error("no such image") : undefined);
+    expect((await caught(run(h))).message).toContain("The app runs on AWS again");
+    expect(h.runs).toEqual({ web: 1, ...none });
+    h.hosts.fail = undefined;
+    usual();
+    h.byHand.moved = true;
+    expect(await run(h)).toMatchObject({ step: "switched", done: true });
+    expect(h.runs).toEqual({ web: 1, ...every });
+    expect(h.clashes).toEqual([]);
+  });
+
+  it("get the version on Azure that a deploy left them out of", async () => {
+    const h = await cloudHarness({ cloud: "azure", ...all });
+    expect(await toSwitch(h, { to: "azure" })).toMatchObject({ step: "switched", done: true });
+    // A way back that is undone stops them and starts them again: a push between the two missed them.
+    h.hosts.fail = (_host, op) => (op === "start app" ? new Error("no such image") : undefined);
+    await caught(abort(h));
+    h.hosts.fail = undefined;
+    h.filled.clear();
+    const deploys = h.app.saw.length;
+    expect(await run(h)).toMatchObject({ step: "switched", done: true });
+    expect(h.app.saw.slice(deploys)).toEqual([DATA]);
+    expect([...h.filled].sort()).toEqual(names);
+    expect(h.runs).toEqual({ web: 1, ...every });
+    // Once they have it, no run deploys again.
+    expect(await run(h)).toMatchObject({ step: "switched", done: true });
+    expect(h.app.saw).toHaveLength(deploys + 1);
+  });
+
+  it("get the app on Azure after a second window too, when the first switch was declined", async () => {
+    const h = await cloudHarness({ cloud: "azure", ...all, dns: "other" });
+    h.byHand.proved = true;
+    await run(h, { to: "azure" });
+    await h.merge();
+    const usual = refuse(h, "Switch shop");
+    expect((await caught(run(h))).message).toContain("Nothing was switched");
+    expect([old(h).app, h.runs.web, h.filled.size]).toEqual([true, 0, 0]);
+    usual();
+    h.handler.answer = (request) => {
+      if (request.title.startsWith("Switch shop")) h.byHand.moved = true;
+      return request.confirmPhrase === undefined
+        ? true
+        : { approved: true, confirmation: request.confirmPhrase };
+    };
+    const deploys = h.app.saw.length;
+    expect(await run(h)).toMatchObject({ step: "switched", done: true });
+    expect(h.app.saw.slice(deploys)).toEqual([DATA, DATA]);
+    expect([...h.filled].sort()).toEqual(names);
+    expect(h.clashes).toEqual([]);
+  });
+
   it("get the app on Azure in the next run when the last deploy fails", async () => {
     const h = await cloudHarness({ cloud: "azure", ...all, postgres: false });
     await run(h, { to: "azure" });
@@ -1206,12 +1332,24 @@ describe.skipIf(!findExecutable("git"))("the workers of an app that moves (featu
       return true;
     };
     await run(h, { to: "azure", confirmStart });
-    expect(said).toContain("mailer, reports and nightly stay stopped on Azure until the window");
-    expect(said).toContain("A last deploy gives them the app.");
+    expect(said).toContain("mailer, reports and nightly stay stopped on Azure until the switch");
+    expect(said).toContain(
+      "from the start of the maintenance window until then they run on neither",
+    );
+    expect(said).toContain("After the switch one more deploy gives them the app");
     await h.merge();
     await run(h);
     const window = h.handler.requests.find(({ title }) => title.startsWith("Maintenance"));
-    expect(window?.details).toContain("4. Start mailer, reports and nightly on Azure and deploy");
+    expect(window?.details).toContain(
+      "After the switch, once the app answers its visitors on Azure",
+    );
+    expect(window?.details).toContain("starts mailer, reports and nightly there and deploys once");
+    expect(window?.details).toContain("From step 1 until then mailer, reports and nightly run on");
+    // The last deploy is no downtime.
+    const alone = await cloudHarness({ cloud: "azure" });
+    await toSwitch(alone, { to: "azure" });
+    const other = alone.handler.requests.find(({ title }) => title.startsWith("Maintenance"));
+    expect(window?.title).toBe(other?.title);
   });
 
   it.each(["azure", "gcp"] as const)(

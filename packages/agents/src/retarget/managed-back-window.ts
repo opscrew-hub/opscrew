@@ -360,7 +360,11 @@ export async function windowStep(
         plan.app.releaseCommand === undefined
           ? `3. Start the app on ${words} and check it there.`
           : `3. Run the release command (app.releaseCommand) once on ${words}, on the copied data, then start the app there and check it. What that command takes on all the data comes on top of the minutes above.`,
-        ...(beside === "" ? [] : [`OpsCrew starts ${beside} on ${words} only after the switch.`]),
+        ...(beside === ""
+          ? []
+          : [
+              `OpsCrew starts ${beside} on ${words} only after the switch. Until then nothing does their work, so for longer than the minutes above.`,
+            ]),
         `If a step fails, the app on ${cloud} starts again with its data as it was.`,
         ...(byHand ? [`The app is offline for that long${after}.`] : []),
         ...more,
@@ -517,7 +521,7 @@ export async function requireServed(move: BackMove): Promise<string> {
     ({ problem, hint }) =>
       new OpsCrewError(
         "COMMAND_FAILED",
-        `The switch to ${newWords(move)} is recorded, but it does not serve the app yet: ${problem}. The app's side on ${cloud} is kept.`,
+        `The switch to ${newWords(move)} is recorded, but it does not serve the app yet: ${problem}. The app's side on ${cloud} is kept.${beside ? ` Until it is, OpsCrew doesn't start ${listText(enabledBeside(base.plan))} there.` : ""}`,
         { hint: `${hint} \`${ABORT_COMMAND}\` goes back.${lostByAbort(move)}` },
       ),
     async () => {

@@ -405,24 +405,32 @@ there, the old app starts again and the next run repeats the window.
    `npx opscrew retarget` again. From the merge on, pushes deploy to the cloud and no longer to the
    old side, which keeps serving the version it has. OpsCrew then deploys the app there and checks
    it at the cloud's own address. The app's workers and scheduled commands stay stopped in the
-   cloud until the window, so that they do no work on a database that is still empty or beside the old
-   app. OpsCrew stops them as soon as the infrastructure is complete; in the minutes before that, they
+   cloud until after the switch, so that they do no work on a database that is still empty, beside
+   the old app, or on data that a way back would drop. OpsCrew stops them as soon as the infrastructure is complete; in the minutes before that, they
    run a placeholder that does nothing, never your app's code.
 4. **The maintenance window.** The DNS change is shown and approved first. Then the window, with its
    own approval: the app stops on the old side, its database is dumped, sent and loaded in full, the
-   app is deployed there again on that data and checked, and its workers and scheduled commands
-   start. On Azure one more deploy follows, which gives them the app, so the window takes some
-   minutes longer with them. If any of it fails, OpsCrew stops the app in the cloud and starts the
-   old one again. Without a database there is no window: they start after the switch, once OpsCrew
-   stopped the old app.
+   app is deployed there again on that data and checked. If any of it fails, OpsCrew stops the app in
+   the cloud and starts the old one again, with its data as it was. Without a database there is no
+   window.
 5. **The switch.** The domain points to the cloud, DNS only: Cloudflare's proxy isn't in front of it
-   there. `www` isn't served there.
+   there. `www` isn't served there. Once the app answers at your domain from the cloud (on Azure
+   after step 6) and the old app is stopped, OpsCrew starts the workers and scheduled commands there.
+   On Azure one more deploy follows, about 5 minutes, which gives them the app. If that fails, your
+   app keeps running in the cloud, and the next `npx opscrew retarget` deploys again.
 6. **On Azure, HTTPS.** Azure makes the domain's certificate only once the domain leads there, so
    OpsCrew then shows a second plan, which binds the domain and makes the certificate. Until you
    approved it and it is applied, some minutes, **visitors see an error in the place of your app**.
    Browsers that remember that your site is HTTPS only (HSTS, which OpsCrew's web server asks of
    them) let nobody past that error. Stay at the terminal for the switch; if Azure doesn't see the
    new record yet, run `npx opscrew retarget` again.
+
+**Workers and scheduled commands stand still** on both sides from the start of the window until
+OpsCrew started them after the switch: the window, the minutes until your domain leads to the cloud,
+and on Azure also step 6 and the last deploy. With DNS elsewhere that includes the time until you
+changed the record and confirmed it. What the app queues meanwhile waits. A scheduled run that falls in that
+time doesn't happen, and isn't made up for. Without a database the old ones run until the old app
+stops, right before the new ones start.
 
 **A release command** (`app.releaseCommand`, such as your database migrations) comes along. The
 cloud's deploys run it before each new version, so in the window it runs on the copied data, after
@@ -562,7 +570,9 @@ Cloud goes on billing the bucket.
    design has them. Behind the proxy HTTPS works at once. Otherwise the server gets its certificate
    only once the domain leads there, so for a short while browsers show a warning or an error. Once the
    app answers there at your domain and the one at the cloud is stopped, its workers and cron jobs start
-   on the server. Not earlier: `--abort` before the switch would lose what they did.
+   on the server. Not earlier: `--abort` before the switch would lose what they did. Nothing does
+   their work from the start of the window until then, and a scheduled run that falls in that time isn't
+   made up for.
 
 **The copies** go from the cloud straight to the server over HTTPS, at addresses that work for a few
 hours at most. The server keeps those addresses only in memory, never on its disk, and OpsCrew deletes

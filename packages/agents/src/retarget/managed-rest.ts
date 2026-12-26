@@ -1,7 +1,7 @@
 /**
  * The two sides of a move to a cloud as `managed-turn.ts` starts, stops and empties them (feature
  * 104, plan.md decision 10), and what is said when a way back ends elsewhere. The workers and the
- * scheduled jobs at the cloud wait until the window has copied the data.
+ * scheduled jobs at the cloud wait until the switch, and until the old app is stopped.
  */
 import { COMPOSE_PROJECT_LABEL, COMPOSE_SERVICE_LABEL } from "@opscrew/connector-portainer";
 import type {
@@ -125,7 +125,13 @@ async function stopThere(
     ...app,
     ...(keepWeb ? { keepWeb } : {}),
     ...(again ? { again } : {}),
-    note: noteStopped(side, found),
+    note: async (ran) => {
+      // Each deploy from now on leaves these out, so they may miss a version.
+      if ((ran.workers ?? ran.jobs) !== undefined && deploysLeaveStopped(side.plan)) {
+        await noteMove(side, { undeployed: true });
+      }
+      await noteStopped(side, found)(ran);
+    },
   });
 }
 
@@ -136,7 +142,10 @@ async function stopThere(
 export const deploysLeaveStopped = ({ target }: Pick<DeployPlan, "target">): boolean =>
   target.provider === "azure";
 
-/** Stops the workers and jobs there until the window: the first deploys have an empty database. */
+/**
+ * Stops the workers and jobs there until the switch: the first deploys have an empty database, and
+ * what they do on the copy before the switch would be lost on the way back.
+ */
 export async function stopBeside(side: CloudSide): Promise<void> {
   const names = enabledBeside(side.plan);
   if (names.length === 0) return;
@@ -362,10 +371,11 @@ export function cloudSides(side: CloudSide): TurnSides & { closed(): boolean } {
         return;
       }
       const { abort: _mark, ...rest } = moveOf(base);
-      const step = (await read()).visitors === "to" ? "switched" : "migrated";
-      await saveMove(base, { ...rest, step });
+      const switched = (await read()).visitors === "to";
+      await saveMove(base, { ...rest, step: switched ? "switched" : "migrated" });
       await startThere(side, "web");
-      await startThere(side, "beside");
+      // Before the switch they wait for it, as in a move that nothing cut.
+      if (switched) await startThere(side, "beside");
     },
     answers: async () => closed || oldAnswers(base),
     loaded: async () => {

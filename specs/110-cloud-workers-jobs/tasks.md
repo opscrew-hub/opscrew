@@ -33,6 +33,7 @@ One pull request, `claude/575-cloud-workers`.
     is no longer refused: `stopApp` and `startApp` stop and start them too, so the two sides never
     work on the same data.
     (Done here, after #618. Azure's deploys leave a stopped worker or job out, as Azure doesn't document
-    what a change of one starts, so a move there ends with one more deploy.)
+    what a change of one starts, so a move there ends with one more deploy. They start only
+    after the switch, with a database too: before it a way back would drop what they did.)
   - **Effort:** high.
 - [ ] T11006 Live (founder, after the release): `docs/e2e-coverage.md` has the steps per cloud

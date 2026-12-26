@@ -367,7 +367,7 @@ function summaryOf(
   const words = sideWords(old.target, "old");
   const database = movedDatabase(old);
   const bytes = data.find(({ copy }) => copy)?.bytes ?? 0;
-  const minutes = copyMinutes(bytes) + (deploysTwice(next) ? DEPLOY_RUN_MINUTES : 0);
+  const minutes = copyMinutes(bytes);
   const late = httpsGap(next, cloud);
   const steps = [
     `Create the app's infrastructure on ${cloud}, with a plan you approve by its hash. ${domain === undefined ? "The app" : domain} stays on ${words}.`,
@@ -407,7 +407,7 @@ function summaryOf(
     ...(beside.length === 0
       ? []
       : [
-          `${listText(beside)} ${one ? "stays" : "stay"} stopped on ${cloud} until ${database === undefined ? "the old app is stopped after the switch" : "the window has copied the data"}. Until its infrastructure is complete, usually some minutes, ${one ? "it runs" : "they run"} a placeholder that does nothing, never the app's code.${deploysTwice(next) ? ` A last deploy gives ${one ? "it" : "them"} the app.` : ""}`,
+          `${listText(beside)} ${one ? "stays" : "stay"} stopped on ${cloud} until the switch is done and the old app is stopped.${database === undefined ? "" : ` So from the start of the maintenance window until then ${one ? "it runs" : "they run"} on neither side.`} Until its infrastructure is complete, usually some minutes, ${one ? "it runs" : "they run"} a placeholder that does nothing, never the app's code.${deploysTwice(next) ? ` After the switch one more deploy gives ${one ? "it" : "them"} the app, which takes about ${DEPLOY_RUN_MINUTES} minutes.` : ""}`,
         ]),
     ...(cache === undefined ? [] : [`${cache.name} starts empty on ${cloud}.`]),
     ...(bucket === undefined
