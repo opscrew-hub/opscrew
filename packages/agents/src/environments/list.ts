@@ -6,6 +6,7 @@ import {
   isManagedCloudTarget,
   readArtifact,
 } from "@opscrew/plan-schema";
+import { isOwnSwarmPlan, readOwnSwarmPin } from "../own/swarm";
 import { listsHostnames, readCloudflareRecord } from "../provision/shared-cloudflare";
 import { hasDeployment, hasState, readPortainerConnection } from "../shared";
 import { managedDeployed } from "../shared/managed-cloud";
@@ -20,6 +21,8 @@ export interface EnvironmentSummary {
   from: string;
   /** With `from: main`, the branch whose pushes build and deploy it. */
   branch?: string;
+  /** Set on the user's own Docker Swarm, which a push doesn't deploy to ({@link builtOnPush}). */
+  ownSwarm?: true;
   /** Where its deploy job runs. */
   runner: NonNullable<DeployPlan["environment"]>["runner"];
   /** The runner machine of `runner: host`, by its name. */
@@ -33,7 +36,8 @@ export interface EnvironmentSummary {
  * not destroyed since, an infrastructure state while it was never destroyed (a first apply that
  * stopped half-way records nothing in the plan), its hostnames in OpsCrew's shared Cloudflare
  * rules or its origin certificates (provision applies them before the infrastructure, so the
- * record may be all there is), or what OpsCrew created in a Portainer. An app a cloud runs: its state
+ * record may be all there is), a stack on the user's own Docker Swarm (`.opscrew/own-swarm.json`), or
+ * what OpsCrew created in a Portainer. An app a cloud runs: its state
  * beside its infrastructure files. A damaged record stops.
  */
 export async function environmentDeployed(paths: ProjectPaths, plan: DeployPlan): Promise<boolean> {
@@ -45,6 +49,8 @@ export async function environmentDeployed(paths: ProjectPaths, plan: DeployPlan)
   if (cloudflare !== undefined && (listsHostnames(cloudflare) || certificates !== undefined)) {
     return true;
   }
+  // Written right before the stack is deployed, so it is there also when that deploy was cut.
+  if (isOwnSwarmPlan(plan) && (await readOwnSwarmPin(paths)) !== undefined) return true;
   const created = (await readPortainerConnection(paths))?.created;
   return (
     created !== undefined &&
@@ -70,6 +76,7 @@ export async function listEnvironments(paths: ProjectPaths): Promise<Environment
         ...(source?.from === "promote"
           ? { from: source.source }
           : { from: "main", branch: plan.cicd.branch }),
+        ...(isOwnSwarmPlan(plan) ? { ownSwarm: true as const } : {}),
         runner: plan.environment?.runner ?? "github",
         ...(plan.environment?.runnerHost !== undefined
           ? { runnerHost: plan.environment.runnerHost.name }

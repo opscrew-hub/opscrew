@@ -257,7 +257,7 @@ describe("the environment tools", () => {
     const listed = await h.call("opscrew_env_list");
     expect(listed.isError, textOf(listed)).toBeFalsy();
     expect(textOf(listed)).toContain("- prod: runs on hetzner, promoted from staging");
-    expect(textOf(listed)).toContain("- staging: runs on hetzner, deployed on each push");
+    expect(textOf(listed)).toContain("- staging: runs on hetzner, built and deployed on each push");
     const set = await h.call("opscrew_env_set", { name: "prod", from: "main" });
     expect(set.isError, textOf(set)).toBeFalsy();
     expect(textOf(set)).toContain("`npx opscrew provision --env prod`");
@@ -276,7 +276,7 @@ describe("the environment tools", () => {
       }),
     );
     expect(textOf(await h.call("opscrew_env_list"))).toContain(
-      "- qa: runs on hetzner, deployed on each push to main, deploy job on the runner machine home, not deployed",
+      "- qa: runs on hetzner, built and deployed on each push to main, deploy job on the runner machine home, not deployed",
     );
 
     const set = await h.call("opscrew_env_set", { name: "staging", runner: "server" });
@@ -316,7 +316,7 @@ describe("the environment tools", () => {
     expect(dataOf(set)).toMatchObject({ deploySource: { from: "main" }, branch: "develop" });
     expect((await readArtifact("plan", staging)).cicd.branch).toBe("develop");
     expect(textOf(await h.call("opscrew_env_list"))).toContain(
-      "- staging: runs on hetzner, deployed on each push to develop",
+      "- staging: runs on hetzner, built and deployed on each push to develop",
     );
 
     const unknown = await h.call("opscrew_env_set", { name: "staging", branch: "release" });

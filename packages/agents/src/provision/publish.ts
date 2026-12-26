@@ -1364,8 +1364,14 @@ function deploymentUpdate(
     ...appNoteLines(options.appNote),
     ...(isManagedCloudTarget(plan.target) && !deploysOverSsh(plan)
       ? managedCloudVariableCheck(plan, plan.target.provider)
-      : isOwnSwarmPlan(plan) && options.secretsStored
+      : isOwnSwarmPlan(plan)
         ? [
+            ...(options.secretsStored
+              ? []
+              : [
+                  `OpsCrew has no record of storing the build's values in GitHub Actions, so the image would be built without them. **Before merging, run \`opscrew provision${options.flag}\` in a terminal in the project directory** to store them.`,
+                  "",
+                ]),
             `Merging it deploys nothing by itself: a new version goes live with \`opscrew provision${options.flag}\`, once the workflow has built its image.`,
           ]
         : [

@@ -3,7 +3,9 @@ import {
   addEnvironment,
   appFlag,
   backupsOnOrderPage,
+  builtOnPush,
   deployJobPlace,
+  isOwnSwarmPlan,
   listEnvironments,
   orderPageBackupsText,
   type PromoteServices,
@@ -68,7 +70,7 @@ export function registerEnvironmentTools(
         const environments = await listEnvironments((await call.phaseDeps({ app: appKey })).paths);
         const lines = environments.map(
           (env) =>
-            `- ${env.name}: runs on ${env.target}, ${env.from === "main" ? `deployed on each push to ${env.branch}` : `promoted from ${env.from}`}, deploy job on ${deployJobPlace(env.runner, env.runnerHost)}, ${env.deployed ? "deployed" : "not deployed"}`,
+            `- ${env.name}: runs on ${env.target}, ${env.from === "main" ? builtOnPush(env.branch ?? "main", env.ownSwarm === true) : `promoted from ${env.from}`}, deploy job on ${deployJobPlace(env.runner, env.runnerHost)}, ${env.deployed ? "deployed" : "not deployed"}`,
         );
         return {
           text:
@@ -201,6 +203,7 @@ export function registerEnvironmentTools(
         });
         const environment = plan.environment;
         const source = environment?.deploySource ?? { from: "main" as const };
+        const built = builtOnPush(plan.cicd.branch, isOwnSwarmPlan(plan));
         if (runner !== undefined) {
           lines.push(
             `The ${name} environment's deploy job runs on ${deployJobPlace(environment?.runner ?? "github", environment?.runnerHost?.name)}${environment?.build === "runner" ? ", which also builds its image" : "; GitHub's machines build its image"}.`,
@@ -210,12 +213,12 @@ export function registerEnvironmentTools(
           lines.push(
             source.from === "promote"
               ? `The ${name} environment follows ${plan.cicd.branch} once it is built from main again (from main); until then only opscrew_promote deploys it.`
-              : `The ${name} environment is built and deployed on each push to ${plan.cicd.branch}.`,
+              : `The ${name} environment is ${built}.`,
           );
         }
         if (from !== undefined) {
           lines.push(
-            `The ${name} environment ${source.from === "promote" ? `is deployed only by opscrew_promote, with the image ${source.source} runs` : `is built and deployed on each push to ${plan.cicd.branch}`}.`,
+            `The ${name} environment ${source.from === "promote" ? `is deployed only by opscrew_promote, with the image ${source.source} runs` : `is ${built}`}.`,
           );
         }
         lines.push(

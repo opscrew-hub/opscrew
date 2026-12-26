@@ -516,7 +516,7 @@ export function retentionJob(plan: DeployPlan, deploys = true): string[] {
       ...(deploys ? ["    PREVIOUS: ${{ needs.deploy.outputs.previous }}"] : []),
       ...(enabled ? [`    KEEP: "${keep}"`] : []),
       "  run: |",
-      ...block([...retentionScript(plan).split("\n"), "main();"], 4),
+      ...block([...retentionScript(plan, deploys).split("\n"), "main();"], 4),
     ],
   });
 }

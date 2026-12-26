@@ -108,6 +108,9 @@ describe("the workflow of an app on the user's own Docker Swarm", () => {
     const { jobs } = read(plan).doc;
     expect(jobs.prune?.steps.at(-1)?.env).not.toHaveProperty("KEEP");
     expect(jobs.prune?.steps.at(-1)?.env).not.toHaveProperty("PREVIOUS");
+    // Its messages speak of the build: this workflow deploys nothing.
+    expect(jobs.prune?.steps.at(-1)?.run).toContain("The build itself succeeded");
+    expect(jobs.prune?.steps.at(-1)?.run).not.toMatch(/the next deploy|The deploy itself/);
     // Nothing was deployed, so no deploy is tagged.
     expect(jobs).not.toHaveProperty("tag");
   });

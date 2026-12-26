@@ -1,9 +1,11 @@
 import {
   type AddEnvironmentOptions,
   addEnvironment,
+  builtOnPush,
   deployJobPlace,
   type EnvironmentSummary,
   type InterviewAnswers,
+  isOwnSwarmPlan,
   listEnvironments,
   previewRunnerRefusal,
   removeEnvironment,
@@ -223,7 +225,11 @@ export function environmentTable(environments: readonly EnvironmentSummary[]): s
     ...environments.map((env) => [
       env.name,
       env.target,
-      env.from === "main" ? `each push to ${env.branch}` : `promoted from ${env.from}`,
+      env.from !== "main"
+        ? `promoted from ${env.from}`
+        : env.ownSwarm
+          ? `built on each push to ${env.branch}, live with \`opscrew provision\``
+          : `each push to ${env.branch}`,
       deployJobPlace(env.runner, env.runnerHost),
       env.deployed ? "yes" : "no",
     ]),
@@ -256,7 +262,7 @@ function settingLine(
       ? `The ${name} environment follows ${plan.cicd.branch} once it is built from main again (\`opscrew env set ${name}${flag} --from main\`); until then only \`opscrew promote${flag} --to ${name}\` deploys it.`
       : `The ${name} environment is deployed only by \`opscrew promote${flag} --to ${name}\`, with the image ${source.source} runs.`;
   }
-  return `The ${name} environment is built and deployed on each push to ${plan.cicd.branch}.`;
+  return `The ${name} environment is ${builtOnPush(plan.cicd.branch, isOwnSwarmPlan(plan))}.`;
 }
 
 /** Warning printed whenever HTTP Basic Auth or Cloudflare Access is turned on. */
@@ -522,7 +528,7 @@ export function register(program: Command, ctx: CliContext): void {
     )
     .option(
       "--from <source>",
-      "How it gets new versions: main (built and deployed on each push, the default) or the environment it is promoted from",
+      "How it gets new versions: main (built and deployed on each push, the default; on your own Docker Swarm a push only builds, and `opscrew provision` deploys) or the environment it is promoted from",
     )
     .option(
       "--branch <name>",
@@ -582,7 +588,7 @@ export function register(program: Command, ctx: CliContext): void {
     .argument("<name>", "The environment")
     .option(
       "--from <source>",
-      "main (built and deployed on each push) or the environment it is promoted from",
+      "main (built and deployed on each push; on your own Docker Swarm a push only builds, and `opscrew provision` deploys) or the environment it is promoted from",
     )
     .option(
       "--branch <name>",
