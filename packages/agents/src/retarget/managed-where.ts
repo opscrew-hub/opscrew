@@ -4,6 +4,7 @@ import { normalizeHostName } from "@opscrew/core";
 import { ADDRESS_TYPES, zoneHolds } from "../shared/managed-dns";
 import { cloudSides } from "./managed-rest";
 import { type CloudSide, cloudOutputs, cloudZone, phasesOf, readMoveRecord } from "./managed-side";
+import { withoutNewer } from "./managed-turn";
 import type { MoveBase } from "./session";
 import { systemResolve } from "./switch";
 import type { RetargetServices } from "./types";
@@ -76,18 +77,22 @@ export async function visitorsAt(
   }
 }
 
-/** {@link visitorsAt}, noted: with nobody at the cloud, nothing newer is there either. */
+/**
+ * {@link visitorsAt}, noted. Only the domain's records at Cloudflare, which OpsCrew wrote or didn't,
+ * prove that nobody was at the cloud, so that nothing newer is there. A lookup from this computer
+ * doesn't: with the user's own DNS it may still give what visitors no longer get.
+ */
 export async function noteVisitors(side: CloudSide): ReturnType<typeof visitorsAt> {
   const seen = await visitorsAt(side);
   const { note, read } = cloudSides(side);
   if (seen.at === "cloud") await note({ visitors: "to", newest: "to" });
-  if (seen.at === "old") {
-    // The user's own record may change later without a word.
-    const sure = side.plan.dns.provider === "cloudflare";
-    const { newest } = await read();
+  if (seen.at === "old" && side.plan.dns.provider === "cloudflare") {
+    // What the app there wrote on its own, before or after, stays newer.
+    const { newest, visitors } = await read();
+    const attempt = visitors !== "from";
     await note({
-      ...(sure ? { visitors: "from" } : {}),
-      ...(newest === "to" ? { newest: "same" } : {}),
+      visitors: "from",
+      ...(attempt ? { newest: withoutNewer(newest, "to") } : {}),
     });
   }
   return seen;

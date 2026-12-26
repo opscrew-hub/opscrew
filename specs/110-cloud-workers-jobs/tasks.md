@@ -29,5 +29,8 @@ One pull request, `claude/575-cloud-workers`.
     cloud's way to stop, added to `research.md`.
     `opscrew logs` and `status` also show the workers and jobs on the Azure VM and Compute Engine
     (the rest of FR-11010, left out of T11001).
+    A move of an app with workers or scheduled jobs to Google Cloud or Azure (feature 104, T10405)
+    is no longer refused: `stopApp` and `startApp` stop and start them too, so the two sides never
+    work on the same data.
   - **Effort:** high.
 - [ ] T11006 Live (founder, after the release): `docs/e2e-coverage.md` has the steps per cloud

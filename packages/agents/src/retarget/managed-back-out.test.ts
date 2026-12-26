@@ -507,11 +507,8 @@ describe.skipIf(!findExecutable("git"))("a way back that can't be walked (featur
 
   it("begins no new window over what visitors wrote at the cloud", async () => {
     const { h } = await declined({});
+    // OpsCrew stopped it, and a push started it again.
     h.runs.web = 1;
-    const file = join(h.paths.stateDir, "moving", "move.json");
-    const { stopped: _stopped, ...record } = JSON.parse(await readFile(file, "utf8"));
-    record.turn.to = "may-run";
-    await writeFile(file, JSON.stringify(record));
     h.byHand.moved = true;
     const error = await caught(run(h));
     expect(error.message).toContain("would replace what visitors wrote there");
@@ -652,7 +649,20 @@ describe.skipIf(!findExecutable("git"))("a way back that can't be walked (featur
       return result;
     };
   };
-  const OFF = "Run shop on AWS";
+  const OFF = "Run shop on AWS, without the app";
+  const LOSS = "without the newer data on";
+  const NEWER = "lose the newer data";
+  const phrases = (h: CloudHarness) =>
+    h.handler.requests.flatMap(({ confirmPhrase }) => confirmPhrase ?? []);
+  /** The old app starts without OpsCrew: its server comes back, or someone starts it. */
+  const startOld = (h: CloudHarness) => {
+    old(h).app = true;
+    for (const container of h.hosts.docker(SERVER_IPV4).containers.values()) {
+      if (container.labels["com.docker.compose.service"] !== "app") continue;
+      Object.assign(container, { state: "running", startedAt: "2026-12-01T00:00:00Z" });
+    }
+  };
+  const moveFile = (h: CloudHarness) => join(h.paths.stateDir, "moving", "move.json");
 
   it("keeps the data of a cloud that it can't stop, when the old app doesn't start", async () => {
     const h = await switched();
@@ -686,7 +696,9 @@ describe.skipIf(!findExecutable("git"))("a way back that can't be walked (featur
         usual?.();
         expect((await caught(abort(h))).message).toContain("The app runs on AWS again");
         const asked = h.handler.requests.findLast(({ title }) => title.startsWith(OFF));
-        expect(asked).toMatchObject({ confirmPhrase: "shop is off" });
+        expect(asked).toMatchObject({
+          confirmPhrase: expect.stringMatching(/^shop is off on the old server/),
+        });
         expect([h.runs.web, h.data.app]).toEqual([1, DATA]);
         expect(await finish(h)).toMatchObject({ step: "finished", done: true });
       }
@@ -723,7 +735,7 @@ describe.skipIf(!findExecutable("git"))("a way back that can't be walked (featur
   it("goes on with it too when the old app no longer starts", async () => {
     const h = await cutWithCopy();
     broken(h);
-    const usual = refuse(h, OFF);
+    const usual = refuse(h, LOSS);
     // It may have served since: the user says that this may go.
     const error = await caught(run(h));
     expect(error.message).toContain("could not start the app on");
@@ -752,8 +764,11 @@ describe.skipIf(!findExecutable("git"))("a way back that can't be walked (featur
     expect(h.runs.web).toBe(0);
     usual();
     expect((await caught(abort(h))).message).toContain("The app runs on AWS again");
-    const asked = h.handler.requests.findLast(({ title }) => title.startsWith(OFF));
+    // Both are asked, each by a phrase of its own.
+    const asked = h.handler.requests.findLast(({ title }) => title.includes(LOSS));
+    expect(asked).toMatchObject({ confirmPhrase: NEWER });
     expect(asked?.details).toContain("is lost when you go on");
+    expect((await planOf(h)).retarget?.oldAppStoppedAt).toBeDefined();
     expect([h.runs.web, h.data.app]).toEqual([1, DATA]);
     // The domain is the user's to send there again, or never left.
     expect(await run(h)).toMatchObject({ step: "switched", done: true });
@@ -782,7 +797,7 @@ describe.skipIf(!findExecutable("git"))("a way back that can't be walked (featur
 
   it("stops a script with that question", async () => {
     const h = await cutAbort();
-    const file = join(h.paths.stateDir, "moving", "move.json");
+    const file = moveFile(h);
     const record = JSON.parse(await readFile(file, "utf8"));
     expect(record.turn).toMatchObject({ to: "may-run", copy: "released" });
     record.turn.from = "may-run";
@@ -792,7 +807,151 @@ describe.skipIf(!findExecutable("git"))("a way back that can't be walked (featur
     const error = await caught(abort(h));
     expect(error.message).toContain("OpsCrew can't check that the app on");
     expect(error.message).not.toContain("runs on AWS");
-    expect(error.hint).toContain('typing "shop is off"');
+    expect(error.hint).toContain('typing "shop is off on the old server');
+    expect(h.runs.web).toBe(0);
+  });
+
+  it("leads nobody back to an old app that doesn't answer, without a database too", async () => {
+    const h = await switched({ postgres: false });
+    h.hosts.fail = (_host, op) => (op === "health" ? new Error("no answer") : undefined);
+    const error = await caught(abort(h));
+    expect(error.message).toContain("didn't answer its health check");
+    expect(visits(h)).toEqual([`CNAME ${CLOUD_ADDRESS}`]);
+    expect([h.runs.web, h.infra.up]).toEqual([1, true]);
+    h.hosts.fail = undefined;
+    expect(await abort(h)).toMatchObject({ step: "aborted", done: true });
+    expect([old(h).app, h.infra.up]).toEqual([true, false]);
+  });
+
+  /** A switch at the user's own DNS, with the domain there. */
+  const switchedByHand = async (options: CloudHarnessOptions = {}) => {
+    const h = await cloudHarness({ dns: "other", ...options });
+    h.byHand.proved = true;
+    await run(h, { to: "aws" });
+    await h.merge();
+    h.byHand.moved = true;
+    expect(await run(h)).toMatchObject({ step: "switched", done: true });
+    return h;
+  };
+
+  it("stops the cloud's app again at each repeat, when a push started it", async () => {
+    const h = await switchedByHand();
+    expect((await abort(h)).done).toBe(false);
+    expect([old(h).app, h.runs.web]).toEqual([true, 0]);
+    h.runs.web = 1;
+    expect((await abort(h)).done).toBe(false);
+    expect([old(h).app, h.runs.web]).toEqual([true, 0]);
+    // Also while it waits for the record.
+    const { sleep } = h.services;
+    let started = false;
+    h.services.sleep = async (ms) => {
+      if (!started) h.runs.web = 1;
+      started = true;
+      return sleep?.(ms);
+    };
+    expect((await abort(h)).done).toBe(false);
+    expect([started, h.runs.web]).toEqual([true, 0]);
+    expect(everythingPrinted(h)).toContain("was started again since OpsCrew stopped it");
+  });
+
+  it("stops it again in the next window that fails", async () => {
+    const h = await cloudHarness();
+    await run(h, { to: "aws" });
+    await h.merge();
+    h.fail.job = (job, name) => (job === "load" && name === "move-window" ? "server" : undefined);
+    await caught(run(h));
+    expect([old(h).app, h.runs.web]).toEqual([true, 0]);
+    h.runs.web = 1;
+    await caught(run(h));
+    expect([old(h).app, h.runs.web]).toEqual([true, 0]);
+  });
+
+  it("asks before it goes back over what the cloud's app wrote when it ran again", async () => {
+    const h = await cutSwitch(false);
+    // An abort was cut once the app there was stopped, and that was noted. A push started it.
+    const record = JSON.parse(await readFile(moveFile(h), "utf8"));
+    Object.assign(record.turn, { to: "stopped", newest: "same", visitors: "from" });
+    await writeFile(moveFile(h), JSON.stringify(record));
+    const usual = refuse(h, LOSS);
+    const error = await caught(abort(h));
+    expect(error.message).toContain("You didn't confirm that what only AWS has may be lost");
+    expect([old(h).app, h.runs.web, h.data.app]).toEqual([false, 1, DATA]);
+    usual();
+    expect(await abort(h)).toMatchObject({ step: "aborted", done: true });
+    expect(phrases(h)).toContain(NEWER);
+    backAtOld(h, "");
+  });
+
+  it("asks before it switches over what the old app wrote when it ran again", async () => {
+    const h = await cutSwitch(false);
+    startOld(h);
+    const usual = refuse(h, LOSS);
+    const error = await caught(run(h));
+    expect(error.message).toContain("has may be lost");
+    // The old side has all of it, so it serves on.
+    expect([old(h).app, h.runs.web]).toEqual([true, 0]);
+    expect(visits(h).some((record) => record.includes(CLOUD_ADDRESS))).toBe(false);
+    usual();
+    expect(await run(h)).toMatchObject({ step: "switched", done: true });
+    expect([old(h).app, h.runs.web]).toEqual([false, 1]);
+  });
+
+  it("copies again when the old app was started during the copy", async () => {
+    const h = await cloudHarness();
+    await run(h, { to: "aws" });
+    await h.merge();
+    h.fail.job = (job, name) => {
+      if (job === "load" && name === "move-window") startOld(h);
+      return undefined;
+    };
+    const error = await caught(run(h));
+    expect(error.message).toContain("was started again while its data was copied");
+    expect([old(h).app, h.runs.web, h.data.app]).toEqual([true, 0, "empty"]);
+    h.fail.job = undefined;
+    expect(await run(h)).toMatchObject({ step: "switched", done: true });
+  });
+
+  it("asks for what the cloud has when a switch at the user's own DNS is declined", async () => {
+    // From this computer the domain still leads to the old address: that proves nothing.
+    const { h } = await declined({});
+    expect(phrases(h)).toContain(NEWER);
+    const kept = await cloudHarness({ dns: "other" });
+    kept.byHand.proved = true;
+    await run(kept, { to: "aws" });
+    await kept.merge();
+    refuse(kept, "Switch shop");
+    const usual = refuse(kept, LOSS);
+    const error = await caught(run(kept));
+    expect(error.message).toContain("what only AWS has may be lost");
+    expect(error.message).toContain("The app runs on AWS again");
+    expect([old(kept).app, kept.runs.web, kept.data.app]).toEqual([false, 1, DATA]);
+    usual();
+    // The records were shown: the way back asks for its approval.
+    refuse(kept, "Go back to");
+    expect((await caught(abort(kept))).message).toContain("was not approved");
+    expect([kept.runs.web, kept.data.app, kept.infra.up]).toEqual([1, DATA, true]);
+  });
+
+  it("stops on a computer without the move's record of what runs", async () => {
+    const h = await cutSwitch(false);
+    const { turn: _turn, ...record } = JSON.parse(await readFile(moveFile(h), "utf8"));
+    await writeFile(moveFile(h), JSON.stringify(record));
+    const error = await caught(abort(h));
+    expect(error.message).toContain("This computer doesn't have the move's own files");
+    expect([old(h).app, h.runs.web, h.data.app]).toEqual([false, 1, DATA]);
+  });
+
+  it("says that the cloud's app may still run where it couldn't be stopped", async () => {
+    const h = await switchedByHand({ postgres: false });
+    h.fail.stop = true;
+    const { done, next } = await abort(h);
+    expect(done).toBe(false);
+    expect(next[0]).toContain("OpsCrew couldn't stop the one on AWS");
+    expect(next[0]).not.toContain("is stopped on AWS");
+    expect(everythingPrinted(h)).toContain("OpsCrew couldn't stop the app on AWS (");
+    expect([old(h).app, h.runs.web]).toEqual([true, 1]);
+    h.fail.stop = false;
+    expect((await abort(h)).next[0]).toContain("is stopped on AWS");
     expect(h.runs.web).toBe(0);
   });
 

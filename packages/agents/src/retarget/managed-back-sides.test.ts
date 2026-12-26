@@ -1,6 +1,6 @@
 /**
- * Findings 18 to 23 of the moves' third review, asked of the way back from a cloud, and the first two
- * of that way's own review (A and B).
+ * Findings 18 to 30 of the moves' reviews, asked of the way back from a cloud, and the first two of
+ * that way's own review (A and B).
  */
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -46,22 +46,55 @@ async function declined(h: BackHarness, first: () => void = () => undefined): Pr
   h.handler.requests.length = 0;
 }
 
-/** Says no whenever a title begins with `title`; the call it returns ends that. */
-function refuse(h: BackHarness, title: string): () => void {
+/** Says no whenever a title has `text`; the call it returns ends that. */
+function refuse(h: BackHarness, text: string): () => void {
   const { answer } = h.handler;
-  h.handler.answer = (request) => !request.title.startsWith(title) && answer(request);
+  h.handler.answer = (request) => !request.title.includes(text) && answer(request);
   return () => {
     h.handler.answer = answer;
   };
 }
 
 /** How the question begins whether the app at the cloud is off, which only the user can know. */
-const OFF = "Run shop on ";
+const OFF = ", without the app on AWS";
+/** And how whether what only one side has may go. */
+const LOSS = "without the newer data on";
+const NEWER = "lose the newer data";
+const phrases = (h: BackHarness) =>
+  h.handler.requests.flatMap(({ confirmPhrase }) => confirmPhrase ?? []);
 
 const file = (h: BackHarness) => join(movingDeps(h.deps).paths.stateDir, "move.json");
 const recordOf = async (h: BackHarness) => JSON.parse(await readFile(file(h), "utf8"));
 
 const running = (h: BackHarness) => ({ server: h.host().app, cloud: h.runs.web > 0 });
+
+/** The app on the server starts without OpsCrew: a reboot, a deploy or a person. */
+function startServer(h: BackHarness): void {
+  h.host().app = true;
+  for (const container of h.hosts.docker(h.server.ipv4).containers.values()) {
+    if (container.labels["com.docker.compose.service"] !== "app") continue;
+    Object.assign(container, { state: "running", startedAt: "2026-12-01T00:00:00Z" });
+  }
+}
+
+/** A run that was killed after the window, right before it changed the domain's records. */
+async function cutSwitch(): Promise<BackHarness> {
+  const h = await ready();
+  Object.assign(h.kill, { on: "Cloudflare", after: false });
+  await run(h).catch(() => undefined);
+  expect(h.kill.dead).toBe(true);
+  Object.assign(h.kill, { on: undefined, dead: false });
+  expect(running(h)).toEqual({ server: true, cloud: false });
+  return h;
+}
+
+/** A move that ended its switch at the user's own DNS, with the domain there. */
+async function switchedByHand(options: BackHarnessOptions = {}): Promise<BackHarness> {
+  const h = await ready({ dns: "other", ...options });
+  h.byHand.moved = false;
+  expect(await run(h)).toMatchObject({ step: "switched", done: true });
+  return h;
+}
 
 describe.skipIf(!findExecutable("git"))("which side runs on the way back from a cloud", () => {
   it("18: an undone way back starts the server's app on the data it had", async () => {
@@ -113,8 +146,8 @@ describe.skipIf(!findExecutable("git"))("which side runs on the way back from a 
     // The user confirms by typing that the app there is off.
     const { message } = await caught(abort(h));
     expect(message).toContain("The app runs on ");
-    const asked = h.handler.requests.find(({ title }) => title.startsWith(OFF));
-    expect(asked).toMatchObject({ confirmPhrase: "shop is off" });
+    const asked = h.handler.requests.find(({ title }) => title.includes(OFF));
+    expect(asked).toMatchObject({ confirmPhrase: "shop is off on AWS" });
     expect(asked?.details).toContain("in AWS's console");
     expect(h.host().app).toBe(true);
   });
@@ -183,11 +216,8 @@ describe.skipIf(!findExecutable("git"))("which side runs on the way back from a 
   it("A: no new window replaces what visitors wrote on the server", async () => {
     const h = await ready({ dns: "other" });
     await declined(h);
-    // The app there runs, as after a window whose end was cut.
-    h.host().app = true;
-    const record = await recordOf(h);
-    record.turn.to = "may-run";
-    await writeFile(file(h), JSON.stringify(record));
+    // OpsCrew stopped the app there, and a deploy started it again.
+    startServer(h);
     h.byHand.moved = false;
     expect((await caught(run(h))).message).toContain("would replace what visitors wrote there");
     expect(h.handler.requests.map(({ title }) => title).join()).not.toContain("Maintenance");
@@ -227,6 +257,129 @@ describe.skipIf(!findExecutable("git"))("which side runs on the way back from a 
     // The cut run had begun to start it again: the next one does.
     expect(await run(h)).toMatchObject({ step: "switched", done: true });
     expect(running(h)).toEqual({ server: true, cloud: false });
+  });
+
+  it("24: leads nobody back to a cloud that doesn't answer, without a database too", async () => {
+    const h = await ready({ postgres: false });
+    expect(await run(h)).toMatchObject({ step: "switched", done: true });
+    expect(running(h)).toEqual({ server: true, cloud: false });
+    h.app.deployed = false;
+    expect((await caught(abort(h))).message).toContain("didn't answer its health check");
+    expect(h.host().app).toBe(true);
+    expect(h.atCloud()).toBe(false);
+    expect(h.undo.applied).toEqual([]);
+    h.app.deployed = true;
+    expect(await abort(h)).toMatchObject({ step: "aborted", done: true });
+    expect(h.runs.web).toBe(1);
+  });
+
+  it("25: stops the server's app again at each repeat, when a deploy started it", async () => {
+    const h = await switchedByHand();
+    expect((await abort(h)).done).toBe(false);
+    expect(running(h)).toEqual({ server: false, cloud: true });
+    startServer(h);
+    expect((await abort(h)).done).toBe(false);
+    expect(running(h)).toEqual({ server: false, cloud: true });
+    // Also while it waits for the record.
+    const { sleep } = h.services;
+    let started = false;
+    h.services.sleep = async (ms) => {
+      if (!started) startServer(h);
+      started = true;
+      return sleep?.(ms);
+    };
+    expect((await abort(h)).done).toBe(false);
+    expect(started).toBe(true);
+    expect(running(h)).toEqual({ server: false, cloud: true });
+    expect(h.reporter.lines.join("\n")).toContain("was started again since OpsCrew stopped it");
+  });
+
+  it("25: stops it again in the next window that fails", async () => {
+    const h = await ready();
+    h.fail.job = (job, name) => (job === "dump" && name === "move-window" ? "server" : undefined);
+    await caught(run(h));
+    expect(running(h)).toEqual({ server: false, cloud: true });
+    startServer(h);
+    await caught(run(h));
+    expect(running(h)).toEqual({ server: false, cloud: true });
+  });
+
+  it("25: asks before it switches over what the cloud's app wrote when it ran again", async () => {
+    const h = await cutSwitch();
+    h.runs.web = 1;
+    const usual = refuse(h, LOSS);
+    const { message } = await caught(run(h));
+    expect(message).toContain("what only AWS has may be lost");
+    // The cloud has all of it, so it serves on.
+    expect(running(h)).toEqual({ server: false, cloud: true });
+    expect(h.atCloud()).toBe(true);
+    usual();
+    expect(await run(h)).toMatchObject({ step: "switched", done: true });
+    expect(running(h)).toEqual({ server: true, cloud: false });
+  });
+
+  it("25: asks nothing more when it goes on after a cut and nothing ran there", async () => {
+    const h = await cutSwitch();
+    expect(await run(h)).toMatchObject({ step: "switched", done: true });
+    expect(phrases(h)).not.toContain(NEWER);
+    expect(h.clashes).toEqual([]);
+  });
+
+  it("25: copies again when the cloud's app was started during the copy", async () => {
+    const h = await ready();
+    h.fail.job = (job, name) => {
+      if (job === "dump" && name === "move-window") h.runs.web = 1;
+      return undefined;
+    };
+    const { message } = await caught(run(h));
+    expect(message).toContain("was started again while its data was copied");
+    expect(running(h)).toEqual({ server: false, cloud: true });
+    h.fail.job = undefined;
+    expect(await run(h)).toMatchObject({ step: "switched", done: true });
+  });
+
+  it("26: asks for what the server has when a switch at the user's own DNS is declined", async () => {
+    // From this computer the domain still leads to the cloud: that proves nothing.
+    const h = await ready({ dns: "other" });
+    const usualAnswer = refuse(h, "Switch shop");
+    await caught(run(h));
+    usualAnswer();
+    expect(phrases(h)).toContain(NEWER);
+    const kept = await ready({ dns: "other" });
+    refuse(kept, "Switch shop");
+    const usual = refuse(kept, LOSS);
+    const { message } = await caught(run(kept));
+    expect(message).toMatch(/what only .+ has may be lost/);
+    expect(running(kept)).toEqual({ server: true, cloud: false });
+    usual();
+    // The record was shown: the way back asks for its approval.
+    refuse(kept, "Go back to");
+    expect((await caught(abort(kept))).message).toContain("was not approved");
+    expect(running(kept)).toEqual({ server: true, cloud: false });
+    expect(kept.undo.applied).toEqual([]);
+  });
+
+  it("28: stops on a computer without the move's record of what runs", async () => {
+    const h = await cutSwitch();
+    const { turn: _turn, ...record } = await recordOf(h);
+    await writeFile(file(h), JSON.stringify(record));
+    expect((await caught(abort(h))).message).toContain(
+      "This computer doesn't have the move's own files",
+    );
+    expect(running(h)).toEqual({ server: true, cloud: false });
+  });
+
+  it("30: says that the server's app may still run where it couldn't be stopped", async () => {
+    const h = await switchedByHand({ postgres: false });
+    h.fail.server = "docker compose stop app";
+    const { done, next } = await abort(h);
+    expect(done).toBe(false);
+    expect(next[0]).toContain("OpsCrew couldn't stop the one on ");
+    expect(h.reporter.lines.join("\n")).toContain("OpsCrew couldn't stop the app on ");
+    expect(running(h)).toEqual({ server: true, cloud: true });
+    h.fail.server = undefined;
+    expect((await abort(h)).next[0]).toContain("is stopped on ");
+    expect(running(h)).toEqual({ server: false, cloud: true });
   });
 
   it("23: takes and deletes no snapshot while the app moves", async () => {

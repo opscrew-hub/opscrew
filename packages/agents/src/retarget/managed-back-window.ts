@@ -11,7 +11,7 @@ import { withCloudflareZone } from "../provision/render";
 import { ADDRESS_TYPES, approveManagedDns, type ManagedDnsZone } from "../shared/managed-dns";
 import { copyBucketFiles, copyDatabase, databaseOf, trialCopy } from "./managed-back-copy";
 import { type BackMove, type BackSide, newWords, type OldDatabase } from "./managed-back-side";
-import { stopOld, stopTakes } from "./managed-back-stop";
+import { stopTakes } from "./managed-back-stop";
 import {
   backSides,
   bringCloudBack,
@@ -30,7 +30,7 @@ import {
 } from "./managed-back-where";
 import { MOVE_RUNS } from "./managed-copy";
 import { type CloudRunOptions, noteMove, readMoveRecord } from "./managed-side";
-import { bringBack, emptyCopy, isWhole } from "./managed-turn";
+import { bringBack, emptyCopy, isWhole, keepTo, readyToSwitch, takeCopy } from "./managed-turn";
 import { auditMove, auditStep, moveOf, newServer, saveMove } from "./session";
 import { moveSide } from "./sides";
 import type { SideDocker } from "./sides/types";
@@ -215,12 +215,18 @@ async function copyInWindow(
       decision: "approved",
       detail: `maintenance window started, about ${minutes} minutes`,
     });
-    await sides.stop("from");
-    await sides.note({ from: "stopped" });
-    if (db === undefined) await sides.note({ copy: "loading" });
-    else await copyDatabase(move, sides, db, docker, MOVE_RUNS.window);
-    await copyBucketFiles(move, docker, `Nothing was switched to ${words}.`);
-    await sides.note({ copy: "whole", newest: "same" });
+    const whole = await takeCopy(sides, async () => {
+      if (db === undefined) await sides.note({ copy: "loading" });
+      else await copyDatabase(move, sides, db, docker, MOVE_RUNS.window);
+      await copyBucketFiles(move, docker, `Nothing was switched to ${words}.`);
+    });
+    if (!whole) {
+      throw new OpsCrewError(
+        "COMMAND_FAILED",
+        `The app on ${cloud} was started again while its data was copied, so the copy may miss what it wrote`,
+        { hint: `Check who or what starts it there.` },
+      );
+    }
   });
   await releaseThere(move, image);
 }
@@ -451,13 +457,21 @@ async function sendVisitors(
   { write, zone }: ApprovedSwitch,
 ): Promise<RetargetResult | undefined> {
   const { base } = move;
+  const sides = backSides(move);
+  if (sides.data) {
+    try {
+      await readyToSwitch(sides);
+    } catch (error) {
+      throw await backToCloud(move, error, "The switch stopped");
+    }
+  }
   if (zone === undefined) {
     const waits = await switchedByHand(move, options);
     if (waits !== undefined) return waits;
   } else if (write !== undefined) {
     try {
       await noteRecordsBefore(move, zone);
-      await backSides(move).note({ visitors: "unsure", newest: "to" });
+      await sides.note({ visitors: "unsure", newest: "to" });
       await write();
     } catch (error) {
       if (!(await sentAlready(move).catch(() => false))) {
@@ -465,7 +479,7 @@ async function sendVisitors(
       }
     }
   }
-  await backSides(move).note({ visitors: "to", newest: "to" });
+  await sides.note({ visitors: "to", newest: "to" });
   await recordSwitched(base, { url: publicUrl(base.plan, newServer(base).ipv4) });
   return undefined;
 }
@@ -482,7 +496,9 @@ export async function requireServed(move: BackMove): Promise<string> {
   const { base, cloud } = move;
   // A way back that was undone halfway left it stopped.
   await resumeServer(move);
-  return settleSwitch(
+  const sides = backSides(move);
+  let asked = false;
+  const site = await settleSwitch(
     base,
     ({ problem, hint }) =>
       new OpsCrewError(
@@ -491,10 +507,22 @@ export async function requireServed(move: BackMove): Promise<string> {
         { hint: `${hint} \`${ABORT_COMMAND}\` goes back.${lostByAbort(move)}` },
       ),
     async () => {
-      await stopOld(move);
-      await backSides(move).note({ from: "stopped" });
+      asked = true;
+      await keepTo(sides);
     },
   );
+  if (asked) return site;
+  try {
+    await keepTo(sides);
+  } catch (error) {
+    if (sides.data) throw error;
+    const clean = await withoutAddresses(base);
+    const why = base.deps.redactor.redact(clean(errorText(error))).replace(/\.$/, "");
+    base.deps.reporter.warn(
+      `OpsCrew couldn't stop the app on ${cloud} (${why}). It keeps running until \`${FINISH_COMMAND}\` removes it.`,
+    );
+  }
+  return site;
 }
 
 /** The end of `opscrew retarget`: the app is served from the new server. */
@@ -550,8 +578,8 @@ export async function clearInterrupted(side: BackSide): Promise<void> {
 export async function requireNobodyThere(side: BackSide): Promise<void> {
   const { base, cloud } = side;
   if (!stepBefore(moveOf(base).step, "migrated")) return;
-  const { to, visitors } = await backSides(side).read();
-  if (visitors === "from" || to === "stopped") return;
+  // Also where OpsCrew stopped the app there: someone may have started it again.
+  if ((await backSides(side).read()).visitors === "from") return;
   if ((await visitorsAt(side)).at !== "server") return;
   const { domain } = base.plan.dns;
   throw new OpsCrewError(

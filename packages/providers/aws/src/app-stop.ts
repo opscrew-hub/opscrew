@@ -250,7 +250,7 @@ export async function stopAwsApp(
       await single.stop();
     }
     // Also after a stop that was cut off while it waited.
-    if (there) await single.ended();
+    if (there && (ran !== undefined || input.again !== true)) await single.ended();
     return;
   }
   const ecs = servicesOf(tools, input);

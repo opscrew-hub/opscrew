@@ -162,6 +162,10 @@ const RecordSchema = z.strictObject({
   seconds: z.number().nonnegative().optional(),
   /** Which side may run the app, and what the copy is. */
   turn: TurnSchema.optional(),
+  /** When each container of the app on the server had started, at the last stop: its own words. */
+  serverStarts: z.record(z.string(), z.string()).optional(),
+  /** The same of the containers on a server at the cloud, in a move from there. */
+  cloudStarts: z.record(z.string(), z.string()).optional(),
   /** The deploy workflow the branch had before, `null` without one. */
   workflow: z.string().nullable().optional(),
   /** The files that the last provision there wrote, as paths in the repository. */

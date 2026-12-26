@@ -11,8 +11,18 @@ import { forgetCopied, serverSide } from "./managed-back-copy";
 import { atCloud, type BackSide, newWords } from "./managed-back-side";
 import { startOld, stopOld, whyOldCantStart } from "./managed-back-stop";
 import { askApp } from "./managed-probe";
-import { confirmOff, reachCloud, type SideTexts, sayNotBack } from "./managed-rest";
-import { cloudPhases, noteMove, readMoveRecord } from "./managed-side";
+import {
+  confirmOnce,
+  markStopped,
+  reachCloud,
+  type SideTexts,
+  sayNotBack,
+  sayUnstopped,
+  stopOnServer,
+  stopping,
+  thisRun,
+} from "./managed-rest";
+import { cloudPhases, noteMove, notHere, readMoveRecord } from "./managed-side";
 import {
   bringBack,
   emptyCopy,
@@ -29,6 +39,7 @@ import {
   audited,
   copiesData,
   quietly,
+  stepBefore,
   waitHealthy,
   withoutAddresses,
 } from "./window";
@@ -114,29 +125,42 @@ export function backSides(side: BackSide): TurnSides {
   const { deps } = base;
   const words = newWords(side);
   const fresh = () => moveSide(base, "new");
-  const read = async () => (await readMoveRecord(side)).turn ?? FIRST_TURN;
+  const run = thisRun(side);
+  const read = async () => {
+    const { turn } = await readMoveRecord(side);
+    // From the first deploy on it is noted: without it this computer doesn't know what runs.
+    if (turn === undefined && !stepBefore(moveOf(base).step, "deployed")) throw notHere(side);
+    return turn ?? FIRST_TURN;
+  };
   return {
     data: copiesData(base.plan),
     read,
-    note: async (change) => noteMove(side, { turn: { ...(await read()), ...change } }),
+    note: async (change) => {
+      if (change.from === "stopped") await markStopped(base);
+      await noteMove(side, { turn: { ...(await read()), ...change } });
+    },
     cant: () => whyOldCantStart(side),
     stop: async (which) => {
       if (which === "from") {
         // First: a run that is cut here has it started again.
-        const oldAppStoppedAt = moveOf(base).oldAppStoppedAt ?? deps.clock.now().toISOString();
-        await saveMove(base, { ...moveOf(base), oldAppStoppedAt });
-        return stopOld(side);
+        await markStopped(base);
+        return stopping(side, "from", "stop app", side.cloud, () => stopOld(side));
       }
       await noteMove(side, { halted: true });
-      deps.reporter.step(`Stopping the app on ${words}`);
-      await audited(base, "stop app", words, async () => {
-        await fresh().stopApp(base);
+      return stopping(side, "to", "stop app", words, async () => {
+        const ran = await stopOnServer(side, "new");
         // From here on a deploy there doesn't start it either.
         await fresh().markMove?.(base, "waiting");
+        return ran;
       });
     },
+    halted: () => isHalted(side),
     start: async (which) => {
-      if (which === "from") return startAtCloud(side);
+      run.stopped.delete(which);
+      if (which === "from") {
+        run.off = false;
+        return startAtCloud(side);
+      }
       const { abort: _mark, ...rest } = moveOf(base);
       const step = (await read()).visitors === "to" ? "switched" : "migrated";
       await saveMove(base, { ...rest, step });
@@ -163,7 +187,8 @@ export function backSides(side: BackSide): TurnSides {
         await docker.close();
       }
     },
-    confirm: (why) => confirmOff(sideTexts(side), why),
+    confirm: (why) => confirmOnce(side, sideTexts(side), why),
+    unstopped: (error) => sayUnstopped(sideTexts(side), error),
   };
 }
 

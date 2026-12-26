@@ -1239,10 +1239,16 @@ export class FakeHosts {
   }
 
   /** Sets the state of the containers of `services` on `ip` (Compose's stop or start). */
+  #starts = 0;
+
   #compose(ip: string, verb: "stop" | "start", services: readonly string[]): void {
     for (const container of this.docker(ip).containers.values()) {
       const service = container.labels[COMPOSE_SERVICE_LABEL] ?? "";
       if (container.labels[COMPOSE_PROJECT_LABEL] !== APP || !services.includes(service)) continue;
+      if (verb === "start" && container.state !== "running") {
+        // Docker's own clock: each start is later than the one before.
+        container.startedAt = new Date(Date.UTC(2026, 9, 3) + ++this.#starts * 1000).toISOString();
+      }
       container.state = verb === "stop" ? "exited" : "running";
       container.exitCode = verb === "stop" && this.killed.has(`${ip} ${service}`) ? 137 : 0;
     }

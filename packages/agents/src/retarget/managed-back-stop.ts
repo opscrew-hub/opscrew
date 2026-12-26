@@ -22,7 +22,7 @@ import { holdUnit } from "../shared/hold-unit";
 import { hostView, isCloudHost } from "../shared/managed-cloud";
 import { olderPackage } from "../snapshot/cloud";
 import { atCloud, type BackSide } from "./managed-back-side";
-import { enabledWorkers, noteStopped } from "./managed-rest";
+import { enabledWorkers, noteStopped, ranSince, thisRun } from "./managed-rest";
 import { cloudNameOf, noteMove, readMoveRecord } from "./managed-side";
 import type { RetargetServices } from "./types";
 import { audited, withoutAddresses } from "./window";
@@ -111,12 +111,22 @@ async function controlHost(side: BackSide, verb: Extract<AppControlVerb, "start"
   const { docker, facts } = await hostShell(deps, old, base.services);
   await requireFree(deps, old, facts);
   const plan = steps(old, verb, selection(old, verb), {});
+  const services = plan.actions.flatMap((action) => action.steps.flatMap((one) => one.services));
+  /** When each of the app's containers started, as Docker says it. */
+  const starts = ({ containers }: AppControlFacts) =>
+    Object.fromEntries(
+      containers.flatMap(({ id, service, startedAt }) =>
+        services.includes(service) ? [[id, startedAt]] : [],
+      ),
+    );
+  let ran: boolean | undefined;
   if (verb === "stop") {
-    const { stopped = {} } = await readMoveRecord(side);
+    const { cloudStarts, stopped = {} } = await readMoveRecord(side);
     const down = facts.containers.every(({ state }) => isDown(state));
+    ran = down ? ranSince(starts(facts), cloudStarts) : true;
+    await noteMove(side, { cloudStarts: starts(facts) });
     // Nothing ran before the move stopped it, so nothing is the move's to start again.
-    if (stopped.web === undefined && down) return;
-    const services = plan.actions.flatMap((action) => action.steps.flatMap((one) => one.services));
+    if (stopped.web === undefined && down) return ran;
     await noteStopped(side)({ web: { services: [...new Set(services)].join(",") } });
   }
   const run = { stoppedAt: utcSecondNow(deps.clock), runId: makeAppControlRunId(deps.env) };
@@ -134,6 +144,7 @@ async function controlHost(side: BackSide, verb: Extract<AppControlVerb, "start"
       serverName: APP_SERVER,
     });
   }
+  return ran;
 }
 
 /** The app as the cloud's calls take it. */
@@ -171,16 +182,30 @@ export async function whyOldCantStart(side: BackSide): Promise<string | undefine
   }
 }
 
-/** Stops the app at its cloud, workers included, and keeps what ran for {@link startOld}. */
-export async function stopOld(side: BackSide): Promise<void> {
-  const { base, cloud, old } = side;
-  base.deps.reporter.step(`Stopping ${old.app.name} on ${cloud}`);
-  await audited(base, "stop app", cloud, async () => {
-    if (isCloudHost(old)) return controlHost(side, "stop");
-    const { connector, region } = await atCloud(side);
-    if (connector.stopApp === undefined) throw olderPackage(old, "stop the app");
-    await connector.stopApp({ ...runningApp(side, region), note: noteStopped(side) });
+/**
+ * Stops the app at its cloud, workers included, and keeps what ran for {@link startOld}. Says whether
+ * it ran since the last stop: a server there tells by its containers' own starts. Any other compute
+ * shows only what runs now. One that is still stopped the way OpsCrew left it counts as not started:
+ * pushes no longer deploy there, so only someone who started and stopped it by hand is missed.
+ */
+export async function stopOld(side: BackSide): Promise<boolean | undefined> {
+  const { old } = side;
+  if (isCloudHost(old)) return controlHost(side, "stop");
+  const { connector, region } = await atCloud(side);
+  if (connector.stopApp === undefined) throw olderPackage(old, "stop the app");
+  const { stopped = {} } = await readMoveRecord(side);
+  const again = thisRun(side).stopped.has("from");
+  const known = again || Object.keys(stopped).length > 0;
+  let ran: boolean | undefined = known ? false : undefined;
+  const found = () => {
+    ran = true;
+  };
+  await connector.stopApp({
+    ...runningApp(side, region),
+    ...(again ? { again } : {}),
+    note: noteStopped(side, found),
   });
+  return ran;
 }
 
 /** Starts at the cloud what OpsCrew stopped there, as it was; without a note it stopped nothing. */

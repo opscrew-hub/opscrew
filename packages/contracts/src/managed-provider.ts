@@ -392,6 +392,11 @@ export interface ManagedCloudConnector {
     input: ManagedRunningApp & {
       /** Stops the workers alone. */
       readonly keepWeb?: boolean;
+      /**
+       * The caller's last call returned a moment ago, and it started nothing since: where a compute
+       * doesn't say what still runs, only what this call stops is waited for.
+       */
+      readonly again?: boolean;
       readonly note: (ran: ManagedStoppedApp) => Promise<void>;
     },
   ): Promise<void>;

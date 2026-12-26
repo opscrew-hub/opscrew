@@ -89,7 +89,7 @@ import {
 } from "./session";
 import { moveSide } from "./sides";
 import { appliesNow, pendingStop } from "./steps";
-import { ABORT_COMMAND, FINISH_COMMAND, RUN_COMMAND } from "./texts";
+import { ABORT_COMMAND, FINISH_COMMAND, managedDns, RUN_COMMAND } from "./texts";
 import type { AbortRetargetOptions, FinishRetargetOptions, RetargetResult } from "./types";
 import { removeLeftoverDumps, stepBefore, withoutAddresses } from "./window";
 
@@ -311,14 +311,13 @@ async function recordsToBring(
  */
 async function visitorsThere(side: BackSide): Promise<boolean> {
   const { base, cloud } = side;
-  const { step, oldAppStoppedAt } = moveOf(base);
-  if (step === "switched") return true;
+  if (moveOf(base).step === "switched") return true;
   // Neither OpsCrew nor the user had a record to change yet.
   if ((await backSides(side).read()).visitors === "from") return false;
   const { domain } = base.plan.dns;
-  // Without a domain the users may have been given the new address.
-  if (domain === undefined) return !stepBefore(step, "migrated") && oldAppStoppedAt !== undefined;
   const { at, error } = await noteVisitors(side);
+  // The user was shown the record, or the new address: no lookup from here says that nobody used it.
+  if (!managedDns(base.plan)) return true;
   if (error !== undefined) {
     const clean = await withoutAddresses(base);
     const reason = base.deps.redactor.redact(clean(reasonOf(error))).replace(/\.$/, "");
@@ -419,12 +418,7 @@ async function goBack(move: BackMove): Promise<RetargetResult | undefined> {
     approved = hash;
     await saveMove(base, { ...moveOf(base), step: "switched", abort: { step: "started" } });
   }
-  const asked = isWhole(await sides.read());
-  let brought = await bringBack(sides, { loses: true });
-  // Before a visitor is sent there: without a whole copy nothing has asked the app yet.
-  if (brought.at === "from" && !asked && !(await sides.answers("from"))) {
-    brought = await orRunTo(sides, new TurnRefused("no-answer"));
-  }
+  const brought = await bringBack(sides, { loses: true });
   if (brought.at !== "from") throw await notBack(move, brought, { halted });
   if (approved !== undefined && zone !== undefined && records !== undefined) {
     await deps.approvals.assertApprovedCloudflarePlan(approved);
@@ -465,7 +459,7 @@ async function goBack(move: BackMove): Promise<RetargetResult | undefined> {
   const at = await placeAtCloud(move);
   const record = at === undefined ? undefined : appRecord(domain, at.endpoint, "");
   const lines = record === undefined ? [] : [`  ${record.type} ${domain} → ${record.content}`];
-  return awaitOldRecord(
+  const waits = await awaitOldRecord(
     {
       base,
       from: words,
@@ -473,10 +467,17 @@ async function goBack(move: BackMove): Promise<RetargetResult | undefined> {
       known: at !== undefined,
       records: lines,
       leads: async () => leads[await whereLeads(move, domain)],
-      closed: false,
+      closed: () => false,
+      sides,
     },
     domain,
   );
+  // The copy stays until then: it is what is left if the cloud's app dies.
+  if (waits !== undefined) return waits;
+  // That may have taken a while: the app has to answer there still, and the other to be stopped.
+  const still = await bringBack(sides, { loses: true });
+  if (still.at !== "from") throw await notBack(move, still, { halted: false });
+  return undefined;
 }
 
 /**

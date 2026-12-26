@@ -87,10 +87,10 @@ describe.skipIf(!findExecutable("git"))("a move from AWS to a server (feature 10
     expect(stop).toBeGreaterThan(h.kill.seen.indexOf("runDataTask dump"));
     expect(stop).toBeLessThan(h.kill.seen.lastIndexOf("runDataTask dump"));
     expect(h.clashes).toEqual([]);
-    // Run again it only sees to it that the server's proxy runs.
+    // Run again it only sees to it that the server's proxy runs, and the app at the cloud doesn't.
     const seen = h.kill.seen.length;
     expect(await run(h)).toMatchObject({ step: "switched", done: true });
-    expect(h.kill.seen.slice(seen)).toEqual(["docker compose up -d caddy"]);
+    expect(h.kill.seen.slice(seen)).toEqual(["docker compose up -d caddy", "stopApp"]);
 
     expect(await finish(h)).toMatchObject({ step: "finished", done: true });
     atServer(h);

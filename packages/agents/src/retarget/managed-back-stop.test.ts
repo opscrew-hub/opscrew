@@ -45,13 +45,16 @@ describe("the app on a server of AWS's, stopped for a move away (feature 104)", 
     await requireStoppable(deps, plan, services, cloud);
     expect(applied()).toEqual([]);
 
-    await stopOld(side);
+    expect(await stopOld(side)).toBe(true);
     expect(server.containers.map(({ state }) => state)).toEqual(["exited"]);
     expect(server.marker).toBeDefined();
     expect((await readMoveRecord(side)).stopped).toMatchObject({ web: { services: "app" } });
     // Again after a cut: it stays the move's to start.
-    await stopOld(side);
+    expect(await stopOld(side)).toBe(false);
     expect((await readMoveRecord(side)).stopped).toMatchObject({ web: { services: "app" } });
+    // Docker says of one that ran in between when it started, though it is stopped by now.
+    server.containers = [{ ...container("app", "exited"), startedAt: "2026-12-11T10:00:00Z" }];
+    expect(await stopOld(side)).toBe(true);
 
     await startOld(side);
     expect(server.containers.map(({ state }) => state)).toEqual(["running"]);
@@ -68,7 +71,7 @@ describe("the app on a server of AWS's, stopped for a move away (feature 104)", 
     const { applied, server, side } = await onServer({
       containers: [container("app", "exited")],
     });
-    await stopOld(side);
+    expect(await stopOld(side)).toBeUndefined();
     await startOld(side);
     expect(applied()).toEqual([]);
     expect(server.containers.map(({ state }) => state)).toEqual(["exited"]);

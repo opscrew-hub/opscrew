@@ -69,7 +69,7 @@ import {
   stateIn,
 } from "./managed-side";
 import { lostByAbort, requireServed } from "./managed-switch";
-import { bringBack, isWhole, orRunTo, TurnRefused } from "./managed-turn";
+import { bringBack, isWhole, keepFrom, orRunTo, TurnRefused, type TurnSides } from "./managed-turn";
 import { noteVisitors, oldAddresses, whereLeads } from "./managed-where";
 import { endMoveServers } from "./servers";
 import {
@@ -406,20 +406,19 @@ async function recordsToBring(zone: ManagedDnsZone, before: readonly SavedDnsRec
  */
 async function visitorsThere(side: CloudSide, old: DeployPlan): Promise<boolean> {
   const { base } = side;
-  const { step, oldAppStoppedAt } = moveOf(base);
-  if (step === "switched") return true;
+  if (moveOf(base).step === "switched") return true;
   // Neither OpsCrew nor the user had a record to change yet.
   if ((await cloudSides(side).read()).visitors === "from") return false;
   const { domain } = old.dns;
   try {
     const zone = await cloudZone(side);
-    // Without a domain the users may have been given the new address.
-    if (zone === undefined && domain === undefined) {
-      return !stepBefore(step, "migrated") && oldAppStoppedAt !== undefined;
+    // The user was shown the record, or the new address: no lookup from here says that nobody used it.
+    if (zone === undefined) {
+      if (domain !== undefined) await noteVisitors(side);
+      return true;
     }
-    const { at, error } = await noteVisitors(side);
+    const { error } = await noteVisitors(side);
     if (error !== undefined) throw error;
-    if (zone === undefined) return at !== "old";
     const { before } = await readMoveRecord(side);
     return before !== undefined && (await recordsToBring(zone, before)) !== undefined;
   } catch (error) {
@@ -561,9 +560,12 @@ async function goBack(move: CloudMove, old: DeployPlan): Promise<RetargetResult 
   }
   if (byHand) {
     await sides.note({ visitors: "unsure", newest: "from" });
-    const waits = await awaitOldRecord(wayBack(move, domain, words, sides.closed()), domain);
+    const waits = await awaitOldRecord(wayBack(move, domain, words, sides), domain);
     // The copy stays until then: it is what is left if the old server dies.
     if (waits !== undefined) return waits;
+    // That may have taken a while: the app has to answer there still, and the other to be stopped.
+    const still = await bringBack(sides, { loses: true });
+    if (still.at !== "from") throw await notBack(move, still, { halted: false });
   }
   // From here on the old app serves: a push must not start the one there on the copied data.
   await clearLeft(move);
@@ -578,7 +580,8 @@ export interface WayBack {
   /** Where it runs again, in words. It answered there before, or is `closed`. */
   readonly to: string;
   /** Whether it is closed for maintenance there. */
-  readonly closed: boolean;
+  readonly closed: () => boolean;
+  readonly sides: TurnSides;
   /** Where the domain leads from this computer: `hidden` when its addresses are neither side's. */
   readonly leads: () => Promise<"back" | "away" | "hidden" | "nowhere">;
   /** Whether OpsCrew knows the address that the domain has to lead to. */
@@ -588,17 +591,23 @@ export interface WayBack {
 }
 
 /** The way back to the old side of a move to a cloud. */
-function wayBack(move: CloudMove, domain: string, words: string, closed: boolean): WayBack {
+function wayBack(
+  move: CloudMove,
+  domain: string,
+  words: string,
+  sides: ReturnType<typeof cloudSides>,
+): WayBack {
   const old = oldAddresses(move.base);
-  const sides = { old: "back", cloud: "away", hidden: "hidden", nowhere: "nowhere" } as const;
+  const at = { old: "back", cloud: "away", hidden: "hidden", nowhere: "nowhere" } as const;
   return {
     base: move.base,
     from: move.cloud,
     to: words,
-    closed,
+    closed: sides.closed,
+    sides,
     known: old.length > 0,
     records: old.map((ip) => `  ${ip.includes(":") ? "AAAA" : "A"} ${domain} → ${ip}`),
-    leads: async () => sides[await whereLeads(move, domain)],
+    leads: async () => at[await whereLeads(move, domain)],
   };
 }
 
@@ -607,12 +616,17 @@ function wayBack(move: CloudMove, domain: string, words: string, closed: boolean
  * back. The old app answered on its own side before, or is `closed` for maintenance there.
  */
 async function confirmBack(way: WayBack, domain: string): Promise<void> {
-  const { base, closed, from: cloud, to: words } = way;
+  const { base, from: cloud, to: words } = way;
   const { deps } = base;
   const why = !way.known
     ? `OpsCrew doesn't know the public address of ${words}, so it can't check that ${domain} leads there.`
     : `The public addresses of ${domain} are neither those of ${words} nor those of ${cloud}, as behind a proxy, so OpsCrew can't check where it leads.`;
-  const state = `The app runs on ${words} and is stopped on ${cloud}, where nothing was deleted.`;
+  const closed = way.closed();
+  const there =
+    (await way.sides.read()).to === "stopped"
+      ? `is stopped on ${cloud}`
+      : `may still run on ${cloud}, where OpsCrew couldn't stop it`;
+  const state = `The app runs on ${words} and ${there}. Nothing was deleted on ${cloud}.`;
   if (!deps.interactive) {
     throw new OpsCrewError("APPROVAL_REFUSED", `${why} Does it lead to ${words} again? ${state}`, {
       hint: `Point ${domain} at ${words} again at your DNS provider or proxy. Then run \`${ABORT_COMMAND}\` in a terminal: it asks you to confirm that by typing the domain.`,
@@ -667,6 +681,8 @@ export async function awaitOldRecord(
     deps.reporter.step(`Waiting until ${domain} leads there (up to 10 minutes)`);
     const led = await pollUntil(
       async () => {
+        // A push may start the app there again. What can't be stopped now is, before anything goes.
+        await keepFrom(way.sides).catch(() => undefined);
         const now = await way.leads();
         return now === "back" || now === "hidden" ? now : undefined;
       },
@@ -679,11 +695,14 @@ export async function awaitOldRecord(
     await confirmBack(way, domain);
     return undefined;
   }
+  const { to } = await way.sides.read();
   return {
     step: moveOf(base).step,
     done: false,
     next: [
-      `The app runs on ${words} again, and is stopped on ${cloud}: visitors who reach ${cloud} get an error until your domain leads back.`,
+      to === "stopped"
+        ? `The app runs on ${words} again, and is stopped on ${cloud}: visitors who reach ${cloud} get an error until your domain leads back.`
+        : `The app runs on ${words} again. OpsCrew couldn't stop the one on ${cloud}, which may still serve the visitors who reach it until your domain leads back.`,
       `Don't push to ${base.plan.cicd.branch} until this is done: a deploy may start the app on ${cloud} again.`,
       ...lines,
       `Then run \`${ABORT_COMMAND}\` again: it deletes what the move made on ${cloud}.`,
