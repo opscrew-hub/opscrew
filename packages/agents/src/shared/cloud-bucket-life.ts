@@ -528,6 +528,16 @@ export async function bucketAtDestroy(
   } else {
     bucket = await beforeChanges(deps, () => look(left));
     if (bucket === undefined) return nothing;
+    if (left === undefined) {
+      const forget = again.replace(/ --delete-data$/, "");
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `OpsCrew can't tell from this computer whether the app still runs: it has neither the app's bucket in its state nor a record of a destroy that kept the files. So it leaves the ${word} ${bucket.name} on ${cloud} alone. Nothing was changed.`,
+        {
+          hint: `Run \`${again}\` on the computer that you deployed the app from. If the app no longer runs anywhere and you need nothing in the ${word}, delete it in ${cloud}'s console. \`${forget}\` destroys what this computer knows of and leaves the files.`,
+        },
+      );
+    }
     if (!isOwn(bucket, left)) {
       throw new OpsCrewError(
         "PHASE_PRECONDITION",
