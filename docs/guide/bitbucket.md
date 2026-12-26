@@ -162,9 +162,11 @@ names start with `opscrew-cloud-`.
   named people.
 - **A run can't bring its own secrets.** Whoever starts a pipeline can give it variables, and those
   win over stored ones. So a job first asks Bitbucket which variables its run was started with, and
-  stops when one is a secret of OpsCrew's, such as the recovery key, the state passphrase, a storage
-  key or a provider's token. When Bitbucket doesn't say, the job goes on, and its output and report say
-  so. This catches mistakes and simple misuse. It doesn't protect you from people who can push, since
+  stops when one is a provider's token or has a name of OpsCrew's (`OPSCREW_*`). Only the job's own
+  inputs, whose names start with `OPSCREW_RUN_`, may come with the run. When Bitbucket doesn't say, the
+  job goes on, and its output and report say so
+  ([the scope each step needs](actions-runs.md#gitlab-forgejo-gitea-azure-devops-and-bitbucket-runs)).
+  This catches mistakes and simple misuse. It doesn't protect you from people who can push, since
   they can change the job.
 - **A plan for a server at home** can't be changed from these jobs. Run OpsCrew on your computer.
 
