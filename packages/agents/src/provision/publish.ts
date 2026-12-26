@@ -36,6 +36,11 @@ import {
   type ManagedCloudProvider,
 } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
+import {
+  MANAGED_CLOUD_VARIABLES,
+  type ManagedCloudVariable,
+  type ManagedCloudVariableInput,
+} from "../apps/secret-names";
 import type { PhaseDeps } from "../context";
 import { OWN_SERVER_BACKUPS_NOTE } from "../design/own";
 import { PORTAINER_HOST_NOTE, portainerBackupsNote, portainerHasData } from "../design/portainer";
@@ -306,66 +311,6 @@ function appStopLines(plan: DeployPlan): string[] {
   const stops = planStopsText(plan);
   return stops === undefined ? [] : ["", `**${stops}**`];
 }
-
-/** The names a managed cloud's `renderWorkflow` takes for the variables it signs in with. */
-type ManagedCloudVariableInput =
-  | "roleArnVar"
-  | "clientIdVar"
-  | "tenantIdVar"
-  | "subscriptionIdVar"
-  | "wifProviderVar"
-  | "deployServiceAccountVar"
-  | "projectIdVar";
-
-export interface ManagedCloudVariable {
-  /** The field of `renderWorkflow`'s input that takes the name. */
-  readonly input: ManagedCloudVariableInput;
-  readonly name: string;
-  /** Where its value comes from. */
-  readonly source: string;
-}
-
-/**
- * GitHub Actions repository variables each managed-cloud deploy workflow reads for OIDC sign-in,
- * as the first app's prod names them, and where each value comes from. OpsCrew does not write them
- * to GitHub automatically yet, so managed-cloud pull requests tell the user to add them before
- * merging.
- */
-const MANAGED_CLOUD_VARIABLES: Record<ManagedCloudProvider, readonly ManagedCloudVariable[]> = {
-  aws: [
-    {
-      input: "roleArnVar",
-      name: "OPSCREW_AWS_DEPLOY_ROLE_ARN",
-      source: "infrastructure output `deploy_role_arn`",
-    },
-  ],
-  azure: [
-    {
-      input: "clientIdVar",
-      name: "AZURE_CLIENT_ID",
-      source: "infrastructure output `deploy_client_id`",
-    },
-    { input: "tenantIdVar", name: "AZURE_TENANT_ID", source: "your Azure tenant ID" },
-    {
-      input: "subscriptionIdVar",
-      name: "AZURE_SUBSCRIPTION_ID",
-      source: "your Azure subscription ID",
-    },
-  ],
-  gcp: [
-    {
-      input: "wifProviderVar",
-      name: "GCP_WIF_PROVIDER",
-      source: "infrastructure output `wif_provider`",
-    },
-    {
-      input: "deployServiceAccountVar",
-      name: "GCP_DEPLOY_SERVICE_ACCOUNT",
-      source: "infrastructure output `deploy_service_account`",
-    },
-    { input: "projectIdVar", name: "GCP_PROJECT_ID", source: "your Google Cloud project ID" },
-  ],
-};
 
 /**
  * The variables `plan`'s deploy workflow signs in with: under their usual names for the first

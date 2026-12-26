@@ -10,6 +10,7 @@ import { sealSecret } from "@opscrew/connector-github";
 import type { RunReportSecret } from "@opscrew/contracts";
 import { type ProjectPaths, stripBom, validateSealedKeyPair, writeFileAtomic } from "@opscrew/core";
 import { isCloudTarget } from "@opscrew/plan-schema";
+import { SHARED_SERVER_SECRET } from "../apps/secret-names";
 import { refusedBeforeChange } from "../previews/host";
 import { sinceStoppedApply } from "../provision/takeover";
 import { hostKeyFingerprint } from "../shared/wait";
@@ -20,8 +21,7 @@ import { isOutsideRepository } from "./outside-repository";
 
 export { type SharedServerFacts, SharedServerFactsSchema } from "./facts-schema";
 
-/** The name of the secret the sealed facts are stored as, and of the variable a run reads. */
-export const SHARED_SERVER_SECRET = "OPSCREW_SHARED_SERVER";
+export { SHARED_SERVER_SECRET };
 
 /** Facts as {@link readFacts} read them, with the host key's fingerprint computed from its key. */
 export interface ReadFacts {

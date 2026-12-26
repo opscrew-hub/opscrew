@@ -2566,7 +2566,8 @@ function localDeploy(plan: DeployPlan, upload: Upload): Deploy {
  * a runner machine), the connection: the host, the SSH key, the known hosts and in tunnel mode the
  * Access service token. The server's and the local runner deploy on their own machine, so they
  * need no connection secret. With extra servers, each one's {@link serverDeploySecrets} (only its
- * known hosts once public SSH is closed), and the SSH key also for a deploy in place.
+ * known hosts once public SSH is closed), and the SSH key also for a deploy in place. With copies on
+ * servers created on demand, their env files ({@link createdEnvFiles}).
  *
  * For a server-less target, the app's variables one by one ({@link siteEnvSecret}) and the
  * previous values a rotation keeps beside its generated secrets (`previousValueVariables`), which the
@@ -2626,8 +2627,9 @@ export function deploySecretNamesFor(plan: DeployPlan): string[] {
   });
   if (extra.length > 0 && deploysInPlace(plan)) extra.unshift(DEPLOY_SECRETS.sshKey);
   if (linuxGsmOf(plan) !== undefined) {
-    // The game's login (app.env) whenever it has a service, each service's env file for its own
-    // server's step, and the off-server copy's key for any server that holds data (093).
+    // The game's login (app.env) whenever it has a service, with a PostgreSQL's own logins the
+    // release's and beside its pooler the workers' (the upload reads both), each service's env file
+    // for its own server's step, and the off-server copy's key for any server that holds data (093).
     const offsite = [APP_SERVER, ...servers.map((server) => server.name)].flatMap((server) =>
       offsiteEnvFiles(plan, server).map((env) => env.secret),
     );
@@ -2635,6 +2637,8 @@ export function deploySecretNamesFor(plan: DeployPlan): string[] {
       ...connection,
       ...extra,
       ...(hasSupportingServices(plan) || hasRemoteServices(plan) ? [DEPLOY_SECRETS.appEnv] : []),
+      ...(hasReleaseDbEnv(plan) ? [RELEASE_DB_ENV.secret] : []),
+      ...(hasWorkerDbEnv(plan) ? [WORKER_DB_ENV.secret] : []),
       ...(nativeRconVariable(plan) === undefined ? [] : [GAME_RCON_PASSWORD_SECRET]),
       ...enabledServices(plan).map(({ name }) => serviceEnvSecret(name)),
       ...new Set(offsite),
@@ -2660,6 +2664,7 @@ export function deploySecretNamesFor(plan: DeployPlan): string[] {
     ...(hasReleaseDbEnv(plan) ? [RELEASE_DB_ENV.secret] : []),
     ...(hasWorkerDbEnv(plan) ? [WORKER_DB_ENV.secret] : []),
     ...copyEnvSecrets,
+    ...createdEnvFiles(plan).map(({ secret }) => secret),
     ...enabledServices(plan).map(({ name }) => serviceEnvSecret(name)),
     ...(snapshotOffsiteOf(plan) !== undefined ? [OFFSITE_ENV_SECRET] : []),
     ...(tunnel ? [] : [DEPLOY_SECRETS.originTls]),

@@ -7,9 +7,8 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { ManagedCloudProviderId } from "@opscrew/contracts";
 import { fakeSecret } from "@opscrew/core/testing";
-import { type DeployPlan, readArtifact, writeArtifact } from "@opscrew/plan-schema";
+import { type DeployPlan, readArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
-import { appPaths } from "./apps/list";
 import { runDesign } from "./design/run";
 import { readLogs } from "./logs";
 import { deploySetupPullRequestBody } from "./provision/publish";
@@ -21,7 +20,6 @@ import {
   managedCloudProject,
   provisionManagedCloud,
   type ScriptedApprovalHandler,
-  type TestPhaseDeps,
   withAppSecret,
 } from "./testing";
 
@@ -124,13 +122,6 @@ describe("provision on Google Cloud with another project than the terminal's", (
   });
 });
 
-/** A further app's own record, as `opscrew app add` leaves it. */
-async function recordApp({ paths }: Pick<TestPhaseDeps, "paths">): Promise<void> {
-  if (paths.app === undefined) return;
-  const record = join(appPaths(paths, paths.app).artefactsDir, "app.yaml");
-  await writeArtifact("app", record, { schemaVersion: 1, dir: paths.app });
-}
-
 /** The variables GitHub Actions signs in with, for the first app's prod. */
 const VARIABLES: Record<ManagedCloudProviderId, readonly string[]> = {
   aws: ["OPSCREW_AWS_DEPLOY_ROLE_ARN"],
@@ -153,7 +144,6 @@ describe.each(MANAGED_CLOUDS)(
       for (const { of, prefix } of others) {
         const own = outputs(prefix.toLowerCase().replaceAll("_", "-"));
         const made = await managedCloudProject(id, { ...of, root, outputs: own, deployed: false });
-        await recordApp(made.deps);
         all.push({ project: made, prefix });
       }
       for (const { project, prefix } of all) {
@@ -184,7 +174,6 @@ describe.each(MANAGED_CLOUDS)("an app %s runs since before its plan had a key", 
       deployed: false,
       edit: ({ app: { key: _key, ...app }, ...plan }) => ({ ...plan, app }),
     });
-    await recordApp(deps);
     await runProvision(deps, { services, push: false });
     const plan = await readArtifact("plan", deps.paths.files.plan);
     expect(plan.app.key).toBe("worker");
@@ -305,7 +294,6 @@ describe.each(MANAGED_CLOUDS)("a second environment or app on %s", (id) => {
         return { ...plan, app: { ...app, name: "shop-worker" } };
       },
     });
-    await recordApp(deps);
     const { plan } = await runDesign(deps, { optionId: `${id}-balanced` });
     expect(plan.app).toMatchObject({ name: "shop-worker", key: "worker" });
   });

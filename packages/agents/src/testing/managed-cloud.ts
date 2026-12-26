@@ -24,6 +24,7 @@ import {
   type Requirements,
   writeArtifact,
 } from "@opscrew/plan-schema";
+import { appPaths } from "../apps/list";
 import { runAwsDesign } from "../aws/design";
 import { loadAwsPlugin } from "../aws/loader";
 import { runAwsProvision } from "../aws/provision";
@@ -420,6 +421,12 @@ export async function managedCloudProject(
     ...rest
   } = options;
   const deps = await createTestPhaseDeps(rest);
+  const { app } = deps.paths;
+  if (app !== undefined) {
+    // A further app's own record, as `opscrew app add` leaves it.
+    const record = join(appPaths(deps.paths, app).artefactsDir, "app.yaml");
+    await writeArtifact("app", record, { schemaVersion: 1, dir: app });
+  }
   await writeArtifact("architecture", deps.paths.files.architecture, {
     ...ARCHITECTURE,
     facts: { ...ARCHITECTURE.facts, ...facts },
