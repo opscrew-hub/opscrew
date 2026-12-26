@@ -16,6 +16,7 @@ import {
   opscrew,
   provisionCommand,
   run,
+  SSH_KEEP_ALIVE,
   secret,
 } from "../workflow/shared";
 import {
@@ -210,7 +211,7 @@ function deployScript(
     "FOLDER=$(printf '%b' \"$(printf '%s' \"${rest#*/}\" | sed 's/%\\([0-9A-Fa-f][0-9A-Fa-f]\\)/\\\\x\\1/g')\")",
     "# Runs the batch on its standard input on the host, with that key and host key only.",
     "on_host() {",
-    '  sftp -b - -o BatchMode=yes -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=\\"$work/known_hosts\\"" -o IdentitiesOnly=yes -i "$work/key" "$login"',
+    `  sftp -b - ${SSH_KEEP_ALIVE} -o BatchMode=yes -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=\\"$work/known_hosts\\"" -o IdentitiesOnly=yes -i "$work/key" "$login"`,
     "}",
     "# $1 in double quotes for a batch line, its \\ and \" escaped (sftp's own quoting).",
     "q() {",

@@ -34,6 +34,7 @@ import {
   githubEnvironment,
   healthPath,
   runnerLabel,
+  SSH_KEEP_ALIVE,
   selfHosted,
 } from "../workflow/shared";
 import { snapshotParts } from "../workflow/snapshots";
@@ -591,7 +592,7 @@ function workflow(
           '(umask 077; printf \'%s\\n\' "$UNLOCK_SSH_KEY" > "$dir/key")',
           'node -e \'const fs=require("node:fs");const list=JSON.parse(process.env.SERVER||"[]");const e=list.find((x)=>x.id==="app");if(!e)process.exit(1);fs.writeFileSync(process.argv[1],e.knownHosts.trim()+"\\n",{mode:0o600});fs.writeFileSync(process.argv[2],`${e.host}\\n${e.port}\\n${e.user}\\n`,{mode:0o600});\' "$dir/known_hosts" "$dir/reach"',
           '{ IFS= read -r host; IFS= read -r port; IFS= read -r user; } < "$dir/reach"',
-          'printf \'%s\\n\' "$DATA_KEY" | ssh -i "$dir/key" -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$dir/known_hosts" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=20 -p "$port" "${user}@${host}" unlock',
+          `printf '%s\\n' "$DATA_KEY" | ssh -i "$dir/key" ${SSH_KEEP_ALIVE} -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$dir/known_hosts" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=20 -p "$port" "\${user}@\${host}" unlock`,
         ];
     lines.push(
       "",

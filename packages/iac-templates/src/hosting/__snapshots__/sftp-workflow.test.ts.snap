@@ -178,7 +178,7 @@ jobs:
           FOLDER=$(printf '%b' "$(printf '%s' "\${rest#*/}" | sed 's/%\\([0-9A-Fa-f][0-9A-Fa-f]\\)/\\\\x\\1/g')")
           # Runs the batch on its standard input on the host, with that key and host key only.
           on_host() {
-            sftp -b - -o BatchMode=yes -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=\\"$work/known_hosts\\"" -o IdentitiesOnly=yes -i "$work/key" "$login"
+            sftp -b - -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -o BatchMode=yes -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=\\"$work/known_hosts\\"" -o IdentitiesOnly=yes -i "$work/key" "$login"
           }
           # $1 in double quotes for a batch line, its \\ and " escaped (sftp's own quoting).
           q() {
@@ -537,7 +537,7 @@ jobs:
           FOLDER=$(printf '%b' "$(printf '%s' "\${rest#*/}" | sed 's/%\\([0-9A-Fa-f][0-9A-Fa-f]\\)/\\\\x\\1/g')")
           # Runs the batch on its standard input on the host, with that key and host key only.
           on_host() {
-            sftp -b - -o BatchMode=yes -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=\\"$work/known_hosts\\"" -o IdentitiesOnly=yes -i "$work/key" "$login"
+            sftp -b - -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -o BatchMode=yes -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=\\"$work/known_hosts\\"" -o IdentitiesOnly=yes -i "$work/key" "$login"
           }
           # $1 in double quotes for a batch line, its \\ and " escaped (sftp's own quoting).
           q() {

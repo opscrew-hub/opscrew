@@ -6,7 +6,7 @@
 import type { HostingFacts, HostingFiles, HostingPanel } from "@opscrew/contracts";
 import { OpsCrewError, sha256Hex } from "@opscrew/core";
 import {
-  AGENT_SH,
+  agentScript,
   healthPath,
   hostingKeptFolders,
   releaseBranch,
@@ -553,7 +553,7 @@ export function removedByUser(record: HostingRecord | undefined): string[] {
 /** The agent's own files: the agent, its first settings and GitHub's host keys. */
 export function agentContents(settings: string, knownHosts: readonly string[]): FileContents {
   return new Map([
-    ["agent.sh", AGENT_SH],
+    ["agent.sh", agentScript(settings)],
     ["settings.sh", settings],
     ["keys/known_hosts", `${knownHosts.join("\n")}\n`],
   ]);

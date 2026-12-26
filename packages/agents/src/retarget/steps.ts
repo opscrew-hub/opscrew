@@ -72,6 +72,7 @@ import {
 } from "../shared";
 import { requireBasicAuthSecret } from "../shared/app-secrets";
 import { readableDeployPause, requireDeploysRun } from "../shared/deploy-pause";
+import { deployWaitMs } from "../shared/deploy-run";
 import { codeOf, hintOf, reasonOf } from "../shared/errors";
 import { moveProvider } from "../shared/vps-target";
 import { readWorkflowScripts } from "../shared/workflow-scripts";
@@ -114,8 +115,6 @@ import {
 } from "./texts";
 import type { RetargetGitHubApi, RetargetOptions, RetargetResult } from "./types";
 import { copiesData, stepBefore } from "./window";
-
-const WORKFLOW_WAIT_MS = 30 * 60_000;
 
 /**
  * A non-interactive run stopped before an apply: the plan's hash and the command that applies it,
@@ -1050,8 +1049,6 @@ export interface DispatchDeployWorkflowInput {
   };
   readonly plan: DeployPlan;
   readonly how: DeployRun;
-  /** How long the run may take (default 30 minutes). */
-  readonly timeoutMs?: number | undefined;
   /** Audit phase (default `"retarget"`). */
   readonly phase?: PhaseName | undefined;
   /** Command named in failure hint when dispatch/wait fails (default `RUN_COMMAND`). */
@@ -1117,7 +1114,7 @@ export async function dispatchAndWaitDeployWorkflow(
       workflowFile,
       ref: branch,
       runId,
-      timeoutMs: input.timeoutMs ?? WORKFLOW_WAIT_MS,
+      timeoutMs: deployWaitMs(plan),
       // In the maintenance window the app is offline while a reviewer is awaited.
       onWaiting: (url: string) =>
         deps.reporter.info(

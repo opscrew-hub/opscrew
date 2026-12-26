@@ -191,8 +191,12 @@ describe("the deploy job with extra servers", () => {
       return { data: run(DATA), box: run(BOX) };
     };
     const { data, box } = withPorts({ "box-2": 2222, data: 22 });
-    expect(box).toContain("-o ConnectTimeout=20 -o Port=2222 -o ServerAliveInterval=30)");
-    expect(data).toContain("-o ConnectTimeout=20 -o ServerAliveInterval=30)");
+    expect(box).toContain(
+      "-o ConnectTimeout=20 -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -o Port=2222)",
+    );
+    expect(data).toContain(
+      "-o ConnectTimeout=20 -o ServerAliveInterval=30 -o ServerAliveCountMax=10)",
+    );
     expect(() => withPorts({ "box-2": 70000 })).toThrow(/not a whole number between 1 and 65535/);
   });
 
@@ -521,7 +525,7 @@ describe("a PostgreSQL standby on the app's servers (057, T5711)", () => {
         expect([...at].sort((a, b) => a - b)).toEqual(at);
         expect(at[2]).toBeLessThan(script.indexOf("docker compose"));
         // The connection of a step that waits shows whether it still lives.
-        expect(run).toMatch(/ssh_opts=\(.* -o ServerAliveInterval=30\)/);
+        expect(run).toMatch(/ssh_opts=\(.* -o ServerAliveInterval=30 -o ServerAliveCountMax=10\)/);
         expect(script).not.toMatch(/sh \.\/snapshot\.sh/);
       }
     }

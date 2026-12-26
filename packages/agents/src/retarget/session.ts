@@ -268,7 +268,8 @@ export async function readDeployKey(deps: PhaseDeps, command: string): Promise<D
 
 /**
  * The deploy user's shell on `host`:`port`: the injected one, else SSH with the deploy key and
- * the pinned host keys.
+ * the pinned host keys, kept alive while a command prints nothing for long (the release command, a
+ * database restore).
  */
 export function remoteFor(
   deps: Pick<PhaseDeps, "paths" | "runner">,
@@ -285,6 +286,7 @@ export function remoteFor(
       keyFile,
       knownHostsFile: deps.paths.files.knownHosts,
       runner: deps.runner,
+      keepAliveSeconds: 15,
     })
   );
 }
