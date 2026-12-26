@@ -163,6 +163,7 @@ export {
 export type {
   CloudflareApi,
   GitHubApi,
+  LaterPlan,
   MailServerOutcome,
   OwnServerServices,
   ProvisionOptions,

@@ -472,7 +472,7 @@ describe("opscrew provision --plan-only with several servers", () => {
       await runInfraCommand(ctx, "provision", { planOnly: true }, async () => ({
         applied: false,
         outputs: {},
-        planHash: "1".repeat(64),
+        dnsRecordsPlanHash: "1".repeat(64),
         ...(later === undefined ? {} : { later }),
       }));
       const { output } = ctx;
