@@ -174,7 +174,10 @@ const PRELUDE = [
  * looks for a file, `certbot` gets the certificate (fails with CERTBOT_FAIL, and the first time
  * with another certbot's lock with CERTBOT_LOCKED), `sh` runs its script there. `logs` prints a
  * `copy-line` naming the container on each stream. The first call with KILL_AT in it only ends the
- * script that made it, with the signal KILL_WITH (TERM by default).
+ * script that made it, with the signal KILL_WITH (TERM by default). The first call with CLOSE_AT in
+ * it ends the reader of the script's output ({@link runLost}), as a lost connection does; with
+ * CLOSE_AT, `compose up`, `start` and `stop` also write what they do, and a write that fails ends
+ * them: `up` and `start` before they start anything, `stop` once its containers stopped.
  */
 const FAKE_DOCKER = [
   "#!/usr/bin/env bash",
@@ -194,6 +197,12 @@ const FAKE_DOCKER = [
   'touch "$state" "$processes" "$WORK/failing"',
   // Ends the script that calls it, with the signal KILL_WITH, at the first call with KILL_AT in it.
   'if [[ -n "${KILL_AT:-}" && "$project $*" == *"$KILL_AT"* && ! -f "$WORK/killed" ]]; then touch "$WORK/killed"; kill -s "${KILL_WITH:-TERM}" "$PPID"; exit 0; fi',
+  'if [[ -n "${CLOSE_AT:-}" && "$project $*" == *"$CLOSE_AT"* && -f "$WORK/reader" ]]; then',
+  '  reader="$(cat "$WORK/reader")"; rm "$WORK/reader"; kill "$reader"',
+  '  for _ in $(seq 100); do kill -0 "$reader" 2> /dev/null || break; /bin/sleep 0.05; done',
+  "fi",
+  'say() { [[ -z "${CLOSE_AT:-}" ]] || echo " Container $project" >&2 || exit 1; }',
+  'case "$1 $2" in "compose up" | "compose start") say ;; esac',
   'image_now() { echo "${APP_IMAGE:-$(sed -n "s/^APP_IMAGE=//p" .env)}"; }',
   'next_id() { local n; n="$(cat "$WORK/next" 2>/dev/null || echo 1)"; echo $(( n + 1 )) > "$WORK/next"; echo "$n"; }',
   "start_one() {",
@@ -247,7 +256,8 @@ const FAKE_DOCKER = [
   '    for arg in "${@:3}"; do',
   '      awk -v s="$arg" \'{ if ($2 == s) $4 = "exited"; print }\' "$processes" > "$processes.tmp"',
   '      mv "$processes.tmp" "$processes"',
-  "    done ;;",
+  "    done",
+  "    say ;;",
   // Without a service it starts them all, as Compose does.
   '  "compose start")',
   '    awk -v all="$#" -v s=" ${*:3} " \'{ if (all == 2 || index(s, " " $2 " ")) $4 = "running"; print }\' "$processes" > "$processes.tmp"',
@@ -400,6 +410,38 @@ function run(script: string, env: Record<string, string | undefined> = {}, app =
   });
   return { status: result.status, output: `${result.stdout}${result.stderr}` };
 }
+
+/**
+ * Runs `script` as sshd does for a pipeline's `ssh … sh -s -- <image> deploy`, on `shell`, with its
+ * output in a pipe whose reader the fake `docker` ends at its first call with CLOSE_AT in it. Returns
+ * what was read until then.
+ */
+function runLost(shell: string, script: string, env: Record<string, string>): string {
+  writeFileSync(join(work, "sent.sh"), `${script.replaceAll("/srv/", `${work}/srv/`)}\n`);
+  const lines = [
+    'export PATH="$WORK/bin:$PATH"',
+    'rm -f "$WORK/said.pipe"; mkfifo "$WORK/said.pipe"',
+    'cat "$WORK/said.pipe" > "$WORK/said" &',
+    'echo "$!" > "$WORK/reader"',
+    `${shell} -s -- "$IMAGE" deploy < "$WORK/sent.sh" > "$WORK/said.pipe" 2>&1`,
+  ];
+  spawnSync("bash", ["-c", lines.join("\n")], {
+    cwd: work,
+    env: { ...process.env, WORK: work, IMAGE: NEW, PROCESSES: "worker beat cron", ...env },
+    encoding: "utf8",
+    timeout: 60_000,
+  });
+  expect(existsSync(join(work, "reader")), "the reader ended").toBe(false);
+  return file("said");
+}
+
+/** The servers' shells: Debian's and Ubuntu's, and Alpine's. CI has both; elsewhere those there are. */
+const SERVER_SHELLS = ["dash", "busybox sh"].filter(
+  (shell) =>
+    process.env.CI !== undefined ||
+    (process.platform === "linux" &&
+      spawnSync("sh", ["-c", `${shell} -c true`], { stdio: "ignore" }).status === 0),
+);
 
 /** `p`'s files in opscrew/runtime as provision renders them, the edge's stamped `version`. */
 function runtimeFiles(p: DeployPlan, version = EDGE_VERSION): Record<string, string> {
@@ -1736,6 +1778,34 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
         expect(processImages()).toEqual(all(NEW));
         expect(processStatus()).toEqual(RUNNING);
         expect(read(MARKER)).toBeUndefined();
+      });
+
+      describe.each(SERVER_SHELLS)("with the connection lost, on %s", (shell) => {
+        it("starts the same containers again when it is lost while they stop", () => {
+          before();
+          runLost(shell, script as string, { CLOSE_AT: "compose stop worker beat cron" });
+          expect(dockerCalls()).toContain("docker compose start worker beat cron");
+          expect(read(".env")).toBe(`APP_IMAGE=${OLD}`);
+          expect(containers()).toEqual([OLD]);
+          expect(processImages()).toEqual(all(OLD));
+          expect(processStatus()).toEqual(RUNNING);
+          expect(read(MARKER)).toBeUndefined();
+        });
+
+        it.each([
+          ["the new web starts", START_WEB, {}, [NEW]],
+          ["the new web is checked", DEPLOY_WEB, {}, [NEW]],
+          ["the new web fails its check", DEPLOY_WEB, { UNHEALTHY: NEW }, []],
+        ])("starts them on the new version when it is lost while %s", (_what, at, env, web) => {
+          before();
+          const CLOSE_AT = at.replace("docker ", "");
+          runLost(shell, script as string, { CLOSE_AT, ...env });
+          expect(read(".env")).toBe(`APP_IMAGE=${NEW}`);
+          expect(containers()).toEqual(web);
+          expect(processImages()).toEqual(all(NEW));
+          expect(processStatus()).toEqual(RUNNING);
+          expect(read(MARKER)).toBeUndefined();
+        });
       });
 
       it("promises no earlier version when a new worker fails, and says nothing when all runs", () => {

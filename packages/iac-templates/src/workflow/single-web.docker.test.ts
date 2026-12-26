@@ -13,7 +13,9 @@
  *
  * A second app also runs a worker, which holds a lock on the same volume that each new web needs at
  * its start, as an app that upgrades its own files does: the old worker stops before the new web
- * starts, and comes back after the old web when a deploy fails.
+ * starts, and comes back after the old web when a deploy fails. Where no rollback step runs (GitLab,
+ * Bitbucket, Azure Pipelines), it also comes back when the deploy's connection is lost, before the
+ * switch and after it.
  *
  * Runs only with `OPSCREW_DOCKER_TESTS=1` and a running Docker daemon. Cleans up every container,
  * volume, network, image and temp folder it creates.
@@ -42,6 +44,7 @@ if (reason) console.warn(`[iac-templates] skipping the app.single test on Docker
 const RUN = randomBytes(3).toString("hex");
 const APP = `single${RUN}`;
 const JOBS_APP = `singlejobs${RUN}`;
+const LOST_APP = `singlelost${RUN}`;
 const TEST_EDGE_PROJECT = `opscrew-single-edge-${RUN}`;
 const IMAGE_V1 = `opscrew-single-v1-${RUN}:v1`;
 const IMAGE_V2 = `opscrew-single-v2-${RUN}:v2`;
@@ -182,7 +185,7 @@ function readVolumeFile(volume: string, file: string): string | undefined {
 }
 
 afterAll(() => {
-  for (const project of [APP, JOBS_APP, TEST_EDGE_PROJECT]) {
+  for (const project of [APP, JOBS_APP, LOST_APP, TEST_EDGE_PROJECT]) {
     for (const [kind, list] of [
       ["rm", ["ps", "-aq"]],
       ["volume", ["volume", "ls", "-q"]],
@@ -261,6 +264,11 @@ function serverOf(plan: DeployPlan) {
   fakeBin(workDir, {
     docker: [
       "#!/bin/sh",
+      // The connection is lost at the first call with CLOSE_AT in it: the output's reader ends.
+      'case "$*" in *"${CLOSE_AT:-no reader}"*) if [ -f "$WORK/reader" ]; then',
+      '  reader="$(cat "$WORK/reader")"; rm "$WORK/reader"; kill "$reader"',
+      '  while kill -0 "$reader" 2> /dev/null; do sleep 0.1; done',
+      "fi ;; esac",
       'if [ "$1" = compose ] && [ "$2" = pull ]; then exit 0; fi',
       'if [ "$1" = logout ]; then exit 0; fi',
       'if [ "$1" = compose ] && [ "$2" = -p ] && [ "$3" = opscrew-edge ]; then',
@@ -389,5 +397,44 @@ describe.skipIf(Boolean(reason))("app.single recreate and rollback on Docker (#6
     expect(lines("busy.log")).toBeUndefined();
     expect(lines("jobs.log")).toEqual(["START v1", "STOP v1", "START v2", "STOP v2", "START v2"]);
     expect(existsSync(join(appDir, ".processes.stopped"))).toBe(false);
+  }, 300_000);
+
+  it("starts the worker again when the connection is lost and no rollback step runs", () => {
+    const plan = singleWebPlan(LOST_APP, [
+      { name: "worker", command: "/worker.sh", source: "user", stopGraceSeconds: 20 },
+    ]);
+    const { appDir, env, healthAnswer, runningImage } = serverOf(plan);
+    const script = switchCommands(plan, [], undefined, { noRollbackStep: true });
+    const first = runSh(script, [IMAGE_V1], env);
+    expect(first.status, first.output).toBe(0);
+
+    writeFileSync(join(env.WORK, "sent.sh"), `${script.join("\n")}\n`);
+    const lose = (CLOSE_AT: string) => {
+      const lines = [
+        'export PATH="$WORK/bin:$PATH"',
+        'rm -f "$WORK/said.pipe"; mkfifo "$WORK/said.pipe"',
+        'cat "$WORK/said.pipe" > "$WORK/said" &',
+        'echo "$!" > "$WORK/reader"',
+        'sh -s -- "$IMAGE" < "$WORK/sent.sh" > "$WORK/said.pipe" 2>&1',
+      ];
+      const lost = spawnSync("bash", ["-c", lines.join("\n")], {
+        env: { ...process.env, ...env, CLOSE_AT, IMAGE: IMAGE_V2 },
+        encoding: "utf8",
+      });
+      expect(lost.status).not.toBe(0);
+      expect(existsSync(join(env.WORK, "reader")), "the connection was lost").toBe(false);
+      expect(existsSync(join(appDir, ".processes.stopped"))).toBe(false);
+    };
+
+    // While the worker stops: both containers of the version before run.
+    lose("compose stop worker");
+    expect(runningImage()).toBe(IMAGE_V1);
+    expect(runningImage("worker")).toBe(IMAGE_V1);
+
+    // While the new web is checked, so after the switch: both on the new version.
+    lose("kamal-proxy deploy");
+    expect(runningImage()).toBe(IMAGE_V2);
+    expect(healthAnswer()).toBe("v2");
+    expect(runningImage("worker")).toBe(IMAGE_V2);
   }, 300_000);
 });

@@ -359,11 +359,18 @@ with tempfile.TemporaryDirectory(dir="/run") as config:
 
     def give_up(problem${processes === undefined ? "" : ', container="opscrew-app-1"'}):
         """Starts the version before this one again, and says whether it runs."""
-        with open(FAILED, "w") as log:
+${
+  stopsFirst
+    ? `        if container is not None:
+            with open(FAILED, "w") as log:
+                subprocess.run(["docker", "logs", "--tail", "200", container], stdout=log, stderr=log)
+`
+    : `        with open(FAILED, "w") as log:
             subprocess.run(
-                ["docker", "logs", "--tail", "200", ${processes === undefined ? '"opscrew-app-1"' : stopsFirst ? 'container or "opscrew-app-1"' : "container"}], stdout=log, stderr=log
+                ["docker", "logs", "--tail", "200", ${processes === undefined ? '"opscrew-app-1"' : "container"}], stdout=log, stderr=log
             )
-        said = (
+`
+}        said = (
             "The new version didn't start. "
             + problem
             + ${stopsFirst ? '("" if container is None else ' : ""}f" What it logged is on the server: in the Azure portal, open the server's Run command, and run \`cat {FAILED}\` with RunShellScript."${stopsFirst ? ")" : ""}

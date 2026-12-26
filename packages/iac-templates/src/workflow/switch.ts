@@ -1222,9 +1222,11 @@ function restoreProcesses(
   stoppedFirst = false,
 ): string[] {
   if (services.length === 0) return [];
+  // In `processes_back`, which has {@link QUIETLY}.
+  const quiet = stoppedFirst ? "quietly " : "";
   if (closes) {
     return whileClosed(
-      [`docker compose up --no-start --no-deps ${services.join(" ")}`],
+      [`${quiet}docker compose up --no-start --no-deps ${services.join(" ")}`],
       restoreProcesses(services, scaled, false, stoppedFirst),
     );
   }
@@ -1237,9 +1239,9 @@ function restoreProcesses(
     `for service in ${services.join(" ")}; do`,
     ...(scaled
       ? [
-          '  if idle_worker "$service"; then park_worker "$service"; continue; fi',
+          `  if idle_worker "$service"; then ${quiet}park_worker "$service"; continue; fi`,
           `  if grep -qxF "$service" ${IDLE_PROCESSES} 2> /dev/null; then`,
-          `    if ${ran}; then up="$up $service"; else park_worker "$service"; fi`,
+          `    if ${ran}; then up="$up $service"; else ${quiet}park_worker "$service"; fi`,
           "    continue",
           "  fi",
         ]
@@ -1248,15 +1250,15 @@ function restoreProcesses(
     "done",
     ...(stoppedFirst
       ? [
-          'if [ -n "$up" ] && ! docker compose up -d --no-deps $up; then',
-          `  echo ${shellQuote(PROCESSES_LEFT)} >&2`,
+          'if [ -n "$up" ] && ! quietly docker compose up -d --no-deps $up; then',
           // Once is enough: the EXIT trap doesn't try again, and the next deploy does.
           "  _processes=later",
+          `  (echo ${shellQuote(PROCESSES_LEFT)}) >&2 || true`,
           "  return 1",
           "fi",
         ]
       : ['if [ -n "$up" ]; then docker compose up -d --no-deps $up; fi']),
-    'if [ -n "$stop" ]; then docker compose stop $stop; fi',
+    `if [ -n "$stop" ]; then ${quiet}docker compose stop $stop; fi`,
   ];
 }
 
@@ -1358,6 +1360,22 @@ const WEB_SWITCHED = "#switched";
 /** The start script's line right before the switch point ({@link WEB_SWITCHED}). */
 const MARK_SWITCH = `if [ -f ${STOPPED_PROCESSES} ]; then echo ${shellQuote(WEB_SWITCHED)} >> ${STOPPED_PROCESSES}; fi`;
 
+/**
+ * The sh function `quietly <command>`: runs it with its output kept in a variable, and only then
+ * prints that, in a subshell. When the SSH connection of a cancelled job is gone, the script's
+ * output is a pipe nobody reads: the first write to it ends whatever writes, Docker Compose before
+ * it starts anything and this shell in the middle of its EXIT trap. So nothing `processes_back`
+ * runs writes to the script's own output, and what it says ends only a subshell.
+ */
+const QUIETLY = [
+  "quietly() {",
+  "  _rc=0",
+  '  _said="$("$@" 2>&1)" || _rc=$?',
+  `  if [ -n "$_said" ]; then (printf '%s\\n' "$_said") >&2 || true; fi`,
+  '  return "$_rc"',
+  "}",
+];
+
 /** Printed when the workers and cron of {@link STOPPED_PROCESSES} could not start; the file stays. */
 const PROCESSES_LEFT =
   "::warning::The workers and cron that OpsCrew stopped for the switch did not start again. Run the deploy again, which starts them.";
@@ -1383,9 +1401,9 @@ function webAfterFailure(plan: DeployPlan): string[] {
   const { name } = plan.app;
   return [
     'if [ -n "$(docker compose ps -q app)" ]; then',
-    `  echo ${shellQuote(`::warning::The switch to the new version of ${name} did not finish, and OpsCrew does not put the earlier version back on this CI host. The web process runs and stays as it is, and the workers and cron that ran before start beside it. ${back}`)} >&2`,
+    `  echo ${shellQuote(`::warning::The switch to the new version of ${name} did not finish, and OpsCrew does not put the earlier version back on this CI host. The web process runs and stays as it is. ${back}`)}`,
     "else",
-    `  echo ${shellQuote(`::error::${name} is down: its web process does not run, and OpsCrew does not put the earlier version back on this CI host. Only the workers and cron that ran before start again, on the new version. ${back}`)} >&2`,
+    `  echo ${shellQuote(`::error::${name} is down: its web process does not run, and OpsCrew does not put the earlier version back on this CI host. ${back}`)}`,
     "fi",
   ];
 }
@@ -1396,7 +1414,8 @@ function webAfterFailure(plan: DeployPlan): string[] {
  * containers; from then on they get the version `.env` names, as the web. `$_processes` can say
  * otherwise: `later` leaves them to the rollback script, `stay` also says what became of the web
  * ({@link webAfterFailure}), and `restore` runs `restore`, the rollback script's lines for the
- * version it goes back to. The file goes only once they run.
+ * version it goes back to. The file goes only once they run. A script whose connection is lost ends
+ * here too, so everything runs before anything is printed ({@link QUIETLY}).
  */
 function processesBack(
   plan: DeployPlan,
@@ -1404,6 +1423,7 @@ function processesBack(
   o: { restore?: readonly string[]; stays?: boolean } = {},
 ): string[] {
   return [
+    ...QUIETLY,
     "_processes=start",
     "processes_back() {",
     `  if [ ! -f ${STOPPED_PROCESSES} ] || [ "$_processes" = later ]; then return 0; fi`,
@@ -1417,13 +1437,8 @@ function processesBack(
           "  fi",
         ]),
     ...(closes ? [`  if ${closedTest()}; then rm -f ${STOPPED_PROCESSES}; return 0; fi`] : []),
-    ...(o.stays === true
-      ? [
-          '  if [ "$_processes" = stay ]; then',
-          ...webAfterFailure(plan).map((line) => `    ${line}`),
-          "  fi",
-        ]
-      : []),
+    // Cut off in the middle, some of them still run and only end now: they'd stop after the start.
+    `  if [ -n "\${_stopping:-}" ]; then quietly docker compose stop ${processServices(plan).join(" ")} || true; fi`,
     '  _back=""',
     `  for service in ${processServices(plan).join(" ")}; do`,
     `    if grep -qxF "$service" ${STOPPED_PROCESSES}; then _back="$_back $service"; fi`,
@@ -1434,9 +1449,28 @@ function processesBack(
     "    else",
     '      _back="docker compose start$_back"',
     "    fi",
-    `    if ! $_back >&2; then echo ${shellQuote(PROCESSES_LEFT)} >&2; return 0; fi`,
+    "    if quietly $_back; then",
+    `      rm -f ${STOPPED_PROCESSES}`,
+    ...(o.stays === true
+      ? [
+          '      if [ "$_processes" = stay ]; then (echo "The workers and cron that ran before run again, on the new version.") >&2 || true; fi',
+        ]
+      : []),
+    "    else",
+    `      (echo ${shellQuote(PROCESSES_LEFT)}) >&2 || true`,
+    "    fi",
+    "  else",
+    `    rm -f ${STOPPED_PROCESSES}`,
     "  fi",
-    `  rm -f ${STOPPED_PROCESSES}`,
+    ...(o.stays === true
+      ? [
+          '  if [ "$_processes" = stay ]; then',
+          "    (",
+          ...webAfterFailure(plan).map((line) => `      ${line}`),
+          "    ) >&2 || true",
+          "  fi",
+        ]
+      : []),
     "}",
   ];
 }
@@ -1450,8 +1484,8 @@ const START_LEFT_PROCESSES = [
   `if [ -f ${STOPPED_PROCESSES} ]; then`,
   '  _web="$(docker compose ps -q app)"',
   '  if [ -n "$_web" ]; then',
-  `    echo ${shellQuote("An earlier deploy was cut off while the workers and cron were stopped, so OpsCrew starts them again first.")}`,
   "    processes_back",
+  `    if [ ! -f ${STOPPED_PROCESSES} ]; then echo ${shellQuote("An earlier deploy was cut off while the workers and cron were stopped, so OpsCrew started them again first.")}; fi`,
   "  else",
   `    rm -f ${STOPPED_PROCESSES}`,
   "  fi",
@@ -1461,7 +1495,7 @@ const START_LEFT_PROCESSES = [
 /**
  * The lines right before the switch that stop the workers and cron ({@link stopsProcessesFirst}),
  * each with its usual time to finish a job. From here on, any end of the script runs `onExit`, which
- * has {@link PROCESSES_BACK}.
+ * has {@link PROCESSES_BACK}. `$_stopping` says there that the stop was cut off.
  */
 function stopProcesses(
   plan: DeployPlan,
@@ -1474,7 +1508,12 @@ function stopProcesses(
     ...record,
     `trap '${onExit.join("; ")}' EXIT`,
     ...EXIT_ON_SIGNALS,
-    `docker compose stop ${processServices(plan).join(" ")}`,
+    "_stopping=1",
+    `quietly docker compose stop ${processServices(plan).join(" ")}`,
+    "_stopping=",
+    // The last write before the switch: with the connection gone it ends the script here, and the
+    // same containers start again.
+    `echo ${shellQuote("The workers and cron stopped, so the web process can be replaced.")} >&2`,
   ];
 }
 
@@ -2261,6 +2300,11 @@ export interface SwitchHooks {
   installEdge?: boolean;
   /** The line that writes `$APP_IMAGE` to `.env`; by default the image alone. */
   writeEnv?: string;
+  /**
+   * `recreate` only: a lost connection doesn't cut the new copy's start short ({@link QUIETLY},
+   * which the script then has).
+   */
+  quiet?: boolean;
   /** `recreate` only: the lines right before kamal-proxy holds the requests. */
   beforeHold?: readonly string[];
   /** The lines once kamal-proxy sends the requests to the new copy. */
@@ -2403,7 +2447,7 @@ function switchLines(
       ...(hooks.beforeHold ?? []),
       ...holdRequests(plan, onExit),
       writeEnv,
-      "docker compose up -d --no-deps --remove-orphans app",
+      `${hooks.quiet === true ? "quietly " : ""}docker compose up -d --no-deps --remove-orphans app`,
       'new="$(docker compose ps -aq app)"',
       ...kamal,
       ...(hooks.installEdge === true
@@ -3706,11 +3750,16 @@ export function switchCommands(
     return switchApp(
       p,
       hosts,
-      ['keep_failed app "$new" health', `echo ${shellQuote(healthFailed(p))}`],
+      [
+        'keep_failed app "$new" health',
+        single
+          ? `(echo ${shellQuote(healthFailed(p))}) || true`
+          : `echo ${shellQuote(healthFailed(p))}`,
+      ],
       exitCommands(plan, o),
       {
         installEdge: true,
-        ...(single ? { beforeHold: stopFirst } : {}),
+        ...(single ? { beforeHold: stopFirst, quiet: true } : {}),
         writeEnv: single ? [MARK_SWITCH, writeEnv, leaveProcesses(stays)].join("\n") : writeEnv,
         ...(agent ? { switched: ["progress switch running"] } : {}),
       },
@@ -4392,15 +4441,21 @@ export function rollbackCommands(
   const writeEnv = writeEnvFor(plan, APP_SERVER, keepIds ? WRITE_ENV_WITH_IDS : WRITE_ENV);
   /** The switch to `$APP_IMAGE` by `p`'s strategy, then the workers and cron that ran. */
   const game = startGameAgent(plan);
+  const alsoFailed = `echo ${shellQuote("::error::The previous version did not pass its health check either.")}`;
   const back = (p: DeployPlan) => [
     ...switchApp(
       p,
       proxyHosts(plan, localhost),
-      [`echo ${shellQuote("::error::The previous version did not pass its health check either.")}`],
+      [single ? `(${alsoFailed}) || true` : alsoFailed],
       onExit,
       {
         writeEnv: single ? [writeEnv, "_processes=restore"].join("\n") : writeEnv,
-        ...(single ? { beforeHold: stopProcesses(p, onExit, recordBeforeBack(plan, scaled)) } : {}),
+        ...(single
+          ? {
+              beforeHold: stopProcesses(p, onExit, recordBeforeBack(plan, scaled)),
+              quiet: true,
+            }
+          : {}),
       },
     ),
     ...(single ? ["processes_back"] : restore),

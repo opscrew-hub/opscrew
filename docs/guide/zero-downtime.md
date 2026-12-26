@@ -147,9 +147,11 @@ each case only the workers and scheduled jobs that ran before start again:
 - **GitLab, Bitbucket and Azure Pipelines:** these pipelines have no rollback step, so the old
   version doesn't come back by itself. When the new web process fails its health check, it is
   removed and **the app is down**. When the job is cancelled, or a worker fails its check, the new
-  web process stays. Either way the workers and scheduled jobs start on the new version, and the
-  job's log says what runs and what is down. Fix the cause and push again, or start the rollback
-  pipeline with the digest of the image tagged `opscrew-<env>`, the last one that deployed.
+  web process stays. Either way the workers and scheduled jobs start on the new version, also when
+  the connection to the server is lost, and the job's log says what runs and what is down. When the
+  job ends while they still stop, before step 3, the old version stays whole: they start again on
+  it. Fix the cause and push again, or start the rollback pipeline with the digest of the image
+  tagged `opscrew-<env>`, the last one that deployed.
 - **The app's own server at Azure or Google Cloud:** the program that deploys there brings the old
   version back itself, the web process first, and the job says so when a part of it doesn't start. A
   run that is cancelled from step 2 on goes on to its end on the server.

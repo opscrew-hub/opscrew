@@ -178,7 +178,12 @@ describe("@opscrew/provider-azure (Wave 2: T3802, T3803, T3805)", () => {
     expect(beside).toMatch(
       /\n +stop_processes\(\)\n +runs = start\([\s\S]+?\n +others = beside\(\)\n +if runs and not others:/,
     );
+    // A stop that fails leaves what an earlier failed deploy logged: this one has no new container.
+    expect(beside).toMatch(
+      /\n +if container is not None:\n +with open\(FAILED, "w"\) as log:\n +subprocess\.run\(/,
+    );
     for (const other of [text({ processes }), text({ stopGraceSeconds: 35 })]) {
+      expect(other).toMatch(/\n +with open\(FAILED, "w"\) as log:\n +subprocess\.run\(\n/);
       expect(other).not.toContain("stop_processes");
     }
   });
