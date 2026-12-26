@@ -3,7 +3,7 @@ import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { findExecutable } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
-import { readArtifact, writeArtifact } from "@opscrew/plan-schema";
+import { type DeployPlan, readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { runDestroy } from "../destroy/run";
 import { runDrift } from "../drift/run";
@@ -117,7 +117,11 @@ describe.skipIf(!findExecutable("git"))("moving an app from a server to AWS (fea
 
   it("refuses an app whose web process must never run twice, before anything is asked or made", async () => {
     const h = await cloudHarness();
-    const plan = { ...h.plan, app: { ...h.plan.app, single: true as const } };
+    const plan: DeployPlan = {
+      ...h.plan,
+      app: { ...h.plan.app, single: true },
+      deploy: { ...h.plan.deploy, strategy: "recreate" },
+    };
     await writeArtifact("plan", h.paths.files.plan, plan);
     expect((await caught(run(h, { to: "aws" }))).message).toContain("app.single");
     expect(h.cloud.calls).toEqual([]);
