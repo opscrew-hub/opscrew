@@ -120,7 +120,11 @@ describe("app.healthCheck of kind linuxgsm (#650)", () => {
 
   it("needs the user's own Dockerfile, and a container that OpsCrew starts itself", async () => {
     const base = parseArtifact("plan", await fixture("plan-no-web.yaml"), "plan-no-web.yaml");
-    const build = { builder: "own-dockerfile", chosen: "user", reason: "LinuxGSM", probe: "none" };
+    const build = {
+      ...base.app.build,
+      ...{ builder: "own-dockerfile", chosen: "user", reason: "LinuxGSM", probe: "none" },
+      runtime: { language: "other" },
+    };
     const plan = { ...base, app: { ...base.app, healthCheck: linuxgsm, build } };
     expect(DeployPlanSchema.parse(plan).app.healthCheck).toEqual(linuxgsm);
 

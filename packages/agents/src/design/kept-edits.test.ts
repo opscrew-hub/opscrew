@@ -389,7 +389,10 @@ describe("keptEdits: app.single (#623)", () => {
         ...noWeb,
         app: {
           ...noWeb.app,
-          build: { builder: "own-dockerfile", dockerfilePath: "Dockerfile" },
+          build: {
+            ...{ builder: "own-dockerfile", chosen: "user", reason: "LinuxGSM", probe: "none" },
+            runtime: { language: "other" },
+          },
           healthCheck: { kind: "linuxgsm", ...(installSeconds ? { installSeconds } : {}) },
         },
       });

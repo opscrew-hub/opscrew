@@ -41,6 +41,7 @@ const RELEASES = {
 
 const plan = (() => {
   const [spec] = MULTI_GAME_APP_SPECS;
+  if (spec === undefined) throw new Error("There is no game to test with.");
   const base = buildGameAppPlan(spec, { appName: APP, memoryMb: 2048 });
   return DeployPlanSchema.parse({
     ...base,
