@@ -202,9 +202,10 @@ variable's form instead: with one of another form it warns and goes on without t
 containers, or `stopped` with what to do.
 
 **Removing it:** delete the token (on Bitbucket the variable `OPSCREW_AGENT_CONNECTION`), from the
-dashboard or where your repository is, then run `npx opscrew provision` again. Its pull request removes the two services and the agent's files
-(`agent/` in the runtime folder), and the deploy after it removes the agent's containers and
-deletes its files on the server: `agent.env`, the deploy's progress and the `agent/` folder.
+dashboard or where your repository is, then run `npx opscrew provision` again. Its pull request
+removes the two services and the agent's files (`agent/` in the runtime folder), and the deploy after
+it removes the agent's containers and deletes its files on the server: `agent.env`, the deploy's
+progress and the `agent/` folder.
 
 `npx opscrew destroy`, and the removal of an app from a server you own or a shared server, remove
 the agent with the app's containers and delete `agent.env`, even when the data is kept. Destroy
