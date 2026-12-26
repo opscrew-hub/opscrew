@@ -884,7 +884,7 @@ esac`,
       const secret = sha256Hex("owner");
       // Docker shows a service with its defaults, and a task as the file has it.
       const env = `{"ContainerSpec":{"Image":"app","Env":["OWNER=${secret}","OPSCREW_RUN=7"]`;
-      const service = `${env},"StopGracePeriod":10000000000,"DNSConfig":{}},"Resources":{},"RestartPolicy":{"Condition":"none","Delay":5000000000,"MaxAttempts":1},"Placement":{},"ForceUpdate":0}`;
+      const service = `${env},"StopGracePeriod":10000000000,"DNSConfig":{}},"Resources":{},"RestartPolicy":{"Condition":"none","Delay":5000000000,"MaxAttempts":1},"Placement":{},"ForceUpdate":0,"Runtime":"container"}`;
       const task = `${env}},"RestartPolicy":{"Condition":"none","MaxAttempts":1},"ForceUpdate":0}`;
       h.stub(
         "docker",

@@ -513,7 +513,7 @@ export async function swarmStackState(
     { STACK: stack },
     `
 _digest() {
-  sed -e 's/,"StopGracePeriod":10000000000//' -e 's/,"DNSConfig":{}//' -e 's/,"Resources":{}//' -e 's/,"Delay":5000000000//' -e 's/,"RestartPolicy":{"Condition":"any","MaxAttempts":0}//' -e 's/,"Placement":{}//' | sha256sum | cut -d ' ' -f 1
+  sed -e 's/,"StopGracePeriod":10000000000//' -e 's/,"DNSConfig":{}//' -e 's/,"Resources":{}//' -e 's/,"Delay":5000000000//' -e 's/,"RestartPolicy":{"Condition":"any","MaxAttempts":0}//' -e 's/,"Placement":{}//' -e 's/,"Runtime":"container"//' | sha256sum | cut -d ' ' -f 1
 }
 for _id in $(docker service ls --quiet --filter "label=com.docker.stack.namespace=$STACK"); do
   printf 'service '
