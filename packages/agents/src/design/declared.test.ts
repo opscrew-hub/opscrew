@@ -1633,7 +1633,7 @@ describe("runDesign with opscrew/declared.yaml (066 T6604)", () => {
       // Explicitly declared `game.buildMarkerPath: serverfiles/version.txt` is NOT rewritten for
       // native; nativeGameRootIssue rejects it and leaves plan.yaml unchanged.
       await expect(runDesign(deps, { catalog: euCatalog() })).rejects.toThrow(
-        /Declared app's game\.buildMarkerPath.*write "version\.txt" instead.*plan\.yaml was not changed/,
+        /game\.buildMarkerPath: starts with serverfiles\/.*write "version\.txt" instead/,
       );
       expect(await readFile(deps.paths.files.plan, "utf8")).toBe(before);
 
