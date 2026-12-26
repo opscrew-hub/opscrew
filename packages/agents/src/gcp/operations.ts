@@ -44,7 +44,7 @@ import {
   type MovedAway,
   spareKeysText,
 } from "../shared/cloud-bucket-life";
-import { cloudWorkerAndJobNames, cloudWorkersAndJobs } from "../shared/cloud-jobs";
+import { cloudWorkerAndJobNames, cloudWorkersAndJobs, namesBeside } from "../shared/cloud-jobs";
 import { dataTaskInput } from "../shared/data-task";
 import { deployedDatabaseInput } from "../shared/deployed-database";
 import { addressUrl, readManagedAddress } from "../shared/managed-address";
@@ -52,6 +52,7 @@ import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import {
   approveManagedRotation,
   beforeChanges,
+  type ManagedAppAt,
   type ManagedDatabaseAt,
   previousOutputs,
   requireManagedAccess,
@@ -154,7 +155,7 @@ export async function runGcpStatus(
     environment: deps.paths.environment,
     region: target.region,
     computeKind: target.compute,
-    ...cloudWorkerAndJobNames(plan),
+    ...namesBeside(plan),
   });
   const address = await readManagedAddress(deps, plan, ADDRESS_OUTPUTS, options.engine);
   const files = await bucketStatusLines(deps, { plan, connector, region: target.region }, () =>
@@ -189,7 +190,7 @@ export async function runGcpLogs(
   const connector = resolveGcpConnector(plugin, own, options);
   const { environment } = deps.paths;
   const serviceName = options.serviceName ?? gcpServiceName(plan.app.name, environment);
-  const beside = cloudWorkerAndJobNames(plan);
+  const beside = namesBeside(plan);
   const lines = await connector.readLogs({
     logGroup: serviceName,
     region: target.region,
@@ -240,7 +241,7 @@ export async function runGcpVerify(
     environment: deps.paths.environment,
     region: target.region,
     computeKind: target.compute,
-    ...cloudWorkerAndJobNames(plan),
+    ...namesBeside(plan),
   });
   checks.push({
     id: "gcp-compute",
@@ -336,6 +337,7 @@ export async function runGcpDrift(
   return managedDrift(own, {
     plan,
     engine: options.engine,
+    at: await gcpApp(deps, options),
     renders: addresses.flatMap((address) =>
       fileRulesRenders(target, outputs, bucket).map((rules) =>
         plugin.renderHcl({ ...hclInput, ...address, ...rules, ...database }),
@@ -381,6 +383,27 @@ export async function runGcpSnapshotTake(
     instanceId: options.instanceId ?? gcpDbInstanceName(plan.app.name, deps.paths.environment),
     ...(options.snapshotId === undefined ? {} : { snapshotId: options.snapshotId }),
   });
+}
+
+/** The app with its workers and scheduled jobs, for what starts and stops it. */
+export async function gcpApp(
+  deps: PhaseDeps,
+  options: GcpPlanInput & { readonly engine?: IacEngine } = {},
+): Promise<ManagedAppAt> {
+  const { plan, target } = await resolvePlanAndTarget(deps, options);
+  const plugin = await loadGcpPlugin(deps, options);
+  const own = await withOwnProject(deps, plan, options.engine);
+  return {
+    plugin,
+    connector: resolveGcpConnector(plugin, own, options),
+    app: {
+      appName: plan.app.name,
+      environment: deps.paths.environment,
+      region: target.region,
+      computeKind: target.compute,
+      ...cloudWorkerAndJobNames(plan),
+    },
+  };
 }
 
 /** The app's Cloud SQL instance, for what OpsCrew does with its backups. */

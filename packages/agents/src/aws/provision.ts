@@ -18,6 +18,7 @@ import type {
   IacApplyResult,
   IacEngine,
   ManagedCloudConnector,
+  ManagedCloudJob,
   ManagedCloudRenderedFile,
   ManagedCloudSecretWrite,
   ManagedCloudWorker,
@@ -76,10 +77,12 @@ import { deploymentRenderContext, readRequirements } from "../provision/render";
 import { type RunningCompute, runningVariables } from "../provision/running-variables";
 import type { ProvisionServices } from "../provision/types";
 import { ensureDeployKey, writePlanIfChanged } from "../shared";
-import { addedProcesses, keepProcesses } from "../shared/added-processes";
+import { addedProcesses, keepProcesses, mergeFirstText } from "../shared/added-processes";
 import type { AppEnvironment } from "../shared/app-env";
 import { findKeptBucket, requireBucketKept, switchApprovalText } from "../shared/cloud-bucket-life";
 import { deletedDataTexts, resizedServerTexts } from "../shared/cloud-data";
+import { cloudWorkerAndJobNames, cloudWorkersAndJobs, withRunJobs } from "../shared/cloud-jobs";
+import { provisionOfStopped } from "../shared/cloud-parts";
 import { dataTaskInput, dataTaskText } from "../shared/data-task";
 import { deployedDatabaseInput } from "../shared/deployed-database";
 import { approveAndWriteRenderedFiles } from "../shared/files";
@@ -104,7 +107,6 @@ import {
 import { noteManagedDomain, removeEarlierDns } from "../shared/managed-dns-left";
 import { AWS_RENDERED_FILES, removedText, removeUnrendered } from "../shared/managed-files";
 import { deployedResources } from "../shared/managed-place";
-import { managedAppServices } from "../shared/managed-services";
 import { releaseTaskText, serverReleaseText } from "../shared/release-task";
 import { type RunEnd, sayingAtTheEnd } from "../shared/run-end";
 import { isWordPressSite } from "../shared/wordpress-site";
@@ -199,6 +201,15 @@ export function awsWorkers(plan: DeployPlan): ManagedCloudWorker[] {
     }));
 }
 
+/** The app's workers and the scheduled jobs that EventBridge Scheduler starts, for the renderers. */
+export function awsProcesses(plan: DeployPlan): {
+  workers: ManagedCloudWorker[];
+  jobs?: ManagedCloudJob[];
+} {
+  const { jobs } = cloudWorkersAndJobs(plan);
+  return { workers: awsWorkers(plan), ...(jobs === undefined ? {} : { jobs }) };
+}
+
 /** Whether the target keeps the app's secrets together in one Secrets Manager secret. */
 export function awsSecretsBundled(target: AwsTarget): boolean {
   return target.components.secrets?.service === "secrets-manager-bundle";
@@ -280,6 +291,8 @@ export interface AwsProvisionResult {
   readonly heldDnsRecords?: readonly ManagedDnsRecord[];
   /** The Cloudflare records plan's hash while it waits for approval (`planOnly`). */
   readonly dnsPlanHash?: string;
+  /** What to do before the next push, when the workflow on the branch no longer fits. */
+  readonly mergeFirst?: string;
   /** The hash of the deletion of the records at the domain before, while it waits (`planOnly`). */
   readonly leftDnsPlanHash?: string;
   /** What the approval of the plan takes typed, when it takes something (`planOnly`). */
@@ -1473,6 +1486,20 @@ async function provision(
   /** The names both renders attach: an ec2-compose host's go with its deploy. */
   const secretNames = ec2Compose ? awsSecretNames(plan) : values.names;
 
+  const stop = await provisionOfStopped(deps, {
+    cloud: "aws",
+    connector,
+    app: {
+      appName: plan.app.name,
+      environment: deps.paths.environment,
+      region,
+      computeKind: target.compute,
+      ...cloudWorkerAndJobNames(plan),
+    },
+    held,
+    again,
+  });
+
   const endpointUrl = options.endpointUrl ?? deps.env.AWS_ENDPOINT_URL;
   const appImage = await awsAppImage(connector, plan, target, deps.paths.environment);
   if (target.compute === "lambda-web" && appImage === undefined) {
@@ -1529,7 +1556,7 @@ async function provision(
     containerPort: web.port,
     healthPath: web.healthPath,
     secretNames,
-    workers: awsWorkers(plan),
+    ...awsProcesses(plan),
     ...(endpointUrl === undefined ? {} : { endpointUrl }),
     ...(appImage === undefined ? {} : { appImage }),
     ...(ec2Compose
@@ -1573,7 +1600,7 @@ async function provision(
         healthPath: web.healthPath,
         secretNames,
         ...managedBuildInputs(plan, values),
-        workers: awsWorkers(plan),
+        ...awsProcesses(plan),
         ...managedRenderInputs(plan),
         ...managedCloudVariableInputs(plan),
         imageRegistry: plan.cicd.registry === "ghcr" ? "ghcr" : "ecr",
@@ -1588,6 +1615,18 @@ async function provision(
   // files, so a refused workflow approval leaves nothing written on disk (061 T6106).
   safeRepoPath(deps.paths.root, plan.cicd.workflowPath);
   if (workflowFile !== undefined) {
+    // A schedule that calls a route needs no deploy: the function is there after the apply.
+    const added = held.includes("aws_ecs_service.app")
+      ? await addedProcesses(deps, plan, { workflow: plan.cicd.workflowPath }, "the app")
+      : held.some((one) => /^aws_(?:lambda_function|lightsail_container_service)\.app$/.test(one))
+        ? await addedProcesses(
+            deps,
+            withRunJobs(plan),
+            { workflow: plan.cicd.workflowPath },
+            "the app",
+            "with this apply",
+          )
+        : undefined;
     const workflowRendered: RenderedFile = {
       path: plan.cicd.workflowPath,
       content: workflowFile.content,
@@ -1597,6 +1636,7 @@ async function provision(
     await approveAndWriteRenderedFiles(deps, deps.paths.root, [workflowRendered], {
       what: "the deploy workflow",
     });
+    if (added !== undefined) deps.reporter.info(added);
   } else {
     // OpsCrew's server deploy files, its workflow at the same path as the AWS one it replaces.
     const recognized = await awsWorkflowToReplace(deps, plan);
@@ -1655,12 +1695,16 @@ async function provision(
 
   deps.reporter.step("Running OpenTofu init and plan for AWS");
   await options.engine.init(infraDir, { env: deps.env });
-  const planned = await managedPlan(deps, {
-    cloud: "aws",
-    engine: options.engine,
-    dir: infraDir,
-    ...(options.approveHashes === undefined ? {} : { approveHashes: options.approveHashes }),
-  }).catch((error: unknown) => {
+  const planEnv = { ...deps.env, ...stop.env };
+  const planned = await managedPlan(
+    { ...deps, env: planEnv },
+    {
+      cloud: "aws",
+      engine: options.engine,
+      dir: infraDir,
+      ...(options.approveHashes === undefined ? {} : { approveHashes: options.approveHashes }),
+    },
+  ).catch((error: unknown) => {
     // CloudFront in Route 53 mode reads the domain's hosted zone while planning.
     if (
       cloudFrontInRoute53(target) &&
@@ -1678,6 +1722,7 @@ async function provision(
     }
     throw error;
   });
+  stop.requireKept(planned);
   const planSummary = planned.summary;
   const dropped = await requireBucketKept(deps, plan, planSummary.changes, {
     planOnly: options.planOnly,
@@ -1754,6 +1799,7 @@ async function provision(
 
   // Saved like a server target's plan, so the hash shown can be approved by a later run.
   await saveManagedPlan(deps, planned, policyResults);
+  const mergeFirst = mergeFirstText(planSummary, plan.cicd.workflowPath);
   if (!ec2Compose) {
     const old = await leftStorageKeys(deps, {
       plan,
@@ -1765,7 +1811,12 @@ async function provision(
     });
     if (old !== undefined) deps.reporter.warn(old);
   }
-  const effects = [...deletedDataTexts(planSummary.changes), ...resizedServerTexts(planSummary)];
+  const effects = [
+    ...(mergeFirst === undefined ? [] : [mergeFirst]),
+    ...deletedDataTexts(planSummary.changes),
+    ...resizedServerTexts(planSummary),
+    ...stop.texts,
+  ];
 
   values.newDatabase?.(planSummary.changes);
   const hold = options.holdAddress === true ? { issuer: "amazon.com" } : undefined;
@@ -1820,7 +1871,8 @@ async function provision(
   // asked and applied even when it changes nothing.
   if (planChangesNothing(planSummary) && !(await hasManagedValues(values, previous))) {
     deps.reporter.success(`The AWS infrastructure of ${plan.app.name} is up to date.`);
-    await keepProcesses(deps, plan, ec2Compose);
+    for (const text of stop.texts) deps.reporter.info(text);
+    await keepProcesses(deps, withRunJobs(plan), true);
     const recorded = await recordOidcProvider(deps, plan, target, createOidcProvider);
     await recordValidatedNames(deps, recorded, rendered);
     const outputs = await options.engine.output(infraDir, { env: deps.env });
@@ -1871,6 +1923,7 @@ async function provision(
   await deps.approvals.assertApprovedPlan(planSummary.planHash, {
     allowDestroy: requiresDestroyApproval,
   });
+  await stop.requireStill();
   await leaveDomain(await options.engine.output(infraDir, { env: deps.env }), false);
 
   await values.keep();
@@ -1953,7 +2006,7 @@ async function provision(
     again,
   });
 
-  await keepProcesses(deps, plan, ec2Compose);
+  await keepProcesses(deps, withRunJobs(plan), true);
   deps.reporter.success(
     `Applied AWS plan for ${plan.app.name} in ${target.region} (plan hash ${planSummary.planHash.slice(0, 12)}).`,
   );
@@ -1981,6 +2034,7 @@ async function provision(
     applyResult,
     writtenSecretNames,
     dnsRecords: dns.records,
+    ...(mergeFirst === undefined ? {} : { mergeFirst }),
     ...heldRecords(dns),
     ...(serverHost === undefined ? {} : { serverHost }),
     ...(serverCreated ? { serverCreated: true } : {}),

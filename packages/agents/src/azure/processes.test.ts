@@ -294,6 +294,9 @@ interface FakeRun {
   gone?: string[];
   refuses?: string[];
   turns?: Record<string, string>;
+  held?: string[];
+  mute?: string[];
+  old?: boolean;
 }
 /** What the fake Azure has: see `__fixtures__/az.mjs`. */
 interface FakeState extends FakeRun {
@@ -352,11 +355,22 @@ async function azureAfter(
     failed = false;
     const temp = `${folder}/run-${at}`;
     await mkdir(temp);
-    const { fails, cancels, silent, gone, refuses, turns } = wrong[at] ?? {};
+    const { fails, cancels, silent, gone, refuses, turns, held, mute, old } = wrong[at] ?? {};
+    const more = { held, mute, old };
     const before = JSON.parse(await readFile(state, "utf8")) as FakeState;
     await writeFile(
       state,
-      JSON.stringify({ ...before, changes: [], fails, cancels, silent, gone, refuses, turns }),
+      JSON.stringify({
+        ...before,
+        changes: [],
+        fails,
+        cancels,
+        silent,
+        gone,
+        refuses,
+        turns,
+        ...more,
+      }),
     );
     const filled = (text: string) =>
       text
@@ -429,6 +443,35 @@ describe.skipIf(!HAS_JQ)(
         replicaTimeout: 300,
         scheduleTriggerConfig: { cronExpression: "*/5 * * * *" },
       });
+    });
+
+    // Azure doesn't document what a change of a stopped worker or a suspended job starts.
+    it("leaves what OpsCrew stopped as it is, and gives it the app once it runs", async () => {
+      const { workflow } = await provisioned(DECLARED);
+      const held = ["worker-mailer", "worker-beat", "job-report", "job-tick"];
+      const { now, failed, log } = await azureAfter(workflow, ["app:1"], { 0: { held } });
+      expect(failed, log).toBe(false);
+      expect(now.changes).toEqual([]);
+      expect(log).toContain("The worker mailer stays stopped");
+      expect(log).toContain("The scheduled job tick stays stopped");
+
+      const after = await azureAfter(workflow, ["app:1", "app:2"], { 0: { held } });
+      expect(after.failed, after.log).toBe(false);
+      expect(after.running("worker-beat")).toEqual(["app:2"]);
+      expect(after.now.jobs["job-tick"]?.properties.template.containers[0]?.image).toBe("app:2");
+    });
+
+    it("changes nothing of a worker when Azure doesn't say whether it is stopped", async () => {
+      const { workflow } = await provisioned(DECLARED);
+      const { now, failed, log } = await azureAfter(workflow, ["app:1"], {
+        0: { mute: ["worker-mailer"] },
+      });
+      expect([failed, now.changes]).toEqual([true, []]);
+      expect(log).toContain("Azure didn't say whether it is stopped");
+      // Where Azure doesn't have that version for jobs yet, nothing could suspend one.
+      const old = await azureAfter(workflow, ["app:1"], { 0: { old: true } });
+      expect(old.failed, old.log).toBe(false);
+      expect(old.now.changes).toContain("patch job-tick");
     });
 
     it("puts everything back when one worker of the release doesn't start", async () => {

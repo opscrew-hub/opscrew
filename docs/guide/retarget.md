@@ -379,10 +379,6 @@ the new database gets a password of its own.
   data, a password or Cloudflare Access in front of the app, a DNS provider other than Cloudflare
   that OpsCrew manages, an image built without a Dockerfile, and an environment that takes only
   promotions;
-- scheduled commands, on every cloud, and workers that run beside the web process, on Google Cloud and Azure.
-  A move doesn't take what OpsCrew can't run there yet (scheduled commands on Amazon ECS) or can't
-  stop there yet (both on Cloud Run and Azure Container Apps), because then both sides could work on the same data. When the app can do without one, set `enabled: false` on it in `opscrew/plan.yaml` and run
-  `npx opscrew provision` first;
 - an option that runs the app on something else (Lambda, App Runner, App Service or a server), and with a
   domain, one that can't serve it over HTTPS (`gcp-lean`).
 
@@ -408,15 +404,17 @@ there, the old app starts again and the next run repeats the window.
    GitHub repository variables it signs in with. Add those, merge it and run
    `npx opscrew retarget` again. From the merge on, pushes deploy to the cloud and no longer to the
    old side, which keeps serving the version it has. OpsCrew then deploys the app there and checks
-   it at the cloud's own address. The app's workers stay stopped in the cloud until the window, so
-   that they do no work on a database that is still empty. OpsCrew stops them as soon as the
-   infrastructure is complete; in the minutes before that, their services run a placeholder that does
-   nothing, never your app's code.
+   it at the cloud's own address. The app's workers and scheduled commands stay stopped in the
+   cloud until the window, so that they do no work on a database that is still empty or beside the old
+   app. OpsCrew stops them as soon as the infrastructure is complete; in the minutes before that, they
+   run a placeholder that does nothing, never your app's code.
 4. **The maintenance window.** The DNS change is shown and approved first. Then the window, with its
    own approval: the app stops on the old side, its database is dumped, sent and loaded in full, the
-   app is deployed there again on that data and checked, and its workers start. If any of it
-   fails, OpsCrew stops the app in the cloud and starts the old one again. Without a database there
-   is no window.
+   app is deployed there again on that data and checked, and its workers and scheduled commands
+   start. On Azure one more deploy follows, which gives them the app, so the window takes some
+   minutes longer with them. If any of it fails, OpsCrew stops the app in the cloud and starts the
+   old one again. Without a database there is no window: they start after the switch, once OpsCrew
+   stopped the old app.
 5. **The switch.** The domain points to the cloud, DNS only: Cloudflare's proxy isn't in front of it
    there. `www` isn't served there.
 6. **On Azure, HTTPS.** Azure makes the domain's certificate only once the domain leads there, so
@@ -438,7 +436,7 @@ account, over HTTPS, at an address made for that one file. OpsCrew deletes it th
 also when the copy fails, and names the file when it couldn't delete it.
 
 **Only one side works on the data.** Before OpsCrew starts the old app again, it stops the app in the
-cloud with its workers. When it can't, and the copy there isn't whole yet, it takes the copy out of
+cloud with its workers and scheduled commands. When it can't, and the copy there isn't whole yet, it takes the copy out of
 the database instead. When neither works, or the copy is whole, it starts nothing, says so, and goes
 on from there on the next run. The same holds when a switch was cut or declined and OpsCrew can't see
 where your domain leads: it starts and stops nothing until it knows. A whole copy is taken out of the

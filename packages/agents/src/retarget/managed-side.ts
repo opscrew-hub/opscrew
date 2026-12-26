@@ -180,12 +180,15 @@ const RecordSchema = z.strictObject({
     .strictObject({
       web: StoppedPart.optional(),
       workers: z.record(z.string(), StoppedPart).optional(),
+      jobs: z.record(z.string(), StoppedPart).optional(),
     })
     .optional(),
   /** In a move from a cloud: OpsCrew stopped the app on the new server and hasn't started it since. */
   halted: z.boolean().optional(),
   /** In a move from a cloud: the branch's deploy files that the server's replaced, `null` for none. */
   replaced: z.record(z.string(), z.string().nullable()).optional(),
+  /** A deploy left the workers and jobs out while they were stopped: they need one of their own. */
+  undeployed: z.boolean().optional(),
   /** On the way back: the domain's records that the old side's infrastructure state had. */
   inState: z.array(z.string()).optional(),
   /** `--finish` may remove the old side: from here on there is no way back. */

@@ -9,6 +9,7 @@ import type { ManagedCloudProviderDefinition } from "@opscrew/contracts";
 import {
   errorMessage,
   errorText,
+  listText,
   normalizeHostName,
   OpsCrewError,
   upperFirst,
@@ -42,11 +43,13 @@ import {
   bringOldBack,
   clearLeft,
   cloudSides,
+  deploysLeaveStopped,
+  enabledBeside,
   isHalted,
   notBack,
   resumeCloud,
   startThere,
-  stopWorkers,
+  stopBeside,
 } from "./managed-rest";
 import {
   type CloudMove,
@@ -107,6 +110,10 @@ const UNTIL_BOUND = "Visitors see an error in the place of the app until this pl
 
 /** The minutes that a copy of `bytes` takes at most, before one showed how long it is. */
 export const copyMinutes = (bytes: number): number => 10 + 2 * Math.ceil(bytes / MB_100);
+
+/** Whether the window ends with a second deploy, for the workers and jobs. */
+export const deploysTwice = (plan: DeployPlan): boolean =>
+  deploysLeaveStopped(plan) && enabledBeside(plan).length > 0;
 
 const oldWords = ({ base }: Pick<CloudSide, "base">) => sideWords(moveOf(base).from.target, "old");
 
@@ -251,7 +258,7 @@ export async function makeStep(move: CloudMove): Promise<RetargetResult | undefi
     }
   }
   // After the last apply, which would set their counts again. Only a placeholder ran until now.
-  await stopWorkers(move);
+  await stopBeside(move);
   if (domain !== undefined && httpsGap(plan, cloud) === undefined) {
     base.deps.reporter.step(`Checking the certificate of ${domain} on ${cloud}`);
     await awaitApp(
@@ -458,12 +465,23 @@ async function deployThere(move: CloudMove, still: string): Promise<void> {
   );
 }
 
+/**
+ * Starts the workers and jobs there. Where the deploys so far left them out, one more gives them the
+ * app: until then they run a sample that does nothing.
+ */
+async function startBeside(move: CloudMove, still: string): Promise<void> {
+  await startThere(move, "beside");
+  if ((await readMoveRecord(move)).undeployed !== true) return;
+  await deployThere(move, still);
+  await noteMove(move, { undeployed: false });
+}
+
 /** Step `deployed`: the trial copy, the deploy workflow, and the app there on an empty database. */
 export async function deployStep(move: CloudMove): Promise<RetargetResult | undefined> {
   const { base, cloud } = move;
   await trialCopy(move);
   // Again before the workflow is there, which a merge runs by itself: nobody else may have started them.
-  await stopWorkers(move);
+  await stopBeside(move);
   await cloudSides(move).note({ to: "may-run" });
   const waits = await publishWorkflow(move);
   if (waits !== undefined) return waits;
@@ -636,7 +654,7 @@ async function releaseThere(move: CloudMove): Promise<void> {
   // app there on it.
   await deployThere(move, "Nothing was switched.");
   await sides.note({ copy: "released" });
-  await startThere(move, "workers");
+  await startBeside(move, "Nothing was switched.");
   await saveMove(base, { ...moveOf(base), step: "migrated" });
   base.deps.reporter.success(
     `The app runs on ${cloud} with its data. The one on ${words} is stopped.`,
@@ -688,10 +706,11 @@ export async function windowStep(
     await emptyCopy(sides);
     requireCloudRoom(db, await lookAtCloud(db), await databaseBytes(move), serves(move));
     const { seconds } = await readMoveRecord(move);
+    const again = deploysTwice(plan);
     const minutes =
-      seconds === undefined
+      (seconds === undefined
         ? copyMinutes(await databaseBytes(move))
-        : Math.ceil(seconds / 60) + DEPLOY_RUN_MINUTES + 1;
+        : Math.ceil(seconds / 60) + DEPLOY_RUN_MINUTES + 1) + (again ? DEPLOY_RUN_MINUTES : 0);
     const byHand = plan.dns.provider !== "cloudflare";
     const after = byHand
       ? `, and stays offline until ${plan.dns.domain === undefined ? "your users use the new address" : "your DNS change has reached your users"}`
@@ -724,6 +743,11 @@ export async function windowStep(
         plan.app.releaseCommand === undefined
           ? `3. Deploy the app on ${cloud} again and check it at its own address.`
           : `3. Deploy the app on ${cloud} again, which first runs the release command (app.releaseCommand) on the copied data, and check it at its own address. What that command takes on all the data comes on top of the minutes above.`,
+        ...(again
+          ? [
+              `4. Start ${listText(enabledBeside(plan))} on ${cloud} and deploy once more, which gives ${enabledBeside(plan).length === 1 ? "it" : "them"} the app.`,
+            ]
+          : []),
         `If a step fails, the app on ${words} starts again with its data as it was.`,
         ...(byHand ? [`The app is offline for that long${after}.`] : []),
         ...(gap === undefined ? [] : [gap]),
@@ -1018,7 +1042,8 @@ export async function requireServed(move: CloudMove): Promise<OrStop<string>> {
     );
   }
   // Without a window they waited for the old app to stop.
-  await startThere(move, "workers");
+  const names = listText(enabledBeside(plan));
+  await startBeside(move, `The app runs on ${cloud}, and ${names} may not yet.`);
   return { value: site };
 }
 

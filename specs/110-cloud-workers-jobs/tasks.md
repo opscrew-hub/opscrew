@@ -18,11 +18,11 @@ One pull request, `claude/575-cloud-workers`.
   - **Owns:** `packages/providers/azure/src/**`, `packages/agents/src/azure/**`, their tests, the guide
   - **Accept:** as T11002, and decision 2.
   - **Effort:** high.
-- [ ] T11004 AWS: jobs on ECS, routes on Lambda and Lightsail (after T11003)
+- [X] T11004 AWS: jobs on ECS, routes on Lambda and Lightsail (after T11003)
   - **Owns:** `packages/providers/aws/src/**`, `packages/agents/src/aws/**`, their tests, the guide
   - **Accept:** as T11002.
   - **Effort:** high.
-- [ ] T11005 Stop, start and restart on the clouds (after T11004 and #590)
+- [X] T11005 Stop, start and restart on the clouds (after T11004 and #590)
   - **Owns:** `packages/agents/src/app-control/**`, the connectors' calls for it, their tests, the
     guides
   - **Accept:** decision 9; US4; FR-11011. Its first step is the official documentation of each
@@ -32,5 +32,7 @@ One pull request, `claude/575-cloud-workers`.
     A move of an app with workers or scheduled jobs to Google Cloud or Azure (feature 104, T10405)
     is no longer refused: `stopApp` and `startApp` stop and start them too, so the two sides never
     work on the same data.
+    (Done here, after #618. Azure's deploys leave a stopped worker or job out, as Azure doesn't document
+    what a change of one starts, so a move there ends with one more deploy.)
   - **Effort:** high.
 - [ ] T11006 Live (founder, after the release): `docs/e2e-coverage.md` has the steps per cloud

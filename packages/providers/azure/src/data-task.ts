@@ -72,7 +72,7 @@ export async function runAzureDataTask(
     ) => Promise<ArmAnswer>;
     /** A call to a service with a token of its own: the Key Vault, Log Analytics. */
     readonly call: TaskVaultTools["call"];
-    readonly finished: (started: ArmAnswer, what: string) => Promise<void>;
+    readonly finished: (started: ArmAnswer, what: string) => Promise<unknown>;
     readonly refused: (what: string, answer: Answer, group: string) => Error;
     readonly vaultRoleHint: (vault: string) => string;
     readonly apiVersions: { readonly containerApps: string; readonly vault: string };

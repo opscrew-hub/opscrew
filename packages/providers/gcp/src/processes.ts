@@ -46,8 +46,14 @@ function checkedLimits(what: string, memoryMb: number): { cpu: string; memory: s
   return { cpu: String(size.cpu), memory: `${size.memoryMb}Mi` };
 }
 
+/**
+ * On a worker pool that `stopApp` stopped, until `startApp`: a deploy gives it the new version and no
+ * copy. A count of zero alone doesn't say so, since every worker has that before its first deploy.
+ */
+export const STOPPED_LABEL = "opscrew-stopped";
+
 /** Google's samples: what a worker or a job has until the first deploy is no version of the app. */
-const SAMPLES = "us-docker.pkg.dev/cloudrun/container/";
+export const SAMPLES = "us-docker.pkg.dev/cloudrun/container/";
 
 /** `processes.tf`; none for an app without a worker or a job. */
 export function renderProcesses(
@@ -224,6 +230,7 @@ resource "google_cloud_scheduler_job" "job" {
   schedule         = each.value.schedule
   time_zone        = "Etc/UTC"
   attempt_deadline = "180s"
+  paused           = var.stopped
 
   retry_config {
     retry_count = 0
@@ -337,6 +344,11 @@ def misfits(part, now):
     return part["kind"] == "worker" and (now.get("labels", {}).get("opscrew-single") == "true") != part["single"]
 
 
+def held(part, now):
+    """Whether OpsCrew stopped this worker, as a move does until the app's data is there."""
+    return part["kind"] == "worker" and now.get("labels", {}).get("${STOPPED_LABEL}") == "true"
+
+
 def image_of(now):
     template = now["template"]
     return template.get("template", template)["containers"][0].get("image", "")
@@ -441,7 +453,10 @@ def release(part):
     container = {"image": image, "args": part["args"], "resources": {"limits": part["limits"]}, "env": settings + extra + [mark]}
     template = now["template"]
     template.get("template", template)["containers"] = [container]
-    give(part, now, template, part.get("count"))
+    part["held"] = held(part, now)
+    give(part, now, template, 0 if part["held"] else part.get("count"))
+    if part["held"]:
+        print(f"The {part['what']} stays stopped, as OpsCrew left it.")
 
 
 parts = json.loads(os.environ["PROCESSES"])
@@ -452,6 +467,7 @@ try:
 except Refused as refused:
     error(f"The {part['what']} didn't get the new version", f"{refused}.")
     sys.exit(1)
+parts = [part for part in parts if not part["held"]]
 good = work([(part, image) for part in parts])
 for part in parts:
     if part["name"] not in good:
@@ -522,9 +538,12 @@ for part in sorted([web, *changed], key=order):
         if part["single"]:
             stop(part, now)
         # An earlier run may have left a worker stopped.
-        copies = 0 if sample else before.get("scaling", {}).get("manualInstanceCount") or part.get("count")
+        stays = held(part, before)
+        copies = 0 if sample or stays else before.get("scaling", {}).get("manualInstanceCount") or part.get("count")
         give(part, now, template or before["template"], copies)
-        if sample:
+        if stays:
+            print(f"The {what} stays stopped, as OpsCrew left it.")
+        elif sample:
             error(f"No version of {part['name']} ran before it", f"There is nothing to put back: the {what} does nothing until a deploy works.")
         else:
             asked.append((part, image))

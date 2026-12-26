@@ -22,7 +22,14 @@ import { holdUnit } from "../shared/hold-unit";
 import { hostView, isCloudHost } from "../shared/managed-cloud";
 import { olderPackage } from "../snapshot/cloud";
 import { atCloud, type BackSide } from "./managed-back-side";
-import { enabledWorkers, noteStopped, ranSince, thisRun } from "./managed-rest";
+import {
+  asPlanned,
+  enabledJobs,
+  enabledWorkers,
+  noteStopped,
+  ranSince,
+  thisRun,
+} from "./managed-rest";
 import { cloudNameOf, noteMove, readMoveRecord } from "./managed-side";
 import type { RetargetServices } from "./types";
 import { audited, withoutAddresses } from "./window";
@@ -160,6 +167,7 @@ function runningApp(
     environment: deps.paths.environment,
     computeKind: old.target.compute,
     workers: enabledWorkers(old),
+    jobs: enabledJobs(old),
   };
 }
 
@@ -184,7 +192,7 @@ export async function whyOldCantStart(side: BackSide): Promise<string | undefine
 }
 
 /**
- * Stops the app at its cloud, workers included, and keeps what ran for {@link startOld}. Says whether
+ * Stops the app at its cloud, its workers and scheduled jobs included, and keeps what ran for {@link startOld}. Says whether
  * it ran since the last stop: a server there tells by its containers' own starts. Any other compute
  * shows only what runs now. One that is still stopped the way OpsCrew left it counts as not started:
  * pushes no longer deploy there, so only someone who started and stopped it by hand is missed.
@@ -230,7 +238,14 @@ export async function startOld(side: BackSide): Promise<void> {
     if (isCloudHost(old)) return controlHost(side, "start");
     const { connector, region } = await atCloud(side);
     if (connector.startApp === undefined) throw olderPackage(old, "start the app");
-    await connector.startApp({ ...runningApp(side, region), stopped });
+    const { workers, ...others } = stopped;
+    await connector.startApp({
+      ...runningApp(side, region),
+      stopped: {
+        ...others,
+        ...(workers === undefined ? {} : { workers: asPlanned(old, workers) }),
+      },
+    });
   });
   await noteMove(side, { stopped: {} });
 }

@@ -88,21 +88,16 @@ describe("what a move from a cloud takes (feature 104)", () => {
     expect(() => requireLeavable(cloud(), "your new server")).not.toThrow();
   });
 
-  it("takes workers and scheduled jobs along only where a stop at the cloud takes them too", () => {
-    const at = (provider: keyof typeof SERVICES, compute: string) => {
-      const old = cloud(provider);
-      const one = (name: string) => ({ name, command: "node it.js", enabled: true });
-      const processes = { ...old.processes, workers: [one("mailer")], cron: [one("nightly")] };
-      const plan = { ...old, processes, target: { ...old.target, compute } };
-      return () => requireLeavable(plan as unknown as DeployPlan, "your new server");
-    };
-    expect(at("aws", "ecs-fargate")).not.toThrow();
-    expect(at("aws", "ec2-compose")).not.toThrow();
-    expect(at("gcp", "compute-engine")).not.toThrow();
-    const why =
-      "it runs mailer and nightly beside its web process, and OpsCrew can't stop them on ";
-    expect(at("gcp", "cloud-run")).toThrow(`${why}Google Cloud yet`);
-    expect(at("azure", "container-apps")).toThrow(`${why}Azure yet`);
+  it.each([
+    ["aws", "ecs-fargate"],
+    ["gcp", "cloud-run"],
+    ["azure", "container-apps"],
+  ] as const)("takes workers and scheduled jobs along from %s", (provider, compute) => {
+    const old = cloud(provider);
+    const one = (name: string) => ({ name, command: "node it.js", enabled: true });
+    const processes = { ...old.processes, workers: [one("mailer")], cron: [one("nightly")] };
+    const plan = { ...old, processes, target: { ...old.target, compute } };
+    expect(() => requireLeavable(plan as unknown as DeployPlan, "your new server")).not.toThrow();
   });
 
   it.each([

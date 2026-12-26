@@ -113,6 +113,8 @@ export interface CloudHarnessOptions extends MoveHarnessOptions {
   workers?: { found?: string; own?: string };
   /** The app's bucket there, for a move away from the cloud. */
   fileStore?: ManagedCloudConnector["fileStore"];
+  /** The app's scheduled commands, by name. */
+  jobs?: readonly string[];
 }
 
 /** The database at the cloud, as its data task leaves it. */
@@ -147,10 +149,11 @@ async function onMysql(h: MoveHarness): Promise<MoveHarness> {
   return { ...h, plan };
 }
 
-/** The harness's app with the workers of `names` in its plan. */
-async function withWorkers(
+/** The harness's app with the workers of `names` and with `jobs` in its plan. */
+async function withProcesses(
   h: MoveHarness,
   names: NonNullable<CloudHarnessOptions["workers"]>,
+  jobs: readonly string[],
 ): Promise<MoveHarness> {
   const worker = (name: string, source: string) => ({
     name,
@@ -169,7 +172,7 @@ async function withWorkers(
         ...(names.found === undefined ? [] : [worker(names.found, "procfile")]),
         ...(names.own === undefined ? [] : [worker(names.own, "user")]),
       ],
-      cron: [],
+      cron: jobs.map((name) => ({ name, schedule: "0 5 * * *", command: `node ${name}.js` })),
     },
   });
   await writeArtifact("plan", h.paths.files.plan, plan);
@@ -179,8 +182,11 @@ async function withWorkers(
 export async function cloudHarness(options: CloudHarnessOptions = {}) {
   const provisioned = await moveHarness(options);
   const based = options.kind === "mysql" ? await onMysql(provisioned) : provisioned;
-  const { workers = {} } = options;
-  const h = Object.keys(workers).length === 0 ? based : await withWorkers(based, workers);
+  const { workers = {}, jobs: scheduled = [] } = options;
+  const h =
+    Object.keys(workers).length + scheduled.length === 0
+      ? based
+      : await withProcesses(based, workers, scheduled);
   const dns = options.dns ?? "cloudflare";
   const { kind = "postgres", cloud: id = "aws" } = options;
   const there = CLOUDS[id];
@@ -237,11 +243,23 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
   const data: CloudData = { app: "empty", run: undefined, at: "none" };
   /** Whether the app's release runs at the cloud, and what its database had at each deploy. */
   const app = { deployed: false, saw: [] as string[] };
-  /** The copies that run there: the web process's, and each worker's. */
-  const runs = { web: 0, workers: {} as Record<string, number> };
   /** What each stop there was told of the one before it in the same run. */
   const stops: boolean[] = [];
+  /** The copies that run there: the web process's, and each worker's; and the jobs whose times count. */
+  const runs = {
+    web: 0,
+    workers: {} as Record<string, number>,
+    jobs: {} as Record<string, number>,
+  };
   const works = () => app.deployed && runs.web > 0;
+  /** The workers and jobs that a deploy gave the app; the others run a placeholder. */
+  const filled = new Set<string>();
+  /** The workers on Google Cloud that `stopApp` marked: a deploy gives them no copy. */
+  const held = new Set<string>();
+  const besideWorks = () =>
+    Object.entries({ ...runs.workers, ...runs.jobs }).some(
+      ([name, count]) => count > 0 && filled.has(name),
+    );
 
   /**
    * Kills a run at its `at`-th change of anything outside this computer, before it or right after it:
@@ -259,7 +277,8 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
   const clashes: string[] = [];
   /** Whether it does now; a move away from the cloud says it of its own server. */
   const both = {
-    work: () => h.hosts.host(SERVER_IPV4).app && works() && data.app !== "empty",
+    work: () =>
+      h.hosts.host(SERVER_IPV4).app && (works() || besideWorks()) && data.app !== "empty",
   };
   const die = (): never => {
     kill.dead = true;
@@ -400,25 +419,44 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
     stopApp: async ({ again, keepWeb, note }) => {
       stops.push(again === true);
       if (fail.stop === true) throw new Error("the cloud doesn't answer");
-      const counts = Object.entries(runs.workers).filter(([, count]) => count > 0);
+      const counts = Object.entries(runs.workers).filter(
+        ([name, count]) => count > 0 || (id === "gcp" && !held.has(name)),
+      );
+      const timed = Object.entries(runs.jobs).filter(([, count]) => count > 0);
       const web = keepWeb === true ? 0 : runs.web;
-      if (web + counts.length > 0) {
+      if (web + counts.length + timed.length > 0) {
         await note({
           ...(web > 0 ? { web: { count: web } } : {}),
           ...(counts.length > 0
-            ? { workers: Object.fromEntries(counts.map(([name, count]) => [name, { count }])) }
+            ? {
+                workers: Object.fromEntries(
+                  counts.map(([name, count]): [string, Record<string, number>] => [
+                    name,
+                    count > 0 ? { count } : {},
+                  ]),
+                ),
+              }
+            : {}),
+          ...(timed.length > 0
+            ? { jobs: Object.fromEntries(timed.map(([name]) => [name, {}])) }
             : {}),
         });
       }
       if (keepWeb !== true) runs.web = 0;
-      for (const name of Object.keys(runs.workers)) runs.workers[name] = 0;
+      for (const name of Object.keys(runs.workers)) {
+        runs.workers[name] = 0;
+        held.add(name);
+      }
+      for (const name of Object.keys(runs.jobs)) runs.jobs[name] = 0;
     },
     startApp: async ({ stopped }) => {
       if (fail.start === "never") throw new Error("the cloud has no room for it");
       if (stopped.web !== undefined) runs.web = Number(stopped.web.count);
       for (const [name, part] of Object.entries(stopped.workers ?? {})) {
-        runs.workers[name] = Number(part.count);
+        runs.workers[name] = Number(part.count ?? part.copies);
+        held.delete(name);
       }
+      for (const name of Object.keys(stopped.jobs ?? {})) runs.jobs[name] = 1;
       if (fail.start === "lost") throw new Error("the cloud's answer was lost");
     },
   });
@@ -527,7 +565,7 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
       if (approval.allowDestroy === true) {
         infra.up = false;
         made.resources = [];
-        Object.assign(runs, { web: 0, workers: {} });
+        Object.assign(runs, { web: 0, workers: {}, jobs: {} });
         current = undefined;
         await writeManagedState(h.deps, { infra: { dir: relativeDir(dir) } } as never, {
           resources: [],
@@ -536,7 +574,13 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
       }
       if (!infra.up) {
         const names = Object.values(workers).filter((name) => name !== undefined);
-        Object.assign(runs, { web: 1, workers: Object.fromEntries(names.map((n) => [n, 2])) });
+        // Google Cloud gives a worker its first copies with the first deploy.
+        const copies = id === "gcp" ? 0 : 2;
+        Object.assign(runs, {
+          web: 1,
+          workers: Object.fromEntries(names.map((n) => [n, copies])),
+          jobs: Object.fromEntries(scheduled.map((n) => [n, 1])),
+        });
       }
       infra.up = true;
       infra.bound = (await textOf(dir)).includes('"azurerm_container_app_custom_domain"');
@@ -662,6 +706,11 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
     if (deploys.conclusion === "success") {
       app.deployed = true;
       app.saw.push(data.app);
+      for (const [name, count] of Object.entries({ ...runs.workers, ...runs.jobs })) {
+        // Azure's deploy leaves a stopped one as it is.
+        if (count > 0 || id !== "azure") filled.add(name);
+        if (id === "gcp" && name in runs.workers && !held.has(name)) runs.workers[name] = 2;
+      }
     }
     return { id: runId, conclusion: deploys.conclusion, htmlUrl: "https://github.com/acme/shop/runs/99" };
   };
@@ -701,6 +750,7 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
     engineThere: engine,
     fail,
     failApply,
+    filled,
     infra,
     jobs,
     kill,

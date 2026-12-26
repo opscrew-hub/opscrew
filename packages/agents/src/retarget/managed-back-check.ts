@@ -17,7 +17,6 @@ import {
 } from "@opscrew/plan-schema";
 import { followsBranch } from "../environments/branches";
 import { managedCloudName, managedDatabase } from "../shared/managed-cloud";
-import { leftRunning } from "./managed-check";
 import { homeNoMove, siteServerNoMove, thisComputerNoMove } from "./start";
 import { RUN_COMMAND, sizeText } from "./texts";
 import type { MoveTargetId, RetargetOptions } from "./types";
@@ -136,9 +135,6 @@ export function requireLeavable(old: DeployPlan, where: string): void {
   const database = componentsOf(old)?.database;
   if (database !== undefined && managedDatabase(old) === undefined) {
     problems.push(`OpsCrew can't copy a database out of ${database.service}`);
-  }
-  if (isManagedCloudTarget(old.target)) {
-    problems.push(...leftRunning(old.processes, old.target, cloudOf(old)));
   }
   if (!followsBranch(old)) {
     problems.push(
