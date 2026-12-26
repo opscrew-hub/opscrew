@@ -1,7 +1,7 @@
 /**
  * Stops the app on Google Cloud and starts it again (features 104 and 110), with no change of the
  * infrastructure and no new revision. The Cloud Run service's scaling goes to zero instances set by
- * hand and back, and each worker pool's count to zero and back. A job's schedule is paused before
+ * hand and back, and each worker pool's count to zero and back, with a label that a deploy reads. A job's schedule is paused before
  * all of it and resumed after it, and a run that is under way is cancelled. On Compute Engine the
  * server itself stops, with everything on it; its disk and its address stay.
  * https://docs.cloud.google.com/run/docs/configuring/services/manual-scaling
@@ -16,7 +16,7 @@ import type {
   ManagedStoppedPart,
 } from "@opscrew/contracts";
 import { GcpProviderError, gcpServiceName } from "./connector";
-import { gcpJobName, gcpWorkerPoolName, SAMPLES } from "./processes";
+import { gcpJobName, gcpWorkerPoolName, SAMPLES, STOPPED_LABEL } from "./processes";
 
 const POLL_MS = 2_000;
 const POLLS = 150;
@@ -116,9 +116,11 @@ function cloudRunOf(tools: Tools, app: ManagedRunningApp) {
     scaling: Record<string, unknown>,
     what: string,
     permission: string,
+    more: Record<string, unknown> = {},
   ) => {
-    const mask = Object.keys(scaling).map((name) => `scaling.${name}`);
-    let answer = await fetch("PATCH", `${url}?updateMask=${mask.join(",")}`, { scaling });
+    const mask = [...Object.keys(scaling).map((name) => `scaling.${name}`), ...Object.keys(more)];
+    const body = { scaling, ...more };
+    let answer = await fetch("PATCH", `${url}?updateMask=${mask.join(",")}`, body);
     for (let poll = 0; ; poll++) {
       const operation = recordOf(answer.json);
       if (!good(answer)) throw refused(what, answer, permission);
@@ -138,6 +140,9 @@ function cloudRunOf(tools: Tools, app: ManagedRunningApp) {
     }
   };
 
+  const poolOf = (name: string) =>
+    read(tools, pool(name), `the worker ${name}`, "run.workerPools.get");
+
   /** The job's runs that are under way. */
   const underWay = async (name: string) => {
     const listed = await read(
@@ -155,18 +160,22 @@ function cloudRunOf(tools: Tools, app: ManagedRunningApp) {
   return {
     underWay,
     service: () => read(tools, service, "the app's service", "run.services.get"),
-    pool: (name: string) => read(tools, pool(name), `the worker ${name}`, "run.workerPools.get"),
+    pool: poolOf,
     timer: (name: string) =>
       read(tools, timer(name), `the schedule of the job ${name}`, "cloudscheduler.jobs.get"),
     scaleService: (scaling: Record<string, unknown>, what: string) =>
       scale(service, scaling, what, "run.services.update"),
-    scalePool: (name: string, manualInstanceCount: number) =>
-      scale(
+    scalePool: async (name: string, manualInstanceCount: number) => {
+      const stops = manualInstanceCount === 0;
+      const { [STOPPED_LABEL]: _before, ...labels } = recordOf((await poolOf(name))?.labels);
+      await scale(
         pool(name),
         { scalingMode: "MANUAL", manualInstanceCount },
-        `Cloud Run didn't ${manualInstanceCount === 0 ? "stop" : "start"} the worker ${name}`,
+        `Cloud Run didn't ${stops ? "stop" : "start"} the worker ${name}`,
         "run.workerPools.update",
-      ),
+        { labels: { ...labels, ...(stops ? { [STOPPED_LABEL]: "true" } : {}) } },
+      );
+    },
     turn: async (name: string, action: "pause" | "resume") => {
       const answer = await fetch("POST", `${timer(name)}:${action}`, {});
       if (good(answer)) return;
@@ -236,8 +245,11 @@ export async function stopGcpApp(tools: Tools, input: StopInput): Promise<void> 
   const web = service === undefined || isOff(scalingOf(service)) ? undefined : scalingOf(service);
   for (const name of workers) {
     const pool = await run.pool(name);
-    const copies = pool === undefined ? 0 : instances(scalingOf(pool));
-    if (copies > 0) on.workers.set(name, copies);
+    if (pool === undefined) continue;
+    const copies = instances(scalingOf(pool));
+    // One that no deploy filled yet has no copy, and would get its first ones with the next deploy.
+    const waits = input.keepWeb === true && recordOf(pool.labels)[STOPPED_LABEL] !== "true";
+    if (copies > 0 || waits) on.workers.set(name, copies);
   }
   for (const name of jobs) {
     if (fires(await run.timer(name))) on.jobs.push(name);
@@ -260,7 +272,10 @@ export async function stopGcpApp(tools: Tools, input: StopInput): Promise<void> 
         ? {}
         : {
             workers: Object.fromEntries(
-              [...on.workers].map(([name, count]) => [name, { manualInstanceCount: count }]),
+              [...on.workers].map(([name, count]) => [
+                name,
+                count === 0 ? {} : { manualInstanceCount: count },
+              ]),
             ),
           }),
       ...(on.jobs.length === 0 ? {} : { jobs: Object.fromEntries(on.jobs.map((n) => [n, {}])) }),
@@ -276,7 +291,7 @@ export async function stopGcpApp(tools: Tools, input: StopInput): Promise<void> 
   for (const name of on.workers.keys()) await run.scalePool(name, 0);
   // Also those of a stop that was cut off before.
   for (const name of jobs) await run.end(name);
-  if (on.workers.size > 0) await tools.sleep(GRACE_MS);
+  if ([...on.workers.values()].some((copies) => copies > 0)) await tools.sleep(GRACE_MS);
 }
 
 /** The connector's `startApp`. */

@@ -6,7 +6,7 @@
 # `breaks` ends halfway once they changed. A provision makes those in `turns` single once somebody
 # asked for them, and a run of the jobs in `starts` begins then, which gives them another etag. The
 # deploy's login may only change what `rights` has, and not those in `denied`, nor those in `loses` once the run changed something. `twice` gets the name of a
-# worker that may run only once and would have run beside its other version.
+# worker that may run only once and would have run beside its other version. OpsCrew stopped those in `held`.
 import atexit, copy, http.client, io, json, os, subprocess, time, urllib.error, urllib.request
 
 with open(os.environ["FAKE_CLOUD"]) as file:
@@ -55,7 +55,7 @@ def fake_part(path):
             "generation": "1",
             "observedGeneration": "1",
             "uri": "https://shop.example.run.app",
-            "labels": {"opscrew-single": CLOUD["singles"].get(path, "false")},
+            "labels": {"opscrew-single": CLOUD["singles"].get(path, "false"), **({"opscrew-stopped": "true"} if path in CLOUD.get("held", []) else {})},
             "template": template,
             "terminalCondition": {"state": "CONDITION_SUCCEEDED"},
             **({} if kind == "jobs" else {"latestReadyRevision": "r1", "latestCreatedRevision": "r1"}),

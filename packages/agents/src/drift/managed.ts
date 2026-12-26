@@ -29,6 +29,8 @@ const SET_BY_THE_CLOUD: AttributesByType = {
   aws_lightsail_container_service: ["is_disabled"],
   aws_scheduler_schedule: ["state"],
   google_cloud_scheduler_job: ["paused"],
+  // The mark of a stopped worker. The labels of the code are compared as `labels`.
+  google_cloud_run_v2_worker_pool: ["effective_labels"],
 };
 
 /** `aws_ecs_service.worker["mail"]` as the code names it: `aws_ecs_service.worker`. */

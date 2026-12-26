@@ -86,6 +86,7 @@ function fakeProject(input: {
 }) {
   let web: Record<string, unknown> = {};
   let copies = input.copies ?? 0;
+  let labels: Record<string, string> = { "opscrew-single": "false" };
   const [one = "ENABLED", two = "PAUSED"] = input.timers ?? [];
   const timers: Record<string, string> = { report: one, tick: two };
   let runs = input.runs ?? 0;
@@ -131,9 +132,13 @@ function fakeProject(input: {
       return answer({ executions: [...all, { name: "old", completionTime: "2026-12-26" }] });
     }
     if (pathname.includes("/workerPools/")) {
-      if (init?.method !== "PATCH") return answer({ scaling: { manualInstanceCount: copies } });
+      if (init?.method !== "PATCH") {
+        return answer({ labels, scaling: { manualInstanceCount: copies } });
+      }
+      labels = body().labels;
       copies = body().scaling.manualInstanceCount;
-      calls.push(`mailer ${copies}`);
+      expect(labels["opscrew-single"]).toBe("false");
+      calls.push(`mailer ${copies}${labels["opscrew-stopped"] === "true" ? " held" : ""}`);
       return answer(done);
     }
     if (init?.method !== "PATCH") return answer({ scaling: web, latestCreatedRevision: "r1" });
@@ -162,7 +167,7 @@ describe("stopping the whole app on Google Cloud (feature 110)", () => {
     const { calls, connector, app } = fakeProject({ copies: 2, runs: 1 });
     const notes: ManagedStoppedApp[] = [];
     await connector.stopApp?.({ ...app, note: async (ran) => void notes.push(ran) });
-    expect(calls).toEqual(["report pause", "web MANUAL", "mailer 0", "report cancel"]);
+    expect(calls).toEqual(["report pause", "web MANUAL", "mailer 0 held", "report cancel"]);
     // The job that somebody had paused isn't started by the way back.
     expect(notes).toEqual([
       { web: {}, workers: { mailer: { manualInstanceCount: 2 } }, jobs: { report: {} } },
@@ -181,6 +186,19 @@ describe("stopping the whole app on Google Cloud (feature 110)", () => {
     // Without a note: as many as the plan has.
     await connector.startApp?.({ ...app, stopped: { workers: { mailer: { copies: 3 } } } });
     expect(calls).toEqual(["mailer 3"]);
+  });
+
+  it("holds a worker that no deploy filled yet, so that the first one doesn't start it", async () => {
+    const { calls, connector, app } = fakeProject({ timers: ["PAUSED"] });
+    const notes: ManagedStoppedApp[] = [];
+    const stop = (keepWeb: boolean) =>
+      connector.stopApp?.({ ...app, keepWeb, note: async (ran) => void notes.push(ran) });
+    await stop(true);
+    await stop(true);
+    expect(calls).toEqual(["mailer 0 held"]);
+    expect(notes).toEqual([{ workers: { mailer: {} } }]);
+    await connector.startApp?.({ ...app, stopped: { workers: { mailer: { copies: 2 } } } });
+    expect(calls.at(-1)).toBe("mailer 2");
   });
 
   it("says that a run is still under way after a stop that was cut off", async () => {
