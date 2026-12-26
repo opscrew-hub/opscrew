@@ -43,6 +43,7 @@ import {
   answersToSharedServer,
   askServerQuestions,
   type OwnServerAnswers,
+  portNote,
   recordOwnServerAnswers,
   recordSharedServerAnswers,
   SERVER_FIELDS,
@@ -850,7 +851,11 @@ export async function addEnvironment(
       );
     }
     if (ref !== undefined) shared = { ref, first: await firstApp(deps, ref) };
-    else ownServer = answersToOwnServer(server, context);
+    else {
+      ownServer = answersToOwnServer(server, context);
+      const note = portNote(server, ownServer, context);
+      if (note !== undefined) deps.reporter.info(note);
+    }
     if (
       ownServer !== undefined &&
       ownServerServing({
