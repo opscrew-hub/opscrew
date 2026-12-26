@@ -2874,7 +2874,7 @@ pipelines:
                       if [ "\${#DEPLOYED_DIGEST}" -eq 64 ]; then DEPLOYED_DIGEST="sha256:$DEPLOYED_DIGEST"; else DEPLOYED_DIGEST=-; fi
                       echo "opscrew-deployed: prod $DEPLOYED_COMMIT $DEPLOYED_DIGEST"
                     fi
-                after-script: &a1
+                after-script:
                   - set -eu
                   - if [ "\${BITBUCKET_EXIT_CODE:-1}" -eq 0 ]; then rm -f .opscrew-rollback.target; exit 0; fi
                   - if [ ! -f .opscrew-rollback.target ]; then exit 0; fi
@@ -3310,7 +3310,142 @@ pipelines:
                 if [ "\${#DEPLOYED_DIGEST}" -eq 64 ]; then DEPLOYED_DIGEST="sha256:$DEPLOYED_DIGEST"; else DEPLOYED_DIGEST=-; fi
                 echo "opscrew-deployed: prod $DEPLOYED_COMMIT $DEPLOYED_DIGEST"
               fi
-          after-script: *a1
+          after-script:
+            - set -eu
+            - if [ "\${BITBUCKET_EXIT_CODE:-1}" -eq 0 ]; then rm -f .opscrew-rollback.target; exit 0; fi
+            - if [ ! -f .opscrew-rollback.target ]; then exit 0; fi
+            - IMAGE="$(sed -n 's/^IMAGE=//p' .opscrew-rollback.target)"
+            - MODE="$(sed -n 's/^MODE=//p' .opscrew-rollback.target)"
+            - rm -f .opscrew-rollback.target
+            - if ! command -v ssh > /dev/null 2>&1; then exit 0; fi
+            - echo "Server host and SSH host key are not pinned in this pipeline file yet. Run opscrew provision to pin them before deploying." >&2
+            - exit 1
+            - REGISTRY_HOST='ghcr.io'
+            - APP_IMAGE_BASE='ghcr.io/acme/shop'
+            - |-
+              refuse_value() { echo "The value of $1 is not one OpsCrew passes on to the server, so nothing changed. Start the pipeline without pipeline variables." >&2; exit 1; }
+              safe_word() { case "$2" in "" | -* | *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789./:@_-]*) refuse_value "$1" ;; esac; }
+              image_digest() { case "$2" in "$3"@sha256:*) ;; *) refuse_value "$1" ;; esac; _hex="\${2#"$3"@sha256:}"; case "$_hex" in "" | *[!0123456789abcdef]*) refuse_value "$1" ;; esac; if [ "\${#_hex}" -ne 64 ]; then refuse_value "$1"; fi; }
+            - safe_word OPSCREW_IMAGE_BASE "$APP_IMAGE_BASE"
+            - safe_word DEPLOY_HOST "$DEPLOY_HOST"
+            - image_digest IMAGE "$IMAGE" "$APP_IMAGE_BASE"
+            - ROLLBACK_SCRIPT_TMP="$(umask 077 && mktemp)"
+            - cleanup_rollback() { rm -f "\${ROLLBACK_SCRIPT_TMP:-}"; remove_ssh_dir; }
+            - trap cleanup_rollback EXIT
+            - |-
+              cat <<'OPSCREW_ROLLBACK_EOF' > "$ROLLBACK_SCRIPT_TMP"
+              #!/bin/sh
+              APPS_DIR="\${OPSCREW_APPS_DIR:-/srv/apps}"
+              EDGE_DIR="\${OPSCREW_EDGE_DIR:-/srv/edge}"
+              roll_back() (
+              set -eu
+              cd "$APPS_DIR"/bot
+              exec 7> .start.lock
+              flock -w 900 7 || { echo '::error::The start script of this run is still running on the server after 15 minutes, so the rollback step changed nothing. Check the app on the server (opscrew/RUNBOOK.md has the SSH command), then run the deploy or opscrew rollback again.' >&2; exit 1; }
+              if [ -f .snapshots/.held ]; then echo held $(cat .snapshots/.held); exit 0; fi
+              RUN_IMAGE="$1"
+              keep_failed() {
+                (
+                  umask 077
+                  grep -qxF kept .start.outcome 2> /dev/null || rm -rf "$APPS_DIR"/bot/.failed-deploy
+                  mkdir -p "$APPS_DIR"/bot/.failed-deploy
+                  docker logs --timestamps --tail 500 "$2" > "$APPS_DIR"/bot/.failed-deploy/"$1".log 2>&1
+                  if grep -qi 'exec.*operation not permitted' "$APPS_DIR"/bot/.failed-deploy/"$1".log; then printf '::error::The %s container could not start its program ("operation not permitted" in its log). Its image'\\''s binary most likely carries a file capability, as FrankenPHP'\\''s and Caddy'\\''s do (cap_net_bind_service), and OpsCrew runs the app'\\''s containers with every capability dropped (cap_drop: ALL) and no-new-privileges, under which the kernel refuses to start such a binary. Drop the capability in your Dockerfile after the FROM line, with setcap -r <binary> where the image has setcap, or by copying the binary over itself (cp <binary> /tmp/copy && mv /tmp/copy <binary>); have the app listen on a port above 1024, and push again.\\n' "$1"; fi
+                  printf 'image=%s\\ntime=%s\\nfailed=%s\\n' "$RUN_IMAGE" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$3" > "$APPS_DIR"/bot/.failed-deploy/about
+                  echo kept > .start.outcome
+                ) || true
+              }
+              edge() { docker compose -p opscrew-edge -f "$EDGE_DIR"/compose.yaml "$@"; }
+              values=
+              if [ -f app.env.previous ] && ! cmp -s app.env app.env.previous; then values=1; fi
+              restore_values() {
+                if [ -n "$values" ]; then
+                  cp -p app.env.previous app.env
+                fi
+              }
+              if [ ! -f .start.switched ]; then restore_values; if [ ! -f .env.previous ] && ! grep -qs "^APP_IMAGE=" .env; then echo no-previous; else echo unchanged; fi; exit 0; fi
+              if ! grep -qxF "APP_IMAGE=$1" .env 2> /dev/null; then restore_values; if [ ! -f .env.previous ] && ! grep -qs "^APP_IMAGE=" .env; then echo no-previous; else echo unchanged; fi; exit 0; fi
+              if [ ! -f .env.previous ]; then echo no-previous; exit 0; fi
+              if cmp -s .env .env.previous && [ -z "$values" ]; then echo no-previous; exit 0; fi
+              outcome="$(cat .start.outcome 2> /dev/null || true)"
+              if [ "$outcome" != kept ]; then
+                why=start; if [ "$outcome" = finished ]; then why=check; fi
+                for id in $(docker compose ps -aq app); do keep_failed app "$id" "$why"; done
+              fi
+              APP_IMAGE="$(sed -n 's/^APP_IMAGE=//p' .env.previous)"
+              export APP_IMAGE
+              restore_values
+              {
+                printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+                docker compose up -d --no-deps --remove-orphans app
+                id="$(docker compose ps -aq app | head -n 1)"
+                if [ -z "$id" ]; then
+                  (echo '::error::The previous version did not pass its health check either.') || true
+                  exit 1
+                fi
+                start_restarts="$(docker inspect --format '{{.RestartCount}}' "$id")"
+                _deadline=$(( $(date +%s) + 150 ))
+                _healthy=0
+                while [ "$(date +%s)" -lt "$_deadline" ]; do
+                  _state="$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}:{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id")"
+                  case "$_state" in
+                    running:"$start_restarts":healthy) _healthy=1; break ;;
+                    running:"$start_restarts":starting | running:"$start_restarts":) sleep 2 ;;
+                    *) break ;;
+                  esac
+                done
+                if [ "$_healthy" -ne 1 ]; then
+                  (echo '::error::The previous version did not pass its health check either.') || true
+                  docker rm -f "$id" > /dev/null 2>&1 || true
+                  exit 1
+                fi
+                id="$(docker compose ps -aq app | head -n 1)"
+                if [ -z "$id" ]; then
+                  (echo '::error::The previous version did not pass its health check either.') || true
+                  exit 1
+                fi
+                started="$id=running:$(docker inspect --format '{{.RestartCount}}' "$id")"
+                sleep 30
+                now="$id=$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}' "$id")"
+                if [ "$now" != "$started" ]; then
+                  (echo '::error::The previous version did not pass its health check either.') || true
+                  exit 1
+                fi
+              } >&2
+              if [ -f .release.previous ] && grep -qF "\\"digest\\":\\"$1\\"" .release 2> /dev/null; then mv -f .release.previous .release; fi
+              rm -f .env.previous .processes.previous .start.switched
+              echo restored
+              )
+              exec 3>&1
+              _rc="$({ {
+                roll_back "$@" < /dev/null 2>&1 >&3 3>&- 4>&-
+                echo "$?" >&4
+              } | (
+                trap '' PIPE
+                while IFS= read -r _line; do printf '%s\\n' "$_line" 2> /dev/null || break; done
+                cat > /dev/null
+              ) >&2 3>&- 4>&-; } 4>&1)"
+              exit "\${_rc:-1}"
+              OPSCREW_ROLLBACK_EOF
+              outcome=""
+              outcome="$(ssh $SSH_OPTS "deploy@$DEPLOY_HOST" sh -s -- "$IMAGE" < "$ROLLBACK_SCRIPT_TMP")" || true
+              case "\${MODE:-deploy}:$outcome" in
+                *:held*) printf '::error::This run stopped before changing anything: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate, or put the old values back with opscrew rotate --undo, then try again.\\n' "\${outcome#held rotation }" ;;
+                rollback:restored)
+                  echo "The rollback failed: the earlier version did not pass its checks, so OpsCrew put back the version that ran before the rollback." >&2 ;;
+                rollback:unchanged)
+                  echo "The rollback failed before the earlier version took traffic; the server still runs the version it had." >&2 ;;
+                rollback:*)
+                  echo "The rollback failed and OpsCrew could not put back the version that ran before it. Connect to the server and run \\\`docker compose ps\\\` in /srv/apps/bot." >&2 ;;
+                *:restored)
+                  echo "The deploy failed; OpsCrew restored the previous version." >&2 ;;
+                *:unchanged)
+                  echo "The deploy failed before the new version took traffic; the server still runs the version it had." >&2 ;;
+                *:no-previous)
+                  echo "The deploy failed and there is no earlier version to restore (first deploy, or the same image was already running). Fix the problem and push again." >&2 ;;
+                *)
+                  echo "The deploy failed and OpsCrew could not restore the previous version. Connect to the server and run \\\`docker compose ps\\\` in /srv/apps/bot." >&2 ;;
+              esac
 "
 `;
 
@@ -3699,7 +3834,7 @@ pipelines:
                       if [ "\${#DEPLOYED_DIGEST}" -eq 64 ]; then DEPLOYED_DIGEST="sha256:$DEPLOYED_DIGEST"; else DEPLOYED_DIGEST=-; fi
                       echo "opscrew-deployed: prod $DEPLOYED_COMMIT $DEPLOYED_DIGEST"
                     fi
-                after-script: &a1
+                after-script:
                   - set -eu
                   - if [ "\${BITBUCKET_EXIT_CODE:-1}" -eq 0 ]; then rm -f .opscrew-rollback.target; exit 0; fi
                   - if [ ! -f .opscrew-rollback.target ]; then exit 0; fi
@@ -4091,7 +4226,121 @@ pipelines:
                 if [ "\${#DEPLOYED_DIGEST}" -eq 64 ]; then DEPLOYED_DIGEST="sha256:$DEPLOYED_DIGEST"; else DEPLOYED_DIGEST=-; fi
                 echo "opscrew-deployed: prod $DEPLOYED_COMMIT $DEPLOYED_DIGEST"
               fi
-          after-script: *a1
+          after-script:
+            - set -eu
+            - if [ "\${BITBUCKET_EXIT_CODE:-1}" -eq 0 ]; then rm -f .opscrew-rollback.target; exit 0; fi
+            - if [ ! -f .opscrew-rollback.target ]; then exit 0; fi
+            - IMAGE="$(sed -n 's/^IMAGE=//p' .opscrew-rollback.target)"
+            - MODE="$(sed -n 's/^MODE=//p' .opscrew-rollback.target)"
+            - rm -f .opscrew-rollback.target
+            - if ! command -v ssh > /dev/null 2>&1; then exit 0; fi
+            - echo "Server host and SSH host key are not pinned in this pipeline file yet. Run opscrew provision to pin them before deploying." >&2
+            - exit 1
+            - REGISTRY_HOST='ghcr.io'
+            - APP_IMAGE_BASE='ghcr.io/acme/shop'
+            - |-
+              refuse_value() { echo "The value of $1 is not one OpsCrew passes on to the server, so nothing changed. Start the pipeline without pipeline variables." >&2; exit 1; }
+              safe_word() { case "$2" in "" | -* | *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789./:@_-]*) refuse_value "$1" ;; esac; }
+              image_digest() { case "$2" in "$3"@sha256:*) ;; *) refuse_value "$1" ;; esac; _hex="\${2#"$3"@sha256:}"; case "$_hex" in "" | *[!0123456789abcdef]*) refuse_value "$1" ;; esac; if [ "\${#_hex}" -ne 64 ]; then refuse_value "$1"; fi; }
+            - safe_word OPSCREW_IMAGE_BASE "$APP_IMAGE_BASE"
+            - safe_word DEPLOY_HOST "$DEPLOY_HOST"
+            - image_digest IMAGE "$IMAGE" "$APP_IMAGE_BASE"
+            - ROLLBACK_SCRIPT_TMP="$(umask 077 && mktemp)"
+            - cleanup_rollback() { rm -f "\${ROLLBACK_SCRIPT_TMP:-}"; remove_ssh_dir; }
+            - trap cleanup_rollback EXIT
+            - |-
+              cat <<'OPSCREW_ROLLBACK_EOF' > "$ROLLBACK_SCRIPT_TMP"
+              #!/bin/sh
+              APPS_DIR="\${OPSCREW_APPS_DIR:-/srv/apps}"
+              EDGE_DIR="\${OPSCREW_EDGE_DIR:-/srv/edge}"
+              roll_back() (
+              set -eu
+              cd "$APPS_DIR"/bot
+              exec 7> .start.lock
+              flock -w 900 7 || { echo '::error::The start script of this run is still running on the server after 15 minutes, so the rollback step changed nothing. Check the app on the server (opscrew/RUNBOOK.md has the SSH command), then run the deploy or opscrew rollback again.' >&2; exit 1; }
+              if [ -f .snapshots/.held ]; then echo held $(cat .snapshots/.held); exit 0; fi
+              RUN_IMAGE="$1"
+              keep_failed() {
+                (
+                  umask 077
+                  grep -qxF kept .start.outcome 2> /dev/null || rm -rf "$APPS_DIR"/bot/.failed-deploy
+                  mkdir -p "$APPS_DIR"/bot/.failed-deploy
+                  docker logs --timestamps --tail 500 "$2" > "$APPS_DIR"/bot/.failed-deploy/"$1".log 2>&1
+                  if grep -qi 'exec.*operation not permitted' "$APPS_DIR"/bot/.failed-deploy/"$1".log; then printf '::error::The %s container could not start its program ("operation not permitted" in its log). Its image'\\''s binary most likely carries a file capability, as FrankenPHP'\\''s and Caddy'\\''s do (cap_net_bind_service), and OpsCrew runs the app'\\''s containers with every capability dropped (cap_drop: ALL) and no-new-privileges, under which the kernel refuses to start such a binary. Drop the capability in your Dockerfile after the FROM line, with setcap -r <binary> where the image has setcap, or by copying the binary over itself (cp <binary> /tmp/copy && mv /tmp/copy <binary>); have the app listen on a port above 1024, and push again.\\n' "$1"; fi
+                  printf 'image=%s\\ntime=%s\\nfailed=%s\\n' "$RUN_IMAGE" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$3" > "$APPS_DIR"/bot/.failed-deploy/about
+                  echo kept > .start.outcome
+                ) || true
+              }
+              edge() { docker compose -p opscrew-edge -f "$EDGE_DIR"/compose.yaml "$@"; }
+              values=
+              if [ -f app.env.previous ] && ! cmp -s app.env app.env.previous; then values=1; fi
+              restore_values() {
+                if [ -n "$values" ]; then
+                  cp -p app.env.previous app.env
+                fi
+              }
+              if [ ! -f .start.switched ]; then restore_values; if [ ! -f .env.previous ] && ! grep -qs "^APP_IMAGE=" .env; then echo no-previous; else echo unchanged; fi; exit 0; fi
+              if ! grep -qxF "APP_IMAGE=$1" .env 2> /dev/null; then restore_values; if [ ! -f .env.previous ] && ! grep -qs "^APP_IMAGE=" .env; then echo no-previous; else echo unchanged; fi; exit 0; fi
+              if [ ! -f .env.previous ]; then echo no-previous; exit 0; fi
+              if cmp -s .env .env.previous && [ -z "$values" ]; then echo no-previous; exit 0; fi
+              outcome="$(cat .start.outcome 2> /dev/null || true)"
+              if [ "$outcome" != kept ]; then
+                why=start; if [ "$outcome" = finished ]; then why=check; fi
+                for id in $(docker compose ps -aq app); do keep_failed app "$id" "$why"; done
+              fi
+              APP_IMAGE="$(sed -n 's/^APP_IMAGE=//p' .env.previous)"
+              export APP_IMAGE
+              restore_values
+              {
+                printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+                docker compose up -d --no-deps --remove-orphans app
+                id="$(docker compose ps -aq app | head -n 1)"
+                if [ -z "$id" ]; then
+                  (echo '::error::The previous version did not pass its health check either.') || true
+                  exit 1
+                fi
+                started="$id=running:$(docker inspect --format '{{.RestartCount}}' "$id")"
+                sleep 30
+                now="$id=$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}' "$id")"
+                if [ "$now" != "$started" ]; then
+                  (echo '::error::The previous version did not pass its health check either.') || true
+                  exit 1
+                fi
+              } >&2
+              if [ -f .release.previous ] && grep -qF "\\"digest\\":\\"$1\\"" .release 2> /dev/null; then mv -f .release.previous .release; fi
+              rm -f .env.previous .processes.previous .start.switched
+              echo restored
+              )
+              exec 3>&1
+              _rc="$({ {
+                roll_back "$@" < /dev/null 2>&1 >&3 3>&- 4>&-
+                echo "$?" >&4
+              } | (
+                trap '' PIPE
+                while IFS= read -r _line; do printf '%s\\n' "$_line" 2> /dev/null || break; done
+                cat > /dev/null
+              ) >&2 3>&- 4>&-; } 4>&1)"
+              exit "\${_rc:-1}"
+              OPSCREW_ROLLBACK_EOF
+              outcome=""
+              outcome="$(ssh $SSH_OPTS "deploy@$DEPLOY_HOST" sh -s -- "$IMAGE" < "$ROLLBACK_SCRIPT_TMP")" || true
+              case "\${MODE:-deploy}:$outcome" in
+                *:held*) printf '::error::This run stopped before changing anything: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate, or put the old values back with opscrew rotate --undo, then try again.\\n' "\${outcome#held rotation }" ;;
+                rollback:restored)
+                  echo "The rollback failed: the earlier version did not pass its checks, so OpsCrew put back the version that ran before the rollback." >&2 ;;
+                rollback:unchanged)
+                  echo "The rollback failed before the earlier version took traffic; the server still runs the version it had." >&2 ;;
+                rollback:*)
+                  echo "The rollback failed and OpsCrew could not put back the version that ran before it. Connect to the server and run \\\`docker compose ps\\\` in /srv/apps/bot." >&2 ;;
+                *:restored)
+                  echo "The deploy failed; OpsCrew restored the previous version." >&2 ;;
+                *:unchanged)
+                  echo "The deploy failed before the new version took traffic; the server still runs the version it had." >&2 ;;
+                *:no-previous)
+                  echo "The deploy failed and there is no earlier version to restore (first deploy, or the same image was already running). Fix the problem and push again." >&2 ;;
+                *)
+                  echo "The deploy failed and OpsCrew could not restore the previous version. Connect to the server and run \\\`docker compose ps\\\` in /srv/apps/bot." >&2 ;;
+              esac
 "
 `;
 
