@@ -742,6 +742,15 @@ export class FakeHost implements RemoteExec {
     return version ? Number.parseInt(version.replace(/^\d+:/, ""), 10) : 0;
   }
 
+  /** The engine is `min` (the docker step's MIN_VERSION) or newer; true without one. */
+  private dockerAtLeast(min: string | undefined): boolean {
+    if (min === undefined) return true;
+    const parts = (text: string) => text.replace(/^\d+:/, "").split(/[.-]/).slice(0, 3).map(Number);
+    const have = parts(this.packages.get("docker-ce") ?? "0.0.0");
+    const at = parts(min).map((want, i) => (have[i] ?? 0) - want).find((d) => d !== 0);
+    return at === undefined || at > 0;
+  }
+
   private group(name: string): boolean {
     if (name === "docker") return this.installed("docker-ce") || this.installed("docker.io");
     return [...this.users.values()].some((user) => user.groups.includes(name));
@@ -1769,6 +1778,7 @@ export class FakeHost implements RemoteExec {
       case "docker.check": {
         const ok =
           this.dockerMajor() >= Number(p.MIN_MAJOR) &&
+          this.dockerAtLeast(p.MIN_VERSION) &&
           this.installed("docker-compose-plugin") &&
           this.installed("docker-buildx-plugin") &&
           this.dockerRunning;
@@ -1793,11 +1803,12 @@ export class FakeHost implements RemoteExec {
         if (this.dockerRepoMajor < Number(p.MIN_MAJOR)) {
           return fail(`Docker's repository did not offer Docker Engine ${p.MIN_MAJOR} or newer for this release.`);
         }
+        if (!this.dockerAtLeast(p.MIN_VERSION)) return fail(`Docker Engine is still older than ${p.MIN_VERSION}`);
         return result();
       }
       case "docker.verify":
         return this.verify(
-          this.dockerMajor() >= Number(p.MIN_MAJOR) && this.installed("docker-compose-plugin") && this.dockerRunning,
+          this.dockerMajor() >= Number(p.MIN_MAJOR) && this.dockerAtLeast(p.MIN_VERSION) && this.installed("docker-compose-plugin") && this.dockerRunning,
           p,
         );
 

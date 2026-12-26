@@ -31,6 +31,7 @@ import {
   BESZEL_AGENT_PORT,
   checkKeyComment,
   DATA_DIR,
+  DOCKER_32BIT_FIXED,
   DRILL_DIR,
   DRILL_LIMIT_SECONDS,
   DRILL_MINUTE,
@@ -152,6 +153,7 @@ import {
 } from "./network-filter";
 import {
   canonicalSshSource,
+  dockerStops32Bit,
   isLoopback,
   majorOf,
   networkHolds,
@@ -588,7 +590,11 @@ interface SetupContext {
 /** What the steps a runner machine's plan shares with a server's read and add to. */
 type MachineContext = Pick<SetupContext, "facts" | "found" | "findings">;
 
-function dockerStep({ facts, found, findings }: MachineContext): HostStep {
+/** `game`: the app is a game in Docker, beside the other apps `game.others` on the server. */
+function dockerStep(
+  { facts, found, findings }: MachineContext,
+  game?: { others: readonly string[] },
+): HostStep {
   const docker = facts.docker;
   const base = { distro: facts.os.id };
   const blocked = (finding: HostFinding, reason: string) => {
@@ -630,6 +636,17 @@ function dockerStep({ facts, found, findings }: MachineContext): HostStep {
           "change",
           { ...base, action: "upgrade" },
           `Docker Engine ${version} is older than ${MIN_DOCKER_MAJOR}, the first version that keeps ports published on 127.0.0.1 unreachable from other machines on the network. The Docker daemon restarts during the upgrade, so running containers restart too (those with a restart policy come back on their own).`,
+        );
+      }
+      if (game !== undefined && dockerStops32Bit(docker.version)) {
+        const others =
+          game.others.length === 0 ? "" : `, those of ${listText(game.others)} on this server too`;
+        return step(
+          "docker",
+          `Upgrade Docker Engine to ${DOCKER_32BIT_FIXED} or newer from Docker's repository`,
+          "change",
+          { ...base, action: "upgrade", minVersion: DOCKER_32BIT_FIXED },
+          `Docker Engine ${version} stops 32-bit programs in containers from using the network, and SteamCMD, which installs and updates many games, is one. ${DOCKER_32BIT_FIXED} fixes that. The Docker daemon restarts during the upgrade, so all running containers may restart too${others} (those with a restart policy come back on their own). If this game's container keeps running through the upgrade, run \`opscrew restart\` afterwards: it gets the fix when it starts again.`,
         );
       }
       if (!docker.composePlugin || !docker.buildxPlugin) {
@@ -2715,7 +2732,10 @@ export function planHost(
   found.push(...(tuning?.findings ?? []));
   const steps = [
     packageRepairStep(f),
-    dockerStep(ctx),
+    dockerStep(
+      ctx,
+      d.dockerGame === true ? { others: others.map((record) => record.app) } : undefined,
+    ),
     dockerDaemonStep(ctx),
     deployUserStep(ctx, d.repositoryUrl),
     deployKeyStep(ctx, [d.deploy.publicKey, ...(previous === undefined ? [] : [previous])]),

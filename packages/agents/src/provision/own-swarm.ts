@@ -32,6 +32,7 @@ import {
   registerAppSecrets,
   withLeftPasswords,
 } from "../shared/app-secrets";
+import { checkDockerFor32Bit, readDockerVersion } from "../shared/docker-32bit";
 import { connectOwnServer } from "../shared/own-server";
 import { readAppValues } from "../values/record";
 import { type GeneratedValue, keptGeneratedValues, requireSameValues } from "./known-values";
@@ -257,6 +258,11 @@ export async function provisionOwnSwarm(
     action: "inspect Docker Swarm manager (read-only)",
     target: "own server",
     decision: "allow",
+  });
+
+  await checkDockerFor32Bit(deps, plan, await readDockerVersion(session.remote), {
+    where: "Your Docker Swarm manager",
+    command: rerun,
   });
 
   const resolved = await resolveOwnSwarmNode(deps.paths, plan, facts, rerun);

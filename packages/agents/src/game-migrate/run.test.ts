@@ -957,6 +957,18 @@ describe("T9211: marker workflow check (Core Lead tightened markerWorkflowStop)"
 });
 
 describe("T9211: Accept #1 — Native to Docker, first run", () => {
+  it("stops before any work when the server's Docker is 29.4.2 (#653)", async () => {
+    const h = await createRunHarness({ gameId: "vhserver", direction: "native-to-docker" });
+    const remote = {
+      host: "server",
+      run: async () => ({ exitCode: 0, stdout: "29.4.2\n", stderr: "" }),
+    };
+    await expect(runGameMigration(h.deps, h.buildOptions({ remote }))).rejects.toThrow(
+      /Docker 29\.4\.2.*Nothing was changed/s,
+    );
+    expect(h.server.appliedPlans).toHaveLength(0);
+  });
+
   it("applies prepare (without dockerImageDigest), saves started record, opens Docker PR, and stops with 'merge it, then run again'", async () => {
     const h = await createRunHarness({ gameId: "vhserver", direction: "native-to-docker" });
     const result = await runGameMigration(h.deps, h.buildOptions());

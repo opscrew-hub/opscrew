@@ -43,6 +43,27 @@ When players lag though the CPU has room, run `npx opscrew advise` while they pl
 the server drops the game's packets, or slows its CPU down between the game's steps, and proposes the
 setting for it ([Tuning a server](tuning.md)).
 
+### Docker 29.4.2
+
+[Docker 29.4.2](https://github.com/moby/moby/releases/tag/docker-v29.4.2) stops 32-bit programs in
+containers from using the network. SteamCMD is one, so a game in Docker may fail to install or
+update. [29.4.3](https://github.com/moby/moby/releases/tag/docker-v29.4.3) fixes it. Don't go back
+to an older version: 29.4.2 closed a security hole (CVE-2026-31431), and 29.4.3 closes it too.
+
+When the server runs exactly 29.4.2 and the app is a game in Docker (`gameServer` in
+`opscrew/plan.yaml`, or `game` in `opscrew/declared.yaml`, without the runtime `linuxgsm`):
+
+| Where the game runs | What OpsCrew does |
+|---|---|
+| A server of yours, Docker from Docker's repository | The host plan of `opscrew provision` upgrades Docker, once you approve it. All containers on the server may restart, other apps' too. |
+| A server OpsCrew created, a second app's server, a Docker Swarm | `opscrew provision` stops before any change and names the command to run on the server. |
+| Your Portainer (a game without the action agent) | `opscrew provision` stops before any change. Update Docker on its host yourself. |
+
+A container that keeps running through the upgrade gets the fix when it starts again: run
+`opscrew restart`. `opscrew verify` warns about 29.4.2, except in your Portainer. For any other app
+in Docker, OpsCrew only warns, because it can't tell whether an image has a 32-bit program. Native
+LinuxGSM games run SteamCMD without Docker and aren't affected.
+
 ## Bare-metal LinuxGSM runtime (`gameServer.runtime: "linuxgsm"`)
 
 When `gameServer.runtime: "linuxgsm"` is declared (in `opscrew/declared.yaml` or `opscrew/plan.yaml`),

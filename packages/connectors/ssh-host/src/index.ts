@@ -235,6 +235,8 @@ export {
   CADDY_RELOAD,
   checkKeyComment,
   checkKeyLine,
+  DOCKER_32BIT_FIXED,
+  DOCKER_WITHOUT_32BIT,
   DRILL_DIR,
   DRILL_LIMIT_SECONDS,
   DRILL_RECIPE,
@@ -842,7 +844,12 @@ export {
   readNetworkFilter,
 } from "./network-filter";
 export { dropNetworkPeers, type NetworkPeers } from "./network-peers";
-export { canonicalSshSource, isPublicAddress, publishesHostPort } from "./parse";
+export {
+  canonicalSshSource,
+  dockerStops32Bit,
+  isPublicAddress,
+  publishesHostPort,
+} from "./parse";
 export {
   type AddonConnector,
   type AddonEnable,

@@ -9,6 +9,7 @@ import {
   type AlloyDestination,
   APPS_DIR,
   DATA_DIR,
+  DOCKER_WITHOUT_32BIT,
   HASHED_RUNTIME_FILES,
   RUNNERS_DIR,
   RUNTIME_FILE_NAMES,
@@ -409,6 +410,11 @@ export function parseDpkg(text: string): Map<string, string> {
 export function engineVersion(packageVersion: string): string | null {
   const match = /^(?:\d+:)?(\d+\.\d+\.\d+)/.exec(packageVersion.trim());
   return match?.[1] ?? null;
+}
+
+/** True for exactly the Docker Engine in which 32-bit programs cannot use the network (#653). */
+export function dockerStops32Bit(version: string | null | undefined): boolean {
+  return engineVersion(version ?? "") === DOCKER_WITHOUT_32BIT;
 }
 
 /** Major version number of `28.5.1`, or 0 when unknown. */
