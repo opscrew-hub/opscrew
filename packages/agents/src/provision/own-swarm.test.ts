@@ -532,6 +532,7 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
     expect(await readOwnSwarmPin(deps.paths)).toEqual({
       clusterId: CLUSTER_1,
       dataNodeId: NODE_A,
+      image: IMAGE,
     });
     const deployCall = calls.find((c) => c.cmd.includes("swarm-deploy"));
     expect(deployCall).toBeDefined();
