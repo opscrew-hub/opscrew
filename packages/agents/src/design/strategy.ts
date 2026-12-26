@@ -1,3 +1,4 @@
+import { officialPluginSpec } from "@opscrew/core";
 import {
   type DeployPlan,
   type DesignOption,
@@ -139,10 +140,10 @@ export function releaseTimeoutNote(
   const most = mostReleaseMinutes(next);
   if (most === undefined) {
     const { provider } = next.target;
-    const always = isManagedCloudProvider(provider)
-      ? " A release command always has 30 minutes there."
-      : "";
-    return `deploy.releaseTimeoutMinutes (${minutes}) is left out: it can't be set on ${targetName(provider)}.${always}`;
+    const leftOut = `deploy.releaseTimeoutMinutes (${minutes}) is left out: it can't be set on`;
+    return isManagedCloudProvider(provider)
+      ? `${leftOut} ${officialPluginSpec(provider).displayName}. A release command always has 30 minutes there.`
+      : `${leftOut} ${targetName(provider)}.`;
   }
   return minutes <= most.minutes
     ? undefined

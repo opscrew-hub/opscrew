@@ -240,7 +240,7 @@ describe("deploy.releaseTimeoutMinutes in the design (#664)", () => {
       "deploy.releaseTimeoutMinutes is 120 now, no longer 240: that is the most the release command can have in your Portainer, which deploys nothing else while the command runs.",
     );
     expect(note("aws")).toBe(
-      "deploy.releaseTimeoutMinutes (240) is left out: it can't be set on AWS. A release command always has 30 minutes there.",
+      "deploy.releaseTimeoutMinutes (240) is left out: it can't be set on Amazon Web Services (AWS). A release command always has 30 minutes there.",
     );
     expect(note("github-pages")).toMatch(/is left out: it can't be set on [^.]+\.$/);
     expect(

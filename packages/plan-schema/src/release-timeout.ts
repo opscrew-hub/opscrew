@@ -146,7 +146,7 @@ export function checkReleaseTimeout(plan: ReleaseTimeoutPlanFields, ctx: z.Refin
         : most !== undefined
           ? undefined
           : isManagedCloudProvider(provider)
-            ? `${targetName(provider)}, whose release command always has 30 minutes`
+            ? "a managed cloud target, whose release command always has 30 minutes"
             : `${targetName(provider)}, which runs no release command`;
   if (where !== undefined) {
     issue(`has no effect on ${where}; remove deploy.releaseTimeoutMinutes`);
