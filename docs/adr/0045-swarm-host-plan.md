@@ -89,6 +89,15 @@ deploying and removing an app's Docker Swarm stack over SSH on an existing Swarm
   say that the command runs with the login that owns the database. The first two are partial files,
   sent without `--prune`: the data services with their setups, then the release command. The app
   isn't in them, so it goes on as it runs. The full file comes last, with `--prune`.
+- **The companions the command needs** (`app.dependsOn`) are in the first stage when they are missing
+  or stopped, with the label `opscrew.companion.new` on the service (not on its tasks, so taking it
+  off restarts nothing). The full file has no such label: a companion that runs without it is in use
+  by a version, stays out of the first stage and changes only with the full file. OpsCrew reads this
+  before the approval (`swarmServiceUses`: image, count, volumes and label names, read-only). In a
+  Portainer the workflow decides the same from the file on the deploy branch.
+- **One folder, one writer.** Swarm starts a new service while a removed one still stops. A companion
+  that would write to a folder where another one of the stack runs is refused before the approval, and
+  in a Portainer before the workflow writes anything.
 - **The deploy's number.** `OPSCREW_RUN` in the one-shot services is the highest one on the Swarm plus
   one. It is in the files, so in the hash, and Swarm runs a one-shot again on a new one. Before each
   step the read state must carry this deploy's number; another one stops the deploy.

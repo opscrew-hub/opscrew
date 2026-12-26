@@ -31,6 +31,10 @@ export interface FakeSwarmService {
   replicas: string;
   /** Swarm's `UpdateStatus.State`; undefined as after a create. */
   update?: string;
+  /** The Docker volumes it writes to. */
+  writes?: string[];
+  /** The names of its own labels. */
+  labels?: string[];
   /** For a service that runs once: how its task ended. */
   ended?: { state: string; exit: number; error?: string };
 }
@@ -139,6 +143,19 @@ export class FakeSwarmManager {
         )
         .join("\n");
     }
+    if (script.includes("swarm-uses")) {
+      return [...this.services]
+        .map(([name, { image, replicas, writes = [], labels = [] }]) =>
+          JSON.stringify({
+            name: `${stack}_${name}`,
+            image,
+            replicas: Number(replicas.split("/")[1]),
+            writes: writes.map((volume) => `${stack}_${volume} `).join(""),
+            labels: ["com.docker.stack.namespace", ...labels].map((label) => `${label} `).join(""),
+          }),
+        )
+        .join("\n");
+    }
     if (!script.includes("swarm-inspect")) return "";
     const swarm = {
       LocalNodeState: "active",
@@ -203,12 +220,17 @@ export class FakeSwarmManager {
         {
           image: string;
           environment?: Record<string, string | null>;
-          deploy: { replicas: number; restart_policy: { condition: string } };
+          volumes?: string[];
+          deploy: {
+            replicas: number;
+            restart_policy: { condition: string };
+            labels?: Record<string, string>;
+          };
         }
       >;
     };
     if (prune) this.services.clear();
-    for (const [name, { image, environment, deploy }] of Object.entries(services)) {
+    for (const [name, { image, environment, volumes = [], deploy }] of Object.entries(services)) {
       const env = Object.entries(environment ?? {}).flatMap(([key, text]): [string, string][] => {
         const value =
           text === null
@@ -216,7 +238,7 @@ export class FakeSwarmManager {
             : text.replaceAll(/\$\{(\w+)\}/g, (_, variable) => values.get(variable) ?? "");
         return value === undefined ? [] : [[key, value]];
       });
-      const { replicas, restart_policy } = deploy;
+      const { replicas, restart_policy, labels = {} } = deploy;
       const once = restart_policy.condition === "none";
       const idle = Object.fromEntries(env).OPSCREW_RELEASE === "skip";
       const complete = { state: "complete", exit: 0 };
@@ -224,6 +246,10 @@ export class FakeSwarmManager {
         image,
         env: Object.fromEntries(env),
         replicas: `${once ? 0 : replicas}/${replicas}`,
+        writes: volumes
+          .filter((mount) => mount.startsWith("vol_") && !mount.endsWith(":ro"))
+          .map((mount) => mount.split(":")[0] ?? ""),
+        labels: Object.keys(labels),
         ...(once ? { ended: idle ? complete : (this.ends.get(name) ?? complete) } : {}),
       });
     }

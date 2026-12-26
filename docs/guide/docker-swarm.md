@@ -106,7 +106,9 @@ A plan that has either is deployed in stages, each started only once the one bef
 
 1. **The data services** get the plan's settings, and each one's setup runs as a service of its own,
    `<service>-init` (`db-init` for a database `db`). It checks first what is there already, so it is
-   safe to repeat.
+   safe to repeat. The [companions the release command needs](companions.md#a-release-command-that-needs-a-companion)
+   (`app.dependsOn`) start here too when they are missing or stopped, and have to be healthy. One
+   without a health check has to stay up.
 2. **The release command** runs once, in the service `release`: the new image, with the login that
    owns the database. The app, its workers and its cron go on in the old version meanwhile. On the
    first deploy they aren't there yet.
@@ -127,6 +129,7 @@ What differs between the two kinds of Swarm:
 | What runs the stages | The deploy workflow in GitHub Actions | `npx opscrew provision`, after one approval that covers every stage |
 | A release command may take | 20 minutes | 60 minutes |
 | Data services and setups may take | 20 minutes | 20 minutes for the data services, then 20 for each setup |
+| Each companion in `app.dependsOn` adds | 5 minutes, or what its health check may take | The same |
 | Where a failure shows | In the workflow, which names the exit code. `npx opscrew logs`, or Portainer under **Stacks**, shows the output | In your terminal, with the last lines the command wrote and the app's secrets masked |
 | Going back to an earlier version | `npx opscrew rollback` runs no release command | Not with `rollback`: see [below](#a-new-version-goes-live-with-opscrew-provision) |
 
@@ -181,9 +184,11 @@ over SSH (`target.provider: own`, `target.swarm: true` in `opscrew/plan.yaml`):
    one-time setup, the approval covers [every stage](#migrations-and-one-time-setups).
 
 `npx opscrew provision` then waits until every service runs and passes its health check, at most 10
-minutes (plus twice the start period and the tries of a [health check of your
-own](apps-without-web.md), since a version that Swarm goes back to has to pass it again) and the
-same containers stay up for 30 seconds, before it says that the app is deployed. When one doesn't,
+minutes and the same containers stay up for 30 seconds, before it says that the app is deployed. On top
+comes twice the longest that a service may take to start, since a version that Swarm goes back to has
+to start again too: [`deploy.healthTimeoutSeconds`](zero-downtime.md#an-app-that-starts-slowly), the
+start period and tries of a [health check of your own](apps-without-web.md), or 5 minutes for an app
+with [companions](companions.md), more when their health checks need it. When one doesn't,
 it names the service and what Docker says of it.
 
 ### Moving between Docker Compose and your Swarm

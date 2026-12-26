@@ -15,6 +15,19 @@ import type { RemoteExec } from "@opscrew/contracts";
 import { IMAGES } from "@opscrew/iac-templates";
 
 export const MINUTES = 60_000;
+/** A companion the release command needs (`app.dependsOn`), which {@link RELEASE} asks for its port. */
+export const COMPANION = "box";
+export const RELEASE = `env COMPANION=${COMPANION} sh /app/migrate.sh`;
+const [, repository = "", tag = "", digest = ""] =
+  /^([^:]+):([^@]+)@(.+)$/.exec(IMAGES.valkey.ref) ?? [];
+export const COMPANIONS = [
+  {
+    name: COMPANION,
+    image: { repository, tag, digest },
+    memoryMb: 64,
+    healthCheck: { command: ["valkey-cli", "ping"] },
+  },
+];
 const REGISTRY = "registry:3.0.0";
 const LOGIN = "opscrew-test";
 
@@ -29,12 +42,13 @@ psql "$DATABASE_URL" -qc "insert into starts(kind, version, login) values ('web'
 exec nc -lk -p "$PORT" -e /app/answer.sh
 `;
 /**
- * The release command: makes the table the app writes to, as the app's own login can't, and writes
+ * The release command: needs {@link COMPANION} up at its first try, makes the table the app writes to, as the app's own login can't, and writes
  * itself there. The version `bad-release` fails after that; a `slow-…` one works on for a minute and
  * then writes that it is done.
  */
 const MIGRATE = `set -eu
 echo "migrating to $VERSION"
+nc -z -w 5 "$COMPANION" 6379 || { echo "no $COMPANION" >&2; exit 9; }
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -qc "$STARTS"
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -qc "insert into starts(kind, version, login) values ('release', '$VERSION', current_user)"
 if [ "$VERSION" = bad-release ]; then echo "column exists" >&2; exit 3; fi

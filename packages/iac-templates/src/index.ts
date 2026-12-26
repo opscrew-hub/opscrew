@@ -255,6 +255,7 @@ export {
   renderLinuxGsmPortsHelper,
 } from "./runtime/linuxgsm-ports";
 export { renderNativeGameAgentScript } from "./runtime/native-game-agent-script";
+export { companionWaitSeconds, releaseCompanionsStay } from "./runtime/release-companions";
 export { runtimeDir } from "./runtime-dir";
 export * from "./serverless";
 export * from "./storage";

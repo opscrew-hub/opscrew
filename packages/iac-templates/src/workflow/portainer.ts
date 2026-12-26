@@ -22,6 +22,7 @@ import {
   ASK_UNTIL_TAKEN,
   askPortainer,
   deploysInStages,
+  renamedCompanionLines,
   restStep,
   type StagedDeploy,
   stageSteps,
@@ -134,6 +135,8 @@ function writeScript(
   template: string,
   provision: string,
   staged: boolean,
+  /** What refuses a companion under a new name; in a deploy in stages the first step has it. */
+  renamed: readonly string[],
 ): string[] {
   return [
     "set -euo pipefail",
@@ -171,6 +174,7 @@ function writeScript(
     `  git fetch --no-tags --depth=1 origin +refs/heads/${branch}:refs/remotes/origin/${branch}`,
     `  previous="$(git rev-parse refs/remotes/origin/${branch})"`,
     '  parent=(-p "$previous")',
+    ...renamed.map((line) => `  ${line}`),
     '  previous_image="$(git show "$previous:compose.yaml" | grep -o "${IMAGE%@*}@sha256:[0-9a-f]\\{64\\}" | head -n 1 || true)"',
     "fi",
     'echo "previous_image=$previous_image" >> "$GITHUB_OUTPUT"',
@@ -407,6 +411,9 @@ export function renderPortainerWorkflow(
         portainerStackTemplatePath(plan),
         provisionCommand(plan),
         staged !== undefined,
+        staged === undefined
+          ? renamedCompanionLines(plan, '<(git show "$previous:compose.yaml")')
+          : [],
       ),
     ),
     ...(staged === undefined ? [] : restStep(plan, staged)),

@@ -15,23 +15,26 @@ import {
 import type { Clock, RemoteExec, Reporter } from "@opscrew/contracts";
 import { errorText, listText, OpsCrewError } from "@opscrew/core";
 import {
+  COMPANION_FOLDERS_SERVICE,
   commandHealthWaitSeconds,
+  companionWaitSeconds,
   POSTGRES_OWNER,
   RELEASE_LIMIT_MINUTES,
+  releaseCompanionsStay,
   releaseUnfinished,
   releaseVariables,
   SWARM_RELEASE_SERVICE,
   type SwarmStages,
+  swarmBeforeMinutes,
   swarmInitService,
   swarmOneShots,
+  swarmReleaseCompanions,
 } from "@opscrew/iac-templates";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { companionsOf, type DeployPlan } from "@opscrew/plan-schema";
 import { parse as parseYaml } from "yaml";
 import { SWARM_UPDATES } from "./swarm";
 
 const POLL_MS = 5_000;
-/** How long the data services and their setups may take, their images' pull included. */
-const BEFORE_MINUTES = 20;
 /** How long the release command may wait for its image and a node, before its own limit starts. */
 const RELEASE_START_MINUTES = 15;
 /** How long a release command that is stopped may take to be gone. */
@@ -39,13 +42,20 @@ const STOP_MINUTES = 2;
 /** How long the app's services may take to run and pass their health checks. */
 const HEALTHY_MINUTES = 10;
 /**
- * How long provision waits for `plan`'s services: a health check of its own (`app.healthCheck`) has
- * its start period and its tries on top, twice, since Swarm goes back to the version before only
- * once the new one failed them, and that version has to pass them again.
+ * How long provision waits for `plan`'s services: on top comes the longest that one of them may
+ * take, whether `deploy.healthTimeoutSeconds`, the start period and tries of a check of the app's
+ * own (`app.healthCheck`) or a companion's. It counts twice, since Swarm goes back to the version
+ * before only once the new one failed, and that version has to pass its check again.
  */
 export function swarmHealthyMinutes(plan: DeployPlan): number {
   const check = plan.app.healthCheck;
-  const own = check?.kind === "command" ? commandHealthWaitSeconds(check) : 0;
+  const { healthTimeoutSeconds = 0 } = plan.deploy;
+  const own = Math.max(
+    check?.kind === "command"
+      ? commandHealthWaitSeconds(check, healthTimeoutSeconds)
+      : healthTimeoutSeconds,
+    companionsOf(plan).length === 0 ? 0 : companionWaitSeconds(plan),
+  );
   return HEALTHY_MINUTES + Math.ceil((2 * own) / 60);
 }
 
@@ -170,13 +180,22 @@ export async function waitSwarmHealthy(
   names: readonly string[],
   minutes: number,
   steady = false,
+  /** Those of `names` this wait changes nothing of: how their last update went doesn't matter. */
+  kept: readonly string[] = [],
 ): Promise<string | undefined> {
   let paused = 0;
   const polls = steady ? STEADY_POLLS : 0;
   /** Which tasks each service runs, and at how many looks in a row it was the same ones. */
   const same = new Map<string, { tasks: string; looks: number }>();
   let last: ReadonlyMap<string, SwarmServiceState> = new Map();
-  const answer = await waitFor(watch, minutes + (polls * POLL_MS) / 60_000, (services) => {
+  const answer = await waitFor(watch, minutes + (polls * POLL_MS) / 60_000, (all) => {
+    const services = new Map(all);
+    for (const name of kept) {
+      const service = services.get(name);
+      if (service?.update === undefined) continue;
+      const { update: _update, ...running } = service;
+      services.set(name, running);
+    }
     last = services;
     for (const name of names) {
       const service = services.get(name);
@@ -191,14 +210,14 @@ export async function waitSwarmHealthy(
       const looks = !up ? -1 : before?.tasks === tasks ? before.looks + 1 : 0;
       same.set(name, { tasks, looks });
     }
-    const all = names.map((name) => services.get(name));
-    const back = all.some(
+    const states = names.map((name) => services.get(name));
+    const back = states.some(
       (service) =>
         service?.update === "rollback_completed" || service?.update === "rollback_paused",
     );
     if (back) return "failed";
     if ([...same.values()].every(({ looks }) => looks >= polls)) return "healthy";
-    paused = all.some((service) => service?.update === "paused") ? paused + 1 : 0;
+    paused = states.some((service) => service?.update === "paused") ? paused + 1 : 0;
     return paused >= PAUSED_POLLS ? "failed" : undefined;
   });
   if (answer === "healthy") return undefined;
@@ -259,9 +278,15 @@ export function oneShotResults(
 export function stageWords(app: DeployPlan, minutes: number): string[] {
   const setups = swarmOneShots(app).filter((name) => name !== SWARM_RELEASE_SERVICE);
   const command = app.app.releaseCommand;
+  const companions = swarmReleaseCompanions(app);
   const owner = Object.keys(releaseVariables(app, () => "")).length > 0;
   return [
     `- the data services run with this plan's settings${setups.length === 0 ? "" : `, and their one-time setup runs (${setups.join(", ")}): safe to repeat`}.`,
+    ...(companions.length === 0
+      ? []
+      : [
+          `- the companions the release command needs (${companions.join(", ")}) start when they are missing or stopped. One that runs already is changed only after the command.`,
+        ]),
     ...(command === undefined
       ? []
       : [
@@ -302,7 +327,16 @@ export async function runSwarmStages(
   const oneShots = swarmOneShots(plan);
   const setups = oneShots.filter((name) => name !== SWARM_RELEASE_SERVICE);
   const { services } = parseYaml(o.stages.before) as { services: Record<string, unknown> };
-  const data = Object.keys(services).filter((name) => !oneShots.includes(name));
+  const data = Object.keys(services).filter(
+    (name) => !oneShots.includes(name) && name !== COMPANION_FOLDERS_SERVICE,
+  );
+  const companions = companionsOf(plan).filter(({ name }) =>
+    swarmReleaseCompanions(plan).includes(name),
+  );
+  // Those a version uses, which this stage leaves as they are.
+  const inUse = companions.map(({ name }) => name).filter((name) => !data.includes(name));
+  const waited = [...data, ...inUse];
+  const minutes = swarmBeforeMinutes(plan);
   const kept = unchanged(o.replacing);
 
   if (data.length > 0) {
@@ -312,15 +346,28 @@ export async function runSwarmStages(
   }
   await o.send("before");
   const trouble =
-    data.length === 0 ? undefined : await waitSwarmHealthy(watch, data, BEFORE_MINUTES);
+    waited.length === 0
+      ? undefined
+      : await waitSwarmHealthy(
+          watch,
+          waited,
+          minutes,
+          // Without a health check, one that ends right after each start would pass at a glance.
+          companions.some(({ healthCheck }) => healthCheck === undefined),
+          inUse,
+        );
   if (trouble !== undefined) {
     throw new OpsCrewError("COMMAND_FAILED", `${trouble} ${kept}`, {
-      hint: `\`opscrew logs --service <name>\` shows its lines. Then run \`${o.rerun}\` again.`,
+      hint: `\`opscrew logs --service <name>\` shows its lines. Then run \`${o.rerun}\` again.${
+        inUse.length === 0
+          ? ""
+          : ` A companion that ran before (${inUse.join(", ")}) is changed only after the release command. When this version brings its fix, stop it first on the Swarm manager (\`docker service scale ${watch.stack}_${inUse[0]}=0\`): the next deploy then starts it with its new settings.`
+      }`,
     });
   }
   for (const name of setups) {
     const service = plan.services.find((one) => swarmInitService(one.name) === name)?.name ?? name;
-    const done = await waitFor(watch, BEFORE_MINUTES, (all) => {
+    const done = await waitFor(watch, minutes, (all) => {
       const setup = all.get(name);
       if (setup === undefined) return undefined;
       return setup.run === o.run ? ended(setup) : "overtaken";
@@ -329,7 +376,7 @@ export async function runSwarmStages(
     if (done?.state === "complete") continue;
     const why =
       done === undefined
-        ? `didn't finish within ${BEFORE_MINUTES} minutes`
+        ? `didn't finish within ${minutes} minutes`
         : `failed${done.error === undefined ? "" : ` (${done.error})`}`;
     throw new OpsCrewError(
       "COMMAND_FAILED",
@@ -405,7 +452,7 @@ export async function runSwarmStages(
         : releaseUnfinished(`The release command \`${command}\``, RELEASE_LIMIT_MINUTES, stopped);
   throw new OpsCrewError(
     "COMMAND_FAILED",
-    `${what} ${kept} A migration that stopped partway may have made some of its changes already.${sent ? "" : ` ${result === undefined ? AT_WORK : LEFT_THERE}`}${output}`,
+    `${what} ${kept} A migration that stopped partway may have made some of its changes already.${sent ? "" : ` ${result === undefined ? AT_WORK : LEFT_THERE}`}${releaseCompanionsStay(plan)}${output}`,
     {
       hint: `${sent || result !== undefined ? "" : `${stopRelease(watch.stack)} `}\`opscrew logs --service ${SWARM_RELEASE_SERVICE}\` shows all its lines. Fix it, push, and run \`${o.rerun}\` once the workflow has built the image.`,
     },

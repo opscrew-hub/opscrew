@@ -195,24 +195,40 @@ describe.skipIf(!SH_OK)("the state of a deploy in stages (sh, fake curl)", () =>
   it("waits for a service that isn't there, isn't healthy or still runs its old image", () => {
     const { db: _db, ...missing } = done;
     const other = `postgres:17@sha256:${"e".repeat(64)}`;
-    for (const look of [
-      missing,
-      { ...done, db: { service: service("db"), tasks: [task("starting")] } },
-      { ...done, db: { service: service("db"), tasks: [] } },
-      { ...done, db: { service: service("db"), tasks: [task("running", { image: other })] } },
-      { ...done, db: { service: service("db", { update: "updating" }), tasks: [task("running")] } },
-      // The setup of an earlier deploy.
-      {
-        ...done,
-        "db-init": {
-          service: service("db-init", { env: ["OPSCREW_RUN=1-1"], before: setup }),
-          tasks: done["db-init"]?.tasks ?? [],
+    const looks: [string, Look][] = [
+      ["db", missing],
+      ["db", { ...done, db: { service: service("db"), tasks: [task("starting")] } }],
+      ["db", { ...done, db: { service: service("db"), tasks: [] } }],
+      [
+        "db",
+        { ...done, db: { service: service("db"), tasks: [task("running", { image: other })] } },
+      ],
+      [
+        "db",
+        {
+          ...done,
+          db: { service: service("db", { update: "updating" }), tasks: [task("running")] },
         },
-      },
-      { ...done, "db-init": { service: service("db-init", { env: setup }), tasks: [] } },
-    ] satisfies Look[]) {
+      ],
+      // The setup of an earlier deploy.
+      [
+        "db-init",
+        {
+          ...done,
+          "db-init": {
+            service: service("db-init", { env: ["OPSCREW_RUN=1-1"], before: setup }),
+            tasks: done["db-init"]?.tasks ?? [],
+          },
+        },
+      ],
+      [
+        "db-init",
+        { ...done, "db-init": { service: service("db-init", { env: setup }), tasks: [] } },
+      ],
+    ];
+    for (const [name, look] of looks) {
       const { lines } = stamp(times(STAGE_QUIET_LOOKS + 1, look));
-      expect(new Set(lines), JSON.stringify(look)).toEqual(new Set([`${RUN} waiting`]));
+      expect(new Set(lines), JSON.stringify(look)).toEqual(new Set([`${RUN} waiting ${name}`]));
       rmSync(work, { recursive: true, force: true });
     }
   });

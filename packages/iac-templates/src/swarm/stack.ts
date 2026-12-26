@@ -81,6 +81,7 @@ import {
   STACK_CRONTAB,
 } from "../runtime/components";
 import { appHealthcheck } from "../runtime/healthcheck";
+import { companionWaitSeconds, releaseCompanions } from "../runtime/release-companions";
 import {
   caddyfile,
   cloudflaredService,
@@ -94,6 +95,7 @@ import type { RenderedFile } from "../types";
 import { DIGEST_REF_PATTERN, hasCronJobs, planFilePath } from "../workflow/shared";
 import type { ServiceInitStep } from "../workflow/switch";
 import {
+  SWARM_NEW_COMPANION,
   SWARM_RELEASE_SERVICE,
   swarmInit,
   swarmInitService,
@@ -146,12 +148,19 @@ export interface SwarmStackOptions {
    * (`OPSCREW_RUN`); the image's version when absent.
    */
   run?: string;
+  /**
+   * The companions a version of the app uses on the user's own Swarm right now: a stage leaves them
+   * as they run, and the new version's file changes them. The others that the release command needs
+   * start before it.
+   */
+  keptCompanions?: readonly string[];
 }
 
 /**
  * The stack files that go to the user's own Swarm one after the other before the stack's own, each
  * without `--prune`, so that a service a file doesn't name stays exactly as it runs (#619):
- * - `before`: the data services, their one-time setups, and an idle `release`;
+ * - `before`: the data services, their one-time setups, the companions the release command needs
+ *   that aren't there yet, and an idle `release`;
  * - `release`: the release command alone.
  */
 export interface SwarmStages {
@@ -309,6 +318,28 @@ export function swarmDataServices(plan: DeployPlan): string[] {
     renderServices(plan, { kind: "portainer", environment: swarmServiceEnvironment(plan) })
       .services,
   );
+}
+
+/**
+ * The companions the release command needs up (`app.dependsOn`, with those they need themselves),
+ * in the plan's order; none without a release command.
+ */
+export function swarmReleaseCompanions(plan: DeployPlan): string[] {
+  return plan.app.releaseCommand === undefined
+    ? []
+    : releaseCompanions(plan).map(({ name }) => name);
+}
+
+/** How long the data services and their setups may take, their images' pull included. */
+const BEFORE_MINUTES = 20;
+
+/**
+ * How long a deploy in stages waits for what comes before the release command: the data services and
+ * their setups, and on top each companion the command needs, as they may wait for each other.
+ */
+export function swarmBeforeMinutes(plan: DeployPlan): number {
+  const companions = swarmReleaseCompanions(plan).length;
+  return BEFORE_MINUTES + Math.ceil((companions * companionWaitSeconds(plan)) / 60);
 }
 
 /** The enabled services of `plan` with a one-time setup, each with its steps. */
@@ -1115,7 +1146,11 @@ export function renderSwarmStack(
     const stage: StageServices | undefined =
       isOwnSwarmPlan(plan) || (setups.length === 0 && releaseCommand === undefined)
         ? undefined
-        : { data: Object.keys(backing.services), setups, release: releaseCommand !== undefined };
+        : {
+            data: [...Object.keys(backing.services), ...swarmReleaseCompanions(plan)],
+            setups,
+            release: releaseCommand !== undefined,
+          };
     services.stamp = toSwarmService(stampService(stack, image, version, stage), {
       fallbackMemoryMb: STAMP_MEMORY_MB,
       placement: { replicas: 1, stopFirst: true, pinned: true },
@@ -1247,14 +1282,31 @@ export function renderSwarmStack(
     })}`;
   };
   const setups = swarmSetups(plan).map(({ service }) => swarmInitService(service.name));
-  const first = new Set([...Object.keys(backing.services), ...setups, SWARM_RELEASE_SERVICE]);
+  const needed = swarmReleaseCompanions(plan).filter(
+    (name) => options.keptCompanions?.includes(name) !== true,
+  );
+  const first = new Set([
+    ...Object.keys(backing.services),
+    ...setups,
+    SWARM_RELEASE_SERVICE,
+    ...(needed.length === 0 ? [] : [COMPANION_FOLDERS_SERVICE]),
+  ]);
+  /** The companions that this stage starts, for the first time or with the last try's fix. */
+  const started = Object.fromEntries(
+    needed.map((name) => {
+      const service = services[name] ?? {};
+      const deploy = { ...(service.deploy as object), labels: { [SWARM_NEW_COMPANION]: "true" } };
+      return [name, { ...service, deploy }];
+    }),
+  );
   const stages: SwarmStages | undefined =
     !isOwnSwarmPlan(plan) || (setups.length === 0 && releaseCommand === undefined)
       ? undefined
       : {
-          before: partial(
-            Object.fromEntries(Object.entries(services).filter(([name]) => first.has(name))),
-          ),
+          before: partial({
+            ...Object.fromEntries(Object.entries(services).filter(([name]) => first.has(name))),
+            ...started,
+          }),
           ...(release === undefined
             ? {}
             : { release: partial({ [SWARM_RELEASE_SERVICE]: release }) }),

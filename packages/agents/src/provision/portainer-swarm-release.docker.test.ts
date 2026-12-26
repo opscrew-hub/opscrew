@@ -32,7 +32,15 @@ import {
   swarmEnvKeys,
   swarmStackEnv,
 } from "../portainer/swarm";
-import { MINUTES, type SwarmNodes, swarmNodes, until } from "./__fixtures__/swarm-nodes";
+import {
+  COMPANION,
+  COMPANIONS,
+  MINUTES,
+  RELEASE,
+  type SwarmNodes,
+  swarmNodes,
+  until,
+} from "./__fixtures__/swarm-nodes";
 
 const SKIP =
   process.env.OPSCREW_DOCKER_TESTS !== "1" ? "set OPSCREW_DOCKER_TESTS=1 to run it" : undefined;
@@ -70,7 +78,8 @@ describe.skipIf(SKIP !== undefined)("a deploy in stages to a Swarm in Portainer"
   const base = swarmPlan({ web: { mode: "proxy", port: PORT }, redeploy: "cloudflare" });
   const plan = DeployPlanSchema.parse({
     ...base,
-    app: { ...base.app, releaseCommand: "sh /app/migrate.sh" },
+    app: { ...base.app, releaseCommand: RELEASE, dependsOn: [COMPANION] },
+    companions: COMPANIONS,
     services: base.services.map((service) =>
       service.kind === "postgres" ? { ...service, options: { logins: "separate" } } : service,
     ),
@@ -170,6 +179,8 @@ describe.skipIf(SKIP !== undefined)("a deploy in stages to a Swarm in Portainer"
 
   const starts = () => nodes.query(STACK, "select kind, version, login from starts order by at");
   const appTasks = () => nodes.onManager("service", "ps", "--quiet", `${STACK}_app`);
+  /** Every task the companion ever had, of which its first deploy makes one. */
+  const companionTasks = () => nodes.onManager("service", "ps", "--quiet", `${STACK}_${COMPANION}`);
   const branchFile = () => {
     git(["fetch", "-q", "origin", "+refs/heads/opscrew-deploy:refs/test/deploy"]);
     return git(["show", "refs/test/deploy:compose.yaml"]);
@@ -260,13 +271,19 @@ describe.skipIf(SKIP !== undefined)("a deploy in stages to a Swarm in Portainer"
       "web|v1|app_runtime",
     ]);
     expect(nodes.site()).toBe("v1");
+    // The companion ran before the command, which asked for its port. That a version uses it now
+    // restarted nothing.
+    expect(companionTasks()).toMatch(/^\w+$/);
+    expect(branchFile()).not.toContain("opscrew.companion.new");
   });
 
   it("serves the old version until the next one's release command is done", {
     timeout: 45 * MINUTES,
   }, () => {
+    const companion = companionTasks();
     const next = deploy(nodes.build("v2"));
     expect(next.failed, next.output).toBe(false);
+    expect(companionTasks()).toBe(companion);
     const lines = starts().split("\n");
     expect(lines.indexOf("release|v2|app_owner")).toBeGreaterThan(0);
     expect(lines.indexOf("release|v2|app_owner")).toBeLessThan(lines.indexOf("web|v2|app_runtime"));

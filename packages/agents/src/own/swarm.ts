@@ -4,6 +4,7 @@ import {
   type HostFacts,
   type SwarmConfigFile,
   type SwarmHostFacts,
+  type SwarmServiceUse,
   type SwarmServiceVersion,
   swarmStackName,
 } from "@opscrew/connector-ssh-host";
@@ -16,15 +17,18 @@ import {
 } from "@opscrew/core";
 import { gitPlatformByCicdProvider } from "@opscrew/git-platforms";
 import {
+  COMPANION_FOLDERS_SERVICE,
   isOwnSwarmPlan,
+  oldCompanions,
   portainerSecretVariables,
   type RenderedSwarmStack,
   type RuntimeContext,
   renderSwarmStack,
+  SWARM_NEW_COMPANION,
   swarmOneShots,
   swarmStackEnvKeys,
 } from "@opscrew/iac-templates";
-import { type DeployPlan, webProcessOf } from "@opscrew/plan-schema";
+import { companionsOf, type DeployPlan, webProcessOf } from "@opscrew/plan-schema";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
 import { requireSwarmStack } from "../portainer/swarm";
@@ -409,12 +413,15 @@ export function ownSwarmStack(
   dataNodeId: string,
   image?: string,
   run?: string,
+  /** The companions a version uses there now ({@link usedCompanions}). */
+  keptCompanions?: readonly string[],
 ): { rendered: RenderedSwarmStack; configFiles: SwarmConfigFile[]; ports: number[] } {
   const rendered = renderSwarmStack(plan, ctx, {
     configs: "file",
     dataNodeId,
     ...(image !== undefined ? { image } : {}),
     ...(run !== undefined ? { run } : {}),
+    ...(keptCompanions !== undefined ? { keptCompanions } : {}),
   });
   const configFiles: SwarmConfigFile[] = rendered.configs.map(({ path, content }) => ({
     path,
@@ -425,6 +432,60 @@ export function ownSwarmStack(
     configFiles,
     ports: ownSwarmPublishedPorts(plan),
   };
+}
+
+/** The companions among `uses` that run and that a finished deploy started, by their plan's names. */
+export function usedCompanions(
+  plan: DeployPlan,
+  stackName: string,
+  uses: readonly SwarmServiceUse[],
+): string[] {
+  return companionsOf(plan)
+    .map(({ name }) => name)
+    .filter((name) =>
+      uses.some(
+        (use) =>
+          use.name === `${stackName}_${name}` &&
+          use.runs &&
+          !use.labels.includes(SWARM_NEW_COMPANION),
+      ),
+    );
+}
+
+/**
+ * Stops when a companion of `plan` writes to a folder that another one still writes to on the Swarm
+ * (#621), as after a change of its name. Swarm starts the new one while the old one still stops, and
+ * two database servers on one folder damage its data. Nothing was changed yet.
+ * @throws OpsCrewError `PHASE_PRECONDITION` naming both, and how to stop the old one first.
+ */
+export function requireNoOldSwarmCompanion(
+  plan: DeployPlan,
+  stackName: string,
+  uses: readonly SwarmServiceUse[],
+  rerun: string,
+): void {
+  const containers = uses.map(({ name, image, runs, writes }) => ({
+    container: name,
+    service: name.slice(stackName.length + 1),
+    image,
+    running: runs,
+    writes,
+  }));
+  const olds = oldCompanions(plan, stackName, containers).filter(
+    // It only gives new folders their owner.
+    ({ service }) => service !== COMPANION_FOLDERS_SERVICE,
+  );
+  const [old] = olds;
+  if (old === undefined) return;
+  const { service, companion, folder } = old;
+  const names = [...new Set(olds.map(({ container }) => `${container}=0`))].join(" ");
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `The companion ${companion} writes to the folder ${folder}, where ${service} of the version before still runs. Docker Swarm would start ${companion} while ${service} still stops, and two at once can damage the data. Nothing was changed.`,
+    {
+      hint: `Keep the old companion's name and folder in ${planFile(plan)}. Or stop it first on the Swarm manager, which takes it from the app until the deploy is done: \`docker service scale ${names}\`. Then run \`${rerun}\` again.`,
+    },
+  );
 }
 
 /**

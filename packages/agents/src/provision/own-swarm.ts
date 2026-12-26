@@ -10,6 +10,7 @@ import {
   swarmImageAccess,
   swarmPlanHash,
   swarmServiceEnv,
+  swarmServiceUses,
   swarmStackName,
   swarmStageFilePath,
 } from "@opscrew/connector-ssh-host";
@@ -28,7 +29,7 @@ import {
   secretVariables,
   swarmOneShots,
 } from "@opscrew/iac-templates";
-import type { DeployPlan, Requirements } from "@opscrew/plan-schema";
+import { companionsOf, type DeployPlan, type Requirements } from "@opscrew/plan-schema";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
@@ -37,10 +38,12 @@ import {
   ownSwarmStack,
   ownSwarmStackEnv,
   recordOwnSwarmPin,
+  requireNoOldSwarmCompanion,
   requireOwnSwarmDeploys,
   requireOwnSwarmStack,
   resolveOwnSwarmNode,
   runningStackValues,
+  usedCompanions,
 } from "../own/swarm";
 import {
   lastSwarmRun,
@@ -431,12 +434,17 @@ export async function provisionOwnSwarm(
     ? await swarmServiceEnv(session.remote, stackName)
     : new Map<string, ReadonlyMap<string, string>>();
   const run = String(lastSwarmRun(services) + 1);
+  const uses =
+    runs && companionsOf(plan).length > 0 ? await swarmServiceUses(session.remote, stackName) : [];
+  // Without an image this run changes nothing on the Swarm.
+  if (image !== undefined) requireNoOldSwarmCompanion(plan, stackName, uses, rerun);
   const { rendered, configFiles, ports } = ownSwarmStack(
     plan,
     runtimeCtx,
     resolved.dataNodeId,
     image,
     run,
+    usedCompanions(plan, stackName, uses),
   );
   const { stages } = rendered;
   const swarmPlan = planSwarmDeploy(facts, {

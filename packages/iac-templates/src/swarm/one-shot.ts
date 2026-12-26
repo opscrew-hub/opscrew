@@ -20,6 +20,14 @@ export const SWARM_RELEASE_SERVICE = "release";
 /** What tells one run of a one-shot service from the next: Swarm starts it again on a new value. */
 export const SWARM_RUN_VARIABLE = "OPSCREW_RUN";
 
+/**
+ * The service label of a companion that a stage started and no finished deploy has used yet: the
+ * whole stack file has it no more. The next deploy's fix must reach such a companion before the
+ * release command, while one that a version uses only changes after it. Swarm starts no task again
+ * for a service's label.
+ */
+export const SWARM_NEW_COMPANION = "opscrew.companion.new";
+
 /** How often a setup is tried, and the seconds between two tries. */
 const TRIES = 3;
 const TRY_AGAIN_SECONDS = 5;

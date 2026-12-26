@@ -1,9 +1,11 @@
+// biome-ignore-all lint/suspicious/noTemplateCurlyInString: shell syntax, not JavaScript templates.
 /**
  * How the deploy workflow learns how far a staged deploy to a Swarm in Portainer is (#619): GitHub
  * reaches only the site, so the stack's `stamp` reads the services of the stage from Docker through
  * `swarm-status` and writes one line, the second of the file Caddy serves at
  * `/.well-known/opscrew-version`:
- * - `<run> waiting`: the data services or their one-time setups aren't done;
+ * - `<run> waiting`, and then the service it waits for: the data services, their one-time setups or
+ *   the companions the release command needs aren't done;
  * - `<run> ready`: they are, so the release command, or the new version, may start;
  * - `<run> running`, then `<run> released`: the release command;
  * - `<run> failed <service> <exit code or update state>`: what stopped the deploy.
@@ -16,7 +18,10 @@ import { SWARM_RELEASE_SERVICE, SWARM_RUN_VARIABLE } from "./one-shot";
 
 /** The services one stage of the stack is about, by their names in the stack file. */
 export interface StageServices {
-  /** The services that keep running: databases, caches, queues. */
+  /**
+   * The services that keep running: databases, caches, queues, and the companions the release
+   * command needs (`app.dependsOn`).
+   */
   data: readonly string[];
   /** The one-time setups (`<service>-init`). */
   setups: readonly string[];
@@ -89,7 +94,11 @@ export function stageFunctions(stack: string, services: StageServices): string[]
         ]
       : []),
     '  [ "$line" = "$run ready" ] || line="$run waiting"',
-    "  stage_looks || quiet=0",
+    "  one=",
+    "  if ! stage_looks; then",
+    "    quiet=0",
+    '    [ "$line" = "$run ready" ] || line="$run waiting${one:+ $one}"',
+    "  fi",
     "}",
     // Fails while something isn't done, so that the count of quiet looks starts again.
     "stage_looks() {",

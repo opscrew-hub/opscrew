@@ -549,6 +549,69 @@ const SwarmServiceVersionSchema = z.object({
   update: z.string(),
 });
 
+/** What a service of a stack keeps from one deploy to the next: whether it runs, and its volumes. */
+export interface SwarmServiceUse {
+  /** `<stack>_<service>`. */
+  name: string;
+  image: string;
+  /** Whether it should have a task: not one that was scaled to 0. */
+  runs: boolean;
+  /** The Docker volumes it writes to. */
+  writes: string[];
+  /** The names of its own labels, without Docker's. */
+  labels: string[];
+}
+
+const SwarmServiceUseSchema = z.object({
+  name: z.string().min(1),
+  image: z.string().min(1),
+  replicas: z.number().int().nonnegative().nullable(),
+  writes: z.string(),
+  labels: z.string(),
+});
+
+/** {@link SwarmServiceUse} of each service of the stack `stack`, strictly read-only. */
+export async function swarmServiceUses(
+  remote: RemoteExec,
+  stack: string,
+): Promise<SwarmServiceUse[]> {
+  const script = buildScript(
+    "swarm-uses",
+    { STACK: stack },
+    `
+ids="$(docker service ls --quiet --filter "label=com.docker.stack.namespace=$STACK")"
+[ -n "$ids" ] || exit 0
+docker service inspect --format '{"name":{{json .Spec.Name}},"image":{{json .Spec.TaskTemplate.ContainerSpec.Image}},"replicas":{{if .Spec.Mode.Replicated}}{{json .Spec.Mode.Replicated.Replicas}}{{else}}null{{end}},"writes":"{{range .Spec.TaskTemplate.ContainerSpec.Mounts}}{{if and (eq .Type "volume") (not .ReadOnly)}}{{.Source}} {{end}}{{end}}","labels":"{{range $name, $value := .Spec.Labels}}{{$name}} {{end}}"}' $ids
+`,
+  );
+  const result = await remote.run(`sh -c ${shellQuote(script)}`, { timeoutMs: INSPECT_TIMEOUT_MS });
+  const words = (text: string) => text.split(" ").filter((word) => word !== "");
+  try {
+    if (result.timedOut || result.exitCode !== 0) throw new Error("not read");
+    return result.stdout
+      .split(/\r?\n/)
+      .filter((line) => line.trim() !== "")
+      .map((line) => {
+        const { name, image, replicas, writes, labels } = SwarmServiceUseSchema.parse(
+          JSON.parse(line),
+        );
+        return {
+          name,
+          image,
+          runs: replicas !== 0,
+          writes: words(writes),
+          labels: words(labels).filter((label) => !label.startsWith("com.docker.")),
+        };
+      });
+  } catch {
+    throw new OpsCrewError(
+      "COMMAND_FAILED",
+      "OpsCrew could not read which of the app's Docker Swarm services run and which volumes they use. Nothing was changed.",
+      { hint: "Check SSH connectivity and that the login can run `docker service inspect`." },
+    );
+  }
+}
+
 /** The image and the last update's state of each service of the stack `stack`, strictly read-only. */
 export async function swarmServiceVersions(
   remote: RemoteExec,

@@ -15,15 +15,19 @@ import {
 import { portainerTestPlan, TEST_ENV } from "../portainer-target/__fixtures__/plans";
 import type { RuntimeContext } from "../runtime";
 import { appHealthcheck } from "../runtime/healthcheck";
+import { withOwnDatabase } from "../workflow/__fixtures__/own-database";
 import { withBuild, withProcesses, withSqlite } from "../workflow/__fixtures__/plans";
 import {
   hasSwarmCaddyCapabilities,
   isSwarmStatusService,
   renderSwarmStack,
   requireSwarmStackSupport,
+  SWARM_NEW_COMPANION,
   SWARM_RELEASE_MARK,
   SWARM_STATUS_SERVICE,
   type SwarmStackOptions,
+  swarmBeforeMinutes,
+  swarmReleaseCompanions,
   swarmStackEnvKeys,
 } from "./index";
 
@@ -713,6 +717,65 @@ describe("renderSwarmStack", () => {
     );
     expect(render(cacheOnly).stages).toBeUndefined();
     expect(render(cacheOnly, { run: "7" }).stack).toEqual(render(cacheOnly).stack);
+  });
+
+  it("starts the companions the release command needs before it, but none a version uses (#619)", () => {
+    const base = withBuild(
+      swarmPlan({ postgres: false, releaseCommand: "bin/migrate" }),
+      "railpack",
+    );
+    const own = withOwnDatabase(base, {
+      deploy: { snapshots: false },
+      volumes: [
+        { name: "pgdata", dir: "pgdata" },
+        { name: "scratch", dir: "scratch" },
+      ],
+    });
+    const plan = DeployPlanSchema.parse({
+      ...own,
+      target: {
+        provider: "own",
+        mode: "vps-compose",
+        arch: "amd64",
+        access: "public",
+        swarm: true,
+      },
+      // It needs `pg` itself.
+      app: { ...own.app, dependsOn: ["indexer"] },
+    });
+    expect(swarmReleaseCompanions(plan)).toEqual(["pg", "indexer"]);
+    expect(swarmBeforeMinutes(plan)).toBe(30);
+    const { stages, doc } = render(plan, { image: IMAGE, run: "7" });
+    const before = parse(stages?.before ?? "") as SwarmDoc;
+    // Together with what gives their folders an owner; `idle` waits for the new version.
+    expect(Object.keys(before.services).sort()).toEqual([
+      "companion_folders",
+      "indexer",
+      "pg",
+      "release",
+    ]);
+    const { pg } = before.services;
+    // Nothing else tells it from the version's own.
+    const labels = { [SWARM_NEW_COMPANION]: "true" };
+    expect(pg).toEqual({
+      ...doc.services.pg,
+      deploy: { ...(doc.services.pg?.deploy as object), labels },
+    });
+    // Once the version runs, nothing marks them.
+    expect(JSON.stringify(doc)).not.toContain(SWARM_NEW_COMPANION);
+
+    const names = (keptCompanions: string[]) => {
+      const kept = render(plan, { image: IMAGE, run: "7", keptCompanions });
+      expect(kept.stack).toEqual(render(plan, { image: IMAGE, run: "7" }).stack);
+      return Object.keys((parse(kept.stages?.before ?? "") as SwarmDoc).services).sort();
+    };
+    expect(names(["pg"])).toEqual(["companion_folders", "indexer", "release"]);
+    expect(names(["pg", "indexer"])).toEqual(["release"]);
+    // Without a release command nothing of it.
+    const { releaseCommand: _command, ...app } = plan.app;
+    const plain = DeployPlanSchema.parse({ ...plan, app });
+    expect(swarmReleaseCompanions(plain)).toEqual([]);
+    expect(render(plain, { image: IMAGE, run: "7" }).stages).toBeUndefined();
   });
 
   it("refuses each plan feature a Swarm stack does not do yet, naming it, rather than leaving it out", () => {

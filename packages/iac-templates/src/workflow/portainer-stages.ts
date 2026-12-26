@@ -4,7 +4,8 @@
  * Portainer deploys the one file of the deploy branch and removes what that file doesn't name, and
  * Swarm starts everything in it at once. So the deploy job commits up to three files in turn, each
  * only once the stack's `stamp` says that the one before is done (`swarm/stage-state.ts`):
- * 1. the new data services with their setups, everything else as it runs now;
+ * 1. the new data services with their setups, the companions the release command needs that the
+ *    branch doesn't have yet (`app.dependsOn`), everything else as it runs now;
  * 2. the same with the release command;
  * 3. the new version (the workflow's own `write` step).
  */
@@ -16,20 +17,23 @@ import {
   portainerStackName,
 } from "../portainer-target/stack";
 import { PORTAINER_RELEASE_MINUTES } from "../release-task/limit";
-import { SWARM_RELEASE_SERVICE } from "../swarm/one-shot";
+import { COMPANION_FOLDERS_SERVICE } from "../runtime/companion-folders";
+import { writtenFolders } from "../runtime/companion-takeover";
+import { releaseCompanionsStay } from "../runtime/release-companions";
+import { SWARM_NEW_COMPANION, SWARM_RELEASE_SERVICE } from "../swarm/one-shot";
 import { isOwnSwarmPlan, onSwarm } from "../swarm/own";
 import {
   SWARM_RELEASE_MARK,
   SWARM_STATUS_SERVICE,
+  swarmBeforeMinutes,
   swarmDataServices,
   swarmOneShots,
+  swarmReleaseCompanions,
 } from "../swarm/stack";
 import { appFlag, DIGEST_REF_PATTERN, planFilePath, provisionCommand, run } from "./shared";
 
 /** The seconds between two looks at the site. */
 const LOOK_SECONDS = 10;
-/** How long the data services and their setups may take, their images' pull included. */
-const BEFORE_MINUTES = 20;
 /** What the wait for the release command adds: its image's pull, and the updater's minute. */
 const RELEASE_START_MINUTES = 5;
 /** How long Portainer may refuse a redeploy because it still finishes the one before. */
@@ -48,7 +52,9 @@ export function deploysInStages(plan: DeployPlan): boolean {
  * and, for the release command, its service (`file=3`), all as OpsCrew writes them: a service is
  * two spaces in, what it has is further in. The services in `first` come from the new file, the
  * branch's other ones stay as they are, and those in `needed` are added when the branch has none.
- * A new service of neither kind waits for the new version. `stamp` goes on with the version that
+ * One in `companions` is also taken from the new file when the branch marks it as one that no
+ * finished deploy has used yet, and gets that mark ({@link SWARM_NEW_COMPANION}).
+ * A new service of no such kind waits for the new version. `stamp` goes on with the version that
  * runs.
  */
 export const STAGE_AWK = String.raw`
@@ -59,6 +65,11 @@ function held(name,   i, n, lines, out) {
   for (i = 1; i < n; i++) out = out ((key(lines[i]) in running) ? running[key(lines[i])] : lines[i]) "\n"
   return out
 }
+function fresh(name,   text) {
+  text = block[1, "services", name]
+  sub(/\n    deploy:\n/, "\n    deploy:\n      labels:\n        ${SWARM_NEW_COMPANION}: \"true\"\n", text)
+  return text
+}
 function part(top, name) {
   if (top != "services") {
     if ((1, top, name) in block && (top != "configs" || !((2, top, name) in block) || index(started, "source: " name "\n"))) return block[1, top, name]
@@ -66,6 +77,7 @@ function part(top, name) {
   }
   if ((3, top, name) in block) return block[3, top, name]
   if (index(first, " " name " ")) return held(name)
+  if (index(companions, " " name " ") && (!((2, top, name) in block) || index(block[2, top, name], "        ${SWARM_NEW_COMPANION}: "))) return fresh(name)
   if ((2, top, name) in block) return block[2, top, name]
   return index(needed, " " name " ") ? block[1, top, name] : ""
 }
@@ -193,6 +205,43 @@ function outputOf(plan: DeployPlan, service: string): string {
   return `\\\`opscrew logs --service ${service}\\\` shows its output, as does Portainer under Stacks → ${portainerStackName(plan)} → ${service} → Logs.`;
 }
 
+/** The companions of the stack file on its input that write to a folder: `<service> <volume>` each. */
+const WRITERS_AWK = `
+/^[^ #]/ { services = /^services:/ }
+/^  [^ ]/ { name = $1; sub(/:$/, "", name); image = "" }
+services && $1 == "image:" { image = $2 }
+services && /^      - "?vol_[^:]*:/ {
+  mount = $2; gsub(/"/, "", mount)
+  if (mount !~ /:ro$/ && index(image, app "@") != 1 && name != "${COMPANION_FOLDERS_SERVICE}") { split(mount, part, ":"); print name, part[1] }
+}`;
+
+/**
+ * Stops a deploy to a Swarm, before it writes anything, when a companion of `plan` writes to a
+ * folder that another one of the stack file `file` (a bash word), which the branch holds, still
+ * writes to (#621): Swarm starts the new one while the old one stops, and two database servers on
+ * one folder damage its data. Nothing here can stop the old one first.
+ */
+export function renamedCompanionLines(plan: DeployPlan, file: string): string[] {
+  const folders = onSwarm(plan) ? writtenFolders(plan) : [];
+  if (folders.length === 0) return [];
+  return [
+    "while read -r old volume; do",
+    '  case "$volume" in',
+    ...folders.map(
+      ({ name, key, writers }) =>
+        `    ${key}) folder=${name}; writers=" ${writers.join(" ")} "; new=${writers[0]} ;;`,
+    ),
+    "    *) continue ;;",
+    "  esac",
+    '  if [[ "$writers" == *" $old "* ]]; then continue; fi',
+    `  echo "::error::The companion $new writes to the folder $folder, where $old of the version before still runs. Docker Swarm would start $new while $old still stops, and two at once can damage the data, so OpsCrew deployed nothing and the version before goes on. Keep the old companion's name and folder in ${planFilePath(plan)}. Or change them in two deploys: the first without $old and $new, and without app.releaseCommand and app.dependsOn, the second with $new."`,
+    "  exit 1",
+    `done <<< "$(awk -v app="\${IMAGE%@*}" '`,
+    ...WRITERS_AWK.trim().split("\n"),
+    `' ${file})"`,
+  ];
+}
+
 /**
  * The step `before`, the first that writes: decides this deploy's run (`OPSCREW_RUN`, the branch's
  * own when the branch already holds this very version, so nothing is deployed again) and, unless
@@ -200,7 +249,14 @@ function outputOf(plan: DeployPlan, service: string): string {
  */
 function beforeScript(plan: DeployPlan, o: StagedDeploy): string[] {
   const oneShots = swarmOneShots(plan);
-  const first = [...swarmDataServices(plan), ...oneShots, "stamp", SWARM_STATUS_SERVICE];
+  const companions = swarmReleaseCompanions(plan);
+  const first = [
+    ...swarmDataServices(plan),
+    ...oneShots,
+    ...(companions.length === 0 ? [] : [COMPANION_FOLDERS_SERVICE]),
+    "stamp",
+    SWARM_STATUS_SERVICE,
+  ];
   const release = plan.app.releaseCommand !== undefined;
   const oneStep = (why: string) =>
     `  echo "::notice::${why}, so this workflow can't learn when the one-time setups (${oneShots.join(", ")}) are done. It deploys in one step: the new version starts beside them, may restart until they are done, and also starts when one fails."`;
@@ -235,6 +291,7 @@ function beforeScript(plan: DeployPlan, o: StagedDeploy): string[] {
     "AWK",
     '  fill "$run" | awk -f "$RUNNER_TEMP/rest.awk" file=1 - file=2 "$RUNNER_TEMP/previous.yaml" > "$RUNNER_TEMP/resting.yaml"',
     '  mv "$RUNNER_TEMP/resting.yaml" "$RUNNER_TEMP/previous.yaml"',
+    ...renamedCompanionLines(plan, '"$RUNNER_TEMP/previous.yaml"').map((line) => `  ${line}`),
     `  previous_image="$(awk '/^[^ #]/ { s = /^services:/ } /^  [^ ]/ { a = s && $1 == "app:" } a && $1 == "image:" { print $2 }' "$RUNNER_TEMP/previous.yaml" | grep -o "\${IMAGE%@*}@sha256:[0-9a-f]\\{64\\}" | head -n 1 || true)"`,
     "fi",
     "{",
@@ -266,7 +323,7 @@ function beforeScript(plan: DeployPlan, o: StagedDeploy): string[] {
           `{ echo "services:"; sed -n 's/^${SWARM_RELEASE_MARK}//p' "$RUNNER_TEMP/new.yaml"; } > "$RUNNER_TEMP/release-service.yaml"`,
           "stage() {",
           `  echo "${PORTAINER_STAGE_MARK} $1."`,
-          `  awk -v first=" ${first.join(" ")} " -v needed=" caddy cloudflared " -f "$RUNNER_TEMP/stage.awk" file=1 "$RUNNER_TEMP/new.yaml" file=2 "$RUNNER_TEMP/previous.yaml" file=3 "$2"`,
+          `  awk -v first=" ${first.join(" ")} " -v needed=" caddy cloudflared "${companions.length === 0 ? "" : ` -v companions=" ${companions.join(" ")} "`} -f "$RUNNER_TEMP/stage.awk" file=1 "$RUNNER_TEMP/new.yaml" file=2 "$RUNNER_TEMP/previous.yaml" file=3 "$2"`,
           "}",
           'stage "the data services and their one-time setups" /dev/null > "$RUNNER_TEMP/before.yaml"',
           ...(release
@@ -286,7 +343,7 @@ function beforeScript(plan: DeployPlan, o: StagedDeploy): string[] {
 function waitScript(
   plan: DeployPlan,
   o: StagedDeploy,
-  wait: { done: string; minutes: number; failed: readonly string[]; late: string },
+  wait: { done: string; minutes: number; failed: readonly string[]; late: readonly string[] },
 ): string[] {
   const stack = portainerStackName(plan);
   return [
@@ -314,7 +371,7 @@ function waitScript(
     'elif [[ "$state" != "$RUN "* ]]; then',
     `  echo "::error::Portainer did not deploy this step within ${wait.minutes} minutes, so the new version was not started: the site still answers from the deploy before. Portainer shows why under Stacks → ${stack}. Then run the workflow again."`,
     "else",
-    `  echo "::error::${wait.late}"`,
+    ...wait.late.map((line) => `  ${line}`),
     "fi",
     "exit 1",
   ];
@@ -324,6 +381,16 @@ function waitScript(
 export function stageSteps(plan: DeployPlan, o: StagedDeploy): string[] {
   const release = plan.app.releaseCommand !== undefined;
   const stack = portainerStackName(plan);
+  const before = swarmBeforeMinutes(plan);
+  const companions = swarmReleaseCompanions(plan);
+  const first =
+    companions.length === 0
+      ? "The data services and their one-time setups"
+      : `The data services, their one-time setups and the companions app.dependsOn names (${companions.join(", ")})`;
+  const changed =
+    companions.length === 0
+      ? ""
+      : " A companion that ran before is changed only after the release command: when this version brings its fix, deploy once without app.releaseCommand and app.dependsOn first.";
   const wait = [
     "  env:",
     `    VERSION_URL: ${o.versionUrl}`,
@@ -348,7 +415,7 @@ export function stageSteps(plan: DeployPlan, o: StagedDeploy): string[] {
     ...run(
       waitScript(plan, o, {
         done: "ready",
-        minutes: BEFORE_MINUTES,
+        minutes: before,
         failed: [
           'if [[ "$service" == *-init ]]; then',
           `  echo "::error::The one-time setup of \${service%-init} failed (exit code $why), so the new version was not started. \\\`opscrew logs --service $service\\\` shows its output, as does Portainer under Stacks → ${stack} → $service → Logs. Fix what it names, then run the workflow again: the setup is safe to repeat."`,
@@ -356,7 +423,11 @@ export function stageSteps(plan: DeployPlan, o: StagedDeploy): string[] {
           `  echo "::error::Docker Swarm could not update $service (update state: $why), so the new version was not started. Portainer shows why under Stacks → ${stack} → $service."`,
           "fi",
         ],
-        late: `The data services and their one-time setups were not done after ${BEFORE_MINUTES} minutes, so the new version was not started. Portainer shows why under Stacks → ${stack}.`,
+        late: [
+          // The stamp names the service it waits for.
+          'on="${state#"$RUN waiting"}"',
+          `echo "::error::${first} were not done after ${before} minutes\${on:+ (still waiting for$on)}, so the new version was not started. Portainer shows why under Stacks → ${stack}.${changed}"`,
+        ],
       }),
     ),
   );
@@ -386,9 +457,11 @@ export function stageSteps(plan: DeployPlan, o: StagedDeploy): string[] {
             // `timeout -s KILL` in the container (`limitedRelease`), or a command out of memory.
             'late=""',
             `if [[ "$why" == 137 ]]; then late=" It was killed: by its limit of ${PORTAINER_RELEASE_MINUTES} minutes when its output says so, else most likely because it ran out of memory."; fi`,
-            `echo "::error::The release command (app.releaseCommand) failed (exit code $why), so the new version was not started.$late ${outputOf(plan, SWARM_RELEASE_SERVICE)} A migration that stopped partway may have made some of its changes already."`,
+            `echo "::error::The release command (app.releaseCommand) failed (exit code $why), so the new version was not started.$late ${outputOf(plan, SWARM_RELEASE_SERVICE)} A migration that stopped partway may have made some of its changes already.${releaseCompanionsStay(plan)}"`,
           ],
-          late: `The release command (app.releaseCommand) didn't finish within ${PORTAINER_RELEASE_MINUTES} minutes, so OpsCrew stops it, and the new version was not started. Check that it exits when its work is done. ${outputOf(plan, SWARM_RELEASE_SERVICE)}`,
+          late: [
+            `echo "::error::The release command (app.releaseCommand) didn't finish within ${PORTAINER_RELEASE_MINUTES} minutes, so OpsCrew stops it, and the new version was not started. Check that it exits when its work is done. ${outputOf(plan, SWARM_RELEASE_SERVICE)}${releaseCompanionsStay(plan)}"`,
+          ],
         }),
       ),
     );

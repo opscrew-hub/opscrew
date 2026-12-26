@@ -78,6 +78,19 @@ describe("how long provision waits for the Swarm's services (#619)", () => {
     expect(checked({ kind: "command", command: "true" })).toBe(15);
     expect(checked({ kind: "command", command: "true", startPeriodSeconds: 900 })).toBe(43);
   });
+
+  it("counts deploy.healthTimeoutSeconds and the companions' own checks too", async () => {
+    const plan = await makeOwnSwarmPlan();
+    const slow = { ...plan, deploy: { ...plan.deploy, healthTimeoutSeconds: 900 } };
+    expect(swarmHealthyMinutes(slow)).toBe(40);
+    const image = { repository: "example/search", tag: "1", digest: `sha256:${"b".repeat(64)}` };
+    const beside = DeployPlanSchema.parse({
+      ...plan,
+      companions: [{ name: "search", image, memoryMb: 128 }],
+    });
+    expect(swarmHealthyMinutes(beside)).toBe(20);
+    expect(swarmHealthyMinutes({ ...beside, deploy: slow.deploy })).toBe(40);
+  });
 });
 
 describe("own Swarm helpers (T7507 / ADR 0045)", () => {

@@ -392,8 +392,8 @@ describe("provision onto the user's own Swarm, from the repository to the stack 
       });
     };
     /** The app's repository with its workflow merged and an image built, and nothing on the Swarm. */
-    async function ready() {
-      const s = await project(releasing());
+    async function ready(plan = releasing()) {
+      const s = await project(plan);
       const { services } = s;
       const { branch = "" } = await runProvision(s.deps, { services });
       await s.git(s.root, "checkout", "main");
@@ -449,6 +449,123 @@ describe("provision onto the user's own Swarm, from the repository to the stack 
       expect(s.manager.services.get("db-init")?.env.OPSCREW_RUN).toBe("2");
       const checks = await verifyOwnSwarmStack(s.deps, releasing(), { own: s.services.own });
       expect(checks.filter(({ status }) => status !== "pass")).toEqual([]);
+    });
+
+    describe("that needs a companion (app.dependsOn)", () => {
+      const dependent = () => {
+        const plan = releasing();
+        const image = {
+          repository: "example/search",
+          tag: "1",
+          digest: `sha256:${"b".repeat(64)}`,
+        };
+        return DeployPlanSchema.parse({
+          ...plan,
+          app: { ...plan.app, dependsOn: ["search"] },
+          deploy: { ...plan.deploy, strategy: "recreate" },
+          storage: { volumes: [{ name: "index", dir: "index" }] },
+          companions: [
+            {
+              name: "search",
+              image,
+              memoryMb: 128,
+              volumes: [{ volume: "index", target: "/index" }],
+            },
+            { name: "idle", image, memoryMb: 64 },
+          ],
+        });
+      };
+      const failure = async (run: Promise<unknown>) =>
+        (await run.catch((e: unknown) => e)) as OpsCrewError;
+      /** The services of the file that goes before the release command. */
+      const before = (manager: FakeSwarmManager) =>
+        Object.keys(
+          parse(manager.files.get("/srv/apps/shop/swarm-stack.before.yaml") ?? "").services,
+        );
+
+      it("starts it first, and changes one a version uses only after the command", async () => {
+        const s = await ready(dependent());
+        const marked: unknown[] = [];
+        s.manager.onDeploy = () => {
+          marked.push(s.manager.services.get("search")?.labels);
+          return undefined;
+        };
+        await s.provision();
+        expect(s.deploys()).toEqual([
+          "swarm-stack.before.yaml",
+          "swarm-stack.release.yaml",
+          "swarm-stack.yaml",
+        ]);
+        expect(before(s.manager)).toEqual(expect.arrayContaining(["db", "search", "release"]));
+        expect(before(s.manager)).not.toContain("idle");
+        expect(marked).toEqual([["opscrew.companion.new"], ["opscrew.companion.new"], []]);
+        const asked = s.handler.requests.find(({ kind }) => kind === "host-apply")?.details ?? "";
+        expect(asked).toContain(
+          "the companions the release command needs (search) start when they are missing or stopped",
+        );
+        await s.provision();
+        expect(before(s.manager)).not.toContain("search");
+        // One that someone stopped starts with this version's settings.
+        const search = s.manager.services.get("search");
+        if (search === undefined) throw new Error("no companion");
+        search.replicas = "0/0";
+        await s.provision();
+        expect(before(s.manager)).toContain("search");
+        expect(s.manager.services.get("search")?.replicas).toBe("1/1");
+      });
+
+      it("stops before the command and names one that doesn't stay up", async () => {
+        const s = await ready(dependent());
+        s.manager.restarting.add("search");
+        const first = await failure(s.provision());
+        expect(first.message).toContain(
+          "search: its container starts, but doesn't stay up for 30 seconds.",
+        );
+        expect(first.hint).not.toContain("docker service scale");
+        expect(s.deploys()).toEqual(["swarm-stack.before.yaml"]);
+        // No version uses it yet, so the fix reaches it before the command.
+        s.manager.restarting.clear();
+        await s.provision();
+        expect(before(s.manager)).toContain("search");
+        s.manager.restarting.add("search");
+        const later = await failure(s.provision());
+        expect(later.message).toContain("search: its container starts");
+        expect(before(s.manager)).not.toContain("search");
+        expect(later.hint).toContain("`docker service scale opscrew-shop_search=0`");
+      });
+
+      it("leaves it running when the command fails, and says so", async () => {
+        const s = await ready(dependent());
+        s.manager.ends.set("release", { state: "failed", exit: 3 });
+        const error = await failure(s.provision());
+        expect(error.message).toContain(
+          "The companions it needs (search) go on running, also after a first deploy",
+        );
+        expect(s.manager.services.get("search")?.replicas).toBe("1/1");
+      });
+
+      it("refuses one under a new name while the old one still writes to its folder", async () => {
+        const s = await ready(dependent());
+        await s.provision();
+        const search = s.manager.services.get("search");
+        if (search === undefined) throw new Error("no companion");
+        s.manager.services.delete("search");
+        s.manager.services.set("finder", search);
+        s.manager.calls.length = 0;
+        s.handler.requests.length = 0;
+        const error = await failure(s.provision());
+        expect(error).toMatchObject({ code: "PHASE_PRECONDITION" });
+        expect(error.message).toContain(
+          "The companion search writes to the folder index, where finder of the version before still runs.",
+        );
+        expect(error.hint).toContain("`docker service scale opscrew-shop_finder=0`");
+        expect(s.deploys()).toEqual([]);
+        expect(s.handler.requests).toEqual([]);
+        // Stopped first, as the hint says.
+        search.replicas = "0/0";
+        expect(await s.provision()).toMatchObject({ stackApplied: true });
+        expect(s.manager.services.has("finder")).toBe(false);
+      });
     });
 
     it("starts no new version when the release command fails, and shows its output without secrets", async () => {

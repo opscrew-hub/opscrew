@@ -21,7 +21,15 @@ import {
   type TestPhaseDeps,
 } from "../testing";
 import { verifyOwnSwarmStack } from "../verify/own-swarm";
-import { MINUTES, type SwarmNodes, swarmNodes, until } from "./__fixtures__/swarm-nodes";
+import {
+  COMPANION,
+  COMPANIONS,
+  MINUTES,
+  RELEASE,
+  type SwarmNodes,
+  swarmNodes,
+  until,
+} from "./__fixtures__/swarm-nodes";
 import { provisionOwnSwarm } from "./own-swarm";
 
 const SKIP =
@@ -36,7 +44,8 @@ describe.skipIf(SKIP !== undefined)("one-time setups and the release command on 
   const base = ownSwarmPlan();
   const plan = DeployPlanSchema.parse({
     ...base,
-    app: { ...base.app, releaseCommand: "sh /app/migrate.sh" },
+    app: { ...base.app, releaseCommand: RELEASE, dependsOn: [COMPANION] },
+    companions: COMPANIONS,
     services: base.services.map((service) =>
       service.kind === "postgres"
         ? { ...service, options: { logins: "separate", extensions: ["pgcrypto"] } }
@@ -70,6 +79,8 @@ describe.skipIf(SKIP !== undefined)("one-time setups and the release command on 
     return checks.filter(({ status }) => status !== "pass").map(({ message }) => message);
   };
   const appTasks = () => nodes.onManager("service", "ps", "--quiet", `${STACK}_app`);
+  /** Every task the companion ever had, of which its first deploy makes one. */
+  const companionTasks = () => nodes.onManager("service", "ps", "--quiet", `${STACK}_${COMPANION}`);
   const environment = (service: string) =>
     nodes.onManager(
       "service",
@@ -113,13 +124,27 @@ describe.skipIf(SKIP !== undefined)("one-time setups and the release command on 
     expect(nodes.onManager("service", "logs", "--raw", `${STACK}_release`)).toContain(
       "migrating to v1",
     );
+    // The companion ran before the command, which asked for its port. That a version uses it now
+    // restarted nothing.
+    expect(companionTasks()).toMatch(/^\w+$/);
+    expect(
+      nodes.onManager(
+        "service",
+        "inspect",
+        "--format",
+        "{{.Spec.Labels}}",
+        `${STACK}_${COMPANION}`,
+      ),
+    ).not.toContain("opscrew.companion.new");
     expect(await failed()).toEqual([]);
   });
 
   it("runs the next version's release command before that version, and the setup again", {
     timeout: 25 * MINUTES,
   }, async () => {
+    const companion = companionTasks();
     expect(await provision(nodes.build("v2"))).toMatchObject({ stackApplied: true });
+    expect(companionTasks()).toBe(companion);
     await until("v2's start", () => (starts().includes("web|v2") ? true : undefined));
     const lines = starts().split("\n");
     expect(lines.indexOf("release|v2|app_owner")).toBeGreaterThan(0);

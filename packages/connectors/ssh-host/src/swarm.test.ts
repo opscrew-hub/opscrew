@@ -23,6 +23,7 @@ import {
   swarmServiceLogsArgs,
   swarmServiceLogsCommand,
   swarmServiceName,
+  swarmServiceUses,
   swarmServiceVersions,
   swarmStackFilePath,
   swarmStackState,
@@ -240,6 +241,43 @@ describe("swarmServiceVersions (#619)", () => {
     await expect(swarmServiceVersions(failed.remote, "opscrew-shop")).rejects.toThrow(
       /could not read which version/,
     );
+  });
+});
+
+describe("swarmServiceUses (#619)", () => {
+  it("reads which services run, the volumes each writes to and its own labels, and stops when it can't", async () => {
+    const lines = [
+      {
+        name: "opscrew-shop_pg",
+        image: "postgres:17",
+        replicas: 1,
+        writes: "opscrew-shop_vol_pgdata opscrew-shop_vol_scratch ",
+        labels: "com.docker.stack.image com.docker.stack.namespace opscrew.companion.new ",
+      },
+      { name: "opscrew-shop_old", image: "postgres:16", replicas: 0, writes: "", labels: "" },
+      { name: "opscrew-shop_each", image: "agent:1", replicas: null, writes: "", labels: "" },
+    ].map((line) => JSON.stringify(line));
+    const { remote, calls } = fakeRemote(() => ({ exitCode: 0, stdout: `${lines.join("\n")}\n` }));
+    expect(await swarmServiceUses(remote, "opscrew-shop")).toEqual([
+      {
+        name: "opscrew-shop_pg",
+        image: "postgres:17",
+        runs: true,
+        writes: ["opscrew-shop_vol_pgdata", "opscrew-shop_vol_scratch"],
+        labels: ["opscrew.companion.new"],
+      },
+      { name: "opscrew-shop_old", image: "postgres:16", runs: false, writes: [], labels: [] },
+      { name: "opscrew-shop_each", image: "agent:1", runs: true, writes: [], labels: [] },
+    ]);
+    expect(calls[0]?.command).toContain("opscrew-host: swarm-uses");
+    for (const answer of [
+      { exitCode: 1, stdout: "" },
+      { exitCode: 0, stdout: "{" },
+    ]) {
+      await expect(
+        swarmServiceUses(fakeRemote(() => answer).remote, "opscrew-shop"),
+      ).rejects.toThrow(/could not read which of the app's Docker Swarm services run/);
+    }
   });
 });
 

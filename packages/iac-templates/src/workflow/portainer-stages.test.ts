@@ -14,6 +14,8 @@ import {
 } from "../portainer-target";
 import { portainerTestPlan } from "../portainer-target/__fixtures__/plans";
 import { renderSwarmStack } from "../swarm";
+import { withOwnDatabase } from "./__fixtures__/own-database";
+import { withBuild } from "./__fixtures__/plans";
 import { renderWorkflow } from "./index";
 import { PORTAINER_STAGE_MARK } from "./portainer-stages";
 
@@ -31,7 +33,14 @@ type Step = {
   env?: Record<string, string>;
 };
 type Stack = {
-  services: Record<string, { image: string; environment?: Record<string, string> }>;
+  services: Record<
+    string,
+    {
+      image: string;
+      environment?: Record<string, string>;
+      deploy?: { labels?: Record<string, string> };
+    }
+  >;
   volumes?: Record<string, unknown>;
   configs?: Record<string, { name: string }>;
 };
@@ -519,6 +528,151 @@ describe.skipIf(!bashWorks())("a Portainer Swarm's deploy in stages (bash + git)
       expect(existsSync(join(work, "webhook-count"))).toBe(false);
       expect(history()).toHaveLength(3);
       expect(portainerImageVersion(V1)).toBe("a".repeat(12));
+    },
+    timeout,
+  );
+});
+
+describe.skipIf(!bashWorks())("app.dependsOn on a Portainer Swarm (bash + git)", () => {
+  const LABEL = "opscrew.companion.new";
+  /** An app with its own database `pg`, or another name of it, that the release command needs. */
+  const dependent = (name = "pg", releaseCommand: string | undefined = "npm run migrate") => {
+    const base = portainerTestPlan({
+      postgres: false,
+      web: { mode: "caddy" },
+      redeploy: "cloudflare",
+      ...(releaseCommand === undefined ? {} : { releaseCommand }),
+    });
+    const own = withOwnDatabase(withBuild(base, "railpack"), {
+      deploy: { snapshots: false },
+      volumes: [
+        { name: "pgdata", dir: "pgdata" },
+        { name: "scratch", dir: "scratch" },
+      ],
+    });
+    return DeployPlanSchema.parse({
+      ...own,
+      target: { ...own.target, swarm: true },
+      app: { ...own.app, ...(releaseCommand === undefined ? {} : { dependsOn: [name] }) },
+      companions: own.companions?.flatMap((companion) =>
+        companion.name === "indexer"
+          ? []
+          : [companion.name === "pg" ? { ...companion, name } : companion],
+      ),
+    });
+  };
+  const plan = dependent();
+  const use = (next: DeployPlan) => useTemplate(template(next));
+
+  beforeEach(() => {
+    work = mkdtempSync(join(tmpdir(), "opscrew-portainer-companions-"));
+    writeFileSync(join(work, "gitconfig"), "");
+    mkdirSync(join(work, "runner"));
+    const origin = join(work, "origin.git");
+    spawnSync("git", ["init", "-q", "--bare", origin], { env: { ...process.env, ...gitEnv() } });
+    mkdirSync(join(work, "repo"));
+    git(["init", "-q", "-b", "main"]);
+    mkdirSync(join(work, "repo", "opscrew", "runtime"), { recursive: true });
+    use(plan);
+    git(["remote", "add", "origin", `file://${at("origin.git")}`]);
+    pushBranch(renderPlaceholderStack(plan).content);
+  });
+  afterEach(() => {
+    rmSync(work, { recursive: true, force: true });
+  });
+
+  it(
+    "starts the companion before the command, and changes one a version uses only after it",
+    () => {
+      const first = deploy(plan, V1);
+      expect(first.failed, first.output).toBe(false);
+      const [, before, release, app] = history();
+      const { pg } = app?.stack.services ?? {};
+      expect(pg?.deploy).not.toHaveProperty("labels");
+      for (const stage of [before, release]) {
+        expect(stage?.stack.services.pg).toEqual({
+          ...pg,
+          deploy: { ...pg?.deploy, labels: { [LABEL]: "true" } },
+        });
+        expect(stage?.stack.services).toHaveProperty("companion_folders");
+        // The release command doesn't need this one.
+        expect(stage?.stack.services).not.toHaveProperty("idle");
+      }
+      expect(app?.text).not.toContain(LABEL);
+
+      useTemplate(template(plan).replace(/(image: postgres:\S+)/g, "$1-new"));
+      const second = deploy(plan, V2);
+      expect(second.failed, second.output).toBe(false);
+      const [next, running, done] = history().slice(-3);
+      for (const stage of [next, running]) expect(stage?.stack.services.pg).toEqual(pg);
+      expect(done?.stack.services.pg?.image).toContain("-new");
+    },
+    timeout,
+  );
+
+  it(
+    "leaves it running when the command fails, says so, and gives it the next deploy's fix first",
+    () => {
+      const failed = deploy(plan, V1, { RELEASE: "failed release 3" });
+      expect(failed.output).toContain(
+        "The companions it needs (pg) go on running, also after a first deploy, and the next deploy uses them.",
+      );
+      const rest = history().at(-1);
+      expect(rest?.stack.services.pg?.deploy?.labels).toEqual({ [LABEL]: "true" });
+      // No finished deploy ever used it.
+      useTemplate(template(plan).replace(/(image: postgres:\S+)/g, "$1-new"));
+      const fixed = deploy(plan, V2);
+      expect(fixed.failed, fixed.output).toBe(false);
+      const before = history().at(-3);
+      expect(before?.stack.services.pg?.image).toContain("-new");
+      expect(before?.stack.services.pg?.deploy?.labels).toEqual({ [LABEL]: "true" });
+      expect(history().at(-1)?.text).not.toContain(LABEL);
+    },
+    timeout,
+  );
+
+  it(
+    "stops before the command and names the companion that isn't up in time",
+    () => {
+      const late = deploy(plan, V1, { BEFORE: "waiting pg" });
+      expect(late.failed).toBe(true);
+      expect(late.output).toContain(
+        "The data services, their one-time setups and the companions app.dependsOn names (pg) were not done after 25 minutes (still waiting for pg), so the new version was not started.",
+      );
+      expect(late.ran).not.toContain("release");
+    },
+    timeout,
+  );
+
+  it(
+    "refuses one under a new name while the old one still writes to its folder",
+    () => {
+      expect(deploy(plan, V1).failed).toBe(false);
+      const commits = history().length;
+      const plain = dependent("store", undefined);
+      expect(deploySteps(plain).some(({ id }) => id === "before")).toBe(false);
+      // In stages, and in the one step of a deploy without a release command.
+      for (const renamed of [dependent("store"), plain]) {
+        use(renamed);
+        const refused = deploy(renamed, V2);
+        expect(refused.failed, refused.output).toBe(true);
+        expect(refused.output).toContain(
+          "::error::The companion store writes to the folder pgdata, where pg of the version before still runs.",
+        );
+        expect(history()).toHaveLength(commits);
+      }
+      // In two deploys, as the message says.
+      const without = DeployPlanSchema.parse({
+        ...plain,
+        companions: plain.companions?.filter(({ name }) => name !== "store"),
+      });
+      use(without);
+      const first = deploy(without, V2);
+      expect(first.failed, first.output).toBe(false);
+      use(dependent("store"));
+      const second = deploy(dependent("store"), V3);
+      expect(second.failed, second.output).toBe(false);
+      expect(history().at(-1)?.stack.services).toHaveProperty("store");
     },
     timeout,
   );

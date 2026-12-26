@@ -8,7 +8,7 @@ import { randomBytes } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { RemoteExec } from "@opscrew/contracts";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { type SwarmServiceState, swarmStackState } from "./swarm";
+import { type SwarmServiceState, swarmServiceUses, swarmStackState } from "./swarm";
 
 /** Each may show a service's and a task's settings its own way. */
 const DOCKERS = [
@@ -47,7 +47,7 @@ const must = async (command: string, input?: string): Promise<string> => {
 };
 
 /** A service with all a stack file of OpsCrew's says, one with nothing, and one that runs once. */
-const stack = (version: string) => `
+const stack = (version: string, label = "") => `
 services:
   web:
     image: ${ALPINE}
@@ -57,9 +57,9 @@ services:
     stop_grace_period: 1s
     healthcheck: { test: ["CMD", "true"], interval: 1s }
     networks: ["inner"]
-    volumes: ["data:/data"]
+    volumes: ["data:/data", "read:/read:ro"]
     deploy:
-      replicas: 1
+      replicas: 1${label}
       update_config: { order: stop-first }
       restart_policy: { condition: any, delay: 5s }
       resources: { limits: { memory: 32M } }
@@ -77,6 +77,7 @@ networks:
   inner: { internal: true }
 volumes:
   data: {}
+  read: {}
 `;
 
 describe.skipIf(SKIP).each(DOCKERS)("the state of a stack on a real Docker Swarm: %s", (dind) => {
@@ -132,10 +133,26 @@ describe.skipIf(SKIP).each(DOCKERS)("the state of a stack on a real Docker Swarm
         ids(state, "once")?.[0] !== ids(first, "once")?.[0],
     );
     // The version before is still listed, and isn't the present one.
-    const web = next.find(({ name }) => name === "test_web")?.tasks ?? [];
-    expect(web.find((task) => task.id === ids(first, "web")?.[0])?.current).toBe(false);
+    const webTasks = next.find(({ name }) => name === "test_web")?.tasks ?? [];
+    expect(webTasks.find((task) => task.id === ids(first, "web")?.[0])?.current).toBe(false);
     expect(ids(next, "web")).toHaveLength(1);
     // What didn't change runs on.
     expect(ids(next, "plain")).toEqual(ids(first, "plain"));
+
+    // A label of the service's own is read, and coming or going it restarts nothing.
+    const web = async () =>
+      (await swarmServiceUses(manager, "test")).find(({ name }) => name === "test_web");
+    const used = { image: expect.stringContaining("alpine:3.22"), writes: ["test_data"] };
+    expect(await web()).toMatchObject({ ...used, runs: true, labels: [] });
+    const labelled = stack("2", '\n      labels: { opscrew.companion.new: "true" }');
+    await must("docker stack deploy --detach=true --prune -c - test", labelled);
+    expect(await web()).toMatchObject({ ...used, labels: ["opscrew.companion.new"] });
+    await must("docker stack deploy --detach=true --prune -c - test", stack("2"));
+    expect(await web()).toMatchObject({ ...used, labels: [] });
+    await sleep(10_000);
+    const after = (await swarmStackState(manager, "test")) ?? [];
+    expect(ids(after, "web")).toEqual(ids(next, "web"));
+    await must("docker service scale --detach test_web=0");
+    expect(await web()).toMatchObject({ ...used, runs: false });
   });
 });
