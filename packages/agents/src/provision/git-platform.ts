@@ -55,7 +55,13 @@ import type { PhaseDeps } from "../context";
 import { workflowBranch } from "../environments/branches";
 import { type RefreshRecoveryOptions, refreshRecoveryCopy } from "../secrets/copy";
 import { copyPath } from "../secrets/files";
-import { keyHandoverNote, knownRecipients, readRecord, SOPS_CONFIG_PATH } from "../secrets/store";
+import {
+  keyHandoverNote,
+  knownRecipients,
+  readRecord,
+  readRepositoryCopy,
+  SOPS_CONFIG_PATH,
+} from "../secrets/store";
 import { consumeApprovedArtifacts, writePlanIfChanged } from "../shared";
 import { gitPlatformConnectorFor, requirePlanRemote } from "../shared/git-platform";
 import { trackedFiles } from "../shared/github";
@@ -708,11 +714,10 @@ export function recoveryKeyStored(
   setup: Pick<GitPlatformSetup, "platform" | "remote" | "client">,
 ): Promise<boolean> {
   const environment = gitPlatformWording(setup.platform).sharedSecrets?.environment;
-  return setup.client.secretExists(
-    setup.remote,
-    RECOVERY_KEY_SECRET,
-    ...(environment === undefined ? [] : [{ environment }]),
-  );
+  return setup.client.secretExists(setup.remote, RECOVERY_KEY_SECRET, {
+    sure: true,
+    ...(environment === undefined ? {} : { environment }),
+  });
 }
 
 /**
@@ -840,16 +845,42 @@ type RecoveryInput = Pick<
   "recipient" | "keyOut" | "sealFirstKey" | "backup"
 >;
 
+const inRun = (deps: Pick<PhaseDeps, "env" | "sealedSecrets">) =>
+  isActionsRun(deps.env) || deps.sealedSecrets !== undefined;
+
 /** True in a run whose first key goes to the platform: no key of the user's, no file for a new one. */
 function storesFirstKey(
   deps: Pick<PhaseDeps, "env" | "sealedSecrets">,
   recovery: RecoveryInput | undefined,
 ): boolean {
-  return (
-    (isActionsRun(deps.env) || deps.sealedSecrets !== undefined) &&
-    recovery?.recipient === undefined &&
-    recovery?.keyOut === undefined
-  );
+  return inRun(deps) && recovery?.recipient === undefined && recovery?.keyOut === undefined;
+}
+
+/**
+ * What a run that stores no key on the platform loses with a runner that isn't kept: everything
+ * when the repository isn't private, since no copy is committed there, or else the only key of the
+ * copy it commits (`--key-out`). OpsCrew can't tell such a runner from one that is kept, so this
+ * is only a warning.
+ */
+async function lostWithRunner(
+  deps: PhaseDeps,
+  setup: GitPlatformSetup,
+  recovery: RecoveryInput | undefined,
+): Promise<string | undefined> {
+  if (!inRun(deps) || deps.interactive) return undefined;
+  if ((await readRepositoryCopy(deps.paths)) !== undefined) return undefined;
+  const newKeyFile = recovery?.recipient === undefined && recovery?.keyOut !== undefined;
+  const { remote, platform } = setup;
+  if (
+    (await readRecord(deps.paths)).publicConfirmed !== true &&
+    (await setup.client.getRepo(remote)).private !== true
+  ) {
+    return `${remote.fullPath} isn't private, so a run commits no recovery copy of this app's secrets there${newKeyFile ? ", and writes no file for `--key-out`" : ""}. On a runner that isn't kept, you lose what OpsCrew needs to manage the app: the infrastructure state and its passphrase, the generated passwords, the server's deploy key and OpsCrew's records. The server would keep running and costing money, but OpsCrew couldn't change or remove it, and the next run would start from nothing. Make the repository private first, or do the first provision on your own computer, which keeps all of it and asks about the copy. Go on only if this runner keeps \`~/.opscrew\` and the project's \`.opscrew/\`, or the workflow saves both.`;
+  }
+  if (!newKeyFile || recovery.backup !== undefined) return undefined;
+  if ((await knownRecipients(deps.paths)) !== undefined) return undefined;
+  if ((await readRecord(deps.paths)).copySha256 !== undefined) return undefined;
+  return `\`--key-out\` writes the new age key to a file on this runner, and only that key opens the recovery copy. On a runner that isn't kept, the file goes with it and nothing opens the copy any more. Have the workflow save the file, or leave \`--key-out\` out: OpsCrew then stores the key as ${RECOVERY_KEY_SECRET} in ${platform.displayName} (${storedKeyPlace(setup)}).`;
 }
 
 /**
@@ -861,6 +892,8 @@ function storesFirstKey(
  *
  * With `planOnly` nothing is asked: `waits` says what the run that applies this needs, or why it
  * would stop, and `confirm` is the name its `--confirm` takes.
+ *
+ * A run that stores no key is told what it would lose with its runner ({@link lostWithRunner}).
  */
 export async function prepareFirstRecoveryKey(
   deps: PhaseDeps,
@@ -870,7 +903,11 @@ export async function prepareFirstRecoveryKey(
     phase: PhaseName;
   },
 ): Promise<{ store?: StoreFirstKey; waits?: string; confirm?: string }> {
-  if (!storesFirstKey(deps, input.recovery)) return {};
+  if (!storesFirstKey(deps, input.recovery)) {
+    const lost = await lostWithRunner(deps, input.setup, input.recovery);
+    if (lost !== undefined) deps.reporter.warn(lost);
+    return {};
+  }
   if ((await knownRecipients(deps.paths)) !== undefined) return {};
   if ((await readRecord(deps.paths)).copySha256 !== undefined) return {};
   const nothing = "Nothing was changed.";
@@ -931,6 +968,12 @@ async function platformRecoveryCopyFiles(
   }
   if (result.warning !== undefined) deps.reporter.warn(deps.redactor.redact(result.warning));
   return result.changed ? result.repositoryFiles : [];
+}
+
+/** Whether `base` on the host already has everything in HEAD, as far as this clone knows. */
+async function isMerged(git: GitClient, base: string): Promise<boolean> {
+  const tip = await git.remoteBranchSha(base);
+  return tip !== undefined && (await git.isAncestor("HEAD", tip));
 }
 
 /** Commits `paths` on `branch`, audited with the approvals they were written under. */
@@ -1018,6 +1061,7 @@ export async function publishPlatformDeployment(
     !staged &&
     input.push &&
     current === branch &&
+    !(await isMerged(git, base)) &&
     (await hasUnpublishedFiles(deps, git, { branch, base, paths: earlier }));
   if (!staged && !unpushed) {
     return {

@@ -621,6 +621,8 @@ describe.skipIf(GIT === undefined)("opscrew provision", () => {
       expect(`${planned.ctx.output}${planned.ctx.errors}`).toContain(
         "Everyone who can push to acme/shop will be able to read these secrets",
       );
+      // OpsCrew stores that key itself, so no key is asked for beside it.
+      expect(planned.ctx.output).not.toContain("needs an age key");
 
       const refused = context(project, { gitPlatform: new FakeGitPlatform() });
       expect(await run(refused.ctx, "provision", "--approve", hash, "--yes")).not.toBe(0);

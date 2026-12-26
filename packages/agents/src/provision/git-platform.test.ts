@@ -2449,6 +2449,60 @@ describe.skipIf(!findExecutable("git"))("the recovery copy on Azure DevOps and B
     },
   );
 
+  it("asks for a sure answer about the stored key, and for its own key on a server without one", async () => {
+    const unsure = new OpsCrewError("PHASE_PRECONDITION", "This server doesn't list them.");
+    const r = await publish("forgejo", {
+      run: true,
+      client: {
+        secretExists: async (_r: unknown, _name: string, o?: { sure?: boolean }) => {
+          if (o?.sure === true) throw unsure;
+          return false;
+        },
+      },
+    });
+    expect(r.error).toMatchObject({ code: "PHASE_PRECONDITION" });
+    expectStoppedFirst(r, "This server doesn't list them.");
+  });
+
+  const PUBLIC = { getRepo: async () => ({ defaultBranch: "main", private: false }) };
+  const ownKey = () => generateAgeIdentity(undefined, { postQuantum: false }).recipient;
+
+  it.each([false, true])(
+    "warns a run on a public repository what goes with its runner (plan-only: %s)",
+    async (planOnly) => {
+      const key = ownKey();
+      const file = join(await mkdtemp(join(tmpdir(), "opscrew-key-")), "key.txt");
+      for (const recovery of [{ recipient: async () => key }, { keyOut: async () => file }]) {
+        const r = await publish("gitlab", { run: true, planOnly, client: PUBLIC, recovery });
+        expect(r.error).toBeUndefined();
+        expect(r.prepared).toEqual({});
+        expect(r.said).toContain("the infrastructure state and its passphrase");
+        expect(r.said).toContain("Make the repository private first");
+        expect(r.said).not.toContain("secrets folder");
+        expect(r.said).not.toContain("in a terminal");
+        expect(r.said.includes("writes no file for `--key-out`")).toBe("keyOut" in recovery);
+        expect(existsSync(file)).toBe(false);
+      }
+      const terminal = await publish("gitlab", {
+        planOnly: true,
+        client: PUBLIC,
+        recovery: { recipient: async () => key },
+      });
+      expect(terminal.said).not.toContain("isn't private");
+    },
+  );
+
+  it("warns a run with --key-out that the file goes with its runner, unless a backup key opens the copy", async () => {
+    const keyOut = async () => join(await mkdtemp(join(tmpdir(), "opscrew-key-")), "key.txt");
+    const alone = await publish("gitlab", { run: true, planOnly: true, recovery: { keyOut } });
+    expect(alone.said).toContain("Have the workflow save the file");
+    const backup = async () => ownKey();
+    for (const recovery of [{ keyOut, backup }, { recipient: backup }]) {
+      const r = await publish("gitlab", { run: true, planOnly: true, recovery });
+      expect(r.said).not.toContain("runner");
+    }
+  });
+
   it("stops a run whose copy an earlier run's branch would keep from being pushed", async () => {
     const r = await publish("gitlab", { run: true, leftBranch: true });
     expectStoppedFirst(r, `The branch ${DEPLOY_SETUP_BRANCH} from an earlier OpsCrew run`);
@@ -2622,6 +2676,16 @@ describe.skipIf(!findExecutable("git"))("a commit an earlier run left unpushed o
     expect(pushed).toMatchObject({ published: true, pushed: true, prUrl: expect.any(String) });
     expect(pushed.commit).toBeUndefined();
     expect(await project.git(project.bare, "rev-parse", DEPLOY_SETUP_BRANCH)).toBe(head);
+    expect(await publish()).toMatchObject({ published: false, pushed: false });
+
+    // Merged and its branch deleted; then the base goes on with another version of the plan.
+    await project.git(project.root, "checkout", "-b", "newer");
+    const plan = join(project.root, "opscrew/plan.yaml");
+    await writeFile(plan, `${await readFile(plan, "utf8")}# newer\n`);
+    await project.git(project.root, "commit", "-am", "newer plan");
+    await project.git(project.root, "push", project.bare, "newer:main");
+    await project.git(project.root, "push", project.bare, "--delete", DEPLOY_SETUP_BRANCH);
+    await project.git(project.root, "checkout", DEPLOY_SETUP_BRANCH);
     expect(await publish()).toMatchObject({ published: false, pushed: false });
   });
 });
