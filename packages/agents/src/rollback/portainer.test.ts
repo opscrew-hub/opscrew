@@ -561,7 +561,7 @@ describe.skipIf(!SH_AVAILABLE)(
       w.docker.containers.set(id, {
         ...app,
         id,
-        name: app.name.replace("app", "search"),
+        name: (app.name ?? "app").replace("app", "search"),
         image: "example/search:1",
         labels: { ...app.labels, "com.docker.compose.service": "search" },
       });
