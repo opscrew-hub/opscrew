@@ -21,6 +21,7 @@ import { ROLLING_NOTE } from "../design/strategy";
 import { staleServerFirewallPlanJson } from "../provision/__fixtures__/stale-server-firewall";
 import { STORAGE_KEY_VARS } from "../provision/storage";
 import { readServerAddresses, serverAddressesFile } from "../shared";
+import { withOwnDatabase } from "../snapshot/__fixtures__/own-database";
 import {
   APP,
   BUILT_IMAGE,
@@ -29,6 +30,7 @@ import {
   type MoveHarness,
   makeFacts,
   moveHarness,
+  movePlan,
   NEW_SERVERS,
   OLD_IPV4,
   OLD_IPV6,
@@ -468,6 +470,123 @@ describe.skipIf(!findExecutable("git"))("runRetarget", () => {
     expect(h.hosts.host(OLD_IPV4).app).toBe(true);
 
     h.hosts.killed.clear();
+    expect(await run(h)).toMatchObject({ step: "switched", done: true });
+  });
+
+  it("copies nothing when Docker killed a database or a companion with a `stopped` folder, and goes on for any other (#621)", async () => {
+    const own = withOwnDatabase(movePlan());
+    const fields = (readOnly: boolean, image: string, snapshot: "live" | "stopped") => ({
+      storage: {
+        ...own.storage,
+        volumes: own.storage?.volumes?.map((volume) => ({ ...volume, snapshot })),
+      },
+      companions: own.companions?.map((companion) => ({
+        ...companion,
+        ...(companion.name === "pg" ? { image: { ...companion.image, repository: image } } : {}),
+        ...(companion.volumes === undefined
+          ? {}
+          : { volumes: companion.volumes.map((mount) => ({ ...mount, readOnly })) }),
+      })),
+    });
+    for (const [readOnly, image, snapshot, goesOn] of [
+      [false, "postgres", "live", false],
+      [false, "example/files", "stopped", false],
+      [false, "example/files", "live", true],
+      [true, "postgres", "stopped", true],
+    ] as const) {
+      const h = await moveHarness({
+        fields: fields(readOnly, image, snapshot) as Partial<DeployPlan>,
+      });
+      // The companion's container beside the database's on the old server.
+      h.hosts.services = ["db", "pg"];
+      h.hosts.seed(OLD_IPV4);
+      h.hosts.services = ["db"];
+      for (const container of h.hosts.docker(OLD_IPV4).containers.values()) {
+        if (container.name?.includes("-pg-")) container.mounts = [];
+      }
+      h.hosts.killed.add(`${OLD_IPV4} pg`);
+      if (goesOn) {
+        expect(await run(h)).toMatchObject({ step: "switched", done: true });
+        continue;
+      }
+      const error = await caught(run(h));
+      expect(error.message).toContain("pg did not stop cleanly on the old server on Hetzner Cloud");
+      expect(error.hint).toContain("ignore the stop signal, or need more time or memory");
+      expect(windowOps(h, h.newServer.ipv4, "restore")).toBe(0);
+      expect(h.hosts.host(OLD_IPV4).app).toBe(true);
+    }
+  });
+
+  it("stops nothing while a companion under an earlier name still writes to a folder (#621)", async () => {
+    const own = withOwnDatabase(movePlan());
+    const h = await moveHarness({
+      fields: { storage: own.storage, companions: own.companions } as Partial<DeployPlan>,
+    });
+    h.hosts.services = ["db", "olddb"];
+    h.hosts.seed(OLD_IPV4);
+    h.hosts.services = ["db"];
+    const container = [...h.hosts.docker(OLD_IPV4).containers.values()].find((each) =>
+      each.name?.includes("-olddb-"),
+    );
+    if (container === undefined) throw new Error("no container of the old companion");
+    container.mounts = [{ type: "volume", source: `${APP}_vol_pgdata`, target: "/data" }];
+    h.hosts.docker(OLD_IPV4).addVolume(`${APP}_vol_pgdata`, {});
+
+    const says =
+      "the container of the companion olddb still writes to the folder pgdata, which opscrew/plan.yaml now gives to the companion pg";
+    const untouched = async () => {
+      expect(
+        trail(h.events).filter(
+          (line) => line.startsWith(`${OLD_IPV4} stop`) || line.startsWith(`${OLD_IPV4} start`),
+        ),
+      ).toEqual([]);
+      expect((await move(h))?.oldAppStoppedAt).toBeUndefined();
+      expect(h.hosts.host(OLD_IPV4).app).toBe(true);
+    };
+
+    // Before the move starts.
+    const atStart = await caught(run(h));
+    expect(atStart.message).toContain(says);
+    expect(atStart.message).toContain("Nothing was changed.");
+    expect(atStart.hint).toContain("give pg its old name olddb again and deploy");
+    expect(await move(h)).toBeUndefined();
+    await untouched();
+
+    // It comes back once the window is approved, before anything stops there.
+    const { containers } = h.hosts.docker(OLD_IPV4);
+    containers.delete(container.id);
+    h.handler.answer = (request) => {
+      if (request.title.startsWith("Maintenance window")) containers.set(container.id, container);
+      return true;
+    };
+    const inWindow = await caught(run(h));
+    expect(inWindow.message).toContain(says);
+    expect(inWindow.message).toContain("nothing on the old server on Hetzner Cloud was stopped");
+    expect(inWindow.hint).toContain("--abort` first");
+    expect(container.state).toBe("running");
+    await untouched();
+
+    // It runs again while the app is stopped for the window, which then fails: the way out is to
+    // stop it, never `docker compose up`, which would start a second one on its folder.
+    containers.delete(container.id);
+    h.hosts.fail = (_host, op) => {
+      if (op !== "dump") return undefined;
+      containers.set(container.id, container);
+      return { exitCode: 1, stdout: "", stderr: "the dump stopped" };
+    };
+    h.handler.answer = () => true;
+    const offline = await caught(run(h));
+    expect(offline.message).toContain(says);
+    expect(offline.hint).toContain(`docker stop -t 120 ${APP}-olddb-1`);
+    expect(offline.hint).toContain("then run `opscrew retarget`");
+    expect(offline.hint).not.toContain("docker compose up");
+    expect((await move(h))?.oldAppStoppedAt).toBeDefined();
+    expect(h.hosts.host(OLD_IPV4).app).toBe(false);
+    h.hosts.fail = undefined;
+
+    // Once it is gone, the move goes on.
+    containers.delete(container.id);
+    h.handler.answer = () => true;
     expect(await run(h)).toMatchObject({ step: "switched", done: true });
   });
 

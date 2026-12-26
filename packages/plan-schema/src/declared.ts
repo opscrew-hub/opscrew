@@ -7,7 +7,12 @@
  * {@link DECLARED_BY_DESIGN}.
  */
 import { z } from "zod";
-import { CapAddSchema, CompanionsSchema, checkDeclaredCompanions } from "./companions";
+import {
+  AppDependsOnSchema,
+  CapAddSchema,
+  CompanionsSchema,
+  checkDeclaredCompanions,
+} from "./companions";
 import { COMPILED_BUILD_FIELDS, compiledBuildIssues } from "./compiled-runtime";
 import {
   ComponentNameSchema,
@@ -46,7 +51,7 @@ import {
   LinuxGsmConfigSchema,
   nativeGameRootIssue,
 } from "./game-server";
-import { HealthCheckSchema } from "./health-check";
+import { HealthCheckSchema, HealthTimeoutSecondsSchema } from "./health-check";
 import { JS_BUILD_FIELDS, jsBuildIssues } from "./js-runtime";
 import { linuxGsmRconGame, linuxGsmRconRefusal } from "./linuxgsm-rcon";
 import { MailServerSchema } from "./mail-server";
@@ -260,6 +265,9 @@ const DeclaredWebSchema = z
     healthCheck: HealthCheckSchema.optional().describe(
       "Health check for an app without a web process (process or command); never with port, healthPath or maxBodyMb.",
     ),
+    healthTimeoutSeconds: HealthTimeoutSecondsSchema.optional().describe(
+      "The longest a new version may take to pass its health check, in seconds, 60 to 900 (the plan's deploy.healthTimeoutSeconds); left out, 60, or 120 for a PHP app.",
+    ),
     single: SingleWebSchema.optional().describe(
       "true when the web process must never run twice: each deploy stops the old version before the new one starts; never with healthCheck.",
     ),
@@ -274,6 +282,9 @@ const DeclaredWebSchema = z
     ),
     releaseCommand: CommandLineSchema.optional().describe(
       "Runs before each new version takes traffic, such as the database migrations.",
+    ),
+    dependsOn: AppDependsOnSchema.optional().describe(
+      "Companions that are up and healthy before the release command runs, such as the app's own database.",
     ),
     memoryMb: MemoryMbSchema.optional().describe("The web process's memory limit, in MB."),
     maxBodyMb: MaxBodyMbSchema.optional().describe(

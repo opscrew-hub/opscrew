@@ -30,6 +30,7 @@ import {
 } from "../runtime";
 import type { RenderContext } from "../types";
 import { workflowWithScripts } from "./__fixtures__/deploy-scripts";
+import { POSTGRES_COMPANION, withOwnDatabase } from "./__fixtures__/own-database";
 import {
   inEnvironment,
   jobYaml,
@@ -1507,6 +1508,46 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
         "sleep 30",
       );
       expect(processImages()).toEqual(all(NEW));
+      expect(processStatus()).toEqual(RUNNING);
+      expect(read(MARKER)).toBeUndefined();
+    });
+
+    it("starts the app's companions before they stop, so one that fails leaves them running", () => {
+      const own = withOwnDatabase(single, {
+        volumes: [{ name: "search", dir: "search" }],
+        companions: [
+          {
+            name: "search",
+            image: POSTGRES_COMPANION,
+            memoryMb: 64,
+            volumes: [{ volume: "search", target: "/data" }],
+          },
+        ],
+      });
+      const { start, rollback } = scripts(own);
+      const COMPANION = "--wait --wait-timeout 300 search";
+      before();
+      uploaded(own);
+      const good = run(start);
+      expect(good.status, good.output).toBe(0);
+      inOrder("run --rm --no-deps -T release", COMPANION, STOP, START_WEB, START_JOBS);
+
+      before();
+      uploaded(own);
+      resetCalls();
+      expect(run(start, { KILL_AT: COMPANION }).status).not.toBe(0);
+      expect(dockerCalls()).not.toContain(STOP);
+      expect(processImages()).toEqual(all(OLD));
+      expect(processStatus()).toEqual(RUNNING);
+
+      before();
+      uploaded(own);
+      rmSync(join(work, "killed"), { force: true });
+      expect(run(start, { UNHEALTHY: NEW }).status).toBe(1);
+      const back = run(rollback);
+      expect(back.output).toContain("restored the previous version");
+      expect(routed()).toBe(OLD);
+      expect(processImages()).toEqual(all(OLD));
       expect(processStatus()).toEqual(RUNNING);
       expect(read(MARKER)).toBeUndefined();
     });

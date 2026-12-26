@@ -2,6 +2,7 @@ import type { RemoteExec } from "@opscrew/contracts";
 import { listText, OpsCrewError, upperFirst } from "@opscrew/core";
 import {
   APP_KAMAL_PROXY_SERVICE,
+  COMPANION_FOLDERS_SERVICE,
   EDGE_PROJECT,
   hostSettingsServices,
   linuxGsmService,
@@ -140,11 +141,13 @@ export function containerService(app: string, name: string): string | undefined 
 }
 
 /**
- * Containers that run once and exit, so a stopped one is no fault: the release command and the
- * one-shot container that sets the host's kernel settings on a server OpsCrew created.
+ * Containers that run once and exit, so a stopped one is no fault: the release command, the
+ * one-shot container that sets the host's kernel settings on a server OpsCrew created and, in a
+ * stack, the one that gives the companions' new folders their owner.
  */
 export function oneShotServices(plan: DeployPlan): Set<string> {
-  return new Set(["release", ...hostSettingsServices(plan)]);
+  const folders = companionsOf(plan).length > 0 ? [COMPANION_FOLDERS_SERVICE] : [];
+  return new Set(["release", ...folders, ...hostSettingsServices(plan)]);
 }
 
 /** A planned component and how many of its containers there are and run. */
