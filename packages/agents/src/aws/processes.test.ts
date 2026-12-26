@@ -7,7 +7,12 @@ import { spawnSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type DeclaredApp, DeclaredAppSchema, type DeployPlan } from "@opscrew/plan-schema";
+import {
+  type DeclaredApp,
+  DeclaredAppSchema,
+  type DeployPlan,
+  type ProjectFacts,
+} from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { generatedValuesFile } from "../shared/app-secrets";
@@ -158,8 +163,12 @@ interface Step {
 }
 
 /** The provisioned project's deploy workflow and infrastructure files. */
-async function provisioned(declared: DeclaredApp | undefined, setFlags: string[] = []) {
-  const project = await managedCloudProject("aws", { deployed: false, setFlags });
+async function provisioned(
+  declared: DeclaredApp | undefined,
+  setFlags: string[] = [],
+  facts: Partial<ProjectFacts> = {},
+) {
+  const project = await managedCloudProject("aws", { deployed: false, setFlags, facts });
   const { deps, engine } = project;
   const { plan } = await design(deps, {
     setFlags,
@@ -288,6 +297,7 @@ interface Schedule {
 }
 interface TaskDefinition {
   executionRoleArn?: string;
+  taskRoleArn?: string;
   containerDefinitions: {
     name: string;
     image: string;
@@ -445,6 +455,25 @@ describe.skipIf(python === undefined)("a deploy of the workers and jobs on ECS",
     expect(limit).toMatchObject({ essential: true });
     expect(limit?.command?.at(-1)).toContain("sleep 300 ");
     expect(limit?.image).toContain("busybox");
+  });
+
+  it("gives a job the role with which the app reaches its files", async () => {
+    const files = {
+      services: [{ kind: "s3" as const, evidence: ["dependency:@aws-sdk/client-s3"] }],
+      objectStorage: {
+        client: "@aws-sdk/client-s3",
+        presignedUploads: false,
+        variables: ["S3_BUCKET"],
+      },
+    };
+    const roles = async (facts: Partial<ProjectFacts>) => {
+      const { workflow } = await provisioned(DECLARED, [], facts);
+      const { job, log } = await cloudAfter(workflow, ["app:1"]);
+      expect(job("tick").task?.containerDefinitions[0]?.image, log).toBe("app:1");
+      return job("tick").task?.taskRoleArn;
+    };
+    expect(await roles(files)).toBe("arn:aws:iam::123456789012:role/opscrew-shop-api-prod-ecs-app");
+    expect(await roles({ services: [] })).toBeUndefined();
   });
 
   it("changes nothing else of a schedule, such as whether it is on", async () => {

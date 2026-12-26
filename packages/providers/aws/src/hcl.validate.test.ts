@@ -80,6 +80,13 @@ const VARIANTS: ReadonlyArray<{
     files: "new",
   },
   {
+    name: "ecs-fargate with files and jobs",
+    preset: "balanced",
+    sets: [],
+    files: "new",
+    jobs: true,
+  },
+  {
     name: "ec2-compose with files",
     preset: "lean",
     sets: ["compute.service=ec2-compose"],

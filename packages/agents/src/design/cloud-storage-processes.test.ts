@@ -68,6 +68,7 @@ const storageOf = ({ target }: DeployPlan) =>
 const COMPUTES: [Cloud, string, string, Partial<ProjectFacts>][] = [
   ["aws", "ec2-compose", "an S3 client", S3],
   ["aws", "ecs-fargate", "an S3 client", S3],
+  ["aws", "ecs-ec2", "an S3 client", S3],
   ["gcp", "compute-engine", "an S3 client", S3],
   ["gcp", "compute-engine", "Google's client", GOOGLE],
   ["gcp", "cloud-run", "an S3 client", S3],
@@ -148,11 +149,15 @@ describe("109 the app's workers and jobs reach its bucket as the web process doe
     }
   });
 
-  it("on ECS, with the same settings and the same role", async () => {
-    const { hcl, workflow } = await provisioned("aws", "ecs-fargate", S3);
+  it.each(["ecs-fargate", "ecs-ec2"])("on %s, with the same settings and role", async (compute) => {
+    const { hcl, workflow } = await provisioned("aws", compute, S3);
     const role = /task_role_arn\s+= aws_iam_role\.ecs_app\.arn/;
     expect(blockOf(hcl, "aws_ecs_task_definition", "app")).toMatch(role);
     expect(blockOf(hcl, "aws_ecs_task_definition", "worker")).toMatch(role);
+    expect(blockOf(hcl, "aws_ecs_task_definition", "job")).toMatch(role);
+    // What starts a job may start it with that role, as with the one that starts its container.
+    const passed = /-ecs-exec",\s+"arn:[^"]+-ecs-app"/;
+    expect(blockOf(hcl, "aws_iam_role_policy", "cron")).toMatch(passed);
     expect(blockOf(hcl, "aws_iam_role_policy", "app_files")).toContain("aws_iam_role.ecs_app.id");
     // And in what each deploy registers.
     const { run = "", env = {} } =
@@ -166,6 +171,20 @@ describe("109 the app's workers and jobs reach its bucket as the web process doe
     expect(names(web)).toEqual(expect.arrayContaining(["S3_BUCKET", "AWS_REGION"]));
     expect(names(worker)).toEqual(names(web));
     expect(run.match(/\.taskRoleArn = \$task/g)).toHaveLength(2);
+    const { env: jobs = {} } =
+      stepsOf(workflow).find(({ env }) => env?.JOB_SETTINGS !== undefined) ?? {};
+    const settings = JSON.parse(jobs.JOB_SETTINGS ?? "{}");
+    expect(names({ containerDefinitions: [settings] })).toEqual(names(web));
+    expect(jobs.APP_ROLE).toMatch(/^opscrew-.*-ecs-app$/);
+  });
+
+  it("on Lambda, where OpsCrew's function calls the app for a job and has no right of its own", async () => {
+    const { workers: _none, ...jobs } = PROCESSES;
+    const { plan } = await project("aws", "lambda-web", { facts: { ...S3, ...jobs } });
+    expect(plan.processes.cron).toMatchObject([{ route: "/api/cron/cleanup", enabled: true }]);
+    const alone = await project("aws", "lambda-web", { facts: S3 });
+    expect(storageOf(plan)).toEqual(storageOf(alone.plan));
+    expect(storageOf(plan)).toBeDefined();
   });
 
   it("on Azure's server, with the same settings and the same identity", async () => {
