@@ -33,16 +33,23 @@ export interface SingleWebPlanFields {
     | undefined;
 }
 
-/** A managed cloud's computes that can't promise one web process, with the same cloud's that can. */
-const OVERLAPPING_COMPUTES: Readonly<Record<string, { place: string; server: string }>> = {
-  "ecs-fargate": { place: "Amazon ECS", server: "ec2-compose" },
-  "ecs-ec2": { place: "Amazon ECS", server: "ec2-compose" },
-  "lambda-web": { place: "AWS Lambda", server: "ec2-compose" },
-  "lambda-event": { place: "AWS Lambda", server: "ec2-compose" },
-  "lightsail-containers": { place: "Amazon Lightsail", server: "ec2-compose" },
-  "container-apps": { place: "Azure Container Apps", server: "vm-compose" },
-  "app-service": { place: "Azure App Service", server: "vm-compose" },
-  "cloud-run": { place: "Cloud Run", server: "compute-engine" },
+/** The one managed-cloud compute per provider that stops the old web container before the new one starts. */
+const SINGLE_WEB_MANAGED_COMPUTES: Readonly<Record<string, string>> = {
+  aws: "ec2-compose",
+  azure: "vm-compose",
+  gcp: "compute-engine",
+};
+
+/** Friendly names for known managed-cloud computes that can run two web copies at once. */
+const OVERLAPPING_COMPUTE_NAMES: Readonly<Record<string, string>> = {
+  "ecs-fargate": "Amazon ECS",
+  "ecs-ec2": "Amazon ECS",
+  "lambda-web": "AWS Lambda",
+  "lambda-event": "AWS Lambda",
+  "lightsail-containers": "Amazon Lightsail",
+  "container-apps": "Azure Container Apps",
+  "app-service": "Azure App Service",
+  "cloud-run": "Cloud Run",
 };
 
 /** Why a target can't run an app with `app.single`, and what to choose instead. */
@@ -61,11 +68,17 @@ export function singleWebRefusal(
 ): SingleWebRefusal | undefined {
   const { provider, compute } = target;
   if (isManagedCloudProvider(provider)) {
-    const overlapping = compute === undefined ? undefined : OVERLAPPING_COMPUTES[compute];
-    if (overlapping === undefined) return undefined;
+    const server = SINGLE_WEB_MANAGED_COMPUTES[provider];
+    if (server !== undefined && compute === server) return undefined;
+    const place =
+      (compute === undefined ? undefined : OVERLAPPING_COMPUTE_NAMES[compute]) ??
+      (compute === undefined ? targetName(provider) : `${targetName(provider)} (${compute})`);
     return {
-      why: `is refused on ${overlapping.place}: it can start a new copy of the web process beside the old one, in a deploy or on its own`,
-      fix: `choose a server, which stops the old one first, with \`opscrew design --set compute=${overlapping.server}\``,
+      why: `is refused on ${place}: it can start a new copy of the web process beside the old one, in a deploy or on its own`,
+      fix:
+        server === undefined
+          ? "choose a server OpsCrew creates, your own server or a Portainer"
+          : `choose a server, which stops the old one first, with \`opscrew design --set compute=${server}\``,
     };
   }
   if (provider === "hosting") {

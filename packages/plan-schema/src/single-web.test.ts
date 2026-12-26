@@ -101,6 +101,20 @@ describe("app.single in a plan (#623)", () => {
     expect(singleWebRefusal({ provider, compute: server })).toBeUndefined();
   });
 
+  it("refuses any unknown or new managed compute (allowlist only: ec2-compose, vm-compose, compute-engine)", () => {
+    expect(issues({ ...BASE, target: { provider: "aws", compute: "app-runner" } })).toEqual([
+      expect.stringMatching(/app\.single is refused .*app-runner.*--set compute=ec2-compose/),
+    ]);
+    expect(issues({ ...BASE, target: { provider: "azure", compute: "functions" } })).toEqual([
+      expect.stringMatching(/app\.single is refused .*functions.*--set compute=vm-compose/),
+    ]);
+    expect(issues({ ...BASE, target: { provider: "gcp", compute: "gke-autopilot" } })).toEqual([
+      expect.stringMatching(/app\.single is refused .*gke-autopilot.*--set compute=compute-engine/),
+    ]);
+    expect(singleWebRefusal({ provider: "aws", compute: undefined })).toBeDefined();
+    expect(singleWebRefusal({ provider: "aws", compute: "vm-compose" })).toBeDefined();
+  });
+
   it.each(["hosting", "cloudflare-workers", "github-pages"])("refuses %s", (provider) => {
     expect(issues({ ...BASE, target: { provider } })).toEqual([
       expect.stringMatching(/^app\.single is refused with .*your own server or a Portainer/),
