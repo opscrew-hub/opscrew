@@ -36,6 +36,7 @@ import {
   requireOnePagesSite,
   requireUniqueNames,
   requireUniqueStoredNames,
+  uniqueNamesHint,
 } from "./names";
 import { storedNames } from "./secret-names";
 
@@ -293,6 +294,24 @@ describe("the secrets' whole names (#642)", () => {
       await requireUniqueNames(paths, { ...FIRST, plan: gamePlan(host) }, "unused");
     },
   );
+
+  it("lets the first app be designed beside a deployed app game while it uses no such name", async () => {
+    const root = await twoSites();
+    await added(root, "game");
+    const paths = resolveProjectPaths(root, { env: {} });
+    const design = (plan: DeployPlan, hint = "unused") =>
+      requireUniqueNames(paths, { ...FIRST, plan }, hint);
+    // Not deployed, the app game can take another key.
+    await writePlan(root, appPlan("game"), "game");
+    expect((await failure(design(testPlan()))).message).toContain("OPSCREW_GAME_AGENT_TOKEN");
+    await writePlan(root, appPlan("game", undefined, testPlan({ deployed: true })), "game");
+    await design(testPlan());
+    const clash = await failure(design(gamePlan("github"), await uniqueNamesHint(paths)));
+    expect(clash.message).toContain("OPSCREW_GAME_AGENT_TOKEN");
+    expect(clash.hint).toContain(
+      "`opscrew app remove <key>`, for a deployed one after `opscrew destroy --app <key>`, which deletes what runs there",
+    );
+  });
 
   it("refuses it before the first app has a game server, and an environment named so", async () => {
     const root = await twoSites();

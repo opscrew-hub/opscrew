@@ -65,7 +65,7 @@ import {
   type PublishResult,
   type RecoveryCopy,
 } from "./publish";
-import { requireOwnSecretPlaces } from "./secrets";
+import { requireOwnSecretPlaces } from "./shared-secrets";
 import type { ProvisionPhase } from "./steps";
 
 export { RECOVERY_KEY_SECRET };
@@ -281,16 +281,16 @@ export async function setPlatformDeploySecrets(
     ...(input.branch !== undefined ? { branch: input.branch } : {}),
   });
   const envScope = capability.available ? input.environment : undefined;
-  await requireOwnSecretPlaces(
-    deps,
-    setup.remote.fullPath,
-    [...placed].map(([name, value]) => ({
+  await requireOwnSecretPlaces(deps, setup.remote.fullPath, {
+    plan,
+    own: [...placed].map(([name, value]) => ({
       name,
       value,
       ...(envScope === undefined ? {} : { environment: envScope }),
     })),
-    (other) => (envScope === undefined ? undefined : platformEnvironmentName(other)),
-  );
+    placeOf: (other) => (envScope === undefined ? undefined : platformEnvironmentName(other)),
+    state: "The server is running.",
+  });
   // Where pushing the file runs nothing (Azure DevOps): the pipeline and what only it may use.
   const pipeline =
     setup.client.ensurePipeline === undefined

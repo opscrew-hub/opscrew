@@ -13,6 +13,7 @@ import {
   CLOUDFLARE_DEPLOY_SECRETS_NEW,
   CREATED_ENV_SECRETS,
   copyServerEnvSecrets,
+  createdEnvFiles,
   DEPLOY_PAUSED_VARIABLE,
   DEPLOY_SECRETS,
   FORGE_REGISTRY_TOKEN_SECRET,
@@ -40,6 +41,7 @@ import {
   DATA_KEY_ENV_VAR,
   type DeployPlan,
   deploySecretNameOf,
+  gameServerAgentOf,
   isServerlessProvider,
   type ManagedCloudProvider,
   UNLOCK_SSH_KEY_ENV_VAR,
@@ -143,6 +145,21 @@ export const ENVIRONMENT_SECRETS: readonly string[] = [
   GAME_RCON_PASSWORD_SECRET,
 ];
 
+/**
+ * Those of {@link ENVIRONMENT_SECRETS} that `plan` never uses and that begin with a word an app's
+ * key or an environment's name can be (`game`, `pool`): the game agent's without a game server, and
+ * the created servers' without servers on demand.
+ */
+function unusedSecrets(plan: DeployPlan): string[] {
+  const created = createdEnvFiles(plan).map(({ secret }) => secret);
+  return [
+    ...(gameServerAgentOf(plan) === undefined
+      ? [GAME_AGENT_TOKEN_SECRET, GAME_AGENT_CONNECTION_VARIABLE, GAME_RCON_PASSWORD_SECRET]
+      : []),
+    ...Object.values(CREATED_ENV_SECRETS).filter((name) => !created.includes(name)),
+  ];
+}
+
 /** The secrets the whole repository has once, under the same name for every app. */
 export const REPOSITORY_SECRETS: readonly string[] = [
   CHECK_SECRETS.sshKey,
@@ -170,13 +187,19 @@ export function storedNames(entry: {
   app?: string;
   environment: string;
   plan?: DeployPlan;
+  /** Only those `plan` uses today, beside a deployed app, which can't make way. */
+  used?: boolean;
 }): string[] {
   const { app, environment, plan } = entry;
+  const unused = entry.used === true && plan !== undefined ? unusedSecrets(plan) : [];
   const first = app === undefined && environment === "prod";
   const own = (name: string) => deploySecretNameOf(app, environment, name);
   const pause = plan === undefined ? undefined : postgresPauseVariable(plan);
   const secrets = [
-    ...[...ENVIRONMENT_SECRETS, ...(plan === undefined ? [] : planSecrets(plan))].map(own),
+    ...[
+      ...ENVIRONMENT_SECRETS.filter((name) => !unused.includes(name)),
+      ...(plan === undefined ? [] : planSecrets(plan)),
+    ].map(own),
     ...(first ? REPOSITORY_SECRETS : []),
   ];
   const variables = [
@@ -192,6 +215,25 @@ export function storedNames(entry: {
       ...variables.map((name) => `the variable ${name}`),
     ]),
   ];
+}
+
+/** The extra server or service of an environment's plan that its secret `name` is named after. */
+export function nameSource(
+  entry: { app?: string; environment: string; plan: DeployPlan },
+  name: string,
+): { kind: "server" | "service"; name: string } | undefined {
+  const { app, environment, plan } = entry;
+  const has = (secrets: readonly string[]) =>
+    secrets.some((secret) => deploySecretNameOf(app, environment, secret) === name);
+  const server = (plan.servers ?? []).find((s) =>
+    has([
+      ...Object.values(serverDeploySecrets(s.name)),
+      ...Object.values(copyServerEnvSecrets(s.name)),
+    ]),
+  );
+  if (server !== undefined) return { kind: "server", name: server.name };
+  const service = plan.services.find((s) => has([serviceEnvSecret(s.name)]));
+  return service === undefined ? undefined : { kind: "service", name: service.name };
 }
 
 /** The secrets named after something in `plan`, as the first app's prod names them. */

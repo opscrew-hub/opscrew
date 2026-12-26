@@ -13,8 +13,6 @@ import {
   listText,
   OpsCrewError,
   readTextIfExists,
-  sha256Hex,
-  upperFirst,
   writeFileAtomic,
 } from "@opscrew/core";
 import {
@@ -59,8 +57,7 @@ import {
   snapshotOffsiteOf,
 } from "@opscrew/plan-schema";
 import { z } from "zod";
-import { appPaths } from "../apps/list";
-import { type AppEnvironmentPlan, environmentText, othersOf } from "../apps/names";
+import { environmentText } from "../apps/names";
 import { otherPlans } from "../check/files";
 import type { PhaseDeps } from "../context";
 import { workflowBranch } from "../environments/branches";
@@ -95,13 +92,12 @@ import {
   type DatedRepository,
   forgetSecretDate,
   keepSecretDate,
-  keptSecretDate,
-  readSecretDates,
   secretStored,
   storeDated,
 } from "../shared/secret-dates";
 import { readAppValues, recordStoredValues } from "../values/record";
 import type { GitHubSetup } from "./credentials";
+import { requireOwnSecretPlaces } from "./shared-secrets";
 import type { ProvisionServices } from "./types";
 
 /**
@@ -606,6 +602,22 @@ export async function checkSecretsPlacement(
 }
 
 /**
+ * True when provision checks where the deploy secrets of `plan`'s environment go: the app has more
+ * than one environment, or any app of the repository a preview environment.
+ */
+export async function placementChecked(
+  deps: Pick<PhaseDeps, "paths">,
+  plan: DeployPlan,
+): Promise<boolean> {
+  // A named environment is never the only one: prod is always there.
+  return (
+    plan.environment?.name !== undefined ||
+    (await environmentsOf(deps.paths.root, deps.paths.app)).length > 1 ||
+    (await otherPlans(deps.paths, plan)).some((o) => o.plan.environment?.previews !== undefined)
+  );
+}
+
+/**
  * {@link checkSecretsPlacement}, with whether GitHub enforces branch rules on the repository's
  * environments (`branchRules`; absent when nothing was checked). A preview environment (ADR 0026)
  * is refused right after the check, before any change, while GitHub enforces them and a pull
@@ -619,12 +631,7 @@ export async function placeDeploySecrets(
   plan: DeployPlan,
   run: { command: string; phase: Extract<PhaseName, "provision" | "dns">; planOnly: boolean },
 ): Promise<{ plan: DeployPlan; branchRules?: boolean; readable?: string[] }> {
-  // A named environment is never the only one: prod is always there.
-  const several =
-    plan.environment?.name !== undefined ||
-    (await environmentsOf(deps.paths.root, deps.paths.app)).length > 1 ||
-    (await otherPlans(deps.paths, plan)).some((o) => o.plan.environment?.previews !== undefined);
-  if (!several) return { plan };
+  if (!(await placementChecked(deps, plan))) return { plan };
   const { api, owner, repo } = github;
   const where = `${owner}/${repo}`;
   const name = plan.environment?.name ?? "prod";
@@ -1648,74 +1655,6 @@ function leftWorkflowText(plan: DeployPlan, before: string): string {
   return `The branch ${before}, which ${name} was deployed from before, still has its deploy workflow ${path}, so each push to ${before} still starts a deploy of ${name}. To stop that, delete ${path} on ${before}: \`git switch ${before} && git pull && git rm ${path} && git commit -m "Stop deploying ${name} from ${before}" && git push\`, or delete it on GitHub.`;
 }
 
-/**
- * Stops before the deploy secrets of `deps.paths`' environment are stored while one of them (`own`)
- * would take the place of another app's or environment's of the repository `repo`: the same name
- * where that one keeps a value of its own (#642). `opscrew app add`, `opscrew env add` and design
- * refuse such names since; this is for an app from before. What the other one keeps is its record
- * on this computer, or, once it is deployed from another one, what its workflow reads (`placeOf`
- * says where, none for the whole repository). A value GitHub got from this computer for both is no
- * clash.
- * @throws OpsCrewError `PHASE_PRECONDITION` naming the secret and both; nothing was stored.
- */
-export async function requireOwnSecretPlaces(
-  deps: Pick<PhaseDeps, "paths">,
-  repository: { owner: string; repo: string } | string,
-  own: readonly (SecretPlace & { value: string })[],
-  placeOf: (plan: DeployPlan) => string | undefined,
-): Promise<void> {
-  const { app, environment } = deps.paths;
-  const repo =
-    typeof repository === "string" ? repository : `${repository.owner}/${repository.repo}`;
-  const self = { ...(app === undefined ? {} : { app }), environment };
-  for (const other of await othersOf(deps.paths, self, { deployed: true, lenient: true })) {
-    const { plan } = other;
-    if (plan === undefined) continue;
-    const paths = appPaths(deps.paths, other.app, other.environment);
-    const record = await readSecretsRecord({ paths });
-    const recorded = record?.repo === repo && record.names.length > 0 ? record : undefined;
-    if (recorded === undefined && !hasDeployment(plan)) continue;
-    const names =
-      recorded?.names ?? deploySecretNamesFor(plan).map((name) => deploySecretName(plan, name));
-    const where = recorded === undefined ? placeOf(plan) : recorded.environment;
-    // On GitHub, the build values are repository secrets beside a GitHub environment.
-    const build =
-      typeof repository === "string"
-        ? []
-        : BUILD_VALUES.map((name) => deploySecretName(plan, name));
-    const dates = await readSecretDates(paths);
-    const clash = own.find((place) => {
-      if (!names.includes(place.name)) return false;
-      if ((build.includes(place.name) ? undefined : where) !== place.environment) return false;
-      const kept =
-        typeof repository === "string" ? undefined : keptSecretDate(dates, repository, place);
-      return kept?.sha256 !== sha256Hex(place.value);
-    });
-    if (clash !== undefined) throw sharedSecretError(self, other, clash.name);
-  }
-}
-
-/** The stop for the secret `name` that `self` and `other` would both keep a value in (#642). */
-export function sharedSecretError(
-  self: AppEnvironmentPlan,
-  other: AppEnvironmentPlan,
-  name: string,
-): OpsCrewError {
-  const further = [self, other].find((entry) => entry.app !== undefined);
-  const key = further?.app;
-  return new OpsCrewError(
-    "PHASE_PRECONDITION",
-    `${upperFirst(environmentText(self))} and ${environmentText(other)} both need a value of their own in the secret ${name}, in the same place, so one would get the other's. No deploy secret was stored.`,
-    {
-      hint: `Give one of them another name. A server's or service's: change it in that app's plan.yaml or declared.yaml and run \`opscrew design\` again.${
-        key === undefined
-          ? " An environment's: `opscrew destroy --env <name>`, `opscrew env remove <name>`, then `opscrew env add <new name>`."
-          : ` The app's key: \`opscrew destroy --app ${key}\`, \`opscrew app remove ${key}\`, then \`opscrew app add <new key> --dir <folder>\`.`
-      } Destroying removes what runs there, so take a snapshot of its data first.`,
-    },
-  );
-}
-
 /** What the approval says before the names of the secrets stored. */
 const SEALED = "(names only; values are encrypted on this computer before upload and never shown)";
 
@@ -1776,7 +1715,12 @@ export async function setDeploySecrets(
   }
   const names = [...placed.keys()].sort();
   const all = names.map((name) => placed.get(name) as SecretPlace & { value: string });
-  await requireOwnSecretPlaces(deps, github, all, secretsEnvironment);
+  await requireOwnSecretPlaces(deps, github, {
+    plan,
+    own: all,
+    placeOf: secretsEnvironment,
+    state: options.refusedState ?? "The server is running.",
+  });
   const inRepository = all.filter((place) => place.environment === undefined);
   const inEnvironment = all.filter((place) => place.environment !== undefined);
   const record = await readSecretsRecord(deps);

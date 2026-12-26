@@ -48,6 +48,12 @@ const FAMILIES = {
   elsewhere: ["OPSCREW_SVC_", "OPSCREW_SECRET_"],
 };
 
+/**
+ * The files that put a value right after `OPSCREW_`: `deploySecretNameOf`, which gives every name its
+ * prefix, and a comparison with a managed cloud's variables.
+ */
+const PREFIXED = ["agents/src/provision/publish.ts", "plan-schema/src/apps.ts"];
+
 /** Every source file but tests, their fixtures and fakes, and generated scripts. */
 async function sources(): Promise<string[]> {
   const files = await readdir(PACKAGES, { recursive: true });
@@ -74,6 +80,7 @@ describe("the names OpsCrew may store in a Git host", () => {
     const unlisted = new Set<string>();
     const families = new Set<string>();
     const seen = new Set<string>();
+    const prefixed = new Set<string>();
     for (const file of files) {
       const text = (await readFile(join(PACKAGES, file), "utf8"))
         .split("\n")
@@ -88,9 +95,20 @@ describe("the names OpsCrew may store in a Git host", () => {
       for (const [, start] of text.matchAll(/["`](OPSCREW_(?:[A-Z0-9]+_)+)(?:\$\{|" \+)/g)) {
         families.add(start as string);
       }
+      // Whole inside a workflow's expression, also a name that doesn't start with OPSCREW_.
+      const expressions = text.split("\n").filter((line) => line.includes("{{"));
+      for (const [, name] of expressions
+        .join("\n")
+        .matchAll(/\b(?:secrets|vars)\.([A-Z][A-Z0-9_]*[A-Z0-9])\b/g)) {
+        if (name !== "GITHUB_TOKEN" && !stored.has(name as string)) {
+          unlisted.add(`${name} (${file})`);
+        }
+      }
+      if (/OPSCREW_\$\{/.test(text)) prefixed.add(file);
     }
     expect([...unlisted].sort()).toEqual([]);
     expect([...families].sort()).toEqual([...FAMILIES.stored, ...FAMILIES.elsewhere].sort());
+    expect([...prefixed].sort()).toEqual(PREFIXED);
     // Nothing is excused that is stored, or that the code has no more.
     expect([...ELSEWHERE].filter((name) => stored.has(name) || !seen.has(name))).toEqual([]);
   });

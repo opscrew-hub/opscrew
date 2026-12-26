@@ -106,6 +106,14 @@ export async function othersOf(
   return repositoryEnvironments(paths, candidate, options);
 }
 
+/** The app's environment `deps` work on, as an entry without its plan. */
+export function selfOf(deps: {
+  paths: Pick<ProjectPaths, "app" | "environment">;
+}): Pick<AppEnvironmentPlan, "app" | "environment"> {
+  const { app, environment } = deps.paths;
+  return { ...(app === undefined ? {} : { app }), environment };
+}
+
 /** An app's environment in a sentence: `the first app's prod`, `the app docs's environment qa`. */
 export function environmentText({ app, environment }: AppEnvironmentPlan): string {
   const owner = app === undefined ? "the first app's" : `the app ${app}'s`;
@@ -169,7 +177,9 @@ export async function requireUniqueNames(
  * whole name of one another app or environment may store there ({@link storedNames}), also where
  * their prefixes differ: the app `game`'s `AGENT_TOKEN` is the first app's `GAME_AGENT_TOKEN`
  * (#642). An app that was set up with such a name goes on ({@link keptNames}): a refusal here would
- * stop its deploys. Provision stops it where both really hold a value in one place.
+ * stop its deploys. Beside another app that is deployed, only the names the plan uses count: that
+ * one can't make way without a teardown. Provision stops it where both really hold a value in one
+ * place.
  * @throws OpsCrewError `INVALID_INPUT` naming the clash and the one that has it; nothing changed.
  */
 export async function requireUniqueStoredNames(
@@ -181,9 +191,12 @@ export async function requireUniqueStoredNames(
   const list = others ?? (await othersOf(paths, candidate, { deployed: true, lenient: true }));
   if (list.length === 0) return;
   const kept = await keptNames(paths, candidate);
-  const mine = new Set(storedNames(candidate).filter((name) => !kept.has(name)));
+  const mine = storedNames(candidate).filter((name) => !kept.has(name));
+  const used = storedNames({ ...candidate, used: true });
   for (const other of list) {
-    const clash = storedNames(other).find((name) => mine.has(name));
+    const deployed = other.plan !== undefined && hasDeployment(other.plan);
+    const theirs = new Set(storedNames(other));
+    const clash = mine.find((name) => theirs.has(name) && (!deployed || used.includes(name)));
     if (clash === undefined) continue;
     throw new OpsCrewError(
       "INVALID_INPUT",
@@ -224,7 +237,7 @@ const StoredSecretsSchema = z.looseObject({ names: z.array(z.string()) });
 
 /** What to change when a design's names clash with another app's or environment's. */
 export async function uniqueNamesHint(paths: ProjectPaths): Promise<string> {
-  return `Give the apps names of their own: a further app takes another key (\`opscrew app remove <key>\`, then \`opscrew app add <new key> --dir <folder>\`), and a name set by hand in a plan.yaml another value; then run \`opscrew design${await appFlag(paths.root, paths.app)}\` again.`;
+  return `Give the apps names of their own: a further app takes another key (\`opscrew app remove <key>\`, for a deployed one after \`opscrew destroy --app <key>\`, which deletes what runs there, then \`opscrew app add <new key> --dir <folder>\`), and a name set by hand in a plan.yaml another value; then run \`opscrew design${await appFlag(paths.root, paths.app)}\` again.`;
 }
 
 /**
