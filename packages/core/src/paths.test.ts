@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { renameSync } from "node:fs";
+import { realpathSync, renameSync } from "node:fs";
 import {
   mkdir,
   mkdtemp,
@@ -42,7 +42,9 @@ let tmp: string;
 
 beforeEach(async () => {
   clearProjectHomeCache();
-  tmp = await mkdtemp(path.join(tmpdir(), "opscrew-paths-"));
+  const dir = await mkdtemp(path.join(tmpdir(), "opscrew-paths-"));
+  // Git names a worktree by its long path, and GitHub's Windows has a short one (RUNNER~1) for temp.
+  tmp = isWindows ? realpathSync.native(dir) : dir;
 });
 
 afterEach(async () => {
