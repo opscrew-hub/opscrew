@@ -1,9 +1,29 @@
-import type { HostFacts } from "@opscrew/connector-ssh-host";
+import { type AppRecord, appDirs, type HostFacts } from "@opscrew/connector-ssh-host";
 import { OpsCrewError } from "@opscrew/core";
 import { DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { createTestPhaseDeps, firstAppLook, freshFacts, ownPlan, testPlan } from "../testing";
 import { readOtherAppsForMigration } from "./other-apps";
+
+function makeAppRecord(
+  app: string,
+  state: AppRecord["state"] = "active",
+  memoryMb = 256,
+): AppRecord {
+  return {
+    schemaVersion: 1,
+    app,
+    projectId: `proj-${app}`,
+    state,
+    access: null,
+    hostnames: [],
+    folders: appDirs(app),
+    composeProject: app,
+    services: [],
+    memoryMb,
+    deployKey: `ssh-ed25519 AAAA ${app}`,
+  };
+}
 
 function cloudNativePlan() {
   const base = testPlan({ provider: "hetzner", deployed: true });
@@ -33,18 +53,11 @@ describe("readOtherAppsForMigration (issue #632 item 4)", () => {
   it("reads active and unreadable other apps on a cloud VPS and excludes self", async () => {
     const plan = cloudNativePlan();
     const deps = await createTestPhaseDeps({});
-    const services = await firstAppLook(deps.paths, [
-      { app: "blog", state: "active", memoryMb: 256, repository: "https://github.com/acme/blog" },
-      { app: "old-site", state: "kept", memoryMb: 128 },
-    ]);
-    const origInspect = services.inspect;
-    services.inspect = async (remote, opts) => {
-      const facts = await origInspect(remote, opts);
-      return {
-        ...facts,
-        apps: [...facts.apps, { name: "mystery", record: null }],
-      };
-    };
+    const services = await firstAppLook(
+      deps.paths,
+      [makeAppRecord("blog", "active", 256), makeAppRecord("old-site", "data-kept", 128)],
+      { unreadable: ["mystery"] },
+    );
 
     const others = await readOtherAppsForMigration(deps, plan, { services });
     expect(others).toEqual(["blog", "mystery"]);
@@ -72,28 +85,8 @@ describe("readOtherAppsForMigration (issue #632 item 4)", () => {
     const facts: HostFacts = {
       ...freshFacts(),
       apps: [
-        {
-          name: plan.app.name,
-          record: {
-            schemaVersion: 1,
-            app: plan.app.name,
-            state: "active",
-            memoryMb: 2048,
-            deployKey: "ssh-ed25519 AAAA",
-            web: false,
-          },
-        },
-        {
-          name: "billing",
-          record: {
-            schemaVersion: 1,
-            app: "billing",
-            state: "active",
-            memoryMb: 512,
-            deployKey: "ssh-ed25519 BBBB",
-            web: true,
-          },
-        },
+        { name: plan.app.name, record: makeAppRecord(plan.app.name, "active", 2048) },
+        { name: "billing", record: makeAppRecord("billing", "active", 512) },
         { name: "newer-app", record: null },
       ],
     };

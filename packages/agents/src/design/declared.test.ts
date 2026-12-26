@@ -1234,7 +1234,7 @@ describe("runDesign with opscrew/declared.yaml (066 T6604)", () => {
         ...deployedDocker,
         target: {
           ...deployedDocker.target,
-          sharedPorts: [{ port: 3000, protocol: "tcp" as const }],
+          sharedPorts: [{ app: "blog", port: 3000, protocol: "tcp" as const }],
         },
       });
       await expect(runDesign(deps, { catalog: euCatalog() })).rejects.toMatchObject({

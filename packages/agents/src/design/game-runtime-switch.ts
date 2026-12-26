@@ -170,14 +170,13 @@ export function checkDockerToNativeSwitch(input: DockerToNativeSwitchInput): boo
     return false;
   }
 
-  const refuse = (reason: string, hint: string): never => {
-    throw new OpsCrewError("PHASE_PRECONDITION", `${reason} plan.yaml was not changed.`, { hint });
-  };
+  const refuseError = (reason: string, hint: string): OpsCrewError =>
+    new OpsCrewError("PHASE_PRECONDITION", `${reason} plan.yaml was not changed.`, { hint });
 
   // 1. Supported target (cloud VPS OpsCrew created or standalone user-owned Linux server).
   if (!isMigrationTarget(previous) || !isMigrationTarget(fresh)) {
     const where = !isMigrationTarget(previous) ? targetLabel(previous) : targetLabel(fresh);
-    refuse(
+    throw refuseError(
       `An existing Docker deployment on ${where} cannot switch to bare-metal LinuxGSM: \`opscrew game migrate\` works only on a cloud server OpsCrew created or a standalone Linux server you own.`,
       "Set game.runtime back to docker in opscrew/declared.yaml and run `opscrew design` again, or move the app to a dedicated cloud or Linux server first.",
     );
@@ -188,14 +187,14 @@ export function checkDockerToNativeSwitch(input: DockerToNativeSwitchInput): boo
     (previous.target.provider === "own" ? previous.target.shares?.app : undefined) ??
     (fresh.target.provider === "own" ? fresh.target.shares?.app : undefined);
   if (sharedWith !== undefined) {
-    refuse(
+    throw refuseError(
       `An existing Docker deployment sharing "${sharedWith}"'s server (\`target.shares\`) cannot switch to bare-metal LinuxGSM: \`opscrew game migrate\` requires a server of its own.`,
       "Set game.runtime back to docker in opscrew/declared.yaml, or move this app to a server of its own with `opscrew retarget` first.",
     );
   }
   const otherApps = (ownServerApps ?? []).filter((name) => name !== previous.app.name);
   if (otherApps.length > 0) {
-    refuse(
+    throw refuseError(
       `An existing Docker deployment on a shared server (also running ${otherApps.join(", ")}) cannot switch to bare-metal LinuxGSM: \`opscrew game migrate\` requires a server of its own.`,
       "Set game.runtime back to docker in opscrew/declared.yaml, or move the other apps off this server first.",
     );
@@ -205,7 +204,7 @@ export function checkDockerToNativeSwitch(input: DockerToNativeSwitchInput): boo
     ((previous.target.sharedPorts !== undefined && previous.target.sharedPorts.length > 0) ||
       previous.target.sharedWeb !== undefined)
   ) {
-    refuse(
+    throw refuseError(
       "An existing Docker deployment on a shared server cannot switch to bare-metal LinuxGSM: other OpsCrew apps share this server, and `opscrew game migrate` requires a server of its own.",
       "Set game.runtime back to docker in opscrew/declared.yaml, or remove the other apps from this server first.",
     );
@@ -213,13 +212,13 @@ export function checkDockerToNativeSwitch(input: DockerToNativeSwitchInput): boo
 
   // 3. Encryption at rest (`dataEncryption`) or Cloudflare move in progress.
   if (previous.dataEncryption !== undefined || fresh.dataEncryption !== undefined) {
-    refuse(
+    throw refuseError(
       "An existing Docker deployment with encryption at rest (`dataEncryption`) cannot switch to bare-metal LinuxGSM: `opscrew game migrate` does not support `dataEncryption` yet.",
       "Set game.runtime back to docker in opscrew/declared.yaml, or disable `dataEncryption` and run `opscrew provision` first.",
     );
   }
   if (previous.cloudflareMove !== undefined) {
-    refuse(
+    throw refuseError(
       "An existing Docker deployment cannot switch to bare-metal LinuxGSM while a Cloudflare move is in progress.",
       "Finish or abort the Cloudflare move with `opscrew cloudflare move --finish` or `--abort` first, then run `opscrew design` again.",
     );
@@ -228,19 +227,19 @@ export function checkDockerToNativeSwitch(input: DockerToNativeSwitchInput): boo
   // 4. Docker source must be a `docker-linuxgsm` game (`agent.enabled`, `appDataPath: /data`, `console: linuxgsm`).
   const prevAgent = gameServerAgentOf(previous);
   if (prevAgent === undefined) {
-    refuse(
+    throw refuseError(
       "An existing Docker deployment without an enabled `docker-linuxgsm` game agent cannot switch to bare-metal LinuxGSM in place. Both would use the same game ports, and `opscrew game migrate` only moves `docker-linuxgsm` games.",
       "Set game.runtime back to docker in opscrew/declared.yaml and run `opscrew design` again. To switch another image, back up the game and use a fresh dedicated server.",
     );
   }
   if (normalizeContainerPath(prevAgent.appDataPath) !== DOCKER_LINUXGSM_HOME) {
-    refuse(
+    throw refuseError(
       `An existing Docker deployment using \`gameServer.agent.appDataPath: "${prevAgent.appDataPath}"\` (not "${DOCKER_LINUXGSM_HOME}") cannot switch to bare-metal LinuxGSM: \`opscrew game migrate\` only moves \`docker-linuxgsm\` images.`,
       "Set game.runtime back to docker in opscrew/declared.yaml and run `opscrew design` again. To switch another image, back up the game and use a fresh dedicated server.",
     );
   }
   if (prevAgent.console !== "linuxgsm") {
-    refuse(
+    throw refuseError(
       `An existing Docker deployment using \`gameServer.agent.console: "${prevAgent.console ?? "attach"}"\` (not "linuxgsm") cannot switch to bare-metal LinuxGSM: \`opscrew game migrate\` only moves \`docker-linuxgsm\` images.`,
       "Set game.runtime back to docker in opscrew/declared.yaml and run `opscrew design` again. To switch another image, back up the game and use a fresh dedicated server.",
     );
@@ -249,7 +248,7 @@ export function checkDockerToNativeSwitch(input: DockerToNativeSwitchInput): boo
   // 5. Denylist (`hytserver`).
   const serverScript = gameServer.linuxgsm?.serverScript;
   if (serverScript !== undefined && isGameMigrationDenied(serverScript)) {
-    refuse(
+    throw refuseError(
       `Game "${serverScript}" cannot switch from Docker to bare-metal LinuxGSM: its saved credentials depend on /etc/machine-id and \`opscrew game migrate\` refuses it.`,
       `Keep "${serverScript}" on Docker in opscrew/declared.yaml, or set up a fresh server on bare-metal LinuxGSM.`,
     );

@@ -47,15 +47,12 @@ export async function readUsedMigrationIds(
  * Never called during `--plan-only`; called once a move actually starts, finishes, aborts, or
  * rolls back.
  */
-export async function recordUsedMigrationId(
-  paths: Pick<ProjectPaths, "stateDir">,
-  id: string,
-): Promise<void> {
+export async function recordUsedMigrationId(paths: ProjectPaths, id: string): Promise<void> {
   if (!GAME_MIGRATION_ID_RE.test(id)) return;
   const existing = await readUsedMigrationIds(paths);
   if (existing.has(id)) return;
   existing.add(id);
-  await ensureStateDir(paths.stateDir);
+  await ensureStateDir(paths);
   const payload = {
     schemaVersion: 1 as const,
     usedIds: [...existing].sort(),

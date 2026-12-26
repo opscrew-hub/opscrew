@@ -2259,7 +2259,7 @@ export async function abortGameMigration(
     );
 
     // Restore `opscrew/plan.yaml` back to `from`, removing `gameServer.migration`.
-    await recordUsedMigrationId(deps.paths, migrationId);
+    await recordUsedMigrationId(deps.paths, recorded.id);
     const restoredPlan = restoreSourcePlan(source, destination);
     await writePlan(deps, deps.paths.files.plan, restoredPlan);
 
@@ -2548,7 +2548,7 @@ export async function abortGameMigration(
     }),
   );
 
-  await recordUsedMigrationId(deps.paths, migrationId);
+  await recordUsedMigrationId(deps.paths, recorded.id);
   const restoredPlan = restoreSourcePlan(source, destination);
   await writePlan(deps, deps.paths.files.plan, restoredPlan);
 

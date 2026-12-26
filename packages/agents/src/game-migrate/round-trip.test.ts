@@ -23,9 +23,9 @@ import {
   gameMigrateDockerRoot,
   gameMigrateNativeRoot,
   type HostPlan,
+  type HostStepId,
   hostPlanHash,
   type LinuxGsmFacts,
-  linuxGsmUnitName,
   linuxGsmUser,
 } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
@@ -54,7 +54,7 @@ import { updateWorkflows } from "../provision/workflows-update";
 import type { DeployFilesProposal } from "../retarget/steps";
 import { provisionedPlanSha256 } from "../shared/provisioned-plan";
 import { createTestPhaseDeps, euCatalog, makeRequirements, SERVER_IPV4 } from "../testing";
-import { createFakeA2sSocketFactory, encodeA2sInfoResponse } from "./__fixtures__/a2s";
+import { a2sConnectionRefused, buildA2sInfoReply, createFakeA2sSockets } from "./__fixtures__/a2s";
 import { FakeMigrationGitHub } from "./__fixtures__/plans";
 import { finishGameMigration, type GameMigrationEndHostApi } from "./end";
 import { type PinnedBranchSnapshot, runGameMigration } from "./run";
@@ -91,24 +91,31 @@ class RoundTripFakeServer {
   boundsSha256: string | undefined;
   state: GameMigrateState | undefined;
   readonly statesById = new Map<string, GameMigrateState>();
-  readonly a2s = createFakeA2sSocketFactory();
+  readonly a2s = createFakeA2sSockets(() => {
+    if (!this.dockerRunning && !this.nativeRunning) {
+      return { answers: [{ error: a2sConnectionRefused() }] };
+    }
+    return {
+      answers: [
+        {
+          reply: buildA2sInfoReply({
+            name: "Catalog Arma Server",
+            map: "Everon",
+            folder: "armareforger",
+            game: "Arma Reforger",
+            players: 4,
+            maxPlayers: 32,
+            gamePort: 2001,
+          }),
+        },
+      ],
+    };
+  });
 
   constructor(
     readonly appName: string,
     readonly serverScript: string,
-  ) {
-    this.a2s.setResponder(() =>
-      encodeA2sInfoResponse({
-        name: "Catalog Arma Server",
-        map: "Everon",
-        folder: "armareforger",
-        game: "Arma Reforger",
-        players: 4,
-        maxPlayers: 32,
-        port: 2001,
-      }),
-    );
-  }
+  ) {}
 
   private assertExclusive(where: string) {
     if (this.dockerRunning && this.nativeRunning) {
@@ -118,12 +125,21 @@ class RoundTripFakeServer {
 
   makeLinuxGsmFacts(): LinuxGsmFacts {
     return {
-      installed: this.nativeInstalled,
-      unitPresent: this.nativeInstalled,
-      active: this.nativeRunning,
       userPresent: this.nativeInstalled,
-      homePresent: this.nativeDataPresent,
+      userIds: this.nativeInstalled ? "1001:1001" : undefined,
+      homePresent: this.nativeInstalled || this.nativeDataPresent,
+      homeStat: this.nativeInstalled ? "1001:1001:750" : undefined,
+      tmuxDirPresent: this.nativeInstalled,
+      tmuxDirStat: this.nativeInstalled ? "1001:1001:700" : undefined,
+      envPresent: false,
+      serverScriptPresent: this.nativeInstalled,
+      gameFilesPresent: this.nativeInstalled && this.nativeDataPresent,
+      unitActive: this.nativeRunning,
+      unitEnabled: this.nativeInstalled && this.nativeRunning,
+      unitFailed: false,
       nativeAgentPresent: this.nativeAgentInstalled,
+      ufwOpen: [],
+      ufwOwn: [],
     };
   }
 
@@ -195,21 +211,47 @@ class RoundTripFakeServer {
       ...(this.nativeInstalled
         ? {
             unit: {
-              name: linuxGsmUnitName(this.appName),
+              loadState: "loaded",
               activeState: this.nativeRunning ? "active" : "inactive",
-              subState: this.nativeRunning ? "running" : "dead",
-              enabled: this.nativeRunning,
-              masked: false,
-              uptimeSeconds: this.nativeRunning ? 60 : 0,
-              gameProcesses: this.nativeRunning ? 1 : 0,
+              subState: this.nativeRunning ? "exited" : "dead",
+              enabled: this.nativeRunning ? "enabled" : "disabled",
+              restarts: 0,
+              activeEnterMonotonicUsec: 500_000_000,
+              agentActiveState:
+                this.nativeRunning && this.nativeAgentInstalled ? "active" : "inactive",
+              gameProcesses: this.nativeRunning ? 2 : 0,
             },
           }
         : {}),
       containers: this.dockerRunning
         ? [
-            { service: "app", state: "running", uptimeSeconds: 60 },
-            { service: "agent", state: "running", uptimeSeconds: 60 },
-            { service: "opscrew-game-agent", state: "running", uptimeSeconds: 60 },
+            {
+              name: `${this.appName}-app-1`,
+              service: "app",
+              state: "running",
+              ports: "0.0.0.0:2001->2001/udp, 0.0.0.0:17777->17777/udp",
+              id: "cid-app-1",
+              startedAt: "2026-12-26T12:00:00.000000Z",
+              restartCount: 0,
+            },
+            {
+              name: `${this.appName}-agent-1`,
+              service: "agent",
+              state: "running",
+              ports: "",
+              id: "cid-agent-1",
+              startedAt: "2026-12-26T12:00:00.000000Z",
+              restartCount: 0,
+            },
+            {
+              name: `${this.appName}-opscrew-game-agent-1`,
+              service: "opscrew-game-agent",
+              state: "running",
+              ports: "",
+              id: "cid-game-agent-1",
+              startedAt: "2026-12-26T12:00:00.000000Z",
+              restartCount: 0,
+            },
           ]
         : [],
       imageEnv: {
@@ -243,7 +285,7 @@ class RoundTripFakeServer {
         if (opts.approvedHash !== hostPlanHash(plan)) {
           throw new Error("Host plan hash mismatch");
         }
-        const applied: string[] = [];
+        const applied: HostStepId[] = [];
         for (const step of plan.steps) {
           if (step.state !== "change") continue;
           applied.push(step.id);
@@ -342,7 +384,7 @@ class RoundTripFakeServer {
           }
           this.assertExclusive(step.id);
         }
-        return { applied, unchanged: [] };
+        return { applied, skipped: [] };
       },
     };
   }
@@ -663,6 +705,7 @@ describe("end-to-end fake-world game runtime migration in BOTH directions (issue
       repo: "armar-game",
       remote: FAKE_REMOTE,
       hostAddress: SERVER_IPV4,
+      otherApps: [],
       planOnly: true,
       services: makeServices(),
     });
@@ -677,6 +720,7 @@ describe("end-to-end fake-world game runtime migration in BOTH directions (issue
       repo: "armar-game",
       remote: FAKE_REMOTE,
       hostAddress: SERVER_IPV4,
+      otherApps: [],
       approveHashes: prepPreview.plans.filter((p) => p.hasChanges).map((p) => p.hash),
       services: makeServices(),
     });
@@ -697,6 +741,7 @@ describe("end-to-end fake-world game runtime migration in BOTH directions (issue
       repo: "armar-game",
       remote: FAKE_REMOTE,
       hostAddress: SERVER_IPV4,
+      otherApps: [],
       planOnly: true,
       services: makeServices(),
     });
@@ -709,6 +754,7 @@ describe("end-to-end fake-world game runtime migration in BOTH directions (issue
       repo: "armar-game",
       remote: FAKE_REMOTE,
       hostAddress: SERVER_IPV4,
+      otherApps: [],
       approveHashes: preview2.plans.filter((p) => p.hasChanges).map((p) => p.hash),
       services: makeServices(),
     });

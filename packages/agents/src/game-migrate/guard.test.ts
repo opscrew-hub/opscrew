@@ -25,10 +25,10 @@ import { provisionedPlanSha256 } from "../shared/provisioned-plan";
 import { drillSnapshot, restoreSnapshot, takeSnapshot } from "../snapshot";
 import {
   createTestPhaseDeps,
-  makeFacts,
   makeRequirements,
   SERVER_IPV4,
   testPlan,
+  writeArchitecture,
 } from "../testing";
 import {
   detectDeployedGameRuntime,
@@ -515,11 +515,7 @@ describe("unmigrated Docker -> native LinuxGSM switch guard (issue #632 item 1)"
     const plan = unmigratedNativePlan("0.2.18");
     const deps = await createTestPhaseDeps({ version: "0.2.18" });
     await writeArtifact("plan", deps.paths.files.plan, plan);
-    await writeArtifact("architecture", deps.paths.files.architecture, {
-      schemaVersion: 1,
-      generatedAt: "2026-12-01T00:00:00.000Z",
-      facts: makeFacts(),
-    });
+    await writeArchitecture(deps.paths.files.architecture, plan.app.name);
     await writeArtifact("requirements", deps.paths.files.requirements, makeRequirements());
     await writeDockerRepoFiles(deps.paths.root, plan.cicd.workflowPath);
     // Remove .opscrew state completely to prove the guard does not rely on local state.
