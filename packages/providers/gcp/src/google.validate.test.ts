@@ -311,9 +311,12 @@ describe.skipIf(!IT_ENABLED)("what a plan on Google Cloud does (#540)", () => {
     }
     const does = (plan: PlanJson, name: string) => {
       const found = plan.resource_changes.find(({ address }) => address === name)?.change;
-      const { before, after } = found ?? {};
-      const fields = Object.keys(after ?? {}).filter(
-        (field) => JSON.stringify(after?.[field]) !== JSON.stringify(before?.[field]),
+      const { before, after, after_unknown: unknown = {} } = found ?? {};
+      // Also one that the plan drops, or that only the apply will know.
+      const fields = Object.keys({ ...before, ...after, ...unknown }).filter(
+        (field) =>
+          JSON.stringify(after?.[field]) !== JSON.stringify(before?.[field]) ||
+          /true/.test(JSON.stringify(unknown[field] ?? {})),
       );
       return { actions: found?.actions, fields, after, before };
     };

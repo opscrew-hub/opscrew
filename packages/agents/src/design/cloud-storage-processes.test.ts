@@ -119,16 +119,16 @@ describe("109 the app's workers and jobs reach its bucket as the web process doe
     const { deps, plan } = await provisioned("aws", "ec2-compose", S3);
     const file = join(deps.paths.root, runtimeDir(plan), "compose.yaml");
     const { services } = parse(await readFile(file, "utf8")) as {
-      services: Record<string, { environment?: Record<string, string> }>;
+      services: Record<string, { env_file?: string[]; environment?: Record<string, string> }>;
     };
-    const web = Object.values(services).find(
-      ({ environment }) => environment?.S3_BUCKET !== undefined,
-    )?.environment;
-    for (const name of ["worker", "cron"]) {
-      for (const key of ["S3_BUCKET", "AWS_REGION", "AWS_DEFAULT_REGION"]) {
-        expect(services[name]?.environment?.[key], `${name}'s ${key}`).toBe(web?.[key]);
-        expect(web?.[key]).toBeDefined();
-      }
+    // Each deploy writes them all into the one file that every process reads.
+    const names = ["S3_BUCKET", "AWS_REGION", "AWS_DEFAULT_REGION"];
+    expect(plan.app.env.map(({ name }) => name)).toEqual(expect.arrayContaining(names));
+    for (const name of ["app", "worker", "cron"]) {
+      expect(services[name]?.env_file, name).toContain("app.env");
+      expect(Object.keys(services[name]?.environment ?? {}), name).toEqual(
+        expect.not.arrayContaining(names),
+      );
     }
   });
 
