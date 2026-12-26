@@ -8,7 +8,7 @@ import { findExecutable } from "@opscrew/core";
 import { describe, expect, it } from "vitest";
 import { deleteSnapshot } from "../snapshot/delete";
 import { takeSnapshot } from "../snapshot/take";
-import { caught, crashOn, run } from "./__fixtures__/assert";
+import { caught, crashOn, everythingPrinted, run } from "./__fixtures__/assert";
 import { type BackHarness, type BackHarnessOptions, backHarness } from "./__fixtures__/cloud-back";
 import { abortRetarget } from "./index";
 import { movingDeps } from "./managed-side";
@@ -160,8 +160,8 @@ describe.skipIf(!findExecutable("git"))("which side runs on the way back from a 
     expect(message).toContain("AWS doesn't answer (the sign-in ended)");
     expect(message).toContain("Nothing was changed");
     expect(hint).toContain("Check your sign-in to AWS");
-    // The server's app is only told to run, as it does.
-    expect(h.kill.seen.slice(seen)).toEqual(["docker compose up -d app"]);
+    // It is asked to stop, as it is, and the server's app to run, as it does.
+    expect(h.kill.seen.slice(seen)).toEqual(["stopApp", "docker compose up -d app"]);
     expect(running(h)).toEqual({ server: true, cloud: false });
     expect(h.handler.requests.some(({ title }) => title.startsWith("Go back to"))).toBe(false);
     h.fail.status = undefined;
@@ -225,7 +225,10 @@ describe.skipIf(!findExecutable("git"))("which side runs on the way back from a 
 
   it("B: the window's failure starts nothing beside an app that can't be stopped", async () => {
     const h = await ready();
-    h.fail.server = "docker compose stop app";
+    h.fail.job = (job, name) => {
+      if (job === "dump" && name === "move-window") h.fail.server = "docker compose stop app";
+      return undefined;
+    };
     crashOn(h, "retarget migrated");
     await caught(run(h));
     expect(h.host().app).toBe(true);
@@ -291,7 +294,7 @@ describe.skipIf(!findExecutable("git"))("which side runs on the way back from a 
     expect((await abort(h)).done).toBe(false);
     expect(started).toBe(true);
     expect(running(h)).toEqual({ server: false, cloud: true });
-    expect(h.reporter.lines.join("\n")).toContain("was started again since OpsCrew stopped it");
+    expect(everythingPrinted(h)).toContain("was started again since OpsCrew stopped it");
   });
 
   it("25: stops it again in the next window that fails", async () => {
@@ -375,7 +378,7 @@ describe.skipIf(!findExecutable("git"))("which side runs on the way back from a 
     const { done, next } = await abort(h);
     expect(done).toBe(false);
     expect(next[0]).toContain("OpsCrew couldn't stop the one on ");
-    expect(h.reporter.lines.join("\n")).toContain("OpsCrew couldn't stop the app on ");
+    expect(everythingPrinted(h)).toContain("OpsCrew couldn't stop the app on ");
     expect(running(h)).toEqual({ server: true, cloud: true });
     h.fail.server = undefined;
     expect((await abort(h)).next[0]).toContain("is stopped on ");
