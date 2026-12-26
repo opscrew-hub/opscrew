@@ -55,7 +55,7 @@ export function requireDeployedMailName(
     "PHASE_PRECONDITION",
     `The mail server is deployed as ${deployed}, and the plan names ${mail.hostname} for ${mail.domain}. OpsCrew can't rename it yet, and its DNS records stay as they are, because mail may still use them. Nothing was changed.`,
     {
-      hint: `Set mailServer.hostname back to ${deployed} and mailServer.domain back to its mail domain in opscrew/declared.yaml and opscrew/plan.yaml, then run \`${command}\` again. Add further mail domains on mailcow's own web page.`,
+      hint: `Set mailServer.hostname back to ${deployed} and mailServer.domain back to its mail domain in opscrew/declared.yaml and opscrew/plan.yaml. In plan.yaml also set dns.domain back to ${deployed} and dns.zone back to the zone it is in. Then run \`${command}\` again. Add further mail domains on mailcow's own web page.`,
     },
   );
 }
