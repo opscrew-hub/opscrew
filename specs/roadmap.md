@@ -91,6 +91,18 @@ Docker Swarm in Portainer.
     a user without Cloudflare can have.
   - **The database** on one server stays the next weak point. Its standby (057) is promoted by hand;
     the guide should say so beside this.
+- **`113` Copies and autoscaling on a Docker Swarm** (the founder, 2026-12-26: the version after
+  0.2.18; no issue yet). Swarm keeps the number of copies it is told, and has no autoscaling of its
+  own. OpsCrew's autoscaler (058) starts and stops copies on named servers over Compose, so it doesn't
+  run there, and a Swarm app has one web copy today.
+  - **First: a fixed number of web copies,** for apps that pass the same stateless checks as on
+    servers (033). Swarm spreads them over its nodes and shares the visitors between them.
+  - **Then OpsCrew's autoscaler** changes that number, and that of the workers, within the recipe
+    approved by hash: the same fewest and most copies, triggers, cooldown and alerts as on servers.
+  - **Its rights:** changing a service needs the Swarm's manager, which controls every app there.
+    Settle first how the program can change only this app's copy counts.
+  - **On the user's own Swarm and on one in a Portainer.** Adding nodes to a Swarm on demand is
+    research, not part of the first version.
 
 - **Completed release blocker (2026-11-29).** The fix for [#96](https://github.com/opscrew-hub/opscrew/issues/96) landed
   before further feature work. GitHub rejected affected deploy workflows before starting
