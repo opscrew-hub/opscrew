@@ -393,6 +393,7 @@ interface FakeState {
     {
       template: Template & { template?: Template };
       scaling?: { manualInstanceCount?: number };
+      labels?: Record<string, string>;
       _copies: { image: string; gone: number | null }[];
     }
   >;
@@ -408,6 +409,7 @@ async function cloudAfter(
   wrong: Readonly<Record<number, Wrong>> = {},
   singles: readonly string[] = ["beat", "clock"],
   held: readonly string[] = [],
+  woken: readonly string[] = [],
 ) {
   const folder = (
     await mkdtemp(join(process.env.OPSCREW_TEST_TMP ?? tmpdir(), "opscrew-run-"))
@@ -432,6 +434,7 @@ async function cloudAfter(
     ...{ clock: 1000, twice: [], changes: [], there: {}, rights },
     singles: Object.fromEntries(singles.map((name) => [pathOf(name), "true"])),
     held: held.map(pathOf),
+    woken: woken.map(pathOf),
   };
   await writeFile(state, JSON.stringify(start));
   const logs: string[] = [];
@@ -562,6 +565,22 @@ describe.skipIf(python === undefined)("a deploy of the workers and jobs on Cloud
       }
       expect(after.running("clock")).toEqual(["app:1"]);
     }
+  });
+
+  it("keeps a worker running that somebody started by hand after OpsCrew stopped it", async () => {
+    const shop = await provisioned(DECLARED);
+    const stopped = ["mailer", "beat"];
+    const one = await cloudAfter(shop, ["app:1"], {}, undefined, stopped, stopped);
+    expect(one.failed, one.log).toBe(false);
+    expect(one.log).not.toContain("stays stopped");
+    for (const name of stopped) expect(one.running(name), one.log).toEqual(["app:1"]);
+    expect(one.there("mailer")?.scaling?.manualInstanceCount).toBe(2);
+    // One that may run only once stops for its new version. A run that is cut there leaves it to the next.
+    const cut = { 0: { refuses: ["beat"], ends: true } };
+    const next = await cloudAfter(shop, ["app:1", "app:2"], cut, undefined, stopped, stopped);
+    expect(next.failed, next.log).toBe(false);
+    expect(next.running("beat"), next.log).toEqual(["app:2"]);
+    expect(next.there("beat")?.labels).toEqual({ "opscrew-single": "true" });
   });
 
   // GitHub ends a cancelled run after five minutes: what is left then should do the least harm.
