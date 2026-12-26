@@ -1161,7 +1161,7 @@ describe("git-platform agents integration (Azure DevOps, 059)", () => {
         names,
         "Azure Pipelines pushes the image to your registry acmeshop.azurecr.io",
       ],
-      [{ provider: "bitbucket-pipelines" }, []],
+      [{ provider: "bitbucket-pipelines", registry: "bitbucket-packages" }, []],
       [
         {
           provider: "bitbucket-pipelines",
