@@ -58,6 +58,7 @@ const workflow = (
     appEnv?: Record<string, string>;
     healthPath?: string;
     processes?: ManagedCloudProcesses;
+    stopGraceSeconds?: number;
   } = {},
 ) =>
   GCP_MANAGED_PROVIDER.renderWorkflow?.({
@@ -472,11 +473,20 @@ describe("the app on a Compute Engine server (#540)", () => {
       processes?: ManagedCloudProcesses;
       /** The worker or cron that starts again and again. */
       stops?: string;
+      /** The app's web process never runs twice (`app.single`). */
+      single?: boolean;
+      /** Docker can't start the new version. */
+      refuses?: boolean;
+      /** Docker also fails each command that has one of these in it. */
+      broken?: readonly string[];
       /** Whether an earlier deploy installed what sends the lines, and whether that works. */
       logs?: "sends" | "fails";
+      /** The run is cancelled once the workers stopped: nothing reads what the program prints. */
+      lost?: boolean;
     } = {},
   ) {
     const { previous, running, restarts = false, processes, stops = "", logs } = server;
+    const { single = false, refuses = false, broken = [], lost = false } = server;
     const dir = mkdtempSync(path.join(process.env.OPSCREW_TEST_TMP ?? os.tmpdir(), "gce-"));
     try {
       const home = path.join(dir, "home").replaceAll("\\", "/");
@@ -504,6 +514,8 @@ clock = [0.0]
 class App(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         status = replies[min(len(asked), len(replies) - 1)]
+        # The earlier version, once it is started again, is fine.
+        if any("up" in one and "app.json" in " ".join(one) for one in calls): status = 200
         asked.append(self.path)
         if status == "none": return
         self.send_response(status)
@@ -526,9 +538,15 @@ def run(command, **options):
     if list(command[:2]) == ["systemctl", "start"] and ${logs === "fails" ? "True" : "False"}:
         raise subprocess.CalledProcessError(1, command)
     text = b""
+    if any(one in " ".join(command) for one in ${JSON.stringify(broken)}):
+        return subprocess.CompletedProcess(command, 1, "", "")
+    if options.get("stderr") == subprocess.STDOUT:
+        refused = ${refuses ? "True" : "False"} and "up" in command and any("next.json" in one for one in command)
+        return subprocess.CompletedProcess(command, 1 if refused else 0, "", None)
     if options.get("text"):
         text = "active"
-        if "inspect" in command and "Config.Image" in " ".join(command): text = ${JSON.stringify(running ?? "")}
+        if list(command[:2]) == ["docker", "ps"]: text = "c1 app\\nc2 mailer\\nc3 caddy\\nc4 former\\n"
+        elif "inspect" in command and "Config.Image" in " ".join(command): text = ${JSON.stringify(running ?? "")}
         elif "inspect" in command and "StartedAt" in " ".join(command):
             looks[0] += 1
             count = looks[0] if command[-1] == ${JSON.stringify(stops)} else 0
@@ -549,7 +567,11 @@ socket.create_connection = to_app
 def sleep(seconds): clock[0] += seconds
 time.sleep = sleep
 time.monotonic = lambda: clock[0]
-program = ${JSON.stringify(deployProgram(processes))}.replace("/opt/opscrew-logs", ${JSON.stringify(`${home}-logs`)}).replace("/etc/systemd/system", ${JSON.stringify(`${home}-units`)}).replace("/opt/opscrew", ${JSON.stringify(home)})
+program = ${JSON.stringify(deployProgram(processes, single))}.replace("/opt/opscrew-logs", ${JSON.stringify(`${home}-logs`)}).replace("/etc/systemd/system", ${JSON.stringify(`${home}-units`)}).replace("/opt/opscrew", ${JSON.stringify(home)})
+if ${lost ? "True" : "False"}:
+    def print(*said, **options):
+        if any(one[:2] == ["docker", "stop"] for one in calls): raise BrokenPipeError()
+        sys.stdout.write(" ".join(said) + "\\n")
 sys.argv = ["-", "europe-docker.pkg.dev/acme-1/shop/shop:abc", "acme-1", json.dumps({"KEY": "opscrew_shop_prod_KEY"}), "/up"]
 said = ""
 try: exec(program)
@@ -708,6 +730,93 @@ json.dump([said, calls, asked, clock[0]], open(${JSON.stringify(log)}, "w"))
     expect(app).toBe(previous);
     expect(commands.at(-1)).toBe(up("app.json"));
     expect(commands.join("\n")).not.toContain("prune");
+  });
+
+  describe("for an app whose web process never runs twice (#623)", () => {
+    const web = (file: string) => `docker compose -f ~/compose.yml -f ~/${file} up -d app caddy`;
+    const STOP = "docker stop c2 c4";
+    /** The commands that stop or start something, in their order. */
+    const changes = (commands: readonly string[]) =>
+      commands.filter((one) => /^docker stop| up -d/.test(one));
+    const server = { processes: PROCESSES, single: true, previous: "the earlier version" };
+
+    it.skipIf(python === undefined)("stops the workers and jobs before the new version", () => {
+      const { said, commands } = deployOnServer([200], server);
+      expect(said).toBe("");
+      expect(changes(commands)).toEqual([STOP, web("next.json"), up("next.json")]);
+    });
+
+    it.skipIf(python === undefined).each([false, true])(
+      "sends the last lines before it replaces them, and starts the workers either way (output lost: %s)",
+      (lost) => {
+        const last = "systemctl start opscrew-logs.service";
+        const order = [last, STOP, web("next.json"), last, up("next.json")];
+        for (const logs of ["sends", "fails"] as const) {
+          const { said, commands } = deployOnServer([200], { ...server, logs, lost });
+          expect(said).toBe("");
+          expect(commands.filter((one) => order.includes(one))).toEqual(order);
+          expect(commands.at(-1)).toBe("docker image prune -af");
+        }
+      },
+    );
+
+    it.skipIf(python === undefined).each([
+      ["doesn't answer", ["none"], {}, [web("next.json")]],
+      ["can't start", [200], { refuses: true }, [web("next.json")]],
+      ["has a worker that ends", [200], { stops: "mailer" }, [web("next.json"), up("next.json")]],
+    ] as const)(
+      "starts them after the earlier version when the new one %s",
+      (_what, answers, more, started) => {
+        const { said, commands, app } = deployOnServer(answers, { ...server, ...more });
+        expect(said).toContain("The version before it runs again.");
+        expect(app).toBe("the earlier version");
+        expect(changes(commands)).toEqual([
+          ...[STOP, ...started],
+          ...[STOP, web("app.json"), up("app.json")],
+        ]);
+      },
+    );
+
+    it.skipIf(python === undefined).each(["docker stop", "docker ps"])(
+      "doesn't start the new version when %s fails",
+      (command) => {
+        const { said, commands, app } = deployOnServer([200], { ...server, broken: [command] });
+        expect(said).toContain("Docker couldn't stop the workers and scheduled jobs");
+        expect(app).toBe("the earlier version");
+        expect(commands).not.toContain(web("next.json"));
+        expect(commands.at(-1)).toBe(up("app.json"));
+      },
+    );
+
+    it.skipIf(python === undefined).each([
+      [
+        "its workers",
+        ["app.json up -d --remove-orphans"],
+        "runs again, but Docker couldn't start its workers and scheduled jobs. A new deploy starts them.",
+      ],
+      [
+        "it",
+        ["app.json up -d app caddy"],
+        "didn't start again or doesn't answer, so the app is down until a deploy works. If",
+      ],
+      [
+        "either",
+        ["app.json up"],
+        "the app is down until a deploy works. Docker couldn't start its workers and scheduled jobs either.",
+      ],
+    ])("says of the earlier version when Docker can't start %s", (_what, broken, text) => {
+      const { said } = deployOnServer([200], { ...server, refuses: true, broken });
+      expect(said).toContain(text);
+      expect(said).not.toContain("The version before it runs again.");
+    });
+
+    it("changes nothing without workers and jobs, or for an app that may run twice", () => {
+      expect(deployProgram(undefined, true)).toBe(deployProgram());
+      expect(deployProgram(PROCESSES)).not.toContain("stop_processes");
+      const text = workflow(target, { processes: PROCESSES, stopGraceSeconds: 30 });
+      expect(text).toContain("stop_processes()");
+      expect(workflow(target, { stopGraceSeconds: 30 })).toBe(workflow(target));
+    });
   });
 
   it("adds what runs the jobs to the image, and nothing on Cloud Run or without them", () => {

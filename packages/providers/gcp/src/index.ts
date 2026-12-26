@@ -189,6 +189,7 @@ export const GCP_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
       ...(input.secretNames === undefined ? {} : { secretNames: input.secretNames }),
       ...(input.appEnv === undefined ? {} : { appEnv: input.appEnv }),
       ...(input.processes === undefined ? {} : { processes: input.processes }),
+      ...(input.stopGraceSeconds === undefined ? {} : { stopGraceSeconds: input.stopGraceSeconds }),
       ...(input.workers === undefined ? {} : { workers: input.workers }),
       ...(input.jobs === undefined ? {} : { jobs: input.jobs }),
       ...(input.domain === undefined ? {} : { domain: input.domain }),

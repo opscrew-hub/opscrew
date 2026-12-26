@@ -30,6 +30,7 @@ import {
 } from "../runtime";
 import type { RenderContext } from "../types";
 import { workflowWithScripts } from "./__fixtures__/deploy-scripts";
+import { POSTGRES_COMPANION, withOwnDatabase } from "./__fixtures__/own-database";
 import {
   inEnvironment,
   jobYaml,
@@ -42,8 +43,10 @@ import {
   withSqlite,
 } from "./__fixtures__/plans";
 import { fakeBin } from "./__fixtures__/sh";
+import { renderAzurePipeline } from "./azure-pipelines";
+import { renderBitbucketPipeline } from "./bitbucket-pipelines";
 import { renderGitLabPipeline } from "./gitlab";
-import { type ServiceInitStep, switchCommands } from "./switch";
+import { rollbackCommands, type ServiceInitStep, switchCommands } from "./switch";
 
 /*
  * Runs the generated "Start the new version" and "Roll back" scripts in bash against a fake server:
@@ -161,8 +164,8 @@ const PRELUDE = [
  * $WORK/projects.log (the project is the folder's name unless `-p` names one). An app project's
  * `compose` calls act on $WORK/containers-<project>; the workers and cron named in PROCESSES live
  * in $WORK/processes-<project>, one container each unless REPLICAS says otherwise (`worker=2`), as
- * `p<n> <service> <image> <status> <restarts>`; they are recreated only when their image changed,
- * as Compose does, and `compose stop` exits them. `compose up` fails with COMPOSE_UP_FAIL, for
+ * `p<n> <service> <image> <status> <restarts>`; `compose up` recreates them only when their image
+ * changed, as Compose does, and `compose stop` exits them until `compose start` or `up`. `compose up` fails with COMPOSE_UP_FAIL, for
  * the app only with APP_UP_FAIL, and for the workers and cron only with PROCESS_UP_FAIL. Any other `compose exec` in an app project is a setup step: it
  * fails when its words are a line of $WORK/failing. In the edge's project, `up` fails with
  * EDGE_UP_FAIL, Caddy's reload with CADDY_RELOAD_FAIL, nginx's from its NGINX_RELOAD_FAIL-th on,
@@ -171,7 +174,11 @@ const PRELUDE = [
  * $WORK/paused/<service>. The edge's one-off certbot containers act on $WORK/letsencrypt: `test`
  * looks for a file, `certbot` gets the certificate (fails with CERTBOT_FAIL, and the first time
  * with another certbot's lock with CERTBOT_LOCKED), `sh` runs its script there. `logs` prints a
- * `copy-line` naming the container on each stream.
+ * `copy-line` naming the container on each stream. The first call with KILL_AT in it only ends the
+ * script that made it, with the signal KILL_WITH (TERM by default). The first call with CLOSE_AT in
+ * it ends the reader of the script's output ({@link runLost}), as a lost connection does; with
+ * CLOSE_AT, `compose up`, `start` and `stop` also write what they do, and a write that fails ends
+ * them: `up` and `start` before they start anything, `stop` once its containers stopped.
  */
 const FAKE_DOCKER = [
   "#!/usr/bin/env bash",
@@ -189,6 +196,14 @@ const FAKE_DOCKER = [
   'state="$WORK/containers-$project"',
   'processes="$WORK/processes-$project"',
   'touch "$state" "$processes" "$WORK/failing"',
+  // Ends the script that calls it, with the signal KILL_WITH, at the first call with KILL_AT in it.
+  'if [[ -n "${KILL_AT:-}" && "$project $*" == *"$KILL_AT"* && ! -f "$WORK/killed" ]]; then touch "$WORK/killed"; kill -s "${KILL_WITH:-TERM}" "$PPID"; exit 0; fi',
+  'if [[ -n "${CLOSE_AT:-}" && "$project $*" == *"$CLOSE_AT"* && -f "$WORK/reader" ]]; then',
+  '  reader="$(cat "$WORK/reader")"; rm "$WORK/reader"; kill "$reader"',
+  '  for _ in $(seq 100); do kill -0 "$reader" 2> /dev/null || break; /bin/sleep 0.05; done',
+  "fi",
+  'say() { [[ -z "${CLOSE_AT:-}" ]] || echo " Container $project" >&2 || exit 1; }',
+  'case "$1 $2" in "compose up" | "compose start") say ;; esac',
   'image_now() { echo "${APP_IMAGE:-$(sed -n "s/^APP_IMAGE=//p" .env)}"; }',
   'next_id() { local n; n="$(cat "$WORK/next" 2>/dev/null || echo 1)"; echo $(( n + 1 )) > "$WORK/next"; echo "$n"; }',
   "start_one() {",
@@ -201,7 +216,10 @@ const FAKE_DOCKER = [
   "}",
   "up_process() {",
   '  local image; image="$(image_now)"',
-  '  awk -v s="$1" -v i="$image" \'$2 == s && $3 == i { found = 1 } END { exit !found }\' "$processes" && return 0',
+  '  if awk -v s="$1" -v i="$image" \'$2 == s && $3 == i { found = 1 } END { exit !found }\' "$processes"; then',
+  '    awk -v s="$1" \'{ if ($2 == s) $4 = "running"; print }\' "$processes" > "$processes.tmp"',
+  '    mv "$processes.tmp" "$processes"; return 0',
+  "  fi",
   '  local count; count="$(echo " ${REPLICAS:-} " | sed -n "s/.* $1=\\([0-9]*\\) .*/\\1/p")"',
   '  { grep -v "^p[0-9]* $1 " "$processes" || true',
   '    for _ in $(seq "${count:-1}"); do echo "p$(next_id) $1 $image running 0"; done; } > "$processes.tmp"',
@@ -239,7 +257,12 @@ const FAKE_DOCKER = [
   '    for arg in "${@:3}"; do',
   '      awk -v s="$arg" \'{ if ($2 == s) $4 = "exited"; print }\' "$processes" > "$processes.tmp"',
   '      mv "$processes.tmp" "$processes"',
-  "    done ;;",
+  "    done",
+  "    say ;;",
+  // Without a service it starts them all, as Compose does.
+  '  "compose start")',
+  '    awk -v all="$#" -v s=" ${*:3} " \'{ if (all == 2 || index(s, " " $2 " ")) $4 = "running"; print }\' "$processes" > "$processes.tmp"',
+  '    mv "$processes.tmp" "$processes" ;;',
   '  "compose run") cat > /dev/null',
   // The edge's one-off certbot containers: certbot's state is $WORK/letsencrypt.
   '    if [[ "$project" == opscrew-edge ]]; then',
@@ -388,6 +411,38 @@ function run(script: string, env: Record<string, string | undefined> = {}, app =
   });
   return { status: result.status, output: `${result.stdout}${result.stderr}` };
 }
+
+/**
+ * Runs `script` as sshd does for a pipeline's `ssh … sh -s -- <image> deploy`, on `shell`, with its
+ * output in a pipe whose reader the fake `docker` ends at its first call with CLOSE_AT in it. Returns
+ * what was read until then.
+ */
+function runLost(shell: string, script: string, env: Record<string, string>): string {
+  writeFileSync(join(work, "sent.sh"), `${script.replaceAll("/srv/", `${work}/srv/`)}\n`);
+  const lines = [
+    'export PATH="$WORK/bin:$PATH"',
+    'rm -f "$WORK/said.pipe"; mkfifo "$WORK/said.pipe"',
+    'cat "$WORK/said.pipe" > "$WORK/said" &',
+    'echo "$!" > "$WORK/reader"',
+    `${shell} -s -- "$IMAGE" deploy < "$WORK/sent.sh" > "$WORK/said.pipe" 2>&1`,
+  ];
+  spawnSync("bash", ["-c", lines.join("\n")], {
+    cwd: work,
+    env: { ...process.env, WORK: work, IMAGE: NEW, PROCESSES: "worker beat cron", ...env },
+    encoding: "utf8",
+    timeout: 60_000,
+  });
+  expect(existsSync(join(work, "reader")), "the reader ended").toBe(false);
+  return file("said");
+}
+
+/** The servers' shells: Debian's and Ubuntu's, and Alpine's. CI has both; elsewhere those there are. */
+const SERVER_SHELLS = ["dash", "busybox sh"].filter(
+  (shell) =>
+    process.env.CI !== undefined ||
+    (process.platform === "linux" &&
+      spawnSync("sh", ["-c", `${shell} -c true`], { stdio: "ignore" }).status === 0),
+);
 
 /** `p`'s files in opscrew/runtime as provision renders them, the edge's stamped `version`. */
 function runtimeFiles(p: DeployPlan, version = EDGE_VERSION): Record<string, string> {
@@ -1399,6 +1454,468 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
       const sqlite = scripts(withSqlite(withBuild(plan, "generated-dockerfile")));
       expect(sqlite.start).toContain("docker compose up -d --no-deps --remove-orphans app\n");
       expect(sqlite.start).not.toContain("--scale");
+    });
+  });
+
+  describe("app.single with workers and cron (#623)", () => {
+    const singleWeb = (p: DeployPlan) =>
+      DeployPlanSchema.parse({
+        ...p,
+        app: { ...p.app, single: true },
+        deploy: { ...p.deploy, strategy: "recreate" },
+      });
+    const single = singleWeb(components);
+    const steps = scripts(single);
+    const STOP = "docker compose stop worker beat cron";
+    const START_WEB = "docker compose up -d --no-deps --remove-orphans app";
+    const DEPLOY_WEB = "exec -T app-proxy kamal-proxy deploy shop ";
+    const START_JOBS = "docker compose up -d --no-deps worker beat cron";
+    const RUNNING = { worker: "running", beat: "running", cron: "running" };
+    const STOPPED = { worker: "exited", beat: "exited", cron: "exited" };
+    const all = (image: string) => ({ worker: image, beat: image, cron: image });
+    const MARKER = ".processes.stopped";
+
+    /** The calls that begin or contain `prefixes`, each found after the one before. */
+    const inOrder = (...prefixes: string[]) => {
+      let from = 0;
+      const calls = dockerCalls().split("\n");
+      for (const prefix of prefixes) {
+        const i = calls.findIndex((line, at) => at >= from && line.includes(prefix));
+        expect(i, `${prefix} after line ${from} of\n${calls.join("\n")}`).toBeGreaterThan(-1);
+        from = i + 1;
+      }
+    };
+    const before = () => {
+      uploaded(single);
+      server({ ".env": OLD, ".env.previous": OLDER }, [OLD]);
+      runningProcesses(OLD);
+      // The app's proxy has its route, as after an earlier deploy.
+      mkdirSync(join(work, "routes"), { recursive: true });
+      writeFileSync(join(work, "routes/shop"), "shop-app-90:3000\n");
+    };
+
+    it("stops them after the release command and before the web, and starts them once it is healthy", () => {
+      before();
+      const start = run(steps.start);
+      expect(start.status, start.output).toBe(0);
+      inOrder(
+        "run --rm --no-deps -T release",
+        STOP,
+        "kamal-proxy pause shop",
+        START_WEB,
+        DEPLOY_WEB,
+        START_JOBS,
+        "sleep 30",
+      );
+      expect(processImages()).toEqual(all(NEW));
+      expect(processStatus()).toEqual(RUNNING);
+      expect(read(MARKER)).toBeUndefined();
+    });
+
+    it("starts the app's companions before they stop, so one that fails leaves them running", () => {
+      const own = withOwnDatabase(withBuild(single, "generated-dockerfile"), {
+        volumes: [{ name: "search", dir: "search" }],
+        companions: [
+          {
+            name: "search",
+            image: POSTGRES_COMPANION,
+            memoryMb: 64,
+            volumes: [{ volume: "search", target: "/data" }],
+          },
+        ],
+      });
+      const { start, rollback } = scripts(own);
+      const COMPANION = "--wait --wait-timeout 300 search";
+      before();
+      uploaded(own);
+      const good = run(start);
+      expect(good.status, good.output).toBe(0);
+      inOrder("run --rm --no-deps -T release", COMPANION, STOP, START_WEB, START_JOBS);
+
+      before();
+      uploaded(own);
+      resetCalls();
+      expect(run(start, { KILL_AT: COMPANION }).status).not.toBe(0);
+      expect(dockerCalls()).not.toContain(STOP);
+      expect(processImages()).toEqual(all(OLD));
+      expect(processStatus()).toEqual(RUNNING);
+
+      before();
+      uploaded(own);
+      rmSync(join(work, "killed"), { force: true });
+      expect(run(start, { UNHEALTHY: NEW }).status).toBe(1);
+      const back = run(rollback);
+      expect(back.output).toContain("restored the previous version");
+      expect(routed()).toBe(OLD);
+      expect(processImages()).toEqual(all(OLD));
+      expect(processStatus()).toEqual(RUNNING);
+      expect(read(MARKER)).toBeUndefined();
+    });
+
+    it("changes nothing for an app without app.single, or without workers and cron", () => {
+      for (const p of [
+        withPlan(components, { deploy: { strategy: "recreate" } }),
+        singleWeb(plan),
+      ]) {
+        const other = scripts(p);
+        for (const script of [other.start, other.rollback]) {
+          expect(script).not.toContain(MARKER);
+          expect(script).not.toContain("processes_back");
+        }
+      }
+    });
+
+    it("brings them back on the old version after the old web when the new web fails", () => {
+      before();
+      const start = run(steps.start, { UNHEALTHY: NEW });
+      expect(start.status).toBe(1);
+      expect(processStatus()).toEqual(STOPPED);
+      resetCalls();
+      const rollback = run(steps.rollback);
+      expect(rollback.output).toContain("restored the previous version");
+      inOrder(START_WEB, DEPLOY_WEB, START_JOBS);
+      expect(routed()).toBe(OLD);
+      expect(processImages()).toEqual(all(OLD));
+      expect(read(MARKER)).toBeUndefined();
+    });
+
+    it("stops the new ones before the old web when one of them fails its check", () => {
+      before();
+      expect(run(steps.start, { CRASH: "worker" }).status).toBe(1);
+      expect(processImages()).toEqual(all(NEW));
+      resetCalls();
+      expect(run(steps.rollback).output).toContain("restored the previous version");
+      inOrder(STOP, START_WEB, DEPLOY_WEB, START_JOBS);
+      expect(processImages()).toEqual(all(OLD));
+      expect(processStatus()).toEqual(RUNNING);
+      expect(read(MARKER)).toBeUndefined();
+    });
+
+    it("brings them back on the old version also when the old web fails too", () => {
+      before();
+      expect(run(steps.start, { UNHEALTHY: NEW }).status).toBe(1);
+      const rollback = run(steps.rollback, { UNHEALTHY: OLD });
+      expect(rollback.output).toContain("did not pass its health check either");
+      expect(processImages()).toEqual(all(OLD));
+      expect(processStatus()).toEqual(RUNNING);
+    });
+
+    for (const KILL_WITH of ["TERM", "HUP", "INT"]) {
+      it(`starts the same containers again when ${KILL_WITH} ends the script before the switch`, () => {
+        before();
+        const start = run(steps.start, { KILL_AT: "kamal-proxy pause shop", KILL_WITH });
+        expect(start.status).not.toBe(0);
+        inOrder(STOP, "docker compose start worker beat cron");
+        expect(read(".env")).toBe(`APP_IMAGE=${OLD}`);
+        expect(file("processes-shop")).toMatch(/^p80 worker .* running 0\np81 .*\np82 /);
+        expect(processStatus()).toEqual(RUNNING);
+        expect(read(MARKER)).toBeUndefined();
+      });
+    }
+
+    it("starts again only those that ran before", () => {
+      before();
+      runningProcesses(OLD, ["worker", "beat"]);
+      writeFileSync(
+        join(work, "processes-shop"),
+        `${file("processes-shop")}\np99 cron ${OLD} exited 0\n`,
+      );
+      expect(run(steps.start, { KILL_AT: "kamal-proxy pause shop" }).status).not.toBe(0);
+      expect(processStatus()).toEqual({ ...RUNNING, cron: "exited" });
+    });
+
+    it("starts them in the rollback step when the start script was cut off without a word", () => {
+      before();
+      const cut = { KILL_AT: "kamal-proxy pause shop", KILL_WITH: "KILL" };
+      expect(run(steps.start, cut).status).not.toBe(0);
+      expect(processStatus()).toEqual(STOPPED);
+      expect(read(MARKER)).toBe("worker\nbeat\ncron");
+      const rollback = run(steps.rollback);
+      expect(rollback.output).toContain("still runs the version it had");
+      expect(processImages()).toEqual(all(OLD));
+      expect(processStatus()).toEqual(RUNNING);
+      expect(read(MARKER)).toBeUndefined();
+    });
+
+    it("goes back to the old web first when it was cut off after the switch", () => {
+      before();
+      const cut = { KILL_AT: DEPLOY_WEB, KILL_WITH: "KILL" };
+      expect(run(steps.start, cut).status).not.toBe(0);
+      expect(read(".env")).toBe(`APP_IMAGE=${NEW}`);
+      resetCalls();
+      expect(run(steps.rollback).output).toContain("restored the previous version");
+      inOrder(START_WEB, DEPLOY_WEB, START_JOBS);
+      expect(processImages()).toEqual(all(OLD));
+      expect(processStatus()).toEqual(RUNNING);
+    });
+
+    it("starts them first in the next deploy when nothing did, on the version the web runs", () => {
+      before();
+      const cut = { KILL_AT: DEPLOY_WEB, KILL_WITH: "KILL" };
+      expect(run(steps.start, cut).status).not.toBe(0);
+      resetCalls();
+      const next = run(steps.start, { RELEASE_FAIL: "1", IMAGE: OLDER });
+      expect(next.status).not.toBe(0);
+      inOrder(START_JOBS, "docker compose pull");
+      expect(processImages()).toEqual(all(NEW));
+      expect(processStatus()).toEqual(RUNNING);
+      expect(read(MARKER)).toBeUndefined();
+    });
+
+    it("starts them when there is no other version to go back to", () => {
+      before();
+      server({ ".env": NEW, ".env.previous": NEW }, [NEW]);
+      runningProcesses(NEW);
+      expect(run(steps.start, { UNHEALTHY: NEW }).status).toBe(1);
+      expect(processStatus()).toEqual(STOPPED);
+      expect(run(steps.rollback).output).toContain("no earlier version to restore");
+      expect(processStatus()).toEqual(RUNNING);
+    });
+
+    it("starts them itself on a crash-loop rollback, which has no rollback step", () => {
+      before();
+      const env = { MODE: "rollback", OPSCREW_CONTROLLER_ROLLBACK: "1", UNHEALTHY: NEW };
+      expect(run(steps.start, env).status).toBe(1);
+      expect(processStatus()).toEqual(RUNNING);
+      expect(read(MARKER)).toBeUndefined();
+    });
+
+    it("leaves them stopped while the app is closed for maintenance", () => {
+      before();
+      writeFileSync(appFile(".maintenance"), "{}\n");
+      writeFileSync(join(work, "processes-shop"), `p80 worker ${OLD} exited 0\n`);
+      writeFileSync(appFile(MARKER), "worker\n");
+      expect(run(steps.start, { RELEASE_FAIL: "1" }).status).not.toBe(0);
+      expect(run(steps.rollback).output).toContain("still runs the version it had");
+      expect(processStatus()).toEqual({ worker: "exited" });
+    });
+
+    it("starts those of the web's version when a signal ends the rollback before its switch", () => {
+      before();
+      expect(run(steps.start, { CRASH: "worker" }).status).toBe(1);
+      run(steps.rollback, { KILL_AT: "compose stop worker beat cron" });
+      expect(read(".env")).toBe(`APP_IMAGE=${NEW}`);
+      expect(processImages()).toEqual(all(NEW));
+      expect(processStatus()).toEqual(RUNNING);
+      expect(read(MARKER)).toBeUndefined();
+    });
+
+    it("starts the version .env names when a rollback was cut off after it wrote that", () => {
+      before();
+      expect(run(steps.start, { CRASH: "worker" }).status).toBe(1);
+      run(steps.rollback, { KILL_AT: START_WEB.replace("docker ", ""), KILL_WITH: "KILL" });
+      expect(read(".env")).toBe(`APP_IMAGE=${OLD}`);
+      expect(processStatus()).toEqual(STOPPED);
+      expect(run(steps.start, { RELEASE_FAIL: "1", IMAGE: OLDER }).status).not.toBe(0);
+      expect(processImages()).toEqual(all(OLD));
+      expect(processStatus()).toEqual(RUNNING);
+    });
+
+    it.each([
+      ["the old web runs", {}],
+      ["the old web fails too", { UNHEALTHY: OLD }],
+    ])("says so and keeps the record when Docker can't start them and %s", (_what, web) => {
+      before();
+      expect(run(steps.start, { UNHEALTHY: NEW }).status).toBe(1);
+      const rollback = run(steps.rollback, { ...web, PROCESS_UP_FAIL: "1" });
+      expect(rollback.status).toBe(1);
+      expect(rollback.output).toContain("did not start again. Run the deploy again");
+      expect(rollback.output).not.toContain("restored the previous version");
+      expect(processStatus()).toEqual(STOPPED);
+      expect(read(MARKER)).toContain("worker\nbeat\ncron");
+    });
+
+    it("starts none of an app the user stopped after a deploy was cut off", () => {
+      before();
+      const cut = { KILL_AT: "kamal-proxy pause shop", KILL_WITH: "KILL" };
+      expect(run(steps.start, cut).status).not.toBe(0);
+      writeFileSync(join(work, "containers-shop"), `c90 shop-app-90 ${OLD} exited\n`);
+      expect(run(steps.start, { RELEASE_FAIL: "1" }).status).not.toBe(0);
+      expect(run(steps.rollback).output).toContain("still runs the version it had");
+      expect(processStatus()).toEqual(STOPPED);
+      expect(read(MARKER)).toBeUndefined();
+    });
+
+    it("puts back a worker the autoscaler started since the deploy", () => {
+      const scaling = { workerAutoscale: { workers: [{ worker: "worker" }] } };
+      const back = [
+        'ssh "deploy@${HOST}" sh -s -- "$IMAGE" <<\'REMOTE\'',
+        ...rollbackCommands({ ...single, scaling } as unknown as DeployPlan),
+        "REMOTE",
+      ].join("\n");
+      for (const status of ["running", "exited"]) {
+        before();
+        server({ ".env": NEW, ".env.previous": OLD }, [NEW]);
+        writeFileSync(appFile(".start.switched"), "");
+        writeFileSync(appFile(".processes.previous"), "beat\ncron\n");
+        writeFileSync(appFile(".processes.idle"), "worker\n");
+        writeFileSync(
+          join(work, "processes-shop"),
+          `p80 worker ${NEW} ${status} 0\np81 beat ${NEW} running 0\np82 cron ${NEW} running 0\n`,
+        );
+        resetCalls();
+        const rollback = run(back);
+        expect(rollback.output).toContain("restored");
+        const started = status === "running" ? START_JOBS : START_JOBS.replace(" worker", "");
+        inOrder(STOP, START_WEB, started);
+        expect(dockerCalls().includes("up --no-start --no-deps worker")).toBe(status === "exited");
+      }
+    });
+
+    describe.each([
+      ["GitLab", renderGitLabPipeline, { provider: "gitlab-ci", registry: "gitlab-registry" }],
+      [
+        "Bitbucket",
+        renderBitbucketPipeline,
+        { provider: "bitbucket-pipelines", registry: "bitbucket-packages" },
+      ],
+      [
+        "Azure Pipelines",
+        renderAzurePipeline,
+        { provider: "azure-pipelines", registry: "acr", registryHost: "acmeshop.azurecr.io" },
+      ],
+    ] as const)("on %s, which has no rollback step", (_name, render, cicd) => {
+      const rendered = render(
+        DeployPlanSchema.parse({
+          ...single,
+          cicd: { ...single.cicd, workflowPath: undefined, ...cicd },
+        }),
+        cicd.registry === "acr" ? { ...ctx, github: { owner: "acme/Shop", repo: "Web" } } : ctx,
+      ).content;
+      /** The script the pipeline sends to the server. */
+      const sent = (node: unknown): string | undefined => {
+        if (typeof node === "string") {
+          return /<<'OPSCREW_SWITCH_EOF'[^\n]*\n([\s\S]*?)\nOPSCREW_SWITCH_EOF/.exec(node)?.[1];
+        }
+        if (node === null || typeof node !== "object") return undefined;
+        for (const one of Object.values(node)) {
+          const found = sent(one);
+          if (found !== undefined) return found;
+        }
+        return undefined;
+      };
+      const script = sent(parseAllDocuments(rendered).map((doc) => doc.toJS()));
+      const start = `ssh "deploy@\${HOST}" sh -s -- "$IMAGE" deploy <<'REMOTE'\n${script}\nREMOTE`;
+
+      it("starts them on the new version when the new web fails, and says that the app is down", () => {
+        expect(script).toContain("processes_back");
+        before();
+        const failed = run(start, { UNHEALTHY: NEW });
+        expect(failed.status).toBe(1);
+        expect(containers()).toEqual([]);
+        expect(failed.output).toContain("::error::shop is down: its web process does not run");
+        expect(failed.output).toContain("the image your registry tags opscrew-prod");
+        expect(processImages()).toEqual(all(NEW));
+        expect(processStatus()).toEqual(RUNNING);
+        expect(read(MARKER)).toBeUndefined();
+      });
+
+      it("starts them beside the new web when the job is cancelled while it starts", () => {
+        before();
+        const cut = run(start, { KILL_AT: DEPLOY_WEB });
+        expect(cut.status).not.toBe(0);
+        expect(containers()).toEqual([NEW]);
+        expect(cut.output).toContain("The web process runs and stays as it is");
+        expect(processImages()).toEqual(all(NEW));
+        expect(processStatus()).toEqual(RUNNING);
+        expect(read(MARKER)).toBeUndefined();
+      });
+
+      describe.each(SERVER_SHELLS)("with the connection lost, on %s", (shell) => {
+        it("starts the same containers again when it is lost while they stop", () => {
+          before();
+          runLost(shell, script as string, { CLOSE_AT: "compose stop worker beat cron" });
+          expect(dockerCalls()).toContain("docker compose start worker beat cron");
+          expect(read(".env")).toBe(`APP_IMAGE=${OLD}`);
+          expect(containers()).toEqual([OLD]);
+          expect(processImages()).toEqual(all(OLD));
+          expect(processStatus()).toEqual(RUNNING);
+          expect(read(MARKER)).toBeUndefined();
+        });
+
+        it.each([
+          ["the new web starts", START_WEB, {}, [NEW]],
+          ["the new web is checked", DEPLOY_WEB, {}, [NEW]],
+          ["the new web fails its check", DEPLOY_WEB, { UNHEALTHY: NEW }, []],
+        ])("starts them on the new version when it is lost while %s", (_what, at, env, web) => {
+          before();
+          const CLOSE_AT = at.replace("docker ", "");
+          runLost(shell, script as string, { CLOSE_AT, ...env });
+          expect(read(".env")).toBe(`APP_IMAGE=${NEW}`);
+          expect(containers()).toEqual(web);
+          expect(processImages()).toEqual(all(NEW));
+          expect(processStatus()).toEqual(RUNNING);
+          expect(read(MARKER)).toBeUndefined();
+        });
+      });
+
+      it("promises no earlier version when a new worker fails, and says nothing when all runs", () => {
+        before();
+        const failed = run(start, { CRASH: "worker" });
+        expect(failed.status).toBe(1);
+        expect(failed.output).toContain("::error::The worker container did not keep running");
+        expect(failed.output).not.toContain("puts the web and the workers back");
+        before();
+        const good = run(start);
+        expect(good.status, good.output).toBe(0);
+        expect(good.output).not.toMatch(/did not finish|is down/);
+        expect(processImages()).toEqual(all(NEW));
+      });
+    });
+
+    it("starts none on a first deploy that is cut off", () => {
+      uploaded(single);
+      expect(run(steps.start, { KILL_AT: "kamal-proxy pause shop" }).status).not.toBe(0);
+      expect(dockerCalls()).not.toContain("docker compose start");
+    });
+  });
+
+  describe.each(SERVER_SHELLS)("a rollback whose connection is lost, on %s", (shell) => {
+    const strategy = (name: "rolling" | "recreate") =>
+      withPlan(components, { deploy: { strategy: name } });
+    const plans: Record<string, DeployPlan> = {
+      rolling: strategy("rolling"),
+      recreate: strategy("recreate"),
+      "app.single": DeployPlanSchema.parse({
+        ...strategy("recreate"),
+        app: { ...components.app, single: true },
+      }),
+    };
+    /** The rollback after a deploy whose outside check failed: the new version runs everywhere. */
+    const lose = (p: DeployPlan, env: Record<string, string>) => {
+      uploaded(p);
+      server({ ".env": NEW, ".env.previous": OLD }, [NEW]);
+      writeFileSync(appFile(".start.switched"), "");
+      writeFileSync(appFile(".start.outcome"), "finished\n");
+      writeFileSync(appFile(".processes.previous"), "worker\nbeat\ncron\n");
+      runningProcesses(NEW);
+      mkdirSync(join(work, "routes"), { recursive: true });
+      writeFileSync(join(work, "routes/shop"), "shop-app-90:3000\n");
+      runLost(shell, rollbackCommands(p).join("\n"), env);
+    };
+
+    describe.each(Object.keys(plans))("%s", (name) => {
+      it.each([
+        ["before the switch back", "compose ps -aq app"],
+        ["while the old web is checked", "kamal-proxy deploy shop"],
+        ["while the old workers start", "worker beat cron"],
+      ])("goes on to its end when it is lost %s", (_when, CLOSE_AT) => {
+        lose(plans[name] as DeployPlan, { CLOSE_AT });
+        expect(file("srv/apps/shop/.env")).toBe(`APP_IMAGE=${OLD}`);
+        expect(containers()).toEqual([OLD]);
+        expect(routed()).toBe(OLD);
+        expect(processImages()).toEqual({ worker: OLD, beat: OLD, cron: OLD });
+        expect(processStatus()).toEqual({ worker: "running", beat: "running", cron: "running" });
+        expect(existsSync(appFile(".env.previous"))).toBe(false);
+        expect(existsSync(join(work, "paused/shop"))).toBe(false);
+      });
+    });
+
+    it("removes the old web's copy when it fails its check too, and keeps the running one", () => {
+      lose(plans.rolling as DeployPlan, { CLOSE_AT: "kamal-proxy deploy shop", UNHEALTHY: OLD });
+      expect(containers()).toEqual([NEW]);
+      expect(routed()).toBe(NEW);
+      expect(file("srv/apps/shop/.env")).toBe(`APP_IMAGE=${NEW}`);
     });
   });
 

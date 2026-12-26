@@ -158,11 +158,31 @@ const START_PROCESSES = `
     if not up:
         give_up("Docker couldn't start its workers and scheduled jobs.")`;
 
+/**
+ * For an app whose web process never runs twice (`app.single`, #623): it may upgrade its own files
+ * and tables when it starts, which nothing of another version may use meanwhile.
+ */
+const STOP_PROCESSES = `
+
+    def stop_processes():
+        """Whatever runs beside the app and Caddy, also what the plan no longer has: each gets its
+        usual time to finish. False when Docker refused."""
+        form = '{{.ID}} {{.Label "com.docker.compose.service"}}'
+        listed = ["docker", "ps", "--filter", "label=com.docker.compose.project=opscrew", "--format", form]
+        said = subprocess.run(listed, text=True, stdout=subprocess.PIPE)
+        if said.returncode != 0:
+            return False
+        found = [one.split() for one in said.stdout.splitlines()]
+        beside_it = [one[0] for one in found if one[1:] not in (["app"], ["caddy"])]
+        return not beside_it or docker("stop", *beside_it)`;
+
 const deployProgram = (
   port: number,
   healthPath: string,
   secrets: readonly AzureSecretReference[],
   processes: ManagedCloudProcesses | undefined,
+  /** The workers and cron stop before the app is replaced, and start after it. */
+  stopsFirst: boolean,
 ) => `import json
 import os
 import subprocess
@@ -335,27 +355,49 @@ with tempfile.TemporaryDirectory(dir="/run") as config:
                 ? '*compose, "up", "--detach", "--remove-orphans", "--wait", "--wait-timeout", "180"'
                 : '*compose, "up", "--detach", "--wait", "--wait-timeout", "180", "app", "caddy"'
             }
-        )${processes === undefined ? "" : PROCESSES_STAY_UP}
+        )${stopsFirst ? STOP_PROCESSES : ""}${processes === undefined ? "" : PROCESSES_STAY_UP}
 
     def give_up(problem${processes === undefined ? "" : ', container="opscrew-app-1"'}):
         """Starts the version before this one again, and says whether it runs."""
-        with open(FAILED, "w") as log:
+${
+  stopsFirst
+    ? `        if container is not None:
+            with open(FAILED, "w") as log:
+                subprocess.run(["docker", "logs", "--tail", "200", container], stdout=log, stderr=log)
+`
+    : `        with open(FAILED, "w") as log:
             subprocess.run(
                 ["docker", "logs", "--tail", "200", ${processes === undefined ? '"opscrew-app-1"' : "container"}], stdout=log, stderr=log
             )
-        said = (
+`
+}        said = (
             "The new version didn't start. "
             + problem
-            + f" What it logged is on the server: in the Azure portal, open the server's Run command, and run \`cat {FAILED}\` with RunShellScript."
+            + ${stopsFirst ? '("" if container is None else ' : ""}f" What it logged is on the server: in the Azure portal, open the server's Run command, and run \`cat {FAILED}\` with RunShellScript."${stopsFirst ? ")" : ""}
         )
         if good is None:
             stop(said + "\\nNo version ran before it, so the app is down until a deploy works.")
         write(COMPOSE, good["compose"])
         env["OPSCREW_IMAGE"] = good["image"]
         # The vault's values are the newest; what only the version before it had is in its container.
-        if start(good["secrets"], {**settings, **values}) and ${processes === undefined ? "" : "beside() and "}keeps_answering(
+        ${
+          stopsFirst
+            ? `stop_processes()
+        runs = start(good["secrets"], {**settings, **values}) and keeps_answering(
             good["port"], good["path"]
-        ):
+        )
+        # What runs beside it comes after it, and also when it doesn't answer.
+        others = beside()
+        if runs and not others:
+            stop(
+                said
+                + "\\nThe version before it runs again, but Docker couldn't start its workers and scheduled jobs. A new deploy starts them. What the new version changed in the database stays."
+            )
+        if runs:`
+            : `if start(good["secrets"], {**settings, **values}) and ${processes === undefined ? "" : "beside() and "}keeps_answering(
+            good["port"], good["path"]
+        ):`
+        }
             stop(said + "\\nThe version before it runs again. What the new version changed in the database stays.")
         stop(
             said
@@ -367,7 +409,13 @@ with tempfile.TemporaryDirectory(dir="/run") as config:
     good = last_good()
     settings = {} if good is None else container_settings()
     names = [variable for variable, _ in SECRETS]
-    if not start(names, values):
+${
+  stopsFirst
+    ? `    if not stop_processes():
+        give_up("Docker couldn't stop the workers and scheduled jobs that ran before it.", None)
+`
+    : ""
+}    if not start(names, values):
         give_up("Docker couldn't start it.")
     if not keeps_answering(PORT, HEALTH_PATH):
         give_up(
@@ -395,7 +443,9 @@ print("opscrew-ready " + given["OPSCREW_DEPLOY"])`;
  * \`OPSCREW_TENANT\`. It prints \`opscrew-ready <OPSCREW_DEPLOY>\` once the app runs: Azure reports a
  * script that failed as a success. The app runs once it answers on \`port\` at \`healthPath\` and
  * goes on doing so, and its workers and scheduled jobs (`processes`) start after that and must run
- * on too. When one of them doesn't, the last version that did is started again.
+ * on too. When one of them doesn't, the last version that did is started again. `stopGraceSeconds`
+ * comes only with an app whose web process never runs twice (`app.single`, #623): its workers and
+ * scheduled jobs then stop before the app is replaced.
  */
 export function serverDeployScript(
   port: number,
@@ -418,6 +468,6 @@ cat >/opt/opscrew/compose.yml <<'OPSCREW_COMPOSE'
 ${composeFile(port, secrets, processes, stopGraceSeconds)}
 OPSCREW_COMPOSE
 exec python3 - <<'OPSCREW_PROGRAM'
-${deployProgram(port, healthPath, secrets, processes)}
+${deployProgram(port, healthPath, secrets, processes, processes !== undefined && stopGraceSeconds !== undefined)}
 OPSCREW_PROGRAM`;
 }

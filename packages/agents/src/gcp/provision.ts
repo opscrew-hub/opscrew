@@ -493,6 +493,10 @@ async function provision(
     ...(settings.release === undefined ? {} : { release: settings.release }),
     ...managedCloudVariableInputs(plan),
     ...(processes === undefined ? {} : { processes }),
+    // Only an app whose web process never runs twice has one there (`app.single`).
+    ...(processes === undefined || settings.stopGraceSeconds === undefined
+      ? {}
+      : { stopGraceSeconds: settings.stopGraceSeconds }),
     ...beside,
     ...(plan.dns.domain === undefined ? {} : { domain: plan.dns.domain }),
     imageRegistry: plan.cicd.registry === "ghcr" ? "ghcr" : "artifact-registry",

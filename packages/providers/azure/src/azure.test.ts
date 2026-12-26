@@ -164,6 +164,28 @@ describe("@opscrew/provider-azure (Wave 2: T3802, T3803, T3805)", () => {
     expect(() => renderAzureDeployWorkflow({ ...base, stopGraceSeconds: 0 })).toThrow(
       /whole number above 0/,
     );
+    // Its workers and jobs stop before each start of the app: the new version's and the old one's.
+    const processes = {
+      services: { mailer: { command: ["node", "m.js"] } },
+      configs: {},
+      imageLines: [],
+    };
+    const text = (more: object) => renderAzureDeployWorkflow({ ...base, ...more }).content;
+    const beside = text({ processes, stopGraceSeconds: 35 });
+    expect(beside).toMatch(
+      /\n +if not stop_processes\(\):\n +give_up\(.+, None\)\n +if not start\(names, values\):/,
+    );
+    expect(beside).toMatch(
+      /\n +stop_processes\(\)\n +runs = start\([\s\S]+?\n +others = beside\(\)\n +if runs and not others:/,
+    );
+    // A stop that fails leaves what an earlier failed deploy logged: this one has no new container.
+    expect(beside).toMatch(
+      /\n +if container is not None:\n +with open\(FAILED, "w"\) as log:\n +subprocess\.run\(/,
+    );
+    for (const other of [text({ processes }), text({ stopGraceSeconds: 35 })]) {
+      expect(other).toMatch(/\n +with open\(FAILED, "w"\) as log:\n +subprocess\.run\(\n/);
+      expect(other).not.toContain("stop_processes");
+    }
   });
 
   it("applies --set overrides, syncs compute, reprices, and enforces guardrails", () => {

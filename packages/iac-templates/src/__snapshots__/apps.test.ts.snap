@@ -1885,6 +1885,7 @@ jobs:
           cat > "$RUNNER_TEMP/rollback.sh" <<'REMOTE'
           APPS_DIR="\${OPSCREW_APPS_DIR:-/srv/apps}"
           EDGE_DIR="\${OPSCREW_EDGE_DIR:-/srv/edge}"
+          roll_back() (
           set -eu
           cd "$APPS_DIR"/docs
           exec 7> .start.lock
@@ -2044,6 +2045,17 @@ jobs:
           if [ -f .release.previous ] && grep -qF "\\"digest\\":\\"$1\\"" .release 2> /dev/null; then mv -f .release.previous .release; fi
           rm -f .env.previous .processes.previous .start.switched
           echo restored
+          )
+          exec 3>&1
+          _rc="$({ {
+            roll_back "$@" < /dev/null 2>&1 >&3 3>&- 4>&-
+            echo "$?" >&4
+          } | (
+            trap '' PIPE
+            while IFS= read -r _line; do printf '%s\\n' "$_line" 2> /dev/null || break; done
+            cat > /dev/null
+          ) >&2 3>&- 4>&-; } 4>&1)"
+          exit "\${_rc:-1}"
           REMOTE
           outcome=unchanged
           if [[ "\${IMAGE:-}" =~ ^ghcr\\.io/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$ ]]; then
