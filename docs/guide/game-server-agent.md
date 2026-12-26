@@ -799,8 +799,20 @@ On [Bitbucket Pipelines](bitbucket.md#a-game-servers-agent) one secured variable
 - **A new token** reaches the agent with the next deploy as well.
 - **`gameServer.agent.enabled: false`:** the next deploy removes the agent and `game-agent.env`. Then
   remove the values yourself.
-- **A bare-metal LinuxGSM game's agent** works only with GitHub Actions. On another platform the
-  plan is refused.
+- **A bare-metal LinuxGSM game's agent** takes them from the same places on every platform. Its deploy
+  is stricter: an address or token of another form stops it, and the agent's old credentials are
+  removed from the server. A missing token removes them too, and the agent waits. The deploy also
+  fails when the agent's service isn't running.
+- **RCON's password on bare metal** is a third value, `OPSCREW_GAME_RCON_PASSWORD` (with the
+  environment's name outside prod). `opscrew provision` stores it for you beside the other deploy
+  secrets.
+- **On Bitbucket, some bare-metal games can't have RCON** (`console: rcon`), and the plan is
+  refused: those whose [console answers on the game's public
+  port](#consoles-on-the-games-public-port), Call of Duty 4 (`cod4server`) among them, and those
+  where RCON's password also makes a player an admin (ARK, Palworld). Anyone allowed to start a
+  pipeline there can replace the password for that run, with one that then works from the internet.
+  `console: linuxgsm` works for them. Satisfactory is allowed, since only the game can make its
+  token.
 
 ## What the agent can do (target-enforced bounds)
 
@@ -1822,7 +1834,7 @@ then restart the game. `console: linuxgsm` stays the default.
 |---|---|---|
 | Source engine games: `ahl2server` `bb2server` `bmdmserver` `bsserver` `ccserver` `csgoserver` `cssserver` `dodsserver` `doiserver` `dysserver` `emserver` `fofserver` `gmodserver` `hl2dmserver` `hldmsserver` `insserver` `iosserver` `jbep3server` `l4d2server` `l4dserver` `mcvserver` `ndserver` `nmrihserver` `pvkiiserver` `sfcserver` `tf2server` `tf2cserver` `zmrserver` `zpsserver` | `source`, TCP on the game's port | `rcon_password` in the game's `cfg/<serverScript>.cfg` (`cfg/server.cfg` for `l4dserver`) |
 | Counter-Strike 2 (`cs2server`) | `source`, TCP on the game's port | `rcon_password` in `serverfiles/game/csgo/cfg/cs2server.cfg` |
-| Call of Duty 4 with CoD4x (`cod4server`) | `source`, TCP on the game's port | `rcon_password` in `serverfiles/main/cod4server.cfg` |
+| Call of Duty 4 with CoD4x (`cod4server`) | `source`, TCP on the game's port | `rcon_password` in `serverfiles/main/cod4server.cfg`. The password also works over UDP on the port players use: see [Consoles on the game's public port](#consoles-on-the-games-public-port) |
 | Minecraft: Java Edition and Paper (`mcserver`, `pmcserver`) * | `source`, its own TCP port | `serverfiles/server.properties` |
 | Factorio (`fctrserver`), Insurgency: Sandstorm (`inssserver`) | `source`, its own TCP port | `lgsm/config-lgsm/<serverScript>/secrets-<serverScript>.cfg`. Every user of the server can read the password in the process list, because LinuxGSM passes it as a start parameter |
 | Squad (`squadserver`), Squad 44 (`squad44server`) | `source`, its own TCP port, loopback only | `ServerConfig/Rcon.cfg` in the game's folder |
@@ -1934,6 +1946,11 @@ replaces that password with 32 random letters and digits.
 | Xonotic (`xntserver`) | `darkplaces`, UDP | A hash that works once | `xntserver/data/server.cfg` |
 | Satisfactory (`sfserver`) | `satisfactory`, HTTPS on TCP | A token, over an encrypted connection | Nothing: see below |
 
+**Call of Duty 4 with CoD4x** (`cod4server`) belongs here too, though its `protocol` stays `source`. The
+agent uses its RCON on TCP, a port OpsCrew doesn't open. But the game takes the same password over UDP on
+the port players use, readable in each command. So everything below about the password holds for it. For a
+password you set yourself it doesn't: OpsCrew replaces that one, as in the other games of the first table.
+
 Set `rcon.port` to the game's own port, the one players connect to:
 
 ```yaml
@@ -1980,7 +1997,8 @@ only the game can make:
    `rcon: { port: 7777, passwordVar: RCON_PASSWORD, protocol: satisfactory }`, then run `opscrew design`,
    `opscrew provision` and the deploy. The agent works without the token meanwhile, and the deploy warns.
 2. In the game's own server console, run `server.GenerateAPIToken` and copy the token.
-3. Run `opscrew values set RCON_PASSWORD --redeploy` and paste it.
+3. Run `opscrew values set RCON_PASSWORD --redeploy` and paste it. On Azure Pipelines and Bitbucket run
+   `opscrew provision` instead, which asks for it, then run the pipeline again.
 
 Whoever has this token can use the whole API from anywhere: console commands, settings and passwords, saved
 games, and stopping the server. If it leaks, run `server.InvalidateAPITokens`, which ends every token, and
@@ -2049,7 +2067,7 @@ live server yet.**
 | `enemy-territory` | `quake` (UDP); `etlserver`, `wetserver` (bare metal only) | Slot integer (`0..1023`) | `players.list` | No kick (moved to qagame) and no bans. Answers on the game's public UDP port. |
 | `quake2` | `quake` (UDP); `q2server` (bare metal only) | Slot integer (`0..1023`) | `players.list`, `players.kick` (`kick <num>`) | No bans in id's games. Answers on the game's public UDP port. |
 | `quakeworld` | `quakeworld` (UDP); `qwserver` (bare metal only) | Userid integer (`0..2147483647`) | `players.list`, `players.kick` (`kick <userid>`) | No bans in id's games. Answers on the game's public UDP port. |
-| `cod4x` | `source` (TCP); Docker and `cod4server` | CoD4x `playerid` (1–20 digit string) | `players.list`, `players.kick` (`kick <slot>`), `players.ban` (60s–30d), `players.ban-permanent`, `bans.remove` (`unban <playerid>`) | No `bans.list` command in CoD4x. Refuses `sv_legacymode` as `ambiguous`. Tempban and permban pass the fixed word `Banned` as reason. |
+| `cod4x` | `source` (TCP); Docker and `cod4server` | CoD4x `playerid` (1–20 digit string) | `players.list`, `players.kick` (`kick <slot>`), `players.ban` (60s–30d), `players.ban-permanent`, `bans.remove` (`unban <playerid>`) | No `bans.list` command in CoD4x. Refuses `sv_legacymode` as `ambiguous`. Tempban and permban pass the fixed word `Banned` as reason. Also takes the same password over UDP on the game's public port (refused on Bitbucket). |
 | `rust` | `webrcon` (TCP); `rustserver` (bare metal only) | SteamID64 (17-digit string) | `players.list` (`playerlist`) | Roster alone; other handlers await live transcripts. Drops `Address` and all other fields. |
 
 ### LinuxGSM's parsers that read RCON settings
@@ -2253,7 +2271,8 @@ this agent, a `console-command` over RCON is recorded the same way.
   password for that, never the password.
 - **To change it,** run `npx opscrew rotate app:RCON_PASSWORD`, with your variable's name. In
   Docker the game's container is created again with the new password. On bare metal the command
-  replaces the deploy secret and runs the deploy, and you restart the game afterwards.
+  replaces the deploy secret and runs the deploy, and you restart the game afterwards. Outside GitHub
+  it starts the pipeline and doesn't wait for its end, so check there that it passes first.
 
 **Turning RCON off.** On bare metal LinuxGSM's own config for Arma Reforger starts with RCON on and
 with a password every install shares, so an empty password is the safe way to leave it. If the game

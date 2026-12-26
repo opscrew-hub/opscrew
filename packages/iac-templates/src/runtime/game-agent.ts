@@ -32,6 +32,7 @@ import {
   type LinuxGsmRconProtocol,
   linuxGsmOf,
   linuxGsmRconGame,
+  linuxGsmRconReachable,
   linuxGsmRconRefusal,
   linuxGsmRconTransport,
   normalizeContainerPath,
@@ -49,6 +50,7 @@ import { appDir } from "../edge";
 import { IMAGES } from "../pins";
 import { runtimeDir } from "../runtime-dir";
 import type { RenderedFile } from "../types";
+import { gameAgentVariables } from "../workflow/game-agent";
 import { environmentName, planFilePath } from "../workflow/shared";
 import { memoryLimit } from "./components";
 import { GAME_RELAY_CONSOLE_DIR, renderConsoleRelayScript } from "./console-relay-script";
@@ -419,21 +421,33 @@ export function checkGameServerAgent(plan: DeployPlan): void {
         hint: "Allow only single key names with letters, digits, dots, underscores and hyphens, up to 128 characters.",
       });
     }
-    if (plan.cicd.provider !== "github-actions") {
-      throw new OpsCrewError(
-        "INVALID_INPUT",
-        "The native LinuxGSM agent needs GitHub Actions to deliver the dashboard credentials.",
-        {
-          hint: "Use GitHub Actions, or go without the agent: set gameServer.agent.enabled to false in the plan, and remove game.agent or game.writableConfigs from opscrew/declared.yaml when it has one.",
-        },
-      );
-    }
     const script = linuxGsmOf(plan)?.serverScript ?? "";
-    if (agent.console === "rcon" && linuxGsmRconGame(script) === undefined) {
+    const own = linuxGsmRconGame(script);
+    if (agent.console === "rcon" && own === undefined) {
       throw new OpsCrewError(
         "INVALID_INPUT",
         `gameServer.agent.console can't be rcon for ${script} on bare metal: ${linuxGsmRconRefusal(script)}.`,
         { hint: "Set gameServer.agent.console to linuxgsm and remove gameServer.agent.rcon." },
+      );
+    }
+    // There, whoever may start a pipeline may replace a variable for that run, so they would choose
+    // a password that works from the internet. A token only the game makes can't be chosen.
+    if (
+      plan.cicd.provider === "bitbucket-pipelines" &&
+      (agent.console === "rcon" || agent.rcon?.dialect !== undefined) &&
+      own?.token !== true &&
+      (linuxGsmRconReachable(own) || own?.adminPassword === true)
+    ) {
+      const what =
+        agent.console === "rcon"
+          ? "gameServer.agent.console can't be rcon"
+          : `gameServer.agent.rcon with dialect ${agent.rcon?.dialect} can't run`;
+      throw new OpsCrewError(
+        "INVALID_INPUT",
+        `${what} for ${script} on Bitbucket: ${linuxGsmRconReachable(own) ? "the game's remote console answers on its public port" : "RCON's password also makes a player an admin in the game"}, and anyone allowed to start a pipeline there can replace the password for that run with one they know.`,
+        {
+          hint: "Set gameServer.agent.console to linuxgsm and remove gameServer.agent.rcon: console commands then reach the game without a password. In opscrew/declared.yaml the two are game.agent.console and game.agent.rcon.",
+        },
       );
     }
     if (agent.console !== "linuxgsm" && agent.console !== "rcon") {
@@ -675,7 +689,9 @@ function paramWords(name: string, param: GameControlParam): string {
  * `admin` lets the password do; and what ADR 0043's 2026-12-17 amendments widen. `undefined`
  * without `rcon.protocol`, `rcon.dialect` or `controls`.
  */
-export function gameAgentControlsLine(plan: Pick<DeployPlan, "gameServer">): string | undefined {
+export function gameAgentControlsLine(
+  plan: Pick<DeployPlan, "gameServer"> & Partial<Pick<DeployPlan, "cicd">>,
+): string | undefined {
   const agent = gameServerAgentOf(plan);
   const native = linuxGsmOf(plan) !== undefined;
   if (agent === undefined || !usesControls(agent, native)) return undefined;
@@ -698,7 +714,9 @@ export function gameAgentControlsLine(plan: Pick<DeployPlan, "gameServer">): str
       ? linuxGsmRconGame(linuxGsmOf(plan)?.serverScript)
       : undefined;
   if (own !== undefined && agent.rcon !== undefined) {
-    lines.push(linuxGsmRconLine(own, agent.rcon, agent.allowedActions));
+    const onGitHub = (plan.cicd?.provider ?? "github-actions") === "github-actions";
+    const secrets = onGitHub ? "GitHub's secrets" : "the Git host's deploy secrets";
+    lines.push(linuxGsmRconLine(own, agent.rcon, agent.allowedActions, secrets));
     if (agent.rcon.dialect === undefined) return lines.join(" ");
     const handlers = [...new Set(rconControls(agent).map((control) => control.handler))];
     const reads = handlers.includes("players.list") || handlers.includes("bans.list");
@@ -801,15 +819,17 @@ function linuxGsmRconLine(
   game: LinuxGsmRconGame,
   { port, passwordVar }: GameServerRcon,
   actions: readonly GameServerAction[],
+  secrets: string,
 ): string {
   const transport = linuxGsmRconTransport(game).toUpperCase();
   const files = game.writes.map(({ root, file }) =>
     root === "data" ? `serverfiles/${file}` : file,
   );
   const isPublic = game.port === "public";
+  const reachable = linuxGsmRconReachable(game);
   const loopback = game.writes.some((write) => write.address !== undefined);
   const cycle = actions.includes("stop") && actions.includes("start");
-  const issue = isPublic || (LINUXGSM_RCON_PROTOCOLS as readonly string[]).includes(game.protocol);
+  const issue = reachable || (LINUXGSM_RCON_PROTOCOLS as readonly string[]).includes(game.protocol);
   const intro = `RCON for console-command (ADR 0043, 2026-12-25 amendment, ${issue ? "#601" : "#600"}): ${game.protocol} over ${transport} on port ${port}. `;
   const counts =
     "A command counts as done only when the game answered it, the agent never sends one twice, and never falls back to the game's console.";
@@ -824,11 +844,11 @@ function linuxGsmRconLine(
       counts,
       "A token the game refuses isn't sent again until the game has started again or a deploy delivers another.",
       ...untried,
-      `What this widens: a leaked agent token can run any command of the game's console. The game's own token is in GitHub's secrets and in the deploy user's game-agent.env, and whoever holds it can run any function of that API from anywhere on the internet: console commands, new settings and passwords, loading or deleting saved games, and stopping the server. If it leaks, run server.InvalidateAPITokens in the game's console, which ends every token.`,
+      `What this widens: a leaked agent token can run any command of the game's console. The game's own token is in ${secrets} and in the deploy user's game-agent.env, and whoever holds it can run any function of that API from anywhere on the internet: console commands, new settings and passwords, loading or deleting saved games, and stopping the server. If it leaks, run server.InvalidateAPITokens in the game's console, which ends every token.`,
     ].join(" ");
   }
   return [
-    `${intro}OpsCrew turns it on with a password it generates${isPublic ? " (32 random letters and digits)" : ""}, writes only RCON's own settings in ${files.join(" and ")} in the game user's home folder, and takes them back when a later plan drops RCON.`,
+    `${intro}OpsCrew turns it on with a password it generates${reachable ? " (32 random letters and digits)" : ""}, writes only RCON's own settings in ${files.join(" and ")} in the game user's home folder, and takes them back when a later plan drops RCON.`,
     ...(isPublic
       ? [
           `The console listens on the game's own public port, ${port}/${transport}, which players reach from the internet, so no firewall rule can keep it private: anyone on the internet can try passwords there, and only the password protects it. OpsCrew allows this only for the games it lists by name.`,
@@ -841,7 +861,13 @@ function linuxGsmRconLine(
         }.`
       : "The game reads the settings when it next starts.",
     "The agent never restarts the game on its own.",
-    ...(isPublic
+    ...(game.alsoPublic === true
+      ? [
+          `The agent uses RCON over ${transport}, for which OpsCrew opens no port. But the game takes the same password over UDP on its own public port, ${port}/UDP, which players reach from the internet, so no firewall rule can keep the console private: anyone on the internet can try passwords there, and only the password protects it. OpsCrew allows this only for the games it lists by name.`,
+          "There the game takes the password readable in each command, so don't use it from another computer.",
+        ]
+      : []),
+    ...(reachable
       ? []
       : [
           loopback
@@ -880,8 +906,8 @@ function linuxGsmRconLine(
       : []),
     ...untried,
     refusedLine(game.token === true ? "token" : "password"),
-    isPublic
-      ? "What this widens: a leaked agent token can run any RCON command of the game, as it already can in the game's console, and with one of them it can set another RCON password, which works from anywhere on the internet until the game's next start. RCON's password is in that file, in GitHub's secrets and in the deploy user's game-agent.env, and whoever holds it can run any RCON command from anywhere on the internet: kick and ban players, change the map and the settings, run the game's other config files, and stop the game. Before each command the agent checks that the game's own user holds the port, but a program that takes it between the check and the command gets what the agent sends."
+    reachable
+      ? `What this widens: a leaked agent token can run any RCON command of the game, as it already can in the game's console, and with one of them it can set another RCON password, which works from anywhere on the internet until the game's next start. RCON's password is in that file, in ${secrets} and in the deploy user's game-agent.env, and whoever holds it can run any RCON command from anywhere on the internet: kick and ban players, change the map and the settings, run the game's other config files, and stop the game. Before each command the agent checks that the game's own user holds the port, but a program that takes it between the check and the command gets what the agent sends.`
       : "What this widens: a leaked agent token can run any RCON command of the game, as it already can in the game's console; RCON's password is in that file and in the deploy user's game-agent.env, and whoever holds it can run any RCON command from any program on the server; before each login the agent checks that the game's own user holds the port, but a program that takes it between the check and the login gets the password.",
   ].join(" ");
 }
@@ -1015,6 +1041,22 @@ export function gameAgentBoundsHash(plan: DeployPlan): string | undefined {
   return sha256Hex(file.content);
 }
 
+/** Off GitHub, where a native game's deploy takes its agent's address and token from (#637). */
+function nativeAgentPlaces(plan: DeployPlan): string {
+  const { provider } = plan.cicd;
+  if (linuxGsmOf(plan) === undefined || provider === "github-actions") return "";
+  const [url, token] = gameAgentVariables(plan);
+  const stored =
+    provider === "bitbucket-pipelines"
+      ? `the secured variable ${url} (the address, a space and the token) of the environment's deployment variables on Bitbucket`
+      : provider === "azure-pipelines"
+        ? `the variables ${url} and ${token} (secret) of the environment's variable group in Azure Pipelines`
+        : provider === "gitlab-ci"
+          ? `the project's CI/CD variables ${url} and ${token} (masked) on GitLab`
+          : `the repository's Actions variable ${url} and its Actions secret ${token}`;
+  return ` Each deploy takes the dashboard's address and the agent's token from ${stored}. You store them there; until then the agent waits.`;
+}
+
 /**
  * Plain-English standing-approval summary for host/provision plan prompts (ADR 0043 D1 & D7),
  * naming the approved actions, the exact bounds manifest SHA-256 digest, the typed config grants,
@@ -1041,7 +1083,8 @@ export function gameAgentApprovalNote(plan: DeployPlan): string | undefined {
     `on ${plan.app.name} (${environmentName(plan)}); root-owned bounds at ` +
     `${gameAgentHostBoundsPath(plan)} with SHA-256 ${hash} (any change to these bounds requires ` +
     `a new hash-approved host plan). ${typed === undefined ? "" : `${typed} `}${queryLine}` +
-    `${controls === undefined ? "" : `${controls} `}${gameServerBoundsDisclosure(plan)}`
+    `${controls === undefined ? "" : `${controls} `}${gameServerBoundsDisclosure(plan)}` +
+    nativeAgentPlaces(plan)
   );
 }
 
