@@ -36,7 +36,9 @@ const IDLE_PROGRAMS =
  * It asks tmux only as the game's user, whose server could have a client that is root write files or
  * run programs as root; without `gosu` or that user there is no answer, so the game counts as down.
  * A server that doesn't answer has 5 seconds, since Docker ends only the check's shell at its limit
- * and would leave the client there. And it does so only once `entrypoint-user.sh` runs, before which there is no session. In a new
+ * and would leave the client there.
+ *
+ * And it asks only once `entrypoint-user.sh` runs, before which there is no session. In a new
  * container the image's entrypoint first moves that user's home to `/data` with `usermod`, which
  * refuses, unseen, while it sees a process of the user: the game would then save in a home that goes
  * with the container. `usermod` sees one only with `CAP_SYS_PTRACE`, which OpsCrew gives no app; the
