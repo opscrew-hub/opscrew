@@ -17,6 +17,7 @@ import { gitPlatformByCicdProvider } from "@opscrew/git-platforms";
 import { engineLabel } from "@opscrew/iac-engine";
 import {
   AGENT_TOKEN_SECRET,
+  agentSecret,
   CHECK_PAUSED_VARIABLE,
   checkEnvironmentKey,
   deploySecretName,
@@ -46,7 +47,12 @@ import {
   type SecretPlace,
   secretsEnvironment,
 } from "../provision/secrets";
-import { platformScope, type SharedSecret, secretsOthersRead } from "../provision/shared-secrets";
+import {
+  composeHasAgent,
+  platformScope,
+  type SharedSecret,
+  secretsOthersRead,
+} from "../provision/shared-secrets";
 import { applyMarkerFile } from "../provision/takeover";
 import { planWhere } from "../runners/words";
 import {
@@ -251,11 +257,16 @@ async function leftOnPlatform(deps: PhaseDeps, plan: DeployPlan): Promise<Platfo
   const stored = await readSecretsRecord(deps);
   const record = fullPath === undefined || stored?.repo === fullPath ? stored : undefined;
   const repository = fullPath ?? record?.repo;
+  // The owner stored the dashboard's agent's token there; the last deploy's files say it is used.
+  const agent = (await composeHasAgent(deps.paths.root, plan))
+    ? [deploySecretName(plan, agentSecret(plan))]
+    : [];
+  const deploy =
+    record?.names ?? deploySecretNamesFor(plan).map((name) => deploySecretName(plan, name));
   const secrets =
-    record?.names ??
-    deploySecretNamesFor(plan)
-      .map((name) => deploySecretName(plan, name))
-      .sort();
+    record !== undefined && agent.length === 0
+      ? record.names
+      : [...new Set([...deploy, ...agent])].sort();
   const scope = record === undefined ? platformScope(plan) : record.environment;
   const shared = await secretsOthersRead(
     deps,

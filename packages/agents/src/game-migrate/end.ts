@@ -135,6 +135,7 @@ import {
   loadMigrationPlans,
   readDestinationPlan,
 } from "./plans";
+import { withRconVariable } from "./rcon-commands";
 import type { A2SBaselineResult } from "./refusals";
 import {
   buildGameMigrationStepParams,
@@ -1561,7 +1562,7 @@ async function reconstructSourcePlan(
   return {
     source: DeployPlanSchema.parse({
       ...destination,
-      app: restoredApp,
+      app: withRconVariable(restoredApp, recorded.from.agent),
       deploy:
         recorded.from.healthTimeoutSeconds !== undefined
           ? { ...baseDeploy, healthTimeoutSeconds: recorded.from.healthTimeoutSeconds }

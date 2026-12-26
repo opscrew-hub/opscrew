@@ -5,6 +5,7 @@
  * stores without being here fails `secret-names.test.ts`.
  */
 import {
+  AGENT_CONNECTION_VARIABLE,
   AGENT_TOKEN_SECRET,
   AGENT_URL_VARIABLE,
   CHECK_PAUSED_VARIABLE,
@@ -118,7 +119,7 @@ export const MANAGED_CLOUD_VARIABLES: Record<
 
 /**
  * The secrets each app's environment may have of its own, as the first app's prod names them. The
- * dashboard's two tokens and Bitbucket's one variable for the game agent are the owner's to store.
+ * dashboard's two tokens and Bitbucket's one variable for each agent are the owner's to store.
  */
 export const ENVIRONMENT_SECRETS: readonly string[] = [
   ...Object.values(DEPLOY_SECRETS),
@@ -140,6 +141,7 @@ export const ENVIRONMENT_SECRETS: readonly string[] = [
   UNLOCK_SSH_KEY_ENV_VAR,
   CHECK_SECRETS.server,
   AGENT_TOKEN_SECRET,
+  AGENT_CONNECTION_VARIABLE,
   GAME_AGENT_TOKEN_SECRET,
   GAME_AGENT_CONNECTION_VARIABLE,
   GAME_RCON_PASSWORD_SECRET,

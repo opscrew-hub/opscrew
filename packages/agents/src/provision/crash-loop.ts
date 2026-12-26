@@ -167,7 +167,7 @@ function refuseCrashLoop(issues: readonly string[]): void {
     "PHASE_PRECONDITION",
     `Cannot install the crash-loop rollback controller: ${issues.join(" ")} Nothing was changed.`,
     {
-      hint: "Fix what is named above, then run `opscrew provision` again. If you remove scaling.crashLoopRollback, run it before you commit the plan, so OpsCrew also removes a controller an earlier version installed.",
+      hint: "Fix what is named above, then run `opscrew provision` again. If you remove scaling.crashLoopRollback instead, that run also removes a controller an earlier version installed.",
     },
   );
 }
@@ -233,9 +233,9 @@ export async function committedHasCrashLoop(
 }
 
 /**
- * True when the controller may be on the server though the plan no longer asks for it: this
- * computer recorded its approved recipe, which a commit of the removal doesn't change, or the
- * committed plan still has it ({@link committedHasCrashLoop}).
+ * True when the controller may be on the server though the plan no longer asks for it, by what is
+ * here (`leftOnServer` asks the server): this computer recorded its approved recipe, which a commit
+ * of the removal doesn't change, or the committed plan still has it ({@link committedHasCrashLoop}).
  */
 export async function hadCrashLoopController(
   deps: Pick<PhaseDeps, "paths" | "runner">,

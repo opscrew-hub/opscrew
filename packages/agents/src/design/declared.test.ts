@@ -1145,6 +1145,39 @@ describe("runDesign with opscrew/declared.yaml (066 T6604)", () => {
       ).toEqual([]);
     });
 
+    it("designs a deployed Docker game with rcon.commands to native as a move game migrate takes (#666)", async () => {
+      const { deps, deployedDocker } = await setupCatalogDockerGame();
+      const source = DeployPlanSchema.parse({
+        ...deployedDocker,
+        app: {
+          ...deployedDocker.app,
+          env: [
+            ...deployedDocker.app.env,
+            { name: "RCON_PASSWORD", secret: true, source: "generated" },
+          ],
+        },
+        gameServer: {
+          ...deployedDocker.gameServer,
+          agent: {
+            ...CATALOG_DOCKER_AGENT,
+            rcon: { port: 27015, passwordVar: "RCON_PASSWORD", commands: true },
+          },
+        },
+      });
+      await writeArtifact("plan", deps.paths.files.plan, source);
+      const declared = await readFile(deps.paths.files.declared, "utf8");
+      await writeDeclared(
+        deps.paths.files.declared,
+        `${declared}game:\n  runtime: linuxgsm\n  linuxgsm: { serverScript: armarserver }\n`,
+      );
+
+      const { plan } = await runDesign(deps, { catalog: euCatalog() });
+      expect(plan.gameServer?.agent).not.toHaveProperty("rcon");
+      expect(plan.app.env.map((variable) => variable.name)).not.toContain("RCON_PASSWORD");
+      expect(deps.reporter.text()).toContain("Left out gameServer.agent.rcon.commands");
+      expect(evaluateGameMigrationPlanRefusals({ source, destination: plan })).toEqual([]);
+    });
+
     it("leaves a disabled agent worker untouched and refuses non-catalog enabled workers on an already-native plan (issue #632 re-review finding 2)", async () => {
       const { deps, deployedDocker } = await setupCatalogDockerGame();
       const baseAgent = deployedDocker.gameServer?.agent;

@@ -163,6 +163,15 @@ export function checkGameRconRuntime(
   ctx: z.core.$RefinementCtx,
   rconPath: readonly (string | number)[],
 ): void {
+  if (game.runtime === "linuxgsm" && game.console !== "rcon" && game.rcon?.commands === true) {
+    ctx.addIssue({
+      code: "custom",
+      path: [...rconPath, "commands"],
+      message:
+        'works only in Docker (runtime: "docker"): on bare metal, console: rcon sends console commands over RCON and returns the game\'s answer, for the games OpsCrew sets RCON up for. Remove commands',
+    });
+    return;
+  }
   const dialect = game.rcon?.dialect;
   const native = game.runtime === "linuxgsm";
   const nativeConsole = native && game.console === "rcon";
@@ -677,10 +686,21 @@ export const GameServerRconSchema = z
     protocol: GameRconProtocolSchema.optional(),
     /**
      * The game's command set, one of {@link GAME_RCON_DIALECTS} (spec FR-9101): needed for the
-     * moderation handlers, and for `rcon` without `console: rcon`. `protocol` must name the
-     * dialect's protocol. Read by the game agents through the bounds manifest.
+     * moderation handlers, and for `rcon` without `console: rcon` or `commands`. `protocol` must
+     * name the dialect's protocol. Read by the game agents through the bounds manifest.
      */
     dialect: GameRconDialectSchema.optional(),
+    /**
+     * With `console: linuxgsm` in Docker only (#666): `console-command` goes over RCON instead of
+     * the game's tmux session, so the reply carries the game's answer. It needs no dialect. Only
+     * `true` or left out. Read by the Docker game agent through the bounds manifest.
+     */
+    commands: z
+      .literal(true, {
+        error:
+          "must be true, or left out: true sends console commands over RCON and returns the game's answer",
+      })
+      .optional(),
   })
   .superRefine((rcon, ctx) => {
     if (rcon.dialect === undefined) return;
@@ -698,15 +718,32 @@ export type GameServerRcon = z.output<typeof GameServerRconSchema>;
 /**
  * Checks `rcon` against `console` (plan.md D1), for the plan's agent and the declared app's `game`:
  * `console: rcon` requires `rcon`; any other console takes `rcon` only with a dialect, for
- * controls. Runtime rules are {@link checkGameRuntime}'s.
+ * controls, or in Docker `console: linuxgsm` with `rcon.commands` (#666). Runtime rules are
+ * {@link checkGameRuntime}'s and {@link checkGameRconRuntime}'s.
  */
 export function checkGameRcon(
   game: {
+    readonly runtime?: GameServerRuntime | undefined;
     readonly console?: GameServerConsole | undefined;
     readonly rcon?: GameServerRcon | undefined;
   },
   ctx: z.core.$RefinementCtx,
 ): void {
+  if (game.rcon?.commands === true) {
+    // On bare metal without console: rcon, checkGameRconRuntime says that it is for Docker.
+    if (game.console === "linuxgsm" || (game.runtime === "linuxgsm" && game.console !== "rcon")) {
+      return;
+    }
+    ctx.addIssue({
+      code: "custom",
+      path: ["rcon", "commands"],
+      message:
+        game.console === "rcon"
+          ? "can't be set with console: rcon, which already sends console commands over RCON and returns the game's answer; remove commands"
+          : "works only with console: linuxgsm; set console: linuxgsm for a LinuxGSM image, or for another image with RCON set console: rcon and remove commands",
+    });
+    return;
+  }
   if (game.console === "rcon" && game.rcon === undefined) {
     ctx.addIssue({
       code: "custom",
@@ -3731,7 +3768,7 @@ export const GameServerAgentSchema = z
      * app's `game.console` replaces it in `opscrew/plan.yaml` when it has `gameServer.agent`.
      */
     console: GameServerConsoleSchema.optional(),
-    /** RCON's port and password variable: required with `console: rcon`; without it, only with a `dialect`. */
+    /** RCON's port and password variable: required with `console: rcon`; without it, only with a `dialect` or `commands`. */
     rcon: GameServerRconSchema.optional(),
     /**
      * Relative path of the live world folder inside `/game-data` (for example `"world"`). Required
