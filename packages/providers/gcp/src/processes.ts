@@ -330,6 +330,19 @@ def work(parts):
     return [part["name"] for part, image in good if looks_good(part, image)]
 
 
+def give(part, now, template, copies=0):
+    """Asks for a version of \`template\`. Google Cloud replaces a job as a whole: nothing of it may be left out."""
+    template.pop("revision", None)
+    if part["kind"] == "job":
+        template.update(taskCount=1, parallelism=1)
+        template["template"]["maxRetries"] = 0
+        ask(part["path"], {**now, "template": template})
+    elif part["kind"] == "web":
+        ask(part["path"], {"template": template}, "template")
+    else:
+        ask(part["path"], {"template": template, "scaling": {"manualInstanceCount": copies}}, "template,scaling")
+
+
 def stop(part, now):
     """Ends a worker that may never run twice, and waits until it is gone."""
     if now.get("scaling", {}).get("manualInstanceCount"):
@@ -385,12 +398,8 @@ def release(part):
     mark = {"name": "OPSCREW_DEPLOY", "value": f"{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}"}
     container = {"image": image, "args": part["args"], "resources": {"limits": part["limits"]}, "env": settings + extra + [mark]}
     template = now["template"]
-    template.pop("revision", None)
     template.get("template", template)["containers"] = [container]
-    if part["kind"] == "job":
-        ask(part["path"], {"template": template}, "template")
-    else:
-        ask(part["path"], {"template": template, "scaling": {"manualInstanceCount": part["count"]}}, "template,scaling")
+    give(part, now, template, part.get("count"))
 
 
 parts = json.loads(os.environ["PROCESSES"])
@@ -447,13 +456,9 @@ for part in sorted([web, *changed], key=order):
         print(f"The {what} goes back to {image}.")
         if part["single"]:
             stop(part, now)
-        before["template"].pop("revision", None)
-        change = {"template": before["template"]}
-        if part["kind"] == "worker":
-            # An earlier run may have left it stopped.
-            copies = before.get("scaling", {}).get("manualInstanceCount") or (0 if sample else part["count"])
-            change["scaling"] = {"manualInstanceCount": copies}
-        ask(part["path"], change, ",".join(change))
+        # An earlier run may have left a worker stopped.
+        copies = before.get("scaling", {}).get("manualInstanceCount") or (0 if sample else part.get("count"))
+        give(part, now, before["template"], copies)
         if sample:
             error(f"No version of {part['name']} ran before it", f"There is nothing to put back: the {what} does nothing until a deploy works.")
         else:

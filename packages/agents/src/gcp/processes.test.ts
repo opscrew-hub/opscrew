@@ -421,8 +421,10 @@ describe.skipIf(python === undefined)("a deploy of the workers and jobs on Cloud
     const beat = ["sh", "-c", "exec node b.js --at '${{ x }}' $HOME"];
     expect(there("beat")?.template.containers[0]?.args).toEqual(beat);
     expect(there("tick")?.template).toMatchObject({
-      taskCount: 1,
+      ...{ taskCount: 1, parallelism: 1 },
       template: {
+        // Google repeats a run that failed three times when nothing says otherwise.
+        ...{ maxRetries: 0, timeout: "300s", serviceAccount: "runtime" },
         containers: [{ image: "app:2", args: ["sh", "-c", "node t.js && node u.js"] }],
       },
     });
