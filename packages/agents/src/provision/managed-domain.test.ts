@@ -97,10 +97,12 @@ describe.each(SERVERS)("another domain for an app on a server of $id", (server) 
     const [type = "", , content = ""] = server.record.split(" ");
     s.fake.addRecord(s.zone, { type, name: OLD, content, comment: OPSCREW_MANAGED_COMMENT });
     await s.at(NEW);
+    // The fixture made the app without `opscrew provision`, which is what notes the domain.
+    const before = s.deps.reporter.text().length;
     await s.provision();
     await s.provision();
     expect(s.deletions()).toEqual([]);
-    const said = s.deps.reporter.text().split("doesn't know which domain");
+    const said = s.deps.reporter.text().slice(before).split("doesn't know which domain");
     expect(said).toHaveLength(2);
     expect(said[1]).toContain(content);
   });
