@@ -476,7 +476,8 @@ export function evaluatePlanRefusals(ctx: GameMigrationRefusalContext): GameMigr
       items.push(`release command (\`app.releaseCommand\`)`);
       nonRuntimeRemovals.push("remove `app.releaseCommand`");
     }
-    if (previewSeed !== undefined) {
+    // `null` says that previews get no seed.
+    if (typeof previewSeed === "string") {
       items.push(`preview seed (\`environment.previews.seed\`)`);
       nonRuntimeRemovals.push("remove `environment.previews.seed`");
     }

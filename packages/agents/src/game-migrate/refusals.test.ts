@@ -1162,6 +1162,17 @@ describe("game-migrate refusals (T9209, FR-9212, SC-9205)", () => {
       }),
     );
 
+    // `seed: null` says that previews get none, so there is nothing to refuse.
+    const { environment } = withPreviewSeed;
+    const noSeed = evaluatePlanRefusals({
+      source: pair.docker,
+      destination: {
+        ...withPreviewSeed,
+        environment: { ...environment, previews: { ...environment?.previews, seed: null } },
+      } as DeployPlan,
+    });
+    expect(noSeed.map(({ code }) => code)).not.toContain("native-image-processes");
+
     // Review finding 4: cron / releaseCommand / preview seed hint does NOT go in a circle —
     // following it (removing them while on Docker, provisioning so source no longer has them, then
     // switching to native) passes `evaluatePlanRefusals` cleanly!
