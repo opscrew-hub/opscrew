@@ -91,6 +91,7 @@ import {
   LINUXGSM_SYSTEMD_DIR,
   LINUXGSM_UNIT_HEADER,
 } from "./linuxgsm";
+import { STEAM_LOGIN_BEGIN } from "./linuxgsm-steam";
 import { NETWORK_DROP_IN, WIREGUARD_DIR } from "./network";
 import {
   NETWORK_FILTER_SCRIPT_PREFIX,
@@ -946,7 +947,15 @@ if [ -d ${LINUXGSM_ROOT_DIR} ] && [ ! -L ${LINUXGSM_ROOT_DIR} ]; then
   for dir in ${LINUXGSM_ROOT_DIR}/*; do
     [ -d "$dir" ] && [ ! -L "$dir" ] || continue
     app=\${dir##*/}
-    app_name "$app" && echo "$app home"
+    app_name "$app" && echo "$app home" || continue
+    # A Steam login OpsCrew wrote (#636), looked for as the game's user, whose files these are.
+    owner=$(stat -c '%U' "$dir")
+    [ "$owner" != root ] && [ "$owner" != UNKNOWN ] || continue
+    if runuser -u "$owner" -- timeout -k 2s 10s /bin/sh -c '[ ! -L "$1/lgsm" ] && [ ! -L "$1/lgsm/config-lgsm" ] && cd "$1/lgsm/config-lgsm" || exit 1
+for file in */secrets-*.cfg; do
+  [ ! -L "\${file%%/*}" ] && [ -f "$file" ] && [ ! -L "$file" ] && grep -Fxq -- "$2" "$file" && exit 0
+done
+exit 1' opscrew "$dir" '${STEAM_LOGIN_BEGIN}' </dev/null 2>/dev/null; then echo "$app steam"; fi
   done
 fi
 if [ -d ${LINUXGSM_ETC_DIR} ] && [ ! -L ${LINUXGSM_ETC_DIR} ]; then
