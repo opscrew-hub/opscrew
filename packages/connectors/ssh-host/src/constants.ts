@@ -124,6 +124,13 @@ export const APT_LOG = "/var/log/opscrew/apt.log";
 /** Docker Engine 28.0.0 keeps ports published on 127.0.0.1 unreachable from the local network. */
 export const MIN_DOCKER_MAJOR = 28;
 
+/**
+ * Docker Engine 29.4.2 stops 32-bit programs in containers, SteamCMD among them, from using the
+ * network; 29.4.3 is the first version that doesn't, and closes CVE-2026-31431 as 29.4.2 does (#653).
+ */
+export const DOCKER_WITHOUT_32BIT = "29.4.2";
+export const DOCKER_32BIT_FIXED = "29.4.3";
+
 /** Packages OpsCrew installs from Docker's apt repository. */
 export const DOCKER_PACKAGES =
   "docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin";

@@ -456,6 +456,16 @@ describe.skipIf(!findExecutable("git"))("app values MCP tools (#175)", () => {
     expect(textOf(secretRefused)).toContain("npx opscrew values set STRIPE_SECRET_KEY");
     expect(textOf(secretRefused)).not.toContain(LEAKED_KEY);
 
+    // Refuses a game's Steam login (#636) without echoing it.
+    const steamRefused = await h.call("opscrew_values_set", {
+      values: { OPSCREW_GAME_STEAM_PASSWORD: LEAKED_KEY },
+    });
+    expect(steamRefused.isError).toBe(true);
+    expect(textOf(steamRefused)).toContain(
+      "npx opscrew values set OPSCREW_GAME_STEAM_PASSWORD` in your own terminal",
+    );
+    expect(textOf(steamRefused)).not.toContain(LEAKED_KEY);
+
     // Refuses undeclared key with plain value without polluting the shared session redactor.
     const undeclaredPlain = await h.call("opscrew_values_set", {
       values: { UNDECLARED_VAR: "off" },

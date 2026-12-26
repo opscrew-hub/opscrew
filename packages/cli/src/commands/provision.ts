@@ -23,6 +23,7 @@ import {
   type ReplaceableToken,
   type RunProvisionOptions,
   readSavedPlanChanges,
+  requireSteamLogin,
   restText,
   runProvision,
   type SavedPlanKind,
@@ -975,6 +976,11 @@ async function serverLostCommand(ctx: CliContext, flags: InfraFlags): Promise<vo
           clock,
         ),
     });
+    const moves = (plan: DeployPlan) =>
+      moveInProgress(plan) !== undefined || plan.cloudflareMove !== undefined;
+    // The run that follows in a terminal refuses without it (#636): so before the server is forgotten.
+    const before = await readArtifact("plan", deps.paths.files.plan);
+    if (ctx.isInteractive && !moves(before)) await requireSteamLogin(deps, before);
     const { provision, retarget } = servicesOf(ctx);
     await giveUpExtraServer(deps, {
       name,
@@ -983,7 +989,7 @@ async function serverLostCommand(ctx: CliContext, flags: InfraFlags): Promise<vo
       services: { ...provision, ...retarget },
     });
     const plan = await readArtifact("plan", deps.paths.files.plan);
-    const moving = moveInProgress(plan) !== undefined || plan.cloudflareMove !== undefined;
+    const moving = moves(plan);
     goesOn = ctx.isInteractive && !moving;
     if (goesOn) return;
     printNextSteps(ctx, [
