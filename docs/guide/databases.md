@@ -142,8 +142,20 @@ container of your app has it.
 
 Snapshots, restores, rollbacks, the restore drill and [moves](retarget.md) keep the owners and
 the grants, those on the database itself too, so `app_runtime` works after each of them as before.
-They don't keep settings made with `ALTER DATABASE … SET` or `ALTER ROLE … IN DATABASE … SET`, nor a
-connection limit on the database: make those again afterwards.
+
+They also keep the settings `app_owner` and `app_runtime` may make themselves, with `ALTER DATABASE app
+SET …` or `ALTER ROLE … IN DATABASE app SET …`, such as a time zone or a `search_path`, and the
+database's connection limit. OpsCrew names what it left out, never a setting's value:
+
+- **a setting only a superuser may make**, such as `session_replication_role`, or a name of your own like
+  `app.tenant`. Make it again as the superuser `app`;
+- **a setting of a login you made yourself**, and that login's rights on the database when it isn't
+  there. Create the login, then make them again;
+- **a connection limit of 0**, which would keep your app out.
+
+A restore and a move show this in your terminal, and a rollback in its workflow's log. A drill doesn't:
+its copy is removed afterwards. The rebuild that [adds `vector`](#add-vector-to-an-existing-database) refuses a
+database with such settings or other logins before it starts.
 
 ### Tables your migrations create
 
@@ -230,14 +242,17 @@ already restored says whose they were, so you hand them back yourself, once:
 
 If the app also made schemas, functions or types itself, hand those back too, with `ALTER SCHEMA`,
 `ALTER ROUTINE` and `ALTER TYPE … OWNER TO app_runtime`. `\df+ pgboss.*` and `\dT+ pgboss.*` list a
-schema's functions and types with their owners. 
+schema's functions and types with their owners.
+
 The same restores also lost the rights given on the database itself, such as
 `GRANT TEMPORARY ON DATABASE app TO app_runtime`, and nothing in the database says which there were.
-Look for `ON DATABASE` in your migrations and run those statements again, `REVOKE` too.
+Look for `ON DATABASE` in your migrations and run those statements again, `REVOKE` too. They lost the
+settings made with `ALTER DATABASE app SET …` and `ALTER ROLE … IN DATABASE app SET …` as well: run
+those again too.
 
-A snapshot taken before the first such restore still has the right owners and these rights, whichever
-version took it. Restoring it with a later version brings both back without these steps, but also
-the data of that day.
+A snapshot taken before the first such restore still has the right owners, rights and settings,
+whichever version took it. Restoring it with a later version brings them back without these steps, but
+also the data of that day.
 
 ### PostgreSQL 15 or later
 
