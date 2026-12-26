@@ -136,7 +136,7 @@ export async function rotateHostDatabase(
   plan: DeployPlan,
   options: { engine?: IacEngine } = {},
 ): Promise<CloudRotation> {
-  const plugin = await loadAwsPlugin(deps, {});
+  const plugin = await cloudOfPlan(plan).plugin(deps);
   const { database } = managedAppServices(plugin, plan.target);
   if (database === undefined) throw noDatabase(plan);
   await requireManagedDatabase(deps, plan, { database }, await appFacts(deps));
