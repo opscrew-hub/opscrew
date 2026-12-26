@@ -1260,4 +1260,109 @@ describe("game-migrate refusals (T9209, FR-9212, SC-9205)", () => {
       }),
     );
   });
+
+  it("refuses with switch-merged when the deploy branch already merged a runtime switch (both directions), and gives the way out in same-runtime without gameRuntime (#632)", async () => {
+    const pair = await designGamePlanPair("armarserver");
+
+    // 1. Docker -> native merged before migrating (`deployment.gameRuntime: "docker"`,
+    //    `gameServer.runtime: "linuxgsm"` on both deploy branch and working copy).
+    const mergedToNative = DeployPlanSchema.parse({
+      ...pair.native,
+      deployment: { ...pair.native.deployment, gameRuntime: "docker" },
+    });
+    const toNativeRefusals = evaluatePlanRefusals({
+      source: mergedToNative,
+      destination: mergedToNative,
+    });
+    expect(toNativeRefusals.map((r) => r.code)).toContain("switch-merged");
+    expect(toNativeRefusals.map((r) => r.code)).not.toContain("same-runtime");
+    const toNativeSwitch = toNativeRefusals.find((r) => r.code === "switch-merged");
+    expect(toNativeSwitch?.message).toMatch(/linuxgsm.*docker/i);
+    expect(toNativeSwitch?.hint).toMatch(
+      /game\.runtime:\s*docker.*opscrew design.*merge.*linuxgsm.*opscrew game migrate.*before merging/i,
+    );
+
+    // 2. Native -> Docker merged before migrating (`deployment.gameRuntime: "linuxgsm"`,
+    //    `gameServer.runtime: "docker"` on both deploy branch and working copy).
+    const mergedToDocker = DeployPlanSchema.parse({
+      ...pair.docker,
+      deployment: { ...pair.docker.deployment, gameRuntime: "linuxgsm" },
+    });
+    const toDockerRefusals = evaluatePlanRefusals({
+      source: mergedToDocker,
+      destination: mergedToDocker,
+      dockerfileExists: true,
+    });
+    expect(toDockerRefusals.map((r) => r.code)).toContain("switch-merged");
+    expect(toDockerRefusals.map((r) => r.code)).not.toContain("same-runtime");
+    const toDockerSwitch = toDockerRefusals.find((r) => r.code === "switch-merged");
+    expect(toDockerSwitch?.message).toMatch(/docker.*linuxgsm/i);
+    expect(toDockerSwitch?.hint).toMatch(
+      /game\.runtime:\s*linuxgsm.*opscrew design.*merge.*docker.*opscrew game migrate.*before merging/i,
+    );
+
+    // 3. Even if the working copy was switched back without merging yet, the merged deploy
+    //    branch still refuses with `switch-merged` (never guesses the old source settings and
+    //    does not emit spurious `extra-plan-changes`).
+    const localRevertedRefusals = evaluatePlanRefusals({
+      source: mergedToNative,
+      destination: pair.docker,
+      dockerfileExists: true,
+    });
+    expect(localRevertedRefusals.map((r) => r.code)).toContain("switch-merged");
+    expect(localRevertedRefusals.map((r) => r.code)).not.toContain("extra-plan-changes");
+
+    // 4. Plan without `deployment.gameRuntime` (0.2.17) gets `same-runtime` with the way-out
+    //    instructions in its hint (both Docker-Docker and native-native).
+    const legacyDocker = DeployPlanSchema.parse({
+      ...pair.docker,
+      deployment: { ...pair.docker.deployment, gameRuntime: undefined },
+    });
+    const legacyNative = DeployPlanSchema.parse({
+      ...pair.native,
+      deployment: { ...pair.native.deployment, gameRuntime: undefined },
+    });
+    for (const [plan, backRuntime] of [
+      [legacyDocker, "linuxgsm"],
+      [legacyNative, "docker"],
+    ] as const) {
+      const legacyRefusals = evaluatePlanRefusals({
+        source: plan,
+        destination: plan,
+        dockerfileExists: true,
+      });
+      expect(legacyRefusals.map((r) => r.code)).toContain("same-runtime");
+      expect(legacyRefusals.map((r) => r.code)).not.toContain("switch-merged");
+      const same = legacyRefusals.find((r) => r.code === "same-runtime");
+      expect(same?.hint).toMatch(
+        new RegExp(
+          `already merged.*game\\.runtime:\\s*${backRuntime}.*opscrew design.*merge.*opscrew game migrate.*before merging`,
+          "i",
+        ),
+      );
+    }
+
+    // 5. Normal unmerged switch WITH `deployment.gameRuntime` matching `source` passes in both directions.
+    const deployedDocker = DeployPlanSchema.parse({
+      ...pair.docker,
+      deployment: { ...pair.docker.deployment, gameRuntime: "docker" },
+    });
+    const deployedNative = DeployPlanSchema.parse({
+      ...pair.native,
+      deployment: { ...pair.native.deployment, gameRuntime: "linuxgsm" },
+    });
+    expect(
+      evaluatePlanRefusals({
+        source: deployedDocker,
+        destination: pair.native,
+      }),
+    ).toEqual([]);
+    expect(
+      evaluatePlanRefusals({
+        source: deployedNative,
+        destination: pair.docker,
+        dockerfileExists: true,
+      }),
+    ).toEqual([]);
+  });
 });
