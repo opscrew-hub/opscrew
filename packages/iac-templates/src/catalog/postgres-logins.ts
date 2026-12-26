@@ -468,6 +468,23 @@ const RUNTIME_SCHEMAS = `'^[0-9]+; [0-9]+ [0-9]+ SCHEMA .*${RUNTIME_ENTRY}'`;
 /** The app's schemas the runtime login doesn't own. */
 const OTHERS_SCHEMAS = `FROM pg_namespace n WHERE n.nspowner <> '${RUNTIME}'::regrole AND ${APP_SCHEMA}`;
 
+/** Those schemas for {@link CREATE_IN}: the OID and the name, line breaks as in the dump's list. */
+const NAMED_SCHEMAS = [
+  "SET search_path = pg_catalog;",
+  `SELECT n.oid || ' ' || translate(n.nspname, E'\\r\\n', '  ') ${OTHERS_SCHEMAS};`,
+];
+
+/**
+ * The OIDs of those schemas that a table-of-contents line of the runtime login's names, for psql's
+ * `create_in`, or 0 for none. Nothing in such a line says where the schema's name ends, so another
+ * schema named like a part of it counts too.
+ */
+const CREATE_IN = [
+  `awk 'FILENAME == ARGV[1] { at = index($0, " "); names[substr($0, 1, at - 1)] = " " substr($0, at + 1) " "; next }`,
+  `/${RUNTIME_ENTRY}/ { for (oid in names) if (index($0, names[oid])) { found = found "," oid; delete names[oid] } }`,
+  `END { print found == "" ? 0 : substr(found, 2) }' "$d/schema-names" "$d/toc"`,
+].join("\n");
+
 /** The owner login made a member of the runtime login, so it may take its role. */
 const LEND_MEMBERSHIP = [
   "SET LOCAL client_min_messages = warning;",
@@ -487,7 +504,9 @@ const LEND = [
   `ALTER ROLE ${OWNER} INHERIT;`,
   ...LEND_MEMBERSHIP,
   `GRANT CREATE ON DATABASE ${DATABASE} TO ${RUNTIME};`,
-  `SELECT format('GRANT USAGE, CREATE ON SCHEMA %I TO ${RUNTIME}', n.nspname) ${OTHERS_SCHEMAS}`,
+  `SELECT format('GRANT USAGE ON SCHEMA %I TO ${RUNTIME}', n.nspname) ${OTHERS_SCHEMAS}`,
+  "UNION ALL",
+  `SELECT format('GRANT CREATE ON SCHEMA %I TO ${RUNTIME}', n.nspname) ${OTHERS_SCHEMAS} AND n.oid IN (:create_in)`,
   "\\gexec",
 ];
 
@@ -719,7 +738,13 @@ export function loginsLoad(o: LoginsLoad): string {
   ];
   // From here on a failure takes back what the load lent, so it is no part of `steps`.
   const lent = [
-    ifOwn(piped(transaction(LEND), DATABASE, host)),
+    ifOwn(
+      [
+        `${piped(NAMED_SCHEMAS, DATABASE, host, " -At")} > "$d/schema-names"`,
+        `${CREATE_IN} > "$d/create-in"`,
+        piped(transaction(LEND), DATABASE, host, ` -v create_in="$(cat "$d/create-in")"`),
+      ].join(" && "),
+    ),
     piped(
       transaction([
         ...OWNERS,
