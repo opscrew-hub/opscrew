@@ -348,6 +348,12 @@ these variables:
 | `OPSCREW_RELEASE_FILES` | A folder with the script and its files at their paths in the repository, such as `$OPSCREW_RELEASE_FILES/config/mods.txt`. The script can't write there, and the folder goes when it ends. |
 | `HOME`, `USER`, `SHELL`, `PATH`, `LANG` | The game's folder, `gamesrv-<app>`, `/bin/bash`, `/usr/local/bin:/usr/bin:/bin` and `C.UTF-8`. |
 
+For a [game whose files need a Steam login](#games-whose-files-need-a-steam-login), the script may read that login,
+because it runs as the game's user: DayZ and Arma 3, for example, get their Workshop items only with an account that
+owns the game. The login is in `$OPSCREW_GAME_HOME/lgsm/config-lgsm/$OPSCREW_GAME_SCRIPT/secrets-$OPSCREW_GAME_SCRIPT.cfg`,
+as the shell variables `steamuser` and `steampass`, and SteamCMD keeps the sign-in of `opscrew game steam-guard`
+in the same home folder. That file's place and its two names stay as they are. Never print the password.
+
 Exit with 0 when the game may start. With any other code the game doesn't start. Leave out 124 and 137, which
 stand for the time limit, and 126 and 127, which the server uses when it can't run the script at all. The script has
 30 minutes, then it is stopped. Keep downloads in the game's folder and go on where the last run stopped, so that a slow
