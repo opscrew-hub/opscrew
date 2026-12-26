@@ -15,7 +15,7 @@ import {
   writeArtifact,
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
-import { boundHostAdapter, recordServerAddress } from "../shared";
+import { boundHostAdapter, readServerAddresses, recordServerAddress } from "../shared";
 import {
   createProject,
   createTestPhaseDeps,
@@ -33,6 +33,7 @@ import {
 } from "../testing";
 import { noOtherApps } from "../testing/other-apps";
 import { crashLoopConfirmPhrase } from "./crash-loop";
+import { followingPlans } from "./more-plans";
 import { runProvision, unfinished } from "./run";
 import type { ProvisionServices } from "./types";
 
@@ -181,6 +182,45 @@ describe.skipIf(!findExecutable("git"))("provision --plan-only on a created serv
     expect(servers.servers[SERVER_IPV4]).toEqual(freshTuning());
   });
 
+  it("treats a server its plan replaces as one that isn't there yet, and names what follows", async () => {
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      snapshots: { schedule: { every: "daily", keep: 2 }, drills: { schedule: "weekly" } },
+      tuning: [{ setting: "vm.swappiness", value: 10 }],
+      scaling: {
+        crashLoopRollback: {
+          app: base.app.name,
+          environment: "prod",
+          restartThreshold: 4,
+          observationWindowSeconds: 420,
+          previousReleaseSource: "recorded-digest",
+        },
+      },
+    });
+    const s = await deployed(plan);
+    s.engine.scenario.changes = [
+      {
+        address: "module.server.hcloud_server.this",
+        type: "hcloud_server",
+        name: "this",
+        provider: "registry.opentofu.org/hetznercloud/hcloud",
+        action: "replace",
+      },
+    ];
+    const planned = await runProvision(s.deps, { services: s.services, planOnly: true });
+    expect(planned.planHash).toBeDefined();
+    expect(followingPlans(planned)).toEqual([
+      { plan: "the host plan for the restore drills", certain: true },
+      { plan: "the crash-loop controller's host plan", certain: true },
+      { plan: "the host plan that tunes the server", certain: true },
+    ]);
+    // Nothing of the server that goes is planned.
+    expect(planned.serverHostPlanHashes).toBeUndefined();
+    expect(s.ran.filter((text) => text.includes("crash-loop.inspect"))).toEqual([]);
+    // Its address stays on record until the plan is applied.
+    expect((await readServerAddresses(s.deps.paths)).deployment?.ipv4).toBe(SERVER_IPV4);
+  });
+
   it("writes down where tuning may be before it tunes, so a cut run is taken back later (106)", async () => {
     const s = await deployed(
       DeployPlanSchema.parse({ ...base, tuning: [{ setting: "vm.swappiness", value: 10 }] }),
@@ -236,7 +276,7 @@ describe.skipIf(!findExecutable("git"))("provision --plan-only on a created serv
       },
     };
     const planned = await runProvision(s.deps, { services: shared, planOnly: true });
-    expect(planned.later?.join("\n")).toMatch(
+    expect(planned.later?.map(({ why }) => why).join("\n")).toMatch(
       /The crash-loop controller's host plan can't be made yet: [\s\S]*blog/,
     );
   });
@@ -251,7 +291,10 @@ describe("what a plan-only run says is unfinished", () => {
         move: { service: "db", from: "app", to: "data", step, copy: "dump" },
       }) as DeployPlan;
     expect(unfinished(moving("started"), "provision")).toEqual([
-      "The move of db to another server isn't finished.",
+      {
+        plan: "the switch of db to another server",
+        why: "The move of db to another server isn't finished.",
+      },
     ]);
     expect(unfinished(moving("switched"), "provision")).toEqual([]);
     expect(unfinished(plan, "provision")).toEqual([]);

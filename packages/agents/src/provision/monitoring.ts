@@ -89,6 +89,7 @@ import {
   monitoringValues,
 } from "./secrets";
 import { type ServerHostPlansInput, serverForNetwork } from "./servers";
+import type { PlanToCome } from "./types";
 
 /** What {@link monitoringHostPlans} needs: the servers as provision prepared them. */
 export type MonitoringHostPlansInput = Pick<
@@ -204,11 +205,12 @@ export async function monitoringHostPlans(
   const kept = await monitoringValues(deps);
   if (monitoring === undefined && kept === undefined) return [];
   if (input.planOnly && !(await serversKnown(deps, plan, input))) {
-    follows(
-      deps,
-      input.later,
-      "The monitoring's host plans follow once every server exists: they need each server's address and what it runs. Applying the plans above shows them and asks for their approval.",
-    );
+    follows(deps, input.later, {
+      plan: "the monitoring's host plans",
+      // Turned off, it only has to go from a server that stays.
+      ...(monitoring === undefined ? { when: "if something of it is left on a server" } : {}),
+      why: "The monitoring's host plans follow once every server exists: they need each server's address and what it runs. Applying the plans above shows them and asks for their approval.",
+    });
     return [];
   }
   const servers: Reached[] = [];
@@ -497,6 +499,11 @@ export function shouldRemoveMonitoringAlloy(
   return ours && dests?.includes("monitoring") === true;
 }
 
+/** Says what waits for the next run; with `planOnly` it is kept for the run's result too. */
+function leftForNextRun({ deps, input }: Run, plan: PlanToCome): void {
+  follows(deps, input.planOnly ? input.later : undefined, plan);
+}
+
 /**
  * What monitoring no longer needs, in reverse of its setup: with monitoring off, Alloy back to
  * Grafana Cloud alone (else removed) where it sends to the stack; the stack and its data on a
@@ -542,9 +549,10 @@ async function removals(run: Run): Promise<Change[]> {
     else waiting.push(`${postgres.name} on ${serverWords(server.name)}`);
   }
   if (waiting.length > 0) {
-    deps.reporter.info(
-      `OpsCrew removes its monitoring login from ${listText(waiting)} at the next \`${input.command}\`, once the app runs there again; until then this computer ${kept.postgresPassword === undefined ? "remembers that the login is there, to remove it then" : "keeps the login's password"}.`,
-    );
+    leftForNextRun(run, {
+      plan: `the host plan that removes the monitoring's login from ${listText(waiting)}`,
+      why: `OpsCrew removes its monitoring login from ${listText(waiting)} at the next \`${input.command}\`, once the app runs there again; until then this computer ${kept.postgresPassword === undefined ? "remembers that the login is there, to remove it then" : "keeps the login's password"}.`,
+    });
   }
   changes.push({
     local: () =>
@@ -818,9 +826,11 @@ async function setup(
   const waiting = servers.filter((server) => !started.includes(server));
   if (waiting.length > 0) {
     const networks = [...new Set(waiting.flatMap((server) => missingNetworks(plan, server)))];
-    deps.reporter.info(
-      `OpsCrew sets up Grafana Alloy on ${listText(waiting.map((s) => serverWords(s.name)))} at the next \`${input.command}\`, once a deploy has started the app there: Alloy joins Docker networks the deploy creates (${listText(networks)}).`,
-    );
+    const where = listText(waiting.map((s) => serverWords(s.name)));
+    leftForNextRun(run, {
+      plan: `the monitoring's host plan for Grafana Alloy on ${where}`,
+      why: `OpsCrew sets up Grafana Alloy on ${where} at the next \`${input.command}\`, once a deploy has started the app there: Alloy joins Docker networks the deploy creates (${listText(networks)}).`,
+    });
   }
   const { postgresPassword } = needs;
   const grants: Change[] = [];

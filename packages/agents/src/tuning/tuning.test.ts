@@ -7,6 +7,7 @@ import {
   type TuningEntry,
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import type { LaterPlan } from "../provision/types";
 import { APP_HOST, DATA_HOST, type SplitWorld, splitWorld } from "../status/__fixtures__/split";
 import { FakeTunedServers, freshTuning, type ScriptedApprovalHandler } from "../testing";
 import {
@@ -39,7 +40,7 @@ async function world(options: Parameters<typeof splitWorld>[0] = {}) {
       apply: servers.apply,
     },
   };
-  const run = (plan: DeployPlan, more: { planOnly?: boolean; later?: string[] } = {}) =>
+  const run = (plan: DeployPlan, more: { planOnly?: boolean; later?: LaterPlan[] } = {}) =>
     tuneCreatedServers(w.deps, {
       plan,
       services,
@@ -138,7 +139,7 @@ describe("tuning a server OpsCrew created", () => {
 
   it("says that the plan for a server that doesn't exist yet follows", async () => {
     const w = await world();
-    const later: string[] = [];
+    const later: LaterPlan[] = [];
     const base = {
       ...w.plan,
       servers: w.plan.servers?.map((server) => ({ ...server, name: "data" })),
@@ -146,7 +147,12 @@ describe("tuning a server OpsCrew created", () => {
     const { updateServerAddresses } = await import("../shared/server-record");
     await updateServerAddresses(w.deps.paths, ({ deployment: _gone, ...rest }) => rest);
     expect(await w.run(withTuning(base, [SWAPPINESS]), { planOnly: true, later })).toEqual([]);
-    expect(later).toEqual([expect.stringContaining("The host plan that tunes server app follows")]);
+    expect(later).toEqual([
+      {
+        plan: "the host plan that tunes server app",
+        why: expect.stringContaining("The host plan that tunes server app follows"),
+      },
+    ]);
   });
 });
 

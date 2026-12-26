@@ -69,6 +69,7 @@ import {
   setCreatedVariables,
   withCurrentAddress,
 } from "./created";
+import { followingPlans } from "./more-plans";
 import { applyOwnHostPlan, ownEngineEnv, ownTarget, prepareOwnServer } from "./own";
 import { planAndApply } from "./plan-apply";
 import { runProvision } from "./run";
@@ -916,6 +917,15 @@ describe.skipIf(!findExecutable("git"))("runProvision for a created own server",
     expect(text.lastIndexOf(summary)).toBeGreaterThan(text.lastIndexOf("Waiting for SSH"));
   });
 
+  it("says with --plan-only that the new server's host plan follows, which has an approval of its own", async () => {
+    const p = await provisionWorld();
+    const planned = await runProvision(p.deps, { services: p.services, planOnly: true });
+    expect(p.engine.applies).toEqual([]);
+    expect(followingPlans(planned)).toEqual([
+      { plan: "the host plan for the new server", certain: true },
+    ]);
+  });
+
   it("stops before any key is made when the creator has the app's server and no state is here (#663)", async () => {
     const p = await provisionWorld();
     p.servers.push(CREATED_VM);
@@ -1347,6 +1357,18 @@ describe("ordered host-plan server variables and two-plan image resolution (ovhc
         resolveServerImageId,
       },
     };
+
+    // Shown alone first: the plan that installs the ordered server and its host plan follow.
+    const shown = await runProvision(w.deps, { services, planOnly: true });
+    expect(followingPlans(shown)).toEqual([
+      {
+        plan: "the infrastructure plan that installs the new server with your SSH key",
+        certain: true,
+      },
+      { plan: "the host plan for the new server", certain: true },
+    ]);
+    engine.plans.length = 0;
+    events.length = 0;
 
     // Run 1: Plan 1 applies with empty image_id, then resolveServerImageId throws HTTP 429 (B1).
     await expect(runProvision(w.deps, { services, hostKey: ED25519_FINGERPRINT })).rejects.toThrow(

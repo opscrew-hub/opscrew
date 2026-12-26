@@ -15,7 +15,11 @@ change runs as two short dispatches:
 1. **Plan run (`opscrew --report opscrew-report.json <command> --plan-only`):** computes every plan, runs policy
    checks, mutates nothing, and writes a versioned, redacted `report.json` (`schemaVersion: 1`)
    with `status: "needs-approval"`, each plan's SHA-256 `planHash`, cost delta, policy results, and
-   whether a typed confirmation name is required (`needsConfirm`, `confirmPhrase`).
+   whether a typed confirmation name is required (`needsConfirm`, `confirmPhrase`). When a further
+   plan can only be made once these are applied, `provision --plan-only` ends with
+   `More plans follow after this one: <which>.`, or `More plans may follow after this one: <which>.`
+   when it needs an approval only in the case named, and the report lists them in `morePlans`.
+   A plan it couldn't check, say because the server didn't answer, counts as one that may follow.
 2. **Apply run (`opscrew --report opscrew-report.json <command> --approve <hash>` [and `--confirm <name>`]):**
    applies only what was approved, and refuses with `PLAN_HASH_MISMATCH` otherwise.
    - **Infrastructure (OpenTofu or Terraform):** it applies the plan file that the plan run saved in

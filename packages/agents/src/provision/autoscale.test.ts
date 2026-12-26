@@ -34,6 +34,7 @@ import {
   requireDeployWorkflowSupportsAutoscale,
   requireValidAutoscaleInstall,
 } from "./autoscale";
+import type { LaterPlan } from "./types";
 
 const PUB_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestCopyControlKey opscrew-copy-control:shop";
 const PUB_KEY_SHA = copyControlPublicKeySha256(PUB_KEY);
@@ -480,7 +481,7 @@ describe("autoscale controller provision approval, isolation, and design disclos
       },
     };
     const show = async () => {
-      const later: string[] = [];
+      const later: LaterPlan[] = [];
       const outcomes = await applyAutoscaleController(deps, {
         plan,
         planOnly: true,
@@ -504,9 +505,14 @@ describe("autoscale controller provision approval, isolation, and design disclos
 
     const missing = await show();
     expect(missing.steps).toEqual([]);
-    expect(missing.later.join()).toContain(
-      "The autoscaling controller's host plans follow once its SSH key is on the app's server",
-    );
+    expect(missing.later).toEqual([
+      {
+        plan: "the autoscaling controller's host plans",
+        why: expect.stringContaining(
+          "The autoscaling controller's host plans follow once its SSH key is on the app's server",
+        ),
+      },
+    ]);
     key = `${PUB_KEY}\n`;
     expect(await show()).toEqual({ later: [], steps: ["copy-control", "autoscale"] });
     expect(ran.filter((text) => /ssh-keygen|opscrew-host: \S*apply/.test(text))).toEqual([]);
