@@ -220,11 +220,16 @@ export async function readLogs(
       { hint: "`opscrew status` shows what runs. A part starts with the app's next deploy." },
     );
   }
+  const warnings = new Set<string>();
   const read = await Promise.all(
     containers.map(async (container) =>
-      (await place.read(container, { tail, ...(since === undefined ? {} : { since }) })).sort(
-        byTime,
-      ),
+      (
+        await place.read(container, {
+          tail,
+          ...(since === undefined ? {} : { since }),
+          onWarning: (warning) => warnings.add(deps.redactor.redact(warning)),
+        })
+      ).sort(byTime),
     ),
   );
   const past = read.flat().sort(byTime).slice(-tail);
@@ -233,21 +238,37 @@ export async function readLogs(
   const elsewhere = createdCopies(plan).some((copy) => copy.services.includes(part.service))
     ? createdCopiesLeftOut(plan, "These lines leave out")
     : undefined;
-  const note = [...from, part.note, elsewhere].filter((text) => text !== undefined).join(" ");
+  const note = [...from, part.note, elsewhere, ...warnings]
+    .filter((text) => text !== undefined)
+    .join(" ");
   const first = deps.redactor.redact(
-    firstLine(past[0]?.time, options.since, note === "" ? undefined : note),
+    firstLine(past[0]?.time, options.since, note === "" ? undefined : note, place.kept),
   );
   if (options.follow !== true) return logRead(first, masked(past));
   // Each container goes on after the last line read of it, so no line shows twice.
+  const warned = new Set<string>(warnings);
+  const onFollowWarning = (warning: string) => {
+    const safe = deps.redactor.redact(warning);
+    if (warned.has(safe)) return;
+    warned.add(safe);
+    deps.reporter.warn(safe);
+  };
   const follow = async (push: (line: LogLine) => void, signal: AbortSignal) => {
     await Promise.all(
       containers.map((container, index) => {
-        const last = read[index]?.at(-1);
+        const initial = read[index];
+        const last = initial?.at(-1);
         const after = last === undefined ? since : sinceAfter(last.time);
         const mask = lineMasker(deps.redactor.redact);
         return place.follow(
           container,
-          { tail, ...(after === undefined ? {} : { since: after }) },
+          {
+            tail,
+            ...(after === undefined ? {} : { since: after }),
+            ...(since === undefined ? {} : { minSince: since }),
+            ...(initial === undefined ? {} : { initial }),
+            onWarning: onFollowWarning,
+          },
           (raw) => push(mask(line(raw))),
           signal,
         );

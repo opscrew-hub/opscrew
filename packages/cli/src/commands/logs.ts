@@ -82,7 +82,7 @@ export function register(program: Command, ctx: CliContext): void {
     )
     .option(
       "--service <name>",
-      "The part whose lines to show: app (the default), a worker, a cron job or a service by its name, cron, or edge (the proxy in front of the app)",
+      "The part whose lines to show: app (the default), a worker, a cron job or a service by its name, cron, edge (the proxy in front of the app), or on a Docker Swarm also release and <service>-init",
     )
     .option("--since <duration>", "Only lines of the last 30s, 15m, 2h or 3d")
     .option("--tail <lines>", "How many of the latest lines to show (default 200)");
