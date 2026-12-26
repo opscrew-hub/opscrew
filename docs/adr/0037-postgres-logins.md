@@ -80,7 +80,7 @@ object. Its PostgreSQL design reviewed as sound, but:
     - as `app_owner`, everything else. What the dump lists as `app_runtime`'s goes back to it: right
       after `pg_restore` makes each object, it gives it its owner, in the same transaction. For
       that, the superuser lends the two logins rights for the load only: `app_owner` is a member of
-      `app_runtime`, and `app_runtime` may create in the app's schemas. Everything else is
+      `app_runtime`, and `app_runtime` may create in the schemas where it has objects. Everything else is
       `app_owner`'s (`--no-owner`), also from a dump made before the switch, and so is a table the
       superuser made by hand (#620);
     - as the superuser, the rows of the extensions' own tables (`pg_extension_config_dump`, such as
@@ -97,6 +97,11 @@ object. Its PostgreSQL design reviewed as sound, but:
     only a superuser may set, so OpsCrew keeps no list of its own. What it refuses, and what belongs
     to a login the load can't log in as, is left out, and the user is told the setting's name, never
     its value. The load goes on.
+  - **The rights of other logins on the database** are given one by one, so a login that isn't there
+    costs only its own.
+  - **A load that was cut off** (its container stopped) leaves `app_owner` a member of `app_runtime`.
+    The next deploy's setup then says to run the restore again. It puts nothing right itself: the
+    data may be half loaded.
   - **The drill** uses placeholder passwords.
   - **Moves** work with both logins.
   - **What can't load:** a dump with objects only a superuser may create (operator classes and

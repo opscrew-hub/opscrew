@@ -114,21 +114,22 @@ No step runs the app's code as the superuser: a CHECK, a domain or a trigger can
 8. what the dump holds of the database itself, which `pg_restore` gives only with `--create`: it
    writes it as text, and only the statements of these three kinds that start and end outside quotes
    run, with nobody else connected:
-   - **its rights:** `GRANT` and `REVOKE … ON DATABASE app`, as `app`;
+   - **its rights:** `GRANT` and `REVOKE … ON DATABASE app`, as `app`, those of other logins one by one;
    - **its settings,** each alone, on the `postgres` database: `ALTER DATABASE app SET` and `ALTER
      ROLE app_owner IN DATABASE app SET` as `app_owner`, `ALTER ROLE app_runtime IN DATABASE app
      SET` by `app_owner` after `SET ROLE app_runtime` (a member of it for that time only). Never as
-     the superuser, so PostgreSQL refuses what only a superuser may set;
+     the superuser, so PostgreSQL refuses what only a superuser may set. Each session first gets the
+     dump's own `client_encoding` and `standard_conforming_strings`;
    - **its connection limit,** last, which lets the app in: the dump's, but no limit for one of 0.
 
 **When the dump has objects of `app_runtime`'s** (#620), step 5 keeps the owners the dump names, and
 each object gets its owner in the transaction that makes it:
 
-- **Lent before step 5, by `app`:** `app_owner` becomes a member of `app_runtime` with `INHERIT`,
-  `app_runtime` gets `CREATE` on the database and `USAGE, CREATE` on the app's other schemas, and
-  `PUBLIC` loses `CONNECT`. The rights are taken back after step 5, and the membership at the end or
+- **Lent before step 5, by `app`:** `PUBLIC` loses `CONNECT` first. Then `app_owner` becomes a member
+  of `app_runtime` with `INHERIT`, and `app_runtime` gets `CREATE` on the database, `USAGE` on the
+  app's other schemas and `CREATE` on those where the dump lists objects of its own. The rights are taken back after step 5, and the membership at the end or
   when the load fails. One that a killed load left is taken back by the next load that makes the
-  logins.
+  logins. The setup refuses it with a message that says to run the restore again.
 - **An object of any other login's** (a table the superuser made by hand) goes to `app_owner`. Step 5
   is then several transactions, cut where the owners change, in the dump's order.
 - **The materialized views** are filled after step 7, once their owner has its rights again.
@@ -136,7 +137,7 @@ each object gets its owner in the transaction that makes it:
 **What can't be given back** (step 8) is left out with one line on stderr that starts `OpsCrew left
 out of the database in PostgreSQL <service>:`, and the load still ends well: a right or a setting of
 another login that isn't there, a setting PostgreSQL refuses, a limit of 0. The line names the
-setting, never its value. A restore, a move and a rollback show it.
+setting, never its value. A restore, a move, a rollback and a rebuild show it.
 
 ## Provision's texts
 
