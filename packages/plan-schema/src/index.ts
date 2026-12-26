@@ -299,6 +299,7 @@ export {
   ServiceVariablesSchema,
   serviceVariableNames,
 } from "./service-variables";
+export { type SingleWebRefusal, SingleWebSchema, singleWebRefusal } from "./single-web";
 export { type StorageServer, StorageServerSchema } from "./storage-server";
 export {
   hasLocalStorage,

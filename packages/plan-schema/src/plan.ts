@@ -103,6 +103,7 @@ import { PYTHON_BUILD_FIELDS, pythonBuildIssues } from "./python-runtime";
 import { RUBY_BUILD_FIELDS, rubyBuildIssues } from "./ruby-runtime";
 import { RunnerLabelsSchema } from "./runner-labels";
 import { checkServiceVariablesUnique, serviceVariableEntries } from "./service-variables";
+import { checkSingleWeb, SingleWebSchema } from "./single-web";
 import { StorageServerSchema } from "./storage-server";
 import { hasLocalStorage, storageDirsOverlap, storageVolumesOf } from "./storage-volumes";
 import { TuningSchema, tuningIssues } from "./tuning";
@@ -3191,6 +3192,11 @@ const DeployPlanFieldsSchema = z.strictObject({
      */
     healthCheck: HealthCheckSchema.optional(),
     /**
+     * The web process must never run twice (#623). Requires `deploy.strategy: "recreate"`, and no
+     * `app.servers`, autoscaling or canary. Absent: it may.
+     */
+    single: SingleWebSchema.optional(),
+    /**
      * Extra public TCP/UDP ports exposed on the server outside the web edge (067), such as mail
      * ports (25/465/587/993) or game server ports. Requires `deploy.strategy: "recreate"`.
      */
@@ -3789,6 +3795,7 @@ const DeployPlanObjectSchema = DeployPlanFieldsSchema.superRefine((plan, ctx) =>
   checkHome(plan, ctx);
   checkHealthCheck(plan, ctx);
   checkPublicPorts(plan, ctx);
+  checkSingleWeb(plan, ctx);
   checkSharedPorts(plan, ctx);
   checkSharedWeb(plan, ctx);
   checkCompanions(plan, ctx);

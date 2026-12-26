@@ -45,7 +45,7 @@ import { cloudMoveOf, runCloudMove } from "./managed";
 import { type MoveSession, moveBase, moveOf, openSession, warnUnusedApproval } from "./session";
 import { cloudProviders, placeWords, sideWords } from "./sides";
 import { runSiteMove } from "./site";
-import { nativeServersNoMove, siteServerNoMove, startMove } from "./start";
+import { nativeServersNoMove, singleWebNoMove, siteServerNoMove, startMove } from "./start";
 import { deployStep, prepareStep, renameStep } from "./steps";
 import { startStoppedApp } from "./stopped-app";
 import { completeSwitch, manualRecords, switchStep } from "./switch";
@@ -394,7 +394,11 @@ export async function runRetarget(
     }
     // To a cloud's managed services in steps of its own, beside the old side (feature 104).
     const cloud = await cloudMoveOf(deps, plan, options.to);
-    if (cloud !== undefined) return runCloudMove(deps, plan, cloud, options);
+    if (cloud !== undefined) {
+      // Its trial there runs beside the old side.
+      if (plan.retarget === undefined && plan.app.single !== undefined) throw singleWebNoMove(plan);
+      return runCloudMove(deps, plan, cloud, options);
+    }
     const session =
       plan.retarget === undefined
         ? await startMove(deps, plan, options)

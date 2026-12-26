@@ -8,7 +8,12 @@
 import type { ManagedCloudRelease } from "@opscrew/contracts";
 import { listText, OpsCrewError } from "@opscrew/core";
 import { detectPhpNeeds } from "@opscrew/detect";
-import { OCTANE_SERVERS, phpRuntimeEnvironment, phpRuntimeOf } from "@opscrew/iac-templates";
+import {
+  appStopGraceSeconds,
+  OCTANE_SERVERS,
+  phpRuntimeEnvironment,
+  phpRuntimeOf,
+} from "@opscrew/iac-templates";
 import {
   type AppBuild,
   type AwsComputeKind,
@@ -554,7 +559,13 @@ export function managedRenderInputs(plan: DeployPlan): {
   release?: ManagedCloudRelease;
 } {
   const appEnv = managedAppEnv(plan);
-  const stopGraceSeconds = managedStopGraceSeconds(plan);
+  const stopGraceSeconds =
+    managedStopGraceSeconds(plan) ??
+    (plan.app.single === true &&
+    ((plan.target.provider === "azure" && plan.target.compute === "vm-compose") ||
+      (plan.target.provider === "gcp" && plan.target.compute === "compute-engine"))
+      ? appStopGraceSeconds(plan)
+      : undefined);
   return {
     ...(Object.keys(appEnv).length === 0 ? {} : { appEnv }),
     ...(stopGraceSeconds === undefined ? {} : { stopGraceSeconds }),

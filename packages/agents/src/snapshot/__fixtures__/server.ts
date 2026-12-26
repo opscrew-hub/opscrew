@@ -23,7 +23,8 @@ export const SH_AVAILABLE = spawnSync("sh", ["-c", "exit 0"]).status === 0;
  * and, with `offsite.copied`, marks the snapshot `offsite.done`. `restore` needs its one-time approval, which it keeps as `approval.<id>` and removes,
  * names its copy from just before (`saved 20261107T120000Z`, or `saved.id`'s id, unless `restore.nosaved`), then says
  * what it did: `restore-<id>.exit` with `restore-<id>.stderr` makes the restore of that id fail,
- * `restore.exit` with `restore.stderr` every restore. On the app's server (no file `extra`), a
+ * `restore.exit` with `restore.stderr` every restore, and one that ends well prints `restore.notes`
+ * on stderr first. On the app's server (no file `extra`), a
  * restore that ends without `hold`'s marker (`.snapshots/.held`) starts the app, which it logs as
  * `app started`, as the real script lets the requests through then. `hold` leaves the marker, empty
  * whatever it said, as versions before 0.2.18 do, and `resume` removes it; they fail with `hold.exit` and `resume.exit`. `drill` (the script has
@@ -49,6 +50,7 @@ case "$1" in
     code=0; if [ -f "$f.exit" ]; then code="$(cat "$f.exit")"; fi
     if [ "$code" != 5 ] && [ ! -f extra ] && [ ! -f .snapshots/.held ]; then echo "app started" >> calls.log; fi
     if [ "$code" != 0 ]; then cat "$f.stderr" >&2; exit "$code"; fi
+    if [ -f restore.notes ]; then cat restore.notes >&2; fi
     echo "OpsCrew restored the snapshot $2. The data from just before the restore is the snapshot $saved." >&2 ;;
   drill)
     if [ ! -f .drill-snapshot ]; then echo "A drill needs its one-time approval here." >&2; exit 1; fi

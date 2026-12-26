@@ -195,6 +195,7 @@ export const AZURE_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
       ...(input.healthPath === undefined ? {} : { healthPath: input.healthPath }),
       ...(input.secretNames === undefined ? {} : { secretNames: input.secretNames }),
       ...(input.appEnv === undefined ? {} : { appEnv: input.appEnv }),
+      ...(input.stopGraceSeconds === undefined ? {} : { stopGraceSeconds: input.stopGraceSeconds }),
       ...(input.processes === undefined ? {} : { processes: input.processes }),
       ...(input.workers === undefined ? {} : { workers: input.workers }),
       ...(input.jobs === undefined ? {} : { jobs: input.jobs }),
