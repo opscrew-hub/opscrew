@@ -1366,7 +1366,7 @@ describe("the bounds and the script", () => {
     expect(start({ ...bounds, console: "linuxgsm" })).toThrow("Invalid game data");
   });
 
-  it("fits the host step's 512 KiB, parses, and never names the console's helper", () => {
+  it("fits the host step's 768 KiB, parses, and never names the console's helper", () => {
     const plan = planOf("cs2server", { rcon: 27015 });
     const agentPart = plan.gameServer?.agent;
     const full = DeployPlanSchema.parse({
@@ -1391,7 +1391,7 @@ describe("the bounds and the script", () => {
       },
     });
     const script = renderNativeGameAgentScript(full);
-    expect(Buffer.byteLength(script)).toBeLessThan(524288);
+    expect(Buffer.byteLength(script)).toBeLessThan(786432);
     expect(script).not.toContain("opscrew-linuxgsm-send-");
     const file = join(dir, "full.mjs");
     writeFileSync(file, script);
@@ -1468,5 +1468,90 @@ describe("the bounds and the script", () => {
     for (const script of Object.keys(LINUXGSM_RCON_GAMES)) {
       expect(note(script)).toContain("hasn't tried this game's RCON on a live server yet");
     }
+  });
+});
+
+describe("bare-metal dialect helpers (findings 8, 9, 10, 11)", () => {
+  it("allows rcon-banlist with bans.remove granted alone (without bans.list) and reads > 64 KiB banned-players.json (findings 8, 11)", async () => {
+    const plan = DeployPlanSchema.parse({
+      ...noWebProcessPlan({ provider: "own" }),
+      gameServer: {
+        runtime: "linuxgsm",
+        linuxgsm: { serverScript: "mcserver" },
+        agent: {
+          enabled: true,
+          console: "rcon",
+          allowedActions: ["status", "restart", "world-backup"],
+          worldDir: "world",
+          backupLimits: { dir: "copies", minFreeDiskMb: 100, maxCount: 1 },
+          rcon: {
+            port: 25575,
+            passwordVar: "RCON_PASSWORD",
+            protocol: "source",
+            dialect: "minecraft-java",
+          },
+          controls: [{ id: "bans.remove", version: 1, handler: "bans.remove" }],
+        },
+      },
+    });
+    const mod = await load(plan, "mc-unban-only.mjs");
+    const bounds = JSON.parse(boundsOf(plan));
+    const f = home("mcserver");
+    // 500 ban entries (> 64 KiB, well under 1 MiB) to verify no 64 KiB truncation.
+    const bigBans = JSON.stringify(
+      Array.from({ length: 500 }, (_, i) => ({
+        uuid: `550e8400-e29b-41d4-a716-${String(i + 1).padStart(12, "0")}`,
+        name: `Banned_${i + 1}`,
+        created: "2026-12-26 10:00:00 +0000",
+        source: "Rcon",
+        expires: "forever",
+        reason: "Banned by an operator.",
+      })),
+    );
+    expect(Buffer.byteLength(bigBans, "utf8")).toBeGreaterThan(65_536);
+    writeFileSync(join(f.data, "banned-players.json"), bigBans);
+
+    const res = mod.runData(f.env, bounds, "--data", { action: "rcon-banlist" });
+    expect(res).toEqual({ ok: true, text: bigBans });
+
+    // Refuses rcon-banlist when neither bans.list nor bans.remove is granted.
+    const noBanBounds = {
+      ...bounds,
+      controls: [{ id: "players.list", version: 1, handler: "players.list" }],
+    };
+    expect(() => mod.runData(f.env, noBanBounds, "--data", { action: "rcon-banlist" })).toThrow();
+
+    // The agent script passes a 2 MiB maxBuffer for rcon-banlist so 1 MiB files aren't cut at 64 KiB.
+    const script = renderNativeGameAgentScript(plan);
+    expect(script).toContain('dataHelper({ action: "rcon-banlist" }, 5000, 2 * 1024 * 1024)');
+  });
+
+  it("masks only known secrets before dialect parsing so key: x / key=1 names parse and are redacted afterwards (findings 9, 10)", () => {
+    const rustPlan = DeployPlanSchema.parse({
+      ...noWebProcessPlan({ provider: "own" }),
+      gameServer: {
+        runtime: "linuxgsm",
+        linuxgsm: { serverScript: "rustserver" },
+        agent: {
+          enabled: true,
+          console: "rcon",
+          allowedActions: ["status", "restart", "world-backup"],
+          worldDir: "world",
+          backupLimits: { dir: "copies", minFreeDiskMb: 100, maxCount: 1 },
+          rcon: {
+            port: 28016,
+            passwordVar: "RCON_PASSWORD",
+            protocol: "webrcon",
+            dialect: "rust",
+          },
+          controls: [{ id: "players.list", version: 1, handler: "players.list" }],
+        },
+      },
+    });
+    const script = renderNativeGameAgentScript(rustPlan);
+    // dialectAdapter raises Rust's WebRCON answer cap above 16 KiB and masks only known passwords/tokens.
+    expect(script).toContain('const maxAnswerBytes = protocol === "webrcon" ? 131072 : 65536;');
+    expect(script).not.toContain("const mask = (text) => redact(text, current?.token);");
+    expect(script).toContain("redact: (text) => redact(text, current?.token)");
   });
 });

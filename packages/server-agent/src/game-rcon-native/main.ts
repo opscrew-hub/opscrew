@@ -9,13 +9,18 @@ import { createSocket } from "node:dgram";
 import { request } from "node:https";
 import { connect } from "node:net";
 import { maskedAnswer, withoutParts } from "./answer";
-import { type ConsoleResult, runSourceCommand } from "./console";
-import { DATAGRAM_PROTOCOLS, type DatagramProtocol, runDatagramCommand } from "./datagram";
+import { type ConsoleResult, runSourceCommand, SOURCE_CONSOLE_LIMITS } from "./console";
+import {
+  DATAGRAM_LIMITS,
+  DATAGRAM_PROTOCOLS,
+  type DatagramProtocol,
+  runDatagramCommand,
+} from "./datagram";
 import { runHttpsCommand } from "./https";
 import { rconEndpoint } from "./listeners";
 import { gameLog, setRconFiles } from "./settings";
 import { runTelnetCommand } from "./telnet";
-import { runWebCommand, type WebOptions } from "./web";
+import { runWebCommand, WEB_LIMITS, type WebOptions } from "./web";
 
 interface ConsoleOptions {
   readonly protocol: string;
@@ -23,22 +28,33 @@ interface ConsoleOptions {
   readonly port: number;
   readonly zeroId?: boolean;
   readonly mask: (text: string) => string;
+  readonly maxAnswerBytes?: number;
   readonly WebSocket?: WebOptions["WebSocket"];
 }
 
 function run(o: ConsoleOptions, command: string, password: string): Promise<ConsoleResult> {
-  const { protocol, host, port, mask } = o;
+  const { protocol, host, port, mask, maxAnswerBytes } = o;
   if ((DATAGRAM_PROTOCOLS as readonly string[]).includes(protocol)) {
+    const limits =
+      maxAnswerBytes === undefined ? DATAGRAM_LIMITS : { ...DATAGRAM_LIMITS, maxAnswerBytes };
     return runDatagramCommand(
       protocol as DatagramProtocol,
-      { createSocket, host, port, mask },
+      { createSocket, host, port, mask, limits },
       command,
       password,
     );
   }
   if (protocol === "source") {
     const zeroId = o.zeroId === true;
-    return runSourceCommand({ connectTcp: connect, host, port, zeroId, mask }, command, password);
+    const limits =
+      maxAnswerBytes === undefined
+        ? SOURCE_CONSOLE_LIMITS
+        : { ...SOURCE_CONSOLE_LIMITS, maxAnswerBytes };
+    return runSourceCommand(
+      { connectTcp: connect, host, port, zeroId, mask, limits },
+      command,
+      password,
+    );
   }
   if (protocol === "telnet") {
     return runTelnetCommand({ connectTcp: connect, host, port, mask }, command, password);
@@ -48,7 +64,8 @@ function run(o: ConsoleOptions, command: string, password: string): Promise<Cons
   }
   if (protocol === "webrcon" && o.WebSocket !== undefined) {
     const { WebSocket } = o;
-    return runWebCommand({ WebSocket, host, port, mask }, command, password);
+    const limits = maxAnswerBytes === undefined ? WEB_LIMITS : { ...WEB_LIMITS, maxAnswerBytes };
+    return runWebCommand({ WebSocket, host, port, mask, limits }, command, password);
   }
   throw new Error("No client for this protocol.");
 }

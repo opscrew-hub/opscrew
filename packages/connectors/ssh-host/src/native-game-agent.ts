@@ -70,17 +70,94 @@ const typedConfigSchema = z.strictObject({
 });
 
 /**
- * RCON and the controls of version 3 bounds (feature 091). The plan's schema checked them and the
- * agent checks them again. The game's config file is a fixed name of its LinuxGSM server.
+ * RCON formats, protocols and dialect facts mirrored from `@opscrew/plan-schema`
+ * (`LINUXGSM_RCON_FORMATS`, `GAME_RCON_PROTOCOLS`, `LINUXGSM_RCON_PROTOCOLS`, `GAME_RCON_DIALECTS`),
+ * which this package doesn't import. `packages/agents/src/provision/game-rcon-parity.test.ts`
+ * verifies exact parity with `plan-schema`.
  */
-const dialectRconSchema = z.strictObject({
-  port: z.int().min(1).max(65535),
-  passwordVar: z.string().min(1),
-  protocol: z.literal("bercon"),
-  dialect: z.literal("arma-reforger"),
-  configFile: z.literal("armarserver_config.json"),
-  permission: z.enum(["monitor", "admin"]),
-});
+export const NATIVE_RCON_FORMATS = [
+  "cvars",
+  "ini",
+  "properties",
+  "keyvalue",
+  "json",
+  "packed",
+  "battleye",
+  "linuxgsm",
+  "xml",
+] as const;
+
+export const NATIVE_RCON_PROTOCOLS = [
+  "source",
+  "bercon",
+  "goldsrc",
+  "quake",
+  "quakeworld",
+  "darkplaces",
+  "webrcon",
+  "telnet",
+  "satisfactory",
+] as const;
+
+export const NATIVE_RCON_DIALECTS = {
+  "arma-reforger": { protocol: "bercon", configFile: "armarserver_config.json" },
+  "minecraft-java": { protocol: "source" },
+  quake3: { protocol: "quake" },
+  rtcw: { protocol: "quake" },
+  "enemy-territory": { protocol: "quake" },
+  quake2: { protocol: "quake" },
+  quakeworld: { protocol: "quakeworld" },
+  cod4x: { protocol: "source" },
+  rust: { protocol: "webrcon" },
+} as const satisfies Readonly<
+  Record<
+    string,
+    {
+      readonly protocol: (typeof NATIVE_RCON_PROTOCOLS)[number];
+      readonly configFile?: string;
+    }
+  >
+>;
+
+type NativeRconDialectId = keyof typeof NATIVE_RCON_DIALECTS;
+const NATIVE_RCON_DIALECT_IDS = Object.keys(NATIVE_RCON_DIALECTS) as [
+  NativeRconDialectId,
+  ...NativeRconDialectId[],
+];
+const CONFIG_FILE_DIALECT_IDS = Object.entries(NATIVE_RCON_DIALECTS)
+  .filter(([, spec]) => "configFile" in spec && spec.configFile !== undefined)
+  .map(([id]) => id) as [NativeRconDialectId, ...NativeRconDialectId[]];
+
+/**
+ * RCON and the controls of version 3 bounds (feature 091). The plan's schema checked them and the
+ * agent checks them again. Each dialect's protocol and config file come from {@link NATIVE_RCON_DIALECTS}.
+ */
+const dialectRconSchema = z
+  .strictObject({
+    port: z.int().min(1).max(65535),
+    passwordVar: z.string().min(1),
+    protocol: z.enum(NATIVE_RCON_PROTOCOLS),
+    dialect: z.enum(CONFIG_FILE_DIALECT_IDS),
+    configFile: z.string().min(1),
+    permission: z.enum(["monitor", "admin"]),
+  })
+  .superRefine((rcon, ctx) => {
+    const spec = NATIVE_RCON_DIALECTS[rcon.dialect];
+    if (rcon.protocol !== spec.protocol) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["protocol"],
+        message: `must be ${spec.protocol} for dialect ${rcon.dialect}`,
+      });
+    }
+    if (!("configFile" in spec) || rcon.configFile !== spec.configFile) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["configFile"],
+        message: `must match dialect ${rcon.dialect}'s config file`,
+      });
+    }
+  });
 
 /**
  * The files with RCON's settings of a game OpsCrew sets RCON up for (#600), as plan-schema's
@@ -102,17 +179,7 @@ const rconFiles = {
           .regex(
             /^(?:[A-Za-z0-9_][A-Za-z0-9._-]*\/)*[A-Za-z0-9_][A-Za-z0-9._-]*\.(?:cfg|config|eco|ini|properties|xml)$/,
           ),
-        format: z.enum([
-          "cvars",
-          "ini",
-          "properties",
-          "keyvalue",
-          "json",
-          "packed",
-          "battleye",
-          "linuxgsm",
-          "xml",
-        ]),
+        format: z.enum(NATIVE_RCON_FORMATS),
         password: pointer.optional(),
         port: pointer.optional(),
         defaultPort: z.int().min(1).max(65535).optional(),
@@ -144,22 +211,25 @@ const rconFilesSchema = z
     message: "must name a file, except for a game whose console takes a token",
     path: ["writes"],
   });
-const consoleRconSchema = z.strictObject({
-  port: z.int().min(1).max(65535),
-  passwordVar: z.string().min(1),
-  protocol: z.enum([
-    "source",
-    "bercon",
-    "goldsrc",
-    "quake",
-    "quakeworld",
-    "darkplaces",
-    "webrcon",
-    "telnet",
-    "satisfactory",
-  ]),
-  game: rconFilesSchema,
-});
+const consoleRconSchema = z
+  .strictObject({
+    port: z.int().min(1).max(65535),
+    passwordVar: z.string().min(1),
+    protocol: z.enum(NATIVE_RCON_PROTOCOLS),
+    dialect: z.enum(NATIVE_RCON_DIALECT_IDS).optional(),
+    game: rconFilesSchema,
+  })
+  .superRefine((rcon, ctx) => {
+    if (rcon.dialect === undefined) return;
+    const spec = NATIVE_RCON_DIALECTS[rcon.dialect];
+    if (rcon.protocol !== spec.protocol) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["protocol"],
+        message: `must be ${spec.protocol} for dialect ${rcon.dialect}`,
+      });
+    }
+  });
 /** Either of the two, by its settings files, so that a refusal names the field that doesn't fit. */
 const rconSchema = z.unknown().transform((value, ctx) => {
   const files = value !== null && typeof value === "object" && "game" in value;
@@ -253,7 +323,15 @@ const boundsSchema = z
       });
     }
     const overRcon = bounds.rcon !== undefined && "game" in bounds.rcon;
-    if ((bounds.console === "rcon") !== overRcon) {
+    const dialectFiles =
+      overRcon &&
+      bounds.rcon !== undefined &&
+      "dialect" in bounds.rcon &&
+      bounds.rcon.dialect !== undefined;
+    if (
+      (bounds.console === "rcon" && !overRcon) ||
+      (bounds.console !== "rcon" && overRcon && !dialectFiles)
+    ) {
       ctx.addIssue({
         code: "custom",
         path: ["console"],
@@ -482,10 +560,11 @@ exit "$rc"
 }
 
 /**
- * The longest agent script: with typed config grants, controls, RCON and the query it is over
- * 300 KiB. It must fit, with the bounds, the update helper's 1 MiB runtime folder.
+ * The longest agent script: with typed config grants, controls, LinuxGSM RCON, all moderation
+ * dialects and the query it is over 540 KiB. It must fit, with the 64 KiB bounds, inside the
+ * update helper's 1 MiB runtime folder.
  */
-const MAX_SCRIPT_CHARACTERS = 524288;
+const MAX_SCRIPT_CHARACTERS = 786432;
 
 function content(app: string, serverScript: string, agent: DesiredNativeAgent) {
   AppNameSchema.parse(app);
