@@ -210,6 +210,7 @@ import {
   readyNewServer,
   recordOwnServer,
   recordServerAddress,
+  requireDashboardPart,
   requireGitRepo,
   type ServerAddress,
   sameRenderedCopy,
@@ -366,7 +367,9 @@ import { setupThirdPartyEdge } from "./edge-origin-token";
 import { dataEncryptionStep, refuseDataVolumeDeletion } from "./encryption-step";
 import { applyCloudGameAgent, committedHasGameAgent } from "./game-agent";
 import {
+  checkOwnRunner,
   platformEnvironmentName,
+  prepareFirstRecoveryKey,
   publishPlatformDeployment,
   registryLoginSecrets,
   removeGitHubWorkflow,
@@ -490,7 +493,7 @@ import {
   stagePostgres,
 } from "./postgres-rebuild-stage";
 import { promotionNotRecorded, publishPromotionDuringMove } from "./promotion";
-import { type RecoveryCopy, requireDeployCheckout } from "./publish";
+import { pinnedAddressNote, type RecoveryCopy, requireDeployCheckout } from "./publish";
 import { workflowPushPaths } from "./push-paths";
 import {
   committedTfvars,
@@ -1208,6 +1211,10 @@ async function provisionFlow(
           ...(services.gitPlatform !== undefined ? { client: services.gitPlatform } : {}),
           mayRefuse: refusable,
         });
+  if (gitPlatform !== undefined) {
+    await requireDashboardPart(root, plan);
+    await checkOwnRunner(deps, gitPlatform, plan);
+  }
   const github: GitHubSetup | undefined =
     gitPlatform === undefined ? await setupGitHub(deps, git, services) : undefined;
   const repoCoords =
@@ -1323,6 +1330,20 @@ async function provisionFlow(
     recovery: options.recovery,
     ...(options.rotateStorageKey === true ? { rotate: true } : {}),
   });
+  // Off GitHub, a run that has to make the recovery copy's first key can keep it and the copy, or
+  // stops here: what it creates would be lost with its runner.
+  const firstKey =
+    gitPlatform === undefined
+      ? undefined
+      : await prepareFirstRecoveryKey(deps, {
+          git,
+          setup: gitPlatform,
+          plan,
+          push: options.push !== false,
+          recovery,
+          planOnly: options.planOnly === true && (options.approveHashes ?? []).length === 0,
+          phase,
+        });
   // The app's own additions to its site, checked before any change (FR-1443) against the site
   // this run means to deploy.
   const cloudflareIntended = originTlsHostnames(plan);
@@ -1981,11 +2002,14 @@ async function provisionFlow(
     deps,
     root,
     approveHash === undefined ? files : files.filter((f) => f.kind !== "infra"),
-    cloudflareApplied.length === 0
-      ? {}
-      : {
-          refused: `OpsCrew applied the Cloudflare changes you approved (${cloudflareApplied.join("; ")}); it wrote no files and created nothing else. Run \`${command}\` again to finish.`,
-        },
+    {
+      note: pinnedAddressNote(plan),
+      ...(cloudflareApplied.length === 0
+        ? {}
+        : {
+            refused: `OpsCrew applied the Cloudflare changes you approved (${cloudflareApplied.join("; ")}); it wrote no files and created nothing else. Run \`${command}\` again to finish.`,
+          }),
+    },
   );
   // Another environment's previews on this server hold its edge in their recipe (spec.md US9).
   const staleEdge = await staleSharedEdge(deps.paths, plan, files);
@@ -2532,6 +2556,7 @@ async function provisionFlow(
     /** Why something may be left although no plan of this run waits. */
     const unplanned: Unplanned = { later: [], notChecked: [] };
     const { later, notChecked } = unplanned;
+    if (firstKey?.waits !== undefined) follows(deps, later, firstKey.waits);
     /** The host plan of the app's server, when it has one. */
     let appHost: HostPlanOutcome | undefined;
     /** The controllers' host plans on a server OpsCrew created. */
@@ -2874,6 +2899,7 @@ async function provisionFlow(
       ...serverHashes(serverPlans),
       ...(poolApproval === undefined ? {} : { poolPlanHash: poolApproval.hash }),
       ...(Object.keys(typedNames).length > 0 ? { typedNames } : {}),
+      ...(firstKey?.confirm === undefined ? {} : { confirmRepository: firstKey.confirm }),
       ...(later.length > 0 ? { later } : {}),
       ...(notChecked.length > 0 ? { notChecked } : {}),
       applied: false,
@@ -3693,6 +3719,7 @@ async function provisionFlow(
       ) {
         await approveAndWriteRenderedFiles(deps, deps.paths.root, [pinnedWorkflow], {
           what: "the deploy workflow",
+          note: pinnedAddressNote(plan),
           refused:
             "Stopped without updating the Bitbucket deploy pipeline to the new server address and host key. Infrastructure changes already applied remain in place.",
         });
@@ -3737,6 +3764,7 @@ async function provisionFlow(
           phase,
           ...(recovery !== undefined ? { recovery } : {}),
           ...(recoveryCopy !== undefined ? { recoveryCopy } : {}),
+          ...(firstKey?.store !== undefined ? { firstKey: firstKey.store } : {}),
         })
       : await publishDeployment(deps, {
           git,

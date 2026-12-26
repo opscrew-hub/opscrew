@@ -5,6 +5,7 @@
  */
 import { sha256Hex } from "@opscrew/core";
 import { IMAGE_PIN } from "../pins-carry";
+import { splitDashboardBlock } from "./dashboard-block";
 
 export {
   AFFECTED_REVISIONS,
@@ -12,6 +13,15 @@ export {
   affectedAdvisories,
   affectedRepairHint,
 } from "./affected";
+export {
+  DASHBOARD_ENVIRONMENT,
+  type DashboardBlock,
+  type DashboardSplit,
+  joinDashboardBlock,
+  MAX_DASHBOARD_BYTES,
+  MAX_DASHBOARD_PIPELINES,
+  splitDashboardBlock,
+} from "./dashboard-block";
 
 /**
  * Each template's revision. Bump a template's number whenever its output changes (other than a pin
@@ -30,7 +40,7 @@ export const TEMPLATE_REVISIONS = {
   "gha-sftp": 2,
   "gitlab-deploy": 18,
   "forgejo-gitea-deploy": 23,
-  "azure-pipelines-deploy": 18,
+  "azure-pipelines-deploy": 19,
   "bitbucket-deploy": 18,
   "deploy-steps": 25,
   "check-script": 10,
@@ -39,6 +49,9 @@ export const TEMPLATE_REVISIONS = {
 
 /** A template id of {@link TEMPLATE_REVISIONS}. */
 export type TemplateId = keyof typeof TEMPLATE_REVISIONS;
+
+/** The one template whose file the dashboard adds to. */
+const BITBUCKET_TEMPLATE: TemplateId = "bitbucket-deploy";
 
 /** What a marker says. `digest` is `sha256:<hex>` of {@link contentDigest}. */
 export interface Marker {
@@ -90,6 +103,13 @@ export function parseMarker(text: string): Marker | undefined {
   };
 }
 
+/** `text`, or OpsCrew's part of its Bitbucket file when the dashboard's follows it unharmed. */
+function ownText(text: string): string {
+  if (parseMarker(text)?.template !== BITBUCKET_TEMPLATE) return text;
+  const split = splitDashboardBlock(text);
+  return split.problem === undefined ? split.own : text;
+}
+
 /** `text` without its marker line, with LF endings. */
 function body(text: string): string {
   const { lines: all, at } = lines(text);
@@ -100,9 +120,11 @@ function body(text: string): string {
 /**
  * `sha256:<hex>` of `text` without its marker line, with LF endings, and with every action pin
  * written `owner/name@<pin>` and every image pin `image@<pin>`, so a pin bump leaves it unchanged.
+ * The dashboard's own pipelines at the end of OpsCrew's Bitbucket file are left out while they are
+ * as the dashboard wrote them ({@link splitDashboardBlock}): changed by hand, they count as an edit.
  */
 export function contentDigest(text: string): string {
-  const normalized = body(text)
+  const normalized = body(ownText(text))
     .replace(ACTION_COMMIT, (_text, action: string) => `${action}@<pin>`)
     .replace(IMAGE_PIN, (_text, repo: string) => `${repo}@<pin>`);
   return `sha256:${sha256Hex(normalized)}`;

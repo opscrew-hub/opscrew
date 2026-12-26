@@ -139,7 +139,7 @@ describe("034 ECS on EC2 has the capacity the design priced (#87)", () => {
     expect(service).not.toContain("network_configuration");
     expect(service).not.toContain("assign_public_ip");
     expect(service).toContain("aws_ecs_cluster_capacity_providers.app");
-    expect(attr(service, "desired_count")).toBe("2");
+    expect(attr(service, "desired_count")).toBe("var.stopped ? 0 : 2");
 
     const td = block(hcl, 'resource "aws_ecs_task_definition" "app"');
     expect(attr(td, "network_mode")).toBe('"bridge"');

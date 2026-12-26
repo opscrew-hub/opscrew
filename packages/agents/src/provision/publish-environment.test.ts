@@ -40,6 +40,57 @@ describe("the deploy-setup pull request of a named environment", () => {
     expect(body).not.toMatch(/`opscrew-deploy` branch/);
   });
 
+  it.each([
+    ["GitHub", {}, "GitHub Container Registry", "GitHub Actions"],
+    [
+      "GitLab",
+      { provider: "gitlab-ci", registry: "gitlab-registry" },
+      "GitLab's container registry",
+      "GitLab",
+    ],
+    [
+      "Forgejo",
+      { provider: "forgejo-actions", registry: "forgejo-registry" },
+      "Forgejo's container registry",
+      "Forgejo",
+    ],
+    [
+      "Gitea",
+      { provider: "gitea-actions", registry: "gitea-registry" },
+      "Gitea's container registry",
+      "Gitea",
+    ],
+    [
+      "Azure DevOps",
+      { provider: "azure-pipelines", registry: "acr", registryHost: "acmeshop.azurecr.io" },
+      "Azure Container Registry",
+      "Azure DevOps",
+    ],
+    [
+      "Bitbucket",
+      { provider: "bitbucket-pipelines", registry: "bitbucket-packages" },
+      "Bitbucket Packages",
+      "Bitbucket",
+    ],
+    [
+      "Bitbucket with Docker Hub",
+      { provider: "bitbucket-pipelines", registry: "docker-hub", registryHost: "docker.io/acme" },
+      "Docker Hub",
+      "Bitbucket",
+    ],
+  ])("names the registry and the place of the secrets on %s", (_, cicd, registry, place) => {
+    const plan = DeployPlanSchema.parse({
+      ...testPlan(),
+      dns: { provider: "none", proxied: false },
+      ...(Object.keys(cicd).length === 0 ? {} : { cicd: { ...cicd, branch: "main" } }),
+    });
+    const body = deploySetupPullRequestBody(plan, "1.2.3");
+    expect(body).toContain(`builds the image, pushes it to ${registry} and deploys it on`);
+    expect(body).toContain(`the deploy secrets are stored in ${place}.`);
+    const missing = deploySetupPullRequestBody(plan, "1.2.3", { secretsStored: false });
+    expect(missing).toContain(`no record of storing the deploy secrets in ${place}, so`);
+  });
+
   it("is unchanged for prod", () => {
     const body = deploySetupPullRequestBody(testPlan(), "1.2.3");
     expect(body).toContain("- `opscrew/runtime/`: Docker Compose");

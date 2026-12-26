@@ -10,6 +10,7 @@
  * pinned to the newly pushed `$IMAGE_URI` before updating the service.
  */
 import type {
+  ManagedCloudJob,
   ManagedCloudRelease,
   ManagedCloudRenderedFile,
   ManagedCloudWorker,
@@ -19,11 +20,13 @@ import { type AwsAppSecrets, awsAppSecrets } from "./app-secrets";
 import { awsComputeArchitecture } from "./architecture";
 import { AwsProviderError } from "./connector";
 import {
+  AWS_JOB_FAMILY,
   type AwsEcsTaskSettings,
   checkedEnvironment,
   checkedWorkers,
   type EcsContainerRefs,
   ecsAppContainer,
+  ecsJobTaskSettings,
   ecsTaskSettings,
   ecsWebStopTimeout,
   ecsWorkerCommand,
@@ -31,6 +34,8 @@ import {
   ecsWorkerTaskSettings,
 } from "./ecs-task";
 import { awsAppBucket, ECS_APP_ROLE_SUFFIX } from "./file-access";
+import { PLACEHOLDER_IMAGE } from "./hcl";
+import { type AwsProcessSteps, limitContainer, processSteps } from "./processes";
 import {
   AWS_RELEASE_CONTAINER,
   AWS_RELEASE_FAMILY,
@@ -76,6 +81,8 @@ export interface RenderAwsWorkflowInput {
   readonly secretNames?: readonly string[];
   /** The app's enabled workers, as the HCL's `workers`. */
   readonly workers?: readonly ManagedCloudWorker[];
+  /** Its enabled scheduled jobs, as the HCL's `jobs`. */
+  readonly jobs?: readonly ManagedCloudJob[];
   /** The app's plain environment variables, as the HCL's `appEnv`. */
   readonly appEnv?: Readonly<Record<string, string>>;
   /** The web container's stop grace, as the HCL's `stopGraceSeconds`. */
@@ -161,7 +168,8 @@ function checkedHealthPath(healthPath = "/health"): string {
  * its image puller role), with the app's port open and named as the public endpoint, health-checked
  * on the app's route. The job only sends it: following the rollout needs
  * `lightsail:GetContainerServiceDeployments`, which has no resource type and so can't be scoped to
- * one app, so the role doesn't get it (#87).
+ * one app, so the role doesn't get it (#87). For the same reason nothing looks before it whether the
+ * app is stopped (`stoppedStep`): Lightsail's answer says so.
  */
 function lightsailDeployStep(
   serviceName: string,
@@ -187,11 +195,16 @@ function lightsailDeployStep(
           set -euo pipefail
           ${containers}
           jq -n --arg port "$APP_PORT" --arg path "$HEALTH_PATH" '{containerName: "app", containerPort: ($port | tonumber), healthCheck: {path: $path, successCodes: "200-399"}}' > public-endpoint.json
-          VERSION=$(aws lightsail create-container-service-deployment \\
+          SENT=$(aws lightsail create-container-service-deployment \\
             --service-name "$SERVICE_NAME" \\
             --containers file://containers.json \\
             --public-endpoint file://public-endpoint.json \\
-            --query 'containerService.nextDeployment.version' --output text)
+            --query 'containerService.[nextDeployment.version, isDisabled]' --output text)
+          read -r VERSION DISABLED <<< "$SENT"
+          if [ "$DISABLED" = True ]; then
+            echo "::error title=The app is stopped::Lightsail has the new version, and doesn't run it while the app is stopped. Start the app with npx opscrew start."
+            exit 1
+          fi
           echo "::notice::Sent deployment $VERSION to Lightsail (health check on $HEALTH_PATH, port $APP_PORT). This job does not wait for it: follow it in the Lightsail console (Containers, $SERVICE_NAME, Deployments) or run aws lightsail get-container-service-deployments --service-name $SERVICE_NAME yourself."`;
 }
 
@@ -204,7 +217,7 @@ function lightsailDeployStep(
  * role's ARN are filled in at run time, the account from `sts get-caller-identity` (which needs no
  * permission).
  */
-function ecsDeployStep(input: RenderAwsWorkflowInput): string {
+function ecsDeployStep(input: RenderAwsWorkflowInput): { check: string; deploy: string } {
   const { appName, environment, target } = input;
   const serviceName = `opscrew-${appName}-${environment}`;
   const task = ecsTaskSettings(target, input.containerPort);
@@ -326,6 +339,41 @@ function ecsDeployStep(input: RenderAwsWorkflowInput): string {
               --cluster "$SERVICE_NAME" \\
               --services "\${SERVICES[@]:i:10}"
           done`;
+  const jobs = input.jobs ?? [];
+  const jobDefinitions = jobs.map((job) => {
+    const settings = ecsJobTaskSettings(task, job);
+    const definition = taskDefinitionOf(
+      `${serviceName}${AWS_JOB_FAMILY}${job.name}`,
+      settings,
+      ecsAppContainer(settings, refs, secrets.names, {
+        command: job.start,
+        name: job.name,
+        environment: appEnv,
+      }),
+    );
+    const { containerDefinitions, ...rest } = definition;
+    const limit = limitContainer(PLACEHOLDER_IMAGE, job.timeoutSeconds);
+    return {
+      name: job.name,
+      taskDefinition: { ...rest, containerDefinitions: [...containerDefinitions, limit] },
+    };
+  });
+  const processes: AwsProcessSteps = {
+    serviceName,
+    region: target.region,
+    workers: workers.map(({ name }) => name),
+    jobs: jobDefinitions,
+    secretName: hasSecrets && secrets.store === "secrets-manager" ? secrets.secretName : undefined,
+    appRole:
+      awsAppBucket(target) === undefined ? undefined : `${serviceName}${ECS_APP_ROLE_SUFFIX}`,
+    signIn: signInStep(
+      input,
+      "Sign in to AWS once more",
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: GitHub's syntax.
+      "${{ failure() || cancelled() }}",
+    ),
+  };
+  const beside = processSteps(processes);
   const { release } = input;
   const releaseStep =
     release === undefined
@@ -350,7 +398,7 @@ function ecsDeployStep(input: RenderAwsWorkflowInput): string {
           secretName:
             hasSecrets && secrets.store === "secrets-manager" ? secrets.secretName : undefined,
         })}`;
-  return `${releaseStep}      - name: Register the release's ECS task definition${workers.length === 0 ? "" : "s"} and roll ${workers.length === 0 ? "it" : "them"} out
+  const deploy = `${releaseStep}      - name: Register the release's ECS task definition${workers.length === 0 ? "" : "s"} and roll ${workers.length === 0 ? "it" : "them"} out
         env:
           SERVICE_NAME: ${yamlString(serviceName)}
           TASK_DEFINITION: ${yamlString(JSON.stringify(taskDefinition))}${
@@ -374,13 +422,18 @@ function ecsDeployStep(input: RenderAwsWorkflowInput): string {
             --cluster "$SERVICE_NAME" \\
             --service "$SERVICE_NAME" \\
             --task-definition "$NEW_TD_ARN"${workersRollout}
-          ${wait}`;
+          ${wait}${beside.deploy}`;
+  return { check: beside.check, deploy };
 }
 
 /** The step that signs in to AWS with GitHub's own identity. */
-function signInStep(input: Pick<RenderAwsWorkflowInput, "roleArnVar" | "target">, name: string) {
+function signInStep(
+  input: Pick<RenderAwsWorkflowInput, "roleArnVar" | "target">,
+  name: string,
+  when?: string,
+) {
   const roleArnVar = variableName(input.roleArnVar ?? "OPSCREW_AWS_DEPLOY_ROLE_ARN");
-  return `      - name: ${name}
+  return `      - name: ${name}${when === undefined ? "" : `\n        if: ${when}`}
         uses: ${CONFIGURE_AWS_CREDENTIALS}
         with:
           role-to-assume: \${{ vars.${roleArnVar} }}
@@ -409,6 +462,37 @@ function buildInputs(input: {
   };
 }
 
+/**
+ * The step in front of the others that ends the deploy of an app that `opscrew stop` stopped: a
+ * deploy would start some of it, and its release command would run for an app that is off.
+ */
+function stoppedStep(input: RenderAwsWorkflowInput, serviceName: string): string {
+  const { compute } = input.target;
+  if (compute === "lightsail-containers") return "";
+  const look =
+    compute === "lambda-web"
+      ? `          # Before the first image there is no function, and nothing to stop.
+          if ! found="$(aws lambda get-function --function-name "$SERVICE_NAME" --query Concurrency.ReservedConcurrentExecutions --output text 2>&1)"; then
+            if grep -q ResourceNotFoundException <<< "$found"; then exit 0; fi
+            echo "$found" >&2
+            exit 1
+          fi`
+      : `          found="$(aws ecs describe-services --cluster "$SERVICE_NAME" --services "$SERVICE_NAME" --query "services[0].desiredCount" --output text)"`;
+  return `
+      - name: End here when the app is stopped
+        env:
+          SERVICE_NAME: ${yamlString(serviceName)}
+          OPSCREW_ENVIRONMENT: ${yamlString(input.environment)}
+        run: |
+          set -euo pipefail
+${look}
+          if [ "$found" = 0 ]; then
+            echo "::error title=The app is stopped::Nothing was deployed. Start the app with npx opscrew start (its environment is $OPSCREW_ENVIRONMENT), then run this workflow again."
+            exit 1
+          fi
+`;
+}
+
 /** Renders the keyless OIDC GitHub Actions deploy workflow for an AWS managed target. */
 export function renderAwsDeployWorkflow(input: RenderAwsWorkflowInput): ManagedCloudRenderedFile {
   const { appName, environment, branch, target } = input;
@@ -435,8 +519,10 @@ export function renderAwsDeployWorkflow(input: RenderAwsWorkflowInput): ManagedC
 
 `
     : "";
+  const ecs = /^ecs-/.test(target.compute) ? ecsDeployStep(input) : undefined;
   const deployStep =
-    target.compute === "lightsail-containers"
+    ecs?.deploy ??
+    (target.compute === "lightsail-containers"
       ? lightsailDeployStep(
           serviceName,
           input.containerPort ?? 8080,
@@ -478,7 +564,7 @@ export function renderAwsDeployWorkflow(input: RenderAwsWorkflowInput): ManagedC
           use_image "$PREVIOUS"
           echo "::error title=The new version didn't start::It answered $HEALTH_PATH with $STATUS for 2 minutes, so the version before it runs again. If the new version changed the database, that stays. The function's log group in CloudWatch has what it logged."
           exit 1`
-        : ecsDeployStep(input);
+        : "");
 
   const content = `# Generated by OpsCrew (feature 034): keyless GitHub Actions OIDC deploy to AWS (${target.compute}).
 # Uses short-lived OIDC tokens (id-token: write) — zero long-lived AWS keys stored in GitHub Secrets.
@@ -505,7 +591,7 @@ jobs:
       - name: Checkout repository
         uses: ${ACTIONS_CHECKOUT}
 
-${signInStep(input, "Configure short-lived AWS credentials via GitHub OIDC")}
+${signInStep(input, "Configure short-lived AWS credentials via GitHub OIDC")}${stoppedStep(input, serviceName)}${ecs?.check ?? ""}
       - name: Log in to Amazon ECR
         id: ecr
         uses: ${AMAZON_ECR_LOGIN}

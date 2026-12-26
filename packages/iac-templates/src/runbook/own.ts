@@ -182,7 +182,9 @@ export function renderOwnRunbook(
       ctx.serverSshPorts,
     ),
     "",
-    `\`<server>\` is the address you gave OpsCrew; it is not written in this repository. \`${status}\` shows it on the`,
+    plan.cicd.runnerLabels === undefined
+      ? `\`<server>\` is the address you gave OpsCrew; it is not written in this repository. \`${status}\` shows it on the`
+      : `\`<server>\` is the address you gave OpsCrew; \`${plan.cicd.workflowPath}\` holds it too, for your runner. \`${status}\` shows it on the`,
     `machine that ran \`${provision}\`.`,
     ...(tunnel
       ? [

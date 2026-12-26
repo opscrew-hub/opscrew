@@ -7,6 +7,7 @@ import {
   type InterviewAnswers,
   isOwnSwarmPlan,
   listEnvironments,
+  pipelineBuilds,
   previewRunnerRefusal,
   removeEnvironment,
   setEnvironment,
@@ -230,7 +231,7 @@ export function environmentTable(environments: readonly EnvironmentSummary[]): s
         : env.ownSwarm
           ? `built on each push to ${env.branch}, live with \`opscrew provision\``
           : `each push to ${env.branch}`,
-      deployJobPlace(env.runner, env.runnerHost),
+      deployJobPlace(env.runner, env.runnerHost, env.cicd),
       env.deployed ? "yes" : "no",
     ]),
   ];
@@ -249,11 +250,15 @@ function settingLine(
 ): string {
   const environment = plan.environment;
   if (changed === "runner") {
-    const place = deployJobPlace(environment?.runner ?? "github", environment?.runnerHost?.name);
+    const place = deployJobPlace(
+      environment?.runner ?? "github",
+      environment?.runnerHost?.name,
+      plan.cicd,
+    );
     const build =
       environment?.build === "runner"
         ? ", which also builds its image"
-        : "; GitHub's machines build its image";
+        : `; ${pipelineBuilds(plan.cicd)}`;
     return `The ${name} environment's deploy job runs on ${place}${build}.`;
   }
   const source = environment?.deploySource;

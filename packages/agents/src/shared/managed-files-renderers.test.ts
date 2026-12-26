@@ -45,6 +45,17 @@ const release = (plugin: ManagedCloudProviderDefinition, target: unknown) =>
   plugin.appServices?.({ target })?.releaseCommand === undefined
     ? releaseInput({ app: { releaseCommand: "bin/migrate" } } as Parameters<typeof releaseInput>[0])
     : {};
+/** A scheduled job that calls a route, as each of AWS's computes gets it. */
+const awsJob = (compute: string) => {
+  const called = !compute.startsWith("ecs-");
+  const job = { name: "tick", schedule: "0 3 * * ? *", memoryMb: 512, timeoutSeconds: 60 };
+  return {
+    ...(compute === "lambda-web" ? { appImage: "repo@sha256:0" } : {}),
+    jobs: [
+      { ...job, callsApp: true, ...(called ? { start: [], route: "/tick" } : { start: ["true"] }) },
+    ],
+  };
+};
 const PRESETS = ["lean", "balanced", "production-ha"] as const;
 const names = (files: readonly ManagedCloudRenderedFile[]) =>
   files.map((file) => path.basename(file.path));
@@ -105,6 +116,8 @@ describe("the lists of files OpsCrew renders into a managed-cloud root", () => {
             dnsProvider: "cloudflare",
             githubRepo: "acme/shop",
             containerPort: 3000,
+            // An app without a scheduled job has no processes.tf; a function calls a route on Lambda.
+            ...(target.compute === "ec2-compose" ? {} : awsJob(target.compute)),
             ...dataTaskInput(aws, target),
             ...release(aws, target),
           }) ?? []),

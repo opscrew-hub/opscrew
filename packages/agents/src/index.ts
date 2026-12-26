@@ -68,7 +68,11 @@ export * from "./reboot";
 export * from "./replica";
 export * from "./retarget";
 export * from "./rollback";
-export { publishRotatedKey, type RotatedKeyResult } from "./rotate/addons";
+export {
+  publishRotatedKey,
+  type RotatedKeyResult,
+  rotatedKeyRepository,
+} from "./rotate/addons";
 export { rotateBeszel } from "./rotate/addons-beszel";
 export {
   type AddonRotation,
@@ -191,6 +195,8 @@ export {
   type LocalRunner,
   type LocalRunnerServices,
   listRunnerHosts,
+  type PipelineMachines,
+  pipelineBuilds,
   planServerRunner,
   type RunnerGitHubApi,
   type RunnerHardening,

@@ -33,7 +33,6 @@ import {
   type DeployPlan,
   gameServerAgentOf,
   isHostingProvider,
-  isManagedCloudProvider,
   isServerlessProvider,
   poolerName,
   postgresPooler,
@@ -90,6 +89,8 @@ export interface AppControlHashInput {
     readonly stackStatus?: number;
     /** The parts whose partly changed data keeps the app from starting with the stack (#571). */
     readonly held?: readonly string[];
+    /** The account of a managed cloud that the app is in (110). */
+    readonly account?: string;
   };
   readonly service?: string;
   readonly servers: readonly {
@@ -490,7 +491,7 @@ function verbGerund(verb: AppControlVerb): "Starting" | "Stopping" | "Restarting
   return "Restarting";
 }
 
-function verbTitle(verb: AppControlVerb): "Start" | "Stop" | "Restart" {
+export function verbTitle(verb: AppControlVerb): "Start" | "Stop" | "Restart" {
   if (verb === "start") return "Start";
   if (verb === "stop") return "Stop";
   return "Restart";
@@ -558,16 +559,6 @@ export function targetRefusal(plan: DeployPlan, verb: AppControlVerb): OpsCrewEr
     );
   }
 
-  if (isManagedCloudProvider(target.provider)) {
-    const providerLabel =
-      target.provider === "aws" ? "AWS" : target.provider === "azure" ? "Azure" : "Google Cloud";
-    return refusedBeforeChange(
-      "PHASE_PRECONDITION",
-      `${gerund} the app is not available on ${providerLabel}, nothing was changed.`,
-      "Stop or scale the app's service in the provider's console.",
-    );
-  }
-
   return undefined;
 }
 
@@ -601,6 +592,7 @@ export function appControlHash(input: AppControlHashInput): string {
       ...(input.target.stackId !== undefined ? { stackId: input.target.stackId } : {}),
       ...(input.target.stackStatus !== undefined ? { stackStatus: input.target.stackStatus } : {}),
       ...(input.target.held !== undefined ? { held: input.target.held } : {}),
+      ...(input.target.account !== undefined ? { account: input.target.account } : {}),
     },
     selection: input.service ?? null,
     servers: input.servers.map((server) => ({
@@ -630,7 +622,7 @@ function shortImage(image: string): string {
 
 const APP_CONTROL_TITLE_RE = /^(Start|Stop|Restart) the app [a-z0-9][a-z0-9-]* in [^\n]+$/;
 const APP_CONTROL_TAIL_RE =
-  /\n- Containers: \d+ on \d+ servers?\. This approval works once: [^\n]*\nPlan hash: ([0-9a-f]{64})$/;
+  /\n- (?:Containers: \d+ on \d+ servers?|Parts: \d+ on (?:AWS|Azure|Google Cloud))\. This approval works once: [^\n]*\nPlan hash: ([0-9a-f]{64})$/;
 
 /** Builds the `remote-exec` approval request bound to `planHash` (FR-7902, FR-7904, design 4). */
 export function appControlRequest(input: AppControlRequestInput): ApprovalRequest {

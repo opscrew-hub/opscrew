@@ -21,14 +21,16 @@ type Worker = DeployPlan["processes"]["workers"][number];
 
 /** A compute that runs them itself. */
 interface Place {
-  readonly compute: "container-apps" | "cloud-run";
+  readonly compute: "container-apps" | "cloud-run" | "ecs-fargate" | "ecs-ec2";
   /** Its name, and that of its cloud. */
   readonly name: string;
   readonly cloud: string;
   /** The most memory a container has there. */
   readonly mostMemoryMb: number;
-  /** How long a worker has to stop there, where the cloud doesn't let the app choose. */
+  /** How long a worker has to stop there at most, where the cloud has a limit. */
   readonly stopSeconds?: number;
+  /** What the runs of the scheduled jobs cost. */
+  readonly bills: string;
   /** Its regions without the cloud's scheduler, which starts the jobs. */
   readonly noSchedules?: readonly string[];
   /** The settings of the design's compute with which the plugin prices them. */
@@ -52,6 +54,7 @@ export const CONTAINER_APPS: Place = {
   name: "Azure Container Apps",
   cloud: "Azure",
   mostMemoryMb: 8192,
+  bills: "The price takes each run for a minute, and Azure bills it by the second.",
   config: ({ copies, jobs }) => ({
     ...copiesConfig(copies),
     ...jobsConfig(jobs, () => ({
@@ -73,6 +76,7 @@ export const CLOUD_RUN: Place = {
   cloud: "Google Cloud",
   mostMemoryMb: 32_768,
   stopSeconds: 10,
+  bills: "The price takes each run for a minute, and Google Cloud bills it by the second.",
   // Cloud Run's regions that aren't among Cloud Scheduler's (docs.cloud.google.com/scheduler/docs/locations).
   noSchedules: [
     ...["africa-south1", "australia-southeast2", "europe-north1", "europe-north2"],
@@ -89,6 +93,34 @@ export const CLOUD_RUN: Place = {
       ),
     })),
   }),
+};
+
+const ECS = {
+  name: "Amazon ECS",
+  cloud: "AWS",
+  // The workers' copies have settings of their own (`withProcessTasks`).
+  config: ({ jobs }) =>
+    jobsConfig(jobs, () => ({
+      jobMemoryMb: jobs.map((job) => job.memoryMb).join(","),
+      jobSeconds: jobs.map((job) => Math.max(1, Math.round(job.seconds))).join(","),
+    })),
+} satisfies Partial<Place>;
+
+export const ECS_FARGATE: Place = {
+  ...ECS,
+  compute: "ecs-fargate",
+  mostMemoryMb: 122_880,
+  stopSeconds: 120,
+  bills:
+    "The price takes each run for a minute, which is also the least that AWS bills for one; a longer run costs more.",
+};
+
+export const ECS_EC2: Place = {
+  ...ECS,
+  compute: "ecs-ec2",
+  // The largest instance decides, and the plugin checks that.
+  mostMemoryMb: Number.POSITIVE_INFINITY,
+  bills: "The runs have no price of their own: they use the instances that the app has.",
 };
 
 /** As the provider gives a container on Cloud Run its CPUs. */
@@ -182,7 +214,7 @@ export function processLoad(
       ...(jobs.length === 0
         ? []
         : [
-            `${place.cloud} stops a run of a scheduled job when the next one is due: ${listText(limits)}. A server lets the run finish and skips the next one instead. The price takes each run for a minute, and ${place.cloud} bills it by the second.`,
+            `${place.cloud} stops a run of a scheduled job when the next one is due: ${listText(limits)}. A server lets the run finish and skips the next one instead. ${place.bills}`,
           ]),
     ],
   };

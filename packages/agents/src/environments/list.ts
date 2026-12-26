@@ -8,6 +8,7 @@ import {
 } from "@opscrew/plan-schema";
 import { isOwnSwarmPlan, readOwnSwarmPin } from "../own/swarm";
 import { listsHostnames, readCloudflareRecord } from "../provision/shared-cloudflare";
+import type { PipelineMachines } from "../runners/words";
 import { hasDeployment, hasState, readPortainerConnection } from "../shared";
 import { managedDeployed } from "../shared/managed-cloud";
 import { environmentPaths } from "./paths";
@@ -27,6 +28,8 @@ export interface EnvironmentSummary {
   runner: NonNullable<DeployPlan["environment"]>["runner"];
   /** The runner machine of `runner: host`, by its name. */
   runnerHost?: string;
+  /** Off GitHub: whose machines run its pipeline, for `deployJobPlace`. */
+  cicd?: PipelineMachines;
   /** Whether something of it may be running or left behind ({@link environmentDeployed}). */
   deployed: boolean;
 }
@@ -81,6 +84,17 @@ export async function listEnvironments(paths: ProjectPaths): Promise<Environment
         ...(plan.environment?.runnerHost !== undefined
           ? { runnerHost: plan.environment.runnerHost.name }
           : {}),
+        ...(plan.cicd.provider === "github-actions"
+          ? {}
+          : {
+              cicd: {
+                provider: plan.cicd.provider,
+                ...(plan.cicd.pool === undefined ? {} : { pool: plan.cicd.pool }),
+                ...(plan.cicd.runnerLabels === undefined
+                  ? {}
+                  : { runnerLabels: plan.cicd.runnerLabels }),
+              },
+            }),
         deployed: await environmentDeployed(own, plan),
       };
     }),

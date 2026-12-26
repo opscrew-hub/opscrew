@@ -102,7 +102,7 @@ describe("the health check of a server at home", () => {
 
   it("reaches the server's LAN address in the HOST secret from a runner machine, DNS only", () => {
     const health = step(homePlan({ proxied: false, runner: "host" }));
-    expect(health?.run).toContain(curl("--resolve shop.example.com:443:$edge"));
+    expect(health?.run).toContain(curl("--connect-to shop.example.com:443:$edge:443"));
     expect(health?.env).toEqual({
       URL: "https://shop.example.com/api/health",
       HOST: "${{ secrets.OPSCREW_HOST }}",
@@ -117,7 +117,7 @@ describe("the health check of a server at home", () => {
         target: { ...home.target, home: undefined },
       });
       expect(step(home)).toEqual(step(away));
-      expect(step(home)?.run).not.toContain("--resolve");
+      expect(step(home)?.run).not.toMatch(/--resolve|--connect-to/);
     }
   });
 });
@@ -127,6 +127,7 @@ describe.skipIf(!bashWorks())("the health check in bash", { timeout: 180_000 }, 
     for (const [host, edge] of [
       ["192.168.1.30", "192.168.1.30"],
       ["fd00::30", "[fd00::30]"],
+      ["nas.lan", "nas.lan"],
     ]) {
       const result = spawnSync(
         "bash",
@@ -141,7 +142,7 @@ describe.skipIf(!bashWorks())("the health check in bash", { timeout: 180_000 }, 
       );
       expect(result.status).toBe(0);
       expect(result.stderr).toContain(
-        `curl -fsS --max-time 10 --resolve shop.example.com:443:${edge} -o /dev/null`,
+        `curl -fsS --max-time 10 --connect-to shop.example.com:443:${edge}:443 -o /dev/null`,
       );
     }
   });

@@ -638,6 +638,11 @@ export interface ProvisionResult {
    */
   typedNames?: Record<string, TypedApproval>;
   /**
+   * With `--plan-only`: the repository's full name, which the run that applies this needs typed (or
+   * as `--confirm`) before it stores secrets everyone who can push can read.
+   */
+  confirmRepository?: string;
+  /**
    * With `--plan-only`: what is left although no plan waits for it, a sentence each: a plan that can
    * only be made after something else is done. Absent when nothing is. After an apply: what that
    * run left for another one.

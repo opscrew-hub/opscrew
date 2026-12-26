@@ -26,7 +26,13 @@ import {
 import { requireCronInImage } from "./cloud-processes";
 
 const SERVERS = [
-  { id: "aws", compute: "ec2-compose", address: "aws_instance.app", web: "ecs-fargate" },
+  {
+    id: "aws",
+    compute: "ec2-compose",
+    address: "aws_instance.app",
+    // Runs both too, and Lambda refuses a worker (../aws/processes.test.ts).
+    web: "ecs-fargate",
+  },
   {
     id: "azure",
     compute: "vm-compose",
@@ -38,7 +44,7 @@ const SERVERS = [
     id: "gcp",
     compute: "compute-engine",
     address: "google_compute_instance.app",
-    // Runs both too (../gcp/processes.test.ts), so no compute of Google Cloud drops them.
+    // Runs both too (../gcp/processes.test.ts), so no compute of Google Cloud drops both.
     web: "cloud-run",
   },
 ] as const;
@@ -78,7 +84,7 @@ describe.each(SERVERS)("design of an app with workers and jobs on $id's $compute
   const { id, compute, web } = cloud;
   const setFlags = [`compute=${compute}`];
   const onWeb = { setFlags: [`compute=${web}`] };
-  const whereDropped = it.runIf(id !== "gcp");
+  const whereDropped = it.runIf(id === "azure");
 
   it("plans both, with the jobs' secret and a server that is large enough", async () => {
     const { deps } = await managedCloudProject(id, { deployed: false, facts: FACTS });
@@ -185,12 +191,9 @@ describe.each(SERVERS)("design of an app with workers and jobs on $id's $compute
       await writeArtifact("plan", deps.paths.files.plan, { ...plan, processes });
       const stayed = await design(id, deps, onWeb);
       expect(stayed.plan.processes.cron).toEqual([]);
-      const dropped =
-        id === "aws"
-          ? "report (@daily, node r.js)"
-          : "mailer (node m.js) and report (@daily, node r.js)";
+      const dropped = "mailer (node m.js) and report (@daily, node r.js)";
       expect(stayed.warnings.join("\n")).toContain(
-        `Only opscrew/plan.yaml had ${dropped}, and this design takes ${id === "aws" ? "it" : "them"} out of it.`,
+        `Only opscrew/plan.yaml had ${dropped}, and this design takes them out of it.`,
       );
       expect(stayed.warnings.join("\n")).toContain("in opscrew/declared.yaml (processes) to keep");
     },
@@ -217,7 +220,7 @@ describe.each(SERVERS)("design of an app with workers and jobs on $id's $compute
       });
       const cron = "cron (@hourly)";
       expect(said).toContain(
-        `Only opscrew/plan.yaml had your changes to ${id === "aws" ? cron : `worker (3 copies, 640 MB, 90 seconds to stop) and ${cron}`}, and this design takes them out of it.`,
+        `Only opscrew/plan.yaml had your changes to worker (3 copies, 640 MB, 90 seconds to stop) and ${cron}, and this design takes them out of it.`,
       );
     },
   );
@@ -244,7 +247,7 @@ describe.each(SERVERS)("design of an app with workers and jobs on $id's $compute
     const { plan, warnings } = await design(id, deps, onWeb);
     expect(plan.target).toMatchObject({ compute: web });
     expect(plan.processes.cron).toEqual([]);
-    expect(plan.processes.workers.map(({ name }) => name)).toEqual(id === "aws" ? ["worker"] : []);
+    expect(plan.processes.workers.map(({ name }) => name)).toEqual([]);
     expect(warnings.filter((one) => one.includes("won't run there"))).toEqual([
       expect.stringContaining(`opscrew design --set compute=${compute}`),
     ]);
@@ -301,6 +304,12 @@ describe("the lean design of an app with workers and jobs", () => {
         const { compute } = plan.target as { compute?: string };
         expect(compute).not.toMatch(/compose/);
         const said = warnings.join("\n");
+        if (id === "aws") {
+          // A function of OpsCrew's calls the route, whatever the image has.
+          expect(plan.processes.cron).toMatchObject([{ name: "cleanup", enabled: true }]);
+          expect(said).not.toContain("cleanup");
+          continue;
+        }
         expect(said).toMatch(
           /cron job cleanup calls the app's routes, .*no compute runs such a job/,
         );

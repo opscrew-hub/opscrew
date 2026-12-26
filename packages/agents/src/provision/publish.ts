@@ -44,7 +44,7 @@ import { followsBranch, workflowBranch } from "../environments/branches";
 import { homeForwards } from "../home/forwards";
 import { hostingPullRequestBody } from "../hosting/provision-pr";
 import { planProvider, providerProfile } from "../providers";
-import { planFile, planWhere } from "../runners/words";
+import { imageRegistry, pipelinePlace, planFile, planWhere, secretsPlace } from "../runners/words";
 import {
   copyPath,
   keyHandoverNote,
@@ -77,6 +77,21 @@ export const DEPLOY_SETUP_BRANCH = "opscrew/deploy-setup";
 /** The outside check's workflow: one per repository, which every app of it at home shares. */
 const OUTSIDE_CHECK_WORKFLOW_PATH = `.github/workflows/${OUTSIDE_CHECK_WORKFLOW_FILE}`;
 
+/**
+ * True when the pipeline file holds the server's address and SSH host key: Bitbucket's, so that
+ * nobody who starts a run can lead a deploy elsewhere with a variable.
+ */
+function pinsServerAddress(plan: Pick<DeployPlan, "cicd">): boolean {
+  return plan.cicd.provider === "bitbucket-pipelines";
+}
+
+/** What the approval to write `plan`'s files says when the pipeline file holds the address. */
+export function pinnedAddressNote(plan: DeployPlan): string | undefined {
+  if (!pinsServerAddress(plan)) return undefined;
+  const address = homeMode(plan) ? "address on your home network" : "address";
+  return `${plan.cicd.workflowPath} holds your server's ${address} and its SSH host key, once OpsCrew knows them: everyone who can read the repository sees them.`;
+}
+
 /** The pull request's line about the outside check's workflow (`flag`: ` --env <name>`, or ""). */
 function outsideCheckLine(flag: string): string {
   return `- \`${OUTSIDE_CHECK_WORKFLOW_PATH}\`: the outside check, which \`opscrew verify${flag}\` starts. From GitHub's network, outside your home, it requests the site on ports 80 and 443 and logs only each try's status code. It has no permissions, secrets or actions, changes nothing and never gets your home's address. Every app of this repository at home uses this one file.`;
@@ -85,7 +100,7 @@ function outsideCheckLine(flag: string): string {
 /**
  * What a server at home needs on the router before its pull request is merged, from the plan
  * alone: the server's address on the home network, which `opscrew provision` named, and SSH's
- * sources are never written into a pull request. With DNS only, the first deploy fetches the
+ * sources are never written into this text. With DNS only, the first deploy fetches the
  * site's certificate through the forwards; behind the proxy, Cloudflare reaches the server
  * through them.
  */
@@ -109,8 +124,11 @@ function homeRouterLines(plan: DeployPlan, flag: string): string[] {
   const when = proxied
     ? "so Cloudflare reaches your server"
     : "the first deploy fetches the site's certificate through them";
+  const written = pinsServerAddress(plan)
+    ? `which this pull request writes only in \`${plan.cicd.workflowPath}\``
+    : "which is never written here";
   return [
-    `**Before merging, set your router** (${when}). \`opscrew provision${flag}\` named the server's address on your home network, which is never written here:`,
+    `**Before merging, set your router** (${when}). \`opscrew provision${flag}\` named the server's address on your home network, ${written}:`,
     ...lines.map((line) => `- ${line}`),
   ];
 }
@@ -147,6 +165,7 @@ export interface PublishResult {
  * a terminal. `ready` says what is set up already; `flag` is the environment's ` --env <name>`.
  */
 function nextStepLines(
+  cicd: DeployPlan["cicd"],
   secretsStored: boolean | undefined,
   ready: string,
   where: string,
@@ -154,11 +173,11 @@ function nextStepLines(
 ): string[] {
   return secretsStored === false
     ? [
-        `${ready}, but OpsCrew has no record of storing the deploy secrets in GitHub Actions, so a deploy would fail.`,
+        `${ready}, but OpsCrew has no record of storing the deploy secrets in ${secretsPlace(cicd)}, so a deploy would fail.`,
         `**Before merging, run \`opscrew provision${flag}\` in a terminal in the project directory.** It finds nothing to change, asks for the production environment values and stores the secrets. After that, merging this pull request deploys the app to ${where}. When the first deploy finishes, run \`opscrew verify${flag}\`.`,
       ]
     : [
-        `${ready} and the deploy secrets are stored in GitHub Actions. **Merging this pull request deploys the app to ${where}.** After the first deploy finishes, run \`opscrew verify${flag}\`.`,
+        `${ready} and the deploy secrets are stored in ${secretsPlace(cicd)}. **Merging this pull request deploys the app to ${where}.** After the first deploy finishes, run \`opscrew verify${flag}\`.`,
       ];
 }
 
@@ -197,7 +216,7 @@ function imageArrives(plan: DeployPlan): { promoted: boolean; text: string } {
 
 /**
  * Pull request body for the generated deployment files. `secretsStored` (default true) says
- * whether the GitHub Actions deploy secrets are known to be stored for this server; when they are
+ * whether the deploy secrets are known to be stored for this server; when they are
  * not, the body tells the user to run `opscrew provision` in a terminal before merging. It names
  * the domain or "the server", never the server's IP address (pull requests are often public).
  */
@@ -260,14 +279,16 @@ export function deploySetupPullRequestBody(
       : `- \`${runtime}/\`: Docker Compose and Caddy configuration for the server.`,
     arrives.promoted
       ? `- \`${plan.cicd.workflowPath}\`: deploys ${arrives.text}, rolling back when the health check fails.`
-      : `- \`${plan.cicd.workflowPath}\`: builds the image, pushes it to GitHub Container Registry and deploys it on ${arrives.text}, rolling back when the health check fails.`,
+      : `- \`${plan.cicd.workflowPath}\`: builds the image, pushes it to ${imageRegistry(plan.cicd)} and deploys it on ${arrives.text}, rolling back when the health check fails.`,
     ...(home && plan.cicd.provider === "github-actions" ? [outsideCheckLine(flag)] : []),
-    `- \`${file}\`: the deployment plan. The server's IP address is not in the repository; \`opscrew status${flag}\` shows it on the computer that ran \`opscrew provision${flag}\`.`,
+    pinsServerAddress(plan)
+      ? `- \`${file}\`: the deployment plan. The server's address${home ? " on your home network" : ""} and its SSH host key are in \`${plan.cicd.workflowPath}\`, so everyone who can read the repository sees them.`
+      : `- \`${file}\`: the deployment plan. The server's IP address is not in the repository; \`opscrew status${flag}\` shows it on the computer that ran \`opscrew provision${flag}\`.`,
     ...(options.recoveryCopy === undefined ? [] : [recoveryCopyLine(options.recoveryCopy)]),
     ...dependabotPullRequestLines(options.dependabot),
     "",
     ...(home ? [...homeRouterLines(plan, flag), ""] : []),
-    ...nextStepLines(options.secretsStored, ready, host, flag),
+    ...nextStepLines(plan.cicd, options.secretsStored, ready, host, flag),
     ...(own ? ["", OWN_SERVER_BACKUPS_NOTE] : []),
     ...appStopLines(plan),
     ...(options.agentNote !== undefined ? ["", options.agentNote] : []),
@@ -429,13 +450,14 @@ function ec2ComposePullRequestBody(
     "",
     `- \`${plan.infra.dir}/\`: infrastructure code for the EC2 instance${plan.dns.provider === "cloudflare" ? " and the Cloudflare DNS records" : ""} (works with OpenTofu and Terraform).`,
     `- \`${runtimeDir(plan)}/\`: Docker Compose and Caddy configuration for the EC2 instance.`,
-    `- \`${plan.cicd.workflowPath}\`: builds the image, pushes it to GitHub Container Registry and deploys it over SSH on every push to \`${plan.cicd.branch}\`, rolling back when the health check fails.`,
+    `- \`${plan.cicd.workflowPath}\`: builds the image, pushes it to ${imageRegistry(plan.cicd)} and deploys it over SSH on every push to \`${plan.cicd.branch}\`, rolling back when the health check fails.`,
     `- \`${file}\`: the deployment plan. The instance's IP address is not in the repository; \`opscrew status${flag}\` shows it on the computer that ran \`opscrew provision${flag}\`.`,
     ...(options.recoveryCopy === undefined ? [] : [recoveryCopyLine(options.recoveryCopy)]),
     ...dependabotPullRequestLines(options.dependabot),
     "",
     ...appNoteLines(options.appNote),
     ...nextStepLines(
+      plan.cicd,
       options.secretsStored,
       "The EC2 instance is already running",
       plan.dns.domain ?? "the EC2 instance",
@@ -520,14 +542,14 @@ function previewsPullRequestBody(
     `This pull request sets up previews of pull requests for **${plan.app.name}**, generated by OpsCrew from \`${planFile(plan)}\`:`,
     "",
     `- \`${plan.infra.dir}/\` and \`opscrew/infra/modules/\`: ${server} *.${base}${own ? ", which points at your server" : ""} (works with OpenTofu and Terraform).`,
-    `- \`${previewWorkflowPath(plan)}\`: builds each pull request from a branch of this repository on GitHub's machines and asks the preview server to start, update or remove its preview; pull requests from forks and Dependabot get none.`,
+    `- \`${previewWorkflowPath(plan)}\`: builds each pull request from a branch of this repository on ${pipelinePlace(plan.cicd)} and asks the preview server to start, update or remove its preview; pull requests from forks and Dependabot get none.`,
     `- \`${previewRecipeDir(plan)}/\`: the preview recipe you approved, as the preview server has it without its values: its bounds (\`settings.env\`), each preview's files (\`template/\`) and the command that enforces them (\`bin/opscrew-preview\`).`,
     `- \`${planFile(plan)}\`: the deployment plan. The server's IP address is not in the repository.`,
     ...(options.recoveryCopy === undefined ? [] : [recoveryCopyLine(options.recoveryCopy)]),
     "",
     options.secretsStored === false
-      ? `The preview server is set up, but OpsCrew has no record of storing its secrets in GitHub Actions, so previews would fail. **Before merging, run \`opscrew provision${flag}\` in a terminal in the project directory.**`
-      : `The preview server is set up and its secrets are stored in GitHub Actions. **Once this pull request is merged, ${previewsNext(plan)}.**`,
+      ? `The preview server is set up, but OpsCrew has no record of storing its secrets in ${secretsPlace(plan.cicd)}, so previews would fail. **Before merging, run \`opscrew provision${flag}\` in a terminal in the project directory.**`
+      : `The preview server is set up and its secrets are stored in ${secretsPlace(plan.cicd)}. **Once this pull request is merged, ${previewsNext(plan)}.**`,
     ...deployReviewLines(
       options.checks,
       "The bounds in `settings.env` and the files in `template/` are the ones you approved.",
@@ -556,13 +578,13 @@ function localPullRequestBody(
     `- \`${runtimeDir(plan)}/\`: Docker Compose and the edge's configuration for your computer (on 127.0.0.1 only, with OpsCrew's local certificate authority).`,
     arrives.promoted
       ? `- \`${plan.cicd.workflowPath}\`: deploys ${arrives.text} with the runner on your computer, rolling back when the health check fails.`
-      : `- \`${plan.cicd.workflowPath}\`: builds the image on GitHub's machines, pushes it to GitHub Container Registry and, on ${arrives.text}, deploys it with the runner on your computer, rolling back when the health check fails.`,
+      : `- \`${plan.cicd.workflowPath}\`: builds the image on ${pipelinePlace(plan.cicd)}, pushes it to ${imageRegistry(plan.cicd)} and, on ${arrives.text}, deploys it with the runner on your computer, rolling back when the health check fails.`,
     `- \`${file}\`: the deployment plan.`,
     ...(options.recoveryCopy === undefined ? [] : [recoveryCopyLine(options.recoveryCopy)]),
     ...dependabotPullRequestLines(options.dependabot),
     "",
     ...(options.secretsStored === false
-      ? nextStepLines(false, "The app runs on your computer", "your computer", flag)
+      ? nextStepLines(plan.cicd, false, "The app runs on your computer", "your computer", flag)
       : [
           `The app runs on your computer and the deploy secrets are stored in GitHub Actions. **After merging, ${arrives.promoted ? `each \`opscrew promote --to ${plan.environment?.name ?? "prod"}\`` : `each push to \`${plan.cicd.branch}\``} deploys it there while \`${start}\` runs.**`,
         ]),
@@ -620,6 +642,7 @@ function sitePullRequestBody(
     ...dependabotPullRequestLines(options.dependabot),
     "",
     ...nextStepLines(
+      plan.cicd,
       options.secretsStored,
       workers !== undefined
         ? "The Worker and its custom domains are set up"
@@ -716,12 +739,13 @@ function portainerPullRequestBody(
     `- \`${portainerStackTemplatePath(plan)}\`: the app's stack in your Portainer (the app, its release command and the services it needs). The deploy workflow fills in each new image and writes the file to the \`${branch}\` branch, which Portainer deploys. The values of its variables live only in the stack's environment in Portainer.`,
     arrives.promoted
       ? `- \`${plan.cicd.workflowPath}\`: writes ${arrives.text} to the \`${branch}\` branch; ${redeploy}. It checks the site and writes the previous version back when the health check fails.`
-      : `- \`${plan.cicd.workflowPath}\`: builds the image, pushes it to GitHub Container Registry and writes it to the \`${branch}\` branch on ${arrives.text}; ${redeploy}. It checks the site and writes the previous version back when the health check fails.`,
+      : `- \`${plan.cicd.workflowPath}\`: builds the image, pushes it to ${imageRegistry(plan.cicd)} and writes it to the \`${branch}\` branch on ${arrives.text}; ${redeploy}. It checks the site and writes the previous version back when the health check fails.`,
     `- \`${file}\`: the deployment plan. Portainer's address is not in the repository; it stays on the computer that ran \`opscrew provision${flag}\`.`,
     ...(options.recoveryCopy === undefined ? [] : [recoveryCopyLine(options.recoveryCopy)]),
     ...dependabotPullRequestLines(options.dependabot),
     "",
     ...nextStepLines(
+      plan.cicd,
       options.secretsStored,
       "The app's stacks are set up in your Portainer",
       where,
@@ -803,13 +827,24 @@ const auditPhase = (phase: PublishPhase): PhaseName =>
 const rerunCommand = (phase: PublishPhase): string =>
   phase === "workflows" ? "opscrew workflows update" : `opscrew ${phase}`;
 
+/** How messages name the repository's host and its change requests. */
+export interface HostWords {
+  name: string;
+  /** `pull request`, or GitLab's `merge request`. */
+  noun: string;
+}
+
+const GITHUB_WORDS: HostWords = { name: "GitHub", noun: "pull request" };
+
 /** The GitHub calls the choice of the deploy branch makes, and the repository. */
 export type BranchGitHub = Omit<GitHubSetup, "api"> & {
+  /** Another host behind the same calls (`platformRepository`); GitHub when absent. */
+  words?: HostWords;
   api: Pick<GitHubSetup["api"], "findOpenPullRequest">;
 };
 
 /** The GitHub calls a pull request of OpsCrew's makes, and the repository. */
-export type PullRequestGitHub = Omit<GitHubSetup, "api"> & {
+export type PullRequestGitHub = Omit<BranchGitHub, "api"> & {
   api: Pick<GitHubSetup["api"], "findOpenPullRequest" | "createPullRequest" | "updatePullRequest">;
 };
 
@@ -861,6 +896,8 @@ interface BaseCheck {
   base: string;
   /** The branch this clone is on (`HEAD` when detached). */
   current: string;
+  /** The host the messages name; GitHub when absent. */
+  words?: HostWords;
 }
 
 /** The stop when the deployment files would not start from the latest {@link BaseCheck.base}. */
@@ -887,13 +924,14 @@ async function requireLatestBase(
   target: { branch: string; baseTip: string | undefined },
 ): Promise<void> {
   const { base, current } = check;
+  const { name, noun } = check.words ?? GITHUB_WORDS;
   const hasTip = target.baseTip === undefined || (await git.isAncestor(target.baseTip, "HEAD"));
   const checkout = `Run \`git checkout ${base} && git pull\``;
   if (target.branch === current) {
     if (hasTip) return;
     throw baseStop(
       check,
-      `this clone is on ${current}, an earlier OpsCrew branch without the latest ${base} from GitHub (its pull request was probably merged)`,
+      `this clone is on ${current}, an earlier OpsCrew branch without the latest ${base} from ${name} (its ${noun} was probably merged)`,
       checkout,
     );
   }
@@ -909,7 +947,7 @@ async function requireLatestBase(
   if (!hasTip) {
     throw baseStop(
       check,
-      `this clone's ${base} is behind GitHub, and the deployment files go on a new branch from the latest ${base}`,
+      `this clone's ${base} is behind ${name}, and the deployment files go on a new branch from the latest ${base}`,
       "Run `git pull`",
     );
   }
@@ -965,9 +1003,10 @@ export async function localDeployBranch(
   base: string,
   key: string | undefined,
   phase: PublishPhase = "provision",
+  words?: HostWords,
 ): Promise<string> {
   const current = await git.currentBranch();
-  const check: BaseCheck = { phase, base, current };
+  const check: BaseCheck = { phase, base, current, ...(words ? { words } : {}) };
   const names = appBranchNames(DEPLOY_SETUP_BRANCH, key);
   for (const branch of names) {
     if (branch === current || !(await git.branchExists(branch))) {
@@ -1018,7 +1057,10 @@ export async function chooseDeployBranch(
   const key = plan.app.key;
   const names = appBranchNames(DEPLOY_SETUP_BRANCH, key);
   const current = await git.currentBranch();
-  const check: BaseCheck = { phase, base: workflowBranch(plan, github.defaultBranch), current };
+  const words = github.words ?? GITHUB_WORDS;
+  const { name: host, noun } = words;
+  const base = workflowBranch(plan, github.defaultBranch);
+  const check: BaseCheck = { phase, base, current, words };
   /** A branch's sha on GitHub; `null` when GitHub cannot be reached (this clone decides then). */
   const remoteSha = async (branch: string): Promise<string | undefined | null> => {
     try {
@@ -1027,17 +1069,19 @@ export async function chooseDeployBranch(
       if (!isUserFacingError(error)) throw error;
       deps.reporter.warn(
         deps.redactor.redact(
-          `OpsCrew could not check GitHub for the latest ${check.base} or a branch left by an earlier run (${error.message}). It continues with what this clone knows.`,
+          `OpsCrew could not check ${host} for the latest ${check.base} or a branch left by an earlier run (${error.message}). It continues with what this clone knows.`,
         ),
       );
       return null;
     }
   };
   const baseTip = await remoteSha(check.base);
-  if (baseTip === null) return { branch: await localDeployBranch(git, check.base, key, phase) };
+  if (baseTip === null)
+    return { branch: await localDeployBranch(git, check.base, key, phase, words) };
   for (const branch of names) {
     const sha = await remoteSha(branch);
-    if (sha === null) return { branch: await localDeployBranch(git, check.base, key, phase) };
+    if (sha === null)
+      return { branch: await localDeployBranch(git, check.base, key, phase, words) };
     if (sha === undefined) {
       if (branch !== current && (await git.branchExists(branch))) {
         deps.reporter.info(
@@ -1051,39 +1095,39 @@ export async function chooseDeployBranch(
     const open = await github.api.findOpenPullRequest(github.owner, github.repo, branch);
     if (open === undefined) {
       deps.reporter.info(
-        `${branch} is already on GitHub from an earlier run, and no pull request from it is open, so OpsCrew leaves it alone.`,
+        `${branch} is already on ${host} from an earlier run, and no ${noun} from it is open, so OpsCrew leaves it alone.`,
       );
       continue;
     }
     if ((await git.branchExists(branch)) && (await git.isAncestor(sha, branch))) {
       if (current === branch) {
-        deps.reporter.info(`Adding to the open pull request ${open.url} (branch ${branch}).`);
+        deps.reporter.info(`Adding to the open ${noun} ${open.url} (branch ${branch}).`);
         return { branch, pullRequest: open };
       }
       throw branchStop(
         phase,
-        `the pull request ${open.url} from an earlier OpsCrew run is still open and the files belong on its branch ${branch}, but this clone is on ${current}`,
+        `the ${noun} ${open.url} from an earlier OpsCrew run is still open and the files belong on its branch ${branch}, but this clone is on ${current}`,
         {
-          rerun: `Run \`git checkout ${branch}\`, then run \`${command}\` again. To start a new pull request instead, merge or close ${open.url} first.`,
-          retarget: `Add them to ${open.url} by committing the changed files under opscrew/ on ${branch} and pushing it, or merge or close that pull request, then ${PUBLISH_BY_HAND}`,
-          destroy: `Merge or close ${open.url} on GitHub, then ${PROPOSE_BY_HAND}`,
+          rerun: `Run \`git checkout ${branch}\`, then run \`${command}\` again. To start a new ${noun} instead, merge or close ${open.url} first.`,
+          retarget: `Add them to ${open.url} by committing the changed files under opscrew/ on ${branch} and pushing it, or merge or close that ${noun}, then ${PUBLISH_BY_HAND}`,
+          destroy: `Merge or close ${open.url} on ${host}, then ${PROPOSE_BY_HAND}`,
         },
       );
     }
     throw branchStop(
       phase,
-      `the pull request ${open.url} from an earlier OpsCrew run is still open, and its branch ${branch} has commits this clone does not have`,
+      `the ${noun} ${open.url} from an earlier OpsCrew run is still open, and its branch ${branch} has commits this clone does not have`,
       {
-        rerun: `Merge or close it on GitHub, then run \`${command}\` again. To add to it instead, bring its commits here first (\`git fetch origin ${branch}\`, \`git checkout ${branch}\`, \`git pull\`).`,
-        retarget: `Merge or close it on GitHub, then ${PUBLISH_BY_HAND}`,
-        destroy: `Merge or close it on GitHub, then ${PROPOSE_BY_HAND}`,
+        rerun: `Merge or close it on ${host}, then run \`${command}\` again. To add to it instead, bring its commits here first (\`git fetch origin ${branch}\`, \`git checkout ${branch}\`, \`git pull\`).`,
+        retarget: `Merge or close it on ${host}, then ${PUBLISH_BY_HAND}`,
+        destroy: `Merge or close it on ${host}, then ${PROPOSE_BY_HAND}`,
       },
     );
   }
-  throw branchStop(phase, `there are already 100 ${names[0]} branches on GitHub`, {
-    rerun: "Delete the old ones on GitHub, then try again.",
-    retarget: `Delete the old ones on GitHub, then ${PUBLISH_BY_HAND}`,
-    destroy: `Delete the old ones on GitHub, then ${PROPOSE_BY_HAND}`,
+  throw branchStop(phase, `there are already 100 ${names[0]} branches on ${host}`, {
+    rerun: `Delete the old ones on ${host}, then try again.`,
+    retarget: `Delete the old ones on ${host}, then ${PUBLISH_BY_HAND}`,
+    destroy: `Delete the old ones on ${host}, then ${PROPOSE_BY_HAND}`,
   });
 }
 
@@ -1564,7 +1608,7 @@ async function providerLockFiles(root: string, paths: readonly string[]): Promis
  * there. Only `paths` are compared, since `base` may have moved on with other commits. A commit
  * this clone does not have counts as different.
  */
-async function hasUnpublishedFiles(
+export async function hasUnpublishedFiles(
   deps: Pick<PhaseDeps, "paths" | "runner">,
   git: GitClient,
   input: { branch: string; base: string; paths: readonly string[] },
@@ -1618,6 +1662,7 @@ export async function commitAndPropose(
   } & (Proposal | { describe: (changes: readonly PathChange[]) => Proposal }),
 ): Promise<PublishResult> {
   const { git, github, plan, chosen, paths } = input;
+  const { name: host, noun } = github.words ?? GITHUB_WORDS;
   const branch = chosen.branch;
   const base = workflowBranch(plan, github.defaultBranch);
   /** This commit's staged changes, for the commit message (and when the branch's diff fails). */
@@ -1665,10 +1710,10 @@ export async function commitAndPropose(
     const open = branch === current ? chosen.pullRequest?.url : undefined;
     deps.reporter.info(
       open !== undefined
-        ? `${upperFirst(input.what)} did not change, so OpsCrew committed nothing. The pull request from earlier is still open: ${open}`
+        ? `${upperFirst(input.what)} did not change, so OpsCrew committed nothing. The ${noun} from earlier is still open: ${open}`
         : input.push && current !== base
-          ? `${upperFirst(input.what)} did not change and are already on ${base} on GitHub, so OpsCrew committed nothing and opened no pull request. Your deploy pull request is merged: switch to ${base} and pull (\`git switch ${base} && git pull\`).`
-          : `${upperFirst(input.what)} did not change, so OpsCrew committed nothing and opened no pull request.`,
+          ? `${upperFirst(input.what)} did not change and are already on ${base} on ${host}, so OpsCrew committed nothing and opened no ${noun}. Your deploy ${noun} is merged: switch to ${base} and pull (\`git switch ${base} && git pull\`).`
+          : `${upperFirst(input.what)} did not change, so OpsCrew committed nothing and opened no ${noun}.`,
     );
     return {
       branch: current,
@@ -1725,7 +1770,7 @@ export async function commitAndPropose(
   };
   if (!input.push) {
     deps.reporter.info(
-      `The files are committed on ${branch}. Push it and open a pull request into ${base} when you are ready.`,
+      `The files are committed on ${branch}. Push it and open a ${noun} into ${base} when you are ready.`,
     );
     return result;
   }
@@ -1738,7 +1783,7 @@ export async function commitAndPropose(
   });
   if (!push.approved) {
     deps.reporter.warn(
-      `Not pushed. The commit stays on the local branch ${branch}; push it yourself and open a pull request into ${base}.`,
+      `Not pushed. The commit stays on the local branch ${branch}; push it yourself and open a ${noun} into ${base}.`,
     );
     return result;
   }
@@ -1767,10 +1812,10 @@ export async function commitAndPropose(
     // Fixed text describes only this run's files, so only text built from the branch's whole
     // change replaces what the open pull request says.
     if (!("describe" in input)) {
-      deps.reporter.info(`The pull request is already open: ${existing.url}`);
+      deps.reporter.info(`The ${noun} is already open: ${existing.url}`);
       return result;
     }
-    const unchanged = `Pushed to the open pull request ${existing.url}; its title and body stay as they were.`;
+    const unchanged = `Pushed to the open ${noun} ${existing.url}; its title and body stay as they were.`;
     const text = await branchText();
     if (text === undefined) {
       deps.reporter.warn(unchanged);
@@ -1779,7 +1824,7 @@ export async function commitAndPropose(
     const { title, body } = text;
     const update = await deps.approvals.request({
       kind: "pull-request",
-      title: `Update the open pull request ${existing.url} to "${title}"`,
+      title: `Update the open ${noun} ${existing.url} to "${title}"`,
       details: body,
     });
     if (!update.approved) {
@@ -1802,7 +1847,7 @@ export async function commitAndPropose(
       decision: "approved",
     });
     deps.reporter.success(
-      `Pushed to the open pull request ${existing.url} and updated its title and body.`,
+      `Pushed to the open ${noun} ${existing.url} and updated its title and body.`,
     );
     return result;
   }
@@ -1810,12 +1855,12 @@ export async function commitAndPropose(
   const { title, body } = (await branchText()) ?? textFor(committed);
   const pr = await deps.approvals.request({
     kind: "pull-request",
-    title: `Open the pull request "${title}" into ${base}`,
+    title: `Open the ${noun} "${title}" into ${base}`,
     details: body,
   });
   if (!pr.approved) {
     deps.reporter.warn(
-      `No pull request opened. Open one from ${branch} into ${base} when you are ready.`,
+      `No ${noun} opened. Open one from ${branch} into ${base} when you are ready.`,
     );
     return result;
   }
@@ -1838,7 +1883,7 @@ export async function commitAndPropose(
   deps.reporter.success(`Opened ${opened.url}`);
   if (current !== branch) {
     deps.reporter.info(
-      `Your checkout is on ${branch}, where these files are. After the pull request is merged, run \`git switch ${current} && git pull\` before you commit anything else.`,
+      `Your checkout is on ${branch}, where these files are. After the ${noun} is merged, run \`git switch ${current} && git pull\` before you commit anything else.`,
     );
   }
   result.prUrl = opened.url;

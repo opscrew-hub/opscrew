@@ -23,6 +23,7 @@ type Shown = "planned" | "named" | "stops" | "applying" | "shared" | "elsewhere"
 const APPROVALS: Record<string, Partial<Record<Shown, number>>> = {
   "adapt/run.ts": { elsewhere: 3 },
   "addons/run.ts": { elsewhere: 1 },
+  "app-control/cloud.ts": { elsewhere: 1 },
   "app-control/maintenance.ts": { elsewhere: 1 },
   "app-control/portainer.ts": { elsewhere: 1 },
   "app-control/run.ts": { elsewhere: 1 },
@@ -129,6 +130,7 @@ const APPROVALS: Record<string, Partial<Record<Shown, number>>> = {
   "provision/promotion.ts": { planned: 1 },
   "provision/publish.ts": { applying: 3 },
   "provision/replica.ts": { named: 2 },
+  "provision/secrets-consent.ts": { applying: 1 },
   "provision/secrets.ts": { applying: 3 },
   "provision/shared-cloudflare.ts": { planned: 1 },
   "provision/stale-root.ts": { applying: 1 },

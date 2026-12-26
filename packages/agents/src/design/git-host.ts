@@ -18,6 +18,7 @@ import {
   DeployPlanSchema,
   isCloudProvider,
   OwnTargetSchema,
+  ownMachineField,
   type Requirements,
   workflowPathFor,
 } from "@opscrew/plan-schema";
@@ -27,12 +28,15 @@ import { gitClient } from "../shared/github";
 
 type Cicd = DeployPlan["cicd"];
 /** The fields of `cicd` a Git host decides. */
-export type GitHostFields = Pick<Cicd, "provider" | "registry" | "host" | "registryHost" | "pool">;
+export type GitHostFields = Pick<
+  Cicd,
+  "provider" | "registry" | "host" | "registryHost" | "pool" | "runnerLabels"
+>;
 /** What `--set cicd.<field>=<value>` gave. */
 export type CicdSettings = Partial<Record<(typeof CICD_SET_FIELDS)[number], string>>;
 
 /** The `cicd` fields `--set` takes in `opscrew design` and `opscrew env add`. */
-export const CICD_SET_FIELDS = ["registryHost", "pool", "provider"] as const;
+export const CICD_SET_FIELDS = ["registryHost", "pool", "runnerLabels", "provider"] as const;
 
 /** Where the repository's `origin` is. */
 export interface Origin {
@@ -111,16 +115,17 @@ const onGitHub = (cicd: Pick<Cicd, "provider">) => cicd.provider === "github-act
 
 /**
  * The git platform `plan` deploys from: `cicd.provider`, its `registry`, a self-managed platform's
- * `host` and `registryHost`, and Azure Pipelines' `pool`.
+ * `host` and `registryHost`, Azure Pipelines' `pool` and Bitbucket's `runnerLabels`.
  */
 export function gitPlatformOf(plan: Pick<DeployPlan, "cicd">): GitHostFields {
-  const { provider, registry, host, registryHost, pool } = plan.cicd;
+  const { provider, registry, host, registryHost, pool, runnerLabels } = plan.cicd;
   return {
     provider,
     registry,
     ...(host === undefined ? {} : { host }),
     ...(registryHost === undefined ? {} : { registryHost }),
     ...(pool === undefined ? {} : { pool }),
+    ...(runnerLabels === undefined ? {} : { runnerLabels }),
   };
 }
 
@@ -148,14 +153,14 @@ function ownRegistryHost(registryHost: string, displayName: string, command: str
   );
 }
 
-/** `fields` with the registry and the pool the user set. */
+/** `fields` with the registry, the pool and the runner labels (`a,b`) the user set. */
 function withSettings(fields: GitHostFields, set: CicdSettings, command: string): GitHostFields {
-  const { registryHost, pool } = set;
-  if (registryHost === undefined && pool === undefined) return fields;
+  const { registryHost, pool, runnerLabels } = set;
+  if (registryHost === undefined && pool === undefined && runnerLabels === undefined) return fields;
   if (onGitHub(fields)) {
     throw new OpsCrewError(
       "INVALID_INPUT",
-      "cicd.registryHost and cicd.pool are for a repository that isn't on GitHub, and this plan is for GitHub Actions. Nothing was written.",
+      "cicd.registryHost, cicd.pool and cicd.runnerLabels are for a repository that isn't on GitHub, and this plan is for GitHub Actions. Nothing was written.",
       { hint: `Run \`${command}\` again without them.` },
     );
   }
@@ -169,6 +174,9 @@ function withSettings(fields: GitHostFields, set: CicdSettings, command: string)
         ? { registryHost: ownRegistryHost(registryHost, platform.displayName, command) }
         : { registryHost, registry: registryAt(registryHost) }),
     ...(pool === undefined ? {} : { pool }),
+    ...(runnerLabels === undefined
+      ? {}
+      : { runnerLabels: runnerLabels.split(",").map((label) => label.trim()) }),
   };
 }
 
@@ -555,7 +563,13 @@ function hostIssues(plan: DeployPlan): Issue[] {
   const issues = issuesOf(plan);
   if (issues.length === 0) return [];
   // What is wrong with the plan on any host is said by the check that comes after.
-  const { registryHost: _registryHost, pool: _pool, host: _host, ...cicd } = plan.cicd;
+  const {
+    registryHost: _registryHost,
+    pool: _pool,
+    runnerLabels: _runnerLabels,
+    host: _host,
+    ...cicd
+  } = plan.cicd;
   const key = (issue: Issue) => `${fieldOf(issue)} ${issue.message}`;
   const anywhere = new Set(issuesOf({ ...plan, cicd: { ...cicd, ...ON_GITHUB } }).map(key));
   return issues.filter((issue) => !anywhere.has(key(issue)));
@@ -590,6 +604,13 @@ export function validOnHost(
   throw hostRefusal(plan, issue, command, false);
 }
 
+/** What `--set` takes for each of the user's own fields. */
+const SET_EXAMPLE: Record<string, string> = {
+  "cicd.registryHost": "cicd.registryHost=<address>",
+  "cicd.pool": "cicd.pool=<pool>",
+  "cicd.runnerLabels": "cicd.runnerLabels=<label>,<label>",
+};
+
 /** The refusal of `issue`, what `plan`'s Git host can't have, with what to do instead. */
 function hostRefusal(
   plan: DeployPlan,
@@ -598,7 +619,8 @@ function hostRefusal(
   adding: boolean,
 ): OpsCrewError {
   const name = displayNameOf(plan.cicd);
-  const field = fieldOf(issue);
+  // `cicd.runnerLabels.0` is one label of the field.
+  const field = fieldOf(issue).replace(/^(cicd\.runnerLabels)\..+$/, "$1");
   const interview = command.replace("opscrew design", "opscrew interview");
   const refuse = (message: string, hint: string) =>
     new OpsCrewError("INVALID_INPUT", `${message} Nothing was written.`, { hint });
@@ -621,7 +643,7 @@ function hostRefusal(
       );
     case "environment.runner":
       return refuse(
-        `OpsCrew can't run the deploy jobs of a repository on ${name} on a runner of yours yet.`,
+        `OpsCrew installs no runner for a repository on ${name}.${ownMachineField(plan.cicd.provider) === "runnerLabels" ? " A runner you already have goes in cicd.runnerLabels." : ownMachineField(plan.cicd.provider) === "pool" ? " An agent pool you already have goes in cicd.pool." : ""}`,
         adding
           ? `Run \`${command}\` again with \`--runner github\`: ${name}'s pipeline then deploys over SSH.`
           : `Set environment.runner to github and remove environment.runnerHost and environment.build in the plan file (${name}'s pipeline then deploys over SSH), then run \`${command}\` again.`,
@@ -629,9 +651,10 @@ function hostRefusal(
     case "cicd.registryHost":
     case "cicd.registry":
     case "cicd.pool":
+    case "cicd.runnerLabels":
       return refuse(
         `OpsCrew can't plan this on ${name}: ${field} ${issue.message}.`,
-        `Give it with \`${command} --set ${field === "cicd.pool" ? "cicd.pool=<pool>" : "cicd.registryHost=<address>"}\`. OpsCrew's guide on ${name} says what it takes.`,
+        `Give it with \`${command} --set ${SET_EXAMPLE[field] ?? SET_EXAMPLE["cicd.registryHost"]}\`. OpsCrew's guide on ${name} says what it takes.`,
       );
     case "target.access":
       return refuse(
