@@ -942,6 +942,7 @@ name, where it is usual for the game and secure enough. `LINUXGSM_RCON_GAMES` ma
   - QuakeWorld (`qwserver`), UDP: a hash of the password and the time, which can be sent again within about
     a minute. Xonotic (`xntserver`), UDP: a hash with a challenge, which works once.
   - Satisfactory (`sfserver`), TCP: the game's own HTTPS API with a token.
+- **Added 2026-12-26 (#637):** `cod4server` belongs on this list too, UDP with the password readable in each command, because CoD4x also answers `rcon` on the game's public port; the agent uses its TCP port.
 - **Not public** (2 games): Rust (`rustserver`, a WebSocket) and 7 Days to Die (`sdtdserver`, Telnet) take
   the password readable on a port of their own. #600's rules hold for them: the plan refuses the port among
   the public ones, and provision stops when it can tell that the firewall lets the internet reach it.

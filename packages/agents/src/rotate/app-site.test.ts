@@ -4,7 +4,9 @@ import { randomBytes } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { CloudflareClient } from "@opscrew/connector-cloudflare";
+import type { GitPlatformClient } from "@opscrew/contracts";
 import { exists, OpsCrewError } from "@opscrew/core";
+import { gitPlatform } from "@opscrew/git-platforms";
 import { SITE_ARTIFACT } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
@@ -542,6 +544,124 @@ describe("a native game's RCON password (feature 091)", () => {
     await w.run([NAME], true);
     expect(w.github.secrets.get("OPSCREW_GAME_RCON_PASSWORD")).toBe(password);
     expect((await generatedEnv(w.deps)).RCON_PASSWORD).toBe(password);
+  });
+
+  describe("outside GitHub (#637)", () => {
+    /** The game deployed from GitLab or Azure DevOps, with a host that `fails` to start a run. */
+    async function elsewhere(id: "gitlab" | "azure-devops", fails = false) {
+      const base = native();
+      const { workflowPath: _path, ...cicd } = base.cicd;
+      const plan = DeployPlanSchema.parse({
+        ...base,
+        cicd: {
+          ...cicd,
+          ...(id === "gitlab"
+            ? { provider: "gitlab-ci", registry: "gitlab-registry" }
+            : {
+                provider: "azure-pipelines",
+                registry: "acr",
+                registryHost: "acmeshop.azurecr.io",
+              }),
+        },
+      });
+      const password = hex();
+      const w = await world(plan, { RCON_PASSWORD: password });
+      const calls: unknown[] = [];
+      const host = { fails, calls, stored: "" };
+      const client = {
+        environmentCapability: async () => ({
+          available: true,
+          protectedAvailable: true,
+          branchProtected: true,
+        }),
+        ...(id === "gitlab"
+          ? { restrictPipelineVariables: async () => void calls.push("restrict") }
+          : {}),
+        setSecret: async (_remote: unknown, name: string, value: string, options: unknown) => {
+          host.stored = value;
+          calls.push([name, options]);
+          return { masked: true };
+        },
+        triggerPipeline: async (_remote: unknown, input: unknown) => {
+          if (host.fails) throw new OpsCrewError("PROVIDER_ERROR", "The host didn't answer.");
+          calls.push(input);
+          return { id: 7, status: "queued", url: "https://git.example.com/run/7" };
+        },
+      } as unknown as GitPlatformClient;
+      const run = (names: readonly string[], undo = false) =>
+        rotateSiteAppSecrets(w.deps, plan, names, {
+          platform: {
+            platform: gitPlatform(id),
+            remote: { host: "git.example.com", owner: "acme", repo: "shop", fullPath: "acme/shop" },
+            client,
+            defaultBranch: "main",
+            containerImage: "",
+          },
+          undo,
+        });
+      return { w, host, run, password, plan };
+    }
+
+    it("stores the new password where the pipeline reads it, starts the deploy and doesn't claim its end", async () => {
+      for (const id of ["gitlab", "azure-devops"] as const) {
+        const { w, host, run, password, plan } = await elsewhere(id);
+        const result = await run([NAME]);
+        const fresh = (await generatedEnv(w.deps)).RCON_PASSWORD as string;
+        expect(fresh).toMatch(/^[A-Za-z0-9]{24,128}$/);
+        expect(fresh).not.toBe(password);
+        expect(host.stored).toBe(fresh);
+        expect(host.calls).toEqual([
+          ...(id === "gitlab" ? ["restrict"] : []),
+          ["OPSCREW_GAME_RCON_PASSWORD", { environment: "production", protected: true }],
+          {
+            ref: "main",
+            workflowFile: plan.cicd.workflowPath,
+            // GitLab's one file deploys every environment of the branch.
+            ...(id === "gitlab" ? { inputs: { target: "production" } } : {}),
+          },
+        ]);
+        const [request, ...others] = w.handler.requests;
+        expect(others).toEqual([]);
+        expect(request?.planHash).toBe(result.hash);
+        expect(request?.details).toContain("doesn't wait for its end");
+        expect(request?.details.includes("Pipeline variables stay turned off")).toBe(
+          id === "gitlab",
+        );
+        expect(request?.details).not.toContain("GitHub");
+        const said = everythingShown(w);
+        expect(said).toContain("https://git.example.com/run/7");
+        expect(said).toContain("once the deploy passed, the game's agent writes the new password");
+        expect(said).toContain("Restart the game to use it");
+        expect(said).not.toContain(password);
+        expect(said).not.toContain(fresh);
+        expect(await exists(pendingRotationFile(w.deps))).toBe(false);
+      }
+    });
+
+    it("keeps both passwords when the deploy can't be started, goes on with the same one, or undoes", async () => {
+      const { w, host, run, password } = await elsewhere("gitlab", true);
+      const error = await failure(run([NAME]));
+      expect(error.hint).toContain("--undo");
+      expect((await generatedEnv(w.deps)).RCON_PASSWORD).toBe(password);
+      const fresh = host.stored;
+      expect(fresh).not.toBe(password);
+      await failure(run([NAME]));
+      expect(host.stored).toBe(fresh);
+      host.fails = false;
+      await run([NAME], true);
+      expect(host.stored).toBe(password);
+      expect((await generatedEnv(w.deps)).RCON_PASSWORD).toBe(password);
+      expect(await exists(pendingRotationFile(w.deps))).toBe(false);
+    });
+
+    it("changes nothing when the plan isn't approved, and rotates nothing else", async () => {
+      const { w, host, run } = await elsewhere("gitlab");
+      Object.assign(w.deps, { approvals: { request: async () => ({ approved: false }) } });
+      const error = await failure(run([NAME]));
+      expect(error.message).toContain("Nothing in GitLab was changed.");
+      await expect(run(["app:SESSION_SECRET"])).rejects.toThrow();
+      expect(host.calls).toEqual([]);
+    });
   });
 
   it("goes this way alone or as the game's only generated secret, never for Docker or beside others", async () => {
