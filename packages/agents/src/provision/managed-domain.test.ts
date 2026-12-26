@@ -4,9 +4,11 @@
  * needs to know.
  */
 import { OPSCREW_MANAGED_COMMENT } from "@opscrew/connector-cloudflare";
+import type { IacEngine } from "@opscrew/contracts";
 import { fakeSecret } from "@opscrew/core/testing";
 import { type DeployPlan, readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { runDestroy } from "../destroy/run";
 import { fakeManagedZone } from "../shared/__fixtures__/cloudflare-zone";
 import { projectRunner, readyRemote, type ScriptedApprovalHandler } from "../testing";
 import { managedCloudProject, writeManagedState } from "../testing/managed-cloud";
@@ -55,9 +57,12 @@ describe.each(SERVERS)("another domain for an app on a server of $id", (server) 
     });
     const { deps, engine } = made;
     const file = deps.paths.files.plan;
-    const at = async (domain: string) => {
+    const at = async (domain: string | undefined) => {
       const plan: DeployPlan = await readArtifact("plan", file);
-      const dns = { ...plan.dns, provider: "cloudflare" as const, domain, zone: "example.com" };
+      const dns =
+        domain === undefined
+          ? { provider: "none" as const, www: false }
+          : { ...plan.dns, provider: "cloudflare" as const, domain, zone: "example.com" };
       await writeArtifact("plan", file, { ...plan, dns });
       await writeManagedState(deps, plan, { outputs: engine.outputs });
     };
@@ -74,9 +79,26 @@ describe.each(SERVERS)("another domain for an app on a server of $id", (server) 
           sleep: async () => undefined,
         },
       });
+    const destroy = () => {
+      const gone = {
+        address: "module.app.server",
+        type: "server",
+        name: "server",
+        provider: server.id,
+        action: "delete" as const,
+      };
+      const destroying: IacEngine = {
+        ...engine,
+        plan: async (dir, planFile, options) => {
+          const summary = await engine.plan(dir, planFile, options);
+          return options?.destroy === true ? { ...summary, changes: [gone] } : summary;
+        },
+      };
+      return runDestroy(deps, { services: { engine: async () => destroying } });
+    };
     const { requests } = deps.approvalHandler as ScriptedApprovalHandler;
     const deletions = () => requests.filter(({ title }) => title.startsWith("Delete the"));
-    return { ...cf, deps, at, provision, deletions };
+    return { ...cf, deps, at, provision, destroy, deletions };
   };
 
   it("deletes the record at the domain the run before finished with", async () => {
@@ -90,6 +112,47 @@ describe.each(SERVERS)("another domain for an app on a server of $id", (server) 
     expect(s.deletions()).toHaveLength(1);
     expect(s.records()).toEqual([server.record.replace(OLD, NEW)]);
     expect((await readArtifact("plan", s.deps.paths.files.plan)).deployment.url).toBeUndefined();
+  });
+
+  it("knows that domain when the run before was cut off once its records were written", async () => {
+    const s = await project();
+    await s.at(OLD);
+    const { client } = s.managed;
+    const write = client.createZoneRecords.bind(client);
+    client.createZoneRecords = async (...records) => {
+      await write(...records);
+      throw new Error("the connection was lost");
+    };
+    await expect(s.provision()).rejects.toThrow();
+    expect(s.records()).toEqual([server.record]);
+
+    client.createZoneRecords = write;
+    await s.at(NEW);
+    await s.provision();
+    expect(s.deletions()).toHaveLength(1);
+    expect(s.records()).toEqual([server.record.replace(OLD, NEW)]);
+  });
+
+  it.each([
+    ["another domain", NEW],
+    ["none", undefined],
+  ])("destroy removes its record when the plan has %s by then", async (_, domain) => {
+    const s = await project();
+    await s.at(OLD);
+    await s.provision();
+    // Neither another app's record at the plan's domain nor one that isn't OpsCrew's goes.
+    s.fake.addRecord(s.zone, {
+      type: "A",
+      name: NEW,
+      content: "198.51.100.7",
+      comment: OPSCREW_MANAGED_COMMENT,
+    });
+    s.fake.addRecord(s.zone, { type: "TXT", name: OLD, content: '"mine"', comment: "" });
+    await s.at(domain);
+    await s.destroy();
+    expect(s.deletions()).toHaveLength(1);
+    expect(s.deletions()[0]).toMatchObject({ kind: "cloudflare-apply", allowDestroy: true });
+    expect(s.records()).toEqual([`A ${NEW} 198.51.100.7`, `TXT ${OLD} "mine"`]);
   });
 
   it("says once what to look for when an older OpsCrew noted no domain", async () => {

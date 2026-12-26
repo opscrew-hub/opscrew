@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { createTestPhaseDeps, ScriptedApprovalHandler } from "../testing";
 import { fakeManagedZone } from "./__fixtures__/cloudflare-zone";
 import { PlanRefusedError } from "./approvals";
+import { appRecord } from "./managed-dns";
 import { earlierRecords, noteManagedDomain, removeEarlierDns } from "./managed-dns-left";
 
 const ZONE = "example.com";
@@ -46,6 +47,7 @@ async function setup(answers?: boolean[], env: Record<string, string> | undefine
       plan: options.plan ?? plan(),
       provider: "AWS",
       outputs,
+      records: [appRecord(NEW, String(outputs.app_endpoint), "Points at the app.")],
       planOnly: options.planOnly === true,
       command: "opscrew provision",
     });
@@ -209,13 +211,39 @@ describe("the names an app on a managed cloud leaves (#607)", () => {
     expect(s.records()).toEqual(before);
   });
 
+  it.each([
+    ["mail records", "MX", "mx.example.net", ""],
+    ["text", "TXT", '"v=spf1 -all"', ""],
+    ["OpsCrew's record of another type", "A", "203.0.113.40", OPSCREW_MANAGED_COMMENT],
+  ])(
+    "stay while the new name has %s, which a CNAME can't sit beside",
+    async (_, type, content, comment) => {
+      const s = await setup();
+      s.add(type, NEW, content, comment);
+      const before = s.records();
+      for (const planOnly of [true, false]) {
+        await expect(s.run(AWS, { planOnly })).rejects.toMatchObject({
+          code: "PHASE_PRECONDITION",
+          message: expect.stringContaining(NEW),
+        });
+      }
+      expect(s.handler.requests).toEqual([]);
+      expect(s.records()).toEqual(before);
+    },
+  );
+
   it("go when what is at the new name is OpsCrew's, or leads to the app already", async () => {
     for (const comment of [OPSCREW_MANAGED_COMMENT, ""]) {
       const s = await setup();
       s.add("CNAME", NEW, LB, comment);
-      s.add("TXT", NEW, '"mine"', "");
       expect((await s.run()).applied).toBe(true);
     }
+    // An address can sit beside mail and text records.
+    const s = await setup();
+    s.add("A", OLD, SERVER.app_endpoint);
+    await noteManagedDomain(s.deps.paths, plan(OLD));
+    s.add("TXT", NEW, '"mine"', "");
+    expect((await s.run(SERVER)).applied).toBe(true);
   });
 
   it("keep their validation records while anything else is at the name, and say so", async () => {
@@ -228,6 +256,16 @@ describe("the names an app on a managed cloud leaves (#607)", () => {
     expect(s.records()).toContain(`CNAME _abc.${OLD} _xyz.acm-validations.aws`);
     expect(s.records()).not.toContain(`A www.${OLD} 203.0.113.9`);
     expect(s.deps.reporter.text()).toContain(`Kept the validation records CNAME _abc.${OLD}`);
+  });
+
+  it("say where the record is that keeps the validation records", async () => {
+    const s = await setup();
+    s.add("CNAME", `_def.www.${OLD}`, "_uvw.acm-validations.aws");
+    s.add("A", `www.${OLD}`, "198.51.100.7", "");
+    const www = { name: `_def.www.${OLD}.`, value: "_uvw.acm-validations.aws." };
+    await s.run({ ...AWS, acm_validation_records: [...AWS.acm_validation_records, www] });
+    expect(s.records()).toContain(`CNAME _def.www.${OLD} _uvw.acm-validations.aws`);
+    expect(s.deps.reporter.text()).toContain(`what is at www.${OLD} now (A www.${OLD} → `);
   });
 
   it("say what a script approves with when their deletion is refused", async () => {

@@ -162,6 +162,18 @@ describe("writtenRecords", () => {
     expect(writtenRecords(plan(), {}, input).fromPlan).toBe(true);
   });
 
+  it("without validation records, takes the domain deployed last before the plan's", () => {
+    const input = { validation: "acm_validation_records", type: "CNAME" as const, address: IP };
+    const written = writtenRecords(plan("none", null), {}, input, "old.example.com");
+    expect(written).toMatchObject({ domain: "old.example.com", records: [{ type: "A" }] });
+    expect(written.fromPlan).toBeUndefined();
+    expect(writtenRecords(plan(), {}, input, "old.example.com").domain).toBe("old.example.com");
+    // The last run's plan had none, or no run noted one.
+    expect(writtenRecords(plan(), {}, input, null).fromPlan).toBe(true);
+    const outputs = { acm_validation_records: [{ name: `${VALIDATION}.`, value: `${TARGET}.` }] };
+    expect(writtenRecords(plan(), outputs, input, "old.example.com").domain).toBe(DOMAIN);
+  });
+
   it("takes the domain from the validation records' names, whatever the plan says now", () => {
     const outputs = {
       asuid_validation_records: [{ name: "asuid.old.example.com", value: "ID" }],
