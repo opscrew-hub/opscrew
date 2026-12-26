@@ -15,6 +15,17 @@ const ENV_VARS = Object.values(CONTABO_ENV);
 const PANEL = "Contabo's Customer Control Panel";
 const SECURITY_PAGE = `${PANEL} (${CONTABO_CREDENTIALS_URL}, Account → Security)`;
 
+/**
+ * Contabo Object Storage's region (EU, US-central or SIN; 027 research R15) at each Contabo server
+ * region: both US server regions use US-central.
+ */
+const STORAGE_REGION: Readonly<Record<string, string>> = {
+  EU: "EU",
+  "US-east": "US-central",
+  "US-west": "US-central",
+  SIN: "SIN",
+};
+
 const COMMON_ARGUMENTS = {
   sshKey: ["ssh_public_key", "var.deploy_ssh_public_key"],
   sshCidrs: ["ssh_allowed_cidrs", "var.ssh_allowed_cidrs"],
@@ -346,6 +357,39 @@ export const definition: BuiltInCloudProviderDefinition = {
       storageConsole: "the Contabo Customer Control Panel (Object Storage)",
     },
     secops: SECOPS,
+  },
+  // Contabo Object Storage (027 research R15): one per region serves all of an account's buckets.
+  objectStorage: {
+    name: "Contabo Object Storage",
+    regionAt: (location) => STORAGE_REGION[location],
+    // The storage's own s3Url, which Contabo answers when it is ordered (never built here).
+    regionDescription: (bucket) =>
+      `Contabo Object Storage's S3 endpoint of ${bucket} (its s3Url, for example https://eu2.contabostorage.com), which OpsCrew reads from Contabo's API and sets as TF_VAR_endpoint when it runs the engine.`,
+    signing: {
+      region: "us-east-1",
+      note: "The endpoint picks Contabo's storage; requests are signed for us-east-1 (unverified live).",
+    },
+    rclone: { provider: "Other" },
+    key: {
+      made: "ordered",
+      // 0.25 TB, the size Contabo's smallest price is for (026 research R2; unverified live, R15).
+      sizeGb: 250,
+      transfer: "free transfer",
+      panel: PANEL,
+    },
+    // "prices from €2.49/month", data transfer "free and unlimited". Contabo publishes no per-TB
+    // table: the smallest size is priced, and what a larger storage costs is Contabo's (unverified).
+    monthlyPrice: () => ({
+      amount: 2.49,
+      currency: "EUR",
+      note:
+        "This is Contabo's price from its smallest size, with free transfer. What a larger " +
+        "storage costs is Contabo's price, not checked by OpsCrew. One storage per region " +
+        "serves all your buckets there: if your account already has one, this app adds nothing.",
+      source: "https://contabo.com/en/object-storage/",
+      checkedOn: "2026-11-13",
+    }),
+    offeredWhere: "on Contabo",
   },
   samples: {
     location: "EU",

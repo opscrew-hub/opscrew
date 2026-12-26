@@ -217,7 +217,10 @@ way.
 3. **`controllers/src/generated/pool-bundle.ts`** and its hash: it contains the whole definition and
    `declaration.json` of the providers with servers on demand, Hetzner and DigitalOcean among them. v0.2.17 doesn't have
    this file, so no installed plan has its hash. **T11910 therefore has to be in 0.2.18:** after that release, the same change
-   would show in the host plan of every app with such a pool. `bundle.ts` stays byte-identical.
+   would show in the host plan of every app with such a pool. `bundle.ts`, the decision program, contains the
+   plan's schema, so it changes by the list of bucket providers and the enum that reads it; its decisions stay the
+   same. Its hash differs from v0.2.17's on `main` already, so 0.2.18 brings a new one either way. After a merge with
+   #657, generate both files again; never merge them by hand.
 
 All three are accepted, and so are the departure in decision 3 and the workspace link in decision 2.
 

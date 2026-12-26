@@ -1,4 +1,10 @@
-import type { BuiltInCloudProviderDefinition, ModuleCall } from "@opscrew/contracts";
+import type {
+  BuiltInCloudProviderDefinition,
+  ModuleCall,
+  ObjectStoragePrice,
+  ObjectStorageUse,
+} from "@opscrew/contracts";
+import { formatMoney } from "@opscrew/core";
 import declaration from "../declaration.json";
 import { DIGITALOCEAN_CREDENTIALS, digitaloceanConnector } from "./connector";
 import { LOAD_BALANCER_MODULE_FILES } from "./generated/load-balancer-module";
@@ -25,6 +31,30 @@ const CONSOLE = "the DigitalOcean control panel";
 /** The price page: snapshot texts link to it instead of quoting a rate, so they never go stale. */
 const PRICING_URL = "https://www.digitalocean.com/pricing";
 const SCOPES = DIGITALOCEAN_CREDENTIALS.scopes.join(", ");
+
+/** Droplet locations whose Spaces region has another name. */
+const SPACES_REGION: Readonly<Record<string, string>> = { nyc1: "nyc3" };
+
+const GB_PER_GIB = 2 ** 30 / 1e9;
+
+/**
+ * DigitalOcean Spaces: USD 5 a month with 250 GiB stored and 1,024 GiB out, then USD 0.02 per
+ * GiB stored and USD 0.01 per GiB out. The base is per account: "Each subscription allows you
+ * to create multiple Spaces buckets", and the included amounts are "shared between all buckets".
+ */
+function storagePrice({ storageGb, egressGbPerMonth }: ObjectStorageUse): ObjectStoragePrice {
+  const storedGib = storageGb / GB_PER_GIB;
+  const egressGib = egressGbPerMonth / GB_PER_GIB;
+  return {
+    amount: 5 + 0.02 * Math.max(0, storedGib - 250) + 0.01 * Math.max(0, egressGib - 1_024),
+    currency: "USD",
+    note:
+      "DigitalOcean charges the base price once per account, for all its Spaces buckets. If " +
+      "your account already pays it, this app adds only what it uses beyond the shared quota.",
+    source: "https://docs.digitalocean.com/products/spaces/details/pricing/",
+    checkedOn: "2026-10-19",
+  };
+}
 
 const COMMON_ARGUMENTS = {
   sshKey: ["ssh_public_key", "var.deploy_ssh_public_key"],
@@ -332,6 +362,36 @@ export const definition: BuiltInCloudProviderDefinition = {
       storageConsole: "the DigitalOcean control panel (Spaces Object Storage)",
     },
     secops: SECOPS,
+  },
+  objectStorage: {
+    name: "DigitalOcean Spaces",
+    regionAt: (location) => SPACES_REGION[location] ?? location,
+    regionDescription: (bucket) => `Spaces region of ${bucket}, for example fra1.`,
+    endpoint: (region) => `https://${region}.digitaloceanspaces.com`,
+    signing: {
+      region: "us-east-1",
+      note: "Spaces creates buckets only with us-east-1 here; the endpoint picks the real region.",
+    },
+    rclone: { provider: "DigitalOcean" },
+    key: {
+      made: "console",
+      steps: (app) => [
+        `Open Spaces Object Storage → Access Keys in ${CONSOLE} (https://cloud.digitalocean.com/spaces/access_keys) and choose Create Access Key.`,
+        `Choose Full Access (a key limited to buckets cannot create the bucket) and name it opscrew-${app}.`,
+        "Copy the access key ID and the secret key: DigitalOcean shows the secret key only once.",
+      ],
+      place:
+        "DigitalOcean control panel → Spaces Object Storage → Access Keys (https://cloud.digitalocean.com/spaces/access_keys)",
+    },
+    // Spaces' lifecycle rules were never tried live, so the server deletes the old copies.
+    backups: {
+      expires: false,
+      regionHelp: "Choose a Spaces region, such as fra1, ams3 or nyc3",
+    },
+    monthlyPrice: storagePrice,
+    offeredWhere: "on DigitalOcean",
+    egressText: (sent, gib) =>
+      `Egress: the copy sends about ${sent} out of DigitalOcean Spaces, which includes 1,024 GiB of outbound traffic a month and then charges $0.01 per GiB: at most ${formatMoney({ amount: gib * 0.01, currency: "USD" })} for this copy.`,
   },
   samples: {
     location: "fra1",
