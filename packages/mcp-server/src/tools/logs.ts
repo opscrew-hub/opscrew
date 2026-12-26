@@ -55,7 +55,7 @@ export function registerLogsTool(
     "opscrew_logs",
     {
       title: "OpsCrew logs",
-      description: `Read the app's latest log lines where it runs, secrets masked, at most ${MAX_LOG_LINES}. Call opscrew_status first, then read the failing part with a short since; failed: true reads the lines kept of a new version that failed its checks.`,
+      description: `Read the app's latest log lines where it runs (servers, Docker Swarm over SSH or Portainer, Portainer, local, cloud or hosting), secrets masked, at most ${MAX_LOG_LINES}. Call opscrew_status first, then read the failing part with a short since; on a Docker Swarm, tasks across all nodes (the finished ones Swarm still keeps included) are read, including release and <service>-init by name; failed: true reads the lines kept of a new version that failed its checks.`,
       inputSchema: z.object({
         ...projectDirInput,
         ...appInput,
@@ -64,7 +64,9 @@ export function registerLogsTool(
           .string()
           .min(1)
           .optional()
-          .describe("app (default), a worker, cron job or service by name, cron, or edge."),
+          .describe(
+            "app (default), a worker, cron job or service by name, cron, edge, or on a Docker Swarm also release and <service>-init.",
+          ),
         since: z
           .string()
           .min(1)

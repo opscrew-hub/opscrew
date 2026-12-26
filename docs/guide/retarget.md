@@ -377,9 +377,8 @@ the new database gets a password of its own.
   that OpsCrew manages, an image built without a Dockerfile, and an environment that takes only
   promotions;
 - scheduled commands, on every cloud, and workers that run beside the web process, on Google Cloud and Azure.
-  A move doesn't take what OpsCrew can't run there yet (workers and scheduled commands on Cloud Run,
-  scheduled commands on Amazon ECS) or can't stop there yet (both on Azure Container Apps), because
-  then both sides could work on the same data. When the app can do without one, set `enabled: false` on it in `opscrew/plan.yaml` and run
+  A move doesn't take what OpsCrew can't run there yet (scheduled commands on Amazon ECS) or can't
+  stop there yet (both on Cloud Run and Azure Container Apps), because then both sides could work on the same data. When the app can do without one, set `enabled: false` on it in `opscrew/plan.yaml` and run
   `npx opscrew provision` first;
 - an option that runs the app on something else (Lambda, App Runner, App Service or a server), and with a
   domain, one that can't serve it over HTTPS (`gcp-lean`).

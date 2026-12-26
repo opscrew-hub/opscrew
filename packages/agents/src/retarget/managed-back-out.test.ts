@@ -1130,22 +1130,29 @@ describe.skipIf(!findExecutable("git"))("the workers of an app that moves (featu
       { cronJobs: [{ schedule: "0 0 1 * 1", command: "php cron.php", source: "cron.php" }] },
       "cron",
     ],
-  ])("stop a move to Azure that would add %s", async (_what, found, name) => {
-    const h = await cloudHarness({ cloud: "azure" });
-    const file = h.paths.files.architecture;
-    const architecture = await readArtifact("architecture", file);
-    const facts = { ...architecture.facts, ...found } as typeof architecture.facts;
-    await writeArtifact("architecture", file, { ...architecture, facts });
-    const error = await caught(run(h, { to: "azure" }));
-    expect(error.message).toContain(`${name} would run there, and OpsCrew can't stop it on Azure`);
-    expect(error.hint).not.toContain("--set");
-    expect(h.applied).toEqual([]);
-    expect((await planOf(h)).target).toEqual(h.plan.target);
+  ])("stop a move that would add %s", async (_what, found, name) => {
+    for (const [cloud, title] of [
+      ["azure", "Azure"],
+      ["gcp", "Google Cloud"],
+    ] as const) {
+      const h = await cloudHarness({ cloud });
+      const file = h.paths.files.architecture;
+      const architecture = await readArtifact("architecture", file);
+      const facts = { ...architecture.facts, ...found } as typeof architecture.facts;
+      await writeArtifact("architecture", file, { ...architecture, facts });
+      const error = await caught(run(h, { to: cloud }));
+      expect(error.message).toContain(
+        `${name} would run there, and OpsCrew can't stop it on ${title}`,
+      );
+      expect(error.hint).not.toContain("--set");
+      expect(h.applied).toEqual([]);
+      expect((await planOf(h)).target).toEqual(h.plan.target);
+    }
   });
 
   it.each([
-    { cloud: "gcp", named: { found: "mailer" }, why: "doesn't run on Cloud Run yet" },
-    { cloud: "gcp", named: { own: "reports" }, why: "doesn't run on Cloud Run yet" },
+    { cloud: "gcp", named: { found: "mailer" }, why: "can't stop it on Google Cloud yet" },
+    { cloud: "gcp", named: { own: "reports" }, why: "can't stop it on Google Cloud yet" },
     { cloud: "azure", named: { own: "reports" }, why: "can't stop it on Azure yet" },
   ] as const)(
     "are refused where they don't run or can't be stopped: $cloud $named",

@@ -71,11 +71,12 @@ describe("what a move to a cloud takes (feature 104)", () => {
     expect(() => requireMovable(job, "azure", "Azure")).toThrow("can't stop it on Azure yet");
     for (const plan of [worker, job]) {
       expect(() => requireMovable(plan, "gcp", "Google Cloud")).toThrow(
-        "OpsCrew doesn't run on Cloud Run yet",
+        "can't stop it on Google Cloud yet",
       );
     }
     const off = running({ cron: [process("nightly", { enabled: false })] });
     expect(() => requireMovable(off, "azure", "Azure")).not.toThrow();
+    expect(() => requireMovable(off, "gcp", "Google Cloud")).not.toThrow();
   });
 
   it("goes to no server, whose workers and jobs are containers of its own", () => {

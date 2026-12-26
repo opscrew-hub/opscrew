@@ -291,6 +291,17 @@ export interface ManagedStoppedApp {
   readonly workers?: Readonly<Record<string, ManagedStoppedPart>>;
 }
 
+/**
+ * An app's workers and scheduled jobs whose lines a log query also reads, by their names in the plan.
+ * Each such line has that name as its `stream`.
+ */
+export interface ManagedCloudLogsBeside {
+  readonly appName: string;
+  readonly environment: string;
+  readonly workers?: readonly string[];
+  readonly jobs?: readonly string[];
+}
+
 /** One variable the running app has on its compute, compared with what OpsCrew has for it. */
 export interface ManagedRunningVariable {
   readonly name: string;
@@ -353,6 +364,8 @@ export interface ManagedCloudConnector {
     readonly since?: Date;
     readonly limit?: number;
     readonly filterPattern?: string;
+    /** What runs beside the web process, for a compute whose log service keeps each one's apart. */
+    readonly beside?: ManagedCloudLogsBeside;
   }): Promise<readonly ManagedCloudLogLine[]>;
   /**
    * Writes the secrets one after another, in their order. A failure's error carries `written`: the

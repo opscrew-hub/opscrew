@@ -8,7 +8,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { CLOUD_PROVIDER_OUTGOING_MAIL, type ProviderCredentials } from "@opscrew/contracts";
 import { PECL_EXTENSIONS } from "@opscrew/iac-templates";
-import { CLOUD_PROVIDERS, CLOUD_TARGET_PROVIDERS } from "@opscrew/providers";
+import { CLOUD_PROVIDERS, CLOUD_TARGET_PROVIDERS, hasLivePrices } from "@opscrew/providers";
 import {
   antigravityEntry,
   codexEntry,
@@ -280,10 +280,10 @@ const BLOCKS = {
     ].join("\n"),
   /** The cloud providers `opscrew retarget --to` takes: the cloud targets (ADR 0029, D15). */
   "retarget-ids": () => CLOUD_TARGET_PROVIDERS.map(({ id }) => `\`${id}\``).join(", "),
-  /** The providers whose prices OpsCrew reads live with their token (`texts.design.livePricesVar`). */
-  "live-price-clouds": () => guideClouds((p) => p.texts.design.livePricesVar !== undefined),
-  /** The providers without a price API, priced from OpsCrew's dated list. */
-  "no-price-api-clouds": () => guideClouds((p) => p.texts.design.livePricesVar === undefined),
+  /** The providers whose prices OpsCrew reads live (`hasLivePrices`). */
+  "live-price-clouds": () => guideClouds(hasLivePrices),
+  /** The providers without live prices, priced from OpsCrew's dated list. */
+  "no-price-api-clouds": () => guideClouds((p) => !hasLivePrices(p)),
   /** The providers that change a server's size in place (`offering.resize`). */
   "resize-clouds": () => guideClouds((p) => p.offering.resize),
   /** The providers whose automated server backups OpsCrew turns on (`offering.providerBackups`). */
