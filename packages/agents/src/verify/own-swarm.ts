@@ -9,6 +9,7 @@ import { listText } from "@opscrew/core";
 import { swarmOneShots } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
+import { commandFlags } from "../environments/choice";
 import {
   longRunning,
   parseSwarmReplicas,
@@ -21,6 +22,7 @@ import type { OwnServerServices } from "../provision/types";
 import { checkResult, summarizeChecks } from "../shared";
 import { connectOwnServer } from "../shared/own-server";
 import { reportChecks } from "./checks";
+import { docker32BitChecks } from "./docker-32bit";
 
 /**
  * Read-only verification checks for an app deployed to the user's own Docker Swarm manager
@@ -75,6 +77,15 @@ export async function verifyOwnSwarmStack(
       "pass",
       `Active Docker Swarm manager (${facts.managers ?? 1} manager${(facts.managers ?? 1) === 1 ? "" : "s"}, ${facts.nodes ?? 1} node${(facts.nodes ?? 1) === 1 ? "" : "s"}).`,
     ),
+  );
+
+  checks.push(
+    ...(await docker32BitChecks(
+      deps,
+      plan,
+      async () => session.remote,
+      await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app),
+    )),
   );
 
   const pin = await readOwnSwarmPin(deps.paths);

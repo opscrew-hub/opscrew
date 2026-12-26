@@ -43,6 +43,27 @@ When players lag though the CPU has room, run `npx opscrew advise` while they pl
 the server drops the game's packets, or slows its CPU down between the game's steps, and proposes the
 setting for it ([Tuning a server](tuning.md)).
 
+### Docker 29.4.2
+
+[Docker 29.4.2](https://github.com/moby/moby/releases/tag/docker-v29.4.2) stops 32-bit programs in
+containers from using the network. SteamCMD is one, so a game in Docker may fail to install or
+update. [29.4.3](https://github.com/moby/moby/releases/tag/docker-v29.4.3) fixes it. Don't go back
+to an older version: 29.4.2 closed a security hole (CVE-2026-31431), and 29.4.3 closes it too.
+
+When the server runs exactly 29.4.2 and the app is a game in Docker (`gameServer` in
+`opscrew/plan.yaml`, or `game` in `opscrew/declared.yaml`, without the runtime `linuxgsm`):
+
+| Where the game runs | What OpsCrew does |
+|---|---|
+| A server of yours, Docker from Docker's repository | The host plan of `opscrew provision` upgrades Docker, once you approve it. All containers on the server may restart, other apps' too. |
+| A server OpsCrew created, a second app's server, a Docker Swarm | `opscrew provision` stops before any change and names the command to run on the server. |
+| Your Portainer (a game without the action agent) | `opscrew provision` stops before any change. Update Docker on its host yourself. |
+
+A container that keeps running through the upgrade gets the fix when it starts again: run
+`opscrew restart`. `opscrew verify` warns about 29.4.2, except in your Portainer. For any other app
+in Docker, OpsCrew only warns, because it can't tell whether an image has a 32-bit program. Native
+LinuxGSM games run SteamCMD without Docker and aren't affected.
+
 ## Bare-metal LinuxGSM runtime (`gameServer.runtime: "linuxgsm"`)
 
 When `gameServer.runtime: "linuxgsm"` is declared (in `opscrew/declared.yaml` or `opscrew/plan.yaml`),
@@ -72,6 +93,8 @@ game:
   starting the service. For games with a licence prompt, LinuxGSM can accept the terms on your
   behalf. Allow enough disk space and time for the game download. If the download fails, preview
   provisioning again and review the retry. OpsCrew preserves existing installations on reruns.
+  Some games' files need a Steam account that owns the game (see
+  [Games whose files need a Steam login](#games-whose-files-need-a-steam-login)).
   On Ubuntu, the packages need its `universe` component: when your server's apt sources leave it
   off, the install stops before changing anything and asks you to run
   `sudo add-apt-repository universe`. OpsCrew never edits your apt sources itself.
@@ -161,6 +184,90 @@ game:
 - **Security disclosure (Constitution I / ADR 0043 D7):** `root` and anything able to edit systemd
   units, `/etc/sudoers.d/`, or `/etc/opscrew/game-agent/<app>/bounds.json` (including the `deploy`
   user if in the `docker` group) can exceed these bounds.
+
+## Games whose files need a Steam login
+
+Steam gives most game servers' files to anyone. For these LinuxGSM games it gives them only to an
+account that owns the game: `acserver` (Assetto Corsa), `ahl2server` (Action: Source),
+`arma3server`, `bfeserver` (Battlefront Eternal), `bsserver` (Blade Symphony), `dayzserver`,
+`jk2server` and `jk3server` (Jedi Outcast and Jedi Academy), `kfserver` (Killing Floor),
+`ndserver` (Nuclear Dawn), `pc2server` (Project Cars 2), `q4server` (Quake 4), `roserver` (Red
+Orchestra), `rwrserver` (Running with Rifles), `sbserver` (Starbound), `terrariaserver` and
+`twserver` (Teeworlds). On bare metal, OpsCrew gives LinuxGSM a Steam login for them. `opscrew design` says when
+your game is one of them.
+
+**Make a Steam account only for this server.** Buy the game for it if the game isn't free, and keep
+nothing else on it. LinuxGSM passes the user name and the password to SteamCMD on SteamCMD's command
+line. While SteamCMD runs, at an install and at every update, the server's other users can see both
+in the list of processes. OpsCrew can't change that.
+
+Set the login on your computer, once for each environment. Each command asks for the value without
+showing it:
+
+```bash
+opscrew values set OPSCREW_GAME_STEAM_USER
+opscrew values set OPSCREW_GAME_STEAM_PASSWORD
+opscrew provision
+```
+
+`opscrew provision`, `opscrew dns`, `opscrew secure --close-public-ssh` and `--open-public-ssh`, and
+`opscrew game migrate` to native LinuxGSM stop before they change anything while either value is
+missing. A script can give both in the file `OPSCREW_APP_ENV_FILE` names.
+
+- **Where the login is kept:** in OpsCrew's folder on your computer, readable only by you, in the
+  [recovery copy](secrets-recovery.md), and on the server in LinuxGSM's own
+  `/srv/gamesrv/<app>/lgsm/config-lgsm/<serverScript>/secrets-<serverScript>.cfg`, which only the
+  game's user can read. It isn't sent to GitHub. The host plan says that the login is written, never
+  what it is, and the agent can't be allowed to read or edit that file.
+- **What the password may hold:** up to 128 characters, on one line. SteamCMD can't take a double
+  quote, a `+` or `-` at the start, or a space at either end, so OpsCrew refuses those.
+- **Changing it:** set the new value and run `opscrew provision` again. It compares the login on the
+  server with yours, and its plan writes the new one. The game isn't installed again. `opscrew drift`
+  says when the two differ.
+- **Removing it:** `opscrew values unset` removes a value from your computer only. OpsCrew
+  takes the login off the server when the game goes: with `opscrew destroy`, or when
+  `opscrew provision` removes the native service. When the game's files stay, it deletes the login it
+  wrote and the one SteamCMD remembers (`config/config.vdf` in Steam's folders). An update of
+  the game that runs then stops first. LinuxGSM's logs may still hold the user name. To be sure no
+  copy of the login works any more, sign the account out of all devices at Steam. A move with
+  `opscrew game migrate` to Docker copies it with LinuxGSM's other settings, and `--finish` deletes
+  the old files. Whoever had root on the server may have seen it, so change the account's password at
+  Steam when you stop using the server.
+
+### Steam Guard
+
+When Steam asks for a Steam Guard code, the install ends with a message that says so. Run this in
+your own terminal:
+
+```bash
+opscrew game steam-guard
+```
+
+It shows a host plan of its own. After you approve it, it asks for the code, sends it to the server on
+standard input and logs the game's user in once. OpsCrew keeps the code nowhere, and SteamCMD remembers
+the login in the game's folder. Then run `opscrew provision` again, which goes on with the install.
+
+One failed update can log in up to three times, twice by LinuxGSM and once by OpsCrew to find the
+reason, so Steam may send more than one email. Use the code from the newest one, and don't update
+again before `opscrew game steam-guard` has worked.
+
+Codes by email suit a server best. With Steam's mobile authenticator, Steam may ask for a new code
+at later logins too, and then an update stops until you run the command again.
+
+### What Steam's answers mean
+
+The install, the agent's `game-update` and `opscrew game steam-guard` say which of these it was:
+
+| Message | What to do |
+|---|---|
+| LinuxGSM has no Steam login | Set both values, then run `opscrew provision`. |
+| The user name or the password is wrong | Set them again, then run `opscrew provision`. |
+| Steam asks for a Steam Guard code | Run `opscrew game steam-guard`, then `opscrew provision` or the update again. |
+| Too many attempts | Wait an hour, then try again. OpsCrew stops at the first refusal, because LinuxGSM would try ten more times. |
+| The account doesn't own the game | Buy the game for that account, or set the login of one that owns it. |
+
+An update that Steam refused counts for `updateLimits.minIntervalSeconds` too (5 minutes by default),
+which also limits the logins. The message of a `game-update` says when the next one can start.
 
 ## Minecraft Bedrock behind NAT (`mcbserver`)
 
@@ -769,6 +876,7 @@ copy:
 | Docker side has agent off, `appDataPath` other than `/data`, or `console` other than `linuxgsm` | Enable `gameServer.agent` with `appDataPath: /data` and `console: linuxgsm` (and run `opscrew provision` if changing the running Docker source). |
 | Docker image missing `GAMESERVER` or standard `/data` `LGSM_*` paths | Use a standard `gameservermanagers/gameserver` (`docker-linuxgsm`) image. |
 | Missing `serverScript` or mismatch with Docker image's `GAMESERVER` | Set the same LinuxGSM script name on both sides. |
+| The native game's files [need a Steam login](#games-whose-files-need-a-steam-login) and a value is missing | Set `OPSCREW_GAME_STEAM_USER` and `OPSCREW_GAME_STEAM_PASSWORD` with `opscrew values set`. |
 | Denied game (`hytserver`) | Hytale's saved credentials depend on `/etc/machine-id`. Keep its current runtime or start a fresh server. |
 | Source folder missing, symlink, unreadable, missing `config-lgsm/<script>/`, or empty `serverfiles/` | Verify the game is installed, has started at least once, and is readable by its runtime owner. |
 | Docker destination missing `app.build.builder: own-dockerfile` or `Dockerfile` | Add the one-line `FROM` `Dockerfile` above, commit it, and run `opscrew analyze` and `opscrew design`. |

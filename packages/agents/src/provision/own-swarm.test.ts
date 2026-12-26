@@ -724,6 +724,47 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
     );
   });
 
+  it("stops a game on a manager with Docker 29.4.2, warns another app, and verify warns too (#653)", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "opscrew-own-swarm-docker-"));
+    dirs.push(dir);
+    const deps = await makeDeps(dir);
+    const said: string[] = [];
+    deps.reporter.warn = (message) => void said.push(message);
+    const app = await makeOwnSwarmPlan();
+    const game = DeployPlanSchema.parse({
+      ...app,
+      deploy: { ...app.deploy, strategy: "recreate" },
+      gameServer: { runtime: "docker" },
+    });
+    const { remote, calls } = makeFakeRemote(swarmInspectStdout({}));
+    const old: RemoteExec = {
+      ...remote,
+      run: async (command, options) => {
+        const answer = await remote.run(command, options);
+        return command.startsWith("docker version") ? { ...answer, stdout: "29.4.2\n" } : answer;
+      },
+    };
+    const own = { remote: () => old };
+    await expect(provisionOwnSwarm(deps, game, { services: { own } })).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("Your Docker Swarm manager runs Docker 29.4.2"),
+    });
+    expect(calls.some(({ cmd }) => cmd.includes("swarm-deploy"))).toBe(false);
+    expect(said).toEqual([]);
+    await provisionOwnSwarm(deps, app, { planOnly: true, services: { own } });
+    expect(said).toContainEqual(
+      expect.stringContaining("Your Docker Swarm manager runs Docker 29.4.2"),
+    );
+    // Its provision never updates Docker, so verify gives the command itself.
+    expect(await verifyOwnSwarmStack(deps, game, { own })).toContainEqual(
+      expect.objectContaining({
+        id: "docker-32-bit",
+        status: "warn",
+        remediation: expect.stringContaining("--only-upgrade docker-ce"),
+      }),
+    );
+  });
+
   it("says that a plan for a stack that runs deploys it again, only then", async () => {
     const dir = await mkdtemp(join(tmpdir(), "opscrew-own-swarm-again-"));
     dirs.push(dir);

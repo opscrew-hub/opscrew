@@ -389,4 +389,47 @@ describe.skipIf(!GIT)("opscrew values", () => {
     expect(listed.ctx.output).not.toContain(appKeysMarker);
     expect(listed.ctx.output).not.toContain(previousKeysMarker);
   });
+
+  it("keeps a native game's Steam login on this computer, not on GitHub (#636)", async () => {
+    const password = fakeSecret("generic-password", "cli-steam");
+    const base = testPlan({ deployed: true });
+    project = await deployProject({
+      ...base,
+      deploy: { ...base.deploy, strategy: "recreate" },
+      gameServer: { runtime: "linuxgsm", linuxgsm: { serverScript: "arma3server" } },
+    });
+    const name = context(project, { stdin: "opscrew_games\n" });
+    expect(await run(name.ctx, "values", "set", "OPSCREW_GAME_STEAM_USER"), name.ctx.errors).toBe(
+      0,
+    );
+    const secret = context(project, { stdin: `${password}\n` });
+    expect(
+      await run(secret.ctx, "values", "set", "OPSCREW_GAME_STEAM_PASSWORD"),
+      secret.ctx.errors,
+    ).toBe(0);
+    expect(secret.ctx.output).toContain("It isn't sent to GitHub.");
+    expect(secret.ctx.output).toContain("opscrew provision");
+    expect(secret.github.secrets.size).toBe(0);
+    expect(secret.github.pulls).toHaveLength(0);
+    expect(await everything(project, secret)).not.toContain(password);
+
+    const listed = context(project);
+    expect(await run(listed.ctx, "values", "list"), listed.ctx.errors).toBe(0);
+    expect(listed.ctx.output).toMatch(/^OPSCREW_GAME_STEAM_PASSWORD +yes +user +yes +—$/m);
+    expect(listed.ctx.output).toMatch(/^OPSCREW_GAME_STEAM_USER +yes +user +yes +—$/m);
+    expect(listed.ctx.output).not.toContain(password);
+
+    // A script has nobody to type Steam's code: it gets the command for a terminal.
+    const guard = context(project);
+    expect(await run(guard.ctx, "game", "steam-guard")).not.toBe(0);
+    expect(guard.ctx.errors).toContain("Run `opscrew game steam-guard` in a terminal.");
+
+    // Not with the app's own values, which go to GitHub: refused before a value is asked for.
+    const prompts = new ScriptedPrompts([]);
+    const flagged = context(project, { prompts });
+    expect(await run(flagged.ctx, "values", "set", "OPSCREW_GAME_STEAM_USER", "--redeploy")).toBe(
+      2,
+    );
+    expect(prompts.calls).toEqual([]);
+  });
 });

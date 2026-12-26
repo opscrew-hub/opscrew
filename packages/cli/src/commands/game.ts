@@ -26,6 +26,8 @@ import {
   renderGameSettings,
   requireGitRepo,
   runGameMigration,
+  runSteamGuard,
+  type SteamGuardOptions,
 } from "@opscrew/agents";
 import type { HostPrivilege } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
@@ -40,7 +42,7 @@ import {
 import { type Command, Option } from "commander";
 import { FlagConfirmation } from "../approval";
 import type { CliContext } from "../context";
-import { createPhaseDeps, servicesOf } from "../deps";
+import { createPhaseDeps, promptsOf, servicesOf } from "../deps";
 import { CliExit, REFUSED_EXIT_CODE } from "../exit";
 import { quietReporter } from "../reporter";
 import { collect, printPlanHashes, refusePlanOnlyWithApprove, runPhaseCommand } from "../ui/deploy";
@@ -51,6 +53,7 @@ import {
   chooseEnvironment,
 } from "../ui/environment";
 import { printNextSteps } from "../ui/output";
+import { cancelled } from "../ui/prompts";
 
 /** Flags of `opscrew game migrate` (feature 092, FR-9280). */
 export interface GameMigrateFlags extends AppEnvFlags {
@@ -63,6 +66,9 @@ export interface GameMigrateFlags extends AppEnvFlags {
   /** `--confirm <app>`: the app's name for destructive confirmations (`--finish`, `--discard`). */
   confirm?: string;
 }
+
+/** Injectable service overrides for `opscrew game steam-guard` (tests). */
+export type SteamGuardCliServices = Pick<SteamGuardOptions, "services" | "privilege" | "apply">;
 
 /** Injectable service overrides for `opscrew game migrate` (used by tests via `withServices`). */
 export interface GameMigrateCliServices {
@@ -600,6 +606,75 @@ function registerSettings(game: Command, ctx: CliContext): void {
 }
 
 /**
+ * `opscrew game steam-guard`: logs the game's user in to Steam once with the Steam Guard code the
+ * user types here (#636). The code is asked for after the plan's approval and shown nowhere.
+ */
+function registerSteamGuard(game: Command, ctx: CliContext): void {
+  const base = "opscrew game steam-guard";
+  const command = game
+    .command("steam-guard")
+    .description(
+      "Give Steam the Steam Guard code of a native game's Steam account once, in your own terminal",
+    )
+    .option("--plan-only", "Show the host plan and its SHA-256 hash without changing anything")
+    .option(
+      "--approve <hash>",
+      "Apply exactly the host plan with this SHA-256 hash (printed by an earlier run)",
+      collect,
+    );
+  addEnvOption(command).action(
+    async (flags: AppEnvFlags & { planOnly?: boolean; approve?: string[] }) => {
+      const outcome = await runPhaseCommand(ctx, async () => {
+        const hashes = (flags.approve ?? []).map((hash) => hash.trim());
+        if (hashes.some((hash) => !isPlanHash(hash))) {
+          throw new OpsCrewError(
+            "INVALID_INPUT",
+            `--approve expects the 64-character SHA-256 plan hash that an earlier \`${base}\` run printed.`,
+          );
+        }
+        refusePlanOnlyWithApprove(flags.planOnly, flags.approve, base);
+        const environment = await chooseEnvironment(ctx, flags, "game steam-guard");
+        const deps = createPhaseDeps(ctx, {
+          ai: false,
+          app: environment.app,
+          environment: environment.name,
+          approveHashes: hashes,
+          ...(flags.planOnly === true ? { planOnly: true } : {}),
+        });
+        const askCode = async () => {
+          const prompts = promptsOf(ctx);
+          const answer = await prompts.password({
+            message:
+              "The Steam Guard code (from Steam's email or the Steam app; it isn't shown, and OpsCrew keeps it nowhere)",
+          });
+          if (prompts.isCancel(answer)) {
+            throw cancelled("the Steam login", `${base}${environment.flag}`);
+          }
+          return answer;
+        };
+        return runSteamGuard(deps, {
+          ...servicesOf(ctx).steamGuard,
+          ...(flags.planOnly === true ? { planOnly: true } : {}),
+          // Event mode's standard input carries the client's answers, and a script has nobody to ask.
+          ...(ctx.isInteractive && ctx.ui !== "events" ? { askCode } : {}),
+        });
+      });
+      if (outcome === undefined) return;
+      if (flags.planOnly === true) {
+        ctx.report?.markPlanOnly();
+        printPlanHashes(
+          ctx,
+          [{ label: "the game's Steam login", hash: outcome.hash }],
+          `${outcome.command} --approve ${outcome.hash}`,
+        );
+        return;
+      }
+      printNextSteps(ctx, [...outcome.next]);
+    },
+  );
+}
+
+/**
  * `opscrew game migrate`: moves a game server's saves, configs, mods, identity and credentials
  * between Docker (`docker-linuxgsm`) and native LinuxGSM on the same server (feature 092,
  * FR-9280). Supports `--plan-only`, repeatable `--approve <hash>`, `--finish`, `--abort`,
@@ -613,6 +688,7 @@ export function register(program: Command, ctx: CliContext): void {
     .command("game")
     .description("Game server tasks: its settings files, and moving it between Docker and native");
   registerSettings(game, ctx);
+  registerSteamGuard(game, ctx);
   const migrate = game
     .command("migrate")
     .description(

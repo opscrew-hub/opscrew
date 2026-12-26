@@ -132,6 +132,7 @@ import { commandFlags } from "../environments/choice";
 import { requireOwnHostnames } from "../environments/hostnames";
 import { requireSharedParts, sharedPartsSource } from "../environments/shared-parts";
 import { hasGameMigration, requireNoGameMigration } from "../game-migrate";
+import { requireSteamLogin } from "../game-steam/login";
 import { runGcpProvision } from "../gcp";
 import { deleteLeftNames, previewLeftNames } from "../home/left";
 import { removeUnusedOutsideCheck } from "../home/outside-check";
@@ -236,6 +237,7 @@ import {
   readableDeployPause,
   rotationPauseRefusal,
 } from "../shared/deploy-pause";
+import { dockerVersionOver, isDockerGame, requireDockerFor32Bit } from "../shared/docker-32bit";
 import {
   gitHubOnlySettingWarnings,
   repositoryOf,
@@ -1715,6 +1717,11 @@ async function provisionFlow(
       if (removal.host?.approval) approvals.push(approvalEntry(removal.host.approval));
     }
   } else {
+    // A game in Docker on a server that is there already: its Docker must let SteamCMD connect.
+    if (phase === "provision" && (await isDockerGame(deps, plan))) {
+      const version = await dockerVersionOver(() => deployShell(deps, plan, services));
+      requireDockerFor32Bit(version, "The server", command);
+    }
     // A server OpsCrew creates with the server's runner, before any change: an existing server's
     // first-boot parts the runner needs, and the repository's check (a public one needs its own
     // approval, FR-1527). One that can't be read may be gone: the plan says so further on.
@@ -4520,6 +4527,14 @@ export async function runPhaseFlow(
   extras: PhaseFlowExtras = {},
 ): Promise<ProvisionResult> {
   return runPhase(deps, phase, async () => {
+    // Before any plan is shown or anything changes, in both phases: a game whose files need a Steam
+    // login has both values (#636). Cancelling a PostgreSQL upgrade never touches the game.
+    if (options.cancelPostgresRebuild !== true) {
+      await requireSteamLogin(
+        deps,
+        extras.plan ?? (await readArtifact("plan", deps.paths.files.plan)),
+      );
+    }
     const logins = await loginsFirst(deps, phase, options, extras);
     if (logins.stop !== undefined) return logins.stop;
     const lastFiles: LastRootFiles = {};
