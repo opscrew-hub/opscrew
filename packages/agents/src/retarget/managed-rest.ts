@@ -5,8 +5,15 @@
  */
 import { COMPOSE_PROJECT_LABEL, COMPOSE_SERVICE_LABEL } from "@opscrew/connector-portainer";
 import type { ManagedCloudConnector, ManagedRunningApp } from "@opscrew/contracts";
-import { canonicalJson, errorMessage, listText, OpsCrewError, sha256Hex } from "@opscrew/core";
-import { portainerStackName } from "@opscrew/iac-templates";
+import {
+  canonicalJson,
+  errorMessage,
+  listText,
+  OpsCrewError,
+  sha256Hex,
+  upperFirst,
+} from "@opscrew/core";
+import { portainerStackName, processServices } from "@opscrew/iac-templates";
 import { type DeployPlan, isManagedCloudTarget } from "@opscrew/plan-schema";
 import { pollUntil } from "../shared/wait";
 import { movedDatabase } from "./managed-check";
@@ -16,6 +23,7 @@ import {
   cloudDatabaseOf,
   cloudOutputs,
   noteMove,
+  notHere,
   phasesOf,
   readMoveRecord,
 } from "./managed-side";
@@ -27,12 +35,20 @@ import {
   refusalText,
   runTo,
   TurnRefused,
+  type TurnSide,
   type TurnSides,
 } from "./managed-turn";
 import { auditMove, type MoveBase, moveOf, saveMove, waitsOf } from "./session";
 import { moveSide, sideWords } from "./sides";
 import { ABORT_COMMAND, FINISH_COMMAND, RUN_COMMAND } from "./texts";
-import { asOpsCrewError, audited, quietly, restartOldApp, withoutAddresses } from "./window";
+import {
+  asOpsCrewError,
+  audited,
+  quietly,
+  restartOldApp,
+  stepBefore,
+  withoutAddresses,
+} from "./window";
 
 /** The app's workers that run, by name. */
 export const enabledWorkers = (plan: Pick<DeployPlan, "processes">): string[] =>
@@ -56,7 +72,12 @@ async function runningApp(
 }
 
 /** Stops the app there, or its workers alone, and keeps what ran for {@link startThere}. */
-async function stopThere(side: CloudSide, keepWeb: boolean): Promise<void> {
+async function stopThere(
+  side: CloudSide,
+  keepWeb: boolean,
+  /** Something ran there. */
+  found: () => void = () => undefined,
+): Promise<void> {
   const { connector, app } = await runningApp(side);
   if (connector.stopApp === undefined) {
     throw new OpsCrewError(
@@ -69,6 +90,7 @@ async function stopThere(side: CloudSide, keepWeb: boolean): Promise<void> {
     ...app,
     ...(keepWeb ? { keepWeb } : {}),
     note: async (ran) => {
+      found();
       // What an earlier stop noted is how it was: a repeat may find it half stopped.
       const { stopped = {} } = await readMoveRecord(side);
       const workers = { ...ran.workers, ...stopped.workers };
@@ -117,35 +139,138 @@ async function sayer(base: MoveBase): Promise<(error: unknown) => string> {
       .replace(/\.$/, "");
 }
 
+/** What this run proved or was told: the next one asks again. */
+interface ThisRun {
+  /** The sides whose app it stopped, and didn't start since. */
+  stopped: Set<TurnSide>;
+  /** The user typed that the app at the old side is off. */
+  off: boolean;
+}
+const runs = new WeakMap<CloudSide["fresh"], ThisRun>();
+function thisRun({ fresh }: CloudSide): ThisRun {
+  const run = runs.get(fresh) ?? { stopped: new Set(), off: false };
+  runs.set(fresh, run);
+  return run;
+}
+
+/** The app's containers on the old side that run or have run: when each started, as Docker says it. */
+async function oldStarts(base: MoveBase): Promise<{ runs: boolean; at: Record<string, string> }> {
+  const { plan } = base;
+  const projects = [plan.app.name, portainerStackName(plan)];
+  const services = ["app", ...processServices(plan)];
+  const docker = await moveSide(base, "old").docker(base);
+  try {
+    const found = (await docker.client.listContainers([COMPOSE_SERVICE_LABEL])).filter(
+      ({ labels }) =>
+        projects.includes(labels[COMPOSE_PROJECT_LABEL] ?? "") &&
+        services.includes(labels[COMPOSE_SERVICE_LABEL] ?? ""),
+    );
+    const at: Record<string, string> = {};
+    for (const { id } of found) at[id] = await docker.client.startedAt(id);
+    return { runs: found.some(({ state }) => state === "running" || state === "restarting"), at };
+  } finally {
+    await docker.close();
+  }
+}
+
+/** Stops the old app, and says whether it ran since the last stop, by its containers' own starts. */
+async function stopOld(side: CloudSide): Promise<boolean | undefined> {
+  const { base } = side;
+  // Where only Docker doesn't answer, the stop still counts, and nobody can tell.
+  const look = () => oldStarts(base).catch(() => undefined);
+  const before = await look();
+  await moveSide(base, "old").stopApp(base);
+  const after = await look();
+  const { oldStarts: known } = await readMoveRecord(side);
+  if (after !== undefined) await noteMove(side, { oldStarts: after.at });
+  if (before?.runs === true) return true;
+  if (after === undefined || known === undefined) return undefined;
+  return Object.entries(after.at).some(([id, at]) => known[id] !== at);
+}
+
 /** Both sides of the move as `managed-turn.ts` starts, stops and empties them. */
 export function cloudSides(side: CloudSide): TurnSides & { closed(): boolean } {
   const { base, cloud } = side;
   const { deps } = base;
   const words = sideWords(moveOf(base).from.target, "old");
-  const read = async () => (await readMoveRecord(side)).turn ?? FIRST_TURN;
+  const read = async () => {
+    const { turn } = await readMoveRecord(side);
+    // From the first deploy on it is noted: without it this computer doesn't know what runs.
+    if (turn === undefined && !stepBefore(moveOf(base).step, "deployed")) throw notHere(side);
+    return turn ?? FIRST_TURN;
+  };
+  /** Marks the old app as stopped by the move: what starts it again looks at that. */
+  const markStopped = async () => {
+    if (moveOf(base).oldAppStoppedAt !== undefined) return;
+    const oldAppStoppedAt = deps.clock.now().toISOString();
+    await saveMove(base, { ...moveOf(base), oldAppStoppedAt });
+  };
+  const run = thisRun(side);
+  /** Stops an app: said and audited once in a run, and whenever it had been started again. */
+  const stopping = async (
+    which: TurnSide,
+    what: string,
+    where: string,
+    stop: () => Promise<boolean | undefined>,
+  ): Promise<boolean | undefined> => {
+    let ran: boolean | undefined;
+    if (!run.stopped.has(which)) {
+      deps.reporter.step(
+        `Stopping ${which === "from" ? base.plan.app.name : "the app"} on ${where}`,
+      );
+      await audited(base, what, where, async () => {
+        ran = await stop();
+      });
+      run.stopped.add(which);
+      return ran;
+    }
+    ran = await stop();
+    if (ran !== true) return ran;
+    deps.reporter.warn(
+      `The app on ${where} was started again since OpsCrew stopped it. It is stopped now.`,
+    );
+    await auditMove(base, {
+      kind: "remote-exec",
+      action: what,
+      target: where,
+      decision: "approved",
+      detail: "it was started again after the last stop, so it is stopped again",
+    });
+    return true;
+  };
   let closed = false;
   return {
     data: movedDatabase(base.plan) !== undefined,
     /** Whether the old app was closed for maintenance when it was started. */
     closed: () => closed,
     read,
-    note: async (change) => noteMove(side, { turn: { ...(await read()), ...change } }),
+    note: async (change) => {
+      if (change.from === "stopped") await markStopped();
+      await noteMove(side, { turn: { ...(await read()), ...change } });
+    },
     cant: () => whyOldCantStart(base),
     stop: async (which) => {
       if (which === "from") {
         // First: a run that is cut here has it started again.
-        const oldAppStoppedAt = moveOf(base).oldAppStoppedAt ?? deps.clock.now().toISOString();
-        await saveMove(base, { ...moveOf(base), oldAppStoppedAt });
-        deps.reporter.step(`Stopping ${base.plan.app.name} on ${words}`);
-        return audited(base, "stop app", words, () => moveSide(base, "old").stopApp(base));
+        await markStopped();
+        return stopping("from", "stop app", words, () => stopOld(side));
       }
       // Nothing of it is there any more, or not yet.
-      if (Object.keys(await cloudOutputs(side)).length === 0) return;
-      deps.reporter.step(`Stopping the app on ${cloud}`);
-      await audited(base, "stop the app there", cloud, () => stopThere(side, false));
+      if (Object.keys(await cloudOutputs(side)).length === 0) return false;
+      return stopping("to", "stop the app there", cloud, async () => {
+        // A cloud shows what runs now, and not what was started and stopped again before this run.
+        let ran: boolean | undefined = run.stopped.has("to") ? false : undefined;
+        await stopThere(side, false, () => {
+          ran = true;
+        });
+        return ran;
+      });
     },
+    halted: () => isHalted(side),
     start: async (which) => {
+      run.stopped.delete(which);
       if (which === "from") {
+        run.off = false;
         closed = await restartOldApp(base, "", false);
         return;
       }
@@ -173,75 +298,111 @@ export function cloudSides(side: CloudSide): TurnSides & { closed(): boolean } {
         await docker.close();
       }
     },
-    confirm: (why) => confirmOff(side, words, why),
+    confirm: async ({ gone, lost }) => {
+      const asked = { ...(gone === undefined || run.off ? {} : { gone }), lost };
+      if (asked.gone === undefined && lost === undefined) return;
+      await confirmLoss(side, words, asked);
+      if (gone !== undefined) run.off = true;
+    },
+    unstopped: async (error) => {
+      const say = await sayer(base);
+      deps.reporter.warn(
+        `OpsCrew couldn't stop the app on ${cloud} (${say(error)}), so it may still run there. It shares no data with the one on ${words}, which starts anyway.`,
+      );
+    },
   };
 }
 
-/** Only the user can know that the old app is off, or that what it wrote may go. */
-async function confirmOff(
+/** Only the user can know that the old app is off, or say that what one side alone has may go. */
+async function confirmLoss(
   { base, cloud }: CloudSide,
   words: string,
-  { gone, stale }: { gone?: unknown; stale: boolean },
+  { gone, lost }: { gone?: unknown; lost: TurnSide | undefined },
 ): Promise<void> {
   const { deps } = base;
   const app = base.plan.app.name;
-  const phrase = `${app} is off`;
   const say = await sayer(base);
-  const lines = [
+  const [kept, left] = lost === "to" ? [words, cloud] : [cloud, words];
+  const questions = [
     ...(gone === undefined
       ? []
       : [
-          `OpsCrew can't check that the app on ${words} is stopped: ${say(gone)}. It may run there.`,
+          {
+            phrase: `${app} is off on ${words}`,
+            title: `Run ${app} on ${cloud}, without the app on ${words}`,
+            lines: [
+              `OpsCrew can't check that the app on ${words} is stopped: ${say(gone)}. It may run there. What it wrote since its data was copied, if it did, isn't on ${cloud}.`,
+            ],
+            ask: "Confirm only once that server is off for good, or the app is stopped there. If the server comes back, the app there may start by itself and work on its old data: stop it at once.",
+            audit: "old app off, confirmed by the user",
+            detail: "the app at the old side is off as the user says; OpsCrew couldn't check it",
+          },
         ]),
-    ...(stale
-      ? [
-          `The app on ${words} may have served since its data was copied. What it wrote since then isn't on ${cloud}, and is lost when you go on.`,
-        ]
-      : []),
+    ...(lost === undefined
+      ? []
+      : [
+          {
+            phrase: "lose the newer data",
+            title: `Run ${app} on ${kept}, without the newer data on ${left}`,
+            lines: [
+              `The app on ${left} may have served since its data was last the same on both sides. What it wrote since then isn't on ${kept}, and is lost when you go on.`,
+            ],
+            ask: `If you confirm, OpsCrew goes on with the data on ${kept}.`,
+            audit: "loss of newer data, confirmed by the user",
+            detail: `what only the ${lost === "to" ? "new" : "old"} side has may be lost, as the user says`,
+          },
+        ]),
   ];
+  const again = `run \`${base.command}\` again`;
   if (!deps.interactive) {
+    const typed = `it asks you to confirm that by typing ${listText(questions.map(({ phrase }) => `"${phrase}"`))}.`;
     throw new OpsCrewError(
       "APPROVAL_REFUSED",
-      `${lines.join(" ")} OpsCrew didn't start the app on ${cloud}.`,
+      `${questions.flatMap(({ lines }) => lines).join(" ")} OpsCrew didn't go on with the app on ${kept}.`,
       {
-        hint: `Bring ${words} back and run \`${base.command}\` again. If it is gone for good, run that in a terminal: it asks you to confirm that by typing "${phrase}".`,
+        hint:
+          gone === undefined
+            ? `${upperFirst(again)} in a terminal: ${typed}`
+            : `Bring ${words} back and ${again}. If it is gone for good, run that in a terminal: ${typed}`,
       },
     );
   }
-  const body = { action: "retarget-old-off", app, startedAt: moveOf(base).startedAt };
-  const planHash = sha256Hex(canonicalJson(body));
-  const details = [
-    ...lines,
-    `If you confirm, OpsCrew starts the app on ${cloud} with the data it has there.`,
-    ...(gone === undefined
-      ? [`It stops the app on ${words} first.`]
-      : [
-          "Confirm only once that server is off for good, or the app is stopped there. If the server comes back, the app there may start by itself and work on its old data: stop it at once.",
-        ]),
-    `Hash (SHA-256): ${planHash}`,
-  ].join("\n");
-  deps.reporter.info(details);
-  const approval = await deps.approvals.request({
-    kind: "host-apply",
-    title: `Run ${app} on ${cloud}, without the app on ${words}`,
-    details,
-    planHash,
-    confirmPhrase: phrase,
-  });
-  if (!approval.approved) {
-    throw new OpsCrewError(
-      "APPROVAL_REFUSED",
-      `You didn't confirm that the app on ${words} is off, so OpsCrew didn't start the one on ${cloud}.`,
-      { hint: `Bring ${words} back, then run \`${base.command}\` again.` },
-    );
+  for (const { phrase, title, lines, ask, audit, detail } of questions) {
+    const body = { action: "retarget-loss", app, phrase, title, startedAt: moveOf(base).startedAt };
+    const planHash = sha256Hex(canonicalJson(body));
+    const details = [...lines, ask, `Hash (SHA-256): ${planHash}`].join("\n");
+    deps.reporter.info(details);
+    const approval = await deps.approvals.request({
+      kind: "host-apply",
+      title,
+      details,
+      planHash,
+      confirmPhrase: phrase,
+    });
+    if (!approval.approved) {
+      const what =
+        phrase === "lose the newer data"
+          ? `what only ${left} has may be lost`
+          : `the app on ${words} is off`;
+      throw new OpsCrewError(
+        "APPROVAL_REFUSED",
+        `You didn't confirm that ${what}, so OpsCrew didn't go on with the app on ${kept}.`,
+        {
+          hint:
+            gone === undefined
+              ? `${upperFirst(again)}: it asks again.`
+              : `Bring ${words} back, then ${again}.`,
+        },
+      );
+    }
+    await auditMove(base, {
+      kind: "phase",
+      action: audit,
+      target: planHash,
+      decision: "approved",
+      detail,
+    });
   }
-  await auditMove(base, {
-    kind: "phase",
-    action: "old app off, confirmed by the user",
-    target: planHash,
-    decision: "approved",
-    detail: `the app at the old side is off as the user says; OpsCrew ${gone === undefined ? "stops it" : "couldn't check it"}`,
-  });
 }
 
 /** Takes the copied data out of the database there, whose app is stopped; a failure is said. */
@@ -279,7 +440,8 @@ export async function notBack(
     error instanceof TurnRefused
       ? { code: "COMMAND_FAILED" as const, hint: undefined }
       : asOpsCrewError(error);
-  const { visitors } = await cloudSides(side).read();
+  const { data, read } = cloudSides(side);
+  const { visitors } = await read();
   // It isn't, once the app at the cloud runs.
   const why = `${before}${text(error)}`.replace(/\. Your app is offline until it runs again$/, "");
   const fail = (now: string, next: string) =>
@@ -296,9 +458,16 @@ export async function notBack(
       code === "APPROVAL_REFUSED"
         ? `Run \`${ABORT_COMMAND}\` again to go back, or \`${FINISH_COMMAND}\` to keep the app there.`
         : `Look at ${from}, then run \`${ABORT_COMMAND}\` again. If it is gone for good, \`${FINISH_COMMAND}\` keeps the app on ${cloud}.`;
-    const next = silent ?? (visitors === "to" ? back : goneHint(side));
+    const next =
+      silent ??
+      (visitors === "to"
+        ? back
+        : code === "APPROVAL_REFUSED"
+          ? `Run \`${RUN_COMMAND}\` to go on to ${cloud}, or \`${ABORT_COMMAND}\` to go back: it asks again.`
+          : goneHint(side));
     if (!gone || halted) {
-      return fail(`The app runs on ${cloud} again, with its data. Nothing was deleted.`, next);
+      const its = data ? ", with its data" : "";
+      return fail(`The app runs on ${cloud} again${its}. Nothing was deleted.`, next);
     }
     return fail(
       visitors === "to"

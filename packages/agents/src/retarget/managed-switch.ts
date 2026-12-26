@@ -63,7 +63,7 @@ import {
   provisionCloud,
   readMoveRecord,
 } from "./managed-side";
-import { bringBack, emptyCopy, isWhole } from "./managed-turn";
+import { bringBack, emptyCopy, isWhole, keepTo, readyToSwitch, takeCopy } from "./managed-turn";
 import { noteVisitors, sentAlready, visitorsAt } from "./managed-where";
 import { auditMove, auditStep, moveOf, saveMove, waitsOf } from "./session";
 import { moveSide, sideWords } from "./sides";
@@ -606,10 +606,16 @@ async function copyInWindow(
       decision: "approved",
       detail: `maintenance window started, about ${minutes} minutes`,
     });
-    await sides.stop("from");
-    await sides.note({ from: "stopped" });
-    await copyDatabase(move, db, docker, MOVE_RUNS.window, await databaseBytes(move));
-    await sides.note({ copy: "whole", newest: "same" });
+    const whole = await takeCopy(sides, async () =>
+      copyDatabase(move, db, docker, MOVE_RUNS.window, await databaseBytes(move)),
+    );
+    if (!whole) {
+      throw new OpsCrewError(
+        "COMMAND_FAILED",
+        `The app on ${words} was started again while its data was copied, so the copy may miss what it wrote`,
+        { hint: `Check what starts it there, such as a deploy or a person.` },
+      );
+    }
   });
   await releaseThere(move);
 }
@@ -843,12 +849,20 @@ async function sendVisitors(
   write: (() => Promise<void>) | undefined,
 ): Promise<RetargetResult | undefined> {
   const { base, cloud } = move;
+  const sides = cloudSides(move);
+  if (sides.data) {
+    try {
+      await readyToSwitch(sides);
+    } catch (error) {
+      throw await backToOld(move, error, "The switch stopped");
+    }
+  }
   try {
     // Before the user is asked: from the user's own change on there is no way back here.
     await requireOldSideOpen(base, "switch");
     if (write !== undefined) {
       await noteRecordsBefore(move);
-      await cloudSides(move).note({ visitors: "unsure", newest: "to" });
+      await sides.note({ visitors: "unsure", newest: "to" });
       await write();
     }
   } catch (error) {
@@ -865,7 +879,7 @@ async function sendVisitors(
     const waits = await switchedByHand(move, options);
     if (waits !== undefined) return waits;
   }
-  await cloudSides(move).note({ visitors: "to", newest: "to" });
+  await sides.note({ visitors: "to", newest: "to" });
   await saveMove(base, { ...moveOf(base), step: "switched" });
   await auditStep(base, "switched", `traffic goes to ${cloud}`);
   return undefined;
@@ -988,16 +1002,16 @@ export async function requireServed(move: CloudMove): Promise<OrStop<string>> {
     );
   }
   const sides = cloudSides(move);
-  if ((await sides.read()).from === "may-run") {
-    const words = oldWords(move);
-    try {
-      await sides.stop("from");
-      await sides.note({ from: "stopped" });
-    } catch (error) {
-      const clean = await withoutAddresses(base);
-      const reason = deps.redactor.redact(clean(errorText(error)));
-      throw refuse(`the app on ${words} still runs beside it (${reason})`, "Check that server.");
-    }
+  try {
+    await keepTo(sides);
+  } catch (error) {
+    if (sides.data) throw error;
+    const clean = await withoutAddresses(base);
+    const reason = deps.redactor.redact(clean(errorText(error)));
+    throw refuse(
+      `the app on ${oldWords(move)} still runs beside it (${reason})`,
+      "Check that server.",
+    );
   }
   // Without a window they waited for the old app to stop.
   await startThere(move, "workers");
@@ -1062,8 +1076,8 @@ export async function clearInterrupted(side: CloudSide): Promise<void> {
 export async function requireNobodyThere(side: CloudSide): Promise<void> {
   const { base, cloud } = side;
   if (!stepBefore(moveOf(base).step, "migrated")) return;
-  const { to, visitors } = await cloudSides(side).read();
-  if (visitors === "from" || to === "stopped") return;
+  // Also where OpsCrew stopped the app there: a push or a person may have started it again.
+  if ((await cloudSides(side).read()).visitors === "from") return;
   if ((await visitorsAt(side)).at !== "cloud") return;
   const { domain } = side.plan.dns;
   throw new OpsCrewError(

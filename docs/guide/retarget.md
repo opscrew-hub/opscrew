@@ -442,11 +442,19 @@ on from there on the next run. The same holds when a switch was cut or declined 
 where your domain leads: it starts and stops nothing until it knows. A whole copy is taken out of the
 cloud's database only once the old app runs and answers again.
 
+A server that comes back, a push or a person can start an app that OpsCrew stopped. So OpsCrew stops
+it again each time that matters: before it starts the other side, before the switch, and while it
+waits for your domain to lead back. An app that ran again may have written something that the other
+side doesn't have. OpsCrew then asks before that is lost, and you type `lose the newer data`. It also
+asks when it can't tell whether the app in the cloud ran since an earlier run stopped it. A script
+stops there: run the command in a terminal.
+
 **When the old server is gone for good** and the copy in the cloud is whole, `npx opscrew retarget`
-goes on with that copy, also after a window that was cut. If OpsCrew had started the old app again
-before, it can't know whether that app is off, and what it wrote since the copy is lost. It then asks
-you to confirm that in a terminal, by typing `<app> is off`, and starts the app in the cloud. A copy
-that was cut before it was whole can't be used: then only the old side has your data.
+goes on with that copy, also after a window that was cut. OpsCrew can't see then whether the old app
+is off. It asks you to confirm that in a terminal, by typing the phrase it shows, such as
+`<app> is off on your old server`. If the old app may have written something since the copy, you also
+type `lose the newer data`. A copy that was cut before it was whole can't be used: then only the old
+side has your data.
 
 **Going back after the switch** needs the old side. Before `--abort` asks for your approval, OpsCrew
 checks that the old server (or your Portainer) answers and still has the app. If it doesn't, nothing
@@ -464,7 +472,9 @@ deletes the repository and turns the key off; if it can't, it names the commands
 
 **With DNS elsewhere,** OpsCrew shows the records twice: the one that proves the domain, which sends
 no visitor anywhere, and the domain's own one at the switch. Your app is offline from the window
-until your change has reached your visitors.
+until your change has reached your visitors. Once OpsCrew has shown you the domain's own record, it
+can't know whether visitors were in the cloud already, whatever your computer's own lookup says. So
+going back asks you first, also when you declined the switch.
 
 **Until you finish,** both sides exist. `npx opscrew retarget --abort` brings the old side back, also
 after the switch: it stops the app in the cloud, starts the old one, points your domain back to it
