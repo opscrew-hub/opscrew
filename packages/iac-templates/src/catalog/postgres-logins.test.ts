@@ -11,6 +11,7 @@ import {
   loginsCheck,
   loginsGrants,
   loginsLoad,
+  loginsLoadNotes,
   loginsSetup,
   OWNER_PASSWORD_ENV,
   POSTGRES_OWNER,
@@ -483,8 +484,81 @@ describe.skipIf(!shWorks())("the load of a dump", () => {
       "BEGIN;",
       "SET LOCAL search_path = pg_catalog;",
       "REVOKE TEMPORARY ON DATABASE app FROM PUBLIC;",
-      "ALTER DATABASE app CONNECTION LIMIT -1;",
+      "ALTER DATABASE app CONNECTION LIMIT :limit;",
       "COMMIT;",
+    ]);
+    expect(ran.calls.at(-1)).toContain("[limit=-1]");
+  });
+
+  it("gives the settings back last, each by a login that may make it, outside the app's database", () => {
+    const tenant = "ALTER ROLE app_owner IN DATABASE app SET lock_timeout TO '7s';";
+    const odd = [
+      `ALTER ROLE app_runtime IN DATABASE app SET application_name TO E'x''\\\\! id`,
+      "ALTER DATABASE app CONNECTION LIMIT = 3;",
+      "ALTER DATABASE app SET work_mem TO ''1GB'';",
+      "';",
+    ].join("\n");
+    const zone = "ALTER DATABASE app SET \"TimeZone\" TO 'Europe/Belgrade';";
+    const text = [
+      "CREATE DATABASE app WITH TEMPLATE = template0;",
+      "GRANT TEMPORARY ON DATABASE app TO app_runtime;",
+      "ALTER DATABASE app CONNECTION LIMIT = 40;",
+      zone,
+      tenant,
+      odd,
+      `ALTER ROLE "a ""b"" IN" IN DATABASE app SET work_mem TO 'its value';`,
+    ];
+    const env = { ...DUMP, PG_RESTORE_WRITES: text.join("\n") };
+    const ran = run(loginsLoad({ host: "db", file, setup: true }), env);
+    expect(ran.status, ran.output).toBe(0);
+    const from = ran.psqlStdin.indexOf("GRANT app_runtime TO app_owner;");
+    expect(
+      ran.psqlStdin
+        .slice(from)
+        .split("\n")
+        .filter((line) => line !== ""),
+    ).toEqual([
+      "GRANT app_runtime TO app_owner;",
+      "COMMIT;",
+      zone,
+      tenant,
+      "SET ROLE app_runtime;",
+      ...odd.split("\n"),
+      "BEGIN;",
+      "SET LOCAL search_path = pg_catalog;",
+      "REVOKE app_runtime FROM app_owner;",
+      "ALTER ROLE app_owner NOINHERIT;",
+      "COMMIT;",
+      "BEGIN;",
+      "SET LOCAL search_path = pg_catalog;",
+      "REVOKE TEMPORARY ON DATABASE app FROM PUBLIC;",
+      "ALTER DATABASE app CONNECTION LIMIT :limit;",
+      "COMMIT;",
+    ]);
+    expect(ran.calls.slice(-6)).toEqual([
+      expect.stringContaining("[-U] [app] [-d] [postgres]"),
+      ...Array(3).fill(expect.stringContaining("[-U] [app_owner] [-d] [postgres]")),
+      expect.stringContaining("[-U] [app] [-d] [postgres]"),
+      expect.stringMatching(/\[-v\] \[limit=40\] .*\[-U\] \[app\] \[-d\] \[postgres\]/),
+    ]);
+    // Another login's is only named.
+    expect(ran.psqlStdin).not.toContain("its value");
+    expect(loginsLoadNotes(ran.output)).toEqual([
+      expect.stringContaining("PostgreSQL db: the settings work_mem (another login)."),
+    ]);
+    expect(ran.output).not.toContain("its value");
+  });
+
+  it("gives back no connection limit of 0, and says so", () => {
+    const text = "ALTER DATABASE app CONNECTION LIMIT = 0;";
+    const ran = run(loginsLoad({ host: "db", file, setup: true }), {
+      ...DUMP,
+      PG_RESTORE_WRITES: text,
+    });
+    expect(ran.status, ran.output).toBe(0);
+    expect(ran.calls.at(-1)).toContain("[limit=-1]");
+    expect(loginsLoadNotes(ran.output)).toEqual([
+      expect.stringContaining("the connection limit of 0"),
     ]);
   });
 

@@ -21,7 +21,7 @@ import {
 } from "@opscrew/plan-schema";
 import { dataDirs, serviceImageRef, serviceSpec } from "../catalog";
 import { extensionsAvailable, extensionsInstall } from "../catalog/postgres-extensions";
-import { loginsCheck, loginsLoad } from "../catalog/postgres-logins";
+import { LOGINS_LOAD_NOTE, loginsCheck, loginsLoad } from "../catalog/postgres-logins";
 import { GITEA_PROJECT, GITEA_VOLUMES } from "../gitea";
 import { IMAGES } from "../pins";
 import { FILES_VOLUME, HEADER_SCRIPT, SQLITE_VOLUME } from "../runtime";
@@ -565,7 +565,11 @@ export function databaseCount(part: SnapshotPart): string | undefined {
   const tables = "SELECT COUNT(*) FROM information_schema.tables";
   switch (kind) {
     case "postgres": {
-      const logins = part.logins === true ? `${loginsCheck(host)} && ` : "";
+      // The load gives the copy the database's own settings: not for this read's sessions.
+      const logins =
+        part.logins === true
+          ? `export PGOPTIONS='-c search_path=pg_catalog -c statement_timeout=0' && ${loginsCheck(host)} && `
+          : "";
       return `${login} && pg_isready -q -h ${host} -U app -d app && ${logins}psql -X -q -At -h ${host} -U app -d app -c "${tables} WHERE table_schema NOT IN ('pg_catalog', 'information_schema')"`;
     }
     case "mysql":
@@ -1004,7 +1008,16 @@ function serverRestore(
     ...(restore.load === undefined
       ? []
       : [
-          `snapshot_run "$2" ro ${service} ${shellQuote(restore.load(`${MOUNT}/${part.file}`))}${more(restore.after !== undefined)}`,
+          // What the logins' load left out of the database goes to stderr too, for the user.
+          ...(part.logins === true && project === undefined
+            ? [`_noted="$(wc -c 2> /dev/null < ${log} || echo 0)"`]
+            : []),
+          `snapshot_run "$2" ro ${service} ${shellQuote(restore.load(`${MOUNT}/${part.file}`))}${more(restore.after !== undefined || part.logins === true)}`,
+          ...(part.logins === true && project === undefined
+            ? [
+                `tail -c +$((_noted + 1)) ${log} | grep -E ${shellQuote(LOGINS_LOAD_NOTE)} >&2 || true`,
+              ]
+            : []),
         ]),
     ...(restore.after === undefined ? [] : [`${box("rw", service, restore.after)} < /dev/null`]),
   ];
@@ -1297,7 +1310,8 @@ function partCase(
  * - `snapshot_parts <id>`: the parts whose file `.snapshots/<id>` holds;
  *   {@link putBackPrefix} adds a SQLite volume that was empty;
  * - `snapshot_restore <id> [<part>]...`: restores each part (every one the snapshot holds by
- *   default) exactly, its output added to the log; returns 1 when one failed.
+ *   default) exactly, its output added to the log, and what a PostgreSQL's load left out of the
+ *   database ({@link LOGINS_LOAD_NOTE}) to stderr too; returns 1 when one failed.
  * Every folder is 0700 and every file 0600.
  */
 export function snapshotFunctions(plan: DeployPlan, server: string, folder: string): string[] {

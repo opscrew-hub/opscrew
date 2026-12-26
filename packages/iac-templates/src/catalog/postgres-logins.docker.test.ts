@@ -1168,8 +1168,11 @@ describe.skipIf(reason !== undefined).each(VERSIONS)(
 
       it("come back with the rights of the login that may make them", () => {
         expect(db.owner(OWNER_SETTINGS.join("\n")).output).toBe("");
-        // One session: the next one already has them.
-        expect(db.runtime(RUNTIME_SETTINGS.join("\n")).output).toBe("");
+        // One session: the next one already has them. PostgreSQL notes that the name is a long one.
+        const made = db.runtime(
+          ["SET client_min_messages = warning;", ...RUNTIME_SETTINGS].join("\n"),
+        );
+        expect(made.output).toBe("");
         const before = settings(db);
         expect(before.split("\n")).toHaveLength(
           OWNER_SETTINGS.length + RUNTIME_SETTINGS.length + ODD_VALUE.split("\n").length - 1,

@@ -458,6 +458,12 @@ const RUNTIME_SCHEMAS = `'^[0-9]+; [0-9]+ [0-9]+ SCHEMA .*${RUNTIME_ENTRY}'`;
 /** The app's schemas the runtime login doesn't own. */
 const OTHERS_SCHEMAS = `FROM pg_namespace n WHERE n.nspowner <> '${RUNTIME}'::regrole AND ${APP_SCHEMA}`;
 
+/** The owner login made a member of the runtime login, so it may take its role. */
+const LEND_MEMBERSHIP = [
+  "SET LOCAL client_min_messages = warning;",
+  `GRANT ${RUNTIME} TO ${OWNER};`,
+];
+
 /**
  * Before the owner login restores a dump with objects of the runtime login's: what PostgreSQL asks
  * of a login that isn't a superuser to give an object to another one, and to fill and index it
@@ -467,9 +473,8 @@ const OTHERS_SCHEMAS = `FROM pg_namespace n WHERE n.nspowner <> '${RUNTIME}'::re
  * role's own setting changes, which a new membership takes over from 16 on.
  */
 const LEND = [
-  "SET LOCAL client_min_messages = warning;",
   `ALTER ROLE ${OWNER} INHERIT;`,
-  `GRANT ${RUNTIME} TO ${OWNER};`,
+  ...LEND_MEMBERSHIP,
   `REVOKE CONNECT ON DATABASE ${DATABASE} FROM PUBLIC;`,
   `GRANT CREATE ON DATABASE ${DATABASE} TO ${RUNTIME};`,
   `SELECT format('GRANT USAGE, CREATE ON SCHEMA %I TO ${RUNTIME}', n.nspname) ${OTHERS_SCHEMAS}`,
@@ -542,30 +547,94 @@ const NEW_RIGHTS = [
   `GRANT CONNECT, TEMPORARY ON DATABASE ${DATABASE} TO PUBLIC;`,
 ];
 
-/** After them: what the setup takes from `PUBLIC`, also when the dump is from before it. */
+/**
+ * The end: what the setup takes from `PUBLIC`, also when the dump is from before it, and the dump's
+ * connection limit (psql's `limit`), which lets the app in. It runs on the `postgres` database: the
+ * settings of the app's own would change this session.
+ */
 const OPENED = [
   `REVOKE TEMPORARY ON DATABASE ${DATABASE} FROM PUBLIC;`,
-  `ALTER DATABASE ${DATABASE} CONNECTION LIMIT -1;`,
+  `ALTER DATABASE ${DATABASE} CONNECTION LIMIT :limit;`,
 ];
 
 /**
- * The rights on the database out of what `pg_restore --create` writes for it, one statement a line.
- * That text also holds the database's settings, whose values the runtime login may choose for
- * itself, line breaks included: only a line that starts and ends outside quotes counts. PostgreSQL
- * writes a quote inside quoted text twice, so each one opens or closes it.
+ * The rights, the settings and the connection limit out of what `pg_restore --create` writes for the
+ * database. The runtime login may choose a setting's value, line breaks included, so only a
+ * statement that starts and ends outside quotes counts. PostgreSQL writes a quote inside quoted text
+ * twice, so each one opens or closes it.
+ * - `rights`: one statement a line;
+ * - `setting.<number>.<owner|runtime|other>`: one statement each, by the login that may run it, with
+ *   the setting's name and whose it is in `<file>.name`. PostgreSQL's own names hold only the
+ *   characters looked for here. A setting of the runtime login's asks for the loan (`own`);
+ * - `limit`, or `no-limit` for 0, which would keep the app out.
  */
-const RIGHTS = [
-  `awk -v q="'" 'quote == "" && /^--/ { next }`,
-  `{ from = quote; for (i = 1; i <= length($0); i++) { c = substr($0, i, 1); if (quote != "") { if (c == quote) quote = "" } else if (c == q || c == "\\"") quote = c } }`,
-  `from == "" && quote == "" && /^(GRANT|REVOKE) [A-Z, ]+ ON DATABASE ${DATABASE} (TO|FROM) .*;$/' "$d/rights-text" > "$d/rights"`,
+const DATABASE_PARTS = [
+  `awk -v d="$d" -v q="'" 'quote == "" && /^--/ { next }`,
+  `{ one = quote == ""; text = one ? $0 : text "\\n" $0`,
+  `for (i = 1; i <= length($0); i++) { c = substr($0, i, 1); if (quote != "") { if (c == quote) quote = "" } else if (c == q || c == "\\"") quote = c } }`,
+  `quote != "" || $0 !~ /;$/ { next }`,
+  `one && /^(GRANT|REVOKE) [A-Z, ]+ ON DATABASE ${DATABASE} (TO|FROM) / { print > (d "/rights"); next }`,
+  `one && /^ALTER DATABASE ${DATABASE} CONNECTION LIMIT = [0-9]+;$/ { gsub(/[^0-9]/, ""); print > (d ($0 + 0 == 0 ? "/no-limit" : "/limit")); next }`,
+  `{ rest = text`,
+  `if (sub(/^ALTER DATABASE ${DATABASE} SET /, "", rest)) { by = "owner"; whose = "every login" }`,
+  `else if (sub(/^ALTER ROLE ${OWNER} IN DATABASE ${DATABASE} SET /, "", rest)) { by = "owner"; whose = "${OWNER}" }`,
+  `else if (sub(/^ALTER ROLE ${RUNTIME} IN DATABASE ${DATABASE} SET /, "", rest)) { by = "runtime"; whose = "${RUNTIME}"; printf "" > (d "/own") }`,
+  `else if (sub(/^ALTER ROLE ([^" ]+|"([^"]|"")*") IN DATABASE ${DATABASE} SET /, "", rest)) { by = "other"; whose = "another login" }`,
+  "else next",
+  `name = substr(rest, 1, index(rest, " TO ") - 1); gsub(/"/, "", name)`,
+  `if (name !~ /^[A-Za-z_][A-Za-z0-9_.$]*$/) name = "one with an unusual name"`,
+  `file = sprintf("%s/setting.%06d.%s", d, ++n, by); print text > file; close(file)`,
+  `print name " (" whose ")" > (file ".name"); close(file ".name") }' "$d/database-text"`,
 ].join("\n");
 
 /** Those that name only `PUBLIC` and the two logins, which every server with them can run. */
 const OWN_RIGHTS = `'^(GRANT|REVOKE) [A-Z, ]+ ON DATABASE ${DATABASE} (TO|FROM) (PUBLIC|${OWNER}|${RUNTIME})( WITH GRANT OPTION)?;$'`;
 
-/** Shown when the rest can't run, such as in a drill's copy; names no login. */
+/** How each message of a load about what it left out starts, before the service and what that is. */
+const LEFT_OUT = "OpsCrew left out of the database in PostgreSQL";
+
+/**
+ * An extended regular expression for the whole of such a message: one line of plain characters, so a
+ * line that quotes the app's data doesn't pass for one.
+ */
+export const LOGINS_LOAD_NOTE = `^${LEFT_OUT} [A-Za-z0-9.-]+: [A-Za-z0-9 _.,()$-]+$`;
+
+/**
+ * What a load that ended well left out ({@link LOGINS_LOAD_NOTE}), from its output: for the user, in
+ * plain words, with a setting's name and never its value.
+ */
+export function loginsLoadNotes(output: string): string[] {
+  const note = new RegExp(LOGINS_LOAD_NOTE);
+  return [...new Set(output.split(/\r?\n/).filter((line) => note.test(line)))];
+}
+
+/** Shown when the other logins' rights can't be given, such as in a drill's copy; names no login. */
 function otherRights(host: string): string {
-  return `OpsCrew: the snapshot has rights on the database itself for a login other than ${OWNER} and ${RUNTIME}, and OpsCrew could not give them back, most likely because PostgreSQL ${host} has no such login. Everything else was loaded. If you need that login there, create it and grant it its rights on the database again.`;
+  return `${LEFT_OUT} ${host}: rights on the database itself of a login other than ${OWNER} and ${RUNTIME}, most likely because that login is not there. If you need it, create it and grant it its rights on the database again.`;
+}
+
+/** Shown for a connection limit of 0. */
+function noLimit(host: string): string {
+  return `${LEFT_OUT} ${host}: the connection limit of 0, which would keep the app out. The database has no limit now.`;
+}
+
+/**
+ * The dump's settings on the database, each run alone by a login that may make it, never by the
+ * superuser: PostgreSQL then refuses the settings only a superuser may make. The owner login logs in
+ * for the database's and its own, and takes the runtime login's role for the runtime login's.
+ * Another login's can't be run: the load has no password of it. What fails is left out and named.
+ * The sessions are on the `postgres` database, so no setting changes the session of the next one.
+ */
+function giveSettings(host: string): string {
+  const said = `${LEFT_OUT} ${host}: the settings %s. They belong to a login other than ${OWNER} and ${RUNTIME}, or PostgreSQL did not let these two make them. If the app needs them, make them again as the superuser.\\n`;
+  return [
+    `( left=; for s in "$d"/setting.*.owner "$d"/setting.*.runtime "$d"/setting.*.other; do [ -e "$s" ] || continue;`,
+    `case "$s" in *.other) false ;;`,
+    `*) { case "$s" in *.runtime) echo ${shellQuote(`SET ROLE ${RUNTIME};`)} ;; esac; cat "$s"; } |`,
+    `PGPASSWORD="$${OWNER_PASSWORD_ENV}" psql -X -q -v ON_ERROR_STOP=1 -h ${host} -U ${OWNER} -d postgres > /dev/null 2>&1 ;;`,
+    `esac || left="$left\${left:+, }$(cat "$s.name")"; done;`,
+    `[ -z "$left" ] || printf ${shellQuote(said)} "$left" >&2 )`,
+  ].join(" ");
 }
 
 /**
@@ -585,9 +654,11 @@ function otherRights(host: string): string {
  *    rights, as the dump has them;
  * 7. the grants part, for the owner's default privileges and the runtime login's rights on a dump
  *    from before the logins;
- * 8. the rights on the database itself, as the dump has them. Every `pg_dump -Fc` holds them, but
- *    `pg_restore` gives them only with `--create`, always with the database's creation and settings:
- *    so it writes them out, and only the rights run ({@link RIGHTS}).
+ * 8. the rights on the database itself, its settings and its connection limit, as the dump has them.
+ *    Every `pg_dump -Fc` holds them, but `pg_restore` gives them only with `--create`, always with
+ *    the database's creation: so it writes them out, and only these run ({@link DATABASE_PARTS}),
+ *    the settings last ({@link giveSettings}). What can't be given is left out with a message on
+ *    stderr ({@link loginsLoadNotes}), and the load still ends well.
  *
  * When the dump has objects of the runtime login's, `pg_restore` gives each one back right after it
  * makes it, in the transaction of step 5, so a failure leaves none with the owner login. For that:
@@ -659,14 +730,23 @@ export function loginsLoad(o: LoginsLoad): string {
     restore(SUPERUSER, "last"),
     loginsGrants(host),
     `{ [ ! -e "$d/refresh" ] || ${asOwner("refresh", " --no-owner")}; }`,
-    ifOwn(piped(transaction(TAKE_BACK_MEMBERSHIP.map((sql) => `${sql};`)), DATABASE, host)),
     `{ pg_restore -C -l ${file} | grep -E ${entries("ACL - DATABASE")} || true; } > "$d/rights-list"`,
-    `pg_restore -C -f "$d/rights-text" -L "$d/rights-list" ${file}`,
-    RIGHTS,
+    `pg_restore -C -f "$d/database-text" -L "$d/rights-list" ${file}`,
+    ': > "$d/rights"',
+    DATABASE_PARTS,
     piped(transaction(NEW_RIGHTS), DATABASE, host),
     `{ grep -E ${OWN_RIGHTS} "$d/rights" || true; } | ${psql(DATABASE, host, " -1")}`,
     `if grep -vE ${OWN_RIGHTS} "$d/rights" > "$d/other-rights"; then ${psql(DATABASE, host, " -1")} < "$d/other-rights" 2> /dev/null || echo ${shellQuote(otherRights(host))} >&2; fi`,
-    piped(transaction(OPENED), DATABASE, host),
+    ifOwn(piped(transaction(LEND_MEMBERSHIP), "postgres", host)),
+    giveSettings(host),
+    ifOwn(piped(transaction(TAKE_BACK_MEMBERSHIP.map((sql) => `${sql};`)), "postgres", host)),
+    `{ [ ! -e "$d/no-limit" ] || echo ${shellQuote(noLimit(host))} >&2; }`,
+    piped(
+      transaction(OPENED),
+      "postgres",
+      host,
+      ` -v limit="$(cat "$d/limit" 2> /dev/null || echo -1)"`,
+    ),
   ];
   const takeBack = `${psql("postgres", host)} ${TAKE_BACK_MEMBERSHIP.map((sql) => `-c "${sql}"`).join(" ")} > /dev/null 2>&1`;
   return `( ${steps.join(" && ")} && { ${lent.join(" && ")} || { ${ifOwn(takeBack)}; false; }; } )`;
