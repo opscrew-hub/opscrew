@@ -73,6 +73,31 @@ describe.skipIf(!findExecutable("git"))("runDrift: the kernel settings of the se
   });
 });
 
+describe.skipIf(!findExecutable("git"))("runDrift: Docker 29.4.2 under a game (#653)", () => {
+  it("says what it stops, which provision's host plan repairs", async () => {
+    const base = ownPlan({ postgres: false, proxied: false });
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      deploy: { ...base.deploy, strategy: "recreate" },
+      gameServer: { runtime: "docker" },
+    });
+    const s = await ownProject({ plan });
+    await provisionOwn(s);
+    expect((await runDrift(s.deps, { services: s.services })).host).toEqual({ differences: [] });
+    edit(s, (f) => {
+      f.docker.version = "29.4.2";
+    });
+    const { host } = await runDrift(s.deps, { services: s.services });
+    expect(host?.differences).toMatchObject([
+      {
+        detail:
+          "Docker Engine 29.4.2 stops 32-bit programs in containers, such as SteamCMD, from using the network.",
+        restoredByProvision: true,
+      },
+    ]);
+  });
+});
+
 describe.skipIf(!findExecutable("git"))("runDrift: the scheduled restore drill (#617)", () => {
   it("reports a recipe from before drills started the app's companions, and names provision", async () => {
     const base = ownPlan({ access: "public" });

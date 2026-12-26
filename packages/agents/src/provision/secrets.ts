@@ -28,6 +28,7 @@ import {
   grantHashSecret,
   hasReleaseDbEnv,
   hasWorkerDbEnv,
+  isOwnSwarmPlan,
   nativeRconVariable,
   OFFSITE_ENV_SECRET,
   PORTAINER_DEPLOY_SECRETS,
@@ -97,6 +98,7 @@ import {
 } from "../shared/secret-dates";
 import { readAppValues, recordStoredValues } from "../values/record";
 import type { GitHubSetup } from "./credentials";
+import { requireOwnSecretPlaces } from "./shared-secrets";
 import type { ProvisionServices } from "./types";
 
 /**
@@ -601,6 +603,22 @@ export async function checkSecretsPlacement(
 }
 
 /**
+ * True when provision checks where the deploy secrets of `plan`'s environment go: the app has more
+ * than one environment, or any app of the repository a preview environment.
+ */
+export async function placementChecked(
+  deps: Pick<PhaseDeps, "paths">,
+  plan: DeployPlan,
+): Promise<boolean> {
+  // A named environment is never the only one: prod is always there.
+  return (
+    plan.environment?.name !== undefined ||
+    (await environmentsOf(deps.paths.root, deps.paths.app)).length > 1 ||
+    (await otherPlans(deps.paths, plan)).some((o) => o.plan.environment?.previews !== undefined)
+  );
+}
+
+/**
  * {@link checkSecretsPlacement}, with whether GitHub enforces branch rules on the repository's
  * environments (`branchRules`; absent when nothing was checked). A preview environment (ADR 0026)
  * is refused right after the check, before any change, while GitHub enforces them and a pull
@@ -614,12 +632,7 @@ export async function placeDeploySecrets(
   plan: DeployPlan,
   run: { command: string; phase: Extract<PhaseName, "provision" | "dns">; planOnly: boolean },
 ): Promise<{ plan: DeployPlan; branchRules?: boolean; readable?: string[] }> {
-  // A named environment is never the only one: prod is always there.
-  const several =
-    plan.environment?.name !== undefined ||
-    (await environmentsOf(deps.paths.root, deps.paths.app)).length > 1 ||
-    (await otherPlans(deps.paths, plan)).some((o) => o.plan.environment?.previews !== undefined);
-  if (!several) return { plan };
+  if (!(await placementChecked(deps, plan))) return { plan };
   const { api, owner, repo } = github;
   const where = `${owner}/${repo}`;
   const name = plan.environment?.name ?? "prod";
@@ -773,6 +786,8 @@ async function requireOtherSecretsApart(
   const anyWorkflow = "any workflow, a pull request's included, can read";
   for (const other of await otherPlans(deps.paths, plan)) {
     if (!hasDeployment(other.plan) || other.plan.environment?.previews !== undefined) continue;
+    // GitHub has no way to its Swarm, only its build's values, which are repository secrets anywhere.
+    if (isOwnSwarmPlan(other.plan)) continue;
     const at = { app: other.paths.app, environment: other.paths.environment };
     const named = {
       text: at.app === app ? at.environment : environmentText(at),
@@ -1703,6 +1718,12 @@ export async function setDeploySecrets(
   }
   const names = [...placed.keys()].sort();
   const all = names.map((name) => placed.get(name) as SecretPlace & { value: string });
+  await requireOwnSecretPlaces(deps, github, {
+    plan,
+    own: all,
+    placeOf: secretsEnvironment,
+    state: options.refusedState ?? "The server is running.",
+  });
   const inRepository = all.filter((place) => place.environment === undefined);
   const inEnvironment = all.filter((place) => place.environment !== undefined);
   const record = await readSecretsRecord(deps);

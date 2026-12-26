@@ -25,7 +25,7 @@
           "pattern": "^\\/\\S*$"
         },
         "healthCheck": {
-          "description": "Health check for an app without a web process (process or command); never with port, healthPath or maxBodyMb.",
+          "description": "Health check for an app without a web process (process, command or linuxgsm); never with port, healthPath or maxBodyMb.",
           "oneOf": [
             {
               "type": "object",
@@ -61,11 +61,29 @@
               },
               "required": ["kind", "command"],
               "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "linuxgsm",
+                  "description": "Checks that the game runs inside a container of LinuxGSM's image: its tmux session exists."
+                },
+                "installSeconds": {
+                  "description": "The longest a deploy waits while LinuxGSM installs, updates or validates the game, in seconds (300–5400; default 1800 when omitted).",
+                  "type": "integer",
+                  "minimum": 300,
+                  "maximum": 5400
+                }
+              },
+              "required": ["kind"],
+              "additionalProperties": false
             }
           ]
         },
         "healthTimeoutSeconds": {
-          "description": "The longest a new version may take to pass its health check, in seconds, 60 to 900 (the plan's deploy.healthTimeoutSeconds); left out, 60, or 120 for a PHP app.",
+          "description": "The longest a new version may take to pass its health check, in seconds, 60 to 900 (the plan's deploy.healthTimeoutSeconds); left out, 60, or 120 for a PHP app and for healthCheck's kind linuxgsm.",
           "type": "integer",
           "minimum": 60,
           "maximum": 900

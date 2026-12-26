@@ -195,6 +195,22 @@ async function failure(promise: Promise<unknown>): Promise<OpsCrewError> {
   return error as OpsCrewError;
 }
 
+/** `plan` with a native game whose files need a Steam login (#636). */
+function withSteamGame(plan: DeployPlan): DeployPlan {
+  return {
+    ...plan,
+    deploy: { ...plan.deploy, strategy: "recreate" },
+    gameServer: { runtime: "linuxgsm", linuxgsm: { serverScript: "arma3server" } },
+  } as DeployPlan;
+}
+
+/** Nothing reached a server, asked for an approval or changed the plan. */
+async function expectUntouched(w: Awaited<ReturnType<typeof world>>, before: DeployPlan) {
+  expect(w.events).toEqual([]);
+  expect(w.handler.requests).toEqual([]);
+  expect(await w.plan()).toEqual(before);
+}
+
 /** The `public-ssh` step's parameters in a host plan. */
 function paramsOf(plan: HostPlan) {
   return plan.steps.find((s) => s.id === "public-ssh")?.params;
@@ -360,6 +376,14 @@ describe("opscrew secure --close-public-ssh", () => {
     expect(w.applies).toEqual([]);
   });
 
+  it("refuses before any change while a native game's Steam login is missing (#636)", async () => {
+    const w = await world({ plan: withSteamGame(networked().plan) });
+    const before = await w.plan();
+    const error = await failure(closePublicSsh(w.deps, { services: w.services }));
+    expect(error.code).toBe("CREDENTIALS_MISSING");
+    await expectUntouched(w, before);
+  });
+
   it("names every missing condition at once, each with its fix", async () => {
     const { plan } = networked({ runner: "github" });
     const w = await world({ plan, record: { thisDevice: undefined } });
@@ -414,6 +438,19 @@ describe("opscrew secure --open-public-ssh", () => {
       "Open SSH on server data again",
     ]);
     expect(w.handler.requests[0]?.details).toContain(ALLOWED[0]);
+  });
+
+  it("refuses before any change while a native game's Steam login is missing (#636)", async () => {
+    const open = withSteamGame(networked().plan);
+    const closed = withNetwork(
+      { ...open, security: { ...open.security, sshAllowedCidrs: [] } },
+      { ...(open.network as Network), publicSsh: false, publicSshAllowedCidrs: ALLOWED },
+    );
+    const w = await world({ plan: closed, open: false });
+    const before = await w.plan();
+    const error = await failure(openPublicSsh(w.deps, { services: w.services }));
+    expect(error.code).toBe("CREDENTIALS_MISSING");
+    await expectUntouched(w, before);
   });
 
   it("says to run provision when it stops before the cloud firewalls opened", async () => {

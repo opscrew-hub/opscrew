@@ -155,7 +155,8 @@ export function drillProject(plan: DeployPlan, id: string): RestoreProject {
  * The plan a drill's copy is rendered from, which its env files are built for: the app as
  * `<app>-drill` without its release command, workers or cron, and only the enabled services the
  * snapshot holds, all on the server the drill runs on, with no extra servers, private network or
- * move. Its companions stay ({@link drillCompanions}), with no published port. Not parsed again: the fields it changes stay valid.
+ * move. LinuxGSM's game counts as `process` there (#650): the copy has no internet, which LinuxGSM may
+ * need to start it. Its companions stay ({@link drillCompanions}), with no published port. Not parsed again: the fields it changes stay valid.
  * @throws OpsCrewError for a snapshot part the plan has no service or volume of.
  */
 export function drillPlan(plan: DeployPlan, snapshot: DrillSnapshot): DeployPlan {
@@ -181,7 +182,12 @@ export function drillPlan(plan: DeployPlan, snapshot: DrillSnapshot): DeployPlan
   }
   return {
     ...plan,
-    app: { ...plan.app, name: drillName(plan.app.name), releaseCommand: undefined },
+    app: {
+      ...plan.app,
+      name: drillName(plan.app.name),
+      releaseCommand: undefined,
+      ...(plan.app.healthCheck?.kind === "linuxgsm" ? { healthCheck: { kind: "process" } } : {}),
+    },
     processes: { workers: [], cron: [] },
     services: services.map((service) => ({ ...service, server: undefined })),
     ...(plan.companions === undefined

@@ -11,11 +11,11 @@ import {
   requireGitRepo,
   restoreConflictText,
   restoreRecoveryCopy,
+  rotatedKeyRepository,
   setRecoveryFolder,
-  setupGitHub,
   stateFileNote,
 } from "@opscrew/agents";
-import { errorText, listText, OpsCrewError, plural } from "@opscrew/core";
+import { errorText, listText, OpsCrewError, plural, upperFirst } from "@opscrew/core";
 import { readArtifact } from "@opscrew/plan-schema";
 import { z } from "zod";
 import type { ResolvedMcpDeps } from "../deps";
@@ -32,8 +32,8 @@ import {
 
 /** Test-only collaborators for the secrets tools. */
 export interface SecretsToolOptions {
-  /** The GitHub fake `opscrew_secrets_rotate` opens its pull request with. */
-  provisionServices?: Pick<ProvisionServices, "github">;
+  /** The fakes `opscrew_secrets_rotate` opens its pull or merge request with. */
+  provisionServices?: Pick<ProvisionServices, "github" | "gitPlatform">;
 }
 
 /** A full path the user chose, refused plainly otherwise (the model never invents one). */
@@ -180,10 +180,15 @@ export function registerSecretsTools(
         });
         const plan = await readArtifact("plan", phase.paths.files.plan);
         const git = await requireGitRepo(phase);
-        const github = await setupGitHub(phase, git, options.provisionServices ?? {});
+        const repository = await rotatedKeyRepository(
+          phase,
+          git,
+          plan,
+          options.provisionServices ?? {},
+        );
         const rotated = await publishRotatedKey(phase, {
           git,
-          github,
+          repository,
           plan,
           keyOut: file,
           ...(backup !== undefined ? { backup } : {}),
@@ -191,7 +196,9 @@ export function registerSecretsTools(
         return {
           text: [
             rotated.message,
-            ...(rotated.prUrl !== undefined ? [`Pull request: ${rotated.prUrl}`] : []),
+            ...(rotated.prUrl !== undefined
+              ? [`${upperFirst(rotated.noun)}: ${rotated.prUrl}`]
+              : []),
           ].join("\n"),
           data: {
             keyFile: rotated.handover.path,

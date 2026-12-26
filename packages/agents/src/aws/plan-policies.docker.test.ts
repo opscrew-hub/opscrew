@@ -23,7 +23,7 @@ import {
   resolveProjectPaths,
 } from "@opscrew/core";
 import { selectEngine } from "@opscrew/iac-engine";
-import { type ProjectFacts, writeArtifact } from "@opscrew/plan-schema";
+import { DeclaredAppSchema, type ProjectFacts, writeArtifact } from "@opscrew/plan-schema";
 import { blockingPolicyFailures } from "@opscrew/secops";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { PhaseDeps } from "../context";
@@ -56,6 +56,14 @@ const facts: ProjectFacts = {
   git: { owner: "acme", repo: "shop", defaultBranch: "main" },
 };
 
+const processes = {
+  workers: [{ name: "mailer", command: "node m.js" }],
+  cron: [
+    { name: "report", schedule: "@daily", command: "node r.js" },
+    { name: "tick", schedule: "@hourly", route: "/api/tick" },
+  ],
+};
+
 /**
  * Every compute kind, with the presets and pins that change its IAM or networking. Not
  * ec2-compose: its host reads AWS's public Ubuntu image parameter, which the emulator neither has
@@ -67,6 +75,8 @@ const VARIANTS: ReadonlyArray<{
   setFlags: string[];
   /** Without a database or cache, which neither Lambda nor Lightsail reaches. */
   alone?: true;
+  /** What runs beside the web process. */
+  processes?: unknown;
 }> = [
   {
     name: "lambda-web",
@@ -87,6 +97,22 @@ const VARIANTS: ReadonlyArray<{
   },
   { name: "ecs-fargate production-ha", optionId: "aws-production-ha", setFlags: [] },
   { name: "ecs-ec2", optionId: "aws-balanced", setFlags: ["compute.service=ecs-ec2"] },
+  { name: "ecs-fargate with workers and jobs", optionId: "aws-balanced", setFlags: [], processes },
+  {
+    name: "ecs-ec2 with workers and jobs",
+    optionId: "aws-balanced",
+    setFlags: ["compute.service=ecs-ec2", "compute.instanceType=t4g.xlarge"],
+    processes,
+  },
+  // On lambda-web the job waits for the app's first image, which the emulator's registry doesn't have;
+  // its function and schedule are the same as here.
+  {
+    name: "lightsail-containers with a job",
+    alone: true,
+    optionId: "aws-lean",
+    setFlags: ["compute.service=lightsail-containers"],
+    processes: { cron: processes.cron.slice(1) },
+  },
 ];
 
 async function testDeps(
@@ -210,6 +236,14 @@ describe.skipIf(!RUN)("AWS first-provision policy gate on a real OpenTofu plan (
       const designed = await runAwsDesign(deps, {
         optionId: variant.optionId,
         setFlags: variant.setFlags,
+        ...(variant.processes === undefined
+          ? {}
+          : {
+              declared: DeclaredAppSchema.parse({
+                schemaVersion: 1,
+                processes: variant.processes,
+              }),
+            }),
         allowWorkspaceFallback: true,
       });
       const engine = await selectEngine("tofu", {
@@ -231,6 +265,7 @@ describe.skipIf(!RUN)("AWS first-provision policy gate on a real OpenTofu plan (
       expect(blockingPolicyFailures([...result.policyResults])).toEqual([]);
       // No password or secret has a value in the plan (#540).
       const planJson = JSON.stringify(result.planSummary.planJson);
+      expect(planJson.includes('"aws_scheduler_schedule"')).toBe(variant.processes !== undefined);
       expect(planJson.includes('"aws_db_instance"')).toBe(variant.alone !== true);
       expect(
         planJson.match(/"(?:password|password_wo|auth_token|secret_string)":"[^"]+"/g),

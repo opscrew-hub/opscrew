@@ -20,15 +20,18 @@ import type { ApprovalRecord, DockerTransport, PhaseName } from "@opscrew/contra
 import { listText, OpsCrewError, plural, tfstateFile, writeFileAtomic } from "@opscrew/core";
 import {
   DRILL_LIMIT_SECONDS,
+  deploysInStages,
   drillName,
   drillScheduleHours,
   drillSlotText,
+  PORTAINER_RELEASE_MINUTES,
   PORTAINER_STACK_VARIABLES,
   portainerSecretVariables,
   portainerSnapshotsVolume,
   portainerStackEnvKeys,
   portainerStackName,
   portainerStackVolumes,
+  portainerStagesWhen,
   portainerTarget,
   portainerWebhookHostname,
   type RuntimeContext,
@@ -36,6 +39,7 @@ import {
   renderStorage,
   siteHosts,
   snapshotParts,
+  swarmOneShots,
 } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
@@ -52,6 +56,7 @@ import { portainerNotes } from "../design/portainer";
 import { requirePostgisArch } from "../design/postgres-extensions";
 import { builderBranch } from "../environments/branches";
 import { commandFlags } from "../environments/choice";
+import { stageWords } from "../own/swarm-stages";
 import {
   type PortainerSwarm,
   portainerSwarmStack,
@@ -92,6 +97,7 @@ import {
 } from "../shared";
 import { requireBasicAuthSecret } from "../shared/app-secrets";
 import { STACK_FOLLOWS } from "../shared/apply-command";
+import { checkDockerFor32Bit, PORTAINER_DOCKER_HINT } from "../shared/docker-32bit";
 import { reasonOf } from "../shared/errors";
 import { gitClient } from "../shared/github";
 import { connectorFirst, tunnelChange } from "../shared/tunnel-connections";
@@ -633,7 +639,10 @@ export function preparePortainerStacks(
       `${JSON.stringify(stackPlan, null, 2)}\n`,
       { mode: 0o600 },
     );
-    const details = describeStackPlan(stackPlan, hash, facts.environment?.name);
+    const staged = deploysInStages(plan) ? ["", ...stagedDeployWords(plan)] : [];
+    const details = [describeStackPlan(stackPlan, hash, facts.environment?.name), ...staged].join(
+      "\n",
+    );
     deps.reporter.info(details);
     requireNoStackBlockers(stackPlan);
     requireTokens(
@@ -1137,6 +1146,32 @@ export function requireStackValues(
   });
 }
 
+/** What the approval says of a plan whose deploys go in stages, as the deploy workflow does them. */
+export function stagedDeployWords(plan: DeployPlan): string[] {
+  const oneStep =
+    "goes in one step: it starts beside the one-time setups, may restart until they are done, and also starts when one fails";
+  const when = portainerStagesWhen(plan);
+  if (when === "never") {
+    return [
+      `The app has no domain, so GitHub can't learn when its one-time setups (${swarmOneShots(plan).join(", ")}) are done. Each new version ${oneStep}.`,
+    ];
+  }
+  return [
+    "Before each new version starts, the deploy workflow has these done, in this order:",
+    ...stageWords(plan, PORTAINER_RELEASE_MINUTES),
+    "If one of them fails, the version that runs goes on, and the new one isn't started.",
+    ...(when === "always"
+      ? []
+      : [
+          `This needs GitHub to reach the site at ${plan.dns.domain}. ${
+            plan.app.releaseCommand === undefined
+              ? `When it can't, that new version ${oneStep}.`
+              : "When it can't, the workflow stops before it changes anything."
+          }`,
+        ]),
+  ];
+}
+
 /**
  * `opscrew provision` for the user's Portainer (plan.md §5): preconditions (Portainer's token and
  * connection, GitHub, Cloudflare when the plan has a tunnel) → connect with the pinned certificate
@@ -1254,6 +1289,11 @@ export async function provisionPortainer(
     token,
     services: portainerServices,
     phase,
+  });
+  await checkDockerFor32Bit(deps, plan, facts.environment?.dockerVersion, {
+    where: "Your Portainer's host",
+    command,
+    hint: PORTAINER_DOCKER_HINT,
   });
   // The values the app's stack runs with, by their fingerprints: none is replaced unseen (#580).
   const running = (

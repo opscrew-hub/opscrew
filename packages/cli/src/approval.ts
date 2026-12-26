@@ -12,6 +12,7 @@ import {
   isResumeRequest,
   isServerLostRequest,
   isServerRebootRequest,
+  isSharedSecretsConsent,
 } from "@opscrew/agents";
 import type {
   ApprovalDecision,
@@ -525,6 +526,34 @@ export function withServerLost(
   return {
     request: (request) =>
       isServerLostRequest(request) ? typed.request(request) : base.request(request),
+  };
+}
+
+/**
+ * Answers the consent to store secrets everyone who can push can read (`isSharedSecretsConsent`),
+ * which needs the repository's full name: in a script `--confirm <workspace>/<repository>` (one of
+ * `names`), after the request is printed; a terminal asks for it. Every other request goes to
+ * `base`, and `--yes` never grants this one.
+ */
+export function withSharedSecretsConsent(
+  ctx: CliContext,
+  names: readonly string[],
+  base: ApprovalHandler,
+  clock: Clock,
+): ApprovalHandler {
+  const typed = new FlagConfirmation(base, {
+    kinds: ["github-secrets"],
+    what: "storing these secrets",
+    names,
+    hashes: [],
+    interactive: ctx.isInteractive,
+    print: ctx.stdout,
+    clock,
+    showInScript: true,
+  });
+  return {
+    request: (request) =>
+      isSharedSecretsConsent(request) ? typed.request(request) : base.request(request),
   };
 }
 

@@ -3,8 +3,9 @@
 `opscrew retarget` moves a live app, with its data, to another place: a new server at one of
 [the cloud providers OpsCrew creates servers on](index.md#where-your-app-runs),
 [a server you already have](own-server.md) or [a Portainer you already run](portainer-target.md),
-in any direction, and from any of these to AWS, Azure or Google Cloud (see
-[Moving to AWS, Azure or Google Cloud](#moving-to-aws-azure-or-google-cloud)). That includes moving from one server of yours to another. A site moves between
+in any direction, from any of these to AWS, Azure or Google Cloud (see
+[Moving to AWS, Azure or Google Cloud](#moving-to-aws-azure-or-google-cloud)), and
+[from those three to a server](#moving-from-aws-azure-or-google-cloud-to-a-server). That includes moving from one server of yours to another. A site moves between
 [Cloudflare's hosting](cloudflare-hosting.md) and [GitHub Pages](github-pages.md).
 
 The new side is set up next to the old one, the app is deployed and checked there, its data is
@@ -17,7 +18,8 @@ npx opscrew retarget --finish            # after the switch: remove the old side
 npx opscrew retarget --abort             # before the switch: back to the old side
 ```
 
-A move to AWS, Azure or Google Cloud can still be aborted after the switch, until you finish it.
+A move to AWS, Azure or Google Cloud, or from one of them, can still be aborted after the switch,
+until you finish it.
 
 It works only for a repository on GitHub so far, and stops before anything happens elsewhere.
 
@@ -377,10 +379,6 @@ the new database gets a password of its own.
   data, a password or Cloudflare Access in front of the app, a DNS provider other than Cloudflare
   that OpsCrew manages, an image built without a Dockerfile, and an environment that takes only
   promotions;
-- scheduled commands, on every cloud, and workers that run beside the web process, on Google Cloud and Azure.
-  A move doesn't take what OpsCrew can't run there yet (scheduled commands on Amazon ECS) or can't
-  stop there yet (both on Cloud Run and Azure Container Apps), because then both sides could work on the same data. When the app can do without one, set `enabled: false` on it in `opscrew/plan.yaml` and run
-  `npx opscrew provision` first;
 - an option that runs the app on something else (Lambda, App Runner, App Service or a server), and with a
   domain, one that can't serve it over HTTPS (`gcp-lean`).
 
@@ -406,23 +404,33 @@ there, the old app starts again and the next run repeats the window.
    GitHub repository variables it signs in with. Add those, merge it and run
    `npx opscrew retarget` again. From the merge on, pushes deploy to the cloud and no longer to the
    old side, which keeps serving the version it has. OpsCrew then deploys the app there and checks
-   it at the cloud's own address. The app's workers stay stopped in the cloud until the window, so
-   that they do no work on a database that is still empty. OpsCrew stops them as soon as the
-   infrastructure is complete; in the minutes before that, their services run a placeholder that does
-   nothing, never your app's code.
+   it at the cloud's own address. The app's workers and scheduled commands stay stopped in the
+   cloud until after the switch, so that they do no work on a database that is still empty, beside
+   the old app, or on data that a way back would drop. OpsCrew stops them as soon as the infrastructure is complete; in the minutes before that, they
+   run a placeholder that does nothing, never your app's code.
 4. **The maintenance window.** The DNS change is shown and approved first. Then the window, with its
    own approval: the app stops on the old side, its database is dumped, sent and loaded in full, the
-   app is deployed there again on that data and checked, and its workers start. If any of it
-   fails, OpsCrew stops the app in the cloud and starts the old one again. Without a database there
-   is no window.
+   app is deployed there again on that data and checked. If any of it fails, OpsCrew stops the app in
+   the cloud and starts the old one again, with its data as it was. Without a database there is no
+   window.
 5. **The switch.** The domain points to the cloud, DNS only: Cloudflare's proxy isn't in front of it
-   there. `www` isn't served there.
+   there. `www` isn't served there. Once the app answers at your domain from the cloud (on Azure
+   after step 6) and the old app is stopped, OpsCrew starts the workers and scheduled commands there.
+   On Azure one more deploy follows, about 5 minutes, which gives them the app. If that fails, your
+   app keeps running in the cloud, and the next `npx opscrew retarget` deploys again.
 6. **On Azure, HTTPS.** Azure makes the domain's certificate only once the domain leads there, so
    OpsCrew then shows a second plan, which binds the domain and makes the certificate. Until you
    approved it and it is applied, some minutes, **visitors see an error in the place of your app**.
    Browsers that remember that your site is HTTPS only (HSTS, which OpsCrew's web server asks of
    them) let nobody past that error. Stay at the terminal for the switch; if Azure doesn't see the
    new record yet, run `npx opscrew retarget` again.
+
+**Workers and scheduled commands stand still** on both sides from the start of the window until
+OpsCrew started them after the switch: the window, the minutes until your domain leads to the cloud,
+and on Azure also step 6 and the last deploy. With DNS elsewhere that includes the time until you
+changed the record and confirmed it. What the app queues meanwhile waits. A scheduled run that falls in that
+time doesn't happen, and isn't made up for. Without a database the old ones run until the old app
+stops, right before the new ones start.
 
 **A release command** (`app.releaseCommand`, such as your database migrations) comes along. The
 cloud's deploys run it before each new version, so in the window it runs on the copied data, after
@@ -436,11 +444,19 @@ account, over HTTPS, at an address made for that one file. OpsCrew deletes it th
 also when the copy fails, and names the file when it couldn't delete it.
 
 **Only one side works on the data.** Before OpsCrew starts the old app again, it stops the app in the
-cloud with its workers. When it can't, and the copy there isn't whole yet, it takes the copy out of
+cloud with its workers and scheduled commands. When it can't, and the copy there isn't whole yet, it takes the copy out of
 the database instead. When neither works, or the copy is whole, it starts nothing, says so, and goes
 on from there on the next run. The same holds when a switch was cut or declined and OpsCrew can't see
 where your domain leads: it starts and stops nothing until it knows. A whole copy is taken out of the
 cloud's database only once the old app runs and answers again.
+
+**Workers and scheduled commands never run on both sides**, also when OpsCrew copies no database: both
+sides may use one that you host elsewhere, and a command that runs twice sends its emails twice. The
+cloud's start only once the old app is stopped, also when a way back is undone. If OpsCrew can't stop
+the old app then, your app serves from the cloud without them, and the message says so.
+`npx opscrew retarget` stops the old app and starts them. If the old server is gone for good, it asks
+you to type that the app there is off. On the way back it is the same: if OpsCrew can't stop the app
+in the cloud, it doesn't start an old app that has workers or scheduled commands.
 
 A server that comes back, a push or a person can start an app that OpsCrew stopped. So OpsCrew stops
 it again each time that matters: before it starts the other side, before the switch, and while it
@@ -501,6 +517,132 @@ what applies to your app.
 
 Run every step on the computer that started the move: the new side's infrastructure state and values
 are there until `--finish`.
+
+## Moving from AWS, Azure or Google Cloud to a server
+
+```bash
+npx opscrew retarget --to hetzner   # or another provider of the table above, or own
+```
+
+The app moves to a server that OpsCrew creates or one you have, set up as `npx opscrew design` does
+it there. The cloud keeps everything until you finish the move. Another app's server,
+a server at home and a Portainer aren't possible: move to a server of the app's own first.
+
+**What moves:** the app's PostgreSQL or MySQL database and, from AWS, the files in its S3 bucket when
+the server's design has a bucket for them. A cache starts empty; name it with `--empty <service>` when
+the app keeps queued jobs in it. The app's variables and secrets come along from this computer. So do its
+workers and scheduled jobs, with the counts and settings that `opscrew/plan.yaml` has for them.
+
+**A bucket on Google Cloud** that the app reaches with an S3 client stays, and the app goes on using it
+from the server: the same bucket, address and [key](gcp.md#the-apps-files). No file is
+copied. The key's secret is only in Google Cloud's Secret Manager, which goes with the rest of the app
+there. So OpsCrew reads it when the move starts, and keeps it like the app's other secrets, on this
+computer and on the server. Neither `--finish` nor `--abort` deletes the bucket, the key or the service
+account the key is of. After `--finish` they are yours alone: OpsCrew no longer manages them, and Google
+Cloud goes on billing the bucket.
+
+**What is refused,** all of it named at once, before anything is made:
+
+- a database newer than the server's, or a PostgreSQL extension that the server's wouldn't have:
+  OpsCrew reads both from the live database first;
+- files that the app reaches with Azure's or Google Cloud's own library, without a key, as its account
+  there: a server can't sign in like that. On Google Cloud, have the app's code use an S3 client; after
+  `npx opscrew analyze`, `design`, `provision` and a deploy it has a key, and its bucket comes along. On
+  Azure, have the app keep its files in an S3-compatible bucket first, and copy them there. An empty
+  bucket is no obstacle;
+- files on AWS without a bucket in the server's design. Answer `keepExternalServices.s3: false` in
+  `npx opscrew interview`, and `objectStorage` with where the bucket goes (`garage` keeps it on the
+  server). A file over 5 GB, one in the storage classes Glacier Flexible Retrieval and Deep Archive,
+  or one with `.` or `..` as a part of its name (`a/../b`) can't be copied;
+- a plan with another domain than the app was last deployed at: run `npx opscrew provision` first;
+- an app with `app.single`, whose web process must never run twice: take it out for the move;
+- a server's design with more servers, Bunny.net, Gcore or Fastly, Cloudflare Access, a load
+  balancer, or Portainer or Beszel at a subdomain: turn those on once the app runs on the server;
+- an environment that takes only promotions, and a computer without the app's values
+  (`npx opscrew secrets restore` brings them back).
+
+1. **The server.** OpsCrew shows the design, its price and each step, then creates the server from a
+   plan you approve by its hash. Your domain stays on the cloud.
+2. **The deploy workflow.** OpsCrew opens a pull request with the server's workflow. Merge it and run
+   `npx opscrew retarget` again. From the merge on, pushes deploy to the server and no longer to
+   the cloud, which keeps serving the version it has. The app itself doesn't start on the server yet,
+   unless it has no data to copy. Its workers and cron jobs never do before the switch.
+3. **A trial copy.** The database is copied once while your app serves, which shows that it loads
+   there and how long that takes, then taken out again. Most of the files are copied now, too.
+4. **The maintenance window.** The DNS change is shown and approved first. Then the window, with its
+   own approval: the app, its workers and its scheduled jobs stop at the cloud, the database is copied in full, with the files
+   that changed since, and OpsCrew compares the files' number and sizes. The release command
+   (`app.releaseCommand`) runs once on the copied data, then the app starts on the server and is
+   checked. If any of it fails, the app at the cloud starts again, as it was. A Lambda function stops only
+   once its longest request may have ended, up to 15 minutes; the approval says so.
+5. **The switch.** The domain points to the server, with Cloudflare's proxy and `www` as the server's
+   design has them. Behind the proxy HTTPS works at once. Otherwise the server gets its certificate
+   only once the domain leads there, so for a short while browsers show a warning or an error. Once the
+   app answers there at your domain and the one at the cloud is stopped, its workers and cron jobs start
+   on the server. Not earlier: `--abort` before the switch would lose what they did. Nothing does
+   their work from the start of the window until then, and a scheduled run that falls in that time isn't
+   made up for. If OpsCrew can't stop the app at the cloud, they wait, and the message says so.
+
+**The copies** go from the cloud straight to the server over HTTPS, at addresses that work for a few
+hours at most. The server keeps those addresses only in memory, never on its disk, and OpsCrew deletes
+the database's dump on both sides after the copy. The files are as private in the new bucket as in the
+one on AWS: OpsCrew blocks all public access to that one.
+
+**Rights in PostgreSQL** that you granted at the cloud don't come along, because they name logins of the
+cloud's database. The app's own login (or [logins](databases.md)) on the server gets what it needs. Grant
+the others again there.
+
+**From Azure** the dump goes through the app's own container registry, encrypted with a key that only
+the server and the data task get, because OpsCrew opens no storage of yours to the internet.
+The dump may have up to about 7 GB, since the task that makes it has no larger disk, and the
+server has about an hour to read it, over IPv4. An app on App Service or on a virtual machine needs the
+[task that reads its database](azure.md#the-data-task) first.
+
+**If a run is cut off in the window,** your app stays stopped until you run the command again or
+abort: both start it at the cloud first.
+
+When the cloud can't start the app any more and the copy on the server is whole,
+`npx opscrew retarget` goes on with that copy instead. If OpsCrew can't see whether the app at the
+cloud is off, you confirm that in a terminal by typing the phrase it shows, such as
+`<app> is off on AWS`.
+
+**Only one side works on the data,** as on [the way to a
+cloud](#moving-to-aws-azure-or-google-cloud). OpsCrew stops an app that was started again, by a
+restart of the server, a deploy or a person. When it may have written something that the other side
+doesn't have, you type the phrase it shows, such as `lose the newer data on AWS`, before that is
+lost. A server's containers say when they last started. Of an app at the cloud OpsCrew sees only
+whether it runs now, so if you start it there by hand and stop it again between two runs, copy what
+it wrote yourself.
+
+**Until you finish,** `npx opscrew retarget --abort` brings the app at the cloud back, also after
+the switch, and removes what the move made: the server OpsCrew created, or only the app from your own.
+What the app wrote on the server since the switch is lost then, so it asks for the app's name first.
+With DNS elsewhere you point your domain back yourself, and OpsCrew waits for that. Nothing is deleted
+until the app answers at the cloud. If it doesn't come up there while your domain still leads to the server,
+OpsCrew starts the app on the server again.
+
+**If the server is gone for good** (deleted, or its disk died), the app at the cloud can still come
+back. `--abort` first tries to stop the app on the server. When nothing answers there at all, it asks
+you to type `<app> is off on your new server` in a terminal, in the words it shows. If the app served
+from there, you also type that its newer data is lost. A server that answers but can't be repaired has
+to be deleted or switched off first. If such a server comes back later, stop the app there at once, or
+delete the server: it could start by itself, beside the app at the cloud. When the server's
+provider no longer has it, OpsCrew counts it as gone, whatever answers at its old address. A server
+that OpsCrew made and that gives no answer is deleted by the abort with everything on it, also the data
+of any other app there: OpsCrew couldn't look, and the approval says so. On your own server, OpsCrew
+could remove nothing.
+
+**`npx opscrew retarget --finish`** deletes the app's infrastructure at the cloud, its database included,
+from a plan you approve. The app's bucket there stays with its files, also the ones that were copied:
+the result names it and what it costs. Once your app shows its files and you need nothing in the old
+bucket, delete it in the cloud's console. On AWS OpsCrew looks at the bucket once more before
+`--finish` deletes anything. It stops when a file changed after the copy, and names it: copy what you
+need of it to the new bucket, delete it in the old one, and run the command again.
+
+**Addresses of files on AWS that your app saved.** If the app keeps whole addresses of the bucket or of
+CloudFront in its data (`https://<bucket>.s3.<region>.amazonaws.com/…`), rather than the files' names,
+they still lead to AWS after the switch, and stop working once `--finish` has deleted what is there.
+Change them in the app's data first.
 
 ## Sites
 
@@ -640,7 +782,8 @@ points the deploy secrets back to the old side, removes the new side (a new clou
 on your own server, your Portainer or another app's server only the app goes), deletes a new bucket
 after its own name and restores your plan. Once you have typed the name, the move can only be aborted, not continued.
 
-In a move to [AWS, Azure or Google Cloud](#moving-to-aws-azure-or-google-cloud) you can go back until `--finish`.
+In a move to [AWS, Azure or Google Cloud](#moving-to-aws-azure-or-google-cloud), or
+[from one](#moving-from-aws-azure-or-google-cloud-to-a-server), you can go back until `--finish`.
 In any other move, `--abort` refuses after the switch: finish the move, then move back with
 `npx opscrew retarget --to <the previous target>`. In a move off a lost server it refuses as soon as
 the new server exists ([why](#going-on-finishing-and-aborting)).
@@ -937,7 +1080,8 @@ Where that means removing the app, `npx opscrew destroy` deletes its data on a s
 offers a snapshot first), so back up your data first and restore it on the new target (see
 [Backups](databases.md#backups)).
 
-- **Away from AWS, Azure or Google Cloud:** copy the data out yourself, run
+- **Away from Azure or Google Cloud with files in a bucket:** move the files to an S3-compatible
+  bucket first, as [the move from a cloud](#moving-from-aws-azure-or-google-cloud-to-a-server) says, or copy the data out yourself, run
   `npx opscrew destroy`, then `interview`, `design` and `provision` for the new target, and put the
   data back there.
 - **This computer** ([your own computer](localhost.md)) on either side: it runs a copy for trying
@@ -968,7 +1112,7 @@ offers a snapshot first), so back up your data first and restore it on the new t
   in [OpsCrew Managed DNS](managed-dns.md#moving-to-another-server) or with a provider of your own, take
   the edge off first, move, then put it back. Otherwise keep the app where it is for now.
 - **Bunny.net in front, with `dns.provider: none`:** the new server could never get the certificate
-  Bunny.net checks. Move the domain's DNS to Bunny.net, Gcore or OpsCrew Managed DNS first.
+  Bunny.net checks. Move the domain's DNS to Bunny.net or Gcore first (or to OpsCrew Managed DNS once it is available).
 - **Fastly in front, with `security.httpAllowedFrom: any`:** OpsCrew then doesn't set Fastly's origin
   server. Set it to `edge`, run `npx opscrew provision` and the deploy, then move.
 - **An Edge Agent environment in Portainer:** use an environment Portainer reaches through its

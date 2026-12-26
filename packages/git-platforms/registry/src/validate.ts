@@ -17,6 +17,7 @@ const DefinitionSchema = z.object({
   displayName: z.string().min(1),
   defaultHost: z.string().min(1),
   cicdProvider: z.string().regex(/^[a-z][a-z0-9-]*$/),
+  sealsRunSecrets: z.literal(true).optional(),
   registryId: z.string().regex(/^[a-z][a-z0-9-]*$/),
   credentials: z.object({
     envVars: z.array(z.string().min(1)).min(1),

@@ -203,6 +203,30 @@ describe("a second app's provision", () => {
   });
 });
 
+describe("a second app on a server with Docker 29.4.2 (#653)", () => {
+  it("stops a game in Docker before any change, and names the first app's server", async () => {
+    const s = await secondAppProject();
+    const base = await readArtifact("plan", s.deps.paths.files.plan);
+    const game = DeployPlanSchema.parse({
+      ...base,
+      deploy: { ...base.deploy, strategy: "recreate" },
+      gameServer: { runtime: "docker" },
+    });
+    await writeArtifact("plan", s.deps.paths.files.plan, game);
+    s.host.facts = { ...s.host.facts, docker: { ...s.host.facts.docker, version: "29.4.2" } };
+    await expect(runProvision(s.deps, { services: s.services })).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringMatching(
+        /^The server of "shop" runs Docker 29\.4\.2.*Nothing was changed\.$/,
+      ),
+      hint: expect.stringContaining("Update Docker on it to 29.4.3 or newer"),
+    });
+    expect(s.handler.requests).toEqual([]);
+    expect(s.engine.applies).toEqual([]);
+    expect(s.host.applies).toEqual([]);
+  });
+});
+
 describe("a second app's unchanged commands", () => {
   it("drift finds nothing of its own parts once provisioned, and its own key line gone as one", async () => {
     const s = await provisioned();

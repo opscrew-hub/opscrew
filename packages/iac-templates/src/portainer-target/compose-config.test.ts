@@ -112,7 +112,7 @@ describe.skipIf(reason !== undefined)("docker compose config (OPSCREW_DOCKER_TES
       expect(config.services.release.command).toEqual([
         "sh",
         "-c",
-        `if [ "$$OPSCREW_RELEASE" = skip ]; then exit 0; fi; began="$$(date +%s)"; limit=""; if command -v timeout > /dev/null 2>&1; then limit="timeout -s KILL 1200"; fi; ended=0; $$limit "$\${BASH:-sh}" -c 'npx prisma migrate deploy' || ended=$$?; if [ "$$ended" -ne 0 ] && [ "$$(($$(date +%s) - began))" -ge 1200 ]; then echo 'The release command (app.releaseCommand) didn'\\''t finish within 20 minutes, so it was stopped. Check that it exits when its work is done.' >&2; fi; exit "$$ended"`,
+        `if [ "$$OPSCREW_RELEASE" = skip ]; then exit 0; fi; began="$$(date +%s)"; limit=""; if command -v timeout > /dev/null 2>&1; then limit="timeout -s KILL 1200"; fi; ended=0; $$limit "$\${BASH:-sh}" -c 'npx prisma migrate deploy' || ended=$$?; if [ "$$ended" -ne 0 ] && [ -n "$$limit" ] && [ "$$(($$(date +%s) - began))" -ge 1200 ]; then echo 'The release command (app.releaseCommand) didn'\\''t finish within 20 minutes, so it was stopped. Check that it exits when its work is done.' >&2; fi; exit "$$ended"`,
       ]);
       // Compose prints `$$` as it read it: the stamp's shell gets the variable, never Compose.
       expect(config.services.stamp.environment.OPSCREW_APP_VERSION).toBe("abababababab");

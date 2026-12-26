@@ -153,6 +153,24 @@ const FIXTURES: readonly {
     templates: [[/./, "gha-portainer"]] as [RegExp, TemplateId][],
   })),
   {
+    name: "own-swarm",
+    files: () =>
+      renderWorkflowFiles(
+        DeployPlanSchema.parse({
+          ...testPlan({ provider: "own" }),
+          target: {
+            provider: "own",
+            mode: "vps-compose",
+            arch: "amd64",
+            access: "public",
+            swarm: true,
+          },
+        }),
+        testContext(),
+      ),
+    templates: [[/./, "gha-own-swarm"]],
+  },
+  {
     name: "cloudflare-workers-static",
     files: () => renderWorkflowFiles(cloudflarePlan(), ctx()),
     templates: [[/./, "gha-cloudflare-workers"]],

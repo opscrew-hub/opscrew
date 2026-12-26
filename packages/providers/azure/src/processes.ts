@@ -7,6 +7,7 @@
  * making the job anew. Until the first deploy each has a sample of Microsoft's.
  */
 import type { ManagedCloudJob, ManagedCloudWorker } from "@opscrew/contracts";
+import { APPS_VERSION, JOBS_VERSION } from "./app-stop";
 import { AzureProviderError, azureJobName, azureWorkerName } from "./connector";
 import type { AzureSecretReference } from "./services";
 import { azureContainerSize } from "./sizes";
@@ -188,6 +189,19 @@ export interface AzureProcessSteps {
 const FUNCTIONS = `          api="api-version=2024-03-01"
           group="/subscriptions/{subscriptionId}/resourceGroups/$RG_NAME/providers/Microsoft.App"
           of() { jq -r "$1" <<<"$one"; }
+          # Whether OpsCrew stopped $app, as a move does until the app's data is there. $1 is
+          # containerApps or jobs. 2 means that Azure didn't say.
+          stopped() {
+            local version=${APPS_VERSION} says=runningStatus said="$RUNNER_TEMP/opscrew-said" is
+            if [ "$1" = jobs ]; then version=${JOBS_VERSION} says=runningState; fi
+            if ! is=$(az rest --method get --uri "$group/$1/$app?api-version=$version" --query "properties.$says" --output tsv 2>"$said"); then
+              # Where Azure doesn't have this version yet, nothing could suspend a job.
+              if grep -qE 'NoRegisteredProviderFound|InvalidApiVersion' "$said"; then return 1; fi
+              cat "$said" >&2
+              return 2
+            fi
+            case "$is" in Stopped | Suspended) return 0 ;; *) return 1 ;; esac
+          }
           # A worker's newest version, and the newest that Azure found running.
           look() {
             found=$(az containerapp show --resource-group "$RG_NAME" --name "$app" --output tsv \\
@@ -393,6 +407,15 @@ ${FUNCTIONS}
             if [ "$kind" = job ]; then type=jobs what="scheduled job $name"; fi
             if ! settles "$type"; then
               echo "::error title=The $what wasn't changed::$why. Run this workflow again in a few minutes."
+              exit 1
+            fi
+            # Azure doesn't document what a change of a stopped one starts, so it isn't changed.
+            if stopped "$type"; then is=0; else is=$?; fi
+            if [ "$is" = 0 ]; then
+              echo "::notice title=The $what stays stopped::OpsCrew stopped it, so it didn't get this version. The first deploy after OpsCrew starts it again gives it the app."
+              continue
+            elif [ "$is" = 2 ]; then
+              echo "::error title=The $what wasn't changed::Azure didn't say whether it is stopped. Run this workflow again in a few minutes."
               exit 1
             fi
             # What it is now, also for the step that puts it back.

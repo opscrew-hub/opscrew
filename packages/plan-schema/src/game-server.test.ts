@@ -1398,6 +1398,18 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
           if ("oldAppStoppedAt" in node && key === "lost") continue;
           // Feature 104: `retarget.from.plan`, the old side's plan during a move to a cloud.
           if ("running" in node && "tuning" in node && key === "plan") continue;
+          // And its `target`, which can be such a cloud's in a move from there.
+          if ("running" in node && "tuning" in node && key === "target") {
+            const targets = value as { oneOf: { properties: { mode: { const: string } } }[] };
+            const managed = ["aws-managed", "azure-managed", "gcp-managed"];
+            out[key] = legacyOnly({
+              ...targets,
+              oneOf: targets.oneOf.filter(
+                ({ properties }) => !managed.includes(properties.mode.const),
+              ),
+            });
+            continue;
+          }
           // Feature 100: a pool can stop making servers for the web copies (a maximum of 1).
           if (key === "maxCopies" && "statelessCopies" in node) {
             out[key] = { ...(value as object), minimum: 2 };
@@ -1413,6 +1425,8 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
           if (key === "googleStorage" && "objectStorage" in node) continue;
           // Issue #540: what the user chose with `--set`, which a cloud's target keeps.
           if (key === "choices" && "preset" in node && "pins" in node) continue;
+          // Issue #638: the labels of the user's own Bitbucket runner.
+          if (key === "runnerLabels" && "pool" in node) continue;
           // Issue #617: how a folder is copied, a companion's shared memory, a new copy's time.
           if (key === "snapshot" && "dir" in node && "purpose" in node) continue;
           if (key === "shmSizeMb" && "memoryMb" in node && "tmpfs" in node) continue;
@@ -1422,6 +1436,19 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
           }
           // Issue #623: `app.single`, a web process that must never run twice.
           if (key === "single" && "healthCheck" in node && "healthPath" in node) continue;
+          // Issue #650: the check of LinuxGSM's game, the third kind.
+          if (key === "healthCheck" && "healthPath" in node) {
+            const check = value as { oneOf: unknown[]; description: string };
+            out[key] = legacyOnly({
+              ...check,
+              oneOf: check.oneOf.slice(0, 2),
+              description: check.description.replace(
+                "process, command or linuxgsm",
+                "process or command",
+              ),
+            });
+            continue;
+          }
           const items = (value as { items?: { anyOf?: unknown[] } } | null)?.items;
           if (key === "writableConfigs" && items?.anyOf !== undefined) {
             expect(items.anyOf).toHaveLength(2);

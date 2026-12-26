@@ -22,6 +22,8 @@ import {
   FakeEngine,
   FakeGitHub,
   fakeSharedCloudflare,
+  MemoryReporter,
+  ownSwarmPlan,
   projectRunner,
   readyRemote,
   ScriptedApprovalHandler,
@@ -34,6 +36,7 @@ import {
   loginsSwitch,
   poolerNotices,
   requireLogins,
+  switchSnapshot,
 } from "./postgres-logins";
 import { runProvision } from "./run";
 import { buildAppEnvironment, deploySecretNames, deploySecrets } from "./secrets";
@@ -146,6 +149,24 @@ describe("provision's texts for PostgreSQL's two logins (047)", () => {
     // password is kept.
     expect(loginsSwitch(planWith(SEPARATE), {}, "prod")).toBeUndefined();
     expect(loginsSwitch(planWith(SEPARATE), WITH_LOGINS, "prod")).toBeUndefined();
+  });
+
+  it("on a Docker Swarm, says that OpsCrew takes no snapshot, and takes none (#619)", async () => {
+    const onSwarm = (over: object) => ({ ...planWith(over), target: ownSwarmPlan().target });
+    expect(loginsNotices(onSwarm(SINGLE), BEFORE_047, COMMAND)[0]).toMatch(
+      /OpsCrew takes no snapshots on a Docker Swarm, so back db up yourself first\.$/,
+    );
+    const plan = onSwarm(SEPARATE);
+    const change = loginsSwitch(plan, BEFORE_047, "prod");
+    expect(change?.lines[0]).toBe(
+      "OpsCrew takes no snapshot of db on a Docker Swarm: back it up yourself before you approve this.",
+    );
+    if (change === undefined) throw new Error("no switch");
+    const never = () => Promise.reject(new Error("no snapshot on a Swarm"));
+    await switchSnapshot({ reporter: new MemoryReporter() }, plan, change, {
+      command: COMMAND,
+      snapshot: { neverRan: never, take: never },
+    });
   });
 });
 

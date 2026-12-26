@@ -73,6 +73,7 @@ export const HOST_STEP_IDS = [
   "game-agent",
   "game-migrate",
   "linuxgsm",
+  "steam-login",
   "mailcow-install",
   "mailcow-admin",
   "mailcow-open",
@@ -864,6 +865,11 @@ export const DesiredHostSchema = z
     /** The desired game runs under OpsCrew's native LinuxGSM service. */
     linuxGsm: z.literal(true).optional(),
     /**
+     * The app is a game in Docker: the `docker` step upgrades exactly Docker 29.4.2, in which
+     * SteamCMD cannot use the network (#653). Absent for every other app and a native game.
+     */
+    dockerGame: z.literal(true).optional(),
+    /**
      * The app is a mail server (feature 103), set up by its own host plan (`planMailcow`): it needs
      * the server to itself, and ufw stays as it is, since mailcow manages the firewall's rules.
      */
@@ -1226,6 +1232,14 @@ export interface ApplySecrets {
    * it: lines of `NAME=value`.
    */
   mailcowOffsiteEnv?: string;
+  /**
+   * The Steam login of a bare-metal game whose files need one (`linuxgsm`, `steam-login`, #636):
+   * written only to the game's own `secrets-<script>.cfg`, never in the plan.
+   */
+  steamUser?: string;
+  steamPassword?: string;
+  /** A Steam Guard code (`steam-login`): used once, then gone. OpsCrew keeps it nowhere. */
+  steamGuardCode?: string;
 }
 
 export type SecretName = keyof ApplySecrets;

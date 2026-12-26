@@ -78,6 +78,22 @@ import {
   UFW_RULES_FUNCTION,
 } from "./linuxgsm-ports";
 import {
+  LINUXGSM_STEAM_FACTS,
+  parseSteamFacts,
+  STEAM_ANY_INSPECTION,
+  STEAM_FUNCTIONS,
+  STEAM_INSTALL_ANSWERS,
+  STEAM_MARKS,
+  STEAM_READ_VALUES,
+  STEAM_REMOVAL,
+  type SteamLogin,
+  SteamLoginParamSchema,
+  steamInspection,
+  steamInstallCommand,
+  steamLoginScriptParams,
+  steamWriteLines,
+} from "./linuxgsm-steam";
+import {
   type DesiredNativeAgent,
   nativeAgentInstallStep,
   nativeAgentPaths,
@@ -92,7 +108,7 @@ import {
   restoreHolds,
   verifyNoRestoreGuard,
 } from "./restore-guard";
-import { APT_FUNCTIONS, buildScript, FAIL_FUNCTION } from "./shell";
+import { APT_FUNCTIONS, buildScript, FAIL_FUNCTION, shellQuote } from "./shell";
 import {
   type DesiredStartScript,
   INSPECT_START_SCRIPT,
@@ -614,6 +630,8 @@ const LinuxGsmInstallParamsSchema = z
       .optional(),
     ...LINUXGSM_PORT_PARAMS,
     ...START_SCRIPT_PARAMS,
+    /** The game's Steam login (#636): never its values, which follow on standard input. */
+    steamLogin: SteamLoginParamSchema.optional(),
     ...BEDROCK_PUBLIC_IP_PARAMS,
   })
   .superRefine((p, ctx) => {
@@ -696,6 +714,8 @@ const LinuxGsmRemoveParamsSchema = z.strictObject({
       if (issue !== undefined) ctx.addIssue({ code: "custom", message: issue });
     })
     .optional(),
+  /** The game's files stay, but not OpsCrew's Steam login in them (#636). */
+  dropSteamLogin: z.literal(true).optional(),
 });
 
 /** `<uid>:<gid>` of the game user, as `id` prints them. */
@@ -740,6 +760,7 @@ export const LinuxGsmFactsSchema = z.strictObject({
   sendHelperSha256: Sha256Schema.optional(),
   ...LINUXGSM_PORT_FACTS,
   ...START_SCRIPT_FACTS,
+  ...LINUXGSM_STEAM_FACTS,
   ...BEDROCK_PUBLIC_IP_FACTS,
 });
 export type LinuxGsmFacts = z.infer<typeof LinuxGsmFactsSchema>;
@@ -790,6 +811,7 @@ export function parseLinuxGsmFacts(stdout: string): LinuxGsmFacts {
     ...optional("sendHelperSha256", sha("send_helper_sha256")),
     ...parseLinuxGsmPortFacts(map),
     ...parseStartScriptFacts(map),
+    ...parseSteamFacts(map),
     ...parseBedrockPublicIpFacts(map),
   });
 }
@@ -812,7 +834,9 @@ const RELOAD_DUE =
  * Read-only host inspection for a bare-metal LinuxGSM app. With `ports` (and `serverScript`) it
  * also reads, as the game user, whether the game's port block is in place, which managed settings
  * `secrets-<script>.cfg` assigns, and the installed ports helper's check mode on the file targets:
- * pass the same `ports` as to {@link planLinuxGsm}.
+ * pass the same `ports` as to {@link planLinuxGsm}. `steamLogin` is the login of a game that needs
+ * one (#636): it goes over standard input and is compared on the server, so the plan can say
+ * whether it changed. `needed` without values only says whether OpsCrew wrote one.
  */
 export async function inspectLinuxGsm(
   remote: RemoteExec,
@@ -821,6 +845,7 @@ export async function inspectLinuxGsm(
   privilege: HostPrivilege = "root",
   rootImage?: string,
   ports?: DesiredLinuxGsmPorts,
+  steamLogin?: SteamLogin | "needed",
 ): Promise<LinuxGsmFacts> {
   AppNameSchema.parse(app);
   if (serverScript !== undefined) LinuxGsmServerScriptSchema.parse(serverScript);
@@ -840,6 +865,17 @@ export async function inspectLinuxGsm(
     portParams.portVariables !== undefined,
     portParams.portFiles !== undefined,
   );
+  if (steamLogin !== undefined && serverScript === undefined) {
+    throw new OpsCrewError("INVALID_INPUT", "Inspecting the Steam login needs the server script.");
+  }
+  const sentLogin = typeof steamLogin === "object" ? steamLogin : undefined;
+  // Without the game (a removal) any login OpsCrew left counts; a game without one adds nothing.
+  const steam =
+    steamLogin !== undefined
+      ? `\n${steamInspection(sentLogin !== undefined)}`
+      : serverScript === undefined
+        ? `\n${STEAM_ANY_INSPECTION}`
+        : "";
   const script = buildScript(
     "linuxgsm.inspect",
     {
@@ -863,6 +899,11 @@ export async function inspectLinuxGsm(
       PORTS_HELPER_PATH: linuxGsmPortsHelperPath(app),
       UFW_COMMENT: linuxGsmUfwComment(app),
       ...startScriptPaths(app),
+      ...(serverScript === undefined
+        ? STEAM_MARKS
+        : steamLogin === undefined
+          ? {}
+          : steamLoginScriptParams(linuxGsmConfigDir(app, serverScript), serverScript)),
       ...bedrockPublicIpPaths(app),
     },
     `${GAME_FILES_PROBE}
@@ -934,7 +975,7 @@ if command -v ufw >/dev/null 2>&1; then
 fi
 ${INSPECT_START_SCRIPT}
 ${INSPECT_BEDROCK_PUBLIC_IP}
-${nativeAgentProbe}`,
+${nativeAgentProbe}${steam}`,
   );
   const res = await readAsRoot(
     remote,
@@ -942,6 +983,7 @@ ${nativeAgentProbe}`,
     rootImage,
     script,
     "OpsCrew could not inspect the bare-metal LinuxGSM setup on the server.",
+    sentLogin === undefined ? undefined : `${sentLogin.user}\n${sentLogin.password}\n`,
   );
   if (res.exitCode !== 0) {
     throw new OpsCrewError(
@@ -1005,6 +1047,8 @@ export type PlanLinuxGsmOptions =
       ufwPublicPorts?: readonly string[] | undefined;
       /** The repository's script that runs before each start (issue #609). */
       startScript?: DesiredStartScript | undefined;
+      /** Steam gives the game's files only to an account that owns it (#636): the step has a login. */
+      steamLogin?: true | undefined;
       current?: LinuxGsmFacts | undefined;
     }
   | {
@@ -1019,6 +1063,8 @@ export type PlanLinuxGsmOptions =
        * server after a game migration: the removal keeps their ufw rules (feature 094).
        */
       retainPorts?: readonly string[] | undefined;
+      /** The game's files stay without OpsCrew's Steam login in them (#636). */
+      dropSteamLogin?: boolean | undefined;
       current?: LinuxGsmFacts | undefined;
     };
 
@@ -1033,6 +1079,7 @@ function removalStep(
   state: HostStep["state"],
   scope: HostStep["scope"] = "app",
   retainPorts?: string,
+  dropSteamLogin = false,
 ): HostStep {
   const home = linuxGsmHomeDir(app);
   return {
@@ -1040,7 +1087,7 @@ function removalStep(
     title: `${
       purgeData
         ? `Stop and remove the bare-metal LinuxGSM game server of "${app}" with its user ${linuxGsmUser(app)} and its files in ${home}`
-        : `Stop and remove the bare-metal LinuxGSM service of "${app}" (its files in ${home} stay)`
+        : `Stop and remove the bare-metal LinuxGSM service of "${app}" (its files in ${home} stay${dropSteamLogin ? " without the game's Steam login, the one OpsCrew wrote and the one SteamCMD remembers" : ""})`
     }${retainPortsTitle(retainPorts)}`,
     state,
     scope,
@@ -1049,6 +1096,7 @@ function removalStep(
       remove: true,
       ...(purgeData ? { purgeData: true } : {}),
       ...(retainPorts === undefined ? {} : { retainPorts }),
+      ...(dropSteamLogin && !purgeData ? { dropSteamLogin: true } : {}),
     },
   };
 }
@@ -1075,8 +1123,9 @@ export function linuxGsmTeardownStep(
   const rules = facts.firewall?.ufwRules.some((rule) => rule.comment === comment) === true;
   const service = found?.unit === true || found?.env === true || found?.journal === true || rules;
   const data = found?.home === true || (facts.linuxGsmUsers ?? []).includes(linuxGsmUser(app));
-  if (!service && !(purgeData && data)) return undefined;
-  return removalStep(app, purgeData, "change");
+  const login = found?.steam === true;
+  if (!service && !(purgeData && data) && !(login && !purgeData)) return undefined;
+  return removalStep(app, purgeData, "change", "app", undefined, login);
 }
 
 /**
@@ -1086,8 +1135,12 @@ export function linuxGsmTeardownStep(
  */
 export function linuxGsmUndoSteps(facts: HostFacts): HostStep[] {
   return installsOf(facts)
-    .filter((item) => item.unit || item.env === true || item.journal === true)
-    .map((item) => removalStep(item.app, false, "change", "shared"));
+    .filter(
+      (item) => item.unit || item.env === true || item.journal === true || item.steam === true,
+    )
+    .map((item) =>
+      removalStep(item.app, false, "change", "shared", undefined, item.steam === true),
+    );
 }
 
 /**
@@ -1101,7 +1154,9 @@ export function planLinuxGsm(options: PlanLinuxGsmOptions): HostPlan {
   const removeAgent = current?.nativeAgentPresent === true || current?.sudoersSha256 !== undefined;
   if (!options.enabled) {
     const cur = options.current;
+    const dropLogin = options.dropSteamLogin === true && options.purgeData !== true;
     const alreadyGone =
+      !dropLogin &&
       cur !== undefined &&
       !linuxGsmInstalled(cur) &&
       (!options.purgeData || (!cur.homePresent && !cur.userPresent));
@@ -1111,6 +1166,7 @@ export function planLinuxGsm(options: PlanLinuxGsmOptions): HostPlan {
       alreadyGone ? "in-place" : "change",
       "app",
       retainPortsParam(options.retainPorts),
+      dropLogin,
     );
     return {
       schemaVersion: HOST_PLAN_SCHEMA_VERSION,
@@ -1166,6 +1222,15 @@ export function planLinuxGsm(options: PlanLinuxGsmOptions): HostPlan {
       options.startScript,
       current,
     ),
+    ...(options.steamLogin === true
+      ? {
+          // "present" is a look without the values (drift): whether they changed isn't known.
+          steamLogin:
+            current?.steamLogin === "same" || current?.steamLogin === "present"
+              ? "kept"
+              : "written",
+        }
+      : {}),
     ...bedrockPublicIpParams(options.app, linuxGsmHomeDir(options.app), options.serverScript),
   };
 
@@ -1189,6 +1254,7 @@ export function planLinuxGsm(options: PlanLinuxGsmOptions): HostPlan {
   const inPlace =
     ports.inPlace &&
     startScriptInPlace(parsed.data, cur) &&
+    parsed.data.steamLogin !== "written" &&
     bedrockPublicIpInPlace(parsed.data, cur) &&
     cur?.userPresent === true &&
     cur.userIds !== undefined &&
@@ -1220,6 +1286,11 @@ export function planLinuxGsm(options: PlanLinuxGsmOptions): HostPlan {
     options.serverScript,
     restart,
   );
+  // The plan says that the login is written, never what it is.
+  const steamTitle =
+    parsed.data.steamLogin === "written"
+      ? `, write the game's Steam login to ${linuxGsmConfigDir(options.app, options.serverScript)}/secrets-${options.serverScript}.cfg (only ${linuxGsmUser(options.app)} can read it)`
+      : "";
   // A migration's verified backup seeds the game files instead of LinuxGSM's auto-install (092).
   const gameFiles =
     parsed.data.seedFrom === undefined
@@ -1229,7 +1300,7 @@ export function planLinuxGsm(options: PlanLinuxGsmOptions): HostPlan {
     id: "linuxgsm",
     title: inPlace
       ? `Keep bare-metal LinuxGSM runtime (${options.serverScript}) for "${options.app}"`
-      : `Install bare-metal LinuxGSM and dependencies (including sudo${nodejs}) for "${options.app}", ${gameFiles}, install a read-only journal helper that deploy may run through sudo${portWords}${startScriptTitle(parsed.data, linuxGsmUser(options.app))}${bedrockPublicIpTitle(parsed.data)}, then enable and start the service${
+      : `Install bare-metal LinuxGSM and dependencies (including sudo${nodejs}) for "${options.app}", ${gameFiles}, install a read-only journal helper that deploy may run through sudo${portWords}${startScriptTitle(parsed.data, linuxGsmUser(options.app))}${bedrockPublicIpTitle(parsed.data)}${steamTitle}, then enable and start the service${
           parsed.data.afterPrivateNetwork === true
             ? restart
               ? ", which starts after the private network"
@@ -1278,6 +1349,16 @@ export function linuxGsmStepScripts(step: HostStep): StepScripts {
     }
     const app = parsed.data.app;
     const purge = parsed.data.purgeData === true ? "1" : "0";
+    // Empty without a login to take out, so other removals keep their scripts.
+    const login = parsed.data.dropSteamLogin === true;
+    const steam = login
+      ? {
+          functions: `${STEAM_REMOVAL.functions}\n`,
+          gone: " && ! steam_there",
+          apply: `\n# The game's files stay, but not the Steam login in them.\n${STEAM_REMOVAL.apply}`,
+          verify: `\n${STEAM_REMOVAL.verify}`,
+        }
+      : { functions: "", gone: "", apply: "", verify: "" };
     const scriptParams = {
       ROOT_DIR: LINUXGSM_ROOT_DIR,
       ETC_DIR: LINUXGSM_ETC_DIR,
@@ -1297,13 +1378,14 @@ export function linuxGsmStepScripts(step: HostStep): StepScripts {
       ...startScriptPaths(app),
       ...bedrockPublicIpPaths(app),
       PURGE_DATA: purge,
+      ...(login ? { ...STEAM_MARKS, UPDATE_UNIT: `opscrew-game-update-${app}.service` } : {}),
     };
     return {
       check: buildScript(
         "linuxgsm.remove.check",
         scriptParams,
         `${UFW_RULES_FUNCTION}
-if ! systemctl is-active --quiet "$UNIT_NAME" 2>/dev/null && [ ! -e "$UNIT_PATH" ] && ! ${restoreGuardThere(linuxGsmUnitPath(app))} && [ ! -e "$JOURNAL_HELPER_PATH" ] && [ ! -e "$JOURNAL_SUDOERS_PATH" ] && [ ! -e "$SUDOERS_PATH" ] && [ ! -e "$UPDATE_HELPER_PATH" ] && [ ! -e "$SEND_HELPER_PATH" ] && [ ! -e "$PORTS_HELPER_PATH" ] && [ ! -e "$START_HELPER" ] && [ ! -e "$START_STATE" ] && [ ! -e "$BEDROCK_IP_HELPER" ] && [ ! -e "$ENV_PATH" ] && [ -z "$(ufw_rules own)" ]; then
+${steam.functions}if ! systemctl is-active --quiet "$UNIT_NAME" 2>/dev/null && [ ! -e "$UNIT_PATH" ] && ! ${restoreGuardThere(linuxGsmUnitPath(app))} && [ ! -e "$JOURNAL_HELPER_PATH" ] && [ ! -e "$JOURNAL_SUDOERS_PATH" ] && [ ! -e "$SUDOERS_PATH" ] && [ ! -e "$UPDATE_HELPER_PATH" ] && [ ! -e "$SEND_HELPER_PATH" ] && [ ! -e "$PORTS_HELPER_PATH" ] && [ ! -e "$START_HELPER" ] && [ ! -e "$START_STATE" ] && [ ! -e "$BEDROCK_IP_HELPER" ] && [ ! -e "$ENV_PATH" ] && [ -z "$(ufw_rules own)" ]${steam.gone}; then
   if [ "$PURGE_DATA" != "1" ] || { [ ! -e "$HOME_DIR" ] && ! id -u "$GAME_USER" >/dev/null 2>&1; }; then
     echo state=in-place
     exit 0
@@ -1317,7 +1399,7 @@ echo state=change`,
         { ...scriptParams, ...retainPortsScriptParams(parsed.data.retainPorts) },
         `${FAIL_FUNCTION}
 ${UFW_RULES_FUNCTION}
-# The game's ports close first, so a removal that stops halfway is planned again: only the rules
+${steam.functions}# The game's ports close first, so a removal that stops halfway is planned again: only the rules
 # under its own comment, never another game's or another comment's (feature 094, FR-9417).
 ${linuxGsmUfwRemoval(parsed.data.retainPorts !== undefined)}
 if command -v systemctl >/dev/null 2>&1; then
@@ -1361,14 +1443,14 @@ if [ "$PURGE_DATA" = "1" ]; then
       fail "Could not delete the user $GAME_USER. Check that none of its processes run (ps -u $GAME_USER), then run the command again."
   fi
   rmdir "$ROOT_DIR" "$ETC_DIR" >/dev/null 2>&1 || true
-fi`,
+fi${steam.apply}`,
       ),
       verify: buildScript(
         "linuxgsm.remove.verify",
         { ...scriptParams, ...retainPortsScriptParams(parsed.data.retainPorts) },
         `${FAIL_FUNCTION}
 ${UFW_RULES_FUNCTION}
-${linuxGsmUfwVerify(parsed.data.retainPorts !== undefined)}
+${steam.functions}${linuxGsmUfwVerify(parsed.data.retainPorts !== undefined)}
 [ ! -e "$PORTS_HELPER_PATH" ] || fail "Ports helper $PORTS_HELPER_PATH still exists." 5
 [ ! -e "$START_HELPER" ] && [ ! -e "$START_STATE" ] || fail "The start script's helper $START_HELPER or its folder $START_STATE still exists." 5
 [ ! -e "$BEDROCK_IP_HELPER" ] || fail "Bedrock public-IP helper $BEDROCK_IP_HELPER still exists." 5
@@ -1384,7 +1466,7 @@ ${verifyNoRestoreGuard(linuxGsmUnitPath(app))}
 if [ "$PURGE_DATA" = "1" ]; then
   [ ! -e "$HOME_DIR" ] || fail "Game directory $HOME_DIR still exists after purge." 5
   ! id -u "$GAME_USER" >/dev/null 2>&1 || fail "User $GAME_USER still exists after purge." 5
-fi`,
+fi${steam.verify}`,
       ),
       doing: `removing bare-metal LinuxGSM runtime for ${app}`,
       timeoutMs: 120_000,
@@ -1457,8 +1539,15 @@ fi`,
     SEND_HELPER_PATH: linuxGsmSendHelperPath(data.app),
     ...linuxGsmPortScriptParams(data, portPaths(data.app, data.serverScript)),
     ...startScriptVariables(data.app, data),
+    ...(data.steamLogin === undefined
+      ? {}
+      : steamLoginScriptParams(linuxGsmConfigDir(data.app, data.serverScript), data.serverScript)),
     ...bedrockPublicIpVariables(data.app, homeDir, data),
   };
+  // Empty for a game without a Steam login, whose scripts stay as they were.
+  const steam = data.steamLogin !== undefined;
+  const steamWrites = data.steamLogin === "written";
+  const steamFunctions = steam ? `${STEAM_FUNCTIONS}\n` : "";
   // Empty for a plan without ports and public ports, whose scripts stay as they were.
   const ports = linuxGsmPortScripts(data);
   // So is this one without a start script.
@@ -1565,6 +1654,11 @@ done
 # Fail fast if another migration run holds the lock, then release fd 9 before apt/curl.
 ( acquire_move_lock )`;
 
+  // For a game with a Steam login, what Steam says ends the install with a message of its own.
+  const autoInstall = steam
+    ? `    runuser -u "$GAME_USER" -- /bin/sh -c ${shellQuote(steamInstallCommand(INSTALL_TIMEOUT_MINUTES))} opscrew "$HOME_DIR" "$SERVER_SCRIPT" "$TMUX_DIR" 9<&- </dev/null >/dev/null 2>&1 || rc=$?`
+    : `    runuser -u "$GAME_USER" -- /usr/bin/env SHELL=/bin/bash /bin/bash -c 'cd "$1" && TMUX_TMPDIR="$3" exec timeout -k 30s ${INSTALL_TIMEOUT_MINUTES}m ./"$2" auto-install' opscrew "$HOME_DIR" "$SERVER_SCRIPT" "$TMUX_DIR" 9<&- </dev/null >/dev/null 2>&1 || rc=$?`;
+
   const installOrSeedBlock =
     seedFrom === undefined
       ? `# Do not adopt another apply's partial download. Only retry the same game's
@@ -1586,16 +1680,16 @@ done
   fi
   [ -f "$SCRIPT_PATH" ] && [ -x "$SCRIPT_PATH" ] && [ ! -L "$SCRIPT_PATH" ] ||
     fail "LinuxGSM did not create an executable $SCRIPT_PATH. Check the launcher name."
-  if [ "$game_files" != present ] || [ -e "$PENDING_INSTALL" ]; then
+${steamWrites ? `${steamWriteLines(" 9<&-")}\n` : ""}  if [ "$game_files" != present ] || [ -e "$PENDING_INSTALL" ]; then
     if systemctl is-active --quiet "$UNIT_NAME" 2>/dev/null; then
       fail "Stop $UNIT_NAME before retrying the game install. Check $HOME_DIR/serverfiles first."
     fi
     printf '%s\\n' "$SERVER_SCRIPT" | write_file "$PENDING_INSTALL" 0600
     rc=0
-    runuser -u "$GAME_USER" -- /usr/bin/env SHELL=/bin/bash /bin/bash -c 'cd "$1" && TMUX_TMPDIR="$3" exec timeout -k 30s ${INSTALL_TIMEOUT_MINUTES}m ./"$2" auto-install' opscrew "$HOME_DIR" "$SERVER_SCRIPT" "$TMUX_DIR" 9<&- </dev/null >/dev/null 2>&1 || rc=$?
+${autoInstall}
     case "$rc" in
       0) ;;
-      124|137) fail "LinuxGSM auto-install timed out. Check network access and free space, then retry." ;;
+${steam ? `${STEAM_INSTALL_ANSWERS}\n` : ""}      124|137) fail "LinuxGSM auto-install timed out. Check network access and free space, then retry." ;;
       *) fail "LinuxGSM auto-install failed (exit $rc). Check $HOME_DIR/log and retry." ;;
     esac
     probe_game_files && [ "$game_files" = present ] ||
@@ -1681,6 +1775,10 @@ done' opscrew "$HOME_DIR" "$SERVER_SCRIPT" 8<&- 9<&- </dev/null >/dev/null 2>&1 
     fail "Migration seed in $HOME_DIR left no game files in serverfiles. Check the migration backup and retry."
 ) 8< "$ETC_DIR"`;
 
+  // Beside a migration's seed, which brings its own copy of the file, and before an installed game
+  // starts again: LinuxGSM's next download uses the new login.
+  const steamSeed = steamWrites && seedFrom !== undefined ? `\n${steamWriteLines()}` : "";
+
   const seedCheckLine =
     seedFrom === undefined
       ? ""
@@ -1697,7 +1795,7 @@ done' opscrew "$HOME_DIR" "$SERVER_SCRIPT" 8<&- 9<&- </dev/null >/dev/null 2>&1 
       checkAndVerifyParams,
       `${GAME_FILES_PROBE}
 ${LGSM_SHA_FUNCTION}
-${ports.functions}ok=1
+${ports.functions}${steamFunctions}ok=1
 game_ready || ok=0${seedCheckLine}
 # A successful 'stop' is intentional. Only repair missing, disabled or failed units.
 systemctl is-enabled --quiet "$UNIT_NAME" 2>/dev/null || ok=0
@@ -1757,7 +1855,13 @@ if [ "$SEPARATE_AGENT" != "1" ]; then
     [ ! -e "$file" ] && [ ! -L "$file" ] || ok=0
   done
 fi
-${ports.check}${start.check}${bedrock.check}if [ "$ok" = "1" ]; then
+${ports.check}${start.check}${bedrock.check}${
+  steamWrites
+    ? "# The login differs from the server's: the inspection compared them, and nothing here says how.\nok=0\n"
+    : steam
+      ? "steam_block_last && steam_mode_ok || ok=0\n"
+      : ""
+}if [ "$ok" = "1" ]; then
   echo state=in-place
   exit 0
 fi
@@ -1769,7 +1873,7 @@ echo state=change`,
       `${APT_FUNCTIONS}
 ${GAME_FILES_PROBE}
 ${LGSM_SHA_FUNCTION}${seedHelpersHeader}
-${ports.functions}${ports.applyStart}${start.read}[ ! -L "$ROOT_DIR" ] || fail "$ROOT_DIR must not be a symlink."
+${ports.functions}${steamFunctions}${steamWrites ? `${STEAM_READ_VALUES}\n` : ""}${ports.applyStart}${start.read}[ ! -L "$ROOT_DIR" ] || fail "$ROOT_DIR must not be a symlink."
 [ ! -L "$HOME_DIR" ] || fail "$HOME_DIR must not be a symlink."
 [ ! -L "$ETC_DIR" ] || fail "$ETC_DIR must not be a symlink."
 [ ! -L "$PENDING_INSTALL" ] || fail "$PENDING_INSTALL must not be a symlink."
@@ -1858,7 +1962,7 @@ if [ "$need_lgsm" = "1" ]; then
   trap - EXIT
 fi
 
-${installOrSeedBlock}
+${installOrSeedBlock}${steamSeed}
 
 ${ports.applyPorts}${data.startScript === undefined ? "" : start.apply}${bedrock.apply}tmp_unit="$UNIT_PATH.tmp.$$"
 rm -f "$tmp_unit"
@@ -1902,7 +2006,7 @@ ${data.startScript === undefined ? start.apply : ""}systemctl enable --now "$UNI
       `${FAIL_FUNCTION}
 ${GAME_FILES_PROBE}
 ${LGSM_SHA_FUNCTION}
-${ports.functions}id -u "$GAME_USER" >/dev/null 2>&1 || fail "Game user $GAME_USER was not created." 5
+${ports.functions}${steamFunctions}id -u "$GAME_USER" >/dev/null 2>&1 || fail "Game user $GAME_USER was not created." 5
 g_uid=$(id -u "$GAME_USER")
 g_gid=$(id -g "$GAME_USER")
 [ -d "$HOME_DIR" ] && [ ! -L "$HOME_DIR" ] || fail "Game home $HOME_DIR is missing." 5
@@ -1933,8 +2037,15 @@ if [ "$SEPARATE_AGENT" != "1" ]; then
   for file in "$SUDOERS_PATH" "$UPDATE_HELPER_PATH" "$SEND_HELPER_PATH"; do
     [ ! -e "$file" ] && [ ! -L "$file" ] || fail "The old agent file $file still exists." 5
   done
-fi${ports.verify}${start.verify}${bedrock.verify}`,
+fi${ports.verify}${start.verify}${bedrock.verify}${
+        steam
+          ? "\nsteam_block_last && steam_mode_ok || fail \"The game's Steam login isn't in $STEAM_SECRETS, or others can read it. Run the command again.\" 5"
+          : ""
+      }`,
     ),
+    ...(steamWrites
+      ? { secrets: { names: ["steamUser", "steamPassword"] as const, required: true } }
+      : {}),
     // The ports helper and the start script are too large for the script: they follow on standard
     // input, as base64.
     ...(data.portsHelper === undefined && start.payload === ""

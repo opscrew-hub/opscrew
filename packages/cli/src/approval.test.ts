@@ -8,6 +8,7 @@ import {
   NonInteractiveApprovalHandler,
   withServerLost,
   withServerRepair,
+  withSharedSecretsConsent,
 } from "./approval";
 import type { CliContext } from "./context";
 
@@ -841,6 +842,51 @@ describe("withServerRepair (a new server's restart, --confirm <app>; its install
     expect((await handler([], [], true).handler.request(install)).approver).toBe("base");
     const hostKey = { ...restart, title: "Trust the server's new SSH host key" };
     expect((await handler(["shop"]).handler.request(hostKey)).approver).toBe("base");
+  });
+});
+
+describe("withSharedSecretsConsent (--confirm <workspace>/<repository>)", () => {
+  const consent: ApprovalRequest = {
+    kind: "github-secrets",
+    title: "Let everyone who can push read secrets stored in Bitbucket Cloud for acme/shop",
+    details: "Everyone who can push to acme/shop will be able to read these secrets.",
+    confirmPhrase: "acme/shop",
+  };
+  const handler = (names: string[], options: { interactive?: boolean; yes?: boolean } = {}) => {
+    const printed: string[] = [];
+    const ctx = {
+      isInteractive: options.interactive ?? false,
+      stdout: (text: string) => printed.push(text),
+    } as unknown as CliContext;
+    const under =
+      options.yes === true
+        ? new NonInteractiveApprovalHandler({ assumeYes: true, approver: "--yes flag", clock })
+        : base;
+    return { printed, handler: withSharedSecretsConsent(ctx, names, under, clock) };
+  };
+
+  it("grants it in a script by the repository's name, after showing what it means", async () => {
+    const { handler: named, printed } = handler(["acme/shop"]);
+    expect(await named.request(consent)).toMatchObject({
+      approved: true,
+      confirmation: "acme/shop",
+    });
+    expect(printed.join("")).toContain(consent.details);
+  });
+
+  it("never grants it by --yes or another name, and names the flag to add", async () => {
+    for (const names of [[], ["acme/other"]]) {
+      const decision = await handler(names, { yes: true }).handler.request(consent);
+      expect(decision.approved).toBe(false);
+      expect(decision.reason).toContain("--confirm acme/shop");
+    }
+  });
+
+  it("leaves a terminal's question and every other request to the base handler", async () => {
+    const asked = await handler([], { interactive: true }).handler.request(consent);
+    expect(asked.approver).toBe("base");
+    const other = { ...consent, title: "Store OPSCREW_HOST" };
+    expect((await handler(["acme/shop"]).handler.request(other)).approver).toBe("base");
   });
 });
 

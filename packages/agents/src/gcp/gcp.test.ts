@@ -513,6 +513,25 @@ describe("GCP core phase orchestration (Feature 039 T3906)", () => {
       facts: sampleFacts(),
     });
     expect(retarget.target.compute).toBe("compute-engine");
+    // What runs beside the web process on the app's own server is asked for too.
+    const beside = {
+      workers: [{ name: "mailer", command: "node m.js", enabled: true }],
+      cron: [{ name: "tick", schedule: "0 5 * * *", command: "node t.js", enabled: true }],
+    } as unknown as DeployPlan["processes"];
+    const asked: Parameters<typeof connector.readStatus>[0][] = [];
+    await runGcpStatus(deps, {
+      plan: { ...designed.plan, target: retarget.target, processes: beside },
+      engine,
+      connector: {
+        ...connector,
+        readStatus: async (input) => {
+          asked.push(input);
+          return connector.readStatus(input);
+        },
+      },
+      allowWorkspaceFallback: true,
+    });
+    expect(asked).toMatchObject([{ workers: ["mailer"], jobs: ["tick"] }]);
 
     const destroyEngine = fakeEngine({ hasDestroy: true, deleteCount: 3 });
     const destroyed = await runGcpDestroy(deps, {

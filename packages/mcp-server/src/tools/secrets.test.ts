@@ -14,15 +14,19 @@ import {
   forbiddenFetch,
   projectRunner,
   ScriptedRunner,
+  testPlan,
 } from "@opscrew/agents/testing";
+import type { GitPlatformClient } from "@opscrew/contracts";
 import {
   AGE_IDENTITY_LINE,
   ageKeyKind,
   agePostQuantumAvailable,
   findExecutable,
+  prepareProjectHome,
   resolveProjectPaths,
 } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
+import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
 import { resolveMcpDeps } from "../deps";
 import { auditText } from "./__fixtures__/audit";
@@ -59,8 +63,14 @@ async function identityIn(file: string): Promise<string> {
  * A git project with OpsCrew's files for it and its first recovery copy (key in `keyFile`), and
  * an MCP client connected to the secrets tools; `dialogs` answers every approval with yes.
  */
-async function connect(options: { dialogs?: boolean } = {}) {
-  const project = await createProject();
+async function connect(
+  options: {
+    dialogs?: boolean;
+    /** The app's plan and its repository's address and client, on another platform than GitHub. */
+    platform?: { plan: DeployPlan; origin: string; client: GitPlatformClient };
+  } = {},
+) {
+  const project = await createProject(options.platform?.plan);
   cleanups.push(() => rm(project.root, { recursive: true, force: true, maxRetries: 3 }));
   cleanups.push(() => rm(project.bare, { recursive: true, force: true, maxRetries: 3 }));
   const keys = await tempDir("opscrew-mcp-keys-");
@@ -71,6 +81,11 @@ async function connect(options: { dialogs?: boolean } = {}) {
     OPSCREW_HOME: await tempDir("opscrew-mcp-secrets-home-"),
     OPSCREW_SOPS_BIN: FAKE_SOPS,
   };
+  if (options.platform !== undefined) {
+    await project.git(project.root, "remote", "set-url", "origin", options.platform.origin);
+    // createProject cached the GitHub origin's home for this project.
+    prepareProjectHome(project.root, { env });
+  }
   const sops = new FakeSops();
   const home = resolveProjectPaths(project.root, { env }).projectHomeDir;
   await mkdir(home, { recursive: true });
@@ -108,7 +123,12 @@ async function connect(options: { dialogs?: boolean } = {}) {
   });
   const github = new FakeGitHub();
   const server = new McpServer({ name: "opscrew", version: "0.0.0-test" });
-  registerSecretsTools(server, deps, { provisionServices: { github } });
+  registerSecretsTools(server, deps, {
+    provisionServices: {
+      github,
+      ...(options.platform !== undefined ? { gitPlatform: options.platform.client } : {}),
+    },
+  });
   const client = new Client(
     { name: "opscrew-test-client", version: "0.0.0" },
     options.dialogs === true ? { capabilities: { elicitation: { form: {} } } } : {},
@@ -229,6 +249,40 @@ describe.skipIf(!findExecutable("git"))("the recovery copy's tools", () => {
     const audit = await h.audit();
     expect(audit).toContain('"action":"pull-request"');
     expect(JSON.stringify([h.outputs, h.elicited, audit])).not.toContain(fresh);
+  });
+
+  it("rotate proposes the copy in a merge request on GitLab, without GitHub", async () => {
+    const base = testPlan();
+    const url = "https://gitlab.com/acme/shop/-/merge_requests/7";
+    const opened: unknown[] = [];
+    const h = await connect({
+      dialogs: true,
+      platform: {
+        origin: "https://gitlab.com/acme/shop.git",
+        plan: DeployPlanSchema.parse({
+          ...base,
+          dns: { provider: "none", proxied: false },
+          cicd: { provider: "gitlab-ci", registry: "gitlab-registry", branch: "main" },
+        }),
+        client: {
+          getRepo: async () => ({ private: true, defaultBranch: "main" }),
+          environmentCapability: async () => ({ available: true, protectedAvailable: false }),
+          secretExists: async () => false,
+          findOpenChangeRequest: async () => undefined,
+          createChangeRequest: async (_remote: unknown, input: unknown) => {
+            opened.push(input);
+            return { number: 7, url };
+          },
+        } as unknown as GitPlatformClient,
+      },
+    });
+    const keyOut = path.join(h.keys, "new-key.txt");
+    const result = await h.call("opscrew_secrets_rotate", { keyOut });
+    expect(result.isError, textOf(result)).toBeFalsy();
+    expect(textOf(result)).toContain(`Merge request: ${url}`);
+    expect(opened).toHaveLength(1);
+    expect(h.github.pulls).toEqual([]);
+    expect(JSON.stringify([h.outputs, h.elicited])).not.toContain(await identityIn(keyOut));
   });
 
   it("rotate refuses without dialogs, before any key is made", async () => {

@@ -3,6 +3,7 @@ import type { ManagedCloudStatusSummary, RemoteExec } from "@opscrew/contracts";
 import { errorText, isUserFacingError, OpsCrewError } from "@opscrew/core";
 import {
   homeMode,
+  isOwnSwarmPlan,
   portainerStackName,
   portainerTarget,
   publishedOnNetwork,
@@ -10,6 +11,7 @@ import {
 import {
   APP_SERVER,
   type DeployPlan,
+  dockerChecksApp,
   isCloudTarget,
   isManagedCloudTarget,
   isServerlessProvider,
@@ -74,6 +76,7 @@ import { monitoringStatusReport } from "./monitoring";
 import { networkStatusLines, type UnpublishedPort } from "./network";
 import { readOriginRenewal } from "./origin-renewal";
 import { otherAppsLines, secondAppPortsLines } from "./other-apps";
+import { ownSwarmStatusReport } from "./own-swarm";
 import { promotionStatusReport } from "./promotion";
 import { replicaStatusLines } from "./replica";
 import {
@@ -165,7 +168,7 @@ export async function readServerContainers(
   if (isServerlessProvider(plan.target.provider)) {
     throw serverlessNotSupported("Reading the app's containers", plan.target.provider);
   }
-  const includeHealth = plan.app.healthCheck?.kind === "command";
+  const includeHealth = dockerChecksApp(plan);
   if (plan.target.provider === "own") {
     const facts =
       options.inspected ??
@@ -389,6 +392,7 @@ export async function componentStatusReport(
       : await checkStateReport(deps, plan, options.services?.github);
     return { ...rest, ...cloud, lines: joinBlocks(cloud.lines, rest.lines) };
   }
+  if (isOwnSwarmPlan(plan)) return ownSwarmStatusReport(deps, plan, options);
   return serverStatusReport(deps, plan, options);
 }
 

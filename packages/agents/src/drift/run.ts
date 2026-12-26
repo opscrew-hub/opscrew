@@ -14,7 +14,7 @@ import { dnssrvDrift } from "../dnssrv/drift";
 import { commandFlags } from "../environments/choice";
 import { hostingDrift } from "../hosting/drift";
 import { localDrift } from "../localhost/drift";
-import { isOwnSwarmPlan } from "../own/swarm";
+import { isOwnSwarmPlan, readOwnSwarmPin } from "../own/swarm";
 import { previewServer, previewServerAddress } from "../previews/host";
 import { planProvider, providerProfile } from "../providers";
 import { reprobeAutoscalePoolToken } from "../provision/autoscale-pool";
@@ -126,9 +126,13 @@ async function driftOf(
   // 1. Preconditions: no move in progress, a deployment and its state (no network yet)
   requireNoMoveInProgress(plan);
   if (isManagedCloudTarget(plan.target)) return cloudDrift(deps, plan, options);
-  if (!hasDeployment(plan)) throw nothingDeployed();
+  // An own Swarm's record is there before the first stage, also of a deploy that stopped (#619).
+  const swarm = isOwnSwarmPlan(plan);
+  if (!hasDeployment(plan) && !(swarm && (await readOwnSwarmPin(deps.paths)) !== undefined)) {
+    throw nothingDeployed();
+  }
   if (plan.target.provider === "portainer") return portainerDrift(deps, plan, options);
-  if (isOwnSwarmPlan(plan)) return ownSwarmDrift(deps, plan, options);
+  if (swarm) return ownSwarmDrift(deps, plan, options);
   if (plan.target.provider === "localhost") return localDrift(deps, plan);
   if (plan.target.provider === "hosting") {
     const report = await hostingDrift(deps, plan);

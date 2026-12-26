@@ -114,6 +114,9 @@ export type GitHubApi = Pick<
   | "includedMinutes"
   // The image the environment's `opscrew-<env>` label names, before a values-only rollout (#557).
   | "taggedDigest"
+  // Which run built the image an app on the user's own Docker Swarm gets (#619).
+  | "imageFacts"
+  | "workflowRun"
 > & {
   // When GitHub last got a secret (#580); a fake without them has no dates.
   actionsSecretUpdatedAt?: GitHubClient["actionsSecretUpdatedAt"];
@@ -634,6 +637,11 @@ export interface ProvisionResult {
    * own field doesn't say it.
    */
   typedNames?: Record<string, TypedApproval>;
+  /**
+   * With `--plan-only`: the repository's full name, which the run that applies this needs typed (or
+   * as `--confirm`) before it stores secrets everyone who can push can read.
+   */
+  confirmRepository?: string;
   /**
    * With `--plan-only`: what is left although no plan waits for it, a sentence each: a plan that can
    * only be made after something else is done. Absent when nothing is. After an apply: what that

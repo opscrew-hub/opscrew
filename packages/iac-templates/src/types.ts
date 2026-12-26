@@ -230,6 +230,11 @@ export interface InfraLayout {
    * key twice.
    */
   keptShared?: CloudProvider;
+  /**
+   * The app's domain still leads to the cloud that the app leaves (feature 104), whose record is in
+   * no state of this root: the root has none of the app's DNS records yet.
+   */
+  holdDns?: true;
 }
 
 /**

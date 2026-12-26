@@ -322,7 +322,25 @@ describe("runVerify", () => {
     expect(tls.remediation).toContain(
       "certbot's last renewal said: Some challenges have failed. Check that the hostname's DNS record points to the server",
     );
-    expect(commands).toHaveLength(1);
+    expect(commands.filter((command) => !command.startsWith("docker version"))).toHaveLength(1);
+  });
+
+  it("warns about Docker 29.4.2 on the server, and still passes (#653)", async () => {
+    const deps = await setup({ proxied: false });
+    await mkdir(dirname(deps.paths.files.deployKey), { recursive: true });
+    await writeFile(deps.paths.files.deployKey, "placeholder for the deploy key file\n");
+    const result = await runVerify(deps, {
+      resolver: { resolve4: async () => [SERVER_IPV4], resolve6: async () => [SERVER_IPV6] },
+      fetch: fakeSite().fetch,
+      tlsConnect: cert(),
+      tcpConnect: async () => true,
+      remote: (host) => ({
+        host,
+        run: async () => ({ exitCode: 0, stdout: "29.4.2\n", stderr: "" }),
+      }),
+    });
+    expect(byId(result.checks, "docker-32-bit").status).toBe("warn");
+    expect(result.passed).toBe(true);
   });
 
   it("warns about a damaged Cloudflare record with how to fix it, and goes on", async () => {

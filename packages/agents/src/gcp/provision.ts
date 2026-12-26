@@ -49,6 +49,7 @@ import { bucketSignIn, SIGN_LINKS_TEXT, sharedServerText } from "../shared/cloud
 import { findKeptBucket, requireBucketKept, switchApprovalText } from "../shared/cloud-bucket-life";
 import { deletedDataTexts, resizedServerTexts } from "../shared/cloud-data";
 import { cloudWorkerAndJobNames, cloudWorkersAndJobs } from "../shared/cloud-jobs";
+import { provisionOfStopped } from "../shared/cloud-parts";
 import { DATA_TASK_NAME, dataTaskInput, dataTaskText } from "../shared/data-task";
 import { deployedDatabaseInput } from "../shared/deployed-database";
 import { approveAndWriteRenderedFiles, readValidJson } from "../shared/files";
@@ -107,6 +108,8 @@ const SERVER_MARK = "google_project_iam_member.deploy_reads_project";
 const SIGNS_LINKS = "google_service_account_iam_member.runtime_signs_links";
 /** The deploys' role on the project, which older versions made; the plan can't put its end after the new ones. */
 const EARLIER_DEPLOY_ROLE = "google_project_iam_member.deploy_role";
+/** What lets the app's own server write log lines. */
+const SERVER_LOG_ROLE = "google_project_iam_member.runtime_log_writer";
 
 /** Where the settings of an app on an earlier OpsCrew's server are. */
 const SERVER_SETTINGS = "/opt/opscrew/compose.yml on the app's server";
@@ -395,6 +398,19 @@ async function provision(
     }),
   );
 
+  const stop = await provisionOfStopped(deps, {
+    cloud: "gcp",
+    connector,
+    app: {
+      appName: plan.app.name,
+      environment: deps.paths.environment,
+      region,
+      computeKind: target.compute,
+      ...cloudWorkerAndJobNames(plan),
+    },
+    held,
+    again,
+  });
   // The store keeps them, and the app doesn't get them.
   const staying = await beforeChanges(deps, () => sharedKeysLeft(deps, plan, connector, region));
   const keptBucket = await findKeptBucket(deps, {
@@ -527,10 +543,11 @@ async function provision(
   deps.reporter.step("Running OpenTofu init and plan for Google Cloud");
   await options.engine.init(infraDir, { env: deps.env });
   // As a variable: the infrastructure's files, which are committed, never name the address.
-  const env =
-    address.present === undefined
-      ? deps.env
-      : { ...deps.env, TF_VAR_server_address: address.present };
+  const env = {
+    ...deps.env,
+    ...stop.env,
+    ...(address.present === undefined ? {} : { TF_VAR_server_address: address.present }),
+  };
   const planned = await managedPlan(
     { ...deps, env },
     {
@@ -540,6 +557,7 @@ async function provision(
       ...(options.approveHashes === undefined ? {} : { approveHashes: options.approveHashes }),
     },
   );
+  stop.requireKept(planned);
   const planSummary = planned.summary;
   const dropped = await requireBucketKept(deps, plan, planSummary.changes, {
     planOnly: options.planOnly,
@@ -588,6 +606,13 @@ async function provision(
           "The deploys get rights on this app's own service, workers and jobs, in place of their role on the project. A deploy that runs during this change can be refused, so start none until some minutes after it. One that was refused only has to run again then; a `single` worker that it stopped stays stopped until then.",
         ]
       : []),
+    ...(planSummary.changes.some(
+      ({ address, action }) => address === SERVER_LOG_ROLE && action === "create",
+    )
+      ? [
+          "The server's own account may from now on write log lines into the Google project (the role Logs Writer, roles/logging.logWriter), and gets no other right by it. The next deploy sets up a timer on the server, which once a minute sends the new lines of the app, its workers and its scheduled jobs, and of no database, to Cloud Logging. They are stored in your project then, 30 days unless you changed that, and whoever may read its logs can read them. Google charges nothing for the first 50 GiB of logs a month in a project, and 0.50 USD per GiB after that; this server sends at most about 50 GiB a month.",
+        ]
+      : []),
     ...(address.present === undefined
       ? []
       : [
@@ -598,6 +623,7 @@ async function provision(
       : [
           `The app's server keeps your own reserved address ${address.reservedAs}: OpsCrew neither changes nor deletes it.`,
         ]),
+    ...stop.texts,
   ];
 
   values.newDatabase?.(planSummary.changes);
@@ -684,6 +710,7 @@ async function provision(
     await keepEarlierServer(deps, false);
     await keepProcesses(deps, plan, computeRuns(target.compute).cron);
     deps.reporter.success(`The Google Cloud infrastructure of ${plan.app.name} is up to date.`);
+    for (const text of stop.texts) deps.reporter.info(text);
     await leaveDomain(earlier, false);
     const dns = await syncGcpDns(deps, {
       ...dnsInput,
@@ -722,6 +749,7 @@ async function provision(
   await deps.approvals.assertApprovedPlan(planSummary.planHash, {
     allowDestroy: deletes,
   });
+  await stop.requireStill();
   await leaveDomain(earlier, false);
 
   await values.keep();

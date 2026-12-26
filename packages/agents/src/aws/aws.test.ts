@@ -4210,30 +4210,31 @@ describe("the app's cron jobs on AWS (#540)", () => {
       const { warnings } = await runAwsDesign(deps, {
         facts,
         ...(declared === undefined ? {} : { declared }),
-        optionId: "aws-balanced",
+        optionId: "aws-lean",
+        // Lambda reaches no database of OpsCrew's, and has no container for a command (#575).
+        setFlags: ["compute.service=lambda-web"],
         allowWorkspaceFallback: true,
       });
       return warnings.filter((one) => /won't run there|scheduled jobs/.test(one));
     };
-    expect(await idle(sampleFacts())).toEqual([]);
     const found: ProjectFacts = {
       ...sampleFacts(),
+      services: [],
       cronJobs: [{ schedule: "0 3 * * *", route: "/api/cron/cleanup", source: "vercel.json" }],
     };
-    const [text = "", ...more] = await idle(found);
-    // One warning: the provider package doesn't say it a second time.
-    expect(more).toEqual([]);
-    expect(text).toMatch(
-      /^On Amazon ECS, OpsCrew runs no scheduled jobs yet: the cron job cleanup won't run there\. A server runs it beside the app: .*compute=ec2-compose/,
-    );
-    expect(deps.reporter.warn).toHaveBeenCalledWith(text);
+    // OpsCrew's function calls the route (#575).
+    expect(await idle(found)).toEqual([]);
     const cleanup = { name: "cleanup", schedule: "@daily", command: "node c.js", enabled: false };
     const report = { name: "report", schedule: "@daily", command: "node r.js" };
     const declared = (cron: unknown[]) =>
       DeclaredAppSchema.parse({ schemaVersion: 1, processes: { cron } });
-    expect(await idle(found, declared([cleanup, report]))).toEqual([
-      expect.stringMatching(/: the cron job report won't run/),
-    ]);
+    const [text = "", ...more] = await idle(found, declared([cleanup, report]));
+    // One warning: the provider package doesn't say it a second time.
+    expect(more).toEqual([]);
+    expect(text).toMatch(
+      /^On AWS Lambda, .*: the cron job report won't run there\. A server runs it beside the app: .*compute=ec2-compose/,
+    );
+    expect(deps.reporter.warn).toHaveBeenCalledWith(text);
     expect(await idle(found, declared([cleanup]))).toEqual([]);
   });
 

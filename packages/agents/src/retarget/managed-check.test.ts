@@ -57,11 +57,6 @@ describe("what a move to a cloud takes (feature 104)", () => {
       { dns: { ...base.dns, provider: "dnssrv" } },
       "manages its DNS at dnssrv",
     ],
-    [
-      "scheduled commands",
-      { processes: { ...base.processes, cron: [{ name: "nightly", enabled: true }] } },
-      "scheduled commands (nightly), which OpsCrew doesn't run on Amazon ECS yet",
-    ],
   ])("refuses %s, and names the way that exists", (_what, change, said) => {
     const plan = { ...base, ...change } as unknown as DeployPlan;
     expect(() => requireMovable(plan, "aws", "AWS")).toThrow(said);
@@ -75,26 +70,11 @@ describe("what a move to a cloud takes (feature 104)", () => {
     }
   });
 
-  const process = (name: string, more = {}) => ({ name, enabled: true, ...more });
-  const running = (processes: object) =>
-    ({ ...base, processes: { workers: [], cron: [], ...processes } }) as unknown as DeployPlan;
-
-  it("takes only what it can stop there", () => {
-    const worker = running({ workers: [process("mailer")] });
-    // Azure couldn't start this one either: no schedule is read for a move that is refused.
-    const job = running({ cron: [process("nightly", { schedule: "0 0 1 * 1" })] });
-    const why = /mailer beside its web process, and OpsCrew can't stop it on Azure yet, so both/;
-    expect(() => requireMovable(worker, "aws", "AWS")).not.toThrow();
-    expect(() => requireMovable(worker, "azure", "Azure")).toThrow(why);
-    expect(() => requireMovable(job, "azure", "Azure")).toThrow("can't stop it on Azure yet");
-    for (const plan of [worker, job]) {
-      expect(() => requireMovable(plan, "gcp", "Google Cloud")).toThrow(
-        "can't stop it on Google Cloud yet",
-      );
-    }
-    const off = running({ cron: [process("nightly", { enabled: false })] });
-    expect(() => requireMovable(off, "azure", "Azure")).not.toThrow();
-    expect(() => requireMovable(off, "gcp", "Google Cloud")).not.toThrow();
+  it.each(["aws", "azure", "gcp"] as const)("takes workers and scheduled commands: %s", (cloud) => {
+    const entry = (name: string) => ({ name, enabled: true });
+    const processes = { workers: [entry("mailer")], cron: [entry("nightly")] };
+    const plan = { ...base, processes } as unknown as DeployPlan;
+    expect(() => requireMovable(plan, cloud, "the cloud")).not.toThrow();
   });
 
   it("goes to no server, whose workers and jobs are containers of its own", () => {

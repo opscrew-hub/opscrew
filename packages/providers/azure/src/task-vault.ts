@@ -62,6 +62,8 @@ export function taskSecret(tools: TaskVaultTools, address: string, secret: strin
     });
   }
 
+  const newest = async () => (await versions()).sort((a, b) => b.created - a.created)[0]?.id;
+
   return {
     vault,
     /** Keeps `value` and answers its version's address. */
@@ -74,8 +76,17 @@ export function taskSecret(tools: TaskVaultTools, address: string, secret: strin
       );
     },
     /** The address of the newest version that is on. */
-    async newest(): Promise<string | undefined> {
-      return (await versions()).sort((a, b) => b.created - a.created)[0]?.id;
+    newest,
+    /** What the newest version that is on holds. */
+    async value(): Promise<string | undefined> {
+      const id = await newest();
+      if (id === undefined) return undefined;
+      // Only this vault gets the token.
+      const { value } = await ask(
+        "GET",
+        `${url}/${encodeURIComponent(id.split("/").at(-1) ?? "")}`,
+      );
+      return typeof value === "string" && value !== "" ? value : undefined;
     },
     /** Turns off every version, or the one at `only` alone. */
     async disable(only?: string): Promise<void> {

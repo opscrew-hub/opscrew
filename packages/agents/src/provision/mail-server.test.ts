@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FakeDocker } from "@opscrew/connector-docker/testing";
 import { hostPlanHash } from "@opscrew/connector-ssh-host";
-import { findExecutable } from "@opscrew/core";
+import { exists, findExecutable } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { setMailServerEnabledForTests } from "@opscrew/plan-schema/testing";
@@ -15,6 +15,7 @@ import {
   FAKE_SOPS,
   FakeEngine,
   FakeGitHub,
+  FakeGitPlatform,
   FakeSops,
   ownCloudflare,
   projectRunner,
@@ -353,6 +354,28 @@ describe.skipIf(!findExecutable("git"))("provision of a mail server (103)", () =
     };
     return { deps, engine, handler, host, mailcow, services, zone };
   }
+
+  it.each(["private", "public"] as const)(
+    "asks the repository's own Git host whether it is %s before the copy's first commit",
+    async (visibility) => {
+      const { deps, services } = await cloudProject();
+      const { root } = deps.paths;
+      const git = await deps.runner.run("git", [
+        ...["-C", root, "remote", "set-url", "origin", "https://gitlab.com/acme/mail.git"],
+      ]);
+      expect(git.exitCode).toBe(0);
+      Object.assign(deps, { runner: new FakeSops().runner(deps.runner) });
+      deps.env.OPSCREW_SOPS_BIN = FAKE_SOPS;
+      const platform = new FakeGitPlatform();
+      platform.visibility = visibility;
+      const keyOut = join(await mkdtemp(join(tmpdir(), "opscrew-mail-key-")), "age-key.txt");
+      await runProvision(deps, {
+        services: { ...services, gitPlatform: platform.client },
+        recovery: { keyOut: async () => keyOut },
+      });
+      expect(await exists(join(root, "opscrew/secrets.sops.json"))).toBe(visibility === "private");
+    },
+  );
 
   it("does the same on a server OpsCrew creates, over the deploy login", async () => {
     const { deps, handler, host, mailcow, services, zone } = await cloudProject();

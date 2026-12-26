@@ -26,7 +26,7 @@ are.
 
 Previews use either a domain of their own on [Cloudflare](cloudflare.md) (behind Cloudflare's proxy,
 with a Cloudflare Origin CA wildcard certificate) or a zone / subdomain on
-[OpsCrew Managed DNS](managed-dns.md#preview-environments-on-opscrew-managed-dns) (DNS-only wildcard
+[OpsCrew Managed DNS](managed-dns.md#preview-environments-on-opscrew-managed-dns), once it is available (DNS-only wildcard
 `*.<domain>`, with a wildcard Let's Encrypt certificate renewed as root via ACME DNS-01 using a
 host-scoped `OPSCREW_DNSSRV_ACME_TOKEN`). If your app runs at `shop.example.com` on Cloudflare,
 previews could use `example.net` (a domain costs about $10 a year, and

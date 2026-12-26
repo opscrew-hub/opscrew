@@ -53,3 +53,8 @@ strictly scoped to the fields that have live readers today.
 - Feature 059 (Azure DevOps) adds two optional members: `GitPlatformClient.ensurePipeline?`, which
   registers the workflow file as a pipeline and authorises only it, from one branch, to use the
   environment's secrets, and `GitPlatformConnectorDeps.remote?`, the repository a connector is for.
+- #638 adds three more optional members: `GitPlatformDefinition.sealsRunSecrets?` (GitHub, whose runs
+  hand their secrets over sealed; every other platform's secrets are stored through its API),
+  `GitPlatformClient.limitRepositorySecrets?` (makes and limits the place of secrets that belong to
+  no environment) and `GitPlatformClient.authorisePool?` (lets one pipeline use the user's agent
+  pool).

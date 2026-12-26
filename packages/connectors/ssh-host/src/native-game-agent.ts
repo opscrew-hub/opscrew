@@ -9,6 +9,7 @@ import {
   LINUXGSM_SERVER_SCRIPT_RE,
   LINUXGSM_SYSTEMD_DIR,
   LINUXGSM_UNIT_HEADER,
+  linuxGsmConfigDir,
   linuxGsmHomeDir,
   linuxGsmSendHelperPath,
   linuxGsmSudoersPath,
@@ -17,7 +18,8 @@ import {
   linuxGsmUser,
   renderLinuxGsmSendHelper,
 } from "./linuxgsm";
-import { APT_FUNCTIONS, buildScript, FAIL_FUNCTION } from "./shell";
+import { nextSteamUpdate, STEAM_UPDATE_ANSWERS, STEAM_UPDATE_COMMAND } from "./linuxgsm-steam";
+import { APT_FUNCTIONS, buildScript, FAIL_FUNCTION, shellQuote } from "./shell";
 import { START_SCRIPT_MINUTES } from "./start-script";
 import type { StepScripts } from "./steps";
 import { AppNameSchema, type HostStep } from "./types";
@@ -27,6 +29,8 @@ export interface DesiredNativeAgent {
   boundsJson: string;
   /** The game runs a start script (issue #609): an update waits for it when it starts the game. */
   startScript?: true | undefined;
+  /** The game has a Steam login (#636): an update that Steam refuses says why. */
+  steamLogin?: true | undefined;
 }
 
 /**
@@ -389,6 +393,20 @@ function updateHelper(app: string, script: string, agent: DesiredNativeAgent, in
   const command = `/usr/sbin/runuser -u ${user} -- /usr/bin/timeout -k 15s 15m ${dataCommand(app, digest)}`;
   const source = `${GAME_AGENT_HOST_DIR}/${app}`;
   const runtime = runtimeDir(app);
+  const steam = agent.steamLogin === true;
+  const env = `/usr/bin/env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=${home} USER=${user} SHELL=/bin/bash TMUX_TMPDIR=${home}/.tmux /bin/bash -c`;
+  // What Steam said comes back as an exit code, never as output, which could hold the login.
+  const run = steam
+    ? `/usr/sbin/runuser -u ${user} -- ${env} ${shellQuote(STEAM_UPDATE_COMMAND)} opscrew ${script} ${linuxGsmConfigDir(app, script)}/secrets-${script}.cfg 9<&- </dev/null >/dev/null 2>&1 || rc=$?
+reason=
+case "$rc" in
+${STEAM_UPDATE_ANSWERS}
+esac
+if [ -n "$reason" ]; then
+  result=$(printf '%s\\n{"ok":false,"steam":"%s"}' "$before" "$reason ${nextSteamUpdate(interval)}")
+  exit 1
+fi`
+    : `/usr/sbin/runuser -u ${user} -- /usr/bin/timeout -k 30s 90m ${env} 'cd "$HOME" && exec ./${script} update' 9<&- </dev/null >/dev/null 2>&1 || rc=$?`;
   // The worker gets private copies. Replacing a bind-mounted file on reapply would
   // leave it with zero links and the data helper would correctly reject it.
   return `#!/bin/sh
@@ -454,7 +472,7 @@ result=$before
 /usr/bin/date +%s > "$state/last-update.tmp"
 /usr/bin/mv -f "$state/last-update.tmp" "$state/last-update"
 rc=0
-/usr/sbin/runuser -u ${user} -- /usr/bin/timeout -k 30s 90m /usr/bin/env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=${home} USER=${user} SHELL=/bin/bash TMUX_TMPDIR=${home}/.tmux /bin/bash -c 'cd "$HOME" && exec ./${script} update' 9<&- </dev/null >/dev/null 2>&1 || rc=$?
+${run}
 after=$(${command} --build-after-update 9<&- </dev/null)
 case "$after" in '{"ok":true,"buildAfter":"sha256:'*'"}') ;; *) exit 1 ;; esac
 result="$before
@@ -553,6 +571,7 @@ function content(app: string, serverScript: string, agent: DesiredNativeAgent) {
     aptPackages: packages,
     minimumNode: "18.15",
     ...(agent.startScript === true ? { startScript: true } : {}),
+    ...(agent.steamLogin === true ? { steamLogin: true } : {}),
     unitSha256: sha256Hex(files.AGENT_UNIT_PATH),
     installationSha256: fingerprint,
   };
@@ -733,6 +752,7 @@ export function nativeAgentScripts(step: HostStep): StepScripts {
       script: z.string(),
       boundsJson: z.string(),
       startScript: z.literal(true).optional(),
+      steamLogin: z.literal(true).optional(),
     })
     .parse(step.params);
   const { entries, params, backup, update, rcon } = content(input.app, input.serverScript, input);

@@ -2,6 +2,7 @@
 
 import {
   APP_MARKERS,
+  besideHeldTest,
   CANARY_PROMOTED_FILE,
   CLOSED_FILE,
   closedTest,
@@ -101,7 +102,7 @@ import {
 } from "../runtime/companion-takeover";
 import { writeCompanionEnvFilesScript } from "../runtime/companions";
 import { GAME_AGENT_SERVICE } from "../runtime/game-agent";
-import { commandHealthWaitSeconds } from "../runtime/healthcheck";
+import { commandHealthWaitSeconds, linuxgsmInstallSeconds } from "../runtime/healthcheck";
 import { servicesRunningOn } from "../runtime/move";
 import { privateAddress } from "../runtime/network";
 import {
@@ -132,6 +133,12 @@ import { sayHeld, sayNotDeployed, saysDeployed } from "./deployed-line";
 import { maskFileScript } from "./env-files";
 import { gameAgentRemoval, gameAgentRestart } from "./game-agent";
 import { TARGET_TIMEOUT_SECONDS } from "./kamal-proxy";
+import {
+  linuxgsmFailed,
+  linuxgsmImageCheck,
+  linuxgsmRecreate,
+  linuxgsmWait,
+} from "./linuxgsm-wait";
 import { closedPagePlace } from "./maintenance";
 import { hasManagedRelease, managedReleaseCommands } from "./managed-release";
 import { migrationDown, migrationRecord, SCHEMA_DIR } from "./migrations";
@@ -1139,6 +1146,11 @@ export interface ServiceInitStep {
   /** Exits 0 when the step is already done. */
   check: readonly string[];
   run: readonly string[];
+  /**
+   * On a Docker Swarm, where the steps run in a container beside the service: exits 0 once the
+   * service answers there with the version this image has.
+   */
+  ready?: readonly string[];
 }
 
 /** `words` in the running `service`, without a TTY and with no stdin (the script arrives on it). */
@@ -1213,10 +1225,14 @@ export function recordProcesses(services: readonly string[], scaled = false): st
   ];
 }
 
-/** `closed` while `opscrew maintenance on` keeps the app closed, `open` otherwise. */
-function whileClosed(closed: readonly string[], open: readonly string[]): string[] {
+/** `closed` while `opscrew maintenance on` keeps the app closed (`test`), `open` otherwise. */
+function whileClosed(
+  closed: readonly string[],
+  open: readonly string[],
+  test = closedTest(),
+): string[] {
   return [
-    `if ${closedTest()}; then`,
+    `if ${test}; then`,
     ...closed.map((line) => `  ${line}`),
     "else",
     ...open.map((line) => `  ${line}`),
@@ -1266,19 +1282,22 @@ function restoreProcesses(services: readonly string[], scaled = false, closes = 
  * that did not (`$service`, its container `$id`: they say why) and the script exits 1. With
  * `scaled` ({@link idleWorkerFunctions}), a worker the controller stopped gets its container
  * created on `$APP_IMAGE` and not started. With `closes` ({@link canClose}), so do all of them while
- * `opscrew maintenance on` keeps the app closed.
+ * `opscrew maintenance on` keeps the app closed; with `moves` also while a move from a cloud keeps
+ * them stopped until its switch ({@link besideHeldTest}).
  */
 export function startProcesses(
   services: readonly string[],
   failed: readonly string[],
   scaled = false,
   closes = false,
+  moves = false,
 ): string[] {
   if (services.length === 0) return [];
   if (closes) {
     return whileClosed(
       [`docker compose up --no-start --no-deps ${services.join(" ")}`],
       startProcesses(services, failed, scaled),
+      moves ? `${closedTest()} || ${besideHeldTest()}` : closedTest(),
     );
   }
   if (scaled) {
@@ -1458,9 +1477,11 @@ export const START_LOCK = ".start.lock";
 
 /**
  * How long the rollback script waits for the start script's lock: 15 minutes, and as much longer as
- * `deploy.healthTimeoutSeconds` lets the start script wait for its new copy (#621).
+ * `deploy.healthTimeoutSeconds` (#621) and LinuxGSM's install (#650) let the start script wait for
+ * its new copy.
  */
-const startLockWaitSeconds = (plan: DeployPlan) => 900 + (plan.deploy.healthTimeoutSeconds ?? 0);
+const startLockWaitSeconds = (plan: DeployPlan) =>
+  900 + (plan.deploy.healthTimeoutSeconds ?? 0) + linuxgsmInstallSeconds(plan);
 /** The same in a message, in whole minutes. */
 const startLockWaitMinutes = (plan: DeployPlan) => Math.ceil(startLockWaitSeconds(plan) / 60);
 
@@ -2198,10 +2219,19 @@ function switchLines(
           ]
         : [];
     const processLines = hooks.processFailed ?? failed;
+    if (healthCheck.kind === "linuxgsm") {
+      return [
+        writeEnv,
+        ...linuxgsmRecreate(),
+        `docker compose up -d --no-deps ${orphans} $_recreate app`,
+        ...leftovers,
+        ...linuxgsmWait(plan, failed),
+        ...(hooks.switched ?? []),
+      ];
+    }
+    const start = [writeEnv, `docker compose up -d --no-deps ${orphans} app`, ...leftovers];
     return [
-      writeEnv,
-      `docker compose up -d --no-deps ${orphans} app`,
-      ...leftovers,
+      ...start,
       ...waitCommand,
       'id="$(docker compose ps -aq app | head -n 1)"',
       'if [ -z "$id" ]; then',
@@ -3548,7 +3578,9 @@ export function switchCommands(
               keepCmd,
               `echo ${cmdQuote(appCommandFailed(p, noWebCheck.command, commandHealthWaitSeconds(noWebCheck, plan.deploy.healthTimeoutSeconds)))}`,
             ]
-          : [keepProc, procMsg];
+          : noWebCheck.kind === "linuxgsm"
+            ? [keepCmd, ...linuxgsmFailed(p, failedLogs(p))]
+            : [keepProc, procMsg];
       return switchApp(p, "", failedLines, exitCommands(plan, o), {
         processFailed: [keepProc, procMsg],
         writeEnv,
@@ -3655,6 +3687,7 @@ export function switchCommands(
     ...forgetReplacedLines(plan),
     ...(autoscaleCopies ? [] : [EDGE_FUNCTION]),
     ...pull,
+    ...linuxgsmImageCheck(plan),
     ...(canary && preReleaseServices.length > 0
       ? ['if [ "$MODE" != canary ]; then', ...preReleaseServices.map((line) => `  ${line}`), "fi"]
       : preReleaseServices),
@@ -3723,6 +3756,7 @@ export function switchCommands(
       ],
       scaled,
       o.preview !== true && canClose(plan),
+      true,
     ),
     ...activateCreatedSet(plan),
     ...writeReleaseRecord(o),

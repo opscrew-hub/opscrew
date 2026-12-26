@@ -75,6 +75,7 @@ import {
   skippedSiteChecks,
   UNKNOWN_ADDRESS_REMEDIATION,
 } from "./checks";
+import { docker32BitChecks } from "./docker-32bit";
 import { homeChecks } from "./home";
 import { type MailDnsResolver, verifyMailServer } from "./mail-server";
 import { monitoringChecks } from "./monitoring";
@@ -95,7 +96,7 @@ import {
   withoutRoute,
 } from "./portainer";
 import { verifyPreviews } from "./previews";
-import { appProcessCheck, companionProcessChecks } from "./process";
+import { appProcessCheck, appRunsLine, companionProcessChecks } from "./process";
 import { verifySite } from "./serverless";
 import { serverChecks } from "./servers";
 import { checkWorkflowMatches } from "./workflow";
@@ -505,6 +506,15 @@ async function verify(deps: PhaseDeps, options: RunVerifyOptions): Promise<Verif
       flag,
     })),
   );
+  // Docker 29.4.2, in which 32-bit programs can't use the network (#653).
+  checked.push(
+    ...(await docker32BitChecks(
+      deps,
+      plan,
+      () => deployShell(deps, plan, options.remote ? { remote: options.remote } : {}),
+      flag,
+    )),
+  );
   // The kernel settings of `tuning` (feature 106), on every server that has any.
   checked.push(
     ...(await tuningChecks(deps, plan, {
@@ -639,7 +649,7 @@ async function verify(deps: PhaseDeps, options: RunVerifyOptions): Promise<Verif
           ? `${url} is closed for maintenance (${summary}). Open it with \`opscrew maintenance off${flag}\`. Runbook: ${runbookPath}`
           : hasWeb
             ? `${url} is live and healthy (${summary}). Runbook: ${runbookPath}`
-            : `${plan.app.name} is running (${summary}). Runbook: ${runbookPath}`,
+            : `${appRunsLine(plan.app.name, checks, summary)} Runbook: ${runbookPath}`,
       ),
     );
   } else {

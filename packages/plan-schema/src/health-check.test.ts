@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { OpsCrewError } from "@opscrew/core";
 import { describe, expect, it } from "vitest";
 import type { z } from "zod";
+import { checkHealthCheck } from "./health-check";
 import {
   DeclaredAppSchema,
   DeployPlanSchema,
@@ -95,6 +96,64 @@ describe("HealthCheckSchema (FR-6801)", () => {
       command: "python -m bot.health",
       startPeriodSeconds: 300,
     });
+  });
+});
+
+describe("app.healthCheck of kind linuxgsm (#650)", () => {
+  const linuxgsm = { kind: "linuxgsm" } as const;
+  const check = (installSeconds: unknown) =>
+    HealthCheckSchema.safeParse({ ...linuxgsm, installSeconds });
+
+  it("takes installSeconds from 300 to 5400, and none", () => {
+    expect(HealthCheckSchema.parse(linuxgsm)).toEqual(linuxgsm);
+    for (const good of [300, 5400])
+      expect(check(good).data).toEqual({ ...linuxgsm, installSeconds: good });
+    for (const bad of [299, 5401, 600.5, "600"]) {
+      expect(issuesOf(check(bad))).toEqual([expect.objectContaining({ path: "installSeconds" })]);
+    }
+    expect(HealthCheckSchema.safeParse({ ...linuxgsm, command: "true" }).success).toBe(false);
+    expect(
+      DeclaredAppSchema.parse({ schemaVersion: 1, app: { healthCheck: linuxgsm } }).app
+        ?.healthCheck,
+    ).toEqual(linuxgsm);
+  });
+
+  it("needs the user's own Dockerfile, and a container that OpsCrew starts itself", async () => {
+    const base = parseArtifact("plan", await fixture("plan-no-web.yaml"), "plan-no-web.yaml");
+    const build = {
+      ...base.app.build,
+      ...{ builder: "own-dockerfile", chosen: "user", reason: "LinuxGSM", probe: "none" },
+      runtime: { language: "other" },
+    };
+    const plan = { ...base, app: { ...base.app, healthCheck: linuxgsm, build } };
+    expect(DeployPlanSchema.parse(plan).app.healthCheck).toEqual(linuxgsm);
+
+    const refusal = (over: object) =>
+      issuesOf(DeployPlanSchema.safeParse({ ...plan, ...over })).find(
+        ({ path }) => path === "app.healthCheck.kind",
+      )?.message;
+    expect(refusal({ app: { ...plan.app, build: { ...build, builder: "railpack" } } })).toContain(
+      "needs your own Dockerfile",
+    );
+    const own = { provider: "own", mode: "vps-compose", arch: "amd64", access: "public" };
+    expect(refusal({ target: { ...own, swarm: true } })).toContain("Docker Swarm");
+  });
+
+  it("is refused for a game on bare metal", () => {
+    const issues: { path?: PropertyKey[]; message?: string }[] = [];
+    checkHealthCheck(
+      {
+        app: { healthCheck: linuxgsm },
+        target: { provider: "own", access: "public" },
+        dns: { provider: "none" },
+        deploy: { strategy: "recreate" },
+        gameServer: { runtime: "linuxgsm" },
+      },
+      { addIssue: (found: object) => issues.push(found) } as unknown as z.RefinementCtx,
+    );
+    expect(issues).toEqual([
+      expect.objectContaining({ message: expect.stringContaining("bare metal") }),
+    ]);
   });
 });
 

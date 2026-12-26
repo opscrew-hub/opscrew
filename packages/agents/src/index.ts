@@ -23,6 +23,7 @@ export * from "./drift";
 export * from "./environments";
 export * from "./game-migrate";
 export * from "./game-settings";
+export * from "./game-steam";
 export * from "./gcp";
 export * from "./gitea";
 export * from "./headscale";
@@ -33,6 +34,7 @@ export * from "./localhost";
 export * from "./logs";
 export * from "./monitoring";
 export * from "./network";
+export { isOwnSwarmPlan } from "./own/swarm";
 export * from "./portainer";
 export * from "./previews";
 export * from "./promote";
@@ -66,7 +68,11 @@ export * from "./reboot";
 export * from "./replica";
 export * from "./retarget";
 export * from "./rollback";
-export { publishRotatedKey, type RotatedKeyResult } from "./rotate/addons";
+export {
+  publishRotatedKey,
+  type RotatedKeyResult,
+  rotatedKeyRepository,
+} from "./rotate/addons";
 export { rotateBeszel } from "./rotate/addons-beszel";
 export {
   type AddonRotation,
@@ -189,6 +195,8 @@ export {
   type LocalRunner,
   type LocalRunnerServices,
   listRunnerHosts,
+  type PipelineMachines,
+  pipelineBuilds,
   planServerRunner,
   type RunnerGitHubApi,
   type RunnerHardening,

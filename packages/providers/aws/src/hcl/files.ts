@@ -32,11 +32,11 @@ const assumedBy = (service: string) => `assume_role_policy = jsonencode({
     ]
   })`;
 
-/** The web and worker tasks' own role on ECS; none without the app's bucket. */
+/** The web, worker and job tasks' own role on ECS; none without the app's bucket. */
 export function ecsAppRole(target: Computes): string {
   if (awsAppBucket(target) === undefined) return "";
   return `
-# What the app itself signs in with, in its web and worker tasks: its rights are in storage.tf. The
+# What the app itself signs in with, in its web, worker and job tasks: its rights are in storage.tf. The
 # role above only starts the tasks.
 resource "aws_iam_role" "ecs_app" {
   name = "opscrew-\${var.app_name}-\${var.environment}${ECS_APP_ROLE_SUFFIX}"

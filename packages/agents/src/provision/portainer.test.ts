@@ -373,6 +373,27 @@ const kinds = (s: Setup) => s.handler.requests.map((request) => request.kind);
 const OPEN_PULL = { number: 7, url: "https://github.com/acme/shop/pull/7" };
 
 describe.skipIf(!findExecutable("git"))("opscrew provision for the user's Portainer", () => {
+  it("stops a game on a host with Docker 29.4.2 before any change, and only warns another app (#653)", async () => {
+    const base = portainerPlan();
+    const game = DeployPlanSchema.parse({
+      ...base,
+      deploy: { ...base.deploy, strategy: "recreate" },
+      gameServer: { runtime: "docker" },
+    });
+    const stopped = await setup({ plan: game, portainer: { dockerVersion: "29.4.2" } });
+    await expect(stopped.run()).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("Your Portainer's host runs Docker 29.4.2"),
+      hint: expect.stringContaining("29.4.3 or newer yourself"),
+    });
+    expect(stopped.fake.mutations()).toEqual([]);
+    expect(stopped.handler.requests).toEqual([]);
+
+    const warned = await setup({ changes: APP_TUNNEL, portainer: { dockerVersion: "29.4.2" } });
+    expect((await warned.run()).stackApplied).toBe(true);
+    expect(warned.deps.reporter.text()).toContain("Your Portainer's host runs Docker 29.4.2");
+  });
+
   it("tunnel and updater: Cloudflare plan, placeholder branch, stack plan by hash, record, secrets, pull request", async () => {
     const s = await setup({ changes: APP_TUNNEL });
     const result = await s.run();

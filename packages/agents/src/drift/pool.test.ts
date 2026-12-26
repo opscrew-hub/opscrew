@@ -50,7 +50,7 @@ describe("containerDifferences with autoscaled web copies", () => {
   it("doesn't report a web copy the autoscaler stopped, and still one it doesn't scale", () => {
     expect(stopped(copies)).toEqual([]);
     expect(stopped({ ...copies, scaling: undefined } as unknown as typeof plan)).toEqual([
-      "shop-app-1 is stopped.",
+      "shop-app-1 is stopped. Start the app with `opscrew start`.",
     ]);
   });
 });

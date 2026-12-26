@@ -101,6 +101,11 @@ export interface ManagedCloudJob {
   readonly timeoutSeconds: number;
   /** Whether it calls the app, at the address its deploy gives it in `OPSCREW_APP_URL`. */
   readonly callsApp: boolean;
+  /**
+   * The route it calls, for a compute that runs no container for a job: a small function of
+   * OpsCrew's calls it there, and `start` is empty.
+   */
+  readonly route?: string;
 }
 
 /**
@@ -278,9 +283,14 @@ export interface ManagedRunningApp {
   readonly computeKind?: string;
   /** Its workers, where each is a service of its own. */
   readonly workers?: readonly string[];
+  /** Its scheduled jobs, where the cloud starts them. */
+  readonly jobs?: readonly string[];
 }
 
-/** What one part of an app had before it was stopped, in the provider's own words; JSON as it is. */
+/**
+ * What one part of an app had before it was stopped, in the provider's own words; JSON as it is. A
+ * caller that has no note of it gives `copies`, how many the plan has, which every provider reads.
+ */
 export type ManagedStoppedPart = Readonly<Record<string, string | number | boolean>>;
 
 /** What {@link ManagedCloudConnector.stopApp} stopped, which the way back takes. */
@@ -289,6 +299,24 @@ export interface ManagedStoppedApp {
   readonly web?: ManagedStoppedPart;
   /** The workers, by name. */
   readonly workers?: Readonly<Record<string, ManagedStoppedPart>>;
+  /** The scheduled jobs whose times count, by name. */
+  readonly jobs?: Readonly<Record<string, ManagedStoppedPart>>;
+}
+
+/** Whether a part of an app runs, or, for a scheduled job, whether its times count. */
+export interface ManagedAppPart {
+  readonly kind: "web" | "worker" | "job";
+  /** Its name in the plan; `app` for the web process. */
+  readonly name: string;
+  /** `off`: stopped, as `stopApp` leaves it. `missing`: the cloud doesn't have it. */
+  readonly state: "on" | "off" | "missing";
+  /** What the cloud says of it that changes with a deploy, a stop or a start. */
+  readonly detail: string;
+  /**
+   * Of a part that is off: what `stopApp` would still end, in words that follow "off, but", such as
+   * a run that a stop which was cut off left under way.
+   */
+  readonly left?: string;
 }
 
 /**
@@ -366,6 +394,8 @@ export interface ManagedCloudConnector {
     readonly filterPattern?: string;
     /** What runs beside the web process, for a compute whose log service keeps each one's apart. */
     readonly beside?: ManagedCloudLogsBeside;
+    /** On a server that is asked itself: this one of its Compose services, not all of the app's. */
+    readonly service?: string;
   }): Promise<readonly ManagedCloudLogLine[]>;
   /**
    * Writes the secrets one after another, in their order. A failure's error carries `written`: the
@@ -377,8 +407,8 @@ export interface ManagedCloudConnector {
   }): Promise<{ readonly written: readonly string[] }>;
   /**
    * The current value of one secret (registered with the redactor), for a provider that keeps an
-   * app's secrets together in one, to change some of them; `undefined` when it has no value yet.
-   * Optional.
+   * app's secrets together in one, to change some of them, and for a value that only the store has
+   * and that the app takes along when it moves; `undefined` when it has no value yet. Optional.
    */
   readSecret?(input: {
     readonly region: string;
@@ -395,24 +425,36 @@ export interface ManagedCloudConnector {
     readonly names: readonly string[];
   }): Promise<readonly string[]>;
   /**
-   * Stops the app's web process and its `workers`, without a change of its infrastructure, and
-   * returns once none of them runs. `note` gets what ran, before anything stops: a part that was
+   * Stops the app's web process, its `workers` and its scheduled `jobs`, without a change of its
+   * infrastructure, and returns once none of them runs: the jobs' times first, and a run of one
+   * that is under way ends. `note` gets what ran, before anything stops: a part that was
    * stopped already isn't in it, so a caller keeps what it noted earlier. Asked again it changes
    * nothing. An app that isn't there runs nothing. Throws where the compute can't be stopped, or
    * when something still runs. Optional.
    */
   stopApp?(
     input: ManagedRunningApp & {
-      /** Stops the workers alone. */
+      /** Stops the workers and jobs alone. */
       readonly keepWeb?: boolean;
+      /**
+       * The caller's last call returned a moment ago, and it started nothing since: where a compute
+       * doesn't say what still runs, only what this call stops is waited for.
+       */
+      readonly again?: boolean;
       readonly note: (ran: ManagedStoppedApp) => Promise<void>;
     },
   ): Promise<void>;
   /**
    * Starts the parts that `stopped` names, each as it was; the version is the last one deployed.
-   * Returns once the cloud took it, which may be before they answer. With {@link stopApp}. Optional.
+   * What a part leaves out is as the infrastructure's files have it. Returns once the cloud took
+   * it, which may be before they answer. With {@link stopApp}. Optional.
    */
   startApp?(input: ManagedRunningApp & { readonly stopped: ManagedStoppedApp }): Promise<void>;
+  /**
+   * Each part of the app, the web process first, and whether it runs. Read-only. Throws when the
+   * cloud doesn't say: an unanswered question is never "off". With {@link stopApp}. Optional.
+   */
+  appParts?(input: ManagedRunningApp): Promise<readonly ManagedAppPart[]>;
   /**
    * The app's values in the store that keeps each by itself, whoever wrote them, each registered with
    * the redactor: for an app whose values move from there. Read-only. Optional.
@@ -491,6 +533,13 @@ export interface ManagedCloudConnector {
   startDumpUpload?(
     input: ManagedCloudDumpPlace & { readonly bytes: number },
   ): Promise<ManagedCloudDumpUpload>;
+  /**
+   * Where the app's new server reads a file that a `dump` left in the data task's bucket (or in the
+   * app's container registry, see `ManagedCloudDumpRead.sealed`): an address that gives that one file
+   * and nothing else, for a few hours. Whoever has it can read the app's data, so it is secret.
+   * Called only after an approval that names the move (feature 104). Optional.
+   */
+  openDump?(input: ManagedCloudDumpPlace): Promise<ManagedCloudDumpRead>;
   /** Deletes such a file; one that isn't there is no error. Optional. */
   deleteDump?(input: ManagedCloudDumpPlace): Promise<void>;
   /**
@@ -743,6 +792,18 @@ export interface ManagedCloudDumpPart {
   readonly bytes: number;
 }
 
+/** Where one `GET` reads a dump's file. A `range` header may ask for the rest of it. */
+export interface ManagedCloudDumpRead {
+  readonly url: string;
+  readonly headers: Readonly<Record<string, string>>;
+  /**
+   * Set where the file is encrypted, as `ManagedCloudSealedDump` says: the name it is bound to and
+   * its key in Base64, which is secret. The address then redirects once, to one that takes none of
+   * `headers`.
+   */
+  readonly sealed?: { readonly name: string; readonly key: string };
+}
+
 /** How a run of the data task ended. */
 export interface ManagedCloudDataTaskEnd {
   /** The lines the task printed, in their order, redacted. */
@@ -800,6 +861,12 @@ export interface ManagedCloudFileStore {
   ): Promise<ManagedCloudFileWrite>;
   /** Deletes the file while it is `current`, which stays as an old version. */
   remove(current: ManagedCloudFileVersion): Promise<ManagedCloudFileWrite>;
+  /**
+   * Where one `GET` reads `version`, for a few hours: the app's new server copies its files from
+   * there without a sign-in to the cloud. Secret, as {@link ManagedCloudConnector.openDump}'s is, and
+   * called only after an approval that names the move (feature 104). Optional.
+   */
+  open?(version: ManagedCloudFileVersion): ManagedCloudDumpRead;
   /**
    * How many uploads in parts nobody finished: the cloud keeps and bills their parts, and no version
    * shows them (feature 109). Optional.

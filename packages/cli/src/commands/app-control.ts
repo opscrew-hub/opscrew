@@ -29,6 +29,7 @@ const META: Record<AppControlVerb, { summary: string; description: string[] }> =
       "Starts existing containers in order (data services first, waiting until healthy, then the",
       "rest) and removes the stopped marker on a whole-app start. Never recreates containers or",
       "applies config changes; run a deploy for a new image or values.",
+      "On AWS, Azure and Google Cloud it starts the whole app as the plan has it.",
     ],
   },
   stop: {
@@ -40,6 +41,7 @@ const META: Record<AppControlVerb, { summary: string; description: string[] }> =
       "writes the stopped marker so OpsCrew's controllers, status and uptime check know the stop",
       "was on purpose, and keeps every data volume untouched. Stopping requires typing the app's",
       "name (or passing --confirm <app name> with --approve <hash> in a script).",
+      "On AWS, Azure and Google Cloud it stops the whole app the cloud's own way, without a marker.",
     ],
   },
   restart: {

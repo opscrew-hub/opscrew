@@ -38,6 +38,7 @@ import {
 import { claimFindings, type HostFindings, hostFindings } from "./findings";
 import { hostPlanHash } from "./hash";
 import { probePrivilege, readAppsScript } from "./inspect";
+import { type SteamValue, steamValueIssue } from "./linuxgsm-steam";
 import { WireGuardKeySchema } from "./network";
 import { linesOf, parseAppRecords } from "./parse";
 import { HOST_PROGRESS_PREFIX } from "./pool-rehearsal";
@@ -112,6 +113,24 @@ interface SecretCheck<K extends SecretName> {
   valid: (value: NonNullable<ApplySecrets[K]>) => boolean;
   invalid: string;
   hint?: string;
+}
+
+/** A part of the game's Steam login; its refusal says which rule it breaks (`steamValueIssue`). */
+function steamSecret(
+  kind: SteamValue,
+  label: string,
+  needs: string,
+): SecretCheck<`steam${string}` & SecretName> {
+  return {
+    label,
+    needs,
+    valid: (value) => steamValueIssue(kind, value) === undefined,
+    invalid: `${needs.charAt(0).toUpperCase()}${needs.slice(1)} has a character OpsCrew can't write or send safely.`,
+    hint:
+      kind === "code"
+        ? "Type the code as Steam shows it."
+        : "Set it again with `opscrew values set`, which says what is wrong with it.",
+  };
 }
 
 /** One of mailcow's passwords, or its API key: letters and digits only (`ApplySecrets`). */
@@ -299,6 +318,9 @@ const SECRET_CHECKS: { [K in SecretName]: SecretCheck<K> } = {
     invalid: "The DNS provider's token must be 16 to 500 letters, digits, _, ., - or $.",
     hint: "Set the token the message of `opscrew provision` names, then try again.",
   },
+  steamUser: steamSecret("user", "steam-user", "the game's Steam user name"),
+  steamPassword: steamSecret("password", "steam-password", "the game's Steam password"),
+  steamGuardCode: steamSecret("code", "steam-guard-code", "the Steam Guard code"),
   cryptDataKey: {
     label: "crypt-data-key",
     needs: "the environment's data encryption key",
