@@ -53,9 +53,25 @@ function customOf(own: string): Record<string, unknown> | undefined {
   return (root as { pipelines?: { custom?: Record<string, unknown> } } | null)?.pipelines?.custom;
 }
 
+/**
+ * Whether `text` has a control character beside a newline, or one of the line breaks only some YAML
+ * readers know (a lone CR, U+0085, U+2028, U+2029): such a reader could see keys where this one
+ * sees a comment.
+ */
+function hasControlCharacter(text: string): boolean {
+  return [...text].some((character) => {
+    const code = character.codePointAt(0) as number;
+    if (code === 0x0a) return false;
+    return code < 0x20 || (code >= 0x7f && code <= 0x9f) || code === 0x2028 || code === 0x2029;
+  });
+}
+
 /** What is wrong with the YAML of a block's pipelines, `body` without the `custom:` line. */
 function pipelinesProblem(body: string): string | { pipelines: Record<string, unknown> } {
   if (body.includes("\t")) return "it has a tab";
+  if (hasControlCharacter(body)) {
+    return "it has a control character, or a line break other than a newline";
+  }
   if (body.includes("${{"))
     return "it has ${{ }}, which Bitbucket replaces before it reads the file";
   const outside = body.split("\n").find((line) => line.trim() !== "" && !line.startsWith("    "));

@@ -153,6 +153,11 @@ describe("the dashboard's pipelines in bitbucket-pipelines.yml (#638)", () => {
         "it has ${{ }}, which Bitbucket replaces before it reads the file",
       ],
       [PLAN.replace("name: Plan", "name:\tPlan"), "it has a tab"],
+      // Line breaks for some YAML readers only, and a control character: here inside a comment.
+      ...["\r", "\u0085", "\u2028", "\u2029", "\u0000"].map((character): [string, string] => [
+        PLAN.replace("# a comment", `# a comment${character}  branches: {main: []}`),
+        "it has a control character, or a line break other than a newline",
+      ]),
       ["    # nothing\n", "it has no pipeline"],
       ["    opscrew-cloud-plan: yes\n", "a pipeline isn't a list of steps"],
       [
