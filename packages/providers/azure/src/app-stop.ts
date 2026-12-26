@@ -19,7 +19,7 @@ import {
 } from "./connector";
 
 /** The first version of Container Apps whose answer says whether an app runs. */
-const APPS_VERSION = "2025-01-01";
+export const APPS_VERSION = "2025-01-01";
 /** The first one that suspends a job. */
 const JOBS_VERSION = "2026-07-01";
 const POLL_MS = 3_000;

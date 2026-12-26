@@ -241,7 +241,7 @@ export async function controlCloudApp(
   const missing = all.filter(({ state }) => state === "missing");
   if (missing.length > 0 && verb !== "stop") {
     deps.reporter.warn(
-      `${cloud} doesn't have ${listText(missing.map(partName))} yet, so this doesn't start ${missing.length === 1 ? "it" : "them"}: \`opscrew provision${flags}\` makes what the plan has.`,
+      `${cloud} doesn't have ${listText(missing.map(partName))} yet, so this doesn't start ${missing.length === 1 ? "it" : "them"}: \`opscrew provision${flags}\` makes what the plan has, and the next deploy starts it.`,
     );
   }
 

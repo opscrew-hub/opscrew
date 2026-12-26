@@ -118,6 +118,7 @@ resource "aws_scheduler_schedule" "job" {
   group_name                   = aws_scheduler_schedule_group.app.name
   schedule_expression          = "cron(\${each.value.schedule})"
   schedule_expression_timezone = "UTC"
+  state                        = var.stopped ? "DISABLED" : "ENABLED"
 
   flexible_time_window {
     mode = "OFF"

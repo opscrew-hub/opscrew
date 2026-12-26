@@ -47,7 +47,7 @@ function checkedLimits(what: string, memoryMb: number): { cpu: string; memory: s
 }
 
 /** Google's samples: what a worker or a job has until the first deploy is no version of the app. */
-const SAMPLES = "us-docker.pkg.dev/cloudrun/container/";
+export const SAMPLES = "us-docker.pkg.dev/cloudrun/container/";
 
 /** `processes.tf`; none for an app without a worker or a job. */
 export function renderProcesses(
@@ -201,6 +201,7 @@ resource "google_cloud_scheduler_job" "job" {
   schedule         = each.value.schedule
   time_zone        = "Etc/UTC"
   attempt_deadline = "180s"
+  paused           = var.stopped
 
   retry_config {
     retry_count = 0

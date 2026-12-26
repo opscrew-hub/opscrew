@@ -201,8 +201,18 @@ provider "google" {
 `;
 }
 
+/** `opscrew provision` sets it, so an apply doesn't start the jobs of an app that is stopped. */
+const STOPPED_VARIABLE = `
+variable "stopped" {
+  type        = bool
+  description = "Whether the app is stopped: an apply then leaves its jobs' schedules off."
+  default     = false
+}
+`;
+
 function renderVariablesTf(ctx: RenderGcpHclContext): string {
   const port = ctx.containerPort ?? 3000;
+  const jobs = ctx.target.compute === "cloud-run" && (ctx.jobs ?? []).length > 0;
   const projectDefault = ctx.target.pins.projectId ?? "replace-with-gcp-project-id";
   const serverAddress =
     ctx.target.compute === "compute-engine" &&
@@ -257,7 +267,7 @@ variable "app_subnet_cidr" {
   description = "Primary VPC subnet CIDR for Direct VPC Egress and private resources."
   default     = "10.44.0.0/24"
 }
-`;
+${jobs ? STOPPED_VARIABLE : ""}`;
 }
 
 function renderNetworkTf(ctx: RenderGcpHclContext): string {
@@ -692,9 +702,11 @@ locals {
 ${envBlocks.length > 0 ? `\n${envBlocks}\n` : ""}    }
   }
 
-  # Each deploy sets these with gcloud, which also signs what it deploys.
+  # Each deploy sets these with gcloud, which also signs what it deploys. opscrew stop and
+  # opscrew start set the service's own scaling.
   lifecycle {
     ignore_changes = [
+      scaling,
       template[0].containers[0].image,
       template[0].containers[0].env,
       template[0].containers[0].name,

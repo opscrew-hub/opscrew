@@ -282,6 +282,7 @@ export async function runGcpDrift(
   return managedDrift(own, {
     plan,
     engine: options.engine,
+    at: await gcpApp(deps, options),
     renders: addresses.flatMap((address) =>
       fileRulesRenders(target, outputs).map((rules) =>
         plugin.renderHcl({ ...hclInput, ...address, ...rules, ...database }),

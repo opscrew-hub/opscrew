@@ -52,6 +52,7 @@ import type { ProvisionServices } from "../provision/types";
 import { addedProcesses, keepProcesses, mergeFirstText } from "../shared/added-processes";
 import { resizedServerTexts } from "../shared/cloud-data";
 import { cloudWorkerAndJobNames, cloudWorkersAndJobs } from "../shared/cloud-jobs";
+import { provisionOfStopped } from "../shared/cloud-parts";
 import { dataTaskInput, dataTaskText } from "../shared/data-task";
 import { deployedDatabaseInput } from "../shared/deployed-database";
 import { approveAndWriteRenderedFiles } from "../shared/files";
@@ -315,6 +316,20 @@ export async function runAzureProvision(
           cache_port: 10_000,
         }
       : outputs;
+  // No apply starts an app that is stopped in Azure: its infrastructure says nothing of that.
+  const stop = await provisionOfStopped(deps, {
+    cloud: "azure",
+    connector,
+    app: {
+      appName: plan.app.name,
+      environment: deps.paths.environment,
+      region: target.region,
+      computeKind: target.compute,
+      ...cloudWorkerAndJobNames(plan),
+    },
+    held,
+    again,
+  });
   const vault = vaultOf(before);
   // While the app moves to another compute, the old one is still what it runs on.
   const computes = COMPUTES.filter(({ address }) => held.includes(address));
@@ -593,13 +608,14 @@ export async function runAzureProvision(
       if (options.planOnly !== true) {
         deps.reporter.success(`The Azure infrastructure of ${plan.app.name} is up to date.`);
       }
+      for (const text of stop.texts) deps.reporter.info(text);
       // What an earlier apply left in the state.
       return { planSummary, policyResults, outputs: earlier };
     }
 
     const deletes = planSummary.hasDestroy || deletesOldVersions(planSummary);
     const approvalTitle = `Apply Azure ${target.preset} plan for ${plan.app.name} (${target.region})`;
-    const approvalDetails = `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).${lost === "" ? "" : ` ${lost}`}${dataTaskText(planSummary.changes)}${releaseTaskText(plan, planSummary)}${fileVersionsText(planSummary)}${databaseTlsText(target)}${binding ? "" : await managedValuesText(values, withCache(earlier), STORE)}`;
+    const approvalDetails = `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).${lost === "" ? "" : ` ${lost}`}${stop.texts.map((text) => ` ${text}`).join("")}${dataTaskText(planSummary.changes)}${releaseTaskText(plan, planSummary)}${fileVersionsText(planSummary)}${databaseTlsText(target)}${binding ? "" : await managedValuesText(values, withCache(earlier), STORE)}`;
     const decision = await deps.approvals.request({
       kind: "iac-apply",
       title: approvalTitle,

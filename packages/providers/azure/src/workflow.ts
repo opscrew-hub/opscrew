@@ -15,6 +15,7 @@ import type {
   ManagedCloudRenderedFile,
 } from "@opscrew/contracts";
 import type { AzureTarget } from "@opscrew/plan-schema";
+import { APPS_VERSION } from "./app-stop";
 import {
   AzureProviderError,
   azureAppResourceName,
@@ -628,6 +629,40 @@ ${CONTAINER_APP_FUNCTIONS}
           signIn: signInAgain,
         });
   if (releaseSteps !== "") deployStep = `${signInAgain}\n${deployStep}`;
+  // A deploy would start some of an app that `opscrew stop` stopped, and its release command would
+  // run for an app that is off.
+  const { compute } = input.target;
+  const [resource, says, stopped] =
+    compute === "app-service"
+      ? [
+          `Microsoft.Web/sites/${names.webApp}?api-version=2023-12-01`,
+          "properties.state",
+          "Stopped",
+        ]
+      : compute === "vm-compose"
+        ? [
+            `Microsoft.Compute/virtualMachines/${appResourceName}/instanceView?api-version=2024-03-01`,
+            "statuses[?starts_with(code, 'PowerState/')].code | [0]",
+            "PowerState/deallocated",
+          ]
+        : [
+            `Microsoft.App/containerApps/${appResourceName}?api-version=${APPS_VERSION}`,
+            "properties.runningStatus",
+            "Stopped",
+          ];
+  const stoppedStep = `      - name: End here when the app is stopped
+        env:
+          RESOURCE: ${yamlString(`${rgName}/providers/${resource}`)}
+          OPSCREW_ENVIRONMENT: ${yamlString(input.environment)}
+        run: |
+          set -euo pipefail
+          state=$(az rest --method get --url "/subscriptions/{subscriptionId}/resourceGroups/$RESOURCE" --query "${says}" --output tsv)
+          if [ "$state" = "${stopped}" ]; then
+            echo "::error title=The app is stopped::Nothing was deployed. Start the app with npx opscrew start (its environment is $OPSCREW_ENVIRONMENT), then run this workflow again."
+            exit 1
+          fi
+
+`;
   const unique = `      # The part of the app's names that no two Azure customers can share, as the infrastructure has it.
       - name: Work out the app's names at Azure
         id: names
@@ -711,7 +746,7 @@ ${
     ? ""
     : `${signIn}
 `
-}${checkStep}${releaseSteps}${deployStep}
+}${stoppedStep}${checkStep}${releaseSteps}${deployStep}
 `;
 
   return {

@@ -3,13 +3,53 @@
  * cloud's own API: whether its compute runs, its address, and the managed services.
  */
 import type { IacEngine, ManagedCloudStatusSummary } from "@opscrew/contracts";
+import { listText } from "@opscrew/core";
 import type { DeployPlan } from "@opscrew/plan-schema";
+import { cloudAppAt } from "../app-control/cloud";
 import { runAwsStatus } from "../aws/operations";
 import { runAzureStatus } from "../azure/operations";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import { runGcpStatus } from "../gcp/operations";
-import { managedCloudName, managedDeployed, notReadText } from "../shared/managed-cloud";
+import { appStopped, partName } from "../shared/cloud-parts";
+import {
+  isCloudHost,
+  managedCloudName,
+  managedDeployed,
+  notReadText,
+} from "../shared/managed-cloud";
+
+/**
+ * The lines on what of the app is off at its cloud (feature 110), and `stopped` when all of it is.
+ * Nothing on an EC2 host, whose own marker says it, and nothing when the cloud didn't answer.
+ */
+async function stoppedLines(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  start: string,
+  engine?: IacEngine,
+): Promise<{ lines: string[]; stopped?: { servers: string[] } }> {
+  if (isCloudHost(plan)) return { lines: [] };
+  const { connector, app } = await cloudAppAt(deps, plan, engine);
+  const parts = await connector.appParts?.(app).catch(() => undefined);
+  if (parts === undefined) return { lines: [] };
+  if (appStopped(parts)) {
+    return {
+      lines: [
+        `The app: stopped. Start it with \`${start}\`.`,
+        "  Site check: a failing site check is expected while the app is stopped, not a fault.",
+      ],
+      stopped: { servers: ["app"] },
+    };
+  }
+  const off = parts.filter(({ state }) => state === "off");
+  if (off.length === 0) return { lines: [] };
+  return {
+    lines: [
+      `Not all of the app is on: ${listText(off.map(partName))} ${off.length === 1 ? "is" : "are"} stopped. \`${start}\` starts what is off.`,
+    ],
+  };
+}
 
 /**
  * The cloud's lines, with a note instead when its state isn't on this computer or it could not be
@@ -19,7 +59,11 @@ export async function cloudStatusReport(
   deps: PhaseDeps,
   plan: DeployPlan,
   engine?: IacEngine,
-): Promise<{ lines: string[]; cloud?: ManagedCloudStatusSummary }> {
+): Promise<{
+  lines: string[];
+  cloud?: ManagedCloudStatusSummary;
+  stopped?: { servers: string[] };
+}> {
   const name = managedCloudName(plan.target.provider);
   const flag = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
   if (!(await managedDeployed(deps.paths, plan))) {
@@ -38,7 +82,12 @@ export async function cloudStatusReport(
         : plan.target.provider === "azure"
           ? await runAzureStatus(deps, input)
           : await runGcpStatus(deps, input);
-    return { lines: read.lines, ...(read.status === undefined ? {} : { cloud: read.status }) };
+    const off = await stoppedLines(deps, plan, `opscrew start${flag}`, engine);
+    return {
+      ...off,
+      lines: [...off.lines, ...read.lines],
+      ...(read.status === undefined ? {} : { cloud: read.status }),
+    };
   } catch (error) {
     const why = notReadText(error, `opscrew status${flag}`);
     return { lines: [deps.redactor.redact(`OpsCrew could not read the app on ${name}. ${why}`)] };

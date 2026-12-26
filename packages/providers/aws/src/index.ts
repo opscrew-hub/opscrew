@@ -216,7 +216,7 @@ export const AWS_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
       allowScaleInRemoval: autoscale.allowScaleInRemoval,
     };
   },
-  workflowTemplate: { id: "aws-deploy", revision: 3 },
+  workflowTemplate: { id: "aws-deploy", revision: 4 },
 };
 
 export default AWS_MANAGED_PROVIDER;

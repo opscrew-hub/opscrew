@@ -343,6 +343,15 @@ provider "aws" {
 `;
 }
 
+/** `opscrew provision` sets it, so an apply doesn't start an app that `opscrew stop` stopped. */
+const STOPPED_VARIABLE = `
+variable "stopped" {
+  type        = bool
+  description = "Whether the app is stopped: an apply then leaves its processes and schedules off."
+  default     = false
+}
+`;
+
 function renderVariablesTf(ctx: RenderAwsHclContext): string {
   return `variable "aws_region" {
   type        = string
@@ -367,7 +376,7 @@ variable "app_image" {
   description = "The placeholder image the infrastructure starts with; each deploy registers the release's own image."
   default     = "${PLACEHOLDER_IMAGE}"
 }
-`;
+${ctx.target.compute === "ec2-compose" ? "" : STOPPED_VARIABLE}`;
 }
 
 /**
@@ -404,6 +413,9 @@ resource "aws_lambda_function" "app" {
   architectures = ["${awsComputeArchitecture(ctx.target)}"]
   timeout       = 30
   memory_size   = 512
+
+  # None of them for an app that is stopped, else as many as the account allows.
+  reserved_concurrent_executions = var.stopped ? 0 : -1
 ${environment}
   lifecycle {
     # The deploy workflow updates each release's image; a later apply keeps it.
@@ -1438,7 +1450,7 @@ function renderEcsWorkers(
     attr("name", `"opscrew-\${var.app_name}-\${var.environment}-\${each.key}"`),
     attr("cluster", "aws_ecs_cluster.app.id"),
     attr("task_definition", "aws_ecs_task_definition.worker[each.key].arn"),
-    attr("desired_count", "each.value.count"),
+    attr("desired_count", "var.stopped ? 0 : each.value.count"),
     ec2 ? "" : attr("launch_type", `"${task.launchType}"`),
     attr("deployment_minimum_healthy_percent", "each.value.single ? 0 : 100"),
     attr("deployment_maximum_percent", "each.value.single ? 100 : 200"),
@@ -1553,6 +1565,8 @@ resource "aws_lightsail_container_service" "app" {
   name  = "opscrew-\${var.app_name}-\${var.environment}"
   power = "${power}"
   scale = ${scale}
+
+  is_disabled = var.stopped
 
   private_registry_access {
     ecr_image_puller_role {
@@ -1853,7 +1867,7 @@ ${hclSecretsReadStatement(secrets, "ReadAppSecrets")}
       attr("name", `"opscrew-\${var.app_name}-\${var.environment}"`),
       attr("cluster", "aws_ecs_cluster.app.id"),
       attr("task_definition", "aws_ecs_task_definition.app.arn"),
-      attr("desired_count", desiredCount),
+      attr("desired_count", `var.stopped ? 0 : ${desiredCount}`),
       ec2 ? "" : attr("launch_type", `"${launchType}"`),
       web ? attr("health_check_grace_period_seconds", 60) : "",
       attr("deployment_minimum_healthy_percent", 100),

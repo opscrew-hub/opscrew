@@ -167,7 +167,8 @@ function checkedHealthPath(healthPath = "/health"): string {
  * its image puller role), with the app's port open and named as the public endpoint, health-checked
  * on the app's route. The job only sends it: following the rollout needs
  * `lightsail:GetContainerServiceDeployments`, which has no resource type and so can't be scoped to
- * one app, so the role doesn't get it (#87).
+ * one app, so the role doesn't get it (#87). For the same reason nothing looks before it whether the
+ * app is stopped (`stoppedStep`): Lightsail's answer says so.
  */
 function lightsailDeployStep(
   serviceName: string,
@@ -193,11 +194,16 @@ function lightsailDeployStep(
           set -euo pipefail
           ${containers}
           jq -n --arg port "$APP_PORT" --arg path "$HEALTH_PATH" '{containerName: "app", containerPort: ($port | tonumber), healthCheck: {path: $path, successCodes: "200-399"}}' > public-endpoint.json
-          VERSION=$(aws lightsail create-container-service-deployment \\
+          SENT=$(aws lightsail create-container-service-deployment \\
             --service-name "$SERVICE_NAME" \\
             --containers file://containers.json \\
             --public-endpoint file://public-endpoint.json \\
-            --query 'containerService.nextDeployment.version' --output text)
+            --query 'containerService.[nextDeployment.version, isDisabled]' --output text)
+          read -r VERSION DISABLED <<< "$SENT"
+          if [ "$DISABLED" = True ]; then
+            echo "::error title=The app is stopped::Lightsail has the new version, and doesn't run it while the app is stopped. Start the app with npx opscrew start."
+            exit 1
+          fi
           echo "::notice::Sent deployment $VERSION to Lightsail (health check on $HEALTH_PATH, port $APP_PORT). This job does not wait for it: follow it in the Lightsail console (Containers, $SERVICE_NAME, Deployments) or run aws lightsail get-container-service-deployments --service-name $SERVICE_NAME yourself."`;
 }
 
@@ -444,6 +450,37 @@ function buildInputs(input: {
   };
 }
 
+/**
+ * The step in front of the others that ends the deploy of an app that `opscrew stop` stopped: a
+ * deploy would start some of it, and its release command would run for an app that is off.
+ */
+function stoppedStep(input: RenderAwsWorkflowInput, serviceName: string): string {
+  const { compute } = input.target;
+  if (compute === "lightsail-containers") return "";
+  const look =
+    compute === "lambda-web"
+      ? `          # Before the first image there is no function, and nothing to stop.
+          if ! found="$(aws lambda get-function --function-name "$SERVICE_NAME" --query Concurrency.ReservedConcurrentExecutions --output text 2>&1)"; then
+            if grep -q ResourceNotFoundException <<< "$found"; then exit 0; fi
+            echo "$found" >&2
+            exit 1
+          fi`
+      : `          found="$(aws ecs describe-services --cluster "$SERVICE_NAME" --services "$SERVICE_NAME" --query "services[0].desiredCount" --output text)"`;
+  return `
+      - name: End here when the app is stopped
+        env:
+          SERVICE_NAME: ${yamlString(serviceName)}
+          OPSCREW_ENVIRONMENT: ${yamlString(input.environment)}
+        run: |
+          set -euo pipefail
+${look}
+          if [ "$found" = 0 ]; then
+            echo "::error title=The app is stopped::Nothing was deployed. Start the app with npx opscrew start (its environment is $OPSCREW_ENVIRONMENT), then run this workflow again."
+            exit 1
+          fi
+`;
+}
+
 /** Renders the keyless OIDC GitHub Actions deploy workflow for an AWS managed target. */
 export function renderAwsDeployWorkflow(input: RenderAwsWorkflowInput): ManagedCloudRenderedFile {
   const { appName, environment, branch, target } = input;
@@ -542,7 +579,7 @@ jobs:
       - name: Checkout repository
         uses: ${ACTIONS_CHECKOUT}
 
-${signInStep(input, "Configure short-lived AWS credentials via GitHub OIDC")}${ecs?.check ?? ""}
+${signInStep(input, "Configure short-lived AWS credentials via GitHub OIDC")}${stoppedStep(input, serviceName)}${ecs?.check ?? ""}
       - name: Log in to Amazon ECR
         id: ecr
         uses: ${AMAZON_ECR_LOGIN}

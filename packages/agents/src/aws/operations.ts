@@ -358,6 +358,7 @@ export async function runAwsDrift(
   return managedDrift(deps, {
     plan,
     engine: options.engine,
+    at: await awsApp(deps, options),
     renders: fileRulesRenders(target).map((rules) =>
       plugin.renderHcl({ ...hclInput, ...rules, ...database }),
     ),

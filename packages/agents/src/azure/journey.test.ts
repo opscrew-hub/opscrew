@@ -551,6 +551,7 @@ az() {
       esac ;;
   esac
   case "$1 $2" in
+    "rest --method") echo Running ;;
     "network public-ip") echo "${SERVER_NAME}" ;;
     "vm run-command")
       while [ "$1" != --scripts ]; do shift; done

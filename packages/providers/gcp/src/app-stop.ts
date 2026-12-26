@@ -16,7 +16,7 @@ import type {
   ManagedStoppedPart,
 } from "@opscrew/contracts";
 import { GcpProviderError, gcpServiceName } from "./connector";
-import { gcpJobName, gcpWorkerPoolName } from "./processes";
+import { gcpJobName, gcpWorkerPoolName, SAMPLES } from "./processes";
 
 const POLL_MS = 2_000;
 const POLLS = 150;
@@ -324,7 +324,10 @@ export async function gcpAppParts(
   ];
   for (const name of input.workers ?? []) {
     const pool = await run.pool(name);
-    const state = pool === undefined ? "missing" : instances(scalingOf(pool)) === 0 ? "off" : "on";
+    const image = JSON.stringify(recordOf(pool?.template).containers ?? "");
+    // One that no deploy filled yet has Google's sample and no copy: nothing that a start starts.
+    const none = pool === undefined || image.includes(SAMPLES);
+    const state = none ? "missing" : instances(scalingOf(pool)) === 0 ? "off" : "on";
     parts.push({ kind: "worker", name, state, detail: revision(pool) });
   }
   for (const name of input.jobs ?? []) {

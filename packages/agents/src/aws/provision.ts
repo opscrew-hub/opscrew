@@ -79,7 +79,8 @@ import { ensureDeployKey, writePlanIfChanged } from "../shared";
 import { addedProcesses, keepProcesses, mergeFirstText } from "../shared/added-processes";
 import type { AppEnvironment } from "../shared/app-env";
 import { deletedDataTexts, resizedServerTexts } from "../shared/cloud-data";
-import { cloudWorkersAndJobs, withRunJobs } from "../shared/cloud-jobs";
+import { cloudWorkerAndJobNames, cloudWorkersAndJobs, withRunJobs } from "../shared/cloud-jobs";
+import { provisionOfStopped } from "../shared/cloud-parts";
 import { dataTaskInput, dataTaskText } from "../shared/data-task";
 import { deployedDatabaseInput } from "../shared/deployed-database";
 import { approveAndWriteRenderedFiles } from "../shared/files";
@@ -1455,6 +1456,20 @@ export async function runAwsProvision(
   /** The names both renders attach: an ec2-compose host's go with its deploy. */
   const secretNames = ec2Compose ? awsSecretNames(plan) : values.names;
 
+  const stop = await provisionOfStopped(deps, {
+    cloud: "aws",
+    connector,
+    app: {
+      appName: plan.app.name,
+      environment: deps.paths.environment,
+      region,
+      computeKind: target.compute,
+      ...cloudWorkerAndJobNames(plan),
+    },
+    held,
+    again,
+  });
+
   const endpointUrl = options.endpointUrl ?? deps.env.AWS_ENDPOINT_URL;
   const appImage = await awsAppImage(connector, plan, target, deps.paths.environment);
   if (target.compute === "lambda-web" && appImage === undefined) {
@@ -1637,12 +1652,16 @@ export async function runAwsProvision(
 
   deps.reporter.step("Running OpenTofu init and plan for AWS");
   await options.engine.init(infraDir, { env: deps.env });
-  const planned = await managedPlan(deps, {
-    cloud: "aws",
-    engine: options.engine,
-    dir: infraDir,
-    ...(options.approveHashes === undefined ? {} : { approveHashes: options.approveHashes }),
-  }).catch((error: unknown) => {
+  const planEnv = { ...deps.env, ...stop.env };
+  const planned = await managedPlan(
+    { ...deps, env: planEnv },
+    {
+      cloud: "aws",
+      engine: options.engine,
+      dir: infraDir,
+      ...(options.approveHashes === undefined ? {} : { approveHashes: options.approveHashes }),
+    },
+  ).catch((error: unknown) => {
     // CloudFront in Route 53 mode reads the domain's hosted zone while planning.
     if (
       cloudFrontInRoute53(target) &&
@@ -1660,6 +1679,7 @@ export async function runAwsProvision(
     }
     throw error;
   });
+  stop.requireSame(planned);
   const planSummary = planned.summary;
   if (ec2Compose && createdBeforeServerDeploy(planSummary)) {
     deps.reporter.warn(
@@ -1733,6 +1753,7 @@ export async function runAwsProvision(
     ...(mergeFirst === undefined ? [] : [mergeFirst]),
     ...deletedDataTexts(plan, planSummary.changes),
     ...resizedServerTexts(planSummary),
+    ...stop.texts,
   ];
 
   values.newDatabase?.(planSummary.changes);
@@ -1772,6 +1793,7 @@ export async function runAwsProvision(
   // asked and applied even when it changes nothing.
   if (planChangesNothing(planSummary) && !(await hasManagedValues(values, previous))) {
     deps.reporter.success(`The AWS infrastructure of ${plan.app.name} is up to date.`);
+    for (const text of stop.texts) deps.reporter.info(text);
     await keepProcesses(deps, withRunJobs(plan), true);
     const recorded = await recordOidcProvider(deps, plan, target, createOidcProvider);
     await recordValidatedNames(deps, recorded, rendered);

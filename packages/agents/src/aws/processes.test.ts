@@ -152,6 +152,7 @@ afterEach(async () => {
 interface Step {
   name: string;
   if?: string;
+  shell?: string;
   env?: Record<string, string>;
   run?: string;
 }
@@ -349,6 +350,8 @@ async function cloudAfter(
       }),
     );
     for (const step of mine) {
+      // The others build the image or wait for the app's own rollout: the fake cloud has that.
+      if (step.shell === undefined && !step.name.startsWith("Register")) continue;
       if (step.run === undefined || (step.if !== undefined) !== failed) continue;
       if (failed && stopped.includes(index)) continue;
       const env = Object.entries(step.env ?? {}).map(([name, value]) => [

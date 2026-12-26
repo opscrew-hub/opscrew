@@ -43,6 +43,7 @@ import { addedProcesses, keepProcesses, mergeFirstText } from "../shared/added-p
 import { changeGenerated, GeneratedValuesSchema, generatedValuesFile } from "../shared/app-secrets";
 import { deletedDataTexts, resizedServerTexts } from "../shared/cloud-data";
 import { cloudWorkerAndJobNames, cloudWorkersAndJobs } from "../shared/cloud-jobs";
+import { provisionOfStopped } from "../shared/cloud-parts";
 import { dataTaskInput, dataTaskText } from "../shared/data-task";
 import { deployedDatabaseInput } from "../shared/deployed-database";
 import { approveAndWriteRenderedFiles, readValidJson } from "../shared/files";
@@ -319,6 +320,19 @@ export async function runGcpProvision(
     }),
   );
 
+  const stop = await provisionOfStopped(deps, {
+    cloud: "gcp",
+    connector,
+    app: {
+      appName: plan.app.name,
+      environment: deps.paths.environment,
+      region,
+      computeKind: target.compute,
+      ...cloudWorkerAndJobNames(plan),
+    },
+    held,
+    again,
+  });
   const address = await serverAddress(deps, connector, {
     app: {
       appName: plan.app.name,
@@ -434,10 +448,11 @@ export async function runGcpProvision(
   deps.reporter.step("Running OpenTofu init and plan for Google Cloud");
   await options.engine.init(infraDir, { env: deps.env });
   // As a variable: the infrastructure's files, which are committed, never name the address.
-  const env =
-    address.present === undefined
-      ? deps.env
-      : { ...deps.env, TF_VAR_server_address: address.present };
+  const env = {
+    ...deps.env,
+    ...stop.env,
+    ...(address.present === undefined ? {} : { TF_VAR_server_address: address.present }),
+  };
   const planned = await managedPlan(
     { ...deps, env },
     {
@@ -447,6 +462,7 @@ export async function runGcpProvision(
       ...(options.approveHashes === undefined ? {} : { approveHashes: options.approveHashes }),
     },
   );
+  stop.requireSame(planned);
   const planSummary = planned.summary;
   await requireProject(deps, plan, planSummary.planJson);
 
@@ -489,6 +505,7 @@ export async function runGcpProvision(
       : [
           `The app's server keeps your own reserved address ${address.reservedAs}: OpsCrew neither changes nor deletes it.`,
         ]),
+    ...stop.texts,
   ];
 
   values.newDatabase?.(planSummary.changes);
@@ -520,6 +537,7 @@ export async function runGcpProvision(
     await keepEarlierServer(deps, false);
     await keepProcesses(deps, plan, computeRuns(target.compute).cron);
     deps.reporter.success(`The Google Cloud infrastructure of ${plan.app.name} is up to date.`);
+    for (const text of stop.texts) deps.reporter.info(text);
     const dns = await syncGcpDns(deps, {
       ...dnsInput,
       outputs: earlier,

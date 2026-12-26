@@ -295,7 +295,12 @@ export async function runAzureDrift(
   const renders = [target, withBinding(target, false), withBinding(target, true)].flatMap((one) =>
     fileRulesRenders(target, outputs).map((rules) => render(one, rules)),
   );
-  return managedDrift(deps, { plan, engine: options.engine, renders });
+  return managedDrift(deps, {
+    plan,
+    engine: options.engine,
+    renders,
+    at: await azureApp(deps, options),
+  });
 }
 
 export async function runAzureSnapshotList(
