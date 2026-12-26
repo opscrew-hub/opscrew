@@ -121,6 +121,76 @@ with an ADR for its second host-plan type.
   credential reaches CI. Rejected: the updater (another stack, with a way out), a Portainer API key
   in CI (Portainer CE has no read-only role), and the app reporting its own version (app changes).
 
+## Release commands and one-time setups (#619, proposed 2026-12-26)
+
+Not built. The evidence is `research.md`, R5; the lead decides on the open points first.
+
+### The deploy in stages
+
+One mechanism for both paths. Something outside the Swarm sends up to three stack files, each only
+once the one before is done:
+
+- **A:** the new file, with the containers of the app's image (web, workers, cron) exactly as they
+  run now, and an idle `release` service. It starts the data services and runs their setups. On the
+  first deploy the app's services have 0 replicas.
+- **B:** A with the release command in `release`.
+- **C:** the new file: the new app, and the idle `release` again.
+
+A is left out when it equals what runs, B when the plan has no release command or the deploy is a
+rollback. When the command fails, A is sent again: the old version never stopped, and the stack is
+at rest.
+
+- **`release`:** one replica, `restart_policy: { condition: none, max_attempts: 1 }`,
+  `order: stop-first`, `stop_grace_period` well below a minute, the app's image, its variables with
+  the owner's login, and `OPSCREW_RELEASE_RUN`, a value of this deploy's own. Swarm runs it once per
+  value and never two at once. A command of plain words runs without a shell. It is pinned to the
+  data node when the app has a files or SQLite volume.
+- **Idle:** the pinned curl image running `/bin/true`, with `OPSCREW_RELEASE: skip`. It keeps the
+  command's output, holds no password, and no later settings change can run the command again.
+- **`<service>-init`:** the service's image; waits for the service over the network, then runs its
+  check and, when that says so, its setup, with up to three tries. It may run again at any time.
+  A setup that failed gets a new value at the next deploy, so that it is tried again.
+- **Done with A** means that every data service runs its new version and every setup is `complete`.
+- **A plan with neither** renders the same bytes as today.
+
+### Who sends the stages
+
+- **Portainer:** the deploy job, as today, by commits to the deploy branch. It makes A and B from
+  the branch's file and the new one. The release command is in a second generated file beside the
+  template, so the resting branch file stays the template with an image, which is what drift compares.
+  The approved stack plan binds both files. The job learns the state from the site: `swarm-status`
+  passes a few more reads (the `release`, `-init` and data services and their tasks), and `stamp`
+  writes only the run, state and exit code, served at `/.well-known/opscrew-release`. In
+  `cloudflare` mode the webhook is called again until the stage is there, as Portainer answers 409
+  while it deploys.
+- **The user's own Swarm:** `opscrew provision`, in one approved apply. It sends A and B without
+  `--prune`, reads the state over SSH, then sends C with `--prune`, and repeats a deploy that Swarm
+  refuses with `update out of sequence`. The run value is the running one plus one, so the plan's
+  hash covers all three files. Before C it checks that its own run is still the newest.
+
+### When the release command fails
+
+- **Portainer:** the workflow fails, names the exit code, and says where the output is: Portainer,
+  Stacks, `opscrew-<app>`, the service `release`, Logs; or `opscrew logs release`, redacted, which
+  must first learn to read a Swarm's services.
+- **The user's own Swarm:** provision stops with the exit code and the command's output, redacted.
+
+### Two logins
+
+A new app on a Swarm gets PostgreSQL's two logins, as on a server. An app with one login keeps it
+and is told how to switch.
+
+### Open points for the lead
+
+1. **The own Swarm deploys no app image today** (R5). Proposed: the workflow builds and pushes, and
+   provision takes that image's digest into its plan. No credential for CI.
+2. **A site GitHub can't reach** (no web, no domain, or a domain only the user's network resolves):
+   the workflow can't learn the state. Proposed: refuse a release command there on Portainer.
+3. **`swarm-status`'s new reads** answer with the services' variables, the owner's password among
+   them, to `stamp` alone on the internal `status` network. Read-only, and no new credential.
+4. **Time:** a stage takes up to a minute with the updater, so a deploy with a release command takes
+   two to four minutes plus the command.
+
 ## Delivery waves
 
 - **Wave 1:** research and spec (T7501), done.
