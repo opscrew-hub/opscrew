@@ -236,7 +236,14 @@ describe.skipIf(GIT === undefined)(
       await git(env, root, "checkout", "main");
       await git(env, root, "merge", "opscrew/deploy-setup");
       await git(env, root, "push", "origin", "main");
-      github.registry.tags.set("opscrew-prod.next", `sha256:${"a".repeat(64)}`);
+      const digest = `sha256:${"a".repeat(64)}`;
+      github.registry.build(digest, {
+        runId: 42,
+        commit: "c".repeat(40),
+        environment: "prod",
+        branch: "main",
+      });
+      github.registry.tags.set("opscrew-prod.next", digest);
       const live = await provision();
       expect(manager.inputs("swarm-deploy")).toHaveLength(1);
       expect(live).toContain("`opscrew verify`");

@@ -133,10 +133,14 @@ describe("provision onto the user's own Swarm, from the repository to the stack 
     expect(await listEnvironments(s.deps.paths)).toEqual([
       expect.objectContaining({ name: "prod", deployed: true }),
     ]);
+    // A deploy of a new version proposes no change of the plan: its record goes with the next one.
+    expect(s.github.pulls).toHaveLength(1);
+    expect(s.deps.reporter.text()).toContain("Only the plan's records changed");
     // Read-only commands work on it now.
     const own = { remote: () => s.manager.remote };
     expect(await runDrift(s.deps, { services: { own } })).toMatchObject({ clean: true });
-    const status = (await componentStatusReport(s.deps, plan)).lines.join("\n");
+    const read = await componentStatusReport(s.deps, plan, { services: s.services });
+    const status = read.lines.join("\n");
     expect(status).toContain(`Running: sha256:${"a".repeat(12)}`);
     expect(status).toContain("A push deploys nothing by itself");
   });
@@ -160,7 +164,7 @@ describe("provision onto the user's own Swarm, from the repository to the stack 
     expect(back.message).toContain("on your own Docker Swarm");
     expect(back.message).not.toContain("not provisioned");
     expect(back.hint).toContain("git revert <commit>");
-    expect(back.hint).toContain("`opscrew provision`");
+    expect(back.hint).toContain("has built the image, then run `opscrew provision");
     const plan = await s.plan();
     for (const refuse of [
       () => requireServerTarget(plan, "beszel", "opscrew addon enable beszel"),
@@ -211,10 +215,10 @@ describe("provision onto the user's own Swarm, from the repository to the stack 
     app.update = "rollback_completed";
     const back = await stack();
     expect(back).toMatchObject({ status: "fail" });
-    expect(back?.detail).toContain(
+    expect(back?.message).toContain(
       "app runs sha256:bbbbbbbbbbbb, not the approved sha256:aaaaaaaaaaaa",
     );
-    expect(back?.detail).toContain("Swarm went back to the version before");
+    expect(back?.message).toContain("Swarm went back to the version before");
     expect(await drift()).toContain("app runs sha256:bbbbbbbbbbbb");
     // The right image, half-way: also not what was approved.
     app.image = approved;
