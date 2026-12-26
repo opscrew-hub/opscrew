@@ -14,6 +14,7 @@ import type { RuntimeContext } from "../runtime";
 import { linuxgsmInstallSeconds } from "../runtime/healthcheck";
 import { shellQuote } from "../runtime/services";
 import type { RenderedFile } from "../types";
+import { imageScanLines, SCAN_FROM_DOCKER } from "./image-scan";
 import {
   dockerBuildLines,
   GUARD_FUNCTIONS,
@@ -248,6 +249,21 @@ export function renderGitLabPipeline(plan: DeployPlan, ctx: RuntimeContext): Ren
   const sshMachine = selfHosted ? { tags: [tag] } : { image: IMAGES.alpine.ref };
   const registryLogin =
     'printf "%s\\n" "$CI_JOB_TOKEN" | docker login "$REGISTRY_HOST" -u "$CI_REGISTRY_USER" --password-stdin';
+  // With the image scan, a job that builds logs in to a folder of its own and logs out before the
+  // scan: on a runner machine, other jobs' logins stay as they are.
+  const scans = plan.security.imageScan;
+  const buildLogin = scans
+    ? [
+        'DOCKER_CONFIG="$(mktemp -d)"',
+        "export DOCKER_CONFIG",
+        'agent_logout() { docker logout "$REGISTRY_HOST" > /dev/null 2>&1 || true; rm -rf "$DOCKER_CONFIG"; }',
+        "trap agent_logout EXIT",
+        registryLogin,
+      ]
+    : [registryLogin];
+  const buildExit = scans ? "agent_logout" : undefined;
+  const scan = (image: string) =>
+    scans ? ["agent_logout", ...imageScanLines(image, SCAN_FROM_DOCKER)] : [];
   // On a runner of the user's own the job's `image` and `services` do nothing: its tools are the
   // machine's. GitLab picks any other runner, so the build checks its CPU first.
   const checkCpu = cpuCheck(
@@ -270,11 +286,12 @@ export function renderGitLabPipeline(plan: DeployPlan, ctx: RuntimeContext): Ren
       "set -eu",
       ...builderCheck,
       ...registrySetup(plan),
-      registryLogin,
-      ...dockerBuildLines(plan, commitTag, undefined, "$CI_COMMIT_SHA"),
+      ...buildLogin,
+      ...dockerBuildLines(plan, commitTag, buildExit, "$CI_COMMIT_SHA"),
       `docker push "${commitTag}"`,
       `DIGEST="$(docker inspect --format='{{index .RepoDigests 0}}' "${commitTag}")"`,
       'echo "APP_IMAGE=$DIGEST" > build.env',
+      ...scan('"$DIGEST"'),
     ],
     artifacts: {
       reports: { dotenv: "build.env" },
@@ -458,8 +475,8 @@ export function renderGitLabPipeline(plan: DeployPlan, ctx: RuntimeContext): Ren
         ...guardLines(plan, true),
         'safe_word CI_MERGE_REQUEST_IID "$CI_MERGE_REQUEST_IID"',
         'safe_word CI_COMMIT_SHA "$CI_COMMIT_SHA"',
-        registryLogin,
-        ...dockerBuildLines(plan, "${APP_IMAGE_BASE}:mr-$CI_MERGE_REQUEST_IID"),
+        ...buildLogin,
+        ...dockerBuildLines(plan, "${APP_IMAGE_BASE}:mr-$CI_MERGE_REQUEST_IID", buildExit),
         'docker push "${APP_IMAGE_BASE}:mr-$CI_MERGE_REQUEST_IID"',
         'PREVIEW_IMAGE="$(docker inspect --format=\'{{index .RepoDigests 0}}\' "${APP_IMAGE_BASE}:mr-$CI_MERGE_REQUEST_IID")"',
         'image_digest PREVIEW_IMAGE "$PREVIEW_IMAGE" "$APP_IMAGE_BASE"',
@@ -476,6 +493,7 @@ export function renderGitLabPipeline(plan: DeployPlan, ctx: RuntimeContext): Ren
           'printf \'PREVIEW_URL=%s\\nPREVIEW_STATE=%s\\n\' "$PREVIEW_URL" "$PREVIEW_STATE" > preview.env',
           `printf '{"url":"%s","state":"%s","mr":%s,"commit":"%s","app":"%s"}\\n' "$PREVIEW_URL" "$PREVIEW_STATE" "$CI_MERGE_REQUEST_IID" "$CI_COMMIT_SHA" "${app}" > opscrew-preview.json`,
         ].join("\n"),
+        ...scan('"$PREVIEW_IMAGE"'),
       ],
       artifacts: {
         reports: { dotenv: "preview.env" },

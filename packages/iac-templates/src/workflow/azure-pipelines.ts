@@ -11,6 +11,7 @@ import type { RenderedFile } from "../types";
 import { FORGE_REGISTRY_TOKEN_SECRET } from "./forgejo-gitea";
 import { gameAgentVariables } from "./game-agent";
 import { gitlabEnvironmentName } from "./gitlab";
+import { imageScanLines, SCAN_FROM_DOCKER } from "./image-scan";
 import {
   dockerBuildLines,
   GUARD_FUNCTIONS,
@@ -341,6 +342,25 @@ export function renderAzurePipeline(plan: DeployPlan, ctx: RuntimeContext): Rend
         {},
         ["APP_IMAGE"],
       ),
+      // The build step's login ended with it, so this step holds no registry token.
+      ...(plan.security.imageScan
+        ? [
+            scriptStep(
+              "scan",
+              "Scan the image (report only)",
+              [
+                "set -eu",
+                ...registrySetup,
+                ...imageScanLines(
+                  `"${commitTag}"`,
+                  SCAN_FROM_DOCKER,
+                  "##vso[task.logissue type=warning]",
+                ),
+              ],
+              {},
+            ),
+          ]
+        : []),
     ],
   };
 
