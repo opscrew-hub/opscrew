@@ -16,6 +16,7 @@ import {
   type ManagedCloudProject,
   managedCloudProject,
   withAppSecret,
+  writeManagedState,
 } from "../testing";
 import { runVerify } from "../verify";
 import { cloudOf } from "./index";
@@ -112,7 +113,11 @@ const COMMANDS: Record<
   },
   destroy: {
     runs: "runCloudDestroy",
-    run: ({ deps, plan, engine }, id) => cloudOf(id).destroy(deps, { plan, engine }),
+    run: async ({ deps, plan, engine }, id) => {
+      // Nothing is left: a state with resources that the engine doesn't show stops a destroy.
+      await writeManagedState(deps, plan, { resources: [] });
+      await cloudOf(id).destroy(deps, { plan, engine });
+    },
   },
 };
 
