@@ -418,7 +418,8 @@ export const MOVE_COPIED_NOTICE_NO_WEB =
 /**
  * Rewrites `APP_IMAGE` (and optional deploy UID/GID or `OPSCREW_PRIVATE_IPV4`) in `.env` using
  * the atomic delete-and-re-add pattern (`agent.ts:93`), preserving every other existing key in
- * `.env` (including `OPSCREW_DEPLOY_UID`, `OPSCREW_DEPLOY_GID`, and `OPSCREW_PRIVATE_IPV4`).
+ * `.env` (including `OPSCREW_DEPLOY_UID`, `OPSCREW_DEPLOY_GID`, and `OPSCREW_PRIVATE_IPV4`). A
+ * `.env` that can't be written whole stays as it was.
  */
 export function writeEnvKeepingExisting(
   options: { withIds?: boolean; withPrivateIpv4?: boolean } = {},
@@ -434,11 +435,11 @@ export function writeEnvKeepingExisting(
       : `printf 'APP_IMAGE=%s\\n' "$APP_IMAGE"`,
     ...(options.withPrivateIpv4
       ? [
-          `if [ -n "\${OPSCREW_PRIVATE_IPV4:-}" ]; then printf 'OPSCREW_PRIVATE_IPV4=%s\\n' "$OPSCREW_PRIVATE_IPV4"; else sed -n '/^OPSCREW_PRIVATE_IPV4=/p' .env 2> /dev/null || true; fi`,
+          `if [ -n "\${OPSCREW_PRIVATE_IPV4:-}" ]; then printf 'OPSCREW_PRIVATE_IPV4=%s\\n' "$OPSCREW_PRIVATE_IPV4"; elif [ -e .env ]; then sed -n '/^OPSCREW_PRIVATE_IPV4=/p' .env; fi`,
         ]
       : []),
   ];
-  return `{ ${emitLines.join("; ")}; sed '${dropPatterns}' .env 2> /dev/null || true; } > .env.tmp && mv -f .env.tmp .env`;
+  return `{ ${emitLines.join(" && ")} && { [ ! -e .env ] || sed '${dropPatterns}' .env; }; } > .env.tmp && mv -f .env.tmp .env`;
 }
 
 /**
