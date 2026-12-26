@@ -18,14 +18,15 @@ import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { afterAll, describe, expect, it } from "vitest";
 import { docker, hasImage } from "../__fixtures__/docker";
-import { testPlan } from "../__fixtures__/plans";
+import { testContext, testPlan } from "../__fixtures__/plans";
 import { EDGE_PROJECT } from "../edge";
 import { IMAGES } from "../pins";
-import { renderCompose } from "../runtime";
+import { renderCompose, renderEdgeSite, renderRuntimeFiles } from "../runtime";
+import { runtimeDir } from "../runtime-dir";
 import { withBuild } from "./__fixtures__/plans";
 import { fakeBin, runSh, skipReason } from "./__fixtures__/sh";
 import { storageVolumeFolders } from "./shared";
@@ -36,6 +37,7 @@ if (reason) console.warn(`[iac-templates] skipping the app.single test on Docker
 
 const RUN = randomBytes(3).toString("hex");
 const APP = `single${RUN}`;
+const TEST_EDGE_PROJECT = `opscrew-single-edge-${RUN}`;
 const IMAGE_V1 = `opscrew-single-v1-${RUN}:v1`;
 const IMAGE_V2 = `opscrew-single-v2-${RUN}:v2`;
 const IMAGE_BROKEN = `opscrew-single-bad-${RUN}:v3`;
@@ -152,22 +154,24 @@ function readVolumeFile(volume: string, file: string): string | undefined {
 }
 
 afterAll(() => {
-  for (const [kind, list] of [
-    ["rm", ["ps", "-aq"]],
-    ["volume", ["volume", "ls", "-q"]],
-    ["network", ["network", "ls", "-q"]],
-  ] as const) {
-    const ids = spawnSync(
-      "docker",
-      [...list, "--filter", `label=com.docker.compose.project=${APP}`],
-      { encoding: "utf8" },
-    )
-      .stdout.split("\n")
-      .map((s) => s.trim())
-      .filter(Boolean);
-    if (ids.length === 0) continue;
-    if (kind === "rm") spawnSync("docker", ["rm", "-f", "-v", ...ids], { stdio: "ignore" });
-    else spawnSync("docker", [kind, "rm", ...ids], { stdio: "ignore" });
+  for (const project of [APP, TEST_EDGE_PROJECT]) {
+    for (const [kind, list] of [
+      ["rm", ["ps", "-aq"]],
+      ["volume", ["volume", "ls", "-q"]],
+      ["network", ["network", "ls", "-q"]],
+    ] as const) {
+      const ids = spawnSync(
+        "docker",
+        [...list, "--filter", `label=com.docker.compose.project=${project}`],
+        { encoding: "utf8" },
+      )
+        .stdout.split("\n")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (ids.length === 0) continue;
+      if (kind === "rm") spawnSync("docker", ["rm", "-f", "-v", ...ids], { stdio: "ignore" });
+      else spawnSync("docker", [kind, "rm", ...ids], { stdio: "ignore" });
+    }
   }
   if (createdEdgeNetwork) {
     spawnSync("docker", ["network", "rm", EDGE_PROJECT], { stdio: "ignore" });
@@ -185,7 +189,7 @@ afterAll(() => {
 
 describe.skipIf(Boolean(reason))("app.single recreate and rollback on Docker (#623)", () => {
   it("never runs two web containers at once across two deploys and a failed deploy rollback", () => {
-    for (const base of [IMAGES.busybox.ref, IMAGES.kamalProxy.ref]) {
+    for (const base of [IMAGES.busybox.ref, IMAGES.kamalProxy.ref, IMAGES.caddy.ref]) {
       if (!hasImage(base)) {
         docker(["pull", "-q", base]);
         pulledBases.push(base);
@@ -208,7 +212,23 @@ describe.skipIf(Boolean(reason))("app.single recreate and rollback on Docker (#6
     mkdirSync(appDir, { recursive: true });
     mkdirSync(join(edgeDir, "sites"), { recursive: true });
     writeFileSync(join(appDir, "app.env"), "APP_MODE=single\n");
-    writeFileSync(join(appDir, "compose.yaml"), renderCompose(plan).content);
+    const prefix = `${runtimeDir(plan)}/`;
+    for (const file of [
+      renderCompose(plan),
+      ...renderRuntimeFiles(plan),
+      ...renderEdgeSite(plan, testContext()),
+    ]) {
+      const rel = file.path.startsWith(prefix) ? file.path.slice(prefix.length) : file.path;
+      const target = join(appDir, rel);
+      mkdirSync(dirname(target), { recursive: true });
+      // Drop host ports from edge/compose.yaml so the isolated test Caddy never clashes with
+      // ports 80/443 on the runner host.
+      const content =
+        rel === "edge/compose.yaml"
+          ? file.content.replace(/^ {4}ports:\n(?: {6}- .+\n)+/m, "")
+          : file.content;
+      writeFileSync(target, content);
+    }
 
     const realDocker = realDockerPath();
     fakeBin(workDir, {
@@ -216,6 +236,9 @@ describe.skipIf(Boolean(reason))("app.single recreate and rollback on Docker (#6
         "#!/bin/sh",
         'if [ "$1" = compose ] && [ "$2" = pull ]; then exit 0; fi',
         'if [ "$1" = logout ]; then exit 0; fi',
+        'if [ "$1" = compose ] && [ "$2" = -p ] && [ "$3" = opscrew-edge ]; then',
+        `  shift 3; exec "${realDocker}" compose -p ${TEST_EDGE_PROJECT} "$@"`,
+        "fi",
         `exec "${realDocker}" "$@"`,
       ].join("\n"),
       flock: "#!/bin/sh\nexit 0",
