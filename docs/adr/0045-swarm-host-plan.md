@@ -92,14 +92,23 @@ deploying and removing an app's Docker Swarm stack over SSH on an existing Swarm
 - **The deploy's number.** `OPSCREW_RUN` in the one-shot services is the highest one on the Swarm plus
   one. It is in the files, so in the hash, and Swarm runs a one-shot again on a new one. Before each
   step the read state must carry this deploy's number; another one stops the deploy.
+- **Two deploys at once** plan the same number, so the approval alone doesn't tell them apart. Right
+  after it, and again on the manager in each script that writes a file or deploys one, the highest
+  number on the Swarm must be the one this deploy expects: the one it planned from before its first
+  change, its own after it. Those scripts hold a lock on the app's folder, and the deploying one
+  checks the SHA-256 of the files it reads. Before a deploy's first change, a `release` that runs a
+  command stops it too: sending any stage would end that command halfway.
 - **Reads** (`swarmStackState`, `swarmTaskLogs`): the stack's services and tasks by name, with
   states, exit codes and `OPSCREW_RUN` only; and a finished task's last lines, redacted, when it
   failed.
-- **After a failure** the first stage is sent again: `release` is idle, without the owner's password,
-  and the app was never touched. `.opscrew/own-swarm.json` marks a deploy that hasn't come to its last
+- **After a failure** the first stage is sent again, also when sending the release stage itself failed:
+  `release` is idle, without the owner's password, and the app was never touched. When that fails too,
+  the error says what may still run. `.opscrew/own-swarm.json` marks a deploy that hasn't come to its last
   file, which `status` and `drift` name.
 - **Healthy, then "Deployed".** Provision waits until every service runs its present settings on
   every copy. When one doesn't, the deploy is recorded, since it is on the Swarm, and the command
   fails and says what Docker says.
+- **`rotate`, `stop`, `start` and `restart`** are refused before any change: they work on the Compose
+  project of a server, which a Swarm doesn't have. Each names the way that works.
 - **Rollback and promotion** are refused: both start from GitHub, which doesn't know what this Swarm
   runs. The way back is an earlier image through `opscrew provision`.

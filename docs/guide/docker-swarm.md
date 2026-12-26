@@ -123,12 +123,28 @@ What differs between the two kinds of Swarm:
 In your Portainer, the workflow learns how far the stack is from the app's site: the file
 `/.well-known/opscrew-version` has a second line with the deploy's number, the stage, and for a
 failure the service and its exit code. It never has a password or a line of output. That is why
-GitHub must reach the site for a release command. When it can't at the time of a deploy, the workflow
-stops before it changes anything. A plan with only one-time setups still deploys then, in one step:
-the setups run beside the new version, which may restart until they are done.
+GitHub must reach the site for a release command. What happens when it can't depends on how visitors
+reach the app:
 
-If a deploy is cut off between two stages, `npx opscrew drift` names the stage the stack rests in and
-what to run to go on.
+- **Behind your own reverse proxy**, the workflow looks first, and stops before it changes anything. A
+  plan with only one-time setups still deploys then, in one step: the setups run beside the new
+  version, which may restart until they are done, and which also starts when a setup fails. The
+  workflow says so in a notice. An app without a domain is always deployed that way. The approval of
+  `npx opscrew provision` says which of these your app gets.
+- **With Caddy or a Cloudflare Tunnel**, the site comes up with the stack, so the workflow writes the
+  first stage and waits. When GitHub never gets an answer, it stops after 20 minutes, says that it
+  couldn't read the site, and starts neither the release command nor the new version.
+
+If a deploy is cut off between two stages, `npx opscrew drift` says so. On your own Swarm it names what
+may be running (the data services, the release command or the new version) and what to run to go on. In
+your Portainer it says that the deploy branch holds a stage, and the next run of the workflow goes on
+from there.
+
+**Two deploys of one app at the same time.** In your Portainer, GitHub Actions runs them one after the
+other. On your own Swarm, when two `npx opscrew provision` deploy in stages, the first that changes
+something goes on. The other one stops, before it changes anything or before its next stage. Neither
+stops a release command of the other that is still running: OpsCrew says that it runs, and how to stop
+it when it hangs.
 
 **An app that is on a Swarm already** with one PostgreSQL login keeps it, and `npx opscrew provision`
 says how to [switch to two](databases.md#switching-an-existing-database). OpsCrew takes no snapshots
@@ -155,7 +171,8 @@ over SSH (`target.provider: own`, `target.swarm: true` in `opscrew/plan.yaml`):
    one-time setup, the approval covers [every stage](#migrations-and-one-time-setups).
 
 `npx opscrew provision` then waits until every service runs and passes its health check, at most 10
-minutes, before it says that the app is deployed. When one doesn't, it names the service and what
+minutes (plus the start period and the tries of a [health check of your
+own](apps-without-web.md)), before it says that the app is deployed. When one doesn't, it names the service and what
 Docker says of it.
 
 ### Moving between Docker Compose and your Swarm
@@ -252,6 +269,10 @@ managers), **your own Swarm over SSH supports multi-manager clusters (`managers 
 - `npx opscrew destroy` builds a hash-bound removal plan requiring `allowDestroy` and typing
   `opscrew-<app>`, runs `docker stack rm`, cleans up the stack files and `.opscrew/own-swarm.json`,
   and leaves your server, Swarm cluster, and named data volumes intact.
+- `npx opscrew stop`, `start`, `restart` and `rotate <service>` don't work on your own Swarm yet. They
+  stop before they change anything and say what to run instead: `docker service scale` or
+  `docker service update --force` on the manager, or `npx opscrew provision` for a secret you gave the
+  app yourself.
 
 ## Reading logs
 

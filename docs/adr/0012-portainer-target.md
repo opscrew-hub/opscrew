@@ -95,9 +95,19 @@ end here, with one exception below.
   included, so `stamp` keeps them in memory and takes only a run, a state, an exit code and an image
   out of them; a test looks for the owner's password in everything it writes, also when it can't
   read an answer.
-- **The owner's password** is in the stack's variables in Portainer, as before, and in one service:
-  `release`, while its command runs. After it, in the new version and after a failure, `release` is
-  an idle container without it.
+- **The owner's password** is in the stack's variables in Portainer, as before. In the Swarm, the
+  database's own service and its setup, `<service>-init`, hold it all the time, since they set it.
+  `release` gets it while its command runs; after it, in the new version and after a failure,
+  `release` is an idle container without it. Docker still keeps it for a while where only somebody
+  with the manager's Docker can read it: in the service's previous settings (`PreviousSpec`), until
+  the next update, and in the ended task, until Swarm drops it from its history. The app, its workers
+  and its cron never get it.
+- **Without a way for GitHub to the site** there are no stages to follow. Behind the user's own proxy
+  the job looks first. A plan with a release command then stops before any change. One with only
+  setups goes in one step, as does an app without a domain: the approval says so beforehand, and the
+  run in a notice.
+- **A run that is cut** can leave the running `release` on the branch. The next run never goes back to
+  that file as it is: it puts the idle `release` in it first, so an old migration doesn't run again.
 - **Failure.** The new version is never written to the branch. After a failed command the branch
   keeps the first stage, in which the app is as it was; after a failed setup it gets the file before
   back. Drift names a stack that rests between stages.
