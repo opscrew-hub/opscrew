@@ -1621,6 +1621,10 @@ gameServer:
 The image doesn't start without `SETUID`, `SETGID` and `DAC_OVERRIDE`. With `KILL` its entrypoint can
 end an update that hangs at its own time limit; without it, only Docker's stop does, after longer.
 
+The image's container stays up when its game never starts. To have a deploy fail then, and give an
+install the time it needs, set `app.healthCheck: { kind: linuxgsm }` (see
+[A game on LinuxGSM's image](apps-without-web.md#a-game-on-linuxgsms-image)).
+
 Its console commands go through the console relay (`console: linuxgsm`, see
 [How a console command reaches the game](#how-a-console-command-reaches-the-game)).
 

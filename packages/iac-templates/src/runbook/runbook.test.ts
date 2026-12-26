@@ -1,6 +1,6 @@
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
-import { testServices } from "../__fixtures__/plans";
+import { noWebPlan, testContext, testServices } from "../__fixtures__/plans";
 import type { EdgeProxy } from "../edge";
 import {
   cell,
@@ -329,6 +329,15 @@ describe("the runbook's shared rows", () => {
       "- The server's firewall accepts ports 80 and 443 only from Cloudflare's IP ranges (`target.sharedWeb` in";
     expect(renderRunbook(bot({ sharedWeb: "cloudflare" }), deployed).content).toContain(limited);
     expect(renderRunbook(bot({}), deployed).content).not.toContain("target.sharedWeb");
+  });
+
+  it("says what each check of an app without a web process sees (#650)", () => {
+    const runbook = (kind: "process" | "linuxgsm") =>
+      renderRunbook(noWebPlan({ builder: "own-dockerfile", healthCheck: { kind } }), testContext())
+        .content;
+    expect(runbook("process")).toContain("not whether the app inside works");
+    expect(runbook("linuxgsm")).toContain("| Health check | LinuxGSM's game runs");
+    expect(runbook("linuxgsm")).toContain("up to 30 minutes while LinuxGSM installs or updates it");
   });
 
   describe("the proxy, its certificates and the recovery copy", () => {

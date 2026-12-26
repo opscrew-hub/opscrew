@@ -69,6 +69,14 @@ export type HealthCheck = z.output<typeof HealthCheckSchema>;
 /** `deploy.healthTimeoutSeconds`, and `app.healthTimeoutSeconds` of `opscrew/declared.yaml` (#617). */
 export const HealthTimeoutSecondsSchema = z.int().min(60).max(900);
 
+/** Whether Docker runs a health check of the app without a web process (`command` or `linuxgsm`). */
+export function dockerChecksApp(plan: {
+  readonly app: { readonly healthCheck?: HealthCheck | undefined };
+}): boolean {
+  const kind = plan.app.healthCheck?.kind;
+  return kind === "command" || kind === "linuxgsm";
+}
+
 /** The web process's container port and HTTP health route. */
 export interface WebProcess {
   readonly port: number;

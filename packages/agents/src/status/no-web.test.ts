@@ -231,6 +231,18 @@ describe("status for an app without a web process (FR-6811)", () => {
     expect({ healthy, unhealthy, starting }).toMatchSnapshot();
   });
 
+  it("shows LinuxGSM's game's health as a command's (#650)", () => {
+    const plan = noWebPlan({ kind: "linuxgsm" });
+    const lines = componentStatusLines(
+      plan,
+      componentStatus(
+        plan,
+        serviceContainers("bot", [{ name: "bot-app-1", running: true, health: "unhealthy" }]),
+      ),
+    );
+    expect(lines.join("\n")).toContain("unhealthy");
+  });
+
   it("reads Docker health status from docker ps when healthCheck.kind = command", async () => {
     const deps = await createTestPhaseDeps();
     const plan = noWebPlan({ kind: "command", command: "python -m bot.health" });

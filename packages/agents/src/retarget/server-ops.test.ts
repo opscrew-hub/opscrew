@@ -1123,6 +1123,16 @@ describe("waitAppReady and isAppReady (FR-6812)", () => {
     expect(await isAppReady(exited, plan)).toBe(false);
   });
 
+  it("for kind=linuxgsm, wants the game up and gives an install its time (#650)", async () => {
+    const plan = noWebPlan({ kind: "linuxgsm" });
+    const installing = new FakeRemote("203.0.113.10", () => ok("running false 0 starting\n"));
+    expect(await isAppReady(installing, plan)).toBe(false);
+    const up = new FakeRemote("203.0.113.10", () => ok("running false 0 healthy\n"));
+    expect(await isAppReady(up, plan)).toBe(true);
+    expect(appReadyTimeoutMs(plan)).toBe(1_830_000);
+    expect(appReadyTimeoutMs(noWebPlan({ kind: "linuxgsm", installSeconds: 300 }))).toBe(330_000);
+  });
+
   it("for kind=command, waits until healthy and stable, and fails when unhealthy", async () => {
     const plan = noWebPlan({ kind: "command", command: "python -m bot.health" });
     let t = 0;
