@@ -6,12 +6,12 @@
  */
 import { posix } from "node:path";
 import { listText, OpsCrewError, sha256Hex } from "@opscrew/core";
+import { gitPlatformWording } from "@opscrew/git-platforms";
 import {
   DEPLOY_SECRETS,
   deploySecretName,
   deploySecretNamesFor,
   GAME_RCON_PASSWORD_SECRET,
-  gitlabEnvironmentName,
   isBuildValue,
   nativeRconVariable,
   providerBucket,
@@ -34,7 +34,11 @@ import { followsBranch, workflowBranch } from "../environments/branches";
 import { commandFlags } from "../environments/choice";
 import { ghcrReadCredential } from "../localhost/image";
 import type { GitHubSetup } from "../provision/credentials";
-import { type GitPlatformSetup, warnIfUnmaskedSecret } from "../provision/git-platform";
+import {
+  type GitPlatformSetup,
+  platformEnvironmentName,
+  warnIfUnmaskedSecret,
+} from "../provision/git-platform";
 import { requireNoMoveInProgress } from "../provision/guard";
 import { appSetUp, requireKnownValues, requireNewestValues } from "../provision/known-values";
 import {
@@ -673,10 +677,11 @@ export async function changeAppValues(
 }
 
 /**
- * Same as {@link changeAppValues} for non-GitHub git platforms (GitLab, Forgejo, Gitea; #126 C2):
+ * Same as {@link changeAppValues} for non-GitHub git platforms (#126 C2):
  * writes/deletes secrets directly through `setup.client` (GitLab masked, hidden, protected, raw
  * CI/CD variables after turning off pipeline variables; Forgejo/Gitea repository Actions secrets
- * API) instead of sealing them into GitHub's `report.json` `secrets[]`.
+ * API; Azure DevOps the environment's variable group, limited to its pipeline as provision does;
+ * Bitbucket secured variables of the deployment environment) instead of sealing them into GitHub's `report.json` `secrets[]`.
  */
 export async function changePlatformAppValues(
   deps: PhaseDeps,
@@ -731,7 +736,21 @@ export async function changePlatformAppValues(
   }
   const branch = workflowBranch(plan, setup.defaultBranch);
   const capability = await setup.client.environmentCapability(setup.remote, { branch });
-  const envScope = capability.available ? gitlabEnvironmentName(plan) : undefined;
+  const envScope = capability.available ? platformEnvironmentName(plan) : undefined;
+  const wording = gitPlatformWording(setup.platform);
+  // Where OpsCrew registers the pipeline (Azure DevOps): only it may use the secrets.
+  const pipeline =
+    setup.client.ensurePipeline === undefined || envScope === undefined
+      ? undefined
+      : { workflowFile: plan.cicd.workflowPath, environment: envScope, branch: plan.cicd.branch };
+  const access =
+    pipeline === undefined
+      ? undefined
+      : wording.pipelineAccess?.({ remote: setup.remote, ...pipeline });
+  const secretsNotice =
+    envScope === undefined
+      ? undefined
+      : wording.secretsNotice?.({ environment: envScope, branch: plan.cicd.branch });
   const setNames = [...names.set].sort();
   const stored = secrets.filter((secret) => secret.value !== undefined);
   const deleted = secrets.filter((secret) => secret.value === undefined);
@@ -750,6 +769,8 @@ export async function changePlatformAppValues(
       ...(deleted.length > 0
         ? ["Deleted (names only):", ...deleted.map((s) => `  ${s.name}`)]
         : []),
+      ...(stored.length > 0 && secretsNotice !== undefined ? [secretsNotice] : []),
+      ...(stored.length > 0 && access !== undefined ? [access] : []),
       ...(stored.length > 0 && setup.client.restrictPipelineVariables !== undefined
         ? [
             `Turns off pipeline variables in the project holding ${repository} before storing secrets.`,
@@ -779,7 +800,9 @@ export async function changePlatformAppValues(
   if (stored.length > 0 && setup.client.restrictPipelineVariables !== undefined) {
     await setup.client.restrictPipelineVariables(setup.remote);
   }
-  if (stored.length > 0 && envScope !== undefined) {
+  if (stored.length > 0 && pipeline !== undefined) {
+    await setup.client.ensurePipeline?.(setup.remote, pipeline);
+  } else if (stored.length > 0 && envScope !== undefined) {
     await setup.client.ensureEnvironment(setup.remote, envScope);
   }
   const branchProtected = capability.branchProtected;

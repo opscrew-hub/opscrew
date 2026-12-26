@@ -38,6 +38,7 @@ import {
   rotateCloudAppSecrets,
   rotateDataKey,
   rotateDevice,
+  rotatedKeyRepository,
   rotateEdgeOriginToken,
   rotateGrant,
   rotateLocalServices,
@@ -67,6 +68,7 @@ import {
   listText,
   OpsCrewError,
   toPosixRelative,
+  upperFirst,
   writeFileAtomic,
 } from "@opscrew/core";
 import {
@@ -641,17 +643,19 @@ async function rotate(
   if (request.kind === "recovery-key") {
     const keyOut = await keyOutFor(ctx, flags, flag);
     const git = await requireGitRepo(deps);
-    const github = await setupGitHub(deps, git, provision);
+    const repository = await rotatedKeyRepository(deps, git, plan, provision);
     const rotated = await publishRotatedKey(deps, {
       git,
-      github,
+      repository,
       plan,
       keyOut,
       ...(flags.backup === false ? { backup: null } : {}),
       ...(typeof flags.backup === "string" ? { backup: flags.backup } : {}),
     });
     ctx.stdout(`${rotated.message}\n`);
-    if (rotated.prUrl !== undefined) ctx.stdout(`Pull request: ${rotated.prUrl}\n`);
+    if (rotated.prUrl !== undefined) {
+      ctx.stdout(`${upperFirst(rotated.noun)}: ${rotated.prUrl}\n`);
+    }
     return;
   }
   refuseCloudRotation(plan, request.kind, [nameOf(request)], flag);

@@ -3,6 +3,7 @@ import {
   appBucketName,
   applyCommand,
   approveLaterHint,
+  asksSharedSecretsConsent,
   giveUpExtraServer,
   HOST_KEY_FINGERPRINT,
   isRemovalLiftRequest,
@@ -56,6 +57,7 @@ import {
   withAllowDowntime,
   withServerLost,
   withServerRepair,
+  withSharedSecretsConsent,
 } from "../approval";
 import type { CliContext } from "../context";
 import { createPhaseDeps, promptsOf, servicesOf } from "../deps";
@@ -404,6 +406,13 @@ function localhostHasNoDns(environment: ChosenEnvironment): OpsCrewError {
 }
 
 /**
+ * True for a `--confirm` value that is a repository's full name (`<workspace>/<repository>`), which
+ * no app, server, bucket or DNS record name can be: it only answers the consent to store secrets
+ * everyone who can push can read (`withSharedSecretsConsent`).
+ */
+const namesRepository = (value: string): boolean => value.includes("/");
+
+/**
  * In a script's `--confirm` run that lifts, then only plans: approves the delete protection lift
  * (`isRemovalLiftRequest`, whose servers provision checked against `names` before planning it), the
  * only infrastructure change such a run applies; every other request goes to `base`.
@@ -448,7 +457,7 @@ export async function runInfraCommand(
     command === "provision" &&
     !ctx.isInteractive &&
     flags.planOnly !== true &&
-    (flags.confirm ?? []).length > 0 &&
+    (flags.confirm ?? []).some((value) => !namesRepository(value)) &&
     (flags.approve ?? []).length === 0;
   const planOnly = flags.planOnly === true || liftRun;
   // A wrong `--confirm` name is its own error, not a missing `--yes`.
@@ -463,7 +472,9 @@ export async function runInfraCommand(
       const recipients = checkRecipients(flags);
       const publicImage = imageChoice(flags);
       const hostKey = flags.hostKey?.trim();
-      const confirms = (flags.confirm ?? []).map((value) => value.trim());
+      const given = (flags.confirm ?? []).map((value) => value.trim());
+      const repositories = given.filter(namesRepository);
+      const confirms = given.filter((value) => !namesRepository(value));
       const environment = await chooseEnvironment(ctx, flags, command);
       flag = environment.flag;
       const { paths } = createPhaseDeps(ctx, {
@@ -500,7 +511,11 @@ export async function runInfraCommand(
           confirms.length === 0 ? undefined : await appBucketName(paths, planInfo.plan);
         const controllerPhrase = `${planInfo.app}-${planInfo.env}`;
         // The app's name, an extra server name (`<app>-<server>`), or the controller standing-approval phrase (`<app>-<env>`).
-        const wrong = confirms.find(
+        // A repository's name answers only the consent for secrets, which other hosts don't ask.
+        const names = asksSharedSecretsConsent(planInfo.plan)
+          ? confirms
+          : [...confirms, ...repositories];
+        const wrong = names.find(
           (value) =>
             value !== planInfo.app &&
             value !== controllerPhrase &&
@@ -539,7 +554,8 @@ export async function runInfraCommand(
             ? removalLiftApproval(typedNames, confirms, ctx.stdout, clock)
             : typedNames;
           const repair = withServerRepair(ctx, { names: confirms, hashes }, lift, clock);
-          return withAllowDowntime(ctx, flags.allowDowntime, repair, clock);
+          const consent = withSharedSecretsConsent(ctx, repositories, repair, clock);
+          return withAllowDowntime(ctx, flags.allowDowntime, consent, clock);
         },
       });
       const result = await run(deps, {
@@ -1047,7 +1063,7 @@ export function register(program: Command, ctx: CliContext): void {
     .option("--yes", YES_DESCRIPTION)
     .option(
       "--confirm <name>",
-      "The app's name, to apply a plan that deletes or replaces resources without a prompt (for scripts; with --approve and that plan's hash); again for each extra server the plan deletes (<app>-<server>); for a plan that deletes the app's bucket on AWS or Google Cloud, the bucket's name instead; in a script without --approve, lifts the delete protection of the extra servers it names and only plans their deletion; with --approve, also approves restarting the app's new server when its first boot failed, or installing it again with --approve and the install's hash; with --finish-move, the moved service's name",
+      "The app's name, to apply a plan that deletes or replaces resources without a prompt (for scripts; with --approve and that plan's hash); again for each extra server the plan deletes (<app>-<server>); for a plan that deletes the app's bucket on AWS or Google Cloud, the bucket's name instead; in a script without --approve, lifts the delete protection of the extra servers it names and only plans their deletion; with --approve, also approves restarting the app's new server when its first boot failed, or installing it again with --approve and the install's hash; with --finish-move, the moved service's name; on Bitbucket, <workspace>/<repository> alone agrees to store secrets everyone who can push can read",
       collect,
     )
     .option(
