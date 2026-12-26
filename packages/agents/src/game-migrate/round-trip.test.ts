@@ -463,6 +463,9 @@ async function setupRoundTripWorld() {
   await mkdir(root, { recursive: true });
   await runGit(remoteDir, "init", "--bare", "-b", "main");
   await runGit(root, "init", "-b", "main");
+  await runGit(root, "config", "user.name", "OpsCrew Test");
+  await runGit(root, "config", "user.email", "test@opscrew.dev");
+  await runGit(root, "config", "commit.gpgsign", "false");
   await runGit(root, "remote", "add", "origin", remoteDir);
 
   await materializeFixture(join(EXAMPLES, "express-api"), root);
