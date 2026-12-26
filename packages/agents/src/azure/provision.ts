@@ -106,6 +106,12 @@ export interface RunAzureProvisionOptions extends AzurePluginOptions {
    * `--plan-only`) is applied instead of planning again.
    */
   readonly approveHashes?: readonly string[];
+  /**
+   * A move's new side (feature 104): the domain still leads to the old one, so the records that send
+   * visitors here come back as `heldDnsRecords` and only the ones that prove the domain are written.
+   * Azure binds the domain and makes its certificate only once it leads here: a later run does that.
+   */
+  readonly holdAddress?: boolean;
 }
 
 export interface AzureProvisionResult {
@@ -119,6 +125,8 @@ export interface AzureProvisionResult {
   readonly writtenSecretNames: readonly string[];
   /** The records the domain needs (verification, then the app's), as far as the outputs tell. */
   readonly dnsRecords: readonly ManagedDnsRecord[];
+  /** With `holdAddress`: the records that send visitors to the app here, for later. */
+  readonly heldDnsRecords?: readonly ManagedDnsRecord[];
   /** The Cloudflare records plan's hash while it waits for approval (`planOnly`). */
   readonly dnsPlanHash?: string;
   /** What a script passes to `--confirm` when this plan deletes the app's files. */
@@ -432,12 +440,14 @@ async function provision(
   /** Where the domain points: `static_ip` for an A record, else `app_fqdn`. */
   const addressOf = (outputs: Record<string, unknown>) =>
     byAddress ? outputs.static_ip : outputs.app_fqdn;
+  const hold = options.holdAddress === true ? { issuer: "digicert.com" } : undefined;
   const chosenBinding = target.components.compute?.config.customDomain === true;
   // Azure makes the certificate only for a domain that points at the app: the first plan of an app
   // that moves can't have it.
   let bound =
     bindable &&
     !moves &&
+    hold === undefined &&
     (chosenBinding || (zone !== undefined && (await verifiedEarlier(zone, domain))));
 
   const renderedFiles = new Set<string>();
@@ -642,7 +652,7 @@ async function provision(
 
     const deletes = planSummary.hasDestroy || deletesOldVersions(planSummary);
     const approvalTitle = `Apply Azure ${target.preset} plan for ${plan.app.name} (${target.region})`;
-    const approvalDetails = `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).${dropped?.text ?? ""}${binding ? "" : keptBucket.text}${lost === "" ? "" : ` ${lost}`}${dataTaskText(planSummary.changes)}${releaseTaskText(plan, planSummary)}${fileVersionsText(planSummary)}${databaseTlsText(target)}${binding ? "" : await managedValuesText(values, withCache(earlier), STORE)}`;
+    const approvalDetails = `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).${dropped?.text ?? ""}${binding ? "" : keptBucket.text}${lost === "" ? "" : ` ${lost}`}${dataTaskText(planSummary.changes)}${releaseTaskText(plan, planSummary)}${fileVersionsText(planSummary)}${databaseTlsText(target)}${options.holdAddress === false && bind ? ` ${domain} leads to this app already: visitors see an error in the place of the app until this is applied.` : ""}${binding ? "" : await managedValuesText(values, withCache(earlier), STORE)}`;
     const decision = await deps.approvals.request({
       kind: "iac-apply",
       title: approvalTitle,
@@ -728,6 +738,7 @@ async function provision(
     address: typeof address === "string" ? address : undefined,
     noAddress: `The Azure ${target.compute} setup has no address (the \`${byAddress ? "static_ip" : "app_fqdn"}\` output) for ${domain} to point at, so OpsCrew wrote no record for the domain itself: the domain does not reach the app yet.`,
     planOnly,
+    hold,
     // Without the zone OpsCrew can't tell a root domain, where a Container App needs an A record.
     ...(zone === undefined &&
     domain !== undefined &&
@@ -742,7 +753,7 @@ async function provision(
     dns.plan !== undefined &&
     dns.records.some((record) => record.type === "TXT") &&
     dns.records.some((record) => record.type === appType && record.name === domain);
-  if (bindable && !bound && !planOnly && verified) {
+  if (bindable && !bound && !planOnly && hold === undefined && verified) {
     deps.reporter.step(
       `Binding ${domain} to the Azure app with its managed certificate, now that its records are in DNS (a second infrastructure plan)`,
     );
@@ -774,6 +785,7 @@ async function provision(
     ...(applyResult === undefined ? {} : { applyResult }),
     writtenSecretNames,
     dnsRecords: dns.records,
+    ...(dns.held === undefined ? {} : { heldDnsRecords: dns.held }),
     ...(dns.pendingHash === undefined ? {} : { dnsPlanHash: dns.pendingHash }),
     domainBound: bound,
     ...(planOnly && last.dropped !== undefined ? { typedName: last.dropped.name } : {}),

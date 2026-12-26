@@ -44,6 +44,7 @@ import { settingsLeftOutText } from "./restore-mail-server";
 import {
   NOTHING_TAKEN,
   requireNoDeployOrMove,
+  requireNoRetarget,
   type SnapshotRun,
   snapshotRun,
   snapshotTarget,
@@ -450,6 +451,7 @@ export async function takeSnapshot(
   const run = await snapshotRun(deps, options.services);
   requireNoGameMigration(run.plan, `opscrew snapshot${run.flags}`, { flags: run.flags });
   if (run.plan.target.provider === "hosting") return takeHostingSnapshot(run, options);
+  requireNoRetarget(run, "take a snapshot");
   if (snapshotsAtCloud(run)) return takeCloudSnapshot(run, options);
   const skip = new Set(options.skip ?? []);
   const places = placesOf(run, skip);

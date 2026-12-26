@@ -239,7 +239,7 @@ function requireTakenPlan(
 }
 
 /** This computer is no side of a move (spec: `env remove`, then `env add`). */
-function thisComputerNoMove(): OpsCrewError {
+export function thisComputerNoMove(): OpsCrewError {
   return new OpsCrewError(
     "PHASE_PRECONDITION",
     "This computer runs a copy of the app for trying changes, not a deployment to move, so OpsCrew does not move an app to or from it. Nothing was changed.",
@@ -250,7 +250,7 @@ function thisComputerNoMove(): OpsCrewError {
 }
 
 /** A server at home is no side of a move yet (plan.md "14."). */
-function homeNoMove(): OpsCrewError {
+export function homeNoMove(): OpsCrewError {
   return new OpsCrewError(
     "PHASE_PRECONDITION",
     "retarget can't move an app to or from a server at home yet: destroy it there and provision the other target, or add an environment. Nothing was changed.",
@@ -261,7 +261,7 @@ function homeNoMove(): OpsCrewError {
  * A Docker Swarm in Portainer is no side of a move yet: a move deploys the standalone stack, with
  * no node its data stays on (FR-7514). Said before any change.
  */
-function swarmNoMove(plan: Pick<DeployPlan, "app">, side: "old" | "new"): OpsCrewError {
+export function swarmNoMove(plan: Pick<DeployPlan, "app">, side: "old" | "new"): OpsCrewError {
   return new OpsCrewError(
     "PHASE_PRECONDITION",
     `${side === "old" ? `${plan.app.name} runs on a Docker Swarm in your Portainer` : "The Portainer environment you picked is a Docker Swarm"}, and OpsCrew doesn't move an app to or from a Swarm yet. Nothing was changed.`,
@@ -290,12 +290,12 @@ export function siteServerNoMove(plan: Pick<DeployPlan, "app">): OpsCrewError {
   );
 }
 
-/** An app on AWS, Azure or Google Cloud stays there: no move to it or away from it. */
+/** The stop for an app that is on a managed cloud already. */
 export function cloudNoMove(provider: ManagedCloudProvider): OpsCrewError {
   const cloud = managedCloudName(provider);
   return new OpsCrewError(
     "PHASE_PRECONDITION",
-    `OpsCrew doesn't move an app to or away from ${cloud}: a move runs the app on a second server next to the old one and copies its data, and it can't do that on ${cloud}. Nothing was changed.`,
+    `OpsCrew doesn't move an app away from ${cloud} yet. Nothing was changed.`,
     {
       hint: "Copy the app's data out yourself, run `opscrew destroy`, then `opscrew interview`, `opscrew design` and `opscrew provision` for the new target, and put the data back there.",
     },
@@ -316,7 +316,7 @@ function addressOnly(side: string, why: string, hint: string): OpsCrewError {
 }
 
 /** Stops before any change when the old side serves the app other than at a public address. */
-function requireAddressedOldSide(plan: DeployPlan): void {
+export function requireAddressedOldSide(plan: DeployPlan): void {
   const from = plan.target;
   const words = `Your app on ${placeWords(from)}`;
   if (from.provider === "own" && from.access === "tunnel") {
@@ -359,7 +359,7 @@ function requireAddressedOldSide(plan: DeployPlan): void {
  * change the firewall, which a move never does. No other app runs there any more,
  * or the move had stopped on it (`requireNoOtherApps`).
  */
-function requireNoSharedFirewall(plan: DeployPlan, command: string, flags: string): void {
+export function requireNoSharedFirewall(plan: DeployPlan, command: string, flags: string): void {
   const { app, target, deployment } = plan;
   if (!isCloudTarget(target)) return;
   const provision = `\`opscrew provision${flags}\`, which changes the firewall. Then run \`${command}${flags}\` again.`;
@@ -546,7 +546,7 @@ async function builderFor(
  * `retarget.from.running`: the old app server's running cost items (those with `since`; the extra
  * servers' lines stay out, as those servers do not move), which `--finish` ends (031 US4).
  */
-function runningOf(plan: DeployPlan): Pick<Retarget["from"], "running"> {
+export function runningOf(plan: DeployPlan): Pick<Retarget["from"], "running"> {
   const app = (plan.servers ?? []).reduce(
     (cost, server) => withoutServerCost(cost, server.name),
     plan.cost,
@@ -1205,7 +1205,7 @@ function requireRoomForCopy(plan: DeployPlan, next: NewSide, data: readonly Move
  * the infrastructure state's outputs), the user's Portainer's stacks from its record. Stops with
  * {@link nothingLive}.
  */
-async function liveOldSide(
+export async function liveOldSide(
   deps: PhaseDeps,
   plan: DeployPlan,
   options: RetargetOptions,
@@ -1234,7 +1234,7 @@ async function liveOldSide(
  * Refuses a move of an app closed for maintenance (feature 107): the new side would let visitors in. A
  * server that doesn't answer here stops the move where it first needs that server.
  */
-async function requireOpenApp(
+export async function requireOpenApp(
   deps: PhaseDeps,
   plan: DeployPlan,
   options: RetargetOptions,
@@ -1254,6 +1254,7 @@ async function newTargetId(
 ): Promise<MoveTargetId> {
   if (options.to !== undefined) {
     if (isServerlessProvider(options.to)) throw siteServerNoMove(plan);
+    if (isManagedCloudProvider(options.to)) throw cloudNoMove(options.to);
     return options.to;
   }
   const { provider } = await requireRequirements(deps);
