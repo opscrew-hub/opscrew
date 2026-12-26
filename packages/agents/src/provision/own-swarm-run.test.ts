@@ -643,7 +643,8 @@ describe("provision onto the user's own Swarm, from the repository to the stack 
       s.manager.ends.set("release", { state: "running", exit: 0 });
       const error = (await s.provision().catch((e: unknown) => e)) as OpsCrewError;
       expect(error.message).toContain("didn't finish within 240 minutes, so it was stopped");
-      expect(s.deps.reporter.text()).toContain("It is stopped after 240 minutes.");
+      const asked = s.handler.requests.find(({ kind }) => kind === "host-apply")?.details ?? "";
+      expect(asked).toContain("It is stopped after 240 minutes.");
       expect(s.deps.reporter.text()).toContain("(at most 240 minutes)");
     });
 
