@@ -623,6 +623,9 @@ const OPENED = [
 /** The rights that name only `PUBLIC` and the two logins, which every server with them can give. */
 const OWN_RIGHTS = `^(GRANT|REVOKE) [A-Z, ]+ ON DATABASE ${DATABASE} (TO|FROM) (PUBLIC|${OWNER}|${RUNTIME})( WITH GRANT OPTION)?;$`;
 
+/** How a message names a setting whose name holds other characters than PostgreSQL's own. */
+const ODD_NAME = "one with an unusual name";
+
 /**
  * The rights, the settings and the connection limit out of what `pg_restore --create` writes for the
  * database. The runtime login may choose a setting's value, line breaks included, so only a
@@ -658,28 +661,13 @@ const DATABASE_PARTS = [
   `else if (/^ALTER ROLE /) { by = "other"; whose = "another login"; if (!sub(/^ALTER ROLE ([^" ]+|"([^"]|"")*") IN DATABASE ${DATABASE} SET /, "", rest)) rest = "" }`,
   "else next",
   `name = substr(rest, 1, index(rest, " TO ") - 1); gsub(/"/, "", name)`,
-  `if (name !~ /^[A-Za-z_][A-Za-z0-9_.$]*$/) name = "one with an unusual name"`,
+  `if (name !~ /^[A-Za-z_][A-Za-z0-9_.$]*$/) name = "${ODD_NAME}"`,
   `file = sprintf("%s/setting.%06d.%s", d, ++n, by); print name " (" whose ")" > (file ".name"); close(file ".name")`,
   `print >> file; if (quote == "") close(file) }' "$d/database-text"`,
 ].join("\n");
 
 /** How each message of a load about what it left out starts, before the service and what that is. */
 const LEFT_OUT = "OpsCrew left out of the database in PostgreSQL";
-
-/**
- * An extended regular expression for the whole of such a message: one line of plain characters, so a
- * line that quotes the app's data doesn't pass for one.
- */
-export const LOGINS_LOAD_NOTE = `^${LEFT_OUT} [A-Za-z0-9.-]+: [A-Za-z0-9 _.,()$-]+$`;
-
-/**
- * What a load that ended well left out ({@link LOGINS_LOAD_NOTE}), from its output: for the user, in
- * plain words, with a setting's name and never its value.
- */
-export function loginsLoadNotes(output: string): string[] {
-  const note = new RegExp(LOGINS_LOAD_NOTE);
-  return [...new Set(output.split(/\r?\n/).filter((line) => note.test(line)))];
-}
 
 /** Shown when the other logins' rights can't be given, such as in a drill's copy; names no login. */
 function otherRights(host: string): string {
@@ -699,6 +687,37 @@ function noLimit(host: string): string {
   return `${LEFT_OUT} ${host}: the connection limit of 0, which would keep the app out. The database has no limit now.`;
 }
 
+/** Shown for the settings that can't be given, each as {@link DATABASE_PARTS} names it. */
+function leftSettings(host: string, names: string): string {
+  return `${LEFT_OUT} ${host}: the settings ${names}. They belong to a login other than ${OWNER} and ${RUNTIME}, or PostgreSQL did not let these two make them. If the app needs them, make them again as the superuser.`;
+}
+
+/**
+ * An extended regular expression for the whole of any of the three messages, with only the service
+ * and the settings' names its own: a line that quotes the app's data doesn't pass for one.
+ */
+export const LOGINS_LOAD_NOTE = (() => {
+  const host = "[A-Za-z0-9.-]+";
+  const setting = `([A-Za-z_][A-Za-z0-9_.$]*|${ODD_NAME}) \\((every login|${OWNER}|${RUNTIME}|another login)\\)`;
+  const messages = [otherRights("<host>"), noLimit("<host>"), leftSettings("<host>", "<names>")];
+  const patterns = messages.map((message) =>
+    message
+      .replaceAll(".", "\\.")
+      .replace("<host>", host)
+      .replace("<names>", () => `${setting}(, ${setting})*`),
+  );
+  return `^(${patterns.join("|")})$`;
+})();
+
+/**
+ * What a load that ended well left out ({@link LOGINS_LOAD_NOTE}), from its output: for the user, in
+ * plain words, with a setting's name and never its value.
+ */
+export function loginsLoadNotes(output: string): string[] {
+  const note = new RegExp(LOGINS_LOAD_NOTE);
+  return [...new Set(output.split(/\r?\n/).filter((line) => note.test(line)))];
+}
+
 /**
  * The dump's settings on the database, each run alone by a login that may make it, never by the
  * superuser: PostgreSQL then refuses the settings only a superuser may make. The owner login logs in
@@ -707,7 +726,7 @@ function noLimit(host: string): string {
  * The sessions are on the `postgres` database, so no setting changes the session of the next one.
  */
 function giveSettings(host: string): string {
-  const said = `${LEFT_OUT} ${host}: the settings %s. They belong to a login other than ${OWNER} and ${RUNTIME}, or PostgreSQL did not let these two make them. If the app needs them, make them again as the superuser.\\n`;
+  const said = `${leftSettings(host, "%s")}\\n`;
   return [
     `( left=; for s in "$d"/setting.*.owner "$d"/setting.*.runtime "$d"/setting.*.other; do [ -e "$s" ] || continue;`,
     `case "$s" in *.other) false ;;`,
