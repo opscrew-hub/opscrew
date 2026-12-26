@@ -334,25 +334,26 @@ ${env}
             trap - EXIT
             trap '' INT TERM
             # What Azure was being asked ends first: a stop that got there after the start would win.
-            if [ -n "$asked" ]; then
-              kill -KILL -- "-$asked" 2>/dev/null || true
-              wait "$asked" 2>/dev/null || true
+            # $! is it from the moment it runs; a name of this script's would come a command later.
+            if [ "$asking" = true ] && [ -n "\${!:-}" ]; then
+              kill -KILL -- "-$!" 2>/dev/null || true
+              wait "$!" 2>/dev/null || true
             fi
             az webapp start --resource-group "$RG_NAME" --name "$WEBAPP_NAME" || true
             echo "::error title=The app may be down::$failed: Azure refused, or the run was cancelled, when it was to $doing. The app may be down until a deploy works. Revert the commit and push, or run this workflow again if you cancelled it."
             exit 1
           }
-          asked=""
+          asking=false
           trap undone EXIT INT TERM
           # In the background, so a cancelled run doesn't wait for Azure before the app is started, and
           # in a group of its own (set -m), so all of it can be ended: az starts another program.
           ask() {
+            asking=true
             set -m
             az "$@" &
-            asked=$!
             set +m
-            wait "$asked"
-            asked=""
+            wait "$!"
+            asking=false
           }
           if [ -z "$image" ]; then
             failed="No version ran before it, and the app wasn't started" doing="start the app"
