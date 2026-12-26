@@ -151,7 +151,7 @@ class StatefulFakeGameServer {
   readonly fromRuntime: GameMigrationRuntime;
   readonly toRuntime: GameMigrationRuntime;
   readonly appName: string;
-  readonly serverScript: string;
+  serverScript: string;
   readonly gameId: FixtureGameId;
 
   sourceRunning = true;
@@ -2483,6 +2483,7 @@ describe("a game whose files need a Steam login (#636)", () => {
       join(h.deps.paths.root, "Dockerfile"),
       "FROM gameservermanagers/gameserver:arma3\n",
     );
+    h.server.serverScript = "arma3server";
     return h;
   };
 
@@ -2513,8 +2514,7 @@ describe("a game whose files need a Steam login (#636)", () => {
       }),
     );
     const options = h.buildOptions();
-    const host = options.services?.host;
-    if (host === undefined) throw new Error("The harness has no host.");
+    const host = h.server.asHostApi();
     const sent: unknown[] = [];
     const result = await runGameMigration(h.deps, {
       ...options,
@@ -2523,7 +2523,7 @@ describe("a game whose files need a Steam login (#636)", () => {
         host: {
           ...host,
           apply: async (remote, plan, applyOptions) => {
-            if (Object.keys(applyOptions.secrets).length > 0) {
+            if (Object.keys(applyOptions.secrets ?? {}).length > 0) {
               sent.push([plan.steps.map((step) => step.id), applyOptions.secrets]);
             }
             return host.apply(remote, plan, applyOptions);

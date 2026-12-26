@@ -419,6 +419,11 @@ describe.skipIf(!GIT)("opscrew values", () => {
     expect(listed.ctx.output).toMatch(/^OPSCREW_GAME_STEAM_USER +yes +user +yes +—$/m);
     expect(listed.ctx.output).not.toContain(password);
 
+    // A script has nobody to type Steam's code: it gets the command for a terminal.
+    const guard = context(project);
+    expect(await run(guard.ctx, "game", "steam-guard")).not.toBe(0);
+    expect(guard.ctx.errors).toContain("Run `opscrew game steam-guard` in a terminal.");
+
     // Not with the app's own values, which go to GitHub: refused before a value is asked for.
     const prompts = new ScriptedPrompts([]);
     const flagged = context(project, { prompts });

@@ -190,8 +190,10 @@ describe.skipIf(!supported)("the Steam login on the server (Linux)", () => {
       return { ...result, exitCode: result.status ?? 1, timedOut: false };
     },
   };
-  const inspect = (value?: SteamLogin | "needed", script: string | undefined = "arma3server") =>
-    inspectLinuxGsm(remote, "arma", script, "root", undefined, undefined, value);
+  const inspect = (value?: SteamLogin | "needed") =>
+    inspectLinuxGsm(remote, "arma", "arma3server", "root", undefined, undefined, value);
+  /** As a removal looks, which no longer knows which game it was. */
+  const inspectAny = () => inspectLinuxGsm(remote, "arma", undefined, "root");
   const apply = (value: SteamLogin, current?: LinuxGsmFacts) => {
     const scripts = linuxGsmStepScripts(stepOf(current));
     return { scripts, result: run(scripts.apply, inputOf(value)) };
@@ -373,7 +375,7 @@ esac`,
   it("takes the login out when the game goes and its files stay", async () => {
     h.write(secretsFile, 'servername="mine"\n');
     expect(apply(login).result.status).toBe(0);
-    const current = await inspect(undefined, undefined);
+    const current = await inspectAny();
     expect(current.steamLogin).toBe("present");
     const [removal] = planLinuxGsm({
       app: "arma",
@@ -391,7 +393,7 @@ esac`,
     expect(h.read(`${home}/serverfiles/game`)).toBe("installed\n");
     expect(run(scripts.verify).status).toBe(0);
     expect(run(scripts.check).stdout).toContain("state=in-place");
-    expect((await inspect(undefined, undefined)).steamLogin).toBe("absent");
+    expect((await inspectAny()).steamLogin).toBe("absent");
   });
 
   describe("the Steam Guard step", () => {
