@@ -152,19 +152,18 @@ const MVDSV_ROW1_RE = /^([^\r\n]*?) +(-?\d+) +(-?\d+) +(\S{1,10}) ( \(s\))?$/;
 const MVDSV_ADDR_LINE_RE = /^([A-Za-z0-9._:[\]-]+) *$/;
 const MVDSV_IPV4_LINE_RE = /^\d{1,3}(?:\.\d{1,3}){3} *$/;
 
+/** Bare IPv6 address as iortcw's `NET_AdrToString` prints it (without brackets). */
+const BARE_IPV6_RE =
+  /^(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}(?:(?<=:)\d{1,3}(?:\.\d{1,3}){3})?(?:%[A-Za-z0-9._-]+)?$/;
+
+/** Every id / MVDSV `SV_Status_f` terminates with an empty line (`\n\n`); missing it means truncated UDP. */
+const TRAILING_BLANK_LINE_RE = /\r?\n\r?\n$/;
+
 function stateFromPing(ping: string): IdGameState {
   if (ping === "ZMBI" || ping === "ZMB") return "zombie";
   if (ping === "CNCT" || ping === "CON") return "connected";
   if (ping === "DEMO") return "demo";
   return "active";
-}
-
-function hasYellowDigit(text: string): boolean {
-  for (let i = 0; i < text.length; i += 1) {
-    const code = text.charCodeAt(i);
-    if (code >= 18 && code <= 27) return true;
-  }
-  return false;
 }
 
 function decodeYellowDigits(raw: string): number | undefined {
@@ -214,7 +213,7 @@ function parseTableRows(
       if (!name.endsWith("^7")) return { ok: false, code: "ambiguous" };
       name = name.slice(0, -2);
     }
-    if (suspiciousRowName(name, withColorReset)) return { ok: false, code: "ambiguous" };
+    if (suspiciousRowName(name)) return { ok: false, code: "ambiguous" };
     seen.add(playerId);
     players.push({ playerId, name: cleanText(name), rawName: name, state });
   }
@@ -222,6 +221,7 @@ function parseTableRows(
 }
 
 export function parseQ3FamilyStatus(answer: string, withColorReset: boolean): ParseIdPlayersResult {
+  if (!TRAILING_BLANK_LINE_RE.test(answer)) return { ok: false, code: "ambiguous" };
   const lines = splitLines(answer);
   if (
     lines === undefined ||
@@ -237,6 +237,7 @@ export function parseQ3FamilyStatus(answer: string, withColorReset: boolean): Pa
 
 /** Parses iortcw 1.51c (`rtcwserver`) `SV_Status_f` output. */
 export function parseIortcwStatus(answer: string): ParseIdPlayersResult {
+  if (!TRAILING_BLANK_LINE_RE.test(answer)) return { ok: false, code: "ambiguous" };
   const lines = splitLines(answer);
   if (
     lines === undefined ||
@@ -259,12 +260,12 @@ export function parseIortcwStatus(answer: string): ParseIdPlayersResult {
     const rawName = (match[4] ?? "").trimEnd();
     const addr = match[5] ?? "";
     if (
-      !ADDRESS_RE.test(addr) ||
+      (!ADDRESS_RE.test(addr) && !BARE_IPV6_RE.test(addr)) ||
       !Number.isSafeInteger(playerId) ||
       playerId < 0 ||
       playerId > 1023 ||
       seen.has(playerId) ||
-      suspiciousRowName(rawName, true)
+      suspiciousRowName(rawName)
     ) {
       return { ok: false, code: "ambiguous" };
     }
@@ -276,6 +277,7 @@ export function parseIortcwStatus(answer: string): ParseIdPlayersResult {
 
 /** Parses ET: Legacy v2.86.2 (`etlserver`) `SV_Status_f` output. */
 export function parseEtLegacyStatus(answer: string): ParseIdPlayersResult {
+  if (!TRAILING_BLANK_LINE_RE.test(answer)) return { ok: false, code: "ambiguous" };
   const lines = splitLines(answer);
   if (
     lines === undefined ||
@@ -304,6 +306,7 @@ export function parseEnemyTerritoryStatus(answer: string): ParseIdPlayersResult 
 }
 
 export function parseQuake2Status(answer: string): ParseIdPlayersResult {
+  if (!TRAILING_BLANK_LINE_RE.test(answer)) return { ok: false, code: "ambiguous" };
   const lines = splitLines(answer);
   if (
     lines === undefined ||
@@ -319,6 +322,7 @@ export function parseQuake2Status(answer: string): ParseIdPlayersResult {
 
 /** Parses MVDSV 1.11 (`qwserver`) `RD_PACKET` `SV_Status_f` output. */
 export function parseQuakeWorldStatus(answer: string): ParseIdPlayersResult {
+  if (!TRAILING_BLANK_LINE_RE.test(answer)) return { ok: false, code: "ambiguous" };
   const lines = splitLines(answer);
   if (
     lines === undefined ||
@@ -348,14 +352,7 @@ export function parseQuakeWorldStatus(answer: string): ParseIdPlayersResult {
     const rawName = (m[1] ?? "").trimEnd();
     const playerId = decodeYellowDigits(m[4] ?? "");
     const spectator = m[5] === " (s)";
-    if (
-      playerId === undefined ||
-      seen.has(playerId) ||
-      hasYellowDigit(rawName) ||
-      rawName === "CONNECTING" ||
-      rawName === "ZOMBIE" ||
-      suspiciousRowName(rawName, false)
-    ) {
+    if (playerId === undefined || seen.has(playerId) || suspiciousRowName(rawName)) {
       return { ok: false, code: "ambiguous" };
     }
     i += 1;
@@ -408,18 +405,20 @@ function parseFor(v: IdVariant, answer: string): ParseIdPlayersResult {
   return v === "quake2" ? parseQuake2Status(answer) : parseQuakeWorldStatus(answer);
 }
 
-/** Matches Quake III / iortcw `SV_SendServerCommand` console echo of `SV_DropClient(..., "was kicked")`. */
+/**
+ * Matches Quake III / iortcw `SV_SendServerCommand` console echo of `SV_DropClient(..., "was kicked")`.
+ * Dedicated servers also emit `ClientDisconnect: <slot>` (and game events such as a dropped flag)
+ * on additional lines inside the same RCON redirect, so any line matching the exact broadcast for
+ * the matched player counts and the follow-up `status` read confirms the kick.
+ */
 function isQ3BroadcastKick(variant: "quake3" | "rtcw", answer: string, rawName: string): boolean {
   const lines = splitLines(answer);
-  if (lines?.length !== 1) return false;
-  const line = lines[0] ?? "";
-  const exact = `broadcast: print "${rawName}^7 was kicked\\n"`;
-  if (line === exact) return true;
-  if (variant === "rtcw") {
-    const cleaned = rawName.replace(/\[lo[nf]\]/g, "");
-    return line === `broadcast: print "${cleaned}^7 was kicked\\n"`;
-  }
-  return false;
+  if (lines === undefined || lines.length === 0) return false;
+  const expected =
+    variant === "rtcw"
+      ? `broadcast: print "[lof]${rawName}^7 [lon]was kicked\\n"`
+      : `broadcast: print "${rawName}^7 was kicked\\n"`;
+  return lines.some((line) => line === expected);
 }
 
 function createIdDialect(variant: IdVariant, { adapter, redact }: RconDialectOptions): RconDialect {

@@ -166,24 +166,33 @@ describe("createCod4xDialect (T9121)", () => {
       { password: PASSWORD },
     );
     expect(kick).toMatchObject({ ok: true, receipt: "answered" });
+    expect(kick.identityId).toBeUndefined();
 
     const tempban = await dialect.run(
       "players.ban",
       { playerId: 0, playerName: "Alice", durationSeconds: 3600 },
       { password: PASSWORD },
     );
-    expect(tempban).toMatchObject({ ok: true, receipt: "answered" });
+    expect(tempban).toMatchObject({
+      ok: true,
+      receipt: "answered",
+      identityId: COD4X_STEAM3_ALICE,
+    });
 
     const permban = await dialect.run(
       "players.ban-permanent",
       { playerId: 0, playerName: "Alice" },
       { password: PASSWORD },
     );
-    expect(permban).toMatchObject({ ok: true, receipt: "answered" });
+    expect(permban).toMatchObject({
+      ok: true,
+      receipt: "answered",
+      identityId: COD4X_STEAM3_ALICE,
+    });
 
     const unban = await dialect.run(
       "bans.remove",
-      { identityId: COD4X_STEAM3_ALICE },
+      { identityId: permban.identityId as string },
       { password: PASSWORD },
     );
     expect(unban).toEqual({

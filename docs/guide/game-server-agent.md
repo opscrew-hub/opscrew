@@ -2232,7 +2232,7 @@ live server yet.**
 | `enemy-territory` | `quake` (UDP); `etlserver`, `wetserver` (bare metal only) | ET: Legacy v2.86.2 (`etlserver`) and id Software Wolfenstein: Enemy Territory 2.60b (`wetserver`) | Slot integer (`0..1023`) | `players.list` | No kick (moved to qagame) and no bans. Answers on the game's public UDP port. |
 | `quake2` | `quake` (UDP); `q2server` (bare metal only) | id Software Quake 2 3.20 (`q2-3.20`) | Slot integer (`0..1023`) | `players.list`, `players.kick` (`kick <num>`) | No bans in id's games. Answers on the game's public UDP port. |
 | `quakeworld` | `quakeworld` (UDP); `qwserver` (bare metal only) | MVDSV 1.11 (`qwserver-build`) | Userid integer (`0..2147483647`) | `players.list`, `players.kick` (`kick <userid>`) | No bans in id's games. Answers on the game's public UDP port. |
-| `cod4x` | `source` (TCP); Docker and `cod4server` | CoD4x 21.2 (`cod4x-21.2`, `hl2rcon.c` / `sv_cmds.c` / `sapi.c`) | Slot integer (`0..63`) | `players.list`, `players.kick` (`kick <slot>`), `players.ban` (60s–30d), `players.ban-permanent`, `bans.remove` (`unban [U:u:a]`) | No `bans.list` command in CoD4x. `bans.remove` takes only a full CoD4x Steam3 individual id (`[U:1:<accountid>]` or `[U:32..39:<accountid>]`), never a slot number. Refuses `sv_legacymode` as `ambiguous`. Tempban and permban pass the fixed word `Banned` as reason. Also takes the same password over UDP on the game's public port (refused on Bitbucket). |
+| `cod4x` | `source` (TCP); Docker and `cod4server` | CoD4x 21.2 (`cod4x-21.2`, `hl2rcon.c` / `sv_cmds.c` / `sapi.c`) | Slot integer (`0..63`) | `players.list`, `players.kick` (`kick <slot>`), `players.ban` (60s–30d), `players.ban-permanent`, `bans.remove` (`unban [U:u:a]`) | No `bans.list` command in CoD4x. Both `players.ban` and `players.ban-permanent` return the banned player's Steam3 id as `identityId` (`[U:1:<accountid>]` or `[U:32..39:<accountid>]`); keep it, because `bans.remove` requires that exact id (never a slot number). Refuses `sv_legacymode` as `ambiguous`. Tempban and permban pass the fixed word `Banned` as reason. Also takes the same password over UDP on the game's public port (refused on Bitbucket). |
 | `rust` | `webrcon` (TCP); `rustserver` (bare metal only) | Facepunch Rust dedicated server (`playerlist` WebRCON JSON docs) | SteamID64 (17-digit string) | `players.list` (`playerlist`) | Roster alone; other handlers await live transcripts. Drops `Address` and all other fields. |
 
 ### LinuxGSM's parsers that read RCON settings
@@ -2329,8 +2329,10 @@ RCON need neither.
 
 The controls are part of the bounds manifest. Adding, changing or removing one needs a new host
 plan that you approve by its hash, and the approval lists every control with its limits. A plan
-without `controls`, `rcon.protocol` and `rcon.dialect` keeps the agent, the manifest and the hash it
-had.
+without `controls` and without RCON, or a Docker plan with `console: rcon` alone, keeps the agent,
+the manifest and the hash it had. Every agent with `controls` (in Docker and on bare metal) and
+every bare-metal LinuxGSM game with `console: rcon` embeds the updated script (about 52 KB larger)
+and gets a new script — and on bare metal a new host-plan approval — on the next deploy.
 
 After `opscrew provision`, run the deploy: it brings the agent's new script in Docker, and the RCON
 password on bare metal.

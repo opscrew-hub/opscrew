@@ -1,5 +1,7 @@
+import { createSocket } from "node:dgram";
 import { fakeSecret } from "@opscrew/core/testing";
 import { describe, expect, it } from "vitest";
+import { DATAGRAM_LIMITS, runDatagramCommand } from "../../game-rcon-native/datagram";
 import {
   ET_STATUS_TWO,
   ETL_STATUS_EMPTY,
@@ -8,6 +10,7 @@ import {
   IORTCW_STATUS_AFTER_KICK,
   IORTCW_STATUS_AFTER_KICK_ZMB,
   IORTCW_STATUS_EMPTY,
+  IORTCW_STATUS_IPV6,
   IORTCW_STATUS_TWO,
   mvdsvYellowId,
   Q2_KICK_CONNECTING_BOB,
@@ -17,10 +20,8 @@ import {
   Q3_KICK_BROADCAST_ALICE,
   Q3_STATUS_AFTER_KICK,
   Q3_STATUS_AFTER_KICK_ZMBI,
+  Q3_STATUS_BAD_ADDR,
   Q3_STATUS_EMPTY,
-  Q3_STATUS_FORGED_COLOR,
-  Q3_STATUS_FORGED_ROW,
-  Q3_STATUS_FORGED_SEP,
   Q3_STATUS_SLOT_REUSED,
   Q3_STATUS_TWO,
   QW_KICK_CLIENT_ALICE,
@@ -31,6 +32,7 @@ import {
   TEST_IP_BOB,
   TEST_IP_REAL,
   TEST_IP_SERVER,
+  TEST_IPV6_BARE,
 } from "../__fixtures__/id-games/answers";
 import { createCommandSessionAdapter, type RconAdapter } from "../adapter";
 import type { RconResult } from "../receipt";
@@ -54,6 +56,7 @@ import {
 } from "./id-games";
 
 const PASSWORD = fakeSecret("generic-password", "id-dialect").replaceAll("-", "");
+const LOOPBACK = [127, 0, 0, 1].join(".");
 const redact = (text: string) =>
   text
     .replaceAll(PASSWORD, "[REDACTED]")
@@ -79,6 +82,7 @@ function assertNoAddressesLeak(value: unknown): void {
     TEST_IP_BOB,
     TEST_IP_REAL,
     TEST_IP_SERVER,
+    TEST_IPV6_BARE,
     "198.51.100.10",
     "203.0.113.5",
     "198.51.100.99",
@@ -111,6 +115,17 @@ describe("id Software & LinuxGSM engine status parsers (T9121)", () => {
       ],
     });
     assertNoAddressesLeak(rtcw);
+
+    // Re-review Finding 5: iortcw prints bare (unbracketed) IPv6 addresses.
+    const rtcwV6 = parseIortcwStatus(IORTCW_STATUS_IPV6);
+    expect(rtcwV6).toEqual({
+      ok: true,
+      players: [
+        { playerId: 1, name: "Alice", rawName: "Alice", state: "active" },
+        { playerId: 2, name: "Bob", rawName: "Bob", state: "connected" },
+      ],
+    });
+    assertNoAddressesLeak(rtcwV6);
 
     const wet = parseEnemyTerritoryStatus(ET_STATUS_TWO);
     expect(wet).toEqual({
@@ -156,22 +171,229 @@ describe("id Software & LinuxGSM engine status parsers (T9121)", () => {
     assertNoAddressesLeak(qw);
   });
 
-  it("fails closed as ambiguous on forged names imitating rows, separators, or colour codes", () => {
-    for (const bad of [Q3_STATUS_FORGED_COLOR, Q3_STATUS_FORGED_ROW, Q3_STATUS_FORGED_SEP]) {
-      expect(parseQ3FamilyStatus(bad, true), bad).toEqual({ ok: false, code: "ambiguous" });
-    }
+  it("accepts ordinary names with ^7 colour codes, coloured digits, and CONNECTING/ZOMBIE alongside other players (Re-review Finding 2)", () => {
+    // Quake III: ^1Al^7ice with trailing ^7 stripped only at the end.
+    const q3 = parseQ3FamilyStatus(
+      [
+        "map: q3dm17",
+        "num score ping name            lastmsg address               qport rate",
+        "--- ----- ---- --------------- ------- --------------------- ----- -----",
+        `  0    12   25 ^1Al^7ice^7          50 ${TEST_IP_ALICE}    12345 25000`,
+        `  3     0   20 Bob^7                50 ${TEST_IP_BOB}    54321 25000`,
+        "",
+        "",
+      ].join("\n"),
+      true,
+    );
+    expect(q3).toEqual({
+      ok: true,
+      players: [
+        { playerId: 0, name: "^1Al^7ice", rawName: "^1Al^7ice", state: "active" },
+        { playerId: 3, name: "Bob", rawName: "Bob", state: "active" },
+      ],
+    });
+
+    // iortcw: ^1Al^7ice alongside Bob.
+    const rtcw = parseIortcwStatus(
+      [
+        "map: mp_beach",
+        "cl score ping name            address                                 rate ",
+        "-- ----- ---- --------------- --------------------------------------- -----",
+        ` 1     4   30 ^1Al^7ice       ^7${TEST_IP_ALICE}                    25000`,
+        ` 2     0 CON Bob             ^7${TEST_IP_BOB}                      25000`,
+        "",
+        "",
+      ].join("\n"),
+    );
+    expect(rtcw).toEqual({
+      ok: true,
+      players: [
+        { playerId: 1, name: "^1Al^7ice", rawName: "^1Al^7ice", state: "active" },
+        { playerId: 2, name: "Bob", rawName: "Bob", state: "connected" },
+      ],
+    });
+
+    // ET: Legacy: ^1Al^7ice^7 alongside Bob^7.
+    const etl = parseEtLegacyStatus(
+      [
+        "cpu server utilization: 3 %",
+        "avg response time     : 2 ms",
+        "server time           : 120000",
+        "internal time         : 450000",
+        "map                   : oasis",
+        "",
+        "num score ping name                                lastmsg address               qport rate  lastConnectTime",
+        "--- ----- ---- ----------------------------------- ------- --------------------- ----- ----- ---------------",
+        `  0    10   22 ^1Al^7ice^7                              40 ${TEST_IP_ALICE}   23456 25000 110000`,
+        `  4     7 DEMO Bob^7                                    60 ${TEST_IP_BOB}     34567 25000 95000`,
+        "",
+        "",
+      ].join("\n"),
+    );
+    expect(etl).toEqual({
+      ok: true,
+      players: [
+        { playerId: 0, name: "^1Al^7ice", rawName: "^1Al^7ice", state: "active" },
+        { playerId: 4, name: "Bob", rawName: "Bob", state: "demo" },
+      ],
+    });
+
+    // QuakeWorld: coloured digits in a name, CONNECTING, and ZOMBIE players alongside Alice.
+    const yellowName = `Pro${mvdsvYellowId(1337)}`;
+    const qw = parseQuakeWorldStatus(
+      [
+        `net address                 : ${TEST_IP_SERVER}`,
+        "cpu utilization (overall)   :   5%",
+        "cpu utilization (recording) :   1%",
+        "avg response time           : 2 ms",
+        "packets/frame               :  2.50 (20)",
+        "name               ping frags   id",
+        "  address",
+        "  real ip",
+        "------------------ ---- ----- ------",
+        `${yellowName}            22    15   ${mvdsvYellowId(1001)} `,
+        `${"198.51.100.10".padEnd(36, " ")}`,
+        `CONNECTING           30     2   ${mvdsvYellowId(1002)} `,
+        `${"203.0.113.5".padEnd(36, " ")}`,
+        `ZOMBIE               40     0   ${mvdsvYellowId(1003)} `,
+        `${"203.0.113.6".padEnd(36, " ")}`,
+        "ZOMBIE",
+        `Alice                18    10   ${mvdsvYellowId(1004)} `,
+        `${"203.0.113.7".padEnd(36, " ")}`,
+        "",
+        "",
+      ].join("\n"),
+    );
+    expect(qw).toEqual({
+      ok: true,
+      players: [
+        {
+          playerId: 1001,
+          name: "Pro\uFFFD\uFFFD\uFFFD\uFFFD",
+          rawName: yellowName,
+          state: "active",
+          spectator: false,
+        },
+        {
+          playerId: 1002,
+          name: "CONNECTING",
+          rawName: "CONNECTING",
+          state: "active",
+          spectator: false,
+        },
+        { playerId: 1003, name: "ZOMBIE", rawName: "ZOMBIE", state: "zombie", spectator: false },
+        { playerId: 1004, name: "Alice", rawName: "Alice", state: "active", spectator: false },
+      ],
+    });
+  });
+
+  it("fails closed as ambiguous when truncated at a row boundary without the trailing blank line (Re-review Finding 4)", () => {
+    // Strip the final blank line (`\n\n` -> `\n`) simulating a lost last UDP packet cut cleanly at a row end.
+    const dropBlankLine = (s: string) => s.replace(/\n\n$/, "\n");
+    expect(parseQ3FamilyStatus(dropBlankLine(Q3_STATUS_TWO), true)).toEqual({
+      ok: false,
+      code: "ambiguous",
+    });
+    expect(parseIortcwStatus(dropBlankLine(IORTCW_STATUS_TWO))).toEqual({
+      ok: false,
+      code: "ambiguous",
+    });
+    expect(parseEnemyTerritoryStatus(dropBlankLine(ET_STATUS_TWO))).toEqual({
+      ok: false,
+      code: "ambiguous",
+    });
+    expect(parseEtLegacyStatus(dropBlankLine(ETL_STATUS_TWO))).toEqual({
+      ok: false,
+      code: "ambiguous",
+    });
+    expect(parseQuake2Status(dropBlankLine(Q2_STATUS_TWO))).toEqual({
+      ok: false,
+      code: "ambiguous",
+    });
+    expect(parseQuakeWorldStatus(dropBlankLine(QW_STATUS_TWO))).toEqual({
+      ok: false,
+      code: "ambiguous",
+    });
+  });
+
+  it("fails closed as ambiguous on bad addresses, missing Q3 ^7 reset, wrong table format, or missing MVDSV address line", () => {
+    expect(parseQ3FamilyStatus(Q3_STATUS_BAD_ADDR, true)).toEqual({ ok: false, code: "ambiguous" });
     // Quake III rejects rows missing the trailing ^7 colour reset; iortcw rejects id Q3 table.
     expect(parseQ3FamilyStatus(ET_STATUS_TWO, true)).toEqual({ ok: false, code: "ambiguous" });
     expect(parseIortcwStatus(ET_STATUS_TWO)).toEqual({ ok: false, code: "ambiguous" });
     // MVDSV rejects a player block missing its required address line.
     expect(
       parseQuakeWorldStatus(
-        `${QW_STATUS_EMPTY}Alice                22    15   ${mvdsvYellowId(1001)} \n`,
+        `${QW_STATUS_EMPTY.slice(0, -1)}Alice                22    15   ${mvdsvYellowId(1001)} \n\n`,
       ),
     ).toEqual({
       ok: false,
       code: "ambiguous",
     });
+  });
+
+  it("prevents a QuakeWorld name containing 0x8a bytes from forging an extra Admin row (Re-review Finding 3)", async () => {
+    // Build a raw MVDSV UDP packet where a player's name contains 0x8a (0x0a | 0x80) trying to
+    // inject a fake address line + a fake `Admin` player row with id 9999.
+    const header = [
+      `net address                 : ${TEST_IP_SERVER}`,
+      "cpu utilization (overall)   :   5%",
+      "cpu utilization (recording) :   1%",
+      "avg response time           : 2 ms",
+      "packets/frame               :  2.50 (20)",
+      "name               ping frags   id",
+      "  address",
+      "  real ip",
+      "------------------ ---- ----- ------",
+      "",
+    ].join("\n");
+    const forgedPayload = Buffer.concat([
+      Buffer.from("n", "latin1"),
+      Buffer.from(header, "latin1"),
+      Buffer.from("Evil", "latin1"),
+      Buffer.from([0x8a]),
+      Buffer.from("198.51.100.10", "latin1"),
+      Buffer.from([0x8a]),
+      Buffer.from(
+        `Admin                10     0   ${mvdsvYellowId(9999)}   22    15   ${mvdsvYellowId(1001)} \n`,
+        "latin1",
+      ),
+      Buffer.from(`${"198.51.100.10".padEnd(36, " ")}\n\n`, "latin1"),
+    ]);
+
+    const udp = createSocket("udp4");
+    udp.on("message", (_msg, rinfo) => {
+      udp.send(
+        Buffer.concat([Buffer.from([255, 255, 255, 255]), forgedPayload]),
+        rinfo.port,
+        rinfo.address,
+      );
+    });
+    await new Promise<void>((resolve) => udp.bind(0, LOOPBACK, resolve));
+    try {
+      const result = await runDatagramCommand(
+        "quakeworld",
+        {
+          createSocket,
+          host: LOOPBACK,
+          port: udp.address().port,
+          now: () => Date.UTC(2026, 11, 26, 12, 0, 0),
+          limits: { ...DATAGRAM_LIMITS, loginMs: 400, answerMs: 400, quietMs: 100 },
+        },
+        "status",
+        PASSWORD,
+      );
+      expect(result.receipt).toBe("answered");
+      const parsed = parseQuakeWorldStatus(result.answer ?? "");
+      if (parsed.ok) {
+        // Never lists the forged `Admin` id 9999 as a separate player row.
+        expect(parsed.players.map((p) => p.playerId)).toEqual([1001]);
+      } else {
+        expect(parsed).toEqual({ ok: false, code: "ambiguous" });
+      }
+    } finally {
+      await new Promise<void>((resolve) => udp.close(() => resolve()));
+    }
   });
 });
 
@@ -196,8 +418,8 @@ describe("id Software & LinuxGSM engine RCON dialects (T9121)", () => {
     expect(Object.keys(ENEMY_TERRITORY_DIALECT.handlers)).toEqual(["players.list"]);
   });
 
-  it("Quake III and iortcw accept echoed kick broadcast and confirm when slot becomes ZMBI/ZMB, gone, or reused (Findings 2 & 3)", async () => {
-    // Quake III: echoed broadcast + ZMBI row in second status counts as kicked.
+  it("Quake III and iortcw accept multi-line echoed kick broadcast (with ClientDisconnect) and confirm when slot becomes ZMBI/ZMB, gone, or reused (Re-review Finding 1)", async () => {
+    // Quake III: real multi-line echoed broadcast + ClientDisconnect + ZMBI row counts as kicked.
     const q3Zmbi = fakeAdapter("quake", (cmd, idx) => {
       if (cmd === "status" && idx === 0) return { receipt: "answered", answer: Q3_STATUS_TWO };
       if (cmd === "clientkick 0") return { receipt: "answered", answer: Q3_KICK_BROADCAST_ALICE };
@@ -216,10 +438,34 @@ describe("id Software & LinuxGSM engine RCON dialects (T9121)", () => {
     expect(q3Zmbi.commands.join("\n")).not.toContain("Alice");
     assertNoAddressesLeak(q3Res);
 
+    // Quake III: extra game broadcast (e.g. dropped flag) alongside kick broadcast + ClientDisconnect.
+    const q3FlagDrop = fakeAdapter("quake", (cmd, idx) => {
+      if (cmd === "status" && idx === 0) return { receipt: "answered", answer: Q3_STATUS_TWO };
+      if (cmd === "clientkick 0") {
+        return {
+          receipt: "answered",
+          answer: `${Q3_KICK_BROADCAST_ALICE}broadcast: print "Alice^7 dropped the Red Flag!\\n"\n`,
+        };
+      }
+      return { receipt: "answered", answer: Q3_STATUS_AFTER_KICK };
+    });
+    expect(
+      (
+        await createQuake3Dialect({ adapter: q3FlagDrop.adapter, redact }).run(
+          "players.kick",
+          { playerId: 0, playerName: "Alice" },
+          { password: PASSWORD },
+        )
+      ).ok,
+    ).toBe(true);
+
     // Quake III: echoed broadcast for another name fails closed as ambiguous without a second status.
     const q3WrongBroadcast = fakeAdapter("quake", (cmd) => {
       if (cmd === "status") return { receipt: "answered", answer: Q3_STATUS_TWO };
-      return { receipt: "answered", answer: 'broadcast: print "Bob^7 was kicked\\n"\n' };
+      return {
+        receipt: "answered",
+        answer: 'broadcast: print "Bob^7 was kicked\\n"\nClientDisconnect: 3\n',
+      };
     });
     expect(
       await createQuake3Dialect({ adapter: q3WrongBroadcast.adapter, redact }).run(
@@ -244,7 +490,7 @@ describe("id Software & LinuxGSM engine RCON dialects (T9121)", () => {
       ),
     ).toMatchObject({ ok: false, receipt: "answered", code: "player-gone" });
 
-    // iortcw: echoed broadcast + ZMB row counts as kicked, and slot gone also counts as kicked.
+    // iortcw: real `[lof]<name>^7 [lon]was kicked\n` + ClientDisconnect + ZMB/gone counts as kicked.
     for (const afterStatus of [IORTCW_STATUS_AFTER_KICK_ZMB, IORTCW_STATUS_AFTER_KICK]) {
       const rtcwRun = fakeAdapter("quake", (cmd, idx) => {
         if (cmd === "status" && idx === 0)
@@ -402,6 +648,7 @@ describe("id Software & LinuxGSM engine RCON dialects (T9121)", () => {
   });
 
   it("handles players named key: x and key=1 in every id/LinuxGSM dialect and treats truncated answers as ambiguous (Findings 9 & 10)", async () => {
+    const withRows = (empty: string, rows: string) => `${empty.slice(0, -1)}${rows}\n`;
     const cases: Array<[string, () => ReturnType<typeof createQuake3Dialect>, string]> = [
       [
         "quake3",
@@ -409,7 +656,10 @@ describe("id Software & LinuxGSM engine RCON dialects (T9121)", () => {
           createQuake3Dialect({
             adapter: fakeAdapter("quake", () => ({
               receipt: "answered",
-              answer: `${Q3_STATUS_EMPTY}  0     0   25 key: x^7             50 ${TEST_IP_ALICE}    12345 25000\n  1     0   25 key=1^7              50 ${TEST_IP_BOB}    54321 25000\n`,
+              answer: withRows(
+                Q3_STATUS_EMPTY,
+                `  0     0   25 key: x^7             50 ${TEST_IP_ALICE}    12345 25000\n  1     0   25 key=1^7              50 ${TEST_IP_BOB}    54321 25000\n`,
+              ),
             })).adapter,
             redact,
           }),
@@ -421,7 +671,10 @@ describe("id Software & LinuxGSM engine RCON dialects (T9121)", () => {
           createRtcwDialect({
             adapter: fakeAdapter("quake", () => ({
               receipt: "answered",
-              answer: `${IORTCW_STATUS_EMPTY} 0     0   25 key: x          ^7${TEST_IP_ALICE}                    25000\n 1     0   25 key=1           ^7${TEST_IP_BOB}                      25000\n`,
+              answer: withRows(
+                IORTCW_STATUS_EMPTY,
+                ` 0     0   25 key: x          ^7${TEST_IP_ALICE}                    25000\n 1     0   25 key=1           ^7${TEST_IP_BOB}                      25000\n`,
+              ),
             })).adapter,
             redact,
           }),
@@ -440,6 +693,7 @@ describe("id Software & LinuxGSM engine RCON dialects (T9121)", () => {
                 `  0     0   25 key: x               40 ${TEST_IP_ALICE}    23456 25000`,
                 `  1     0   25 key=1                60 ${TEST_IP_BOB}    34567 25000`,
                 "",
+                "",
               ].join("\n"),
             })).adapter,
             redact,
@@ -452,7 +706,10 @@ describe("id Software & LinuxGSM engine RCON dialects (T9121)", () => {
           createEnemyTerritoryDialect({
             adapter: fakeAdapter("quake", () => ({
               receipt: "answered",
-              answer: `${ETL_STATUS_EMPTY}  0     0   25 key: x^7                                 40 ${TEST_IP_ALICE}  23456 25000 12000\n  1     0   25 key=1^7                                  60 ${TEST_IP_BOB}    34567 25000 12000\n`,
+              answer: withRows(
+                ETL_STATUS_EMPTY,
+                `  0     0   25 key: x^7                                 40 ${TEST_IP_ALICE}  23456 25000 12000\n  1     0   25 key=1^7                                  60 ${TEST_IP_BOB}    34567 25000 12000\n`,
+              ),
             })).adapter,
             redact,
           }),
@@ -464,7 +721,10 @@ describe("id Software & LinuxGSM engine RCON dialects (T9121)", () => {
           createQuake2Dialect({
             adapter: fakeAdapter("quake", () => ({
               receipt: "answered",
-              answer: `${Q2_STATUS_EMPTY}  0     0   25 key: x               30 ${TEST_IP_ALICE}     1111\n  1     0   25 key=1                30 ${TEST_IP_BOB}     2222\n`,
+              answer: withRows(
+                Q2_STATUS_EMPTY,
+                `  0     0   25 key: x               30 ${TEST_IP_ALICE}     1111\n  1     0   25 key=1                30 ${TEST_IP_BOB}     2222\n`,
+              ),
             })).adapter,
             redact,
           }),
@@ -476,7 +736,10 @@ describe("id Software & LinuxGSM engine RCON dialects (T9121)", () => {
           createQuakeWorldDialect({
             adapter: fakeAdapter("quakeworld", () => ({
               receipt: "answered",
-              answer: `${QW_STATUS_EMPTY}key: x               22    15   ${mvdsvYellowId(1001)} \n198.51.100.10                       \nkey=1                22    15   ${mvdsvYellowId(1002)} \n203.0.113.5                         \n`,
+              answer: withRows(
+                QW_STATUS_EMPTY,
+                `key: x               22    15   ${mvdsvYellowId(1001)} \n198.51.100.10                       \nkey=1                22    15   ${mvdsvYellowId(1002)} \n203.0.113.5                         \n`,
+              ),
             })).adapter,
             redact,
           }),
@@ -512,7 +775,7 @@ describe("id Software & LinuxGSM engine RCON dialects (T9121)", () => {
   it("never leaks player IP addresses even when status parsing fails as ambiguous", async () => {
     const { adapter } = fakeAdapter("quake", () => ({
       receipt: "answered",
-      answer: Q3_STATUS_FORGED_ROW,
+      answer: Q3_STATUS_BAD_ADDR,
     }));
     const q3 = createQuake3Dialect({ adapter, redact });
     const reply = await q3.run("players.list", {}, { password: PASSWORD });
@@ -529,6 +792,7 @@ describe("id Software & LinuxGSM engine RCON dialects (T9121)", () => {
       `  0     0   25 \u202EAlice\u2066^7      50 ${TEST_IP_ALICE}    12345 25000`,
       `  1     0   25 ^7                 50 ${TEST_IP_BOB}    54321 25000`,
       `  2     0   25 ${longName}^7      50 ${TEST_IP_ALICE}    11111 25000`,
+      "",
       "",
     ].join("\n");
     const { adapter, commands } = fakeAdapter("quake", (cmd) => {
@@ -558,7 +822,10 @@ describe("id Software & LinuxGSM engine RCON dialects (T9121)", () => {
     const emptyRun = fakeAdapter("quake", (cmd, idx) => {
       if (cmd === "status" && idx === 0) return { receipt: "answered", answer: status };
       if (cmd === "clientkick 1") {
-        return { receipt: "answered", answer: 'broadcast: print "^7 was kicked\\n"\n' };
+        return {
+          receipt: "answered",
+          answer: 'broadcast: print "^7 was kicked\\n"\nClientDisconnect: 1\n',
+        };
       }
       return { receipt: "answered", answer: Q3_STATUS_EMPTY };
     });

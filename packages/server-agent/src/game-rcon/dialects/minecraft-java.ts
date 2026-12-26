@@ -1,5 +1,5 @@
 /**
- * Minecraft Java RCON dialect (T9120, #634): Source TCP, Docker + LinuxGSM (`mcserver`,
+ * Minecraft Java RCON dialect (T9122, #634): Source TCP, Docker + LinuxGSM (`mcserver`,
  * `pmcserver`), UUID commands (`execute as <uuid> run ... @s[type=player]`, 1.13+) and
  * founder-approved `bans.remove` (ADR 0043, 2026-12-26).
  */

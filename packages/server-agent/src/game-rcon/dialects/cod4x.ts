@@ -189,7 +189,7 @@ export function parseCod4xStatus(answer: string): ParseCod4xPlayersResult {
     if (uniqueId !== "[I:0:0]" && cod4xSteam3To64(uniqueId) === undefined) {
       return { ok: false, code: "ambiguous" };
     }
-    if (suspiciousRowName(rawName, false)) {
+    if (suspiciousRowName(rawName)) {
       return { ok: false, code: "ambiguous" };
     }
     seenSlots.add(slot);
@@ -352,7 +352,14 @@ export function createCod4xDialect({ adapter, redact }: RconDialectOptions): Rco
       const ok =
         first.startsWith(prefix) && matchesPrintedId(first.slice(prefix.length), matchedUniqueId);
       return ok
-        ? { ok: true, receipt: "answered", answerLength: lengthOf(act.answer) }
+        ? {
+            ok: true,
+            receipt: "answered",
+            answerLength: lengthOf(act.answer),
+            ...(handlerId === "players.ban" || handlerId === "players.ban-permanent"
+              ? { identityId: matchedUniqueId }
+              : {}),
+          }
         : {
             ok: false,
             receipt: "answered",

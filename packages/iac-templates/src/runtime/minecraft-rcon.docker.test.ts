@@ -1,5 +1,5 @@
 /**
- * Feature 091 (T9120, #634): the `minecraft-java` RCON dialect against a real Mojang Minecraft Java
+ * Feature 091 (T9122, #634): the `minecraft-java` RCON dialect against a real Mojang Minecraft Java
  * server (`server.jar` 26.4.1, SHA-1 verified) in Docker, started with no players connected.
  *
  * Verifies through the rendered Docker `game-agent.mjs` (running as uid 1000 with a read-only root
@@ -43,7 +43,7 @@ function skipReason(): string | undefined {
 
 const reason = skipReason();
 if (reason) {
-  console.warn(`[iac-templates] skipping Minecraft Java RCON container test (T9120): ${reason}`);
+  console.warn(`[iac-templates] skipping Minecraft Java RCON container test (T9122): ${reason}`);
 }
 
 const MOJANG_SERVER_JAR_URL =
@@ -213,7 +213,7 @@ afterAll(() => {
 }, 120_000);
 
 describe.skipIf(reason !== undefined)(
-  "Minecraft Java RCON dialect against real server.jar (T9120)",
+  "Minecraft Java RCON dialect against real server.jar (T9122)",
   () => {
     let mcContainer: string;
     let agentContainer: string;

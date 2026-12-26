@@ -110,13 +110,8 @@ export function formatPlayerName(
     : { name: chars.slice(0, MAX_PLAYER_NAME_LENGTH).join(""), cut: true };
 }
 
-export function suspiciousRowName(name: string, resetColor: boolean): boolean {
-  if (name.length > 256 || /[\t\r\n\0]/.test(name)) return true;
-  if (resetColor && (name.includes("^7") || name.endsWith("^"))) return true;
-  if (/(?:^|\s)(?:---+\s+---+|num score ping|map:\s|----------------)/.test(name)) return true;
-  return /\s-?\d+\s+(?:\d{1,3}(?:\.\d{1,3}){3}(?::\d{1,5})?|\[[0-9A-Fa-f:]+\](?::\d{1,5})?|loopback)\s+-?\d+/.test(
-    name,
-  );
+export function suspiciousRowName(name: string): boolean {
+  return name.length > 256 || /[\t\r\n\0]/.test(name);
 }
 
 export const lengthOf = (answer: string): number => [...answer].length;
