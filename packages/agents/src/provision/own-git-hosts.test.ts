@@ -4,7 +4,7 @@
  */
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { findExecutable, OpsCrewError } from "@opscrew/core";
+import { findExecutable, OpsCrewError, tokenRefused } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
@@ -49,7 +49,7 @@ async function azureProject(
     Object.assign(platform, {
       secretExists: async () => {
         const message = "The host refused to check the secret: 403 Forbidden.";
-        throw new OpsCrewError("CREDENTIALS_INVALID", message, { forbidden });
+        throw tokenRefused(forbidden ? 403 : 401, message);
       },
     });
   return { ...s, provision, refuse };

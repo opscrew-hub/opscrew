@@ -36,28 +36,33 @@ export type ErrorCode = (typeof ERROR_CODES)[number];
 export class OpsCrewError extends Error implements UserFacingError {
   readonly code: ErrorCode;
   readonly hint?: string;
-  /**
-   * The service took the token, but it may not do this (HTTP 403), unlike a wrong or expired one
-   * (401), which has the same code `CREDENTIALS_INVALID`.
-   */
-  readonly forbidden?: true;
 
-  constructor(
-    code: ErrorCode,
-    message: string,
-    options?: { hint?: string; cause?: unknown; forbidden?: boolean },
-  ) {
+  constructor(code: ErrorCode, message: string, options?: { hint?: string; cause?: unknown }) {
     super(message, options?.cause === undefined ? undefined : { cause: options.cause });
     this.name = "OpsCrewError";
     this.code = code;
     if (options?.hint !== undefined) this.hint = options.hint;
-    if (options?.forbidden === true) this.forbidden = true;
   }
 }
 
-/** Whether a service refused a working token for want of a permission ({@link OpsCrewError.forbidden}). */
+/**
+ * The error for a service that refused the token with `status`: 401 for a wrong or expired one, or
+ * 403 for one that works and may not do this, which {@link isForbidden} tells apart. A mark rather
+ * than a field of the class: programs OpsCrew installs on servers have the class in their text, so
+ * a change to it would change their plans.
+ */
+export function tokenRefused(
+  status: number,
+  message: string,
+  options?: { hint?: string },
+): OpsCrewError {
+  const error = new OpsCrewError("CREDENTIALS_INVALID", message, options);
+  return status === 403 ? Object.assign(error, { forbidden: true as const }) : error;
+}
+
+/** Whether a service refused a working token for want of a permission ({@link tokenRefused}). */
 export function isForbidden(error: unknown): error is OpsCrewError {
-  return error instanceof OpsCrewError && error.forbidden === true;
+  return error instanceof OpsCrewError && "forbidden" in error;
 }
 
 /**

@@ -11,7 +11,7 @@ import type {
   GitPlatformSecretOptions,
   ProviderRedactor,
 } from "@opscrew/contracts";
-import { OpsCrewError, Redactor } from "@opscrew/core";
+import { OpsCrewError, Redactor, tokenRefused } from "@opscrew/core";
 import { z } from "zod";
 import { type ForgeFlavor, normalizeForgeHost } from "./remote";
 
@@ -255,12 +255,11 @@ export class ForgejoGiteaClient implements GitPlatformClient {
           this.redactor.redact(text).slice(0, 200);
     const safeMsg = this.redactor.redact(apiMessage || `HTTP ${response.status}`);
     if (response.status === 401 || response.status === 403) {
-      throw new OpsCrewError(
-        "CREDENTIALS_INVALID",
+      throw tokenRefused(
+        response.status,
         `${this.displayName} rejected the token (${response.status}): ${safeMsg}`,
         {
           hint: `Check ${this.flavor === "forgejo" ? "FORGEJO_TOKEN" : "GITEA_TOKEN"} permissions (repository write and package read/write) on ${this.host}.`,
-          forbidden: response.status === 403,
         },
       );
     }

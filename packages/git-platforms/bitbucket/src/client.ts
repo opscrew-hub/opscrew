@@ -11,7 +11,7 @@ import type {
   GitPlatformSecretOptions,
   ProviderRedactor,
 } from "@opscrew/contracts";
-import { OpsCrewError, Redactor } from "@opscrew/core";
+import { OpsCrewError, Redactor, tokenRefused } from "@opscrew/core";
 import { z } from "zod";
 import { BITBUCKET_CLOUD_HOST } from "./remote";
 
@@ -293,9 +293,8 @@ export class BitbucketClient implements GitPlatformClient {
         : `HTTP ${response.status}`;
     const detail = this.#redactor.redact(rawDetail);
     if (response.status === 401 || response.status === 403) {
-      throw new OpsCrewError("CREDENTIALS_INVALID", `Bitbucket refused to ${what}: ${detail}.`, {
+      throw tokenRefused(response.status, `Bitbucket refused to ${what}: ${detail}.`, {
         hint: "Check BITBUCKET_TOKEN (use a Bitbucket Repository Access Token with Bearer auth) and its scopes.",
-        forbidden: response.status === 403,
       });
     }
     throw new OpsCrewError("PROVIDER_ERROR", `Bitbucket could not ${what}: ${detail}.`);

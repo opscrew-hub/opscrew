@@ -11,7 +11,7 @@ import type {
   GitPlatformSecretOptions,
   ProviderRedactor,
 } from "@opscrew/contracts";
-import { OpsCrewError, Redactor } from "@opscrew/core";
+import { OpsCrewError, Redactor, tokenRefused } from "@opscrew/core";
 import { z } from "zod";
 import { apiBase, isAzureDevOpsServices, projectOf } from "./remote";
 
@@ -447,14 +447,9 @@ export class AzureDevOpsClient implements GitPlatformClient {
         : `HTTP ${response.status}`,
     );
     if (response.status === 403) {
-      throw new OpsCrewError(
-        "CREDENTIALS_INVALID",
-        `Azure DevOps refused to ${op.what}: ${detail}.`,
-        {
-          hint: `Give AZURE_DEVOPS_TOKEN the ${op.scope ?? AZURE_DEVOPS_TOKEN_SCOPES.join(", ")} scope (a new organisation-scoped token with a short lifetime), and check that your account may do this in the project, then run the command again.`,
-          forbidden: true,
-        },
-      );
+      throw tokenRefused(response.status, `Azure DevOps refused to ${op.what}: ${detail}.`, {
+        hint: `Give AZURE_DEVOPS_TOKEN the ${op.scope ?? AZURE_DEVOPS_TOKEN_SCOPES.join(", ")} scope (a new organisation-scoped token with a short lifetime), and check that your account may do this in the project, then run the command again.`,
+      });
     }
     throw new OpsCrewError("PROVIDER_ERROR", `Azure DevOps could not ${op.what}: ${detail}.`);
   }

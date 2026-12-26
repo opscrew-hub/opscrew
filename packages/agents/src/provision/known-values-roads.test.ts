@@ -4,7 +4,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { valueFingerprint } from "@opscrew/connector-portainer";
-import { OpsCrewError } from "@opscrew/core";
+import { isForbidden, OpsCrewError } from "@opscrew/core";
 import { GIT_PLATFORMS } from "@opscrew/git-platforms";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
@@ -430,7 +430,7 @@ describe("a token that may not look at the Git host's secrets (#644)", () => {
       const deps = await createTestPhaseDeps({ interactive: false });
       const error = await road.look(deps, road.plan).catch((e: unknown) => e);
       expect(error, `${status}`).toMatchObject({ code: "CREDENTIALS_INVALID" });
-      expect((error as OpsCrewError).forbidden === true).toBe(status === 403);
+      expect(isForbidden(error)).toBe(status === 403);
     }
   });
 });
