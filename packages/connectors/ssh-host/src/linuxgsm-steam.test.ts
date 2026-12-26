@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, statSync, symlinkSync } from "node:fs";
+import { chmodSync, mkdirSync, statSync, symlinkSync, unlinkSync } from "node:fs";
 import type { RemoteRunOptions } from "@opscrew/contracts";
 import { sha256Hex } from "@opscrew/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -8,6 +8,7 @@ import { stdinOf } from "./apply";
 import { hostPlanHash } from "./hash";
 import { inspectLinuxGsm, type LinuxGsmFacts, linuxGsmStepScripts, planLinuxGsm } from "./linuxgsm";
 import {
+  nextSteamUpdate,
   STEAM_LOGIN_BEGIN,
   STEAM_LOGIN_END,
   STEAM_UPDATE_COMMAND,
@@ -154,9 +155,13 @@ describe("the plan of a game with a Steam login (#636)", () => {
   it("gives every shell script plain POSIX syntax", () => {
     const plan = planSteamGuardLogin("arma");
     const removal = planLinuxGsm({ app: "arma", enabled: false, dropSteamLogin: true }).steps[0];
+    // A migration from Docker: the login is written after the seed.
+    const seeded = planLinuxGsm({ ...options, seedFrom: "m-20261217-1a2b3c" }).steps[0];
+    expect(linuxGsmStepScripts(seeded as HostStep).apply).toContain("| steam_write");
     for (const scripts of [
       linuxGsmStepScripts(stepOf()),
       linuxGsmStepScripts(stepOf({ steamLogin: "same" } as LinuxGsmFacts)),
+      linuxGsmStepScripts(seeded as HostStep),
       linuxGsmStepScripts(removal as HostStep),
       stepScripts(plan, plan.steps[0] as HostStep),
     ]) {
@@ -343,6 +348,8 @@ esac`,
     ["This computer has not been authenticated for your account using Steam Guard.", "guard"],
     ["FAILED (Rate Limit Exceeded)", "limited"],
     ["ERROR! Failed to install app '233780' (No subscription)", "license"],
+    ["* Nuclear Dawn game content requires a Steam account that owns Nuclear Dawn.", "license"],
+    ["* The Steam account must own STAR WARS Battlefront (Classic, 2004).", "license"],
     ["Steam login not set. Update steamuser in x", "missing"],
   ] as const)("ends the install at Steam's %j with its own message", (says, key) => {
     h.write("/state/says", `${says}\n`);
@@ -384,7 +391,8 @@ esac`,
       current,
     }).steps;
     if (!removal) throw new Error("Expected a removal");
-    expect(removal.title).toContain("without the game's Steam login");
+    expect(removal.title).toContain("without the game's Steam login that OpsCrew wrote");
+    expect(removal.title).toContain("the login SteamCMD remembers stays");
     const scripts = linuxGsmStepScripts(removal);
     expect(run(scripts.check).stdout).toContain("state=change");
     const result = run(scripts.apply);
@@ -455,9 +463,7 @@ cp "$2" "$S/steamcmd-script"
     });
 
     it("sends the user to provision while the game or SteamCMD isn't there", () => {
-      mkdirSync(h.native("/state/empty"), { recursive: true });
-      chmodSync(h.native(steamcmd), 0o755);
-      h.stub("runuser", "exit 70");
+      unlinkSync(h.native(steamcmd));
       const result = run(scripts.apply, input);
       expect(result.stderr).toContain("SteamCMD isn't on this server yet. Run `opscrew provision`");
       h.stub("id", "exit 1");
@@ -471,15 +477,11 @@ cp "$2" "$S/steamcmd-script"
       );
       h.write(`${home}/arma3server`, '#!/bin/sh\n[ ! -e "$S/refuse" ] || exit 1\n');
       chmodSync(h.native(`${home}/arma3server`), 0o755);
-      const update = () =>
-        spawnSync(
-          "bash",
-          ["-c", STEAM_UPDATE_COMMAND, "opscrew", "arma3server", h.native(secretsFile)],
-          {
-            encoding: "utf8",
-            env: { PATH: "/usr/bin:/bin", HOME: h.native(home), S: h.native("/state") },
-          },
-        );
+      const update = (server = "arma3server") =>
+        spawnSync("bash", ["-c", STEAM_UPDATE_COMMAND, "opscrew", server, h.native(secretsFile)], {
+          encoding: "utf8",
+          env: { PATH: "/usr/bin:/bin", HOME: h.native(home), S: h.native("/state") },
+        });
       const good = update();
       expect([good.status, good.stdout, good.stderr]).toEqual([0, "", ""]);
       h.write("/state/refuse", "");
@@ -488,6 +490,35 @@ cp "$2" "$S/steamcmd-script"
       expect(h.read("/state/steamcmd-script")).toContain('login "a_b" "it\'s"\n');
       h.write("/state/says", "network is down\n");
       expect(update().status).toBe(1);
+      // These two download from elsewhere: a login could only blame Steam for nothing.
+      const logins = h.read("/state/steamcmd-args");
+      h.write("/state/says", "FAILED (Two-factor code mismatch)\n");
+      for (const server of ["jk3server", "bfeserver"]) {
+        h.write(`${home}/${server}`, "#!/bin/sh\nexit 1\n");
+        chmodSync(h.native(`${home}/${server}`), 0o755);
+        expect(update(server).status).toBe(1);
+      }
+      expect(h.read("/state/steamcmd-args")).toBe(logins);
+    });
+
+    it.each([
+      ["FAILED (Two-factor code mismatch)", 62],
+      ["FAILED (Invalid Password)", 61],
+      ["FAILED (Rate Limit Exceeded)", 64],
+    ])("makes no login of its own once the update said %j", (says, code) => {
+      h.write(secretsFile, "steamuser='a_b'\nsteampass='c'\n");
+      h.write(`${home}/arma3server`, `#!/bin/sh\necho '${says}'\nexit 1\n`);
+      chmodSync(h.native(`${home}/arma3server`), 0o755);
+      const result = spawnSync(
+        "bash",
+        ["-c", STEAM_UPDATE_COMMAND, "opscrew", "arma3server", h.native(secretsFile)],
+        {
+          encoding: "utf8",
+          env: { PATH: "/usr/bin:/bin", HOME: h.native(home), S: h.native("/state") },
+        },
+      );
+      expect(result.status).toBe(code);
+      expect(h.exists("/state/steamcmd-args")).toBe(false);
     });
   });
 });
@@ -525,12 +556,48 @@ describe("the agent's update of a game with a Steam login (#636)", () => {
     expect(parsed.stderr).toBe("");
     for (const message of Object.values(steamMessages("update again"))) {
       // The helper puts the message between JSON quotes, and the agent takes plain ASCII only.
-      expect(message).toMatch(/^[ -~]{1,600}$/);
+      expect(`${message} ${nextSteamUpdate(86_399)}`).toMatch(/^[ -~]{1,600}$/);
       expect(message).not.toMatch(/["\\]/);
       expect(helper).toContain(message.replaceAll("'", "'\\''"));
     }
-    expect(helper).toContain('{"ok":false,"steam":"$reason"}');
+    expect(nextSteamUpdate(60)).toContain("1 minute after");
+    expect(nextSteamUpdate(90)).toContain("90 seconds after");
     expect(helper).toContain("</dev/null >/dev/null 2>&1");
+  });
+
+  it("replies with JSON the agent can read, which says when the next update can start", () => {
+    const helper = helperOf(true) ?? "";
+    const from = helper.indexOf("\nreason=\n");
+    const lines = helper.slice(from, helper.indexOf("\nfi\n", from) + 4);
+    const before = { ok: true, backupId: "world-1", buildBefore: "sha256:0" };
+    const messages = steamMessages("update again");
+    for (const [code, key] of [
+      [60, "missing"],
+      [61, "wrong"],
+      [62, "guard"],
+      [63, "license"],
+      [64, "limited"],
+    ] as const) {
+      const script = `set -eu\nbefore=$1\nrc=$2\ntrap 'printf "%s\\n" "$result"' EXIT${lines}`;
+      const run = spawnSync("sh", ["-s", "--", JSON.stringify(before), String(code)], {
+        input: script,
+        encoding: "utf8",
+      });
+      expect([run.status, run.stderr]).toEqual([1, ""]);
+      // A refused update counts for the plan's interval too: 600 seconds here.
+      expect(
+        run.stdout
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line)),
+      ).toEqual([
+        before,
+        {
+          ok: false,
+          steam: `${messages[key]} The next update can start 10 minutes after this one did.`,
+        },
+      ]);
+    }
   });
 
   it("stays as it was for other games", () => {

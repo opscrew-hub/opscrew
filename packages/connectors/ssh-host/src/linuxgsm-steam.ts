@@ -247,7 +247,10 @@ export const STEAM_MARKS: ScriptParams = {
 export const STEAM_ANY_INSPECTION = `${STEAM_EACH}
 if steam_there; then echo steam_login=present; else echo steam_login=absent; fi`;
 
-/** A removal's lines for a login that goes while the game's files stay. */
+/**
+ * A removal's lines for the login OpsCrew wrote, which goes while the game's files stay. What
+ * SteamCMD remembers stays: neither Valve nor LinuxGSM says which of its files hold it.
+ */
 export const STEAM_REMOVAL = {
   functions: STEAM_EACH,
   apply: `steam_drop() {
@@ -295,7 +298,7 @@ export const STEAM_RUN = `steam_run() {
         case "$line" in
           *"Steam login not set"*) now=${STEAM_EXIT.missing} ;;
           *"Rate Limit Exceeded"*|*"Login Denied Throttle"*) now=${STEAM_EXIT.limited} ;;
-          *"No subscription"*|*"does not have a license"*) now=${STEAM_EXIT.license} ;;
+          *"No subscription"*|*"does not have a license"*|*"requires a Steam account that owns"*|*"The Steam account must own"*) now=${STEAM_EXIT.license} ;;
           *"Invalid Password"*) now=${STEAM_EXIT.wrong} ;;
           *"Steam Guard"*|*"Steam Mobile"*|*"wo-factor"*|*"wo Factor"*|*"Login Auth Code"*|*"Account Logon Denied"*) now=${STEAM_EXIT.guard} ;;
         esac
@@ -378,7 +381,8 @@ steam_run stop /usr/bin/env HOME="$1" SHELL=/bin/bash TMUX_TMPDIR="$3" timeout -
 /**
  * The game user's command of the agent's update (`$1` the server script, `$2` its secrets file).
  * LinuxGSM asks Steam for the newest build first and drops what Steam says then, so after a failure
- * without an answer one login of its own finds out whether the login is the reason.
+ * without an answer one login of its own finds out whether the login is the reason. There is none
+ * when the update named the reason, nor for the two games whose updates don't use SteamCMD.
  */
 export const STEAM_UPDATE_COMMAND = `${STEAM_RUN}
 ${STEAM_LOGIN}
@@ -386,6 +390,7 @@ cd "$HOME" || exit 1
 rc=0
 steam_run stop /usr/bin/timeout -k 30s 90m ./"$1" update || rc=$?
 case "$rc" in 0|60|61|62|63|64|124|137) exit "$rc" ;; esac
+case "$1" in jk3server|bfeserver) exit "$rc" ;; esac
 [ -f "$2" ] && [ ! -L "$2" ] || exit "$rc"
 steamuser=
 steampass=
@@ -400,6 +405,15 @@ exit "$rc"`;
 
 /** The update helper's `case` arms: `reason` becomes the message for what Steam said. */
 export const STEAM_UPDATE_ANSWERS = answers("update again", (message) => `reason=${message}`);
+
+/**
+ * When the next update can start, for the end of such a message: a refused one counts for the
+ * plan's `minIntervalSeconds` too, which also limits the logins.
+ */
+export function nextSteamUpdate(interval: number): string {
+  const [count, unit] = interval % 60 === 0 ? [interval / 60, "minute"] : [interval, "second"];
+  return `The next update can start ${count} ${unit}${count === 1 ? "" : "s"} after this one did.`;
+}
 
 /** What the `steam-login` step needs of its caller, which knows the app's paths. */
 export interface SteamGuardStepInput {

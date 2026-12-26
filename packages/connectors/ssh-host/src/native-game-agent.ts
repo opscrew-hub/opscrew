@@ -18,7 +18,7 @@ import {
   linuxGsmUser,
   renderLinuxGsmSendHelper,
 } from "./linuxgsm";
-import { STEAM_UPDATE_ANSWERS, STEAM_UPDATE_COMMAND } from "./linuxgsm-steam";
+import { nextSteamUpdate, STEAM_UPDATE_ANSWERS, STEAM_UPDATE_COMMAND } from "./linuxgsm-steam";
 import { APT_FUNCTIONS, buildScript, FAIL_FUNCTION, shellQuote } from "./shell";
 import { START_SCRIPT_MINUTES } from "./start-script";
 import type { StepScripts } from "./steps";
@@ -403,8 +403,7 @@ case "$rc" in
 ${STEAM_UPDATE_ANSWERS}
 esac
 if [ -n "$reason" ]; then
-  result="$before
-{"ok":false,"steam":"$reason"}"
+  result=$(printf '%s\\n{"ok":false,"steam":"%s"}' "$before" "$reason ${nextSteamUpdate(interval)}")
   exit 1
 fi`
     : `/usr/sbin/runuser -u ${user} -- /usr/bin/timeout -k 30s 90m ${env} 'cd "$HOME" && exec ./${script} update' 9<&- </dev/null >/dev/null 2>&1 || rc=$?`;
