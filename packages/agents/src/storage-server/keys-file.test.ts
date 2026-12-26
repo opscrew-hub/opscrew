@@ -1,5 +1,5 @@
-import { readdir, readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import type { RemoteExec } from "@opscrew/contracts";
 import { fakeToken } from "@opscrew/core/testing";
 import { renderStorageEdge } from "@opscrew/iac-templates";
@@ -85,6 +85,8 @@ describe("the links' keys file", () => {
 
   it("connects as deploy with the project's deploy key on an own server, not the admin login", async () => {
     const deps = await filesDeps();
+    await mkdir(dirname(deps.paths.files.deployKey), { recursive: true });
+    await writeFile(deps.paths.files.deployKey, "the deploy key");
     const calls: { command: string; args: readonly string[]; input?: string }[] = [];
     const runnerDeps = {
       ...deps,

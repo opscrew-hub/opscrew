@@ -50,7 +50,12 @@ import {
   SECOND_APP_ROOT_IMAGE,
 } from "./own-server";
 import { appServerShell } from "./server-address";
-import { type OwnServerConnection, type OwnShares, readOwnServer } from "./server-record";
+import {
+  type OwnServerConnection,
+  type OwnShares,
+  readOwnServer,
+  type ServerRecordPaths,
+} from "./server-record";
 import { ensureDeployKey } from "./ssh-keys";
 
 /** Options of {@link inspectOwnServerForDesign}. */
@@ -70,7 +75,7 @@ type DesignInspectDeps = OwnServerDeps & Pick<PhaseDeps, "clock" | "audit">;
  * recorded its login, so design reads its home network as on any server at home.
  */
 export async function designInspectsServer(
-  paths: Pick<PhaseDeps["paths"], "stateDir">,
+  paths: ServerRecordPaths,
   provider: string | undefined,
 ): Promise<boolean> {
   if (provider === "own") return true;
