@@ -95,17 +95,10 @@ async function until(ends: (word: string) => boolean, minutes: number): Promise<
 const home = () => compose("exec", "-T", "app", "sh", "-c", 'getent passwd "$USER" | cut -d: -f6');
 
 /** `script` as a container's only program, in the image as it is, with the check in `$CHECK`. */
-const inImage = (script: string, check = LINUXGSM_CHECK) =>
+const inImage = (script: string, check = LINUXGSM_CHECK, options: string[] = []) =>
   docker([
-    "run",
-    "--rm",
-    "-e",
-    `CHECK=${check}`,
-    "--entrypoint",
-    "bash",
-    LINUXGSM_IMAGE,
-    "-c",
-    script,
+    ...["run", "--rm", ...options, "-e", `CHECK=${check}`, "--entrypoint", "bash"],
+    ...[LINUXGSM_IMAGE, "-c", script],
   ]);
 
 const release = (tag: keyof typeof RELEASES) => {
@@ -179,7 +172,7 @@ describe.skipIf(Boolean(reason))("the check in LinuxGSM's image", () => {
     expect(stopped.output).toContain("::warning::The app container was stopped");
   }, 2_700_000);
 
-  it("never keeps the image from moving the game user's home, as a check run as that user does", () => {
+  it("never keeps the image from moving the game user's home, even where one run as that user would", () => {
     // The entrypoint's own command, while checks run without a pause beside it.
     const move = [
       'for i in 1 2 3 4 5 6 7 8; do (while :; do sh -c "$CHECK" > /dev/null 2>&1; done) & done',
@@ -188,8 +181,13 @@ describe.skipIf(Boolean(reason))("the check in LinuxGSM's image", () => {
       'getent passwd "$USER" | cut -d: -f6',
       "kill $(jobs -p) 2> /dev/null; exit 0",
     ].join("\n");
-    expect(inImage(move)).toBe("/data");
-    expect(inImage(move, 'gosu "$USER" sh -c "sleep 0.2"')).toBe("/home/linuxgsm");
+    const asUser = 'gosu "$USER" sh -c "sleep 0.2"';
+    // usermod reads another user's /proc/<pid>/root before it counts the process: without
+    // CAP_SYS_PTRACE it can't, and moves the home whatever runs.
+    expect(inImage(move, asUser)).toBe("/data");
+    const ptrace = ["--cap-add", "SYS_PTRACE"];
+    expect(inImage(move, asUser, ptrace)).toBe("/home/linuxgsm");
+    expect(inImage(move, LINUXGSM_CHECK, ptrace)).toBe("/data");
   }, 300_000);
 
   it("tells work before LinuxGSM's part from a wait, and gives a hung start five minutes", () => {

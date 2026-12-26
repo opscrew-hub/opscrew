@@ -34,8 +34,9 @@ const IDLE_PROGRAMS =
  * or `down`.
  *
  * It never runs anything as the game's user. In a new container the image's entrypoint moves that
- * user's home to `/data` with `usermod`, which refuses, unseen, while the user has a process: the game
- * would then save in a home that goes with the container.
+ * user's home to `/data` with `usermod`, which refuses, unseen, while it sees a process of the user:
+ * the game would then save in a home that goes with the container. `usermod` sees one only with
+ * `CAP_SYS_PTRACE`, which OpsCrew gives no app; the check doesn't rely on that.
  */
 export const LINUXGSM_CHECK = [
   // biome-ignore lint/suspicious/noTemplateCurlyInString: a shell variable.
