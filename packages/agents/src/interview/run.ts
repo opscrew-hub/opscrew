@@ -70,6 +70,7 @@ import {
   type ComponentQuestion,
   hasComponentAnswers,
   hostedAdditions,
+  keepsOwnStorage,
   splitComponentAnswers,
 } from "./components";
 import { hasFollowUps, isBlank, splitFollowUps } from "./follow-ups";
@@ -662,6 +663,7 @@ export async function runInterview(
         facts,
         requirements,
         await hostedAdditions(deps, facts, requirements),
+        await keepsOwnStorage(deps, facts, requirements.provider),
       );
       if (componentQuestions.length > 0) {
         componentSplit = splitComponentAnswers(

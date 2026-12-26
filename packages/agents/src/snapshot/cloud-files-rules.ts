@@ -23,6 +23,7 @@ const LET_GO = [
 
 /** What the provider's `renderHcl` gets for the rules that are there. */
 export interface FileRulesInput {
+  readonly keptBucket?: string;
   readonly fileRules?: ManagedCloudFileRules;
   readonly stateResources?: readonly string[];
 }
@@ -34,22 +35,27 @@ function storageAccount({ storage_url: url }: Readonly<Record<string, unknown>>)
 
 /**
  * Each way a provision may have rendered the bucket's rules, for `opscrew drift`. `outputs`
- * are the infrastructure's from its last apply.
+ * are the infrastructure's from its last apply. A provision that took over the bucket `kept` named it
+ * in its files (feature 109), which stay so until the next one.
  */
 export function fileRulesRenders(
   target: { readonly components: { readonly storage?: unknown } },
   outputs: Readonly<Record<string, unknown>> = {},
+  kept?: string,
 ): readonly FileRulesInput[] {
   if (target.components.storage === undefined) return [{}];
   const days = outputs.files_rule_days;
   const left = storageAccount(outputs);
   const fileRules = { yours: true, ...(typeof days === "number" ? { days } : {}) };
-  return [
+  const renders = [
     {},
     { fileRules },
     { fileRules, stateResources: LET_GO },
     ...(left === undefined ? [] : [{ fileRules: { yours: false, left } }]),
   ];
+  return kept === undefined
+    ? renders
+    : [...renders, ...renders.map((one) => ({ ...one, keptBucket: kept }))];
 }
 
 /** The input for a provision: nothing while OpsCrew's rule is the only one. */

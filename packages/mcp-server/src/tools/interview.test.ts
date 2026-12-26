@@ -212,6 +212,9 @@ describe("the interview tools and the app's components", () => {
     expect(text).toContain(
       "Keep the storage the app uses now for its files? (answer id: keepExternalServices.s3)",
     );
+    // What no answer means differs on AWS, and the consequence of `false` is named.
+    expect(text).toMatch(/On AWS and Google Cloud.*new app.*bucket/);
+    expect(text).toMatch(/empty.*copy/);
     // Before the target is known, every storage with where it is offered.
     expect(text).toContain(
       "garage = Garage on your server $0.00/month plus 64 MB of the server's memory, with the files on that server only (on the app's server: on a cloud server only if you choose it)",

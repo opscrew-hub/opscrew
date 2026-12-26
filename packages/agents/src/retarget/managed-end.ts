@@ -20,7 +20,7 @@ import {
   upperFirst,
   writeFileAtomic,
 } from "@opscrew/core";
-import { type RenderedFile, runtimeDir } from "@opscrew/iac-templates";
+import { providerBucket, type RenderedFile, runtimeDir } from "@opscrew/iac-templates";
 import { type DeployPlan, isCloudProvider, readArtifact } from "@opscrew/plan-schema";
 import { resumeCheck } from "../check/provision";
 import type { PhaseDeps } from "../context";
@@ -142,7 +142,9 @@ async function destroyOldSide(
     if (kept.deployment.destroyedAt !== undefined) return { plan: kept, remaining: [] };
   } else {
     await mkdir(side.fresh.paths.stateDir, { recursive: true });
-    await writePlan(deps, file, old);
+    // Without its bucket, which the app goes on using: no deletion of it is offered or named.
+    const { storage: _files, ...server } = old;
+    await writePlan(deps, file, server);
   }
   // The old side as provision knew it: its login in the usual place, and its address.
   await restoreOldConnection(deps.paths, sidesOf(side, old));
@@ -308,8 +310,14 @@ async function finish(
   const infra = rendered.map((path) => path.replace(`${movingDir(dir)}/`, `${dir}/`));
   const paths = [...new Set([workflow.path, planFilePath(base), ...infra, ...gone])];
   const publish = await publishFiles(base, plan, paths, "The move is finished");
+  const bucket = providerBucket(old);
   const remaining = [
     ...removed.remaining,
+    ...(bucket === undefined
+      ? []
+      : [
+          `The bucket ${bucket.bucket} with the app's files, which the app on ${cloud} goes on using. It is yours alone now: OpsCrew no longer manages it.`,
+        ]),
     ...(isCloudProvider(from.target.provider)
       ? []
       : [

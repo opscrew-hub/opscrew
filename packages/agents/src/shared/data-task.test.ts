@@ -10,8 +10,17 @@ import {
   provisionWithValues,
   writeManagedState,
 } from "../testing/managed-cloud";
-import { databaseDiskBytes, deletedDataTexts } from "./cloud-data";
+import { requireBucketKept } from "./cloud-bucket-life";
+import { databaseDiskBytes } from "./cloud-data";
 import { type DataTaskJob, dataTaskResult, dataTaskText, runDataTask } from "./data-task";
+
+/** A provision's cloud, for a look at its plan. */
+const AT = {
+  connector: { emptyBucket: async () => undefined },
+  region: "eu-central-1",
+  state: undefined,
+  end: { says: () => undefined },
+};
 
 const line = (text: string) => `${DATA_TASK_MARK} ${text}`;
 const result = (job: DataTaskJob["job"], ...lines: string[]) =>
@@ -60,11 +69,23 @@ describe.each(CLOUDS)(
       expect(files.filter((name) => name.startsWith("data-task"))).toEqual([]);
     });
 
-    it.skipIf(type === undefined)("isn't data that a plan loses", () => {
-      const target = { provider: id } as Parameters<typeof deletedDataTexts>[0]["target"];
+    it.skipIf(type === undefined)("isn't data that a plan loses", async () => {
+      const { deps, plan } = await managedCloudProject(id, { facts: { services: [] } });
       const bucket = (name: string) => ({ type: String(type), name, action: "delete" as const });
-      expect(deletedDataTexts({ target }, [bucket("data_task")])).toEqual([]);
-      expect(deletedDataTexts({ target }, [bucket("uploads")])).toHaveLength(1);
+      await requireBucketKept(deps, plan, [bucket("data_task")], AT);
+      await expect(requireBucketKept(deps, plan, [bucket("uploads")], AT)).rejects.toMatchObject({
+        code: "PHASE_PRECONDITION",
+        hint: expect.stringContaining("opscrew design"),
+      });
+    });
+
+    it.skipIf(type === undefined)("names what replaces the app's bucket", async () => {
+      const { deps, plan } = await managedCloudProject(id, { facts: { services: [] } });
+      const one = { type: String(type), name: "uploads", action: "replace" as const };
+      const error = await requireBucketKept(deps, plan, [one], AT).catch((it: unknown) => it);
+      expect(error).toMatchObject({ hint: expect.stringMatching(/region.*back/) });
+      // It has the bucket already, so neither brings the old one back.
+      expect((error as { hint: string }).hint).not.toMatch(/keeps a bucket|components\.storage/);
     });
   },
 );

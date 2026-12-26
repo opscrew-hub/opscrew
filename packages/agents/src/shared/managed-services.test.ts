@@ -1,6 +1,7 @@
 import type { ManagedCloudAppServices } from "@opscrew/contracts";
 import type { ProjectFacts } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { MANAGED_BUCKET } from "./cloud-bucket";
 import {
   atManagedAddress,
   cacheTlsNote,
@@ -73,6 +74,16 @@ describe("the cloud's database and cache as the app's services (#540)", () => {
       atManagedAddress(name, value, known, { managed });
     expect(place("APP_URL", `http://${MANAGED_APP_HOST}`)).toBe("https://shop.a.run.app");
     expect(place("ALLOWED_HOSTS", MANAGED_APP_HOST)).toBe("shop.a.run.app");
+  });
+
+  it("gives the app the name of its bucket once the outputs have it (109)", () => {
+    const rules = { managed: {} };
+    const known = managedAddresses({ files: { bucket: "opscrew-files-1", since: "2026-12-25" } });
+    expect(known).toEqual({ bucket: "opscrew-files-1" });
+    expect(atManagedAddress("S3_BUCKET", MANAGED_BUCKET, known, rules)).toBe("opscrew-files-1");
+    expect(atManagedAddress("S3_BUCKET", MANAGED_BUCKET, {}, rules)).toBeUndefined();
+    // A name of the user's own stays.
+    expect(atManagedAddress("S3_BUCKET", "acme-uploads", known, rules)).toBe("acme-uploads");
   });
 
   it("leaves out a password that the cache doesn't have", () => {

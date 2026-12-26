@@ -17,11 +17,14 @@ import type {
   ManagedCloudStatusSummary,
   ManagedRunningVariable,
 } from "@opscrew/contracts";
+import type { GcpTarget } from "@opscrew/plan-schema";
 import { z } from "zod";
 import { startGcpApp, stopGcpApp } from "./app-stop";
+import { emptyGcpBucket, gcpBucketName, readGcpBucket } from "./bucket";
 import { runGcpDataTask } from "./data-task";
 import { gcpDatabaseCopies } from "./database-copy";
 import { deleteGcpDump, openGcpDump, startGcpDumpUpload } from "./dump-upload";
+import { gcpFileKeys } from "./file-keys";
 import { gcpFileRules, gcpFileStore } from "./file-store";
 import { gcpJobName, gcpWorkerPoolName } from "./processes";
 
@@ -360,7 +363,11 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
     return isObject(res.json) && res.json.state === "ENABLED";
   };
   /** The value of the secret `id`, which the variable `name` is for; `undefined` without one. */
-  const secretValue = async (id: string, name: string): Promise<string | undefined> => {
+  const secretValue = async (
+    id: string,
+    name: string,
+    secret = true,
+  ): Promise<string | undefined> => {
     const res = await gcpFetch("GET", `${secretUrl(id)}/versions/latest:access`);
     if (res.status === 404) return undefined;
     const payload = isObject(res.json) ? res.json.payload : undefined;
@@ -377,7 +384,7 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
       );
     }
     const value = Buffer.from(payload.data, "base64").toString("utf8");
-    if (value !== "") deps.redactor.addLiteral(value, name);
+    if (secret && value !== "") deps.redactor.addLiteral(value, name);
     return value;
   };
 
@@ -779,6 +786,37 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
     deleteDump: (input) => deleteGcpDump({ fetch: gcpFetch, refused, deps }, input),
 
     fileStore: ({ files }) => gcpFileStore({ fetch: gcpFetch, refused, deps, sleep }, files),
+
+    fileKeys: ({ appName, environment, account, idVariable }) =>
+      gcpFileKeys(
+        { fetch: gcpFetch, refused, deps, sleep },
+        {
+          account,
+          secret: secretUrl(gcpSecretId(appName, environment, idVariable)),
+          now,
+          // The key's public half, which the approval and the audit log name.
+          stored: () =>
+            secretValue(gcpSecretId(appName, environment, idVariable), idVariable, false),
+        },
+      ),
+
+    bucket: async ({ target, name, ...input }) =>
+      readGcpBucket(
+        { fetch: gcpFetch, refused, deps, sleep, now },
+        {
+          ...input,
+          name:
+            name ??
+            gcpBucketName(
+              target as GcpTarget,
+              readCredentials(deps.env).projectId,
+              input.region,
+              input,
+            ),
+        },
+      ),
+
+    emptyBucket: (input) => emptyGcpBucket({ fetch: gcpFetch, refused, deps, sleep }, input),
 
     fileRules: (input) => gcpFileRules({ fetch: gcpFetch, refused, deps, sleep }, input),
     ...gcpDatabaseCopies({ fetch: gcpFetch, refused, deps, sleep }),

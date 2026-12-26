@@ -97,6 +97,8 @@ export interface ApplyStackOptions {
     now?: () => number;
     sleep?: (ms: number) => Promise<void>;
   };
+  /** The command to run again after a deploy that failed (default `opscrew provision`). */
+  again?: string;
 }
 
 /** What changed and what OpsCrew has created afterwards (write it to `server.json`). */
@@ -203,6 +205,7 @@ export async function applyStackPlan(
     configs,
     record,
     wait,
+    again: opts.again ?? "opscrew provision",
     inUse: [],
     done: (text) => done.push(text),
   };
@@ -341,6 +344,8 @@ interface Context {
   configs: Readonly<Record<string, string>>;
   record: CreatedRecord;
   wait: DeployWait;
+  /** {@link ApplyStackOptions.again}. */
+  again: string;
   /** The Swarm configs a service still used, so they were left. */
   inUse: string[];
   done: (text: string) => void;
@@ -948,12 +953,12 @@ function isFresh(baseline: Baseline, current: StackDetails, seenDeploying: boole
  * (deploying), and 2 (stopped) after a start, keep polling until the timeout.
  */
 export async function waitForDeploy(
-  ctx: Pick<Context, "client" | "wait">,
+  ctx: Pick<Context, "client" | "wait" | "again">,
   started: StackDetails,
   baseline: Baseline,
   name: string,
 ): Promise<void> {
-  const { client, wait } = ctx;
+  const { client, wait, again } = ctx;
   const start = wait.now();
   let current = started;
   let seenDeploying = false;
@@ -967,14 +972,14 @@ export async function waitForDeploy(
         throw new OpsCrewError(
           "PROVIDER_ERROR",
           `The stack ${name} did not deploy: Portainer reports "${message ?? "an error, without a reason"}".`,
-          { hint: deployHint(message) },
+          { hint: deployHint(message, again) },
         );
       }
       throw new OpsCrewError(
         "PROVIDER_ERROR",
         `The stack ${name} is not running after its deploy (Portainer reports it as ${current.status === 2 ? "stopped" : `status ${current.status}`}).`,
         {
-          hint: "Look at the stack in Portainer (Stacks → the stack), then run opscrew provision again.",
+          hint: `Look at the stack in Portainer (Stacks → the stack), then run ${again} again.`,
         },
       );
     }
@@ -987,7 +992,7 @@ export async function waitForDeploy(
           ? `The stack ${name} is still stopped ${waited} after OpsCrew started it.`
           : `The stack ${name} is still deploying after ${waited}${current.status === 3 ? "" : " (Portainer has not reported the new deploy yet)"}.`,
         {
-          hint: "Portainer may still finish it: look at the stack in Portainer (Stacks → the stack). Then run opscrew provision again; it shows no changes if the deploy worked.",
+          hint: `Portainer may still finish it: look at the stack in Portainer (Stacks → the stack). Then run ${again} again.`,
         },
       );
     }
@@ -998,7 +1003,7 @@ export async function waitForDeploy(
         "PROVIDER_ERROR",
         `Portainer removed the stack ${name} while it deployed.`,
         {
-          hint: "Look at Portainer's logs, then run opscrew provision again.",
+          hint: `Look at Portainer's logs, then run ${again} again.`,
         },
       );
     }
@@ -1019,13 +1024,13 @@ export function snapshotStepHint(message: string | undefined): string | undefine
 }
 
 /** Research R7: what Portainer leaves behind after a failed deploy. */
-function deployHint(message: string | undefined): string {
+function deployHint(message: string | undefined, again: string): string {
   const held = snapshotStepHint(message);
-  if (held !== undefined) return `${held} Then run opscrew provision again.`;
+  if (held !== undefined) return `${held} Then run ${again} again.`;
   if (message !== undefined && /port is already allocated|address already in use/i.test(message)) {
-    return "Another container uses that host port: Portainer recreated the stack's containers and left them stopped, so the app is down. Free the port (or choose another way to reach the app in `opscrew interview`), then run opscrew provision again.";
+    return `Another container uses that host port: Portainer recreated the stack's containers and left them stopped, so the app is down. Free the port (or choose another way to reach the app in \`opscrew interview\`), then run ${again} again.`;
   }
-  return "Portainer kept the stack's last working file (and its containers, if they were healthy) but saved the new environment values. Fix the cause shown above, then run opscrew provision again.";
+  return `Portainer kept the stack's last working file (and its containers, if they were healthy) but saved the new environment values. Fix the cause shown above, then run ${again} again.`;
 }
 
 function failure(

@@ -1167,7 +1167,7 @@ describe.skipIf(!shWorks())(
           // image instead of pulling when the target digest is already present on the server).
           expect(calls()).toEqual(
             deployCalls
-              .filter((call) => !call.endsWith("-T release"))
+              .filter((call) => !/-T release$|compose\.service=release /.test(call))
               .map((call) =>
                 call === "docker compose pull" ? `docker image inspect ${image(B)}` : call,
               ),

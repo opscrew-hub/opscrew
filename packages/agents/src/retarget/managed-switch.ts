@@ -100,8 +100,6 @@ import {
 } from "./window";
 
 const MB_100 = 100 * 1024 ** 2;
-/** A release command has 30 minutes, and one that an earlier run left has as long to end. */
-const RELEASE_WAIT_MS = 90 * 60_000;
 const LISTENER = "edge.httpsListener=true";
 
 /** Said with Azure's second plan: the domain has no certificate there before it. */
@@ -443,7 +441,6 @@ async function deployThere(move: CloudMove, still: string): Promise<void> {
     github: { api: githubApi, owner: github.owner, repo: github.repo },
     plan,
     how: { inputs: {}, purpose: `for ${cloud}`, still, hint: again },
-    ...(released ? { timeoutMs: RELEASE_WAIT_MS } : {}),
   });
   // Before the switch Azure knows the app by its own name alone.
   const domain = httpsGap(plan, cloud) === undefined ? plan.dns.domain : undefined;

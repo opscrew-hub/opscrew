@@ -2,13 +2,16 @@ import { existsSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { findExecutable } from "@opscrew/core";
-import { writeArtifact } from "@opscrew/plan-schema";
+import { fakeSecret } from "@opscrew/core/testing";
+import { readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { runDestroy } from "../destroy/run";
 import { runDrift } from "../drift/run";
 import { runProvision } from "../provision/run";
+import { STORAGE_KEY_VARS } from "../provision/storage";
 import { rotateCloudAppSecrets } from "../rotate/cloud";
 import { APP, DOMAIN, SERVER_IPV4 } from "../testing";
+import { withBucket } from "../testing/storage";
 import { caught, crashAfter, crashOn, everythingPrinted, run } from "./__fixtures__/assert";
 import {
   abort,
@@ -374,6 +377,112 @@ describe.skipIf(!findExecutable("git"))("moving an app to Google Cloud (feature 
     expect(error.message).toContain("no load balancer that serves");
     expect(h.applied).toEqual([]);
     expect((await planOf(h)).target).toEqual(h.plan.target);
+  });
+});
+
+describe.skipIf(!findExecutable("git"))("the files of an app that moves (feature 104)", () => {
+  /** An app with a storage client, whose interview asked for a bucket that OpsCrew makes. */
+  async function withFiles(cloud: "aws" | "azure" | "gcp", client: "s3" | "google" = "s3") {
+    const h = await cloudHarness({ cloud });
+    const { architecture, requirements } = h.paths.files;
+    const found = await readArtifact("architecture", architecture);
+    const facts = {
+      ...found.facts,
+      ...(client === "s3"
+        ? {
+            objectStorage: {
+              client: "@aws-sdk/client-s3",
+              presignedUploads: true,
+              variables: ["S3_BUCKET"],
+            },
+          }
+        : {
+            googleStorage: {
+              client: "@google-cloud/storage",
+              presignedUploads: false,
+              signsLinks: true,
+              variables: ["GCS_BUCKET"],
+            },
+          }),
+    };
+    await writeArtifact("architecture", architecture, { ...found, facts });
+    const asked = await readArtifact("requirements", requirements);
+    await writeArtifact("requirements", requirements, {
+      ...asked,
+      keepExternalServices: { ...asked.keepExternalServices, s3: false },
+    });
+    return h;
+  }
+  const storageOf = async (h: Awaited<ReturnType<typeof cloudHarness>>) => {
+    const { target } = await planOf(h);
+    return "components" in target ? target.components.storage : undefined;
+  };
+
+  it.each([
+    ["aws", "s3"],
+    ["azure", "s3"],
+    ["gcp", "s3"],
+    ["gcp", "google"],
+  ] as const)(
+    "stay in the user's own storage: no empty bucket on %s (%s)",
+    async (cloud, client) => {
+      const h = await withFiles(cloud, client);
+      expect(await toSwitch(h, { to: cloud })).toMatchObject({ step: "switched", done: true });
+      expect(await storageOf(h)).toBeUndefined();
+      const { app } = await planOf(h);
+      expect(
+        app.env.filter(({ name, source }) => source === "derived" && /BUCKET|AWS_/.test(name)),
+      ).toEqual([]);
+      expect(h.reporter.text()).toContain("The app's files stay in the storage it uses now");
+      expect(await finish(h)).toMatchObject({ step: "finished", done: true });
+      expect(await storageOf(h)).toBeUndefined();
+    },
+  );
+
+  /** The same with its files in a bucket that OpsCrew made at the old provider. */
+  async function withOldBucket(cloud: "aws" | "azure" | "gcp") {
+    const h = await withFiles(cloud);
+    const plan = withBucket(h.plan, "hetzner");
+    plan.app.env.push({ name: "S3_BUCKET", secret: false, source: "derived" });
+    await writeArtifact("plan", h.paths.files.plan, plan);
+    const secretAccessKey = fakeSecret("aws-secret-access-key", "bucket");
+    h.deps.env[STORAGE_KEY_VARS.accessKeyId] = fakeSecret("aws-access-key-id", "bucket");
+    h.deps.env[STORAGE_KEY_VARS.secretAccessKey] = secretAccessKey;
+    return { h, plan, secretAccessKey };
+  }
+
+  it.each(["aws", "azure", "gcp"] as const)(
+    "stay in the bucket that OpsCrew made, whose settings go along to %s",
+    async (cloud) => {
+      const { h, secretAccessKey } = await withOldBucket(cloud);
+      expect(await toSwitch(h, { to: cloud })).toMatchObject({ step: "switched", done: true });
+      expect(await storageOf(h)).toBeUndefined();
+      expect(Object.fromEntries(h.store)).toMatchObject({
+        S3_BUCKET: "shop-uploads",
+        AWS_REGION: "fsn1",
+        AWS_ENDPOINT_URL_S3: "https://fsn1.your-objectstorage.com",
+        AWS_SECRET_ACCESS_KEY: secretAccessKey,
+      });
+      expect(h.reporter.text()).toContain("The bucket shop-uploads stays where it is");
+      const done = await finish(h);
+      expect(done).toMatchObject({ step: "finished", done: true });
+      expect(done.next.join("\n")).toContain("The bucket shop-uploads with the app's files");
+      // Nothing offers to delete what the app goes on using.
+      expect(`${h.reporter.text()}${done.next.join("\n")}`).not.toContain("--delete-data");
+      expect(everythingPrinted(h)).not.toContain(secretAccessKey);
+    },
+  );
+
+  it("stay in that bucket after an abort, which gives the old plan back", async () => {
+    const { h, plan } = await withOldBucket("aws");
+    expect(await toSwitch(h)).toMatchObject({ step: "switched", done: true });
+    expect(await abort(h)).toMatchObject({ step: "aborted", done: true });
+    const back = await planOf(h);
+    expect(back.storage).toEqual(plan.storage);
+    expect(back.app.env).toEqual(plan.app.env);
+    expect(h.handler.requests.some(({ confirmPhrase }) => confirmPhrase === "shop-uploads")).toBe(
+      false,
+    );
   });
 });
 

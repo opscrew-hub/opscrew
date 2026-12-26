@@ -183,7 +183,7 @@ export async function requireNoDeployRunning(
 
 /**
  * Just after the pause is set: waits for the deploys created before it; when one still runs after
- * 30 minutes, or the wait fails, puts back the pause entry `pauseBefore` and stops.
+ * `deployWaitMs`, or the wait fails, puts back the pause entry `pauseBefore` and stops.
  * @throws OpsCrewError `COMMAND_FAILED` from `waitForDeploys`, saying the pause is back.
  */
 async function waitAfterPause(

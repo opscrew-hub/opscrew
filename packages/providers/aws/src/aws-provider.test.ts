@@ -103,10 +103,10 @@ describe("034 @opscrew/provider-aws design, pricing, and overrides (T3404)", () 
     });
     expect(out.target.components.cache?.service).toBe("elasticache-valkey-node");
     expect(out.target.components.cache?.config.maxmemoryPolicy).toBe("noeviction");
-    // Neither is made on AWS, so neither has a price, and the design says so.
+    // A bucket is planned only when the design asks for one, and cron is never made on AWS.
     expect(out.target.components).not.toHaveProperty("storage");
     expect(out.target.components).not.toHaveProperty("cron");
-    expect(out.warnings.join("\n")).toMatch(/creates no bucket/);
+    expect(out.warnings.join("\n")).not.toMatch(/bucket/);
     // `opscrew design` says what doesn't run, by the compute it ends up with.
     expect(out.warnings.join("\n")).not.toMatch(/scheduled jobs/);
     expect(out.target.components.network?.config.natGateway).toBe(true);

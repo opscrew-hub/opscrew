@@ -165,6 +165,7 @@ export const AZURE_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
       ...(input.release === undefined ? {} : { release: input.release }),
       ...(input.filesImage === undefined ? {} : { filesImage: input.filesImage }),
       ...(input.fileRules === undefined ? {} : { fileRules: input.fileRules }),
+      ...(input.keptBucket === undefined ? {} : { keptBucket: input.keptBucket }),
       ...(input.stateResources === undefined ? {} : { stateResources: input.stateResources }),
       ...(input.deployedDatabase === undefined ? {} : { deployedDatabase: input.deployedDatabase }),
       github: {
