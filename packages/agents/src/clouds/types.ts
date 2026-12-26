@@ -157,6 +157,29 @@ export interface CloudFacts {
   readonly webCopies: (target: CloudTarget) => number;
   /** Whether `logs` can show one part's lines on `target`: the app's own server is asked for them. */
   readonly logsByPart: (target: CloudTarget) => boolean;
+
+  // The database's snapshots.
+  /** Whether the plan has the cloud's daily backups on. */
+  readonly dailyBackups: (target: CloudTarget) => boolean;
+  /** Whether the cloud deletes a snapshot taken by hand by itself, as old as its daily ones. */
+  readonly expiresSnapshots: boolean;
+  /** Whether the database can go back to any time that the cloud still keeps. */
+  readonly restoresToATime: boolean;
+  /** Whether the cloud says the name of a snapshot that OpsCrew took. */
+  readonly namesSnapshots: boolean;
+  /** Whether the cloud takes no snapshot by hand of a server of this size. */
+  readonly takesNone: (size: string) => boolean;
+  /**
+   * How long the snapshot that a restore takes first is kept and what it costs: `kept` is how long
+   * the cloud keeps its daily ones, and `until` says that it stays until the user deletes it.
+   */
+  readonly wayBackKept: (kept: string, until: string) => string;
+  /** Whether only OpsCrew's data task reaches a throwaway copy, and only with that copy's password. */
+  readonly closesCopies: boolean;
+  /** Until when the sign-in lasts, for an approval; `endsAt` where the cloud says it. */
+  readonly signInEnds: (endsAt: string | undefined) => string;
+  /** How a design on `compute` gets the data task, when a provision alone doesn't bring it. */
+  readonly dataTaskHint: (compute: string | undefined, flags: string) => string | undefined;
 }
 
 /**

@@ -93,6 +93,48 @@ describe("a cloud's rules", () => {
     expect(cloudOf("aws").logsByPart(target("ec2-compose"))).toBe(false);
   });
 
+  it("knows how each cloud keeps a database's snapshots", () => {
+    const about = (id: (typeof MANAGED_CLOUDS)[number]) => {
+      const cloud = cloudFacts(id);
+      return [
+        cloud.expiresSnapshots,
+        cloud.restoresToATime,
+        cloud.namesSnapshots,
+        cloud.takesNone("B_Standard_B1ms"),
+        cloud.takesNone("GP_Standard_D2s"),
+        cloud.closesCopies,
+      ];
+    };
+    expect(about("aws")).toEqual([false, false, true, false, false, true]);
+    expect(about("azure")).toEqual([true, true, true, true, false, false]);
+    expect(about("gcp")).toEqual([false, false, false, false, false, false]);
+  });
+
+  it("reads from AWS's guardrails alone whether the daily backups are on", () => {
+    const at = (provider: string, automatedBackups: boolean) =>
+      cloudFacts(provider as "aws").dailyBackups({
+        provider,
+        guardrails: { automatedBackups },
+      } as unknown as CloudTarget);
+    expect(at("aws", true)).toBe(true);
+    expect(at("aws", false)).toBe(false);
+    expect(at("azure", false)).toBe(true);
+    expect(at("gcp", false)).toBe(true);
+  });
+
+  it("says how a design on Azure gets the data task, but on Container Apps", () => {
+    const hint = (id: (typeof MANAGED_CLOUDS)[number], compute?: string) =>
+      cloudFacts(id).dataTaskHint(compute, " --env staging");
+    for (const compute of ["app-service", "vm-compose", undefined]) {
+      expect(hint("azure", compute)).toBe(
+        "This design on Azure has it only when you ask, for about 22 USD a month: run `opscrew design --set network.dataSubnetCidr=10.42.14.0/27 --env staging`, then `opscrew provision --env staging`, then this command again.",
+      );
+    }
+    expect(hint("azure", "container-apps")).toBeUndefined();
+    expect(hint("aws", "ecs-fargate")).toBeUndefined();
+    expect(hint("gcp", "cloud-run")).toBeUndefined();
+  });
+
   it("stops a Google Cloud provision without a known repository before anything is read", async () => {
     const provision = cloudOf("gcp").provision(await createTestPhaseDeps(), {
       plan: testPlan(),

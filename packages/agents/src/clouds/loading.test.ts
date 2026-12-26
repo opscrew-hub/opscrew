@@ -19,6 +19,8 @@ const CALLERS = [
   "rotate/cloud",
   "rotate/cloud-database",
   "shared/managed-cloud",
+  "snapshot/cloud",
+  "snapshot/cloud-restore",
   "status/cloud",
   "verify/run",
 ];

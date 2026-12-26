@@ -8,6 +8,8 @@ import { runDrift } from "../drift";
 import { readLogs } from "../logs";
 import { rotateCloudAppSecrets } from "../rotate/cloud";
 import { cloudStore } from "../rotate/cloud-database";
+import { listSnapshots, takeSnapshot } from "../snapshot";
+import { databaseAt } from "../snapshot/cloud";
 import { cloudStatusReport } from "../status/cloud";
 import {
   MANAGED_CLOUDS,
@@ -86,6 +88,18 @@ const COMMANDS: Record<
   "rotate database": {
     runs: "cloudValueStore",
     run: ({ deps, plan, engine }) => cloudStore(deps, plan, engine),
+  },
+  "snapshot list": {
+    runs: "runCloudSnapshotList",
+    run: ({ deps, services }) => listSnapshots(deps, { services }),
+  },
+  snapshot: {
+    runs: "runCloudSnapshotTake",
+    run: ({ deps, services }) => takeSnapshot(deps, { services }),
+  },
+  "the database's place": {
+    runs: "cloudDatabase",
+    run: ({ deps, plan, engine }) => databaseAt(deps, plan, engine),
   },
   design: {
     runs: "runCloudDesign",
