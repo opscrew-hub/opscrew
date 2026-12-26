@@ -6,6 +6,7 @@ import { exists, OpsCrewError, registerBundledManagedProvider } from "@opscrew/c
 import { materializeFixture } from "@opscrew/core/testing";
 import {
   DeployPlanSchema,
+  isCloudTarget,
   type ProjectFacts,
   type Requirements,
   readArtifact,
@@ -1230,6 +1231,9 @@ describe("runDesign with opscrew/declared.yaml (066 T6604)", () => {
       });
 
       // 3. Shared server (cloud server with other apps' ports)
+      if (!isCloudTarget(deployedDocker.target)) {
+        throw new Error("expected cloud target in fixture");
+      }
       await writeArtifact("plan", deps.paths.files.plan, {
         ...deployedDocker,
         target: {

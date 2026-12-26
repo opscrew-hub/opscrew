@@ -23,6 +23,7 @@ import {
 import { previewGameMigration } from "./preview";
 import {
   type A2SBaselineProbeOutcome,
+  evaluateGameMigrationPlanRefusals,
   evaluateGameMigrationRefusals,
   type GameMigrationRefusalCode,
 } from "./refusals";
@@ -1129,28 +1130,34 @@ describe("game-migrate refusals (T9209, FR-9212, SC-9205)", () => {
       /app\.releaseCommand/i,
     );
 
-    await expectRefusedWithNoChanges(
-      {
-        direction: "docker-to-native",
-        mutateDest: (dest) =>
-          DeployPlanSchema.parse({
-            ...dest,
-            environment: {
-              name: "preview",
-              deploySource: { from: "main" },
-              runner: "github",
-              previews: {
-                domain: "preview.example.com",
-                cap: 3,
-                lifetimeDays: 7,
-                seed: "npm run seed",
-              },
-            },
-          }),
-      },
-      "native-image-processes",
-      /preview seed/i,
-      /environment\.previews\.seed/i,
+    // Defense-in-depth: `DeployPlanSchema` already forbids `environment.previews` on plans with
+    // `app.healthCheck: { kind: "process" }` or `app.publicPorts`, so test `environment.previews.seed`
+    // directly through `evaluateGameMigrationPlanRefusals` (matching `iac-templates/src/runtime/index.ts`).
+    const pair = await designGamePlanPair("armarserver", { direction: "docker-to-native" });
+    const withPreviewSeed: DeployPlan = {
+      ...pair.native,
+      environment: {
+        name: "preview",
+        deploySource: { kind: "branch", branch: "main" },
+        runner: "github",
+        previews: {
+          domain: "preview.example.com",
+          cap: 3,
+          lifetimeDays: 7,
+          seed: "npm run seed",
+        },
+      } as DeployPlan["environment"],
+    };
+    const previewRefusals = evaluateGameMigrationPlanRefusals({
+      source: pair.docker,
+      destination: withPreviewSeed,
+    });
+    expect(previewRefusals).toContainEqual(
+      expect.objectContaining({
+        code: "native-image-processes",
+        message: expect.stringMatching(/preview seed/i),
+        hint: expect.stringMatching(/environment\.previews\.seed/i),
+      }),
     );
   });
 });

@@ -15,7 +15,7 @@ import type {
   RunGameMigrationResult,
 } from "@opscrew/agents";
 import { APP, firstAppLook, testPlan } from "@opscrew/agents/testing";
-import type { HostPlan } from "@opscrew/connector-ssh-host";
+import { appDirs, type HostPlan } from "@opscrew/connector-ssh-host";
 import { OpsCrewError, RunReportSchema, resolveProjectPaths } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
@@ -1114,7 +1114,19 @@ describe("opscrew game migrate GitHub wiring, --env, --plan-only, exit codes, an
     dirs.push(home);
     const paths = resolveProjectPaths(dir, { env: { OPSCREW_HOME: home } });
     const otherAppsServices = await firstAppLook(paths, [
-      { app: "blog", state: "active", memoryMb: 256, repository: "https://github.com/acme/blog" },
+      {
+        schemaVersion: 1,
+        app: "blog",
+        projectId: "proj-blog",
+        state: "active",
+        access: null,
+        hostnames: [],
+        folders: appDirs("blog"),
+        composeProject: "blog",
+        services: [],
+        memoryMb: 256,
+        deployKey: "ssh-ed25519 AAAA blog",
+      },
     ]);
 
     let receivedOtherApps: readonly string[] | undefined;

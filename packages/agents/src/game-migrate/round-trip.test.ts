@@ -150,10 +150,12 @@ class RoundTripFakeServer {
     const dockerEntries = [
       { name: "serverfiles", kind: "dir" as const, bytes: 100_000, files: 10 },
       { name: "config-lgsm", kind: "dir" as const, bytes: 2_000, files: 2 },
+      { name: "custom-home.ini", kind: "file" as const, bytes: 256, files: 1 },
     ];
     const nativeEntries = [
       { name: "serverfiles", kind: "dir" as const, bytes: 100_000, files: 10 },
-      { name: "lgsm/config-lgsm", kind: "dir" as const, bytes: 2_000, files: 2 },
+      { name: "lgsm", kind: "dir" as const, bytes: 2_000, files: 2 },
+      { name: "custom-home.ini", kind: "file" as const, bytes: 256, files: 1 },
     ];
     const sourcePresent =
       fromRuntime === "docker" ? this.dockerDataPresent : this.nativeDataPresent;

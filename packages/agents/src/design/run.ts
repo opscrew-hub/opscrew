@@ -1240,10 +1240,9 @@ async function componentsFor(
   const targetIsNativeGame =
     (declared?.game?.runtime ?? previous?.gameServer?.runtime) === "linuxgsm";
   if (targetIsNativeGame) {
-    designed.components.processes.workers = dropNativeCatalogAgentWorker(
-      designed.components.processes.workers,
-      true,
-    ).workers;
+    const stripped = dropNativeCatalogAgentWorker(designed.components.processes.workers, true);
+    designed.components.processes.workers = stripped.workers;
+    if (stripped.note !== undefined) designed.lines.push(stripped.note);
   }
   const { sqlite, files, volumes } = designed.components.storage ?? {};
   if (sqlite !== undefined) await checkSqliteFolder(deps.paths.root, rawFacts, sqlite.dir);

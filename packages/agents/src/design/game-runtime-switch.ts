@@ -67,6 +67,17 @@ export function rebaseAgentForRuntimeSwitch(
   ) {
     return agent;
   }
+  // Only `docker-linuxgsm` Docker games (`appDataPath: "/data"`) use the LinuxGSM `/data/serverfiles/`
+  // layout. Undeployed non-LinuxGSM Docker plans (e.g. custom `appDataPath: "/island"` in FR-8967)
+  // keep their paths for `nativeGameAgent` to adjust console/RCON; deployed ones are already refused
+  // by `checkDockerToNativeSwitch`.
+  if (
+    fromRuntime === "docker" &&
+    toRuntime === "linuxgsm" &&
+    normalizeContainerPath(agent.appDataPath) !== DOCKER_LINUXGSM_HOME
+  ) {
+    return agent;
+  }
   const unmappable: string[] = [];
   let worldDir = agent.worldDir;
   if (agent.worldDir !== undefined) {
