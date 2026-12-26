@@ -203,8 +203,8 @@ missing. A script can give both in the file `OPSCREW_APP_ENV_FILE` names.
 - **Removing it:** `opscrew values unset` removes a value from your computer only. OpsCrew
   takes the login off the server when the game goes: with `opscrew destroy`, or when
   `opscrew provision` removes the native service. When the game's files stay, it deletes the login it
-  wrote and the one SteamCMD remembers (`config/config.vdf` in Steam's folders). LinuxGSM's logs may
-  still hold the user name. To be sure no copy of the login works any more, sign the account out of
+  wrote and the one SteamCMD remembers (`config/config.vdf` in Steam's folders); an
+  update of the game that runs then stops first. LinuxGSM's logs may still hold the user name. To be sure no copy of the login works any more, sign the account out of
   all devices at Steam. A move with `opscrew game migrate` to Docker copies it with
   LinuxGSM's other settings, and `--finish` deletes the old files. Whoever had root on the server
   may have seen it, so change the account's password at Steam when you stop using the server.
