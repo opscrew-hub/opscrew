@@ -272,7 +272,7 @@ export async function stopGcpApp(tools: Tools, input: StopInput): Promise<void> 
         ? {}
         : {
             workers: Object.fromEntries(
-              [...on.workers].map(([name, count]) => [
+              [...on.workers].map(([name, count]): [string, ManagedStoppedPart] => [
                 name,
                 count === 0 ? {} : { manualInstanceCount: count },
               ]),

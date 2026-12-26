@@ -385,7 +385,10 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
           ...(counts.length > 0
             ? {
                 workers: Object.fromEntries(
-                  counts.map(([name, count]) => [name, count > 0 ? { count } : {}]),
+                  counts.map(([name, count]): [string, Record<string, number>] => [
+                    name,
+                    count > 0 ? { count } : {},
+                  ]),
                 ),
               }
             : {}),
