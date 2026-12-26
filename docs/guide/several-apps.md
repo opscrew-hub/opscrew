@@ -45,6 +45,18 @@ reserved: `prod`, `production`, `github-pages`, `modules`, `storage` and keys st
 `storage-`, keys with `service` or `env` as one of their hyphen-separated parts, and the names
 Windows reserves for devices (`con`, `nul`, `com1` and the like).
 
+OpsCrew also refuses a key when a deploy secret's or variable's name it gives could be another app's
+or environment's. For example, the live logs' token of an app `game` would be
+`OPSCREW_GAME_AGENT_TOKEN`, which is the first app's token for its game server. Choose another key
+then, such as `arena`. An environment's name and the name of an extra server or a service are checked
+the same way.
+
+Apps set up by an earlier OpsCrew keep working. `provision` stops, before its first change wherever
+the names show it, only when two of them would keep a value of their own in one secret; the message
+says how to give one of them another name, and in which order. On GitHub, two agents' tokens of one
+name can also live apart, each in the GitHub environment of its own app (`production` and
+`game-production`).
+
 ## Choosing the app
 
 Every command that acts on an app takes `--app <key>`: `analyze`, `interview`, `design`, `adapt`,
@@ -132,6 +144,9 @@ secrets), its infrastructure code and its deploy workflows. Your app's own folde
 stays. Because secrets go with it, you type the key to confirm; a script passes
 `--confirm docs`. OpsCrew refuses while any of the app's environments is deployed, and never removes
 the first app this way: `npx opscrew destroy --app .` removes its deployment.
+
+`destroy` keeps a secret that another app or environment of the repository also reads, and says for
+which one. Provision that one next, so that the secret holds its own value.
 
 ## Apps on one server
 

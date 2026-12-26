@@ -114,7 +114,10 @@ container exits or restarts within 30 seconds of starting; with `kind: command`,
 Docker does not report `healthy` within `startPeriodSeconds` (or `deploy.healthTimeoutSeconds`, when
 that is longer) + 90 seconds (150 by default; see
 [Choosing a health check](apps-without-web.md#choosing-a-health-check)) or if the container restarts during the
-30-second stability window. In both cases OpsCrew saves the failed container's last 500 lines for
+30-second stability window. With `kind: linuxgsm`, it fails when LinuxGSM's game doesn't run: the
+message says whether it was still installing, never started or went down again, and how often its
+container restarted (see [A game on LinuxGSM's image](apps-without-web.md#a-game-on-linuxgsms-image)).
+In each case OpsCrew saves the failed container's last 500 lines for
 `npx opscrew logs --failed` and automatically rolls back to the previous image.
 
 ## The migration fails

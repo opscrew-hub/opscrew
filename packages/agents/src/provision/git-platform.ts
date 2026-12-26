@@ -25,7 +25,6 @@ import {
 } from "@opscrew/core";
 import { gitPlatformByCicdProvider, gitPlatformWording } from "@opscrew/git-platforms";
 import {
-  bitbucketEnvironmentName,
   DEPLOY_SECRETS,
   deploySecretName,
   deploySecretNamesFor,
@@ -38,23 +37,13 @@ import {
   runnerLabelsOf,
 } from "@opscrew/iac-templates";
 
-/**
- * The deployment environment name OpsCrew manages on the plan's non-GitHub git platform:
- * Bitbucket uses `opscrew-<env>` so OpsCrew never adopts a user-created environment; other
- * platforms use `gitlabEnvironmentName`.
- */
-export function platformEnvironmentName(plan: DeployPlan): string {
-  return plan.cicd.provider === "bitbucket-pipelines"
-    ? bitbucketEnvironmentName(plan)
-    : gitlabEnvironmentName(plan);
-}
-
 import {
   type DeployPlan,
   linuxGsmOf,
   previewWorkflowPathFor,
   workflowPathFor,
 } from "@opscrew/plan-schema";
+import { RECOVERY_KEY_SECRET } from "../apps/secret-names";
 import type { PhaseDeps } from "../context";
 import { workflowBranch } from "../environments/branches";
 import { type RefreshRecoveryOptions, refreshRecoveryCopy } from "../secrets/copy";
@@ -70,6 +59,7 @@ import { consumeApprovedArtifacts, writePlanIfChanged } from "../shared";
 import { gitPlatformConnectorFor, requirePlanRemote } from "../shared/git-platform";
 import { trackedFiles } from "../shared/github";
 import { recordStoredValues } from "../values/record";
+import { platformEnvironmentName } from "./platform-environment";
 import {
   DEPLOY_SETUP_BRANCH,
   deploySetupPullRequestBody,
@@ -79,10 +69,10 @@ import {
   type RecoveryCopy,
 } from "./publish";
 import { consentToSharedSecrets } from "./secrets-consent";
+import { requireOwnSecretPlaces } from "./shared-secrets";
 import type { ProvisionPhase } from "./steps";
 
-/** Secret name holding the recovery copy's age private key for ephemeral CI/Actions runs (041, #126 C2). */
-export const RECOVERY_KEY_SECRET = "OPSCREW_RECOVERY_KEY";
+export { RECOVERY_KEY_SECRET };
 
 /**
  * True when OpsCrew stores secrets on `provider`'s platform through its API, in a run too, and so
@@ -392,6 +382,16 @@ export async function setPlatformDeploySecrets(
     ...(input.branch !== undefined ? { branch: input.branch } : {}),
   });
   const envScope = capability.available ? input.environment : undefined;
+  await requireOwnSecretPlaces(deps, setup.remote.fullPath, {
+    plan,
+    own: [...placed].map(([name, value]) => ({
+      name,
+      value,
+      ...(envScope === undefined ? {} : { environment: envScope }),
+    })),
+    placeOf: (other) => (envScope === undefined ? undefined : platformEnvironmentName(other)),
+    state: "The server is running.",
+  });
   const wording = gitPlatformWording(setup.platform);
   // Where pushing the file runs nothing (Azure DevOps): the pipeline and what only it may use.
   const pipeline =

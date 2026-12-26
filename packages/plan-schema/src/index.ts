@@ -60,6 +60,7 @@ export {
   DATA_KEY_ENV_VAR,
   type DataEncryption,
   DataEncryptionSchema,
+  UNLOCK_SSH_KEY_ENV_VAR,
 } from "./data-encryption";
 export { DECLARED_BY_DESIGN, type DeclaredApp, DeclaredAppSchema } from "./declared";
 export * from "./design";
@@ -120,8 +121,10 @@ export {
   parseHeadscaleVersion,
 } from "./headscale";
 export {
+  dockerChecksApp,
   type HealthCheck,
   HealthCheckSchema,
+  LINUXGSM_INSTALL_SECONDS_DEFAULT,
   requireWebProcess,
   type WebProcess,
   webProcessOf,

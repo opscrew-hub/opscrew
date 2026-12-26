@@ -303,6 +303,7 @@ import {
   agentPullRequestParagraph,
   removeAgentFiles,
   reportServerAgent,
+  requireOwnGameAgentToken,
   serverAgentOf,
 } from "./agent";
 import { applyAutoscaleController, hadAutoscaleController } from "./autoscale";
@@ -368,7 +369,6 @@ import { dataEncryptionStep, refuseDataVolumeDeletion } from "./encryption-step"
 import { applyCloudGameAgent, committedHasGameAgent } from "./game-agent";
 import {
   checkOwnRunner,
-  platformEnvironmentName,
   prepareFirstRecoveryKey,
   publishPlatformDeployment,
   registryLoginSecrets,
@@ -465,6 +465,7 @@ import {
 import { plannedImports } from "./plan-json";
 import { planAfterInfrastructure } from "./plan-only";
 import { follows, planStep, type Unplanned } from "./plan-steps";
+import { platformEnvironmentName } from "./platform-environment";
 import { poolDeletionFile } from "./pool-from-here";
 import { preparePool } from "./pool-install";
 import {
@@ -535,6 +536,7 @@ import {
   readCloudflareRecord,
   sharedCloudflareClient,
 } from "./shared-cloudflare";
+import { requireOwnSecretNames } from "./shared-secrets";
 import { readStartScript } from "./start-script";
 import {
   currentOutputs,
@@ -1251,6 +1253,11 @@ async function provisionFlow(
   // its 96 MB count in the memory check, on the user's server and on one OpsCrew creates alone.
   const agent = await serverAgentOf(deps, plan, github);
   reportServerAgent(deps, agent);
+  if (github !== undefined) await requireOwnGameAgentToken(deps, plan, github);
+  // A deploy secret another app keeps a value of its own in stops here where the names say it
+  // (#642), also a run without secrets; once a server is there, only what the values show does.
+  const secretHost = gitPlatform?.remote.fullPath ?? (github as GitHubSetup);
+  await requireOwnSecretNames(deps, secretHost, plan);
   if (early !== undefined) requireServerFit(deps, plan, early, rerun, agent.serverAgent === "on");
   else if (agent.serverAgent === "on" && sharedHost === undefined) {
     await requireCloudServerFit(deps, plan, rerun);
@@ -1523,6 +1530,14 @@ async function provisionFlow(
           planOnly: !commits,
         })
       : { plan, branchRules: undefined, readable: [] as string[] };
+  if (placed.plan !== plan) {
+    await requireOwnSecretNames(
+      deps,
+      secretHost,
+      placed.plan,
+      "No server and no deploy secret was changed.",
+    );
+  }
   plan = placed.plan;
   const deployBranch =
     github !== undefined
@@ -4865,6 +4880,8 @@ async function provisionManagedCloud(
   // GitHub environment, created when missing, or repository secrets) is settled before anything is
   // rendered, since the deploy workflow reads them from there. A plan-only run asks GitHub nothing.
   let github: ManagedGitHubTarget | null | undefined;
+  // A deploy secret another app keeps a value of its own in stops here, before the server (#642).
+  if (owner && repo) await requireOwnSecretNames(deps, { owner, repo }, plan);
   if (
     plan.target.provider === "aws" &&
     plan.target.compute === "ec2-compose" &&
@@ -4885,6 +4902,13 @@ async function provisionManagedCloud(
         planOnly: false,
       });
       if (placed.plan !== plan) {
+        const { owner, repo } = github.github;
+        await requireOwnSecretNames(
+          deps,
+          { owner, repo },
+          placed.plan,
+          "No server and no deploy secret was changed.",
+        );
         plan = placed.plan;
         await writePlanIfChanged(deps, plan);
       }

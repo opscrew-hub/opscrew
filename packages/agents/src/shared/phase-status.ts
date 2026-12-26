@@ -38,7 +38,7 @@ export function buildStatusLines(
   if (plan.mailServer !== undefined) return [];
   const { build } = plan.app;
   const { deploy } = plan;
-  const timeout = healthTimeoutSentence(deploy);
+  const timeout = healthTimeoutSentence(deploy, plan.app.healthCheck);
   return [
     ...(build === undefined ? [] : [`Image builder: ${build.builder}. ${build.reason}`]),
     `Deploys: ${deploy.strategy}. ${deploySentence(deploy, designed)}`.trimEnd(),

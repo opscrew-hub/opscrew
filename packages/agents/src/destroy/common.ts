@@ -6,6 +6,7 @@ import type { ApprovalRecord, PlanSummary, ResourceChange } from "@opscrew/contr
 import {
   errorMessage,
   isUserFacingError,
+  listText,
   OpsCrewError,
   plural,
   tfstateFile,
@@ -40,10 +41,12 @@ import {
   deploySecretNames,
   deploySecretPlaces,
   forgetSecretAt,
+  placeText,
   readSecretsRecord,
   type SecretPlace,
   secretsEnvironment,
 } from "../provision/secrets";
+import { platformScope, type SharedSecret, secretsOthersRead } from "../provision/shared-secrets";
 import { applyMarkerFile } from "../provision/takeover";
 import { planWhere } from "../runners/words";
 import {
@@ -108,6 +111,8 @@ export interface GitHubTarget {
   repo?: string;
   api?: DestroyGitHubApi;
   skipReason?: string;
+  /** With a `skipReason`: the app's deploy secrets another app or environment also reads. */
+  shared?: readonly SharedSecret[];
   /** For a repository on another platform: what the teardown leaves there. */
   elsewhere?: PlatformLeft;
 }
@@ -119,6 +124,8 @@ export interface PlatformLeft {
   /** The repository's full path there, when origin or this computer's record names it. */
   repository?: string;
   secrets: readonly string[];
+  /** Those of the app that another app or environment also reads, which must stay. */
+  shared?: readonly SharedSecret[];
   /** The platform's deployment environment that holds them. */
   environment?: string;
   image: string;
@@ -244,14 +251,23 @@ async function leftOnPlatform(deps: PhaseDeps, plan: DeployPlan): Promise<Platfo
   const stored = await readSecretsRecord(deps);
   const record = fullPath === undefined || stored?.repo === fullPath ? stored : undefined;
   const repository = fullPath ?? record?.repo;
+  const secrets =
+    record?.names ??
+    deploySecretNamesFor(plan)
+      .map((name) => deploySecretName(plan, name))
+      .sort();
+  const scope = record === undefined ? platformScope(plan) : record.environment;
+  const shared = await secretsOthersRead(
+    deps,
+    secrets.map((name) => (scope === undefined ? { name } : { name, environment: scope })),
+    // Any path but GitHub's: another host keeps the build values with the others.
+    { repository: repository ?? displayName, placeOf: platformScope },
+  );
   return {
     platform: displayName,
     ...(repository === undefined ? {} : { repository }),
-    secrets:
-      record?.names ??
-      deploySecretNamesFor(plan)
-        .map((name) => deploySecretName(plan, name))
-        .sort(),
+    secrets: secrets.filter((name) => !shared.some((one) => one.name === name)),
+    ...(shared.length === 0 ? {} : { shared }),
     ...(record?.environment === undefined ? {} : { environment: record.environment }),
     image: (await originImageRepository(deps, plan)) ?? appImageRepository(plan),
   };
@@ -272,11 +288,24 @@ export async function resolveGitHub(
   if (!onGitHub(plan)) {
     return { elsewhere: await leftOnPlatform(deps, plan) };
   }
-  const skipped = (github: GitHubTarget & { skipReason: string }): GitHubTarget => {
-    deps.reporter.warn(
-      `OpsCrew cannot remove the deploy secrets from GitHub Actions: ${github.skipReason}. The teardown continues; delete them yourself afterwards at ${secretsPage(github)}.`,
+  const skipped = async (github: GitHubTarget & { skipReason: string }): Promise<GitHubTarget> => {
+    const { owner, repo } = github;
+    const shared = await secretsOthersRead(
+      deps,
+      deploySecretPlaces(plan, ownSecretsEnvironment(plan)),
+      {
+        ...(owner !== undefined && repo !== undefined ? { repository: { owner, repo } } : {}),
+        placeOf: secretsEnvironment,
+      },
     );
-    return github;
+    const keep =
+      shared.length === 0
+        ? ""
+        : ` Keep ${listText(shared.map((one) => one.name))}, which another app or environment also reads.`;
+    deps.reporter.warn(
+      `OpsCrew cannot remove the deploy secrets from GitHub Actions: ${github.skipReason}. The teardown continues; delete them yourself afterwards at ${secretsPage(github)}.${keep}`,
+    );
+    return shared.length === 0 ? github : { ...github, shared };
   };
   const git = gitClient(deps);
   let coordinates: { owner: string; repo: string };
@@ -762,8 +791,6 @@ export async function removeDeploySecrets(
   if (!api || !owner || !repo) return [];
   const where = `${owner}/${repo}`;
   const environment = ownSecretsEnvironment(input.plan);
-  const created =
-    environment !== undefined && (await readSecretsRecord(deps))?.createdEnvironment === true;
   const cryptEnv =
     input.plan.dataEncryption === undefined ? undefined : githubEnvironment(input.plan);
   const cryptNames =
@@ -781,7 +808,7 @@ export async function removeDeploySecrets(
   // OpsCrew's agent's token where GitHub has it (the dashboard stores it; FR-4019).
   // For encrypted environments, OPSCREW_DATA_KEY and OPSCREW_UNLOCK_SSH_KEY always live in the
   // GitHub environment (ADR 0044 D2/D4).
-  const places: SecretPlace[] = [
+  const all: SecretPlace[] = [
     ...deploySecretPlaces(input.plan, environment).filter(
       (place) => !(cryptSecretSet?.has(place.name) ?? false),
     ),
@@ -789,6 +816,20 @@ export async function removeDeploySecrets(
     ...(await teardownCheckSecretNames(deps.paths, input.plan)).map((name) => ({ name })),
     ...(await agentTokenOf(deps, { api, owner, repo }, input.plan)),
   ];
+  // One another app or environment of the repository also reads stays (#642).
+  const shared = await secretsOthersRead(deps, all, {
+    repository: { owner, repo },
+    placeOf: secretsEnvironment,
+    ...(readsSecrets(api) ? { github: { api, owner, repo } } : {}),
+  });
+  const places = all.filter(
+    (place) =>
+      !shared.some((one) => one.name === place.name && one.environment === place.environment),
+  );
+  const created =
+    environment !== undefined &&
+    (await readSecretsRecord(deps))?.createdEnvironment === true &&
+    !shared.some((one) => one.environment === environment);
   const cryptKeyId =
     input.plan.dataEncryption === undefined ? undefined : (await readDataKey(deps))?.keyId;
   const cryptLines = destroyDataEncryptionLines(input.plan, cryptKeyId);
@@ -816,6 +857,12 @@ export async function removeDeploySecrets(
         ? [
             `The GitHub environment ${environment}, which OpsCrew created, to delete with the deploy secrets it holds (names only):`,
             ...inEnvironment.map((place) => `  ${place.name}`),
+          ]
+        : []),
+      ...(shared.length > 0
+        ? [
+            "Kept, since another app or environment of the repository reads them too (names only):",
+            ...shared.map((one) => `  ${placeText(one)}: ${listText(one.readers)}`),
           ]
         : []),
       ...cryptLines,
@@ -863,6 +910,7 @@ export async function removeDeploySecrets(
       `Removed ${removed.length} deploy secrets from GitHub Actions in ${where}.`,
     );
   }
+  if (shared.length > 0) deps.reporter.info(sharedSecretsText(shared));
   if (created && environment !== undefined) {
     try {
       await api.deleteEnvironment(owner, repo, environment);
@@ -887,6 +935,11 @@ export async function removeDeploySecrets(
     removed.push(...inEnvironment.map((place) => place.name));
   }
   return removed;
+}
+
+/** Which secrets stay at the Git host for which other app or environment, and what to do there. */
+function sharedSecretsText(shared: readonly SharedSecret[]): string {
+  return `${shared.map((one) => `${placeText(one)} stays, since ${listText(one.readers)} also ${one.readers.length === 1 ? "reads" : "read"} it`).join("; ")}. Run \`opscrew provision\` there next, so that it holds that one's own value; the token of an agent is yours or the dashboard's to store again if it was this app's.`;
 }
 
 /**
@@ -968,15 +1021,20 @@ export function deploySecretsLeft(
   const { elsewhere } = github;
   if (elsewhere !== undefined) {
     const { platform, repository, secrets, environment: scope } = elsewhere;
-    if (secrets.length === 0) return [];
+    const stay = elsewhere.shared === undefined ? "" : ` ${sharedSecretsText(elsewhere.shared)}`;
+    if (secrets.length === 0) return stay === "" ? [] : [stay.trim()];
     return [
-      `The deploy secrets on ${platform}${repository === undefined ? "" : ` for ${repository}`}${scope === undefined ? "" : `, in the environment ${scope}`} (${secrets.join(", ")}): OpsCrew removes nothing there. Delete them there by hand.`,
+      `The deploy secrets on ${platform}${repository === undefined ? "" : ` for ${repository}`}${scope === undefined ? "" : `, in the environment ${scope}`} (${secrets.join(", ")}): OpsCrew removes nothing there. Delete them there by hand.${stay}`,
     ];
   }
   if (input.removed.length > 0 || github.skipReason === undefined) return [];
   const environment = ownSecretsEnvironment(input.plan);
+  const { shared = [] } = github;
+  const names = deploySecretNames(input.plan)
+    .filter((name) => !shared.some((one) => one.name === name))
+    .sort();
   return [
-    `The deploy secrets in GitHub Actions (${deploySecretNames(input.plan).sort().join(", ")}): OpsCrew did not remove them because ${github.skipReason}. Delete them at ${secretsPage(github)}${environment === undefined ? "" : `, and those in the GitHub environment ${environment} in the repository's Settings → Environments`}.`,
+    `The deploy secrets in GitHub Actions (${names.join(", ")}): OpsCrew did not remove them because ${github.skipReason}. Delete them at ${secretsPage(github)}${environment === undefined ? "" : `, and those in the GitHub environment ${environment} in the repository's Settings → Environments`}.${shared.length === 0 ? "" : ` ${sharedSecretsText(shared)}`}`,
   ];
 }
 

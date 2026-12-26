@@ -30,6 +30,7 @@ import {
   readArtifact,
 } from "@opscrew/plan-schema";
 import { z } from "zod";
+import type { ManagedCloudVariable } from "../apps/secret-names";
 import { runAwsDesign, runAwsDestroy, runAwsProvision } from "../aws";
 import { loadAwsPlugin, resolveAwsConnector } from "../aws/loader";
 import { runAzureDesign, runAzureDestroy, runAzureProvision } from "../azure";
@@ -40,7 +41,6 @@ import { loadGcpPlugin, resolveGcpConnector } from "../gcp/loader";
 import { appliedProject } from "../gcp/project";
 import { managedCloudflareZone } from "../provision/managed-dns";
 import { databasePassword } from "../provision/managed-values";
-import type { ManagedCloudVariable } from "../provision/publish";
 import { chooseEngine, readValidJson, writePlan } from "../shared";
 import { managedCloudName, managedDatabase, previousOutputs } from "../shared/managed-cloud";
 import type { ManagedDnsRecord, ManagedDnsZone } from "../shared/managed-dns";

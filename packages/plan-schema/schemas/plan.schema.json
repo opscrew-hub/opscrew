@@ -201,9 +201,27 @@
               },
               "required": ["kind", "command"],
               "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "linuxgsm",
+                  "description": "Checks that the game runs inside a container of LinuxGSM's image: its tmux session exists."
+                },
+                "installSeconds": {
+                  "description": "The longest a deploy waits while LinuxGSM installs, updates or validates the game, in seconds (300–5400; default 1800 when omitted).",
+                  "type": "integer",
+                  "minimum": 300,
+                  "maximum": 5400
+                }
+              },
+              "required": ["kind"],
+              "additionalProperties": false
             }
           ],
-          "description": "Health check for an app without a web process (process or command); mutually exclusive with app.port and app.healthPath."
+          "description": "Health check for an app without a web process (process, command or linuxgsm); mutually exclusive with app.port and app.healthPath."
         },
         "single": {
           "type": "boolean",

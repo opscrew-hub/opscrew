@@ -19,6 +19,7 @@ import {
   workflowPathFor,
 } from "@opscrew/plan-schema";
 import { appFlag } from "../apps/choice";
+import { requireUniqueStoredNames, uniqueNamesHint } from "../apps/names";
 import type { PhaseDeps } from "../context";
 import { applyDeclared, declaredForTarget, readDeclared, withDeclaredFacts } from "../declared";
 import { applyCloudChoices, withKeptGuardrails } from "../design/cloud-choices";
@@ -515,7 +516,15 @@ export async function runGcpDesign(
     deps.reporter.info(redacted);
   }
 
-  if (options.preview !== true) await writePlan(deps, deps.paths.files.plan, plan);
+  if (options.preview !== true) {
+    const { app, environment } = deps.paths;
+    await requireUniqueStoredNames(
+      deps.paths,
+      { ...(app === undefined ? {} : { app }), environment, plan },
+      await uniqueNamesHint(deps.paths),
+    );
+    await writePlan(deps, deps.paths.files.plan, plan);
+  }
 
   const chosenOption = designOptions.find((o) => o.id === `gcp-${chosenPreset}`);
   if (chosenOption === undefined) {
