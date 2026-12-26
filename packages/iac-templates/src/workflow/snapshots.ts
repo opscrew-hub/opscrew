@@ -21,7 +21,7 @@ import {
 } from "@opscrew/plan-schema";
 import { dataDirs, serviceImageRef, serviceSpec } from "../catalog";
 import { extensionsAvailable, extensionsInstall } from "../catalog/postgres-extensions";
-import { loginsCheck, loginsLoad } from "../catalog/postgres-logins";
+import { LOGINS_LOAD_NOTE, loginsCheck, loginsLoad } from "../catalog/postgres-logins";
 import { GITEA_PROJECT, GITEA_VOLUMES } from "../gitea";
 import { IMAGES } from "../pins";
 import { FILES_VOLUME, HEADER_SCRIPT, SQLITE_VOLUME } from "../runtime";
@@ -523,6 +523,14 @@ const DATABASES: Record<(typeof DATABASE_KINDS)[number], DatabaseCommands> = {
 };
 
 /**
+ * The dump of a database with its own logins (047): as the superuser whatever role the database
+ * gives its sessions, which `--role` takes back. pg_dump lifts the time limits itself.
+ */
+function loginsDump(host: string, file: string): string {
+  return `pg_dump -h ${host} -U app --role=app -Fc -f ${file} app`;
+}
+
+/**
  * The exact restore of the database `part` into its running service `host` from `file`: its
  * kind's, and with PostgreSQL's `logins: separate` (047) the logins' load (`loginsLoad`), which
  * makes any missing login first and restores the app's objects as the owner, with the passwords of
@@ -565,7 +573,12 @@ export function databaseCount(part: SnapshotPart): string | undefined {
   const tables = "SELECT COUNT(*) FROM information_schema.tables";
   switch (kind) {
     case "postgres": {
-      const logins = part.logins === true ? `${loginsCheck(host)} && ` : "";
+      // The load gives the copy the database's own settings: not for this read's sessions. A limit
+      // on a transaction's length is for the check's alone to lift; this one short read may keep it.
+      const logins =
+        part.logins === true
+          ? `export PGOPTIONS='-c search_path=pg_catalog -c role=none -c statement_timeout=0 -c lock_timeout=0' && ${loginsCheck(host)} && `
+          : "";
       return `${login} && pg_isready -q -h ${host} -U app -d app && ${logins}psql -X -q -At -h ${host} -U app -d app -c "${tables} WHERE table_schema NOT IN ('pg_catalog', 'information_schema')"`;
     }
     case "mysql":
@@ -720,7 +733,8 @@ export function onlineCopy(part: SnapshotPart, file: string): string | undefined
   const { name: host, kind } = part;
   if (databaseKind(kind)) {
     const commands = DATABASES[kind];
-    return `${commands.login} && ${commands.dump(host, file)}`;
+    const { dump } = part.logins === true ? { dump: loginsDump } : commands;
+    return `${commands.login} && ${dump(host, file)}`;
   }
   if (kind === "valkey" || kind === "redis") {
     return `${redisLogin(kind)} && ${REDIS_CLIENTS[kind].cli} -h ${host} --rdb ${file}`;
@@ -1004,7 +1018,16 @@ function serverRestore(
     ...(restore.load === undefined
       ? []
       : [
-          `snapshot_run "$2" ro ${service} ${shellQuote(restore.load(`${MOUNT}/${part.file}`))}${more(restore.after !== undefined)}`,
+          // What the logins' load left out of the database goes to stderr too, for the user.
+          ...(part.logins === true && project === undefined
+            ? [`_noted="$(wc -c 2> /dev/null < ${log} || echo 0)"`]
+            : []),
+          `snapshot_run "$2" ro ${service} ${shellQuote(restore.load(`${MOUNT}/${part.file}`))}${more(restore.after !== undefined || part.logins === true)}`,
+          ...(part.logins === true && project === undefined
+            ? [
+                `tail -c +$((_noted + 1)) ${log} | grep -E ${shellQuote(LOGINS_LOAD_NOTE)} >&2 || true`,
+              ]
+            : []),
         ]),
     ...(restore.after === undefined ? [] : [`${box("rw", service, restore.after)} < /dev/null`]),
   ];
@@ -1297,7 +1320,8 @@ function partCase(
  * - `snapshot_parts <id>`: the parts whose file `.snapshots/<id>` holds;
  *   {@link putBackPrefix} adds a SQLite volume that was empty;
  * - `snapshot_restore <id> [<part>]...`: restores each part (every one the snapshot holds by
- *   default) exactly, its output added to the log; returns 1 when one failed.
+ *   default) exactly, its output added to the log, and what a PostgreSQL's load left out of the
+ *   database ({@link LOGINS_LOAD_NOTE}) to stderr too; returns 1 when one failed.
  * Every folder is 0700 and every file 0600.
  */
 export function snapshotFunctions(plan: DeployPlan, server: string, folder: string): string[] {

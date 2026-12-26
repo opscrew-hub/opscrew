@@ -7,10 +7,12 @@ type DeclaredWeb = NonNullable<DeclaredApp["app"]>;
 
 // `healthCheck` is never stripped on any target (feature 068, research Q6): a non-web app on a
 // refused target stops design with FR-6803's reason rather than reporting `healthCheck` not used.
+// Nor is `single` (#623): a promise that can't be kept is refused, never dropped.
 const MANAGED_CLOUD_APP_FIELDS = new Set<keyof DeclaredWeb>([
   "port",
   "healthPath",
   "healthCheck",
+  "single",
   "releaseCommand",
   "env",
 ]);
@@ -18,11 +20,13 @@ const SERVERLESS_APP_FIELDS = new Set<keyof DeclaredWeb>([
   "port",
   "healthPath",
   "healthCheck",
+  "single",
   "buildContext",
   "env",
 ]);
 const SERVERLESS_STATIC_APP_FIELDS = new Set<keyof DeclaredWeb>([
   "healthCheck",
+  "single",
   "buildContext",
   "env",
 ]);
@@ -30,6 +34,7 @@ const HOSTING_APP_FIELDS = new Set<keyof DeclaredWeb>([
   "port",
   "healthPath",
   "healthCheck",
+  "single",
   "buildContext",
   "releaseCommand",
   "env",
@@ -39,6 +44,7 @@ const APP_FIELD_ORDER: readonly (keyof DeclaredWeb)[] = [
   "port",
   "healthPath",
   "healthCheck",
+  "single",
   "buildContext",
   "dockerfile",
   "releaseCommand",
@@ -53,7 +59,7 @@ const APP_FIELD_ORDER: readonly (keyof DeclaredWeb)[] = [
  * Strips the parts of `declared` that `kind` cannot use (FR-6607, research Q8) and returns one
  * plain sentence per stripped part ("<field> from <file> is not used on <targetLabel>.").
  * `app.healthCheck` is kept on every target (never stripped or reported as "not used") so design
- * refuses unsupported targets plainly with the no-web reason (FR-6803).
+ * refuses unsupported targets plainly with the no-web reason (FR-6803), and `app.single` likewise.
  * - `managed-cloud` (AWS, Azure, Google Cloud): keeps only `app.port`, `app.healthPath`,
  *   `app.healthCheck`, `app.releaseCommand`, `app.env` and the PHP fields of `app.build` (083: the
  *   managed design builds the PHP runtime's image from them); the rest of `app.build` is reported per field.

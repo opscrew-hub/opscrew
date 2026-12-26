@@ -58,10 +58,14 @@ export interface RenderGcpHclContext extends GcpProcesses {
   readonly secretNames?: readonly string[];
   /**
    * The app's plain, non-secret environment variables (the contract's `appEnv`): Cloud Run's
-   * container gets each; Compute Engine refuses them ({@link checkedGcpAppEnv}). Cloud Run's stop
-   * grace is fixed (10 seconds after SIGTERM), so the contract's `stopGraceSeconds` isn't taken.
+   * container gets each; Compute Engine refuses them ({@link checkedGcpAppEnv}).
    */
   readonly appEnv?: Readonly<Record<string, string>>;
+  /**
+   * The web container's stop grace on Compute Engine (`app.single`, #623). Cloud Run's stop grace
+   * is fixed (10 seconds after SIGTERM), so Cloud Run ignores it.
+   */
+  readonly stopGraceSeconds?: number;
   /** What the data task of the app's Cloud SQL database runs (feature 104). Absent: no such task. */
   readonly dataTask?: ManagedCloudDataTask;
   /** The app's release command, for which Cloud Run needs a job. Absent: the app has none. */
@@ -551,6 +555,7 @@ function renderComputeTf(ctx: RenderGcpHclContext): string {
       serverMetadata({
         port: ctx.containerPort ?? 3000,
         ...(ctx.domain === undefined ? {} : { domain: ctx.domain }),
+        ...(ctx.stopGraceSeconds === undefined ? {} : { stopGraceSeconds: ctx.stopGraceSeconds }),
       }),
     ).map(([key, value]) => `\n    ${key} = ${hclString(value)}`);
     const caddySite = ctx.domain?.trim() || ":80";

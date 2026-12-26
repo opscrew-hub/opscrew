@@ -73,6 +73,8 @@ export interface RenderAzureWorkflowInput {
   readonly jobs?: AzureProcesses["jobs"];
   /** The app's plain settings, for Container Apps. */
   readonly appEnv?: Readonly<Record<string, string>>;
+  /** The web container's stop grace on `vm-compose` (`app.single`, #623). */
+  readonly stopGraceSeconds?: number;
   /** The app's release command, as the HCL's `release`. */
   readonly release?: ManagedCloudRelease;
 }
@@ -421,6 +423,7 @@ ${WEBAPP_FUNCTIONS}
       healthPath,
       references,
       processes,
+      input.stopGraceSeconds,
     );
     const env = `          RG_NAME: ${yamlString(rgName)}
           VM_NAME: ${yamlString(appResourceName)}

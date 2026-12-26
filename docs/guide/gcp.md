@@ -78,6 +78,13 @@ Supported compute kinds: `cloud-run` (default) and `compute-engine` (one server 
 `e2-small`, or `e2-micro`, `e2-medium` or `e2-standard-2` with `--set compute.machineType=<type>`; its
 price has its disk and public address in it).
 
+An app with [`app.single: true`](zero-downtime.md#an-app-whose-web-process-must-never-run-twice-appsingle)
+(whose web process must never run twice) is refused on Cloud Run (`cloud-run`), because Cloud Run
+can start a new copy beside the old one. Choose a server with
+`opscrew design --set compute=compute-engine` (which stops the old container first; Compute Engine
+has no proxy holding requests during the switch, so visitors get an error for that moment), or
+remove `app.single`.
+
 **On Cloud Run**, Google bills an instance's processor while it starts and answers requests, and a
 warm one waiting for visitors at the lower idle price. Work the app goes on with after its answer runs
 slowly or stops. OpsCrew 0.2.17 and older had the processor on, and billed, all the time; the next

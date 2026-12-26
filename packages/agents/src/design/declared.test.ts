@@ -1026,4 +1026,187 @@ describe("runDesign with opscrew/declared.yaml (066 T6604)", () => {
     expect(third.plan.gameServer?.runtime).toBe("docker");
     expect(third.plan.gameServer?.linuxgsm).toBeUndefined();
   });
+
+  describe("game.buildMarkerPath (#635)", () => {
+    const UPDATE_AGENT = {
+      enabled: true,
+      console: "attach" as const,
+      dataDir: "island",
+      appDataPath: "/island",
+      allowedActions: ["status" as const, "game-update" as const],
+      worldDir: "world",
+      updateLimits: {
+        requireBackupFirst: true as const,
+        minIntervalSeconds: 600,
+        minFreeDiskMb: 2048,
+      },
+      backupLimits: { dir: "copies", maxCount: 5, minFreeDiskMb: 2048 },
+    };
+
+    it("sets buildMarkerPath on a Docker game agent with game-update", async () => {
+      const { deps } = await setupFixture("express-api", makeRequirements({ provider: "hetzner" }));
+      const base = (await runDesign(deps, { catalog: euCatalog() })).plan;
+      await writeArtifact("plan", deps.paths.files.plan, {
+        ...base,
+        deploy: { ...base.deploy, strategy: "recreate" },
+        gameServer: { runtime: "docker", agent: UPDATE_AGENT },
+      });
+      await writeDeclared(
+        deps.paths.files.declared,
+        [
+          "schemaVersion: 1",
+          "game:",
+          "  runtime: docker",
+          "  console: attach",
+          "  buildMarkerPath: serverfiles/version.txt",
+          "",
+        ].join("\n"),
+      );
+
+      const first = await runDesign(deps, { catalog: euCatalog() });
+      expect(first.plan.gameServer?.agent).toEqual({
+        ...UPDATE_AGENT,
+        updateLimits: {
+          ...UPDATE_AGENT.updateLimits,
+          buildMarkerPath: "serverfiles/version.txt",
+        },
+      });
+      expect(first.lines.some((line) => line.includes("game.buildMarkerPath"))).toBe(false);
+
+      // Leaving game.buildMarkerPath out keeps the plan's existing buildMarkerPath and bytes.
+      const before = await readFile(deps.paths.files.plan, "utf8");
+      await writeDeclared(
+        deps.paths.files.declared,
+        "schemaVersion: 1\ngame:\n  runtime: docker\n  console: attach\n",
+      );
+      const second = await runDesign(deps, { catalog: euCatalog() });
+      expect(second.plan.gameServer?.agent?.updateLimits?.buildMarkerPath).toBe(
+        "serverfiles/version.txt",
+      );
+      expect(await readFile(deps.paths.files.plan, "utf8")).toBe(before);
+    });
+
+    it("sets buildMarkerPath on a native LinuxGSM game agent with game-update", async () => {
+      const { deps } = await setupFixture("express-api", makeRequirements({ provider: "hetzner" }));
+      await writeDeclared(
+        deps.paths.files.declared,
+        "schemaVersion: 1\ngame:\n  runtime: linuxgsm\n  linuxgsm: { serverScript: valheimserver }\n",
+      );
+      const base = (await runDesign(deps, { catalog: euCatalog() })).plan;
+      const nativeAgent = { ...UPDATE_AGENT, console: "linuxgsm" as const };
+      await writeArtifact("plan", deps.paths.files.plan, {
+        ...base,
+        gameServer: { ...base.gameServer, agent: nativeAgent },
+      });
+      await writeDeclared(
+        deps.paths.files.declared,
+        [
+          "schemaVersion: 1",
+          "game:",
+          "  runtime: linuxgsm",
+          "  linuxgsm: { serverScript: valheimserver }",
+          "  buildMarkerPath: version.txt",
+          "",
+        ].join("\n"),
+      );
+
+      const result = await runDesign(deps, { catalog: euCatalog() });
+      expect(result.plan.gameServer?.agent).toEqual({
+        ...nativeAgent,
+        updateLimits: {
+          ...nativeAgent.updateLimits,
+          buildMarkerPath: "version.txt",
+        },
+      });
+      expect(result.lines.some((line) => line.includes("game.buildMarkerPath"))).toBe(false);
+    });
+
+    it("notes buildMarkerPath is unused when the agent lacks game-update", async () => {
+      const { deps } = await setupFixture("express-api", makeRequirements({ provider: "hetzner" }));
+      await writeDeclared(
+        deps.paths.files.declared,
+        "schemaVersion: 1\ngame:\n  runtime: linuxgsm\n  linuxgsm: { serverScript: valheimserver }\n",
+      );
+      const base = (await runDesign(deps, { catalog: euCatalog() })).plan;
+      const statusOnly = {
+        enabled: true,
+        console: "linuxgsm" as const,
+        dataDir: "data",
+        appDataPath: "/game-data",
+        allowedActions: ["status" as const, "restart" as const],
+      };
+      await writeArtifact("plan", deps.paths.files.plan, {
+        ...base,
+        gameServer: { ...base.gameServer, agent: statusOnly },
+      });
+      await writeDeclared(
+        deps.paths.files.declared,
+        [
+          "schemaVersion: 1",
+          "game:",
+          "  runtime: linuxgsm",
+          "  linuxgsm: { serverScript: valheimserver }",
+          "  buildMarkerPath: version.txt",
+          "",
+        ].join("\n"),
+      );
+
+      const result = await runDesign(deps, { catalog: euCatalog() });
+      expect(result.plan.gameServer?.agent).toEqual(statusOnly);
+      expect(result.lines).toContain(
+        "game.buildMarkerPath from opscrew/declared.yaml is not used: the game-server action agent does not allow game-update. Allow game-update in gameServer.agent of opscrew/plan.yaml to use it.",
+      );
+    });
+
+    it("notes buildMarkerPath is unused and creates no agent when none exists", async () => {
+      const { deps } = await setupFixture("express-api", makeRequirements({ provider: "hetzner" }));
+      await writeDeclared(
+        deps.paths.files.declared,
+        [
+          "schemaVersion: 1",
+          "game:",
+          "  runtime: linuxgsm",
+          "  linuxgsm: { serverScript: valheimserver }",
+          "  buildMarkerPath: version.txt",
+          "",
+        ].join("\n"),
+      );
+
+      const result = await runDesign(deps, { catalog: euCatalog() });
+      expect(result.plan.gameServer?.agent).toBeUndefined();
+      expect(result.lines).toContain(
+        "game.buildMarkerPath from opscrew/declared.yaml is not used: this plan has no enabled game-server action agent. Enable gameServer.agent with game-update in opscrew/plan.yaml to use it.",
+      );
+    });
+
+    it("refuses serverfiles/ buildMarkerPath on a native plan without runtime", async () => {
+      const { deps } = await setupFixture("express-api", makeRequirements({ provider: "hetzner" }));
+      await writeDeclared(
+        deps.paths.files.declared,
+        "schemaVersion: 1\ngame:\n  runtime: linuxgsm\n  linuxgsm: { serverScript: valheimserver }\n",
+      );
+      const base = (await runDesign(deps, { catalog: euCatalog() })).plan;
+      const nativeAgent = { ...UPDATE_AGENT, console: "linuxgsm" as const };
+      await writeArtifact("plan", deps.paths.files.plan, {
+        ...base,
+        gameServer: { ...base.gameServer, agent: nativeAgent },
+      });
+      const before = await readFile(deps.paths.files.plan, "utf8");
+      await writeDeclared(
+        deps.paths.files.declared,
+        [
+          "schemaVersion: 1",
+          "game:",
+          "  console: linuxgsm",
+          "  buildMarkerPath: serverfiles/version.txt",
+          "",
+        ].join("\n"),
+      );
+
+      await expect(runDesign(deps, { catalog: euCatalog() })).rejects.toThrow(
+        /game\.buildMarkerPath.*write "version\.txt" instead.*plan\.yaml was not changed/,
+      );
+      expect(await readFile(deps.paths.files.plan, "utf8")).toBe(before);
+    });
+  });
 });

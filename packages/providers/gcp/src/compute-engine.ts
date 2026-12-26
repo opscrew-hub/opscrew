@@ -6,6 +6,7 @@
  */
 
 import type { ManagedCloudProcesses } from "@opscrew/contracts";
+import { GcpProviderError } from "./connector";
 import { installServerLogs, SEND_LAST_LINES } from "./server-logs";
 
 /** The server's metadata keys. */
@@ -16,7 +17,21 @@ const CADDY_KEY = "opscrew-caddyfile";
 export function serverMetadata(input: {
   readonly port: number;
   readonly domain?: string;
+  readonly stopGraceSeconds?: number;
 }): Readonly<Record<string, string>> {
+  if (
+    input.stopGraceSeconds !== undefined &&
+    (!Number.isInteger(input.stopGraceSeconds) || input.stopGraceSeconds < 1)
+  ) {
+    throw new GcpProviderError(
+      "INVALID_INPUT",
+      `The app's stop grace is ${input.stopGraceSeconds} seconds, and it must be a whole number above 0. Run opscrew design again, which sets it.`,
+    );
+  }
+  const stopGraceLine =
+    input.stopGraceSeconds === undefined
+      ? ""
+      : `\n    stop_grace_period: ${input.stopGraceSeconds}s`;
   // Caddy gets the domain's certificate itself. Without a domain, the app is on plain HTTP.
   const site = input.domain?.trim() || ":80";
   return {
@@ -38,7 +53,7 @@ export function serverMetadata(input: {
     depends_on:
       - app
   app:
-    restart: unless-stopped
+    restart: unless-stopped${stopGraceLine}
     environment:
       PORT: "${input.port}"
     expose:

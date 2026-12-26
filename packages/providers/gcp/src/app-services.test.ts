@@ -523,7 +523,7 @@ def urlopen(request, timeout):
     return io.BytesIO(body.encode())
 def run(command, **options):
     calls.append(list(command))
-    if command[:2] == ["systemctl", "start"] and ${logs === "fails" ? "True" : "False"}:
+    if list(command[:2]) == ["systemctl", "start"] and ${logs === "fails" ? "True" : "False"}:
         raise subprocess.CalledProcessError(1, command)
     text = b""
     if options.get("text"):

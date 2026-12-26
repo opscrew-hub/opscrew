@@ -177,3 +177,36 @@ describe.skipIf(!findExecutable("git"))(
     });
   },
 );
+
+describe("startMove: app.single (#623)", () => {
+  it("refuses a move when app.single is set and explains how to go on", async () => {
+    const deps = await createTestPhaseDeps();
+    const { servers: _none, ...base } = splitPlan();
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      services: base.services.map(({ server: _s, ...service }) => service),
+      app: { ...base.app, single: true },
+      deploy: { ...base.deploy, strategy: "recreate" },
+    });
+    const error = await startMove(deps, plan, {}).catch((e: unknown) => e);
+    expect(error).toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("both sides run for some minutes"),
+      hint: expect.stringContaining("take app.single out"),
+    });
+  });
+
+  it("lets a move off a lost server past the app.single check", async () => {
+    const deps = await createTestPhaseDeps();
+    const { servers: _none, ...base } = splitPlan();
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      services: base.services.map(({ server: _s, ...service }) => service),
+      app: { ...base.app, single: true },
+      deploy: { ...base.deploy, strategy: "recreate" },
+    });
+    // Fails later because the test harness has no provisioned server address, NOT on app.single.
+    const error = await startMove(deps, plan, { serverLost: "app" }).catch((e: unknown) => e);
+    expect(String(error)).not.toContain("both sides run for some minutes");
+  });
+});
