@@ -94,7 +94,26 @@ host's API and leaves `report.json`'s `secrets[]` empty:
 - **Bitbucket:** stores deploy secrets and app values as secured variables of the app's deployment
   environment. `OPSCREW_RECOVERY_KEY` goes in the environment `opscrew-cloud`, only when you pass
   `--confirm <workspace>/<repository>`, since everyone who can push can read it
-  ([details](bitbucket.md#the-recovery-copy-of-the-apps-secrets)).
+  ([details](bitbucket.md#the-recovery-copy-of-the-apps-secrets)). Every command in such a job first
+  checks that the repository is private and that the run brought no value of its own for a provider's
+  token or any `OPSCREW_*` name. Your job's own inputs may come with the run when their names start
+  with `OPSCREW_RUN_`; OpsCrew doesn't read those, and refuses only `OPSCREW_RUN_ID`, which its deploy
+  uses. Set `OPSCREW_ACTIONS_RUN` and `OPSCREW_REPORT_PATH` in the pipeline file. OpsCrew asks
+  Bitbucket with the step's own token (`BITBUCKET_OAUTH_TOKEN`), so give every step that runs OpsCrew
+  the scope `read:pipeline:bitbucket`:
+
+  ```yaml
+  auth:
+    system:
+      scopes:
+        - read:pipeline:bitbucket
+  ```
+
+  Without it, OpsCrew can only warn that it couldn't check. A step with no `auth` block still has the
+  scope until 2027-04-30, when Atlassian
+  [takes it away](https://www.atlassian.com/blog/bitbucket/more-control-over-permissions-in-bitbucket-pipelines-new-features-and-upcoming-changes).
+  On a runner of your own, `auth` needs runner version 6.1.0 or later. A step that also pushes needs
+  the scopes for that listed too.
 
 On all five, a run that has to make the first `OPSCREW_RECOVERY_KEY` settles that before its first
 change, and stops there otherwise: when the approval is declined, the repository isn't private, an

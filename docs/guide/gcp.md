@@ -492,9 +492,32 @@ On a server (`--set compute=compute-engine`), they run in the same Docker Compos
   deploy fails.
 - **A job that still runs** when a deploy or a restart stops the jobs' program is cut off after
   10 seconds. See [Workers and cron jobs](workers-and-cron.md#cron-jobs).
-- **Their logs** are on the server: `sudo docker logs opscrew-<worker>-1`, and `opscrew-cron-1` for the
-  jobs, after `gcloud compute ssh <server> --tunnel-through-iap`. `npx opscrew logs` and `status`
-  don't show them.
+- **Their logs and status:** `npx opscrew logs` shows the lines of the app, its workers (by name) and
+  its jobs (`cron`). `status` says how many copies of each run and how often they restarted.
+
+### A server's logs in Cloud Logging
+
+On a server, nothing sends the containers' lines to Cloud Logging by itself, so OpsCrew sets that up.
+
+- **The right:** `provision` gives the server's own account the role Logs Writer
+  (`roles/logging.logWriter`), which lets it write log lines into the project and read none. The
+  approval names it.
+- **The timer:** the next deploy installs one, which once a minute sends the new lines of the app, its
+  workers and its jobs, and how their containers do. It sends nothing of a database or of the system.
+- **Late or missing lines:** a line can be about a minute late. One run sends at most 2,000 lines or
+  1 MB, the newest, cuts a line at 4,000 characters, and says when it left lines out. When it can't
+  reach Cloud Logging, it tries again the next minute; the app goes on either way. A deploy sends the
+  newest lines once more before it replaces the containers, so only what they write as they end is lost.
+- **Where they are:** in your Google project, for 30 days unless you changed that. Whoever may read the
+  project's logs can read them, also what the app logs of its users.
+- **What it costs:** the [first 50 GiB of logs a month](https://cloud.google.com/stackdriver/pricing)
+  in a project are free, then 0.50 USD per GiB. One server sends about 50 GiB a month at most, and
+  usually far less.
+- **On the server** each container keeps up to 30 MB: `sudo docker logs opscrew-app-1`, after
+  `gcloud compute ssh <server> --tunnel-through-iap`.
+
+An app that was deployed before needs one `npx opscrew provision`, and then a deploy with the workflow
+that it writes. Until then `logs` shows nothing of it.
 
 ### The app's settings
 
@@ -620,7 +643,7 @@ when there's no domain.
 ## 6. Day-2 operations & destroy
 
 - `opscrew status`: whether the Cloud Run service runs, its address and the managed services, read through Google Cloud's API. `opscrew verify` checks your access and that the app answers over HTTPS.
-- `opscrew logs`: the app's lines from Google Cloud Logging, secrets masked, oldest first; `--since` and `--tail` work. It can't follow (`--follow`), read one service (`--service`) or a failed release (`--failed`), and says so.
+- `opscrew logs`: the app's lines from Google Cloud Logging, secrets masked, oldest first; `--since` and `--tail` work. On a server they [can be a minute late](#a-servers-logs-in-cloud-logging). It can't follow (`--follow`), read one service (`--service`) or a failed release (`--failed`), and says so.
 - `opscrew drift`: compares the infrastructure files with your plan and names what was changed at Google Cloud outside OpsCrew, setting by setting, the fewest and most copies (`minInstances`, `maxInstances`) included. It changes nothing.
 - `opscrew advise`: advice on cost and safety, and to raise the most copies once autoscaling has run all of them for 24 hours. It changes nothing.
 - `opscrew secure`: scans the repository and your domain's settings. Google Cloud runs the servers, so there is no server check.
@@ -628,6 +651,7 @@ when there's no domain.
 - `opscrew rotate app:<NAME>`: writes a secret's new value to Secret Manager once you approve its hash, which also names your Google Cloud project. Set the variable to the new value in your terminal first, and start a deploy afterwards; for a value OpsCrew generates, set nothing: it makes a new one. OpsCrew keeps no old value, so there is no undo. It writes only to a secret that this environment's own infrastructure state holds, and stops before any change otherwise. `opscrew rotate database` gives the app's Cloud SQL database a new password, and `opscrew rotate storage` replaces the key of an app whose S3 client uses OpsCrew's bucket (section 3). If Google Cloud stops answering halfway, OpsCrew says which secrets were written and which aren't confirmed; run the same command again, which is safe. Provision also writes the values set in its terminal, so don't leave an old one there.
 - The infrastructure's state (`terraform.tfstate`, beside the files in the app's infrastructure folder) stays on the computer that ran `opscrew provision`, and the [recovery copy](secrets-recovery.md) doesn't hold it: keep a copy of it yourself. It has no password or value of the app in it. On a computer without it, `status`, `drift`, `advise`, `snapshot` and `rotate` say so and read nothing. OpsCrew uses the project of the environment's own infrastructure, also when `GOOGLE_CLOUD_PROJECT` names another one, and says so. When it can't read that project (without OpenTofu or Terraform on the computer, or after a first provision that stopped partway), `rotate` and `snapshot` stop before any change, and a command that only reads uses the project in the plan, else `GOOGLE_CLOUD_PROJECT`, and says so.
 - Environments and apps can share a Google Cloud project: everything OpsCrew makes has the app and environment in its name. On Cloud Run, each app's deploys have a login of their own, which can change that app's service, workers and jobs and no other app's. For an app that OpsCrew 0.2.17 or an earlier version provisioned, run `npx opscrew provision` once: its deploys then get rights on its own service, workers and jobs only. Let some minutes pass before you deploy again, because Google Cloud takes a while to apply new rights. When a deploy says that its login has no rights, run `opscrew provision` and merge the deploy workflow that it writes. To keep them further apart, give one its own project before its first `opscrew provision`: `opscrew design --env staging --set pins.projectId=<project id>`. The approval of `opscrew provision` names the project, and the app's values go to that project whatever `GOOGLE_CLOUD_PROJECT` says.
-- Not on Google Cloud: `opscrew rollback` (revert the commit and push instead), `opscrew start`, `stop` and `restart`, and `opscrew retarget` away from Google Cloud (it moves an app [to Google Cloud](retarget.md#moving-to-aws-azure-or-google-cloud)). To move the app away, copy its data out yourself, run `opscrew destroy`, then `opscrew interview`, `opscrew design` and `opscrew provision` for the new place.
+- `opscrew stop`, `start` and `restart` act on the whole app: [how, and what a stopped app costs](start-stop.md#on-aws-azure-and-google-cloud).
+- Not on Google Cloud: `opscrew rollback` (revert the commit and push instead) and `opscrew retarget` away from Google Cloud (it moves an app [to Google Cloud](retarget.md#moving-to-aws-azure-or-google-cloud)). To move the app away, copy its data out yourself, run `opscrew destroy`, then `opscrew interview`, `opscrew design` and `opscrew provision` for the new place.
 - OpsCrew also refuses these on Google Cloud, changing nothing, and says what to do instead: `opscrew dns` (set `dns.domain` in `opscrew/plan.yaml` and run `opscrew provision`), `opscrew values set` and `unset` (use `rotate`, or `app.env` and `opscrew provision`), `opscrew promote` and `env set --from <environment>` (each environment deploys its own branch), `opscrew db promote`, `db replica rebuild` and `db retire-source` (Google Cloud runs the database), `opscrew portainer`, `addon` and `unlock` (OpsCrew puts none of those beside the app), and `opscrew cloudflare move` (move the zone with its records in the Cloudflare dashboard).
 - `opscrew destroy` — requires SHA-256 plan-hash approval plus typing your app's name (`allowDestroy: true`). Once the Google Cloud resources are gone, it shows a Cloudflare plan that deletes the records OpsCrew wrote for your domain (the Certificate Manager validation record and the domain's record), approved with the same typed name (`--confirm <app>` in a script). It deletes only the records this deployment wrote, those with OpsCrew's comment (Managed by OpsCrew) and the exact name, type and content the deployment's outputs gave them. Every other record in the zone stays, including another deployment's record at the same name. It keeps the validation records while another deployment's address record sits at the domain (they can be the same for both), and when the outputs list validation records, it removes the records of the domain the deployment was provisioned for, even when the plan now names another domain or none. Without validation records it uses the domain of the last `opscrew provision` on this computer; without one, the plan's, and it says so. Without a Cloudflare token, when the token can't see the zone, or when your DNS isn't on Cloudflare, the destroy still finishes and lists the records for you to delete yourself. Delete them: the A record points at the load balancer's IP, which goes back to Google Cloud and can be given to another customer, who could then serve their own site at your domain. If you refuse the records plan or a Cloudflare call fails, OpsCrew names the records left, and a later destroy has nothing left to delete, so it won't ask again: delete them in the Cloudflare dashboard (DNS → Records). Note: Google Cloud soft-deletes Workload Identity Pools for 30 days; if you re-provision the exact same app/environment within 30 days, undelete the pool with `gcloud iam workload-identity-pools undelete <pool-id> --location=global`.

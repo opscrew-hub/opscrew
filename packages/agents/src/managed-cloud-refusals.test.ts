@@ -9,7 +9,6 @@ import { resolveProjectPaths } from "@opscrew/core";
 import { type DeployPlan, readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { addonDisable, addonEnable, addonOpen, addonStatus } from "./addons";
-import { controlApp } from "./app-control";
 import { listApps } from "./apps";
 import { removeApp } from "./apps/remove";
 import { prepareMove } from "./cloudflare-move/prepare";
@@ -106,7 +105,6 @@ describe.each(PLACES)("commands OpsCrew doesn't have on $place", ({ place, name,
         hint: expect.stringMatching(instead),
       });
     }
-    await expect(controlApp(deps, { verb: "stop" })).rejects.toThrow(/nothing was changed/i);
     await expect(setEnvironment(deps, { from: "staging" })).rejects.toThrow(
       new RegExp(`on ${name}\\. Nothing was changed\\.`),
     );

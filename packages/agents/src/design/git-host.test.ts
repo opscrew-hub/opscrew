@@ -241,6 +241,18 @@ describe("a new plan takes the repository's own Git host (#594)", () => {
         workflowPath: "bitbucket-pipelines.yml",
       },
     ],
+    [
+      "Bitbucket with the user's own runner",
+      "git@bitbucket.org:acme/shop.git",
+      {},
+      ["cicd.runnerLabels=home, shop"],
+      {
+        provider: "bitbucket-pipelines",
+        registry: "bitbucket-packages",
+        workflowPath: "bitbucket-pipelines.yml",
+        runnerLabels: ["home", "shop"],
+      },
+    ],
   ] as const)(
     "on %s, provision accepts the plan as design wrote it",
     async (_name, origin, env, set, cicd) => {
@@ -350,6 +362,18 @@ describe("what only the user knows (#594)", () => {
     expect(error).toMatchObject({ code: "INVALID_INPUT" });
     expect(error.message).toContain("must be <name>.azurecr.io");
     expect(existsSync(deps.paths.files.plan)).toBe(false);
+  });
+
+  it("names the form of a runner label it can't use, and refuses labels elsewhere", async () => {
+    const deps = await project("git@bitbucket.org:acme/shop.git");
+    const error = await refusal(design(deps, ["cicd.runnerLabels=home,linux.shell"]));
+    expect(error.message).toContain("cicd.runnerLabels can't be linux.shell");
+    expect(error.hint).toContain("--set cicd.runnerLabels=<label>,<label>");
+    expect(existsSync(deps.paths.files.plan)).toBe(false);
+    const github = await project("https://github.com/acme/shop.git");
+    expect(await refusal(design(github, ["cicd.runnerLabels=home"]))).toMatchObject({
+      code: "INVALID_INPUT",
+    });
   });
 
   it("changes the registry of a plan that exists, and refuses fields it doesn't take", async () => {

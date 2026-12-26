@@ -38,6 +38,7 @@ import {
   type CloudCompute,
   computeRuns,
   idleProcesses,
+  runsJob,
   schedulerOf,
   serverOf,
 } from "./idle-processes";
@@ -199,7 +200,7 @@ export function processWarnings(
   return [
     ...removed,
     ...(idle === undefined ? [] : [idle]),
-    ...(can.cron || unable === undefined
+    ...(can.cron || can.routes === true || unable === undefined
       ? []
       : [
           `${unable}, so no compute runs such a job. To run it on a server, give it a command that runs its code in the image instead of the route.`,
@@ -220,13 +221,13 @@ export function processWarnings(
  */
 export function processesOn(compute: CloudCompute, { planned, all }: CloudProcesses): Processes {
   const runs = computeRuns(compute);
-  if (runs.cron) {
-    for (const job of all.cron.filter(({ enabled }) => enabled)) cloudJobSchedule(job, compute);
+  for (const job of all.cron) {
+    if (job.enabled && runsJob(compute, job)) cloudJobSchedule(job, compute);
   }
   const off = ({ enabled }: { enabled: boolean }) => !enabled;
   return {
     workers: runs.workers ? planned.workers : planned.workers.filter(off),
-    cron: runs.cron ? planned.cron : planned.cron.filter(off),
+    cron: planned.cron.filter((job) => runsJob(compute, job) || off(job)),
   };
 }
 
@@ -433,7 +434,11 @@ export function withCronNeeds(
   previous: DeployPlan | undefined,
 ): { plan: DeployPlan; warnings: string[] } {
   if (!plan.processes.cron.some(({ enabled }) => enabled)) return { plan, warnings: [] };
-  const build = plan.app.build ?? imageFor({ facts, previous, cloud: plan.target.provider });
+  // Where a function of OpsCrew's calls the routes, the jobs need nothing in the image.
+  const called = isManagedCloudTarget(plan.target) && computeRuns(plan.target.compute).routes;
+  const build =
+    plan.app.build ??
+    (called ? undefined : imageFor({ facts, previous, cloud: plan.target.provider }));
   const built = { ...plan, app: { ...plan.app, ...(build === undefined ? {} : { build }) } };
   const off = uncallableRouteJobs(built, previous);
   const cron = built.processes.cron.map((job) =>

@@ -163,6 +163,36 @@ export function fakeDatabaseServers(
   return { servers, cloud };
 }
 
+/**
+ * A cloud that stops the app `parts` and starts it again, for {@link managedCloudProject}'s `cloud`;
+ * `asked` is what it was told, in order. `parts` is what the cloud has, and may change.
+ */
+export function fakeStops(parts: Record<string, "on" | "off" | "missing">) {
+  const asked: unknown[] = [];
+  const turn = (key: string, state: "on" | "off") => {
+    if (parts[key] !== undefined && parts[key] !== "missing") parts[key] = state;
+  };
+  const cloud = {
+    appParts: async ({ workers = [], jobs = [] }) =>
+      [
+        { kind: "web" as const, name: "app" },
+        ...workers.map((name) => ({ kind: "worker" as const, name })),
+        ...jobs.map((name) => ({ kind: "job" as const, name })),
+      ].map((part) => ({ ...part, state: parts[part.name] ?? "missing", detail: "v1" })),
+    stopApp: async ({ workers = [], jobs = [] }) => {
+      asked.push("stop");
+      for (const name of ["app", ...workers, ...jobs]) turn(name, "off");
+    },
+    startApp: async ({ stopped }) => {
+      asked.push(stopped);
+      const { web, workers = {}, jobs = {} } = stopped;
+      const names = [...Object.keys(workers), ...Object.keys(jobs)];
+      for (const name of web === undefined ? names : ["app", ...names]) turn(name, "on");
+    },
+  } satisfies Partial<ManagedCloudConnector>;
+  return { asked, cloud, parts };
+}
+
 /** The engine: what its next refresh-only plan (`drift`) and normal plan (`pending`) find. */
 export interface FakeCloudEngine extends IacEngine {
   drift: ResourceDrift[];

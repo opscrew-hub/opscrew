@@ -5,6 +5,7 @@ import { stringify } from "yaml";
 import type { RuntimeContext } from "../runtime";
 import { hasSupportingServices } from "../runtime/linuxgsm";
 import { shellQuote } from "../runtime/services";
+import { homeMode } from "../tunnel";
 import type { RenderedFile } from "../types";
 import { FORGE_REGISTRY_TOKEN_SECRET } from "./forgejo-gitea";
 import { gameAgentVariables } from "./game-agent";
@@ -14,6 +15,8 @@ import {
   GUARD_FUNCTIONS,
   labelLines,
   pipelineEnvFiles,
+  reachCheck,
+  readVar,
   serverSteps,
   unlessClosedPage,
 } from "./pipeline-shell";
@@ -24,6 +27,7 @@ import {
   environmentName,
   environmentTag,
   healthPath,
+  homeDnsOnly,
 } from "./shared";
 import { templateOf } from "./template";
 
@@ -256,6 +260,33 @@ export function renderAzurePipeline(plan: DeployPlan, ctx: RuntimeContext): Rend
   ];
   const commitTag = `\${APP_IMAGE_BASE}:${environmentTag("$BUILD_SOURCEVERSION", environmentName(plan))}`;
 
+  // At home the pool's machine has to be in the home's network: found out before the build.
+  const target = [secret(DEPLOY_SECRETS.host), secret(DEPLOY_SECRETS.knownHosts)];
+  const deployHost = `DEPLOY_HOST="$( (${readVar(target[0] as string)}) | tr -d '\\r\\n')"`;
+  const reachStep = homeMode(plan)
+    ? [
+        scriptStep(
+          "reach",
+          "Check that this agent reaches the server",
+          [
+            "set -eu",
+            ...unexpanded(target),
+            deployHost,
+            GUARD_FUNCTIONS,
+            `safe_word ${target[0]} "$DEPLOY_HOST"`,
+            reachCheck(
+              {
+                known: readVar(target[1] as string),
+                dir: '"$AGENT_TEMPDIRECTORY/opscrew-reach"',
+                whose: "agent",
+              },
+              ctx.sshPort ?? 22,
+            ),
+          ],
+          secretEnv(target),
+        ),
+      ]
+    : [];
   const build = [secret(DEPLOY_SECRETS.buildEnv), secret(DEPLOY_SECRETS.buildSecrets)];
   const buildJob = {
     job: "build",
@@ -264,6 +295,7 @@ export function renderAzurePipeline(plan: DeployPlan, ctx: RuntimeContext): Rend
     steps: [
       // A self-hosted pool's folder keeps files between runs: clean it first.
       { checkout: "self", clean: true },
+      ...reachStep,
       scriptStep(
         "build",
         "Build and push the image",
@@ -421,6 +453,21 @@ export function renderAzurePipeline(plan: DeployPlan, ctx: RuntimeContext): Rend
   );
 
   const verifyTitle = webProcessOf(plan) === undefined ? "Check the app" : "Check the site";
+  // A DNS-only app at home is checked at the server's address on the home's network: many routers
+  // don't lead a request for the home's own public address back in.
+  const homeResolve =
+    homeDnsOnly(plan) && webProcessOf(plan) !== undefined
+      ? ` --connect-to "${plan.dns.domain}:443:$EDGE:443"`
+      : "";
+  const homeEdge =
+    homeResolve === ""
+      ? []
+      : [
+          "set -eu",
+          ...unexpanded([target[0] as string]),
+          deployHost,
+          'case "$DEPLOY_HOST" in *:*) EDGE="[$DEPLOY_HOST]" ;; *) EDGE="$DEPLOY_HOST" ;; esac',
+        ];
   const verifyJob = {
     job: "verify",
     displayName: verifyTitle,
@@ -431,17 +478,19 @@ export function renderAzurePipeline(plan: DeployPlan, ctx: RuntimeContext): Rend
         "verify",
         verifyTitle,
         [
+          ...homeEdge,
           webProcessOf(plan) === undefined
             ? 'echo "The app has no web process: the start step checked it on the server."'
             : plan.dns.domain
               ? unlessClosedPage(
                   plan,
                   `https://${plan.dns.domain}${healthPath(plan)}`,
-                  `curl -fsS --retry 5 --retry-delay 3 "https://${plan.dns.domain}${healthPath(plan)}" > /dev/null`,
+                  `curl -fsS${homeResolve} --retry 5 --retry-delay 3 "https://${plan.dns.domain}${healthPath(plan)}" > /dev/null`,
+                  homeResolve,
                 )
               : 'echo "No public domain configured; health check verified by kamal-proxy on the server."',
         ],
-        {},
+        homeResolve === "" ? {} : secretEnv([target[0] as string]),
       ),
     ],
   };

@@ -377,10 +377,6 @@ the new database gets a password of its own.
   data, a password or Cloudflare Access in front of the app, a DNS provider other than Cloudflare
   that OpsCrew manages, an image built without a Dockerfile, and an environment that takes only
   promotions;
-- scheduled commands, on every cloud, and workers that run beside the web process, on Google Cloud and Azure.
-  A move doesn't take what OpsCrew can't run there yet (scheduled commands on Amazon ECS) or can't
-  stop there yet (both on Cloud Run and Azure Container Apps), because then both sides could work on the same data. When the app can do without one, set `enabled: false` on it in `opscrew/plan.yaml` and run
-  `npx opscrew provision` first;
 - an option that runs the app on something else (Lambda, App Runner, App Service or a server), and with a
   domain, one that can't serve it over HTTPS (`gcp-lean`).
 
@@ -406,23 +402,33 @@ there, the old app starts again and the next run repeats the window.
    GitHub repository variables it signs in with. Add those, merge it and run
    `npx opscrew retarget` again. From the merge on, pushes deploy to the cloud and no longer to the
    old side, which keeps serving the version it has. OpsCrew then deploys the app there and checks
-   it at the cloud's own address. The app's workers stay stopped in the cloud until the window, so
-   that they do no work on a database that is still empty. OpsCrew stops them as soon as the
-   infrastructure is complete; in the minutes before that, their services run a placeholder that does
-   nothing, never your app's code.
+   it at the cloud's own address. The app's workers and scheduled commands stay stopped in the
+   cloud until after the switch, so that they do no work on a database that is still empty, beside
+   the old app, or on data that a way back would drop. OpsCrew stops them as soon as the infrastructure is complete; in the minutes before that, they
+   run a placeholder that does nothing, never your app's code.
 4. **The maintenance window.** The DNS change is shown and approved first. Then the window, with its
    own approval: the app stops on the old side, its database is dumped, sent and loaded in full, the
-   app is deployed there again on that data and checked, and its workers start. If any of it
-   fails, OpsCrew stops the app in the cloud and starts the old one again. Without a database there
-   is no window.
+   app is deployed there again on that data and checked. If any of it fails, OpsCrew stops the app in
+   the cloud and starts the old one again, with its data as it was. Without a database there is no
+   window.
 5. **The switch.** The domain points to the cloud, DNS only: Cloudflare's proxy isn't in front of it
-   there. `www` isn't served there.
+   there. `www` isn't served there. Once the app answers at your domain from the cloud (on Azure
+   after step 6) and the old app is stopped, OpsCrew starts the workers and scheduled commands there.
+   On Azure one more deploy follows, about 5 minutes, which gives them the app. If that fails, your
+   app keeps running in the cloud, and the next `npx opscrew retarget` deploys again.
 6. **On Azure, HTTPS.** Azure makes the domain's certificate only once the domain leads there, so
    OpsCrew then shows a second plan, which binds the domain and makes the certificate. Until you
    approved it and it is applied, some minutes, **visitors see an error in the place of your app**.
    Browsers that remember that your site is HTTPS only (HSTS, which OpsCrew's web server asks of
    them) let nobody past that error. Stay at the terminal for the switch; if Azure doesn't see the
    new record yet, run `npx opscrew retarget` again.
+
+**Workers and scheduled commands stand still** on both sides from the start of the window until
+OpsCrew started them after the switch: the window, the minutes until your domain leads to the cloud,
+and on Azure also step 6 and the last deploy. With DNS elsewhere that includes the time until you
+changed the record and confirmed it. What the app queues meanwhile waits. A scheduled run that falls in that
+time doesn't happen, and isn't made up for. Without a database the old ones run until the old app
+stops, right before the new ones start.
 
 **A release command** (`app.releaseCommand`, such as your database migrations) comes along. The
 cloud's deploys run it before each new version, so in the window it runs on the copied data, after
@@ -436,11 +442,19 @@ account, over HTTPS, at an address made for that one file. OpsCrew deletes it th
 also when the copy fails, and names the file when it couldn't delete it.
 
 **Only one side works on the data.** Before OpsCrew starts the old app again, it stops the app in the
-cloud with its workers. When it can't, and the copy there isn't whole yet, it takes the copy out of
+cloud with its workers and scheduled commands. When it can't, and the copy there isn't whole yet, it takes the copy out of
 the database instead. When neither works, or the copy is whole, it starts nothing, says so, and goes
 on from there on the next run. The same holds when a switch was cut or declined and OpsCrew can't see
 where your domain leads: it starts and stops nothing until it knows. A whole copy is taken out of the
 cloud's database only once the old app runs and answers again.
+
+**Workers and scheduled commands never run on both sides**, also when OpsCrew copies no database: both
+sides may use one that you host elsewhere, and a command that runs twice sends its emails twice. The
+cloud's start only once the old app is stopped, also when a way back is undone. If OpsCrew can't stop
+the old app then, your app serves from the cloud without them, and the message says so.
+`npx opscrew retarget` stops the old app and starts them. If the old server is gone for good, it asks
+you to type that the app there is off. On the way back it is the same: if OpsCrew can't stop the app
+in the cloud, it doesn't start an old app that has workers or scheduled commands.
 
 A server that comes back, a push or a person can start an app that OpsCrew stopped. So OpsCrew stops
 it again each time that matters: before it starts the other side, before the switch, and while it
