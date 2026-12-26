@@ -703,7 +703,11 @@ describe.skipIf(!findExecutable("git"))(
           verify: {
             remote: (host) => ({
               host,
-              run: async () => ({ exitCode: 0, stdout: "exited false 1 \n", stderr: "" }),
+              run: async () => ({
+                exitCode: 0,
+                stdout: "exited false 1  start-error\n",
+                stderr: "",
+              }),
             }),
           },
         },
@@ -712,6 +716,21 @@ describe.skipIf(!findExecutable("git"))(
       expect(textOf(bad)).toContain("Verification of bot found problems (");
       expect(dataOf(bad).passed).toBe(false);
       expect(dataOf(bad).url).toBeUndefined();
+
+      const stopped = await connect({
+        plan,
+        tools: {
+          verify: {
+            remote: (host) => ({
+              host,
+              run: async () => ({ exitCode: 0, stdout: "exited false 0 \n", stderr: "" }),
+            }),
+          },
+        },
+      });
+      const warned = textOf(await stopped.call("opscrew_verify"));
+      expect(warned).toContain("No check of bot failed, but read the warning about its process (");
+      expect(warned).not.toContain("bot is running");
     });
   },
   120_000,

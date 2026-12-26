@@ -14,6 +14,7 @@ import { cloudProvider } from "@opscrew/providers";
 import { checkEnvironmentKey } from "../check";
 import { appDir } from "../edge";
 import { garageFolder } from "../runtime/components";
+import { linuxgsmIdleSeconds, linuxgsmInstallSeconds } from "../runtime/healthcheck";
 import { hasSupportingServices, linuxGsmService, nativeRemoteServices } from "../runtime/linuxgsm";
 import { GAME_START_SCRIPT_MINUTES } from "../runtime/native-game-start-script";
 import { privateAddress } from "../runtime/network";
@@ -93,7 +94,9 @@ export function runbookHead(
       ? `| Health check | \`${web.healthPath}\` |`
       : healthCheck?.kind === "command"
         ? `| Health check | \`${cell(healthCheck.command)}\` (\`app.healthCheck.kind: command\`) |`
-        : "| Health check | Container keeps running (`app.healthCheck.kind: process`) |";
+        : healthCheck?.kind === "linuxgsm"
+          ? "| Health check | LinuxGSM's game runs (`app.healthCheck.kind: linuxgsm`) |"
+          : "| Health check | Container keeps running, not whether the app inside works (`app.healthCheck.kind: process`) |";
   return [
     ...runbookTitle(plan, ctx),
     "",
@@ -312,10 +315,16 @@ export function deploySections(
                 `4. It waits for \`${check.command}\` to pass inside the container and for the container to stay up for 30 seconds.`,
                 "   If it fails, OpsCrew restores the previous version automatically and the run fails.",
               ]
-            : [
-                "4. It checks that the app container keeps running for 30 seconds without restarting. If it exits or restarts,",
-                "   OpsCrew restores the previous version automatically and the run fails.",
-              ]),
+            : check?.kind === "linuxgsm"
+              ? [
+                  `4. It waits for LinuxGSM's game to run for 30 seconds: up to ${Math.ceil(linuxgsmInstallSeconds(plan) / 60)} minutes while LinuxGSM installs or updates it,`,
+                  `   and ${linuxgsmIdleSeconds(plan)} seconds in all while nothing happens. If it fails, OpsCrew restores the previous version`,
+                  "   automatically and the run fails.",
+                ]
+              : [
+                  "4. It checks that the app container keeps running for 30 seconds without restarting. If it exits or restarts,",
+                  "   OpsCrew restores the previous version automatically and the run fails.",
+                ]),
         ]),
     "",
     ...rollbackSection(plan, environments),

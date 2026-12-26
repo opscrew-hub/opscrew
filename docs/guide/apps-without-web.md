@@ -8,11 +8,12 @@ Instead of `app.port` and `app.healthPath`, the plan sets `app.healthCheck`.
 
 ## Choosing a health check
 
-OpsCrew supports two health checks for apps without a web process:
+OpsCrew supports three health checks for apps without a web process:
 
 - **`kind: process`** — checks that the `app` container starts and keeps running for 30 seconds
   without restarting. Docker's own health check is disabled (`disable: true`). Best when the
-  process exits on fatal errors.
+  process exits on fatal errors. It sees only the container: when the app runs behind a script that
+  goes on without it, the deploy succeeds although the app never started.
 - **`kind: command`** — runs a one-line command inside the container on Docker's health-check
   schedule (every 30 s, 10 s timeout, 3 retries, 2 s start interval, and a 60 s start period by
   default). Set optional `startPeriodSeconds` (`0`–`900`, whole seconds) for containers that need
@@ -20,10 +21,59 @@ OpsCrew supports two health checks for apps without a web process:
   generating a world on first boot). During a deploy, OpsCrew waits
   `startPeriodSeconds + 90` seconds (the start period plus `interval × retries`) for Docker to
   report `healthy` and then verifies the container stays running for 30 seconds without restarting.
+- **`kind: linuxgsm`** — for a game server on
+  [LinuxGSM's Docker image](https://github.com/GameServerManagers/docker-linuxgsm): checks that the
+  game itself runs, not only its container. See [A game on LinuxGSM's image](#a-game-on-linuxgsms-image).
 
 > **Never put secrets in `app.healthCheck.command`.** The command is written into `compose.yaml`
 > and committed in git. Read any token or password from environment variables inside the container
 > instead.
+
+### A game on LinuxGSM's image
+
+LinuxGSM's container stays up when its game never starts, for example after a failed download, and
+the image's own health check also passes while the game installs. So `kind: process` and that check
+both call such a deploy a success. `kind: linuxgsm` looks for the game's session instead:
+
+```yaml
+schemaVersion: 1
+app:
+  build:
+    builder: own-dockerfile
+    dockerfile: Dockerfile
+  healthCheck:
+    kind: linuxgsm
+    # Optional: 300–5400 seconds (default 1800).
+    installSeconds: 3600
+```
+
+A deploy succeeds once the game has run for 30 seconds without a break. Until then, two limits apply:
+
+- **`installSeconds`** (30 minutes by default) is the longest a deploy waits in all, while the image
+  prepares its folders and LinuxGSM installs, updates or starts the game. Raise it for a large game.
+- **`app.healthTimeoutSeconds`** (2 minutes by default) is the longest nothing may happen: the game
+  is down and LinuxGSM does nothing about it. A start that hangs counts as nothing after 5 minutes.
+
+Both count on when the container restarts in between, so a first try that fails may work the second
+time, but a game that fails for ever still ends the deploy. After two failed starts or more, the
+message says how often the game failed to start, not that it still installs, and the container is
+removed even if LinuxGSM works on the game again. A try counts as failed when the game was down as
+its container ended, not when a download broke off. A rollback waits for at most 5 minutes longer
+than `app.healthTimeoutSeconds`, because the earlier version is already installed.
+
+What else to know:
+
+- **Your Dockerfile must be based on LinuxGSM's image**, with `app.build.builder: own-dockerfile`. A
+  deploy of another image fails before it changes anything on the server. The kind is refused on a
+  Docker Swarm, and for a game on [bare metal](game-server-agent.md), whose service OpsCrew checks.
+- **The capabilities the image needs** are `CHOWN`, `SETUID`, `SETGID`, `DAC_OVERRIDE`, `FOWNER` and
+  `KILL` in `app.capAdd`, with or without this check.
+- **A running session is no proof that players can join**: the game may still load its world.
+- **The check repairs nothing.** A game that crashes later stays down until something starts it
+  again; `npx opscrew status` and `npx opscrew verify` then show it. `npx opscrew restart` starts it,
+  and so does the next deploy, also of the same version.
+- **A [restore drill](snapshots.md) checks only the container,** as `kind: process` does: its copy has
+  no internet, which LinuxGSM may need to start the game.
 
 ### In `opscrew/declared.yaml`
 
@@ -122,15 +172,21 @@ it uses over 75% of either ([Tuning a server](tuning.md#the-settings-of-one-cont
 
 - **Deploy and rollback:** the deploy workflow skips the HTTP health and edge checks. On the
   server, the start script brings up `app` and checks either `healthy` + 30 s stability
-  (`kind: command`) or 30 s stability (`kind: process`). If a check fails, OpsCrew saves the last
-  500 log lines for `npx opscrew logs --failed`, removes the failed container, and automatically
-  rolls back to the previous image (see [When a deploy fails](when-a-deploy-fails.md#an-app-without-a-web-process)).
+  (`kind: command`), the game's session + 30 s stability (`kind: linuxgsm`) or 30 s stability
+  (`kind: process`). If a check fails, OpsCrew saves the last 500 log lines for
+  `npx opscrew logs --failed`, removes the failed container (not one in which LinuxGSM still
+  installs the game, unless the game failed to start twice or more before), and automatically rolls back to the previous image (see [When a deploy fails](when-a-deploy-fails.md#an-app-without-a-web-process)).
 - **Switching from web to no-web:** if the same app previously ran as a web app on the server, the
   first no-web deploy removes its old site file from the shared edge, reloads the edge, and drops
   its route from `kamal-proxy` after the new container passes its check.
 - **`npx opscrew verify`:** skips the HTTP, DNS, TLS, and header checks ("Skipped: the app has no
   web process."), runs `The app's process runs` over SSH (`docker inspect`), keeps
   the deploy-run, server, and monitoring checks, writes `opscrew/RUNBOOK.md` without a URL, and
-  records `deployment.firstDeployAt` with no `deployment.url`.
+  records `deployment.firstDeployAt` with no `deployment.url`. It warns, and doesn't fail, when
+  someone stopped the container, and with `kind: linuxgsm` while LinuxGSM installs, updates or starts
+  the game or after its `stop`. It fails, and names the command that goes on, when a restore, a
+  rotation, a move or a database promotion that isn't finished holds the stopped app, or its
+  encrypted data is locked.
 - **`npx opscrew status`:** lists `app` as `The app's process`, expects no `app-proxy`, and shows
-  Docker's health status (`healthy`, `starting`, or `unhealthy`) when `kind: command` is set.
+  Docker's health status (`healthy`, `starting`, or `unhealthy`) when `kind: command`
+  or `kind: linuxgsm` is set.

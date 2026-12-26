@@ -96,7 +96,7 @@ import {
   withoutRoute,
 } from "./portainer";
 import { verifyPreviews } from "./previews";
-import { appProcessCheck, companionProcessChecks } from "./process";
+import { appProcessCheck, appRunsLine, companionProcessChecks } from "./process";
 import { verifySite } from "./serverless";
 import { serverChecks } from "./servers";
 import { checkWorkflowMatches } from "./workflow";
@@ -649,7 +649,7 @@ async function verify(deps: PhaseDeps, options: RunVerifyOptions): Promise<Verif
           ? `${url} is closed for maintenance (${summary}). Open it with \`opscrew maintenance off${flag}\`. Runbook: ${runbookPath}`
           : hasWeb
             ? `${url} is live and healthy (${summary}). Runbook: ${runbookPath}`
-            : `${plan.app.name} is running (${summary}). Runbook: ${runbookPath}`,
+            : `${appRunsLine(plan.app.name, checks, summary)} Runbook: ${runbookPath}`,
       ),
     );
   } else {

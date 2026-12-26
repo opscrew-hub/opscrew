@@ -382,5 +382,21 @@ describe("keptEdits: app.single (#623)", () => {
     const { plan } = keptEdits(noWeb, prev, prev);
     expect(plan.app.single).toBeUndefined();
     expect(plan.app.healthCheck).toEqual({ kind: "process" });
+
+    // LinuxGSM's check and its time are the user's as well (#650).
+    const linuxgsm = (installSeconds?: number) =>
+      DeployPlanSchema.parse({
+        ...noWeb,
+        app: {
+          ...noWeb.app,
+          build: {
+            ...{ builder: "own-dockerfile", chosen: "user", reason: "LinuxGSM", probe: "none" },
+            runtime: { language: "other" },
+          },
+          healthCheck: { kind: "linuxgsm", ...(installSeconds ? { installSeconds } : {}) },
+        },
+      });
+    const kept = keptEdits(linuxgsm(), linuxgsm(3600), linuxgsm(3600));
+    expect(kept.plan.app.healthCheck).toEqual({ kind: "linuxgsm", installSeconds: 3600 });
   });
 });

@@ -138,6 +138,16 @@ describe("parseAppInspect", () => {
       restarting: true,
       restartCount: 4,
     });
+    expect(parseAppInspect("exited false 0  start-error\n")).toEqual({
+      status: "exited",
+      restarting: false,
+      restartCount: 0,
+      startError: true,
+    });
+    expect(parseAppInspect("running false 0 starting word=down\n word=working\n")).toMatchObject({
+      health: "starting",
+      word: "working",
+    });
     expect(parseAppInspect("garbage")).toBeUndefined();
   });
 });
@@ -187,7 +197,7 @@ describe("appProcessCheck", () => {
     expect(shell.commands).toEqual([appInspectCommand("bot")]);
     expect(shell.commands[0]).toContain('ids="$(docker ps -aq');
     expect(shell.commands[0]).toContain(
-      "docker inspect --format '{{.State.Status}} {{.State.Restarting}} {{.RestartCount}} {{if .State.Health}}{{.State.Health.Status}}{{end}}'",
+      "docker inspect --format '{{.State.Status}} {{.State.Restarting}} {{.RestartCount}} {{if .State.Health}}{{.State.Health.Status}}{{end}}{{if .State.Error}} start-error{{end}}'",
     );
     expect(result).toMatchObject({
       id: "app-running",
@@ -210,7 +220,8 @@ describe("appProcessCheck", () => {
     const plan = noWebPlan({ kind: "process" });
 
     const exited = await appProcessCheck(
-      fakeShell(() => ({ exitCode: 0, stdout: "exited false 1 \n", stderr: "" })).remote,
+      fakeShell(() => ({ exitCode: 0, stdout: "exited false 1  start-error\n", stderr: "" }))
+        .remote,
       plan,
     );
     expect(exited.status).toBe("fail");
@@ -224,6 +235,90 @@ describe("appProcessCheck", () => {
     expect(restarting.status).toBe("fail");
     expect(restarting.message).toContain("restarting");
     expect(restarting.remediation).toContain("opscrew logs");
+  });
+
+  it("warns about a container someone stopped, whatever its check", async () => {
+    for (const check of [
+      { kind: "process" },
+      { kind: "command", command: "node health.js" },
+      { kind: "linuxgsm" },
+    ] as const) {
+      const result = await appProcessCheck(
+        fakeShell(() => ({ exitCode: 0, stdout: "exited false 0 unhealthy\n", stderr: "" })).remote,
+        noWebPlan(check),
+      );
+      expect(result.status).toBe("warn");
+      expect(result.remediation).toContain("opscrew start");
+    }
+  });
+
+  it("fails for a stopped app that OpsCrew holds or whose data is locked, with what goes on", async () => {
+    const plan = noWebPlan();
+    const seen = async (held: CommandResult | undefined, crypt = "unlocked", encrypted = false) => {
+      const shell = fakeShell((command) => {
+        if (command.includes("docker inspect"))
+          return { exitCode: 0, stdout: "exited false 0 \n", stderr: "" };
+        if (command.includes("mountpoint"))
+          return { exitCode: 0, stdout: `${crypt}\n`, stderr: "" };
+        return held ?? { exitCode: 0, stdout: "", stderr: "" };
+      });
+      const { status, message, remediation } = await appProcessCheck(
+        shell.remote,
+        encrypted ? { ...plan, dataEncryption: { mode: "luks2" } as never } : plan,
+        { flag: " --env staging" },
+      );
+      return { status, text: `${message} ${remediation}` };
+    };
+    const held = (text: string) => ({ exitCode: 0, stdout: `held ${text}\n`, stderr: "" });
+    for (const [hold, next] of [
+      ["restore", "opscrew restore <id> --env staging"],
+      ["rotation abc", "opscrew rotate --env staging"],
+      ["move abc", "opscrew status --env staging"],
+      ["promotion db:1", "opscrew db promote --env staging"],
+      ["encryption locked", "opscrew unlock --env staging"],
+      ["something new", "Update OpsCrew"],
+    ] as const) {
+      const { status, text } = await seen(held(hold));
+      expect(status).toBe("fail");
+      expect(text).toContain(next);
+      expect(text).not.toContain("opscrew start");
+      expect(text).not.toContain("someone stopped");
+    }
+    // `opscrew start` passes this hold, and data that is open.
+    expect((await seen(held("encryption abc"), "unlocked", true)).status).toBe("warn");
+    expect((await seen(undefined, "unlocked", true)).status).toBe("warn");
+    const locked = await seen(undefined, "locked", true);
+    expect(locked.status).toBe("fail");
+    expect(locked.text).toContain("opscrew unlock --env staging");
+    const moving = await seen(undefined, "moving", true);
+    expect(moving.status).toBe("fail");
+    expect(moving.text).toContain("opscrew provision --env staging");
+    // Not known is not fine.
+    expect((await seen({ exitCode: 255, stdout: "", stderr: "" })).status).toBe("fail");
+  });
+
+  it("for kind=linuxgsm, tells a running game from one that installs, was stopped or is down", async () => {
+    const seen = async (stdout: string) => {
+      const shell = fakeShell(() => ({ exitCode: 0, stdout, stderr: "" }));
+      const { status, message } = await appProcessCheck(
+        shell.remote,
+        noWebPlan({ kind: "linuxgsm" }),
+      );
+      expect(shell.commands[0]).toContain(".State.Health.Log");
+      return [status, message];
+    };
+    expect(await seen("running false 0 healthy word=running\n")).toEqual([
+      "pass",
+      "LinuxGSM's game runs in the app's container, with no restarts since the last deploy.",
+    ]);
+    expect((await seen("running false 2 healthy word=running\n"))[0]).toBe("warn");
+    const working = await seen("running false 0 starting word=down\n word=working\n");
+    expect(working).toEqual(["warn", expect.stringContaining("installing, updating or starting")]);
+    const stopped = await seen("running false 0 unhealthy word=stopped\n");
+    expect(stopped).toEqual(["warn", expect.stringContaining("LinuxGSM's `stop`")]);
+    const down = await seen("running false 0 unhealthy word=down\n");
+    expect(down).toEqual(["fail", expect.stringContaining("does not run in it")]);
+    expect((await seen("running false 0 \n"))[1]).toContain("no health status");
   });
 
   it("for kind=command, passes when healthy, warns on restarts, and fails when unhealthy or starting", async () => {

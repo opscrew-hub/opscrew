@@ -1418,6 +1418,19 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
           }
           // Issue #623: `app.single`, a web process that must never run twice.
           if (key === "single" && "healthCheck" in node && "healthPath" in node) continue;
+          // Issue #650: the check of LinuxGSM's game, the third kind.
+          if (key === "healthCheck" && "healthPath" in node) {
+            const check = value as { oneOf: unknown[]; description: string };
+            out[key] = legacyOnly({
+              ...check,
+              oneOf: check.oneOf.slice(0, 2),
+              description: check.description.replace(
+                "process, command or linuxgsm",
+                "process or command",
+              ),
+            });
+            continue;
+          }
           const items = (value as { items?: { anyOf?: unknown[] } } | null)?.items;
           if (key === "writableConfigs" && items?.anyOf !== undefined) {
             expect(items.anyOf).toHaveLength(2);

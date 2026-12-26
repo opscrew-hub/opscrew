@@ -979,6 +979,19 @@ describe.skipIf(!findExecutable("git"))("runDrift", () => {
       );
     });
 
+    it("says how to start an app someone stopped (#650)", async () => {
+      const { deps, services } = await setup({
+        plan: deployedPlan("digitalocean"),
+        services: {
+          remote: server(["shop-app-1|exited", "shop-worker-1|running", "shop-mysql-1|running"])
+            .remote,
+        },
+      });
+      const report = await runDrift(deps, { services });
+      const details = report.host?.differences.map((d) => d.detail) ?? [];
+      expect(details).toContain("shop-app-1 is stopped. Start the app with `opscrew start`.");
+    });
+
     it("OpsCrew's agent and its proxy running beside the components are no difference", async () => {
       const running = server([
         "shop-app-1|running",

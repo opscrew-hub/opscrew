@@ -230,6 +230,7 @@ export {
   appHealthcheck,
   commandHealthStartPeriodSeconds,
   commandHealthWaitSeconds,
+  linuxgsmInstallSeconds,
 } from "./runtime/healthcheck";
 export {
   hasRemoteServices,

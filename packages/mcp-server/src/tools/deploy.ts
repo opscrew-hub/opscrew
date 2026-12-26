@@ -1,6 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import {
   applyCommand,
+  appRunsLine,
   BACKUPS_PLAN_SUFFIX,
   CHECK_MARK,
   describeChanges,
@@ -1567,7 +1568,7 @@ export function registerDeployTools(
         const text = [
           result.passed
             ? checked === undefined
-              ? `${subject} is running (${summary}).`
+              ? appRunsLine(subject, checks, summary)
               : `${checked} is live and healthy (${summary}).`
             : `Verification of ${subject} found problems (${summary}). Fix them and call opscrew_verify again.`,
           ...checkLines(checks),

@@ -83,6 +83,7 @@ import {
 import { readRequirements, recordedEdge, siteContext } from "../provision/render";
 import type { CloudflareApi } from "../provision/types";
 import { type CloudRunnerServices, cloudRunnerPlan, runnerPlace, serverRunner } from "../runners";
+import { namedEnvironmentFlag } from "../runners/words";
 import { committedText, lastHostSetup, passwordLoginChoice, readDeployPublicKey } from "../shared";
 import { connectAndInspectOwnServer, type OwnServerSession } from "../shared/own-server";
 import { servesWeb } from "../shares/first-app";
@@ -1130,9 +1131,13 @@ export function containerDifferences(
     })
     .map((c) => c.name);
   if (stopped.length > 0) {
+    // Docker starts the app again when it ends by itself: someone stopped this one.
+    const start = stopped.some((name) => containerService(plan.app.name, name) === "app")
+      ? ` Start the app with \`opscrew start${namedEnvironmentFlag(plan)}\`.`
+      : "";
     out.push({
       ...ofContainers,
-      detail: `${listText(stopped)} ${stopped.length === 1 ? "is" : "are"} stopped.`,
+      detail: `${listText(stopped)} ${stopped.length === 1 ? "is" : "are"} stopped.${start}`,
     });
   }
   if (status.onEdgeNetwork !== undefined && status.onEdgeNetwork.length > 0) {

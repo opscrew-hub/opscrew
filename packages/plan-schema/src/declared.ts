@@ -263,10 +263,10 @@ const DeclaredWebSchema = z
       "The route that answers when the app is healthy.",
     ),
     healthCheck: HealthCheckSchema.optional().describe(
-      "Health check for an app without a web process (process or command); never with port, healthPath or maxBodyMb.",
+      "Health check for an app without a web process (process, command or linuxgsm); never with port, healthPath or maxBodyMb.",
     ),
     healthTimeoutSeconds: HealthTimeoutSecondsSchema.optional().describe(
-      "The longest a new version may take to pass its health check, in seconds, 60 to 900 (the plan's deploy.healthTimeoutSeconds); left out, 60, or 120 for a PHP app.",
+      "The longest a new version may take to pass its health check, in seconds, 60 to 900 (the plan's deploy.healthTimeoutSeconds); left out, 60, or 120 for a PHP app and for healthCheck's kind linuxgsm.",
     ),
     single: SingleWebSchema.optional().describe(
       "true when the web process must never run twice: each deploy stops the old version before the new one starts; never with healthCheck.",
