@@ -359,12 +359,24 @@ describe("security.probeRule", () => {
         notUsed: [],
       });
     }
-    const { plan, lines } = applyDeclared(testPlan(), declared, makeFacts());
+    const proxied = testPlan({ domain: "cloud.example.com" });
+    const { plan, lines } = applyDeclared(proxied, declared, makeFacts());
     expect(plan.security.probeRule).toBe("root");
     expect(lines).toEqual([]);
     expect(applyDeclared(testPlan(), { schemaVersion: 1 }, makeFacts()).plan.security).toEqual(
       testPlan().security,
     );
+  });
+
+  it("waits in the plan while no edge is in front of the app, and design says so", () => {
+    const proxied = testPlan({ domain: "cloud.example.com" });
+    for (const base of [{ ...proxied, dns: { ...proxied.dns, proxied: false } }, testPlan()]) {
+      const { plan, lines } = applyDeclared(base, declared, makeFacts());
+      expect(plan.security.probeRule).toBe("root");
+      expect(lines).toEqual([
+        "security.probeRule from opscrew/declared.yaml changes nothing yet: no edge with OpsCrew's probe rule is in front of this app. It counts once Cloudflare's proxy, another edge or, on AWS, CloudFront is.",
+      ]);
+    }
   });
 
   it("is said to be unused where OpsCrew has no probe rule", () => {

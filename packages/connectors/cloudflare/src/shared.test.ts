@@ -127,15 +127,40 @@ describe("the probe rule of apps that check only the start of the path (#629)", 
   const GIT = ["git.example.com"];
   const DESCRIPTION =
     "OpsCrew: block probes for secrets and admin panels (at the start of the path only)";
-  /** Whether a request for `path` is blocked by the rule with `expression`. */
-  const blocks = (expression: string, path: string) => {
+  /**
+   * The path the rules see for a request sent with `raw`: RFC 3986 normalization, Cloudflare's
+   * default (unreserved characters decoded, dot segments removed, slashes kept), with `merge` its
+   * own type, which turns backslashes and merges slashes first, or as sent where a zone has it off.
+   */
+  const seen = (raw: string, how: "off" | "rfc" | "merge") => {
+    if (how === "off") return raw;
+    const start = how === "merge" ? raw.replaceAll("\\", "/").replace(/\/{2,}/g, "/") : raw;
+    const decoded = start.replaceAll("\\", "%5C").replace(/%([0-9a-f]{2})/gi, (code, hex) => {
+      const char = String.fromCharCode(Number.parseInt(hex, 16));
+      return /[\w.~-]/.test(char) ? char : code.toUpperCase();
+    });
+    const segments = decoded.split("/").slice(1);
+    const kept: string[] = [];
+    for (const [i, segment] of segments.entries()) {
+      const dots = segment === "." || segment === "..";
+      if (segment === "..") kept.pop();
+      if (!dots) kept.push(segment);
+      else if (i === segments.length - 1) kept.push("");
+    }
+    return `/${kept.join("/")}`;
+  };
+  const WAYS = ["off", "rfc", "merge"] as const;
+  /** Whether a request sent with the path `raw` is blocked by the rule with `expression`. */
+  const blocks = (expression: string, raw: string, how: (typeof WAYS)[number] = "rfc") => {
     const code = expression
       .replace(/^\(http\.host in \{[^}]*\}\) and /, "")
-      .replace(/starts_with\(http\.request\.uri\.path, ("(?:[^"\\]|\\.)*")\)/g, "p.startsWith($1)")
-      .replace(/http\.request\.uri\.path contains ("(?:[^"\\]|\\.)*")/g, "p.includes($1)")
+      .replaceAll("raw.http.request.uri.path", "RAW")
+      .replaceAll("http.request.uri.path", "PATH")
+      .replace(/starts_with\((RAW|PATH), ("(?:[^"\\]|\\.)*")\)/g, "$1.startsWith($2)")
+      .replace(/(RAW|PATH) contains ("(?:[^"\\]|\\.)*")/g, "$1.includes($2)")
       .replaceAll(" or ", " || ")
       .replaceAll(" and ", " && ");
-    return new Function("p", `return ${code};`)(path) as boolean;
+    return new Function("RAW", "PATH", `return ${code};`)(raw, seen(raw, how)) as boolean;
   };
   const deployed = async () => {
     const zone = new FakeZone();
@@ -161,7 +186,7 @@ describe("the probe rule of apps that check only the start of the path (#629)", 
       "/xmlrpc.php",
       "/phpmyadmin/index.php",
     ]) {
-      expect(blocks(expression, path), path).toBe(true);
+      for (const how of WAYS) expect(blocks(expression, path, how), path).toBe(true);
     }
     for (const path of [
       "/",
@@ -171,8 +196,9 @@ describe("the probe rule of apps that check only the start of the path (#629)", 
       "/ana/phpmyadmin-docker",
       "/ana/phpmyadmin/compare/v1.0...v2.0",
       "/ana/site/src/branch/main/xmlrpc.php",
+      "/remote.php/dav/files/ana/100%20days/.env",
     ]) {
-      expect(blocks(expression, path), path).toBe(false);
+      for (const how of WAYS) expect(blocks(expression, path, how), path).toBe(false);
       if (path.length > 1) expect(blocks(blockExpression(CLOUD), path), path).toBe(true);
     }
   });
@@ -202,6 +228,22 @@ describe("the probe rule of apps that check only the start of the path (#629)", 
       "/a%2f../",
       "/a/..%5C/",
       "/a/..//",
+      // Dot segments that Cloudflare removes with slashes still there, which a server merges first.
+      "/a//../",
+      "/a//..//",
+      "/a/%2f/../",
+      "/a/%2F/../",
+      "/a/;/../",
+      "/a/\\/../",
+      "/a/%5c/../",
+      // Encoded twice, or a parameter's `;` encoded.
+      "/%252e/",
+      "/a/%252e%252e/",
+      "/%252f/",
+      "/a/..%3b/",
+      "/a/..%3B/",
+      "/%3b/",
+      "/%3Ba/",
     ].map((prefix) => prefix.slice(0, -1));
     for (const start of before) {
       for (const probe of [
@@ -213,15 +255,19 @@ describe("the probe rule of apps that check only the start of the path (#629)", 
         "/phpmyadmin/",
       ]) {
         const path = `${start}${probe}`;
-        if (blocks(common, path)) expect(blocks(expression, path), path).toBe(true);
+        for (const how of WAYS) {
+          if (blocks(common, path, how)) expect(blocks(expression, path, how), path).toBe(true);
+        }
       }
-      expect(blocks(expression, `${start}/.env`), start).toBe(true);
+      for (const how of WAYS) {
+        expect(blocks(expression, `${start}/.env`, how), `${start} ${how}`).toBe(true);
+      }
     }
   });
 
-  it("fits a hundred characters of hostnames many times over in Cloudflare's limit", async () => {
+  it("leaves room for many hostnames in Cloudflare's limit of 4,096 characters", async () => {
     const { expression } = await deployed();
-    expect(expression.length).toBeLessThan(2000);
+    expect(expression.length).toBeLessThan(2300);
   });
 
   it("moves an app that turns the setting on or off, and leaves the other apps' rules alone", async () => {
@@ -294,7 +340,7 @@ describe("the probe rule of apps that check only the start of the path (#629)", 
     expect(findings).toMatchObject([{ code: "no-rule-slot" }]);
     expect(findings[0]?.message).toContain("Free plan allows (5)");
     expect(findings[0]?.hint).toContain(
-      "one more when an app among them sets security.probeRule: root",
+      "and one more when an app among them sets security.probeRule: root.",
     );
   });
 });
@@ -1582,8 +1628,9 @@ describe("findings", () => {
     ]);
   });
 
-  it("says in the hint how many rules OpsCrew needs: one more in the WAF where a WordPress site is", async () => {
-    const more = "and one more when a WordPress site is among them.";
+  it("says in the hint how many rules OpsCrew needs in the WAF, whichever has no slot", async () => {
+    const more =
+      "OpsCrew needs one rule there for all its apps in the zone, one more when a WordPress site is among them, another when one of those sites leaves xmlrpc.php open, and one more when an app among them sets security.probeRule: root.";
     const common = await planFor(fullZone("free", 5, 10), { hostnames: both(A) });
     expect(common.findings[0]?.hint).toContain(more);
     expect(common.findings[1]?.hint).toContain(
@@ -1594,15 +1641,11 @@ describe("findings", () => {
     expect(blog.findings).toMatchObject([
       { code: "no-rule-slot", hint: expect.stringContaining(more) },
     ]);
-    expect(blog.findings[0]?.hint).not.toContain("xmlrpc.php");
-    // T8315: a third rule where a WordPress site leaves xmlrpc.php open.
     const open = await planFor(fullZone("free", 5, 0), { hostnames: { [XMLRPC]: A } });
     expect(open.findings).toMatchObject([
       {
         code: "no-rule-slot",
-        hint: expect.stringContaining(
-          "OpsCrew needs one rule there for all its apps in the zone, one more when a WordPress site is among them, and a third when one of those sites leaves xmlrpc.php open.",
-        ),
+        hint: expect.stringContaining(more),
       },
     ]);
   });

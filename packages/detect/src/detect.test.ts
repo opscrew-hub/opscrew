@@ -1169,3 +1169,25 @@ describe("non-app env var filtering (#202)", () => {
     });
   });
 });
+
+// #629: the port of a static site whose own Dockerfile serves it.
+describe("a static site's port", () => {
+  const site = (files: Record<string, string>) =>
+    tree({
+      "package.json": JSON.stringify({
+        name: "site",
+        scripts: { build: "vite build" },
+        devDependencies: { vite: "^7" },
+      }),
+      "index.html": "<!doctype html>\n",
+      ...files,
+    });
+
+  it("is the one its own Dockerfile exposes, else none", async () => {
+    const nginx = "FROM nginx:1.29\nCOPY dist /usr/share/nginx/html\n";
+    const exposed = await detectProject(await site({ Dockerfile: `${nginx}EXPOSE 80\n` }));
+    expect(exposed).toMatchObject({ appKind: "static-spa", port: 80 });
+    expect((await detectProject(await site({ Dockerfile: nginx }))).port).toBeUndefined();
+    expect((await detectProject(await site({}))).port).toBeUndefined();
+  });
+});

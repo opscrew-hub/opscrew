@@ -825,11 +825,20 @@ describe("app name and port", () => {
     expect(appPortFor({ ...site, port: 80 }, "own-dockerfile")).toBe(80);
   });
 
+  it("uses the port a static site's own Dockerfile exposes, and Caddy's 8080 in OpsCrew's image", () => {
+    const site = { ...staticSpaFacts(), port: 80, docker: { dockerfile: "Dockerfile" } };
+    expect(appPortFor(site, "own-dockerfile")).toBe(80);
+    expect(appPortFor(site, "generated-dockerfile")).toBe(8080);
+    expect(appPortFor({ ...site, port: undefined }, "own-dockerfile")).toBe(8080);
+    const app = { port: 80, build: { builder: "own-dockerfile" as const } };
+    expect(unknownPortWarning(site, app, undefined)).toBeUndefined();
+  });
+
   it("says which port it planned when the user's own Dockerfile names none", () => {
     const own = { ...makeFacts(), docker: { dockerfile: "Dockerfile" } };
     const app = { port: 3000, build: { builder: "own-dockerfile" as const } };
     expect(unknownPortWarning(own, app, undefined)).toBe(
-      "OpsCrew couldn't tell which port the app listens on (Dockerfile has no EXPOSE line with a number), so it planned port 3000. If the app listens on another one, set app.port in opscrew/declared.yaml, then run opscrew design again.",
+      "OpsCrew couldn't tell which port the app listens on (its analysis found none in Dockerfile's EXPOSE line or in the code), so it planned port 3000. If the app listens on another one, set app.port in opscrew/declared.yaml, then run opscrew design again.",
     );
     // Known: exposed, declared, set in plan.yaml, or OpsCrew's own image.
     expect(unknownPortWarning({ ...own, port: 3000 }, app, undefined)).toBeUndefined();

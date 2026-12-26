@@ -173,6 +173,13 @@ describe("@opscrew/edge-provider-bunny", () => {
         "/a/%2E%2E",
         "/a/..;",
         "/a/..%2f",
+        "/a//..",
+        "/a/%2f/..",
+        "/%252e",
+        "/a/%252E%252e",
+        "/%252f",
+        "/a/..%3b",
+        "/%3Ba",
       ]) {
         expect(blocked(`${start}/.env`), start).toBe(true);
       }

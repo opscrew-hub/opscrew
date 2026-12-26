@@ -732,6 +732,12 @@ describe("the CloudFront Function that checks only the start of the path", () =>
         "/a/%2e%2e",
         "/a/..;",
         "/a/..%2F",
+        "/a//..",
+        "/%252e",
+        "/a/%252E%252e",
+        "/%252f",
+        "/a/..%3B",
+        "/%3ba",
       ]) {
         expect(status(`${start}${path}x`), `${start}${path}`).toBe(403);
       }

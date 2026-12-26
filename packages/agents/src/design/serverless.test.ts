@@ -531,6 +531,38 @@ describe("design on Cloudflare's hosting", () => {
     expect(again.reporter.text()).toContain("security.wafCustomRules is turned on");
   });
 
+  it("turns the probe rule on again when a site leaves GitHub Pages, and keeps probeRule (#629)", async () => {
+    const api = github({ private: false });
+    const deps = await project({
+      files: HUGO_SITE,
+      requirements: { provider: "github-pages" },
+      env: { GITHUB_TOKEN: GITHUB },
+      fetch: api.fetch,
+      git: { owner: "acme", repo: "site" },
+    });
+    await writeArtifact("declared", deps.paths.files.declared, {
+      schemaVersion: 1,
+      security: { probeRule: "root" },
+    });
+    const first = await runDesign(deps);
+    expect(first.plan.security.wafCustomRules).toBe(false);
+
+    await writeArtifact(
+      "requirements",
+      deps.paths.files.requirements,
+      makeRequirements({
+        provider: "cloudflare-workers",
+        domain: DOMAIN,
+        dnsProvider: "cloudflare",
+      }),
+    );
+    const again = await createTestPhaseDeps({ root: deps.paths.root, env: deps.env });
+    again.fetch = api.fetch;
+    const second = await runDesign(again);
+    expect(second.plan.security).toMatchObject({ wafCustomRules: true, probeRule: "root" });
+    expect(again.reporter.text()).toContain("security.wafCustomRules is turned on");
+  });
+
   it("keeps GitHub Pages refusing a missing domain", async () => {
     const deps = await project({
       example: "static-vite",
