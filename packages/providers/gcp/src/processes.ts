@@ -295,7 +295,7 @@ def ask(path, change=None, fields="", tries=3):
             said = "nothing more"
         problem = f"HTTP {error.code}, {' '.join(said.split())}"
         if error.code == 403:
-            raise Final(f"{problem} The deploy's login has no rights on {path}, or it is gone: run opscrew provision, and merge the deploy workflow that it writes") from None
+            raise Final(f"{problem} The deploy's login has no rights on {path}, or it is gone. Was a run of opscrew provision approved minutes ago? Then only run this workflow again some minutes later, and a single worker that this run stopped stays stopped until then. Otherwise run opscrew provision, and merge the deploy workflow that it writes") from None
         if error.code == 404:
             raise Final(f"{problem} This workflow and the app's infrastructure aren't from the same opscrew provision: merge the deploy workflow that the last one wrote, or run it again") from None
         if error.code < 500:

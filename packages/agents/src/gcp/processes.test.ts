@@ -624,7 +624,9 @@ describe.skipIf(python === undefined)("a deploy of the workers and jobs on Cloud
       ["app:1"],
     );
     expect(failed).toBe(true);
-    expect(log).toContain(`The deploy's login has no rights on ${other}, or it is gone: run`);
+    expect(log).toContain(
+      `The deploy's login has no rights on ${other}, or it is gone. Was a run of`,
+    );
     expect(now.changes).toEqual([]);
   });
 
@@ -637,7 +639,9 @@ describe.skipIf(python === undefined)("a deploy of the workers and jobs on Cloud
     expect(now.clock).toBeLessThan(1060);
     // Rights that went during the deploy.
     const later = await cloudAfter(shop, ["app:1", "app:2"], { 1: { loses: ["mailer"] } });
-    expect(later.log).toMatch(/worker mailer didn't get the new version::HTTP 403.*no rights on/);
+    expect(later.log).toMatch(
+      /worker mailer didn't get the new version::HTTP 403.*no rights on .*run this workflow again some minutes later, and a single worker that this run stopped stays stopped until then/,
+    );
     expect(later.imageOf("web")).toBe("app:1");
     expect(later.now.clock - 1000).toBeLessThan(900);
   });
@@ -661,7 +665,9 @@ describe.skipIf(python === undefined)("a deploy of the workers and jobs on Cloud
     expect(other).toEqual({ status: 1, said: "The container failed to start.\n" });
     const refused = await deployed("PERMISSION_DENIED: Permission 'run.services.get' denied", 1);
     expect(refused.status).toBe(1);
-    expect(refused.said).toMatch(/::error title=The deploy has no rights::.*opscrew provision/);
+    expect(refused.said).toMatch(
+      /::error title=The deploy has no rights::.*run this workflow again some minutes later.*opscrew provision/,
+    );
   });
 
   it("looks again right before it changes a worker, which a provision may have made single", async () => {

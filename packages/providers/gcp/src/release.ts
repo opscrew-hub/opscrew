@@ -73,7 +73,7 @@ name = None
 def refused():
     """The deploy's login has its rights on this job alone, so nothing else will help."""
     goes_on = "It was started and may still run. " if name else ""
-    stop(f"{goes_on}The deploy's login has no rights on the Cloud Run job {job}, or it is gone. Run opscrew provision, and merge the deploy workflow that it writes.", ran=name is not None)
+    stop(f"{goes_on}The deploy's login has no rights on the Cloud Run job {job}, or it is gone. Was a run of opscrew provision approved minutes ago? Then only run this workflow again some minutes later. Otherwise run opscrew provision, and merge the deploy workflow that it writes.", ran=name is not None)
 
 
 def gcloud(*words, needed=True):

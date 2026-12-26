@@ -238,7 +238,7 @@ ${runs
             --image "$IMAGE_REF" \\
 ${variables.map((flag) => `            ${flag} \\\n`).join("")}            --quiet 2>&1 | tee "$RUNNER_TEMP/opscrew-deploy" || {
             if grep -qE "PERMISSION_DENIED|does not have permission" "$RUNNER_TEMP/opscrew-deploy"; then
-              echo "::error title=The deploy has no rights::The deploy's login may not do what Google Cloud names above, on the Cloud Run service $SERVICE_NAME or the login that the app runs as. Run opscrew provision, and merge the deploy workflow that it writes."
+              echo "::error title=The deploy has no rights::The deploy's login may not do what Google Cloud names above, on the Cloud Run service $SERVICE_NAME or the login that the app runs as. Was a run of opscrew provision approved minutes ago? Then only run this workflow again some minutes later. Otherwise run opscrew provision, and merge the deploy workflow that it writes."
             fi
             exit 1
           }${beside.deploy}`;

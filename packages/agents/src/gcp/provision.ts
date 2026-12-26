@@ -487,7 +487,7 @@ export async function runGcpProvision(
       ({ address, action }) => address === EARLIER_DEPLOY_ROLE && action === "delete",
     )
       ? [
-          "The deploys lose the role that let them change every app on Cloud Run in the project, and get it on this app's own service, workers and jobs instead. A deploy that runs during this change can be refused, so start none until some minutes after it.",
+          "The deploys lose the role that let them change every app on Cloud Run in the project, and get it on this app's own service, workers and jobs instead. A deploy that runs during this change can be refused, so start none until some minutes after it. One that was refused only has to run again then; a `single` worker that it stopped stays stopped until then.",
         ]
       : []),
     ...(address.present === undefined
