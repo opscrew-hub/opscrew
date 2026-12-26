@@ -37,6 +37,7 @@ import { addressUrl, readManagedAddress } from "../shared/managed-address";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import {
   approveManagedRotation,
+  type ManagedAppAt,
   type ManagedDatabaseAt,
   previousOutputs,
   requireManagedAccess,
@@ -398,6 +399,23 @@ export async function runAwsSnapshotTake(
     instanceId: options.instanceId ?? awsDbIdentifier(plan.app.name, deps.paths.environment),
     ...(options.snapshotId === undefined ? {} : { snapshotId: options.snapshotId }),
   });
+}
+
+/** The app with its workers and scheduled jobs, for what starts and stops it. */
+export async function awsApp(deps: PhaseDeps, options: AwsPlanInput = {}): Promise<ManagedAppAt> {
+  const { plan, target } = await resolvePlanAndTarget(deps, options);
+  const plugin = await loadAwsPlugin(deps, options);
+  return {
+    plugin,
+    connector: resolveAwsConnector(plugin, deps, options),
+    app: {
+      appName: plan.app.name,
+      environment: deps.paths.environment,
+      region: target.region,
+      computeKind: target.compute,
+      ...cloudWorkerAndJobNames(plan),
+    },
+  };
 }
 
 /** The app's RDS database, for what OpsCrew does with its backups. */

@@ -37,6 +37,7 @@ import { addressUrl, readManagedAddress, readOwnId } from "../shared/managed-add
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import {
   approveManagedRotation,
+  type ManagedAppAt,
   type ManagedDatabaseAt,
   previousOutputs,
   requireManagedAccess,
@@ -328,6 +329,26 @@ export async function runAzureSnapshotTake(
     instanceId: options.instanceId ?? azureDbServerName(deps, plan),
     ...(options.snapshotId === undefined ? {} : { snapshotId: options.snapshotId }),
   });
+}
+
+/** The app with its workers and scheduled jobs, for what starts and stops it. */
+export async function azureApp(
+  deps: PhaseDeps,
+  options: AzurePlanInput = {},
+): Promise<ManagedAppAt> {
+  const { plan, target } = await resolvePlanAndTarget(deps, options);
+  const plugin = await loadAzurePlugin(deps, options);
+  return {
+    plugin,
+    connector: resolveAzureConnector(plugin, deps, options),
+    app: {
+      appName: plan.app.name,
+      environment: deps.paths.environment,
+      region: target.region,
+      computeKind: target.compute,
+      ...cloudWorkerAndJobNames(plan),
+    },
+  };
 }
 
 /** The app's Flexible Server, for what OpsCrew does with its backups. */

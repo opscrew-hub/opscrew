@@ -36,6 +36,7 @@ import { addressUrl, readManagedAddress } from "../shared/managed-address";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import {
   approveManagedRotation,
+  type ManagedAppAt,
   type ManagedDatabaseAt,
   previousOutputs,
   requireManagedAccess,
@@ -326,6 +327,27 @@ export async function runGcpSnapshotTake(
     instanceId: options.instanceId ?? gcpDbInstanceName(plan.app.name, deps.paths.environment),
     ...(options.snapshotId === undefined ? {} : { snapshotId: options.snapshotId }),
   });
+}
+
+/** The app with its workers and scheduled jobs, for what starts and stops it. */
+export async function gcpApp(
+  deps: PhaseDeps,
+  options: GcpPlanInput & { readonly engine?: IacEngine } = {},
+): Promise<ManagedAppAt> {
+  const { plan, target } = await resolvePlanAndTarget(deps, options);
+  const plugin = await loadGcpPlugin(deps, options);
+  const own = await withOwnProject(deps, plan, options.engine);
+  return {
+    plugin,
+    connector: resolveGcpConnector(plugin, own, options),
+    app: {
+      appName: plan.app.name,
+      environment: deps.paths.environment,
+      region: target.region,
+      computeKind: target.compute,
+      ...cloudWorkerAndJobNames(plan),
+    },
+  };
 }
 
 /** The app's Cloud SQL instance, for what OpsCrew does with its backups. */
