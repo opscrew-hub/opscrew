@@ -762,7 +762,7 @@ describe("unmigrated Docker -> native LinuxGSM switch guard (issue #632 item 1)"
       gameServer: {
         ...plan.gameServer,
         migration: {
-          id: "gm-20261226-abcd1234",
+          id: "m-20261226-abcd12",
           startedAt: "2026-12-26T00:00:00.000Z",
           step: "cut-over",
           from: { runtime: "docker", workers: [] },
