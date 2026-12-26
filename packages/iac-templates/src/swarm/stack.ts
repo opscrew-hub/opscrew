@@ -295,6 +295,14 @@ function unsupported(
       fix: `rename ${taken.join(", ")} in the app and in ${file} (app.env)`,
     });
   }
+  if (plan.app.single !== undefined && appStopGraceSeconds(plan) >= 60) {
+    const grace = appStopGraceSeconds(plan);
+    const maxDrain = Math.max(5, 59 - (grace - plan.deploy.drainSeconds));
+    found.push({
+      problem: `app.single with a ${grace}-second stop time (from deploy.drainSeconds: ${plan.deploy.drainSeconds}): Docker Swarm waits at most a minute for the old task to stop`,
+      fix: `lower deploy.drainSeconds in ${file} to ${maxDrain} or less (keeping the stop time under 60 seconds), or remove app.single`,
+    });
+  }
   if (image !== undefined && !new RegExp(DIGEST_REF_PATTERN).test(image)) {
     found.push({
       problem: `the image ${image}, which is not a GitHub Container Registry image pinned by digest (ghcr.io/<owner>/<repo>@sha256:<64 hex digits>)`,
@@ -345,6 +353,11 @@ interface Placement {
   /** Pinned to the data node: it keeps data in a volume on that node. */
   pinned: boolean;
   /**
+   * With `stopFirst`, roll back on failure with `stop-first` instead of pausing (`app.single`,
+   * #623), so the previous task returns only after the broken one stops.
+   */
+  rollback?: boolean;
+  /**
    * Also only on a manager, beside the pin: it reads the Swarm's services from the node's Docker,
    * which only a manager answers.
    */
@@ -356,19 +369,28 @@ interface Placement {
  * - Start-first services get `failure_action: rollback` and `rollback_config` for zero-downtime
  *   rolling updates.
  * - Stop-first services stop the old task before starting the new one; pinned ones run only on
- *   the data node, so their volume stays theirs.
+ *   the data node, so their volume stays theirs. With `rollback`, a failed update rolls back with
+ *   `stop-first` instead of pausing.
  */
 function swarmDeployBlock(
   memory: string,
   placement: Placement,
   dataNodeId: string,
 ): Record<string, unknown> {
-  const { stopFirst } = placement;
+  const { stopFirst, rollback } = placement;
   return {
     mode: "replicated",
     replicas: placement.replicas,
     update_config: stopFirst
-      ? { parallelism: 1, delay: "10s", failure_action: "pause", order: "stop-first" }
+      ? rollback
+        ? {
+            parallelism: 1,
+            delay: "10s",
+            failure_action: "rollback",
+            monitor: "30s",
+            order: "stop-first",
+          }
+        : { parallelism: 1, delay: "10s", failure_action: "pause", order: "stop-first" }
       : {
           parallelism: 1,
           delay: "10s",
@@ -376,7 +398,11 @@ function swarmDeployBlock(
           monitor: "30s",
           order: "start-first",
         },
-    ...(stopFirst ? {} : { rollback_config: { parallelism: 1, order: "start-first" } }),
+    ...(stopFirst
+      ? rollback
+        ? { rollback_config: { parallelism: 1, order: "stop-first" } }
+        : {}
+      : { rollback_config: { parallelism: 1, order: "start-first" } }),
     restart_policy: { condition: "any", delay: "5s" },
     resources: { limits: { memory } },
     ...(placement.pinned
@@ -711,6 +737,7 @@ export function renderSwarmStack(
     ...(options.image === undefined ? {} : { image: options.image }),
   });
 
+  const singleWeb = plan.app.single === true;
   const appHasLocalVolumes =
     plan.storage?.sqlite !== undefined ||
     plan.storage?.files !== undefined ||
@@ -762,7 +789,8 @@ export function renderSwarmStack(
     // volume only a size, never the mode, uid and gid the runtime's /tmp needs (docker/cli
     // cli/compose/convert/service.go and volume.go); Spring Boot embedded Tomcat (`java.io.tmpdir`)
     // and Python/Ruby/Elixir runtimes require a writable `/tmp`.
-    ...(phpRuntimeOf(plan) === undefined &&
+    ...(!singleWeb &&
+    phpRuntimeOf(plan) === undefined &&
     pythonRuntimeOf(plan) === undefined &&
     rubyRuntimeOf(plan) === undefined &&
     !isElixirPlan(plan) &&
@@ -776,7 +804,8 @@ export function renderSwarmStack(
     placement: {
       replicas: recreate ? 1 : Math.max(1, options.replicas ?? 1),
       stopFirst: recreate,
-      pinned: appHasLocalVolumes,
+      pinned: appHasLocalVolumes || singleWeb,
+      ...(singleWeb ? { rollback: true } : {}),
     },
     dataNodeId,
     networks: appNetworks,

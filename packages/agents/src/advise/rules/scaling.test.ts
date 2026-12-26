@@ -25,6 +25,7 @@ import {
 } from "./__fixtures__/rule-readings";
 import { scalingRules } from "./scaling";
 import { sizeRules } from "./size";
+import { webCopyBlockers } from "./stateless";
 
 const plan = testPlan({ deployed: true });
 const runScaling = validated(scalingRules);
@@ -342,5 +343,21 @@ describe("runAdvise reads architecture.json statelessIssues", () => {
     const blocked = report.proposals.find((p) => p.id === "size.app.scale-out-blocked");
     expect(blocked).toBeDefined();
     expect(blocked?.reasons.some((r) => r.text.includes("express-session MemoryStore"))).toBe(true);
+  });
+
+  it("never proposes adding a second web copy when app.single is set, and webCopyBlockers names it (#623)", () => {
+    const singlePlan = DeployPlanSchema.parse({
+      ...withServerType(plan, "ccx63"),
+      app: { ...plan.app, single: true },
+      deploy: { ...plan.deploy, strategy: "recreate" },
+    });
+    expect(webCopyBlockers(singlePlan)).toEqual([
+      expect.stringContaining("The app's web process must never run twice (app.single)"),
+    ]);
+    const hot = server(
+      reading({ cpus: 48, load15: 60, memory: 0.5 }),
+      history({ cpuP95: 0.9, memoryP95: 0.5 }),
+    );
+    expect(validated(scalingRules)(readingsOf(singlePlan, { servers: { app: hot } }))).toEqual([]);
   });
 });

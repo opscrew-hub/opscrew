@@ -38,6 +38,7 @@ const DEPLOY_TIMEOUT_MS = 5 * 60_000;
 const SECTION_SWARM = "---OPSCREW_SWARM_INFO---";
 const SECTION_STACKS = "---OPSCREW_SWARM_STACKS---";
 const SECTION_SERVICES = "---OPSCREW_SWARM_SERVICES---";
+const SECTION_COMPOSE = "---OPSCREW_SWARM_COMPOSE---";
 
 /** Where a stack's settings files lie, relative to the stack file's folder: `configs/<key>`. */
 const CONFIG_PATH_RE = /^configs\/[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
@@ -99,6 +100,7 @@ export const SwarmFindingCodeSchema = z.enum([
   "stack-name-taken",
   "ports-taken",
   "stack-not-found",
+  "compose-app-running",
 ]);
 export type SwarmFindingCode = z.infer<typeof SwarmFindingCodeSchema>;
 
@@ -134,6 +136,8 @@ export const SwarmHostFactsSchema = z.strictObject({
   managers: z.number().int().nonnegative().optional(),
   stacks: z.array(SwarmStackEntrySchema),
   services: z.array(SwarmServiceEntrySchema),
+  /** Running standalone Docker Compose project names on this host (not Swarm tasks). */
+  composeProjects: z.array(z.string().min(1)).optional(),
   findings: z.array(SwarmFindingSchema),
 });
 export type SwarmHostFacts = z.infer<typeof SwarmHostFactsSchema>;
@@ -180,6 +184,8 @@ echo ${shellQuote(SECTION_STACKS)}
 docker stack ls --format '{{json .}}' 2>/dev/null || true
 echo ${shellQuote(SECTION_SERVICES)}
 docker service ls --format '{{json .}}' 2>/dev/null || true
+echo ${shellQuote(SECTION_COMPOSE)}
+docker ps --format '{{.Label "com.docker.compose.project"}}|{{.Label "com.docker.swarm.service.id"}}' 2>/dev/null || true
 `,
   { tolerant: true },
 );
@@ -215,6 +221,7 @@ export function parseSwarmInspectOutput(stdout: string): SwarmHostFacts {
   const swarmIdx = stdout.indexOf(SECTION_SWARM);
   const stacksIdx = stdout.indexOf(SECTION_STACKS);
   const servicesIdx = stdout.indexOf(SECTION_SERVICES);
+  const composeIdx = stdout.indexOf(SECTION_COMPOSE);
   if (swarmIdx === -1 || stacksIdx === -1 || servicesIdx === -1) {
     throw new OpsCrewError(
       "COMMAND_FAILED",
@@ -224,7 +231,13 @@ export function parseSwarmInspectOutput(stdout: string): SwarmHostFacts {
   }
   const swarmBlock = stdout.slice(swarmIdx + SECTION_SWARM.length, stacksIdx).trim();
   const stacksBlock = stdout.slice(stacksIdx + SECTION_STACKS.length, servicesIdx).trim();
-  const servicesBlock = stdout.slice(servicesIdx + SECTION_SERVICES.length).trim();
+  const servicesBlock = (
+    composeIdx === -1
+      ? stdout.slice(servicesIdx + SECTION_SERVICES.length)
+      : stdout.slice(servicesIdx + SECTION_SERVICES.length, composeIdx)
+  ).trim();
+  const composeBlock =
+    composeIdx === -1 ? "" : stdout.slice(composeIdx + SECTION_COMPOSE.length).trim();
 
   const swarmRows = parseJsonLines(swarmBlock, DockerSwarmInfoSchema, "docker info");
   const info = swarmRows[0];
@@ -297,6 +310,19 @@ export function parseSwarmInspectOutput(stdout: string): SwarmHostFacts {
           .sort((a, b) => a.name.localeCompare(b.name))
       : [];
 
+  const composeProjects = [
+    ...new Set(
+      composeBlock
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .flatMap((line) => {
+          const [project = "", swarmServiceId = ""] = line.split("|");
+          return project !== "" && swarmServiceId === "" ? [project] : [];
+        }),
+    ),
+  ].sort();
+
   return SwarmHostFactsSchema.parse({
     active,
     controlAvailable,
@@ -306,6 +332,7 @@ export function parseSwarmInspectOutput(stdout: string): SwarmHostFacts {
     ...(info.Managers !== undefined && { managers: info.Managers }),
     stacks,
     services,
+    ...(composeProjects.length > 0 ? { composeProjects } : {}),
     findings,
   });
 }
@@ -557,6 +584,13 @@ export function planSwarmDeploy(facts: SwarmHostFacts, input: PlanSwarmDeployInp
   }
 
   const findings: SwarmFinding[] = [...facts.findings];
+  if (facts.composeProjects?.some((project) => project === input.app || project === stackName)) {
+    findings.push({
+      code: "compose-app-running",
+      message: `A standalone Docker Compose deployment of "${input.app}" is still running on this server, so deploying it as a Docker Swarm stack would run two copies at once.`,
+      hint: `Stop or remove the Compose deployment first (\`opscrew stop\`, \`opscrew destroy\`, or \`docker compose down\` in ${APPS_DIR}/${input.app}), then run the command again.`,
+    });
+  }
   const existing = facts.stacks.find((s) => s.name === stackName);
   if (existing !== undefined && input.ownedByOpsCrew !== true) {
     findings.push({
@@ -614,6 +648,13 @@ export function planSwarmRemove(
   const stackName = swarmStackName(input.app);
   const stackFilePath = swarmStackFilePath(input.app);
   const findings: SwarmFinding[] = [...facts.findings];
+  if (facts.composeProjects?.some((project) => project === input.app || project === stackName)) {
+    findings.push({
+      code: "compose-app-running",
+      message: `A standalone Docker Compose deployment of "${input.app}" is still running on this server, so deploying it as a Docker Swarm stack would run two copies at once.`,
+      hint: `Stop or remove the Compose deployment first (\`opscrew stop\`, \`opscrew destroy\`, or \`docker compose down\` in ${APPS_DIR}/${input.app}), then run the command again.`,
+    });
+  }
   const existing = facts.stacks.find((s) => s.name === stackName);
   if (existing === undefined) {
     findings.push({

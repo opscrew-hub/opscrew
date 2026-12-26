@@ -823,6 +823,12 @@ offers a snapshot first), so back up your data first and restore it on the new t
   the server first (a snapshot stays on the same server unless it has an
   [off-site copy](snapshots.md)), then remove the app with `destroy` and set it up on the new
   target. A move started before this check can still be stopped with `opscrew retarget --abort`.
+- **An app with `app.single: true`:** during a move both sides run for some minutes while the new
+  server is checked and before DNS switches, which breaks the promise that the web process never
+  runs twice. If that brief overlap during the move is acceptable, take `app.single` out of
+  `opscrew/plan.yaml` (and `opscrew/declared.yaml` if set there), run the move, and set
+  `app.single: true` again after `--finish`. Moving off a lost server (`--server-lost`) is still
+  allowed because the old server is gone.
 - **An app with [copies on other servers](scaling.md)** (`app.servers`, or a worker's `servers`):
   the maintenance window stops the app on its own server only, so the copies would keep writing
   while the data is copied, and those writes would be lost. Scale back first: in

@@ -91,3 +91,33 @@ the new version does not answer in time, it writes the previous version back.
 A [Docker Swarm](https://docs.docker.com/engine/swarm/) environment in Portainer gives true
 rolling updates, with the new copy started before the old one stops and a rollback when it doesn't
 become healthy (see [Docker Swarm](docker-swarm.md)).
+
+## An app whose web process must never run twice (`app.single`)
+
+Some web apps cannot safely run two copies of their web process at the same time — not even for a
+few seconds during a rolling switch (for example, an app holding an exclusive lock on a file or
+volume, running an in-process scheduler, or owning a single external session).
+
+Set `app.single: true` in `opscrew/declared.yaml` or `opscrew/plan.yaml`. Only `true` is accepted;
+leave the field out when two copies may briefly overlap.
+
+- **Stop before start everywhere:** OpsCrew sets `deploy.strategy: recreate` on every server,
+  Portainer, Docker Swarm and localhost, keeps it across re-designs and promotions, and renders
+  `stop_grace_period` so the old container has time to finish stopping cleanly before the new one
+  starts. On a server, kamal-proxy holds requests during the switch (visitors see a short pause); on
+  a Google Cloud Compute Engine server there is no proxy holding requests, so visitors get an error
+  for that moment.
+- **Overlapping features are refused:** `deploy.strategy: rolling`, `app.servers`,
+  `scaling.loadBalancer`, `scaling.canary.enabled: true`, `scaling.autoscale`, `opscrew retarget`
+  (except off a lost server), managed cloud computes that can start a second copy (ECS, Lambda,
+  Lightsail, Container Apps, App Service, Cloud Run), hosting accounts and site hosts are all
+  refused with a plain message. An app without a web process (`app.healthCheck`) also refuses
+  `app.single` because its container never runs twice anyway.
+- **What stays allowed and why:**
+  - **Restore drills (`opscrew restore --drill`):** a drill starts against a restored snapshot copy
+    on an isolated network with no outside access and no production volumes or database, so it never
+    touches production state or locks.
+  - **Preview environments:** each pull request runs in its own separate environment with its own
+    database and volumes, isolated from production.
+  - **The release command (`app.releaseCommand`):** runs as a short-lived one-off container for
+    migrations or setup before the switch, not as a second copy of the web process serving traffic.

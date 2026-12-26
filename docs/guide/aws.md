@@ -69,6 +69,13 @@ Override any individual component decision with repeatable `--set` flags:
 npx opscrew design --option aws-balanced --set compute.service=ec2-compose --set pins.noNat=true
 ```
 
+An app with [`app.single: true`](zero-downtime.md#an-app-whose-web-process-must-never-run-twice-appsingle)
+(whose web process must never run twice) is refused on Amazon ECS (`ecs-fargate`, `ecs-ec2`), AWS
+Lambda (`lambda-web`, `lambda-event`) and Amazon Lightsail (`lightsail-containers`), because those
+computes can start a new copy beside the old one. Choose a server with
+`opscrew design --set compute=ec2-compose` (which stops the old container first), or remove
+`app.single`.
+
 A later `design` keeps the choices you made with `--set`, and says which. Give another value to change
 one, or remove it from `target.pins` or `target.choices` in `opscrew/plan.yaml`. Another `--option`
 brings its own compute. An app that is deployed also stays on its compute, with its sizes, until you

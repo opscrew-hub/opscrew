@@ -781,3 +781,46 @@ describe("swarmStackEnvKeys", () => {
     expect(swarmStackEnvKeys("a: $$HOME ${A} ${B:-x} $C $${D}")).toEqual(["A", "B", "C"]);
   });
 });
+
+describe("app.single on Docker Swarm (#623)", () => {
+  function singleSwarmPlan(drainSeconds = 30) {
+    const base = swarmPlan();
+    return DeployPlanSchema.parse({
+      ...base,
+      app: { ...base.app, single: true },
+      deploy: { ...base.deploy, strategy: "recreate", drainSeconds },
+    });
+  }
+
+  it("pins app to the data node, always renders stop_grace_period, and rolls back with stop-first", () => {
+    const { doc } = render(singleSwarmPlan(30));
+    const app = doc.services.app;
+    expect(app?.stop_grace_period).toBe("35s");
+    expect(app?.deploy).toMatchObject({
+      replicas: 1,
+      update_config: {
+        parallelism: 1,
+        delay: "10s",
+        failure_action: "rollback",
+        monitor: "30s",
+        order: "stop-first",
+      },
+      rollback_config: { parallelism: 1, order: "stop-first" },
+      placement: { constraints: [`node.id == ${DATA_NODE}`] },
+    });
+  });
+
+  it("refuses a stop time of 60 seconds or more, both in requireSwarmStackSupport and renderSwarmStack", () => {
+    // 54 + 5 = 59s -> allowed.
+    expect(() => requireSwarmStackSupport(singleSwarmPlan(54), {})).not.toThrow();
+    // 55 + 5 = 60s -> refused.
+    expect(() => requireSwarmStackSupport(singleSwarmPlan(55), {})).toThrow(
+      expect.objectContaining({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringContaining("60-second stop time"),
+        hint: expect.stringContaining("to 54 or less"),
+      }),
+    );
+    expect(() => render(singleSwarmPlan(60))).toThrow(/65-second stop time/);
+  });
+});

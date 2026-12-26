@@ -455,6 +455,7 @@ export function applyDeclared(
     port: prevPort,
     healthPath: prevHealthPath,
     healthCheck: prevHealthCheck,
+    single: prevSingle,
     publicPorts: prevPublicPorts,
     ...restApp
   } = merged.app;
@@ -477,7 +478,7 @@ export function applyDeclared(
   );
   const hasPublicPorts = (publicPorts !== undefined && publicPorts.length > 0) || hasCompanionPorts;
   const sqlite = merged.storage?.sqlite !== undefined && merged.deploy.strategy !== "recreate";
-  const single = own.single ?? merged.app.single ?? false;
+  const single = noWeb ? own.single : (own.single ?? prevSingle);
   const applied = checked(
     DeployPlanSchema,
     {
@@ -489,7 +490,7 @@ export function applyDeclared(
           port,
           healthPath,
           healthCheck,
-          single: own.single,
+          single,
           publicPorts,
           buildContext: own.buildContext,
           dockerfile: own.dockerfile,

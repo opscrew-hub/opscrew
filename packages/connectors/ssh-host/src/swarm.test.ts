@@ -611,4 +611,46 @@ esac`,
       }
     }
   });
+
+  it("refuses deploying a Swarm stack while a standalone Docker Compose copy of the app is still running (#623)", () => {
+    const stdout = [
+      inspectOutput({ swarm: MANAGER }),
+      "---OPSCREW_SWARM_COMPOSE---",
+      "shop|",
+      "opscrew-other|swarm-svc-123",
+      "other-app|",
+    ].join("\n");
+    const facts = parseSwarmInspectOutput(stdout);
+    expect(facts.composeProjects).toEqual(["other-app", "shop"]);
+
+    const plan = planSwarmDeploy(facts, {
+      app: "shop",
+      stackContent: SAMPLE_YAML,
+      configFiles: [CADDYFILE],
+    });
+    expect(plan.findings).toEqual([
+      expect.objectContaining({
+        code: "compose-app-running",
+        message: expect.stringContaining('standalone Docker Compose deployment of "shop"'),
+        hint: expect.stringContaining("docker compose down"),
+      }),
+    ]);
+
+    // A Swarm task with the stack name (non-empty swarm service id) is NOT flagged as Compose.
+    const swarmOnly = parseSwarmInspectOutput(
+      [
+        inspectOutput({ swarm: MANAGER }),
+        "---OPSCREW_SWARM_COMPOSE---",
+        "opscrew-shop|svc-id-1",
+      ].join("\n"),
+    );
+    expect(swarmOnly.composeProjects).toBeUndefined();
+    expect(
+      planSwarmDeploy(swarmOnly, {
+        app: "shop",
+        stackContent: SAMPLE_YAML,
+        configFiles: [CADDYFILE],
+      }).findings,
+    ).toEqual([]);
+  });
 });

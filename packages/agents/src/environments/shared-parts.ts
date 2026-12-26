@@ -6,6 +6,7 @@ import {
   toPosixRelative,
 } from "@opscrew/core";
 import { type DeployPlan, type PlanService, readOptionalArtifact } from "@opscrew/plan-schema";
+import { singleWebDeploy } from "../design/strategy";
 import { imageSource } from "../localhost/image";
 import { environmentPaths } from "./paths";
 
@@ -108,6 +109,9 @@ export function withSharedParts(
     processes: source.processes,
     services: [...source.services, ...kept],
     externalServices: source.externalServices,
+    ...(source.app.single === undefined
+      ? {}
+      : { deploy: singleWebDeploy(plan.target, plan.deploy) }),
     ...(Object.keys(storage).length === 0 ? {} : { storage }),
     ...(source.companions === undefined ? {} : { companions: source.companions }),
     supplyChain: { ...plan.supplyChain, sign: source.supplyChain.sign },

@@ -1325,4 +1325,22 @@ describe("storage.volumes in Portainer stacks (feature 069)", () => {
     });
     expect(Object.keys(stack.volumes)).toContain("vol_docs");
   });
+
+  it("always renders stop_grace_period when app.single is set, even without a language runtime (#623)", () => {
+    const base = portainerTestPlan();
+    const { build: _build, ...appWithoutBuild } = base.app;
+    const plain = DeployPlanSchema.parse({ ...base, app: appWithoutBuild });
+    expect(parse(renderPortainerStack(plain, ctx).content).services.app.stop_grace_period).toBe(
+      undefined,
+    );
+
+    const single = DeployPlanSchema.parse({
+      ...base,
+      app: { ...appWithoutBuild, single: true },
+      deploy: { ...base.deploy, strategy: "recreate", drainSeconds: 20 },
+    });
+    expect(parse(renderPortainerStack(single, ctx).content).services.app.stop_grace_period).toBe(
+      "25s",
+    );
+  });
 });

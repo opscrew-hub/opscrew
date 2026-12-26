@@ -78,6 +78,7 @@ validation rules as `opscrew/plan.yaml`.
 | `app.port` | Port the app listens on in its container. Declaring it skips the `port-config` code change. |
 | `app.healthPath` | HTTP route that answers when the app is healthy (for example `/healthz`). Declaring it skips the `health-endpoint` code change. |
 | `app.healthCheck` | Health check for an [app without a web process](apps-without-web.md): `{ kind: "process" }` or `{ kind: "command", command: "...", startPeriodSeconds?: 0..900 }` (default `startPeriodSeconds`: `60`). Replaces `app.port`, `app.healthPath` and `app.maxBodyMb` (cannot be combined with them). **Never put secrets in `command`.** |
+| `app.single` | Set `true` when the web process must never run twice at once (for example an exclusive file lock or an in-process scheduler). Forces `deploy.strategy: recreate` (old container stopped before the new one starts), refuses extra web servers, load balancers, canaries, autoscaling, managed cloud computes that can overlap copies, hosting accounts and site hosts, and cannot be combined with `app.healthCheck`. See [An app whose web process must never run twice](zero-downtime.md#an-app-whose-web-process-must-never-run-twice-appsingle). |
 | `app.buildContext` | Repository-relative folder the image is built from. |
 | `app.dockerfile` | Repository-relative path to your own Dockerfile. |
 | `app.releaseCommand` | Command run before each new version takes traffic (for example database migrations). |
@@ -371,6 +372,10 @@ targets that cannot run every part:
   refuses a release command where the chosen compute can't run one). So do `processes.workers` on AWS
   and the PostgreSQL extensions of `services` on Azure. All other fields are reported as not used
   there.
+
+`app.healthCheck` and `app.single` are never dropped as "not used": on any target or compute that
+cannot keep their promise (site hosts, hosting accounts, and managed cloud computes other than
+single-server Compose), `design` refuses plainly instead of silently ignoring them.
 
 ## What cannot be declared
 

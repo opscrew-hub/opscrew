@@ -64,6 +64,11 @@
             }
           ]
         },
+        "single": {
+          "description": "true when the web process must never run twice: each deploy stops the old version before the new one starts; never with healthCheck.",
+          "type": "boolean",
+          "const": true
+        },
         "publicPorts": {
           "description": "Extra public TCP/UDP ports exposed on the server outside the web edge (such as mail or game ports).",
           "minItems": 1,
