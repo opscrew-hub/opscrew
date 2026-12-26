@@ -75,6 +75,8 @@ export interface ServerAgentState {
   gone?: string;
   /** Whether the environment has the agent's token; absent without access to the Git host. */
   token?: boolean;
+  /** The Git host has the token where this environment's deploy doesn't look, as `reason` says. */
+  misplaced?: true;
   /** Whether the committed Compose file runs the agent (what the server has after a deploy). */
   committed: boolean;
   /** Why the Git host could not tell, and that the committed files decided instead. */
@@ -135,6 +137,25 @@ async function agentUrl(source: AgentSource, plan: DeployPlan): Promise<string |
     AGENT_URL_VARIABLE,
     environment === undefined ? {} : { environment },
   );
+}
+
+/**
+ * What GitLab, say, calls a variable for every environment, when `has` finds one there: OpsCrew
+ * looks in the deploy's own environment only, so its owner sees a variable OpsCrew says is missing.
+ * Undefined where the host has no such place, nothing is there or it doesn't say.
+ */
+async function forEveryEnvironment(
+  plan: DeployPlan,
+  has: () => Promise<boolean>,
+): Promise<string | undefined> {
+  const { everyEnvironment } = agentHost(plan);
+  if (everyEnvironment === undefined) return undefined;
+  try {
+    return (await has()) ? everyEnvironment : undefined;
+  } catch (error) {
+    if (!isUserFacingError(error)) throw error;
+    return undefined;
+  }
 }
 
 /**
@@ -340,7 +361,21 @@ export async function serverAgentOf(
       warning: `OpsCrew could not read from ${hostName(source)} whether this environment has the dashboard's token for OpsCrew's agent (${name}), so the agent stays as the committed files have it: ${error.message}`,
     });
   }
+  const environment = platformScope(plan);
   if (!token) {
+    const every =
+      "client" in source
+        ? await forEveryEnvironment(plan, () =>
+            source.client.secretExists(source.remote, name, { sure: true }),
+          )
+        : undefined;
+    if (every !== undefined) {
+      return off({
+        token,
+        misplaced: true,
+        reason: `${hostName(source)} has the variable ${name} for the environment ${every}, but OpsCrew looks for the token of the dashboard's agent only in this app's own environment, ${environment}, so it installs no agent. If the token is this app's, set the variable's environment to ${environment}, and that of ${AGENT_URL_VARIABLE} too, then run \`opscrew provision\` again.`,
+      });
+    }
     return off({
       token,
       reason: `This environment has no token for OpsCrew's agent (${name}), so OpsCrew installs no agent for the dashboard.`,
@@ -364,9 +399,19 @@ export async function serverAgentOf(
   if (oneVariable) return { serverAgent: "on", token, committed };
   if (url === undefined) {
     if ("client" in source) {
+      const { client, remote } = source;
+      const every = await forEveryEnvironment(
+        plan,
+        async () => (await client.readVariable?.(remote, AGENT_URL_VARIABLE)) !== undefined,
+      );
+      const inOwn = environment === undefined ? "" : `, for the environment ${environment}`;
       return off({
         token,
-        reason: `This environment has the dashboard's token for OpsCrew's agent (${name}), but not the dashboard's address, so OpsCrew installs no agent. Its deploy reads both from ${agentHost(plan).stored(agentVariables(plan))}. Set ${AGENT_URL_VARIABLE} there to the dashboard's wss:// address, then run \`opscrew provision\` again.`,
+        reason: `This environment has the dashboard's token for OpsCrew's agent (${name}), but not the dashboard's address, so OpsCrew installs no agent. Its deploy reads both from ${agentHost(plan).stored(agentVariables(plan))}${inOwn}. ${
+          every === undefined
+            ? `Set ${AGENT_URL_VARIABLE} there to the dashboard's wss:// address`
+            : `${AGENT_URL_VARIABLE} is there for the environment ${every} only: set its environment to ${environment}`
+        }, then run \`opscrew provision\` again.`,
       });
     }
     return off({
@@ -414,15 +459,17 @@ export async function removeAgentFiles(
 }
 
 /**
- * Says why the agent stays off when the environment has its token (a Portainer target, a bad URL),
- * and when the Git host could not be read.
+ * Says why the agent stays off when the environment has its token (a Portainer target, a bad URL) or
+ * the token is where the deploy doesn't look, and when the Git host could not be read.
  */
 export function reportServerAgent(
   deps: Pick<PhaseDeps, "reporter">,
   agent: ServerAgentState,
 ): void {
   if (agent.warning !== undefined) deps.reporter.warn(agent.warning);
-  if (agent.token === true && agent.reason !== undefined) deps.reporter.warn(agent.reason);
+  if ((agent.token === true || agent.misplaced === true) && agent.reason !== undefined) {
+    deps.reporter.warn(agent.reason);
+  }
 }
 
 /**

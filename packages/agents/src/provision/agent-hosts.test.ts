@@ -18,6 +18,7 @@ import { createTestPhaseDeps, FakeGitPlatform, ownPlan, testPlan } from "../test
 import {
   type AgentPlatform,
   agentPullRequestParagraph,
+  reportServerAgent,
   requireOwnGameAgentToken,
   serverAgentOf,
 } from "./agent";
@@ -138,7 +139,11 @@ describe.each(TWO)("the agent on $cicd.provider (#667)", (host) => {
       serverAgent: undefined,
       token: false,
     });
-    expect(s.calls).toEqual([`exists ${token}`]);
+    // On GitLab also whether it is there for every environment, which the owner is told.
+    expect(s.calls).toEqual([
+      `exists ${token}`,
+      ...(host === GITLAB ? [`exists ${at(undefined, TOKEN_NAME)}`] : []),
+    ]);
 
     s.variables.set(token, "x");
     s.variables.delete(url);
@@ -160,6 +165,54 @@ describe.each(TWO)("the agent on $cicd.provider (#667)", (host) => {
       expect(agent.reason).toContain(`The variable ${URL_NAME} is not a wss:// address`);
       expect(agent.reason).not.toContain("app.example.com");
     }
+  });
+});
+
+describe("a GitLab variable left at the default environment, All (#667)", () => {
+  const plan = planOn(GITLAB);
+  const said = async (values: Record<string, string>) => {
+    const deps = await createTestPhaseDeps();
+    const s = stored(GITLAB, values);
+    const agent = await serverAgentOf(deps, plan, s.source);
+    reportServerAgent(deps, agent);
+    return { agent, text: deps.reporter.text() };
+  };
+
+  it("is named with the environment to set, for the token and for the address", async () => {
+    const token = await said({ [at(undefined, TOKEN_NAME)]: "x", [at(undefined, URL_NAME)]: "x" });
+    expect(token.agent).toMatchObject({ serverAgent: undefined, token: false, misplaced: true });
+    expect(token.text).toContain(`GitLab has the variable ${TOKEN_NAME} for the environment All`);
+    expect(token.text).toContain("set the variable's environment to production");
+
+    const url = await said({
+      [at(GITLAB.scope, TOKEN_NAME)]: "x",
+      [at(undefined, URL_NAME)]: DASHBOARD,
+    });
+    expect(url.agent).toMatchObject({ serverAgent: undefined, token: true });
+    expect(url.text).toContain("on GitLab, for the environment production.");
+    expect(url.text).toContain(
+      `${URL_NAME} is there for the environment All (default) only: set its environment to production`,
+    );
+    expect(url.text).not.toContain("app.example.com");
+  });
+
+  it("isn't mentioned when nothing is there, and an error about it changes nothing", async () => {
+    expect((await said({ [at(undefined, URL_NAME)]: DASHBOARD })).text).toBe("");
+    expect((await said({ [at(GITLAB.scope, TOKEN_NAME)]: "x" })).text).toContain(
+      `Set ${URL_NAME} there to the dashboard's wss:// address`,
+    );
+    const deps = await createTestPhaseDeps();
+    const s = stored(GITLAB);
+    const client = {
+      ...s.client,
+      secretExists: async (_remote: unknown, _name: string, options?: { environment?: string }) => {
+        if (options?.environment !== undefined) return false;
+        throw new OpsCrewError("PROVIDER_ERROR", "GitLab is down.");
+      },
+    };
+    const agent = await serverAgentOf(deps, plan, { ...s.source, client });
+    expect(agent).toMatchObject({ serverAgent: undefined, token: false });
+    expect(agent.misplaced).toBeUndefined();
   });
 });
 
