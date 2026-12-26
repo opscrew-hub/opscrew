@@ -2694,8 +2694,8 @@ export const DeploySettingsSchema = z.strictObject({
   healthTimeoutSeconds: HealthTimeoutSecondsSchema.optional(),
   /**
    * The longest `app.releaseCommand` may take, in minutes (#664), on a server, this computer, a
-   * hosting account and in a Portainer. Absent: 60, or 20 in a Portainer. The most is what the target
-   * and the Git host's jobs can hold ({@link checkReleaseTimeout}).
+   * hosting account and in a Portainer. Absent: 60, or 20 in a Portainer. The most is what the
+   * target and the Git host's jobs can hold ({@link checkReleaseTimeout}).
    */
   releaseTimeoutMinutes: ReleaseTimeoutMinutesSchema.optional(),
 });

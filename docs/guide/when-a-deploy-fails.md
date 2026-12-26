@@ -212,6 +212,9 @@ GitLab, Azure DevOps and Bitbucket, and more when your plan's own limits need it
   parallel job, and on Microsoft's machines after 6 hours at most.
 - **Forgejo and Gitea:** jobs end after 3 hours unless the administrator set another limit.
 
+A release command and LinuxGSM's install share the job, so OpsCrew refuses a plan whose two limits
+don't fit in it together, and says by how much.
+
 When such a limit ends the run first, the server still stops the command at its own limit.
 
 OpsCrew's own commands that wait for a deploy, such as `opscrew promote`, wait 30 minutes, or 90 with

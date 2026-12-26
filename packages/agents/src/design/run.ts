@@ -428,7 +428,13 @@ import {
 import { noProviderBackupsText, snapshotDesignLines, withDesignedSnapshots } from "./snapshots";
 import { checkKeptFolder, checkSqliteFolder, volumeOwnerWarning } from "./storage";
 import { s3StorageServer, withStoragePlacement } from "./storage-server";
-import { keptDeploy, keptHealthTimeout, keptReleaseTimeout, snapshotSettings } from "./strategy";
+import {
+  keptDeploy,
+  keptHealthTimeout,
+  keptReleaseTimeout,
+  releaseTimeoutNote,
+  snapshotSettings,
+} from "./strategy";
 import { designWording } from "./wording";
 
 /**
@@ -4930,7 +4936,16 @@ function keepPlanSettings(
             "security.wafCustomRules is turned on: where the app was planned before, no probe rule could guard it.",
           ]
         : [];
-    return { plan: kept.data, added: names, notes };
+    // `declared.yaml`'s own time is taken after this, whatever the plan had.
+    const release =
+      declared?.app?.releaseTimeoutMinutes === undefined
+        ? releaseTimeoutNote(previous.deploy, kept.data)
+        : undefined;
+    return {
+      plan: kept.data,
+      added: names,
+      notes: [...notes, ...(release === undefined ? [] : [release])],
+    };
   }
   const portainer = previous.portainer;
   const issue = kept.error.issues[0];

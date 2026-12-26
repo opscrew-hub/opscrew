@@ -48,6 +48,7 @@ import {
   keptHealthTimeout,
   keptReleaseTimeout,
   ROLLING_NOTE,
+  releaseTimeoutNote,
   snapshotSettings,
 } from "../design/strategy";
 import { forgetHostKeys } from "../destroy/deletion";
@@ -574,6 +575,8 @@ function buildChanges(plan: DeployPlan, next: NewSide): string[] {
     const why = deploy.strategy === "rolling" ? ROLLING_NOTE : (deploy.reason ?? "");
     changes.push(`Deploys: ${deploy.strategy} (was ${plan.deploy.strategy}). ${why}`.trimEnd());
   }
+  const release = releaseTimeoutNote(plan.deploy, { target: next.target, cicd: plan.cicd });
+  if (release !== undefined) changes.push(release);
   const { dropped } = tuningAfterMove(plan, next.target);
   if (dropped.length > 0) {
     changes.push(
@@ -921,6 +924,7 @@ async function portainerSide(
     answers.web.mode === "caddy" && managedDns(plan)
       ? { ...answers.web, records: true }
       : answers.web;
+  const { releaseTimeoutMinutes: _, ...withoutReleaseTimeout } = plan.deploy;
   return {
     target: {
       provider: "portainer",
@@ -936,7 +940,10 @@ async function portainerSide(
       deps.clock.now().toISOString(),
     ),
     build: await builderFor(deps, facts, plan, answers.arch),
-    deploy: plan.deploy,
+    deploy: {
+      ...withoutReleaseTimeout,
+      ...keptReleaseTimeout({ target: { provider: "portainer" }, cicd: plan.cicd }, plan.deploy),
+    },
     address,
   };
 }

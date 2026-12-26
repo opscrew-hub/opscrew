@@ -13,6 +13,7 @@ import {
   healthTimeoutSentence,
   keptHealthTimeout,
   keptReleaseTimeout,
+  releaseTimeoutNote,
   releaseTimeoutSentence,
 } from "../design/strategy";
 import { deploySetupPullRequestBody } from "../provision/publish";
@@ -227,6 +228,23 @@ describe("deploy.releaseTimeoutMinutes in the design (#664)", () => {
     expect(releaseTimeoutSentence({ app, deploy: SERVER.deploy })).toBeUndefined();
     expect(
       releaseTimeoutSentence({ app: { ...app, releaseCommand: undefined }, deploy }),
+    ).toBeUndefined();
+  });
+
+  it("says when another target lowers it or leaves it out", () => {
+    const { cicd } = SERVER;
+    const note = (provider: Parameters<typeof releaseTimeoutNote>[1]["target"]["provider"]) =>
+      releaseTimeoutNote(deploy, { target: { provider }, cicd });
+    expect(note("own")).toBeUndefined();
+    expect(note("portainer")).toBe(
+      "deploy.releaseTimeoutMinutes is 120 now, no longer 240: that is the most the release command can have in your Portainer, which deploys nothing else while the command runs.",
+    );
+    expect(note("aws")).toBe(
+      "deploy.releaseTimeoutMinutes (240) is left out: it can't be set on AWS. A release command always has 30 minutes there.",
+    );
+    expect(note("github-pages")).toMatch(/is left out: it can't be set on [^.]+\.$/);
+    expect(
+      releaseTimeoutNote(SERVER.deploy, { target: { provider: "aws" }, cicd }),
     ).toBeUndefined();
   });
 

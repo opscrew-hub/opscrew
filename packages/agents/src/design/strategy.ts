@@ -2,10 +2,12 @@ import {
   type DeployPlan,
   type DesignOption,
   isCloudTarget,
+  isManagedCloudProvider,
   isServerlessProvider,
   LINUXGSM_INSTALL_SECONDS_DEFAULT,
   mostReleaseMinutes,
   onOneServer,
+  targetName,
 } from "@opscrew/plan-schema";
 
 /** FR-1217: what a redeploy in the user's Portainer does. */
@@ -111,8 +113,8 @@ export function keptHealthTimeout(
 }
 
 /**
- * The user's `deploy.releaseTimeoutMinutes` (#664) where the plan's target and Git host take one, no
- * more than they hold: a move to another of them must not end in a plan that is refused.
+ * The user's `deploy.releaseTimeoutMinutes` (#664) where the plan's target and Git host take one,
+ * no more than they hold: a move to another of them must not end in a plan that is refused.
  */
 export function keptReleaseTimeout(
   plan: Parameters<typeof mostReleaseMinutes>[0],
@@ -124,7 +126,30 @@ export function keptReleaseTimeout(
     : { releaseTimeoutMinutes: Math.min(releaseTimeoutMinutes, most) };
 }
 
-/** What design says of `deploy.releaseTimeoutMinutes`; undefined without it or a release command. */
+/**
+ * What a new design or a move says when `next` can't keep the plan's `deploy.releaseTimeoutMinutes`
+ * as it was (`before`): the lower number, or that it is left out. Undefined when it stays.
+ */
+export function releaseTimeoutNote(
+  before: DeployPlan["deploy"],
+  next: Parameters<typeof mostReleaseMinutes>[0],
+): string | undefined {
+  const minutes = before.releaseTimeoutMinutes;
+  if (minutes === undefined) return undefined;
+  const most = mostReleaseMinutes(next);
+  if (most === undefined) {
+    const { provider } = next.target;
+    const always = isManagedCloudProvider(provider)
+      ? " A release command always has 30 minutes there."
+      : "";
+    return `deploy.releaseTimeoutMinutes (${minutes}) is left out: it can't be set on ${targetName(provider)}.${always}`;
+  }
+  return minutes <= most.minutes
+    ? undefined
+    : `deploy.releaseTimeoutMinutes is ${most.minutes} now, no longer ${minutes}: that is the most the release command can have ${most.why}.`;
+}
+
+/** What design says of `deploy.releaseTimeoutMinutes`; undefined without a release command too. */
 export function releaseTimeoutSentence({
   app,
   deploy,
