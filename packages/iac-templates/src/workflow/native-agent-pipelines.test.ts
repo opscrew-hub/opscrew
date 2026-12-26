@@ -412,6 +412,8 @@ describe.each(PIPELINES)("a bare-metal game's agent from %s (#637)", (provider) 
       for (const bad of [
         `${made}"$(id)`,
         `${longest}A`,
+        `${"a".repeat(64)}.${"AB12".repeat(75)}`,
+        `${"a".repeat(513)}.${"AB12".repeat(32)}`,
         `short.${"AB12".repeat(8)}`,
         "a".repeat(64),
       ]) {

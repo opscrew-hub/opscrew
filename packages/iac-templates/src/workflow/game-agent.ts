@@ -52,10 +52,10 @@ export const GAME_AGENT_CONNECTION_VARIABLE = "OPSCREW_GAME_AGENT_CONNECTION";
 const GAME_AGENT_TOKEN_PATTERN = "^opscrew_game_agent_[a-zA-Z0-9_-]{43,128}$";
 /**
  * `GAME_CONSOLE_TOKEN_FORM` for an sh step, which runs in Alpine too: musl's regular expressions
- * refuse a repeat above 255, so its upper limits (512, a point and 256) are one length instead.
+ * refuse a repeat above 255, so its upper limits, before and after the point, are lengths instead.
  */
 const CONSOLE_TOKEN_PATTERN = String.raw`^[A-Za-z0-9+/_=-]{8,}\.[A-Fa-f0-9]{32,}$`;
-const CONSOLE_TOKEN_MAX_LENGTH = 769;
+const CONSOLE_TOKEN_MAX = { body: 512, hex: 256 } as const;
 
 /**
  * RCON's password for a native game's agent (feature 091, spec FR-9112): the deploy secret, and
@@ -239,7 +239,7 @@ export function nativeGameAgentLines(
             say(
               `Warning: The game's remote console waits for its token. Make one in the game's own console with server.GenerateAPIToken, store it with ${storeValue(plan, rcon.variable)}, ${again}`,
             ),
-            `elif ! { [ "\${#_agent_rcon}" -le ${CONSOLE_TOKEN_MAX_LENGTH} ] && agent_has "$_agent_rcon" ${shellQuote(CONSOLE_TOKEN_PATTERN)}; }; then`,
+            `elif _agent_body="\${_agent_rcon%.*}" _agent_hex="\${_agent_rcon##*.}" && ! { [ "\${#_agent_body}" -le ${CONSOLE_TOKEN_MAX.body} ] && [ "\${#_agent_hex}" -le ${CONSOLE_TOKEN_MAX.hex} ] && agent_has "$_agent_rcon" ${shellQuote(CONSOLE_TOKEN_PATTERN)}; }; then`,
             `  ${clear}`,
             `${say(`The token of the game's remote console (${rcon.name}) doesn't look like one the game makes (a long text, a point and hexadecimal digits), ${removed} Make one in the game's own console with server.GenerateAPIToken, store it with ${storeValue(plan, rcon.variable)}, ${again}`)} >&2`,
             "  exit 1",
@@ -255,7 +255,7 @@ export function nativeGameAgentLines(
       ? connection
       : `  printf ${store}${GAME_RCON_PASSWORD_SECRET}=%s\\n' "$_agent_url" "$_agent_token" "$_agent_rcon" | ${install}`,
     "fi",
-    "unset _agent_url _agent_token _agent_rcon",
+    `unset _agent_url _agent_token _agent_rcon${linuxGsmRconToken(plan) ? " _agent_body _agent_hex" : ""}`,
     `if ! ${active}; then`,
     `${say(`The game agent's service isn't running on the server. Run ${provisionCommand(plan)} to put it back, ${again}`)} >&2`,
     "  exit 1",
