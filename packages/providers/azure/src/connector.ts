@@ -19,6 +19,7 @@ import type {
   ManagedRunningApp,
   ManagedRunningVariable,
 } from "@opscrew/contracts";
+import { azureAppParts, startAzureApp, stopAzureApp } from "./app-stop";
 import { runAzureDataTask } from "./data-task";
 import { azureDatabaseCopies } from "./database-copy";
 import { runAzureFilesTask } from "./files-task";
@@ -593,6 +594,15 @@ export function createAzureConnector(deps: ManagedCloudConnectorDeps): ManagedCl
     }
     return { runs, services };
   }
+
+  const stopTools = {
+    arm: armRequest,
+    refused,
+    finished,
+    webApp: ({ appName, environment }: ManagedRunningApp) =>
+      uniqueNames(appName, environment).webApp,
+    sleep,
+  };
 
   /** A call to a service that takes a token of its own (`scope`), not Azure's management API's. */
   async function serviceCall(
@@ -1283,6 +1293,10 @@ export function createAzureConnector(deps: ManagedCloudConnectorDeps): ManagedCl
         },
         input,
       ),
+
+    stopApp: (input) => stopAzureApp(stopTools, input),
+    startApp: (input) => startAzureApp(stopTools, input),
+    appParts: (input) => azureAppParts(stopTools, input),
 
     putFilesBack: (input) =>
       runAzureFilesTask(

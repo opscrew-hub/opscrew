@@ -18,7 +18,12 @@ const requirements = {
   dataCriticality: "important" as const,
   budgetMonthly: { amount: 200, currency: "USD" as const },
 };
-const facts = { appKind: "fullstack" as const, languages: ["python"], services: [], cronJobs: [] };
+const facts = {
+  appKind: "fullstack" as const,
+  languages: ["python" as const],
+  services: [],
+  cronJobs: [],
+};
 
 const target = (sets: string[] = []) =>
   applyAwsOverrides(designAwsTarget({ facts, requirements, preset: "balanced" }).target, sets)

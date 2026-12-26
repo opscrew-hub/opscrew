@@ -18,6 +18,7 @@ import type {
   ManagedRunningVariable,
 } from "@opscrew/contracts";
 import { z } from "zod";
+import { gcpAppParts, startGcpApp, stopGcpApp } from "./app-stop";
 import { runGcpDataTask } from "./data-task";
 import { gcpDatabaseCopies } from "./database-copy";
 import { gcpFileRules, gcpFileStore } from "./file-store";
@@ -757,6 +758,10 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
 
     runDataTask: (input) =>
       runGcpDataTask({ fetch: gcpFetch, refused, secretUrl, deps, sleep }, input),
+
+    stopApp: (input) => stopGcpApp({ fetch: gcpFetch, refused, sleep }, input),
+    startApp: (input) => startGcpApp({ fetch: gcpFetch, refused, sleep }, input),
+    appParts: (input) => gcpAppParts({ fetch: gcpFetch, refused, sleep }, input),
 
     fileStore: ({ files }) => gcpFileStore({ fetch: gcpFetch, refused, deps, sleep }, files),
 

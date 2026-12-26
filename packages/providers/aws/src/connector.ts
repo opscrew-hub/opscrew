@@ -25,6 +25,7 @@ import type {
   ManagedRunningApp,
   ManagedRunningVariable,
 } from "@opscrew/contracts";
+import { awsAppParts, type RestCall, startAwsApp, stopAwsApp } from "./app-stop";
 import { runAwsDataTask } from "./data-task";
 import { awsDatabaseCopies } from "./database-copy";
 import { AWS_JOB_FAMILY } from "./ecs-task";
@@ -392,24 +393,22 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
     return text;
   }
 
-  /** One thing from a REST API of AWS's; `undefined` when AWS doesn't have it. */
-  async function readRest(
-    service: "lambda" | "scheduler",
-    action: "GetFunctionConfiguration" | "GetSchedule",
-    region: string,
-    path: string,
-  ): Promise<Record<string, unknown> | undefined> {
-    const url = `${endpointFor(deps, service, region)}${path}`;
+  /** Calls a REST API of AWS's; `undefined` when AWS doesn't have what it is about. */
+  async function callRest(input: RestCall): Promise<Record<string, unknown> | undefined> {
+    const { service, action, region, method = "GET" } = input;
+    const url = `${endpointFor(deps, service, region)}${input.path}`;
+    const body = input.payload === undefined ? "" : JSON.stringify(input.payload);
     const headers = signAwsV4Request({
-      method: "GET",
+      method,
       url,
       service,
       region,
-      body: "",
+      body,
+      ...(body === "" ? {} : { headers: { "content-type": "application/json" } }),
       credentials: readAwsCredentials(deps),
       now: now(),
     });
-    const res = await deps.fetch(url, { method: "GET", headers });
+    const res = await deps.fetch(url, { method, headers, ...(body === "" ? {} : { body }) });
     if (res.status === 404) return undefined;
     const text = await res.text();
     if (!res.ok) {
@@ -419,6 +418,7 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
         permissionHint(text, `${service}:${action}`),
       );
     }
+    if (method === "DELETE") return {};
     // Never the answer itself: a function's has its variables.
     let parsed: unknown;
     try {
@@ -435,12 +435,12 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
 
   /** The function's settings from Lambda's REST API; `undefined` without the function. */
   const lambdaConfiguration = (region: string, name: string) =>
-    readRest(
-      "lambda",
-      "GetFunctionConfiguration",
+    callRest({
+      service: "lambda",
+      action: "GetFunctionConfiguration",
       region,
-      `/2015-03-31/functions/${name}/configuration`,
-    );
+      path: `/2015-03-31/functions/${name}/configuration`,
+    });
 
   /** The last run of a job of ECS's, which keeps one for about an hour after its end. */
   async function lastRun(
@@ -504,12 +504,12 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
     return Promise.all(
       (input.jobs ?? []).map(async (name) => {
         try {
-          const timer = await readRest(
-            "scheduler",
-            "GetSchedule",
-            input.region,
-            `/schedules/${encodeURIComponent(name)}?groupName=${encodeURIComponent(app)}`,
-          );
+          const timer = await callRest({
+            service: "scheduler",
+            action: "GetSchedule",
+            region: input.region,
+            path: `/schedules/${encodeURIComponent(name)}?groupName=${encodeURIComponent(app)}`,
+          });
           if (timer === undefined) return { name, service, status: "has no schedule" };
           const run = onEcs ? await lastRun(input.region, app, name) : undefined;
           const detail = [
@@ -1132,6 +1132,10 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
       });
       await settled((state) => !state.managed && !state.pending);
     },
+
+    stopApp: (input) => stopAwsApp({ call: callJsonApi, rest: callRest, sleep }, input),
+    startApp: (input) => startAwsApp({ call: callJsonApi, rest: callRest, sleep }, input),
+    appParts: (input) => awsAppParts({ call: callJsonApi, rest: callRest, sleep }, input),
 
     runDataTask: (input) => runAwsDataTask({ call: callJsonApi, deps, sleep }, input),
 

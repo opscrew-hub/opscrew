@@ -325,7 +325,7 @@ function ecsDeployStep(input: RenderAwsWorkflowInput): { check: string; deploy: 
               --services "\${SERVICES[@]:i:10}"
           done`;
   const jobs = input.jobs ?? [];
-  const jobTaskDefinitions = jobs.map((job) => {
+  const jobDefinitions = jobs.map((job) => {
     const settings = ecsJobTaskSettings(task, job);
     const definition = taskDefinitionOf(
       `${serviceName}${AWS_JOB_FAMILY}${job.name}`,
@@ -337,19 +337,17 @@ function ecsDeployStep(input: RenderAwsWorkflowInput): { check: string; deploy: 
       }),
     );
     const { containerDefinitions, ...rest } = definition;
+    const limit = limitContainer(PLACEHOLDER_IMAGE, job.timeoutSeconds);
     return {
-      ...rest,
-      containerDefinitions: [
-        ...containerDefinitions,
-        limitContainer(PLACEHOLDER_IMAGE, job.timeoutSeconds),
-      ],
+      name: job.name,
+      taskDefinition: { ...rest, containerDefinitions: [...containerDefinitions, limit] },
     };
   });
   const processes: AwsProcessSteps = {
     serviceName,
     region: target.region,
     workers: workers.map(({ name }) => name),
-    jobs: jobs.map(({ name }, at) => ({ name, taskDefinition: jobTaskDefinitions[at] })),
+    jobs: jobDefinitions,
     secretName: hasSecrets && secrets.store === "secrets-manager" ? secrets.secretName : undefined,
     signIn: signInStep(
       input,

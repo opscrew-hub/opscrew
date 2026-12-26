@@ -283,6 +283,35 @@ export interface ManagedRunningApp {
   readonly computeKind?: string;
   /** Its workers, where each is a service of its own. */
   readonly workers?: readonly string[];
+  /** Its scheduled jobs, where the cloud starts them. */
+  readonly jobs?: readonly string[];
+}
+
+/**
+ * What one part of an app had before it was stopped, in the provider's own words; JSON as it is. A
+ * caller that has no note of it gives `copies`, how many the plan has, which every provider reads.
+ */
+export type ManagedStoppedPart = Readonly<Record<string, string | number | boolean>>;
+
+/** What {@link ManagedCloudConnector.stopApp} stopped, which the way back takes. */
+export interface ManagedStoppedApp {
+  /** The web process. */
+  readonly web?: ManagedStoppedPart;
+  /** The workers, by name. */
+  readonly workers?: Readonly<Record<string, ManagedStoppedPart>>;
+  /** The scheduled jobs whose times count, by name. */
+  readonly jobs?: Readonly<Record<string, ManagedStoppedPart>>;
+}
+
+/** Whether a part of an app runs, or, for a scheduled job, whether its times count. */
+export interface ManagedAppPart {
+  readonly kind: "web" | "worker" | "job";
+  /** Its name in the plan; `app` for the web process. */
+  readonly name: string;
+  /** `off`: stopped, as `stopApp` leaves it. `missing`: the cloud doesn't have it. */
+  readonly state: "on" | "off" | "missing";
+  /** What the cloud says of it that changes with a deploy, a stop or a start. */
+  readonly detail: string;
 }
 
 /**
@@ -388,6 +417,32 @@ export interface ManagedCloudConnector {
     readonly environment: string;
     readonly names: readonly string[];
   }): Promise<readonly string[]>;
+  /**
+   * Stops the app's web process, its `workers` and its scheduled `jobs`, without a change of its
+   * infrastructure, and returns once none of them runs: the jobs' times first, and a run of one
+   * that is under way ends. `note` gets what ran, before anything stops: a part that was
+   * stopped already isn't in it, so a caller keeps what it noted earlier. Asked again it changes
+   * nothing. An app that isn't there runs nothing. Throws where the compute can't be stopped, or
+   * when something still runs. Optional.
+   */
+  stopApp?(
+    input: ManagedRunningApp & {
+      /** Stops the workers and jobs alone. */
+      readonly keepWeb?: boolean;
+      readonly note: (ran: ManagedStoppedApp) => Promise<void>;
+    },
+  ): Promise<void>;
+  /**
+   * Starts the parts that `stopped` names, each as it was; the version is the last one deployed.
+   * What a part leaves out is as the infrastructure's files have it. Returns once the cloud took
+   * it, which may be before they answer. With {@link stopApp}. Optional.
+   */
+  startApp?(input: ManagedRunningApp & { readonly stopped: ManagedStoppedApp }): Promise<void>;
+  /**
+   * Each part of the app, the web process first, and whether it runs. Read-only. Throws when the
+   * cloud doesn't say: an unanswered question is never "off". With {@link stopApp}. Optional.
+   */
+  appParts?(input: ManagedRunningApp): Promise<readonly ManagedAppPart[]>;
   /**
    * The app's values in the store that keeps each by itself, whoever wrote them, each registered with
    * the redactor: for an app whose values move from there. Read-only. Optional.
