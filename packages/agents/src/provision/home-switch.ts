@@ -68,7 +68,9 @@ export async function switchAccessMode(
   if (input.planOnly === true) {
     const leaving: LeavingHome = {
       ...(left.hostPending ? { hostPlanHash: left.host.hash } : {}),
-      ...(left.recordsPlanHash !== undefined ? { recordsPlanHash: left.recordsPlanHash } : {}),
+      ...(left.recordsPlanHashes !== undefined
+        ? { recordsPlanHashes: left.recordsPlanHashes }
+        : {}),
     };
     if (Object.keys(leaving).length === 0) return removal;
     return { ...(removal ?? { applied: false, outputs: {} }), leaving };
@@ -88,8 +90,8 @@ export async function switchAccessMode(
 export interface LeavingHome {
   /** The host plan that removes the address updater, while it still has to run. */
   hostPlanHash?: string;
-  /** The deletion of the updater's records, approved with the app's name typed. */
-  recordsPlanHash?: string;
+  /** The deletion of the updater's records at each name, approved with the app's name typed. */
+  recordsPlanHashes?: string[];
 }
 
 /** What leaving home did or plans: its host plan, and with `--plan-only` the records' deletion. */
@@ -97,7 +99,7 @@ interface LeftHome {
   host: HostPlanOutcome;
   /** The host plan has changes still to apply. */
   hostPending: boolean;
-  recordsPlanHash?: string;
+  recordsPlanHashes?: string[];
 }
 
 /** With `--plan-only`: the deletion that follows the host plan, and how a script approves both. */
@@ -145,11 +147,13 @@ async function leaveHome(deps: PhaseDeps, input: SwitchInput): Promise<LeftHome>
     for (const { planHash, records } of planned) {
       sayDeletion(deps, app, { planHash, records, hostHash: hostPending ? host.hash : undefined });
     }
-    const [first] = planned;
-    if (first !== undefined) return { host, hostPending, recordsPlanHash: first.planHash };
+    if (planned.length > 0) {
+      const recordsPlanHashes = planned.map(({ planHash }) => planHash);
+      return { host, hostPending, recordsPlanHashes };
+    }
   } else {
     const left = await leftNames(deps, { facts, app });
-    for (const each of left) await deleteLeftName(deps, client, each, { app, command, phase });
+    for (const each of left) await deleteLeftName(deps, client, each, { plan, command, phase });
     if (left.length > 0) return { host, hostPending };
   }
   // No note of it: the domain deployed last is the one the updater kept.
@@ -172,6 +176,6 @@ async function leaveHome(deps: PhaseDeps, input: SwitchInput): Promise<LeftHome>
   return {
     host,
     hostPending,
-    ...(deletion !== undefined ? { recordsPlanHash: deletion.planHash } : {}),
+    ...(deletion !== undefined ? { recordsPlanHashes: [deletion.planHash] } : {}),
   };
 }

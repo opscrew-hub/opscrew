@@ -519,10 +519,10 @@ export interface ProvisionResult {
   newServer?: boolean;
   /**
    * With `--plan-only`, leaving home: the host plan that removes the address updater while it still
-   * has to run, and the deletion of the updater's records, which needs the app's name typed.
+   * has to run, and the deletion of the updater's records at each name it kept, which needs the app's name typed.
    */
   leaveHomeHostPlanHash?: string;
-  homeRecordsPlanHash?: string;
+  homeRecordsPlanHashes?: string[];
   /**
    * With `--plan-only`: the plan that takes away the servers on demand that left `plan.yaml`, to
    * approve too, with the name `typedNames` has for it when it deletes any.
