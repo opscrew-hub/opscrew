@@ -7,7 +7,7 @@ import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { FakeZone } from "@opscrew/connector-cloudflare/testing";
-import { findExecutable, OpsCrewError, resolveProjectPaths } from "@opscrew/core";
+import { findExecutable, OpsCrewError, resolveProjectPaths, tokenRefused } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { deploySecretName, runtimeDir } from "@opscrew/iac-templates";
 import {
@@ -359,7 +359,25 @@ describe.skipIf(!findExecutable("git"))("provision beside an app with a secret o
     );
     const engine = new FakeEngine();
     const services = { ...s.services, engine: async () => engine };
-    for (const options of [{ planOnly: true }, { planOnly: true, secrets: false }]) {
+    // The names need no look at GitHub's secrets: a token refused it (#644) hides no clash.
+    let refused = 0;
+    const refuse = async () => {
+      refused += 1;
+      throw tokenRefused(403, "GitHub refused to read a secret (HTTP 403).");
+    };
+    for (const [options, readable] of [
+      [{ planOnly: true }, true],
+      [{ planOnly: true, secrets: false }, true],
+      [{ planOnly: true }, false],
+    ] as const) {
+      if (!readable) {
+        Object.assign(s.github, {
+          actionsSecretExists: refuse,
+          environmentSecretExists: refuse,
+          actionsSecretUpdatedAt: refuse,
+          environmentSecretUpdatedAt: refuse,
+        });
+      }
       await expect(runProvision(s.deps, { services, ...options })).rejects.toMatchObject({
         code: "PHASE_PRECONDITION",
         message:
@@ -367,6 +385,7 @@ describe.skipIf(!findExecutable("git"))("provision beside an app with a secret o
         hint: expect.stringContaining("rename the service x-app everywhere"),
       });
     }
+    expect(refused).toBeGreaterThan(0);
     expect(engine.calls).toEqual([]);
   });
 });
