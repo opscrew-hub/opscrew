@@ -108,6 +108,8 @@ interface MoveHarness {
     script: string,
     composeYaml: string,
   ): { status: number | null; stdout: string; stderr: string };
+  /** {@link run} over a connection that is lost; the exit code. */
+  runLost(script: string, composeYaml: string): number | null;
 }
 
 function createMoveHarness(
