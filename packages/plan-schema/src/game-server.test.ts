@@ -4439,5 +4439,47 @@ describe("gameServer.migration: moving a game server between Docker and native L
       });
       expect(declared.success).toBe(false);
     });
+
+    it("accepts optional migration.from.workers and preserves exact bytes when omitted (issue #632)", async () => {
+      const withoutWorkers = dockerToNative();
+      expect(await planIssues(withoutWorkers)).toEqual([]);
+      const parsedWithout = GameMigrationFromSchema.parse(withoutWorkers.migration.from);
+      expect("workers" in parsedWithout).toBe(false);
+      expect(JSON.stringify(GameMigrationFromSchema.parse(parsedWithout))).toBe(
+        JSON.stringify(parsedWithout),
+      );
+
+      const withWorkers = dockerToNative({
+        from: {
+          runtime: "docker",
+          agent: DOCKER_AGENT,
+          workers: [
+            {
+              name: "agent",
+              command: "node /game-agent/agent.mjs",
+              source: "user",
+              count: 1,
+              single: false,
+              stopGraceSeconds: 30,
+              memoryMb: 128,
+              enabled: true,
+            },
+          ],
+        },
+      });
+      expect(await planIssues(withWorkers)).toEqual([]);
+      const parsedWith = GameMigrationFromSchema.parse(withWorkers.migration.from);
+      expect(parsedWith.workers).toHaveLength(1);
+      expect(parsedWith.workers?.[0]?.name).toBe("agent");
+
+      const emptyWorkers = nativeToDocker({
+        from: {
+          runtime: "linuxgsm",
+          linuxgsm: { serverScript: "armarserver" },
+          workers: [],
+        },
+      });
+      expect(await planIssues(emptyWorkers)).toEqual([]);
+    });
   });
 });

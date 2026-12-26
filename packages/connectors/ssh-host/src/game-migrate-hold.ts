@@ -383,6 +383,11 @@ all_target_containers_running() {
   [ -z "$missing" ]
 }`;
 
+/** Path of the saved Docker source `compose.yaml` inside the migration attempt folder (issue #632). */
+export function gameMigrateSavedComposePath(app: string, id: string): string {
+  return `${gameMigrateDir(app, id)}/source-compose.yaml`;
+}
+
 /** Parses `compose.yaml` to list sorted services mounting `./game-data/<dataDir>` (via `ENVIRON`). */
 const COMPOSE_MOUNT_HELPERS = `check_no_compose_override() {
   for ov in "$APP_DIR/compose.override.yaml" "$APP_DIR/compose.override.yml" "$APP_DIR/docker-compose.override.yaml" "$APP_DIR/docker-compose.override.yml"; do
@@ -522,6 +527,84 @@ verify_compose_mounts() {
   fi
   [ "$actual_svcs" = "$expected_svcs" ] ||
     fail "Compose services mounting $DOCKER_DATA_REL_MOUNT (\${actual_svcs:-none}) do not match the approved plan ($expected_svcs); changed nothing."
+}
+compose_file_has_target_services() {
+  [ ! -L "$1" ] || return 1
+  [ -f "$1" ] || return 1
+  missing=$(SVCS="$DOCKER_SERVICES" awk '
+    function strip_quotes(s,    q) {
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", s)
+      if (length(s) >= 2) {
+        q = substr(s, 1, 1)
+        if ((q == "\\"" || q == "\\047") && substr(s, length(s), 1) == q) {
+          s = substr(s, 2, length(s) - 2)
+        }
+      }
+      return s
+    }
+    BEGIN {
+      n = split(ENVIRON["SVCS"], arr, /[[:space:]]+/)
+      for (i = 1; i <= n; i++) if (arr[i] != "") need[arr[i]] = 1
+      in_services = 0; svc_indent = -1
+    }
+    {
+      sub(/\\r$/, "")
+      if ($0 ~ /^[[:space:]]*$/ || $0 ~ /^[[:space:]]*#/) next
+      match($0, /^[ ]*/)
+      ind = RLENGTH
+      rest = substr($0, ind + 1)
+      if (ind == 0) {
+        if (rest ~ /^services:[[:space:]]*(#.*)?$/) {
+          in_services = 1; svc_indent = -1
+        } else {
+          in_services = 0
+        }
+        next
+      }
+      if (!in_services) next
+      if (svc_indent < 0) svc_indent = ind
+      if (ind == svc_indent) {
+        sub(/[[:space:]]+#.*$/, "", rest)
+        if (rest ~ /:$/) {
+          svc = strip_quotes(substr(rest, 1, length(rest) - 1))
+          found[svc] = 1
+        }
+      }
+    }
+    END {
+      for (s in need) if (!(s in found)) print s
+    }' "$1") || return 1
+  [ -z "$missing" ]
+}
+save_source_compose() {
+  ensure_move_dir
+  [ ! -L "$SAVED_COMPOSE_FILE" ] || fail "Refusing a symbolic link at $SAVED_COMPOSE_FILE."
+  if [ ! -f "$SAVED_COMPOSE_FILE" ]; then
+    tmp_saved="\${SAVED_COMPOSE_FILE}.tmp.$$"
+    [ ! -L "$tmp_saved" ] || fail "Refusing a symbolic link at $tmp_saved."
+    install -m 0600 -o root -g root "$COMPOSE_FILE" "$tmp_saved"
+    mv -f -- "$tmp_saved" "$SAVED_COMPOSE_FILE"
+  fi
+}
+check_release_compose_available() {
+  check_no_compose_override
+  [ ! -L "$COMPOSE_FILE" ] || fail "Refusing a symbolic link at $COMPOSE_FILE."
+  if compose_file_has_target_services "$COMPOSE_FILE"; then
+    return 0
+  fi
+  [ ! -L "$SAVED_COMPOSE_FILE" ] || fail "Refusing a symbolic link at $SAVED_COMPOSE_FILE."
+  [ -f "$SAVED_COMPOSE_FILE" ] || fail "Compose file $COMPOSE_FILE no longer defines Docker source services ($DOCKER_SERVICES), and no saved copy exists at $SAVED_COMPOSE_FILE. Restore compose.yaml from git (or merge the restore pull request) and re-run opscrew game migrate --abort."
+  compose_file_has_target_services "$SAVED_COMPOSE_FILE" || fail "Saved compose file $SAVED_COMPOSE_FILE does not define all Docker source services ($DOCKER_SERVICES); restore compose.yaml from git and re-run opscrew game migrate --abort."
+}
+restore_saved_compose_if_needed() {
+  if compose_file_has_target_services "$COMPOSE_FILE"; then
+    return 0
+  fi
+  check_release_compose_available
+  tmp_compose="\${COMPOSE_FILE}.opscrew-restore.$$"
+  [ ! -L "$tmp_compose" ] || fail "Refusing a symbolic link at $tmp_compose."
+  install -m 0644 -o deploy -g deploy "$SAVED_COMPOSE_FILE" "$tmp_compose"
+  mv -f -- "$tmp_compose" "$COMPOSE_FILE"
 }`;
 
 /** Shared native LinuxGSM systemd unit and game process helpers. */
@@ -578,6 +661,7 @@ function commonScriptParams(p: GameMigrateStepParams) {
     MARKER_FILE: gameMigrateMarkerPath(p.app),
     MARKER_COPIED: GAME_MIGRATE_MARKER_COPIED,
     COMPOSE_FILE: `${appDir}/compose.yaml`,
+    SAVED_COMPOSE_FILE: gameMigrateSavedComposePath(p.app, p.id),
     DOCKER_DATA_REL_MOUNT: `./${dataRel}`,
     DOCKER_DATA_ABS_MOUNT: dockerRoot,
     DOCKER_SERVICES: p.dockerServices,
@@ -737,6 +821,7 @@ verify_state() {
   command -v docker >/dev/null 2>&1 || return 1
   check_compose_file || return 1
   verify_compose_mounts || return 1
+  [ ! -L "$SAVED_COMPOSE_FILE" ] && [ -f "$SAVED_COMPOSE_FILE" ] || return 1
   no_target_containers_exist || return 1
   marker_is_empty || return 1
   no_public_port_listeners || return 1
@@ -761,6 +846,7 @@ command -v ss >/dev/null 2>&1 || fail "ss is required to verify public ports are
 check_compose_file
 verify_compose_mounts
 record_state_event hold started
+save_source_compose
 # shellcheck disable=SC2086 # DOCKER_SERVICES is validated by ServiceNameSchema.
 (cd "$APP_DIR" && docker compose -p "$APP" -f "$COMPOSE_FILE" rm --stop --force $DOCKER_SERVICES)
 write_empty_marker_if_absent
@@ -780,6 +866,7 @@ command -v docker >/dev/null 2>&1 || fail "Docker is required to verify Docker h
 command -v ss >/dev/null 2>&1 || fail "ss is required to verify public ports are free." 5
 check_compose_file
 verify_compose_mounts
+[ ! -L "$SAVED_COMPOSE_FILE" ] && [ -f "$SAVED_COMPOSE_FILE" ] || fail "Saved source compose file $SAVED_COMPOSE_FILE is missing." 5
 no_target_containers_exist || fail "Containers for $DOCKER_SERVICES still exist." 5
 marker_is_empty || fail "The move marker $MARKER_FILE is missing or not empty." 5
 no_public_port_listeners || fail "A public port ($PUBLIC_PORTS) still has a listener." 5
@@ -1069,8 +1156,7 @@ if [ "$hold_rc" -eq 1 ]; then
 fi
 command -v docker >/dev/null 2>&1 || fail "Docker is required to release the Docker game server."
 command -v ss >/dev/null 2>&1 || fail "ss is required to verify public ports are free before starting the source."
-check_compose_file
-record_state_event release started
+check_release_compose_available
 if command -v systemctl >/dev/null 2>&1; then
   unit_is_inactive "$UNIT_NAME" || fail "Native destination $UNIT_NAME is still running; stop it before starting the Docker source."
 fi
@@ -1079,6 +1165,9 @@ if ! all_target_containers_running && ! target_publishes_public_port; then
   no_public_port_listeners || fail "A public port ($PUBLIC_PORTS) is still held; cannot start Docker source ($DOCKER_SERVICES)."
   no_published_public_ports || fail "A Docker container still publishes a public port ($PUBLIC_PORTS); cannot start Docker source ($DOCKER_SERVICES)."
 fi
+record_state_event release started
+restore_saved_compose_if_needed
+check_compose_file
 if [ -e "$MARKER_FILE" ]; then
   rm -f -- "$MARKER_FILE"
 fi
