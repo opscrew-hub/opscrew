@@ -4493,11 +4493,13 @@ export async function runPhaseFlow(
 ): Promise<ProvisionResult> {
   return runPhase(deps, phase, async () => {
     // Before any plan is shown or anything changes, in both phases: a game whose files need a Steam
-    // login has both values (#636).
-    await requireSteamLogin(
-      deps,
-      extras.plan ?? (await readArtifact("plan", deps.paths.files.plan)),
-    );
+    // login has both values (#636). Cancelling a PostgreSQL upgrade never touches the game.
+    if (options.cancelPostgresRebuild !== true) {
+      await requireSteamLogin(
+        deps,
+        extras.plan ?? (await readArtifact("plan", deps.paths.files.plan)),
+      );
+    }
     const logins = await loginsFirst(deps, phase, options, extras);
     if (logins.stop !== undefined) return logins.stop;
     const lastFiles: LastRootFiles = {};

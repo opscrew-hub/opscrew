@@ -149,6 +149,16 @@ describe("the Steam login a native game needs (#636)", () => {
     expect(s.approvals).toEqual([]);
   });
 
+  it("cancelling a PostgreSQL upgrade goes on to the server without a login", async () => {
+    const s = await setup();
+    const postgresRebuildRemote = async () => {
+      throw new Error("asked the server");
+    };
+    await expect(
+      runProvision(s.deps, { cancelPostgresRebuild: true, services: { postgresRebuildRemote } }),
+    ).rejects.toThrow("asked the server");
+  });
+
   it("dns refuses before any approval too, and leaves the plan as it was", async () => {
     const s = await setup({ stored: { OPSCREW_GAME_STEAM_USER: USER } });
     const before = await readFile(s.deps.paths.files.plan, "utf8");
