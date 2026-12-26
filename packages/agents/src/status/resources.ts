@@ -10,9 +10,8 @@ import { PortainerApiError } from "@opscrew/connector-portainer";
 import type { RemoteExec } from "@opscrew/contracts";
 import { isUserFacingError, listText, OpsCrewError, plural, upperFirst } from "@opscrew/core";
 import {
-  azureImageBase,
-  bitbucketImageBase,
   localComposeProject,
+  PIPELINES,
   portainerStackName,
   portainerTarget,
   shellQuote,
@@ -20,8 +19,8 @@ import {
 import {
   APP_SERVER,
   type DeployPlan,
-  ghcrImageFor,
   isServerlessProvider,
+  onGitHub,
   readOptionalArtifact,
 } from "@opscrew/plan-schema";
 import { DISK_HIGH_PERCENT, DISK_WARN_PERCENT } from "@opscrew/secops";
@@ -575,20 +574,10 @@ function diskPercent(disk: NonNullable<NonNullable<ResourceReading["server"]>["d
   return size === 0 ? 0 : Math.ceil((disk.usedBytes * 100) / size);
 }
 
-function normalizeHost(raw: string | undefined, fallback: string): string {
-  const cleaned = raw
-    ?.trim()
-    .replace(/^https?:\/\//i, "")
-    .replace(/\/.*$/, "")
-    .toLowerCase();
-  return cleaned && cleaned.length > 0 ? cleaned : fallback;
-}
-
 /**
  * Container image repository built by `plan`'s CI/CD pipeline (for plain-English disk cleanup
  * hints): `opscrew-local/<app>` for local-build localhost plans, or the exact repository name
- * built by the plan's CI/CD provider (`github-actions`, `gitlab-ci`, `forgejo-actions`,
- * `gitea-actions`, `azure-pipelines`, `bitbucket-pipelines`).
+ * the pipeline of the plan's Git host pushes to (`PIPELINES`).
  */
 export function appImageRepository(
   plan: Pick<DeployPlan, "app" | "target" | "cicd">,
@@ -597,38 +586,7 @@ export function appImageRepository(
   if (plan.target.provider === "localhost" && plan.target.image === "local-build") {
     return `opscrew-local/${plan.app.name}`;
   }
-  const owner = git?.owner ?? "<owner>";
-  const repo = git?.repo ?? "<repo>";
-  const key = plan.app.key;
-  const suffix = key === undefined ? "" : `/${key}`;
-  switch (plan.cicd.provider) {
-    case "bitbucket-pipelines":
-      if (plan.cicd.registry === "bitbucket-packages" || plan.cicd.registryHost !== undefined) {
-        return bitbucketImageBase(plan, { github: { owner, repo } });
-      }
-      return ghcrImageFor(`${owner}/${repo}`, key);
-    case "azure-pipelines":
-      if (plan.cicd.registryHost) {
-        return azureImageBase(plan, git?.repo ?? plan.app.name);
-      }
-      return ghcrImageFor(`${owner}/${repo}`, key);
-    case "forgejo-actions":
-    case "gitea-actions": {
-      const fallback = plan.cicd.provider === "forgejo-actions" ? "codeberg.org" : "gitea.com";
-      const host = normalizeHost(plan.cicd.registryHost ?? plan.cicd.host, fallback);
-      return `${host}/${owner}/${repo}${suffix}`.toLowerCase();
-    }
-    case "gitlab-ci": {
-      // A self-managed instance's registry, as `gitlabContainerImage` names it.
-      const instance = normalizeHost(plan.cicd.host, "gitlab.com").replace(/:\d+$/, "");
-      const host = (plan.cicd.registryHost?.trim() || `registry.${instance}`)
-        .replace(/^https?:\/\//i, "")
-        .replace(/\/+$/, "");
-      return `${host}/${owner}/${repo}${suffix}`.toLowerCase();
-    }
-    default:
-      return ghcrImageFor(`${owner}/${repo}`, key);
-  }
+  return PIPELINES[plan.cicd.provider].image(plan, git);
 }
 
 /**
@@ -639,7 +597,7 @@ export async function originImageRepository(
   deps: Pick<PhaseDeps, "paths" | "runner" | "env" | "redactor">,
   plan: DeployPlan,
 ): Promise<string | undefined> {
-  if (plan.cicd.provider === "github-actions" || plan.target.provider === "localhost") {
+  if (onGitHub(plan.cicd) || plan.target.provider === "localhost") {
     return undefined;
   }
   const origin = await detectProjectGitPlatform(deps).catch(() => undefined);

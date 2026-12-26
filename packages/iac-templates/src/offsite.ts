@@ -1,6 +1,7 @@
+import type { BackupStorageProviderId } from "@opscrew/contracts";
 import type { DeployPlan, SnapshotOffsite } from "@opscrew/plan-schema";
 import { type PinArch, TOOLS, toolDownloadUrl } from "./pins";
-import { STORAGE_NAMES } from "./prices";
+import { byStorageProvider, STORAGE_NAMES } from "./prices";
 import { shellQuote } from "./runtime/services";
 
 /**
@@ -14,12 +15,11 @@ export const OFFSITE_PREFIX = "backups";
  * rclone's S3 provider (`RCLONE_CONFIG_*_PROVIDER`) for each off-server copy's bucket: the user's
  * own S3-compatible bucket (`s3`) is `Other`, which signs as AWS does and needs only the endpoint.
  */
-export const RCLONE_PROVIDERS = {
+export const RCLONE_PROVIDERS: Readonly<Record<"r2" | BackupStorageProviderId | "s3", string>> = {
   r2: "Cloudflare",
-  hetzner: "Hetzner",
-  digitalocean: "DigitalOcean",
+  ...byStorageProvider(({ rclone }) => rclone.provider),
   s3: "Other",
-} as const;
+};
 
 /**
  * rclone's settings of the remote `offsite` that `copy` (`snapshots.offsite`) names, as
@@ -151,7 +151,7 @@ export function offsitePlace(
 
 /**
  * The command that deletes the copies under `root` older than `snapshots.offsite.days`, where the
- * storage expires nothing itself (DigitalOcean Spaces, the user's own bucket or SFTP machine). On
+ * storage expires nothing itself (`offsiteExpires`: the user's own bucket or SFTP machine, too). On
  * an SFTP machine it then removes the folders that left empty (`rmdirs`, which leaves every folder
  * that still holds a file), in braces, so a caller can follow it with `||`.
  */

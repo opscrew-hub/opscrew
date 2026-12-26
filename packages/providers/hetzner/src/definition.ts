@@ -1,6 +1,8 @@
 import type {
   BuiltInCloudProviderDefinition,
   ModuleCall,
+  ObjectStoragePrice,
+  ObjectStorageUse,
   PlannedFirewallRule,
   PlannedResourceJson,
 } from "@opscrew/contracts";
@@ -29,6 +31,29 @@ import {
  * stale when the price changes.
  */
 const HETZNER_PRICING_URL = "https://www.hetzner.com/cloud";
+
+/** Hetzner Object Storage's locations (013 research R3); the other Hetzner locations have none. */
+const STORAGE_REGIONS: readonly string[] = ["fsn1", "nbg1", "hel1"];
+
+/**
+ * Hetzner Object Storage: EUR 6.49 a month per account while any bucket exists, including
+ * 744 TB-hours stored (1 TB all month) and 1.116 TB out in a 31-day month, then EUR 6.26 per
+ * TB-month stored and EUR 1.00 per TB out (1 TB = 1,000 GB). The estimate uses a 31-day month.
+ * The quota rules: https://docs.hetzner.com/storage/object-storage/overview (same date).
+ */
+function storagePrice({ storageGb, egressGbPerMonth }: ObjectStorageUse): ObjectStoragePrice {
+  const storedTb = storageGb / 1_000;
+  const egressTb = egressGbPerMonth / 1_000;
+  return {
+    amount: 6.49 + 6.26 * Math.max(0, storedTb - 1) + 1.0 * Math.max(0, egressTb - 1.116),
+    currency: "EUR",
+    note:
+      "Hetzner charges the base price once per account, for every hour any bucket exists. If " +
+      "your account already pays it, this app adds only what it uses beyond the shared quota.",
+    source: "https://www.hetzner.com/storage/object-storage/",
+    checkedOn: "2026-10-19",
+  };
+}
 
 const COMMON_ARGUMENTS = {
   sshKey: ["ssh_public_key", "var.deploy_ssh_public_key"],
@@ -310,6 +335,29 @@ export const definition: BuiltInCloudProviderDefinition = {
         "The server has no SSH key; Hetzner would create a root password. Add the deploy key.",
       backupsText: "Hetzner automated backups are enabled as the plan requires.",
     },
+  },
+  objectStorage: {
+    name: "Hetzner Object Storage",
+    regionAt: (location) => (STORAGE_REGIONS.includes(location) ? location : undefined),
+    regions: STORAGE_REGIONS,
+    regionDescription: (bucket) =>
+      `Hetzner Object Storage location of ${bucket}, for example fsn1.`,
+    endpoint: (region) => `https://${region}.your-objectstorage.com`,
+    rclone: { provider: "Hetzner", moveProvider: "Other" },
+    key: {
+      made: "console",
+      steps: (app) => [
+        "Open the Hetzner Cloud Console (https://console.hetzner.cloud), choose the project the server is in, and go to Security → S3 credentials.",
+        `Choose Generate credentials, with the description opscrew-${app}. A Hetzner key works for every bucket of its project; a key of this app's own can be revoked without touching other apps.`,
+        "Copy the access key and the secret key: Hetzner shows the secret key only once.",
+      ],
+      place: "Hetzner Cloud Console → Security → S3 credentials (https://console.hetzner.cloud)",
+    },
+    backups: { expires: true, regionHelp: `Choose one of ${STORAGE_REGIONS.join(", ")}` },
+    monthlyPrice: storagePrice,
+    offeredWhere: "on Hetzner Cloud in Falkenstein, Nuremberg or Helsinki",
+    egressText: (sent) =>
+      `Egress: the copy sends about ${sent} out of Hetzner Object Storage, which includes about 1 TB of traffic a month in its base price; what Hetzner charges beyond that is not known to OpsCrew.`,
   },
   samples: {
     location: "nbg1",

@@ -10,6 +10,7 @@ import {
   type PreviewSecretFormat,
   previewSecret,
   previousValueVariables,
+  providerStorage,
   type ServiceUrlKind,
   serviceSecrets,
   serviceSpec,
@@ -532,30 +533,21 @@ export function registerAppValues(
   }
 }
 
-/**
- * The S3 endpoints of the providers whose endpoint the plan alone gives (R2's needs the account,
- * Contabo's is its storage's own s3Url).
- */
-export const STORAGE_ENDPOINTS: Readonly<Record<string, (region: string) => string>> = {
-  hetzner: (region) => `https://${region}.your-objectstorage.com`,
-  digitalocean: (region) => `https://${region}.digitaloceanspaces.com`,
-};
-
 /** R2's S3 endpoint, which names the user's Cloudflare account. */
 export function r2Endpoint(accountId: string): string {
   return `https://${accountId}.r2.cloudflarestorage.com`;
 }
 
 /**
- * The key for a provider's bucket (the user's for Spaces and Hetzner, an R2 token's S3 keys, or
- * the one Contabo made with its storage) and, for R2 and Contabo, the endpoint. Provision keeps the
+ * The key for a provider's bucket (the user's, an R2 token's S3 keys, or the one the provider made
+ * with a storage OpsCrew ordered) and, for R2 and an ordered storage, the endpoint. Provision keeps the
  * user's like a provider token; it is never logged.
  */
 export interface StorageLogin {
   accessKeyId: string;
   secretAccessKey: string;
   /**
-   * R2's `https://<account>.r2.cloudflarestorage.com`, or Contabo's storage's s3Url; the other
+   * R2's `https://<account>.r2.cloudflarestorage.com`, or an ordered storage's s3Url; the other
    * providers' come from the plan.
    */
   endpoint?: string;
@@ -563,13 +555,13 @@ export interface StorageLogin {
 
 /**
  * The S3 endpoint of a plan's bucket: its provider's for its region, else the one `login` brings
- * (R2's, or Contabo's storage's s3Url); undefined when neither is known.
+ * (R2's, or an ordered storage's s3Url); undefined when neither is known.
  */
 export function storageEndpoint(
   bucket: { provider: string; region: string },
   login: Pick<StorageLogin, "endpoint"> | undefined,
 ): string | undefined {
-  return STORAGE_ENDPOINTS[bucket.provider]?.(bucket.region) ?? login?.endpoint;
+  return providerStorage(bucket.provider)?.endpoint?.(bucket.region) ?? login?.endpoint;
 }
 
 /**
@@ -589,9 +581,12 @@ export function storageValue(
   switch (storageVariableKind(name)) {
     case "bucket":
       return storage.bucket;
-    case "region":
-      // Contabo's storage signs as us-east-1, as OpsCrew's own calls and the storage root do.
-      return storage.provider === "contabo" ? "us-east-1" : storage.region;
+    case "region": {
+      // A storage whose region is no S3 region (only its order's answer gives the endpoint) signs for
+      // another, as OpsCrew's own calls and the storage root do.
+      const at = providerStorage(storage.provider);
+      return (at?.endpoint === undefined ? at?.signing?.region : undefined) ?? storage.region;
+    }
     case "path-style":
       return "true";
     default:

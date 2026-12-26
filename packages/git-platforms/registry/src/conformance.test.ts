@@ -8,6 +8,7 @@ import {
   GIT_PLATFORMS,
   gitPlatform,
   gitPlatformByCicdProvider,
+  gitPlatformPlanning,
   gitPlatformWording,
   validateGitPlatform,
 } from "./index";
@@ -209,6 +210,53 @@ describe("@opscrew/git-platforms registry conformance", () => {
     ).toBe(
       "Everyone who can push to acme/shop will be able to read these secrets and, with them, this app's servers and data. Bitbucket can only limit this on Premium.",
     );
+  });
+
+  it("knows of each platform what a new plan needs, whose machines run it and how it lists runs", () => {
+    const facts = Object.fromEntries(
+      GIT_PLATFORMS.map((platform) => [
+        platform.id,
+        {
+          planning: gitPlatformPlanning(platform),
+          wording: Object.keys(gitPlatformWording(platform)).sort(),
+          machines: platform.machines,
+          wholeRepository: platform.runs?.wholeRepository,
+        },
+      ]),
+    );
+    const nothing = { wording: [], machines: undefined, wholeRepository: undefined };
+    expect(facts).toEqual({
+      github: { ...nothing, planning: {} },
+      gitlab: {
+        ...nothing,
+        planning: { hostVariable: "GITLAB_HOST", rootPipeline: true, promotesNothing: true },
+        wholeRepository: true,
+      },
+      forgejo: { ...nothing, planning: { hostVariable: "FORGEJO_HOST" } },
+      gitea: { ...nothing, planning: { hostVariable: "GITEA_HOST" } },
+      "azure-devops": {
+        planning: {
+          hostVariable: "AZURE_DEVOPS_HOST",
+          externalRegistry: "required",
+          ownPool: true,
+          promotesNothing: true,
+        },
+        wording: ["pipelineAccess", "recoveryKeyAccess", "recoveryKeyPlace", "remoteDetail"],
+        machines: "Microsoft's machines",
+        wholeRepository: undefined,
+      },
+      bitbucket: {
+        planning: {
+          externalRegistry: "optional",
+          promotesNothing: true,
+          registryNote:
+            "The pipeline pushes the app's image to Bitbucket Packages, which needs Bitbucket's Standard or Premium plan and a package you create and link first.",
+        },
+        wording: ["recoveryKeyPlace", "secretsNotice", "sharedSecrets"],
+        machines: undefined,
+        wholeRepository: true,
+      },
+    });
   });
 
   it("throws INVALID_INPUT for unknown platform or CI/CD provider ids", () => {

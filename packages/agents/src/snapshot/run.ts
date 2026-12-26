@@ -9,6 +9,7 @@ import { gitPlatformByCicdProvider } from "@opscrew/git-platforms";
 import {
   type DeployPlan,
   isManagedCloudProvider,
+  onGitHub,
   onOneServer,
   readArtifact,
 } from "@opscrew/plan-schema";
@@ -181,7 +182,7 @@ async function requireNoDeploy(
   o: { opens?: (why: string) => void },
 ): Promise<void> {
   const { deps, plan, environment, services } = run;
-  if (plan.cicd.provider !== "github-actions") {
+  if (!onGitHub(plan.cicd)) {
     const { running, unseen } = await hostDeploy(deps, plan);
     if (unseen !== undefined) run.unseenDeploy = unseen;
     if (running === undefined) return;

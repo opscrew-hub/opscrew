@@ -686,6 +686,9 @@ importers:
       '@opscrew/edge-providers':
         specifier: workspace:*
         version: link:../edge-providers/registry
+      '@opscrew/git-platforms':
+        specifier: workspace:*
+        version: link:../git-platforms/registry
       '@opscrew/plan-schema':
         specifier: workspace:*
         version: link:../plan-schema

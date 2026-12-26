@@ -2,7 +2,7 @@ import { join } from "node:path";
 import type { RemoteExec } from "@opscrew/contracts";
 import { OpsCrewError, readTextIfExists, sha256Hex, writeFileAtomic } from "@opscrew/core";
 import { appDir, runtimeDir, serverDeployCondition, shellQuote } from "@opscrew/iac-templates";
-import { AppNameSchema, type DeployPlan } from "@opscrew/plan-schema";
+import { AppNameSchema, type DeployPlan, onGitHub } from "@opscrew/plan-schema";
 import { parse } from "yaml";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
@@ -74,7 +74,7 @@ export async function postgresRepository(
   plan: DeployPlan,
   at?: string,
 ) {
-  if (plan.cicd.provider !== "github-actions")
+  if (!onGitHub(plan.cicd))
     throw stop("PostgreSQL cutover currently requires a generated GitHub Actions deployment.");
   const git = await requireGitRepo(deps);
   const github = await setupGitHub(deps, git, services);

@@ -310,3 +310,223 @@ JK2MV, OpenJK, Warsow, MVDSV and DarkPlaces; clients made for Soldier of Fortune
 - **7 Days to Die:** lines of text with the game's log between them and no end marker. With a password the
   console listens on every address. LinuxGSM's stop logs in with the password from the config.
 - **Satisfactory:** `POST /api/v1` with `RunCommand` and a bearer token, a self-signed certificate.
+
+## R12. More games: player list, kick, ban and unban (#634)
+
+Read on 2026-12-26: source files and tests of the projects linked below, each at the commit in its link, and
+the official pages named. No game, server or binary was run, so nothing here is a live capture. "Measured"
+means that project says it ran the command on a real server. Game code is linked only where its authors publish
+it or it is a rebuild (ReHLDS).
+
+Verdicts follow D11 and ADR 0043's #634 conditions. `ban` is `players.ban` (timed) and
+`players.ban-permanent`; a handler is offered only where its success can be proven by the answer's text or a
+second reading.
+
+| Game (LinuxGSM script) | Transport | list | kick | ban | ban list and `bans.remove` | Acts on | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| TF2, CS: Source, CS:GO, Garry's Mod, L4D2 | Source RCON | yes | yes | timed, permanent | yes, yes | userid | good; several clients |
+| Left 4 Dead (`l4dserver`) | Source RCON | no | no | no | no | - | no source for its `status` |
+| Counter-Strike 2 | Source RCON | yes | yes | no | no | userid | good for the list; see below |
+| Counter-Strike 1.6 and GoldSrc | GoldSrc RCON | yes | yes | timed, permanent | yes, yes | userid | game rebuild |
+| Arma 3, DayZ | BattlEye RCon | yes | yes | timed, permanent | yes, yes | slot, GUID | good; two parsers |
+| Rust | WebRCON | yes (#658) | yes | permanent | yes, yes | SteamID64 | one tool for the ban list |
+| Insurgency: Sandstorm | Source RCON | yes | yes | permanent | yes (file), yes | SteamID64 | fair |
+| Squad | Source RCON | yes | yes | permanent | no, no | EOS or Steam id | good |
+| Squad 44 | Source RCON | yes | yes | permanent | no, no | SteamID64 | weak; one client of 2022 |
+| ARK: Survival Evolved | Source RCON | yes | yes | permanent | no, no | SteamID64 | good |
+| Project Zomboid | Source RCON | yes | yes | no | no | name, quoted | fair |
+| Factorio | Source RCON | yes | yes | permanent | yes (file), yes | name, no spaces | good |
+| Conan Exiles | Source RCON | yes | yes | no | no | platform id | fair; ban list has one reading |
+| Palworld | Source RCON (deprecated) | yes | yes | no | no | SteamID | fair |
+| 7 Days to Die | telnet | yes | yes | no | no | entity id | fair |
+| Valheim, Terraria | none | no | no | no | no | - | vanilla has no remote console |
+| Satisfactory | HTTPS API | no | no | no | no | - | the API has no such function |
+
+Our agent already speaks every transport in the table. REST (Palworld, TShock) is not spoken.
+
+### Source engine: TF2, CS: Source, CS:GO, Garry's Mod, Left 4 Dead 2
+
+- **Commands:** `status`, `kickid <userid> <reason>` ([IW4M-Admin ParserCSGO.cs](https://github.com/RaidMax/IW4M-Admin/blob/6882887ec4f40de53f308828917b1a3a039008c6/Plugins/ScriptPlugins/ParserCSGO.cs)),
+  `banid <minutes> <userid> kick` (0 is permanent), `writeid` to keep permanent bans, `listid`,
+  `removeid <number in listid or id>`. Only the userid, an integer, the minutes and a fixed reason go on the line.
+- **`status`:** `players : N humans, M bots (X max)`, header `# userid name uniqueid connected ping loss state adr`,
+  rows `#      2 "Name"  [U:1:123]  01:02  45  0 active 192.0.2.4:27005`; bots have `BOT` for the id
+  ([tf2_bot_detector ConsoleLines.cpp](https://github.com/PazerOP/tf2_bot_detector/blob/44f7a803d5dce93ad4f8aa9f1fd83b4ffffae625/tf2_bot_detector/ConsoleLog/ConsoleLines.cpp#L350),
+  [SourceBans++ parseRconStatus](https://github.com/sbpp/sourcebans-pp/blob/ffe76e49a19508150a4eb6585d638f38c6825c33/web/includes/system-functions.php#L608)).
+  - CS:GO (LinuxGSM installs the legacy build 1.38.8, measured by
+    [LANPilot counter-strike.md](https://github.com/lan-dot-party/LANPilot/blob/5973333b36676f191e0d9d38b9823e4264110369/docs/games/counter-strike.md)): `# userid name uniqueid connected ping loss state rate adr`,
+    a slot after the userid, ends `#end`
+    ([B3 test_csgo.py](https://github.com/BigBrotherBot/big-brother-bot/blob/b7b7eb6b4a19acbc4fe60e15f2f13d68b32e3455/tests/core/parsers/test_csgo.py#L46),
+    [B3 csgo.py](https://github.com/BigBrotherBot/big-brother-bot/blob/b7b7eb6b4a19acbc4fe60e15f2f13d68b32e3455/b3/parsers/csgo.py#L855)). It appends `L <date>: rcon from ...` log lines to answers.
+  - L4D2: `#  7 1 "name" STEAM_1:1:730687327 00:51 20 0 active 100000 ip:port`, `#end`
+    ([l4d2-panel app.py](https://github.com/ZhenyueNeko/l4d2-panel/blob/689c4a81f782f3660923085cc61e451c4be099cf/backend/app.py#L2716), [astrbot_plugin_l4d2_server utils.py](https://github.com/Pleasure199/astrbot_plugin_l4d2_server/blob/190433828c21a90f4a6fca7dbf32daa215980063/core/utils.py)).
+  - Garry's Mod ids are `STEAM_0:y:z` ([Paperboard log.ts](https://github.com/MileniumHQ/Paperboard/blob/28d9b840dbe4eb517141493c3b4c9b0f8c5a4846/panels/dev.paperboard.gameserver/src/games/source/log.ts),
+    [Paperboard GAMES.md](https://github.com/MileniumHQ/Paperboard/blob/28d9b840dbe4eb517141493c3b4c9b0f8c5a4846/panels/dev.paperboard.gameserver/GAMES.md)). Its RCON drops the connection on a packet whose size byte is 0x16, which every
+    12-byte command makes, so the command gets a trailing space (same file, measured).
+- **`listid`:** `ID filter list: empty`, or `ID filter list: 2 entries` then `1 [U:1:413970338] : permanent`,
+  `2 [U:1:12345] : 30.000 min` ([serveme ai_command_handler_spec.rb](https://github.com/Arie/serveme/blob/2d196ca5a1710a74c96536f4e9e8c1b7df9cac8f/spec/services/ai_command_handler_spec.rb#L909),
+  [serveme reservation.rb](https://github.com/Arie/serveme/blob/2d196ca5a1710a74c96536f4e9e8c1b7df9cac8f/app/models/reservation.rb#L453), [Paperboard source-smoke.ts](https://github.com/MileniumHQ/Paperboard/blob/28d9b840dbe4eb517141493c3b4c9b0f8c5a4846/panels/dev.paperboard.gameserver/scripts/source-smoke.ts)).
+- **Proof:** read `status` again after a kick; `listid` after a ban or unban. A gone userid answers
+  `userid "<id>" not found`.
+- **Splitting:** CS: Source and TF2 cut long answers into packets of about 4096 bytes with the same id. Our
+  Source adapter keeps the first one only, so joining comes first.
+- **Unsure:** L4D1 has no source of its own. All of these need a capture on a real server.
+
+### Counter-Strike 2
+
+- **`status`:** `players  : 2 humans, 1 bots (0 max) ...`, `---------players--------`,
+  `id time ping loss state rate adr name`, rows `   2    12:41   18    0     active 786432 172.30.0.1:27005 'Alpha_Kilo'`,
+  bots `0 BOT 0 0 active 0 'CSTV'`, `65535 [NoChan] ...`, `#end`. The name is last, quoted, and may hold quotes
+  ([GG-Core kickall.go](https://github.com/DocR3D/GG-Core/blob/b94f32fc3c66cc531975a043baf673713a3fd88c/agent/cmd/agent/kickall.go), [GG-Core kickall_test.go](https://github.com/DocR3D/GG-Core/blob/b94f32fc3c66cc531975a043baf673713a3fd88c/agent/cmd/agent/kickall_test.go),
+  [Paperboard console.ts](https://github.com/MileniumHQ/Paperboard/blob/28d9b840dbe4eb517141493c3b4c9b0f8c5a4846/panels/dev.paperboard.gameserver/src/games/cs2/console.ts)).
+- **Kick:** `kickid <id>`. **No ban:** `banid` and `listid` print nothing ([Paperboard GAMES.md](https://github.com/MileniumHQ/Paperboard/blob/28d9b840dbe4eb517141493c3b4c9b0f8c5a4846/panels/dev.paperboard.gameserver/GAMES.md);
+  "CS2 dropped the old banid/listid system", [cs2-watch bans.go](https://github.com/arieladasme/cs2-watch/blob/a188dd3d7e078c220d21ac887b7d1fb385ef7e7b/bans.go)). `status_json` has SteamID64s
+  ([cs2-rcon-panel](https://github.com/shobhit-pathak/cs2-rcon-panel/blob/56fe1fe39436278b48f96b5c90f76355c5757458/routes/game.js#L237)) but no proven userid to join them.
+- **Unsure:** [Paperboard](https://github.com/MileniumHQ/Paperboard/blob/28d9b840dbe4eb517141493c3b4c9b0f8c5a4846/panels/dev.paperboard.gameserver/GAMES.md) says CS2's RCON answers nothing (started without
+  `-usercon`); [LANPilot](https://github.com/lan-dot-party/LANPilot/blob/5973333b36676f191e0d9d38b9823e4264110369/docs/games/counter-strike.md) measured answers on LinuxGSM's, and that
+  packets arriving together carry the last one's id, so one command per connection step. R10 has the same
+  `-usercon` note.
+
+### Counter-Strike 1.6 and the other GoldSrc games
+
+LinuxGSM installs Valve's HLDS (build 10211); the source read is the rebuild, and LANPilot measured the same
+format strings on 1.6 with an empty server.
+
+- **`status`** ([ReHLDS host_cmd.cpp](https://github.com/rehlds/ReHLDS/blob/8305936010ccd038af7665a17527df5c53965f58/rehlds/engine/host_cmd.cpp#L533)): `players :  %i active (%i max)`, header
+  `#      name userid uniqueid frag time ping loss adr`, rows `#%2i %8s %i %s ...` (slot, quoted name, userid,
+  `BOT`, `STEAM_x:y:z` or `VALVE_...`).
+- **Commands** ([ReHLDS sv_main.cpp](https://github.com/rehlds/ReHLDS/blob/8305936010ccd038af7665a17527df5c53965f58/rehlds/engine/sv_main.cpp#L7027)): `kick #<userid>` (silent for an unknown
+  one), `banid <minutes> #<userid> kick` (`Couldn't find #userid N`), `writeid`, `listid`, `removeid #<number>`.
+- **`listid`:** `UserID filter list: empty`, `UserID filter list: N entries`, `%i %s : permanent`,
+  `%i %s : %.3f min`.
+- The tokenizer splits on `:` and `{}()',` ([ReHLDS common.cpp](https://github.com/rehlds/ReHLDS/blob/8305936010ccd038af7665a17527df5c53965f58/rehlds/engine/common.cpp#L1624)), so unban goes by
+  the number in a `listid` read right before, never by a `STEAM_` id.
+
+### Arma 3 and DayZ (BattlEye RCon)
+
+- **`players`:** `Players on server:`, `[#] [IP Address]:[Port] [Ping] [GUID] [Name]`, a dash line,
+  `0  127.0.0.1:2302 42 <32 hex>(OK) Player Name (Lobby)`, `(1 players in total)`
+  ([bercon players.txt](https://github.com/WoozyMasta/bercon/blob/ffb6bb6fcbe7ad5e9222a2c0d9fa0282f394c7c2/parser/rv/testdata/players.txt), [berconpy parser.py](https://github.com/thegamecracks/berconpy/blob/c369aa49e9dee68de9d85f0732d292e15d83aab5/src/berconpy/ext/arma/parser.py)).
+- **`bans`:** `GUID Bans:` with `[#] [GUID] [Minutes left] [Reason]` rows such as `0  <32 hex> 60   reason`, then
+  `IP Bans:`; minutes are a number, `-` or `perm` ([bercon bans.txt](https://github.com/WoozyMasta/bercon/blob/ffb6bb6fcbe7ad5e9222a2c0d9fa0282f394c7c2/parser/rv/testdata/bans.txt),
+  [bercon bans.go](https://github.com/WoozyMasta/bercon/blob/ffb6bb6fcbe7ad5e9222a2c0d9fa0282f394c7c2/parser/rv/bans.go)).
+- **Commands** ([berconpy client.py](https://github.com/thegamecracks/berconpy/blob/c369aa49e9dee68de9d85f0732d292e15d83aab5/src/berconpy/ext/arma/client.py)): `kick <#> <reason>`,
+  `ban <#> <minutes> <reason>` (0 is permanent), `removeBan <ban #>`, `writeBans`.
+- **Proof:** the count line for a whole list; `bans` holding the GUID. The ban's number shifts, so read `bans`
+  right before `removeBan` and match the GUID. IP bans and every address are dropped.
+
+### Rust
+
+`playerlist` is JSON (#658). `kick <steamid> <reason>`; `banid <steamid> "<fixed word>" "<fixed reason>"`
+answers `Banned User ...`; `unban <steamid>` answers `Unbanned User ...`; a missing player answers `not found`;
+`banlistex` rows are `1 76561198000000000 "Name" "reason" -1`; `server.writecfg` keeps them
+([Paperboard roster.ts](https://github.com/MileniumHQ/Paperboard/blob/28d9b840dbe4eb517141493c3b4c9b0f8c5a4846/panels/dev.paperboard.gameserver/src/games/rust/roster.ts), [Paperboard service.ts](https://github.com/MileniumHQ/Paperboard/blob/28d9b840dbe4eb517141493c3b4c9b0f8c5a4846/panels/dev.paperboard.gameserver/src/games/rust/service.ts),
+[Paperboard rust-smoke.ts](https://github.com/MileniumHQ/Paperboard/blob/28d9b840dbe4eb517141493c3b4c9b0f8c5a4846/panels/dev.paperboard.gameserver/scripts/rust-smoke.ts), ban and unban measured). A timed ban's argument isn't proven. The name
+argument of `banid` is a fixed word, never the player's name.
+
+### Insurgency: Sandstorm (`inssserver`; `insserver` is the 2014 game)
+
+- **`listplayers`:** a header, a separator, then tab-separated cells behind `|`, five a player: ID, Name, NetID,
+  IP, Score. NetID is `SteamNWI:<17 digits>`, bots `None:INVALID`; `Invalid gamestate` during a map change
+  ([sandstorm-admin-wrapper rcon-client.rb](https://github.com/Joe-Klauza/sandstorm-admin-wrapper/blob/dcac209f1470c10ee653385e7c50fe9c08a3a545/admin-interface/lib/rcon-client.rb), [sandpanel client.go](https://github.com/jocxfin/sandpanel/blob/ee888b07bf3303ae6cba776988ec60706dcc71d5/backend-go/internal/rcon/client.go#L222)).
+  Long answers come in several packets.
+- **Commands:** `kick <steamid64> "<reason>"`, `permban <steamid64> "<reason>"`, `unban <steamid64>`
+  ([ISRT rcon.py](https://github.com/olliedev1/ISRT/blob/e8d603507549e85b5c99fa5b75fbdf9aef93b39c/modules/rcon.py), [sandpanel server.go](https://github.com/jocxfin/sandpanel/blob/ee888b07bf3303ae6cba776988ec60706dcc71d5/backend-go/internal/api/server.go#L1786)). The clients
+  disagree on what `banid`'s permanent number is, so use `permban`.
+- **Ban list:** the server writes `Insurgency/Config/Server/Bans.json` at once (`playerId`, `banTime`,
+  `duration`, `banReason`; [sandstorm-admin-wrapper config-handler.rb](https://github.com/Joe-Klauza/sandstorm-admin-wrapper/blob/dcac209f1470c10ee653385e7c50fe9c08a3a545/admin-interface/lib/config-handler.rb)). `listbans`'s text isn't proven.
+- **Unsure:** that `unban` rewrites the file. A UUID still there is `ambiguous`. The official admin guide
+  refused the fetch.
+
+### Squad and Squad 44
+
+- **`ListPlayers` (Squad):** `----- Active Players -----`, rows
+  `ID: 0 | Online IDs: EOS: <32 hex> steam: <17> | Name: X | Team ID: 1 | ... | Is Leader: True | Role: ...`, then
+  `----- Recently Disconnected Players [Max of 15] -----`, which proves the first list is whole
+  ([SquadJS rcon-responses.js](https://github.com/Team-Silver-Sphere/SquadJS/blob/7a0f16d351e0e6127afd1b32eb1498124e4f68dc/tests/fixtures/rcon-responses.js), [SquadJS rcon.js](https://github.com/Team-Silver-Sphere/SquadJS/blob/7a0f16d351e0e6127afd1b32eb1498124e4f68dc/squad-server/rcon.js)). Long answers are
+  split ([SquadJS rcon.js](https://github.com/Team-Silver-Sphere/SquadJS/blob/7a0f16d351e0e6127afd1b32eb1498124e4f68dc/core/rcon.js)); unsolicited chat packets are another type.
+- **`ListPlayers` (Squad 44):** `ID: N | SteamID: <17> | Name: ...` with the same second header
+  ([PostScriptum-RCON-PHP PostScriptumServer.php](https://github.com/SquadMS/PostScriptum-RCON-PHP/blob/163c544080afda84bd1cc9920baea110d8cf0eb4/src/PostScriptumServer.php#L69)). The game may have moved to EOS ids since.
+- **Commands:** `AdminKickById <id> <reason>` or `AdminKick "<online id>" <reason>`;
+  `AdminBan "<online id>" 0 <reason>`; answers begin `Kicked player ` and `Banned player `
+  ([Squad-RCON-PHP SquadRconRunner.php](https://github.com/SquadMS/Squad-RCON-PHP/blob/a39b8314ce88fabdb2e899893f10b2e473d11dc6/src/Runners/SquadRconRunner.php), [PostScriptum-RCON-PHP PostScriptumRconRunner.php](https://github.com/SquadMS/PostScriptum-RCON-PHP/blob/163c544080afda84bd1cc9920baea110d8cf0eb4/src/Runners/PostScriptumRconRunner.php)).
+  Prefer the online id: the `ID:` number is reused. No ban list and no unban over RCON. Timed bans take days or
+  months, so `players.ban`'s seconds can't be sent exactly: permanent only.
+
+### ARK: Survival Evolved
+
+`ListPlayers` answers `0. Name, 76561198000000000` rows or `No Players Connected`
+([ArkRcon ListPlayers.cs](https://github.com/Sp1rit/ArkRcon/blob/c3076b5e439db60ad92560268dbd873bf78aa1d2/Rcon/Commands/ListPlayers.cs), [arkmanager](https://github.com/arkmanager/ark-server-tools/blob/b709d0bda5a6662a15242102bd4f711f3d0fe93e/tools/arkmanager)). `KickPlayer`,
+`BanPlayer`, `UnbanPlayer <steamid64>` answer `<id> Kicked`, `<id> Banned`, `<id> Unbanned`
+([ArkRcon KickPlayer.cs](https://github.com/Sp1rit/ArkRcon/blob/c3076b5e439db60ad92560268dbd873bf78aa1d2/Rcon/Commands/KickPlayer.cs)). No ban list over RCON, so there is nothing to pick an unban from.
+Unsolicited packets with id 0 are already skipped. Ids of Epic crossplay differ: such a row is `ambiguous`.
+
+### Factorio (names only)
+
+- **`/players online`:** `Online players (N):` then `  name (online)`
+  ([Paperboard service.ts](https://github.com/MileniumHQ/Paperboard/blob/28d9b840dbe4eb517141493c3b4c9b0f8c5a4846/panels/dev.paperboard.gameserver/src/games/factorio/service.ts), [factorio-admin-rcon parse.test.ts](https://github.com/EdwinAlkins/factorio-admin-rcon/blob/56b6d59aefd18e51b014995bfdc6cb32ea7fb943/tests/rcon/parse.test.ts);
+  LANPilot measured 2.1.24, [LANPilot factorio.md](https://github.com/lan-dot-party/LANPilot/blob/5973333b36676f191e0d9d38b9823e4264110369/docs/games/factorio.md)).
+- **Commands:** `/kick <name> <reason>`, `/ban <name> <reason>`, `/unban <name>` (wiki.factorio.com/Console). A
+  missing player's kick answers with `doesn't exist`. A line without `/` is chat. No Lua is ever sent.
+- **Ban list:** `server-banlist.json` in the write-data folder, an array of names or `{username, reason}`,
+  written at once, names in lower case ([Paperboard lists.ts](https://github.com/MileniumHQ/Paperboard/blob/28d9b840dbe4eb517141493c3b4c9b0f8c5a4846/panels/dev.paperboard.gameserver/src/games/factorio/lists.ts), measured 2.1.25).
+  LinuxGSM's start parameters pass no `--server-banlist`.
+- **The name:** no quoting or escaping is shown, so **names without spaces only** (a forum report of `/ban`
+  splitting a spaced name, forums.factorio.com t=63938; a later fix isn't proven). Allowed
+  `^[A-Za-z0-9][A-Za-z0-9_.-]{0,59}$`; anything else, `;` and quotes included, is `name-unsafe`. Compared without
+  case. No command takes a slot or an id, so a number is only a name. Two players of one name and the longest
+  name (60 here is our bound) aren't proven; the shared function refuses a shared one.
+
+### Project Zomboid (names only)
+
+- **`players`:** `Players connected (X): ` then one `-name` line each
+  ([zomboid-control-panel rcon.js](https://github.com/fpsacha/zomboid-control-panel/blob/658bd5294590f5f437dd10314bd4d6ef058b0f7e/server/services/rcon.js), read by its author from the game's bytecode). A name with a line
+  break makes the count differ: `ambiguous`.
+- **Commands:** `kickuser "<name>" -r "<reason>"` answers `User <name> kicked.`, `User <name> doesn't exist.` or
+  `This user can't be kicked.`; `banuser "<name>"`, `unbanuser "<name>"`
+  ([zomboid-control-panel pzRconRejectionStrings.json](https://github.com/fpsacha/zomboid-control-panel/blob/658bd5294590f5f437dd10314bd4d6ef058b0f7e/server/__fixtures__/pzRconRejectionStrings.json), [zomboid-control-panel players.js](https://github.com/fpsacha/zomboid-control-panel/blob/658bd5294590f5f437dd10314bd4d6ef058b0f7e/server/routes/players.js)).
+  `banid` takes a SteamID64, which the list doesn't have.
+- **No ban:** there is no ban list over RCON, and ADR 0043 counts a name's ban only when the list shows it.
+- **The name:** inside double quotes spaces are kept (the client's "tokenizer keeps spaces inside quotes"). No
+  escape for a quote is shown, so `"` and `\` are refused, as are control characters
+  (`USERNAME_REGEX` `^[^\x00-\x1F\x7F"\\]{1,64}$`). Leading and trailing spaces are part of the name. A `;`
+  inside the quotes is what that client sends; the game's parser isn't shown taking it, so the builder keeps it
+  off the list unless a source shows it. Compared without case
+  ([zomboid-control-panel init.js](https://github.com/fpsacha/zomboid-control-panel/blob/658bd5294590f5f437dd10314bd4d6ef058b0f7e/server/database/init.js#L1928)); matching by part isn't known, so the dialect compares
+  by case and part (the widest). A numeric name isn't read as anything else by `kickuser`, as far as shown.
+  Shared names and the longest name (64 in the client) aren't proven.
+
+### Conan Exiles
+
+`listplayers`: `Idx | Char name | Player name | User ID | Platform ID | Platform Name`, rows such as
+`0 | Brennorr | name | 12345 | 76561198000000000 | Steam`
+([conan-exiles-server-manager parsers.rs](https://github.com/brandonrbridges/conan-exiles-server-manager/blob/5ca3488f0441e577cb1020f674190fdf74f4a8c1/packages/rcon-client/src/parsers.rs), [PlaTs-Gaming-CE-Enhanced-RCON-Admin sqlparse.js](https://github.com/PlaTlol/PlaTs-Gaming-CE-Enhanced-RCON-Admin/blob/023372ff2656e7090b737ddc7956492e43c32002/app/src/sqlparse.js)).
+`kickplayer platformid <id> <message>`, `banplayer platformid <id> <reason>`, `unbanplayer <id>`, `listbans`
+([conan-exiles-server-manager players.rs](https://github.com/brandonrbridges/conan-exiles-server-manager/blob/5ca3488f0441e577cb1020f674190fdf74f4a8c1/apps/desktop/src-tauri/src/commands/players.rs), [PlaTs-Gaming-CE-Enhanced-RCON-Admin actions.js](https://github.com/PlaTlol/PlaTs-Gaming-CE-Enhanced-RCON-Admin/blob/023372ff2656e7090b737ddc7956492e43c32002/app/src/actions.js)). An empty
+ban list answers `Successfully executed: listbans`; a filled one's shape rests on one reading (PlaTs takes lines
+of digits). A name may hold `|`: such a row is `ambiguous`.
+
+### Palworld
+
+`ShowPlayers` answers CSV under `name,playeruid,steamid`; split from the right, since a name may hold a comma
+([PalworldRcon PlayerList.cs](https://github.com/ddakebono/PalworldRcon/blob/5af3deb210b36924724212bc445b934e8f7b91c0/PalworldRcon/Logic/Responses/PlayerList.cs), [palworld-palbot playerlist.py](https://github.com/dkoz/palworld-palbot/blob/6a3fc899226a148b3f56a0313a76bd3a1041ab4d/src/cogs/server/playerlist.py)).
+`KickPlayer`, `BanPlayer`, `UnBanPlayer <SteamID>`, with no published answers
+(docs.palworldgame.com/settings-and-operation/commands, which also marks RCON deprecated). No ban list over
+RCON, so a ban can't be proven. The REST API has list, kick, ban and unban behind `RESTAPIEnabled` and basic
+auth; the agent doesn't speak it. Unsure: whether the id carries a `steam_` prefix.
+
+### 7 Days to Die (telnet)
+
+`lp` answers `1. id=176, Name, pos=(...), ..., pltfmid=Steam_..., crossid=EOS_..., ip=..., ping=..` and
+`Total of 1 in the game` (7d2d.net's log sample of 2022;
+[botman player_info.lua](https://github.com/MatthewDwyer/botman/blob/238212fcd8bd47b90ba37922f2a950964d1f45e6/mudlet/profiles/newbot/scripts/triggers/player_info.lua#L1337),
+[Dishorde index.js](https://github.com/LakeYS/Dishorde/blob/c7205b029b47215f3426754faff122957d4df370/index.js#L580)). `kick <entity id> "<reason>"`
+([CSMM](https://github.com/CatalysmsServerManager/7-days-to-die-server-manager/blob/056450711eebd0add3ae3ecbe0d6e58dcf08e3cc/api/controllers/Player/kick.js#L40)). `ban add`, `ban remove` and `ban list` exist, but the two tools' formats for
+the list disagree, so no ban. Unsure: changes between the alpha builds and 1.x or 2.x.
+
+### No remote console
+
+- **Valheim:** vanilla has none; bans are the file `bannedlist.txt`, and there is no kick without a mod.
+- **Terraria:** vanilla reads its own console only. TShock's REST API is a mod LinuxGSM doesn't install.
+- **Satisfactory:** the HTTPS API gives `NumConnectedPlayers` and no list, kick or ban
+  (satisfactory.wiki.gg/wiki/Dedicated_servers/HTTPS_API).

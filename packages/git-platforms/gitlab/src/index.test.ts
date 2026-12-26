@@ -673,3 +673,16 @@ describe("GitLabClient REST API v4", () => {
     });
   });
 });
+
+describe("the pipeline a command runs in", () => {
+  it("is GitLab's, by the instance's own ids, and none where the variable is missing", () => {
+    const own = (env: Record<string, string | undefined>) =>
+      definition.runs?.ownId(env, { fullPath: "acme/shop" });
+    expect(own({ CI_PIPELINE_ID: "812" })).toBe(812);
+    // Another project's pipeline has an id of its own, which no list of this project holds.
+    expect(own({ CI_PIPELINE_ID: "812", CI_PROJECT_PATH: "acme/other" })).toBe(812);
+    expect(own({})).toBeUndefined();
+    expect(own({ CI_PIPELINE_ID: "" })).toBeUndefined();
+    expect(own({ BITBUCKET_BUILD_NUMBER: "812" })).toBeUndefined();
+  });
+});

@@ -20,7 +20,7 @@ import { fakeFetch, fakeSecret } from "@opscrew/core/testing";
 import { EDGE_PROVIDERS } from "@opscrew/edge-providers";
 import { GIT_PLATFORMS, gitPlatform } from "@opscrew/git-platforms";
 import { gitlabEnvironmentName, usesSharedOriginHeader } from "@opscrew/iac-templates";
-import { DeployPlanSchema } from "@opscrew/plan-schema";
+import { CICD_PROVIDERS, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { FAKE_SOPS, FakeSops } from "../secrets/__fixtures__/fake-sops";
 import { provisionedFiles, writeLocal } from "../secrets/__fixtures__/world";
@@ -1146,6 +1146,47 @@ describe("git-platform agents integration (Azure DevOps, 059)", () => {
       ),
     ).toEqual({ OPSCREW_REGISTRY_TOKEN: registryToken });
     expect(registryLoginSecrets(deps, gitlabPlan())).toEqual({});
+  });
+
+  it("knows for each Git host the registry login its deploys need (119)", async () => {
+    const token = fakeSecret("github-token", "registry-login-by-host");
+    const names = ["OPSCREW_REGISTRY_USER", "OPSCREW_REGISTRY_TOKEN"];
+    const cases: [cicd: Record<string, unknown>, stored: string[], pushes?: string][] = [
+      [{ provider: "github-actions" }, []],
+      [{ provider: "gitlab-ci" }, []],
+      [{ provider: "forgejo-actions" }, names.slice(1)],
+      [{ provider: "gitea-actions" }, names.slice(1)],
+      [
+        { provider: "azure-pipelines", registryHost: "acmeshop.azurecr.io" },
+        names,
+        "Azure Pipelines pushes the image to your registry acmeshop.azurecr.io",
+      ],
+      [{ provider: "bitbucket-pipelines", registry: "bitbucket-packages" }, []],
+      [
+        {
+          provider: "bitbucket-pipelines",
+          registry: "docker-hub",
+          registryHost: "docker.io/acme",
+        },
+        names,
+        "Bitbucket Pipelines pushes the image to your registry docker.io/acme",
+      ],
+    ];
+    expect(new Set(cases.map(([cicd]) => cicd.provider))).toEqual(new Set(CICD_PROVIDERS));
+    for (const [cicd, stored, pushes] of cases) {
+      const about = JSON.stringify(cicd);
+      const plan = DeployPlanSchema.parse({
+        ...testPlan(),
+        dns: { provider: "none", proxied: false },
+        cicd: { branch: "main", ...cicd },
+      });
+      const env = { OPSCREW_REGISTRY_USER: "acmeshop", OPSCREW_REGISTRY_TOKEN: token };
+      const deps = await createTestPhaseDeps({ env });
+      expect(Object.keys(registryLoginSecrets(deps, plan)), about).toEqual(stored);
+      const none = await createTestPhaseDeps({ env: {} });
+      if (pushes === undefined) expect(registryLoginSecrets(none, plan), about).toEqual({});
+      else expect(() => registryLoginSecrets(none, plan), about).toThrow(`${pushes}, but `);
+    }
   });
 
   it("refuses an Azure DevOps Server plan without cicd.pool before reading the repository", async () => {

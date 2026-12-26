@@ -26,14 +26,8 @@ import {
   NATIVE_GAME_URL_PATTERN,
 } from "../runtime/native-game-agent-script";
 import { shellQuote } from "../runtime/services";
-import {
-  deploySecretName,
-  MOVE_HELD_TEST,
-  opscrew,
-  printfFormat,
-  provisionCommand,
-  secret,
-} from "./shared";
+import { PIPELINE_FACTS } from "./git-host-facts";
+import { deploySecretName, MOVE_HELD_TEST, printfFormat, provisionCommand, secret } from "./shared";
 
 /** Per-environment bearer token secret for the game-server action agent (ADR 0043 D2). */
 export const GAME_AGENT_TOKEN_SECRET = "OPSCREW_GAME_AGENT_TOKEN";
@@ -196,7 +190,7 @@ export function nativeGameAgentLines(
           name: deploySecretName(plan, GAME_RCON_PASSWORD_SECRET),
           variable: agent.rcon.passwordVar,
         };
-  const single = plan.cicd.provider === "bitbucket-pipelines";
+  const single = PIPELINE_FACTS[plan.cicd.provider].pinsServerAddress;
   // Spaced: `$((` would start an arithmetic expansion.
   const value = (name: string) => `$( (${read(name)}) | tr -d '\\r')`;
   const take = [
@@ -266,10 +260,7 @@ export function nativeGameAgentLines(
 
 /** The command that stores the app's value `name`: `opscrew values set` where it writes there. */
 function storeValue(plan: DeployPlan, name: string): string {
-  const { provider } = plan.cicd;
-  return provider === "azure-pipelines" || provider === "bitbucket-pipelines"
-    ? `${provisionCommand(plan)}, which asks for ${name}`
-    : opscrew(plan, `values set ${name}`);
+  return PIPELINE_FACTS[plan.cicd.provider].storeValue(plan, name);
 }
 
 /**
@@ -310,7 +301,7 @@ export function gameAgentUploadEnv(plan: DeployPlan): string[] {
 export function gameAgentVariables(plan: DeployPlan): string[] {
   if (gameServerAgentOf(plan) === undefined) return [];
   return [
-    ...(plan.cicd.provider === "bitbucket-pipelines"
+    ...(PIPELINE_FACTS[plan.cicd.provider].pinsServerAddress
       ? [deploySecretName(plan, GAME_AGENT_CONNECTION_VARIABLE)]
       : [GAME_AGENT_URL_VARIABLE, deploySecretName(plan, GAME_AGENT_TOKEN_SECRET)]),
     ...(nativeRconVariable(plan) === undefined

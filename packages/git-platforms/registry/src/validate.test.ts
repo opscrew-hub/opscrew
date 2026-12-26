@@ -109,4 +109,23 @@ describe("validateGitPlatform", () => {
       }),
     ).toThrow(OpsCrewError);
   });
+
+  it("refuses a wrong wording, planning, run list or machines", () => {
+    const wrong: Record<string, unknown>[] = [
+      { wording: { remoteDetail: "text" } },
+      { wording: { sharedSecrets: { environment: "", consent: () => "", limit: "x" } } },
+      { planning: { hostVariable: "gitlab host" } },
+      { planning: { externalRegistry: "maybe" } },
+      { planning: { ownPool: false } },
+      { runs: { wholeRepository: true } },
+      { runs: { ownId: 7 } },
+      { machines: "" },
+    ];
+    for (const fields of wrong) {
+      expect(
+        () => validateGitPlatform({ ...github, ...fields } as GitPlatformDefinition),
+        JSON.stringify(fields),
+      ).toThrow(OpsCrewError);
+    }
+  });
 });

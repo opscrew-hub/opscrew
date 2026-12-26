@@ -1,4 +1,9 @@
-import { type DeployPlan, MONITORING_GRAFANA_PORT, monitoringOf } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  MONITORING_GRAFANA_PORT,
+  monitoringOf,
+  onGitHub,
+} from "@opscrew/plan-schema";
 import { CHECK_LABEL, CHECK_WORKFLOW_FILE, checkDiskVia } from "../check";
 import { BESZEL_PORT, beszelHostname, tunnelMode } from "../tunnel";
 import { UPTIME_WORKER } from "../uptime";
@@ -31,7 +36,7 @@ export function checkSection(plan: DeployPlan, environments?: readonly string[])
   if (plan.observability.check.runner === "cloudflare") {
     return uptimeSection(status, opscrew(plan, "logs", environments));
   }
-  if (plan.cicd.provider !== "github-actions") return [];
+  if (!onGitHub(plan.cicd)) return [];
   return [
     "## The scheduled check",
     "",

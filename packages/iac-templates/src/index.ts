@@ -256,6 +256,7 @@ export {
   renderLinuxGsmPortsHelper,
 } from "./runtime/linuxgsm-ports";
 export { renderNativeGameAgentScript } from "./runtime/native-game-agent-script";
+export { companionWaitSeconds, releaseCompanionsStay } from "./runtime/release-companions";
 export { runtimeDir } from "./runtime-dir";
 export * from "./serverless";
 export * from "./storage";
@@ -300,6 +301,12 @@ export {
   gameAgentUploadLines,
   nativeRconVariable,
 } from "./workflow/game-agent";
+export {
+  type GitHostPipeline,
+  type GitHubRenderers,
+  type ImageRepository,
+  PIPELINES,
+} from "./workflow/git-hosts";
 export { dockerIgnoreRules } from "./workflow/ignore";
 export { workflowStepPaths } from "./workflow/long-runs";
 export { MAILCOW_SETS, MAILCOW_SETTINGS_PART } from "./workflow/mailcow-snapshots";

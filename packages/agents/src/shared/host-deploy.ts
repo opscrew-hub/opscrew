@@ -38,26 +38,13 @@ const reason = (why: string) =>
     .trim()
     .replace(/\.$/, "");
 
-/**
- * The id of the pipeline this command runs in, where it would count as a deploy: GitLab and
- * Bitbucket list the whole repository's pipelines (`CI_PIPELINE_ID`,
- * https://docs.gitlab.com/ci/variables/predefined_variables/, and `BITBUCKET_BUILD_NUMBER`,
- * https://support.atlassian.com/bitbucket-cloud/docs/variables-and-secrets/). Bitbucket counts per
- * repository, so another repository's pipeline is none of these.
- */
-function ownRun(env: PhaseDeps["env"], provider: string, remote: { fullPath: string }): number {
-  if (provider === "gitlab-ci") return Number(env.CI_PIPELINE_ID);
-  const here = env.BITBUCKET_REPO_FULL_NAME?.toLowerCase() === remote.fullPath.toLowerCase();
-  return provider === "bitbucket-pipelines" && here ? Number(env.BITBUCKET_BUILD_NUMBER) : NaN;
-}
-
 /** A run of the deploys of `plan`, whose repository isn't on GitHub, at its host. Never throws. */
 export async function hostDeploy(
   deps: Pick<PhaseDeps, "paths" | "runner" | "env" | "redactor" | "fetch" | "version">,
   plan: DeployPlan,
 ): Promise<HostDeploy> {
-  const { provider, branch, workflowPath } = plan.cicd;
-  const { displayName } = gitPlatformByCicdProvider(provider);
+  const { branch, workflowPath } = plan.cicd;
+  const { displayName } = gitPlatformByCicdProvider(plan.cicd.provider);
   const unseen = (why: string): HostDeploy => ({
     unseen: `OpsCrew can't see whether a deploy runs on ${displayName} (${reason(deps.redactor.redact(why))}): let a running one end first.`,
   });
@@ -67,13 +54,12 @@ export async function hostDeploy(
     if (client === undefined) {
       return unseen(`no ${displayName} token is set in ${platform.credentials.envVars[0]}`);
     }
-    const wholeRepository = provider === "gitlab-ci" || provider === "bitbucket-pipelines";
     const runs = await client.listPipelineRuns(remote, {
-      ...(wholeRepository ? { ref: branch } : { workflowFile: workflowPath }),
+      ...(platform.runs?.wholeRepository ? { ref: branch } : { workflowFile: workflowPath }),
       limit: RUNS,
     });
     if (runs.length === 0) return unseen("it lists no run of the deploy pipeline");
-    const own = ownRun(deps.env, provider, remote);
+    const own = platform.runs?.ownId(deps.env, remote);
     const others = runs.filter(({ id }) => id !== own);
     const running = others.find(({ status }) => status === "queued" || status === "running");
     if (running !== undefined) return { running: running.url };

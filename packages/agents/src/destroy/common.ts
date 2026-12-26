@@ -23,7 +23,12 @@ import {
   deploySecretNamesFor,
   githubEnvironment,
 } from "@opscrew/iac-templates";
-import { type DeployPlan, ghcrImageFor, isServerlessTarget } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  ghcrImageFor,
+  onGitHub as isOnGitHub,
+  isServerlessTarget,
+} from "@opscrew/plan-schema";
 import { appPaths } from "../apps/list";
 import { changeCheckPause } from "../check/pause";
 import { teardownCheckSecretNames } from "../check/provision";
@@ -240,7 +245,7 @@ export async function checkCloudflare(
  * has no deploy workflow, so GitHub holds nothing of it.
  */
 export function onGitHub(plan: Pick<DeployPlan, "cicd" | "mailServer">): boolean {
-  return plan.mailServer === undefined && plan.cicd.provider === "github-actions";
+  return plan.mailServer === undefined && isOnGitHub(plan.cicd);
 }
 
 /** {@link PlatformLeft} of `plan`'s repository, from origin and this computer's record. */

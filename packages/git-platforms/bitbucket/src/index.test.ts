@@ -519,3 +519,34 @@ describe("the variables a run was started with (#638)", () => {
     expect(await read("odd")).toBeUndefined();
   });
 });
+
+describe("the pipeline a command runs in", () => {
+  it("is this repository's alone, and none where a variable is missing", () => {
+    const own = (env: Record<string, string | undefined>) =>
+      definition.runs?.ownId(env, { fullPath: "Acme/shop" });
+    const here = { BITBUCKET_BUILD_NUMBER: "12", BITBUCKET_REPO_FULL_NAME: "acme/Shop" };
+    expect(own(here)).toBe(12);
+    expect(own({ ...here, BITBUCKET_REPO_FULL_NAME: "acme/other" })).toBeUndefined();
+    expect(own({ ...here, BITBUCKET_REPO_FULL_NAME: undefined })).toBeUndefined();
+    expect(own({ ...here, BITBUCKET_BUILD_NUMBER: undefined })).toBeUndefined();
+    expect(own({ CI_PIPELINE_ID: "12" })).toBeUndefined();
+  });
+});
+
+describe("Bitbucket's own wording", () => {
+  it("says where shared secrets go, who can read them and how to limit that", () => {
+    const { wording } = definition;
+    expect(wording?.sharedSecrets).toMatchObject({
+      environment: "opscrew-cloud",
+      limit:
+        "On Premium, limit it to named people in Repository settings > Deployments > opscrew-cloud > Deployment permissions.",
+    });
+    const remote = { host: "bitbucket.org", owner: "acme", repo: "shop", fullPath: "acme/shop" };
+    expect(wording?.recoveryKeyPlace?.(remote)).toBe(
+      "Repository settings > Deployments > opscrew-cloud, with Secured on",
+    );
+    expect(wording?.secretsNotice?.({ environment: "production", branch: "main" })).toBe(
+      'Bitbucket Cloud security note: on Free and Standard workspaces, anyone who can push a branch can add "deployment: production" in bitbucket-pipelines.yml and read these deployment secrets. On Bitbucket Cloud Premium, restrict "production" manually in Repository settings > Deployments > production > Deployment permissions (allow branch "main" and Admins only).',
+    );
+  });
+});

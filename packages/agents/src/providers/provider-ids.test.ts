@@ -92,8 +92,8 @@ describe("cloud provider ids", () => {
   it("are never kept in a list or a map: code, fakes, fixtures and tests read the registry", () => {
     const skip = (file: string) => OBJECT_STORAGE.has(file) || OBJECT_STORAGE_TESTS.has(file);
     expect(idListsUnder(SRC, IDS, skip)).toEqual([
-      // Object storage: Hetzner and DigitalOcean as bucket providers, where each bucket provider's
-      // storage is offered, and the S3 endpoints a plan alone gives.
+      // Object storage: Hetzner and DigitalOcean as bucket providers, and where each bucket
+      // provider's storage is offered.
       expect.stringMatching(/^design\/components\.test\.ts:\d+: for \(const provider of \[/),
       expect.stringMatching(/^interview\/components\.ts:\d+: const OFFERED_WHERE/),
       // The providers whose new server the fake engines script one by one (`scenario`, the
@@ -104,8 +104,6 @@ describe("cloud provider ids", () => {
       // the clouds whose first-boot repair the fake connectors script.
       expect.stringMatching(/^retarget\/beside\.test\.ts:\d+: const OLD_SIDES/),
       expect.stringMatching(/^retarget\/first-boot\.test\.ts:\d+: describe\.each\(\[/),
-      // Object storage.
-      expect.stringMatching(/^shared\/app-env\.ts:\d+: export const STORAGE_ENDPOINTS/),
       // The `servers` output of two servers, as the parser reads it.
       expect.stringMatching(/^shared\/server-address\.test\.ts:\d+: servers: \{/),
     ]);

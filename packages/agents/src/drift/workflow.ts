@@ -1,5 +1,5 @@
 import { parseGitHubRepo } from "@opscrew/connector-github";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { type DeployPlan, onGitHub } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import type { GitHubApi, ProvisionServices } from "../provision/types";
 import { namedEnvironmentFlag } from "../runners/words";
@@ -23,7 +23,7 @@ export async function workflowDrift(
   flag = namedEnvironmentFlag(plan),
   knownRepo?: { owner: string; repo: string },
 ): Promise<WorkflowDrift | undefined> {
-  if (plan.cicd.provider !== "github-actions") {
+  if (!onGitHub(plan.cicd)) {
     const outcome = await checkRunningWorkflows({ root: deps.paths.root, plan });
     if (outcome?.status === "not-checked") {
       return { status: "not-checked", findings: [], reason: outcome.reason };

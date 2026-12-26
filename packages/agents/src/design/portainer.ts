@@ -186,9 +186,7 @@ export interface PortainerOptionInput {
  */
 export function buildPortainerOption(input: PortainerOptionInput): DesignOption {
   const { facts, requirements, choice } = input;
-  const components =
-    input.components ??
-    designComponents({ facts, requirements, swarm: choice.swarm === true }).components;
+  const components = input.components ?? designComponents({ facts, requirements }).components;
   const sizing = sizeFor(facts, requirements, components);
   requirePostgisArch(sizing.services, choice.arch, "your Portainer host");
   const backups =

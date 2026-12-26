@@ -1,5 +1,6 @@
 import { CLOUD_PROVIDER_DECLARATIONS } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
+import { definition as contabo } from "@opscrew/provider-contabo";
 import { definition as hetzner } from "@opscrew/provider-hetzner";
 import { describe, expect, it } from "vitest";
 import { CLOUD_PROVIDERS } from "./index";
@@ -535,6 +536,84 @@ describe("validateCloudProvider", () => {
       );
       expect(failure(moduled({ arguments: [] }), declarations)).toContain(
         "terraform.volumeModule.arguments: must be a function",
+      );
+    });
+  });
+
+  describe("object storage (feature 119)", () => {
+    const { objectStorage, ...without } = hetzner;
+    if (objectStorage === undefined) throw new Error("Hetzner has no object storage");
+    const { objectStorage: contaboStorage } = contabo;
+    if (contaboStorage === undefined) throw new Error("Contabo has no object storage");
+    const lists = { all: [hetzner.id], backups: [hetzner.id] };
+    const none = { all: [], backups: [] };
+    const refused = (candidate: unknown, storage: { all: string[]; backups: string[] }) => {
+      try {
+        validateCloudProvider(candidate, CLOUD_PROVIDER_DECLARATIONS, storage);
+      } catch (error) {
+        return (error as OpsCrewError).message;
+      }
+      throw new Error("the definition passed validation");
+    };
+    const withStorage = (change: Record<string, unknown>) => ({
+      ...hetzner,
+      objectStorage: { ...objectStorage, ...change },
+    });
+
+    it("is accepted when declared, and its absence when it isn't", () => {
+      expect(validateCloudProvider(hetzner, CLOUD_PROVIDER_DECLARATIONS, lists)).toBe(hetzner);
+      expect(validateCloudProvider(without, CLOUD_PROVIDER_DECLARATIONS, none)).toBe(without);
+    });
+
+    it("refuses a definition without it whose declaration has it, and the other way round", () => {
+      expect(refused(without, lists)).toContain(
+        "objectStorage: is required when declaration.json declares objectStorage",
+      );
+      expect(refused(hetzner, none)).toContain(
+        "objectStorage: requires declaration.json to declare objectStorage",
+      );
+    });
+
+    it("is read against the generated lists when none are given", () => {
+      expect(() => validateCloudProvider(without)).toThrow("objectStorage: is required when");
+      expect(validateCloudProvider(contabo)).toBe(contabo);
+    });
+
+    it("wants the facts on copies exactly when it may hold them", () => {
+      expect(refused(withStorage({ backups: undefined }), lists)).toContain(
+        "objectStorage.backups: is required when declaration.json declares objectStorage.backups",
+      );
+      expect(refused(hetzner, { ...lists, backups: [] })).toContain(
+        "objectStorage.backups: requires declaration.json to declare objectStorage.backups",
+      );
+    });
+
+    it("wants an endpoint and the copy's cost with a key the user makes", () => {
+      expect(
+        refused(
+          withStorage({ endpoint: undefined, signing: { region: "us-east-1", note: "x" } }),
+          lists,
+        ),
+      ).toContain("objectStorage.endpoint: is required with a key the user makes");
+      expect(refused(withStorage({ egressText: undefined }), lists)).toContain(
+        "objectStorage.egressText: is needed exactly with a key the user makes",
+      );
+      expect(refused(withStorage({ key: contaboStorage.key }), lists)).toContain(
+        "objectStorage.egressText: is needed exactly with a key the user makes",
+      );
+    });
+
+    it("wants the region requests are signed for when there is no endpoint", () => {
+      expect(
+        failure({ ...contabo, objectStorage: { ...contaboStorage, signing: undefined } }),
+      ).toContain("objectStorage.signing: is required without an endpoint");
+    });
+
+    it("wants where a bucket is deleted by hand", () => {
+      const { storageConsole: _console, ...destroy } = hetzner.texts.destroy;
+      const texts = { ...hetzner.texts, destroy };
+      expect(refused({ ...hetzner, texts }, lists)).toContain(
+        "texts.destroy.storageConsole: is required with objectStorage",
       );
     });
   });
