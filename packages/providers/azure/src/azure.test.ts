@@ -164,6 +164,21 @@ describe("@opscrew/provider-azure (Wave 2: T3802, T3803, T3805)", () => {
     expect(() => renderAzureDeployWorkflow({ ...base, stopGraceSeconds: 0 })).toThrow(
       /whole number above 0/,
     );
+    // Its workers and jobs stop before each start of the app: the new version's and the old one's.
+    const processes = {
+      services: { mailer: { command: ["node", "m.js"] } },
+      configs: {},
+      imageLines: [],
+    };
+    const text = (more: object) => renderAzureDeployWorkflow({ ...base, ...more }).content;
+    const beside = text({ processes, stopGraceSeconds: 35 });
+    expect(beside).toMatch(
+      /def start\(names, values\):[\s\S]+?\n +stop_processes\(\)\n +return docker\(/,
+    );
+    expect(beside).toMatch(/runs = start\([\s\S]+?\n +if beside\(\) and runs:/);
+    for (const other of [text({ processes }), text({ stopGraceSeconds: 35 })]) {
+      expect(other).not.toContain("stop_processes");
+    }
   });
 
   it("applies --set overrides, syncs compute, reprices, and enforces guardrails", () => {

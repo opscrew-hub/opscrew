@@ -81,23 +81,25 @@ const generated = (language: string, version: string, more = {}) => ({
   ...more,
 });
 const CLOUDS = [
-  { id: "azure", compute: "vm-compose", app: "any image", build: undefined },
-  { id: "gcp", compute: "compute-engine", app: "any image", build: undefined },
+  { id: "azure", compute: "vm-compose", app: "any image", build: undefined, single: false },
+  { id: "gcp", compute: "compute-engine", app: "any image", build: undefined, single: false },
   {
     ...({ id: "azure", compute: "vm-compose" } as const),
-    app: "an Elixir image",
+    app: "an Elixir image that never runs twice",
     build: generated("elixir", "1.18"),
+    single: true,
   },
   {
     ...({ id: "gcp", compute: "compute-engine" } as const),
-    app: "a jsRuntime image",
+    app: "a jsRuntime image that never runs twice",
     build: generated("node", "24", { jsRuntime: "node" }),
+    single: true,
   },
 ] as const;
 
 describe.skipIf(!RUN).each(CLOUDS)(
   "the server of an app at $id, $app, with a real Docker (110)",
-  ({ id, compute, build }) => {
+  ({ id, compute, build, single }) => {
     let dir = "";
     let deploy: (version: string) => Promise<string>;
     const docker = async (...args: string[]) => {
@@ -137,7 +139,12 @@ describe.skipIf(!RUN).each(CLOUDS)(
       const designed = await (id === "azure" ? runAzureDesign : runGcpDesign)(deps, input);
       const plan = DeployPlanSchema.parse({
         ...designed.plan,
-        app: { ...designed.plan.app, ...(build === undefined ? {} : { build }) },
+        app: {
+          ...designed.plan.app,
+          ...(build === undefined ? {} : { build }),
+          ...(single ? { single } : {}),
+        },
+        ...(single ? { deploy: { ...designed.plan.deploy, strategy: "recreate" } } : {}),
       });
       await writeArtifact("plan", deps.paths.files.plan, plan);
       const secrets = Object.entries(VALUES).map(([name, value]) => ({ name, value }));
@@ -267,6 +274,23 @@ CMD ["node", "/app.js"]
         .map((line) => line.replace(/ (<no value>)?$/, "").replace(`${IMAGE}:`, ""));
     }
 
+    /** The order in which the containers of the app and its worker stopped and started. */
+    async function orderDuring(work: () => Promise<void>): Promise<string[]> {
+      const since = String(Math.floor(Date.now() / 1000));
+      await work();
+      const until = String(Math.ceil(Date.now() / 1000));
+      const said = await docker(
+        ...["events", "--since", since, "--until", until],
+        ...["--filter", "label=com.docker.compose.project=opscrew"],
+        ...["--filter", "event=start", "--filter", "event=die", "--format"],
+        '{{.Action}} {{index .Actor.Attributes "com.docker.compose.service"}} {{.Actor.Attributes.image}}',
+      );
+      return said
+        .split("\n")
+        .filter((line) => / (app|mailer) /.test(line))
+        .map((line) => line.replace(`${IMAGE}:`, "").replace("opscrew-app:good", "two"));
+    }
+
     it("runs the worker with the app's settings, and the jobs on time", async () => {
       expect(await deploy("one")).not.toMatch(/^failed: /);
       const seen = Buffer.from(VALUES.APP_SECRET).toString("base64");
@@ -285,19 +309,44 @@ CMD ["node", "/app.js"]
 
     it("lets the old worker and the jobs' program finish before the new one of each starts", async () => {
       let cron: string[] = [];
+      let order: string[] = [];
       const worker = await eventsOf("mailer", async () => {
         cron = await eventsOf("cron", async () => {
-          expect(await deploy("two")).not.toMatch(/^failed: /);
+          order = await orderDuring(async () => {
+            expect(await deploy("two")).not.toMatch(/^failed: /);
+          });
         });
       });
+      // An app that never runs twice may upgrade its own data at its start: no old worker is left.
+      if (single) {
+        expect(order).toEqual([
+          "die mailer one",
+          "die app one",
+          "start app two",
+          "start mailer two",
+        ]);
+      }
       // It needs three seconds to stop: one that Docker killed ends with 137.
       expect(worker).toEqual(["die one 0", "start two"]);
       expect(cron).toEqual([expect.stringMatching(/^die one /), "start two"]);
     }, 400_000);
 
     it("puts the earlier version back when the new worker doesn't keep running", async () => {
-      const said = await deploy("broken");
+      let said = "";
+      const order = await orderDuring(async () => {
+        said = await deploy("broken");
+      });
       expect(said).toMatch(/^failed: /);
+      if (single) {
+        // The broken worker ends and starts by itself until it is stopped.
+        const last = order.slice(order.lastIndexOf("start mailer broken") + 1);
+        expect(last).toEqual([
+          "die mailer broken",
+          "die app broken",
+          "start app two",
+          "start mailer two",
+        ]);
+      }
       expect(said).toMatch(
         /The worker mailer didn't run for 30 seconds with the new version\..*The version before it runs again/s,
       );

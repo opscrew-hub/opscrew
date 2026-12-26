@@ -119,6 +119,64 @@ if stopped:
 if up.returncode != 0:
     fails("Docker couldn't start the workers and scheduled jobs of the new version.", None)`;
 
+/**
+ * For an app whose web process never runs twice (`app.single`, #623): it may upgrade its own files
+ * and tables when it starts, which nothing of another version may use meanwhile. `goes` runs a
+ * command without the step's own output: a run that is cancelled closes that, and what writes to it
+ * then ends, with the workers still stopped.
+ */
+const STOP_PROCESSES = `
+
+def goes(*command):
+    done = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    try:
+        print(done.stdout, end="", flush=True)
+    except OSError:
+        pass
+    return done.returncode == 0
+
+
+def stop_processes():
+    # Also what the plan no longer has. Each gets its usual time to finish.
+    form = '{{.ID}} {{.Label "com.docker.compose.service"}}'
+    said = answer("docker", "ps", "--filter", "label=com.docker.compose.project=opscrew", "--format", form) or ""
+    found = [one.split() for one in said.splitlines()]
+    beside = [one[0] for one in found if one[1:] not in (["app"], ["caddy"])]
+    if beside:
+        goes("docker", "stop", *beside)`;
+
+/** {@link FAILS} for the same app: its workers and cron come back after the app of that version. */
+const FAILS_WEB_FIRST = FAILS.replace(
+  `        run(*compose("app.json", "up", "-d", "--remove-orphans"))
+`,
+  `        stop_processes()
+        goes(*compose("app.json", "up", "-d", "app", "caddy"))
+        before = answer(*compose("app.json", "ps", "-aq", "app"))
+        if before:
+            stays_up(before, port)
+        goes(*compose("app.json", "up", "-d", "--remove-orphans"))
+`,
+);
+
+/** {@link START_WITH_PROCESSES} for the same app: they stop before the new version's app starts. */
+const START_WEB_FIRST = START_WITH_PROCESSES.replace(
+  `run(*compose("next.json", "up", "-d", "app", "caddy"))
+if caddy:
+    run(*compose("next.json", "restart", "caddy"))
+`,
+  `stop_processes()
+if not goes(*compose("next.json", "up", "-d", "app", "caddy")) or caddy and not goes(*compose("next.json", "restart", "caddy")):
+    fails("Docker couldn't start the new version.", None)
+`,
+)
+  .replace(
+    `up = subprocess.run(compose("next.json", "up", "-d", "--remove-orphans"), stdin=subprocess.DEVNULL)
+`,
+    `up = goes(*compose("next.json", "up", "-d", "--remove-orphans"))
+`,
+  )
+  .replace("if up.returncode != 0:", "if not up:");
+
 const START = `run(*compose("next.json", "up", "-d", "--remove-orphans"))
 if caddy:
     run(*compose("next.json", "restart", "caddy"))
@@ -149,10 +207,12 @@ const WITH_PROCESSES = `json.dumps({
 /**
  * What a deploy runs on the server as root: `python3 - <image> <project> <secrets>
  * <health route>`, where `<secrets>` is a JSON object of each variable and its secret's id. Nothing
- * it prints holds a value. With `processes` it also runs the app's workers and scheduled jobs.
+ * it prints holds a value. With `processes` it also runs the app's workers and scheduled jobs, which
+ * with `single` (`app.single`, #623) stop before the app is replaced and start after it.
  */
 export const deployProgram = (
   processes?: ManagedCloudProcesses,
+  single = false,
 ): string => `import base64, http.client, json, os, re, subprocess, sys, time, urllib.error, urllib.request
 
 HOME = "/opt/opscrew"
@@ -223,7 +283,7 @@ def stays_up(container, port):
         if good == 3:
             return True
         time.sleep(5)
-    return False${processes === undefined ? "" : `${PROCESSES_STAY_UP}${FAILS}`}
+    return False${processes === undefined ? "" : `${PROCESSES_STAY_UP}${single ? `${STOP_PROCESSES}${FAILS_WEB_FIRST}` : FAILS}`}
 
 
 # The server's first start installs Docker and starts a sample app; it must be over.
@@ -263,7 +323,7 @@ caddy = write("Caddyfile", metadata("attributes/${CADDY_KEY}"))
 write("next.json", ${processes === undefined ? APP_ONLY : WITH_PROCESSES})
 run("docker", "login", "-u", "oauth2accesstoken", "--password-stdin", "https://" + image.split("/")[0], input=token.encode())
 run(*compose("next.json", "pull", "app"))
-${processes === undefined ? START : START_WITH_PROCESSES}
+${processes === undefined ? START : single ? START_WEB_FIRST : START_WITH_PROCESSES}
 os.replace(HOME + "/next.json", HOME + "/app.json")
 run("docker", "image", "prune", "-af")
 `;
