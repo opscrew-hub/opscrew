@@ -562,4 +562,144 @@ processes:
       ).toEqual([{ path: "app.healthCheck", message: expected }]);
     }
   });
+
+  describe("game.buildMarkerPath (#635)", () => {
+    it("accepts a safe marker path for both docker and linuxgsm runtimes", () => {
+      expect(
+        parseArtifact(
+          "declared",
+          [
+            "schemaVersion: 1",
+            "game:",
+            "  runtime: docker",
+            "  console: attach",
+            "  buildMarkerPath: serverfiles/version.txt",
+            "",
+          ].join("\n"),
+          FILE,
+        ),
+      ).toEqual({
+        schemaVersion: 1,
+        game: {
+          runtime: "docker",
+          console: "attach",
+          buildMarkerPath: "serverfiles/version.txt",
+        },
+      });
+      expect(
+        parseArtifact(
+          "declared",
+          [
+            "schemaVersion: 1",
+            "game:",
+            "  runtime: linuxgsm",
+            "  linuxgsm: { serverScript: valheimserver }",
+            "  buildMarkerPath: version.txt",
+            "",
+          ].join("\n"),
+          FILE,
+        ),
+      ).toEqual({
+        schemaVersion: 1,
+        game: {
+          runtime: "linuxgsm",
+          linuxgsm: { serverScript: "valheimserver" },
+          buildMarkerPath: "version.txt",
+        },
+      });
+    });
+
+    it.each([
+      "../version.txt",
+      "/etc/version.txt",
+      "lgsm/version.txt",
+      "config-lgsm/x/version.txt",
+      "secrets-common.cfg",
+      ".tmux.conf",
+      ".env",
+    ])("refuses unsafe or system buildMarkerPath %j", (badPath) => {
+      const dockerIssues = issuesOf(
+        [
+          "schemaVersion: 1",
+          "game:",
+          "  runtime: docker",
+          "  console: attach",
+          `  buildMarkerPath: ${JSON.stringify(badPath)}`,
+          "",
+        ].join("\n"),
+      );
+      expect(dockerIssues[0]?.path).toBe("game.buildMarkerPath");
+
+      const nativeIssues = issuesOf(
+        [
+          "schemaVersion: 1",
+          "game:",
+          "  runtime: linuxgsm",
+          "  linuxgsm: { serverScript: valheimserver }",
+          `  buildMarkerPath: ${JSON.stringify(badPath)}`,
+          "",
+        ].join("\n"),
+      );
+      expect(nativeIssues[0]?.path).toBe("game.buildMarkerPath");
+    });
+
+    it("refuses serverfiles/ prefix natively with checkNativeGamePaths", () => {
+      const issues = issuesOf(
+        [
+          "schemaVersion: 1",
+          "game:",
+          "  runtime: linuxgsm",
+          "  linuxgsm: { serverScript: valheimserver }",
+          "  buildMarkerPath: serverfiles/version.txt",
+          "",
+        ].join("\n"),
+      );
+      expect(issues).toEqual([
+        {
+          path: "game.buildMarkerPath",
+          message: expect.stringContaining('write "version.txt" instead'),
+        },
+      ]);
+    });
+
+    it("refuses game.buildMarkerPath beside game.agent (enabled or disabled)", () => {
+      const besideEnabled = issuesOf(
+        [
+          "schemaVersion: 1",
+          "game:",
+          "  runtime: linuxgsm",
+          "  linuxgsm: { serverScript: valheimserver }",
+          "  buildMarkerPath: version.txt",
+          "  agent:",
+          "    enabled: true",
+          "    allowedActions: [status]",
+          "",
+        ].join("\n"),
+      );
+      expect(besideEnabled).toEqual([
+        {
+          path: "game.buildMarkerPath",
+          message: expect.stringContaining("game.agent.updateLimits.buildMarkerPath"),
+        },
+      ]);
+
+      const besideDisabled = issuesOf(
+        [
+          "schemaVersion: 1",
+          "game:",
+          "  runtime: linuxgsm",
+          "  linuxgsm: { serverScript: valheimserver }",
+          "  buildMarkerPath: version.txt",
+          "  agent: { enabled: false }",
+          "",
+        ].join("\n"),
+      );
+      expect(besideDisabled).toEqual([
+        {
+          path: "game.buildMarkerPath",
+          message: expect.stringContaining("game.agent: { enabled: false }"),
+        },
+      ]);
+    });
+  });
 });

@@ -3,7 +3,7 @@ import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { findExecutable } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
-import { readArtifact, writeArtifact } from "@opscrew/plan-schema";
+import { type DeployPlan, readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { runDestroy } from "../destroy/run";
 import { runDrift } from "../drift/run";
@@ -123,6 +123,20 @@ describe.skipIf(!findExecutable("git"))("moving an app from a server to AWS (fea
     expect((await planOf(h)).deploy.healthTimeoutSeconds).toBeUndefined();
     expect(await abort(h)).toMatchObject({ step: "aborted", done: true });
     expect((await planOf(h)).deploy.healthTimeoutSeconds).toBe(600);
+  });
+
+  it("refuses an app whose web process must never run twice, before anything is asked or made", async () => {
+    const h = await cloudHarness();
+    const plan: DeployPlan = {
+      ...h.plan,
+      app: { ...h.plan.app, single: true },
+      deploy: { ...h.plan.deploy, strategy: "recreate" },
+    };
+    await writeArtifact("plan", h.paths.files.plan, plan);
+    expect((await caught(run(h, { to: "aws" }))).message).toContain("app.single");
+    expect(h.cloud.calls).toEqual([]);
+    expect(h.applied).toEqual([]);
+    expect(h.handler.requests).toEqual([]);
   });
 
   it("changes nothing when the user doesn't start it", async () => {

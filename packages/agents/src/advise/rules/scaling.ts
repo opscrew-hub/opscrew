@@ -186,6 +186,8 @@ export function scalingRules(readings: Readings): Proposal[] {
   }
 
   if (pressureReasons.length === 0 || web === undefined) return [];
+  // A web process that must never run twice has no copy to add (#623), now or later.
+  if (plan.app.single !== undefined) return [];
 
   const blockers = webCopyBlockers(plan, readings.facts);
   const stateful = statelessBlockers(plan, readings.facts).length === blockers.length;

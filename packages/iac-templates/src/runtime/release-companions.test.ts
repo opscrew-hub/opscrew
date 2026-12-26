@@ -170,6 +170,34 @@ describe("app.dependsOn", () => {
     expect(again).toBeLessThan(back.indexOf("echo unchanged"));
   });
 
+  it("keeps the old one stopping first for an app whose web process never runs twice (#623)", () => {
+    const recreate = { ...SERVER.deploy, strategy: "recreate" };
+    const single = DeployPlanSchema.parse({
+      ...SERVER,
+      app: { ...SERVER.app, single: true },
+      deploy: recreate,
+    });
+    const other = DeployPlanSchema.parse({ ...SERVER, deploy: recreate });
+    const start = switchCommands(single, []);
+    // Both rules hold side by side: `app.single` changes only the strategy, not the steps.
+    expect(start).toEqual(switchCommands(other, []));
+    expect(rollbackCommands(single)).toEqual(rollbackCommands(other));
+    const text = start.join("\n");
+    const order = [
+      "if ! docker stop -t 120",
+      "for _companion in pg indexer idle; do",
+      ' app\nnew="$(docker compose ps -aq app)"',
+    ].map((part) => text.indexOf(part));
+    expect(order).not.toContain(-1);
+    expect(order).toEqual([...order].sort((x, y) => x - y));
+    // Making the web anew starts no companion, neither forwards nor back.
+    const app = [...start, ...rollbackCommands(single)]
+      .flatMap((line) => line.split("\n"))
+      .filter((line) => /docker compose up .* app$/.test(line));
+    expect(app.length).toBeGreaterThan(1);
+    for (const line of app) expect(line).toContain("--no-deps");
+  });
+
   it("leaves an app whose companions write to no folder as it was (#621)", () => {
     const plan = withOwnDatabase(BASE, {
       companions: [{ ...SERVER.companions?.find((each) => each.name === "idle") }],
