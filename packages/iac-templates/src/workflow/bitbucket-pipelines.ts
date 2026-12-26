@@ -14,8 +14,8 @@ import {
   dockerBuildLines,
   GUARD_FUNCTIONS,
   labelLines,
-  reachCheck,
   ROLLBACK_TARGET_FILE,
+  reachCheck,
   serverSteps,
   sshPreamble,
 } from "./pipeline-shell";
@@ -281,6 +281,7 @@ export function renderBitbucketPipeline(plan: DeployPlan, ctx: RuntimeContext): 
     before: sshDirLines,
     guards: rollbackGuards,
     when: [
+      ...privateOnly,
       `if [ "\${BITBUCKET_EXIT_CODE:-1}" -eq 0 ]; then rm -f ${ROLLBACK_TARGET_FILE}; exit 0; fi`,
     ],
   });
@@ -310,7 +311,7 @@ export function renderBitbucketPipeline(plan: DeployPlan, ctx: RuntimeContext): 
       ...labels.tags,
       server.deployed('"$APP_IMAGE"'),
     ],
-    "after-script": rollbackAfterScript,
+    "after-script": [...rollbackAfterScript],
   };
 
   const rollbackStep: Record<string, unknown> = {
@@ -339,7 +340,7 @@ export function renderBitbucketPipeline(plan: DeployPlan, ctx: RuntimeContext): 
       ...labels.tags,
       server.deployed('"$TARGET_IMAGE"'),
     ],
-    "after-script": rollbackAfterScript,
+    "after-script": [...rollbackAfterScript],
   };
 
   const nativePipeline = () => ({
@@ -399,7 +400,7 @@ export function renderBitbucketPipeline(plan: DeployPlan, ctx: RuntimeContext): 
   return {
     path: plan.cicd.workflowPath,
     kind: "workflow",
-    content: `${header}${stringify(doc, { lineWidth: 0 })}`,
+    content: `${header}${stringify(doc, { lineWidth: 0, aliasDuplicateObjects: false })}`,
     template: templateOf("bitbucket-deploy"),
   };
 }

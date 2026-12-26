@@ -383,7 +383,11 @@ describe("Bitbucket Pipelines on the user's own runner (#638)", () => {
   it("removes the deploy key's folder with the registry login", () => {
     const scripts = collectScripts(parsedDoc(render(own(bitbucketPlan("bitbucket-packages")))));
     for (const each of scripts.slice(1)) {
-      expect(each.script, each.label).toMatch(/agent_logout\(\) \{.* remove_ssh_dir; \}/);
+      if (each.label.endsWith(":after-script")) {
+        expect(each.script, each.label).toMatch(/cleanup_rollback\(\) \{.* remove_ssh_dir; \}/);
+      } else {
+        expect(each.script, each.label).toMatch(/agent_logout\(\) \{.* remove_ssh_dir; \}/);
+      }
     }
     expect(scripts[0]?.script).not.toContain("remove_ssh_dir");
   });
