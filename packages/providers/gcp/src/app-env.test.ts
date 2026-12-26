@@ -78,4 +78,13 @@ describe("083 T8311 the app's plain environment on Cloud Run", () => {
     expect(() => compute(target(), { appEnv: { "1BAD": "x" } })).toThrow(/can't name a variable/);
     expect(() => compute(target(), { appEnv: { A: "x\ny" } })).toThrow(/single line/);
   });
+
+  it("renders stop_grace_period on Compute Engine only when stopGraceSeconds is given (#623)", () => {
+    const vm = target(["compute=compute-engine"]);
+    expect(compute(vm, {})).not.toContain("stop_grace_period:");
+    expect(compute(vm, { stopGraceSeconds: 35 })).toContain(
+      "restart: unless-stopped\\n    stop_grace_period: 35s\\n",
+    );
+    expect(() => compute(vm, { stopGraceSeconds: 0 })).toThrow(/whole number above 0/);
+  });
 });

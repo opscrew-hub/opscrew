@@ -144,6 +144,28 @@ describe("@opscrew/provider-azure (Wave 2: T3802, T3803, T3805)", () => {
     );
   });
 
+  it("renders stop_grace_period on vm-compose only when stopGraceSeconds is given (#623)", () => {
+    const target = applyAzureOverrides(
+      designAzureTarget({ facts: sampleFacts(), requirements: sampleRequirements() }).target,
+      ["compute=vm-compose"],
+    ).target;
+    const base = {
+      appName: "shop",
+      environment: "prod",
+      target,
+      workflowPath: ".github/workflows/deploy.yml",
+      branch: "main",
+      containerPort: 3000,
+    };
+    expect(renderAzureDeployWorkflow(base).content).not.toContain("stop_grace_period:");
+    expect(renderAzureDeployWorkflow({ ...base, stopGraceSeconds: 35 }).content).toContain(
+      "    restart: unless-stopped\n    stop_grace_period: 35s\n",
+    );
+    expect(() => renderAzureDeployWorkflow({ ...base, stopGraceSeconds: 0 })).toThrow(
+      /whole number above 0/,
+    );
+  });
+
   it("applies --set overrides, syncs compute, reprices, and enforces guardrails", () => {
     const { target } = designAzureTarget({
       facts: sampleFacts(),
