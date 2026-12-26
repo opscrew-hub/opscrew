@@ -33,7 +33,12 @@ export const BEDROCK_PUBLIC_IP_STATE_FILE = ".opscrew-public-ip";
 const HEADER = "# Managed by OpsCrew (issue #651, ADR 0043). Do not edit by hand.";
 export const BEDROCK_PUBLIC_IP_HELPER_STAT = "0:0:755";
 
-const PreexecutableFileSchema = z.enum(["common.cfg", "mcbserver.cfg", "secrets-mcbserver.cfg"]);
+const PreexecutableFileSchema = z.enum([
+  "common.cfg",
+  "secrets-common.cfg",
+  "mcbserver.cfg",
+  "secrets-mcbserver.cfg",
+]);
 export type BedrockPreexecutableFile = z.infer<typeof PreexecutableFileSchema>;
 
 /** Root-owned helper installed for `mcbserver`: `/usr/local/libexec/opscrew-linuxgsm-public-ip-<app>`. */
@@ -260,10 +265,22 @@ rewrite_props() {
   return 1
 }
 
-write_state() {
+is_noted() {
+  [ -n "$1" ] && [ -f "$state" ] && [ ! -L "$state" ] || return 1
+  awk -v want="$1" '
+    { sub(/\\r$/, "", $0); if ($0 == want) { found = 1; exit 0 } }
+    END { exit(found ? 0 : 1) }
+  ' "$state" 2>/dev/null
+}
+
+write_state_lines() {
   [ ! -L "$state" ] || return 1
   stmp=$(mktemp "$home/.opscrew-public-ip.XXXXXX" 2>/dev/null) || return 1
-  if printf '%s\\n' "$1" > "$stmp" 2>/dev/null && chmod 0644 "$stmp" 2>/dev/null && mv -f -- "$stmp" "$state" 2>/dev/null; then
+  if {
+    for val in "$@"; do
+      [ -n "$val" ] && printf '%s\\n' "$val"
+    done | awk '!seen[$0]++'
+  } > "$stmp" 2>/dev/null && chmod 0644 "$stmp" 2>/dev/null && mv -f -- "$stmp" "$state" 2>/dev/null; then
     return 0
   fi
   rm -f -- "$stmp" 2>/dev/null || :
@@ -281,10 +298,15 @@ sync_public_ip() {
   fi
   [ -f "$props" ] || return 0
 
+  # Any server-public-ip line with leading spaces or spaces before '=' belongs to the owner.
+  if awk '/^[[:space:]]*server-public-ip[[:space:]]*=/ && $0 !~ /^server-public-ip=/ { found = 1; exit 0 } END { exit(found ? 0 : 1) }' "$props" 2>/dev/null; then
+    return 0
+  fi
+
   current=$(awk '/^server-public-ip=/{ v = substr($0, 18); sub(/\\r$/, "", v) } END { print v }' "$props" 2>/dev/null)
-  noted=""
-  if [ -f "$state" ] && [ ! -L "$state" ]; then
-    noted=$(head -n 1 "$state" 2>/dev/null | tr -d '\\r')
+  owned_by_opscrew=0
+  if [ -n "$current" ] && is_noted "$current"; then
+    owned_by_opscrew=1
   fi
 
   raw_ip=$(read_lookup_ip | tr -d '\\r\\n')
@@ -294,7 +316,7 @@ sync_public_ip() {
   fi
 
   if [ -z "$canon_pub" ]; then
-    if [ -n "$current" ] && [ "$current" != "$noted" ]; then
+    if [ -n "$current" ] && [ "$owned_by_opscrew" -eq 0 ]; then
       return 0
     fi
     if [ -n "$current" ]; then
@@ -306,7 +328,7 @@ sync_public_ip() {
   fi
 
   if has_own_interface "$canon_pub"; then
-    if [ -n "$current" ] && [ -n "$noted" ] && [ "$current" = "$noted" ]; then
+    if [ -n "$current" ] && [ "$owned_by_opscrew" -eq 1 ]; then
       if rewrite_props remove ""; then
         [ -L "$state" ] || rm -f -- "$state" 2>/dev/null || :
         log "removed OpsCrew's server-public-ip from $props (the server has that public address on its own interface)."
@@ -317,14 +339,17 @@ sync_public_ip() {
     return 0
   fi
 
-  if [ -n "$current" ] && [ "$current" != "$noted" ]; then
+  if [ -n "$current" ] && [ "$owned_by_opscrew" -eq 0 ]; then
     return 0
   fi
   if [ "$current" = "$raw_ip" ]; then
     return 0
   fi
+  # Note the new value beside the old one before changing server.properties, so a crash or
+  # failed second write never leaves OpsCrew's own address mistaken for the owner's.
+  write_state_lines "$raw_ip" "$current" || :
   if rewrite_props set "$raw_ip"; then
-    write_state "$raw_ip" || :
+    write_state_lines "$raw_ip" || :
     log "set server-public-ip=$raw_ip in $props."
   fi
 }
@@ -461,24 +486,14 @@ export const INSPECT_BEDROCK_PUBLIC_IP = `if [ -f "$BEDROCK_IP_HELPER" ] && [ ! 
 fi
 if [ "$SCRIPT_PATH" = "$HOME_DIR/mcbserver" ] && id -u "$GAME_USER" >/dev/null 2>&1; then
   bedrock_preexec=$(runuser -u "$GAME_USER" -- timeout -k 2s 15s /bin/sh -c '
-    for f in common.cfg mcbserver.cfg secrets-mcbserver.cfg; do
+    for f in common.cfg secrets-common.cfg mcbserver.cfg secrets-mcbserver.cfg; do
       p="$1/$f"
       [ -f "$p" ] && [ ! -L "$p" ] || continue
-      if awk "$2" "$p" 2>/dev/null; then
+      if grep -Eq "^[[:space:]]*(export[[:space:]]+)?preexecutable[[:space:]]*=" "$p" 2>/dev/null; then
         printf "%s\\n" "$f"
         exit 0
       fi
-    done' opscrew "$HOME_DIR/lgsm/config-lgsm/mcbserver" '
-      /^[[:space:]]*(export[[:space:]]+)?preexecutable[[:space:]]*=/ {
-        v = $0
-        sub(/^[^=]*=/, "", v)
-        sub(/[[:space:]]*#.*/, "", v)
-        gsub(/^[[:space:]]+|[[:space:]]+$/, "", v)
-        if (v == "\\"\\"" || v == "\\047\\047") v = ""
-        val = v
-      }
-      END { exit(val != "" ? 0 : 1) }
-    ' </dev/null 2>/dev/null) || bedrock_preexec=""
+    done' opscrew "$HOME_DIR/lgsm/config-lgsm/mcbserver" </dev/null 2>/dev/null) || bedrock_preexec=""
   [ -z "$bedrock_preexec" ] || printf 'bedrock_preexecutable=%s\\n' "$bedrock_preexec"
 fi`;
 

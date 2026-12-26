@@ -141,6 +141,9 @@ describe("Bedrock public-IP helper in LinuxGSM host plans (#651)", () => {
     expect(facts.bedrockPublicIpHelperStat).toBe(BEDROCK_PUBLIC_IP_HELPER_STAT);
     expect(facts.bedrockPreexecutable).toBe("mcbserver.cfg");
     expect(linuxGsmInstalled(facts)).toBe(true);
+    expect(
+      parseLinuxGsmFacts("bedrock_preexecutable=secrets-common.cfg").bedrockPreexecutable,
+    ).toBe("secrets-common.cfg");
 
     // Rejects arbitrary filenames in bedrock_preexecutable.
     expect(
@@ -309,6 +312,35 @@ describe.skipIf(process.platform === "win32")(
       expect(readFileSync(propsPath, "utf8")).toBe(
         "server-name=Bedrock\nserver-public-ip=8.8.4.4\n",
       );
+    });
+
+    it("treats server-public-ip lines with leading spaces or spaces around '=' as the owner's", () => {
+      for (const line of ["server-public-ip = 93.184.216.9", "  server-public-ip=93.184.216.9"]) {
+        const original = `server-name=Bedrock\n${line}\n`;
+        write("/home/serverfiles/server.properties", original);
+        setLookup('{"ip":"198.41.0.4"}');
+        expect(run()).toEqual({ code: 0, out: "", err: "" });
+        expect(readFileSync(propsPath, "utf8")).toBe(original);
+      }
+    });
+
+    it("still renews its own address if interrupted between writing server.properties and shrinking the state file", () => {
+      // Simulate the state left if the helper wrote both new and old IPs to .opscrew-public-ip,
+      // updated server.properties to 93.184.216.34, and was cut off before shrinking the state file.
+      write(
+        "/home/serverfiles/server.properties",
+        "server-name=Bedrock\nserver-public-ip=93.184.216.34\n",
+      );
+      write(`/home/${BEDROCK_PUBLIC_IP_STATE_FILE}`, "93.184.216.34\n1.1.1.1\n");
+      setLookup('{"ip":"198.41.0.4"}');
+
+      const res = run();
+      expect(res.code).toBe(0);
+      expect(res.err).toContain("set server-public-ip=198.41.0.4");
+      expect(readFileSync(propsPath, "utf8")).toBe(
+        "server-name=Bedrock\nserver-public-ip=198.41.0.4\n",
+      );
+      expect(readFileSync(statePath, "utf8")).toBe("198.41.0.4\n");
     });
 
     it("writes nothing when the server has the public IP on its own interface, and removes only OpsCrew's value", () => {
@@ -496,16 +528,22 @@ describe.skipIf(process.platform === "win32")(
           { encoding: "utf8" },
         ).stdout;
 
-      // Commented or empty preexecutable -> not reported.
-      writeFileSync(
-        join(cfgDir, "mcbserver.cfg"),
-        '# preexecutable="/usr/bin/wrapper"\npreexecutable=""\n',
-      );
+      // Commented preexecutable -> not reported.
+      writeFileSync(join(cfgDir, "mcbserver.cfg"), '# preexecutable="/usr/bin/wrapper"\n');
       expect(runInspect()).not.toContain("bedrock_preexecutable=");
 
-      // Non-empty preexecutable -> reported with filename.
+      // Empty preexecutable="" -> still overrides env, so it is reported.
+      writeFileSync(join(cfgDir, "mcbserver.cfg"), 'preexecutable=""\n');
+      expect(runInspect()).toContain("bedrock_preexecutable=mcbserver.cfg");
+
+      // Non-empty preexecutable in mcbserver.cfg -> reported with filename.
       writeFileSync(join(cfgDir, "mcbserver.cfg"), 'preexecutable="/usr/bin/my-wrapper"\n');
       expect(runInspect()).toContain("bedrock_preexecutable=mcbserver.cfg");
+
+      // secrets-common.cfg is checked too.
+      rmSync(join(cfgDir, "mcbserver.cfg"));
+      writeFileSync(join(cfgDir, "secrets-common.cfg"), 'preexecutable="/usr/bin/secret-wrap"\n');
+      expect(runInspect()).toContain("bedrock_preexecutable=secrets-common.cfg");
     });
   },
 );

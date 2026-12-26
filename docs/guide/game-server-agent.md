@@ -103,26 +103,9 @@ game:
 - **A script before each start:** the server can run one script of your repository, such as one that
   installs the game's mods, before the game starts (see
   [Running a script before each start](#running-a-script-before-each-start-linuxgsmstartscript)).
-- **Minecraft Bedrock behind NAT (`mcbserver`):** since Bedrock 1.26.50, NetherNet signalling
-  advertises only the host's own interface address unless `server-public-ip` is set in
-  `serverfiles/server.properties`. For `mcbserver` only, OpsCrew installs a root-owned helper
-  (`/usr/local/libexec/opscrew-linuxgsm-public-ip-<app>`) that clears LinuxGSM's cached
-  `lgsm/tmp/publicip.json` before each service start (`ExecStartPre=-`) and runs via LinuxGSM's
-  `preexecutable` right after LinuxGSM refreshes `publicip.json` and before `bedrock_server`
-  launches, with no network access of its own. If the looked-up address is a public IPv4 or IPv6
-  address not present on one of the server's own interfaces, it writes `server-public-ip` and notes
-  what it wrote in `/srv/gamesrv/<app>/.opscrew-public-ip`; if the server later has that public
-  address on its own interface, OpsCrew removes only the value it wrote. Any value you set yourself
-  (directly in `server.properties` or through `gameServer.agent`'s `config-edit`) stays untouched.
-  If the lookup fails or returns a non-public address, the game still starts, keeping OpsCrew's
-  last written value (if any) and logging which line to set by hand. The address is renewed on each
-  start or restart of `opscrew-gamesrv-<app>.service` (including the agent's `start`, `restart`,
-  `game-update`, and server boot); a restart triggered outside systemd (such as LinuxGSM's own
-  `monitor`) keeps the last written value. On a home server or behind a NAT router, you still need
-  to forward both TCP and UDP port `19132` (or your configured `server-port`) on your router to
-  the server. If your own LinuxGSM config (`common.cfg`, `mcbserver.cfg`, or
-  `secrets-mcbserver.cfg`) sets `preexecutable`, OpsCrew leaves it unchanged, warns during
-  `opscrew provision`, and you set `server-public-ip` by hand.
+- **Minecraft Bedrock behind NAT (`mcbserver`):** OpsCrew keeps `server-public-ip` in
+  `serverfiles/server.properties` up to date when the server is behind NAT (see
+  [Minecraft Bedrock behind NAT](#minecraft-bedrock-behind-nat-mcbserver)).
 - **Console:** bare-metal LinuxGSM sends console commands through the game's tmux session
   (`console: linuxgsm`, the default) or, for the games in
   [RCON on bare metal](#rcon-on-bare-metal), over the game's RCON (`console: rcon`). `attach` is
@@ -178,6 +161,30 @@ game:
 - **Security disclosure (Constitution I / ADR 0043 D7):** `root` and anything able to edit systemd
   units, `/etc/sudoers.d/`, or `/etc/opscrew/game-agent/<app>/bounds.json` (including the `deploy`
   user if in the `docker` group) can exceed these bounds.
+
+## Minecraft Bedrock behind NAT (`mcbserver`)
+
+Since Bedrock 1.26.50, NetherNet signalling advertises only the host's own interface address unless
+`server-public-ip` is set in `serverfiles/server.properties`.
+
+1. **Forward the game ports on your router.** On a home server or behind a NAT router, forward both
+   TCP and UDP port `19132` (or your configured `server-port`) to the server.
+2. **When the address is renewed.** OpsCrew updates `server-public-ip` on every start or restart of
+   `opscrew-gamesrv-<app>.service` (including the agent's `start`, `restart`, `game-update`, and
+   server boot) when the server's public IPv4 or IPv6 address is not on one of its own interfaces.
+   If the server later has that public address on its own interface, OpsCrew removes only the value
+   it wrote. If the lookup fails or returns a non-public address, the game still starts, keeping
+   OpsCrew's last written value (if any) and logging which line to set. A restart outside systemd
+   (such as LinuxGSM's own `monitor`) keeps the last written value until the next service restart.
+3. **Setting it by hand.** Any value you set in `serverfiles/server.properties` (directly or through
+   `gameServer.agent`'s `config-edit`) stays untouched. If your LinuxGSM config (`common.cfg`,
+   `secrets-common.cfg`, `mcbserver.cfg`, or `secrets-mcbserver.cfg`) sets `preexecutable`, OpsCrew
+   leaves it unchanged, warns during `opscrew provision`, and you set `server-public-ip` by hand.
+4. **Files on the server.** For `mcbserver` only, OpsCrew installs the root-owned helper
+   `/usr/local/libexec/opscrew-linuxgsm-public-ip-<app>` (no network access of its own), clears
+   LinuxGSM's cache `lgsm/tmp/publicip.json` in `ExecStartPre=-`, runs via LinuxGSM's
+   `preexecutable` right after LinuxGSM refreshes that cache, and notes what it wrote in
+   `/srv/gamesrv/<app>/.opscrew-public-ip`.
 
 ## Running a script before each start (`linuxgsm.startScript`)
 
