@@ -23,11 +23,7 @@ import {
   workerVariables,
 } from "../catalog";
 import type { ServiceSpec } from "../catalog/types";
-import {
-  compiledRuntimeEnvironment,
-  compiledRuntimeLanguageOf,
-  compiledRuntimeSecurity,
-} from "../compiled/server";
+import { compiledRuntimeEnvironment, compiledRuntimeSecurity } from "../compiled/server";
 import { isBuildValue } from "../docker";
 import {
   BASIC_AUTH_FILE,
@@ -36,22 +32,17 @@ import {
   basicAuthSiteFor,
   caddyMemoryMb,
 } from "../edge";
-import { elixirReadOnly, elixirTmpfs, isElixirPlan } from "../elixir/server";
-import { jsRuntimeEnvironment, jsRuntimeOf, jsRuntimeSecurity } from "../js/server";
+import { elixirReadOnly, elixirTmpfs } from "../elixir/server";
+import { jsRuntimeEnvironment, jsRuntimeSecurity } from "../js/server";
 import { offsiteVariables } from "../offsite";
-import { phpRuntimeOf, phpTmpfs } from "../php/server";
+import { phpTmpfs } from "../php/server";
 import { IMAGES } from "../pins";
 import { previousValueVariables } from "../previous-values";
 import { portainerTarget } from "../providers";
-import {
-  appStopGraceSeconds,
-  pythonRuntimeEnvironment,
-  pythonRuntimeOf,
-  pythonTmpfs,
-} from "../python/server";
+import { appStopGraceSeconds, pythonRuntimeEnvironment, pythonTmpfs } from "../python/server";
 import { imageEnvironment } from "../railpack-laravel";
 import { PORTAINER_RELEASE_MINUTES, releaseUnfinished } from "../release-task/limit";
-import { rubyRuntimeEnvironment, rubyRuntimeOf, rubyTmpfs } from "../ruby/server";
+import { rubyRuntimeEnvironment, rubyTmpfs } from "../ruby/server";
 import { type RuntimeContext, siteHosts } from "../runtime";
 import { COMPANION_FOLDERS_SERVICE, companionFoldersService } from "../runtime/companion-folders";
 import { renderCompanions } from "../runtime/companions";
@@ -758,18 +749,9 @@ export function renderPortainerStack(plan: DeployPlan, ctx: RuntimeContext): Ren
     ...elixirTmpfs(plan),
     ...compiledRuntimeSecurity(plan),
     ...jsRuntimeSecurity(plan),
-    // A PHP, Python, Ruby, Elixir, compiled or JavaScript runtime drains its requests on SIGTERM,
-    // and an app with `app.single` (#623) must finish stopping before the new copy starts;
-    // Docker's own 10 s would cut them.
-    ...(plan.app.single === undefined &&
-    phpRuntimeOf(plan) === undefined &&
-    pythonRuntimeOf(plan) === undefined &&
-    rubyRuntimeOf(plan) === undefined &&
-    !isElixirPlan(plan) &&
-    jsRuntimeOf(plan) === undefined &&
-    compiledRuntimeLanguageOf(plan) === undefined
-      ? {}
-      : { stop_grace_period: `${appStopGraceSeconds(plan)}s` }),
+    // The app finishes its open requests on SIGTERM (`deploy.drainSeconds`), and one with
+    // `app.single` (#623) before the new copy starts; Docker's own 10 s would cut them.
+    stop_grace_period: `${appStopGraceSeconds(plan)}s`,
     ...memoryLimit(plan.app.memoryMb),
     ...hardened({ noCapabilities: true, internal: true }),
     ...appCapAdd(plan),

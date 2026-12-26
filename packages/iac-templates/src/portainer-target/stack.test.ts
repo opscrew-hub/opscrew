@@ -1357,12 +1357,12 @@ describe("storage.volumes in Portainer stacks (feature 069)", () => {
     expect(Object.keys(stack.volumes)).toContain("vol_docs");
   });
 
-  it("always renders stop_grace_period when app.single is set, even without a language runtime (#623)", () => {
+  it("gives the app deploy.drainSeconds to stop, also with a Dockerfile of its own (#623, #670)", () => {
     const base = portainerTestPlan();
     const { build: _build, ...appWithoutBuild } = base.app;
     const plain = DeployPlanSchema.parse({ ...base, app: appWithoutBuild });
     expect(parse(renderPortainerStack(plain, ctx).content).services.app.stop_grace_period).toBe(
-      undefined,
+      "35s",
     );
 
     const single = DeployPlanSchema.parse({

@@ -1102,6 +1102,17 @@ describe("app.single on Docker Swarm (#623)", () => {
     expect(order("mail")).toBe("start-first");
   });
 
+  it("gives an app with a Dockerfile of its own deploy.drainSeconds to stop (#670)", () => {
+    const base = swarmPlan();
+    const { build: _build, ...app } = base.app;
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      app,
+      deploy: { ...base.deploy, drainSeconds: 90 },
+    });
+    expect(render(plan).doc.services.app?.stop_grace_period).toBe("95s");
+  });
+
   it("pins app to the data node, always renders stop_grace_period, and rolls back with stop-first", () => {
     const { doc } = render(singleSwarmPlan(30));
     const app = doc.services.app;

@@ -43,11 +43,10 @@ import {
   workerVariables,
 } from "../catalog";
 import type { ServiceSpec } from "../catalog/types";
-import { compiledRuntimeEnvironment, compiledRuntimeLanguageOf } from "../compiled/server";
+import { compiledRuntimeEnvironment } from "../compiled/server";
 import { isBuildValue } from "../docker";
 import { caddyMemoryMb } from "../edge";
-import { isElixirPlan } from "../elixir/server";
-import { jsRuntimeEnvironment, jsRuntimeOf } from "../js/server";
+import { jsRuntimeEnvironment } from "../js/server";
 import { PHP_DEPLOY_TIMEOUT_SECONDS, phpRuntimeOf } from "../php/server";
 import { IMAGES } from "../pins";
 import {
@@ -61,9 +60,9 @@ import {
   portainerStackName,
 } from "../portainer-target/stack";
 import { previousValueVariables } from "../previous-values";
-import { appStopGraceSeconds, pythonRuntimeEnvironment, pythonRuntimeOf } from "../python/server";
+import { appStopGraceSeconds, pythonRuntimeEnvironment } from "../python/server";
 import { imageEnvironment } from "../railpack-laravel";
-import { rubyRuntimeEnvironment, rubyRuntimeOf } from "../ruby/server";
+import { rubyRuntimeEnvironment } from "../ruby/server";
 import { type RuntimeContext, siteHosts } from "../runtime";
 import {
   COMPANION_FOLDERS_SERVICE,
@@ -967,21 +966,13 @@ export function renderSwarmStack(
             probe,
           ),
         }),
-    // A PHP, Python, Ruby, Elixir, compiled or JavaScript runtime drains its requests on SIGTERM;
-    // Swarm's own 10 s would cut them. No private /tmp (`phpTmpfs`, `pythonTmpfs`, `rubyTmpfs`, `elixirTmpfs`)
+    // The app finishes its open requests on SIGTERM (`deploy.drainSeconds`); Swarm's own 10 s would
+    // cut them. No private /tmp (`phpTmpfs`, `pythonTmpfs`, `rubyTmpfs`, `elixirTmpfs`)
     // or `read_only` here: `docker stack deploy` ignores a service's `tmpfs:` and gives a tmpfs
     // volume only a size, never the mode, uid and gid the runtime's /tmp needs (docker/cli
     // cli/compose/convert/service.go and volume.go); Spring Boot embedded Tomcat (`java.io.tmpdir`)
     // and Python/Ruby/Elixir runtimes require a writable `/tmp`.
-    ...(!singleWeb &&
-    phpRuntimeOf(plan) === undefined &&
-    pythonRuntimeOf(plan) === undefined &&
-    rubyRuntimeOf(plan) === undefined &&
-    !isElixirPlan(plan) &&
-    jsRuntimeOf(plan) === undefined &&
-    compiledRuntimeLanguageOf(plan) === undefined
-      ? {}
-      : { stop_grace_period: `${appStopGraceSeconds(plan)}s` }),
+    stop_grace_period: `${appStopGraceSeconds(plan)}s`,
   };
   services.app = toSwarmService(appBase, {
     fallbackMemoryMb: plan.app.memoryMb,
