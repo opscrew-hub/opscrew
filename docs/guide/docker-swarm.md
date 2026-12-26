@@ -135,19 +135,22 @@ npx opscrew logs --follow                    # stream new lines until Ctrl-C
 - **What it reads:** the web process (`app`, default), enabled workers, cron (`cron` or any cron
   job's name), companions, backing services, `edge` (the Caddy in the app's stack), and by name
   also the one-shot services `release` and `<service>-init`. Tasks on all nodes of the Swarm are
-  included, finished ones too.
-- **When a service isn't there right now:** one-shot services (`release`, `<service>-init`) are
-  pruned after a deploy succeeds, and a newly added part isn't on the Swarm until the next deploy.
-  `opscrew logs` says plainly that the service isn't there now and lists the stack's services that
-  are.
+  included, the finished ones Swarm still keeps too (five finished tasks per replica by default).
+- **When a service isn't there right now:** a deploy adds `release` (which stays idle so its last
+  output remains readable) and `<service>-init` when the plan needs them, and a newly added part
+  isn't on the Swarm until the next deploy. When a requested service isn't in the stack yet,
+  `opscrew logs` says so plainly and lists the stack's services that are.
+- **When a node is unavailable:** if one node in the Swarm is down, `opscrew logs` still shows the
+  lines from the reachable nodes and notes which node could not be reached in the first line (or
+  once during `--follow`).
 - **How it reads:** over SSH, `docker service logs` on the Swarm manager after checking the
   recorded Swarm cluster and data-node pin; in Portainer, through Portainer's Docker API with
   `PORTAINER_API_KEY` (checking the manager and recorded node pin, and polling every 2 seconds when
   following).
 - **Options:** `--tail`, `--since` and `--follow` work on both paths. `--failed` keeps no separate
-  `.failed-deploy/` file on a Swarm because Swarm rolls failed tasks back itself and keeps finished
-  tasks' logs on each service. The MCP tool `opscrew_logs` reads the same Swarm services (without
-  following), capped at 500 lines and 64 KiB.
+  `.failed-deploy/` file on a Swarm because Swarm rolls failed tasks back itself and keeps the logs
+  of the finished tasks Swarm still keeps on each service. The MCP tool `opscrew_logs` reads the
+  same Swarm services (without following), capped at 500 lines and 64 KiB.
 
 ## Moves
 
