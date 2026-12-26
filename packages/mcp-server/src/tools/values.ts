@@ -21,7 +21,7 @@ import {
   usesDirectPlatformSecrets,
 } from "@opscrew/agents";
 import { listText, OpsCrewError, Redactor, toPosixRelative, upperFirst } from "@opscrew/core";
-import { EnvVarNameSchema, readArtifact } from "@opscrew/plan-schema";
+import { EnvVarNameSchema, isGameSteamLoginName, readArtifact } from "@opscrew/plan-schema";
 import { z } from "zod";
 import type { ResolvedMcpDeps } from "../deps";
 import { type CallExtra, registerDialogTool } from "./dialog-tool";
@@ -203,6 +203,16 @@ export function registerValuesTools(
               "One of the variable names is not a valid environment variable name, so opscrew_values_set refused it. Nothing was changed.",
               {
                 hint: "Use uppercase letters, digits, and underscores starting with a letter or underscore (for example `APP_THEME`), matching `app.env` in `opscrew/plan.yaml`.",
+              },
+            );
+          }
+          if (isGameSteamLoginName(key)) {
+            phase.redactor.addLiteral(val, "steam-login");
+            throw new OpsCrewError(
+              "INVALID_INPUT",
+              `${key} is part of the game's Steam login, a secret, so it cannot be set through MCP chat tools. Nothing was changed.`,
+              {
+                hint: `Run \`npx opscrew values set${flag} ${key}\` in your own terminal so the secret never enters chat.`,
               },
             );
           }

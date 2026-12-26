@@ -235,7 +235,7 @@ async function change(
           (only === undefined
             ? {}
             : { [only]: await inputValueOf(ctx, only, flags, name, again) }));
-    await changeSteamLogin(deps, plan, {
+    await changeSteamLogin(deps, {
       set,
       unset: login.unset,
       planOnly: flags.planOnly === true,

@@ -205,7 +205,6 @@ export async function checkSteamLoginChange(
  */
 export async function changeSteamLogin(
   deps: Pick<LoginDeps, "paths" | "redactor"> & Pick<PhaseDeps, "reporter">,
-  plan: DeployPlan,
   change: {
     /** By name; without a value only the names are said (`planOnly`). */
     set: Readonly<Record<string, string | undefined>>;
