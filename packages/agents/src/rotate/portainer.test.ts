@@ -726,6 +726,17 @@ describe.skipIf(!findExecutable("git"))("rotatePortainerServices", () => {
     expect(await exists(pendingRotationFile(refused.deps))).toBe(false);
     expect(refused.docker.execs).toEqual([]);
 
+    // On a Swarm no container is Compose's, so every service would seem not to run (#619).
+    const onSwarm = { ...refused.plan, target: { ...refused.plan.target, swarm: true } };
+    const swarm = await failure(
+      rotatePortainerServices(refused.deps, onSwarm as DeployPlan, ["db"], {
+        services: { provision: refused.services, docker: refused.docker },
+      }),
+    );
+    expect(swarm.code).toBe("PHASE_PRECONDITION");
+    expect(swarm.message).toContain("OpsCrew can't change a service's password yet");
+    expect(refused.docker.execs).toEqual([]);
+
     const stale = await world();
     stale.docker.stale.add("cache");
     const old = await failure(stale.rotate(["db", "cache"]));

@@ -15,6 +15,7 @@ import {
   sha256Hex,
 } from "@opscrew/core";
 import {
+  onSwarm,
   POSTGRES_LOGINS,
   POSTGRES_OWNER_SECRET,
   type SnapshotPart,
@@ -120,7 +121,7 @@ export function loginsNotices(plan: DeployPlan, kept: KeptLogins, command: strin
     .filter((service) => !postgresLogins(service))
     .map((service) =>
       loginsVersion(service.version)
-        ? `Your app logs in to PostgreSQL (${service.name}) as its superuser. To give it a login that can only read and write data, add \`logins: separate\` under ${service.name}'s options in ${planFile(plan)} and run \`npx ${command}\`: it shows the switch before anything changes.`
+        ? `Your app logs in to PostgreSQL (${service.name}) as its superuser. To give it a login that can only read and write data, add \`logins: separate\` under ${service.name}'s options in ${planFile(plan)} and run \`npx ${command}\`: it shows the switch before anything changes.${onSwarm(plan) ? ` OpsCrew takes no snapshots on a Docker Swarm, so back ${service.name} up yourself first.` : ""}`
         : loginsUpgradeNotice(service),
     );
 }
@@ -164,7 +165,9 @@ export function loginsSwitch(
     .map((service) => service.name);
   if (services.length === 0) return undefined;
   const lines = services.flatMap((name) => [
-    `Take a snapshot of ${name} now.`,
+    onSwarm(plan)
+      ? `OpsCrew takes no snapshot of ${name} on a Docker Swarm: back it up yourself before you approve this.`
+      : `Take a snapshot of ${name} now.`,
     `${name} restarts once (a few seconds) with two new passwords.`,
     "The next deploy creates app_owner and app_runtime and gives app_owner the app's tables, in one transaction. If it fails, nothing changes and the app keeps its current login.",
     "A database with event triggers is refused: remove them with DROP EVENT TRIGGER first.",
@@ -272,6 +275,8 @@ export async function switchSnapshot(
   change: LoginsSwitch,
   o: { command: string; snapshot: LoginsSnapshot },
 ): Promise<void> {
+  // On a Docker Swarm OpsCrew takes none, which the approved switch says.
+  if (onSwarm(plan)) return;
   try {
     const empty = new Set(await o.snapshot.neverRan(change.services));
     for (const name of empty) {

@@ -11,12 +11,17 @@
  * - {@link appControlHash}, {@link appControlRequest}, {@link isAppControlRequest}: single-use
  *   SHA-256 hash and `remote-exec` approval binding (FR-7902–FR-7904).
  */
-import type { AppControlFacts, AppControlStep } from "@opscrew/connector-ssh-host";
+import {
+  type AppControlFacts,
+  type AppControlStep,
+  swarmStackName,
+} from "@opscrew/connector-ssh-host";
 import type { ApprovalRequest } from "@opscrew/contracts";
 import { canonicalJson, isPlanHash, listText, OpsCrewError, sha256Hex } from "@opscrew/core";
 import {
   GAME_AGENT_PROXY_SERVICE,
   GAME_AGENT_SERVICE,
+  isOwnSwarmPlan,
   processServices,
   serviceSpec,
 } from "@opscrew/iac-templates";
@@ -509,6 +514,26 @@ export function targetRefusal(plan: DeployPlan, verb: AppControlVerb): OpsCrewEr
       );
     }
     return undefined;
+  }
+
+  if (isOwnSwarmPlan(plan)) {
+    const services = [
+      { name: "app", copies: 1 },
+      ...processServices(plan).map((name) => ({
+        name,
+        copies: plan.processes.workers.find((worker) => worker.name === name)?.count ?? 1,
+      })),
+    ].map(({ name, copies }) => ({ copies, name: `${swarmStackName(plan.app.name)}_${name}` }));
+    const scale = (copies: (service: { copies: number }) => number) =>
+      `docker service scale ${services.map((each) => `${each.name}=${copies(each)}`).join(" ")}`;
+    const all = services.length === 1 ? "the app" : "the app with its workers and cron";
+    return refusedBeforeChange(
+      "PHASE_PRECONDITION",
+      `${gerund} the app is not available on your own Docker Swarm, nothing was changed.`,
+      verb === "restart"
+        ? `On the Swarm manager, \`${services.map(({ name }) => `docker service update --force ${name}`).join(" && ")}\` restarts ${all}.`
+        : `On the Swarm manager, \`${scale(() => 0)}\` stops ${all}, and \`${scale(({ copies }) => copies)}\` starts ${services.length === 1 ? "it" : "them"} again. (\`opscrew provision\` does more than start: it deploys the newest image, and its release command runs again.)`,
+    );
   }
 
   if (isHostingProvider(target.provider)) {

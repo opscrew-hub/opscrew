@@ -19,7 +19,7 @@ import { type DeployPlan, onOneServer } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { deployShell } from "../status/certificates";
 import { poolQuestion } from "./pool-from-here";
-import type { ProvisionServices } from "./types";
+import type { NotChecked, ProvisionServices } from "./types";
 
 /** What {@link leftOnServer} looks for, with its name for people. */
 const PARTS = {
@@ -126,7 +126,7 @@ export async function leftOnServer(
     plan: DeployPlan;
     had: OnServer;
     ask: () => Promise<AppAnswer>;
-    notChecked?: string[];
+    notChecked?: NotChecked[];
   },
 ): Promise<OnServer> {
   const { plan, had, notChecked } = input;
@@ -160,7 +160,11 @@ export async function leftOnServer(
     const named = orText(unknown.map((part) => PARTS[part]));
     const what = `whether the server still has ${named}, which the plan doesn't have (${reason.replace(/\.$/, "")})`;
     if (notChecked !== undefined) {
-      notChecked.push(upperFirst(what));
+      notChecked.push({
+        text: upperFirst(what),
+        plan: `the host plan that removes ${named}`,
+        when: "if the server still has it",
+      });
       deps.reporter.info(`OpsCrew couldn't look ${what}.`);
     } else {
       deps.reporter.warn(

@@ -114,6 +114,9 @@ export type GitHubApi = Pick<
   | "includedMinutes"
   // The image the environment's `opscrew-<env>` label names, before a values-only rollout (#557).
   | "taggedDigest"
+  // Which run built the image an app on the user's own Docker Swarm gets (#619).
+  | "imageFacts"
+  | "workflowRun"
 > & {
   // When GitHub last got a secret (#580); a fake without them has no dates.
   actionsSecretUpdatedAt?: GitHubClient["actionsSecretUpdatedAt"];
@@ -443,18 +446,37 @@ export interface ProvisionOptions {
   services?: ProvisionServices;
 }
 
-/** Something a run leaves for later, most often a plan that can only be made then. */
-export interface LaterPlan {
-  /**
-   * What the plan is, as the list of what follows names it (`the host plan for the new server`).
-   * Absent when what is left is no plan.
-   */
-  plan?: string;
+/** A plan that a later run shows, with an approval of its own. */
+export interface PlanToCome {
+  /** What the plan is, as the list of what follows names it (`the host plan for the new server`). */
+  plan: string;
   /** Why it comes later, a sentence. */
   why: string;
   /** The case in which there is anything to plan (`if it needs a change`); absent when there is. */
   when?: string;
 }
+
+/** Something left that asks for no approval of a plan. */
+export interface NoPlanToCome {
+  plan?: undefined;
+  when?: undefined;
+  /** Why no plan of its own follows: whoever leaves something has to say one or the other. */
+  noPlan: string;
+  /** What is left, a sentence. */
+  why: string;
+}
+
+/** Something a run leaves for later, most often a plan that can only be made then. */
+export type LaterPlan = PlanToCome | NoPlanToCome;
+
+/**
+ * What a `--plan-only` run could not look at: `text` with the reason, as the item of a list, and
+ * the plan it may need (`when`: in which case, default when there is something to change).
+ */
+export type NotChecked = { text: string } & (
+  | { plan: string; when?: string }
+  | { plan?: undefined; when?: undefined; noPlan: string }
+);
 
 /** What a run left of a mail server (feature 103), which has no deploy run or pull request. */
 export interface MailServerOutcome {
@@ -659,10 +681,10 @@ export interface ProvisionResult {
    */
   later?: LaterPlan[];
   /**
-   * With `--plan-only`: what OpsCrew could not look at, each with the reason, as the items of a
-   * list. It may have nothing to change. Absent when it looked at everything.
+   * With `--plan-only`: what OpsCrew could not look at. It may have nothing to change. Absent when
+   * it looked at everything.
    */
-  notChecked?: string[];
+  notChecked?: NotChecked[];
   /** Root-module outputs after the run (server IPs, id, name, url). */
   outputs: Record<string, unknown>;
   /** Pull request with the generated files, when one was opened or already open. */

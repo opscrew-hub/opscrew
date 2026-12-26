@@ -15,7 +15,7 @@ import {
   writeArtifact,
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
-import { boundHostAdapter, recordServerAddress } from "../shared";
+import { boundHostAdapter, readServerAddresses, recordServerAddress } from "../shared";
 import { readApprovedControllerHashes } from "../status/controllers";
 import {
   createProject,
@@ -34,6 +34,7 @@ import {
 } from "../testing";
 import { noOtherApps } from "../testing/other-apps";
 import { crashLoopConfirmPhrase } from "./crash-loop";
+import { followingPlans, notCheckedTexts } from "./more-plans";
 import { runProvision, unfinished } from "./run";
 import type { ProvisionServices } from "./types";
 
@@ -180,6 +181,45 @@ describe.skipIf(!findExecutable("git"))("provision --plan-only on a created serv
     await writeArtifact("plan", s.deps.paths.files.plan, untuned);
     await runProvision(s.deps, { services });
     expect(servers.servers[SERVER_IPV4]).toEqual(freshTuning());
+  });
+
+  it("treats a server its plan replaces as one that isn't there yet, and names what follows", async () => {
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      snapshots: { schedule: { every: "daily", keep: 2 }, drills: { schedule: "weekly" } },
+      tuning: [{ setting: "vm.swappiness", value: 10 }],
+      scaling: {
+        crashLoopRollback: {
+          app: base.app.name,
+          environment: "prod",
+          restartThreshold: 4,
+          observationWindowSeconds: 420,
+          previousReleaseSource: "recorded-digest",
+        },
+      },
+    });
+    const s = await deployed(plan);
+    s.engine.scenario.changes = [
+      {
+        address: "module.server.hcloud_server.this",
+        type: "hcloud_server",
+        name: "this",
+        provider: "registry.opentofu.org/hetznercloud/hcloud",
+        action: "replace",
+      },
+    ];
+    const planned = await runProvision(s.deps, { services: s.services, planOnly: true });
+    expect(planned.planHash).toBeDefined();
+    expect(followingPlans(planned)).toEqual([
+      { plan: "the host plan for the restore drills", certain: true },
+      { plan: "the crash-loop controller's host plan", certain: true },
+      { plan: "the host plan that tunes the server", certain: true },
+    ]);
+    // Nothing of the server that goes is planned.
+    expect(planned.serverHostPlanHashes).toBeUndefined();
+    expect(s.ran.filter((text) => text.includes("crash-loop.inspect"))).toEqual([]);
+    // Its address stays on record until the plan is applied.
+    expect((await readServerAddresses(s.deps.paths)).deployment?.ipv4).toBe(SERVER_IPV4);
   });
 
   it("writes down where tuning may be before it tunes, so a cut run is taken back later (106)", async () => {
@@ -331,11 +371,18 @@ describe.skipIf(!findExecutable("git"))(
       const planned = await runProvision(s.deps, { services: s.services, planOnly: true });
       expect(planned.serverHostPlanHashes ?? []).toEqual([]);
       expect(planned.notChecked).toContainEqual(
-        expect.stringMatching(
-          /^Whether the server still has the crash-loop rollback(,| or) the autoscaler.*which the plan doesn't have/,
-        ),
+        expect.objectContaining({
+          text: expect.stringMatching(
+            /^Whether the server still has the crash-loop rollback(,| or) the autoscaler.*which the plan doesn't have/,
+          ),
+        }),
       );
-      expect(planned.notChecked?.join("\n")).toContain(`(${why})`);
+      expect(notCheckedTexts(planned.notChecked).join("\n")).toContain(`(${why})`);
+      expect(followingPlans(planned)).toContainEqual({
+        plan: expect.stringMatching(/^the host plan that removes the crash-loop rollback/),
+        certain: false,
+        when: "if the server still has it; it couldn't be checked",
+      });
       await runProvision(s.deps, { services: s.services });
       expect(s.deps.reporter.text()).toContain(
         "OpsCrew couldn't look whether the server still has",

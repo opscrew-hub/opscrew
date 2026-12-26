@@ -1388,7 +1388,10 @@ describe.skipIf(!findExecutable("git"))("a mail server (103)", () => {
     expect(done.text).toContain("opscrew_verify");
     expect(done.text).not.toMatch(/GitHub|pull request/);
     const waiting = await planned({
-      mailServer: { ...DONE, later: [{ why: "The host plan that installs mailcow follows." }] },
+      mailServer: {
+        ...DONE,
+        later: [{ noPlan: "a fixture", why: "The host plan that installs mailcow follows." }],
+      },
     });
     expect(waiting.data).not.toHaveProperty("upToDate");
     expect(waiting.text).toContain("npx opscrew provision");
@@ -1579,7 +1582,11 @@ describe.skipIf(!findExecutable("git"))("every plan a run leaves to approve (536
     const h = await connect({
       plan: serversPlan(),
       tools: {
-        runProvision: async () => ({ applied: false, outputs: {}, later: [{ why: later }] }),
+        runProvision: async () => ({
+          applied: false,
+          outputs: {},
+          later: [{ noPlan: "a fixture", why: later }],
+        }),
       },
     });
     const reply = await h.call("opscrew_plan");
@@ -1591,7 +1598,8 @@ describe.skipIf(!findExecutable("git"))("every plan a run leaves to approve (536
   });
 
   it("opscrew_plan lets a finished app go on when a plan only couldn't be checked", async () => {
-    const notChecked = ["The previews' host plan (no Cloudflare token)"];
+    const unchecked = "The previews' host plan (no Cloudflare token)";
+    const notChecked = [{ text: unchecked, plan: "the previews' host plan" }];
     const h = await connect({
       plan: serversPlan(),
       tools: { runProvision: async () => ({ applied: false, outputs: {}, notChecked }) },
@@ -1599,10 +1607,19 @@ describe.skipIf(!findExecutable("git"))("every plan a run leaves to approve (536
     const reply = await h.call("opscrew_plan");
     const text = textOf(reply);
     expect(reply.isError, text).toBeFalsy();
-    expect(dataOf(reply)).toMatchObject({ notChecked });
+    expect(dataOf(reply)).toMatchObject({
+      notChecked: [unchecked],
+      morePlans: [
+        {
+          plan: "the previews' host plan",
+          certain: false,
+          when: "if there is something to change; it couldn't be checked",
+        },
+      ],
+    });
     expect(dataOf(reply)).not.toHaveProperty("upToDate");
     expect(dataOf(reply)).not.toHaveProperty("later");
-    expect(text).toContain(`Not checked here: ${notChecked[0]}.`);
+    expect(text).toContain(`Not checked here: ${unchecked}.`);
     expect(text).not.toContain("something is left");
     expect(text).toContain("go on with opscrew_secure and opscrew_verify");
     expect(text).toContain("The user runs `npx opscrew provision` in a terminal");
@@ -1610,7 +1627,8 @@ describe.skipIf(!findExecutable("git"))("every plan a run leaves to approve (536
 
   it("opscrew_plan says what is left and what it couldn't check beside the plans that wait", async () => {
     const later = "The autoscaling controller's host plans follow once each server is set up.";
-    const notChecked = ["The previews' host plan (no Cloudflare token)"];
+    const unchecked = "The previews' host plan (no Cloudflare token)";
+    const notChecked = [{ text: unchecked, plan: "the previews' host plan" }];
     const provision = serversProvision({ pending: [SERVER] });
     const h = await connect({
       plan: serversPlan(),
@@ -1633,11 +1651,11 @@ describe.skipIf(!findExecutable("git"))("every plan a run leaves to approve (536
         { plan: "the autoscaling controller's host plans", certain: true },
         { plan: "the previews' host plan", certain: false, when: "if it needs a change" },
       ],
-      notChecked,
+      notChecked: [unchecked],
     });
     expect(textOf(reply)).toContain(describeHost(SERVER));
     expect(textOf(reply)).toContain(later);
-    expect(textOf(reply)).toContain(`Not checked here: ${notChecked[0]}.`);
+    expect(textOf(reply)).toContain(`Not checked here: ${unchecked}.`);
   });
 
   it("opscrew_plan says why a name is typed: only a plan that deletes is called one", async () => {
@@ -1782,7 +1800,7 @@ describe.skipIf(!findExecutable("git"))("every plan a run leaves to approve (536
         tools: {
           runProvision: async (phase, options) => ({
             ...(await provision(phase, options)),
-            ...(options?.planOnly === true ? {} : { later: [{ why: later }] }),
+            ...(options?.planOnly === true ? {} : { later: [{ noPlan: "a fixture", why: later }] }),
           }),
         },
       });

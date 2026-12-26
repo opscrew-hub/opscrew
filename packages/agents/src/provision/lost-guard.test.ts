@@ -363,7 +363,11 @@ describe.skipIf(!findExecutable("git"))("opscrew provision after the app's serve
   it.each([true, false])(
     "gets as far when its runner is on the server that is gone (plan only: %s)",
     async (planOnly) => {
-      const app = DeployPlanSchema.parse({ ...migrated(), environment: { runner: "server" } });
+      const app = DeployPlanSchema.parse({
+        ...migrated(),
+        environment: { runner: "server" },
+        tuning: [{ setting: "vm.swappiness", value: 10 }],
+      });
       const { deps, handler, engine, services } = await setup(app);
       await mkdir(dirname(generatedValuesFile(deps)), { recursive: true });
       await writeFile(generatedValuesFile(deps), JSON.stringify(migratedValues()));
@@ -375,9 +379,10 @@ describe.skipIf(!findExecutable("git"))("opscrew provision after the app's serve
         const seen = await run;
         expect(seen.planHash).toBeDefined();
         expect(followingPlans(seen)).toEqual([
-          { plan: "the new server's own host plans", certain: true },
+          { plan: "the host plan for the server's runner", certain: true },
+          { plan: "the host plan that tunes the server", certain: true },
         ]);
-        expect(deps.reporter.text()).toContain("shown once that server exists");
+        expect(deps.reporter.text()).toContain("shown once the server exists");
       } else {
         await run.catch(() => undefined);
         expect(handler.requests.find((r) => r.kind === "iac-apply")).toMatchObject({

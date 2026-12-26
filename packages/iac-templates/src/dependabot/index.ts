@@ -12,6 +12,7 @@ import { stringify } from "yaml";
 import { imageName, SERVICE_SPECS, serviceSpec } from "../catalog";
 import { appDirectory } from "../docker/stacks";
 import { runtimeDir } from "../runtime-dir";
+import { isOwnSwarmPlan } from "../swarm/own";
 import type { RenderedFile } from "../types";
 
 /** Dependabot ecosystem of each package manager detection reports. */
@@ -196,8 +197,9 @@ export function renderDependabot(
       add("docker", rooted(posix.dirname(app.plan.app.dockerfile)), true);
     }
   }
+  // Nor has an app on the user's own Docker Swarm: provision sends its stack to the manager itself.
   const compose = apps
-    .filter((app) => !isServerlessTarget(app.plan.target))
+    .filter((app) => !isServerlessTarget(app.plan.target) && !isOwnSwarmPlan(app.plan))
     .flatMap((app) => runtimeFolders(app.plan, app.environments));
   if (compose.length > 0) {
     const extras = usedExtensionImages(apps);

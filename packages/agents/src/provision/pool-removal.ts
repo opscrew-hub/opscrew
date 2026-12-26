@@ -86,7 +86,7 @@ import {
   savePoolDeletion,
   showPoolDeletion,
 } from "./pool-from-here";
-import type { ProvisionServices } from "./types";
+import type { NotChecked, ProvisionServices } from "./types";
 
 export interface PoolRemovalInput {
   plan: DeployPlan;
@@ -105,7 +105,7 @@ export interface PoolRemovalInput {
    */
   appGoesNext?: boolean | undefined;
   /** With `--plan-only`: what OpsCrew couldn't look at or show is kept here for the run's result. */
-  notChecked?: string[] | undefined;
+  notChecked?: NotChecked[] | undefined;
   /** What pauses the environment's deploys, as GitHub says it: another computer's rotation does. */
   paused?: DeployPause | undefined;
   services?:
@@ -118,6 +118,9 @@ export interface PoolRemovalInput {
   /** Reads what `app` has of the pool (tests; default over SSH). */
   inspect?: ((remote: RemoteExec) => ReturnType<typeof inspectAutoscale>) | undefined;
 }
+
+/** The plan of a pool's removal, as the list of what follows names it. */
+const DELETION = "the deletion of the servers on demand";
 
 /** What `--approve` and `--confirm` a pool's removal needs. */
 export interface PoolApproval {
@@ -325,9 +328,11 @@ async function planRemoval(deps: PhaseDeps, input: PoolRemovalInput): Promise<Re
     // OpsCrew never puts a pool on a server whose access isn't public.
     const asks = plan.target.provider !== "own" || plan.target.access === "public";
     if (hasDeployment(plan) && asks) {
-      input.notChecked?.push(
-        `Whether another computer gave ${plan.app.name} servers on demand, which may still cost money (the server app couldn't be asked)`,
-      );
+      input.notChecked?.push({
+        text: `Whether another computer gave ${plan.app.name} servers on demand, which may still cost money (the server app couldn't be asked)`,
+        plan: DELETION,
+        when: "if there are any",
+      });
       deps.reporter.warn(
         `OpsCrew couldn't ask the server app of ${plan.app.name} whether another computer gave it servers on demand, and this computer has no record of any. If it had some, they may still exist and cost money: look at the pool's ${poolPlace(plan.scaling?.pool?.provider)} in its provider's console.`,
       );
@@ -458,9 +463,11 @@ async function planOnApp(
   if (program && known === undefined && what === "left") {
     // Without its recipe OpsCrew can't tell, so it changes nothing.
     if (recipe === undefined) {
-      input.notChecked?.push(
-        `Which servers on demand ${app} has, which may still cost money (what the server app has of them couldn't be read)`,
-      );
+      input.notChecked?.push({
+        text: `Which servers on demand ${app} has, which may still cost money (what the server app has of them couldn't be read)`,
+        plan: DELETION,
+        when: "if there are any",
+      });
       deps.reporter.warn(
         `The server app of ${app} has the program for servers on demand, but OpsCrew couldn't read which servers it makes, so it left them as they are. They may still exist and cost money: look at the pool's ${poolPlace(plan.scaling?.pool?.provider)} in its provider's console, then run \`${command}\` again.`,
       );
@@ -582,9 +589,11 @@ export async function previewCreatedServers(
     return { hash: deletion.hash, confirm: deletion.confirmPhrase };
   } catch (error) {
     if (!isUserFacingError(error)) throw error;
-    input.notChecked?.push(
-      deps.redactor.redact(`The deletion of the servers on demand (${errorText(error)})`),
-    );
+    input.notChecked?.push({
+      text: deps.redactor.redact(`The deletion of the servers on demand (${errorText(error)})`),
+      plan: DELETION,
+      when: "if there are any",
+    });
     deps.reporter.warn(
       deps.redactor.redact(
         `The servers on demand of ${input.plan.app.name} go first, and OpsCrew can't show that plan now. ${errorText(error)}${error.hint === undefined ? "" : ` ${error.hint}`}`,

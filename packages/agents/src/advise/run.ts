@@ -12,6 +12,7 @@ import {
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
+import { refuseOnOwnSwarm, SWARM_SHOWS } from "../own/swarm";
 import { moveInProgress } from "../provision/guard";
 import { hasDeployment, serverWords } from "../shared";
 import { refuseMailServer } from "../shared/mail-server";
@@ -214,6 +215,7 @@ export async function adviseWithFlags(
     "its rules read an app's containers, not mailcow's",
     "Use `opscrew status` for the containers' health and `opscrew verify` for the mail checks.",
   );
+  refuseOnOwnSwarm(plan, "read the figures its advice needs", SWARM_SHOWS);
   const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
   // A cloud's deployment is in its engine's state; the plan records no apply of it.
   const atCloud = isManagedCloudTarget(plan.target);

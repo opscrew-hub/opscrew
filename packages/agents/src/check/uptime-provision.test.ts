@@ -341,7 +341,14 @@ describe.skipIf(!findExecutable("git"))("provision with the Cloudflare uptime Wo
     });
     scenario.changes = [];
     const shown = await runProvision(deps, { services, planOnly: true });
-    expect(followingPlans(shown)).toEqual([]);
+    // This server never says whether it has servers on demand.
+    expect(followingPlans(shown)).toEqual([
+      {
+        plan: "the deletion of the servers on demand",
+        certain: false,
+        when: "if there are any; it couldn't be checked",
+      },
+    ]);
     expect(shown.uptimePlanHash).toMatch(/^[0-9a-f]{64}$/);
     expect(deps.reporter.text()).toContain(`Cloudflare uptime plan ${shown.uptimePlanHash}.`);
 

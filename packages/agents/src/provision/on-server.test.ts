@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import { SH_AVAILABLE } from "../snapshot/__fixtures__/server";
 import { MemoryReporter, testPlan } from "../testing";
 import { installedQuestion, leftOnServer, type OnServer } from "./on-server";
+import type { NotChecked } from "./types";
 
 const NONE: OnServer = { crashLoop: false, autoscale: false, linuxGsm: false };
 
@@ -51,7 +52,7 @@ describe.skipIf(!SH_AVAILABLE)("installedQuestion (#668)", () => {
 describe("leftOnServer (#668)", () => {
   const look = async (stdout: string, had = NONE, plan = testPlan({ deployed: true })) => {
     const reporter = new MemoryReporter();
-    const notChecked: string[] = [];
+    const notChecked: NotChecked[] = [];
     let asked = 0;
     const ask = async () => {
       asked += 1;
@@ -84,13 +85,18 @@ describe("leftOnServer (#668)", () => {
     const { left, notChecked, said } = await look("ready\n");
     expect(left).toEqual(NONE);
     expect(notChecked).toEqual([
-      "Whether the server still has the crash-loop rollback, the autoscaler or a game server without Docker, which the plan doesn't have (the server didn't answer)",
+      {
+        text: "Whether the server still has the crash-loop rollback, the autoscaler or a game server without Docker, which the plan doesn't have (the server didn't answer)",
+        plan: "the host plan that removes the crash-loop rollback, the autoscaler or a game server without Docker",
+        when: "if the server still has it",
+      },
     ]);
     expect(said).toContain("OpsCrew couldn't look whether the server still has");
   });
 
   it("names only what the login can't see", async () => {
     const { notChecked } = await look("installed:hidden\ninstalled:read\n");
-    expect(notChecked).toEqual([expect.not.stringContaining("game server")]);
+    expect(notChecked).toHaveLength(1);
+    expect(notChecked[0]?.text).not.toContain("game server");
   });
 });

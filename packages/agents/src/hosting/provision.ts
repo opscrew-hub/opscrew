@@ -31,7 +31,7 @@ import type {
   ProvisionResult,
   ProvisionServices,
 } from "../provision/types";
-import { approvalEntry, githubClientFromToken, writePlanIfChanged } from "../shared";
+import { approvalEntry, githubClientFromToken, hasDeployment, writePlanIfChanged } from "../shared";
 import { applyHostingPlan, type SigningKeyPair, valuesDigest } from "./apply";
 import {
   hostingPlanStep,
@@ -225,6 +225,8 @@ export async function provisionHosting(
     const later: LaterPlan[] = [];
     follows(deps, later, {
       plan: "hosting plan B (the app)",
+      // An app that is set up already may need only the agent's change.
+      ...(hasDeployment(plan) ? { when: "if it needs a change" } : {}),
       why: "Plan B, the app's part, is built from the agent's first report, so it comes once plan A is applied: run the command without --plan-only.",
     });
     if (cloudflare !== undefined) {

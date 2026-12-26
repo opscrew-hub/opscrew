@@ -4,6 +4,7 @@ import path from "node:path";
 import {
   allocateNetwork,
   type LaterPlan,
+  type NotChecked,
   type ProvisionResult,
   type RunProvisionOptions,
 } from "@opscrew/agents";
@@ -467,13 +468,14 @@ describe("opscrew provision --plan-only with several servers", () => {
   it("ends with the plans that follow, from the result's data, after the hashes", async () => {
     const HOST = { plan: "the host plan for the new server", why: "It follows." };
     const RECORDS = { plan: "the records' plan", why: "It may.", when: "if the address changes" };
-    const lastLine = async (later: LaterPlan[] | undefined) => {
+    const lastLine = async (later: LaterPlan[] | undefined, notChecked?: NotChecked[]) => {
       const { ctx } = await setup(testPlan({ userSecret: false }));
       await runInfraCommand(ctx, "provision", { planOnly: true }, async () => ({
         applied: false,
         outputs: {},
         dnsRecordsPlanHash: "1".repeat(64),
         ...(later === undefined ? {} : { later }),
+        ...(notChecked === undefined ? {} : { notChecked }),
       }));
       const { output } = ctx;
       const result = resultLine(ctx, 0);
@@ -496,7 +498,18 @@ describe("opscrew provision --plan-only with several servers", () => {
     expect((await lastLine([RECORDS])).line).toBe(
       "More plans may follow after this one: the records' plan (if the address changes).",
     );
-    for (const none of [undefined, [{ why: "Something else is left." }]]) {
+    // What it couldn't look at may follow too: silence would read as "nothing more to approve".
+    const unread = await lastLine(undefined, [
+      { text: "The host plan for tuning (no answer)", plan: "the host plan for tuning" },
+    ]);
+    const when = "if there is something to change; it couldn't be checked";
+    expect(unread.line).toBe(
+      `More plans may follow after this one: the host plan for tuning (${when}).`,
+    );
+    expect(unread.result).toMatchObject({
+      morePlans: [{ plan: "the host plan for tuning", certain: false, when }],
+    });
+    for (const none of [undefined, [{ noPlan: "a fixture", why: "Something else is left." }]]) {
       const { line, result } = await lastLine(none);
       expect(line).not.toContain("More plans");
       expect(result).not.toHaveProperty("morePlans");

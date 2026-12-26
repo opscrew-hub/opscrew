@@ -38,6 +38,7 @@ import {
   renderInfra,
   renderStorage,
   rootMainFile,
+  serverResourceAddress,
   thirdPartyEdgeId,
   tunnelMode,
   usesManagedLoadBalancer,
@@ -51,7 +52,6 @@ import {
   backupsBucketOf,
   type CloudProvider,
   type DeployPlan,
-  gameServerAgentOf,
   isCloudProvider,
   isCloudTarget,
   isHostingTarget,
@@ -142,7 +142,12 @@ import { localPlanFile } from "../localhost/plan";
 import { provisionLocalhost } from "../localhost/provision";
 import { finishMove, recordSwitchedMove, requireMovable, runMove } from "../move";
 import { moveShell } from "../move/shells";
-import { isOwnSwarmPlan, requireNoOwnSwarmPin, requireNoOwnSwarmStackOnHost } from "../own/swarm";
+import {
+  isOwnSwarmPlan,
+  requireNoOwnSwarmPin,
+  requireNoOwnSwarmStackOnHost,
+  requireOwnSwarmDeploys,
+} from "../own/swarm";
 import { cloudConnectorRemoval } from "../portainer/run";
 import { appZoneDomain, requireAppZonePreviews, waitForPreviewsPack } from "../previews/app-zone";
 import {
@@ -216,6 +221,7 @@ import {
   stringOutput,
   trackedFiles,
   updateApprovedArtifact,
+  withUnmadeServers,
   writePlanIfChanged,
   writeRenderedFiles,
 } from "../shared";
@@ -262,7 +268,7 @@ import {
   withAppliedWebPorts,
 } from "../shared/provisioned-plan";
 import { privateReach, serverRemote } from "../shared/server-address";
-import { extraCloudProviders } from "../shared/servers";
+import { extraCloudProviders, extraCloudServers } from "../shared/servers";
 import { connectorFirst, type HostChangeResult, tunnelChange } from "../shared/tunnel-connections";
 import { keysFor, knownHostsName } from "../shared/wait";
 import { servesWeb } from "../shares/first-app";
@@ -451,6 +457,7 @@ import {
 } from "./own";
 import { ownDnsNote } from "./own-dns";
 import { provisionOwnSwarm } from "./own-swarm";
+import { ownSwarmRepository } from "./own-swarm-repository";
 import { keepShownHashes, shownHashFile } from "./pending-plans";
 import {
   findSavedPlan,
@@ -481,7 +488,7 @@ import {
   postgresLoginsStep,
   switchSnapshot,
 } from "./postgres-logins";
-import type { PostgresRebuildSummary } from "./postgres-rebuild";
+import type { PostgresRebuild } from "./postgres-rebuild";
 import { activatePostgres } from "./postgres-rebuild-activate";
 import { cancelPostgres } from "./postgres-rebuild-cancel";
 import { hostCheckpoint } from "./postgres-rebuild-checkpoint";
@@ -577,6 +584,8 @@ import {
 } from "./takeover";
 import type {
   LaterPlan,
+  NotChecked,
+  PlanToCome,
   ProvisionOptions,
   ProvisionResult,
   ProvisionServices,
@@ -722,6 +731,23 @@ function replacesAppServer(plan: DeployPlan, { changes }: Pick<SavedPlan, "chang
       change.type === type &&
       change.address.startsWith("module.server.") &&
       (change.action === "delete" || change.action === "replace"),
+  );
+}
+
+/**
+ * The servers OpsCrew creates that `changes` make: new, in the place of one that is gone, or in the
+ * place of one they replace. Until they are applied, none of them exists as it will be.
+ */
+function serversToMake(plan: DeployPlan, changes: SavedPlan["changes"]): ReadonlySet<string> {
+  const names = [APP_SERVER, ...extraCloudServers(plan).map(({ name }) => name)];
+  return new Set(
+    names.filter((name) => {
+      const server = serverResourceAddress(plan, name);
+      return changes.some(
+        ({ action, address }) =>
+          address === server && (action === "create" || action === "replace"),
+      );
+    }),
   );
 }
 
@@ -892,14 +918,14 @@ async function provisionFlow(
   requireCheckSettingsPlace(deps.paths, plan);
   await requireUptimeSettings(deps.paths, plan);
   const requirements = await readRequirements(deps);
-  if (isOwnSwarmPlan(plan)) {
-    return provisionOwnSwarm(deps, plan, options, requirements);
-  }
+  // What its image needs and doesn't have (another Git host, a promotion), before anything is read.
+  requireOwnSwarmDeploys(plan);
   const ownServer = plan.target.provider === "own";
   const flags = await commandFlags(root, deps.paths.environment, deps.paths.app);
   /** The command again for this environment. */
   const rerun = `${command}${flags}`;
-  if (ownServer && phase === "provision") {
+  // Back from a Swarm to Compose (#623): before anything is read or changed.
+  if (ownServer && !isOwnSwarmPlan(plan) && phase === "provision") {
     await requireNoOwnSwarmPin(deps.paths, plan, flags);
   }
   /** What pauses the environment's deploys, once it is read below. */
@@ -958,6 +984,21 @@ async function provisionFlow(
   // A run that commits stops off the environment's branch before it reaches anything.
   if (!options.planOnly || (options.approveHashes ?? []).length > 0) {
     await requireDeployCheckout(git, plan, phase);
+  }
+  // The user's own Docker Swarm (ADR 0045): the workflow only builds the image; this computer
+  // deploys it over SSH.
+  if (isOwnSwarmPlan(plan)) {
+    await requireDockerfile(deps, git, plan);
+    const noCheck = checkLeftOut(plan);
+    if (noCheck !== undefined) deps.reporter.warn(noCheck);
+    const input = { plan, git, options, phase, requirements };
+    return provisionOwnSwarm(
+      deps,
+      plan,
+      options,
+      await ownSwarmRepository(deps, input),
+      requirements,
+    );
   }
   // What the plan has on and OpsCrew does only for a repository on GitHub.
   const checkOff = checkLeftOut(plan);
@@ -1944,7 +1985,7 @@ async function provisionFlow(
     linuxGsm: hadLinuxGsm,
   };
   const asked = askApp(deps, { plan, services, admin: ownRun?.session.remote });
-  const installed = async (notChecked?: string[]): Promise<OnServer> =>
+  const installed = async (notChecked?: NotChecked[]): Promise<OnServer> =>
     hadDeployment && sharedRun === undefined
       ? leftOnServer(deps, {
           plan,
@@ -2525,9 +2566,9 @@ async function provisionFlow(
     phase,
   };
   /** The app's server as its host plans reach it, inspected now. */
-  const appServer = async (current: DeployPlan) =>
+  const appServer = async (current: DeployPlan, using = deps) =>
     sharedRun?.network ??
-    (await serverForNetwork(deps, { ...serverPlansInput, plan: current }, APP_SERVER));
+    (await serverForNetwork(using, { ...serverPlansInput, plan: current }, APP_SERVER));
   /** What the previews' host plan needs besides that server (`applyPreviewsHostPlan`). */
   const previewsInput =
     previewEnv === undefined || previewKey === undefined
@@ -2578,8 +2619,13 @@ async function provisionFlow(
   if (options.planOnly && approveHash === undefined) {
     refuseVolumeShrink(applied.plan);
     /** Why something may be left although no plan of this run waits. */
-    const unplanned: Unplanned = { later: [], notChecked: [] };
+    const unplanned: Unplanned = { later: [...(sharedResult?.later ?? [])], notChecked: [] };
     const { later, notChecked } = unplanned;
+    // From here on a step that needs a server this plan makes looks for one that isn't there, and
+    // says what follows: the one before it, when there is one, goes with everything on it.
+    const unmade = serversToMake(plan, applied.plan?.changes ?? []);
+    const ahead = withUnmadeServers(deps, unmade);
+    const appUnmade = unmade.has(APP_SERVER);
     if (orderPlanHash !== undefined) {
       follows(deps, later, {
         plan: "the plan of the app's bucket",
@@ -2597,7 +2643,7 @@ async function provisionFlow(
     // The run that applies this asks for it: no plan of its own.
     if (firstKey?.waits !== undefined) {
       deps.reporter.info(firstKey.waits);
-      later.push({ why: firstKey.waits });
+      later.push({ why: firstKey.waits, noPlan: "the run that applies this plan asks for it" });
     }
     /** The host plan of the app's server, when it has one. */
     let appHost: HostPlanOutcome | undefined;
@@ -2622,12 +2668,14 @@ async function provisionFlow(
       dnsRecordsPlanHash = before?.pendingHash;
       // While an edge is being replaced, the outputs still name the old one.
       const edge = before === undefined ? await managedDnsEdge() : undefined;
+      // Without an edge the records hold the server's address, and a server made anew gets another.
+      const moves = appUnmade && plan.dns.edge === undefined;
       if (known !== undefined && plan.dns.edge !== undefined && edge === undefined) {
         follows(deps, later, {
           plan: "the records in OpsCrew Managed DNS",
           why: `The domain's records in OpsCrew Managed DNS follow once this infrastructure plan is applied, because they point at ${edgeProvider(plan.dns.edge).displayName}'s hostname: \`opscrew provision\` then shows their plan and asks for its approval separately.`,
         });
-      } else if (known !== undefined && before === undefined) {
+      } else if (known !== undefined && before === undefined && !moves) {
         // The server exists: the records plan and its hash, for `--approve` in a script.
         dnsRecordsPlanHash = (
           await syncDnssrvRecords(deps, {
@@ -2641,7 +2689,7 @@ async function provisionFlow(
             phase,
           })
         ).pendingHash;
-      } else if (known === undefined) {
+      } else if (known === undefined || (before === undefined && moves)) {
         follows(deps, later, {
           plan: "the records in OpsCrew Managed DNS",
           why: "The domain's records in OpsCrew Managed DNS follow once this infrastructure plan is applied, because they point at the server's address: `opscrew provision` then shows their plan and asks for its approval separately.",
@@ -2661,8 +2709,9 @@ async function provisionFlow(
     /** The app's server the user owns has setup changes to apply first. */
     let appPending = false;
     const pending = (applied.plan?.changes.length ?? 0) > 0;
-    const there =
-      creating || createsServer(applied.plan?.changes ?? [], profile)
+    const there = appUnmade
+      ? { crashLoop: false, autoscale: false, linuxGsm: false }
+      : creating
         ? recorded
         : await installed(notChecked);
     if (!ownRun && pending && tunnelChange(applied.plan?.changes ?? [], "delete")) {
@@ -2734,17 +2783,9 @@ async function provisionFlow(
         why: "The host plan for the new server follows once this infrastructure plan is applied and the server answers SSH: applying it shows the host plan and asks for its approval separately.",
       });
       gameFollows();
-    } else if (applied.plan !== undefined && remakesLostServer(plan, applied.plan)) {
-      const why =
-        "What OpsCrew sets up on the new server itself (a runner, restore drills, a game's own runtime) has host plans of its own, shown once that server exists.";
-      if (setsUpNewServer(plan)) {
-        follows(deps, later, { plan: "the new server's own host plans", why });
-      } else {
-        deps.reporter.info(why);
-      }
     } else if (sharedRun === undefined) {
       // The server's runner on a server OpsCrew created: its own host plan, shown and saved.
-      appHost ??= await applyCloudRunner(deps, {
+      appHost ??= await applyCloudRunner(ahead, {
         plan,
         services,
         phase,
@@ -2757,17 +2798,20 @@ async function provisionFlow(
       const controller = { plan, services, phase, command, planOnly: true, later };
       for (const outcome of [
         await planStep(deps, unplanned, "The host plan for the game server's limits", () =>
-          applyCloudGameAgent(deps, { ...controller, hadGameAgent }),
+          applyCloudGameAgent(ahead, {
+            ...controller,
+            hadGameAgent: hadGameAgent && !appUnmade,
+          }),
         ),
         await planStep(deps, unplanned, "The crash-loop controller's host plan", () =>
-          applyCloudCrashLoop(deps, { ...controller, hadCrashLoop: there.crashLoop }),
+          applyCloudCrashLoop(ahead, { ...controller, hadCrashLoop: there.crashLoop }),
         ),
         await planStep(deps, unplanned, "The host plan for the server's certificate", () =>
-          originCertificateStep(deps, {
+          originCertificateStep(ahead, {
             plan,
             zone: edgeZone,
             before: edgeBefore,
-            server: () => appServer(plan),
+            server: () => appServer(plan, ahead),
             command,
             phase,
             planOnly: true,
@@ -2777,7 +2821,7 @@ async function provisionFlow(
       ]) {
         if (outcome !== undefined) cloudPlans.push(outcome);
       }
-      linuxGsmHost = await applyCloudLinuxGsm(deps, {
+      linuxGsmHost = await applyCloudLinuxGsm(ahead, {
         plan,
         services,
         phase,
@@ -2819,7 +2863,7 @@ async function provisionFlow(
       }
     }
     // The Cloudflare uptime Worker's plan, shown with its hash (applied at the check's step).
-    const uptimePlans = await provisionUptime(deps, uptime, {
+    const uptimePlans = await provisionUptime(ahead, uptime, {
       command,
       phase,
       planOnly: true,
@@ -2835,16 +2879,30 @@ async function provisionFlow(
       planOnly: true,
       repository: machineRepository,
     });
+    const poolRecorded = (await readPoolRecord(deps.paths)) !== undefined;
+    const poolUnread: NotChecked[] = [];
     const poolApproval =
-      hadDeployment || (await readPoolRecord(deps.paths)) !== undefined
-        ? await previewCreatedServers(deps, { ...leftPoolRemoval(plan), notChecked, asked })
+      hadDeployment || poolRecorded
+        ? await previewCreatedServers(deps, {
+            ...leftPoolRemoval(plan),
+            notChecked: poolUnread,
+            asked,
+          })
         : undefined;
+    notChecked.push(
+      ...poolUnread.map(
+        (unread): NotChecked =>
+          appUnmade && !poolRecorded
+            ? { text: unread.text, noPlan: "the new server can't tell of a pool either" }
+            : unread,
+      ),
+    );
     // The app's servers' own host plans (feature 018), then the storage server's (feature 076),
     // then the monitoring's (feature 020), shown and saved in apply order where the servers exist.
     const serverPlans = [
       ...(applied.serverFirewallPlans ?? []),
       ...cloudPlans,
-      ...(await serverHostPlans(deps, {
+      ...(await serverHostPlans(ahead, {
         ...serverPlansInput,
         plan,
         appPending,
@@ -2853,7 +2911,7 @@ async function provisionFlow(
       })),
     ];
     if (storageServerOf(plan) !== undefined) {
-      const storagePlanOnly = await storageServerHostPlans(deps, plan, {
+      const storagePlanOnly = await storageServerHostPlans(ahead, plan, {
         ...serverPlansInput,
         outputs: await currentOutputs(applied, engine, dir, engineEnv),
         planOnly: true,
@@ -2862,15 +2920,23 @@ async function provisionFlow(
       serverPlans.push(...storagePlanOnly.outcomes);
     }
     serverPlans.push(
-      ...(await monitoringHostPlans(deps, plan, { ...serverPlansInput, planOnly: true, later })),
+      ...(await monitoringHostPlans(ahead, plan, {
+        ...serverPlansInput,
+        planOnly: true,
+        later,
+      })),
     );
+    if (ownRun !== undefined && portainerWaitsForNetwork(plan, ownRun.facts)) {
+      follows(deps, later, portainerOnNetwork(command));
+    }
     // What a run that applies plans once the infrastructure is there and the servers answer.
     const after = await planAfterInfrastructure(
-      deps,
+      ahead,
       {
         plan,
         pending,
-        serverPending: appPending,
+        serverPending: appPending || appUnmade,
+        unmade,
         creating,
         servers: serverPlansInput,
         edge: {
@@ -2891,7 +2957,7 @@ async function provisionFlow(
           : {
               previews: {
                 input: previewsInput,
-                server: () => appServer(plan),
+                server: () => appServer(plan, ahead),
                 certificatePending:
                   shared?.main !== undefined &&
                   bringsOriginTls(shared.main.plan, ctx.originTls?.hostnames ?? []),
@@ -3438,9 +3504,7 @@ async function provisionFlow(
     );
   }
   if (ownRun !== undefined && portainerWaitsForNetwork(plan, ownRun.facts)) {
-    deps.reporter.info(
-      `Portainer's web UI goes on your server's private address at the next \`${command}\`: this run sets up the private network, and Docker can publish only on an address the server has.`,
-    );
+    deps.reporter.info(portainerOnNetwork(command).why);
   }
   if (serverPlans.some((outcome) => outcome.approval !== undefined)) {
     for (const outcome of serverPlans) {
@@ -4565,7 +4629,7 @@ async function loginsFirst(
         outputs: {},
         postgresRebuildPlanHash: rebuild.hash,
         postgresRebuildSummary: rebuild.summary,
-        ...(options.planOnly === true ? { later: afterRebuild(deps, rebuild.summary.phase) } : {}),
+        ...(options.planOnly === true ? { later: afterRebuild(deps, rebuild) } : {}),
         ...(rebuild.preparedChecksum === undefined
           ? {}
           : { postgresRebuildArchive: rebuild.preparedChecksum }),
@@ -4605,12 +4669,18 @@ async function loginsFirst(
   };
 }
 
-/** With `--plan-only`: what follows the PostgreSQL plan of `phase`, which goes before every other. */
+/** With `--plan-only`: what follows this PostgreSQL plan, which goes before every other. */
 function afterRebuild(
   deps: Pick<PhaseDeps, "reporter">,
-  phase: PostgresRebuildSummary["phase"],
+  { summary: { phase }, resumes }: Pick<PostgresRebuild, "summary" | "resumes">,
 ): LaterPlan[] {
   const later: LaterPlan[] = [];
+  if (resumes === true) {
+    follows(deps, later, {
+      plan: "the plan that lets the deploys go on",
+      why: "The cancellation has a second plan, which clears the deployment pause. It follows once the original release files are merged: the same command shows it then and asks for its approval separately.",
+    });
+  }
   if (phase === "rehearsal") {
     follows(deps, later, {
       plan: "the plan that stages the PostgreSQL release",
@@ -4672,7 +4742,12 @@ export async function runPhaseFlow(
         ...(logins.switchHash === undefined ? {} : { postgresLoginsPlanHash: logins.switchHash }),
         ...(logins.waits === undefined
           ? {}
-          : { later: [...(result.later ?? []), { why: logins.waits }] }),
+          : {
+              later: [
+                ...(result.later ?? []),
+                { plan: "the switch to separate PostgreSQL logins", why: logins.waits },
+              ],
+            }),
       };
       if (options.planOnly === true) await keepShownHashes(deps.paths, whole);
       return whole;
@@ -5198,16 +5273,11 @@ export function unfinished(plan: DeployPlan, phase: ProvisionPhase): LaterPlan[]
   return notes;
 }
 
-/** True when a server OpsCrew created gets a host plan of its own besides its first boot. */
-function setsUpNewServer(plan: DeployPlan): boolean {
-  return (
-    plan.environment?.runner === "server" ||
-    plan.snapshots?.drills?.schedule !== undefined ||
-    linuxGsmOf(plan) !== undefined ||
-    gameServerAgentOf(plan) !== undefined ||
-    plan.scaling?.crashLoopRollback !== undefined
-  );
-}
+/** The host plan of the next run once the server has its private address. */
+const portainerOnNetwork = (command: string): PlanToCome => ({
+  plan: "the host plan that puts Portainer's web UI on your server's private address",
+  why: `Portainer's web UI goes on your server's private address at the next \`${command}\`: this run sets up the private network, and Docker can publish only on an address the server has.`,
+});
 
 /** What approving each host plan of `outcomes` needs typed, by the plan's hash. */
 function typedNamesOf(outcomes: readonly (HostPlanOutcome | undefined)[]) {

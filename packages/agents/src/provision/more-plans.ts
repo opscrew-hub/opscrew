@@ -1,8 +1,8 @@
 /** What a `--plan-only` run says follows the plans it shows, from the result's data alone. */
 import { listText } from "@opscrew/core";
-import type { LaterPlan, ProvisionResult } from "./types";
+import type { LaterPlan, NotChecked, ProvisionResult } from "./types";
 
-/** A plan that can only be made once the plans of this run are applied. */
+/** A plan that a later run shows: it waits for this run's, or OpsCrew could not look now. */
 export interface FollowingPlan {
   /** What it plans, for example `the host plan for the new server`. */
   plan: string;
@@ -16,14 +16,27 @@ export function laterTexts(later: readonly LaterPlan[] | undefined): string[] {
   return (later ?? []).map(({ why }) => why);
 }
 
-/** Every plan that follows this run's, each once: the result's own and a mail server's. */
-export function followingPlans(
-  result: Pick<ProvisionResult, "later" | "mailServer">,
-): FollowingPlan[] {
+/** What each item of `notChecked` says, in order. */
+export function notCheckedTexts(notChecked: readonly NotChecked[] | undefined): string[] {
+  return (notChecked ?? []).map(({ text }) => text);
+}
+
+/** The fields of a run's result that say which plans may still come. */
+export type MorePlansFields = Pick<ProvisionResult, "later" | "mailServer" | "notChecked">;
+
+/**
+ * Every plan that follows this run's, each once: the result's own, a mail server's, and those it
+ * could not look at, which may follow.
+ */
+export function followingPlans(result: MorePlansFields): FollowingPlan[] {
   const plans = new Map<string, FollowingPlan>();
   for (const { plan, when } of [...(result.later ?? []), ...(result.mailServer?.later ?? [])]) {
     if (plan === undefined || plans.get(plan)?.certain === true) continue;
     plans.set(plan, when === undefined ? { plan, certain: true } : { plan, certain: false, when });
+  }
+  for (const { plan, when = "if there is something to change" } of result.notChecked ?? []) {
+    if (plan === undefined || plans.has(plan)) continue;
+    plans.set(plan, { plan, certain: false, when: `${when}; it couldn't be checked` });
   }
   return [...plans.values()];
 }
