@@ -13,7 +13,7 @@ import type {
   GitPlatformSetSecretResult,
   ProviderRedactor,
 } from "@opscrew/contracts";
-import { OpsCrewError, Redactor } from "@opscrew/core";
+import { OpsCrewError, Redactor, tokenRefused } from "@opscrew/core";
 import { z } from "zod";
 
 const UserSchema = z.looseObject({ username: z.string().min(1) });
@@ -226,7 +226,7 @@ export class GitLabClient implements GitPlatformClient {
         : `HTTP ${response.status}`,
     );
     if (response.status === 401 || response.status === 403) {
-      throw new OpsCrewError("CREDENTIALS_INVALID", `GitLab refused to ${what}: ${detail}.`, {
+      throw tokenRefused(response.status, `GitLab refused to ${what}: ${detail}.`, {
         hint: "Check GITLAB_TOKEN (needs api scope, or create_runner for self-hosted runners) and your project role (Maintainer or Owner).",
       });
     }

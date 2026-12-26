@@ -12,16 +12,19 @@ import {
 } from "@opscrew/core";
 import { refusedBeforeChange } from "../previews/host";
 import { readOwnServerRecord } from "../shared/own-server";
-import type { FactsReference, OwnShares, SharesReference } from "../shared/server-record";
+import type {
+  FactsReference,
+  OwnShares,
+  ServerRecordPaths,
+  SharesReference,
+} from "../shared/server-record";
 
 /**
  * The reference this app keeps to the first app (`own.shares`): its folder or the server's facts;
  * `undefined` when the app is not a second app on another app's server. A damaged
  * `.opscrew/server.json` stops with `ARTIFACT_INVALID`.
  */
-export async function readShares(
-  paths: Pick<ProjectPaths, "stateDir">,
-): Promise<OwnShares | undefined> {
+export async function readShares(paths: ServerRecordPaths): Promise<OwnShares | undefined> {
   return (await readOwnServerRecord(paths))?.shares;
 }
 

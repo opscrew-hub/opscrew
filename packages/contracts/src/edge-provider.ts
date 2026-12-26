@@ -143,6 +143,13 @@ export interface EdgeRootInput {
    * before this field existed.
    */
   wordpressXmlrpc?: boolean;
+  /**
+   * `root` when the probe rule blocks its paths only at the start of the request's path (the plan's
+   * `security.probeRule`), for an app whose own paths hold a probe's name below the root. Never set
+   * with `wordpress`. An edge whose rule matches only there already ignores it. Absent: the rule
+   * matches as it did before this field existed, and the root contribution is the same.
+   */
+  probeRule?: "root";
   ipv4Expr: string;
   ipv6Expr: string;
   hasDomainVar: boolean;

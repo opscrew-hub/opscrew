@@ -5,6 +5,7 @@ import type { CheckResult, FetchLike, RemoteExec } from "@opscrew/contracts";
 import {
   isUserFacingError,
   OpsCrewError,
+  projectHomeFolderId,
   readTextIfExists,
   replaceNames,
   toPosixRelative,
@@ -609,7 +610,7 @@ async function verify(deps: PhaseDeps, options: RunVerifyOptions): Promise<Verif
     ? renderPortainerRunbook(current, {
         opscrewVersion: deps.version,
         github: repo,
-        projectId: paths.projectId,
+        projectId: projectHomeFolderId(paths) ?? paths.projectId,
         environments,
         flag,
       })
@@ -619,7 +620,7 @@ async function verify(deps: PhaseDeps, options: RunVerifyOptions): Promise<Verif
         environments,
         builderBranch: await builderBranch(paths, current),
         deploySshPublicKey: (await readTextIfExists(paths.files.deployKeyPub))?.trim() ?? "",
-        projectId: paths.projectId,
+        projectId: projectHomeFolderId(paths) ?? paths.projectId,
         ...(shown !== undefined ? { serverIpv4: shown.ipv4 } : {}),
         ...(shown?.ipv6 !== undefined ? { serverIpv6: shown.ipv6 } : {}),
         ...(sshPort !== undefined ? { sshPort } : {}),

@@ -95,6 +95,10 @@ where you can see it, for example in
 [your app's production stack on your own computer](localhost.md).
 Fix the cause and push again.
 
+When the lines show that the app was only slow, for example still migrating its database, give new
+versions more time with `deploy.healthTimeoutSeconds` (see
+[An app that starts slowly](zero-downtime.md#an-app-that-starts-slowly)).
+
 ### On a small server, or with SQLite
 
 There the old version stops before the new one starts (`deploy.strategy: recreate`), so when the
@@ -107,7 +111,8 @@ migration the release command already ran stays applied; see
 For an [app without a web process](apps-without-web.md) (`app.healthCheck` instead of `app.port`),
 deploys always use `deploy.strategy: recreate`. With `kind: process`, the deploy fails if the
 container exits or restarts within 30 seconds of starting; with `kind: command`, it fails if
-Docker does not report `healthy` within `startPeriodSeconds` + 90 seconds (150 by default; see
+Docker does not report `healthy` within `startPeriodSeconds` (or `deploy.healthTimeoutSeconds`, when
+that is longer) + 90 seconds (150 by default; see
 [Choosing a health check](apps-without-web.md#choosing-a-health-check)) or if the container restarts during the
 30-second stability window. In both cases OpsCrew saves the failed container's last 500 lines for
 `npx opscrew logs --failed` and automatically rolls back to the previous image.

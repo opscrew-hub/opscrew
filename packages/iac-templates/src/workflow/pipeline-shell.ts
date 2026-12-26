@@ -1,6 +1,12 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are shell syntax, not JavaScript templates.
 import { CLOSED_FILE, NOT_DEPLOYED_REASONS } from "@opscrew/core";
-import { APP_SERVER, type DeployPlan, servicesOn, snapshotOffsiteOf } from "@opscrew/plan-schema";
+import {
+  APP_SERVER,
+  type DeployPlan,
+  linuxGsmOf,
+  servicesOn,
+  snapshotOffsiteOf,
+} from "@opscrew/plan-schema";
 import { initStepsFor } from "../catalog";
 import {
   additionsPath,
@@ -21,7 +27,12 @@ import { runtimeDir } from "../runtime-dir";
 import { tunnelMode } from "../tunnel";
 import { composeTakeOver } from "./crypt-unlock";
 import { COMMIT_LABEL, pipelineDeployedLines, sayNotDeployed, saysDeployed } from "./deployed-line";
-import { gameAgentConnectionLines, gameAgentUploadLines, gameAgentVariables } from "./game-agent";
+import {
+  gameAgentConnectionLines,
+  gameAgentUploadLines,
+  gameAgentVariables,
+  nativeGameAgentLines,
+} from "./game-agent";
 import { gameReleaseLines } from "./game-release";
 import { linuxGsmCheckScript } from "./linuxgsm";
 import {
@@ -185,7 +196,7 @@ function gameAgentLines(
   dir: string,
   on: (cmd: string) => string,
 ): { check: string[]; write: string[] } {
-  const [url, token] = gameAgentVariables(plan);
+  const [url, token] = linuxGsmOf(plan) === undefined ? gameAgentVariables(plan) : [];
   if (url === undefined) return { check: [], write: [] };
   const write = (read: { url: string; token: string }) =>
     gameAgentUploadLines(plan, dir, on, read).map((line) => line.trim());
@@ -341,7 +352,10 @@ export interface ServerStepsOptions {
 
 /** The deploy's and the rollback's steps on the server ({@link serverSteps}). */
 export interface ServerSteps {
-  /** Check the existing native game without handling an application image. */
+  /**
+   * Checks the existing native game without handling an application image, once its agent, when the
+   * plan has one, got its credentials.
+   */
   checkLinuxGsm(before?: string[]): string[];
   /** Whether the deploy writes the origin certificate (configured, and not behind a tunnel). */
   originTls: boolean;
@@ -493,11 +507,13 @@ export function serverSteps(
       const sh = onServer ? "sh" : 'ssh $SSH_OPTS "deploy@$DEPLOY_HOST" sh';
       // One entry: some platforms run each as a script of its own.
       const release = gameReleaseLines(plan, onTarget);
+      const native = nativeGameAgentLines(plan, onTarget, readVar);
       return [
-        ...connect(before),
+        ...connect([...before, ...native.take]),
         ...(onServer ? [] : [HOST_GUARDS, 'safe_word DEPLOY_HOST "$DEPLOY_HOST"']),
         ...(supporting ? [...pauseCheckLines, ...upload, ...envWriteLines] : []),
         ...(release.length > 0 ? [release.join("\n")] : []),
+        ...native.deliver,
         [
           `${sh} -s <<'OPSCREW_NATIVE'`,
           ...linuxGsmCheckScript(plan, supporting),

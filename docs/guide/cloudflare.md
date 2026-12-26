@@ -24,8 +24,15 @@ number of apps:
   [`security.wordpressXmlrpc: true`](php-runtimes.md#xmlrpcphp). Its ref is
   `opscrew-block-probes-wordpress-xmlrpc`. It lists those sites' hostnames and blocks `/.env`,
   `/.git` and `/phpmyadmin`, leaving `/xmlrpc.php` open as well, for Jetpack and the WordPress
-  mobile apps. A hostname is in one of the three probe rules, never two; turning the setting on or
-  off moves the site's hostnames from one rule to the other on the next `npx opscrew provision`.
+  mobile apps.
+- **"OpsCrew: block probes for secrets and admin panels (at the start of the path only)"**, in the
+  same place, only once the zone has an app with [`security.probeRule: root`](declared-app.md#security).
+  Its ref is `opscrew-block-probes-root`. It lists those apps' hostnames and blocks the common
+  rule's six paths only at the start of the path. It also blocks them in a path a server may read
+  as one of them, such as `//.env` or `/a//../.env`.
+
+  A hostname is in one of the four probe rules, never two; turning a setting on or off moves the
+  app's hostnames from one rule to the other on the next `npx opscrew provision`.
 - **"OpsCrew: verify the origin certificate (Full (strict) TLS)"**, in **Rules → Configuration
   Rules**. Cloudflare checks your server's certificate when it connects to it. Apps served through
   a [Cloudflare Tunnel](https://www.cloudflare.com/products/tunnel/), and apps in your own [Portainer](https://www.portainer.io/), do not need it.
@@ -40,7 +47,10 @@ Each rule lists the hostnames of every OpsCrew app in the zone. Each app adds on
 hostnames, remembers them in `.opscrew/cloudflare.json` on your computer, and later removes only
 those. So the zone uses one rule slot for each of OpsCrew's rules, whether it has one OpsCrew app or
 twenty. A zone with WordPress sites uses one more WAF custom-rule slot, for the second probe rule, and
-another once one of them leaves `xmlrpc.php` open, for the third.
+another once one of them leaves `xmlrpc.php` open, for the third. Apps with
+`security.probeRule: root` use one more, whatever their number. Cloudflare's Free plan has five WAF
+custom-rule slots in a zone; the Cloudflare plan says when an app needs one more, and provision stops
+before any change when none is left.
 
 **Your own rules are never touched.** OpsCrew does not change, reorder or delete any rule it did not
 create. It adds its rule after the rules already in the zone, and it creates a zone's rules of a

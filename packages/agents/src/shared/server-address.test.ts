@@ -14,6 +14,7 @@ import {
   createTestPhaseDeps,
   freshFacts,
   HOST_KEY,
+  placeholderKey,
   ScriptedRunner,
   testKeyMaker,
   testPlan,
@@ -752,6 +753,11 @@ async function splitWorld(
   const prefix = network.range.split(".").slice(0, 3).join(".");
   const runner = new ScriptedRunner();
   const deps = await createTestPhaseDeps({ runner });
+  deps.env.HOME = join(deps.paths.root, "home");
+  // Both logins' key files, which a shell looks for before it connects.
+  await placeholderKey(deps.env.HOME);
+  await mkdir(deps.paths.projectHomeDir, { recursive: true });
+  await writeFile(deps.paths.files.deployKey, "a placeholder for the deploy key\n");
   await updateServerAddresses(deps.paths, () => ({
     schemaVersion: 1,
     deployment: { ipv4: IPV4 },
@@ -815,9 +821,7 @@ describe("serverAddress and serverRemote for each of the app's servers", () => {
 
   it("converts a server's PuTTY key file for its login (099)", async () => {
     const { plan, deps, runner } = await splitWorld({ data: "own" });
-    deps.env.HOME = join(deps.paths.root, "home");
-    await mkdir(join(deps.env.HOME, ".ssh"), { recursive: true });
-    await writeFile(join(deps.env.HOME, ".ssh", "id_ed25519"), fakePpk().text);
+    await writeFile(join(deps.paths.root, "home", ".ssh", "id_ed25519"), fakePpk().text);
     await (await serverRemote(deps, plan, "data")).run("true");
     expect(lastLogin(runner).key).toContain(join(deps.paths.homeDir, "tmp-keys"));
   });

@@ -32,6 +32,7 @@ import {
   hasSupportingServices,
   hasWorkerDbEnv,
   nativeRconVariable,
+  oldCompanionText,
   processServices,
   RELEASE_DB_ENV,
   ROTATE_APPROVAL_FILE,
@@ -461,6 +462,14 @@ async function requireReadyServers(
           `A deploy, a rollback, a restore or a snapshot is running on ${host.words}, which holds the app's start lock.`,
           `Wait until it has finished, then run \`${again}\` again.`,
         );
+      case "companion": {
+        const [service = "", companion = "", folder = ""] = rest;
+        const { problem, wayOut } = oldCompanionText(plan, { service, companion, folder });
+        throw refuse(
+          `On ${host.words}, ${problem}, so OpsCrew does not start ${companion} again with a new value.`,
+          `${wayOut}. Then run \`${again}\` again.`,
+        );
+      }
       case "missing":
         throw refuse(
           `${upperFirst(host.words)} has no ${what} in the app's folder (each deploy writes it), so OpsCrew can't change it there.`,

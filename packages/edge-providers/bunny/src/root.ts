@@ -78,6 +78,7 @@ export function renderBunnyRoot(input: EdgeRootInput): EdgeRootContribution {
   }
   // Only a WordPress site's rule has the variant that leaves xmlrpc.php open (T8315).
   const xmlrpc = input.wordpress === true && input.wordpressXmlrpc === true;
+  const probeRoot = input.probeRule === "root" && input.wordpress !== true;
   const variables: EdgeVariableSpec[] = [
     ...(input.hasDomainVar
       ? []
@@ -117,6 +118,15 @@ export function renderBunnyRoot(input: EdgeRootInput): EdgeRootContribution {
             type: "bool",
             description:
               "The WordPress site's /xmlrpc.php stays open in the probe rule too, for Jetpack and the WordPress mobile apps.",
+          },
+        ]
+      : []),
+    ...(probeRoot
+      ? [
+          {
+            name: "bunny_probe_root",
+            type: "bool",
+            description: "The probe rule blocks its paths only at the start of the request's path.",
           },
         ]
       : []),
@@ -166,6 +176,7 @@ export function renderBunnyRoot(input: EdgeRootInput): EdgeRootContribution {
       ? ([["wordpress", "var.bunny_wordpress"]] as [string, string][])
       : []),
     ...(xmlrpc ? ([["wordpress_xmlrpc", "var.bunny_wordpress_xmlrpc"]] as [string, string][]) : []),
+    ...(probeRoot ? ([["probe_root", "var.bunny_probe_root"]] as [string, string][]) : []),
     ["manage_dns", input.manageDns ? "true" : "false"],
     ...(input.manageDns
       ? ([
@@ -217,6 +228,7 @@ export function renderBunnyRoot(input: EdgeRootInput): EdgeRootContribution {
       bunny_waf_custom_rules: input.wafCustomRules,
       ...(input.wordpress === true ? { bunny_wordpress: true } : {}),
       ...(xmlrpc ? { bunny_wordpress_xmlrpc: true } : {}),
+      ...(probeRoot ? { bunny_probe_root: true } : {}),
       ...(input.manageDns
         ? {
             bunny_dns_zone_id: input.dnsZoneId,

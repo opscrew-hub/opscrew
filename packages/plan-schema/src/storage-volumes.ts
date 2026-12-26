@@ -27,6 +27,10 @@ export const StorageVolumeNameSchema = z
       'names "sqlite" and "files" are reserved for storage.sqlite and storage.files; choose another volume name',
   });
 
+/** How a snapshot copies a volume's folder (`storage.volumes[].snapshot`, #617). */
+export const STORAGE_VOLUME_SNAPSHOTS = ["live", "stopped", "none"] as const;
+export type StorageVolumeSnapshot = (typeof STORAGE_VOLUME_SNAPSHOTS)[number];
+
 /**
  * One named persistent storage volume (`storage.volumes[]`, FR-6901).
  */
@@ -47,6 +51,12 @@ export const StorageVolumeSchema = z
       .optional()
       .describe(
         "Short plain-text description of what the volume stores (for plans, status and snapshots).",
+      ),
+    snapshot: z
+      .enum(STORAGE_VOLUME_SNAPSHOTS)
+      .optional()
+      .describe(
+        'How a snapshot copies the folder. "live" (the default): while the app runs. "stopped": the app and every companion that mounts it stop for the copy and start again, as a database\'s files need; the app isn\'t reachable meanwhile. "none": never copied, so a restore leaves it as it is and a restore drill starts with an empty one.',
       ),
   })
   .superRefine((entry, ctx) => {
@@ -143,6 +153,21 @@ export function storageVolumesOf(plan: {
   readonly storage?: { readonly volumes?: readonly StorageVolume[] | undefined } | undefined;
 }): readonly StorageVolume[] {
   return plan.storage?.volumes ?? [];
+}
+
+/** How a snapshot copies `volume`'s folder: its `snapshot`, or `live`. */
+export function storageVolumeSnapshotOf(volume: {
+  readonly snapshot?: StorageVolumeSnapshot | undefined;
+}): StorageVolumeSnapshot {
+  return volume.snapshot ?? "live";
+}
+
+/** The plan's volumes that a snapshot copies in the way `how`, in the plan's order. */
+export function storageVolumesCopied(
+  plan: Parameters<typeof storageVolumesOf>[0],
+  how: StorageVolumeSnapshot,
+): readonly StorageVolume[] {
+  return storageVolumesOf(plan).filter((volume) => storageVolumeSnapshotOf(volume) === how);
 }
 
 /**

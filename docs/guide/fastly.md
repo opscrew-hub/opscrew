@@ -94,6 +94,8 @@ Like Cloudflare, Fastly gives OpsCrew both layers of origin protection:
   folder. With
   [`security.wordpressXmlrpc: true`](php-runtimes.md#xmlrpcphp) it leaves that site's
   `xmlrpc.php` open as well, for Jetpack and the WordPress mobile apps.
+  The rule matches only at the start of the path for every app but a WordPress site, so
+  [`security.probeRule: root`](declared-app.md#security) changes nothing here.
 
 ## Moving to another server
 

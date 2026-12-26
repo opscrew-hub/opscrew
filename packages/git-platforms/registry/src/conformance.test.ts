@@ -1,4 +1,5 @@
 import { GIT_PLATFORM_CONTRACT_VERSION } from "@opscrew/contracts";
+import { isForbidden } from "@opscrew/core";
 import { fakeFetch, fakeSecret } from "@opscrew/core/testing";
 import { DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
@@ -73,6 +74,32 @@ describe("@opscrew/git-platforms registry conformance", () => {
       ["git@bitbucket.org:acme/shop.git", "bitbucket"],
     ] as const) {
       expect(detectGitPlatform(url)?.platform.id, url).toBe(id);
+    }
+  });
+
+  it("tells a token that may not look at a secret (403) from a wrong one (401) on every platform", async () => {
+    for (const platform of GIT_PLATFORMS) {
+      const owner = platform.id === "azure-devops" ? "acme/Shop" : "acme";
+      const environment =
+        platform.id === "bitbucket" ? { environment: "opscrew-production" } : undefined;
+      const options = platform.id === "azure-devops" ? { environment: "production" } : environment;
+      const remote = {
+        host: platform.defaultHost,
+        owner,
+        repo: "shop",
+        fullPath: `${owner}/shop`,
+      };
+      for (const status of [401, 403]) {
+        const { client } = platform.createConnector({
+          token: "the-token",
+          host: platform.defaultHost,
+          remote,
+          fetch: async () => new Response(JSON.stringify({ message: "no" }), { status }),
+        });
+        const error = await client?.secretExists(remote, "OPSCREW_HOST", options).catch((e) => e);
+        expect(error, `${platform.id} ${status}`).toMatchObject({ code: "CREDENTIALS_INVALID" });
+        expect(isForbidden(error), `${platform.id} ${status}`).toBe(status === 403);
+      }
     }
   });
 

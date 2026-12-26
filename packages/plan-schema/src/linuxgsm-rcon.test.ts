@@ -9,6 +9,7 @@ import {
   linuxGsmPortSpecs,
   linuxGsmRconGame,
   linuxGsmRconPort,
+  linuxGsmRconReachable,
   linuxGsmRconRefusal,
   linuxGsmRconToken,
   linuxGsmRconTransport,
@@ -145,6 +146,18 @@ describe("LINUXGSM_RCON_GAMES", () => {
       expect(game?.token ?? game?.keepPassword, script).toBe(true);
       expect(LINUXGSM_RCON_PROTOCOLS).toContain(game?.protocol);
     }
+  });
+
+  it("knows a game that takes its password on the public port as well (#637)", () => {
+    const also = entries.flatMap(([script, game]) => (game.alsoPublic ? [script] : []));
+    expect(also).toEqual(["cod4server"]);
+    // The agent still uses the private TCP port.
+    expect(linuxGsmRconGame("cod4server")).toMatchObject({ port: "game", protocol: "source" });
+    for (const [script, game] of entries) {
+      const reachable = game.port === "public" || script === "cod4server";
+      expect(linuxGsmRconReachable(game), script).toBe(reachable);
+    }
+    expect(linuxGsmRconReachable(undefined)).toBe(false);
   });
 
   it("names its transport, and only its own scripts", () => {

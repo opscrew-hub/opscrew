@@ -402,4 +402,24 @@ describe("bare-metal LinuxGSM drift (feature 082, #398)", () => {
       "The server's firewall (ufw) doesn't allow the game's public ports 2466/udp and 2467/udp, so players can't connect there.",
     ]);
   });
+
+  it("reports drift when the Bedrock public-IP helper is missing or changed (#651)", () => {
+    const base = ownPlan({ domain: null, postgres: false });
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      app: { ...base.app, name: "bedrock", publicPorts: [{ port: 19132, protocol: "udp" }] },
+      deploy: { ...base.deploy, strategy: "recreate" },
+      gameServer: {
+        runtime: "linuxgsm",
+        linuxgsm: { serverScript: "mcbserver" },
+        agent: { enabled: false, console: "linuxgsm", allowedActions: ["status"] },
+      },
+      observability: { check: { enabled: false } },
+    });
+    const current = healthy(plan);
+    const diffs = linuxGsmDifferences(plan, current);
+    expect(diffs.map((d) => d.detail)).toContain(
+      "The Bedrock public-IP helper /usr/local/libexec/opscrew-linuxgsm-public-ip-bedrock is missing, changed, or not root's with mode 755.",
+    );
+  });
 });

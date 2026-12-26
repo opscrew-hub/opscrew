@@ -1414,9 +1414,10 @@ describe("the bounds and the script", () => {
     for (const script of Object.keys(LINUXGSM_RCON_GAMES)) {
       const text = gameAgentApprovalNote(planOf(script, { rcon: RCON_PORT(script) })) ?? "";
       const isPublic = publicOnes.includes(script);
-      expect(text.includes("from anywhere on the internet"), script).toBe(isPublic);
+      const reachable = isPublic || script === "cod4server";
+      expect(text.includes("from anywhere on the internet"), script).toBe(reachable);
       expect(text.includes("the firewall is what keeps it private"), script).toBe(
-        !isPublic && gameOf(script).writes.every((write) => write.address === undefined),
+        !reachable && gameOf(script).writes.every((write) => write.address === undefined),
       );
       if (!isPublic || script === "sfserver") continue;
       expect(text, script).toContain(
@@ -1428,6 +1429,13 @@ describe("the bounds and the script", () => {
     }
     const note = (script: string) =>
       gameAgentApprovalNote(planOf(script, { rcon: RCON_PORT(script) })) ?? "";
+    // CoD4x: the agent's port is TCP, and the password works over UDP on the players' port (#637).
+    expect(note("cod4server")).toContain("source over TCP on port 27015");
+    expect(note("cod4server")).toContain(
+      "the game takes the same password over UDP on its own public port, 27015/UDP, which players reach from the internet, so no firewall rule can keep the console private",
+    );
+    expect(note("cod4server")).toContain("readable in each command");
+    expect(boundsOf(planOf("cod4server", { rcon: 27015 }))).not.toContain("alsoPublic");
     expect(note("csserver")).toContain("logaddress or logaddress_add");
     expect(note("csserver")).toContain("a plugin, the mod's own files");
     expect(note("csserver")).toContain("more than 32 configs, or one over 1 MiB");

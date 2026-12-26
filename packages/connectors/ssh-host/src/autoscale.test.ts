@@ -130,6 +130,8 @@ interface CopyFixtureState {
   memoryPercent: number | null;
   unreachable?: boolean;
   healthy?: boolean;
+  /** It answers its health check once the controller slept this long. */
+  healthyAfterSec?: number;
   /** How its copy command ends for a start and a stop: 75 while something else is at work there. */
   exitCode?: number;
 }
@@ -261,11 +263,15 @@ exit ${startExit}
   // Fake date, which a later run can move.
   const clock = join(root, "clock");
   writeFileSync(clock, `${nowIso} ${nowSec}\n`, "utf8");
+  const slept = join(root, "slept");
+  const atStart = join(root, "state-at-start.json");
+  writeFileSync(slept, "0\n", "utf8");
   writeShim(
     binDir,
     "date",
     `case "$*" in
   "-u +%Y-%m-%dT%H:%M:%SZ %s") cat '${toPosixPath(clock)}' ;;
+  +%s) echo $(( $(cut -d ' ' -f 2 '${toPosixPath(clock)}') + $(cat '${toPosixPath(slept)}') )) ;;
   *) exec /usr/bin/date "$@" ;;
 esac`,
   );
@@ -275,6 +281,7 @@ esac`,
     binDir,
     "sleep",
     `printf 'sleep:%s\\n' "$1" >> '${toPosixPath(eventsLog)}'
+echo $(( $(cat '${toPosixPath(slept)}') + $1 )) > '${toPosixPath(slept)}'
 exit 0`,
   );
 
@@ -296,7 +303,7 @@ exit 0`,
   const curlCases = Object.entries(copiesMap)
     .map(
       ([addr, state]) =>
-        `  *://${addr}:*) printf 'curl:%s\\n' "$url" >> '${toPosixPath(eventsLog)}'; exit ${state.healthy === false ? 22 : 0} ;;`,
+        `  *://${addr}:*) printf 'curl:%s\\n' "$url" >> '${toPosixPath(eventsLog)}'; ${state.healthyAfterSec === undefined ? "" : `[ "$(cat '${toPosixPath(slept)}')" -ge ${state.healthyAfterSec} ] || exit 22; `}exit ${state.healthy === false ? 22 : 0} ;;`,
     )
     .join("\n");
   writeShim(
@@ -324,6 +331,7 @@ esac`,
       });
       return `  deploy@${addr})
     printf 'ssh:%s:%s\\n' "$target" "$cmd" >> '${toPosixPath(eventsLog)}'
+    case "$cmd" in start*) cp '${toPosixPath(join(ctrlDir, "autoscale.state.json"))}' '${toPosixPath(atStart)}' ;; esac
     case "$cmd" in
       status) printf '%s\\n' '${statusJson}' ;;
       stats) printf '%s\\n' '${statsJson}' ;;
@@ -413,8 +421,15 @@ esac`,
     OPSCREW_NODE_IMAGE: desired.nodeImage,
   };
 
+  // Each run has an id of its own, as systemd gives it. The machine the tests run on may have one in
+  // its environment, which would make them all one run.
+  let runs = 0;
   const run = () =>
-    spawnSync("sh", [toPosixPath(scriptPath)], { env, encoding: "utf8", timeout: 60_000 });
+    spawnSync("sh", [toPosixPath(scriptPath)], {
+      env: { ...env, INVOCATION_ID: opts.invocation ?? `run-${++runs}` },
+      encoding: "utf8",
+      timeout: 60_000,
+    });
   const res = run();
   /** The mark a run left (ADR 0042, "one hold", point 3). */
   const mark = () => {
@@ -469,6 +484,10 @@ esac`,
     stderr: res.stderr ?? "",
     actions,
     state,
+    /** Its state file when it started a copy. */
+    stateAtStart: existsSync(atStart)
+      ? (JSON.parse(readFileSync(atStart, "utf8")) as Record<string, unknown>)
+      : undefined,
     activeCopies,
     events,
     mark: mark(),
@@ -1142,6 +1161,57 @@ describe.skipIf(!SH_AVAILABLE)("autoscale.sh real-shell execution", () => {
     expect(again.events).toContain(start);
     expect(again.actions.at(-1)).toMatchObject({ action: "scale-out" });
     expect(again.activeCopies).toEqual(["web-2"]);
+  }, 600_000);
+
+  it("gives a copy the plan's deploy.healthTimeoutSeconds, and the run and its lease that much longer (#621)", async () => {
+    const nowSec = 1_760_000_600;
+    const slow = {
+      nowSec,
+      activeCopies: [],
+      primaryCpuPercent: 90,
+      state: { cpuHotSinceMs: (nowSec - 240) * 1000 },
+      copies: {
+        "10.99.0.12": { running: false, cpuPercent: 0, memoryPercent: 0, healthyAfterSec: 240 },
+      },
+    };
+    const short = await runAutoscaleFixture(slow);
+    expect(short.actions).toMatchObject([{ action: "refused-state" }]);
+    const desired = (healthTimeoutSeconds: number) => ({ ...BASE_DESIRED, healthTimeoutSeconds });
+    const waits = await runAutoscaleFixture({ ...slow, desired: desired(300) });
+    expect(waits.exitCode, waits.stderr).toBe(0);
+    expect(waits.actions).toMatchObject([{ action: "scale-out" }]);
+    expect(waits.activeCopies).toEqual(["web-2"]);
+    const over = await runAutoscaleFixture({ ...slow, desired: desired(120) });
+    expect(over.actions).toMatchObject([{ action: "refused-state" }]);
+
+    // Another run's lease lasts as long as its wait may.
+    const ends = nowSec * 1000 + AUTOSCALE_LEASE_TTL_MS;
+    expect(short.stateAtStart).toMatchObject({ lease: { expiresAtMs: ends } });
+    expect(waits.stateAtStart).toMatchObject({ lease: { expiresAtMs: ends + 300_000 } });
+
+    const plain = planAutoscale({ app: "shop", desired: BASE_DESIRED });
+    const plan = planAutoscale({ app: "shop", desired: desired(300) });
+    expect(hostPlanHash(plan)).not.toBe(hostPlanHash(plain));
+    expect(plain.steps[0]?.params).not.toHaveProperty("healthTimeoutSeconds");
+    expect(plan.steps[0]?.params).toMatchObject({ healthTimeoutSeconds: 300 });
+    expect(autoscaleRecipeText("shop", BASE_DESIRED)).not.toContain("healthTimeoutSeconds");
+    const dropIn = {
+      app: "shop",
+      recipeSha256: "a".repeat(64),
+      bundleSha256: "b".repeat(64),
+      copyKeySha256: COPY_KEY_SHA,
+      nodeImage: NODE_IMAGE,
+    };
+    expect(autoscaleServiceDropInText(dropIn)).not.toContain("TimeoutStartSec");
+    expect(autoscaleServiceDropInText({ ...dropIn, healthTimeoutSeconds: 300 })).toContain(
+      "TimeoutStartSec=1200\n",
+    );
+    const pool = { ...dropIn, healthTimeoutSeconds: 300, pool: { interface: "wg-opscrew1" } };
+    // The rounds of the copies made on demand get it too.
+    expect(autoscaleServiceDropInText(pool)).toContain("TimeoutStartSec=3900\n");
+    expect(autoscaleServiceDropInText({ ...pool, healthTimeoutSeconds: undefined })).toContain(
+      "TimeoutStartSec=2700\n",
+    );
   }, 600_000);
 
   it("updates the front proxy before it closes an alert, and only then", async () => {

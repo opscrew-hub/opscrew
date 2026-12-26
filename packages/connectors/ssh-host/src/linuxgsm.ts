@@ -23,6 +23,20 @@
 import type { RemoteExec } from "@opscrew/contracts";
 import { OpsCrewError, sha256Hex } from "@opscrew/core";
 import { z } from "zod";
+import {
+  BEDROCK_PUBLIC_IP_FACTS,
+  BEDROCK_PUBLIC_IP_PARAMS,
+  bedrockPublicIpInPlace,
+  bedrockPublicIpLines,
+  bedrockPublicIpParams,
+  bedrockPublicIpParamsIssue,
+  bedrockPublicIpPaths,
+  bedrockPublicIpTitle,
+  bedrockPublicIpUnitLines,
+  bedrockPublicIpVariables,
+  INSPECT_BEDROCK_PUBLIC_IP,
+  parseBedrockPublicIpFacts,
+} from "./bedrock-public-ip";
 import type { HostFacts } from "./facts";
 import { GAME_MIGRATION_ID_RE, LINUXGSM_SERVER_SCRIPT_RE } from "./game-constants";
 import {
@@ -389,6 +403,7 @@ export function renderLinuxGsmUnit(input: LinuxGsmUnitInput): string {
   const tmuxDir = linuxGsmTmuxDir(input.app);
   const start =
     input.startScript === true ? startScriptUnitLines(input.app) : { before: [], writable: [] };
+  const bedrock = bedrockPublicIpUnitLines(input.app, input.serverScript);
   const lines = [
     LINUXGSM_UNIT_HEADER,
     "[Unit]",
@@ -407,8 +422,9 @@ export function renderLinuxGsmUnit(input: LinuxGsmUnitInput): string {
     `WorkingDirectory=${home}`,
     `Environment=TMUX_TMPDIR=${tmuxDir}`,
     ...start.before,
+    ...bedrock.before,
     // tmux uses SHELL to launch the game: never the account's nologin shell.
-    `ExecStart=/usr/bin/env SHELL=/bin/bash ${home}/${input.serverScript} start`,
+    `ExecStart=/usr/bin/env SHELL=/bin/bash ${bedrock.execStartPrefix}${home}/${input.serverScript} start`,
     `ExecStop=/usr/bin/env SHELL=/bin/bash ${home}/${input.serverScript} stop`,
     "NoNewPrivileges=true",
     "ProtectSystem=strict",
@@ -598,12 +614,24 @@ const LinuxGsmInstallParamsSchema = z
       .optional(),
     ...LINUXGSM_PORT_PARAMS,
     ...START_SCRIPT_PARAMS,
+    ...BEDROCK_PUBLIC_IP_PARAMS,
   })
   .superRefine((p, ctx) => {
     checkLinuxGsmPortParams(p, ctx);
     const startIssue = startScriptParamsIssue(startScriptGame(p.app, p.serverScript), p);
     if (startIssue !== undefined) {
       ctx.addIssue({ code: "custom", path: ["startScript"], message: startIssue });
+    }
+    const bedrockIssue = bedrockPublicIpParamsIssue(
+      { app: p.app, home: linuxGsmHomeDir(p.app), serverScript: p.serverScript },
+      p,
+    );
+    if (bedrockIssue !== undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["bedrockPublicIpHelperSha256"],
+        message: bedrockIssue,
+      });
     }
     if (p.baseAptPackages !== baseAptPackages(p.serverScript)) {
       ctx.addIssue({
@@ -712,6 +740,7 @@ export const LinuxGsmFactsSchema = z.strictObject({
   sendHelperSha256: Sha256Schema.optional(),
   ...LINUXGSM_PORT_FACTS,
   ...START_SCRIPT_FACTS,
+  ...BEDROCK_PUBLIC_IP_FACTS,
 });
 export type LinuxGsmFacts = z.infer<typeof LinuxGsmFactsSchema>;
 
@@ -761,6 +790,7 @@ export function parseLinuxGsmFacts(stdout: string): LinuxGsmFacts {
     ...optional("sendHelperSha256", sha("send_helper_sha256")),
     ...parseLinuxGsmPortFacts(map),
     ...parseStartScriptFacts(map),
+    ...parseBedrockPublicIpFacts(map),
   });
 }
 
@@ -833,6 +863,7 @@ export async function inspectLinuxGsm(
       PORTS_HELPER_PATH: linuxGsmPortsHelperPath(app),
       UFW_COMMENT: linuxGsmUfwComment(app),
       ...startScriptPaths(app),
+      ...bedrockPublicIpPaths(app),
     },
     `${GAME_FILES_PROBE}
 ${LGSM_SHA_FUNCTION}
@@ -902,6 +933,7 @@ if command -v ufw >/dev/null 2>&1; then
   echo "ufw_own=$(ufw_rules own)"
 fi
 ${INSPECT_START_SCRIPT}
+${INSPECT_BEDROCK_PUBLIC_IP}
 ${nativeAgentProbe}`,
   );
   const res = await readAsRoot(
@@ -939,6 +971,7 @@ export function linuxGsmInstalled(facts: LinuxGsmFacts): boolean {
     facts.envPresent === true ||
     facts.portsHelperSha256 !== undefined ||
     facts.startScriptHelperSha256 !== undefined ||
+    facts.bedrockPublicIpHelperSha256 !== undefined ||
     (facts.ufwOwn?.length ?? 0) > 0
   );
 }
@@ -1133,6 +1166,7 @@ export function planLinuxGsm(options: PlanLinuxGsmOptions): HostPlan {
       options.startScript,
       current,
     ),
+    ...bedrockPublicIpParams(options.app, linuxGsmHomeDir(options.app), options.serverScript),
   };
 
   const parsed = LinuxGsmInstallParamsSchema.safeParse(rawParams);
@@ -1155,6 +1189,7 @@ export function planLinuxGsm(options: PlanLinuxGsmOptions): HostPlan {
   const inPlace =
     ports.inPlace &&
     startScriptInPlace(parsed.data, cur) &&
+    bedrockPublicIpInPlace(parsed.data, cur) &&
     cur?.userPresent === true &&
     cur.userIds !== undefined &&
     cur.homeStat === `${cur.userIds}:750` &&
@@ -1194,7 +1229,7 @@ export function planLinuxGsm(options: PlanLinuxGsmOptions): HostPlan {
     id: "linuxgsm",
     title: inPlace
       ? `Keep bare-metal LinuxGSM runtime (${options.serverScript}) for "${options.app}"`
-      : `Install bare-metal LinuxGSM and dependencies (including sudo${nodejs}) for "${options.app}", ${gameFiles}, install a read-only journal helper that deploy may run through sudo${portWords}${startScriptTitle(parsed.data, linuxGsmUser(options.app))}, then enable and start the service${
+      : `Install bare-metal LinuxGSM and dependencies (including sudo${nodejs}) for "${options.app}", ${gameFiles}, install a read-only journal helper that deploy may run through sudo${portWords}${startScriptTitle(parsed.data, linuxGsmUser(options.app))}${bedrockPublicIpTitle(parsed.data)}, then enable and start the service${
           parsed.data.afterPrivateNetwork === true
             ? restart
               ? ", which starts after the private network"
@@ -1260,6 +1295,7 @@ export function linuxGsmStepScripts(step: HostStep): StepScripts {
       PORTS_HELPER_PATH: linuxGsmPortsHelperPath(app),
       UFW_COMMENT: linuxGsmUfwComment(app),
       ...startScriptPaths(app),
+      ...bedrockPublicIpPaths(app),
       PURGE_DATA: purge,
     };
     return {
@@ -1267,7 +1303,7 @@ export function linuxGsmStepScripts(step: HostStep): StepScripts {
         "linuxgsm.remove.check",
         scriptParams,
         `${UFW_RULES_FUNCTION}
-if ! systemctl is-active --quiet "$UNIT_NAME" 2>/dev/null && [ ! -e "$UNIT_PATH" ] && ! ${restoreGuardThere(linuxGsmUnitPath(app))} && [ ! -e "$JOURNAL_HELPER_PATH" ] && [ ! -e "$JOURNAL_SUDOERS_PATH" ] && [ ! -e "$SUDOERS_PATH" ] && [ ! -e "$UPDATE_HELPER_PATH" ] && [ ! -e "$SEND_HELPER_PATH" ] && [ ! -e "$PORTS_HELPER_PATH" ] && [ ! -e "$START_HELPER" ] && [ ! -e "$START_STATE" ] && [ ! -e "$ENV_PATH" ] && [ -z "$(ufw_rules own)" ]; then
+if ! systemctl is-active --quiet "$UNIT_NAME" 2>/dev/null && [ ! -e "$UNIT_PATH" ] && ! ${restoreGuardThere(linuxGsmUnitPath(app))} && [ ! -e "$JOURNAL_HELPER_PATH" ] && [ ! -e "$JOURNAL_SUDOERS_PATH" ] && [ ! -e "$SUDOERS_PATH" ] && [ ! -e "$UPDATE_HELPER_PATH" ] && [ ! -e "$SEND_HELPER_PATH" ] && [ ! -e "$PORTS_HELPER_PATH" ] && [ ! -e "$START_HELPER" ] && [ ! -e "$START_STATE" ] && [ ! -e "$BEDROCK_IP_HELPER" ] && [ ! -e "$ENV_PATH" ] && [ -z "$(ufw_rules own)" ]; then
   if [ "$PURGE_DATA" != "1" ] || { [ ! -e "$HOME_DIR" ] && ! id -u "$GAME_USER" >/dev/null 2>&1; }; then
     echo state=in-place
     exit 0
@@ -1291,7 +1327,7 @@ if command -v systemctl >/dev/null 2>&1; then
     fail "The service $UNIT_NAME still runs. Stop it (systemctl stop $UNIT_NAME), then run the command again."
 fi
 # The ports helper, the agent files and the empty environment file of older versions go too.
-rm -f "$UNIT_PATH" "$JOURNAL_HELPER_PATH" "$JOURNAL_SUDOERS_PATH" "$SUDOERS_PATH" "$UPDATE_HELPER_PATH" "$SEND_HELPER_PATH" "$PORTS_HELPER_PATH" "$ENV_PATH"
+rm -f "$UNIT_PATH" "$JOURNAL_HELPER_PATH" "$JOURNAL_SUDOERS_PATH" "$SUDOERS_PATH" "$UPDATE_HELPER_PATH" "$SEND_HELPER_PATH" "$PORTS_HELPER_PATH" "$BEDROCK_IP_HELPER" "$ENV_PATH"
 ${REMOVE_START_SCRIPT}# So does the drop-in a restore left beside the unit, with its folder when nothing else is there.
 ${removeRestoreGuard(linuxGsmUnitPath(app))}
 if command -v systemctl >/dev/null 2>&1; then
@@ -1335,6 +1371,7 @@ ${UFW_RULES_FUNCTION}
 ${linuxGsmUfwVerify(parsed.data.retainPorts !== undefined)}
 [ ! -e "$PORTS_HELPER_PATH" ] || fail "Ports helper $PORTS_HELPER_PATH still exists." 5
 [ ! -e "$START_HELPER" ] && [ ! -e "$START_STATE" ] || fail "The start script's helper $START_HELPER or its folder $START_STATE still exists." 5
+[ ! -e "$BEDROCK_IP_HELPER" ] || fail "Bedrock public-IP helper $BEDROCK_IP_HELPER still exists." 5
 ! systemctl is-active --quiet "$UNIT_NAME" 2>/dev/null || fail "Service $UNIT_NAME still runs." 5
 [ ! -e "$UNIT_PATH" ] || fail "Systemd unit $UNIT_PATH still exists." 5
 ${verifyNoRestoreGuard(linuxGsmUnitPath(app))}
@@ -1420,6 +1457,7 @@ fi`,
     SEND_HELPER_PATH: linuxGsmSendHelperPath(data.app),
     ...linuxGsmPortScriptParams(data, portPaths(data.app, data.serverScript)),
     ...startScriptVariables(data.app, data),
+    ...bedrockPublicIpVariables(data.app, homeDir, data),
   };
   // Empty for a plan without ports and public ports, whose scripts stay as they were.
   const ports = linuxGsmPortScripts(data);
@@ -1427,6 +1465,7 @@ fi`,
   // The helper and its folder come before the unit that needs them, and go once systemd has read the
   // unit without them: a step cut off in between never leaves a unit that can't start.
   const start = startScriptLines(startScriptGame(data.app, data.serverScript), data);
+  const bedrock = bedrockPublicIpLines(data);
 
   const checkAndVerifyParams =
     seedFrom === undefined
@@ -1718,7 +1757,7 @@ if [ "$SEPARATE_AGENT" != "1" ]; then
     [ ! -e "$file" ] && [ ! -L "$file" ] || ok=0
   done
 fi
-${ports.check}${start.check}if [ "$ok" = "1" ]; then
+${ports.check}${start.check}${bedrock.check}if [ "$ok" = "1" ]; then
   echo state=in-place
   exit 0
 fi
@@ -1821,7 +1860,7 @@ fi
 
 ${installOrSeedBlock}
 
-${ports.applyPorts}${data.startScript === undefined ? "" : start.apply}tmp_unit="$UNIT_PATH.tmp.$$"
+${ports.applyPorts}${data.startScript === undefined ? "" : start.apply}${bedrock.apply}tmp_unit="$UNIT_PATH.tmp.$$"
 rm -f "$tmp_unit"
 printf '%s' "$UNIT_B64" | base64 -d > "$tmp_unit"
 chown root:root "$tmp_unit"
@@ -1894,7 +1933,7 @@ if [ "$SEPARATE_AGENT" != "1" ]; then
   for file in "$SUDOERS_PATH" "$UPDATE_HELPER_PATH" "$SEND_HELPER_PATH"; do
     [ ! -e "$file" ] && [ ! -L "$file" ] || fail "The old agent file $file still exists." 5
   done
-fi${ports.verify}${start.verify}`,
+fi${ports.verify}${start.verify}${bedrock.verify}`,
     ),
     // The ports helper and the start script are too large for the script: they follow on standard
     // input, as base64.

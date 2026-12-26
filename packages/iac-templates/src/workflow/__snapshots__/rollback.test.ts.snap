@@ -192,7 +192,7 @@ exports[`the deploy job per strategy > matches the snapshot for recreate 1`] = `
             _copied=1
             if [ -n "$_ran" ]; then
               _tar_service="$1"
-              trap 'snapshot_start "$_tar_service"' EXIT
+              trap 'trap "" HUP INT TERM; snapshot_start "$_tar_service" || snapshot_start "$_tar_service"' EXIT
               trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
             fi
             if ! snapshot_stop "$1"; then
@@ -1800,7 +1800,7 @@ exports[`the deploy job per strategy > matches the snapshot for rolling 1`] = `
             _copied=1
             if [ -n "$_ran" ]; then
               _tar_service="$1"
-              trap 'snapshot_start "$_tar_service"' EXIT
+              trap 'trap "" HUP INT TERM; snapshot_start "$_tar_service" || snapshot_start "$_tar_service"' EXIT
               trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
             fi
             if ! snapshot_stop "$1"; then
@@ -3451,7 +3451,7 @@ exports[`the deploy job per strategy > matches the snapshot with services, worke
             _copied=1
             if [ -n "$_ran" ]; then
               _tar_service="$1"
-              trap 'snapshot_start "$_tar_service"' EXIT
+              trap 'trap "" HUP INT TERM; snapshot_start "$_tar_service" || snapshot_start "$_tar_service"' EXIT
               trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
             fi
             if ! snapshot_stop "$1"; then

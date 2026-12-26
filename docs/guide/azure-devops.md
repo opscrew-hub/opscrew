@@ -178,7 +178,7 @@ your registry (prod's is `opscrew-prod`), and the one before it `opscrew-<env>-p
 
 ### A game server's agent
 
-For a game in a container with [OpsCrew's agent](game-server-agent.md), add two variables to the
+For a game with [OpsCrew's agent](game-server-agent.md), add two variables to the
 group `opscrew-<repo>-<environment>` under **Pipelines > Library**:
 
 - `OPSCREW_GAME_AGENT_URL`, the dashboard's address (`wss://…`);
@@ -186,6 +186,10 @@ group `opscrew-<repo>-<environment>` under **Pipelines > Library**:
   another environment its name has the environment's, such as `OPSCREW_STAGING_GAME_AGENT_TOKEN`.
 
 The next deploy brings them to the server. A later `opscrew provision` keeps both.
+
+A LinuxGSM game on bare metal takes the same two. When its agent has
+[RCON](game-server-agent.md#the-rcon-password), `opscrew provision` stores the password in the group
+as the secret `OPSCREW_GAME_RCON_PASSWORD`; don't set it yourself.
 
 ### Other settings worth turning on
 

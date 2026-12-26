@@ -958,7 +958,16 @@ describe("the database step elsewhere", () => {
     await mkdir(join(folder, `.snapshots/${hex(TARGET)}`), { recursive: true });
     await writeFile(
       join(folder, snapshotAboutPath(hex(TARGET))),
-      JSON.stringify({ id: hex(TARGET), kind: "release", taken: TAKEN, version: "", services: [] }),
+      JSON.stringify({
+        id: hex(TARGET),
+        kind: "release",
+        taken: TAKEN,
+        version: "",
+        services: [
+          { name: "sqlite", kind: "sqlite", skipped: true },
+          { name: "vol_media", kind: "volume", skipped: true },
+        ],
+      }),
     );
     const run = await rollbackRun(deps, { database: "snapshot" });
     const chosen = await databaseStep(run, {
@@ -967,6 +976,10 @@ describe("the database step elsewhere", () => {
       words: "sha256:aaaaaaaaaaaa",
     });
     expect(chosen.choice).toBe("snapshot");
+    // Snapshots from before #617 left out this computer's volumes, whatever they held.
+    expect(chosen.lines.join("\n")).toContain(
+      "the app's SQLite files (the snapshot does not hold them) and volume vol_media (the snapshot does not hold it)",
+    );
     await chosen.leave();
     const file = join(folder, ROLLBACK_APPROVAL_FILE);
     expect(await readFile(file, "utf8")).toBe(`${hex(TARGET)} snapshot ${EXPIRY}\n`);

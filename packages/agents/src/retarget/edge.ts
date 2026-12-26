@@ -36,6 +36,7 @@ import { pollUntil, readServerAddresses, updateServerAddresses } from "../shared
 import { reasonOf } from "../shared/errors";
 import { isLostMove } from "./lost";
 import { sideServer } from "./network";
+import { OldCompanionError } from "./old-companions";
 import type { MoveServer } from "./removal";
 import { AppClosedError } from "./server-ops";
 import {
@@ -520,7 +521,10 @@ async function startOldAgain(session: MoveBase, detail: string): Promise<Unsettl
     if (!(error instanceof AppClosedError)) {
       return {
         problem: `OpsCrew could not start the app on ${old} again, which it had stopped to see whether ${edgeName(plan)} still needs it (${reasonOf(error)}), so your visitors may get errors until it runs`,
-        hint: `Start it ${startOldByHand(plan, old)}, or run \`${session.command}\` again: OpsCrew starts it first.`,
+        hint:
+          error instanceof OldCompanionError
+            ? `${error.hint}, then run \`${session.command}\` again: OpsCrew starts the app first.`
+            : `Start it ${startOldByHand(plan, old)}, or run \`${session.command}\` again: OpsCrew starts it first.`,
       };
     }
     said = "it is closed for maintenance now";

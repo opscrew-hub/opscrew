@@ -41,8 +41,8 @@ names, and check that the usual ones still have the values of the first app's pr
 | Preset | Compute | Database | Cache | Edge | Cost traps avoided |
 | --- | --- | --- | --- | --- | --- |
 | `azure-lean` | App Service `B1`, one small server; for an app with workers or cron jobs, a virtual machine or Container Apps, whichever costs less | PostgreSQL/MySQL Flexible Server `B_Standard_B1ms` (private VNet) | Azure Managed Redis `Balanced_B0` | Cloudflare or built-in TLS | No NAT Gateway (~$37/mo), no Front Door ($35/mo) |
-| `azure-balanced` | Container Apps Consumption (`min_replicas: 1`) | Flexible Server `B_Standard_B2s` (private VNet) | Azure Managed Redis `Balanced_B0` | Cloudflare or built-in TLS | No NAT Gateway (~$37/mo), no Front Door ($35/mo) |
-| `azure-production-ha` | Zone-redundant Container Apps (`min_replicas: 2`) | Flexible Server `GP_Standard_D2ds_v5` zone-redundant HA | Azure Managed Redis `Balanced_B1` HA | Azure Front Door (or Cloudflare if pinned) | Explicit 90-day Log Analytics cap |
+| `azure-balanced` | Container Apps Consumption (`min_replicas: 1`) | Flexible Server (private VNet): `B_Standard_B2s` for PostgreSQL, `GP_Standard_D2ads_v5` for MySQL | Azure Managed Redis `Balanced_B0` | Cloudflare or built-in TLS | No NAT Gateway (~$37/mo), no Front Door ($35/mo) |
+| `azure-production-ha` | Zone-redundant Container Apps (`min_replicas: 2`) | Zone-redundant HA Flexible Server: `GP_Standard_D2ds_v5` for PostgreSQL, `GP_Standard_D2ads_v5` for MySQL | Azure Managed Redis `Balanced_B1` HA | Azure Front Door (or Cloudflare if pinned) | Explicit 90-day Log Analytics cap |
 
 What the first two differ in for your visitors:
 

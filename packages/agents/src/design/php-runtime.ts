@@ -769,7 +769,10 @@ export function behindProbeRule(plan: DeployPlan): boolean {
     (target.provider === "own" && target.access === "tunnel") ||
     (target.provider === "portainer" && target.web?.mode === "tunnel");
   if (!((plan.dns.proxied && plan.dns.edge === undefined) || tunnel)) return false;
-  return (sharedDesired(plan, domain).hostnames["opscrew-block-probes"] ?? []).length > 0;
+  const { hostnames } = sharedDesired(plan, domain);
+  return (["opscrew-block-probes", "opscrew-block-probes-root"] as const).some(
+    (ref) => (hostnames[ref] ?? []).length > 0,
+  );
 }
 
 /**

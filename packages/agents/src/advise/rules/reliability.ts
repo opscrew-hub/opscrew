@@ -11,6 +11,8 @@ import { noProviderBackups } from "../../design/snapshots";
 import { storagePrice } from "../../design/storage";
 import { logParts } from "../../logs/parts";
 import { providerProfile } from "../../providers";
+import { planFile } from "../../runners/words";
+import { liveDatabaseFix, liveDatabaseProblem, liveDatabases } from "../../snapshot/folders";
 import { dataServers } from "../../snapshot/hosts";
 import { type Proposal, type Readings, THRESHOLDS } from "../types";
 import {
@@ -43,6 +45,7 @@ export function reliabilityRules(readings: Readings): Proposal[] {
   return [
     ...backupProposals(readings),
     ...snapshotProposals(readings),
+    ...databaseCopyProposals(readings),
     ...checkProposals(readings),
     ...flapProposals(readings),
     ...restartProposals(readings),
@@ -163,6 +166,23 @@ function snapshotProposals({ plan, requirements, flags }: Readings): Proposal[] 
     });
   }
   return proposals;
+}
+
+/** A companion's database whose folder snapshots copy while it writes there (#617). */
+function databaseCopyProposals({ plan }: Readings): Proposal[] {
+  const swarm =
+    (plan.target.provider === "own" || plan.target.provider === "portainer") &&
+    plan.target.swarm === true;
+  // No snapshot copies it there.
+  if (swarm || plan.environment?.previews !== undefined) return [];
+  return liveDatabases(plan).map((live) => ({
+    id: `reliability.env.database-copy-${live.volume}`,
+    category: "reliability",
+    urgency: "soon",
+    title: `Copy the database of the companion ${live.companion} while it is stopped`,
+    reasons: [{ text: liveDatabaseProblem(live), basis: PLAN }],
+    apply: { kind: "manual", text: liveDatabaseFix(plan, live, planFile(plan)) },
+  }));
 }
 
 /** The scheduled check off for prod, where GitHub has the repository and can reach the app. */

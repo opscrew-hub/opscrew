@@ -15,20 +15,30 @@ const COMMAND_HEALTHCHECK_RETRIES = 3;
 const COMMAND_HEALTHCHECK_START_PERIOD_DEFAULT = 60;
 const COMMAND_HEALTHCHECK_START_INTERVAL_SECONDS = 2;
 
-/** Effective Docker `start_period` in seconds for a command health check (default 60). */
+/**
+ * Effective Docker `start_period` in seconds for a command health check (default 60), at least the
+ * plan's `deploy.healthTimeoutSeconds` when it has one.
+ */
 export function commandHealthStartPeriodSeconds(
   check: Extract<HealthCheck, { kind: "command" }>,
+  healthTimeoutSeconds = 0,
 ): number {
-  return check.startPeriodSeconds ?? COMMAND_HEALTHCHECK_START_PERIOD_DEFAULT;
+  return Math.max(
+    check.startPeriodSeconds ?? COMMAND_HEALTHCHECK_START_PERIOD_DEFAULT,
+    healthTimeoutSeconds,
+  );
 }
 
 /**
  * Seconds OpsCrew waits for Docker to report a command-checked app `healthy`:
  * its `start_period` plus `interval × retries` (`30 × 3 = 90` s).
  */
-export function commandHealthWaitSeconds(check: Extract<HealthCheck, { kind: "command" }>): number {
+export function commandHealthWaitSeconds(
+  check: Extract<HealthCheck, { kind: "command" }>,
+  healthTimeoutSeconds = 0,
+): number {
   return (
-    commandHealthStartPeriodSeconds(check) +
+    commandHealthStartPeriodSeconds(check, healthTimeoutSeconds) +
     COMMAND_HEALTHCHECK_INTERVAL_SECONDS * COMMAND_HEALTHCHECK_RETRIES
   );
 }
@@ -132,7 +142,7 @@ export function appHealthcheck(plan: DeployPlan): object | undefined {
       interval: `${COMMAND_HEALTHCHECK_INTERVAL_SECONDS}s`,
       timeout: `${COMMAND_HEALTHCHECK_TIMEOUT_SECONDS}s`,
       retries: COMMAND_HEALTHCHECK_RETRIES,
-      start_period: `${commandHealthStartPeriodSeconds(check)}s`,
+      start_period: `${commandHealthStartPeriodSeconds(check, plan.deploy.healthTimeoutSeconds)}s`,
       start_interval: `${COMMAND_HEALTHCHECK_START_INTERVAL_SECONDS}s`,
     };
   }
@@ -148,7 +158,7 @@ export function appHealthcheck(plan: DeployPlan): object | undefined {
     interval: "5s",
     timeout: "3s",
     retries: 3,
-    start_period: "30s",
+    start_period: `${plan.deploy.healthTimeoutSeconds ?? 30}s`,
     start_interval: "1s",
   };
 }

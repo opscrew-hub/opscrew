@@ -22,6 +22,7 @@ import { LOCAL_TOOLS, type RenderedFile } from "@opscrew/iac-templates";
 import { parse } from "yaml";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
+import { commandFlags } from "../environments/choice";
 import { readValidJson } from "../shared/files";
 import type { RefreshRecoveryOptions } from "./copy";
 import { copyPath } from "./files";
@@ -145,6 +146,23 @@ export function readRepositoryCopy(
   paths: Pick<ProjectPaths, "root" | "artefactsDir">,
 ): Promise<string | undefined> {
   return readTextIfExists(join(paths.root, copyPath(paths)));
+}
+
+/**
+ * The command that restores the recovery copy of `app` (its name in the plan) on this computer: the
+ * copy in this checkout, else the one in the user's folder; `undefined` when there is none.
+ */
+export async function restoreCommand(
+  paths: Pick<ProjectPaths, "root" | "app" | "environment" | "artefactsDir" | "stateDir">,
+  app: string | undefined,
+): Promise<string | undefined> {
+  const flags = await commandFlags(paths.root, paths.environment, paths.app);
+  const restore = `opscrew secrets restore${flags}`;
+  if ((await readRepositoryCopy(paths)) !== undefined) return restore;
+  const folder = await readFolder(paths);
+  if (folder === undefined || app === undefined) return undefined;
+  const copy = folderCopyPath(folder, app);
+  return (await readTextIfExists(copy)) === undefined ? undefined : `${restore} --from "${copy}"`;
 }
 
 /**

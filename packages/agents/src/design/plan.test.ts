@@ -26,7 +26,7 @@ import {
 import { deriveCodeChanges } from "./code-changes";
 import { appNameFor, designComponents } from "./components";
 import { buildDesignOptions } from "./options";
-import { appPortFor, optionToPlan } from "./plan";
+import { appPortFor, optionToPlan, unknownPortWarning } from "./plan";
 import { selfHostedServices } from "./sizing";
 
 const NOW = new Date("2026-10-11T12:00:00.000Z");
@@ -813,6 +813,41 @@ describe("app name and port", () => {
     expect(appPortFor(makeFacts({ languages: ["python"] }))).toBe(8000);
     expect(appPortFor(staticSpaFacts())).toBe(8080);
     expect(appPortFor(makeFacts({ languages: ["go"] }))).toBe(3000);
+  });
+
+  // #629: OpsCrew's PHP images serve WordPress on 8080; the user's own Dockerfile may not.
+  it("uses 8080 for WordPress on OpsCrew's image, and an unknown port's default on the user's own", () => {
+    const site = makeFacts({ languages: ["php"], frameworks: [{ name: "wordpress", path: "." }] });
+    expect(appPortFor(site, "generated-dockerfile")).toBe(8080);
+    expect(appPortFor(site, "railpack")).toBe(8080);
+    expect(appPortFor(site)).toBe(8080);
+    expect(appPortFor(site, "own-dockerfile")).toBe(3000);
+    expect(appPortFor({ ...site, port: 80 }, "own-dockerfile")).toBe(80);
+  });
+
+  it("uses the port a static site's own Dockerfile exposes, and Caddy's 8080 in OpsCrew's image", () => {
+    const site = { ...staticSpaFacts(), port: 80, docker: { dockerfile: "Dockerfile" } };
+    expect(appPortFor(site, "own-dockerfile")).toBe(80);
+    expect(appPortFor(site, "generated-dockerfile")).toBe(8080);
+    expect(appPortFor({ ...site, port: undefined }, "own-dockerfile")).toBe(8080);
+    const app = { port: 80, build: { builder: "own-dockerfile" as const } };
+    expect(unknownPortWarning(site, app, undefined)).toBeUndefined();
+  });
+
+  it("says which port it planned when the user's own Dockerfile names none", () => {
+    const own = { ...makeFacts(), docker: { dockerfile: "Dockerfile" } };
+    const app = { port: 3000, build: { builder: "own-dockerfile" as const } };
+    expect(unknownPortWarning(own, app, undefined)).toBe(
+      "OpsCrew couldn't tell which port the app listens on (its analysis found none in Dockerfile's EXPOSE line or in the code), so it planned port 3000. If the app listens on another one, set app.port in opscrew/declared.yaml, then run opscrew design again.",
+    );
+    // Known: exposed, declared, set in plan.yaml, or OpsCrew's own image.
+    expect(unknownPortWarning({ ...own, port: 3000 }, app, undefined)).toBeUndefined();
+    expect(unknownPortWarning(own, app, 3000)).toBeUndefined();
+    expect(unknownPortWarning(own, { ...app, port: 4000 }, undefined)).toBeUndefined();
+    expect(unknownPortWarning(own, { ...app, port: undefined }, undefined)).toBeUndefined();
+    expect(
+      unknownPortWarning(own, { ...app, build: { builder: "railpack" } }, undefined),
+    ).toBeUndefined();
   });
 });
 

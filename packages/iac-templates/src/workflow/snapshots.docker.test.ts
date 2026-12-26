@@ -88,22 +88,25 @@ class Project {
   readonly name: string;
   readonly apps: string;
   readonly dir: string;
+  readonly plan: DeployPlan;
   constructor(
     root: string,
     kind: string,
-    readonly plan: DeployPlan,
+    plan: DeployPlan,
     readonly service: string,
   ) {
-    this.name = `opscrew-snap-${RUN}-${kind}`;
+    // Compose's project is `opscrew-<app>` here, not the folder's name, as on a user's computer.
+    const app = `snap-${RUN}-${kind}`;
+    this.plan = { ...plan, app: { ...plan.app, name: app } };
+    this.name = `opscrew-${app}`;
     this.apps = `${root.replaceAll("\\", "/")}/apps`;
-    this.dir = `${this.apps}/${plan.app.name}`;
+    this.dir = `${this.apps}/${app}`;
   }
 
   /** The environment of every docker call and script. */
   get env(): NodeJS.ProcessEnv {
     return {
       ...process.env,
-      COMPOSE_PROJECT_NAME: this.name,
       MSYS_NO_PATHCONV: "1",
       MSYS2_ARG_CONV_EXCL: "*",
       OPSCREW_APPS_DIR: this.apps,
@@ -232,6 +235,7 @@ function writeProject(project: Project, secrets: Record<string, string>, app: ob
   writeFileSync(
     join(project.dir, "compose.yaml"),
     stringify({
+      name: project.name,
       services,
       networks: { internal: {} },
       ...(Object.keys(volumes).length > 0 ? { volumes } : {}),

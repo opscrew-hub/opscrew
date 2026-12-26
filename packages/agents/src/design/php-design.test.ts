@@ -191,6 +191,32 @@ describe("design: PHP runtimes (083)", () => {
     );
   });
 
+  // #629: a site of the official image, whose Dockerfile says no port.
+  it("plans no port of OpsCrew's image for a WordPress site with its own Dockerfile, and says so", async () => {
+    const facts = makeFacts({
+      name: "blog",
+      languages: ["php"],
+      packageManager: "none",
+      frameworks: [{ name: "wordpress", path: "." }],
+      appKind: "fullstack",
+      port: undefined,
+      webRoot: ".",
+      docker: { dockerfile: "Dockerfile" },
+      services: [{ kind: "mysql", evidence: ["framework:wordpress"] }],
+    });
+    const files = { Dockerfile: "FROM wordpress:6.8-php8.3-apache\n", "wp-config.php": "<?php\n" };
+    const own = await runDesign(await setup(facts, files), { catalog: euCatalog() });
+    expect(own.plan.app.build?.builder).toBe("own-dockerfile");
+    expect(own.plan.app.port).toBe(3000);
+    expect(own.warnings.join("\n")).toContain("so it planned port 3000");
+
+    const exposed = await runDesign(await setup({ ...facts, port: 80 }, files), {
+      catalog: euCatalog(),
+    });
+    expect(exposed.plan.app.port).toBe(80);
+    expect(exposed.warnings.join("\n")).not.toContain("planned port");
+  });
+
   // T8313: the probe rule of the edge in front of a WordPress site leaves its sign-in open.
   it("says which probe paths stay blocked for a WordPress site behind Cloudflare, and nothing without an edge", async () => {
     const facts = makeFacts({
@@ -276,6 +302,34 @@ describe("design: PHP runtimes (083)", () => {
     expect(warned.warnings.join("\n")).toContain(
       "security.wordpressXmlrpc is set in opscrew/plan.yaml, but this app isn't a WordPress site, so it changes nothing",
     );
+  });
+
+  // #629: the edge's probe rule checks only the start of the path.
+  it("takes security.probeRule from declared.yaml, keeps it from plan.yaml, and refuses it for WordPress", async () => {
+    const app = await setup(laravel(), { "composer.json": COMPOSER });
+    await writeArtifact("declared", app.paths.files.declared, {
+      schemaVersion: 1,
+      security: { probeRule: "root" },
+    });
+    expect((await runDesign(app, { catalog: euCatalog() })).plan.security.probeRule).toBe("root");
+    await writeArtifact("declared", app.paths.files.declared, { schemaVersion: 1 });
+    expect((await runDesign(app, { catalog: euCatalog() })).plan.security.probeRule).toBe("root");
+
+    const site = await setup(
+      laravel({
+        frameworks: [{ name: "wordpress", path: "." }],
+        services: [{ kind: "mysql", evidence: ["framework:wordpress"] }],
+      }),
+      { "wp-config.php": "<?php\n" },
+    );
+    await writeArtifact("declared", site.paths.files.declared, {
+      schemaVersion: 1,
+      security: { probeRule: "root" },
+    });
+    await expect(runDesign(site, { catalog: euCatalog() })).rejects.toMatchObject({
+      code: "INVALID_INPUT",
+      message: expect.stringContaining("security.probeRule: root can't go with a WordPress site"),
+    });
   });
 
   it("refuses PostgreSQL for a WordPress site analyzed before OpsCrew planned MySQL for it", async () => {

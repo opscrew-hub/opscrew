@@ -3,6 +3,7 @@ import {
   type DesignOption,
   isCloudTarget,
   isServerlessProvider,
+  onOneServer,
 } from "@opscrew/plan-schema";
 
 /** FR-1217: what a redeploy in the user's Portainer does. */
@@ -93,6 +94,31 @@ export function snapshotSettings(
     ...(snapshots === undefined ? {} : { snapshots }),
     ...(keepSnapshots === undefined ? {} : { keepSnapshots }),
   };
+}
+
+/**
+ * The user's `deploy.healthTimeoutSeconds` (#617) on `target`, where OpsCrew waits for a container: a
+ * server, this computer or a Portainer. A plan of any other target refuses it.
+ */
+export function keptHealthTimeout(
+  { provider }: Pick<DeployPlan["target"], "provider">,
+  { healthTimeoutSeconds }: DeployPlan["deploy"],
+): Pick<DeployPlan["deploy"], "healthTimeoutSeconds"> {
+  const waits = onOneServer(provider) || provider === "localhost" || provider === "portainer";
+  return waits && healthTimeoutSeconds !== undefined ? { healthTimeoutSeconds } : {};
+}
+
+/**
+ * What design says of `deploy.healthTimeoutSeconds`: how long a new version may take, and on a
+ * recreate that visitors wait as long, longer than an edge does. Undefined without it.
+ */
+export function healthTimeoutSentence(deploy: DeployPlan["deploy"]): string | undefined {
+  const { healthTimeoutSeconds: seconds, strategy } = deploy;
+  if (seconds === undefined) return undefined;
+  const wait = `A new version has up to ${seconds} seconds to pass its health check (deploy.healthTimeoutSeconds)`;
+  return strategy === "recreate"
+    ? `${wait}. Each deploy stops the old version first, so visitors may wait that long, and an edge in front of the app gives up sooner: Cloudflare shows an error after 100 seconds.`
+    : `${wait}; the running version serves visitors until then.`;
 }
 
 /**

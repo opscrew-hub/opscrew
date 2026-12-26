@@ -50,11 +50,11 @@
 
 ## Wave 4: Apps that bring their own database (#617; plan.md, "Apps that bring their own database")
 
-- [ ] T7010 A restore drill starts the companions (decision 1), proven in containers with a database
+- [x] T7010 A restore drill starts the companions (decision 1), proven in containers with a database
   as a companion: data written, snapshot, drill, the app healthy on the restored data, nothing live touched
-- [ ] T7011 A companion's new folder belongs to its `user` (decision 2), on every target that has
+- [x] T7011 A companion's new folder belongs to its `user` (decision 2), on every target that has
   companions, proven in containers with a PostgreSQL that runs as `999:999`
-- [ ] T7012 `storage.volumes[].snapshot` (decision 3) in snapshots, schedules, copies off the server,
+- [x] T7012 `storage.volumes[].snapshot` (decision 3) in snapshots, schedules, copies off the server,
   restores, drills and moves; the containers start again after a failed or cut copy; the guide
-- [ ] T7013 `companions[].shmSizeMb` and `deploy.healthTimeoutSeconds` (decisions 4 and 5) on every
+- [x] T7013 `companions[].shmSizeMb` and `deploy.healthTimeoutSeconds` (decisions 4 and 5) on every
   target; the guides

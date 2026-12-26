@@ -202,7 +202,8 @@ empty volume. So every service that keeps data, the backing services and an app,
 companion with a SQLite or files volume, runs once and stops before its new version starts, and is
 pinned to one node by the node's id (`node.id == <id>`). It is never pinned by the node's role or
 name: a second manager or a renamed node would move the data to an empty volume. The stack's Caddy
-and its small `stamp` service run on that node too. The app without data, its workers and the
+and its small `stamp` service run on that node too, as does `companion_folders`, which gives the new
+folder of a [companion](companions.md#an-app-that-brings-its-own-database) with a `user` its owner. The app without data, its workers and the
 tunnel's connector may run on any node.
 
 The node is the one Portainer reaches, the manager, and OpsCrew records it at the app's first

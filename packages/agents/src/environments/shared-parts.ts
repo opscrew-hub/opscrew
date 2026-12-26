@@ -26,6 +26,7 @@ const SHARED_PARTS = {
   "app.single": (plan) => plan.app.single,
   "app.publicPorts": (plan) => plan.app.publicPorts,
   "app.releaseCommand": (plan) => plan.app.releaseCommand,
+  "app.dependsOn": (plan) => plan.app.dependsOn,
   processes: (plan) => plan.processes,
   "storage.sqlite": (plan) => plan.storage?.sqlite,
   "storage.files": (plan) => plan.storage?.files,
@@ -84,6 +85,7 @@ export function withSharedParts(
   const {
     build: _build,
     releaseCommand: _release,
+    dependsOn: _dependsOn,
     port: _port,
     healthPath: _healthPath,
     healthCheck: _healthCheck,
@@ -106,6 +108,7 @@ export function withSharedParts(
       ...(source.app.releaseCommand === undefined
         ? {}
         : { releaseCommand: source.app.releaseCommand }),
+      ...(source.app.dependsOn === undefined ? {} : { dependsOn: source.app.dependsOn }),
     },
     processes: source.processes,
     services: [...source.services, ...kept],

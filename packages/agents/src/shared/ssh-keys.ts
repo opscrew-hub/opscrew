@@ -2,6 +2,7 @@ import { createHash, generateKeyPairSync, randomBytes, randomInt } from "node:cr
 import { mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
 import {
+  lowerFirst,
   OpsCrewError,
   type ProjectPaths,
   type Redactor,
@@ -151,17 +152,25 @@ export function copyDeployKeyHint(paths: Pick<ProjectPaths, "files">, then: stri
 /**
  * The stop (`PHASE_PRECONDITION`) when the project's deploy key is not on this computer: what
  * OpsCrew `cannot` do and what stayed as it was (`cannot reach the servers. Nothing was
- * changed.`), and the {@link copyDeployKeyHint} that ends with `then`.
+ * changed.`), and the {@link copyDeployKeyHint} that ends with `then`. `restore` is the command that
+ * brings it back from the app's recovery copy, when it has one (`restoreCommand`).
  */
 export function deployKeyMissing(
   paths: Pick<ProjectPaths, "files">,
   cannot: string,
   then: string,
+  restore?: string,
 ): OpsCrewError {
+  const copy = copyDeployKeyHint(paths, then);
   return new OpsCrewError(
     "PHASE_PRECONDITION",
     `The project's deploy key is not on this computer, so OpsCrew ${cannot}`,
-    { hint: copyDeployKeyHint(paths, then) },
+    {
+      hint:
+        restore === undefined
+          ? copy
+          : `Run \`${restore}\`, which brings it back from the app's recovery copy, ${then} Or ${lowerFirst(copy)}`,
+    },
   );
 }
 

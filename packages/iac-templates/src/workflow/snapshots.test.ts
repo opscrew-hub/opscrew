@@ -19,7 +19,7 @@ import { parse } from "yaml";
 import { testContext, testPlan } from "../__fixtures__/plans";
 import { serviceSpec } from "../catalog";
 import { garageStoragePlan, withServices } from "../catalog/__fixtures__/plans";
-import { localhostPlan } from "../edge/__fixtures__/localhost";
+import { localhostPlan, onThisComputer } from "../edge/__fixtures__/localhost";
 import { IMAGES } from "../pins";
 import { renderCompose, renderEdgeSite, renderRuntimeFiles } from "../runtime";
 import { runtimeDir } from "../runtime-dir";
@@ -2235,6 +2235,13 @@ describe("the kept folder's part of a snapshot", () => {
     ]);
   });
 
+  it("is this computer's Compose project's volume, which the app's folder isn't called (#617)", () => {
+    const text = functions(onThisComputer(kept));
+    expect(text).toContain(`_volume="\${COMPOSE_PROJECT_NAME:-opscrew-shop}_files"`);
+    expect(text).toContain(`_volume="\${COMPOSE_PROJECT_NAME:-opscrew-shop}_sqlite"`);
+    expect(text).not.toContain("basename");
+  });
+
   it("leaves a plan without it as it was", () => {
     expect(snapshotParts(sqlite).map((part) => part.name)).toEqual(["db", "sqlite"]);
     expect(functions(sqlite)).not.toMatch(/_files|files\.tar/);
@@ -2724,5 +2731,34 @@ describe("storage server snapshots (feature 076, T7617)", () => {
     expect(infoAt).toBeGreaterThan(-1);
     expect(tarAt).toBeGreaterThan(infoAt);
     expect(script).toContain(',"objects":%s,"objectSize":"%s"');
+  });
+
+  it.skipIf(!shWorks())("starts a stop-only service again whatever signals come (#621)", () => {
+    const script = snapshotScript(s3StoragePlan(), "files").join("\n");
+    const [tar = ""] = /^snapshot_tar\(\) \{\n[\s\S]*?\n\}$/m.exec(script) ?? [];
+    const root = mkdtempSync(join(tmpdir(), "opscrew-tar-"));
+    try {
+      const result = spawnSync("sh", ["-s"], {
+        cwd: root,
+        encoding: "utf8",
+        input: [
+          "docker() { echo c-bucket; }",
+          "snapshot_stop() { :; }",
+          // The run is cancelled during the copy, and again while the service starts, which also
+          // ends Docker's own command.
+          'snapshot_box() { kill -s TERM "$$"; }',
+          "snapshot_start() {",
+          '  if [ ! -e cut ]; then : > cut; kill -s INT "$$"; return 130; fi',
+          "  echo started",
+          "}",
+          tar.replace(/> \S*\.tar;/, "> copy.tar;"),
+          "snapshot_tar bucket version",
+        ].join("\n"),
+      });
+      expect(result.stdout, result.stderr).toBe("started\n");
+      expect(result.status).toBe(143);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

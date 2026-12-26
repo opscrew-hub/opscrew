@@ -364,7 +364,7 @@ describe("bare-metal LinuxGSM deployment (#367)", () => {
     }
   });
 
-  it("permits bounded native data actions and refuses incomplete grants or unsupported CI", () => {
+  it("permits bounded native data actions and refuses incomplete grants", () => {
     const base = nativePlan();
     const plan = DeployPlanSchema.parse({
       ...base,
@@ -416,7 +416,8 @@ describe("bare-metal LinuxGSM deployment (#367)", () => {
         agent: { enabled: true, console: "linuxgsm", allowedActions: ["status"] },
       },
     });
-    expect(() => checkGameServerAgent(gitlab)).toThrow(/GitHub Actions/);
+    // Every platform delivers its credentials (#637).
+    expect(() => checkGameServerAgent(gitlab)).not.toThrow();
     const noConsole = { ...agent, console: undefined };
     expect(() =>
       checkGameServerAgent({ ...plan, gameServer: { ...plan.gameServer, agent: noConsole } }),

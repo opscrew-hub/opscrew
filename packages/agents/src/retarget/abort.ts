@@ -407,7 +407,7 @@ export async function reportAborted(
   // single check right after the restart warned about a healthy app).
   const healthy =
     (await pollUntil(async () => ((await check()) ? true : undefined), {
-      timeoutMs: ABORT_HEALTH_WAIT_MS,
+      timeoutMs: Math.max(ABORT_HEALTH_WAIT_MS, (plan.deploy.healthTimeoutSeconds ?? 0) * 1000),
       intervalMs: 5000,
       ...waitsOf(session.services),
     })) === true;

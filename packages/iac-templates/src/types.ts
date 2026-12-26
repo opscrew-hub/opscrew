@@ -113,7 +113,7 @@ export interface RenderContext {
    */
   serverIpv4?: string;
   serverIpv6?: string;
-  /** OpsCrew project id (names `~/.opscrew/projects/<id>/` in the runbook; never an absolute path). */
+  /** The project's folder `~/.opscrew/projects/<id>/`, which the runbook names; never an absolute path. */
   projectId?: string;
   /**
    * For a promoted environment: the `cicd.branch` of the environment that builds the images it is

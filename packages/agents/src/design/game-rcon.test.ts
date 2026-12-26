@@ -161,6 +161,12 @@ describe("design with RCON protocols, dialects and controls (feature 091, T9113)
         "The console listens on the game's own public port, 27015/UDP, which players reach from the internet",
       );
 
+      await declare(deps, { game: game("cod4server", { port: 28960, protocol: "source" }) });
+      await design(deps);
+      expect(deps.reporter.text()).toContain(
+        "takes the same password over UDP on its own public port, 28960/UDP",
+      );
+
       const own = { name: "RCON_PASSWORD", secret: true, source: "user", optional: true };
       await declare(deps, { game: game("sfserver", { port: 7777, protocol: "satisfactory" }) });
       for (const plan of [(await design(deps)).plan, (await design(deps)).plan]) {

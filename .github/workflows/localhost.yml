@@ -165,6 +165,6 @@ jobs:
       - name: The local executor
         run: pnpm --filter @opscrew/connector-ssh-host exec vitest run src/local.test.ts
       - name: The local CA's certificates
-        run: pnpm --filter @opscrew/core exec vitest run src/crypto/x509.test.ts
+        run: pnpm --filter @opscrew/core exec vitest run src/crypto/x509.test.ts src/paths.test.ts
       - name: The CLI's localhost commands
         run: pnpm --filter opscrew exec vitest run src/commands/environments.test.ts src/commands/destroy-localhost.test.ts

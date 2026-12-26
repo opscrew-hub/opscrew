@@ -7,7 +7,12 @@
  * {@link DECLARED_BY_DESIGN}.
  */
 import { z } from "zod";
-import { CapAddSchema, CompanionsSchema, checkDeclaredCompanions } from "./companions";
+import {
+  AppDependsOnSchema,
+  CapAddSchema,
+  CompanionsSchema,
+  checkDeclaredCompanions,
+} from "./companions";
 import { COMPILED_BUILD_FIELDS, compiledBuildIssues } from "./compiled-runtime";
 import {
   ComponentNameSchema,
@@ -46,12 +51,12 @@ import {
   LinuxGsmConfigSchema,
   nativeGameRootIssue,
 } from "./game-server";
-import { HealthCheckSchema } from "./health-check";
+import { HealthCheckSchema, HealthTimeoutSecondsSchema } from "./health-check";
 import { JS_BUILD_FIELDS, jsBuildIssues } from "./js-runtime";
 import { linuxGsmRconGame, linuxGsmRconRefusal } from "./linuxgsm-rcon";
 import { MailServerSchema } from "./mail-server";
 import { PHP_BUILD_FIELDS, phpBuildIssues } from "./php-runtime";
-import { AppBuildSchema, AppVariableSchema, MaxBodyMbSchema } from "./plan";
+import { AppBuildSchema, AppVariableSchema, MaxBodyMbSchema, ProbeRuleSchema } from "./plan";
 import { PublicPortsSchema } from "./public-ports";
 import { PYTHON_BUILD_FIELDS, pythonBuildIssues } from "./python-runtime";
 import { RUBY_BUILD_FIELDS, rubyBuildIssues } from "./ruby-runtime";
@@ -260,6 +265,9 @@ const DeclaredWebSchema = z
     healthCheck: HealthCheckSchema.optional().describe(
       "Health check for an app without a web process (process or command); never with port, healthPath or maxBodyMb.",
     ),
+    healthTimeoutSeconds: HealthTimeoutSecondsSchema.optional().describe(
+      "The longest a new version may take to pass its health check, in seconds, 60 to 900 (the plan's deploy.healthTimeoutSeconds); left out, 60, or 120 for a PHP app.",
+    ),
     single: SingleWebSchema.optional().describe(
       "true when the web process must never run twice: each deploy stops the old version before the new one starts; never with healthCheck.",
     ),
@@ -274,6 +282,9 @@ const DeclaredWebSchema = z
     ),
     releaseCommand: CommandLineSchema.optional().describe(
       "Runs before each new version takes traffic, such as the database migrations.",
+    ),
+    dependsOn: AppDependsOnSchema.optional().describe(
+      "Companions that are up and healthy before the release command runs, such as the app's own database.",
     ),
     memoryMb: MemoryMbSchema.optional().describe("The web process's memory limit, in MB."),
     maxBodyMb: MaxBodyMbSchema.optional().describe(
@@ -667,6 +678,23 @@ export const DeclaredAppSchema = z
     mailServer: MailServerSchema.optional().describe(
       "The app is a mail server (mailcow) on a server of its own; nothing else is declared beside it.",
     ),
+    security: z
+      .strictObject({
+        probeRule: ProbeRuleSchema.optional().describe(
+          "Set to root for an app whose own paths hold a name bots probe for, such as /files/site/.env or /user/phpmyadmin: the probe rule of the edge in front of it then blocks /.env, /.git, /wp-admin, /wp-login.php, /xmlrpc.php and /phpmyadmin only at the start of the path. Not for a WordPress site.",
+        ),
+        ...byDesign(
+          "sshAllowedCidrs",
+          "httpAllowedFrom",
+          "wafCustomRules",
+          "wordpressXmlrpc",
+          "imageScan",
+          "basicAuth",
+          "cloudflareAccess",
+        ),
+      })
+      .optional()
+      .describe("Where the probe rule of the edge in front of the app looks."),
     ...byDesign(
       "createdAt",
       "updatedAt",
@@ -683,7 +711,6 @@ export const DeclaredAppSchema = z
       "infra",
       "dns",
       "cicd",
-      "security",
       "network",
       "supplyChain",
       "portainer",

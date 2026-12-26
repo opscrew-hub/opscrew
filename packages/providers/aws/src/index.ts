@@ -180,6 +180,7 @@ export const AWS_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
       ...(input.stopGraceSeconds === undefined ? {} : { stopGraceSeconds: input.stopGraceSeconds }),
       ...(input.wordpress === true ? { wordpress: true } : {}),
       ...(input.wordpressXmlrpc === true ? { wordpressXmlrpc: true } : {}),
+      ...(input.probeRule === undefined ? {} : { probeRule: input.probeRule }),
       ...(input.wafCustomRules === false ? { wafCustomRules: false } : {}),
       ...(input.dataTask === undefined ? {} : { dataTask: input.dataTask }),
       ...(input.release === undefined ? {} : { release: input.release }),

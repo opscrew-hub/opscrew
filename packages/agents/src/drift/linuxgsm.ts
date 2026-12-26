@@ -6,6 +6,8 @@
  * second app's game, on the server OpsCrew created for its first app (feature 094).
  */
 import {
+  BEDROCK_PUBLIC_IP_HELPER_STAT,
+  bedrockPublicIpHelperPath,
   type DesiredStartScript,
   type HostPrivilege,
   type HostStep,
@@ -119,6 +121,22 @@ function startScriptDetails(app: string, step: HostStep, current: LinuxGsmFacts)
     : [`The start script's check ${helper} or its folder is not root's with mode 755.`];
 }
 
+/** What differs of the Bedrock public-IP helper (issue #651) from the LinuxGSM `step`. */
+function bedrockPublicIpDetails(app: string, step: HostStep, current: LinuxGsmFacts): string[] {
+  const { bedrockPublicIpHelperSha256 } = step.params;
+  if (typeof bedrockPublicIpHelperSha256 !== "string") return [];
+  const helper = bedrockPublicIpHelperPath(app);
+  if (
+    current.bedrockPublicIpHelperSha256 !== bedrockPublicIpHelperSha256 ||
+    current.bedrockPublicIpHelperStat !== BEDROCK_PUBLIC_IP_HELPER_STAT
+  ) {
+    return [
+      `The Bedrock public-IP helper ${helper} is missing, changed, or not root's with mode 755.`,
+    ];
+  }
+  return [];
+}
+
 /** Why provision would apply the LinuxGSM `step`, from what the server has (`current`). */
 function linuxGsmDetails(plan: DeployPlan, step: HostStep, current: LinuxGsmFacts): string[] {
   const app = plan.app.name;
@@ -180,7 +198,11 @@ function linuxGsmDetails(plan: DeployPlan, step: HostStep, current: LinuxGsmFact
   ) {
     out.push("The sudoers rule or helpers of an older game agent are still there.");
   }
-  out.push(...portDetails(app, step, current), ...startScriptDetails(app, step, current));
+  out.push(
+    ...portDetails(app, step, current),
+    ...startScriptDetails(app, step, current),
+    ...bedrockPublicIpDetails(app, step, current),
+  );
   return out.length > 0 ? out : [`differs from ${PLAN}.`];
 }
 

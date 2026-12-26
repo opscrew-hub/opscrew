@@ -6,6 +6,7 @@
  */
 import {
   APP_SERVER,
+  companionMemoryMb,
   type DeployPlan,
   gameServerAgentOf,
   poolerName,
@@ -21,6 +22,8 @@ import { IMAGES } from "../pins";
 import type { PreviewEnvTemplates } from "../previews";
 import { PREVIEW_SECRET_PLACEHOLDER, previewGenerate, previewSecretFill } from "../previews/script";
 import { wrongTarget } from "../providers";
+import { companionFolders, ownFoldersCommand } from "../runtime/companion-folders";
+import { writeCompanionEnvFilesScript } from "../runtime/companions";
 import { FILES_VOLUME, SQLITE_VOLUME } from "../runtime/components";
 import { CRYPT_DIR, UNLOCKED_DIR } from "../runtime/crypt-paths";
 import { drillDataHostMount, drillDataRoot } from "../runtime/data-root";
@@ -37,7 +40,14 @@ import {
   snapshotParts,
 } from "../workflow/snapshots";
 import { appFolder, approvalExpiry, readApproval, START_LOCK } from "../workflow/switch";
-import { DRILL_DIR, drillImageShape, drillName, renderDrill } from "./index";
+import {
+  DRILL_DIR,
+  DRILL_VALUES_FILE,
+  drillCompanions,
+  drillImageShape,
+  drillName,
+  renderDrill,
+} from "./index";
 import {
   DRILL_APPROVAL_FILE,
   DRILL_HEALTH_POLL_SECONDS,
@@ -97,12 +107,17 @@ export function drillSlotText(every: "weekly" | "daily"): string {
 
 /**
  * The parts a scheduled snapshot of `plan` holds, which its scheduled drill restores: those copied
- * while they run, and the stop-only ones `snapshots.schedule.stop` names.
+ * while they run, the volumes that stop the app (`snapshot: "stopped"`), and the stop-only services
+ * `snapshots.schedule.stop` names.
  */
 export function scheduledDrillParts(plan: DeployPlan): string[] {
   const stop = snapshotScheduleOf(plan)?.stop ?? [];
   return snapshotParts(plan)
-    .filter((part) => part.kind !== "crypt-header" && (part.online || stop.includes(part.name)))
+    .filter(
+      (part) =>
+        part.kind !== "crypt-header" &&
+        (part.online || part.stopsApp === true || stop.includes(part.name)),
+    )
     .map((part) => part.name);
 }
 
@@ -193,11 +208,13 @@ export function drillWatchdog(prefix: string, timedOut: string, kill: string): s
  *    stops another drill until `--remove`;
  * 6. the app folder's start lock, taken without waiting: held, the drill is skipped;
  * 7. free disk for the snapshot's size and the snapshot rule (1 GiB and 10%), and free memory for
- *    the app's and the restored services' limits (a pooler's with its database's), else skipped;
+ *    the app's, its companions' and the restored services' limits (a pooler's with its database's),
+ *    else skipped;
  * 8. at most {@link DRILL_LIMIT_SECONDS}: then its containers are killed and it is removed.
  * It needs its one-time approval ({@link DRILL_APPROVAL_FILE}), read and removed first. The
  * copy's generated values are filled in on the machine with the preview server's own fill, the app
- * starts after the parts are restored and a restored PostgreSQL's pooler started, its health is
+ * starts after the parts are restored, a restored PostgreSQL's pooler started and the companions got
+ * healthy in their order (one that doesn't fails the drill as `start`, `companion=<name>`), its health is
  * read (its health check until healthy or 5 minutes; without one, still running after 60 seconds),
  * then each restored database's tables are counted. One line per run goes to {@link DRILLS_LOG} and stdout ({@link DRILL_RECORD_PREFIX});
  * it exits 0 when healthy (or removed), 1 for a refusal (nothing changed), 2 when the drill failed
@@ -233,7 +250,11 @@ export function drillCommand(plan: DeployPlan): string[] {
   const appServices = servicesOn(plan, APP_SERVER);
   const services = appServices.map((service) => service.name);
   const serviceParts = parts.filter((part) => services.includes(part.name));
-  const stopOnly = parts.filter((part) => !part.online).map((part) => part.name);
+  const stopOnly = parts
+    .filter((part) => !part.online && part.stopsApp !== true)
+    .map((part) => part.name);
+  const companions = drillCompanions(plan);
+  const folders = companionFolders(plan);
   const databases = parts.flatMap((part) => {
     const count = databaseCount(part);
     return count === undefined ? [] : [{ name: part.name, count }];
@@ -369,7 +390,8 @@ export function drillCommand(plan: DeployPlan): string[] {
     ...restoreFunctions(plan, APP_SERVER, folder, project).map((line) => `  ${line}`),
     `  ${previewGenerate().split("\n").join("\n  ")}`,
     "  drill_record() {",
-    '    _drill_line="$(date -u +%Y-%m-%dT%H:%M:%SZ) $_drill_kind $1 id=${_drill_id:--} version=${_drill_version:--} start=$_drill_start parts=${_drill_parts:--} health=${_drill_health:--} tables=${_drill_tables:--} removal=${_drill_removal:--} cleaned=$_drill_cleaned reason=${2:--}"',
+    '    _drill_line="$(date -u +%Y-%m-%dT%H:%M:%SZ) $_drill_kind $1 id=${_drill_id:--} version=${_drill_version:--} start=$_drill_start parts=${_drill_parts:--} health=${_drill_health:--} tables=${_drill_tables:--} removal=${_drill_removal:--} cleaned=$_drill_cleaned reason=${2:--}' +
+      (companions.length === 0 ? '"' : ' companion=${_drill_companion:--}"'),
     `    (mkdir -p ${SNAPSHOTS_DIR} && printf '%s\\n' "$_drill_line" >> ${DRILLS_LOG}) || true`,
     `    echo "${DRILL_RECORD_PREFIX}$_drill_line"`,
     "  }",
@@ -554,7 +576,7 @@ export function drillCommand(plan: DeployPlan): string[] {
     // 7. Room for the copy.
     `  _drill_size="$(du -sk ${SNAPSHOTS_DIR}/"$_drill_id" | cut -f 1)"`,
     `  if ! df -Pk ${encrypted ? `"\${OPSCREW_CRYPT_DIR:-${CRYPT_DIR}}/${plan.app.name}/drill"` : "."} | awk -v s="$_drill_size" 'NR == 2 { m = $2 / 10; if (m < 1048576) m = 1048576; exit !($4 >= s + m) }'; then drill_skip disk; fi`,
-    `  _drill_need=${plan.app.memoryMb}`,
+    `  _drill_need=${plan.app.memoryMb + companionMemoryMb(plan)}`,
     '  for _drill_p in $_drill_list; do _drill_need=$((_drill_need + $(drill_memory "$_drill_p"))); done',
     '  _drill_free=""',
     `  if [ -r /proc/meminfo ]; then _drill_free="$(awk '/^MemAvailable:/ { a = $2 } /^MemFree:/ { f = $2 } END { if (a == "") a = f; if (a != "") print int(a / 1024) }' /proc/meminfo)"; fi`,
@@ -601,6 +623,11 @@ export function drillCommand(plan: DeployPlan): string[] {
     "  fi",
     ...gameFolders,
     ...cryptDrillDirs,
+    // The companions' own settings: the copy's, never the app's `.env` values.
+    ...writeCompanionEnvFilesScript(plan, {
+      dir: `${DIR}/`,
+      settings: `cat ${DIR}/${DRILL_VALUES_FILE} 2> /dev/null; cat ${DIR}/app.env`,
+    }).map((line) => `  ${line} || drill_finish failed files`),
     `  ${compose} create >> ${log} 2>&1 || drill_finish failed start`,
     "  drill_cut_off || drill_finish failed network",
     '  _drill_up=""',
@@ -632,10 +659,26 @@ export function drillCommand(plan: DeployPlan): string[] {
           "  done",
           `  if [ -n "$_drill_poolers" ]; then ${compose} up -d --no-deps --wait $_drill_poolers >> ${log} 2>&1 || drill_finish failed start; fi`,
         ]),
+    // The companions on the restored folders (#617): new folders get their owner first, as in a
+    // deploy, then each starts, healthy before the next.
+    ...(folders.length === 0
+      ? []
+      : [
+          `  ${ownFoldersCommand(folders, (key) => `${name}_${key}`, encrypted)} >> ${log} 2>&1 || drill_finish failed files`,
+        ]),
+    ...(companions.length === 0
+      ? []
+      : [
+          `  for _drill_companion in ${companions.join(" ")}; do`,
+          `    ${compose} up -d --no-deps --wait "$_drill_companion" >> ${log} 2>&1 || drill_finish failed start`,
+          "  done",
+          '  _drill_companion=""',
+          "  drill_cut_off || drill_finish failed network",
+        ]),
     // The app on the restored data, and its health.
     '  _drill_t="$(date +%s)"',
     "  _drill_state=stopped",
-    `  if ${compose} up -d --no-deps app >> ${log} 2>&1; then`,
+    `  if ${compose} up -d --no-deps ${folders.length === 0 ? "" : "--force-recreate "}app >> ${log} 2>&1; then`,
     "    drill_cut_off || drill_finish failed network",
     `    _drill_c="$(${compose} ps -aq app 2>> ${log})" || _drill_c=""`,
     `    if [ "$(docker inspect --format '{{if .State.Health}}yes{{end}}' "$_drill_c" 2> /dev/null || true)" = yes ]; then`,
@@ -670,6 +713,7 @@ export function drillCommand(plan: DeployPlan): string[] {
     "  umask 077",
     '  _drill_id=""; _drill_only=""; _drill_action=drill; _drill_kind=manual; _drill_dir=""; _drill_every=""',
     '  _drill_watch=""; _drill_version=""; _drill_parts=""; _drill_health=""; _drill_tables=""',
+    ...(companions.length === 0 ? [] : ['  _drill_companion=""']),
     '  _drill_removal=""; _drill_cleaned=no; _drill_start="$(date -u +%Y-%m-%dT%H:%M:%SZ)"',
     ...lines,
     ")",

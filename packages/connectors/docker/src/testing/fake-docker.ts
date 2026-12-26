@@ -168,12 +168,18 @@ export class FakeDocker implements DockerTransport {
             Labels: container.labels,
             Mounts: mounts(container).map((mount) =>
               mount.source.startsWith("/")
-                ? { Type: "bind", Source: mount.source, Destination: mount.target }
+                ? {
+                    Type: "bind",
+                    Source: mount.source,
+                    Destination: mount.target,
+                    RW: mount.readOnly !== true,
+                  }
                 : {
                     Type: "volume",
                     Name: mount.source,
                     Source: `/var/lib/docker/volumes/${mount.source}/_data`,
                     Destination: mount.target,
+                    RW: mount.readOnly !== true,
                   },
             ),
           })),

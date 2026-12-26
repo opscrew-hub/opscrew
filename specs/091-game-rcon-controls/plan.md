@@ -375,6 +375,14 @@ If 090 lands first, 091 keeps 090's hello field as it is; if 091 lands first, 09
 
 The commands and the answers, with their sources, are in #634, sections 2 and 3.
 
+- **The program that runs decides** (review of #658, 2026-12-26). A dialect follows the source of the server
+  program LinuxGSM installs, not id's original, where #634 quotes the latter: iortcw for `rtcwserver`,
+  ET: Legacy for `etlserver`, MVDSV for `qwserver`, and `hl2rcon.c`'s `status` for CoD4x over RCON. Fixtures
+  name the program, its version and a pinned commit. A script whose format can't be proven isn't offered.
+- **A kick's echo:** a dedicated server echoes its broadcasts into RCON's answer. They count only for the
+  matched name, and the second roster decides: the slot is gone, `ZMBI`, or under another name.
+- **A roster counts only when it is whole.** Answers in several packets are joined; Minecraft's own count or
+  CoD4x's `#end` proves the end, otherwise `ambiguous`.
 - **Each dialect sets its ids.** `playerId` is an integer or a string with an anchored pattern and at most 64
   characters, and so is `bans.remove`'s id; `players.list` and `bans.list` answer with the same type. An id
   that doesn't fit a JSON number is a string. Arma Reforger keeps its bounds and its bytes.
@@ -397,6 +405,9 @@ The commands and the answers, with their sources, are in #634, sections 2 and 3.
   or a colour code makes the answer `ambiguous`, never a false entry. The tests try it for each parser.
 - **Minecraft's ban list** comes from `banned-players.json` (at most 1 MiB), read as the agent already reads a
   granted config file, since `banlist` over RCON runs its entries together. Without the file: not offered.
+- **Minecraft's unban** sends the name that this file has under the chosen UUID, within the founder's one
+  exception of 2026-12-26 (ADR 0043's #634 amendment has its conditions). The game may resolve a name to
+  another UUID after a rename, so the file is read again, and only the UUID being gone counts as a success.
 - **Rust** gets `players.list` alone, from `SteamID` and `DisplayName`.
 - **Waiting for a real answer,** so not built: Rust's other handlers, Factorio, the Source games, BattlEye's
   (Arma 3, DayZ), Insurgency: Sandstorm and Squad. `docs/e2e-coverage.md` lists the capture for each.

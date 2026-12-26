@@ -19,6 +19,12 @@ store deploy secrets as **GitLab CI/CD variables** scoped to the app's environme
     the container registry);
   - `create_runner` scope as well when OpsCrew installs a runner on your server or runner machine,
     with a role that may manage the project's runners (Owner is always enough).
+- For `opscrew provision --plan-only`, which changes nothing, a smaller token is enough: the
+  `read_api` scope with the **Reporter** role. GitLab shows CI/CD variables only to Maintainers, so
+  the plan can't check whether the app's values are there. On the computer that set the app up it
+  goes on. On another one it stops when the app was applied before, and says how to bring the values
+  over. With a [self-hosted runner](runners.md) the plan also reads the project's runners, which
+  GitLab shows only to Maintainers: use a Maintainer's token with the `read_api` scope there.
 - For a self-managed GitLab, set `GITLAB_HOST=<your-host>`. OpsCrew uses `GITLAB_TOKEN` only for
   `gitlab.com` and that host. A `glab` login is used only for the host it was made for.
 
@@ -107,7 +113,7 @@ the `cloud_job` input, every OpsCrew deploy job skips.
 
 ### A game server's agent
 
-For a game in a container with [OpsCrew's agent](game-server-agent.md), add two variables under
+For a game with [OpsCrew's agent](game-server-agent.md), add two variables under
 **Settings > CI/CD > Variables**:
 
 - `OPSCREW_GAME_AGENT_URL`, the dashboard's address (`wss://…`);
@@ -117,6 +123,10 @@ For a game in a container with [OpsCrew's agent](game-server-agent.md), add two 
 Set each one's **Environments** to the app's own GitLab environment (`production` for prod). Type
 **Variable** or **File** both work. Turn on **Protect variable** only when the deploy branch is
 protected, since a deploy from another branch wouldn't get the value and the agent would stand by.
+
+A LinuxGSM game on bare metal takes the same two. When its agent has
+[RCON](game-server-agent.md#the-rcon-password), `opscrew provision` stores the password as the masked
+variable `OPSCREW_GAME_RCON_PASSWORD`; don't set it yourself.
 
 ## Pipeline inputs
 

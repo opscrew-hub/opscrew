@@ -10,6 +10,7 @@ import {
   parseArtifact,
   snapshotOffsiteOf,
   snapshotScheduleOf,
+  snapshotsOn,
 } from "./index";
 
 const FIXTURES = new URL("./__fixtures__/", import.meta.url);
@@ -127,6 +128,75 @@ describe("deploy.snapshotStop and snapshots.schedule.stop", () => {
       const scheduled = issues({ ...plan, services, snapshots: { schedule: { stop: ["db"] } } });
       expect(scheduled.map((issue) => issue.path)).toEqual(["snapshots.schedule.stop.0"]);
     }
+  });
+});
+
+describe("storage.volumes[].snapshot (#617)", () => {
+  const volume = (snapshot?: string) => ({
+    volumes: [{ name: "pgdata", dir: "pgdata", ...(snapshot === undefined ? {} : { snapshot }) }],
+  });
+
+  it("takes live, stopped and none on a server, and keeps the plan's shape without it", async () => {
+    const plan = await prodPlan();
+    for (const how of ["live", "stopped", "none"]) {
+      expect(parse({ ...plan, storage: volume(how) }).storage?.volumes?.[0]?.snapshot).toBe(how);
+    }
+    expect(parse({ ...plan, storage: volume() }).storage?.volumes?.[0]).not.toHaveProperty(
+      "snapshot",
+    );
+    expect(DeployPlanSchema.safeParse({ ...plan, storage: volume("dump") }).success).toBe(false);
+  });
+
+  it("refuses stopped on Portainer and on a Swarm, and none nowhere", async () => {
+    const plan = await targetPlan("portainer");
+    expect(issues({ ...plan, storage: volume("stopped") })).toEqual([
+      {
+        path: "storage.volumes.0.snapshot",
+        message:
+          'can\'t be "stopped" on a Portainer target: stopping the app for a copy needs Docker on the host, which the stack has no access to; use "none" and back the folder up yourself, or choose a server target',
+      },
+    ]);
+    expect(DeployPlanSchema.safeParse({ ...plan, storage: volume("none") }).success).toBe(true);
+    const swarm = { ...plan, target: { ...plan.target, swarm: true }, storage: volume("stopped") };
+    expect(issues(swarm)).toContainEqual({
+      path: "storage.volumes.0.snapshot",
+      message:
+        'can\'t be "stopped" on a Docker Swarm: OpsCrew takes no snapshots there; use "none", or remove it',
+    });
+  });
+
+  it("leaves a release without a snapshot when every folder is none and nothing else is copied", async () => {
+    const plan = { ...(await prodPlan()), services: [] };
+    expect(snapshotsOn(parse({ ...plan, storage: volume("none") }))).toBe(false);
+    expect(snapshotsOn(parse({ ...plan, storage: volume("stopped") }))).toBe(true);
+    expect(snapshotsOn(parse({ ...plan, storage: volume() }))).toBe(true);
+  });
+});
+
+describe("deploy.healthTimeoutSeconds (#617)", () => {
+  it("takes 60 to 900 seconds where OpsCrew waits for a container", async () => {
+    const plan = await prodPlan();
+    const with_ = (base: Loose, healthTimeoutSeconds: number) => ({
+      ...base,
+      deploy: { ...base.deploy, healthTimeoutSeconds },
+    });
+    expect(parse(with_(plan, 300)).deploy.healthTimeoutSeconds).toBe(300);
+    expect(DeployPlanSchema.safeParse(with_(plan, 59)).success).toBe(false);
+    expect(DeployPlanSchema.safeParse(with_(plan, 901)).success).toBe(false);
+    const portainer = await targetPlan("portainer");
+    expect(DeployPlanSchema.safeParse(with_(portainer, 900)).success).toBe(true);
+  });
+
+  it("is refused on a site target, which starts no container", async () => {
+    const plan = await targetPlan("github-pages");
+    expect(
+      issues({ ...plan, deploy: { ...plan.deploy, healthTimeoutSeconds: 120 } }),
+    ).toContainEqual({
+      path: "deploy.healthTimeoutSeconds",
+      message: expect.stringMatching(
+        /^has no effect on .+, which has its own time for a new version to start; remove deploy\.healthTimeoutSeconds$/,
+      ),
+    });
   });
 });
 

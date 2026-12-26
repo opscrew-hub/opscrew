@@ -41,7 +41,8 @@ deletes single rules, and that rules carry a stable `ref` the client chooses.
   `--approve`. Destroy removes this app's hostnames under its typed confirmation.
 - **Rule slots:** a Free zone fits any number of OpsCrew apps in two rule slots, limited only by
   the 4,096-character expression, roughly 60 to 100 hostnames. (Later addenda add a probe rule
-  for WordPress sites and one for WordPress sites with `xmlrpc.php` open, up to four slots.)
+  for WordPress sites, one for WordPress sites with `xmlrpc.php` open, and one for apps that check
+  only the start of the path, up to five slots.)
 - **Concurrency:** Cloudflare has no locking, so two applies at the same moment in one zone are
   caught by the re-check, not prevented.
 - **Constitution 1.5.0:** Principle I names the Cloudflare shared-resources adapter.
@@ -59,3 +60,10 @@ deletes single rules, and that rules carry a stable `ref` the client chooses.
 - **The third rule:** `opscrew-block-probes-wordpress-xmlrpc`, in the custom-rules phase. It lists the hostnames of WordPress sites whose plan sets `security.wordpressXmlrpc: true`, and blocks `/.env`, `/.git` and `/phpmyadmin` only. Jetpack and the WordPress mobile apps reach `xmlrpc.php` through it.
   - **Its cost:** one more custom-rule slot, so a zone can hold up to three of OpsCrew's probe rules (of Free's five custom rules).
 - **One rule per hostname:** a hostname is in exactly one of the three probe rules. It moves between them under the second addendum's rules: one hash-approved plan, with deletes before adds, and `hostname-claimed` when another rule lists it.
+
+## Addendum: a probe rule that checks only the start of the path (#629, 2026-12-26)
+
+- **Why:** the common rule matches its paths anywhere, so behind it a file server or a Git host can't serve files and repositories whose own names hold one of them.
+- **The rule:** `opscrew-block-probes-root`, in the custom-rules phase, for apps whose plan sets `security.probeRule: root`. It blocks the common rule's six paths at the start of the path. A path that starts with a second slash, or holds a dot segment, an encoded dot or a character encoded twice, is checked anywhere. The rule looks for those parts in `raw.http.request.uri.path`, the path as it was sent, which is what the server gets by default. Cloudflare's default normalization removes dot segments without merging slashes, so `/a//../.env` is `/a/.env` in `http.request.uri.path` and `/.env` to a server that merges slashes first. Cloudflare lists no plan that the field needs.
+  - **Its cost:** one more custom-rule slot, only in a zone with such an app, so a zone can hold up to four of OpsCrew's probe rules (of Free's five custom rules). The approval says so.
+- **One rule per hostname, as before:** turning the setting on or off moves the hostname in one hash-approved plan. A WordPress site doesn't take the setting.

@@ -22,7 +22,7 @@ import { dotenvLine, serviceAppVariables } from "../shared/app-env";
 import { generatedValuesFile } from "../shared/app-secrets";
 import {
   createTestPhaseDeps,
-  type ScriptedApprovalHandler,
+  ScriptedApprovalHandler,
   ScriptedRunner,
   type TestPhaseDeps,
 } from "../testing";
@@ -94,6 +94,8 @@ class FakeDocker {
   answer: (service: string, command: readonly string[]) => number | undefined = () => undefined;
   /** Makes the `compose up` of these services fail. */
   failCompose = new Set<string>();
+  /** Other containers of the project, as {@link projectWriters} reads them. */
+  others: { service: string; image: string; volume: string }[] = [];
   /** Services still on a start command from before 025. */
   readonly stale = new Set<string>();
   /** The command and entrypoint each service starts with, by the catalog (set by the world). */
@@ -116,6 +118,25 @@ class FakeDocker {
     const ok = (stdout = ""): CommandResult => ({ exitCode: 0, stdout, stderr: "" });
     if (command !== "docker") return ok();
     const [first] = args;
+    if (first === "ps" && args[1] === "-aq") {
+      return ok(["app1", ...this.others.map((_, i) => `other${i}`)].join("\n"));
+    }
+    if (first === "inspect" && args[2]?.includes(".State.Status") === true) {
+      const app =
+        "/opscrew-shop-app-1|app|running|opscrew-local/shop:0123456789ab|opscrew-shop_vol_pgdata ";
+      return ok(
+        [
+          app,
+          ...this.others.map(
+            (o) => `/opscrew-shop-${o.service}-1|${o.service}|running|${o.image}|${o.volume} `,
+          ),
+        ].join("\n"),
+      );
+    }
+    if (first === "stop") {
+      this.others = this.others.filter((o) => args.at(-1) !== `opscrew-shop-${o.service}-1`);
+      return ok();
+    }
     if (first === "ps") {
       return ok(
         [...this.running]
@@ -358,6 +379,87 @@ function expectNoValue(w: World, values: Iterable<string>, ...texts: string[]) {
 
 const held = (w: World) =>
   readFile(join(w.folder, ".snapshots", ".held"), "utf8").catch(() => undefined);
+
+describe("rotateLocalServices while an old companion still writes to a companion's folder (#621)", () => {
+  /** `shop` whose own database `pg` writes to `pgdata` and reads its password from the settings. */
+  function ownDatabase(): DeployPlan {
+    return plan({
+      app: {
+        ...plan().app,
+        env: [{ name: "POSTGRES_PASSWORD", secret: true, source: "user", optional: false }],
+      },
+      storage: { ...plan().storage, volumes: [{ name: "pgdata", dir: "pgdata" }] },
+      companions: [
+        {
+          name: "pg",
+          image: { repository: "postgres", tag: "17", digest: `sha256:${"d".repeat(64)}` },
+          memoryMb: 256,
+          envFrom: ["POSTGRES_PASSWORD"],
+          volumes: [{ volume: "pgdata", target: "/data" }],
+        },
+      ],
+    });
+  }
+  const postgres = { image: "postgres:17", volume: "opscrew-shop_vol_pgdata" };
+
+  it("refuses before the approval, and starts nothing", async () => {
+    const w = await world({ plan: ownDatabase() });
+    w.docker.others = [{ service: "db-old", ...postgres }];
+    const error = await failure(w.rotate(["db"]));
+    expect(error.code).toBe("PHASE_PRECONDITION");
+    expect(error.message).toBe(
+      "On this computer, the container of the companion db-old still writes to the folder pgdata, which opscrew/plan.yaml now gives to the companion pg. Two at once can damage the data, so OpsCrew does not start pg again with a new value. Nothing was changed.",
+    );
+    expect(error.hint).toContain("Deploy a version that starts, or give pg its old name db-old");
+    expect(w.docker.composes).toEqual([]);
+    expect(w.docker.execs).toEqual([]);
+    expect((w.deps.approvalHandler as ScriptedApprovalHandler).requests).toEqual([]);
+  });
+
+  it("refuses under the lock when a deploy failed since", async () => {
+    const answer = new ScriptedApprovalHandler(() => {
+      w.docker.others = [{ service: "db-old", ...postgres }];
+      return true;
+    });
+    const w: World = await world({ plan: ownDatabase(), answer });
+    const error = await failure(w.rotate(["db"]));
+    expect(error.message).toContain("db-old still writes to the folder pgdata");
+    expect(error.hint).toMatch(/^Run `.*--undo` first\. /);
+    expect(w.docker.composes).toEqual([]);
+    expect(w.docker.execs).toEqual([]);
+    expect(await held(w)).toBeUndefined();
+  });
+
+  it.each([
+    ["goes on", undefined],
+    ["is undone", true],
+  ])("a rotation that began %s after its refusal's way out", async (_name, undo) => {
+    const w = await world({ plan: ownDatabase() });
+    w.docker.failCompose.add("app");
+    await failure(w.rotate(["db"]));
+    w.docker.failCompose.clear();
+    w.docker.others = [{ service: "db-old", ...postgres }];
+    const composed = w.docker.composes.length;
+    const error = await failure(w.rotate(["db"], undo));
+    const said = `${error.message} ${error.hint}`;
+    expect(said).toContain("db-old still writes to the folder pgdata");
+    expect(said).not.toContain("give pg its old name");
+    expect(w.docker.composes).toHaveLength(composed);
+    const command = /`docker (stop [^`]+)`/.exec(said)?.[1];
+    expect(command).toBe("stop -t 120 opscrew-shop-db-old-1");
+    await w.deps.runner.run("docker", (command ?? "").split(" "));
+    await w.rotate(["db"], undo);
+    expect(w.docker.composes.at(-1)?.services).toEqual(["app", "pg"]);
+    expect(await held(w)).toBeUndefined();
+  });
+
+  it("rotates when only the plan's companion and the app write there", async () => {
+    const w = await world({ plan: ownDatabase() });
+    w.docker.others = [{ service: "pg", ...postgres }];
+    await w.rotate(["db"]);
+    expect(w.docker.composes.at(-1)?.services).toEqual(["app", "pg"]);
+  });
+});
 
 describe("rotateLocalServices", () => {
   it("holds the app, begins in each container, rewrites the env files, recreates, then finishes", async () => {

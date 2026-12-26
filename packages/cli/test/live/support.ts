@@ -188,26 +188,28 @@ export function expectedSharedHosts(before: SharedHosts, apps: readonly AppRules
 export function appRules(plan: {
   target: { provider: string; access?: string; web?: { mode: string } };
   dns: { provider: string; domain?: string | undefined; www: boolean };
-  security?: { wafCustomRules: boolean };
+  security?: { wafCustomRules: boolean; probeRule?: "root" | undefined };
 }): AppRules {
+  const block =
+    plan.security?.probeRule === "root" ? "opscrew-block-probes-root" : "opscrew-block-probes";
   const { target, dns } = plan;
   if (dns.provider !== "cloudflare" || dns.domain === undefined) return {};
   const hosts = dns.www ? [dns.domain, `www.${dns.domain}`] : [dns.domain];
   if (target.provider === "github-pages") return {};
   if (target.provider === "cloudflare-workers") {
     return {
-      ...(plan.security?.wafCustomRules === true ? { "opscrew-block-probes": hosts } : {}),
+      ...(plan.security?.wafCustomRules === true ? { [block]: hosts } : {}),
       "opscrew-https-redirect": [dns.domain],
       ...(dns.www ? { "opscrew-www-redirect": [`www.${dns.domain}`] } : {}),
     };
   }
   if (target.provider === "portainer") {
-    return target.web?.mode === "tunnel" ? { "opscrew-block-probes": hosts } : {};
+    return target.web?.mode === "tunnel" ? { [block]: hosts } : {};
   }
   if (target.provider === "own" && target.access === "tunnel") {
-    return { "opscrew-block-probes": hosts };
+    return { [block]: hosts };
   }
-  return { "opscrew-block-probes": hosts, "opscrew-strict-tls": hosts };
+  return { [block]: hosts, "opscrew-strict-tls": hosts };
 }
 
 /** The description of the rules of the user's own a run seeds, unique to the run. */

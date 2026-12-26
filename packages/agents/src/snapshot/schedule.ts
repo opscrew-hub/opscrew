@@ -8,7 +8,12 @@
 
 import { listText, OpsCrewError } from "@opscrew/core";
 import { drillSlotText, snapshotParts } from "@opscrew/iac-templates";
-import { type DeployPlan, isHostingTarget, snapshotScheduleOf } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  isHostingTarget,
+  snapshotScheduleOf,
+  storageVolumesCopied,
+} from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { NOTHING_CHANGED } from "../promote/shared";
 import { planFile } from "../runners/words";
@@ -16,6 +21,7 @@ import { refuseMailDrill } from "../shared/mail-server";
 import { refuseOnCloud } from "../shared/managed-cloud";
 import { scheduleCloudSnapshots, snapshotsAtCloud } from "./cloud";
 import { drillCommandText } from "./drill-core";
+import { appStopsText, notCopiedText, stoppedVolumes } from "./folders";
 import { dataServers } from "./hosts";
 import { type SnapshotRun, snapshotRun, snapshotTarget } from "./run";
 import {
@@ -44,16 +50,18 @@ function everyText(every: string): string {
 }
 
 /** A schedule in words: `weekly, the last 4 kept, kafka stopped for its copy`; `off`. */
-export function scheduleText(plan: Pick<DeployPlan, "snapshots">): string {
+export function scheduleText(plan: Pick<DeployPlan, "snapshots" | "storage">): string {
   const schedule = snapshotScheduleOf(plan);
   if (schedule === undefined) return "off";
-  const stop = schedule.stop;
+  const { stop } = schedule;
+  const folders = storageVolumesCopied(plan, "stopped").map((volume) => volume.name);
   return [
     everyText(schedule.every),
     schedule.keep === 1 ? "the last one kept" : `the last ${schedule.keep} kept`,
     ...(stop.length === 0
       ? []
       : [`${listText(stop)} stopped for ${stop.length === 1 ? "its" : "their"} copy`]),
+    ...(folders.length === 0 ? [] : [`the app stopped for the copy of ${listText(folders)}`]),
   ].join(", ");
 }
 
@@ -61,7 +69,7 @@ export function scheduleText(plan: Pick<DeployPlan, "snapshots">): string {
 function stopOnlyServices(plan: DeployPlan): string[] {
   return dataServers(plan).flatMap((server) =>
     snapshotParts(plan, server)
-      .filter((part) => !part.online)
+      .filter((part) => !part.online && part.stopsApp !== true)
       .map((part) => part.name),
   );
 }
@@ -77,6 +85,16 @@ function leftOutLine(run: SnapshotRun, plan: DeployPlan): string | undefined {
     return `${names} ${verb} left out: in Portainer the scheduled snapshots copy only the services copied while they run, because stopping one needs Docker on the host, which the stack has no access to. Take a snapshot with ${left.length === 1 ? "it" : "them"} by hand with \`opscrew snapshot${run.flags}\`.`;
   }
   return `${names} ${verb} left out: ${left.length === 1 ? "it" : "each"} must stop for its copy. Add ${left.map((name) => `--stop ${name}`).join(" ")} to copy ${left.length === 1 ? "it" : "them"} on the schedule, stopped alone meanwhile.`;
+}
+
+/** That the app stops for each copy, and the folders no snapshot holds (#617). */
+function folderLines(plan: DeployPlan): string[] {
+  const stopped = stoppedVolumes(plan);
+  const notCopied = notCopiedText(plan);
+  return [
+    ...(stopped.length === 0 ? [] : [appStopsText(plan, stopped, "at each scheduled snapshot")]),
+    ...(notCopied === undefined ? [] : [notCopied]),
+  ];
 }
 
 /** Where provision puts the schedule, or takes it away from. */
@@ -149,6 +167,7 @@ export async function snapshotScheduleOn(
     [
       `Scheduled snapshots of ${run.environment}'s data (snapshots.schedule in ${planFile(plan)}): ${scheduleText(plan)} → ${scheduleText(after)}.`,
       ...(left === undefined ? [] : [left]),
+      ...folderLines(after),
       "Each stays on the machine that holds the data, as the snapshots by hand do.",
       provisionLine(run, `put the schedule on ${where(after)}`),
     ],

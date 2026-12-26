@@ -1,5 +1,5 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { HostFactsSchema } from "@opscrew/connector-ssh-host";
 import { cloudTarget } from "@opscrew/iac-templates";
 import {
@@ -680,6 +680,8 @@ describe("moving a service of a deployed app", () => {
     await runDesign(deps, { catalog: fsn1Catalog() });
     await deployed(deps, { db: "app" });
     await recordServerAddress(deps.paths, { ipv4: "203.0.113.10" });
+    await mkdir(dirname(deps.paths.files.deployKey), { recursive: true });
+    await writeFile(deps.paths.files.deployKey, "the deploy key");
     await editPlan(deps, place("db", "db"));
     const result = await runDesign(deps, { catalog: fsn1Catalog(), keys: testKeyMaker() });
     expect(result.plan.move).toEqual({

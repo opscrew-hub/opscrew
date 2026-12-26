@@ -53,6 +53,7 @@ import { imageEnvironment } from "../railpack-laravel";
 import { PORTAINER_RELEASE_MINUTES, releaseUnfinished } from "../release-task/limit";
 import { rubyRuntimeEnvironment, rubyRuntimeOf, rubyTmpfs } from "../ruby/server";
 import { type RuntimeContext, siteHosts } from "../runtime";
+import { COMPANION_FOLDERS_SERVICE, companionFoldersService } from "../runtime/companion-folders";
 import { renderCompanions } from "../runtime/companions";
 import {
   appCapAdd,
@@ -760,6 +761,13 @@ export function renderPortainerStack(plan: DeployPlan, ctx: RuntimeContext): Ren
   const release = plan.app.releaseCommand;
   const appDependsOn: Record<string, { condition: string }> = { ...ready };
   if (release !== undefined) {
+    // And the companions of `app.dependsOn`, whose own `depends_on` brings those they need.
+    const releaseReady = { ...ready };
+    for (const { name, healthCheck } of companionsOf(plan)) {
+      if (plan.app.dependsOn?.includes(name) !== true) continue;
+      const condition = healthCheck === undefined ? "service_started" : "service_healthy";
+      releaseReady[name] = { condition };
+    }
     // A one-off container of the new image: Compose starts the app only after it succeeded. A
     // rollback's stack says `skip`, and it exits at once: Compose recreates it when only that
     // value changes (research R6, S5).
@@ -781,16 +789,18 @@ export function renderPortainerStack(plan: DeployPlan, ctx: RuntimeContext): Ren
         `if [ "$OPSCREW_RELEASE" = skip ]; then exit 0; fi; ${limitedRelease(release)}`,
       ),
       ...memoryLimit(plan.app.memoryMb),
-      ...(Object.keys(ready).length > 0 ? { depends_on: ready } : {}),
+      ...(Object.keys(releaseReady).length > 0 ? { depends_on: releaseReady } : {}),
       ...hardened({ noCapabilities: true, internal: true }),
     };
     appDependsOn.release = { condition: "service_completed_successfully" };
   }
   if (Object.keys(appDependsOn).length > 0) app.depends_on = appDependsOn;
+  const folders = companionFoldersService(plan);
   const companions = renderCompanions(plan, {
     kind: "portainer",
     backingDependsOn: backing.dependsOn,
     ready,
+    ...(folders === undefined ? {} : { folders: COMPANION_FOLDERS_SERVICE }),
   });
   Object.assign(
     services,
@@ -806,6 +816,7 @@ export function renderPortainerStack(plan: DeployPlan, ctx: RuntimeContext): Ren
       dependsOn: appDependsOn,
       crontab: { configs: [STACK_CRONTAB] },
     }),
+    folders === undefined ? {} : { [COMPANION_FOLDERS_SERVICE]: folders },
     companions.services,
     backing.services,
     snapshots.services,

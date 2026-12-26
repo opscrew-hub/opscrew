@@ -601,6 +601,9 @@ export function desiredAutoscaleOf(
     drainSeconds: 15,
     healthCheckPath,
     healthCheckIntervalSeconds,
+    ...(plan.deploy.healthTimeoutSeconds === undefined
+      ? {}
+      : { healthTimeoutSeconds: plan.deploy.healthTimeoutSeconds }),
     ...(primaryHost !== undefined && primaryHost !== "" ? { primaryHost } : {}),
     ...common,
     ...(workers !== undefined ? { workers } : {}),

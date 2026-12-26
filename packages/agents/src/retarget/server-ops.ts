@@ -478,12 +478,21 @@ export async function isAppReady(remote: RemoteExec, plan: DeployPlan): Promise<
  * minutes, extended to `(startPeriodSeconds + 90s) + stableMs` for a command health check.
  */
 export function appReadyTimeoutMs(
-  plan: Pick<DeployPlan, "app">,
+  plan: Pick<DeployPlan, "app" | "deploy">,
   stableMs: number = PROCESS_STABLE_MS,
 ): number {
   const check = plan.app.healthCheck;
   if (check?.kind !== "command") return 5 * MINUTE;
-  return Math.max(5 * MINUTE, commandHealthWaitSeconds(check) * 1000 + stableMs);
+  const wait = commandHealthWaitSeconds(check, plan.deploy.healthTimeoutSeconds);
+  return Math.max(5 * MINUTE, wait * 1000 + stableMs);
+}
+
+/**
+ * How long a web app's new copy may take to answer over SSH or through Portainer: 5 minutes, or
+ * `deploy.healthTimeoutSeconds` and a minute when that is longer (#617).
+ */
+export function webReadyTimeoutMs(plan: Pick<DeployPlan, "deploy">): number {
+  return Math.max(5 * MINUTE, ((plan.deploy.healthTimeoutSeconds ?? 0) + 60) * 1000);
 }
 
 /**
@@ -499,6 +508,7 @@ export async function waitAppReady(
   const web = webProcessOf(plan);
   if (web !== undefined) {
     return waitAppHealthy(remote, web.port, web.healthPath, {
+      timeoutMs: webReadyTimeoutMs(plan),
       ...options,
       app: options.app ?? plan.app.name,
       edge: options.edge ?? edgeProxy(plan),

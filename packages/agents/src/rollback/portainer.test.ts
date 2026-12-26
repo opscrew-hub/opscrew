@@ -544,6 +544,49 @@ describe.skipIf(!SH_AVAILABLE)(
       await nothingLeaked(w, error);
     });
 
+    it("keeps the app's companions stopped while the data changes, and starts them before the app (#617)", async () => {
+      const plan = DeployPlanSchema.parse({
+        ...stagingPortainer(),
+        companions: [
+          {
+            name: "search",
+            image: { repository: "example/search", tag: "1", digest: `sha256:${"d".repeat(64)}` },
+            memoryMb: 128,
+          },
+        ],
+      });
+      const w = await world({ plan });
+      const app = appContainer(w);
+      const id = "5ea".padEnd(64, "0");
+      w.docker.containers.set(id, {
+        ...app,
+        id,
+        name: (app.name ?? "app").replace("app", "search"),
+        image: "example/search:1",
+        labels: { ...app.labels, "com.docker.compose.service": "search" },
+      });
+      failWith(w, `/snapshots/${w.hexB}/db.dump`);
+      const states: (string | undefined)[] = [];
+      const start = w.docker.onStart;
+      w.docker.onStart = (each) => {
+        const script = each.cmd[2] ?? "";
+        if (/(?:--single-transaction|-xpf) \/snapshots\//.test(script)) {
+          states.push(w.docker.containers.get(id)?.state);
+        }
+        return start?.(each);
+      };
+
+      await failure(w.run({ database: "snapshot" }));
+
+      expect(states.length).toBeGreaterThan(1);
+      expect(new Set(states)).toEqual(new Set(["exited"]));
+      expect(w.docker.containers.get(id)?.state).toBe("running");
+      expect(w.events.filter((event) => event.startsWith("start "))).toEqual([
+        "start search b",
+        "start app c",
+      ]);
+    });
+
     it("keeps the mark, naming the way out, when putting the copy back fails too", async () => {
       const w = await world();
       failWith(w, "pg_restore");

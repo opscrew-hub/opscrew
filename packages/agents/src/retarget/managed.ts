@@ -251,6 +251,9 @@ function newPlan(old: DeployPlan, design: DeployPlan): DeployPlan {
     approvals: old.approvals,
     codeChanges: old.codeChanges,
     infra: { ...design.infra, engine: old.infra.engine, dir: movingDir(old.infra.dir) },
+    ...(old.security.probeRule === undefined
+      ? {}
+      : { security: { ...design.security, probeRule: old.security.probeRule } }),
     dns: {
       provider: managedDns(old) ? "cloudflare" : "none",
       ...(old.dns.domain === undefined ? {} : { domain: old.dns.domain }),

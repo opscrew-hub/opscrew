@@ -96,6 +96,110 @@ describe("@opscrew/edge-provider-bunny", () => {
     );
   });
 
+  // #629: the probes only at the start of the path.
+  describe("the probe rule of an app that checks only the start of the path", () => {
+    const input = {
+      appName: "cloud",
+      domain: "cloud.example.com",
+      zone: "example.com",
+      www: false,
+      proxied: true,
+      manageDns: true,
+      dnsZoneId: 12345,
+      wafCustomRules: true,
+      ipv4Expr: "module.server.ipv4_address",
+      ipv6Expr: "module.server.ipv6_address",
+      hasDomainVar: false,
+    } as const;
+    const main = BUNNY_EDGE_MODULE_FILES["main.tf"] ?? "";
+    /** The `pattern:` values of the list `name`, as JavaScript regular expressions. */
+    const patterns = (name: string) =>
+      [
+        ...(new RegExp(`${name} = \\[([\\s\\S]*?)\\n {2}\\]`).exec(main)?.[1] ?? "").matchAll(
+          /"((?:[^"\\]|\\.)*)"/g,
+        ),
+      ]
+        .map((m) => (JSON.parse(`"${m[1]}"`) as string).replace(/^pattern:/, ""))
+        // Lua: % escapes; a backslash and / in a class are themselves.
+        .map(
+          (lua) =>
+            new RegExp(
+              lua
+                .replaceAll("\\", "\\\\")
+                .replace(/%(.)/g, (_, c) => (/\w/.test(c) ? c : `\\${c}`)),
+            ),
+        );
+    const blocked = (path: string) => {
+      const url = `https://cloud.example.com${path}`;
+      const today = ["/.env", "/.git/", "/wp-admin", "/wp-login.php", "/xmlrpc.php", "/phpmyadmin"];
+      return (
+        patterns("root_probes").some((p) => p.test(url)) ||
+        (patterns("odd_paths").some((p) => p.test(url)) && today.some((p) => url.includes(p)))
+      );
+    };
+
+    it("blocks the six at the start of the path, in either case, and not below it", () => {
+      expect(patterns("root_probes")).toHaveLength(6);
+      for (const path of [
+        "/.env",
+        "/.git/config",
+        "/wp-admin",
+        "/WP-Login.php",
+        "/xmlrpc.php",
+        "/phpMyAdmin/",
+      ]) {
+        expect(blocked(path), path).toBe(true);
+      }
+      for (const path of [
+        "/",
+        "/remote.php/dav/files/ana/.env",
+        "/ana/phpmyadmin/compare/v1...v2",
+        "/a/xmlrpc.php",
+      ]) {
+        expect(blocked(path), path).toBe(false);
+      }
+    });
+
+    it("still blocks them where a server may read the path as one at the root", () => {
+      for (const start of [
+        "/",
+        "/.",
+        "/%2e",
+        "/%2F",
+        "/%5c",
+        "/\\",
+        "/;a",
+        "/a/..",
+        "/a/%2E%2E",
+        "/a/..;",
+        "/a/..%2f",
+        "/a//..",
+        "/a/%2f/..",
+        "/%252e",
+        "/a/%252E%252e",
+        "/%252f",
+        "/a/..%3b",
+        "/%3Ba",
+      ]) {
+        expect(blocked(`${start}/.env`), start).toBe(true);
+      }
+    });
+
+    it("is off by default in the module, and asked for by the root only with the setting", () => {
+      expect(BUNNY_EDGE_MODULE_FILES["variables.tf"]).toMatch(
+        /variable "probe_root" \{[^}]*type\s+= bool[^}]*default\s+= false/,
+      );
+      const before = renderBunnyRoot(input);
+      const root = renderBunnyRoot({ ...input, probeRule: "root" });
+      const line = root.mainLines.find((l) => l.includes("probe_root"));
+      expect(line?.replace(/\s+/g, " ")).toBe(" probe_root = var.bunny_probe_root");
+      expect(root.variables.find((v) => v.name === "bunny_probe_root")?.type).toBe("bool");
+      expect(root.tfvars.bunny_probe_root).toBe(true);
+      expect(root.mainLines.filter((l) => l !== line)).toEqual(before.mainLines);
+      expect(JSON.stringify(before)).not.toContain("probe_root");
+    });
+  });
+
   // T8313: a WordPress site signs in at /wp-login.php and is run from /wp-admin.
   describe("the probe rule of a WordPress site", () => {
     const input = {
@@ -115,7 +219,7 @@ describe("@opscrew/edge-provider-bunny", () => {
     it("leaves /wp-admin and /wp-login.php open in the module, and still blocks the rest", () => {
       const main = BUNNY_EDGE_MODULE_FILES["main.tf"] ?? "";
       const [, wordpress, others] =
-        /patterns = var\.wordpress \? concat\(([\s\S]*?)\n\s+\) : \[([^\]]*)\]/.exec(main) ?? [];
+        /var\.wordpress \? concat\(([\s\S]*?)\n\s+\) : \[([^\]]*)\]/.exec(main) ?? [];
       const patterns = (list: string | undefined) =>
         [...(list ?? "").matchAll(/"([^"]+)"/g)].map((m) => m[1]);
       expect(patterns(wordpress)).toEqual([
@@ -141,8 +245,7 @@ describe("@opscrew/edge-provider-bunny", () => {
     // T8315: Jetpack and the WordPress mobile apps call /xmlrpc.php.
     it("leaves xmlrpc.php open too with wordpress_xmlrpc, off by default, and nothing else", () => {
       const main = BUNNY_EDGE_MODULE_FILES["main.tf"] ?? "";
-      const [, wordpress] =
-        /patterns = var\.wordpress \? concat\(([\s\S]*?)\n\s+\) : \[/.exec(main) ?? [];
+      const [, wordpress] = /var\.wordpress \? concat\(([\s\S]*?)\n\s+\) : \[/.exec(main) ?? [];
       expect((wordpress ?? "").split("\n").map((line) => line.trim())).toEqual([
         "",
         '["*/.env*", "*/.git/*"],',

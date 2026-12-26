@@ -75,12 +75,14 @@ const RELEASE_ATTEMPTS = ((PORTAINER_RELEASE_MINUTES + 5) * 60) / HEALTH_INTERVA
 
 /**
  * How many checks the deploy waits for a new version. Portainer starts the app only once the
- * release command ended, however long that takes, and answers the webhook before.
+ * release command ended, however long that takes, and answers the webhook before. What
+ * `deploy.healthTimeoutSeconds` gives a new copy comes on top (#617).
  */
 function healthAttempts(plan: DeployPlan): number {
   const { redeploy, swarm } = portainerTarget(plan.target);
   const release = plan.app.releaseCommand !== undefined && swarm !== true;
-  return Math.max(HEALTH_ATTEMPTS[redeploy], release ? RELEASE_ATTEMPTS : 0);
+  const more = Math.ceil((plan.deploy.healthTimeoutSeconds ?? 0) / HEALTH_INTERVAL);
+  return Math.max(HEALTH_ATTEMPTS[redeploy], release ? RELEASE_ATTEMPTS : 0) + more;
 }
 
 /**

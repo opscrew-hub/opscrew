@@ -115,6 +115,16 @@ describe.skipIf(!findExecutable("git"))("moving an app from a server to AWS (fea
     expect(await planOf(h)).toEqual(plan);
   });
 
+  it("leaves the health check's longer wait out at the cloud, and brings it back on the way back (#617)", async () => {
+    const h = await cloudHarness();
+    const deploy = { ...h.plan.deploy, healthTimeoutSeconds: 600 };
+    await writeArtifact("plan", h.paths.files.plan, { ...h.plan, deploy });
+    expect(await run(h, { to: "aws" })).toMatchObject({ step: "created" });
+    expect((await planOf(h)).deploy.healthTimeoutSeconds).toBeUndefined();
+    expect(await abort(h)).toMatchObject({ step: "aborted", done: true });
+    expect((await planOf(h)).deploy.healthTimeoutSeconds).toBe(600);
+  });
+
   it("refuses an app whose web process must never run twice, before anything is asked or made", async () => {
     const h = await cloudHarness();
     const plan: DeployPlan = {
@@ -217,6 +227,18 @@ describe.skipIf(!findExecutable("git"))("moving an app from a server to AWS (fea
     expect(old(h).app).toBe(true);
     client.createZoneRecords = original;
     expect(await run(h)).toMatchObject({ step: "switched", done: true });
+  });
+
+  it("keeps where the edge's probe rule looks, for CloudFront in front of it later (#629)", async () => {
+    const h = await cloudHarness();
+    const plan = await planOf(h);
+    await writeArtifact("plan", h.paths.files.plan, {
+      ...plan,
+      security: { ...plan.security, probeRule: "root" },
+    });
+    await run(h, { to: "aws" });
+    expect((await planOf(h)).security.probeRule).toBe("root");
+    expect((await planOf(h)).target.provider).toBe("aws");
   });
 
   it("goes back before the switch: nothing is left at the cloud, and the old plan is back", async () => {
