@@ -174,6 +174,9 @@ and Azure DevOps when the app has a release command. A lower limit of the runner
 organisation whose free jobs end after 60 minutes, still ends the run first: the server then stops
 the command at its own limit.
 
+OpsCrew's own commands that wait for a deploy, such as `opscrew promote`, wait 30 minutes, or 90 with
+a release command. When they stop waiting, the run goes on: follow it at the address they print.
+
 ## The snapshot before the release fails
 
 On environments that take [snapshots before each release](rollback.md#snapshots-before-each-release)

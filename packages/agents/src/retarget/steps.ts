@@ -15,7 +15,6 @@ import {
   EDGE_PROXIES,
   edgeProxy,
   MOVE_WAITING,
-  RELEASE_LIMIT_MINUTES,
   type RenderedFile,
   ROLLBACK_INPUTS,
   renderCloudInit,
@@ -73,6 +72,7 @@ import {
 } from "../shared";
 import { requireBasicAuthSecret } from "../shared/app-secrets";
 import { readableDeployPause, requireDeploysRun } from "../shared/deploy-pause";
+import { deployWaitMs } from "../shared/deploy-run";
 import { codeOf, hintOf, reasonOf } from "../shared/errors";
 import { moveProvider } from "../shared/vps-target";
 import { readWorkflowScripts } from "../shared/workflow-scripts";
@@ -115,8 +115,6 @@ import {
 } from "./texts";
 import type { RetargetGitHubApi, RetargetOptions, RetargetResult } from "./types";
 import { copiesData, stepBefore } from "./window";
-
-const WORKFLOW_WAIT_MS = 30 * 60_000;
 
 /**
  * A non-interactive run stopped before an apply: the plan's hash and the command that applies it,
@@ -1116,10 +1114,7 @@ export async function dispatchAndWaitDeployWorkflow(
       workflowFile,
       ref: branch,
       runId,
-      // The run may give the release command its whole time (#622).
-      timeoutMs:
-        WORKFLOW_WAIT_MS +
-        (plan.app.releaseCommand === undefined ? 0 : RELEASE_LIMIT_MINUTES * 60_000),
+      timeoutMs: deployWaitMs(plan),
       // In the maintenance window the app is offline while a reviewer is awaited.
       onWaiting: (url: string) =>
         deps.reporter.info(
