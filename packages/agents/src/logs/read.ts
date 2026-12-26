@@ -265,6 +265,7 @@ export async function readLogs(
           {
             tail,
             ...(after === undefined ? {} : { since: after }),
+            ...(since === undefined ? {} : { minSince: since }),
             ...(initial === undefined ? {} : { initial }),
             onWarning: onFollowWarning,
           },

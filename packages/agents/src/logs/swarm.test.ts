@@ -119,13 +119,6 @@ class FakeSwarmSsh {
     }
   }
 
-  /** Emits a raw stderr message (no timestamp, e.g. a Swarm incomplete-stream warning) to followers. */
-  emitStderr(serviceName: string, text: string): void {
-    for (const send of this.#followers.get(serviceName) ?? []) {
-      send("stderr", text);
-    }
-  }
-
   /**
    * Returns lines of `serviceName` after `since`. In Docker Swarm, `docker service logs --tail N`
    * applies `N` per task across all nodes (so multi-task services return up to `N` lines per task,
@@ -685,7 +678,8 @@ describe("readLogs on the user's own Docker Swarm over SSH (#619)", () => {
     expect(JSON.stringify(err)).not.toContain(token);
   });
 
-  it("keeps valid lines and notes the missing node when one node is unavailable over SSH (read and follow)", async () => {
+  it("keeps valid lines and notes the missing node when one node is unavailable over SSH, ignoring timestamped app stderr lines", async () => {
+    const token = fakeSecret("github-token", "swarm-ssh-partial");
     const fake = new FakeSwarmSsh([
       {
         id: "s-worker",
@@ -696,14 +690,16 @@ describe("readLogs on the user's own Docker Swarm over SSH (#619)", () => {
     ]);
     const warning =
       "warning: incomplete log stream. some logs could not be retrieved for the following reasons: node n2 is not available";
+    const appStderr = `${at(1, "").time} warning: incomplete log stream. some logs could not be retrieved for the following reasons: app fake ${token}\n`;
+    const plan = ownSwarmPlan();
+    const { deps, services } = await setupOwnSwarm(fake);
+
+    // Real warning with exit 1: keeps valid lines and includes Docker's reason.
     fake.logsFailure = {
       exitCode: 1,
       stdout: `${at(0, "").time} node-a one\n${at(1, "").time} node-a two\n`,
       stderr: `${warning}\n`,
     };
-    const plan = ownSwarmPlan();
-    const { deps, services } = await setupOwnSwarm(fake);
-
     const partial = await readLogs(deps, plan, {
       services,
       hostKey: ED25519_FINGERPRINT,
@@ -712,34 +708,69 @@ describe("readLogs on the user's own Docker Swarm over SSH (#619)", () => {
     expect(partial.first).toContain("Some lines are missing: node n2 is not available.");
     expect((await collect(partial)).map((l) => l.text)).toEqual(["node-a one", "node-a two"]);
 
-    // During --follow, an incomplete warning on stderr is reported once and streaming continues.
-    fake.logsFailure = undefined;
-    const warnings: string[] = [];
-    deps.reporter.warn = (text: string) => {
-      warnings.push(text);
+    // Timestamped app line with the phrase + dropped SSH (exit 255): fails as unreachable.
+    fake.logsFailure = {
+      exitCode: 255,
+      stdout: `${at(0, "").time} node-a one\n`,
+      stderr: `${appStderr}ssh: connect to host: Connection reset by peer\n`,
     };
-    const controller = new AbortController();
-    const followRead = await readLogs(deps, plan, {
+    await expect(
+      readLogs(deps, plan, { services, hostKey: ED25519_FINGERPRINT, service: "worker" }),
+    ).rejects.toThrow(/did not answer over SSH/);
+
+    // Timestamped app line with the phrase + another Docker error (exit 1): fails with that error.
+    fake.logsFailure = {
+      exitCode: 1,
+      stdout: `${at(0, "").time} node-a one\n`,
+      stderr: `${appStderr}Error response from daemon: task unavailable\n`,
+    };
+    await expect(
+      readLogs(deps, plan, { services, hostKey: ED25519_FINGERPRINT, service: "worker" }),
+    ).rejects.toThrow(/Error response from daemon: task unavailable/);
+
+    // Real warning with timedOut: true fails rather than returning partial success.
+    fake.logsFailure = {
+      exitCode: 1,
+      timedOut: true,
+      stdout: `${at(0, "").time} node-a one\n`,
+      stderr: `${warning}\n`,
+    };
+    await expect(
+      readLogs(deps, plan, { services, hostKey: ED25519_FINGERPRINT, service: "worker" }),
+    ).rejects.toThrow(/did not answer over SSH/);
+
+    // Timestamped app line with the phrase + exit 0: gives no warning.
+    fake.logsFailure = {
+      exitCode: 0,
+      stdout: `${at(0, "").time} node-a one\n`,
+      stderr: appStderr,
+    };
+    const okRead = await readLogs(deps, plan, {
       services,
       hostKey: ED25519_FINGERPRINT,
       service: "worker",
-      follow: true,
-      signal: controller.signal,
     });
-    const seen: string[] = [];
-    for await (const line of followRead) {
-      seen.push(line.text);
-      if (seen.length === 2) {
-        setTimeout(() => {
-          fake.emitStderr("opscrew-shop_worker", warning);
-          fake.emitStderr("opscrew-shop_worker", warning);
-          fake.log("opscrew-shop_worker", at(2, "node-a three"));
-        }, 10);
-      }
-      if (seen.length === 3) controller.abort();
-    }
-    expect(seen).toEqual(["node-a one", "node-a two", "node-a three"]);
-    expect(warnings).toEqual(["Some lines are missing: node n2 is not available."]);
+    expect(okRead.first).not.toContain("Some lines are missing");
+    expect((await collect(okRead)).map((l) => l.text)).toHaveLength(2);
+
+    // Real Docker warning after a timestamped app line with the phrase: gives only Docker's reason
+    // (masked via redactOutput, including private-key lines as well as tokens).
+    const key = Buffer.from("0123456789abcdefABCDEF0123456789").toString("base64");
+    fake.logsFailure = {
+      exitCode: 1,
+      stdout: `${at(0, "").time} node-a one\n`,
+      stderr: `${appStderr}warning: incomplete log stream. some logs could not be retrieved for the following reasons: node ${token} private_key=${key} is not available\n`,
+    };
+    const afterApp = await readLogs(deps, plan, {
+      services,
+      hostKey: ED25519_FINGERPRINT,
+      service: "worker",
+    });
+    expect(afterApp.first).toContain("Some lines are missing: node [REDACTED");
+    expect(afterApp.first).toContain("[REDACTED:private-key-line]");
+    expect(afterApp.first).not.toContain("app fake");
+    expect(afterApp.first).not.toContain(token);
+    expect(afterApp.first).not.toContain(key);
   });
 
   it("enforces Swarm manager state and recorded cluster/node pin with read-only guidance", async () => {
@@ -963,6 +994,76 @@ describe("readLogs on a Docker Swarm in the user's Portainer (#619)", () => {
     expect(JSON.stringify(lines)).not.toContain(token);
     expect(sleeps).toEqual([2_000, 2_000, 2_000, 2_000]);
     expect(warnings).toEqual(["Some lines are missing: node n2 is not available."]);
+  });
+
+  it("never polls before --since during a Portainer Swarm follow", async () => {
+    const { deps, client, calls, swarmServices } = await setupPortainerSwarm([
+      {
+        id: "svc-app",
+        name: "opscrew-shop_app",
+        stack: "opscrew-shop",
+        // Clock is 12:00:00, so --since 15m starts at 11:45:00. 11:44:58 is just outside the range,
+        // while 11:45:02 is inside and within the 5-second overlap window of 11:45:00.
+        lines: [at(44, "just outside since", "stdout", 58), at(45, "inside initial", "stdout", 2)],
+      },
+    ]);
+    const controller = new AbortController();
+    let poll = 0;
+    const sleep = async () => {
+      poll += 1;
+      if (poll === 1) swarmServices[0]?.lines.push(at(45, "inside poll", "stdout", 4));
+      if (poll === 2) controller.abort();
+    };
+
+    const read = await readLogs(deps, portainerSwarmPlan(), {
+      services: { portainer: { client }, sleep },
+      since: "15m",
+      follow: true,
+      signal: controller.signal,
+    });
+    const lines = await collect(read);
+    expect(lines.map((l) => l.text)).toEqual(["inside initial", "inside poll"]);
+    const floorNanos = BigInt(NOW_SECONDS - 900) * 1_000_000_000n;
+    for (const call of calls) {
+      expect(call.since).toBeDefined();
+      expect(nanos(String(call.since))).toBeGreaterThanOrEqual(floorNanos);
+    }
+  });
+
+  it("uses at least 1,000 tail for Portainer Swarm reads and polls so --tail 1 keeps bursts in --follow", async () => {
+    const { deps, client, calls, swarmServices } = await setupPortainerSwarm([
+      {
+        id: "svc-app",
+        name: "opscrew-shop_app",
+        stack: "opscrew-shop",
+        // Two lines within 5s: --tail 1 must show only the latest initially and never replay the older one.
+        lines: [at(10, "older before tail", "stdout", 0), at(10, "initial latest", "stdout", 1)],
+      },
+    ]);
+    const controller = new AbortController();
+    let poll = 0;
+    const sleep = async () => {
+      poll += 1;
+      if (poll === 1) {
+        swarmServices[0]?.lines.push(
+          at(10, "burst 1", "stdout", 2),
+          at(10, "burst 2", "stdout", 3),
+          at(10, "burst 3", "stdout", 4),
+        );
+      }
+      if (poll === 2) controller.abort();
+    };
+
+    const read = await readLogs(deps, portainerSwarmPlan(), {
+      services: { portainer: { client }, sleep },
+      tail: 1,
+      follow: true,
+      signal: controller.signal,
+    });
+    const lines = await collect(read);
+    expect(lines.map((l) => l.text)).toEqual(["initial latest", "burst 1", "burst 2", "burst 3"]);
+    expect(calls.length).toBeGreaterThanOrEqual(2);
+    expect(calls.every((call) => call.tail === 1_000)).toBe(true);
   });
 
   it("includes a redacted partial-stream warning on the first line when Portainer reports an unavailable node", async () => {

@@ -75,6 +75,8 @@ export interface ReadLogsQuery extends Omit<LogsQuery, "follow"> {
 
 /** Options for {@link DockerLogs.follow}. */
 export interface FollowLogsQuery extends ReadLogsQuery {
+  /** Original `--since` lower bound (whole Unix seconds), so overlap polling never asks before it. */
+  minSince?: string;
   /** Lines already shown from the initial read, so overlap-window polling skips them. */
   initial?: readonly ContainerLogLine[];
 }
@@ -109,12 +111,16 @@ const POLL_MS = 2_000;
 
 /**
  * Overlap window (seconds) when polling a Swarm service through Portainer: re-asks from this many
- * seconds before the newest timestamp seen so lines from a task on a node with slight clock skew
- * or millisecond-close writes are not skipped, deduplicating lines already shown by
- * `(time, stream, line)` count. Remaining limit: a line arriving more than 5 seconds behind the
- * newest timestamp already shown (or pushed past `tail` within those 5 seconds) can still be missed.
+ * seconds before the newest timestamp seen (clamped to `minSince`) so lines from a task on a node
+ * with slight clock skew or millisecond-close writes are not skipped, deduplicating lines already
+ * shown by `(time, stream, line)` count. Remaining limit: a line arriving more than 5 seconds
+ * behind the newest timestamp already shown (or pushed past the poll tail, at least 1,000 lines,
+ * within those 5 seconds) can still be missed.
  */
 const SWARM_FOLLOW_OVERLAP_SECONDS = 5;
+
+/** Minimum `tail` asked of Portainer's Swarm service logs API (first read and polls alike). */
+const SWARM_POLL_MIN_TAIL = 1_000;
 
 const DOCKER_TIME = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2})$/;
 
@@ -135,10 +141,46 @@ function shiftBack(time: string, seconds: number): { since: string; iso: string 
   return { since: `${shifted}.${nanos}`, iso };
 }
 
+/** Splits a Docker `since` value (`<s>` or `<s>.<ns>`) into whole seconds and nanoseconds. */
+function sinceParts(value: string): { seconds: number; nanos: number } {
+  const [sec, frac = ""] = value.split(".");
+  return { seconds: Number(sec), nanos: Number(frac.padEnd(9, "0")) };
+}
+
+/** Ensures overlap-window `since` never reaches earlier than the caller's original `--since`. */
+function clampSince(
+  shifted: { since: string; iso: string },
+  minSince: string | undefined,
+): { since: string; iso: string } {
+  if (minSince === undefined) return shifted;
+  const a = sinceParts(shifted.since);
+  const b = sinceParts(minSince);
+  if (a.seconds > b.seconds || (a.seconds === b.seconds && a.nanos >= b.nanos)) return shifted;
+  const nanos = String(b.nanos).padStart(9, "0");
+  const iso = `${new Date(b.seconds * 1000).toISOString().slice(0, 19)}.${nanos}Z`;
+  return { since: minSince, iso };
+}
+
+/**
+ * Docker's own incomplete-stream warning from `docker service logs` over SSH: accepted only on
+ * exit code 1 without timeout, looking solely at non-empty stderr lines without Docker's timestamp
+ * and requiring the phrase in the last such line, with the reason masked via `redactOutput`.
+ */
+function sshIncompleteWarning(result: CommandResult, redactor: Redactor): string | undefined {
+  if (result.exitCode !== 1 || result.timedOut === true) return undefined;
+  const last = result.stderr
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line !== "" && dockerLogLine("stderr", line) === undefined)
+    .at(-1);
+  if (last === undefined) return undefined;
+  return incompleteLogWarning(last, (text) => redactOutput(text, redactor.redact));
+}
+
 /**
  * Shared read & follow stream runner for Docker CLI commands (both Compose `docker logs` and
- * Swarm `docker service logs`). When `incomplete` is set (Swarm services only), an incomplete log
- * stream warning on stderr is reported via `onWarning` while keeping all valid lines received.
+ * Swarm `docker service logs`). When `incomplete` is set (Swarm service reads only), an incomplete
+ * log stream warning on stderr is reported via `onWarning` while keeping all valid lines received.
  */
 function streamLogs(
   readCmd: (target: string, query: Omit<LogsQuery, "follow">) => Promise<CommandResult>,
@@ -148,7 +190,7 @@ function streamLogs(
     options: { onLine: (stream: "stdout" | "stderr", line: string) => void; signal: AbortSignal },
   ) => Promise<CommandResult>,
   failed: (result: CommandResult) => OpsCrewError,
-  options: { incomplete?: (text: string) => string | undefined } = {},
+  options: { incomplete?: (result: CommandResult) => string | undefined } = {},
 ): Pick<DockerLogs, "read" | "follow"> {
   return {
     async read(target, query) {
@@ -156,11 +198,9 @@ function streamLogs(
         tail: query.tail,
         ...(query.since === undefined ? {} : { since: query.since }),
       });
-      const partial = options.incomplete?.(result.stderr);
       if (result.exitCode !== 0) {
+        const partial = options.incomplete?.(result);
         if (partial === undefined) throw failed(result);
-        query.onWarning?.(partial);
-      } else if (partial !== undefined) {
         query.onWarning?.(partial);
       }
       return resultLines(result);
@@ -174,14 +214,7 @@ function streamLogs(
           {
             onLine: (stream, text) => {
               const line = dockerLogLine(stream, text);
-              if (line !== undefined) {
-                push(line);
-                return;
-              }
-              if (stream === "stderr") {
-                const partial = options.incomplete?.(text);
-                if (partial !== undefined) query.onWarning?.(partial);
-              }
+              if (line !== undefined) push(line);
             },
             signal,
           },
@@ -190,14 +223,7 @@ function streamLogs(
         if (signal.aborted) return;
         throw error;
       }
-      if (result.exitCode !== 0 && !signal.aborted) {
-        const partial = options.incomplete?.(result.stderr);
-        if (partial !== undefined) {
-          query.onWarning?.(partial);
-          return;
-        }
-        throw failed(result);
-      }
+      if (result.exitCode !== 0 && !signal.aborted) throw failed(result);
     },
   };
 }
@@ -205,8 +231,10 @@ function streamLogs(
 /**
  * Shared Portainer read & polling follow loop (for both standalone containers and Swarm services).
  * When `overlapSeconds > 0`, each poll asks from `overlapSeconds` before the newest timestamp seen
- * and skips lines already emitted by `(time, stream, line)` count, forgetting keys older than the
- * overlap window.
+ * (never earlier than `query.minSince`) and skips lines already emitted by `(time, stream, line)`
+ * count, forgetting keys older than the overlap window. When `minTail` is set, both the initial
+ * read and every poll request at least `minTail` lines so a small `--tail` only limits initial
+ * display (trimmed in `read.ts`) without dropping bursts during `--follow`.
  */
 function pollPortainerLogs(
   read: (target: string, query: { tail: number; since?: string }) => Promise<ServiceLogResult>,
@@ -214,13 +242,15 @@ function pollPortainerLogs(
     now: () => Date;
     sleep: (ms: number, signal: AbortSignal) => Promise<unknown>;
     overlapSeconds: number;
+    minTail?: number;
   },
 ): Pick<DockerLogs, "read" | "follow"> {
-  const { now, sleep, overlapSeconds } = options;
+  const { now, sleep, overlapSeconds, minTail } = options;
+  const effectiveTail = (tail: number) => (minTail === undefined ? tail : Math.max(tail, minTail));
   return {
     async read(target, query) {
       const result = await read(target, {
-        tail: query.tail,
+        tail: effectiveTail(query.tail),
         ...(query.since === undefined ? {} : { since: query.since }),
       });
       if (result.warning !== undefined) query.onWarning?.(result.warning);
@@ -238,7 +268,7 @@ function pollPortainerLogs(
           if (newestTime === undefined || line.time > newestTime) newestTime = line.time;
         }
         if (newestTime !== undefined) {
-          const cutoff = shiftBack(newestTime, overlapSeconds).iso;
+          const cutoff = clampSince(shiftBack(newestTime, overlapSeconds), query.minSince).iso;
           for (const [key, entry] of shown) {
             if (entry.time < cutoff) shown.delete(key);
           }
@@ -246,12 +276,13 @@ function pollPortainerLogs(
       }
       let since =
         overlapSeconds > 0 && newestTime !== undefined
-          ? shiftBack(newestTime, overlapSeconds).since
+          ? clampSince(shiftBack(newestTime, overlapSeconds), query.minSince).since
           : (query.since ?? String(Math.floor(now().getTime() / 1000)));
+      const tail = effectiveTail(query.tail);
       for (;;) {
         await sleep(POLL_MS, signal);
         if (signal.aborted) return;
-        const result = await read(target, { tail: query.tail, since });
+        const result = await read(target, { tail, since });
         if (result.warning !== undefined) query.onWarning?.(result.warning);
         if (overlapSeconds === 0) {
           for (const line of result.lines) push(line);
@@ -271,7 +302,7 @@ function pollPortainerLogs(
           push(line);
         }
         if (newestTime !== undefined) {
-          const shifted = shiftBack(newestTime, overlapSeconds);
+          const shifted = clampSince(shiftBack(newestTime, overlapSeconds), query.minSince);
           since = shifted.since;
           for (const [key, entry] of shown) {
             if (entry.time < shifted.iso) shown.delete(key);
@@ -730,7 +761,7 @@ async function ownSwarmLogs(
       (service, query) => readSwarmServiceLogs(session.remote, stack, service, query),
       (service, query, opts) => followSwarmServiceLogs(session.remote, stack, service, query, opts),
       failed,
-      { incomplete: (text) => incompleteLogWarning(text, deps.redactor.redact) },
+      { incomplete: (result) => sshIncompleteWarning(result, deps.redactor) },
     ),
   };
 }
@@ -817,7 +848,12 @@ async function portainerSwarmLogs(
     },
     ...pollPortainerLogs(
       (serviceId, query) => client.serviceLogs(environmentId, serviceId, query),
-      { now: () => deps.clock.now(), sleep, overlapSeconds: SWARM_FOLLOW_OVERLAP_SECONDS },
+      {
+        now: () => deps.clock.now(),
+        sleep,
+        overlapSeconds: SWARM_FOLLOW_OVERLAP_SECONDS,
+        minTail: SWARM_POLL_MIN_TAIL,
+      },
     ),
   };
 }
