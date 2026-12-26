@@ -408,6 +408,7 @@ describe("bare-metal LinuxGSM drift (feature 082, #398)", () => {
     const plan = DeployPlanSchema.parse({
       ...base,
       app: { ...base.app, name: "bedrock", publicPorts: [{ port: 19132, protocol: "udp" }] },
+      deploy: { ...base.deploy, strategy: "recreate" },
       gameServer: {
         runtime: "linuxgsm",
         linuxgsm: { serverScript: "mcbserver" },

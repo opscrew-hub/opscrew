@@ -146,6 +146,14 @@ export {
 } from "./autoscale-pool";
 export { AUTOSCALE_ACTIVE_WORKERS_REL } from "./autoscale-workers";
 export {
+  BEDROCK_PUBLIC_IP_HELPER_STAT,
+  BEDROCK_PUBLIC_IP_STATE_FILE,
+  BEDROCK_SERVER_SCRIPT,
+  type BedrockPreexecutableFile,
+  bedrockPublicIpHelperPath,
+  renderBedrockPublicIpHelper,
+} from "./bedrock-public-ip";
+export {
   BENCHMARK_STOPS,
   type BenchmarkEvent,
   type BenchmarkReading,
@@ -766,14 +774,6 @@ export {
   renderLinuxGsmSendHelper,
   renderLinuxGsmUnit,
 } from "./linuxgsm";
-export {
-  BEDROCK_PUBLIC_IP_HELPER_STAT,
-  BEDROCK_PUBLIC_IP_STATE_FILE,
-  BEDROCK_SERVER_SCRIPT,
-  type BedrockPreexecutableFile,
-  bedrockPublicIpHelperPath,
-  renderBedrockPublicIpHelper,
-} from "./bedrock-public-ip";
 export { type DesiredLinuxGsmPorts, linuxGsmUfwComment } from "./linuxgsm-ports";
 export { localExec } from "./local";
 export {

@@ -464,7 +464,7 @@ if [ "$SCRIPT_PATH" = "$HOME_DIR/mcbserver" ] && id -u "$GAME_USER" >/dev/null 2
     for f in common.cfg mcbserver.cfg secrets-mcbserver.cfg; do
       p="$1/$f"
       [ -f "$p" ] && [ ! -L "$p" ] || continue
-      if awk '\''
+      if awk '''
         /^[[:space:]]*(export[[:space:]]+)?preexecutable[[:space:]]*=/ {
           v = $0
           sub(/^[^=]*=/, "", v)
@@ -474,7 +474,7 @@ if [ "$SCRIPT_PATH" = "$HOME_DIR/mcbserver" ] && id -u "$GAME_USER" >/dev/null 2
           val = v
         }
         END { exit(val != "" ? 0 : 1) }
-      '\'' "$p" 2>/dev/null; then
+      ''' "$p" 2>/dev/null; then
         printf "%s\\n" "$f"
         exit 0
       fi

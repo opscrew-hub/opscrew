@@ -627,7 +627,11 @@ const LinuxGsmInstallParamsSchema = z
       p,
     );
     if (bedrockIssue !== undefined) {
-      ctx.addIssue({ code: "custom", path: ["bedrockPublicIpHelperSha256"], message: bedrockIssue });
+      ctx.addIssue({
+        code: "custom",
+        path: ["bedrockPublicIpHelperSha256"],
+        message: bedrockIssue,
+      });
     }
     if (p.baseAptPackages !== baseAptPackages(p.serverScript)) {
       ctx.addIssue({
