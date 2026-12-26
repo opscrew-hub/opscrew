@@ -62,6 +62,7 @@ import {
 import { previousValueVariables } from "../previous-values";
 import { appStopGraceSeconds, pythonRuntimeEnvironment } from "../python/server";
 import { imageEnvironment } from "../railpack-laravel";
+import { releaseLimitMinutes } from "../release-task/limit";
 import { rubyRuntimeEnvironment } from "../ruby/server";
 import { type RuntimeContext, siteHosts } from "../runtime";
 import {
@@ -1239,7 +1240,9 @@ export function renderSwarmStack(
             // On the user's own Swarm, `opscrew provision` waits beside it and stops it.
             start: oneOffStart(
               plan,
-              isOwnSwarmPlan(plan) ? releaseCommand : limitedRelease(releaseCommand),
+              isOwnSwarmPlan(plan)
+                ? releaseCommand
+                : limitedRelease(releaseCommand, releaseLimitMinutes(plan)),
             ),
             owner: releaseVariables(plan, swarmStackRef),
             run,

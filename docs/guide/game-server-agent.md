@@ -753,7 +753,10 @@ This command runs in your terminal only; no MCP tool runs it.
    ```
 
    Commit the `Dockerfile`, then run `opscrew analyze` and `opscrew design`.
-4. **Preview first.** Run `opscrew game migrate --plan-only` to check layouts, disk space, ports,
+4. **For a native destination, a server of its own.** The move doesn't know the ports that OpsCrew
+   shifts for several games on one server (`portOffset`), so it refuses a server with another OpsCrew
+   app on it. Move the game to its own server first (`opscrew retarget --to <provider>`).
+5. **Preview first.** Run `opscrew game migrate --plan-only` to check layouts, disk space, ports,
    estimated downtime and any refusals without changing anything.
 
 ### Moving from Docker to native LinuxGSM

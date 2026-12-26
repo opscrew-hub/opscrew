@@ -19,8 +19,8 @@ import {
   commandHealthWaitSeconds,
   companionWaitSeconds,
   POSTGRES_OWNER,
-  RELEASE_LIMIT_MINUTES,
   releaseCompanionsStay,
+  releaseLimitMinutes,
   releaseUnfinished,
   releaseVariables,
   SWARM_RELEASE_SERVICE,
@@ -272,10 +272,10 @@ export function oneShotResults(
 }
 
 /**
- * What the approval says of the stages before `app`'s new version, one line each; the release
- * command may run `minutes`. The same for the user's own Swarm and one in Portainer.
+ * What the approval says of the stages before `app`'s new version, one line each. The same for the
+ * user's own Swarm and one in Portainer.
  */
-export function stageWords(app: DeployPlan, minutes: number): string[] {
+export function stageWords(app: DeployPlan): string[] {
   const setups = swarmOneShots(app).filter((name) => name !== SWARM_RELEASE_SERVICE);
   const command = app.app.releaseCommand;
   const companions = swarmReleaseCompanions(app);
@@ -290,7 +290,7 @@ export function stageWords(app: DeployPlan, minutes: number): string[] {
     ...(command === undefined
       ? []
       : [
-          `- the release command \`${command}\` runs once in the new image${owner ? `, with the login that owns the database (${POSTGRES_OWNER}), which the app never gets` : ""}. It is stopped after ${minutes} minutes.`,
+          `- the release command \`${command}\` runs once in the new image${owner ? `, with the login that owns the database (${POSTGRES_OWNER}), which the app never gets` : ""}. It is stopped after ${releaseLimitMinutes(app)} minutes.`,
         ]),
   ];
 }
@@ -389,9 +389,8 @@ export async function runSwarmStages(
 
   const command = plan.app.releaseCommand;
   if (o.stages.release === undefined || command === undefined) return;
-  o.reporter.step(
-    `Running the release command \`${command}\` (at most ${RELEASE_LIMIT_MINUTES} minutes)`,
-  );
+  const limit = releaseLimitMinutes(plan);
+  o.reporter.step(`Running the release command \`${command}\` (at most ${limit} minutes)`);
   // The idle `release` stops a command that still runs, and holds no password.
   const rest = () =>
     o.send("before").then(
@@ -427,7 +426,7 @@ export async function runSwarmStages(
   const started = await release(RELEASE_START_MINUTES, ({ state }) => state === "running");
   const result =
     started !== undefined && started !== "overtaken" && started.state === "running"
-      ? await release(RELEASE_LIMIT_MINUTES, () => false)
+      ? await release(limit, () => false)
       : started;
   if (result === "overtaken") throw swarmOvertaken(o.rerun);
   if (result?.state === "complete") return;
@@ -449,7 +448,7 @@ export async function runSwarmStages(
         }.`
       : started === undefined
         ? `The release command \`${command}\` didn't start within ${RELEASE_START_MINUTES} minutes.`
-        : releaseUnfinished(`The release command \`${command}\``, RELEASE_LIMIT_MINUTES, stopped);
+        : releaseUnfinished(`The release command \`${command}\``, limit, stopped);
   throw new OpsCrewError(
     "COMMAND_FAILED",
     `${what} ${kept} A migration that stopped partway may have made some of its changes already.${sent ? "" : ` ${result === undefined ? AT_WORK : LEFT_THERE}`}${releaseCompanionsStay(plan)}${output}`,

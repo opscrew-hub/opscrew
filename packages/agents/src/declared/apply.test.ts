@@ -206,6 +206,11 @@ describe("applyDeclared", () => {
       expect(timeout({ app: { healthTimeoutSeconds: 300 } })).toBe(300);
     });
 
+    it("carries the release command's limit the same way (#664)", () => {
+      const { plan } = apply({ app: { releaseTimeoutMinutes: 90 } }, edited());
+      expect(plan.deploy).toMatchObject({ healthTimeoutSeconds: 120, releaseTimeoutMinutes: 90 });
+    });
+
     it("stays where the declared parts make the app recreate", () => {
       const { plan } = apply({
         app: { healthTimeoutSeconds: 300, publicPorts: [{ port: 25, protocol: "tcp" }] },

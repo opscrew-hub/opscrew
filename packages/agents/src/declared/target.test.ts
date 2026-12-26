@@ -15,6 +15,7 @@ const FULL: DeclaredApp = {
     port: 8080,
     healthPath: "/healthz",
     healthTimeoutSeconds: 300,
+    releaseTimeoutMinutes: 90,
     buildContext: "apps/web",
     dockerfile: "Dockerfile.prod",
     releaseCommand: "npm run migrate",
@@ -52,6 +53,7 @@ describe("declaredForTarget (066 T6604)", () => {
     });
     expect(result.notUsed).toEqual([
       "app.healthTimeoutSeconds from opscrew/declared.yaml is not used on AWS.",
+      "app.releaseTimeoutMinutes from opscrew/declared.yaml is not used on AWS.",
       "app.buildContext from opscrew/declared.yaml is not used on AWS.",
       "app.dockerfile from opscrew/declared.yaml is not used on AWS.",
       "app.memoryMb from opscrew/declared.yaml is not used on AWS.",

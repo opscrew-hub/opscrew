@@ -550,10 +550,17 @@ export function removedByUser(record: HostingRecord | undefined): string[] {
   );
 }
 
-/** The agent's own files: the agent, its first settings and GitHub's host keys. */
-export function agentContents(settings: string, knownHosts: readonly string[]): FileContents {
+/**
+ * The agent's own files: the agent, which gives the release command `releaseMinutes`, its first
+ * settings and GitHub's host keys.
+ */
+export function agentContents(
+  settings: string,
+  knownHosts: readonly string[],
+  releaseMinutes?: number,
+): FileContents {
   return new Map([
-    ["agent.sh", agentScript(settings)],
+    ["agent.sh", agentScript(settings, releaseMinutes)],
     ["settings.sh", settings],
     ["keys/known_hosts", `${knownHosts.join("\n")}\n`],
   ]);

@@ -16,8 +16,8 @@ import {
   initStepsFor,
   type LocalhostSite,
   localhostTlsUpload,
-  RELEASE_LIMIT_MINUTES,
   ROTATION_HOLDER,
+  releaseLimitMinutes,
   rollbackCommands,
   START_SWITCHED,
   shellQuote,
@@ -396,7 +396,7 @@ export async function switchTo(
       {
         timeoutMs:
           SCRIPT_TIMEOUT_MS +
-          (plan.app.releaseCommand === undefined ? 0 : RELEASE_LIMIT_MINUTES * 60_000),
+          (plan.app.releaseCommand === undefined ? 0 : releaseLimitMinutes(plan) * 60_000),
       },
     ),
   );

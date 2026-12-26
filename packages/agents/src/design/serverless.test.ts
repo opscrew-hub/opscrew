@@ -14,9 +14,16 @@ import {
   writeArtifact,
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
-import { createTestPhaseDeps, euCatalog, makeRequirements, type TestPhaseDeps } from "../testing";
+import {
+  createTestPhaseDeps,
+  euCatalog,
+  makeRequirements,
+  ScriptedRunner,
+  type TestPhaseDeps,
+} from "../testing";
 import { testPlan } from "../verify/__fixtures__/plan";
 import { previewDesignOptions, runDesign } from "./run";
+import { pagesAllowedFor } from "./serverless";
 
 const EXAMPLES = fileURLToPath(new URL("../../../../examples/", import.meta.url));
 const GITHUB = fakeSecret("github-token", "design-pages");
@@ -1021,6 +1028,25 @@ describe("design on GitHub Pages", () => {
         "GitHub Pages has no fallback for a single-page app: a path that is no file gets the site's 404.html, with status 404.",
       ]),
     );
+  });
+
+  it("asks GitHub nothing about a repository on another host (#664)", async () => {
+    const api = github({ private: false });
+    const deps = await project({ env: { GITHUB_TOKEN: GITHUB }, fetch: api.fetch });
+    const runner = new ScriptedRunner(async (command, args) =>
+      command === "git" && args.includes("get-url")
+        ? { exitCode: 0, stdout: "https://gitlab.com/acme/site.git\n", stderr: "" }
+        : { exitCode: 1, stdout: "", stderr: "" },
+    );
+    const facts = {
+      ...(await detectProject(deps.paths.root)),
+      git: { owner: "acme", repo: "site" },
+    };
+    expect(await pagesAllowedFor({ ...deps, runner }, facts)).toEqual({
+      allowed: "unknown",
+      why: "the repository is on GitLab, not on GitHub",
+    });
+    expect(api.calls).toEqual([]);
   });
 
   it("refuses a server-rendered app", async () => {

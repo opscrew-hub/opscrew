@@ -24,7 +24,6 @@ import {
   drillName,
   drillScheduleHours,
   drillSlotText,
-  PORTAINER_RELEASE_MINUTES,
   PORTAINER_STACK_VARIABLES,
   portainerSecretVariables,
   portainerSnapshotsVolume,
@@ -35,6 +34,7 @@ import {
   portainerTarget,
   portainerWebhookHostname,
   type RuntimeContext,
+  releaseLimitMinutes,
   renderBackups,
   renderStorage,
   siteHosts,
@@ -748,7 +748,13 @@ export function preparePortainerStacks(
         secrets,
         valueKey,
         again: input.command,
-        ...(services.wait !== undefined ? { wait: services.wait } : {}),
+        // Portainer starts the app once the release command ended, which the plan may let take
+        // longer.
+        ...(services.wait !== undefined
+          ? { wait: services.wait }
+          : plan.app.releaseCommand !== undefined && plan.deploy.releaseTimeoutMinutes !== undefined
+            ? { wait: { timeoutMs: (releaseLimitMinutes(plan) + 10) * 60_000 } }
+            : {}),
         ...(stack.swarm !== undefined
           ? { swarmConfigs: stack.swarm.configs, stackFile: stack.swarm.stackFile }
           : {}),
@@ -1162,7 +1168,7 @@ export function stagedDeployWords(plan: DeployPlan): string[] {
   }
   return [
     "Before each new version starts, the deploy workflow has these done, in this order:",
-    ...stageWords(plan, PORTAINER_RELEASE_MINUTES),
+    ...stageWords(plan),
     "If one of them fails, the version that runs goes on, and the new one isn't started.",
     ...(when === "always"
       ? []

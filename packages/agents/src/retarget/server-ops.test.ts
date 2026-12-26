@@ -864,6 +864,11 @@ describe("the release command in the maintenance window", () => {
     await runRelease(large, 10 * 1024 * MB, RELEASE_OPS);
     await runRelease(large, Number.POSITIVE_INFINITY, RELEASE_OPS);
     expect(large.calls.map((call) => call.timeoutMs)).toEqual([115 * MIN, 367 * MIN]);
+    // The plan's own limit is a floor too (#664).
+    const longer = new FakeRemote("h");
+    await runRelease(longer, 250 * MB, { ...RELEASE_OPS, releaseMinutes: 180 });
+    expect(longer.calls[0]?.timeoutMs).toBe(187 * MIN);
+    expect(longer.calls[0]?.command).toContain(`timeout -s KILL ${180 * 60} docker compose run`);
     expect(large.calls[0]?.command).toContain(`timeout -s KILL ${108 * 60} docker compose run`);
     expect(large.calls[1]?.command).toContain(`timeout -s KILL ${360 * 60} docker compose run`);
   });

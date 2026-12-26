@@ -3,6 +3,7 @@
  * alone, before anything is reached, asked or made. Every reason is named at once, each with the way
  * that exists.
  */
+import type { ManagedCloudProviderDefinition } from "@opscrew/contracts";
 import { listText, OpsCrewError } from "@opscrew/core";
 import {
   type DeployPlan,
@@ -27,9 +28,6 @@ export const MOVE_COMPUTES: Record<ManagedCloudProvider, readonly CloudCompute[]
 
 export const isMoveCompute = (provider: ManagedCloudProvider, compute: string): boolean =>
   (MOVE_COMPUTES[provider] as readonly string[]).includes(compute);
-
-/** The databases of a new app at every cloud (T10409). A dump only loads into its own or a newer one. */
-const CLOUD_VERSIONS = { postgres: 17, mysql: 8.4 } as const;
 
 /**
  * The PostgreSQL extensions of OpsCrew's list that a cloud doesn't have for version 17.
@@ -72,12 +70,6 @@ function databaseProblems(plan: DeployPlan, provider: ManagedCloudProvider, clou
     );
   }
   for (const database of databases) {
-    const newest = CLOUD_VERSIONS[database.kind as "postgres" | "mysql"];
-    if (Number.parseFloat(database.version) > newest) {
-      problems.push(
-        `${database.name} is version ${database.version}, and the new database on ${cloud} would be ${newest}: a newer database's data doesn't load into an older one`,
-      );
-    }
     const missing = postgresExtensions(database).filter((name) =>
       NO_EXTENSION[provider]?.includes(name),
     );
@@ -198,7 +190,28 @@ export function requireMovable(
       },
     );
   }
-  const problems = problemsOf(plan, provider, cloud, empty);
+  refuse(plan, cloud, problemsOf(plan, provider, cloud, empty));
+}
+
+/**
+ * Stops when `plan`'s database is newer than the one the cloud's package makes (`versions`, its
+ * definition's): a dump only loads into its own version or a newer one.
+ */
+export function requireOlderDatabase(
+  plan: DeployPlan,
+  versions: ManagedCloudProviderDefinition["newDatabaseVersions"],
+  cloud: string,
+): void {
+  const database = movedDatabase(plan);
+  const made = database === undefined ? undefined : versions?.[database.kind];
+  if (database === undefined || made === undefined) return;
+  if (Number.parseFloat(database.version) <= Number.parseFloat(made)) return;
+  refuse(plan, cloud, [
+    `${database.name} is version ${database.version}, and the new database on ${cloud} would be ${made}: a newer database's data doesn't load into an older one`,
+  ]);
+}
+
+function refuse(plan: DeployPlan, cloud: string, problems: readonly string[]): void {
   if (problems.length === 0) return;
   throw new OpsCrewError(
     "PHASE_PRECONDITION",

@@ -3,14 +3,16 @@ import { OpsCrewError } from "@opscrew/core";
 import { type DeployPlan, isCloudTarget, linuxGsmOf, webProcessOf } from "@opscrew/plan-schema";
 import { stringify } from "yaml";
 import type { RuntimeContext } from "../runtime";
-import { linuxgsmInstallSeconds } from "../runtime/healthcheck";
 import { hasSupportingServices } from "../runtime/linuxgsm";
 import { shellQuote } from "../runtime/services";
 import { homeMode } from "../tunnel";
 import type { RenderedFile } from "../types";
+import { agentVariables } from "./agent";
 import { FORGE_REGISTRY_TOKEN_SECRET } from "./forgejo-gitea";
 import { gameAgentVariables } from "./game-agent";
 import { gitlabEnvironmentName } from "./gitlab";
+import { imageScanLines, SCAN_FROM_DOCKER } from "./image-scan";
+import { deployJobMinutes } from "./job-limit";
 import {
   dockerBuildLines,
   GUARD_FUNCTIONS,
@@ -289,6 +291,7 @@ export function renderAzurePipeline(plan: DeployPlan, ctx: RuntimeContext): Rend
       ]
     : [];
   const build = [secret(DEPLOY_SECRETS.buildEnv), secret(DEPLOY_SECRETS.buildSecrets)];
+  const jobMinutes = deployJobMinutes(plan);
   const buildJob = {
     job: "build",
     displayName: "Build the image",
@@ -341,18 +344,41 @@ export function renderAzurePipeline(plan: DeployPlan, ctx: RuntimeContext): Rend
         {},
         ["APP_IMAGE"],
       ),
+      // The build step's login ended with it, so this step holds no registry token.
+      ...(plan.security.imageScan
+        ? [
+            scriptStep(
+              "scan",
+              "Scan the image (report only)",
+              [
+                "set -eu",
+                ...registrySetup,
+                ...imageScanLines(
+                  `"${commitTag}"`,
+                  SCAN_FROM_DOCKER,
+                  "##vso[task.logissue type=warning]",
+                ),
+              ],
+              {},
+            ),
+          ]
+        : []),
     ],
   };
 
   const keyVar = secret(DEPLOY_SECRETS.sshKey);
   const basicAuth =
     plan.security.basicAuth === undefined ? undefined : secret(DEPLOY_SECRETS.basicAuth);
+  const dashboard = ctx.serverAgent === "on";
+  const dashboardAgent = dashboard ? agentVariables(plan) : [];
+  const nativeSupporting = hasSupportingServices(plan) || dashboard;
   const toServerSecrets = [
     secret(DEPLOY_SECRETS.host),
     secret(DEPLOY_SECRETS.knownHosts),
     ...registry,
     ...pipelineEnvFiles(plan).map((file) => file.variable),
     ...gameAgentVariables(plan),
+    ...dashboardAgent,
     ...(server.originTls ? [secret(DEPLOY_SECRETS.originTls)] : []),
     ...(basicAuth === undefined ? [] : [basicAuth]),
   ].sort();
@@ -447,9 +473,7 @@ export function renderAzurePipeline(plan: DeployPlan, ctx: RuntimeContext): Rend
     {
       // A job's own limit is an hour by default, as the release command's; LinuxGSM's install may
       // take longer.
-      ...(plan.app.releaseCommand === undefined && linuxgsmInstallSeconds(plan) === 0
-        ? {}
-        : { timeoutInMinutes: 120 }),
+      ...(jobMinutes === undefined ? {} : { timeoutInMinutes: jobMinutes }),
       variables: {
         OPSCREW_BUILT_IMAGE: "$[ stageDependencies.build.build.outputs['image.APP_IMAGE'] ]",
       },
@@ -530,8 +554,9 @@ export function renderAzurePipeline(plan: DeployPlan, ctx: RuntimeContext): Rend
   const nativeSecrets = [
     secret(DEPLOY_SECRETS.host),
     secret(DEPLOY_SECRETS.knownHosts),
-    ...(hasSupportingServices(plan) ? pipelineEnvFiles(plan).map((file) => file.variable) : []),
+    ...(nativeSupporting ? pipelineEnvFiles(plan).map((file) => file.variable) : []),
     ...gameAgentVariables(plan),
+    ...dashboardAgent,
   ];
   const nativePipeline = () => ({
     ...common,
@@ -547,7 +572,7 @@ export function renderAzurePipeline(plan: DeployPlan, ctx: RuntimeContext): Rend
               "Check LinuxGSM",
               server.checkLinuxGsm([
                 ...unexpanded(nativeSecrets),
-                ...maskParts(plan, hasSupportingServices(plan) ? envFileValues : []),
+                ...maskParts(plan, nativeSupporting ? envFileValues : []),
                 ...sshDirLines,
               ]),
               { ...secretEnv(nativeSecrets), [keyVar]: "$(deployKey.secureFilePath)" },

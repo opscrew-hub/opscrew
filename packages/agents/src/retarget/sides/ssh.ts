@@ -20,6 +20,7 @@ import {
   edgeProxy,
   IMAGES,
   MONITORING_PROJECT,
+  releaseLimitMinutes,
 } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
@@ -442,7 +443,10 @@ export function sshSide(input: SshSideInput): SshSideParts {
         session,
         async () => {
           // The version deployed there decides: its compose file has a `release` service or not.
-          if (await hasReleaseService(remote, ops)) await runRelease(remote, bytes, ops);
+          if (await hasReleaseService(remote, ops)) {
+            const releaseMinutes = releaseLimitMinutes(session.plan);
+            await runRelease(remote, bytes, { ...ops, releaseMinutes });
+          }
         },
         true,
       );

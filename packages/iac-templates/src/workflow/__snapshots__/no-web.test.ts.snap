@@ -160,6 +160,19 @@ stages:
                   commands: restricted
                   settableVariables:
                     - APP_IMAGE
+              - script: |-
+                  set -eu
+                  REGISTRY_HOST='ghcr.io'
+                  APP_IMAGE_BASE="$OPSCREW_IMAGE_BASE"
+                  IMAGE="\${APP_IMAGE_BASE}:$BUILD_SOURCEVERSION"
+                  if ! docker run --rm -v /var/run/docker.sock:/var/run/docker.sock <pin:IMAGES.trivy> image --no-progress --severity HIGH,CRITICAL --exit-code 0 "$IMAGE"; then
+                    echo "##vso[task.logissue type=warning]The image scan (Trivy) could not run, so this build has no scan report. The deploy goes on: the scan only reports."
+                  fi
+                name: scan
+                displayName: Scan the image (report only)
+                target:
+                  commands: restricted
+                  settableVariables: none
       - stage: deploy
         displayName: Deploy
         dependsOn: build
@@ -1123,6 +1136,19 @@ stages:
                   commands: restricted
                   settableVariables:
                     - APP_IMAGE
+              - script: |-
+                  set -eu
+                  REGISTRY_HOST='ghcr.io'
+                  APP_IMAGE_BASE="$OPSCREW_IMAGE_BASE"
+                  IMAGE="\${APP_IMAGE_BASE}:$BUILD_SOURCEVERSION"
+                  if ! docker run --rm -v /var/run/docker.sock:/var/run/docker.sock <pin:IMAGES.trivy> image --no-progress --severity HIGH,CRITICAL --exit-code 0 "$IMAGE"; then
+                    echo "##vso[task.logissue type=warning]The image scan (Trivy) could not run, so this build has no scan report. The deploy goes on: the scan only reports."
+                  fi
+                name: scan
+                displayName: Scan the image (report only)
+                target:
+                  commands: restricted
+                  settableVariables: none
       - stage: deploy
         displayName: Deploy
         dependsOn: build
@@ -1960,6 +1986,14 @@ pipelines:
                   - image_digest APP_IMAGE "$APP_IMAGE" "$APP_IMAGE_BASE"
                   - printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .opscrew-image.env
                   - 'echo "OpsCrew image: $APP_IMAGE"'
+                  - agent_logout
+                  - SCAN_DIR="$BITBUCKET_CLONE_DIR/.opscrew-scan"
+                  - |-
+                    IMAGE="\${APP_IMAGE_BASE}:$BITBUCKET_COMMIT"
+                    if ! { mkdir -p "$SCAN_DIR" && docker save -o "$SCAN_DIR/image.tar" "$IMAGE" && chmod -R a+rX "$SCAN_DIR" && docker run --rm --memory 768m -v "$SCAN_DIR:/scan:ro" <pin:IMAGES.trivy> image --no-progress --severity HIGH,CRITICAL --exit-code 0 --input /scan/image.tar; }; then
+                      echo "Warning: The image scan (Trivy) could not run, so this build has no scan report. The deploy goes on: the scan only reports."
+                    fi
+                  - rm -rf "$SCAN_DIR" || true
                 artifacts:
                   - .opscrew-image.env
             - step:
@@ -2665,6 +2699,14 @@ pipelines:
                   - image_digest APP_IMAGE "$APP_IMAGE" "$APP_IMAGE_BASE"
                   - printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .opscrew-image.env
                   - 'echo "OpsCrew image: $APP_IMAGE"'
+                  - agent_logout
+                  - SCAN_DIR="$BITBUCKET_CLONE_DIR/.opscrew-scan"
+                  - |-
+                    IMAGE="\${APP_IMAGE_BASE}:$BITBUCKET_COMMIT"
+                    if ! { mkdir -p "$SCAN_DIR" && docker save -o "$SCAN_DIR/image.tar" "$IMAGE" && chmod -R a+rX "$SCAN_DIR" && docker run --rm --memory 768m -v "$SCAN_DIR:/scan:ro" <pin:IMAGES.trivy> image --no-progress --severity HIGH,CRITICAL --exit-code 0 --input /scan/image.tar; }; then
+                      echo "Warning: The image scan (Trivy) could not run, so this build has no scan report. The deploy goes on: the scan only reports."
+                    fi
+                  - rm -rf "$SCAN_DIR" || true
                 artifacts:
                   - .opscrew-image.env
             - step:
@@ -7411,6 +7453,10 @@ spec:
     cloud_args:
       description: "Set by OpsCrew's dashboard beside cloud_job: that job's parameters, which only its own file reads."
       default: ""
+    cloud_runner:
+      description: "Set by OpsCrew's dashboard beside cloud_job: the tag of your own runner for that job."
+      default: ""
+      regex: ^([A-Za-z0-9._-]{1,64})?$
 ---
 include:
   - local: .gitlab/opscrew-deploy-*.yml
@@ -7436,6 +7482,9 @@ variables:
     expand: false
   OPSCREW_CLOUD_ARGS:
     value: $[[ inputs.cloud_args ]]
+    expand: false
+  OPSCREW_CLOUD_RUNNER:
+    value: $[[ inputs.cloud_runner ]]
     expand: false
 workflow:
   rules:
@@ -7466,12 +7515,16 @@ build:
     - case "$(uname -m)" in x86_64 | amd64) ;; *) echo 'The server is x86-64 and this runner is not, so the image it builds would not run there. Give this project an x86-64 runner, or deploy from an x86-64 runner machine (environment.runner host), which also builds the image. Then retry the job.' >&2; exit 1 ;; esac
     - REGISTRY_HOST="$CI_REGISTRY"
     - APP_IMAGE_BASE="$CI_REGISTRY_IMAGE"
+    - DOCKER_CONFIG="$(mktemp -d)"
+    - export DOCKER_CONFIG
+    - agent_logout() { docker logout "$REGISTRY_HOST" > /dev/null 2>&1 || true; rm -rf "$DOCKER_CONFIG"; }
+    - trap agent_logout EXIT
     - printf "%s\\n" "$CI_JOB_TOKEN" | docker login "$REGISTRY_HOST" -u "$CI_REGISTRY_USER" --password-stdin
     - |-
       export DOCKER_BUILDKIT=1
       BUILD_SECRETS_DIR="$(umask 077 && mktemp -d)"
       chmod 700 "$BUILD_SECRETS_DIR"
-      cleanup_build_secrets() { rm -rf "$BUILD_SECRETS_DIR"; }
+      cleanup_build_secrets() { rm -rf "$BUILD_SECRETS_DIR"; agent_logout; }
       trap cleanup_build_secrets EXIT
       set --
       if [ -n "\${OPSCREW_BUILD_ENV:-}" ]; then
@@ -7511,6 +7564,12 @@ build:
     - docker push "\${APP_IMAGE_BASE}:$CI_COMMIT_SHA"
     - DIGEST="$(docker inspect --format='{{index .RepoDigests 0}}' "\${APP_IMAGE_BASE}:$CI_COMMIT_SHA")"
     - echo "APP_IMAGE=$DIGEST" > build.env
+    - agent_logout
+    - |-
+      IMAGE="$DIGEST"
+      if ! docker run --rm -v /var/run/docker.sock:/var/run/docker.sock <pin:IMAGES.trivy> image --no-progress --severity HIGH,CRITICAL --exit-code 0 "$IMAGE"; then
+        echo "Warning: The image scan (Trivy) could not run, so this build has no scan report. The deploy goes on: the scan only reports."
+      fi
   artifacts:
     reports:
       dotenv: build.env
@@ -8212,6 +8271,10 @@ spec:
     cloud_args:
       description: "Set by OpsCrew's dashboard beside cloud_job: that job's parameters, which only its own file reads."
       default: ""
+    cloud_runner:
+      description: "Set by OpsCrew's dashboard beside cloud_job: the tag of your own runner for that job."
+      default: ""
+      regex: ^([A-Za-z0-9._-]{1,64})?$
 ---
 include:
   - local: .gitlab/opscrew-deploy-*.yml
@@ -8237,6 +8300,9 @@ variables:
     expand: false
   OPSCREW_CLOUD_ARGS:
     value: $[[ inputs.cloud_args ]]
+    expand: false
+  OPSCREW_CLOUD_RUNNER:
+    value: $[[ inputs.cloud_runner ]]
     expand: false
 workflow:
   rules:
@@ -8267,12 +8333,16 @@ build:
     - case "$(uname -m)" in x86_64 | amd64) ;; *) echo 'The server is x86-64 and this runner is not, so the image it builds would not run there. Give this project an x86-64 runner, or deploy from an x86-64 runner machine (environment.runner host), which also builds the image. Then retry the job.' >&2; exit 1 ;; esac
     - REGISTRY_HOST="$CI_REGISTRY"
     - APP_IMAGE_BASE="$CI_REGISTRY_IMAGE"
+    - DOCKER_CONFIG="$(mktemp -d)"
+    - export DOCKER_CONFIG
+    - agent_logout() { docker logout "$REGISTRY_HOST" > /dev/null 2>&1 || true; rm -rf "$DOCKER_CONFIG"; }
+    - trap agent_logout EXIT
     - printf "%s\\n" "$CI_JOB_TOKEN" | docker login "$REGISTRY_HOST" -u "$CI_REGISTRY_USER" --password-stdin
     - |-
       export DOCKER_BUILDKIT=1
       BUILD_SECRETS_DIR="$(umask 077 && mktemp -d)"
       chmod 700 "$BUILD_SECRETS_DIR"
-      cleanup_build_secrets() { rm -rf "$BUILD_SECRETS_DIR"; }
+      cleanup_build_secrets() { rm -rf "$BUILD_SECRETS_DIR"; agent_logout; }
       trap cleanup_build_secrets EXIT
       set --
       if [ -n "\${OPSCREW_BUILD_ENV:-}" ]; then
@@ -8312,6 +8382,12 @@ build:
     - docker push "\${APP_IMAGE_BASE}:$CI_COMMIT_SHA"
     - DIGEST="$(docker inspect --format='{{index .RepoDigests 0}}' "\${APP_IMAGE_BASE}:$CI_COMMIT_SHA")"
     - echo "APP_IMAGE=$DIGEST" > build.env
+    - agent_logout
+    - |-
+      IMAGE="$DIGEST"
+      if ! docker run --rm -v /var/run/docker.sock:/var/run/docker.sock <pin:IMAGES.trivy> image --no-progress --severity HIGH,CRITICAL --exit-code 0 "$IMAGE"; then
+        echo "Warning: The image scan (Trivy) could not run, so this build has no scan report. The deploy goes on: the scan only reports."
+      fi
   artifacts:
     reports:
       dotenv: build.env

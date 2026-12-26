@@ -19,8 +19,11 @@ it("follows a deploy run its release command's hour longer (#622)", async () => 
     runAttemptJobs: async () => [{ name: deployJobName(plan), conclusion: "success" }],
   } as unknown as GitHub["api"];
   const github = { api, owner: "acme", repo: "shop", defaultBranch: "main" };
-  for (const app of [plan.app, { ...plan.app, releaseCommand: "npm run migrate" }]) {
-    await followDeploy(deps, { ...plan, app }, github, {
+  const app = { ...plan.app, releaseCommand: "npm run migrate" };
+  const longer = { ...plan.deploy, releaseTimeoutMinutes: 180 };
+  const game = { ...plan.app, healthCheck: { kind: "linuxgsm" as const, installSeconds: 7200 } };
+  for (const change of [{}, { app }, { app, deploy: longer }, { app: game }]) {
+    await followDeploy(deps, { ...plan, ...change }, github, {
       workflowFile: "opscrew-deploy.yml",
       ref: "main",
       inputs: {},
@@ -30,5 +33,5 @@ it("follows a deploy run its release command's hour longer (#622)", async () => 
       waits: "nothing changed",
     });
   }
-  expect(waits).toEqual([30 * 60_000, 90 * 60_000]);
+  expect(waits).toEqual([30, 90, 210, 150].map((minutes) => minutes * 60_000));
 });

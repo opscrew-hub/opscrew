@@ -2,7 +2,13 @@ import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { keptHealthTimeout } from "../design/strategy";
 import { movePlan } from "../testing";
-import { isMoveCompute, movedCache, movedDatabase, requireMovable } from "./managed-check";
+import {
+  isMoveCompute,
+  movedCache,
+  movedDatabase,
+  requireMovable,
+  requireOlderDatabase,
+} from "./managed-check";
 
 const base = movePlan();
 const [db] = base.services;
@@ -75,6 +81,22 @@ describe("what a move to a cloud takes (feature 104)", () => {
     const processes = { workers: [entry("mailer")], cron: [entry("nightly")] };
     const plan = { ...base, processes } as unknown as DeployPlan;
     expect(() => requireMovable(plan, cloud, "the cloud")).not.toThrow();
+  });
+
+  it("takes a database up to the version that the cloud's package makes, and no newer one (#664)", () => {
+    const at = (version: string) => ({ ...base, services: [{ ...db, version }] }) as DeployPlan;
+    const versions = { postgres: "17", mysql: "8.4" };
+    for (const version of ["16", "17"]) {
+      expect(() => requireOlderDatabase(at(version), versions, "AWS")).not.toThrow();
+    }
+    expect(() => requireOlderDatabase(at("18"), versions, "AWS")).toThrow(
+      "db is version 18, and the new database on AWS would be 17",
+    );
+    // The number is the package's own; one that names none leaves it to the trial copy.
+    expect(() =>
+      requireOlderDatabase(at("18"), { ...versions, postgres: "18" }, "AWS"),
+    ).not.toThrow();
+    expect(() => requireOlderDatabase(at("18"), undefined, "AWS")).not.toThrow();
   });
 
   it("goes to no server, whose workers and jobs are containers of its own", () => {

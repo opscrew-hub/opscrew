@@ -179,6 +179,8 @@ const COMMANDS = [
   ...under("target", "arch environmentId redeploy web.records"),
   ...under("infra", "engine dir stateEncryption"),
   "credentials.maxAgeDays",
+  // Provision waits that long on the user's own Swarm; in a Portainer the release command has it.
+  "deploy.releaseTimeoutMinutes",
   "externalServices",
   // Not set up on the user's own Swarm yet: provision and the guide say so.
   ...under("observability.check", "enabled intervalMinutes webhook credentials runner"),
