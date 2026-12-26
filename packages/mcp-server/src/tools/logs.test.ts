@@ -5,21 +5,29 @@ import path from "node:path";
 import { Client } from "@modelcontextprotocol/client";
 import type { CallToolResult } from "@modelcontextprotocol/server";
 import { InMemoryTransport, McpServer } from "@modelcontextprotocol/server";
-import { recordOwnServer, recordServerAddress } from "@opscrew/agents";
+import {
+  type LogServices,
+  recordOwnServer,
+  recordPortainerConnection,
+  recordServerAddress,
+} from "@opscrew/agents";
 import {
   FakeDocker,
   FakeKeptFiles,
   type FakeLogLine,
+  fakeCertificate,
   forbiddenFetch,
   OWN_IPV4,
   ownPlan,
+  PORTAINER_URL,
+  portainerPlan,
   ScriptedRunner,
   SERVER_IPV4,
   testPlan,
 } from "@opscrew/agents/testing";
 import { resolveProjectPaths } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
-import { writeArtifact } from "@opscrew/plan-schema";
+import { DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { resolveMcpDeps } from "../deps";
 import { MAX_LOG_BYTES, MAX_LOG_LINES, registerLogsTool } from "./logs";
@@ -185,11 +193,108 @@ describe("opscrew_logs", () => {
     expect(data.truncated).toBe(false);
   });
 
-  it("is listed as read-only", async () => {
+  it("is listed as read-only and describes Docker Swarm release and <service>-init", async () => {
     const { client } = await call([]);
     const { tools } = await client.listTools();
     const tool = tools.find((one) => one.name === "opscrew_logs");
     expect(tool?.annotations?.readOnlyHint).toBe(true);
+    expect(tool?.description).toContain("Docker Swarm");
+    expect(tool?.description).toContain("release");
+    expect(tool?.description).toContain("<service>-init");
+    const serviceProp = (
+      tool?.inputSchema as { properties?: Record<string, { description?: string }> } | undefined
+    )?.properties?.service;
+    expect(serviceProp?.description).toContain("release");
+    expect(serviceProp?.description).toContain("<service>-init");
+  });
+
+  it("reads Swarm services (including release) through Portainer with secrets masked", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "opscrew-mcp-swarm-logs-"));
+    cleanups.push(() => rm(dir, { recursive: true, force: true }));
+    const token = fakeSecret("github-pat", "mcp-swarm-logs");
+    const env = {
+      OPSCREW_HOME: path.join(dir, "home"),
+      PORTAINER_API_KEY: fakeSecret("generic-password", "mcp-swarm-portainer"),
+    };
+    const paths = resolveProjectPaths(dir, { env });
+    const base = portainerPlan({ deployed: true });
+    await writeArtifact(
+      "plan",
+      paths.files.plan,
+      DeployPlanSchema.parse({
+        ...base,
+        app: { ...base.app, releaseCommand: "npm run migrate" },
+        target: { ...base.target, swarm: true },
+        deploy: { ...base.deploy, snapshots: false },
+      }),
+    );
+    await recordPortainerConnection(paths, {
+      url: PORTAINER_URL,
+      certFingerprint: fakeCertificate().fingerprint,
+      environmentId: 3,
+      environmentName: "swarm-prod",
+      arch: "amd64",
+    });
+    const fakeClient = {
+      async dockerInfo() {
+        return {
+          architecture: "x86_64",
+          serverVersion: "29.0.0",
+          swarmActive: true,
+          swarmId: "jpofkc0i9uo9wtx1zesuk649w",
+          swarmControlAvailable: true,
+          swarmNodeId: "x7g2m9k4p1q8r5t3v6w0y2z4a",
+          swarmNodes: 3,
+          swarmManagers: 1,
+        };
+      },
+      async listSwarmServices() {
+        return [
+          {
+            id: "svc-rel",
+            name: "opscrew-shop_release",
+            stack: "opscrew-shop",
+            publishedPorts: [],
+            configs: [],
+          },
+        ];
+      },
+      async serviceLogs() {
+        return [
+          {
+            stream: "stdout" as const,
+            time: "2026-10-11T11:00:00.000000001Z",
+            line: `migrating with ${token}`,
+          },
+        ];
+      },
+    } as unknown as ReturnType<NonNullable<NonNullable<LogServices["portainer"]>["client"]>>;
+    const deps = resolveMcpDeps({
+      version: "0.0.0-test",
+      env,
+      fetch: forbiddenFetch,
+      runner: new ScriptedRunner(),
+      cwd: dir,
+      clock: { now: () => new Date("2026-10-11T12:00:00.000Z") },
+    });
+    const server = new McpServer({ name: "opscrew", version: "0.0.0-test" });
+    registerLogsTool(server, deps, { services: { portainer: { client: () => fakeClient } } });
+    const client = new Client({ name: "opscrew-test", version: "0.0.0" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([client.connect(clientTransport), server.connect(serverTransport)]);
+    cleanups.push(async () => {
+      await client.close();
+      await server.close();
+    });
+    const result = (await client.callTool({
+      name: "opscrew_logs",
+      arguments: { service: "release" },
+    })) as CallToolResult;
+    const text = (result.content as Array<{ type: string; text: string }>)[0]?.text ?? "";
+    expect(result.isError).toBeFalsy();
+    expect(text).toContain("Swarm combines the service's tasks across all nodes");
+    expect(text).toContain("release migrating with ");
+    expect(JSON.stringify(result)).not.toContain(token);
   });
 
   it("never connects to an own server whose host key was not confirmed, sending the user to the terminal", async () => {

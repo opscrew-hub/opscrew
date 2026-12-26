@@ -235,7 +235,7 @@ export async function readLogs(
     : undefined;
   const note = [...from, part.note, elsewhere].filter((text) => text !== undefined).join(" ");
   const first = deps.redactor.redact(
-    firstLine(past[0]?.time, options.since, note === "" ? undefined : note),
+    firstLine(past[0]?.time, options.since, note === "" ? undefined : note, place.kept),
   );
   if (options.follow !== true) return logRead(first, masked(past));
   // Each container goes on after the last line read of it, so no line shows twice.

@@ -11,7 +11,7 @@ import type { PhaseDeps } from "../context";
 import { shortImage } from "../rollback/versions";
 import { dockerLogLine, isContainerName } from "./commands";
 import { type LogLine, type LogRead, logRead, maskedLines } from "./lines";
-import { logPart, logParts } from "./parts";
+import { isSwarmPlan, logPart, logParts } from "./parts";
 import type { LogOptions } from "./read";
 import { appFiles } from "./targets";
 
@@ -61,6 +61,16 @@ export async function readFailedLogs(
     );
   }
   const { provider } = plan.target;
+  if (isSwarmPlan(plan)) {
+    const where =
+      provider === "portainer" ? "Your Docker Swarm in Portainer" : "Your Docker Swarm";
+    return logRead(
+      deps.redactor.redact(
+        `${where} keeps no separate failed deploy's files: Swarm rolls failed tasks back itself and keeps finished tasks' logs on each service (including \`--service release\` and \`--service <service>-init\`). ${RUNNING_NOW}`,
+      ),
+      [],
+    );
+  }
   if (provider === "portainer" || isServerlessProvider(provider)) {
     const host =
       provider === "portainer"

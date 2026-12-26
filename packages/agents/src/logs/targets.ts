@@ -10,17 +10,26 @@ import { readFile } from "node:fs/promises";
 import { join, posix } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { type ContainerLogLine, sinceAfter } from "@opscrew/connector-portainer";
+import {
+  followSwarmServiceLogs,
+  inspectSwarmHost,
+  readSwarmServiceLogs,
+  swarmServiceName,
+  swarmStackName,
+} from "@opscrew/connector-ssh-host";
 import type { CommandResult, RemoteExec } from "@opscrew/contracts";
-import { OpsCrewError, type Redactor, redactOutput } from "@opscrew/core";
+import { listText, OpsCrewError, type Redactor, redactOutput } from "@opscrew/core";
 import { appDir, portainerTarget, shellQuote } from "@opscrew/iac-templates";
 import { APP_SERVER, type DeployPlan, isCloudProvider } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { appFolder } from "../localhost/services";
+import { resolveOwnSwarmNode } from "../own/swarm";
+import { readSwarmDataNode } from "../portainer/swarm";
 import { previewServer } from "../previews/host";
 import { requirePortainerConnection, requirePortainerToken } from "../provision/portainer";
 import type { ProvisionServices } from "../provision/types";
 import { appServerShell, portainerClientFor, serverAddress } from "../shared";
-import { connectAndInspectOwnServer } from "../shared/own-server";
+import { connectAndInspectOwnServer, connectOwnServer } from "../shared/own-server";
 import { hasExtraServers } from "../shared/servers";
 import { serverShell } from "../status/servers";
 import {
@@ -34,6 +43,7 @@ import {
   remoteFollow,
   remoteRead,
 } from "./commands";
+import { isSwarmPlan, type LogPart, presentSwarmParts } from "./parts";
 
 /** The fakes `logs` takes in tests. */
 export type LogServices = Pick<
@@ -47,17 +57,19 @@ export interface ContainersOf {
   composeService: string;
 }
 
-/** A place whose containers' lines `logs` reads. */
+/** A place whose containers' or Swarm services' lines `logs` reads. */
 export interface DockerLogs {
   /** Where the containers are: `on the server`, `in your Portainer`, `on this computer`. */
   where: string;
   /** The audit entry's target, never an address. */
   audit: string;
-  /** The containers of the part: checked names, or Portainer's ids. */
-  containers(part: ContainersOf): Promise<string[]>;
-  /** One container's latest lines. */
+  /** How logs are retained here (replaces the default Compose sentence when set). */
+  kept?: string;
+  /** The containers (or Swarm service targets) of the part: checked names, or Portainer's ids. */
+  containers(part: LogPart): Promise<string[]>;
+  /** One container's or Swarm service's latest lines. */
   read(container: string, query: Omit<LogsQuery, "follow">): Promise<ContainerLogLine[]>;
-  /** One container's new lines, each to `push`, until `signal` aborts (or the container stops). */
+  /** One container's or Swarm service's new lines, each to `push`, until `signal` aborts. */
   follow(
     container: string,
     query: Omit<LogsQuery, "follow">,
@@ -65,6 +77,10 @@ export interface DockerLogs {
     signal: AbortSignal,
   ): Promise<void>;
 }
+
+/** Retention explanation shown in the first line for Docker Swarm service logs. */
+const SWARM_KEPT =
+  "Swarm combines the service's tasks across all nodes, finished ones included, and each keeps up to 30 MB of logs.";
 
 /** How often a follow asks Portainer for new lines (it buffers `follow=1`, spike result 7). */
 const POLL_MS = 2_000;
@@ -399,8 +415,217 @@ async function serverSsh(
 }
 
 /**
- * The containers' place of the plan's target, connected (an own server's host key checked): the
- * app's server, or the extra server `server` that runs the part.
+ * Plain-English error when a requested Swarm service is not in the app's stack right now,
+ * listing the readable services of the stack that are present now.
+ */
+function missingSwarmService(
+  plan: DeployPlan,
+  part: LogPart,
+  where: string,
+  stackServiceNames: readonly string[],
+): OpsCrewError {
+  const present = presentSwarmParts(plan, part.project, stackServiceNames);
+  const message =
+    stackServiceNames.length === 0
+      ? `There is no Swarm service for ${part.what} ${where} right now (stack ${part.project} has no services there), so it has no lines.`
+      : present.length > 0
+        ? `There is no Swarm service for ${part.what} ${where} right now, so it has no lines. The services of ${part.project} there now are ${listText(present)}.`
+        : `There is no Swarm service for ${part.what} ${where} right now, so it has no lines.`;
+  const hint =
+    part.oneShot === true
+      ? "One-shot services (release, <service>-init) are only in the stack while a deploy runs or after one fails. `opscrew status` shows what runs."
+      : "`opscrew status` shows what runs. A part starts with the app's next deploy.";
+  return new OpsCrewError("PHASE_PRECONDITION", message, { hint });
+}
+
+/**
+ * The user's own Docker Swarm manager over SSH (`target.provider === "own"`, `target.swarm: true`):
+ * connects with the pinned host key, checks Swarm state and the recorded `.opscrew/own-swarm.json`
+ * cluster and data-node pin (as `verify` / `drift` do), scopes strictly to stack `opscrew-<app>`,
+ * and reads or follows one service via `docker service logs --raw --timestamps` (covering tasks on
+ * all nodes, finished ones included).
+ */
+async function ownSwarmLogs(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  services: LogServices,
+  hostKey: string | undefined,
+): Promise<DockerLogs> {
+  let session: Awaited<ReturnType<typeof connectOwnServer>>;
+  try {
+    deps.reporter.step("Connecting to your server");
+    session = await connectOwnServer(deps, { hostKey, services: services.own });
+  } catch (error) {
+    if (error instanceof OpsCrewError && error.code === "COMMAND_FAILED") {
+      throw new OpsCrewError("COMMAND_FAILED", error.message, {
+        hint: `${error.hint === undefined ? "" : `${error.hint} `}Then run \`opscrew verify\`: it checks the app from the outside and says what fails.`,
+        cause: error,
+      });
+    }
+    throw error;
+  }
+  const facts = await inspectSwarmHost(session.remote);
+  await deps.audit.append({
+    kind: "remote-exec",
+    actor: "opscrew",
+    action: "inspect Docker Swarm manager (read-only)",
+    target: "own server",
+    decision: "allow",
+    detail: "the app's logs",
+  });
+  await resolveOwnSwarmNode(deps.paths, plan, facts, "opscrew logs");
+
+  const stack = swarmStackName(plan.app.name);
+  const failed = (result: CommandResult) =>
+    result.exitCode === 255 || result.timedOut === true
+      ? noAnswer("Your server")
+      : new OpsCrewError(
+          "COMMAND_FAILED",
+          `Docker on your server could not read the app's logs (exit code ${result.exitCode})${dockerSaid(result, deps.redactor)}.`,
+          { hint: "Run `opscrew status` to see what runs there, then try again." },
+        );
+
+  return {
+    where: "on your server",
+    audit: "own server",
+    kept: SWARM_KEPT,
+    async containers(part) {
+      const stackServices = facts.services.filter((svc) => svc.stack === stack);
+      const wanted = swarmServiceName(stack, part.composeService);
+      if (!stackServices.some((svc) => svc.name === wanted)) {
+        throw missingSwarmService(
+          plan,
+          part,
+          "on your server",
+          stackServices.map((svc) => svc.name),
+        );
+      }
+      return [part.composeService];
+    },
+    async read(service, query) {
+      const result = await readSwarmServiceLogs(session.remote, stack, service, query);
+      if (result.exitCode !== 0) throw failed(result);
+      return resultLines(result);
+    },
+    async follow(service, query, push, signal) {
+      let result: CommandResult;
+      try {
+        result = await followSwarmServiceLogs(session.remote, stack, service, query, {
+          onLine: (stream, text) => {
+            const line = dockerLogLine(stream, text);
+            if (line !== undefined) push(line);
+          },
+          signal,
+        });
+      } catch (error) {
+        if (signal.aborted) return;
+        throw error;
+      }
+      if (result.exitCode !== 0 && !signal.aborted) throw failed(result);
+    },
+  };
+}
+
+/**
+ * A Docker Swarm environment in the user's Portainer (`target.provider === "portainer"`,
+ * `target.swarm: true`): checks the Swarm manager and recorded `.opscrew/portainer-swarm.json` node
+ * pin, lists services of stack `opscrew-<app>` only, and reads `/docker/services/{id}/logs`
+ * (covering tasks across all nodes, finished ones included); a follow polls every 2 seconds.
+ */
+async function portainerSwarmLogs(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  services: LogServices,
+): Promise<DockerLogs> {
+  const client = portainerClientFor(deps, {
+    connection: await requirePortainerConnection(deps, plan),
+    token: requirePortainerToken(deps),
+    client: services.portainer?.client,
+  });
+  const environmentId = portainerTarget(plan.target).environmentId;
+  const info = await client.dockerInfo(environmentId);
+  if (!info.swarmActive) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "This app deploys to a Docker Swarm, but Portainer's environment is not an active Swarm now, so OpsCrew cannot read its Swarm service logs.",
+      { hint: "Check the environment in Portainer, or run `opscrew status` to inspect it." },
+    );
+  }
+  if (info.swarmControlAvailable === false) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "Portainer's environment points to a Docker Swarm worker node, which cannot read Swarm service logs.",
+      {
+        hint: "Point Portainer's environment at a Swarm manager node, then run `opscrew logs` again.",
+      },
+    );
+  }
+  const recordedNode = await readSwarmDataNode(deps.paths);
+  if (
+    recordedNode !== undefined &&
+    info.swarmNodeId !== undefined &&
+    recordedNode !== info.swarmNodeId
+  ) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `Your app's data is on the Swarm node ${recordedNode}, where OpsCrew first deployed it, but Portainer now reaches the node ${info.swarmNodeId}. OpsCrew did not read logs from another node.`,
+      {
+        hint: `Connect Portainer's environment to the node ${recordedNode} again, then run \`opscrew logs\` again.`,
+      },
+    );
+  }
+  const sleep = (ms: number, signal: AbortSignal) =>
+    services.sleep?.(ms) ?? delay(ms, undefined, { signal }).catch(() => undefined);
+  return {
+    where: "in your Portainer",
+    audit: "portainer",
+    kept: SWARM_KEPT,
+    async containers(part) {
+      const stackServices = (await client.listSwarmServices(environmentId)).filter(
+        (svc) => svc.stack === part.project,
+      );
+      if (stackServices.length === 0) {
+        throw new OpsCrewError(
+          "PHASE_PRECONDITION",
+          `Your Portainer shows this access token no Swarm services for stack ${part.project}: a standard user's token sees only that user's own stacks, and the app may not be deployed yet.`,
+          {
+            hint: "Use an administrator's access token, or the token of the user who deployed the app's stack, as PORTAINER_API_KEY, then try again. `opscrew status` shows whether the app runs.",
+          },
+        );
+      }
+      const wanted = swarmServiceName(part.project, part.composeService);
+      const found = stackServices.find((svc) => svc.name === wanted);
+      if (found === undefined) {
+        throw missingSwarmService(
+          plan,
+          part,
+          "in your Portainer",
+          stackServices.map((svc) => svc.name),
+        );
+      }
+      return [found.id];
+    },
+    read: (serviceId, query) => client.serviceLogs(environmentId, serviceId, query),
+    async follow(serviceId, query, push, signal) {
+      let since = query.since ?? String(Math.floor(deps.clock.now().getTime() / 1000));
+      for (;;) {
+        await sleep(POLL_MS, signal);
+        if (signal.aborted) return;
+        const lines = await client.serviceLogs(environmentId, serviceId, {
+          tail: query.tail,
+          since,
+        });
+        for (const line of lines) push(line);
+        const last = lines.at(-1);
+        if (last !== undefined) since = sinceAfter(last.time);
+      }
+    },
+  };
+}
+
+/**
+ * The containers' (or Swarm services') place of the plan's target, connected (an own server's host
+ * key checked): the app's server, or the extra server `server` that runs the part.
  */
 export async function dockerLogs(
   deps: PhaseDeps,
@@ -412,6 +637,11 @@ export async function dockerLogs(
   },
 ): Promise<DockerLogs> {
   const services = options.services ?? {};
+  if (isSwarmPlan(plan)) {
+    return plan.target.provider === "own"
+      ? ownSwarmLogs(deps, plan, services, options.hostKey)
+      : portainerSwarmLogs(deps, plan, services);
+  }
   if (options.server !== undefined && options.server !== APP_SERVER) {
     return extraServerLogs(deps, plan, options.server, services);
   }
