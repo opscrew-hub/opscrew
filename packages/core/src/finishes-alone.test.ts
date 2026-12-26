@@ -86,30 +86,44 @@ describe.each(SHELLS)("finishesAlone under %s", (shell) => {
     const from = goesOnAlone("echo last", '"$WORK/said"');
     const lines = [mode, "trap 'touch \"$WORK/trapped\"' EXIT", ...from, stop, wait, ...rest];
 
-    it.each([0, 3])("goes on to its end and exits %d when the connection is lost after it", (code) => {
-      // The reader takes the last line and goes.
-      const result = spawnSync(
-        "bash",
-        [
-          "-c",
-          `mkfifo pipe; (head -n 1 < pipe > /dev/null; touch gone) & LOST=1 ${shell} script.sh ${code} > pipe 2>&1; exit $?`,
-        ],
-        {
-          cwd: work,
-          env: { ...process.env, WORK: work },
-          encoding: "utf8",
-          timeout: 20_000,
-          input: writeScript(lines),
-        },
-      );
-      expect(result.status).toBe(code);
-      expect(there("started")).toBe(true);
-      expect(there("trapped")).toBe(true);
-      expect(there("said.1") || there("said.2")).toBe(false);
-    });
+    it.each([0, 3])(
+      "goes on to its end and exits %d when the connection is lost after it",
+      (code) => {
+        // The reader takes the last line and goes.
+        const result = spawnSync(
+          "bash",
+          [
+            "-c",
+            `mkfifo pipe; (head -n 1 < pipe > /dev/null; touch gone) & LOST=1 ${shell} script.sh ${code} > pipe 2>&1; exit $?`,
+          ],
+          {
+            cwd: work,
+            env: { ...process.env, WORK: work },
+            encoding: "utf8",
+            timeout: 20_000,
+            input: writeScript(lines),
+          },
+        );
+        expect(result.status).toBe(code);
+        expect(there("started")).toBe(true);
+        expect(there("trapped")).toBe(true);
+        expect(there("said.1") || there("said.2")).toBe(false);
+      },
+    );
 
     it("stops before anything when the connection is already lost, with its traps", () => {
-      expect(run(shell, [...lines.slice(0, 2), 'while [ ! -f "$WORK/gone" ]; do sleep 0.1; done', ...lines.slice(2)], 0, true).status).not.toBe(0);
+      expect(
+        run(
+          shell,
+          [
+            ...lines.slice(0, 2),
+            'while [ ! -f "$WORK/gone" ]; do sleep 0.1; done',
+            ...lines.slice(2),
+          ],
+          0,
+          true,
+        ).status,
+      ).not.toBe(0);
       expect(there("stopped")).toBe(false);
     });
 
