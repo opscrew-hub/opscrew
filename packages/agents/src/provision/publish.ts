@@ -754,13 +754,24 @@ const auditPhase = (phase: PublishPhase): PhaseName =>
 const rerunCommand = (phase: PublishPhase): string =>
   phase === "workflows" ? "opscrew workflows update" : `opscrew ${phase}`;
 
+/** How messages name the repository's host and its change requests. */
+export interface HostWords {
+  name: string;
+  /** `pull request`, or GitLab's `merge request`. */
+  noun: string;
+}
+
+const GITHUB_WORDS: HostWords = { name: "GitHub", noun: "pull request" };
+
 /** The GitHub calls the choice of the deploy branch makes, and the repository. */
 export type BranchGitHub = Omit<GitHubSetup, "api"> & {
+  /** Another host behind the same calls (`platformRepository`); GitHub when absent. */
+  words?: HostWords;
   api: Pick<GitHubSetup["api"], "findOpenPullRequest">;
 };
 
 /** The GitHub calls a pull request of OpsCrew's makes, and the repository. */
-export type PullRequestGitHub = Omit<GitHubSetup, "api"> & {
+export type PullRequestGitHub = Omit<BranchGitHub, "api"> & {
   api: Pick<GitHubSetup["api"], "findOpenPullRequest" | "createPullRequest" | "updatePullRequest">;
 };
 
@@ -812,6 +823,8 @@ interface BaseCheck {
   base: string;
   /** The branch this clone is on (`HEAD` when detached). */
   current: string;
+  /** The host the messages name; GitHub when absent. */
+  words?: HostWords;
 }
 
 /** The stop when the deployment files would not start from the latest {@link BaseCheck.base}. */
@@ -838,13 +851,14 @@ async function requireLatestBase(
   target: { branch: string; baseTip: string | undefined },
 ): Promise<void> {
   const { base, current } = check;
+  const { name, noun } = check.words ?? GITHUB_WORDS;
   const hasTip = target.baseTip === undefined || (await git.isAncestor(target.baseTip, "HEAD"));
   const checkout = `Run \`git checkout ${base} && git pull\``;
   if (target.branch === current) {
     if (hasTip) return;
     throw baseStop(
       check,
-      `this clone is on ${current}, an earlier OpsCrew branch without the latest ${base} from GitHub (its pull request was probably merged)`,
+      `this clone is on ${current}, an earlier OpsCrew branch without the latest ${base} from ${name} (its ${noun} was probably merged)`,
       checkout,
     );
   }
@@ -860,7 +874,7 @@ async function requireLatestBase(
   if (!hasTip) {
     throw baseStop(
       check,
-      `this clone's ${base} is behind GitHub, and the deployment files go on a new branch from the latest ${base}`,
+      `this clone's ${base} is behind ${name}, and the deployment files go on a new branch from the latest ${base}`,
       "Run `git pull`",
     );
   }
@@ -916,9 +930,10 @@ export async function localDeployBranch(
   base: string,
   key: string | undefined,
   phase: PublishPhase = "provision",
+  words?: HostWords,
 ): Promise<string> {
   const current = await git.currentBranch();
-  const check: BaseCheck = { phase, base, current };
+  const check: BaseCheck = { phase, base, current, ...(words ? { words } : {}) };
   const names = appBranchNames(DEPLOY_SETUP_BRANCH, key);
   for (const branch of names) {
     if (branch === current || !(await git.branchExists(branch))) {
@@ -969,7 +984,10 @@ export async function chooseDeployBranch(
   const key = plan.app.key;
   const names = appBranchNames(DEPLOY_SETUP_BRANCH, key);
   const current = await git.currentBranch();
-  const check: BaseCheck = { phase, base: workflowBranch(plan, github.defaultBranch), current };
+  const words = github.words ?? GITHUB_WORDS;
+  const { name: host, noun } = words;
+  const base = workflowBranch(plan, github.defaultBranch);
+  const check: BaseCheck = { phase, base, current, words };
   /** A branch's sha on GitHub; `null` when GitHub cannot be reached (this clone decides then). */
   const remoteSha = async (branch: string): Promise<string | undefined | null> => {
     try {
@@ -978,17 +996,19 @@ export async function chooseDeployBranch(
       if (!isUserFacingError(error)) throw error;
       deps.reporter.warn(
         deps.redactor.redact(
-          `OpsCrew could not check GitHub for the latest ${check.base} or a branch left by an earlier run (${error.message}). It continues with what this clone knows.`,
+          `OpsCrew could not check ${host} for the latest ${check.base} or a branch left by an earlier run (${error.message}). It continues with what this clone knows.`,
         ),
       );
       return null;
     }
   };
   const baseTip = await remoteSha(check.base);
-  if (baseTip === null) return { branch: await localDeployBranch(git, check.base, key, phase) };
+  if (baseTip === null)
+    return { branch: await localDeployBranch(git, check.base, key, phase, words) };
   for (const branch of names) {
     const sha = await remoteSha(branch);
-    if (sha === null) return { branch: await localDeployBranch(git, check.base, key, phase) };
+    if (sha === null)
+      return { branch: await localDeployBranch(git, check.base, key, phase, words) };
     if (sha === undefined) {
       if (branch !== current && (await git.branchExists(branch))) {
         deps.reporter.info(
@@ -1002,39 +1022,39 @@ export async function chooseDeployBranch(
     const open = await github.api.findOpenPullRequest(github.owner, github.repo, branch);
     if (open === undefined) {
       deps.reporter.info(
-        `${branch} is already on GitHub from an earlier run, and no pull request from it is open, so OpsCrew leaves it alone.`,
+        `${branch} is already on ${host} from an earlier run, and no ${noun} from it is open, so OpsCrew leaves it alone.`,
       );
       continue;
     }
     if ((await git.branchExists(branch)) && (await git.isAncestor(sha, branch))) {
       if (current === branch) {
-        deps.reporter.info(`Adding to the open pull request ${open.url} (branch ${branch}).`);
+        deps.reporter.info(`Adding to the open ${noun} ${open.url} (branch ${branch}).`);
         return { branch, pullRequest: open };
       }
       throw branchStop(
         phase,
-        `the pull request ${open.url} from an earlier OpsCrew run is still open and the files belong on its branch ${branch}, but this clone is on ${current}`,
+        `the ${noun} ${open.url} from an earlier OpsCrew run is still open and the files belong on its branch ${branch}, but this clone is on ${current}`,
         {
-          rerun: `Run \`git checkout ${branch}\`, then run \`${command}\` again. To start a new pull request instead, merge or close ${open.url} first.`,
-          retarget: `Add them to ${open.url} by committing the changed files under opscrew/ on ${branch} and pushing it, or merge or close that pull request, then ${PUBLISH_BY_HAND}`,
-          destroy: `Merge or close ${open.url} on GitHub, then ${PROPOSE_BY_HAND}`,
+          rerun: `Run \`git checkout ${branch}\`, then run \`${command}\` again. To start a new ${noun} instead, merge or close ${open.url} first.`,
+          retarget: `Add them to ${open.url} by committing the changed files under opscrew/ on ${branch} and pushing it, or merge or close that ${noun}, then ${PUBLISH_BY_HAND}`,
+          destroy: `Merge or close ${open.url} on ${host}, then ${PROPOSE_BY_HAND}`,
         },
       );
     }
     throw branchStop(
       phase,
-      `the pull request ${open.url} from an earlier OpsCrew run is still open, and its branch ${branch} has commits this clone does not have`,
+      `the ${noun} ${open.url} from an earlier OpsCrew run is still open, and its branch ${branch} has commits this clone does not have`,
       {
-        rerun: `Merge or close it on GitHub, then run \`${command}\` again. To add to it instead, bring its commits here first (\`git fetch origin ${branch}\`, \`git checkout ${branch}\`, \`git pull\`).`,
-        retarget: `Merge or close it on GitHub, then ${PUBLISH_BY_HAND}`,
-        destroy: `Merge or close it on GitHub, then ${PROPOSE_BY_HAND}`,
+        rerun: `Merge or close it on ${host}, then run \`${command}\` again. To add to it instead, bring its commits here first (\`git fetch origin ${branch}\`, \`git checkout ${branch}\`, \`git pull\`).`,
+        retarget: `Merge or close it on ${host}, then ${PUBLISH_BY_HAND}`,
+        destroy: `Merge or close it on ${host}, then ${PROPOSE_BY_HAND}`,
       },
     );
   }
-  throw branchStop(phase, `there are already 100 ${names[0]} branches on GitHub`, {
-    rerun: "Delete the old ones on GitHub, then try again.",
-    retarget: `Delete the old ones on GitHub, then ${PUBLISH_BY_HAND}`,
-    destroy: `Delete the old ones on GitHub, then ${PROPOSE_BY_HAND}`,
+  throw branchStop(phase, `there are already 100 ${names[0]} branches on ${host}`, {
+    rerun: `Delete the old ones on ${host}, then try again.`,
+    retarget: `Delete the old ones on ${host}, then ${PUBLISH_BY_HAND}`,
+    destroy: `Delete the old ones on ${host}, then ${PROPOSE_BY_HAND}`,
   });
 }
 
@@ -1558,6 +1578,7 @@ export async function commitAndPropose(
   } & (Proposal | { describe: (changes: readonly PathChange[]) => Proposal }),
 ): Promise<PublishResult> {
   const { git, github, plan, chosen, paths } = input;
+  const { name: host, noun } = github.words ?? GITHUB_WORDS;
   const branch = chosen.branch;
   const base = workflowBranch(plan, github.defaultBranch);
   /** This commit's staged changes, for the commit message (and when the branch's diff fails). */
@@ -1605,10 +1626,10 @@ export async function commitAndPropose(
     const open = branch === current ? chosen.pullRequest?.url : undefined;
     deps.reporter.info(
       open !== undefined
-        ? `${upperFirst(input.what)} did not change, so OpsCrew committed nothing. The pull request from earlier is still open: ${open}`
+        ? `${upperFirst(input.what)} did not change, so OpsCrew committed nothing. The ${noun} from earlier is still open: ${open}`
         : input.push && current !== base
-          ? `${upperFirst(input.what)} did not change and are already on ${base} on GitHub, so OpsCrew committed nothing and opened no pull request. Your deploy pull request is merged: switch to ${base} and pull (\`git switch ${base} && git pull\`).`
-          : `${upperFirst(input.what)} did not change, so OpsCrew committed nothing and opened no pull request.`,
+          ? `${upperFirst(input.what)} did not change and are already on ${base} on ${host}, so OpsCrew committed nothing and opened no ${noun}. Your deploy ${noun} is merged: switch to ${base} and pull (\`git switch ${base} && git pull\`).`
+          : `${upperFirst(input.what)} did not change, so OpsCrew committed nothing and opened no ${noun}.`,
     );
     return {
       branch: current,
@@ -1665,7 +1686,7 @@ export async function commitAndPropose(
   };
   if (!input.push) {
     deps.reporter.info(
-      `The files are committed on ${branch}. Push it and open a pull request into ${base} when you are ready.`,
+      `The files are committed on ${branch}. Push it and open a ${noun} into ${base} when you are ready.`,
     );
     return result;
   }
@@ -1678,7 +1699,7 @@ export async function commitAndPropose(
   });
   if (!push.approved) {
     deps.reporter.warn(
-      `Not pushed. The commit stays on the local branch ${branch}; push it yourself and open a pull request into ${base}.`,
+      `Not pushed. The commit stays on the local branch ${branch}; push it yourself and open a ${noun} into ${base}.`,
     );
     return result;
   }
@@ -1707,10 +1728,10 @@ export async function commitAndPropose(
     // Fixed text describes only this run's files, so only text built from the branch's whole
     // change replaces what the open pull request says.
     if (!("describe" in input)) {
-      deps.reporter.info(`The pull request is already open: ${existing.url}`);
+      deps.reporter.info(`The ${noun} is already open: ${existing.url}`);
       return result;
     }
-    const unchanged = `Pushed to the open pull request ${existing.url}; its title and body stay as they were.`;
+    const unchanged = `Pushed to the open ${noun} ${existing.url}; its title and body stay as they were.`;
     const text = await branchText();
     if (text === undefined) {
       deps.reporter.warn(unchanged);
@@ -1719,7 +1740,7 @@ export async function commitAndPropose(
     const { title, body } = text;
     const update = await deps.approvals.request({
       kind: "pull-request",
-      title: `Update the open pull request ${existing.url} to "${title}"`,
+      title: `Update the open ${noun} ${existing.url} to "${title}"`,
       details: body,
     });
     if (!update.approved) {
@@ -1742,7 +1763,7 @@ export async function commitAndPropose(
       decision: "approved",
     });
     deps.reporter.success(
-      `Pushed to the open pull request ${existing.url} and updated its title and body.`,
+      `Pushed to the open ${noun} ${existing.url} and updated its title and body.`,
     );
     return result;
   }
@@ -1750,12 +1771,12 @@ export async function commitAndPropose(
   const { title, body } = (await branchText()) ?? textFor(committed);
   const pr = await deps.approvals.request({
     kind: "pull-request",
-    title: `Open the pull request "${title}" into ${base}`,
+    title: `Open the ${noun} "${title}" into ${base}`,
     details: body,
   });
   if (!pr.approved) {
     deps.reporter.warn(
-      `No pull request opened. Open one from ${branch} into ${base} when you are ready.`,
+      `No ${noun} opened. Open one from ${branch} into ${base} when you are ready.`,
     );
     return result;
   }
@@ -1778,7 +1799,7 @@ export async function commitAndPropose(
   deps.reporter.success(`Opened ${opened.url}`);
   if (current !== branch) {
     deps.reporter.info(
-      `Your checkout is on ${branch}, where these files are. After the pull request is merged, run \`git switch ${current} && git pull\` before you commit anything else.`,
+      `Your checkout is on ${branch}, where these files are. After the ${noun} is merged, run \`git switch ${current} && git pull\` before you commit anything else.`,
     );
   }
   result.prUrl = opened.url;

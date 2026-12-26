@@ -375,6 +375,58 @@ describe.skipIf(!findExecutable("git"))("app values MCP tools (#175)", () => {
     });
   });
 
+  it.each([
+    [
+      "azure-pipelines",
+      "https://dev.azure.com/acme/Shop/_git/web",
+      { registry: "acr", registryHost: "acmeshop.azurecr.io" },
+      "production",
+    ],
+    [
+      "bitbucket-pipelines",
+      "https://bitbucket.org/acme/shop.git",
+      { registry: "bitbucket-packages" },
+      "opscrew-production",
+    ],
+  ])(
+    "opscrew_values_set stores them on %s itself, not on GitHub",
+    async (provider, remoteUrl, registry, environment) => {
+      const stored: string[] = [];
+      const h = await connect({
+        plan: valuesPlan({
+          planMutator: (base) =>
+            DeployPlanSchema.parse({
+              ...base,
+              dns: { provider: "none", proxied: false },
+              cicd: { provider, branch: "main", ...registry },
+            }),
+        }),
+        dialogs: true,
+        remoteUrl,
+        gitPlatform: {
+          getRepo: async () => ({ defaultBranch: "main", private: true }),
+          environmentCapability: async () => ({ available: true, protectedAvailable: false }),
+          secretExists: async () => false,
+          ensureEnvironment: async () => {},
+          setSecret: async (
+            _remote: unknown,
+            name: string,
+            value: string,
+            options?: { environment?: string },
+          ) => {
+            if (value.includes("FEATURE_FLAG=on")) stored.push(`${name}@${options?.environment}`);
+          },
+          findOpenChangeRequest: async () => undefined,
+          createChangeRequest: async () => ({ number: 7, url: "https://git.example.com/7" }),
+        } as unknown as GitPlatformClient,
+      });
+      const result = await h.call("opscrew_values_set", { values: { FEATURE_FLAG: "on" } });
+      expect(result.isError, textOf(result)).toBeFalsy();
+      expect(stored).toEqual([`OPSCREW_APP_ENV@${environment}`]);
+      expect(h.github.secrets.size).toBe(0);
+    },
+  );
+
   it("refuses invalid names, secret: true, undeclared, secret-shaped, recorded secrets, multi-line build values, mixed maps, empty, declined, and headless calls without touching CI", async () => {
     // Headless client (no dialog capability) is refused with terminal command.
     const headless = await connect({ dialogs: false });

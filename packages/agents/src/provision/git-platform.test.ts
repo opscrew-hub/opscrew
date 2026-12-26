@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { FakeZone } from "@opscrew/connector-cloudflare/testing";
 import type { GitPlatformClient, SealedSecretSink } from "@opscrew/contracts";
@@ -16,7 +17,7 @@ import {
 } from "@opscrew/core";
 import { fakeFetch, fakeSecret } from "@opscrew/core/testing";
 import { EDGE_PROVIDERS } from "@opscrew/edge-providers";
-import { gitPlatform } from "@opscrew/git-platforms";
+import { GIT_PLATFORMS, gitPlatform } from "@opscrew/git-platforms";
 import { gitlabEnvironmentName, usesSharedOriginHeader } from "@opscrew/iac-templates";
 import { DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
@@ -52,6 +53,7 @@ import {
 import { DEPLOY_SETUP_BRANCH } from "./publish";
 import { deploymentRenderContext } from "./render";
 import { runProvision } from "./run";
+import { consentToSharedSecrets, isSharedSecretsConsent } from "./secrets-consent";
 
 function gitRunner(remoteUrl: string) {
   return {
@@ -886,6 +888,108 @@ describe("the approval for a Forgejo or Gitea registry token", () => {
     );
     expect(details).not.toContain(token);
     expect(await detailsWith({ OPSCREW_HOST: "198.51.100.10" })).not.toContain("registry");
+  });
+});
+
+const REMOTES = {
+  gitlab: { host: "gitlab.com", owner: "acme", repo: "shop", fullPath: "acme/shop" },
+  forgejo: { host: "codeberg.org", owner: "acme", repo: "shop", fullPath: "acme/shop" },
+  gitea: { host: "gitea.com", owner: "acme", repo: "shop", fullPath: "acme/shop" },
+  "azure-devops": AZURE_SERVICES,
+  bitbucket: { host: "bitbucket.org", owner: "acme", repo: "shop", fullPath: "acme/shop" },
+};
+type HostId = keyof typeof REMOTES;
+
+/** The test plan of an app whose repository is on `id`. */
+function platformPlan(id: HostId, deployment: Record<string, unknown> = {}) {
+  const base = testPlan();
+  const { cicdProvider, registryId } = gitPlatform(id);
+  const plan =
+    id === "azure-devops"
+      ? azurePlan()
+      : {
+          ...base,
+          dns: { provider: "none", proxied: false },
+          cicd: {
+            provider: cicdProvider,
+            registry: registryId,
+            branch: "main",
+            workflowPath: undefined,
+          },
+        };
+  return DeployPlanSchema.parse({ ...plan, deployment: { ...base.deployment, ...deployment } });
+}
+
+/** `id`'s repository with a fake client that records in `calls` what it changes, in order. */
+function platformSetup(id: HostId, calls: string[], overrides: Record<string, unknown> = {}) {
+  const azure = id === "azure-devops";
+  const client = recordingAzureClient(calls, {
+    ...(azure
+      ? {
+          limitRepositorySecrets: async (_r: unknown, input: { branch: string }) => {
+            calls.push(`limitRepositorySecrets ${input.branch}`);
+          },
+        }
+      : { ensurePipeline: undefined }),
+    ...(azure || id === "gitlab" ? {} : { restrictPipelineVariables: undefined }),
+    ...(id === "forgejo" || id === "gitea"
+      ? {
+          environmentCapability: async () => ({ available: false, protectedAvailable: false }),
+        }
+      : {}),
+    ...overrides,
+  });
+  return {
+    platform: gitPlatform(id),
+    remote: REMOTES[id],
+    client,
+    defaultBranch: "main",
+    containerImage: "registry.example.com/acme/shop",
+  };
+}
+
+describe("the pipeline's agent pool on Azure DevOps", () => {
+  const store = async (authorisePool: () => Promise<void>, pool?: string) => {
+    const plan = azurePlan(pool === undefined ? {} : { pool });
+    const calls: string[] = [];
+    const handler = new ScriptedApprovalHandler(() => true);
+    const deps = await createTestPhaseDeps({ approvalHandler: handler });
+    const setup = platformSetup("azure-devops", calls, {
+      authorisePool: async (_r: unknown, input: Record<string, string>) => {
+        calls.push(`authorisePool ${input.workflowFile} ${input.pool}`);
+        await authorisePool();
+      },
+    });
+    await setPlatformDeploySecrets(deps, setup, plan, {
+      environment: "production",
+      secrets: { OPSCREW_HOST: "198.51.100.10" },
+    });
+    return { calls, details: handler.requests[0]?.details ?? "", said: deps.reporter.text() };
+  };
+
+  it("is opened to the registered pipeline after the approval names it", async () => {
+    const { calls, details } = await store(async () => {}, "Home");
+    expect(calls).toEqual([
+      "restrictPipelineVariables",
+      "ensurePipeline .azure-pipelines/opscrew-deploy.yml production main",
+      "authorisePool .azure-pipelines/opscrew-deploy.yml Home",
+      "setSecret OPSCREW_HOST@production",
+    ]);
+    expect(details).toContain("It lets this pipeline use the agent pool Home too");
+  });
+
+  it("isn't touched without cicd.pool", async () => {
+    const { calls, details } = await store(async () => {});
+    expect(calls.join()).not.toContain("authorisePool");
+    expect(details).not.toContain("agent pool");
+  });
+
+  it("only warns, with what to do, when Azure DevOps refuses", async () => {
+    const { calls, said } = await store(async () => {
+      throw new OpsCrewError("CREDENTIALS_INVALID", "Refused.", { hint: "Permit it yourself." });
+    }, "Home");
+    expect(said).toContain("Refused. Permit it yourself.");
+    expect(calls.at(-1)).toBe("setSecret OPSCREW_HOST@production");
   });
 });
 
@@ -1956,48 +2060,63 @@ describe("Actions-style secret delivery on GitLab and Forgejo/Gitea (#126 C2)", 
     expect(JSON.stringify(forgejoDeps.audit.entries)).not.toContain(newSecret);
   });
 
-  it("leaves Azure DevOps out of direct-secret dispatch and recovery-copy publishing (#126 C2)", async () => {
-    expect(usesDirectPlatformSecrets("gitlab-ci")).toBe(true);
-    expect(usesDirectPlatformSecrets("forgejo-actions")).toBe(true);
-    expect(usesDirectPlatformSecrets("gitea-actions")).toBe(true);
-    expect(usesDirectPlatformSecrets("azure-pipelines")).toBe(false);
-    expect(usesDirectPlatformSecrets("github-actions")).toBe(false);
+  it("stores secrets itself on every platform but GitHub", () => {
+    expect(GIT_PLATFORMS.map((p) => [p.id, usesDirectPlatformSecrets(p.cicdProvider)])).toEqual(
+      GIT_PLATFORMS.map((p) => [p.id, p.id !== "github"]),
+    );
+  });
 
-    const plan = azurePlan();
+  it.each([
+    ["azure-devops", "production"],
+    ["bitbucket", "opscrew-production"],
+  ] as const)("changes the app's values on %s, in its environment", async (id, environment) => {
+    const plan = platformPlan(id, { lastApplyAt: DEPLOYED_AT });
+    const value = fakeSecret("stripe-live-key", `values-${id}`);
     const calls: string[] = [];
-    const client = recordingAzureClient(calls);
-    const deps = await createTestPhaseDeps({
-      env: { OPSCREW_ACTIONS_RUN: "1", OPSCREW_SOPS_BIN: FAKE_SOPS },
-      approvalHandler: new ScriptedApprovalHandler(() => true),
-    });
-    const addedPaths: string[] = [];
-    const fakeGit = {
-      currentBranch: async () => "main",
-      add: async (paths: readonly string[]) => {
-        addedPaths.push(...paths);
-      },
-      hasStagedChanges: async () => false,
-    } as unknown as Parameters<typeof publishPlatformDeployment>[1]["git"];
+    const setup = platformSetup(id, calls);
+    const change = async (answer: boolean) => {
+      const handler = new ScriptedApprovalHandler(() => answer);
+      const deps = await createTestPhaseDeps({ approvalHandler: handler });
+      await writeAppValues(deps, plan, { app: { STRIPE_SECRET_KEY: "old" }, build: {} });
+      await writeFile(
+        deps.paths.files.deploySecrets,
+        JSON.stringify({ repo: setup.remote.fullPath, names: ["OPSCREW_APP_ENV"] }),
+      );
+      const checked = await checkValueChange(deps, plan, {
+        set: ["STRIPE_SECRET_KEY"],
+        unset: [],
+      });
+      const done = changePlatformAppValues(
+        deps,
+        plan,
+        checked,
+        { STRIPE_SECRET_KEY: value },
+        setup,
+      );
+      return { deps, handler, done };
+    };
 
-    const result = await publishPlatformDeployment(deps, {
-      git: fakeGit,
-      setup: {
-        platform: gitPlatform("azure-devops"),
-        remote: AZURE_SERVICES,
-        client,
-        defaultBranch: "main",
-        containerImage: "acmeshop.azurecr.io/web",
-      },
-      plan,
-      files: [],
-      push: false,
-      secretsStored: true,
-      phase: "provision",
-    });
-
-    expect(result.published.published).toBe(false);
+    const denied = await change(false);
+    await expect(denied.done).rejects.toMatchObject({ code: "APPROVAL_REFUSED" });
     expect(calls).toEqual([]);
-    expect(addedPaths).toEqual(["opscrew/plan.yaml"]);
+
+    const { deps, handler, done } = await change(true);
+    await done;
+    expect(calls).toEqual(
+      id === "azure-devops"
+        ? [
+            "restrictPipelineVariables",
+            "ensurePipeline .azure-pipelines/opscrew-deploy.yml production main",
+            "setSecret OPSCREW_APP_ENV@production",
+          ]
+        : [`ensureEnvironment ${environment}`, `setSecret OPSCREW_APP_ENV@${environment}`],
+    );
+    expect(handler.requests[0]?.details).toContain(
+      id === "azure-devops"
+        ? "use the variable group opscrew-web-production"
+        : "Bitbucket Cloud security note",
+    );
+    expect(JSON.stringify([handler.requests, deps.audit.entries])).not.toContain(value);
   });
 });
 
@@ -2061,6 +2180,235 @@ describe.skipIf(!findExecutable("git"))("the recovery copy on GitLab, Forgejo an
       expect(sopsYaml).toContain(own);
     },
   );
+});
+
+describe.skipIf(!findExecutable("git"))("the recovery copy on Azure DevOps and Bitbucket", () => {
+  const COPY = "opscrew/secrets.sops.json";
+  const CONSENT =
+    "Everyone who can push to acme/shop will be able to read these secrets and, with them, this app's servers and data. Bitbucket can only limit this on Premium.";
+
+  /** Publishes the deployment of an app on `id`; `run` as a pipeline does, else in a terminal. */
+  async function publish(
+    id: HostId,
+    options: {
+      run?: boolean;
+      approve?: boolean;
+      client?: Record<string, unknown>;
+    } = {},
+  ) {
+    const project = await createProject();
+    const calls: string[] = [];
+    const stored: string[] = [];
+    const added: string[] = [];
+    const handler = new ScriptedApprovalHandler(() => options.approve ?? true);
+    const deps = await createTestPhaseDeps({
+      root: project.root,
+      env: {
+        OPSCREW_HOME: join(project.root, ".home-opscrew"),
+        OPSCREW_SOPS_BIN: FAKE_SOPS,
+        ...(options.run === true ? { OPSCREW_ACTIONS_RUN: "1" } : {}),
+      },
+      runner: new FakeSops().runner(projectRunner()),
+      approvalHandler: handler,
+    });
+    await writeLocal(deps, provisionedFiles());
+    const git = {
+      currentBranch: async () => "main",
+      add: async (paths: readonly string[]) => {
+        added.push(...paths);
+      },
+      hasStagedChanges: async () => false,
+    } as unknown as Parameters<typeof publishPlatformDeployment>[1]["git"];
+    const keyFile = join(await mkdtemp(join(tmpdir(), "opscrew-key-")), "recovery-key.txt");
+    const error = await publishPlatformDeployment(deps, {
+      git,
+      setup: platformSetup(id, calls, {
+        setSecret: async (
+          _r: unknown,
+          name: string,
+          value: string,
+          o?: Record<string, unknown>,
+        ) => {
+          calls.push(`setSecret ${name}@${o?.environment}`);
+          stored.push(value);
+        },
+        ...options.client,
+      }),
+      plan: platformPlan(id),
+      files: [],
+      push: false,
+      secretsStored: true,
+      phase: "provision",
+      ...(options.run === true ? {} : { recovery: { keyOut: async () => keyFile } }),
+    }).then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+    const said = deps.reporter.text();
+    const visible = JSON.stringify([said, handler.requests, deps.audit.entries, String(error)]);
+    for (const value of stored) expect(visible).not.toContain(value);
+    return {
+      error,
+      calls,
+      stored,
+      added,
+      said,
+      keyFile,
+      asked: handler.requests,
+      details: handler.requests.map((r) => r.details).join("\n"),
+      copyWritten: existsSync(join(project.root, COPY)),
+    };
+  }
+
+  it.each(["azure-devops", "bitbucket"] as const)(
+    "is committed from a terminal on %s, with the key only in the user's file",
+    async (id) => {
+      const r = await publish(id);
+      expect(r.error).toBeUndefined();
+      expect(r.added).toContain(COPY);
+      expect(r.copyWritten).toBe(true);
+      expect(r.calls).toEqual([]);
+      expect(r.said).toContain(r.keyFile);
+    },
+  );
+
+  it("stores the first key in Azure DevOps's repository group from a run, once it is limited", async () => {
+    const r = await publish("azure-devops", { run: true });
+    expect(r.error).toBeUndefined();
+    expect(r.added).toContain(COPY);
+    expect(r.calls).toEqual([
+      "restrictPipelineVariables",
+      "limitRepositorySecrets main",
+      `setSecret ${RECOVERY_KEY_SECRET}@undefined`,
+    ]);
+    expect(r.stored[0]).toMatch(AGE_IDENTITY_LINE);
+    expect(r.details).toContain("variable group opscrew-web_repository");
+    expect(r.details).not.toContain("Everyone who can push");
+  });
+
+  it("stores the first key on Bitbucket in opscrew-cloud, once the repository's name is typed", async () => {
+    const r = await publish("bitbucket", { run: true });
+    expect(r.error).toBeUndefined();
+    expect(r.calls).toEqual([
+      "ensureEnvironment opscrew-cloud",
+      `setSecret ${RECOVERY_KEY_SECRET}@opscrew-cloud`,
+    ]);
+    expect(r.asked).toMatchObject([
+      { kind: "github-secrets", confirmPhrase: "acme/shop", details: expect.any(String) },
+    ]);
+    expect(r.asked[0]?.details.startsWith(CONSENT)).toBe(true);
+    expect(r.details).toContain("limit it to named people");
+    expect(r.added).toContain(COPY);
+  });
+
+  it("stores and writes nothing on Azure DevOps when it is declined", async () => {
+    const r = await publish("azure-devops", { run: true, approve: false });
+    expect(r.error).toMatchObject({ code: "APPROVAL_REFUSED" });
+    expect(r.calls).toEqual([]);
+    expect(r.copyWritten).toBe(false);
+    expect(r.added).toEqual([]);
+  });
+
+  it("goes on without key and copy on Bitbucket when nobody agrees, and says how to", async () => {
+    const r = await publish("bitbucket", { run: true, approve: false });
+    expect(r.error).toBeUndefined();
+    expect(r.calls).toEqual([]);
+    expect(r.copyWritten).toBe(false);
+    expect(r.added).not.toContain(COPY);
+    expect(r.said).toContain("wrote no recovery copy");
+    expect(r.said).toContain("`--confirm acme/shop` in a script");
+    expect(r.said).toContain("opscrew provision --key-out <path>");
+  });
+
+  it.each(["azure-devops", "bitbucket"] as const)(
+    "is made in no run for a public repository on %s, and no key is stored",
+    async (id) => {
+      const r = await publish(id, {
+        run: true,
+        client: { getRepo: async () => ({ defaultBranch: "main", private: false }) },
+      });
+      expect(r.error).toBeUndefined();
+      expect(r.said).toContain("The repository is public");
+      expect(r.calls).toEqual([]);
+      expect(r.copyWritten).toBe(false);
+      expect(r.added).not.toContain(COPY);
+    },
+  );
+
+  it("isn't written when the platform refuses the key", async () => {
+    const refusal = new OpsCrewError("PROVIDER_ERROR", "Bitbucket did not store it.");
+    const r = await publish("bitbucket", {
+      run: true,
+      client: {
+        setSecret: async () => {
+          throw refusal;
+        },
+      },
+    });
+    expect(r.error).toBe(refusal);
+    expect(r.copyWritten).toBe(false);
+    expect(r.added).toEqual([]);
+  });
+
+  it.each(Object.keys(REMOTES) as HostId[])(
+    "makes no second key in a run on %s while the setup's change request is open",
+    async (id) => {
+      const url = "https://git.example.com/acme/shop/7";
+      const r = await publish(id, {
+        run: true,
+        client: { findOpenChangeRequest: async () => ({ number: 7, url }) },
+      });
+      expect(r.error).toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringContaining(url),
+      });
+      expect(r.calls).toEqual([]);
+      expect(r.copyWritten).toBe(false);
+    },
+  );
+});
+
+describe("the consent to store secrets everyone who can push can read", () => {
+  const ask = async (options: { approve?: boolean; client?: Record<string, unknown> } = {}) => {
+    const calls: string[] = [];
+    const handler = new ScriptedApprovalHandler(() => options.approve ?? true);
+    const deps = await createTestPhaseDeps({ approvalHandler: handler });
+    const asked = consentToSharedSecrets(deps, platformSetup("bitbucket", calls, options.client), {
+      names: ["HCLOUD_TOKEN"],
+      purpose: "Jobs reach the provider with it.",
+    });
+    const outcome = await asked.then(
+      (environment) => ({ environment }),
+      (error: unknown) => ({ error }),
+    );
+    return { ...outcome, calls, requests: handler.requests, audit: deps.audit.entries };
+  };
+
+  it("works for any secret: typed name, audited, then the environment is made", async () => {
+    const r = await ask();
+    expect(r).toMatchObject({ environment: "opscrew-cloud" });
+    expect(r.calls).toEqual(["ensureEnvironment opscrew-cloud"]);
+    expect(r.requests).toHaveLength(1);
+    expect(r.requests[0]?.confirmPhrase).toBe("acme/shop");
+    expect(r.requests[0]?.details).toContain("HCLOUD_TOKEN");
+    expect(isSharedSecretsConsent(r.requests[0] as (typeof r.requests)[number])).toBe(true);
+    expect(r.audit).toContainEqual(
+      expect.objectContaining({ kind: "approval", decision: "approved" }),
+    );
+  });
+
+  it("changes nothing when it is refused", async () => {
+    const r = await ask({ approve: false });
+    expect(r).toMatchObject({ error: { code: "APPROVAL_REFUSED" } });
+    expect(r.calls).toEqual([]);
+  });
+
+  it("isn't even asked for a public repository", async () => {
+    const r = await ask({ client: { getRepo: async () => ({ private: false }) } });
+    expect(r).toMatchObject({ error: { code: "PHASE_PRECONDITION" } });
+    expect(r.requests).toEqual([]);
+    expect(r.calls).toEqual([]);
+  });
 });
 
 describe("git-platform agents integration (Bitbucket Cloud, 062)", () => {

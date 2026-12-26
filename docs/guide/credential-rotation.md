@@ -43,9 +43,9 @@ value) and refreshes the recovery copy. Both go into the deploy pull request. In
 itself. For an app on this computer that GitHub doesn't deploy, OpsCrew writes them and asks you
 to commit them.
 
-Rotating works only for a repository on GitHub so far, except `controller-token`, which works on every
-host. For one on GitLab, Forgejo, Gitea, Azure DevOps or Bitbucket, `opscrew rotate <name>` stops
-before anything changes: give the app a new value of one of its own secrets with
+Rotating works only for a repository on GitHub so far, except `controller-token` and `recovery-key`,
+which work on every host. For one on GitLab, Forgejo, Gitea, Azure DevOps or Bitbucket, any other `opscrew rotate <name>`
+stops before anything changes: give the app a new value of one of its own secrets with
 `npx opscrew values set <name>`.
 
 While a deploy, a move or a snapshot runs, a rotation is refused, and they refuse a rotation in

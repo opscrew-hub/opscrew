@@ -162,7 +162,8 @@ answer from Forgejo, let a running deploy end before you reboot or restore one o
   only for a repository on GitHub.
 - **`opscrew rotate <name>`:** it stops before anything happens. It has to replace the deploy secrets and pause
   the deploys, which OpsCrew does only on GitHub. Give the app a new value of one of its own secrets
-  with `npx opscrew values set <name>`. `opscrew rotate controller-token` works here too.
+  with `npx opscrew values set <name>`. `opscrew rotate controller-token` and
+  `opscrew rotate recovery-key` work here too.
 - **The [scheduled check](alerts.md) in Actions:** it isn't added to your repository, and design,
   provision and status say so. With the app's DNS on Cloudflare,
   [a Worker in your Cloudflare account](alerts.md#in-your-cloudflare-account-instead-of-github-actions)

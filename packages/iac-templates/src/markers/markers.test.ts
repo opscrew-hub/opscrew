@@ -222,7 +222,7 @@ describe("TEMPLATE_REVISIONS", () => {
       "gha-sftp": 2,
       "gitlab-deploy": 17,
       "forgejo-gitea-deploy": 22,
-      "azure-pipelines-deploy": 17,
+      "azure-pipelines-deploy": 18,
       "bitbucket-deploy": 17,
       "deploy-steps": 24,
       "check-script": 10,

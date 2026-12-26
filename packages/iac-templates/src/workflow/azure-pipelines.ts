@@ -103,6 +103,55 @@ function unexpanded(names: string[]): string[] {
 }
 
 /**
+ * Reads `NAME=value` lines and PEM text, and prints Azure's `task.setsecret` command for each value
+ * (each line of a multi-line one, its env file quotes undone) and each line of a private key.
+ * It leaves out values under 8 characters and the app's own addresses, as Grafana Alloy's masking
+ * file does (`env-files.ts`), and any that is part of `keep`, a word the pipeline itself prints.
+ * The agent decodes `%AZP25` to `%`; without it, a value's own `%0A` would become a line end.
+ */
+const MASK_VALUES = String.raw`function mask(value) {
+  if (length(value) < 8 || index(keep, value)) return
+  gsub(/%/, "%AZP25", value)
+  print "##vso[task.setsecret]" value
+}
+{ sub(/\r$/, "") }
+/-BEGIN [A-Z ]*PRIVATE KEY-/ { key = 1; next }
+/-END [A-Z ]*PRIVATE KEY-/ { key = 0; next }
+key { mask($0); next }
+/^[A-Za-z_][A-Za-z0-9_]*=/ {
+  name = $0
+  sub(/=.*/, "", name)
+  if (name ~ /(^|_)(ALLOWED_HOSTS|CSRF_TRUSTED_ORIGINS)$/ || name == "APP_URL" || name == "DEFAULT_URI") next
+  value = substr($0, length(name) + 2)
+  quote = substr(value, 1, 1)
+  if (length(value) < 2 || quote != substr(value, length(value)) || (quote != "\"" && quote != "\047")) { mask(value); next }
+  value = substr(value, 2, length(value) - 2)
+  if (quote == "\047") { mask(value); next }
+  line = ""
+  for (i = 1; i <= length(value); i++) {
+    c = substr(value, i, 1)
+    d = substr(value, i + 1, 1)
+    if (c == "\\" && d == "n") { mask(line); line = ""; i++ }
+    else if ((c == "\\" && (d == "\\" || d == "\"")) || (c == "$" && d == "$")) { line = line d; i++ }
+    else line = line c
+  }
+  mask(line)
+}`;
+
+/**
+ * Has the agent mask what a step takes out of its secrets, before any other command runs: Azure
+ * masks a secret's whole value, not a part of it. `texts` are shell words ({@link MASK_VALUES}).
+ */
+function maskParts(plan: DeployPlan, texts: string[]): string[] {
+  if (texts.length === 0) return [];
+  const keep = shellQuote(`production ${environmentName(plan)}`);
+  return [`printf '%s\\n' ${texts.join(" ")} | awk -v keep=${keep} '${MASK_VALUES}'`];
+}
+
+/** A secret variable's value as a shell word, empty when it isn't set. */
+const quotedValue = (name: string) => `"\${${name}:-}"`;
+
+/**
  * Azure's macro syntax, `$(name)`, which Azure replaces with the variable `name`'s value in a
  * script's text before the shell runs it.
  */
@@ -253,6 +302,8 @@ export function renderAzurePipeline(plan: DeployPlan, ctx: RuntimeContext): Rend
               `Set cicd.pool in opscrew/plan.yaml to an agent pool whose agents are all ${cpu}, run \`opscrew provision\`, then run the pipeline again.`,
           ),
           ...unexpanded([...registry, ...build]),
+          // OPSCREW_BUILD_ENV's values are public: the build writes them into the site.
+          ...maskParts(plan, [quotedValue(secret(DEPLOY_SECRETS.buildSecrets))]),
           dockerConfig,
           ...registrySetup,
           ...guards(commitGuard),
@@ -288,6 +339,8 @@ export function renderAzurePipeline(plan: DeployPlan, ctx: RuntimeContext): Rend
   };
 
   const keyVar = secret(DEPLOY_SECRETS.sshKey);
+  const basicAuth =
+    plan.security.basicAuth === undefined ? undefined : secret(DEPLOY_SECRETS.basicAuth);
   const toServerSecrets = [
     secret(DEPLOY_SECRETS.host),
     secret(DEPLOY_SECRETS.knownHosts),
@@ -295,7 +348,19 @@ export function renderAzurePipeline(plan: DeployPlan, ctx: RuntimeContext): Rend
     ...pipelineEnvFiles(plan).map((file) => file.variable),
     ...gameAgentVariables(plan),
     ...(server.originTls ? [secret(DEPLOY_SECRETS.originTls)] : []),
+    ...(basicAuth === undefined ? [] : [basicAuth]),
   ].sort();
+  const envFileValues = pipelineEnvFiles(plan).map((file) => quotedValue(file.variable));
+  const beforeServer = [
+    ...unexpanded(toServerSecrets),
+    ...maskParts(plan, [
+      ...envFileValues,
+      ...(server.originTls ? [quotedValue(secret(DEPLOY_SECRETS.originTls))] : []),
+      // `<user>:<hash>`: the hash alone.
+      ...(basicAuth === undefined ? [] : [`"HASH=\${${basicAuth}#*:}"`]),
+    ]),
+    ...sshDirLines,
+  ];
   const toServerEnv = {
     ...secretEnv(toServerSecrets),
     [keyVar]: "$(deployKey.secureFilePath)",
@@ -361,7 +426,7 @@ export function renderAzurePipeline(plan: DeployPlan, ctx: RuntimeContext): Rend
         "Deploy the image",
         server
           .toServer({
-            before: [...unexpanded(toServerSecrets), ...sshDirLines],
+            before: beforeServer,
             guards: sshGuards,
             checks: server.deployChecks("deploy.env"),
             pulled: [],
@@ -431,7 +496,7 @@ export function renderAzurePipeline(plan: DeployPlan, ctx: RuntimeContext): Rend
       "Deploy the image rollback_to names again",
       server
         .toServer({
-          before: [...unexpanded(toServerSecrets), ...sshDirLines],
+          before: beforeServer,
           guards: sshGuards,
           checks: server.rollbackChecks("parameter"),
           pulled: server.rollbackPulled("rollback.env"),
@@ -470,7 +535,11 @@ export function renderAzurePipeline(plan: DeployPlan, ctx: RuntimeContext): Rend
             scriptStep(
               "deploy",
               "Check LinuxGSM",
-              server.checkLinuxGsm([...unexpanded(nativeSecrets), ...sshDirLines]),
+              server.checkLinuxGsm([
+                ...unexpanded(nativeSecrets),
+                ...maskParts(plan, hasSupportingServices(plan) ? envFileValues : []),
+                ...sshDirLines,
+              ]),
               { ...secretEnv(nativeSecrets), [keyVar]: "$(deployKey.secureFilePath)" },
             ),
           ]),
