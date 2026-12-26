@@ -42,7 +42,7 @@ export MYSQL_PWD="$DATA_PASSWORD"
 keeper=opscrew_data
 try=opscrew_data_try
 kept=opscrew_data_events
-# What a connection that only holds something says, so that the server knows it is there.
+# What a connection that only holds something says to stay open.
 beat="DO 1;"
 opening=
 # Nothing the server sets ends a connection of this script's or cuts what it reads. A wait for a lock
@@ -73,10 +73,12 @@ dumped() {
   client mysqldump --max-allowed-packet=1G --single-transaction --quick --routines --triggers --hex-blob --no-tablespaces --set-gtid-purged=OFF -u "$DATA_USER" "$@"
 }
 
-# The character set of the live database, as SQL names it.
-charset_of() { live << SQL
+# Sets charset to the live database's own, which mysqldump leaves out.
+its_charset() {
+  charset=$(live << SQL
 SELECT CONCAT('CHARACTER SET ', DEFAULT_CHARACTER_SET_NAME, ' COLLATE ', DEFAULT_COLLATION_NAME) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = '$DATA_NAME';
 SQL
+) || broke "$err"
 }
 
 # $1: live, origin or keep; $2: the database; $3: the file for its counts.
@@ -199,8 +201,8 @@ forgets() {
   own=$(echo "SHOW CREATE USER CURRENT_USER();" | "$1") || broke "$err"
   case "$strict $own" in "0 "*"PASSWORD HISTORY "[1-9]* | "0 "*"PASSWORD REUSE INTERVAL "[1-9]* | [1-9]*) fail password-rules ;; esac
 }
-# The app's user for this run alone, on a database that isn't whole; shut puts back its password and
-# the lock, at the latest when the run ends.
+# The app's user for this run alone, on a database that isn't whole; shut puts its password and lock
+# back, at the latest when the run ends.
 hide() {
   app=out
   forgets keep
@@ -330,7 +332,7 @@ sent() {
   suited "$DATA_NAME" < "$work/pipe"
   wait "$!" || return 1
   if [ -e "$work/events" ]; then
-    # However long the last rows take, and while the connection lives.
+    # However long the last rows take.
     echo "SELECT 'rows';"
     waits_for '^rows$' "$work/load" 999999999 || return 1
     if ! tally keep "$DATA_NAME" "$work/after"; then
@@ -354,7 +356,7 @@ replace() {
     *:emptied) starts=emptied ;;
     *)
       starts=locked
-      charset=$(charset_of) || broke "$err"
+      its_charset
       [ -n "$charset" ] || fail no-database
       ;;
   esac
@@ -458,8 +460,7 @@ SQL
 
 from_copy() { dumped -h "$DATA_SOURCE_HOST" -P "$DATA_SOURCE_PORT" "$@" "$DATA_NAME"; }
 without_rows() { from_copy --no-data && cat "$work/events"; }
-# Stops everything that writes to the copy by itself, and leaves the events' text in $work/events as it
-# was when the first run came.
+# Stops everything that writes to the copy by itself, and leaves the events' first text in $work/events.
 stilled() {
   has=$(echo "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = '$kept' AND TABLE_NAME = 'kept';" | origin) || broke "$err"
   : > "$work/events"
@@ -475,7 +476,7 @@ CREATE TABLE IF NOT EXISTS $kept.kept (id INT PRIMARY KEY, body LONGBLOB NOT NUL
 INSERT INTO $kept.kept VALUES (1, x'$(od -An -v -tx1 < "$work/events" | tr -d ' \n')');
 SQL
   fi
-  # Those of other databases too. One that stays on only waits for the lock below.
+  # Other databases' too. One that stays on only waits for the lock below.
   origin --raw << SQL > "$work/off" || broke "$err"
 SELECT CONCAT('ALTER EVENT \`', REPLACE(EVENT_SCHEMA, '\`', '\`\`'), '\`.\`', REPLACE(EVENT_NAME, '\`', '\`\`'), '\` DISABLE;')
 FROM information_schema.EVENTS WHERE STATUS = 'ENABLED' AND EVENT_SCHEMA NOT IN ('mysql', 'sys');
@@ -552,9 +553,8 @@ job_dump() {
   step=space
   fits "$bytes"
   step=dump
-  charset=$(charset_of) || broke "$err"
+  its_charset
   rm -f "$work/made"
-  # mysqldump leaves the database's own character set out of a dump of one.
   { echo "ALTER DATABASE $charset;" && dumped --events -h "$DATA_HOST" -P "$DATA_PORT" "$DATA_NAME" 2> "$err" && : > "$work/made"; } | case "$DATA_FILE" in *.gz) gzip ;; *) cat ;; esac > "$file" 2> "$work/file.err" || broke "$work/file.err"
   [ -e "$work/made" ] || broke "$err"
   # Read back: a full disk or bucket may say so only when the file is closed.
