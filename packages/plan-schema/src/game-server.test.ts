@@ -2,6 +2,7 @@
 import { createHash } from "node:crypto";
 import { readdir } from "node:fs/promises";
 import path from "node:path";
+import { CLOUD_PROVIDER_IDS } from "@opscrew/contracts";
 import { describe, expect, it } from "vitest";
 import { previewPlanOf } from "./__fixtures__/preview-plan";
 import {
@@ -1278,8 +1279,34 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
         "jsRuntime",
         "denoPermissions",
       ]);
+      /** The cloud providers of that time: a later one's package alone adds it (ADR 0041). */
+      const providersThen: readonly string[] = [
+        "hetzner",
+        "digitalocean",
+        "contabo",
+        "ovhcloud",
+        "kamatera",
+        "linode",
+        "vultr",
+        "scaleway",
+        "upcloud",
+        "ionos",
+        "netcup",
+        "proxmox",
+        "ovhcloudvps",
+      ];
+      const providersSince = new Set<unknown>(
+        CLOUD_PROVIDER_IDS.filter((id) => !providersThen.includes(id)),
+      );
       const legacyOnly = (node: unknown): unknown => {
-        if (Array.isArray(node)) return node.map(legacyOnly);
+        if (Array.isArray(node)) {
+          const then = node.filter((one) => !providersSince.has(one));
+          // Feature 119: the buckets' providers have the registry's order.
+          if (then.join() === "r2,hetzner,digitalocean,contabo,garage") {
+            return ["r2", "digitalocean", "hetzner", "contabo", "garage"];
+          }
+          return then.map(legacyOnly);
+        }
         if (typeof node !== "object" || node === null) return node;
         const out: Record<string, unknown> = {};
         const gameServerProperties = "linuxgsm" in node && "agent" in node && "migration" in node;
