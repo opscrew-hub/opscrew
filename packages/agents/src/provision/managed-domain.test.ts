@@ -61,7 +61,7 @@ describe.each(SERVERS)("another domain for an app on a server of $id", (server) 
       const plan: DeployPlan = await readArtifact("plan", file);
       const dns =
         domain === undefined
-          ? { provider: "none" as const, www: false }
+          ? { provider: "none" as const, proxied: false, www: false }
           : { ...plan.dns, provider: "cloudflare" as const, domain, zone: "example.com" };
       await writeArtifact("plan", file, { ...plan, dns });
       await writeManagedState(deps, plan, { outputs: engine.outputs });
