@@ -651,10 +651,11 @@ export function loginsLoad(o: LoginsLoad): string {
     ifOwn(piped(transaction(TAKE_BACK_MEMBERSHIP.map((sql) => `${sql};`)), DATABASE, host)),
     `{ pg_restore -C -l ${file} | grep -E '^[0-9]+; [0-9]+ [0-9]+ ACL - DATABASE ' || true; } > "$d/rights"`,
     piped(transaction(NEW_RIGHTS), DATABASE, host),
+    // Only a missing login leaves rights out: any other error is shown and fails the load.
     [
       `{ [ ! -s "$d/rights" ]`,
-      `pg_restore -h ${host} -U ${SUPERUSER} -d ${DATABASE} -C --exit-on-error -L "$d/rights" ${file} 2> /dev/null`,
-      `{ pg_restore -C -f - -L "$d/rights" ${file} | grep -E ${OWN_RIGHTS} | ${psql(DATABASE, host, " -1")} && echo ${shellQuote(missingGrantees(host))} >&2; }; }`,
+      `pg_restore -h ${host} -U ${SUPERUSER} -d ${DATABASE} -C --exit-on-error -L "$d/rights" ${file} 2> "$d/rights-error"`,
+      `{ if grep -qE 'ERROR: +role ".*" does not exist' "$d/rights-error"; then pg_restore -C -f - -L "$d/rights" ${file} | grep -E ${OWN_RIGHTS} | ${psql(DATABASE, host, " -1")} && echo ${shellQuote(missingGrantees(host))} >&2; else cat "$d/rights-error" >&2; false; fi; }; }`,
     ].join(" || "),
     piped(transaction(OPENED), DATABASE, host),
   ];
