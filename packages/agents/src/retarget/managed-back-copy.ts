@@ -27,6 +27,7 @@ import { dropDump, fileOf, lookAtCloud, MOVE_RUNS, must, placeOf } from "./manag
 import { fetchDump } from "./managed-fetch";
 import { copyFiles, currentFiles, type FilesTarget, uncopyable } from "./managed-files";
 import { noteMove, readMoveRecord } from "./managed-side";
+import { emptyCopy, type TurnSides } from "./managed-turn";
 import { moveOf, waitsOf } from "./session";
 import { composeProject, moveSide, sideWords } from "./sides";
 import {
@@ -55,7 +56,7 @@ export async function databaseOf(side: BackSide): Promise<OldDatabase | undefine
 }
 
 /** The server's database by its kind: its login, its dump's volume, and what a copy does there. */
-async function serverSide(side: BackSide) {
+export async function serverSide(side: BackSide) {
   const { base } = side;
   const { plan, services } = base;
   const service = serverDatabase(plan);
@@ -98,6 +99,7 @@ async function serverSide(side: BackSide) {
 /** Puts the cloud's database in the place of the server's, by one dump. */
 export async function copyDatabase(
   side: BackSide,
+  sides: Pick<TurnSides, "note">,
   db: OldDatabase,
   docker: SideDocker,
   run: string,
@@ -132,8 +134,8 @@ export async function copyDatabase(
       await there.check(docker, sha256);
     });
     reporter.step(`Loading the dump into ${there.name} on ${words}`);
-    // Before it begins: a run that is cut here leaves a copy that the next one takes out.
-    await noteMove(side, { filled: true });
+    // Before it begins: a run that is cut here leaves a part.
+    await sides.note({ copy: "loading" });
     await audited(base, `load ${there.name}`, words, () => there.load(docker));
   } finally {
     await dropDump(db, file);
@@ -144,31 +146,21 @@ export async function copyDatabase(
   }
 }
 
-/** Takes a copy out of the server's database, when one may be in it. */
-export async function clearServer(side: BackSide, docker: SideDocker): Promise<void> {
-  if ((await readMoveRecord(side)).filled !== true) return;
-  const words = sideWords(side.base.plan.target, "new");
-  const there = await serverSide(side);
-  side.base.deps.reporter.step(`Taking the copied data out of ${there.name} on ${words}`);
-  await audited(side.base, "clear the copy", words, () => there.empty(docker));
-  await noteMove(side, { filled: false });
-}
-
 /** The copy while the app at the cloud serves: the proof that the server's database takes this data. */
-export async function trialCopy(side: BackSide): Promise<void> {
+export async function trialCopy(side: BackSide, sides: TurnSides): Promise<void> {
   if ((await readMoveRecord(side)).trial === "cleared") return;
   const db = await databaseOf(side);
   if (db === undefined) return;
   const { base } = side;
   const docker = await moveSide(base, "new").docker(base);
   try {
-    await clearServer(side, docker);
+    await emptyCopy(sides);
     if ((await readMoveRecord(side)).trial === undefined) {
       const from = base.deps.clock.now().getTime();
-      await copyDatabase(side, db, docker, MOVE_RUNS.trial);
+      await copyDatabase(side, sides, db, docker, MOVE_RUNS.trial);
       const seconds = Math.max(0, (base.deps.clock.now().getTime() - from) / 1000);
       await noteMove(side, { trial: "loaded", seconds });
-      await clearServer(side, docker);
+      await emptyCopy(sides);
     }
   } finally {
     await docker.close();

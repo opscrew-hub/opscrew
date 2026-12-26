@@ -178,14 +178,43 @@ export function cloudSides(side: CloudSide): TurnSides & { closed(): boolean } {
         await docker.close();
       }
     },
-    confirm: (why) => confirmOff(side, words, why),
+    confirm: (why) => confirmOff(sideTexts(side), why),
+  };
+}
+
+/** What the user reads about the two sides, whichever way the app moves. */
+export interface SideTexts {
+  readonly base: MoveBase;
+  /** The side that the app leaves, and the one it moves to. */
+  readonly from: string;
+  readonly to: string;
+  /** What to do where a side doesn't answer: how a sentence starts. */
+  readonly reach: { readonly from: string; readonly to: string };
+  /** What must be true before the user types that the app at the old side is off. */
+  readonly off: string;
+  /** The minutes that the app at the old side has to answer. */
+  readonly minutes: number;
+}
+
+/** What to do where a cloud doesn't answer. */
+export const reachCloud = (cloud: string): string =>
+  `Check your sign-in to ${cloud} and that this computer reaches it`;
+
+function sideTexts({ base, cloud }: Pick<CloudSide, "base" | "cloud">): SideTexts {
+  const from = sideWords(moveOf(base).from.target, "old");
+  return {
+    base,
+    from,
+    to: cloud,
+    reach: { from: `Bring ${from} back`, to: reachCloud(cloud) },
+    off: "Confirm only once that server is off for good, or the app is stopped there. If the server comes back, the app there may start by itself and work on its old data: stop it at once.",
+    minutes: 3,
   };
 }
 
 /** Only the user can know that the old app is off, or that what it wrote may go. */
-async function confirmOff(
-  { base, cloud }: CloudSide,
-  words: string,
+export async function confirmOff(
+  { base, from: words, to: cloud, reach, off }: SideTexts,
   { gone, stale }: { gone?: unknown; stale: boolean },
 ): Promise<void> {
   const { deps } = base;
@@ -209,7 +238,7 @@ async function confirmOff(
       "APPROVAL_REFUSED",
       `${lines.join(" ")} OpsCrew didn't start the app on ${cloud}.`,
       {
-        hint: `Bring ${words} back and run \`${base.command}\` again. If it is gone for good, run that in a terminal: it asks you to confirm that by typing "${phrase}".`,
+        hint: `${reach.from}, then run \`${base.command}\` again. If it is gone for good, run that in a terminal: it asks you to confirm that by typing "${phrase}".`,
       },
     );
   }
@@ -218,11 +247,7 @@ async function confirmOff(
   const details = [
     ...lines,
     `If you confirm, OpsCrew starts the app on ${cloud} with the data it has there.`,
-    ...(gone === undefined
-      ? [`It stops the app on ${words} first.`]
-      : [
-          "Confirm only once that server is off for good, or the app is stopped there. If the server comes back, the app there may start by itself and work on its old data: stop it at once.",
-        ]),
+    ...(gone === undefined ? [`It stops the app on ${words} first.`] : [off]),
     `Hash (SHA-256): ${planHash}`,
   ].join("\n");
   deps.reporter.info(details);
@@ -237,7 +262,7 @@ async function confirmOff(
     throw new OpsCrewError(
       "APPROVAL_REFUSED",
       `You didn't confirm that the app on ${words} is off, so OpsCrew didn't start the one on ${cloud}.`,
-      { hint: `Bring ${words} back, then run \`${base.command}\` again.` },
+      { hint: `${reach.from}, then run \`${base.command}\` again.` },
     );
   }
   await auditMove(base, {
@@ -261,30 +286,41 @@ export async function clearLeft(side: CloudSide): Promise<void> {
 }
 
 /** The way on before the switch when the old side can't start the app. */
-export const goneHint = ({ base, cloud }: CloudSide): string =>
-  `Bring ${sideWords(moveOf(base).from.target, "old")} back, then run \`${ABORT_COMMAND}\` to undo the move. If it is gone for good, \`${RUN_COMMAND}\` goes on to ${cloud}, which has the app's data, and \`${FINISH_COMMAND}\` ends the move there.`;
+const goneHint = ({ reach, to }: SideTexts): string =>
+  `${reach.from}, then run \`${ABORT_COMMAND}\` to undo the move. If it is gone for good, \`${RUN_COMMAND}\` goes on to ${to}, which has the app's data, and \`${FINISH_COMMAND}\` ends the move there.`;
+
+/** {@link sayNotBack} for a move to a cloud. */
+export const notBack = (
+  side: CloudSide,
+  brought: NotBrought,
+  how: { halted: boolean; before?: string },
+): Promise<OpsCrewError> => sayNotBack(sideTexts(side), cloudSides(side), brought, how);
 
 /**
  * What to say after a way back that ended with `brought`: why, which app runs now, and the command
- * that goes on. `halted`: the app at the cloud was stopped before this run.
+ * that goes on. `halted`: the app at the new side was stopped before this run.
  */
-export async function notBack(
-  side: CloudSide,
+export async function sayNotBack(
+  texts: SideTexts,
+  sides: Pick<TurnSides, "read">,
   brought: NotBrought,
   { halted, before = "" }: { halted: boolean; before?: string },
 ): Promise<OpsCrewError> {
-  const { base, cloud } = side;
+  const { base, from, to: cloud, reach, minutes } = texts;
   const { at, error, again } = brought;
-  const from = sideWords(moveOf(base).from.target, "old");
   const say = await sayer(base);
   const text = (one: unknown) =>
-    one instanceof TurnRefused ? refusalText(one, { from, to: cloud }, say) : say(one);
+    one instanceof TurnRefused
+      ? one.why === "no-answer"
+        ? `The app on ${from} didn't answer its health check within ${minutes} minutes`
+        : refusalText(one, { from, to: cloud }, say)
+      : say(one);
   const gone = error instanceof TurnRefused && error.why === "gone";
   const { code, hint } =
     error instanceof TurnRefused
       ? { code: "COMMAND_FAILED" as const, hint: undefined }
       : asOpsCrewError(error);
-  const { visitors } = await cloudSides(side).read();
+  const { visitors } = await sides.read();
   // It isn't, once the app at the cloud runs.
   const why = `${before}${text(error)}`.replace(/\. Your app is offline until it runs again$/, "");
   const fail = (now: string, next: string) =>
@@ -294,14 +330,14 @@ export async function notBack(
     });
   const silent =
     error instanceof TurnRefused && (error.why === "not-stopped" || error.why === "not-emptied")
-      ? `Check your sign-in to ${cloud} and that this computer reaches it, then run \`${base.command}\` again.`
+      ? `${reach.to}, then run \`${base.command}\` again.`
       : undefined;
   if (at === "to") {
     const back =
       code === "APPROVAL_REFUSED"
         ? `Run \`${ABORT_COMMAND}\` again to go back, or \`${FINISH_COMMAND}\` to keep the app there.`
         : `Look at ${from}, then run \`${ABORT_COMMAND}\` again. If it is gone for good, \`${FINISH_COMMAND}\` keeps the app on ${cloud}.`;
-    const next = silent ?? (visitors === "to" ? back : goneHint(side));
+    const next = silent ?? (visitors === "to" ? back : goneHint(texts));
     if (!gone || halted) {
       return fail(`The app runs on ${cloud} again, with its data. Nothing was deleted.`, next);
     }
@@ -314,12 +350,12 @@ export async function notBack(
   }
   const offline = "Your app is offline: it is stopped on both sides.";
   if (at === "whole") {
-    return fail(`${offline} ${cloud} has a whole copy of its data.`, goneHint(side));
+    return fail(`${offline} ${cloud} has a whole copy of its data.`, goneHint(texts));
   }
   if (again instanceof TurnRefused) {
     return fail(
       gone ? "Nothing was changed." : "Nothing was deleted.",
-      silent ?? hint ?? `Bring ${from} back, then run \`${base.command}\` again.`,
+      silent ?? hint ?? `${reach.from}, then run \`${base.command}\` again.`,
     );
   }
   const cause = asOpsCrewError(again);

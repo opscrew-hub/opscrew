@@ -7,7 +7,7 @@
 import { mkdir, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { OPSCREW_MANAGED_COMMENT } from "@opscrew/connector-cloudflare";
-import type { ApprovalRequest, ManagedCloudProviderId } from "@opscrew/contracts";
+import type { ApprovalRequest } from "@opscrew/contracts";
 import {
   canonicalJson,
   exists,
@@ -26,7 +26,7 @@ import {
   runtimeDir,
   storageRootDir,
 } from "@opscrew/iac-templates";
-import { type DeployPlan, readArtifact, requireWebProcess } from "@opscrew/plan-schema";
+import { type DeployPlan, readArtifact } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { runDestroy } from "../destroy/run";
 import { withCloudflareZone } from "../provision/render";
@@ -43,21 +43,28 @@ import { stateHoldsNothing } from "../shared/infra-state";
 import { ADDRESS_TYPES, appRecord, comparable, type ManagedDnsZone } from "../shared/managed-dns";
 import { placedEngine } from "../shared/managed-place";
 import { runPhase } from "../shared/phase-status";
-import { pollUntil } from "../shared/wait";
 import { writeStorageFiles } from "./bucket";
 import { filesGone, filesLeft } from "./managed-back-copy";
-import { atCloud, type BackMove, type BackSide, openBack, recordedBack } from "./managed-back-side";
-import { startOld, stopOld } from "./managed-back-stop";
 import {
-  clearInterrupted,
-  lostByAbort,
+  type BackMove,
+  type BackSide,
   newWords,
-  requireServed,
-  sentAlready,
-  serverZone,
-  startAgain,
-  visitorRecords,
-} from "./managed-back-window";
+  openBack,
+  recordedBack,
+} from "./managed-back-side";
+import { whyOldCantStart } from "./managed-back-stop";
+import {
+  backSides,
+  bringCloudBack,
+  isHalted,
+  leftStopped,
+  notBack,
+  phasesAt,
+  placeAtCloud,
+  waitAtCloud,
+} from "./managed-back-turn";
+import { noteVisitors, serverZone, visitorRecords, whereLeads } from "./managed-back-where";
+import { lostByAbort, requireServed } from "./managed-back-window";
 import {
   awaitOldRecord,
   destroyServices,
@@ -68,16 +75,8 @@ import {
   requireFinishable,
 } from "./managed-end";
 import { completeEnd, noteEnded } from "./managed-ended";
-import { askApp } from "./managed-probe";
-import {
-  cloudPhases,
-  noteMove,
-  type OrStop,
-  orStop,
-  readMoveRecord,
-  type SavedDnsRecord,
-} from "./managed-side";
-import { leadsToCloud } from "./managed-where";
+import { noteMove, type OrStop, orStop, readMoveRecord, type SavedDnsRecord } from "./managed-side";
+import { bringBack, isWhole, orRunTo, TurnRefused } from "./managed-turn";
 import { endMoveServers } from "./servers";
 import {
   auditMove,
@@ -86,27 +85,13 @@ import {
   renderFiles,
   saveMove,
   useLayout,
-  waitsOf,
   warnUnusedApproval,
 } from "./session";
 import { moveSide } from "./sides";
 import { appliesNow, pendingStop } from "./steps";
-import { systemResolve } from "./switch";
-import { ABORT_COMMAND, FINISH_COMMAND } from "./texts";
+import { ABORT_COMMAND, FINISH_COMMAND, RUN_COMMAND } from "./texts";
 import type { AbortRetargetOptions, FinishRetargetOptions, RetargetResult } from "./types";
-import {
-  asOpsCrewError,
-  audited,
-  holdNewApp,
-  removeLeftoverDumps,
-  stepBefore,
-  waitHealthy,
-  withoutAddresses,
-} from "./window";
-
-/** The phases of the cloud that the app leaves. */
-const phasesAt = ({ old }: Pick<BackSide, "old">) =>
-  cloudPhases(old.target.provider as ManagedCloudProviderId);
+import { removeLeftoverDumps, stepBefore, withoutAddresses } from "./window";
 
 /** Stops while the app's bucket at the cloud holds files that would go with it, or keep it there. */
 async function requireFilesTaken(move: BackMove): Promise<void> {
@@ -320,28 +305,6 @@ async function recordsToBring(
   return create.length === 0 && remove.length === 0 ? undefined : { create, remove };
 }
 
-/** Where the app answers at the cloud, whatever its domain says. */
-async function placeAtCloud(side: BackSide) {
-  const { outputs } = await atCloud(side);
-  const endpoint = phasesAt(side).endpoint(outputs);
-  return endpoint === undefined ? undefined : { endpoint, staticIp: outputs.static_ip };
-}
-
-/** Where `domain` leads from this computer. */
-async function whereLeads(
-  side: BackSide,
-  domain: string,
-): Promise<"back" | "away" | "hidden" | "nowhere"> {
-  const { services, servers } = side.base;
-  const now = await (services.resolve ?? systemResolve)(domain).catch((): string[] => []);
-  if (now.length === 0) return "nowhere";
-  const { ipv4, ipv6 } = servers.next ?? {};
-  if (now.some((ip) => ip === ipv4 || ip === ipv6)) return "away";
-  const at = await placeAtCloud(side);
-  if (at === undefined) return "hidden";
-  return (await leadsToCloud(services, at, domain, now)) ? "back" : "hidden";
-}
-
 /**
  * Whether visitors may be at the new server: after the switch, but also when a run was cut between the
  * change of the domain's records and its note, or when the user changed them without saying so.
@@ -350,97 +313,22 @@ async function visitorsThere(side: BackSide): Promise<boolean> {
   const { base, cloud } = side;
   const { step, oldAppStoppedAt } = moveOf(base);
   if (step === "switched") return true;
-  if (stepBefore(step, "migrated")) return false;
+  // Neither OpsCrew nor the user had a record to change yet.
+  if ((await backSides(side).read()).visitors === "from") return false;
   const { domain } = base.plan.dns;
-  try {
-    if ((await serverZone(side)) !== undefined) return await sentAlready(side);
-    // Without a domain the users may have been given the new address.
-    if (domain === undefined) return oldAppStoppedAt !== undefined;
-    return (await whereLeads(side, domain)) !== "back";
-  } catch (error) {
+  // Without a domain the users may have been given the new address.
+  if (domain === undefined) return !stepBefore(step, "migrated") && oldAppStoppedAt !== undefined;
+  const { at, error } = await noteVisitors(side);
+  if (error !== undefined) {
     const clean = await withoutAddresses(base);
     const reason = base.deps.redactor.redact(clean(reasonOf(error))).replace(/\.$/, "");
     throw new OpsCrewError(
       "COMMAND_FAILED",
-      `OpsCrew couldn't read where ${domain ?? "the domain"} leads (${reason}), so it doesn't know whether visitors are on ${newWords(side)} already. It changed and started nothing; the app on ${cloud} is as it was.`,
+      `OpsCrew couldn't read where ${domain} leads (${reason}), so it doesn't know whether visitors are on ${newWords(side)} already. It changed and started nothing; the app on ${cloud} is as it was.`,
       { hint: `Run \`${ABORT_COMMAND}\` again in a few minutes.`, cause: error },
     );
   }
-}
-
-/** Whether the app answers at the cloud's own address. */
-async function answersAtCloud(side: BackSide): Promise<boolean> {
-  const { base, old } = side;
-  const { cloudProbe = askApp } = base.services;
-  const at = await placeAtCloud(side);
-  if (at === undefined) return false;
-  const { domain } = old.dns;
-  const status = await cloudProbe({
-    address: at.endpoint,
-    path: requireWebProcess(old, "the move").healthPath,
-    ...(domain === undefined ? {} : { domain }),
-  });
-  return status >= 200 && status < 300;
-}
-
-/** Whether the app answers at the cloud within 5 minutes. */
-async function waitAtCloud(side: BackSide): Promise<boolean> {
-  const answers = await pollUntil(
-    async () => ((await answersAtCloud(side).catch(() => false)) ? true : undefined),
-    { timeoutMs: 5 * 60_000, intervalMs: 10_000, ...waitsOf(side.base.services) },
-  );
-  return answers === true;
-}
-
-/**
- * A way back that didn't work, with the visitors still at the new server: stops the app at the cloud,
- * starts the one there again and gives the error to throw. The abort's mark goes last, so that a cut
- * in it leaves `--abort` to go on.
- */
-async function undoBack(move: BackMove, error: unknown): Promise<OpsCrewError> {
-  const { base, cloud } = move;
-  const { deps } = base;
-  const words = newWords(move);
-  const clean = await withoutAddresses(base);
-  const say = (one: unknown) => deps.redactor.redact(clean(reasonOf(one))).replace(/\.$/, "");
-  const cause = asOpsCrewError(error);
-  // It isn't, once the app there runs again.
-  const why = say(cause).replace(", so your app is offline", "");
-  const started = moveOf(base).oldAppStoppedAt === undefined;
-  try {
-    try {
-      await stopOld(move);
-    } catch (stopping) {
-      // One that did start there would work beside the other.
-      if (started) throw stopping;
-      deps.reporter.warn(
-        `OpsCrew couldn't check that the app on ${cloud} is stopped (${say(stopping)}). Look in its console whether it runs.`,
-      );
-    }
-    if (started) {
-      await saveMove(base, { ...moveOf(base), oldAppStoppedAt: deps.clock.now().toISOString() });
-    }
-    const fresh = moveSide(base, "new");
-    await audited(base, "start app", words, () => fresh.startApp(base));
-    await waitHealthy(base, fresh);
-    await fresh.markMove?.(base, undefined);
-  } catch (again) {
-    return new OpsCrewError(
-      cause.code,
-      `${why}. OpsCrew couldn't bring the app on ${words} back either (${say(again)}), so your app may be offline. Nothing was deleted.`,
-      { hint: `Run \`${ABORT_COMMAND}\` again: it goes on from there.`, cause: error },
-    );
-  }
-  const { abort: _mark, ...rest } = moveOf(base);
-  await saveMove(base, rest);
-  return new OpsCrewError(
-    cause.code,
-    `${why}. The app runs on ${words} again, with its data. Nothing was deleted.`,
-    {
-      hint: `Look at the app on ${cloud}, then run \`${ABORT_COMMAND}\` again, or \`${FINISH_COMMAND}\` to keep the app on ${words}.`,
-      cause: error,
-    },
-  );
+  return at !== "cloud";
 }
 
 /**
@@ -466,11 +354,16 @@ async function goBack(move: BackMove): Promise<RetargetResult | undefined> {
   const records = zone === undefined ? undefined : await recordsToBring(move, zone, before);
   const byHand = zone === undefined && domain !== undefined;
   const repeat = moveOf(base).abort !== undefined;
-  // Whether the visitors are still at the new server, so that a way back that fails can be undone.
-  const undoable =
-    records !== undefined ||
-    domain === undefined ||
-    (zone === undefined && (!repeat || (await whereLeads(move, domain)) === "away"));
+  const early = stepBefore(moveOf(base).step, "migrated");
+  const sides = backSides(move);
+  // An earlier way back stopped the app on the server, and may have been cut while it was undone.
+  const halted = await isHalted(move);
+  // Before anything stops: with the cloud out of reach, both apps would be off.
+  const gone = await whyOldCantStart(move);
+  if (gone !== undefined) {
+    const brought = await orRunTo(sides, new TurnRefused("gone", { gone }));
+    throw await notBack(move, brought, { halted });
+  }
   let approved: string | undefined;
   // Asked once: from then on the app at the cloud may take writes again.
   if (!repeat || records !== undefined) {
@@ -511,39 +404,27 @@ async function goBack(move: BackMove): Promise<RetargetResult | undefined> {
       confirmPhrase: app,
     });
     if (!approval.approved) {
-      if (repeat) {
-        throw await undoBack(
-          move,
-          new OpsCrewError("APPROVAL_REFUSED", "The way back was not approved."),
-        );
+      if (halted && (!sides.data || isWhole(await sides.read()))) {
+        const no = new OpsCrewError("APPROVAL_REFUSED", "The way back was not approved.");
+        throw await notBack(move, await orRunTo(sides, no), { halted });
       }
       throw new OpsCrewError(
         "APPROVAL_REFUSED",
-        `The way back was not approved. Nothing was changed; the app stays on ${words}.`,
-        { hint: `Run \`${ABORT_COMMAND}\` again, or \`${FINISH_COMMAND}\` to keep the app there.` },
+        `The way back was not approved. Nothing was changed${halted || early ? "" : `; the app stays on ${words}`}.`,
+        {
+          hint: `Run \`${ABORT_COMMAND}\` again, or \`${early ? RUN_COMMAND : FINISH_COMMAND}\` to ${early ? "go on with the move" : "keep the app there"}.`,
+        },
       );
     }
     approved = hash;
     await saveMove(base, { ...moveOf(base), step: "switched", abort: { step: "started" } });
   }
-  try {
-    if (moveOf(base).oldAppStoppedAt === undefined) {
-      // An app without data, which a run that was cut may have stopped at the cloud.
-      await holdNewApp(base);
-      await startOld(move);
-    } else await startAgain(move);
-    deps.reporter.step(`Checking the app on ${cloud} (up to 5 minutes)`);
-    // Before a visitor is sent there, and before anything is deleted.
-    if (!(await waitAtCloud(move))) {
-      throw new OpsCrewError(
-        "COMMAND_FAILED",
-        `The app on ${cloud} didn't answer its health check within 5 minutes.${undoable ? "" : ` Nothing was deleted on ${words}, where the app is stopped.`}`,
-        { hint: `Look at the app's logs there, then run \`${ABORT_COMMAND}\` again.` },
-      );
-    }
-  } catch (error) {
-    throw undoable ? await undoBack(move, error) : error;
+  let brought = await bringBack(sides, { loses: true });
+  // Before a visitor is sent there: without a copy of its data nothing has asked the app yet.
+  if (brought.at === "from" && !sides.data && !(await sides.answers("from"))) {
+    brought = await orRunTo(sides, new TurnRefused("no-answer"));
   }
+  if (brought.at !== "from") throw await notBack(move, brought, { halted });
   if (approved !== undefined && zone !== undefined && records !== undefined) {
     await deps.approvals.assertApprovedCloudflarePlan(approved);
     const again = await recordsToBring(move, zone, before);
@@ -554,6 +435,7 @@ async function goBack(move: BackMove): Promise<RetargetResult | undefined> {
         { hint: `Run \`${ABORT_COMMAND}\` again to see what is there now.` },
       );
     }
+    await sides.note({ visitors: "unsure", newest: "from" });
     await zone.client.createZoneRecords(
       zone.zoneId,
       records.create.map(({ type, name, content, proxied, comment }) => ({
@@ -573,9 +455,12 @@ async function goBack(move: BackMove): Promise<RetargetResult | undefined> {
       decision: "approved",
       detail: `zone ${zone.zoneId}: ${domain} leads to ${cloud} again`,
     });
+    await sides.note({ visitors: "from" });
     deps.reporter.success(`${domain} leads to ${cloud} again.`);
   }
   if (!byHand || domain === undefined) return undefined;
+  await sides.note({ visitors: "unsure", newest: "from" });
+  const leads = { cloud: "back", server: "away", hidden: "hidden", nowhere: "nowhere" } as const;
   const at = await placeAtCloud(move);
   const record = at === undefined ? undefined : appRecord(domain, at.endpoint, "");
   const lines = record === undefined ? [] : [`  ${record.type} ${domain} → ${record.content}`];
@@ -586,7 +471,7 @@ async function goBack(move: BackMove): Promise<RetargetResult | undefined> {
       to: cloud,
       known: at !== undefined,
       records: lines,
-      leads: () => whereLeads(move, domain),
+      leads: async () => leads[await whereLeads(move, domain)],
       closed: false,
     },
     domain,
@@ -726,6 +611,9 @@ async function abort(
   if (moveOf(base).abort === undefined) {
     await saveMove(base, { ...moveOf(base), abort: { step: "started" } });
   }
+  const sides = backSides(move);
+  // From here on the copy may be a part, on which the app never starts again.
+  if ((await sides.read()).copy !== "none") await sides.note({ copy: "emptying" });
   deps.reporter.step(`Deleting what the move made for ${words}`);
   const gone = await destroyNew(move, options);
   if ("stop" in gone) return gone.stop;
@@ -789,8 +677,10 @@ export async function abortBackMove(
     await requireFilesThere(side);
     if (!sent) {
       // Users first: nothing else is needed to start the app at the cloud again before the switch.
-      await clearInterrupted(side);
-      await startAgain(side);
+      if (await leftStopped(side)) {
+        await bringCloudBack(side);
+        await removeLeftoverDumps(side.base, ["new"]);
+      }
     }
     const move = await openBack(side, options);
     const result = await abort(move, options, sent);

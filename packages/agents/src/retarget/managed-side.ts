@@ -177,6 +177,8 @@ const RecordSchema = z.strictObject({
       workers: z.record(z.string(), StoppedPart).optional(),
     })
     .optional(),
+  /** In a move from a cloud: OpsCrew stopped the app on the new server and hasn't started it since. */
+  halted: z.boolean().optional(),
   /** In a move from a cloud: the branch's deploy files that the server's replaced, `null` for none. */
   replaced: z.record(z.string(), z.string().nullable()).optional(),
   /** On the way back: the domain's records that the old side's infrastructure state had. */

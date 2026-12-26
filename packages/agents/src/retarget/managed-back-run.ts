@@ -9,7 +9,13 @@ import { readRequirements } from "../provision/render";
 import { startBack } from "./managed-back";
 import { arriveStep } from "./managed-back-make";
 import { type BackMove, inBackMove, openBack, recordedBack } from "./managed-back-side";
-import { clearInterrupted, settle, switchStep, windowStep } from "./managed-back-window";
+import {
+  clearInterrupted,
+  requireNobodyThere,
+  settle,
+  switchStep,
+  windowStep,
+} from "./managed-back-window";
 import { cloudNameOf } from "./managed-side";
 import { moveOf, warnUnusedApproval } from "./session";
 import { sideWords } from "./sides";
@@ -72,6 +78,7 @@ async function goOn(
     ...(options.services === undefined ? {} : { services: options.services }),
     ...(options.engine === undefined ? {} : { engine: options.engine }),
   });
+  await requireNobodyThere(side);
   // Users first: a window that was cut left the app at the cloud stopped.
   await clearInterrupted(side);
   return openBack(side, options);

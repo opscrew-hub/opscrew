@@ -285,6 +285,8 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
     job?: (job: string, run: string) => string | undefined;
     send?: boolean;
     stop?: boolean;
+    /** Nobody can look at the app there. */
+    status?: boolean;
     /** The app there starts and the answer is lost, or it never starts. */
     start?: "lost" | "never";
     /** The server's calls that get no answer, by the start of their Docker command. */
@@ -337,8 +339,13 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
         return says("failed reason=unknown app=in");
     }
   };
+  const { readStatus } = fakeCloud(id);
   const cloud = fakeCloud(id, {
     ...fakeDatabaseServers().cloud,
+    readStatus: async (input) => {
+      if (fail.status === true) throw new Error("the sign-in ended");
+      return readStatus(input);
+    },
     runDataTask,
     listDatabaseCopies: async () => [],
     readDatabase: async () => ({

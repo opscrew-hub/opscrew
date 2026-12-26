@@ -242,8 +242,8 @@ describe.skipIf(!findExecutable("git"))("a move from AWS to a server (feature 10
       const seen = h.kill.seen.length;
       const result = then === "goes on" ? await run(h) : await abort(h);
       expect(result).toMatchObject({ done: true });
-      // Right after the server's own app is known to be stopped.
-      expect(h.kill.seen.slice(seen, seen + 2)).toEqual(["docker compose stop app", "startApp"]);
+      // At once: nothing has started the app on the server yet.
+      expect(h.kill.seen[seen]).toBe("startApp");
       if (then === "goes on") atServer(h);
       else atCloud(h);
       expect(h.clashes).toEqual([]);

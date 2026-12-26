@@ -27,11 +27,13 @@ import {
 import type { StorageLogin } from "../shared";
 import { createFirstBucket } from "./bucket";
 import type { BackMove } from "./managed-back-side";
+import { backSides } from "./managed-back-turn";
 import { noteMove, orStop, readMoveRecord } from "./managed-side";
 import { type MoveSession, renderFiles } from "./session";
 import { deploymentBranchSnapshot, deployStep, pendingStop } from "./steps";
 import { RUN_COMMAND } from "./texts";
 import type { RetargetOptions, RetargetResult } from "./types";
+import { copiesData } from "./window";
 
 /** Keeps the branch's deploy files before the first pull request changes them, for the way back. */
 async function noteReplaced(move: BackMove): Promise<void> {
@@ -119,6 +121,8 @@ export async function arriveStep(
 ): Promise<RetargetResult | undefined> {
   const { base } = move;
   await noteReplaced(move);
+  // Without data to wait for, the first deploy starts the app there.
+  if (!copiesData(base.plan)) await backSides(move).note({ to: "may-run" });
   return (
     (await makeBucket(base)) ?? (await makeCertificate(base)) ?? (await deployStep(base, options))
   );

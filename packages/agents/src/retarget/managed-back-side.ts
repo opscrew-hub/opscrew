@@ -24,7 +24,7 @@ import type { CloudDatabase } from "./managed-copy";
 import { cloudNameOf, movesData, movingDeps, notHere, planOfOldSide } from "./managed-side";
 import { loadMoveServers } from "./servers";
 import { type MoveBase, type MoveSession, openSession, readDeployKey } from "./session";
-import { cloudProviders } from "./sides";
+import { cloudProviders, sideWords } from "./sides";
 import type { RetargetOptions, RetargetServices } from "./types";
 
 /** The two sides of such a move as a step reaches them. */
@@ -45,6 +45,9 @@ export interface BackSide {
 export interface BackMove extends BackSide {
   readonly base: MoveSession;
 }
+
+/** The new server, in words. */
+export const newWords = ({ base }: Pick<BackSide, "base">) => sideWords(base.plan.target, "new");
 
 /** True for a plan in the middle of a move from a managed cloud to a server. */
 export const inBackMove = (plan: Pick<DeployPlan, "retarget" | "target">): boolean =>

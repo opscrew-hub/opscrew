@@ -7,30 +7,32 @@ import { errorText, OpsCrewError } from "@opscrew/core";
 import { CAA_ISSUERS, caaIssuers, edgeProxy } from "@opscrew/iac-templates";
 import { changeCheckPause } from "../check/pause";
 import { withDeploysPaused } from "../move/deploys";
-import { managedCloudflareZone } from "../provision/managed-dns";
 import { withCloudflareZone } from "../provision/render";
+import { ADDRESS_TYPES, approveManagedDns, type ManagedDnsZone } from "../shared/managed-dns";
+import { copyBucketFiles, copyDatabase, databaseOf, trialCopy } from "./managed-back-copy";
+import { type BackMove, type BackSide, newWords, type OldDatabase } from "./managed-back-side";
+import { stopOld, stopTakes } from "./managed-back-stop";
 import {
-  ADDRESS_TYPES,
-  approveManagedDns,
-  type ManagedDnsRecord,
-  type ManagedDnsZone,
-  zoneHolds,
-} from "../shared/managed-dns";
+  backSides,
+  bringCloudBack,
+  clearLeft,
+  isHalted,
+  leftStopped,
+  notBack,
+  resumeServer,
+} from "./managed-back-turn";
 import {
-  clearServer,
-  copyBucketFiles,
-  copyDatabase,
-  databaseOf,
-  forgetCopied,
-  trialCopy,
-} from "./managed-back-copy";
-import type { BackMove, BackSide, OldDatabase } from "./managed-back-side";
-import { startOld, stopOld, stopTakes } from "./managed-back-stop";
+  noteVisitors,
+  sentAlready,
+  serverZone,
+  visitorRecords,
+  visitorsAt,
+} from "./managed-back-where";
 import { MOVE_RUNS } from "./managed-copy";
 import { type CloudRunOptions, noteMove, readMoveRecord } from "./managed-side";
-import type { MoveServers } from "./servers";
+import { bringBack, emptyCopy, isWhole } from "./managed-turn";
 import { auditMove, auditStep, moveOf, newServer, saveMove } from "./session";
-import { moveSide, sideWords } from "./sides";
+import { moveSide } from "./sides";
 import type { SideDocker } from "./sides/types";
 import { appliesNow, pendingStop } from "./steps";
 import {
@@ -39,7 +41,6 @@ import {
   recordSwitched,
   requireVisitorsReach,
   settleSwitch,
-  sideAaaa,
 } from "./switch";
 import {
   ABORT_COMMAND,
@@ -55,26 +56,15 @@ import type { RetargetResult } from "./types";
 import {
   asOpsCrewError,
   copiesData,
-  holdNewApp,
   imageForWindow,
-  quietly,
   removeLeftoverDumps,
   startOnData,
   stepBefore,
   withoutAddresses,
 } from "./window";
 
-export const newWords = ({ base }: Pick<BackSide, "base">) => sideWords(base.plan.target, "new");
-
 /** Said after a failure before the window: where the users are. */
 const serves = ({ cloud }: Pick<BackSide, "cloud">) => `The app on ${cloud} still serves.`;
-
-/** The app's Cloudflare zone; `undefined` with the DNS elsewhere. */
-export const serverZone = ({
-  base,
-  fresh,
-}: Pick<BackSide, "base" | "fresh">): Promise<ManagedDnsZone | undefined> =>
-  managedCloudflareZone(fresh, base.plan, base.services);
 
 /** The authorities the server gets the domain's certificate from, where the zone has to name them. */
 async function authorities({ base }: BackMove, zone: ManagedDnsZone): Promise<readonly string[]> {
@@ -90,24 +80,6 @@ async function authorities({ base }: BackMove, zone: ManagedDnsZone): Promise<re
     issuers.includes(/^\d+\s+issue\s+"?([^";\s]*)/i.exec(content.trim())?.[1]?.toLowerCase() ?? ""),
   );
   return there.length === 0 || lets ? [] : issuers;
-}
-
-/** The records that lead the domain to the new server, as its design has them. */
-export function visitorRecords(
-  { base }: Pick<BackSide, "base">,
-  { ipv4, ipv6 }: NonNullable<MoveServers["next"]> = newServer(base),
-): ManagedDnsRecord[] {
-  const { plan } = base;
-  const { domain, proxied, www } = plan.dns;
-  if (domain === undefined) return [];
-  const at = { name: domain, proxied, purpose: `leads visitors to ${newWords({ base })}` };
-  return [
-    { ...at, type: "A", content: ipv4 },
-    ...(ipv6 !== undefined && sideAaaa(base, "new")
-      ? [{ ...at, type: "AAAA" as const, content: ipv6 }]
-      : []),
-    ...(www ? [{ ...at, type: "CNAME" as const, name: `www.${domain}`, content: domain }] : []),
-  ];
 }
 
 /** What the user approved, and the zone it is for; without one the DNS is elsewhere. */
@@ -149,18 +121,6 @@ async function approveRecords(move: BackMove, flags: string[]): Promise<Switch> 
   return { zone, write };
 }
 
-/**
- * Whether the domain's records at Cloudflare send visitors to the new server: a write whose answer
- * was lost may have reached it. Before a first attempt none was written.
- */
-export async function sentAlready(move: BackSide): Promise<boolean> {
-  if ((await readMoveRecord(move)).before === undefined) return false;
-  const zone = await serverZone(move);
-  if (zone === undefined) return false;
-  const held = await Promise.all(visitorRecords(move).map((record) => zoneHolds(zone, record)));
-  return held.every(Boolean);
-}
-
 /** Notes the domain's records as they are, for the way back, unless an earlier attempt wrote. */
 async function noteRecordsBefore(move: BackMove, zone: ManagedDnsZone): Promise<void> {
   if (await sentAlready(move)) return;
@@ -185,38 +145,6 @@ async function noteRecordsBefore(move: BackMove, zone: ManagedDnsZone): Promise<
 }
 
 /**
- * Starts the app at the cloud again when the move stopped it. `before` says what happened until now.
- * @throws OpsCrewError when it doesn't start: the app is offline then, and the next run tries first.
- */
-export async function startAgain(side: BackSide, before = ""): Promise<void> {
-  const { base, cloud, old } = side;
-  if (moveOf(base).oldAppStoppedAt === undefined) return;
-  // Once it writes again the copy is stale, whatever happens to this run.
-  if (moveOf(base).step === "migrated") {
-    await saveMove(base, { ...moveOf(base), step: "deployed" });
-  }
-  await holdNewApp(base);
-  // The app on the server may have written to its bucket. After the switch no window copies again.
-  if (moveOf(base).step !== "switched") await forgetCopied(side);
-  try {
-    await startOld(side);
-  } catch (error) {
-    const { code, hint, message } = asOpsCrewError(error);
-    const why = base.deps.redactor.redact(message).replace(/\.$/, "");
-    throw new OpsCrewError(
-      code,
-      `${before}OpsCrew could not start the app on ${cloud} again, so your app is offline: ${why}.`,
-      {
-        hint: `${hint === undefined ? "" : `${hint} `}Run \`${RUN_COMMAND}\` or \`${ABORT_COMMAND}\` again: each starts ${old.app.name} there first, as it was.`,
-        cause: error,
-      },
-    );
-  }
-  const { oldAppStoppedAt: _started, ...rest } = moveOf(base);
-  await saveMove(base, rest);
-}
-
-/**
  * Starts the app at the cloud again after `error` and gives the error to throw. Where the visitors
  * are, or may be, on the new server already, it starts nothing: the move stays where it is.
  */
@@ -225,26 +153,35 @@ async function backToCloud(move: BackMove, error: unknown, what: string): Promis
   const words = newWords(move);
   const cause = asOpsCrewError(error);
   const clean = await withoutAddresses(base);
-  const say = (text: string) => base.deps.redactor.redact(clean(text));
-  const before = `${what}: ${say(cause.message)} `;
+  const say = (text: string) => base.deps.redactor.redact(clean(text)).replace(/\.$/, "");
+  const before = `${what}: ${say(cause.message)}. `;
+  const stopped = moveOf(base).oldAppStoppedAt !== undefined;
   if (moveOf(base).step === "migrated") {
-    const domain = base.plan.dns.domain ?? "the domain";
-    const started =
-      moveOf(base).oldAppStoppedAt === undefined
-        ? "The app runs on both sides."
-        : `OpsCrew started nothing: the app on ${cloud} stays stopped, and the one on ${words} runs with its data.`;
-    const hint = `Run \`${RUN_COMMAND}\` again: it looks again and goes on from there. \`${ABORT_COMMAND}\` goes back.`;
-    let sent: string | undefined;
-    try {
-      if (await sentAlready(move)) sent = `${domain} leads to ${words} already.`;
-    } catch (look) {
-      sent = `It isn't known whether ${domain} leads to ${words} now, since Cloudflare didn't say it either (${say(errorText(look)).replace(/\.$/, "")}).`;
-    }
-    if (sent !== undefined) {
-      return new OpsCrewError(cause.code, `${before}${sent} ${started}`, { hint, cause: error });
+    const { domain } = base.plan.dns;
+    const { at, error: look } = await noteVisitors(move);
+    if (at !== "cloud") {
+      const reason =
+        look === undefined
+          ? "from this computer its addresses are neither side's, as behind a proxy"
+          : say(errorText(look));
+      const where =
+        at === "server"
+          ? `${domain} leads to ${words} already.`
+          : `It isn't known whether ${domain} leads to ${words} now (${reason}).`;
+      const started = stopped
+        ? `OpsCrew started and stopped nothing: the app on ${cloud} stays stopped, and the one on ${words} runs with its data.`
+        : "The app runs on both sides.";
+      const back =
+        at === "server" || managedDns(base.plan)
+          ? `\`${ABORT_COMMAND}\` goes back.`
+          : `\`${ABORT_COMMAND}\` goes back; it asks you to type the domain where OpsCrew can't see that it leads there.`;
+      return new OpsCrewError(cause.code, `${before}${where} ${started}`, {
+        hint: `Run \`${RUN_COMMAND}\` again: it looks again and goes on from there. ${back}`,
+        cause: error,
+      });
     }
   }
-  await startAgain(move, before);
+  if (stopped) await bringCloudBack(move, before);
   return new OpsCrewError(cause.code, `${before}${serves(move)}`, {
     hint: `${cause.hint === undefined ? "" : `${cause.hint} `}\`${RUN_COMMAND}\` tries again, and \`${ABORT_COMMAND}\` undoes the move.`,
     cause: error,
@@ -260,6 +197,7 @@ async function copyInWindow(
   const { deps, github, plan, services } = base;
   const { db, docker, image, minutes } = ctx;
   const words = newWords(move);
+  const sides = backSides(move);
   await withDeploysPaused(deps, github, plan, services, RUN_COMMAND, async () => {
     if ((await changeCheckPause(deps, github, plan, "retarget", "retarget")) === "refused") {
       throw new OpsCrewError(
@@ -270,7 +208,6 @@ async function copyInWindow(
         },
       );
     }
-    await saveMove(base, { ...moveOf(base), oldAppStoppedAt: deps.clock.now().toISOString() });
     await auditMove(base, {
       kind: "remote-exec",
       action: "maintenance window",
@@ -278,16 +215,56 @@ async function copyInWindow(
       decision: "approved",
       detail: `maintenance window started, about ${minutes} minutes`,
     });
-    await stopOld(move);
-    if (db !== undefined) await copyDatabase(move, db, docker, MOVE_RUNS.window);
+    await sides.stop("from");
+    await sides.note({ from: "stopped" });
+    if (db === undefined) await sides.note({ copy: "loading" });
+    else await copyDatabase(move, sides, db, docker, MOVE_RUNS.window);
     await copyBucketFiles(move, docker, `Nothing was switched to ${words}.`);
+    await sides.note({ copy: "whole", newest: "same" });
   });
+  await releaseThere(move, image);
+}
+
+/** The end of the window: the app on the server takes over its whole copy of the data. */
+async function releaseThere(move: BackMove, image: string): Promise<void> {
+  const { base, cloud } = move;
+  const words = newWords(move);
+  const sides = backSides(move);
+  await sides.note({ to: "may-run" });
   // With the deploys on again: this one runs the release command on the copied data, then starts the
   // app there on it.
   await startOnData(base, { fresh: moveSide(base, "new"), image });
+  await sides.note({ copy: "released" });
+  await noteMove(move, { halted: false });
   await saveMove(base, { ...moveOf(base), step: "migrated" });
-  deps.reporter.success(`The app runs on ${words} with its data. The one on ${cloud} is stopped.`);
+  base.deps.reporter.success(
+    `The app runs on ${words} with its data. The one on ${cloud} is stopped.`,
+  );
   await auditStep(base, "migrated", `data copied to ${words}; the app on ${cloud} stays stopped`);
+}
+
+/**
+ * Goes on with a window that was cut once its copy was whole, where the cloud can't run the app any
+ * more: that copy is the app's data now.
+ */
+async function goOnWithCopy(
+  move: BackMove,
+  options: CloudRunOptions,
+): Promise<RetargetResult | undefined> {
+  const { base } = move;
+  const { deps, github, plan, services } = base;
+  const approved = await approveRecords(move, []);
+  if ("stop" in approved) return whileOffline(move, approved.stop);
+  try {
+    const image = imageForWindow(base, await moveSide(base, "new").deployed?.(base));
+    if (image === undefined) throw new Error("The new server has no deployed version.");
+    // The cut window may have left them paused.
+    await withDeploysPaused(deps, github, plan, services, RUN_COMMAND, async () => undefined);
+    await releaseThere(move, image);
+  } catch (error) {
+    throw await backToCloud(move, error, "The maintenance window failed");
+  }
+  return sendVisitors(move, options, approved);
 }
 
 /** Step `migrated`: the trial copy, the maintenance window, and the switch right after it. */
@@ -299,9 +276,12 @@ export async function windowStep(
   const { deps, plan } = base;
   const words = newWords(move);
   const fresh = moveSide(base, "new");
+  const sides = backSides(move);
+  const turn = await sides.read();
+  if (isWhole(turn) && turn.from === "stopped") return goOnWithCopy(move, options);
   await requireVisitorsReach(base);
   const db = await databaseOf(move);
-  if (db !== undefined) await trialCopy(move);
+  if (db !== undefined) await trialCopy(move, sides);
   const docker = await fresh.docker(base);
   try {
     if (!copiesData(plan)) {
@@ -314,7 +294,7 @@ export async function windowStep(
     const image = imageForWindow(base, await fresh.deployed?.(base));
     if (image === undefined) throw new Error("The new server has no deployed version.");
     // A window that was cut left its copy, which the app there must not start on.
-    await clearServer(move, docker);
+    await emptyCopy(sides);
     // Most of the files, while the app serves: the window copies what changed since.
     await copyBucketFiles(move, docker, serves(move));
     const { seconds = 0 } = await readMoveRecord(move);
@@ -382,13 +362,7 @@ export async function windowStep(
       await copyInWindow(move, { db, docker, image, minutes });
     } catch (error) {
       if (moveOf(base).oldAppStoppedAt === undefined) throw error;
-      // Users first; the copy on the server goes after it.
-      const failed = await backToCloud(move, error, "The maintenance window failed");
-      const clean = await withoutAddresses(base);
-      await quietly(base, clean, `take the copied data out of the database on ${words}`, () =>
-        clearServer(move, docker),
-      );
-      throw failed;
+      throw await backToCloud(move, error, "The maintenance window failed");
     }
     return sendVisitors(move, options, approved);
   } finally {
@@ -409,15 +383,19 @@ export async function switchStep(
     throw await backToCloud(move, error, "The switch stopped");
   }
   if (!("stop" in approved)) return sendVisitors(move, options, approved);
-  if (moveOf(move.base).oldAppStoppedAt === undefined) return approved.stop;
-  return {
-    ...approved.stop,
-    next: [
-      `Your app is offline until the switch: it is stopped on ${move.cloud}, and its data is on ${newWords(move)}.`,
-      ...approved.stop.next,
-    ],
-  };
+  return moveOf(move.base).oldAppStoppedAt === undefined
+    ? approved.stop
+    : whileOffline(move, approved.stop);
 }
+
+/** `waits`, with the app at the cloud stopped and its data on the server. */
+const whileOffline = (move: BackMove, waits: RetargetResult): RetargetResult => ({
+  ...waits,
+  next: [
+    `Your app is offline until the switch: it is stopped on ${move.cloud}, and its data is on ${newWords(move)}.`,
+    ...waits.next,
+  ],
+});
 
 /** The user's own change of the records: asked in a terminal, `--dns-switched` in a script. */
 async function switchedByHand(
@@ -427,6 +405,8 @@ async function switchedByHand(
   const { base, cloud } = move;
   const { deps, plan } = base;
   const words = newWords(move);
+  // From here on the domain may lead to the server without a word to OpsCrew.
+  await backSides(move).note({ visitors: "unsure", newest: "to" });
   if (options.dnsSwitched === true) {
     await auditMove(base, {
       kind: "approval",
@@ -477,6 +457,7 @@ async function sendVisitors(
   } else if (write !== undefined) {
     try {
       await noteRecordsBefore(move, zone);
+      await backSides(move).note({ visitors: "unsure", newest: "to" });
       await write();
     } catch (error) {
       if (!(await sentAlready(move).catch(() => false))) {
@@ -484,6 +465,7 @@ async function sendVisitors(
       }
     }
   }
+  await backSides(move).note({ visitors: "to", newest: "to" });
   await recordSwitched(base, { url: publicUrl(base.plan, newServer(base).ipv4) });
   return undefined;
 }
@@ -496,8 +478,10 @@ export const lostByAbort = (side: BackSide): string =>
  * After the switch: stops unless the app answers at its domain from the new server, then stops an app
  * at the cloud that still runs (one with no data to copy). Asked again before `--finish`.
  */
-export function requireServed(move: BackMove): Promise<string> {
+export async function requireServed(move: BackMove): Promise<string> {
   const { base, cloud } = move;
+  // A way back that was undone halfway left it stopped.
+  await resumeServer(move);
   return settleSwitch(
     base,
     ({ problem, hint }) =>
@@ -506,7 +490,10 @@ export function requireServed(move: BackMove): Promise<string> {
         `The switch to ${newWords(move)} is recorded, but it does not serve the app yet: ${problem}. The app's side on ${cloud} is kept.`,
         { hint: `${hint} \`${ABORT_COMMAND}\` goes back.${lostByAbort(move)}` },
       ),
-    () => stopOld(move),
+    async () => {
+      await stopOld(move);
+      await backSides(move).note({ from: "stopped" });
+    },
   );
 }
 
@@ -528,16 +515,50 @@ export async function settle(move: BackMove): Promise<RetargetResult> {
 }
 
 /**
- * Before a run goes on: a window that was cut left the app at the cloud stopped, so it starts again
- * first. The copy on the server goes when the window begins again, or with the server.
+ * Before a run goes on: one app runs again. A window that was cut left the one at the cloud stopped,
+ * so it starts first. Where it can't, and the copy is whole, the move goes on to the server with
+ * that. After the window it is the app there that a way back which was cut left stopped.
  */
 export async function clearInterrupted(side: BackSide): Promise<void> {
   const { base, cloud } = side;
   const { oldAppStoppedAt, step } = moveOf(base);
-  if (oldAppStoppedAt === undefined || !stepBefore(step, "migrated")) return;
+  if (!stepBefore(step, "migrated")) return resumeServer(side);
+  if (!(await leftStopped(side))) return;
+  if (oldAppStoppedAt !== undefined) {
+    base.deps.reporter.warn(
+      `An earlier run stopped in the maintenance window. OpsCrew starts the app on ${cloud} again first; the window is repeated with a fresh copy.`,
+    );
+  }
+  const halted = await isHalted(side);
+  const brought = await bringBack(backSides(side));
+  if (brought.at === "from") {
+    await clearLeft(side);
+    await removeLeftoverDumps(base, ["new"]);
+    return;
+  }
+  const why = await notBack(side, brought, { halted });
+  if (brought.at === "nowhere") throw why;
   base.deps.reporter.warn(
-    `An earlier run stopped in the maintenance window. OpsCrew starts the app on ${cloud} again first; the window is repeated with a fresh copy.`,
+    `${why.message} The move goes on to ${newWords(side)} with the copy it has, which is whole.`,
   );
-  await startAgain(side);
-  await removeLeftoverDumps(base, ["new"]);
+}
+
+/**
+ * Before a window begins again: the user may have changed the domain's record since the last one. Where
+ * visitors are on the server, on an app that runs, the new copy would replace what they wrote there.
+ */
+export async function requireNobodyThere(side: BackSide): Promise<void> {
+  const { base, cloud } = side;
+  if (!stepBefore(moveOf(base).step, "migrated")) return;
+  const { to, visitors } = await backSides(side).read();
+  if (visitors === "from" || to === "stopped") return;
+  if ((await visitorsAt(side)).at !== "server") return;
+  const { domain } = base.plan.dns;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `${domain} leads to ${newWords(side)} already, but the last maintenance window didn't end, so the data has to be copied again. That would replace what visitors wrote there. Nothing was changed.`,
+    {
+      hint: `Point ${domain} at ${cloud} again at your DNS provider, then run \`${RUN_COMMAND}\` again. \`${ABORT_COMMAND}\` undoes the move and asks first.`,
+    },
+  );
 }

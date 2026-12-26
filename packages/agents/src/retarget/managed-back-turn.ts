@@ -1,0 +1,210 @@
+/**
+ * The two sides of a move from a cloud to a server as `managed-turn.ts` starts, stops and empties
+ * them (feature 104, plan.md decision 10), and what is said when a way back ends elsewhere.
+ */
+import type { ManagedCloudProviderId } from "@opscrew/contracts";
+import { OpsCrewError } from "@opscrew/core";
+import { requireWebProcess } from "@opscrew/plan-schema";
+import { pollUntil } from "../shared/wait";
+import { serverDatabase } from "./managed-back-check";
+import { forgetCopied, serverSide } from "./managed-back-copy";
+import { atCloud, type BackSide, newWords } from "./managed-back-side";
+import { startOld, stopOld, whyOldCantStart } from "./managed-back-stop";
+import { askApp } from "./managed-probe";
+import { confirmOff, reachCloud, type SideTexts, sayNotBack } from "./managed-rest";
+import { cloudPhases, noteMove, readMoveRecord } from "./managed-side";
+import {
+  bringBack,
+  emptyCopy,
+  FIRST_TURN,
+  isWhole,
+  type NotBrought,
+  runTo,
+  type TurnSides,
+} from "./managed-turn";
+import { moveOf, saveMove, waitsOf } from "./session";
+import { moveSide } from "./sides";
+import {
+  asOpsCrewError,
+  audited,
+  copiesData,
+  quietly,
+  waitHealthy,
+  withoutAddresses,
+} from "./window";
+
+/** The minutes that the app at the cloud has to answer after a start. */
+const ANSWER_MINUTES = 5;
+
+/** The phases of the cloud that the app leaves. */
+export const phasesAt = ({ old }: Pick<BackSide, "old">) =>
+  cloudPhases(old.target.provider as ManagedCloudProviderId);
+
+/** Where the app answers at the cloud, whatever its domain says. */
+export async function placeAtCloud(side: BackSide) {
+  const { outputs } = await atCloud(side);
+  const endpoint = phasesAt(side).endpoint(outputs);
+  return endpoint === undefined ? undefined : { endpoint, staticIp: outputs.static_ip };
+}
+
+/** Whether the app answers at the cloud's own address. */
+async function answersAtCloud(side: BackSide): Promise<boolean> {
+  const { base, old } = side;
+  const { cloudProbe = askApp } = base.services;
+  const at = await placeAtCloud(side);
+  if (at === undefined) return false;
+  const { domain } = old.dns;
+  const status = await cloudProbe({
+    address: at.endpoint,
+    path: requireWebProcess(old, "the move").healthPath,
+    ...(domain === undefined ? {} : { domain }),
+  });
+  return status >= 200 && status < 300;
+}
+
+/** Whether the app answers at the cloud within {@link ANSWER_MINUTES}. */
+export async function waitAtCloud(side: BackSide): Promise<boolean> {
+  const answers = await pollUntil(
+    async () => ((await answersAtCloud(side).catch(() => false)) ? true : undefined),
+    { timeoutMs: ANSWER_MINUTES * 60_000, intervalMs: 10_000, ...waitsOf(side.base.services) },
+  );
+  return answers === true;
+}
+
+function sideTexts(side: BackSide): SideTexts {
+  const { base, cloud } = side;
+  const to = newWords(side);
+  return {
+    base,
+    from: cloud,
+    to,
+    reach: { from: reachCloud(cloud), to: `Check that ${to} is on and answers` },
+    off: `Confirm only once the app is stopped or deleted in ${cloud}'s console. If it starts there again, it works on its old data: stop it at once.`,
+    minutes: ANSWER_MINUTES,
+  };
+}
+
+/** Starts the app at the cloud as it was; from the start on the copy on the server is stale. */
+async function startAtCloud(side: BackSide): Promise<void> {
+  const { base, cloud } = side;
+  // First: a run that is cut here starts it again.
+  if (moveOf(base).step === "migrated") {
+    await saveMove(base, { ...moveOf(base), step: "deployed" });
+  }
+  try {
+    await startOld(side);
+  } catch (error) {
+    const { code, hint, message } = asOpsCrewError(error);
+    const why = base.deps.redactor.redact(message).replace(/\.$/, "");
+    throw new OpsCrewError(
+      code,
+      `OpsCrew could not start the app on ${cloud} again: ${why}. Your app is offline until it runs again.`,
+      { ...(hint === undefined ? {} : { hint }), cause: error },
+    );
+  }
+  // The app on the server may have written to its bucket. After the switch no window copies again.
+  if (moveOf(base).step !== "switched") await forgetCopied(side);
+  const { oldAppStoppedAt: _started, ...rest } = moveOf(base);
+  await saveMove(base, rest);
+}
+
+/** Both sides of the move as `managed-turn.ts` starts, stops and empties them. */
+export function backSides(side: BackSide): TurnSides {
+  const { base } = side;
+  const { deps } = base;
+  const words = newWords(side);
+  const fresh = () => moveSide(base, "new");
+  const read = async () => (await readMoveRecord(side)).turn ?? FIRST_TURN;
+  return {
+    data: copiesData(base.plan),
+    read,
+    note: async (change) => noteMove(side, { turn: { ...(await read()), ...change } }),
+    cant: () => whyOldCantStart(side),
+    stop: async (which) => {
+      if (which === "from") {
+        // First: a run that is cut here has it started again.
+        const oldAppStoppedAt = moveOf(base).oldAppStoppedAt ?? deps.clock.now().toISOString();
+        await saveMove(base, { ...moveOf(base), oldAppStoppedAt });
+        return stopOld(side);
+      }
+      await noteMove(side, { halted: true });
+      deps.reporter.step(`Stopping the app on ${words}`);
+      await audited(base, "stop app", words, async () => {
+        await fresh().stopApp(base);
+        // From here on a deploy there doesn't start it either.
+        await fresh().markMove?.(base, "waiting");
+      });
+    },
+    start: async (which) => {
+      if (which === "from") return startAtCloud(side);
+      const { abort: _mark, ...rest } = moveOf(base);
+      const step = (await read()).visitors === "to" ? "switched" : "migrated";
+      await saveMove(base, { ...rest, step });
+      deps.reporter.step(`Starting the app on ${words}`);
+      await audited(base, "start app", words, () => fresh().startApp(base));
+      await waitHealthy(base, fresh());
+      await fresh().markMove?.(base, undefined);
+      await noteMove(side, { halted: false });
+    },
+    answers: async () => {
+      deps.reporter.step(`Checking the app on ${side.cloud} (up to ${ANSWER_MINUTES} minutes)`);
+      return waitAtCloud(side);
+    },
+    // Nothing on the server says how a load ended whose answer was lost.
+    loaded: async () => false,
+    empty: async () => {
+      if (serverDatabase(base.plan) === undefined) return;
+      const { empty, name } = await serverSide(side);
+      deps.reporter.step(`Taking the copied data out of ${name} on ${words}`);
+      const docker = await fresh().docker(base);
+      try {
+        await audited(base, "clear the copy", words, () => empty(docker));
+      } finally {
+        await docker.close();
+      }
+    },
+    confirm: (why) => confirmOff(sideTexts(side), why),
+  };
+}
+
+/** What to say after a way back that ended elsewhere. */
+export const notBack = (
+  side: BackSide,
+  brought: NotBrought,
+  how: { halted: boolean; before?: string },
+): Promise<OpsCrewError> => sayNotBack(sideTexts(side), backSides(side), brought, how);
+
+/** Whether OpsCrew stopped the app on the server, and hasn't started it since. */
+export const isHalted = async (side: BackSide): Promise<boolean> =>
+  (await readMoveRecord(side)).halted === true;
+
+/** Starts the app on the server again when a way back that was cut had stopped it. */
+export async function resumeServer(side: BackSide): Promise<void> {
+  if (await isHalted(side)) await runTo(backSides(side));
+}
+
+/** Whether the app at the cloud was stopped, or may have died since with a whole copy left. */
+export const leftStopped = async (side: BackSide): Promise<boolean> =>
+  moveOf(side.base).oldAppStoppedAt !== undefined || isWhole(await backSides(side).read());
+
+/** Takes the copied data out of the database on the server, whose app is stopped. */
+export async function clearLeft(side: BackSide): Promise<void> {
+  const { base } = side;
+  await quietly(
+    base,
+    await withoutAddresses(base),
+    `take the copied data out of the database on ${newWords(side)}`,
+    () => emptyCopy(backSides(side)),
+  );
+}
+
+/**
+ * Starts the app at the cloud again before the switch, or throws which one runs instead: then with
+ * `before`, what went wrong until now.
+ */
+export async function bringCloudBack(side: BackSide, before = ""): Promise<void> {
+  const halted = await isHalted(side);
+  const brought = await bringBack(backSides(side));
+  if (brought.at !== "from") throw await notBack(side, brought, { halted, before });
+  await clearLeft(side);
+}

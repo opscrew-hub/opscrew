@@ -25,7 +25,7 @@ import { atCloud, type BackSide } from "./managed-back-side";
 import { enabledWorkers, noteStopped } from "./managed-rest";
 import { cloudNameOf, noteMove, readMoveRecord } from "./managed-side";
 import type { RetargetServices } from "./types";
-import { audited } from "./window";
+import { audited, withoutAddresses } from "./window";
 
 /** The longest a Lambda function may run, which its stop waits for. */
 const LAMBDA_MINUTES = 15;
@@ -146,6 +146,26 @@ function runningApp({ deps, old }: BackSide, region: string): ManagedRunningApp 
     computeKind: old.target.compute,
     workers: enabledWorkers(old),
   };
+}
+
+/** Why the app can't start at its cloud now, in words; `undefined` when it can. Changes nothing. */
+export async function whyOldCantStart(side: BackSide): Promise<string | undefined> {
+  const { base, cloud, deps, old } = side;
+  try {
+    if (isCloudHost(old)) {
+      const { facts } = await hostShell(deps, old, base.services);
+      return facts.containers.length > 0
+        ? undefined
+        : `the app's containers aren't on its server on ${cloud} any more`;
+    }
+    const { connector, region } = await atCloud(side);
+    await connector.readStatus(runningApp(side, region));
+    return undefined;
+  } catch (error) {
+    const clean = await withoutAddresses(base);
+    const reason = deps.redactor.redact(clean(errorText(error))).replace(/\.$/, "");
+    return `${cloud} doesn't answer (${reason})`;
+  }
 }
 
 /** Stops the app at its cloud, workers included, and keeps what ran for {@link startOld}. */
