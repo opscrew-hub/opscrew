@@ -1086,7 +1086,24 @@ describe("runDesign with opscrew/declared.yaml (066 T6604)", () => {
         }),
       ).toEqual([]);
 
-      // Unchanged native runtime keeps its bytes on a repeat design!
+      // Unchanged native runtime (without Docker workers in declared.yaml) keeps its bytes on a repeat design!
+      await writeDeclared(
+        deps.paths.files.declared,
+        [
+          "schemaVersion: 1",
+          "app:",
+          "  healthCheck: { kind: process }",
+          "  build: { builder: own-dockerfile }",
+          "  dockerfile: Dockerfile",
+          "  publicPorts:",
+          "    - { port: 2001, protocol: udp, purpose: Game traffic }",
+          "    - { port: 17777, protocol: udp, purpose: A2S query }",
+          "game:",
+          "  runtime: linuxgsm",
+          "  linuxgsm: { serverScript: armarserver }",
+          "",
+        ].join("\n"),
+      );
       const beforeRepeat = await readFile(deps.paths.files.plan, "utf8");
       await runDesign(deps, { catalog: euCatalog() });
       expect(await readFile(deps.paths.files.plan, "utf8")).toBe(beforeRepeat);
@@ -1138,6 +1155,123 @@ describe("runDesign with opscrew/declared.yaml (066 T6604)", () => {
           dockerfileExists: true,
         }),
       ).toEqual([]);
+    });
+
+    it("does NOT drop an agent worker on an already-native plan or when disabled, keeping unchanged native plan bytes (issue #632 review finding 8)", async () => {
+      const { deps, deployedDocker } = await setupCatalogDockerGame();
+      const baseAgent = deployedDocker.gameServer?.agent;
+      if (baseAgent === undefined) throw new Error("expected agent on deployedDocker");
+
+      // 1. Already-native plan with a disabled `agent` worker keeps it and preserves exact bytes!
+      const nativeWithDisabledAgent = DeployPlanSchema.parse({
+        ...deployedDocker,
+        processes: {
+          ...deployedDocker.processes,
+          workers: [
+            {
+              name: "agent",
+              command: "node custom-agent.mjs",
+              source: "user",
+              count: 1,
+              single: false,
+              stopGraceSeconds: 30,
+              memoryMb: 128,
+              enabled: false,
+            },
+          ],
+        },
+        gameServer: {
+          runtime: "linuxgsm",
+          linuxgsm: { serverScript: "armarserver" },
+          agent: {
+            ...baseAgent,
+            appDataPath: "/game-data",
+            console: "linuxgsm",
+            worldDir: "profile",
+            writableConfigs: [
+              {
+                path: "armarserver_config.json",
+                format: "json",
+                fields: [
+                  {
+                    pointer: "/game/maxPlayers",
+                    type: "integer",
+                    access: "read-write",
+                    min: 1,
+                    max: 128,
+                  },
+                ],
+              },
+            ],
+            updateLimits: {
+              requireBackupFirst: true,
+              minIntervalSeconds: 300,
+              minFreeDiskMb: 1024,
+              buildMarkerPath: "version.txt",
+            },
+          },
+        },
+      });
+      await writeArtifact("plan", deps.paths.files.plan, nativeWithDisabledAgent);
+      await writeDeclared(
+        deps.paths.files.declared,
+        [
+          "schemaVersion: 1",
+          "app:",
+          "  healthCheck: { kind: process }",
+          "  build: { builder: own-dockerfile }",
+          "  dockerfile: Dockerfile",
+          "  publicPorts:",
+          "    - { port: 2001, protocol: udp, purpose: Game traffic }",
+          "    - { port: 17777, protocol: udp, purpose: A2S query }",
+          "processes:",
+          "  workers:",
+          '    - { name: agent, command: "node custom-agent.mjs", memoryMb: 128, enabled: false }',
+          "game:",
+          "  runtime: linuxgsm",
+          "  linuxgsm: { serverScript: armarserver }",
+          "",
+        ].join("\n"),
+      );
+      const beforeDisabled = await readFile(deps.paths.files.plan, "utf8");
+      const repeatDisabled = await runDesign(deps, { catalog: euCatalog() });
+      expect(repeatDisabled.plan.processes.workers).toHaveLength(1);
+      expect(repeatDisabled.plan.processes.workers[0]).toMatchObject({
+        name: "agent",
+        enabled: false,
+      });
+      expect(repeatDisabled.lines.join("\n")).not.toContain('Dropped worker "agent"');
+      expect(await readFile(deps.paths.files.plan, "utf8")).toBe(beforeDisabled);
+
+      // 2. Already-native plan where the user adds an enabled worker named `agent` does NOT
+      //    silently drop it — it stays so game migrate / renderer refuses it by name!
+      await writeDeclared(
+        deps.paths.files.declared,
+        [
+          "schemaVersion: 1",
+          "app:",
+          "  healthCheck: { kind: process }",
+          "  build: { builder: own-dockerfile }",
+          "  dockerfile: Dockerfile",
+          "  publicPorts:",
+          "    - { port: 2001, protocol: udp, purpose: Game traffic }",
+          "    - { port: 17777, protocol: udp, purpose: A2S query }",
+          "processes:",
+          "  workers:",
+          '    - { name: agent, command: "node custom-agent.mjs", memoryMb: 128, enabled: true }',
+          "game:",
+          "  runtime: linuxgsm",
+          "  linuxgsm: { serverScript: armarserver }",
+          "",
+        ].join("\n"),
+      );
+      const withEnabledOnNative = await runDesign(deps, { catalog: euCatalog() });
+      expect(withEnabledOnNative.plan.processes.workers).toHaveLength(1);
+      expect(withEnabledOnNative.plan.processes.workers[0]).toMatchObject({
+        name: "agent",
+        enabled: true,
+      });
+      expect(withEnabledOnNative.lines.join("\n")).not.toContain('Dropped worker "agent"');
     });
 
     it("refuses in design when a user-written path has no counterpart on bare-metal LinuxGSM (item 6)", async () => {

@@ -8,6 +8,7 @@ import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { inEnvironment } from "../promote/__fixtures__/world";
 import { nativeServersPlan } from "../provision/__fixtures__/native-servers";
+import { provisionedPlanSha256 } from "../shared/provisioned-plan";
 import { SERVER_IPV4 } from "../testing";
 import { FakeBucket, OFFSITE_ENV, OFFSITE_KEY, snapshotsDocker } from "./__fixtures__/bucket";
 import { SH_AVAILABLE } from "./__fixtures__/server";
@@ -108,6 +109,17 @@ class FakeGame {
   }
 }
 
+function withNativeProvisioned(plan: DeployPlan): DeployPlan {
+  return DeployPlanSchema.parse({
+    ...plan,
+    deployment: {
+      ...plan.deployment,
+      provisionedPlanSha256: provisionedPlanSha256(plan, "0.2.0"),
+      provisionedBy: "0.2.0",
+    },
+  });
+}
+
 /**
  * Arma Reforger in staging with PostgreSQL `db` on `data` (feature 093): the game host has only the
  * game's login in the app's folder, so neither `snapshot.sh` nor the image's `.env`.
@@ -116,7 +128,7 @@ async function nativeSnapshots(
   change: (plan: DeployPlan) => DeployPlan = (plan) => plan,
 ): Promise<SnapshotWorld> {
   const { plan } = nativeServersPlan({ host: "hetzner", game: "armarserver" });
-  const world = await snapshotWorld(inEnvironment(change(plan), "staging"));
+  const world = await snapshotWorld(withNativeProvisioned(inEnvironment(change(plan), "staging")));
   const app = world.servers.app;
   if (app === undefined) throw new Error("no game host");
   await rm(join(app.dir, "snapshot.sh"));
@@ -132,14 +144,16 @@ async function oneHost(
   const { plan } = nativeServersPlan({ host: "hetzner", game: "armarserver" });
   const { servers: _servers, network: _network, ...rest } = plan;
   const world = await snapshotWorld(
-    inEnvironment(
-      DeployPlanSchema.parse(
-        change({
-          ...rest,
-          services: plan.services.map(({ server: _server, ...service }) => service),
-        }),
+    withNativeProvisioned(
+      inEnvironment(
+        DeployPlanSchema.parse(
+          change({
+            ...rest,
+            services: plan.services.map(({ server: _server, ...service }) => service),
+          }),
+        ),
+        "staging",
       ),
-      "staging",
     ),
   );
   await rm(join(world.servers.app?.dir ?? "", ".env"));

@@ -3,9 +3,14 @@ import { join } from "node:path";
 import type { CloudflareClient } from "@opscrew/connector-cloudflare";
 import { OpsCrewError } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
-import { type DeployPlan, DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  DeployPlanSchema,
+  serializeArtifact,
+  writeArtifact,
+} from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
-import { controlApp } from "../app-control";
+import { controlApp, maintainApp } from "../app-control";
 import { prepareMove } from "../cloudflare-move";
 import { runDestroy } from "../destroy";
 import { addEnvironment } from "../environments/add";
@@ -22,7 +27,13 @@ import { rotateAccessToken } from "../rotate/infra";
 import { rotateSshKey } from "../rotate/keys";
 import { rotateServices } from "../rotate/server";
 import { provisionedPlanSha256 } from "../shared/provisioned-plan";
-import { drillSnapshot, restoreSnapshot, takeSnapshot } from "../snapshot";
+import {
+  drillSnapshot,
+  restoreServerSnapshot,
+  restoreSnapshot,
+  takeServerSnapshot,
+  takeSnapshot,
+} from "../snapshot";
 import {
   createTestPhaseDeps,
   makeRequirements,
@@ -509,6 +520,123 @@ describe("unmigrated Docker -> native LinuxGSM switch guard (issue #632 item 1)"
       "# LinuxGSM runs under systemd. Only separate supporting services belong in this file.\nservices: {}\n",
     );
     expect(await detectDeployedGameRuntime(deps.paths.root, plan)).toBe("linuxgsm");
+
+    // 5. Stale HEAD (still holding an older provisioned native plan & native workflow after a
+    //    finished native->Docker move) vs working plan's different provisionedPlanSha256 ->
+    //    must fail closed with "unknown" and refuse (issue #632 review finding 3)!
+    const staleHeadNative = DeployPlanSchema.parse({
+      ...plan,
+      deployment: {
+        ...plan.deployment,
+        provisionedPlanSha256: provisionedPlanSha256(plan, "0.2.18"),
+        provisionedBy: "0.2.18",
+      },
+    });
+    const workingDifferentSha = DeployPlanSchema.parse({
+      ...plan,
+      deployment: {
+        ...plan.deployment,
+        provisionedPlanSha256: "b".repeat(64),
+        provisionedBy: "0.2.18",
+      },
+    });
+    const staleHeadYaml = serializeArtifact("plan", staleHeadNative);
+    const fakeGitRunner = {
+      run: async (_cmd: string, args: readonly string[]) => {
+        if (args[0] === "show" && args[1]?.endsWith("plan.yaml")) {
+          return { exitCode: 0, stdout: staleHeadYaml, stderr: "" };
+        }
+        return { exitCode: 128, stdout: "", stderr: "not found" };
+      },
+    };
+    expect(
+      await detectDeployedGameRuntime(deps.paths.root, workingDifferentSha, fakeGitRunner),
+    ).toBe("unknown");
+    await expectUnmigratedRefusal(() =>
+      requireNoUnmigratedRuntimeSwitch(
+        { paths: deps.paths, runner: fakeGitRunner },
+        workingDifferentSha,
+        "opscrew provision",
+      ),
+    );
+  });
+
+  it("refuses app control, maintenance, snapshots, cloudflare move, rollback (including --resume), and destroy on an unmigrated Docker->native switch (issue #632)", async () => {
+    const plan = unmigratedNativePlan("0.2.18");
+    const deps = await createTestPhaseDeps({
+      version: "0.2.18",
+      env: {
+        CLOUDFLARE_API_TOKEN: fakeSecret("cloudflare-token", "cf-a"),
+        OPSCREW_NEW_CLOUDFLARE_API_TOKEN: fakeSecret("cloudflare-token", "cf-b"),
+      },
+    });
+    await writeArtifact("plan", deps.paths.files.plan, plan);
+    await writeArchitecture(deps.paths.files.architecture, plan.app.name);
+    await writeArtifact("requirements", deps.paths.files.requirements, makeRequirements());
+    await writeDockerRepoFiles(deps.paths.root, plan.cicd.workflowPath);
+    await rm(deps.paths.stateDir, { recursive: true, force: true });
+
+    // 1. App control (`start`, `stop`, `restart`)
+    for (const verb of ["start", "stop", "restart"] as const) {
+      await expectUnmigratedRefusal(() =>
+        controlApp(deps, { verb, services: { remote: failIfCalled("app-control remote") } }),
+      );
+    }
+
+    // 2. Maintenance (`maintenance on`, `maintenance off`)
+    for (const verb of ["on", "off"] as const) {
+      await expectUnmigratedRefusal(() =>
+        maintainApp(deps, { verb, services: { remote: failIfCalled("maintenance remote") } }),
+      );
+    }
+
+    // 3. Snapshots (`snapshot`, `restore`, `snapshot drill`, `snapshot --server`, `restore --server`)
+    await expectUnmigratedRefusal(() =>
+      takeSnapshot(deps, { services: { remote: failIfCalled("snapshot remote") } }),
+    );
+    await expectUnmigratedRefusal(() =>
+      restoreSnapshot(deps, "20261218T120000Z", {
+        services: { remote: failIfCalled("restore remote") },
+      }),
+    );
+    await expectUnmigratedRefusal(() =>
+      drillSnapshot(deps, "20261218T120000Z", {
+        services: { remote: failIfCalled("drill remote") },
+      }),
+    );
+    await expectUnmigratedRefusal(() =>
+      takeServerSnapshot(deps, { services: { remote: failIfCalled("server snapshot remote") } }),
+    );
+    await expectUnmigratedRefusal(() =>
+      restoreServerSnapshot(deps, "12345", {
+        services: { remote: failIfCalled("server restore remote") },
+      }),
+    );
+
+    // 4. `cloudflare move`
+    await expectUnmigratedRefusal(() =>
+      prepareMove(deps, {
+        services: { cloudflare: (() => failIfCalled("cf")()) as unknown as CloudflareClient },
+      }),
+    );
+
+    // 5. `rollback` and `rollback --resume`
+    await expectUnmigratedRefusal(() =>
+      rollback(deps, { services: { remote: failIfCalled("rollback remote") } }),
+    );
+    await expectUnmigratedRefusal(() =>
+      rollback(deps, {
+        resume: true,
+        services: { remote: failIfCalled("rollback resume remote") },
+      }),
+    );
+
+    // 6. `destroy`
+    await expectUnmigratedRefusal(() =>
+      runDestroy(deps, { services: { engine: failIfCalled("destroy engine") } }),
+    );
+
+    expect(deps.audit.entries).toEqual([]);
   });
 
   it("refuses provision (--plan-only too), render, workflows update, publish PR, rotate, retarget, environments, and promote before any change (also without .opscrew)", async () => {

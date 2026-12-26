@@ -8,6 +8,7 @@ import type { CrashLoopFacts } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
 import { isServerlessProvider } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
+import { requireNoUnmigratedRuntimeSwitch } from "../game-migrate";
 import { rollbackHosting } from "../hosting/rollback";
 import type { LocalhostServices } from "../localhost/services";
 import type { PromoteServices } from "../promote/types";
@@ -51,6 +52,7 @@ export type {
  */
 export async function rollback(deps: PhaseDeps, options: RollbackOptions): Promise<RollbackResult> {
   const run = await rollbackRun(deps, options);
+  await requireNoUnmigratedRuntimeSwitch(deps, run.plan, run.command, { flags: run.flags });
   if (options.resume === true) return resumeDeploys(run);
   requireRollbackable(run);
   const provider = run.plan.target.provider;

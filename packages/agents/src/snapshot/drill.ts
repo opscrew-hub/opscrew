@@ -48,7 +48,7 @@ import { formatUtc } from "@opscrew/secops";
 import { parse } from "yaml";
 import type { PhaseDeps } from "../context";
 import { requireUnlockedHost } from "../crypt";
-import { requireNoGameMigration } from "../game-migrate";
+import { requireNoUnmigratedRuntimeSwitch } from "../game-migrate";
 import { NOTHING_CHANGED } from "../promote/shared";
 import { APPROVAL_SECONDS } from "../rollback/database";
 import { shortDigest } from "../rollback/versions";
@@ -791,7 +791,9 @@ export async function drillSnapshot(
   const request: DrillRequest = { ...(id === undefined ? {} : { id }), ...rest };
   const run = await snapshotRun(deps, services);
   const { plan, environment } = run;
-  requireNoGameMigration(plan, `opscrew snapshot drill${run.flags}`, { flags: run.flags });
+  await requireNoUnmigratedRuntimeSwitch(deps, plan, `opscrew snapshot drill${run.flags}`, {
+    flags: run.flags,
+  });
   refuseMailDrill(plan, `opscrew restore --drill${run.flags}`, run.flags);
   if (isHostingTarget(plan.target)) {
     if (plan.target.panel === "sftp") {

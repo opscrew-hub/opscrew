@@ -10,7 +10,7 @@ import { SNAPSHOT_SCRIPT, type SnapshotPart, snapshotParts } from "@opscrew/iac-
 import { APP_SERVER, snapshotOffsiteOf } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { requireUnlockedHost } from "../crypt";
-import { requireNoGameMigration } from "../game-migrate";
+import { requireNoUnmigratedRuntimeSwitch } from "../game-migrate";
 import { takeHostingSnapshot } from "../hosting/snapshot";
 import { STOP_SECONDS } from "../retarget/sides/types";
 import { MAINTENANCE_WINDOW_TITLE, sizeText } from "../retarget/texts";
@@ -426,7 +426,9 @@ export async function takeSnapshot(
   options: TakeSnapshotOptions = {},
 ): Promise<TakenSnapshot> {
   const run = await snapshotRun(deps, options.services);
-  requireNoGameMigration(run.plan, `opscrew snapshot${run.flags}`, { flags: run.flags });
+  await requireNoUnmigratedRuntimeSwitch(deps, run.plan, `opscrew snapshot${run.flags}`, {
+    flags: run.flags,
+  });
   if (run.plan.target.provider === "hosting") return takeHostingSnapshot(run, options);
   requireNoRetarget(run, "take a snapshot");
   if (snapshotsAtCloud(run)) return takeCloudSnapshot(run, options);

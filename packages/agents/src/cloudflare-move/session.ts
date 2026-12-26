@@ -366,7 +366,7 @@ export async function openMoveSession(
   await requireNoPreviews(paths);
   await requireNoRetarget(paths, all);
   await requireFirstAppFolder(all, command);
-  await requireNoGameMigrationInEnvs(paths, all);
+  await requireNoGameMigrationInEnvs(deps, all);
   const again = `then run \`${command}\` again`;
   const aToken = requireToken(
     deps,

@@ -24,7 +24,7 @@ import {
 import { APP_SERVER, type DeployPlan, readArtifact, webProcessOf } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { requireUnlocked } from "../crypt";
-import { requireNoGameMigration } from "../game-migrate";
+import { requireNoUnmigratedRuntimeSwitch } from "../game-migrate";
 import { moveShell } from "../move/shells";
 import { NOTHING_CHANGED } from "../promote/shared";
 import { provisionedElsewhereHint, requireNoLeftPool } from "../shared";
@@ -129,7 +129,7 @@ export async function controlApp(
       : {}),
   });
   const { plan, environment, flags } = run;
-  requireNoGameMigration(plan, `opscrew ${verb}${flags}`, { flags });
+  await requireNoUnmigratedRuntimeSwitch(deps, plan, `opscrew ${verb}${flags}`, { flags });
 
   const refused = targetRefusal(plan, verb);
   if (refused !== undefined) throw refused;

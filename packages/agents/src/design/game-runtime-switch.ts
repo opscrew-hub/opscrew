@@ -27,15 +27,19 @@ export const DROPPED_CATALOG_AGENT_WORKER_NOTE =
   'Dropped worker "agent": bare-metal LinuxGSM runs no container workers (its native game agent runs under systemd instead).';
 
 /**
- * Strips the Docker game catalog's `agent` worker when designing for bare-metal LinuxGSM, leaving
- * any other worker intact so `opscrew game migrate` refuses non-catalog workers by name.
+ * Strips the Docker game catalog's enabled `agent` worker ONLY when switching a plan from Docker
+ * to bare-metal LinuxGSM, leaving disabled workers, non-catalog workers, and already-native plans
+ * untouched so unchanged native plans keep their exact bytes and non-catalog workers stay refused
+ * by name (issue #632).
  */
 export function dropNativeCatalogAgentWorker(
   workers: readonly Worker[],
-  isNative: boolean,
+  switchingFromDockerToNative: boolean,
 ): { workers: Worker[]; dropped: boolean; note?: string } {
-  if (!isNative) return { workers: [...workers], dropped: false };
-  const kept = workers.filter((worker) => worker.name !== CATALOG_AGENT_WORKER_NAME);
+  if (!switchingFromDockerToNative) return { workers: [...workers], dropped: false };
+  const kept = workers.filter(
+    (worker) => !(worker.name === CATALOG_AGENT_WORKER_NAME && worker.enabled),
+  );
   const dropped = kept.length !== workers.length;
   return {
     workers: kept,
