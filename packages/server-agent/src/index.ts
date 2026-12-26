@@ -15,6 +15,12 @@ export {
   listGameConfig,
   TEXT_FORMATS as GAME_CONFIG_TEXT_FORMATS,
 } from "./game-config/list";
+export {
+  type ControlCode,
+  GAME_CONTROL_REFUSAL_CODES,
+  MODERATION_REFUSAL_CODES,
+  type ModerationRefusalCode,
+} from "./game-controls/dispatch";
 export { GAME_CONTROL_HANDLERS } from "./game-controls/handlers";
 export type { A2sInfo } from "./game-query/a2s";
 export {

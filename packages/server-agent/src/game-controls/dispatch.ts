@@ -3,7 +3,7 @@
  * through D4's checks in order, then its handler, over injected ports. Every refusal sends nothing.
  * No imports but types and this folder: this is bundled into the agents' fragment.
  */
-import type { Receipt } from "../game-rcon/receipt";
+import type { RconRefusalCode, Receipt } from "../game-rcon/receipt";
 import { type ControlArgs, checkBoundArgs, controlParams } from "./args";
 import { type ControlAuditEntry, type ControlAuditFields, controlAuditEntry } from "./audit";
 import {
@@ -51,7 +51,7 @@ export type RconState = "ready" | "restart-needed" | "refused" | "off";
 export type RconControlReply = {
   readonly ok: boolean;
   readonly receipt: Receipt;
-  readonly code?: string;
+  readonly code?: ControlCode | RconRefusalCode | (string & {});
   /** With `answered`: the answer's length in characters, for the audit entry only. */
   readonly answerLength?: number;
 } & Readonly<Record<string, unknown>>;
@@ -86,20 +86,37 @@ export interface ControlPorts {
   audit(entry: ControlAuditEntry): void;
 }
 
+/** Moderation refusal codes returned by RCON dialects before sending an acting command (T9123). */
+export const MODERATION_REFUSAL_CODES = [
+  "player-gone",
+  "player-changed",
+  "ban-gone",
+  "name-unsafe",
+  "name-shared",
+  "ambiguous",
+] as const;
+
+export type ModerationRefusalCode = (typeof MODERATION_REFUSAL_CODES)[number];
+
+/** Every refusal or failure code a control reply may carry (plan.md D4, #634, T9123). */
+export const GAME_CONTROL_REFUSAL_CODES = [
+  "rate-limited",
+  "busy",
+  "not-granted",
+  "stale-version",
+  "no-handler",
+  "invalid-args",
+  "restart-needed",
+  "rcon-refused",
+  "rcon-off",
+  "game-stopped",
+  "audit-unavailable",
+  "failed",
+  ...MODERATION_REFUSAL_CODES,
+] as const;
+
 /** Why a control was refused or failed. */
-export type ControlCode =
-  | "rate-limited"
-  | "busy"
-  | "not-granted"
-  | "stale-version"
-  | "no-handler"
-  | "invalid-args"
-  | "restart-needed"
-  | "rcon-refused"
-  | "rcon-off"
-  | "game-stopped"
-  | "audit-unavailable"
-  | "failed";
+export type ControlCode = (typeof GAME_CONTROL_REFUSAL_CODES)[number];
 
 const RCON_STATE_REFUSALS: Readonly<
   Record<Exclude<RconState, "ready">, { code: ControlCode; error: string }>
