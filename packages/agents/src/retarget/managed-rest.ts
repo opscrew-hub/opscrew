@@ -20,10 +20,10 @@ import {
   readMoveRecord,
 } from "./managed-side";
 import {
-  type Brought,
   bringBack,
   emptyCopy,
   FIRST_TURN,
+  type NotBrought,
   refusalText,
   runTo,
   TurnRefused,
@@ -265,7 +265,7 @@ export const goneHint = ({ base, cloud }: CloudSide): string =>
  */
 export async function notBack(
   side: CloudSide,
-  brought: Exclude<Brought, { at: "from" }>,
+  brought: NotBrought,
   { halted, before = "" }: { halted: boolean; before?: string },
 ): Promise<OpsCrewError> {
   const { base, cloud } = side;

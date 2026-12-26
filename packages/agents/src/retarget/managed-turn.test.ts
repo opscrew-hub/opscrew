@@ -36,6 +36,7 @@ async function everyAnswer(run: (pick: <T>(of: readonly T[]) => T) => Promise<vo
 }
 
 type Pick = <T>(of: readonly T[]) => T;
+const first = ((of) => of[0]) as Pick;
 /** The call did it; it didn't; it did, and its answer was lost. */
 const ANSWERS = ["ok", "refused", "no answer"] as const;
 
@@ -50,7 +51,7 @@ function world(data: boolean, facts: Turn, runs: Record<TurnSide, boolean>, brok
     types: true,
     /** What the copy noted as `loading` is; `undefined` while its database doesn't answer. */
     loaded: true as boolean | undefined,
-    pick: ((of) => of[0]) as Pick,
+    pick: first,
   };
   const rule = (holds: boolean, what: string) => {
     if (!holds) broken.push(what);
@@ -163,7 +164,7 @@ describe("which side of a move may run the app (feature 104)", () => {
           if (before === "emptying" && isWhole(w.turn)) say("took an emptied copy for a whole one");
 
           // The way out once everything answers: the old side with exactly one app ...
-          w.pick = (of) => of[0];
+          w.pick = first;
           Object.assign(w, { healthy: true, types: true, loaded: w.loaded ?? true });
           const left = { turn: { ...w.turn }, runs: { ...w.runs } };
           w.reached = true;

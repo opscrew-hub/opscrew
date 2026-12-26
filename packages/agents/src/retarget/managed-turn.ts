@@ -190,13 +190,16 @@ export async function runTo(sides: TurnSides): Promise<"runs" | "whole"> {
   return "runs";
 }
 
-/** What {@link bringBack} ended with, and why the old side doesn't run the app. */
-export type Brought =
-  | { readonly at: "from" }
-  | { readonly at: "to" | "whole" | "nowhere"; readonly error: unknown; readonly again?: unknown };
+/** Which side a way back that failed ended with, why, and why the new side doesn't run either. */
+export interface NotBrought {
+  readonly at: "to" | "whole" | "nowhere";
+  readonly error: unknown;
+  readonly again?: unknown;
+}
+export type Brought = { readonly at: "from" } | NotBrought;
 
 /** After `error` kept the app from the old side: {@link runTo}, where the copy lets it. */
-export async function orRunTo(sides: TurnSides, error: unknown): Promise<Brought> {
+export async function orRunTo(sides: TurnSides, error: unknown): Promise<NotBrought> {
   try {
     return { at: (await runTo(sides)) === "runs" ? "to" : "whole", error };
   } catch (again) {
