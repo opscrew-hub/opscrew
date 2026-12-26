@@ -38,7 +38,6 @@ import {
   renderInfra,
   renderStorage,
   rootMainFile,
-  serverResourceAddress,
   thirdPartyEdgeId,
   tunnelMode,
   usesManagedLoadBalancer,
@@ -268,7 +267,7 @@ import {
   withAppliedWebPorts,
 } from "../shared/provisioned-plan";
 import { privateReach, serverRemote } from "../shared/server-address";
-import { extraCloudProviders, extraCloudServers } from "../shared/servers";
+import { extraCloudProviders, serversToMake } from "../shared/servers";
 import { connectorFirst, type HostChangeResult, tunnelChange } from "../shared/tunnel-connections";
 import { keysFor, knownHostsName } from "../shared/wait";
 import { servesWeb } from "../shares/first-app";
@@ -730,23 +729,6 @@ function replacesAppServer(plan: DeployPlan, { changes }: Pick<SavedPlan, "chang
       change.type === type &&
       change.address.startsWith("module.server.") &&
       (change.action === "delete" || change.action === "replace"),
-  );
-}
-
-/**
- * The servers OpsCrew creates that `changes` make: new, in the place of one that is gone, or in the
- * place of one they replace. Until they are applied, none of them exists as it will be.
- */
-function serversToMake(plan: DeployPlan, changes: SavedPlan["changes"]): ReadonlySet<string> {
-  const names = [APP_SERVER, ...extraCloudServers(plan).map(({ name }) => name)];
-  return new Set(
-    names.filter((name) => {
-      const server = serverResourceAddress(plan, name);
-      return changes.some(
-        ({ action, address }) =>
-          address === server && (action === "create" || action === "replace"),
-      );
-    }),
   );
 }
 
@@ -2672,7 +2654,7 @@ async function provisionFlow(
             phase,
           })
         ).pendingHash;
-      } else if (known === undefined || (before === undefined && moves)) {
+      } else if (known === undefined || moves) {
         follows(deps, later, {
           plan: "the records in OpsCrew Managed DNS",
           why: "The domain's records in OpsCrew Managed DNS follow once this infrastructure plan is applied, because they point at the server's address: `opscrew provision` then shows their plan and asks for its approval separately.",

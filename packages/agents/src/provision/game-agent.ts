@@ -154,6 +154,8 @@ export async function applyCloudGameAgent(
   const remote = await deployShell(deps, plan, input.services);
   if (remote === undefined) {
     if (input.planOnly === true) {
+      // A server that doesn't exist yet has no limits to take away.
+      if (!enabled && input.hadGameAgent !== true) return undefined;
       follows(deps, input.later, {
         plan: "the host plan for the game server's limits",
         why: `The server does not exist yet, so the root-owned game-server bounds host plan (${gameAgentHostBoundsPath(plan)}) will be shown and approved once the server is created.`,

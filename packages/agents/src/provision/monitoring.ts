@@ -207,6 +207,8 @@ export async function monitoringHostPlans(
   if (input.planOnly && !(await serversKnown(deps, plan, input))) {
     follows(deps, input.later, {
       plan: "the monitoring's host plans",
+      // Turned off, it only has to go from a server that stays.
+      ...(monitoring === undefined ? { when: "if something of it is left on a server" } : {}),
       why: "The monitoring's host plans follow once every server exists: they need each server's address and what it runs. Applying the plans above shows them and asks for their approval.",
     });
     return [];
