@@ -64,6 +64,11 @@
             }
           ]
         },
+        "single": {
+          "description": "true when the web process must never run twice: each deploy stops the old version before the new one starts; never with healthCheck.",
+          "type": "boolean",
+          "const": true
+        },
         "publicPorts": {
           "description": "Extra public TCP/UDP ports exposed on the server outside the web edge (such as mail or game ports).",
           "minItems": 1,
@@ -2704,6 +2709,11 @@
               }
             ]
           }
+        },
+        "buildMarkerPath": {
+          "description": "Relative path inside the game's data folder to the one-line file recording its current build (for example version.txt), never beside game.agent. When the plan's action agent allows game-update, design writes it into gameServer.agent.updateLimits.buildMarkerPath and keeps its other bounds; otherwise design notes it is not used and creates nothing.",
+          "type": "string",
+          "minLength": 1
         },
         "console": {
           "description": "How console-command reaches the game: \"linuxgsm\" (tmux session; default on bare-metal LinuxGSM), \"rcon\" (the game's RCON; on bare metal only for the games OpsCrew sets RCON up for, in game.agent), or \"attach\" (Docker container stdin, Docker runtime only).",

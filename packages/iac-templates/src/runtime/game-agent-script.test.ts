@@ -89,6 +89,8 @@ let gameEnv: string[] = [];
 let gameStart = "t";
 /** What the game container printed, as Docker's logs answer it. */
 let gameLogs: Buffer = Buffer.alloc(0);
+/** When set, the fake entrypoint writes this build into `version.txt` on start. */
+let nextBuild: string | undefined;
 
 const at = (path: string) => `${root}/${path}`;
 /** A file's text, or undefined when no file is there (a folder in its place counts as none). */
@@ -140,7 +142,7 @@ async function fakeDocker(socket: string): Promise<void> {
       });
       if (wanted !== undefined && wanted !== read("game-data/.last-update")) {
         const build = Number(read("game-data/version.txt")?.replace("build-", ""));
-        writeFileSync(at("game-data/version.txt"), `build-${build + 1}\n`);
+        writeFileSync(at("game-data/version.txt"), nextBuild ?? `build-${build + 1}\n`);
         writeFileSync(at("game-data/.last-update"), wanted);
       }
       running = true;
@@ -233,6 +235,7 @@ beforeEach(async () => {
   gameEnv = [];
   gameStart = "t";
   gameLogs = Buffer.alloc(0);
+  nextBuild = undefined;
   const socket =
     process.platform === "win32"
       ? `\\\\.\\pipe\\opscrew-game-agent-${randomBytes(6).toString("hex")}`
@@ -716,7 +719,7 @@ describe.skipIf(process.platform === "win32")(
 describe("the game-server agent's reads of the build marker", () => {
   it("reads only the start of a huge marker, its first line cut to 128 characters and marked", async () => {
     writeFileSync(at("game-data/version.txt"), "y".repeat(1024 * 1024));
-    writeFileSync(at("game-data/.last-update"), "req-0010");
+    nextBuild = "z".repeat(1024 * 1024);
     const agent = await loadAgent();
     const reply = await agent.handleAction(BOUNDS, {
       requestId: "req-0010",
@@ -724,7 +727,7 @@ describe("the game-server agent's reads of the build marker", () => {
     });
     expect(reply.ok).toBe(true);
     expect(reply.buildBefore).toBe(`${"y".repeat(128)}...[truncated]`);
-    expect(reply.buildAfter).toBe(`${"y".repeat(128)}...[truncated]`);
+    expect(reply.buildAfter).toBe(`${"z".repeat(128)}...[truncated]`);
   });
 });
 
@@ -1124,6 +1127,26 @@ describe("the game-server agent's game-update", () => {
     expect(reply.ok).toBe(true);
     expect(reply.buildBefore).toBe("build-1");
     expect(reply.buildAfter).toBe("build-2");
+  });
+
+  it("leaves buildAfter out of reply and audit when the build marker is unchanged", async () => {
+    writeFileSync(at("game-data/.last-update"), "req-0007");
+    const agent = await loadAgent();
+    const reply = await agent.handleAction(BOUNDS, {
+      requestId: "req-0007",
+      action: "game-update",
+    });
+    expect(reply.ok).toBe(true);
+    expect(reply.buildBefore).toBe("build-1");
+    expect(reply).not.toHaveProperty("buildAfter");
+    const entry = audit().at(-1);
+    expect(entry).toMatchObject({
+      requestId: "req-0007",
+      action: "game-update",
+      buildBefore: "build-1",
+      outcome: "ok",
+    });
+    expect(entry).not.toHaveProperty("buildAfter");
   });
 
   it("leaves the builds out of its reply without a build marker, and the audit records the image and start", async () => {

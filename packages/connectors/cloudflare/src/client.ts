@@ -3350,10 +3350,13 @@ export class CloudflareClient {
   /**
    * Creates DNS records with every field they have (content or `data`, TTL, proxied, priority,
    * comment), in batches of 200 as {@link batchCreateRecords}. Returns the created records' ids.
+   * The records with the ids `instead` are deleted in the first batch's transaction, before its
+   * records are created: a name is never without either.
    */
   async createZoneRecords(
     zoneId: string,
     records: readonly CloudflareZoneRecordInput[],
+    instead: readonly string[] = [],
   ): Promise<string[]> {
     const ids: string[] = [];
     for (let i = 0; i < records.length; i += BATCH_LIMIT) {
@@ -3373,7 +3376,10 @@ export class CloudflareClient {
         what,
         {
           method: "POST",
-          body: { posts },
+          body: {
+            ...(i === 0 && instead.length > 0 ? { deletes: instead.map((id) => ({ id })) } : {}),
+            posts,
+          },
           hints: {
             ...ZONE_COVERAGE_HINTS,
             other: `None of the records in this call were created${ids.length > 0 ? ` (${ids.length} were created by earlier calls)` : ""}. Fix or leave out the record Cloudflare names, then run the command again.`,

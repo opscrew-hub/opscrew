@@ -15,6 +15,7 @@ import { COMPOSE_SERVICE_LABEL } from "@opscrew/connector-portainer";
 import { errorMessage, listText, OpsCrewError } from "@opscrew/core";
 import {
   FILES_VOLUME,
+  loginsLoadNotes,
   NO_VERSION_MARK,
   PORTAINER_COMPOSE_FILE,
   partRestore,
@@ -273,6 +274,7 @@ export async function putBack(
           `Check that ${part.name} runs in your Portainer (the stack ${place.stack}), then try again.`,
         );
       }
+      for (const note of loginsLoadNotes(loaded.stderr)) run.deps.reporter.warn(note);
     }
     if (restore.after !== undefined) {
       const after = await box(place, restore.after, { readOnly: true, mounts });

@@ -409,7 +409,7 @@ export function gameAgentUploadLines(
   const agent = gameServerAgentOf(plan);
   if (linuxGsmOf(plan) !== undefined || agent === undefined) return [];
   const ids =
-    '{ sed "/^OPSCREW_DEPLOY_[UG]ID=/d" .env 2> /dev/null || true; printf "OPSCREW_DEPLOY_UID=%s\\nOPSCREW_DEPLOY_GID=%s\\n" "$(id -u)" "$(id -g)"; } > .env.ids && mv -f .env.ids .env';
+    '{ { [ ! -e .env ] || sed "/^OPSCREW_DEPLOY_[UG]ID=/d" .env; } && printf "OPSCREW_DEPLOY_UID=%s\\nOPSCREW_DEPLOY_GID=%s\\n" "$(id -u)" "$(id -g)"; } > .env.ids && mv -f .env.ids .env';
   const allFolders = gameAgentFolders(agent).join(" ");
   const privateMkdir = gameAgentPrivateMkdir(agent);
   const mkdir =

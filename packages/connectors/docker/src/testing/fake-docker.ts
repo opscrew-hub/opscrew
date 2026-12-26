@@ -47,6 +47,8 @@ export interface FakeMount {
   source: string;
   target: string;
   readOnly?: boolean;
+  /** An unnamed volume in memory, empty until the container runs. */
+  memory?: boolean;
 }
 
 /** How a container's command ends when it starts. */
@@ -67,7 +69,8 @@ const ROOT: FakeFile = { type: "dir", mode: 0o755, uid: 0, gid: 0 };
 
 /**
  * An in-memory Docker Engine API for tests: containers, volumes, host folders and images, with
- * archives as real tar streams. A started container runs to its end at once: the carrier's
+ * archives as real tar streams. A started container runs to its end at once, one with a folder in
+ * memory when it is waited for, so that archives reach it before: the carrier's
  * commands (emptying, hashing and measuring what it mounts, and `test ! -L`) are built in, and
  * `onStart` answers any other.
  */
@@ -225,9 +228,10 @@ export class FakeDocker implements DockerTransport {
     if (!this.images.has(spec.Image)) return json(404, { message: `No such image: ${spec.Image}` });
     const given = (spec.HostConfig?.Mounts ?? []).map((mount) => ({
       type: mount.Type,
-      source: mount.Source,
+      source: mount.Source ?? `memory-${this.nextId}`,
       target: mount.Target,
       ...(mount.ReadOnly === undefined ? {} : { readOnly: mount.ReadOnly }),
+      ...(mount.VolumeOptions?.DriverConfig?.Options?.type === "tmpfs" ? { memory: true } : {}),
     }));
     const missing = given.find((mount) => mount.type === "bind" && !this.folders.has(mount.source));
     if (missing !== undefined) {
@@ -274,8 +278,10 @@ export class FakeDocker implements DockerTransport {
       case "POST /start": {
         if (container.state === "running") return empty(304);
         container.startedAt = new Date(Date.UTC(2026, 9, 2) + ++this.starts * 1000).toISOString();
-        const run = this.onStart?.(container) ?? this.builtIn(container);
-        Object.assign(container, { state: "exited", stdout: "", stderr: "" }, run);
+        const memory = container.mounts.filter((mount) => mount.memory === true);
+        for (const { source } of memory) this.addVolume(source);
+        if (memory.length > 0) container.state = "running";
+        else this.run(container);
         return empty(204);
       }
       case "POST /stop":
@@ -290,6 +296,9 @@ export class FakeDocker implements DockerTransport {
           Config: { Env: container.env },
         });
       case "POST /wait":
+        if (container.state === "running" && container.mounts.some(({ memory }) => memory)) {
+          this.run(container);
+        }
         return json(200, { StatusCode: container.exitCode, Error: null });
       case "GET /logs":
         return {
@@ -304,6 +313,7 @@ export class FakeDocker implements DockerTransport {
           return json(409, { message: "cannot remove a running container" });
         }
         this.containers.delete(id);
+        for (const { source, memory } of container.mounts) if (memory) this.volumes.delete(source);
         return empty(204);
       case "GET /archive":
         return this.readArchive(container, query.get("path") ?? "");
@@ -312,6 +322,12 @@ export class FakeDocker implements DockerTransport {
       default:
         return json(404, { message: "page not found" });
     }
+  }
+
+  /** Runs the container's command to its end. */
+  private run(container: FakeContainer): void {
+    const run = this.onStart?.(container) ?? this.builtIn(container);
+    Object.assign(container, { state: "exited", stdout: "", stderr: "" }, run);
   }
 
   /**
@@ -484,7 +500,13 @@ interface CreateBody {
   Labels?: Record<string, string>;
   HostConfig?: {
     Binds?: string[];
-    Mounts?: { Type: string; Source: string; Target: string; ReadOnly?: boolean }[];
+    Mounts?: {
+      Type: string;
+      Source?: string;
+      Target: string;
+      ReadOnly?: boolean;
+      VolumeOptions?: { DriverConfig?: { Options?: Record<string, string> } };
+    }[];
     NetworkMode?: string;
   };
 }

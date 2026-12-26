@@ -25,10 +25,10 @@
  */
 import { IMAGES } from "../pins";
 import { DATA_TASK_MARK } from "./common";
-import { MYSQL_SCRIPT } from "./mysql";
+import { EMPTY_MYSQL_DUMP, MYSQL_SCRIPT } from "./mysql";
 import { POSTGRES_SCRIPT } from "./postgres";
 
-export { DATA_TASK_MARK };
+export { DATA_TASK_MARK, EMPTY_MYSQL_DUMP };
 
 export type DataTaskEngine = "postgres" | "mysql";
 

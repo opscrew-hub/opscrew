@@ -1,9 +1,9 @@
 import {
   abortRetarget,
-  cloudNoMove,
   finishRetarget,
   HOST_KEY_FINGERPRINT,
   LOST_NAME,
+  type MoveCloudId,
   type MoveTargetId,
   NEW_STORAGE_KEY_VARS,
   type RetargetResult,
@@ -22,7 +22,6 @@ import {
 import {
   type DeployPlan,
   isCloudProvider,
-  isManagedCloudProvider,
   ManagedCloudProviderSchema,
   readArtifact,
   type ServerlessProvider,
@@ -68,7 +67,7 @@ import { readKeyFile } from "./secrets";
 /** Flags of `opscrew retarget` (FR-501, FR-2315). */
 export interface RetargetFlags {
   planOnly?: boolean;
-  to?: MoveTargetId | ServerlessProvider;
+  to?: MoveTargetId | MoveCloudId | ServerlessProvider;
   option?: string;
   /** `--answers <file>`: the own server's (`server.*`) or Portainer's (`portainer.*`) answers. */
   answers?: string;
@@ -262,6 +261,9 @@ const CLOUDS: readonly RetargetTo[] = CLOUD_TARGET_PROVIDERS.map((p) => p.id).fi
 
 const SERVERS: readonly RetargetTo[] = [...CLOUDS, "own", "portainer"];
 
+/** The clouds whose managed services a move goes to (feature 104). */
+const MANAGED: readonly RetargetTo[] = ManagedCloudProviderSchema.options;
+
 /**
  * The given flags that only some targets use: the own server's and Portainer's answers, the
  * bucket's (between cloud providers), GitHub Pages' verification, and a server move's maintenance
@@ -277,13 +279,13 @@ function sideFlags(flags: RetargetFlags): { name: string; targets: readonly Reta
     [flags.publicImage === true, "--public-image", ["portainer"]],
     [flags.keepBucket === true, "--keep-bucket", CLOUDS],
     [flags.pagesVerification !== undefined, "--pages-verification", ["github-pages"]],
-    [flags.option !== undefined, "--option", CLOUDS],
-    [flags.empty !== undefined, "--empty", SERVERS],
+    [flags.option !== undefined, "--option", [...CLOUDS, ...MANAGED]],
+    [flags.empty !== undefined, "--empty", [...SERVERS, ...MANAGED]],
     [flags.serverLost !== undefined, "--server-lost", SERVERS],
     [flags.confirmOff !== undefined, "--confirm-off", SERVERS],
     [flags.restore !== undefined, "--restore", SERVERS],
     [flags.keyFile !== undefined, "--key-file", SERVERS],
-    [flags.allowDowntime === true, "--allow-downtime", SERVERS],
+    [flags.allowDowntime === true, "--allow-downtime", [...SERVERS, ...MANAGED]],
   ];
   return all.filter(([given]) => given).map(([, name, targets]) => ({ name, targets }));
 }
@@ -476,7 +478,6 @@ async function runCommand(
       ctx.isInteractive && option === undefined ? requirements?.budgetMonthly : undefined;
     const to = flags.to ?? requirements?.provider;
     if (to === "hosting") throw noMoveToHosting();
-    if (to !== undefined && isManagedCloudProvider(to)) throw cloudNoMove(to);
     const side = starting
       ? await newSideAnswers(ctx, deps0, {
           to,
@@ -631,7 +632,9 @@ const HOW_A_MOVE_WORKS = [
   "Your own server and your Portainer are never deleted: finishing removes only the app from them.",
   `The cloud providers' credentials (${CLOUD_CREDENTIALS}), PORTAINER_API_KEY for Portainer and`,
   "your GitHub access are needed for the sides involved. A bucket at the provider being left moves",
-  "to the new provider's object storage (--keep-bucket leaves it). A site moves between Cloudflare's",
+  "to the new provider's object storage (--keep-bucket leaves it). A move to AWS, Azure or Google Cloud uses",
+  "their managed database, cache and containers, copies one PostgreSQL or MySQL database, and leaves the bucket",
+  "where it is. A site moves between Cloudflare's",
   "hosting and GitHub Pages, with no maintenance window.",
 ].join(" ");
 
@@ -670,14 +673,14 @@ export function register(program: Command, ctx: CliContext): void {
     .addOption(
       new Option(
         "--to <target>",
-        "Where to move to: a cloud provider, your own server (own) or your existing Portainer; a site moves between cloudflare-workers and github-pages (default: the one in your answers)",
+        "Where to move to: a cloud provider, AWS, Azure or Google Cloud (their managed services), your own server (own) or your existing Portainer; a site moves between cloudflare-workers and github-pages (default: the one in your answers)",
       )
         .choices([
           ...CLOUDS,
           "own",
           "portainer",
           ...ServerlessProviderSchema.options,
-          // These offered only to say plainly that a move can't go there.
+          // Offered only to say plainly that a move can't go there.
           "hosting",
           ...ManagedCloudProviderSchema.options,
         ])
@@ -777,12 +780,16 @@ export function register(program: Command, ctx: CliContext): void {
         "  opscrew retarget --to own            move to your own server (asks how to reach it),",
         "                                       or beside another of your OpsCrew apps on its server",
         "  opscrew retarget --to portainer      move into your Portainer (asks for it)",
+        "  opscrew retarget --to aws            move to AWS: its database, cache and containers",
+        "  opscrew retarget --to azure          move to Azure, likewise",
+        "  opscrew retarget --to gcp            move to Google Cloud, likewise",
         "  opscrew retarget --to github-pages   move a site to GitHub Pages",
         "  opscrew retarget --to <place> --server-lost app",
         "                                       the old server is gone: go on without it, its data",
         "                                       back from a copy off the server (--key-file <file>)",
         "  opscrew retarget --finish            after the switch, remove the old side",
-        "  opscrew retarget --abort             before the switch, undo the move",
+        "  opscrew retarget --abort             before the switch, undo the move (one to AWS, Azure",
+        "                                       or Google Cloud until --finish)",
         "",
         "In scripts each infrastructure plan stops with its hash: run the printed command with",
         "--approve <hash> to apply it. The maintenance window needs --allow-downtime, the GitHub",
@@ -797,8 +804,6 @@ export function register(program: Command, ctx: CliContext): void {
     )
     .action(async ({ to, ...rest }: Omit<RetargetFlags, "to"> & { to?: string }) => {
       if (to === "hosting") throw noMoveToHosting();
-      const cloud = ManagedCloudProviderSchema.options.find((id) => id === to);
-      if (cloud !== undefined) throw cloudNoMove(cloud);
       const flags: RetargetFlags = {
         ...rest,
         ...(to === undefined ? {} : { to: to as NonNullable<RetargetFlags["to"]> }),
