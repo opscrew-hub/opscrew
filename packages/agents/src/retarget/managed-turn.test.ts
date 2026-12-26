@@ -310,7 +310,7 @@ describe("which side of a move may run the app (feature 104)", () => {
           if (end.at === "to" && w.turn.visitors === "to") {
             const ran = { ...w.ran };
             await keepTo(sides);
-            if (w.runs.from || (state.beside && !w.beside)) say("the workers stay off");
+            if (w.runs.from || w.waits || (waits && !w.beside)) say("the workers stay off");
             Object.assign(w, {
               turn: { ...left.turn },
               runs: { ...left.runs },

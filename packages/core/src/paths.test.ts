@@ -1,15 +1,27 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { renameSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { realpathSync, renameSync } from "node:fs";
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   clearProjectHomeCache,
+  currentProjectFile,
   ensureStateDir,
   exists,
   FIRST_COMMIT_MARKER,
+  FOLDER_NAMES_FILE,
   legacyProjectIdFor,
   normaliseGitRemoteUrl,
   PROJECT_ID_MARKER,
@@ -17,6 +29,7 @@ import {
   prepareProjectHome,
   projectIdFor,
   readTextIfExists,
+  recordedProjectFile,
   resolveProjectPaths,
   stripBom,
   tfstateFile,
@@ -29,7 +42,9 @@ let tmp: string;
 
 beforeEach(async () => {
   clearProjectHomeCache();
-  tmp = await mkdtemp(path.join(tmpdir(), "opscrew-paths-"));
+  // Git names a worktree by its real path; the temporary folder's can be a short one (Windows'
+  // RUNNER~1) or behind a link (macOS' /var).
+  tmp = realpathSync.native(await mkdtemp(path.join(tmpdir(), "opscrew-paths-")));
 });
 
 afterEach(async () => {
@@ -1115,6 +1130,342 @@ describe("repository-keyed projectIdFor and home migration (#274)", () => {
         message: expect.stringContaining(markerFile),
         hint: expect.stringContaining("opscrew secrets restore"),
       }),
+    );
+  });
+});
+
+describe("files of the project's own folder that OpsCrew recorded (#641)", () => {
+  const COMMIT = "0123456789abcdef0123456789abcdef01234567";
+
+  /** A checkout whose folder was `~/.opscrew/projects/<folder>-<hash>`, and OpsCrew's home. */
+  async function legacyProject(folder = "my-checkout", firstCommit?: string) {
+    const root = path.join(tmp, folder);
+    await mkdir(root, { recursive: true });
+    const homeDir = path.join(tmp, "home", ".opscrew");
+    const projects = path.join(homeDir, "projects");
+    const former = path.join(projects, legacyProjectIdFor(root));
+    await mkdir(former, { recursive: true });
+    await writeFile(path.join(former, "deploy_key"), "a placeholder\n");
+    const env = { OPSCREW_HOME: homeDir };
+    const move = (originUrl: string | undefined = "https://github.com/example/shop.git") =>
+      prepareProjectHome(root, {
+        env,
+        readGitRepo: () => ({
+          commonDir: path.join(root, ".git"),
+          ...(originUrl === "" ? {} : { originUrl }),
+          ...(firstCommit === undefined ? {} : { firstCommit }),
+          worktrees: [root],
+        }),
+      });
+    const paths = () => resolveProjectPaths(root, { env });
+    return { root, homeDir, projects, former, move, paths };
+  }
+
+  it("reads a path into the folder the project was moved from as today's file", async () => {
+    const p = await legacyProject();
+    const recorded = path.join(p.former, "deploy_key");
+    p.move();
+    const { files, projectHomeDir } = p.paths();
+    expect(projectHomeDir).not.toBe(p.former);
+    expect(currentProjectFile(p.paths(), recorded)).toBe(files.deployKey);
+    expect(await exists(files.deployKey)).toBe(true);
+    // A further app's and an environment's files are inside the same folder.
+    for (const below of [
+      ["apps", "api", "deploy_key"],
+      ["environments", "staging", "deploy_key"],
+    ]) {
+      expect(currentProjectFile(p.paths(), path.join(p.former, ...below))).toBe(
+        path.join(projectHomeDir, ...below),
+      );
+    }
+    // One that is missing there too is named where it belongs.
+    expect(currentProjectFile(p.paths(), path.join(p.former, "gone"))).toBe(
+      path.join(projectHomeDir, "gone"),
+    );
+  });
+
+  it("knows the folder of a repository that got its origin later, by its first commit", async () => {
+    const p = await legacyProject("later", COMMIT);
+    p.move("");
+    const between = p.paths().files.deployKey;
+    expect(path.basename(path.dirname(between))).toMatch(/^repo-[0-9a-f]{12}$/);
+    p.move();
+    expect(p.paths().files.deployKey).not.toBe(between);
+    expect(currentProjectFile(p.paths(), between)).toBe(p.paths().files.deployKey);
+  });
+
+  it("keeps every other path as it was recorded", async () => {
+    const p = await legacyProject();
+    p.move();
+    const name = path.basename(p.former);
+    const others = [
+      "~/.ssh/id_ed25519",
+      "/home/ana/.ssh/id_ed25519",
+      "C:\\Users\\Ana\\.ssh\\id_ed25519",
+      // Another project's folder, also one whose name only looks like the former one.
+      path.join(p.projects, "blog-0123456789ab", "deploy_key"),
+      path.join(p.projects, `${name.slice(0, -1)}${name.endsWith("0") ? "1" : "0"}`, "deploy_key"),
+      path.join(p.projects, `${name}-old`, "deploy_key"),
+      // The same names under another folder.
+      path.join(tmp, "backup", "projects", name, "deploy_key"),
+      `${p.former}/../blog-0123456789ab/deploy_key`,
+      `${p.former}/sub/../../blog/deploy_key`,
+      "~/.opscrew/this-project/../blog/deploy_key",
+      "~/.opscrew/this-project/",
+      p.former,
+    ];
+    for (const other of others) {
+      expect(currentProjectFile(p.paths(), other)).toBe(other);
+      expect(recordedProjectFile(p.paths(), other)).toBe(other);
+    }
+  });
+
+  it("never takes another project's key when that one has the former folder's name now", async () => {
+    const p = await legacyProject();
+    const recorded = path.join(p.former, "deploy_key");
+    p.move();
+    // A project started in the folder this one's checkout was in before.
+    await mkdir(p.former, { recursive: true });
+    await writeFile(recorded, "another project's\n");
+    expect(currentProjectFile(p.paths(), recorded)).toBe(p.paths().files.deployKey);
+  });
+
+  describe("the folder's own list of its names", () => {
+    const STORE = "https://github.com/example/store.git";
+
+    /** Follows the stop's own hint: renames the folder it names to the one it asks for. */
+    async function followStop(move: () => unknown): Promise<string> {
+      let hint = "";
+      try {
+        move();
+      } catch (error) {
+        hint = (error as { hint?: string }).hint ?? "";
+      }
+      const [, from = "", to = ""] = /`mv "([^"]+)" "([^"]+)"`/.exec(hint) ?? [];
+      expect(from).not.toBe("");
+      await rename(from, to);
+      return to;
+    }
+
+    it("finds the key after the repository is renamed and the folder renamed as the stop says", async () => {
+      const p = await legacyProject("renamed", COMMIT);
+      p.move();
+      const recorded = p.paths().files.deployKey;
+      const store = await followStop(() => p.move(STORE));
+      p.move(STORE);
+      expect(p.paths().projectHomeDir).toBe(store);
+      expect(currentProjectFile(p.paths(), recorded)).toBe(p.paths().files.deployKey);
+      expect(await exists(p.paths().files.deployKey)).toBe(true);
+      // The first folder's name is still known, and another project's is not.
+      expect(currentProjectFile(p.paths(), path.join(p.former, "deploy_key"))).toBe(
+        p.paths().files.deployKey,
+      );
+      const other = path.join(p.projects, "shop-0123456789ab", "deploy_key");
+      expect(currentProjectFile(p.paths(), other)).toBe(other);
+    });
+
+    it("gives the name to a folder an earlier OpsCrew moved, when it stops for it", async () => {
+      const p = await legacyProject("earlier", COMMIT);
+      p.move();
+      const recorded = p.paths().files.deployKey;
+      // The folder as an OpsCrew without the list left it.
+      await rm(path.join(p.paths().projectHomeDir, FOLDER_NAMES_FILE), { force: true });
+      await followStop(() => p.move(STORE));
+      p.move(STORE);
+      expect(currentProjectFile(p.paths(), recorded)).toBe(p.paths().files.deployKey);
+    });
+
+    it("knows a folder an earlier OpsCrew moved by its project-id, without a list", async () => {
+      const p = await legacyProject("marked");
+      p.move();
+      const { projectHomeDir, files } = p.paths();
+      await rm(path.join(projectHomeDir, FOLDER_NAMES_FILE), { force: true });
+      // The checkout moved as well, so its path no longer says the name.
+      const elsewhere = { ...p.paths(), root: path.join(tmp, "moved-checkout") };
+      expect(currentProjectFile(elsewhere, path.join(p.former, "deploy_key"))).toBe(
+        files.deployKey,
+      );
+    });
+
+    it("has the old name before the rename, whole, also when the rename is cut off", async () => {
+      const p = await legacyProject("cut-off");
+      const name = path.basename(p.former);
+      const readRepo = () => ({
+        commonDir: path.join(p.root, ".git"),
+        originUrl: "https://github.com/example/shop.git",
+        worktrees: [p.root],
+      });
+      const env = { OPSCREW_HOME: p.homeDir };
+      expect(() =>
+        prepareProjectHome(p.root, {
+          env,
+          readGitRepo: readRepo,
+          rename: () => {
+            throw new Error("cut off");
+          },
+        }),
+      ).toThrow("Nothing was moved");
+      const list = path.join(p.former, FOLDER_NAMES_FILE);
+      expect(await readFile(list, "utf8")).toBe(`${name}\n`);
+      p.move();
+      const today = p.paths().projectHomeDir;
+      const names = await readFile(path.join(today, FOLDER_NAMES_FILE), "utf8");
+      expect(names).toBe(`${name}\n${path.basename(today)}\n`);
+      // Another command adds nothing, and nothing half-written is left.
+      p.move();
+      expect(await readFile(path.join(today, FOLDER_NAMES_FILE), "utf8")).toBe(names);
+      expect((await readdir(today)).filter((file) => file.startsWith(FOLDER_NAMES_FILE))).toEqual([
+        FOLDER_NAMES_FILE,
+      ]);
+    });
+
+    it("skips a line that is no folder's name", async () => {
+      const p = await legacyProject("damaged");
+      p.move();
+      const { projectHomeDir, files } = p.paths();
+      await writeFile(
+        path.join(projectHomeDir, FOLDER_NAMES_FILE),
+        "..\n../blog\n\n/etc\nstore-0123456789ab\r\n",
+      );
+      expect(
+        currentProjectFile(p.paths(), path.join(p.projects, "store-0123456789ab", "deploy_key")),
+      ).toBe(files.deployKey);
+      const blog = path.join(p.projects, "blog", "deploy_key");
+      expect(currentProjectFile(p.paths(), blog)).toBe(blog);
+    });
+  });
+
+  it("follows a path another computer's OpsCrew recorded, by this project's names only", async () => {
+    const p = await legacyProject();
+    p.move();
+    const { projectHomeDir, files } = p.paths();
+    const today = path.basename(projectHomeDir);
+    const former = path.basename(p.former);
+    for (const name of [today, former]) {
+      for (const recorded of [
+        `/home/opscrew-test-ana/.opscrew/projects/${name}/deploy_key`,
+        `/Users/opscrew-test-ana/.opscrew/projects/${name}/deploy_key`,
+        `C:\\Users\\opscrew-test-ana\\.opscrew\\projects\\${name}\\deploy_key`,
+      ]) {
+        expect(currentProjectFile(p.paths(), recorded)).toBe(files.deployKey);
+      }
+    }
+    const staging = `/home/opscrew-test-ana/.opscrew/projects/${today}/environments/staging/deploy_key`;
+    expect(currentProjectFile(p.paths(), staging)).toBe(
+      path.join(projectHomeDir, "environments", "staging", "deploy_key"),
+    );
+    for (const other of [
+      // Another project's, a folder that isn't OpsCrew's, and one that leads out.
+      "/home/opscrew-test-ana/.opscrew/projects/blog-0123456789ab/deploy_key",
+      `/home/opscrew-test-ana/backup/projects/${today}/deploy_key`,
+      `/home/opscrew-test-ana/.opscrew/projects/${today}/../blog/deploy_key`,
+      `/home/opscrew-test-ana/.opscrew/projects/${today}`,
+    ]) {
+      expect(currentProjectFile(p.paths(), other)).toBe(other);
+    }
+  });
+
+  it("keeps a path into another OpsCrew folder while something is there", async () => {
+    const p = await legacyProject();
+    p.move();
+    const { projectHomeDir, files } = p.paths();
+    const folder = path.join(tmp, "ana", ".opscrew", "projects", path.basename(projectHomeDir));
+    const recorded = path.join(folder, "deploy_key");
+    await mkdir(folder, { recursive: true });
+    await writeFile(recorded, "a placeholder\n");
+    expect(currentProjectFile(p.paths(), recorded)).toBe(recorded);
+    await rm(recorded);
+    expect(currentProjectFile(p.paths(), recorded)).toBe(files.deployKey);
+  });
+
+  it("keeps two clones of one repository to one folder, and to each clone's own former name", async () => {
+    const first = await legacyProject("clone-one");
+    const second = await legacyProject("clone-two");
+    // What the stop for a second clone asks of the user: rename the folder to the repository's.
+    await rm(first.former, { recursive: true });
+    const recorded = path.join(second.former, "deploy_key");
+    second.move();
+    first.move();
+    const today = second.paths().files.deployKey;
+    expect(first.paths().files.deployKey).toBe(today);
+    expect(currentProjectFile(second.paths(), recorded)).toBe(today);
+    // The first clone's own former folder is gone: its record still finds the shared one.
+    expect(currentProjectFile(first.paths(), path.join(first.former, "deploy_key"))).toBe(today);
+  });
+
+  it("records a file of the folder from that folder, and finds it after another move", async () => {
+    const p = await legacyProject();
+    p.move();
+    const kept = recordedProjectFile(p.paths(), p.paths().files.deployKey);
+    expect(kept).toBe("~/.opscrew/this-project/deploy_key");
+    expect(currentProjectFile(p.paths(), kept)).toBe(p.paths().files.deployKey);
+    // Another computer, whose OpsCrew home and checkout are elsewhere.
+    const other = resolveProjectPaths(path.join(tmp, "elsewhere"), {
+      env: { OPSCREW_HOME: path.join(tmp, "other-home") },
+      projectHomeId: "shop-0123456789ab",
+      environment: "staging",
+    });
+    expect(currentProjectFile(other, kept)).toBe(
+      path.join(tmp, "other-home", "projects", "shop-0123456789ab", "deploy_key"),
+    );
+    expect(recordedProjectFile(other, other.files.deployKey)).toBe(
+      "~/.opscrew/this-project/environments/staging/deploy_key",
+    );
+  });
+
+  it.skipIf(isWindows)("never follows a link out of the folder", async () => {
+    const p = await legacyProject();
+    const outside = path.join(tmp, "outside_key");
+    await writeFile(outside, "a placeholder\n");
+    await symlink(outside, path.join(p.former, "linked_key"));
+    const recorded = path.join(p.former, "linked_key");
+    p.move();
+    expect(currentProjectFile(p.paths(), recorded)).toBe(recorded);
+    const today = path.join(p.paths().projectHomeDir, "linked_key");
+    expect(recordedProjectFile(p.paths(), today)).toBe(today);
+  });
+
+  it.skipIf(isWindows)("matches a Windows path with WSL's, whatever its case", () => {
+    const paths = resolveProjectPaths("/work/shop", {
+      env: { OPSCREW_HOME: "/mnt/c/Users/Ana/.opscrew" },
+      projectHomeId: "shop-0123456789ab",
+    });
+    const today = "/mnt/c/Users/Ana/.opscrew/projects/shop-0123456789ab/deploy_key";
+    const former = legacyProjectIdFor("/work/shop");
+    for (const recorded of [
+      "C:\\Users\\Ana\\.opscrew\\projects\\shop-0123456789ab\\deploy_key",
+      "c:/users/ana/.opscrew/projects/shop-0123456789ab/deploy_key",
+      `C:\\Users\\Ana\\.opscrew\\projects\\${former}\\deploy_key`,
+      `/mnt/c/Users/Ana/.opscrew/projects/${former}/deploy_key`,
+      // Another drive, user or spelling, where nothing is: another computer's folder.
+      "D:\\Users\\Ana\\.opscrew\\projects\\shop-0123456789ab\\deploy_key",
+      "C:\\Users\\Ben\\.opscrew\\projects\\shop-0123456789ab\\deploy_key",
+      `/mnt/c/users/ana/.opscrew/projects/${former}/deploy_key`,
+    ]) {
+      expect(currentProjectFile(paths, recorded)).toBe(today);
+    }
+    for (const recorded of [
+      "C:\\Users\\Ben\\.opscrew\\projects\\blog-0123456789ab\\deploy_key",
+      `C:\\Users\\Ana\\.opscrew\\projects\\${former}\\..\\blog\\deploy_key`,
+    ]) {
+      expect(currentProjectFile(paths, recorded)).toBe(recorded);
+    }
+  });
+
+  it.runIf(isWindows)("matches a Windows path whatever its case and slashes", async () => {
+    const p = await legacyProject();
+    const recorded = path.join(p.former, "deploy_key");
+    p.move();
+    const today = p.paths().files.deployKey;
+    expect(
+      currentProjectFile(p.paths(), recorded.toUpperCase().replace("DEPLOY_KEY", "deploy_key")),
+    ).toBe(today);
+    expect(currentProjectFile(p.paths(), recorded.replaceAll("\\", "/"))).toBe(today);
+    const [, drive = "", rest = ""] = /^([A-Za-z]):(.*)$/s.exec(recorded) ?? [];
+    const wsl = `/mnt/${drive.toLowerCase()}${rest.replaceAll("\\", "/")}`;
+    expect(currentProjectFile(p.paths(), wsl)).toBe(today);
+    expect(currentProjectFile(p.paths(), `${path.posix.dirname(wsl)}/..\\..\\blog`)).toBe(
+      `${path.posix.dirname(wsl)}/..\\..\\blog`,
     );
   });
 });

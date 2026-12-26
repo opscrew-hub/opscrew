@@ -1294,15 +1294,17 @@ describe.skipIf(!findExecutable("git"))("the workers of an app that moves (featu
     },
   );
 
-  it.each([
-    ["goes on", run],
-    ["is finished", finish],
-    ["is aborted", abort],
-  ] as const)(
-    "never run on both sides when an undone way back is cut anywhere, then %s",
-    async (_, act) => {
+  const thens = { "goes on": run, "is finished": finish, "is aborted": abort } as const;
+  const undone = [true, false].flatMap((postgres) =>
+    (["goes on", "is finished", "is aborted"] as const).map((then) => ({ postgres, then })),
+  );
+
+  it.each(undone)(
+    "never run on both sides when an undone way back is cut anywhere, with a database: $postgres, then it $then",
+    async ({ postgres, then }) => {
+      const act = thens[then];
       const undo = async (at: number, after: boolean) => {
-        const h = await switched({ ...all, postgres: false });
+        const h = await switched({ ...all, postgres });
         silent(h);
         h.kill.seen.length = 0;
         Object.assign(h.kill, { at, after });
@@ -1331,15 +1333,15 @@ describe.skipIf(!findExecutable("git"))("the workers of an app that moves (featu
     },
   );
 
-  it.each(
-    clouds.flatMap((cloud) =>
-      (["goes on", "is aborted"] as const).map((then) => ({ cloud, then })),
-    ),
-  )(
-    "never run on both sides when a move without a database is cut anywhere: $cloud, then it $then",
-    async ({ cloud, then }) => {
+  const moves = both.flatMap((one) =>
+    (["goes on", "is aborted"] as const).map((then) => ({ ...one, then })),
+  );
+
+  it.each(moves)(
+    "never run on both sides when a move is cut anywhere: $cloud, with a database: $postgres, then it $then",
+    async ({ cloud, postgres, then }) => {
       const prepare = async () => {
-        const h = await cloudHarness({ cloud, ...all, postgres: false });
+        const h = await cloudHarness({ cloud, ...all, postgres });
         await run(h, { to: cloud });
         await h.merge();
         h.kill.seen.length = 0;
