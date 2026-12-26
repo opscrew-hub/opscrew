@@ -7,7 +7,6 @@
 import { readFile, rm } from "node:fs/promises";
 import type { GitClient } from "@opscrew/connector-github";
 import { readTextIfExists, toPosixRelative, writeFileAtomic } from "@opscrew/core";
-import { gitPlatformWording } from "@opscrew/git-platforms";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { type GitHubSetup, setupGitHub } from "../provision/credentials";
@@ -15,7 +14,9 @@ import {
   type GitPlatformSetup,
   platformRepository,
   RECOVERY_KEY_SECRET,
+  recoveryKeyStored,
   setupGitPlatform,
+  storedKeyPlace,
   usesDirectPlatformSecrets,
 } from "../provision/git-platform";
 import { requireNoCloudflareMove } from "../provision/guard";
@@ -61,22 +62,29 @@ export async function rotatedKeyRepository(
  * merged, the copy on the main branch opens only with the old key.
  */
 async function storedKeyNote(
-  setup: GitPlatformSetup,
+  repository: RotatedKeyRepository,
   keyFile: string,
 ): Promise<string | undefined> {
-  const { client, platform, remote } = setup;
-  const wording = gitPlatformWording(platform);
-  const environment = wording.sharedSecrets?.environment;
-  const there = await client
-    .secretExists(
-      remote,
-      RECOVERY_KEY_SECRET,
-      ...(environment === undefined ? [] : [{ environment }]),
-    )
-    .catch(() => true);
-  if (!there) return undefined;
-  const place = wording.recoveryKeyPlace?.(remote) ?? "the repository's CI/CD secrets";
-  return `If ${RECOVERY_KEY_SECRET} on ${platform.displayName} holds the old key, leave it until the ${platform.texts.changeRequestNoun} is merged, since it opens the copy until then. Right after the merge, replace it with the key in ${keyFile} (${place}), or runs can't open the new copy.`;
+  const { host, noun, place, stored } =
+    "platform" in repository
+      ? {
+          host: repository.platform.displayName,
+          noun: repository.platform.texts.changeRequestNoun,
+          place: storedKeyPlace(repository),
+          stored: recoveryKeyStored(repository),
+        }
+      : {
+          host: "GitHub",
+          noun: "pull request",
+          place: "Settings > Secrets and variables > Actions",
+          stored: repository.api.actionsSecretExists(
+            repository.owner,
+            repository.repo,
+            RECOVERY_KEY_SECRET,
+          ),
+        };
+  if (!(await stored.catch(() => true))) return undefined;
+  return `If ${RECOVERY_KEY_SECRET} on ${host} holds the old key, leave it until the ${noun} is merged, since it opens the copy until then. Right after the merge, replace it with the key in ${keyFile} (${place}), or runs can't open the new copy.`;
 }
 
 const TITLE = "Rotate the recovery copy's key";
@@ -133,7 +141,8 @@ async function putBack(file: string, text: string | undefined, mode: number): Pr
  * titled "Rotate the recovery copy's key", each after its own approval (`commitAndPropose`). A
  * refused push leaves the commit on the local branch and says how to finish. The new key is in its
  * file before the copy is sealed to it anywhere, and the old one opens the repository's copy until
- * the merge, so a push or a request that fails loses nothing; off GitHub it says that too.
+ * the merge, so a push or a request that fails loses nothing; off GitHub it says that too. When the
+ * platform holds a key ({@link storedKeyNote}), the message says when to replace it.
  */
 export async function publishRotatedKey(
   deps: PhaseDeps,
@@ -200,11 +209,11 @@ export async function publishRotatedKey(
       ? await propose
       : await propose.catch((error: unknown) => {
           deps.reporter.warn(
-            `The new key is in ${rotated.handover.path}, but no ${noun} with the new copy is open on ${setup.platform.displayName}. Keep the old key: it opens the copy there. The new copy is only in this clone: push ${chosen.branch} and open the ${noun} yourself, or run the command again with another key file.`,
+            `The new key is in ${rotated.handover.path}, but no ${noun} with the new copy is open on ${setup.platform.displayName}. Keep the old key: it opens the copy there. The new copy is on ${chosen.branch} in this clone: push the branch if it isn't there yet and open the ${noun} yourself, or run the command again with another key file.`,
           );
           throw error;
         });
-  const stored = setup && (await storedKeyNote(setup, rotated.handover.path));
+  const stored = await storedKeyNote(repository, rotated.handover.path);
   return {
     handover: rotated.handover,
     message: stored === undefined ? rotated.message : `${rotated.message} ${stored}`,

@@ -168,6 +168,17 @@ another pipeline, or of OpsCrew's pipeline on another branch, reaches none of th
 edits the pipeline file on that branch to print a secret. The environment also gets an **Exclusive
 lock** check, so one deploy or rollback runs at a time.
 
+Everything OpsCrew creates says `Managed by OpsCrew (<its name>, repository <repository id>); do
+not edit.` in its description. If a group, secure file or environment of the same name exists
+without that line, or with another repository's id, provision leaves it unchanged and stops before
+any change, naming it. Two repositories in one project get their own resources; if their names
+differ only in other characters than letters and digits (`My Web` and `My-Web`), rename one.
+
+Then provision opens a pull request that adds the pipeline file. Once you merge it, each push to
+the deploy branch builds the image on the agent, pushes it to your registry, deploys it over SSH to
+your server, and checks the site. Deploys and rollbacks tag the running image `opscrew-<env>` in
+your registry (prod's is `opscrew-prod`), and the one before it `opscrew-<env>-previous`.
+
 ### Your own agent pool
 
 A pool lets a pipeline in only once somebody permits it. With `cicd.pool` set, provision permits
@@ -191,16 +202,20 @@ belongs to no environment. Only the pipeline of that run may use the group, and 
 repository's default branch. OpsCrew's deploy pipeline can't. The run's pipeline must have its YAML
 file in this repository. Nobody can read the key back.
 
-Everything OpsCrew creates says `Managed by OpsCrew (<its name>, repository <repository id>); do
-not edit.` in its description. If a group, secure file or environment of the same name exists
-without that line, or with another repository's id, provision leaves it unchanged and stops before
-any change, naming it. Two repositories in one project get their own resources; if their names
-differ only in other characters than letters and digits (`My Web` and `My-Web`), rename one.
+The run asks before its first change, and stops there when you decline, when the repository is
+public, while an earlier run's pull request is open, and when the group already holds a key: a new
+one would lock the copy made with the stored one. With your own age key (`--recipient <age1…>`) no
+key is stored.
 
-Then provision opens a pull request that adds the pipeline file. Once you merge it, each push to
-the deploy branch builds the image on the agent, pushes it to your registry, deploys it over SSH to
-your server, and checks the site. Deploys and rollbacks tag the running image `opscrew-<env>` in
-your registry (prod's is `opscrew-prod`), and the one before it `opscrew-<env>-previous`.
+### What the pipeline's log hides
+
+Azure DevOps masks the whole value of a secret variable, and several of OpsCrew's hold more than one
+value. So before a step does anything else, it has the agent mask each value it takes out: every one
+of the app's and its services' env files and of the build's secrets, each line of the origin
+certificate's private key, and the basic auth password's hash. Some stay readable: values under 8
+characters, a value that is part of the image's address or the environment's name, and the app's own
+addresses (`APP_URL`, `DEFAULT_URI`, `ALLOWED_HOSTS` and `CSRF_TRUSTED_ORIGINS`). The values of
+`OPSCREW_BUILD_ENV` are public, since the build writes them into the site.
 
 ### A game server's agent
 

@@ -45,10 +45,13 @@ stages:
                   case "\${OPSCREW_REGISTRY_TOKEN:-}" in '$('*) OPSCREW_REGISTRY_TOKEN= ;; esac
                   case "\${OPSCREW_BUILD_ENV:-}" in '$('*) OPSCREW_BUILD_ENV= ;; esac
                   case "\${OPSCREW_BUILD_SECRETS:-}" in '$('*) OPSCREW_BUILD_SECRETS= ;; esac
-                  printf '%s\\n' "\${OPSCREW_BUILD_SECRETS:-}" | awk -v keep='production prod' 'function mask(value) {
-                    if (length(value) < 8 || index(keep, value)) return
-                    gsub(/%/, "%AZP25", value)
-                    print "##vso[task.setsecret]" value
+                  printf '%s\\n' "\${OPSCREW_BUILD_SECRETS:-}" | awk -v keep='production prod ghcr.io/acme/shop' 'function mask(value, parts, count, at) {
+                    count = split(value, parts, /\\r/)
+                    for (at = 1; at <= count; at++) {
+                      if (length(parts[at]) < 8 || index(keep, parts[at])) continue
+                      gsub(/%/, "%AZP25", parts[at])
+                      print "##vso[task.setsecret]" parts[at]
+                    }
                   }
                   { sub(/\\r$/, "") }
                   /-BEGIN [A-Z ]*PRIVATE KEY-/ { key = 1; next }
@@ -185,10 +188,13 @@ stages:
                         case "\${OPSCREW_REGISTRY_TOKEN:-}" in '$('*) OPSCREW_REGISTRY_TOKEN= ;; esac
                         case "\${OPSCREW_REGISTRY_USER:-}" in '$('*) OPSCREW_REGISTRY_USER= ;; esac
                         case "\${OPSCREW_SSH_KNOWN_HOSTS:-}" in '$('*) OPSCREW_SSH_KNOWN_HOSTS= ;; esac
-                        printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | awk -v keep='production prod' 'function mask(value) {
-                          if (length(value) < 8 || index(keep, value)) return
-                          gsub(/%/, "%AZP25", value)
-                          print "##vso[task.setsecret]" value
+                        printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | awk -v keep='production prod' 'function mask(value, parts, count, at) {
+                          count = split(value, parts, /\\r/)
+                          for (at = 1; at <= count; at++) {
+                            if (length(parts[at]) < 8 || index(keep, parts[at])) continue
+                            gsub(/%/, "%AZP25", parts[at])
+                            print "##vso[task.setsecret]" parts[at]
+                          }
                         }
                         { sub(/\\r$/, "") }
                         /-BEGIN [A-Z ]*PRIVATE KEY-/ { key = 1; next }
@@ -606,10 +612,13 @@ stages:
                         case "\${OPSCREW_REGISTRY_TOKEN:-}" in '$('*) OPSCREW_REGISTRY_TOKEN= ;; esac
                         case "\${OPSCREW_REGISTRY_USER:-}" in '$('*) OPSCREW_REGISTRY_USER= ;; esac
                         case "\${OPSCREW_SSH_KNOWN_HOSTS:-}" in '$('*) OPSCREW_SSH_KNOWN_HOSTS= ;; esac
-                        printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | awk -v keep='production prod' 'function mask(value) {
-                          if (length(value) < 8 || index(keep, value)) return
-                          gsub(/%/, "%AZP25", value)
-                          print "##vso[task.setsecret]" value
+                        printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | awk -v keep='production prod' 'function mask(value, parts, count, at) {
+                          count = split(value, parts, /\\r/)
+                          for (at = 1; at <= count; at++) {
+                            if (length(parts[at]) < 8 || index(keep, parts[at])) continue
+                            gsub(/%/, "%AZP25", parts[at])
+                            print "##vso[task.setsecret]" parts[at]
+                          }
                         }
                         { sub(/\\r$/, "") }
                         /-BEGIN [A-Z ]*PRIVATE KEY-/ { key = 1; next }
@@ -999,10 +1008,13 @@ stages:
                   case "\${OPSCREW_REGISTRY_TOKEN:-}" in '$('*) OPSCREW_REGISTRY_TOKEN= ;; esac
                   case "\${OPSCREW_BUILD_ENV:-}" in '$('*) OPSCREW_BUILD_ENV= ;; esac
                   case "\${OPSCREW_BUILD_SECRETS:-}" in '$('*) OPSCREW_BUILD_SECRETS= ;; esac
-                  printf '%s\\n' "\${OPSCREW_BUILD_SECRETS:-}" | awk -v keep='production prod' 'function mask(value) {
-                    if (length(value) < 8 || index(keep, value)) return
-                    gsub(/%/, "%AZP25", value)
-                    print "##vso[task.setsecret]" value
+                  printf '%s\\n' "\${OPSCREW_BUILD_SECRETS:-}" | awk -v keep='production prod ghcr.io/acme/shop' 'function mask(value, parts, count, at) {
+                    count = split(value, parts, /\\r/)
+                    for (at = 1; at <= count; at++) {
+                      if (length(parts[at]) < 8 || index(keep, parts[at])) continue
+                      gsub(/%/, "%AZP25", parts[at])
+                      print "##vso[task.setsecret]" parts[at]
+                    }
                   }
                   { sub(/\\r$/, "") }
                   /-BEGIN [A-Z ]*PRIVATE KEY-/ { key = 1; next }
@@ -1139,10 +1151,13 @@ stages:
                         case "\${OPSCREW_REGISTRY_TOKEN:-}" in '$('*) OPSCREW_REGISTRY_TOKEN= ;; esac
                         case "\${OPSCREW_REGISTRY_USER:-}" in '$('*) OPSCREW_REGISTRY_USER= ;; esac
                         case "\${OPSCREW_SSH_KNOWN_HOSTS:-}" in '$('*) OPSCREW_SSH_KNOWN_HOSTS= ;; esac
-                        printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | awk -v keep='production prod' 'function mask(value) {
-                          if (length(value) < 8 || index(keep, value)) return
-                          gsub(/%/, "%AZP25", value)
-                          print "##vso[task.setsecret]" value
+                        printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | awk -v keep='production prod' 'function mask(value, parts, count, at) {
+                          count = split(value, parts, /\\r/)
+                          for (at = 1; at <= count; at++) {
+                            if (length(parts[at]) < 8 || index(keep, parts[at])) continue
+                            gsub(/%/, "%AZP25", parts[at])
+                            print "##vso[task.setsecret]" parts[at]
+                          }
                         }
                         { sub(/\\r$/, "") }
                         /-BEGIN [A-Z ]*PRIVATE KEY-/ { key = 1; next }
@@ -1537,10 +1552,13 @@ stages:
                         case "\${OPSCREW_REGISTRY_TOKEN:-}" in '$('*) OPSCREW_REGISTRY_TOKEN= ;; esac
                         case "\${OPSCREW_REGISTRY_USER:-}" in '$('*) OPSCREW_REGISTRY_USER= ;; esac
                         case "\${OPSCREW_SSH_KNOWN_HOSTS:-}" in '$('*) OPSCREW_SSH_KNOWN_HOSTS= ;; esac
-                        printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | awk -v keep='production prod' 'function mask(value) {
-                          if (length(value) < 8 || index(keep, value)) return
-                          gsub(/%/, "%AZP25", value)
-                          print "##vso[task.setsecret]" value
+                        printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | awk -v keep='production prod' 'function mask(value, parts, count, at) {
+                          count = split(value, parts, /\\r/)
+                          for (at = 1; at <= count; at++) {
+                            if (length(parts[at]) < 8 || index(keep, parts[at])) continue
+                            gsub(/%/, "%AZP25", parts[at])
+                            print "##vso[task.setsecret]" parts[at]
+                          }
                         }
                         { sub(/\\r$/, "") }
                         /-BEGIN [A-Z ]*PRIVATE KEY-/ { key = 1; next }

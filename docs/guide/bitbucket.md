@@ -201,10 +201,14 @@ So OpsCrew asks before it stores the key:
 
 - **In a terminal,** you type the repository's name, `<workspace>/<repository>`.
 - **In a pipeline,** you add it to the command: `opscrew provision … --confirm
-  <workspace>/<repository>`. `--yes` alone never agrees to it. Without it, provision goes on, stores
-  no key, writes no copy and says so. To have the copy, run `npx opscrew provision --key-out <path>`
-  on your computer and keep the key yourself.
-- **A public repository** is refused.
+  <workspace>/<repository>`. `--yes` alone never agrees to it. A `--plan-only` run names it.
+
+A pipeline asks before its first change and stops there without your answer, because the server's
+state and the app's passwords would otherwise be lost with the runner. It also stops there for a
+public repository, while an earlier run's pull request is open, and when Bitbucket already holds an
+`OPSCREW_RECOVERY_KEY`: a new key would lock the copy made with that one. To store no key in
+Bitbucket, give your own age key with `--recipient <age1…>`, or run
+`npx opscrew provision --key-out <path>` on your computer and keep the key yourself.
 
 ## Commands that wait for a running deploy
 

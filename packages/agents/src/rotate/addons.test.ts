@@ -113,6 +113,32 @@ describe.skipIf(findExecutable("git") === undefined)("publishRotatedKey", () => 
     expect(generated.generations).toEqual({ "recovery-key": 2 });
   });
 
+  it("says when to replace the key GitHub holds, also when it can't be read", async () => {
+    for (const [stored, readable] of [
+      [true, true],
+      [false, false],
+      [false, true],
+    ]) {
+      const r = await rotatable();
+      if (stored) r.github.api.secrets.set("OPSCREW_RECOVERY_KEY", "a stored key");
+      if (!readable) {
+        r.github.api.actionsSecretExists = async () => Promise.reject(new Error("no rights"));
+      }
+      const keyOut = join(r.keys, "new.txt");
+      const { message } = await publishRotatedKey(r.deps, {
+        git: r.git,
+        repository: r.github,
+        plan: testPlan(),
+        keyOut,
+      });
+      if (stored || !readable) {
+        expect(message).toContain("OPSCREW_RECOVERY_KEY on GitHub holds the old key");
+        expect(message).toContain("leave it until the pull request is merged");
+        expect(message).toContain(`replace it with the key in ${keyOut}`);
+      } else expect(message).not.toContain("OPSCREW_RECOVERY_KEY");
+    }
+  });
+
   it("leaves the record and the generations as they were when no new key was made", async () => {
     const r = await rotatable();
     const generated = await readFile(generatedValuesFile(r.deps), "utf8");
@@ -286,6 +312,7 @@ describe.skipIf(findExecutable("git") === undefined)("publishRotatedKey off GitH
     const said = r.deps.reporter.text();
     expect(said).toContain(`The new key is in ${keyOut}, but no pull request`);
     expect(said).toContain("Keep the old key");
+    expect(said).toContain("push the branch if it isn't there yet");
   });
 
   it("says the same when the merge request can't be opened", async () => {

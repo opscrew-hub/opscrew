@@ -703,6 +703,7 @@ export async function runInfraCommand(
       } else {
         const names = result.confirmNames ?? [];
         const confirmFlags = names.map((name) => ` --confirm ${name}`).join("");
+        const repository = result.result.confirmRepository;
         printPlanHashes(
           ctx,
           result.planned,
@@ -722,7 +723,7 @@ export async function runInfraCommand(
               ...(flags.yes === true ? { yes: true } : {}),
               ...(flags.keyOut === undefined ? {} : { keyOut: userPath(ctx, flags.keyOut) }),
             },
-          )}${result.recipients.map((key) => ` --recipient ${key}`).join("")}${skipOtherAppsFlag(flags)}${confirmFlags}`,
+          )}${result.recipients.map((key) => ` --recipient ${key}`).join("")}${skipOtherAppsFlag(flags)}${confirmFlags}${repository === undefined ? "" : ` --confirm ${repository}`}`,
         );
         if (result.keyWanted) {
           ctx.stdout(
