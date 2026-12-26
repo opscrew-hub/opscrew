@@ -93,7 +93,7 @@ npx opscrew start --env staging --approve <plan-hash> --report opscrew-report.js
 
 ## Where it works, and where it doesn't
 
-`opscrew start`, `stop` and `restart` work on every Compose-backed target:
+`opscrew start`, `stop` and `restart` work on every Compose-backed target and on the three big clouds:
 
 - A server OpsCrew created at a cloud server provider (single server, [split
   placement](split-placement.md), or [scaled copy servers](scaling.md));
@@ -102,9 +102,11 @@ npx opscrew start --env staging --approve <plan-hash> --report opscrew-report.js
 - [Your own computer (`localhost`)](localhost.md);
 - [Standalone Docker Compose on Portainer](portainer-target.md) (whole-app `start`, `stop` and
   `restart`; `--service` is not offered on Portainer because Portainer's stack API acts on the
-  whole stack).
+  whole stack);
+- [AWS](aws.md), [Azure](azure.md) and [Google Cloud](gcp.md), for the whole app: see
+  [below](#on-aws-azure-and-google-cloud).
 
-On targets without a Compose stack that OpsCrew controls, OpsCrew refuses before changing anything
+On the other targets, OpsCrew refuses before changing anything
 and tells you what to use instead:
 
 | Target | Why it is refused | What to do instead |
@@ -113,7 +115,42 @@ and tells you what to use instead:
 | [Hosting accounts](hosting-accounts.md) (cPanel, Plesk, DirectAdmin, SFTP) | OpsCrew uploads releases and does not own the host's process manager. | Use your hosting panel's own controls for the app. |
 | [Cloudflare Workers / Pages](cloudflare-hosting.md) | A serverless site has no long-running process to stop. | Remove its custom domain or route in Cloudflare's dashboard to take it offline. |
 | [GitHub Pages](github-pages.md) | A static Pages site has no server process to stop. | Unpublish the site in the repository's **Settings -> Pages**. |
-| Managed clouds ([AWS](aws.md), [Azure](azure.md), [Google Cloud](gcp.md)) | The cloud's managed service controls the running tasks or revisions. | Stop or scale the app's service in the cloud provider's console. |
+
+## On AWS, Azure and Google Cloud
+
+The three commands act on the whole app: its web process, its [workers and scheduled
+jobs](workers-and-cron.md) together. `--service` is refused there. Each plan lists every part with
+its state, and works once.
+
+- **`stop`** first turns off the scheduled jobs' times and ends the runs under way, then stops the web
+  process and the workers.
+- **`start`** gives the app back as `opscrew/plan.yaml` has it, in the version that was deployed last,
+  then turns the jobs' times on and waits up to 5 minutes for the app to answer.
+- **`restart`** does both, so the app doesn't answer in between.
+
+| Where the app runs | How it is stopped | What you still pay for it |
+|---|---|---|
+| Amazon ECS | No copies run, and autoscaling is suspended | On EC2, the cluster's instances |
+| AWS Lambda | The function may run 0 at a time | Nothing for running |
+| Amazon Lightsail | The container service is disabled | The same as when it runs |
+| Azure Container Apps | The app and its workers are stopped, its jobs suspended | Nothing for running |
+| Azure App Service | The app is stopped | The App Service plan |
+| Google Cloud Run | The service and the workers have 0 copies, the jobs' schedules are paused | Nothing for running |
+| Azure VM, Compute Engine | The whole server is stopped, with everything on it | The disk and the address |
+
+The data, the settings and the address stay. A database, a cache or a load balancer that the cloud
+runs for the app goes on and costs the same.
+
+There is no `.stopped` marker: the app counts as stopped when the cloud says that nothing of it is on,
+also when you stopped it in the cloud's console. While it is stopped:
+
+- `opscrew status` says so and names `opscrew start`.
+- `opscrew provision` leaves it stopped, and says so in its approval. A plan made before a stop or a
+  start is refused after it: make a new one.
+- A deploy ends with an error and deploys nothing. After `opscrew start`, run the workflow again. On
+  Lightsail the new version is sent, and runs once you start the app.
+
+`start` and `restart` are refused while a database restore is unfinished.
 
 ## Data services
 

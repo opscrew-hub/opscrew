@@ -913,8 +913,10 @@ task or a deployment starts.
   folder, stays on the computer that ran `npx opscrew provision`, and the
   [recovery copy](secrets-recovery.md) doesn't hold it. Keep a copy of it yourself. On a computer
   without it, `status`, `drift`, `advise`, `snapshot` and `rotate` say so and read nothing.
-- **Not on AWS:** `npx opscrew rollback` (revert the commit and push instead), `start`, `stop` and
-  `restart`, and `npx opscrew retarget`, to AWS or away from it. To move an app, copy its data out
+- **Stop, start and restart:** `npx opscrew stop`, `start` and `restart` act on the whole app:
+  [how, and what a stopped app costs](start-stop.md#on-aws-azure-and-google-cloud).
+- **Not on AWS:** `npx opscrew rollback` (revert the commit and push instead) and
+  `npx opscrew retarget`, to AWS or away from it. To move an app, copy its data out
   yourself, run `npx opscrew destroy`, then `interview`, `design` and `provision` for the new place.
   OpsCrew also refuses these, changing nothing, and says what to do instead:
   - `npx opscrew dns`: set `dns.domain` in `opscrew/plan.yaml` and run `npx opscrew provision`.
