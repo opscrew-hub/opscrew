@@ -601,7 +601,7 @@ jobs:
           UPLOAD: \${{ steps.upload.outcome }}
         run: |
           set -uo pipefail
-          ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20)
+          ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=30 -o ServerAliveCountMax=10)
           if [[ "$STARTED" == skipped && "\${OTHERS:-skipped}" == skipped ]]; then
           cat > "$RUNNER_TEMP/opscrew-values-back.sh" <<'REMOTE'
           APPS_DIR="\${OPSCREW_APPS_DIR:-/srv/apps}"

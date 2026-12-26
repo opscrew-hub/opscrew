@@ -11,7 +11,7 @@ import type { ApprovalRecord, HostingCertificate, HostingPanel } from "@opscrew/
 import { exists, OpsCrewError, realSleep } from "@opscrew/core";
 import { detectPhpNeeds } from "@opscrew/detect";
 import {
-  AGENT_SH,
+  agentScript,
   drillName,
   RELEASE_SIGNING_KEY_SECRET,
   renderEnvPhp,
@@ -356,7 +356,12 @@ export async function provisionHosting(
     cloudflare,
     branch: deployBranch,
     files: [
-      { path: `${committed}/agent.sh`, content: AGENT_SH, kind: "runtime", mode: 0o755 },
+      {
+        path: `${committed}/agent.sh`,
+        content: agentScript(settings),
+        kind: "runtime",
+        mode: 0o755,
+      },
       { path: `${committed}/${environment}.sh`, content: settings, kind: "runtime" },
       ...(dns?.files ?? []),
     ],

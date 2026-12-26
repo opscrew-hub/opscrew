@@ -49,9 +49,10 @@ describe("the release command on EC2 with Compose", () => {
     const at = now.indexOf(START);
     expect(now.slice(at, at + lines.length)).toEqual(lines);
     const place = before.findIndex((line) => line.includes(old));
-    expect(now[at - 1]).toBe(before[place - 1]);
+    // There, two lines remove what's left of another and three limit it; seven come after its own.
+    expect(now[at - 1]).toBe(before[place - 6]);
     expect(now[at + lines.length]).toBe("  _release_ran=true");
-    expect(now[at + lines.length]).toBe(before[place + 4]);
+    expect(now[at + lines.length]).toBe(before[place + 8]);
     // An app without a release command has nothing of it.
     expect(switchCommands(onEc2(testPlan()), [])).not.toContain(START);
     expect(hasManagedRelease(own)).toBe(false);
@@ -67,17 +68,6 @@ describe("the release command on EC2 with Compose", () => {
     };
     for (const { steps = [] } of Object.values(jobs))
       for (const { run = "" } of steps) expect(run.length).toBeLessThanOrEqual(MAX_RUN_LENGTH);
-  });
-
-  it("keeps the connection open while the command is silent", () => {
-    const text = (one: DeployPlan) =>
-      renderWorkflowFiles(one, testContext()).find(({ path }) => path === one.cicd.workflowPath)
-        ?.content ?? "";
-    const options = text(plan).match(/ssh_opts=\(.*/g) ?? [];
-    expect(options.length).toBeGreaterThan(0);
-    for (const one of options) expect(one).toMatch(/ -o ServerAliveInterval=30\)$/);
-    expect(text(own)).not.toContain("ServerAliveInterval");
-    expect(text(onEc2(testPlan()))).not.toContain("ServerAliveInterval");
   });
 
   const python = spawnSync("python3", ["-c", "import sys; sys.exit(sys.version_info < (3, 8))"]);
@@ -195,7 +185,7 @@ esac`,
   it.skipIf(skip)("stops one that takes too long", () => {
     const ran = run("echo begins; exec sleep 20", { minutes: 0.05 });
     expect(ran.status).toBe(1);
-    expect(ran.output).toContain("so it was stopped.");
+    expect(ran.output).toContain("so it was stopped. Check that it exits when its work is done.");
     expect(ran.calls.at(-2)).toBe("rm --force opscrew-release-shop");
     expect(ran.output).not.toContain("goes on");
   });

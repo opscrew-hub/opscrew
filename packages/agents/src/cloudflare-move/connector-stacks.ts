@@ -197,6 +197,7 @@ export async function nextStacksStep(
       approvedHash: hash,
       secrets: { env: {}, nextTunnelTokens: tokens },
       valueKey: connected.valueKey,
+      again: command,
       ...(session.services.portainer?.wait === undefined
         ? {}
         : { wait: session.services.portainer.wait }),

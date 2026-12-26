@@ -10,6 +10,7 @@ import {
   portainerStackTemplatePath,
 } from "../portainer-target/stack";
 import { portainerTarget } from "../providers";
+import { PORTAINER_RELEASE_MINUTES } from "../release-task/limit";
 import { PORTAINER_VERSION_PATH } from "../runtime/services";
 import type { RenderContext, RenderedFile } from "../types";
 import { buildReads } from "./build";
@@ -58,11 +59,29 @@ export const PORTAINER_DEPLOY_SECRETS_NEW = {
 
 /**
  * Seconds between two health checks, and their number per redeploy mode: the updater asks
- * Portainer once a minute, so a new version may take that minute plus the image pull and the
- * release command; the webhook call through Cloudflare starts the redeploy at once.
+ * Portainer once a minute, so a new version may take that minute plus the image pull; the webhook
+ * call through Cloudflare starts the redeploy at once.
  */
 const HEALTH_INTERVAL = 10;
 const HEALTH_ATTEMPTS = { updater: 60, cloudflare: 30 } as const;
+
+/**
+ * The fewest checks with a release command: the 20 minutes it may take (#622), and 5 for the image
+ * pull before. The command has ended by then, so Portainer takes the previous version again; in the
+ * `updater` mode it may have started a failed command a second time, and takes that version only
+ * once this one ended too.
+ */
+const RELEASE_ATTEMPTS = ((PORTAINER_RELEASE_MINUTES + 5) * 60) / HEALTH_INTERVAL;
+
+/**
+ * How many checks the deploy waits for a new version. Portainer starts the app only once the
+ * release command ended, however long that takes, and answers the webhook before.
+ */
+function healthAttempts(plan: DeployPlan): number {
+  const { redeploy, swarm } = portainerTarget(plan.target);
+  const release = plan.app.releaseCommand !== undefined && swarm !== true;
+  return Math.max(HEALTH_ATTEMPTS[redeploy], release ? RELEASE_ATTEMPTS : 0);
+}
 
 /**
  * URL the deploy job checks for a Portainer target: the health path on the app's domain. Without a
@@ -189,7 +208,11 @@ function healthScript(plan: DeployPlan, attempts: number): string[] {
     web.mode === "proxy"
       ? ` Check also that your proxy forwards ${plan.dns.domain} to port ${web.port} of the Portainer host.`
       : "";
-  const where = `Portainer shows why under Stacks → ${portainerStackName(plan)}.${route}`;
+  const release =
+    plan.app.releaseCommand === undefined || swarm === true
+      ? ""
+      : ` The release command (app.releaseCommand) has ${PORTAINER_RELEASE_MINUTES} minutes there: when it didn't finish within them, the log of the stack's release container says so. Check then that it exits when its work is done.`;
+  const where = `Portainer shows why under Stacks → ${portainerStackName(plan)}.${release}${route}`;
   const failed =
     swarm === true
       ? [
@@ -378,7 +401,7 @@ export function renderPortainerWorkflow(
       `    URL: ${url}`,
       `    VERSION_URL: https://${plan.dns.domain}${PORTAINER_VERSION_PATH}`,
       image,
-      ...run(healthScript(plan, HEALTH_ATTEMPTS[target.redeploy])),
+      ...run(healthScript(plan, healthAttempts(plan))),
       // Runs only when the branch was changed (not when the version was already there), also when
       // the run is cancelled, so the new version never stays on the branch; it always fails the job.
       "- name: Roll back to the previous version",

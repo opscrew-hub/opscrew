@@ -32,6 +32,9 @@ import {
 /** What a drill's stack name adds to the app's: `opscrew-<app>-drill`. */
 const DRILL_STACK_SUFFIX = "-drill";
 
+/** The command a drill's hints say to run again. */
+const DRILL = "opscrew restore --drill";
+
 /** The drill's stack of the app `app` (its plan's `app.name`): `opscrew-<app>-drill`. */
 export function drillStackName(app: string): string {
   return `${opscrewNames(app).app}${DRILL_STACK_SUFFIX}`;
@@ -331,7 +334,12 @@ export async function createDrillStack(
     env,
   });
   try {
-    await waitForDeploy({ client, wait: deployWait(opts.wait) }, created, NEW_DEPLOY, name);
+    await waitForDeploy(
+      { client, wait: deployWait(opts.wait), again: DRILL },
+      created,
+      NEW_DEPLOY,
+      name,
+    );
     return { stackId: created.id };
   } catch (error) {
     return { stackId: created.id, failure: deployFailure(client, error) };
@@ -359,7 +367,12 @@ export async function startDrillApp(
       compose: text(drill.withApp),
       env,
     });
-    await waitForDeploy({ client, wait: deployWait(opts.wait) }, started, before, name);
+    await waitForDeploy(
+      { client, wait: deployWait(opts.wait), again: DRILL },
+      started,
+      before,
+      name,
+    );
     return {};
   } catch (error) {
     return { failure: deployFailure(client, error) };

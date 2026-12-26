@@ -10,6 +10,7 @@ import {
 import { packageManagerSpec } from "../docker/stacks";
 import { ACTIONS, IMAGES, type ImagePin, RUNTIME_DEFAULTS } from "../pins";
 import { wrongTarget } from "../providers";
+import { RELEASE_LIMIT_MINUTES } from "../release-task/limit";
 import { shellQuote } from "../runtime/services";
 import { siteExists, siteToolSteps } from "../serverless/site";
 import type { RenderContext, RenderedFile } from "../types";
@@ -389,7 +390,7 @@ function waitScript(plan: DeployPlan): string[] {
     "  fi",
     "  sleep 10",
     "done",
-    `echo "::error::The account didn't switch to this release: run \\\`${opscrew(plan, "status")}\\\` to see why."`,
+    `echo "::error::The account didn't switch to this release: run \\\`${opscrew(plan, "status")}\\\` to see why.${plan.app.releaseCommand === undefined ? "" : ` Its release command may still run: it has ${RELEASE_LIMIT_MINUTES} minutes, and the account switches once it ended well.`}"`,
     "exit 1",
   ];
 }
