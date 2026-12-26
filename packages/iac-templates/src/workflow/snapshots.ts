@@ -1641,10 +1641,11 @@ function functionPieces(
       `  _ran="$(${compose} ps -q "$1")"`,
       "  _copied=1",
       // A cancelled run (its SSH session's HUP) or a kill between the stop and the start still
-      // starts the service again; part_take runs in a subshell, so these traps end with it.
+      // starts the service again; part_take runs in a subshell, so these traps end with it. No
+      // signal ends that start, twice as one still ends a docker command under way (#621).
       '  if [ -n "$_ran" ]; then',
       '    _tar_service="$1"',
-      `    trap 'snapshot_start "$_tar_service"' EXIT`,
+      `    trap 'trap "" HUP INT TERM; snapshot_start "$_tar_service" || snapshot_start "$_tar_service"' EXIT`,
       "    trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM",
       "  fi",
       '  if ! snapshot_stop "$1"; then',

@@ -2732,4 +2732,33 @@ describe("storage server snapshots (feature 076, T7617)", () => {
     expect(tarAt).toBeGreaterThan(infoAt);
     expect(script).toContain(',"objects":%s,"objectSize":"%s"');
   });
+
+  it.skipIf(!shWorks())("starts a stop-only service again whatever signals come (#621)", () => {
+    const script = snapshotScript(s3StoragePlan(), "files").join("\n");
+    const [tar = ""] = /^snapshot_tar\(\) \{\n[\s\S]*?\n\}$/m.exec(script) ?? [];
+    const root = mkdtempSync(join(tmpdir(), "opscrew-tar-"));
+    try {
+      const result = spawnSync("sh", ["-s"], {
+        cwd: root,
+        encoding: "utf8",
+        input: [
+          "docker() { echo c-bucket; }",
+          "snapshot_stop() { :; }",
+          // The run is cancelled during the copy, and again while the service starts, which also
+          // ends Docker's own command.
+          'snapshot_box() { kill -s TERM "$$"; }',
+          "snapshot_start() {",
+          '  if [ ! -e cut ]; then : > cut; kill -s INT "$$"; return 130; fi',
+          "  echo started",
+          "}",
+          tar.replace(/> \S*\.tar;/, "> copy.tar;"),
+          "snapshot_tar bucket version",
+        ].join("\n"),
+      });
+      expect(result.stdout, result.stderr).toBe("started\n");
+      expect(result.status).toBe(143);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
