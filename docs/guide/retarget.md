@@ -621,6 +621,14 @@ With DNS elsewhere you point your domain back yourself, and OpsCrew waits for th
 until the app answers at the cloud. If it doesn't come up there while your domain still leads to the server,
 OpsCrew starts the app on the server again.
 
+**If the server is gone for good** (deleted, or its disk died), the app at the cloud can still come
+back. `--abort` first tries to stop the app on the server. When nothing answers there at all, it asks
+you to type `<app> is off on your new server` in a terminal, in the words it shows. If the app served
+from there, you also type that its newer data is lost. A server that answers but can't be repaired has
+to be deleted or switched off first. If such a server comes back later, stop the app there at once, or
+delete the server: it could start by itself, beside the app at the cloud. A server that OpsCrew made is
+deleted by the abort; on your own, OpsCrew could remove nothing.
+
 **`npx opscrew retarget --finish`** deletes the app's infrastructure at the cloud, its database included,
 from a plan you approve. The app's bucket there stays with its files, also the ones that were copied:
 the result names it and what it costs. Once your app shows its files and you need nothing in the old

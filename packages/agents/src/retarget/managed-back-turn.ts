@@ -6,7 +6,10 @@ import type { ManagedCloudProviderId } from "@opscrew/contracts";
 import { listText, OpsCrewError } from "@opscrew/core";
 import { processServices } from "@opscrew/iac-templates";
 import { requireWebProcess } from "@opscrew/plan-schema";
+import { readServerAddresses } from "../shared";
 import { pollUntil } from "../shared/wait";
+import { asNew } from "./both-lost";
+import { askOldSide } from "./lost-check";
 import { serverDatabase } from "./managed-back-check";
 import { forgetCopied, serverSide } from "./managed-back-copy";
 import { atCloud, type BackSide, newWords } from "./managed-back-side";
@@ -93,6 +96,10 @@ function sideTexts(side: BackSide): SideTexts {
     to,
     reach: { from: reachCloud(cloud), to: `Check that ${to} is on and answers` },
     off: `Confirm only once the app is stopped or deleted in ${cloud}'s console. If it starts there again${copiesData(base.plan) ? ", it works on its old data" : ""}: stop it at once.`,
+    silent: {
+      off: `Confirm only once that server is deleted, or switched off for good. If it comes back, the app there may start by itself${copiesData(base.plan) ? " and work on its own copy of the data" : ""}: stop it at once, or delete the server. \`${ABORT_COMMAND}\` removes what the move made for it.`,
+      giveUp: `If you can't repair that server, delete it or switch it off for good. Then OpsCrew asks you to confirm that the app there is off, and goes on without it.`,
+    },
     minutes: ANSWER_MINUTES,
     data: copiesData(base.plan),
     beside: enabledBeside(base.plan),
@@ -135,6 +142,30 @@ export async function holdBeside(side: BackSide): Promise<void> {
   await audited(base, "keep workers and cron stopped", newWords(side), async () => {
     await moveSide(base, "new").markBeside?.(base, true);
   });
+}
+
+/**
+ * What was asked and got no answer, when the new server gives none at all: `undefined` as soon as
+ * anything there answers, or when this computer's own network may be the reason.
+ */
+async function silentServer(side: BackSide, tries: number): Promise<string | undefined> {
+  const { base } = side;
+  const { deps, plan, servers, services } = base;
+  if (tries > 1) {
+    deps.reporter.step(`Asking whether ${newWords(side)} still answers (up to about a minute)`);
+  }
+  const answer = await askOldSide({
+    deps,
+    services,
+    plan,
+    target: plan.target,
+    address: servers.next,
+    own: (await readServerAddresses(deps.paths)).own,
+    // Visitors may be led to either side: its own address is asked.
+    domain: false,
+    tries,
+  });
+  return answer.kind === "lost" ? asNew(answer.lines.join(" ")) : undefined;
 }
 
 /** Whether the workers and cron on the server wait until {@link releaseBeside}. */
@@ -183,14 +214,26 @@ export function backSides(side: BackSide): TurnSides {
         return stopping(side, "from", "stop app", side.cloud, () => stopOld(side));
       }
       await noteMove(side, { halted: true });
-      if (!run.stopped.has("to")) await holdBeside(side);
-      return stopping(side, "to", "stop app", words, async () => {
-        const ran = await stopOnServer(side, "new");
-        // From here on a deploy there doesn't start it either.
-        await fresh().markMove?.(base, "waiting");
+      try {
+        if (!run.stopped.has("to")) await holdBeside(side);
+        const ran = await stopping(side, "to", "stop app", words, async () => {
+          const found = await stopOnServer(side, "new");
+          // From here on a deploy there doesn't start it either.
+          await fresh().markMove?.(base, "waiting");
+          return found;
+        });
+        // A server that was taken for gone is back.
+        run.serverOff = false;
+        if ((await readMoveRecord(side)).serverOff === true) {
+          await noteMove(side, { serverOff: false });
+        }
         return ran;
-      });
+      } catch (error) {
+        if (run.serverOff && (await silentServer(side, 1)) !== undefined) return false;
+        throw error;
+      }
     },
+    silent: () => silentServer(side, 3),
     halted: () => isHalted(side),
     start: async (which) => {
       run.stopped.delete(which);
@@ -228,8 +271,10 @@ export function backSides(side: BackSide): TurnSides {
         await docker.close();
       }
     },
-    confirm: (why) =>
-      confirmOnce(side, sideTexts(side), { read, halted: () => isHalted(side) }, why),
+    confirm: async (why) => {
+      await confirmOnce(side, sideTexts(side), { read, halted: () => isHalted(side) }, why);
+      if (why.silent !== undefined) await noteMove(side, { serverOff: true });
+    },
     unstopped: (error) => sayUnstopped(sideTexts(side), error),
   };
 }

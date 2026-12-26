@@ -515,16 +515,27 @@ async function destroyNew(
     await writePlan(fresh, file, { ...made, deployment: { ...made.deployment, lastApplyAt } });
   }
   if (servers.next !== undefined) await recordServerAddress(fresh.paths, servers.next);
+  const { serverOff = false } = await readMoveRecord(move);
+  // From the first approved removal on the server may be gone: see {@link abortBackMove}.
+  const approvals: PhaseDeps["approvals"] = Object.assign(Object.create(fresh.approvals), {
+    request: async (request: ApprovalRequest) => {
+      const record = await fresh.approvals.request(request);
+      if (record.approved && removes(request)) await noteMove(move, { removing: true });
+      return record;
+    },
+  });
   const state: PhaseDeps["state"] = Object.assign(Object.create(deps.state), {
     // The app itself stays provisioned, at the cloud.
     markPhase: async () => deps.state.read(),
   });
   const paths = { ...fresh.paths, files: { ...fresh.paths.files, plan: file } };
-  const gone = await orStop(base, { ...fresh, state, paths }, (watched) =>
+  const gone = await orStop(base, { ...fresh, approvals, state, paths }, (watched) =>
     runDestroy(watched, {
       deleteData: true,
       moved: true,
       snapshot: false,
+      // Nobody can look at a server that is gone.
+      ...(serverOff ? { serverOff: true, skipOtherAppsCheck: true } : {}),
       services: destroyServices(services, made),
       ...(options.engine === undefined ? {} : { engine: options.engine }),
       ...(options.confirm === undefined ? {} : { confirm: options.confirm }),
@@ -678,9 +689,11 @@ export async function abortBackMove(
         { hint: `Run \`${FINISH_COMMAND}\` to complete it.` },
       );
     }
-    const sent = await visitorsThere(side);
-    await requireFilesThere(side);
-    if (!sent) {
+    // Once a run began to remove the server, the app at the cloud serves: nothing asks the server more.
+    const removing = (await readMoveRecord(side)).removing === true;
+    const sent = !removing && (await visitorsThere(side));
+    if (!removing) await requireFilesThere(side);
+    if (!sent && !removing) {
       // Users first: nothing else is needed to start the app at the cloud again before the switch.
       if (await leftStopped(side)) {
         await bringCloudBack(side);

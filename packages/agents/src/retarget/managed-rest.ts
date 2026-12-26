@@ -219,10 +219,12 @@ interface ThisRun {
   stopped: Set<TurnSide>;
   /** The user typed that the app at the old side is off. */
   off: boolean;
+  /** The same of the new side, whose server gives no answer. */
+  serverOff: boolean;
 }
 const runs = new WeakMap<CloudSide["fresh"], ThisRun>();
 export function thisRun({ fresh }: Pick<CloudSide, "fresh">): ThisRun {
-  const run = runs.get(fresh) ?? { stopped: new Set(), off: false };
+  const run = runs.get(fresh) ?? { stopped: new Set(), off: false, serverOff: false };
   runs.set(fresh, run);
   return run;
 }
@@ -424,6 +426,8 @@ export interface SideTexts {
   readonly reach: { readonly from: string; readonly to: string };
   /** What must be true before the user types that the app at the old side is off. */
   readonly off: string;
+  /** The same of a new side whose server is gone, and how to give up one that isn't. */
+  readonly silent?: { readonly off: string; readonly giveUp: string };
   /** The minutes that the app at the old side has to answer. */
   readonly minutes: number;
   /** Whether the app has a database, as in {@link TurnSides.data}. */
@@ -467,22 +471,27 @@ export async function confirmOnce(
   side: Pick<CloudSide, "fresh">,
   texts: SideTexts,
   sides: Pick<TurnSides, "read" | "halted">,
-  { gone, lost }: { gone?: unknown; lost?: TurnSide },
+  { gone, silent, lost }: { gone?: unknown; silent?: string; lost?: TurnSide },
 ): Promise<void> {
   const run = thisRun(side);
-  const asked = { ...(gone === undefined || run.off ? {} : { gone }), lost };
-  if (asked.gone === undefined && lost === undefined) return;
+  const asked = {
+    ...(gone === undefined || run.off ? {} : { gone }),
+    ...(silent === undefined || run.serverOff ? {} : { silent }),
+    lost,
+  };
+  if (asked.gone === undefined && asked.silent === undefined && lost === undefined) return;
   const { to } = await sides.read();
   const switched = !stepBefore(moveOf(texts.base).step, "switched");
   const serves = switched && to === "may-run" && !(await sides.halted());
   await confirmLoss(texts, asked, serves);
   if (gone !== undefined) run.off = true;
+  if (silent !== undefined) run.serverOff = true;
 }
 
-/** Only the user can know that the old app is off, or say that what one side alone has may go. */
+/** Only the user can know that an app is off, or say that what one side alone has may go. */
 async function confirmLoss(
   texts: SideTexts,
-  { gone, lost }: { gone?: unknown; lost: TurnSide | undefined },
+  { gone, silent, lost }: { gone?: unknown; silent?: string; lost: TurnSide | undefined },
   /** After the switch, with the app at the new side running: it does so whatever they say. */
   serves: boolean,
 ): Promise<void> {
@@ -495,8 +504,24 @@ async function confirmLoss(
     : beside.length > 0
       ? " Its workers and scheduled commands would then run on both sides."
       : "";
-  const [kept, left] = lost === "to" ? [words, cloud] : [cloud, words];
+  const back = lost === "to" || silent !== undefined;
+  const [kept, left] = back ? [words, cloud] : [cloud, words];
   const questions = [
+    ...(silent === undefined
+      ? []
+      : [
+          {
+            phrase: `${app} is off on ${cloud}`,
+            refused: `the app on ${cloud} is off`,
+            title: `Run ${app} on ${words}, without the app on ${cloud}`,
+            lines: [
+              `OpsCrew couldn't stop the app on ${cloud}, which gives no answer: ${silent}${lost === "to" ? ` What the app wrote there since its data was last the same on both sides isn't on ${words}.` : ""}`,
+            ],
+            ask: texts.silent?.off ?? "",
+            audit: "new app off, confirmed by the user",
+            detail: "the app at the new side is off as the user says; its server gave no answer",
+          },
+        ]),
     ...(gone === undefined
       ? []
       : [
@@ -530,11 +555,12 @@ async function confirmLoss(
   ];
   const again = `run \`${base.command}\` again`;
   const without = (await texts.waits()) ? `, without ${listText(beside)}` : "";
-  const still = serves && lost !== "to" ? ` The app still runs on ${cloud}${without}.` : "";
-  const back =
+  const still = serves && !back ? ` The app still runs on ${cloud}${without}.` : "";
+  const instead =
     still === "" || base.command === ABORT_COMMAND
       ? ""
       : ` \`${ABORT_COMMAND}\` goes back to ${words} instead, and what the app wrote on ${cloud} is lost with that.`;
+  const reached = gone !== undefined ? reach.from : silent !== undefined ? reach.to : undefined;
   if (!deps.interactive) {
     const typed = `it asks you to confirm that by typing ${listText(questions.map(({ phrase }) => `"${phrase}"`))}.`;
     throw new OpsCrewError(
@@ -542,10 +568,10 @@ async function confirmLoss(
       `${questions.flatMap(({ lines }) => lines).join(" ")} OpsCrew didn't go on with the app on ${kept}.${still}`,
       {
         hint: `${
-          gone === undefined
+          reached === undefined
             ? `${upperFirst(again)} in a terminal: ${typed}`
-            : `${reach.from}, then ${again}. If it is gone for good, run that in a terminal: ${typed}`
-        }${back}`,
+            : `${reached}, then ${again}. If it is gone for good, run that in a terminal: ${typed}`
+        }${instead}`,
       },
     );
   }
@@ -567,10 +593,10 @@ async function confirmLoss(
         `You didn't confirm that ${refused}, so OpsCrew didn't go on with the app on ${kept}.${still}`,
         {
           hint: `${
-            gone === undefined
+            reached === undefined
               ? `${upperFirst(again)}: it asks again.`
-              : `${reach.from}, then ${again}.`
-          }${back}`,
+              : `${reached}, then ${again}.${silent === undefined ? "" : " If it is gone for good, it asks again."}`
+          }${instead}`,
         },
       );
     }
@@ -634,7 +660,7 @@ export async function sayNotBack(
     });
   const silent =
     error instanceof TurnRefused && ["not-stopped", "not-emptied", "beside"].includes(error.why)
-      ? `${reach.to}, then run \`${base.command}\` again.`
+      ? `${reach.to}, then run \`${base.command}\` again.${texts.silent === undefined ? "" : ` ${texts.silent.giveUp}`}`
       : undefined;
   if (at === "to") {
     const names = listText(beside);
@@ -687,7 +713,9 @@ export async function sayNotBack(
   }
   return fail(
     `The app on ${cloud} is still stopped too: OpsCrew couldn't start it again (${say(again)}). Your app is offline.`,
-    `Run \`${moveOf(base).abort === undefined ? RUN_COMMAND : ABORT_COMMAND}\`: it goes on from here.`,
+    // What was declined is what brings the app back.
+    (code === "APPROVAL_REFUSED" ? hint : undefined) ??
+      `Run \`${moveOf(base).abort === undefined ? RUN_COMMAND : ABORT_COMMAND}\`: it goes on from here.`,
   );
 }
 

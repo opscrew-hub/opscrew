@@ -21,7 +21,14 @@ import type { ManagedDatabaseAt } from "../shared/managed-cloud";
 import { olderPackage, restoredDatabase } from "../snapshot/cloud";
 import { cloudKind } from "./managed-back-check";
 import type { CloudDatabase } from "./managed-copy";
-import { cloudNameOf, movesData, movingDeps, notHere, planOfOldSide } from "./managed-side";
+import {
+  cloudNameOf,
+  movesData,
+  movingDeps,
+  notHere,
+  planOfOldSide,
+  readMoveRecord,
+} from "./managed-side";
 import { loadMoveServers } from "./servers";
 import { type MoveBase, type MoveSession, openSession, readDeployKey } from "./session";
 import { cloudProviders, sideWords } from "./sides";
@@ -61,6 +68,18 @@ export function backDeps(deps: PhaseDeps): PhaseDeps {
   const { paths } = moving;
   const files = { ...paths.files, plan: deps.paths.files.plan };
   return { ...moving, paths: { ...paths, files } };
+}
+
+/** For `opscrew status`: what a server that the user gave up during such a move may still do. */
+export async function givenUpServer(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+): Promise<string | undefined> {
+  if (!inBackMove(plan)) return undefined;
+  const base = { plan } as MoveBase;
+  const { serverOff } = await readMoveRecord({ base, fresh: backDeps(deps) });
+  if (serverOff !== true) return undefined;
+  return `You confirmed that the app on ${newWords({ base })} is off. If that server comes back, stop the app there at once, or delete the server.`;
 }
 
 /** The recorded move's two sides, before any sign-in but the server's own key is looked at. */

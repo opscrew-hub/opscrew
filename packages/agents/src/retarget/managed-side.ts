@@ -185,6 +185,10 @@ const RecordSchema = z.strictObject({
     .optional(),
   /** In a move from a cloud: OpsCrew stopped the app on the new server and hasn't started it since. */
   halted: z.boolean().optional(),
+  /** In a move from a cloud: the user typed that the app on the new server, which is silent, is off. */
+  serverOff: z.boolean().optional(),
+  /** In a move from a cloud: `--abort` may remove the new server: it stops and starts nothing there. */
+  removing: z.boolean().optional(),
   /** In a move from a cloud: the workers and cron on the new server wait for the switch. */
   waiting: z.boolean().optional(),
   /** In a move from a cloud: the branch's deploy files that the server's replaced, `null` for none. */

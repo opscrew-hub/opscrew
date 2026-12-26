@@ -149,6 +149,11 @@ export interface DestroyOptions {
    * aren't named among what remains.
    */
   moved?: boolean;
+  /**
+   * A move's own server that gives no answer, whose app is off as the user typed: nothing on it is
+   * read or removed, only what is elsewhere.
+   */
+  serverOff?: boolean;
   /** `--plan-only`: the plan of the servers on demand is shown too, before {@link confirm}. */
   planOnly?: boolean;
 }
