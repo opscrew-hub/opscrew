@@ -1,17 +1,19 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { OpsCrewError } from "@opscrew/core";
+import { OpsCrewError } from "@opscrew/core";
 import { type DeployPlan, DeployPlanSchema, readArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { requireServerTarget } from "../addons/settings";
 import { runAdvise } from "../advise/run";
+import { controlApp } from "../app-control/run";
 import { runDestroy } from "../destroy/run";
 import { runDrift } from "../drift/run";
 import { environmentDeployed, listEnvironments } from "../environments/list";
 import { requireMonitoringTarget } from "../monitoring/settings";
-import { recordOwnSwarmPin } from "../own/swarm";
+import { readOwnSwarmPin, recordOwnSwarmPin } from "../own/swarm";
 import { rollback } from "../rollback";
+import { rotateServices } from "../rotate/server";
 import { recordOwnServer } from "../shared";
 import { componentStatusReport } from "../status/run";
 import {
@@ -28,6 +30,7 @@ import {
 } from "../testing";
 import { verifyOwnSwarmStack } from "../verify/own-swarm";
 import { requireServers } from "../vpn/servers";
+import { provisionOwnSwarm } from "./own-swarm";
 import { runProvision } from "./run";
 
 const WORKFLOW = ".github/workflows/opscrew-deploy.yml";
@@ -175,6 +178,28 @@ describe("provision onto the user's own Swarm, from the repository to the stack 
       expect(refuse).toThrow(/on your own Docker Swarm/);
     }
     expect((await refusal(runAdvise(s.deps, plan))).message).toContain("on your own Docker Swarm");
+
+    // Both would look for a Compose project on the manager, and stop would find the app "stopped".
+    s.manager.calls.length = 0;
+    const { github } = s;
+    const git = { github, repo: { owner: "acme", repo: "shop" }, api: github };
+    for (const names of [["db"], ["app"]]) {
+      const rotate = await refusal(rotateServices(s.deps, plan, names, { github: git } as never));
+      expect(rotate).toMatchObject({ code: "PHASE_PRECONDITION" });
+      expect(rotate.message).toContain("on your own Docker Swarm");
+      expect(rotate.hint).toContain("OPSCREW_APP_ENV_FILE");
+    }
+    for (const [verb, way] of [
+      ["stop", "docker service scale opscrew-shop_app=0"],
+      ["start", "`opscrew provision`"],
+      ["restart", "docker service update --force opscrew-shop_app"],
+    ] as const) {
+      const control = await refusal(controlApp(s.deps, { verb, services: { github } }));
+      expect(control).toMatchObject({ code: "PHASE_PRECONDITION" });
+      expect(control.message).toContain("on your own Docker Swarm, nothing was changed");
+      expect(control.hint).toContain(way);
+    }
+    expect(s.manager.calls).toEqual([]);
   });
 
   it("deploys only an image the workflow built from the environment's branch", async () => {
@@ -434,6 +459,139 @@ describe("provision onto the user's own Swarm, from the repository to the stack 
         /The one-time setup of db failed.*The app was not started\.[\s\S]*event triggers/,
       );
       expect(s.deploys()).toEqual(["swarm-stack.before.yaml"]);
+    });
+
+    const failure = async (run: Promise<unknown>) =>
+      (await run.then(
+        () => new Error("it went on"),
+        (e: unknown) => e,
+      )) as OpsCrewError;
+
+    it("never takes another deploy's idle `release` for its own finished command", async () => {
+      const s = await ready();
+      s.manager.ends.set("release", { state: "running", exit: 0 });
+      // Another deploy that planned the same run puts `release` at rest while this one's runs.
+      s.manager.onDeploy = (file) => {
+        const release = s.manager.services.get("release");
+        if (file !== "swarm-stack.release.yaml" || release === undefined) return undefined;
+        release.env = { OPSCREW_RELEASE: "skip", OPSCREW_RUN: release.env.OPSCREW_RUN ?? "" };
+        release.ended = { state: "complete", exit: 0 };
+        return undefined;
+      };
+      const error = await failure(s.provision());
+      expect(error.message).toContain("Another deploy of this app to your Docker Swarm started");
+      expect(s.deploys()).toEqual(["swarm-stack.before.yaml", "swarm-stack.release.yaml"]);
+      expect(s.manager.services.has("app")).toBe(false);
+    });
+
+    it("changes nothing when another deploy began while its approval waited", async () => {
+      const s = await ready();
+      await s.provision();
+      const pinned = await readOwnSwarmPin(s.deps.paths);
+      s.manager.calls.length = 0;
+      const ask = s.handler.request.bind(s.handler);
+      s.handler.request = async (request) => {
+        const setup = s.manager.services.get("db-init");
+        if (request.kind === "host-apply" && setup !== undefined) setup.env.OPSCREW_RUN = "2";
+        return ask(request);
+      };
+      const error = await failure(s.provision());
+      expect(error).toMatchObject({ code: "PHASE_PRECONDITION" });
+      expect(error.message).toContain("Another deploy of this app to your Docker Swarm started");
+      expect(s.manager.inputs("swarm-write-file")).toEqual([]);
+      expect(s.deploys()).toEqual([]);
+      expect(await readOwnSwarmPin(s.deps.paths)).toEqual(pinned);
+    });
+
+    it("never stops the release command of another deploy that still runs", async () => {
+      const s = await ready();
+      await s.provision();
+      const release = s.manager.services.get("release");
+      if (release === undefined) throw new Error("no release service");
+      release.env.OPSCREW_RELEASE = "run";
+      release.ended = { state: "running", exit: 0 };
+      s.manager.calls.length = 0;
+      const error = await failure(s.provision());
+      expect(error).toMatchObject({ code: "PHASE_PRECONDITION" });
+      expect(error.message).toContain(
+        "The release command of another deploy of this app still runs",
+      );
+      expect(error.hint).toContain("docker service scale opscrew-shop_release=0");
+      expect(s.deploys()).toEqual([]);
+      expect(s.manager.services.get("release")).toBe(release);
+    });
+
+    it("puts `release` back to rest when sending its command was cut, or says that it couldn't", async () => {
+      const s = await ready();
+      s.manager.onDeploy = (file) =>
+        file === "swarm-stack.release.yaml" ? "connection lost" : undefined;
+      const cut = await failure(s.provision());
+      expect(cut).toMatchObject({ code: "COMMAND_FAILED" });
+      expect(cut.message).toContain("could not start the release command `node migrate.js`");
+      expect(cut.message).toContain("The app was not started.");
+      expect(s.deploys()).toEqual([
+        "swarm-stack.before.yaml",
+        "swarm-stack.release.yaml",
+        "swarm-stack.before.yaml",
+      ]);
+      expect(s.manager.services.get("release")?.env.OPSCREW_RELEASE).toBe("skip");
+
+      let sent = 0;
+      s.manager.onDeploy = () => {
+        sent += 1;
+        return sent > 1 ? "connection lost" : undefined;
+      };
+      const left = await failure(s.provision());
+      expect(left.message).toContain("could not put the service `release` back to rest");
+      expect(left.hint).toContain("docker service scale opscrew-shop_release=0");
+    });
+
+    it("shows what failed on the Swarm, also when publishing fails after it", async () => {
+      const s = await ready();
+      s.manager.output.set("release", "column exists");
+      const run = () =>
+        failure(
+          provisionOwnSwarm(
+            s.deps,
+            releasing(),
+            { services: { own: s.services.own, sleep: async () => undefined } },
+            {
+              image: `ghcr.io/acme/shop@${DIGEST}`,
+              build: undefined,
+              private: false,
+              write: async () => undefined,
+              publish: async () => {
+                throw new OpsCrewError("COMMAND_FAILED", "GitHub is down.");
+              },
+            },
+          ),
+        );
+      s.manager.ends.set("release", { state: "failed", exit: 3 });
+      const release = await run();
+      expect(release.message).toContain("failed with exit code 3");
+      expect(release.message).toContain("column exists");
+      expect(s.deps.reporter.text().split("GitHub is down.")).toHaveLength(2);
+
+      s.manager.ends.clear();
+      s.manager.onDeploy = (file) => {
+        const app = s.manager.services.get("app");
+        if (file === "swarm-stack.yaml" && app !== undefined) app.update = "rollback_completed";
+        return undefined;
+      };
+      expect((await run()).message).toContain("it doesn't run as it should");
+      expect(s.deps.reporter.text().split("GitHub is down.")).toHaveLength(3);
+    });
+
+    it("names a first deploy that stopped between its stages in status and drift", async () => {
+      const s = await ready();
+      s.manager.ends.set("release", { state: "failed", exit: 3 });
+      await failure(s.provision());
+      const plan = await readArtifact("plan", s.deps.paths.files.plan);
+      expect(plan.deployment.lastApplyAt).toBeUndefined();
+      const read = await componentStatusReport(s.deps, plan, { services: s.services });
+      expect(read.lines.join("\n")).toContain("stopped before the app's new version");
+      const drift = await runDrift(s.deps, { services: { own: s.services.own } });
+      expect(JSON.stringify(drift)).toContain("stopped before the app's new version");
     });
   });
 });

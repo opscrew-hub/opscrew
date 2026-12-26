@@ -13,8 +13,10 @@ import {
   planSwarmDeploy,
   planSwarmRemove,
   readSwarmServiceLogs,
+  requireSwarmTurn,
   SWARM_INSPECT_SCRIPT,
   type SwarmHostPlan,
+  type SwarmTurn,
   swarmImageAccess,
   swarmPlanHash,
   swarmServiceEnv,
@@ -797,8 +799,9 @@ esac`,
     });
     return {
       contents,
-      send: (stage: "before" | "release", stackContent = contents[stage]) =>
+      send: (stage: "before" | "release", stackContent = contents[stage], turn?: SwarmTurn) =>
         applySwarmPlan(shellRemote(h), plan, {
+          ...(turn === undefined ? {} : { turn }),
           approvedHash: swarmPlanHash(plan),
           stage,
           stackContent,
@@ -877,6 +880,131 @@ esac`,
     }
   });
 
+  describe("another deploy of the same app at the same time (#619)", () => {
+    /** A Swarm with the services `[id, run, release, tasks]` of the stack. */
+    function busy(services: [string, string, string, string][]) {
+      const h = harness(`active true ${CLUSTER_ID}`);
+      h.stub(
+        "docker",
+        `case "$1 $2" in
+  "info --format") cat "$S/swarm" ;;
+  "service ls") cat "$S/services" ;;
+  "service inspect") case "$4" in *OPSCREW_RUN*) cat "$S/$5.run" ;; *) cat "$S/$5.release" ;; esac ;;
+  "service ps") cat "$S/$5.tasks" ;;
+esac`,
+      );
+      h.write("/state/services", services.map(([id]) => `${id}\n`).join(""));
+      for (const [id, run, release, tasks] of services) {
+        h.write(`/state/${id}.run`, `${run}\n`);
+        h.write(`/state/${id}.release`, `${release}\n`);
+        h.write(`/state/${id}.tasks`, `${tasks}\n`);
+      }
+      return h;
+    }
+    const idle = (run: string): [string, string, string, string][] => [
+      ["db", "", "", "Running Running 2 hours ago"],
+      ["init", run, "", "Shutdown Complete 1 hour ago"],
+      ["release", run, "skip", "Shutdown Complete 1 hour ago"],
+    ];
+    const send = (h: ShellHarness, stage: "before" | "release", started: boolean) =>
+      staged(h).send(stage, undefined, { run: 3, started, again: "opscrew provision" });
+    const changed = (h: ShellHarness) =>
+      h.calls().some((call) => call.startsWith("docker stack deploy"));
+
+    it("goes on while its own run is the next one, then while it is the highest", async () => {
+      for (const [run, started] of [
+        ["2", false],
+        ["3", true],
+      ] as const) {
+        const h = busy(idle(run));
+        try {
+          await send(h, "before", started);
+          expect(changed(h)).toBe(true);
+          await expect(
+            requireSwarmTurn(shellRemote(h), "opscrew-shop", {
+              run: 3,
+              started,
+              again: "opscrew provision",
+            }),
+          ).resolves.toBeUndefined();
+        } finally {
+          h.dispose();
+        }
+      }
+    });
+
+    it("writes and sends nothing once another deploy has its run or a later one", async () => {
+      for (const [run, started] of [
+        ["3", false],
+        ["4", true],
+        ["2", true],
+      ] as const) {
+        const h = busy(idle(run));
+        try {
+          await expect(send(h, "release", started)).rejects.toMatchObject({
+            code: "PHASE_PRECONDITION",
+            message: expect.stringContaining("Another deploy of this app"),
+            hint: expect.stringContaining("`opscrew provision`"),
+          });
+          expect(h.exists(swarmStageFilePath("shop", "release"))).toBe(false);
+          expect(changed(h)).toBe(false);
+        } finally {
+          h.dispose();
+        }
+      }
+    });
+
+    it("never stops another deploy's release command, but may stop its own", async () => {
+      const running = (tasks: string): [string, string, string, string][] => [
+        ["release", "2", "run", tasks],
+      ];
+      for (const tasks of ["Running Running 5 minutes ago", "Running Preparing 1 second ago"]) {
+        const h = busy(running(tasks));
+        try {
+          await expect(send(h, "before", false)).rejects.toMatchObject({
+            code: "PHASE_PRECONDITION",
+            message: expect.stringContaining("still runs on your Docker Swarm"),
+            hint: expect.stringContaining("docker service scale opscrew-shop_release=0"),
+          });
+          expect(h.exists(swarmStageFilePath("shop", "before"))).toBe(false);
+          expect(changed(h)).toBe(false);
+        } finally {
+          h.dispose();
+        }
+      }
+      for (const [tasks, run, started] of [
+        ["Shutdown Failed 5 minutes ago", "2", false],
+        ["Shutdown Complete 5 minutes ago", "2", false],
+        ["Running Running 5 minutes ago", "3", true],
+      ] as const) {
+        const h = busy([["release", run, "run", tasks]]);
+        try {
+          await send(h, "before", started);
+          expect(changed(h)).toBe(true);
+        } finally {
+          h.dispose();
+        }
+      }
+    });
+
+    it("sends only its own files, not those another deploy wrote after it", async () => {
+      const h = busy(idle("2"));
+      try {
+        // The other deploy's file lands right after this one's was written.
+        h.stub(
+          "mv",
+          'command -p mv "$@"; case "$2" in *before.yaml) echo "# another" >> "$2" ;; esac',
+        );
+        await expect(send(h, "before", false)).rejects.toMatchObject({
+          message: expect.stringContaining("Another deploy of this app"),
+        });
+        expect(changed(h)).toBe(false);
+      } finally {
+        h.dispose();
+      }
+    });
+  });
+
   it("reads each service's state and whether a task has its present settings (#619)", async () => {
     const h = new ShellHarness();
     const [old, now] = ["o".repeat(25), "n".repeat(25)];
@@ -893,7 +1021,7 @@ esac`,
   "service ps") printf '%s\\n' ${now} ${old} ;;
   "service inspect") case "$4" in
     '{{json .Spec.TaskTemplate}}') echo '${service}' ;;
-    *) echo '{"name":"opscrew-shop_release","replicas":1,"update":"completed","run":"7"}' ;;
+    *) echo '{"name":"opscrew-shop_release","replicas":1,"update":"completed","run":"7","release":"run"}' ;;
   esac ;;
   "inspect --type") case "$5 $6" in
     '{{json .Spec}} ${now}') echo '${task}' ;;
@@ -918,6 +1046,7 @@ esac`,
           replicas: 1,
           update: "completed",
           run: "7",
+          release: "run",
           tasks: [
             {
               id: now,

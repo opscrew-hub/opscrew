@@ -1,7 +1,8 @@
 /**
  * One-time setups and the release command on a real, throwaway Swarm of two nodes (`swarmNodes`,
  * #619): the database gets its two logins, the release command runs to its end with the owner's
- * before the new version starts, and a failed one leaves the version that runs alone.
+ * before the new version starts, a failed one leaves the version that runs alone, and of two
+ * deploys at once one goes on.
  *
  * Gated: OPSCREW_DOCKER_TESTS=1 with a running Docker daemon that runs privileged containers.
  */
@@ -16,6 +17,7 @@ import {
   OWN_IPV4,
   ownSwarmPlan,
   projectRunner,
+  ScriptedApprovalHandler,
   type TestPhaseDeps,
 } from "../testing";
 import { verifyOwnSwarmStack } from "../verify/own-swarm";
@@ -42,9 +44,9 @@ describe.skipIf(SKIP !== undefined)("one-time setups and the release command on 
     ),
   });
   const own = { remote: () => nodes.manager };
-  const provision = (image: string) =>
+  const provision = (image: string, from = deps) =>
     provisionOwnSwarm(
-      deps,
+      from,
       plan,
       { services: { own } },
       {
@@ -144,6 +146,63 @@ describe.skipIf(SKIP !== undefined)("one-time setups and the release command on 
     expect(await provision(nodes.build("v3"))).toMatchObject({ stackApplied: true });
     await until("v3's site", () => (nodes.site() === "v3" ? true : undefined));
     expect(starts()).not.toContain("web|bad-release");
+    expect(await failed()).toEqual([]);
+  });
+
+  it("lets one of two deploys at once go on, and stops its release command for no other", {
+    timeout: 25 * MINUTES,
+  }, async () => {
+    const versions = ["slow-a", "slow-b"];
+    const [later, ...images] = ["v4", ...versions].map((version) => nodes.build(version));
+    // Both plan the same run, and both are approved at the same moment.
+    let asked = 0;
+    let open = () => {};
+    const both = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    const terminal = () => {
+      const answers = new ScriptedApprovalHandler();
+      return createTestPhaseDeps({
+        root: deps.paths.root,
+        runner: projectRunner(`ssh-ed25519 ${ED25519}`),
+        approvalHandler: {
+          async request(request) {
+            asked += 1;
+            if (asked === versions.length) open();
+            await both;
+            return answers.request(request);
+          },
+        },
+      });
+    };
+    const deploys = images.map(async (image) =>
+      provision(image, await terminal()).then(
+        () => "deployed",
+        (error: Error) => error.message,
+      ),
+    );
+    await until("a slow release command", () =>
+      starts().includes("release|slow-") ? true : undefined,
+    );
+    // Planned while that command runs: a run of its own, and still it must not stop it.
+    await expect(provision(later ?? "")).rejects.toThrow(
+      "The release command of another deploy of this app still runs",
+    );
+    expect(starts()).not.toContain("migrated|");
+
+    const ends = await Promise.all(deploys);
+    const won = ends.indexOf("deployed");
+    expect(won, ends.join("\n")).toBeGreaterThan(-1);
+    expect(ends[1 - won]).toContain("Another deploy of this app to your Docker Swarm started");
+    const [winner, loser] = [versions[won] ?? "", versions[1 - won] ?? ""];
+    await until("the winner's site", () => (nodes.site() === winner ? true : undefined));
+    const lines = starts().split("\n");
+    expect(lines.filter((line) => line.includes(loser))).toEqual([]);
+    expect(lines.indexOf(`migrated|${winner}|app_owner`)).toBeGreaterThan(-1);
+    expect(lines.indexOf(`migrated|${winner}|app_owner`)).toBeLessThan(
+      lines.indexOf(`web|${winner}|app_runtime`),
+    );
+    expect(environment("release")).toContain("OPSCREW_RELEASE=skip");
     expect(await failed()).toEqual([]);
   });
 });

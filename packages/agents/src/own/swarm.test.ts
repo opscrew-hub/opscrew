@@ -17,6 +17,7 @@ import {
   requireOwnSwarmStack,
   resolveOwnSwarmNode,
 } from "./swarm";
+import { swarmHealthyMinutes } from "./swarm-stages";
 
 const NODE_A = "aaaaaaaaaaaaaaaaaaaaaaaaa";
 const NODE_B = "bbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -65,6 +66,19 @@ function activeManagerFacts(overrides: Partial<SwarmHostFacts> = {}): SwarmHostF
     ...overrides,
   };
 }
+
+describe("how long provision waits for the Swarm's services (#619)", () => {
+  it("gives an app's own health check its start period and its tries on top", async () => {
+    const plan = await makeOwnSwarmPlan();
+    expect(swarmHealthyMinutes(plan)).toBe(10);
+    const { port: _port, healthPath: _path, ...app } = plan.app;
+    const checked = (healthCheck: typeof plan.app.healthCheck) =>
+      swarmHealthyMinutes({ ...plan, app: { ...app, healthCheck } });
+    expect(checked({ kind: "process" })).toBe(10);
+    expect(checked({ kind: "command", command: "true" })).toBe(13);
+    expect(checked({ kind: "command", command: "true", startPeriodSeconds: 900 })).toBe(27);
+  });
+});
 
 describe("own Swarm helpers (T7507 / ADR 0045)", () => {
   const dirs: string[] = [];

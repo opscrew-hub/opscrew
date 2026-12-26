@@ -4,6 +4,7 @@ import {
   applySwarmPlan,
   inspectSwarmHost,
   planSwarmDeploy,
+  requireSwarmTurn,
   type SwarmHostPlan,
   type SwarmStageName,
   swarmImageAccess,
@@ -13,7 +14,13 @@ import {
   swarmStageFilePath,
 } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
-import { OpsCrewError, readTextIfExists, toPosixRelative, writeFileAtomic } from "@opscrew/core";
+import {
+  errorText,
+  OpsCrewError,
+  readTextIfExists,
+  toPosixRelative,
+  writeFileAtomic,
+} from "@opscrew/core";
 import {
   PORTAINER_STACK_VARIABLES,
   portainerSecretVariables,
@@ -38,9 +45,9 @@ import {
 import {
   lastSwarmRun,
   runSwarmStages,
-  SWARM_HEALTHY_MINUTES,
   type SwarmWatch,
   stageWords,
+  swarmHealthyMinutes,
   waitSwarmHealthy,
 } from "../own/swarm-stages";
 import {
@@ -548,6 +555,10 @@ export async function provisionOwnSwarm(
     );
   }
 
+  // The approval may have waited long: nothing is kept or sent once another deploy began (#619).
+  const turn = { run: Number(run), again: rerun };
+  await requireSwarmTurn(session.remote, stackName, { ...turn, started: false });
+
   await keepGenerated();
   // From here on something of it may run again, also when the deploy is cut.
   await clearDestroyedAt(deps);
@@ -560,14 +571,18 @@ export async function provisionOwnSwarm(
     ...(stages === undefined ? {} : { unfinished: true as const }),
   });
 
+  // Whether this deploy's run is on the Swarm, so that only this deploy may go on.
+  let started = false;
   const send = async (stage: SwarmStageName | undefined, stackContent: string) => {
     await applySwarmPlan(session.remote, swarmPlan, {
       approvedHash: hash,
+      turn: { ...turn, started },
       ...(stage === undefined ? {} : { stage }),
       stackContent,
       configFiles,
       env,
     });
+    started = true;
     await deps.audit.append({
       kind: "remote-exec",
       actor: "opscrew",
@@ -583,6 +598,19 @@ export async function provisionOwnSwarm(
     sleep: options.services?.sleep ?? ((ms) => setTimeout(ms)),
     redact: (text) => deps.redactor.redact(text),
   };
+  /** Publishes after a failure, which stays the error that the user sees. */
+  const publishAfterFailure = async (app: DeployPlan) => {
+    try {
+      return await repository.publish(values.environment, app);
+    } catch (error) {
+      deps.reporter.warn(
+        deps.redactor.redact(
+          `OpsCrew could not bring the repository up to date either: ${errorText(error)} The next \`${rerun}\` does it.`,
+        ),
+      );
+      return undefined;
+    }
+  };
   if (stages !== undefined) {
     try {
       await runSwarmStages(watch, plan, {
@@ -595,7 +623,7 @@ export async function provisionOwnSwarm(
       });
     } catch (error) {
       // What the next image needs of this run still goes out, or its failure would come back.
-      await repository.publish(values.environment, plan);
+      await publishAfterFailure(plan);
       throw error;
     }
   }
@@ -619,7 +647,7 @@ export async function provisionOwnSwarm(
     Object.keys(StackServicesSchema.parse(parseYaml(rendered.stack.content)).services).filter(
       (name) => !oneShots.includes(name),
     ),
-    SWARM_HEALTHY_MINUTES,
+    swarmHealthyMinutes(plan),
   );
 
   if (
@@ -636,8 +664,8 @@ export async function provisionOwnSwarm(
       `Deployed Swarm stack "${swarmPlan.stackName}" on cluster ${resolved.clusterId} (data pinned to node ${resolved.dataNodeId}).`,
     );
   }
-  const published = await repository.publish(values.environment, deployed);
   if (trouble !== undefined) {
+    await publishAfterFailure(deployed);
     throw new OpsCrewError(
       "COMMAND_FAILED",
       `The Swarm stack "${swarmPlan.stackName}" was deployed, but it doesn't run as it should. ${trouble}`,
@@ -646,6 +674,7 @@ export async function provisionOwnSwarm(
       },
     );
   }
+  const published = await repository.publish(values.environment, deployed);
   if (published.storedNow && published.prUrl === undefined && !published.published) {
     // No file changed, so no push starts a build with them.
     deps.reporter.info(

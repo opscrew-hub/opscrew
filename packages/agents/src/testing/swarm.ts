@@ -54,14 +54,45 @@ export class FakeSwarmManager {
   readonly ends = new Map<string, { state: string; exit: number; error?: string }>();
   /** What `docker service logs` answers for the task of a service, by the service's name. */
   readonly output = new Map<string, string>();
+  /**
+   * Called with the name of each stack file that was deployed, for what happens on the Swarm right
+   * then; an answer is an error the deploy ends with all the same.
+   */
+  onDeploy: ((file: string) => string | undefined) | undefined;
   readonly remote: RemoteExec = {
     host: OWN_IPV4,
     run: async (command, options) => {
       const input = String(options?.input ?? "");
+      const script = command.replaceAll("'\\''", "'");
+      const refused = this.#refused(script);
+      if (refused !== 0) return { exitCode: refused, stdout: "", stderr: "", timedOut: false };
       this.calls.push({ command, input });
-      return { exitCode: 0, stdout: this.#answer(command, input), stderr: "", timedOut: false };
+      const stdout = this.#answer(command, input);
+      const file = /^STACK_FILE='[^']*\/([^'/]+)'$/m.exec(script)?.[1] ?? "";
+      const error = script.includes("swarm-deploy") ? this.onDeploy?.(file) : undefined;
+      return {
+        exitCode: error === undefined ? 0 : 1,
+        stdout,
+        stderr: error ?? "",
+        timedOut: false,
+      };
     },
   };
+
+  /** The exit status of a script that finds another deploy at work (the connector's guard). */
+  #refused(script: string): number {
+    const param = (name: string) => new RegExp(`^${name}='([^']*)'$`, "m").exec(script)?.[1];
+    const last = param("LAST_RUN");
+    if (last === undefined) return 0;
+    const all = [...this.services.values()];
+    const works = all.some(
+      ({ env, ended }) => env.OPSCREW_RELEASE === "run" && ended?.state === "running",
+    );
+    if (param("STARTED") === "false" && works) return 5;
+    return Math.max(0, ...all.map(({ env }) => Number(env.OPSCREW_RUN ?? 0))) === Number(last)
+      ? 0
+      : 4;
+  }
 
   /** What each script whose name is `name` got on its input. */
   inputs(name: string): string[] {
@@ -137,6 +168,7 @@ export class FakeSwarmManager {
         replicas: Number(replicas.split("/")[1]),
         update: update ?? "",
         run: env.OPSCREW_RUN ?? "",
+        release: env.OPSCREW_RELEASE ?? "",
       })}`,
       "spec now",
       `task ${JSON.stringify({

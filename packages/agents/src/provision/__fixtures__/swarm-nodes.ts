@@ -5,7 +5,7 @@
  * image is PostgreSQL's with a few lines of shell: it writes each start to the database and answers
  * every request with its version. Tests only.
  */
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -30,13 +30,18 @@ exec nc -lk -p "$PORT" -e /app/answer.sh
 `;
 /**
  * The release command: makes the table the app writes to, as the app's own login can't, and writes
- * itself there. The version `bad-release` fails after that.
+ * itself there. The version `bad-release` fails after that; a `slow-…` one works on for a minute and
+ * then writes that it is done.
  */
 const MIGRATE = `set -eu
 echo "migrating to $VERSION"
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -qc "$STARTS"
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -qc "insert into starts(kind, version, login) values ('release', '$VERSION', current_user)"
 if [ "$VERSION" = bad-release ]; then echo "column exists" >&2; exit 3; fi
+case "$VERSION" in slow-*)
+  sleep 60
+  psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -qc "insert into starts(kind, version, login) values ('migrated', '$VERSION', current_user)" ;;
+esac
 `;
 const ANSWER = `#!/bin/sh
 while IFS= read -r line; do [ "\${#line}" -gt 1 ] || break; done
@@ -196,20 +201,20 @@ export async function swarmNodes(): Promise<SwarmNodes> {
       managerName: names.manager,
       manager: {
         host: "203.0.113.10",
-        async run(command, options) {
-          const input = options?.input;
-          const result = spawnSync(
-            "docker",
-            ["exec", "--interactive", names.manager, "sh", "-c", command],
-            {
-              encoding: "utf8",
-              timeout: options?.timeoutMs ?? 5 * MINUTES,
-              input: input === undefined ? "" : String(input),
-            },
-          );
-          const { status, stdout, stderr } = result;
-          return { exitCode: status ?? 1, stdout, stderr, timedOut: status === null };
-        },
+        // Not `spawnSync`: two deploys at once must really run at once.
+        run: (command, options) =>
+          new Promise((resolve) => {
+            const args = ["exec", "--interactive", names.manager, "sh", "-c", command];
+            const child = spawn("docker", args, { timeout: options?.timeoutMs ?? 5 * MINUTES });
+            const said = { stdout: "", stderr: "" };
+            child.stdout.setEncoding("utf8").on("data", (text) => (said.stdout += text));
+            child.stderr.setEncoding("utf8").on("data", (text) => (said.stderr += text));
+            child.on("close", (status) =>
+              resolve({ exitCode: status ?? 1, ...said, timedOut: status === null }),
+            );
+            // A script that refuses reads no input.
+            child.stdin.on("error", () => undefined).end(String(options?.input ?? ""));
+          }),
       },
       onManager,
       login: () => void signIn(names.manager, ["docker"]),

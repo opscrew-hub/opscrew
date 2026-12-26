@@ -52,6 +52,10 @@ const CONFIG_PATH_RE = /^configs\/[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
 /** Exit status of a script whose server is no longer an active manager of the plan's Swarm. */
 const NOT_THE_PLANS_SWARM = 3;
+/** Exit status of a script that found another deploy of the app at work ({@link TURN_GUARD}). */
+const ANOTHER_DEPLOY = 4;
+/** Exit status of a script that would stop a release command another deploy started. */
+const RELEASE_RUNS = 5;
 
 /**
  * The first lines of every script that changes the Swarm: it goes on only while this server is an
@@ -62,6 +66,46 @@ _swarm="$(docker info --format '{{.Swarm.LocalNodeState}} {{.Swarm.ControlAvaila
 if [ "$_swarm" != "active true $CLUSTER_ID" ]; then
   echo "This server is no longer a manager of the Docker Swarm the plan was approved for." >&2
   exit ${NOT_THE_PLANS_SWARM}
+fi
+`;
+
+/** The Go template that prints a service's environment variable `name`, one without `=` in it. */
+const variable = (name: "OPSCREW_RUN" | "OPSCREW_RELEASE") =>
+  `{{range .Spec.TaskTemplate.ContainerSpec.Env}}{{$pair := split . "="}}{{if eq (index $pair 0) "${name}"}}{{index $pair 1}}{{end}}{{end}}`;
+
+/**
+ * Goes on only while it is this deploy's turn (#619): the highest `OPSCREW_RUN` of the stack is
+ * `LAST_RUN`, and, before the deploy's first change (`STARTED` is `false`), no release command of
+ * another deploy runs, which any new stack file would stop halfway. Read-only; the values it looks
+ * at stay on the manager.
+ */
+const TURN_GUARD = `
+_ids="$(docker service ls --quiet --filter "label=com.docker.stack.namespace=$STACK_NAME")"
+_last=0
+for _id in $_ids; do
+  _run="$(docker service inspect --format '${variable("OPSCREW_RUN")}' "$_id")"
+  case "$_run" in "" | *[!0-9]*) ;; *) [ "$_run" -le "$_last" ] || _last="$_run" ;; esac
+done
+if [ "$STARTED" = false ]; then
+  for _id in $_ids; do
+    [ "$(docker service inspect --format '${variable("OPSCREW_RELEASE")}' "$_id")" = run ] || continue
+    _tasks="$(docker service ps --format '{{.DesiredState}} {{.CurrentState}}' "$_id")"
+    if printf '%s\\n' "$_tasks" | grep -Eq '^(Running|Ready|Accepted) (New|Pending|Assigned|Accepted|Ready|Preparing|Starting|Running)( |$)'; then
+      exit ${RELEASE_RUNS}
+    fi
+  done
+fi
+[ "$_last" = "$LAST_RUN" ] || exit ${ANOTHER_DEPLOY}
+`;
+
+/** The file beside the stack file that {@link TURN_LOCK} locks. */
+const LOCK_NAME = ".swarm.lock";
+
+/** Lets one script of the app at a time look whose turn it is and change its stack. */
+const TURN_LOCK = `
+if command -v flock > /dev/null 2>&1; then
+  exec 9> "$LOCK_FILE"
+  flock 9
 fi
 `;
 
@@ -517,6 +561,8 @@ export interface SwarmServiceState {
   update?: string;
   /** Its `OPSCREW_RUN`, for a service that runs once per deploy. */
   run?: string;
+  /** Its `OPSCREW_RELEASE`: `run` while it holds the release command, `skip` at rest. */
+  release?: string;
   tasks: SwarmTask[];
 }
 
@@ -525,6 +571,7 @@ const SwarmServiceStateSchema = z.object({
   replicas: z.number().int().nonnegative().nullable(),
   update: z.string(),
   run: z.string(),
+  release: z.string(),
 });
 const SwarmTaskSchema = z.object({
   id: z.string().regex(/^[a-z0-9]{25}$/),
@@ -537,7 +584,7 @@ const SwarmTaskSchema = z.object({
  * The state of each service of the stack `stack` and of its tasks, strictly read-only; `undefined`
  * when the manager gave no whole answer, as when a task went while it was read. A task's and its
  * service's settings are compared by their SHA-256, made on the manager: no value of them leaves
- * it but the run number. Docker shows a service with the defaults its file left out (Docker's
+ * it but the run number and whether `release` is at rest. Docker shows a service with the defaults its file left out (Docker's
  * `InterpolateService`) and a task without them, so both are compared without.
  */
 export async function swarmStackState(
@@ -553,7 +600,7 @@ _digest() {
 }
 for _id in $(docker service ls --quiet --filter "label=com.docker.stack.namespace=$STACK"); do
   printf 'service '
-  docker service inspect --format '{"name":{{json .Spec.Name}},"replicas":{{if .Spec.Mode.Replicated}}{{json .Spec.Mode.Replicated.Replicas}}{{else}}null{{end}},"update":"{{if .UpdateStatus}}{{.UpdateStatus.State}}{{end}}","run":"{{range .Spec.TaskTemplate.ContainerSpec.Env}}{{$pair := split . "="}}{{if eq (index $pair 0) "OPSCREW_RUN"}}{{index $pair 1}}{{end}}{{end}}"}' "$_id"
+  docker service inspect --format '{"name":{{json .Spec.Name}},"replicas":{{if .Spec.Mode.Replicated}}{{json .Spec.Mode.Replicated.Replicas}}{{else}}null{{end}},"update":"{{if .UpdateStatus}}{{.UpdateStatus.State}}{{end}}","run":"${variable("OPSCREW_RUN")}","release":"${variable("OPSCREW_RELEASE")}"}' "$_id"
   printf 'spec %s\\n' "$(docker service inspect --format '{{json .Spec.TaskTemplate}}' "$_id" | _digest)"
   for _task in $(docker service ps --quiet --no-trunc "$_id"); do
     printf 'task '
@@ -576,12 +623,15 @@ echo end
       const rest = line.slice(kind.length + 1);
       const service = services.at(-1);
       if (kind === "service") {
-        const { name, replicas, update, run } = SwarmServiceStateSchema.parse(JSON.parse(rest));
+        const { name, replicas, update, run, release } = SwarmServiceStateSchema.parse(
+          JSON.parse(rest),
+        );
         services.push({
           name,
           replicas: replicas ?? 1,
           ...(update === "" ? {} : { update }),
           ...(run === "" ? {} : { run }),
+          ...(release === "" ? {} : { release }),
           tasks: [],
         });
       } else if (kind === "spec") {
@@ -1065,8 +1115,24 @@ export function planSwarmRemove(
   });
 }
 
+/** A deploy's place among those of the same app, which all start from the Swarm itself (#619). */
+export interface SwarmTurn {
+  /** This deploy's run: one more than the highest on the Swarm when it was planned. */
+  run: number;
+  /** Whether it has changed the stack already, so that its own run is the highest there. */
+  started: boolean;
+  /** The command that runs the deploy again, for a refusal's hint. */
+  again: string;
+}
+
 export interface ApplySwarmDeployOptions {
   approvedHash: string;
+  /**
+   * Refuses, on the manager and before each change, once another deploy of the app took over. A
+   * plan with `stages` needs it: two deploys at once would take each other's release command for
+   * their own.
+   */
+  turn?: SwarmTurn;
   /** The stage of `plan.stages` to deploy, which `stackContent` is then; the stack itself without. */
   stage?: SwarmStageName;
   /** Must match `plan.stackFileSha256`, or its stage's SHA-256. */
@@ -1129,9 +1195,10 @@ function encodeEnvStdin(
   return `${lines.join("\n")}\n`;
 }
 
-/** Writes stdin to `FILE` atomically (mode 0640), once the guard passed. */
-const WRITE_FILE = `${SWARM_GUARD}
+/** Writes stdin to `FILE` atomically (mode 0640), once the guards passed. */
+const writeFile = (turn: string) => `${SWARM_GUARD}
 mkdir -p "$(dirname "$FILE")"
+${turn}
 TMP_FILE="$FILE.tmp.$$"
 trap 'rm -f "$TMP_FILE"' EXIT
 cat > "$TMP_FILE"
@@ -1140,13 +1207,66 @@ mv "$TMP_FILE" "$FILE"
 trap - EXIT
 `;
 
-/** Runs one script that changes the Swarm; the guard's refusal and failures become errors. */
+/** The refusal of a deploy once another one of the same app changed its stack. */
+export function swarmOvertaken(again: string): OpsCrewError {
+  return new OpsCrewError(
+    "PHASE_PRECONDITION",
+    "Another deploy of this app to your Docker Swarm started meanwhile, so OpsCrew stopped this one before its new version.",
+    { hint: `Let the other one finish, then run \`${again}\` again.` },
+  );
+}
+
+/** What {@link TURN_GUARD} gets of `turn`. */
+const turnParams = (stackName: string, turn: SwarmTurn) => ({
+  STACK_NAME: stackName,
+  LAST_RUN: turn.started ? turn.run : turn.run - 1,
+  STARTED: turn.started,
+});
+
+/** Throws the refusal {@link TURN_GUARD} ended with, if it did. */
+function checkTurn(result: CommandResult, stackName: string, turn: SwarmTurn | undefined): void {
+  if (turn === undefined || result.timedOut === true) return;
+  if (result.exitCode === ANOTHER_DEPLOY) throw swarmOvertaken(turn.again);
+  if (result.exitCode !== RELEASE_RUNS) return;
+  const service = `${stackName}_release`;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    "The release command of another deploy of this app still runs on your Docker Swarm, and a new deploy would stop it halfway. OpsCrew changed nothing there.",
+    {
+      hint: `Wait until it has ended (\`docker service ps ${service}\` on the manager shows it), then run \`${turn.again}\` again. If it hangs, stop it on the manager first: \`docker service scale ${service}=0\`.`,
+    },
+  );
+}
+
+/**
+ * Refuses, strictly read-only, when it isn't `turn`'s to change the stack `stackName`: for right
+ * after an approval, which may have waited long. {@link applySwarmPlan} looks again itself.
+ */
+export async function requireSwarmTurn(
+  remote: RemoteExec,
+  stackName: string,
+  turn: SwarmTurn,
+): Promise<void> {
+  const script = buildScript("swarm-turn", turnParams(stackName, turn), TURN_GUARD);
+  const result = await remote.run(`sh -c ${shellQuote(script)}`, { timeoutMs: INSPECT_TIMEOUT_MS });
+  checkTurn(result, stackName, turn);
+  if (result.timedOut || result.exitCode !== 0) {
+    throw new OpsCrewError(
+      "COMMAND_FAILED",
+      `Failed to look for other deploys of the app on your Docker Swarm (${result.timedOut ? "timed out" : `exit code ${result.exitCode}`}). Nothing was changed.`,
+      { hint: `Check the SSH connection to the Swarm manager, then run \`${turn.again}\` again.` },
+    );
+  }
+}
+
+/** Runs one script that changes the Swarm; the guards' refusals and failures become errors. */
 async function runChange(
   remote: RemoteExec,
   plan: SwarmHostPlan,
   script: string,
   input: string,
   what: string,
+  turn?: SwarmTurn,
 ): Promise<void> {
   const result = await remote.run(`sh -c ${shellQuote(script)}`, {
     input,
@@ -1161,6 +1281,7 @@ async function runChange(
       },
     );
   }
+  checkTurn(result, plan.stackName, turn);
   if (result.timedOut || result.exitCode !== 0) {
     throw new OpsCrewError(
       "COMMAND_FAILED",
@@ -1219,11 +1340,12 @@ export async function applySwarmPlan(
         STACK_FILE: valid.stackFilePath,
         BEFORE_FILE: swarmStageFilePath(valid.app, "before"),
         RELEASE_FILE: swarmStageFilePath(valid.app, "release"),
+        LOCK_FILE: `${APPS_DIR}/${valid.app}/${LOCK_NAME}`,
         CONFIGS_DIR: `${APPS_DIR}/${valid.app}/configs`,
       },
       `${SWARM_GUARD}
 docker stack rm "$STACK_NAME"
-rm -f "$STACK_FILE" "$BEFORE_FILE" "$RELEASE_FILE"
+rm -f "$STACK_FILE" "$BEFORE_FILE" "$RELEASE_FILE" "$LOCK_FILE"
 rm -rf "$CONFIGS_DIR"
 `,
     );
@@ -1256,25 +1378,50 @@ rm -rf "$CONFIGS_DIR"
   checkEnvNames([...valid.envKeys, ...valid.optionalEnvKeys]);
   const envStdin = encodeEnvStdin(deployOpts.env, valid);
 
-  // 1. Write the non-secret stack YAML and its settings files atomically (mode 0640).
+  // 1. Write the non-secret stack YAML and its settings files atomically (mode 0640), each only
+  // while it is this deploy's turn.
   const appDir = `${APPS_DIR}/${valid.app}`;
   const stackFile =
     stage === undefined ? valid.stackFilePath : swarmStageFilePath(valid.app, stage);
-  for (const [file, content] of [
+  const { turn } = deployOpts;
+  const turnGuard = turn === undefined ? "" : `${TURN_LOCK}${TURN_GUARD}`;
+  const turnGuardParams =
+    turn === undefined
+      ? {}
+      : { ...turnParams(valid.stackName, turn), LOCK_FILE: `${appDir}/${LOCK_NAME}` };
+  const written = [
     [stackFile, deployOpts.stackContent],
     ...valid.configFiles.map((config) => [`${appDir}/${config.path}`, files.get(config.path)]),
-  ] as [string, string][]) {
-    const writeScript = buildScript("swarm-write-file", { ...guard, FILE: file }, WRITE_FILE);
-    await runChange(remote, valid, writeScript, content, `write ${file}`);
+  ] as [string, string][];
+  for (const [file, content] of written) {
+    const writeScript = buildScript(
+      "swarm-write-file",
+      { ...guard, ...turnGuardParams, FILE: file },
+      writeFile(turnGuard),
+    );
+    await runChange(remote, valid, writeScript, content, `write ${file}`, turn);
   }
 
   // 2. Stream secrets via stdin into memory and deploy the Swarm stack: with --prune, but for a
   // stage, whose file leaves out what it must not change. Swarm refuses an update of a service it
-  // is changing itself at that moment ("update out of sequence"), so that is tried again.
+  // is changing itself at that moment ("update out of sequence"), so that is tried again. The files
+  // are checked once more under the lock: another deploy may have written its own meanwhile.
   const deployScript = buildScript(
     "swarm-deploy",
-    { ...guard, STACK_NAME: valid.stackName, STACK_FILE: stackFile },
+    {
+      ...guard,
+      ...turnGuardParams,
+      STACK_NAME: valid.stackName,
+      STACK_FILE: stackFile,
+      FILES: written.map(([file, content]) => `${sha256Hex(content)} ${file}`).join(" "),
+    },
     `${SWARM_GUARD}
+${turnGuard}
+set -- $FILES
+while [ $# -gt 1 ]; do
+  [ "$(sha256sum < "$2" | cut -d ' ' -f 1)" = "$1" ] || exit ${ANOTHER_DEPLOY}
+  shift 2
+done
 while IFS='	' read -r _k _b64; do
   [ -n "$_k" ] || continue
   _v="$(printf '%s' "$_b64" | base64 -d)"
@@ -1301,6 +1448,7 @@ done
     stage === undefined
       ? `deploy Swarm stack "${valid.stackName}"`
       : `deploy ${stage === "before" ? "the data services" : "the release command"} of Swarm stack "${valid.stackName}"`,
+    turn,
   );
   return { action: "deploy", stackName: valid.stackName };
 }

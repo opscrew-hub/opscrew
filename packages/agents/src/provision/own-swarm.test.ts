@@ -135,6 +135,7 @@ function runningState(name: string, stack: string): string {
       replicas: deploy.replicas,
       update: "",
       run: environment?.OPSCREW_RUN ?? "",
+      release: environment?.OPSCREW_RELEASE ?? "",
     };
     const task = {
       id: String(index).padStart(25, "0"),

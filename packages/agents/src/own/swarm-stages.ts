@@ -8,12 +8,14 @@ import {
   type SwarmServiceState,
   type SwarmStageName,
   type SwarmTask,
+  swarmOvertaken,
   swarmStackState,
   swarmTaskLogs,
 } from "@opscrew/connector-ssh-host";
 import type { Clock, RemoteExec, Reporter } from "@opscrew/contracts";
-import { listText, OpsCrewError } from "@opscrew/core";
+import { errorText, listText, OpsCrewError } from "@opscrew/core";
 import {
+  commandHealthWaitSeconds,
   POSTGRES_OWNER,
   RELEASE_LIMIT_MINUTES,
   releaseUnfinished,
@@ -35,7 +37,17 @@ const RELEASE_START_MINUTES = 15;
 /** How long a release command that is stopped may take to be gone. */
 const STOP_MINUTES = 2;
 /** How long the app's services may take to run and pass their health checks. */
-export const SWARM_HEALTHY_MINUTES = 10;
+const HEALTHY_MINUTES = 10;
+/**
+ * How long provision waits for `plan`'s services: a health check of its own (`app.healthCheck`) has
+ * its start period and its tries on top.
+ */
+export function swarmHealthyMinutes(plan: DeployPlan): number {
+  const check = plan.app.healthCheck;
+  const own = check?.kind === "command" ? commandHealthWaitSeconds(check) : 0;
+  return HEALTHY_MINUTES + Math.ceil(own / 60);
+}
+
 /** An update Swarm paused is given a minute: its next try may still succeed. */
 const PAUSED_POLLS = 12;
 /** How many of a failed task's last lines are shown. */
@@ -218,14 +230,14 @@ export function stageWords(app: DeployPlan, minutes: number): string[] {
   ];
 }
 
-/** The failure of another deploy of the same app that began meanwhile. */
-function overtaken(rerun: string): OpsCrewError {
-  return new OpsCrewError(
-    "PHASE_PRECONDITION",
-    "Another deploy of this app to your Docker Swarm started meanwhile, so OpsCrew stopped this one before its new version.",
-    { hint: `Let the other one finish, then run \`${rerun}\` again.` },
-  );
-}
+/** What stays on the Swarm when `release` could not be put back to rest. */
+const LEFT_THERE =
+  "OpsCrew could not put the service `release` back to rest, so it keeps its login to the database until the next deploy.";
+const AT_WORK = `${LEFT_THERE} The command may still run.`;
+
+/** How the user stops it then. */
+const stopRelease = (stack: string) =>
+  `Stop it on the Swarm manager: \`docker service scale ${stack}_${SWARM_RELEASE_SERVICE}=0\`.`;
 
 /**
  * The stages before the app's new version. Each is sent through `send`, which holds the approved
@@ -273,7 +285,7 @@ export async function runSwarmStages(
       if (setup === undefined) return undefined;
       return setup.run === o.run ? ended(setup) : "overtaken";
     });
-    if (done === "overtaken") throw overtaken(o.rerun);
+    if (done === "overtaken") throw swarmOvertaken(o.rerun);
     if (done?.state === "complete") continue;
     const why =
       done === undefined
@@ -293,12 +305,36 @@ export async function runSwarmStages(
   o.reporter.step(
     `Running the release command \`${command}\` (at most ${RELEASE_LIMIT_MINUTES} minutes)`,
   );
-  await o.send("release");
-  const release = (minutes: number, over: (task: SwarmTask) => boolean) =>
+  // The idle `release` stops a command that still runs, and holds no password.
+  const rest = () =>
+    o.send("before").then(
+      () => true,
+      () => false,
+    );
+  try {
+    await o.send("release");
+  } catch (error) {
+    // Refused before it changed anything, or cut with the command perhaps started.
+    if (error instanceof OpsCrewError && error.code === "PHASE_PRECONDITION") throw error;
+    const rests = await rest();
+    throw new OpsCrewError(
+      "COMMAND_FAILED",
+      `OpsCrew could not start the release command \`${command}\`, or lost the connection while it did. ${errorText(error)} ${kept} ${
+        rests
+          ? "If the command had started, it was stopped: a migration may have made some of its changes already."
+          : AT_WORK
+      }`,
+      {
+        hint: `${rests ? "" : `${stopRelease(watch.stack)} `}\`opscrew logs --service ${SWARM_RELEASE_SERVICE}\` shows whether it started. Then run \`${o.rerun}\` again.`,
+      },
+    );
+  }
+  /** The task of `release`, which has the command or is `idle`: any other is another deploy's. */
+  const release = (minutes: number, over: (task: SwarmTask) => boolean, idle = false) =>
     waitFor(watch, minutes, (all) => {
       const service = all.get(SWARM_RELEASE_SERVICE);
       if (service === undefined) return undefined;
-      if (service.run !== o.run) return "overtaken";
+      if (service.run !== o.run || service.release !== (idle ? "skip" : "run")) return "overtaken";
       return ended(service) ?? service.tasks.find((task) => task.current && over(task));
     });
   const started = await release(RELEASE_START_MINUTES, ({ state }) => state === "running");
@@ -306,18 +342,15 @@ export async function runSwarmStages(
     started !== undefined && started !== "overtaken" && started.state === "running"
       ? await release(RELEASE_LIMIT_MINUTES, () => false)
       : started;
-  if (result === "overtaken") throw overtaken(o.rerun);
+  if (result === "overtaken") throw swarmOvertaken(o.rerun);
   if (result?.state === "complete") return;
 
   const output = result === undefined ? "" : await outputOf(watch, result);
-  // Back to the idle `release`, which stops a command that still runs and holds no password.
-  const sent = await o.send("before").then(
-    () => true,
-    () => false,
-  );
+  const sent = await rest();
   // Swarm starts the idle one only once the command is gone.
   const stopped =
-    sent && (result !== undefined || (await release(STOP_MINUTES, () => false)) !== undefined);
+    sent &&
+    (result !== undefined || (await release(STOP_MINUTES, () => false, true)) !== undefined);
   const what =
     result !== undefined
       ? `The release command \`${command}\` failed${
@@ -332,9 +365,9 @@ export async function runSwarmStages(
         : releaseUnfinished(`The release command \`${command}\``, RELEASE_LIMIT_MINUTES, stopped);
   throw new OpsCrewError(
     "COMMAND_FAILED",
-    `${what} ${kept} A migration that stopped partway may have made some of its changes already.${output}`,
+    `${what} ${kept} A migration that stopped partway may have made some of its changes already.${sent ? "" : ` ${result === undefined ? AT_WORK : LEFT_THERE}`}${output}`,
     {
-      hint: `\`opscrew logs --service ${SWARM_RELEASE_SERVICE}\` shows all its lines. Fix it, push, and run \`${o.rerun}\` once the workflow has built the image.`,
+      hint: `${sent || result !== undefined ? "" : `${stopRelease(watch.stack)} `}\`opscrew logs --service ${SWARM_RELEASE_SERVICE}\` shows all its lines. Fix it, push, and run \`${o.rerun}\` once the workflow has built the image.`,
     },
   );
 }
