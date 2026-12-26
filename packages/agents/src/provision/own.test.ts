@@ -735,7 +735,7 @@ describe.skipIf(!findExecutable("git"))("runProvision on a server the user owns"
           running: true,
         },
       });
-      const app = ownPlan({ postgres: false });
+      const app = ownPlan({ postgres: false, proxied: false });
       const game = DeployPlanSchema.parse({
         ...app,
         deploy: { ...app.deploy, strategy: "recreate" },
