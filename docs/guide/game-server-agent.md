@@ -869,9 +869,11 @@ scoped proxy `game-agent/Caddyfile` and, with `console: linuxgsm`, the console r
   the backup fails), asks the game for its own update through the agent's control folder (see
   [The game's own update](#the-games-own-update-for-game-image-authors)), starts the container so
   its entrypoint runs the update, and records `backupId`, `updateRequestId`, `buildBefore`, and
-  `buildAfter` (from `buildMarkerPath` or `<image>@<startedAt>`) in the audit log. The reply to
-  `game-update` carries `buildBefore` and `buildAfter` only when a build marker path is configured
-  (each one only when the marker's file could be read then).
+  `buildAfter` (from `buildMarkerPath` or `<image>@<startedAt>`) in the audit log. When the build
+  file still says the same as before the update, `buildAfter` is left out of both the reply and the
+  audit entry — the update may still be running, and the next update's `buildBefore` shows the new
+  build. The reply to `game-update` carries `buildBefore` and `buildAfter` only when a build marker
+  path is configured (each one only when the marker's file could be read then).
 
 ## Keeping a backup through rotation (`pinSeconds`)
 
@@ -1604,7 +1606,7 @@ user with `gosu`. In `opscrew/plan.yaml` (`gameServer` is set there, never in
 
 ```yaml
 app:
-  capAdd: [CHOWN, SETUID, SETGID, DAC_OVERRIDE, FOWNER]
+  capAdd: [CHOWN, SETUID, SETGID, DAC_OVERRIDE, FOWNER, KILL]
 gameServer:
   agent:
     enabled: true
@@ -1615,6 +1617,9 @@ gameServer:
     backupLimits:
       dir: worlds
 ```
+
+The image doesn't start without `SETUID`, `SETGID` and `DAC_OVERRIDE`. With `KILL` its entrypoint can
+end an update that hangs at its own time limit; without it, only Docker's stop does, after longer.
 
 Its console commands go through the console relay (`console: linuxgsm`, see
 [How a console command reaches the game](#how-a-console-command-reaches-the-game)).
@@ -2504,8 +2509,8 @@ up the world itself.
    example `/game-data/.opscrew-update-applied`), never in `/opscrew-control`, which is read-only.
 3. When the id is new, run the game's own update (for example SteamCMD's `app_update`) once, then
    record the id as applied, whether the update succeeded or failed, so a restart never runs it
-   again for the same id. A failed update shows as the same `buildBefore` and `buildAfter`; a new
-   `game-update`, with a new id, tries again.
+   again for the same id. A failed update leaves the build unchanged; a new `game-update`, with a
+   new id, tries again.
 4. When there is no file, or the id was already applied, update nothing.
 5. Start the game.
 
@@ -2515,9 +2520,11 @@ update there and run the worker's command.
 
 To make `buildBefore` and `buildAfter` show the installed build, write it to the file
 `updateLimits.buildMarkerPath` names, inside `dataDir`. The agent reads `buildAfter` as soon as the
-container has started; an update still running then shows its new build at the next update's
-`buildBefore`. Without a marker, the audit records `<image>@<startedAt>`, which changes at every
-start, and the reply to `game-update` leaves `buildBefore` and `buildAfter` out.
+container has started; when the file still says the same as before, `buildAfter` is left out of
+both the reply and the audit entry (the update may still be running, and the next update's
+`buildBefore` shows the new build). Without a marker, the audit records `<image>@<startedAt>`,
+which changes at every start, and the reply to `game-update` leaves `buildBefore` and `buildAfter`
+out.
 
 At startup, `opscrew-game-agent` fails closed if `OPSCREW_GAME_BOUNDS_SHA256` is missing,
 malformed, or does not match the SHA-256 digest of `/etc/opscrew/game-agent.bounds.json`.

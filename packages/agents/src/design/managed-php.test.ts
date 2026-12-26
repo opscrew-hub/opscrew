@@ -3,12 +3,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { OpsCrewError } from "@opscrew/core";
 import { detectProject } from "@opscrew/detect";
-import type { ProjectFacts } from "@opscrew/plan-schema";
+import type { DeployPlan, ProjectFacts } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { phpRuntimeSignals, withWordPressFacts } from "../analyze/php";
 import {
   MANAGED_PHP_TARGETS,
   managedPhpNotes,
+  managedRenderInputs,
   managedSymfonyEnv,
   planPhpFieldsNotUsed,
   requireManagedPhpTarget,
@@ -500,5 +501,39 @@ describe("PHP fields edited in plan.yaml on a managed cloud (T8311 review L1)", 
     ]);
     expect(planPhpFieldsNotUsed("AWS", { phpWorkers: 2 }, { phpWorkers: 2 })).toEqual([]);
     expect(planPhpFieldsNotUsed("AWS", undefined, { phpWorkers: 2 })).toEqual([]);
+  });
+});
+
+describe("managedRenderInputs stopGraceSeconds for app.single on Azure and GCP servers (#623)", () => {
+  const planFor = (
+    target:
+      | { provider: "azure"; compute: "vm-compose" }
+      | { provider: "gcp"; compute: "compute-engine" },
+    single: boolean,
+  ) =>
+    ({
+      app: { name: "shop", port: 3000, env: [], ...(single ? { single: true as const } : {}) },
+      target,
+      dns: { provider: "none", proxied: false },
+      deploy: { strategy: "recreate", drainSeconds: 30, snapshots: false },
+    }) as unknown as DeployPlan;
+
+  it("passes appStopGraceSeconds only when app.single is set on vm-compose and compute-engine", () => {
+    expect(
+      managedRenderInputs(planFor({ provider: "azure", compute: "vm-compose" }, true))
+        .stopGraceSeconds,
+    ).toBe(35);
+    expect(
+      managedRenderInputs(planFor({ provider: "azure", compute: "vm-compose" }, false))
+        .stopGraceSeconds,
+    ).toBeUndefined();
+    expect(
+      managedRenderInputs(planFor({ provider: "gcp", compute: "compute-engine" }, true))
+        .stopGraceSeconds,
+    ).toBe(35);
+    expect(
+      managedRenderInputs(planFor({ provider: "gcp", compute: "compute-engine" }, false))
+        .stopGraceSeconds,
+    ).toBeUndefined();
   });
 });

@@ -804,6 +804,8 @@ const PAM_FILES = [
   "/etc/pam.d/password-auth",
 ];
 
+const SWARM_STACKS_FAILED = "---OPSCREW_SWARM_STACKS_FAILED---";
+
 /** Read-only inspection commands, one section each. */
 export const INSPECT_SECTIONS: readonly (readonly [string, string])[] = [
   // Under sudo, SUDO_USER names the login that ran it.
@@ -866,6 +868,13 @@ export const INSPECT_SECTIONS: readonly (readonly [string, string])[] = [
   ["docker-buildx", "docker buildx version"],
   ["docker-exec", "systemctl show -p ExecStart -p Environment docker"],
   ["docker-swarm", `${DOCKER_INFO_TEXT_FN}\ndocker_info && docker_info_text LocalNodeState`],
+  [
+    "docker-swarm-stacks",
+    `${DOCKER_INFO_TEXT_FN}
+if docker_info && [ "$(docker_info_text LocalNodeState)" = "active" ] && printf '%s\\n' "$docker_info_json" | grep -q '"ControlAvailable":true'; then
+  docker stack ls --format '{{.Name}}' || echo '${SWARM_STACKS_FAILED}'
+fi`,
+  ],
   [
     "docker-sources",
     "grep -ls 'download.docker.com' /etc/apt/sources.list /etc/apt/sources.list.d/*",
@@ -1250,6 +1259,11 @@ export function factsFromOutput(output: string, privilege: HostFacts["privilege"
       : "",
   );
 
+  const swarmStackLines = linesOf(ok(sections, "docker-swarm-stacks"));
+  const swarmStacksCheckFailed = swarmStackLines.includes(SWARM_STACKS_FAILED);
+  const swarmStacks = [
+    ...new Set(swarmStackLines.filter((line) => line !== SWARM_STACKS_FAILED)),
+  ].sort();
   const facts = {
     user: ok(sections, "whoami").trim(),
     privilege,
@@ -1295,6 +1309,8 @@ export function factsFromOutput(output: string, privilege: HostFacts["privilege"
       sources: linesOf(text("docker-sources")),
       daemonFlags: dockerdFlags(ok(sections, "docker-exec")),
       swarm: ok(sections, "docker-swarm").trim() === "active",
+      ...(swarmStacks.length === 0 ? {} : { swarmStacks }),
+      ...(swarmStacksCheckFailed ? { swarmStacksCheckFailed: true as const } : {}),
     },
     containers,
     volumeProjects,

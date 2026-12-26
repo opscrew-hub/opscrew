@@ -78,6 +78,7 @@ validation rules as `opscrew/plan.yaml`.
 | `app.port` | Port the app listens on in its container. Declaring it skips the `port-config` code change. |
 | `app.healthPath` | HTTP route that answers when the app is healthy (for example `/healthz`). Declaring it skips the `health-endpoint` code change. |
 | `app.healthCheck` | Health check for an [app without a web process](apps-without-web.md): `{ kind: "process" }` or `{ kind: "command", command: "...", startPeriodSeconds?: 0..900 }` (default `startPeriodSeconds`: `60`). Replaces `app.port`, `app.healthPath` and `app.maxBodyMb` (cannot be combined with them). **Never put secrets in `command`.** |
+| `app.single` | Set `true` when the web process must never run twice at once (for example an exclusive file lock or an in-process scheduler). Forces `deploy.strategy: recreate` (old container stopped before the new one starts), refuses extra web servers, load balancers, canaries, autoscaling, managed cloud computes that can overlap copies, hosting accounts and site hosts, and cannot be combined with `app.healthCheck`. See [An app whose web process must never run twice](zero-downtime.md#an-app-whose-web-process-must-never-run-twice-appsingle). |
 | `app.buildContext` | Repository-relative folder the image is built from. |
 | `app.dockerfile` | Repository-relative path to your own Dockerfile. |
 | `app.releaseCommand` | Command run before each new version takes traffic (for example database migrations). |
@@ -273,9 +274,9 @@ game:
 - `game.writableConfigs` and `game.agent` can't be set together, not even with
   `game.agent: { enabled: false }`.
 
-Paths in `game.writableConfigs` and `game.agent` start in the game's `serverfiles` folder, so a
-path that begins with `serverfiles/` is refused. A typed file with `root: home` starts in the game
-user's home folder instead: see
+For a native game, paths in `game.writableConfigs`, `game.buildMarkerPath` and `game.agent` start in
+the game's `serverfiles` folder, so a path that begins with `serverfiles/` is refused. A typed file
+with `root: home` starts in the game user's home folder instead: see
 [Files in the home folder](game-server-agent.md#files-in-the-home-folder).
 
 | Field | What it declares |
@@ -284,6 +285,7 @@ user's home folder instead: see
 | `game.linuxgsm` | Native launcher settings, including the required `serverScript` and the optional [`startScript`](game-server-agent.md#running-a-script-before-each-start-linuxgsmstartscript). |
 | `game.agent` | Optional native action agent. Enabling it requires a nonempty list of distinct `allowedActions`. |
 | `game.writableConfigs` | Native only, and never beside `game.agent`: the config files and fields the dashboard may change, with the agent's other settings left to the plan. |
+| `game.buildMarkerPath` | Relative path inside the game's data folder to the file recording its current build (for example `version.txt`; both `docker` and `linuxgsm`, never beside `game.agent`). A start-up script writes one line: the build. When the plan's action agent allows `game-update`, design writes it into `gameServer.agent.updateLimits.buildMarkerPath` and keeps every other bound; otherwise design notes it is not used and creates nothing. |
 | `game.console` | The native agent uses `linuxgsm` for direct tmux access; for RCON on bare metal set `console: rcon` in `game.agent` instead. Docker games can use `attach` (stdin), `linuxgsm` (tmux through the console relay) or `rcon`. |
 | `game.rcon` | In Docker: required with `console: rcon`, and used by controls with any console once it has a `dialect`. `port` is the port the game listens on for RCON inside its container (TCP, or UDP with `protocol: bercon`), and `passwordVar` the variable the game reads RCON's password from (such as `RCON_PASSWORD`). On bare metal set `game.agent.rcon` instead. See [RCON protocols and game controls](game-server-agent.md#rcon-protocols-and-game-controls-rconprotocol-rcondialect-and-controls). |
 
@@ -371,6 +373,10 @@ targets that cannot run every part:
   refuses a release command where the chosen compute can't run one). So do `processes.workers` on AWS
   and the PostgreSQL extensions of `services` on Azure. All other fields are reported as not used
   there.
+
+`app.healthCheck` and `app.single` are never dropped as "not used": on any target or compute that
+cannot keep their promise (site hosts, hosting accounts, and managed cloud computes other than
+single-server Compose), `design` refuses plainly instead of silently ignoring them.
 
 ## What cannot be declared
 
