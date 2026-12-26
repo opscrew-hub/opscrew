@@ -450,6 +450,14 @@ on from there on the next run. The same holds when a switch was cut or declined 
 where your domain leads: it starts and stops nothing until it knows. A whole copy is taken out of the
 cloud's database only once the old app runs and answers again.
 
+**Workers and scheduled commands never run on both sides**, also when OpsCrew copies no database: both
+sides may use one that you host elsewhere, and a command that runs twice sends its emails twice. The
+cloud's start only once the old app is stopped, also when a way back is undone. If OpsCrew can't stop
+the old app then, your app serves from the cloud without them, and the message says so.
+`npx opscrew retarget` stops the old app and starts them. If the old server is gone for good, it asks
+you to type that the app there is off. On the way back it is the same: if OpsCrew can't stop the app
+in the cloud, it doesn't start an old app that has workers or scheduled commands.
+
 A server that comes back, a push or a person can start an app that OpsCrew stopped. So OpsCrew stops
 it again each time that matters: before it starts the other side, before the switch, and while it
 waits for your domain to lead back. An app that ran again may have written something that the other
@@ -573,7 +581,7 @@ Cloud goes on billing the bucket.
    app answers there at your domain and the one at the cloud is stopped, its workers and cron jobs start
    on the server. Not earlier: `--abort` before the switch would lose what they did. Nothing does
    their work from the start of the window until then, and a scheduled run that falls in that time isn't
-   made up for.
+   made up for. If OpsCrew can't stop the app at the cloud, they wait, and the message says so.
 
 **The copies** go from the cloud straight to the server over HTTPS, at addresses that work for a few
 hours at most. The server keeps those addresses only in memory, never on its disk, and OpsCrew deletes

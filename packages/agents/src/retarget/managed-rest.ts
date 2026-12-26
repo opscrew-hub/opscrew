@@ -170,7 +170,7 @@ export function asPlanned(
 }
 
 /** Starts what OpsCrew stopped there, as it was: the web process, or what runs beside it. */
-export async function startThere(side: CloudSide, part: "web" | "beside"): Promise<void> {
+async function startThere(side: CloudSide, part: "web" | "beside"): Promise<void> {
   const { stopped = {} } = await readMoveRecord(side);
   const { web, ...beside } = stopped;
   const workers = asPlanned(side.plan, beside.workers ?? {});
@@ -192,6 +192,15 @@ export async function startThere(side: CloudSide, part: "web" | "beside"): Promi
     await connector.startApp?.({ ...app, stopped: starts });
   });
   await noteMove(side, { stopped: part === "web" ? beside : web === undefined ? {} : { web } });
+}
+
+/** Starts the web process alone: `managed-turn.ts` says when the workers and jobs start. */
+export const startWeb = (side: CloudSide): Promise<void> => startThere(side, "web");
+
+/** Whether OpsCrew stopped the workers and jobs there, and hasn't started them since. */
+export async function besideHalted(side: CloudSide): Promise<boolean> {
+  const { stopped } = await readMoveRecord(side);
+  return (stopped?.workers ?? stopped?.jobs) !== undefined;
 }
 
 /** `error` for a sentence: no secret, no address and no full stop. */
@@ -334,6 +343,7 @@ export function cloudSides(side: CloudSide): TurnSides & { closed(): boolean } {
   let closed = false;
   return {
     data: movedDatabase(base.plan) !== undefined,
+    beside: enabledBeside(side.plan).length > 0,
     /** Whether the old app was closed for maintenance when it was started. */
     closed: () => closed,
     read,
@@ -373,10 +383,13 @@ export function cloudSides(side: CloudSide): TurnSides & { closed(): boolean } {
       const { abort: _mark, ...rest } = moveOf(base);
       const switched = (await read()).visitors === "to";
       await saveMove(base, { ...rest, step: switched ? "switched" : "migrated" });
-      await startThere(side, "web");
-      // Before the switch they wait for it, as in a move that nothing cut.
-      if (switched) await startThere(side, "beside");
+      await startWeb(side);
     },
+    runs: async () =>
+      moveOf(base).oldAppStoppedAt === undefined &&
+      (await oldStarts(base).catch(() => undefined))?.web === true,
+    waits: () => besideHalted(side),
+    startBeside: () => startThere(side, "beside"),
     answers: async () => closed || oldAnswers(base),
     loaded: async () => {
       const db = await cloudDatabaseOf(side);
@@ -413,21 +426,31 @@ export interface SideTexts {
   readonly off: string;
   /** The minutes that the app at the old side has to answer. */
   readonly minutes: number;
+  /** Whether the app has a database, as in {@link TurnSides.data}. */
+  readonly data: boolean;
+  /** The workers and scheduled jobs that run at the new side, by name. */
+  readonly beside: readonly string[];
+  readonly waits: TurnSides["waits"];
 }
 
 /** What to do where a cloud doesn't answer. */
 export const reachCloud = (cloud: string): string =>
   `Check your sign-in to ${cloud} and that this computer reaches it`;
 
-function sideTexts({ base, cloud }: Pick<CloudSide, "base" | "cloud">): SideTexts {
+function sideTexts(side: CloudSide): SideTexts {
+  const { base, cloud, plan } = side;
+  const data = movedDatabase(base.plan) !== undefined;
   const from = sideWords(moveOf(base).from.target, "old");
   return {
     base,
     from,
     to: cloud,
     reach: { from: `Bring ${from} back`, to: reachCloud(cloud) },
-    off: "Confirm only once that server is off for good, or the app is stopped there. If the server comes back, the app there may start by itself and work on its old data: stop it at once.",
+    off: `Confirm only once that server is off for good, or the app is stopped there. If the server comes back, the app there may start by itself${data ? " and work on its old data" : ""}: stop it at once.`,
     minutes: 3,
+    data,
+    beside: enabledBeside(plan),
+    waits: () => besideHalted(side),
   };
 }
 
@@ -458,14 +481,20 @@ export async function confirmOnce(
 
 /** Only the user can know that the old app is off, or say that what one side alone has may go. */
 async function confirmLoss(
-  { base, from: words, to: cloud, reach, off }: SideTexts,
+  texts: SideTexts,
   { gone, lost }: { gone?: unknown; lost: TurnSide | undefined },
   /** After the switch, with the app at the new side running: it does so whatever they say. */
   serves: boolean,
 ): Promise<void> {
+  const { base, beside, data, from: words, to: cloud, off } = texts;
   const { deps } = base;
   const app = base.plan.app.name;
   const say = await sayer(base);
+  const both = data
+    ? ` What it wrote since its data was copied, if it did, isn't on ${cloud}.`
+    : beside.length > 0
+      ? " Its workers and scheduled commands would then run on both sides."
+      : "";
   const [kept, left] = lost === "to" ? [words, cloud] : [cloud, words];
   const questions = [
     ...(gone === undefined
@@ -476,7 +505,7 @@ async function confirmLoss(
             refused: `the app on ${words} is off`,
             title: `Run ${app} on ${cloud}, without the app on ${words}`,
             lines: [
-              `OpsCrew can't check that the app on ${words} is stopped: ${say(gone)}. It may run there. What it wrote since its data was copied, if it did, isn't on ${cloud}.`,
+              `OpsCrew can't check that the app on ${words} is stopped: ${say(gone)}. It may run there.${both}`,
             ],
             ask: off,
             audit: "old app off, confirmed by the user",
@@ -500,7 +529,8 @@ async function confirmLoss(
         ]),
   ];
   const again = `run \`${base.command}\` again`;
-  const still = serves && lost !== "to" ? ` The app still runs on ${cloud}.` : "";
+  const without = (await texts.waits()) ? `, without ${listText(beside)}` : "";
+  const still = serves && lost !== "to" ? ` The app still runs on ${cloud}${without}.` : "";
   const back =
     still === "" || base.command === ABORT_COMMAND
       ? ""
@@ -579,8 +609,8 @@ export async function sayNotBack(
   brought: NotBrought,
   { halted, before = "" }: { halted: boolean; before?: string },
 ): Promise<OpsCrewError> {
-  const { base, from, to: cloud, reach, minutes } = texts;
-  const { at, error, again } = brought;
+  const { base, from, to: cloud, reach, minutes, beside } = texts;
+  const { at, error, again, waits } = brought;
   const say = await sayer(base);
   const text = (one: unknown) =>
     one instanceof TurnRefused
@@ -603,10 +633,17 @@ export async function sayNotBack(
       cause: error,
     });
   const silent =
-    error instanceof TurnRefused && (error.why === "not-stopped" || error.why === "not-emptied")
+    error instanceof TurnRefused && ["not-stopped", "not-emptied", "beside"].includes(error.why)
       ? `${reach.to}, then run \`${base.command}\` again.`
       : undefined;
   if (at === "to") {
+    const names = listText(beside);
+    const off =
+      waits === undefined
+        ? ""
+        : asOpsCrewError(waits).code === "APPROVAL_REFUSED"
+          ? ` OpsCrew left ${names} stopped there, since it couldn't make sure that the app on ${from} is stopped. \`${RUN_COMMAND}\` does that, then starts them.`
+          : ` OpsCrew couldn't start ${names} there (${say(waits)}): \`${RUN_COMMAND}\` tries again.`;
     const back =
       code === "APPROVAL_REFUSED"
         ? `Run \`${ABORT_COMMAND}\` again to go back, or \`${FINISH_COMMAND}\` to keep the app there.`
@@ -620,11 +657,11 @@ export async function sayNotBack(
           : goneHint(texts));
     if (!gone || halted) {
       const its = data ? ", with its data" : "";
-      return fail(`The app runs on ${cloud} again${its}. Nothing was deleted.`, next);
+      return fail(`The app runs on ${cloud} again${its}. Nothing was deleted.${off}`, next);
     }
     return fail(
       visitors === "to"
-        ? `Nothing was changed; the app stays on ${cloud}.`
+        ? `Nothing was changed; the app stays on ${cloud}.${off}`
         : `Nothing was changed: the app runs on ${cloud} with its data, and your visitors aren't sent there yet.`,
       next,
     );
@@ -676,9 +713,12 @@ export async function bringOldBack(side: CloudSide, before = ""): Promise<void> 
   await clearLeft(side);
 }
 
-/** Starts the app at the cloud again when a way back that was cut had stopped it. */
+/**
+ * Starts the app at the cloud again when a way back that was cut had stopped it. Its workers and jobs
+ * follow once it answers there, in `requireServed`.
+ */
 export async function resumeCloud(side: CloudSide): Promise<void> {
-  if (await isHalted(side)) await runTo(cloudSides(side));
+  if (await isHalted(side)) await runTo(cloudSides(side), { later: true });
 }
 
 /**

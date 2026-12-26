@@ -19,7 +19,6 @@ import {
   isHalted,
   leftStopped,
   notBack,
-  releaseBeside,
   resumeServer,
 } from "./managed-back-turn";
 import {
@@ -30,7 +29,7 @@ import {
   visitorsAt,
 } from "./managed-back-where";
 import { MOVE_RUNS } from "./managed-copy";
-import { enabledBeside, reachCloud } from "./managed-rest";
+import { enabledBeside } from "./managed-rest";
 import { type CloudRunOptions, noteMove, readMoveRecord } from "./managed-side";
 import { bringBack, emptyCopy, isWhole, keepTo, readyToSwitch, takeCopy } from "./managed-turn";
 import { auditMove, auditStep, moveOf, newServer, saveMove } from "./session";
@@ -513,43 +512,22 @@ export async function requireServed(move: BackMove): Promise<string> {
   // A way back that was undone halfway left it stopped.
   await resumeServer(move);
   const sides = backSides(move);
-  const beside = (await readMoveRecord(move)).waiting === true;
-  let asked = false;
+  const beside = await sides.waits();
   let kept = false;
   const site = await settleSwitch(
     base,
     ({ problem, hint }) =>
       new OpsCrewError(
         "COMMAND_FAILED",
-        `The switch to ${newWords(move)} is recorded, but it does not serve the app yet: ${problem}. The app's side on ${cloud} is kept.${beside ? ` Until it is, OpsCrew doesn't start ${listText(enabledBeside(base.plan))} there.` : ""}`,
+        `The switch to ${newWords(move)} is recorded, but it does not serve the app yet: ${problem}. The app's side on ${cloud} is kept.${beside ? ` Until it does, OpsCrew doesn't start ${listText(enabledBeside(base.plan))} there.` : ""}`,
         { hint: `${hint} \`${ABORT_COMMAND}\` goes back.${lostByAbort(move)}` },
       ),
     async () => {
-      asked = true;
       await keepTo(sides);
       kept = true;
     },
   );
-  // It said so where the app there couldn't be stopped.
-  if (asked && !kept && !beside) return site;
-  try {
-    if (!kept) await keepTo(sides);
-  } catch (error) {
-    if (sides.data) throw error;
-    const clean = await withoutAddresses(base);
-    const why = base.deps.redactor.redact(clean(errorText(error))).replace(/\.$/, "");
-    if (beside) {
-      throw new OpsCrewError(
-        "COMMAND_FAILED",
-        `OpsCrew couldn't stop the app on ${cloud} (${why}), so it didn't start ${listText(enabledBeside(base.plan))} on ${newWords(move)}: they would run twice.`,
-        { hint: `${reachCloud(cloud)}, then run \`${base.command}\` again.` },
-      );
-    }
-    base.deps.reporter.warn(
-      `OpsCrew couldn't stop the app on ${cloud} (${why}). It keeps running until \`${FINISH_COMMAND}\` removes it.`,
-    );
-  }
-  await releaseBeside(move);
+  if (!kept) await keepTo(sides);
   return site;
 }
 

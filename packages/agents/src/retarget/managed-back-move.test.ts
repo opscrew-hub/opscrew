@@ -587,11 +587,17 @@ describe.skipIf(!findExecutable("git"))("workers and scheduled jobs on the way b
   it("wait without data to copy too, until the app at the cloud is stopped", async () => {
     const h = await ready({ beside: true, postgres: false });
     h.fail.stop = true;
+    // Only the user could say that the app there is off, and they don't.
+    const { answer } = h.handler;
+    h.handler.answer = (request) =>
+      !request.title.includes(", without the app on AWS") && answer(request);
     const error = await caught(run(h));
     expect(h.host().app).toBe(true);
     expect(beside(h)).toEqual({ server: false, cloud: true });
-    expect(error.message).toContain("so it didn't start mailer and cron on");
+    expect(error.message).toContain("didn't confirm that the app on AWS is off");
+    expect(error.message).toMatch(/still runs on .*, without mailer and cron\./);
     h.fail.stop = undefined;
+    h.handler.answer = answer;
     expect(await run(h)).toMatchObject({ step: "switched", done: true });
     expect(beside(h)).toEqual({ server: true, cloud: false });
     expect(h.clashes).toEqual([]);
@@ -636,8 +642,9 @@ describe.skipIf(!findExecutable("git"))("workers and scheduled jobs on the way b
       const h = await ready({ beside: true, ...(postgres === undefined ? {} : { postgres }) });
       expect(await run(h)).toMatchObject({ step: "switched", done: true });
       h.app.deployed = false;
-      await caught(abort(h));
+      expect((await caught(abort(h))).message).toContain("The app runs on ");
       expect(h.host().app).toBe(true);
+      expect(beside(h)).toEqual({ server: true, cloud: false });
       expect(h.clashes).toEqual([]);
       h.app.deployed = true;
       expect(await run(h)).toMatchObject({ step: "switched", done: true });
@@ -645,4 +652,24 @@ describe.skipIf(!findExecutable("git"))("workers and scheduled jobs on the way b
       expect(h.clashes).toEqual([]);
     },
   );
+
+  it("wait after an undone --abort while nobody can say that the cloud's app is stopped", async () => {
+    const h = await ready({ beside: true, postgres: false });
+    expect(await run(h)).toMatchObject({ step: "switched", done: true });
+    h.app.deployed = false;
+    h.fail.stop = true;
+    const { answer } = h.handler;
+    h.handler.answer = (request) =>
+      !request.title.includes(", without the app on AWS") && answer(request);
+    const { message } = await caught(abort(h));
+    expect(message).toMatch(
+      /The app runs on .* again\..* OpsCrew left mailer and cron stopped there/,
+    );
+    expect([h.host().app, h.host().beside]).toEqual([true, false]);
+    Object.assign(h.fail, { stop: undefined });
+    h.app.deployed = true;
+    h.handler.answer = answer;
+    expect(await run(h)).toMatchObject({ step: "switched", done: true });
+    expect(beside(h)).toEqual({ server: true, cloud: false });
+  });
 });

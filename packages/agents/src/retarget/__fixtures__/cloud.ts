@@ -273,7 +273,15 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
     dead: false,
     seen: [] as string[],
   };
-  /** Each change after which the app worked on the copied data at both sides. */
+  /** Whether the old app's workers and jobs run: they stop and start with a command of their own. */
+  const oldBeside = { run: Object.keys(workers).length + scheduled.length > 0 };
+  /** The same at the cloud, from the app's first deploy there on: until then a placeholder runs. */
+  const cloudBeside = () =>
+    app.deployed && Object.values({ ...runs.workers, ...runs.jobs }).some((count) => count > 0);
+  /**
+   * Each change after which the app worked on the copied data at both sides, or a side's workers or
+   * jobs ran beside the other side's.
+   */
   const clashes: string[] = [];
   /** Whether it does now; a move away from the cloud says it of its own server. */
   const both = {
@@ -294,6 +302,7 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
     if (mine && !kill.after) die();
     const result = await run();
     if (both.work()) clashes.push(name);
+    if (oldBeside.run && cloudBeside()) clashes.push(`${name}: the workers and jobs of both run`);
     if (mine) die();
     return result;
   };
@@ -483,10 +492,18 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
   h.hosts.run = async (ip, command) => {
     alive();
     const what = /docker compose (stop|up -d)\b.*$/.exec(command)?.[0];
-    if (fail.server !== undefined && what?.startsWith(fail.server)) {
+    if (what === undefined) return onHost(ip, command);
+    if (fail.server !== undefined && what.startsWith(fail.server)) {
       throw new Error("the server doesn't answer");
     }
-    return what === undefined ? onHost(ip, command) : effect(what, () => onHost(ip, command));
+    return effect(what, async () => {
+      const result = await onHost(ip, command);
+      const beside = [...Object.values(workers), ...(scheduled.length > 0 ? ["cron"] : [])];
+      if (result.exitCode === 0 && beside.some((name) => what.split(" ").includes(name ?? ""))) {
+        oldBeside.run = what.includes(" up -d");
+      }
+      return result;
+    });
   };
 
   // The old server's Docker also runs the program that sends the dump.
@@ -756,6 +773,7 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
     jobs,
     kill,
     lost,
+    oldBeside,
     runs,
     stops,
     probes,

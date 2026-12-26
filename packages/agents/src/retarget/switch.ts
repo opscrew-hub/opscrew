@@ -844,8 +844,11 @@ function logsHint(session: MoveSession): string {
 export async function settleSwitch(
   session: MoveSession,
   refuse: (unsettled: Unsettled) => OpsCrewError,
-  /** Stops the app on the old side, which for a managed cloud is no {@link moveSide}. */
-  stopOld: () => Promise<void> = () => moveSide(session, "old").stopApp(session),
+  /**
+   * Stops the app on the old side, which for a managed cloud is no {@link moveSide}. It has asked
+   * the user where it can't: so its failure ends the command.
+   */
+  stopOld?: () => Promise<void>,
 ): Promise<string> {
   const { deps, plan } = session;
   const move = moveOf(session);
@@ -932,7 +935,7 @@ export async function settleSwitch(
   ) {
     deps.reporter.step(`Stopping the app on ${old} (traffic goes to the new side)`);
     try {
-      await stopOld();
+      await (stopOld?.() ?? moveSide(session, "old").stopApp(session));
       await saveMove(session, {
         ...moveOf(session),
         oldAppStoppedAt: deps.clock.now().toISOString(),
@@ -944,6 +947,7 @@ export async function settleSwitch(
         decision: "approved",
       });
     } catch (error) {
+      if (stopOld !== undefined) throw error;
       deps.reporter.warn(
         `OpsCrew could not stop the app on ${old}: ${reasonOf(error)}. It keeps running until \`${FINISH_COMMAND}\` removes it.`,
       );

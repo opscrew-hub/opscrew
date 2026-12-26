@@ -40,6 +40,7 @@ import {
 } from "./managed-copy";
 import { awaitApp } from "./managed-probe";
 import {
+  besideHalted,
   bringOldBack,
   clearLeft,
   cloudSides,
@@ -48,7 +49,7 @@ import {
   isHalted,
   notBack,
   resumeCloud,
-  startThere,
+  startWeb,
   stopBeside,
 } from "./managed-rest";
 import {
@@ -476,11 +477,10 @@ async function deployThere(move: CloudMove, still: string): Promise<void> {
 }
 
 /**
- * Starts the workers and jobs there. Where the deploys so far left them out, one more gives them the
- * app: until then they run a sample that does nothing.
+ * Gives the workers and jobs there the app where the deploys so far left them out, with one more:
+ * until then they run a sample that does nothing.
  */
-async function startBeside(move: CloudMove, still: string): Promise<void> {
-  await startThere(move, "beside");
+async function deployBeside(move: CloudMove, still: string): Promise<void> {
   if ((await readMoveRecord(move)).undeployed !== true) return;
   await deployThere(move, still);
   await noteMove(move, { undeployed: false });
@@ -659,7 +659,7 @@ async function releaseThere(move: CloudMove): Promise<void> {
   const sides = cloudSides(move);
   await sides.note({ to: "may-run" });
   // An earlier window that failed stopped it.
-  await startThere(move, "web");
+  await startWeb(move);
   // With the deploys on again: this one runs the release command on the copied data, then starts the
   // app there on it.
   await deployThere(move, "Nothing was switched.");
@@ -972,11 +972,9 @@ export async function requireServed(move: CloudMove): Promise<OrStop<string>> {
   // A way back that was undone halfway left it stopped.
   await resumeCloud(move);
   const names = listText(enabledBeside(plan));
-  const { stopped } = await readMoveRecord(move);
-  const waiting =
-    (stopped?.workers ?? stopped?.jobs) === undefined
-      ? ""
-      : ` Until it is, OpsCrew doesn't start ${names} there.`;
+  const waiting = (await besideHalted(move))
+    ? ` Until it is, OpsCrew doesn't start ${names} there.`
+    : "";
   const refuse = (problem: string, hint: string) =>
     new OpsCrewError(
       "COMMAND_FAILED",
@@ -1040,20 +1038,9 @@ export async function requireServed(move: CloudMove): Promise<OrStop<string>> {
       `Look at the app's logs on ${cloud}.`,
     );
   }
-  const sides = cloudSides(move);
-  try {
-    await keepTo(sides);
-  } catch (error) {
-    if (sides.data) throw error;
-    const clean = await withoutAddresses(base);
-    const reason = deps.redactor.redact(clean(errorText(error)));
-    throw refuse(
-      `the app on ${oldWords(move)} still runs beside it (${reason})`,
-      "Check that server.",
-    );
-  }
-  // Only now: what they do can't be lost without a word any more, and the old ones are stopped.
-  await startBeside(move, `The app runs on ${cloud}, and ${names} may not yet.`);
+  // The workers and jobs start here: only now what they do can't be lost without a word any more.
+  await keepTo(cloudSides(move));
+  await deployBeside(move, `The app runs on ${cloud}, and ${names} may not yet.`);
   return { value: site };
 }
 

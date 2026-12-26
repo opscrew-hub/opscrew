@@ -92,8 +92,11 @@ function sideTexts(side: BackSide): SideTexts {
     from: cloud,
     to,
     reach: { from: reachCloud(cloud), to: `Check that ${to} is on and answers` },
-    off: `Confirm only once the app is stopped or deleted in ${cloud}'s console. If it starts there again, it works on its old data: stop it at once.`,
+    off: `Confirm only once the app is stopped or deleted in ${cloud}'s console. If it starts there again${copiesData(base.plan) ? ", it works on its old data" : ""}: stop it at once.`,
     minutes: ANSWER_MINUTES,
+    data: copiesData(base.plan),
+    beside: enabledBeside(base.plan),
+    waits: () => besideWaits(side),
   };
 }
 
@@ -134,9 +137,12 @@ export async function holdBeside(side: BackSide): Promise<void> {
   });
 }
 
-/** Starts the workers and cron on the server: after the switch, with the app at the cloud stopped. */
-export async function releaseBeside(side: BackSide): Promise<void> {
-  if ((await readMoveRecord(side)).waiting !== true) return;
+/** Whether the workers and cron on the server wait until {@link releaseBeside}. */
+const besideWaits = async (side: BackSide): Promise<boolean> =>
+  (await readMoveRecord(side)).waiting === true;
+
+/** Starts the workers and cron on the server: `managed-turn.ts` says when. */
+async function releaseBeside(side: BackSide): Promise<void> {
   const { base } = side;
   const words = newWords(side);
   base.deps.reporter.step(`Starting ${listText(enabledBeside(base.plan))} on ${words}`);
@@ -163,6 +169,7 @@ export function backSides(side: BackSide): TurnSides {
   };
   return {
     data: copiesData(base.plan),
+    beside: enabledBeside(base.plan).length > 0,
     read,
     note: async (change) => {
       if (change.from === "stopped") await markStopped(base);
@@ -176,6 +183,7 @@ export function backSides(side: BackSide): TurnSides {
         return stopping(side, "from", "stop app", side.cloud, () => stopOld(side));
       }
       await noteMove(side, { halted: true });
+      if (!run.stopped.has("to")) await holdBeside(side);
       return stopping(side, "to", "stop app", words, async () => {
         const ran = await stopOnServer(side, "new");
         // From here on a deploy there doesn't start it either.
@@ -193,13 +201,16 @@ export function backSides(side: BackSide): TurnSides {
       const { abort: _mark, ...rest } = moveOf(base);
       const step = (await read()).visitors === "to" ? "switched" : "migrated";
       await saveMove(base, { ...rest, step });
-      const { waiting: webOnly = false } = await readMoveRecord(side);
       deps.reporter.step(`Starting the app on ${words}`);
-      await audited(base, "start app", words, () => fresh().startApp(base, { webOnly }));
+      await audited(base, "start app", words, () => fresh().startApp(base, { webOnly: true }));
       await waitHealthy(base, fresh());
       await fresh().markMove?.(base, undefined);
       await noteMove(side, { halted: false });
     },
+    runs: async () =>
+      moveOf(base).oldAppStoppedAt === undefined && (await answersAtCloud(side).catch(() => false)),
+    waits: () => besideWaits(side),
+    startBeside: () => releaseBeside(side),
     answers: async () => {
       deps.reporter.step(`Checking the app on ${side.cloud} (up to ${ANSWER_MINUTES} minutes)`);
       return waitAtCloud(side);
@@ -234,9 +245,12 @@ export const notBack = (
 export const isHalted = async (side: BackSide): Promise<boolean> =>
   (await readMoveRecord(side)).halted === true;
 
-/** Starts the app on the server again when a way back that was cut had stopped it. */
+/**
+ * Starts the app on the server again when a way back that was cut had stopped it. Its workers and cron
+ * follow once it answers there, in `requireServed`.
+ */
 export async function resumeServer(side: BackSide): Promise<void> {
-  if (await isHalted(side)) await runTo(backSides(side));
+  if (await isHalted(side)) await runTo(backSides(side), { later: true });
 }
 
 /** Whether the app at the cloud was stopped, or may have died since with a whole copy left. */

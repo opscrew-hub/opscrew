@@ -1070,9 +1070,8 @@ function opOf(command: string): string {
   if (/docker compose exec -T (caddy|nginx|openlitespeed) /.test(command)) return "reload edge";
   // The app's stateful services, which a move's window stops (with time to stop cleanly) and starts.
   // The services start waiting until they run; the workers and cron start with the app.
-  const services = /docker compose (stop -t \d+|up -d(?: --wait| --no-deps)?) ([a-z0-9 -]+)$/.exec(
-    command,
-  );
+  const services =
+    /docker compose (stop(?: -t \d+)?|up -d(?: --wait| --no-deps)?) ([a-z0-9 -]+)$/.exec(command);
   if (services) return `${services[1]?.startsWith("up") ? "start" : "stop"} ${services[2]}`;
   // The app's web container by its name on its isolated `<app>_internal` network.
   if (
