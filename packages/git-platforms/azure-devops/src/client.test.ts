@@ -448,6 +448,23 @@ describe("secrets in the variable group", () => {
     }
   });
 
+  it("read back a plain variable of the group, and not a secret one", async () => {
+    const { api, client } = setup();
+    expect(await client.readVariable(remote, "OPSCREW_AGENT_URL", ENV)).toBeUndefined();
+    await client.setSecret(remote, "OPSCREW_HOST", "203.0.113.7", ENV);
+    const group = api.state.groups[0];
+    if (group === undefined) throw new Error("expected OpsCrew's group");
+    group.variables = {
+      ...group.variables,
+      OPSCREW_AGENT_URL: { value: "wss://a.example.com" },
+    };
+    expect(await client.readVariable(remote, "OPSCREW_AGENT_URL", ENV)).toBe("wss://a.example.com");
+    expect(await client.readVariable(remote, "MISSING", ENV)).toBeUndefined();
+    const error = await caught(client.readVariable(remote, "OPSCREW_HOST", ENV));
+    expect(error.code).toBe("PHASE_PRECONDITION");
+    expect(error.message).toContain("marked secret");
+  });
+
   it("never change an opscrew- group without OpsCrew's marker", async () => {
     const { api, client } = setup();
     api.state.groups.push({

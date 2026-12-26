@@ -25,6 +25,14 @@ import { hasSupportingServices } from "../runtime/linuxgsm";
 import { shellQuote } from "../runtime/services";
 import { runtimeDir } from "../runtime-dir";
 import { tunnelMode } from "../tunnel";
+import {
+  agentConnectionLines,
+  agentUploadLines,
+  agentVariables,
+  RUN_ID_VARIABLE,
+  withRunId,
+} from "./agent";
+import { agentHost } from "./agent-hosts";
 import { composeTakeOver } from "./crypt-unlock";
 import { COMMIT_LABEL, pipelineDeployedLines, sayNotDeployed, saysDeployed } from "./deployed-line";
 import {
@@ -239,9 +247,41 @@ function gameAgentLines(
   return { check: [], write: write({ url: value(url), token: value(token) }) };
 }
 
-function runtimeUploadPaths(plan: DeployPlan, includeAdditions: boolean): string[] {
+/**
+ * OpsCrew's agent for the dashboard (#667): `agent.env`, the deploy user's ids and the progress, as
+ * GitHub's upload writes them ({@link agentUploadLines}), from the host's own variables, each a
+ * variable or a file as for a game's agent. Where one variable holds both, `check` reads it and
+ * refuses another form before anything reaches the server. `guard` refuses a run id that isn't one
+ * before the start script's shell gets it.
+ */
+function serverAgentLines(
+  plan: DeployPlan,
+  dir: string,
+  on: (cmd: string) => string,
+): { check: string[]; guard: string[]; write: string[] } {
+  const { runId } = agentHost(plan);
+  const [url = "", token] = agentVariables(plan);
+  const value = (name: string) => `$( (${readVar(name)}) | tr -d '\\r\\n')`;
+  const read =
+    token === undefined
+      ? { url: "$_dashboard_url", token: "$_dashboard_token" }
+      : { url: value(url), token: value(token) };
+  return {
+    check: token === undefined ? agentConnectionLines(url) : [],
+    guard: [`safe_word ${runId} "\${${runId}:-}"`],
+    write: agentUploadLines(dir, on, plan, { ...read, run: `$${runId}` }).map((line) =>
+      line.trim(),
+    ),
+  };
+}
+
+function runtimeUploadPaths(
+  plan: DeployPlan,
+  includeAdditions: boolean,
+  serverAgent: RuntimeContext["serverAgent"],
+): string[] {
   const dir = runtimeDir(plan);
-  const top = renderRuntimeFiles(plan).map(
+  const top = renderRuntimeFiles(plan, { serverAgent }).map(
     (file) => `${dir}/${file.path.slice(dir.length + 1).split("/")[0]}`,
   );
   return [
@@ -448,10 +488,17 @@ export function serverSteps(
     deployedLine: saysDeployed(plan),
     noRollbackStep: true,
     gameAgent: ctx.gameAgent,
-  }).join("\n");
+    serverAgent: ctx.serverAgent,
+  });
+  const dashboard = ctx.serverAgent === "on";
+  const startText = [
+    // The controllers on the server run the kept script with no pipeline's id.
+    ...(dashboard ? [`: "\${${RUN_ID_VARIABLE}:=0}"`] : []),
+    ...startScript,
+  ].join("\n");
   const targetDir = appDir(plan);
   const targetDockerConfig = dockerConfig(plan);
-  const uploadPaths = runtimeUploadPaths(plan, edgeFiles.additions);
+  const uploadPaths = runtimeUploadPaths(plan, edgeFiles.additions, ctx.serverAgent);
   const envFiles = pipelineEnvFiles(plan);
 
   // Spaced: `$((` would start an arithmetic expansion where a command substitution holds it.
@@ -464,10 +511,14 @@ export function serverSteps(
       `(${readVar(variable)}) | ${onTarget(`umask 077 && cat > ${targetDir}/${file}`)}`,
   );
   const agent = gameAgentLines(plan, targetDir, onTarget);
+  const serverAgent = dashboard
+    ? serverAgentLines(plan, targetDir, onTarget)
+    : { check: [], guard: [], write: [] };
   const originTlsLines = edgeFiles.originTls ? originTlsWriteLines(plan, onTarget) : [];
   const basicAuthLines = edgeFiles.basicAuth ? basicAuthWriteLines(plan, onTarget) : [];
   const savePreviousLine = onTarget(
-    `cd ${targetDir} && rm -f .env.previous && if [ -f .env ]; then cp .env .env.previous; fi`,
+    // The agent's ids are in `.env` before the first deploy's image: no previous version then.
+    `cd ${targetDir} && rm -f .env.previous && if ${dashboard ? 'grep -qs "^APP_IMAGE=" .env' : "[ -f .env ]"}; then cp .env .env.previous; fi`,
   );
   /** `$RUNNING_IMAGE`: the image the server runs now (empty before the first deploy). */
   const runningImageLine = `RUNNING_IMAGE="$( ${onTarget(`cat ${targetDir}/.env 2> /dev/null || true`)} | sed -n 's/^APP_IMAGE=//p')"`;
@@ -497,13 +548,14 @@ export function serverSteps(
     ].join("\n"),
   ];
   const saveStartCmd = `umask 077 && mkdir -p ${targetDir}/${CONTROLLERS_DIR} && cat > ${targetDir}/${KEPT_START_SCRIPT}.new && chmod 700 ${targetDir}/${KEPT_START_SCRIPT}.new && mv -f ${targetDir}/${KEPT_START_SCRIPT}.new ${targetDir}/${KEPT_START_SCRIPT}`;
+  const startShell = `${dashboard ? `${withRunId(agentHost(plan).runId)} ` : ""}sh`;
   const switchLine = (args: string) =>
     [
       'START_SCRIPT_TMP="$(umask 077 && mktemp)"',
-      `cat <<'OPSCREW_SWITCH_EOF' > "$START_SCRIPT_TMP"\n#!/bin/sh\n${startScript}\nOPSCREW_SWITCH_EOF`,
+      `cat <<'OPSCREW_SWITCH_EOF' > "$START_SCRIPT_TMP"\n#!/bin/sh\n${startText}\nOPSCREW_SWITCH_EOF`,
       onServer
-        ? `sh -s -- ${args} < "$START_SCRIPT_TMP"`
-        : `ssh $SSH_OPTS "deploy@$DEPLOY_HOST" sh -s -- ${args} < "$START_SCRIPT_TMP"`,
+        ? `${startShell} -s -- ${args} < "$START_SCRIPT_TMP"`
+        : `ssh $SSH_OPTS "deploy@$DEPLOY_HOST" ${startShell} -s -- ${args} < "$START_SCRIPT_TMP"`,
       `${onTarget(saveStartCmd)} < "$START_SCRIPT_TMP" || echo "Warning: The deploy succeeded, but OpsCrew could not save the kept start script (${KEPT_START_SCRIPT}) on the server. The next deploy will try again." >&2`,
     ].join("\n");
   const upload = onServer
@@ -532,7 +584,7 @@ export function serverSteps(
   return {
     originTls: edgeFiles.originTls,
     checkLinuxGsm: (before = []) => {
-      const supporting = hasSupportingServices(plan);
+      const supporting = hasSupportingServices(plan) || dashboard;
       const sh = onServer ? "sh" : 'ssh $SSH_OPTS "deploy@$DEPLOY_HOST" sh';
       // One entry: some platforms run each as a script of its own.
       const release = gameReleaseLines(plan, onTarget);
@@ -540,12 +592,20 @@ export function serverSteps(
       return [
         ...connect([...before, ...native.take]),
         ...(onServer ? [] : [HOST_GUARDS, 'safe_word DEPLOY_HOST "$DEPLOY_HOST"']),
-        ...(supporting ? [...pauseCheckLines, ...upload, ...envWriteLines] : []),
+        ...(supporting
+          ? [
+              ...serverAgent.check,
+              ...pauseCheckLines,
+              ...upload,
+              ...envWriteLines,
+              ...serverAgent.write,
+            ]
+          : []),
         ...(release.length > 0 ? [release.join("\n")] : []),
         ...native.deliver,
         [
           `${sh} -s <<'OPSCREW_NATIVE'`,
-          ...linuxGsmCheckScript(plan, supporting),
+          ...linuxGsmCheckScript(plan, supporting, { serverAgent: ctx.serverAgent }),
           "OPSCREW_NATIVE",
         ].join("\n"),
       ];
@@ -553,8 +613,10 @@ export function serverSteps(
     toServer: ({ before = [], guards, checks, pulled, args, report }) => [
       ...connect(before),
       ...agent.check,
+      ...serverAgent.check,
       ...releaseDbEnvCheckLines(plan),
       ...guards,
+      ...serverAgent.guard,
       ...checks,
       ...(/\brollback\b/.test(args) ? [] : pauseCheckLines),
       serverLogoutFunc,
@@ -564,6 +626,7 @@ export function serverSteps(
       ...upload,
       ...envWriteLines,
       ...agent.write,
+      ...serverAgent.write,
       ...originTlsLines,
       ...basicAuthLines,
       savePreviousLine,
