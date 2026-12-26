@@ -14,6 +14,7 @@ import {
   DeployPlanSchema,
   type DesignOption,
   type HealthCheck,
+  type ImageBuilder,
   isServerlessProvider,
   type MailServer,
   onOneServer,
@@ -309,12 +310,40 @@ function choosingSettings(facts: ProjectFacts, owner: Pick<Components, "services
   return names;
 }
 
-/** Port the app container listens on (static sites are served by Caddy on 8080). */
-export function appPortFor(facts: ProjectFacts): number {
-  const fallback = facts.languages.includes("python") ? 8000 : 3000;
+/** The port OpsCrew's PHP images serve on (and Railpack's, for a PHP app). */
+const PHP_IMAGE_PORT = 8080;
+
+/**
+ * Port the app container listens on (static sites are served by Caddy on 8080). Without one that
+ * detection found: 8080 for a WordPress site unless `builder` is the user's own Dockerfile, which
+ * is like any other app's there ({@link unknownPortWarning} says so), else the language's default.
+ */
+export function appPortFor(facts: ProjectFacts, builder?: ImageBuilder): number {
+  const phpImage =
+    builder !== "own-dockerfile" && facts.frameworks.some((f) => f.name === "wordpress");
+  const fallback = phpImage ? PHP_IMAGE_PORT : facts.languages.includes("python") ? 8000 : 3000;
   const port = facts.port ?? fallback;
   const stack = detectStack(facts);
   return stack === undefined ? port : containerPort(stack, port);
+}
+
+/**
+ * What design says when the image is built with the user's own Dockerfile and neither it, the code
+ * nor the declared file (`declared`) says which port the app listens on: the one it planned. Undefined
+ * once the port is known, plan.yaml has another one, or the app has no web process.
+ */
+export function unknownPortWarning(
+  facts: ProjectFacts,
+  app: { port?: number | undefined; build?: { builder: ImageBuilder } | undefined },
+  declared: number | undefined,
+): string | undefined {
+  const dockerfile = facts.docker.dockerfile;
+  if (facts.port !== undefined || declared !== undefined || dockerfile === undefined) {
+    return undefined;
+  }
+  if (app.build?.builder !== "own-dockerfile") return undefined;
+  if (app.port !== appPortFor(facts, "own-dockerfile")) return undefined;
+  return `OpsCrew couldn't tell which port the app listens on (${dockerfile} has no EXPOSE line with a number), so it planned port ${app.port}. If the app listens on another one, set app.port in opscrew/declared.yaml, then run opscrew design again.`;
 }
 
 /**
@@ -560,7 +589,10 @@ export function optionToPlan(option: DesignOption, input: OptionToPlanInput): De
       name,
       ...(key === undefined ? {} : { key }),
       ...(noWeb === undefined
-        ? { port: appPortFor(facts), healthPath: healthRouteFor(facts, input.signals).path }
+        ? {
+            port: appPortFor(facts, build?.builder),
+            healthPath: healthRouteFor(facts, input.signals).path,
+          }
         : { healthCheck: noWeb }),
       buildContext,
       ...(dockerfile !== undefined ? { dockerfile } : {}),

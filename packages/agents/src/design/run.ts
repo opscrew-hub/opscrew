@@ -349,7 +349,13 @@ import {
 } from "./php-runtime";
 import { designPlacement, onAppServer, type PlacementOptions } from "./placement";
 import { hasPlacement, type PlacementEdits, readPlanWithEdits } from "./placement-edits";
-import { noWebCheckOf, optionToPlan, refuseNoWebTarget, requireNoWebCron } from "./plan";
+import {
+  noWebCheckOf,
+  optionToPlan,
+  refuseNoWebTarget,
+  requireNoWebCron,
+  unknownPortWarning,
+} from "./plan";
 import {
   buildPortainerOption,
   componentsKeepData,
@@ -2895,6 +2901,8 @@ async function design(
     for (const line of notes.lines) reporter.info(say(line));
     for (const warning of notes.warnings) warn(warning);
   }
+  const portNote = unknownPortWarning(facts, plan.app, inputs.declared?.app?.port);
+  if (portNote !== undefined) warn(portNote);
   // A WordPress site behind Cloudflare's, Bunny.net's, Gcore's or Fastly's probe rule (T8313).
   const probes = wordpressProbeNote(
     facts,

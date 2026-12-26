@@ -29,7 +29,7 @@ import {
   readScanReport,
 } from "./code-changes";
 import { managedSymfonyEnv } from "./managed-php";
-import { appPortFor, detectedAppEnv } from "./plan";
+import { appPortFor, detectedAppEnv, unknownPortWarning } from "./plan";
 import { releaseCommandNote } from "./release";
 
 type AppEnv = DeployPlan["app"]["env"];
@@ -162,13 +162,24 @@ export async function withManagedApp(
   const running =
     earlier !== undefined && (await managedDeployed(deps.paths, earlier)) ? earlier : undefined;
 
+  const port =
+    running === undefined
+      ? appPortFor(facts, builder ?? "own-dockerfile")
+      : (facts.port ?? running.app.port);
+  const portNote = unknownPortWarning(
+    facts,
+    { port, build: { builder: builder ?? "own-dockerfile" } },
+    declared?.app?.port,
+  );
+  if (portNote !== undefined && running === undefined) warnings.push(portNote);
+
   const env = managedAppVariables(input);
   return {
     plan: {
       ...plan,
       app: {
         ...plan.app,
-        port: running === undefined ? appPortFor(facts) : (facts.port ?? running.app.port),
+        port,
         healthPath:
           facts.healthEndpoint ?? running?.app.healthPath ?? healthRouteFor(facts, signals).path,
         ...(dockerfile === undefined ? {} : { dockerfile }),

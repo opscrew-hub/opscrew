@@ -829,7 +829,7 @@ describe("app name and port", () => {
     const own = { ...makeFacts(), docker: { dockerfile: "Dockerfile" } };
     const app = { port: 3000, build: { builder: "own-dockerfile" as const } };
     expect(unknownPortWarning(own, app, undefined)).toBe(
-      "OpsCrew couldn't tell which port the app listens on (Dockerfile has no EXPOSE line), so it planned port 3000. If the app listens on another one, set app.port in opscrew/declared.yaml, then run opscrew design again.",
+      "OpsCrew couldn't tell which port the app listens on (Dockerfile has no EXPOSE line with a number), so it planned port 3000. If the app listens on another one, set app.port in opscrew/declared.yaml, then run opscrew design again.",
     );
     // Known: exposed, declared, set in plan.yaml, or OpsCrew's own image.
     expect(unknownPortWarning({ ...own, port: 3000 }, app, undefined)).toBeUndefined();
