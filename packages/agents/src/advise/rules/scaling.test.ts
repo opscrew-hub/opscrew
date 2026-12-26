@@ -351,7 +351,7 @@ describe("runAdvise reads architecture.json statelessIssues", () => {
       app: { ...plan.app, single: true },
       deploy: { ...plan.deploy, strategy: "recreate" },
     });
-    expect(webCopyBlockers(singlePlan)).toEqual([
+    expect(webCopyBlockers(singlePlan, undefined)).toEqual([
       expect.stringContaining("The app's web process must never run twice (app.single)"),
     ]);
     const hot = server(
