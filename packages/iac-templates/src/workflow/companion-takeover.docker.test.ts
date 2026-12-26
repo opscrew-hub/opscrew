@@ -231,24 +231,34 @@ describe.skipIf(reason !== undefined)(
       expect(id("db")).toBe(db);
 
       // The plan calls it pg now, so a restore's stop didn't reach it: nothing empties its folder.
-      const restore = spawnSync("sh", ["-s"], {
-        cwd: dir(),
-        env: { ...process.env, OPSCREW_APPS_DIR: `${root}/apps` },
-        encoding: "utf8",
-        input: [
-          "cat > snapshot.sh <<'SCRIPT'",
-          ...snapshotScript(planFor([database("pg")])),
-          "SCRIPT",
-          SNAPSHOT_FUNCTIONS,
-          "mkdir -p .snapshots/copy/volumes",
-          'echo copy > ".snapshots/copy/$(part_file vol_pgdata)"',
-          "if part_restore vol_pgdata copy; then echo restored; fi",
-        ].join("\n"),
-      });
+      const snapshots = (...lines: string[]) =>
+        spawnSync("sh", ["-s"], {
+          cwd: dir(),
+          env: { ...process.env, OPSCREW_APPS_DIR: `${root}/apps` },
+          encoding: "utf8",
+          input: [
+            "cat > snapshot.sh <<'SCRIPT'",
+            ...snapshotScript(planFor([database("pg")])),
+            "SCRIPT",
+            SNAPSHOT_FUNCTIONS,
+            "if snapshot_alone vol_pgdata; then echo alone; fi",
+            ...lines,
+          ].join("\n"),
+        });
+      const restore = snapshots(
+        "mkdir -p .snapshots/copy/volumes",
+        'echo copy > ".snapshots/copy/$(part_file vol_pgdata)"',
+        `docker stop -t 1 ${APP}-app-1 > /dev/null`,
+        "if part_restore vol_pgdata copy; then echo restored; fi",
+        `docker start ${APP}-app-1 > /dev/null`,
+      );
       expect(`${restore.stdout}${restore.stderr}`).toContain(
         `The container ${APP}-db-1 still runs and writes to the folder`,
       );
-      expect(restore.stdout).not.toContain("restored");
+      expect(restore.stderr).toContain(
+        `The container ${APP}-db-1 writes to the folder of vol_pgdata, but it is no companion in opscrew/plan.yaml, so OpsCrew changed nothing`,
+      );
+      expect(restore.stdout).toBe("");
       expect(psql("db", "SELECT n FROM kept")).toBe("7");
 
       // 3. It starts, but the check from outside fails.
@@ -262,6 +272,7 @@ describe.skipIf(reason !== undefined)(
       const renamed = deploy(planFor([database("pg")]), "next");
       expect(renamed.status, renamed.output).toBe(0);
       expect(running("pgdata")).toEqual(["pg"]);
+      expect(snapshots().stdout).toBe("alone\n");
       const next = deploy(planFor([database("pg")], "pg"), "good");
       expect(next.status, next.output).toBe(0);
       expect(labelled("ps", "-a", "--format", "{{.Names}}").sort()).toEqual([

@@ -16,6 +16,7 @@ import { withBuild, withProcesses } from "./__fixtures__/plans";
 import { FAKE_DF, FAKE_FLOCK, fakeBin, shWorks, write } from "./__fixtures__/sh";
 import { snapshotScript } from "./snapshot-script";
 import { STOPPED_CONTAINERS, snapshotParts } from "./snapshots";
+import { switchCommands } from "./switch";
 
 const BASE = withProcesses(withBuild(testPlan(), "railpack", { language: "node", version: "22" }), {
   workers: [{ name: "worker", command: "node worker.js" }],
@@ -426,6 +427,23 @@ describe.skipIf(!shWorks())("snapshot.sh take with a stopped folder", { timeout:
     const taken = take({ KILLED: "c-indexer" });
     expect(taken.status, taken.output).toBe(0);
     expect(running()).toEqual(ALL);
+  });
+
+  it("looks for a container of another name on a folder before a restore or rollback stops the app (#621)", () => {
+    const restore = snapshotScript(PLAN).join("\n");
+    const alone = restore.indexOf("if ! snapshot_alone $_parts; then return 1; fi");
+    expect(alone).toBeGreaterThan(restore.indexOf('_parts="$(snapshot_parts "$_id")"'));
+    expect(alone).toBeLessThan(restore.indexOf("the app's requests wait, and the app stops"));
+    const rollback = switchCommands(
+      DeployPlanSchema.parse({ ...PLAN, deploy: { ...PLAN.deploy, snapshots: true } }),
+      [],
+    ).join("\n");
+    const before = rollback.indexOf("if ! snapshot_alone ");
+    expect(before).toBeGreaterThan(rollback.indexOf('! snapshot_complete "$target"'));
+    expect(before).toBeLessThan(rollback.indexOf("The rollback changes the database:"));
+    const none = { ...PLAN, companions: [] };
+    expect(snapshotScript(none).join("\n")).not.toContain("snapshot_alone");
+    expect(switchCommands(none, []).join("\n")).not.toContain("snapshot_alone");
   });
 
   it("stops nothing when --skip leaves the folder out", () => {

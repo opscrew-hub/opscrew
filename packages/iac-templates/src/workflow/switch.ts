@@ -158,6 +158,7 @@ import {
   serverLogNote,
 } from "./shared";
 import {
+  aloneLines,
   holdsData,
   migratedParts,
   pgvectorUpgradeSnapshotStep,
@@ -3285,6 +3286,12 @@ function databaseStep(plan: DeployPlan, others: boolean, o: ScriptOptions): stri
           `    echo ${shellQuote(`::error::The snapshot this rollback was approved to restore is no longer complete on the server (in ${SNAPSHOTS_DIR}), so the rollback changed nothing. Run opscrew rollback again to choose again.`)}`,
           "    exit 1",
           "  fi",
+          ...aloneLines(
+            plan,
+            APP_SERVER,
+            '$(if [ "$database" = snapshot ]; then snapshot_parts "$target"; else echo "$SNAPSHOT_PARTS"; fi)',
+            'echo "::error::The reason is above."; exit 1',
+          ).map((line) => `  ${line}`),
         ]),
     `  echo ${shellQuote("The rollback changes the database: the app's requests wait, and the app stops until the earlier version starts.")}`,
     '  saved=""',

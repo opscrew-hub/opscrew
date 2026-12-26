@@ -1051,6 +1051,55 @@ function otherWriterRefusal(plan: DeployPlan, part: SnapshotPart): string[] {
   ];
 }
 
+/** The volume parts on `server` a companion writes to: only their restore looks for other writers. */
+function companionParts(plan: DeployPlan, server: string): SnapshotPart[] {
+  return snapshotParts(plan, server).filter((part) => otherWriterRefusal(plan, part).length > 0);
+}
+
+/**
+ * Before a restore or a rollback stops anything: `snapshot_alone <part>...` fails, and says why, when
+ * a container that is none of `compose.yaml`'s services still writes to a folder a companion writes
+ * to. A deploy that failed when it gave a companion another name leaves it that way: the stop would
+ * not reach that container, and Compose has none under the new name to start again (#621).
+ */
+function snapshotAlone(plan: DeployPlan, parts: readonly SnapshotPart[]): string[] {
+  if (parts.length === 0) return [];
+  return shellFunction("snapshot_alone", [
+    `  _alone_services=" $(docker compose --profile '*' config --services < /dev/null | tr '\\n' ' ')"`,
+    '  case "$_alone_services" in *" app "*) ;; *) return 1 ;; esac',
+    '  for _alone_part in "$@"; do',
+    '    case "$_alone_part" in',
+    ...parts.map((part) => `      ${part.name}) _alone_key=${part.volumeKey ?? part.name} ;;`),
+    "      *) continue ;;",
+    "    esac",
+    '    snapshot_app_volume "$_alone_key" || continue',
+    '    _alone_ids="$(docker ps -q --no-trunc --filter "volume=$_volume" < /dev/null)" || return 1',
+    "    for _alone_id in $_alone_ids; do",
+    `      case " $(docker inspect --format '{{range .Mounts}}{{if .RW}}{{.Name}} {{end}}{{end}}' "$_alone_id")" in *" $_volume "*) ;; *) continue ;; esac`,
+    `      _alone_service="$(docker inspect --format '{{index .Config.Labels "com.docker.compose.service"}}' "$_alone_id")"`,
+    '      case "$_alone_services" in *" ${_alone_service:--} "*) continue ;; esac',
+    `      printf ${printfFormat(`The container %s writes to the folder of %s, but it is no companion in ${planFilePath(plan)}, so OpsCrew changed nothing: the app goes on as it is. This happens after a deploy that failed when it changed a companion's name. Deploy a version that starts, or give the companion its old name again and deploy, then try again.`)} "$(docker inspect --format '{{.Name}}' "$_alone_id" | tr -d /)" "$_alone_part" >&2`,
+    "      return 1",
+    "    done",
+    "  done",
+  ]);
+}
+
+/**
+ * The line that runs {@link snapshotAlone} for `parts` (shell words) and then `failed`; none for a
+ * plan whose companions write to no folder on `server`.
+ */
+export function aloneLines(
+  plan: DeployPlan,
+  server: string,
+  parts: string,
+  failed: string,
+): string[] {
+  return companionParts(plan, server).length === 0
+    ? []
+    : [`if ! snapshot_alone ${parts}; then ${failed}; fi`];
+}
+
 /** The folder in the app's folder of a `game-data` or `game-backups` part; never empty. */
 function partFolder(part: SnapshotPart): string {
   if (part.folder === undefined || part.folder.length === 0) {
@@ -1714,6 +1763,7 @@ function functionPieces(
     snapshot_app_volume: parts.some((part) => part.kind === "volume")
       ? namedAppVolumeFunction(plan, project, plan.dataEncryption !== undefined)
       : [],
+    snapshot_alone: project === undefined ? snapshotAlone(plan, companionParts(plan, server)) : [],
     part_take: shellFunction(
       "part_take",
       partCase(parts, (part) => commands.get(part.name)?.take ?? []),

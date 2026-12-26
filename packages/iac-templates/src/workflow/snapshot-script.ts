@@ -28,6 +28,7 @@ import { UNLOCKED_DIR } from "../runtime/crypt-paths";
 import { shellQuote } from "../runtime/services";
 import { planFilePath, printfFormat, said } from "./shared";
 import {
+  aloneLines,
   holdsData,
   lessAfterCopy,
   putBackPrefix,
@@ -498,6 +499,7 @@ function restoreCommand(plan: DeployPlan, server: string): string[] {
     "  fi",
     ...(app
       ? [
+          ...aloneLines(plan, server, "$_parts", "return 1").map((line) => `  ${line}`),
           `  _held=""; if [ -f ${RESTORE_HELD} ]; then _held=1; fi`,
           '  _starts=", and the app starts again"',
           `  if [ -n "$_held" ]; then _starts=", and the app stays stopped while opscrew restore holds it"; fi`,
