@@ -442,6 +442,8 @@ comment that lead to this app go. If you refuse, or a record at the new domain i
 of the app's, nothing is changed. The records for the certificate check stay while anything else is at
 the domain before. When OpsCrew can't reach that domain's zone, it lists the records for you to delete and goes on.
 For an app on a server, it knows the domain before from the last run on the same computer.
+While a [move](retarget.md) from a server to the cloud is under way it deletes none of them, and lists them for you to
+delete once the move has ended.
 
 After the infrastructure apply, OpsCrew shows a **Cloudflare records plan** with the records your
 domain needs, all DNS only (not proxied):
