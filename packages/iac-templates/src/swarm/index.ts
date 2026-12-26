@@ -1,4 +1,4 @@
-export { isOwnSwarmPlan, ownSwarmImageTag } from "./own";
+export { isOwnSwarmPlan, onSwarm, ownSwarmImageTag } from "./own";
 export {
   hasSwarmCaddyCapabilities,
   isSwarmStatusService,

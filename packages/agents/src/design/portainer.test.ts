@@ -465,8 +465,14 @@ describe("runDesign on a Docker Swarm in Portainer (FR-7513)", () => {
     expect(said).not.toContain("opscrew snapshot");
     // What the Swarm stack checks before it refuses snapshots.
     expect(snapshotsOn(plan)).toBe(false);
-    // PostgreSQL has one login there: the stack runs no one-time setup (FR-7509).
-    expect(serviceOf(plan, "postgres")?.options).toEqual({});
+    // PostgreSQL has its two logins there too, made by the stack's one-time setup (#619).
+    expect(serviceOf(plan, "postgres")?.options).toEqual({ logins: "separate" });
+    // One that ran with a single login before keeps it.
+    await writeArtifact("plan", deps.paths.files.plan, {
+      ...plan,
+      services: plan.services.map((service) => ({ ...service, options: {} })),
+    });
+    expect(serviceOf((await runDesign(deps)).plan, "postgres")?.options).toEqual({});
   });
 
   it("stops at a release command, detected or the user's, saying the way through, and writes no plan (FR-7509)", async () => {

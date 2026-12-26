@@ -1201,7 +1201,6 @@ async function componentsFor(
   previous: DeployPlan | undefined,
   warn: (text: string) => void,
   vcpus: number | undefined,
-  swarm: boolean,
   storageServer: string | undefined,
 ): Promise<Designed> {
   // mailcow brings everything a mail server runs.
@@ -1223,7 +1222,6 @@ async function componentsFor(
     requirements,
     previous,
     vcpus,
-    swarm,
     storageServer,
     ...(declared?.app?.build?.builder === undefined ? {} : { builder: declared.app.build.builder }),
     ...(declared === undefined
@@ -1535,7 +1533,6 @@ async function priceOptions(
     shared ?? previous,
     warner(deps, warnings),
     vcpus,
-    portainer?.swarm === true || ownSwarm,
     basis.storageServer,
   );
   if (noWeb !== undefined) requireNoWebCron(designed.components.processes.cron);

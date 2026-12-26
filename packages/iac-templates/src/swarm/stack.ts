@@ -26,6 +26,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { listText, OpsCrewError, sha256Hex } from "@opscrew/core";
 import {
+  companionsOf,
   type DeployPlan,
   type PlanService,
   type PortainerWeb,
@@ -83,6 +84,8 @@ import { runtimeDir } from "../runtime-dir";
 import { CONNECTOR_MEMORY_MB } from "../tunnel";
 import type { RenderedFile } from "../types";
 import { DIGEST_REF_PATTERN, hasCronJobs, planFilePath } from "../workflow/shared";
+import type { ServiceInitStep } from "../workflow/switch";
+import { swarmInit, swarmInitService } from "./one-shot";
 
 /** Swarm stack file name inside the app's runtime directory. */
 export const SWARM_STACK_FILE = "swarm-stack.yaml";
@@ -230,6 +233,16 @@ function swarmAppEnvKeys(plan: DeployPlan): string[] {
   return [...keys].sort();
 }
 
+/** The enabled services of `plan` with a one-time setup, each with its steps. */
+function swarmSetups(plan: DeployPlan): { service: PlanService; steps: ServiceInitStep[] }[] {
+  return enabledServices(plan)
+    .map((service) => ({
+      service,
+      steps: serviceSpec(service.kind).init?.(renderContext(plan, service)) ?? [],
+    }))
+    .filter(({ steps }) => steps.length > 0);
+}
+
 /**
  * What the plan asks for that a Swarm stack does not do yet, each with what to do about it. Every
  * one is refused rather than left out, so nothing the plan promises (a login in front of the app,
@@ -252,12 +265,6 @@ function unsupported(
   }
   for (const service of enabledServices(plan)) {
     const spec = serviceSpec(service.kind);
-    if ((spec.init?.(renderContext(plan, service)) ?? []).length > 0) {
-      found.push({
-        problem: `${spec.title} ${service.name}'s one-time setup, which a Swarm stack cannot run once the service is healthy`,
-        fix: `turn the service ${service.name} off in ${file} (services → ${service.name} → enabled: false) and run ${spec.title} yourself`,
-      });
-    }
     const settings = Object.entries(spec.hostSettings?.sysctl ?? {});
     if (settings.length > 0) {
       found.push({
@@ -265,6 +272,24 @@ function unsupported(
         fix: `use a hosted ${spec.title}, or turn the service ${service.name} off in ${file} and run it yourself`,
       });
     }
+  }
+  const taken = [...plan.processes.workers, ...companionsOf(plan), ...enabledServices(plan)]
+    .map(({ name }) => name)
+    .filter((name) =>
+      swarmSetups(plan).some(({ service }) => swarmInitService(service.name) === name),
+    );
+  if (taken.length > 0) {
+    found.push({
+      problem: `the name ${listText(taken)}, which the stack gives a service's one-time setup`,
+      fix: `rename ${listText(taken)} in ${file}`,
+    });
+  }
+  if ((plan.servers ?? []).length > 0) {
+    found.push({
+      problem:
+        "extra servers (servers), which a Swarm stack has none of: its nodes are the Swarm's",
+      fix: `remove servers, and what is placed on them, from ${file}`,
+    });
   }
   if (plan.security.basicAuth !== undefined) {
     found.push({
@@ -676,8 +701,7 @@ function swarmConfig(plan: DeployPlan, key: string, content: string): SwarmConfi
  * and Portainer Swarm environments (`POST /api/stacks/create/swarm/*`). Every `${VAR}` it uses is
  * {@link swarmStackEnvKeys} of its content.
  * @throws OpsCrewError `PHASE_PRECONDITION` for what a Swarm stack does not do yet
- * ({@link requireSwarmStackSupport}: a release command, a service's one-time setup, a service that
- * needs a kernel setting, HTTP Basic Auth, origin TLS, snapshots, an app variable named `OPSCREW_*`
+ * ({@link requireSwarmStackSupport}: a release command, a service that needs a kernel setting, HTTP Basic Auth, origin TLS, snapshots, an app variable named `OPSCREW_*`
  * or `COMPOSE_*`, an image not pinned by digest); `INVALID_INPUT` for a data node that is not a
  * Swarm node id.
  */
@@ -839,6 +863,19 @@ export function renderSwarmStack(
       networks: ["internal"],
     });
   }
+  // Each service's one-time setup, again with every new image: its checks make that safe.
+  const version =
+    options.image === undefined
+      ? PORTAINER_VERSION_PLACEHOLDER
+      : portainerImageVersion(options.image);
+  for (const { service, steps } of swarmSetups(plan)) {
+    services[swarmInitService(service.name)] = swarmInit(
+      service,
+      steps,
+      backing.services[service.name] as Parameters<typeof swarmInit>[2],
+      { dataNodeId, run: version },
+    );
+  }
 
   // 5. Settings files: the services', the crontab and Caddy's, by their keys in the stack.
   const files = new Map<string, string>();
@@ -889,10 +926,6 @@ export function renderSwarmStack(
       dataNodeId,
       networks: ["edge"],
     });
-    const version =
-      options.image === undefined
-        ? PORTAINER_VERSION_PLACEHOLDER
-        : portainerImageVersion(options.image);
     // The stamp writes the version once Swarm runs the new image, reading the app's service
     // through `swarm-status`; the two share the `status` network, and nothing else is on it.
     const stack = portainerStackName(plan);

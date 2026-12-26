@@ -444,13 +444,7 @@ export function detectedAppEnv(
 export function optionToPlan(option: DesignOption, input: OptionToPlanInput): DeployPlan {
   const { facts, requirements } = input;
   const now = input.now.toISOString();
-  const components =
-    input.components ??
-    designComponents({
-      facts,
-      requirements,
-      swarm: input.portainer?.swarm === true || input.ownSwarm === true,
-    }).components;
+  const components = input.components ?? designComponents({ facts, requirements }).components;
 
   const env = detectedAppEnv(facts, components, {
     hosting: input.hosting !== undefined,

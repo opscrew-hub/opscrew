@@ -548,6 +548,68 @@ describe("renderSwarmStack", () => {
     }
   });
 
+  it("runs each service's one-time setup beside it, over the network, with nothing of its data (#619)", () => {
+    const target = {
+      ...portainerTestPlan({ web: { mode: "proxy", port: 8080 } }).target,
+      swarm: true,
+    } as DeployPlan["target"];
+    const plan = noSnapshots(
+      withServices(
+        [
+          {
+            name: "db",
+            kind: "postgres",
+            enabled: true,
+            options: { logins: "separate", extensions: ["vector"] },
+          },
+          { name: "docs", kind: "mongodb", enabled: true, options: { replicaSet: true } },
+          { name: "cache", kind: "valkey", enabled: true },
+        ],
+        { target },
+      ),
+    );
+    const { doc } = render(plan, { image: IMAGE });
+    const { "db-init": db, "docs-init": docs } = doc.services;
+    expect(Object.keys(doc.services).filter((name) => name.endsWith("-init"))).toEqual([
+      "db-init",
+      "docs-init",
+    ]);
+    expect(db).toMatchObject({
+      image: doc.services.db?.image,
+      environment: {
+        POSTGRES_PASSWORD: "${OPSCREW_DB_PASSWORD}",
+        OPSCREW_RUN: portainerImageVersion(IMAGE),
+      },
+      volumes: [{ type: "tmpfs", target: "/var/lib/postgresql/data" }],
+      healthcheck: { disable: true },
+      cap_drop: ["ALL"],
+      networks: ["internal"],
+      deploy: {
+        replicas: 1,
+        restart_policy: { condition: "none", max_attempts: 1 },
+        placement: { constraints: [`node.id == ${NODE}`] },
+      },
+    });
+    // No published port, no socket, no way out; nothing of the image's data but empty folders.
+    for (const setup of [db, docs]) {
+      expect(setup?.ports).toBeUndefined();
+      expect(setup?.volumes).toSatisfy((volumes: { type: string }[]) =>
+        volumes.every(({ type }) => type === "tmpfs"),
+      );
+    }
+    const script = (setup: Record<string, unknown> | undefined) =>
+      String((setup?.entrypoint as string[] | undefined)?.[2]).replaceAll("$$", "$");
+    // The server asks for a password at its own name: the superuser's, from the stack's variables.
+    expect(script(db)).toContain('PGPASSWORD="$POSTGRES_PASSWORD"');
+    expect(script(db)).toContain("export PGHOST=db;");
+    expect(script(db)).not.toContain("127.0.0.1");
+    expect(script(docs)).toContain("mongosh --quiet --host docs ");
+    // The app never gets the superuser's or the owner's password.
+    const app = JSON.stringify(doc.services.app);
+    expect(app).not.toContain("OPSCREW_DB_PASSWORD");
+    expect(app).not.toMatch(/OWNER_PASSWORD/);
+  });
+
   it("refuses each plan feature a Swarm stack does not do yet, naming it, rather than leaving it out", () => {
     const PROXY_TARGET = portainerTestPlan({ web: { mode: "proxy", port: 8080 } }).target;
     /** The render's refusal, which the check before any render gives too ("rendered" for none). */
@@ -586,18 +648,23 @@ describe("renderSwarmStack", () => {
         ),
       }),
     );
+    // A worker with the name of a service's setup would take its place in the stack.
+    const named = withServices(
+      [{ name: "docs", kind: "mongodb", enabled: true, options: { replicaSet: true } }],
+      { target: { ...PROXY_TARGET, swarm: true } as DeployPlan["target"] },
+    );
+    expect(refusal(noSnapshots(named))).toBe("rendered");
     expect(
       refusal(
-        noSnapshots(
-          withServices(
-            [{ name: "docs", kind: "mongodb", enabled: true, options: { replicaSet: true } }],
-            {
-              target: PROXY_TARGET,
-            },
-          ),
-        ),
+        noSnapshots({
+          ...named,
+          processes: {
+            ...named.processes,
+            workers: [{ name: "docs-init", command: "node w.js", count: 1 }],
+          },
+        } as DeployPlan),
       ),
-    ).toMatch(/MongoDB docs's one-time setup/);
+    ).toMatch(/the name docs-init, which the stack gives a service's one-time setup/);
     expect(
       refusal(
         noSnapshots(
