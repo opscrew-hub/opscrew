@@ -1096,6 +1096,12 @@ export interface ManagedCloudProviderDefinition {
      */
     readonly wordpressXmlrpc?: boolean;
     /**
+     * `root` when that probe rule blocks its paths only at the start of the request's path (the
+     * plan's `security.probeRule`). Never set with `wordpress`. Ignored by a provider without such
+     * a rule. Absent: the rule blocks them anywhere in the path.
+     */
+    readonly probeRule?: "root";
+    /**
      * The plan's `security.wafCustomRules`. False: a probe rule the provider puts in front of the
      * app blocks no path. Ignored by a provider without such a rule. Absent: true.
      */

@@ -1606,7 +1606,7 @@ user with `gosu`. In `opscrew/plan.yaml` (`gameServer` is set there, never in
 
 ```yaml
 app:
-  capAdd: [CHOWN, SETUID, SETGID, DAC_OVERRIDE, FOWNER]
+  capAdd: [CHOWN, SETUID, SETGID, DAC_OVERRIDE, FOWNER, KILL]
 gameServer:
   agent:
     enabled: true
@@ -1617,6 +1617,9 @@ gameServer:
     backupLimits:
       dir: worlds
 ```
+
+The image doesn't start without `SETUID`, `SETGID` and `DAC_OVERRIDE`. With `KILL` its entrypoint can
+end an update that hangs at its own time limit; without it, only Docker's stop does, after longer.
 
 Its console commands go through the console relay (`console: linuxgsm`, see
 [How a console command reaches the game](#how-a-console-command-reaches-the-game)).

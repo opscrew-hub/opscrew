@@ -109,7 +109,7 @@ import { AWS_RENDERED_FILES, removedText, removeUnrendered } from "../shared/man
 import { deployedResources } from "../shared/managed-place";
 import { releaseTaskText, serverReleaseText } from "../shared/release-task";
 import { type RunEnd, sayingAtTheEnd } from "../shared/run-end";
-import { isWordPressSite } from "../shared/wordpress-site";
+import { siteForProbeRule } from "../shared/wordpress-site";
 import { fileRulesInput } from "../snapshot/cloud-files-rules";
 import { deletesOldVersions, fileVersionsText } from "../snapshot/cloud-files-text";
 import { readAppValues } from "../values/record";
@@ -173,17 +173,20 @@ export function awsSecretNames(plan: DeployPlan): string[] {
 }
 
 /**
- * The plan's two probe settings as the AWS render takes them (T8315): `security.wafCustomRules`
- * off, and a WordPress site's `/xmlrpc.php` left open (`security.wordpressXmlrpc`). Empty for a
- * plan with neither, so its files stay as they were.
+ * The plan's probe settings as the AWS render takes them: `security.wafCustomRules` off, a
+ * WordPress site's `/xmlrpc.php` left open (`security.wordpressXmlrpc`, T8315), and the probes only
+ * at the start of the path (`security.probeRule`, #629). Empty for a plan with none of them, so its
+ * files stay as they were.
  */
 export function probeRenderInputs(plan: DeployPlan): {
   wafCustomRules?: false;
   wordpressXmlrpc?: true;
+  probeRule?: "root";
 } {
   return {
     ...(plan.security.wafCustomRules ? {} : { wafCustomRules: false as const }),
     ...(plan.security.wordpressXmlrpc === true ? { wordpressXmlrpc: true as const } : {}),
+    ...(plan.security.probeRule === undefined ? {} : { probeRule: plan.security.probeRule }),
   };
 }
 
@@ -1569,7 +1572,7 @@ async function provision(
     ...managedRenderInputs(plan),
     ...dataTaskInput(plugin, target),
     // CloudFront's probe rule leaves a WordPress site's sign-in open (T8313).
-    ...((await isWordPressSite(deps.paths)) ? { wordpress: true } : {}),
+    ...((await siteForProbeRule(deps.paths, plan)) ? { wordpress: true } : {}),
     ...probeRenderInputs(plan),
     ...keptBucket.input,
     ...(await fileRulesInput(deps, {
