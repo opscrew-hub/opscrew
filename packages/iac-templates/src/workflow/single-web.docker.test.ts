@@ -353,7 +353,7 @@ describe.skipIf(Boolean(reason))("app.single recreate and rollback on Docker (#6
 
   it("stops the worker before the new web starts, and brings it back after the old web", () => {
     const plan = singleWebPlan(JOBS_APP, [
-      { name: "worker", command: "/worker.sh", stopGraceSeconds: 20 },
+      { name: "worker", command: "/worker.sh", source: "user", stopGraceSeconds: 20 },
     ]);
     const { appDir, env, healthAnswer, runningImage, stateVolume } = serverOf(plan);
     const lines = (file: string) => readVolumeFile(stateVolume, file)?.trim().split("\n");

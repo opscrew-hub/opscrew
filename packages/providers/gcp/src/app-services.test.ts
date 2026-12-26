@@ -528,7 +528,7 @@ def run(command, **options):
         return subprocess.CompletedProcess(command, 1 if refused else 0, "", None)
     if options.get("text"):
         text = "active"
-        if command[:2] == ["docker", "ps"]: text = "c1 app\\nc2 mailer\\nc3 caddy\\nc4 former\\n"
+        if list(command[:2]) == ["docker", "ps"]: text = "c1 app\\nc2 mailer\\nc3 caddy\\nc4 former\\n"
         elif "inspect" in command and "Config.Image" in " ".join(command): text = ${JSON.stringify(running ?? "")}
         elif "inspect" in command and "StartedAt" in " ".join(command):
             looks[0] += 1

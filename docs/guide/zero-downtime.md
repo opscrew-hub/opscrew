@@ -159,6 +159,6 @@ in the same order.
   an old worker can still run while the new web process starts. Before a version that upgrades its
   data, turn the workers and jobs off (`enabled: false`) in a deploy of their own, and on again after
   it.
-- **A worker on another server** (`processes.workers[].servers`) is replaced there only after the
-  app's server, so its old version runs until then. Run it on the app's server if it uses what the
-  app upgrades.
+- **A worker's copies on other servers** (`processes.workers[].servers`) are replaced only after the
+  app's server, so their old version runs until then. Run the worker on the app's server alone if it
+  uses what the app upgrades.
