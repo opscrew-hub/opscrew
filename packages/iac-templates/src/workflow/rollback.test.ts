@@ -436,10 +436,10 @@ function runLost(shell: string, script: string, env: Record<string, string>): st
   return file("said");
 }
 
-/** The servers' shells: Debian's and Ubuntu's, and Alpine's. CI has both; elsewhere those there are. */
+/** The servers' shells: Debian's and Ubuntu's, and Alpine's. GitHub has both; else those there are. */
 const SERVER_SHELLS = ["dash", "busybox sh"].filter(
   (shell) =>
-    process.env.CI !== undefined ||
+    process.env.GITHUB_ACTIONS !== undefined ||
     (process.platform === "linux" &&
       spawnSync("sh", ["-c", `${shell} -c true`], { stdio: "ignore" }).status === 0),
 );

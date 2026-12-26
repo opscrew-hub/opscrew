@@ -5,10 +5,10 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { finishesAlone, goesOnAlone } from "./finishes-alone";
 
-/** The servers' shells and macOS's `sh`. CI has all of them; elsewhere those there are. */
+/** The servers' shells and macOS's `sh`. GitHub's CI has all; elsewhere those there are. */
 const SHELLS = ["dash", "busybox sh", "bash --posix"].filter(
   (shell) =>
-    (process.env.CI !== undefined && process.platform === "linux") ||
+    (process.env.GITHUB_ACTIONS !== undefined && process.platform === "linux") ||
     spawnSync("sh", ["-c", `${shell} -c true`], { stdio: "ignore" }).status === 0,
 );
 
