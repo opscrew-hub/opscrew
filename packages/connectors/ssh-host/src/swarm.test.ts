@@ -868,7 +868,7 @@ esac`,
       expect(await tries(2, busy)).toEqual([3, undefined]);
       const [often, gaveUp] = await tries(9, busy);
       expect(often).toBe(5);
-      expect(JSON.stringify(gaveUp) + String(gaveUp)).toContain("update out of sequence");
+      expect(gaveUp).toMatchObject({ code: "COMMAND_FAILED" });
       const [once, refused] = await tries(9, "no such image");
       expect(once).toBe(1);
       expect(refused).toBeInstanceOf(Error);
