@@ -482,6 +482,8 @@ def order(part):
 
 # What a template and a version of it have in common, by Google's own names.
 SAME = ("annotations", "containers", "encryptionKey", "encryptionKeyRevocationAction", "encryptionKeyShutdownDuration", "executionEnvironment", "gpuZonalRedundancyDisabled", "labels", "maxInstanceRequestConcurrency", "nodeSelector", "scaling", "serviceAccount", "serviceMesh", "sessionAffinity", "timeout", "volumes", "vpcAccess")
+# Of those, what a worker's template doesn't have, though a version of it may.
+NOT_OF_A_WORKER = ("executionEnvironment", "maxInstanceRequestConcurrency", "scaling", "sessionAffinity", "timeout")
 
 
 def worked(part):
@@ -493,7 +495,8 @@ def worked(part):
     if not ready:
         return None
     version = ask(f"{part['path']}/revisions/{ready.split('/')[-1]}")
-    return {name: version[name] for name in SAME if name in version}
+    without = NOT_OF_A_WORKER if part["kind"] == "worker" else ()
+    return {name: version[name] for name in SAME if name in version and name not in without}
 
 
 asked = []
