@@ -177,7 +177,7 @@ const CONTAINER_DEPLOY_WORKFLOW_RE =
   /\bdocker[\s-]+compose\b|\bdocker\s+stack\b|\bdocker\s+run\b|\bportainer\b|\/api\/stacks\b/i;
 /** App-image or non-Compose container deployers that never appear in a native LinuxGSM workflow. */
 const APP_CONTAINER_WORKFLOW_RE =
-  /\bAPP_IMAGE\b|\bdocker\s+stack\b|\bdocker\s+run\b|\bportainer\b|\/api\/stacks\b/i;
+  /\bexport\s+APP_IMAGE=|printf\s+'APP_IMAGE=|\bdocker[\s-]+compose\s+pull\b|\bdocker\s+stack\b|\bportainer\b|\/api\/stacks\b/i;
 
 function isNativeSupportingCompose(text: string): boolean {
   if (!text.includes("LinuxGSM runs under systemd")) return false;

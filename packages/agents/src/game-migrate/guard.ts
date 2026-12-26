@@ -85,7 +85,7 @@ export function requireNoGameMigration(
 const CONTAINER_DEPLOY_RE =
   /\bdocker[\s-]+compose\b|\bdocker\s+stack\b|\bdocker\s+run\b|\bportainer\b|\/api\/stacks\b|\bAPP_IMAGE\b/i;
 const APP_CONTAINER_DEPLOY_RE =
-  /\bAPP_IMAGE\b|\bdocker\s+stack\b|\bdocker\s+run\b|\bportainer\b|\/api\/stacks\b/i;
+  /\bexport\s+APP_IMAGE=|printf\s+'APP_IMAGE=|\bdocker[\s-]+compose\s+pull\b|\bdocker\s+stack\b|\bportainer\b|\/api\/stacks\b/i;
 
 async function readRepoFile(
   root: string,
