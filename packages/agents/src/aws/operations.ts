@@ -2,7 +2,7 @@
  * AWS operational phases (Feature 034, T3409):
  * status, logs (CloudWatch), verify, drift, snapshots, rotate (out-of-band),
  * advise, destroy (typed confirmation + hash-bound apply), and `planAwsRetarget`, which no command
- * uses: `opscrew retarget` refuses AWS (issue #531).
+ * uses: `opscrew retarget` moves an app to AWS by itself (`retarget/managed.ts`), and not away.
  */
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -30,7 +30,12 @@ import { managedDrift } from "../drift/managed";
 import type { DriftReport } from "../drift/types";
 import { forgetDatabaseLogin, managedStoreNames } from "../provision/managed-values";
 import { writePlanIfChanged } from "../shared";
-import { appBucketName, bucketAtDestroy, bucketStatusLines } from "../shared/cloud-bucket-life";
+import {
+  appBucketName,
+  bucketAtDestroy,
+  bucketStatusLines,
+  endDestroy,
+} from "../shared/cloud-bucket-life";
 import { dataTaskInput } from "../shared/data-task";
 import { deployedDatabaseInput } from "../shared/deployed-database";
 import { addressUrl, readManagedAddress } from "../shared/managed-address";
@@ -45,6 +50,7 @@ import {
   takeManagedSnapshot,
   writeManagedSecrets,
 } from "../shared/managed-cloud";
+import { notedDomain } from "../shared/managed-dns-left";
 import {
   outputsBeforeDestroy,
   removeManagedDns,
@@ -747,6 +753,8 @@ type AwsDestroyOptions = AwsPlanInput & {
   readonly engine: IacEngine;
   /** Also deletes the app's files, through an approval of their own. */
   readonly deleteData?: boolean;
+  /** The place, in words, that the domain leads to again: a move there was undone. */
+  readonly backAt?: string;
 };
 
 interface AwsDestroyResult {
@@ -855,17 +863,25 @@ async function destroy(
     if (clearRecordAfterDestroy) await clearOidcRecord(deps, plan, target);
     // Only now that the resources are gone: the records OpsCrew wrote for them.
     // As `runAwsProvision` wrote them: ACM's validation CNAMEs and the record to `app_endpoint`.
-    const written = writtenRecords(plan, outputs, {
-      validation: "acm_validation_records",
-      type: "CNAME",
-      address: outputs.app_endpoint,
-    });
-    const { left } = await removeManagedDns(deps, { plan, provider: "AWS", ...written });
-    return {
-      planSummary,
-      destroyed: true,
-      recordsLeft: [...(left === undefined ? [] : [left]), ...(await bucket.finish())],
-    };
+    const written = writtenRecords(
+      plan,
+      outputs,
+      {
+        validation: "acm_validation_records",
+        type: "CNAME",
+        address: outputs.app_endpoint,
+      },
+      await notedDomain(deps.paths),
+    );
+    const records = () =>
+      removeManagedDns(deps, {
+        ...(options.backAt === undefined ? {} : { backAt: options.backAt }),
+        plan,
+        provider: "AWS",
+        ...written,
+      });
+    const recordsLeft = await endDestroy(deps, records, bucket);
+    return { planSummary, destroyed: true, recordsLeft };
   } finally {
     await bucket.close();
   }

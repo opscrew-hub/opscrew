@@ -8,6 +8,7 @@ import { PlanRefusedError } from "./approvals";
 import {
   applyManagedDns,
   appRecord,
+  approveManagedDns,
   type ManagedDnsRecord,
   planChangesNothing,
   planManagedDns,
@@ -293,6 +294,108 @@ describe("applyManagedDns", () => {
     expect(handler.requests[0]?.details).toContain(`TXT asuid.${DOMAIN}`);
     expect(handler.requests[0]?.details).not.toContain("VERIFICATION-ID-1");
     expect(zone.records[0]?.content).toBe('"VERIFICATION-ID-1"');
+  });
+});
+
+describe("a move to a cloud (feature 104)", () => {
+  const own = (type: string, name: string, content: string, proxied = false) => ({
+    type,
+    name,
+    content,
+    proxied,
+    comment: OPSCREW_MANAGED_COMMENT,
+  });
+  const plan = { app: { name: APP }, dns: { provider: "cloudflare", domain: DOMAIN } } as never;
+  const held = {
+    plan,
+    provider: "AWS",
+    validation: [VALIDATION],
+    address: "lb-1.eu-west-1.elb.amazonaws.com",
+    noAddress: "",
+    planOnly: false,
+    hold: { issuer: "amazon.com" },
+  };
+
+  it("writes only what proves the domain, and gives back what would send visitors there", async () => {
+    const { fake, zone, managed } = setup();
+    fake.addRecord(zone, own("A", DOMAIN, "198.51.100.7", true));
+    const deps = await createTestPhaseDeps({ approvalHandler: new ScriptedApprovalHandler() });
+    const outcome = await syncManagedDns(deps, { ...held, zone: managed });
+    expect(zone.records.map(({ type, name }) => `${type} ${name}`)).toEqual([
+      `A ${DOMAIN}`,
+      `CNAME _abc.${DOMAIN}`,
+    ]);
+    expect(outcome.held).toMatchObject([{ type: "CNAME", name: DOMAIN }]);
+    // The same run again asks nothing.
+    const again = await syncManagedDns(deps, { ...held, zone: managed });
+    expect(again).toMatchObject({ applied: false, held: outcome.held });
+    expect(again.pendingHash).toBeUndefined();
+  });
+
+  it("lets the cloud's authority issue where the old server's records name another one", async () => {
+    const { fake, zone, client, managed } = setup();
+    fake.addRecord(zone, own("A", DOMAIN, "198.51.100.7"));
+    const deps = await createTestPhaseDeps({ approvalHandler: new ScriptedApprovalHandler() });
+    const caa = { flags: 0, tag: "issue", value: "letsencrypt.org" };
+    await client.createZoneRecords(zone.id, [{ type: "CAA", name: DOMAIN, data: caa, ttl: 1 }]);
+    await syncManagedDns(deps, { ...held, zone: managed });
+    const issuers = zone.records.filter(({ type }) => type === "CAA");
+    expect(issuers).toHaveLength(2);
+    expect(JSON.stringify(issuers)).toContain("amazon.com");
+  });
+
+  it("puts the app's record in the place of the old side's in one step, once it is time", async () => {
+    const { fake, zone, client, managed } = setup();
+    const old = [
+      fake.addRecord(zone, own("A", DOMAIN, "198.51.100.7", true)),
+      fake.addRecord(zone, own("AAAA", DOMAIN, "2001:db8::7", true)),
+    ];
+    const handler = new ScriptedApprovalHandler();
+    const deps = await createTestPhaseDeps({ approvalHandler: handler });
+    const request = { app: APP, records: [APP_RECORD], planOnly: false, command: COMMAND };
+    const { write } = await approveManagedDns(deps, managed, {
+      ...request,
+      phase: "retarget",
+      takesOver: true,
+    });
+    expect(handler.requests[0]?.details).toContain("In the place of OpsCrew's A → 198.51.100.7");
+    expect(zone.records).toHaveLength(2);
+    fake.calls.length = 0;
+    await write?.();
+    expect(writes(fake.calls)).toEqual(["POST"]);
+    expect(zone.records.map(({ type, content }) => [type, content])).toEqual([
+      ["CNAME", "lb-1.eu-west-1.elb.amazonaws.com"],
+    ]);
+    // Never with an id that the old side's infrastructure would delete.
+    expect(old.map(({ id }) => id)).not.toContain(zone.records[0]?.id);
+    // Without it, OpsCrew's own record of another type still stops a provision.
+    await expect(
+      planManagedDns(client, {
+        ...request,
+        zoneId: zone.id,
+        records: [{ ...APP_RECORD, type: "A", content: "203.0.113.9" }],
+      }),
+    ).rejects.toThrow("OpsCrew's own CNAME record");
+  });
+
+  it("writes nothing over a record of the user's, nor one that changed since the approval", async () => {
+    const { fake, zone, managed } = setup();
+    const deps = await createTestPhaseDeps({ approvalHandler: new ScriptedApprovalHandler() });
+    const input = {
+      app: APP,
+      records: [APP_RECORD],
+      planOnly: false,
+      command: COMMAND,
+      phase: "retarget",
+      takesOver: true,
+    } as const;
+    const old = fake.addRecord(zone, own("A", DOMAIN, "198.51.100.7"));
+    const { write } = await approveManagedDns(deps, managed, input);
+    old.content = "198.51.100.8";
+    await expect(write?.()).rejects.toThrow("changed since the records plan");
+    old.comment = null;
+    await expect(approveManagedDns(deps, managed, input)).rejects.toThrow("OpsCrew did not create");
+    expect(zone.records).toHaveLength(1);
   });
 });
 

@@ -6,6 +6,7 @@
  * identity, so the workflow holds no value and no password.
  */
 import type { ManagedCloudProcesses } from "@opscrew/contracts";
+import { AzureProviderError } from "./connector";
 import type { AzureSecretReference } from "./services";
 
 /** Caddy, as OpsCrew's own servers run it (`@opscrew/iac-templates`' `pins.ts`). */
@@ -36,7 +37,17 @@ function composeFile(
   port: number,
   secrets: readonly AzureSecretReference[],
   processes: ManagedCloudProcesses | undefined,
+  stopGraceSeconds: number | undefined,
 ): string {
+  if (
+    stopGraceSeconds !== undefined &&
+    (!Number.isInteger(stopGraceSeconds) || stopGraceSeconds < 1)
+  ) {
+    throw new AzureProviderError(
+      "INVALID_INPUT",
+      `The app's stop grace is ${stopGraceSeconds} seconds, and it must be a whole number above 0. Run opscrew design again, which sets it.`,
+    );
+  }
   const given = (name: string) => `"\${${name}?only the deploy workflow sets it}"`;
   const settings = [
     `      "PORT": "${port}"`,
@@ -51,12 +62,14 @@ function composeFile(
   const configs = Object.entries(processes?.configs ?? {}).map(([name, config]) =>
     block(name, config),
   );
+  const stopGraceLine =
+    stopGraceSeconds === undefined ? "" : `\n    stop_grace_period: ${stopGraceSeconds}s`;
   return `# Written by OpsCrew's deploy workflow, which gives the values: don't start it by hand.
 name: opscrew
 services:
   app:
     image: ${given("OPSCREW_IMAGE")}
-    restart: unless-stopped
+    restart: unless-stopped${stopGraceLine}
     environment:${processes === undefined ? "" : " &settings"}
 ${settings.join("\n")}
 ${LOGGING}
@@ -389,6 +402,7 @@ export function serverDeployScript(
   healthPath: string,
   secrets: readonly AzureSecretReference[],
   processes?: ManagedCloudProcesses,
+  stopGraceSeconds?: number,
 ): string {
   return `set -eu
 # The first deploy can come while the server is still starting for the first time.
@@ -401,7 +415,7 @@ fi
 umask 077
 mkdir -p /opt/opscrew
 cat >/opt/opscrew/compose.yml <<'OPSCREW_COMPOSE'
-${composeFile(port, secrets, processes)}
+${composeFile(port, secrets, processes, stopGraceSeconds)}
 OPSCREW_COMPOSE
 exec python3 - <<'OPSCREW_PROGRAM'
 ${deployProgram(port, healthPath, secrets, processes)}

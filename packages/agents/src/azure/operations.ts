@@ -2,7 +2,7 @@
  * Azure operational phases (Feature 038, T3806):
  * status, logs (Log Analytics), verify, drift, backups/restore drills (approval-gated),
  * Key Vault secret rotation (out-of-band), advise, destroy (typed confirmation + hash-bound apply),
- * and `planAzureRetarget`, which no command uses: `opscrew retarget` refuses Azure (issue #531).
+ * and `planAzureRetarget`, which no command uses.
  */
 import { createHash } from "node:crypto";
 import { mkdir } from "node:fs/promises";
@@ -30,7 +30,12 @@ import { managedRenderInputs } from "../design/managed-php";
 import { managedDrift } from "../drift/managed";
 import type { DriftReport } from "../drift/types";
 import { forgetDatabaseLogin, managedStoreNames } from "../provision/managed-values";
-import { appBucketName, bucketAtDestroy, bucketStatusLines } from "../shared/cloud-bucket-life";
+import {
+  appBucketName,
+  bucketAtDestroy,
+  bucketStatusLines,
+  endDestroy,
+} from "../shared/cloud-bucket-life";
 import { cloudWorkerAndJobNames, cloudWorkersAndJobs } from "../shared/cloud-jobs";
 import { dataTaskInput } from "../shared/data-task";
 import { deployedDatabaseInput } from "../shared/deployed-database";
@@ -47,6 +52,7 @@ import {
   writeManagedSecrets,
 } from "../shared/managed-cloud";
 import { appRecord } from "../shared/managed-dns";
+import { notedDomain } from "../shared/managed-dns-left";
 import {
   outputsBeforeDestroy,
   removeManagedDns,
@@ -464,6 +470,8 @@ type AzureDestroyOptions = AzurePlanInput & {
   readonly engine: IacEngine;
   /** Also deletes the app's files, through an approval of their own. */
   readonly deleteData?: boolean;
+  /** The place, in words, that the domain leads to again: a move there was undone. */
+  readonly backAt?: string;
 };
 
 interface AzureDestroyResult {
@@ -564,29 +572,33 @@ async function destroy(
     // Only now that the resources are gone: the records OpsCrew wrote for them.
     // As `runAzureProvision` wrote them: the `asuid` TXT records and the CNAME to `app_fqdn`, or an
     // A record to `static_ip` for a server, and for a Container App at the zone's root.
-    const written = writtenRecords(plan, outputs, {
-      validation: "asuid_validation_records",
-      type: "TXT",
-      hideContent: true,
-      address: target.compute === "vm-compose" ? outputs.static_ip : outputs.app_fqdn,
-    });
-    const staticIp = outputs.static_ip;
-    const { left } = await removeManagedDns(deps, {
+    const written = writtenRecords(
       plan,
-      provider: "Azure",
-      ...written,
-      ...(written.domain !== undefined &&
-      target.compute === "container-apps" &&
-      typeof staticIp === "string" &&
-      staticIp !== ""
-        ? { rootRecord: appRecord(written.domain, staticIp, "Pointed the domain at the app.") }
-        : {}),
-    });
-    return {
-      planSummary,
-      destroyed: true,
-      recordsLeft: [...(left === undefined ? [] : [left]), ...(await bucket.finish())],
-    };
+      outputs,
+      {
+        validation: "asuid_validation_records",
+        type: "TXT",
+        hideContent: true,
+        address: target.compute === "vm-compose" ? outputs.static_ip : outputs.app_fqdn,
+      },
+      await notedDomain(deps.paths),
+    );
+    const staticIp = outputs.static_ip;
+    const records = () =>
+      removeManagedDns(deps, {
+        ...(options.backAt === undefined ? {} : { backAt: options.backAt }),
+        plan,
+        provider: "Azure",
+        ...written,
+        ...(written.domain !== undefined &&
+        target.compute === "container-apps" &&
+        typeof staticIp === "string" &&
+        staticIp !== ""
+          ? { rootRecord: appRecord(written.domain, staticIp, "Pointed the domain at the app.") }
+          : {}),
+      });
+    const recordsLeft = await endDestroy(deps, records, bucket);
+    return { planSummary, destroyed: true, recordsLeft };
   } finally {
     await bucket.close();
   }

@@ -22,6 +22,21 @@ export const SQLITE_RECREATE_NOTE = `Each deploy stops the old version before th
 /** FR-6705: why an app with public host ports stops its old copy before starting the new one. */
 export const PUBLIC_PORTS_RECREATE_NOTE = `Each deploy stops the old version before the new one starts, because the app binds public host ports outside the web edge, which two copies cannot bind at once. ${RECREATE_PAUSE}`;
 
+/**
+ * Why an app whose web process must never run twice stops its old copy first (#623), also where
+ * another reason would do. Google Cloud's server has no proxy that holds requests.
+ */
+export function singleWebRecreateNote(target: { provider: string }): string {
+  const visitors =
+    target.provider === "gcp" ? "Visitors get an error for that moment." : RECREATE_PAUSE;
+  return `Each deploy stops the old version before the new one starts, because the app's web process must never run twice (app.single). ${visitors}`;
+}
+
+/** The deploy settings `app.single` asks for, over `deploy`. */
+export function singleWebDeploy<T extends object>(target: { provider: string }, deploy: T) {
+  return { ...deploy, strategy: "recreate" as const, reason: singleWebRecreateNote(target) };
+}
+
 /** Memory below which the server cannot run two copies of the app during a deploy. */
 const ROLLING_MIN_MEMORY_GB = 1;
 
@@ -30,13 +45,16 @@ const ROLLING_MIN_MEMORY_GB = 1;
  * Portainer, which recreates the stack, for an app on SQLite (`sqlite`), and on a server with less
  * than 1 GiB of memory (the provider's server type, or what inspection read on the user's own
  * server); `rolling` otherwise, also on this computer and on a server-less target, whose host
- * activates each new version itself. The reason is present only for `recreate`.
+ * activates each new version itself. The reason is present only for `recreate`. An app whose web
+ * process must never run twice (`single`) always gets `recreate`, with that reason.
  */
 export function deployStrategyFor(
   option: Pick<DesignOption, "target">,
   sqlite = false,
+  single = false,
 ): Pick<DeployPlan["deploy"], "strategy" | "reason"> {
   const { target } = option;
+  if (single) return singleWebDeploy(target, {});
   if (isServerlessProvider(target.provider)) return { strategy: "rolling" };
   if (target.provider === "portainer") {
     return { strategy: "recreate", reason: PORTAINER_RECREATE_NOTE };
@@ -57,7 +75,9 @@ export function deployStrategyFor(
   };
 }
 
-type PlanDeploy = Pick<DeployPlan, "target" | "deploy" | "storage">;
+type PlanDeploy = Pick<DeployPlan, "target" | "deploy" | "storage"> & {
+  app?: Pick<DeployPlan["app"], "single">;
+};
 
 /** The server a plan runs on: the provider, and a cloud server's type. */
 function serverOf({ target }: PlanDeploy): string {
@@ -80,7 +100,7 @@ export function snapshotSettings(
  * and the previous strategy when the user changed it, that is when it differs from the fresh one
  * on the same server (the user's own server counts as the same one whatever its memory). A
  * recreate with the reason design wrote is design's own and gives way to the fresh strategy. A
- * Portainer and an app on SQLite always recreate.
+ * Portainer, an app on SQLite and one with `app.single` always recreate.
  */
 export function keptDeploy(fresh: PlanDeploy, previous: PlanDeploy): DeployPlan["deploy"] {
   const before = previous.deploy;
@@ -88,6 +108,7 @@ export function keptDeploy(fresh: PlanDeploy, previous: PlanDeploy): DeployPlan[
   const userStrategy =
     fresh.target.provider !== "portainer" &&
     fresh.storage?.sqlite === undefined &&
+    fresh.app?.single === undefined &&
     !designWrote &&
     serverOf(fresh) === serverOf(previous) &&
     before.strategy !== fresh.deploy.strategy;

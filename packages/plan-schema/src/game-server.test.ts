@@ -1256,6 +1256,7 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
       const sharedWeb: unknown[] = [];
       const migrations: unknown[] = [];
       const declaredConfigs: unknown[] = [];
+      const declaredBuildMarkers: unknown[] = [];
       /**
        * The schema with each `writableConfigs` union put back to its legacy branch, each
        * agent's optional `query` (feature 090) and `controls` and each `rcon`'s optional
@@ -1264,8 +1265,8 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
        * `denoPermissions` left out, and each linuxgsm's optional `diskGb`, `ports` and
        * `portOffset` and each cloud target's optional `sharedPorts` (feature 094) and
        * `sharedWeb`, and the deployment's `webPortsOpenTo` (feature 108) left out, and
-       * the declared app's optional `game.writableConfigs` (#559) and each linuxgsm's optional
-       * `startScript` (#609) left out.
+       * the declared app's optional `game.writableConfigs` (#559), `game.buildMarkerPath` (#635)
+       * and each linuxgsm's optional `startScript` (#609) left out.
        */
       const laterBuildKeys = new Set([
         "jvmMaxRamPercentage",
@@ -1315,6 +1316,10 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
           }
           if (declaredGameProperties && key === "writableConfigs") {
             declaredConfigs.push(value);
+            continue;
+          }
+          if (declaredGameProperties && key === "buildMarkerPath") {
+            declaredBuildMarkers.push(value);
             continue;
           }
           if (agentProperties && key === "query") {
@@ -1384,6 +1389,8 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
           if ("generatedBy" in node && key === "edgeNames") continue;
           // Feature 105: `retarget.lost`, a move off a server that is gone.
           if ("oldAppStoppedAt" in node && key === "lost") continue;
+          // Feature 104: `retarget.from.plan`, the old side's plan during a move to a cloud.
+          if ("running" in node && "tuning" in node && key === "plan") continue;
           // Feature 100: a pool can stop making servers for the web copies (a maximum of 1).
           if (key === "maxCopies" && "statelessCopies" in node) {
             out[key] = { ...(value as object), minimum: 2 };
@@ -1399,6 +1406,8 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
           if (key === "googleStorage" && "objectStorage" in node) continue;
           // Issue #540: what the user chose with `--set`, which a cloud's target keeps.
           if (key === "choices" && "preset" in node && "pins" in node) continue;
+          // Issue #623: `app.single`, a web process that must never run twice.
+          if (key === "single" && "healthCheck" in node && "healthPath" in node) continue;
           const items = (value as { items?: { anyOf?: unknown[] } } | null)?.items;
           if (key === "writableConfigs" && items?.anyOf !== undefined) {
             expect(items.anyOf).toHaveLength(2);
@@ -1439,6 +1448,12 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
       expect(declaredConfigs[0]).toMatchObject({
         type: "array",
         items: { anyOf: [expect.any(Object), typedBranches[0]] },
+      });
+      // #635: only the declared app's game gains the build marker path on its own.
+      expect(declaredBuildMarkers).toHaveLength(1);
+      expect(declaredBuildMarkers[0]).toMatchObject({
+        type: "string",
+        minLength: 1,
       });
       // Feature 090: the plan's gameServer.agent and the declared app's game.agent each gain the
       // same optional query, and nothing else changes.

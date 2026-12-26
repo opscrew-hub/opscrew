@@ -145,6 +145,18 @@ describe("setupCloudflare: the address updater's records", () => {
     }
   });
 
+  it("says what the updater's records at `www.` are, and the way from there to both names", async () => {
+    const error = await refusal(homePlan(true), [
+      record("A", "www.shop.example.com", HOME_IPV4, UPDATER_RECORD_COMMENT),
+    ]);
+    expect(error.code).toBe("PHASE_PRECONDITION");
+    expect(error.message).toContain("  A www.shop.example.com\n");
+    expect(error.message).toContain("address updater");
+    expect(error.message).not.toContain("did not create");
+    expect(error.hint).toMatch(/dns\.www to false.*opscrew provision.*dns\.www to true/s);
+    expect(`${error.message}\n${error.hint}`).not.toContain(HOME_IPV4);
+  });
+
   it("treats a record with the updater's comment as foreign for an app not at home, as before", async () => {
     const updaters = [record("A", "shop.example.com", HOME_IPV4, UPDATER_RECORD_COMMENT)];
     for (const plan of [ownPlan(), testPlan({ domain: "shop.example.com" })]) {

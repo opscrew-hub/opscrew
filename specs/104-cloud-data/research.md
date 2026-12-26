@@ -210,6 +210,57 @@ the server. Azure: physical backups cannot be exported [Z1][Z2]. For a small app
 is enough and needs no extra paid service (inference). From a server outside, the database is
 private, so the dump must travel through a bucket or the in-network runner (inference).
 
+## 8. A move's dump through Azure Container Registry (2026-12-25)
+Asked before building T10405's Azure part. Nothing here breaks the way that plan.md decided. Nothing
+was tried on a real registry; what the documents leave open says so.
+
+- **Token.** The user's Entra token becomes a registry refresh token at `POST /oauth2/exchange`, and
+  that one an access token for a scope at `POST /oauth2/token` [R1]. A registry takes a token for
+  Azure's management API as well as one for `https://containerregistry.azure.net`, unless its
+  `azureADAuthenticationAsArmPolicy` is turned off, which is on by default [R2].
+- **Scope.** `repository:<name>:<action>[,<action>]`, with `pull` for reading and `push` for writing
+  [R3]. Azure's CLI also asks for `delete` in the same form [R4]. No page says whether a push works
+  without `pull`; the example in [R1] asks for both. OpsCrew asks for `pull,push` on the one
+  repository, whose only content is the encrypted dump.
+- **Life.** [R1]'s example access token lives 75 minutes, and no page promises a time. `az acr login`'s
+  token lives 3 hours [R5]. A slow upload needs a new token on its way.
+- **Upload.** The registry has the OCI API: `POST /v2/<name>/blobs/uploads/`, `PATCH` with
+  `Content-Range` to the address that each answer gives, `PUT ?digest=`, and `GET` of that address for
+  how much it kept [R6][R7]. Chunks go in order. The largest layer is 195 GiB on Basic, a manifest
+  4 MiB, and an identity gets 1,000 writes a minute [R8]. No page has a limit on a chunk's size or an
+  upload's time. Microsoft's own client sends 4 MiB chunks [R9], so OpsCrew does too.
+- **Download.** A blob's `GET` answers 307 to Azure's storage, and the registry's sign-in must not go
+  along [R10].
+- **Rights.** Pushing needs `AcrPush`, deleting `AcrDelete`, and both are in Owner and Contributor
+  while the registry has "RBAC Registry Permissions" (inference from their wildcard; OpsCrew sets no
+  other mode). A new role takes up to 10 minutes at the registry's token server [R10][R11].
+- **Deleting a repository** deletes its manifests and every layer that no other image has. Azure stops
+  billing at once and frees the space later [R12]. `DELETE /acr/v1/<name>` answers 202, or 404 without
+  one [R6]. With the soft-delete policy (a preview, off by default, on every tier) it stays for 1 to 90
+  days, is billed and can't be purged [R13]: what stays is encrypted, and its key is gone. No page
+  says when a blob without a manifest goes, so OpsCrew deletes that one by its digest.
+- **Cost.** Basic is $0.1666 a day, with 10 GiB in it; more is $0.10 per GB and month [R8][R14]. A
+  dump that is there for an hour costs nothing worth naming.
+- **Settings in the way.** None: the admin user is another way to sign in and stays off [R5]; the
+  retention policy and content trust are for Premium [R8], and the retention policy only takes
+  manifests without a tag.
+- **IPv6.** A registry answers over IPv4 alone; dual stack is a Premium preview [R15]. An old server
+  without IPv4 to the outside can't send. The same region is no problem any more.
+- **The task's disk.** A Container Apps replica has 1 GiB of its own space at 0.25 vCPU, 4 at 1 and
+  8 above 1, shared by its containers [R16]. An init container and the main one share an `EmptyDir`.
+  Init containers get the managed identity only on the Consumption profile of an environment with
+  workload profiles, which OpsCrew's are [R17]. So a load of a file runs with 2 vCPU and takes a dump
+  of 7 GiB at most.
+- **Encryption.** Both ends have Node.js in the image that OpsCrew already uses there
+  (`node:24-alpine`), so one tool does it: AES-256-GCM from `node:crypto`. A cut or changed file fails
+  its tag, and the plain file's SHA-256 is checked after it. PostgreSQL's image has no HTTPS client, and
+  `openssl enc` has no authenticated mode.
+- **The certificate before the switch: not confirmed.** The managed certificate needs an A or CNAME
+  record to the app, also at each renewal, and takes "several minutes" [R18]. Its API has a `TXT`
+  validation (`domainControlValidation`), but no page says that it issues one while the domain still
+  leads elsewhere, nor under which name the record goes. So HTTPS is away for some minutes after the
+  switch, and the domain is bound by a second approved plan.
+
 ## What I could not find
 - Price per GiB-month for RDS and Azure backup storage; Azure per-hour wording on a current page.
 - Cloud SQL PITR freshness and log-retention range.
@@ -272,5 +323,23 @@ private, so the dump must travel through a bucket or the in-network runner (infe
 - F1 https://docs.aws.amazon.com/cli/latest/reference/s3/sync.html
 - F2 https://learn.microsoft.com/en-us/azure/storage/common/storage-use-azcopy-blobs-synchronize
 - F3 https://docs.cloud.google.com/sdk/gcloud/reference/storage/rsync
+- R1 https://azure.github.io/acr/AAD-OAuth.html
+- R2 https://learn.microsoft.com/en-us/azure/container-registry/container-registry-disable-authentication-as-arm
+- R3 https://distribution.github.io/distribution/spec/auth/scope/
+- R4 https://github.com/Azure/azure-cli/blob/dev/src/azure-cli/azure/cli/command_modules/acr/_docker_utils.py
+- R5 https://learn.microsoft.com/en-us/azure/container-registry/container-registry-authentication
+- R6 https://github.com/Azure/azure-rest-api-specs/blob/main/specification/containerregistry/data-plane/Registry/routes.tsp
+- R7 https://github.com/opencontainers/distribution-spec/blob/main/spec.md
+- R8 https://learn.microsoft.com/en-us/azure/container-registry/container-registry-skus
+- R9 https://github.com/Azure/azure-sdk-for-python/blob/main/sdk/containerregistry/azure-containerregistry/azure/containerregistry/_helpers.py
+- R10 https://learn.microsoft.com/en-us/azure/container-registry/container-registry-faq
+- R11 https://learn.microsoft.com/en-us/azure/container-registry/container-registry-rbac-built-in-roles-overview
+- R12 https://learn.microsoft.com/en-us/azure/container-registry/container-registry-delete
+- R13 https://learn.microsoft.com/en-us/azure/container-registry/container-registry-soft-delete-policy
+- R14 https://prices.azure.com/api/retail/prices (serviceName "Container Registry", westeurope, read 2026-12-25)
+- R15 https://learn.microsoft.com/en-us/azure/container-registry/container-registry-ipv6-dual-stack
+- R16 https://learn.microsoft.com/en-us/azure/container-apps/storage-mounts
+- R17 https://learn.microsoft.com/en-us/azure/container-apps/managed-identity
+- R18 https://learn.microsoft.com/en-us/azure/container-apps/custom-domains-managed-certificates
 
 H1, H2, Z8, M1-M3 come from search-result summaries or a page only partly read; recheck before quoting.

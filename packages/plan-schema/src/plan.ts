@@ -102,6 +102,7 @@ import {
 import { PYTHON_BUILD_FIELDS, pythonBuildIssues } from "./python-runtime";
 import { RUBY_BUILD_FIELDS, rubyBuildIssues } from "./ruby-runtime";
 import { checkServiceVariablesUnique, serviceVariableEntries } from "./service-variables";
+import { checkSingleWeb, SingleWebSchema } from "./single-web";
 import { StorageServerSchema } from "./storage-server";
 import { hasLocalStorage, storageDirsOverlap, storageVolumesOf } from "./storage-volumes";
 import { TuningSchema, tuningIssues } from "./tuning";
@@ -2995,6 +2996,12 @@ export const RetargetSchema = z.strictObject({
     running: z.array(CostItemSchema).optional(),
     /** `tuning` before the move, which `--abort` gives back: what the old server needed stays there. */
     tuning: TuningSchema.optional(),
+    /**
+     * In a move to AWS, Azure or Google Cloud, which changes more of the plan than its target: the
+     * whole plan of the old side. `--abort` gives it back, and `--finish` removes the old side by
+     * it. Whatever reads it parses it as a plan (`planOfOldSide`).
+     */
+    plan: z.record(z.string(), z.unknown()).optional(),
   }),
   /** Last completed step. */
   step: z.enum(["started", "renamed", "created", "deployed", "migrated", "switched"]),
@@ -3183,6 +3190,11 @@ const DeployPlanFieldsSchema = z.strictObject({
      * exclusive with `port` and `healthPath`.
      */
     healthCheck: HealthCheckSchema.optional(),
+    /**
+     * The web process must never run twice (#623). Requires `deploy.strategy: "recreate"`, and no
+     * `app.servers`, autoscaling or canary. Absent: it may.
+     */
+    single: SingleWebSchema.optional(),
     /**
      * Extra public TCP/UDP ports exposed on the server outside the web edge (067), such as mail
      * ports (25/465/587/993) or game server ports. Requires `deploy.strategy: "recreate"`.
@@ -3776,6 +3788,7 @@ const DeployPlanObjectSchema = DeployPlanFieldsSchema.superRefine((plan, ctx) =>
   checkHome(plan, ctx);
   checkHealthCheck(plan, ctx);
   checkPublicPorts(plan, ctx);
+  checkSingleWeb(plan, ctx);
   checkSharedPorts(plan, ctx);
   checkSharedWeb(plan, ctx);
   checkCompanions(plan, ctx);
