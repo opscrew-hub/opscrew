@@ -39,6 +39,7 @@ import {
   writePlan,
   writeRenderedFiles,
 } from "../shared";
+import { partsFromBucket } from "../shared/cloud-bucket";
 import { reasonOf } from "../shared/errors";
 import { stateHoldsNothing } from "../shared/infra-state";
 import { ADDRESS_TYPES, appRecord, comparable, type ManagedDnsZone } from "../shared/managed-dns";
@@ -46,6 +47,7 @@ import { placedEngine } from "../shared/managed-place";
 import { runPhase } from "../shared/phase-status";
 import { writeStorageFiles } from "./bucket";
 import { keepsBucket } from "./managed-back-bucket";
+import { cloudKind } from "./managed-back-check";
 import { filesGone, filesLeft } from "./managed-back-copy";
 import {
   type BackMove,
@@ -202,7 +204,7 @@ async function finish(move: BackMove, options: FinishRetargetOptions): Promise<R
   if (finishing !== true) {
     await requireServed(move);
     deps.reporter.info(
-      `The app is served from ${words}. This deletes its infrastructure on ${cloud}, its data there included, and there is no way back after it. Run \`${FINISH_COMMAND}\` again if it stops halfway.`,
+      `The app is served from ${words}. This deletes its infrastructure on ${cloud}${cloudKind(old) === undefined ? "" : ", its database there included"}, and there is no way back after it.${partsFromBucket(old) ? "" : ` The app's bucket on ${cloud} stays, with its files.`} Run \`${FINISH_COMMAND}\` again if it stops halfway.`,
     );
   }
   let left: readonly string[] = known;
