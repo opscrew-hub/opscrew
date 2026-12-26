@@ -1291,10 +1291,7 @@ function containerPath(environmentId: number, containerId: string): string {
 /** `/api/endpoints/{id}/docker/services/{service}` for a checked Swarm service id or name. */
 function servicePath(environmentId: number, serviceId: string): string {
   if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/.test(serviceId)) {
-    throw new OpsCrewError(
-      "INTERNAL",
-      "A Swarm service id is letters, digits, '_', '.' and '-'.",
-    );
+    throw new OpsCrewError("INTERNAL", "A Swarm service id is letters, digits, '_', '.' and '-'.");
   }
   return `/api/endpoints/${id(environmentId)}/docker/services/${serviceId}`;
 }

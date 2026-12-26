@@ -31,7 +31,7 @@ const SwarmAppNameSchema = z
 const SWARM_STACK_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,62}$/;
 const SWARM_SERVICE_PART_RE = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$/;
 const SWARM_SERVICE_FULL_RE = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/;
-const SWARM_LOG_SINCE_RE = /^\d{1,12}(\.\d{1,9})?$/;
+const SWARM_LOG_SINCE_RE = /^\d{1,12}(\.\d{9})?$/;
 const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const MAX_STACK_BYTES = 64 * 1024;
 const MAX_ENV_VALUE_BYTES = 64 * 1024;
@@ -427,10 +427,7 @@ export interface SwarmServiceLogsQuery {
  * included).
  * @throws OpsCrewError `INTERNAL` for an unchecked service name, tail or `since`.
  */
-export function swarmServiceLogsArgs(
-  serviceName: string,
-  query: SwarmServiceLogsQuery,
-): string[] {
+export function swarmServiceLogsArgs(serviceName: string, query: SwarmServiceLogsQuery): string[] {
   if (!SWARM_SERVICE_FULL_RE.test(serviceName)) {
     throw new OpsCrewError("INTERNAL", "A Swarm service name OpsCrew does not read logs of.");
   }
@@ -459,10 +456,7 @@ export function swarmServiceLogsArgs(
  * wraps the follower in a background loop watching `$PPID` so a quiet follow exits within a
  * second of SSH disconnecting.
  */
-export function swarmServiceLogsCommand(
-  serviceName: string,
-  query: SwarmServiceLogsQuery,
-): string {
+export function swarmServiceLogsCommand(serviceName: string, query: SwarmServiceLogsQuery): string {
   const command = ["docker", ...swarmServiceLogsArgs(serviceName, query)].join(" ");
   if (query.follow !== true) return command;
   return `${command} & p=$!; while kill -0 $PPID 2>/dev/null && kill -0 $p 2>/dev/null; do sleep 1; done; kill $p 2>/dev/null; wait $p`;

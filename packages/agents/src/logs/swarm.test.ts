@@ -113,12 +113,16 @@ class FakeSwarmSsh {
     }
   }
 
-  linesOf(serviceName: string, tail: number, since?: string): FakeLogLine[] {
+  /**
+   * Returns lines of `serviceName` after `since`. In Docker Swarm, `docker service logs --tail N`
+   * applies `N` per task across all nodes (so multi-task services return up to `N` lines per task,
+   * interleaved out of time order, and `readLogs` sorts and trims to the newest `tail` lines).
+   */
+  linesOf(serviceName: string, _tail: number, since?: string): FakeLogLine[] {
     const svc = this.services.find((s) => s.name === serviceName);
     if (svc === undefined) return [];
     const after = since === undefined ? undefined : nanos(since);
-    const kept = svc.lines.filter((l) => after === undefined || nanos(l.time) >= after);
-    return kept.slice(-tail);
+    return svc.lines.filter((l) => after === undefined || nanos(l.time) >= after);
   }
 
   remote(host = OWN_IPV4): RemoteExec {
@@ -200,11 +204,7 @@ class FakeSwarmSsh {
 
 /** An own-Swarm plan with worker, cron, separate-login Postgres (giving `db-init`), and releaseCommand. */
 function ownSwarmPlan(
-  overrides: {
-    appName?: string;
-    releaseCommand?: string;
-    separateLogins?: boolean;
-  } = {},
+  overrides: { appName?: string; releaseCommand?: string; separateLogins?: boolean } = {},
 ): DeployPlan {
   const base = ownPlan({ deployed: true });
   return DeployPlanSchema.parse({
@@ -297,11 +297,7 @@ interface PortainerServiceLogsCall {
 
 async function setupPortainerSwarm(
   swarmServices: FakeSwarmSvc[],
-  options: {
-    info?: Partial<DockerInfo>;
-    visible?: boolean;
-    pin?: string | null;
-  } = {},
+  options: { info?: Partial<DockerInfo>; visible?: boolean; pin?: string | null } = {},
 ) {
   const deps = await createTestPhaseDeps({
     env: { OPSCREW_HOME: join(await mkdtemp(join(tmpdir(), "opscrew-swarm-logs-")), "home") },
@@ -457,7 +453,11 @@ describe("readLogs on the user's own Docker Swarm over SSH (#619)", () => {
       service: "db",
     });
     expect(await collect(db)).toEqual([
-      expect.objectContaining({ service: "db", stream: "stderr", text: "database system is ready" }),
+      expect.objectContaining({
+        service: "db",
+        stream: "stderr",
+        text: "database system is ready",
+      }),
     ]);
 
     const edge = await readLogs(deps, plan, {

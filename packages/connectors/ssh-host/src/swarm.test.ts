@@ -272,10 +272,9 @@ describe("Swarm service log reads (#619)", () => {
       );
     }
     for (const since of ["15m", "1761642000;id", "-5", "1761642000.1", ""]) {
-      expect(
-        () => swarmServiceLogsArgs("opscrew-shop_app", { tail: 10, since }),
-        since,
-      ).toThrow(/since/);
+      expect(() => swarmServiceLogsArgs("opscrew-shop_app", { tail: 10, since }), since).toThrow(
+        /since/,
+      );
     }
   });
 

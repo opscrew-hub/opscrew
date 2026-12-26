@@ -227,9 +227,7 @@ export function presentSwarmParts(
 ): string[] {
   const prefix = `${stack}_`;
   const live = new Set(
-    serviceNames
-      .filter((name) => name.startsWith(prefix))
-      .map((name) => name.slice(prefix.length)),
+    serviceNames.filter((name) => name.startsWith(prefix)).map((name) => name.slice(prefix.length)),
   );
   const parts = logParts(plan);
   const seen = new Set<string>();
