@@ -22,25 +22,69 @@ type GameAgent = NonNullable<NonNullable<DeployPlan["gameServer"]>["agent"]>;
 /** Name of the container worker shipped in OpsCrew's Docker game catalog templates. */
 export const CATALOG_AGENT_WORKER_NAME = "agent";
 
+/**
+ * Matches the command used by OpsCrew's Docker game catalog `agent` worker (`node agent.mjs`,
+ * `node ./agent.mjs`, `node /app/agent.mjs`, `node /game-agent/game-agent.mjs`, etc.) without
+ * matching custom user workers such as `node custom-agent.mjs`.
+ */
+const CATALOG_AGENT_WORKER_COMMAND_RE =
+  /^node\s+(?:(?:\.\/|\/(?:[A-Za-z0-9._-]+\/)*)?(?:game-)?agent\.m?js)(?:\s+.*)?$/;
+
 /** Plain-English note emitted when `design` drops the Docker catalog `agent` worker for native LinuxGSM. */
 export const DROPPED_CATALOG_AGENT_WORKER_NOTE =
   'Dropped worker "agent": bare-metal LinuxGSM runs no container workers (its native game agent runs under systemd instead).';
 
+export function isCatalogAgentWorker(worker: Worker): boolean {
+  return (
+    worker.name === CATALOG_AGENT_WORKER_NAME &&
+    worker.enabled &&
+    CATALOG_AGENT_WORKER_COMMAND_RE.test(worker.command.trim())
+  );
+}
+
 /**
- * Strips the Docker game catalog's enabled `agent` worker ONLY when switching a plan from Docker
- * to bare-metal LinuxGSM, leaving disabled workers, non-catalog workers, and already-native plans
- * untouched so unchanged native plans keep their exact bytes and non-catalog workers stay refused
- * by name (issue #632).
+ * Handles `processes.workers` when designing a bare-metal LinuxGSM plan (issue #632, re-review
+ * finding 2):
+ * - Drops an enabled `agent` worker when switching from Docker to native OR when it matches the
+ *   Docker catalog's `agent` worker command (so repeated `opscrew design` runs with the catalog's
+ *   `declared.yaml` keep dropping it without manual edits).
+ * - Leaves disabled workers untouched (preserving unchanged native plan bytes).
+ * - Refuses any other enabled worker by name in `design` (without changing `plan.yaml`).
  */
 export function dropNativeCatalogAgentWorker(
   workers: readonly Worker[],
-  switchingFromDockerToNative: boolean,
+  options: { isNative: boolean; switchingFromDockerToNative: boolean },
 ): { workers: Worker[]; dropped: boolean; note?: string } {
-  if (!switchingFromDockerToNative) return { workers: [...workers], dropped: false };
-  const kept = workers.filter(
-    (worker) => !(worker.name === CATALOG_AGENT_WORKER_NAME && worker.enabled),
-  );
-  const dropped = kept.length !== workers.length;
+  if (!options.isNative) return { workers: [...workers], dropped: false };
+  const kept: Worker[] = [];
+  const refusedWorkers: Worker[] = [];
+  let dropped = false;
+  for (const worker of workers) {
+    if (!worker.enabled) {
+      kept.push(worker);
+      continue;
+    }
+    if (
+      worker.name === CATALOG_AGENT_WORKER_NAME &&
+      (options.switchingFromDockerToNative ||
+        CATALOG_AGENT_WORKER_COMMAND_RE.test(worker.command.trim()))
+    ) {
+      dropped = true;
+      continue;
+    }
+    refusedWorkers.push(worker);
+  }
+  if (refusedWorkers.length > 0) {
+    const names = refusedWorkers.map((w) => `"${w.name}"`).join(", ");
+    const label = refusedWorkers.length === 1 ? `worker ${names}` : `workers ${names}`;
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `Bare-metal LinuxGSM has no app image, so it cannot run ${label}. opscrew/plan.yaml was not changed.`,
+      {
+        hint: `Remove ${names} from processes.workers (or set enabled: false) in opscrew/declared.yaml, then run \`opscrew design\` again.`,
+      },
+    );
+  }
   return {
     workers: kept,
     dropped,

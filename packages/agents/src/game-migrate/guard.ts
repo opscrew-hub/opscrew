@@ -9,7 +9,6 @@ import { OpsCrewError, readTextIfExists } from "@opscrew/core";
 import { runtimeDir, workflowStepPaths } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
-  DeployPlanSchema,
   type GameMigration,
   gameServerMigrationOf,
   gameServerRuntimeOf,
@@ -45,8 +44,8 @@ function migrationFlags(plan: Pick<DeployPlan, "app">, options: { flags?: string
  * `undefined` when no migration is active.
  */
 export function gameMigrationInProgress(
-  plan: Pick<DeployPlan, "app" | "gameServer">,
-  options: { flags?: string; command?: string } = {},
+  plan: Pick<DeployPlan, "app" | "gameServer"> & { environment?: DeployPlan["environment"] },
+  options: { flags?: string; command?: string; forDestroy?: boolean } = {},
 ): GameMigrationInProgress | undefined {
   const migration = gameServerMigrationOf(plan);
   if (migration === undefined) return undefined;
@@ -57,10 +56,15 @@ export function gameMigrationInProgress(
   const finishCmd = `${FINISH_COMMAND}${flags}`;
   const abortCmd = `${ABORT_COMMAND}${flags}`;
   const action = options.command ? `run ${options.command}` : "continue";
+  const baseHint = `Run \`${migrateCmd}\` to continue the migration, \`${finishCmd}\` after cutover to delete the old runtime, or \`${abortCmd}\` to restore ${from}.${options.command ? ` Then run \`${options.command}\` again.` : ""}`;
+  const destroyHint =
+    options.forDestroy === true
+      ? ` If the server no longer exists or cannot be reached, remove \`gameServer.migration\` from ${planFile(plan as DeployPlan)} and run \`${options.command ?? `opscrew destroy${flags}`}\` again.`
+      : "";
   return {
     migration,
     message: `A game-server runtime migration for ${plan.app.name} (${from} to ${to}, step "${migration.step}", id ${migration.id}) is in progress, so OpsCrew cannot ${action} until it is finished or aborted with \`${migrateCmd}\`, \`${finishCmd}\`, or \`${abortCmd}\`. ${NOTHING_CHANGED}`,
-    hint: `Run \`${migrateCmd}\` to continue the migration, \`${finishCmd}\` after cutover to delete the old runtime, or \`${abortCmd}\` to restore ${from}.${options.command ? ` Then run \`${options.command}\` again.` : ""}`,
+    hint: `${baseHint}${destroyHint}`,
   };
 }
 
@@ -69,9 +73,9 @@ export function gameMigrationInProgress(
  * recorded (FR-9270, plan.md D10). Returns immediately when no migration is recorded.
  */
 export function requireNoGameMigration(
-  plan: Pick<DeployPlan, "app" | "gameServer">,
+  plan: Pick<DeployPlan, "app" | "gameServer"> & { environment?: DeployPlan["environment"] },
   command: string,
-  options: { flags?: string } = {},
+  options: { flags?: string; forDestroy?: boolean } = {},
 ): void {
   const notice = gameMigrationInProgress(plan, { ...options, command });
   if (notice === undefined) return;
@@ -162,53 +166,48 @@ async function classifyWorkflowRuntime(
 /**
  * Determines the currently deployed runtime of an existing deployment whose working-copy plan asks
  * for bare-metal LinuxGSM, without relying on `.opscrew/` local state:
- * - `"linuxgsm"`: proven to already be deployed as bare-metal LinuxGSM (`asLastProvisioned(plan)`,
- *   a committed native LinuxGSM workflow without a Docker `app` Compose service, or a committed
- *   `HEAD` plan with `asLastProvisioned(headPlan)` on `linuxgsm`).
- * - `"docker"`: proven to be deployed as Docker (committed `HEAD` plan is not `linuxgsm`,
- *   committed workflow deploys containers, or committed Compose defines an `app` service).
- * - `"unknown"`: cannot be confirmed from the plan's provision record or committed deploy files
- *   (fail closed!).
+ * - When `plan.deployment.gameRuntime` is present (0.2.18+), trusts it ALONE without looking at
+ *   `HEAD` or repo files (so a stale `HEAD` after `--finish` can never trick the guard, and an
+ *   always-native game with uncommitted record updates is never locked out).
+ * - When `plan.deployment.gameRuntime` is absent (0.2.17 or older):
+ *   - `"linuxgsm"`: `asLastProvisioned(plan)`, a `HEAD` plan on `linuxgsm` (even when
+ *     `provisionedPlanSha256` differs so 0.2.17 native owners editing memory/ports stay unblocked),
+ *     or committed native deploy files without a Docker `app` Compose service.
+ *   - `"docker"`: `HEAD` plan is not `linuxgsm`, or committed workflow/Compose deploys containers.
+ *   - `"unknown"`: cannot be confirmed (fail closed!).
  */
 export async function detectDeployedGameRuntime(
   root: string,
   plan: DeployPlan,
   runner?: Pick<PhaseDeps["runner"], "run">,
 ): Promise<"linuxgsm" | "docker" | "unknown"> {
-  // 1. Cryptographic proof in plan.yaml itself: the last finished provision applied this exact
-  //    native LinuxGSM plan.
+  // 1. Authoritative record written by `provision`, `game migrate`, `--finish`, and `--abort`:
+  //    trust it alone and never look at `HEAD` or stale repo files (issue #632 re-review finding 1).
+  if (plan.deployment.gameRuntime !== undefined) {
+    return plan.deployment.gameRuntime;
+  }
+
+  // 2. Cryptographic proof in plan.yaml itself (for pre-0.2.18 plans without `gameRuntime`):
+  //    the last finished provision applied this exact native LinuxGSM plan.
   if (asLastProvisioned(plan)) return "linuxgsm";
 
-  // 2. Check git HEAD's plan.yaml (if inside a git checkout).
-  //    Count HEAD's plan and committed files as proof of native ONLY when HEAD's
-  //    `deployment.provisionedPlanSha256` matches the working plan's — otherwise HEAD is stale
-  //    (e.g. still holding an older native plan after a finished native->Docker move until the
-  //    user pulls) and we fail closed with `"unknown"` (issue #632).
+  // 3. Fallback for pre-0.2.18 plans (no `deployment.gameRuntime`): check git HEAD's plan.yaml.
+  //    Count HEAD's runtime as it is even when `provisionedPlanSha256` differs so 0.2.17 owners
+  //    who re-provisioned or edited their plan are never locked out.
   const relPlan = planFile(plan);
-  const workingProvisionedSha = plan.deployment.provisionedPlanSha256?.toLowerCase();
-  let headProvisionedNative = false;
+  let headNative = false;
   if (runner !== undefined) {
     try {
       const headRes = await runner.run("git", ["show", `HEAD:${relPlan}`], { cwd: root });
       if (headRes.exitCode === 0) {
         const rawHead = parseYaml(headRes.stdout) as {
           gameServer?: { runtime?: unknown };
-          deployment?: { provisionedPlanSha256?: unknown };
         } | null;
         if (rawHead !== null && typeof rawHead === "object") {
-          if (rawHead.gameServer?.runtime !== "linuxgsm") {
+          if (rawHead.gameServer?.runtime === "linuxgsm") {
+            headNative = true;
+          } else {
             return "docker";
-          }
-          const headProvisionedSha =
-            typeof rawHead.deployment?.provisionedPlanSha256 === "string"
-              ? rawHead.deployment.provisionedPlanSha256.toLowerCase()
-              : undefined;
-          if (headProvisionedSha !== workingProvisionedSha) {
-            return "unknown";
-          }
-          const parsedHead = DeployPlanSchema.safeParse(rawHead);
-          if (parsedHead.success && asLastProvisioned(parsedHead.data)) {
-            headProvisionedNative = true;
           }
         }
       }
@@ -217,7 +216,7 @@ export async function detectDeployedGameRuntime(
     }
   }
 
-  // 3. Inspect committed (or on-disk) Compose and deploy workflow.
+  // 4. Inspect committed (or on-disk) Compose and deploy workflow.
   const composeRel = `${runtimeDir(plan)}/compose.yaml`;
   const composeFile = await readRepoFile(root, composeRel, runner);
   const composeKind =
@@ -238,9 +237,9 @@ export async function detectDeployedGameRuntime(
         );
   if (workflowKind === "docker") return "docker";
 
-  // 4. Require positive proof that the deployed app is already native LinuxGSM.
+  // 5. Require positive proof that the deployed app is already native LinuxGSM.
   if (workflowKind === "linuxgsm") return "linuxgsm";
-  if (headProvisionedNative) return "linuxgsm";
+  if (headNative) return "linuxgsm";
   if (composeKind === "linuxgsm") return "linuxgsm";
 
   return "unknown";
@@ -277,16 +276,16 @@ export async function requireNoUnmigratedRuntimeSwitch(
       "PHASE_PRECONDITION",
       `${file} switches ${plan.app.name} from Docker to bare-metal LinuxGSM, so OpsCrew refuses to run ${command}: applying it outside \`${migrateCmd}\` would run both game servers together on the same ports. ${NOTHING_CHANGED}`,
       {
-        hint: `Run \`${migrateCmd}\` to move the game safely from Docker to bare-metal LinuxGSM, or set game.runtime back to docker in opscrew/declared.yaml and run \`opscrew design${flags}\`.`,
+        hint: `Run \`${migrateCmd}\` to move the game safely from Docker to bare-metal LinuxGSM, or set game.runtime back to docker in opscrew/declared.yaml and run \`opscrew design${flags}\`. If ${plan.app.name} already runs bare-metal LinuxGSM after a finished migration, commit ${file} or run \`git pull\` first.`,
       },
     );
   }
 
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
-    `${file} asks for bare-metal LinuxGSM on an existing deployment (${plan.app.name}), but OpsCrew cannot confirm from ${file}'s provision record or committed deploy files that the deployed game already runs bare-metal LinuxGSM rather than Docker. OpsCrew refuses to run ${command} so two game servers never run together. ${NOTHING_CHANGED}`,
+    `${file} asks for bare-metal LinuxGSM on an existing deployment (${plan.app.name}), but OpsCrew cannot confirm from ${file}'s deployment record or committed deploy files that the deployed game already runs bare-metal LinuxGSM rather than Docker. OpsCrew refuses to run ${command} so two game servers never run together. ${NOTHING_CHANGED}`,
     {
-      hint: `If ${plan.app.name} currently runs in Docker, move it with \`${migrateCmd}\`. If it already runs bare-metal LinuxGSM, run from a checkout that includes its committed deploy workflow (${plan.cicd.workflowPath}) or provision record.`,
+      hint: `If ${plan.app.name} currently runs in Docker, move it with \`${migrateCmd}\`. If it already runs bare-metal LinuxGSM, commit ${file} or run \`git pull\` so your checkout includes the latest ${file} and ${plan.cicd.workflowPath}.`,
     },
   );
 }

@@ -101,6 +101,9 @@ function withRecordedMigration(
             : {}),
           ...(source.gameServer?.agent !== undefined ? { agent: source.gameServer.agent } : {}),
           workers: source.processes.workers,
+          ...(source.deploy.healthTimeoutSeconds !== undefined
+            ? { healthTimeoutSeconds: source.deploy.healthTimeoutSeconds }
+            : {}),
         },
         ...(archive !== undefined ? { archive } : {}),
       },
@@ -149,6 +152,7 @@ interface FakeEndGameServerConfig {
   readonly archiveValid?: boolean;
   readonly archiveMismatchReason?: string;
   readonly destWorldChanged?: DestinationWorldChangeCheck;
+  readonly dockerReleaseCompose?: { readonly ok: boolean; readonly reason?: string };
   readonly lockHeld?: boolean;
   readonly pathSizes?: Readonly<Record<string, number>>;
   readonly failApplyGuard?: boolean;
@@ -176,6 +180,7 @@ class FakeEndGameServer {
   archiveValid: boolean;
   archiveMismatchReason: string;
   destWorldChanged: DestinationWorldChangeCheck;
+  dockerReleaseCompose: { readonly ok: boolean; readonly reason?: string };
   lockHeld: boolean;
   boundsSha256: string | undefined;
   failApplyGuard: boolean;
@@ -218,6 +223,7 @@ class FakeEndGameServer {
       cfg.archiveMismatchReason ??
       "Migration archive SHA-256 mismatch: the backup file changed since it was verified.";
     this.destWorldChanged = cfg.destWorldChanged ?? { status: "unchanged" };
+    this.dockerReleaseCompose = cfg.dockerReleaseCompose ?? { ok: true };
     this.lockHeld = cfg.lockHeld ?? false;
     this.failApplyGuard = cfg.failApplyGuard ?? false;
     this.omitReadLinuxGsm = cfg.omitReadLinuxGsm ?? false;
@@ -353,6 +359,7 @@ class FakeEndGameServer {
       verifyArchive: async () =>
         this.archiveValid ? { ok: true } : { ok: false, reason: this.archiveMismatchReason },
       checkDestinationChangedSinceSeed: async () => this.destWorldChanged,
+      checkDockerReleaseCompose: async () => this.dockerReleaseCompose,
       readGameAgentBoundsSha256: async () => this.boundsSha256,
       readDeployedImageDigest: async () => this.deployedImageDigest,
       readServerScriptFromImage: async () =>
@@ -2601,6 +2608,7 @@ describe("PR #479 review hardening", () => {
     const finishedA = await readArtifact("plan", depsUnprov.paths.files.plan);
     expect(finishedA.deployment.provisionedPlanSha256).toBeUndefined();
     expect(finishedA.deployment.provisionedBy).toBeUndefined();
+    expect(finishedA.deployment.gameRuntime).toBe("linuxgsm");
 
     // Case B: Source WAS recorded as provisioned (by 0.2.17) -> --finish updates provisionedPlanSha256 keeping provisionedBy.
     const depsProv = await createTestPhaseDeps({
@@ -2651,6 +2659,181 @@ describe("PR #479 review hardening", () => {
     expect(resB.outcome).toBe("finished");
     const finishedB = await readArtifact("plan", depsProv.paths.files.plan);
     expect(finishedB.deployment.provisionedBy).toBe("0.2.17");
+    expect(finishedB.deployment.gameRuntime).toBe("linuxgsm");
     expect(asLastProvisioned(finishedB)).toBe(true);
+  });
+
+  it("re-review finding 5: --abort refuses BEFORE approval or stopping native when compose.yaml lost game services and no source-compose.yaml exists", async () => {
+    const pair = await designGamePlanPair("armarserver", { direction: "docker-to-native" });
+    let approvalsAsked = 0;
+    const deps = await createTestPhaseDeps({
+      interactive: true,
+      approvalHandler: new ScriptedApprovalHandler(() => {
+        approvalsAsked += 1;
+        return true;
+      }),
+    });
+    await writeArtifact(
+      "plan",
+      deps.paths.files.plan,
+      withRecordedMigration(pair.native, pair.docker, "cut-over", {
+        sha256: ARCHIVE_SHA,
+        bytes: 2048,
+        files: 12,
+      }),
+    );
+    const server = new FakeEndGameServer({
+      gameId: "armarserver",
+      direction: "docker-to-native",
+      sourcePlan: pair.docker,
+      destRunning: true,
+      dockerReleaseCompose: {
+        ok: false,
+        reason:
+          "Compose file /srv/apps/reforger/compose.yaml no longer defines Docker source services (app opscrew-game-agent), and no saved copy exists.",
+      },
+    });
+    server.states.set(MIGRATION_ID, makeState(server));
+
+    await expect(
+      abortGameMigration(deps, {
+        owner: "acme",
+        repo: "reforger",
+        remote: dummyRemote,
+        hostAddress: SERVER_IPV4,
+        services: { host: server.hostApi() },
+      }),
+    ).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringMatching(
+        /Refusing to abort and stop.*no longer defines Docker source/i,
+      ),
+    });
+    expect(approvalsAsked).toBe(0);
+    expect(server.appliedPlans).toEqual([]);
+    expect(server.destRunning).toBe(true);
+
+    // Also test defaultGameMigrationEndHost.checkDockerReleaseCompose response parsing directly.
+    const defaultHost = defaultGameMigrationEndHost("/srv/apps/reforger", "root");
+    const okRes = await defaultHost.checkDockerReleaseCompose?.(
+      { host: SERVER_IPV4, run: async () => ({ exitCode: 0, stdout: "OK\n", stderr: "" }) },
+      { app: "reforger", id: MIGRATION_ID, dockerServices: ["app", "opscrew-game-agent"] },
+    );
+    expect(okRes).toEqual({ ok: true });
+    const badRes = await defaultHost.checkDockerReleaseCompose?.(
+      {
+        host: SERVER_IPV4,
+        run: async () => ({ exitCode: 0, stdout: "BAD:no saved copy\n", stderr: "" }),
+      },
+      { app: "reforger", id: MIGRATION_ID, dockerServices: ["app", "opscrew-game-agent"] },
+    );
+    expect(badRes).toEqual({ ok: false, reason: "no saved copy" });
+  });
+
+  it("re-review finding 6 (#621): --abort restores deploy.healthTimeoutSeconds on Docker->native and strips it on native->Docker, updating deployment.gameRuntime", async () => {
+    // 1. Docker (healthTimeoutSeconds: 300) -> native abort restores 300 and gameRuntime: "docker".
+    const pair1 = await designGamePlanPair("armarserver", { direction: "docker-to-native" });
+    const dockerWithTimeout = DeployPlanSchema.parse({
+      ...pair1.docker,
+      deploy: { ...pair1.docker.deploy, healthTimeoutSeconds: 300 },
+    });
+    const deps1 = await createTestPhaseDeps({
+      interactive: true,
+      approvalHandler: new ScriptedApprovalHandler(() => true),
+    });
+    await writeArtifact(
+      "plan",
+      deps1.paths.files.plan,
+      withRecordedMigration(pair1.native, dockerWithTimeout, "cut-over", {
+        sha256: ARCHIVE_SHA,
+        bytes: 2048,
+        files: 12,
+      }),
+    );
+    const server1 = new FakeEndGameServer({
+      gameId: "armarserver",
+      direction: "docker-to-native",
+      sourcePlan: dockerWithTimeout,
+      destRunning: true,
+    });
+    server1.states.set(MIGRATION_ID, makeState(server1));
+    const a2s1 = createFakeA2sSockets({
+      answers: [{ reply: gameFixtureA2sReply("armarserver") }],
+    });
+    const aborted1 = await abortGameMigration(deps1, {
+      owner: "acme",
+      repo: "reforger",
+      remote: dummyRemote,
+      hostAddress: SERVER_IPV4,
+      services: {
+        host: server1.hostApi(),
+        readBranchSnapshot: async () =>
+          makeBranchSnapshot(
+            Object.fromEntries(
+              makeDeployFiles("docker", "reforger").map((f) => [f.path, f.content]),
+            ),
+          ),
+        renderDeployFiles: async (p) => makeDeployFiles(gameServerRuntimeOf(p), p.app.name),
+        createSocket: a2s1.createSocket,
+        sleep: async () => {},
+      },
+    });
+    expect(aborted1.outcome).toBe("aborted");
+    const restored1 = await readArtifact("plan", deps1.paths.files.plan);
+    expect(restored1.deploy.healthTimeoutSeconds).toBe(300);
+    expect(restored1.deployment.gameRuntime).toBe("docker");
+
+    // 2. Native -> Docker (healthTimeoutSeconds: 300) abort strips it cleanly and sets gameRuntime: "linuxgsm".
+    const pair2 = await designGamePlanPair("armarserver", { direction: "native-to-docker" });
+    const dockerDestWithTimeout = DeployPlanSchema.parse({
+      ...pair2.docker,
+      deploy: { ...pair2.docker.deploy, healthTimeoutSeconds: 300 },
+    });
+    const deps2 = await createTestPhaseDeps({
+      interactive: true,
+      approvalHandler: new ScriptedApprovalHandler(() => true),
+    });
+    await writeArtifact(
+      "plan",
+      deps2.paths.files.plan,
+      withRecordedMigration(dockerDestWithTimeout, pair2.native, "cut-over", {
+        sha256: ARCHIVE_SHA,
+        bytes: 2048,
+        files: 12,
+      }),
+    );
+    const server2 = new FakeEndGameServer({
+      gameId: "armarserver",
+      direction: "native-to-docker",
+      sourcePlan: pair2.native,
+      destRunning: true,
+      nativeUnitMasked: true,
+    });
+    server2.states.set(MIGRATION_ID, makeState(server2));
+    const a2s2 = createFakeA2sSockets({
+      answers: [{ reply: gameFixtureA2sReply("armarserver") }],
+    });
+    const aborted2 = await abortGameMigration(deps2, {
+      owner: "acme",
+      repo: "reforger",
+      remote: dummyRemote,
+      hostAddress: SERVER_IPV4,
+      services: {
+        host: server2.hostApi(),
+        readBranchSnapshot: async () =>
+          makeBranchSnapshot(
+            Object.fromEntries(
+              makeDeployFiles("linuxgsm", "reforger").map((f) => [f.path, f.content]),
+            ),
+          ),
+        renderDeployFiles: async (p) => makeDeployFiles(gameServerRuntimeOf(p), p.app.name),
+        createSocket: a2s2.createSocket,
+        sleep: async () => {},
+      },
+    });
+    expect(aborted2.outcome).toBe("aborted");
+    const restored2 = await readArtifact("plan", deps2.paths.files.plan);
+    expect(restored2.deploy.healthTimeoutSeconds).toBeUndefined();
+    expect(restored2.deployment.gameRuntime).toBe("linuxgsm");
   });
 });

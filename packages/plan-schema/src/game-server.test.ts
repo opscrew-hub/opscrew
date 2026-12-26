@@ -1255,6 +1255,7 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
       };
       const sharedPorts: unknown[] = [];
       const sharedWeb: unknown[] = [];
+      const gameRuntimeRecords: unknown[] = [];
       const migrations: unknown[] = [];
       const declaredConfigs: unknown[] = [];
       const declaredBuildMarkers: unknown[] = [];
@@ -1309,6 +1310,11 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
             ("lastApplyAt" in node && key === "webPortsOpenTo")
           ) {
             sharedWeb.push(value);
+            continue;
+          }
+          // Issue #632: `deployment.gameRuntime`, recorded for games by provision/migrate.
+          if ("lastApplyAt" in node && key === "gameRuntime") {
+            gameRuntimeRecords.push(value);
             continue;
           }
           if (gameServerProperties && key === "migration") {
@@ -1614,6 +1620,8 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
         { type: "string", enum: ["any", "cloudflare", "bunny", "gcore", "fastly"] },
         { type: "string", enum: ["cloudflare"] },
       ]);
+      // Issue #632: optional deployment.gameRuntime for games.
+      expect(gameRuntimeRecords).toEqual([{ type: "string", enum: ["docker", "linuxgsm"] }]);
       expect(sharedPorts).toHaveLength(2);
       expect(sharedPorts[1]).toEqual(sharedPorts[0]);
       expect(sharedPorts[0]).toEqual({
@@ -4488,6 +4496,53 @@ describe("gameServer.migration: moving a game server between Docker and native L
         },
       });
       expect(await planIssues(emptyWorkers)).toEqual([]);
+    });
+
+    it("accepts optional migration.from.healthTimeoutSeconds (Docker source only) and deployment.gameRuntime, keeping exact bytes when omitted (issue #632)", async () => {
+      const withTimeout = dockerToNative({
+        from: {
+          runtime: "docker",
+          agent: DOCKER_AGENT,
+          workers: [],
+          healthTimeoutSeconds: 300,
+        },
+      });
+      expect(await planIssues(withTimeout)).toEqual([]);
+      expect(GameMigrationFromSchema.parse(withTimeout.migration.from).healthTimeoutSeconds).toBe(
+        300,
+      );
+
+      // Native source cannot carry healthTimeoutSeconds.
+      const nativeWithTimeout = nativeToDocker({
+        from: {
+          runtime: "linuxgsm",
+          linuxgsm: { serverScript: "armarserver" },
+          workers: [],
+          healthTimeoutSeconds: 300,
+        },
+      });
+      expect(await planIssues(nativeWithTimeout)).toContainEqual(
+        expect.stringMatching(/gameServer\.migration\.from\.healthTimeoutSeconds/),
+      );
+
+      // deployment.gameRuntime accepts "docker" | "linuxgsm" and keeps bytes unchanged when omitted.
+      const base = await basePlan();
+      expect("gameRuntime" in base.deployment).toBe(false);
+      expect(
+        await planIssues(dockerToNative(), {
+          deployment: { ...base.deployment, gameRuntime: "docker" },
+        }),
+      ).toEqual([]);
+      expect(
+        await planIssues(nativeToDocker(), {
+          deployment: { ...base.deployment, gameRuntime: "linuxgsm" },
+        }),
+      ).toEqual([]);
+      expect(
+        await planIssues(dockerToNative(), {
+          deployment: { ...base.deployment, gameRuntime: "other" },
+        }),
+      ).toContainEqual(expect.stringMatching(/deployment\.gameRuntime/));
     });
   });
 });

@@ -6589,6 +6589,11 @@
                     "required": ["name", "command", "source"],
                     "additionalProperties": false
                   }
+                },
+                "healthTimeoutSeconds": {
+                  "type": "integer",
+                  "minimum": 60,
+                  "maximum": 900
                 }
               },
               "required": ["runtime"],
@@ -7033,6 +7038,10 @@
         "provisionedBy": {
           "type": "string",
           "minLength": 1
+        },
+        "gameRuntime": {
+          "type": "string",
+          "enum": ["docker", "linuxgsm"]
         },
         "lastApplyAt": {
           "type": "string",

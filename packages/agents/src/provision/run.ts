@@ -51,6 +51,7 @@ import {
   backupsBucketOf,
   type CloudProvider,
   type DeployPlan,
+  gameServerRuntimeOf,
   isCloudProvider,
   isCloudTarget,
   isHostingTarget,
@@ -3681,14 +3682,17 @@ async function provisionFlow(
   }
 
   // What this run provisioned, as it is committed, and with which OpsCrew, which
-  // `opscrew workflows update` compares the plan with.
+  // `opscrew workflows update` compares the plan with. For games, also record the deployed game
+  // runtime so the migration guard can trust it directly without looking at HEAD (#632).
   const provisioned = provisionedPlanSha256(persisted(plan), deps.version);
+  const { gameRuntime: _previousGameRuntime, ...restDeployment } = plan.deployment;
   plan = {
     ...plan,
     deployment: {
-      ...plan.deployment,
+      ...restDeployment,
       provisionedPlanSha256: provisioned,
       provisionedBy: deps.version,
+      ...(plan.gameServer !== undefined ? { gameRuntime: gameServerRuntimeOf(plan) } : {}),
     },
   };
 

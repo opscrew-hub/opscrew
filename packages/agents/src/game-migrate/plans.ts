@@ -42,6 +42,8 @@ export const RUNTIME_FIELDS = [
   "processes.workers",
   "deploy.strategy",
   "deploy.reason",
+  "deploy.healthTimeoutSeconds",
+  "deployment.gameRuntime",
   "app.build",
   "app.dockerfile",
   "app.capAdd",

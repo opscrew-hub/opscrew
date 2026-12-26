@@ -2556,26 +2556,39 @@ describe("094: a game migration's ports and ufw rules (the core lead's 092 rulin
       enabled: true,
     };
 
-    // 1. Docker (with `agent` worker) -> native automatic rollback restores Docker's `agent` worker!
+    // 1. Docker (with `agent` worker + deploy.healthTimeoutSeconds: 300) -> native automatic
+    //    rollback restores Docker's `agent` worker, healthTimeoutSeconds, and deployment.gameRuntime!
     const h1 = await createRunHarness({
       gameId: "armarserver",
       direction: "docker-to-native",
       source: (p) =>
-        DeployPlanSchema.parse({ ...p, processes: { ...p.processes, workers: [agentWorker] } }),
+        DeployPlanSchema.parse({
+          ...p,
+          deploy: { ...p.deploy, healthTimeoutSeconds: 300 },
+          processes: { ...p.processes, workers: [agentWorker] },
+        }),
       faults: { failDestinationCheck: true },
     });
     const res1 = await runGameMigration(h1.deps, h1.buildOptions());
     expect(res1.outcome).toBe("rolled-back");
     const restored1 = await readArtifact("plan", h1.deps.paths.files.plan);
     expect(gameServerRuntimeOf(restored1)).toBe("docker");
+    expect(restored1.deployment.gameRuntime).toBe("docker");
+    expect(restored1.deploy.healthTimeoutSeconds).toBe(300);
     expect(restored1.processes.workers.map((w) => w.name)).toEqual(["agent"]);
 
-    // 2. Native (no workers) -> Docker (with `agent` worker) automatic rollback restores native `workers: []`!
+    // 2. Native (no workers, no healthTimeoutSeconds) -> Docker (with `agent` worker +
+    //    healthTimeoutSeconds: 300) automatic rollback restores native `workers: []`, strips
+    //    healthTimeoutSeconds, and sets deployment.gameRuntime: "linuxgsm"!
     const h2 = await createRunHarness({
       gameId: "armarserver",
       direction: "native-to-docker",
       destination: (p) =>
-        DeployPlanSchema.parse({ ...p, processes: { ...p.processes, workers: [agentWorker] } }),
+        DeployPlanSchema.parse({
+          ...p,
+          deploy: { ...p.deploy, healthTimeoutSeconds: 300 },
+          processes: { ...p.processes, workers: [agentWorker] },
+        }),
       faults: { failDestinationCheck: true },
     });
     // Prepare first, then mark branch merged + held deploy so cutover runs and rolls back.
@@ -2586,6 +2599,8 @@ describe("094: a game migration's ports and ufw rules (the core lead's 092 rulin
     expect(res2.outcome).toBe("rolled-back");
     const restored2 = await readArtifact("plan", h2.deps.paths.files.plan);
     expect(gameServerRuntimeOf(restored2)).toBe("linuxgsm");
+    expect(restored2.deployment.gameRuntime).toBe("linuxgsm");
+    expect(restored2.deploy.healthTimeoutSeconds).toBeUndefined();
     expect(restored2.processes.workers).toEqual([]);
 
     // 3. Resuming an older-version migration without `from.workers` when branch already switched
@@ -2663,5 +2678,29 @@ describe("094: a game migration's ports and ufw rules (the core lead's 092 rulin
     });
     expect(listCalls).toEqual([h.destination.app.name]);
     expect(second.migrationId).not.toBe(first.migrationId);
+  });
+
+  it("resumes a recorded migration by falling back to migration.from when opscrew/plan.yaml is missing on the deploy branch (re-review finding 3)", async () => {
+    const h = await createRunHarness({
+      gameId: "armarserver",
+      direction: "docker-to-native",
+    });
+    // Run to cut-over first so migration.from (with workers) is recorded, then delete plan.yaml
+    // from the fake deploy branch and resume (e.g. re-running after cutover).
+    const first = await runGameMigration(h.deps, h.buildOptions());
+    expect(first.outcome).toBe("cut-over");
+    const savedCutOver = await readArtifact("plan", h.deps.paths.files.plan);
+    expect(savedCutOver.deployment.gameRuntime).toBe("linuxgsm");
+
+    // Remove opscrew/plan.yaml from the deploy branch -> `readSourcePlanFromBranch` throws
+    // PHASE_PRECONDITION ("could not find opscrew/plan.yaml"), which MUST fall back to
+    // `recorded.from` rather than failing the resume!
+    const emptyGithub = new FakeMigrationGitHub();
+    const resumed = await runGameMigration(h.deps, {
+      ...h.buildOptions(),
+      github: emptyGithub,
+    });
+    expect(resumed.outcome).toBe("cut-over");
+    expect(resumed.migrationId).toBe(first.migrationId);
   });
 });

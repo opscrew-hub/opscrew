@@ -1209,5 +1209,18 @@ describe("game-migrate refusals (T9209, FR-9212, SC-9205)", () => {
         destination: pair.native,
       }),
     ).toEqual([]);
+
+    // Re-review finding 6 (#621): Docker game with `deploy.healthTimeoutSeconds` can move to
+    // native (where design drops it) without triggering `extra-plan-changes`!
+    const dockerWithHealthTimeout = DeployPlanSchema.parse({
+      ...pair.docker,
+      deploy: { ...pair.docker.deploy, healthTimeoutSeconds: 300 },
+    });
+    expect(
+      evaluatePlanRefusals({
+        source: dockerWithHealthTimeout,
+        destination: pair.native,
+      }),
+    ).toEqual([]);
   });
 });

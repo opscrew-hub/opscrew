@@ -1236,6 +1236,13 @@ volumes:
       expect(h.read(gameMigrateSavedComposePath("armar", MIGRATION_ID))).toBe(SAMPLE_COMPOSE);
       expect(h.run(holdScripts.verify).status).toBe(0);
 
+      // Re-running hold after compose.yaml changes refreshes source-compose.yaml (review finding 5).
+      const updatedCompose = `${SAMPLE_COMPOSE}# updated before retry\n`;
+      h.write("/srv/apps/armar/compose.yaml", updatedCompose);
+      const holdRetry = h.run(holdScripts.apply);
+      expect(holdRetry.status, holdRetry.stderr).toBe(0);
+      expect(h.read(gameMigrateSavedComposePath("armar", MIGRATION_ID))).toBe(updatedCompose);
+
       // Native deploy overwrites /srv/apps/armar/compose.yaml with only the supporting db service.
       const nativeSupportingOnlyCompose = `services:
   db:
@@ -1250,14 +1257,14 @@ volumes:
       h.write("/state/docker.app.ports", "0.0.0.0:2001->2001/udp, 0.0.0.0:17777->17777/udp");
       h.clearCalls();
 
-      // Release restores the saved source compose.yaml and starts the Docker game services cleanly.
+      // Release restores the saved source compose.yaml (the updated copy) and starts the Docker game services cleanly.
       const relScripts = gameMigrateHoldScripts(
         { ...DOCKER_TO_NATIVE, phase: "release" },
         "release",
       );
       const relRes = h.run(relScripts.apply);
       expect(relRes.status, relRes.stderr).toBe(0);
-      expect(h.read("/srv/apps/armar/compose.yaml")).toBe(SAMPLE_COMPOSE);
+      expect(h.read("/srv/apps/armar/compose.yaml")).toBe(updatedCompose);
       expect(h.exists(gameMigrateMarkerPath("armar"))).toBe(false);
       expect(h.calls().filter((c) => c.startsWith("docker compose "))).toEqual([
         `docker compose -p armar -f ${h.posix("/srv/apps/armar/compose.yaml")} up -d app opscrew-game-agent`,

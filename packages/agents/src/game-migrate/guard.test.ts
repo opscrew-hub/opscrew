@@ -231,6 +231,9 @@ describe("game-migrate guard (T9213, FR-9270)", () => {
       caught = err;
     }
     expectMigrationRefusal(caught);
+    const destroyErr = caught as OpsCrewError;
+    expect(destroyErr.hint).toMatch(/no longer exists|cannot be reached/i);
+    expect(destroyErr.hint).toContain("gameServer.migration");
     expect(deps.audit.entries).toEqual([]);
   });
 
@@ -521,47 +524,162 @@ describe("unmigrated Docker -> native LinuxGSM switch guard (issue #632 item 1)"
     );
     expect(await detectDeployedGameRuntime(deps.paths.root, plan)).toBe("linuxgsm");
 
-    // 5. Stale HEAD (still holding an older provisioned native plan & native workflow after a
-    //    finished native->Docker move) vs working plan's different provisionedPlanSha256 ->
-    //    must fail closed with "unknown" and refuse (issue #632 review finding 3)!
-    const staleHeadNative = DeployPlanSchema.parse({
+    // 5. Re-review finding 1: all three always-native rows WITH and WITHOUT `deployment.gameRuntime`,
+    //    plus stale HEAD after `--finish` (both directions)!
+    const nativeV1 = DeployPlanSchema.parse({
       ...plan,
       deployment: {
         ...plan.deployment,
-        provisionedPlanSha256: provisionedPlanSha256(plan, "0.2.18"),
-        provisionedBy: "0.2.18",
+        provisionedPlanSha256: provisionedPlanSha256(plan, "0.2.17"),
+        provisionedBy: "0.2.17",
       },
     });
-    const workingDifferentSha = DeployPlanSchema.parse({
-      ...plan,
-      deployment: {
-        ...plan.deployment,
-        provisionedPlanSha256: "b".repeat(64),
-        provisionedBy: "0.2.18",
-      },
-    });
-    const staleHeadYaml = serializeArtifact("plan", staleHeadNative);
-    const fakeGitRunner = {
+    const nativeV1Yaml = serializeArtifact("plan", nativeV1);
+    const nativeWorkflowText = `name: Deploy\njobs:\n  deploy:\n    steps:\n      - run: systemctl is-active opscrew-gamesrv-${plan.app.name}.service\n`;
+    const nativeComposeText =
+      "# LinuxGSM runs under systemd. Only separate supporting services belong in this file.\nservices: {}\n";
+    const makeHeadRunner = (headPlanYaml: string, headWorkflow: string, headCompose: string) => ({
       run: async (_cmd: string, args: readonly string[]) => {
-        if (args[0] === "show" && args[1]?.endsWith("plan.yaml")) {
-          return { exitCode: 0, stdout: staleHeadYaml, stderr: "" };
+        if (args[0] !== "show") return { exitCode: 128, stdout: "", stderr: "not found" };
+        if (args[1]?.endsWith("plan.yaml"))
+          return { exitCode: 0, stdout: headPlanYaml, stderr: "" };
+        if (args[1]?.endsWith(plan.cicd.workflowPath)) {
+          return { exitCode: 0, stdout: headWorkflow, stderr: "" };
+        }
+        if (args[1]?.endsWith("compose.yaml")) {
+          return { exitCode: 0, stdout: headCompose, stderr: "" };
         }
         return { exitCode: 128, stdout: "", stderr: "not found" };
       },
-    };
+    });
+    const nativeHeadRunner = makeHeadRunner(nativeV1Yaml, nativeWorkflowText, nativeComposeText);
+
+    // Table rows for an always-native game (WITHOUT deployment.gameRuntime — 0.2.17 legacy — AND WITH it):
+    for (const withGameRuntime of [false, true]) {
+      const runtimeField = withGameRuntime ? { gameRuntime: "linuxgsm" as const } : {};
+      // Row 1: committed, then edited (e.g. memory raised) -> allowed!
+      const row1Edited = DeployPlanSchema.parse({
+        ...nativeV1,
+        app: { ...nativeV1.app, memoryMb: nativeV1.app.memoryMb + 512 },
+        deployment: { ...nativeV1.deployment, ...runtimeField },
+      });
+      expect(await detectDeployedGameRuntime(deps.paths.root, row1Edited, nativeHeadRunner)).toBe(
+        "linuxgsm",
+      );
+
+      // Row 2: provisioned again by newer OpsCrew (only record changed, uncommitted), then edited -> allowed!
+      const row2ReprovisionedThenEdited = DeployPlanSchema.parse({
+        ...nativeV1,
+        app: { ...nativeV1.app, memoryMb: nativeV1.app.memoryMb + 1024 },
+        deployment: {
+          ...nativeV1.deployment,
+          provisionedPlanSha256: provisionedPlanSha256(nativeV1, "0.2.18"),
+          provisionedBy: "0.2.18",
+          ...runtimeField,
+        },
+      });
+      expect(
+        await detectDeployedGameRuntime(
+          deps.paths.root,
+          row2ReprovisionedThenEdited,
+          nativeHeadRunner,
+        ),
+      ).toBe("linuxgsm");
+
+      // Row 3: provisioned on branch, back on main before PR merged (different provisionedPlanSha256),
+      // then edited -> allowed!
+      const row3UnmergedPrThenEdited = DeployPlanSchema.parse({
+        ...nativeV1,
+        app: { ...nativeV1.app, memoryMb: nativeV1.app.memoryMb + 2048 },
+        deployment: {
+          ...nativeV1.deployment,
+          provisionedPlanSha256: "b".repeat(64),
+          provisionedBy: "0.2.18",
+          ...runtimeField,
+        },
+      });
+      expect(
+        await detectDeployedGameRuntime(
+          deps.paths.root,
+          row3UnmergedPrThenEdited,
+          nativeHeadRunner,
+        ),
+      ).toBe("linuxgsm");
+    }
+
+    // Stale HEAD after native -> Docker `--finish` (`deployment.gameRuntime: "docker"` recorded):
+    // guard trusts `deployment.gameRuntime` alone and ignores stale native HEAD -> refuses!
+    const workingAfterNativeToDockerFinish = DeployPlanSchema.parse({
+      ...plan,
+      deployment: {
+        ...plan.deployment,
+        gameRuntime: "docker",
+      },
+    });
     expect(
-      await detectDeployedGameRuntime(deps.paths.root, workingDifferentSha, fakeGitRunner),
-    ).toBe("unknown");
-    await expectUnmigratedRefusal(() =>
-      requireNoUnmigratedRuntimeSwitch(
-        { paths: deps.paths, runner: fakeGitRunner },
-        workingDifferentSha,
-        "opscrew provision",
+      await detectDeployedGameRuntime(
+        deps.paths.root,
+        workingAfterNativeToDockerFinish,
+        nativeHeadRunner,
       ),
+    ).toBe("docker");
+    let dockerSwitchErr: unknown;
+    try {
+      await requireNoUnmigratedRuntimeSwitch(
+        { paths: deps.paths, runner: nativeHeadRunner },
+        workingAfterNativeToDockerFinish,
+        "opscrew provision",
+      );
+    } catch (err) {
+      dockerSwitchErr = err;
+    }
+    expect(dockerSwitchErr).toMatchObject({
+      code: "PHASE_PRECONDITION",
+      hint: expect.stringMatching(/opscrew game migrate.*commit opscrew\/plan\.yaml|git pull/i),
+    });
+
+    // Stale HEAD after Docker -> native `--finish` (`deployment.gameRuntime: "linuxgsm"` recorded
+    // before committing `plan.yaml`): guard trusts `deployment.gameRuntime` alone -> allows!
+    const dockerHeadRunner = makeHeadRunner(
+      serializeArtifact(
+        "plan",
+        DeployPlanSchema.parse({ ...plan, gameServer: { runtime: "docker" } }),
+      ),
+      "name: Deploy\njobs:\n  deploy:\n    steps:\n      - run: docker compose up -d app\n",
+      "services:\n  app:\n    image: example:latest\n",
     );
+    const workingAfterDockerToNativeFinish = DeployPlanSchema.parse({
+      ...plan,
+      app: { ...plan.app, memoryMb: plan.app.memoryMb + 512 },
+      deployment: {
+        ...plan.deployment,
+        gameRuntime: "linuxgsm",
+      },
+    });
+    expect(
+      await detectDeployedGameRuntime(
+        deps.paths.root,
+        workingAfterDockerToNativeFinish,
+        dockerHeadRunner,
+      ),
+    ).toBe("linuxgsm");
+
+    // Unknown runtime refusal hint names committing plan.yaml or git pull.
+    await rm(join(deps.paths.root, plan.cicd.workflowPath), { force: true });
+    await rm(join(deps.paths.root, "opscrew", "runtime", "compose.yaml"), { force: true });
+    let unknownErr: unknown;
+    try {
+      await requireNoUnmigratedRuntimeSwitch(deps, plan, "opscrew provision");
+    } catch (err) {
+      unknownErr = err;
+    }
+    expect(unknownErr).toMatchObject({
+      code: "PHASE_PRECONDITION",
+      hint: expect.stringMatching(/commit opscrew\/plan\.yaml.*git pull/i),
+    });
   });
 
-  it("refuses app control, maintenance, snapshots, cloudflare move, rollback (including --resume), and destroy on an unmigrated Docker->native switch (issue #632)", async () => {
+  it("refuses app control, maintenance, snapshots, cloudflare move, and rollback (including --resume) on an unmigrated Docker->native switch, while allowing destroy (issue #632)", async () => {
     const plan = unmigratedNativePlan("0.2.18");
     const deps = await createTestPhaseDeps({
       version: "0.2.18",
@@ -631,10 +749,20 @@ describe("unmigrated Docker -> native LinuxGSM switch guard (issue #632 item 1)"
       }),
     );
 
-    // 6. `destroy`
-    await expectUnmigratedRefusal(() =>
-      runDestroy(deps, { services: { engine: failIfCalled("destroy engine") } }),
-    );
+    // 6. `destroy` is NOT blocked by an unmigrated switch (removing a deployment cannot start a
+    //    second game; re-review finding 4). It proceeds past the guard to destroy execution!
+    let engineReached = false;
+    await expect(
+      runDestroy(deps, {
+        services: {
+          engine: () => {
+            engineReached = true;
+            throw new Error("reached-destroy-engine");
+          },
+        },
+      }),
+    ).rejects.toThrow("reached-destroy-engine");
+    expect(engineReached).toBe(true);
 
     expect(deps.audit.entries).toEqual([]);
   });

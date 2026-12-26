@@ -1086,26 +1086,14 @@ describe("runDesign with opscrew/declared.yaml (066 T6604)", () => {
         }),
       ).toEqual([]);
 
-      // Unchanged native runtime (without Docker workers in declared.yaml) keeps its bytes on a repeat design!
-      await writeDeclared(
-        deps.paths.files.declared,
-        [
-          "schemaVersion: 1",
-          "app:",
-          "  healthCheck: { kind: process }",
-          "  build: { builder: own-dockerfile }",
-          "  dockerfile: Dockerfile",
-          "  publicPorts:",
-          "    - { port: 2001, protocol: udp, purpose: Game traffic }",
-          "    - { port: 17777, protocol: udp, purpose: A2S query }",
-          "game:",
-          "  runtime: linuxgsm",
-          "  linuxgsm: { serverScript: armarserver }",
-          "",
-        ].join("\n"),
-      );
+      // Repeated `opscrew design` with the catalog `agent` worker STILL in `declared.yaml`
+      // keeps dropping it and preserves exact `plan.yaml` bytes across 3 runs (re-review finding 2)!
       const beforeRepeat = await readFile(deps.paths.files.plan, "utf8");
-      await runDesign(deps, { catalog: euCatalog() });
+      const secondRun = await runDesign(deps, { catalog: euCatalog() });
+      expect(secondRun.plan.processes.workers).toEqual([]);
+      expect(await readFile(deps.paths.files.plan, "utf8")).toBe(beforeRepeat);
+      const thirdRun = await runDesign(deps, { catalog: euCatalog() });
+      expect(thirdRun.plan.processes.workers).toEqual([]);
       expect(await readFile(deps.paths.files.plan, "utf8")).toBe(beforeRepeat);
 
       // Direction 2: native -> Docker (switching back in declared.yaml)
@@ -1243,8 +1231,8 @@ describe("runDesign with opscrew/declared.yaml (066 T6604)", () => {
       expect(repeatDisabled.lines.join("\n")).not.toContain('Dropped worker "agent"');
       expect(await readFile(deps.paths.files.plan, "utf8")).toBe(beforeDisabled);
 
-      // 2. Already-native plan where the user adds an enabled worker named `agent` does NOT
-      //    silently drop it — it stays so game migrate / renderer refuses it by name!
+      // 2. Already-native plan where the user adds an enabled non-catalog worker named `agent`
+      //    (custom command) or any other worker is REFUSED by name in `design` (plan.yaml unchanged)!
       await writeDeclared(
         deps.paths.files.declared,
         [
@@ -1265,13 +1253,38 @@ describe("runDesign with opscrew/declared.yaml (066 T6604)", () => {
           "",
         ].join("\n"),
       );
-      const withEnabledOnNative = await runDesign(deps, { catalog: euCatalog() });
-      expect(withEnabledOnNative.plan.processes.workers).toHaveLength(1);
-      expect(withEnabledOnNative.plan.processes.workers[0]).toMatchObject({
-        name: "agent",
-        enabled: true,
+      await expect(runDesign(deps, { catalog: euCatalog() })).rejects.toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringMatching(/worker "agent".*plan\.yaml was not changed/i),
       });
-      expect(withEnabledOnNative.lines.join("\n")).not.toContain('Dropped worker "agent"');
+      expect(await readFile(deps.paths.files.plan, "utf8")).toBe(beforeDisabled);
+
+      // 3. Another enabled worker (`queue`) on a native plan is also refused by name in `design`.
+      await writeDeclared(
+        deps.paths.files.declared,
+        [
+          "schemaVersion: 1",
+          "app:",
+          "  healthCheck: { kind: process }",
+          "  build: { builder: own-dockerfile }",
+          "  dockerfile: Dockerfile",
+          "  publicPorts:",
+          "    - { port: 2001, protocol: udp, purpose: Game traffic }",
+          "    - { port: 17777, protocol: udp, purpose: A2S query }",
+          "processes:",
+          "  workers:",
+          '    - { name: queue, command: "node queue.mjs", memoryMb: 128, enabled: true }',
+          "game:",
+          "  runtime: linuxgsm",
+          "  linuxgsm: { serverScript: armarserver }",
+          "",
+        ].join("\n"),
+      );
+      await expect(runDesign(deps, { catalog: euCatalog() })).rejects.toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringMatching(/worker "queue".*plan\.yaml was not changed/i),
+      });
+      expect(await readFile(deps.paths.files.plan, "utf8")).toBe(beforeDisabled);
     });
 
     it("refuses in design when a user-written path has no counterpart on bare-metal LinuxGSM (item 6)", async () => {

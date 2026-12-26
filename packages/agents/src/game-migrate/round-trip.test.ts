@@ -314,6 +314,7 @@ class RoundTripFakeServer {
       measurePaths: async (_remote, paths) => Object.fromEntries(paths.map((p) => [p, 4096])),
       verifyArchive: async () => ({ ok: true }),
       checkDestinationChangedSinceSeed: async () => ({ status: "unchanged" }),
+      checkDockerReleaseCompose: async () => ({ ok: true }),
       apply: async (_remote, plan: HostPlan, opts) => {
         if (opts.approvedHash !== hostPlanHash(plan)) {
           throw new Error("Host plan hash mismatch");
@@ -566,6 +567,7 @@ async function setupRoundTripWorld() {
       ...dockerBase.deployment,
       provisionedPlanSha256: provisionedPlanSha256(dockerBase, deps.version),
       provisionedBy: deps.version,
+      gameRuntime: "docker",
     },
   });
   await writeArtifact("plan", deps.paths.files.plan, deployedDocker);
@@ -622,8 +624,10 @@ async function setupRoundTripWorld() {
 
   /**
    * Simulates merging the pull request that REAL `publishDeploySetup` opened on `FakeGitHub`:
-   * merges the PR branch into `main`, optionally commits the working `plan.yaml` onto `main`
-   * (so `main` holds the merged plan too), pushes `origin main`, and deletes the PR branch.
+   * merges ONLY the PR branch that `publishDeploySetup` actually published (workflow, deploy steps,
+   * and `compose.yaml` — NOT `opscrew/plan.yaml` unless the PR itself included `opscrew/plan.yaml`,
+   * as `--finish` does). Pass `planForMain` only to test the variant where the user also committed
+   * `opscrew/plan.yaml` onto `main` before merging.
    */
   const mergePublishedPr = async (planForMain?: DeployPlan) => {
     expect(fakeGitHubApi.pulls.length).toBeGreaterThan(0);
@@ -640,7 +644,7 @@ async function setupRoundTripWorld() {
       await runGit(root, "add", "opscrew/plan.yaml");
       const status = await runGit(root, "status", "--porcelain", "opscrew/plan.yaml");
       if (status !== "") {
-        await runGit(root, "commit", "-q", "-m", "merge plan.yaml with runtime update");
+        await runGit(root, "commit", "-q", "-m", "commit plan.yaml on main");
       }
       planReader.setPlan("main", "opscrew/plan.yaml", planForMain);
     } else {
@@ -798,9 +802,9 @@ describe.skipIf(!findExecutable("git"))(
       expect(w.fakeGitHubApi.pulls).toHaveLength(1);
       expect(cutover1.proposal?.kind).toBe("proposed");
 
-      // Merge the real native PR on `main` (carrying native `plan.yaml`).
-      const planAfterCutover1 = await readArtifact("plan", w.deps.paths.files.plan);
-      await w.mergePublishedPr(planAfterCutover1);
+      // Merge ONLY what publishDeploySetup really published (workflow, deploy steps, compose.yaml —
+      // `opscrew/plan.yaml` stays Docker on `main` until `--finish` publishes it; re-review finding 7).
+      await w.mergePublishedPr();
 
       // `--finish --plan-only` -> `--finish --approve --confirm`
       const finishPreview1 = await finishGameMigration(w.deps, {
@@ -831,14 +835,13 @@ describe.skipIf(!findExecutable("git"))(
       const finishedNativePlan = await readArtifact("plan", w.deps.paths.files.plan);
       expect(gameServerRuntimeOf(finishedNativePlan)).toBe("linuxgsm");
       expect(gameServerMigrationOf(finishedNativePlan)).toBeUndefined();
+      expect(finishedNativePlan.deployment.gameRuntime).toBe("linuxgsm");
       expect(finishedNativePlan.deployment.provisionedPlanSha256).toBe(
         provisionedPlanSha256(finishedNativePlan, w.deps.version),
       );
-      if (w.fakeGitHubApi.pulls.length > 0) {
-        await w.mergePublishedPr(finishedNativePlan);
-      } else {
-        await w.commitPlanAndFilesToMain(finishedNativePlan);
-      }
+      // `--finish` itself published the updated `opscrew/plan.yaml` in a real PR; merge it!
+      expect(w.fakeGitHubApi.pulls).toHaveLength(1);
+      await w.mergePublishedPr();
 
       // =========================================================================
       // DIRECTION 2: native LinuxGSM -> Docker
@@ -891,11 +894,10 @@ describe.skipIf(!findExecutable("git"))(
       expect(w.server.dockerRunning).toBe(false);
       expect(w.fakeGitHubApi.pulls).toHaveLength(1);
 
-      // Merge the real Docker PR carrying the merged Docker `plan.yaml` (NOT leaving `main` native!)
+      // Merge ONLY what publishDeploySetup really published (Docker workflow & compose.yaml —
+      // `main`'s `opscrew/plan.yaml` stays native until `--finish` publishes it; re-review finding 7)
       // and simulate held Docker deploy pulling the image.
-      const planAfterPrepare = await readArtifact("plan", w.deps.paths.files.plan);
-      expect(gameServerRuntimeOf(planAfterPrepare)).toBe("docker");
-      await w.mergePublishedPr(planAfterPrepare);
+      await w.mergePublishedPr();
       w.server.deployedImageDigest = IMAGE_DIGEST;
 
       // Second run (cutover): `--plan-only` -> `--approve`
@@ -957,6 +959,7 @@ describe.skipIf(!findExecutable("git"))(
       const finalDockerPlan = await readArtifact("plan", w.deps.paths.files.plan);
       expect(gameServerRuntimeOf(finalDockerPlan)).toBe("docker");
       expect(gameServerMigrationOf(finalDockerPlan)).toBeUndefined();
+      expect(finalDockerPlan.deployment.gameRuntime).toBe("docker");
       expect(finalDockerPlan.processes.workers.map((wk) => wk.name)).toEqual(["agent"]);
       expect(await readFile(w.deps.paths.files.plan, "utf8")).toContain("runtime: docker");
     }, 120_000);
@@ -1099,6 +1102,7 @@ describe.skipIf(!findExecutable("git"))(
             ...designed.plan.deployment,
             provisionedPlanSha256: provisionedPlanSha256(designed.plan, w.deps.version),
             provisionedBy: w.deps.version,
+            gameRuntime: "linuxgsm",
           },
         });
         await w.commitPlanAndFilesToMain(nativeProvisioned);

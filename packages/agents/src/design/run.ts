@@ -1245,12 +1245,15 @@ async function componentsFor(
           merge: (planned) => withDeclaredComponents(planned, declared, rawFacts, deps.paths.app),
         }),
   });
+  const targetIsNativeGame =
+    (declared?.game?.runtime ?? previous?.gameServer?.runtime) === "linuxgsm";
   const switchingFromDockerToNative =
-    previous !== undefined &&
-    previous.gameServer?.runtime !== "linuxgsm" &&
-    (declared?.game?.runtime ?? previous.gameServer?.runtime) === "linuxgsm";
-  if (switchingFromDockerToNative) {
-    const stripped = dropNativeCatalogAgentWorker(designed.components.processes.workers, true);
+    previous !== undefined && previous.gameServer?.runtime !== "linuxgsm" && targetIsNativeGame;
+  if (targetIsNativeGame) {
+    const stripped = dropNativeCatalogAgentWorker(designed.components.processes.workers, {
+      isNative: true,
+      switchingFromDockerToNative,
+    });
     designed.components.processes.workers = stripped.workers;
     if (stripped.note !== undefined) designed.lines.push(stripped.note);
   }
@@ -2665,14 +2668,13 @@ async function design(
         )
       : { plan: withFreshDeclaredGame(edited.plan, inputs.declared), added: [], notes: [] };
     const applied = applyDeclared(shaped(plan), inputs.declared, inputs.rawFacts, edits?.app);
+    const isNative = linuxGsmOf(applied.plan) !== undefined;
     const switchingFromDockerToNative =
-      previous !== undefined &&
-      previous.gameServer?.runtime !== "linuxgsm" &&
-      linuxGsmOf(applied.plan) !== undefined;
-    const catalogWorker = dropNativeCatalogAgentWorker(
-      applied.plan.processes.workers,
+      previous !== undefined && previous.gameServer?.runtime !== "linuxgsm" && isNative;
+    const catalogWorker = dropNativeCatalogAgentWorker(applied.plan.processes.workers, {
+      isNative,
       switchingFromDockerToNative,
-    );
+    });
     const finalPlan = catalogWorker.dropped
       ? {
           ...applied.plan,

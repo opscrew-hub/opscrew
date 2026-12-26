@@ -388,6 +388,61 @@ export function gameMigrateSavedComposePath(app: string, id: string): string {
   return `${gameMigrateDir(app, id)}/source-compose.yaml`;
 }
 
+/**
+ * Standalone POSIX helper checking whether a Compose file defines every service named in
+ * `$DOCKER_SERVICES` (no `awk -v`; all inputs via `ENVIRON`). Shared with `--abort` pre-checks
+ * (`packages/agents/src/game-migrate/end.ts`) so older attempts refuse before stopping the native
+ * game (issue #632).
+ */
+export const GAME_MIGRATE_COMPOSE_CHECK_HELPER = `compose_file_has_target_services() {
+  [ ! -L "$1" ] || return 1
+  [ -f "$1" ] || return 1
+  missing=$(SVCS="$DOCKER_SERVICES" awk '
+    function strip_quotes(s,    q) {
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", s)
+      if (length(s) >= 2) {
+        q = substr(s, 1, 1)
+        if ((q == "\\"" || q == "\\047") && substr(s, length(s), 1) == q) {
+          s = substr(s, 2, length(s) - 2)
+        }
+      }
+      return s
+    }
+    BEGIN {
+      n = split(ENVIRON["SVCS"], arr, /[[:space:]]+/)
+      for (i = 1; i <= n; i++) if (arr[i] != "") need[arr[i]] = 1
+      in_services = 0; svc_indent = -1
+    }
+    {
+      sub(/\\r$/, "")
+      if ($0 ~ /^[[:space:]]*$/ || $0 ~ /^[[:space:]]*#/) next
+      match($0, /^[ ]*/)
+      ind = RLENGTH
+      rest = substr($0, ind + 1)
+      if (ind == 0) {
+        if (rest ~ /^services:[[:space:]]*(#.*)?$/) {
+          in_services = 1; svc_indent = -1
+        } else {
+          in_services = 0
+        }
+        next
+      }
+      if (!in_services) next
+      if (svc_indent < 0) svc_indent = ind
+      if (ind == svc_indent) {
+        sub(/[[:space:]]+#.*$/, "", rest)
+        if (rest ~ /:$/) {
+          svc = strip_quotes(substr(rest, 1, length(rest) - 1))
+          found[svc] = 1
+        }
+      }
+    }
+    END {
+      for (s in need) if (!(s in found)) print s
+    }' "$1") || return 1
+  [ -z "$missing" ]
+}`;
+
 /** Parses `compose.yaml` to list sorted services mounting `./game-data/<dataDir>` (via `ENVIRON`). */
 const COMPOSE_MOUNT_HELPERS = `check_no_compose_override() {
   for ov in "$APP_DIR/compose.override.yaml" "$APP_DIR/compose.override.yml" "$APP_DIR/docker-compose.override.yaml" "$APP_DIR/docker-compose.override.yml"; do
@@ -528,63 +583,14 @@ verify_compose_mounts() {
   [ "$actual_svcs" = "$expected_svcs" ] ||
     fail "Compose services mounting $DOCKER_DATA_REL_MOUNT (\${actual_svcs:-none}) do not match the approved plan ($expected_svcs); changed nothing."
 }
-compose_file_has_target_services() {
-  [ ! -L "$1" ] || return 1
-  [ -f "$1" ] || return 1
-  missing=$(SVCS="$DOCKER_SERVICES" awk '
-    function strip_quotes(s,    q) {
-      gsub(/^[[:space:]]+|[[:space:]]+$/, "", s)
-      if (length(s) >= 2) {
-        q = substr(s, 1, 1)
-        if ((q == "\\"" || q == "\\047") && substr(s, length(s), 1) == q) {
-          s = substr(s, 2, length(s) - 2)
-        }
-      }
-      return s
-    }
-    BEGIN {
-      n = split(ENVIRON["SVCS"], arr, /[[:space:]]+/)
-      for (i = 1; i <= n; i++) if (arr[i] != "") need[arr[i]] = 1
-      in_services = 0; svc_indent = -1
-    }
-    {
-      sub(/\\r$/, "")
-      if ($0 ~ /^[[:space:]]*$/ || $0 ~ /^[[:space:]]*#/) next
-      match($0, /^[ ]*/)
-      ind = RLENGTH
-      rest = substr($0, ind + 1)
-      if (ind == 0) {
-        if (rest ~ /^services:[[:space:]]*(#.*)?$/) {
-          in_services = 1; svc_indent = -1
-        } else {
-          in_services = 0
-        }
-        next
-      }
-      if (!in_services) next
-      if (svc_indent < 0) svc_indent = ind
-      if (ind == svc_indent) {
-        sub(/[[:space:]]+#.*$/, "", rest)
-        if (rest ~ /:$/) {
-          svc = strip_quotes(substr(rest, 1, length(rest) - 1))
-          found[svc] = 1
-        }
-      }
-    }
-    END {
-      for (s in need) if (!(s in found)) print s
-    }' "$1") || return 1
-  [ -z "$missing" ]
-}
+${GAME_MIGRATE_COMPOSE_CHECK_HELPER}
 save_source_compose() {
   ensure_move_dir
   [ ! -L "$SAVED_COMPOSE_FILE" ] || fail "Refusing a symbolic link at $SAVED_COMPOSE_FILE."
-  if [ ! -f "$SAVED_COMPOSE_FILE" ]; then
-    tmp_saved="\${SAVED_COMPOSE_FILE}.tmp.$$"
-    [ ! -L "$tmp_saved" ] || fail "Refusing a symbolic link at $tmp_saved."
-    install -m 0600 -o root -g root "$COMPOSE_FILE" "$tmp_saved"
-    mv -f -- "$tmp_saved" "$SAVED_COMPOSE_FILE"
-  fi
+  tmp_saved="\${SAVED_COMPOSE_FILE}.tmp.$$"
+  [ ! -L "$tmp_saved" ] || fail "Refusing a symbolic link at $tmp_saved."
+  install -m 0600 -o root -g root "$COMPOSE_FILE" "$tmp_saved"
+  mv -f -- "$tmp_saved" "$SAVED_COMPOSE_FILE"
 }
 check_release_compose_available() {
   check_no_compose_override

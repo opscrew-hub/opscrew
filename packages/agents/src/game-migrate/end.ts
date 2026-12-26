@@ -25,6 +25,7 @@ import {
   type ApplyResult,
   applyHostPlan,
   GAME_MIGRATE_ARCHIVE_VERIFY_HELPER,
+  GAME_MIGRATE_COMPOSE_CHECK_HELPER,
   GAME_MIGRATE_DIR_AND_LOCK_HELPERS,
   GAME_MIGRATE_MANIFEST_VERIFY_HELPER,
   GAME_MIGRATE_ROOT_DIR,
@@ -46,6 +47,7 @@ import {
   gameMigrateLogicalHome,
   gameMigrateManifestPath,
   gameMigrateNativeRoot,
+  gameMigrateSavedComposePath,
   gameMigrateStatePath,
   type HostPlan,
   HostPlanSchema,
@@ -220,6 +222,18 @@ export interface GameMigrationEndHostApi extends GameMigrationHostApi {
       readonly toRoot: string;
     },
   ): Promise<DestinationWorldChangeCheck>;
+  /**
+   * Read-only pre-check before `--abort` stops a native destination: confirms either the app's
+   * `compose.yaml` or `<id>/source-compose.yaml` defines all Docker source services (finding 5).
+   */
+  checkDockerReleaseCompose?(
+    remote: RemoteExec,
+    input: {
+      readonly app: string;
+      readonly id: string;
+      readonly dockerServices: readonly string[];
+    },
+  ): Promise<{ readonly ok: boolean; readonly reason?: string | undefined }>;
   readServerScriptFromImage?(remote: RemoteExec, digest: string): Promise<string | undefined>;
 }
 
@@ -504,6 +518,10 @@ function restoreSourcePlan(source: DeployPlan, destination: DeployPlan): DeployP
   return DeployPlanSchema.parse({
     ...source,
     approvals: mergedApprovals,
+    deployment: {
+      ...source.deployment,
+      gameRuntime: gameServerRuntimeOf(source),
+    },
     ...(source.gameServer !== undefined ? { gameServer: cleanGameServer } : {}),
   });
 }
@@ -831,6 +849,38 @@ export function defaultGameMigrationEndHost(
         `OpsCrew received an unexpected lock probe reply for "${app}" (${id}) on the server.`,
         "Check /srv/opscrew/game-migrations on the server, then try again.",
       );
+    },
+    checkDockerReleaseCompose: async (remote, input) => {
+      const composeFile = `${dockerAppDir}/compose.yaml`;
+      const savedComposeFile = gameMigrateSavedComposePath(input.app, input.id);
+      const dockerServices = input.dockerServices.join(" ");
+      const script = [
+        "set -eu",
+        `APP_DIR=${shellQuote(dockerAppDir)}`,
+        `COMPOSE_FILE=${shellQuote(composeFile)}`,
+        `SAVED_COMPOSE_FILE=${shellQuote(savedComposeFile)}`,
+        `DOCKER_SERVICES=${shellQuote(dockerServices)}`,
+        GAME_MIGRATE_COMPOSE_CHECK_HELPER,
+        'if [ -L "$COMPOSE_FILE" ]; then printf "BAD:Refusing a symbolic link at %s.\\n" "$COMPOSE_FILE"; exit 0; fi',
+        'if compose_file_has_target_services "$COMPOSE_FILE"; then printf "OK\\n"; exit 0; fi',
+        'if [ -L "$SAVED_COMPOSE_FILE" ]; then printf "BAD:Refusing a symbolic link at %s.\\n" "$SAVED_COMPOSE_FILE"; exit 0; fi',
+        'if [ -f "$SAVED_COMPOSE_FILE" ] && compose_file_has_target_services "$SAVED_COMPOSE_FILE"; then printf "OK\\n"; exit 0; fi',
+        'printf "BAD:Compose file %s no longer defines Docker source services (%s), and no saved copy exists at %s.\\n" "$COMPOSE_FILE" "$DOCKER_SERVICES" "$SAVED_COMPOSE_FILE"',
+      ].join("\n");
+      const res = await runRootScript(remote, privilege, effectiveImage, script);
+      if (res.exitCode !== 0) {
+        return {
+          ok: false,
+          reason: `could not inspect ${composeFile} or ${savedComposeFile} (exit ${res.exitCode})`,
+        };
+      }
+      const line = res.stdout.trim();
+      if (line === "OK") return { ok: true };
+      if (line.startsWith("BAD:")) return { ok: false, reason: line.slice(4).trim() };
+      return {
+        ok: false,
+        reason: `could not confirm ${composeFile} or ${savedComposeFile} defines ${dockerServices}`,
+      };
     },
     apply: (remote, plan, options) =>
       applyHostPlan(
@@ -1501,9 +1551,14 @@ async function reconstructSourcePlan(
   const workers =
     recorded.from.workers ??
     (recorded.from.runtime === "linuxgsm" ? [] : destination.processes.workers);
+  const { healthTimeoutSeconds: _dropTimeout, ...baseDeploy } = destination.deploy;
   return {
     source: DeployPlanSchema.parse({
       ...destination,
+      deploy:
+        recorded.from.healthTimeoutSeconds !== undefined
+          ? { ...baseDeploy, healthTimeoutSeconds: recorded.from.healthTimeoutSeconds }
+          : baseDeploy,
       processes: {
         ...destination.processes,
         workers,
@@ -1895,10 +1950,11 @@ export async function finishGameMigration(
     allowDestroy: true,
   });
 
-  // 10. Remove `gameServer.migration` from `opscrew/plan.yaml` (keeping destination runtime).
-  //     Record `provisionedPlanSha256` / `provisionedBy` ONLY when the source plan was itself
-  //     recorded as provisioned; otherwise leave them out so the next `opscrew provision` writes
-  //     them (issue #632).
+  // 10. Remove `gameServer.migration` from `opscrew/plan.yaml` (keeping destination runtime) and
+  //     always record `deployment.gameRuntime` so the migration guard trusts it directly without
+  //     looking at HEAD (re-review finding 1). Record `provisionedPlanSha256` / `provisionedBy`
+  //     ONLY when the source plan was itself recorded as provisioned; otherwise leave them out so
+  //     the next `opscrew provision` writes them (issue #632).
   await recordUsedMigrationId(deps.paths, recorded.id);
   const strippedPlan = stripMigrationRecord(destination);
   const sourceProvisionedBy =
@@ -1914,10 +1970,14 @@ export async function finishGameMigration(
       sourceProvisionedBy !== undefined
         ? {
             ...cleanDeployment,
+            gameRuntime: toRuntime,
             provisionedPlanSha256: provisionedPlanSha256(strippedPlan, sourceProvisionedBy),
             provisionedBy: sourceProvisionedBy,
           }
-        : cleanDeployment,
+        : {
+            ...cleanDeployment,
+            gameRuntime: toRuntime,
+          },
   });
   await writePlan(deps, deps.paths.files.plan, finalPlan);
 
@@ -2381,6 +2441,23 @@ export async function abortGameMigration(
       const msg = `Destination world check: could not compare ${toRoot} against manifest.json (${destinationChanged.reason}).`;
       worldChangeLines.push(msg);
       deps.reporter.warn(deps.redactor.redact(msg));
+    }
+  }
+
+  // B1b. For Docker source (older attempts without source-compose.yaml): verify BEFORE asking for
+  //      approval or stopping the native destination that either compose.yaml or
+  //      source-compose.yaml defines the Docker source services (re-review finding 5).
+  if (fromRuntime === "docker" && host.checkDockerReleaseCompose !== undefined) {
+    const composeCheck = await host.checkDockerReleaseCompose(remote, {
+      app,
+      id: recorded.id,
+      dockerServices,
+    });
+    if (!composeCheck.ok) {
+      throw refused(
+        `Refusing to abort and stop ${linuxGsmUnitName(app)}: ${composeCheck.reason ?? `compose.yaml no longer defines Docker source services (${dockerServices.join(", ")}) and no saved copy exists`}. Nothing on the server was changed.`,
+        `Restore opscrew/runtime/compose.yaml from git onto the server (or merge the Docker compose file), then run \`${ABORT_COMMAND}\` again.`,
+      );
     }
   }
 

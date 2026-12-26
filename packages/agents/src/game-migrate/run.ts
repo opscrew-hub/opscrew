@@ -530,8 +530,13 @@ function migrationFromOf(plan: DeployPlan): GameMigration["from"] {
     ...(plan.gameServer?.linuxgsm !== undefined ? { linuxgsm: plan.gameServer.linuxgsm } : {}),
     ...(plan.gameServer?.agent !== undefined ? { agent: plan.gameServer.agent } : {}),
     workers: plan.processes.workers,
+    ...(plan.deploy.healthTimeoutSeconds !== undefined
+      ? { healthTimeoutSeconds: plan.deploy.healthTimeoutSeconds }
+      : {}),
   };
 }
+
+const MISSING_FROM_WORKERS_ERRORS = new WeakSet<Error>();
 
 /**
  * Shared error when an older migration (without `gameServer.migration.from.workers`) must
@@ -542,15 +547,26 @@ export function missingFromWorkersRefusal(
   branch: string,
   command: string,
 ): OpsCrewError {
-  return refused(
+  const error = refused(
     `Migration ${migrationId} was started by an earlier version of OpsCrew that did not record \`gameServer.migration.from.workers\`, and OpsCrew could not read the source plan from deploy branch "${branch}". Nothing on the server was changed.`,
     `Copy the source plan's \`processes.workers\` list from git history into \`gameServer.migration.from.workers\` in opscrew/plan.yaml (or finish the migration with \`${FINISH_COMMAND}\`), then run \`${command}\` again.`,
   );
+  MISSING_FROM_WORKERS_ERRORS.add(error);
+  return error;
 }
 
-function withMigrationRecord(plan: DeployPlan, migration: GameMigration): DeployPlan {
+function isMissingFromWorkersRefusal(error: unknown): boolean {
+  return error instanceof Error && MISSING_FROM_WORKERS_ERRORS.has(error);
+}
+
+function withMigrationRecord(
+  plan: DeployPlan,
+  migration: GameMigration,
+  gameRuntime?: GameMigrationRuntime,
+): DeployPlan {
   return DeployPlanSchema.parse({
     ...plan,
+    ...(gameRuntime === undefined ? {} : { deployment: { ...plan.deployment, gameRuntime } }),
     gameServer: {
       ...plan.gameServer,
       runtime: gameServerRuntimeOf(plan),
@@ -569,6 +585,10 @@ function restoreSourcePlan(source: DeployPlan, destination: DeployPlan): DeployP
   return DeployPlanSchema.parse({
     ...source,
     approvals: mergedApprovals,
+    deployment: {
+      ...source.deployment,
+      gameRuntime: gameServerRuntimeOf(source),
+    },
     ...(source.gameServer !== undefined ? { gameServer: cleanGameServer } : {}),
   });
 }
@@ -1737,8 +1757,13 @@ export async function runGameMigration(
       if (recorded.from.workers === undefined) {
         throw missingFromWorkersRefusal(recorded.id, branch, MIGRATE_COMMAND);
       }
+      const { healthTimeoutSeconds: _dropTimeout, ...baseDeploy } = loaded.source.deploy;
       source = DeployPlanSchema.parse({
         ...loaded.source,
+        deploy:
+          recorded.from.healthTimeoutSeconds !== undefined
+            ? { ...baseDeploy, healthTimeoutSeconds: recorded.from.healthTimeoutSeconds }
+            : baseDeploy,
         processes: {
           ...loaded.source.processes,
           workers: recorded.from.workers,
@@ -1754,13 +1779,19 @@ export async function runGameMigration(
     }
   } catch (error) {
     if (recorded === undefined) throw error;
-    if (error instanceof OpsCrewError && error.code === "PHASE_PRECONDITION") throw error;
-    // Fallback when resuming an already-recorded migration whose branch plan cannot be read.
+    if (isMissingFromWorkersRefusal(error)) throw error;
+    // Fallback when resuming an already-recorded migration whose branch plan cannot be read
+    // (including missing or invalid opscrew/plan.yaml on the deploy branch).
     if (recorded.from.workers === undefined) {
       throw missingFromWorkersRefusal(recorded.id, branch, MIGRATE_COMMAND);
     }
+    const { healthTimeoutSeconds: _dropTimeout, ...baseDeploy } = destination.deploy;
     source = DeployPlanSchema.parse({
       ...destination,
+      deploy:
+        recorded.from.healthTimeoutSeconds !== undefined
+          ? { ...baseDeploy, healthTimeoutSeconds: recorded.from.healthTimeoutSeconds }
+          : baseDeploy,
       processes: {
         ...destination.processes,
         workers: recorded.from.workers,
@@ -2916,7 +2947,11 @@ export async function runGameMigration(
     from: startedRecord.from,
     archive,
   };
-  await writePlan(deps, deps.paths.files.plan, withMigrationRecord(destination, cutOverRecord));
+  await writePlan(
+    deps,
+    deps.paths.files.plan,
+    withMigrationRecord(destination, cutOverRecord, toRuntime),
+  );
 
   // 10. For Docker -> native, open PR with the native deploy files AFTER check passes (FR-9241).
   let proposal: DeployFilesProposal | undefined;
