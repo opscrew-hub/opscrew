@@ -10,8 +10,12 @@ import type { RemoteExec } from "@opscrew/contracts";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { type SwarmServiceState, swarmStackState } from "./swarm";
 
-const DIND =
-  "docker:28-dind@sha256:2a232a42256f70d78e3cc5d2b5d6b3276710a0de0596c145f627ecfae90282ac";
+/** Each may show a service's and a task's settings its own way. */
+const DOCKERS = [
+  "docker:26-dind@sha256:dd43b430341a40d88f4f30edb03865daa9d6fa39c9b1da70f27e2a89cec3eae1",
+  "docker:28-dind@sha256:2a232a42256f70d78e3cc5d2b5d6b3276710a0de0596c145f627ecfae90282ac",
+  "docker:29-dind@sha256:2e5afaf0dca61bfd7da2939d4d446772b9fdcd2f9da0d18a4613d4a454dfb30c",
+];
 const ALPINE =
   "alpine:3.22@sha256:4b7ce07002c69e8f3d704a9c5d6fd3053be500b7f1c69fc0d80990c2ad8dd412";
 const NAME = `opscrew-619-${randomBytes(4).toString("hex")}`;
@@ -75,11 +79,11 @@ volumes:
   data: {}
 `;
 
-describe.skipIf(SKIP)("the state of a stack on a real Docker Swarm", () => {
+describe.skipIf(SKIP).each(DOCKERS)("the state of a stack on a real Docker Swarm: %s", (dind) => {
   beforeAll(async () => {
     const started = docker([
       ...["run", "--detach", "--name", NAME, "--privileged", "--memory", "2g"],
-      ...["--env", "DOCKER_TLS_CERTDIR=", DIND],
+      ...["--env", "DOCKER_TLS_CERTDIR=", dind],
     ]);
     if (started.status !== 0) throw new Error(started.stderr);
     for (let look = 0; (await manager.run("docker info")).exitCode !== 0; look += 1) {
