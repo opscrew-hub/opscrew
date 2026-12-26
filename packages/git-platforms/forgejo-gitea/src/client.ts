@@ -437,6 +437,7 @@ export class ForgejoGiteaClient implements GitPlatformClient {
   ): Promise<boolean> {
     this.assertHost(remote);
     const target = name.toUpperCase();
+    const seen = new Set<string>();
     for (let page = 1; page <= 10; page++) {
       const { status, data } = await this.request(
         "GET",
@@ -458,8 +459,10 @@ export class ForgejoGiteaClient implements GitPlatformClient {
       }
       const list = this.parsePayload(z.array(SecretItemSchema), data, "secrets list");
       if (list.some((item) => item.name.toUpperCase() === target)) return true;
-      // Not at a short page: the server cuts each one to its own limit.
-      if (list.length === 0) return false;
+      // An instance may lower the page size, so only a page with nothing new is the last one.
+      const before = seen.size;
+      for (const item of list) seen.add(item.name);
+      if (seen.size === before) return false;
     }
     if (options?.sure !== true) return false;
     throw new OpsCrewError(

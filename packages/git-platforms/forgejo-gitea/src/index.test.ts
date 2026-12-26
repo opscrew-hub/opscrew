@@ -300,7 +300,7 @@ describe("ForgejoGiteaClient protocol behavior (Forgejo vs Gitea)", () => {
     let endless = false;
     const { fetch } = makeFakeFetch((req) => {
       const page = Number(new URL(req.url).searchParams.get("page"));
-      const names = endless ? ["A", "B"] : (pages[page - 1] ?? []);
+      const names = endless ? [`A${page}`, `B${page}`] : (pages[page - 1] ?? []);
       return { status: 200, body: names.map((name) => ({ name })) };
     });
     const { client } = forgejoDefinition.createConnector({
