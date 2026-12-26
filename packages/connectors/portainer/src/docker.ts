@@ -1,12 +1,22 @@
 import { OpsCrewError } from "@opscrew/core";
 import { z } from "zod";
 
-/** One line of a container's log (`PortainerClient.containerLogs`). */
+/** One line of a container's or Swarm service's log (`containerLogs` / `serviceLogs`). */
 export interface ContainerLogLine {
   stream: "stdout" | "stderr";
   /** Docker's timestamp of the line (RFC 3339, nanoseconds); {@link sinceAfter} reads past it. */
   time: string;
   line: string;
+}
+
+/** Result of {@link PortainerClient.serviceLogs}: lines read and any partial-stream warning. */
+export interface ServiceLogResult {
+  lines: ContainerLogLine[];
+  /**
+   * Redacted warning when Swarm reported an incomplete log stream (for example, an unavailable
+   * node); the lines from reachable nodes are still returned in {@link lines}.
+   */
+  warning?: string;
 }
 
 /** A container's CPU and memory from one stats sample (`PortainerClient.containerStats`). */
@@ -19,28 +29,56 @@ export interface ContainerFigures {
 
 const TIMESTAMP = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2})$/;
 const LINE = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})) ?/;
+const INCOMPLETE_STREAM = /incomplete log stream\b/i;
+const INCOMPLETE_REASONS = /for the following reasons:\s*(.+)$/i;
 
 /**
- * The lines of a `…/logs?timestamps=1` answer, sorted by time. A container without a TTY answers in
- * Docker's framing: 8-byte headers (the stream in byte 0, a big-endian size in bytes 4–7) before
- * each chunk, and a line may span frames. A TTY container answers its raw stream (CRLF), passed
- * as stdout. The two are told apart by the first byte: with timestamps, a raw stream starts with
- * a digit, and a frame with its stream number 0–3 (older Docker labels both answers as raw).
- * Docker's own error is thrown redacted with `redact`; the lines are not.
+ * Extracts a redacted "Some lines are missing: …" sentence from a Docker Swarm incomplete log
+ * stream warning; returns `undefined` for any other Docker error text.
  */
-export function logLines(body: Uint8Array, redact: (text: string) => string): ContainerLogLine[] {
+export function incompleteLogWarning(
+  text: string,
+  redact: (input: string) => string,
+): string | undefined {
+  const cleaned = text.replace(/\s+/g, " ").trim();
+  if (!INCOMPLETE_STREAM.test(cleaned)) return undefined;
+  const reasonMatch = INCOMPLETE_REASONS.exec(cleaned);
+  const rawReason = reasonMatch?.[1]?.trim();
+  const safeReason =
+    rawReason === undefined || rawReason === ""
+      ? ""
+      : redact(rawReason).replace(/\.+$/, "").slice(0, 300);
+  return safeReason === ""
+    ? "Some lines are missing: Docker reported an incomplete log stream."
+    : `Some lines are missing: ${safeReason}.`;
+}
+
+/**
+ * Demultiplexes Docker's `…/logs?timestamps=1` answer, sorted by time. A container/task without a
+ * TTY answers in Docker's framing: 8-byte headers (stream in byte 0, big-endian size in bytes
+ * 4–7) before each chunk, and a line may span frames. A TTY answers a raw stream (CRLF) as stdout.
+ * When `kind === "service"`, a type-3 frame reporting an incomplete log stream (e.g. a down node)
+ * becomes a redacted `warning` while keeping all lines already parsed; any other type-3 frame
+ * throws redacted with `redact`.
+ */
+function parseLogStream(
+  body: Uint8Array,
+  redact: (text: string) => string,
+  kind: "container" | "service",
+): ServiceLogResult {
   const out: ContainerLogLine[] = [];
-  if (body.length === 0) return out;
+  if (body.length === 0) return { lines: out };
   if ((body[0] ?? 0) > 3) {
     const rest = splitLines(Buffer.from(body), "stdout", out);
     if (rest.length > 0) out.push(parseLine(rest, "stdout"));
-    return out;
+    return { lines: out };
   }
   const view = new DataView(body.buffer, body.byteOffset, body.byteLength);
   const pending: Record<ContainerLogLine["stream"], Buffer> = {
     stdout: Buffer.alloc(0),
     stderr: Buffer.alloc(0),
   };
+  let warning: string | undefined;
   let offset = 0;
   while (offset < body.length) {
     const end = offset + 8 <= body.length ? offset + 8 + view.getUint32(offset + 4) : Infinity;
@@ -56,10 +94,18 @@ export function logLines(body: Uint8Array, redact: (text: string) => string): Co
       const stream = type === 1 ? "stdout" : "stderr";
       pending[stream] = splitLines(Buffer.concat([pending[stream], payload]), stream, out);
     } else if (type === 3) {
+      const detail = payload.toString("utf8").trim();
+      const partial = kind === "service" ? incompleteLogWarning(detail, redact) : undefined;
+      if (partial !== undefined) {
+        warning ??= partial;
+        continue;
+      }
+      const subject = kind === "service" ? "the Swarm service's logs" : "the container's logs";
+      const target = kind === "service" ? "service" : "container";
       throw new OpsCrewError(
         "PROVIDER_ERROR",
-        `Docker could not read the container's logs: ${redact(payload.toString("utf8").trim()).slice(0, 400)}.`,
-        { hint: "Check the container in Portainer, then try again." },
+        `Docker could not read ${subject}: ${redact(detail).slice(0, 400)}.`,
+        { hint: `Check the ${target} in Portainer, then try again.` },
       );
     }
   }
@@ -68,7 +114,28 @@ export function logLines(body: Uint8Array, redact: (text: string) => string): Co
   }
   // Oldest first, so polling after the last line's time repeats none. Docker's timestamps are
   // fixed-width UTC, so text order is time order; the sort is stable for equal times.
-  return out.sort((a, b) => (a.time < b.time ? -1 : a.time > b.time ? 1 : 0));
+  out.sort((a, b) => (a.time < b.time ? -1 : a.time > b.time ? 1 : 0));
+  return { lines: out, ...(warning === undefined ? {} : { warning }) };
+}
+
+/**
+ * The lines of a container `…/logs?timestamps=1` answer, sorted by time. Docker's own error is
+ * thrown redacted with `redact`; the lines are not.
+ */
+export function logLines(body: Uint8Array, redact: (text: string) => string): ContainerLogLine[] {
+  return parseLogStream(body, redact, "container").lines;
+}
+
+/**
+ * The lines of a Swarm service `…/services/{id}/logs?timestamps=1` answer, sorted by time.
+ * An incomplete log stream frame (e.g. an unavailable node) keeps the lines already received and
+ * returns a redacted `warning`; any other error frame throws redacted with `redact`.
+ */
+export function serviceLogLines(
+  body: Uint8Array,
+  redact: (text: string) => string,
+): ServiceLogResult {
+  return parseLogStream(body, redact, "service");
 }
 
 /** Appends each complete line of `data` to `out`; returns what follows the last newline. */
