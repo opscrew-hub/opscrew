@@ -1513,8 +1513,7 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
     });
 
     it("starts the app's companions before they stop, so one that fails leaves them running", () => {
-      const app = { ...single.app, build: { ...single.app.build, workdir: "/work" } };
-      const own = withOwnDatabase(DeployPlanSchema.parse({ ...single, app }), {
+      const own = withOwnDatabase(withBuild(single, "generated-dockerfile"), {
         volumes: [{ name: "search", dir: "search" }],
         companions: [
           {
