@@ -205,6 +205,11 @@
           ],
           "description": "Health check for an app without a web process (process or command); mutually exclusive with app.port and app.healthPath."
         },
+        "single": {
+          "type": "boolean",
+          "const": true,
+          "description": "Never two containers of the web process at once: each deploy stops the old version before the new one starts, and more copies, autoscaling and a canary are refused."
+        },
         "publicPorts": {
           "minItems": 1,
           "maxItems": 32,
@@ -4515,6 +4520,10 @@
         },
         "wordpressXmlrpc": {
           "type": "boolean"
+        },
+        "probeRule": {
+          "type": "string",
+          "enum": ["root"]
         },
         "imageScan": {
           "default": true,

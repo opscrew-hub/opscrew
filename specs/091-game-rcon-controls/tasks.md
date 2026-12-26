@@ -573,8 +573,12 @@ reuse them.
   - **Owns:** T9119's files; the guide.
   - **Depends:** T9119.
   - **Accept:**
-    - the roster, kick, permanent ban, ban list and unban, each by UUID and with no name on a line; a handler
+    - the roster, kick, permanent ban and ban list, each by UUID and with no name on a line; a handler
       that needs a name is left out and reported on #634;
+    - unban by UUID, sending the name from `banned-players.json` under ADR 0043's one exception. Tests: a name
+      outside `^[A-Za-z0-9_]{1,16}$` (a space, a line break, `@a`, 17 characters, empty), a UUID that is
+      missing or listed twice, and a name listed under two UUIDs each send nothing; a UUID still in the file
+      afterwards is `ambiguous`; no other control can reach the exception;
     - Docker and `mcserver`, `pmcserver`; a changed language, a plugin's text or a forged name is `ambiguous`;
     - a container test against a real server started with no player: an empty roster, a kick of someone gone.
   - **Verify:** `pnpm check`, and `docker-tests.yml` for the container test.

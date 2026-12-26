@@ -30,7 +30,12 @@ import { managedDrift } from "../drift/managed";
 import type { DriftReport } from "../drift/types";
 import { forgetDatabaseLogin, managedStoreNames } from "../provision/managed-values";
 import { writePlanIfChanged } from "../shared";
-import { appBucketName, bucketAtDestroy, bucketStatusLines } from "../shared/cloud-bucket-life";
+import {
+  appBucketName,
+  bucketAtDestroy,
+  bucketStatusLines,
+  endDestroy,
+} from "../shared/cloud-bucket-life";
 import { dataTaskInput } from "../shared/data-task";
 import { deployedDatabaseInput } from "../shared/deployed-database";
 import { addressUrl, readManagedAddress } from "../shared/managed-address";
@@ -45,13 +50,14 @@ import {
   takeManagedSnapshot,
   writeManagedSecrets,
 } from "../shared/managed-cloud";
+import { notedDomain } from "../shared/managed-dns-left";
 import {
   outputsBeforeDestroy,
   removeManagedDns,
   writtenRecords,
 } from "../shared/managed-dns-removal";
 import { type RunEnd, sayingAtTheEnd } from "../shared/run-end";
-import { isWordPressSite } from "../shared/wordpress-site";
+import { siteForProbeRule } from "../shared/wordpress-site";
 import { requireNoCopies } from "../snapshot/cloud-copy";
 import { fileRulesRenders } from "../snapshot/cloud-files-rules";
 import {
@@ -337,7 +343,7 @@ export async function runAwsDrift(
     ...(target.createOidcProvider === true ? { createOidcProvider: true } : {}),
     ...managedRenderInputs(plan),
     ...dataTaskInput(plugin, target),
-    ...((await isWordPressSite(deps.paths)) ? { wordpress: true } : {}),
+    ...((await siteForProbeRule(deps.paths, plan)) ? { wordpress: true } : {}),
     ...probeRenderInputs(plan),
   };
 
@@ -857,22 +863,25 @@ async function destroy(
     if (clearRecordAfterDestroy) await clearOidcRecord(deps, plan, target);
     // Only now that the resources are gone: the records OpsCrew wrote for them.
     // As `runAwsProvision` wrote them: ACM's validation CNAMEs and the record to `app_endpoint`.
-    const written = writtenRecords(plan, outputs, {
-      validation: "acm_validation_records",
-      type: "CNAME",
-      address: outputs.app_endpoint,
-    });
-    const { left } = await removeManagedDns(deps, {
-      ...(options.backAt === undefined ? {} : { backAt: options.backAt }),
+    const written = writtenRecords(
       plan,
-      provider: "AWS",
-      ...written,
-    });
-    return {
-      planSummary,
-      destroyed: true,
-      recordsLeft: [...(left === undefined ? [] : [left]), ...(await bucket.finish())],
-    };
+      outputs,
+      {
+        validation: "acm_validation_records",
+        type: "CNAME",
+        address: outputs.app_endpoint,
+      },
+      await notedDomain(deps.paths),
+    );
+    const records = () =>
+      removeManagedDns(deps, {
+        ...(options.backAt === undefined ? {} : { backAt: options.backAt }),
+        plan,
+        provider: "AWS",
+        ...written,
+      });
+    const recordsLeft = await endDestroy(deps, records, bucket);
+    return { planSummary, destroyed: true, recordsLeft };
   } finally {
     await bucket.close();
   }

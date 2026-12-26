@@ -36,6 +36,7 @@ import {
   checkLinuxGsmPortGrants,
   checkLinuxGsmRconGrants,
   GameServerAgentSchema,
+  GameServerBuildMarkerPathSchema,
   GameServerConsoleSchema,
   GameServerRconSchema,
   GameServerRuntimeSchema,
@@ -50,7 +51,7 @@ import { JS_BUILD_FIELDS, jsBuildIssues } from "./js-runtime";
 import { linuxGsmRconGame, linuxGsmRconRefusal } from "./linuxgsm-rcon";
 import { MailServerSchema } from "./mail-server";
 import { PHP_BUILD_FIELDS, phpBuildIssues } from "./php-runtime";
-import { AppBuildSchema, AppVariableSchema, MaxBodyMbSchema } from "./plan";
+import { AppBuildSchema, AppVariableSchema, MaxBodyMbSchema, ProbeRuleSchema } from "./plan";
 import { PublicPortsSchema } from "./public-ports";
 import { PYTHON_BUILD_FIELDS, pythonBuildIssues } from "./python-runtime";
 import { RUBY_BUILD_FIELDS, rubyBuildIssues } from "./ruby-runtime";
@@ -59,6 +60,7 @@ import {
   checkServiceVariablesUnique,
   ServiceVariablesSchema,
 } from "./service-variables";
+import { SingleWebSchema } from "./single-web";
 import { checkDeclaredStorageOverlap } from "./storage-volumes";
 
 /** The message for a field of the plan that only design sets. */
@@ -258,6 +260,9 @@ const DeclaredWebSchema = z
     healthCheck: HealthCheckSchema.optional().describe(
       "Health check for an app without a web process (process or command); never with port, healthPath or maxBodyMb.",
     ),
+    single: SingleWebSchema.optional().describe(
+      "true when the web process must never run twice: each deploy stops the old version before the new one starts; never with healthCheck.",
+    ),
     publicPorts: PublicPortsSchema.optional().describe(
       "Extra public TCP/UDP ports exposed on the server outside the web edge (such as mail or game ports).",
     ),
@@ -294,6 +299,14 @@ const DeclaredWebSchema = z
         path: ["healthCheck"],
         message:
           "is for an app without a web process; remove app.port, app.healthPath and app.maxBodyMb, or remove app.healthCheck",
+      });
+    }
+    if (app.healthCheck !== undefined && app.single !== undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["single"],
+        message:
+          "is for an app with a web process; remove app.single: the container of an app without one never runs twice anyway",
       });
     }
   });
@@ -420,7 +433,7 @@ function declaredGameAgentError(issue: z.core.$ZodRawIssue): string | undefined 
 
 /**
  * Refuses a declared native agent's paths that name `serverfiles` again, where they already start:
- * `agent`'s files, world and build marker, or `game.writableConfigs`' files.
+ * `agent`'s files, world and build marker, `game.writableConfigs`' files, or `game.buildMarkerPath`.
  */
 function checkNativeGamePaths(
   game: {
@@ -429,6 +442,7 @@ function checkNativeGamePaths(
       | { readonly enabled: false }
       | undefined;
     readonly writableConfigs?: readonly GameServerWritableConfig[] | undefined;
+    readonly buildMarkerPath?: string | undefined;
   },
   ctx: z.core.$RefinementCtx,
 ): void {
@@ -439,6 +453,7 @@ function checkNativeGamePaths(
   for (const [index, entry] of (game.writableConfigs ?? []).entries()) {
     if (gameConfigRoot(entry) === "data") check(entry.path, ["writableConfigs", index, "path"]);
   }
+  check(game.buildMarkerPath, ["buildMarkerPath"]);
   if (game.agent === undefined || !("allowedActions" in game.agent)) return;
   for (const [index, entry] of (game.agent.writableConfigs ?? []).entries()) {
     if (gameConfigRoot(entry) === "home") continue;
@@ -513,6 +528,9 @@ export const DeclaredAppSchema = z
           .describe(
             "Native LinuxGSM only, and never beside game.agent. The config files and fields the action agent may change, replacing the plan's list and keeping its other bounds: a non-empty list allows config-edit (creating an agent with status and config-edit when the plan has none), [] takes the grants away, and leaving it out keeps the plan's.",
           ),
+        buildMarkerPath: GameServerBuildMarkerPathSchema.optional().describe(
+          "Relative path inside the game's data folder to the one-line file recording its current build (for example version.txt), never beside game.agent. When the plan's action agent allows game-update, design writes it into gameServer.agent.updateLimits.buildMarkerPath and keeps its other bounds; otherwise design notes it is not used and creates nothing.",
+        ),
         console: GameServerConsoleSchema.optional().describe(
           'How console-command reaches the game: "linuxgsm" (tmux session; default on bare-metal LinuxGSM), "rcon" (the game\'s RCON; on bare metal only for the games OpsCrew sets RCON up for, in game.agent), or "attach" (Docker container stdin, Docker runtime only).',
         ),
@@ -552,6 +570,16 @@ export const DeclaredAppSchema = z
                   : "can't be set beside game.agent: { enabled: false }, which removes the agent; keep game.agent and remove writableConfigs for no agent, or remove game.agent to grant these files",
             });
           }
+        }
+        if (game.buildMarkerPath !== undefined && game.agent !== undefined) {
+          ctx.addIssue({
+            code: "custom",
+            path: ["buildMarkerPath"],
+            message:
+              "allowedActions" in game.agent
+                ? "can't be set beside game.agent, which already declares every bound; keep game.agent and set game.agent.updateLimits.buildMarkerPath, or remove game.agent to change only the marker path and keep the plan's other bounds"
+                : "can't be set beside game.agent: { enabled: false }, which removes the agent; keep game.agent and remove buildMarkerPath for no agent, or remove game.agent to set the marker path",
+          });
         }
         if (game.runtime === "linuxgsm") checkNativeGamePaths(game, ctx);
         if (game.agent !== undefined) {
@@ -639,6 +667,23 @@ export const DeclaredAppSchema = z
     mailServer: MailServerSchema.optional().describe(
       "The app is a mail server (mailcow) on a server of its own; nothing else is declared beside it.",
     ),
+    security: z
+      .strictObject({
+        probeRule: ProbeRuleSchema.optional().describe(
+          "Set to root for an app whose own paths hold a name bots probe for, such as /files/site/.env or /user/phpmyadmin: the probe rule of the edge in front of it then blocks /.env, /.git, /wp-admin, /wp-login.php, /xmlrpc.php and /phpmyadmin only at the start of the path. Not for a WordPress site.",
+        ),
+        ...byDesign(
+          "sshAllowedCidrs",
+          "httpAllowedFrom",
+          "wafCustomRules",
+          "wordpressXmlrpc",
+          "imageScan",
+          "basicAuth",
+          "cloudflareAccess",
+        ),
+      })
+      .optional()
+      .describe("Where the probe rule of the edge in front of the app looks."),
     ...byDesign(
       "createdAt",
       "updatedAt",
@@ -655,7 +700,6 @@ export const DeclaredAppSchema = z
       "infra",
       "dns",
       "cicd",
-      "security",
       "network",
       "supplyChain",
       "portainer",

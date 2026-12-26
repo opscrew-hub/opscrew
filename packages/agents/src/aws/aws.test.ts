@@ -943,6 +943,82 @@ describe("AWS core phase orchestration (Feature 034 T3408 & T3409)", () => {
     expect(engine.applyCalls).toBe(0);
   });
 
+  it("a change of the domain deletes the records at the one before, right before the apply (#607)", async () => {
+    const cloudflare = fakeManagedZone();
+    const { fake, zone } = cloudflare;
+    fake.addRecord(zone, {
+      type: "CNAME",
+      name: "_abc.shop.example.com",
+      content: "_xyz.acm-validations.aws",
+      comment: OPSCREW_MANAGED_COMMENT,
+    });
+    fake.addRecord(zone, {
+      type: "CNAME",
+      name: "shop.example.com",
+      content: "lb-1.eu-central-1.elb.amazonaws.com",
+      comment: OPSCREW_MANAGED_COMMENT,
+    });
+    const { deps } = await createTestDeps({
+      confirmText: "shop-api",
+      fetch: cloudflare.fake.fetch,
+    });
+    deps.env.CLOUDFLARE_API_TOKEN = cloudflare.token;
+    const designed = await runAwsDesign(deps, {
+      optionId: "aws-balanced",
+      allowWorkspaceFallback: true,
+    });
+    const engine = fakeEngine({
+      outputs: {
+        acm_validation_records: [
+          { name: "_def.store.example.com.", value: "_uvw.acm-validations.aws." },
+        ],
+        app_endpoint: "lb-1.eu-central-1.elb.amazonaws.com",
+      },
+    });
+    const now = engine.output.bind(engine);
+    engine.output = async (...args: Parameters<typeof now>) =>
+      engine.applyCalls > 0
+        ? now(...args)
+        : {
+            acm_validation_records: [
+              { name: "_abc.shop.example.com.", value: "_xyz.acm-validations.aws." },
+            ],
+            app_endpoint: "lb-1.eu-central-1.elb.amazonaws.com",
+          };
+    const request = vi.spyOn(deps.approvals, "request");
+    const run = (planOnly: boolean) =>
+      runAwsProvision(deps, {
+        plan: {
+          ...designed.plan,
+          dns: { ...designed.plan.dns, domain: "store.example.com" },
+        },
+        engine,
+        githubRepo: "acme/shop",
+        connector: fakeConnector(),
+        allowWorkspaceFallback: true,
+        cloudflare: cloudflare.managed,
+        planOnly,
+      });
+
+    const planned = await run(true);
+    expect(planned.leftDnsPlanHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(cloudflare.writes()).toEqual([]);
+
+    request.mockClear();
+    const apply = engine.apply.bind(engine);
+    engine.apply = async (...args: Parameters<typeof apply>) => {
+      expect(cloudflare.records()).toEqual([]);
+      return apply(...args);
+    };
+    await run(false);
+    const deletion = request.mock.calls.map(([r]) => r).find((r) => r.kind === "cloudflare-apply");
+    expect(deletion?.planHash).toBe(planned.leftDnsPlanHash);
+    expect(engine.applyCalls).toBeGreaterThan(0);
+    expect(cloudflare.records().filter((record) => record.includes("shop.example.com"))).toEqual(
+      [],
+    );
+  });
+
   it("--plan-only shows the records plan of the state and returns its hash, changing nothing", async () => {
     const { deps } = await createTestDeps();
     const designed = await runAwsDesign(deps, {
@@ -3706,6 +3782,23 @@ describe("CloudFront in front of an AWS app: the domain's records and the switch
     expect(await design(sampleFacts().frameworks, CLOUDFRONT)).not.toContain(note);
   });
 
+  it("design says that security.probeRule changes nothing without CloudFront (#629)", async () => {
+    for (const setFlags of [[], CLOUDFRONT]) {
+      const { deps } = await createTestDeps();
+      const { plan, lines } = await runAwsDesign(deps, {
+        optionId: "aws-balanced",
+        allowWorkspaceFallback: true,
+        setFlags,
+        declared: { schemaVersion: 1, security: { probeRule: "root" } },
+      });
+      expect(plan.security.probeRule).toBe("root");
+      const said = lines
+        .join("\n")
+        .includes("security.probeRule from opscrew/declared.yaml changes nothing yet");
+      expect(said).toBe(setFlags.length === 0);
+    }
+  });
+
   // T8315: CloudFront follows security.wafCustomRules and security.wordpressXmlrpc, which are the
   // user's in plan.yaml.
   it("design keeps the probe rule's two settings on a re-design, and its note follows them", async () => {
@@ -3947,6 +4040,15 @@ describe("CloudFront in front of an AWS app: the domain's records and the switch
     await other.result;
     expect(blocked(await other.file("cloudfront.tf"))).toContain("/xmlrpc.php");
     expect(blocked(await other.file("cloudfront.tf"))).toHaveLength(6);
+
+    // #629: security.probeRule: root checks only the start of the path.
+    const root = await provision({ ...live, security: { probeRule: "root" } });
+    await root.result;
+    expect(await root.file("cloudfront.tf")).toContain("var ODD");
+    expect(await other.file("cloudfront.tf")).not.toContain("var ODD");
+    expect(await driftedOf(root)).toEqual([]);
+    await edit(root, { probeRule: undefined });
+    expect(await driftedOf(root)).toEqual(["cloudfront.tf"]);
 
     // security.wafCustomRules off: behind the load balancer CloudFront has no Function.
     const off = await provision({ ...live, wordpress: true, security: { wafCustomRules: false } });

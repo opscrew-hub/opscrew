@@ -3,6 +3,7 @@ import { canonicalJson, OpsCrewError, sha256Hex } from "@opscrew/core";
 import {
   extensionsCheck,
   IMAGES,
+  LOGINS_LOAD_NOTE,
   loginsCheck,
   loginsLoad,
   shellQuote,
@@ -229,7 +230,9 @@ export function coldPostgresScript(plan: DeployPlan, id: string, expected: ColdP
     `cid="$(docker create --network none --restart no --env-file ${shellQuote(name + ".env")} --label ${shellQuote("dev.opscrew.cold-restore=" + token)} --mount "type=bind,source=$work/data,target=/var/lib/postgresql/data" --mount "type=bind,source=$archive,target=/restore/input.dump,readonly" ${shellQuote(IMAGES.pgvector.ref)})"`,
     "trap 'docker stop -t 30 \"$cid\" >/dev/null 2>&1 && docker rm -v \"$cid\" >/dev/null 2>&1 || true' EXIT; trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM",
     'docker start "$cid" >/dev/null; n=0; until docker exec "$cid" pg_isready -q -h 127.0.0.1 -U app -d app; do n=$((n+1)); test "$n" -lt 120; sleep 1; done',
-    `docker exec "$cid" sh -ec ${shellQuote('export PGPASSWORD="$POSTGRES_PASSWORD"; ' + load + " && " + extensionsCheck(extensions) + " && " + loginsCheck())} >/dev/null 2>&1`,
+    // Its output can quote data: only what the load left out of the database is shown.
+    `notes="$(docker exec "$cid" sh -ec ${shellQuote('export PGPASSWORD="$POSTGRES_PASSWORD"; ' + load + " && " + extensionsCheck(extensions) + " && " + loginsCheck())} 2>&1 >/dev/null)"`,
+    `printf '%s\\n' "$notes" | grep -E ${shellQuote(LOGINS_LOAD_NOTE)} >&2 || true`,
     'docker stop -t 30 "$cid" >/dev/null; docker rm -v "$cid" >/dev/null; trap - EXIT HUP INT TERM',
     `test "$(sha256sum "$archive" | cut -d ' ' -f 1)" = ${shellQuote(expected.archive as string)}`,
     // An older Compose file must not initialize an empty stock cluster on this host.

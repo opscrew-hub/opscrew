@@ -34,9 +34,10 @@ import { isSpf, type SpfServer, spfAnswer, spfPartsNaming } from "../domain/mail
 import { sharedCloudflareClient } from "../provision/shared-cloudflare";
 import type { ProvisionServices } from "../provision/types";
 import { requestApproval } from "../shared/approvals";
+import { requireDeployedMailName } from "../shared/mail-server";
 import { comparable } from "../shared/managed-dns";
 import type { ServerAddress } from "../shared/server-record";
-import { SHOWS_PLAN_AGAIN } from "./common";
+import { COMMAND, SHOWS_PLAN_AGAIN } from "./common";
 
 /** The name mailcow gives the DKIM key OpsCrew has it make. */
 const DKIM_SELECTOR = "dkim";
@@ -150,6 +151,7 @@ export async function planMailDnsRemoval(
 ): Promise<MailDnsRemoval | undefined> {
   const mail = plan.mailServer;
   if (mail === undefined) return undefined;
+  requireDeployedMailName(plan, COMMAND);
   let replaced: ReplacedRecord[] = [];
   try {
     replaced = await readReplacedRecords(deps.paths);

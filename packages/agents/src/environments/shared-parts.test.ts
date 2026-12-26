@@ -36,7 +36,7 @@ import {
 } from "../testing";
 import { addEnvironment } from "./add";
 import { environmentPaths } from "./paths";
-import { requireSharedParts, sharedPartsDiffer } from "./shared-parts";
+import { requireSharedParts, sharedPartsDiffer, withSharedParts } from "./shared-parts";
 
 const DB_ONLY = selfHostedServices({ postgres: true, redis: false });
 const WITH_CACHE = selfHostedServices({ postgres: true, redis: true });
@@ -403,5 +403,45 @@ describe("sharedPartsDiffer", () => {
     expect(sharedPartsDiffer(placed, plan)).toEqual([]);
     const bigger = { ...placed, services: placed.services.map((s) => ({ ...s, memoryMb: 1024 })) };
     expect(sharedPartsDiffer(bigger, plan)).toEqual(["services.db (other settings)"]);
+  });
+
+  it("detects app.single differences and switches a rolling target plan to recreate (#623)", () => {
+    const target = ownPlan();
+    expect(target.deploy.strategy).toBe("rolling");
+    const source = DeployPlanSchema.parse({
+      ...target,
+      app: { ...target.app, single: true },
+      deploy: { ...target.deploy, strategy: "recreate" },
+    });
+    expect(sharedPartsDiffer(source, target)).toEqual(["app.single"]);
+
+    const merged = DeployPlanSchema.parse(withSharedParts(target, source));
+    expect(merged.app.single).toBe(true);
+    expect(merged.deploy.strategy).toBe("recreate");
+    expect(merged.deploy.reason).toContain("app.single");
+    expect(sharedPartsDiffer(source, merged)).toEqual([]);
+  });
+
+  it("designs a promoted environment from a source with app.single even when the target had rolling (#623)", async () => {
+    const { world, design, planOf } = await promotionFirst({
+      dev: DB_ONLY,
+      staging: DB_ONLY,
+      prod: DB_ONLY,
+    });
+    const devPlan = await planOf("dev");
+    await world.writePlan(
+      "dev",
+      DeployPlanSchema.parse({
+        ...devPlan,
+        app: { ...devPlan.app, single: true },
+        deploy: { ...devPlan.deploy, strategy: "recreate" },
+      }),
+    );
+    expect((await planOf("staging")).deploy.strategy).toBe("rolling");
+
+    const redesigned = await design("staging");
+    expect(redesigned.plan.app.single).toBe(true);
+    expect(redesigned.plan.deploy.strategy).toBe("recreate");
+    expect(redesigned.plan.deploy.reason).toContain("app.single");
   });
 });
