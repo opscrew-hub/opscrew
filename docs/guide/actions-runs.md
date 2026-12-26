@@ -17,8 +17,12 @@ change runs as two short dispatches:
    with `status: "needs-approval"`, each plan's SHA-256 `planHash`, cost delta, policy results, and
    whether a typed confirmation name is required (`needsConfirm`, `confirmPhrase`).
 2. **Apply run (`--approve <hash>` [and `--confirm <name>`] `--report opscrew-report.json`):**
-   re-plans against live state and refuses with `PLAN_HASH_MISMATCH` if anything drifted since the
-   plan run.
+   applies only what was approved, and refuses with `PLAN_HASH_MISMATCH` otherwise.
+   - **Infrastructure (OpenTofu or Terraform):** it applies the plan file that the plan run saved in
+     a `plans/` folder under `.opscrew/`, so the apply run needs that file. A workflow has to hand it over itself. It
+     can hold secrets: encrypt it.
+   - **Every other plan:** it reads the live state again, and the plan it makes must have the
+     approved hash.
 
 Supported `--plan-only` commands include `provision`, `destroy`, `promote`, `rollback`, `restore`,
 `rotate`, `retarget`, `secure --close-public-ssh|--open-public-ssh`, `addon enable|disable`,

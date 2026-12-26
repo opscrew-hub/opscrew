@@ -73,6 +73,7 @@ import { dataHosts, hostFailure, READ_TIMEOUT_MS, type ScriptHost, scriptCommand
 import { partWords, typedApprovalRefused } from "./restore-checks";
 import {
   requireNoDeployOrMove,
+  requireNoRetarget,
   type SnapshotRun,
   snapshotRun,
   snapshotTarget,
@@ -806,6 +807,7 @@ export async function drillSnapshot(
     // A hosting account's ids (snapshot-<time>, a release's) are checked by its own drill.
     return drillOnHosting(run, request);
   }
+  requireNoRetarget(run, "run a restore drill");
   if (snapshotsAtCloud(run)) {
     refuseOptions(run, "cloud", request);
     return drillAtCloud(run, request, stop);

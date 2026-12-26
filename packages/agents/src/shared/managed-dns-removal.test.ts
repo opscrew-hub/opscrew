@@ -495,6 +495,29 @@ describe("removeManagedDns", () => {
     expect(left).toContain(`CNAME ${DOMAIN} → elsewhere.example.net`);
   });
 
+  it("says the validation records are the app's own when the app went back to where it was", async () => {
+    const cf = withRecords();
+    cf.fake.addRecord(cf.zone, {
+      type: "A",
+      name: DOMAIN,
+      content: "203.0.113.7",
+      comment: OPSCREW_MANAGED_COMMENT,
+    });
+    const { deps } = await depsFor(cf);
+
+    const { left } = await removeManagedDns(deps, {
+      plan: plan(),
+      provider: "AWS",
+      domain: DOMAIN,
+      records: RECORDS,
+      backAt: "the old server",
+    });
+
+    expect(remaining(cf)).toContain(`CNAME ${VALIDATION} ${TARGET}`);
+    expect(left).toContain("the app on the old server, where the domain leads, doesn't need them");
+    expect(left).not.toContain("another deployment");
+  });
+
   it("says only the validation records stay when the domain's record is already gone and another deployment's is there", async () => {
     const cf = withRecords();
     cf.zone.records.splice(

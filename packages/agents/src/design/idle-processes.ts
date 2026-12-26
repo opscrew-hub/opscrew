@@ -66,6 +66,9 @@ const COMPUTES: Readonly<Record<CloudCompute, Runs>> = {
 export const computeRuns = (compute: CloudCompute): { workers: boolean; cron: boolean } =>
   COMPUTES[compute];
 
+/** `compute` in words, as after "On". */
+export const placeOf = (compute: CloudCompute): string => COMPUTES[compute].place;
+
 /** Whether `compute` is a server that runs them in Docker Compose, as OpsCrew's own servers do. */
 export const runsOnServer = (compute: CloudCompute): boolean =>
   COMPUTES[compute].server === compute;

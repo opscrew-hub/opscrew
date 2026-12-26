@@ -577,7 +577,7 @@ export function storageEndpoint(
  * or undefined: Garage's keys come from its catalog entry, and without `login` a provider's keys
  * and R2's endpoint are not known. A managed cloud's own bucket has no key at all.
  */
-function storageValue(
+export function storageValue(
   name: string,
   plan: DeployPlan,
   login: StorageLogin | undefined,

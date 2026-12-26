@@ -106,6 +106,20 @@ export function snapshotTarget(run: SnapshotRun): SnapshotTarget {
 }
 
 /**
+ * Stops before `what` while the app moves to another target. Asked before anything about where its
+ * data is: during a move to a cloud, or from one, the plan names a side that may have none of it.
+ */
+export function requireNoRetarget({ plan }: Pick<SnapshotRun, "plan">, what: string): void {
+  const retarget = moveInProgress(plan);
+  if (retarget === undefined) return;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `${retarget.message} OpsCrew does not ${what} while the app moves. ${NOTHING_CHANGED}`,
+    { hint: retarget.hint },
+  );
+}
+
+/**
  * Stops (`PHASE_PRECONDITION`, nothing changed) before `what` (`take a snapshot`) while a move runs
  * (to another target, `opscrew retarget`, or of a service between the app's servers) or a run of
  * the environment's deploy workflow is queued or in progress, naming it, or a benchmark is at work
@@ -122,15 +136,8 @@ export async function requireNoDeployOrMove(
   what: string,
   o: { opens?: (why: string) => void } = {},
 ): Promise<void> {
-  const { deps, plan, environment, flags, services } = run;
-  const retarget = moveInProgress(plan);
-  if (retarget !== undefined) {
-    throw new OpsCrewError(
-      "PHASE_PRECONDITION",
-      `${retarget.message} OpsCrew does not ${what} while the app moves. ${NOTHING_CHANGED}`,
-      { hint: retarget.hint },
-    );
-  }
+  const { deps, plan, flags, services } = run;
+  requireNoRetarget(run, what);
   if (plan.move !== undefined && o.opens === undefined) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
