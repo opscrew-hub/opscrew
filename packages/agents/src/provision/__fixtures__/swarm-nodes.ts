@@ -68,6 +68,8 @@ function docker(args: readonly string[], input?: string): string {
 }
 
 export interface SwarmNodes {
+  /** The manager's container on this computer. */
+  managerName: string;
   /** The manager's shell, as OpsCrew's SSH login gets it. */
   manager: RemoteExec;
   /** Runs `docker` on the manager. */
@@ -191,6 +193,7 @@ export async function swarmNodes(): Promise<SwarmNodes> {
 
     const onManager = (...args: string[]) => on(names.manager, ["docker", ...args]);
     return {
+      managerName: names.manager,
       manager: {
         host: "203.0.113.10",
         async run(command, options) {

@@ -183,13 +183,17 @@ describe("from design to provision on a Swarm Portainer (FR-7509)", () => {
     );
     const { plan } = await design();
     expect(plan.app.releaseCommand).toBe("npm run migrate");
-    const { stacks, fake } = await prepared(
+    const { deps, stacks, fake } = await prepared(
       plan,
       { dataNodeId: NODE_ID },
       { appNames: plan.app.env.map((variable) => variable.name) },
     );
     const result = await stacks.step({ tunnel_token: TUNNEL_TOKEN }, { planOnly: false });
     expect(result.applied).toBe(true);
+    // The approval says what runs with which login, before the new version.
+    expect(deps.reporter.text()).toContain(
+      "- the release command `npm run migrate` runs once in the new image, with the login that owns the database (app_owner), which the app never gets. It is stopped after 20 minutes.",
+    );
     // The plan binds the file with the command in it, and Portainer gets the owner's password.
     const { stack } = portainerSwarmStack(plan, {}, NODE_ID);
     expect(stack.content).toContain("npm run migrate");

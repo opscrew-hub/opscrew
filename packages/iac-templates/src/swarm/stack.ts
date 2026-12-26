@@ -820,8 +820,9 @@ function swarmConfig(plan: DeployPlan, key: string, content: string): SwarmConfi
  * and Portainer Swarm environments (`POST /api/stacks/create/swarm/*`). Every `${VAR}` it uses is
  * {@link swarmStackEnvKeys} of its content.
  * @throws OpsCrewError `PHASE_PRECONDITION` for what a Swarm stack does not do yet
- * ({@link requireSwarmStackSupport}: a release command, a service that needs a kernel setting, HTTP Basic Auth, origin TLS, snapshots, an app variable named `OPSCREW_*`
- * or `COMPOSE_*`, an image not pinned by digest); `INVALID_INPUT` for a data node that is not a
+ * ({@link requireSwarmStackSupport}: in Portainer a release command without a site GitHub can reach,
+ * a service that needs a kernel setting, extra servers, HTTP Basic Auth, origin TLS, snapshots, an app
+ * variable named `OPSCREW_*` or `COMPOSE_*`, an image not pinned by digest); `INVALID_INPUT` for a data node that is not a
  * Swarm node id.
  */
 export function renderSwarmStack(

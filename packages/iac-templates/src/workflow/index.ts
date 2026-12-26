@@ -250,7 +250,11 @@ export {
   PORTAINER_DEPLOY_SECRETS_NEW,
   portainerHealthUrl,
 } from "./portainer";
-export { PORTAINER_STAGE_MARK } from "./portainer-stages";
+export {
+  deploysInStages,
+  PORTAINER_STAGE_MARK,
+  SWARM_PORTAINER_RELEASE_MINUTES,
+} from "./portainer-stages";
 export { copyServerEnvSecrets, serverDeploySecrets, standbysPublished } from "./servers";
 export {
   buildRunner,

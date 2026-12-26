@@ -20,6 +20,7 @@ import type { ApprovalRecord, DockerTransport, PhaseName } from "@opscrew/contra
 import { listText, OpsCrewError, plural, tfstateFile, writeFileAtomic } from "@opscrew/core";
 import {
   DRILL_LIMIT_SECONDS,
+  deploysInStages,
   drillName,
   drillScheduleHours,
   drillSlotText,
@@ -34,6 +35,7 @@ import {
   type RuntimeContext,
   renderBackups,
   renderStorage,
+  SWARM_PORTAINER_RELEASE_MINUTES,
   siteHosts,
   snapshotParts,
 } from "@opscrew/iac-templates";
@@ -52,6 +54,7 @@ import { portainerNotes } from "../design/portainer";
 import { requirePostgisArch } from "../design/postgres-extensions";
 import { builderBranch } from "../environments/branches";
 import { commandFlags } from "../environments/choice";
+import { stageWords } from "../own/swarm-stages";
 import {
   type PortainerSwarm,
   portainerSwarmStack,
@@ -633,7 +636,17 @@ export function preparePortainerStacks(
       `${JSON.stringify(stackPlan, null, 2)}\n`,
       { mode: 0o600 },
     );
-    const details = describeStackPlan(stackPlan, hash, facts.environment?.name);
+    const staged = deploysInStages(plan)
+      ? [
+          "",
+          "Before each new version starts, the deploy workflow has these done, in this order:",
+          ...stageWords(plan, SWARM_PORTAINER_RELEASE_MINUTES),
+          "If one of them fails, the version that runs goes on, and the new one isn't started.",
+        ]
+      : [];
+    const details = [describeStackPlan(stackPlan, hash, facts.environment?.name), ...staged].join(
+      "\n",
+    );
     deps.reporter.info(details);
     requireNoStackBlockers(stackPlan);
     requireTokens(

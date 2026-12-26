@@ -16,10 +16,7 @@ import type { RemoteExec } from "@opscrew/contracts";
 import { OpsCrewError, readTextIfExists, toPosixRelative, writeFileAtomic } from "@opscrew/core";
 import {
   PORTAINER_STACK_VARIABLES,
-  POSTGRES_OWNER,
   portainerSecretVariables,
-  releaseVariables,
-  SWARM_RELEASE_SERVICE,
   secretVariables,
   swarmOneShots,
 } from "@opscrew/iac-templates";
@@ -43,6 +40,7 @@ import {
   runSwarmStages,
   SWARM_HEALTHY_MINUTES,
   type SwarmWatch,
+  stageWords,
   waitSwarmHealthy,
 } from "../own/swarm-stages";
 import {
@@ -236,18 +234,10 @@ export async function valuesOfRunningStack(
 /** What the approval says of the stages before the app's new version. */
 function stageLines(app: DeployPlan, plan: SwarmHostPlan): string[] {
   if (plan.stages === undefined) return [];
-  const setups = swarmOneShots(app).filter((name) => name !== SWARM_RELEASE_SERVICE);
-  const command = app.app.releaseCommand;
-  const owner = Object.keys(releaseVariables(app, () => "")).length > 0;
   return [
     "",
     "Before the new version starts, in this order:",
-    `- the data services run with this plan's settings${setups.length === 0 ? "" : `, and their one-time setup runs (${setups.join(", ")}): safe to repeat`}.`,
-    ...(command === undefined
-      ? []
-      : [
-          `- the release command \`${command}\` runs once in the new image${owner ? `, with the login that owns the database (${POSTGRES_OWNER}), which the app never gets` : ""}. It is stopped after ${RELEASE_LIMIT_MINUTES} minutes.`,
-        ]),
+    ...stageWords(app, RELEASE_LIMIT_MINUTES),
     plan.replacingExisting
       ? "If one of them fails, the version that runs now goes on, and the new one isn't started."
       : "If one of them fails, the app isn't started.",

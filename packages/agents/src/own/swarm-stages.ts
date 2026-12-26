@@ -14,6 +14,8 @@ import {
 import type { Clock, RemoteExec, Reporter } from "@opscrew/contracts";
 import { listText, OpsCrewError } from "@opscrew/core";
 import {
+  POSTGRES_OWNER,
+  releaseVariables,
   SWARM_RELEASE_SERVICE,
   type SwarmStages,
   swarmInitService,
@@ -194,6 +196,24 @@ export function oneShotResults(
     const why = task.exitCode ? `exit code ${task.exitCode}` : (task.error ?? task.state);
     return [{ name, ok: false, text: `${name}: ${what} failed (${why})` }];
   });
+}
+
+/**
+ * What the approval says of the stages before `app`'s new version, one line each; the release
+ * command may run `minutes`. The same for the user's own Swarm and one in Portainer.
+ */
+export function stageWords(app: DeployPlan, minutes: number): string[] {
+  const setups = swarmOneShots(app).filter((name) => name !== SWARM_RELEASE_SERVICE);
+  const command = app.app.releaseCommand;
+  const owner = Object.keys(releaseVariables(app, () => "")).length > 0;
+  return [
+    `- the data services run with this plan's settings${setups.length === 0 ? "" : `, and their one-time setup runs (${setups.join(", ")}): safe to repeat`}.`,
+    ...(command === undefined
+      ? []
+      : [
+          `- the release command \`${command}\` runs once in the new image${owner ? `, with the login that owns the database (${POSTGRES_OWNER}), which the app never gets` : ""}. It is stopped after ${minutes} minutes.`,
+        ]),
+  ];
 }
 
 /** The failure of another deploy of the same app that began meanwhile. */
