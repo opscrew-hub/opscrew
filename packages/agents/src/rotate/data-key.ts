@@ -34,6 +34,7 @@ import { IMAGES } from "@opscrew/iac-templates";
 import { APP_SERVER, type DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
+import { requireNoUnmigratedRuntimeSwitch } from "../game-migrate/guard";
 import {
   DATA_KEY_SECRET_NAME,
   dataEncryptionSecretNames,
@@ -191,7 +192,9 @@ export async function rotateDataKey(
 ): Promise<DataKeyRotation> {
   requireNoCloudflareMove(plan);
   const { root, environment, app } = deps.paths;
-  const again = `opscrew rotate data-key${await commandFlags(root, environment, app)}`;
+  const flags = await commandFlags(root, environment, app);
+  const again = `opscrew rotate data-key${flags}`;
+  await requireNoUnmigratedRuntimeSwitch(deps, plan, again, { flags });
 
   if (plan.dataEncryption === undefined) {
     throw new OpsCrewError(

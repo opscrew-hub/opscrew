@@ -54,6 +54,7 @@ import {
 } from "../testing";
 import { firstAppLook, noOtherApps } from "../testing/other-apps";
 import { monitoringHostPlans, stackAddresses } from "./monitoring";
+import { followingPlans } from "./more-plans";
 import { runProvision } from "./run";
 import { keepMonitoringValues, monitoringValues } from "./secrets";
 import type { ProvisionServices } from "./types";
@@ -656,6 +657,11 @@ describe.skipIf(skipNoGit)("provision with self-hosted monitoring", () => {
     s.hosts.facts[DATA_IPV4] = { ...data, containers: [] };
     s.github.openPull = OPEN_PULL;
     const before = s.hosts.applies.length;
+    const planned = await runProvision(s.deps, { services: s.services, planOnly: true });
+    expect(followingPlans(planned)).toContainEqual({
+      plan: "the host plan that removes the monitoring's login from db on server data",
+      certain: true,
+    });
 
     await runProvision(s.deps, { services: s.services });
 
@@ -724,6 +730,30 @@ describe.skipIf(skipNoGit)("provision with self-hosted monitoring", () => {
     expect(s.deps.reporter.text()).toContain(
       "OpsCrew sets up Grafana Alloy on server data at the next `opscrew provision`, once a deploy has started the app there: Alloy joins Docker networks the deploy creates (shop_internal).",
     );
+  });
+
+  it("names Alloy's host plan on a server the deploy has not started the app on with --plan-only", async () => {
+    const { plan, privateKeys } = ownerPlan();
+    const s = await setup({
+      plan: DeployPlanSchema.parse({
+        ...plan,
+        deployment: { lastApplyAt: DEPLOYED_AT, placement: { db: "data" } },
+      }),
+      privateKeys,
+    });
+    await runProvision(s.deps, { services: s.services });
+    const show = async () => {
+      s.github.openPull = OPEN_PULL;
+      return followingPlans(
+        await runProvision(s.deps, { services: s.services, planOnly: true }),
+      ).filter(({ plan: named }) => named.includes("Alloy"));
+    };
+    expect(await show()).toEqual([]);
+    const data = s.hosts.facts[DATA_IPV4] as HostFacts;
+    s.hosts.facts[DATA_IPV4] = { ...data, containers: [] };
+    expect(await show()).toEqual([
+      { plan: "the monitoring's host plan for Grafana Alloy on server data", certain: true },
+    ]);
   });
 
   it("only shows and saves the host plans with --plan-only, and generates no password", async () => {

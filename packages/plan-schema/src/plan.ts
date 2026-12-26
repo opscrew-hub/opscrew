@@ -67,6 +67,7 @@ import { AbsolutePathSchema } from "./facts";
 import {
   checkLinuxGsmPublicPorts,
   checkLinuxGsmRconPort,
+  GameServerRuntimeSchema,
   GameServerSchema,
   gameServerAgentOf,
   linuxGsmOf,
@@ -3562,6 +3563,14 @@ const DeployPlanFieldsSchema = z.strictObject({
       provisionedPlanSha256: PlanHashSchema.optional(),
       /** The OpsCrew version of that provision, which `provisionedPlanSha256` includes. */
       provisionedBy: z.string().min(1).optional(),
+      /**
+       * Which game runtime currently runs on the server (`"docker"` or `"linuxgsm"`, issue #632).
+       * Written only for a game (`plan.gameServer !== undefined`) by `opscrew provision`,
+       * `opscrew game migrate` when the runtime changes, `--finish`, and `--abort`, and cleared by
+       * `opscrew destroy`. Excluded from `provisionedPlanSha256`; absent on plans from 0.2.17 or
+       * older.
+       */
+      gameRuntime: GameServerRuntimeSchema.optional(),
       lastApplyAt: IsoDateTimeSchema.optional(),
       /**
        * Whom the last successful apply opened ports 80 and 443 of the server OpsCrew created to:

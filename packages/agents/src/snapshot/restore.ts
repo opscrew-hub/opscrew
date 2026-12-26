@@ -50,7 +50,7 @@ import {
 import { windowOpenSince } from "../cloudflare-move/progress";
 import type { PhaseDeps } from "../context";
 import { requireNoUnfinishedMove, requireUnlockedHost } from "../crypt";
-import { requireNoGameMigration } from "../game-migrate";
+import { requireNoUnmigratedRuntimeSwitch } from "../game-migrate";
 import { restoreHostingSnapshot } from "../hosting/snapshot";
 import { NOTHING_CHANGED } from "../promote/shared";
 import { APPROVAL_SECONDS } from "../rollback/database";
@@ -992,7 +992,9 @@ export async function restoreSnapshot(
 ): Promise<RestoredSnapshot> {
   const services = options.services ?? {};
   const run = await snapshotRun(deps, services);
-  requireNoGameMigration(run.plan, `opscrew restore${run.flags}`, { flags: run.flags });
+  await requireNoUnmigratedRuntimeSwitch(deps, run.plan, `opscrew restore${run.flags}`, {
+    flags: run.flags,
+  });
   if (run.plan.target.provider === "hosting") return restoreHostingSnapshot(run, id, options);
   hideIdentity(run, options.identity);
   if (snapshotsAtCloud(run)) return restoreFromCloud(run, id, options);

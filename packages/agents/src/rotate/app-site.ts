@@ -39,6 +39,7 @@ import {
 import type { PhaseDeps } from "../context";
 import { followsBranch, workflowBranch } from "../environments/branches";
 import { commandFlags } from "../environments/choice";
+import { requireNoUnmigratedRuntimeSwitch } from "../game-migrate/guard";
 import { type RunningReads, runningInputs } from "../promote/running";
 import { type GitPlatformSetup, warnIfUnmaskedSecret } from "../provision/git-platform";
 import { moveInProgress, requireNoCloudflareMove } from "../provision/guard";
@@ -130,12 +131,14 @@ interface SiteSecret extends SecretPlace {
 const RCON_RESTART =
   " Restart the game to use it: until then its RCON controls answer restart-needed.";
 
-/** The same with `console: rcon` (#600), where some games write their config themselves. */
+/** The same with `console: rcon` (#600) or a LinuxGSM RCON dialect (#634), where some games write their config themselves. */
 function rconRestart(plan: DeployPlan): string {
-  if (gameServerAgentOf(plan)?.console !== "rcon") return RCON_RESTART;
+  const agent = gameServerAgentOf(plan);
+  if (agent?.console !== "rcon" && agent?.rcon?.dialect === undefined) return RCON_RESTART;
+  const isControls = agent?.console !== "rcon";
   return linuxGsmRconGame(linuxGsmOf(plan)?.serverScript)?.whenStopped === true
-    ? " The agent writes it only while the game is stopped: stop the game, wait half a minute and start it again. Until then console commands answer restart-needed."
-    : " Restart the game to use it: until then console commands answer restart-needed.";
+    ? ` The agent writes it only while the game is stopped: stop the game, wait half a minute and start it again. Until then ${isControls ? "its RCON controls" : "console commands"} answer restart-needed.`
+    : ` Restart the game to use it: until then ${isControls ? "its RCON controls" : "console commands"} answer restart-needed.`;
 }
 
 /**
@@ -440,14 +443,15 @@ export async function rotateSiteAppSecrets(
   options: SiteRotationOptions | PlatformRconOptions,
 ): Promise<SiteRotation> {
   requireNoCloudflareMove(plan);
+  const { root, environment, app } = deps.paths;
+  const flags = await commandFlags(root, environment, app);
+  await requireNoUnmigratedRuntimeSwitch(deps, plan, `opscrew rotate${flags}`, { flags });
   const rcon = rotatesNativeRcon(plan, names);
   if (!rcon && ("platform" in options || !isServerlessTarget(plan.target))) {
     throw new Error(
       `rotateSiteAppSecrets rotates a site's secrets, not on ${plan.target.provider}.`,
     );
   }
-  const { root, environment, app } = deps.paths;
-  const flags = await commandFlags(root, environment, app);
   const others = names.filter((name) => !isAppName(name));
   if (others.length > 0) {
     throw new OpsCrewError(

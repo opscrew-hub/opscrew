@@ -671,6 +671,10 @@ export {
   planGameMigrateFinish,
 } from "./game-migrate-end";
 export {
+  GAME_MIGRATE_COMPOSE_CHECK_HELPER,
+  gameMigrateSavedComposePath,
+} from "./game-migrate-hold";
+export {
   type CarriedTreeMap,
   carriedPath,
   classifyLayoutPath,
@@ -825,7 +829,13 @@ export {
   renderReadMaintenanceScript,
   runMaintenanceStep,
 } from "./maintenance";
-export { type DesiredNativeAgent, nativeAgentFiles } from "./native-game-agent";
+export {
+  type DesiredNativeAgent,
+  NATIVE_RCON_DIALECTS,
+  NATIVE_RCON_FORMATS,
+  NATIVE_RCON_PROTOCOLS,
+  nativeAgentFiles,
+} from "./native-game-agent";
 export {
   type NativeGameAction,
   type NativeGameState,

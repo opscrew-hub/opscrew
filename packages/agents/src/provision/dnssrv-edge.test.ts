@@ -58,6 +58,7 @@ import {
   preflightOriginCertificate,
   withServedEdgeNames,
 } from "./dnssrv-edge";
+import { followingPlans } from "./more-plans";
 import { ownDnsNote } from "./own-dns";
 import { runProvision } from "./run";
 import type { ProvisionServices } from "./types";
@@ -353,7 +354,11 @@ describe.skipIf(!findExecutable("git"))(
 
     it("says in a plan-only run what follows the infrastructure plan, and changes nothing", async () => {
       const w = await setup();
-      await runProvision(w.deps, { services: w.services, planOnly: true });
+      const planned = await runProvision(w.deps, { services: w.services, planOnly: true });
+      expect(followingPlans(planned)).toContainEqual({
+        plan: "the infrastructure plan for Bunny.net's certificate",
+        certain: true,
+      });
       const text = w.deps.reporter.text();
       expect(text).toContain("A second infrastructure plan for Bunny.net's certificate");
       expect(w.dns.writes).toEqual([]);
@@ -595,6 +600,26 @@ describe.skipIf(!findExecutable("git"))(
         expect(shown.leftRecordsPlanHash).toMatch(/^[0-9a-f]{64}$/);
         expect(w.deps.reporter.text()).toContain(`delete CNAME ${DOMAIN}`);
         expect(records(w.dns)).toEqual([`CNAME ${DOMAIN} ${EDGE_HOST}`]);
+      });
+
+      it("says in a plan-only run that also replaces the server that the records follow it", async () => {
+        const w = await setup({
+          changes: changes([
+            ...gone,
+            {
+              ...edgeChange("hcloud_server", "replace"),
+              address: "module.server.hcloud_server.this",
+            },
+          ]),
+        });
+        await runProvision(w.deps, { services: w.services });
+        await w.edit(directPlan);
+        const shown = await runProvision(w.deps, { services: w.services, planOnly: true });
+        expect(shown.dnsRecordsPlanHash).toMatch(/^[0-9a-f]{64}$/);
+        expect(followingPlans(shown)).toContainEqual({
+          plan: "the records in OpsCrew Managed DNS",
+          certain: true,
+        });
       });
 
       it("keeps the names while the same edge serves them with DNS elsewhere, and remembers them", async () => {
