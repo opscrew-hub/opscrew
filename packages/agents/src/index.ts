@@ -188,6 +188,8 @@ export {
   type LocalRunner,
   type LocalRunnerServices,
   listRunnerHosts,
+  type PipelineMachines,
+  pipelineBuilds,
   planServerRunner,
   type RunnerGitHubApi,
   type RunnerHardening,

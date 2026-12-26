@@ -1,13 +1,24 @@
 import type { z } from "zod";
+import { type DeployMachineFields, ownMachineField, runsOnOwnMachine } from "./runner-labels";
 
 /** The parts of a plan the rules of a server at home read. */
 interface HomeFields {
   target: { provider: string; access?: string; home?: { ipv4: boolean } };
   dns: { domain?: string };
+  cicd?: DeployMachineFields["cicd"];
   environment?: { runner: string; previews?: unknown };
   servers?: unknown[];
   network?: unknown;
 }
+
+/** The words of {@link ownMachineField}'s fields: whose machines can't reach a home, and the value. */
+const OWN_MACHINE = {
+  pool: { hosted: "Microsoft's machines", value: "an agent pool you run in your home" },
+  runnerLabels: {
+    hosted: "Bitbucket's machines",
+    value: "the labels of a runner you run in your home",
+  },
+} as const;
 
 /**
  * The rules of a server at the user's home (`target.home`): it serves at the home's own address,
@@ -30,11 +41,20 @@ export function checkHome(plan: HomeFields, ctx: z.RefinementCtx): void {
       "previews can't run on a server at home: their wildcard record would point at an address that changes; remove target.home, or run the previews on a cloud server",
     );
   }
-  if ((environment?.runner ?? "github") === "github") {
-    issue(
-      ["environment", "runner"],
-      'must not be "github" with a server at home: GitHub\'s machines can\'t reach a server whose SSH is closed to the internet; set it to "server" (a runner on the server) or "host" (a runner machine in your home)',
-    );
+  if (!runsOnOwnMachine(plan)) {
+    const field = ownMachineField(plan.cicd?.provider);
+    if (field !== undefined) {
+      const { hosted, value } = OWN_MACHINE[field];
+      issue(
+        ["cicd", field],
+        `is required with a server at home: ${hosted} can't reach a server whose SSH is closed to the internet; set cicd.${field} to ${value}`,
+      );
+    } else {
+      issue(
+        ["environment", "runner"],
+        'must not be "github" with a server at home: GitHub\'s machines can\'t reach a server whose SSH is closed to the internet; set it to "server" (a runner on the server) or "host" (a runner machine in your home)',
+      );
+    }
   }
   if (plan.servers !== undefined) {
     issue(

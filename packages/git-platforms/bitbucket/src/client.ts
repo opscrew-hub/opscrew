@@ -368,7 +368,8 @@ export class BitbucketClient implements GitPlatformClient {
     const what = `read ${remote.fullPath}`;
     const { json } = await this.#request("GET", repoPath(remote), what);
     const repo = this.#parse(RepoSchema, json, what);
-    const isPrivate = repo.is_private ?? true;
+    // An answer that doesn't say is not taken as private: secrets and own runners rely on it.
+    const isPrivate = repo.is_private === true;
     return {
       id: repo.uuid,
       fullPath: repo.full_name,

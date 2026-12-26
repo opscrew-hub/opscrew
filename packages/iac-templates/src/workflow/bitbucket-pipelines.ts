@@ -9,12 +9,33 @@ import type { RenderedFile } from "../types";
 import { REGISTRY_USER_SECRET } from "./azure-pipelines";
 import { FORGE_REGISTRY_TOKEN_SECRET } from "./forgejo-gitea";
 import { gitlabEnvironmentName } from "./gitlab";
-import { dockerBuildLines, GUARD_FUNCTIONS, labelLines, serverSteps } from "./pipeline-shell";
-import { cpuCheck, deploySecretName, environmentName, environmentTag, healthPath } from "./shared";
+import {
+  dockerBuildLines,
+  GUARD_FUNCTIONS,
+  labelLines,
+  reachCheck,
+  serverSteps,
+  sshPreamble,
+} from "./pipeline-shell";
+import {
+  buildArch,
+  cpuCheck,
+  deploySecretName,
+  environmentName,
+  environmentTag,
+  healthPath,
+  homeDnsOnly,
+} from "./shared";
 import { templateOf } from "./template";
 
 /** Bitbucket Packages native container registry hostname (Standard/Premium monthly plans). */
 const BITBUCKET_PACKAGES_HOST = "crg.apkg.io";
+
+/**
+ * Stops a step on the user's own runner once the repository isn't private: anyone could then
+ * propose a change whose steps run there.
+ */
+const PRIVATE_ONLY = `case "\${BITBUCKET_REPO_IS_PRIVATE:-}" in [Tt]rue | TRUE | 1) ;; *) echo ${shellQuote("This repository is not private, and OpsCrew runs a pipeline on your own runner only for a private one, so nothing changed. Make it private in Repository settings, or remove cicd.runnerLabels from opscrew/plan.yaml and run `opscrew provision`.")} >&2; exit 1 ;; esac`;
 
 /**
  * OpsCrew-owned Bitbucket Cloud deployment environment name: `opscrew-<env>` (e.g.
@@ -74,6 +95,9 @@ function bitbucketRegistryHost(plan: DeployPlan): string {
  * - Pins the non-secret target `host` and `known_hosts` directly in the rendered file (never
  *   reading `$OPSCREW_HOST` or `$OPSCREW_KNOWN_HOSTS`) so a run-time pipeline variable can never
  *   redirect a deploy or exfiltrate `app.env` and registry credentials.
+ * - With `cicd.runnerLabels`, every step names the user's own Linux Docker runner by literal labels
+ *   (`runs-on`), stops unless the repository is private, and the build first checks that the runner
+ *   reaches the server ({@link reachCheck}).
  * - Exposes `custom.rollback` accepting `OPSCREW_ROLLBACK_TO` validated through `image_digest`.
  */
 export function renderBitbucketPipeline(plan: DeployPlan, ctx: RuntimeContext): RenderedFile {
@@ -98,6 +122,38 @@ export function renderBitbucketPipeline(plan: DeployPlan, ctx: RuntimeContext): 
   const label = `opscrew-${environmentName(plan)}`;
   const branch = plan.cicd.branch;
 
+  // The user's own runner. Literal labels: whoever starts a run can change a variable. Without
+  // `linux` Bitbucket could pick a runner of another system. A list per step: YAML would share one.
+  const runnerLabels = plan.cicd.runnerLabels;
+  const onOwnRunner = () =>
+    runnerLabels === undefined
+      ? {}
+      : {
+          "runs-on": [
+            "self.hosted",
+            buildArch(plan) === "arm64" ? "linux.arm64" : "linux",
+            ...runnerLabels,
+          ],
+        };
+  const privateOnly = runnerLabels === undefined ? [] : [PRIVATE_ONLY];
+  const { pinnedTarget } = ctx;
+  const reachesServer =
+    runnerLabels === undefined
+      ? []
+      : pinnedTarget === undefined || pinnedTarget === "unpinned"
+        ? sshPreamble(plan, 22, { pinnedTarget: "unpinned" }).slice(1)
+        : [
+            `DEPLOY_HOST=${shellQuote(pinnedTarget.host.trim())}`,
+            reachCheck(
+              {
+                known: `printf '%s\\n' ${shellQuote(pinnedTarget.knownHosts.trim())}`,
+                dir: '"$(mktemp -d "${TMPDIR:-/tmp}/opscrew-reach.XXXXXX")"',
+                whose: "runner",
+              },
+              ctx.sshPort ?? 22,
+            ),
+          ];
+
   const dockerConfig = 'export DOCKER_CONFIG="${BITBUCKET_CLONE_DIR}/.opscrew-docker"';
   const registrySetup = [
     `REGISTRY_HOST=${shellQuote(registryHost)}`,
@@ -110,11 +166,13 @@ export function renderBitbucketPipeline(plan: DeployPlan, ctx: RuntimeContext): 
     'safe_word OPSCREW_IMAGE_BASE "$APP_IMAGE_BASE"',
     ...more,
   ];
-  const agentLogin = [
-    'agent_logout() { docker logout "$REGISTRY_HOST" > /dev/null 2>&1 || true; rm -rf "$DOCKER_CONFIG"; }',
+  const agentLogin = (onExit = "") => [
+    `agent_logout() { docker logout "$REGISTRY_HOST" > /dev/null 2>&1 || true; rm -rf "$DOCKER_CONFIG";${onExit} }`,
     "trap agent_logout EXIT",
     `printf '%s\\n' "$${registryTokenVar}" | docker login "$REGISTRY_HOST" -u "$${registryUserVar}" --password-stdin`,
   ];
+  // The login's trap replaces the SSH folder's, so on the user's own runner it removes that too.
+  const keyGone = runnerLabels === undefined ? "" : " remove_ssh_dir;";
   const commitTag = `\${APP_IMAGE_BASE}:${environmentTag("$BITBUCKET_COMMIT", environmentName(plan))}`;
 
   const sshDirLines = [
@@ -131,6 +189,19 @@ export function renderBitbucketPipeline(plan: DeployPlan, ctx: RuntimeContext): 
     pinnedTarget: ctx.pinnedTarget ?? "unpinned",
   });
   const labels = labelLines(label);
+  // A DNS-only app at home, checked from inside: many routers don't lead a request for the home's
+  // own public address back in, so the step's container finds the domain at the server's address.
+  const homeCheck = homeDnsOnly(plan)
+    ? [
+        [
+          'case "$DEPLOY_HOST" in',
+          '  *:* | *[0-9].[0-9]*) EDGE="$DEPLOY_HOST" ;;',
+          `  *) EDGE="$(getent hosts "$DEPLOY_HOST" | awk '{ print $1; exit }')" ;;`,
+          "esac",
+          `if [ -n "$EDGE" ]; then echo "$EDGE ${plan.dns.domain}" >> /etc/hosts; fi`,
+        ].join("\n"),
+      ]
+    : [];
   const healthCheckLines =
     webProcessOf(plan) === undefined
       ? ['echo "The app has no web process: the start step checked it on the server."']
@@ -139,6 +210,7 @@ export function renderBitbucketPipeline(plan: DeployPlan, ctx: RuntimeContext): 
             ? `https://${plan.dns.domain}${healthPath(plan)}`
             : `http://\${DEPLOY_HOST}${healthPath(plan)}`;
           return [
+            ...homeCheck,
             server.unlessClosed(
               'i=0; while [ "$i" -lt 10 ]; do if wget -qO /dev/null --timeout=10 "' +
                 healthTarget +
@@ -152,18 +224,21 @@ export function renderBitbucketPipeline(plan: DeployPlan, ctx: RuntimeContext): 
   // No `caches: [docker]` (Bitbucket's cache is shared across all branches and could be poisoned).
   const buildStep: Record<string, unknown> = {
     name: `Build and push (${environmentName(plan)})`,
+    ...onOwnRunner(),
     services: ["docker"],
     script: [
       "set -eu",
-      cpuCheck(
-        plan,
-        () =>
-          "Bitbucket's own runners build it, so deploy to a server with this runner's CPU type, or from a repository on another Git host.",
+      ...privateOnly,
+      cpuCheck(plan, (cpu) =>
+        runnerLabels === undefined
+          ? "Bitbucket's own runners build it, so deploy to a server with this runner's CPU type, or from a repository on another Git host."
+          : `Set cicd.runnerLabels in opscrew/plan.yaml to a runner whose machine is ${cpu}, run \`opscrew provision\`, then run the pipeline again.`,
       ),
+      ...reachesServer,
       dockerConfig,
       ...registrySetup,
       ...guards('safe_word BITBUCKET_COMMIT "$BITBUCKET_COMMIT"'),
-      ...agentLogin,
+      ...agentLogin(),
       ...dockerBuildLines(plan, commitTag, "agent_logout", "$BITBUCKET_COMMIT"),
       `docker push "${commitTag}"`,
       `PUSHED="$(docker inspect --format='{{index .RepoDigests 0}}' "${commitTag}")"`,
@@ -179,8 +254,10 @@ export function renderBitbucketPipeline(plan: DeployPlan, ctx: RuntimeContext): 
 
   const deployStep: Record<string, unknown> = {
     name: `Deploy (${envName})`,
+    ...onOwnRunner(),
     services: ["docker"],
     script: [
+      ...privateOnly,
       ...server.toServer({
         before: [". ./.opscrew-image.env", ...sshDirLines],
         guards: sshGuards,
@@ -194,7 +271,7 @@ export function renderBitbucketPipeline(plan: DeployPlan, ctx: RuntimeContext): 
       labels.switched,
       labels.image,
       dockerConfig,
-      ...agentLogin,
+      ...agentLogin(keyGone),
       ...labels.tags,
       ...healthCheckLines,
       server.deployed('"$APP_IMAGE"'),
@@ -204,8 +281,10 @@ export function renderBitbucketPipeline(plan: DeployPlan, ctx: RuntimeContext): 
   const rollbackStep: Record<string, unknown> = {
     name: `Rollback (${envName})`,
     deployment: envName,
+    ...onOwnRunner(),
     services: ["docker"],
     script: [
+      ...privateOnly,
       ...server.toServer({
         before: sshDirLines,
         guards: sshGuards,
@@ -220,7 +299,7 @@ export function renderBitbucketPipeline(plan: DeployPlan, ctx: RuntimeContext): 
       labels.switched,
       labels.image,
       dockerConfig,
-      ...agentLogin,
+      ...agentLogin(keyGone),
       ...labels.tags,
       server.deployed('"$TARGET_IMAGE"'),
     ],
@@ -235,7 +314,12 @@ export function renderBitbucketPipeline(plan: DeployPlan, ctx: RuntimeContext): 
             step: {
               name: "Check LinuxGSM",
               deployment: envName,
-              script: ["apk add --no-cache openssh-client", ...server.checkLinuxGsm(sshDirLines)],
+              ...onOwnRunner(),
+              script: [
+                ...privateOnly,
+                "apk add --no-cache openssh-client",
+                ...server.checkLinuxGsm(sshDirLines),
+              ],
             },
           },
         ],

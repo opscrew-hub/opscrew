@@ -13,6 +13,7 @@ import type {
 import {
   exists,
   isActionsRun,
+  isUserFacingError,
   OpsCrewError,
   readTextIfExists,
   shortAgeRecipient,
@@ -28,6 +29,7 @@ import {
   FORGE_REGISTRY_TOKEN_SECRET,
   forgeHosts,
   gitlabEnvironmentName,
+  homeMode,
   onForge,
   REGISTRY_USER_SECRET,
   type RenderedFile,
@@ -197,6 +199,54 @@ export async function setupGitPlatform(
     defaultBranch: repo.defaultBranch,
     containerImage: platform.containerImage(remote, plan.app.key, plan.cicd.registryHost),
   };
+}
+
+/**
+ * Before any change, the checks of a pipeline that runs on the user's own Bitbucket runner
+ * (`cicd.runnerLabels`): the repository is private, or anyone could propose a change whose steps
+ * run on it. A runner that isn't online only warns, since one the whole workspace shares may not
+ * be among those the repository's token can list.
+ * @throws OpsCrewError `PHASE_PRECONDITION` when the repository isn't private.
+ */
+export async function checkOwnRunner(
+  deps: Pick<PhaseDeps, "reporter">,
+  { platform, remote, client }: Pick<GitPlatformSetup, "platform" | "remote" | "client">,
+  plan: DeployPlan,
+): Promise<void> {
+  const labels = plan.cicd.runnerLabels;
+  if (labels === undefined) return;
+  const { displayName } = platform;
+  const repo = await client.getRepo(remote);
+  if (!repo.private || (repo.visibility ?? "private") !== "private") {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `${remote.fullPath} on ${displayName} is not private, and the plan runs its pipeline on your own runner (cicd.runnerLabels), which OpsCrew does only for a private repository. Nothing was changed.`,
+      {
+        hint: `Make the repository private in its settings on ${displayName}, or remove cicd.runnerLabels from the plan file to use ${displayName}'s machines, then run the command again.`,
+      },
+    );
+  }
+  if (homeMode(plan)) {
+    deps.reporter.info(
+      `Your server's address on your home network is written in ${plan.cicd.workflowPath}, where your runner reads it: everyone who can read the repository sees it.`,
+    );
+  }
+  const named = labels.join(", ");
+  try {
+    const runners = await client.listRunners(remote);
+    const ready = runners.some(
+      (runner) => runner.online && labels.every((label) => runner.labels.includes(label)),
+    );
+    if (ready) return;
+    deps.reporter.warn(
+      `No runner of this repository with the labels ${named} is online on ${displayName}. A runner of the whole workspace may not be listed here. Without one online, each deploy fails at once: check it in ${displayName} under Repository settings > Runners.`,
+    );
+  } catch (error) {
+    if (!isUserFacingError(error)) throw error;
+    deps.reporter.warn(
+      `OpsCrew couldn't see whether a runner with the labels ${named} is online on ${displayName}: the token may not list runners. Check it under Repository settings > Runners; without one online, each deploy fails at once.`,
+    );
+  }
 }
 
 /**

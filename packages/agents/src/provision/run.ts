@@ -358,6 +358,7 @@ import { setupThirdPartyEdge } from "./edge-origin-token";
 import { dataEncryptionStep, refuseDataVolumeDeletion } from "./encryption-step";
 import { applyCloudGameAgent, committedHasGameAgent } from "./game-agent";
 import {
+  checkOwnRunner,
   platformEnvironmentName,
   publishPlatformDeployment,
   registryLoginSecrets,
@@ -1172,6 +1173,7 @@ async function provisionFlow(
       : await setupGitPlatform(deps, plan, {
           ...(services.gitPlatform !== undefined ? { client: services.gitPlatform } : {}),
         });
+  if (gitPlatform !== undefined) await checkOwnRunner(deps, gitPlatform, plan);
   const github: GitHubSetup | undefined =
     gitPlatform === undefined ? await setupGitHub(deps, git, services) : undefined;
   const repoCoords =

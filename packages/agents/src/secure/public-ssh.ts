@@ -13,11 +13,13 @@ import {
 } from "@opscrew/connector-ssh-host";
 import type { CommandResult } from "@opscrew/contracts";
 import { listText, OpsCrewError, upperFirst } from "@opscrew/core";
+import { gitPlatformByCicdProvider } from "@opscrew/git-platforms";
 import {
   APP_SERVER,
   type DeployPlan,
   isMeshOnlyNetwork,
   networkMemberAddress,
+  ownMachineField,
   readArtifact,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
@@ -26,6 +28,7 @@ import { publicSshHostPlan, readNetwork } from "../network";
 import { refusedBeforeChange, requireNoSharedPreviews } from "../previews/host";
 import { runProvision } from "../provision/run";
 import type { ProvisionOptions, ProvisionResult } from "../provision/types";
+import { pipelinePlace } from "../runners/words";
 import {
   closedPlan,
   type HostPlanOutcome,
@@ -142,11 +145,17 @@ async function missingConditions(
   const missing: Missing[] = [];
   const environment = deps.paths.environment;
   const runner = plan.environment?.runner ?? "github";
-  if (runner !== "server" && runner !== "local") {
+  if (runner === "github" && ownMachineField(plan.cicd.provider) !== undefined) {
+    const { displayName } = gitPlatformByCicdProvider(plan.cicd.provider);
+    missing.push({
+      condition: `the deploys run on ${pipelinePlace(plan.cicd)}, outside the private network, and reach the servers over public SSH`,
+      fix: `Keep public SSH open while the repository is on ${displayName}, since OpsCrew installs no runner there, or move the repository to a Git host where it does (GitHub, GitLab, Forgejo or Gitea).`,
+    });
+  } else if (runner !== "server" && runner !== "local") {
     missing.push({
       condition:
         runner === "github"
-          ? "the deploys run on GitHub's machines, outside the private network, and reach the servers over public SSH"
+          ? `the deploys run on ${pipelinePlace(plan.cicd)}, outside the private network, and reach the servers over public SSH`
           : "the deploys run on a runner machine outside the private network, and reach the servers over public SSH",
       fix: `Run them on the server's own runner: \`opscrew env set ${environment} --runner server\`, then \`opscrew provision\`.`,
     });

@@ -4,6 +4,7 @@ import type { HomeNetwork } from "@opscrew/connector-ssh-host";
 import { OpsCrewError } from "@opscrew/core";
 import {
   type Architecture,
+  type DeployPlan,
   DeployPlanSchema,
   type ProjectFacts,
   type Requirements,
@@ -33,7 +34,7 @@ import {
   type TestPhaseDeps,
   unusedRemote,
 } from "../testing";
-import { designHome, piStorageWarning } from "./home";
+import { designHome, homePlan, piStorageWarning } from "./home";
 import { type OwnServerDesignInput, runDesign } from "./run";
 
 const NOW = new Date("2026-11-20T10:00:00.000Z");
@@ -437,6 +438,36 @@ describe("design for a server at home", () => {
     );
     expect(error.message).toMatch(/Nothing was changed\.$/);
     await expect(readFile(deps.paths.files.plan, "utf8")).rejects.toThrow();
+  });
+
+  it("keeps the pipeline on the user's own machine on Bitbucket and Azure DevOps, or asks for it", async () => {
+    const deps = await setup();
+    const { plan } = await runDesign(deps, { ownServer: inspected() });
+    const { environment: _runner, ...rest } = plan;
+    const home = { ipv4: true, planFile: "opscrew/plan.yaml", flags: "" };
+    const cicd = { ...plan.cicd, workflowPath: undefined };
+    for (const [host, own, set] of [
+      [
+        { provider: "bitbucket-pipelines", registry: "bitbucket-packages" },
+        { runnerLabels: ["home"] },
+        "--set cicd.runnerLabels=<label>,<label>",
+      ],
+      [
+        { provider: "azure-pipelines", registry: "acr", registryHost: "acme.azurecr.io" },
+        { pool: "Home" },
+        "--set cicd.pool=<pool>",
+      ],
+    ] as const) {
+      const on = (more: object) =>
+        ({ ...rest, cicd: { ...cicd, ...host, ...more } }) as unknown as DeployPlan;
+      const designed = homePlan(on(own), home);
+      expect(designed.environment?.runner ?? "github").toBe("github");
+      expect(designed.target).toMatchObject({ home: { ipv4: true } });
+      const error = await refusal(Promise.resolve().then(() => homePlan(on({}), home)));
+      expect(error.code).toBe("INVALID_INPUT");
+      expect(error.message).toContain("is required with a server at home");
+      expect(error.hint).toContain(set);
+    }
   });
 
   it("needs the caller's reading of the network", async () => {

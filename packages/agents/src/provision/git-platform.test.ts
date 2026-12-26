@@ -38,6 +38,7 @@ import { noOtherApps } from "../testing/other-apps";
 import { changePlatformAppValues, checkValueChange } from "../values";
 import { writeAppValues } from "../values/record";
 import {
+  checkOwnRunner,
   publishPlatformChangeRequest,
   publishPlatformDeployment,
   RECOVERY_KEY_SECRET,
@@ -2388,4 +2389,73 @@ describe("git-platform agents integration (Bitbucket Cloud, 062)", () => {
       expect(repinned).toContain(`${replacedIpv4} ssh-ed25519 `);
     },
   );
+});
+
+describe("the user's own Bitbucket runner (cicd.runnerLabels, #638)", () => {
+  const platform = gitPlatform("bitbucket");
+  const remote = { host: "bitbucket.org", owner: "acme", repo: "shop", fullPath: "acme/shop" };
+  const planWith = (runnerLabels?: string[]) =>
+    ({
+      cicd: {
+        provider: "bitbucket-pipelines",
+        workflowPath: "bitbucket-pipelines.yml",
+        runnerLabels,
+      },
+      target: { provider: "hetzner" },
+    }) as unknown as Parameters<typeof checkOwnRunner>[2];
+  async function check(o: {
+    labels?: string[];
+    repo?: { private: boolean; visibility?: string };
+    runners?: { online: boolean; labels: string[] }[] | Error;
+  }) {
+    const said: string[] = [];
+    let calls = 0;
+    const client = {
+      getRepo: async () => {
+        calls += 1;
+        return { fullPath: "acme/shop", defaultBranch: "main", private: true, ...o.repo };
+      },
+      listRunners: async () => {
+        if (o.runners instanceof Error) throw o.runners;
+        return o.runners ?? [];
+      },
+    } as unknown as GitPlatformClient;
+    const reporter = { warn: (text: string) => said.push(text), info: () => {} };
+    await checkOwnRunner(
+      { reporter } as unknown as Parameters<typeof checkOwnRunner>[0],
+      { platform, remote, client },
+      planWith(o.labels),
+    );
+    return { said, calls };
+  }
+
+  it("asks nothing of a plan without labels", async () => {
+    expect(await check({})).toEqual({ said: [], calls: 0 });
+  });
+
+  it("stops while the repository isn't private", async () => {
+    for (const repo of [{ private: false }, { private: true, visibility: "public" }]) {
+      await expect(check({ labels: ["home"], repo })).rejects.toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringContaining("is not private"),
+      });
+    }
+  });
+
+  it("says nothing with a runner online that has every label, else only warns", async () => {
+    const online = { online: true, labels: ["self.hosted", "linux", "home", "shop"] };
+    expect((await check({ labels: ["home", "shop"], runners: [online] })).said).toEqual([]);
+    for (const runners of [
+      [],
+      [{ ...online, online: false }],
+      [{ online: true, labels: ["self.hosted", "linux", "home"] }],
+    ]) {
+      const { said } = await check({ labels: ["home", "shop"], runners });
+      expect(said).toEqual([expect.stringContaining("with the labels home, shop is online")]);
+    }
+    const denied = new OpsCrewError("PROVIDER_ERROR", "Bitbucket refused.");
+    expect((await check({ labels: ["home"], runners: denied })).said).toEqual([
+      expect.stringContaining("the token may not list runners"),
+    ]);
+  });
 });

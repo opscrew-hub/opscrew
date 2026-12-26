@@ -1,6 +1,7 @@
 /** How the runners name an environment in GitHub, on this computer and in their messages. */
 
 import { resolveProjectPaths, toPosixRelative } from "@opscrew/core";
+import { gitPlatformByCicdProvider } from "@opscrew/git-platforms";
 import { runnerLabel } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { commandFlags } from "../environments/choice";
@@ -49,15 +50,43 @@ export async function planWhere(
   };
 }
 
+/** Whose machines run a pipeline, and build its image, unless the plan names the user's own. */
+export function hostedMachines(provider: DeployPlan["cicd"]["provider"] | undefined): string {
+  if (provider === undefined || provider === "github-actions") return "GitHub's machines";
+  if (provider === "azure-pipelines") return "Microsoft's machines";
+  return `${gitPlatformByCicdProvider(provider).displayName}'s machines`;
+}
+
 /**
- * Where an environment's deploy job runs, in words: `GitHub's machines`, `a runner on the server`,
- * `a runner on this computer` or `the runner machine home` (`machine` names it).
+ * Where the plan's pipeline runs without a runner of OpsCrew's: the user's agent pool
+ * (`cicd.pool`) or runner (`cicd.runnerLabels`), else the Git host's machines.
+ */
+export function pipelinePlace(cicd: PipelineMachines | undefined): string {
+  if (cicd?.pool !== undefined) return `your agent pool ${cicd.pool}`;
+  if (cicd?.runnerLabels !== undefined) return `your runner (${cicd.runnerLabels.join(", ")})`;
+  return hostedMachines(cicd?.provider);
+}
+
+/** Who builds the image in the pipeline: `GitHub's machines build its image`. */
+export function pipelineBuilds(cicd: PipelineMachines): string {
+  const own = cicd.pool !== undefined || cicd.runnerLabels !== undefined;
+  return `${pipelinePlace(cicd)} build${own ? "s" : ""} its image`;
+}
+
+/** The fields of `cicd` that say whose machines a pipeline runs on. */
+export type PipelineMachines = Pick<DeployPlan["cicd"], "provider" | "pool" | "runnerLabels">;
+
+/**
+ * Where an environment's deploy job runs, in words: `GitHub's machines` (or another Git host's, or
+ * the user's own there, {@link pipelinePlace}), `a runner on the server`, `a runner on this
+ * computer` or `the runner machine home` (`machine` names it).
  */
 export function deployJobPlace(
   runner: NonNullable<DeployPlan["environment"]>["runner"],
   machine: string | undefined,
+  cicd?: PipelineMachines,
 ): string {
   if (runner === "host") return `the runner machine ${machine}`;
-  if (runner === "github") return "GitHub's machines";
+  if (runner === "github") return pipelinePlace(cicd);
   return `a runner on ${runner === "server" ? "the server" : "this computer"}`;
 }

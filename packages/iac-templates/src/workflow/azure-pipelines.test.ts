@@ -15,7 +15,7 @@ import { findExecutable } from "@opscrew/core";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { parseDocument } from "yaml";
-import { testContext, testPlan } from "../__fixtures__/plans";
+import { homePlan, testContext, testPlan } from "../__fixtures__/plans";
 import {
   azureRepoSlug,
   azureSecureFileName,
@@ -962,4 +962,75 @@ describe("Azure Pipelines: values a run could forge (059 US3)", () => {
       );
     },
   );
+});
+
+describe("Azure Pipelines at home, from the user's own pool (#638)", () => {
+  const atHome = (proxied: boolean) =>
+    DeployPlanSchema.parse({
+      ...homePlan({ proxied }),
+      environment: { runner: "github" },
+      cicd: {
+        provider: "azure-pipelines",
+        registry: "acr",
+        registryHost: "acmeshop.azurecr.io",
+        branch: "main",
+        pool: "Home",
+      },
+    });
+  const jobs = (plan: DeployPlan) =>
+    jobsOf(pipelineOf(renderWorkflow(plan, azureContext()).content));
+
+  it("checks that the agent reaches the server before the build, with no key", () => {
+    const build = stepsOf(jobs(atHome(true)).get("build"));
+    expect(build.map((step) => step.name)).toEqual([undefined, "reach", "build", "image"]);
+    const reach = build[1] as Step;
+    expect(reach.env).toEqual({
+      OPSCREW_HOST: "$(OPSCREW_HOST)",
+      OPSCREW_KNOWN_HOSTS: "$(OPSCREW_KNOWN_HOSTS)",
+    });
+    expect(reach.script).not.toMatch(MACRO);
+    // Away from home the file is as it was, on the user's pool too.
+    const away = stepsOf(jobs(azurePlan({}, { pool: "Home" })).get("build"));
+    expect(away.map((step) => step.name)).toEqual([undefined, "build", "image"]);
+  });
+
+  it.skipIf(!SH_BIN)("stops when another machine answers, or none does", () => {
+    const reach = stepNamed(jobs(atHome(true)).get("build"), "reach").script as string;
+    expect(spawnSync(SH_BIN as string, ["-n"], { input: reach }).status).toBe(0);
+    const dir = mkdtempSync(join(tmpdir(), "opscrew-azure-reach-"));
+    try {
+      const run = (answer: string) =>
+        spawnSync(SH_BIN as string, ["-s"], {
+          input: `ssh() { printf '%s\\n' "$SSH_ANSWER"; return 255; }\n${reach}`,
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            AGENT_TEMPDIRECTORY: dir.replaceAll("\\", "/"),
+            OPSCREW_HOST: "192.168.1.20",
+            OPSCREW_KNOWN_HOSTS: "192.168.1.20 ssh-ed25519 AAAA",
+            SSH_ANSWER: answer,
+          },
+        });
+      const reached = run("deploy@192.168.1.20: Permission denied (publickey).");
+      expect(reached.status, reached.stderr).toBe(0);
+      expect(run("Host key verification failed.").stderr).toContain("Another machine answered");
+      const silent = run("ssh: connect to host 192.168.1.20 port 22: No route to host");
+      expect(silent.status).toBe(1);
+      expect(silent.stderr).toContain("This agent can't reach your server's SSH port (22)");
+      expect(existsSync(join(dir, "opscrew-reach"))).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("checks a DNS-only site at the server's address, a proxied one from outside", () => {
+    const direct = stepNamed(jobs(atHome(false)).get("verify"), "verify");
+    expect(direct.env).toEqual({ OPSCREW_HOST: "$(OPSCREW_HOST)" });
+    expect(direct.script).toContain('--resolve "shop.example.com:443:$EDGE"');
+    expect(direct.script).not.toMatch(MACRO);
+    if (SH_BIN) expect(spawnSync(SH_BIN, ["-n"], { input: direct.script }).status).toBe(0);
+    const proxied = stepNamed(jobs(atHome(true)).get("verify"), "verify");
+    expect(proxied.env).toBeUndefined();
+    expect(proxied.script).not.toContain("--resolve");
+  });
 });
