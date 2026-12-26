@@ -1696,7 +1696,7 @@ async function provisionFlow(
     }
   } else {
     // A game in Docker on a server that is there already: its Docker must let SteamCMD connect.
-    if (phase === "provision" && isDockerGame(plan)) {
+    if (phase === "provision" && (await isDockerGame(deps, plan))) {
       const version = await dockerVersionOver(() => deployShell(deps, plan, services));
       requireDockerFor32Bit(version, "The server", command);
     }

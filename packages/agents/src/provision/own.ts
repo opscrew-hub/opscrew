@@ -494,7 +494,7 @@ export async function desiredHost(
     ...(servesWeb(plan) ? {} : { web: false as const }),
     ...(publicPorts.length > 0 ? { publicPorts } : {}),
     ...(linuxGsmOf(plan) !== undefined ? { linuxGsm: true } : {}),
-    ...(isDockerGame(plan) ? { dockerGame: true as const } : {}),
+    ...((await isDockerGame(deps, plan)) ? { dockerGame: true as const } : {}),
     ...(linuxGsmPorts.length > 0 ? { linuxGsmPorts } : {}),
     ...(rconPort !== undefined ? { rconPort } : {}),
     ...(tunnel !== undefined ? { tunnel } : {}),
@@ -875,8 +875,8 @@ export async function prepareOwnServer(
   if (input.placesServices === true) {
     requireMongoKernel(plan, facts);
     // Its own server's host plan upgrades Docker for a game; a second app's plan never does.
-    if (!isDockerGame(plan) || target.shares !== undefined) {
-      checkDockerFor32Bit((text) => deps.reporter.warn(text), plan, facts.docker.version, {
+    if (target.shares !== undefined || !(await isDockerGame(deps, plan))) {
+      await checkDockerFor32Bit(deps, plan, facts.docker.version, {
         where: target.shares === undefined ? "Your server" : `The server of "${target.shares.app}"`,
         command: input.command,
       });

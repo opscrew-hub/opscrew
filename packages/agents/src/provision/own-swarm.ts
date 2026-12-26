@@ -260,12 +260,10 @@ export async function provisionOwnSwarm(
     decision: "allow",
   });
 
-  checkDockerFor32Bit(
-    (text) => deps.reporter.warn(text),
-    plan,
-    await readDockerVersion(session.remote),
-    { where: "Your Docker Swarm manager", command: rerun },
-  );
+  await checkDockerFor32Bit(deps, plan, await readDockerVersion(session.remote), {
+    where: "Your Docker Swarm manager",
+    command: rerun,
+  });
 
   const resolved = await resolveOwnSwarmNode(deps.paths, plan, facts, rerun);
   if (resolved.multiManagerNote !== undefined) {

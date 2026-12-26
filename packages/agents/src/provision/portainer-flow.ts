@@ -1256,7 +1256,7 @@ export async function provisionPortainer(
     services: portainerServices,
     phase,
   });
-  checkDockerFor32Bit((text) => deps.reporter.warn(text), plan, facts.environment?.dockerVersion, {
+  await checkDockerFor32Bit(deps, plan, facts.environment?.dockerVersion, {
     where: "Your Portainer's host",
     command,
     hint: PORTAINER_DOCKER_HINT,

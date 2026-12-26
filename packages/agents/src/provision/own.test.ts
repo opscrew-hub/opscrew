@@ -741,8 +741,20 @@ describe.skipIf(!findExecutable("git"))("runProvision on a server the user owns"
         deploy: { ...app.deploy, strategy: "recreate" },
         gameServer: { runtime: "docker" },
       });
-      for (const plan of [app, game]) {
+      // At a first deploy the plan has no block: the game is in declared.yaml alone.
+      for (const [plan, declared] of [
+        [app, false],
+        [game, false],
+        [app, true],
+      ] as const) {
         const s = await setup({ plan, facts });
+        if (declared) {
+          await writeFile(
+            s.deps.paths.files.declared,
+            "schemaVersion: 1\ngame:\n  runtime: docker\n",
+          );
+        }
+        const isGame = declared || plan === game;
         const input = { plan, deployPublicKey: OTHER_DEPLOY_KEY, phase: "provision" as const };
         const run = await prepareOwnServer(s.deps, {
           ...input,
@@ -759,8 +771,8 @@ describe.skipIf(!findExecutable("git"))("runProvision on a server the user owns"
           planOnly: true,
         });
         const text = s.deps.reporter.text();
-        expect(text.includes("Your server runs Docker 29.4.2")).toBe(plan === app);
-        expect(text.includes("Upgrade Docker Engine to 29.4.3 or newer")).toBe(plan === game);
+        expect(text.includes("Your server runs Docker 29.4.2")).toBe(!isGame);
+        expect(text.includes("Upgrade Docker Engine to 29.4.3 or newer")).toBe(isGame);
         expect(s.host.applies).toHaveLength(0);
       }
     });

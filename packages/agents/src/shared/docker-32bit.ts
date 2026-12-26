@@ -11,6 +11,8 @@ import {
 import type { RemoteExec } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
 import { type DeployPlan, linuxGsmOf } from "@opscrew/plan-schema";
+import type { PhaseDeps } from "../context";
+import { readDeclared } from "../declared";
 
 /** Updates Docker from Docker's own apt repository. */
 export const DOCKER_UPDATE_COMMAND =
@@ -27,9 +29,18 @@ export function docker32BitProblem(where: string): string {
   return `${where} runs Docker ${DOCKER_WITHOUT_32BIT}, which stops 32-bit programs in containers from using the network.`;
 }
 
-/** True for a game that runs in Docker, not under native LinuxGSM (whose SteamCMD needs no Docker). */
-export function isDockerGame(plan: Pick<DeployPlan, "gameServer">): boolean {
-  return plan.gameServer !== undefined && linuxGsmOf(plan) === undefined;
+/**
+ * True for a game that runs in Docker, not under native LinuxGSM (whose SteamCMD needs no Docker):
+ * by the plan's `gameServer`, else by `game` in the app's `opscrew/declared.yaml`, because design
+ * writes no `gameServer` for a new game in Docker. A file that can't be read declares none here.
+ */
+export async function isDockerGame(
+  deps: Pick<PhaseDeps, "paths">,
+  plan: Pick<DeployPlan, "gameServer">,
+): Promise<boolean> {
+  if (plan.gameServer !== undefined) return linuxGsmOf(plan) === undefined;
+  const declared = await readDeclared(deps.paths.files).catch(() => undefined);
+  return declared?.game !== undefined && declared.game.runtime !== "linuxgsm";
 }
 
 /** Docker's version on the server of `remote` (read-only), or undefined when it can't be read. */
@@ -74,16 +85,17 @@ export function requireDockerFor32Bit(
  * For the Docker `version` of an app OpsCrew doesn't upgrade it for: {@link requireDockerFor32Bit}
  * for a game in Docker, a warning for any other app in Docker, nothing for a native game.
  */
-export function checkDockerFor32Bit(
-  warn: (message: string) => void,
+export async function checkDockerFor32Bit(
+  deps: Pick<PhaseDeps, "paths" | "reporter">,
   plan: Pick<DeployPlan, "gameServer">,
   version: string | null | undefined,
   input: { where: string; command: string; hint?: string },
-): void {
-  if (isDockerGame(plan)) {
+): Promise<void> {
+  if (!dockerStops32Bit(version) || linuxGsmOf(plan) !== undefined) return;
+  if (await isDockerGame(deps, plan)) {
     requireDockerFor32Bit(version, input.where, input.command, input.hint);
-  } else if (linuxGsmOf(plan) === undefined && dockerStops32Bit(version)) {
-    warn(
+  } else {
+    deps.reporter.warn(
       `${docker32BitProblem(input.where)} If your app's image has one, it can't connect. ${input.hint ?? DOCKER_UPDATE_HINT}`,
     );
   }

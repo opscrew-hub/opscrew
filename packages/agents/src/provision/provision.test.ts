@@ -126,30 +126,39 @@ function everythingPrinted(deps: Awaited<ReturnType<typeof setup>>["deps"]) {
 }
 
 describe.skipIf(!findExecutable("git"))("runProvision", () => {
-  it("stops a game in Docker before any change when its server runs Docker 29.4.2 (#653)", async () => {
-    const base = testPlan({ deployed: true });
-    const plan = DeployPlanSchema.parse({
-      ...base,
-      deploy: { ...base.deploy, strategy: "recreate" },
-      gameServer: { runtime: "docker" },
-    });
-    const { deps, services, engine, handler } = await setup({
-      plan,
-      services: {
-        remote: (host) => ({
-          host,
-          run: async () => ({ exitCode: 0, stdout: "29.4.2\n", stderr: "" }),
-        }),
-      },
-    });
-    await expect(runProvision(deps, { services })).rejects.toMatchObject({
-      code: "PHASE_PRECONDITION",
-      message: expect.stringContaining("The server runs Docker 29.4.2"),
-      hint: expect.stringContaining("from the provider's console"),
-    });
-    expect(engine.calls).not.toContain("apply");
-    expect(handler.requests).toEqual([]);
-  });
+  it.each([
+    ["gameServer in the plan", false],
+    ["only game in declared.yaml, as at its first deploy", true],
+  ])(
+    "stops a game in Docker before any change on Docker 29.4.2 (#653): %s",
+    async (_, declared) => {
+      const base = testPlan({ deployed: true });
+      const plan = DeployPlanSchema.parse({
+        ...base,
+        deploy: { ...base.deploy, strategy: "recreate" },
+        ...(declared ? {} : { gameServer: { runtime: "docker" } }),
+      });
+      const { deps, services, engine, handler } = await setup({
+        plan,
+        services: {
+          remote: (host) => ({
+            host,
+            run: async () => ({ exitCode: 0, stdout: "29.4.2\n", stderr: "" }),
+          }),
+        },
+      });
+      if (declared) {
+        await writeFile(deps.paths.files.declared, "schemaVersion: 1\ngame:\n  runtime: docker\n");
+      }
+      await expect(runProvision(deps, { services })).rejects.toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringContaining("The server runs Docker 29.4.2"),
+        hint: expect.stringContaining("from the provider's console"),
+      });
+      expect(engine.calls).not.toContain("apply");
+      expect(handler.requests).toEqual([]);
+    },
+  );
 
   it("connects to no server before the first plan of a game in Docker (#653)", async () => {
     const base = testPlan();

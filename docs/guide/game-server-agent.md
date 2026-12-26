@@ -50,7 +50,8 @@ containers from using the network. SteamCMD is one, so a game in Docker may fail
 update. [29.4.3](https://github.com/moby/moby/releases/tag/docker-v29.4.3) fixes it. Don't go back
 to an older version: 29.4.2 closed a security hole (CVE-2026-31431), and 29.4.3 closes it too.
 
-When the server runs exactly 29.4.2:
+When the server runs exactly 29.4.2 and the app is a game in Docker (`gameServer` in
+`opscrew/plan.yaml`, or `game` in `opscrew/declared.yaml`, without the runtime `linuxgsm`):
 
 | Where the game runs | What OpsCrew does |
 |---|---|

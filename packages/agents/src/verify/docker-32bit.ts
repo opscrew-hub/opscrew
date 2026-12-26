@@ -16,7 +16,7 @@ import {
  * (#653); nothing on any other version, for a native game, or when it can't be read.
  */
 export async function docker32BitChecks(
-  deps: Pick<PhaseDeps, "audit">,
+  deps: Pick<PhaseDeps, "audit" | "paths">,
   plan: DeployPlan,
   shell: () => Promise<RemoteExec | undefined>,
   flag: string,
@@ -33,7 +33,7 @@ export async function docker32BitChecks(
     decision: "allow",
   });
   if (!dockerStops32Bit(version)) return [];
-  const game = isDockerGame(plan);
+  const game = await isDockerGame(deps, plan);
   // Only the host plan of an app with its own server upgrades Docker, and only for a game.
   const planned =
     game &&

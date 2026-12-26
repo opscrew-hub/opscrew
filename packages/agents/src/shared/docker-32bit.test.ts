@@ -1,3 +1,5 @@
+import { mkdir, writeFile } from "node:fs/promises";
+import { dirname } from "node:path";
 import type { RemoteExec } from "@opscrew/contracts";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
@@ -22,46 +24,70 @@ const tunnelDown = async (): Promise<never> => {
 };
 const where = { where: "Your server", command: "opscrew provision" };
 
-function look(plan: DeployPlan, version: string, hint?: string): string[] {
-  const warnings: string[] = [];
-  checkDockerFor32Bit((text) => warnings.push(text), plan, version, {
+/** What the check says for `plan`, in a project whose `opscrew/declared.yaml` holds `declared`. */
+async function look(plan: DeployPlan, version: string, hint?: string, declared?: string) {
+  const deps = await project(declared);
+  await checkDockerFor32Bit(deps, plan, version, {
     ...where,
     ...(hint === undefined ? {} : { hint }),
   });
-  return warnings;
+  return deps.reporter.text();
 }
 
+async function project(declared?: string) {
+  const deps = await createTestPhaseDeps({});
+  if (declared !== undefined) {
+    await mkdir(dirname(deps.paths.files.declared), { recursive: true });
+    await writeFile(deps.paths.files.declared, declared);
+  }
+  return deps;
+}
+const DOCKER_GAME = "schemaVersion: 1\ngame:\n  runtime: docker\n";
+const NATIVE_GAME =
+  "schemaVersion: 1\ngame:\n  runtime: linuxgsm\n  linuxgsm:\n    serverScript: armarserver\n";
+
 describe("Docker 29.4.2 (#653)", () => {
-  it("tells a game in Docker from a native one and from another app", () => {
-    expect(isDockerGame(asGame(testPlan()))).toBe(true);
-    expect(isDockerGame(gamePlan())).toBe(false);
-    expect(isDockerGame(testPlan())).toBe(false);
+  it("tells a game in Docker from a native one and from another app", async () => {
+    const deps = await project();
+    expect(await isDockerGame(deps, asGame(testPlan()))).toBe(true);
+    expect(await isDockerGame(deps, gamePlan())).toBe(false);
+    expect(await isDockerGame(deps, testPlan())).toBe(false);
   });
 
-  it("stops a game with how to update, and never names an older version", () => {
-    let error: unknown;
-    try {
-      look(asGame(testPlan()), "29.4.2");
-    } catch (e) {
-      error = e;
-    }
-    expect(error).toMatchObject({
+  it("takes a game from declared.yaml while the plan has no gameServer, as at a first deploy", async () => {
+    const game = async (declared: string, plan = testPlan()) =>
+      isDockerGame(await project(declared), plan);
+    expect(await game(DOCKER_GAME)).toBe(true);
+    expect(await game("schemaVersion: 1\ngame:\n  console: attach\n")).toBe(true);
+    expect(await game(NATIVE_GAME)).toBe(false);
+    expect(await game("schemaVersion: 1\n")).toBe(false);
+    // The plan's own block comes first, and a file that can't be read is no new error here.
+    expect(await game(DOCKER_GAME, gamePlan())).toBe(false);
+    expect(await game("schemaVersion: 1\nunknownField: 1\n")).toBe(false);
+    await expect(look(testPlan(), "29.4.2", undefined, DOCKER_GAME)).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+    });
+    expect(await look(testPlan(), "29.4.2", undefined, "game: [")).toContain("If your app's image");
+  });
+
+  it("stops a game with how to update, and never names an older version", async () => {
+    await expect(look(asGame(testPlan()), "29.4.2")).rejects.toMatchObject({
       code: "PHASE_PRECONDITION",
       message: expect.stringMatching(/^Your server runs Docker 29\.4\.2.*Nothing was changed\.$/),
       hint: expect.stringMatching(
         /29\.4\.3 or newer.*--only-upgrade docker-ce.*opscrew provision/s,
       ),
     });
-    expect(() => look(asGame(testPlan()), "29.4.2", PORTAINER_DOCKER_HINT)).toThrow();
+    await expect(look(asGame(testPlan()), "29.4.2", PORTAINER_DOCKER_HINT)).rejects.toThrow();
   });
 
-  it("warns another app, and says nothing for a native game or another version", () => {
-    expect(look(testPlan(), "29.4.2")).toEqual([
-      expect.stringMatching(/^Your server runs Docker 29\.4\.2.*If your app's image has one/),
-    ]);
-    expect(look(gamePlan(), "29.4.2")).toEqual([]);
-    expect(look(testPlan(), "29.4.3")).toEqual([]);
-    expect(look(asGame(testPlan()), "29.4.3")).toEqual([]);
+  it("warns another app, and says nothing for a native game or another version", async () => {
+    expect(await look(testPlan(), "29.4.2")).toMatch(
+      /Your server runs Docker 29\.4\.2.*If your app's image has one/,
+    );
+    expect(await look(gamePlan(), "29.4.2")).toBe("");
+    expect(await look(testPlan(), "29.4.3")).toBe("");
+    expect(await look(asGame(testPlan()), "29.4.3")).toBe("");
   });
 
   it("verify warns with the command, and leaves every other version's checks as they were", async () => {
