@@ -420,6 +420,10 @@ describe("database", () => {
         timeoutMs: moveTimeoutMs(250 * MB),
       },
     ]);
+    // With the app's two logins, whatever role the database gives its sessions.
+    const own = new FakeRemote("h");
+    await dumpDatabase(own, 0, { redact: identity, folder: FOLDER, logins: true });
+    expect(own.calls[0]?.command).toContain("pg_dump -U app --role=app -Fc app >");
   });
 
   it("restores into the app database in one transaction", async () => {
@@ -435,8 +439,14 @@ describe("database", () => {
   });
 
   it("with two logins, loads the dump in the database's container, owned by app_owner with its grants", async () => {
-    const remote = new FakeRemote("h");
-    await restoreDatabase(remote, 0, { redact: identity, folder: FOLDER, logins: true });
+    const note =
+      "OpsCrew left out of the database in PostgreSQL db: the settings app.tenant (every login). They belong to a login other than app_owner and app_runtime, or PostgreSQL did not let these two make them. If the app needs them, make them again as the superuser.";
+    const remote = new FakeRemote("h", () => ({
+      ...ok(),
+      stderr: `ERROR: a row of data\n${note}\n`,
+    }));
+    const options = { redact: identity, folder: FOLDER, logins: true } as const;
+    expect(await restoreDatabase(remote, 0, options)).toEqual([note]);
     const load = `export PGPASSWORD="$POSTGRES_PASSWORD" && ${loginsLoad({ host: "db", file: "/dev/stdin", setup: true })}`;
     expect(remote.calls).toEqual([
       {

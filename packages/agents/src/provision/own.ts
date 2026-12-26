@@ -67,6 +67,7 @@ import { sharedAccessWarning } from "../design/own";
 import { requirePostgisArch } from "../design/postgres-extensions";
 import { commandFlags } from "../environments/choice";
 import { homeForwards, homeForwardsInput } from "../home/forwards";
+import { noteLeftName, updaterNameLeaving } from "../home/left";
 import {
   classifyHomeNetwork,
   type HomeNetworkClass,
@@ -1155,6 +1156,13 @@ async function homeUpdater(
   const onServer = input.facts.dnsUpdaters?.find((item) => item.app === plan.app.name);
   if (zone === undefined) {
     const zoneId = onServer?.config?.zoneId;
+    const kept = onServer?.config?.name;
+    if (kept !== undefined && kept !== name) {
+      throw homeStop(
+        `Your server's address updater still keeps the records of ${kept}, and the app's domain is ${name} now.`,
+        `Run \`opscrew provision${flags}\` first, then \`${input.command}${flags}\` again.`,
+      );
+    }
     if (zoneId === undefined) {
       throw homeStop(
         "Your server's address updater isn't set up yet, which keeps the site's DNS records at your home's address.",
@@ -1577,6 +1585,15 @@ export async function applyOwnHostPlan(
       crashLoopInstallFactsFromHost(run.facts, input.plan.scaling.crashLoopRollback),
     );
   }
+  // Another domain at home, or leaving home: the server's updater says which name it kept (#607).
+  const leavingName = updaterNameLeaving(run.facts, input.plan);
+  if (leavingName !== undefined && homeMode(input.plan)) {
+    const next = addressUpdaterName(input.plan);
+    deps.reporter.warn(
+      `With the host plan below, your server's address updater ${next === undefined ? `no longer keeps the records of ${leavingName.name}` : `keeps the records of ${next} instead of ${leavingName.name}`}. Afterwards OpsCrew deletes the records it kept at ${leavingName.name} through a plan of its own, and nobody reaches the app there from then on.`,
+    );
+  }
+  if (leavingName !== undefined && input.planOnly !== true) await noteLeftName(deps, leavingName);
   const plan = planHost(
     run.facts,
     input.adjust === undefined ? desired : input.adjust(desired),
@@ -1665,6 +1682,8 @@ export async function applyOwnHostPlan(
     outcome,
     planOnly: input.planOnly,
   });
+  // The updater writes there no more: its records are as they stay.
+  if (leavingName !== undefined && outcome.applied) await noteLeftName(deps, leavingName);
   if (shares !== undefined && input.planOnly !== true) await recordJoined(deps, plan, outcome);
   if (!outcome.approval) return outcome;
   if (outcome.stillRegistered !== undefined) {

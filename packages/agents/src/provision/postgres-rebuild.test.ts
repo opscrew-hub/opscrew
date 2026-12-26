@@ -93,6 +93,10 @@ function keptValues(o: { owner?: boolean; recorded?: string[] } = {}) {
   };
 }
 
+/** What a load says it left out of the database. */
+const LEFT_OUT =
+  "OpsCrew left out of the database in PostgreSQL localhost: the connection limit of 0, which would keep the app out. The database has no limit now.";
+
 type LookValue = string | readonly string[];
 
 /** What the look prints on a server on the rebuild's path, with `over` replacing keys. */
@@ -616,6 +620,7 @@ describe.skipIf(!findExecutable("git"))("runProvision with a PostgreSQL rebuild 
     kept: object,
     output: (command: string) => string,
     approve = true,
+    stderr = "",
   ) {
     const created = await createProject(plan);
     await created.git(created.root, "add", "opscrew/plan.yaml");
@@ -634,7 +639,7 @@ describe.skipIf(!findExecutable("git"))("runProvision with a PostgreSQL rebuild 
     const keptText = `${JSON.stringify(kept)}\n`;
     await writeFile(generatedValuesFile(deps), keptText);
     const github = new FakeGitHub();
-    const shell = fakeRemote(output);
+    const shell = fakeRemote(output, 0, stderr);
     let snapshots = 0;
     const services: ProvisionServices = {
       github,
@@ -691,30 +696,36 @@ describe.skipIf(!findExecutable("git"))("runProvision with a PostgreSQL rebuild 
       let activation = "",
         hostRecord = "absent",
         afterRecovery = false;
-      const s = await provisionProject(plan, keptValues({ recorded: [] }), (cmd) => {
-        if (cmd.includes("p=.opscrew-postgres-release.json") && cmd.includes("else echo absent"))
-          return hostRecord;
-        if (cmd.includes("p=.opscrew-postgres-release.json") && cmd.includes("actual=absent")) {
-          const data = cmd.match(/printf %s '?([a-zA-Z0-9+/=]+)'? \| base64 -d/);
-          hostRecord = data?.[1] ? Buffer.from(data[1], "base64").toString("utf8") : "absent";
-          return hostRecord === "absent" ? "absent" : sha256Hex(hostRecord);
-        }
-        if (cmd.includes("on_exit()") && cmd.includes("advance forward"))
-          return afterRecovery ? `window ${activation} live` : "simulated connection loss";
-        if (cmd.includes('echo "space $free $used"'))
-          return `app ${appId} unless-stopped 0\ndb ${CONTAINER} unless-stopped 0\nspace 15000000 10000${mode === "private" ? "\nconfig 70 70 7:8:600 " + "6".repeat(64) + " " + "7".repeat(64) : ""}`;
-        if (
-          cmd.includes('cat "$p/receipt"') ||
-          (cmd.includes('uid="$(id -u)"') && !cmd.includes("containers=$n"))
-        )
-          return checksum;
-        if (cmd.startsWith("sha256sum ")) return sha256Hex(source);
-        return lookOutput(plan, {
-          candidate: "present",
-          dump: "present",
-          ...(mode === "private" ? { layout: "private", privateParent: "1:2:1000:750" } : {}),
-        });
-      });
+      const s = await provisionProject(
+        plan,
+        keptValues({ recorded: [] }),
+        (cmd) => {
+          if (cmd.includes("p=.opscrew-postgres-release.json") && cmd.includes("else echo absent"))
+            return hostRecord;
+          if (cmd.includes("p=.opscrew-postgres-release.json") && cmd.includes("actual=absent")) {
+            const data = cmd.match(/printf %s '?([a-zA-Z0-9+/=]+)'? \| base64 -d/);
+            hostRecord = data?.[1] ? Buffer.from(data[1], "base64").toString("utf8") : "absent";
+            return hostRecord === "absent" ? "absent" : sha256Hex(hostRecord);
+          }
+          if (cmd.includes("on_exit()") && cmd.includes("advance forward"))
+            return afterRecovery ? `window ${activation} live` : "simulated connection loss";
+          if (cmd.includes('echo "space $free $used"'))
+            return `app ${appId} unless-stopped 0\ndb ${CONTAINER} unless-stopped 0\nspace 15000000 10000${mode === "private" ? "\nconfig 70 70 7:8:600 " + "6".repeat(64) + " " + "7".repeat(64) : ""}`;
+          if (
+            cmd.includes('cat "$p/receipt"') ||
+            (cmd.includes('uid="$(id -u)"') && !cmd.includes("containers=$n"))
+          )
+            return checksum;
+          if (cmd.startsWith("sha256sum ")) return sha256Hex(source);
+          return lookOutput(plan, {
+            candidate: "present",
+            dump: "present",
+            ...(mode === "private" ? { layout: "private", privateParent: "1:2:1000:750" } : {}),
+          });
+        },
+        true,
+        `ERROR: a row of data\n${LEFT_OUT}\n`,
+      );
       const { root, git } = s.created;
       const commit = async () => {
         await git(
@@ -891,7 +902,10 @@ describe.skipIf(!findExecutable("git"))("runProvision with a PostgreSQL rebuild 
         expect(hostRecord).not.toBe("absent");
         return;
       }
+      expect(s.deps.reporter.text()).not.toContain(LEFT_OUT);
       expect((await runProvision(s.deps, { services })).postgresActivated).toBe(true);
+      expect(s.deps.reporter.text().split(LEFT_OUT)).toHaveLength(2);
+      expect(s.deps.reporter.text()).not.toContain("a row of data");
       expect(s.handler.requests.at(-1)).toMatchObject({
         kind: "iac-apply",
         allowDestroy: true,
@@ -947,8 +961,13 @@ describe.skipIf(!findExecutable("git"))("runProvision with a PostgreSQL rebuild 
     const plan = makePlan();
     let hash = "";
     const checksum = "7".repeat(64);
-    const s = await provisionProject(plan, keptValues({ recorded: [] }), (command) =>
-      command.includes("docker create") ? `prepared ${hash} ${checksum}` : lookOutput(plan),
+    const s = await provisionProject(
+      plan,
+      keptValues({ recorded: [] }),
+      (command) =>
+        command.includes("docker create") ? `prepared ${hash} ${checksum}` : lookOutput(plan),
+      true,
+      `ERROR: a row of data\n${LEFT_OUT}\n`,
     );
     const shown = await runProvision(s.deps, { planOnly: true, services: s.services });
     hash = shown.postgresRebuildPlanHash ?? "";
@@ -958,6 +977,9 @@ describe.skipIf(!findExecutable("git"))("runProvision with a PostgreSQL rebuild 
       services: s.services,
     });
     expect(result.postgresRebuildArchive).toBe(checksum);
+    // What the load left out is shown, once, and nothing else of its output.
+    expect(s.deps.reporter.text().split(LEFT_OUT)).toHaveLength(2);
+    expect(s.deps.reporter.text()).not.toContain("a row of data");
     expect(s.handler.requests.map((r) => r.planHash)).toEqual([hash]);
     expect(s.shell.commands.filter((cmd) => cmd.includes("docker create"))).toHaveLength(1);
     expect(await readFile(generatedValuesFile(s.deps), "utf8")).toBe(s.keptText);

@@ -274,9 +274,9 @@ game:
 - `game.writableConfigs` and `game.agent` can't be set together, not even with
   `game.agent: { enabled: false }`.
 
-Paths in `game.writableConfigs` and `game.agent` start in the game's `serverfiles` folder, so a
-path that begins with `serverfiles/` is refused. A typed file with `root: home` starts in the game
-user's home folder instead: see
+For a native game, paths in `game.writableConfigs`, `game.buildMarkerPath` and `game.agent` start in
+the game's `serverfiles` folder, so a path that begins with `serverfiles/` is refused. A typed file
+with `root: home` starts in the game user's home folder instead: see
 [Files in the home folder](game-server-agent.md#files-in-the-home-folder).
 
 | Field | What it declares |
@@ -285,6 +285,7 @@ user's home folder instead: see
 | `game.linuxgsm` | Native launcher settings, including the required `serverScript` and the optional [`startScript`](game-server-agent.md#running-a-script-before-each-start-linuxgsmstartscript). |
 | `game.agent` | Optional native action agent. Enabling it requires a nonempty list of distinct `allowedActions`. |
 | `game.writableConfigs` | Native only, and never beside `game.agent`: the config files and fields the dashboard may change, with the agent's other settings left to the plan. |
+| `game.buildMarkerPath` | Relative path inside the game's data folder to the file recording its current build (for example `version.txt`; both `docker` and `linuxgsm`, never beside `game.agent`). A start-up script writes one line: the build. When the plan's action agent allows `game-update`, design writes it into `gameServer.agent.updateLimits.buildMarkerPath` and keeps every other bound; otherwise design notes it is not used and creates nothing. |
 | `game.console` | The native agent uses `linuxgsm` for direct tmux access; for RCON on bare metal set `console: rcon` in `game.agent` instead. Docker games can use `attach` (stdin), `linuxgsm` (tmux through the console relay) or `rcon`. |
 | `game.rcon` | In Docker: required with `console: rcon`, and used by controls with any console once it has a `dialect`. `port` is the port the game listens on for RCON inside its container (TCP, or UDP with `protocol: bercon`), and `passwordVar` the variable the game reads RCON's password from (such as `RCON_PASSWORD`). On bare metal set `game.agent.rcon` instead. See [RCON protocols and game controls](game-server-agent.md#rcon-protocols-and-game-controls-rconprotocol-rcondialect-and-controls). |
 

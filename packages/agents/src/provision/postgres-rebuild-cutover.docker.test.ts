@@ -176,10 +176,15 @@ it.skipIf(!enabled)(
           "GRANT EXECUTE ON FUNCTION authorized_note(text) TO app_runtime;",
           "CREATE TABLE labels(id serial PRIMARY KEY, note_id int NOT NULL REFERENCES notes(id), tag text NOT NULL UNIQUE, CONSTRAINT tag_not_blank CHECK (length(btrim(tag)) > 0));",
           "CREATE INDEX labels_tag_idx ON labels(tag);",
+          "GRANT CREATE ON SCHEMA public TO app_runtime;",
         ].join(" "),
       );
       sql(
         "SET ROLE app_runtime; INSERT INTO labels(note_id, tag) VALUES (1, 'čaša'), (1, '東京'), (1, 'über');",
+      );
+      // A table and a function the app made itself, as its runtime login.
+      sql(
+        "SET ROLE app_runtime; CREATE TABLE own_jobs(id serial PRIMARY KEY, v text); INSERT INTO own_jobs(v) VALUES ('a'); CREATE FUNCTION own_role() RETURNS text LANGUAGE sql SECURITY DEFINER AS 'SELECT current_user::text';",
       );
       const look = await lookForRebuild(
         remote,
@@ -318,6 +323,11 @@ it.skipIf(!enabled)(
           "SET ROLE app_runtime; INSERT INTO labels(note_id, tag) VALUES (1, 'naïve') RETURNING id",
         ),
       ).toBe("4");
+      expect(
+        sql(
+          "SET ROLE app_runtime; ALTER TABLE own_jobs ADD COLUMN n int; INSERT INTO own_jobs(v) VALUES ('b') RETURNING id; SELECT own_role();",
+        ),
+      ).toBe("2\napp_runtime");
       for (const refused of [
         "SET ROLE app_runtime; INSERT INTO labels(note_id, tag) VALUES (1, 'čaša');",
         "SET ROLE app_runtime; INSERT INTO labels(note_id, tag) VALUES (1, '   ');",
