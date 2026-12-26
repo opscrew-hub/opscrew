@@ -40,14 +40,21 @@ const STOP_MINUTES = 2;
 const HEALTHY_MINUTES = 10;
 /**
  * How long provision waits for `plan`'s services: a health check of its own (`app.healthCheck`) has
- * its start period and its tries on top.
+ * its start period and its tries on top, twice, since Swarm goes back to the version before only
+ * once the new one failed them, and that version has to pass them again.
  */
 export function swarmHealthyMinutes(plan: DeployPlan): number {
   const check = plan.app.healthCheck;
   const own = check?.kind === "command" ? commandHealthWaitSeconds(check) : 0;
-  return HEALTHY_MINUTES + Math.ceil(own / 60);
+  return HEALTHY_MINUTES + Math.ceil((2 * own) / 60);
 }
 
+/**
+ * For how many looks in a row the same tasks have to run before the app counts as deployed: 30
+ * seconds, as on a server. Without a health check a task runs as soon as its container starts, also
+ * when it ends right after and starts again forever.
+ */
+const STEADY_POLLS = 6;
 /** An update Swarm paused is given a minute: its next try may still succeed. */
 const PAUSED_POLLS = 12;
 /** How many of a failed task's last lines are shown. */
@@ -110,13 +117,15 @@ function ended(service: SwarmServiceState): SwarmTask | undefined {
   return service.tasks.find((task) => task.current && !running.includes(task.state));
 }
 
+/** The tasks of `service` that run its present settings, healthy where it has a health check. */
+function runningTasks(service: SwarmServiceState): SwarmTask[] {
+  return service.tasks.filter((task) => task.current && task.state === "running");
+}
+
 /** Whether every copy `service` should have runs its present settings and is healthy. */
 function healthy(service: SwarmServiceState): boolean {
   if (service.update === "updating" || service.update === "rollback_started") return false;
-  return (
-    service.tasks.filter((task) => task.current && task.state === "running").length >=
-    service.replicas
-  );
+  return runningTasks(service).length >= service.replicas;
 }
 
 /** What Docker last said of `service`'s tasks, when it said anything. */
@@ -140,38 +149,69 @@ function notHealthy(
         service.update === "updating" || said === undefined
           ? "didn't start, or didn't pass its health check, in time"
           : said;
-      return [`${name}: ${what}.${lastError(service)}`];
+      const back =
+        service.update !== "rollback_completed"
+          ? ""
+          : healthy(service)
+            ? " That version runs now."
+            : " That version doesn't run either.";
+      return [`${name}: ${what}.${lastError(service)}${back}`];
     })
     .join(" ");
 }
 
 /**
  * Waits until every one of `names` runs its present settings on each of its copies, healthy where it
- * has a health check. Answers what is wrong, or undefined when all is well. Swarm going back to the
- * version before ends the wait at once.
+ * has a health check, and with `steady` the same tasks for 30 seconds. Answers what is wrong, or
+ * undefined when all is well. Swarm going back to the version before ends the wait at once.
  */
 export async function waitSwarmHealthy(
   watch: SwarmWatch,
   names: readonly string[],
   minutes: number,
+  steady = false,
 ): Promise<string | undefined> {
   let paused = 0;
+  const polls = steady ? STEADY_POLLS : 0;
+  /** Which tasks each service runs, and at how many looks in a row it was the same ones. */
+  const same = new Map<string, { tasks: string; looks: number }>();
   let last: ReadonlyMap<string, SwarmServiceState> = new Map();
-  const answer = await waitFor(watch, minutes, (services) => {
+  const answer = await waitFor(watch, minutes + (polls * POLL_MS) / 60_000, (services) => {
     last = services;
+    for (const name of names) {
+      const service = services.get(name);
+      const up = service !== undefined && healthy(service);
+      const tasks = up
+        ? runningTasks(service)
+            .map(({ id }) => id)
+            .sort()
+            .join(" ")
+        : "";
+      const before = same.get(name);
+      const looks = !up ? -1 : before?.tasks === tasks ? before.looks + 1 : 0;
+      same.set(name, { tasks, looks });
+    }
     const all = names.map((name) => services.get(name));
     const back = all.some(
       (service) =>
         service?.update === "rollback_completed" || service?.update === "rollback_paused",
     );
     if (back) return "failed";
-    if (all.every((service) => service !== undefined && healthy(service))) return "healthy";
+    if ([...same.values()].every(({ looks }) => looks >= polls)) return "healthy";
     paused = all.some((service) => service?.update === "paused") ? paused + 1 : 0;
     return paused >= PAUSED_POLLS ? "failed" : undefined;
   });
   if (answer === "healthy") return undefined;
+  const restarts = names.flatMap((name) => {
+    const service = last.get(name);
+    if (service === undefined || (same.get(name)?.looks ?? 0) >= polls) return [];
+    return [
+      `${name}: its container starts, but doesn't stay up for 30 seconds.${lastError(service)}`,
+    ];
+  });
   return (
     notHealthy(names, last) ||
+    restarts.join(" ") ||
     "OpsCrew couldn't read the stack's state from the Swarm manager, so it doesn't know whether it runs."
   );
 }

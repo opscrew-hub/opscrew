@@ -648,6 +648,7 @@ export async function provisionOwnSwarm(
       (name) => !oneShots.includes(name),
     ),
     swarmHealthyMinutes(plan),
+    true,
   );
 
   if (

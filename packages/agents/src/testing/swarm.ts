@@ -52,6 +52,9 @@ export class FakeSwarmManager {
    * otherwise; `running` for one that never ends.
    */
   readonly ends = new Map<string, { state: string; exit: number; error?: string }>();
+  /** The services whose container ends and starts again all the time: another task at each look. */
+  readonly restarting = new Set<string>();
+  #looks = 0;
   /** What `docker service logs` answers for the task of a service, by the service's name. */
   readonly output = new Map<string, string>();
   /**
@@ -162,6 +165,7 @@ export class FakeSwarmManager {
 
   /** Each service with one task of its present settings. */
   #state(stack: string): string {
+    this.#looks += 1;
     const lines = [...this.services].flatMap(([name, { env, update, ended, replicas }]) => [
       `service ${JSON.stringify({
         name: `${stack}_${name}`,
@@ -172,7 +176,7 @@ export class FakeSwarmManager {
       })}`,
       "spec now",
       `task ${JSON.stringify({
-        id: taskId(name),
+        id: taskId(this.restarting.has(name) ? `${name}${this.#looks}` : name),
         state: ended?.state ?? "running",
         exit: ended === undefined || ended.state === "running" ? null : ended.exit,
         error: ended?.error ?? "",
@@ -187,7 +191,7 @@ export class FakeSwarmManager {
     const values = new Map(
       input
         .split("\n")
-        .filter((line) => line !== "")
+        .filter((line) => line.includes("\t"))
         .map((line): [string, string] => {
           const [name = "", value = ""] = line.split("\t");
           return [name, Buffer.from(value, "base64").toString("utf8")];

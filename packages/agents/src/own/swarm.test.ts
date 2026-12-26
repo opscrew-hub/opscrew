@@ -68,15 +68,15 @@ function activeManagerFacts(overrides: Partial<SwarmHostFacts> = {}): SwarmHostF
 }
 
 describe("how long provision waits for the Swarm's services (#619)", () => {
-  it("gives an app's own health check its start period and its tries on top", async () => {
+  it("gives an app's own health check its start period and its tries on top, also to go back", async () => {
     const plan = await makeOwnSwarmPlan();
     expect(swarmHealthyMinutes(plan)).toBe(10);
     const { port: _port, healthPath: _path, ...app } = plan.app;
     const checked = (healthCheck: typeof plan.app.healthCheck) =>
       swarmHealthyMinutes({ ...plan, app: { ...app, healthCheck } });
     expect(checked({ kind: "process" })).toBe(10);
-    expect(checked({ kind: "command", command: "true" })).toBe(13);
-    expect(checked({ kind: "command", command: "true", startPeriodSeconds: 900 })).toBe(27);
+    expect(checked({ kind: "command", command: "true" })).toBe(15);
+    expect(checked({ kind: "command", command: "true", startPeriodSeconds: 900 })).toBe(43);
   });
 });
 

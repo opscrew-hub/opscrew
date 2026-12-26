@@ -222,7 +222,13 @@ describe.skipIf(GIT === undefined)(
         const ctx = projectContext(project as DeployProject, {
           services: { runner: new OwnRunner(), approvalHandler: APPROVE_ALL },
         });
-        withServices(ctx, { provision: { github, own: { remote: () => manager.remote } } });
+        withServices(ctx, {
+          provision: {
+            github,
+            own: { remote: () => manager.remote },
+            sleep: async () => undefined,
+          },
+        });
         const code = await run(ctx, "provision", "--host-key", ED25519_FINGERPRINT, ...args);
         expect(code, ctx.errors).toBe(0);
         return ctx.output;
