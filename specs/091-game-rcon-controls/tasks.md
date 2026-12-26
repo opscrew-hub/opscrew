@@ -602,7 +602,8 @@ log, audit entry or error; names that imitate a row make the answer `ambiguous`;
 whole is `ambiguous`; the guide lists the game's controls and says none was tried on a live server. A game is
 named only in the dialect's table entry, its own file and its fixtures. Owns "the dialect's own" means its
 entry in `packages/plan-schema/src/game-server.ts`, `packages/server-agent/src/game-rcon/dialects/<file>.ts`
-with its test and `__fixtures__/<id>/`, and the guide. All depend on #658.
+with its test and `__fixtures__/<id>/`, and the guide. All depend on #658, and
+every game (T9125 to T9137) on T9138 too.
 
 - [ ] T9123 One function checks and places a player's name, for every dialect
   - **Owns:** `packages/server-agent/src/game-rcon/dialects/name-arg.ts` and its test; `dialects/common.ts`;
@@ -637,6 +638,24 @@ with its test and `__fixtures__/<id>/`, and the guide. All depend on #658.
     - other packet types and ids are still skipped; no command is sent twice; dialects without joining keep
       their behaviour and bytes;
     - Garry's Mod's size byte: a dialect can ask for padding, so that no packet's size byte is 0x16.
+  - **Verify:** `pnpm check`.
+  - **Effort:** xhigh.
+  - **Size:** M.
+- [ ] T9138 An agent carries only its own game's dialect
+  - **Owns:** `packages/server-agent/scripts/gen-bundle.ts`, `src/generated/`, `src/game-controls/main.ts`,
+    `src/game-rcon-native/main.ts` and `src/index.ts` with their tests;
+    `packages/iac-templates/src/runtime/{game-agent-script,native-game-agent-script,native-game-rcon}.ts` with
+    their tests and snapshots; the script limits in `packages/connectors/ssh-host`; plan.md D11.
+  - **Reads:** plan.md D6, D11; how #658 embeds the dialects.
+  - **Depends:** #658, #674.
+  - **Accept:**
+    - the generated fragments are one for the controls and RCON themselves, without any dialect, and one for
+      each dialect; a plan's agent embeds the first and, with `rcon.dialect`, that one dialect's;
+    - an agent without a dialect embeds none;
+    - adding a dialect leaves the rendered script of every other agent byte-identical: a test renders one agent
+      for each dialect and one without, and shows that none contains another dialect's code;
+    - a new dialect needs its file, its table entry and one line in the list that the generator reads;
+    - the size limits go back to what the largest agent needs, with the figures in plan.md.
   - **Verify:** `pnpm check`.
   - **Effort:** xhigh.
   - **Size:** M.
