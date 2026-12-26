@@ -850,7 +850,8 @@ async function destroyDeployment(
   const appServerGoes = preview.changes.some(
     (change) => change.address.startsWith("module.server.") && deletesServer([change], provider),
   );
-  if (appServerGoes && options.serverOff !== "deleted") {
+  // Also one that its provider had called deleted: this plan still finds it.
+  if (appServerGoes) {
     const looked = await requireNoOtherApps(
       deps,
       plan,
@@ -859,11 +860,11 @@ async function destroyDeployment(
       {
         skip: options.skipOtherAppsCheck,
         noSkip: options.again !== undefined,
-        unseen: options.serverOff === "silent",
+        unseen: options.serverOff !== undefined,
         services: services.otherApps,
       },
     );
-    if (!looked && options.serverOff === "silent") ctx.unseen = UNSEEN;
+    if (!looked && options.serverOff !== undefined) ctx.unseen = UNSEEN;
   }
   if (runnerRepo !== undefined && address === undefined) {
     // Without the address OpsCrew cannot tell this server's runner from another's: never by the
