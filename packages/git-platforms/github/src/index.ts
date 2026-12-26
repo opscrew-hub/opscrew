@@ -57,6 +57,7 @@ export const definition: GitPlatformDefinition = {
   displayName: "GitHub",
   defaultHost: "github.com",
   cicdProvider: "github-actions",
+  sealsRunSecrets: true,
   registryId: "ghcr",
   credentials: {
     envVars: ["GITHUB_TOKEN", "GH_TOKEN"],

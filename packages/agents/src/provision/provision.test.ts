@@ -126,6 +126,65 @@ function everythingPrinted(deps: Awaited<ReturnType<typeof setup>>["deps"]) {
 }
 
 describe.skipIf(!findExecutable("git"))("runProvision", () => {
+  it.each([
+    ["gameServer in the plan", false],
+    ["only game in declared.yaml, as at its first deploy", true],
+  ])(
+    "stops a game in Docker before any change on Docker 29.4.2 (#653): %s",
+    async (_, declared) => {
+      const base = testPlan({ deployed: true });
+      const plan = DeployPlanSchema.parse({
+        ...base,
+        deploy: { ...base.deploy, strategy: "recreate" },
+        ...(declared ? {} : { gameServer: { runtime: "docker" } }),
+      });
+      const { deps, services, engine, handler } = await setup({
+        plan,
+        services: {
+          remote: (host) => ({
+            host,
+            run: async () => ({ exitCode: 0, stdout: "29.4.2\n", stderr: "" }),
+          }),
+        },
+      });
+      if (declared) {
+        await writeFile(
+          deps.paths.files.declared,
+          "schemaVersion: 1\ngame:\n  runtime: docker\n  console: attach\n",
+        );
+      }
+      await expect(runProvision(deps, { services })).rejects.toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringContaining("The server runs Docker 29.4.2"),
+        hint: expect.stringContaining("from the provider's console"),
+      });
+      expect(engine.calls).not.toContain("apply");
+      expect(handler.requests).toEqual([]);
+    },
+  );
+
+  it("connects to no server before the first plan of a game in Docker (#653)", async () => {
+    const base = testPlan();
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      deploy: { ...base.deploy, strategy: "recreate" },
+      gameServer: { runtime: "docker" },
+    });
+    const connected: string[] = [];
+    const { deps, services } = await setup({
+      plan,
+      services: {
+        remote: (host) => {
+          connected.push(host);
+          return readyRemote(host);
+        },
+      },
+    });
+    const { planHash } = await runProvision(deps, { services, planOnly: true });
+    expect(planHash).toBeDefined();
+    expect(connected).toEqual([]);
+  });
+
   it("renders, plans, applies, waits, stores secrets, commits, pushes and opens a pull request", async () => {
     const { deps, engine, github, handler, services, root, bare, git } = await setup();
     const result = await runProvision(deps, { services });

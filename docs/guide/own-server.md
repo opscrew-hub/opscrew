@@ -135,7 +135,9 @@ The host plan lists these steps, and only the ones that are not in place yet are
 
 - **[Docker Engine](https://docs.docker.com/engine/) 28 or newer** and the [Compose](https://docs.docker.com/compose/) plugin from Docker's own repository (an older
   Docker from that repository is upgraded). Docker 28 keeps ports that are published only on the
-  server itself really local.
+  server itself really local. For a game in Docker, version 29.4.2 is upgraded too:
+  [SteamCMD can't use the network in it](game-server-agent.md#docker-2942). The approval names the
+  other OpsCrew apps whose containers may restart.
 - **Docker settings** in `/etc/docker/daemon.json`: log rotation, no-new-privileges, live-restore.
   When the server already runs containers OpsCrew did not create, OpsCrew leaves Docker's daemon
   settings alone, so your containers keep behaving as before; OpsCrew's own services set their log

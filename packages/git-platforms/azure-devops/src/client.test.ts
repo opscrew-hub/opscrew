@@ -7,6 +7,7 @@ import {
   AZURE_DEVOPS_TOKEN_SCOPES,
   AzureDevOpsClient,
   azurePipelineAccess,
+  azureRecoveryKeyAccess,
   azureRepoSlug,
 } from "./client";
 import { parseAzureDevOpsRemote } from "./remote";
@@ -327,10 +328,11 @@ describe("environments", () => {
 });
 
 describe("secrets in the variable group", () => {
-  it("need the environment, since the group follows it", async () => {
-    const { client } = setup();
-    const error = await caught(client.setSecret(remote, "OPSCREW_HOST", "203.0.113.7"));
+  it("without an environment, need the repository's group limited first", async () => {
+    const { api, client } = setup();
+    const error = await caught(client.setSecret(remote, "OPSCREW_RECOVERY_KEY", "value"));
     expect(error.code).toBe("INTERNAL");
+    expect(api.state.groups).toEqual([]);
   });
 
   it("create OpsCrew's group with secret values and the marker", async () => {
@@ -1019,6 +1021,204 @@ describe("ensurePipeline", () => {
       expect(error.message, name).toContain(JSON.stringify(name));
       expect(api.calls, name).toEqual([]);
     }
+  });
+});
+
+describe("the repository's variable group", () => {
+  const REPOSITORY_MARKER =
+    "Managed by OpsCrew (opscrew-web_repository, repository repo-guid); do not edit.";
+  const secret = fakeSecret("azure-devops-token", "repository-group");
+  const own = { type: "yaml", path: "ops.yml", repository: { id: "repo-guid" } };
+  const inRun = (id: number) => ({
+    SYSTEM_DEFINITIONID: String(id),
+    SYSTEM_TEAMPROJECTID: "PROJECT-GUID",
+  });
+
+  function withRun() {
+    const world = setup();
+    world.api.state.pipelines.push(
+      { id: 7, name: "theirs", folder: "\\", configuration: {} },
+      { id: 8, name: "ops", folder: "\\", configuration: own },
+    );
+    return world;
+  }
+
+  it("holds what belongs to no environment, for this run's pipeline and branch only", async () => {
+    const { api, client } = withRun();
+    const input = { branch: "main", env: inRun(8) };
+    expect(await client.secretExists(remote, "OPSCREW_RECOVERY_KEY")).toBe(false);
+    await client.limitRepositorySecrets(remote, input);
+    const group = api.state.groups[0];
+    expect(group).toMatchObject({
+      name: "opscrew-web_repository",
+      description: REPOSITORY_MARKER,
+      variables: { OPSCREW_MANAGED: MANAGED },
+    });
+    expect(api.state.permissions.get(`variablegroup/${group?.id}`)).toEqual({
+      allPipelines: { authorized: false },
+      pipelines: [{ id: 8, authorized: true }],
+    });
+    expect(api.state.checks).toMatchObject([
+      {
+        resource: { type: "variablegroup", id: String(group?.id) },
+        settings: { inputs: { allowedBranches: "refs/heads/main" } },
+      },
+    ]);
+
+    await client.setSecret(remote, "OPSCREW_RECOVERY_KEY", secret);
+    expect(api.state.groups[0]?.variables.OPSCREW_RECOVERY_KEY).toEqual({
+      value: secret,
+      isSecret: true,
+    });
+    expect(await client.secretExists(remote, "OPSCREW_RECOVERY_KEY")).toBe(true);
+    // It is the repository's, not the environment's.
+    expect(await client.secretExists(remote, "OPSCREW_RECOVERY_KEY", ENV)).toBe(false);
+
+    // Again: the same group, one check, and no pipeline beside this run's.
+    api.state.permissions.set(`variablegroup/${group?.id}`, {
+      allPipelines: { authorized: true },
+      pipelines: [
+        { id: 7, authorized: true },
+        { id: 8, authorized: true },
+      ],
+    });
+    await client.limitRepositorySecrets(remote, input);
+    expect(api.state.groups).toHaveLength(1);
+    expect(api.state.checks).toHaveLength(1);
+    expect(api.state.permissions.get(`variablegroup/${group?.id}`)).toEqual({
+      allPipelines: { authorized: false },
+      pipelines: [
+        { id: 7, authorized: false },
+        { id: 8, authorized: true },
+      ],
+    });
+    await client.deleteSecret(remote, "OPSCREW_RECOVERY_KEY");
+    expect(await client.secretExists(remote, "OPSCREW_RECOVERY_KEY")).toBe(false);
+  });
+
+  it("adds no pipeline outside a run, and keeps the ones the user allowed", async () => {
+    const { api, client } = withRun();
+    await client.limitRepositorySecrets(remote, { branch: "main", env: {} });
+    const key = `variablegroup/${api.state.groups[0]?.id}`;
+    expect(api.state.permissions.get(key)?.allPipelines).toEqual({ authorized: false });
+    expect(api.state.permissions.get(key)?.pipelines).toEqual([]);
+    api.state.permissions.set(key, {
+      allPipelines: { authorized: true },
+      pipelines: [{ id: 7, authorized: true }],
+    });
+    await client.limitRepositorySecrets(remote, { branch: "main", env: {} });
+    expect(api.state.permissions.get(key)).toEqual({
+      allPipelines: { authorized: false },
+      pipelines: [{ id: 7, authorized: true }],
+    });
+  });
+
+  it("is refused to a pipeline of another repository or project, before any change", async () => {
+    const { api, client } = withRun();
+    for (const env of [
+      inRun(7),
+      inRun(99),
+      { ...inRun(8), SYSTEM_TEAMPROJECTID: "another-project" },
+      { SYSTEM_DEFINITIONID: "8" },
+      { SYSTEM_DEFINITIONID: "8/../7", SYSTEM_TEAMPROJECTID: "project-guid" },
+    ]) {
+      const error = await caught(client.limitRepositorySecrets(remote, { branch: "main", env }));
+      expect(error.code).toBe("PHASE_PRECONDITION");
+      expect(error.message).toContain("stored none");
+    }
+    expect(api.calls.filter((c) => c.method !== "GET")).toEqual([]);
+  });
+
+  it("is never taken over without OpsCrew's marker", async () => {
+    const { api, client } = withRun();
+    api.state.groups.push({
+      id: 3,
+      name: "opscrew-web_repository",
+      type: "Vsts",
+      variables: { MINE: { value: "1" } },
+    });
+    const limited = client.limitRepositorySecrets(remote, { branch: "main", env: inRun(8) });
+    expect((await caught(limited)).message).toContain("opscrew-web_repository");
+    await caught(client.secretExists(remote, "OPSCREW_RECOVERY_KEY"));
+    await caught(client.setSecret(remote, "OPSCREW_RECOVERY_KEY", secret));
+    expect(api.calls.filter((c) => c.method !== "GET")).toEqual([]);
+  });
+
+  it("stores nothing when Azure DevOps doesn't hold the limit", async () => {
+    const { api, client } = withRun();
+    api.reply("PATCH /Shop/_apis/pipelines/pipelinepermissions/variablegroup/", {
+      body: { allPipelines: { authorized: true }, pipelines: [{ id: 8, authorized: true }] },
+    });
+    const limited = client.limitRepositorySecrets(remote, { branch: "main", env: inRun(8) });
+    const error = await caught(limited);
+    expect(error.message).toContain("to this run's pipeline");
+    expect(error.hint).toContain("Pipeline permissions");
+  });
+
+  it("is described in the approval, with who may use it", () => {
+    const said = (env: Record<string, string>) =>
+      azureRecoveryKeyAccess({ remote, branch: "main", env });
+    expect(said(inRun(8))).toContain("Only the pipeline of this run (id 8) may use it.");
+    expect(said({})).toContain("No pipeline is added to it");
+    expect(said({})).toContain("opscrew-web_repository");
+  });
+});
+
+describe("the agent pool", () => {
+  const workflowFile = ".azure-pipelines/opscrew-deploy.yml";
+  const input = { workflowFile, pool: "Home" };
+  const deployPipeline = (api: ReturnType<typeof setup>["api"]) =>
+    api.state.pipelines.find((p) => p.name === "opscrew-deploy")?.id;
+
+  it("is opened to OpsCrew's pipeline only, and stays as the user set it for others", async () => {
+    const { api, client } = await provisioned();
+    api.state.queues.push({ id: 41, name: "Home" }, { id: 42, name: "Other" });
+    api.state.permissions.set("queue/41", { pipelines: [{ id: 7, authorized: true }] });
+    await client.authorisePool(remote, input);
+    const patch = api.calls.filter((c) => c.method === "PATCH").at(-1);
+    expect(patch?.path).toBe("/Shop/_apis/pipelines/pipelinepermissions/queue/41");
+    // Never `allPipelines`, and no other pipeline.
+    expect(patch?.body).toEqual({ pipelines: [{ id: deployPipeline(api), authorized: true }] });
+    expect(api.state.permissions.get("queue/41")?.pipelines).toEqual([
+      { id: 7, authorized: true },
+      { id: deployPipeline(api), authorized: true },
+    ]);
+    expect(api.state.permissions.has("queue/42")).toBe(false);
+
+    const before = api.calls.length;
+    await client.authorisePool(remote, input);
+    expect(api.calls.slice(before).filter((c) => c.method !== "GET")).toEqual([]);
+  });
+
+  it("is left alone when it is open to every pipeline already", async () => {
+    const { api, client } = await provisioned();
+    api.state.queues.push({ id: 41, name: "Home" });
+    api.state.permissions.set("queue/41", { allPipelines: { authorized: true }, pipelines: [] });
+    const before = api.calls.length;
+    await client.authorisePool(remote, input);
+    expect(api.calls.slice(before).filter((c) => c.method !== "GET")).toEqual([]);
+  });
+
+  it("says what to do in Azure DevOps when it is missing or the rights are", async () => {
+    const { api, client } = await provisioned();
+    const missing = await caught(client.authorisePool(remote, input));
+    expect(missing.message).toContain("no agent pool of that name");
+    api.state.queues.push({ id: 41, name: "Home" });
+    api.reply("GET /Shop/_apis/distributedtask/queues", { status: 403, body: {} });
+    const scope = await caught(client.authorisePool(remote, input));
+    api.reply("PATCH /Shop/_apis/pipelines/pipelinepermissions/queue/41", {
+      status: 403,
+      body: {},
+    });
+    const role = await caught(client.authorisePool(remote, input));
+    for (const error of [missing, scope, role]) {
+      expect(error.message).toContain(
+        "could not let the pipeline opscrew-deploy use the agent pool Home",
+      );
+      expect(error.hint).toContain("Project settings > Agent pools > Home > Security");
+      expect(error.hint).toContain("Agent Pools (Read)");
+    }
+    expect(api.state.permissions.has("queue/41")).toBe(false);
   });
 });
 

@@ -82,7 +82,8 @@ export function callOptions(call: RemoteCall, timeoutMs: number): RemoteRunOptio
 /**
  * Runs the read-only `script` as root the way `privilege` says (`rootImage`: the `docker`
  * privilege's image), for at most a minute. Throws COMMAND_FAILED saying `unreachable` when the
- * server cannot be reached; the caller judges the result (see {@link readFailure}).
+ * server cannot be reached; the caller judges the result (see {@link readFailure}). `input` goes on
+ * the script's standard input.
  */
 export async function readAsRoot(
   remote: RemoteExec,
@@ -90,8 +91,9 @@ export async function readAsRoot(
   rootImage: string | undefined,
   script: string,
   unreachable: string,
+  input?: string,
 ): Promise<CommandResult> {
-  const call = rootCall(privilege, script, undefined, rootImage);
+  const call = rootCall(privilege, script, input, rootImage);
   try {
     return await remote.run(call.command, callOptions(call, 60_000));
   } catch (error) {

@@ -150,6 +150,31 @@ describe("BitbucketClient REST API 2.0", () => {
     });
   });
 
+  it("takes a repository for private only when Bitbucket says so", async () => {
+    for (const [said, expected] of [
+      [{ is_private: true }, true],
+      [{ is_private: false }, false],
+      [{}, false],
+    ] as const) {
+      const { fetch } = fakeFetch(
+        {
+          "GET /repositories/acme/shop": {
+            body: {
+              uuid: "{repo-uuid}",
+              full_name: "acme/shop",
+              ...said,
+              mainbranch: { name: "main" },
+              links: { html: { href: "https://bitbucket.org/acme/shop" } },
+            },
+          },
+        },
+        { base: "https://api.bitbucket.org/2.0" },
+      );
+      const client = new BitbucketClient({ token: accessToken, fetch });
+      expect((await client.getRepo(remote)).private).toBe(expected);
+    }
+  });
+
   it("manages deployment environments and secured environment & repository variables and redacts errors", async () => {
     const envVars: Array<{ uuid: string; key: string; value: string; secured: boolean }> = [];
     const repoVars: Array<{ uuid: string; key: string; value: string; secured: boolean }> = [];
