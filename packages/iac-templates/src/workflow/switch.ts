@@ -132,7 +132,12 @@ import { sayHeld, sayNotDeployed, saysDeployed } from "./deployed-line";
 import { maskFileScript } from "./env-files";
 import { gameAgentRemoval, gameAgentRestart } from "./game-agent";
 import { TARGET_TIMEOUT_SECONDS } from "./kamal-proxy";
-import { linuxgsmFailed, linuxgsmImageCheck, linuxgsmWait } from "./linuxgsm-wait";
+import {
+  linuxgsmFailed,
+  linuxgsmImageCheck,
+  linuxgsmRecreate,
+  linuxgsmWait,
+} from "./linuxgsm-wait";
 import { closedPagePlace } from "./maintenance";
 import { hasManagedRelease, managedReleaseCommands } from "./managed-release";
 import { migrationDown, migrationRecord, SCHEMA_DIR } from "./migrations";
@@ -2201,10 +2206,17 @@ function switchLines(
           ]
         : [];
     const processLines = hooks.processFailed ?? failed;
-    const start = [writeEnv, `docker compose up -d --no-deps ${orphans} app`, ...leftovers];
     if (healthCheck.kind === "linuxgsm") {
-      return [...start, ...linuxgsmWait(plan, failed), ...(hooks.switched ?? [])];
+      return [
+        writeEnv,
+        ...linuxgsmRecreate(),
+        `docker compose up -d --no-deps ${orphans} $_recreate app`,
+        ...leftovers,
+        ...linuxgsmWait(plan, failed),
+        ...(hooks.switched ?? []),
+      ];
     }
+    const start = [writeEnv, `docker compose up -d --no-deps ${orphans} app`, ...leftovers];
     return [
       ...start,
       ...waitCommand,

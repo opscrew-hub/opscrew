@@ -5,11 +5,23 @@
  * with `waitAppReady` / `isAppReady` (`retarget/server-ops.ts`, FR-6812).
  */
 import type { CheckResult, RemoteExec } from "@opscrew/contracts";
-import { errorMessage, OpsCrewError, plural } from "@opscrew/core";
-import { linuxGsmProcessCommand, linuxGsmService } from "@opscrew/iac-templates";
+import {
+  describeHold,
+  errorMessage,
+  HOLD_FILE,
+  HOLD_STOPS,
+  holdTest,
+  LOCKED_HOLD_ID,
+  OpsCrewError,
+  parseHold,
+  plural,
+} from "@opscrew/core";
+import { appDir, linuxGsmProcessCommand, linuxGsmService } from "@opscrew/iac-templates";
 import { companionsOf, type DeployPlan, linuxGsmOf } from "@opscrew/plan-schema";
+import { isDataEncrypted, readUnlockedState } from "../crypt/guard";
 import { namedEnvironmentFlag } from "../runners/words";
 import { checkResult } from "../shared";
+import { holdUnit } from "../shared/hold-unit";
 import { UNKNOWN_ADDRESS_REMEDIATION } from "./checks";
 
 /** `docker inspect`'s format for `app`'s container (plan.md design 6.). */
@@ -144,6 +156,56 @@ export async function readAppProcessState(
 }
 
 /**
+ * Why `opscrew start` can't start the stopped app, and what ends that: a hold that stops it, or
+ * encrypted data that is locked or on its way into or out of its volume. Undefined when it can.
+ */
+async function startWaits(
+  shell: RemoteExec,
+  plan: DeployPlan,
+  flag: string,
+): Promise<{ why: string; next: string } | undefined> {
+  const dir = appDir(plan);
+  const again = `then run \`opscrew verify${flag}\` again.`;
+  const unread = {
+    why: "OpsCrew could not read why",
+    next: `Check that the server is on and reachable over SSH (\`opscrew status${flag}\`), ${again}`,
+  };
+  try {
+    if (isDataEncrypted(plan)) {
+      const state = await readUnlockedState(shell, plan.app.name);
+      if (state === "locked") {
+        return {
+          why: "its encrypted data is locked",
+          next: `Unlock it with \`opscrew unlock${flag}\`, ${again}`,
+        };
+      }
+      if (state === "moving") {
+        return {
+          why: "the move of its data into or out of the encrypted volume is unfinished",
+          next: `Finish it with \`opscrew provision${flag}\`, ${again}`,
+        };
+      }
+    }
+    const read = await shell.run(
+      `if ${holdTest(dir)}; then echo "held $(cat "${dir}/${HOLD_FILE}")"; fi`,
+      { timeoutMs: 30_000 },
+    );
+    if (read.exitCode !== 0 || read.timedOut) return unread;
+    const text = /^held ?([\s\S]*)$/m.exec(read.stdout)?.[1];
+    if (text === undefined) return undefined;
+    const hold = parseHold(text);
+    const locked = hold.by === "encryption" && hold.id === LOCKED_HOLD_ID;
+    if (!locked && !(HOLD_STOPS[hold.by] as readonly string[]).includes("app-control")) {
+      return undefined;
+    }
+    const { who, end } = describeHold(hold, flag, holdUnit(plan));
+    return { why: `${who.charAt(0).toLowerCase()}${who.slice(1)} holds the app`, next: end };
+  } catch {
+    return unread;
+  }
+}
+
+/**
  * Checks that `app`'s container runs (and, with `app.healthCheck.kind === "command"`, is healthy)
  * over the deploy user's shell (`shell`). Fails when not running, restarting or unhealthy; warns
  * when `restartCount > 0` (FR-6810), when someone stopped the container, and while LinuxGSM works on
@@ -256,6 +318,17 @@ export async function appProcessCheck(
 
   // Docker starts a container that ends by itself again, so this one was stopped by someone.
   if (status === "exited" && startError === undefined) {
+    const waits = await startWaits(shell, plan, flag);
+    if (waits !== undefined) {
+      return checkResult(
+        id,
+        title,
+        "high",
+        "fail",
+        `The app's container is stopped: ${waits.why}.`,
+        { remediation: waits.next },
+      );
+    }
     return checkResult(
       id,
       title,

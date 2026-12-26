@@ -33,22 +33,26 @@ const IDLE_PROGRAMS =
  * updates or starts the game), `stopped` (LinuxGSM's `stop`, which removes the lock its `start` left)
  * or `down`.
  *
- * It never runs anything as the game's user. In a new container the image's entrypoint moves that
- * user's home to `/data` with `usermod`, which refuses, unseen, while it sees a process of the user:
- * the game would then save in a home that goes with the container. `usermod` sees one only with
- * `CAP_SYS_PTRACE`, which OpsCrew gives no app; the check doesn't rely on that.
+ * It asks tmux only as the game's user, whose server could have a client that is root write files or
+ * run programs as root; without `gosu` or that user there is no answer, so the game counts as down.
+ * And it does so only once `entrypoint-user.sh` runs, before which there is no session. In a new
+ * container the image's entrypoint first moves that user's home to `/data` with `usermod`, which
+ * refuses, unseen, while it sees a process of the user: the game would then save in a home that goes
+ * with the container. `usermod` sees one only with `CAP_SYS_PTRACE`, which OpsCrew gives no app; the
+ * check doesn't rely on that.
  */
 export const LINUXGSM_CHECK = [
   // biome-ignore lint/suspicious/noTemplateCurlyInString: a shell variable.
   "g=${GAMESERVER:?}",
   // biome-ignore lint/suspicious/noTemplateCurlyInString: a shell variable.
-  'u="$(id -u "${USER:?}")"',
-  `for s in ${GAME_APP_TMUX_ROOT}/tmux-"$u"/"$g"-*; do`,
-  '  if TERM=screen tmux -S "$s" has-session -t "=$g" 2> /dev/null; then echo running; exit 0; fi',
-  "done",
+  'u="$(id -u "${USER:?}" 2> /dev/null)"',
   "working() { echo working; exit 1; }",
+  "if pgrep -f '^([^ ]*/)?bash ([^ ]*/)?entrypoint-user[.]sh( |$)' > /dev/null; then",
+  `  if [ "\${u:-0}" != 0 ]; then for s in ${GAME_APP_TMUX_ROOT}/tmux-"$u"/"$g"-*; do`,
+  '    if TERM=screen gosu "$USER" tmux -S "$s" has-session -t "=$g" > /dev/null 2>&1; then echo running; exit 0; fi',
+  "  done; fi",
   // The image's own steps before LinuxGSM, such as `chown -R /data`, and a script that comes first.
-  "if ! pgrep -f '^([^ ]*/)?bash ([^ ]*/)?entrypoint-user[.]sh( |$)' > /dev/null; then",
+  "else",
   `  if ps -eo stat=,args= | grep -Eqv '^Z|^[^ ]+ +([^ ]*/)?(${IDLE_PROGRAMS})( |$)'; then working; fi`,
   "fi",
   'c="^([^ ]*/)?bash ([^ ]*/)?$g"',

@@ -184,6 +184,7 @@ describe.skipIf(!shWorks())("the wait for a game in LinuxGSM's image", () => {
       "healthy\nrunning\n",
       "healthy\ndown\n",
       "unhealthy\ndown\nworking\n",
+      "unhealthy\nworking\nHealth check exceeded timeout (10s)\n",
       "starting\nworking\n",
       "starting\n",
       "\n",

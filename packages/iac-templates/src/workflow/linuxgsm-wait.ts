@@ -30,14 +30,15 @@ const STATE_FORMAT = [
  * {@link STABLE_SECONDS}, or, with a warning, when someone stopped the container; else 1 with `_why`:
  * `working` (still installing at the limit), `late` (another reason at the limit), `down` (the seconds
  * in which the game didn't run and LinuxGSM did nothing reached the idle limit), `again` (either limit,
- * after `_failed` failed starts, two or more: no slow install, whatever LinuxGSM does right now) or
+ * after `_failed` failed starts, two or more: no slow install, whatever LinuxGSM does right now; a
+ * start failed when the game was down as its container ended, or is down at the end) or
  * `restart` (the container restarted just after the game came up). `_restarts` counts its restarts
  * meanwhile; they end no wait sooner, since a slow install may need one.
  */
 const WAIT = [
   "linuxgsm_wait() {",
   '  _id="$1"; _limit="$2"; _idle_limit="$3"; _begun="$(date +%s)"; _at="$_begun"; _said="$_begun"',
-  '  _idle=0; _up=""; _exits=0; _failed=0; _restarts=0; _count=""; _since=""; _why=""',
+  '  _idle=0; _up=""; _exits=0; _failed=0; _last=""; _restarts=0; _count=""; _since=""; _why=""',
   "  while :; do",
   `    _read="$(docker inspect --format ${shellQuote(STATE_FORMAT)} "$_id" 2> /dev/null || true)"`,
   '    _now="$(date +%s)"',
@@ -54,6 +55,8 @@ const WAIT = [
   '    _count="${2:-$_count}"; _since="${_start:-$_since}"',
   '    if [ "$_more" -gt 0 ]; then',
   "      _restarts=$((_restarts + _more))",
+  '      case "$_last" in down | stopped) _failed=$((_failed + 1)) ;; esac',
+  '      _last=""',
   '      if [ -n "$_up" ]; then _why=restart; return 1; fi',
   '      echo "The app container ended before the game ran, and Docker started it again (restarts so far: $_restarts)."',
   "    fi",
@@ -63,6 +66,7 @@ const WAIT = [
   // An entry from before this start is the earlier program's.
   '      if [ -n "$_line" ] && [ "${_line%% *}" -gt "${_start:-0}" ]; then _word="${_line#* }"; fi',
   "    fi",
+  '    _last="${_word:-$_last}"',
   '    if [ "$_status" = exited ]; then',
   '      if [ "${4:-}" = error ]; then _why=down; return 1; fi',
   "      _exits=$((_exits + 1))",
@@ -79,12 +83,11 @@ const WAIT = [
   "    else",
   '      _up=""',
   '      if [ "$_word" != working ]; then _idle=$((_idle + _now - _at)); fi',
-  '      _failed="$_restarts"',
-  '      case "$_word" in down | stopped) _failed=$((_failed + 1)) ;; esac',
   '      if [ "$((_now - _begun))" -ge "$_limit" ]; then',
   '        if [ "$_word" = working ]; then _why=working; else _why=late; fi',
   '      elif [ "$_idle" -ge "$_idle_limit" ]; then _why=down; fi',
   '      if [ -n "$_why" ]; then',
+  '        case "$_word" in down | stopped) _failed=$((_failed + 1)) ;; esac',
   '        if [ "$_failed" -ge 2 ]; then _why=again; fi',
   "        return 1",
   "      fi",
@@ -100,6 +103,34 @@ const WAIT = [
   "  done",
   "}",
 ];
+
+/** Docker's health of a container, then what each check it remembers printed; nothing without a check. */
+const HEALTH_FORMAT =
+  "{{if .State.Health}}{{.State.Health.Status}}{{println}}{{range .State.Health.Log}}{{.Output}}{{println}}{{end}}{{end}}";
+
+/**
+ * Before a deploy's `up`: `$_recreate`, which makes Compose replace a container it would keep, with
+ * the same image and values, although the game in it is down: nothing in it would start the game
+ * again. Empty while the container is healthy or LinuxGSM works on the game, before the first check,
+ * and in a rollback or a rotation.
+ */
+export function linuxgsmRecreate(): string[] {
+  return [
+    '_recreate=""',
+    'if [ "${MODE:-rollback}" != rollback ]; then',
+    '  id="$(docker compose ps -aq app | head -n 1)"',
+    `  _read="$(docker inspect --format ${shellQuote(HEALTH_FORMAT)} "$id" 2> /dev/null | grep . || true)"`,
+    '  case "$(printf \'%s\\n\' "$_read" | head -n 1)" in',
+    '    "" | healthy) ;;',
+    "    *)",
+    // Only the check's own words: under an install's load, Docker may write that it timed out.
+    '      case "$(printf \'%s\\n\' "$_read" | grep -xE "running|working|stopped|down" | tail -n 1)" in',
+    "        down | stopped) _recreate=--force-recreate ;;",
+    "      esac ;;",
+    "  esac",
+    "fi",
+  ];
+}
 
 /**
  * The wait for the app container just started, or `failed`'s lines and exit 1. The start script's
@@ -127,30 +158,51 @@ export function linuxgsmWait(plan: DeployPlan, failed: readonly string[]): strin
 /** Why the start script's wait failed ({@link linuxgsmWait}); `logs` is the command that shows the kept lines. */
 export function linuxgsmFailed(plan: DeployPlan, logs: string): string[] {
   const file = planFilePath(plan);
-  const read = `The deploy failed, and OpsCrew puts the previous version back, if there is one. Read LinuxGSM's last lines with \`${logs}\`, fix the cause and push again.`;
+  const failed = "The deploy failed, and OpsCrew puts the previous version back, if there is one.";
+  const read = `Read LinuxGSM's last lines with \`${logs}\`, fix the cause and`;
+  const install = `the longest OpsCrew waits (app.healthCheck.installSeconds in ${file})`;
+  const back = `the longest OpsCrew waits for a version that was installed before (300 seconds more than deploy.healthTimeoutSeconds in ${file}, 120 when it has none)`;
   const say = (text: string, value = "") => `echo ${shellQuote(`::error::${text}`)}${value}`;
-  /** `text` with `<n>` as a shell value, then the restarts and `rest`. */
-  const line = (text: string, n: string, rest: string) => {
+  /** `text` with `<n>` as a shell value, then the restarts and `rest`, by default what to do next. */
+  const line = (text: string, n: string, rest?: string) => {
     const [before = "", after = ""] = text.split("<n>");
-    return `${say(before, `"${n}"${shellQuote(after)}"$_again"${shellQuote(` ${rest}`)}`)} ;;`;
+    const end = rest === undefined ? '" $_next"' : shellQuote(` ${rest}`);
+    return say(before, `"${n}"${shellQuote(after)}"$_again"${end}`);
   };
+  /** In a deploy `first`, in a rollback or a rotation, which keep the container, `second`. */
+  const byMode = (first: string, second: string) =>
+    `if [ "\${MODE:-rollback}" != rollback ]; then ${first}; else ${second}; fi`;
+  const minutes = "$((_limit / 60))";
+  const works = "LinuxGSM was still installing or updating the game after <n> minutes,";
   return [
     '_again=""',
     'if [ "$_restarts" -gt 0 ]; then _again=" Restarts of the container while OpsCrew waited: $_restarts."; fi',
+    byMode(
+      `_next=${shellQuote(`${failed} ${read} push again.`)}`,
+      `_next=${shellQuote(`The container stays as it is. ${read} try again.`)}`,
+    ),
     'case "$_why" in',
-    `  working) ${line(
-      `LinuxGSM was still installing or updating the game after <n> minutes, the longest OpsCrew waits (app.healthCheck.installSeconds in ${file}).`,
-      "$((_limit / 60))",
-      "The deploy failed, and OpsCrew puts the previous version back, if there is one. On a first deploy the container goes on installing: push again once the game runs. If installs take this long, raise installSeconds.",
-    )}`,
-    `  late) ${line("The game did not start within <n> minutes.", "$((_limit / 60))", read)}`,
-    `  again) ${line("The game failed to start <n> times, so OpsCrew stopped waiting.", "$_failed", read)}`,
-    `  restart) ${line(`The game started, but its container did not keep running for <n> seconds after that.`, String(STABLE_SECONDS), read)}`,
+    `  working) ${byMode(
+      line(
+        `${works} ${install}.`,
+        minutes,
+        `${failed} On a first deploy the container goes on installing: push again once the game runs. If installs take this long, raise installSeconds.`,
+      ),
+      line(`${works} ${back}.`, minutes),
+    )} ;;`,
+    "  again)",
+    '    _then=""; _for=" LinuxGSM was at work on it again after $((_limit / 60)) minutes,"',
+    `    if [ "$_word" = working ]; then ${byMode(
+      `_then="$_for"${shellQuote(` ${install}: raise it if the game needs longer to install.`)}`,
+      `_then="$_for"${shellQuote(` ${back}.`)}`,
+    )}; fi`,
+    `    ${say("The game failed to start ", `"$_failed"${shellQuote(" times, so OpsCrew stopped waiting.")}"$_then$_again $_next"`)} ;;`,
+    `  late) ${line("The game did not start within <n> minutes.", minutes)} ;;`,
+    `  restart) ${line("The game started, but its container did not keep running for <n> seconds after that.", String(STABLE_SECONDS))} ;;`,
     `  *) ${line(
       `The game did not start: for up to <n> seconds in all it did not run, and LinuxGSM installed or updated nothing (deploy.healthTimeoutSeconds in ${file}, 120 when it has none).`,
       "$_idle_limit",
-      read,
-    )}`,
+    )} ;;`,
     "esac",
   ];
 }

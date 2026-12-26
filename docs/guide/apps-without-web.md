@@ -55,10 +55,11 @@ A deploy succeeds once the game has run for 30 seconds without a break. Until th
   is down and LinuxGSM does nothing about it. A start that hangs counts as nothing after 5 minutes.
 
 Both count on when the container restarts in between, so a first try that fails may work the second
-time, but a game that fails for ever still ends the deploy. After two failed starts or
-more, the message says how often the game failed to start, not that it still installs. A rollback
-waits for at most 5 minutes longer than `app.healthTimeoutSeconds`, because the earlier version is
-already installed.
+time, but a game that fails for ever still ends the deploy. After two failed starts or more, the
+message says how often the game failed to start, not that it still installs, and the container is
+removed even if LinuxGSM works on the game again. A try counts as failed when the game was down as
+its container ended, not when a download broke off. A rollback waits for at most 5 minutes longer
+than `app.healthTimeoutSeconds`, because the earlier version is already installed.
 
 What else to know:
 
@@ -69,7 +70,8 @@ What else to know:
   `KILL` in `app.capAdd`, with or without this check.
 - **A running session is no proof that players can join**: the game may still load its world.
 - **The check repairs nothing.** A game that crashes later stays down until something starts it
-  again; `npx opscrew status` and `npx opscrew verify` then show it.
+  again; `npx opscrew status` and `npx opscrew verify` then show it. `npx opscrew restart` starts it,
+  and so does the next deploy, also of the same version.
 - **A [restore drill](snapshots.md) checks only the container,** as `kind: process` does: its copy has
   no internet, which LinuxGSM may need to start the game.
 
@@ -173,7 +175,7 @@ it uses over 75% of either ([Tuning a server](tuning.md#the-settings-of-one-cont
   (`kind: command`), the game's session + 30 s stability (`kind: linuxgsm`) or 30 s stability
   (`kind: process`). If a check fails, OpsCrew saves the last 500 log lines for
   `npx opscrew logs --failed`, removes the failed container (not one in which LinuxGSM still
-  installs the game), and automatically rolls back to the previous image (see [When a deploy fails](when-a-deploy-fails.md#an-app-without-a-web-process)).
+  installs the game, unless the game failed to start twice or more before), and automatically rolls back to the previous image (see [When a deploy fails](when-a-deploy-fails.md#an-app-without-a-web-process)).
 - **Switching from web to no-web:** if the same app previously ran as a web app on the server, the
   first no-web deploy removes its old site file from the shared edge, reloads the edge, and drops
   its route from `kamal-proxy` after the new container passes its check.
@@ -182,7 +184,9 @@ it uses over 75% of either ([Tuning a server](tuning.md#the-settings-of-one-cont
   the deploy-run, server, and monitoring checks, writes `opscrew/RUNBOOK.md` without a URL, and
   records `deployment.firstDeployAt` with no `deployment.url`. It warns, and doesn't fail, when
   someone stopped the container, and with `kind: linuxgsm` while LinuxGSM installs, updates or starts
-  the game or after its `stop`.
+  the game or after its `stop`. It fails, and names the command that goes on, when a restore, a
+  rotation, a move or a database promotion that isn't finished holds the stopped app, or its
+  encrypted data is locked.
 - **`npx opscrew status`:** lists `app` as `The app's process`, expects no `app-proxy`, and shows
   Docker's health status (`healthy`, `starting`, or `unhealthy`) when `kind: command`
   or `kind: linuxgsm` is set.
