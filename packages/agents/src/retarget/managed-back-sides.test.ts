@@ -127,7 +127,9 @@ describe.skipIf(!findExecutable("git"))("which side runs on the way back from a 
     expect(message).toContain("AWS doesn't answer (the sign-in ended)");
     expect(message).toContain("Nothing was changed");
     expect(hint).toContain("Check your sign-in to AWS");
-    expect(h.kill.seen.slice(seen)).toEqual([]);
+    // The server's app is only told to run, as it does.
+    expect(h.kill.seen.slice(seen)).toEqual(["docker compose up -d app"]);
+    expect(running(h)).toEqual({ server: true, cloud: false });
     expect(h.handler.requests.some(({ title }) => title.startsWith("Go back to"))).toBe(false);
     h.fail.status = undefined;
     expect(await abort(h)).toMatchObject({ step: "aborted", done: true });
