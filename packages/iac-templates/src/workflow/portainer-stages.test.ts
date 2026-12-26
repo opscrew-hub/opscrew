@@ -70,12 +70,17 @@ const FAKES = [
   '  if [[ " $* " == *" -w %{http_code} "* ]]; then',
   '    n=$(( $(cat "$WORK/webhook-count" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$WORK/webhook-count"',
   "    local codes=(${WEBHOOK_CODES:-204})",
-  "    printf '%s' \"${codes[$(( n <= ${#codes[@]} ? n - 1 : ${#codes[@]} - 1 ))]}\"",
+  '    local code="${codes[$(( n <= ${#codes[@]} ? n - 1 : ${#codes[@]} - 1 ))]}"',
+  '    if [[ "$code" == 2* ]]; then git ls-remote origin refs/heads/opscrew-deploy | cut -f 1 > "$WORK/taken"; fi',
+  "    printf '%s' \"$code\"",
   "    return 0",
   "  fi",
   '  if [[ "$url" != */.well-known/opscrew-version ]]; then return 0; fi',
   "  git fetch -q origin +refs/heads/opscrew-deploy:refs/fake/deploy",
-  '  file="$(git show refs/fake/deploy:compose.yaml)"',
+  // Behind a webhook the site is what the last call Portainer took deployed.
+  "  local at=refs/fake/deploy",
+  '  if [[ -f "$WORK/webhook-count" ]]; then at="$(cat "$WORK/taken" 2>/dev/null)" || return 22; fi',
+  '  file="$(git show "$at:compose.yaml")"',
   "  app=\"$(sed -n '/^  app:$/,/^  [a-z]/p' <<< \"$file\" | grep -o 'sha256:[0-9a-f]\\{12\\}' | head -n 1)\"",
   '  version="${app#sha256:}"',
   "  run=\"$(grep -v '^#' <<< \"$file\" | sed -n 's/^ *OPSCREW_RUN: //p' | head -n 1)\"",
@@ -119,13 +124,14 @@ function git(args: string[], input?: string): string {
 
 /** Every file the deploy branch held, the oldest first, each with its commit's subject. */
 function history(): { subject: string; text: string; stack: Stack }[] {
-  git(["fetch", "-q", "origin", "+refs/heads/opscrew-deploy:refs/test/deploy"]);
-  return git(["rev-list", "--reverse", "refs/test/deploy"])
+  // From the remote itself: the job's own fetches are one commit deep.
+  const remote = (...args: string[]) => git([`--git-dir=${at("origin.git")}`, ...args]);
+  return remote("rev-list", "--reverse", "refs/heads/opscrew-deploy")
     .split("\n")
     .map((sha) => {
-      const text = git(["show", `${sha}:compose.yaml`]);
+      const text = remote("show", `${sha}:compose.yaml`);
       return {
-        subject: git(["log", "-1", "--format=%s", sha]),
+        subject: remote("log", "-1", "--format=%s", sha),
         text,
         stack: parse(text) as Stack,
       };
@@ -282,13 +288,15 @@ describe.skipIf(!bashWorks())("a Portainer Swarm's deploy in stages (bash + git)
       expect(deploy(releasing, V1).failed).toBe(false);
       // The next plan: another database image, a new worker, and the app gets a variable less.
       const next = swarmPlan({ redeploy: "cloudflare", releaseCommand: "npm run migrate" });
-      const changed = template({
-        ...next,
-        processes: {
-          ...next.processes,
-          workers: [{ name: "mail", command: "node mail.js", count: 1, source: "user" }],
-        },
-      }).replace(/(image: postgres:\S+)/g, "$1-new");
+      const changed = template(
+        DeployPlanSchema.parse({
+          ...next,
+          processes: {
+            ...next.processes,
+            workers: [{ name: "mail", command: "node mail.js", count: 1, source: "user" }],
+          },
+        }),
+      ).replace(/(image: postgres:\S+)/g, "$1-new");
       expect(changed).toContain("-new");
       useTemplate(changed);
       const one = history().at(-1);

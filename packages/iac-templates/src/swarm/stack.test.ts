@@ -674,7 +674,7 @@ describe("renderSwarmStack", () => {
       deploy: { replicas: 1, restart_policy: { condition: "none", max_attempts: 1 } },
     });
     expect(running?.ports).toBeUndefined();
-    expect(JSON.stringify(running)).toContain("bin/migrate --all");
+    expect(running?.command).toEqual(["bin/migrate", "--all"]);
     const url = (service: Record<string, unknown> | undefined) =>
       String((service?.environment as Record<string, string> | undefined)?.DATABASE_URL);
     expect(url(running)).toContain("app_owner");

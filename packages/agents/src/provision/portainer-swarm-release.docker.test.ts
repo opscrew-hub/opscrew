@@ -52,6 +52,8 @@ const FAKES = [
   '    if git show "$sha:compose.yaml" | docker exec --interactive "$MANAGER" sh -c "set -a; . /srv/stack.env; docker stack deploy --detach=true --prune --with-registry-auth --resolve-image always -c - $STACK" >&2; then printf 204; else printf 500; fi',
   "    return 0",
   "  fi",
+  // The user's proxy answers GitHub also while nothing runs behind it.
+  '  if [[ " $* " == *" -sS "* ]]; then return 0; fi',
   `  docker exec "$MANAGER" wget -qO- -T 10 "http://127.0.0.1:${PORT}/\${url#https://*/}"`,
   "}",
 ].join("\n");
