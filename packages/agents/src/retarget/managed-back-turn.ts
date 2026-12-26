@@ -2,13 +2,15 @@
  * The two sides of a move from a cloud to a server as `managed-turn.ts` starts, stops and empties
  * them (feature 104, plan.md decision 10), and what is said when a way back ends elsewhere.
  */
+import { join } from "node:path";
 import type { ManagedCloudProviderId } from "@opscrew/contracts";
-import { listText, OpsCrewError } from "@opscrew/core";
+import { isUserFacingError, listText, OpsCrewError, tfstateFile } from "@opscrew/core";
 import { processServices } from "@opscrew/iac-templates";
-import { requireWebProcess } from "@opscrew/plan-schema";
-import { readServerAddresses } from "../shared";
+import { isCloudProvider, requireWebProcess } from "@opscrew/plan-schema";
+import { projectEngine, readServerAddresses } from "../shared";
 import { pollUntil } from "../shared/wait";
 import { asNew } from "./both-lost";
+import { lookById } from "./lost";
 import { askOldSide } from "./lost-check";
 import { serverDatabase } from "./managed-back-check";
 import { forgetCopied, serverSide } from "./managed-back-copy";
@@ -145,13 +147,40 @@ export async function holdBeside(side: BackSide): Promise<void> {
   });
 }
 
+/** That the new server's provider has no server with its id any more; `undefined` where it can't say so. */
+async function deletedThere({ base }: BackSide): Promise<string | undefined> {
+  const { deps, plan, services } = base;
+  const { provider } = plan.target;
+  if (!isCloudProvider(provider)) return undefined;
+  const open = async () => {
+    const { engine, env } = await projectEngine(deps, plan, { services });
+    const dir = join(deps.paths.root, plan.infra.dir);
+    const backendConfig = { path: tfstateFile(deps.paths) };
+    return { engine, env, dir, prepare: () => engine.init(dir, { env, backendConfig }) };
+  };
+  try {
+    const seen = await lookById(deps, provider, open, {});
+    return seen.kind === "lost" && seen.proof === "deleted" ? seen.lines.join(" ") : undefined;
+  } catch (error) {
+    if (!isUserFacingError(error)) throw error;
+    return undefined;
+  }
+}
+
 /**
- * What was asked and got no answer, when the new server gives none at all: `undefined` as soon as
- * anything there answers, or when this computer's own network may be the reason.
+ * Why the new server is taken for gone: its provider has deleted it, whoever has its address now, or
+ * nothing answers there at all. `undefined` as soon as something does, or when this computer's own
+ * network may be the reason.
  */
-async function silentServer(side: BackSide, tries: number): Promise<string | undefined> {
+async function goneServer(
+  side: BackSide,
+  tries: number,
+): Promise<{ why: string; deleted: boolean } | undefined> {
   const { base } = side;
   const { deps, plan, servers, services } = base;
+  const deleted = await deletedThere(side);
+  if (deleted !== undefined) return { why: deleted, deleted: true };
+  const { turn } = await readMoveRecord(side);
   if (tries > 1) {
     deps.reporter.step(`Asking whether ${newWords(side)} still answers (up to about a minute)`);
   }
@@ -162,11 +191,41 @@ async function silentServer(side: BackSide, tries: number): Promise<string | und
     target: plan.target,
     address: servers.next,
     own: (await readServerAddresses(deps.paths)).own,
-    // Visitors may be led to either side: its own address is asked.
-    domain: false,
+    // Behind an edge only the domain shows that it serves, once visitors are led there.
+    domain: turn?.visitors === "to",
     tries,
   });
-  return answer.kind === "lost" ? asNew(answer.lines.join(" ")) : undefined;
+  return answer.kind === "lost"
+    ? { why: asNew(answer.lines.join(" ")), deleted: false }
+    : undefined;
+}
+
+/**
+ * Right before the new side is removed: whether its server is there. One that gives no answer is given
+ * up with the user's word, unless it was before. One that is back isn't given up any more.
+ */
+export async function serverAtEnd(side: BackSide): Promise<"there" | "silent" | "deleted"> {
+  const { base } = side;
+  const { serverOff } = await readMoveRecord(side);
+  const reached = await Promise.resolve(moveSide(base, "new").deployed?.(base)).then(
+    (state) => state !== undefined,
+    () => false,
+  );
+  const gone = reached ? undefined : await goneServer(side, 3);
+  if (gone === undefined) {
+    thisRun(side).serverOff = false;
+    if (serverOff === true) await noteMove(side, { serverOff: false });
+    return "there";
+  }
+  if (gone.deleted) return "deleted";
+  if (serverOff !== true) {
+    const texts = sideTexts(side);
+    const ends = `OpsCrew removed nothing there; the app runs on ${side.cloud}.`;
+    const silent = texts.silent === undefined ? {} : { silent: { ...texts.silent, ends } };
+    await confirmOnce(side, { ...texts, ...silent }, backSides(side), { silent: gone.why });
+    await noteMove(side, { serverOff: true });
+  }
+  return "silent";
 }
 
 /** Whether the workers and cron on the server wait until {@link releaseBeside}. */
@@ -230,11 +289,11 @@ export function backSides(side: BackSide): TurnSides {
         }
         return ran;
       } catch (error) {
-        if (run.serverOff && (await silentServer(side, 1)) !== undefined) return false;
+        if (run.serverOff && (await goneServer(side, 1)) !== undefined) return false;
         throw error;
       }
     },
-    silent: () => silentServer(side, 3),
+    silent: async () => (await goneServer(side, 3))?.why,
     halted: () => isHalted(side),
     start: async (which) => {
       run.stopped.delete(which);

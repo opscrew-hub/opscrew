@@ -626,8 +626,11 @@ back. `--abort` first tries to stop the app on the server. When nothing answers 
 you to type `<app> is off on your new server` in a terminal, in the words it shows. If the app served
 from there, you also type that its newer data is lost. A server that answers but can't be repaired has
 to be deleted or switched off first. If such a server comes back later, stop the app there at once, or
-delete the server: it could start by itself, beside the app at the cloud. A server that OpsCrew made is
-deleted by the abort; on your own, OpsCrew could remove nothing.
+delete the server: it could start by itself, beside the app at the cloud. When the server's
+provider no longer has it, OpsCrew counts it as gone, whatever answers at its old address. A server
+that OpsCrew made and that gives no answer is deleted by the abort with everything on it, also the data
+of any other app there: OpsCrew couldn't look, and the approval says so. On your own server, OpsCrew
+could remove nothing.
 
 **`npx opscrew retarget --finish`** deletes the app's infrastructure at the cloud, its database included,
 from a plan you approve. The app's bucket there stays with its files, also the ones that were copied:

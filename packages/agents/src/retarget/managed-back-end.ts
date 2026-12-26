@@ -46,6 +46,7 @@ import { ADDRESS_TYPES, appRecord, comparable, type ManagedDnsZone } from "../sh
 import { placedEngine } from "../shared/managed-place";
 import { runPhase } from "../shared/phase-status";
 import { writeStorageFiles } from "./bucket";
+import { appResources, isServerResource } from "./lost-provider";
 import { keepsBucket } from "./managed-back-bucket";
 import { cloudKind } from "./managed-back-check";
 import { filesGone, filesLeft } from "./managed-back-copy";
@@ -65,6 +66,7 @@ import {
   notBack,
   phasesAt,
   placeAtCloud,
+  serverAtEnd,
   waitAtCloud,
 } from "./managed-back-turn";
 import { noteVisitors, serverZone, visitorRecords, whereLeads } from "./managed-back-where";
@@ -495,7 +497,12 @@ async function destroyNew(
   const { servers, services } = base;
   const { retarget, ...made } = base.plan;
   const early = stepBefore(moveOf(base).step, "created");
-  if (early && made.target.provider === "own") {
+  const own = made.target.provider === "own";
+  if (early && own) {
+    if ((await serverAtEnd(move)) !== "there") {
+      const left = `What OpsCrew had set up on ${newWords(move)}: the server gave no answer, so OpsCrew removed nothing there.`;
+      return { value: { plan: made, remaining: [left] } };
+    }
     const stop = await moveSide(base, "new").remove(base, options.confirm ?? (async () => false));
     return stop === undefined ? { value: { plan: made, remaining: [] } } : { stop };
   }
@@ -503,19 +510,26 @@ async function destroyNew(
     return { value: { plan: made, remaining: [] } };
   }
   const file = join(fresh.paths.stateDir, "undo-plan.yaml");
-  if (await exists(file)) {
-    const kept = await readArtifact("plan", file);
-    if (kept.deployment.destroyedAt !== undefined) return { value: { plan: kept, remaining: [] } };
-  } else {
+  const kept = (await exists(file)) ? await readArtifact("plan", file) : undefined;
+  if (kept?.deployment.destroyedAt !== undefined) return { value: { plan: kept, remaining: [] } };
+  // One that an earlier run deleted is out of the state, and nothing on it matters any more.
+  const held =
+    own ||
+    (await appResources(base).then(
+      (found) => found.some(isServerResource),
+      // A state that can't be read says nothing: ask the server.
+      () => true,
+    ));
+  const server = held ? await serverAtEnd(move) : "deleted";
+  if (kept === undefined) {
     // A server that OpsCrew made goes with everything on it; the user's own stays.
-    if (made.target.provider === "own") await removeLeftoverDumps(base, ["new"]);
+    if (own && server === "there") await removeLeftoverDumps(base, ["new"]);
     const { startedAt = deps.clock.now().toISOString() } = retarget ?? {};
     const { lastApplyAt = startedAt } = made.deployment;
     await mkdir(dirname(file), { recursive: true });
     await writePlan(fresh, file, { ...made, deployment: { ...made.deployment, lastApplyAt } });
   }
   if (servers.next !== undefined) await recordServerAddress(fresh.paths, servers.next);
-  const { serverOff = false } = await readMoveRecord(move);
   // From the first approved removal on the server may be gone: see {@link abortBackMove}.
   const approvals: PhaseDeps["approvals"] = Object.assign(Object.create(fresh.approvals), {
     request: async (request: ApprovalRequest) => {
@@ -534,8 +548,8 @@ async function destroyNew(
       deleteData: true,
       moved: true,
       snapshot: false,
-      // Nobody can look at a server that is gone.
-      ...(serverOff ? { serverOff: true, skipOtherAppsCheck: true } : {}),
+      again: ABORT_COMMAND,
+      ...(server === "there" ? {} : { serverOff: server }),
       services: destroyServices(services, made),
       ...(options.engine === undefined ? {} : { engine: options.engine }),
       ...(options.confirm === undefined ? {} : { confirm: options.confirm }),

@@ -150,10 +150,14 @@ export interface DestroyOptions {
    */
   moved?: boolean;
   /**
-   * A move's own server that gives no answer, whose app is off as the user typed: nothing on it is
-   * read or removed, only what is elsewhere.
+   * A server of a move that gives no answer (`silent`), whose app is off as the user typed, or that
+   * its provider no longer has (`deleted`). On the user's own nothing is read or removed, only what is
+   * elsewhere. Before one OpsCrew made is deleted, a failed look for other apps on it doesn't stop,
+   * and the approval says that nobody looked.
    */
-  serverOff?: boolean;
+  serverOff?: "silent" | "deleted";
+  /** The command of a move that goes on after a refusal: it has no flags of `opscrew destroy`. */
+  again?: string;
   /** `--plan-only`: the plan of the servers on demand is shown too, before {@link confirm}. */
   planOnly?: boolean;
 }

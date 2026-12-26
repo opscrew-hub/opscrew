@@ -960,7 +960,7 @@ export async function destroyOwnServer(
     vm !== undefined && removeApp && stateHere ? await setupEngine(deps, plan, options) : undefined;
   const gone = early !== undefined && !(await stateHoldsServer(deps, early));
   /** Nothing on it can be read or removed. */
-  const unread = gone || options.serverOff === true;
+  const unread = gone || options.serverOff !== undefined;
   const cloudflareWhat = usesTunnel(given)
     ? "Cloudflare Tunnel, its DNS records and Access"
     : "DNS records on Cloudflare";
@@ -1662,7 +1662,7 @@ export async function destroyOwnServer(
     secretsRemoved = await removeDeploySecrets(deps, github, {
       plan,
       done:
-        options.serverOff === true
+        options.serverOff !== undefined
           ? "What the app had outside your server is removed."
           : "The app is removed from your server and Cloudflare.",
       reach: "your server",
@@ -1691,7 +1691,7 @@ export async function destroyOwnServer(
     current = await recordTeardown(deps, plan, approvals, {
       summary:
         vm === undefined
-          ? options.serverOff === true
+          ? options.serverOff !== undefined
             ? "app given up on your server, which gave no answer"
             : "app removed from your server"
           : vm.released
@@ -1716,14 +1716,14 @@ export async function destroyOwnServer(
       phase: "provision",
       target: name,
       detail:
-        vm === undefined && options.serverOff === true
+        vm === undefined && options.serverOff !== undefined
           ? `app given up: nothing on the server was read or changed, ${plural(destroyed.length, "Cloudflare resource")} deleted, ${plural(secretsRemoved.length, "deploy secret")} removed`
           : vm === undefined
             ? `app removed: ${plural(destroyed.length, "Cloudflare resource")} deleted, ${plural(hostSteps.length, "change")} on the server, ${plural(secretsRemoved.length, "deploy secret")} removed${deleteData ? ", app data deleted" : ", app data kept"}; the server itself stays`
             : `app removed: ${plural(hostSteps.length, "change")} on the ${vm.noun}, then ${plural(destroyed.length, "resource")} ${vm.released ? `removed and the ${vm.noun} released, never deleted` : `deleted with the ${vm.noun}`}, ${plural(secretsRemoved.length, "deploy secret")} removed`,
     });
     deps.reporter.success(
-      vm === undefined && options.serverOff === true
+      vm === undefined && options.serverOff !== undefined
         ? `OpsCrew's records of ${name} on your server are removed; nothing on the server was changed.`
         : vm === undefined
           ? `${name} is removed. Your server stays as it is otherwise; opscrew/plan.yaml records when.`
@@ -1825,7 +1825,7 @@ export async function destroyOwnServer(
     ...(shares !== undefined ? { firstApp: shares.app } : {}),
     ...(vm !== undefined ? { vm } : {}),
   });
-  if (vm === undefined && options.serverOff === true) {
+  if (vm === undefined && options.serverOff !== undefined) {
     remaining.unshift(
       `${name} on your server, with its data: the server gave no answer, so OpsCrew removed nothing there. If it comes back, the app there may start by itself. Stop it at once with \`docker compose down\` in ${appDirs(name).app}, before it works beside the app that runs elsewhere now.`,
     );

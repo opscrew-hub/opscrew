@@ -427,7 +427,12 @@ export interface SideTexts {
   /** What must be true before the user types that the app at the old side is off. */
   readonly off: string;
   /** The same of a new side whose server is gone, and how to give up one that isn't. */
-  readonly silent?: { readonly off: string; readonly giveUp: string };
+  readonly silent?: {
+    readonly off: string;
+    readonly giveUp: string;
+    /** At the end of a move, where nothing starts any more: what a "no" leaves. */
+    readonly ends?: string;
+  };
   /** The minutes that the app at the old side has to answer. */
   readonly minutes: number;
   /** Whether the app has a database, as in {@link TurnSides.data}. */
@@ -506,6 +511,8 @@ async function confirmLoss(
       : "";
   const back = lost === "to" || silent !== undefined;
   const [kept, left] = back ? [words, cloud] : [cloud, words];
+  const ends = silent === undefined ? undefined : texts.silent?.ends;
+  const refusal = ends ?? `OpsCrew didn't go on with the app on ${kept}.`;
   const questions = [
     ...(silent === undefined
       ? []
@@ -513,9 +520,12 @@ async function confirmLoss(
           {
             phrase: `${app} is off on ${cloud}`,
             refused: `the app on ${cloud} is off`,
-            title: `Run ${app} on ${words}, without the app on ${cloud}`,
+            title:
+              ends === undefined
+                ? `Run ${app} on ${words}, without the app on ${cloud}`
+                : `End the move of ${app}, without the app on ${cloud}`,
             lines: [
-              `OpsCrew couldn't stop the app on ${cloud}, which gives no answer: ${silent}${lost === "to" ? ` What the app wrote there since its data was last the same on both sides isn't on ${words}.` : ""}`,
+              `OpsCrew couldn't ${ends === undefined ? "stop" : "reach"} the app on ${cloud}, which gives no answer: ${silent}${lost === "to" ? ` What the app wrote there since its data was last the same on both sides isn't on ${words}.` : ""}`,
             ],
             ask: texts.silent?.off ?? "",
             audit: "new app off, confirmed by the user",
@@ -565,7 +575,7 @@ async function confirmLoss(
     const typed = `it asks you to confirm that by typing ${listText(questions.map(({ phrase }) => `"${phrase}"`))}.`;
     throw new OpsCrewError(
       "APPROVAL_REFUSED",
-      `${questions.flatMap(({ lines }) => lines).join(" ")} OpsCrew didn't go on with the app on ${kept}.${still}`,
+      `${questions.flatMap(({ lines }) => lines).join(" ")} ${refusal}${still}`,
       {
         hint: `${
           reached === undefined
@@ -590,7 +600,7 @@ async function confirmLoss(
     if (!approval.approved) {
       throw new OpsCrewError(
         "APPROVAL_REFUSED",
-        `You didn't confirm that ${refused}, so OpsCrew didn't go on with the app on ${kept}.${still}`,
+        `You didn't confirm that ${refused}, so ${refusal}${still}`,
         {
           hint: `${
             reached === undefined
