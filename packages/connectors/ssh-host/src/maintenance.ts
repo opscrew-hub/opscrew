@@ -12,7 +12,7 @@
  * Each step can be cut at any line and run again.
  */
 import type { RemoteExec } from "@opscrew/contracts";
-import { CLOSED_FILE, OpsCrewError, otherHoldTest } from "@opscrew/core";
+import { CLOSED_FILE, finishesAlone, OpsCrewError, otherHoldTest } from "@opscrew/core";
 import { z } from "zod";
 import {
   AppControlRunIdSchema,
@@ -193,7 +193,8 @@ export function renderMaintenanceStep(step: Omit<MaintenanceStep, "serverName" |
           CONTAINER_HELPERS,
           `if [ "$(_list_containers | _sha256_stdin)" != ${expected} ]; then exit 77; fi`,
         ]),
-    ...step.lines,
+    // Whatever a step stopped or started is finished, also when the connection is lost.
+    ...finishesAlone(["set -eu", ...step.lines], { resultsMidway: true, stdin: true }),
     "",
   ].join("\n");
 }

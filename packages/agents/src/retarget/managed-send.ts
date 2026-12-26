@@ -26,17 +26,17 @@ import type { SideDocker } from "./sides/types";
 import { asOpsCrewError } from "./window";
 
 /** The container's folder in memory: where it finds what to send, and a file that isn't in the volume. */
-const MEMORY = "/opscrew";
+export const MEMORY = "/opscrew";
 const PARTS = `${MEMORY}/send.json`;
 const GIVEN = `${MEMORY}/send.dump`;
 /** The registry's sign-in, which is renewed while the container runs. */
 const SIGN_IN = `${MEMORY}/send.token`;
-const MOUNT = "/dump";
+export const MOUNT = "/dump";
 /** The label of the volume's one-off containers, by which its removal finds one that was left. */
-const LABEL = "opscrew.move-dump";
+export const LABEL = "opscrew.move-dump";
 
 /** The folder in memory gets its files only once the container runs: waits up to two minutes. */
-const COMES = `
+export const COMES = `
 const { createReadStream, readFileSync } = require("node:fs");
 const comes = async (path, read) => {
   for (let time = 1; ; time++) {
@@ -240,11 +240,12 @@ export type SentDump =
   | { readonly data: Buffer; readonly goesWith?: string | undefined };
 
 /** Runs `spec`, whose container `started` may give what the cloud's upload needs: never left behind. */
-async function oneOff(
+export async function oneOff(
   client: DockerClient,
   spec: Omit<ContainerSpec, "image">,
   started?: (id: string) => Promise<void>,
   holds = "",
+  where = "on the old server",
 ): Promise<OneOffResult> {
   return runOneOff(client, { image: IMAGES.nodeAlpine.ref, ...spec }, undefined, started).catch(
     (error: unknown) => {
@@ -252,7 +253,7 @@ async function oneOff(
       const short = error.id.slice(0, 12);
       throw new OpsCrewError(
         "COMMAND_FAILED",
-        `${errorMessage(error.cause).replace(/\.?$/, ".")} OpsCrew could not remove its one-off container ${short} on the old server either.${holds}`,
+        `${errorMessage(error.cause).replace(/\.?$/, ".")} OpsCrew could not remove its one-off container ${short} ${where} either.${holds}`,
         {
           hint: `Remove it there with \`docker rm -f ${short}\`, then run the command again.`,
           cause: error,

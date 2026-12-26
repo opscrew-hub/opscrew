@@ -2,10 +2,12 @@
 
 import {
   APP_MARKERS,
+  besideHeldTest,
   CANARY_PROMOTED_FILE,
   CLOSED_FILE,
   closedTest,
   finishesAlone,
+  goesOnAlone,
   HOLD_FILE,
   NOT_DEPLOYED_REASONS,
 } from "@opscrew/core";
@@ -1230,10 +1232,14 @@ export function recordProcesses(services: readonly string[], scaled = false): st
   ];
 }
 
-/** `closed` while `opscrew maintenance on` keeps the app closed, `open` otherwise. */
-function whileClosed(closed: readonly string[], open: readonly string[]): string[] {
+/** `closed` while `opscrew maintenance on` keeps the app closed (`test`), `open` otherwise. */
+function whileClosed(
+  closed: readonly string[],
+  open: readonly string[],
+  test = closedTest(),
+): string[] {
   return [
-    `if ${closedTest()}; then`,
+    `if ${test}; then`,
     ...closed.map((line) => `  ${line}`),
     "else",
     ...open.map((line) => `  ${line}`),
@@ -1303,19 +1309,22 @@ function restoreProcesses(
  * that did not (`$service`, its container `$id`: they say why) and the script exits 1. With
  * `scaled` ({@link idleWorkerFunctions}), a worker the controller stopped gets its container
  * created on `$APP_IMAGE` and not started. With `closes` ({@link canClose}), so do all of them while
- * `opscrew maintenance on` keeps the app closed.
+ * `opscrew maintenance on` keeps the app closed; with `moves` also while a move from a cloud keeps
+ * them stopped until its switch ({@link besideHeldTest}).
  */
 export function startProcesses(
   services: readonly string[],
   failed: readonly string[],
   scaled = false,
   closes = false,
+  moves = false,
 ): string[] {
   if (services.length === 0) return [];
   if (closes) {
     return whileClosed(
       [`docker compose up --no-start --no-deps ${services.join(" ")}`],
       startProcesses(services, failed, scaled),
+      moves ? `${closedTest()} || ${besideHeldTest()}` : closedTest(),
     );
   }
   if (scaled) {
@@ -2119,23 +2128,28 @@ function canaryStartLines(plan: DeployPlan, agent: boolean): string[] {
 export function canaryRollbackCommands(plan: DeployPlan): string[] {
   return [
     ...SCRIPT_ROOTS,
-    "set -eu",
-    `cd ${appFolder(plan)}`,
-    ...startLock(
-      plan,
-      `::error::The start script of this run is still running on the server after ${startLockWaitMinutes(plan)} minutes, so the canary cleanup changed nothing.`,
+    ...finishesAlone(
+      [
+        "set -eu",
+        `cd ${appFolder(plan)}`,
+        ...startLock(
+          plan,
+          `::error::The start script of this run is still running on the server after ${startLockWaitMinutes(plan)} minutes, so the canary cleanup changed nothing.`,
+        ),
+        `if [ -z "\${1:-}" ] || [ "$(cat ${CANARY_RUN_FILE} 2> /dev/null || true)" != "$1" ]; then`,
+        "  echo unchanged",
+        "  exit 0",
+        "fi",
+        ...heldRefusal(plan, {}, "held"),
+        ...canaryCleanup(plan),
+        "if ! canary_cleanup; then",
+        '  echo "left: $_left"',
+        "  exit 0",
+        "fi",
+        "echo cleaned",
+      ],
+      { resultsMidway: true },
     ),
-    `if [ -z "\${1:-}" ] || [ "$(cat ${CANARY_RUN_FILE} 2> /dev/null || true)" != "$1" ]; then`,
-    "  echo unchanged",
-    "  exit 0",
-    "fi",
-    ...heldRefusal(plan, {}, "held"),
-    ...canaryCleanup(plan),
-    "if ! canary_cleanup; then",
-    '  echo "left: $_left"',
-    "  exit 0",
-    "fi",
-    "echo cleaned",
   ];
 }
 
@@ -2147,6 +2161,17 @@ export const HELD_STOP = "::error::OpsCrew changed nothing on the server: ";
 
 /** How the rollback step begins to say that the rollback script found the app held. */
 export const HELD_ROLLBACK = "::error::This run stopped before changing anything: ";
+
+/**
+ * The lines of a start script right before the first thing a cut could leave half done: until here a
+ * lost connection ends the deploy with nothing switched, and from here on the script goes on to its
+ * end ({@link goesOnAlone}), so the app never stays stopped or its requests held (#671).
+ */
+function goesOnFromHere(
+  last = `echo ${shellQuote("The switch begins: from here on it goes on to its end, also when this connection is lost.")}`,
+): string[] {
+  return goesOnAlone(last, ".start.said", 7);
+}
 
 /** What the start script's EXIT trap runs: the registry logout of the app's own Docker settings. */
 const LOGOUT = "docker logout ghcr.io > /dev/null 2>&1";
@@ -3603,7 +3628,14 @@ function databaseStep(plan: DeployPlan, others: boolean, o: ScriptOptions): stri
             'echo "::error::The reason is above."; exit 1',
           ).map((line) => `  ${line}`),
         ]),
-    `  echo ${shellQuote("The rollback changes the database: the app's requests wait, and the app stops until the earlier version starts.")}`,
+    ...(stopsProcessesFirst(plan)
+      ? goesOnFromHere(
+          `echo ${shellQuote("The rollback changes the database: the app's requests wait, and the app stops until the earlier version starts.")}`,
+        )
+      : [
+          `echo ${shellQuote("The rollback changes the database: the app's requests wait, and the app stops until the earlier version starts.")}`,
+        ]
+    ).map((line) => `  ${line}`),
     '  saved=""',
     "  before=\"$(sed -n 's/^APP_IMAGE=//p' .env)\"",
     mark(0),
@@ -3991,6 +4023,8 @@ export function switchCommands(
           "fi",
         ]
       : record),
+    // An app with `app.single` stops its workers first and has its own way back until its switch.
+    ...(single ? [] : goesOnFromHere()),
     ...(data ? databaseStep(plan, others, o) : []),
     ...writeCompanionEnvFilesScript(plan),
     ...takeoverLines(plan),
@@ -4013,6 +4047,7 @@ export function switchCommands(
       ],
       scaled,
       o.preview !== true && canClose(plan),
+      true,
     ),
     ...(single ? [`rm -f ${STOPPED_PROCESSES}`] : []),
     ...activateCreatedSet(plan),
@@ -4935,6 +4970,7 @@ export function copyServerSwitchCommands(plan: DeployPlan, server: string): stri
         ]
       : []),
     ...recordProcesses(workers, scaled),
+    ...goesOnFromHere(),
     ...(isWebCopy
       ? switchCopyApp(
           plan,

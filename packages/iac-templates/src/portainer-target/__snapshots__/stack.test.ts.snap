@@ -1094,7 +1094,7 @@ services:
         take() {
           mkdir -p "$$1" && rm -f "$$1"/mysql.done "$$1"/mysql.failed "$$1"/mysql.skipped || return 1
           t="$$1"/mysql.dump.tmp
-          (umask 077 && export MYSQL_PWD="$$MYSQL_ROOT_PASSWORD" && mysqldump -h mysql -u root --single-transaction --routines --events --triggers --no-tablespaces app > "$$t"); r=$$?
+          (umask 077 && export MYSQL_PWD="$$MYSQL_ROOT_PASSWORD" && { mysql -h mysql -u root -N -B -e "SELECT CONCAT('ALTER DATABASE CHARACTER SET ', DEFAULT_CHARACTER_SET_NAME, ' COLLATE ', DEFAULT_COLLATION_NAME, ';') FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = 'app'" && mysqldump -h mysql -u root --max-allowed-packet=1G --single-transaction --routines --events --triggers --no-tablespaces app; } > "$$t"); r=$$?
           if [ "$$r" = 0 ] && mv "$$t" "$$1"/mysql.dump; then
             touch "$$1"/mysql.done
           else
@@ -1764,7 +1764,7 @@ services:
         take() {
           mkdir -p "$$1" && rm -f "$$1"/mysql.done "$$1"/mysql.failed "$$1"/mysql.skipped || return 1
           t="$$1"/mysql.dump.tmp
-          (umask 077 && export MYSQL_PWD="$$MYSQL_ROOT_PASSWORD" && mysqldump -h mysql -u root --single-transaction --routines --events --triggers --no-tablespaces app > "$$t"); r=$$?
+          (umask 077 && export MYSQL_PWD="$$MYSQL_ROOT_PASSWORD" && { mysql -h mysql -u root -N -B -e "SELECT CONCAT('ALTER DATABASE CHARACTER SET ', DEFAULT_CHARACTER_SET_NAME, ' COLLATE ', DEFAULT_COLLATION_NAME, ';') FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = 'app'" && mysqldump -h mysql -u root --max-allowed-packet=1G --single-transaction --routines --events --triggers --no-tablespaces app; } > "$$t"); r=$$?
           if [ "$$r" = 0 ] && mv "$$t" "$$1"/mysql.dump; then
             touch "$$1"/mysql.done
           else

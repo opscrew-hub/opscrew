@@ -222,10 +222,10 @@ describe("TEMPLATE_REVISIONS", () => {
       "gha-hosting": 2,
       "gha-sftp": 2,
       "gitlab-deploy": 19,
-      "forgejo-gitea-deploy": 25,
+      "forgejo-gitea-deploy": 26,
       "azure-pipelines-deploy": 20,
       "bitbucket-deploy": 19,
-      "deploy-steps": 27,
+      "deploy-steps": 28,
       "check-script": 10,
       "linuxgsm-ports": 3,
     });

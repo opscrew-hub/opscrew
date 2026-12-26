@@ -699,6 +699,7 @@ no_game_processes || fail "Processes of $GAME_USER are still running after stopp
 no_public_port_listeners || fail "A public port ($PUBLIC_PORTS) still has a listener after stopping $UNIT_NAME."
 no_published_public_ports || fail "A Docker container still publishes a public port ($PUBLIC_PORTS)."
 record_state_event hold ok`,
+      { finishes: true },
     ),
     verify: buildScript(
       "game-migrate.hold.verify",
@@ -768,6 +769,7 @@ no_target_containers_exist || fail "Containers for $DOCKER_SERVICES still exist 
 no_public_port_listeners || fail "A public port ($PUBLIC_PORTS) still has a listener after stopping Docker services."
 no_published_public_ports || fail "A Docker container still publishes a public port ($PUBLIC_PORTS)."
 record_state_event hold ok`,
+      { finishes: true },
     ),
     verify: buildScript(
       "game-migrate.hold.verify",
@@ -857,6 +859,7 @@ all_target_containers_running || fail "Cannot settle: Docker destination service
 record_state_event settle started
 rm -f -- "$MARKER_FILE"
 record_state_event settle ok`,
+      { finishes: true },
     ),
     verify: buildScript(
       "game-migrate.settle.verify",
@@ -974,6 +977,7 @@ if agent_unit_installed; then
   fi
 fi
 record_state_event release ok`,
+        { finishes: true },
       ),
       verify: buildScript(
         "game-migrate.release.verify",
@@ -1085,6 +1089,7 @@ fi
 # shellcheck disable=SC2086 # DOCKER_SERVICES is validated by ServiceNameSchema.
 (cd "$APP_DIR" && docker compose -p "$APP" -f "$COMPOSE_FILE" up -d $DOCKER_SERVICES)
 record_state_event release ok`,
+      { finishes: true },
     ),
     verify: buildScript(
       "game-migrate.release.verify",

@@ -1928,6 +1928,45 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
       });
     });
 
+    describe.each(["rolling", "recreate"])("a deploy with %s", (name) => {
+      const deploy = (env: Record<string, string>) => {
+        const p = plans[name] as DeployPlan;
+        uploaded(p);
+        server({ ".env": OLD }, [OLD]);
+        runningProcesses(OLD);
+        mkdirSync(join(work, "routes"), { recursive: true });
+        writeFileSync(join(work, "routes/shop"), "shop-app-90:3000\n");
+        return runLost(shell, switchCommands(p, []).join("\n"), env);
+      };
+
+      it("changes nothing when it is lost before the switch", () => {
+        deploy({ CLOSE_AT: "compose pull" });
+        expect(file("srv/apps/shop/.env")).toBe(`APP_IMAGE=${OLD}`);
+        expect(containers()).toEqual([OLD]);
+        expect(processImages()).toEqual({ worker: OLD, beat: OLD, cron: OLD });
+        expect(existsSync(join(work, "paused/shop"))).toBe(false);
+      });
+
+      it.each([
+        ["while the new web is checked", "kamal-proxy deploy shop"],
+        ["while the new workers start", "worker beat cron"],
+      ])("goes on to its end when it is lost %s", (_when, CLOSE_AT) => {
+        expect(deploy({ CLOSE_AT })).toContain("The switch begins: from here on");
+        expect(file("srv/apps/shop/.env")).toBe(`APP_IMAGE=${NEW}`);
+        expect(containers()).toEqual([NEW]);
+        expect(routed()).toBe(NEW);
+        expect(processImages()).toEqual({ worker: NEW, beat: NEW, cron: NEW });
+        expect(processStatus()).toEqual({ worker: "running", beat: "running", cron: "running" });
+        expect(existsSync(join(work, "paused/shop"))).toBe(false);
+      });
+
+      it("removes the new web when it fails its check after the connection was lost", () => {
+        deploy({ CLOSE_AT: "kamal-proxy deploy shop", UNHEALTHY: NEW });
+        expect(containers()).toEqual(name === "rolling" ? [OLD] : []);
+        expect(existsSync(join(work, "paused/shop"))).toBe(false);
+      });
+    });
+
     it("removes the old web's copy when it fails its check too, and keeps the running one", () => {
       lose(plans.rolling as DeployPlan, { CLOSE_AT: "kamal-proxy deploy shop", UNHEALTHY: OLD });
       expect(containers()).toEqual([NEW]);

@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { finishesAlone } from "./finishes-alone";
+import { finishesAlone, goesOnAlone } from "./finishes-alone";
 
 /** The servers' shells and macOS's `sh`. CI has all of them; elsewhere those there are. */
 const SHELLS = ["dash", "busybox sh", "bash --posix"].filter(
@@ -30,8 +30,14 @@ const BODY = [
   'touch "$WORK/after"',
 ];
 
-function run(shell: string, lines: readonly string[], code: number, lost: boolean) {
+/** Writes the script; the empty text is its stdin. */
+function writeScript(lines: readonly string[]): string {
   writeFileSync(join(work, "script.sh"), `${lines.join("\n")}\n`);
+  return "";
+}
+
+function run(shell: string, lines: readonly string[], code: number, lost: boolean) {
+  writeScript(lines);
   const command = `${shell} script.sh ${code}`;
   const result = spawnSync(
     "bash",
@@ -72,6 +78,46 @@ describe.each(SHELLS)("finishesAlone under %s", (shell) => {
       expect(status).toBe(3);
       expect(stderr).toBe("message\nfrom a command\n");
       expect(stdout).toBe("resultsMidway" in options ? "saved 1\nmore\n" : "");
+    });
+  });
+
+  describe("goesOnAlone", () => {
+    const [mode = "", stop = "", wait = "", ...rest] = BODY;
+    const from = goesOnAlone("echo last", '"$WORK/said"');
+    const lines = [mode, "trap 'touch \"$WORK/trapped\"' EXIT", ...from, stop, wait, ...rest];
+
+    it.each([0, 3])("goes on to its end and exits %d when the connection is lost after it", (code) => {
+      // The reader takes the last line and goes.
+      const result = spawnSync(
+        "bash",
+        [
+          "-c",
+          `mkfifo pipe; (head -n 1 < pipe > /dev/null; touch gone) & LOST=1 ${shell} script.sh ${code} > pipe 2>&1; exit $?`,
+        ],
+        {
+          cwd: work,
+          env: { ...process.env, WORK: work },
+          encoding: "utf8",
+          timeout: 20_000,
+          input: writeScript(lines),
+        },
+      );
+      expect(result.status).toBe(code);
+      expect(there("started")).toBe(true);
+      expect(there("trapped")).toBe(true);
+      expect(there("said.1") || there("said.2")).toBe(false);
+    });
+
+    it("stops before anything when the connection is already lost, with its traps", () => {
+      expect(run(shell, [...lines.slice(0, 2), 'while [ ! -f "$WORK/gone" ]; do sleep 0.1; done', ...lines.slice(2)], 0, true).status).not.toBe(0);
+      expect(there("stopped")).toBe(false);
+    });
+
+    it("prints everything while somebody reads it", () => {
+      const { status, stdout, stderr } = run(shell, lines, 3, false);
+      expect(status).toBe(3);
+      expect(stdout).toBe("last\n");
+      expect(stderr).toBe("message\nfrom a command\n");
     });
   });
 

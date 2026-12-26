@@ -28,6 +28,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { RemoteExec } from "@opscrew/contracts";
 import { afterEach, describe, expect, it } from "vitest";
+import { LOST_OUTPUT } from "./__fixtures__/lost-output";
 import { BASH_AVAILABLE } from "./__fixtures__/shell-harness";
 import { cryptMarkerText } from "./crypt-files";
 import {
@@ -194,6 +195,17 @@ exec '${realCp}' "$@"`,
     return { status: res.status, stdout: res.stdout, stderr: res.stderr };
   };
 
+  /** {@link run} over a connection that is lost before the script writes anything. */
+  const runLost = (script: string, composeYaml: string) => {
+    writeFileSync(join(dir, "move.sh"), rootMoveScript(script, root));
+    const res = spawnSync("sh", ["-c", LOST_OUTPUT, `${root}/move.sh`], {
+      input: cryptMoveInput({ composeYaml, snapshotScript: SCRIPT }),
+      encoding: "utf8",
+      env: { ...process.env, MSYS: "winsymlinks:lnk" },
+    });
+    return res.status;
+  };
+
   return {
     dir,
     root,
@@ -203,6 +215,7 @@ exec '${realCp}' "$@"`,
     calls: () => (read("/calls.log") ?? "").split("\n").filter(Boolean),
     stub,
     run,
+    runLost,
   };
 }
 
@@ -470,6 +483,19 @@ describe.skipIf(!SH_OK)("crypt-move real-shell execution (T8106)", () => {
 
     const res = h.run(renderCryptMoveInScript(plan), NEW_COMPOSE);
     expect(res.status, res.stderr).toBe(0);
+
+    // The same over a connection that is lost: the move goes on to its end (#671).
+    const lost = createMoveHarness();
+    lost.write("/srv/apps/shop/compose.yaml", OLD_COMPOSE);
+    lost.write("/srv/data/shop/db/PG_VERSION", "17\n");
+    lost.write("/srv/data/shop/db/rows.dat", "hello encrypted");
+    lost.write("/srv/data/shop/vol-cache/k.bin", "12345678");
+    expect(lost.runLost(renderCryptMoveInScript(plan), NEW_COMPOSE)).toBe(0);
+    expect(lost.read("/srv/crypt/shop/data/db/rows.dat")).toBe("hello encrypted");
+    expect(lost.read("/srv/apps/shop/compose.yaml")).toBe(NEW_COMPOSE);
+    expect(lost.calls().some((c) => c.startsWith("docker compose") && c.includes(" up "))).toBe(
+      true,
+    );
 
     // Data copied & verified into /srv/crypt/shop, old data removed, compose updated, fstrim ran.
     expect(h.read("/srv/crypt/shop/data/db/rows.dat")).toBe("hello encrypted");
