@@ -9,6 +9,7 @@ import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import type {
   IacEngine,
+  ManagedCloudConnector,
   ManagedCloudLogLine,
   ManagedCloudSecretWrite,
   ManagedCloudSnapshotEntry,
@@ -89,6 +90,46 @@ function azureDbServerName(deps: Pick<PhaseDeps, "env" | "paths">, plan: DeployP
   return `${`opscrew-${plan.app.name}-${environment}`.slice(0, 45)}-${unique}-db`;
 }
 
+/** Notes in the audit log that a command runs OpsCrew's reading script on the app's own server. */
+async function noteServerRead(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  what: string,
+  parts: readonly string[],
+): Promise<string> {
+  const server = `opscrew-${plan.app.name}-${deps.paths.environment}`;
+  await deps.audit.append({
+    kind: "remote-exec",
+    actor: "opscrew",
+    action: `read ${what} through Azure's Run Command (read-only)`,
+    target: server,
+    decision: "allow",
+    detail: parts.join(", "),
+  });
+  return server;
+}
+
+/** The app's status at Azure, for which its own server is asked how its workers and jobs do. */
+async function readAzureStatus(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  target: AzureTarget,
+  connector: ManagedCloudConnector,
+): Promise<ManagedCloudStatusSummary> {
+  const beside = cloudWorkerAndJobNames(plan);
+  const parts = [...(beside.workers ?? []), ...(beside.jobs === undefined ? [] : ["cron"])];
+  if (target.compute === "vm-compose" && parts.length > 0) {
+    await noteServerRead(deps, plan, "how the app's workers and jobs do", parts);
+  }
+  return connector.readStatus({
+    appName: plan.app.name,
+    environment: deps.paths.environment,
+    region: target.region,
+    computeKind: target.compute,
+    ...beside,
+  });
+}
+
 /** The outputs that hold the app's address, in order. */
 const ADDRESS_OUTPUTS = ["app_fqdn"];
 
@@ -100,13 +141,7 @@ export async function runAzureStatus(
   const { plan, target } = await resolvePlanAndTarget(deps, options);
   const plugin = await loadAzurePlugin(deps, options);
   const connector = resolveAzureConnector(plugin, deps, options);
-  const status = await connector.readStatus({
-    appName: plan.app.name,
-    environment: deps.paths.environment,
-    region: target.region,
-    computeKind: target.compute,
-    ...cloudWorkerAndJobNames(plan),
-  });
+  const status = await readAzureStatus(deps, plan, target, connector);
   const address = await readManagedAddress(deps, plan, ADDRESS_OUTPUTS, options.engine);
   const files = await bucketStatusLines(deps, { plan, connector, region: target.region });
   const lines = [
@@ -154,15 +189,8 @@ export async function runAzureLogs(
         { hint: `Its parts there: ${listText(parts)}.` },
       );
     }
-    const server = `opscrew-${plan.app.name}-${environment}`;
-    await deps.audit.append({
-      kind: "remote-exec",
-      actor: "opscrew",
-      action: "read the app's logs through Azure's Run Command (read-only)",
-      target: server,
-      decision: "allow",
-      detail: service ?? parts.join(", "),
-    });
+    const asked = service === undefined ? parts : [service];
+    const server = await noteServerRead(deps, plan, "the app's logs", asked);
     const lines = await connector.readLogs({
       logGroup: server,
       region: target.region,
@@ -233,13 +261,7 @@ export async function runAzureVerify(
     return { ok: false, checks };
   }
 
-  const status = await connector.readStatus({
-    appName: plan.app.name,
-    environment: deps.paths.environment,
-    region: target.region,
-    computeKind: target.compute,
-    ...cloudWorkerAndJobNames(plan),
-  });
+  const status = await readAzureStatus(deps, plan, target, connector);
   checks.push({
     id: "azure-compute",
     ok: status.healthy,

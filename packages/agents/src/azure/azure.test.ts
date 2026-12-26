@@ -1486,7 +1486,7 @@ describe("Azure core phase orchestration (Feature 038 T3806)", () => {
   });
 
   it("runs status, logs, verify, drift, snapshot list/take/drill, rotate, advise, retarget, and typed destroy", async () => {
-    const { deps } = await createTestDeps({ approve: true, confirmText: "shop-api" });
+    const { deps, audit } = await createTestDeps({ approve: true, confirmText: "shop-api" });
     const designed = await runAzureDesign(deps, {
       optionId: "azure-balanced",
       allowWorkspaceFallback: true,
@@ -1577,6 +1577,22 @@ describe("Azure core phase orchestration (Feature 038 T3806)", () => {
       code: "INVALID_INPUT",
       hint: "Its parts there: app.",
     });
+    // What asks it for its workers and jobs leaves an entry of it, as a log query does.
+    const asks = () => audit.entries.filter(({ kind }) => kind === "remote-exec");
+    const before = asks().length;
+    const known = { ...input, connector, engine };
+    await runAzureStatus(deps, known);
+    expect(asks()).toHaveLength(before);
+    const worker = { name: "mailer", command: "node m.js", source: "user" as const };
+    const processes = { ...onServer.processes, workers: [worker] } as DeployPlan["processes"];
+    const beside = { ...known, plan: { ...onServer, processes } };
+    await runAzureStatus(deps, beside);
+    await runAzureVerify(deps, beside);
+    expect(asks().slice(before)).toEqual(
+      ["mailer", "mailer"].map((detail) =>
+        expect.objectContaining({ target: "opscrew-shop-api-prod", decision: "allow", detail }),
+      ),
+    );
 
     const destroyEngine = fakeEngine({ hasDestroy: true, deleteCount: 3 });
     const destroyed = await runAzureDestroy(deps, {
