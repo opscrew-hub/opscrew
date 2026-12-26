@@ -19,10 +19,12 @@ import {
   gitClient,
   githubClientFromToken,
   githubCoordinates,
+  type OtherAppsServices,
   type PhaseDeps,
   type RunGameMigrationOptions,
   type RunGameMigrationResult,
   type RunGameMigrationServices,
+  readOtherAppsForMigration,
   renderGameSettings,
   requireGitRepo,
   runGameMigration,
@@ -32,9 +34,11 @@ import type { RemoteExec } from "@opscrew/contracts";
 import { isPlanHash, isUserFacingError, OpsCrewError } from "@opscrew/core";
 import {
   appBranch,
+  type DeployPlan,
   GAME_CONFIG_FORMATS,
   type GameConfigFormat,
   type GameConfigRoot,
+  gameServerRuntimeOf,
   readArtifact,
 } from "@opscrew/plan-schema";
 import { type Command, Option } from "commander";
@@ -80,6 +84,7 @@ export interface GameMigrateCliServices {
   rootImage?: string;
   hostAddress?: string;
   otherApps?: readonly string[];
+  otherAppsServices?: OtherAppsServices;
   sourceHasScriptConfigDir?: boolean;
   existingCarriedPaths?: ReadonlySet<string>;
   randomBytes?: () => Uint8Array;
@@ -305,12 +310,13 @@ async function executeMigration(
       : {}),
   });
 
-  let appName: string | undefined;
+  let planOnDisk: DeployPlan | undefined;
   try {
-    appName = (await readArtifact("plan", deps.paths.files.plan)).app.name;
+    planOnDisk = await readArtifact("plan", deps.paths.files.plan);
   } catch {
     // Let the migration phase report any missing or invalid plan file.
   }
+  const appName = planOnDisk?.app.name;
 
   const gh = await resolveGitHubWiring(deps, mode, environment, svc);
 
@@ -333,9 +339,26 @@ async function executeMigration(
         },
       );
     }
+    // Issue #632 item 4: read other OpsCrew apps on the server when moving to native LinuxGSM so
+    // `shared-native-destination` catches the case where this app is the first app on a shared server.
+    let otherApps = svc?.otherApps;
+    if (
+      otherApps === undefined &&
+      planOnDisk !== undefined &&
+      gameServerRuntimeOf(planOnDisk) === "linuxgsm" &&
+      (svc?.otherAppsServices !== undefined ||
+        (svc?.runGameMigration === undefined && svc?.services?.host === undefined))
+    ) {
+      otherApps = await readOtherAppsForMigration(deps, planOnDisk, {
+        remote: svc?.remote,
+        rootImage: svc?.rootImage,
+        services: svc?.otherAppsServices,
+      });
+    }
     const runServices: RunGameMigrationServices = {
       ...svc?.services,
       ...(gh.githubApi !== undefined ? { githubApi: gh.githubApi } : {}),
+      ...(svc?.otherAppsServices !== undefined ? { otherApps: svc.otherAppsServices } : {}),
     };
     const runOptions: RunGameMigrationOptions = {
       github: gh.github,
@@ -349,7 +372,7 @@ async function executeMigration(
       ...(svc?.hostAddress !== undefined ? { hostAddress: svc.hostAddress } : {}),
       ...(approveHashes.length > 0 ? { approveHashes } : {}),
       ...(flags.planOnly === true ? { planOnly: true } : {}),
-      ...(svc?.otherApps !== undefined ? { otherApps: svc.otherApps } : {}),
+      ...(otherApps !== undefined ? { otherApps } : {}),
       ...(svc?.sourceHasScriptConfigDir !== undefined
         ? { sourceHasScriptConfigDir: svc.sourceHasScriptConfigDir }
         : {}),

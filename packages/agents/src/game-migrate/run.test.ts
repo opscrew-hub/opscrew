@@ -2463,4 +2463,80 @@ describe("094: a game migration's ports and ufw rules (the core lead's 092 rulin
     expect(h.server.ufwOpen).toEqual(["2001/udp", "17777/udp"]);
     expect(h.server.ufwOwn).toEqual([]);
   });
+
+  it("pre-flight renders destination files BEFORE touching the server so render errors never happen after cutover (issue #632 item 2)", async () => {
+    const h = await createRunHarness({
+      gameId: "armarserver",
+      direction: "docker-to-native",
+    });
+    const planBefore = await readFile(h.deps.paths.files.plan, "utf8");
+    const renderCalls: string[] = [];
+
+    await expect(
+      runGameMigration(
+        h.deps,
+        h.buildOptions({
+          services: {
+            renderDeployFiles: async (plan) => {
+              renderCalls.push(gameServerRuntimeOf(plan));
+              throw new OpsCrewError("INVALID_INPUT", "Simulated destination render failure");
+            },
+          },
+        }),
+      ),
+    ).rejects.toMatchObject({
+      code: "INVALID_INPUT",
+      message: expect.stringContaining("Simulated destination render failure"),
+    });
+
+    expect(renderCalls).toEqual(["linuxgsm"]);
+    expect(h.server.appliedPlans).toEqual([]);
+    expect(h.server.state).toBeUndefined();
+    expect(await readFile(h.deps.paths.files.plan, "utf8")).toBe(planBefore);
+  });
+
+  it("derives a deterministic migration id across --plan-only and first --approve run, and a fresh id for a later move after finish or abort (issue #632 item 5)", async () => {
+    const h = await createRunHarness({
+      gameId: "armarserver",
+      direction: "docker-to-native",
+      interactive: false,
+    });
+    // Omit randomBytes so real deterministic id derivation runs.
+    const optsWithoutRandom = (extra: Partial<RunGameMigrationOptions> = {}) => {
+      const built = h.buildOptions(extra);
+      const { randomBytes: _drop, ...rest } = built;
+      return rest;
+    };
+
+    // 1. Two --plan-only runs before starting yield the exact same migration id and hashes.
+    const previewA = await runGameMigration(h.deps, optsWithoutRandom({ planOnly: true }));
+    const previewB = await runGameMigration(h.deps, optsWithoutRandom({ planOnly: true }));
+    expect(previewA.migrationId).toMatch(/^m-[0-9]{8}-[0-9a-f]{6}$/);
+    expect(previewB.migrationId).toBe(previewA.migrationId);
+    expect(previewB.plans.map((p) => p.hash)).toEqual(previewA.plans.map((p) => p.hash));
+
+    // 2. Non-interactive first run approves using the hashes printed by --plan-only!
+    const approveHashes = previewA.plans.filter((p) => p.hasChanges).map((p) => p.hash);
+    const cutOver = await runGameMigration(h.deps, optsWithoutRandom({ approveHashes }));
+    expect(cutOver.outcome).toBe("cut-over");
+    expect(cutOver.migrationId).toBe(previewA.migrationId);
+
+    // 3. Simulate a subsequent move of the same app with the exact same source & destination plans
+    //    (e.g., after an earlier move was finished or aborted and discarded): must get a NEW id!
+    await writeArtifact("plan", h.deps.paths.files.plan, h.destination);
+    h.server.state = undefined;
+    h.server.sourceRunning = true;
+    h.server.destRunning = false;
+    h.server.destSeeded = false;
+    h.server.nativeInstalled = false;
+    h.server.nativeAgentInstalled = false;
+
+    const previewNextA = await runGameMigration(h.deps, optsWithoutRandom({ planOnly: true }));
+    const previewNextB = await runGameMigration(h.deps, optsWithoutRandom({ planOnly: true }));
+    expect(previewNextA.migrationId).toMatch(/^m-[0-9]{8}-[0-9a-f]{6}$/);
+    expect(previewNextA.migrationId).not.toBe(previewA.migrationId);
+    // And the second move's --plan-only is STILL deterministic until it starts!
+    expect(previewNextB.migrationId).toBe(previewNextA.migrationId);
+    expect(previewNextB.plans.map((p) => p.hash)).toEqual(previewNextA.plans.map((p) => p.hash));
+  });
 });

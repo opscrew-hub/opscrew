@@ -110,6 +110,7 @@ import {
   requireNoBlockers,
   writePlan,
 } from "../shared";
+import type { OtherAppsServices } from "../shares/guard";
 import { deployShell } from "../status/certificates";
 import {
   checkDestinationListeners,
@@ -124,6 +125,8 @@ import {
   toStoredBaseline,
   waitForDestinationCheck,
 } from "./check";
+import { deriveMigrationId, readUsedMigrationIds, recordUsedMigrationId } from "./id";
+import { readOtherAppsForMigration } from "./other-apps";
 import {
   dockerServicesMountingGameData,
   type GameMigrateGitHubReader,
@@ -247,6 +250,7 @@ export interface GameMigrationHostApi {
     serverScript?: string,
     ports?: DesiredLinuxGsmPorts,
   ): Promise<LinuxGsmFacts>;
+  listStates?(remote: RemoteExec, app: string): Promise<readonly GameMigrateState[]>;
   readGameAgentBoundsSha256?(remote: RemoteExec, app: string): Promise<string | undefined>;
   readDeployedImageDigest?(remote: RemoteExec, app: string): Promise<string | undefined>;
   isLockHeld?(remote: RemoteExec, app: string, id: string): Promise<boolean>;
@@ -287,6 +291,7 @@ export interface RunGameMigrationServices {
   readonly rollbackVerifyPollMs?: number | undefined;
   readonly engine?: EngineFactory | undefined;
   readonly remote?: ((host: string) => RemoteExec) | undefined;
+  readonly otherApps?: OtherAppsServices | undefined;
 }
 
 /** Options for {@link runGameMigration}. */
@@ -1678,6 +1683,11 @@ export async function runGameMigration(
   const renderFiles =
     options.services?.renderDeployFiles ??
     ((plan: DeployPlan) => defaultRenderDeployFiles(deps, plan, options.owner, options.repo));
+  let cachedDestinationFiles: readonly RenderedFile[] | undefined;
+  const renderDestinationFiles = async (): Promise<readonly RenderedFile[]> => {
+    cachedDestinationFiles ??= await renderFiles(destination);
+    return cachedDestinationFiles;
+  };
   const gitHub = gitHubOnce(deps, options);
   const proposeFiles = await resolveDeployFileProposer(deps, options, gitHub);
   // The native deploy's pull request. Its agent's step needs RCON's password in GitHub, and
@@ -1687,7 +1697,7 @@ export async function runGameMigration(
     nativeRconVariable(destination) !== undefined &&
     !linuxGsmRconToken(destination);
   const proposeNativeFiles = async (): Promise<DeployFilesProposal> => {
-    const files = await renderFiles(destination);
+    const files = await renderDestinationFiles();
     if (rconSecret) await storeNativeRconPassword(deps, await gitHub(), destination, "provision");
     return proposeFiles({ plan: destination, files, branch });
   };
@@ -1824,6 +1834,7 @@ export async function runGameMigration(
           : {}),
     });
     await host.writeState(remote, app, migrationId, rolledBackState);
+    await recordUsedMigrationId(deps.paths, migrationId);
 
     // Restore working-copy plan back to source runtime (no migration record).
     await writePlan(deps, deps.paths.files.plan, restoreSourcePlan(source, destination));
@@ -2074,10 +2085,22 @@ export async function runGameMigration(
   }
 
   // 4. Static FR-9212 plan checks BEFORE touching GitHub workflow or the server.
+  let resolvedOtherApps = options.otherApps;
+  if (
+    toRuntime === "linuxgsm" &&
+    resolvedOtherApps === undefined &&
+    (options.services?.otherApps !== undefined || options.services?.host === undefined)
+  ) {
+    resolvedOtherApps = await readOtherAppsForMigration(deps, destination, {
+      remote,
+      rootImage: options.rootImage,
+      services: options.services?.otherApps,
+    });
+  }
   const staticRefusals = evaluatePlanRefusals({
     source,
     destination,
-    otherApps: options.otherApps,
+    otherApps: resolvedOtherApps,
     allowRecordedMigration: recorded !== undefined,
   });
   assertNoGameMigrationRefusals(staticRefusals);
@@ -2088,6 +2111,28 @@ export async function runGameMigration(
       `Set \`gameServer.linuxgsm.serverScript\` in opscrew/plan.yaml, then run \`${MIGRATE_COMMAND}\` again.`,
     );
   }
+
+  // 4b. Pre-flight render check: render the destination's deploy files BEFORE touching the server
+  //     so any render error stops with nothing changed instead of failing after cutover (#632).
+  await renderDestinationFiles();
+
+  const resolveNewMigrationId = async (): Promise<string> => {
+    if (recorded !== undefined) return recorded.id;
+    if (options.randomBytes !== undefined) {
+      return generateMigrationId(deps.clock.now(), options.randomBytes);
+    }
+    const usedIds = await readUsedMigrationIds(deps.paths);
+    const priorStates = await host.listStates?.(remote, app).catch(() => undefined);
+    for (const s of priorStates ?? []) {
+      usedIds.add(s.id);
+    }
+    return deriveMigrationId({
+      source,
+      destination,
+      usedIds,
+      now: deps.clock.now(),
+    });
+  };
 
   // 5. Pinned-SHA marker workflow check BEFORE any server mutation (Core Lead ruling).
   const fetchSnapshot = async (): Promise<PinnedBranchSnapshot | undefined> => {
@@ -2134,7 +2179,7 @@ export async function runGameMigration(
   // 6. Native -> Docker FIRST RUN (FR-9240, Accept #1): branch still has native workflow (PR not merged yet).
   const needsPrepareFirstRun = toRuntime === "docker" && markerCheck.mode === "linuxgsm";
   if (needsPrepareFirstRun) {
-    const migrationId = recorded?.id ?? generateMigrationId(deps.clock.now(), options.randomBytes);
+    const migrationId = await resolveNewMigrationId();
     const startedAt = recorded?.startedAt ?? deps.clock.now().toISOString();
 
     const inspectParams = buildGameMigrationStepParams({
@@ -2168,7 +2213,7 @@ export async function runGameMigration(
       destination,
       inspect: inspected,
       baseline: baselineOutcome,
-      otherApps: options.otherApps,
+      otherApps: resolvedOtherApps,
       sourceHasScriptConfigDir: options.sourceHasScriptConfigDir,
       existingCarriedPaths: options.existingCarriedPaths,
       verifyDestinationImage: false,
@@ -2243,7 +2288,8 @@ export async function runGameMigration(
 
     await applyApprovedMigrationPlan(deps, host, remote, prepareEntry);
 
-    // Save `gameServer.migration` record at `step: "started"`.
+    // Save `gameServer.migration` record at `step: "started"` and record the id as used.
+    await recordUsedMigrationId(deps.paths, migrationId);
     const migrationRecord: GameMigration = {
       id: migrationId,
       startedAt,
@@ -2253,7 +2299,7 @@ export async function runGameMigration(
     await writePlan(deps, deps.paths.files.plan, withMigrationRecord(destination, migrationRecord));
 
     // Open PR with the Docker deploy files and stop ("merge it, then run again").
-    const dockerFiles = await renderFiles(destination);
+    const dockerFiles = await renderDestinationFiles();
     const proposal = await proposeFiles({ plan: destination, files: dockerFiles, branch });
     const next =
       proposal.kind === "proposed"
@@ -2283,7 +2329,7 @@ export async function runGameMigration(
   }
 
   // 7. CUTOVER RUN (Docker -> native, OR Native -> Docker after Docker PR merged).
-  const migrationId = recorded?.id ?? generateMigrationId(deps.clock.now(), options.randomBytes);
+  const migrationId = await resolveNewMigrationId();
   const startedAt = recorded?.startedAt ?? deps.clock.now().toISOString();
   const holdAlreadyStarted = hasPhaseStarted(serverState, "hold");
 
@@ -2352,7 +2398,7 @@ export async function runGameMigration(
       destination,
       inspect: inspected,
       baseline: baselineOutcome,
-      otherApps: options.otherApps,
+      otherApps: resolvedOtherApps,
       sourceHasScriptConfigDir: options.sourceHasScriptConfigDir,
       existingCarriedPaths: options.existingCarriedPaths,
       verifyDestinationImage: toRuntime === "docker",
@@ -2390,7 +2436,7 @@ export async function runGameMigration(
       destination,
       inspect: inspected,
       baseline: { ok: true, baseline: savedBaseline },
-      otherApps: options.otherApps,
+      otherApps: resolvedOtherApps,
       verifyDestinationImage: toRuntime === "docker",
       allowRecordedMigration: true,
     }).filter(
@@ -2551,6 +2597,7 @@ export async function runGameMigration(
     from: recorded?.from ?? migrationFromOf(source),
     ...(recorded?.archive !== undefined ? { archive: recorded.archive } : {}),
   };
+  await recordUsedMigrationId(deps.paths, migrationId);
   await writePlan(deps, deps.paths.files.plan, withMigrationRecord(destination, startedRecord));
 
   if (!holdAlreadyStarted) {

@@ -118,6 +118,7 @@ import {
   writePlan,
 } from "../shared";
 import { reasonOf } from "../shared/errors";
+import { provisionedPlanSha256 } from "../shared/provisioned-plan";
 import { deployShell } from "../status/certificates";
 import {
   checkDestinationListeners,
@@ -127,6 +128,7 @@ import {
   resolveMigrationServerAddress,
   toStoredBaseline,
 } from "./check";
+import { recordUsedMigrationId } from "./id";
 import {
   dockerServicesMountingGameData,
   type GameMigrateGitHubReader,
@@ -1906,8 +1908,19 @@ export async function finishGameMigration(
     allowDestroy: true,
   });
 
-  // 10. Remove `gameServer.migration` from `opscrew/plan.yaml` (keeping destination runtime).
-  const finalPlan = stripMigrationRecord(destination);
+  // 10. Remove `gameServer.migration` from `opscrew/plan.yaml` (keeping destination runtime) and
+  //     record `provisionedPlanSha256` / `provisionedBy` for the finished runtime so subsequent
+  //     commands know the deployed runtime is now `toRuntime` without needing `.opscrew` state.
+  await recordUsedMigrationId(deps.paths, recorded.id);
+  const strippedPlan = stripMigrationRecord(destination);
+  const finalPlan = DeployPlanSchema.parse({
+    ...strippedPlan,
+    deployment: {
+      ...strippedPlan.deployment,
+      provisionedPlanSha256: provisionedPlanSha256(strippedPlan, deps.version),
+      provisionedBy: deps.version,
+    },
+  });
   await writePlan(deps, deps.paths.files.plan, finalPlan);
 
   // 11. Publish final files if the deploy branch still needs them (e.g. `plan.yaml` still has `migration`).
@@ -2246,6 +2259,7 @@ export async function abortGameMigration(
     );
 
     // Restore `opscrew/plan.yaml` back to `from`, removing `gameServer.migration`.
+    await recordUsedMigrationId(deps.paths, migrationId);
     const restoredPlan = restoreSourcePlan(source, destination);
     await writePlan(deps, deps.paths.files.plan, restoredPlan);
 
@@ -2534,6 +2548,7 @@ export async function abortGameMigration(
     }),
   );
 
+  await recordUsedMigrationId(deps.paths, migrationId);
   const restoredPlan = restoreSourcePlan(source, destination);
   await writePlan(deps, deps.paths.files.plan, restoredPlan);
 
