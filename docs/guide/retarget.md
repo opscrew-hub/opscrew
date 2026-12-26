@@ -528,6 +528,8 @@ the app keeps queued jobs in it. The app's variables and secrets come along from
   `npx opscrew interview`, and `objectStorage` with where the bucket goes (`garage` keeps it on the
   server). A file over 5 GB, one in the storage classes Glacier Flexible Retrieval and Deep Archive,
   or one with `.` or `..` as a part of its name (`a/../b`) can't be copied;
+- workers or scheduled jobs that Google Cloud or Azure run beside the app (not those on a virtual
+  machine there): OpsCrew can't stop them yet, so both sides could work on the same data;
 - a server's design with more servers, Bunny.net, Gcore or Fastly, Cloudflare Access, a load
   balancer, or Portainer or Beszel at a subdomain: turn those on once the app runs on the server;
 - an environment that takes only promotions, and a computer without the app's values

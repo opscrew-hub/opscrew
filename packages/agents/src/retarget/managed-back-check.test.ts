@@ -99,11 +99,9 @@ describe("what a move from a cloud takes (feature 104)", () => {
     expect(at("aws", "ecs-fargate")).not.toThrow();
     expect(at("aws", "ec2-compose")).not.toThrow();
     expect(at("gcp", "compute-engine")).not.toThrow();
-    // Nothing runs them there.
-    expect(at("gcp", "cloud-run")).not.toThrow();
-    expect(at("azure", "container-apps")).toThrow(
-      "it runs mailer and nightly beside its web process, and OpsCrew can't stop them on Azure yet",
-    );
+    const why = "it runs mailer and nightly beside its web process, and OpsCrew can't stop them on ";
+    expect(at("gcp", "cloud-run")).toThrow(`${why}Google Cloud yet`);
+    expect(at("azure", "container-apps")).toThrow(`${why}Azure yet`);
   });
 
   it.each([
