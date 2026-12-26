@@ -1,6 +1,7 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are bash and GitHub Actions syntax, not JavaScript templates.
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { AGENT_PROXY_SERVICE, AGENT_SERVICE } from "../runtime/agent";
+import { agentSecretOf, agentVariablesOf, connectionLines } from "./agent-hosts";
 import { ACTIVE_WORKERS_DIR, printfFormat, scaledWorkers, secret } from "./shared";
 
 /**
@@ -12,6 +13,39 @@ export const AGENT_TOKEN_SECRET = "OPSCREW_AGENT_TOKEN";
 
 /** The repository variable with the dashboard's URL for the agent, shared by every app. */
 export const AGENT_URL_VARIABLE = "OPSCREW_AGENT_URL";
+
+/** The one variable with the agent's address, a space and its token, where the host needs one. */
+export const AGENT_CONNECTION_VARIABLE = "OPSCREW_AGENT_CONNECTION";
+
+const AGENT_NAMES = {
+  url: AGENT_URL_VARIABLE,
+  token: AGENT_TOKEN_SECRET,
+  connection: AGENT_CONNECTION_VARIABLE,
+} as const;
+
+/** The base name of the secret with the agent's token on `plan`'s Git host. */
+export function agentSecret(plan: Pick<DeployPlan, "cicd">): string {
+  return agentSecretOf(plan, AGENT_NAMES);
+}
+
+/** The variables `plan`'s pipeline reads for the agent ({@link agentVariablesOf}). */
+export function agentVariables(plan: DeployPlan): string[] {
+  return agentVariablesOf(plan, AGENT_NAMES);
+}
+
+/**
+ * Reads the one variable `name` into `$_dashboard_url` and `$_dashboard_token`
+ * ({@link connectionLines}), before anything reaches the server: provision can't read it back, so
+ * its form is checked here. The dashboard's tokens have no spaces.
+ */
+export function agentConnectionLines(name: string): string[] {
+  return connectionLines(name, {
+    into: "_dashboard",
+    tokenPattern: "^[!-~]+$",
+    whose: "OpsCrew's agent's",
+    wide: true,
+  });
+}
 
 /** The agent's env file in the app's folder: its URL and token, owner-only. */
 export const AGENT_ENV_FILE = "agent.env";
@@ -37,8 +71,11 @@ const OUTPUT_BYTES = 262144;
  */
 export const RUN_ID_VARIABLE = "OPSCREW_RUN_ID";
 
-/** The words before `sh` that start a script's shell with {@link RUN_ID_VARIABLE} set. */
-export const WITH_RUN_ID = `env ${RUN_ID_VARIABLE}="$GITHUB_RUN_ID"`;
+/** The words before `sh` that start a script's shell with {@link RUN_ID_VARIABLE} from `variable`. */
+export const withRunId = (variable: string) => `env ${RUN_ID_VARIABLE}="$${variable}"`;
+
+/** {@link withRunId} with the id of a run on GitHub, Forgejo or Gitea. */
+export const WITH_RUN_ID = withRunId("GITHUB_RUN_ID");
 
 /** The run's id in a script started with {@link WITH_RUN_ID}. */
 const RUN_ID = `"$${RUN_ID_VARIABLE}"`;
@@ -89,11 +126,19 @@ export function agentUploadEnv(plan: DeployPlan): string[] {
  *   ({@link RUN_ID_VARIABLE});
  * - with workers that scale in `plan`, the folder the agent mounts their lists from, owned by the
  *   deploy user, whom the controller runs as too.
+ *
+ * `read` is the shell, inside double quotes, that gives each value: by default the step's own, as
+ * GitHub's `env:` names them ({@link agentUploadEnv}).
  */
 export function agentUploadLines(
   dir: string,
   on: (command: string) => string,
   plan?: DeployPlan,
+  read: { url: string; token: string; run: string } = {
+    url: `\${${AGENT_URL_VARIABLE}:-}`,
+    token: `\${${AGENT_TOKEN_SECRET}:-}`,
+    run: "$GITHUB_RUN_ID",
+  },
 ): string[] {
   const lists =
     plan !== undefined && scaledWorkers(plan).length > 0
@@ -103,8 +148,8 @@ export function agentUploadLines(
     '{ { [ ! -e .env ] || sed "/^OPSCREW_DEPLOY_[UG]ID=/d" .env; } && printf "OPSCREW_DEPLOY_UID=%s\\nOPSCREW_DEPLOY_GID=%s\\n" "$(id -u)" "$(id -g)"; } > .env.ids && mv -f .env.ids .env';
   const progress = `printf "%s\\tupload\\trunning\\t%s\\n" "$run" "${NOW}" > ${PROGRESS_FILE}`;
   return [
-    `    printf '${AGENT_URL_VARIABLE}=%s\\n${AGENT_TOKEN_SECRET}=%s\\n' "\${${AGENT_URL_VARIABLE}:-}" "\${${AGENT_TOKEN_SECRET}:-}" | ${on(`umask 077 && cat > ${dir}/${AGENT_ENV_FILE}`)}`,
-    `    printf '%s\\n' "$GITHUB_RUN_ID" | ${on(`cd ${dir} && IFS= read -r run && ${lists}${ids} && ${progress}`)}`,
+    `    printf '${AGENT_URL_VARIABLE}=%s\\n${AGENT_TOKEN_SECRET}=%s\\n' "${read.url}" "${read.token}" | ${on(`umask 077 && cat > ${dir}/${AGENT_ENV_FILE}`)}`,
+    `    printf '%s\\n' "${read.run}" | ${on(`cd ${dir} && IFS= read -r run && ${lists}${ids} && ${progress}`)}`,
   ];
 }
 

@@ -12,6 +12,7 @@ import {
 import { writeCompanionEnvFilesScript } from "../runtime/companions";
 import { linuxGsmProcessCommand, linuxGsmService, nativeRemoteServices } from "../runtime/linuxgsm";
 import { shellQuote } from "../runtime/services";
+import { agentRemoval } from "./agent";
 import { opscrew } from "./shared";
 import { snapshotScript } from "./snapshot-script";
 import { SNAPSHOT_SCRIPT, snapshotParts, snapshotScheduleLines } from "./snapshots";
@@ -39,11 +40,24 @@ function reachLines(plan: DeployPlan): string[] {
 export function linuxGsmCheckScript(
   plan: DeployPlan,
   supporting: boolean,
-  snapshotsUploaded = false,
+  o: {
+    snapshotsUploaded?: boolean;
+    /** OpsCrew's agent for the dashboard: `removed` takes its containers and files away. */
+    serverAgent?: "on" | "removed" | undefined;
+  } = {},
 ): string[] {
-  const upload = supporting && !snapshotsUploaded && snapshotParts(plan, APP_SERVER).length > 0;
+  const upload =
+    supporting && o.snapshotsUploaded !== true && snapshotParts(plan, APP_SERVER).length > 0;
   return [
     "set -eu",
+    ...(o.serverAgent === "removed"
+      ? [
+          `if [ -d ${appDir(plan)} ]; then`,
+          `  cd ${appDir(plan)}`,
+          ...agentRemoval(plan.app.name).map((line) => `  ${line}`),
+          "fi",
+        ]
+      : []),
     ...(supporting
       ? [
           `cd ${appDir(plan)}`,

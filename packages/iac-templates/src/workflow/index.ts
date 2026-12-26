@@ -3028,7 +3028,12 @@ function linuxGsmWorkflow(
     "    set -euo pipefail",
     ...reach.prelude,
     `    ${reach.sh} -s <<'REMOTE'`,
-    ...remote(linuxGsmCheckScript(plan, supporting, true)),
+    ...remote(
+      linuxGsmCheckScript(plan, supporting, {
+        snapshotsUploaded: true,
+        serverAgent: ctx.serverAgent,
+      }),
+    ),
   ];
   const moved = split
     ? moveLongRuns(steps, { folder, job: "deploy", shell: own ? "bash" : undefined })
