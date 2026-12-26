@@ -38,8 +38,7 @@ file and the line, and says where the fact belongs."
 - **FR-11906** A test finds each comparison with a cloud's, a Git host's or an object storage
   provider's id in shared code. Its exceptions are named one by one, each with its reason.
 - **FR-11907** Nothing a user sees or approves changes: plans, hashes, generated files, snapshots,
-  prices and messages stay as they are. The two exceptions `plan.md` names under "Two visible
-  differences" need the lead's yes.
+  prices and messages stay as they are. The exceptions `plan.md` names in decision 6 need the lead's yes.
 - **FR-11908** The guide says what a new cloud, Git host or object storage takes, file by file.
 
 ## Success criteria
@@ -49,7 +48,7 @@ file and the line, and says where the fact belongs."
 - **SC-11902** With a fourth cloud's id added to the union in a scratch copy, the type check names every
   place that needs an entry; the same for a seventh Git host. The list is in the pull request.
 - **SC-11903** `git diff` shows no change in a snapshot, a JSON schema, a plugin manifest or a generated
-  controller bundle, apart from the one named in `plan.md`.
+  controller bundle, apart from those named in `plan.md`.
 
 ## Not in this feature
 

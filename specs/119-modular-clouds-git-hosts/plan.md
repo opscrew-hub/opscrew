@@ -140,8 +140,7 @@ A question that several files ask becomes one member. A cloud that needs neither
   OpsCrew uses, and whether they may hold the encrypted copies (Hetzner and DigitalOcean `true`,
   Contabo `false`). `pnpm gen:providers` writes `OBJECT_STORAGE_PROVIDERS` and
   `BACKUP_STORAGE_PROVIDERS` as constants of their own in `contracts/src/generated/cloud-providers.ts`,
-  left out of `CLOUD_PROVIDER_DECLARATIONS` as `outgoingMail` is: the controllers' bundles contain that list,
-  and a changed bundle would change users' host plans. plan-schema's enums come from them.
+  left out of `CLOUD_PROVIDER_DECLARATIONS` as `outgoingMail` is, so that no other reader of that list changes. plan-schema's enums come from them.
 - **`CloudProviderDefinition.objectStorage`** holds the rest, required exactly when the declaration has the
   block (`registry/src/validate.ts`): `name`, `regionAt(location)`, `regions?` (a closed list, Hetzner's),
   `regionHelp`, `endpoint?(region)`, `signingRegion?` (absent: the bucket's own), `signingNote`,
@@ -208,16 +207,20 @@ way.
   kind that a table would fix cheaply. One duplicate, which engines count as databases
   (`advise/rules/benchmark.ts:15`, `plan.ts:2709`), goes into T11912.
 
-### 6. Two visible differences, for the lead to accept
+### 6. Three differences, for the lead to accept
 
 1. **One enum in `plan.schema.json`:** the bucket providers' order becomes `r2, hetzner,
    digitalocean, contabo, garage` (today `digitalocean` comes before `hetzner` there, and after it in the list for copies, so
    one order can't match both). The values stay the same; no plan or hash changes. An invalid value's
    message lists them in the new order.
-2. **One word:** `snapshot offsite off` says "the Hetzner Console (Object Storage)", every other command "the
+2. **One word in two messages:** `opscrew snapshot offsite` says "the Hetzner Console (Object Storage)", every other command "the
    Hetzner Cloud Console (Object Storage)". The definition's text wins.
+3. **`controllers/src/generated/pool-bundle.ts`** and its hash: it contains the whole definition and
+   `declaration.json` of the providers with servers on demand, Hetzner and DigitalOcean among them. v0.2.17 doesn't have
+   this file, so no installed plan has its hash. **T11910 therefore has to be in 0.2.18:** after that release, the same change
+   would show in the host plan of every app with such a pool. `bundle.ts` stays byte-identical.
 
-Without a yes: the enum keeps a written order that a test compares with the generated ids, and
+Without a yes to the first two: the enum keeps a written order that a test compares with the generated ids, and
 `offsite.ts` keeps its own two texts.
 
 ## What each takes afterwards
@@ -234,7 +237,7 @@ Without a yes: the enum keeps a written order that a test compares with the gene
 
 Two pull requests: wave 1 is large, changes contracts and touches only files that no open branch changes,
 with two exceptions that merge easily: export lines in `iac-templates/src/index.ts` (619) and the generated
-`plan-schema/schemas/plan.schema.json` (541, 632, 634), which `pnpm gen:providers` writes again.
+`plan-schema/schemas/plan.schema.json` (541, 632, 634), which `pnpm gen:providers` writes again, as it does the pool's bundle (657).
 Wave 2 needs the open ones merged. In wave 1 two agents work side by side: **A** takes T11901, then T11903 to
 T11907; **B** takes T11902, T11910, T11908, T11909
 and T11911, in that order. Their files don't overlap.

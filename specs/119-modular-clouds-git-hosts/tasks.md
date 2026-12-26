@@ -117,13 +117,13 @@ T11908, T11909, T11911. T11906 needs T11910, and T11908 needs T11901; nothing el
   - **Owns:** `packages/contracts/src/provider.ts`, `packages/contracts/src/index.ts`, `packages/contracts/src/generated/**`,
     `scripts/gen-providers.ts` and its fixture and tests, `packages/plan-schema/src/components.ts`,
     `packages/plan-schema/schemas/**`, `packages/providers/{hetzner,digitalocean,contabo}/{declaration.json,src/definition.ts}`,
-    `packages/providers/registry/src/**`
+    `packages/providers/registry/src/**`, `packages/controllers/src/generated/pool-bundle.ts`
   - **Reads:** plan decisions 3 and 6; `packages/iac-templates/src/{prices,infra/storage}.ts`; `packages/agents/src/design/storage.ts:125-260`
   - **Depends:** T11902 (both export from contracts)
   - **Accept:** a definition without `objectStorage` whose declaration has the block is refused, and the other way
-    round. Each provider's price for a small, an included and a large use equals today's formula to the cent. The controllers'
-    bundles are byte-identical. The one schema change is the order of the bucket providers, or none without the lead's yes.
-  - **Verify:** `pnpm gen:providers && pnpm turbo run typecheck test --filter=@opscrew/contracts --filter=@opscrew/plan-schema --filter=@opscrew/providers --filter=@opscrew/provider-hetzner --filter=@opscrew/provider-digitalocean --filter=@opscrew/provider-contabo && node scripts/provider-fixture-smoke.mjs`
+    round. Each provider's price for a small, an included and a large use equals today's formula to the cent. `controllers/src/generated/bundle.ts` is
+    byte-identical, and `pool-bundle.ts` differs by these fields alone (decision 6). The one schema change is the order of the bucket providers, or none without the lead's yes.
+  - **Verify:** `pnpm gen:providers && pnpm turbo run typecheck test --filter=@opscrew/contracts --filter=@opscrew/plan-schema --filter=@opscrew/providers --filter=@opscrew/provider-hetzner --filter=@opscrew/provider-digitalocean --filter=@opscrew/provider-contabo --filter=@opscrew/controllers && node scripts/provider-fixture-smoke.mjs`
   - **Effort:** high. **Size:** M.
 - [ ] T11911 (B) Object storage read from there
   - **Owns:** `packages/iac-templates/src/{prices,offsite}.ts`, `packages/iac-templates/src/infra/storage.ts`,
