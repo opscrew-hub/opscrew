@@ -48,6 +48,7 @@ import { placedEngine } from "../shared/managed-place";
 import { databaseAt } from "../snapshot/cloud";
 import { movedDatabase } from "./managed-check";
 import type { CloudDatabase } from "./managed-copy";
+import { TurnSchema } from "./managed-turn";
 import { type MoveBase, type MoveSession, moveOf } from "./session";
 import { mysqlDumpVolume } from "./sides/mysql";
 import { pendingStop } from "./steps";
@@ -157,16 +158,14 @@ const RecordSchema = z.strictObject({
   bound: z.boolean().optional(),
   /** The seconds it took. */
   seconds: z.number().nonnegative().optional(),
-  /** A finished load of MySQL's is there, of which the data task's `look` says nothing. */
-  filled: z.boolean().optional(),
+  /** Which side may run the app, and what the copy is. */
+  turn: TurnSchema.optional(),
   /** The deploy workflow the branch had before, `null` without one. */
   workflow: z.string().nullable().optional(),
   /** The files that the last provision there wrote, as paths in the repository. */
   files: z.array(z.string()).optional(),
   /** The domain's records before the switch. */
   before: z.array(SavedRecord).optional(),
-  /** The user was shown the records to change at their own DNS provider. */
-  asked: z.boolean().optional(),
   /** A `--finish` that was declined later lifted the old server's delete protection. */
   unprotected: z.boolean().optional(),
   /** What OpsCrew stopped of the app there, as it was. */

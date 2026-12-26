@@ -24,7 +24,7 @@ import { changeCheckPause } from "../check/pause";
 import { workflowBranch } from "../environments/branches";
 import { withDeploysPaused } from "../move/deploys";
 import { managedCloudVariables } from "../provision/publish";
-import { approveManagedDns, validationPairs, zoneHolds } from "../shared/managed-dns";
+import { approveManagedDns, validationPairs } from "../shared/managed-dns";
 import { pollUntil } from "../shared/wait";
 import { requireOldSideOpen } from "./closed";
 import { movedDatabase } from "./managed-check";
@@ -40,11 +40,13 @@ import {
 import { awaitApp } from "./managed-probe";
 import {
   bringOldBack,
-  clearCopy,
+  clearLeft,
+  cloudSides,
+  isHalted,
+  notBack,
   resumeCloud,
   startThere,
   stopWorkers,
-  whyOldCantStart,
 } from "./managed-rest";
 import {
   type CloudMove,
@@ -61,7 +63,8 @@ import {
   provisionCloud,
   readMoveRecord,
 } from "./managed-side";
-import { sentAlready, visitorsAt } from "./managed-where";
+import { bringBack, emptyCopy, isWhole } from "./managed-turn";
+import { noteVisitors, sentAlready, visitorsAt } from "./managed-where";
 import { auditMove, auditStep, moveOf, saveMove, waitsOf } from "./session";
 import { moveSide, sideWords } from "./sides";
 import { dumpMysqlDatabase, mysqlDumpVolume, removeMysqlDumpVolume } from "./sides/mysql";
@@ -320,7 +323,7 @@ async function copyDatabase(
     await audited(base, `send ${name}`, cloud, () => uploadToCloud(db, docker, run, dump));
     deps.reporter.step(`Loading the dump into the database on ${cloud}`);
     // Before it begins: a run that is cut here leaves a copy that the next one takes out.
-    await noteMove(move, { filled: true });
+    await cloudSides(move).note({ copy: "loading" });
     await audited(base, `load ${name}`, cloud, () => loadCloud(db, run, dump));
   } finally {
     const clean = await withoutAddresses(base);
@@ -342,14 +345,14 @@ async function trialCopy(move: CloudMove): Promise<void> {
   const bytes = await databaseBytes(move);
   const docker = await old.docker(base);
   try {
-    await clearCopy(move, db, docker);
+    await emptyCopy(cloudSides(move));
     if ((await readMoveRecord(move)).trial === undefined) {
       requireCloudRoom(db, await lookAtCloud(db), bytes, serves(move));
       const from = base.deps.clock.now().getTime();
       await copyDatabase(move, db, docker, MOVE_RUNS.trial, bytes);
       const seconds = Math.max(0, (base.deps.clock.now().getTime() - from) / 1000);
       await noteMove(move, { trial: "loaded", seconds });
-      await clearCopy(move, db, docker);
+      await emptyCopy(cloudSides(move));
     }
   } finally {
     await docker.close();
@@ -464,6 +467,7 @@ export async function deployStep(move: CloudMove): Promise<RetargetResult | unde
   await trialCopy(move);
   // Again before the workflow is there, which a merge runs by itself: nobody else may have started them.
   await stopWorkers(move);
+  await cloudSides(move).note({ to: "may-run" });
   const waits = await publishWorkflow(move);
   if (waits !== undefined) return waits;
   await deployThere(move, serves(move));
@@ -528,10 +532,6 @@ async function recordLines(move: CloudMove): Promise<string[]> {
   ];
 }
 
-/** The way on before the switch when the old side can't start the app. */
-export const goneHint = (side: Pick<CloudSide, "base" | "cloud">): string =>
-  `Bring ${oldWords(side)} back, then run \`${ABORT_COMMAND}\` to undo the move. If it is gone for good, \`${RUN_COMMAND}\` goes on to ${side.cloud}, which has the app's data, and \`${FINISH_COMMAND}\` ends the move there.`;
-
 /**
  * Starts the old app again after `error` and gives the error to throw. Where the visitors are, or may
  * be, at the cloud already, it starts nothing: the move stays where it is.
@@ -545,10 +545,7 @@ async function backToOld(move: CloudMove, error: unknown, what: string): Promise
   const before = `${what}: ${why.replace(/\.$/, "")}. `;
   if (moveOf(base).step === "migrated") {
     const { domain } = move.plan.dns;
-    const started = stopped
-      ? `OpsCrew started and stopped nothing: the app on ${oldWords(move)} stays stopped, and the one on ${cloud} runs with its data.`
-      : `The app runs on both sides.`;
-    const { at, error: look } = await visitorsAt(move);
+    const { at, error: look } = await noteVisitors(move);
     if (at !== "old") {
       const reason =
         look === undefined
@@ -558,6 +555,9 @@ async function backToOld(move: CloudMove, error: unknown, what: string): Promise
         at === "cloud"
           ? `${domain} leads to ${cloud} already.`
           : `It isn't known whether ${domain} leads to ${cloud} now (${reason}).`;
+      const started = stopped
+        ? `OpsCrew started and stopped nothing: the app on ${oldWords(move)} stays stopped, and the one on ${cloud} runs with its data.`
+        : `The app runs on both sides.`;
       const back =
         at === "cloud" || move.plan.dns.provider === "cloudflare"
           ? `\`${ABORT_COMMAND}\` goes back.`
@@ -567,15 +567,7 @@ async function backToOld(move: CloudMove, error: unknown, what: string): Promise
         cause: error,
       });
     }
-    const cant = stopped ? await whyOldCantStart(base) : undefined;
-    if (cant !== undefined) {
-      return new OpsCrewError(cause.code, `${before}${upperFirst(cant)}. ${started}`, {
-        hint: goneHint(move),
-        cause: error,
-      });
-    }
   }
-  // Throws, with `before`, when it didn't work: the old app never starts beside the copy.
   if (stopped) await bringOldBack(move, before);
   return new OpsCrewError(cause.code, `${before}${serves(move)}`, {
     hint: `${cause.hint === undefined ? "" : `${cause.hint} `}\`${RUN_COMMAND}\` tries again, and \`${ABORT_COMMAND}\` undoes the move.`,
@@ -590,10 +582,11 @@ async function copyInWindow(
   docker: SideDocker,
   minutes: number,
 ): Promise<void> {
-  const { base, cloud } = move;
+  const { base } = move;
   const { deps, github, plan, services } = base;
   const old = moveSide(base, "old");
   const words = oldWords(move);
+  const sides = cloudSides(move);
   await withDeploysPaused(deps, github, plan, services, RUN_COMMAND, async () => {
     await requireOldSideOpen(base, "window");
     await requireWholeData(base, old, "copy");
@@ -606,8 +599,6 @@ async function copyInWindow(
         },
       );
     }
-    const oldAppStoppedAt = deps.clock.now().toISOString();
-    await saveMove(base, { ...moveOf(base), oldAppStoppedAt });
     await auditMove(base, {
       kind: "remote-exec",
       action: "maintenance window",
@@ -615,19 +606,53 @@ async function copyInWindow(
       decision: "approved",
       detail: `maintenance window started, about ${minutes} minutes`,
     });
-    deps.reporter.step(`Stopping ${plan.app.name} on ${words}`);
-    await audited(base, "stop app", words, () => old.stopApp(base));
+    await sides.stop("from");
+    await sides.note({ from: "stopped" });
     await copyDatabase(move, db, docker, MOVE_RUNS.window, await databaseBytes(move));
+    await sides.note({ copy: "whole", newest: "same" });
   });
+  await releaseThere(move);
+}
+
+/** The end of the window: the app there takes over its whole copy of the data. */
+async function releaseThere(move: CloudMove): Promise<void> {
+  const { base, cloud } = move;
+  const words = oldWords(move);
+  const sides = cloudSides(move);
+  await sides.note({ to: "may-run" });
   // An earlier window that failed stopped it.
   await startThere(move, "web");
   // With the deploys on again: this one runs the release command on the copied data, then starts the
   // app there on it.
   await deployThere(move, "Nothing was switched.");
+  await sides.note({ copy: "released" });
   await startThere(move, "workers");
   await saveMove(base, { ...moveOf(base), step: "migrated" });
-  deps.reporter.success(`The app runs on ${cloud} with its data. The one on ${words} is stopped.`);
+  base.deps.reporter.success(
+    `The app runs on ${cloud} with its data. The one on ${words} is stopped.`,
+  );
   await auditStep(base, "migrated", `data copied to ${cloud}; the old app stays stopped`);
+}
+
+/**
+ * Goes on with a window that was cut once its copy was whole, where the old side can't run the app any
+ * more: that copy is the app's data now.
+ */
+async function goOnWithCopy(
+  move: CloudMove,
+  options: CloudRunOptions,
+): Promise<RetargetResult | undefined> {
+  const { deps, github, plan, services } = move.base;
+  const approved = await approveRecords(move, []);
+  if ("stop" in approved) return whileOffline(move, approved.stop);
+  try {
+    // The cut window may have left them paused.
+    await withDeploysPaused(deps, github, plan, services, RUN_COMMAND, async () => undefined);
+    await releaseThere(move);
+  } catch (error) {
+    throw await backToOld(move, error, "The maintenance window failed");
+  }
+  return sendVisitors(move, options, approved.write);
 }
 
 /** Step `migrated`: the maintenance window, and the switch right after it. */
@@ -644,10 +669,13 @@ export async function windowStep(
     await auditStep(base, "migrated", "the app has no data to copy");
     return undefined;
   }
+  const sides = cloudSides(move);
+  const turn = await sides.read();
+  if (isWhole(turn) && turn.from === "stopped") return goOnWithCopy(move, options);
   const docker = await moveSide(base, "old").docker(base);
   try {
     // A window that was cut left its copy, which the app there must not work on.
-    await clearCopy(move, db, docker);
+    await emptyCopy(sides);
     requireCloudRoom(db, await lookAtCloud(db), await databaseBytes(move), serves(move));
     const { seconds } = await readMoveRecord(move);
     const minutes =
@@ -724,19 +752,21 @@ export async function switchStep(
     throw await backToOld(move, error, "The switch stopped");
   }
   if ("stop" in approved) {
-    const offline = moveOf(move.base).oldAppStoppedAt !== undefined;
-    return offline
-      ? {
-          ...approved.stop,
-          next: [
-            `Your app is offline until the switch: ${oldWords(move)} has it stopped, and its data is on ${move.cloud}.`,
-            ...approved.stop.next,
-          ],
-        }
-      : approved.stop;
+    return moveOf(move.base).oldAppStoppedAt === undefined
+      ? approved.stop
+      : whileOffline(move, approved.stop);
   }
   return sendVisitors(move, options, approved.write);
 }
+
+/** `waits`, with the old app stopped and its data at the cloud. */
+const whileOffline = (move: CloudMove, waits: RetargetResult): RetargetResult => ({
+  ...waits,
+  next: [
+    `Your app is offline until the switch: ${oldWords(move)} has it stopped, and its data is on ${move.cloud}.`,
+    ...waits.next,
+  ],
+});
 
 /** The user's own change of the record: asked in a terminal, `--dns-switched` in a script. */
 async function switchedByHand(
@@ -747,7 +777,7 @@ async function switchedByHand(
   const { deps } = base;
   const lines = await recordLines(move);
   // From here on the domain may lead to the cloud without a word to OpsCrew.
-  if (plan.dns.domain !== undefined) await noteMove(move, { asked: true });
+  await cloudSides(move).note({ visitors: "unsure", newest: "to" });
   const offline =
     moveOf(base).oldAppStoppedAt === undefined
       ? []
@@ -818,6 +848,7 @@ async function sendVisitors(
     await requireOldSideOpen(base, "switch");
     if (write !== undefined) {
       await noteRecordsBefore(move);
+      await cloudSides(move).note({ visitors: "unsure", newest: "to" });
       await write();
     }
   } catch (error) {
@@ -834,6 +865,7 @@ async function sendVisitors(
     const waits = await switchedByHand(move, options);
     if (waits !== undefined) return waits;
   }
+  await cloudSides(move).note({ visitors: "to", newest: "to" });
   await saveMove(base, { ...moveOf(base), step: "switched" });
   await auditStep(base, "switched", `traffic goes to ${cloud}`);
   return undefined;
@@ -955,13 +987,12 @@ export async function requireServed(move: CloudMove): Promise<OrStop<string>> {
       `Look at the app's logs on ${cloud}.`,
     );
   }
-  if (moveOf(base).oldAppStoppedAt === undefined) {
+  const sides = cloudSides(move);
+  if ((await sides.read()).from === "may-run") {
     const words = oldWords(move);
-    deps.reporter.step(`Stopping the app on ${words}`);
     try {
-      await audited(base, "stop app", words, () => moveSide(base, "old").stopApp(base));
-      const oldAppStoppedAt = deps.clock.now().toISOString();
-      await saveMove(base, { ...moveOf(base), oldAppStoppedAt });
+      await sides.stop("from");
+      await sides.note({ from: "stopped" });
     } catch (error) {
       const clean = await withoutAddresses(base);
       const reason = deps.redactor.redact(clean(errorText(error)));
@@ -996,18 +1027,32 @@ export async function settle(move: CloudMove): Promise<RetargetResult> {
 }
 
 /**
- * Before a run goes on: a window that was cut left the old app stopped, so it starts again first.
- * The copy in the cloud's database goes when the window begins again, or with the new side.
+ * Before a run goes on: one app runs again. A window that was cut left the old one stopped, so it
+ * starts first. Where it can't, and the copy is whole, the move goes on to the cloud with that. After
+ * the window it is the app there that a way back which was cut left stopped.
  */
 export async function clearInterrupted(side: CloudSide): Promise<void> {
-  const { base } = side;
+  const { base, cloud } = side;
   const { oldAppStoppedAt, step } = moveOf(base);
-  if (oldAppStoppedAt === undefined || !stepBefore(step, "migrated")) return;
+  if (!stepBefore(step, "migrated")) return resumeCloud(side);
+  if (oldAppStoppedAt !== undefined) {
+    base.deps.reporter.warn(
+      `An earlier run stopped in the maintenance window. OpsCrew starts the app on ${oldWords(side)} again first; the window is repeated with a fresh copy.`,
+    );
+    // An old app that runs again may have died since, with a whole copy left.
+  } else if (!isWhole(await cloudSides(side).read())) return;
+  const halted = await isHalted(side);
+  const brought = await bringBack(cloudSides(side));
+  if (brought.at === "from") {
+    await clearLeft(side);
+    await removeLeftoverDumps(base, ["old"]);
+    return;
+  }
+  const why = await notBack(side, brought, { halted });
+  if (brought.at === "nowhere") throw why;
   base.deps.reporter.warn(
-    `An earlier run stopped in the maintenance window. OpsCrew starts the app on ${oldWords(side)} again first; the window is repeated with a fresh copy.`,
+    `${why.message} The move goes on to ${cloud} with the copy it has, which is whole.`,
   );
-  await bringOldBack(side);
-  await removeLeftoverDumps(base, ["old"]);
 }
 
 /**
@@ -1017,8 +1062,8 @@ export async function clearInterrupted(side: CloudSide): Promise<void> {
 export async function requireNobodyThere(side: CloudSide): Promise<void> {
   const { base, cloud } = side;
   if (!stepBefore(moveOf(base).step, "migrated")) return;
-  const { asked, stopped } = await readMoveRecord(side);
-  if (asked !== true || stopped?.web !== undefined) return;
+  const { to, visitors } = await cloudSides(side).read();
+  if (visitors === "from" || to === "stopped") return;
   if ((await visitorsAt(side)).at !== "cloud") return;
   const { domain } = side.plan.dns;
   throw new OpsCrewError(

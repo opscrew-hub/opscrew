@@ -309,7 +309,7 @@ describe.skipIf(!findExecutable("git"))("the way back of a move to a cloud (feat
     crashOn(h, "load db");
     expect((await caught(run(h))).message).toContain("still serves");
     expect([old(h).app, h.runs.web, h.data.app]).toEqual([true, 1, "empty"]);
-    expect(everythingPrinted(h)).toContain("so it took the copied data out of its database there");
+    expect(everythingPrinted(h)).toContain("Taking the copied data out of the database on AWS");
     expect(h.clashes).toEqual([]);
 
     h.fail.job = (job) => (job === "undo" ? "server" : undefined);
@@ -507,6 +507,7 @@ describe.skipIf(!findExecutable("git"))("a way back that can't be walked (featur
     h.runs.web = 1;
     const file = join(h.paths.stateDir, "moving", "move.json");
     const { stopped: _stopped, ...record } = JSON.parse(await readFile(file, "utf8"));
+    record.turn.to = "may-run";
     await writeFile(file, JSON.stringify(record));
     h.byHand.moved = true;
     const error = await caught(run(h));
@@ -626,6 +627,150 @@ describe.skipIf(!findExecutable("git"))("a way back that can't be walked (featur
     expect(await run(h)).toMatchObject({ step: "switched", done: true });
     expect([old(h).app, h.runs.web, h.data.app]).toEqual([false, 1, DATA]);
     expect(h.clashes).toEqual([]);
+  });
+
+  /** The old server is gone for good, right after the app was started there again. */
+  const dies = (h: CloudHarness) => {
+    old(h).app = false;
+    h.hosts.breakDocker(SERVER_IPV4, `ssh: connect to host ${SERVER_IPV4}: timed out`);
+    h.hosts.fail = () => new Error("timed out");
+  };
+  /** The answer of the old app's next start is lost: `then` happens instead. */
+  const loseStart = (h: CloudHarness, then: () => void) => {
+    const { run: usual } = h.hosts;
+    let armed = true;
+    h.hosts.run = async (ip, command) => {
+      const result = await usual(ip, command);
+      if (armed && old(h).app && command.includes("docker compose up -d")) {
+        armed = false;
+        then();
+        throw new Error("connection reset");
+      }
+      return result;
+    };
+  };
+  const OFF = "Run shop on AWS";
+
+  it("keeps the data of a cloud that it can't stop, when the old app doesn't start", async () => {
+    const h = await switched();
+    broken(h);
+    h.fail.stop = true;
+    const error = await caught(abort(h));
+    expect(error.message).toContain("couldn't stop the app on AWS");
+    expect(error.message).toContain("The app runs on AWS again, with its data");
+    expect(error.hint).toContain("Check your sign-in to AWS");
+    expect([old(h).app, h.runs.web, h.data.app]).toEqual([false, 1, DATA]);
+    Object.assign(h.fail, { stop: false });
+    h.hosts.fail = undefined;
+    expect(await abort(h)).toMatchObject({ step: "aborted", done: true });
+    backAtOld(h, "");
+    expect(h.clashes).toEqual([]);
+  });
+
+  it.each([true, false])(
+    "never runs both after a start whose answer was lost (the server back: %s)",
+    async (back) => {
+      const h = await switched();
+      loseStart(h, () => {
+        if (!back) dies(h);
+      });
+      if (!back) refuse(h, OFF);
+      const error = await caught(abort(h));
+      if (!back) {
+        // Only the user can know that the server is off.
+        expect(error.message).toContain("You didn't confirm that the app on");
+        expect(h.runs.web).toBe(0);
+        h.handler.answer = true;
+        expect((await caught(abort(h))).message).toContain("The app runs on AWS again");
+        const asked = h.handler.requests.findLast(({ title }) => title.startsWith(OFF));
+        expect(asked).toMatchObject({ confirmPhrase: "shop is off" });
+        expect([h.runs.web, h.data.app]).toEqual([1, DATA]);
+        expect(await finish(h)).toMatchObject({ step: "finished", done: true });
+      }
+      expect([old(h).app, h.runs.web].filter(Boolean)).toHaveLength(1);
+      expect(h.clashes).toEqual([]);
+    },
+  );
+
+  /** A window whose run died once the copy was loaded, with the old server gone since. */
+  const cutWithCopy = async () => {
+    const h = await cloudHarness();
+    await run(h, { to: "aws" });
+    await h.merge();
+    Object.assign(h.kill, { on: "runDataTask load", after: true });
+    await run(h).catch(() => undefined);
+    Object.assign(h.kill, { on: undefined, after: false, dead: false });
+    expect([old(h).app, h.data.app]).toEqual([false, DATA]);
+    return h;
+  };
+
+  it("goes on with a whole copy when the old server is gone for good", async () => {
+    const h = await cutWithCopy();
+    dies(h);
+    const error = await caught(abort(h));
+    expect(error.message).toContain("AWS has a whole copy of its data");
+    expect(error.hint).toContain("`opscrew retarget` goes on to AWS");
+    expect(h.data.app).toBe(DATA);
+    expect(await run(h)).toMatchObject({ step: "switched", done: true });
+    expect([h.runs.web, h.data.app]).toEqual([1, DATA]);
+    expect(h.app.saw.at(-1)).toBe(DATA);
+    expect(await finish(h)).toMatchObject({ step: "finished", done: true });
+  });
+
+  it("goes on with it too when the old app no longer starts", async () => {
+    const h = await cutWithCopy();
+    broken(h);
+    const usual = refuse(h, OFF);
+    // It may have served since: the user says that this may go.
+    const error = await caught(run(h));
+    expect(error.message).toContain("could not start the app on");
+    expect([h.data.app, h.runs.web]).toEqual([DATA, 0]);
+    usual();
+    expect(await run(h)).toMatchObject({ step: "switched", done: true });
+    expect([old(h).app, h.runs.web, h.data.app]).toEqual([false, 1, DATA]);
+    expect(h.clashes).toEqual([]);
+  });
+
+  it("starts the cloud's app when the old server dies while the domain leads back", async () => {
+    const h = await cloudHarness({ dns: "other" });
+    h.byHand.proved = true;
+    await run(h, { to: "aws" });
+    await h.merge();
+    h.byHand.moved = true;
+    expect(await run(h)).toMatchObject({ step: "switched", done: true });
+    const waits = await abort(h);
+    expect(waits.next.join("\n")).toContain("Don't push to main until this is done");
+    expect([old(h).app, h.runs.web, h.data.app]).toEqual([true, 0, DATA]);
+    dies(h);
+    const usual = refuse(h, OFF);
+    const error = await caught(abort(h));
+    expect(error.message).toContain("You didn't confirm that the app on");
+    expect(error.hint).toContain("`opscrew retarget --abort`");
+    expect(h.runs.web).toBe(0);
+    usual();
+    expect((await caught(abort(h))).message).toContain("The app runs on AWS again");
+    const asked = h.handler.requests.findLast(({ title }) => title.startsWith(OFF));
+    expect(asked?.details).toContain("is lost when you go on");
+    expect([h.runs.web, h.data.app]).toEqual([1, DATA]);
+    // The domain is the user's to send there again, or never left.
+    expect(await run(h)).toMatchObject({ step: "switched", done: true });
+    expect(await finish(h)).toMatchObject({ step: "finished", done: true });
+  });
+
+  it("stops a script with that question", async () => {
+    const h = await cutAbort();
+    const file = join(h.paths.stateDir, "moving", "move.json");
+    const record = JSON.parse(await readFile(file, "utf8"));
+    expect(record.turn).toMatchObject({ to: "may-run", copy: "released" });
+    record.turn.from = "may-run";
+    await writeFile(file, JSON.stringify(record));
+    dies(h);
+    h.deps.interactive = false;
+    const error = await caught(abort(h));
+    expect(error.message).toContain("OpsCrew can't check that the app on");
+    expect(error.message).not.toContain("runs on AWS");
+    expect(error.hint).toContain('typing "shop is off"');
+    expect(h.runs.web).toBe(0);
   });
 
   it("says how the old server's delete protection comes back", async () => {

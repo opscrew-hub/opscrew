@@ -141,6 +141,7 @@ const APPROVALS: Record<string, Partial<Record<Shown, number>>> = {
   "retarget/lost-restore.ts": { elsewhere: 1 },
   "retarget/lost.ts": { elsewhere: 2 },
   "retarget/managed-end.ts": { elsewhere: 3 },
+  "retarget/managed-rest.ts": { elsewhere: 1 },
   "retarget/managed-side.ts": { elsewhere: 1 },
   "retarget/managed-switch.ts": { elsewhere: 2 },
   "retarget/network.ts": { elsewhere: 1 },
