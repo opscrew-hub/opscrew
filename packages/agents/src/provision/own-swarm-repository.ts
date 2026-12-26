@@ -2,8 +2,14 @@ import type { GitClient } from "@opscrew/connector-github";
 import { ownSwarmImageTag } from "@opscrew/iac-templates";
 import type { DeployPlan, Requirements } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
-import { ghcrReadCredential } from "../localhost/image";
-import { imageReference } from "../promote/image";
+import { commandFlags } from "../environments/choice";
+import {
+  appImageOf,
+  checkProvenance,
+  type ImageBuild,
+  imageFactsOf,
+  imageReference,
+} from "../promote/image";
 import { ghcrPackage } from "../shared";
 import type { AppEnvironment } from "../shared/app-env";
 import { approveAndWriteRenderedFiles } from "../shared/files";
@@ -25,21 +31,29 @@ export const OWN_SWARM_SECRETS_RECORD = "own-swarm";
 export interface OwnSwarmRepository {
   /** The newest image the workflow built (`ghcr.io/…@sha256:…`); `undefined` before its first build. */
   image: string | undefined;
+  /** The run that built `image`, as its provenance and GitHub's record of the run name it. */
+  build: ImageBuild | undefined;
   /** Whether the repository is private, so its image is too unless the user made it public. */
   private: boolean;
   /** Writes the workflow into this clone after its `repo-write` approval. */
   write(): Promise<void>;
   /**
    * Stores the build's values in GitHub Actions when the plan has any, then commits the files,
-   * pushes them and opens the pull request, each after its own approval.
+   * pushes them and opens the pull request, each after its own approval. `recorded` is the plan as
+   * this run leaves it in `opscrew/plan.yaml`. `storedNow`: this run stored the build's values.
    */
-  publish(environment: AppEnvironment): Promise<PublishResult>;
+  publish(
+    environment: AppEnvironment,
+    recorded: DeployPlan,
+  ): Promise<PublishResult & { storedNow: boolean }>;
 }
 
 /**
- * {@link OwnSwarmRepository} of `plan` on GitHub. It reads only: the repository, the image's tag
- * and, unless `options.planOnly`, the branch the files go on, which it checks before anything
+ * {@link OwnSwarmRepository} of `plan` on GitHub. It reads only: the repository, the image's tag,
+ * where that image was built (the check `opscrew promote` makes, {@link checkProvenance}) and, unless `options.planOnly`, the branch the files go on, which it checks before anything
  * changes. The workflow gets no login to the Swarm: the build's values are the only secrets it reads.
+ * @throws OpsCrewError `PHASE_PRECONDITION` when the deploy workflow didn't build the tagged image
+ * from the environment's branch.
  */
 export async function ownSwarmRepository(
   deps: PhaseDeps,
@@ -54,12 +68,33 @@ export async function ownSwarmRepository(
   const { plan, git, options, phase } = input;
   const github = await setupGitHub(deps, git, options.services ?? {});
   const { owner, repo } = github;
+  const image = appImageOf(deps, plan, github);
+  const environment = plan.environment?.name ?? "prod";
   const digest = await github.api.taggedDigest(
     owner,
     ghcrPackage(repo, plan.app.key),
-    ownSwarmImageTag(plan.environment?.name ?? "prod"),
-    ghcrReadCredential(deps, owner),
+    ownSwarmImageTag(environment),
+    image.credential,
   );
+  let build: ImageBuild | undefined;
+  if (digest !== undefined) {
+    const { branch } = plan.cicd;
+    const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
+    const facts = await imageFactsOf(image, digest);
+    build = await checkProvenance(
+      image,
+      digest,
+      facts?.provenance,
+      branch,
+      [environment],
+      undefined,
+      {
+        unchanged: "Nothing on your Docker Swarm was changed.",
+        hint: `OpsCrew deploys only an image that ${owner}/${repo}'s deploy workflow built from ${branch}. Run the deploy workflow on ${branch} in GitHub Actions: it builds one. When it has finished, run \`opscrew provision${flags}\` again.`,
+        takes: "runs",
+      },
+    );
+  }
   const push = options.push !== false;
   const branch = await deployBranchFor(deps, {
     git,
@@ -72,8 +107,8 @@ export async function ownSwarmRepository(
   let dependabot: DependabotStep | undefined;
   let paths: string[] = [];
   return {
-    image:
-      digest === undefined ? undefined : imageReference({ owner, repo, key: plan.app.key }, digest),
+    image: digest === undefined ? undefined : imageReference(image, digest),
+    build,
     private: (await github.api.getRepo(owner, repo)).private,
     async write() {
       dependabot = await deploySetupDependabot(deps, plan, { writes: true });
@@ -93,12 +128,13 @@ export async function ownSwarmRepository(
       paths = files.map(({ path }) => path);
       await approveAndWriteRenderedFiles(deps, deps.paths.root, files);
     },
-    async publish(environment) {
+    async publish(environment, recorded) {
       const where = { host: OWN_SWARM_SECRETS_RECORD, owner, repo };
       const has = Object.keys(environment.values.build).length > 0;
       const stored = await deploySecretsStoredFor(deps, plan, where);
       // Also without build values, once some were stored: the build would go on with those.
-      if (options.secrets !== false && (has || stored)) {
+      const storedNow = options.secrets !== false && (has || stored);
+      if (storedNow) {
         await setDeploySecrets(
           deps,
           github,
@@ -123,7 +159,7 @@ export async function ownSwarmRepository(
       const { published } = await publishDeployment(deps, {
         git,
         github,
-        plan,
+        plan: recorded,
         files: paths,
         push,
         secretsStored,
@@ -132,7 +168,7 @@ export async function ownSwarmRepository(
         dependabot,
         ...(options.recovery !== undefined ? { recovery: options.recovery } : {}),
       });
-      return published;
+      return { ...published, storedNow };
     },
   };
 }

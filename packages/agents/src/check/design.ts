@@ -98,7 +98,8 @@ function noDiskReason(plan: DeployPlan): string | undefined {
  * 750 minutes a month on GitHub Free (or an unknown plan) and when the repository's issues are off.
  * With the Cloudflare uptime Worker: no Actions minutes, its 40-hostname cap, and what the servers
  * check and report, or leave to the Actions check (`reportDesignLines`). For a repository that isn't
- * on GitHub, only the warning that the Actions check doesn't run there ({@link checkLeftOut}).
+ * on GitHub, or an app on the user's own Docker Swarm, only the warning that no check runs
+ * ({@link checkLeftOut}).
  */
 export function checkDesignText(
   plan: DeployPlan,
@@ -121,6 +122,8 @@ export function checkDesignText(
       warnings: [],
     };
   }
+  const leftOut = checkLeftOut(plan);
+  if (leftOut !== undefined) return { lines: [], warnings: [leftOut] };
   if (usesUptimeWorker(plan)) {
     const webhook = settings?.webhook === undefined ? "" : ` ${WEBHOOK_NAMES[settings.webhook]}`;
     return {
@@ -131,8 +134,6 @@ export function checkDesignText(
       warnings: [],
     };
   }
-  const leftOut = checkLeftOut(plan);
-  if (leftOut !== undefined) return { lines: [], warnings: [leftOut] };
   const isPublic = repository.public === true;
   const interval = checkInterval(settings, isPublic);
   const noDisk = noDiskReason(plan);

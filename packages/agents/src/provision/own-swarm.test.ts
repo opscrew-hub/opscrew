@@ -7,9 +7,14 @@ import type {
   CommandResult,
   RemoteExec,
 } from "@opscrew/contracts";
-import { type OpsCrewError, Redactor, resolveProjectPaths } from "@opscrew/core";
+import { type OpsCrewError, ProjectStateStore, Redactor, resolveProjectPaths } from "@opscrew/core";
 import { serviceSpec } from "@opscrew/iac-templates";
-import { type DeployPlan, DeployPlanSchema, parseArtifact } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  DeployPlanSchema,
+  parseArtifact,
+  writeArtifact,
+} from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
 import type { PhaseDeps } from "../context";
 import { requireDataEncryptionSupported } from "../design/data-encryption";
@@ -41,11 +46,18 @@ function fakeRepository(changes: Partial<OwnSwarmRepository> = {}) {
   const calls: string[] = [];
   const repository: OwnSwarmRepository = {
     image: IMAGE,
+    build: undefined,
     private: false,
     write: async () => void calls.push("write"),
     publish: async () => {
       calls.push("publish");
-      return { branch: "opscrew/deploy-setup", base: "main", published: true, pushed: true };
+      return {
+        branch: "opscrew/deploy-setup",
+        base: "main",
+        published: true,
+        pushed: true,
+        storedNow: false,
+      };
     },
     ...changes,
   };
@@ -131,11 +143,13 @@ async function makeDeps(dir: string, approve = true): Promise<PhaseDeps> {
     hostKey: HOST_KEY_FP,
     swarm: true,
   });
+  await writeArtifact("plan", paths.files.plan, await makeOwnSwarmPlan());
+  const clock = { now: () => new Date("2026-12-14T00:00:00Z") };
   return {
     paths,
     redactor,
     audit,
-    clock: { now: () => new Date("2026-12-14T00:00:00Z") },
+    clock,
     interactive: true,
     approvals: {
       async request(req: ApprovalRequest): Promise<ApprovalRecord> {
@@ -160,7 +174,7 @@ async function makeDeps(dir: string, approve = true): Promise<PhaseDeps> {
     },
     env: {},
     fetch: globalThis.fetch,
-    state: {} as PhaseDeps["state"],
+    state: new ProjectStateStore(paths.files.state, clock),
     costs: {} as PhaseDeps["costs"],
     version: "0.2.15",
     runner: {
@@ -612,7 +626,14 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
     expect(refused.hint).toContain("docker login ghcr.io");
     expect(denied.steps).toEqual([]);
     const missing = await run("missing");
-    expect((await stopped(missing.deps, missing.work)).message).toContain(IMAGE);
+    const gone = await stopped(missing.deps, missing.work);
+    expect(gone.message).toContain(IMAGE);
+    // A login without access to the package gets the same answer as a deleted image.
+    expect(gone.message).toContain("has no access to it, or the image was deleted");
+    expect(gone.hint?.indexOf("docker login ghcr.io")).toBeGreaterThan(-1);
+    expect(gone.hint?.indexOf("docker login ghcr.io")).toBeLessThan(
+      gone.hint?.indexOf("run the deploy workflow again") ?? -1,
+    );
     // A manager that can't ask is only a warning.
     const unknown = await run("unknown");
     expect(await unknown.work()).toMatchObject({ stackApplied: true });
@@ -623,14 +644,16 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
     const setup = { branch: "opscrew/deploy-setup", base: "main", published: true };
     const url = "https://github.com/acme/shop/pull/1";
     const rerun = "opscrew provision --env prod";
-    const first = ownSwarmNextVersion({ ...setup, prUrl: url }, rerun, true);
+    const first = ownSwarmNextVersion({ ...setup, prUrl: url }, rerun, "first");
     expect(first).toContain(`Merge ${url}, wait until the workflow has built the image`);
     expect(first).toContain("`opscrew provision --env prod`");
-    expect(ownSwarmNextVersion(setup, rerun, true)).toContain("Merge opscrew/deploy-setup");
-    expect(ownSwarmNextVersion({ ...setup, published: false }, rerun, true)).toContain(
+    expect(ownSwarmNextVersion(setup, rerun, "first")).toContain("Merge opscrew/deploy-setup");
+    expect(ownSwarmNextVersion({ ...setup, published: false }, rerun, "first")).toContain(
       "Start the deploy workflow in GitHub Actions",
     );
-    expect(ownSwarmNextVersion(setup, rerun, false)).toContain("GitHub has no login to your Swarm");
+    expect(ownSwarmNextVersion(setup, rerun, "deployed")).toContain(
+      "GitHub has no login to your Swarm",
+    );
   });
 
   it("says that a plan for a stack that runs deploys it again, only then", async () => {

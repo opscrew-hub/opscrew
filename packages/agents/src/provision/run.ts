@@ -933,6 +933,8 @@ async function provisionFlow(
   // deploys it over SSH.
   if (isOwnSwarmPlan(plan)) {
     await requireDockerfile(deps, git, plan);
+    const noCheck = checkLeftOut(plan);
+    if (noCheck !== undefined) deps.reporter.warn(noCheck);
     const input = { plan, git, options, phase, requirements };
     return provisionOwnSwarm(
       deps,

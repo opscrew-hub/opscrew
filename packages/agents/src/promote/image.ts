@@ -340,7 +340,8 @@ export function checkPlatform(
  * of the commit ({@link environmentTag}), and the one that built the image may be the source's
  * own source, so the tag is looked up in the forms of the app's `environments`, in their order:
  * in `tagged` (tag → digest, as `describeTags` read them with one pull token) when given, else in
- * GHCR. A builder id that is no run URL is never printed.
+ * GHCR. A builder id that is no run URL is never printed. `words` replaces the end of a refusal for
+ * a caller that promotes nothing.
  * @throws OpsCrewError `PHASE_PRECONDITION` saying which check failed.
  */
 export async function checkProvenance(
@@ -350,12 +351,21 @@ export async function checkProvenance(
   branch: string,
   environments: readonly string[],
   tagged?: ReadonlyMap<string, string | undefined>,
+  words: {
+    /** What the refusal leaves as it was, as a sentence. */
+    unchanged?: string;
+    hint?: string;
+    /** What the environment does with the images of `branch`. */
+    takes?: string;
+  } = {},
 ): Promise<ImageBuild> {
   const repository = `${image.owner}/${image.repo}`;
   const reference = imageReference(image, digest);
   const refuse = (why: string) =>
-    new OpsCrewError("PHASE_PRECONDITION", `${why} ${nothing}`, {
-      hint: `OpsCrew promotes only images ${repository}'s deploy workflow built from ${branch}. Promote the image another environment runs, built by a push or a run started by hand on ${branch}.`,
+    new OpsCrewError("PHASE_PRECONDITION", `${why} ${words.unchanged ?? nothing}`, {
+      hint:
+        words.hint ??
+        `OpsCrew promotes only images ${repository}'s deploy workflow built from ${branch}. Promote the image another environment runs, built by a push or a run started by hand on ${branch}.`,
     });
   if (provenance === undefined) {
     throw refuse(
@@ -393,7 +403,7 @@ export async function checkProvenance(
   }
   if (run.headBranch !== branch) {
     throw refuse(
-      `The image was built from the branch ${run.headBranch}, not from ${branch}, the branch whose pushes build the images this environment is promoted with.`,
+      `The image was built from the branch ${run.headBranch}, not from ${branch}, the branch whose pushes build the images this environment ${words.takes ?? "is promoted with"}.`,
     );
   }
   for (const environment of environments) {

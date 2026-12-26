@@ -1,4 +1,4 @@
-import { isAbsolute, join } from "node:path";
+import { isAbsolute, join, posix } from "node:path";
 import {
   applySwarmPlan,
   inspectSwarmHost,
@@ -27,7 +27,13 @@ import {
   resolveOwnSwarmNode,
   runningStackValues,
 } from "../own/swarm";
-import { assembleAppEnv, type GeneratedValues, randomPassword, readValidJson } from "../shared";
+import {
+  assembleAppEnv,
+  type GeneratedValues,
+  randomPassword,
+  readValidJson,
+  writePlanIfChanged,
+} from "../shared";
 import type { AppEnvironment } from "../shared/app-env";
 import {
   changeGenerated,
@@ -36,11 +42,14 @@ import {
   registerAppSecrets,
   withLeftPasswords,
 } from "../shared/app-secrets";
+import { approvalEntry } from "../shared/approvals";
 import { connectOwnServer } from "../shared/own-server";
 import { readAppValues } from "../values/record";
 import { type GeneratedValue, keptGeneratedValues, requireSameValues } from "./known-values";
 import type { OwnSwarmRepository } from "./own-swarm-repository";
+import { clearDestroyedAt } from "./plan-apply";
 import type { PublishResult } from "./publish";
+import { deploymentRecord } from "./steps";
 import type { ProvisionOptions, ProvisionResult } from "./types";
 
 function swarmPlanFile(deps: Pick<PhaseDeps, "paths">, hash: string): string {
@@ -206,11 +215,17 @@ export async function valuesOfRunningStack(
 function formatSwarmPlanDetails(
   plan: SwarmHostPlan,
   image: string,
+  build: OwnSwarmRepository["build"],
   multiManagerNote?: string,
 ): string {
   const lines = [
     `Swarm stack: ${plan.stackName} (${plan.replacingExisting ? "update existing" : "create"})`,
-    `App image: ${image} (the newest one the deploy workflow built)`,
+    `App image: ${image}`,
+    ...(build === undefined
+      ? []
+      : [
+          `Its build, as the image's record says: built from commit ${build.commit} on ${build.branch} by ${build.runUrl}`,
+        ]),
     `Cluster ID: ${plan.clusterId}`,
     ...(plan.nodeId !== undefined ? [`Data node ID: ${plan.nodeId}`] : []),
     `Stack file: ${plan.stackFilePath}`,
@@ -230,6 +245,10 @@ function formatSwarmPlanDetails(
   ];
   return lines.join("\n");
 }
+
+/** How the user gives the manager's Docker a login that reads the app's image. */
+const LOG_IN =
+  "Log Docker in on the manager, as the user OpsCrew connects with: `docker login ghcr.io`, with the name of a GitHub user who can read the package and, as the password, that user's classic token with only read:packages. Docker keeps that login there and hands it to the nodes that pull the image; OpsCrew never sees or stores it. Or make the package public in its settings on GitHub.";
 
 /**
  * Stops, before anything is approved, when the manager can't read the app's image in the registry:
@@ -254,16 +273,16 @@ async function requireImageAccess(
   throw access === "missing"
     ? new OpsCrewError(
         "PHASE_PRECONDITION",
-        `GitHub Container Registry no longer has ${image}, the image the deploy workflow built last. Nothing was changed.`,
+        `GitHub Container Registry tells your Swarm manager that it has no ${image}, the image the deploy workflow built last. Either the login Docker has on the manager has no access to it, or the image was deleted. Nothing was changed.`,
         {
-          hint: `Run the deploy workflow again in GitHub Actions; when it has finished, run \`${rerun}\` again.`,
+          hint: `${LOG_IN} Then run \`${rerun}\` again. If the login already reads the package, the image is gone: run the deploy workflow again in GitHub Actions, and when it has finished, \`${rerun}\`.`,
         },
       )
     : new OpsCrewError(
         "PHASE_PRECONDITION",
         `Your Swarm manager can't pull ${name}: GitHub Container Registry refuses it, since the image is private and Docker on the manager has no login that reads it. Nothing was changed.`,
         {
-          hint: `Log Docker in on the manager, as the user OpsCrew connects with: \`docker login ghcr.io\`, with your GitHub user name and, as the password, a classic token with only read:packages. Docker keeps that login there and hands it to the nodes that pull the image; OpsCrew never sees or stores it. Or make the package public in its settings on GitHub. Then run \`${rerun}\` again.`,
+          hint: `${LOG_IN} Then run \`${rerun}\` again.`,
         },
       );
 }
@@ -273,19 +292,24 @@ const NO_IMAGE_YET =
   "GitHub Container Registry has no image of the app for this environment yet, and your Swarm can run only a built one: the deploy workflow builds it once its pull request is merged.";
 
 /**
- * How a new version reaches the user's own Swarm once `published`: never by the push alone. Before
- * the first image, everything left to do.
+ * How a new version reaches the user's own Swarm once `published`: never by the push alone. Without
+ * an image, everything left to do: before the `first` one, or when the registry no longer has the
+ * tag of the newest (`untagged`) while a stack runs.
  */
 export function ownSwarmNextVersion(
   published: Pick<PublishResult, "prUrl" | "published" | "branch" | "base">,
   rerun: string,
-  first: boolean,
+  state: "first" | "untagged" | "deployed",
 ): string {
   const { prUrl, branch, base } = published;
   const merge = prUrl ?? (published.published && branch !== base ? branch : undefined);
   const goLive = `on ${base} (\`git checkout ${base} && git pull\`) run \`${rerun}\``;
-  if (first) {
-    return `Nothing runs on your Swarm yet: it needs the app's first image. ${
+  if (state !== "deployed") {
+    const now =
+      state === "first"
+        ? "Nothing runs on your Swarm yet: it needs the app's first image."
+        : "Your Swarm goes on running the version it has: GitHub Container Registry has no newest image of the app to deploy.";
+    return `${now} ${
       merge === undefined ? "Start the deploy workflow in GitHub Actions" : `Merge ${merge}`
     }, wait until the workflow has built the image, then ${goLive}${merge === undefined ? "" : " again"}: it shows the plan with that image and deploys it once you approve it.`;
   }
@@ -411,13 +435,15 @@ export async function provisionOwnSwarm(
     if (options.planOnly === true) return { applied: false, later: [NO_IMAGE_YET], outputs };
     await repository.write();
     await keepGenerated();
-    const published = await repository.publish(values.environment);
+    const published = await repository.publish(values.environment, plan);
     if (repository.private) {
       deps.reporter.info(
         "Your repository is private, so its image is too: before that run, log Docker in to ghcr.io on the Swarm manager, as the user OpsCrew connects with (`docker login ghcr.io`, with a classic token with only read:packages), so your nodes can pull it. OpsCrew never sees or stores that login.",
       );
     }
-    deps.reporter.info(ownSwarmNextVersion(published, rerun, true));
+    deps.reporter.info(
+      ownSwarmNextVersion(published, rerun, swarmPlan.replacingExisting ? "untagged" : "first"),
+    );
     return { applied: false, stackApplied: false, outputs, ...publishedFields(published) };
   }
   await requireImageAccess(deps, session.remote, image, rerun);
@@ -426,7 +452,12 @@ export async function provisionOwnSwarm(
   const savedFile = swarmPlanFile(deps, hash);
   await writeFileAtomic(savedFile, `${JSON.stringify(swarmPlan, null, 2)}\n`);
 
-  const details = formatSwarmPlanDetails(swarmPlan, image, resolved.multiManagerNote);
+  const details = formatSwarmPlanDetails(
+    swarmPlan,
+    image,
+    repository.build,
+    resolved.multiManagerNote,
+  );
 
   // Constitution Principle I: --plan-only NEVER mutates, even if approveHashes is also passed.
   if (options.planOnly === true) {
@@ -460,12 +491,15 @@ export async function provisionOwnSwarm(
   }
 
   await keepGenerated();
+  // From here on something of it may run again, also when the deploy is cut.
+  await clearDestroyedAt(deps);
 
   // Record the L1 cluster+node pin immediately after approval and before apply, so even a partial
   // failure preserves ownership and prevents silent data-node drift on retry.
   await recordOwnSwarmPin(deps.paths, {
     clusterId: resolved.clusterId,
     dataNodeId: resolved.dataNodeId,
+    image,
   });
 
   deps.reporter.step(`Deploying Swarm stack "${swarmPlan.stackName}"`);
@@ -483,6 +517,15 @@ export async function provisionOwnSwarm(
     decision: "allow",
   });
 
+  // Recorded before anything else can stop the run: every command goes by it.
+  const deployed = deploymentRecord(deps, {
+    plan,
+    url: plan.dns.domain === undefined ? undefined : `https://${plan.dns.domain}`,
+    iac: { planHash: hash, applied: true },
+    approvals: [approvalEntry(decision)],
+  })(true);
+  await writePlanIfChanged(deps, deployed);
+
   if (
     plan.dns.domain !== undefined &&
     plan.target.provider === "own" &&
@@ -495,8 +538,14 @@ export async function provisionOwnSwarm(
   deps.reporter.success(
     `Deployed Swarm stack "${swarmPlan.stackName}" on cluster ${resolved.clusterId} (data pinned to node ${resolved.dataNodeId}).`,
   );
-  const published = await repository.publish(values.environment);
-  deps.reporter.info(ownSwarmNextVersion(published, rerun, false));
+  const published = await repository.publish(values.environment, deployed);
+  if (published.storedNow && published.prUrl === undefined && !published.published) {
+    // No file changed, so no push starts a build with them.
+    deps.reporter.info(
+      `OpsCrew stored the build's values in GitHub Actions again. If you changed one, the app gets it only in a new image: run ${posix.basename(plan.cicd.workflowPath)} on ${published.base} in GitHub Actions, and when it has finished, run \`${rerun}\` again.`,
+    );
+  }
+  deps.reporter.info(ownSwarmNextVersion(published, rerun, "deployed"));
 
   return {
     swarmPlanHash: hash,
