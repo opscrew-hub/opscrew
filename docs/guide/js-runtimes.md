@@ -123,7 +123,7 @@ Never trust every address (`true`): a visitor could then pose as another one. Se
   packages' tools (`bunx --no-install prisma migrate deploy`): then they stay in it.
 - **The `prepare` script** of your package.json runs in the build, and not a second time for the
   production packages.
-- **Commands.** Write `bun run <script>` and `bunx --no-install <tool>`: without `--no-install`,
+- **Commands.** Write `bun run <name>` and `bunx --no-install <tool>`: without `--no-install`,
   `bunx` downloads a tool the image lacks when the command starts, and design warns. The image has
   no npm, npx, pnpm or Yarn.
 

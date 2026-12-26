@@ -2,7 +2,7 @@
 
 OpsCrew can serve your app through **Bunny.net** instead of Cloudflare's proxy — either with Bunny
 hosting your DNS (`dns.provider: bunny`), with
-[OpsCrew Managed DNS](managed-dns.md#an-edge-proxy-in-front) (`dns.provider: dnssrv` with
+[OpsCrew Managed DNS](managed-dns.md#an-edge-proxy-in-front) (not available yet; `dns.provider: dnssrv` with
 `dns.edge: bunny`) or with [Gcore DNS](gcore.md) (`dns.provider: gcore` with `dns.edge: bunny`).
 
 > **Note:** Interactive selection in `opscrew interview` / `opscrew design` is not wired for
