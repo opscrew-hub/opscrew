@@ -1206,8 +1206,7 @@ export function gameAgentAppEnvironment(plan: DeployPlan): Record<string, string
  *   agent (mounted at `/game-console`). The agent, the relay and the game all run as the deploy
  *   user;
  * - with `console: rcon`, `rcon.commands` (#666) or a control run through RCON's dialect, the agent
- * also joins
- *   {@link GAME_RCON_NETWORK} (`internal: true`), which only `app` shares
+ *   also joins {@link GAME_RCON_NETWORK} (`internal: true`), which only `app` shares
  *   ({@link gameAgentAppNetworks}), for `source` (TCP) and `bercon` (UDP) alike, with no port
  *   published;
  * - with a game query, the agent also joins {@link GAME_QUERY_NETWORK} (`internal: true`), which
