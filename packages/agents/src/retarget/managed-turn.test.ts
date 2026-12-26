@@ -56,7 +56,7 @@ const ASKED = {
   /** A side can tell whether its app ran since OpsCrew stopped it. */
   tells: [true, false],
 } as const;
-type Asked = { [Key in keyof typeof ASKED]: (typeof ASKED)[Key][number] };
+type Asked = { -readonly [Key in keyof typeof ASKED]: (typeof ASKED)[Key][number] };
 
 /** What the app at a side did since OpsCrew's last word on it, by itself or by someone's hand. */
 type Outside = "off" | "runs" | "ran";
