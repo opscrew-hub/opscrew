@@ -15,7 +15,12 @@
  */
 import type { PostgresExtension } from "@opscrew/plan-schema";
 import { shellQuote } from "../runtime/services";
-import { extensionsAvailable, extensionsInstall, SESSION_OPTIONS } from "./postgres-extensions";
+import {
+  extensionsAvailable,
+  extensionsInstall,
+  NO_TRANSACTION_LIMIT,
+  SESSION_OPTIONS,
+} from "./postgres-extensions";
 
 /** The login that owns the app's database and schema: the release command's. */
 export const POSTGRES_OWNER = "app_owner";
@@ -372,6 +377,11 @@ function piped(sql: readonly string[], database: string, host?: string, flags = 
   return `printf '%s\\n' ${shellQuote(sql.join("\n"))} | ${psql(database, host, flags)}`;
 }
 
+/** {@link piped} on the app's database, whose own settings may limit a transaction's length. */
+function unlimited(sql: readonly string[], host?: string, flags = ""): string {
+  return piped([NO_TRANSACTION_LIMIT, ...sql], DATABASE, host, flags);
+}
+
 /** `lines` in one transaction, with only `pg_catalog` searched (the app's owner owns `public`). */
 function transaction(lines: readonly string[]): string[] {
   return ["BEGIN;", "SET LOCAL search_path = pg_catalog;", ...lines, "COMMIT;"];
@@ -385,14 +395,13 @@ function transaction(lines: readonly string[]): string[] {
  * refusals.
  */
 export function loginsSetup(service: string): string {
-  return piped(
+  return unlimited(
     transaction([
       ...noEventTriggers(service),
       ...wholeDatabase(service),
       ...roles(service),
       ...GRANTS,
     ]),
-    DATABASE,
   );
 }
 
@@ -409,7 +418,7 @@ export function loginsGrants(host?: string): string {
  * one query. Over TCP to `host`, or the container's socket without it.
  */
 export function loginsCheck(host?: string): string {
-  return `[ "$(${piped(["SET search_path = pg_catalog;", ...CHECK], DATABASE, host, " -At")})" = t ]`;
+  return `[ "$(${unlimited(["SET search_path = pg_catalog;", ...CHECK], host, " -At")})" = t ]`;
 }
 
 /**
@@ -425,7 +434,7 @@ export function loginPassword(login: PostgresLogin): string {
     `ALTER ROLE ${login} PASSWORD :'password';`,
     "COMMIT;",
   ];
-  return `PGPASSWORD="$OPSCREW_NEW" psql -X -q -w -h "$HOSTNAME" -U ${login} -d ${DATABASE} -c 'SELECT 1' > /dev/null 2>&1 || ${piped(change, DATABASE)}`;
+  return `PGPASSWORD="$OPSCREW_NEW" psql -X -q -w -h "$HOSTNAME" -U ${login} -d ${DATABASE} -c 'SELECT 1' > /dev/null 2>&1 || ${unlimited(change)}`;
 }
 
 /** Where a load runs, and whether its container can make the logins. */

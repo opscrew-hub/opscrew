@@ -95,7 +95,7 @@ export function prepareScript(input: RebuildInput, hash: string): string {
     'printf "%s\\n" preparing > "$journal"',
     // noclobber keeps paths another program placed here, including a dangling symlink.
     "step=dump",
-    '(set -C; docker exec "$source_id" pg_dump -U app -d app -Fc > "$archive")',
+    '(set -C; docker exec "$source_id" pg_dump -U app --role=app -d app -Fc > "$archive")',
     "step=archive-check",
     'test -s "$archive"',
     'sync -f "$archive"',

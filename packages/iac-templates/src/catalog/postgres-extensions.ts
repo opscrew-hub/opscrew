@@ -41,12 +41,22 @@ function sqlIdent(name: PostgresExtension): string {
 }
 
 /**
- * What a superuser's session of these scripts and the logins' needs, whatever the database's own
- * settings are (`ALTER DATABASE app SET`, which every session gets and a load keeps): it may write,
- * and no statement is cut short. A caller's own options win.
+ * What a superuser's session of these scripts and the logins' overrides of the database's own
+ * settings (`ALTER DATABASE app SET`, which every session gets and a load keeps): it keeps the
+ * superuser's rights, it may write, and neither a long statement nor a wait for a lock ends it.
+ * {@link NO_TRANSACTION_LIMIT} is the rest. Every other setting is the database's, and each script
+ * sets its own `search_path`. A caller's own options win.
  */
 export const SESSION_OPTIONS =
-  'PGOPTIONS="-c default_transaction_read_only=off -c statement_timeout=0 ${PGOPTIONS:-}"';
+  'PGOPTIONS="-c role=none -c default_transaction_read_only=off -c statement_timeout=0 -c lock_timeout=0 ${PGOPTIONS:-}"';
+
+/**
+ * No limit on a transaction's length either, for a session on the app's database. PostgreSQL has the
+ * setting from 17 on, and 16 refuses a connection whose options name it, so it is the session's first
+ * statement instead, with every name in full: it runs before any `search_path` is set.
+ */
+export const NO_TRANSACTION_LIMIT =
+  "DO $$ BEGIN IF pg_catalog.current_setting('server_version_num')::pg_catalog.int4 OPERATOR(pg_catalog.>=) 170000 THEN PERFORM pg_catalog.set_config('transaction_timeout', '0', false); END IF; END $$;";
 
 /**
  * psql as the superuser on `database` (`app` by default), stopping at the first error: over socket
@@ -57,9 +67,9 @@ function psql(host?: string, flags = "", database = DATABASE): string {
   return `${SESSION_OPTIONS} psql -X -q -v ON_ERROR_STOP=1${flags}${to} -U ${SUPERUSER} -d ${database}`;
 }
 
-/** `sql` on psql's stdin via shell `printf`. */
+/** `sql` on psql's stdin via shell `printf`, after {@link NO_TRANSACTION_LIMIT}. */
 function piped(sql: readonly string[], host?: string, flags = "", database = DATABASE): string {
-  return `printf '%s\\n' ${shellQuote(sql.join("\n"))} | ${psql(host, flags, database)}`;
+  return `printf '%s\\n' ${shellQuote([NO_TRANSACTION_LIMIT, ...sql].join("\n"))} | ${psql(host, flags, database)}`;
 }
 
 /** Same refusal as 047 when event triggers exist on a database with separate logins. */

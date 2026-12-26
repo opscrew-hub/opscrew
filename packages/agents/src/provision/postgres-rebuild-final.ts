@@ -98,7 +98,7 @@ export function finalCopyScript(
     ...rebuildCatalogQueries(),
     ') > "$work/frozen.catalog"',
     `test "$(sed -e '/^sizeBytes=/d' -e '/^client=/d' "$work/frozen.catalog" | LC_ALL=C sort | sha256sum | cut -d ' ' -f 1)" = ${shellQuote(approvedCatalog(facts))} || { echo 'The frozen source no longer matches the approved database catalog.' >&2; exit 1; }`,
-    '(set -C; docker exec "$frozen" pg_dump -U app -d app -Fc > "$work/final.dump")',
+    '(set -C; docker exec "$frozen" pg_dump -U app --role=app -d app -Fc > "$work/final.dump")',
     'test -s "$work/final.dump"; docker exec -i "$frozen" pg_restore --list < "$work/final.dump" > /dev/null',
     'sync -f "$work/final.dump"',
     'archive_digest="$(sha256sum "$work/final.dump" | cut -d " " -f 1)"',

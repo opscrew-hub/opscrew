@@ -201,7 +201,8 @@ export async function ensureDumpVolume(client: DockerClient, app: string): Promi
 /**
  * The old side: dumps the `app` database (`pg_dump -Fc`, as the `app` user) into the move volume,
  * created when missing, while the database still runs. Returns the dump's SHA-256 once
- * `pg_restore --list` has read it.
+ * `pg_restore --list` has read it. With {@link MovePostgres.ownerPassword}, whatever role the database
+ * gives its sessions.
  */
 export async function dumpPostgres(docker: SideDocker, db: MovePostgres): Promise<string> {
   const { client } = docker;
@@ -210,7 +211,13 @@ export async function dumpPostgres(docker: SideDocker, db: MovePostgres): Promis
     client,
     db,
     // The service name reaches the shell as an argument, never as part of its script.
-    ["sh", "-c", `umask 077 && exec pg_dump -h "$1" -U app -Fc -f ${DUMP} app`, "sh", db.service],
+    [
+      "sh",
+      "-c",
+      `umask 077 && exec pg_dump -h "$1" -U app${db.ownerPassword !== undefined ? " --role=app" : ""} -Fc -f ${DUMP} app`,
+      "sh",
+      db.service,
+    ],
     true,
   );
   if (result.exitCode !== 0) throw failed(db, "dump the database", result, DATABASE_HINT);

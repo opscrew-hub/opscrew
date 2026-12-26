@@ -523,6 +523,14 @@ const DATABASES: Record<(typeof DATABASE_KINDS)[number], DatabaseCommands> = {
 };
 
 /**
+ * The dump of a database with its own logins (047): as the superuser whatever role the database
+ * gives its sessions, which `--role` takes back. pg_dump lifts the time limits itself.
+ */
+function loginsDump(host: string, file: string): string {
+  return `pg_dump -h ${host} -U app --role=app -Fc -f ${file} app`;
+}
+
+/**
  * The exact restore of the database `part` into its running service `host` from `file`: its
  * kind's, and with PostgreSQL's `logins: separate` (047) the logins' load (`loginsLoad`), which
  * makes any missing login first and restores the app's objects as the owner, with the passwords of
@@ -565,10 +573,11 @@ export function databaseCount(part: SnapshotPart): string | undefined {
   const tables = "SELECT COUNT(*) FROM information_schema.tables";
   switch (kind) {
     case "postgres": {
-      // The load gives the copy the database's own settings: not for this read's sessions.
+      // The load gives the copy the database's own settings: not for this read's sessions. A limit
+      // on a transaction's length is for the check's alone to lift; this one short read may keep it.
       const logins =
         part.logins === true
-          ? `export PGOPTIONS='-c search_path=pg_catalog -c statement_timeout=0' && ${loginsCheck(host)} && `
+          ? `export PGOPTIONS='-c search_path=pg_catalog -c role=none -c statement_timeout=0 -c lock_timeout=0' && ${loginsCheck(host)} && `
           : "";
       return `${login} && pg_isready -q -h ${host} -U app -d app && ${logins}psql -X -q -At -h ${host} -U app -d app -c "${tables} WHERE table_schema NOT IN ('pg_catalog', 'information_schema')"`;
     }
@@ -724,7 +733,8 @@ export function onlineCopy(part: SnapshotPart, file: string): string | undefined
   const { name: host, kind } = part;
   if (databaseKind(kind)) {
     const commands = DATABASES[kind];
-    return `${commands.login} && ${commands.dump(host, file)}`;
+    const { dump } = part.logins === true ? { dump: loginsDump } : commands;
+    return `${commands.login} && ${dump(host, file)}`;
   }
   if (kind === "valkey" || kind === "redis") {
     return `${redisLogin(kind)} && ${REDIS_CLIENTS[kind].cli} -h ${host} --rdb ${file}`;

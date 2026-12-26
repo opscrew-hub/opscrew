@@ -581,7 +581,7 @@ export async function databaseSize(remote: RemoteExec, options: ServerOpOptions)
 
 /**
  * Writes a custom-format `pg_dump` of the `app` database to {@link dumpPath} (created with
- * `umask 077`). Timeout scaled by {@link moveTimeoutMs}.
+ * `umask 077`). With {@link ServerOpOptions.logins}, whatever role the database gives its sessions. Timeout scaled by {@link moveTimeoutMs}.
  */
 export async function dumpDatabase(
   remote: RemoteExec,
@@ -592,7 +592,7 @@ export async function dumpDatabase(
   const dump = dumpPath(folder);
   await runStep(
     remote,
-    `cd ${folder} && umask 077 && rm -f ${dump} && docker compose exec -T ${databaseOf(options)} pg_dump -U app -Fc app > ${dump}`,
+    `cd ${folder} && umask 077 && rm -f ${dump} && docker compose exec -T ${databaseOf(options)} pg_dump -U app${options.logins === true ? " --role=app" : ""} -Fc app > ${dump}`,
     moveTimeoutMs(sizeBytes),
     { what: "dump the database", hint: dbHint(remote.host, options), filter: withoutData },
     options.redact,

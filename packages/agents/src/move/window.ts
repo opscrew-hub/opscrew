@@ -533,7 +533,7 @@ function copyCommands({ move, from, to }: MoveRun, ops: ServerOpOptions): string
   const dump = dumpPath(ops.folder);
   return [
     `On ${serverWords(from.name)} (the old copy), in ${ops.folder}:`,
-    `  docker compose exec -T ${db} pg_dump -U app -Fc app > ${dump}`,
+    `  docker compose exec -T ${db} pg_dump -U app${ops.logins === true ? " --role=app" : ""} -Fc app > ${dump}`,
     "Between the servers, through this computer (OpenSSH):",
     `  scp -3 deploy@${from.remote.host}:${dump} deploy@${to.remote.host}:${dump}`,
     `On both servers, before anything is dropped: docker compose exec -T ${db} pg_restore --list < ${dump} > /dev/null && sha256sum ${dump}`,
