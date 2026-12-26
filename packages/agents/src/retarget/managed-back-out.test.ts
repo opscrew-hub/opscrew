@@ -760,6 +760,26 @@ describe.skipIf(!findExecutable("git"))("a way back that can't be walked (featur
     expect(await finish(h)).toMatchObject({ step: "finished", done: true });
   });
 
+  it.each([
+    ["abort", abort],
+    ["the next run", run],
+  ] as const)("says what runs after a cut way back before the switch: %s", async (what, act) => {
+    const h = await cutSwitch(false);
+    Object.assign(h.kill, { on: "stopApp", after: true });
+    await abort(h).catch(() => undefined);
+    Object.assign(h.kill, { on: undefined, after: false, dead: false });
+    expect([old(h).app, h.runs.web, h.data.app]).toEqual([false, 0, DATA]);
+    dies(h);
+    if (what === "abort") {
+      const error = await caught(act(h));
+      expect(error.message).toContain("The app runs on AWS again, with its data");
+      expect(error.hint).toContain("`opscrew retarget` goes on to AWS");
+      expect(h.runs.web).toBe(1);
+    }
+    expect(await run(h)).toMatchObject({ step: "switched", done: true });
+    expect([h.runs.web, h.data.app]).toEqual([1, DATA]);
+  });
+
   it("stops a script with that question", async () => {
     const h = await cutAbort();
     const file = join(h.paths.stateDir, "moving", "move.json");
