@@ -259,7 +259,9 @@ with an S3 client by reading the key from Secret Manager, which the server may d
   (`true`), take `target.components.storage` out of `opscrew/plan.yaml` to drop the bucket. The next
   `provision` names the bucket, counts the files, old versions and unfinished uploads in it, says that
   they are gone afterwards, and asks for its name. In a script that is
-  `--approve <hash> --confirm <bucket's name>`. Without it nothing changes. When `opscrew/plan.yaml` only lost the bucket,
+  `--approve <hash> --confirm <bucket's name>`. Without it nothing changes. Stop uploads
+  first: a file that the app stores after OpsCrew deleted the others makes the cloud keep the bucket and the
+  apply fail, and another `provision` then finishes it. When `opscrew/plan.yaml` only lost the bucket,
   `opscrew design` puts it back. A plan that would replace the bucket always stops: a setting changed that Google
   can't change in place, such as the region. Put it back in `opscrew/plan.yaml`.
 - **Each environment** has a bucket and an account of its own.
@@ -362,13 +364,18 @@ because of the files. When the cloud stops answering during it, run the same com
 with the rest. It also works later, for a bucket that an earlier destroy kept. OpsCrew can't bring the
 files back afterwards; Google's soft delete, above, keeps them for a week.
 
+When somebody deleted the bucket at Google Cloud by hand, the destroy says that it is gone and deletes the rest. When a
+destroy stops halfway, it says where the files are and which command goes on. `--delete-data` works only on
+a computer that has the app's state, or that ran the destroy which kept the files: on any other one OpsCrew
+can't tell whether the app still runs, so it stops and names the bucket.
+
 While another run, on any computer, replaces the key of the app's bucket (`opscrew rotate storage`, or a
 first `opscrew provision`), a destroy stops before anything is deleted and says until when to wait.
 
 **Reconnecting.** When you deploy the app again, `opscrew provision` finds a bucket that a destroy kept,
 says what is in it, and connects the app to it again with every file. It only takes one in your own
 Google Cloud project with the marks OpsCrew gives this app's bucket (the labels `managed-by`, `app` and
-`environment`). At any other of that name it stops, before anything is made, and says what it found. It
+`environment`), or, when marks are missing, the one that a destroy on this computer kept. At any other of that name it stops, before anything is made, and says what it found. It
 never empties one.
 
 **`opscrew status`** shows whether the app can reach its bucket, whether it is private, and what it

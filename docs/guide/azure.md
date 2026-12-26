@@ -453,17 +453,32 @@ same command again: it goes on with the rest. It also works later, for a storage
 destroy kept. OpsCrew can't bring the files back afterwards. The resource group goes with it, unless
 something else is in it.
 
+When somebody deleted the storage account at Azure by hand, the destroy says that it is gone and deletes the rest. When a
+destroy stops halfway, it says where the files are and which command goes on. `--delete-data` works only on
+a computer that has the app's state, or that ran the destroy which kept the files: on any other one OpsCrew
+can't tell whether the app still runs, so it stops and names the storage account.
+
 A storage account that stays is reached only from inside a network, and the app's is gone: to copy files
 out, allow your address under Networking in the Azure portal.
 
-A design without storage deletes the storage account in the next `opscrew provision`: its approval says
-so, and takes the app's name typed.
+**`provision` deletes the storage account only when you type its name.** That happens for a design without
+storage, and for an app from OpsCrew 0.2.17, whose storage account gets a name of the app's own: Azure can't
+rename one, so an empty one takes its place. The approval names the account and how many files are in it by
+Azure's own count, says that they are gone afterwards, and asks for its name. In a script that is
+`--approve <hash> --confirm <storage account's name>`. Without it nothing changes. While a restore of the
+app's files that you began on this computer hasn't ended, `provision` stops instead. When
+`opscrew/plan.yaml` only lost the storage, `opscrew design` puts it back.
 
 **Reconnecting.** When you deploy the app again, `opscrew provision` finds a storage account that a
 destroy kept, says what is in it, and connects the app to it again with every file. It only takes one in
 your own subscription with the marks OpsCrew gives this app's storage account (the tags `managed_by`,
-`app` and `environment` on its resource group). At any other of that name it stops, before anything is
-made, and says what it found. It never empties one.
+`app` and `environment` on its resource group), or, when marks are missing, the one that a destroy on this
+computer kept. At any other of that name it stops, before anything is made, and says what it found. It
+never empties one.
+
+Azure can't move a storage account. When the new design puts the app in another region than the files are
+in, `provision` stops, names that region and gives you the choice: put the app there
+(`opscrew design --set region=<region>`), or delete the files on purpose first.
 
 **`opscrew status`** shows whether the app can reach its storage account, whether it is private, and
 what it holds by Azure's own count, which is free.
