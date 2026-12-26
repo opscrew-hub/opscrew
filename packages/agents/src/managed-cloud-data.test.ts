@@ -36,7 +36,6 @@ const SERVICE = {
   azure: "azurerm_container_app.app",
   gcp: "google_cloud_run_v2_service.app",
 } as const;
-const NAMES = { aws: "AWS", gcp: "Google Cloud" } as const;
 
 const change = (address: string, action: Action): ResourceChange => {
   const [type = "", name = ""] = address.split(".");
@@ -242,14 +241,31 @@ describe.each(["aws", "gcp"] as const)("what a plan on %s deletes (#540)", (id) 
     }
   });
 
-  it("names the bucket, which the cloud keeps while it has files", async () => {
-    const { approval, alone } = await said([change(BUCKET[id], "delete")]);
-    for (const text of [approval, alone]) {
-      expect(text).toContain(
-        `the app's bucket. ${NAMES[id]} refuses that while it has files in it`,
-      );
-    }
-  });
+  it.each(["delete", "replace"] as const)(
+    "never plans to %s the bucket of a design that has it: it stops, and names it",
+    async (action) => {
+      const { deps, engine, plan, provision } = await deployed(id);
+      const [type = "", name = ""] = BUCKET[id].split(".");
+      const instances = [
+        { schema_version: 0, attributes: { bucket: "the-apps-files", name: "the-apps-files" } },
+      ];
+      await writeManagedState(deps, plan, {
+        resources: [{ mode: "managed", type, name, provider: "", instances }],
+      });
+      engine.pending = [change(BUCKET[id], action)];
+      engine.applied = 0;
+      const asked = () => (deps.approvalHandler as ScriptedApprovalHandler).requests.length;
+      const before = asked();
+      await expect(provision()).rejects.toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringMatching(/the-apps-files.*Nothing was changed/s),
+        hint: expect.stringMatching(action === "delete" ? /components\.storage/ : /region/),
+      });
+      expect([asked(), engine.applied]).toEqual([before, 0]);
+      await provision({ planOnly: true });
+      expect(deps.reporter.text()).toContain("the-apps-files");
+    },
+  );
 
   it("names each once, and one made under another name in the same plan", async () => {
     const { approval } = await said([
@@ -344,7 +360,6 @@ describe("what a plan on azure deletes (#540)", () => {
   const PARTS = [
     [DATABASE.azure, "Its database is deleted"],
     ["azapi_resource.cache", "Its cache is deleted"],
-    ["azurerm_storage_account.app", "Its storage account is deleted"],
     [SERVICE.azure, "Its Container App is deleted"],
   ] as const;
 
@@ -435,7 +450,8 @@ describe("a design that changes what is deployed (#540)", () => {
       );
       for (const { shown } of [first, second]) {
         expect(shown).toContain("deletes the app's cache with everything in it");
-        expect(shown).toContain("deletes the app's bucket");
+        // The design keeps the bucket.
+        expect(shown).not.toMatch(/no bucket/);
         expect(shown).not.toContain("the app's database with all its data");
       }
     },

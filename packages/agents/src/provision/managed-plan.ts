@@ -8,6 +8,7 @@ import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import type { IacEngine, PlanSummary, PolicyResult } from "@opscrew/contracts";
 import type { PhaseDeps } from "../context";
+import { type StateVersion, stateVersion } from "../shared/managed-place";
 import {
   findSavedPlan,
   requireSavedPlanEngine,
@@ -44,6 +45,8 @@ export interface ManagedPlan {
   readonly summary: PlanSummary;
   /** Set when an `--approve` hash named this cloud's saved plan, applied instead of a new one. */
   readonly saved?: SavedPlan;
+  /** The state it was made from; absent when that couldn't be read. */
+  readonly state?: StateVersion;
 }
 
 /**
@@ -68,13 +71,25 @@ export async function managedPlan(
     requireSavedPlanEngine(saved, options.engine);
     deps.reporter.step(`Using the saved plan approved by its hash (${hash.slice(0, 12)})`);
     // `findSavedPlan` refuses a sidecar without its plan JSON, so it is always there.
-    return { summary: { ...saved, planJson: saved.planJson ?? {} }, saved };
+    return {
+      summary: { ...saved, planJson: saved.planJson ?? {} },
+      saved,
+      ...(saved.state === undefined ? {} : { state: saved.state }),
+    };
   }
   await mkdir(deps.paths.files.plansDir, { recursive: true });
   const stamp = deps.clock.now().toISOString().replace(/[:.]/g, "-");
   const planFile = join(deps.paths.files.plansDir, `${stamp}${suffix}`);
-  return { summary: await options.engine.plan(options.dir, planFile, { env: deps.env }) };
+  // Before the plan: a state that changes meanwhile is then another one.
+  const state = await stateVersion(options.dir);
+  const summary = await options.engine.plan(options.dir, planFile, { env: deps.env });
+  return { summary, ...(state === undefined ? {} : { state }) };
 }
+
+const sidecarOf = ({ summary, state }: ManagedPlan, policy: PolicyResult[]): SavedPlan => ({
+  ...savedPlanOf(summary, policy),
+  ...(state === undefined ? {} : { state }),
+});
 
 /**
  * Saves a new plan's sidecar, so a later `--approve` with its hash applies it. A plan that came
@@ -86,7 +101,7 @@ export async function saveManagedPlan(
   policy: PolicyResult[],
 ): Promise<void> {
   if (plan.saved === undefined) {
-    await writePlanSidecar(deps.redactor, savedPlanOf(plan.summary, policy));
+    await writePlanSidecar(deps.redactor, sidecarOf(plan, policy));
   }
 }
 
@@ -96,6 +111,6 @@ export async function markManagedPlanApplied(
   plan: ManagedPlan,
   policy: PolicyResult[],
 ): Promise<void> {
-  const saved = plan.saved ?? savedPlanOf(plan.summary, policy);
+  const saved = plan.saved ?? sidecarOf(plan, policy);
   await writePlanSidecar(deps.redactor, { ...saved, appliedAt: deps.clock.now().toISOString() });
 }

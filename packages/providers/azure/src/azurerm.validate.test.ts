@@ -121,6 +121,7 @@ describe.skipIf(!IT_ENABLED)(
           release: RELEASE,
           filesImage: "node@sha256:0",
           ...(fileRules === undefined ? {} : { fileRules }),
+          ...(fileRules?.yours === false ? { keptBucket: fileRules.left } : {}),
           stateResources:
             fileRules?.yours === false
               ? []

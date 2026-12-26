@@ -24,6 +24,8 @@ on:
           - "@opscrew/connector-portainer"
           - "@opscrew/connector-sftp"
           - "@opscrew/provider-aws"
+          - "@opscrew/provider-azure"
+          - "@opscrew/provider-gcp"
           - "@opscrew/secops"
           - opscrew
       files:
