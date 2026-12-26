@@ -359,8 +359,9 @@ says all of it.
 
 **What moves:** one PostgreSQL or MySQL database, with a copy of its data. A cache (Valkey, Redis or
 Dragonfly) starts empty; name it with `--empty <service>` when the app keeps queued jobs in it. Files
-in a bucket stay where they are: the app keeps using the bucket with the same key, and from the
-move on it is yours to manage. The app's variables and the secrets OpsCrew generated come along, and
+in a bucket stay where they are, and OpsCrew copies none: the app keeps using the bucket with the same
+name and key, also when the interview asked for a bucket of OpsCrew's. From the move on it is yours to
+manage, and neither `--finish` nor `--abort` deletes it. The app's variables and the secrets OpsCrew generated come along, and
 the new database gets a password of its own.
 
 **What is refused,** all of it named at once, before anything is made:

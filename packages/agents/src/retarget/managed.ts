@@ -17,6 +17,7 @@ import {
   isManagedCloudTarget,
   type ManagedCloudProvider,
   type Retarget,
+  readArtifact,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { offsiteCopiesStay } from "../destroy/own";
@@ -32,7 +33,7 @@ import {
   restoreOldConnection,
   setAsideOldConnection,
 } from "../shared";
-import { type StorageLogin, storageVariableKind } from "../shared/app-env";
+import { type StorageLogin, storageValue, storageVariableKind } from "../shared/app-env";
 import { GeneratedValuesSchema, generatedValuesFile } from "../shared/app-secrets";
 import { requireNoOtherPause } from "../shared/deploy-pause";
 import { readValidJson } from "../shared/files";
@@ -299,8 +300,7 @@ function requireSamePlaces(old: DeployPlan, next: DeployPlan, cloud: string, opt
 async function seedValues(
   deps: PhaseDeps,
   fresh: PhaseDeps,
-  plan: DeployPlan,
-  key: StorageLogin | undefined,
+  { old, plan, key }: { old: DeployPlan; plan: DeployPlan; key: StorageLogin | undefined },
 ): Promise<void> {
   await mkdir(fresh.paths.projectHomeDir, { recursive: true, mode: 0o700 });
   // Not the database's password: the new database gets one of its own.
@@ -317,10 +317,24 @@ async function seedValues(
     Object.entries(values?.app ?? {}).filter(([name]) => !derived.has(name)),
   );
   if (key !== undefined) {
-    app.AWS_ACCESS_KEY_ID = key.accessKeyId;
-    app.AWS_SECRET_ACCESS_KEY = key.secretAccessKey;
+    // The bucket stays, and the new side's plan has none to take its name and address from.
+    for (const { name, source } of old.app.env) {
+      const value = source === "derived" ? storageValue(name, old, key) : undefined;
+      if (value !== undefined) app[name] = value;
+    }
   }
   await writeAppValues(fresh, plan, { app, build: values?.build ?? {} });
+}
+
+/** Whether the app's code keeps files in object storage. */
+async function usesObjectStorage(deps: PhaseDeps): Promise<boolean> {
+  const { facts } = await readArtifact("architecture", deps.paths.files.architecture);
+  const { objectStorage, googleStorage, services } = facts;
+  return (
+    objectStorage !== undefined ||
+    googleStorage !== undefined ||
+    services.some(({ kind }) => kind === "s3")
+  );
 }
 
 /** The largest dump that the package of Azure takes: what fits on its data task's disk. */
@@ -333,10 +347,12 @@ function summaryOf(
     cloud: string;
     cost: DesignOption["cost"];
     data: MoveData[];
+    /** The app keeps files in object storage. */
+    files: boolean;
     warnings: readonly string[];
   },
 ): RetargetSummary {
-  const { cloud, cost, data, warnings } = input;
+  const { cloud, cost, data, files, warnings } = input;
   const { domain } = next.dns;
   const words = sideWords(old.target, "old");
   const database = movedDatabase(old);
@@ -384,7 +400,11 @@ function summaryOf(
         ]),
     ...(cache === undefined ? [] : [`${cache.name} starts empty on ${cloud}.`]),
     ...(bucket === undefined
-      ? []
+      ? files
+        ? [
+            `The app's files stay in the storage it uses now, with the same settings and keys. OpsCrew copies none, and makes no bucket on ${cloud}.`,
+          ]
+        : []
       : [
           `The bucket ${bucket.bucket} stays where it is, and the app keeps using it with the same key. From the move on it is yours alone: OpsCrew no longer manages it.`,
         ]),
@@ -521,6 +541,8 @@ async function start(
     requirements: {
       ...requirements,
       provider,
+      // A new bucket would be empty: a move leaves the files where they are.
+      keepExternalServices: { ...requirements.keepExternalServices, s3: true },
       ...(domain === undefined ? {} : { domain }),
       dnsProvider: managedDns(old) ? "cloudflare" : domain === undefined ? "none" : "other",
     },
@@ -611,6 +633,7 @@ async function start(
       cloud,
       cost: design.chosen.cost,
       data,
+      files: await usesObjectStorage(deps),
       warnings: design.warnings,
     });
     deps.reporter.info(summaryLines(old, summary, cloud));
@@ -622,7 +645,7 @@ async function start(
     // What a move that ended left when it was cut: its record would speak for this one.
     await clearEndedMove(deps, old.infra.dir);
     await startMoveServers(deps, base.servers);
-    await seedValues(deps, move.fresh, plan, key);
+    await seedValues(deps, move.fresh, { old, plan, key });
     await writeRepoPlan(deps, plan, retarget);
   } catch (error) {
     await restoreOldConnection(deps.paths, { from: from.provider, to: provider });
