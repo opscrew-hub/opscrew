@@ -158,7 +158,7 @@ time limit. Run a longer migration in steps.
 
 | Where the app runs | The release command's limit |
 |---|---|
-| A server, also a preview's and this computer | 60 minutes |
+| A server, also a preview's and this computer | 60 minutes. A Mac without the `timeout` command (part of GNU coreutils) has no limit of its own: OpsCrew ends the deploy after 90 minutes, the command may still run, and the next deploy stops it first |
 | A move to a server (`opscrew retarget`), on the copied data | 60 minutes, more for a database over about 5 GB, up to 6 hours |
 | A hosting account with a panel | 60 minutes. The run on GitHub waits 10 minutes for the release, and the account goes on after that |
 | Your Portainer | 20 minutes (see [How new versions reach Portainer](portainer-target.md#how-new-versions-reach-portainer)) |
