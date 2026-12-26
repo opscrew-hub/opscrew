@@ -119,7 +119,7 @@ describe("the provider catalogue", () => {
         serverSnapshotsOutliveServer: offering.serverSnapshotsOutliveServer,
         removal: offering.removal.kind,
         firewall: texts.secops.firewallCheck ?? "cloud",
-        livePrices: texts.design.livePricesVar !== undefined,
+        livePrices: texts.design.livePricesVar !== undefined || id === "kamatera",
       });
     }
   });

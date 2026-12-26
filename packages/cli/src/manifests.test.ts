@@ -2,7 +2,12 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { PECL_EXTENSIONS } from "@opscrew/iac-templates";
-import { CLOUD_PROVIDERS, CLOUD_TARGET_PROVIDERS, setsUpByHostPlan } from "@opscrew/providers";
+import {
+  CLOUD_PROVIDERS,
+  CLOUD_TARGET_PROVIDERS,
+  hasLivePrices,
+  setsUpByHostPlan,
+} from "@opscrew/providers";
 import { describe, expect, it } from "vitest";
 import {
   antigravityServers,
@@ -130,12 +135,8 @@ describe("the generated blocks", () => {
       [...renderBlock(block).matchAll(/\[([^\]]+)\]\(([a-z]+)\.md\)/g)].map((m) => m[2]);
     const ids = (keep: (p: (typeof CLOUD_PROVIDERS)[number]) => boolean) =>
       CLOUD_PROVIDERS.filter(keep).map(({ id }) => id);
-    expect(names("live-price-clouds")).toEqual(
-      ids((p) => p.texts.design.livePricesVar !== undefined),
-    );
-    expect(names("no-price-api-clouds")).toEqual(
-      ids((p) => p.texts.design.livePricesVar === undefined),
-    );
+    expect(names("live-price-clouds")).toEqual(ids(hasLivePrices));
+    expect(names("no-price-api-clouds")).toEqual(ids((p) => !hasLivePrices(p)));
     expect(names("resize-clouds")).toEqual(ids((p) => p.offering.resize));
     expect(names("backup-clouds")).toEqual(ids((p) => p.offering.providerBackups));
     expect(names("per-gb-snapshot-clouds")).toEqual(

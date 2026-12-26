@@ -61,6 +61,14 @@ export function ordersInLocation(id: string): boolean {
 }
 
 /**
+ * True when OpsCrew reads the provider's prices live: with the user's credentials
+ * (`livePricesVar`), or from a price list the provider publishes (`livePricesPublic`).
+ */
+export function hasLivePrices({ texts }: Pick<CloudProviderDefinition, "texts">): boolean {
+  return texts.design.livePricesVar !== undefined || texts.design.livePricesPublic === true;
+}
+
+/**
  * The built-in cloud server providers a plan may name as a cloud target, in order: every one but
  * those set up by host plans (ADR 0029, D15), as plan-schema's `CLOUD_TARGET_PROVIDER_IDS` says.
  */
