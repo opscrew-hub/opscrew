@@ -138,7 +138,22 @@ function cloudRunOf(tools: Tools, app: ManagedRunningApp) {
     }
   };
 
+  /** The job's runs that are under way. */
+  const underWay = async (name: string) => {
+    const listed = await read(
+      tools,
+      `${job(name)}/executions`,
+      `the runs of the job ${name}`,
+      "run.executions.list",
+    );
+    const { executions } = listed ?? {};
+    return (Array.isArray(executions) ? executions : [])
+      .filter(isRecord)
+      .filter(({ completionTime }) => completionTime === undefined);
+  };
+
   return {
+    underWay,
     service: () => read(tools, service, "the app's service", "run.services.get"),
     pool: (name: string) => read(tools, pool(name), `the worker ${name}`, "run.workerPools.get"),
     timer: (name: string) =>
@@ -162,16 +177,7 @@ function cloudRunOf(tools: Tools, app: ManagedRunningApp) {
     end: async (name: string) => {
       const told = new Set<string>();
       for (let poll = 0; ; poll++) {
-        const listed = await read(
-          tools,
-          `${job(name)}/executions`,
-          `the runs of the job ${name}`,
-          "run.executions.list",
-        );
-        const { executions } = listed ?? {};
-        const run = (Array.isArray(executions) ? executions : [])
-          .filter(isRecord)
-          .filter(({ completionTime }) => completionTime === undefined);
+        const run = await underWay(name);
         if (run.length === 0) return;
         if (poll >= POLLS) {
           throw new GcpProviderError(
@@ -205,6 +211,10 @@ const instances = (scaling: Record<string, unknown>) => Number(scaling.manualIns
 const isOff = (scaling: Record<string, unknown>) =>
   scaling.scalingMode === "MANUAL" && instances(scaling) === 0;
 
+/** Whether a job's times count: also after a change of them that failed, as nothing says otherwise. */
+const fires = (timer: Record<string, unknown> | undefined) =>
+  timer !== undefined && !["PAUSED", "DISABLED"].includes(String(timer.state));
+
 /** The connector's `stopApp`. */
 export async function stopGcpApp(tools: Tools, input: StopInput): Promise<void> {
   if (input.computeKind === "compute-engine") {
@@ -230,7 +240,7 @@ export async function stopGcpApp(tools: Tools, input: StopInput): Promise<void> 
     if (copies > 0) on.workers.set(name, copies);
   }
   for (const name of jobs) {
-    if ((await run.timer(name))?.state === "ENABLED") on.jobs.push(name);
+    if (fires(await run.timer(name))) on.jobs.push(name);
   }
   if (web !== undefined || on.workers.size + on.jobs.length > 0) {
     await input.note({
@@ -332,8 +342,16 @@ export async function gcpAppParts(
   }
   for (const name of input.jobs ?? []) {
     const timer = await run.timer(name);
-    const state = timer === undefined ? "missing" : timer.state === "ENABLED" ? "on" : "off";
-    parts.push({ kind: "job", name, state, detail: String(timer?.schedule ?? "") });
+    const state = timer === undefined ? "missing" : fires(timer) ? "on" : "off";
+    const left = state === "off" && (await run.underWay(name)).length > 0;
+    parts.push({
+      kind: "job",
+      name,
+      state,
+      detail: String(timer?.schedule ?? ""),
+      // As a stop that was cut off leaves it.
+      ...(left ? { left: "a run of it is still under way" } : {}),
+    });
   }
   return parts;
 }

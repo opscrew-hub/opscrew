@@ -60,6 +60,8 @@ const SAYS: readonly [ManagedCloudProviderId, string, string, readonly string[]]
   ["azure", "container-apps", "Stopped", ["Running", ""]],
   ["azure", "app-service", "Stopped", ["Running"]],
   ["azure", "vm-compose", "PowerState/deallocated", ["PowerState/running"]],
+  // Shut down from inside.
+  ["azure", "vm-compose", "PowerState/stopped", ["PowerState/starting", ""]],
 ];
 
 describe.skipIf(!HAS_BASH)("a deploy of an app that is stopped", () => {

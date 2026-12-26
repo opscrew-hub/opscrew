@@ -28,7 +28,7 @@ import {
 import { requireOwnPlace } from "../shared/managed-place";
 import { olderPackage, restoredDatabase } from "../snapshot/cloud";
 import { requireNoUnfinishedRestore } from "../snapshot/cloud-restore-record";
-import type { SnapshotRun } from "../snapshot/run";
+import { requireNoDeployOrMove, type SnapshotRun } from "../snapshot/run";
 import {
   type AppControlVerb,
   appControlHash,
@@ -123,7 +123,10 @@ function cloudRequest(input: {
     server ? `${verbTitle(verb)}s the app's server, with everything that runs on it.` : TELLS[verb],
     leftText(plan),
     `On ${cloud}, in ${account}:`,
-    ...parts.map((part) => `  - ${partName(part)}: ${part.state}`),
+    ...parts.map(
+      (part) =>
+        `  - ${partName(part)}: ${part.state}${part.left === undefined ? "" : `, but ${part.left}`}`,
+    ),
     ...(run.unseenDeploy === undefined ? [] : [run.unseenDeploy]),
     `- Parts: ${parts.length} on ${cloud}. This approval works once: a deploy, start, stop or restart changes them and invalidates this hash.`,
     `Plan hash: ${planHash}`,
@@ -253,7 +256,10 @@ export async function controlCloudApp(
   }
 
   const off = parts.filter(({ state }) => state === "off");
-  if (verb === "stop" ? appStopped(all) : verb === "start" && off.length === 0) {
+  // A stop that was cut off can leave a run under way though everything is off: this ends it. The
+  // hash doesn't have it, as such a run may also end by itself while the approval waits.
+  const left = parts.some((part) => part.left !== undefined);
+  if (verb === "stop" ? appStopped(all) && !left : verb === "start" && off.length === 0) {
     const summary = `The app ${plan.app.name} in ${environment} is already ${verb === "stop" ? "stopped" : "running"} on ${cloud}.`;
     deps.reporter.info(summary);
     return { verb, changed: false, nothingToDo: true, summary, servers: [], checked: false };
@@ -285,6 +291,7 @@ export async function controlCloudApp(
     );
   }
   await deps.approvals.assertApprovedRemoteExec(planHash);
+  await requireNoDeployOrMove(run, `${verb} the app`);
   await requireSameAccount(deps, plugin, connector, account);
   if ((await read()).planHash !== planHash) throw changedSince();
 
@@ -295,7 +302,7 @@ export async function controlCloudApp(
     );
     throw error;
   };
-  if (verb !== "start" && parts.some(({ state }) => state === "on")) {
+  if (verb !== "start" && (left || parts.some(({ state }) => state === "on"))) {
     deps.reporter.step(`Stopping the app on ${cloud}: this can take minutes`);
     // What ran isn't kept: a start goes by the plan.
     await stopApp({ ...app, note: async () => undefined }).catch(half);

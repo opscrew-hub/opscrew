@@ -183,6 +183,24 @@ describe("stopping the whole app on Google Cloud (feature 110)", () => {
     expect(calls).toEqual(["mailer 3"]);
   });
 
+  it("says that a run is still under way after a stop that was cut off", async () => {
+    const { calls, connector, app } = fakeProject({ timers: ["PAUSED"], runs: 1 });
+    const left = async () => (await connector.appParts?.(app))?.map((part) => part.left);
+    const none = undefined;
+    expect(await left()).toEqual([none, none, "a run of it is still under way", none]);
+    expect(calls).toEqual([]);
+    await connector.stopApp?.({ ...app, note: async () => undefined });
+    expect(await left()).toEqual([none, none, none, none]);
+  });
+
+  it("counts a schedule as on unless Google Cloud says that it is off", async () => {
+    const { calls, connector, app } = fakeProject({ timers: ["UPDATE_FAILED", "DISABLED"] });
+    const states = async () => (await connector.appParts?.(app))?.slice(2).map((one) => one.state);
+    expect(await states()).toEqual(["on", "off"]);
+    await connector.stopApp?.({ ...app, note: async () => undefined });
+    expect(calls).toEqual(["report pause", "web MANUAL"]);
+  });
+
   it("stops the server of an app on Compute Engine, and starts it", async () => {
     const { calls, connector, app } = fakeProject({ server: "RUNNING" });
     const note = async () => undefined;

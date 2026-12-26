@@ -22,8 +22,13 @@ import {
 export const APPS_VERSION = "2025-01-01";
 /** The first one that suspends a job. */
 const JOBS_VERSION = "2026-07-01";
+/** An Azure server that is off, and whose processors Azure keeps for it. */
+export const SHUT_DOWN = "PowerState/stopped";
 const POLL_MS = 3_000;
 const POLLS = 100;
+
+/** What a stop that was cut off can leave of a job whose schedule is off. */
+const RUN_LEFT = "a run of it is still under way";
 
 interface Answer {
   readonly status: number;
@@ -62,6 +67,8 @@ interface Resource {
   readonly view?: string;
   readonly state: (found: Record<string, unknown>) => unknown;
   readonly stopped: string;
+  /** Another state in which it doesn't run, and what a stop still ends then. */
+  readonly half?: { readonly state: string; readonly left: string };
   /** Its state after a start, where a start that Azure took may not be over yet. */
   readonly runs?: string;
   readonly actions: { readonly stop: string; readonly start: string };
@@ -110,6 +117,11 @@ function partsOf({ webApp }: Tools, app: ManagedRunningApp): Part[] {
             .map(({ code }) => String(code))
             .find((code) => code.startsWith("PowerState/")),
         stopped: "PowerState/deallocated",
+        // `shutdown` on the server itself: a stop still gives its processors back.
+        half: {
+          state: SHUT_DOWN,
+          left: "it was shut down from inside, so Azure bills the server as if it ran",
+        },
         runs: "PowerState/running",
         actions: { stop: "deallocate", start: "start" },
         detail: () => "",
@@ -201,6 +213,17 @@ function callsOf({ arm, refused, finished, sleep }: Tools, app: ManagedRunningAp
       await sleep(POLL_MS);
     }
   };
+  /** Whether a run of the job is under way. */
+  const underWay = async ({ name, resource }: Part) => {
+    const answer = await ask("GET", resource, "/executions");
+    if (answer.status === 404) return false;
+    if (!good(answer)) {
+      throw refused(`Azure didn't show the runs of the job ${name}`, answer, group);
+    }
+    return records(recordOf(answer.json).value).some(({ properties: run }) =>
+      ["Running", "Processing"].includes(String(recordOf(run).status)),
+    );
+  };
   return {
     read,
     stop: async (resource: Resource) => {
@@ -218,22 +241,14 @@ function callsOf({ arm, refused, finished, sleep }: Tools, app: ManagedRunningAp
       const { runs } = resource;
       if (runs !== undefined) await until(resource, what, (state) => state === runs);
     },
+    underWay,
     /** Ends each run of a job that is under way, and waits until none is. */
-    endRuns: async ({ name, resource }: Part) => {
-      const underWay = async () => {
-        const answer = await ask("GET", resource, "/executions");
-        if (answer.status === 404) return false;
-        if (!good(answer)) {
-          throw refused(`Azure didn't show the runs of the job ${name}`, answer, group);
-        }
-        return records(recordOf(answer.json).value).some(({ properties: run }) =>
-          ["Running", "Processing"].includes(String(recordOf(run).status)),
-        );
-      };
-      if (!(await underWay())) return;
+    endRuns: async (part: Part) => {
+      const { name, resource } = part;
+      if (!(await underWay(part))) return;
       const what = `Azure didn't end the run of the job ${name}`;
       await finished(await change(resource, "stop", what), `the end of the job ${name}'s run`);
-      for (let poll = 0; await underWay(); poll++) {
+      for (let poll = 0; await underWay(part); poll++) {
         if (poll >= POLLS) {
           throw new AzureProviderError("PROVIDER_ERROR", `${what}: it still runs.`, {
             hint: "Look at the job in the Azure portal, then run the command again.",
@@ -308,10 +323,24 @@ export async function azureAppParts(
 ): Promise<readonly ManagedAppPart[]> {
   const calls = callsOf(tools, input);
   const parts: ManagedAppPart[] = [];
-  for (const { kind, name, resource } of partsOf(tools, input)) {
+  for (const part of partsOf(tools, input)) {
+    const { kind, name, resource } = part;
     const found = await calls.read(resource);
-    const state = found === undefined ? "missing" : found.state === resource.stopped ? "off" : "on";
-    parts.push({ kind, name, state, detail: found?.detail ?? "" });
+    const half = found !== undefined && found.state === resource.half?.state;
+    const off = half || found?.state === resource.stopped;
+    const state = found === undefined ? "missing" : off ? "off" : "on";
+    const left = half
+      ? resource.half?.left
+      : off && kind === "job" && (await calls.underWay(part))
+        ? RUN_LEFT
+        : undefined;
+    parts.push({
+      kind,
+      name,
+      state,
+      detail: found?.detail ?? "",
+      ...(left === undefined ? {} : { left }),
+    });
   }
   return parts;
 }

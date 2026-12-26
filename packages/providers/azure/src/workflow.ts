@@ -15,7 +15,7 @@ import type {
   ManagedCloudRenderedFile,
 } from "@opscrew/contracts";
 import type { AzureTarget } from "@opscrew/plan-schema";
-import { APPS_VERSION } from "./app-stop";
+import { APPS_VERSION, SHUT_DOWN } from "./app-stop";
 import {
   AzureProviderError,
   azureAppResourceName,
@@ -644,7 +644,7 @@ ${CONTAINER_APP_FUNCTIONS}
   // A deploy would start some of an app that `opscrew stop` stopped, and its release command would
   // run for an app that is off.
   const { compute } = input.target;
-  const [resource, says, stopped] =
+  const [resource, says, ...stopped]: [string, string, ...string[]] =
     compute === "app-service"
       ? [
           `Microsoft.Web/sites/${names.webApp}?api-version=2023-12-01`,
@@ -656,6 +656,8 @@ ${CONTAINER_APP_FUNCTIONS}
             `Microsoft.Compute/virtualMachines/${appResourceName}/instanceView?api-version=2024-03-01`,
             "statuses[?starts_with(code, 'PowerState/')].code | [0]",
             "PowerState/deallocated",
+            // Shut down from inside.
+            SHUT_DOWN,
           ]
         : [
             `Microsoft.App/containerApps/${appResourceName}?api-version=${APPS_VERSION}`,
@@ -669,7 +671,7 @@ ${CONTAINER_APP_FUNCTIONS}
         run: |
           set -euo pipefail
           state=$(az rest --method get --url "/subscriptions/{subscriptionId}/resourceGroups/$RESOURCE" --query "${says}" --output tsv)
-          if [ "$state" = "${stopped}" ]; then
+          if ${stopped.map((state) => `[ "$state" = "${state}" ]`).join(" || ")}; then
             echo "::error title=The app is stopped::Nothing was deployed. Start the app with npx opscrew start (its environment is $OPSCREW_ENVIRONMENT), then run this workflow again."
             exit 1
           fi

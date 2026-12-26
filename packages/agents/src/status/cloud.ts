@@ -3,7 +3,7 @@
  * cloud's own API: whether its compute runs, its address, and the managed services.
  */
 import type { IacEngine, ManagedCloudStatusSummary } from "@opscrew/contracts";
-import { listText } from "@opscrew/core";
+import { listText, upperFirst } from "@opscrew/core";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { cloudAppAt } from "../app-control/cloud";
 import { runAwsStatus } from "../aws/operations";
@@ -26,17 +26,26 @@ import {
 async function stoppedLines(
   deps: PhaseDeps,
   plan: DeployPlan,
-  start: string,
+  flag: string,
   engine?: IacEngine,
 ): Promise<{ lines: string[]; stopped?: { servers: string[] } }> {
   if (isCloudHost(plan)) return { lines: [] };
   const { connector, app } = await cloudAppAt(deps, plan, engine);
   const parts = await connector.appParts?.(app).catch(() => undefined);
   if (parts === undefined) return { lines: [] };
+  const start = `opscrew start${flag}`;
+  const left = parts.flatMap((part) =>
+    part.left === undefined
+      ? []
+      : [
+          `  ${upperFirst(partName(part))} is off, but ${part.left}. \`opscrew stop${flag}\` ends that too.`,
+        ],
+  );
   if (appStopped(parts)) {
     return {
       lines: [
         `The app: stopped. Start it with \`${start}\`.`,
+        ...left,
         "  Site check: a failing site check is expected while the app is stopped, not a fault.",
       ],
       stopped: { servers: ["app"] },
@@ -47,6 +56,7 @@ async function stoppedLines(
   return {
     lines: [
       `Not all of the app is on: ${listText(off.map(partName))} ${off.length === 1 ? "is" : "are"} stopped. \`${start}\` starts what is off.`,
+      ...left,
     ],
   };
 }
@@ -82,7 +92,7 @@ export async function cloudStatusReport(
         : plan.target.provider === "azure"
           ? await runAzureStatus(deps, input)
           : await runGcpStatus(deps, input);
-    const off = await stoppedLines(deps, plan, `opscrew start${flag}`, engine);
+    const off = await stoppedLines(deps, plan, flag, engine);
     return {
       ...off,
       lines: [...off.lines, ...read.lines],

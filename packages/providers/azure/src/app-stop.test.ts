@@ -184,6 +184,36 @@ describe("stopping the whole app on Azure (feature 110)", () => {
     expect(calls).toEqual(["opscrew-shop-prod start", "worker-mailer start", "job-report resume"]);
   });
 
+  it("says that a run is still under way after a stop that was cut off", async () => {
+    const { calls, connector, app } = fakeResources(
+      "container-apps",
+      { "opscrew-shop-prod": "Stopped", "job-report": "Suspended", "job-tick": "Ready" },
+      { "job-report": 1, "job-tick": 1 },
+    );
+    const all = { ...app, jobs: ["report", "tick"] };
+    const left = async () => (await connector.appParts?.(all))?.map((part) => part.left);
+    expect(await left()).toEqual([undefined, "a run of it is still under way", undefined]);
+    expect(calls).toEqual([]);
+    await connector.stopApp?.({ ...all, note: async () => undefined });
+    expect(await left()).toEqual([undefined, undefined, undefined]);
+  });
+
+  it("counts a server that was shut down from inside as off, and still gives it back", async () => {
+    const name = "opscrew-shop-prod";
+    const states = { [name]: "PowerState/stopped" };
+    const { calls, connector, app } = fakeResources("vm-compose", states);
+    expect(await connector.appParts?.(app)).toMatchObject([
+      { kind: "web", state: "off", left: expect.stringContaining("Azure bills") },
+    ]);
+    await connector.startApp?.({ ...app, stopped: { web: {} } });
+    states[name] = "PowerState/stopped";
+    await connector.stopApp?.({ ...app, note: async () => undefined });
+    expect(calls).toEqual([`${name} start`, `${name} deallocate`]);
+    const [part] = (await connector.appParts?.(app)) ?? [];
+    expect(part).toMatchObject({ state: "off" });
+    expect(part?.left).toBeUndefined();
+  });
+
   it.each([
     ["app-service", "Running", ["stop", "start"]],
     ["vm-compose", "PowerState/running", ["deallocate", "start"]],

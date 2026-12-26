@@ -29,6 +29,9 @@ const SUSPENDED = [
   "ScheduledScalingSuspended",
 ] as const;
 
+/** What a stop that was cut off can leave of a job whose schedule is off. */
+const RUN_LEFT = "a run of it is still under way";
+
 /** The longest a Lambda function may run, in seconds. */
 const LAMBDA_LONGEST = 900;
 const LIGHTSAIL = "Lightsail_20161128";
@@ -285,8 +288,26 @@ function jobsOf({ call, rest }: Tools, app: ManagedRunningApp) {
     });
     return Array.isArray(taskArns) ? taskArns.map(String) : [];
   };
+  /** Whether a run that was told to stop hasn't yet: it has up to two minutes, and ECS still shows it. */
+  const ending = async (name: string): Promise<boolean> => {
+    const told = await tasks(name, "STOPPED");
+    for (let from = 0; from < told.length; from += 100) {
+      const { tasks: shown } = await call({
+        service: "ecs",
+        region,
+        target: `${ECS}.DescribeTasks`,
+        payload: { cluster: group, tasks: told.slice(from, from + 100) },
+      });
+      if (records(shown).some(({ lastStatus }) => lastStatus !== "STOPPED")) return true;
+    }
+    return false;
+  };
+  const onEcs = computeKind?.startsWith("ecs-") === true;
   return {
     read,
+    /** Whether a run of the job is under way, as far as AWS says it: of one on Lambda it doesn't. */
+    underWay: async (name: string): Promise<boolean> =>
+      onEcs && ((await tasks(name, "RUNNING")).length > 0 || (await ending(name))),
     /** Turns the schedule on or off; its times, its target and its rights stay as they are. */
     turn: async (name: string, State: "ENABLED" | "DISABLED") => {
       const timer = await read(name);
@@ -310,7 +331,7 @@ function jobsOf({ call, rest }: Tools, app: ManagedRunningApp) {
     },
     /** Stops each run of the job, and says whether one still runs. */
     end: async (name: string): Promise<boolean> => {
-      if (!computeKind?.startsWith("ecs-")) return false;
+      if (!onEcs) return false;
       const run = await tasks(name, "RUNNING");
       for (const task of run) {
         await call({
@@ -320,19 +341,7 @@ function jobsOf({ call, rest }: Tools, app: ManagedRunningApp) {
           payload: { cluster: group, task, reason: "opscrew stop" },
         });
       }
-      if (run.length > 0) return true;
-      // One that was told to stop has up to two minutes; ECS still shows those that ended.
-      const told = await tasks(name, "STOPPED");
-      for (let from = 0; from < told.length; from += 100) {
-        const { tasks: shown } = await call({
-          service: "ecs",
-          region,
-          target: `${ECS}.DescribeTasks`,
-          payload: { cluster: group, tasks: told.slice(from, from + 100) },
-        });
-        if (records(shown).some(({ lastStatus }) => lastStatus !== "STOPPED")) return true;
-      }
-      return false;
+      return run.length > 0 || ending(name);
     },
   };
 }
@@ -490,11 +499,13 @@ export async function awsAppParts(
   const jobs = jobsOf(tools, input);
   for (const name of input.jobs ?? []) {
     const timer = await jobs.read(name);
+    const state = timer === undefined ? "missing" : timer.State === "DISABLED" ? "off" : "on";
     parts.push({
       kind: "job",
       name,
-      state: timer === undefined ? "missing" : timer.State === "DISABLED" ? "off" : "on",
+      state,
       detail: JSON.stringify([timer?.ScheduleExpression, timer?.Target]),
+      ...(state === "off" && (await jobs.underWay(name)) ? { left: RUN_LEFT } : {}),
     });
   }
   return parts;

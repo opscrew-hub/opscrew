@@ -362,6 +362,19 @@ describe("the scheduled jobs of an app that stops on AWS (feature 110)", () => {
     expect(calls).toEqual(["web 3"]);
   });
 
+  it("says that a run is still under way after a stop that was cut off", async () => {
+    const { calls, connector, app, schedules } = fakeJobs("ecs-fargate", 1);
+    const left = async () => (await connector.appParts?.(app))?.map((part) => part.left);
+    // While its times count, a run is only what is due.
+    expect(await left()).toEqual([undefined, undefined, undefined]);
+    schedules.report = { ...schedules.report, State: "DISABLED" };
+    expect(await left()).toEqual([undefined, "a run of it is still under way", undefined]);
+    // To look ends none.
+    expect(calls).toEqual([]);
+    await connector.stopApp?.({ ...app, note: async () => undefined });
+    expect(await left()).toEqual([undefined, undefined, undefined]);
+  });
+
   it("does the same for a job that calls a route on Lambda", async () => {
     const { calls, connector, app } = fakeJobs("lambda-web");
     const notes: ManagedStoppedApp[] = [];

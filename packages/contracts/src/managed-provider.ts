@@ -312,6 +312,11 @@ export interface ManagedAppPart {
   readonly state: "on" | "off" | "missing";
   /** What the cloud says of it that changes with a deploy, a stop or a start. */
   readonly detail: string;
+  /**
+   * Of a part that is off: what `stopApp` would still end, in words that follow "off, but", such as
+   * a run that a stop which was cut off left under way.
+   */
+  readonly left?: string;
 }
 
 /**

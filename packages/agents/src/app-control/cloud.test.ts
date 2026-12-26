@@ -171,6 +171,64 @@ describe.each(MANAGED_CLOUDS)("an app on %s", (id) => {
     expect([...asks(), ...silent.asks(), ...silent.asked]).toEqual([]);
   });
 
+  it("goes on with a stop that was cut off while a job's run was under way", async () => {
+    const parts: Parameters<typeof fakeStops>[0] = { app: "on", mailer: "on", report: "on" };
+    const { cloud } = fakeStops(parts);
+    let run = true;
+    let fails = true;
+    const { control, asks, deps } = await project(id, undefined, {
+      ...cloud,
+      appParts: async (app) =>
+        (await cloud.appParts(app)).map((part) =>
+          run && part.kind === "job" && part.state === "off"
+            ? { ...part, left: "a run of it is still under way" }
+            : part,
+        ),
+      stopApp: async (app) => {
+        await cloud.stopApp(app);
+        if (fails) throw new Error("it still runs");
+        run = false;
+      },
+    });
+    await expect(control("stop")).rejects.toThrow("it still runs");
+    expect(parts).toEqual({ app: "off", mailer: "off", report: "off" });
+    fails = false;
+    expect(await control("stop")).toMatchObject({ changed: true });
+    expect(run).toBe(false);
+    expect(asks().at(-1)?.details).toContain(
+      "the schedule of the job report: off, but a run of it is still under way",
+    );
+    expect(await control("stop")).toMatchObject({ nothingToDo: true });
+    expect(asks()).toHaveLength(2);
+    expect(deps.reporter.text()).toContain("goes on with the rest");
+  });
+
+  it("changes nothing when a deploy started while the approval waited", async () => {
+    const { control, asked, deps, services, asks } = await project(id);
+    const running = {
+      id: 7,
+      name: "Deploy",
+      status: "in_progress",
+      conclusion: null,
+      headSha: "abc",
+      createdAt: "2026-12-26T09:00:00Z",
+      htmlUrl: "https://github.com/acme/shop/actions/runs/7",
+    };
+    let deploys = false;
+    const github = { listWorkflowRuns: async () => (deploys ? [running] : []) };
+    const request = deps.approvals.request.bind(deps.approvals);
+    deps.approvals.request = async (what) => {
+      const decision = await request(what);
+      deploys = true;
+      return decision;
+    };
+    await expect(control("stop", { services: { ...services, github } as never })).rejects.toThrow(
+      "actions/runs/7",
+    );
+    expect(asks()).toHaveLength(1);
+    expect(asked).toEqual([]);
+  });
+
   it("says when the app doesn't answer after a start", async () => {
     const { control, deps, parts } = await project(id);
     parts.app = "off";
