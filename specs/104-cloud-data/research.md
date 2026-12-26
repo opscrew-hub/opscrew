@@ -284,9 +284,17 @@ Open, to check before each is built:
 
 **Reading one object of a bucket on Google Cloud.** A Credential Access Boundary takes an OAuth
 access token down to a role on one bucket, with a condition on the object's name
-(`resource.name.startsWith('projects/_/buckets/<bucket>/objects/<object>')`); it is for Cloud
-Storage only [C12]. The page doesn't say how long the token lasts, nor whether the bucket needs
-uniform access: to check before it is built.
+(`resource.name == 'projects/_/buckets/<bucket>/objects/<object>'` [C14]); it is for Cloud Storage
+only [C12]. `POST https://sts.googleapis.com/v1/token` makes it from a token with the scope
+`cloud-platform`, with the role as `inRole:roles/storage.objectViewer` [C13]. It ends when the token
+it came from does, and for a user's own sign-in the answer has no `expires_in` [C13]. The bucket
+needs uniform bucket-level access, since conditions don't work without it [C15]; OpsCrew's has it.
+
+**Reading a dump on Azure (built).** The way of section 8 turned round: the task's last container
+pushes the encrypted file with a `pull,push` token of the user's for the move's repository alone, so
+the task's identity gets no right to write there. The new server reads the blob with a `pull` token,
+follows its redirect without that token, and decrypts as it reads. The tag at the end of the file
+decides whether it is whole.
 
 ## What I could not find
 - Price per GiB-month for RDS and Azure backup storage; Azure per-hour wording on a current page.
@@ -380,5 +388,8 @@ uniform access: to check before it is built.
 - C10 https://learn.microsoft.com/en-us/azure/app-service/overview-hosting-plans
 - C11 https://docs.cloud.google.com/run/docs/configuring/services/manual-scaling
 - C12 https://docs.cloud.google.com/iam/docs/downscoping-short-lived-credentials
+- C13 https://docs.cloud.google.com/iam/docs/create-downscoped-short-lived-credentials
+- C14 https://docs.cloud.google.com/iam/docs/conditions-resource-attributes
+- C15 https://docs.cloud.google.com/storage/docs/uniform-bucket-level-access
 
 C7, C9, H1, H2, Z8, M1-M3 come from search-result summaries or a page only partly read; recheck before quoting.

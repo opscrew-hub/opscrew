@@ -4,8 +4,8 @@
 [the cloud providers OpsCrew creates servers on](index.md#where-your-app-runs),
 [a server you already have](own-server.md) or [a Portainer you already run](portainer-target.md),
 in any direction, from any of these to AWS, Azure or Google Cloud (see
-[Moving to AWS, Azure or Google Cloud](#moving-to-aws-azure-or-google-cloud)), and [from AWS to a
-server](#moving-from-aws-to-a-server). That includes moving from one server of yours to another. A site moves between
+[Moving to AWS, Azure or Google Cloud](#moving-to-aws-azure-or-google-cloud)), and
+[from those three to a server](#moving-from-aws-azure-or-google-cloud-to-a-server). That includes moving from one server of yours to another. A site moves between
 [Cloudflare's hosting](cloudflare-hosting.md) and [GitHub Pages](github-pages.md).
 
 The new side is set up next to the old one, the app is deployed and checked there, its data is
@@ -18,8 +18,8 @@ npx opscrew retarget --finish            # after the switch: remove the old side
 npx opscrew retarget --abort             # before the switch: back to the old side
 ```
 
-A move to AWS, Azure or Google Cloud, or from AWS, can still be aborted after the switch, until you
-finish it.
+A move to AWS, Azure or Google Cloud, or from one of them, can still be aborted after the switch,
+until you finish it.
 
 It works only for a repository on GitHub so far, and stops before anything happens elsewhere.
 
@@ -481,25 +481,28 @@ what applies to your app.
 Run every step on the computer that started the move: the new side's infrastructure state and values
 are there until `--finish`.
 
-## Moving from AWS to a server
+## Moving from AWS, Azure or Google Cloud to a server
 
 ```bash
 npx opscrew retarget --to hetzner   # or another provider of the table above, or own
 ```
 
-The app moves from AWS to a server that OpsCrew creates or one you have, set up as
-`npx opscrew design` does it there. AWS keeps everything until you finish the move. Another app's server,
+The app moves to a server that OpsCrew creates or one you have, set up as `npx opscrew design` does
+it there. The cloud keeps everything until you finish the move. Another app's server,
 a server at home and a Portainer aren't possible: move to a server of the app's own first.
 
-**What moves:** the app's PostgreSQL or MySQL database, and the files in its S3 bucket when the
-server's design has a bucket for them. A cache starts empty; name it with `--empty <service>` when
+**What moves:** the app's PostgreSQL or MySQL database and, from AWS, the files in its S3 bucket when
+the server's design has a bucket for them. A cache starts empty; name it with `--empty <service>` when
 the app keeps queued jobs in it. The app's variables and secrets come along from this computer.
 
 **What is refused,** all of it named at once, before anything is made:
 
 - a database newer than the server's, or a PostgreSQL extension that the server's wouldn't have:
   OpsCrew reads both from the live database first;
-- files without a bucket in the server's design. Answer `keepExternalServices.s3: false` in
+- files in a bucket on Azure or Google Cloud. The app reaches them with that cloud's own library and
+  its identity there, and a server has neither. Have the app keep its files in an S3-compatible
+  bucket first, copy them there and delete them at the cloud. An empty bucket is no obstacle;
+- files on AWS without a bucket in the server's design. Answer `keepExternalServices.s3: false` in
   `npx opscrew interview`, and `objectStorage` with where the bucket goes (`garage` keeps it on the
   server). A file over 5 GB, one in the storage classes Glacier Flexible Retrieval and Deep Archive,
   or one with `.` or `..` as a part of its name (`a/../b`) can't be copied;
@@ -509,44 +512,50 @@ the app keeps queued jobs in it. The app's variables and secrets come along from
   (`npx opscrew secrets restore` brings them back).
 
 1. **The server.** OpsCrew shows the design, its price and each step, then creates the server from a
-   plan you approve by its hash. Your domain stays on AWS.
+   plan you approve by its hash. Your domain stays on the cloud.
 2. **The deploy workflow.** OpsCrew opens a pull request with the server's workflow. Merge it and run
-   `npx opscrew retarget` again. From the merge on, pushes deploy to the server and no longer to AWS,
-   which keeps serving the version it has. The app itself doesn't start on the server yet.
+   `npx opscrew retarget` again. From the merge on, pushes deploy to the server and no longer to
+   the cloud, which keeps serving the version it has. The app itself doesn't start on the server yet.
 3. **A trial copy.** The database is copied once while your app serves, which shows that it loads
    there and how long that takes, then taken out again. Most of the files are copied now, too.
 4. **The maintenance window.** The DNS change is shown and approved first. Then the window, with its
-   own approval: the app and its workers stop on AWS, the database is copied in full, with the files
+   own approval: the app and its workers stop at the cloud, the database is copied in full, with the files
    that changed since, and OpsCrew compares the files' number and sizes. The release command
    (`app.releaseCommand`) runs once on the copied data, then the app starts on the server and is
-   checked. If any of it fails, the app on AWS starts again, as it was. A Lambda function stops only
+   checked. If any of it fails, the app at the cloud starts again, as it was. A Lambda function stops only
    once its longest request may have ended, up to 15 minutes; the approval says so.
 5. **The switch.** The domain points to the server, with Cloudflare's proxy and `www` as the server's
    design has them. Behind the proxy HTTPS works at once. Otherwise the server gets its certificate
    only once the domain leads there, so for a short while browsers show a warning or an error.
 
-**The copies** go from AWS straight to the server over HTTPS, at addresses that work for a few hours.
-The server keeps those addresses only in memory, never on its disk, and OpsCrew deletes the
-database's dump on both sides after the copy. The files are as private in the new bucket as in the
+**The copies** go from the cloud straight to the server over HTTPS, at addresses that work for a few
+hours at most. The server keeps those addresses only in memory, never on its disk, and OpsCrew deletes
+the database's dump on both sides after the copy. The files are as private in the new bucket as in the
 one on AWS: OpsCrew blocks all public access to that one.
 
-**If a run is cut off in the window,** your app stays stopped until you run the command again or
-abort: both start it on AWS first.
+**From Azure** the dump goes through the app's own container registry, encrypted with a key that only
+the server and the data task get, because OpsCrew opens no storage of yours to the internet.
+The dump may have up to about 7 GB, since the task that makes it has no larger disk, and the
+server has about an hour to read it, over IPv4. An app on App Service or on a virtual machine needs the
+[task that reads its database](azure.md#the-data-task) first.
 
-**Until you finish,** `npx opscrew retarget --abort` brings the app on AWS back, also after the
-switch, and removes what the move made: the server OpsCrew created, or only the app from your own.
+**If a run is cut off in the window,** your app stays stopped until you run the command again or
+abort: both start it at the cloud first.
+
+**Until you finish,** `npx opscrew retarget --abort` brings the app at the cloud back, also after
+the switch, and removes what the move made: the server OpsCrew created, or only the app from your own.
 What the app wrote on the server since the switch is lost then, so it asks for the app's name first.
 With DNS elsewhere you point your domain back yourself, and OpsCrew waits for that. Nothing is deleted
-until the app answers on AWS. If it doesn't come up there while your domain still leads to the server,
+until the app answers at the cloud. If it doesn't come up there while your domain still leads to the server,
 OpsCrew starts the app on the server again.
 
-**`npx opscrew retarget --finish`** deletes the app's infrastructure on AWS, its database included, from
-a plan you approve. Before that it looks at the app's bucket there once more. It stops when a file
+**`npx opscrew retarget --finish`** deletes the app's infrastructure at the cloud, its database included,
+from a plan you approve. On AWS it looks at the app's bucket once more before that. It stops when a file
 changed after the copy, so that none is lost. It also stops while the bucket holds anything, since AWS deletes only
 an empty one: check that your app shows its files, empty the bucket in the AWS console, old versions
 included, and run it again.
 
-**Addresses of files that your app saved.** If the app keeps whole addresses of the bucket or of
+**Addresses of files on AWS that your app saved.** If the app keeps whole addresses of the bucket or of
 CloudFront in its data (`https://<bucket>.s3.<region>.amazonaws.com/…`), rather than the files' names,
 they still lead to AWS after the switch, and stop working once `--finish` has deleted what is there.
 Change them in the app's data first.
@@ -690,7 +699,7 @@ on your own server, your Portainer or another app's server only the app goes), d
 after its own name and restores your plan. Once you have typed the name, the move can only be aborted, not continued.
 
 In a move to [AWS, Azure or Google Cloud](#moving-to-aws-azure-or-google-cloud), or
-[from AWS](#moving-from-aws-to-a-server), you can go back until `--finish`.
+[from one](#moving-from-aws-azure-or-google-cloud-to-a-server), you can go back until `--finish`.
 In any other move, `--abort` refuses after the switch: finish the move, then move back with
 `npx opscrew retarget --to <the previous target>`. In a move off a lost server it refuses as soon as
 the new server exists ([why](#going-on-finishing-and-aborting)).
@@ -986,7 +995,8 @@ Where that means removing the app, `npx opscrew destroy` deletes its data on a s
 offers a snapshot first), so back up your data first and restore it on the new target (see
 [Backups](databases.md#backups)).
 
-- **Away from Azure or Google Cloud with a database, or with files in a bucket:** copy the data out yourself, run
+- **Away from Azure or Google Cloud with files in a bucket:** move the files to an S3-compatible
+  bucket first, as [the move from a cloud](#moving-from-aws-azure-or-google-cloud-to-a-server) says, or copy the data out yourself, run
   `npx opscrew destroy`, then `interview`, `design` and `provision` for the new target, and put the
   data back there.
 - **This computer** ([your own computer](localhost.md)) on either side: it runs a copy for trying
