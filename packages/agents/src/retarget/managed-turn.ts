@@ -18,7 +18,10 @@
  * 7. Workers and scheduled jobs start only while the other side is proven stopped, also without a
  *    database of the app's own: both sides may use the same one elsewhere, and send the same mail. At
  *    the new side {@link keepTo} alone starts them; at the old one they start with its app, in
- *    {@link runFrom}.
+ *    {@link runFrom}. One start rests on an earlier stop: a window cut before it copied anything
+ *    starts the old app without asking the new side again. Its workers were proven stopped before
+ *    the first deploy there and nothing of OpsCrew's starts them before the switch, while asking
+ *    again would keep the old app offline whenever the cloud doesn't answer.
  */
 import { upperFirst } from "@opscrew/core";
 import { z } from "zod";
