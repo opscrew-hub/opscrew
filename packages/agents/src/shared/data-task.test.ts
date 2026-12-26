@@ -14,6 +14,14 @@ import { requireBucketKept } from "./cloud-bucket-life";
 import { databaseDiskBytes } from "./cloud-data";
 import { type DataTaskJob, dataTaskResult, dataTaskText, runDataTask } from "./data-task";
 
+/** A provision's cloud, for a look at its plan. */
+const AT = {
+  connector: { emptyBucket: async () => undefined },
+  region: "eu-central-1",
+  state: undefined,
+  end: { says: () => undefined },
+};
+
 const line = (text: string) => `${DATA_TASK_MARK} ${text}`;
 const result = (job: DataTaskJob["job"], ...lines: string[]) =>
   dataTaskResult(job, { lines: ["psql: a notice", ...lines.map(line)] });
@@ -64,8 +72,8 @@ describe.each(CLOUDS)(
     it.skipIf(type === undefined)("isn't data that a plan loses", async () => {
       const { deps, plan } = await managedCloudProject(id, { facts: { services: [] } });
       const bucket = (name: string) => ({ type: String(type), name, action: "delete" as const });
-      await requireBucketKept(deps, plan, [bucket("data_task")]);
-      await expect(requireBucketKept(deps, plan, [bucket("uploads")])).rejects.toMatchObject({
+      await requireBucketKept(deps, plan, [bucket("data_task")], AT);
+      await expect(requireBucketKept(deps, plan, [bucket("uploads")], AT)).rejects.toMatchObject({
         code: "PHASE_PRECONDITION",
         hint: expect.stringContaining("opscrew design"),
       });
@@ -74,7 +82,7 @@ describe.each(CLOUDS)(
     it.skipIf(type === undefined)("names what replaces the app's bucket", async () => {
       const { deps, plan } = await managedCloudProject(id, { facts: { services: [] } });
       const one = { type: String(type), name: "uploads", action: "replace" as const };
-      const error = await requireBucketKept(deps, plan, [one]).catch((it: unknown) => it);
+      const error = await requireBucketKept(deps, plan, [one], AT).catch((it: unknown) => it);
       expect(error).toMatchObject({ hint: expect.stringMatching(/region.*back/) });
       // It has the bucket already, so neither brings the old one back.
       expect((error as { hint: string }).hint).not.toMatch(/keeps a bucket|components\.storage/);

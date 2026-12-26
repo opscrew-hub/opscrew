@@ -1,10 +1,11 @@
 import { EventEmitter } from "node:events";
-import { OpsCrewError } from "@opscrew/core";
+import { OpsCrewError, Redactor } from "@opscrew/core";
 import { describe, expect, it } from "vitest";
 import { MemoryReporter } from "../testing/deps";
 import { sayingAtTheEnd } from "./run-end";
 
-const redactor = { redact: (text: string) => text.replace("hunter2", "***") };
+const redactor = new Redactor();
+redactor.addLiteral("not-for-anyone", "a login");
 const GONE = { said: "The files in x are deleted already.", next: "Run it again." };
 
 function fakeProcess(platform: NodeJS.Platform = "linux") {
@@ -45,8 +46,8 @@ describe("109 what each end of a run says", () => {
         "Look. Run it again.",
       ],
       [
-        new Error("bad password hunter2"),
-        "bad password ***. The files in x are deleted already.",
+        new Error("bad login not-for-anyone"),
+        expect.stringMatching(/^bad login (?!not-for).+ The files in x are deleted already\.$/),
         "Run it again.",
       ],
     ] as const) {

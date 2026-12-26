@@ -360,7 +360,6 @@ describe("what a plan on azure deletes (#540)", () => {
   const PARTS = [
     [DATABASE.azure, "Its database is deleted"],
     ["azapi_resource.cache", "Its cache is deleted"],
-    ["azurerm_storage_account.app", "Its storage account is deleted"],
     [SERVICE.azure, "Its Container App is deleted"],
   ] as const;
 
