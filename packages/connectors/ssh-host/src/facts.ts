@@ -667,6 +667,8 @@ export const HostFactsSchema = z.object({
     swarm: z.boolean(),
     /** Swarm stack names on this host (manager only; omitted when none or not a Swarm manager). */
     swarmStacks: z.array(z.string()).optional(),
+    /** True when the host is an active Swarm manager and `docker stack ls` failed. */
+    swarmStacksCheckFailed: z.literal(true).optional(),
   }),
   /** All containers (running or not) with their Compose project label and Docker networks. */
   containers: z.array(

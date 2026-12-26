@@ -415,6 +415,7 @@ export class FakeHost implements RemoteExec {
   dockerdFlags: string[] = [];
   swarm = false;
   swarmStacks: string[] = [];
+  swarmStacksFailed = false;
   /** /etc/default/ufw policies. */
   ufwDefaults = { incoming: "deny", outgoing: "allow", routed: "deny" };
   ufwIpv6 = "yes";
@@ -1117,8 +1118,12 @@ export class FakeHost implements RemoteExec {
     add("docker-swarm", this.dockerRunning ? (this.swarm ? "active" : "inactive") : "", this.dockerRunning ? 0 : 1);
     add(
       "docker-swarm-stacks",
-      this.dockerRunning && this.swarm ? this.swarmStacks.join("\n") : "",
-      this.dockerRunning && this.swarm ? 0 : 1,
+      this.dockerRunning && this.swarm
+        ? this.swarmStacksFailed
+          ? "---OPSCREW_SWARM_STACKS_FAILED---"
+          : this.swarmStacks.join("\n")
+        : "",
+      0,
     );
     add(
       "users",

@@ -759,16 +759,77 @@ describe("dockerFirewall", () => {
     );
   });
 
-  it("parses running Docker Swarm stack names into docker.swarmStacks when present (#623)", async () => {
+  it("parses running Docker Swarm stack names and marks manager docker stack ls failures (#623)", async () => {
     expect(inspectScript()).toContain("docker stack ls --format '{{.Name}}'");
+    expect(inspectScript()).toContain("---OPSCREW_SWARM_STACKS_FAILED---");
     const fake = new FakeHost();
     expect((await inspectHost(fake)).docker.swarmStacks).toBeUndefined();
+    expect((await inspectHost(fake)).docker.swarmStacksCheckFailed).toBeUndefined();
 
     fake.dockerRunning = true;
     expect((await inspectHost(fake)).docker.swarmStacks).toBeUndefined();
+    expect((await inspectHost(fake)).docker.swarmStacksCheckFailed).toBeUndefined();
 
     fake.swarm = true;
     fake.swarmStacks = ["opscrew-shop", "other-stack", "opscrew-shop"];
     expect((await inspectHost(fake)).docker.swarmStacks).toEqual(["opscrew-shop", "other-stack"]);
+    expect((await inspectHost(fake)).docker.swarmStacksCheckFailed).toBeUndefined();
+
+    fake.swarmStacksFailed = true;
+    const failed = await inspectHost(fake);
+    expect(failed.docker.swarmStacksCheckFailed).toBe(true);
+    expect(failed.docker.swarmStacks).toBeUndefined();
   });
+
+  it.skipIf(!BASH_AVAILABLE)(
+    "runs docker stack ls only on an active Swarm manager and marks its failure (#623)",
+    () => {
+      const sh = new ShellHarness();
+      try {
+        const dir = sh.posix("/fixtures");
+        const script = sectionsScript(
+          "t",
+          INSPECT_SECTIONS.filter(([name]) => name === "docker-swarm-stacks"),
+        );
+        sh.stub("systemctl", 'case "$*" in "is-active --quiet docker") exit 0 ;; esac\nexit 1');
+        sh.stub(
+          "docker",
+          `if [ "$1" = "info" ]; then cat '${dir}/info.json'; exit 0; fi\nif [ "$1" = "stack" ]; then exit 1; fi\nexit 1`,
+        );
+
+        // Worker node (ControlAvailable: false): never calls docker stack ls, no failure marker.
+        sh.write(
+          "/fixtures/info.json",
+          `${JSON.stringify({ Swarm: { LocalNodeState: "active", ControlAvailable: false } })}\n`,
+        );
+        const worker = splitSections(sh.run(script).stdout);
+        expect(worker.get("docker-swarm-stacks")?.text).toBe("");
+        expect(sh.calls().some((c) => c.startsWith("docker stack"))).toBe(false);
+
+        // Inactive Swarm: never calls docker stack ls, no failure marker.
+        sh.clearCalls();
+        sh.write(
+          "/fixtures/info.json",
+          `${JSON.stringify({ Swarm: { LocalNodeState: "inactive", ControlAvailable: false } })}\n`,
+        );
+        const inactive = splitSections(sh.run(script).stdout);
+        expect(inactive.get("docker-swarm-stacks")?.text).toBe("");
+        expect(sh.calls().some((c) => c.startsWith("docker stack"))).toBe(false);
+
+        // Active manager with failing docker stack ls: prints the failure marker.
+        sh.clearCalls();
+        sh.write(
+          "/fixtures/info.json",
+          `${JSON.stringify({ Swarm: { LocalNodeState: "active", ControlAvailable: true } })}\n`,
+        );
+        const managerFailed = splitSections(sh.run(script).stdout);
+        expect(managerFailed.get("docker-swarm-stacks")?.text).toBe(
+          "---OPSCREW_SWARM_STACKS_FAILED---",
+        );
+        expect(sh.calls().some((c) => c.startsWith("docker stack ls"))).toBe(true);
+      } finally {
+        sh.dispose();
+      }
+    },
+  );
 });
