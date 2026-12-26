@@ -10,7 +10,28 @@ export const RELEASE_LIMIT_MINUTES = 60;
  */
 export const PORTAINER_RELEASE_MINUTES = 20;
 
-/** What every target says of a release command that reached its limit there. */
-export function releaseUnfinished(command: string, minutes: number): string {
-  return `${command} didn't finish within ${minutes} minutes, so it was stopped. Check that it exits when its work is done.`;
+/**
+ * What every target says of a release command that reached its limit there; `stopped` is false when
+ * it couldn't be stopped.
+ */
+export function releaseUnfinished(command: string, minutes: number, stopped = true): string {
+  const end = stopped ? "so it was stopped" : "and OpsCrew couldn't stop it, so it may still run";
+  return `${command} didn't finish within ${minutes} minutes, ${end}. Check that it exits when its work is done.`;
+}
+
+/**
+ * The shell function `release_gone`, on one line: removes the one-off `release` containers of the
+ * Compose project `project` and no other app's, and fails when one still runs or Docker doesn't
+ * say. `docker compose run` leaves its container when Docker's client is killed.
+ */
+export function releaseGone(project: string): string {
+  const only = [`project=${project}`, "service=release", "oneoff=True"]
+    .map((label) => `--filter label=com.docker.compose.${label}`)
+    .join(" ");
+  return [
+    `release_gone() { _release_left="$(docker ps -aq ${only})" || return 1`,
+    'if [ -n "$_release_left" ]; then docker rm --force $_release_left > /dev/null 2>&1 || true; fi',
+    `_release_left="$(docker ps -q ${only})" && [ -z "$_release_left" ]`,
+    "}",
+  ].join("; ");
 }

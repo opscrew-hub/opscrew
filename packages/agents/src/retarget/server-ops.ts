@@ -22,6 +22,8 @@ import {
   OPENLITESPEED_COMMAND,
   processServices,
   RELEASE_LIMIT_MINUTES,
+  releaseGone,
+  START_LOCK,
   shellQuote,
 } from "@opscrew/iac-templates";
 import { type DeployPlan, webProcessOf } from "@opscrew/plan-schema";
@@ -658,6 +660,9 @@ export async function restoreDatabase(
 /** The Compose service that runs `app.releaseCommand` (only `docker compose run` starts it). */
 const RELEASE_SERVICE = "release";
 const RELEASE_COMMAND = `docker compose run --rm --no-deps -T ${RELEASE_SERVICE}`;
+/** What the run's shell says before the release command, when it doesn't run it. */
+const RELEASE_BUSY = "opscrew: busy";
+const RELEASE_STUCK = "opscrew: stuck";
 
 /**
  * True when the app's `compose.yaml` on the server defines the `release` service: the deployed
@@ -689,7 +694,7 @@ export async function hasReleaseService(
 export async function runRelease(
   remote: RemoteExec,
   sizeBytes: number,
-  options: Pick<ServerOpOptions, "folder">,
+  options: Pick<ServerOpOptions, "folder"> & { app: string },
 ): Promise<void> {
   const timeoutMs = releaseTimeoutMs(sizeBytes);
   const failed = (why: string) =>
@@ -700,23 +705,34 @@ export async function runRelease(
         hint: `See the release command's full output on the new server: as deploy there, \`cd ${options.folder} && ${RELEASE_COMMAND}\` (it runs on the copy only). Fix the release command (app.releaseCommand in opscrew/plan.yaml) or the app's migrations so they run on the old server's data, and push the fix (the deploy workflow now deploys to the new server).`,
       },
     );
+  // Under the lock the deploys hold; one an earlier run left would run beside this one.
+  const alone = [
+    `cd ${options.folder}`,
+    `exec 7> ${START_LOCK}`,
+    `{ flock -n 7 || { echo ${shellQuote(RELEASE_BUSY)}; exit 75; }; }`,
+    releaseGone(options.app),
+    `{ release_gone || { echo ${shellQuote(RELEASE_STUCK)}; exit 76; }; }`,
+  ].join(" && ");
   let result: CommandResult;
   try {
-    result = await remote.run(`cd ${options.folder} && ${RELEASE_COMMAND}`, { timeoutMs });
+    result = await remote.run(`${alone} && ${RELEASE_COMMAND}`, { timeoutMs });
   } catch {
     throw failed("the SSH connection failed");
   }
   if (result.timedOut) {
     // The connection's end doesn't end the container.
-    const its = [`project.working_dir=${options.folder}`, `service=${RELEASE_SERVICE}`];
-    const filters = its.map((label) => `--filter label=com.docker.compose.${label}`).join(" ");
     const stopped = await remote
-      .run(`docker rm --force $(docker ps -q ${filters})`, { timeoutMs: MINUTE })
+      .run(`${releaseGone(options.app)}; release_gone`, { timeoutMs: MINUTE })
       .then(({ exitCode }) => exitCode === 0)
       .catch(() => false);
     throw failed(
       `it didn't finish within ${durationText(timeoutMs)}, ${stopped ? "so it was stopped" : "and it may still run there"}; check that it exits when its work is done`,
     );
+  }
+  const said = result.stdout.trim();
+  if (result.exitCode === 75 && said === RELEASE_BUSY) throw failed("a deploy still runs there");
+  if (result.exitCode === 76 && said === RELEASE_STUCK) {
+    throw failed("one of an earlier run may still run there and couldn't be stopped");
   }
   if (result.exitCode !== 0) throw failed(`it exited with code ${result.exitCode}`);
 }

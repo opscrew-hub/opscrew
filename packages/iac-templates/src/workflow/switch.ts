@@ -77,7 +77,7 @@ import {
 } from "../php/server";
 import { originCertificateFolder, usesSelfSignedOriginCertificate } from "../predicates";
 import { pythonKamalProxyFlags } from "../python/server";
-import { RELEASE_LIMIT_MINUTES, releaseUnfinished } from "../release-task/limit";
+import { RELEASE_LIMIT_MINUTES, releaseGone, releaseUnfinished } from "../release-task/limit";
 import { rubyKamalProxyFlags } from "../ruby/server";
 import {
   cryptVolumeDevice,
@@ -218,8 +218,13 @@ function releaseFailed(plan: DeployPlan): string {
 }
 
 /** Shown when the release command reached its limit ({@link RELEASE_LIMIT_MINUTES}). */
-function releaseLate(plan: DeployPlan): string {
-  return `::error::${releaseUnfinished(releaseName(plan), RELEASE_LIMIT_MINUTES)} The ${releaseEnd(plan)}`;
+function releaseLate(plan: DeployPlan, stopped: boolean): string {
+  return `::error::${releaseUnfinished(releaseName(plan), RELEASE_LIMIT_MINUTES, stopped)} The ${releaseEnd(plan)}`;
+}
+
+/** Shown when an earlier deploy's release container can't be removed: two never run at once. */
+function releaseLeft(plan: DeployPlan): string {
+  return `::error::${releaseName(plan)} of an earlier deploy may still run, and OpsCrew couldn't stop it, so the new version was not started and the previous version keeps serving. On the server, \`docker ps\` shows its container, with "release" in its name: remove it, then run the deploy again.`;
 }
 
 /** The release command, as both messages name it (the previews look for these words). */
@@ -3439,12 +3444,14 @@ export function switchCommands(
           ...(hasManagedRelease(plan)
             ? managedReleaseCommands(plan, plan.app.releaseCommand)
             : [
+                // One left by a deploy that was cut off would run beside this one.
+                `  ${releaseGone(composeProject(plan))}`,
+                `  if ! release_gone; then echo ${shellMessage(releaseLeft(plan))}; exit 1; fi`,
                 ...RELEASE_LIMIT,
                 `  if ! (umask 077; $_release_limit docker compose run --rm --no-deps -T release < /dev/null > ${releaseLog(plan)} 2>&1); then`,
                 `    if [ "$(($(date +%s) - _release_began))" -ge ${RELEASE_LIMIT_MINUTES * 60} ]; then`,
                 // The limit ends Docker's client: its container goes on until it is removed.
-                `      docker rm --force $(docker ps -q --filter label=com.docker.compose.project=${composeProject(plan)} --filter label=com.docker.compose.service=release) > /dev/null 2>&1 || true`,
-                `      echo ${shellMessage(releaseLate(plan))}`,
+                `      if release_gone; then echo ${shellMessage(releaseLate(plan, true))}; else echo ${shellMessage(releaseLate(plan, false))}; fi`,
                 "    else",
                 `      echo ${shellMessage(releaseFailed(plan))}`,
                 "    fi",
