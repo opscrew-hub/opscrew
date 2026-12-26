@@ -77,6 +77,20 @@ Docker Swarm in Portainer.
     whatever is in Git.
   - **Before it is built:** Principle X of the constitution excludes Kubernetes from v1, and needs
     an amendment.
+- **`112` Load balancing that survives the front server** (the founder, 2026-12-26: the version after
+  0.2.18; no issue yet). Today the app's own server balances the load for free, and it always runs
+  the first web copy and the autoscaler too, so everything stops with it. A provider's load
+  balancer (`scaling.loadBalancer.kind: provider`, Hetzner and DigitalOcean) takes only the
+  visitors' part off it, and is refused together with autoscaling and canary releases.
+  - **First: a provider's load balancer with autoscaling,** for servers kept and on demand. A new
+    copy joins the balancer once it is healthy and leaves it before it stops.
+  - **The program that scales** must not depend on the one server that may fail. Research where it
+    runs and with which rights.
+  - **Then, by research:** load balancers of more providers; a small server that does nothing but
+    balance, and two of them that take over from each other; canary releases behind either; and what
+    a user without Cloudflare can have.
+  - **The database** on one server stays the next weak point. Its standby (057) is promoted by hand;
+    the guide should say so beside this.
 
 - **Completed release blocker (2026-11-29).** The fix for [#96](https://github.com/opscrew-hub/opscrew/issues/96) landed
   before further feature work. GitHub rejected affected deploy workflows before starting
