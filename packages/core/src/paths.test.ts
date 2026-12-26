@@ -42,9 +42,9 @@ let tmp: string;
 
 beforeEach(async () => {
   clearProjectHomeCache();
-  const dir = await mkdtemp(path.join(tmpdir(), "opscrew-paths-"));
-  // Git names a worktree by its long path, and GitHub's Windows has a short one (RUNNER~1) for temp.
-  tmp = isWindows ? realpathSync.native(dir) : dir;
+  // Git names a worktree by its real path; the temporary folder's can be a short one (Windows'
+  // RUNNER~1) or behind a link (macOS' /var).
+  tmp = realpathSync.native(await mkdtemp(path.join(tmpdir(), "opscrew-paths-")));
 });
 
 afterEach(async () => {
