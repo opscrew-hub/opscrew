@@ -131,50 +131,54 @@ below.
 One mechanism for both paths. Something outside the Swarm sends up to three stack files, each only
 once the one before is done:
 
-- **A:** the new file, with the containers of the app's image (web, workers, cron) exactly as they
-  run now, and an idle `release` service. It starts the data services and runs their setups. On the
-  first deploy the app's services have 0 replicas.
-- **B:** A with the release command in `release`.
-- **C:** the new file: the new app, and the idle `release` again.
+- **`before`:** the data services with the plan's settings, their setups, and an idle `release`. The
+  app, its workers and its cron are as they run now; on the first deploy they aren't there.
+- **`release`:** the release command in `release`. Left out without a release command, and on a
+  rollback, which skips both stages.
+- **The new version:** the whole new file, with the idle `release` again.
 
-A is left out when it equals what runs, B when the plan has no release command or the deploy is a
-rollback. When the command fails, A is sent again: the old version never stopped, and the stack is
-at rest.
+When the command fails, the first stage is sent again: the old version never stopped, and the stack
+is at rest. A plan with neither a command nor a setup is one deploy, and renders the same bytes as
+before.
 
 - **`release`:** one replica, `restart_policy: { condition: none, max_attempts: 1 }`,
-  `order: stop-first`, `stop_grace_period` well below a minute, the app's image, its variables with
-  the owner's login, and `OPSCREW_RELEASE_RUN`, a value of this deploy's own. Swarm runs it once per
-  value and never two at once. A command of plain words runs without a shell. It is pinned to the
-  data node when the app has a files or SQLite volume.
-- **Idle:** the pinned curl image running `/bin/true`, with `OPSCREW_RELEASE: skip`. It keeps the
-  command's output, holds no password, and no later settings change can run the command again.
-- **`<service>-init`:** the service's image; waits for the service over the network, then runs its
-  check and, when that says so, its setup, with up to three tries. It may run again at any time.
-  A setup that failed gets a new value at the next deploy, so that it is tried again.
-- **Done with A** means that every data service runs its new version and every setup is `complete`.
-- **A plan with neither** renders the same bytes as today.
+  `order: stop-first`, the app's image, its variables with the owner's login, and `OPSCREW_RUN`, the
+  deploy's own number. Swarm runs it once per number and never two at once. It is pinned to the data
+  node when the app has a files or SQLite volume.
+- **Idle:** the pinned curl image running `/bin/true`, with `OPSCREW_RELEASE: skip`. It holds no
+  password, and no later settings change can run the command again.
+- **`<service>-init`:** the service's image; waits for the service over the network, then runs each
+  step's check and, when that says so, the step, with up to three tries. It may run again at any
+  time, and does at each deploy.
+- **The first stage is done** when every data service runs its new version and every setup is
+  `complete`.
 
 ### Who sends the stages
 
-- **Portainer:** the deploy job, as today, by commits to the deploy branch. It makes A and B from
-  the branch's file and the new one. The release command is in a second generated file beside the
-  template, so the resting branch file stays the template with an image, which is what drift compares.
-  The approved stack plan binds both files. The job learns the state from the site: `swarm-status`
-  passes a few more reads (the `release`, `-init` and data services and their tasks), and `stamp`
-  writes only the run, state and exit code, served at `/.well-known/opscrew-release`. In
-  `cloudflare` mode the webhook is called again until the stage is there, as Portainer answers 409
-  while it deploys.
-- **The user's own Swarm:** `opscrew provision`, in one approved apply. It sends A and B without
-  `--prune`, reads the state over SSH, then sends C with `--prune`, and repeats a deploy that Swarm
-  refuses with `update out of sequence`. The run value is the running one plus one, so the plan's
-  hash covers all three files. Before C it checks that its own run is still the newest.
+- **Portainer:** the deploy job, as today, by commits to the deploy branch, which hold the whole file
+  each time, since Portainer removes what the file doesn't name. The job makes a stage's file from
+  the branch's and the new one with an awk program (`workflow/portainer-stages.ts`). The running form
+  of `release` is a comment at the end of the approved template (`#release# `), so there is no second
+  file, the plan's hash covers it, and drift compares what it compared. The number is the workflow
+  run's id and attempt; a rerun with nothing new keeps the branch's own and deploys nothing.
+- **How the job learns the state:** from the site. `swarm-status` passes a few more reads and `stamp`
+  writes a second line into the file at `/.well-known/opscrew-version` (`swarm/stage-state.ts`).
+  `docker stack deploy` updates the services in no fixed order, so "ready" needs 30 seconds without a
+  change. In `cloudflare` mode the webhook is called again until Portainer takes it, at most as long
+  as the stage may take, as Portainer answers 409 while it deploys and forgets the call.
+- **A site GitHub can't reach at the time of a deploy:** with a release command the job stops before
+  it writes anything; with setups alone it deploys the new version at once, beside them.
+- **The user's own Swarm:** `opscrew provision`, in one approved apply (`agents/src/own/swarm-stages.ts`).
+  The first two files are partial and go without `--prune`; the full one goes with it. It reads the
+  state over SSH and repeats a deploy that Swarm refuses with `update out of sequence`, at most five
+  times. The number is the highest one on the Swarm plus one, so the plan's hash covers all three
+  files. A state with another number stops it.
 
 ### When the release command fails
 
 - **Portainer:** the workflow fails, names the exit code, and says where the output is: Portainer,
-  Stacks, `opscrew-<app>`, the service `release`, Logs; or `opscrew logs release`, redacted, which
-  must first learn to read a Swarm's services.
-- **The user's own Swarm:** provision stops with the exit code and the command's output, redacted.
+  Stacks, `opscrew-<app>`, the service `release`, Logs; or `opscrew logs --service release`.
+- **The user's own Swarm:** provision stops with the exit code and the command's last lines, redacted.
 
 ### Two logins
 
@@ -209,10 +213,10 @@ The own Swarm deployed no app image before (R5), so this comes first:
    `stamp` can ask, on the internal network. It never writes an answer to disk, a log or an error,
    only the run, the state and the exit code; a test looks for the owner's password in everything
    `stamp` and the site emit, also when parsing fails.
-4. **Time:** stage B waits at least 20 minutes, the figure #622 uses for Portainer's release
+4. **Time:** the release command on Portainer has at least 20 minutes, the figure #622 uses for Portainer's release
    commands. The repeats on 409 and on `update out of sequence` are bounded.
 
-`opscrew logs` for a Swarm's services is built on its own branch and lands before the release.
+`opscrew logs` for a Swarm's services came with #626.
 
 ## Delivery waves
 

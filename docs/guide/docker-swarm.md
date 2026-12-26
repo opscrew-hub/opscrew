@@ -62,9 +62,9 @@ that names every feature it can't carry and what to change. For each one:
 
 | Your plan uses | What to do instead |
 |---|---|
-| A release command (`app.releaseCommand`), which a Swarm stack can't run before the new version starts | Run the migrations in the app's start command, or yourself before each deploy, and remove `app.releaseCommand` from `opscrew/plan.yaml`. `npx opscrew design` stops here before it writes the plan. |
-| A service's one-time setup, which a Swarm stack can't run once the service is healthy: PostgreSQL with extensions or a replica, or a MongoDB replica set | Turn that service off in the plan (`services` → the service → `enabled: false`) and run it yourself, or use a hosted one. |
+| A release command (`app.releaseCommand`) on a Swarm in your Portainer, when GitHub can't reach the app's site: it has no domain, or no web process | Give the app a domain that answers on the internet (`npx opscrew interview`), or run the migrations in the app's start command and remove `app.releaseCommand` from `opscrew/plan.yaml`. Your own Swarm over SSH has no such limit. |
 | A service that needs a kernel setting on the host (OpenSearch and Elasticsearch need `vm.max_map_count = 262144`), which OpsCrew never sets on a Swarm's nodes | Use a hosted one, or turn the service off in the plan and run it yourself. |
+| Extra servers (`servers`), and so a database's replica on one: a Swarm's nodes are its own | Remove `servers`, and what is placed on them, from `opscrew/plan.yaml`. |
 | HTTP Basic Auth (`security.basicAuth`) | Protect the app another way, then remove `security.basicAuth` from the plan. |
 | Cloudflare origin TLS between Cloudflare and the stack's Caddy | Serve the app through the Cloudflare Tunnel instead (`npx opscrew interview`). |
 | Snapshots (`deploy.snapshots`, `snapshots`) | Back the data up yourself (see [Backups](#backups)), set `deploy.snapshots: false` and remove `snapshots` from the plan. `npx opscrew design` already does this for a Swarm. |
@@ -74,10 +74,59 @@ that names every feature it can't carry and what to change. For each one:
 Then run the command again. If the app needs one of these as it is, deploy it to a server or a
 Docker host without Swarm.
 
-PostgreSQL's separate logins need a one-time setup too, so on a Swarm `npx opscrew design` plans
-PostgreSQL with one login, which the app and its migrations share, and no connection pooler, and
-says so. Each refusal above comes before anything changes: `npx opscrew design` checks the plan
-before it writes it, and `npx opscrew provision` before its first call to Cloudflare or Portainer.
+Each refusal above comes before anything changes: `npx opscrew design` checks the plan before it
+writes it, and `npx opscrew provision` before its first call to Cloudflare or Portainer.
+
+## Migrations and one-time setups
+
+Two kinds of work have to end before a new version of the app starts:
+
+- **The release command** (`app.releaseCommand`), usually the database migrations.
+- **A service's one-time setup:** PostgreSQL's [two logins](databases.md#two-logins) and extensions,
+  or MongoDB's replica set.
+
+A plan that has either is deployed in stages, each started only once the one before is done:
+
+1. **The data services** get the plan's settings, and each one's setup runs as a service of its own,
+   `<service>-init` (`db-init` for a database `db`). It checks first what is there already, so it is
+   safe to repeat.
+2. **The release command** runs once, in the service `release`: the new image, with the login that
+   owns the database. The app, its workers and its cron go on in the old version meanwhile. On the
+   first deploy they aren't there yet.
+3. **The new version** starts.
+
+The app never gets the owner's password. The service `release` has it only while the command runs;
+afterwards it holds an idle container with no password in it.
+
+**When a stage fails, the new version isn't started and the old one keeps serving.** The deploy
+fails and says what failed. `npx opscrew logs --service release` (or `--service db-init`) shows what
+the command wrote. Fix it and deploy again. A migration that stopped partway may have made some of
+its changes already, as anywhere, so write migrations that can run again.
+
+What differs between the two kinds of Swarm:
+
+| | In your Portainer | Your own, over SSH |
+|---|---|---|
+| What runs the stages | The deploy workflow in GitHub Actions | `npx opscrew provision`, after one approval that covers every stage |
+| A release command may take | 20 minutes | 60 minutes |
+| Data services and setups may take | 20 minutes | 20 minutes for the data services, then 20 for each setup |
+| Where a failure shows | In the workflow, which names the exit code. `npx opscrew logs`, or Portainer under **Stacks**, shows the output | In your terminal, with the last lines the command wrote and the app's secrets masked |
+| Going back to an earlier version | `npx opscrew rollback` runs no release command | Not with `rollback`: see [below](#a-new-version-goes-live-with-opscrew-provision) |
+
+In your Portainer, the workflow learns how far the stack is from the app's site: the file
+`/.well-known/opscrew-version` has a second line with the deploy's number, the stage, and for a
+failure the service and its exit code. It never has a password or a line of output. That is why
+GitHub must reach the site for a release command. When it can't at the time of a deploy, the workflow
+stops before it changes anything. A plan with only one-time setups still deploys then, in one step:
+the setups run beside the new version, which may restart until they are done.
+
+If a deploy is cut off between two stages, `npx opscrew drift` names the stage the stack rests in and
+what to run to go on.
+
+**An app that is on a Swarm already** with one PostgreSQL login keeps it, and `npx opscrew provision`
+says how to [switch to two](databases.md#switching-an-existing-database). OpsCrew takes no snapshots
+on a Swarm, so back the database up yourself first. An app with neither a release command nor a setup
+is deployed as before.
 
 ## Deploying to your own Swarm over SSH
 
@@ -95,7 +144,12 @@ over SSH (`target.provider: own`, `target.swarm: true` in `opscrew/plan.yaml`):
    read-only (`docker info`, `docker stack ls`, `docker service ls`), renders `swarm-stack.yaml` with
    local config files (`./configs/<key>`) and the image named by its digest, builds a SHA-256
    hash-bound Swarm host plan (ADR 0045), asks for approval, and streams secrets solely over stdin
-   into `docker stack deploy` (never written to disk or CLI arguments).
+   into `docker stack deploy` (never written to disk or CLI arguments). With a release command or a
+   one-time setup, the approval covers [every stage](#migrations-and-one-time-setups).
+
+`npx opscrew provision` then waits until every service runs and passes its health check, at most 10
+minutes, before it says that the app is deployed. When one doesn't, it names the service and what
+Docker says of it.
 
 ### A new version goes live with `opscrew provision`
 
@@ -119,8 +173,8 @@ itself say so too.
   an app on your own Swarm yet, and provision says so. Run `npx opscrew verify` and
   `npx opscrew drift` yourself.
 - **Only from GitHub:** the repository must be on GitHub, and the environment built from its own
-  branch by GitHub's machines, not by a runner of your own. `opscrew promote` to or from an environment on your own Swarm isn't there yet; OpsCrew says
-  so before it changes anything.
+  branch by GitHub's machines, not by a runner of your own. `opscrew promote` to or from an
+  environment on your own Swarm isn't there yet; OpsCrew says so before it changes anything.
 
 An app you set up with an earlier OpsCrew, which had no image to run, needs no change: run
 `npx opscrew provision` and go through the steps above from step 3. It keeps the passwords the earlier
@@ -312,10 +366,12 @@ one, the old version can keep answering the site's health check while Swarm rest
 workflow doesn't trust the health check alone: a small `swarm-status` service in the app's stack
 tells it how the rollout went.
 
-- **What it reads:** only two things, through a read-only proxy to Docker: the app's service and
-  that service's running tasks. Every other request is refused. It is the only service with access
-  to Docker, it has no ports and it is on a network of its own, shared only with `stamp`, which
-  writes the version the site reports.
+- **What it reads:** the app's service and that service's running tasks, through a read-only proxy to
+  Docker. With a [release command or a one-time setup](#migrations-and-one-time-setups), also the
+  data services, the setups and `release` of this app, each named one by one. Every other request is
+  refused. It is the only service with access to Docker, it has no ports and it is on a network of
+  its own, shared only with `stamp`, which writes the version the site reports. Docker's answer about
+  a service holds its settings; `stamp` keeps only the state and the exit code.
 - **When the version counts as deployed:** only once Swarm says the update completed and every
   running task runs the new image.
 - **When the rollout fails:** when Swarm pauses the update or rolls it back, the workflow fails at

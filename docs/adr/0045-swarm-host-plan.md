@@ -74,3 +74,32 @@ deploying and removing an app's Docker Swarm stack over SSH on an existing Swarm
   `StackPlan` without touching host firewall, systemd, or Swarm cluster membership.
 - Moving an app's data to another Swarm node is explicit: stop the app, copy its
   `<stack>_*` volumes to the new node, remove `.opscrew/own-swarm.json`, and re-provision.
+
+## Amendment (2026-12-26, #619): the app's image, release commands and one-time setups
+
+- **The image.** The environment's workflow builds and pushes the app's image and tags it
+  `opscrew-<environment>.next`. `opscrew provision` reads that tag's digest and, as `opscrew promote`
+  does, the image's record of the run and branch that built it; it refuses another image. The digest
+  is in the stack file, so the plan's hash binds it. GitHub gets no login to the Swarm.
+- **A private image.** The nodes pull it with the login the manager's own Docker has
+  (`--with-registry-auth`). OpsCrew makes, sees and stores none; before the approval it asks the
+  manager whether it can read the image.
+- **Stages.** With a release command or a one-time setup, one `SwarmHostPlan` binds up to three stack
+  files, `stages` next to `stackSha256`, and one approval covers them. The details list each file and
+  say that the command runs with the login that owns the database. The first two are partial files,
+  sent without `--prune`: the data services with their setups, then the release command. The app
+  isn't in them, so it goes on as it runs. The full file comes last, with `--prune`.
+- **The deploy's number.** `OPSCREW_RUN` in the one-shot services is the highest one on the Swarm plus
+  one. It is in the files, so in the hash, and Swarm runs a one-shot again on a new one. Before each
+  step the read state must carry this deploy's number; another one stops the deploy.
+- **Reads** (`swarmStackState`, `swarmTaskLogs`): the stack's services and tasks by name, with
+  states, exit codes and `OPSCREW_RUN` only; and a finished task's last lines, redacted, when it
+  failed.
+- **After a failure** the first stage is sent again: `release` is idle, without the owner's password,
+  and the app was never touched. `.opscrew/own-swarm.json` marks a deploy that hasn't come to its last
+  file, which `status` and `drift` name.
+- **Healthy, then "Deployed".** Provision waits until every service runs its present settings on
+  every copy. When one doesn't, the deploy is recorded, since it is on the Swarm, and the command
+  fails and says what Docker says.
+- **Rollback and promotion** are refused: both start from GitHub, which doesn't know what this Swarm
+  runs. The way back is an earlier image through `opscrew provision`.
