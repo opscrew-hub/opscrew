@@ -82,6 +82,20 @@ Full report: opscrew/SECURITY_SCAN.md
 For a stack [on your computer](localhost.md#what-secure-checks-here), `secure` checks only what
 applies there.
 
+### Trivy, Gitleaks and OSV-Scanner
+
+`opscrew scan` has its own checks and needs nothing else. When one of these tools is installed on your computer,
+the scan runs it too and puts its findings in the same report:
+
+- [Gitleaks](https://gitleaks.io/) knows more kinds of leaked keys and tokens;
+- [Trivy](https://trivy.dev/) checks Dockerfiles and infrastructure code against more rules (not with
+  `--offline`);
+- [OSV-Scanner](https://google.github.io/osv-scanner/) checks dependencies, in place of the scan's own lookup.
+
+For each one that is missing, the scan says so and how to install it. Apart from that, the generated deploy
+workflow on GitHub, Forgejo and Gitea scans every image it builds with Trivy and reports the HIGH and
+CRITICAL vulnerabilities; it never stops a deploy (`security.imageScan` in `opscrew/plan.yaml`).
+
 ### What the scan leaves out
 
 `opscrew scan` leaves out findings in test code, which never ships: files under `test/`, `tests/`,
