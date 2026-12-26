@@ -14,6 +14,7 @@ import {
   writeArtifact,
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { followingPlans } from "../provision/more-plans";
 import { DEPLOY_SETUP_BRANCH } from "../provision/publish";
 import { runProvision } from "../provision/run";
 import type { ProvisionServices } from "../provision/types";
@@ -303,7 +304,11 @@ describe.skipIf(!findExecutable("git"))("provision with the Cloudflare uptime Wo
 
   it("--plan-only shows the uptime plan with its hash and changes nothing in Cloudflare", async () => {
     const { deps, handler, services, account } = await setup(workerPlan());
-    await runProvision(deps, { services, planOnly: true });
+    const planned = await runProvision(deps, { services, planOnly: true });
+    // The server's uptime report, once there is a server.
+    expect(followingPlans(planned)).toEqual([
+      { plan: "the host plan for the uptime report", certain: true },
+    ]);
     const hash = /Cloudflare uptime plan ([0-9a-f]{64})\. In a script/.exec(
       deps.reporter.text(),
     )?.[1];
@@ -336,6 +341,7 @@ describe.skipIf(!findExecutable("git"))("provision with the Cloudflare uptime Wo
     });
     scenario.changes = [];
     const shown = await runProvision(deps, { services, planOnly: true });
+    expect(followingPlans(shown)).toEqual([]);
     expect(shown.uptimePlanHash).toMatch(/^[0-9a-f]{64}$/);
     expect(deps.reporter.text()).toContain(`Cloudflare uptime plan ${shown.uptimePlanHash}.`);
 

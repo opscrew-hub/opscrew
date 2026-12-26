@@ -2394,7 +2394,13 @@ describe("a script approves a Azure plan by the hash --plan-only printed (#86)",
         cloudflare: fakeManagedZone().managed,
         planOnly: true,
       });
-      return followingPlans(result).filter(({ plan }) => plan.includes("records"));
+      const plans = followingPlans(result);
+      // The domain is bound to the app only once its records are there.
+      expect(plans.at(-1)).toEqual({
+        plan: `the infrastructure plan that binds ${designed.plan.dns.domain} to the app`,
+        certain: true,
+      });
+      return plans.slice(0, -1);
     };
     const plan = `the plan for ${designed.plan.dns.domain}'s records at Cloudflare`;
     expect(await follow({}, "create")).toEqual([{ plan, certain: true }]);
