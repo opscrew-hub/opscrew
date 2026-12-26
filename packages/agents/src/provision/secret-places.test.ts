@@ -1,5 +1,5 @@
 /** Two apps' secrets of one name in one place stop provision before it stores any (#642). */
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { GitPlatformClient } from "@opscrew/contracts";
 import { resolveProjectPaths, sha256Hex } from "@opscrew/core";
@@ -185,14 +185,33 @@ describe("the same clash, by the names alone before the first change", () => {
     const environment = { deploySource: { from: "main" } };
     await check({ ...own, environment: { ...environment, secrets: "environment" } } as DeployPlan);
     await check({ ...own, environment: { ...environment, name: "qa" } } as DeployPlan);
-    // The values may be the same, which only they show.
-    await keepSecretDate(
-      paths,
-      REPO,
-      { name: NAME },
-      { updatedAt: "2026", sha256: "a".repeat(64) },
-    );
-    await check(own);
+    const kept = (at: typeof paths, digit: string) =>
+      keepSecretDate(at, REPO, { name: NAME }, { updatedAt: "2026", sha256: digit.repeat(64) });
+    // The address of a server this run creates is never the other one's.
+    await kept(paths, "a");
+    await expect(check(own)).rejects.toThrow(NAME);
+    // Once it is there, the values may be the same, which only they show.
+    const there = { ...own, deployment: { lastApplyAt: "2026-10-12T11:00:00.000Z" } } as DeployPlan;
+    await check(there);
+    await kept(deps.paths, "a");
+    await check(there);
+    // Or this computer knows that they aren't.
+    await kept(deps.paths, "b");
+    await expect(check(there)).rejects.toThrow(NAME);
+  });
+
+  it("says to provision the other app first when only its record still has the name", async () => {
+    const { deps, paths, first, own } = await world();
+    await mkdir(dirname(paths.files.deploySecrets), { recursive: true });
+    const names = [NAME, "OPSCREW_HOST"];
+    await writeFile(paths.files.deploySecrets, JSON.stringify({ repo: "acme/shop", names }));
+    const services = first.services.filter(({ server }) => server === undefined);
+    const { servers: _servers, network: _network, ...rest } = first;
+    await writeArtifact("plan", paths.files.plan, DeployPlanSchema.parse({ ...rest, services }));
+    await expect(requireOwnSecretNames(deps, REPO, own)).rejects.toMatchObject({
+      message: `The app server-data's prod needs the secret ${NAME}, which still holds a value of the first app's prod. That one's plan no longer uses it, but it wasn't provisioned since. Nothing was changed.`,
+      hint: "Run `opscrew provision --app .` first, then `opscrew provision --app server-data`. If the first plan deletes a server, take a snapshot of its data before you approve it.",
+    });
   });
 
   it("stops on Forgejo always, and beside no app that isn't deployed", async () => {
@@ -237,9 +256,13 @@ describe("destroying one of two apps with a secret of the same name", () => {
     expect(handler.requests.at(-1)?.details).toContain(`  ${NAME}: the app server-data's prod`);
     expect(github.secrets.has(NAME)).toBe(true);
 
-    // Once the first app's plan is gone, nothing reads it but the app server-data.
-    await rm(paths.files.plan);
+    // Its plan stays and says that it was destroyed: nothing reads it but the app server-data.
+    await writeArtifact("plan", paths.files.plan, {
+      ...first,
+      deployment: { ...first.deployment, destroyedAt: "2026-10-13T11:00:00.000Z" },
+    });
     expect(await removeDeploySecrets(deps, target, { plan: own, ...DONE })).toContain(NAME);
+    expect(github.secrets.has(NAME)).toBe(false);
   });
 
   it("names on Forgejo, where the user deletes them, which one to keep, in either order", async () => {
@@ -310,7 +333,7 @@ describe("the dashboard's token of the app game and the first app's game agent's
     const off = await s.ofGame();
     expect(off).toMatchObject({ serverAgent: undefined, committed: false });
     expect(off.reason).toBe(
-      `The repository secret ${TOKEN} holds the token of the game agent of the first app's prod, so OpsCrew installs no agent for the dashboard with it for the app game's prod. If this app is connected to the dashboard, store its own token apart, that of the app game's prod as ${TOKEN} in the GitHub environment game-production, then run \`opscrew provision\` again.`,
+      `The repository secret ${TOKEN} is also read by the game agent of the first app's prod, so OpsCrew installs no agent for the dashboard with it for the app game's prod. If this app is connected to the dashboard, store its own token apart, that of the app game's prod as ${TOKEN} in the GitHub environment game-production, then run \`opscrew provision\` again.`,
     );
     await s.ofFirst();
 
@@ -331,7 +354,10 @@ describe("the dashboard's token of the app game and the first app's game agent's
       message: `The game agent of the first app's prod and the dashboard's agent of the app game's prod both read their token from the secret ${TOKEN}, in the same place, so one would get the other's. Nothing was changed.`,
       hint: `Store each agent's own token apart: that of the first app's prod as ${TOKEN} in the GitHub environment production, and that of the app game's prod as ${TOKEN} in the GitHub environment game-production. Delete the repository secret ${TOKEN} once both are there. Then run \`opscrew provision --app .\`. Or: to go on without the dashboard's agent of the app game's prod, run \`opscrew provision --app game\`, which leaves it out while the secret is this game agent's, merge its pull request, then run \`opscrew provision --app .\`.`,
     });
-    expect((await s.ofGame()).serverAgent).toBe("removed");
+    expect(await s.ofGame()).toMatchObject({
+      serverAgent: "removed",
+      gone: `the only token for it is the repository secret \`${TOKEN}\`, which the game agent of the first app's prod also reads`,
+    });
     s.github.environments.set("game-production", new Map([[TOKEN, "own"]]));
     await s.ofFirst();
   });

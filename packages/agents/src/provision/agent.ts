@@ -44,6 +44,8 @@ export interface ServerAgentState {
   serverAgent: RenderContext["serverAgent"];
   /** Why the agent is off, in plain words with what to do; absent when it is on. */
   reason?: string;
+  /** Why it goes, as a clause for the pull request, when it has a token and a URL to go on with. */
+  gone?: string;
   /** Whether the environment has the agent's token; absent without GitHub access. */
   token?: boolean;
   /** Whether the committed Compose file runs the agent (what the server has after a deploy). */
@@ -255,7 +257,7 @@ export async function serverAgentOf(
   }
   const committed = await composeHasAgent(root, plan);
   const off = async (
-    more: Pick<ServerAgentState, "reason" | "token" | "warning"> = {},
+    more: Pick<ServerAgentState, "reason" | "token" | "warning" | "gone"> = {},
   ): Promise<ServerAgentState> => ({
     serverAgent: committed || (await workflowHasAgent(root, plan)) ? "removed" : undefined,
     committed,
@@ -291,7 +293,8 @@ export async function serverAgentOf(
     const [its] = ownTokenPlaces(name, [game]);
     return off({
       token,
-      reason: `The repository secret ${name} holds the token of the game agent of ${environmentText(game)}, so OpsCrew installs no agent for the dashboard with it for ${environmentText(selfOf(deps))}. If this app is connected to the dashboard, ${
+      gone: `the only token for it is the repository secret \`${name}\`, which the game agent of ${environmentText(game)} also reads`,
+      reason: `The repository secret ${name} is also read by the game agent of ${environmentText(game)}, so OpsCrew installs no agent for the dashboard with it for ${environmentText(selfOf(deps))}. If this app is connected to the dashboard, ${
         own !== undefined
           ? `store its own token apart, ${own}`
           : its !== undefined
@@ -368,7 +371,7 @@ export function agentPullRequestParagraph(agent: ServerAgentState): string | und
     return `**OpsCrew's agent for the dashboard:** this environment has the dashboard's token and the repository its \`${AGENT_URL_VARIABLE}\`, so this pull request adds the agent (\`${AGENT_SERVICE}\`) and its read-only Docker proxy (\`${AGENT_PROXY_SERVICE}\`) to the app's Compose project. ${what}`;
   }
   if (agent.serverAgent === "removed" && agent.committed) {
-    return `**OpsCrew's agent for the dashboard goes:** this environment no longer has both the dashboard's token and a valid \`${AGENT_URL_VARIABLE}\`, so this pull request removes the agent (\`${AGENT_SERVICE}\`) and its proxy (\`${AGENT_PROXY_SERVICE}\`) with their files. The next deploy removes their containers on the server and deletes the agent's files there, its token file (\`agent.env\`) with them, which frees their memory. ${what}`;
+    return `**OpsCrew's agent for the dashboard goes:** ${agent.gone ?? `this environment no longer has both the dashboard's token and a valid \`${AGENT_URL_VARIABLE}\``}, so this pull request removes the agent (\`${AGENT_SERVICE}\`) and its proxy (\`${AGENT_PROXY_SERVICE}\`) with their files. The next deploy removes their containers on the server and deletes the agent's files there, its token file (\`agent.env\`) with them, which frees their memory. ${what}`;
   }
   return undefined;
 }

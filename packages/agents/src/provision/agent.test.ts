@@ -290,6 +290,11 @@ describe("agentPullRequestParagraph", () => {
       "deletes the agent's files there, its token file (`agent.env`) with them",
     );
     expect(removed).toContain("https://docs.opscrew.dev/server-agent/");
+    expect(removed).toContain("no longer has both the dashboard's token and a valid");
+    const gone = "the only token for it is one the game agent also reads";
+    const shared = agentPullRequestParagraph({ serverAgent: "removed", committed: true, gone });
+    expect(shared).toContain(`goes:** ${gone}, so this pull request removes the agent`);
+    expect(shared).not.toContain("no longer has both");
 
     expect(agentPullRequestParagraph({ serverAgent: "on", committed: true })).toBeUndefined();
     expect(agentPullRequestParagraph({ serverAgent: "removed", committed: false })).toBe(undefined);

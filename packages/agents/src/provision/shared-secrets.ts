@@ -20,8 +20,14 @@ import {
   deploySecretNamesFor,
   GAME_AGENT_TOKEN_SECRET,
   runtimeDir,
+  serverDeploySecrets,
 } from "@opscrew/iac-templates";
-import { type DeployPlan, gameServerAgentOf, isManagedCloudTarget } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  gameServerAgentOf,
+  isCloudProvider,
+  isManagedCloudTarget,
+} from "@opscrew/plan-schema";
 import { parse } from "yaml";
 import { appPaths } from "../apps/list";
 import { type AppEnvironmentPlan, environmentText, othersOf, selfOf } from "../apps/names";
@@ -161,8 +167,9 @@ export async function requireOwnSecretPlaces(
  * {@link requireOwnSecretPlaces} by the names alone, before a run's first change and in
  * `--plan-only`: every clash on another Git host, whose secrets nothing compares by value, and on
  * GitHub each one but where this computer knows what the other app's secret holds, which may be the
- * same. Leaves a run alone while GitHub has yet to say where this environment's secrets go
- * (`checkSecretsPlacement`): it is called again after that.
+ * same: unless it knows that this app's holds something else, or the secret is about a server that
+ * this run creates ({@link newServerSecrets}). Leaves a run alone while GitHub has yet to say where
+ * this environment's secrets go (`checkSecretsPlacement`): it is called again after that.
  * @throws OpsCrewError `PHASE_PRECONDITION` naming the secret and both, with `state` said.
  */
 export async function requireOwnSecretNames(
@@ -176,15 +183,40 @@ export async function requireOwnSecretNames(
     return;
   }
   const placeOf = onGitHub ? secretsEnvironment : platformScope;
+  const ownDates = await readSecretDates(deps.paths);
+  const created = newServerSecrets(plan);
   await stopSharedPlace(deps, repository, {
     plan,
     own: readPlaces(plan, repository, placeOf(plan)),
     placeOf,
     state,
-    differs: (place, dates) =>
-      typeof repository === "string" ||
-      keptSecretDate(dates, repository, place)?.sha256 === undefined,
+    differs: (place, dates) => {
+      if (typeof repository === "string" || created.includes(place.name)) return true;
+      const theirs = keptSecretDate(dates, repository, place)?.sha256;
+      if (theirs === undefined) return true;
+      const mine = keptSecretDate(ownDates, repository, place)?.sha256;
+      return mine !== undefined && mine !== theirs;
+    },
   });
+}
+
+/**
+ * The secrets with the address and the host keys of each server that the first provision of `plan`
+ * creates: no other app can have the same. None once it was provisioned.
+ */
+function newServerSecrets(plan: DeployPlan): string[] {
+  if (hasDeployment(plan)) return [];
+  const creates = (target: { provider: string }) => isCloudProvider(target.provider);
+  // A preview environment may run on another environment's server.
+  const own =
+    plan.environment?.previews?.server === undefined &&
+    (creates(plan.target) || isManagedCloudTarget(plan.target));
+  return [
+    ...(own ? [DEPLOY_SECRETS.host, DEPLOY_SECRETS.knownHosts] : []),
+    ...(plan.servers ?? [])
+      .filter((server) => creates(server.target))
+      .flatMap((server) => Object.values(serverDeploySecrets(server.name))),
+  ].map((name) => deploySecretName(plan, name));
 }
 
 /** Where another Git host than GitHub keeps `plan`'s deploy secrets: Forgejo and Gitea per repository. */
@@ -220,8 +252,33 @@ async function stopSharedPlace<P extends SecretPlace>(
     );
     if (clash === undefined) continue;
     const self = { ...selfOf(deps), plan: input.plan };
+    if (!read.some((one) => samePlace(one, clash))) {
+      throw await leftSecretError(deps.paths, self, other, clash.name, input.state);
+    }
     throw await sharedSecretError(deps.paths, self, other, clash.name, input.state);
   }
+}
+
+/**
+ * The stop for the secret `name` that `other` stored and its plan no longer reads (a server was
+ * renamed or taken out): its next provision gives it up, and nothing else has to change.
+ */
+async function leftSecretError(
+  paths: ProjectPaths,
+  self: AppEnvironmentPlan,
+  other: AppEnvironmentPlan,
+  name: string,
+  state: string,
+): Promise<OpsCrewError> {
+  const provision = async ({ app, environment }: AppEnvironmentPlan) =>
+    `\`opscrew provision${await commandFlags(paths.root, environment, app)}\``;
+  return new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `${upperFirst(environmentText(self))} needs the secret ${name}, which still holds a value of ${environmentText(other)}. That one's plan no longer uses it, but it wasn't provisioned since. ${state}`,
+    {
+      hint: `Run ${await provision(other)} first, then ${await provision(self)}. If the first plan deletes a server, take a snapshot of its data before you approve it.`,
+    },
+  );
 }
 
 /** The stop for the secret `name` that `self` and `other` would both keep a value in (#642). */
@@ -284,7 +341,8 @@ export interface SharedSecret extends SecretPlace {
  * Which of `places`, the secrets destroy would delete of `deps.paths`' environment, another app or
  * environment of the repository that still has a plan also reads: its deploy secrets, by its plan
  * or this computer's record, and on GitHub the tokens of its dashboard's agent and its game's, where
- * its deploy job finds them (`github`; also counted when GitHub doesn't say).
+ * its deploy job finds them (`github`; also counted when GitHub doesn't say). One that was destroyed
+ * reads nothing any more, though its plan is still there.
  */
 export async function secretsOthersRead(
   deps: Pick<PhaseDeps, "paths">,
@@ -304,6 +362,7 @@ export async function secretsOthersRead(
     from.repository,
     from.placeOf,
   )) {
+    if (other.plan.deployment.destroyedAt !== undefined) continue;
     const tokens = [
       ...(gameServerAgentOf(other.plan) === undefined ? [] : [GAME_AGENT_TOKEN_SECRET]),
       ...((await composeHasAgent(deps.paths.root, other.plan)) ? [AGENT_TOKEN_SECRET] : []),
