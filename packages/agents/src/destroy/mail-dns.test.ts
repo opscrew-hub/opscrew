@@ -2,9 +2,11 @@ import { stat } from "node:fs/promises";
 import { OPSCREW_MANAGED_COMMENT } from "@opscrew/connector-cloudflare";
 import { HostFactsSchema, MAILCOW_DIR, MAILCOW_PROJECT } from "@opscrew/connector-ssh-host";
 import { findExecutable, OpsCrewError } from "@opscrew/core";
+import { readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { setMailServerEnabledForTests } from "@opscrew/plan-schema/testing";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
+  MAIL,
   type MailProject,
   mailProject,
   turnOnOffsite,
@@ -71,6 +73,33 @@ describe.skipIf(!findExecutable("git"))("destroy of a mail server (FR-10314)", (
       teardown?.steps.find((step) => step.id === "mailcow-install")?.params.purgeData,
     ).not.toBe(true);
     expect(await exists(mailcowSecretsFile(s.deps.paths))).toBe(true);
+  });
+
+  it("stops before anything changes when the plan names another mail server, whose records it would look for (#607)", async () => {
+    const s = await deployed();
+    const records = structuredClone(s.zone.all);
+    const file = s.deps.paths.files.plan;
+    const plan = await readArtifact("plan", file);
+    const hostname = "post.example.com";
+    const mail = { ...MAIL, hostname };
+    await writeArtifact("plan", file, {
+      ...plan,
+      ...{ dns: { ...plan.dns, domain: hostname }, mailServer: mail },
+    });
+    const applies = s.host.applies.length;
+    await expect(destroy(s)).rejects.toMatchObject({
+      message: expect.stringContaining(
+        "deployed as mail.example.com, and the plan names post.example.com",
+      ),
+      hint: expect.stringContaining("run `opscrew destroy` again"),
+    });
+    expect(s.zone.all).toEqual(records);
+    expect(s.handler.requests).toEqual([]);
+    expect(s.host.applies).toHaveLength(applies);
+    // With the names put back, its records are listed and go with their own approval.
+    await writeArtifact("plan", file, plan);
+    await destroy(s);
+    expect(s.zone.all.map((r) => r.content)).toEqual(['"site=1"']);
   });
 
   it("deletes the mail only when asked, and then its passwords too", async () => {

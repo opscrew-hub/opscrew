@@ -5,7 +5,7 @@ import { FakeDocker } from "@opscrew/connector-docker/testing";
 import { hostPlanHash } from "@opscrew/connector-ssh-host";
 import { findExecutable } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
-import { readArtifact } from "@opscrew/plan-schema";
+import { readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { setMailServerEnabledForTests } from "@opscrew/plan-schema/testing";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ED25519_FINGERPRINT, everythingPrinted } from "../drift/__fixtures__/own-project";
@@ -209,6 +209,31 @@ describe.skipIf(!findExecutable("git"))("provision of a mail server (103)", () =
     expect(s.deps.reporter.text()).toContain("no longer accepts the admin password OpsCrew saved");
     expect(s.handler.requests).toEqual([]);
     expect(s.host.applies).toHaveLength(applies);
+  });
+
+  it("stops before anything changes when the plan names another mail server than the deployed one (#607)", async () => {
+    const s = await mailProject();
+    await provision(s);
+    const records = structuredClone(s.zone.all);
+    const plan = await readArtifact("plan", s.deps.paths.files.plan);
+    await writeArtifact("plan", s.deps.paths.files.plan, {
+      ...plan,
+      dns: { ...plan.dns, domain: "mail.example.org", zone: "example.org" },
+      mailServer: { ...MAIL, hostname: "mail.example.org", domain: "example.org" },
+    });
+    s.handler.requests.length = 0;
+    const [plans, applies] = [s.engine.plans.length, s.host.applies.length];
+    await expect(provision(s)).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message:
+        "The mail server is deployed as mail.example.com, and the plan names mail.example.org for example.org. OpsCrew can't rename it yet, and its DNS records stay as they are, because mail may still use them. Nothing was changed.",
+      hint: expect.stringMatching(
+        /Set mailServer\.hostname back to mail\.example\.com.*dns\.domain back to mail\.example\.com and dns\.zone/,
+      ),
+    });
+    expect(s.zone.all).toEqual(records);
+    expect(s.handler.requests).toEqual([]);
+    expect([s.engine.plans.length, s.host.applies.length]).toEqual([plans, applies]);
   });
 
   it("prints the records when OpsCrew does not manage the domain's DNS", async () => {
