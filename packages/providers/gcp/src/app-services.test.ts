@@ -58,6 +58,7 @@ const workflow = (
     appEnv?: Record<string, string>;
     healthPath?: string;
     processes?: ManagedCloudProcesses;
+    stopGraceSeconds?: number;
   } = {},
 ) =>
   GCP_MANAGED_PROVIDER.renderWorkflow?.({
