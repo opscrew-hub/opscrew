@@ -35,6 +35,7 @@ import {
   managedStoreNames,
   sharedKeysLeft,
 } from "../provision/managed-values";
+import { storageKeyVariables } from "../shared/cloud-bucket";
 import {
   appBucketName,
   bucketAtDestroy,
@@ -47,6 +48,7 @@ import { addressUrl, readManagedAddress } from "../shared/managed-address";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import {
   approveManagedRotation,
+  beforeChanges,
   type ManagedDatabaseAt,
   previousOutputs,
   requireManagedAccess,
@@ -63,7 +65,7 @@ import {
 import { nothingToDestroy } from "../shared/managed-place";
 import { requireNoCopies } from "../snapshot/cloud-copy";
 import { fileRulesRenders } from "../snapshot/cloud-files-rules";
-import { fileKeyPlace, readFileKeys } from "./file-key";
+import { fileKeyPlace, holdFileKeys, readFileKeys, requireNoOtherRun } from "./file-key";
 import {
   type GcpPluginOptions,
   loadGcpPlugin,
@@ -104,6 +106,19 @@ function gcpDbInstanceName(appName: string, environment: string): string {
 /** The outputs that hold the app's address, in order. */
 const ADDRESS_OUTPUTS = ["alb_ip", "app_endpoint"];
 
+/** Where the key of the app's bucket is, as the state on this computer says. */
+async function keyPlace(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  connector: ManagedCloudConnector,
+  engine: IacEngine,
+) {
+  const infraDir = path.resolve(deps.paths.root, plan.infra.dir);
+  const outputs = await previousOutputs(engine, infraDir, deps.env);
+  const { region } = requireGcpTarget(plan);
+  return fileKeyPlace(deps, { plan, connector, region, outputs });
+}
+
 /** The keys of the app's bucket that a stopped run left at Google, for `opscrew status`. */
 async function spareFileKeys(
   deps: PhaseDeps,
@@ -112,10 +127,7 @@ async function spareFileKeys(
   engine: IacEngine | undefined,
 ): Promise<string[]> {
   if (engine === undefined) return [];
-  const infraDir = path.resolve(deps.paths.root, plan.infra.dir);
-  const outputs = await previousOutputs(engine, infraDir, deps.env);
-  const { region } = requireGcpTarget(plan);
-  const place = fileKeyPlace(deps, { plan, connector, region, outputs });
+  const place = await keyPlace(deps, plan, connector, engine);
   if (place === undefined) return [];
   const { unfinished, older } = await readFileKeys(deps, place);
   const { root, environment, app } = deps.paths;
@@ -487,21 +499,32 @@ export async function runGcpDestroy(
   await mkdir(path.dirname(planFile), { recursive: true });
 
   await options.engine.init(infraDir, { env: deps.env });
+  const connect = async () =>
+    resolveGcpConnector(
+      await loadGcpPlugin(deps, options),
+      await withOwnProject(deps, plan, options.engine, true),
+      options,
+    );
+  const { root, environment, app } = deps.paths;
+  const again = `opscrew destroy${await commandFlags(root, environment, app)}${options.deleteData === true ? " --delete-data" : ""}`;
+  // A run that gives the app another key would go on beside the destroy, and end with neither.
+  const keys =
+    storageKeyVariables(plan) === undefined
+      ? undefined
+      : await beforeChanges(deps, async () => {
+          const place = await keyPlace(deps, plan, await connect(), options.engine);
+          if (place !== undefined) await requireNoOtherRun(place, again);
+          return place;
+        });
   const bucket = await bucketAtDestroy(deps, {
     plan,
-    connect: async () => {
-      const plugin = await loadGcpPlugin(deps, options);
-      return resolveGcpConnector(
-        plugin,
-        await withOwnProject(deps, plan, options.engine, true),
-        options,
-      );
-    },
+    connect,
     region: target.region,
     engine: options.engine,
     infraDir,
     deleteData: options.deleteData === true,
   });
+  let release = async (): Promise<void> => undefined;
   try {
     const planSummary = await options.engine.plan(bucket.dir, planFile, {
       destroy: true,
@@ -534,6 +557,7 @@ export async function runGcpDestroy(
     }
     await deps.approvals.assertApprovedPlan(planSummary.planHash, { allowDestroy: true });
     await bucket.approve();
+    release = await beforeChanges(deps, () => holdFileKeys(keys, again));
     await bucket.letGo();
     await forgetDatabaseLogin(deps, plan);
 
@@ -580,6 +604,7 @@ export async function runGcpDestroy(
       recordsLeft: [...(left === undefined ? [] : [left]), ...(await bucket.finish())],
     };
   } finally {
+    await release();
     await bucket.close();
   }
 }

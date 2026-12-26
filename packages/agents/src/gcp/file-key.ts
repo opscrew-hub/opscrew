@@ -199,6 +199,26 @@ export async function withFileKeys<T>(
   }
 }
 
+/**
+ * Keeps every other run from the app's keys while a destroy deletes them with the rest of the app.
+ * @returns what lets them go. @throws OtherKeyRunError while another run has them.
+ */
+export async function holdFileKeys(
+  place: FileKeyPlace | undefined,
+  again: string,
+): Promise<() => Promise<void>> {
+  const none = async () => undefined;
+  if (place === undefined) return none;
+  const lock = await place.keys.lock().catch(async (error: unknown) => {
+    // A destroy that stopped halfway took the store: no run can give the app a key there.
+    if ((await place.keys.stored()) === undefined) return undefined;
+    throw error;
+  });
+  if (lock === undefined) return none;
+  if ("busyUntil" in lock) throw busy(lock.busyUntil, again);
+  return () => lock.release().catch(() => undefined);
+}
+
 async function requireAs(
   deps: Pick<PhaseDeps, "paths">,
   place: FileKeyPlace,
