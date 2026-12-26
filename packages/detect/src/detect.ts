@@ -792,12 +792,16 @@ export async function detectProjectDetails(
     Number(/^[ \t]*EXPOSE[ \t]+(\d{1,5})\b/im.exec(dockerText ?? "")?.[1]) || undefined;
   const sourcePort = appCode.flatMap((f) => signals.get(f)?.ports ?? []).at(0);
   const servesHttp = appKind !== "static-spa" && appKind !== "worker";
+  const dockerfilePort = exposedPort && exposedPort <= 65535 ? exposedPort : undefined;
+  // A static site has a port only where its own Dockerfile serves it.
   const port = servesHttp
     ? (explicitPort ??
-      (exposedPort && exposedPort <= 65535 ? exposedPort : undefined) ??
+      dockerfilePort ??
       sourcePort ??
       defaultPort(primary?.frameworks ?? [], plainPhp))
-    : undefined;
+    : appKind === "static-spa"
+      ? dockerfilePort
+      : undefined;
 
   const notes: string[] = [];
   // A base image whose server binary cannot start in OpsCrew's hardened container.

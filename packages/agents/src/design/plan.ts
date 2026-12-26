@@ -314,7 +314,8 @@ function choosingSettings(facts: ProjectFacts, owner: Pick<Components, "services
 const PHP_IMAGE_PORT = 8080;
 
 /**
- * Port the app container listens on (static sites are served by Caddy on 8080). Without one that
+ * Port the app container listens on (static sites are served by Caddy on 8080, or on the port
+ * their own Dockerfile exposes). Without one that
  * detection found: 8080 for a WordPress site unless `builder` is the user's own Dockerfile, which
  * is like any other app's there ({@link unknownPortWarning} says so), else the language's default.
  */
@@ -324,6 +325,7 @@ export function appPortFor(facts: ProjectFacts, builder?: ImageBuilder): number 
   const fallback = phpImage ? PHP_IMAGE_PORT : facts.languages.includes("python") ? 8000 : 3000;
   const port = facts.port ?? fallback;
   const stack = detectStack(facts);
+  if (builder === "own-dockerfile" && facts.port !== undefined) return port;
   return stack === undefined ? port : containerPort(stack, port);
 }
 
@@ -343,7 +345,7 @@ export function unknownPortWarning(
   }
   if (app.build?.builder !== "own-dockerfile") return undefined;
   if (app.port !== appPortFor(facts, "own-dockerfile")) return undefined;
-  return `OpsCrew couldn't tell which port the app listens on (${dockerfile} has no EXPOSE line with a number), so it planned port ${app.port}. If the app listens on another one, set app.port in opscrew/declared.yaml, then run opscrew design again.`;
+  return `OpsCrew couldn't tell which port the app listens on (its analysis found none in ${dockerfile}'s EXPOSE line or in the code), so it planned port ${app.port}. If the app listens on another one, set app.port in opscrew/declared.yaml, then run opscrew design again.`;
 }
 
 /**

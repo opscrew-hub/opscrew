@@ -30,12 +30,14 @@ import { PUBLIC_PORTS_RECREATE_NOTE, SQLITE_RECREATE_NOTE } from "./strategy";
  * one taken from analysis instead because the kept one no longer applies. A release command and
  * down migrations analyze finds are set when the plan had none, and said so; a site without a
  * server has neither. The Node.js version follows the runtime rules instead (`resolveRuntime`),
- * which keep the recorded one or say why not.
+ * which keep the recorded one or say why not. Without a port that analyze found (`portFound`), the
+ * plan's stays with no line: the other one is only design's default.
  */
 export function keptEdits(
   fresh: DeployPlan,
   previous: DeployPlan | undefined,
   shared: DeployPlan | undefined,
+  { portFound = true }: { portFound?: boolean } = {},
 ): { plan: DeployPlan; lines: string[]; warnings: string[] } {
   const lines: string[] = [];
   const warnings: string[] = [];
@@ -88,7 +90,7 @@ export function keptEdits(
     const freshWeb = webProcessOf(fresh);
     if (sharedWeb !== undefined && freshWeb !== undefined) {
       if (sharedWeb.port !== freshWeb.port) {
-        kept("app.port", sharedWeb.port, freshWeb.port, file);
+        if (portFound) kept("app.port", sharedWeb.port, freshWeb.port, file);
         app = { ...app, port: sharedWeb.port };
       }
       if (sharedWeb.healthPath !== freshWeb.healthPath) {

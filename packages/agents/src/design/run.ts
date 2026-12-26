@@ -2633,7 +2633,9 @@ async function design(
       ? validOnHost(onHost, `opscrew design${flags}`)
       : { plan: onHost };
     if (fitted.line !== undefined) runnerLine = fitted.line;
-    const edited = keptEdits(fitted.plan, previous, edits);
+    const edited = keptEdits(fitted.plan, previous, edits, {
+      portFound: facts.port !== undefined,
+    });
     const { plan, added, notes } = previous
       ? keepPlanSettings(edited.plan, previous, requirements, inputs.declared, signals.files)
       : { plan: withFreshDeclaredGame(edited.plan, inputs.declared), added: [], notes: [] };
@@ -4733,6 +4735,11 @@ function keepPlanSettings(
     previous.dns.provider === "none" &&
     fresh.target.provider === "cloudflare-workers" &&
     fresh.dns.provider === "cloudflare";
+  // No WAF of Cloudflare's sees such a site, so its plan has the probe rule off.
+  const noWaf = ({ target, dns }: DeployPlan) =>
+    target.provider === "github-pages" ||
+    (target.provider === "cloudflare-workers" && dns.provider === "none");
+  const guardedAgain = noWaf(previous) && !noWaf(fresh) && fresh.security.wafCustomRules;
   const rconPassword = serverless ? undefined : rconSecretVariable(gameServer, declared, fresh);
   requireMovingZoneKept(fresh, previous);
   const kept = DeployPlanSchema.safeParse({
@@ -4786,13 +4793,11 @@ function keepPlanSettings(
     ),
     infra: previous.infra,
     ...(previous.environment === undefined ? {} : { environment: previous.environment }),
-    security:
-      fresh.target.provider === "github-pages" ||
-      (fresh.target.provider === "cloudflare-workers" && fresh.dns.provider === "none")
-        ? { ...keptSecurity, wafCustomRules: false }
-        : leavingWorkersDev
-          ? { ...keptSecurity, wafCustomRules: fresh.security.wafCustomRules }
-          : keptSecurity,
+    security: noWaf(fresh)
+      ? { ...keptSecurity, wafCustomRules: false }
+      : guardedAgain
+        ? { ...keptSecurity, wafCustomRules: true }
+        : keptSecurity,
     approvals: previous.approvals,
     deployment: previous.deployment,
     // A move of the app's zone to another Cloudflare account goes on through a design.
@@ -4834,7 +4839,11 @@ function keepPlanSettings(
       ? [
           "Now that the site uses a custom domain on Cloudflare, target.workersDev is turned off and security.wafCustomRules is turned on.",
         ]
-      : [];
+      : guardedAgain
+        ? [
+            "security.wafCustomRules is turned on: where the app was planned before, no probe rule could guard it.",
+          ]
+        : [];
     return { plan: kept.data, added: names, notes };
   }
   const portainer = previous.portainer;

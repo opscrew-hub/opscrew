@@ -166,7 +166,9 @@ export async function withManagedApp(
   const port =
     running === undefined
       ? appPortFor(facts, builder ?? "own-dockerfile")
-      : (facts.port ?? running.app.port);
+      : facts.appKind === "static-spa"
+        ? running.app.port
+        : (facts.port ?? running.app.port);
   const portNote = unknownPortWarning(
     facts,
     { port, build: { builder: builder ?? "own-dockerfile" } },

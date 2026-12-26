@@ -153,6 +153,8 @@ with the recorded token pair so live traffic is never dropped.
   The rule blocks a path wherever it appears in the address. With
   [`security.probeRule: root`](declared-app.md#security) it blocks the six only at the start of the path, and
   a second Edge Rule blocks them in a path a server may read as one of them, such as `//.env`.
+  Bunny.net doesn't document whether its rules see the path as it was sent. If they see it
+  normalised, a path such as `/a//../.env` gets through with the setting.
 
 ## Moving to another server
 

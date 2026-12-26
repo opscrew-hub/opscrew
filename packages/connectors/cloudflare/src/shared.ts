@@ -119,19 +119,20 @@ const WORDPRESS_XMLRPC_PROBE_PATHS = WORDPRESS_PROBE_MATCHES.filter(
 const ROOT_PROBES = ["/.env", "/.git", "/wp-admin", "/wp-login.php", "/xmlrpc.php", "/phpmyadmin"];
 
 /** What a server may read as the slash that ends a path segment, or as the end of its name. */
-const SEPARATORS = ["/", "\\\\", ";", "%2f", "%2F", "%5c", "%5C"];
+const SEPARATORS = ["/", "\\\\", ";", "%2f", "%2F", "%5c", "%5C", "%3b", "%3B"];
 
 /**
  * Paths a server may read as one closer to the root than they look: a second slash at the start, a
- * `.` or `..` segment, or an encoded dot. By default Cloudflare removes the segments and decodes the
- * dots before the rules see the path, but merges no slashes; a zone can turn that off, and the
- * server gets the path as it was sent (Cloudflare's URL normalization).
+ * `.` or `..` segment, an encoded dot, or a character encoded twice. They are looked for in the path
+ * as it was sent (`raw.`), which is what the server gets by default: Cloudflare removes the
+ * segments before the rules see `http.request.uri.path`, without merging slashes, so
+ * `/a//../.env` is `/a/.env` there and `/.env` to a server that merges them first.
  */
 const ODD_PATHS = [
-  ...SEPARATORS.map((mark) => `starts_with(http.request.uri.path, "/${mark}")`),
+  ...SEPARATORS.map((mark) => `starts_with(raw.http.request.uri.path, "/${mark}")`),
   ...SEPARATORS.flatMap((mark) => [`..${mark}`, `/.${mark}`])
-    .concat("%2e", "%2E")
-    .map((part) => `http.request.uri.path contains "${part}"`),
+    .concat("%2e", "%2E", "%25")
+    .map((part) => `raw.http.request.uri.path contains "${part}"`),
 ].join(" or ");
 
 /**
@@ -1330,13 +1331,9 @@ function noRuleSlot(ref: SharedRuleRef, count: number, plan: PlanLimits): Shared
     code: "no-rule-slot",
     message: `The zone's ${label} already hold ${plural(count, "rule")}, the most Cloudflare's ${plan.name} plan allows (${plan.limits[ref].toLocaleString("en-US")}), so OpsCrew cannot add its rule "${description}".`,
     hint: `Delete or merge one of the zone's ${label} in the Cloudflare dashboard${upgrade}, then run the command again. ${
-      ref === "opscrew-block-probes-wordpress-xmlrpc"
-        ? "OpsCrew needs one rule there for all its apps in the zone, one more when a WordPress site is among them, and a third when one of those sites leaves xmlrpc.php open."
-        : ref === "opscrew-block-probes-root"
-          ? "OpsCrew needs one rule there for all its apps in the zone, and one more when an app among them sets security.probeRule: root."
-          : PROBE_RULES.includes(ref)
-            ? "OpsCrew needs one rule there for all its apps in the zone, and one more when a WordPress site is among them."
-            : "OpsCrew needs one rule there for all its apps in the zone."
+      PROBE_RULES.includes(ref)
+        ? "OpsCrew needs one rule there for all its apps in the zone, one more when a WordPress site is among them, another when one of those sites leaves xmlrpc.php open, and one more when an app among them sets security.probeRule: root."
+        : "OpsCrew needs one rule there for all its apps in the zone."
     }`,
   };
 }

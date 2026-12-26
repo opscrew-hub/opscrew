@@ -29,7 +29,7 @@ number of apps:
   same place, only once the zone has an app with [`security.probeRule: root`](declared-app.md#security).
   Its ref is `opscrew-block-probes-root`. It lists those apps' hostnames and blocks the common
   rule's six paths only at the start of the path. It also blocks them in a path a server may read
-  as one of them, such as `//.env` or `/a/../.env`.
+  as one of them, such as `//.env` or `/a//../.env`.
 
   A hostname is in one of the four probe rules, never two; turning a setting on or off moves the
   app's hostnames from one rule to the other on the next `npx opscrew provision`.

@@ -325,7 +325,12 @@ security:
 
 - **The start of the path stays as guarded as before.** A path a server may read as one of the six
   at the root, such as `//.env` or `/a/../.env`, is blocked wherever it was blocked without the
-  setting.
+  setting. Behind [Bunny.net](bunny.md) that isn't confirmed for every form: its documentation doesn't
+  say whether its rules see the path as it was sent. If they don't, one such as `/a//../.env` gets
+  through.
+- **What stays blocked below the start.** To be safe, a path with `/../`, a second slash at its start,
+  or a `%` of its own (sent as `%25`) is still checked as a whole. So a file `.env` in a folder named
+  `100% done` can't be reached through the edge.
 - **No list of paths.** The six are the same for every app; `security.wafCustomRules: false` in
   `opscrew/plan.yaml` turns the whole rule off, and is refused together with this setting.
 - **Not for a WordPress site.** Its rule has [a form of its own](php-runtimes.md#the-edges-probe-rule),
@@ -333,7 +338,9 @@ security:
 - **In the plan too.** Design copies it to `security.probeRule` in `opscrew/plan.yaml` and a later
   design keeps it there. To go back, remove it from both files.
 - **Where OpsCrew has no probe rule** (GitHub Pages, a hosting account, Azure, Google Cloud, or a
-  site with only a `workers.dev` address), design says the setting is not used.
+  site with only a `workers.dev` address), design says the setting is not used. With DNS-only records,
+  or on AWS without CloudFront, it says that the setting changes nothing yet, and keeps it in the plan
+  for when an edge is in front of the app.
 
 ## Precedence and how the phases use it
 

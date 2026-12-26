@@ -97,7 +97,7 @@ all four providers in view so the contract is never shaped by one.
 
 ## Addendum: probes only at the start of the path (#629, 2026-12-26)
 
-- **`EdgeRootInput.probeRule?: "root"`**, and the same on the managed `renderHcl` input: the plan's `security.probeRule`. An edge's module then blocks its probe paths only at the start of the request's path, and is no weaker there than before. Absent, the root renders as before; it never comes with `wordpress`.
+- **`EdgeRootInput.probeRule?: "root"`**, and the same on the managed `renderHcl` input: the plan's `security.probeRule`. An edge's module then blocks its probe paths only at the start of the request's path, and anywhere in a path that a server may read as one at the start (a second slash, a dot segment, something encoded twice). Whether Bunny.net's rules see the path as it was sent isn't documented. Absent, the root renders as before; it never comes with `wordpress`.
 - **Bunny.net and CloudFront** read it. Fastly's and Gcore's rules match only there already, so they ignore it.
 
 ## Addendum: an edge in front of OpsCrew Managed DNS (#599, 2026-12-25)

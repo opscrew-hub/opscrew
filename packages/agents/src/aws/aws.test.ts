@@ -3706,6 +3706,23 @@ describe("CloudFront in front of an AWS app: the domain's records and the switch
     expect(await design(sampleFacts().frameworks, CLOUDFRONT)).not.toContain(note);
   });
 
+  it("design says that security.probeRule changes nothing without CloudFront (#629)", async () => {
+    for (const setFlags of [[], CLOUDFRONT]) {
+      const { deps } = await createTestDeps();
+      const { plan, lines } = await runAwsDesign(deps, {
+        optionId: "aws-balanced",
+        allowWorkspaceFallback: true,
+        setFlags,
+        declared: { schemaVersion: 1, security: { probeRule: "root" } },
+      });
+      expect(plan.security.probeRule).toBe("root");
+      const said = lines
+        .join("\n")
+        .includes("security.probeRule from opscrew/declared.yaml changes nothing yet");
+      expect(said).toBe(setFlags.length === 0);
+    }
+  });
+
   // T8315: CloudFront follows security.wafCustomRules and security.wordpressXmlrpc, which are the
   // user's in plan.yaml.
   it("design keeps the probe rule's two settings on a re-design, and its note follows them", async () => {

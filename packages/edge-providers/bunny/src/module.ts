@@ -192,15 +192,18 @@ locals {
     "pattern:^https?://[^/]+/[pP][hH][pP][mM][yY][aA][dD][mM][iI][nN]",
   ]
   # Paths a server may read as one closer to the root than they look: a second slash at the start,
-  # a "." or ".." segment, or an encoded dot. A probe anywhere in one of them stays blocked.
+  # a "." or ".." segment, an encoded dot, or a character encoded twice. A probe anywhere in one of
+  # them stays blocked.
   odd_paths = [
     "pattern:^https?://[^/]+/[/;\\\\]",
     "pattern:^https?://[^/]+/%%2[fF]",
     "pattern:^https?://[^/]+/%%5[cC]",
+    "pattern:^https?://[^/]+/%%3[bB]",
     "pattern:[/.]%.[/;\\\\]",
     "pattern:[/.]%.%%2[fF]",
     "pattern:[/.]%.%%5[cC]",
-    "pattern:%%2[eE]",
+    "pattern:[/.]%.%%3[bB]",
+    "pattern:%%2[eE5]",
   ]
 }
 

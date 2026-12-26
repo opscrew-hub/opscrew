@@ -57,16 +57,17 @@ function cloudFrontProbePaths(
 }
 
 /** What a server may read as the slash that ends a path segment, or as the end of its name. */
-const SEPARATORS = ["/", "\\", ";", "%2f", "%5c"];
+const SEPARATORS = ["/", "\\", ";", "%2f", "%5c", "%3b"];
 
 /**
  * Parts of a path (in lower case) a server may read as one closer to the root than it looks: a
- * second slash at the start (`ODD_START`), a `.` or `..` segment or an encoded dot (`ODD`). CloudFront
+ * second slash at the start (`ODD_START`), a `.` or `..` segment, an encoded dot or a character
+ * encoded twice (`ODD`). CloudFront
  * hands the Function the path as the viewer sent it, so the Function that checks only the start
  * of the path (`security.probeRule: root`, #629) blocks a probe anywhere in such a path.
  */
 const ROOT_DECLARATIONS = `var ODD_START = ${JSON.stringify(SEPARATORS.map((mark) => `/${mark}`))};
-var ODD = ${JSON.stringify([...SEPARATORS.flatMap((mark) => [`..${mark}`, `/.${mark}`]), "%2e"])};
+var ODD = ${JSON.stringify([...SEPARATORS.flatMap((mark) => [`..${mark}`, `/.${mark}`]), "%2e", "%25"])};
 `;
 const ROOT_CHECK = `  var odd = false;
   for (var s = 0; s < ODD_START.length; s++) {

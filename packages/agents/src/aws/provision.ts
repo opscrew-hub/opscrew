@@ -171,7 +171,8 @@ export function awsSecretNames(plan: DeployPlan): string[] {
 /**
  * The plan's probe settings as the AWS render takes them: `security.wafCustomRules` off, a
  * WordPress site's `/xmlrpc.php` left open (`security.wordpressXmlrpc`, T8315), and the probes only
- * at the start of the path (`security.probeRule`, #629). Empty for a plan with none of them, so its files stay as they were.
+ * at the start of the path (`security.probeRule`, #629). Empty for a plan with none of them, so its
+ * files stay as they were.
  */
 export function probeRenderInputs(plan: DeployPlan): {
   wafCustomRules?: false;
