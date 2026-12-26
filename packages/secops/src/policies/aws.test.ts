@@ -291,6 +291,30 @@ describe("034 AWS SecOps static policies (T3406)", () => {
     );
   });
 
+  it("lets a role at the files of one bucket, never at those of several (109)", () => {
+    const passed = (...resources: string[]) =>
+      evaluateAwsPlanPolicies(
+        makePlanJson([
+          {
+            address: "aws_iam_role_policy.app_files",
+            type: "aws_iam_role_policy",
+            values: {
+              policy: JSON.stringify({
+                Statement: [
+                  { Sid: "Files", Effect: "Allow", Action: ["s3:GetObject"], Resource: resources },
+                ],
+              }),
+            },
+          },
+        ]),
+        awsPlan(),
+      ).every((result) => result.passed);
+    expect(passed("arn:aws:s3:::opscrew-files-1", "arn:aws:s3:::opscrew-files-1/*")).toBe(true);
+    for (const wide of ["arn:aws:s3:::*", "arn:aws:s3:::*/*", "arn:aws-cn:s3:::opscrew-*/*"]) {
+      expect(passed("arn:aws:s3:::opscrew-files-1", wide)).toBe(false);
+    }
+  });
+
   it("passes bounded ECS Application Auto Scaling when deploy role holds no autoscaling permissions (058, ADR 0042 D11)", () => {
     const planJson = makePlanJson([
       {

@@ -30,6 +30,7 @@ import { managedRenderInputs } from "../design/managed-php";
 import { managedDrift } from "../drift/managed";
 import type { DriftReport } from "../drift/types";
 import { forgetDatabaseLogin, managedStoreNames } from "../provision/managed-values";
+import { appBucketName, bucketAtDestroy, bucketStatusLines } from "../shared/cloud-bucket-life";
 import { cloudWorkerAndJobNames, cloudWorkersAndJobs } from "../shared/cloud-jobs";
 import { dataTaskInput } from "../shared/data-task";
 import { deployedDatabaseInput } from "../shared/deployed-database";
@@ -51,7 +52,7 @@ import {
   removeManagedDns,
   writtenRecords,
 } from "../shared/managed-dns-removal";
-import { nothingToDestroy } from "../shared/managed-place";
+import { type RunEnd, sayingAtTheEnd } from "../shared/run-end";
 import { requireNoCopies } from "../snapshot/cloud-copy";
 import { type FileRulesInput, fileRulesRenders } from "../snapshot/cloud-files-rules";
 import {
@@ -106,6 +107,7 @@ export async function runAzureStatus(
     ...cloudWorkerAndJobNames(plan),
   });
   const address = await readManagedAddress(deps, plan, ADDRESS_OUTPUTS, options.engine);
+  const files = await bucketStatusLines(deps, { plan, connector, region: target.region });
   const lines = [
     `Azure ${target.preset} (${target.compute}) in ${status.region}: ${status.healthy ? "healthy" : "unhealthy"}`,
     `Compute: ${status.compute.kind} — ${status.compute.status}${status.compute.endpoint === undefined ? "" : ` (${status.compute.endpoint})`}`,
@@ -114,6 +116,7 @@ export async function runAzureStatus(
       (s) =>
         `Service ${s.name} (${s.service}): ${s.status}${s.detail === undefined ? "" : ` — ${s.detail}`}`,
     ),
+    ...files,
   ].map((line) => deps.redactor.redact(line));
   return { status, lines, ...(address === undefined ? {} : { address }) };
 }
@@ -291,8 +294,9 @@ export async function runAzureDrift(
       ...rules,
       ...database,
     });
+  const kept = await appBucketName(deps.paths, plan);
   const renders = [target, withBinding(target, false), withBinding(target, true)].flatMap((one) =>
-    fileRulesRenders(target, outputs).map((rules) => render(one, rules)),
+    fileRulesRenders(target, outputs, kept).map((rules) => render(one, rules)),
   );
   return managedDrift(deps, { plan, engine: options.engine, renders });
 }
@@ -456,6 +460,21 @@ export async function runAzureAdvise(
   return items;
 }
 
+type AzureDestroyOptions = AzurePlanInput & {
+  readonly engine: IacEngine;
+  /** Also deletes the app's files, through an approval of their own. */
+  readonly deleteData?: boolean;
+  /** The place, in words, that the domain leads to again: a move there was undone. */
+  readonly backAt?: string;
+};
+
+interface AzureDestroyResult {
+  readonly planSummary: PlanSummary;
+  readonly destroyed: boolean;
+  /** What stays: the app's files, and the domain's records the user has to delete by hand. */
+  readonly recordsLeft: readonly string[];
+}
+
 /**
  * `opscrew destroy` for Azure targets (Constitution I & IV): plans a destroy via `IacEngine`,
  * requires `allowDestroy: true` + typed confirmation of `plan.app.name` bound to the destroy
@@ -464,19 +483,18 @@ export async function runAzureAdvise(
  * plan approved with the same typed name (`removeManagedDns`); without Cloudflare they are listed
  * for the user to delete by hand.
  */
-export async function runAzureDestroy(
+export function runAzureDestroy(
+  deps: PhaseDeps,
+  options: AzureDestroyOptions,
+): Promise<AzureDestroyResult> {
+  return sayingAtTheEnd(deps, (end) => destroy(deps, options, end));
+}
+
+async function destroy(
   phase: PhaseDeps,
-  options: AzurePlanInput & {
-    readonly engine: IacEngine;
-    /** The place, in words, that the domain leads to again: a move there was undone. */
-    readonly backAt?: string;
-  },
-): Promise<{
-  readonly planSummary: PlanSummary;
-  readonly destroyed: boolean;
-  /** The domain's records OpsCrew could not delete, for the user to delete by hand. */
-  readonly recordsLeft: readonly string[];
-}> {
+  options: AzureDestroyOptions,
+  end: RunEnd,
+): Promise<AzureDestroyResult> {
   const deps: PhaseDeps = { ...phase, env: azureEngineEnv(phase.env) };
   const { plan, target } = await resolvePlanAndTarget(deps, options);
   const infraDir = path.resolve(deps.paths.root, plan.infra.dir);
@@ -484,78 +502,97 @@ export async function runAzureDestroy(
   await mkdir(path.dirname(planFile), { recursive: true });
 
   await options.engine.init(infraDir, { env: deps.env });
-  const planSummary = await options.engine.plan(infraDir, planFile, {
-    destroy: true,
-    env: deps.env,
-  });
-
-  if (planSummary.changes.length === 0) {
-    await nothingToDestroy(deps, plan);
-    return { planSummary, destroyed: false, recordsLeft: [] };
-  }
-  await requireNoCopies(deps, plan, () => azureDatabase(deps, { ...options, plan }));
-  // The outputs that name the domain's records, read before the destroy removes them.
-  const outputs = await outputsBeforeDestroy(deps, options.engine, plan);
-
-  const decision = await deps.approvals.request({
-    kind: "iac-apply",
-    title: `Destroy Azure deployment ${plan.app.name} in ${target.region}`,
-    details: `Destroys ${planSummary.counts.delete} Azure resource(s) permanently. Type "${plan.app.name}" to confirm.`,
-    planHash: planSummary.planHash,
-    allowDestroy: true,
-    confirmPhrase: plan.app.name,
-  });
-  if (!decision.approved) {
-    throw new OpsCrewError(
-      "DESTROY_NOT_APPROVED",
-      `Azure destroy was not approved (${decision.reason ?? "declined"}). Nothing was deleted.`,
-    );
-  }
-  await deps.approvals.assertApprovedPlan(planSummary.planHash, { allowDestroy: true });
-  await forgetDatabaseLogin(deps, plan);
-
-  const applyResult = await options.engine.apply(
-    infraDir,
-    planFile,
-    {
-      approvedPlanHash: planSummary.planHash,
-      allowDestroy: true,
-    },
-    { env: deps.env },
-  );
-  await requireManagedApplySucceeded(deps, {
-    provider: "Azure",
-    auditPrefix: "azure",
-    operation: "destroy",
-    appName: plan.app.name,
-    planHash: planSummary.planHash,
-    result: applyResult,
-  });
-
-  deps.reporter.success(`Destroyed Azure deployment ${plan.app.name} in ${target.region}.`);
-  // Only now that the resources are gone: the records OpsCrew wrote for them.
-  // As `runAzureProvision` wrote them: the `asuid` TXT records and the CNAME to `app_fqdn`, or an
-  // A record to `static_ip` for a server, and for a Container App at the zone's root.
-  const written = writtenRecords(plan, outputs, {
-    validation: "asuid_validation_records",
-    type: "TXT",
-    hideContent: true,
-    address: target.compute === "vm-compose" ? outputs.static_ip : outputs.app_fqdn,
-  });
-  const staticIp = outputs.static_ip;
-  const { left } = await removeManagedDns(deps, {
-    ...(options.backAt === undefined ? {} : { backAt: options.backAt }),
+  const bucket = await bucketAtDestroy(deps, {
     plan,
-    provider: "Azure",
-    ...written,
-    ...(written.domain !== undefined &&
-    target.compute === "container-apps" &&
-    typeof staticIp === "string" &&
-    staticIp !== ""
-      ? { rootRecord: appRecord(written.domain, staticIp, "Pointed the domain at the app.") }
-      : {}),
+    connect: async () => resolveAzureConnector(await loadAzurePlugin(deps, options), deps, options),
+    region: target.region,
+    engine: options.engine,
+    infraDir,
+    deleteData: options.deleteData === true,
+    end,
   });
-  return { planSummary, destroyed: true, recordsLeft: left === undefined ? [] : [left] };
+  try {
+    const planSummary = await options.engine.plan(bucket.dir, planFile, {
+      destroy: true,
+      env: bucket.env,
+    });
+    bucket.check(planSummary);
+
+    if (planSummary.changes.length === 0) {
+      return { planSummary, destroyed: false, recordsLeft: await bucket.alone() };
+    }
+    await requireNoCopies(deps, plan, () => azureDatabase(deps, { ...options, plan }));
+    // The outputs that name the domain's records, read before the destroy removes them.
+    const outputs = await outputsBeforeDestroy(deps, options.engine, plan);
+
+    const decision = await deps.approvals.request({
+      kind: "iac-apply",
+      title: `Destroy Azure deployment ${plan.app.name} in ${target.region}`,
+      details: `Destroys ${planSummary.counts.delete} Azure resource(s) permanently.${bucket.text} Type "${plan.app.name}" to confirm.`,
+      planHash: planSummary.planHash,
+      allowDestroy: true,
+      confirmPhrase: plan.app.name,
+    });
+    if (!decision.approved) {
+      throw new OpsCrewError(
+        "DESTROY_NOT_APPROVED",
+        `Azure destroy was not approved (${decision.reason ?? "declined"}). Nothing was deleted.`,
+      );
+    }
+    await deps.approvals.assertApprovedPlan(planSummary.planHash, { allowDestroy: true });
+    await bucket.approve();
+    await bucket.letGo();
+    await forgetDatabaseLogin(deps, plan);
+
+    const applyResult = await options.engine.apply(
+      infraDir,
+      planFile,
+      {
+        approvedPlanHash: planSummary.planHash,
+        allowDestroy: true,
+      },
+      { env: deps.env },
+    );
+    await requireManagedApplySucceeded(deps, {
+      provider: "Azure",
+      auditPrefix: "azure",
+      operation: "destroy",
+      appName: plan.app.name,
+      planHash: planSummary.planHash,
+      result: applyResult,
+    });
+
+    deps.reporter.success(`Destroyed Azure deployment ${plan.app.name} in ${target.region}.`);
+    // Only now that the resources are gone: the records OpsCrew wrote for them.
+    // As `runAzureProvision` wrote them: the `asuid` TXT records and the CNAME to `app_fqdn`, or an
+    // A record to `static_ip` for a server, and for a Container App at the zone's root.
+    const written = writtenRecords(plan, outputs, {
+      validation: "asuid_validation_records",
+      type: "TXT",
+      hideContent: true,
+      address: target.compute === "vm-compose" ? outputs.static_ip : outputs.app_fqdn,
+    });
+    const staticIp = outputs.static_ip;
+    const { left } = await removeManagedDns(deps, {
+      ...(options.backAt === undefined ? {} : { backAt: options.backAt }),
+      plan,
+      provider: "Azure",
+      ...written,
+      ...(written.domain !== undefined &&
+      target.compute === "container-apps" &&
+      typeof staticIp === "string" &&
+      staticIp !== ""
+        ? { rootRecord: appRecord(written.domain, staticIp, "Pointed the domain at the app.") }
+        : {}),
+    });
+    return {
+      planSummary,
+      destroyed: true,
+      recordsLeft: [...(left === undefined ? [] : [left]), ...(await bucket.finish())],
+    };
+  } finally {
+    await bucket.close();
+  }
 }
 
 export async function planAzureRetarget(

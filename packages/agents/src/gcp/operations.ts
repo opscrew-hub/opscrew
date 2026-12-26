@@ -8,6 +8,7 @@ import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import type {
   IacEngine,
+  ManagedCloudConnector,
   ManagedCloudLogLine,
   ManagedCloudSecretWrite,
   ManagedCloudSnapshotEntry,
@@ -28,7 +29,19 @@ import type { PhaseDeps } from "../context";
 import { managedRenderInputs } from "../design/managed-php";
 import { managedDrift } from "../drift/managed";
 import type { DriftReport } from "../drift/types";
-import { forgetDatabaseLogin, managedStoreNames } from "../provision/managed-values";
+import { commandFlags } from "../environments/choice";
+import {
+  forgetDatabaseLogin,
+  managedStoreNames,
+  sharedKeysLeft,
+} from "../provision/managed-values";
+import { storageKeyVariables } from "../shared/cloud-bucket";
+import {
+  appBucketName,
+  bucketAtDestroy,
+  bucketStatusLines,
+  spareKeysText,
+} from "../shared/cloud-bucket-life";
 import { cloudWorkerAndJobNames, cloudWorkersAndJobs } from "../shared/cloud-jobs";
 import { dataTaskInput } from "../shared/data-task";
 import { deployedDatabaseInput } from "../shared/deployed-database";
@@ -36,6 +49,7 @@ import { addressUrl, readManagedAddress } from "../shared/managed-address";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import {
   approveManagedRotation,
+  beforeChanges,
   type ManagedDatabaseAt,
   previousOutputs,
   requireManagedAccess,
@@ -49,9 +63,10 @@ import {
   removeManagedDns,
   writtenRecords,
 } from "../shared/managed-dns-removal";
-import { nothingToDestroy } from "../shared/managed-place";
+import { type RunEnd, sayingAtTheEnd } from "../shared/run-end";
 import { requireNoCopies } from "../snapshot/cloud-copy";
 import { fileRulesRenders } from "../snapshot/cloud-files-rules";
+import { fileKeyPlace, holdFileKeys, readFileKeys, requireNoOtherRun } from "./file-key";
 import {
   type GcpPluginOptions,
   loadGcpPlugin,
@@ -93,6 +108,35 @@ function gcpDbInstanceName(appName: string, environment: string): string {
 /** The outputs that hold the app's address, in order. */
 const ADDRESS_OUTPUTS = ["alb_ip", "app_endpoint"];
 
+/** Where the key of the app's bucket is, as the state on this computer says. */
+async function keyPlace(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  connector: ManagedCloudConnector,
+  engine: IacEngine,
+) {
+  const infraDir = path.resolve(deps.paths.root, plan.infra.dir);
+  const outputs = await previousOutputs(engine, infraDir, deps.env);
+  const { region } = requireGcpTarget(plan);
+  return fileKeyPlace(deps, { plan, connector, region, outputs });
+}
+
+/** The keys of the app's bucket that a stopped run left at Google, for `opscrew status`. */
+async function spareFileKeys(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  connector: ManagedCloudConnector,
+  engine: IacEngine | undefined,
+): Promise<string[]> {
+  if (engine === undefined) return [];
+  const place = await keyPlace(deps, plan, connector, engine);
+  if (place === undefined) return [];
+  const { unfinished, older } = await readFileKeys(deps, place);
+  const { root, environment, app } = deps.paths;
+  const rotate = `opscrew rotate storage${await commandFlags(root, environment, app)}`;
+  return spareKeysText([...older, ...unfinished], rotate);
+}
+
 /** `opscrew status` for Google Cloud targets: compute health, the app's address and managed services. */
 export async function runGcpStatus(
   deps: PhaseDeps,
@@ -110,6 +154,9 @@ export async function runGcpStatus(
     ...cloudWorkerAndJobNames(plan),
   });
   const address = await readManagedAddress(deps, plan, ADDRESS_OUTPUTS, options.engine);
+  const files = await bucketStatusLines(deps, { plan, connector, region: target.region }, () =>
+    spareFileKeys(own, plan, connector, options.engine),
+  );
   const lines = [
     `GCP ${target.preset} (${target.compute}) in ${status.region}: ${status.healthy ? "healthy" : "unhealthy"}`,
     `Compute: ${status.compute.kind} — ${status.compute.status}${status.compute.endpoint === undefined ? "" : ` (${status.compute.endpoint})`}`,
@@ -118,6 +165,7 @@ export async function runGcpStatus(
       (s) =>
         `Service ${s.name} (${s.service}): ${s.status}${s.detail === undefined ? "" : ` — ${s.detail}`}`,
     ),
+    ...files,
   ].map((line) => deps.redactor.redact(line));
   return { status, lines, ...(address === undefined ? {} : { address }) };
 }
@@ -246,7 +294,10 @@ export async function runGcpDrift(
   const own = await withOwnProject(deps, plan, options.engine);
   const connector = resolveGcpConnector(plugin, own, options);
   await requireManagedAccess(own, plugin, connector);
-  const secretNames = await managedStoreNames(deps, plan, connector, target.region);
+  const secretNames = [
+    ...(await managedStoreNames(deps, plan, connector, target.region)),
+    ...(await sharedKeysLeft(deps, plan, connector, target.region)),
+  ];
   const hclInput = {
     appName: plan.app.name,
     environment: deps.paths.environment,
@@ -278,11 +329,12 @@ export async function runGcpDrift(
     reservedAs === undefined ? {} : { serverAddressReservedAs: reservedAs },
     ...(onServer ? [{ serverAddressUnknown: true }] : []),
   ];
+  const bucket = await appBucketName(deps.paths, plan);
   return managedDrift(own, {
     plan,
     engine: options.engine,
     renders: addresses.flatMap((address) =>
-      fileRulesRenders(target, outputs).map((rules) =>
+      fileRulesRenders(target, outputs, bucket).map((rules) =>
         plugin.renderHcl({ ...hclInput, ...address, ...rules, ...database }),
       ),
     ),
@@ -440,6 +492,21 @@ export async function runGcpAdvise(
   return items;
 }
 
+type GcpDestroyOptions = GcpPlanInput & {
+  readonly engine: IacEngine;
+  /** Also deletes the app's files, through an approval of their own. */
+  readonly deleteData?: boolean;
+  /** The place, in words, that the domain leads to again: a move there was undone. */
+  readonly backAt?: string;
+};
+
+interface GcpDestroyResult {
+  readonly planSummary: PlanSummary;
+  readonly destroyed: boolean;
+  /** What stays: the app's files, and the domain's records the user has to delete by hand. */
+  readonly recordsLeft: readonly string[];
+}
+
 /**
  * `opscrew destroy` for Google Cloud targets (Constitution I & IV): plans a destroy via `IacEngine`,
  * requires `allowDestroy: true` + typed confirmation of `plan.app.name` bound to the destroy
@@ -448,99 +515,137 @@ export async function runGcpAdvise(
  * plan approved with the same typed name (`removeManagedDns`); without Cloudflare they are listed
  * for the user to delete by hand.
  */
-export async function runGcpDestroy(
+export function runGcpDestroy(
   deps: PhaseDeps,
-  options: GcpPlanInput & {
-    readonly engine: IacEngine;
-    /** The place, in words, that the domain leads to again: a move there was undone. */
-    readonly backAt?: string;
-  },
-): Promise<{
-  readonly planSummary: PlanSummary;
-  readonly destroyed: boolean;
-  /** The domain's records OpsCrew could not delete, for the user to delete by hand. */
-  readonly recordsLeft: readonly string[];
-}> {
+  options: GcpDestroyOptions,
+): Promise<GcpDestroyResult> {
+  return sayingAtTheEnd(deps, (end) => destroy(deps, options, end));
+}
+
+async function destroy(
+  deps: PhaseDeps,
+  options: GcpDestroyOptions,
+  end: RunEnd,
+): Promise<GcpDestroyResult> {
   const { plan, target } = await resolvePlanAndTarget(deps, options);
   const infraDir = path.resolve(deps.paths.root, plan.infra.dir);
   const planFile = path.join(deps.paths.stateDir, `gcp-destroy-${deps.paths.environment}.tfplan`);
   await mkdir(path.dirname(planFile), { recursive: true });
 
   await options.engine.init(infraDir, { env: deps.env });
-  const planSummary = await options.engine.plan(infraDir, planFile, {
-    destroy: true,
-    env: deps.env,
-  });
-  if (planSummary.changes.length === 0) {
-    await nothingToDestroy(deps, plan);
-    return { planSummary, destroyed: false, recordsLeft: [] };
-  }
-  await requireNoCopies(deps, plan, () => gcpDatabase(deps, { ...options, plan }));
-  // The outputs that name the domain's records, read before the destroy removes them.
-  const outputs = await outputsBeforeDestroy(deps, options.engine, plan);
-  const reservedAs = await reservedByUser(infraDir);
-  const stays =
-    reservedAs === undefined
-      ? ""
-      : `Your reserved address ${reservedAs} stays, and Google Cloud charges for it while no server uses it: delete it there if you don't need it.`;
-
-  const decision = await deps.approvals.request({
-    kind: "iac-apply",
-    title: `Destroy GCP deployment ${plan.app.name} in ${target.region}`,
-    details: `Destroys ${planSummary.counts.delete} GCP resource(s) permanently.${stays === "" ? "" : ` ${stays}`} Type "${plan.app.name}" to confirm.`,
-    planHash: planSummary.planHash,
-    allowDestroy: true,
-    confirmPhrase: plan.app.name,
-  });
-  if (!decision.approved) {
-    throw new OpsCrewError(
-      "DESTROY_NOT_APPROVED",
-      `GCP destroy was not approved (${decision.reason ?? "declined"}). Nothing was deleted.`,
+  const connect = async () =>
+    resolveGcpConnector(
+      await loadGcpPlugin(deps, options),
+      await withOwnProject(deps, plan, options.engine, true),
+      options,
     );
-  }
-  await deps.approvals.assertApprovedPlan(planSummary.planHash, { allowDestroy: true });
-  await forgetDatabaseLogin(deps, plan);
-
-  const applyResult = await options.engine.apply(
-    infraDir,
-    planFile,
-    {
-      approvedPlanHash: planSummary.planHash,
-      allowDestroy: true,
-    },
-    { env: deps.env },
-  );
-  await requireManagedApplySucceeded(deps, {
-    provider: "Google Cloud",
-    auditPrefix: "gcp",
-    operation: "destroy",
-    appName: plan.app.name,
-    planHash: planSummary.planHash,
-    result: applyResult,
-  });
-
-  deps.reporter.success(`Destroyed GCP deployment ${plan.app.name} in ${target.region}.`);
-  if (stays !== "") deps.reporter.info(stays);
-  // Only now that the resources are gone: the records OpsCrew wrote for them.
-  // As `runGcpProvision` wrote them: the DNS authorization CNAME, and the record to the global
-  // load balancer's IP (`alb_ip`), else a Compute Engine server's (`app_endpoint`).
-  const written = writtenRecords(plan, outputs, {
-    validation: "acme_validation_records",
-    type: "CNAME",
-    address:
-      typeof outputs.alb_ip === "string"
-        ? outputs.alb_ip
-        : target.compute === "compute-engine"
-          ? outputs.app_endpoint
-          : undefined,
-  });
-  const { left } = await removeManagedDns(deps, {
-    ...(options.backAt === undefined ? {} : { backAt: options.backAt }),
+  const { root, environment, app } = deps.paths;
+  const again = `opscrew destroy${await commandFlags(root, environment, app)}${options.deleteData === true ? " --delete-data" : ""}`;
+  // A run that gives the app another key would go on beside the destroy, and end with neither.
+  const keys =
+    storageKeyVariables(plan) === undefined
+      ? undefined
+      : await beforeChanges(deps, async () => {
+          const place = await keyPlace(deps, plan, await connect(), options.engine);
+          if (place !== undefined) await requireNoOtherRun(place, again);
+          return place;
+        });
+  const bucket = await bucketAtDestroy(deps, {
     plan,
-    provider: "Google Cloud",
-    ...written,
+    connect,
+    region: target.region,
+    engine: options.engine,
+    infraDir,
+    deleteData: options.deleteData === true,
+    end,
   });
-  return { planSummary, destroyed: true, recordsLeft: left === undefined ? [] : [left] };
+  let release = async (): Promise<void> => undefined;
+  try {
+    const planSummary = await options.engine.plan(bucket.dir, planFile, {
+      destroy: true,
+      env: bucket.env,
+    });
+    bucket.check(planSummary);
+    if (planSummary.changes.length === 0) {
+      return { planSummary, destroyed: false, recordsLeft: await bucket.alone() };
+    }
+    await requireNoCopies(deps, plan, () => gcpDatabase(deps, { ...options, plan }));
+    // The outputs that name the domain's records, read before the destroy removes them.
+    const outputs = await outputsBeforeDestroy(deps, options.engine, plan);
+    const reservedAs = await reservedByUser(infraDir);
+    const stays =
+      reservedAs === undefined
+        ? ""
+        : `Your reserved address ${reservedAs} stays, and Google Cloud charges for it while no server uses it: delete it there if you don't need it.`;
+
+    const decision = await deps.approvals.request({
+      kind: "iac-apply",
+      title: `Destroy GCP deployment ${plan.app.name} in ${target.region}`,
+      details: `Destroys ${planSummary.counts.delete} GCP resource(s) permanently.${stays === "" ? "" : ` ${stays}`}${bucket.text} Type "${plan.app.name}" to confirm.`,
+      planHash: planSummary.planHash,
+      allowDestroy: true,
+      confirmPhrase: plan.app.name,
+    });
+    if (!decision.approved) {
+      throw new OpsCrewError(
+        "DESTROY_NOT_APPROVED",
+        `GCP destroy was not approved (${decision.reason ?? "declined"}). Nothing was deleted.`,
+      );
+    }
+    await deps.approvals.assertApprovedPlan(planSummary.planHash, { allowDestroy: true });
+    await bucket.approve();
+    release = await beforeChanges(deps, () => holdFileKeys(keys, again));
+    await bucket.letGo();
+    await forgetDatabaseLogin(deps, plan);
+
+    const applyResult = await options.engine.apply(
+      infraDir,
+      planFile,
+      {
+        approvedPlanHash: planSummary.planHash,
+        allowDestroy: true,
+      },
+      { env: deps.env },
+    );
+    await requireManagedApplySucceeded(deps, {
+      provider: "Google Cloud",
+      auditPrefix: "gcp",
+      operation: "destroy",
+      appName: plan.app.name,
+      planHash: planSummary.planHash,
+      result: applyResult,
+    });
+
+    deps.reporter.success(`Destroyed GCP deployment ${plan.app.name} in ${target.region}.`);
+    if (stays !== "") deps.reporter.info(stays);
+    // Only now that the resources are gone: the records OpsCrew wrote for them.
+    // As `runGcpProvision` wrote them: the DNS authorization CNAME, and the record to the global
+    // load balancer's IP (`alb_ip`), else a Compute Engine server's (`app_endpoint`).
+    const written = writtenRecords(plan, outputs, {
+      validation: "acme_validation_records",
+      type: "CNAME",
+      address:
+        typeof outputs.alb_ip === "string"
+          ? outputs.alb_ip
+          : target.compute === "compute-engine"
+            ? outputs.app_endpoint
+            : undefined,
+    });
+    const { left } = await removeManagedDns(deps, {
+      ...(options.backAt === undefined ? {} : { backAt: options.backAt }),
+      plan,
+      provider: "Google Cloud",
+      ...written,
+    });
+    return {
+      planSummary,
+      destroyed: true,
+      recordsLeft: [...(left === undefined ? [] : [left]), ...(await bucket.finish())],
+    };
+  } finally {
+    await release();
+    await bucket.close();
+  }
 }
 
 export async function planGcpRetarget(

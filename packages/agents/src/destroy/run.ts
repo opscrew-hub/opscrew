@@ -698,7 +698,11 @@ async function destroyAtCloud(
   );
   deps.reporter.info(`Using ${engineLabel(chosen.info.name)} ${chosen.info.version}.`);
   await requireOwnPlace(deps, plan, { command: "destroy", engine: chosen });
-  const input = { plan, engine: placedEngine(deps, plan, chosen) };
+  const input = {
+    plan,
+    engine: placedEngine(deps, plan, chosen),
+    deleteData: options.deleteData === true,
+  };
   const { provider } = plan.target;
   const { destroyed, planSummary, recordsLeft } =
     provider === "aws"

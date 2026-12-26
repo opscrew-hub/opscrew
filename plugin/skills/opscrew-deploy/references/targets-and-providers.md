@@ -53,7 +53,14 @@ SSH port, user, key, whether the internet reaches the server and how the site is
   those that fit the provider the user picks. Garage keeps the files on the app's server; on a cloud
   server it is offered only as the user's choice, so say that the files then live only on that
   server. Never replace the app's storage unasked: without an answer OpsCrew keeps it and plans no
-  bucket. An answer never moves a bucket the plan already has; moving it is a change of
+  bucket. On AWS and Google Cloud there is no `objectStorage` to choose: `false` makes a private
+  bucket there, which the app signs in to without keys (an S3 client on Google Cloud gets a key that
+  OpsCrew makes for that bucket alone), and a new app that names no storage of its own gets one without an
+  answer too. Before a deployed app gets `false`, tell the user that it looks for its files in that
+  new, empty bucket, and that new copies of the version that runs may do so right after
+  `opscrew provision`: they provision when nobody uploads files, copy the files as soon as the bucket
+  is there (before the provision, if it is there already), then deploy, and after the deploy copy once more what is
+  missing in the bucket, without overwriting what is there. An answer never moves a bucket the plan already has; moving it is a change of
   `storage.objectStorage.provider` in `opscrew/plan.yaml`, and the user moves the files.
 
 ### Existing Portainer (`portainer`)

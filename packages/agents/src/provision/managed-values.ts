@@ -24,6 +24,7 @@ import {
   readTextIfExists,
   upperFirst,
 } from "@opscrew/core";
+import { isStorageKeyName } from "@opscrew/detect";
 import { isBuildValue, serviceUrlKind } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
@@ -44,6 +45,14 @@ import {
   splitSettingOf,
 } from "../shared/app-env";
 import { changeGenerated, GeneratedValuesSchema, generatedValuesFile } from "../shared/app-secrets";
+import {
+  bucketSignIn,
+  connectedBucket,
+  isGoogleKeyVariable,
+  isSharedGoogleKey,
+  MANAGED_BUCKET,
+  storageKeyVariables,
+} from "../shared/cloud-bucket";
 import { makesDatabase, replacesDatabase } from "../shared/cloud-data";
 import { readValidJson } from "../shared/files";
 import { writeManagedSecrets } from "../shared/managed-cloud";
@@ -79,7 +88,7 @@ interface ManagedChanges {
   waiting: string[];
   /** The database user whose password OpsCrew sets first, or `true` before its name is known. */
   password?: { user: string; instance: string; password: string } | true;
-  /** The addresses of the cloud's database and cache that change with a host's next deploy. */
+  /** The addresses of the cloud's database, cache and bucket that change with a host's next deploy. */
   deployed?: string[];
 }
 
@@ -481,8 +490,14 @@ export async function gatherManagedValues(
   const managed = managedAppServices(plugin, plan.target);
   const variables = storeVariables(plan);
   const { leaves } = input;
+  // The bucket's key: `gcp/file-key.ts` makes and writes it, and this computer never keeps it.
+  const key = storageKeyVariables(plan);
+  const keyNames = new Set([...(key?.ids ?? []), ...(key?.secrets ?? [])]);
+  // The key of a bucket that the app no longer signs in to isn't one of the app's own values.
+  const former = (name: string) =>
+    key === undefined && input.outputs?.files_key_account !== undefined && isStorageKeyName(name);
   // What a new store has from before isn't what the app has now.
-  const stored =
+  const inStore =
     leaves === undefined
       ? await connector.storedSecrets?.({
           region,
@@ -491,6 +506,7 @@ export async function gatherManagedValues(
           names: variables.map(({ name }) => name),
         })
       : [];
+  const stored = inStore?.filter((name) => !former(name));
   const record = await readAppValues(deps);
   const carried = new Map(
     (leaves?.values ?? [])
@@ -663,6 +679,7 @@ export async function gatherManagedValues(
   const gives = (name: string) => {
     const value = assembled.values.app[name];
     if (value === undefined || stored?.includes(name) === true || said.has(name)) return false;
+    if (keyNames.has(name)) return true;
     return moving.has(name)
       ? moving.get(name) !== value
       : plan.app.env.some((variable) => variable.name === name && variable.source !== "user");
@@ -766,7 +783,8 @@ export async function gatherManagedValues(
   const settings = managedAppEnv(plan);
   const planned = new Set(plan.app.env.map(({ name }) => name));
   const values = Object.entries(assembled.values.app).filter(
-    ([name]) => name !== "PORT" && planned.has(name) && !Object.hasOwn(settings, name),
+    ([name]) =>
+      name !== "PORT" && !keyNames.has(name) && planned.has(name) && !Object.hasOwn(settings, name),
   );
   const rules = { managed: connected, ...(facts === undefined ? {} : { facts }) };
   const placed = async (
@@ -810,6 +828,7 @@ export async function gatherManagedValues(
     ...[...values, ...moved].map(([name]) => name).filter((name) => !unset.has(name)),
     ...held,
     ...missing,
+    ...keyNames,
   ].sort((a, b) => (order.get(a) ?? order.size) - (order.get(b) ?? order.size));
 
   const build = Object.entries(assembled.values.build);
@@ -838,6 +857,7 @@ export async function gatherManagedValues(
       connected[service] === undefined ? [] : variablesOf[service],
     ),
   );
+  for (const [name, value] of values) if (value === MANAGED_BUCKET) connects.add(name);
   const password = assembled.values.services[MANAGED_DATABASE]?.password;
   let renewed = false;
   return {
@@ -1163,6 +1183,91 @@ function needlessNames(
       .map(({ name }) => name)
       .filter((name) => !reads.has(name) && !input.has(name)),
   );
+}
+
+/**
+ * The keys in `connector`'s store that an app connected to its bucket no longer gets and that may be
+ * for another of Google's services, such as Sheets: the app's code still reads them. They stay there,
+ * since OpsCrew can't read them, or tell what they are for.
+ */
+export async function sharedKeysLeft(
+  deps: Pick<PhaseDeps, "paths">,
+  plan: DeployPlan,
+  connector: Pick<ManagedCloudConnector, "storedSecrets">,
+  region: string,
+): Promise<string[]> {
+  if (bucketSignIn(plan) !== "google") return [];
+  const gets = new Set(plan.app.env.map(({ name }) => name));
+  const names = ((await readFacts(deps))?.envVars ?? [])
+    .map(({ name }) => name)
+    .filter((name) => isSharedGoogleKey(name) && !gets.has(name));
+  if (names.length === 0) return [];
+  const { app } = plan;
+  const { environment } = deps.paths;
+  const stored = await connector.storedSecrets?.({ region, appName: app.name, environment, names });
+  return names.filter((name) => stored?.includes(name) === true);
+}
+
+/**
+ * What to do with the keys of the app's former storage that `connector`'s store has, while the app is
+ * connected to OpsCrew's bucket. A `kept` store goes on having them, or the `shared` ones of
+ * {@link sharedKeysLeft}; otherwise the apply takes them out, or writes the bucket's own key in their
+ * place.
+ */
+export async function leftStorageKeys(
+  deps: Pick<PhaseDeps, "paths">,
+  input: {
+    plan: DeployPlan;
+    connector: Pick<ManagedCloudConnector, "storedSecrets">;
+    region: string;
+    store: string;
+    outputs: Readonly<Record<string, unknown>>;
+    kept: true | "shared";
+  },
+): Promise<string | undefined> {
+  const { plan, connector, region, store, outputs, kept } = input;
+  if (connectedBucket(plan) === undefined) return undefined;
+  const gets = new Set(plan.app.env.map(({ name }) => name));
+  // Until the bucket has a key, what is under the names of its halves is the user's.
+  const halves = outputs.files_key_account === undefined ? storageKeyVariables(plan) : undefined;
+  const names = [
+    ...((await readFacts(deps))?.envVars ?? [])
+      .map(({ name }) => name)
+      .filter((name) => (isStorageKeyName(name) || isGoogleKeyVariable(name)) && !gets.has(name)),
+    ...(halves?.ids ?? []),
+    ...(halves?.secrets ?? []),
+  ];
+  if (names.length === 0) return undefined;
+  const left = await connector.storedSecrets?.({
+    region,
+    appName: plan.app.name,
+    environment: deps.paths.environment,
+    names,
+  });
+  if (left === undefined || left.length === 0) return undefined;
+  const words = (list: readonly string[]) => (list.length === 1 ? ["is", "it"] : ["are", "them"]);
+  const then = "Once the app runs with its bucket and you copied its files,";
+  const revoke = "revoke the old key where you made it, if nothing else uses it.";
+  if (kept === true) {
+    const [is, it] = words(left);
+    return `${listText(left)} ${is} still in ${store}, from when the app used storage of its own, and the app no longer gets ${it}. ${then} delete ${it} there and ${revoke}`;
+  }
+  const shared = left.filter(isSharedGoogleKey);
+  const others = left.filter((name) => !isSharedGoogleKey(name));
+  const [is, it] = words(others);
+  const [, them] = words(shared);
+  return [
+    ...(others.length === 0
+      ? []
+      : [
+          `${listText(others)} in ${store} ${is} from when the app used storage of its own, and the app no longer gets ${it} after this apply. ${then} ${revoke}`,
+        ]),
+    ...(shared.length === 0
+      ? []
+      : [
+          `${listText(shared)} ${shared.length === 1 ? "stays" : "stay"} in ${store}, but the app no longer gets ${them} after this apply: OpsCrew can't tell whether the key there is for the app's former storage or for another service of Google's, such as Sheets. If the app needs it, make the code read it from a variable of another name and give OpsCrew its value. Once nothing uses it any more, delete ${them} there and revoke the key where you made it.`,
+        ]),
+  ].join(" ");
 }
 
 /** What went with a service that is no longer in the state; nothing when the store has it all. */

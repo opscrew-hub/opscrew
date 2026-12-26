@@ -46,7 +46,7 @@ interface Asked {
   readonly conflictEnds?: true;
 }
 
-const encode = (text: string) =>
+export const encode = (text: string) =>
   encodeURIComponent(text).replace(
     /[!'()*]/g,
     (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`,
@@ -100,7 +100,12 @@ export function bucketCalls(tools: Tools, bucket: string) {
         const answer = { ...(await tools.send({ method, path, headers, body })), again: tries > 1 };
         const code = errorCode(answer);
         // S3 can find out that a copy fails after it said 200.
-        const late = answer.status === 200 && code !== undefined && method !== "GET";
+        const late =
+          answer.status === 200 &&
+          code !== undefined &&
+          method !== "GET" &&
+          // What it says of single files, in a list of them, is the caller's to read.
+          !/<DeleteResult[\s>]/.test(answer.text);
         if (late && code === "PreconditionFailed") return { ...answer, status: 412 };
         const busy =
           late ||
@@ -138,6 +143,27 @@ export function bucketCalls(tools: Tools, bucket: string) {
     return answer;
   }
   return { ask, refused, must };
+}
+
+/** Every upload in parts that nobody finished: S3 keeps and bills its parts, and lists no version. */
+export async function* unfinishedUploads({
+  must,
+}: Pick<ReturnType<typeof bucketCalls>, "must">): AsyncGenerator<{ name: string; id: string }> {
+  let from: Record<string, string> = {};
+  for (;;) {
+    const { text } = await must(
+      "S3 didn't list the unfinished uploads",
+      "s3:ListBucketMultipartUploads",
+      { method: "GET", query: { uploads: "", "encoding-type": "url", ...from } },
+    );
+    for (const [, one = ""] of text.matchAll(/<Upload>([\s\S]*?)<\/Upload>/g)) {
+      yield { name: decode(tag(one, "Key") ?? ""), id: tag(one, "UploadId") ?? "" };
+    }
+    const key = tag(text, "NextKeyMarker");
+    const id = tag(text, "NextUploadIdMarker");
+    if (tag(text, "IsTruncated") !== "true" || key === undefined || id === undefined) return;
+    from = { "key-marker": decode(key), "upload-id-marker": id };
+  }
 }
 
 /** The connector's `fileRules`. */
@@ -325,6 +351,12 @@ export function awsFileStore(tools: Tools, files: unknown): ManagedCloudFileStor
   }
 
   return {
+    async unfinished() {
+      let count = 0;
+      for await (const _ of unfinishedUploads({ must })) count += 1;
+      return count;
+    },
+
     async time() {
       const { headers } = await must("S3 didn't answer", "s3:ListBucketVersions", {
         method: "GET",

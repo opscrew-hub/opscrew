@@ -17,6 +17,7 @@ import {
   MANAGED_CLOUDS,
   type ManagedCloudProjectOptions,
   managedCloudProject,
+  provisionWithValues,
 } from "../testing/managed-cloud";
 import { releaseTaskText } from "./release-task";
 
@@ -315,6 +316,55 @@ const inContainer = (given: readonly string[]) => given.slice(given.indexOf("ops
 /** The names of its secrets and the words that end its output come before the command. */
 const OWN = 2;
 const RUNS = ["docker-entrypoint.sh", "npx", "prisma", "migrate", "deploy"];
+
+it.skipIf(python === undefined)(
+  "the release command on AWS signs in to the app's bucket as the app does",
+  async () => {
+    const variable = { name: "S3_BUCKET", files: ["src/files.ts"], clientExposed: false };
+    const facts: ManagedCloudProjectOptions["facts"] = {
+      build: { releaseCommand: COMMAND },
+      services: [{ kind: "s3", evidence: ["dependency:@aws-sdk/client-s3"] }],
+      objectStorage: {
+        client: "@aws-sdk/client-s3",
+        presignedUploads: false,
+        variables: ["S3_BUCKET"],
+      },
+      envVars: [{ ...variable, secretLikely: false }],
+    };
+    const task = async (steps: Step[]) => {
+      const step = steps.find(({ name }) => name === NAME);
+      const [given = []] = words(
+        await ranStep("aws", step as Step, {}),
+        "ecs",
+        "register-task-definition",
+      );
+      return JSON.parse(given[given.indexOf("--cli-input-json") + 1] ?? "");
+    };
+    const { plan } = await managedCloudProject("aws", { facts, deployed: false });
+    const outputs = {
+      app_endpoint: "https://shop.example",
+      files: { bucket: "opscrew-files-shop", since: "2026-12-25T00:00:00Z" },
+    };
+    const made = await managedCloudProject("aws", {
+      facts,
+      outputs,
+      deployed: false,
+      edit: () => plan,
+    });
+    await provisionWithValues("aws", made.deps, { plan, engine: made.engine });
+    const text = await readFile(join(made.deps.paths.root, plan.cicd.workflowPath), "utf8");
+    const its = await task(
+      (parse(text) as { jobs: { deploy: { steps: Step[] } } }).jobs.deploy.steps,
+    );
+    const [container] = its.containerDefinitions;
+    const { secrets = [], environment = [] } = container;
+    const names = [...secrets, ...environment].map(({ name }: { name: string }) => name);
+    expect(names).toEqual(expect.arrayContaining(["S3_BUCKET", "AWS_REGION"]));
+    expect(its.taskRoleArn).toBe("arn:aws:iam::1:role/opscrew-shop-api-prod-ecs-app");
+    // Without a bucket there is no such role.
+    expect(await task((await app("aws")).steps)).not.toHaveProperty("taskRoleArn");
+  },
+);
 
 describe.each(MANAGED_CLOUDS)("the release command on %s", (id) => {
   const skip = python === undefined;
