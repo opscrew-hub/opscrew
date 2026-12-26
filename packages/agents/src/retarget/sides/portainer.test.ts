@@ -47,8 +47,8 @@ const OFFSITE_KEY = {
 };
 
 interface HarnessOptions {
-  /** The wait for the stacks' deploys (default: no time passes). */
-  wait?: NonNullable<PortainerServices["wait"]>;
+  /** Portainer never finishes a stack's deploy, and the wait for one ends at once. */
+  slow?: boolean;
   /** The plan's off-server copy of its snapshots, its key in the environment. */
   offsite?: NonNullable<DeployPlan["snapshots"]>["offsite"];
   /** The side under test (default: the new one). */
@@ -171,12 +171,22 @@ async function harness(options: HarnessOptions = {}) {
       ...(init.body !== undefined ? { body: init.body } : {}),
     });
   };
+  const request: typeof portainer.request = async (init) => {
+    const answer = await portainer.request(init);
+    return options.slow === true && init.path.startsWith("/api/stacks")
+      ? { ...answer, body: answer.body.replaceAll('"Status":1', '"Status":3') }
+      : answer;
+  };
   const services: PortainerServices = {
     client: (endpoint, token, clientDeps) =>
-      portainerClient(endpoint, token, { ...clientDeps, request: portainer.request, stream }),
+      portainerClient(endpoint, token, { ...clientDeps, request, stream }),
     inspectCertificate: async () => CERT,
     randomUUID: () => "6f1c2d3e-4a5b-4c6d-8e7f-901a2b3c4d5e",
-    wait: options.wait ?? { now: () => 0, sleep: async () => undefined },
+    wait: {
+      now: () => 0,
+      sleep: async () => undefined,
+      ...(options.slow === true ? { timeoutMs: 0 } : {}),
+    },
   };
   const handler = new ScriptedApprovalHandler((item) => options.answer?.(item) ?? true);
   const inherited = { ...process.env };
@@ -346,10 +356,7 @@ describe("the Portainer side of a move", () => {
   });
 
   it("names the move's own command when the first deploy takes too long (#622)", async () => {
-    let now = 0;
-    const h = await harness({
-      wait: { timeoutMs: 0, now: () => now++, sleep: async () => undefined },
-    });
+    const h = await harness({ slow: true });
     const error = await h.side.deploy(h.session).catch((caught: unknown) => caught);
     expect(errorMessage(error)).toContain("is still deploying after");
     expect(JSON.stringify(error)).toContain("run opscrew retarget again");
