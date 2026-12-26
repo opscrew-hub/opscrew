@@ -19,6 +19,11 @@ store deploy secrets as **GitLab CI/CD variables** scoped to the app's environme
     the container registry);
   - `create_runner` scope as well when OpsCrew installs a runner on your server or runner machine,
     with a role that may manage the project's runners (Owner is always enough).
+- For `opscrew provision --plan-only`, which changes nothing, a smaller token is enough: the
+  `read_api` scope with the **Reporter** role. GitLab shows CI/CD variables only to Maintainers, so
+  the plan can't check whether the app's values are there. On the computer that set the app up it
+  goes on. On another one it stops when the app was applied before, and says how to bring the values
+  over.
 - For a self-managed GitLab, set `GITLAB_HOST=<your-host>`. OpsCrew uses `GITLAB_TOKEN` only for
   `gitlab.com` and that host. A `glab` login is used only for the host it was made for.
 

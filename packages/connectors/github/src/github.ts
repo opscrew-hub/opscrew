@@ -584,6 +584,7 @@ function missingPermission(what: string, json: unknown, needed: string): OpsCrew
     `GitHub refused to ${what} (${messageOf(json, "HTTP 403")}).`,
     {
       hint: `Give the token ${needed} on this repository (https://github.com/settings/personal-access-tokens), then run the command again.`,
+      forbidden: true,
     },
   );
 }
@@ -877,6 +878,7 @@ export class GitHubClient {
       if (response.status === 403 || response.status === 404) {
         throw new OpsCrewError("CREDENTIALS_INVALID", `GitHub refused to ${what} (${message}).`, {
           hint: `The token needs access to this repository with: ${GITHUB_TOKEN_PERMISSIONS.join(", ")}.`,
+          forbidden: response.status === 403,
         });
       }
       throw new OpsCrewError("PROVIDER_ERROR", `GitHub could not ${what}: ${message}.`);

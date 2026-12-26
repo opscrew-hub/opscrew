@@ -295,6 +295,7 @@ export class BitbucketClient implements GitPlatformClient {
     if (response.status === 401 || response.status === 403) {
       throw new OpsCrewError("CREDENTIALS_INVALID", `Bitbucket refused to ${what}: ${detail}.`, {
         hint: "Check BITBUCKET_TOKEN (use a Bitbucket Repository Access Token with Bearer auth) and its scopes.",
+        forbidden: response.status === 403,
       });
     }
     throw new OpsCrewError("PROVIDER_ERROR", `Bitbucket could not ${what}: ${detail}.`);

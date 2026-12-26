@@ -260,6 +260,7 @@ export class ForgejoGiteaClient implements GitPlatformClient {
         `${this.displayName} rejected the token (${response.status}): ${safeMsg}`,
         {
           hint: `Check ${this.flavor === "forgejo" ? "FORGEJO_TOKEN" : "GITEA_TOKEN"} permissions (repository write and package read/write) on ${this.host}.`,
+          forbidden: response.status === 403,
         },
       );
     }

@@ -36,13 +36,28 @@ export type ErrorCode = (typeof ERROR_CODES)[number];
 export class OpsCrewError extends Error implements UserFacingError {
   readonly code: ErrorCode;
   readonly hint?: string;
+  /**
+   * The service took the token, but it may not do this (HTTP 403), unlike a wrong or expired one
+   * (401), which has the same code `CREDENTIALS_INVALID`.
+   */
+  readonly forbidden?: true;
 
-  constructor(code: ErrorCode, message: string, options?: { hint?: string; cause?: unknown }) {
+  constructor(
+    code: ErrorCode,
+    message: string,
+    options?: { hint?: string; cause?: unknown; forbidden?: boolean },
+  ) {
     super(message, options?.cause === undefined ? undefined : { cause: options.cause });
     this.name = "OpsCrewError";
     this.code = code;
     if (options?.hint !== undefined) this.hint = options.hint;
+    if (options?.forbidden === true) this.forbidden = true;
   }
+}
+
+/** Whether a service refused a working token for want of a permission ({@link OpsCrewError.forbidden}). */
+export function isForbidden(error: unknown): error is OpsCrewError {
+  return error instanceof OpsCrewError && error.forbidden === true;
 }
 
 /**

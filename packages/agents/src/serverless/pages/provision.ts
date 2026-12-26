@@ -202,7 +202,11 @@ export async function provisionPages(
   deps.reporter.step("Checking your Cloudflare and GitHub access");
   const github = await setupGitHub(deps, input.git, services);
   if (options.secrets !== false) {
-    await requireSiteValues(deps, plan, github, { again: command, planOnly });
+    await requireSiteValues(deps, plan, github, {
+      again: command,
+      planOnly,
+      mayRefuse: planOnly,
+    });
   }
   // OpsCrew's agent runs on servers only: with its token, say why there is none here.
   reportServerAgent(deps, await serverAgentOf(deps, plan, github));

@@ -15,7 +15,7 @@
  */
 import { isAbsolute, join } from "node:path";
 import type { HostFacts } from "@opscrew/connector-ssh-host";
-import { exists, listText, OpsCrewError, readTextIfExists } from "@opscrew/core";
+import { exists, isForbidden, listText, OpsCrewError, readTextIfExists } from "@opscrew/core";
 import {
   DEPLOY_SECRETS,
   deploySecretName,
@@ -56,6 +56,18 @@ import { type GitPlatformSetup, platformEnvironmentName } from "./git-platform";
 import { deploySecretPlace, placeText, readSecretsRecord, type SecretPlace } from "./secrets";
 
 const NOTHING = "Nothing was changed.";
+
+/**
+ * Whether the app is set up; `unchecked` when the token may not look (the refusal's message): only
+ * for a plan (`mayRefuse`), which then counts an app that was applied before as set up.
+ */
+export type SetUp = boolean | { unchecked: string };
+
+/** What a stop says when nothing but an earlier apply says that the app is set up. */
+const uncheckedText = (unchecked: string | undefined) =>
+  unchecked === undefined
+    ? ""
+    : ` The token couldn't check that: ${unchecked.replace(/\.$/, "")}. The app was applied before, so this plan counts its values as there.`;
 
 const passwordOf = (service: string) => `the password of ${service}`;
 
@@ -247,10 +259,11 @@ async function confirmNew(
     planOnly?: boolean | undefined;
     copied?: false;
     fileInTerminal?: true;
+    unchecked?: string;
   },
 ): Promise<void> {
   const { again } = input;
-  const what = `The app is set up already, but this computer doesn't have the values OpsCrew generated for it (${listText(labels(values))}), so \`${again}\` would give it new ones and it could lose access to its own data.`;
+  const what = `The app is set up already, but this computer doesn't have the values OpsCrew generated for it (${listText(labels(values))}), so \`${again}\` would give it new ones and it could lose access to its own data.${uncheckedText(input.unchecked)}`;
   const restore = await restoreCommand(deps, plan);
   const hint = `${
     restore !== undefined
@@ -411,6 +424,7 @@ async function settle(
     planOnly?: boolean | undefined;
     copied?: false;
     fileInTerminal?: true;
+    unchecked?: string;
     /** None: the road says nothing of the values this computer has. */
     older?: OlderText;
   },
@@ -451,7 +465,7 @@ export async function requireKnownValues(
   input: {
     again: string;
     planOnly?: boolean | undefined;
-    there: () => Promise<boolean> | boolean;
+    there: () => Promise<SetUp> | SetUp;
     /** The Git host that has them. Without it only the lacking ones count: GitHub dates the rest. */
     host?: string;
     /** Values that need no look, by their names in messages: the command sets them itself. */
@@ -498,10 +512,13 @@ export async function requireKnownValues(
   ]
     .filter(({ group, name }) => written?.[group].includes(name) !== false)
     .filter(({ state }) => state === "lost" || (state === "older" && host !== undefined));
-  if (looked.length === 0 || !(await input.there())) return [];
+  if (looked.length === 0) return [];
+  const there = await input.there();
+  if (there === false) return [];
   return settle(deps, plan, looked, {
     again,
     planOnly,
+    ...(there === true ? {} : there),
     ...(host === undefined
       ? {}
       : {
@@ -653,14 +670,16 @@ async function confirmOlder(
     differ?: true;
     copied?: false;
     fileInTerminal?: true;
+    unchecked?: string;
   },
 ): Promise<void> {
   const { again, right, values, lost } = input;
   const none = labels(lost);
-  const what =
+  const missing =
     none.length === 0
-      ? input.what
-      : `${input.what} It has none of ${listText(none)}, so the app would get ${none.length === 1 ? "a new one" : "new ones"}.`;
+      ? ""
+      : ` It has none of ${listText(none)}, so the app would get ${none.length === 1 ? "a new one" : "new ones"}.`;
+  const what = `${input.what}${missing}${uncheckedText(input.unchecked)}`;
   const bring: Values =
     input.differ === true
       ? { app: [...lost.app, ...values.app], services: [...lost.services, ...values.services] }
@@ -708,7 +727,9 @@ async function confirmOlder(
 
 /**
  * Whether the app is set up: its settings are on its server (`facts`, when provision looked), or
- * GitHub or the other Git host holds them for an app that was applied.
+ * GitHub or the other Git host holds them for an app that was applied. With `mayRefuse`, for a run
+ * that only plans, a token that may not look there stops nothing here ({@link SetUp}); a wrong or
+ * expired one does.
  */
 export async function appSetUp(
   plan: DeployPlan,
@@ -716,8 +737,9 @@ export async function appSetUp(
     facts?: Pick<HostFacts, "runtimeFiles"> | undefined;
     github?: GitHubSetup | undefined;
     gitPlatform?: Pick<GitPlatformSetup, "client" | "remote"> | undefined;
+    mayRefuse?: boolean | undefined;
   },
-): Promise<boolean> {
+): Promise<SetUp> {
   const files = ["app.env", ...plan.services.map((service) => `${service.name}.env`)];
   if (
     look.facts?.runtimeFiles.some(
@@ -727,7 +749,19 @@ export async function appSetUp(
     return true;
   }
   if (!hasDeployment(plan)) return false;
-  const { github, gitPlatform } = look;
+  try {
+    return await gitHostHasValues(plan, look);
+  } catch (error) {
+    if (look.mayRefuse !== true || !isForbidden(error)) throw error;
+    return { unchecked: error.message };
+  }
+}
+
+/** Whether GitHub or the other Git host holds a secret with the app's values. */
+async function gitHostHasValues(
+  plan: DeployPlan,
+  { github, gitPlatform }: Pick<Parameters<typeof appSetUp>[1], "github" | "gitPlatform">,
+): Promise<boolean> {
   if (github !== undefined) {
     const { api, owner, repo } = github;
     for (const { place } of valueSecrets(plan)) {
@@ -798,7 +832,8 @@ function valueSecrets(plan: DeployPlan): { place: SecretPlace; app: string[]; se
  * ones. A secret without a kept date stops nothing on a computer that stored the app's values
  * before (with an earlier OpsCrew, or under the repository's earlier name), which says so; one that
  * never did stops as above, since what it has is left from somewhere, or it has none. Answers what
- * the user confirmed.
+ * the user confirmed. With `mayRefuse`, for a run that only plans, a token that may not read the
+ * dates leaves what {@link requireKnownValues} can say without them, and a warning.
  * @throws OpsCrewError `PHASE_PRECONDITION` or `APPROVAL_REFUSED`, naming secrets and variables,
  * never a value.
  */
@@ -814,7 +849,8 @@ export async function requireNewestValues(
     /** The secrets the command writes, when not all of them. */
     writes?: readonly SecretPlace[];
     /** Whether the app is set up, where more than the plan and GitHub's dates says so. */
-    there?: () => Promise<boolean>;
+    there?: () => Promise<SetUp>;
+    mayRefuse?: boolean | undefined;
   },
 ): Promise<readonly string[]> {
   const { again, planOnly, writes } = input;
@@ -836,13 +872,20 @@ export async function requireNewestValues(
     };
     if (labels(values).length === 0) continue;
     const kept = keptSecretDate(dates, github, place)?.updatedAt;
-    held.push({ place, values, now: await secretUpdatedAt(github, place), kept });
+    let now: string | undefined;
+    try {
+      now = await secretUpdatedAt(github, place);
+    } catch (error) {
+      if (input.mayRefuse !== true || !isForbidden(error)) throw error;
+      return undatedValues(deps, plan, error.message, input);
+    }
+    held.push({ place, values, now, kept });
   }
   const anyDated = held.some(({ now }) => now !== undefined);
   // Without the app, what GitHub has is left from this computer's own first run, which was cut.
   const there =
     ((known || hasDeployment(plan)) && anyDated) ||
-    (held.length > 0 && (await input.there?.()) === true);
+    (held.length > 0 && ((await input.there?.()) ?? false) !== false);
   const lookAt = ({ place, now, kept, values }: Dated): Looked[] => {
     const seen = (own: boolean, has: boolean): Seen => {
       if (now !== undefined && kept !== undefined && now !== kept) return "newer";
@@ -912,6 +955,34 @@ export async function requireNewestValues(
     const it = undated.length === 1 ? "it" : "them";
     deps.reporter.info(
       `OpsCrew can't tell whether another computer changed ${secretsText(undated)} in GitHub since this one stored ${it}: this one keeps no date of ${it} (an earlier OpsCrew stored ${it}, or the repository had another name). From the next time it stores ${it} on, it can.`,
+    );
+  }
+  return confirmed;
+}
+
+/**
+ * {@link requireNewestValues} for a plan whose token may not read GitHub's dates (`refusal`): stops
+ * for a value this computer lacks or never stored, and otherwise says what the plan can't tell.
+ */
+async function undatedValues(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  refusal: string,
+  input: Parameters<typeof requireNewestValues>[3],
+): Promise<readonly string[]> {
+  const { again, planOnly, sets, writes, there } = input;
+  const applied = hasDeployment(plan);
+  const confirmed = await requireKnownValues(deps, plan, {
+    again,
+    planOnly,
+    host: "GitHub",
+    ...(sets === undefined ? {} : { sets }),
+    ...(writes === undefined ? {} : { writes: writes.map(({ name }) => name) }),
+    there: async () => (await there?.()) || (applied ? { unchecked: refusal } : false),
+  });
+  if (applied) {
+    deps.reporter.warn(
+      `This plan can't tell whether another computer changed the app's values in GitHub since this one stored them: ${refusal.replace(/\.$/, "")}. \`${again}\` checks it before it changes anything, with a token that may read the secrets.`,
     );
   }
   return confirmed;

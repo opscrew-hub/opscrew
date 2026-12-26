@@ -228,6 +228,7 @@ export class GitLabClient implements GitPlatformClient {
     if (response.status === 401 || response.status === 403) {
       throw new OpsCrewError("CREDENTIALS_INVALID", `GitLab refused to ${what}: ${detail}.`, {
         hint: "Check GITLAB_TOKEN (needs api scope, or create_runner for self-hosted runners) and your project role (Maintainer or Owner).",
+        forbidden: response.status === 403,
       });
     }
     throw new OpsCrewError("PROVIDER_ERROR", `GitLab could not ${what}: ${detail}.`);

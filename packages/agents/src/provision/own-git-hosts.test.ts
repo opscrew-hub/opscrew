@@ -11,6 +11,7 @@ import { describe, expect, it } from "vitest";
 import { ED25519_FINGERPRINT, ownProject } from "../drift/__fixtures__/own-project";
 import { FakeGitPlatform, ownPlan } from "../testing";
 import { runProvision } from "./run";
+import type { ProvisionOptions } from "./types";
 
 const AZURE = {
   provider: "azure-pipelines",
@@ -19,13 +20,20 @@ const AZURE = {
   branch: "main",
 };
 
-/** The project, its `origin` at `origin` on Azure DevOps, and its provision. */
-async function azureProject(origin: string) {
-  const s = await ownProject({ plan: DeployPlanSchema.parse({ ...ownPlan(), cicd: AZURE }) });
+const GITLAB = { provider: "gitlab-ci", registry: "gitlab-registry", branch: "main" };
+
+const AZURE_ORIGIN = "https://acme@dev.azure.com/acme/Shop/_git/shop";
+
+/** The project, its `origin` at `origin` (on Azure DevOps, or where `cicd` says), and its provision. */
+async function azureProject(
+  origin: string,
+  { cicd = AZURE, deployed = false }: { cicd?: object; deployed?: boolean } = {},
+) {
+  const s = await ownProject({ plan: DeployPlanSchema.parse({ ...ownPlan({ deployed }), cicd }) });
   await s.git(s.root, "remote", "set-url", "origin", origin);
   await s.git(s.root, "remote", "set-url", "--push", "origin", s.bare);
   const platform = Object.assign(new FakeGitPlatform(), {
-    ensurePipeline: async () => undefined,
+    ...(cicd === AZURE ? { ensurePipeline: async () => undefined } : {}),
     restrictPipelineVariables: async () => undefined,
   });
   const services = { ...s.services, github: null, gitPlatform: platform.client };
@@ -34,9 +42,17 @@ async function azureProject(origin: string) {
     OPSCREW_REGISTRY_USER: "acmeshop",
     OPSCREW_REGISTRY_TOKEN: fakeSecret("generic-password", "registry"),
   };
-  const provision = () =>
-    runProvision({ ...s.deps, env }, { services, hostKey: ED25519_FINGERPRINT });
-  return { ...s, provision };
+  const provision = (options: ProvisionOptions = {}) =>
+    runProvision({ ...s.deps, env }, { services, hostKey: ED25519_FINGERPRINT, ...options });
+  /** From here on the token may not look at the secrets, or is a wrong one. */
+  const refuse = (forbidden: boolean) =>
+    Object.assign(platform, {
+      secretExists: async () => {
+        const message = "The host refused to check the secret: 403 Forbidden.";
+        throw new OpsCrewError("CREDENTIALS_INVALID", message, { forbidden });
+      },
+    });
+  return { ...s, provision, refuse };
 }
 
 describe.skipIf(!findExecutable("git"))("provision on an own server from Azure DevOps", () => {
@@ -55,6 +71,38 @@ describe.skipIf(!findExecutable("git"))("provision on an own server from Azure D
     // The pipeline reads its own repository: no name with a space in it, escaped or not.
     const pipeline = await readFile(join(s.root, ".azure-pipelines/opscrew-deploy.yml"), "utf8");
     expect(pipeline).not.toMatch(/My(?: |%20)(?:Project|Repo)/);
+  });
+
+  it.each([
+    ["Azure DevOps", AZURE_ORIGIN, AZURE],
+    ["GitLab", "git@gitlab.com:acme/shop.git", GITLAB],
+  ])("plans with a token that may not see the secrets of %s (#644)", async (_, origin, cicd) => {
+    // Another computer set the app up: the plan stops for its values, not for the token.
+    const other = await azureProject(origin, { cicd, deployed: true });
+    other.refuse(true);
+    await expect(other.provision({ planOnly: true })).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringMatching(
+        /doesn't have the values OpsCrew generated.*The token couldn't check that: The host refused/,
+      ),
+    });
+    await expect(other.provision()).rejects.toMatchObject({ code: "CREDENTIALS_INVALID" });
+    other.refuse(false);
+    await expect(other.provision({ planOnly: true })).rejects.toMatchObject({
+      code: "CREDENTIALS_INVALID",
+    });
+    expect(other.host.applies).toEqual([]);
+
+    // This one did: the plan goes on.
+    const own = await azureProject(origin, { cicd });
+    await own.provision();
+    own.refuse(true);
+    const applied = own.host.applies.length;
+    await own.provision({ planOnly: true });
+    expect(own.host.applies).toHaveLength(applied);
+    expect(own.deps.reporter.text().includes("is OpsCrew's own: The host refused")).toBe(
+      cicd === AZURE,
+    );
   });
 
   it("refuses a name with another character before any change, and never repeats origin", async () => {

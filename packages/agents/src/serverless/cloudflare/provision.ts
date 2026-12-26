@@ -121,6 +121,7 @@ export async function provisionCloudflareWorkers(
     await requireSiteValues(deps, input.plan, github, {
       again: command,
       planOnly: options.planOnly,
+      mayRefuse: options.planOnly,
     });
   }
   // OpsCrew's agent runs on servers only: with its token, say why there is none here.

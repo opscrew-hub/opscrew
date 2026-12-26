@@ -5,6 +5,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { valueFingerprint } from "@opscrew/connector-portainer";
 import { OpsCrewError } from "@opscrew/core";
+import { GIT_PLATFORMS } from "@opscrew/git-platforms";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import type { PhaseDeps } from "../context";
@@ -22,7 +23,13 @@ import {
 } from "../testing";
 import { appValuesFile } from "../values/record";
 import type { GitHubSetup } from "./credentials";
-import { requireKnownValues, requireNewestValues, type Seen, valueState } from "./known-values";
+import {
+  appSetUp,
+  requireKnownValues,
+  requireNewestValues,
+  type Seen,
+  valueState,
+} from "./known-values";
 import { valuesOfRunningStack } from "./own-swarm";
 import { requireStackValues } from "./portainer-flow";
 
@@ -325,6 +332,110 @@ describe("a value that only some of what this computer has covers (#580)", () =>
       const work = road.look(deps, road.plan);
       if (silent) expect(await work).toEqual([]);
       else await expect(work).rejects.toThrow("may be older ones");
+    }
+  });
+});
+
+describe("a token that may not look at the Git host's secrets (#644)", () => {
+  const own = roads(false)["a server, GitHub"] as Road;
+
+  /** The road of `platform`, whose API answers every request with `status`. */
+  function refusing(
+    platform: (typeof GIT_PLATFORMS)[number],
+    status: number,
+    plans: boolean,
+  ): Road {
+    const owner = platform.id === "azure-devops" ? "acme/Shop" : "acme";
+    const host = platform.defaultHost;
+    const remote = { host, owner, repo: "shop", fullPath: `${owner}/shop` };
+    const { client } = platform.createConnector({
+      token: "the-token",
+      host,
+      remote,
+      fetch: async () => new Response(JSON.stringify({ message: "no" }), { status }),
+    });
+    if (client === undefined) throw new Error(`${platform.id} has no client`);
+    const plan = {
+      ...own.plan,
+      cicd: { ...own.plan.cicd, provider: platform.cicdProvider },
+    } as DeployPlan;
+    const input = { again, ...(plans ? { planOnly: true, mayRefuse: true } : {}) };
+    return {
+      plan,
+      secrets: SERVER,
+      look: (deps) => {
+        if (platform.id === "github") {
+          const github = {
+            api: (client as unknown as { raw: GitHubSetup["api"] }).raw,
+            owner,
+            repo: "shop",
+          } as GitHubSetup;
+          const there = () => appSetUp(plan, { github, mayRefuse: input.mayRefuse });
+          return requireNewestValues(deps, plan, github, { ...input, there });
+        }
+        return requireKnownValues(deps, plan, {
+          ...input,
+          host: platform.displayName,
+          there: () =>
+            appSetUp(plan, { gitPlatform: { client, remote }, mayRefuse: input.mayRefuse }),
+        });
+      },
+    };
+  }
+
+  const platforms = GIT_PLATFORMS.map((platform) => [platform.id, platform] as const);
+
+  it.each(platforms)("%s: a plan counts the values as there, and says why", async (_, platform) => {
+    const road = refusing(platform, 403, true);
+    const lost = await run(road, "none", "none", true);
+    expect(lost.outcome).toBe("stopped");
+    expect(lost.message).toContain(SAYS.lost);
+    expect(lost.message).toContain("The token couldn't check that:");
+    expect(lost.message).not.toContain("..");
+    // Values here that this computer never stored may be older ones.
+    const older = await run(road, "generated_values.json", "none", true);
+    expect(older.outcome).toBe("stopped");
+    expect(older.message).toContain(SAYS.older);
+    expect(older.message).toContain("The token couldn't check that:");
+  });
+
+  it.each(platforms)("%s: a plan with every value known goes on", async (id, platform) => {
+    const road = refusing(platform, 403, true);
+    const { outcome, said } = await run(road, "generated_values.json", "this app's", false);
+    expect(outcome).toBe("silent");
+    // GitHub's dates would have told more.
+    expect(said.includes("This plan can't tell whether another computer changed")).toBe(
+      id === "github",
+    );
+  });
+
+  it.each(platforms)("%s: an app that was never applied is new", async (_, platform) => {
+    const road = refusing(platform, 403, true);
+    const deps = await createTestPhaseDeps({ interactive: false });
+    const { deployment: _applied, ...plan } = road.plan;
+    if (platform.id === "github") {
+      const github = {
+        api: { actionsSecretUpdatedAt: () => Promise.reject(forbidden) },
+      } as unknown as GitHubSetup;
+      const input = { again, planOnly: true, mayRefuse: true };
+      expect(await requireNewestValues(deps, plan as DeployPlan, github, input)).toEqual([]);
+      expect(deps.reporter.text()).not.toContain("can't tell");
+    }
+    expect(await appSetUp(plan as DeployPlan, { mayRefuse: true })).toBe(false);
+  });
+  const forbidden = new OpsCrewError("CREDENTIALS_INVALID", "GitHub refused.", { forbidden: true });
+
+  it.each(platforms)("%s: a 401, or a run that changes something, stops", async (_, platform) => {
+    for (const [status, plans] of [
+      [401, true],
+      [401, false],
+      [403, false],
+    ] as const) {
+      const road = refusing(platform, status, plans);
+      const deps = await createTestPhaseDeps({ interactive: false });
+      const error = await road.look(deps, road.plan).catch((e: unknown) => e);
+      expect(error, `${status}`).toMatchObject({ code: "CREDENTIALS_INVALID" });
+      expect((error as OpsCrewError).forbidden === true).toBe(status === 403);
     }
   });
 });

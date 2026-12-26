@@ -1163,14 +1163,14 @@ async function provisionFlow(
   }
   // The user's registry login (Azure Pipelines needs it, Forgejo and Gitea may take a token), read
   // before any change; `--plan-only`, which changes nothing, only warns when it is missing.
-  const registryLogin = registryLoginSecrets(deps, plan, {
-    planOnly: options.planOnly === true && (options.approveHashes ?? []).length === 0,
-  });
+  const changesNothing = options.planOnly === true && (options.approveHashes ?? []).length === 0;
+  const registryLogin = registryLoginSecrets(deps, plan, { planOnly: changesNothing });
   const gitPlatform =
     plan.cicd.provider === "github-actions"
       ? undefined
       : await setupGitPlatform(deps, plan, {
           ...(services.gitPlatform !== undefined ? { client: services.gitPlatform } : {}),
+          mayRefuse: changesNothing,
         });
   const github: GitHubSetup | undefined =
     gitPlatform === undefined ? await setupGitHub(deps, git, services) : undefined;
@@ -1194,7 +1194,9 @@ async function provisionFlow(
     const look = {
       again: rerun,
       planOnly: options.planOnly,
-      there: () => appSetUp(plan, { facts: early?.facts, github, gitPlatform }),
+      mayRefuse: changesNothing,
+      there: () =>
+        appSetUp(plan, { facts: early?.facts, github, gitPlatform, mayRefuse: changesNothing }),
     };
     if (github !== undefined) await requireNewestValues(deps, plan, github, look);
     else {

@@ -1278,7 +1278,12 @@ export async function provisionPortainer(
   });
   if (options.secrets !== false) {
     const { planOnly } = options;
-    await requireNewestValues(deps, plan, github, { again: command, planOnly, sets });
+    await requireNewestValues(deps, plan, github, {
+      again: command,
+      planOnly,
+      sets,
+      mayRefuse: planOnly,
+    });
   }
   // On a Swarm, the node the app's data stays on, before anything changes.
   const swarm = await portainerSwarm(deps, {

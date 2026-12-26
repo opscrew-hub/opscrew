@@ -452,6 +452,7 @@ export class AzureDevOpsClient implements GitPlatformClient {
         `Azure DevOps refused to ${op.what}: ${detail}.`,
         {
           hint: `Give AZURE_DEVOPS_TOKEN the ${op.scope ?? AZURE_DEVOPS_TOKEN_SCOPES.join(", ")} scope (a new organisation-scoped token with a short lifetime), and check that your account may do this in the project, then run the command again.`,
+          forbidden: true,
         },
       );
     }
