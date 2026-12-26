@@ -170,7 +170,8 @@ function nativeAgentCommands(plan: DeployPlan, on: (command: string) => string) 
  * rules. `take`, before the job starts its other tools, moves the values out of the variables
  * ({@link gameAgentVariables}) into shell variables that no program inherits; `deliver` then
  * checks them and gives them to the server on standard input. `read` prints a variable's value, or
- * the content of the file it names (GitLab's File type), whose line end is left out. None for a
+ * the content of the file it names (GitLab's File type), whose line end is left out; a line end
+ * inside a value is refused. None for a
  * plan without a native game's agent.
  */
 export function nativeGameAgentLines(
@@ -191,7 +192,7 @@ export function nativeGameAgentLines(
         };
   const single = plan.cicd.provider === "bitbucket-pipelines";
   // Spaced: `$((` would start an arithmetic expansion.
-  const value = (name: string) => `$( (${read(name)}) | tr -d '\\r\\n')`;
+  const value = (name: string) => `$( (${read(name)}) | tr -d '\\r')`;
   const take = [
     "set +x",
     // A variable a run brought in under these names would stay exported.
@@ -212,7 +213,8 @@ export function nativeGameAgentLines(
   const store = `'${GAME_AGENT_URL_VARIABLE}=%s\\n${GAME_AGENT_TOKEN_SECRET}=%s\\n`;
   const connection = `  printf ${store}' "$_agent_url" "$_agent_token" | ${install}`;
   const deliver = [
-    `agent_has() { printf '%s\\n' "$1" | LC_ALL=C grep -Eq "$2"; }`,
+    // One line only: grep would look at each line of a longer value by itself.
+    `agent_has() { [ "$(printf '%s\\n' "$1" | wc -l)" -eq 1 ] && printf '%s\\n' "$1" | LC_ALL=C grep -Eq "$2"; }`,
     'if [ -z "$_agent_token" ]; then',
     `  ${clear}`,
     say(

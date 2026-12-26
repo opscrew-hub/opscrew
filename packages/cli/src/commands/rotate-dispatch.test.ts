@@ -80,9 +80,11 @@ class RunsPass extends FakeGitHub {
 }
 
 /** A git project for `plan` with the database's password and the session secret kept here. */
-async function setup(plan: DeployPlan) {
+async function setup(plan: DeployPlan, origin?: string) {
   const p = await deployProject(plan);
   project = p;
+  // Before anything is kept here: a project's folder follows its repository.
+  if (origin !== undefined) await git(p.env, p.root, "remote", "set-url", "origin", origin);
   p.env.OPSCREW_SOPS_BIN = FAKE_SOPS;
   const paths = resolveProjectPaths(p.root, { env: p.env });
   await mkdir(paths.projectHomeDir, { recursive: true });
@@ -265,8 +267,7 @@ describe.skipIf(GIT === undefined)("opscrew rotate's dispatch", () => {
         },
       },
     });
-    const { p, paths } = await setup(plan);
-    await git(p.env, p.root, "remote", "set-url", "origin", "https://gitlab.com/acme/shop.git");
+    const { p, paths } = await setup(plan, "https://gitlab.com/acme/shop.git");
     const file = path.join(paths.projectHomeDir, "generated_values.json");
     const password = fakeSecret("generic-password", "cli-dispatch-rcon-gitlab");
     await writeFile(file, `${JSON.stringify({ env: { RCON_PASSWORD: password } })}\n`);

@@ -112,7 +112,12 @@ const gameToken = () => `opscrew_game_agent_${randomBytes(36).toString("base64ur
 const password = () => randomBytes(16).toString("hex");
 const url = "wss://dashboard.example.com/game-agent";
 /** The two values as `provider` stores them, under the environment's `prefix`. */
-const connection = (provider: Provider, address: string, token: string, prefix = "OPSCREW_") =>
+const connection = (
+  provider: Provider,
+  address: string,
+  token: string,
+  prefix = "OPSCREW_",
+): Record<string, string> =>
   provider === "bitbucket-pipelines"
     ? { [CONNECTION_NAME.replace("OPSCREW_", prefix)]: `${address} ${token}` }
     : { [URL_NAME]: address, [TOKEN_NAME.replace("OPSCREW_", prefix)]: token };
@@ -328,7 +333,13 @@ describe.each(PIPELINES)("a bare-metal game's agent from %s (#637)", (provider) 
       expect(done.file).toBe(`${URL_NAME}=${url}\n${TOKEN_NAME}=${token}\n${RCON_NAME}=${good}\n`);
       expect(done.mode).toBe(0o600);
       expectUnseen(done, token, good);
-      for (const bad of [undefined, good.slice(0, 23), `${good}\nOTHER=1`, `${good}"`]) {
+      for (const bad of [
+        undefined,
+        good.slice(0, 23),
+        `${good}\nOTHER=1`,
+        `${good}\n${good}`,
+        `${good}"`,
+      ]) {
         const refused = deploy(plan, {
           ...values,
           ...(bad === undefined ? {} : { [RCON_NAME]: bad }),
@@ -465,7 +476,7 @@ describe("what each platform needs of its own (#637)", () => {
       rcon: { port, passwordVar: "RCON_PASSWORD", protocol: "source" },
     });
     const refused = [
-      ["csserver", { ...source(27015), rcon: { ...source(27015).rcon, protocol: "goldsrc" } }],
+      ["csserver", { ...source(2001), rcon: { ...source(2001).rcon, protocol: "goldsrc" } }],
       ["arkserver", source(27020)],
       ["pwserver", source(25575)],
     ] as const;
