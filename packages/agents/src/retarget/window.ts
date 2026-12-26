@@ -61,7 +61,7 @@ import {
 import { closedUnknown, oldSideClosed, requireOldSideOpen, stillClosed } from "./closed";
 import { forgetWindow, hasWholeCopy, newSideGoneToo, noteWholeCopy, noteWindow } from "./copied";
 import { type MountDelta, mountDelta } from "./delta";
-import { requireNoOldCompanion } from "./old-companions";
+import { OldCompanionError, requireNoOldCompanion } from "./old-companions";
 import { oldPrimaries } from "./old-primary";
 import type { MoveServer } from "./removal";
 import type { DeployedState } from "./server-ops";
@@ -1541,6 +1541,8 @@ export async function restartOldApp(
   const old = moveSide(session, "old");
   let failure: unknown;
   let unread: { reason: string } | undefined;
+  /** How to stop an old companion there, which starting the app by hand would double. */
+  let beside: string | undefined;
   // Asked before a service starts, which changes what it says. Unknown data starts no app either.
   let changed: Awaited<ReturnType<NonNullable<typeof old.partlyChanged>>>;
   try {
@@ -1577,7 +1579,10 @@ export async function restartOldApp(
         // Closed since that look.
         closed = true;
         what = "the app's services";
-      } else failure ??= error;
+      } else {
+        if (error instanceof OldCompanionError) beside = error.hint;
+        failure ??= error;
+      }
     }
   }
   if (failure !== undefined) {
@@ -1593,7 +1598,7 @@ export async function restartOldApp(
       "COMMAND_FAILED",
       `${before}OpsCrew could not start ${what} on ${words} again: ${failureReason(error)}. ${closed ? "The app is still closed for maintenance there" : "Your app is offline until it runs again"}.`,
       {
-        hint: `${closed === undefined ? `Check that ${words} is on and answers` : startByHand(session, closed)}, then run \`${RUN_COMMAND}\` (or \`${ABORT_COMMAND}\`); OpsCrew checks it again first.`,
+        hint: `${closed === undefined ? `Check that ${words} is on and answers` : (beside ?? startByHand(session, closed))}, then run \`${RUN_COMMAND}\` (or \`${ABORT_COMMAND}\`); OpsCrew checks it again first.`,
       },
     );
   }

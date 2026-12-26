@@ -17,6 +17,7 @@ import {
   eachOldCompanion,
   oldCompanionLines,
   oldCompanionText,
+  stopOldCompanionText,
 } from "../runtime/companion-takeover";
 import { writeCompanionEnvFilesScript } from "../runtime/companions";
 import { hasSupportingServices } from "../runtime/linuxgsm";
@@ -822,6 +823,11 @@ export function renderRotateScript(
       folder: "%s",
       companion: "%s",
     });
+    const stop = stopOldCompanionText("%.12s");
+    const begun = (then: string) =>
+      `${said(
+        `On ${where}, ${problem}, so nothing more was changed. ${stop}, then run %s again${then}.`,
+      )} "$_old_service" "$_old_folder" "$_old_new" "$_old" "$rot_cmd" >&2`;
     return [
       ...oldCompanionLines(
         plan,
@@ -830,7 +836,15 @@ export function renderRotateScript(
           "",
         ),
       ),
-      'if [ -n "$_olds" ]; then',
+      // Once it has begun, it holds the deploys and may have no undo any more: no deploy helps.
+      'if [ -n "$_olds" ] && [ "$rot_action" = undo ]; then',
+      // An undo before the switch starts no companion.
+      `  ${eachOldCompanion(begun(", and deploy a version that starts"))}`,
+      "  exit 1",
+      'elif [ -n "$_olds" ] && [ "$rot_done" -gt 0 ]; then',
+      `  ${eachOldCompanion(begun(""))}`,
+      "  exit 1",
+      'elif [ -n "$_olds" ]; then',
       `  ${eachOldCompanion(
         `${said(
           `On ${where}, ${problem}, so the rotation changed nothing: the app goes on as it is. ${wayOut}. When that deploy says a rotation is unfinished, run ${undo} first. Then run %s again.`,

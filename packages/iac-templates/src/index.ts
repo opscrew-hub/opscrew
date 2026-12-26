@@ -176,9 +176,11 @@ export { COMPANION_FOLDERS_SERVICE, isDatabaseCompanion } from "./runtime/compan
 export {
   companionsWrite,
   type OldCompanion,
+  type OldCompanionContainer,
   oldCompanions,
   oldCompanionText,
   type ProjectContainerFacts,
+  stopOldCompanionText,
 } from "./runtime/companion-takeover";
 export {
   companionEnvFile,

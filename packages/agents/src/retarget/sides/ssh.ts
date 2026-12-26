@@ -20,7 +20,6 @@ import {
   edgeProxy,
   IMAGES,
   MONITORING_PROJECT,
-  oldCompanionText,
 } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
@@ -29,7 +28,7 @@ import {
   servicesOn,
 } from "@opscrew/plan-schema";
 import { sshArgs } from "../../shared";
-import { oldCompanionsOn } from "../old-companions";
+import { OldCompanionError, oldCompanionsOn } from "../old-companions";
 import { oldPrimaries } from "../old-primary";
 import type { MoveServer } from "../removal";
 import {
@@ -198,14 +197,7 @@ export function sshSide(input: SshSideInput): SshSideParts {
       const [found] = await withDocker(session, ({ client }) =>
         oldCompanionsOn(session, plan.app.name, client),
       );
-      if (found !== undefined) {
-        const { problem, wayOut } = oldCompanionText(plan, found);
-        throw new OpsCrewError(
-          "PHASE_PRECONDITION",
-          `On ${input.words(session)}, ${problem}, so OpsCrew did not start ${found.companion}, nor the app.`,
-          { hint: `${wayOut}.` },
-        );
-      }
+      if (found !== undefined) throw new OldCompanionError(plan, found, input.words(session));
     }
     for (const { name } of companionsInOrder(session.plan)) {
       await run(

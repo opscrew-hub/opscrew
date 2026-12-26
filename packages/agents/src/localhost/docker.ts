@@ -137,7 +137,7 @@ export async function projectObjects(
 
 /** What {@link projectWriters} reads of each container. */
 const WRITER_FORMAT =
-  '{{index .Config.Labels "com.docker.compose.service"}}|{{.State.Status}}|{{.Config.Image}}|{{range .Mounts}}{{if .RW}}{{.Name}} {{end}}{{end}}';
+  '{{.Name}}|{{index .Config.Labels "com.docker.compose.service"}}|{{.State.Status}}|{{.Config.Image}}|{{range .Mounts}}{{if .RW}}{{.Name}} {{end}}{{end}}';
 
 /**
  * The containers of the Compose project `project` with the volumes each writes to, one-off ones left
@@ -172,8 +172,9 @@ export async function projectWriters(
   ]);
   if (ids.length === 0) return [];
   return (await read(["inspect", "--format", WRITER_FORMAT, ...ids])).map((line) => {
-    const [service = "", status = "", image = "", volumes = ""] = line.split("|");
+    const [name = "", service = "", status = "", image = "", volumes = ""] = line.split("|");
     return {
+      container: name.replace(/^\//, ""),
       service,
       image,
       running: ["running", "restarting", "paused"].includes(status),

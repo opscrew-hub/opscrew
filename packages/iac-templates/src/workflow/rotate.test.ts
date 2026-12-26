@@ -151,6 +151,7 @@ const IMAGE = `ghcr.io/acme/shop@sha256:${"a".repeat(64)}`;
  *   ($WORK/route), or fails with HEALTH_FAIL; `pause` and `resume` are logged to $WORK/kamal.log.
  * - The container `old1` of the companion OLD_COMPANION runs PostgreSQL and writes to OLD_VOLUME (or
  *   only reads it, with OLD_READS); with DOCKER_DOWN Docker lists no container of a volume.
+ *   `docker stop` of it ends it.
  * - `stop` and `rm` remove an app container; `inspect --format` names it `/shop-app-<k>`, and gives
  *   a worker's status `running` and its restart count ($WORK/restarts/p-<worker>, 0 by default).
  */
@@ -253,7 +254,7 @@ const FAKE_DOCKER = [
   '  "inspect --format")',
   '    if [[ "$last" == old1 ]]; then',
   '      case "$3" in',
-  "        *State.Status*) echo running ;;",
+  '        *State.Status*) if [[ -f "$WORK/old1.stopped" ]]; then echo exited; else echo running; fi ;;',
   '        *Mounts*) [[ -n "${OLD_READS:-}" ]] || echo "$OLD_VOLUME " ;;',
   '        *Config.Image*) echo "postgres:17@sha256:0" ;;',
   '        *) echo "$OLD_COMPANION" ;;',
@@ -267,6 +268,7 @@ const FAKE_DOCKER = [
   '      *) echo "running:$restarts" ;;',
   "    esac ;;",
   '  "stop "* | "rm "*)',
+  '    [[ "$last" != old1 ]] || : > "$WORK/old1.stopped"',
   '    mapfile -t ids < "$apps/list"; : > "$apps/list"',
   '    for id in "${ids[@]}"; do [[ "$id" == "$last" ]] || echo "$id" >> "$apps/list"; done ;;',
   "esac",
@@ -2320,6 +2322,43 @@ describe.skipIf(!shWorks())("rotate.sh", { timeout: 180_000 }, () => {
       expectUnchanged();
       expect(held()).toBe(false);
     });
+
+    const OLD_RUNS = { ...OLD, OLD_VOLUME: "shop_vol_pgdata" };
+    /** Runs the command the refusal names, as the user would. */
+    const follow = (stderr: string) => {
+      const command = /`(docker stop [^`]+)`/.exec(stderr)?.[1];
+      expect(command).toBe("docker stop -t 120 old1");
+      const done = runSh([command ?? ""], [], { WORK: work });
+      expect(done.status, done.output).toBe(0);
+    };
+
+    it.each([
+      ["goes on", "rotate", "jobs add", [HASH], "new"],
+      ["finishes once old values are being dropped", "rotate", "cache drop", [HASH], "new"],
+      ["is undone", "undo", "jobs add", ["--undo", HASH], "old"],
+    ] as const)(
+      "a rotation that began %s after its refusal's way out",
+      (_name, action, fails, args, which) => {
+        approve();
+        expect(run([HASH], { EXEC_FAIL: fails }, { plan: own }).status).toBe(1);
+        expect(held()).toBe(true);
+        approve(action);
+        const refused = run(args, OLD_RUNS, { plan: own });
+        expect(refused.status, refused.output).toBe(1);
+        expect(refused.stderr).toContain(
+          "so nothing more was changed. Stop the old container with",
+        );
+        // No deploy: the rotation holds them.
+        expect(refused.stderr).not.toContain("give pg its old name");
+        expect(refused.stderr).not.toContain("first");
+        follow(refused.stderr);
+        approve(action);
+        const again = run(args, OLD_RUNS, { plan: own });
+        expect(again.status, again.output).toBe(0);
+        expect(held()).toBe(false);
+        for (const { service } of STEPS) expect(valid(service)).toEqual([value(service)[which]]);
+      },
+    );
 
     it("puts no old value back beside it either", () => {
       approve();

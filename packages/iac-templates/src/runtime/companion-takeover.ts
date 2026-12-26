@@ -273,8 +273,23 @@ export function oldCompanionText(
   };
 }
 
+/**
+ * How to stop an old companion's `container` (its name or id, or a shell's conversion), in plain
+ * words. The way out where no deploy is one: in the middle of a rotation or of a move.
+ */
+export function stopOldCompanionText(container: string): string {
+  return `Stop the old container with \`docker stop -t ${STOP_SECONDS} ${container}\``;
+}
+
+/** An old companion with its container, by name (its id when Docker gives none). */
+export interface OldCompanionContainer extends OldCompanion {
+  container: string;
+}
+
 /** A container of the app's Compose project, as Docker lists it. */
 export interface ProjectContainerFacts {
+  /** Its name, or its id. */
+  container: string;
   service: string;
   image: string;
   running: boolean;
@@ -294,7 +309,7 @@ export function oldCompanions(
   plan: DeployPlan,
   project: string,
   containers: readonly ProjectContainerFacts[],
-): OldCompanion[] {
+): OldCompanionContainer[] {
   const app = new Set(
     containers.filter(({ service }) => service === "app").map(({ image }) => imageName(image)),
   );
@@ -310,7 +325,12 @@ export function oldCompanions(
           !service.startsWith("opscrew-") &&
           !app.has(imageName(image)),
       )
-      .map(({ service }) => ({ service, companion: writers[0] as string, folder: name }));
+      .map(({ container, service }) => ({
+        container,
+        service,
+        companion: writers[0] as string,
+        folder: name,
+      }));
   });
 }
 
@@ -329,7 +349,7 @@ export function oldCompanionLines(plan: DeployPlan, failed: readonly string[]): 
   ];
 }
 
-/** Runs `line` for each of `$_olds`, with `$_old_service`, `$_old_new` and `$_old_folder` set. */
+/** Runs `line` for each of `$_olds`, with `$_old` (its id), `$_old_service`, `$_old_new` and `$_old_folder` set. */
 export function eachOldCompanion(line: string): string {
   return `printf '%s\\n' "$_olds" | while read -r _old _old_service _old_new _old_volume _old_folder; do ${line}; done`;
 }

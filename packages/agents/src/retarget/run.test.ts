@@ -566,6 +566,24 @@ describe.skipIf(!findExecutable("git"))("runRetarget", () => {
     expect(container.state).toBe("running");
     await untouched();
 
+    // It runs again while the app is stopped for the window, which then fails: the way out is to
+    // stop it, never `docker compose up`, which would start a second one on its folder.
+    containers.delete(container.id);
+    h.hosts.fail = (_host, op) => {
+      if (op !== "dump") return undefined;
+      containers.set(container.id, container);
+      return { exitCode: 1, stdout: "", stderr: "the dump stopped" };
+    };
+    h.handler.answer = () => true;
+    const offline = await caught(run(h));
+    expect(offline.message).toContain(says);
+    expect(offline.hint).toContain(`docker stop -t 120 ${APP}-olddb-1`);
+    expect(offline.hint).toContain("then run `opscrew retarget`");
+    expect(offline.hint).not.toContain("docker compose up");
+    expect((await move(h))?.oldAppStoppedAt).toBeDefined();
+    expect(h.hosts.host(OLD_IPV4).app).toBe(false);
+    h.hosts.fail = undefined;
+
     // Once it is gone, the move goes on.
     containers.delete(container.id);
     h.handler.answer = () => true;

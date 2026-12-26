@@ -122,10 +122,20 @@ class FakeDocker {
       return ok(["app1", ...this.others.map((_, i) => `other${i}`)].join("\n"));
     }
     if (first === "inspect" && args[2]?.includes(".State.Status") === true) {
-      const app = "app|running|opscrew-local/shop:0123456789ab|opscrew-shop_vol_pgdata ";
+      const app =
+        "/opscrew-shop-app-1|app|running|opscrew-local/shop:0123456789ab|opscrew-shop_vol_pgdata ";
       return ok(
-        [app, ...this.others.map((o) => `${o.service}|running|${o.image}|${o.volume} `)].join("\n"),
+        [
+          app,
+          ...this.others.map(
+            (o) => `/opscrew-shop-${o.service}-1|${o.service}|running|${o.image}|${o.volume} `,
+          ),
+        ].join("\n"),
       );
+    }
+    if (first === "stop") {
+      this.others = this.others.filter((o) => args.at(-1) !== `opscrew-shop-${o.service}-1`);
+      return ok();
     }
     if (first === "ps") {
       return ok(
@@ -417,6 +427,29 @@ describe("rotateLocalServices while an old companion still writes to a companion
     expect(error.hint).toMatch(/^Run `.*--undo` first\. /);
     expect(w.docker.composes).toEqual([]);
     expect(w.docker.execs).toEqual([]);
+    expect(await held(w)).toBeUndefined();
+  });
+
+  it.each([
+    ["goes on", undefined],
+    ["is undone", true],
+  ])("a rotation that began %s after its refusal's way out", async (_name, undo) => {
+    const w = await world({ plan: ownDatabase() });
+    w.docker.failCompose.add("app");
+    await failure(w.rotate(["db"]));
+    w.docker.failCompose.clear();
+    w.docker.others = [{ service: "db-old", ...postgres }];
+    const composed = w.docker.composes.length;
+    const error = await failure(w.rotate(["db"], undo));
+    const said = `${error.message} ${error.hint}`;
+    expect(said).toContain("db-old still writes to the folder pgdata");
+    expect(said).not.toContain("give pg its old name");
+    expect(w.docker.composes).toHaveLength(composed);
+    const command = /`docker (stop [^`]+)`/.exec(said)?.[1];
+    expect(command).toBe("stop -t 120 opscrew-shop-db-old-1");
+    await w.deps.runner.run("docker", (command ?? "").split(" "));
+    await w.rotate(["db"], undo);
+    expect(w.docker.composes.at(-1)?.services).toEqual(["app", "pg"]);
     expect(await held(w)).toBeUndefined();
   });
 

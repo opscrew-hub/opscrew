@@ -3,10 +3,12 @@ import { COMPOSE_PROJECT_LABEL, COMPOSE_SERVICE_LABEL } from "@opscrew/connector
 import { OpsCrewError } from "@opscrew/core";
 import {
   companionsWrite,
-  type OldCompanion,
+  type OldCompanionContainer,
   oldCompanions,
   oldCompanionText,
+  stopOldCompanionText,
 } from "@opscrew/iac-templates";
+import type { DeployPlan } from "@opscrew/plan-schema";
 import { commandFlags } from "../environments/choice";
 import { type MoveBase, moveOf } from "./session";
 import { composeProject, sideWords } from "./sides";
@@ -16,17 +18,33 @@ import { abortWords } from "./texts";
 /** The states in which a container writes, or soon does. */
 const WRITING = new Set(["running", "restarting", "paused"]);
 
+/**
+ * The old side's companions did not start again, since one under an earlier name still writes to a
+ * folder of theirs. In the middle of a move no deploy goes to that side, so its hint is to stop that
+ * container; `docker compose up` would start a second one on the folder.
+ */
+export class OldCompanionError extends OpsCrewError {
+  constructor(plan: DeployPlan, found: OldCompanionContainer, where: string) {
+    super(
+      "PHASE_PRECONDITION",
+      `On ${where}, ${oldCompanionText(plan, found).problem}, so OpsCrew did not start ${found.companion}, nor the app.`,
+      { hint: `As deploy on ${where}: ${stopOldCompanionText(found.container)}` },
+    );
+  }
+}
+
 /** The companions under an earlier name that still write to a folder of the plan's, on one side. */
 export async function oldCompanionsOn(
   session: MoveBase,
   project: string,
   client: Pick<DockerClient, "listContainers">,
-): Promise<OldCompanion[]> {
+): Promise<OldCompanionContainer[]> {
   const containers = await client.listContainers([`${COMPOSE_PROJECT_LABEL}=${project}`]);
   return oldCompanions(
     session.plan,
     project,
-    containers.map(({ image, state, labels, mounts }) => ({
+    containers.map(({ id, name, image, state, labels, mounts }) => ({
+      container: name === "" ? id : name,
       service: labels[COMPOSE_SERVICE_LABEL] ?? "",
       image,
       running: WRITING.has(state),
@@ -52,7 +70,7 @@ export async function requireNoOldCompanion(
   const { deps, plan } = session;
   if (!companionsWrite(plan)) return;
   const docker = await old.docker(session);
-  let found: OldCompanion | undefined;
+  let found: OldCompanionContainer | undefined;
   try {
     [found] = await oldCompanionsOn(session, composeProject(old, plan), docker.client);
   } finally {

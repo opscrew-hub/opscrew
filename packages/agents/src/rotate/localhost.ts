@@ -18,7 +18,7 @@ import {
   companionsWrite,
   filterCompanionEnv,
   localComposeProject,
-  type OldCompanion,
+  type OldCompanionContainer,
   oldCompanions,
   oldCompanionText,
   POSTGRES_RUNTIME_SECRET,
@@ -27,6 +27,7 @@ import {
   ROTATION_HOLDER,
   SNAPSHOT_GENERATIONS,
   serviceRotation,
+  stopOldCompanionText,
 } from "@opscrew/iac-templates";
 import { companionsOf, type DeployPlan, poolerName, postgresPooler } from "@opscrew/plan-schema";
 import { z } from "zod";
@@ -49,7 +50,7 @@ import {
   rotateThroughDocker,
 } from "./portainer-localhost";
 import { serviceEnvTexts, serviceSides, serviceValues, swapAppEnv } from "./values";
-import type { RotationValues, ValuePair } from "./values-pending";
+import { type RotationValues, readPendingRotation, type ValuePair } from "./values-pending";
 
 const WHERE = "on this computer";
 
@@ -199,14 +200,24 @@ export async function rotateLocalServices(
     .filter((companion) => (companion.envFrom?.length ?? 0) > 0)
     .map((companion) => companion.name);
   /** An old companion that still writes to a companion's folder: a second one there damages it. */
-  const oldCompanion = async (): Promise<OldCompanion | undefined> =>
+  const oldCompanion = async (): Promise<OldCompanionContainer | undefined> =>
     envCompanions.length > 0 && companionsWrite(plan)
       ? oldCompanions(plan, project, await projectWriters(deps, project))[0]
       : undefined;
-  /** Refuses while there is one; `first` is what a rotation that began needs before a deploy. */
+  /** The rotation began in an earlier run, so it keeps the deploys out: no deploy helps then. */
+  let begun = false;
+  /** The refusal then, and in an undo. */
+  const besideOld = (found: OldCompanionContainer) =>
+    new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `On this computer, ${oldCompanionText(plan, found).problem}, so OpsCrew did not start ${found.companion}.`,
+      { hint: `${stopOldCompanionText(found.container)}, then run the command again.` },
+    );
+  /** Refuses while there is one; `first` is what one that begins needs before a deploy. */
   const requireNoOldCompanion = async (first = "") => {
     const found = await oldCompanion();
     if (found === undefined) return;
+    if (begun) throw besideOld(found);
     const { problem, wayOut } = oldCompanionText(plan, found);
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
@@ -250,6 +261,7 @@ export async function rotateLocalServices(
           );
         }
         // An undo starts them again only once the rotation had: its switch looks then.
+        begun = ((await readPendingRotation(deps))?.step ?? "planned") !== "planned";
         if (options.undo !== true) await requireNoOldCompanion();
         for (const service of new Set(steps.filter((s) => s.runs).map((s) => s.service.name))) {
           const file = `${service}.env`;
@@ -361,13 +373,7 @@ export async function rotateLocalServices(
       // The switch, and its undo's, once the databases and the env files have the values.
       async switchApp() {
         const found = await oldCompanion();
-        if (found !== undefined) {
-          throw new OpsCrewError(
-            "PHASE_PRECONDITION",
-            `On this computer, ${oldCompanionText(plan, found).problem}, so OpsCrew did not start ${found.companion}.`,
-            { hint: `Stop the container of ${found.service}, then run the command again.` },
-          );
-        }
+        if (found !== undefined) throw besideOld(found);
         await compose(poolers, true);
         await compose(["app", ...processServices(plan), ...envCompanions]);
       },
