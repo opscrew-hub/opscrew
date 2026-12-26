@@ -48,7 +48,8 @@ function world(data: boolean, facts: Turn, runs: Record<TurnSide, boolean>, brok
     reached: true,
     healthy: true,
     types: true,
-    loaded: true,
+    /** What the copy noted as `loading` is; `undefined` while its database doesn't answer. */
+    loaded: true as boolean | undefined,
     pick: ((of) => of[0]) as Pick,
   };
   const rule = (holds: boolean, what: string) => {
@@ -91,7 +92,10 @@ function world(data: boolean, facts: Turn, runs: Record<TurnSide, boolean>, brok
       );
     },
     answers: async () => w.runs.from && w.healthy,
-    loaded: async () => w.loaded,
+    loaded: async () => {
+      if (w.loaded === undefined) throw new Error("no answer");
+      return w.loaded;
+    },
     empty: async () => act(() => undefined),
     confirm: async ({ gone }) => {
       // An honest user: not while the app runs there.
@@ -138,7 +142,7 @@ describe("which side of a move may run the app (feature 104)", () => {
             reached: pick([true, false]),
             healthy: pick([true, false]),
             types: pick([true, false]),
-            loaded: pick([true, false]),
+            loaded: pick([true, false, undefined]),
           });
           const before = w.turn.copy;
           const loses = { loses: turn.newest === "to" };
@@ -152,12 +156,15 @@ describe("which side of a move may run the app (feature 104)", () => {
           if (end.at !== "nowhere" && data && w.turn.copy !== "none" && w.runs.from && w.runs.to) {
             say("ended with both");
           }
-          if (isWhole({ copy: before }) && w.turn.copy !== before) say("emptied a whole copy");
+          const kept = isWhole({ copy: before }) || (before === "loading" && w.loaded !== false);
+          if (data && kept && ["emptying", "none"].includes(w.turn.copy)) {
+            say("emptied a copy that may be whole");
+          }
           if (before === "emptying" && isWhole(w.turn)) say("took an emptied copy for a whole one");
 
           // The way out once everything answers: the old side with exactly one app ...
           w.pick = (of) => of[0];
-          Object.assign(w, { healthy: true, types: true });
+          Object.assign(w, { healthy: true, types: true, loaded: w.loaded ?? true });
           const left = { turn: { ...w.turn }, runs: { ...w.runs } };
           w.reached = true;
           if ((await bringBack(sides, { loses: true })).at !== "from") say("no way back");

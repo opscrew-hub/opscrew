@@ -306,14 +306,17 @@ describe.skipIf(!findExecutable("git"))("the way back of a move to a cloud (feat
     await run(h, { to: "aws" });
     await h.merge();
     h.fail.stop = true;
-    crashOn(h, "load db");
+    h.fail.job = (job) => (job === "load" ? "server" : undefined);
     expect((await caught(run(h))).message).toContain("still serves");
     expect([old(h).app, h.runs.web, h.data.app]).toEqual([true, 1, "empty"]);
     expect(everythingPrinted(h)).toContain("Taking the copied data out of the database on AWS");
     expect(h.clashes).toEqual([]);
 
-    h.fail.job = (job) => (job === "undo" ? "server" : undefined);
-    crashOn(h, "load db");
+    let loading = false;
+    h.fail.job = (job) => {
+      if (job === "load") loading = true;
+      return loading ? "server" : undefined;
+    };
     const error = await caught(run(h));
     expect(error.message).toContain("could neither stop the app on AWS");
     expect(error.message).toContain("didn't start the app on");
@@ -633,7 +636,7 @@ describe.skipIf(!findExecutable("git"))("a way back that can't be walked (featur
   const dies = (h: CloudHarness) => {
     old(h).app = false;
     h.hosts.breakDocker(SERVER_IPV4, `ssh: connect to host ${SERVER_IPV4}: timed out`);
-    h.hosts.fail = () => new Error("timed out");
+    h.hosts.fail = () => ({ exitCode: 255, stdout: "", stderr: "ssh: connect: timed out" });
   };
   /** The answer of the old app's next start is lost: `then` happens instead. */
   const loseStart = (h: CloudHarness, then: () => void) => {
@@ -674,13 +677,13 @@ describe.skipIf(!findExecutable("git"))("a way back that can't be walked (featur
       loseStart(h, () => {
         if (!back) dies(h);
       });
-      if (!back) refuse(h, OFF);
+      const usual = back ? undefined : refuse(h, OFF);
       const error = await caught(abort(h));
       if (!back) {
         // Only the user can know that the server is off.
         expect(error.message).toContain("You didn't confirm that the app on");
         expect(h.runs.web).toBe(0);
-        h.handler.answer = true;
+        usual?.();
         expect((await caught(abort(h))).message).toContain("The app runs on AWS again");
         const asked = h.handler.requests.findLast(({ title }) => title.startsWith(OFF));
         expect(asked).toMatchObject({ confirmPhrase: "shop is off" });

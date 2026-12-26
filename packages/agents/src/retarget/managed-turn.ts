@@ -116,6 +116,15 @@ export async function emptyCopy(sides: TurnSides): Promise<void> {
   await sides.note({ copy: "none" });
 }
 
+/** Whether the copy is whole, also one whose load ended without a word to OpsCrew: that is noted. */
+async function provenWhole(sides: TurnSides): Promise<boolean> {
+  const turn = await sides.read();
+  if (turn.copy !== "loading") return isWhole(turn);
+  if (!(await sides.loaded())) return false;
+  await sides.note({ copy: "whole" });
+  return true;
+}
+
 /**
  * Runs the app at the old side, with nobody at the new one. The copy stays: {@link emptyCopy} takes
  * it out once nothing can go back to it. `loses`: the user approved that what only the new side has
@@ -133,12 +142,14 @@ export async function runFrom(sides: TurnSides, { loses = false } = {}): Promise
       await sides.note({ to: "stopped" });
     } catch (stop) {
       if (sides.data) {
-        if (isWhole({ copy })) throw new TurnRefused("not-stopped", { stop });
+        let whole: boolean;
         try {
-          await emptyCopy(sides);
+          whole = await provenWhole(sides);
+          if (!whole) await emptyCopy(sides);
         } catch (empty) {
           throw new TurnRefused("not-emptied", { stop, empty });
         }
+        if (whole) throw new TurnRefused("not-stopped", { stop });
       }
     }
   }
@@ -152,12 +163,8 @@ export async function runFrom(sides: TurnSides, { loses = false } = {}): Promise
  * needs its release command: then it starts nothing, and the window's own deploy does.
  */
 export async function runTo(sides: TurnSides): Promise<"runs" | "whole"> {
-  let turn = await sides.read();
-  if (sides.data && turn.copy === "loading" && (await sides.loaded())) {
-    await sides.note({ copy: "whole" });
-    turn = await sides.read();
-  }
-  if (sides.data && !isWhole(turn)) throw new TurnRefused("no-copy");
+  if (sides.data && !(await provenWhole(sides))) throw new TurnRefused("no-copy");
+  const turn = await sides.read();
   if (sides.data && turn.from === "may-run") {
     const stale = turn.newest === "from";
     const gone = await sides.cant("from");
