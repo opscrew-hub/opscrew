@@ -93,7 +93,7 @@ game:
   starting the service. For games with a licence prompt, LinuxGSM can accept the terms on your
   behalf. Allow enough disk space and time for the game download. If the download fails, preview
   provisioning again and review the retry. OpsCrew preserves existing installations on reruns.
-  Some games' files need a Steam account that owns the game (see
+  Some games' files need a Steam login (see
   [Games whose files need a Steam login](#games-whose-files-need-a-steam-login)).
   On Ubuntu, the packages need its `universe` component: when your server's apt sources leave it
   off, the install stops before changing anything and asks you to run
@@ -187,8 +187,8 @@ game:
 
 ## Games whose files need a Steam login
 
-Steam gives most game servers' files to anyone. For these LinuxGSM games it gives them only to an
-account that owns the game: `acserver` (Assetto Corsa), `ahl2server` (Action: Source),
+Steam gives most game servers' files to anyone. For these LinuxGSM games it gives them only to a
+signed-in account, and for some of them the account must own the game: `acserver` (Assetto Corsa), `ahl2server` (Action: Source),
 `arma3server`, `bfeserver` (Battlefront Eternal), `bsserver` (Blade Symphony), `dayzserver`,
 `jk2server` and `jk3server` (Jedi Outcast and Jedi Academy), `kfserver` (Killing Floor),
 `ndserver` (Nuclear Dawn), `pc2server` (Project Cars 2), `q4server` (Quake 4), `roserver` (Red
@@ -196,8 +196,8 @@ Orchestra), `rwrserver` (Running with Rifles), `sbserver` (Starbound), `terraria
 `twserver` (Teeworlds). On bare metal, OpsCrew gives LinuxGSM a Steam login for them. `opscrew design` says when
 your game is one of them.
 
-**Make a Steam account only for this server.** Buy the game for it if the game isn't free, and keep
-nothing else on it. LinuxGSM passes the user name and the password to SteamCMD on SteamCMD's command
+**Make a Steam account only for this server** and keep nothing else on it. Try it before you buy the
+game for it: if the account must own the game, OpsCrew says so and stops. LinuxGSM passes the user name and the password to SteamCMD on SteamCMD's command
 line. While SteamCMD runs, at an install and at every update, the server's other users can see both
 in the list of processes. OpsCrew can't change that.
 

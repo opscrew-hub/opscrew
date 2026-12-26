@@ -9,6 +9,7 @@ import { type DeployPlan, readOptionalArtifact } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import { type OwnServerAnswers, recordOwnServerAnswers } from "../interview/own-server";
+import { isOwnSwarmPlan } from "../own/swarm";
 import { refusedBeforeChange } from "../previews/host";
 import { hasDeployment } from "../shared/server-address";
 import {
@@ -91,6 +92,13 @@ export async function ownFirstApp(
       "PHASE_PRECONDITION",
       `${name} is in the middle of a move to another server (\`opscrew retarget\`), so its server can't take another app now.`,
       `Finish or abort the move in ${ref.root} first (\`opscrew retarget --finish\` or \`opscrew retarget --abort\`), then run this command again.`,
+    );
+  }
+  if (isOwnSwarmPlan(plan)) {
+    throw refusedBeforeChange(
+      "PHASE_PRECONDITION",
+      `${name} runs on your own Docker Swarm, and OpsCrew puts no Docker Compose app beside a Swarm's services this way.`,
+      "Answer the interview's server questions with your server's own login instead.",
     );
   }
   if (plan.mailServer !== undefined) {

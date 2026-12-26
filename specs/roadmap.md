@@ -99,6 +99,9 @@ Docker Swarm in Portainer.
     servers (033). Swarm spreads them over its nodes and shares the visitors between them.
   - **Then OpsCrew's autoscaler** changes that number, and that of the workers, within the recipe
     approved by hash: the same fewest and most copies, triggers, cooldown and alerts as on servers.
+  - **Two gaps to close with it** (the lead, 2026-12-26): public ports of an app or a companion, for games
+    and mail, which 0.2.18 only refuses on a Swarm (#670); and changing a service's password there, which
+    `rotate` refuses (#631).
   - **Its rights:** changing a service needs the Swarm's manager, which controls every app there.
     Settle first how the program can change only this app's copy counts.
   - **On the user's own Swarm and on one in a Portainer.** Adding nodes to a Swarm on demand is

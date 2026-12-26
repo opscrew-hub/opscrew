@@ -25,6 +25,7 @@ import type {
   ManagedCloudFileRules,
   ManagedCloudRelease,
   ManagedCloudRenderedFile,
+  MIN_FILE_VERSION_DAYS,
 } from "@opscrew/contracts";
 import type { GcpTarget } from "@opscrew/plan-schema";
 import { gcpAppServiceOutputs, gcpDatabaseDiskGb, requireGcpAppServices } from "../app-services";

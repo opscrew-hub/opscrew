@@ -3,6 +3,7 @@
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { testContext, testPlan } from "../__fixtures__/plans";
+import { localhostHostname } from "../edge";
 import { portainerTestPlan } from "../portainer-target/__fixtures__/plans";
 import { renderPortainerStack } from "../portainer-target/stack";
 import { localhostPlan } from "./__fixtures__/plans";
@@ -52,7 +53,15 @@ describe("deploy.releaseTimeoutMinutes", () => {
     expect(longer).toContain("-ge 14400 ]");
     expect(longer).toContain("within 240 minutes");
     expect(longer).not.toContain("KILL 3600");
-    expect(script(limited(localhostPlan(), 5))).toContain("timeout -s KILL 300");
+    const local = limited(localhostPlan(), 5);
+    const site = localhostHostname(local, false);
+    expect(
+      switchCommands(local, [], {
+        originTls: false,
+        additions: false,
+        localhost: { hostname: site },
+      }).join("\n"),
+    ).toContain("timeout -s KILL 300");
   });
 
   it("renders the same files as before when it is the target's own limit", () => {

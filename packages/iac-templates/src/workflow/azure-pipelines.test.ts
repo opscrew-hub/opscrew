@@ -1088,7 +1088,7 @@ describe("Azure Pipelines at home, from the user's own pool (#638)", () => {
 
   it("checks that the agent reaches the server before the build, with no key", () => {
     const build = stepsOf(jobs(atHome(true)).get("build"));
-    expect(build.map((step) => step.name)).toEqual([undefined, "reach", "build", "image"]);
+    expect(build.map((step) => step.name)).toEqual([undefined, "reach", "build", "image", "scan"]);
     const reach = build[1] as Step;
     expect(reach.env).toEqual({
       OPSCREW_HOST: "$(OPSCREW_HOST)",

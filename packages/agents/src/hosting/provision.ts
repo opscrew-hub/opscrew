@@ -206,6 +206,7 @@ export async function provisionHosting(
   const agentFiles = agentContents(
     agentSettingsText(plan, { repository, laravel, ...(names ? { database: names.name } : {}) }),
     await client.githubSshHostKeys(),
+    releaseLimitMinutes(plan),
   );
   const agentPlan = await buildAgentPlan({ header, panel, files, record, contents: agentFiles });
   const a = await panelPlanStep(deps, {

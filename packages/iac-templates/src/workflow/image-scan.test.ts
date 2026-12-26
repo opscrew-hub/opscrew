@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { findExecutable } from "@opscrew/core";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
-import { parse } from "yaml";
+import { parseAllDocuments } from "yaml";
 import { testContext, testPlan } from "../__fixtures__/plans";
 import { IMAGES } from "../pins";
 import { imageScanLines, SCAN_FROM_DOCKER, scanFromArchive } from "./image-scan";
@@ -59,7 +59,9 @@ describe("the report-only image scan on every Git host with its own pipelines (#
     "%s: scans what it built, after the registry logout and with no token",
     (provider) => {
       const host = HOSTS[provider];
-      const script = host.script(parse(render(planOn(provider, true)))).join("\n");
+      // GitLab's file is two documents: its inputs, then the pipeline.
+      const docs = parseAllDocuments(render(planOn(provider, true)));
+      const script = host.script(docs.at(-1)?.toJS()).join("\n");
       const at = script.indexOf(IMAGES.trivy.ref);
       expect(at).toBeGreaterThan(script.indexOf("docker push"));
       expect(script.indexOf(host.logout)).toBeGreaterThan(-1);

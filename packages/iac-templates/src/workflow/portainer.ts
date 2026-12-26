@@ -4,6 +4,7 @@ import { ACTIONS } from "../pins";
 import {
   PORTAINER_IMAGE_PLACEHOLDER,
   PORTAINER_RELEASE_PLACEHOLDER,
+  PORTAINER_RUN_PLACEHOLDER,
   PORTAINER_VERSION_PLACEHOLDER,
   portainerDeployBranch,
   portainerStackName,
@@ -17,6 +18,15 @@ import { buildReads } from "./build";
 import { deployJobName } from "./deploy-job";
 import { afterDeployJobs, deployJob, jobsBeforeDeploy } from "./jobs";
 import { pushPaths } from "./paths";
+import {
+  ASK_UNTIL_TAKEN,
+  askPortainer,
+  deploysInStages,
+  renamedCompanionLines,
+  restStep,
+  type StagedDeploy,
+  stageSteps,
+} from "./portainer-stages";
 import {
   appFlag,
   DIGEST_REF_PATTERN,
@@ -95,6 +105,16 @@ export function portainerHealthUrl(plan: DeployPlan): string | undefined {
   return `https://${plan.dns.domain}${healthPath(plan)}`;
 }
 
+/**
+ * When a deploy of `plan` in stages (`deploysInStages`) has them, for the approval: always, only
+ * while GitHub reaches the site behind the user's own proxy, or never, without a domain. It goes in
+ * one step otherwise; with a release command it stops instead.
+ */
+export function portainerStagesWhen(plan: DeployPlan): "always" | "reachable" | "never" {
+  if (portainerHealthUrl(plan) === undefined) return "never";
+  return portainerTarget(plan.target).web.mode === "proxy" ? "reachable" : "always";
+}
+
 /** The commit identity of the deploy job's commits to the deploy branch. */
 const GIT_IDENTITY = [
   "export GIT_AUTHOR_NAME='github-actions[bot]' GIT_AUTHOR_EMAIL='41898282+github-actions[bot]@users.noreply.github.com'",
@@ -108,9 +128,17 @@ const GIT_IDENTITY = [
  * the branch held before (empty for the placeholder), which image retention never deletes.
  * Nothing is written when the branch already holds this version. The `release` service's switch
  * ({@link PORTAINER_RELEASE_PLACEHOLDER}) becomes `skip` in a rollback dispatch (`$MODE`
- * `rollback`), whose commit says "Roll back to <image>", and `run` otherwise.
+ * `rollback`), whose commit says "Roll back to <image>", and `run` otherwise. With `staged`, the
+ * run of this deploy is `$RUN` (`portainer-stages.ts`).
  */
-function writeScript(branch: string, template: string, provision: string): string[] {
+function writeScript(
+  branch: string,
+  template: string,
+  provision: string,
+  staged: boolean,
+  /** What refuses a companion under a new name; in a deploy in stages the first step has it. */
+  renamed: readonly string[],
+): string[] {
   return [
     "set -euo pipefail",
     `if [[ ! "$IMAGE" =~ ${DIGEST_REF_PATTERN} ]]; then`,
@@ -125,6 +153,7 @@ function writeScript(branch: string, template: string, provision: string): strin
     'digest="${IMAGE##*@sha256:}"',
     `compose="\${template//${PORTAINER_IMAGE_PLACEHOLDER}/"$IMAGE"}"`,
     `compose="\${compose//${PORTAINER_VERSION_PLACEHOLDER}/"\${digest:0:12}"}"`,
+    ...(staged ? [`compose="\${compose//${PORTAINER_RUN_PLACEHOLDER}/"$RUN"}"`] : []),
     'if [[ "$MODE" == rollback ]]; then',
     "  release=skip",
     '  subject="Roll back to $IMAGE"',
@@ -146,6 +175,7 @@ function writeScript(branch: string, template: string, provision: string): strin
     `  git fetch --no-tags --depth=1 origin +refs/heads/${branch}:refs/remotes/origin/${branch}`,
     `  previous="$(git rev-parse refs/remotes/origin/${branch})"`,
     '  parent=(-p "$previous")',
+    ...renamed.map((line) => `  ${line}`),
     '  previous_image="$(git show "$previous:compose.yaml" | grep -o "${IMAGE%@*}@sha256:[0-9a-f]\\{64\\}" | head -n 1 || true)"',
     "fi",
     'echo "previous_image=$previous_image" >> "$GITHUB_OUTPUT"',
@@ -216,6 +246,7 @@ function healthScript(plan: DeployPlan, attempts: number): string[] {
       ? ""
       : ` The release command (app.releaseCommand) has ${releaseLimitMinutes(plan)} minutes there: when it didn't finish within them, the log of the stack's release container says so. Check then that it exits when its work is done.`;
   const where = `Portainer shows why under Stacks → ${portainerStackName(plan)}.${release}${route}`;
+  const staged = deploysInStages(plan);
   const failed =
     swarm === true
       ? [
@@ -235,7 +266,8 @@ function healthScript(plan: DeployPlan, attempts: number): string[] {
     'want="${digest:0:12}"',
     "state=down",
     `for attempt in $(seq 1 ${attempts}); do`,
-    '  if ! seen="$(curl -fsS --max-time 10 "$VERSION_URL")"; then',
+    // The file's second line, if any, is how far a deploy in stages is.
+    `  if ! seen="$(curl -fsS --max-time 10 "$VERSION_URL"${staged ? " | head -n 1" : ""})"; then`,
     "    state=down",
     ...failed,
     '  elif [[ "$seen" != "$want" ]]; then',
@@ -276,10 +308,11 @@ const PROBE_SCRIPT = [
  * release switch ({@link PORTAINER_RELEASE_PLACEHOLDER}) `skip` as a rollback dispatch writes it: neither
  * the release command nor the snapshot before it runs again.
  */
-function rollbackScript(branch: string, cloudflare: boolean): string[] {
+function rollbackScript(plan: DeployPlan, branch: string, cloudflare: boolean): string[] {
+  const staged = deploysInStages(plan);
   const done = cloudflare
     ? [
-        ...WEBHOOK_CALL,
+        ...(staged ? [...askPortainer(plan, WEBHOOK_CALL), ...ASK_UNTIL_TAKEN] : WEBHOOK_CALL),
         'if [[ "$code" == 2[0-9][0-9] ]]; then',
         `  echo "::error::The deploy failed; OpsCrew wrote the previous version back to the ${branch} branch and asked Portainer to deploy it."`,
         "else",
@@ -297,8 +330,10 @@ function rollbackScript(branch: string, cloudflare: boolean): string[] {
     "fi",
     ...GIT_IDENTITY,
     // As a rollback's: the release switch is `skip`, so neither the release command nor the
-    // snapshot before it runs again.
-    `if ! git show "$PREVIOUS:compose.yaml" | sed 's/^\\([[:space:]]*OPSCREW_RELEASE: \\)run$/\\1skip/' > "$RUNNER_TEMP/revert.yaml" ||`,
+    // snapshot before it runs again. On a Swarm the step `before` already put `release` at rest.
+    staged
+      ? 'if ! cp "$RUNNER_TEMP/previous.yaml" "$RUNNER_TEMP/revert.yaml" ||'
+      : `if ! git show "$PREVIOUS:compose.yaml" | sed 's/^\\([[:space:]]*OPSCREW_RELEASE: \\)run$/\\1skip/' > "$RUNNER_TEMP/revert.yaml" ||`,
     `  ! tree="$(printf '100644 blob %s\\tcompose.yaml\\n' "$(git hash-object -w "$RUNNER_TEMP/revert.yaml")" | git mktree)" ||`,
     '  ! restored="$(git commit-tree "$tree" -p "$DEPLOYED" -m "Roll back to the previous version" -m "$IMAGE did not come up; OpsCrew wrote the version before it back, without its release command.")" ||',
     `  ! git push origin "$restored:refs/heads/${branch}"; then`,
@@ -339,6 +374,20 @@ export function renderPortainerWorkflow(
   // here can check the app, and a health check would roll back every deploy.
   const probe = target.web.mode === "proxy" && url !== undefined;
 
+  const staged: StagedDeploy | undefined = !deploysInStages(plan)
+    ? undefined
+    : {
+        branch,
+        template: portainerStackTemplatePath(plan),
+        image,
+        mode: MODE_ENV,
+        versionUrl:
+          url === undefined ? undefined : `https://${plan.dns.domain}${PORTAINER_VERSION_PATH}`,
+        probe,
+        identity: GIT_IDENTITY,
+        ...(cloudflare ? { webhook: { call: WEBHOOK_CALL, env: webhookEnv(plan) } } : {}),
+      };
+
   const steps = [
     `- uses: ${ACTIONS.checkout}`,
     ...(probe
@@ -350,14 +399,45 @@ export function renderPortainerWorkflow(
           ...run(PROBE_SCRIPT),
         ]
       : []),
+    ...(staged === undefined ? [] : stageSteps(plan, staged)),
     "- id: write",
     `  name: Write the new version to the ${branch} branch`,
     "  env:",
     image,
     MODE_ENV,
-    ...run(writeScript(branch, portainerStackTemplatePath(plan), provisionCommand(plan))),
+    ...(staged === undefined ? [] : ["    RUN: ${{ steps.before.outputs.run }}"]),
+    ...run(
+      writeScript(
+        branch,
+        portainerStackTemplatePath(plan),
+        provisionCommand(plan),
+        staged !== undefined,
+        staged === undefined
+          ? renamedCompanionLines(plan, '<(git show "$previous:compose.yaml")')
+          : [],
+      ),
+    ),
+    ...(staged === undefined ? [] : restStep(plan, staged)),
   ];
-  if (cloudflare) {
+  if (cloudflare && staged !== undefined) {
+    steps.push(
+      "- id: redeploy",
+      "  name: Ask Portainer to deploy the new version",
+      "  if: steps.write.outputs.changed == 'true'",
+      "  env:",
+      ...webhookEnv(plan),
+      ...run([
+        "set -euo pipefail",
+        ...askPortainer(plan, WEBHOOK_CALL),
+        ...ASK_UNTIL_TAKEN,
+        'if [[ "$code" == 2[0-9][0-9] ]]; then',
+        '  echo "Portainer accepted the redeploy."',
+        "else",
+        '  echo "::warning::Portainer did not confirm the redeploy (HTTP ${code:-none}); OpsCrew still waits for the new version."',
+        "fi",
+      ]),
+    );
+  } else if (cloudflare) {
     steps.push(
       "- id: redeploy",
       "  name: Ask Portainer to deploy the new version",
@@ -410,11 +490,11 @@ export function renderPortainerWorkflow(
       "- name: Roll back to the previous version",
       "  if: (failure() || cancelled()) && steps.write.outputs.changed == 'true'",
       "  env:",
-      "    PREVIOUS: ${{ steps.write.outputs.previous }}",
+      `    PREVIOUS: \${{ steps.${staged === undefined ? "write" : "before"}.outputs.previous }}`,
       "    DEPLOYED: ${{ steps.write.outputs.deployed }}",
       image,
       ...(cloudflare ? webhookEnv(plan) : []),
-      ...run(rollbackScript(branch, cloudflare)),
+      ...run(rollbackScript(plan, branch, cloudflare)),
     );
   }
 
@@ -441,7 +521,7 @@ export function renderPortainerWorkflow(
       plan,
       deployJobName(plan),
       ["contents: write"],
-      "${{ steps.write.outputs.previous_image }}",
+      `\${{ steps.${staged === undefined ? "write" : "before"}.outputs.previous_image }}`,
       steps,
     ),
     ...afterDeployJobs(plan),

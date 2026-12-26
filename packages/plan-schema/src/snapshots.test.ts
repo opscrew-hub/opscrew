@@ -208,8 +208,8 @@ describe("deploy.releaseTimeoutMinutes (#664)", () => {
     deploy: { ...base.deploy, releaseTimeoutMinutes },
   });
   const refused = (plan: Loose) =>
-    issues(plan)
-      .filter(({ path }) => path === "deploy.releaseTimeoutMinutes")
+    (DeployPlanSchema.safeParse(plan).error?.issues ?? [])
+      .filter(({ path }) => path.join(".") === "deploy.releaseTimeoutMinutes")
       .map(({ message }) => message);
 
   it("takes 5 to 300 minutes on a server, and less where the Git host's jobs end sooner", async () => {

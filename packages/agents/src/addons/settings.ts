@@ -10,6 +10,7 @@ import {
   onOneServer,
 } from "@opscrew/plan-schema";
 import { z } from "zod";
+import { refuseOnOwnSwarm, SWARM_SHOWS } from "../own/swarm";
 
 /**
  * The phase add-on audits and approvals name: an add-on changes the deployment as provision does.
@@ -50,6 +51,7 @@ export function addonEnabled(plan: DeployPlan, kind: AddonKind): boolean {
  */
 export function requireServerTarget(plan: DeployPlan, kind: AddonKind, command: string): void {
   const provider = plan.target.provider;
+  refuseOnOwnSwarm(plan, `add ${ADDON_NAMES[kind]}`, SWARM_SHOWS);
   if (onOneServer(provider)) return;
   const where =
     provider === "portainer"
