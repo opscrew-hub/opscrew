@@ -977,9 +977,9 @@ describe("a native game's ports in the linuxgsm step (094 T9412)", () => {
       bedrockPreexecutableNote(other, { bedrockPreexecutable: "mcbserver.cfg" }),
     ).toBeUndefined();
     const note = bedrockPreexecutableNote(mcb, { bedrockPreexecutable: "mcbserver.cfg" });
-    expect(note).toContain("/srv/gamesrv/myapp/lgsm/config-lgsm/mcbserver/mcbserver.cfg");
+    expect(note).toContain("/srv/gamesrv/shop/lgsm/config-lgsm/mcbserver/mcbserver.cfg");
     expect(note).toContain("preexecutable");
     expect(note).toContain("server-public-ip=<public-ip>");
-    expect(note).toContain("/srv/gamesrv/myapp/serverfiles/server.properties");
+    expect(note).toContain("/srv/gamesrv/shop/serverfiles/server.properties");
   });
 });
