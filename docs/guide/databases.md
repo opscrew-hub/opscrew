@@ -158,6 +158,9 @@ database's connection limit. OpsCrew names what it left out, never a setting's v
   again;
 - **a connection limit of 0**, which would keep your app out.
 
+A comment on the database itself (`COMMENT ON DATABASE`) isn't restored either, and OpsCrew doesn't
+name it. Comments on everything inside it are.
+
 A restore, a move and the rebuild that [adds `vector`](#add-vector-to-an-existing-database) show this
 in your terminal, and a rollback in its workflow's log. A drill doesn't: its copy is removed
 afterwards. That rebuild refuses a database with settings or other logins before it starts, so it can
