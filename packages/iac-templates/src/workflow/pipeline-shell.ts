@@ -472,7 +472,7 @@ export function serverSteps(
     : [
         onSsh(`mkdir -p ${targetDir}`),
         ...composeTakeOver(plan, targetDir, onSsh),
-        `scp -P ${sshPort} -i ${sshDir}/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${sshDir}/known_hosts -r ${uploadPaths.map(shellQuote).join(" ")} "deploy@$DEPLOY_HOST:${targetDir}/"`,
+        `scp -P ${sshPort} -i ${sshDir}/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${sshDir}/known_hosts ${SSH_KEEP_ALIVE} -r ${uploadPaths.map(shellQuote).join(" ")} "deploy@$DEPLOY_HOST:${targetDir}/"`,
       ];
   const pullTarget = onServer
     ? `DOCKER_CONFIG=${targetDockerConfig} docker pull -q "$TARGET_IMAGE" > /dev/null`
