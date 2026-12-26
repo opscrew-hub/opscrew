@@ -195,7 +195,7 @@ export const GCP_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
         : { deployServiceAccountVar: input.deployServiceAccountVar }),
       ...(input.projectIdVar === undefined ? {} : { projectIdVar: input.projectIdVar }),
     }),
-  workflowTemplate: { id: "gcp-deploy", revision: 2 },
+  workflowTemplate: { id: "gcp-deploy", revision: 3 },
 };
 
 export default GCP_MANAGED_PROVIDER;

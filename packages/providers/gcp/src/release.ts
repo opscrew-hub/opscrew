@@ -63,24 +63,64 @@ if status != 0:
 }
 
 /** The step's own program on Cloud Run, after core's (`ManagedCloudRelease.program`). */
-const PROGRAM = `
-job, region, image = (os.environ[name] for name in ("JOB_NAME", "REGION", "IMAGE_REF"))
+const PROGRAM = `import http.client, urllib.error, urllib.parse, urllib.request
+
+job, project, region, image = (os.environ[name] for name in ("JOB_NAME", "PROJECT_ID", "REGION", "IMAGE_REF"))
 place = ["--region", region]
+name = None
+
+
+def refused():
+    """The deploy's login has its rights on this job alone, so nothing else will help."""
+    goes_on = "It was started and may still run. " if name else ""
+    stop(f"{goes_on}The deploy's login has no rights on the Cloud Run job {job}, or it is gone. Run opscrew provision, and merge the deploy workflow that it writes.", ran=name is not None)
 
 
 def gcloud(*words, needed=True):
     """The JSON that Google Cloud answers. What it says of an error goes to this run's log."""
-    done = subprocess.run(["gcloud", *words, "--format=json", "--quiet"], stdout=subprocess.PIPE, text=True)
+    done = subprocess.run(["gcloud", *words, "--format=json", "--quiet"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    print(done.stderr or "", end="", file=sys.stderr, flush=True)
     if done.returncode == 0:
         return json.loads(done.stdout or "null")
+    if needed and any(sign in (done.stderr or "") for sign in ("PERMISSION_DENIED", "does not have permission")):
+        refused()
     if needed:
         stop("Google Cloud refused what the lines above say.", ran=False)
     return None
 
 
+def executions(path, change=False):
+    """The same of the job's runs, from the job itself: gcloud asks the whole project for them. None: no answer."""
+    sign_in = subprocess.run(["gcloud", "auth", "print-access-token"], stdout=subprocess.PIPE, text=True)
+    if sign_in.returncode != 0:
+        return None
+    request = urllib.request.Request(
+        f"https://run.googleapis.com/v2/projects/{project}/locations/{region}/jobs/{job}/executions{path}",
+        data=b"{}" if change else None,
+        headers={"Authorization": f"Bearer {sign_in.stdout.strip()}", "Content-Type": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=60) as answer:
+            return json.load(answer)
+    except urllib.error.HTTPError as error:
+        print(f"Google Cloud answered HTTP {error.code} about the runs of {job}.", flush=True)
+        # Google Cloud may not know a run yet that it just started.
+        if error.code == 403 or (error.code == 404 and name is None):
+            refused()
+    except (OSError, ValueError, http.client.HTTPException) as error:
+        print(f"Google Cloud didn't answer about the runs of {job} ({type(error).__name__}).", flush=True)
+    return None
+
+
 def idle():
-    found = gcloud("run", "jobs", "executions", "list", "--job", job, *place, needed=False)
-    return found is not None and all(one.get("status", {}).get("completionTime") for one in found)
+    page = ""
+    while True:
+        found = executions(f"?pageSize=100{page}")
+        if found is None or not all(one.get("completionTime") for one in found.get("executions", [])):
+            return False
+        if not found.get("nextPageToken"):
+            return True
+        page = f"&pageToken={urllib.parse.quote(found['nextPageToken'], safe='')}"
 
 
 # One that a cancelled deploy left ends first: two never run at once. Google stops it in time.
@@ -103,8 +143,8 @@ name = gcloud("run", "jobs", "execute", job, *place, "--async")["metadata"]["nam
 
 
 def its_end():
-    found = gcloud("run", "jobs", "executions", "describe", name, *place, needed=False)
-    return found if found and found.get("status", {}).get("completionTime") else None
+    found = executions(f"/{name}")
+    return found if found and found.get("completionTime") else None
 
 
 def lines():
@@ -118,10 +158,10 @@ def lines():
 end = until(its_end, MINUTES + 10)
 late = end is None
 if late:
-    gcloud("run", "jobs", "executions", "cancel", name, *place, needed=False)
+    executions(f"/{name}:cancel", change=True)
     end = until(its_end, 5)
-done = next((one for one in (end or {}).get("status", {}).get("conditions", []) if one["type"] == "Completed"), {})
-if done.get("status") == "True" and not late:
+done = next((one for one in (end or {}).get("conditions", []) if one.get("type") == "Completed"), {})
+if done.get("state") == "CONDITION_SUCCEEDED" and not late:
     print("The release command (app.releaseCommand) finished.")
     sys.exit(0)
 if clean:
@@ -138,6 +178,8 @@ export function cloudRunReleaseStep(input: {
   readonly release: ManagedCloudRelease;
   readonly job: string;
   readonly region: string;
+  /** The GitHub variable with the project's id. */
+  readonly projectIdVar: string;
   readonly secretNames: readonly string[];
   /** The lines of the deploy step's `env` with the app's settings and the names of its secrets. */
   readonly variableLines: string;
@@ -152,6 +194,7 @@ export function cloudRunReleaseStep(input: {
       - name: Run the release command (app.releaseCommand)
         shell: python3 -u {0}
         env:${line("JOB_NAME", input.job)}${line("LOG_VIEW", input.job)}${line("REGION", input.region)}
+          PROJECT_ID: \${{ vars.${input.projectIdVar} }}
           IMAGE_REF: \${{ steps.build.outputs.image }}${line("RELEASE_COMMAND", JSON.stringify(input.release.command))}${line("SECRET_NAMES", input.secretNames.join(" "))}${input.variableLines}
         run: |
 ${program}

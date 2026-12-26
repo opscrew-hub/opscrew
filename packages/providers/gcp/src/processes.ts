@@ -84,6 +84,17 @@ ${map(
   }
 }
 
+# The deploy may change them, and no other app's.
+resource "google_cloud_run_v2_worker_pool_iam_member" "deploy" {
+  for_each = local.workers
+
+  project  = var.project_id
+  location = var.region
+  name     = google_cloud_run_v2_worker_pool.worker[each.key].name
+  role     = "roles/run.developer"
+  member   = "serviceAccount:\${google_service_account.deploy.email}"
+}
+
 resource "google_cloud_run_v2_worker_pool" "worker" {
   for_each = local.workers
 
@@ -176,6 +187,17 @@ ${network("      ")}
   }
 }
 
+# The deploy may change them, and no other app's.
+resource "google_cloud_run_v2_job_iam_member" "deploy" {
+  for_each = local.jobs
+
+  project  = var.project_id
+  location = var.region
+  name     = google_cloud_run_v2_job.job[each.key].name
+  role     = "roles/run.developer"
+  member   = "serviceAccount:\${google_service_account.deploy.email}"
+}
+
 # What starts a job has a login of its own, which may start that job and nothing else.
 resource "google_service_account" "schedule" {
   for_each = local.jobs
@@ -242,6 +264,10 @@ class Refused(Exception):
     pass
 
 
+class Final(Refused):
+    """What another look can't change."""
+
+
 def token():
     if time.time() - login["at"] > 600:
         done = subprocess.run(["gcloud", "auth", "print-access-token"], stdout=subprocess.PIPE, text=True)
@@ -267,9 +293,13 @@ def ask(path, change=None, fields="", tries=3):
             said = json.load(error)["error"]["message"]
         except (KeyError, TypeError, ValueError, OSError, http.client.HTTPException):
             said = "nothing more"
-        if error.code < 500:
-            raise Refused(f"HTTP {error.code}, {' '.join(said.split())}") from None
         problem = f"HTTP {error.code}, {' '.join(said.split())}"
+        if error.code == 403:
+            raise Final(f"{problem} The deploy's login has no rights on {path}, or it is gone: run opscrew provision, and merge the deploy workflow that it writes") from None
+        if error.code == 404:
+            raise Final(f"{problem} This workflow and the app's infrastructure aren't from the same opscrew provision: merge the deploy workflow that the last one wrote, or run it again") from None
+        if error.code < 500:
+            raise Refused(problem) from None
     except (OSError, ValueError, http.client.HTTPException) as error:
         problem = f"no answer ({type(error).__name__})"
     if change is not None or tries < 2:
@@ -291,6 +321,8 @@ def settled(part, minutes=5):
             if not now.get("reconciling") and now.get("terminalCondition", {}).get("state") not in ("CONDITION_PENDING", "CONDITION_RECONCILING"):
                 return now
             part["why"] = f"Google Cloud was still at work on it after {minutes} minutes"
+        except Final:
+            raise
         except Refused as refused:
             part["why"] = f"Google Cloud didn't say how it is: {refused}"
         time.sleep(5)
@@ -311,7 +343,10 @@ def image_of(now):
 
 
 def looks_good(part, image):
-    now = settled(part, 10)
+    try:
+        now = settled(part, 10)
+    except Final as final:
+        part["why"], now = str(final), None
     if now is None:
         return False
     state = now.get("terminalCondition", {})
@@ -373,7 +408,7 @@ try:
     with open(WEB, "w") as file:
         json.dump(before, file)
 except Refused as refused:
-    error(f"The {what} can't be deployed", f"Google Cloud says of it: {refused}. When it wasn't found, this workflow and the app's infrastructure aren't from the same opscrew provision: merge the deploy workflow that the last one wrote, or run it again. The app wasn't changed.")
+    error(f"The {what} can't be deployed", f"Google Cloud says of it: {refused}. The app wasn't changed.")
     sys.exit(1)`;
 
 const DEPLOY = `

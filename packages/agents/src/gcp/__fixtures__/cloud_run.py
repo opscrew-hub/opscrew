@@ -4,7 +4,8 @@
 # while Google Cloud goes on with it. Nothing is said of those in `silent` once they changed, those in
 # `gone` aren't there, and a new version of those in `refuses` is an error. The answer about those in
 # `breaks` ends halfway once they changed. A provision makes
-# those in `turns` single once somebody asked for them. `twice` gets the name of a
+# those in `turns` single once somebody asked for them. The deploy's login may only change what `rights` has, and not
+# those in `denied`, nor those in `loses` once the run changed something. `twice` gets the name of a
 # worker that may run only once and would have run beside its other version.
 import atexit, copy, http.client, io, json, os, subprocess, time, urllib.error, urllib.request
 
@@ -131,6 +132,10 @@ def fake_open(request, timeout):
     CLOUD["clock"] += 1
     if any(name == one for one in CLOUD.get("gone", [])):
         fake_refuse(address, 404, f"Resource {name} was not found.")
+    lost = name in CLOUD.get("loses", []) and bool(CLOUD["changes"])
+    # Google Cloud doesn't tell one from the other.
+    if path not in CLOUD["rights"] or name in CLOUD.get("denied", []) or lost:
+        fake_refuse(address, 403, f"Permission denied on resource '{path}' (or resource may not exist).")
     now = fake_part(path)
     fake_finish(path, now)
     if revision:
