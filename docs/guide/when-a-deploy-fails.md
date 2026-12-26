@@ -158,6 +158,33 @@ cat /srv/apps/shop/release.log
 `opscrew rollback` doesn't help here: the previous version already runs, and a rollback goes to an
 earlier version than the one running.
 
+**A migration that takes long** isn't a failure: the deploy waits for the release command, up to a
+time limit. Run a longer migration in steps.
+
+| Where the app runs | The release command's limit |
+|---|---|
+| A server, also a preview's and this computer | 60 minutes. A Mac without the `timeout` command (part of GNU coreutils) has no limit of its own: OpsCrew ends the deploy after 90 minutes, the command may still run, and the next deploy stops it first |
+| A move to a server (`opscrew retarget`), on the copied data | 60 minutes, more for a database over about 5 GB, up to 6 hours |
+| A move to your Portainer, on the copied data | 20 minutes, whatever the size of the database |
+| A hosting account with a panel | 60 minutes. The run on GitHub waits 10 minutes for the release, and the account goes on after that |
+| Your Portainer | 20 minutes (see [How new versions reach Portainer](portainer-target.md#how-new-versions-reach-portainer)) |
+| AWS, Azure or Google Cloud | 30 minutes |
+
+At the limit OpsCrew stops the command, doesn't start the new version, and says that the command
+**didn't finish within** that time. The usual cause is a command that does its work and never exits,
+because a timer or an open connection keeps it running: check that it exits when its work is done.
+A migration that really needs longer was stopped halfway, as [above](#the-migration-fails).
+
+The time limit of your Git host's job counts too. OpsCrew gives the deploy job two hours on GitLab
+and Azure DevOps when the app has a release command. A lower limit of the runner, or an Azure DevOps
+organisation whose free jobs end after 60 minutes, still ends the run first: the server then stops
+the command at its own limit.
+
+OpsCrew's own commands that wait for a deploy, such as `opscrew promote`, wait 30 minutes, or 90 with
+a release command. When they stop waiting, the run goes on: follow it at the address they print.
+Google Antigravity and Codex end a tool call after 30 minutes, so `opscrew_promote` can end there
+before the deploy does: the run goes on too, and you follow it on GitHub, under **Actions**.
+
 ## The snapshot before the release fails
 
 On environments that take [snapshots before each release](rollback.md#snapshots-before-each-release)

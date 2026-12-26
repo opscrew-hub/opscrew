@@ -77,11 +77,13 @@ import {
 } from "../php/server";
 import { originCertificateFolder, usesSelfSignedOriginCertificate } from "../predicates";
 import { pythonKamalProxyFlags } from "../python/server";
+import { RELEASE_LIMIT_MINUTES, releaseGone, releaseUnfinished } from "../release-task/limit";
 import { rubyKamalProxyFlags } from "../ruby/server";
 import {
   cryptVolumeDevice,
   FILES_VOLUME,
   hostSettingsServices,
+  localComposeProject,
   SQLITE_VOLUME,
   serverDataFolder,
   siteHosts,
@@ -231,8 +233,43 @@ export function dockerConfig(plan: DeployPlan): string {
  * stopped partway means, and the ways forward; names neither the server nor any secret.
  */
 function releaseFailed(plan: DeployPlan): string {
-  return `::error::The release command (app.releaseCommand in ${planFilePath(plan)}) failed, so the new version was not started and the previous version keeps serving. Its output stays on the server in ${releaseLog(plan)} (it can quote data from the database, so it is not printed here; ${runbookFilePath(plan)} has the SSH command). A migration that stopped partway may have applied some of its changes, and the previous version now runs with them: read release.log to see how far it got, then fix the migration and push again to deploy forward, or restore a backup taken before this deploy.${releaseCompanionsStay(plan)}`;
+  return `::error::${releaseName(plan)} failed, so the ${releaseEnd(plan)}`;
 }
+
+/** Shown when the release command reached its limit ({@link RELEASE_LIMIT_MINUTES}). */
+function releaseLate(plan: DeployPlan, stopped: boolean): string {
+  return `::error::${releaseUnfinished(releaseName(plan), RELEASE_LIMIT_MINUTES, stopped)} The ${releaseEnd(plan)}`;
+}
+
+/** Shown when an earlier deploy's release container can't be removed: two never run at once. */
+function releaseLeft(plan: DeployPlan): string {
+  return `::error::${releaseName(plan)} of an earlier deploy may still run, and OpsCrew couldn't stop it, so the new version was not started and the previous version keeps serving. On the server, \`docker ps\` shows its container, with "release" in its name: remove it, then run the deploy again.`;
+}
+
+/** The release command, as both messages name it (the previews look for these words). */
+function releaseName(plan: DeployPlan): string {
+  return `The release command (app.releaseCommand in ${planFilePath(plan)})`;
+}
+
+/** The app's Compose project, as its `compose.yaml` names it. */
+function composeProject(plan: DeployPlan): string {
+  return plan.target.provider === "localhost" ? localComposeProject(plan) : plan.app.name;
+}
+
+/** What a release command that didn't finish leaves, and the ways forward. */
+function releaseEnd(plan: DeployPlan): string {
+  return `new version was not started and the previous version keeps serving. Its output stays on the server in ${releaseLog(plan)} (it can quote data from the database, so it is not printed here; ${runbookFilePath(plan)} has the SSH command). A migration that stopped partway may have applied some of its changes, and the previous version now runs with them: read release.log to see how far it got, then fix the migration and push again to deploy forward, or restore a backup taken before this deploy.${releaseCompanionsStay(plan)}`;
+}
+
+/**
+ * The release command's limit, as the words before Docker's, and when it began. A computer without
+ * `timeout` (macOS) runs it without a limit of its own.
+ */
+const RELEASE_LIMIT = [
+  '  _release_began="$(date +%s)"',
+  '  _release_limit=""',
+  `  if command -v timeout > /dev/null 2>&1; then _release_limit="timeout -s KILL ${RELEASE_LIMIT_MINUTES * 60}"; fi`,
+];
 
 /** Printed by a rollback's start script instead of running the release command. */
 const NO_RELEASE = "A rollback runs no release command: the data and the schema stay as they are.";
@@ -3461,12 +3498,24 @@ export function switchCommands(
             : `  echo ${shellQuote(NO_RELEASE)}`,
           "else",
           ...(agent ? ["  progress release running"] : []),
-          ...releaseCompanionLines(plan).map((line) => `  ${line}`),
           ...(hasManagedRelease(plan)
-            ? managedReleaseCommands(plan, plan.app.releaseCommand)
+            ? [
+                ...releaseCompanionLines(plan).map((line) => `  ${line}`),
+                ...managedReleaseCommands(plan, plan.app.releaseCommand),
+              ]
             : [
-                `  if ! (umask 077; docker compose run --rm --no-deps -T release < /dev/null > ${releaseLog(plan)} 2>&1); then`,
-                `    echo ${shellMessage(releaseFailed(plan))}`,
+                // One left by a deploy that was cut off would run beside this one.
+                `  ${releaseGone(composeProject(plan))}`,
+                `  if ! release_gone; then echo ${shellMessage(releaseLeft(plan))}; exit 1; fi`,
+                ...releaseCompanionLines(plan).map((line) => `  ${line}`),
+                ...RELEASE_LIMIT,
+                `  if ! (umask 077; $_release_limit docker compose run --rm --no-deps -T release < /dev/null > ${releaseLog(plan)} 2>&1); then`,
+                `    if [ -n "$_release_limit" ] && [ "$(($(date +%s) - _release_began))" -ge ${RELEASE_LIMIT_MINUTES * 60} ]; then`,
+                // The limit ends Docker's client: its container goes on until it is removed.
+                `      if release_gone; then echo ${shellMessage(releaseLate(plan, true))}; else echo ${shellMessage(releaseLate(plan, false))}; fi`,
+                "    else",
+                `      echo ${shellMessage(releaseFailed(plan))}`,
+                "    fi",
                 "    exit 1",
                 "  fi",
               ]),

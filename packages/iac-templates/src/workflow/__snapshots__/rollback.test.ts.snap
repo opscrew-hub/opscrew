@@ -50,7 +50,7 @@ exports[`the deploy job per strategy > matches the snapshot for recreate 1`] = `
           MODE: \${{ inputs.rollback && 'rollback' || 'deploy' }}
         run: |
           set -euo pipefail
-          ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20)
+          ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=30 -o ServerAliveCountMax=10)
           hold="$(ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'if [ -f /srv/apps/shop/.snapshots/.held ]; then echo held $(cat /srv/apps/shop/.snapshots/.held); fi')"
           if [[ "$hold" == held* ]]; then
             case "$hold" in "held rotation "*) printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate, or put the old values back with opscrew rotate --undo, then try again.\\n' "\${hold#held rotation }" ;; *) printf '::error::OpsCrew changed nothing on the server: a restore holds the app (.snapshots/.held in its folder), so its data may be partly restored: finish the restore with opscrew restore <copy>, or run sh snapshot.sh resume in the app'\\''s folder as the deploy user, then try again.\\n' ;; esac
@@ -943,7 +943,7 @@ exports[`the deploy job per strategy > matches the snapshot for recreate 1`] = `
             exit 1
           fi
           echo "Deploying \${TAG:-the new image} as $IMAGE"
-          ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20)
+          ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=30 -o ServerAliveCountMax=10)
           previous="$(ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'cd /srv/apps/shop && rm -f .env.previous .database.changed && if [ -f .env ]; then cp .env .env.previous && sed -n "s/^APP_IMAGE=//p" .env; fi')"
           if [[ "$previous" == opscrew-local/* ]]; then previous=; fi
           if [[ -n "$previous" && ! "$previous" =~ ^ghcr\\.io/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$ ]]; then previous=unknown; fi
@@ -1395,7 +1395,7 @@ exports[`the deploy job per strategy > matches the snapshot for recreate 1`] = `
           UPLOAD: \${{ steps.upload.outcome }}
         run: |
           set -uo pipefail
-          ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20)
+          ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=30 -o ServerAliveCountMax=10)
           if [[ "$STARTED" == skipped && "\${OTHERS:-skipped}" == skipped ]]; then
           cat > "$RUNNER_TEMP/opscrew-values-back.sh" <<'REMOTE'
           APPS_DIR="\${OPSCREW_APPS_DIR:-/srv/apps}"
@@ -1658,7 +1658,7 @@ exports[`the deploy job per strategy > matches the snapshot for rolling 1`] = `
           MODE: \${{ inputs.rollback && 'rollback' || 'deploy' }}
         run: |
           set -euo pipefail
-          ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20)
+          ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=30 -o ServerAliveCountMax=10)
           hold="$(ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'if [ -f /srv/apps/shop/.snapshots/.held ]; then echo held $(cat /srv/apps/shop/.snapshots/.held); fi')"
           if [[ "$hold" == held* ]]; then
             case "$hold" in "held rotation "*) printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate, or put the old values back with opscrew rotate --undo, then try again.\\n' "\${hold#held rotation }" ;; *) printf '::error::OpsCrew changed nothing on the server: a restore holds the app (.snapshots/.held in its folder), so its data may be partly restored: finish the restore with opscrew restore <copy>, or run sh snapshot.sh resume in the app'\\''s folder as the deploy user, then try again.\\n' ;; esac
@@ -2551,7 +2551,7 @@ exports[`the deploy job per strategy > matches the snapshot for rolling 1`] = `
             exit 1
           fi
           echo "Deploying \${TAG:-the new image} as $IMAGE"
-          ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20)
+          ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=30 -o ServerAliveCountMax=10)
           previous="$(ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'cd /srv/apps/shop && rm -f .env.previous .database.changed && if [ -f .env ]; then cp .env .env.previous && sed -n "s/^APP_IMAGE=//p" .env; fi')"
           if [[ "$previous" == opscrew-local/* ]]; then previous=; fi
           if [[ -n "$previous" && ! "$previous" =~ ^ghcr\\.io/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$ ]]; then previous=unknown; fi
@@ -3030,7 +3030,7 @@ exports[`the deploy job per strategy > matches the snapshot for rolling 1`] = `
           UPLOAD: \${{ steps.upload.outcome }}
         run: |
           set -uo pipefail
-          ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20)
+          ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=30 -o ServerAliveCountMax=10)
           if [[ "$STARTED" == skipped && "\${OTHERS:-skipped}" == skipped ]]; then
           cat > "$RUNNER_TEMP/opscrew-values-back.sh" <<'REMOTE'
           APPS_DIR="\${OPSCREW_APPS_DIR:-/srv/apps}"
@@ -3299,7 +3299,7 @@ exports[`the deploy job per strategy > matches the snapshot with services, worke
           MODE: \${{ inputs.rollback && 'rollback' || 'deploy' }}
         run: |
           set -euo pipefail
-          ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20)
+          ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=30 -o ServerAliveCountMax=10)
           hold="$(ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'if [ -f /srv/apps/shop/.snapshots/.held ]; then echo held $(cat /srv/apps/shop/.snapshots/.held); fi')"
           if [[ "$hold" == held* ]]; then
             case "$hold" in "held rotation "*) printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate, or put the old values back with opscrew rotate --undo, then try again.\\n' "\${hold#held rotation }" ;; *) printf '::error::OpsCrew changed nothing on the server: a restore holds the app (.snapshots/.held in its folder), so its data may be partly restored: finish the restore with opscrew restore <copy>, or run sh snapshot.sh resume in the app'\\''s folder as the deploy user, then try again.\\n' ;; esac
@@ -4231,7 +4231,7 @@ exports[`the deploy job per strategy > matches the snapshot with services, worke
             exit 1
           fi
           echo "Deploying \${TAG:-the new image} as $IMAGE"
-          ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20)
+          ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=30 -o ServerAliveCountMax=10)
           previous="$(ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'cd /srv/apps/shop && rm -f .env.previous .database.changed && if [ -f .env ]; then cp .env .env.previous && sed -n "s/^APP_IMAGE=//p" .env; fi')"
           if [[ "$previous" == opscrew-local/* ]]; then previous=; fi
           if [[ -n "$previous" && ! "$previous" =~ ^ghcr\\.io/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$ ]]; then previous=unknown; fi
@@ -4474,8 +4474,17 @@ exports[`the deploy job per strategy > matches the snapshot with services, worke
           if [ "$MODE" = rollback ]; then
             if [ "$database" = keep ]; then echo 'A rollback runs no release command: the data and the schema stay as they are.'; else echo 'A rollback runs no release command.'; fi
           else
-            if ! (umask 077; docker compose run --rm --no-deps -T release < /dev/null > "$APPS_DIR"/shop/release.log 2>&1); then
-              echo '::error::The release command (app.releaseCommand in opscrew/plan.yaml) failed, so the new version was not started and the previous version keeps serving. Its output stays on the server in '"$APPS_DIR"'/shop/release.log (it can quote data from the database, so it is not printed here; opscrew/RUNBOOK.md has the SSH command). A migration that stopped partway may have applied some of its changes, and the previous version now runs with them: read release.log to see how far it got, then fix the migration and push again to deploy forward, or restore a backup taken before this deploy.'
+            release_gone() { _release_left="$(docker ps -aq --filter label=com.docker.compose.project=shop --filter label=com.docker.compose.service=release --filter label=com.docker.compose.oneoff=True)" || return 1; if [ -n "$_release_left" ]; then docker rm --force $_release_left > /dev/null 2>&1 || true; fi; _release_left="$(docker ps -q --filter label=com.docker.compose.project=shop --filter label=com.docker.compose.service=release --filter label=com.docker.compose.oneoff=True)" && [ -z "$_release_left" ]; }
+            if ! release_gone; then echo '::error::The release command (app.releaseCommand in opscrew/plan.yaml) of an earlier deploy may still run, and OpsCrew couldn'\\''t stop it, so the new version was not started and the previous version keeps serving. On the server, \`docker ps\` shows its container, with "release" in its name: remove it, then run the deploy again.'; exit 1; fi
+            _release_began="$(date +%s)"
+            _release_limit=""
+            if command -v timeout > /dev/null 2>&1; then _release_limit="timeout -s KILL 3600"; fi
+            if ! (umask 077; $_release_limit docker compose run --rm --no-deps -T release < /dev/null > "$APPS_DIR"/shop/release.log 2>&1); then
+              if [ -n "$_release_limit" ] && [ "$(($(date +%s) - _release_began))" -ge 3600 ]; then
+                if release_gone; then echo '::error::The release command (app.releaseCommand in opscrew/plan.yaml) didn'\\''t finish within 60 minutes, so it was stopped. Check that it exits when its work is done. The new version was not started and the previous version keeps serving. Its output stays on the server in '"$APPS_DIR"'/shop/release.log (it can quote data from the database, so it is not printed here; opscrew/RUNBOOK.md has the SSH command). A migration that stopped partway may have applied some of its changes, and the previous version now runs with them: read release.log to see how far it got, then fix the migration and push again to deploy forward, or restore a backup taken before this deploy.'; else echo '::error::The release command (app.releaseCommand in opscrew/plan.yaml) didn'\\''t finish within 60 minutes, and OpsCrew couldn'\\''t stop it, so it may still run. Check that it exits when its work is done. The new version was not started and the previous version keeps serving. Its output stays on the server in '"$APPS_DIR"'/shop/release.log (it can quote data from the database, so it is not printed here; opscrew/RUNBOOK.md has the SSH command). A migration that stopped partway may have applied some of its changes, and the previous version now runs with them: read release.log to see how far it got, then fix the migration and push again to deploy forward, or restore a backup taken before this deploy.'; fi
+              else
+                echo '::error::The release command (app.releaseCommand in opscrew/plan.yaml) failed, so the new version was not started and the previous version keeps serving. Its output stays on the server in '"$APPS_DIR"'/shop/release.log (it can quote data from the database, so it is not printed here; opscrew/RUNBOOK.md has the SSH command). A migration that stopped partway may have applied some of its changes, and the previous version now runs with them: read release.log to see how far it got, then fix the migration and push again to deploy forward, or restore a backup taken before this deploy.'
+              fi
               exit 1
             fi
             _release_ran=true
@@ -4744,7 +4753,7 @@ exports[`the deploy job per strategy > matches the snapshot with services, worke
           UPLOAD: \${{ steps.upload.outcome }}
         run: |
           set -uo pipefail
-          ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20)
+          ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=30 -o ServerAliveCountMax=10)
           if [[ "$STARTED" == skipped && "\${OTHERS:-skipped}" == skipped ]]; then
           cat > "$RUNNER_TEMP/opscrew-values-back.sh" <<'REMOTE'
           APPS_DIR="\${OPSCREW_APPS_DIR:-/srv/apps}"

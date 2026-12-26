@@ -65,6 +65,7 @@ import {
   writeRenderedFiles,
 } from "../shared";
 import { requireDeploysRun } from "../shared/deploy-pause";
+import { deployWaitMs } from "../shared/deploy-run";
 import { codeOf, hintOf, reasonOf } from "../shared/errors";
 import { runningVersions, versionBuild } from "../status/site";
 import { planBounded, planThenApply } from "./plans";
@@ -84,7 +85,6 @@ import { appliesNow, deploymentBranchFiles, pendingStop } from "./steps";
 import { ABORT_COMMAND, FINISH_COMMAND, RUN_COMMAND } from "./texts";
 import type { RetargetGitHubApi, RetargetOptions, RetargetResult } from "./types";
 
-const WORKFLOW_WAIT_MS = 30 * 60_000;
 /** How long a site may take to answer: GitHub Pages' deploy, or DNS reaching this computer. */
 const ANSWER_WAIT_MS = 10 * 60_000;
 const ANSWER_POLL_MS = 15_000;
@@ -477,7 +477,7 @@ export async function runDeployWorkflow(
       workflowFile,
       ref,
       runId,
-      timeoutMs: WORKFLOW_WAIT_MS,
+      timeoutMs: deployWaitMs(plan),
       ...(environment === undefined
         ? {}
         : {

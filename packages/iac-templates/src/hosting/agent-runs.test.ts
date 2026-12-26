@@ -369,6 +369,20 @@ describe.skipIf(reason !== undefined)("the hosting agent", { timeout: 180_000 },
     }
   });
 
+  it("stops a release command that never ends, and leaves the running release (#622)", () => {
+    const a = account({ releaseCommand: "while :; do :; done" });
+    a.run();
+    a.publish(laravelRelease("two"), { run: 320 });
+    const file = `${a.dir}/agent.sh`;
+    const agent = readFileSync(file, "utf8");
+    const short = agent.replace("-s KILL 3600", "-s KILL 1").replace("began >= 3600", "began >= 1");
+    writeFileSync(file, short);
+    expect(a.run().output).toContain(
+      "Release 320-1 failed: the release command didn't finish within 60 minutes, so it was stopped. Check that it exits when its work is done. The running release is untouched.",
+    );
+    expect(a.releases()).toEqual(["0-0"]);
+  });
+
   switching("switches back when the new release doesn't answer", () => {
     const a = account();
     a.run();

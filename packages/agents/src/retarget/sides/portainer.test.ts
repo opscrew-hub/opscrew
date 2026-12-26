@@ -48,6 +48,8 @@ const OFFSITE_KEY = {
 };
 
 interface HarnessOptions {
+  /** Portainer never finishes a stack's deploy, and the wait for one ends at once. */
+  slow?: boolean;
   /** The plan's off-server copy of its snapshots, its key in the environment. */
   offsite?: NonNullable<DeployPlan["snapshots"]>["offsite"];
   /** The side under test (default: the new one). */
@@ -170,12 +172,22 @@ async function harness(options: HarnessOptions = {}) {
       ...(init.body !== undefined ? { body: init.body } : {}),
     });
   };
+  const request: typeof portainer.request = async (init) => {
+    const answer = await portainer.request(init);
+    return options.slow === true && init.path.startsWith("/api/stacks")
+      ? { ...answer, body: answer.body.replaceAll('"Status":1', '"Status":3') }
+      : answer;
+  };
   const services: PortainerServices = {
     client: (endpoint, token, clientDeps) =>
-      portainerClient(endpoint, token, { ...clientDeps, request: portainer.request, stream }),
+      portainerClient(endpoint, token, { ...clientDeps, request, stream }),
     inspectCertificate: async () => CERT,
     randomUUID: () => "6f1c2d3e-4a5b-4c6d-8e7f-901a2b3c4d5e",
-    wait: { now: () => 0, sleep: async () => undefined },
+    wait: {
+      now: () => 0,
+      sleep: async () => undefined,
+      ...(options.slow === true ? { timeoutMs: 0 } : {}),
+    },
   };
   const handler = new ScriptedApprovalHandler((item) => options.answer?.(item) ?? true);
   const inherited = { ...process.env };
@@ -342,6 +354,14 @@ describe("the Portainer side of a move", () => {
     // What OpsCrew created is recorded for --finish and --abort.
     const recorded = await readPortainerConnection(h.deps.paths);
     expect(recorded?.created.stacks.map((stack) => stack.role).sort()).toEqual(["app", "updater"]);
+  });
+
+  it("names the move's own command when the first deploy takes too long (#622)", async () => {
+    const h = await harness({ slow: true });
+    const error = await h.side.deploy(h.session).catch((caught: unknown) => caught);
+    expect(errorMessage(error)).toContain("is still deploying after");
+    expect(JSON.stringify(error)).toContain("run opscrew retarget again");
+    expect(JSON.stringify(error)).not.toContain("opscrew provision");
   });
 
   it("stops a script at the stack plan until --approve names its hash, with nothing changed", async () => {

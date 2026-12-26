@@ -2,57 +2,57 @@
 
 exports[`today's renders stay byte for byte (093 D8) > a Docker app with extra servers 1`] = `
 "secrets: OPSCREW_HOST OPSCREW_SSH_PRIVATE_KEY OPSCREW_SSH_KNOWN_HOSTS OPSCREW_SERVER_DATA_HOST OPSCREW_SERVER_DATA_KNOWN_HOSTS OPSCREW_SERVER_BOX_2_HOST OPSCREW_SERVER_BOX_2_KNOWN_HOSTS OPSCREW_APP_ENV OPSCREW_SERVICE_DB_ENV OPSCREW_SERVICE_DOCS_ENV OPSCREW_SERVICE_ORDERS_ENV OPSCREW_SERVICE_CACHE_ENV OPSCREW_ORIGIN_TLS OPSCREW_BUILD_ENV OPSCREW_BUILD_SECRETS
-.github/workflows/opscrew-deploy.yml sha256:15a81dfd39c285c4bc5a792b6d88b4dfcedf6693190adaac813839fdd164bfa7
-opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:9b7a28980326be2449255cc8c9098421ed832907de1b351d435ee0997bbda787
-opscrew/deploy-steps/deploy-update-the-services-on-the-server-box-2.sh sha256:71d9d1c442d2661afdc9211f352ce527a410f52fd3eb5a2ebe9dfddd0f15939b
-opscrew/deploy-steps/deploy-upload.sh sha256:93b3a3134dcef1c3d02641a01a7a84fd0a7be4dbb75bdc23ed3c582b7cb038e6
-opscrew/deploy-steps/deploy-start.sh sha256:88c06b74e3901dd24b592543d04070de3716df18c11b7fc274133cf789e53afd
-opscrew/deploy-steps/deploy-roll-back-to-the-previous-version.sh sha256:bc18d04df6278325bb809c5d73aa1f6276f4cc4a822f95c0591223b72a55a36a
+.github/workflows/opscrew-deploy.yml sha256:f668bc45d1dd1e7472b5acccc5204c5989113b172fb83a98b7af7cb31bde7914
+opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:47277ad80ecba70343660b8e2eea4d4aa792756ddcf6358f117a70209d24ee3c
+opscrew/deploy-steps/deploy-update-the-services-on-the-server-box-2.sh sha256:f982f59b8cefeacea97a06b36c113567ff34d4f2e5d22f5ad24159a364631f2d
+opscrew/deploy-steps/deploy-upload.sh sha256:5000155ed699e674136946176b7599b95f805875370e5eb69c2359630be5d652
+opscrew/deploy-steps/deploy-start.sh sha256:5c9cde283f7fef5d16636f964f371d12d801dd386696df43fbd8f217d810387c
+opscrew/deploy-steps/deploy-roll-back-to-the-previous-version.sh sha256:c571f9f1a70702afc8f837c677d053728c40c19ede2b70bd8249c68b2a6dabcc
 opscrew/deploy-steps/.gitattributes sha256:1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e"
 `;
 
 exports[`today's renders stay byte for byte (093 D8) > a Docker app with extra servers and public SSH closed 1`] = `
 "secrets: OPSCREW_SSH_PRIVATE_KEY OPSCREW_SERVER_DATA_KNOWN_HOSTS OPSCREW_SERVER_BOX_2_KNOWN_HOSTS OPSCREW_APP_ENV OPSCREW_SERVICE_DB_ENV OPSCREW_SERVICE_DOCS_ENV OPSCREW_SERVICE_ORDERS_ENV OPSCREW_SERVICE_CACHE_ENV OPSCREW_ORIGIN_TLS OPSCREW_BUILD_ENV OPSCREW_BUILD_SECRETS
-.github/workflows/opscrew-deploy.yml sha256:512c76d4f6df5dbcd87a1ddf43e50988fdc7c32c240f332823d239e7a0eedf54
-opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:9b7a28980326be2449255cc8c9098421ed832907de1b351d435ee0997bbda787
-opscrew/deploy-steps/deploy-update-the-services-on-the-server-box-2.sh sha256:71d9d1c442d2661afdc9211f352ce527a410f52fd3eb5a2ebe9dfddd0f15939b
-opscrew/deploy-steps/deploy-upload.sh sha256:bb8940f53064f849952e5d43667efb416ac5093bf150397cbc01338ac0142e33
+.github/workflows/opscrew-deploy.yml sha256:5293be087c3e17f8df6a2d87388f7c5267f9ac9417fa4456921b32c2abaaa704
+opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:47277ad80ecba70343660b8e2eea4d4aa792756ddcf6358f117a70209d24ee3c
+opscrew/deploy-steps/deploy-update-the-services-on-the-server-box-2.sh sha256:f982f59b8cefeacea97a06b36c113567ff34d4f2e5d22f5ad24159a364631f2d
+opscrew/deploy-steps/deploy-upload.sh sha256:1a810c30b8f0eecdfefd27845def1305a795710a37a0925b37e42359e65333bd
 opscrew/deploy-steps/deploy-start.sh sha256:fb605464d002a410643aa1306a8257070ae0f6b223177b60ef7236bf5631e943
-opscrew/deploy-steps/deploy-roll-back-to-the-previous-version.sh sha256:719c24b63c19d9c5a67e7655d3affc6ccd3b695a928b09bb4451bff390de413b
+opscrew/deploy-steps/deploy-roll-back-to-the-previous-version.sh sha256:ea07b1e92ef01e5cdbb93d2c563220ef120990d51d33d4537bfbcbe39142bcdc
 opscrew/deploy-steps/.gitattributes sha256:1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e"
 `;
 
 exports[`today's renders stay byte for byte (093 D8) > a Docker app with extra servers on Forgejo 1`] = `
 "secrets: OPSCREW_HOST OPSCREW_SSH_PRIVATE_KEY OPSCREW_SSH_KNOWN_HOSTS OPSCREW_SERVER_DATA_HOST OPSCREW_SERVER_DATA_KNOWN_HOSTS OPSCREW_SERVER_BOX_2_HOST OPSCREW_SERVER_BOX_2_KNOWN_HOSTS OPSCREW_REGISTRY_TOKEN OPSCREW_APP_ENV OPSCREW_SERVICE_DB_ENV OPSCREW_SERVICE_DOCS_ENV OPSCREW_SERVICE_ORDERS_ENV OPSCREW_SERVICE_CACHE_ENV OPSCREW_ORIGIN_TLS OPSCREW_BUILD_ENV OPSCREW_BUILD_SECRETS
-.forgejo/workflows/opscrew-deploy.yml sha256:6bff446fdc50bfb5b28929697ac594a7e1a5d0c32fdf6ca3b9e6402f420cc14c"
+.forgejo/workflows/opscrew-deploy.yml sha256:b0d0b340e71d5e8231e75fc961be6f773e3176319bb2ae95aa0e7585804c5804"
 `;
 
 exports[`today's renders stay byte for byte (093 D8) > a Docker app with extra servers on the server's runner 1`] = `
 "secrets: OPSCREW_SSH_PRIVATE_KEY OPSCREW_SERVER_DATA_HOST OPSCREW_SERVER_DATA_KNOWN_HOSTS OPSCREW_SERVER_BOX_2_HOST OPSCREW_SERVER_BOX_2_KNOWN_HOSTS OPSCREW_APP_ENV OPSCREW_SERVICE_DB_ENV OPSCREW_SERVICE_DOCS_ENV OPSCREW_SERVICE_ORDERS_ENV OPSCREW_SERVICE_CACHE_ENV OPSCREW_ORIGIN_TLS OPSCREW_BUILD_ENV OPSCREW_BUILD_SECRETS
-.github/workflows/opscrew-deploy.yml sha256:52d4a731440a131acc044c0bc1eaa4c236daf37c687ab9ded9a40f2d61bf39ee
-opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:9b7a28980326be2449255cc8c9098421ed832907de1b351d435ee0997bbda787
-opscrew/deploy-steps/deploy-update-the-services-on-the-server-box-2.sh sha256:71d9d1c442d2661afdc9211f352ce527a410f52fd3eb5a2ebe9dfddd0f15939b
-opscrew/deploy-steps/deploy-upload.sh sha256:bb8940f53064f849952e5d43667efb416ac5093bf150397cbc01338ac0142e33
+.github/workflows/opscrew-deploy.yml sha256:487a5b47a9323e4d4bcaf561f74718d20b96fdcfa37c2fc1672df519fd3e8dca
+opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:47277ad80ecba70343660b8e2eea4d4aa792756ddcf6358f117a70209d24ee3c
+opscrew/deploy-steps/deploy-update-the-services-on-the-server-box-2.sh sha256:f982f59b8cefeacea97a06b36c113567ff34d4f2e5d22f5ad24159a364631f2d
+opscrew/deploy-steps/deploy-upload.sh sha256:1a810c30b8f0eecdfefd27845def1305a795710a37a0925b37e42359e65333bd
 opscrew/deploy-steps/deploy-start.sh sha256:fb605464d002a410643aa1306a8257070ae0f6b223177b60ef7236bf5631e943
-opscrew/deploy-steps/deploy-roll-back-to-the-previous-version.sh sha256:719c24b63c19d9c5a67e7655d3affc6ccd3b695a928b09bb4451bff390de413b
+opscrew/deploy-steps/deploy-roll-back-to-the-previous-version.sh sha256:ea07b1e92ef01e5cdbb93d2c563220ef120990d51d33d4537bfbcbe39142bcdc
 opscrew/deploy-steps/.gitattributes sha256:1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e"
 `;
 
 exports[`today's renders stay byte for byte (093 D8) > a Docker game server 1`] = `
 "secrets: OPSCREW_HOST OPSCREW_SSH_PRIVATE_KEY OPSCREW_SSH_KNOWN_HOSTS OPSCREW_APP_ENV OPSCREW_ORIGIN_TLS OPSCREW_BUILD_ENV OPSCREW_BUILD_SECRETS
-.github/workflows/opscrew-deploy.yml sha256:2fa8d705b515b03ecfca96bd13b73a845604fbb0b1cbb56c7a47b87a2fc45ce1
-opscrew/deploy-steps/deploy-upload.sh sha256:ab87ed4c954ee6b7551f4c288a862c7b3123e063883fd86392eddb0a94bc7e04
+.github/workflows/opscrew-deploy.yml sha256:b3c43ddd39dc5e3920420cf56f555a1034d70e295d1d18f8fc0f266e5e28da98
+opscrew/deploy-steps/deploy-upload.sh sha256:6c9cb06f9ce800135cd7c1f50fc62d077135536ccbeed18e644babe3482cc326
 opscrew/deploy-steps/.gitattributes sha256:1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e"
 `;
 
 exports[`today's renders stay byte for byte (093 D8) > a Docker game server with extra servers 1`] = `
 "secrets: OPSCREW_HOST OPSCREW_SSH_PRIVATE_KEY OPSCREW_SSH_KNOWN_HOSTS OPSCREW_SERVER_DATA_HOST OPSCREW_SERVER_DATA_KNOWN_HOSTS OPSCREW_SERVER_BOX_2_HOST OPSCREW_SERVER_BOX_2_KNOWN_HOSTS OPSCREW_APP_ENV OPSCREW_SERVICE_DB_ENV OPSCREW_SERVICE_DOCS_ENV OPSCREW_SERVICE_ORDERS_ENV OPSCREW_SERVICE_CACHE_ENV OPSCREW_ORIGIN_TLS OPSCREW_BUILD_ENV OPSCREW_BUILD_SECRETS
-.github/workflows/opscrew-deploy.yml sha256:d4bbf7c870f1a5f2295097c46d8ec98e4e62fcf8fb875e6436bc7a9545bcfcf7
-opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:9b7a28980326be2449255cc8c9098421ed832907de1b351d435ee0997bbda787
-opscrew/deploy-steps/deploy-update-the-services-on-the-server-box-2.sh sha256:71d9d1c442d2661afdc9211f352ce527a410f52fd3eb5a2ebe9dfddd0f15939b
-opscrew/deploy-steps/deploy-upload.sh sha256:628b15cf41bf2ee6448cbf6fa6a0e6b1247363a8786d60b6976c545030b99d88
-opscrew/deploy-steps/deploy-start.sh sha256:815d6bea5cfea8c21d0e82ec03a8b44d5c568db41e66d3aa57108cb826fc450d
-opscrew/deploy-steps/deploy-roll-back-to-the-previous-version.sh sha256:72c48ba70dbc5df010f9f84c9cd5cdaf00b9c781b2e87866e8af8fde1f6f735b
+.github/workflows/opscrew-deploy.yml sha256:712527ed072d3d65c0e02844698f1c31594aa299b520392a08b7475649a493cd
+opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:47277ad80ecba70343660b8e2eea4d4aa792756ddcf6358f117a70209d24ee3c
+opscrew/deploy-steps/deploy-update-the-services-on-the-server-box-2.sh sha256:f982f59b8cefeacea97a06b36c113567ff34d4f2e5d22f5ad24159a364631f2d
+opscrew/deploy-steps/deploy-upload.sh sha256:ef643f5e707105d1e6b2e37720363c96845b1e50f183d63017904366bd0d2bdd
+opscrew/deploy-steps/deploy-start.sh sha256:fcf8d6655de3a41d2f32c7a9aa3d5c0806817aa53b62aaaf83eae9ff8f8ec3db
+opscrew/deploy-steps/deploy-roll-back-to-the-previous-version.sh sha256:b35a12c82e525dc177dbb503afc1024c9762a916cc2f64ffdc2b65498f5e8dc6
 opscrew/deploy-steps/.gitattributes sha256:1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e"
 `;
 
@@ -116,7 +116,7 @@ jobs:
           HOST: \${{ secrets.OPSCREW_HOST }}
         run: |
           set -euo pipefail
-          ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20 -o Port=2222)
+          ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -o Port=2222)
           ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s <<'REMOTE'
           set -eu
           if ! ( systemctl is-active --quiet opscrew-gamesrv-bot.service && systemctl show --property=TasksCurrent --value opscrew-gamesrv-bot.service | grep -Eq "^[1-9][0-9]*$" ); then
@@ -187,7 +187,7 @@ jobs:
           HOST: \${{ secrets.OPSCREW_HOST }}
         run: |
           set -euo pipefail
-          ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20 -o Port=2222)
+          ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -o Port=2222)
           ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s <<'REMOTE'
           set -eu
           if ! ( systemctl is-active --quiet opscrew-gamesrv-bot.service && systemctl show --property=TasksCurrent --value opscrew-gamesrv-bot.service | grep -Eq "^[1-9][0-9]*$" ); then
@@ -1242,7 +1242,7 @@ jobs:
           HOST: \${{ secrets.OPSCREW_HOST }}
         run: |
           set -euo pipefail
-          ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20 -o Port=2222)
+          ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -o Port=2222)
           ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s <<'REMOTE'
           set -eu
           cd /srv/apps/bot
@@ -1257,7 +1257,7 @@ jobs:
 
 === opscrew/deploy-steps/deploy-upload.sh
 set -euo pipefail
-ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20 -o Port=2222)
+ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -o Port=2222)
 hold="$(ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'if [ -f /srv/apps/bot/.snapshots/.held ]; then echo held $(cat /srv/apps/bot/.snapshots/.held); fi')"
 if [[ "$hold" == held* ]]; then
   case "$hold" in "held rotation "*) printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate, or put the old values back with opscrew rotate --undo, then try again.\\n' "\${hold#held rotation }" ;; *) printf '::error::OpsCrew changed nothing on the server: a restore holds the app (.snapshots/.held in its folder), so its data may be partly restored: finish the restore with opscrew restore <copy>, or run sh snapshot.sh resume in the app'\\''s folder as the deploy user, then try again.\\n' ;; esac
@@ -2198,7 +2198,7 @@ jobs:
           _token="\${OPSCREW_GAME_AGENT_TOKEN:-}"
           export -n _url _token
           unset OPSCREW_GAME_AGENT_URL OPSCREW_GAME_AGENT_TOKEN
-          ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20 -o Port=2222)
+          ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -o Port=2222)
           _endpoint='^wss://([a-zA-Z0-9.-]+|\\[[0-9a-fA-F:]+\\])(:[0-9]{1,5})?(/([a-zA-Z0-9_.!$&'\\''()*+,~;=:@/-]|%[a-fA-F0-9]{2})*)?$'
           if [[ -z "$_token" ]]; then
             ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'cd /srv/apps/bot && rm -f -- game-agent.env'
@@ -2217,7 +2217,7 @@ jobs:
           HOST: \${{ secrets.OPSCREW_HOST }}
         run: |
           set -euo pipefail
-          ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20 -o Port=2222)
+          ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -o Port=2222)
           ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s <<'REMOTE'
           set -eu
           if ! ( systemctl is-active --quiet opscrew-gamesrv-bot.service && systemctl show --property=TasksCurrent --value opscrew-gamesrv-bot.service | grep -Eq "^[1-9][0-9]*$" ); then

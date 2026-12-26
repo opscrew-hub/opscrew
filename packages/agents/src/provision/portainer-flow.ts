@@ -736,6 +736,7 @@ export function preparePortainerStacks(
       options: {
         secrets,
         valueKey,
+        again: input.command,
         ...(services.wait !== undefined ? { wait: services.wait } : {}),
         ...(stack.swarm !== undefined
           ? { swarmConfigs: stack.swarm.configs, stackFile: stack.swarm.stackFile }

@@ -214,7 +214,9 @@ describe("renderPreviewWorkflow", () => {
       'out="$(ssh "${ssh_opts[@]}" "deploy@${HOST}" "down $NUMBER" < /dev/null)" || code=$?',
     );
     const own = render(previewPlan({ provider: "own" }), testContext({ sshPort: 2222 })).content;
-    expect(own).toContain("-o ConnectTimeout=20 -o Port=2222)");
+    expect(own).toContain(
+      "-o ConnectTimeout=20 -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -o Port=2222)",
+    );
   });
 
   it("pins every action by commit from the pin table", () => {

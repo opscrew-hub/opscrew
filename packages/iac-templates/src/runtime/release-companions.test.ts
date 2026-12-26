@@ -59,6 +59,8 @@ describe("app.dependsOn", () => {
       };
       const order = [
         "docker compose pull",
+        // One a deploy that was cut off left goes first (#622).
+        "if ! release_gone; then",
         "> companion-pg.env.tmp",
         "docker compose up --no-start --no-deps $(keep_companion pg) pg",
         "chown",

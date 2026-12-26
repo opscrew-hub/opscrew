@@ -564,7 +564,10 @@ npx opscrew provision --env preview
 
 To change the preview values, edit `.env.preview` and run `opscrew provision --env preview`.
 
-A changed recipe, or changed values, makes provision ask for your approval again. Running previews
+A changed recipe, or changed values, makes provision ask for your approval again. The previews' start
+script is part of the recipe, so a new OpsCrew version that changes it asks once too. For example,
+the release command's 60-minute limit reaches the previews of an app with a release command only
+after that approval. Running previews
 take the new recipe at their next push. A service the recipe no longer has is removed from them with its
 data, as the standing approval allows.
 

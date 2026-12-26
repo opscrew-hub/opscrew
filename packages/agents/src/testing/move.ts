@@ -1088,7 +1088,7 @@ function opOf(command: string): string {
   if (command.startsWith(`rm -f /srv/apps/${APP}/opscrew-move.dump`)) return "rm dump";
   // The release command in the window, in a one-off run of the deployed compose file's service.
   if (command.endsWith("config --services")) return "services?";
-  if (command.endsWith("docker compose run --rm --no-deps -T release")) return "release";
+  if (command.includes("docker compose run --rm --no-deps -T release")) return "release";
   // A move's marker (FR-3027), what the last deploy left, and the services it started.
   if (command.endsWith(`: > /srv/apps/${APP}/.move.waiting`)) return "mark waiting";
   if (command.endsWith(`copied > /srv/apps/${APP}/.move.waiting`)) return "mark copied";

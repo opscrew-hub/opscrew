@@ -15,9 +15,10 @@ import {
   NEW_SERVERS,
   OLD_IPV4,
   OLD_IPV6,
+  ScriptedRunner,
   TOKENS,
 } from "../../testing";
-import type { MoveSession } from "../session";
+import { type MoveSession, remoteFor } from "../session";
 import { cloudSide } from "./cloud";
 
 const NEW = NEW_SERVERS.digitalocean;
@@ -105,6 +106,16 @@ describe.skipIf(!findExecutable("git"))("a side over SSH", () => {
     expect(args.slice(-4)).toEqual(["-p", "22", `deploy@${NEW.ipv4}`, "docker system dial-stdio"]);
     // The carrier is the pinned busybox, pulled when the server lacks it.
     expect(docker.images).toEqual(new Set([IMAGES.busybox.ref]));
+  });
+
+  it("keeps the connection alive while a command there is silent, as a release command is", async () => {
+    const h = await moveHarness();
+    const runner = new ScriptedRunner();
+    const shell = remoteFor({ ...h.deps, runner }, {}, "/keys/deploy", NEW.ipv4);
+    await shell.run("true");
+    expect(runner.calls.at(-1)?.args).toEqual(
+      expect.arrayContaining(["ServerAliveInterval=15", "ServerAliveCountMax=4"]),
+    );
   });
 
   it("reaches the old server for the old side", async () => {

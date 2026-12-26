@@ -430,7 +430,7 @@ describe.skipIf(!findExecutable("git"))("the PHP app's move: a kept folder and M
     );
     expect(started).toBeGreaterThanOrEqual(0);
     expect(started).toBeLessThan(
-      windowCommands.findIndex((c) => c.endsWith("docker compose run --rm --no-deps -T release")),
+      windowCommands.findIndex((c) => c.includes("docker compose run --rm --no-deps -T release")),
     );
     expect(h.hosts.host(NEW_IPV4)).toMatchObject({ app: true, marker: undefined });
     expect(h.session.plan.app.build).toMatchObject({ builder: "railpack", webRoot: "public" });
