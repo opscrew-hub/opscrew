@@ -109,6 +109,9 @@ leave the field out when two copies may briefly overlap.
   for that moment. On a multi-node Docker Swarm, if the data node becomes unreachable and then
   returns, Swarm does not wait for the old task on a down node, so the returning node can briefly
   run both tasks at once (no stack setting prevents this; a single-node Swarm is not affected).
+- **Its workers and scheduled jobs stop first:** such an app often upgrades its own files and
+  tables when the new version starts, and the old version's jobs must not use them meanwhile. See
+  [below](#workers-and-scheduled-jobs-of-such-an-app).
 - **Overlapping features are refused:** `deploy.strategy: rolling`, `app.servers`,
   `scaling.loadBalancer`, `scaling.canary.enabled: true`, `scaling.autoscale`, `opscrew retarget`
   (except off a lost server), managed cloud computes that can start a second copy (ECS, Lambda,
@@ -123,3 +126,39 @@ leave the field out when two copies may briefly overlap.
     database and volumes, isolated from production.
   - **The release command (`app.releaseCommand`):** runs as a short-lived one-off container for
     migrations or setup before the switch, not as a second copy of the web process serving traffic.
+
+### Workers and scheduled jobs of such an app
+
+On a server, on this computer and on an app's own server at AWS, Azure or Google Cloud, a deploy of
+an app with `app.single: true` goes in this order:
+
+1. The release command runs, while the old version still serves and its jobs still run.
+2. The workers and the scheduled jobs stop. Each has its usual time to finish a job
+   (`stopGraceSeconds`); one that needs longer is ended, as in any deploy.
+3. The new version of the web process replaces the old one.
+4. Once it answers its health check, the workers and scheduled jobs start on the new version, and
+   must keep running for 30 seconds.
+
+When step 3 or 4 fails, or the run is cancelled, the old version's web process comes back first, then
+the workers and scheduled jobs that ran before. At Azure and Google Cloud, a run that is cancelled
+from step 2 on goes on to its end on the server instead. `opscrew rollback` and `opscrew promote` go
+in the same order.
+
+- **The release command runs beside the old version.** Its web process serves until step 3, so a
+  migration there must fit the old version anyway, and stopping only the jobs would not change that.
+  It would also leave you without jobs for as long as the command runs. Leave a change that nothing
+  may see half done to the new version's own start.
+- **When the server restarts, or can't be reached, between steps 2 and 4,** the workers and scheduled
+  jobs can stay stopped: Docker doesn't start again what was stopped on purpose. The run's rollback
+  step starts them when it reaches the server. If it can't, run the deploy again: it starts them.
+- **In a Portainer (standalone Docker),** Docker Compose stops the old web process, workers and jobs
+  before it starts anything new, the release command included. The new workers and jobs then start
+  together with the new web process and don't wait for its health check. If a job must not run while
+  the app upgrades itself, let the job check for that and end.
+- **On a Docker Swarm,** each service is updated on its own and Swarm keeps no order between them, so
+  an old worker can still run while the new web process starts. Before a version that upgrades its
+  data, turn the workers and jobs off (`enabled: false`) in a deploy of their own, and on again after
+  it.
+- **A worker on another server** (`processes.workers[].servers`) is replaced there only after the
+  app's server, so its old version runs until then. Run it on the app's server if it uses what the
+  app upgrades.

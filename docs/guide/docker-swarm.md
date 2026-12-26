@@ -38,7 +38,8 @@ Swarm stack in the environment you picked") with `target.swarm: true` in `opscre
   back only after the broken one stops. On a Swarm with several nodes, if the data node becomes
   unreachable and later comes back, Swarm does not wait for the old task on a node that was down, so
   both tasks can briefly overlap on that node when it returns; no stack setting prevents this, while
-  a single-node Swarm is not affected.
+  a single-node Swarm is not affected. Swarm keeps no order between the app and its workers: see
+  [what that means for such an app](zero-downtime.md#workers-and-scheduled-jobs-of-such-an-app).
 - **The app's health check** asks its health route with a tool its image has, as on a single server.
   OpsCrew's own Java, Go, Rust and .NET images have no shell to run a check in, so there Swarm
   only sees whether the new task keeps running. Your own Dockerfile's image is asked with `wget` or
