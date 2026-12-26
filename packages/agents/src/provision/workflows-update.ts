@@ -13,6 +13,7 @@ import {
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
+import { requireNoUnmigratedRuntimeSwitch } from "../game-migrate/guard";
 import { planFile } from "../runners/words";
 import {
   approveAndWriteRenderedFiles,
@@ -143,6 +144,7 @@ export async function updateWorkflows(
     "it has no deploy workflow",
     `\`opscrew provision${flags}\` applies a change to its plan.`,
   );
+  await requireNoUnmigratedRuntimeSwitch(deps, plan, `opscrew workflows update${flags}`, { flags });
   const provision = `npx opscrew provision${flags}`;
   const refuse = (reason: string, hint = "") =>
     new OpsCrewError("PHASE_PRECONDITION", `${reason} Nothing was changed.`, {

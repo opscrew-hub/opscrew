@@ -22,6 +22,7 @@ import { APP_SERVER, type DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { followsBranch, workflowBranch } from "../environments/branches";
 import { commandFlags } from "../environments/choice";
+import { requireNoUnmigratedRuntimeSwitch } from "../game-migrate/guard";
 import { type RunningReads, runningInputs } from "../promote/running";
 import { dataEncryptionSecretNames } from "../provision/data-encryption";
 import { requireNoCloudflareMove } from "../provision/guard";
@@ -501,7 +502,9 @@ export async function rotateSshKey(
 ): Promise<SshKeyRotation> {
   requireNoCloudflareMove(plan);
   const { root, environment, app } = deps.paths;
-  const again = `opscrew rotate ${which}${await commandFlags(root, environment, app)}`;
+  const flags = await commandFlags(root, environment, app);
+  const again = `opscrew rotate ${which}${flags}`;
+  await requireNoUnmigratedRuntimeSwitch(deps, plan, again, { flags });
   requireKey(deps, plan, which, again);
   const ownHostPlan = services.ownHostPlan ?? ownHostPlans(deps, plan, again, services);
   await assertValuesCurrent(deps);

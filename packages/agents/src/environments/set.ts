@@ -6,6 +6,7 @@ import {
   readArtifact,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
+import { requireNoUnmigratedRuntimeSwitch } from "../game-migrate/guard";
 import { writePlan } from "../shared";
 import { changeGenerated } from "../shared/app-secrets";
 import { promotesNothing } from "../shared/git-platform";
@@ -53,6 +54,7 @@ export async function setEnvironment(
 ): Promise<DeployPlan> {
   const { paths } = deps;
   const before = await readArtifact("plan", paths.files.plan);
+  await requireNoUnmigratedRuntimeSwitch(deps, before, `opscrew env set ${paths.environment}`);
   refuseMailServer(
     before,
     "opscrew env set",
