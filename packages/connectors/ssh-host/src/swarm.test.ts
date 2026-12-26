@@ -640,7 +640,9 @@ esac`,
       expect.objectContaining({
         code: "compose-app-running",
         message: expect.stringContaining("/srv/apps/shop"),
-        hint: expect.stringMatching(/docker compose down.*\/srv\/apps\/shop.*without `-v`/),
+        hint: expect.stringMatching(
+          /docker compose down.*\/srv\/apps\/shop.*without `-v`.*opscrew-shop_….*starts empty/,
+        ),
       }),
     ]);
     expect(singlePlan.findings[0]?.hint).not.toContain("opscrew stop");

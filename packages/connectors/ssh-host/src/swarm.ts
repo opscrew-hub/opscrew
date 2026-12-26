@@ -514,18 +514,20 @@ export function composeAppRunningFinding(
   app: string,
 ): SwarmFinding | undefined {
   const appDir = `${APPS_DIR}/${app}`;
+  const stackName = swarmStackName(app);
+  const volumeNote = `Swarm uses different volume names (\`${stackName}_…\`) than Compose (\`${app}_…\`), so the new Swarm stack starts empty; copy the data from your Compose volumes first if you want to keep it.`;
   if (facts.composeCheckFailed === true) {
     return {
       code: "compose-app-check-failed",
       message: `OpsCrew could not check whether a standalone Docker Compose copy of "${app}" is running in ${appDir}, so it stopped to keep two copies of an app.single web process from running at once.`,
-      hint: `Check \`docker ps\` on the server and, if a Compose copy is running in ${appDir}, stop it with \`docker compose down\` in ${appDir} (without \`-v\`, so your volumes stay), then run the command again.`,
+      hint: `Check \`docker ps\` on the server and, if a Compose copy is running in ${appDir}, stop it with \`docker compose down\` in ${appDir} (without \`-v\`, so your Compose volumes stay), then run the command again. ${volumeNote}`,
     };
   }
   if (facts.composeAppDirs?.includes(appDir)) {
     return {
       code: "compose-app-running",
       message: `A standalone Docker Compose copy of "${app}" is still running in ${appDir}, so deploying it as a Docker Swarm stack would run two copies of an app.single web process at once.`,
-      hint: `Run \`docker compose down\` in ${appDir} (without \`-v\`, so your volumes stay), then run the command again.`,
+      hint: `Run \`docker compose down\` in ${appDir} (without \`-v\`, so your Compose volumes stay), then run the command again. ${volumeNote}`,
     };
   }
   return undefined;

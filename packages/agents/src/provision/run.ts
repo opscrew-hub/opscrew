@@ -873,7 +873,7 @@ async function provisionFlow(
   /** The command again for this environment. */
   const rerun = `${command}${flags}`;
   if (ownServer && phase === "provision") {
-    await requireNoOwnSwarmPin(deps.paths, plan, rerun);
+    await requireNoOwnSwarmPin(deps.paths, plan, flags);
   }
   /** What pauses the environment's deploys, once it is read below. */
   let paused: DeployPause | undefined;
@@ -1149,7 +1149,7 @@ async function provisionFlow(
   // app: previews need a server with nothing else on it.
   if (previews && early !== undefined) requireServerForPreviews(early.facts, plan.app.name, again);
   if (ownServer && phase === "provision" && early !== undefined) {
-    requireNoOwnSwarmStackOnHost(plan, early.facts, rerun);
+    requireNoOwnSwarmStackOnHost(plan, early.facts, flags);
   }
   const cloudflare = await setupCloudflare(deps, plan, services);
   const thirdPartyEdge = await setupThirdPartyEdge(deps, plan, services);

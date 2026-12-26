@@ -856,7 +856,8 @@ export async function prepareOwnServer(
       phase: input.phase,
     }));
   if (input.phase === "provision") {
-    requireNoOwnSwarmStackOnHost(plan, facts, input.command);
+    const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
+    requireNoOwnSwarmStackOnHost(plan, facts, flags);
   }
   if ((facts.arch === "amd64" || facts.arch === "arm64") && facts.arch !== target.arch) {
     throw new OpsCrewError(

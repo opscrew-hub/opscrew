@@ -100,11 +100,17 @@ over SSH (`target.provider: own`, `target.swarm: true` in `opscrew/plan.yaml`):
    solely over stdin into `docker stack deploy` (never written to disk or CLI arguments). For
    `app.single: true`, if a standalone Docker Compose copy of the app is still running in
    `/srv/apps/<app>` (or Docker cannot check), `provision` refuses before changing anything until
-   you run `docker compose down` in `/srv/apps/<app>` (without `-v`, so your volumes stay). If you
-   later switch back from Swarm to standalone Compose (`server.swarm` set to `no`), `provision`
-   likewise refuses for every app while `.opscrew/own-swarm.json` or stack `opscrew-<app>` still
-   exists, until you run `docker stack rm opscrew-<app>` (and remove `.opscrew/own-swarm.json` if
-   present) or set `server.swarm` back to `yes` and run `opscrew destroy`.
+   you run `docker compose down` in `/srv/apps/<app>` (without `-v`, so your Compose volumes stay).
+   If you later switch back from Swarm to standalone Compose (`server.swarm` set to `no`),
+   `provision` likewise refuses for every app while `.opscrew/own-swarm.json` or stack
+   `opscrew-<app>` still exists (or if `docker stack ls` fails on an active Swarm manager): run
+   `docker stack rm opscrew-<app>`, wait until `docker ps` no longer shows its containers, and
+   delete `.opscrew/own-swarm.json` if present — or, when `.opscrew/own-swarm.json` is still on
+   this computer, set `server.swarm` back to `yes`, run `opscrew design` and `opscrew destroy`,
+   then set `server.swarm` back to `no` and run `opscrew design` before `opscrew provision`.
+   Nothing is deleted from your volumes when switching in either direction, but Compose (`<app>_…`)
+   and Swarm (`opscrew-<app>_…`) use different volume names, so the new side starts empty — copy
+   your data first if you want to keep it.
 
 ### Multi-manager Swarms over SSH
 

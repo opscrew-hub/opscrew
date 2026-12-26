@@ -869,51 +869,68 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
     expect(report.clean).toBe(true);
   });
 
-  it("refuses switching an own server from Swarm back to Compose while a pin or Swarm stack remains (#623)", async () => {
+  it("refuses switching an own server from Swarm back to Compose while a pin, Swarm stack, or manager stack-check failure remains (#623)", async () => {
     const dir = await mkdtemp(join(tmpdir(), "opscrew-swarm-to-compose-"));
     dirs.push(dir);
     const deps = await makeDeps(dir);
     const plan = await makeOwnSwarmPlan();
     const stackName = `opscrew-${plan.app.name}`;
+    const flags = " --env staging --app api";
 
     // No pin, no stack -> allowed.
-    await expect(
-      requireNoOwnSwarmPin(deps.paths, plan, "opscrew provision"),
-    ).resolves.toBeUndefined();
+    await expect(requireNoOwnSwarmPin(deps.paths, plan, flags)).resolves.toBeUndefined();
     expect(() =>
-      requireNoOwnSwarmStackOnHost(
-        plan,
-        { docker: { swarm: false } } as never,
-        "opscrew provision",
-      ),
+      requireNoOwnSwarmStackOnHost(plan, { docker: { swarm: false } } as never, flags),
     ).not.toThrow();
 
-    // Local pin present -> refused before any change, naming both ways out.
+    // Local pin present -> refused before any change, naming --env/--app flags, switching back to
+    // server.swarm: no before provision, waiting on docker ps, and warning Compose starts empty.
     await recordOwnSwarmPin(deps.paths, { clusterId: CLUSTER_1, dataNodeId: NODE_A });
-    await expect(requireNoOwnSwarmPin(deps.paths, plan, "opscrew provision")).rejects.toMatchObject(
-      {
-        code: "PHASE_PRECONDITION",
-        message: expect.stringContaining(stackName),
-        hint: expect.stringMatching(
-          new RegExp(`docker stack rm ${stackName}.*server\\.swarm.*opscrew destroy`),
-        ),
-      },
+    const pinErr = (await requireNoOwnSwarmPin(deps.paths, plan, flags).catch(
+      (e: unknown) => e,
+    )) as OpsCrewError;
+    expect(pinErr.code).toBe("PHASE_PRECONDITION");
+    expect(pinErr.message).toContain(stackName);
+    expect(pinErr.hint).toContain(`docker stack rm ${stackName}`);
+    expect(pinErr.hint).toContain("wait until `docker ps` no longer shows its containers");
+    expect(pinErr.hint).toContain(`opscrew interview${flags}`);
+    expect(pinErr.hint).toContain(`opscrew destroy${flags}`);
+    expect(pinErr.hint).toMatch(
+      /set `server\.swarm` back to `no` in `opscrew interview --env staging --app api` and run `opscrew design --env staging --app api`\. Then run `opscrew provision --env staging --app api` again/,
     );
+    expect(pinErr.hint).toContain("Compose starts empty");
 
-    // Server still has the Swarm stack (even without a local pin) -> refused before any change.
-    expect(() =>
+    // Server still has the Swarm stack (no pin) -> offers only docker stack rm (not opscrew destroy).
+    let stackErr: OpsCrewError | undefined;
+    try {
       requireNoOwnSwarmStackOnHost(
         plan,
         { docker: { swarm: true, swarmStacks: [stackName] } } as never,
-        "opscrew provision",
+        flags,
+      );
+    } catch (e) {
+      stackErr = e as OpsCrewError;
+    }
+    expect(stackErr?.code).toBe("PHASE_PRECONDITION");
+    expect(stackErr?.message).toContain(stackName);
+    expect(stackErr?.hint).toContain(`docker stack rm ${stackName}`);
+    expect(stackErr?.hint).toContain("wait until `docker ps` no longer shows its containers");
+    expect(stackErr?.hint).toContain(`opscrew provision${flags}`);
+    expect(stackErr?.hint).toContain("Compose starts empty");
+    expect(stackErr?.hint).not.toContain("opscrew destroy");
+
+    // Active Swarm manager where docker stack ls failed -> refused fail-closed.
+    expect(() =>
+      requireNoOwnSwarmStackOnHost(
+        plan,
+        { docker: { swarm: true, swarmStacksCheckFailed: true } } as never,
+        flags,
       ),
     ).toThrow(
       expect.objectContaining({
         code: "PHASE_PRECONDITION",
-        message: expect.stringContaining(stackName),
-        hint: expect.stringMatching(
-          new RegExp(`docker stack rm ${stackName}.*server\\.swarm.*opscrew destroy`),
-        ),
+        message: expect.stringContaining("docker stack ls"),
+        hint: expect.stringContaining(`docker stack rm ${stackName}`),
       }),
     );
   });

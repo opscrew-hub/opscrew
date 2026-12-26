@@ -101,7 +101,7 @@ export async function removeOwnSwarmPin(paths: Pick<ProjectPaths, "stateDir">): 
 export async function requireNoOwnSwarmPin(
   paths: Pick<ProjectPaths, "root" | "stateDir">,
   plan: Pick<DeployPlan, "app">,
-  command: string,
+  flags = "",
 ): Promise<void> {
   const pin = await readOwnSwarmPin(paths);
   if (pin === undefined) return;
@@ -111,27 +111,38 @@ export async function requireNoOwnSwarmPin(
     "PHASE_PRECONDITION",
     `This app is still recorded as a Docker Swarm stack ("${stackName}") in ${pinRel}, so deploying it with standalone Docker Compose would run it beside that stack. Nothing was changed.`,
     {
-      hint: `Remove the Swarm stack first: either run \`docker stack rm ${stackName}\` on the Swarm manager and delete ${pinRel}, or set \`server.swarm\` back to \`yes\` in \`opscrew interview\`, run \`opscrew design\`, and run \`opscrew destroy\`, then run \`${command}\` again.`,
+      hint: `Remove the Swarm stack first: either run \`docker stack rm ${stackName}\` on the Swarm manager, wait until \`docker ps\` no longer shows its containers, and delete ${pinRel}; or set \`server.swarm\` back to \`yes\` in \`opscrew interview${flags}\`, run \`opscrew design${flags}\` and \`opscrew destroy${flags}\`, then set \`server.swarm\` back to \`no\` in \`opscrew interview${flags}\` and run \`opscrew design${flags}\`. Then run \`opscrew provision${flags}\` again. Compose uses different volume names (\`${plan.app.name}_…\`) than Swarm (\`${stackName}_…\`), so Compose starts empty; copy the data from the Swarm volumes first if you want to keep it.`,
     },
   );
 }
 
 /**
  * Refuses provisioning an own server with standalone Compose while the server still has the app's
- * Docker Swarm stack (`opscrew-<app>`, for every app, #623).
+ * Docker Swarm stack (`opscrew-<app>`) or while `docker stack ls` failed on an active Swarm
+ * manager (for every app, #623).
  */
 export function requireNoOwnSwarmStackOnHost(
   plan: Pick<DeployPlan, "app">,
   facts: Pick<HostFacts, "docker">,
-  command: string,
+  flags = "",
 ): void {
   const stackName = swarmStackName(plan.app.name);
+  const volumeNote = `Compose uses different volume names (\`${plan.app.name}_…\`) than Swarm (\`${stackName}_…\`), so Compose starts empty; copy the data from the Swarm volumes first if you want to keep it.`;
+  if (facts.docker.swarmStacksCheckFailed === true) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `Your server is an active Docker Swarm manager, and OpsCrew could not run \`docker stack ls\` to check whether the Swarm stack "${stackName}" is still running there. Nothing was changed.`,
+      {
+        hint: `Check \`docker stack ls\` on the Swarm manager. If "${stackName}" is still there, remove it with \`docker stack rm ${stackName}\` and wait until \`docker ps\` no longer shows its containers, then run \`opscrew provision${flags}\` again. ${volumeNote}`,
+      },
+    );
+  }
   if (!facts.docker.swarmStacks?.includes(stackName)) return;
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
     `Your server still has the Docker Swarm stack "${stackName}", so deploying "${plan.app.name}" with standalone Docker Compose would run two copies on the same server. Nothing was changed.`,
     {
-      hint: `Remove the Swarm stack first: either run \`docker stack rm ${stackName}\` on the Swarm manager, or set \`server.swarm\` back to \`yes\` in \`opscrew interview\`, run \`opscrew design\`, and run \`opscrew destroy\`, then run \`${command}\` again.`,
+      hint: `Run \`docker stack rm ${stackName}\` on the Swarm manager, wait until \`docker ps\` no longer shows its containers, then run \`opscrew provision${flags}\` again. ${volumeNote}`,
     },
   );
 }
