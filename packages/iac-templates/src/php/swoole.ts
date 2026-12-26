@@ -35,7 +35,7 @@ import {
   TOOLS,
   toolDownloadUrl,
 } from "../pins";
-import { MAX_PAUSE_SECONDS } from "../workflow/switch";
+import { maxPauseSeconds } from "../workflow/switch";
 import { phpBuildStages } from "./build-stage";
 import { heredoc, runLines } from "./dockerfile";
 import { phpEntrypointEnv, phpEntrypointSh } from "./entrypoint";
@@ -416,12 +416,13 @@ ${phpSizingIni("swoole")}`;
  * The warning design shows for a plan on the `swoole` runtime with the Swoole extension and a
  * recreate deploy (SQLite apps get one): Swoole takes its whole `max_wait_time` (the drain,
  * {@link drainSecondsOf}) to stop, with no request in flight too, while kamal-proxy holds the
- * app's requests for at most 90 seconds until the new copy is healthy. Undefined for any other
+ * app's requests for at most {@link maxPauseSeconds} until the new copy is healthy. Undefined for any other
  * plan, OpenSwoole's included, which stops once its requests finish.
  */
 export function phpSwooleRecreateWarning(plan: DeployPlan): string | undefined {
   if (phpRuntimeOf(plan) !== "swoole" || plan.deploy.strategy !== "recreate") return undefined;
   if ((plan.app.build?.phpSwooleExtension ?? "swoole") !== "swoole") return undefined;
   const wait = drainSecondsOf(plan);
-  return `Swoole waits its whole max_wait_time of ${wait} seconds (the drain) before it stops, even with no request in flight, and on a recreate deploy kamal-proxy holds the app's requests while the old copy stops and the new one starts, for at most ${MAX_PAUSE_SECONDS} seconds: each deploy holds every request for at least ${wait} seconds${wait >= MAX_PAUSE_SECONDS ? ", and those it holds longer than that fail" : ""}. To shorten it, lower app.build.phpRequestTimeoutSeconds and deploy.drainSeconds, use deploy.strategy "rolling" when the app's data allows it, or set app.build.phpSwooleExtension to "openswoole", which stops once its requests finish.`;
+  const longest = maxPauseSeconds(plan);
+  return `Swoole waits its whole max_wait_time of ${wait} seconds (the drain) before it stops, even with no request in flight, and on a recreate deploy kamal-proxy holds the app's requests while the old copy stops and the new one starts, for at most ${longest} seconds: each deploy holds every request for at least ${wait} seconds${wait >= longest ? ", and those it holds longer than that fail" : ""}. To shorten it, lower app.build.phpRequestTimeoutSeconds and deploy.drainSeconds, use deploy.strategy "rolling" when the app's data allows it, or set app.build.phpSwooleExtension to "openswoole", which stops once its requests finish.`;
 }

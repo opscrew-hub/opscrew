@@ -400,6 +400,16 @@ function overrideLines(declared: DeclaredApp, facts: ProjectFacts, file: string)
   return lines;
 }
 
+/** What runs instead of a container of the app that a deploy waits for, or `undefined`. */
+function noHealthWait(plan: DeployPlan): string | undefined {
+  if (plan.mailServer !== undefined) {
+    return "a mail server, which OpsCrew starts with mailcow's own files";
+  }
+  return linuxGsmOf(plan) === undefined
+    ? undefined
+    : "a game server on bare metal, which has no container to wait for";
+}
+
 /** Whether OpsCrew has a probe rule for the plan's target, once an edge is in front of the app. */
 function hasProbeRule(plan: DeployPlan): boolean {
   switch (plan.target.provider) {
@@ -424,9 +434,9 @@ const guarded = (plan: DeployPlan): boolean =>
  * `plan` with `declared` applied over it (FR-6604, FR-6605): run after design's keep rules, so a
  * declared value wins over detection and over a value kept from the previous plan. It sets the
  * web process's port, health route, build folder, Dockerfile, release command, memory and body
- * size, that it never runs twice, where the edge's probe rule looks (`security.probeRule`), and the
- * public ports (a native game's where the plan's `portOffset` moves them, {@link movedGamePort});
- * merges the variables by name ({@link envWith}); makes a declared builder
+ * size, the time a new version gets to answer, that it never runs twice, where the edge's probe rule
+ * looks (`security.probeRule`), and the public ports (a native game's where the plan's `portOffset`
+ * moves them, {@link movedGamePort}); merges the variables by name ({@link envWith}); makes a declared builder
  * the user's choice (`app.build.chosen: user`; design passes it to `chooseBuilder` first, so its
  * refusal applies) with the declared runtime and probe; and merges the components
  * ({@link withDeclaredComponents}). As
@@ -445,8 +455,14 @@ export function applyDeclared(
 ): { plan: DeployPlan; lines: string[] } {
   if (declared === undefined) return { plan, lines: [] };
   const file = declaredFile(plan.app.key);
-  const merged = withDeclaredComponents(plan, declared, facts, plan.app.key);
   const own = declared.app ?? {};
+  const { healthTimeoutSeconds } = own;
+  const components = withDeclaredComponents(plan, declared, facts, plan.app.key);
+  const notWaited = healthTimeoutSeconds === undefined ? undefined : noHealthWait(components);
+  const merged =
+    healthTimeoutSeconds === undefined || notWaited !== undefined
+      ? components
+      : { ...components, deploy: { ...components.deploy, healthTimeoutSeconds } };
   const env = envWith(merged.app.env, own.env, facts);
   const routeJob = merged.processes.cron.some((job) => job.enabled && job.route !== undefined);
   if (routeJob && !env.some((variable) => variable.name === "CRON_SECRET")) {
@@ -481,6 +497,7 @@ export function applyDeclared(
     healthCheck: prevHealthCheck,
     single: prevSingle,
     publicPorts: prevPublicPorts,
+    dependsOn: prevDependsOn,
     ...restApp
   } = merged.app;
   const noWeb = own.healthCheck !== undefined;
@@ -497,6 +514,12 @@ export function applyDeclared(
       port: movedGamePort(entry.port, ports, 0, offset, entry.protocol),
     })) ?? prevPublicPorts;
   const companions = declared.companions ?? merged.companions;
+  // Those the plan had stay while their companions do, as the file's own list replaces them.
+  const enabled = new Set((companions ?? []).filter((c) => c.enabled).map((c) => c.name));
+  const stillThere = prevDependsOn?.filter((name) => enabled.has(name)) ?? [];
+  const dependsOn = own.dependsOn ?? (stillThere.length === 0 ? undefined : stillThere);
+  const gone =
+    own.dependsOn === undefined ? (prevDependsOn ?? []).filter((name) => !enabled.has(name)) : [];
   const hasCompanionPorts = (companions ?? []).some(
     (c) => c.enabled && (c.publicPorts?.length ?? 0) > 0,
   );
@@ -523,6 +546,7 @@ export function applyDeclared(
           buildContext: own.buildContext,
           dockerfile: own.dockerfile,
           releaseCommand: own.releaseCommand,
+          dependsOn,
           maxBodyMb: own.maxBodyMb,
           capAdd: own.capAdd,
         }),
@@ -551,6 +575,15 @@ export function applyDeclared(
     "",
     file,
   );
+  const lines = overrideLines(declared, facts, file);
+  if (gone.length > 0) {
+    lines.push(
+      `Took ${gone.join(", ")} out of app.dependsOn: ${file} has no such companion any more.`,
+    );
+  }
+  if (notWaited !== undefined) {
+    lines.push(`app.healthTimeoutSeconds from ${file} is not used for ${notWaited}.`);
+  }
   const unused =
     probeRule === undefined || (usesProbeRule && guarded(applied))
       ? []
@@ -559,7 +592,7 @@ export function applyDeclared(
             ? `security.probeRule from ${file} changes nothing yet: no edge with OpsCrew's probe rule is in front of this app. It counts once Cloudflare's proxy, another edge or, on AWS, CloudFront is.`
             : `security.probeRule from ${file} is not used: OpsCrew puts no probe rule in front of this app.`,
         ];
-  return { plan: applied, lines: [...overrideLines(declared, facts, file), ...unused] };
+  return { plan: applied, lines: [...lines, ...unused] };
 }
 
 /**
