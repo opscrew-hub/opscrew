@@ -21,6 +21,7 @@ import { edgeProvider } from "@opscrew/edge-providers";
 import { gitPlatformByCicdProvider } from "@opscrew/git-platforms";
 import {
   additionsPath,
+  agentVariables,
   allocateLoadBalancerPrivateIps,
   type CloudInitInputs,
   certificateLaterHosts,
@@ -1230,9 +1231,10 @@ async function provisionFlow(
   }
   // OpsCrew's agent for the dashboard (ADR 0036): on with its token and URL, by their names only;
   // its 96 MB count in the memory check, on the user's server and on one OpsCrew creates alone.
-  const agent = await serverAgentOf(deps, plan, github);
+  const agentSource = github ?? gitPlatform;
+  const agent = await serverAgentOf(deps, plan, agentSource);
   reportServerAgent(deps, agent);
-  if (github !== undefined) await requireOwnGameAgentToken(deps, plan, github);
+  if (agentSource !== undefined) await requireOwnGameAgentToken(deps, plan, agentSource);
   // A deploy secret another app keeps a value of its own in stops here where the names say it
   // (#642), also a run without secrets; once a server is there, only what the values show does.
   const secretHost = gitPlatform?.remote.fullPath ?? (github as GitHubSetup);
@@ -3759,6 +3761,7 @@ async function provisionFlow(
           ...(recovery !== undefined ? { recovery } : {}),
           ...(recoveryCopy !== undefined ? { recoveryCopy } : {}),
           ...(firstKey?.store !== undefined ? { firstKey: firstKey.store } : {}),
+          agentNote: agentPullRequestParagraph(agent, agentVariables(plan)),
         })
       : await publishDeployment(deps, {
           git,

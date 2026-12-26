@@ -1107,6 +1107,8 @@ export async function publishPlatformDeployment(
     recoveryCopy?: RecoveryCopy;
     /** From {@link prepareFirstRecoveryKey}; without it, a run that makes a first key asks here. */
     firstKey?: StoreFirstKey;
+    /** The request's paragraph on OpsCrew's agent (`agentPullRequestParagraph`). */
+    agentNote?: string | undefined;
   },
 ): Promise<{ plan: DeployPlan; published: PublishResult }> {
   const { git, setup, plan } = input;
@@ -1183,6 +1185,7 @@ export async function publishPlatformDeployment(
   const title = `Add OpsCrew deployment setup for ${plan.app.name}`;
   const body = deploySetupPullRequestBody(plan, deps.version, {
     secretsStored: input.secretsStored,
+    ...(input.agentNote !== undefined ? { agentNote: input.agentNote } : {}),
   });
   const cr = await publishPlatformChangeRequest(deps, setup, {
     head: branch,
