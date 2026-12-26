@@ -241,7 +241,7 @@ async function filesAt(
       throw new OpsCrewError(
         "PHASE_PRECONDITION",
         `The app's bucket has ${problem}. Nothing was changed.`,
-        { hint: "Restore, move or delete them there, then run the same command again." },
+        { hint: "Restore, move, rename or delete them there, then run the same command again." },
       );
     }
     return { count: found.length, bytes: found.reduce((sum, { bytes }) => sum + bytes, 0) };

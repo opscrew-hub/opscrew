@@ -70,7 +70,13 @@ live() (
 )
 origin() { client mysql --connect-timeout=15 -N -B -h "$DATA_SOURCE_HOST" -P "$DATA_SOURCE_PORT" -u "$DATA_USER" "$@" 2> "$err"; }
 dumped() {
-  client mysqldump --single-transaction --quick --routines --triggers --hex-blob --no-tablespaces --set-gtid-purged=OFF -u "$DATA_USER" "$@"
+  client mysqldump --max-allowed-packet=1G --single-transaction --quick --routines --triggers --hex-blob --no-tablespaces --set-gtid-purged=OFF -u "$DATA_USER" "$@"
+}
+
+# The character set of the live database, as SQL names it.
+charset_of() { live << SQL
+SELECT CONCAT('CHARACTER SET ', DEFAULT_CHARACTER_SET_NAME, ' COLLATE ', DEFAULT_COLLATION_NAME) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = '$DATA_NAME';
+SQL
 }
 
 # $1: live, origin or keep; $2: the database; $3: the file for its counts.
@@ -348,10 +354,7 @@ replace() {
     *:emptied) starts=emptied ;;
     *)
       starts=locked
-      charset=$(live << SQL
-SELECT CONCAT('CHARACTER SET ', DEFAULT_CHARACTER_SET_NAME, ' COLLATE ', DEFAULT_COLLATION_NAME) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = '$DATA_NAME';
-SQL
-) || broke "$err"
+      charset=$(charset_of) || broke "$err"
       [ -n "$charset" ] || fail no-database
       ;;
   esac
@@ -549,8 +552,10 @@ job_dump() {
   step=space
   fits "$bytes"
   step=dump
+  charset=$(charset_of) || broke "$err"
   rm -f "$work/made"
-  { dumped --events -h "$DATA_HOST" -P "$DATA_PORT" "$DATA_NAME" 2> "$err" && : > "$work/made"; } | case "$DATA_FILE" in *.gz) gzip ;; *) cat ;; esac > "$file" 2> "$work/file.err" || broke "$work/file.err"
+  # mysqldump leaves the database's own character set out of a dump of one.
+  { echo "ALTER DATABASE $charset;" && dumped --events -h "$DATA_HOST" -P "$DATA_PORT" "$DATA_NAME" 2> "$err" && : > "$work/made"; } | case "$DATA_FILE" in *.gz) gzip ;; *) cat ;; esac > "$file" 2> "$work/file.err" || broke "$work/file.err"
   [ -e "$work/made" ] || broke "$err"
   # Read back: a full disk or bucket may say so only when the file is closed.
   text_of 2> "$err" | tail -n 1 | grep -q '^-- Dump completed' || fail cut-file "$err"

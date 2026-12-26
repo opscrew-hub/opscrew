@@ -27,7 +27,6 @@ import {
   storageRootDir,
 } from "@opscrew/iac-templates";
 import { type DeployPlan, readArtifact, requireWebProcess } from "@opscrew/plan-schema";
-import { resumeCheck } from "../check/provision";
 import type { PhaseDeps } from "../context";
 import { runDestroy } from "../destroy/run";
 import { withCloudflareZone } from "../provision/render";
@@ -64,15 +63,14 @@ import {
   destroyServices,
   filesInGit,
   keepMovingFiles,
-  publishFiles,
   refuseLost,
   removes,
   requireFinishable,
 } from "./managed-end";
+import { completeEnd, noteEnded } from "./managed-ended";
 import { askApp } from "./managed-probe";
 import {
   cloudPhases,
-  forgetMovingFiles,
   noteMove,
   type OrStop,
   orStop,
@@ -83,7 +81,6 @@ import { leadsToCloud } from "./managed-where";
 import { endMoveServers } from "./servers";
 import {
   auditMove,
-  auditStep,
   moveOf,
   planFilePath,
   renderFiles,
@@ -101,6 +98,7 @@ import {
   asOpsCrewError,
   audited,
   holdNewApp,
+  removeLeftoverDumps,
   stepBefore,
   waitHealthy,
   withoutAddresses,
@@ -209,6 +207,7 @@ const OWN_FILES = [
   "files.json",
   "requirements.yaml",
   "undo-plan.yaml",
+  "ended.json",
 ] as const;
 
 async function finish(move: BackMove, options: FinishRetargetOptions): Promise<RetargetResult> {
@@ -257,17 +256,19 @@ async function finish(move: BackMove, options: FinishRetargetOptions): Promise<R
   for (const path of gone) await rm(join(root, path), { force: true });
   await keepMovingFiles(fresh, deps, OWN_FILES);
   await endMoveServers(deps, base.servers.next);
-  await writePlan(deps, deps.paths.files.plan, plan);
-  await forgetMovingFiles(deps);
-  await rm(join(root, moving), { recursive: true, force: true });
-  await deps.state.markPhase("retarget", "ok", `moved to ${plan.target.provider}`);
   const session = { ...base, deps, plan };
-  await auditStep(session, "finished", `the app's infrastructure on ${cloud} is deleted`);
+  const ended = {
+    step: "finished" as const,
+    phase: `moved to ${plan.target.provider}`,
+    detail: `the app's infrastructure on ${cloud} is deleted`,
+    dirs: [moving],
+    paths: [...new Set([planFilePath(session), ...now, ...gone])],
+    next: [...left],
+  };
+  await noteEnded(deps, ended);
+  await writePlan(deps, deps.paths.files.plan, plan);
   deps.reporter.success(`The move of ${plan.app.name} to ${words} is finished.`);
-  await resumeCheck(deps, base.github, plan, { command: "opscrew provision", phase: "retarget" });
-  const paths = [...new Set([planFilePath(session), ...now, ...gone])];
-  const publish = await publishFiles(session, plan, paths, "The move is finished");
-  return { step: "finished", done: true, next: [publish, ...left] };
+  return completeEnd(session, plan, ended);
 }
 
 /** `opscrew retarget --finish` of a move from a cloud, once the app is served from the server. */
@@ -616,6 +617,8 @@ async function destroyNew(
     const kept = await readArtifact("plan", file);
     if (kept.deployment.destroyedAt !== undefined) return { value: { plan: kept, remaining: [] } };
   } else {
+    // A server that OpsCrew made goes with everything on it; the user's own stays.
+    if (made.target.provider === "own") await removeLeftoverDumps(base, ["new"]);
     const { startedAt = deps.clock.now().toISOString() } = retarget ?? {};
     const { lastApplyAt = startedAt } = made.deployment;
     await mkdir(dirname(file), { recursive: true });
@@ -715,7 +718,6 @@ async function abort(
   sent: boolean,
 ): Promise<RetargetResult> {
   const { base, cloud, deps, old } = move;
-  const { root } = deps.paths;
   const words = newWords(move);
   if (sent) {
     const waits = await goBack(move);
@@ -731,7 +733,6 @@ async function abort(
   const made = [base.plan.infra.dir];
   if (providerBucket(base.plan) !== undefined) made.push(storageRootDir(base.plan));
   const inGit = await filesInGit(deps, made);
-  for (const dir of made) await rm(join(root, dir), { recursive: true, force: true });
   const at = deps.clock.now().toISOString();
   const { running = [] } = moveOf(base).from;
   const known = new Set(old.approvals.map(({ planHash }) => planHash));
@@ -744,27 +745,28 @@ async function abort(
     cost: abortedCost(old.cost, running, base.plan.cost, at),
     updatedAt: at,
   };
-  await writePlan(deps, deps.paths.files.plan, plan);
-  await forgetMovingFiles(deps);
-  await deps.state.markPhase("retarget", "skipped", `the move to ${words} was aborted`);
   const session = { ...base, deps, plan };
-  await auditStep(session, "aborted", `the app stays on ${cloud}; what the move made is deleted`);
-  await resumeCheck(deps, base.github, plan, { command: "opscrew provision", phase: "retarget" });
-  if (await waitAtCloud(move)) {
+  const paths = [...files, ...inGit];
+  const ended = {
+    step: "aborted" as const,
+    phase: `the move to ${words} was aborted`,
+    detail: `the app stays on ${cloud}; what the move made is deleted`,
+    dirs: made,
+    paths: paths.length === 0 ? [] : [...paths, planFilePath(session)],
+    after: `Until then pushes to ${plan.cicd.branch} may still try to deploy to ${words}, which fails.`,
+    next: [...gone.value.remaining],
+  };
+  const answers = await waitAtCloud(move);
+  await noteEnded(deps, ended);
+  await writePlan(deps, deps.paths.files.plan, plan);
+  if (answers) {
     deps.reporter.success(`The move is aborted; ${plan.app.name} runs on ${cloud} as before.`);
   } else {
     deps.reporter.warn(
       `The move is aborted, but ${plan.app.name} didn't answer on ${cloud} within 5 minutes. Look at its logs there.`,
     );
   }
-  const paths = [...files, ...inGit];
-  const publish =
-    paths.length === 0
-      ? []
-      : [
-          `${await publishFiles(session, plan, [...paths, planFilePath(session)], "The move is aborted")} Until then pushes to ${plan.cicd.branch} may still try to deploy to ${words}, which fails.`,
-        ];
-  return { step: "aborted", done: true, next: [...publish, ...gone.value.remaining] };
+  return completeEnd(session, plan, ended);
 }
 
 /** `opscrew retarget --abort` of a move from a cloud: until `--finish`, also after the switch. */

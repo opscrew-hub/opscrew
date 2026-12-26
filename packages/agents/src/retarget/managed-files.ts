@@ -7,7 +7,7 @@
  */
 import { tarStream } from "@opscrew/connector-docker";
 import type { ManagedCloudFileStore, ManagedCloudFileVersion } from "@opscrew/contracts";
-import { OpsCrewError, plural } from "@opscrew/core";
+import { listText, OpsCrewError, plural } from "@opscrew/core";
 import type { StorageLogin } from "../shared/app-env";
 import { COMES, LABEL, MEMORY, oneOff } from "./managed-send";
 import type { SideDocker } from "./sides/types";
@@ -17,7 +17,7 @@ const JOB = `${MEMORY}/files.json`;
 /** The files of one container: their addresses fit in its folder in memory. */
 const COPY_AT_ONCE = 500;
 const CHECK_AT_ONCE = 5000;
-/** One `PUT` takes no more. */
+/** One `PUT` takes no more; nor does one container, so that what is done is noted often enough. */
 const MOST_BYTES = 5 * 1024 ** 3;
 /** Storage classes whose files have to be restored before anyone reads them. */
 const ARCHIVED = new Set(["GLACIER", "DEEP_ARCHIVE"]);
@@ -228,6 +228,10 @@ export async function currentFiles(
 export function uncopyable(files: readonly ManagedCloudFileVersion[]): string | undefined {
   const large = files.filter(({ bytes }) => bytes > MOST_BYTES).length;
   const archived = files.filter(({ storageClass = "" }) => ARCHIVED.has(storageClass)).length;
+  // An address with such a part in it leads elsewhere.
+  const dots = files.filter(({ name }) =>
+    name.split("/").some((part) => part === "." || part === ".."),
+  ).length;
   const problems = [
     ...(large === 0 ? [] : [`${plural(large, "file")} over 5 GB, which OpsCrew doesn't copy`]),
     ...(archived === 0
@@ -235,8 +239,13 @@ export function uncopyable(files: readonly ManagedCloudFileVersion[]): string | 
       : [
           `${plural(archived, "file")} in an archive class, which nobody can read before a restore`,
         ]),
+    ...(dots === 0
+      ? []
+      : [
+          `${plural(dots, "file")} with "." or ".." as a part of the name, which OpsCrew can't copy`,
+        ]),
   ];
-  return problems.length === 0 ? undefined : problems.join(" and ");
+  return problems.length === 0 ? undefined : listText(problems);
 }
 
 const own = { type: "file", mode: 0o600, uid: 0, gid: 0 } as const;
@@ -288,6 +297,21 @@ const pieces = <T>(all: readonly T[], size: number): T[][] =>
     all.slice(i * size, (i + 1) * size),
   );
 
+/** The files of each container's copy: neither too many nor too large together. */
+function batches(files: readonly ManagedCloudFileVersion[]): ManagedCloudFileVersion[][] {
+  const all: ManagedCloudFileVersion[][] = [];
+  let bytes = 0;
+  for (const file of files) {
+    const last = all.at(-1);
+    bytes += file.bytes;
+    if (last === undefined || last.length === COPY_AT_ONCE || bytes > MOST_BYTES) {
+      all.push([file]);
+      bytes = file.bytes;
+    } else last.push(file);
+  }
+  return all;
+}
+
 /**
  * Makes the new bucket hold `files`, and nothing else, and checks their number, names and sizes
  * there. `copied` says which version of a file is there already; `note` keeps that after each part.
@@ -302,7 +326,7 @@ export async function copyFiles(
   const { store } = copy;
   const now = new Map(copied);
   const left = files.filter(({ name, id }) => now.get(name) !== id);
-  for (const part of pieces(left, COPY_AT_ONCE)) {
+  for (const part of batches(left)) {
     // The addresses are made right before their use: they work for a few hours.
     await run(copy, {
       copy: part.map((file) => ({ name: file.name, url: store.open(file).url, bytes: file.bytes })),

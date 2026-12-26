@@ -268,7 +268,7 @@ export async function copyBucketFiles(
         hint:
           problem === undefined
             ? "Abort the move with `opscrew retarget --abort`, answer in `opscrew interview` where the bucket goes, and start it again."
-            : "Restore, move or delete them there, then run the command again.",
+            : "Restore, move, rename or delete them there, then run the command again.",
       },
     );
   }

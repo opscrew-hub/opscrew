@@ -234,6 +234,17 @@ describe("the copy of the app's files", () => {
     expect([...docker.containers]).toEqual([]);
   });
 
+  it("notes what is there after 5 GB at the most", async () => {
+    const { copy, jobs, note } = world();
+    const files = ["a", "b", "c", "d"].map((name) => version(name, { bytes: 2 * 1024 ** 3 }));
+    await copyFiles(copy, files, new Map(), note);
+    expect(jobs.map(({ copy: part }) => part?.map(({ name }) => name))).toEqual([
+      ["a", "b"],
+      ["c", "d"],
+      undefined,
+    ]);
+  });
+
   it("forgets what it copied when the new bucket hasn't got it", async () => {
     const { answer, copy, note, kept } = world();
     answer.missing = 1;
@@ -266,5 +277,8 @@ describe("the copy of the app's files", () => {
         version("b", { storageClass: "GLACIER" }),
       ]),
     ).toMatch(/1 file over 5 GB.* and 1 file in an archive class/);
+    expect(uncopyable([version("a/../b"), version("./c"), version("a..b/.d")])).toBe(
+      '2 files with "." or ".." as a part of the name, which OpsCrew can\'t copy',
+    );
   });
 });

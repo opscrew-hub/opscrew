@@ -167,6 +167,12 @@ describe.skipIf(reason !== undefined)("a cloud's dump on the new server, against
       "root",
       "CREATE USER 'cloud_admin'@'%'; CREATE TABLE orders (id int PRIMARY KEY, note text); INSERT INTO orders VALUES (1, 'DEFINER=`a`@`b` stays'); CREATE DEFINER='cloud_admin'@'%' VIEW all_orders AS SELECT * FROM orders; CREATE DEFINER='cloud_admin'@'%' PROCEDURE one() SELECT 1; CREATE DEFINER='cloud_admin'@'%' TRIGGER t BEFORE INSERT ON orders FOR EACH ROW SET NEW.note = 'made'; CREATE DEFINER='cloud_admin'@'%' EVENT e ON SCHEDULE EVERY 1 YEAR STARTS '2040-01-01' DO SELECT 1;",
     );
+    // The database's own settings, which its tables have too, and a row over the tools' usual limit.
+    mysql(
+      "mysqlcloud",
+      "root",
+      "ALTER DATABASE app CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci; CREATE TABLE people (name varchar(20) COLLATE utf8mb4_unicode_ci PRIMARY KEY); INSERT INTO people VALUES ('ada'); CREATE TABLE photos (id int PRIMARY KEY, data longblob); INSERT INTO photos VALUES (1, REPEAT(UNHEX('00FF0A0D'), 5 * 1024 * 1024)), (2, REPEAT(UNHEX('00FF0A0D'), 10 * 1024 * 1024));",
+    );
     mysql("mysql", "app", "CREATE TABLE stale (id int)");
     const db = { app, project: app, service: "mysql", kind: "mysql" as const, password };
     // The same volume holds the dump: only the source differs.
@@ -183,7 +189,7 @@ describe.skipIf(reason !== undefined)("a cloud's dump on the new server, against
     await removeMysqlDumpVolume(client, { app, service: "mysqlcloud" });
     await checkCopiedMysqlDump(side, db, digest);
     await restoreMysqlDatabase(side, db);
-    expect(mysql("mysql", "app", "SHOW TABLES")).toBe("all_orders\norders");
+    expect(mysql("mysql", "app", "SHOW TABLES")).toBe("all_orders\norders\npeople\nphotos");
     expect(mysql("mysql", "app", "SELECT note FROM all_orders")).toBe("DEFINER=`a`@`b` stays");
     expect(mysql("mysql", "app", "CALL one()")).toBe("1");
     mysql("mysql", "app", "INSERT INTO orders VALUES (2, 'x')");
@@ -191,6 +197,21 @@ describe.skipIf(reason !== undefined)("a cloud's dump on the new server, against
     const makers =
       "SELECT DEFINER FROM information_schema.VIEWS WHERE TABLE_SCHEMA = 'app' UNION SELECT DEFINER FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = 'app' UNION SELECT DEFINER FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = 'app' UNION SELECT DEFINER FROM information_schema.EVENTS WHERE EVENT_SCHEMA = 'app'";
     expect(mysql("mysql", "root", makers)).toBe("app@%");
+    // A table that the app makes after the move joins an old one.
+    mysql(
+      "mysql",
+      "app",
+      "CREATE TABLE notes (name varchar(20)); INSERT INTO notes VALUES ('ADA')",
+    );
+    expect(mysql("mysql", "app", "SELECT people.name FROM people JOIN notes USING (name)")).toBe(
+      "ada",
+    );
+    expect(mysql("mysql", "app", "SELECT id, LENGTH(data), MD5(data) FROM photos")).toBe(
+      mysql("mysqlcloud", "app", "SELECT id, LENGTH(data), MD5(data) FROM photos"),
+    );
+    expect(mysql("mysql", "root", "SELECT @@GLOBAL.max_allowed_packet")).toBe(
+      mysql("mysqlcloud", "root", "SELECT @@GLOBAL.max_allowed_packet"),
+    );
     await emptyMysqlDatabase(side, db);
     expect(mysql("mysql", "app", "SHOW TABLES")).toBe("");
   }, 300_000);

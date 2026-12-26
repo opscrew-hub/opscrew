@@ -55,6 +55,9 @@ export function mysqlDumpVolume(db: Pick<MoveMysql, "app" | "service">): string 
   return `opscrew-move-dump-${db.app}-${db.service}`;
 }
 
+/** For a row larger than the tools take by default; the server has a limit of its own. */
+const LARGE_ROWS = "--max-allowed-packet=1G";
+
 /** An option file's value in double quotes, `\` and `"` escaped, as the clients read it. */
 function quoted(value: string): string {
   return `"${value.replace(/[\\"]/g, (char) => `\\${char}`)}"`;
@@ -143,16 +146,21 @@ export async function dumpMysql(
   const result = await mysqlOneOff(
     client,
     db,
-    `umask 077 && exec ${TOOLS[db.kind].dump} --defaults-extra-file=${LOGIN} -h "$1" --single-transaction --routines --triggers --events --all-databases --result-file=${DUMP}`,
+    `umask 077 && exec ${TOOLS[db.kind].dump} --defaults-extra-file=${LOGIN} -h "$1" ${LARGE_ROWS} --single-transaction --routines --triggers --events --all-databases --result-file=${DUMP}`,
   );
   if (result.exitCode !== 0) throw failed(db, "dump the databases", result, DATABASE_HINT);
   return dumpDigest(client, db);
 }
 
+const SETTINGS =
+  "SELECT CONCAT('ALTER DATABASE CHARACTER SET ', DEFAULT_CHARACTER_SET_NAME, ' COLLATE ', DEFAULT_COLLATION_NAME, ';') FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = 'app'";
+
 /**
  * The old side: dumps the app's one database, as a managed cloud's data task loads it (feature 104).
  * The same as {@link dumpMysql} otherwise, but without a word on its server: no other database, no
- * login and no `USE`. MySQL alone, since no cloud runs a MariaDB for an app.
+ * login and no `USE`. Its first line gives the database it is loaded into this one's character set
+ * and collation, as the data task's own dump does. MySQL alone, since no cloud runs a MariaDB for an
+ * app.
  */
 export async function dumpMysqlDatabase(
   docker: Pick<SideDocker, "client">,
@@ -164,7 +172,7 @@ export async function dumpMysqlDatabase(
   const result = await mysqlOneOff(
     client,
     db,
-    `umask 077 && exec ${TOOLS.mysql.dump} --defaults-extra-file=${LOGIN} -h "$1" --single-transaction --quick --routines --triggers --events --hex-blob --no-tablespaces --set-gtid-purged=OFF --result-file=${DUMP} app`,
+    `umask 077 && { ${TOOLS.mysql.client} --defaults-extra-file=${LOGIN} -h "$1" -N -B -e "${SETTINGS}" && ${TOOLS.mysql.dump} --defaults-extra-file=${LOGIN} -h "$1" ${LARGE_ROWS} --single-transaction --quick --routines --triggers --events --hex-blob --no-tablespaces --set-gtid-purged=OFF app; } > ${DUMP}`,
   );
   if (result.exitCode !== 0) throw failed(db, "dump the database", result, DATABASE_HINT);
   return dumpDigest(client, db);
@@ -221,7 +229,7 @@ export async function restoreMysqlDump(
   const restored = await mysqlOneOff(
     client,
     db,
-    `exec ${TOOLS[db.kind].client} --defaults-extra-file=${LOGIN} -h "$1" < ${DUMP}`,
+    `exec ${TOOLS[db.kind].client} --defaults-extra-file=${LOGIN} -h "$1" ${LARGE_ROWS} < ${DUMP}`,
   );
   if (restored.exitCode !== 0) {
     throw failed(db, "restore the dump", restored, DATABASE_HINT);
@@ -240,7 +248,8 @@ const SUITED = `sed -e '/^INSERT INTO /!s/DEFINER=\`[^\`]*\`@\`[^\`]*\`/DEFINER=
 /**
  * The restore of a managed cloud's dump of the app's one database (104), which
  * {@link checkCopiedMysqlDump} passed: that database is made anew, and the app's login keeps its
- * rights on it.
+ * rights on it. A row's bytes are twice as long in the dump, so the server takes longer statements
+ * than usual until the load ends.
  */
 export async function restoreMysqlDatabase(
   docker: Pick<SideDocker, "client">,
@@ -253,7 +262,7 @@ export async function restoreMysqlDatabase(
   const restored = await mysqlOneOff(
     client,
     db,
-    `set -o pipefail && ${run} -e "${EMPTY}" && ${SUITED} | ${run} app`,
+    `set -o pipefail && most=$(${run} -N -B -e "SELECT @@GLOBAL.max_allowed_packet") && ${run} -e "SET GLOBAL max_allowed_packet = 1073741824; ${EMPTY}" && { ${SUITED} | ${run} ${LARGE_ROWS} app; ended=$?; ${run} -e "SET GLOBAL max_allowed_packet = $most" && exit $ended; }`,
   );
   if (restored.exitCode !== 0) throw failed(db, "restore the dump", restored, DATABASE_HINT);
 }

@@ -110,14 +110,19 @@ export function visitorRecords(
   ];
 }
 
-type Switch = { stop: RetargetResult } | { write: (() => Promise<void>) | undefined };
+/** What the user approved, and the zone it is for; without one the DNS is elsewhere. */
+interface ApprovedSwitch {
+  readonly zone: ManagedDnsZone | undefined;
+  readonly write: (() => Promise<void>) | undefined;
+}
+type Switch = { stop: RetargetResult } | ApprovedSwitch;
 
 /** Asks for the plan of the domain's records in Cloudflare, before anything stops. */
 async function approveRecords(move: BackMove, flags: string[]): Promise<Switch> {
   const { base } = move;
   const { deps, plan } = base;
   const zone = await serverZone(move);
-  if (zone === undefined) return { write: undefined };
+  if (zone === undefined) return { zone, write: undefined };
   const { domain = "" } = plan.dns;
   const issuers = await authorities(move, zone);
   const request = {
@@ -137,11 +142,11 @@ async function approveRecords(move: BackMove, flags: string[]): Promise<Switch> 
   };
   if (!deps.interactive) {
     const { pendingHash } = await approveManagedDns(deps, zone, { ...request, planOnly: true });
-    if (pendingHash === undefined) return { write: undefined };
+    if (pendingHash === undefined) return { zone, write: undefined };
     if (!appliesNow(base, pendingHash)) return { stop: pendingStop(base, pendingHash, flags) };
   }
   const { write } = await approveManagedDns(deps, zone, { ...request, planOnly: false });
-  return { write };
+  return { zone, write };
 }
 
 /**
@@ -385,7 +390,7 @@ export async function windowStep(
       );
       throw failed;
     }
-    return sendVisitors(move, options, approved.write);
+    return sendVisitors(move, options, approved);
   } finally {
     await docker.close();
   }
@@ -403,7 +408,7 @@ export async function switchStep(
   } catch (error) {
     throw await backToCloud(move, error, "The switch stopped");
   }
-  if (!("stop" in approved)) return sendVisitors(move, options, approved.write);
+  if (!("stop" in approved)) return sendVisitors(move, options, approved);
   if (moveOf(move.base).oldAppStoppedAt === undefined) return approved.stop;
   return {
     ...approved.stop,
@@ -463,10 +468,9 @@ async function switchedByHand(
 async function sendVisitors(
   move: BackMove,
   options: CloudRunOptions,
-  write: (() => Promise<void>) | undefined,
+  { write, zone }: ApprovedSwitch,
 ): Promise<RetargetResult | undefined> {
   const { base } = move;
-  const zone = await serverZone(move);
   if (zone === undefined) {
     const waits = await switchedByHand(move, options);
     if (waits !== undefined) return waits;

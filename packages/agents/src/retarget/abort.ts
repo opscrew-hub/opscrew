@@ -47,6 +47,7 @@ import { inCloudMove } from "./managed";
 import { abortBackMove } from "./managed-back-end";
 import { inBackMove } from "./managed-back-side";
 import { abortCloudMove } from "./managed-end";
+import { resumeEnd } from "./managed-ended";
 import { endMoveKey, networkBeforeMove, undoMoveNetwork } from "./network";
 import { clearPending } from "./pending";
 import { applyInfraPlan, type InfraPlanInput, planBounded, prepareInfraPlan } from "./plans";
@@ -639,7 +640,11 @@ export async function abortRetarget(
 ): Promise<RetargetResult> {
   let plan = await readArtifact("plan", deps.paths.files.plan);
   const move = plan.retarget;
-  if (move === undefined) throw noMove("abort");
+  if (move === undefined) {
+    const ended = await resumeEnd(deps, "aborted", options.services);
+    if (ended !== undefined) return ended;
+    throw noMove("abort");
+  }
   // A site's move between site hosts is undone in steps of its own (plan.md "6.").
   if (isServerlessTarget(plan.target)) return abortSiteMove(deps, plan, options);
   if (inCloudMove(plan)) return abortCloudMove(deps, plan, options);

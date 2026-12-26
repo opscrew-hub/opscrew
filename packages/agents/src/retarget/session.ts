@@ -303,7 +303,7 @@ export function waitsOf(services: RetargetServices): {
 }
 
 /** The GitHub API: the injected one, else a client from the user's token (`null`: none found). */
-async function githubApiOf(
+export async function githubApiOf(
   deps: PhaseDeps,
   services: RetargetServices,
 ): Promise<RetargetGitHubApi | null> {

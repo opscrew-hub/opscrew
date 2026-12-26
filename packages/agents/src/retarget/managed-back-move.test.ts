@@ -1,4 +1,5 @@
 import { findExecutable } from "@opscrew/core";
+import { writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { APP, DOMAIN } from "../testing";
 import { caught, crashOn, everythingPrinted, run } from "./__fixtures__/assert";
@@ -148,6 +149,51 @@ describe.skipIf(!findExecutable("git"))("a move from AWS to a server (feature 10
     expect(await abort(cut)).toMatchObject({ step: "aborted", done: true });
     atCloud(cut);
     expect(cut.clashes).toEqual([]);
+  });
+
+  it("starts the app at the cloud again when Cloudflare fails right after the window", async () => {
+    const h = await ready();
+    const { answer } = h.handler;
+    h.handler.answer = (request) => {
+      if (request.title.includes("Maintenance window")) h.lost.reads = true;
+      return answer(request);
+    };
+    expect((await caught(run(h))).message).toContain("The switch failed");
+    h.lost.reads = false;
+    atCloud(h);
+    h.handler.answer = answer;
+    expect(await run(h)).toMatchObject({ step: "switched", done: true });
+    atServer(h);
+  });
+
+  it.each([
+    ["--finish", finish, "finished"],
+    ["--abort", abort, "aborted"],
+  ] as const)("does the last steps of %s after a cut that ended the move", async (_, act, step) => {
+    const h = await switched();
+    crashOn(h, `retarget ${step}`);
+    await expect(act(h)).rejects.toThrow("interrupted");
+    expect((await planOf(h)).retarget).toBeUndefined();
+    const result = await act(h);
+    expect(result).toMatchObject({ step, done: true });
+    expect(result.next.join("\n")).toContain("so the repository describes the deployment");
+    // Once: then no move is there any more.
+    expect((await caught(act(h))).message).toContain("No move is in progress");
+  });
+
+  it("leaves no copy of the database on the user's own server after --abort", async () => {
+    const h = await ready();
+    crashOn(h, "load db");
+    await expect(run(h)).rejects.toThrow("interrupted");
+    // What a killed run leaves there.
+    const { volumes } = h.hosts.docker(h.server.ipv4);
+    const name = `opscrew-move-dump-${APP}`;
+    volumes.set(name, { labels: {}, files: new Map() });
+    const plan = await planOf(h);
+    const own = { ...plan.target, provider: "own" } as typeof plan.target;
+    await writeArtifact("plan", h.paths.files.plan, { ...plan, target: own });
+    await abort(h).catch(() => undefined);
+    expect([...volumes.keys()]).not.toContain(name);
   });
 
   it("runs the release command once, in the window", async () => {

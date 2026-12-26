@@ -501,7 +501,8 @@ the app keeps queued jobs in it. The app's variables and secrets come along from
   OpsCrew reads both from the live database first;
 - files without a bucket in the server's design. Answer `keepExternalServices.s3: false` in
   `npx opscrew interview`, and `objectStorage` with where the bucket goes (`garage` keeps it on the
-  server). A file over 5 GB, or one in the storage classes Glacier Flexible Retrieval and Deep Archive, can't be copied;
+  server). A file over 5 GB, one in the storage classes Glacier Flexible Retrieval and Deep Archive,
+  or one with `.` or `..` as a part of its name (`a/../b`) can't be copied;
 - a server's design with more servers, Bunny.net, Gcore or Fastly, Cloudflare Access, a load
   balancer, or Portainer or Beszel at a subdomain: turn those on once the app runs on the server;
 - an environment that takes only promotions, and a computer without the app's values
@@ -525,8 +526,9 @@ the app keeps queued jobs in it. The app's variables and secrets come along from
    only once the domain leads there, so for a short while browsers show a warning or an error.
 
 **The copies** go from AWS straight to the server over HTTPS, at addresses that work for a few hours.
-The server has them only in its memory, and OpsCrew deletes the database's dump on both sides after
-the copy.
+The server keeps those addresses only in memory, never on its disk, and OpsCrew deletes the
+database's dump on both sides after the copy. The files are as private in the new bucket as in the
+one on AWS: OpsCrew blocks all public access to that one.
 
 **If a run is cut off in the window,** your app stays stopped until you run the command again or
 abort: both start it on AWS first.
@@ -543,6 +545,11 @@ a plan you approve. Before that it looks at the app's bucket there once more. It
 changed after the copy, so that none is lost. It also stops while the bucket holds anything, since AWS deletes only
 an empty one: check that your app shows its files, empty the bucket in the AWS console, old versions
 included, and run it again.
+
+**Addresses of files that your app saved.** If the app keeps whole addresses of the bucket or of
+CloudFront in its data (`https://<bucket>.s3.<region>.amazonaws.com/…`), rather than the files' names,
+they still lead to AWS after the switch, and stop working once `--finish` has deleted what is there.
+Change them in the app's data first.
 
 ## Sites
 
