@@ -2,6 +2,7 @@
 import { OpsCrewError } from "@opscrew/core";
 import { type DeployPlan, isCloudTarget, linuxGsmOf, webProcessOf } from "@opscrew/plan-schema";
 import { stringify } from "yaml";
+import { DASHBOARD_ENVIRONMENT } from "../markers/dashboard-block";
 import { IMAGES } from "../pins";
 import type { RuntimeContext } from "../runtime";
 import { shellQuote } from "../runtime/services";
@@ -39,10 +40,18 @@ const PRIVATE_ONLY = `case "\${BITBUCKET_REPO_IS_PRIVATE:-}" in [Tt]rue | TRUE |
 
 /**
  * OpsCrew-owned Bitbucket Cloud deployment environment name: `opscrew-<env>` (e.g.
- * `opscrew-production`), so OpsCrew never adopts or modifies a user-created environment.
+ * `opscrew-production`), so OpsCrew never adopts or modifies a user-created environment. The
+ * hosted dashboard's jobs have one of their own ({@link DASHBOARD_ENVIRONMENT}), which no app's
+ * environment may share: its deploys could then read the jobs' secrets.
  */
 export function bitbucketEnvironmentName(plan: DeployPlan): string {
-  return `opscrew-${gitlabEnvironmentName(plan)}`;
+  const name = `opscrew-${gitlabEnvironmentName(plan)}`;
+  if (name !== DASHBOARD_ENVIRONMENT) return name;
+  throw new OpsCrewError(
+    "INVALID_INPUT",
+    `The environment ${environmentName(plan)} would be ${name} on Bitbucket, which the OpsCrew dashboard uses for its own jobs.`,
+    { hint: "Give the environment another name." },
+  );
 }
 
 /**

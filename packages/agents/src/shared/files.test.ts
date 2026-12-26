@@ -6,6 +6,7 @@ import { fakeSecret } from "@opscrew/core/testing";
 import { gitPlatform } from "@opscrew/git-platforms";
 import {
   contentDigest,
+  joinDashboardBlock,
   parseMarker,
   type RenderedFile,
   stampMarker,
@@ -23,7 +24,12 @@ import {
   ScriptedApprovalHandler,
   testPlan,
 } from "../testing";
-import { approveAndWriteRenderedFiles, diffRenderedFiles } from "./files";
+import {
+  approveAndWriteRenderedFiles,
+  diffRenderedFiles,
+  requireDashboardPart,
+  writeRenderedFiles,
+} from "./files";
 import { gitClient } from "./github";
 
 const WORKFLOW_PATH = ".github/workflows/opscrew-deploy.yml";
@@ -566,4 +572,93 @@ describe("approveAndWriteRenderedFiles (feature 061 T6105)", () => {
       expect(thirdCommitAudit?.artifacts).toBeUndefined();
     },
   );
+});
+
+describe("the dashboard's pipelines in bitbucket-pipelines.yml (#638)", () => {
+  const PATH = "bitbucket-pipelines.yml";
+  const pipelines = (deploy: string): RenderedFile => ({
+    path: PATH,
+    kind: "workflow",
+    content: [
+      "image: docker:29-cli",
+      "pipelines:",
+      "  branches:",
+      "    main:",
+      "      - step:",
+      "          script:",
+      `            - ${deploy}`,
+      "  custom:",
+      "    rollback:",
+      "      - step:",
+      "          script:",
+      "            - rollback",
+      "",
+    ].join("\n"),
+    template: { id: "bitbucket-deploy", revision: TEMPLATE_REVISIONS["bitbucket-deploy"] },
+  });
+  const block = {
+    text: [
+      "    opscrew-cloud-plan:",
+      "      - step:",
+      "          image: node:24-alpine",
+      "          script:",
+      "            - plan # its own words",
+      "",
+    ].join("\n"),
+    pipelines: ["opscrew-cloud-plan"],
+  };
+  const plan = {
+    cicd: { provider: "bitbucket-pipelines", workflowPath: PATH },
+  } as unknown as Parameters<typeof requireDashboardPart>[1];
+
+  async function written() {
+    const project = await createProject();
+    const handler = new ScriptedApprovalHandler(() => true);
+    const { deps } = withStore(await createTestPhaseDeps({ root: project.root }), handler);
+    await approveAndWriteRenderedFiles(deps, project.root, [pipelines("deploy")]);
+    const file = join(project.root, PATH);
+    const own = await readFile(file, "utf8");
+    await writeFile(file, joinDashboardBlock(own, block));
+    return { root: project.root, deps, handler, file, own };
+  }
+
+  it("keeps them byte for byte while OpsCrew's own part changes, and says so", async () => {
+    const { root, deps, handler, file, own } = await written();
+    const before = await readFile(file, "utf8");
+    const same = await diffRenderedFiles(root, [pipelines("deploy")], { version: deps.version });
+    expect(same.unchanged).toHaveLength(1);
+    expect(await approveAndWriteRenderedFiles(deps, root, [pipelines("deploy")])).toEqual([]);
+
+    const asked = handler.requests.length;
+    await approveAndWriteRenderedFiles(deps, root, [pipelines("deploy again")]);
+    const request = handler.requests[asked];
+    expect(request?.details).toContain(
+      `changed  ${PATH} (keeps the dashboard's 1 pipeline as it is)`,
+    );
+    const after = await readFile(file, "utf8");
+    const tail = before.slice(own.length);
+    expect(after.endsWith(tail)).toBe(true);
+    expect(after).toContain("- deploy again");
+    // A later write without an approval of its own (the server's address) keeps them too.
+    await writeRenderedFiles(root, [pipelines("deploy")], { version: deps.version });
+    expect(await readFile(file, "utf8")).toBe(before);
+  });
+
+  it("stops before anything is written when they were changed by hand", async () => {
+    const { root, deps, handler, file } = await written();
+    const edited = (await readFile(file, "utf8")).replace("its own words", "other words");
+    await writeFile(file, edited);
+    const asked = handler.requests.length;
+    const refusal = {
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("it isn't what the dashboard wrote (line 14)"),
+      hint: expect.stringContaining("Let the dashboard write its part again"),
+    };
+    await expect(requireDashboardPart(root, plan)).rejects.toMatchObject(refusal);
+    await expect(
+      approveAndWriteRenderedFiles(deps, root, [infraFile(), pipelines("deploy again")]),
+    ).rejects.toMatchObject(refusal);
+    expect(handler.requests).toHaveLength(asked);
+    expect(await readFile(file, "utf8")).toBe(edited);
+  });
 });
