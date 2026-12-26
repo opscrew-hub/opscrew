@@ -15,7 +15,7 @@
  */
 import type { PostgresExtension } from "@opscrew/plan-schema";
 import { shellQuote } from "../runtime/services";
-import { extensionsAvailable, extensionsInstall } from "./postgres-extensions";
+import { extensionsAvailable, extensionsInstall, SESSION_OPTIONS } from "./postgres-extensions";
 
 /** The login that owns the app's database and schema: the release command's. */
 export const POSTGRES_OWNER = "app_owner";
@@ -335,11 +335,11 @@ const CHECK = [
 
 /**
  * psql as the superuser on `database`, stopping at the first error: over the container's socket,
- * or over TCP to `host`.
+ * or over TCP to `host`, with {@link SESSION_OPTIONS}.
  */
 function psql(database: string, host?: string, flags = ""): string {
   const to = host === undefined ? "" : ` -h ${host}`;
-  return `psql -X -q -v ON_ERROR_STOP=1${flags}${to} -U ${SUPERUSER} -d ${database}`;
+  return `${SESSION_OPTIONS} psql -X -q -v ON_ERROR_STOP=1${flags}${to} -U ${SUPERUSER} -d ${database}`;
 }
 
 /** `sql` on psql's stdin: `printf` is the shell's own, so the text is in no process's arguments. */
@@ -597,6 +597,8 @@ const OWN_RIGHTS = `^(GRANT|REVOKE) [A-Z, ]+ ON DATABASE ${DATABASE} (TO|FROM) (
  * each `substr` copies its text: so a line is looked through in short parts, without the pairs of
  * quotes, which change nothing about what is quoted (PostgreSQL writes a quote inside quoted text
  * twice). Its bytes are taken as they are, whatever their encoding.
+ * - `session`: the encoding, and what a backslash means, of all the text the dump holds. psql needs
+ *   both before it reads any statement of the others;
  * - `rights` ({@link OWN_RIGHTS}) and `other-rights`: the statements;
  * - `setting.<number>.<owner|runtime|other>`: one statement each, by the login that may run it, with
  *   the setting's name and whose it is in `<file>.name`. PostgreSQL's own names hold only the
@@ -612,6 +614,7 @@ const DATABASE_PARTS = [
   // A statement's later line.
   `!one { if (file != "") { print >> file; if (quote == "") close(file) } next }`,
   `quote == "" && !/;$/ { next }`,
+  `/^SET (client_encoding|standard_conforming_strings) = [^;]+;$/ { print > (d "/session"); next }`,
   `/^(GRANT|REVOKE) [A-Z, ]+ ON DATABASE ${DATABASE} (TO|FROM) / { file = d (/${OWN_RIGHTS}/ ? "/rights" : "/other-rights"); print >> file; if (quote == "") close(file); next }`,
   `/^ALTER DATABASE ${DATABASE} CONNECTION LIMIT = [0-9]+;$/ { gsub(/[^0-9]/, ""); print > (d ($0 + 0 == 0 ? "/no-limit" : "/limit")); next }`,
   `{ rest = $0`,
@@ -654,7 +657,7 @@ function otherRights(host: string): string {
  * there costs only its own. What PostgreSQL refused is in `refused`.
  */
 function giveOtherRights(host: string): string {
-  return `PGOPTIONS='-c client_min_messages=error' psql -X -q -h ${host} -U ${SUPERUSER} -d ${DATABASE} < "$d/other-rights" > /dev/null 2> "$d/refused"`;
+  return `cat "$d/session" "$d/other-rights" | PGOPTIONS='-c client_min_messages=error' psql -X -q -h ${host} -U ${SUPERUSER} -d ${DATABASE} > /dev/null 2> "$d/refused"`;
 }
 
 /** Shown for a connection limit of 0. */
@@ -674,7 +677,7 @@ function giveSettings(host: string): string {
   return [
     `( left=; for s in "$d"/setting.*.owner "$d"/setting.*.runtime "$d"/setting.*.other; do [ -e "$s" ] || continue;`,
     `case "$s" in *.other) false ;;`,
-    `*) { case "$s" in *.runtime) echo ${shellQuote(`SET ROLE ${RUNTIME};`)} ;; esac; cat "$s"; } |`,
+    `*) { cat "$d/session"; case "$s" in *.runtime) echo ${shellQuote(`SET ROLE ${RUNTIME};`)} ;; esac; cat "$s"; } |`,
     `PGPASSWORD="$${OWNER_PASSWORD_ENV}" psql -X -q -v ON_ERROR_STOP=1 -h ${host} -U ${OWNER} -d postgres > /dev/null 2>&1 ;;`,
     `esac || left="$left\${left:+, }$(cat "$s.name")"; done;`,
     `[ -z "$left" ] || printf ${shellQuote(said)} "$left" >&2 )`,
@@ -782,10 +785,10 @@ export function loginsLoad(o: LoginsLoad): string {
     `{ [ ! -e "$d/refresh" ] || ${asOwner("refresh", " --no-owner")}; }`,
     `{ pg_restore -C -l ${file} | grep -E ${entries("ACL - DATABASE")} || true; } > "$d/rights-list"`,
     `pg_restore -C -f "$d/database-text" -L "$d/rights-list" ${file}`,
-    ': > "$d/rights"; : > "$d/other-rights"',
+    ': > "$d/session"; : > "$d/rights"; : > "$d/other-rights"',
     DATABASE_PARTS,
     piped(transaction(NEW_RIGHTS), DATABASE, host),
-    `${psql(DATABASE, host, " -1")} < "$d/rights"`,
+    `cat "$d/session" "$d/rights" | ${psql(DATABASE, host, " -1")}`,
     `{ [ ! -s "$d/other-rights" ] || { ${giveOtherRights(host)} && [ ! -s "$d/refused" ]; } || echo ${shellQuote(otherRights(host))} >&2; }`,
     ifOwn(piped(transaction(LEND_MEMBERSHIP), "postgres", host)),
     giveSettings(host),

@@ -41,12 +41,20 @@ function sqlIdent(name: PostgresExtension): string {
 }
 
 /**
+ * What a superuser's session of these scripts and the logins' needs, whatever the database's own
+ * settings are (`ALTER DATABASE app SET`, which every session gets and a load keeps): it may write,
+ * and no statement is cut short. A caller's own options win.
+ */
+export const SESSION_OPTIONS =
+  'PGOPTIONS="-c default_transaction_read_only=off -c statement_timeout=0 ${PGOPTIONS:-}"';
+
+/**
  * psql as the superuser on `database` (`app` by default), stopping at the first error: over socket
  * or TCP to `host`.
  */
 function psql(host?: string, flags = "", database = DATABASE): string {
   const to = host === undefined ? "" : ` -h ${host}`;
-  return `psql -X -q -v ON_ERROR_STOP=1${flags}${to} -U ${SUPERUSER} -d ${database}`;
+  return `${SESSION_OPTIONS} psql -X -q -v ON_ERROR_STOP=1${flags}${to} -U ${SUPERUSER} -d ${database}`;
 }
 
 /** `sql` on psql's stdin via shell `printf`. */
