@@ -36,6 +36,7 @@ import {
   snapshotStopOf,
   snapshotsByDefault,
   snapshotsOn,
+  storageVolumesCopied,
 } from "@opscrew/plan-schema";
 import { formatUtc } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
@@ -347,7 +348,8 @@ function countGrew(tool: Migrations["tool"], target: string, current: string): b
 
 /**
  * The services a snapshot holds no copy of on each server (`abouts`, by server), which its restore
- * keeps as they are, each with its reason: the SQLite volume was empty; its copy failed; a
+ * keeps as they are, each with its reason: the SQLite volume was empty (on this computer, whose
+ * snapshots before #617 left out its volumes, only that the snapshot has none); its copy failed; a
  * stop-only service the release snapshot doesn't stop ({@link snapshotStopOf}); or any other had no
  * container yet. In the user's Portainer, also a stop-only service the snapshot doesn't list: the
  * snapshot before a release there copies only what it can copy while it runs (D3).
@@ -359,6 +361,14 @@ function leftOutLines(plan: DeployPlan, abouts: ReadonlyMap<string, About>): str
       .filter((service) => "skipped" in service || "failed" in service)
       .map((service) => {
         const on = server === APP_SERVER ? "" : ` on server ${server}`;
+        if (plan.target.provider === "localhost" && "skipped" in service) {
+          if (service.kind === "sqlite")
+            return "the app's SQLite files (the snapshot does not hold them)";
+          if (service.kind === "files")
+            return "the app's kept folder (the snapshot does not hold it)";
+          if (service.kind === "volume")
+            return `volume ${service.name} (the snapshot does not hold it)`;
+        }
         if (service.kind === "sqlite") return `the app's SQLite files${on} (the volume was empty)`;
         if (service.kind === "files")
           return `the app's kept folder${on} (its volume did not exist yet)`;
@@ -382,6 +392,9 @@ function leftOutLines(plan: DeployPlan, abouts: ReadonlyMap<string, About>): str
         `${part.name} (it must stop for its copy, which the snapshot before a release in your Portainer never does)`,
       );
     }
+  }
+  for (const volume of storageVolumesCopied(plan, "none")) {
+    items.push(`the folder ${volume.name} (no snapshot copies it: its snapshot is "none")`);
   }
   if (items.length === 0) return [];
   return [`Kept as they are, since the snapshot holds no copy of them: ${listText(items)}.`];

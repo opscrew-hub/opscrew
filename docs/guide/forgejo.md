@@ -9,6 +9,9 @@ secret is written to your repository, logs, or audit trail.
 
 - **Forgejo version:** Forgejo **1.21+** for Actions secrets and variables, and **7.0+** for
   triggering workflows through the API (`workflow_dispatch`, which OpsCrew cloud runs need).
+  A cloud run that makes the app's first [recovery key](actions-runs.md) needs **8.0+**: an older
+  server can't say whether a key is already stored, so the run stops before its first change. With
+  your own age key (`--recipient <age1…>`), it doesn't need that.
   Rolling back and promoting need **12.0+** ([below](#roll-back-or-promote)).
 - **Forgejo Actions enabled** on the instance and repository, with at least one `forgejo-runner`
   attached (instance, organization, or repository level).
@@ -106,6 +109,19 @@ See [GitLab, Forgejo, and Gitea runners](runners.md#gitlab-forgejo-and-gitea-run
 including what the jobs still fetch from GitHub and how to
 [remove old images](runners.md#old-images-stay-in-the-registry), which OpsCrew doesn't do here.
 
+## A game server's agent
+
+For a game with [OpsCrew's agent](game-server-agent.md), open the repository's **Settings > Actions**
+and add:
+
+- under **Variables**, `OPSCREW_GAME_AGENT_URL`, the dashboard's address (`wss://…`);
+- under **Secrets**, `OPSCREW_GAME_AGENT_TOKEN`, the agent's token. For another environment its name has
+  the environment's, such as `OPSCREW_STAGING_GAME_AGENT_TOKEN`.
+
+The next deploy brings them to the server. For a LinuxGSM game on bare metal whose agent has
+[RCON](game-server-agent.md#the-rcon-password), `opscrew provision` stores the password as the secret
+`OPSCREW_GAME_RCON_PASSWORD`; don't set it yourself.
+
 ## Roll back or promote
 
 `opscrew rollback` and `opscrew promote` work only for a repository on GitHub so far. On Forgejo,
@@ -164,6 +180,9 @@ answer from Forgejo, let a running deploy end before you reboot or restore one o
   the deploys, which OpsCrew does only on GitHub. Give the app a new value of one of its own secrets
   with `npx opscrew values set <name>`. `opscrew rotate controller-token` and
   `opscrew rotate recovery-key` work here too.
+  So does `npx opscrew rotate app:RCON_PASSWORD`, with your variable's name, for a bare-metal LinuxGSM
+  game's [RCON password](game-server-agent.md#the-rcon-password): it stores the new one and starts the
+  pipeline, without waiting for its end.
 - **The [scheduled check](alerts.md) in Actions:** it isn't added to your repository, and design,
   provision and status say so. With the app's DNS on Cloudflare,
   [a Worker in your Cloudflare account](alerts.md#in-your-cloudflare-account-instead-of-github-actions)

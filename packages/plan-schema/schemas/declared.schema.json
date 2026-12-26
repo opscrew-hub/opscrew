@@ -64,6 +64,12 @@
             }
           ]
         },
+        "healthTimeoutSeconds": {
+          "description": "The longest a new version may take to pass its health check, in seconds, 60 to 900 (the plan's deploy.healthTimeoutSeconds); left out, 60, or 120 for a PHP app.",
+          "type": "integer",
+          "minimum": 60,
+          "maximum": 900
+        },
         "single": {
           "description": "true when the web process must never run twice: each deploy stops the old version before the new one starts; never with healthCheck.",
           "type": "boolean",
@@ -120,6 +126,16 @@
           "description": "Runs before each new version takes traffic, such as the database migrations.",
           "type": "string",
           "pattern": "^[^\\r\\n\\0]*\\S[^\\r\\n\\0]*$"
+        },
+        "dependsOn": {
+          "description": "Companions that are up and healthy before the release command runs, such as the app's own database.",
+          "minItems": 1,
+          "maxItems": 24,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]*$"
+          }
         },
         "memoryMb": {
           "description": "The web process's memory limit, in MB.",
@@ -1524,6 +1540,11 @@
                 "minLength": 1,
                 "maxLength": 160,
                 "pattern": "^[^\\r\\n\\0]*$"
+              },
+              "snapshot": {
+                "description": "How a snapshot copies the folder. \"live\" (the default): while the app runs. \"stopped\": the app and every companion that mounts it stop for the copy and start again, as a database's files need; the app isn't reachable meanwhile. \"none\": never copied, so a restore leaves it as it is and a restore drill starts with an empty one.",
+                "type": "string",
+                "enum": ["live", "stopped", "none"]
               }
             },
             "required": ["name", "dir"],
@@ -1776,6 +1797,12 @@
               "maxLength": 240,
               "pattern": "^\\/[A-Za-z0-9._/-]+$"
             }
+          },
+          "shmSizeMb": {
+            "description": "Size of the container's shared memory (/dev/shm) in MB, 64 to 4096 and at most memoryMb, whose limit it counts toward (Docker gives 64 when absent; PostgreSQL's parallel queries need more).",
+            "type": "integer",
+            "minimum": 64,
+            "maximum": 4096
           },
           "capAdd": {
             "description": "Strictly allowlisted Linux capabilities added back after cap_drop: [ALL] (never SYS_ADMIN, NET_ADMIN, or ALL).",
@@ -2785,6 +2812,46 @@
       "required": ["runtime", "hostname", "domain", "timezone"],
       "additionalProperties": false
     },
+    "security": {
+      "description": "Where the probe rule of the edge in front of the app looks.",
+      "type": "object",
+      "properties": {
+        "probeRule": {
+          "description": "Set to root for an app whose own paths hold a name bots probe for, such as /files/site/.env or /user/phpmyadmin: the probe rule of the edge in front of it then blocks /.env, /.git, /wp-admin, /wp-login.php, /xmlrpc.php and /phpmyadmin only at the start of the path. Not for a WordPress site.",
+          "type": "string",
+          "enum": ["root"]
+        },
+        "sshAllowedCidrs": {
+          "description": "Set by design, not declared.",
+          "not": {}
+        },
+        "httpAllowedFrom": {
+          "description": "Set by design, not declared.",
+          "not": {}
+        },
+        "wafCustomRules": {
+          "description": "Set by design, not declared.",
+          "not": {}
+        },
+        "wordpressXmlrpc": {
+          "description": "Set by design, not declared.",
+          "not": {}
+        },
+        "imageScan": {
+          "description": "Set by design, not declared.",
+          "not": {}
+        },
+        "basicAuth": {
+          "description": "Set by design, not declared.",
+          "not": {}
+        },
+        "cloudflareAccess": {
+          "description": "Set by design, not declared.",
+          "not": {}
+        }
+      },
+      "additionalProperties": false
+    },
     "createdAt": {
       "description": "Set by design, not declared.",
       "not": {}
@@ -2842,10 +2909,6 @@
       "not": {}
     },
     "cicd": {
-      "description": "Set by design, not declared.",
-      "not": {}
-    },
-    "security": {
       "description": "Set by design, not declared.",
       "not": {}
     },

@@ -80,8 +80,12 @@ async function askApp(
   return { exitCode: result?.exitCode, warnings };
 }
 
-/** How long `app` may take for all of them, with the one it was at when its own limit came. */
-const BRING_TIMEOUT_MS = (CREATED_STEP_SECONDS + 300) * 1000;
+/**
+ * How long `app` may take for all of them, with the one it was at when its own limit came, which
+ * `deploy.healthTimeoutSeconds` makes longer.
+ */
+const bringTimeoutMs = (healthTimeoutSeconds = 0) =>
+  (CREATED_STEP_SECONDS + 300 + healthTimeoutSeconds) * 1000;
 
 /** What holds the app while its created copies are brought along: a promotion's hold has the stopped marker too. */
 export type CreatedCopiesHold = "rotation" | "promotion";
@@ -109,7 +113,10 @@ export function bringCommand(
  */
 export async function bringCreatedCopies(
   deps: Pick<PhaseDeps, "reporter" | "redactor">,
-  plan: AppCopyFields & { readonly app: { readonly name: string } },
+  plan: AppCopyFields & {
+    readonly app: { readonly name: string };
+    readonly deploy?: { readonly healthTimeoutSeconds?: number | undefined } | undefined;
+  },
   run: RunOnApp,
   hold: CreatedCopiesHold = "rotation",
 ): Promise<boolean> {
@@ -120,7 +127,7 @@ export async function bringCreatedCopies(
   );
   const { exitCode, warnings } = await askApp(run, {
     ...bringVerb(plan, hold),
-    timeoutMs: BRING_TIMEOUT_MS,
+    timeoutMs: bringTimeoutMs(plan.deploy?.healthTimeoutSeconds),
   });
   for (const warning of warnings) deps.reporter.warn(deps.redactor.redact(warning));
   if (exitCode === 0) return warnings.length === 0;

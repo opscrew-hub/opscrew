@@ -59,7 +59,7 @@ cheaper/higher-availability alternatives:
 
 | Preset | Typical compute | Best for |
 | --- | --- | --- |
-| `aws-lean` | EC2 + Compose for an app with a database, a cache, workers or cron jobs; otherwise Lightsail Containers, or Lambda Web Functions for an app that reads no environment variable | Side projects, low-traffic apps, tight budgets |
+| `aws-lean` | EC2 + Compose for an app with a database, a cache, a storage bucket, workers or cron jobs; otherwise Lightsail Containers. Lambda Web Functions instead for a JavaScript or TypeScript app with under 1,000 users a month, without websockets and without environment variables, in a region that has them | Side projects, low-traffic apps, tight budgets |
 | `aws-balanced` | ECS Fargate behind an ALB + RDS Single-AZ | Production SaaS with managed upgrades and zero server patching |
 | `aws-production-ha` | ECS Fargate multi-task + RDS Multi-AZ | High-availability workloads with strict uptime needs |
 
@@ -678,6 +678,9 @@ since HTTP-01 and TLS-ALPN-01 reach CloudFront instead of the host.
   `/wp-login.php` open, so its owner can sign in, and blocks the other four. With
   [`security.wordpressXmlrpc: true`](php-runtimes.md#xmlrpcphp) it leaves that site's
   `xmlrpc.php` open as well, for Jetpack and the WordPress mobile apps.
+  The function blocks a path wherever it appears in the address; with
+  [`security.probeRule: root`](declared-app.md#security) it blocks the six only at the start of the path, and in
+  a path a server may read as one of them, such as `//.env`.
   `security.wafCustomRules: false` in `opscrew/plan.yaml` turns the blocking off: behind a load
   balancer the distribution then has no function, and on `ec2-compose` the function stays, since
   it also carries the origin's header, and blocks no path. `npx opscrew design` keeps both

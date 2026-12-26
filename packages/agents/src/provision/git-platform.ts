@@ -14,10 +14,12 @@ import {
   errorText,
   exists,
   isActionsRun,
+  isForbidden,
   isUserFacingError,
   OpsCrewError,
   readTextIfExists,
   shortAgeRecipient,
+  tokenRefused,
   toPosixRelative,
   writeFileAtomic,
 } from "@opscrew/core";
@@ -57,7 +59,13 @@ import type { PhaseDeps } from "../context";
 import { workflowBranch } from "../environments/branches";
 import { type RefreshRecoveryOptions, refreshRecoveryCopy } from "../secrets/copy";
 import { copyPath } from "../secrets/files";
-import { keyHandoverNote, knownRecipients, readRecord, SOPS_CONFIG_PATH } from "../secrets/store";
+import {
+  keyHandoverNote,
+  knownRecipients,
+  readRecord,
+  readRepositoryCopy,
+  SOPS_CONFIG_PATH,
+} from "../secrets/store";
 import { consumeApprovedArtifacts, writePlanIfChanged } from "../shared";
 import { gitPlatformConnectorFor, requirePlanRemote } from "../shared/git-platform";
 import { trackedFiles } from "../shared/github";
@@ -157,12 +165,13 @@ export interface GitPlatformSetup {
  * computes the container image name for `plan`. Before any change it also reads what the deploy
  * needs there: deployment environments (an Azure DevOps Server without their API is refused) and,
  * where OpsCrew registers the pipeline itself (`ensurePipeline`), the environment's resources,
- * so one of OpsCrew's names it didn't create is refused now.
+ * so one of OpsCrew's names it didn't create is refused now. With `mayRefuse`, for a run that only
+ * plans, a token that may not read those resources only gets a warning.
  */
 export async function setupGitPlatform(
-  deps: Pick<PhaseDeps, "paths" | "runner" | "env" | "redactor" | "fetch" | "version">,
+  deps: Pick<PhaseDeps, "paths" | "runner" | "env" | "redactor" | "fetch" | "version" | "reporter">,
   plan: DeployPlan,
-  options: { client?: GitPlatformClient | null } = {},
+  options: { client?: GitPlatformClient | null; mayRefuse?: boolean } = {},
 ): Promise<GitPlatformSetup> {
   const { platform, remote } = await requirePlanRemote(deps, plan);
   // Refuses an environment that would share the dashboard's jobs' own on Bitbucket.
@@ -196,7 +205,16 @@ export async function setupGitPlatform(
   const repo = await client.getRepo(remote);
   await client.environmentCapability(remote);
   if (client.ensurePipeline !== undefined) {
-    await client.secretExists(remote, deploySecretName(plan, DEPLOY_SECRETS.host), { environment });
+    try {
+      await client.secretExists(remote, deploySecretName(plan, DEPLOY_SECRETS.host), {
+        environment,
+      });
+    } catch (error) {
+      if (options.mayRefuse !== true || !isForbidden(error)) throw error;
+      deps.reporter.warn(
+        `This plan can't tell whether what already has OpsCrew's names in ${platform.displayName} is OpsCrew's own: ${error.message.replace(/\.$/, "")}. \`opscrew provision\` checks it before it changes anything.`,
+      );
+    }
   }
   return {
     platform,
@@ -754,11 +772,10 @@ export function recoveryKeyStored(
   setup: Pick<GitPlatformSetup, "platform" | "remote" | "client">,
 ): Promise<boolean> {
   const environment = gitPlatformWording(setup.platform).sharedSecrets?.environment;
-  return setup.client.secretExists(
-    setup.remote,
-    RECOVERY_KEY_SECRET,
-    ...(environment === undefined ? [] : [{ environment }]),
-  );
+  return setup.client.secretExists(setup.remote, RECOVERY_KEY_SECRET, {
+    sure: true,
+    ...(environment === undefined ? {} : { environment }),
+  });
 }
 
 /**
@@ -777,14 +794,18 @@ async function requireNoStoredKey(
   try {
     stored = await recoveryKeyStored(setup);
   } catch (error) {
+    const message = `OpsCrew couldn't check whether ${displayName} already has ${RECOVERY_KEY_SECRET} (${place}), and never replaces a stored key. ${nothing} ${deps.redactor.redact(errorText(error))}`;
+    const options = {
+      hint:
+        (error instanceof OpsCrewError ? error.hint : undefined) ??
+        `Run the command again once ${displayName} answers and your token may read its secrets.`,
+    };
+    // Still marked as refused, for a plan ({@link requireRoomForFirstKey}).
+    if (isForbidden(error)) throw tokenRefused(403, message, options);
     throw new OpsCrewError(
       error instanceof OpsCrewError ? error.code : "PROVIDER_ERROR",
-      `OpsCrew couldn't check whether ${displayName} already has ${RECOVERY_KEY_SECRET} (${place}), and never replaces a stored key. ${nothing} ${deps.redactor.redact(errorText(error))}`,
-      {
-        hint:
-          (error instanceof OpsCrewError ? error.hint : undefined) ??
-          `Run the command again once ${displayName} answers and your token may read its secrets.`,
-      },
+      message,
+      options,
     );
   }
   if (!stored) return;
@@ -817,11 +838,14 @@ interface FirstKeyInput {
  * Stops where a run can't keep a new recovery key and its copy, changing nothing: the setup's
  * change request from an earlier run is open (into any branch: environments share its head), a key
  * is stored, the earlier run's branch would refuse the push, or the repository isn't private.
+ * `onRefused` is a plan's, whose token may not be allowed to see the key: it is told, and the other
+ * checks go on.
  */
 async function requireRoomForFirstKey(
   deps: PhaseDeps,
   { git, setup, plan, push }: FirstKeyInput,
   nothing: string,
+  onRefused?: () => void,
 ): Promise<void> {
   const { platform, remote, client } = setup;
   const branch = setupBranch(plan);
@@ -836,7 +860,12 @@ async function requireRoomForFirstKey(
       },
     );
   }
-  await requireNoStoredKey(deps, setup, nothing);
+  try {
+    await requireNoStoredKey(deps, setup, nothing);
+  } catch (error) {
+    if (onRefused === undefined || !isForbidden(error)) throw error;
+    onRefused();
+  }
   const left = push && !onBranch ? await git.remoteBranchSha(branch) : undefined;
   if (left !== undefined && !(await git.isAncestor(left, "HEAD"))) {
     throw new OpsCrewError(
@@ -886,16 +915,42 @@ type RecoveryInput = Pick<
   "recipient" | "keyOut" | "sealFirstKey" | "backup"
 >;
 
+const inRun = (deps: Pick<PhaseDeps, "env" | "sealedSecrets">) =>
+  isActionsRun(deps.env) || deps.sealedSecrets !== undefined;
+
 /** True in a run whose first key goes to the platform: no key of the user's, no file for a new one. */
 function storesFirstKey(
   deps: Pick<PhaseDeps, "env" | "sealedSecrets">,
   recovery: RecoveryInput | undefined,
 ): boolean {
-  return (
-    (isActionsRun(deps.env) || deps.sealedSecrets !== undefined) &&
-    recovery?.recipient === undefined &&
-    recovery?.keyOut === undefined
-  );
+  return inRun(deps) && recovery?.recipient === undefined && recovery?.keyOut === undefined;
+}
+
+/**
+ * What a run that stores no key on the platform loses with a runner that isn't kept: everything
+ * when the repository isn't private, since no copy is committed there, or else the only key of the
+ * copy it commits (`--key-out`). OpsCrew can't tell such a runner from one that is kept, so this
+ * is only a warning.
+ */
+async function lostWithRunner(
+  deps: PhaseDeps,
+  setup: GitPlatformSetup,
+  recovery: RecoveryInput | undefined,
+): Promise<string | undefined> {
+  if (!inRun(deps) || deps.interactive) return undefined;
+  if ((await readRepositoryCopy(deps.paths)) !== undefined) return undefined;
+  const newKeyFile = recovery?.recipient === undefined && recovery?.keyOut !== undefined;
+  const { remote, platform } = setup;
+  if (
+    (await readRecord(deps.paths)).publicConfirmed !== true &&
+    (await setup.client.getRepo(remote)).private !== true
+  ) {
+    return `${remote.fullPath} isn't private, so a run commits no recovery copy of this app's secrets there${newKeyFile ? ", and writes no file for `--key-out`" : ""}. On a runner that isn't kept, you lose what OpsCrew needs to manage the app: the infrastructure state and its passphrase, the generated passwords, the server's deploy key and OpsCrew's records. The server would keep running and costing money, but OpsCrew couldn't change or remove it, and the next run would start from nothing. Make the repository private first, or do the first provision on your own computer, which keeps all of it and asks about the copy. Go on only if this runner keeps \`~/.opscrew\` and the project's \`.opscrew/\`, or the workflow saves both.`;
+  }
+  if (!newKeyFile || recovery?.backup !== undefined) return undefined;
+  if ((await knownRecipients(deps.paths)) !== undefined) return undefined;
+  if ((await readRecord(deps.paths)).copySha256 !== undefined) return undefined;
+  return `\`--key-out\` writes the new age key to a file on this runner, and only that key opens the recovery copy. On a runner that isn't kept, the file goes with it and nothing opens the copy any more. Have the workflow save the file, or leave \`--key-out\` out: OpsCrew then stores the key as ${RECOVERY_KEY_SECRET} in ${platform.displayName} (${storedKeyPlace(setup)}).`;
 }
 
 /**
@@ -907,6 +962,8 @@ function storesFirstKey(
  *
  * With `planOnly` nothing is asked: `waits` says what the run that applies this needs, or why it
  * would stop, and `confirm` is the name its `--confirm` takes.
+ *
+ * A run that stores no key is told what it would lose with its runner ({@link lostWithRunner}).
  */
 export async function prepareFirstRecoveryKey(
   deps: PhaseDeps,
@@ -916,7 +973,11 @@ export async function prepareFirstRecoveryKey(
     phase: PhaseName;
   },
 ): Promise<{ store?: StoreFirstKey; waits?: string; confirm?: string }> {
-  if (!storesFirstKey(deps, input.recovery)) return {};
+  if (!storesFirstKey(deps, input.recovery)) {
+    const lost = await lostWithRunner(deps, input.setup, input.recovery);
+    if (lost !== undefined) deps.reporter.warn(lost);
+    return {};
+  }
   if ((await knownRecipients(deps.paths)) !== undefined) return {};
   if ((await readRecord(deps.paths)).copySha256 !== undefined) return {};
   const nothing = "Nothing was changed.";
@@ -924,20 +985,25 @@ export async function prepareFirstRecoveryKey(
     return { store: await approveFirstKey(deps, input, input.phase, nothing) };
   }
   const { platform, remote } = input.setup;
+  let unchecked = "";
   try {
-    await requireRoomForFirstKey(deps, input, nothing);
+    await requireRoomForFirstKey(deps, input, nothing, () => {
+      unchecked = ` This plan's token may not see whether ${platform.displayName} already has a stored key, so the run that applies this checks that before its first change.`;
+    });
   } catch (error) {
     if (!(error instanceof OpsCrewError)) throw error;
     return {
-      waits: `The run that applies this stops before its first change until this is solved: ${error.message}${error.hint === undefined ? "" : ` ${error.hint}`}`,
+      waits: `The run that applies this stops before its first change until this is solved: ${error.message}${error.hint === undefined ? "" : ` ${error.hint}`}${unchecked}`,
     };
   }
   const shared = gitPlatformWording(platform).sharedSecrets;
   const stores = `The run that applies this makes the first age key of this app's recovery copy and stores it as ${RECOVERY_KEY_SECRET} in ${platform.displayName} (${storedKeyPlace(input.setup)}). It asks for that before its first change`;
   return shared === undefined
-    ? { waits: `${stores}: approve it, or add \`--yes\` in a script. ${OWN_KEY_INSTEAD}` }
+    ? {
+        waits: `${stores}: approve it, or add \`--yes\` in a script. ${OWN_KEY_INSTEAD}${unchecked}`,
+      }
     : {
-        waits: `${stores}: type ${remote.fullPath}, or add \`--confirm ${remote.fullPath}\` in a script. ${shared.consent(remote)} ${OWN_KEY_INSTEAD}`,
+        waits: `${stores}: type ${remote.fullPath}, or add \`--confirm ${remote.fullPath}\` in a script. ${shared.consent(remote)} ${OWN_KEY_INSTEAD}${unchecked}`,
         confirm: remote.fullPath,
       };
 }
@@ -977,6 +1043,12 @@ async function platformRecoveryCopyFiles(
   }
   if (result.warning !== undefined) deps.reporter.warn(deps.redactor.redact(result.warning));
   return result.changed ? result.repositoryFiles : [];
+}
+
+/** Whether `base` on the host already has everything in HEAD, as far as this clone knows. */
+async function isMerged(git: GitClient, base: string): Promise<boolean> {
+  const tip = await git.remoteBranchSha(base);
+  return tip !== undefined && (await git.isAncestor("HEAD", tip));
 }
 
 /** Commits `paths` on `branch`, audited with the approvals they were written under. */
@@ -1064,6 +1136,7 @@ export async function publishPlatformDeployment(
     !staged &&
     input.push &&
     current === branch &&
+    !(await isMerged(git, base)) &&
     (await hasUnpublishedFiles(deps, git, { branch, base, paths: earlier }));
   if (!staged && !unpushed) {
     return {

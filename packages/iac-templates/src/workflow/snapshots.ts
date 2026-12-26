@@ -1,6 +1,8 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are shell syntax, not JavaScript templates.
+import { APP_MARKERS, closedTest, holdTest, otherHoldTest } from "@opscrew/core";
 import {
   APP_SERVER,
+  companionsOf,
   DATABASE_KINDS,
   type DeployPlan,
   gameServerAgentOf,
@@ -17,6 +19,7 @@ import {
   snapshotScheduleOf,
   snapshotsOn,
   storageVolumeKey,
+  storageVolumeSnapshotOf,
   storageVolumesOf,
 } from "@opscrew/plan-schema";
 import { dataDirs, serviceImageRef, serviceSpec } from "../catalog";
@@ -24,7 +27,9 @@ import { extensionsAvailable, extensionsInstall } from "../catalog/postgres-exte
 import { LOGINS_LOAD_NOTE, loginsCheck, loginsLoad } from "../catalog/postgres-logins";
 import { GITEA_PROJECT, GITEA_VOLUMES } from "../gitea";
 import { IMAGES } from "../pins";
-import { FILES_VOLUME, HEADER_SCRIPT, SQLITE_VOLUME } from "../runtime";
+import { FILES_VOLUME, HEADER_SCRIPT, SQLITE_VOLUME, UNLOCKED_DIR } from "../runtime";
+import { composeProjectShell } from "../runtime/companion-folders";
+import { companionsInOrder } from "../runtime/companions";
 import { storageFolder } from "../runtime/components";
 import { GAME_AGENT_BACKUP_PREFIX, GAME_AGENT_DATA_PREFIX } from "../runtime/game-agent";
 import { shellQuote } from "../runtime/services";
@@ -157,6 +162,11 @@ export interface SnapshotPart {
   file: string;
   /** Copied while it runs; otherwise stopped alone for its copy. */
   online: boolean;
+  /**
+   * A volume with `snapshot: "stopped"` (#617), which is not `online`: instead of one service, every
+   * container that mounts it stops for the copy, the app's included, in every kind of snapshot.
+   */
+  stopsApp?: true;
   /** Compose volume key (`vol_<name_underscored>`) when `kind === "volume"` (feature 069). */
   volumeKey?: string;
   /**
@@ -210,7 +220,8 @@ function redisProtocolKind(kind: string): kind is (typeof REDIS_PROTOCOL_KINDS)[
  * the kept folder `files.tar`, the game's data `game-data.tar`, the world backups' folder
  * `game-backups.tar` and every other kind's volumes `<service>.tar` (024 plan.md 1., the store's
  * contract). The kept folder, the game's data and the world backups are copied while the app
- * runs, as their files are.
+ * runs, as their files are. A volume with `snapshot: "none"` is no part; those with `"stopped"`
+ * ({@link SnapshotPart.stopsApp}) are copied last, in one stop of the containers that mount them.
  */
 export function snapshotParts(plan: DeployPlan, server: string = APP_SERVER): SnapshotPart[] {
   // A mail server runs nothing else (feature 103).
@@ -276,15 +287,20 @@ export function snapshotParts(plan: DeployPlan, server: string = APP_SERVER): Sn
               ]
             : []),
         ];
-  const extraVolumes: SnapshotPart[] = storageVolumesOf(plan).map((volume) => {
+  const extraVolumes = storageVolumesOf(plan).flatMap((volume): SnapshotPart[] => {
+    const how = storageVolumeSnapshotOf(volume);
+    if (how === "none") return [];
     const key = storageVolumeKey(volume.name);
-    return {
-      name: key,
-      kind: "volume",
-      file: `volumes/${volume.name}.tar.gz`,
-      online: true,
-      volumeKey: key,
-    };
+    return [
+      {
+        name: key,
+        kind: "volume",
+        file: `volumes/${volume.name}.tar.gz`,
+        online: how === "live",
+        volumeKey: key,
+        ...(how === "stopped" ? { stopsApp: true as const } : {}),
+      },
+    ];
   });
   // The native game and its backups belong to the isolated game user on the host.
   const game = linuxGsmOf(plan) === undefined ? gameServerAgentOf(plan) : undefined;
@@ -1033,6 +1049,80 @@ function serverRestore(
   ];
 }
 
+/**
+ * Before a restore empties a folder that a companion writes to: whoever restores stopped the plan's
+ * companions, but not one that runs under a name the plan no longer has, after a deploy that failed
+ * (#621).
+ */
+function otherWriterRefusal(plan: DeployPlan, part: SnapshotPart): string[] {
+  if (part.kind !== "volume") return [];
+  const key = part.volumeKey ?? part.name;
+  const written = companionsOf(plan).some((companion) =>
+    companion.volumes?.some(
+      (mount) => mount.readOnly !== true && storageVolumeKey(mount.volume) === key,
+    ),
+  );
+  if (!written) return [];
+  return [
+    `snapshot_app_volume ${key} || return 1`,
+    '_writers="$(docker ps -q --no-trunc --filter "volume=$_volume" < /dev/null)" || return 1',
+    "for _writer in $_writers; do",
+    `  case " $(docker inspect --format '{{range .Mounts}}{{if .RW}}{{.Name}} {{end}}{{end}}' "$_writer") " in *" $_volume "*) ;; *) continue ;; esac`,
+    `  printf ${printfFormat("The container %s still runs and writes to the folder of %s, so OpsCrew did not restore it. Stop it on the server with docker stop, then restore again.")} "$(docker inspect --format '{{.Name}}' "$_writer" | tr -d /)" ${part.name} >&2`,
+    "  return 1",
+    "done",
+  ];
+}
+
+/** The volume parts on `server` a companion writes to: only their restore looks for other writers. */
+function companionParts(plan: DeployPlan, server: string): SnapshotPart[] {
+  return snapshotParts(plan, server).filter((part) => otherWriterRefusal(plan, part).length > 0);
+}
+
+/**
+ * Before a restore or a rollback stops anything: `snapshot_alone <part>...` fails, and says why, when
+ * a container that is none of `compose.yaml`'s services still writes to a folder a companion writes
+ * to. A deploy that failed when it gave a companion another name leaves it that way: the stop would
+ * not reach that container, and Compose has none under the new name to start again (#621).
+ */
+function snapshotAlone(plan: DeployPlan, parts: readonly SnapshotPart[]): string[] {
+  if (parts.length === 0) return [];
+  return shellFunction("snapshot_alone", [
+    `  _alone_services=" $(docker compose --profile '*' config --services < /dev/null | tr '\\n' ' ')"`,
+    '  case "$_alone_services" in *" app "*) ;; *) return 1 ;; esac',
+    '  for _alone_part in "$@"; do',
+    '    case "$_alone_part" in',
+    ...parts.map((part) => `      ${part.name}) _alone_key=${part.volumeKey ?? part.name} ;;`),
+    "      *) continue ;;",
+    "    esac",
+    '    snapshot_app_volume "$_alone_key" || continue',
+    '    _alone_ids="$(docker ps -q --no-trunc --filter "volume=$_volume" < /dev/null)" || return 1',
+    "    for _alone_id in $_alone_ids; do",
+    `      case " $(docker inspect --format '{{range .Mounts}}{{if .RW}}{{.Name}} {{end}}{{end}}' "$_alone_id")" in *" $_volume "*) ;; *) continue ;; esac`,
+    `      _alone_service="$(docker inspect --format '{{index .Config.Labels "com.docker.compose.service"}}' "$_alone_id")"`,
+    '      case "$_alone_services" in *" ${_alone_service:--} "*) continue ;; esac',
+    `      printf ${printfFormat(`The container %s writes to the folder of %s, but it is no companion in ${planFilePath(plan)}, so OpsCrew changed nothing: the app goes on as it is. This happens after a deploy that failed when it changed a companion's name. Deploy a version that starts, or give the companion its old name again and deploy, then try again.`)} "$(docker inspect --format '{{.Name}}' "$_alone_id" | tr -d /)" "$_alone_part" >&2`,
+    "      return 1",
+    "    done",
+    "  done",
+  ]);
+}
+
+/**
+ * The line that runs {@link snapshotAlone} for `parts` (shell words) and then `failed`; none for a
+ * plan whose companions write to no folder on `server`.
+ */
+export function aloneLines(
+  plan: DeployPlan,
+  server: string,
+  parts: string,
+  failed: string,
+): string[] {
+  return companionParts(plan, server).length === 0
+    ? []
+    : [`if ! snapshot_alone ${parts}; then ${failed}; fi`];
+}
+
 /** The folder in the app's folder of a `game-data` or `game-backups` part; never empty. */
 function partFolder(part: SnapshotPart): string {
   if (part.folder === undefined || part.folder.length === 0) {
@@ -1221,6 +1311,180 @@ function partCommands(
   return { take: [`snapshot_tar ${service} "$2" ${shellQuote(tarDirs)}`], restore };
 }
 
+/**
+ * The containers a copy stopped ({@link stoppedFunctions}), one `<id> <service> <restart policy>`
+ * line each, until they run again.
+ */
+export const STOPPED_CONTAINERS = `${SNAPSHOTS_DIR}/stopped-containers`;
+
+/** How long a companion may take to get healthy again after a copy, before the app starts anyway. */
+const STARTS_AGAIN_SECONDS = 120;
+
+/** The names of the plan's volumes whose copy stops the app, as parts, in the plan's order. */
+export function stoppedVolumeParts(plan: DeployPlan, server: string = APP_SERVER): string[] {
+  return snapshotParts(plan, server)
+    .filter((part) => part.stopsApp === true)
+    .map((part) => part.name);
+}
+
+/**
+ * The functions that copy the volumes with `snapshot: "stopped"` (#617), for a plan with one:
+ * - `snapshot_stopped <folder> <part>...`, in a subshell: every running container of the app's
+ *   project that mounts one of them stops (the app's first, then the companions, each after those
+ *   that need it; 120 seconds each, and a companion that writes there and that Docker had to kill
+ *   fails the copy), each part is copied, and they start again: the companions in their order, each
+ *   healthy, then the rest. Also when a copy fails or a signal ends it, once the unfinished copy is
+ *   off the disk. Meanwhile their restart policy is `always`, so Docker starts them after a reboot
+ *   too, and {@link STOPPED_CONTAINERS} lists them. It stops nothing when Docker doesn't say what
+ *   uses the folders, or when their files may not fit on the disk beside the space that
+ *   `snapshot_room` keeps free. Returns 0, 1 (a copy failed) or 2 (the disk is too full);
+ * - `snapshot_stopped_start [left]`: starts what {@link STOPPED_CONTAINERS} lists and gives each its
+ *   policy back; nothing without it. Each `take` runs it first with `left`, for a copy that was
+ *   killed: only then an app that somebody stopped since, or a restore holds, stays stopped, and of
+ *   one closed for maintenance only the companions start (`opscrew maintenance off` starts the
+ *   rest). While an encrypted app's data is locked it starts nothing and keeps the list.
+ */
+function stoppedFunctions(plan: DeployPlan, folder: string): string[] {
+  const companions = companionsInOrder(plan).map((companion) => companion.name);
+  const list = STOPPED_CONTAINERS;
+  const log = SNAPSHOT_LOG;
+  const encrypted = plan.dataEncryption !== undefined;
+  const state = `docker inspect --format '{{.State.Status}}:{{if .State.Health}}{{.State.Health.Status}}{{end}}'`;
+  return [
+    ...shellFunction("snapshot_stopped_one", [
+      // $1: the container, $2: its service, $3: its restart policy.
+      '  docker inspect "$1" > /dev/null 2>&1 || return 0',
+      // Twice, as a signal the script ignores still ends a docker command that is under way (#621).
+      `  if [ -z "$_keep_stopped" ] && ! { docker start "$1" || docker start "$1"; } >> ${log} 2>&1; then`,
+      `    printf ${printfFormat(`%s did not start again after the copy of its folder. Its output is in %s/${SNAPSHOT_LOG}; start it with docker compose up -d %s in %s.`)} "$2" ${folder} "$2" ${folder} >&2`,
+      "    return 1",
+      "  fi",
+      `  { docker update --restart "$3" "$1" || docker update --restart "$3" "$1"; } >> ${log} 2>&1 || true`,
+    ]),
+    ...shellFunction("snapshot_stopped_start", [
+      `  [ -f ${list} ] || return 0`,
+      ...(encrypted
+        ? [
+            `  if [ ! -f "\${OPSCREW_UNLOCKED_DIR:-${UNLOCKED_DIR}}/${plan.app.name}" ]; then`,
+            `    echo ${shellQuote("The app's encrypted data is locked, so what stopped for the copy of its folder stays stopped. Run opscrew unlock, which opens the data and starts the app.")} >&2`,
+            "    return 1",
+            "  fi",
+          ]
+        : []),
+      '  _keep_stopped=""; _keep_apps=""; _again=0',
+      '  if [ "${1:-}" = left ]; then',
+      // An encrypted app's own hold is for plans without encryption: this one goes on.
+      `    if [ -f ${APP_MARKERS.stopped.file} ] || { ${encrypted ? otherHoldTest() : holdTest()}; }; then _keep_stopped=1; fi`,
+      `    if ${closedTest()}; then _keep_apps=1; fi`,
+      "  fi",
+      ...companions.flatMap((name) => [
+        "  while read -r _sid _sname _spolicy; do",
+        `    [ "$_sname" = ${name} ] || continue`,
+        '    snapshot_stopped_one "$_sid" "$_sname" "$_spolicy" < /dev/null || _again=1',
+        `    _until=$(( $(date +%s) + ${STARTS_AGAIN_SECONDS} ))`,
+        `    while [ -z "$_keep_stopped" ] && [ "$(date +%s)" -lt "$_until" ]; do`,
+        `      case "$(${state} "$_sid" 2> /dev/null < /dev/null)" in running:starting | running:unhealthy) sleep 1 ;; *) break ;; esac`,
+        "    done",
+        `  done < ${list}`,
+      ]),
+      '  if [ -n "$_keep_apps" ]; then _keep_stopped=1; fi',
+      "  while read -r _sid _sname _spolicy; do",
+      ...(companions.length === 0
+        ? []
+        : [`    case "$_sname" in ${companions.join(" | ")}) continue ;; esac`]),
+      '    snapshot_stopped_one "$_sid" "$_sname" "$_spolicy" < /dev/null || _again=1',
+      `  done < ${list}`,
+      `  if [ "$_again" -eq 0 ]; then rm -f ${list}; fi`,
+      '  return "$_again"',
+    ]),
+    ...shellFunction("snapshot_stopped_writes", [
+      // Whether the container $1 can write to one of the folders ($_st_volumes); yes if unknown.
+      `  _st_writes=" $(docker inspect --format '{{range .Mounts}}{{if .RW}}{{.Name}} {{end}}{{end}}' "$1")" || return 0`,
+      "  for _st_volume in $_st_volumes; do",
+      '    case "$_st_writes" in *" $_st_volume "*) return 0 ;; esac',
+      "  done",
+      "  return 1",
+    ]),
+    "snapshot_stopped() (",
+    "  umask 077",
+    '  _st_to="$1"; shift',
+    '  _st_ids=""; _st_apps=""; _st_companions=""; _st_volumes=""; _st_kb=0',
+    '  for _st_part in "$@"; do',
+    '    snapshot_app_volume "$_st_part" || continue',
+    '    _st_volumes="$_st_volumes $_volume"',
+    `    if ! _st_uses="$(docker ps -q --no-trunc --filter "volume=$_volume" --filter "label=com.docker.compose.project=${composeProjectShell(plan)}" 2>> ${log})"; then`,
+    `      printf ${printfFormat("Docker did not say which containers use the folder of %s, so OpsCrew stopped and copied nothing.")} "$_st_part" >&2`,
+    "      exit 1",
+    "    fi",
+    `    _st_size="$(docker run --rm --network none -v "$_volume":/data:ro ${IMAGES.busybox.ref} du -sk /data < /dev/null 2>> ${log} | awk 'NR == 1 { print $1 }')"`,
+    '    case "$_st_size" in',
+    '      "" | *[!0-9]*)',
+    `        printf ${printfFormat("OpsCrew could not read how large the folder of %s is, so it stopped and copied nothing.")} "$_st_part" >&2`,
+    "        exit 1 ;;",
+    "    esac",
+    "    _st_kb=$((_st_kb + _st_size))",
+    "    for _st_id in $_st_uses; do",
+    '      case " $_st_ids " in *" $_st_id "*) ;; *) _st_ids="$_st_ids $_st_id" ;; esac',
+    "    done",
+    "  done",
+    // As much stays free as snapshot_room wants after each copy.
+    `  if ! df -Pk . | awk -v need="$_st_kb" 'NR == 2 { keep = $2 / 10; if (keep < 1048576) keep = 1048576; exit !($4 - need >= keep) }'; then`,
+    `    printf ${printfFormat("The copy of%s needs up to %s MB, and 1 GiB and 10%% of the disk must stay free beside it, so OpsCrew stopped and copied nothing.")} "$_st_volumes" "$(((_st_kb + 1023) / 1024))" >&2`,
+    "    exit 2",
+    "  fi",
+    '  if [ -n "$_st_ids" ]; then',
+    `    : > ${list}.new || exit 1`,
+    "    for _st_id in $_st_ids; do",
+    `      _st_name="$(docker inspect --format '{{index .Config.Labels "com.docker.compose.service"}}' "$_st_id")" || exit 1`,
+    `      _st_policy="$(docker inspect --format '{{.HostConfig.RestartPolicy.Name}}' "$_st_id")" || exit 1`,
+    `      echo "$_st_id $_st_name \${_st_policy:-no}" >> ${list}.new || exit 1`,
+    ...(companions.length === 0
+      ? ['      _st_apps="$_st_apps $_st_id"']
+      : [
+          `      case "$_st_name" in ${companions.join(" | ")}) ;; *) _st_apps="$_st_apps $_st_id" ;; esac`,
+        ]),
+    "    done",
+    ...[...companions].reverse().flatMap((name) => [
+      // A companion stops after those that need it.
+      `    _st_companions="$_st_companions $(awk '$2 == "${name}" { print $1 }' ${list}.new | tr '\\n' ' ')"`,
+    ]),
+    `    mv -f ${list}.new ${list} || exit 1`,
+    // The unfinished copy goes first: the app must not start on a disk it fills. Then all is
+    // stopped once more: a stop that a signal cut may still be on its way, and Docker would take a
+    // start before it as one of a container that runs. From there no signal ends it before all run
+    // again, which each wait's own limit bounds: a stopped app would stay down (#621).
+    `    trap 'trap "" HUP INT TERM; rm -rf ${SNAPSHOTS_DIR}/"$_st_to"; { docker stop -t 120 $_st_ids || docker stop -t 120 $_st_ids; } >> ${log} 2>&1; snapshot_stopped_start' EXIT`,
+    "    trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM",
+    `    docker update --restart always $_st_ids >> ${log} 2>&1 || exit 1`,
+    `    if [ -n "$_st_apps" ]; then docker stop -t 120 $_st_apps >> ${log} 2>&1 || exit 1; fi`,
+    "    for _st_id in $_st_companions; do",
+    `      docker stop -t 120 "$_st_id" >> ${log} 2>&1 || exit 1`,
+    `      if [ "$(docker inspect --format '{{.State.ExitCode}}' "$_st_id")" = 137 ] && snapshot_stopped_writes "$_st_id"; then`,
+    `        printf ${printfFormat("%s did not stop cleanly within 120 seconds: Docker killed it. Its program may ignore the stop signal, or need more time or memory. OpsCrew did not copy its files.")} "$(docker inspect --format '{{index .Config.Labels "com.docker.compose.service"}}' "$_st_id")" >&2`,
+    "        exit 1",
+    "      fi",
+    "    done",
+    "  fi",
+    '  for _st_part in "$@"; do',
+    "    _st_rc=0",
+    '    part_take "$_st_part" "$_st_to" || _st_rc=$?',
+    '    if [ "$_st_rc" -eq 3 ]; then',
+    `      rm -f ${SNAPSHOTS_DIR}/"$_st_to"/"$(part_file "$_st_part")"`,
+    '    elif [ "$_st_rc" -ne 0 ]; then',
+    `      printf ${printfFormat("The copy of %s failed.")} "$_st_part" >&2`,
+    "      exit 1",
+    "    fi",
+    "    snapshot_room || exit 2",
+    "  done",
+    '  if [ -n "$_st_ids" ]; then',
+    "    trap '' HUP INT TERM",
+    "    trap - EXIT",
+    "    snapshot_stopped_start || exit 1",
+    "  fi",
+    ")",
+  ];
+}
+
 /** A shell function `name` with `body`'s lines. */
 function shellFunction(name: string, body: readonly string[]): string[] {
   return [`${name}() {`, ...body, "}"];
@@ -1233,13 +1497,13 @@ function shellFunction(name: string, body: readonly string[]): string[] {
  * app's user.
  */
 function appVolumeFunction(
+  plan: DeployPlan,
   name: string,
   volume: string,
   project: RestoreProject | undefined,
   encrypted: boolean,
 ): string[] {
-  const owner =
-    project === undefined ? '${COMPOSE_PROJECT_NAME:-$(basename "$PWD")}' : project.name;
+  const owner = project === undefined ? composeProjectShell(plan) : project.name;
   const suffix = encrypted && project === undefined ? `crypt_${volume}` : volume;
   return shellFunction(name, [
     `  _volume="${owner}_${suffix}"`,
@@ -1252,9 +1516,12 @@ function appVolumeFunction(
  * `$_volume` to `<owner>_$1` (or `<owner>_crypt_$1` when encrypted) and checks that Docker already
  * created the volume.
  */
-function namedAppVolumeFunction(project: RestoreProject | undefined, encrypted: boolean): string[] {
-  const owner =
-    project === undefined ? '${COMPOSE_PROJECT_NAME:-$(basename "$PWD")}' : project.name;
+function namedAppVolumeFunction(
+  plan: DeployPlan,
+  project: RestoreProject | undefined,
+  encrypted: boolean,
+): string[] {
+  const owner = project === undefined ? composeProjectShell(plan) : project.name;
   const suffix = encrypted && project === undefined ? "crypt_$1" : "$1";
   return shellFunction("snapshot_app_volume", [
     `  _volume="${owner}_${suffix}"`,
@@ -1316,6 +1583,7 @@ function partCase(
  *   writes `taken` and then `about.json` (a part with nothing to copy skipped), and renames it
  *   `.snapshots/<id>`, replacing an earlier one; returns 1 when a copy failed and 2 when the disk
  *   was too full, with no partial left;
+ *   A volume with `snapshot: "stopped"` is copied after the others ({@link stoppedFunctions});
  * - `snapshot_complete <id>`: whether `.snapshots/<id>` has `about.json` and each file it names;
  * - `snapshot_parts <id>`: the parts whose file `.snapshots/<id>` holds;
  *   {@link putBackPrefix} adds a SQLite volume that was empty;
@@ -1406,12 +1674,14 @@ function functionPieces(
       ? plan.storage.objectStorage.bucket
       : undefined;
   const commands = new Map(
-    parts.map((part) => [
-      part.name,
-      partCommands(part, project, dir, log, garageBucket, plan.app.name),
-    ]),
+    parts.map((part) => {
+      const { take, restore } = partCommands(part, project, dir, log, garageBucket, plan.app.name);
+      const refusal = project === undefined ? otherWriterRefusal(plan, part) : [];
+      return [part.name, { take, restore: [...refusal, ...restore] }];
+    }),
   );
   const names = (list: readonly SnapshotPart[]) => list.map((part) => part.name).join(" ");
+  const stopped = parts.filter((part) => part.stopsApp === true).map((part) => part.name);
   const compose = composeOf(project);
   // A drill puts nothing back.
   const emptied = project === undefined ? parts.find((part) => part.kind === "sqlite") : undefined;
@@ -1471,10 +1741,11 @@ function functionPieces(
       `  _ran="$(${compose} ps -q "$1")"`,
       "  _copied=1",
       // A cancelled run (its SSH session's HUP) or a kill between the stop and the start still
-      // starts the service again; part_take runs in a subshell, so these traps end with it.
+      // starts the service again; part_take runs in a subshell, so these traps end with it. No
+      // signal ends that start, twice as one still ends a docker command under way (#621).
       '  if [ -n "$_ran" ]; then',
       '    _tar_service="$1"',
-      `    trap 'snapshot_start "$_tar_service"' EXIT`,
+      `    trap 'trap "" HUP INT TERM; snapshot_start "$_tar_service" || snapshot_start "$_tar_service"' EXIT`,
       "    trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM",
       "  fi",
       '  if ! snapshot_stop "$1"; then',
@@ -1497,6 +1768,7 @@ function functionPieces(
     ]),
     snapshot_sqlite_volume: parts.some((part) => part.kind === "sqlite")
       ? appVolumeFunction(
+          plan,
           "snapshot_sqlite_volume",
           SQLITE_VOLUME,
           project,
@@ -1505,6 +1777,7 @@ function functionPieces(
       : [],
     snapshot_files_volume: parts.some((part) => part.kind === "files")
       ? appVolumeFunction(
+          plan,
           "snapshot_files_volume",
           FILES_VOLUME,
           project,
@@ -1512,8 +1785,9 @@ function functionPieces(
         )
       : [],
     snapshot_app_volume: parts.some((part) => part.kind === "volume")
-      ? namedAppVolumeFunction(project, plan.dataEncryption !== undefined)
+      ? namedAppVolumeFunction(plan, project, plan.dataEncryption !== undefined)
       : [],
+    snapshot_alone: project === undefined ? snapshotAlone(plan, companionParts(plan, server)) : [],
     part_take: shellFunction(
       "part_take",
       partCase(parts, (part) => commands.get(part.name)?.take ?? []),
@@ -1570,6 +1844,8 @@ function functionPieces(
       "  done",
       `  printf ']}\\n'`,
     ]),
+    snapshot_stopped:
+      stopped.length > 0 && project === undefined ? stoppedFunctions(plan, folder) : [],
     snapshot_take: shellFunction("snapshot_take", [
       '  _take_id="$1"; _take_kind="$2"; _take_version="$3"; shift 3',
       ...snapshotVolumeCheck(plan, server),
@@ -1580,7 +1856,13 @@ function functionPieces(
       `  (umask 077 && mkdir -p ${dir} && rm -rf ${temp} && mkdir "$_take_in" && : > ${log}) || return 1`,
       "  snapshot_room || return 2",
       '  _take_done=""',
+      ...(stopped.length > 0 ? ['  _take_stopped=""'] : []),
       '  for _take_part in "$@"; do',
+      ...(stopped.length > 0
+        ? [
+            `    case "$_take_part" in ${stopped.join(" | ")}) _take_stopped="$_take_stopped $_take_part"; continue ;; esac`,
+          ]
+        : []),
       "    _take_rc=0",
       '    (umask 077; part_take "$_take_part" "$_take_folder") || _take_rc=$?',
       // 3: nothing to copy (an empty SQLite volume, or an app's volume not made yet), which the
@@ -1604,6 +1886,22 @@ function functionPieces(
       "    fi",
       "    snapshot_room || return 2",
       "  done",
+      ...(stopped.length > 0
+        ? [
+            '  if [ -n "$_take_stopped" ]; then',
+            "    _take_rc=0",
+            '    snapshot_stopped "$_take_folder" $_take_stopped || _take_rc=$?',
+            '    if [ "$_take_rc" -ne 0 ]; then',
+            '      rm -rf "$_take_in"',
+            '      [ "$_take_rc" -eq 2 ] || _take_rc=1',
+            '      return "$_take_rc"',
+            "    fi",
+            "    for _take_part in $_take_stopped; do",
+            '      if [ -f "$_take_in"/"$(part_file "$_take_part")" ]; then _take_done="$_take_done $_take_part"; fi',
+            "    done",
+            "  fi",
+          ]
+        : []),
       '  _taken="$(date -u +%Y-%m-%dT%H:%M:%SZ)"',
       '  (umask 077 && echo "$_taken" > "$_take_in"/taken && snapshot_about "$_take_id" "$_take_kind" "$_taken" "$_take_version" "$_take_in" $_take_done > "$_take_in"/about.json) || return 1',
       ...(hasMeta ? ['  rm -f "$_take_in"/*.meta'] : []),
@@ -1630,9 +1928,14 @@ function functionPieces(
   };
 }
 
+/** What a too full disk also means when the app stops for a folder's copy, which is measured first. */
+export function lessAfterCopy(plan: DeployPlan, server: string = APP_SERVER): string {
+  return stoppedVolumeParts(plan, server).length === 0 ? "" : ", or would have after this copy";
+}
+
 /** The warning when the disk is too full for a snapshot; `%s` is the app's folder. */
 function lowDisk(plan: DeployPlan): string {
-  return `::warning::The disk that holds %s has less than 1 GiB or 10%% free, so OpsCrew takes no snapshot of the data this time, and a rollback can't restore it to this moment. Free some space, or keep fewer snapshots (deploy.keepSnapshots in ${planFilePath(plan)}).`;
+  return `::warning::The disk that holds %s has less than 1 GiB or 10%% free${lessAfterCopy(plan)}, so OpsCrew takes no snapshot of the data this time, and a rollback can't restore it to this moment. Free some space, or keep fewer snapshots (deploy.keepSnapshots in ${planFilePath(plan)}).`;
 }
 
 /** FR-1922: a copy failed at a deploy; `%s` is the app's folder. */

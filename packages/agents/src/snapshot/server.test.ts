@@ -834,6 +834,29 @@ describe("opscrew restore --server", () => {
     expect(`${error.message} ${error.hint}`).not.toContain(SERVER_IPV4);
   });
 
+  it("waits as long as deploy.healthTimeoutSeconds, and says so (#617)", async () => {
+    const base = testPlan({ deployed: true });
+    const slow = { ...base, deploy: { ...base.deploy, healthTimeoutSeconds: 600 } };
+    const world = await keyedWorld(stagingPlan([], { base: slow }));
+    world.deps.fetch = health([502]).fetch;
+    let now = 0;
+    const error = await failure(
+      restoreServerSnapshot(world.deps, "770011", {
+        services: services(world, fakeServerApi().api, {
+          now: () => now,
+          sleep: async (ms) => {
+            now += ms;
+          },
+        }),
+      }),
+    );
+    expect(now).toBeGreaterThanOrEqual(9 * 60_000);
+    expect(world.deps.reporter.text()).toContain(
+      "Checking that the app answers (up to 10 minutes)",
+    );
+    expect(error.message).toContain("but the app did not answer within 10 minutes");
+  });
+
   it("names no protection on DigitalOcean, which has none", async () => {
     const world = await keyedWorld(
       stagingPlan([], { base: testPlan({ deployed: true, provider: "digitalocean" }) }),

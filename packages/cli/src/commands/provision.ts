@@ -35,6 +35,7 @@ import {
   ageKeyKind,
   agePostQuantumAvailable,
   approvalDecision,
+  isActionsRun,
   isAgeRecipient,
   isPlanHash,
   listText,
@@ -634,9 +635,15 @@ export async function runInfraCommand(
         typed: pending.filter(({ confirm }) => confirm.length > 0),
         confirmNames:
           command === "provision" && confirmNames.size > 0 ? [...confirmNames] : undefined,
-        // No key for this app's recovery copy yet: the apply makes its first key.
+        // No key for this app's recovery copy yet: the apply makes its first key. A run off GitHub
+        // said what it needs, and one that seals its secrets needs nothing.
         keyWanted:
           planOnly &&
+          !(
+            isActionsRun(ctx.env) &&
+            (ctx.report?.sealedSecrets !== undefined ||
+              (plan !== undefined && plan.cicd.provider !== "github-actions"))
+          ) &&
           command === "provision" &&
           result.promotion === undefined &&
           flags.keyOut === undefined &&
@@ -727,7 +734,9 @@ export async function runInfraCommand(
         );
         if (result.keyWanted) {
           ctx.stdout(
-            "The first encrypted recovery copy of this app's secrets needs an age key: in a script, add --recipient <your age public key>, or --key-out <file outside the repository> for a new key, to the command above (a terminal asks for them).\n",
+            isActionsRun(ctx.env)
+              ? "The first encrypted recovery copy of this app's secrets needs an age key: add --recipient <your age public key> to the command above.\n"
+              : "The first encrypted recovery copy of this app's secrets needs an age key: in a script, add --recipient <your age public key>, or --key-out <file outside the repository> for a new key, to the command above (a terminal asks for them).\n",
           );
         }
         if (names.length > 0) {

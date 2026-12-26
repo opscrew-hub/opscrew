@@ -176,10 +176,14 @@ export interface GitPlatformClient {
     options?: GitPlatformSecretOptions,
     // biome-ignore lint/suspicious/noConfusingVoidType: allows existing Promise<void> implementations alongside platforms returning masking metadata.
   ): Promise<void | GitPlatformSetSecretResult>;
+  /**
+   * With `sure`, a host that can't list its secrets (an old version) is an error; without it, it
+   * counts as not having `name`.
+   */
   secretExists(
     remote: GitPlatformRemote,
     name: string,
-    options?: Pick<GitPlatformSecretOptions, "environment">,
+    options?: Pick<GitPlatformSecretOptions, "environment"> & { sure?: boolean },
   ): Promise<boolean>;
   deleteSecret(
     remote: GitPlatformRemote,

@@ -527,6 +527,7 @@ export function renderAzurePipeline(plan: DeployPlan, ctx: RuntimeContext): Rend
     secret(DEPLOY_SECRETS.host),
     secret(DEPLOY_SECRETS.knownHosts),
     ...(hasSupportingServices(plan) ? pipelineEnvFiles(plan).map((file) => file.variable) : []),
+    ...gameAgentVariables(plan),
   ];
   const nativePipeline = () => ({
     ...common,

@@ -56,6 +56,7 @@ import {
   rotateTunnelToken,
   type SshKeyName,
   setupGitHub,
+  setupGitPlatform,
   tokenExpiries,
   USER_TOKEN_NAMES,
   type UserTokenName,
@@ -711,6 +712,13 @@ async function rotate(
     const names = inventory.filter((c) => rotates(c) && together(c)).map((c) => c.name);
     others = inventory
       .filter((c) => rotates(c) && !together(c) && c.kind !== "app-secret")
+      // Outside GitHub every other one is refused.
+      .filter(
+        (c) =>
+          plan.cicd.provider === "github-actions" ||
+          c.name === "controller-token" ||
+          c.name === "recovery-key",
+      )
       .map((c) => `\`opscrew rotate ${c.name}${flag}\``);
     if (names.length === 0) {
       ctx.stdout(`${plan.app.name} has no services or app secrets to rotate in ${name}.\n`);
@@ -721,6 +729,21 @@ async function rotate(
       return;
     }
     request = { kind: "services", names };
+  }
+  // The one rotation outside GitHub that needs a deploy: a native game's RCON password.
+  if (
+    plan.cicd.provider !== "github-actions" &&
+    request.kind === "services" &&
+    flags.dropPrevious !== true &&
+    rotatesNativeRcon(plan, request.names)
+  ) {
+    const platform = await setupGitPlatform(deps, plan, {
+      ...(provision.gitPlatform === undefined ? {} : { client: provision.gitPlatform }),
+    });
+    const { copy } = await rotateSiteAppSecrets(deps, plan, request.names, { platform, undo });
+    if (!undo || copy.changed) await publish(ctx, deps, undefined, copy);
+    printNextSteps(ctx, others);
+    return;
   }
   const repository = await repositoryOf(ctx, deps, plan, flag);
   const github = () => {

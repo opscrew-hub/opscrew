@@ -39,6 +39,7 @@ import {
   LinuxGsmPortSchema,
   type LinuxGsmRconGame,
   linuxGsmRconGame,
+  linuxGsmRconReachable,
   linuxGsmRconRefusal,
   linuxGsmRconTransport,
   normalizeGameRelativePath,
@@ -122,7 +123,7 @@ function rconPolicies(
       portOk && onPublicPort
         ? `RCON answers on the game's own public port ${port}/${transport}, which players reach from the internet: OpsCrew allows that only for the games it lists by name, this one among them. ${own?.token === true ? "Only the game's own token protects it." : "Only its password, 32 random characters, protects it."} The agent uses it only inside the server.`
         : portOk
-          ? `RCON's port ${port}/${transport} is ${native && agent.console === "rcon" ? "closed in the server's firewall and reached only from the server itself" : `reached only on ${native ? "the server's loopback address" : "the game-server agent's private network"}`}.`
+          ? `RCON's port ${port}/${transport} is ${native && agent.console === "rcon" ? "closed in the server's firewall and reached only from the server itself" : `reached only on ${native ? "the server's loopback address" : "the game-server agent's private network"}`}.${own?.alsoPublic === true ? ` But the game takes the same password on its own public port ${port}/udp, which players reach from the internet: OpsCrew allows that only for the games it lists by name, this one among them. Only the password, 32 random characters, protects it.` : ""}`
           : port === 0 || port > 65535
             ? `gameServer.agent.rcon.port must be a ${transport.toUpperCase()} port from 1 to 65535 with ${agent.console === "rcon" ? "console: rcon" : "rcon"}.`
             : `RCON's port ${port}/${transport} is also a public port in app.publicPorts (${exposed.map((entry) => `${entry.port}${entry.containerPort === undefined ? "" : `->${entry.containerPort}`}/${transport}`).join(", ")}), which would let anyone on the internet try its password; remove it from app.publicPorts, or give RCON another port.`,
@@ -669,7 +670,7 @@ export function evaluateGameServerPolicies(
       severity: "high",
       passed: consoleOk,
       message: overRcon
-        ? `Console commands go over ${script}'s own RCON, ${linuxGsmRconGame(script)?.port === "public" ? "which answers on the game's public port" : "whose port stays off the public ports"}.`
+        ? `Console commands go over ${script}'s own RCON, ${linuxGsmRconReachable(linuxGsmRconGame(script)) ? "which answers on the game's public port" : "whose port stays off the public ports"}.`
         : consoleOk
           ? 'Bare-metal LinuxGSM uses "linuxgsm" (direct tmux) console delivery.'
           : consoleVal === "rcon"

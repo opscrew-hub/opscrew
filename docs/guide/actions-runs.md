@@ -118,8 +118,19 @@ host's API and leaves `report.json`'s `secrets[]` empty:
 On all five, a run that has to make the first `OPSCREW_RECOVERY_KEY` settles that before its first
 change, and stops there otherwise: when the approval is declined, the repository isn't private, an
 earlier run's pull or merge request is still open, a key is already stored (OpsCrew never replaces
-one) or the host can't say whether one is. A `--plan-only` run says what the real one will need. With
-`--recipient <age1…>`, the copy is encrypted to your own key and none is stored.
+one) or the host can't say whether one is (Forgejo before 8.0, Gitea before 1.22). A `--plan-only`
+run says what the real one will need. With `--recipient <age1…>`, the copy is encrypted to your own
+key and none is stored.
+
+Two choices lose something with a runner that isn't kept, as a hosted one isn't. OpsCrew warns about
+both before the first change and in a `--plan-only` run:
+
+- **A public repository with `--recipient` or `--key-out`:** the run commits no copy, so you lose the
+  infrastructure state and its passphrase, the generated passwords, the server's deploy key and
+  OpsCrew's records. The server keeps running and costing money, but OpsCrew can't change or remove
+  it any more. Make the repository private, or do the first provision on your own computer.
+- **`--key-out <path>`:** the new key is written to a file on the runner. Your workflow has to save
+  that file itself, or nothing opens the copy.
 
 Every secret write remains gated behind a `github-secrets` approval listing only secret names,
 and zero plaintext secret values appear in `report.json`, logs, or audit entries.

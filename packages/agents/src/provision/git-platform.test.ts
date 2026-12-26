@@ -14,6 +14,7 @@ import {
   generateAgeIdentity,
   OpsCrewError,
   shortAgeRecipient,
+  tokenRefused,
 } from "@opscrew/core";
 import { fakeFetch, fakeSecret } from "@opscrew/core/testing";
 import { EDGE_PROVIDERS } from "@opscrew/edge-providers";
@@ -2450,6 +2451,107 @@ describe.skipIf(!findExecutable("git"))("the recovery copy on Azure DevOps and B
     },
   );
 
+  it("asks for a sure answer about the stored key, and for its own key on a server without one", async () => {
+    const unsure = new OpsCrewError("PHASE_PRECONDITION", "This server doesn't list them.");
+    const r = await publish("forgejo", {
+      run: true,
+      client: {
+        secretExists: async (_r: unknown, _name: string, o?: { sure?: boolean }) => {
+          if (o?.sure === true) throw unsure;
+          return false;
+        },
+      },
+    });
+    expect(r.error).toMatchObject({ code: "PHASE_PRECONDITION" });
+    expectStoppedFirst(r, "This server doesn't list them.");
+  });
+
+  const PUBLIC = { getRepo: async () => ({ defaultBranch: "main", private: false }) };
+  /** The host's answer to a token that works and may not see the secrets, or to a wrong one. */
+  const refusing = (status: number) => ({
+    secretExists: async () => {
+      throw tokenRefused(status, "The host refused it.");
+    },
+  });
+
+  it.each(Object.keys(REMOTES) as HostId[])(
+    "goes on in a plan on %s whose token may not see the stored key",
+    async (id) => {
+      const plan = { run: true, planOnly: true };
+      const r = await publish(id, { ...plan, client: refusing(403) });
+      const free = await publish(id, plan);
+      expect(r.error).toBeUndefined();
+      expect(r.prepared?.confirm).toBe(free.prepared?.confirm);
+      expect(r.prepared?.confirm).toBe(id === "bitbucket" ? "acme/shop" : undefined);
+      const unchecked =
+        /^ This plan's token may not see whether .+ checks that before its first change\.$/;
+      const usual = free.prepared?.waits ?? "";
+      expect(usual).toContain("makes the first age key");
+      expect(r.prepared?.waits?.slice(0, usual.length)).toBe(usual);
+      expect(r.prepared?.waits?.slice(usual.length)).toMatch(unchecked);
+      expect(r.calls).toEqual([]);
+      expect(r.asked).toEqual([]);
+
+      // What it may see is still checked.
+      const open = await publish(id, { ...plan, client: { ...refusing(403), ...PUBLIC } });
+      expect(open.prepared?.waits).toMatch(/stops before its first change until.+isn't private/);
+      const left = await publish(id, { ...plan, leftBranch: true, client: refusing(403) });
+      expect(left.prepared?.waits).toMatch(/stops before its first change until.+is still on/);
+      // A wrong token is no missing permission.
+      const wrong = await publish(id, { ...plan, client: refusing(401) });
+      expect(wrong.prepared?.waits).toMatch(/until this is solved: .+couldn't check whether/);
+    },
+  );
+
+  it.each(Object.keys(REMOTES) as HostId[])(
+    "stops a run on %s that applies when its token may not see the stored key",
+    async (id) => {
+      const r = await publish(id, { run: true, client: refusing(403) });
+      expect(r.error).toMatchObject({ code: "CREDENTIALS_INVALID" });
+      expectStoppedFirst(r, "couldn't check whether");
+      expect(r.stored).toEqual([]);
+      expect(r.asked).toEqual([]);
+    },
+  );
+
+  const ownKey = () => generateAgeIdentity(undefined, { postQuantum: false }).recipient;
+
+  it.each([false, true])(
+    "warns a run on a public repository what goes with its runner (plan-only: %s)",
+    async (planOnly) => {
+      const key = ownKey();
+      const file = join(await mkdtemp(join(tmpdir(), "opscrew-key-")), "key.txt");
+      for (const recovery of [{ recipient: async () => key }, { keyOut: async () => file }]) {
+        const r = await publish("gitlab", { run: true, planOnly, client: PUBLIC, recovery });
+        expect(r.error).toBeUndefined();
+        expect(r.prepared).toEqual({});
+        expect(r.said).toContain("the infrastructure state and its passphrase");
+        expect(r.said).toContain("Make the repository private first");
+        expect(r.said).not.toContain("secrets folder");
+        expect(r.said).not.toContain("in a terminal");
+        expect(r.said.includes("writes no file for `--key-out`")).toBe("keyOut" in recovery);
+        expect(existsSync(file)).toBe(false);
+      }
+      const terminal = await publish("gitlab", {
+        planOnly: true,
+        client: PUBLIC,
+        recovery: { recipient: async () => key },
+      });
+      expect(terminal.said).not.toContain("isn't private");
+    },
+  );
+
+  it("warns a run with --key-out that the file goes with its runner, unless a backup key opens the copy", async () => {
+    const keyOut = async () => join(await mkdtemp(join(tmpdir(), "opscrew-key-")), "key.txt");
+    const alone = await publish("gitlab", { run: true, planOnly: true, recovery: { keyOut } });
+    expect(alone.said).toContain("Have the workflow save the file");
+    const backup = async () => ownKey();
+    for (const recovery of [{ keyOut, backup }, { recipient: backup }]) {
+      const r = await publish("gitlab", { run: true, planOnly: true, recovery });
+      expect(r.said).not.toContain("runner");
+    }
+  });
+
   it("stops a run whose copy an earlier run's branch would keep from being pushed", async () => {
     const r = await publish("gitlab", { run: true, leftBranch: true });
     expectStoppedFirst(r, `The branch ${DEPLOY_SETUP_BRANCH} from an earlier OpsCrew run`);
@@ -2623,6 +2725,16 @@ describe.skipIf(!findExecutable("git"))("a commit an earlier run left unpushed o
     expect(pushed).toMatchObject({ published: true, pushed: true, prUrl: expect.any(String) });
     expect(pushed.commit).toBeUndefined();
     expect(await project.git(project.bare, "rev-parse", DEPLOY_SETUP_BRANCH)).toBe(head);
+    expect(await publish()).toMatchObject({ published: false, pushed: false });
+
+    // Merged and its branch deleted; then the base goes on with another version of the plan.
+    await project.git(project.root, "checkout", "-b", "newer");
+    const plan = join(project.root, "opscrew/plan.yaml");
+    await writeFile(plan, `${await readFile(plan, "utf8")}# newer\n`);
+    await project.git(project.root, "commit", "-am", "newer plan");
+    await project.git(project.root, "push", project.bare, "newer:main");
+    await project.git(project.root, "push", project.bare, "--delete", DEPLOY_SETUP_BRANCH);
+    await project.git(project.root, "checkout", DEPLOY_SETUP_BRANCH);
     expect(await publish()).toMatchObject({ published: false, pushed: false });
   });
 });

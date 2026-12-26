@@ -75,6 +75,7 @@ import {
   DesiredAutoscaleSchema,
   type DesiredWebAutoscale,
   type DesiredWorkerScaling,
+  HealthTimeoutSecondsSchema,
   HOST_PLAN_SCHEMA_VERSION,
   type HostPlan,
   type HostStep,
@@ -84,13 +85,13 @@ import {
 } from "./types";
 
 /** The autoscale script and units' version: a step never replaces a newer copy on the server. */
-export const AUTOSCALE_SCRIPT_VERSION = 14;
+export const AUTOSCALE_SCRIPT_VERSION = 17;
 
 /** The version installed for a recipe with workers (feature 100). */
-export const AUTOSCALE_WORKERS_SCRIPT_VERSION = 15;
+export const AUTOSCALE_WORKERS_SCRIPT_VERSION = 18;
 
 /** The version for copies on servers made on demand, workers or not; the newest this CLI knows. */
-export const AUTOSCALE_POOL_SCRIPT_VERSION = 16;
+export const AUTOSCALE_POOL_SCRIPT_VERSION = 19;
 
 /** The file's name in `.controllers`: see {@link FINISHING_COPIES_REL}. */
 const FINISHING_COPIES = "finishing-copies";
@@ -255,6 +256,9 @@ export function autoscaleRecipeText(app: string, desired: DesiredAutoscale): str
     drainSeconds: desired.drainSeconds,
     healthCheckPath: desired.healthCheckPath,
     healthCheckIntervalSeconds: desired.healthCheckIntervalSeconds,
+    ...(desired.healthTimeoutSeconds === undefined
+      ? {}
+      : { healthTimeoutSeconds: desired.healthTimeoutSeconds }),
     ...(desired.primaryHost !== undefined ? { primaryHost: desired.primaryHost } : {}),
     copyProxyPort: AUTOSCALE_COPY_PROXY_PORT,
     copyKeySha256: desired.copyKeySha256,
@@ -311,7 +315,10 @@ export function autoscaleServiceDropInText(options: {
   workers?: boolean;
   /** The app's copies run on servers made on demand, which this WireGuard interface links to. */
   pool?: { interface: string };
+  /** The plan's `deploy.healthTimeoutSeconds`, when it has one: a started copy may take as long. */
+  healthTimeoutSeconds?: number | undefined;
 }): string {
+  const { healthTimeoutSeconds: slow = 0 } = options;
   return [
     `# ${autoscaleServiceDropInPath(options.app)}`,
     `# Managed by OpsCrew: approved recipe, bundle and copy-key hashes for ${options.app} (ADR 0042 D6, D10).`,
@@ -327,8 +334,9 @@ export function autoscaleServiceDropInText(options: {
           // Only root can read whether the private network works. Never a reason not to run.
           `ExecStartPre=+-/bin/sh ${CREATED_COPIES_SCRIPT} ${options.app} tunnel ${options.pool.interface}`,
           // Bringing the created copies to a release comes on top of a run (`./created-copies`).
-          `TimeoutStartSec=${900 + 3 * CREATED_ROUND_SEC}`,
+          `TimeoutStartSec=${900 + 3 * (CREATED_ROUND_SEC + slow) + slow}`,
         ]),
+    ...(options.pool === undefined && slow > 0 ? [`TimeoutStartSec=${900 + slow}`] : []),
     ...(options.workers === true ? ["KillMode=process"] : []),
     "",
   ].join("\n");
@@ -565,6 +573,7 @@ COOLDOWN_SEC=$(recipe_int cooldownSeconds)
 DRAIN_SEC=$(recipe_int drainSeconds)
 HEALTH_PATH=$(recipe_str healthCheckPath)
 HEALTH_INTERVAL_SEC=$(recipe_int healthCheckIntervalSeconds)
+HEALTH_TIMEOUT_SEC=$(recipe_int healthTimeoutSeconds)
 PRIMARY_HOST=$(recipe_str primaryHost)
 COPY_PROXY_PORT=$(recipe_int copyProxyPort)
 ALLOW_SCALE_IN=$(awk '/"allowScaleInRemoval":/ { if ($0 ~ /true/) print "true"; else print "false"; exit }' "$RECIPE_FILE")
@@ -574,6 +583,8 @@ MAX_COPIES=$(awk '/"maxCopies":/ { v = $0; sub(/^[^:]*:[ \t]*/, "", v); sub(/,.*
 case "$COOLDOWN_SEC" in ''|*[!0-9]*) COOLDOWN_SEC=300 ;; esac
 case "$DRAIN_SEC" in ''|*[!0-9]*) DRAIN_SEC=15 ;; esac
 case "$HEALTH_INTERVAL_SEC" in ''|*[!0-9]*) HEALTH_INTERVAL_SEC=10 ;; esac
+# A run that may wait longer for a slow app holds its lease longer, as its unit's limit does.
+case "$HEALTH_TIMEOUT_SEC" in ''|*[!0-9]*) HEALTH_TIMEOUT_SEC="" ;; *) LEASE_TTL_MS=$((LEASE_TTL_MS + 1000 * HEALTH_TIMEOUT_SEC)) ;; esac
 case "$COPY_PROXY_PORT" in ''|*[!0-9]*) COPY_PROXY_PORT=${AUTOSCALE_COPY_PROXY_PORT} ;; esac
 ${w ? 'if [ "$WEB" = yes ]; then\n' : ""}case "$MIN_COPIES" in ''|*[!0-9]*) append_action "refused-state" "Recipe is missing a valid minCopies bound." "" true "$EXPECTED_RECIPE_SHA"; exit 1 ;; esac
 case "$MAX_COPIES" in ''|*[!0-9]*) append_action "refused-state" "Recipe is missing a valid maxCopies bound." "" true "$EXPECTED_RECIPE_SHA"; exit 1 ;; esac
@@ -1093,17 +1104,20 @@ ${p ? "    fi\n" : ""}    if [ "$_start_code" = ${COPY_CONTROL_BUSY_EXIT} ]; the
       append_action "refused-state" "Starting copy $DEC_ENSURE failed${p ? "${_start_said:+: $_start_said}" : ""}." "" true "$EXPECTED_RECIPE_SHA"
       exit 1
     fi
-    # Wait for copy health check through its app-proxy (ADR 0042 D8).
+    # Wait for copy health check through its app-proxy (ADR 0042 D8): 30 attempts, or as long as
+    # the plan's deploy.healthTimeoutSeconds.
     _health_url="http://\${_t_addr}:\${COPY_PROXY_PORT}\${HEALTH_PATH}"
     _healthy=0
     _attempt=0
-    while [ "$_attempt" -lt 30 ]; do
+    if [ -n "$HEALTH_TIMEOUT_SEC" ]; then _health_until=$(( $(date +%s) + HEALTH_TIMEOUT_SEC )); fi
+    while if [ -n "$HEALTH_TIMEOUT_SEC" ]; then [ "$(date +%s)" -lt "$_health_until" ]; else [ "$_attempt" -lt 30 ]; fi; do
       if [ -n "$PRIMARY_HOST" ]; then
         if curl -fsS --max-time 5 -H "Host: $PRIMARY_HOST" "$_health_url" >/dev/null 2>&1; then _healthy=1; break; fi
       else
         if curl -fsS --max-time 5 "$_health_url" >/dev/null 2>&1; then _healthy=1; break; fi
       fi
       _attempt=$((_attempt + 1))
+      if [ $((_attempt % 40)) -eq 0 ]; then mark_run 0 || true; fi
       sleep 2
     done
     if [ "$_healthy" -ne 1 ]; then
@@ -1434,6 +1448,7 @@ const WebInstallParamsSchema = z.strictObject({
   drainSeconds: z.number().int().min(0).max(3600),
   healthCheckPath: z.string().startsWith("/"),
   healthCheckIntervalSeconds: z.number().int().min(5).max(300),
+  healthTimeoutSeconds: HealthTimeoutSecondsSchema.optional(),
   primaryHost: z.string().optional(),
   copyKeySha256: Sha256Schema,
   knownHostsSha256: Sha256Schema.optional(),
@@ -1563,6 +1578,9 @@ function webStepParams(parsed: DesiredWebAutoscale) {
     drainSeconds: parsed.drainSeconds,
     healthCheckPath: parsed.healthCheckPath,
     healthCheckIntervalSeconds: parsed.healthCheckIntervalSeconds,
+    ...(parsed.healthTimeoutSeconds === undefined
+      ? {}
+      : { healthTimeoutSeconds: parsed.healthTimeoutSeconds }),
     ...(parsed.primaryHost !== undefined ? { primaryHost: parsed.primaryHost } : {}),
   };
 }
@@ -1615,6 +1633,7 @@ export function autoscaleStep(
       nodeImage: parsed.nodeImage,
       workers: script.workers,
       ...(parsed.pool === undefined ? {} : { pool: { interface: parsed.pool.created.interface } }),
+      ...(scalesWeb(parsed) ? { healthTimeoutSeconds: parsed.healthTimeoutSeconds } : {}),
     }),
   );
   const timerDropInSha = sha256Hex(autoscaleTimerDropInText(app, parsed.timerIntervalSec));
@@ -2242,6 +2261,7 @@ fi`,
           drainSeconds: p.drainSeconds,
           healthCheckPath: p.healthCheckPath,
           healthCheckIntervalSeconds: p.healthCheckIntervalSeconds,
+          healthTimeoutSeconds: p.healthTimeoutSeconds,
           ...(p.primaryHost !== undefined ? { primaryHost: p.primaryHost } : {}),
         }
       : {}),
@@ -2268,6 +2288,7 @@ fi`,
     nodeImage: p.nodeImage,
     workers: script.workers,
     ...(p.onDemand === undefined ? {} : { pool: { interface: p.onDemand } }),
+    ...("billing" in p ? { healthTimeoutSeconds: p.healthTimeoutSeconds } : {}),
   });
   const timerDropInText = autoscaleTimerDropInText(p.app, p.timerIntervalSec);
   const dropInSha = sha256Hex(dropInText);

@@ -19,6 +19,7 @@ import { renderContext, SERVICE_SPECS, serviceRotation } from "../catalog";
 import { withPooler, withServices } from "../catalog/__fixtures__/plans";
 import { renderCompose } from "../runtime";
 import { nativePlan, nativeServersPlan } from "./__fixtures__/native-servers";
+import { withOwnDatabase } from "./__fixtures__/own-database";
 import { splitPlan, withMonitoring, withProcesses, withSqlite } from "./__fixtures__/plans";
 import { poolPlan } from "./__fixtures__/scaling";
 import { fakeBin, runSh, shWorks, write } from "./__fixtures__/sh";
@@ -148,6 +149,9 @@ const IMAGE = `ghcr.io/acme/shop@sha256:${"a".repeat(64)}`;
  *   with ($WORK/apps/a<k>.env); `up … app` alone replaces them with one.
  * - kamal-proxy's `deploy` in the edge's project routes the app to its `--target`
  *   ($WORK/route), or fails with HEALTH_FAIL; `pause` and `resume` are logged to $WORK/kamal.log.
+ * - The container `old1` of the companion OLD_COMPANION runs PostgreSQL and writes to OLD_VOLUME (or
+ *   only reads it, with OLD_READS); with DOCKER_DOWN Docker lists no container of a volume.
+ *   `docker stop` of it ends it.
  * - `stop` and `rm` remove an app container; `inspect --format` names it `/shop-app-<k>`, and gives
  *   a worker's status `running` and its restart count ($WORK/restarts/p-<worker>, 0 by default).
  */
@@ -244,7 +248,19 @@ const FAKE_DOCKER = [
   '      target=""; prev=""; for arg in "$@"; do [[ "$prev" == --target ]] && target="$arg"; prev="$arg"; done',
   '      echo "${target%%:*}" > "$WORK/route"',
   '    elif [[ "$project" != opscrew-edge ]]; then echo "$6" >> "$WORK/kamal.log"; fi ;;',
+  '  "ps -aq")',
+  '    [[ -z "${DOCKER_DOWN:-}" ]] || { echo "Cannot connect to the Docker daemon" >&2; exit 1; }',
+  '    [[ -z "${OLD_COMPANION:-}" || "$*" != *"volume=$OLD_VOLUME "* ]] || echo old1 ;;',
   '  "inspect --format")',
+  '    if [[ "$last" == old1 ]]; then',
+  '      case "$3" in',
+  '        *State.Status*) if [[ -f "$WORK/old1.stopped" ]]; then echo exited; else echo running; fi ;;',
+  '        *Mounts*) [[ -n "${OLD_READS:-}" ]] || echo "$OLD_VOLUME " ;;',
+  '        *Config.Image*) echo "postgres:17@sha256:0" ;;',
+  '        *) echo "$OLD_COMPANION" ;;',
+  "      esac",
+  "      exit 0",
+  "    fi",
   '    restarts=0; [[ ! -f "$WORK/restarts/$last" ]] || read -r restarts < "$WORK/restarts/$last"',
   '    case "$3" in',
   '      "{{.Name}}") echo "/$project-app-${last#a}" ;;',
@@ -252,6 +268,7 @@ const FAKE_DOCKER = [
   '      *) echo "running:$restarts" ;;',
   "    esac ;;",
   '  "stop "* | "rm "*)',
+  '    [[ "$last" != old1 ]] || : > "$WORK/old1.stopped"',
   '    mapfile -t ids < "$apps/list"; : > "$apps/list"',
   '    for id in "${ids[@]}"; do [[ "$id" == "$last" ]] || echo "$id" >> "$apps/list"; done ;;',
   "esac",
@@ -478,6 +495,26 @@ const routedEnv = () => {
   return read(`${work}/apps/a${name.replace(/^shop-app-/, "")}.env`);
 };
 const held = () => existsSync(at(".snapshots/.held"));
+
+/**
+ * Each service takes one value only, the one the app that gets the requests was started with. A
+ * `restart` service takes the value of the env file it was created with: no command changes it, so
+ * the fake's `values/` keeps its old one.
+ */
+function expectAppLogsIn(which: "old" | "new"): void {
+  const app = new Map(
+    (routedEnv() ?? "").split("\n").map((line) => line.split("=", 2) as [string, string]),
+  );
+  expect(read(at("app.env"))).toBe(routedEnv());
+  for (const { service, mode } of STEPS) {
+    const takes =
+      mode === "restart"
+        ? lines(`${work}/created/${service}`).map((line) => line.replace(/^SECRET=/, ""))
+        : valid(service);
+    expect(takes, service).toEqual([value(service)[which]]);
+    expect(app.get(`${service.toUpperCase()}_SECRET`), service).toBe(takes[0]);
+  }
+}
 
 /** The server holds the new values everywhere and the old ones nowhere: the rotation is done. */
 function expectRotated(): void {
@@ -2278,6 +2315,124 @@ describe.skipIf(!shWorks())("rotate.sh", { timeout: 180_000 }, () => {
     });
   });
 
+  // A deploy that changed the companion's name failed: `db` goes on, and the app's folder and the
+  // plan know only `pg` (#621, finding 26).
+  describe("while an old companion still writes to a companion's folder", () => {
+    const own: DeployPlan = { ...withOwnDatabase(PLAN), services: PLAN.services };
+    const OLD = { OLD_COMPANION: "old-db" };
+    const said =
+      "On the app's server, the container of the companion old-db still writes to the folder pgdata, which opscrew/plan.yaml now gives to the companion pg. Two at once can damage the data, so the rotation changed nothing: the app goes on as it is. This happens after a deploy that failed when it changed a companion's name. Deploy a version that starts, or give pg its old name old-db again and deploy.";
+    const changing = () =>
+      lines(`${work}/docker.log`).filter((call) =>
+        /^docker (compose (.* )?(up|start|restart|create|run|stop|rm|exec) |exec |start |stop |rm )/.test(
+          `${call} `,
+        ),
+      );
+
+    it.each([
+      ["a folder with snapshots", "shop_vol_pgdata", "pgdata"],
+      ["a folder without them", "shop_vol_scratch", "scratch"],
+    ])("rotates and undoes nothing, with %s", (_name, OLD_VOLUME, folder) => {
+      approve();
+      const result = run([HASH], { ...OLD, OLD_VOLUME }, { plan: own });
+      expect(result.status, result.output).toBe(1);
+      expect(result.stderr).toContain(said.replace("pgdata", folder));
+      expect(result.stderr).toContain("opscrew rotate --undo");
+      expect(changing()).toEqual([]);
+      expectUnchanged();
+      expect(held()).toBe(false);
+    });
+
+    const OLD_RUNS = { ...OLD, OLD_VOLUME: "shop_vol_pgdata" };
+    /** Runs the command the refusal names, as the user would. */
+    const follow = (stderr: string) => {
+      const command = /`(docker stop [^`]+)`/.exec(stderr)?.[1];
+      expect(command).toBe("docker stop -t 120 old1");
+      const done = runSh([command ?? ""], [], { WORK: work });
+      expect(done.status, done.output).toBe(0);
+    };
+
+    it.each([
+      ["goes on", "rotate", "jobs add", [HASH], "new"],
+      ["finishes once old values are being dropped", "rotate", "cache drop", [HASH], "new"],
+      ["is undone", "undo", "jobs add", ["--undo", HASH], "old"],
+    ] as const)(
+      "a rotation that began %s after its refusal's way out",
+      (_name, action, fails, args, which) => {
+        approve();
+        expect(run([HASH], { EXEC_FAIL: fails }, { plan: own }).status).toBe(1);
+        expect(held()).toBe(true);
+        approve(action);
+        const refused = run(args, OLD_RUNS, { plan: own });
+        expect(refused.status, refused.output).toBe(1);
+        expect(refused.stderr).toContain(
+          "so nothing more was changed. Stop the old container with",
+        );
+        // No deploy: the rotation holds them.
+        expect(refused.stderr).not.toContain("give pg its old name");
+        expect(refused.stderr).not.toContain("first");
+        follow(refused.stderr);
+        approve(action);
+        const again = run(args, OLD_RUNS, { plan: own });
+        expect(again.status, again.output).toBe(0);
+        expect(held()).toBe(false);
+        expectAppLogsIn(which);
+      },
+    );
+
+    it("puts no old value back beside it either", () => {
+      approve();
+      expect(run([HASH], { EXEC_FAIL: "jobs add" }, { plan: own }).status).toBe(1);
+      const before = changing().length;
+      approve("undo");
+      const undone = run(
+        ["--undo", HASH],
+        { ...OLD, OLD_VOLUME: "shop_vol_pgdata" },
+        { plan: own },
+      );
+      expect(undone.status, undone.output).toBe(1);
+      expect(undone.stderr).toContain("the container of the companion old-db still writes");
+      expect(changing()).toHaveLength(before);
+    });
+
+    it("rotates nothing while Docker does not say which companions run", () => {
+      approve();
+      const result = run([HASH], { DOCKER_DOWN: "1" }, { plan: own });
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain(
+        "Docker on the app's server did not say which companions run, so nothing was changed.",
+      );
+      expect(changing()).toEqual([]);
+      expectUnchanged();
+    });
+
+    it("goes on when it only reads the folder, or is the plan's own companion", () => {
+      for (const env of [
+        { ...OLD, OLD_READS: "1", OLD_VOLUME: "shop_vol_pgdata" },
+        { OLD_COMPANION: "pg", OLD_VOLUME: "shop_vol_pgdata" },
+      ]) {
+        rmSync(`${work}/srv`, { recursive: true });
+        server();
+        write(`${work}/recreated.log`, "");
+        approve();
+        const result = run([HASH], env, { plan: own });
+        expect(result.status, result.output).toBe(0);
+        expect(recreatedList()).toContain("pg");
+      }
+    });
+
+    it("looks for none where the rotation starts no companion that writes", () => {
+      const quiet: DeployPlan = {
+        ...own,
+        companions: own.companions?.map(({ envFrom: _envFrom, ...companion }) => companion),
+      };
+      for (const plan of [PLAN, quiet]) {
+        expect(renderRotateScript(plan, STEPS).join("\n")).not.toContain("old_writers");
+        expect(renderRotateCheck(plan, STEPS).join("\n")).not.toContain("old_writers");
+      }
+    });
+  });
+
   describe("renderRotateCheck", () => {
     /** What the read-only check says of this server, one line each. */
     function check(
@@ -2314,6 +2469,14 @@ describe.skipIf(!shWorks())("rotate.sh", { timeout: 180_000 }, () => {
         "missing jobs.env",
         "no-image",
       ]);
+    });
+
+    it("names an old companion that still writes to a companion's folder (#621)", () => {
+      const plan: DeployPlan = { ...withOwnDatabase(PLAN), services: PLAN.services };
+      const env = { OLD_COMPANION: "old-db", OLD_VOLUME: "shop_vol_pgdata" };
+      expect(check({ plan }, env)).toEqual(["companion old-db pg pgdata"]);
+      expect(check({ plan }, { ...env, OLD_COMPANION: "pg" })).toEqual([]);
+      expect(check({ plan })).toEqual([]);
     });
 
     it("asks for no image where none runs: a service's server, and a native game's host", () => {

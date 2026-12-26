@@ -3,11 +3,13 @@
  * with data and the app's SQLite volume, filed where the data lives (plan.md 1.): on the app's
  * servers through their `snapshot.sh` (each part on its own server, one id for all, D8), on this
  * computer, or in the user's Portainer through its Docker API. The online kinds are copied while
- * they run; each stop-only service stops alone for its copy, after an approval naming it.
+ * they run; each stop-only service stops alone for its copy, after an approval naming it. A folder
+ * with `snapshot: "stopped"` stops the app and the companions that mount it, which that approval
+ * says (#617).
  */
 import { listText, OpsCrewError } from "@opscrew/core";
 import { SNAPSHOT_SCRIPT, type SnapshotPart, snapshotParts } from "@opscrew/iac-templates";
-import { APP_SERVER, snapshotOffsiteOf } from "@opscrew/plan-schema";
+import { APP_SERVER, type DeployPlan, snapshotOffsiteOf } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { requireUnlockedHost } from "../crypt";
 import { requireNoGameMigration } from "../game-migrate";
@@ -18,6 +20,7 @@ import { serverWords } from "../shared/server-address";
 import { snapshotsAtCloud, takeCloudSnapshot } from "./cloud";
 import { deleteOnHost } from "./delete";
 import { type Disk, diskCommand, lowDisk, readDisk } from "./disk";
+import { appStopsText, notCopiedText, stoppedForCopy, stoppedVolumes } from "./folders";
 import {
   dataHosts,
   dataServers,
@@ -67,8 +70,17 @@ interface Place {
  * The summary's line of each part copied (FR-2402): the online ones while they run, each stop-only
  * one stopped alone for its copy, with how long, and its data's size where it is known (Portainer).
  */
-function partLine(part: SnapshotPart, where: string, size: number | undefined): string {
+function partLine(
+  plan: DeployPlan,
+  part: SnapshotPart,
+  where: string,
+  size: number | undefined,
+): string {
   if (part.online) return `- ${partWords(part)} ${where}, while it runs`;
+  if (part.stopsApp === true) {
+    const who = stoppedForCopy(plan, stoppedVolumes(plan, [part.name]));
+    return `- ${partWords(part)} ${where}: ${who} stop${who === "the app" ? "s" : ""} for its copy`;
+  }
   const stop = `- ${partWords(part)} ${where}: it stops alone for its copy`;
   return size === undefined
     ? `${stop} (up to ${STOP_SECONDS} seconds to stop cleanly, then as long as copying its files takes) and starts again`
@@ -147,25 +159,36 @@ async function approveSummary(
   skip: ReadonlySet<string>,
   sizes: ReadonlyMap<string, number> = new Map(),
 ): Promise<boolean> {
-  const { deps, environment, flags } = run;
+  const { deps, plan, environment, flags } = run;
+  const notCopied = notCopiedText(plan);
   const lines = [
     `The snapshot of ${environment} copies:`,
     ...places.flatMap((place) =>
-      place.take.map((part) => partLine(part, place.where, sizes.get(part.name))),
+      place.take.map((part) => partLine(plan, part, place.where, sizes.get(part.name))),
     ),
     ...(skip.size === 0 ? [] : [`Left out (--skip): ${listText([...skip])}.`]),
+    ...(notCopied === undefined ? [] : [notCopied]),
     ...unseenDeployLines(run),
   ];
   deps.reporter.info(lines.join("\n"));
   const stopped = places.flatMap((place) => place.take.filter((part) => !part.online));
   if (stopped.length === 0) return false;
   const names = stopped.map((part) => part.name);
+  const volumes = stoppedVolumes(plan, names);
+  const alone = stopped.filter((part) => part.stopsApp !== true).map((part) => part.name);
   const approval = await deps.approvals.request({
     kind: "remote-exec",
-    title: `${MAINTENANCE_WINDOW_TITLE} stop ${listText(names)} of ${environment}, one at a time, for ${stopped.length === 1 ? "its" : "their"} copy in a snapshot`,
+    title:
+      volumes.length === 0
+        ? `${MAINTENANCE_WINDOW_TITLE} stop ${listText(names)} of ${environment}, one at a time, for ${stopped.length === 1 ? "its" : "their"} copy in a snapshot`
+        : `${MAINTENANCE_WINDOW_TITLE} stop ${listText([...alone, `${stoppedForCopy(plan, volumes)} of ${environment}`])} for a copy of ${listText(names)} in a snapshot`,
     details: [
       ...lines,
-      `Only ${listText(names)} ${stopped.length === 1 ? "stops" : "stop"}; the app and every other service keep running.`,
+      ...(volumes.length === 0
+        ? [
+            `Only ${listText(names)} ${stopped.length === 1 ? "stops" : "stop"}; the app and every other service keep running.`,
+          ]
+        : [appStopsText(plan, volumes, "once")]),
     ].join("\n"),
   });
   if (!approval.approved) {

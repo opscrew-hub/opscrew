@@ -9,6 +9,7 @@ import {
   agePostQuantumAvailable,
   errorText,
   generateAgeIdentity,
+  isActionsRun,
   isAgeRecipient,
   OpsCrewError,
   PROJECT_ID_MARKER,
@@ -149,18 +150,23 @@ async function mayCommit(
 
 /**
  * Why the copy (at `path` in the repository) is not committed, where it was written instead, and
- * how to commit it. `command` is what to run in a terminal to be asked when no folder is set.
+ * how to commit it. `command` is what to run in a terminal to be asked when no folder is set;
+ * `inRun`, on a runner, neither a folder nor another computer helps.
  */
 function notCommittedWarning(
   path: string,
   record: RecoveryRecord,
   folderCopy: string | undefined,
   command: string,
+  inRun = false,
 ): string {
   const declined = record.publicConfirmed === false;
   const why = declined
     ? "The repository is public and you chose not to commit the encrypted recovery copy of this app's secrets, so OpsCrew does not ask again."
     : `The repository is public, so OpsCrew does not commit the encrypted recovery copy of this app's secrets without asking. ${PUBLIC_WARNING}`;
+  if (folderCopy === undefined && inRun) {
+    return `${why} So only this runner has what OpsCrew needs to manage the app: the infrastructure state and its passphrase, the generated passwords and the server's deploy key. If the runner isn't kept, save its \`~/.opscrew\` and the project's \`.opscrew/\` before it goes. Once the repository is private, a run with both commits the copy.`;
+  }
   if (folderCopy === undefined) {
     return `${why} No folder is set for the copy either, so OpsCrew made none. Set one with \`opscrew secrets folder <path>\`${declined ? "." : `, or run \`${command}\` in a terminal to be asked.`}`;
   }
@@ -448,7 +454,13 @@ export async function refreshRecoveryCopy(
   if (!decided.commit && folderCopy === undefined) {
     return {
       changed: false,
-      warning: notCommittedWarning(copyPath(deps.paths), decided.record, undefined, command),
+      warning: notCommittedWarning(
+        copyPath(deps.paths),
+        decided.record,
+        undefined,
+        command,
+        isActionsRun(deps.env),
+      ),
     };
   }
   // Only the folder copy is written, and it already holds these files.
