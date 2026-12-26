@@ -391,7 +391,11 @@ describe("which side of a move may run the app (feature 104)", () => {
   /** The sides, with what the user is asked. */
   const asking = ({ sides }: ReturnType<typeof world>, whys: Why[]): TurnSides => ({
     ...sides,
-    confirm: async (why) => void whys.push(why),
+    confirm: async (why) => {
+      // The real sides ask once in a run whether the old app is off.
+      const again = why.lost === undefined && whys.some(({ gone }) => gone !== undefined);
+      if (!again) whys.push(why);
+    },
   });
 
   it("asks the user only where OpsCrew can't know", async () => {

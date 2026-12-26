@@ -286,10 +286,11 @@ export const readyToSwitch = (sides: TurnSides): Promise<void> =>
 
 /**
  * While the new side serves: stops an old app that still runs, or that runs again. Then starts the
- * workers and jobs that wait there: for them an earlier stop of the old app is no proof.
+ * workers and jobs that wait there, once the visitors are there too: before the switch a way back would
+ * lose their work. For them an earlier stop of the old app is no proof.
  */
 export async function keepTo(sides: TurnSides): Promise<void> {
-  const waits = await sides.waits();
+  const waits = (await sides.read()).visitors === "to" && (await sides.waits());
   await leaveFrom(sides, { serves: !waits });
   if (waits) await sides.startBeside();
 }
@@ -349,7 +350,6 @@ export async function runTo(
   }
   await sides.note({ to: "may-run", newest });
   await sides.start("to");
-  // Before the switch they wait for it, as in a move that nothing cut.
   if (later || visitors !== "to" || !(await sides.waits())) return { at: "to" };
   try {
     await keepTo(sides);
