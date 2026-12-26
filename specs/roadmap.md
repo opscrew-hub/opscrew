@@ -131,7 +131,8 @@ Docker Swarm in Portainer.
   after 0.2.18; no issue yet). The user passes the fingerprint they confirmed (`--host-key`), and a
   job stops when the server shows another one. Nothing is trusted on first contact.
 - **`119` Clouds, Git hosts and object storage from their own packages** (the founder, 2026-12-26: things
-  should be modular and extendable wherever possible; the version after 0.2.18; no issue yet).
+  should be modular and extendable wherever possible;
+  [#665](https://github.com/opscrew-hub/opscrew/issues/665), 0.2.18).
   - **Managed clouds:** one table by cloud, which doesn't compile when an entry is missing, instead of
     Google Cloud as the case that is left over.
   - **Git hosts:** what shared code asks by name moves to each platform's definition.
