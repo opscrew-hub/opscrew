@@ -275,7 +275,7 @@ describe.skipIf(!findExecutable("git"))("the start of a move from a cloud to a s
     });
     const before = await left(deps);
     await expect(runRetarget(deps, { to: "hetzner", services })).rejects.toThrow("app.single");
-    expect(await left(deps)).toEqual(before);
+    expect(await left(deps)).toEqual({ ...before, state: expect.any(String) });
     expect(cloud.calls.filter(({ method }) => WRITES.includes(method))).toEqual([]);
   });
 

@@ -195,6 +195,9 @@ describe.skipIf(!findExecutable("git"))("a move from AWS to a server (feature 10
     await writeArtifact("plan", h.paths.files.plan, { ...plan, dns: { ...plan.dns, www: true } });
     const own = { name, proxied: false, comment: OPSCREW_MANAGED_COMMENT };
     h.accounts.addRecord(h.zone, { ...own, type: "CNAME", content: CLOUD_ADDRESS });
+    // The server's files change with it: another pull request.
+    expect(await run(h)).toMatchObject({ step: "created", done: false });
+    await h.merge();
     expect(await run(h)).toMatchObject({ step: "switched", done: true });
     expect(records()).toEqual([DOMAIN]);
     // The declined run took the server's records into the server's infrastructure state.
@@ -248,6 +251,9 @@ describe.skipIf(!findExecutable("git"))("a move from AWS to a server (feature 10
       app: { ...plan.app, single: true },
       deploy: { ...plan.deploy, strategy: "recreate" },
     });
+    // The server's files change with it: another pull request.
+    expect(await run(h)).toMatchObject({ step: "created", done: false });
+    await h.merge();
     expect(await run(h)).toMatchObject({ step: "switched", done: true });
     atServer(h);
   });
