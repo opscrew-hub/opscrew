@@ -269,6 +269,15 @@ describe("what a run says", () => {
       message: "The data task stopped on an error. It said: ERROR 1644 at a=b: x",
       hint: "Run the same command again: it goes on where this one stopped.",
     });
+    const registry = (job: string) =>
+      result(job as "dump", `failed job=${job} step=store reason=registry app=in answer=401`);
+    expect(registry("dump")).toMatchObject({
+      message: expect.stringContaining("couldn't put the database's copy into"),
+      hint: expect.stringContaining("lasts about an hour"),
+    });
+    expect(registry("load")).toMatchObject({
+      message: expect.stringContaining("couldn't get the database's copy from"),
+    });
     // A dump that was made and never reached the bucket is no dump.
     expect(
       result(

@@ -77,11 +77,12 @@ export async function must(db: CloudDatabase, run: string, job: DataTaskJob, wha
 }
 
 /** Waits for a run of the data task that an earlier run of this command started. */
-async function waitUntilFree(db: CloudDatabase): Promise<void> {
+async function waitUntilFree(db: CloudDatabase, file?: string): Promise<void> {
   const { connector, appName, environment, region, outputs } = db;
+  const input = { connector, appName, environment, region, outputs };
   for (let poll = 0; ; poll++) {
     try {
-      return await requireFreeDataTask({ connector, appName, environment, region, outputs });
+      return await requireFreeDataTask({ ...input, ...(file === undefined ? {} : { file }) });
     } catch (error) {
       if (poll >= POLLS || !errorText(error).includes("still runs")) throw error;
       if (poll === 0) {
@@ -94,9 +95,12 @@ async function waitUntilFree(db: CloudDatabase): Promise<void> {
   }
 }
 
-/** What the database there holds of a run of OpsCrew's. */
-export async function lookAtCloud(db: CloudDatabase): Promise<DataTaskFound> {
-  await waitUntilFree(db);
+/**
+ * What the database there holds of a run of OpsCrew's. It stops where the infrastructure has no place
+ * for `file`, which a dump will leave there.
+ */
+export async function lookAtCloud(db: CloudDatabase, file?: string): Promise<DataTaskFound> {
+  await waitUntilFree(db, file);
   const what = `OpsCrew couldn't look at the app's database on ${db.cloud}`;
   const { found } = await must(db, "look", { job: "look" }, what);
   if (found !== undefined) return found;

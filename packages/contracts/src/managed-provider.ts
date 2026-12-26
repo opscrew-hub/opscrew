@@ -479,9 +479,10 @@ export interface ManagedCloudConnector {
     input: ManagedCloudDumpPlace & { readonly bytes: number },
   ): Promise<ManagedCloudDumpUpload>;
   /**
-   * Where the app's new server reads a file that a `dump` left in the data task's bucket: an address
-   * that gives that one file and nothing else, for a few hours. Whoever has it can read the app's
-   * data, so it is secret. Called only after an approval that names the move (feature 104). Optional.
+   * Where the app's new server reads a file that a `dump` left in the data task's bucket (or in the
+   * app's container registry, see `ManagedCloudDumpRead.sealed`): an address that gives that one file
+   * and nothing else, for a few hours. Whoever has it can read the app's data, so it is secret.
+   * Called only after an approval that names the move (feature 104). Optional.
    */
   openDump?(input: ManagedCloudDumpPlace): Promise<ManagedCloudDumpRead>;
   /** Deletes such a file; one that isn't there is no error. Optional. */
@@ -682,6 +683,12 @@ export interface ManagedCloudDumpPart {
 export interface ManagedCloudDumpRead {
   readonly url: string;
   readonly headers: Readonly<Record<string, string>>;
+  /**
+   * Set where the file is encrypted, as `ManagedCloudSealedDump` says: the name it is bound to and
+   * its key in Base64, which is secret. The address then redirects once, to one that takes none of
+   * `headers`.
+   */
+  readonly sealed?: { readonly name: string; readonly key: string };
 }
 
 /** How a run of the data task ended. */

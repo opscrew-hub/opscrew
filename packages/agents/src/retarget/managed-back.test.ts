@@ -188,6 +188,22 @@ describe.skipIf(!findExecutable("git"))("the start of a move from a cloud to a s
     await expect(back("own")).rejects.toThrow("40 GB of free disk");
   });
 
+  it("refuses before anything is made where a dump would have no place", async () => {
+    const asked: Record<string, string>[] = [];
+    const { deps, back } = await deployed("azure", {
+      cloud: {
+        runDataTask: async ({ variables, lookOnly }) => {
+          asked.push({ ...variables, look: String(lookOnly) });
+          throw new Error("no container registry of its own");
+        },
+      },
+    });
+    const before = await left(deps);
+    await expect(back("hetzner")).rejects.toThrow("no container registry of its own");
+    expect(asked).toEqual([{ DATA_JOB: "dump", DATA_FILE: "move-trial.dump", look: "true" }]);
+    expect(await left(deps)).toEqual(before);
+  });
+
   it("refuses a database that a cut restore keeps the app out of", async () => {
     const { deps, back } = await deployed("aws", { look: "app=out back=yes free=yes" });
     const before = await left(deps);

@@ -403,23 +403,25 @@ describe.skipIf(!findExecutable("git"))("a move from AWS to a server (feature 10
     expect(h.clashes).toEqual([]);
   });
 
-  it.each(["postgres", "mysql"] as const)(
-    "moves an app with %s from Google Cloud",
-    async (kind) => {
-      const h = await ready({ cloud: "gcp", kind });
-      expect(await run(h)).toMatchObject({ step: "switched", done: true });
-      expect([h.host().app, h.runs.web]).toEqual([true, 0]);
-      expect(await abort(h)).toMatchObject({ step: "aborted", done: true });
-      expect([h.host().app, h.runs.web, h.infra.up]).toEqual([false, 1, true]);
-      expect(visits(h)).toEqual([`A ${CLOUDS.gcp.address}`]);
-      expect(h.clashes).toEqual([]);
+  it.each([
+    ["postgres", "gcp"],
+    ["mysql", "gcp"],
+    ["postgres", "azure"],
+    ["mysql", "azure"],
+  ] as const)("moves an app with %s from %s", async (kind, cloud) => {
+    const h = await ready({ cloud, kind });
+    expect(await run(h)).toMatchObject({ step: "switched", done: true });
+    expect([h.host().app, h.runs.web]).toEqual([true, 0]);
+    expect(await abort(h)).toMatchObject({ step: "aborted", done: true });
+    expect([h.host().app, h.runs.web, h.infra.up]).toEqual([false, 1, true]);
+    expect(visits(h)).toEqual([`${CLOUDS[cloud].record} ${CLOUDS[cloud].address}`]);
+    expect(h.clashes).toEqual([]);
 
-      const ends = await switched({ cloud: "gcp", kind });
-      expect(await finish(ends)).toMatchObject({ step: "finished", done: true });
-      expect(ends.infra.up).toBe(false);
-      expect((await planOf(ends)).target).toMatchObject({ provider: ends.to });
-    },
-  );
+    const ends = await switched({ cloud, kind });
+    expect(await finish(ends)).toMatchObject({ step: "finished", done: true });
+    expect(ends.infra.up).toBe(false);
+    expect((await planOf(ends)).target).toMatchObject({ provider: ends.to });
+  });
 
   it("moves MySQL too", async () => {
     const h = await switched({ kind: "mysql" });

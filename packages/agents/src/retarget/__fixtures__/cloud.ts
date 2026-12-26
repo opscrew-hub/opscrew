@@ -347,7 +347,13 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
       keepsDays: 7,
       version: kind === "mysql" ? "8.4" : "17.5",
     }),
-    openDump: async ({ file }) => ({ url: `https://bucket.example/${file}`, headers: {} }),
+    openDump: async ({ file }) => ({
+      url: `https://bucket.example/${file}`,
+      headers: {},
+      ...(id === "azure"
+        ? { sealed: { name: file, key: Buffer.alloc(32, "k").toString("base64") } }
+        : {}),
+    }),
     ...(options.fileStore === undefined ? {} : { fileStore: options.fileStore }),
     startDumpUpload: async ({ file, bytes }) => {
       sending = file;

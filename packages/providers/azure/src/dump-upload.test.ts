@@ -14,6 +14,7 @@ function azure(answers: (call: string) => Response | undefined = () => undefined
   const calls: { call: string; token: string; body: string }[] = [];
   const literals: string[] = [];
   const versions: { id: string; attributes: { enabled: boolean } }[] = [];
+  const values = new Map<string, string>();
   const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status });
   const fetch: FetchLike = async (input, init) => {
     const url = new URL(String(input));
@@ -31,6 +32,8 @@ function azure(answers: (call: string) => Response | undefined = () => undefined
         return json({ access_token: `may ${form.get("scope")}` });
       case "POST /v2/opscrew_move_dump/blobs/uploads/":
         return new Response(null, { status: 202, headers: { location: "/v2/up/1?_state=a%2Bb" } });
+      case "GET /v2/opscrew_move_dump/manifests/move-trial.dump":
+        return json({ schemaVersion: 2, layers: [{ digest: DIGEST, size: 1028 }] });
       case "PUT /v2/up/1":
       case "PUT /v2/opscrew_move_dump/manifests/move-trial.dump":
         return new Response(null, { status: 201 });
@@ -41,10 +44,12 @@ function azure(answers: (call: string) => Response | undefined = () => undefined
     if (where === `${new URL(VAULT).host}/secrets/dump-key` && method === "PUT") {
       const id = `${VAULT}/secrets/dump-key/v${versions.length + 1}`;
       versions.push({ id, attributes: { enabled: true } });
+      values.set(id, JSON.parse(body).value);
       return json({ id });
     }
     if (where.endsWith("/secrets/dump-key/versions")) return json({ value: versions });
     const version = versions.find(({ id }) => id === `https://${where}`);
+    if (version !== undefined && method === "GET") return json({ value: values.get(version.id) });
     if (version !== undefined) Object.assign(version, JSON.parse(body));
     return version === undefined ? json({}, 404) : json({});
   };
@@ -106,6 +111,33 @@ describe("a dump that goes through the app's container registry (feature 104)", 
       config: { digest: empty, size: 2 },
       layers: [{ digest: DIGEST, size: 1028 }],
     });
+  });
+
+  it("gives the new server one file with a sign-in that only reads, and the key to open it", async () => {
+    const { connector, start, literals } = azure();
+    const upload = await start();
+    await upload.finish([DIGEST]);
+    const { url, headers, sealed } = (await connector.openDump?.(PLACE)) ?? {};
+    expect(url).toBe(`https://${HOST}/v2/opscrew_move_dump/blobs/${DIGEST}`);
+    expect(headers).toEqual({ authorization: "Bearer may repository:opscrew_move_dump:pull" });
+    expect(sealed).toEqual({ name: PLACE.file, key: upload.sealed?.key });
+    expect(literals).toContain(sealed?.key);
+  });
+
+  it("says that a copy is gone, also when its key alone is", async () => {
+    const none = azure();
+    await expect(none.connector.openDump?.(PLACE)).rejects.toMatchObject({
+      message: "The database's copy is no longer at Azure.",
+      hint: expect.stringContaining("makes a new copy"),
+    });
+    const { connector, start } = azure((call) =>
+      call.startsWith("GET /v2/") ? new Response("{}", { status: 404 }) : undefined,
+    );
+    await (await start()).finish([DIGEST]);
+    await expect(connector.openDump?.(PLACE)).rejects.toThrow("no longer at Azure");
+    const other = azure((call) => (call.startsWith("GET /v2/") ? new Response("{}") : undefined));
+    await (await other.start()).finish([DIGEST]);
+    await expect(other.connector.openDump?.(PLACE)).rejects.toThrow("didn't say where");
   });
 
   it("refuses one that the data task has no disk for, before anything is sent", async () => {

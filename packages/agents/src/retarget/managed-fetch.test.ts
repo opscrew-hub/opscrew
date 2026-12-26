@@ -1,20 +1,24 @@
 import { spawn } from "node:child_process";
+import { createCipheriv, randomBytes } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { createServer, type RequestListener } from "node:http";
+import { createServer, type RequestListener, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { dockerClient } from "@opscrew/connector-docker";
 import { type FakeContainer, FakeDocker, type FakeFile } from "@opscrew/connector-docker/testing";
 import { IMAGES } from "@opscrew/iac-templates";
-import { afterEach, describe, expect, it } from "vitest";
-import { FETCH_PROGRAM, fetchDump } from "./managed-fetch";
+import { afterEach, describe, expect, it, onTestFinished } from "vitest";
+import { FETCH_PROGRAM, fetchDump, OPEN_PROGRAM } from "./managed-fetch";
 
 const URL_ = "https://bucket.example/dumps/move.dump?X-Signature=0123";
 const PLACE = { region: "eu-central-1", task: { bucket: "b" }, file: "move.dump" };
 const DUMP = { volume: "opscrew-move-dump-shop", name: "app.dump", bytes: 12 };
 
-function world(answer: { exitCode: number; stdout?: string }) {
+function world(
+  answer: { exitCode: number; stdout?: string },
+  sealed?: { name: string; key: string },
+) {
   const docker = new FakeDocker();
   docker.images.add(IMAGES.nodeAlpine.ref);
   docker.addVolume(DUMP.volume, {});
@@ -28,7 +32,11 @@ function world(answer: { exitCode: number; stdout?: string }) {
   const connector = {
     openDump: async (input: unknown) => {
       asked.push(input);
-      return { url: URL_, headers: { authorization: "a login" } };
+      return {
+        url: URL_,
+        headers: { authorization: "a login" },
+        ...(sealed === undefined ? {} : { sealed }),
+      };
     },
   };
   const fetch = () => fetchDump({ client: dockerClient(docker) }, connector, PLACE, DUMP, "AWS");
@@ -74,6 +82,22 @@ describe("a dump that the new server reads from a cloud (feature 104)", () => {
     await expect(world({ exitCode: 0, stdout: '{"bytes":8}\n' }).fetch()).rejects.toThrow(
       "isn't as large",
     );
+  });
+
+  it("opens an encrypted one, whose key is in memory alone too", async () => {
+    const sealed = { name: "move.dump", key: "the key" };
+    const { ran, fetch } = world({ exitCode: 0, stdout: '{"bytes":12}\n' }, sealed);
+    await fetch();
+    const { memory, ...shown } = ran[0] ?? {};
+    expect(shown.cmd).toContain(OPEN_PROGRAM);
+    expect(JSON.stringify(shown)).not.toContain("the key");
+    expect(JSON.parse(memory?.get("fetch.json")?.data?.toString() ?? "")).toMatchObject({
+      sealed,
+      bytes: 12,
+    });
+    await expect(
+      world({ exitCode: 1, stdout: '{"why":"401"}\n' }, sealed).fetch(),
+    ).rejects.toMatchObject({ hint: expect.stringContaining("lasts about an hour") });
   });
 
   it("says where a container with the address was left", async () => {
@@ -157,4 +181,131 @@ describe("the program that reads it", () => {
     });
     expect({ code, printed, asked }).toEqual({ code: 1, printed: '{"why":"403"}\n', asked: 1 });
   }, 30_000);
+});
+
+describe("the program that opens an encrypted one (feature 104)", () => {
+  const NAME = "move.dump";
+
+  /** Runs it against a registry that sends the reader on to a storage, which `storage` plays. */
+  async function run(input: {
+    plain: Buffer;
+    damage?: (blob: Buffer) => Buffer;
+    name?: string;
+    storage?: (blob: Buffer, range: string | undefined, answer: ServerResponse) => boolean;
+  }) {
+    const key = randomBytes(32);
+    const start = randomBytes(12);
+    const cipher = createCipheriv("aes-256-gcm", key, start).setAAD(Buffer.from(NAME));
+    const right = Buffer.concat([
+      start,
+      cipher.update(input.plain),
+      cipher.final(),
+      cipher.getAuthTag(),
+    ]);
+    const blob = input.damage?.(right) ?? right;
+    const asked: [string | undefined, string | undefined, string | undefined][] = [];
+    const server = createServer(({ url, headers }, answer) => {
+      asked.push([url, headers.authorization, headers.range]);
+      if (url === "/blob") return void answer.writeHead(307, { location: "/storage?sig=1" }).end();
+      if (input.storage?.(blob, headers.range, answer) === true) return;
+      const from = Number(/^bytes=(\d+)-$/.exec(headers.range ?? "")?.[1] ?? 0);
+      answer.writeHead(from > 0 ? 206 : 200).end(blob.subarray(from));
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const folder = await mkdtemp(join(tmpdir(), "opscrew-open-"));
+    onTestFinished(async () => {
+      server.close();
+      await rm(folder, { recursive: true, force: true });
+    });
+    const file = join(folder, "app.dump");
+    await writeFile(file, "an older dump");
+    const from = join(folder, "from.json");
+    const given = {
+      file,
+      url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/blob`,
+      headers: { authorization: "Bearer pull" },
+      sealed: { name: input.name ?? NAME, key: key.toString("base64") },
+      bytes: input.plain.length,
+    };
+    await writeFile(from, JSON.stringify(given));
+    const child = spawn(process.execPath, ["-e", OPEN_PROGRAM, from]);
+    let printed = "";
+    for (const stream of [child.stdout, child.stderr]) {
+      stream.on("data", (chunk: Buffer) => {
+        printed += chunk.toString();
+      });
+    }
+    const code = await new Promise((resolve) => child.on("close", resolve));
+    return { code, printed: printed.trim(), asked, data: await readFile(file) };
+  }
+
+  it.each([0, 1, 700_001])(
+    "writes a file of %i bytes as it was",
+    async (bytes) => {
+      const plain = randomBytes(bytes);
+      const { code, printed, data, asked } = await run({ plain });
+      expect({ code, printed }).toEqual({ code: 0, printed: `{"bytes":${bytes}}` });
+      expect(data.equals(plain)).toBe(true);
+      // The storage's address has its own sign-in.
+      expect(asked).toEqual([
+        ["/blob", "Bearer pull", undefined],
+        ["/storage?sig=1", undefined, undefined],
+      ]);
+    },
+    20_000,
+  );
+
+  it("goes on where the line broke off, also when all of it comes again", async () => {
+    const plain = randomBytes(300_000);
+    let time = 0;
+    const { code, data, asked } = await run({
+      plain,
+      storage: (blob, range, answer) => {
+        time++;
+        const from = Number(/^bytes=(\d+)-$/.exec(range ?? "")?.[1] ?? 0);
+        // In the start of the seal, in the file, all of it again, and in the tag.
+        const upTo = [7, 100_000, 200_000, blob.length - 5][time - 1];
+        if (upTo === undefined) return false;
+        const begin = time === 3 ? 0 : from;
+        answer.writeHead(begin > 0 ? 206 : 200, { "content-length": String(blob.length - begin) });
+        answer.write(blob.subarray(begin, upTo), () => setTimeout(() => answer.destroy(), 100));
+        return true;
+      },
+    });
+    expect(code).toBe(0);
+    expect(data.equals(plain)).toBe(true);
+    expect(asked.flatMap(([url, , range]) => (url === "/blob" ? [range] : []))).toEqual([
+      undefined,
+      "bytes=7-",
+      "bytes=100000-",
+      "bytes=200000-",
+      "bytes=300023-",
+    ]);
+  }, 40_000);
+
+  it.each([
+    ["changed", (blob: Buffer) => Buffer.from(blob).fill((blob[40] ?? 0) ^ 1, 40, 41), "CHANGED"],
+    ["longer", (blob: Buffer) => Buffer.concat([blob, Buffer.from("x")]), "SIZE"],
+  ])(
+    "never ends well with one that is %s",
+    async (_what, damage, why) => {
+      const { code, printed } = await run({ plain: randomBytes(5000), damage });
+      expect({ code, printed }).toEqual({ code: 1, printed: `{"why":"${why}"}` });
+    },
+    20_000,
+  );
+
+  it("never ends well with another file's, and says only a refusal's number", async () => {
+    const other = await run({ plain: randomBytes(5000), name: "other.dump" });
+    expect(other.printed).toBe('{"why":"CHANGED"}');
+    const refused = await run({
+      plain: randomBytes(5000),
+      storage: (_blob, _range, answer) => {
+        answer.writeHead(403).end("<Error>the address</Error>");
+        return true;
+      },
+    });
+    expect(refused.printed).toBe('{"why":"403"}');
+    expect(refused.code).toBe(1);
+  }, 20_000);
 });

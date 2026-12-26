@@ -335,6 +335,14 @@ export function explained(
         "Make one with the app's own kind of database, then run this command again.",
       ];
     case "registry":
+      if (values.job === "dump") {
+        return [
+          `The data task couldn't put the database's copy into the app's container registry${values.answer === undefined ? "" : ` (${values.answer})`}.`,
+          values.answer === "401"
+            ? "Its sign-in lasts about an hour, and making and sending the copy has to fit in that. Delete what the app no longer needs from its database, then run this command again."
+            : "Run this command again: it makes a new copy.",
+        ];
+      }
       return [
         `The data task couldn't get the database's copy from the app's container registry${values.answer === undefined ? "" : ` (${values.answer})`}.`,
         "Run this command again, which sends the copy again. If that doesn't help, `opscrew provision` puts the task's rights back.",
@@ -520,10 +528,13 @@ export async function requireFreeDataTask(input: {
   readonly environment: string;
   readonly region: string;
   readonly outputs: Readonly<Record<string, unknown>>;
+  /** The file of a dump that follows, for which the infrastructure needs a place too. */
+  readonly file?: string;
 }): Promise<void> {
-  const { connector, outputs, ...place } = input;
+  const { connector, outputs, file, ...place } = input;
   const { task, runs } = requireDataTask(connector, outputs);
-  const variables = { DATA_JOB: "check" };
+  const variables: Record<string, string> =
+    file === undefined ? { DATA_JOB: "check" } : { DATA_JOB: "dump", DATA_FILE: file };
   await runs({ ...place, task, run: "look", variables, password: "", lookOnly: true });
 }
 

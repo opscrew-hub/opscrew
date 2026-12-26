@@ -48,7 +48,7 @@ import {
 import { type BackMove, backDeps, oldDatabase } from "./managed-back-side";
 import { requireStoppable } from "./managed-back-stop";
 import { serverZone, visitorRecords } from "./managed-back-window";
-import { lookAtCloud } from "./managed-copy";
+import { fileOf, lookAtCloud, MOVE_RUNS } from "./managed-copy";
 import { currentFiles, uncopyable } from "./managed-files";
 import {
   cloudNameOf,
@@ -274,7 +274,7 @@ async function databaseAtCloud(
   const { db, version } = there;
   const { cloud, kind } = db;
   deps.reporter.step(`Measuring the app's data on ${cloud}`);
-  const found = await lookAtCloud(db);
+  const found = await lookAtCloud(db, fileOf(db, MOVE_RUNS.trial));
   if (found.app === "out" || found.bytes === undefined) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
