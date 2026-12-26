@@ -18,7 +18,7 @@ import { readArtifact } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
 import { withServices } from "../deps";
 import { type DeployProject, deployProject } from "../ui/__fixtures__/deploy";
-import { GIT, projectContext, run } from "../ui/__fixtures__/harness";
+import { GIT, git, projectContext, run } from "../ui/__fixtures__/harness";
 import {
   fakeHome,
   OwnRunner,
@@ -231,6 +231,11 @@ describe.skipIf(GIT === undefined)(
       expect(await provision()).toContain(
         "run `opscrew provision` again on the updated main: it deploys the app to your Swarm",
       );
+      // The user merges the pull request, and the workflow builds the image.
+      const { env, root } = project;
+      await git(env, root, "checkout", "main");
+      await git(env, root, "merge", "opscrew/deploy-setup");
+      await git(env, root, "push", "origin", "main");
       github.registry.tags.set("opscrew-prod.next", `sha256:${"a".repeat(64)}`);
       const live = await provision();
       expect(manager.inputs("swarm-deploy")).toHaveLength(1);
