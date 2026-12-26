@@ -478,7 +478,7 @@ export interface RebuildContext {
   environment: string;
   /** The app's server's shell (the typed SSH remote); only the read-only look runs there. */
   remote: () => Promise<RemoteExec>;
-  reporter: Pick<Reporter, "step" | "info">;
+  reporter: Pick<Reporter, "step" | "info" | "warn">;
   redact: (text: string) => string;
   command: string;
 }
@@ -558,7 +558,7 @@ export async function postgresRebuildStep(
     );
   }
   const preparedChecksum = await executePreparation(
-    { approvals: context.approvals },
+    { approvals: context.approvals, reporter: context.reporter },
     rebuild,
     context.command,
     read,

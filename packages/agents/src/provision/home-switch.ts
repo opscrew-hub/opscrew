@@ -10,6 +10,8 @@
 import { cloudflareConnector } from "@opscrew/connector-cloudflare";
 import { ownAccessMode } from "@opscrew/iac-templates";
 import type { PhaseDeps } from "../context";
+import { servedDomain } from "../dnssrv/edge";
+import { deleteLeftName, leftNames, previewLeftNames } from "../home/left";
 import { deleteUpdaterRecords, planRecordDeletion } from "../home/records";
 import { type HostPlanOutcome, infrastructureOutputs, readServerAddresses } from "../shared";
 import type { HostChangeResult } from "../shared/tunnel-connections";
@@ -66,7 +68,9 @@ export async function switchAccessMode(
   if (input.planOnly === true) {
     const leaving: LeavingHome = {
       ...(left.hostPending ? { hostPlanHash: left.host.hash } : {}),
-      ...(left.recordsPlanHash !== undefined ? { recordsPlanHash: left.recordsPlanHash } : {}),
+      ...(left.recordsPlanHashes !== undefined
+        ? { recordsPlanHashes: left.recordsPlanHashes }
+        : {}),
     };
     if (Object.keys(leaving).length === 0) return removal;
     return { ...(removal ?? { applied: false, outputs: {} }), leaving };
@@ -86,8 +90,8 @@ export async function switchAccessMode(
 export interface LeavingHome {
   /** The host plan that removes the address updater, while it still has to run. */
   hostPlanHash?: string;
-  /** The deletion of the updater's records, approved with the app's name typed. */
-  recordsPlanHash?: string;
+  /** The deletion of the updater's records at each name, approved with the app's name typed. */
+  recordsPlanHashes?: string[];
 }
 
 /** What leaving home did or plans: its host plan, and with `--plan-only` the records' deletion. */
@@ -95,7 +99,19 @@ interface LeftHome {
   host: HostPlanOutcome;
   /** The host plan has changes still to apply. */
   hostPending: boolean;
-  recordsPlanHash?: string;
+  recordsPlanHashes?: string[];
+}
+
+/** With `--plan-only`: the deletion that follows the host plan, and how a script approves both. */
+export function sayDeletion(
+  deps: Pick<PhaseDeps, "reporter">,
+  app: string,
+  input: { planHash: string; records: string; hostHash: string | undefined },
+): void {
+  const hashes = [...(input.hostHash === undefined ? [] : [input.hostHash]), input.planHash];
+  deps.reporter.info(
+    `Then OpsCrew deletes the address updater's records of ${app} at Cloudflare (${input.records}; plan hash ${input.planHash}). In a script, approve them with the plans below: ${hashes.map((hash) => `--approve ${hash}`).join(" ")} --confirm ${app}.`,
+  );
 }
 
 async function leaveHome(deps: PhaseDeps, input: SwitchInput): Promise<LeftHome> {
@@ -104,6 +120,7 @@ async function leaveHome(deps: PhaseDeps, input: SwitchInput): Promise<LeftHome>
   const app = plan.app.name;
   const command = `opscrew ${phase}`;
   const next = ownAccessMode(plan);
+  const { facts } = run;
   deps.reporter.warn(
     `Your server switches from ${MODE_TEXT.home} to ${MODE_TEXT[next]}. OpsCrew first removes the address updater from your server (the host plan below), then deletes the records it kept at Cloudflare${next === "tunnel" ? " and the rest of the setup at home" : ""}, then sets up the new one. The app is unreachable until the switch finishes.`,
   );
@@ -123,9 +140,25 @@ async function leaveHome(deps: PhaseDeps, input: SwitchInput): Promise<LeftHome>
   });
   if (host.applied) await inspectAgain(deps, run, phase, "after removing the address updater");
   const hostPending = host.plan.steps.some((step) => step.state === "change");
-  const name = plan.dns.domain;
-  if (input.cloudflare === undefined || name === undefined) return { host, hostPending };
   const client = cloudflareConnector(deps).client;
+  // What the server's updater kept, which may be the domain before this one (#607).
+  if (input.planOnly === true) {
+    const planned = await previewLeftNames(deps, { plan, facts });
+    for (const { planHash, records } of planned) {
+      sayDeletion(deps, app, { planHash, records, hostHash: hostPending ? host.hash : undefined });
+    }
+    if (planned.length > 0) {
+      const recordsPlanHashes = planned.map(({ planHash }) => planHash);
+      return { host, hostPending, recordsPlanHashes };
+    }
+  } else {
+    const left = await leftNames(deps, { facts, app });
+    for (const each of left) await deleteLeftName(deps, client, each, { plan, command, phase });
+    if (left.length > 0) return { host, hostPending };
+  }
+  // No note of it: the domain deployed last is the one the updater kept.
+  const name = servedDomain(plan) ?? plan.dns.domain;
+  if (input.cloudflare === undefined || name === undefined) return { host, hostPending };
   if (client === undefined) throw cloudflareTokenMissing(deps);
   const records = { app, zoneId: input.cloudflare.zoneId, name };
   if (input.planOnly !== true) {
@@ -134,14 +167,15 @@ async function leaveHome(deps: PhaseDeps, input: SwitchInput): Promise<LeftHome>
   }
   const deletion = await planRecordDeletion(client, records);
   if (deletion !== undefined) {
-    const hashes = [...(hostPending ? [host.hash] : []), deletion.planHash];
-    deps.reporter.info(
-      `Then OpsCrew deletes the address updater's records of ${app} at Cloudflare (${deletion.records.map((record) => `${record.type} ${record.name}`).join(", ")}; plan hash ${deletion.planHash}). In a script, approve them with the plans below: ${hashes.map((hash) => `--approve ${hash}`).join(" ")} --confirm ${app}.`,
-    );
+    sayDeletion(deps, app, {
+      planHash: deletion.planHash,
+      records: deletion.records.map((record) => `${record.type} ${record.name}`).join(", "),
+      hostHash: hostPending ? host.hash : undefined,
+    });
   }
   return {
     host,
     hostPending,
-    ...(deletion !== undefined ? { recordsPlanHash: deletion.planHash } : {}),
+    ...(deletion !== undefined ? { recordsPlanHashes: [deletion.planHash] } : {}),
   };
 }
