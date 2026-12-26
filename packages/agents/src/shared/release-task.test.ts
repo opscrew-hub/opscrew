@@ -16,6 +16,7 @@ import {
   MANAGED_CLOUDS,
   type ManagedCloudProjectOptions,
   managedCloudProject,
+  provisionWithValues,
 } from "../testing/managed-cloud";
 import { releaseTaskText } from "./release-task";
 
@@ -303,8 +304,7 @@ it.skipIf(python === undefined)(
       },
       envVars: [{ ...variable, secretLikely: false }],
     };
-    const task = async (options: ManagedCloudProjectOptions) => {
-      const { steps } = await app("aws", options);
+    const task = async (steps: Step[]) => {
       const step = steps.find(({ name }) => name === NAME);
       const [given = []] = words(
         await ranStep("aws", step as Step, {}),
@@ -314,14 +314,28 @@ it.skipIf(python === undefined)(
       return JSON.parse(given[given.indexOf("--cli-input-json") + 1] ?? "");
     };
     const { plan } = await managedCloudProject("aws", { facts, deployed: false });
-    const its = await task({ facts, edit: () => plan });
+    const outputs = {
+      app_endpoint: "https://shop.example",
+      files: { bucket: "opscrew-files-shop", since: "2026-12-25T00:00:00Z" },
+    };
+    const made = await managedCloudProject("aws", {
+      facts,
+      outputs,
+      deployed: false,
+      edit: () => plan,
+    });
+    await provisionWithValues("aws", made.deps, { plan, engine: made.engine });
+    const text = await readFile(join(made.deps.paths.root, plan.cicd.workflowPath), "utf8");
+    const its = await task(
+      (parse(text) as { jobs: { deploy: { steps: Step[] } } }).jobs.deploy.steps,
+    );
     const [container] = its.containerDefinitions;
     const { secrets = [], environment = [] } = container;
     const names = [...secrets, ...environment].map(({ name }: { name: string }) => name);
     expect(names).toEqual(expect.arrayContaining(["S3_BUCKET", "AWS_REGION"]));
     expect(its.taskRoleArn).toBe("arn:aws:iam::1:role/opscrew-shop-api-prod-ecs-app");
     // Without a bucket there is no such role.
-    expect(await task({})).not.toHaveProperty("taskRoleArn");
+    expect(await task((await app("aws")).steps)).not.toHaveProperty("taskRoleArn");
   },
 );
 
