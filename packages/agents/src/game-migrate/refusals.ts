@@ -460,30 +460,39 @@ export function evaluatePlanRefusals(ctx: GameMigrationRefusalContext): GameMigr
     const releaseCommand = destination.app.releaseCommand;
     const previewSeed = destination.environment?.previews?.seed;
     const items: string[] = [];
-    const removals: string[] = [];
+    const nonRuntimeRemovals: string[] = [];
+    const workerNames = enabledWorkers.map((w) => `"${w.name}"`).join(", ");
     if (enabledWorkers.length > 0) {
-      const names = enabledWorkers.map((w) => `"${w.name}"`).join(", ");
-      items.push(enabledWorkers.length === 1 ? `worker ${names}` : `workers ${names}`);
-      removals.push(`remove ${names} from \`processes.workers\` (or set \`enabled: false\`)`);
+      items.push(enabledWorkers.length === 1 ? `worker ${workerNames}` : `workers ${workerNames}`);
     }
     if (enabledCron.length > 0) {
       const names = enabledCron.map((c) => `"${c.name}"`).join(", ");
       items.push(enabledCron.length === 1 ? `cron job ${names}` : `cron jobs ${names}`);
-      removals.push(`remove ${names} from \`processes.cron\` (or set \`enabled: false\`)`);
+      nonRuntimeRemovals.push(
+        `remove ${names} from \`processes.cron\` (or set \`enabled: false\`)`,
+      );
     }
     if (releaseCommand !== undefined) {
       items.push(`release command (\`app.releaseCommand\`)`);
-      removals.push("remove `app.releaseCommand`");
+      nonRuntimeRemovals.push("remove `app.releaseCommand`");
     }
     if (previewSeed !== undefined) {
       items.push(`preview seed (\`environment.previews.seed\`)`);
-      removals.push("remove `environment.previews.seed`");
+      nonRuntimeRemovals.push("remove `environment.previews.seed`");
     }
     if (items.length > 0) {
+      const workerRemoval =
+        enabledWorkers.length > 0
+          ? `remove ${workerNames} from \`processes.workers\` (or set \`enabled: false\`)`
+          : undefined;
+      const hint =
+        nonRuntimeRemovals.length === 0
+          ? `In opscrew/declared.yaml and opscrew/plan.yaml, ${workerRemoval}, then run \`${MIGRATE_COMMAND}\` again.`
+          : `Set \`game.runtime\` back to \`docker\`, ${nonRuntimeRemovals.join("; ")}, run \`opscrew design\` and \`opscrew provision\`, then switch \`game.runtime\` to \`linuxgsm\`${workerRemoval !== undefined ? ` and ${workerRemoval}` : ""} and run \`${MIGRATE_COMMAND}\` again.`;
       refusals.push({
         code: "native-image-processes",
         message: `Bare-metal LinuxGSM has no app image, so the destination plan cannot keep ${items.join(", ")}.`,
-        hint: `In opscrew/declared.yaml and opscrew/plan.yaml, ${removals.join("; ")}, then run \`${MIGRATE_COMMAND}\` again.`,
+        hint,
       });
     }
   }

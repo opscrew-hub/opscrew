@@ -799,6 +799,8 @@ export interface ProposeRenderedDeployFilesInput {
   readonly readBranchFile?: ((path: string) => Promise<string | undefined>) | undefined;
   /** Phase recorded in `publishDeploySetup` (default `"retarget"`). */
   readonly phase?: PublishPhase | undefined;
+  /** Skip the unmigrated game runtime-switch guard for `opscrew game migrate`'s own pull requests. */
+  readonly allowGameRuntimeSwitch?: boolean | undefined;
 }
 
 /**
@@ -836,6 +838,7 @@ export async function proposeRenderedDeployFiles(
       paths: differing.map((file) => file.path),
       push: true,
       phase: input.phase ?? "retarget",
+      ...(input.allowGameRuntimeSwitch === true ? { allowGameRuntimeSwitch: true } : {}),
     });
     return {
       kind: "proposed",

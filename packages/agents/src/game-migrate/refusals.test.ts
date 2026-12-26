@@ -1156,8 +1156,58 @@ describe("game-migrate refusals (T9209, FR-9212, SC-9205)", () => {
       expect.objectContaining({
         code: "native-image-processes",
         message: expect.stringMatching(/preview seed/i),
-        hint: expect.stringMatching(/environment\.previews\.seed/i),
+        hint: expect.stringMatching(
+          /Set `game\.runtime` back to `docker`.*environment\.previews\.seed.*opscrew provision.*linuxgsm/i,
+        ),
       }),
     );
+
+    // Review finding 4: cron / releaseCommand / preview seed hint does NOT go in a circle —
+    // following it (removing them while on Docker, provisioning so source no longer has them, then
+    // switching to native) passes `evaluatePlanRefusals` cleanly!
+    const dockerWithCronAndRelease = DeployPlanSchema.parse({
+      ...pair.docker,
+      app: { ...pair.docker.app, releaseCommand: "npm run db:migrate" },
+      processes: {
+        ...pair.docker.processes,
+        cron: [
+          {
+            name: "nightly-sync",
+            schedule: "0 3 * * *",
+            command: "node sync.mjs",
+            enabled: true,
+          },
+        ],
+      },
+    });
+    const nativeWithCronAndRelease = DeployPlanSchema.parse({
+      ...pair.native,
+      app: { ...pair.native.app, releaseCommand: "npm run db:migrate" },
+      processes: {
+        ...pair.native.processes,
+        cron: dockerWithCronAndRelease.processes.cron,
+      },
+    });
+    const initialRefusals = evaluatePlanRefusals({
+      source: dockerWithCronAndRelease,
+      destination: nativeWithCronAndRelease,
+    });
+    expect(initialRefusals).toEqual([
+      expect.objectContaining({
+        code: "native-image-processes",
+        hint: expect.stringMatching(
+          /Set `game\.runtime` back to `docker`.*processes\.cron.*app\.releaseCommand.*opscrew design.*opscrew provision.*linuxgsm/i,
+        ),
+      }),
+    ]);
+
+    // Step 1 of the hint: remove cron and releaseCommand on Docker and provision -> source is now `pair.docker`
+    // Step 2 of the hint: switch to native -> destination is now `pair.native`
+    expect(
+      evaluatePlanRefusals({
+        source: pair.docker,
+        destination: pair.native,
+      }),
+    ).toEqual([]);
   });
 });

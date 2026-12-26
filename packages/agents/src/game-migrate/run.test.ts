@@ -462,6 +462,7 @@ class StatefulFakeGameServer {
         return this.makeInspect();
       },
       readState: async () => (this.state ? structuredClone(this.state) : undefined),
+      listStates: async () => (this.state ? [structuredClone(this.state)] : []),
       writeState: async (_remote, _app, _id, next) => {
         if (this.faults.lockHeld) {
           throw new OpsCrewError(
@@ -703,6 +704,8 @@ interface HarnessOptions {
   readonly faults?: FaultInjection;
   /** Changes both designed plans the same way, such as RCON for their agents. */
   readonly both?: (plan: DeployPlan) => DeployPlan;
+  /** Changes the designed source plan. */
+  readonly source?: (plan: DeployPlan) => DeployPlan;
   /** Changes the designed destination plan, such as its LinuxGSM ports. */
   readonly destination?: (plan: DeployPlan) => DeployPlan;
 }
@@ -710,7 +713,8 @@ interface HarnessOptions {
 async function createRunHarness(opts: HarnessOptions) {
   const pair = await designGamePlanPair(opts.gameId, { direction: opts.direction });
   const both = opts.both ?? ((plan: DeployPlan) => plan);
-  const source = both(opts.direction === "docker-to-native" ? pair.docker : pair.native);
+  const baseSource = both(opts.direction === "docker-to-native" ? pair.docker : pair.native);
+  const source = opts.source?.(baseSource) ?? baseSource;
   const designed = both(opts.direction === "docker-to-native" ? pair.native : pair.docker);
   const destination = opts.destination?.(designed) ?? designed;
 
@@ -2538,5 +2542,126 @@ describe("094: a game migration's ports and ufw rules (the core lead's 092 rulin
     // And the second move's --plan-only is STILL deterministic until it starts!
     expect(previewNextB.migrationId).toBe(previewNextA.migrationId);
     expect(previewNextB.plans.map((p) => p.hash)).toEqual(previewNextA.plans.map((p) => p.hash));
+  });
+
+  it("automatic rollback restores exact source processes.workers in BOTH directions and older migrations without from.workers stop before touching the server (issue #632)", async () => {
+    const agentWorker = {
+      name: "agent",
+      command: "node /game-agent/agent.mjs",
+      source: "user" as const,
+      count: 1,
+      single: false,
+      stopGraceSeconds: 30,
+      memoryMb: 128,
+      enabled: true,
+    };
+
+    // 1. Docker (with `agent` worker) -> native automatic rollback restores Docker's `agent` worker!
+    const h1 = await createRunHarness({
+      gameId: "armarserver",
+      direction: "docker-to-native",
+      source: (p) =>
+        DeployPlanSchema.parse({ ...p, processes: { ...p.processes, workers: [agentWorker] } }),
+      faults: { failDestinationCheck: true },
+    });
+    const res1 = await runGameMigration(h1.deps, h1.buildOptions());
+    expect(res1.outcome).toBe("rolled-back");
+    const restored1 = await readArtifact("plan", h1.deps.paths.files.plan);
+    expect(gameServerRuntimeOf(restored1)).toBe("docker");
+    expect(restored1.processes.workers.map((w) => w.name)).toEqual(["agent"]);
+
+    // 2. Native (no workers) -> Docker (with `agent` worker) automatic rollback restores native `workers: []`!
+    const h2 = await createRunHarness({
+      gameId: "armarserver",
+      direction: "native-to-docker",
+      destination: (p) =>
+        DeployPlanSchema.parse({ ...p, processes: { ...p.processes, workers: [agentWorker] } }),
+      faults: { failDestinationCheck: true },
+    });
+    // Prepare first, then mark branch merged + held deploy so cutover runs and rolls back.
+    const prep2 = await runGameMigration(h2.deps, h2.buildOptions());
+    expect(prep2.outcome).toBe("pr-pending");
+    h2.mergeDockerPrAndRunHeldDeploy();
+    const res2 = await runGameMigration(h2.deps, h2.buildOptions());
+    expect(res2.outcome).toBe("rolled-back");
+    const restored2 = await readArtifact("plan", h2.deps.paths.files.plan);
+    expect(gameServerRuntimeOf(restored2)).toBe("linuxgsm");
+    expect(restored2.processes.workers).toEqual([]);
+
+    // 3. Resuming an older-version migration without `from.workers` when branch already switched
+    //    stops cleanly BEFORE touching the server!
+    const h3 = await createRunHarness({
+      gameId: "armarserver",
+      direction: "docker-to-native",
+    });
+    const olderPlan = DeployPlanSchema.parse({
+      ...h3.destination,
+      gameServer: {
+        ...h3.destination.gameServer,
+        runtime: "linuxgsm",
+        migration: {
+          id: "m-20261218-1a2b3c",
+          startedAt: "2026-12-18T14:30:00Z",
+          step: "started",
+          from: {
+            runtime: "docker",
+            ...(h3.source.gameServer?.agent !== undefined
+              ? { agent: h3.source.gameServer.agent }
+              : {}),
+          },
+        },
+      },
+    });
+    await writeArtifact("plan", h3.deps.paths.files.plan, olderPlan);
+    h3.github.setPlan(h3.destination.cicd.branch, "opscrew/plan.yaml", h3.destination);
+
+    await expect(runGameMigration(h3.deps, h3.buildOptions())).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringMatching(
+        /earlier version.*from\.workers.*Nothing on the server was changed/i,
+      ),
+    });
+    expect(h3.server.appliedPlans).toEqual([]);
+  });
+
+  it("reads server migration states via required host.listStates when deriving a deterministic id (issue #632 review finding 6)", async () => {
+    const h = await createRunHarness({
+      gameId: "armarserver",
+      direction: "docker-to-native",
+      interactive: false,
+    });
+    const built = h.buildOptions({ planOnly: true });
+    const { randomBytes: _drop, ...optsNoRandom } = built;
+
+    const first = await runGameMigration(h.deps, optsNoRandom);
+    const listCalls: string[] = [];
+    const second = await runGameMigration(h.deps, {
+      ...optsNoRandom,
+      services: {
+        ...optsNoRandom.services,
+        host: {
+          ...h.server.asHostApi(),
+          listStates: async (_remote, app) => {
+            listCalls.push(app);
+            return [
+              GameMigrateStateSchema.parse({
+                schemaVersion: 1,
+                id: first.migrationId,
+                app,
+                environment: "prod",
+                fromRuntime: "docker",
+                toRuntime: "linuxgsm",
+                fromRoot: `/srv/apps/${app}/game-data/data`,
+                toRoot: `/srv/gamesrv/${app}`,
+                status: "finished",
+                events: [{ phase: "purge-source", at: "2026-12-26T00:00:00Z", outcome: "ok" }],
+              }),
+            ];
+          },
+        },
+      },
+    });
+    expect(listCalls).toEqual([h.destination.app.name]);
+    expect(second.migrationId).not.toBe(first.migrationId);
   });
 });

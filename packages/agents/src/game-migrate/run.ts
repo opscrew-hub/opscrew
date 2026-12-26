@@ -18,6 +18,7 @@ import {
   type DesiredStartScript,
   GAME_MIGRATE_DIR_AND_LOCK_HELPERS,
   GAME_MIGRATE_ROOT_DIR,
+  GAME_MIGRATION_ID_RE,
   type GameMigrateInspectResult,
   type GameMigratePhase,
   type GameMigrateState,
@@ -42,6 +43,7 @@ import {
   JOURNAL_HELPER_STAT,
   JOURNAL_SUDOERS_STAT,
   type LinuxGsmFacts,
+  parseGameMigrateState,
   planLinuxGsm,
   readGameAgentBoundsSha256,
   readGameMigrateState,
@@ -275,7 +277,7 @@ export interface GameMigrationHostApi {
     serverScript?: string,
     ports?: DesiredLinuxGsmPorts,
   ): Promise<LinuxGsmFacts>;
-  listStates?(remote: RemoteExec, app: string): Promise<readonly GameMigrateState[]>;
+  listStates(remote: RemoteExec, app: string): Promise<readonly GameMigrateState[]>;
   readGameAgentBoundsSha256?(remote: RemoteExec, app: string): Promise<string | undefined>;
   readDeployedImageDigest?(remote: RemoteExec, app: string): Promise<string | undefined>;
   isLockHeld?(remote: RemoteExec, app: string, id: string): Promise<boolean>;
@@ -527,7 +529,23 @@ function migrationFromOf(plan: DeployPlan): GameMigration["from"] {
     runtime,
     ...(plan.gameServer?.linuxgsm !== undefined ? { linuxgsm: plan.gameServer.linuxgsm } : {}),
     ...(plan.gameServer?.agent !== undefined ? { agent: plan.gameServer.agent } : {}),
+    workers: plan.processes.workers,
   };
+}
+
+/**
+ * Shared error when an older migration (without `gameServer.migration.from.workers`) must
+ * reconstruct the source plan to restore `opscrew/plan.yaml` (issue #632).
+ */
+export function missingFromWorkersRefusal(
+  migrationId: string,
+  branch: string,
+  command: string,
+): OpsCrewError {
+  return refused(
+    `Migration ${migrationId} was started by an earlier version of OpsCrew that did not record \`gameServer.migration.from.workers\`, and OpsCrew could not read the source plan from deploy branch "${branch}". Nothing on the server was changed.`,
+    `Copy the source plan's \`processes.workers\` list from git history into \`gameServer.migration.from.workers\` in opscrew/plan.yaml (or finish the migration with \`${FINISH_COMMAND}\`), then run \`${command}\` again.`,
+  );
 }
 
 function withMigrationRecord(plan: DeployPlan, migration: GameMigration): DeployPlan {
@@ -1202,6 +1220,52 @@ function runRootScript(
   );
 }
 
+/** Lists all migration `state.json` records for `app` on the server (shared by `run` and `end`). */
+export async function listGameMigrateStates(
+  remote: RemoteExec,
+  app: string,
+  privilege: HostPrivilege,
+  effectiveImage?: string,
+): Promise<readonly GameMigrateState[]> {
+  const appMigrationsDir = gameMigrateAppDir(app);
+  const script = [
+    "set -eu",
+    `MIGRATIONS_ROOT=${shellQuote(GAME_MIGRATE_ROOT_DIR)}`,
+    `MIGRATIONS_APP_DIR=${shellQuote(appMigrationsDir)}`,
+    'for d in /srv /srv/opscrew "$MIGRATIONS_ROOT" "$MIGRATIONS_APP_DIR"; do [ ! -L "$d" ] || exit 3; done',
+    'if [ ! -d "$MIGRATIONS_APP_DIR" ]; then exit 0; fi',
+    'for d in "$MIGRATIONS_APP_DIR"/*; do',
+    '  [ -d "$d" ] && [ ! -L "$d" ] || continue',
+    '  id=$(basename "$d")',
+    '  sf="$d/state.json"',
+    '  [ -f "$sf" ] && [ ! -L "$sf" ] || continue',
+    '  sz=$(stat -c "%s" "$sf" 2>/dev/null || wc -c < "$sf" | tr -d " ")',
+    '  [ -n "$sz" ] && [ "$sz" -le 262144 ] || continue',
+    '  printf "===STATE:%s===\\n" "$id"',
+    '  cat "$sf"',
+    '  printf "\\n"',
+    "done",
+  ].join("\n");
+  const res = await runRootScript(remote, privilege, effectiveImage, script);
+  if (res.exitCode !== 0) return [];
+  const states: GameMigrateState[] = [];
+  const chunks = res.stdout.split(/^===STATE:([^=]+)===\r?\n/m);
+  for (let i = 1; i + 1 < chunks.length; i += 2) {
+    const id = chunks[i]?.trim() ?? "";
+    const body = chunks[i + 1]?.trim() ?? "";
+    if (!GAME_MIGRATION_ID_RE.test(id) || body === "") continue;
+    try {
+      const parsed = parseGameMigrateState(body);
+      if (parsed.id === id && parsed.app === app) {
+        states.push(parsed);
+      }
+    } catch {
+      // Skip malformed state files rather than failing unrelated queries.
+    }
+  }
+  return states;
+}
+
 function defaultGameMigrationHost(
   dockerPlan: DeployPlan,
   privilege: HostPrivilege,
@@ -1259,6 +1323,7 @@ function defaultGameMigrationHost(
     },
     readLinuxGsm: (remote, app, serverScript, ports) =>
       inspectLinuxGsm(remote, app, serverScript, privilege, effectiveImage, ports),
+    listStates: (remote, app) => listGameMigrateStates(remote, app, privilege, effectiveImage),
     readGameAgentBoundsSha256: (remote, app) =>
       readGameAgentBoundsSha256(remote, app, privilege, effectiveImage),
     readDeployedImageDigest: async (remote, _app) => {
@@ -1570,6 +1635,7 @@ async function resolveDeployFileProposer(
       branch,
       ...(snap !== undefined ? { readBranchFile: snap.read } : {}),
       phase: "provision",
+      allowGameRuntimeSwitch: true,
     });
   };
 }
@@ -1668,8 +1734,15 @@ export async function runGameMigration(
     });
     if (recorded !== undefined && gameServerRuntimeOf(loaded.source) !== recorded.from.runtime) {
       // Branch already updated `opscrew/plan.yaml`; reconstruct source from `migration.from`.
+      if (recorded.from.workers === undefined) {
+        throw missingFromWorkersRefusal(recorded.id, branch, MIGRATE_COMMAND);
+      }
       source = DeployPlanSchema.parse({
         ...loaded.source,
+        processes: {
+          ...loaded.source.processes,
+          workers: recorded.from.workers,
+        },
         gameServer: {
           runtime: recorded.from.runtime,
           ...(recorded.from.linuxgsm !== undefined ? { linuxgsm: recorded.from.linuxgsm } : {}),
@@ -1681,9 +1754,17 @@ export async function runGameMigration(
     }
   } catch (error) {
     if (recorded === undefined) throw error;
+    if (error instanceof OpsCrewError && error.code === "PHASE_PRECONDITION") throw error;
     // Fallback when resuming an already-recorded migration whose branch plan cannot be read.
+    if (recorded.from.workers === undefined) {
+      throw missingFromWorkersRefusal(recorded.id, branch, MIGRATE_COMMAND);
+    }
     source = DeployPlanSchema.parse({
       ...destination,
+      processes: {
+        ...destination.processes,
+        workers: recorded.from.workers,
+      },
       gameServer: {
         runtime: recorded.from.runtime,
         ...(recorded.from.linuxgsm !== undefined ? { linuxgsm: recorded.from.linuxgsm } : {}),
@@ -2163,8 +2244,8 @@ export async function runGameMigration(
       return generateMigrationId(deps.clock.now(), options.randomBytes);
     }
     const usedIds = await readUsedMigrationIds(deps.paths);
-    const priorStates = await host.listStates?.(remote, app).catch(() => undefined);
-    for (const s of priorStates ?? []) {
+    const priorStates = await host.listStates(remote, app).catch(() => []);
+    for (const s of priorStates) {
       usedIds.add(s.id);
     }
     return deriveMigrationId({

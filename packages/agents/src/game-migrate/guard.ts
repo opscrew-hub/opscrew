@@ -180,16 +180,31 @@ export async function detectDeployedGameRuntime(
   if (asLastProvisioned(plan)) return "linuxgsm";
 
   // 2. Check git HEAD's plan.yaml (if inside a git checkout).
+  //    Count HEAD's plan and committed files as proof of native ONLY when HEAD's
+  //    `deployment.provisionedPlanSha256` matches the working plan's — otherwise HEAD is stale
+  //    (e.g. still holding an older native plan after a finished native->Docker move until the
+  //    user pulls) and we fail closed with `"unknown"` (issue #632).
   const relPlan = planFile(plan);
+  const workingProvisionedSha = plan.deployment.provisionedPlanSha256?.toLowerCase();
   let headProvisionedNative = false;
   if (runner !== undefined) {
     try {
       const headRes = await runner.run("git", ["show", `HEAD:${relPlan}`], { cwd: root });
       if (headRes.exitCode === 0) {
-        const rawHead = parseYaml(headRes.stdout) as { gameServer?: { runtime?: unknown } } | null;
+        const rawHead = parseYaml(headRes.stdout) as {
+          gameServer?: { runtime?: unknown };
+          deployment?: { provisionedPlanSha256?: unknown };
+        } | null;
         if (rawHead !== null && typeof rawHead === "object") {
           if (rawHead.gameServer?.runtime !== "linuxgsm") {
             return "docker";
+          }
+          const headProvisionedSha =
+            typeof rawHead.deployment?.provisionedPlanSha256 === "string"
+              ? rawHead.deployment.provisionedPlanSha256.toLowerCase()
+              : undefined;
+          if (headProvisionedSha !== workingProvisionedSha) {
+            return "unknown";
           }
           const parsedHead = DeployPlanSchema.safeParse(rawHead);
           if (parsedHead.success && asLastProvisioned(parsedHead.data)) {
@@ -245,11 +260,11 @@ export async function requireNoUnmigratedRuntimeSwitch(
   command: string,
   options: { flags?: string } = {},
 ): Promise<void> {
-  if (!hasDeployment(plan) || linuxGsmOf(plan) === undefined) return;
   if (hasGameMigration(plan)) {
     requireNoGameMigration(plan, command, options);
     return;
   }
+  if (!hasDeployment(plan) || linuxGsmOf(plan) === undefined) return;
   const deployed = await detectDeployedGameRuntime(deps.paths.root, plan, deps.runner);
   if (deployed === "linuxgsm") return;
 
