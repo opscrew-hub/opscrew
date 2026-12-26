@@ -947,11 +947,13 @@ export {
   SwarmHostPlanSchema,
   type SwarmServiceEntry,
   SwarmServiceEntrySchema,
+  type SwarmServiceVersion,
   type SwarmStackEntry,
   SwarmStackEntrySchema,
   swarmImageAccess,
   swarmPlanHash,
   swarmServiceEnv,
+  swarmServiceVersions,
   swarmStackFilePath,
   swarmStackName,
 } from "./swarm";

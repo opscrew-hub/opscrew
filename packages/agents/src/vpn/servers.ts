@@ -23,6 +23,7 @@ import {
   type ReadNetworkServices,
   type TailscalePolicyApi,
 } from "../network";
+import { refuseOnOwnSwarm } from "../own/swarm";
 import type { NetworkServer } from "../provision/network";
 import { type HostAdapterApi, hasDeployment, serverLogin, serverRemote } from "../shared";
 import { refuseMailServer } from "../shared/mail-server";
@@ -79,6 +80,11 @@ export function refuseMailNetwork(plan: DeployPlan, command = "opscrew vpn"): vo
  */
 export function requireServers(plan: DeployPlan, command?: string): void {
   refuseMailNetwork(plan, command);
+  refuseOnOwnSwarm(
+    plan,
+    "put a private network beside the app's containers",
+    "Reach the Swarm's nodes through a VPN of your own.",
+  );
   if (!onOneServer(plan.target.provider)) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",

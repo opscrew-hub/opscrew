@@ -3,6 +3,7 @@ import { join } from "node:path";
 import {
   type SwarmConfigFile,
   type SwarmHostFacts,
+  type SwarmServiceVersion,
   swarmStackName,
 } from "@opscrew/connector-ssh-host";
 import {
@@ -37,6 +38,11 @@ export const OwnSwarmPinSchema = z.strictObject({
   clusterId: z.string().min(1).max(128),
   /** Swarm node ID (`docker info` → `Swarm.NodeID`): 25 lower-case letters and digits. */
   dataNodeId: z.string().regex(/^[a-z0-9]{25}$/),
+  /** The app's image the last approved deploy named; absent in a record of an earlier OpsCrew. */
+  image: z
+    .string()
+    .regex(/^[a-z0-9][a-z0-9._/:-]*@sha256:[0-9a-f]{64}$/)
+    .optional(),
 });
 export type OwnSwarmPin = z.output<typeof OwnSwarmPinSchema>;
 
@@ -208,9 +214,18 @@ export function requireOwnSwarmDeploys(
     );
   }
   const from = plan.environment?.deploySource;
+  const name = plan.environment?.name ?? "prod";
+  const key = plan.app.key === undefined ? "" : ` --app ${plan.app.key}`;
+  if ((plan.environment?.runner ?? "github") !== "github" || plan.environment?.build === "runner") {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `${name}'s workflow would run on a runner of your own, which OpsCrew doesn't set up for an environment on your own Docker Swarm yet. Nothing was changed.`,
+      {
+        hint: `Have GitHub's machines build it: run \`opscrew env set ${name}${key} --runner github\`, then the command again.`,
+      },
+    );
+  }
   if (from?.from === "promote") {
-    const name = plan.environment?.name ?? "prod";
-    const key = plan.app.key === undefined ? "" : ` --app ${plan.app.key}`;
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       `${name} takes the versions ${from.source} ran (\`opscrew promote\`), which OpsCrew can't do yet for an environment on your own Docker Swarm. Nothing was changed.`,
@@ -219,6 +234,70 @@ export function requireOwnSwarmDeploys(
       },
     );
   }
+}
+
+/** Where the user sees how an app on their own Docker Swarm runs. */
+export const SWARM_SHOWS =
+  "`opscrew verify` checks the stack; `docker stack ps` and `docker service logs` on the Swarm manager show how its services run.";
+
+/**
+ * Stops a command that works with the app's containers in Docker Compose, which an app on the user's
+ * own Docker Swarm has none of: `what` it does, as the end of "OpsCrew can't …", and what to do
+ * instead.
+ */
+export function refuseOnOwnSwarm(
+  plan: Pick<DeployPlan, "target" | "app">,
+  what: string,
+  hint: string,
+): void {
+  if (!isOwnSwarmPlan(plan)) return;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `${plan.app.name} runs on your own Docker Swarm, where OpsCrew can't ${what} yet. Nothing was changed.`,
+    { hint },
+  );
+}
+
+/** Swarm's words for the state of a service's last update, where it says more than "done". */
+export const SWARM_UPDATES: Readonly<Record<string, string>> = {
+  updating: "an update is running",
+  paused: "its last update failed and stopped half-way",
+  rollback_started: "its last update failed, and Swarm is going back to the version before",
+  rollback_paused: "its last update failed, and so did going back to the version before",
+  rollback_completed: "its last update failed, so Swarm went back to the version before",
+};
+
+/**
+ * What the services of the stack `stack` run otherwise than `approved`, the app's image in the last
+ * approved deploy, one sentence for each: another version of the app, or an update that didn't end
+ * well. `updating` names the services an update still runs for. The number of copies says none of it:
+ * after Swarm went back, every copy of the old version runs.
+ */
+export function swarmVersionDifferences(
+  stack: string,
+  versions: readonly SwarmServiceVersion[],
+  approved: string | undefined,
+): { differences: string[]; updating: string[] } {
+  const nameOf = (image: string) => image.replace(/@.*$/, "").replace(/:[^/:]*$/, "");
+  const digestOf = (image: string) => /@(sha256:[0-9a-f]{12})/.exec(image)?.[1] ?? image;
+  const differences: string[] = [];
+  const updating: string[] = [];
+  for (const { name, image, update } of versions) {
+    const service = name.slice(stack.length + 1);
+    if (update === "updating") updating.push(service);
+    const said = update === undefined || update === "updating" ? undefined : SWARM_UPDATES[update];
+    const other =
+      approved !== undefined && nameOf(image) === nameOf(approved) && image !== approved
+        ? `runs ${digestOf(image)}, not the approved ${digestOf(approved)}`
+        : undefined;
+    if (other === undefined && said === undefined) continue;
+    differences.push(
+      other === undefined
+        ? `${service}: ${said}.`
+        : `${service} ${other}${said === undefined ? "" : `: ${said}`}.`,
+    );
+  }
+  return { differences, updating };
 }
 
 /** Parses Docker Swarm replica counts (`"1/1"`, `"2/3"`) consistently across verify and drift. */

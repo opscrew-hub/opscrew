@@ -16,6 +16,7 @@ import {
   swarmImageAccess,
   swarmPlanHash,
   swarmServiceEnv,
+  swarmServiceVersions,
   swarmStackFilePath,
 } from "./swarm";
 
@@ -209,6 +210,26 @@ describe("swarmServiceEnv (#580)", () => {
     expect(String(error)).not.toContain("shown");
     const none = fakeRemote(() => ({ exitCode: 0, stdout: "" }));
     expect((await swarmServiceEnv(none.remote, "opscrew-shop")).size).toBe(0);
+  });
+});
+
+describe("swarmServiceVersions (#619)", () => {
+  it("reads each service's image and its last update, and stops when it can't", async () => {
+    const image = `ghcr.io/acme/shop@sha256:${"a".repeat(64)}`;
+    const lines = [
+      { name: "opscrew-shop_app", image, update: "rollback_completed" },
+      { name: "opscrew-shop_db", image: "postgres:17", update: "" },
+    ].map((line) => JSON.stringify(line));
+    const { remote, calls } = fakeRemote(() => ({ exitCode: 0, stdout: `${lines.join("\n")}\n` }));
+    expect(await swarmServiceVersions(remote, "opscrew-shop")).toEqual([
+      { name: "opscrew-shop_app", image, update: "rollback_completed" },
+      { name: "opscrew-shop_db", image: "postgres:17" },
+    ]);
+    expect(calls[0]?.command).toContain("opscrew-host: swarm-versions");
+    const failed = fakeRemote(() => ({ exitCode: 1, stdout: "" }));
+    await expect(swarmServiceVersions(failed.remote, "opscrew-shop")).rejects.toThrow(
+      /could not read which version/,
+    );
   });
 });
 

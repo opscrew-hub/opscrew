@@ -86,6 +86,10 @@ describe("own Swarm helpers (T7507 / ADR 0045)", () => {
     };
     const promoted = { ...plan, environment } as typeof plan;
     expect(() => requireOwnSwarmDeploys(promoted)).toThrow(/staging takes the versions prod ran/);
+    for (const own of [{ runner: "server" }, { runner: "host" }]) {
+      const runner = { ...plan, environment: { name: "prod", ...own } } as unknown as typeof plan;
+      expect(() => requireOwnSwarmDeploys(runner)).toThrow(/a runner of your own/);
+    }
     // Any other target keeps both.
     const compose = { ...promoted, target: { ...plan.target, swarm: undefined } };
     expect(() => requireOwnSwarmDeploys(compose as typeof plan)).not.toThrow();

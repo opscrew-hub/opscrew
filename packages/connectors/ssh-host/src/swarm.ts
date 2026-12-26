@@ -403,6 +403,55 @@ fi
   return answer === "ok" || answer === "denied" || answer === "missing" ? answer : "unknown";
 }
 
+/** What one service of a stack runs, and how Swarm's last update of it went. */
+export interface SwarmServiceVersion {
+  /** `<stack>_<service>`. */
+  name: string;
+  /** The image it is set to now, with its digest: the earlier one again once Swarm went back. */
+  image: string;
+  /** Swarm's `UpdateStatus.State` (`completed`, `updating`, `paused`, `rollback_completed`, …); absent before its first update. */
+  update?: string;
+}
+
+const SwarmServiceVersionSchema = z.object({
+  name: z.string().min(1),
+  image: z.string().min(1),
+  update: z.string(),
+});
+
+/** The image and the last update's state of each service of the stack `stack`, strictly read-only. */
+export async function swarmServiceVersions(
+  remote: RemoteExec,
+  stack: string,
+): Promise<SwarmServiceVersion[]> {
+  const script = buildScript(
+    "swarm-versions",
+    { STACK: stack },
+    `
+ids="$(docker service ls --quiet --filter "label=com.docker.stack.namespace=$STACK")"
+[ -n "$ids" ] || exit 0
+docker service inspect --format '{"name":{{json .Spec.Name}},"image":{{json .Spec.TaskTemplate.ContainerSpec.Image}},"update":"{{if .UpdateStatus}}{{.UpdateStatus.State}}{{end}}"}' $ids
+`,
+  );
+  const result = await remote.run(`sh -c ${shellQuote(script)}`, { timeoutMs: INSPECT_TIMEOUT_MS });
+  try {
+    if (result.timedOut || result.exitCode !== 0) throw new Error("not read");
+    return result.stdout
+      .split(/\r?\n/)
+      .filter((line) => line.trim() !== "")
+      .map((line) => {
+        const { name, image, update } = SwarmServiceVersionSchema.parse(JSON.parse(line));
+        return { name, image, ...(update === "" ? {} : { update }) };
+      });
+  } catch {
+    throw new OpsCrewError(
+      "COMMAND_FAILED",
+      "OpsCrew could not read which version the app's Docker Swarm services run. Nothing was changed.",
+      { hint: "Check SSH connectivity and that the login can run `docker service inspect`." },
+    );
+  }
+}
+
 /** One service of {@link swarmServiceEnv}; an unexpected line stops without being shown. */
 function parseServiceEnv(line: string): z.output<typeof SwarmServiceEnvSchema> {
   try {

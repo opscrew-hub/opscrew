@@ -11,6 +11,7 @@ import {
   onOneServer,
 } from "@opscrew/plan-schema";
 import { ALLOY_VERSION, pinnedVersion } from "../addons/settings";
+import { refuseOnOwnSwarm, SWARM_SHOWS } from "../own/swarm";
 
 /** The stack's and Alloy's versions OpsCrew pins. */
 export const MONITORING_VERSIONS: MonitoringSettings["versions"] = {
@@ -29,6 +30,7 @@ export const DEFAULT_RETENTION = { metricsDays: 15, logsDays: 7 } as const;
  */
 export function requireMonitoringTarget(plan: DeployPlan, command: string): void {
   const provider = plan.target.provider;
+  refuseOnOwnSwarm(plan, "add its self-hosted monitoring", SWARM_SHOWS);
   if (onOneServer(provider)) return;
   const where =
     provider === "portainer"

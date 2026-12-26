@@ -1,7 +1,18 @@
-import { inspectSwarmHost, planSwarmDeploy, swarmStackName } from "@opscrew/connector-ssh-host";
+import {
+  inspectSwarmHost,
+  planSwarmDeploy,
+  swarmServiceVersions,
+  swarmStackName,
+} from "@opscrew/connector-ssh-host";
+import { listText } from "@opscrew/core";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
-import { ownSwarmStack, parseSwarmReplicas, readOwnSwarmPin } from "../own/swarm";
+import {
+  ownSwarmStack,
+  parseSwarmReplicas,
+  readOwnSwarmPin,
+  swarmVersionDifferences,
+} from "../own/swarm";
 import { connectOwnServer } from "../shared/own-server";
 import type { HostDifference } from "./host";
 import type { DriftOptions, DriftReport } from "./types";
@@ -9,7 +20,8 @@ import type { DriftOptions, DriftReport } from "./types";
 /**
  * Read-only drift detection for an app deployed to the user's own Docker Swarm manager over SSH
  * (ADR 0045, T7507): inspects Swarm state, checks `.opscrew/own-swarm.json` cluster & data-node
- * pin, verifies `opscrew-<app>` stack presence and service replica health.
+ * pin, verifies `opscrew-<app>` stack presence and service replica health, and that the services run
+ * the version of the last approved deploy ({@link swarmVersionDifferences}).
  */
 export async function ownSwarmDrift(
   deps: PhaseDeps,
@@ -103,6 +115,21 @@ export async function ownSwarmDrift(
           });
         }
       }
+      const versions = await swarmServiceVersions(session.remote, stackName);
+      const { differences: other, updating } = swarmVersionDifferences(
+        stackName,
+        versions,
+        pin?.image,
+      );
+      for (const detail of other) {
+        differences.push({
+          area: "app",
+          title: "Version on the Swarm",
+          detail,
+          restoredByProvision: true,
+        });
+      }
+      if (updating.length > 0) notes.push(`Swarm still updates ${listText(updating)}.`);
     }
     if ((facts.managers ?? 1) > 1) {
       notes.push(
@@ -110,7 +137,7 @@ export async function ownSwarmDrift(
       );
     }
     if (facts.nodeId !== undefined) {
-      const { rendered, configFiles, ports } = ownSwarmStack(plan, {}, facts.nodeId);
+      const { rendered, configFiles, ports } = ownSwarmStack(plan, {}, facts.nodeId, pin?.image);
       const preflight = planSwarmDeploy(facts, {
         app: plan.app.name,
         stackContent: rendered.stack.content,

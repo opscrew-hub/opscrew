@@ -13,6 +13,7 @@ import type { PhaseDeps } from "../context";
 import { resolveAccount } from "../domain/common";
 import { commandFlags } from "../environments/choice";
 import { environmentDeployed } from "../environments/list";
+import { isOwnSwarmPlan } from "../own/swarm";
 import { type CloudflareSetup, setupCloudflare, setupGitHub } from "../provision";
 import {
   existingStateEngine,
@@ -215,6 +216,12 @@ async function splitEnvironments(
     }
     const own = await zoneOf(env.plan, a, start.accountId);
     if (own?.name === start.name) {
+      if (isOwnSwarmPlan(env.plan) && deployed.get(env.environment)) {
+        throw refusal(
+          `${env.environment} runs on your own Docker Swarm, whose DNS records and Cloudflare Tunnel you manage yourself, so OpsCrew can't move ${start.name} with it.`,
+          "Move the zone between the two accounts in Cloudflare yourself.",
+        );
+      }
       (deployed.get(env.environment) ? split.environments : split.skipped).push(env);
       continue;
     }

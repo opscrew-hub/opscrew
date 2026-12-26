@@ -5,16 +5,35 @@ import {
   swarmPlanHash,
   swarmStackName,
 } from "@opscrew/connector-ssh-host";
-import type { ResourceChange } from "@opscrew/contracts";
-import { OpsCrewError } from "@opscrew/core";
+import type { ApprovalRecord, ResourceChange } from "@opscrew/contracts";
+import { exists, OpsCrewError } from "@opscrew/core";
+import { DEPLOY_SECRETS, deploySecretName } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { readOwnSwarmPin, removeOwnSwarmPin, resolveOwnSwarmNode } from "../own/swarm";
+import { hasDeployment } from "../shared";
 import { connectOwnServer } from "../shared/own-server";
+import { recordTeardown } from "./common";
 import type { DestroyOptions, DestroyResult } from "./types";
 
 const SWARM_SERVER_STAYS =
   "Your server, Docker Swarm cluster, named data volumes, and any external DNS records or Cloudflare Tunnel stay intact: OpsCrew never leaves the Swarm, removes other stacks, deletes Swarm volumes, or changes external DNS automatically.";
+
+/** What stays on GitHub, where destroy changes nothing for an app on the user's own Swarm. */
+async function staysOnGitHub(deps: Pick<PhaseDeps, "paths">, plan: DeployPlan): Promise<string[]> {
+  const { workflowPath, branch } = plan.cicd;
+  const secrets = [DEPLOY_SECRETS.buildEnv, DEPLOY_SECRETS.buildSecrets].map((name) =>
+    deploySecretName(plan, name),
+  );
+  return [
+    `The deploy workflow ${workflowPath}: it goes on building an image on each push to ${branch}. To stop that, delete the file there; the images it built are in the repository's packages on GitHub.`,
+    ...((await exists(deps.paths.files.deploySecrets))
+      ? [
+          `The image's build values in GitHub Actions (${secrets.join(", ")}). Delete them in the repository's Settings → Secrets and variables → Actions.`,
+        ]
+      : []),
+  ];
+}
 
 /**
  * Removes an app's Docker Swarm stack from the user's own Swarm manager over SSH (ADR 0045, T7507):
@@ -23,6 +42,7 @@ const SWARM_SERVER_STAYS =
  *   `resolveOwnSwarmNode` BEFORE any branch, so an inactive Swarm, worker node, or mismatched
  *   cluster/node can NEVER silently delete `.opscrew/own-swarm.json` (L1).
  * - Requires destroy-grade SHA-256 hash approval (`allowDestroy: true` + typed stack name `opscrew-<app>`).
+ * - Records the teardown in `opscrew/plan.yaml`, and names what stays on GitHub.
  * - Reports removed stack/files/pin in `destroyed` and cleans up `.opscrew/own-swarm.json`.
  */
 export async function destroyOwnSwarm(
@@ -53,7 +73,14 @@ export async function destroyOwnSwarm(
 
   const pin = await readOwnSwarmPin(deps.paths);
   const existing = facts.stacks.find((s) => s.name === stackName);
+  const remaining = [SWARM_SERVER_STAYS, ...(await staysOnGitHub(deps, plan))];
+  const record = (approvals: ApprovalRecord[]) =>
+    recordTeardown(deps, plan, approvals, {
+      summary: "app removed from your Docker Swarm",
+      forgetAddress: false,
+    });
   if (existing === undefined) {
+    if (hasDeployment(plan)) await record([]);
     await removeOwnSwarmPin(deps.paths);
     deps.reporter.info(`Swarm stack "${stackName}" is already absent on the manager.`);
     return {
@@ -70,7 +97,7 @@ export async function destroyOwnSwarm(
             ]
           : [],
       secretsRemoved: [],
-      remaining: [SWARM_SERVER_STAYS],
+      remaining,
     };
   }
 
@@ -123,8 +150,10 @@ export async function destroyOwnSwarm(
     decision: "allow",
   });
 
+  await record([decision]);
   await removeOwnSwarmPin(deps.paths);
   deps.reporter.success(`Removed Swarm stack "${stackName}".`);
+  deps.reporter.info(["What remains:", ...remaining.map((item) => `  - ${item}`)].join("\n"));
 
   const destroyed: ResourceChange[] = [
     {
@@ -157,7 +186,7 @@ export async function destroyOwnSwarm(
   return {
     destroyed,
     secretsRemoved: [],
-    remaining: [SWARM_SERVER_STAYS],
+    remaining,
     stackPlan: hash,
   };
 }

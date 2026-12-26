@@ -1,8 +1,13 @@
-import { inspectSwarmHost, swarmStackName } from "@opscrew/connector-ssh-host";
+import {
+  inspectSwarmHost,
+  swarmServiceVersions,
+  swarmStackName,
+} from "@opscrew/connector-ssh-host";
 import type { CheckResult } from "@opscrew/contracts";
+import { listText } from "@opscrew/core";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
-import { parseSwarmReplicas, readOwnSwarmPin } from "../own/swarm";
+import { parseSwarmReplicas, readOwnSwarmPin, swarmVersionDifferences } from "../own/swarm";
 import type { OwnServerServices } from "../provision/types";
 import { checkResult, summarizeChecks } from "../shared";
 import { connectOwnServer } from "../shared/own-server";
@@ -14,6 +19,8 @@ import { reportChecks } from "./checks";
  * - Confirms the server is an active Swarm manager with cluster and node IDs.
  * - Confirms the recorded `.opscrew/own-swarm.json` pin matches the inspected cluster and node.
  * - Confirms the `opscrew-<app>` stack exists and all of its services have their desired replicas running.
+ * - Confirms the app's services run the version of the last approved deploy, and no update of a
+ *   service failed ({@link swarmVersionDifferences}).
  */
 export async function verifyOwnSwarmStack(
   deps: PhaseDeps,
@@ -143,6 +150,41 @@ export async function verifyOwnSwarmStack(
         `Swarm stack "${stackName}" is running (${services.length} service${services.length === 1 ? "" : "s"} healthy).`,
       ),
     );
+  }
+
+  const versions = await swarmServiceVersions(session.remote, stackName);
+  const { differences, updating } = swarmVersionDifferences(stackName, versions, pin?.image);
+  const title = "Version on the Swarm";
+  if (differences.length > 0) {
+    checks.push(
+      checkResult(
+        "swarm-version",
+        title,
+        "high",
+        "fail",
+        `The stack doesn't run what the last deploy was approved for. ${differences.join(" ")}`,
+        {
+          remediation: `Run \`docker stack ps ${stackName} --no-trunc\` and \`docker service logs\` on the Swarm manager to see why the new version didn't start. Fix it, push, and run \`opscrew provision\` once the workflow has built the image.`,
+        },
+      ),
+    );
+  } else if (updating.length > 0) {
+    checks.push(
+      checkResult(
+        "swarm-version",
+        title,
+        "medium",
+        "warn",
+        `Swarm still updates ${listText(updating)}.`,
+        { remediation: "Run `opscrew verify` again in a few minutes." },
+      ),
+    );
+  } else {
+    const what =
+      pin?.image === undefined
+        ? "No update of a service failed."
+        : "The app's services run the version of the last approved deploy, and no update of a service failed.";
+    checks.push(checkResult("swarm-version", title, "info", "pass", what));
   }
 
   return checks;

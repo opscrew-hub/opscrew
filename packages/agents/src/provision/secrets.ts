@@ -28,6 +28,7 @@ import {
   grantHashSecret,
   hasReleaseDbEnv,
   hasWorkerDbEnv,
+  isOwnSwarmPlan,
   nativeRconVariable,
   OFFSITE_ENV_SECRET,
   PORTAINER_DEPLOY_SECRETS,
@@ -773,6 +774,8 @@ async function requireOtherSecretsApart(
   const anyWorkflow = "any workflow, a pull request's included, can read";
   for (const other of await otherPlans(deps.paths, plan)) {
     if (!hasDeployment(other.plan) || other.plan.environment?.previews !== undefined) continue;
+    // GitHub has no way to its Swarm, only its build's values, which are repository secrets anywhere.
+    if (isOwnSwarmPlan(other.plan)) continue;
     const at = { app: other.paths.app, environment: other.paths.environment };
     const named = {
       text: at.app === app ? at.environment : environmentText(at),

@@ -15,6 +15,7 @@ import { appFlag } from "../apps/choice";
 import type { PhaseDeps } from "../context";
 import { requireNoGameMigration } from "../game-migrate";
 import { FINISH_COMMAND, MOVE_COMMAND } from "../move/window";
+import { isOwnSwarmPlan } from "../own/swarm";
 import { requireOnGitHub } from "../promote/platforms";
 import { githubRepository, NOTHING_CHANGED, type PromoteRepository } from "../promote/shared";
 import { moveInProgress } from "../provision/guard";
@@ -112,6 +113,15 @@ export function requireRollbackable(run: RollbackRun): void {
       plan,
       "roll back an app",
       `Deploy the earlier version again: revert the change on ${plan.cicd.branch} (\`git revert <commit>\`) and push, and the deploy workflow puts it live.`,
+    );
+  }
+  if (isOwnSwarmPlan(plan)) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `${environment} runs on your own Docker Swarm, and only \`opscrew provision\` puts a version live there, so OpsCrew can't roll it back yet. ${NOTHING_CHANGED}`,
+      {
+        hint: `Deploy the earlier version again: revert the change on ${plan.cicd.branch} (\`git revert <commit>\`) and push, wait until the deploy workflow has built the image, then run \`opscrew provision${flags}\` and approve it.`,
+      },
     );
   }
   if (!hasDeployment(plan)) {
