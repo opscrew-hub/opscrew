@@ -760,6 +760,8 @@ This command runs in your terminal only; no MCP tool runs it.
    native deploy files. If the game has [RCON](#the-rcon-password), it first sets the GitHub secret
    `OPSCREW_GAME_RCON_PASSWORD`, because the native deploy needs it. The game keeps the password it
    had. The preview names the secret, never its value.
+   [`rcon.commands`](#answers-from-a-linuxgsm-image-rconcommands) works only in Docker, so it doesn't
+   move: console commands go through the game's own console again.
 6. Merge that pull request and check that the game works as expected.
 7. Run `opscrew game migrate --finish` to delete the old Docker data, backups and the move backup.
 
@@ -1820,7 +1822,8 @@ never over the live one, and removes the copy as root when it ends.
 - **`linuxgsm`**: for a [LinuxGSM](https://linuxgsm.com/) image, which runs the game in a tmux
   session and reads nothing from stdin. The line goes through OpsCrew's console relay, below. The
   reply's `ok` means the game's tmux session took the line, and the reply and the audit entry say
-  `delivery: "console"`.
+  `delivery: "console"`. The reply can't carry the game's answer, unless the game has RCON and you
+  set [`rcon.commands`](#answers-from-a-linuxgsm-image-rconcommands).
 - **`rcon`**: for an image with RCON. The agent sends the line over the game's RCON, on a network
   only the game and the agent join (see [RCON](#rcon-console-rcon) below). The reply's
   `ok` means the game answered, the reply carries its answer, and the reply and the audit entry say
@@ -1832,7 +1835,8 @@ Which one an image takes:
   server (`itzg/minecraft-server`, RCON on port 25575 with its password in `RCON_PASSWORD`), and
   the servers of Source-engine games, ARK, Palworld, Factorio, Conan Exiles, Project Zomboid and
   Squad.
-- **A LinuxGSM image:** `linuxgsm`. (For a game LinuxGSM runs without Docker, see
+- **A LinuxGSM image:** `linuxgsm`, with [`rcon.commands`](#answers-from-a-linuxgsm-image-rconcommands)
+  when the game has RCON and you want its answers. (For a game LinuxGSM runs without Docker, see
   [RCON on bare metal](#rcon-on-bare-metal).)
 - **An image that reads its console from stdin,** with neither: `attach`.
 - **An image with neither** (Valheim's dedicated server, for example): leave `console-command` out
@@ -1944,6 +1948,53 @@ only RCON's, since Docker can't limit a network to one port. It gets the game's 
 the reach `console-command` already gives. And through the game container's inspect it can read
 the game's environment, RCON's password included, as redaction already requires; it still mounts
 none of the app's env files.
+
+### Answers from a LinuxGSM image (`rcon.commands`)
+
+With `console: linuxgsm` a command is typed into the game's console, and the reply only says that it
+was typed. If the game in the image has RCON, `rcon.commands: true` sends each command over RCON
+instead, and the reply carries the game's answer:
+
+```yaml
+gameServer:
+  agent:
+    enabled: true
+    appDataPath: /data
+    console: linuxgsm
+    rcon:
+      port: 27015
+      passwordVar: RCON_PASSWORD
+      commands: true
+    allowedActions: [start, stop, restart, status, console-stream, console-command]
+```
+
+- **Which images it helps:** LinuxGSM images in Docker whose game speaks Source RCON over TCP (the
+  protocol when `protocol` is left out) or BattlEye's RCON over UDP (`protocol: bercon`). For any other
+  protocol, leave `commands` out. OpsCrew hasn't tried it on a live server yet.
+- **The game must already use the password.** OpsCrew generates it and puts it in the variable
+  `passwordVar` names, but a LinuxGSM image doesn't read that variable, and OpsCrew doesn't write the
+  game's RCON settings in Docker. Have your app's own start script write the variable's value into the
+  game's config as its RCON password before the game starts, and turn RCON on there, on the port in
+  `rcon.port`. The game must listen on all its addresses, not only `127.0.0.1`.
+- **What stays the same:** everything else about `console: linuxgsm`, with its relay and the game's
+  user. A command has the same limits (one printable line, at most 256 characters, 60 requests a
+  minute), and the reply and the action log are masked the same way. The log keeps the answer's length,
+  never its text.
+- **What RCON adds** is described [above](#rcon-console-rcon): the private network, the generated
+  password, the first part alone of an answer the game splits, and the refusal of a plan that makes
+  RCON's port public.
+- **When RCON fails, the command fails.** If the agent can't reach RCON, the command isn't sent, and
+  the reply says why. OpsCrew never types it into the console instead. If the connection breaks after
+  the command was sent, the reply's `receipt` is `unknown` and says that it may have run: check the game
+  before you send it again. [Receipts](#receipts-did-the-command-reach-the-game) explains the others.
+- **No `dialect` is needed.** Add one only for [controls](#adding-controls-to-the-plan); a plan may have
+  both.
+- **It's refused** with `console: rcon`, which already returns answers, with `attach`, and on bare
+  metal. When the game moves to bare metal, `opscrew design` leaves `commands` out of the plan and says
+  so. If `opscrew/declared.yaml` has it, remove it there first.
+
+Turning it on or off changes the bounds manifest, so it needs a new host plan that you approve, then a
+deploy.
 
 ### RCON on bare metal
 
@@ -2181,8 +2232,8 @@ RCON, and for those the agent must know the game's RCON **protocol** (how messag
 
 | | In Docker | On bare metal (`runtime: linuxgsm`) |
 |---|---|---|
-| **`source`**: Source RCON over TCP | Supported for `console-command` with `console: rcon`. No dialect uses it, so it has no moderation controls | `console-command` with `console: rcon`, for the games in [RCON on bare metal](#rcon-on-bare-metal), not yet checked against a live server |
-| **`bercon`**: BERCon over UDP | Built from documentation, not yet checked against a live server: `console-command` with `console: rcon`, and controls with the `arma-reforger` dialect | Built from documentation, not yet checked against a live server: Arma Reforger (`serverScript: armarserver`) for controls, while `console-command` keeps using its tmux session; Arma 3 and DayZ for `console-command` with `console: rcon` |
+| **`source`**: Source RCON over TCP | Supported for `console-command` with `console: rcon`, or with `console: linuxgsm` and [`rcon.commands`](#answers-from-a-linuxgsm-image-rconcommands). No dialect uses it, so it has no moderation controls | `console-command` with `console: rcon`, for the games in [RCON on bare metal](#rcon-on-bare-metal), not yet checked against a live server |
+| **`bercon`**: BERCon over UDP | Built from documentation, not yet checked against a live server: `console-command` with `console: rcon` or `rcon.commands`, and controls with the `arma-reforger` dialect | Built from documentation, not yet checked against a live server: Arma Reforger (`serverScript: armarserver`) for controls, while `console-command` keeps using its tmux session; Arma 3 and DayZ for `console-command` with `console: rcon` |
 | **`goldsrc`**, **`quake`**, **`quakeworld`**, **`darkplaces`**, **`webrcon`** (Rust), **`telnet`** (7 Days to Die), **`satisfactory`** | Unsupported | `console-command` with `console: rcon`, for the games in [RCON on bare metal](#rcon-on-bare-metal), not yet checked against a live server |
 | **econ** (Teeworlds) and others | Unsupported: OpsCrew has no adapter for them | Unsupported, for the same reason |
 
@@ -2295,7 +2346,7 @@ RCON need neither.
 
 The controls are part of the bounds manifest. Adding, changing or removing one needs a new host
 plan that you approve by its hash, and the approval lists every control with its limits. A plan
-without `controls`, `rcon.protocol` and `rcon.dialect` keeps the agent, the manifest and the hash it
+without `controls`, `rcon.protocol`, `rcon.dialect` and `rcon.commands` keeps the agent, the manifest and the hash it
 had.
 
 After `opscrew provision`, run the deploy: it brings the agent's new script in Docker, and the RCON
@@ -2446,6 +2497,9 @@ From [ADR 0043's 2026-12-17 amendments](../adr/0043-game-server-standing-approva
   [Consoles on the game's public port](#consoles-on-the-games-public-port)), whoever holds the password, or
   Satisfactory's token, can use the console from anywhere on the internet, past the agent and its log. A
   leaked agent token can set another RCON password there, which works until the game's next start.
+- **With `console: rcon` or `rcon.commands` in Docker,** the game's answers to console commands leave the
+  server in replies to the dashboard. They can name players and their addresses. The secrets the agent
+  knows are masked.
 - **In Docker,** a tampered agent can reach any port of the game's container on their shared
   network, not only RCON's, and can read the game container's environment, the password included.
   UDP adds nothing to that. The app's other containers can reach RCON's port on the app's internal
