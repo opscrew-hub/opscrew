@@ -6,6 +6,7 @@
 import type { ResourceChange } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
 import type { AwsTarget, AzureTarget, DeployPlan, GcpTarget } from "@opscrew/plan-schema";
+import { z } from "zod";
 import type { PhaseDeps } from "../context";
 import { DATA_TASK_NAME } from "./data-task";
 import { managedCloudName } from "./managed-cloud";
@@ -77,6 +78,80 @@ export function deletedDataTexts(
     return its.some(({ action }) => deletes(action))
       ? [`This plan ${deletesText(kind, its.some(makes))}.`]
       : [];
+  });
+}
+
+/** Where each cloud's server has its size. */
+const SIZE_FIELDS: Readonly<Record<string, string>> = {
+  aws_instance: "instance_type",
+  azurerm_linux_virtual_machine: "size",
+  google_compute_instance: "machine_type",
+};
+
+/** What else a cloud changes of a server only while it is stopped, as text to compare. */
+const ALSO_STOPS: Readonly<
+  Record<string, Readonly<Record<string, (had: Readonly<Record<string, unknown>>) => string>>>
+> = {
+  google_compute_instance: {
+    "service account": ({ service_account: account }) => {
+      const { email, scopes } = first(account);
+      return JSON.stringify([email, scopes]);
+    },
+    // Another public address alone (`access_config`) changes while it runs.
+    "network interface": ({ network_interface: card }) => {
+      const { network, subnetwork, network_ip: address } = first(card);
+      return JSON.stringify([network, subnetwork, address]);
+    },
+  },
+};
+
+const SidesSchema = z.record(z.string(), z.unknown()).nullish();
+const PlannedValuesSchema = z.looseObject({
+  resource_changes: z.array(
+    z.looseObject({
+      address: z.string(),
+      type: z.string(),
+      change: z.looseObject({ before: SidesSchema, after: SidesSchema }),
+    }),
+  ),
+});
+
+/**
+ * What a change that the app's server has to stop for does to it, where the engine's plan keeps it:
+ * another size, and what its cloud needs that for as well. Empty without one. Its address goes when
+ * it stops unless it `keepsAddress`.
+ */
+export function resizedServerTexts(
+  {
+    changes,
+    planJson,
+  }: {
+    changes: readonly Pick<ResourceChange, "address" | "action">[];
+    planJson: unknown;
+  },
+  { keepsAddress = true }: { keepsAddress?: boolean } = {},
+): string[] {
+  const values = PlannedValuesSchema.safeParse(planJson).data?.resource_changes ?? [];
+  return values.flatMap(({ address, type, change }) => {
+    const field = SIZE_FIELDS[type];
+    const updates = changes.some((one) => one.address === address && one.action === "update");
+    if (field === undefined || !updates) return [];
+    const [had, gets] = [change.before ?? {}, change.after ?? {}];
+    const [before, after] = [had[field], gets[field]];
+    const resized = typeof before === "string" && typeof after === "string" && before !== after;
+    const others = Object.entries(ALSO_STOPS[type] ?? {}).flatMap(([name, of]) =>
+      of(had) === of(gets) ? [] : [name],
+    );
+    if (!resized && others.length === 0) return [];
+    const what = resized
+      ? `the size of the app's server from ${before} to ${after}${others.map((one) => ` and its ${one}`).join("")}`
+      : `the ${others.join(" and the ")} of the app's server`;
+    const says = `This plan changes ${what}, which stops and starts it, and the app is down for that time.`;
+    return [
+      keepsAddress
+        ? says
+        : `${says} It may get another address with that, which its domain has to point at: OpsCrew checks the domain's record right after.`,
+    ];
   });
 }
 

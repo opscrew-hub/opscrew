@@ -278,6 +278,15 @@ export {
 export { ENABLED_RUBY_RUNTIMES } from "./ruby-runtime-gate";
 export * from "./scan-config";
 export {
+  cloudSchedule,
+  readSchedule,
+  runsPerMonth,
+  type Schedule,
+  type ScheduleTarget,
+  scheduleDays,
+  shortestGapSeconds,
+} from "./schedule";
+export {
   publicServiceVariableNames,
   type ServiceVariables,
   ServiceVariablesSchema,

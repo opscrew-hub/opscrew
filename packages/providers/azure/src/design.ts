@@ -29,6 +29,8 @@ export interface DesignAzureInput {
   readonly requirements: Requirements;
   readonly preset?: AzurePreset;
   readonly pins?: Partial<AzurePins>;
+  /** The app has workers or scheduled jobs, which App Service doesn't run (feature 110). */
+  readonly runsWorkers?: boolean;
 }
 
 export interface DesignAzureResult {
@@ -110,14 +112,24 @@ const COMPUTE: Readonly<
   },
 };
 
+/** Instead of App Service, for an app with workers or scheduled jobs. */
+const SERVER: (typeof COMPUTE)[AzurePreset] = {
+  kind: "vm-compose",
+  why: "One server of your own, which runs the app with its workers and scheduled jobs in Docker Compose, for the lowest price that runs them all. Each deploy restarts the app for a moment.",
+  whyNot: {
+    "app-service": "It runs no workers and no scheduled jobs.",
+  },
+};
+
 function selectCompute(
   preset: AzurePreset,
   region: string,
+  runsWorkers: boolean,
 ): {
   kind: AzureComputeKind;
   decision: AzureComponentDecision;
 } {
-  const { kind, why, whyNot } = COMPUTE[preset];
+  const { kind, why, whyNot } = preset === "lean" && runsWorkers ? SERVER : COMPUTE[preset];
   const priced = (service: string) =>
     azureComponentUsd("compute", service, azureComputeDefaults(service, preset), 0, region);
   return {
@@ -142,7 +154,7 @@ export function designAzureTarget(input: DesignAzureInput): DesignAzureResult {
     ...(input.pins ?? {}),
   };
   const region = pins.region ?? azureRegionFor(input.requirements.region ?? "us-east").id;
-  const compute = selectCompute(preset, region);
+  const compute = selectCompute(preset, region, input.runsWorkers === true);
 
   const components: Record<string, AzureComponentDecision> = {
     compute: compute.decision,

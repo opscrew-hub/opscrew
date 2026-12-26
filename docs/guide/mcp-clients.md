@@ -70,17 +70,14 @@ run the command it names in your terminal.
 Instead of editing `claude_desktop_config.json` by hand, you can install OpsCrew in Claude Desktop
 as a self-contained Desktop Extension (`.mcpb`, `manifest_version: "0.3"`):
 
-- **Code-signed releases:** published OpsCrew `.mcpb` releases are code-signed with an X.509
-  Code Signing certificate using the official `modelcontextprotocol/mcpb` PKCS#7 detached signature
-  trailer (`MCPB_SIG_V1`...`MCPB_SIG_END`) and published alongside their SHA-256 checksum. Verify
-  a downloaded release before installing with `mcpb verify opscrew-<version>.mcpb` or
-  `node scripts/pack-mcpb.mjs --verify opscrew-<version>.mcpb`. OpsCrew does not distribute
-  unsigned `.mcpb` releases.
-- **Reproducible local build from source (developers):** build the CLI bundle and pack the
+- **No download yet:** OpsCrew's releases don't include a ready-made `.mcpb` file, so for now you
+  build it from source, as below. Without that, use `claude_desktop_config.json` instead.
+- **Reproducible local build from source:** build the CLI bundle and pack the
   deterministic `.mcpb` archive with `pnpm --filter opscrew run build && node scripts/pack-mcpb.mjs`
   (two consecutive unsigned local builds produce identical bytes; pass `--sign-cert <pem> --sign-key <pem> [--sign-intermediate <pem>]`
-  to attach the `MCPB_SIG_V1` PKCS#7 signature trailer). Local unsigned builds are for development
-  testing only and trigger Claude Desktop's unsigned-extension warning.
+  to attach the `MCPB_SIG_V1` PKCS#7 signature trailer). A signed file can be
+  checked with `node scripts/pack-mcpb.mjs --verify <file>.mcpb`. Claude Desktop warns that an
+  unsigned build isn't signed.
 - **Zero tokens needed to start, OS credential store when you add them:** every credential field in
   the extension's settings (`user_config`, generated from OpsCrew's provider registry for all
   built-in cloud providers plus Cloudflare and GitHub) is optional (`required: false`) and marked

@@ -23,7 +23,7 @@ import type {
   PolicyResult,
 } from "@opscrew/contracts";
 import { normalizeHostName, OpsCrewError } from "@opscrew/core";
-import type { RenderedFile } from "@opscrew/iac-templates";
+import { cloudProcesses, type RenderedFile } from "@opscrew/iac-templates";
 import {
   type AzureTarget,
   type DeployPlan,
@@ -33,6 +33,7 @@ import {
 import { blockingPolicyFailures, evaluatePlanPolicies } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
 import { databaseTlsText } from "../design/database-tls";
+import { computeRuns, runsOnServer } from "../design/idle-processes";
 import { managedRenderInputs } from "../design/managed-php";
 import { managedPlan, markManagedPlanApplied, saveManagedPlan } from "../provision/managed-plan";
 import {
@@ -48,7 +49,10 @@ import {
 import { managedCloudVariableInputs } from "../provision/publish";
 import { type RunningCompute, runningVariables } from "../provision/running-variables";
 import type { ProvisionServices } from "../provision/types";
+import { addedProcesses, keepProcesses, mergeFirstText } from "../shared/added-processes";
 import { findKeptBucket } from "../shared/cloud-bucket-life";
+import { resizedServerTexts } from "../shared/cloud-data";
+import { cloudWorkerAndJobNames, cloudWorkersAndJobs } from "../shared/cloud-jobs";
 import { dataTaskInput, dataTaskText } from "../shared/data-task";
 import { deployedDatabaseInput } from "../shared/deployed-database";
 import { approveAndWriteRenderedFiles } from "../shared/files";
@@ -124,6 +128,8 @@ export interface AzureProvisionResult {
    * `opscrew provision --approve <hash>` applies that very plan.
    */
   readonly bindingPlanHash?: string;
+  /** What to do before the next push, when the workflow on the branch no longer fits. */
+  readonly mergeFirst?: string;
 }
 
 /** Where the app's values go. */
@@ -314,6 +320,8 @@ export async function runAzureProvision(
   // While the app moves to another compute, the old one is still what it runs on.
   const computes = COMPUTES.filter(({ address }) => held.includes(address));
   const runs = computes.find((one) => one.computeKind !== target.compute) ?? computes[0];
+  // Those that the last design had are gone with their settings.
+  const { workers } = runs?.computeKind === "container-apps" ? cloudWorkerAndJobNames(plan) : {};
   /** A deploy only adds to the settings of a web app that stays, so none of the others get lost. */
   const adds =
     runs?.computeKind === "app-service" && target.compute === "app-service" && !earlierWebApp;
@@ -341,6 +349,7 @@ export async function runAzureProvision(
       engine: options.engine,
       region: target.region,
       runs,
+      ...(workers === undefined ? {} : { workers }),
       stored: vault,
       again,
     }),
@@ -355,7 +364,11 @@ export async function runAzureProvision(
       connector: vault,
       outputs: withCache(before),
       held,
-      ...(runs === undefined ? {} : { runs: { computeKind: runs.computeKind } }),
+      ...(runs === undefined
+        ? {}
+        : {
+            runs: { computeKind: runs.computeKind, ...(workers === undefined ? {} : { workers }) },
+          }),
       running,
       server,
       unread: async () => earlierServer,
@@ -426,6 +439,18 @@ export async function runAzureProvision(
   // `round()` runs (since `round()` can run twice when binding a custom domain, a declined
   // hand-edited workflow must not be asked about a second time).
   const web = requireWebProcess(plan, "the Azure render");
+  const processes = runsOnServer(target.compute) ? cloudProcesses(plan) : undefined;
+  // On Container Apps, a Container App or a job each.
+  const beside = cloudWorkersAndJobs(plan);
+  const added =
+    !computeRuns(target.compute).cron || held.length === 0
+      ? undefined
+      : await addedProcesses(
+          deps,
+          plan,
+          { workflow: plan.cicd.workflowPath },
+          runsOnServer(target.compute) ? "the app's server" : "the app",
+        );
   const workflowFile = plugin.renderWorkflow({
     appName: plan.app.name,
     environment: deps.paths.environment,
@@ -438,6 +463,8 @@ export async function runAzureProvision(
     healthPath: web.healthPath,
     ...managedRenderInputs(plan),
     ...managedCloudVariableInputs(plan),
+    ...(processes === undefined ? {} : { processes }),
+    ...beside,
     imageRegistry: target.components.registry === undefined ? "ghcr" : "acr",
   });
   if (target.components.registry === undefined) {
@@ -465,6 +492,7 @@ export async function runAzureProvision(
     what: "the deploy workflow",
     note: serverReleaseText(plan),
   });
+  if (added !== undefined) deps.reporter.info(added);
   renderedFiles.add(plan.cicd.workflowPath);
 
   const keptBucket = await findKeptBucket(deps, {
@@ -483,6 +511,7 @@ export async function runAzureProvision(
       held: keptBucket.held,
     })),
   };
+  let mergeFirst: string | undefined;
 
   /** `binding` marks the round that follows the records, after this run already applied once. */
   const round = async (bind: boolean, binding = false): Promise<Round> => {
@@ -501,6 +530,7 @@ export async function runAzureProvision(
       ...dataTaskInput(plugin, target),
       secretNames: values.names,
       ...managedRenderInputs(plan),
+      ...beside,
       ...fileRules,
       ...database,
     });
@@ -567,7 +597,12 @@ export async function runAzureProvision(
     values.newDatabase?.(planSummary.changes);
     const nothing =
       planChangesNothing(planSummary) && (binding || !(await hasManagedValues(values, earlier)));
-    const lost = changes.join(" ");
+    const first = mergeFirstText(planSummary, plan.cicd.workflowPath);
+    const lost = [
+      ...changes,
+      ...resizedServerTexts(planSummary),
+      ...(first === undefined ? [] : [first]),
+    ].join(" ");
     if (options.planOnly === true || nothing) {
       // The approval of a later run may only have this plan's hash.
       if (lost !== "") deps.reporter.warn(`This plan changes the app that is deployed. ${lost}`);
@@ -630,6 +665,7 @@ export async function runAzureProvision(
         ),
     });
     await markManagedPlanApplied(deps, planned, policyResults);
+    mergeFirst ??= first;
     deps.reporter.success(
       `Applied Azure plan for ${plan.app.name} in ${target.region} (plan hash ${planSummary.planHash.slice(0, 12)}).`,
     );
@@ -653,6 +689,7 @@ export async function runAzureProvision(
         });
 
   const planOnly = options.planOnly === true;
+  if (!planOnly) await keepProcesses(deps, plan, computeRuns(target.compute).cron);
   const address = addressOf(last.outputs);
   const staticIp = last.outputs.static_ip;
   const dns = await syncManagedDns(deps, {
@@ -712,5 +749,6 @@ export async function runAzureProvision(
     ...(dns.pendingHash === undefined ? {} : { dnsPlanHash: dns.pendingHash }),
     domainBound: bound,
     ...(bindingPlanHash === undefined ? {} : { bindingPlanHash }),
+    ...(mergeFirst === undefined ? {} : { mergeFirst }),
   };
 }

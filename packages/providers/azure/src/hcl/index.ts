@@ -37,6 +37,7 @@ import {
   OLD_VERSIONS_RULE,
 } from "../connector";
 import { azurePostgresExtensions } from "../extensions";
+import { type AzureProcesses, renderProcessesTf } from "../processes";
 import { requireAzureRelease } from "../release";
 import { azureDatabaseTls, hasOwnRegistry } from "../services";
 import {
@@ -49,9 +50,12 @@ import {
   checkAzureDatabaseDisk,
   DATA_SUBNET,
 } from "../sizes";
+import { hclString } from "../text";
 import { dataTaskPlace, renderDataTask } from "./data-task";
 import { filesTaskPlace, renderFilesTask } from "./files-task";
 import { hasOwnEnvironment, inJob, renderRelease } from "./release";
+
+export { hclString };
 
 export const AZURE_PROVIDER_VERSION = "~> 5.0";
 
@@ -77,6 +81,9 @@ export interface RenderAzureHclContext {
   readonly secretNames?: readonly string[];
   /** Container Apps' `termination_grace_period_seconds`; absent: the platform's default (30). */
   readonly stopGraceSeconds?: number;
+  /** The app's enabled workers and scheduled jobs, which Container Apps runs beside the app. */
+  readonly workers?: AzureProcesses["workers"];
+  readonly jobs?: AzureProcesses["jobs"];
   /** What the data task of the app's database runs (feature 104). Absent: no such task. */
   readonly dataTask?: ManagedCloudDataTask;
   /** The app's release command, which runs in a job of its own. Absent: the app has none. */
@@ -97,22 +104,6 @@ export interface RenderAzureHclContext {
     readonly environmentName?: string;
     readonly branch?: string;
   };
-}
-
-/**
- * Escapes an arbitrary string into a valid double-quoted HCL string literal.
- * Uses replacer callbacks for `$${` and `%%{` so JS `String.prototype.replace` never collapses `$$`.
- */
-export function hclString(value: string): string {
-  const escaped = value
-    .replace(/\\/g, "\\\\")
-    .replace(/"/g, '\\"')
-    .replace(/\n/g, "\\n")
-    .replace(/\r/g, "\\r")
-    .replace(/\t/g, "\\t")
-    .replace(/\$\{/g, () => "$${")
-    .replace(/%\{/g, () => "%%{");
-  return `"${escaped}"`;
 }
 
 /** Builds an exact, wildcard-free GitHub OIDC `sub` claim pinned to repo + environment. */
@@ -1859,6 +1850,14 @@ export function renderAzureHcl(ctx: RenderAzureHclContext): readonly ManagedClou
     { path: "compute.tf", content: renderComputeTf(ctx), kind: "iac" },
     { path: "secrets.tf", content: renderSecretsTf(ctx), kind: "iac" },
   ];
+
+  const processes =
+    ctx.target.compute === "container-apps"
+      ? renderProcessesTf(ctx, hasOwnRegistry(ctx.target))
+      : undefined;
+  if (processes !== undefined) {
+    files.push({ path: "processes.tf", content: processes, kind: "iac" });
+  }
 
   const customDomain = renderCustomDomainTf(ctx);
   if (customDomain !== undefined) {

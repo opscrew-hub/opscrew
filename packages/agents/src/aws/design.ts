@@ -6,7 +6,7 @@
  * own zod schemas (`AwsTargetSchema`, `DeployPlanSchema`).
  */
 import type { ManagedCloudCostLine } from "@opscrew/contracts";
-import { listText, OpsCrewError, toPosixRelative } from "@opscrew/core";
+import { OpsCrewError, toPosixRelative } from "@opscrew/core";
 import {
   AWS_CLOUDFRONT_EDGE_SERVICE,
   type AwsPreset,
@@ -25,20 +25,26 @@ import {
 } from "@opscrew/plan-schema";
 import { appFlag } from "../apps/choice";
 import type { PhaseDeps } from "../context";
-import {
-  applyDeclared,
-  declaredForTarget,
-  readDeclared,
-  withDeclaredComponents,
-  withDeclaredFacts,
-} from "../declared";
+import { applyDeclared, declaredForTarget, readDeclared, withDeclaredFacts } from "../declared";
 import { applyCloudChoices, withKeptGuardrails } from "../design/cloud-choices";
+import {
+  designCloudProcesses,
+  keptWorkersLines,
+  processesOn,
+  processWarnings,
+  withCronNeeds,
+  withServerFor,
+} from "../design/cloud-processes";
 import { chooseCloudBucket } from "../design/cloud-storage";
-import { designWorkers } from "../design/components";
 import { withDatabaseTls } from "../design/database-tls";
-import { idleProcesses } from "../design/idle-processes";
+import { computeRuns } from "../design/idle-processes";
 import { withManagedApp } from "../design/managed-app";
-import { managedPhpBuild, managedPhpNotes, planPhpFieldsNotUsed } from "../design/managed-php";
+import {
+  managedPhpBuild,
+  managedPhpNotes,
+  planPhpFieldsNotUsed,
+  setsPhp,
+} from "../design/managed-php";
 import { phpSetFlags, wordpressProbeNote, wordpressXmlrpcIgnored } from "../design/php-runtime";
 import { appPortFor, noWebCheckOf, refuseNoWebTarget } from "../design/plan";
 import { readEnvironmentRequirements } from "../environments/requirements";
@@ -103,7 +109,7 @@ function withWorkerTasks(
   plugin: LoadedAwsPlugin,
   target: AwsTarget,
   load: WorkerLoad,
-): { target: AwsTarget; afterMonthlyUsd?: number } {
+): { target: AwsTarget } {
   if (target.compute !== "ecs-fargate" && target.compute !== "ecs-ec2") return { target };
   const config = target.components.compute?.config ?? {};
   const setFlags = [
@@ -116,10 +122,7 @@ function withWorkerTasks(
   ];
   if (setFlags.length === 0) return { target };
   const repriced = plugin.applyOverrides({ target, setFlags });
-  return {
-    target: AwsTargetSchema.parse(repriced.target),
-    afterMonthlyUsd: repriced.afterMonthlyUsd,
-  };
+  return { target: AwsTargetSchema.parse(repriced.target) };
 }
 
 export interface RunAwsDesignOptions extends AwsPluginOptions {
@@ -247,28 +250,25 @@ export async function runAwsDesign(
       rawDeclared?.app?.healthCheck === undefined ? undefined : declaredPath,
     );
   }
-  const { declared, notUsed } = declaredForTarget(
-    rawDeclared,
-    "managed-cloud",
-    "AWS",
-    declaredPath,
-    { workers: true },
-  );
-  const facts = withDeclaredFacts(rawFacts, declared);
+  const declaredFor = (runs: { workers?: boolean; cron?: boolean }) =>
+    declaredForTarget(rawDeclared, "managed-cloud", "AWS", declaredPath, runs);
+  const facts = withDeclaredFacts(rawFacts, declaredFor({ workers: true }).declared);
   const requirements = options.requirements ?? (await readEnvironmentRequirements(deps.paths));
   const plugin = await loadAwsPlugin(deps, options);
   const nowIso = deps.clock.now().toISOString();
-  // The app's workers (#87): those the analysis found with a command, the previous plan's edits,
-  // the user's own and the declared ones (`applyDeclared` puts those in the plan); a worker task
-  // priced for each copy of those that run, at its own memory.
-  const designed = designWorkers({ facts, requirements, previous });
-  const { processes } = withDeclaredComponents(
-    { app: { memoryMb: 0 }, processes: { workers: designed.workers, cron: [] }, services: [] },
-    declared,
-    rawFacts,
-    deps.paths.app,
-  );
-  const running = processes.workers.filter((worker) => worker.enabled);
+  // The app's workers (#87) and scheduled jobs (110): those the analysis found with a command, the
+  // previous plan's edits, the user's own and the declared ones (`applyDeclared` puts those in the
+  // plan); on ECS a worker task priced for each copy of those that run, at its own memory.
+  const processes = designCloudProcesses({
+    facts,
+    requirements,
+    declared: rawDeclared,
+    previous,
+    app: deps.paths.app,
+    cloud: "aws",
+    php: setsPhp({ ...rawDeclared?.app?.build, ...phpSetFlags(options.setFlags).settings }),
+  });
+  const running = processes.all.workers.filter((worker) => worker.enabled);
   const load = workerLoad(running);
 
   const files = await chooseCloudBucket(deps, {
@@ -285,7 +285,6 @@ export async function runAwsDesign(
     AwsPreset,
     {
       target: AwsTarget;
-      estimatedMonthlyUsd: number;
       costLines: readonly ManagedCloudCostLine[];
       costTrapWarnings: readonly string[];
       notes: readonly string[];
@@ -293,26 +292,26 @@ export async function runAwsDesign(
   >();
 
   for (const preset of PRESETS) {
-    // The plan's workers, the user's own too, steer the compute to one that runs them (lean away
-    // from Lambda and Lightsail); only detected ones (facts.workers) add a queue cache.
+    // The plan's workers and jobs, the user's own too, steer the compute to one that runs them (lean
+    // away from Lambda and Lightsail); only detected ones (facts.workers) add a queue cache.
     const raw = plugin.designTarget({
       facts,
       requirements,
       preset,
-      runsWorkers: running.length > 0,
+      runsWorkers: processes.any,
       ...probeRuleOff,
       ...(files.make === undefined ? {} : { appBucket: files.make }),
     });
-    const { target, afterMonthlyUsd } = withWorkerTasks(
-      plugin,
-      withKeptBucket(AwsTargetSchema.parse(raw.target), files.keep),
-      load,
+    const designed = withKeptBucket(AwsTargetSchema.parse(raw.target), files.keep);
+    // Each option's price is that of a server which holds them.
+    const sized = AwsTargetSchema.parse(
+      withServerFor(plugin, { target: designed, processes, previous }).target,
     );
+    const { target } = withWorkerTasks(plugin, sized, load);
     designedByPreset.set(preset, {
       target,
-      estimatedMonthlyUsd: afterMonthlyUsd ?? raw.estimatedMonthlyUsd,
       costLines:
-        afterMonthlyUsd === undefined
+        target.components.compute?.monthlyCostUsd === designed.components.compute?.monthlyCostUsd
           ? raw.costLines
           : Object.entries(target.components).map(([component, c]) => ({
               component,
@@ -413,6 +412,16 @@ export async function runAwsDesign(
     finalTarget = withWorkerTasks(plugin, finalTarget, load).target;
   }
   finalTarget = { ...finalTarget, ...choices };
+  const server = withServerFor(plugin, {
+    target: finalTarget,
+    processes,
+    previous,
+    choices: choices.choices,
+    deployed,
+  });
+  finalTarget = AwsTargetSchema.parse(server.target);
+  lines.push(...server.lines);
+  warnings.push(...server.warnings);
   const tls = withDatabaseTls(finalTarget, {
     services: managedAppServices(plugin, finalTarget),
     facts,
@@ -437,8 +446,8 @@ export async function runAwsDesign(
       },
     );
   }
-  const idle = idleProcesses("aws", rawFacts, rawDeclared);
-  if (idle !== undefined) warnings.push(idle);
+  const { declared, notUsed } = declaredFor(computeRuns(finalTarget.compute));
+  warnings.push(...processWarnings(finalTarget.compute, facts, processes));
   // A library in the app's code starts these. Where the app runs all the time, so do they.
   if (
     finalTarget.compute.startsWith("lambda") &&
@@ -483,7 +492,7 @@ export async function runAwsDesign(
         });
   lines.push(...(phpBuild?.lines ?? []));
   warnings.push(...(phpBuild?.warnings ?? []));
-  warnings.push(...designed.warnings);
+  warnings.push(...processes.warnings);
 
   const envName = deps.paths.environment;
   const planned = planApp(deps.paths, sanitizeAppName(options.appName ?? facts.name), previous);
@@ -533,7 +542,7 @@ export async function runAwsDesign(
     ...planEnvironment(envName, options.environment ?? previous?.environment),
     target: finalTarget,
     designOption: `aws-${chosenPreset}`,
-    processes: { workers: designed.workers, cron: [] },
+    processes: processesOn(finalTarget.compute, processes),
     services: [],
     externalServices: [],
     cost: finalCost,
@@ -583,25 +592,19 @@ export async function runAwsDesign(
   }
 
   const applied = applyDeclared(basePlan, declared, rawFacts, previous?.app);
-  const plan = applied.plan;
+  const needs = withCronNeeds(applied.plan, facts, previous);
+  const { plan } = needs;
+  for (const warning of needs.warnings) {
+    warnings.push(warning);
+    deps.reporter.warn(warning);
+  }
   // PHP fields edited in plan.yaml, which a managed design doesn't read (T8311 review L1).
   const planNotUsed =
     previous?.target.provider === "aws"
       ? planPhpFieldsNotUsed("AWS", previous.app.build, plan.app.build)
       : [];
   // As on a server: one that was taken out of the declared file still runs.
-  const ownWorkers = designed.workers.filter(
-    ({ name, source, enabled }) =>
-      enabled &&
-      source === "user" &&
-      !declared?.processes?.workers?.some((worker) => worker.name === name),
-  );
-  const keptWorkers =
-    ownWorkers.length === 0
-      ? []
-      : [
-          `Kept from opscrew/plan.yaml, as only that file names ${ownWorkers.length === 1 ? "it" : "them"}: the ${ownWorkers.length === 1 ? "worker" : "workers"} ${listText(ownWorkers.map(({ name }) => name))}. To stop one, take it out of processes.workers there and run opscrew design again.`,
-        ];
+  const keptWorkers = keptWorkersLines(processes);
   for (const line of [...applied.lines, ...keptWorkers, ...notUsed, ...planNotUsed]) {
     const redacted = deps.redactor.redact(line);
     lines.push(redacted);

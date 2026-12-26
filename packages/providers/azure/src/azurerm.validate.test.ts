@@ -127,7 +127,18 @@ describe.skipIf(!IT_ENABLED)(
               ? []
               : ["azurerm_storage_management_policy.app", "terraform_data.files_since"],
           github: { owner: "acme", repo: "web", environmentName: "prod" },
+          workers: [
+            { name: "mailer", command: "node m.js", count: 2, single: false },
+            { name: "beat", command: "node b.js", count: 1, single: true },
+          ],
+          jobs: [
+            {
+              ...{ name: "report", schedule: "0 3 * * *", start: ["node", "r.js"] },
+              ...{ memoryMb: 512, timeoutSeconds: 86_400, callsApp: false },
+            },
+          ],
         });
+        expect(files.map((file) => file.path)).toContain("processes.tf");
         const result = await runTofuValidate(files);
         expect(result.valid, JSON.stringify(result.diagnostics, null, 2)).toBe(true);
       }

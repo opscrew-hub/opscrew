@@ -46,10 +46,9 @@ async function serverScript(input: { secretNames?: string[]; healthPath?: string
     ...input,
   });
   const { jobs } = parse(workflow.content) as {
-    jobs: { deploy: { steps: { run?: string }[] } };
+    jobs: { deploy: { steps: { env?: Record<string, string> }[] } };
   };
-  const script = jobs.deploy.steps.at(-1)?.run ?? "";
-  return /<<'OPSCREW_SERVER'\n([\s\S]+?\n)OPSCREW_SERVER\n/.exec(script)?.[1] ?? "";
+  return jobs.deploy.steps.at(-1)?.env?.SERVER_SCRIPT ?? "";
 }
 
 /** This computer's own 80 and 443 may be taken. */

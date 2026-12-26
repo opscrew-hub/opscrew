@@ -9,7 +9,7 @@ import { createGcpConnector, GcpProviderError } from "./connector";
 import { designGcpTarget } from "./design";
 import { renderGcpHcl } from "./hcl";
 import { applyGcpOverrides, parseGcpSetFlag } from "./overrides";
-import { GCP_REGIONS } from "./pricing";
+import { GCP_REGIONS, gcpServerSizes } from "./pricing";
 import { StandaloneGcpTargetSchema } from "./schema";
 import { renderGcpDeployWorkflow } from "./workflow";
 
@@ -133,6 +133,7 @@ export const GCP_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
       warnings: result.warnings,
     };
   },
+  serverSizes: ({ target }) => gcpServerSizes(StandaloneGcpTargetSchema.parse(target)),
   appServices: ({ target }) => gcpAppServices(StandaloneGcpTargetSchema.parse(target)),
   renderHcl: (input) => {
     const parts = input.githubRepo.trim().split("/");
@@ -154,11 +155,15 @@ export const GCP_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
       ...(input.secretNames === undefined ? {} : { secretNames: input.secretNames }),
       ...(input.appEnv === undefined ? {} : { appEnv: input.appEnv }),
       ...(input.stateResources === undefined ? {} : { stateResources: input.stateResources }),
+      ...(input.serverAddressUnknown === true ? { serverAddressUnknown: true } : {}),
       ...(input.deployedDatabase === undefined ? {} : { deployedDatabase: input.deployedDatabase }),
       ...(input.fileRules === undefined ? {} : { fileRules: input.fileRules }),
       ...(input.keptBucket === undefined ? {} : { keptBucket: input.keptBucket }),
       ...(input.dataTask === undefined ? {} : { dataTask: input.dataTask }),
       ...(input.release === undefined ? {} : { release: input.release }),
+      ...(input.serverAddressReservedAs === undefined
+        ? {}
+        : { serverAddressReservedAs: input.serverAddressReservedAs }),
       github: {
         owner,
         repo,
@@ -179,6 +184,7 @@ export const GCP_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
       ...(input.buildArgs === undefined ? {} : { buildArgs: input.buildArgs }),
       ...(input.secretNames === undefined ? {} : { secretNames: input.secretNames }),
       ...(input.appEnv === undefined ? {} : { appEnv: input.appEnv }),
+      ...(input.processes === undefined ? {} : { processes: input.processes }),
       ...(input.release === undefined ? {} : { release: input.release }),
       ...(input.wifProviderVar === undefined ? {} : { wifProviderVar: input.wifProviderVar }),
       ...(input.deployServiceAccountVar === undefined

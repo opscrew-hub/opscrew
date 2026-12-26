@@ -330,7 +330,7 @@ export function restoreLines(o: RestorePlanFacts): string[] {
     ...(course === "over"
       ? []
       : [
-          "Don't deploy until it has ended: OpsCrew looks that no deploy runs, but can't keep one from starting. Workers and scheduled jobs lose their connections as the app does.",
+          "Don't deploy until it has ended: OpsCrew looks that no deploy runs, but can't keep one from starting. The app's workers and scheduled jobs aren't stopped: as the app itself, they lose their connections when the data changes, and a job that runs at that moment can fail.",
           `It runs from here, so keep this computer on and the terminal or AI app open. ${o.canStop ? STOPS[course] : ""}After any stop, \`${again}\` goes on, and \`opscrew restore --undo${flags}\` puts back what the app had where it is still there. Until one of them has ended it, the throwaway server costs money.`,
         ]),
     o.signIn,

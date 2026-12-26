@@ -4,6 +4,8 @@
  * among them, its port and health route, the Dockerfile the deploy workflow builds, and the code
  * changes it needs first.
  */
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import type { ManagedCloudAppServices } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
 import { releaseCommandInImage } from "@opscrew/iac-templates";
@@ -187,6 +189,7 @@ export async function withManagedApp(
         // Those of a new bucket count for an app that runs, too.
         [...(running?.codeChanges.length === 0 ? [] : derived), ...code.changes],
         earlier,
+        deps.paths.root,
       ),
     },
     warnings,
@@ -194,9 +197,14 @@ export async function withManagedApp(
   };
 }
 
-/** `changes` as far as an earlier plan has them done. */
-function withStatuses(changes: CodeChange[], earlier: DeployPlan | undefined): CodeChange[] {
+/** `changes` as far as an earlier plan has them done; a Dockerfile that is gone is to write again. */
+function withStatuses(
+  changes: CodeChange[],
+  earlier: DeployPlan | undefined,
+  root: string,
+): CodeChange[] {
   return changes.map((change) => {
+    if (change.kind === "dockerfile" && !existsSync(join(root, change.path))) return change;
     const before = earlier?.codeChanges.find(
       ({ id, path }) => id === change.id && path === change.path,
     );

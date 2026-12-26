@@ -31,6 +31,7 @@ import { managedDrift } from "../drift/managed";
 import type { DriftReport } from "../drift/types";
 import { forgetDatabaseLogin, managedStoreNames } from "../provision/managed-values";
 import { appBucketName, bucketAtDestroy, bucketStatusLines } from "../shared/cloud-bucket-life";
+import { cloudWorkerAndJobNames, cloudWorkersAndJobs } from "../shared/cloud-jobs";
 import { dataTaskInput } from "../shared/data-task";
 import { deployedDatabaseInput } from "../shared/deployed-database";
 import { addressUrl, readManagedAddress, readOwnId } from "../shared/managed-address";
@@ -103,6 +104,7 @@ export async function runAzureStatus(
     environment: deps.paths.environment,
     region: target.region,
     computeKind: target.compute,
+    ...cloudWorkerAndJobNames(plan),
   });
   const address = await readManagedAddress(deps, plan, ADDRESS_OUTPUTS, options.engine);
   const files = await bucketStatusLines(deps, { plan, connector, region: target.region });
@@ -205,6 +207,7 @@ export async function runAzureVerify(
     environment: deps.paths.environment,
     region: target.region,
     computeKind: target.compute,
+    ...cloudWorkerAndJobNames(plan),
   });
   checks.push({
     id: "azure-compute",
@@ -287,6 +290,7 @@ export async function runAzureDrift(
       ...dataTaskInput(plugin, target),
       secretNames,
       ...managedRenderInputs(plan),
+      ...cloudWorkersAndJobs(plan),
       ...rules,
       ...database,
     });

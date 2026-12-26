@@ -106,11 +106,17 @@ import { appHealthcheck } from "./healthcheck";
 import { servicesRunningOn } from "./move";
 import { publishablePrivateAddress } from "./network";
 
+export { cloudProcesses } from "./cloud-processes";
 export {
+  APP_URL_VARIABLE,
   CRON_ROUTE_MEMORY_MB,
+  callsHttpsWith,
+  callsRoutesWith,
   cronMemoryMb,
   FILES_VOLUME,
   hostSettingsServices,
+  imageStart,
+  jobStart,
   migratedPostgresMounts,
   publishedOnNetwork,
   SQLITE_VOLUME,
