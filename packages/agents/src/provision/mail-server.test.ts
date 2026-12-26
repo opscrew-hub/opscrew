@@ -172,7 +172,7 @@ describe.skipIf(!findExecutable("git"))("provision of a mail server (103)", () =
       dns: true,
       later: [
         {
-          plan: "the plan for the mail domain's DKIM record",
+          plan: "the plan for the mail domain's DNS records",
           why: expect.stringContaining("DKIM key"),
         },
       ],

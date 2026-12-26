@@ -1200,6 +1200,7 @@ describe.skipIf(!findExecutable("git"))("runProvision", () => {
             ...(provider === "digitalocean" ? { changes: DIGITALOCEAN_CREATE } : {}),
             planJson: planJsonFor({ provider, proxied: domain !== undefined }),
           }),
+          services: { cloudflare: fakeCloudflare() },
         });
         const planned = await runProvision(deps, { services, planOnly: true });
         expect(planned.planHash).toBeDefined();

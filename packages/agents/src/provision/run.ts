@@ -468,6 +468,7 @@ import {
   postgresLoginsStep,
   switchSnapshot,
 } from "./postgres-logins";
+import type { PostgresRebuildSummary } from "./postgres-rebuild";
 import { activatePostgres } from "./postgres-rebuild-activate";
 import { cancelPostgres } from "./postgres-rebuild-cancel";
 import { hostCheckpoint } from "./postgres-rebuild-checkpoint";
