@@ -275,7 +275,7 @@ function updaterKeepsWww(
       `OpsCrew can't add its own record for ${www} next to them. Nothing was created.`,
     ].join("\n"),
     {
-      hint: `If ${www} was this app's domain, set dns.www to false in opscrew/plan.yaml and run \`opscrew provision\`: the updater then keeps ${domain}, and OpsCrew deletes its records at ${www}. Then set dns.www to true and run it again. If another app uses ${www}, leave dns.www false.`,
+      hint: `If ${www} was this app's domain, set dns.www to false in opscrew/plan.yaml and run \`opscrew provision\`: OpsCrew then deletes the updater's records at ${www}. Then set dns.www to true and run it again. If another app uses ${www}, leave dns.www false.`,
     },
   );
 }
