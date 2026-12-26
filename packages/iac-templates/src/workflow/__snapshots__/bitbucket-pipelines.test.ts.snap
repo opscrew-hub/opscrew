@@ -80,6 +80,14 @@ pipelines:
                   - image_digest APP_IMAGE "$APP_IMAGE" "$APP_IMAGE_BASE"
                   - printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .opscrew-image.env
                   - 'echo "OpsCrew image: $APP_IMAGE"'
+                  - agent_logout
+                  - SCAN_DIR="$BITBUCKET_CLONE_DIR/.opscrew-scan"
+                  - |-
+                    IMAGE="\${APP_IMAGE_BASE}:$BITBUCKET_COMMIT"
+                    if ! { mkdir -p "$SCAN_DIR" && docker save -o "$SCAN_DIR/image.tar" "$IMAGE" && chmod -R a+rX "$SCAN_DIR" && docker run --rm --memory 768m -v "$SCAN_DIR:/scan:ro" <pin:IMAGES.trivy> image --no-progress --severity HIGH,CRITICAL --exit-code 0 --input /scan/image.tar; }; then
+                      echo "Warning: The image scan (Trivy) could not run, so this build has no scan report. The deploy goes on: the scan only reports."
+                    fi
+                  - rm -rf "$SCAN_DIR" || true
                 artifacts:
                   - .opscrew-image.env
             - step:
@@ -1254,6 +1262,14 @@ pipelines:
                   - image_digest APP_IMAGE "$APP_IMAGE" "$APP_IMAGE_BASE"
                   - printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .opscrew-image.env
                   - 'echo "OpsCrew image: $APP_IMAGE"'
+                  - agent_logout
+                  - SCAN_DIR="$BITBUCKET_CLONE_DIR/.opscrew-scan"
+                  - |-
+                    IMAGE="\${APP_IMAGE_BASE}:$BITBUCKET_COMMIT"
+                    if ! { mkdir -p "$SCAN_DIR" && docker save -o "$SCAN_DIR/image.tar" "$IMAGE" && chmod -R a+rX "$SCAN_DIR" && docker run --rm --memory 768m -v "$SCAN_DIR:/scan:ro" <pin:IMAGES.trivy> image --no-progress --severity HIGH,CRITICAL --exit-code 0 --input /scan/image.tar; }; then
+                      echo "Warning: The image scan (Trivy) could not run, so this build has no scan report. The deploy goes on: the scan only reports."
+                    fi
+                  - rm -rf "$SCAN_DIR" || true
                 artifacts:
                   - .opscrew-image.env
             - step:
@@ -2428,6 +2444,14 @@ pipelines:
                   - image_digest APP_IMAGE "$APP_IMAGE" "$APP_IMAGE_BASE"
                   - printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .opscrew-image.env
                   - 'echo "OpsCrew image: $APP_IMAGE"'
+                  - agent_logout
+                  - SCAN_DIR="$BITBUCKET_CLONE_DIR/.opscrew-scan"
+                  - |-
+                    IMAGE="\${APP_IMAGE_BASE}:$BITBUCKET_COMMIT"
+                    if ! { mkdir -p "$SCAN_DIR" && docker save -o "$SCAN_DIR/image.tar" "$IMAGE" && chmod -R a+rX "$SCAN_DIR" && docker run --rm --memory 768m -v "$SCAN_DIR:/scan:ro" <pin:IMAGES.trivy> image --no-progress --severity HIGH,CRITICAL --exit-code 0 --input /scan/image.tar; }; then
+                      echo "Warning: The image scan (Trivy) could not run, so this build has no scan report. The deploy goes on: the scan only reports."
+                    fi
+                  - rm -rf "$SCAN_DIR" || true
                 artifacts:
                   - .opscrew-image.env
             - step:

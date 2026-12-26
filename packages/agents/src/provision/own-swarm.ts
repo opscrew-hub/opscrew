@@ -25,7 +25,6 @@ import {
 import {
   PORTAINER_STACK_VARIABLES,
   portainerSecretVariables,
-  RELEASE_LIMIT_MINUTES,
   secretVariables,
   swarmOneShots,
 } from "@opscrew/iac-templates";
@@ -248,7 +247,7 @@ function stageLines(app: DeployPlan, plan: SwarmHostPlan): string[] {
   return [
     "",
     "Before the new version starts, in this order:",
-    ...stageWords(app, RELEASE_LIMIT_MINUTES),
+    ...stageWords(app),
     plan.replacingExisting
       ? "If one of them fails, the version that runs now goes on, and the new one isn't started."
       : "If one of them fails, the app isn't started.",

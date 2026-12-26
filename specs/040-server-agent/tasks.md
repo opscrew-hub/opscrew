@@ -406,7 +406,8 @@ dependencies or the lockfile.
   dashboard's lead to turn on the token card in an operator's workspace, and mints the token
   there. A new server, or anything else that costs money, waits for the founder. It is recorded
   in `docs/e2e-coverage.md`.
-- [ ] T4016 (lead) ADR 0036 to Accepted, with what this feature settled (its research R1–R9). Any
+- [x] T4016 (lead) ADR 0036 to Accepted, with what this feature settled (its research R1–R9). Done
+  2026-12-26 (#664), ahead of T4015's live pass, which stays open. Any
   difference from the dashboard's build goes to the dashboard's lead first. Then the changelog's
   0.2.13 line, and the roadmap's 040 entry pointing here.
 

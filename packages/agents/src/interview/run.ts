@@ -100,6 +100,7 @@ import {
   ORDERED_CREATED_SERVER_FIELDS,
   type OwnServerAnswers,
   type OwnServerContext,
+  portNote,
   recordOwnServerAnswers,
   recordSharedServerAnswers,
   SERVER_FIELDS,
@@ -718,7 +719,11 @@ export async function runInterview(
         // The app named must allow a second app beside it (FR-3002): refused before anything is
         // written, and how to reach its server is read from its folder, or from the facts.
         first = await firstAppView(deps, shares);
-      } else ownServer = answersToOwnServer(currentSplit, serverContext);
+      } else {
+        ownServer = answersToOwnServer(currentSplit, serverContext);
+        const note = portNote(currentSplit, ownServer, serverContext);
+        if (note !== undefined) reporter.info(note);
+      }
     };
     if (requirements.provider === "own") {
       const { damaged, ...loaded } = await loadPreviousRecord(() => readOwnServer(paths));

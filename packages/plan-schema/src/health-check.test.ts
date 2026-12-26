@@ -104,11 +104,11 @@ describe("app.healthCheck of kind linuxgsm (#650)", () => {
   const check = (installSeconds: unknown) =>
     HealthCheckSchema.safeParse({ ...linuxgsm, installSeconds });
 
-  it("takes installSeconds from 300 to 5400, and none", () => {
+  it("takes installSeconds from 300 to 7200, and none", () => {
     expect(HealthCheckSchema.parse(linuxgsm)).toEqual(linuxgsm);
-    for (const good of [300, 5400])
+    for (const good of [300, 5400, 7200])
       expect(check(good).data).toEqual({ ...linuxgsm, installSeconds: good });
-    for (const bad of [299, 5401, 600.5, "600"]) {
+    for (const bad of [299, 7201, 600.5, "600"]) {
       expect(issuesOf(check(bad))).toEqual([expect.objectContaining({ path: "installSeconds" })]);
     }
     expect(HealthCheckSchema.safeParse({ ...linuxgsm, command: "true" }).success).toBe(false);

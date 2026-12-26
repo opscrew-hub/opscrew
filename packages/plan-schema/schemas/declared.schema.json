@@ -71,10 +71,10 @@
                   "description": "Checks that the game runs inside a container of LinuxGSM's image: its tmux session exists."
                 },
                 "installSeconds": {
-                  "description": "The longest a deploy waits while LinuxGSM installs, updates or validates the game, in seconds (300–5400; default 1800 when omitted).",
+                  "description": "The longest a deploy waits while LinuxGSM installs, updates or validates the game, in seconds (300–7200; default 1800 when omitted).",
                   "type": "integer",
                   "minimum": 300,
-                  "maximum": 5400
+                  "maximum": 7200
                 }
               },
               "required": ["kind"],
@@ -87,6 +87,12 @@
           "type": "integer",
           "minimum": 60,
           "maximum": 900
+        },
+        "releaseTimeoutMinutes": {
+          "description": "The longest releaseCommand may take, in minutes, 5 to 300 (the plan's deploy.releaseTimeoutMinutes); at most 120 in a Portainer and on GitLab, Forgejo and Gitea. Left out: 60, or 20 in a Portainer.",
+          "type": "integer",
+          "minimum": 5,
+          "maximum": 300
         },
         "single": {
           "description": "true when the web process must never run twice: each deploy stops the old version before the new one starts; never with healthCheck.",

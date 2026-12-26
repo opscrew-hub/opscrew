@@ -159,6 +159,7 @@ since GitLab 17.7.
 | `rollback_to` | empty | In a rollback, the digest (`sha256:…`) of the app's image to deploy again |
 | `cloud_job` | empty | Set by OpsCrew's dashboard for its own jobs |
 | `cloud_args` | empty | Set by OpsCrew's dashboard beside `cloud_job`: that job's parameters |
+| `cloud_runner` | empty | Set by OpsCrew's dashboard beside `cloud_job`: the tag of your own runner for that job |
 
 ## Roll back
 
