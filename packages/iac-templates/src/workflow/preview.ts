@@ -125,8 +125,11 @@ const WRITE_ANSWER = [
   'echo "The preview server answered: $state $detail"',
 ];
 
-/** How long the deploy waits for the preview's address to answer through Cloudflare. */
-const HEALTH_SECONDS = 180;
+/**
+ * How long the deploy waits for the preview's address to answer through Cloudflare: 3 minutes, or
+ * `deploy.healthTimeoutSeconds` when that is longer (#621).
+ */
+const healthSeconds = (plan: DeployPlan) => Math.max(180, plan.deploy.healthTimeoutSeconds ?? 0);
 
 /**
  * The `deploy` job, holding only `contents: read` and `packages: read` (its token goes to the
@@ -134,7 +137,7 @@ const HEALTH_SECONDS = 180;
  * secrets live in one) with the preview's address as its `url`, it sends `up <n> <digest> <head
  * commit>` through the preview key with the token on stdin, reads the answer
  * ({@link readAnswer}), whose detail is the preview's address, then checks the preview's health
- * path there from outside for up to 3 minutes. Its outputs `state` and `detail` are the answer's
+ * path there from outside ({@link healthSeconds}). Its outputs `state` and `detail` are the answer's
  * (or `unanswered` with the address when it never answered); it fails unless the preview runs.
  */
 function deployJob(plan: DeployPlan, previews: Previews, ctx: RenderContext): string[] {
@@ -179,7 +182,7 @@ function deployJob(plan: DeployPlan, previews: Previews, ctx: RenderContext): st
         "url=",
         'if [[ "$state" == running || "$state" == seed-failed ]]; then',
         '  url="https://$detail"',
-        `  deadline=$((SECONDS + ${HEALTH_SECONDS}))`,
+        `  deadline=$((SECONDS + ${healthSeconds(plan)}))`,
         '  until curl -fsS --max-time 10 -o /dev/null "$url$HEALTH_PATH"; do',
         "    if (( SECONDS >= deadline )); then",
         "      state=unanswered",

@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { type HostPlan, hostPlanHash } from "@opscrew/connector-ssh-host";
 import type { CommandResult } from "@opscrew/contracts";
 import { describe, expect, it } from "vitest";
@@ -52,6 +52,8 @@ async function closedWorld(runner: ScriptedRunner, thisDevice?: string) {
     ],
     findings: [],
   };
+  await mkdir(dirname(deps.paths.files.deployKey), { recursive: true });
+  await writeFile(deps.paths.files.deployKey, "the deploy key");
   await mkdir(deps.paths.files.plansDir, { recursive: true });
   await writeFile(hostPlanFile(deps.paths, hostPlanHash(setup)), JSON.stringify(setup));
   await keepServerSetup(deps, "data", hostPlanHash(setup));

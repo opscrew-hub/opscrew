@@ -66,6 +66,10 @@ import { appStopGraceSeconds, pythonRuntimeEnvironment, pythonRuntimeOf } from "
 import { imageEnvironment } from "../railpack-laravel";
 import { rubyRuntimeEnvironment, rubyRuntimeOf } from "../ruby/server";
 import { type RuntimeContext, siteHosts } from "../runtime";
+import {
+  COMPANION_FOLDERS_SERVICE,
+  swarmCompanionFoldersService,
+} from "../runtime/companion-folders";
 import { renderCompanions } from "../runtime/companions";
 import {
   appCapAdd,
@@ -544,7 +548,7 @@ function toSwarmService(
 /**
  * Default HTTP healthcheck for Swarm rolling updates (`order: start-first`) on a web app; a PHP
  * runtime's boot warms its caches first, so its `start_period` is
- * {@link PHP_DEPLOY_TIMEOUT_SECONDS}. `probe` is the command Compose probes the image with
+ * {@link PHP_DEPLOY_TIMEOUT_SECONDS}; `deploy.healthTimeoutSeconds` replaces both. `probe` is the command Compose probes the image with
  * ({@link imageProbe}); without one, the user's own image is asked with wget, else curl.
  */
 function swarmAppHealthcheck(
@@ -925,7 +929,8 @@ export function renderSwarmStack(
           healthcheck: swarmAppHealthcheck(
             appWeb.port,
             appWeb.healthPath,
-            phpRuntimeOf(plan) === undefined ? undefined : PHP_DEPLOY_TIMEOUT_SECONDS,
+            plan.deploy.healthTimeoutSeconds ??
+              (phpRuntimeOf(plan) === undefined ? undefined : PHP_DEPLOY_TIMEOUT_SECONDS),
             probe,
           ),
         }),
@@ -995,13 +1000,31 @@ export function renderSwarmStack(
     ready: {},
   });
   for (const [name, raw] of Object.entries(companions.services)) {
-    const rec = raw as Record<string, unknown>;
+    const { shm_size: _shm, ...rec } = raw as Record<string, unknown>;
     const hasVolumes = Array.isArray(rec.volumes) && rec.volumes.length > 0;
+    // `docker stack deploy` ignores `shm_size`: a tmpfs of that size on /dev/shm takes its place.
+    const shmSizeMb = companionsOf(plan).find((each) => each.name === name)?.shmSizeMb;
+    if (shmSizeMb !== undefined) {
+      rec.volumes = [
+        ...(hasVolumes ? (rec.volumes as unknown[]) : []),
+        { type: "tmpfs", target: "/dev/shm", tmpfs: { size: shmSizeMb * 1024 * 1024 } },
+      ];
+    }
     services[name] = toSwarmService(rec, {
       fallbackMemoryMb: 256,
       placement: { replicas: 1, stopFirst: hasVolumes, pinned: hasVolumes },
       dataNodeId,
       networks: appNetworks,
+    });
+  }
+
+  const folders = swarmCompanionFoldersService(plan);
+  if (folders !== undefined) {
+    services[COMPANION_FOLDERS_SERVICE] = toSwarmService(folders as Record<string, unknown>, {
+      fallbackMemoryMb: STAMP_MEMORY_MB,
+      placement: { replicas: 1, stopFirst: true, pinned: true },
+      dataNodeId,
+      networks: ["internal"],
     });
   }
 

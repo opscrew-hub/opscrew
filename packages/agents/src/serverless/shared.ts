@@ -19,11 +19,11 @@ export async function requireSiteValues(
   deps: PhaseDeps,
   plan: DeployPlan,
   github: GitHubSetup,
-  input: { again: string; planOnly?: boolean | undefined },
+  input: { again: string; planOnly?: boolean | undefined; mayRefuse?: boolean | undefined },
 ): Promise<void> {
   await requireNewestValues(deps, plan, github, {
     ...input,
-    there: () => appSetUp(plan, { github }),
+    there: () => appSetUp(plan, { github, mayRefuse: input.mayRefuse }),
   });
 }
 

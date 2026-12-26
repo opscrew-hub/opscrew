@@ -19,9 +19,11 @@ import {
 } from "@opscrew/iac-templates";
 import { keepSnapshotsOf } from "@opscrew/plan-schema";
 import { NOTHING_CHANGED } from "../promote/shared";
+import { STOP_SECONDS } from "../retarget/sides/types";
 import {
   appContainers,
   box,
+  companionContainers,
   failed,
   noteChange,
   outOfDate,
@@ -466,6 +468,10 @@ export async function undoPortainerRestore(
     for (const container of appContainers(run.plan, containers)) {
       if (running.has(container.id)) await place.docker.stopContainer(container.id);
     }
+    const companions = companionContainers(run.plan, containers).filter(({ id }) =>
+      running.has(id),
+    );
+    for (const { id } of companions.reverse()) await place.docker.stopContainer(id, STOP_SECONDS);
     // A service that a put-back cut short left stopped starts again too.
     const stopped = await readStopped(place, containers);
     const ran = new Set([...running, ...stopped.containers.keys()]);
@@ -483,9 +489,10 @@ export async function undoPortainerRestore(
     throw putBackFailed(run, "The rollback", errorMessage(error), saved);
   }
   const want = hexOf(image);
-  const again = appContainers(run.plan, await stackContainers(place)).filter(
-    (container) => hexOf(container.image) === want,
-  );
+  const now = await stackContainers(place);
+  const again = appContainers(run.plan, now).filter((container) => hexOf(container.image) === want);
+  // Those the stack runs all the time: the app needs them on the data that is back.
+  for (const { id } of companionContainers(run.plan, now)) await place.docker.startContainer(id);
   for (const container of again) await place.docker.startContainer(container.id);
   await audit(run, `put back as it was (${saved})${onBranch ? "" : `, marked for ${image}`}`);
   const said = `OpsCrew put the data back as it was before the rollback (the snapshot ${saved})`;

@@ -426,7 +426,7 @@ import {
 import { noProviderBackupsText, snapshotDesignLines, withDesignedSnapshots } from "./snapshots";
 import { checkKeptFolder, checkSqliteFolder, volumeOwnerWarning } from "./storage";
 import { s3StorageServer, withStoragePlacement } from "./storage-server";
-import { keptDeploy, snapshotSettings } from "./strategy";
+import { keptDeploy, keptHealthTimeout, snapshotSettings } from "./strategy";
 import { designWording } from "./wording";
 
 /**
@@ -4886,7 +4886,9 @@ function keepPlanSettings(
             ...snapshotSettings(previous.deploy),
           }
         : keptDeploy(fresh, previous)),
-      ...(gameServer?.runtime === "linuxgsm" ? { strategy: "recreate" as const } : {}),
+      ...(gameServer?.runtime === "linuxgsm"
+        ? { strategy: "recreate" as const }
+        : keptHealthTimeout(fresh.target, previous.deploy)),
     },
     cicd: {
       ...freshCicd,

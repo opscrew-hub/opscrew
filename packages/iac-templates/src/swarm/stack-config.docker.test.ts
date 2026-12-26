@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest";
 import { testContext, testPlan } from "../__fixtures__/plans";
 import { portainerImageVersion } from "../portainer-target";
 import { portainerTestPlan, TEST_ENV } from "../portainer-target/__fixtures__/plans";
+import { withOwnDatabase } from "../workflow/__fixtures__/own-database";
 import { withBuild, withProcesses, withSqlite } from "../workflow/__fixtures__/plans";
 import { type RenderedSwarmStack, renderSwarmStack, swarmStackEnvKeys } from "./index";
 
@@ -98,6 +99,20 @@ describe.skipIf(reason !== undefined)("docker stack config (OPSCREW_DOCKER_TESTS
       "a non-web app with a health check of its own",
       nonWebPlan({ kind: "command", command: 'test "$READY" = 1', startPeriodSeconds: 300 }),
       { web: { mode: "none" } },
+    ],
+    [
+      "an app that brings its own database",
+      withOwnDatabase(
+        withBuild(portainerTestPlan({ postgres: false, web: { mode: "caddy" } }), "railpack"),
+        {
+          deploy: { snapshots: false },
+          volumes: [
+            { name: "pgdata", dir: "pgdata" },
+            { name: "scratch", dir: "scratch", snapshot: "none" },
+          ],
+        },
+      ),
+      {},
     ],
   ];
 

@@ -184,6 +184,7 @@ describe("dockerClient: containers", () => {
         type: "bind",
         source: "/srv/data/example-app/postgres",
         destination: "/var/lib/postgresql/data",
+        readOnly: true,
       },
     ]);
 
@@ -196,14 +197,20 @@ describe("dockerClient: containers", () => {
           Image: IMAGE,
           State: "running",
           Labels: {},
-          Mounts: [{ Type: "tmpfs", Destination: "/run", Mode: "", RW: true }],
+          Mounts: [
+            { Type: "tmpfs", Destination: "/run", Mode: "", RW: true },
+            { Type: "volume", Name: "data", Source: "/v", Destination: "/data", RW: false },
+          ],
         },
         { Id: "def", Names: null, Image: IMAGE, State: "created", Labels: null },
       ]),
     );
     const listed = await dockerClient(raw).listContainers([]);
     expect(listed.map((entry) => entry.mounts)).toEqual([
-      [{ type: "tmpfs", source: "", destination: "/run" }],
+      [
+        { type: "tmpfs", source: "", destination: "/run" },
+        { type: "volume", name: "data", source: "/v", destination: "/data", readOnly: true },
+      ],
       [],
     ]);
   });

@@ -55,6 +55,7 @@ import {
 import { appBranchNames, numberedBranches } from "../shared/app-branches";
 import { consumeApprovedArtifacts } from "../shared/files";
 import { onlyRecordsDiffer } from "../shared/provisioned-plan";
+import { planStopsText } from "../snapshot/folders";
 import {
   checkWorkflowFiles,
   deployReviewLines,
@@ -268,6 +269,7 @@ export function deploySetupPullRequestBody(
     ...(home ? [...homeRouterLines(plan, flag), ""] : []),
     ...nextStepLines(options.secretsStored, ready, host, flag),
     ...(own ? ["", OWN_SERVER_BACKUPS_NOTE] : []),
+    ...appStopLines(plan),
     ...(options.agentNote !== undefined ? ["", options.agentNote] : []),
     ...deployReviewLines(
       options.checks,
@@ -278,6 +280,12 @@ export function deploySetupPullRequestBody(
     "",
     `Opened by OpsCrew ${version}.`,
   ].join("\n");
+}
+
+/** That the plan's own snapshots stop the app for a folder's copy (#617), after an empty line. */
+function appStopLines(plan: DeployPlan): string[] {
+  const stops = planStopsText(plan);
+  return stops === undefined ? [] : ["", `**${stops}**`];
 }
 
 /** The names a managed cloud's `renderWorkflow` takes for the variables it signs in with. */
@@ -558,6 +566,7 @@ function localPullRequestBody(
       : [
           `The app runs on your computer and the deploy secrets are stored in GitHub Actions. **After merging, ${arrives.promoted ? `each \`opscrew promote --to ${plan.environment?.name ?? "prod"}\`` : `each push to \`${plan.cicd.branch}\``} deploys it there while \`${start}\` runs.**`,
         ]),
+    ...appStopLines(plan),
     ...deployReviewLines(
       options.checks,
       `The deploy job runs only on your computer's runner (\`runs-on: [self-hosted, ${runnerLabel(plan)}]\`).`,
@@ -1379,6 +1388,7 @@ function deploymentUpdate(
               ? "Nothing else is needed before merging: the deploy secrets are stored in GitHub Actions."
               : `OpsCrew has no record of storing the deploy secrets in GitHub Actions, so a deploy would fail. **Before merging, run \`opscrew provision${options.flag}\` in a terminal in the project directory.**`,
           ]),
+    ...appStopLines(plan),
     ...(workflowChanged ? reviewListLines(workflowItems(options.checks?.workflow), "label") : []),
     "",
     `Opened by OpsCrew ${version}.`,
