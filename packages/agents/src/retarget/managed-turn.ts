@@ -15,6 +15,10 @@
  * 5. What only one side has is lost only when the user said so: also what an app wrote that ran
  *    again after its stop, or that nobody can say didn't.
  * 6. Visitors are led back only to an app that answers.
+ * 7. Workers and scheduled jobs start only while the other side is proven stopped, also without a
+ *    database of the app's own: both sides may use the same one elsewhere, and send the same mail. At
+ *    the new side {@link keepTo} alone starts them; at the old one they start with its app, in
+ *    {@link runFrom}.
  */
 import { upperFirst } from "@opscrew/core";
 import { z } from "zod";
@@ -51,6 +55,8 @@ export const FIRST_TURN: Turn = {
 export interface TurnSides {
   /** False for an app without a database: then its two sides never share data. */
   readonly data: boolean;
+  /** Whether the app has workers or scheduled jobs. */
+  readonly beside: boolean;
   read(): Promise<Turn>;
   note(change: Partial<Turn>): Promise<void>;
   /** Why the app can't start there now, in words. Changes nothing. */
@@ -64,9 +70,15 @@ export interface TurnSides {
   halted(): Promise<boolean>;
   /**
    * Starts it, also one that somebody else stopped. For `to`, also records where the move goes on,
-   * before it starts anything.
+   * before it starts anything, and leaves the workers and jobs to {@link startBeside}.
    */
   start(side: TurnSide): Promise<void>;
+  /** Whether the old app runs, as OpsCrew started it or left it: then its start changes nothing. */
+  runs(): Promise<boolean>;
+  /** Whether the workers and jobs at the new side are stopped until {@link startBeside}. */
+  waits(): Promise<boolean>;
+  /** Starts the workers and jobs at the new side. Only {@link keepTo} calls it. */
+  startBeside(): Promise<void>;
   /** Waits until the app answers there, or is closed for maintenance there. */
   answers(side: "from"): Promise<boolean>;
   /** Whether a copy noted as `loading` is whole after all. */
@@ -85,12 +97,13 @@ export interface TurnSides {
 /**
  * Why neither side was started: `gone` when the old one can't start the app (nothing changed),
  * `not-stopped` when the app at the new side couldn't be stopped and its whole copy stays,
- * `not-emptied` when neither did a part copy go, `no-answer` when the old app was started and doesn't
+ * `not-emptied` when neither did a part copy go, `beside` when it couldn't be stopped and only the
+ * workers and jobs of both would run beside each other, `no-answer` when the old app was started and doesn't
  * answer, and `no-copy` when the new side has no whole copy to run on.
  */
 export class TurnRefused extends Error {
   constructor(
-    readonly why: "gone" | "not-stopped" | "not-emptied" | "no-answer" | "no-copy",
+    readonly why: "gone" | "not-stopped" | "not-emptied" | "beside" | "no-answer" | "no-copy",
     readonly causes: { gone?: string; stop?: unknown; empty?: unknown } = {},
   ) {
     super(why);
@@ -110,6 +123,8 @@ export function refusalText(
       return `OpsCrew couldn't stop the app on ${to} (${say(causes.stop)}), so it didn't start the app on ${from}: both would work on the same data`;
     case "not-emptied":
       return `OpsCrew could neither stop the app on ${to} (${say(causes.stop)}) nor take the copied data out of its database there (${say(causes.empty)}). It didn't start the app on ${from}, since both would work on the same data`;
+    case "beside":
+      return `OpsCrew couldn't stop the app on ${to} (${say(causes.stop)}), so it didn't start the app on ${from}: the workers and scheduled commands of both would run`;
     case "no-answer":
       return `The app on ${from} didn't answer its health check within 3 minutes`;
     case "no-copy":
@@ -207,6 +222,8 @@ export async function runFrom(sides: TurnSides, { loses = false } = {}): Promise
           throw new TurnRefused("not-emptied", { stop, empty });
         }
         if (whole) throw new TurnRefused("not-stopped", { stop });
+      } else if (sides.beside && !(await sides.runs())) {
+        throw new TurnRefused("beside", { stop });
       }
       await sides.note({ to: "may-run" });
       if (!sides.data) await sides.unstopped(stop);
@@ -249,11 +266,9 @@ async function leaveFrom(sides: TurnSides, { serves }: { serves: boolean }): Pro
   try {
     await proveStopped(sides, "from");
   } catch (error) {
-    if (!sides.data && before.from === "may-run") throw error;
     failed = { why: cant ?? error };
   }
-  if (!sides.data) return;
-  const lost = !asked && hasNewer(await sides.read(), "from");
+  const lost = sides.data && !asked && hasNewer(await sides.read(), "from");
   const unknown = failed !== undefined && (!serves || before.from === "may-run");
   if (unknown || lost) {
     await sides.confirm({
@@ -269,8 +284,16 @@ async function leaveFrom(sides: TurnSides, { serves }: { serves: boolean }): Pro
 export const readyToSwitch = (sides: TurnSides): Promise<void> =>
   leaveFrom(sides, { serves: false });
 
-/** While the new side serves: stops an old app that still runs, or that runs again. */
-export const keepTo = (sides: TurnSides): Promise<void> => leaveFrom(sides, { serves: true });
+/**
+ * While the new side serves: stops an old app that still runs, or that runs again. Then starts the
+ * workers and jobs that wait there, once the visitors are there too: before the switch a way back would
+ * lose their work. For them an earlier stop of the old app is no proof.
+ */
+export async function keepTo(sides: TurnSides): Promise<void> {
+  const waits = (await sides.read()).visitors === "to" && (await sides.waits());
+  await leaveFrom(sides, { serves: !waits });
+  if (waits) await sides.startBeside();
+}
 
 /** While the visitors come back to the old side: stops the app at the new one again. */
 export async function keepFrom(sides: TurnSides): Promise<void> {
@@ -305,9 +328,14 @@ export async function takeCopy(
 
 /**
  * Runs the app at the new side on its copy, with the old one stopped. `whole` when that copy still
- * needs its release command: then it starts nothing, and the window's own deploy does.
+ * needs its release command: then it starts nothing, and the window's own deploy does. Once visitors
+ * are there its workers and jobs start too; `waits` says why they didn't. With `later` the caller goes
+ * on to {@link keepTo} itself, once the app answers.
  */
-export async function runTo(sides: TurnSides): Promise<"runs" | "whole"> {
+export async function runTo(
+  sides: TurnSides,
+  { later = false } = {},
+): Promise<{ at: "to" | "whole"; waits?: unknown }> {
   if (sides.data) {
     if (!(await provenWhole(sides))) throw new TurnRefused("no-copy");
     const { copy, to } = await sides.read();
@@ -318,11 +346,17 @@ export async function runTo(sides: TurnSides): Promise<"runs" | "whole"> {
   const newest = visitors === "from" ? known : "to";
   if (sides.data && copy === "whole") {
     await sides.note({ newest });
-    return "whole";
+    return { at: "whole" };
   }
   await sides.note({ to: "may-run", newest });
   await sides.start("to");
-  return "runs";
+  if (later || visitors !== "to" || !(await sides.waits())) return { at: "to" };
+  try {
+    await keepTo(sides);
+    return { at: "to" };
+  } catch (waits) {
+    return { at: "to", waits };
+  }
 }
 
 /** Which side a way back that failed ended with, why, and why the new side doesn't run either. */
@@ -330,13 +364,15 @@ export interface NotBrought {
   readonly at: "to" | "whole" | "nowhere";
   readonly error: unknown;
   readonly again?: unknown;
+  /** Why the workers and jobs there don't run, though the app does. */
+  readonly waits?: unknown;
 }
 export type Brought = { readonly at: "from" } | NotBrought;
 
 /** After `error` kept the app from the old side: {@link runTo}, where the copy lets it. */
 export async function orRunTo(sides: TurnSides, error: unknown): Promise<NotBrought> {
   try {
-    return { at: (await runTo(sides)) === "runs" ? "to" : "whole", error };
+    return { ...(await runTo(sides)), error };
   } catch (again) {
     return { at: "nowhere", error, again };
   }
