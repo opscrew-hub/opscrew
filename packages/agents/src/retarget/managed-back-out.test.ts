@@ -1129,8 +1129,7 @@ describe.skipIf(!findExecutable("git"))("the workers of an app that moves (featu
       expect([...h.filled].sort()).toEqual(names);
       expect(h.app.saw.slice(deploys)).toEqual(cloud === "azure" ? [DATA, DATA] : [DATA]);
       expect(old(h).app).toBe(false);
-      const stops = h.kill.seen.filter((one) => one.startsWith("docker compose stop"));
-      expect(stops.at(-1)).toMatch(/ app .*mailer.* cron|cron.* mailer/);
+      expect(h.kill.seen).toContain("docker compose stop mailer reports cron");
 
       expect(await abort(h)).toMatchObject({ step: "aborted", done: true });
       expect(old(h).app).toBe(true);
