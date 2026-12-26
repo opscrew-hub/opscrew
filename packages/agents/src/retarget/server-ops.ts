@@ -660,9 +660,15 @@ export async function restoreDatabase(
 /** The Compose service that runs `app.releaseCommand` (only `docker compose run` starts it). */
 const RELEASE_SERVICE = "release";
 const RELEASE_COMMAND = `docker compose run --rm --no-deps -T ${RELEASE_SERVICE}`;
-/** What the run's shell says before the release command, when it doesn't run it. */
+/** What the run's shell says when it doesn't run the release command, and of one that failed. */
 const RELEASE_BUSY = "opscrew: busy";
 const RELEASE_STUCK = "opscrew: stuck";
+const RELEASE_STARTS = "opscrew: starts";
+const RELEASE_STOPPED = "opscrew: stopped";
+const RELEASE_LEFT = "opscrew: left";
+const RELEASE_FAILED = "opscrew: failed";
+/** How long the release command waits for the start lock, as an app's hold does. */
+const RELEASE_LOCK_SECONDS = 300;
 
 /**
  * True when the app's `compose.yaml` on the server defines the `release` service: the deployed
@@ -685,7 +691,9 @@ export async function hasReleaseService(
 /**
  * Runs the `release` service (`app.releaseCommand`, usually the database migrations) once in a
  * one-off container of the deployed image, without starting other services. Timeout scaled by
- * {@link releaseTimeoutMs}: migrations of the copied data take longer on a larger database.
+ * {@link releaseTimeoutMs}: migrations of the copied data take longer on a larger database. The
+ * server itself ends it then, since it goes on there when the connection is lost; this computer
+ * waits longer than the lock and that limit take together, so that the server's answer arrives.
  *
  * A failure names only the exit code: migration output quotes rows and SQL parameters (Prisma
  * `DbError { detail: … }`, SQLAlchemy `[parameters: …]`), so none of it reaches errors, logs or
@@ -694,43 +702,82 @@ export async function hasReleaseService(
 export async function runRelease(
   remote: RemoteExec,
   sizeBytes: number,
-  options: Pick<ServerOpOptions, "folder"> & { app: string },
+  options: Pick<ServerOpOptions, "folder" | "command"> & { app: string },
 ): Promise<void> {
-  const timeoutMs = releaseTimeoutMs(sizeBytes);
-  const failed = (why: string) =>
+  const limitMs = releaseTimeoutMs(sizeBytes);
+  const limitSeconds = limitMs / 1000;
+  const again = `run \`${commandOf(options)}\` again.`;
+  const untouched = "your users' data on the old server is untouched";
+  const failed = (
+    why: string,
+    { ran = true, hint }: { ran?: boolean; hint?: string } = {},
+  ): OpsCrewError =>
     new OpsCrewError(
       "COMMAND_FAILED",
-      `Could not run the release command (app.releaseCommand in opscrew/plan.yaml) on ${remote.host}: ${why} (it ran only on the copy of the database on the new server; your users' data on the old server is untouched).`,
+      `Could not run the release command (app.releaseCommand in opscrew/plan.yaml) on ${remote.host}: ${why} (${ran ? `it ran only on the copy of the database on the new server; ${untouched}` : untouched}).`,
       {
-        hint: `See the release command's full output on the new server: as deploy there, \`cd ${options.folder} && ${RELEASE_COMMAND}\` (it runs on the copy only). Fix the release command (app.releaseCommand in opscrew/plan.yaml) or the app's migrations so they run on the old server's data, and push the fix (the deploy workflow now deploys to the new server).`,
+        hint:
+          hint ??
+          `See the release command's full output on the new server: as deploy there, \`cd ${options.folder} && ${RELEASE_COMMAND}\` (it runs on the copy only). Fix the release command (app.releaseCommand in opscrew/plan.yaml) or the app's migrations so they run on the old server's data, and push the fix (the deploy workflow now deploys to the new server).`,
       },
     );
+  const late = (stopped: boolean) =>
+    failed(
+      `it didn't finish within ${durationText(limitMs)}, ${stopped ? "so it was stopped" : "and it may still run there"}; check that it exits when its work is done`,
+    );
+  // The connection's end doesn't end the container.
+  const stop = () =>
+    remote
+      .run(`${releaseGone(options.app)}; release_gone`, { timeoutMs: MINUTE })
+      .then(({ exitCode }) => exitCode === 0)
+      .catch(() => false);
   // Under the lock the deploys hold; one an earlier run left would run beside this one.
   const alone = [
     `cd ${options.folder}`,
     `exec 7> ${START_LOCK}`,
-    `{ flock -n 7 || { echo ${shellQuote(RELEASE_BUSY)}; exit 75; }; }`,
+    `{ flock -w ${RELEASE_LOCK_SECONDS} 7 || { echo ${shellQuote(RELEASE_BUSY)}; exit 75; }; }`,
     releaseGone(options.app),
     `{ release_gone || { echo ${shellQuote(RELEASE_STUCK)}; exit 76; }; }`,
+    // Ends the shell of a connection lost while it waited: the move went on without it.
+    `echo ${shellQuote(RELEASE_STARTS)}`,
   ].join(" && ");
+  // Its output goes nowhere, so what the shell says is the shell's own. A kill at the limit and one
+  // for too much memory have the same exit code: only the time tells them apart.
+  const limited = [
+    '_release_began="$(date +%s)"',
+    "_release_code=0",
+    `timeout -s KILL ${limitSeconds} ${RELEASE_COMMAND} < /dev/null > /dev/null 2>&1 || _release_code=$?`,
+    `if [ "$_release_code" -ne 0 ] && [ "$(($(date +%s) - _release_began))" -ge ${limitSeconds} ]; then if release_gone; then echo ${shellQuote(RELEASE_STOPPED)}; else echo ${shellQuote(RELEASE_LEFT)}; fi; exit 77; fi`,
+    `if [ "$_release_code" -ne 0 ]; then echo ${shellQuote(RELEASE_FAILED)}; fi`,
+    'exit "$_release_code"',
+  ].join("; ");
   let result: CommandResult;
   try {
-    result = await remote.run(`${alone} && ${RELEASE_COMMAND}`, { timeoutMs });
+    result = await remote.run(`${alone} && { ${limited}; }`, {
+      timeoutMs: RELEASE_LOCK_SECONDS * 1000 + limitMs + 2 * MINUTE,
+    });
   } catch {
     throw failed("the SSH connection failed");
   }
-  if (result.timedOut) {
-    // The connection's end doesn't end the container.
-    const stopped = await remote
-      .run(`${releaseGone(options.app)}; release_gone`, { timeoutMs: MINUTE })
-      .then(({ exitCode }) => exitCode === 0)
-      .catch(() => false);
-    throw failed(
-      `it didn't finish within ${durationText(timeoutMs)}, ${stopped ? "so it was stopped" : "and it may still run there"}; check that it exits when its work is done`,
-    );
+  if (result.timedOut) throw late(await stop());
+  const said = result.stdout.trim().split(/\r?\n/).at(-1);
+  // ssh's own exit code: the release command's 255 comes with the shell's word.
+  if (result.exitCode === 255 && said !== RELEASE_FAILED) {
+    const end = (await stop())
+      ? "so OpsCrew stopped it"
+      : `so it may still run there; the server ends it after ${durationText(limitMs)}`;
+    throw failed(`the SSH connection was lost, ${end}`, {
+      hint: `Check this computer's connection to the new server, then ${again}`,
+    });
   }
-  const said = result.stdout.trim();
-  if (result.exitCode === 75 && said === RELEASE_BUSY) throw failed("a deploy still runs there");
+  if (result.exitCode === 75 && said === RELEASE_BUSY) {
+    throw failed("a deploy, a snapshot or an earlier run of the release command still runs there", {
+      ran: false,
+      hint: `Let it end, then ${again}`,
+    });
+  }
+  if (result.exitCode === 77 && said === RELEASE_STOPPED) throw late(true);
+  if (result.exitCode === 77 && said === RELEASE_LEFT) throw late(false);
   if (result.exitCode === 76 && said === RELEASE_STUCK) {
     throw failed("one of an earlier run may still run there and couldn't be stopped");
   }

@@ -118,10 +118,14 @@ describe("services", () => {
         await writeFile(join(stub, "docker"), '#!/bin/sh\necho "$*" >> started\n', { mode: 0o755 });
         let afterApp = async () => {};
         const remote = new FakeRemote("203.0.113.10", async (command) => {
-          const ran = spawnSync("sh", ["-c", command], {
-            env: { PATH: `${stub}:${process.env.PATH}` },
-            encoding: "utf8",
-          });
+          const ran = spawnSync(
+            "sh",
+            ["-c", given.gone === true ? `exec >&-; ${command}` : command],
+            {
+              env: { PATH: `${stub}:${process.env.PATH}` },
+              encoding: "utf8",
+            },
+          );
           await afterApp();
           return { exitCode: ran.status ?? 1, stdout: ran.stdout, stderr: ran.stderr };
         });
@@ -851,7 +855,7 @@ describe("the release command in the maintenance window", () => {
    * release command exits with `exitCode` after `seconds`.
    */
   const onServer = async (
-    given: { exitCode: number; seconds: number; busy?: boolean; stuck?: boolean },
+    given: { exitCode: number; seconds: number; busy?: boolean; stuck?: boolean; gone?: boolean },
     use: (run: () => Promise<void>, seen: () => Promise<string>) => Promise<void>,
   ) => {
     const folder = await mkdtemp(join(tmpdir(), "opscrew-release-"));
@@ -921,6 +925,11 @@ describe("the release command in the maintenance window", () => {
           expect((await caught(run())).message).toContain(`it exited with code ${exitCode} `);
         });
       }
+      // Nobody listens any more once it has the lock: the command never starts.
+      await onServer({ exitCode: 0, seconds: 0, gone: true }, async (run, seen) => {
+        await caught(run());
+        expect(await seen()).not.toContain("docker compose");
+      });
       await onServer({ exitCode: 0, seconds: 0, busy: true }, async (run, seen) => {
         expect((await caught(run())).message).toContain("still runs there");
         expect(await seen()).toBe("flock -w 300 7\n");
