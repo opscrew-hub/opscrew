@@ -26,7 +26,14 @@ import {
   NATIVE_GAME_URL_PATTERN,
 } from "../runtime/native-game-agent-script";
 import { shellQuote } from "../runtime/services";
-import { deploySecretName, MOVE_HELD_TEST, printfFormat, secret } from "./shared";
+import {
+  deploySecretName,
+  MOVE_HELD_TEST,
+  opscrew,
+  printfFormat,
+  provisionCommand,
+  secret,
+} from "./shared";
 
 /** Per-environment bearer token secret for the game-server action agent (ADR 0043 D2). */
 export const GAME_AGENT_TOKEN_SECRET = "OPSCREW_GAME_AGENT_TOKEN";
@@ -43,6 +50,12 @@ export const GAME_AGENT_CONNECTION_VARIABLE = "OPSCREW_GAME_AGENT_CONNECTION";
 
 /** The form of a game agent's token (`grep -E`, bash `=~`). */
 const GAME_AGENT_TOKEN_PATTERN = "^opscrew_game_agent_[a-zA-Z0-9_-]{43,128}$";
+/**
+ * `GAME_CONSOLE_TOKEN_FORM` for an sh step, which runs in Alpine too: musl's regular expressions
+ * refuse a repeat above 255, so its upper limits, before and after the point, are lengths instead.
+ */
+const CONSOLE_TOKEN_PATTERN = String.raw`^[A-Za-z0-9+/_=-]{8,}\.[A-Fa-f0-9]{32,}$`;
+const CONSOLE_TOKEN_MAX = { body: 512, hex: 256 } as const;
 
 /**
  * RCON's password for a native game's agent (feature 091, spec FR-9112): the deploy secret, and
@@ -78,21 +91,7 @@ export function nativeGameAgentStep(
   if (linuxGsmOf(plan) === undefined || agent === undefined) return [];
   const { rcon } = agent;
   const token = linuxGsmRconToken(plan);
-  const unit = `opscrew-game-agent-${AppNameSchema.parse(plan.app.name)}.service`;
-  const dir = appDir(plan);
-  const clear = on(`cd ${dir} && rm -f -- ${GAME_AGENT_ENV_FILE}`);
-  const install = on(
-    [
-      "set -eu",
-      "umask 077",
-      `cd ${dir}`,
-      `tmp=$(mktemp .${GAME_AGENT_ENV_FILE}.XXXXXXXX)`,
-      'trap "rm -f -- $tmp" EXIT',
-      'cat > "$tmp"',
-      'chmod 600 "$tmp"',
-      `mv -fT -- "$tmp" ${GAME_AGENT_ENV_FILE}`,
-    ].join("; "),
-  );
+  const { clear, install, active } = nativeAgentCommands(plan, on);
   return [
     "- name: Deliver the native game agent credentials",
     "  env:",
@@ -143,8 +142,134 @@ export function nativeGameAgentStep(
       : `      printf 'OPSCREW_GAME_AGENT_URL=%s\\nOPSCREW_GAME_AGENT_TOKEN=%s\\n${GAME_RCON_PASSWORD_SECRET}=%s\\n' "$_url" "$_token" "$_rcon" | ${install}`,
     "    fi",
     rcon === undefined ? "    unset _url _token" : "    unset _url _token _rcon",
-    `    ${on(`systemctl is-active --quiet ${unit}`)}`,
+    `    ${active}`,
   ];
+}
+
+/**
+ * What the delivery runs on the server: `clear` removes the native agent's credentials, `install`
+ * replaces them with its standard input, and `active` fails unless the agent's service runs.
+ */
+function nativeAgentCommands(plan: DeployPlan, on: (command: string) => string) {
+  const unit = `opscrew-game-agent-${AppNameSchema.parse(plan.app.name)}.service`;
+  const dir = appDir(plan);
+  return {
+    clear: on(`cd ${dir} && rm -f -- ${GAME_AGENT_ENV_FILE}`),
+    install: on(
+      [
+        "set -eu",
+        "umask 077",
+        `cd ${dir}`,
+        `tmp=$(mktemp .${GAME_AGENT_ENV_FILE}.XXXXXXXX)`,
+        'trap "rm -f -- $tmp" EXIT',
+        'cat > "$tmp"',
+        'chmod 600 "$tmp"',
+        `mv -fT -- "$tmp" ${GAME_AGENT_ENV_FILE}`,
+      ].join("; "),
+    ),
+    active: on(`systemctl is-active --quiet ${unit}`),
+  };
+}
+
+/**
+ * {@link nativeGameAgentStep} for a pipeline outside GitHub (#637), in POSIX sh, with the same
+ * rules. `take`, before the job starts its other tools, moves the values out of the variables
+ * ({@link gameAgentVariables}) into shell variables that no program inherits; `deliver` then
+ * checks them and gives them to the server on standard input. `read` prints a variable's value, or
+ * the content of the file it names (GitLab's File type), whose line end is left out; a line end
+ * inside a value is refused. None for a
+ * plan without a native game's agent.
+ */
+export function nativeGameAgentLines(
+  plan: DeployPlan,
+  on: (command: string) => string,
+  read: (name: string) => string,
+): { take: string[]; deliver: string[] } {
+  const agent = gameServerAgentOf(plan);
+  if (linuxGsmOf(plan) === undefined || agent === undefined) return { take: [], deliver: [] };
+  const names = gameAgentVariables(plan);
+  const [url = "", token = ""] = names;
+  const rcon =
+    agent.rcon === undefined
+      ? undefined
+      : {
+          name: deploySecretName(plan, GAME_RCON_PASSWORD_SECRET),
+          variable: agent.rcon.passwordVar,
+        };
+  const single = plan.cicd.provider === "bitbucket-pipelines";
+  // Spaced: `$((` would start an arithmetic expansion.
+  const value = (name: string) => `$( (${read(name)}) | tr -d '\\r')`;
+  const take = [
+    "set +x",
+    // A variable a run brought in under these names would stay exported.
+    "unset _agent _agent_url _agent_token _agent_rcon",
+    ...(single
+      ? connectionParts(url)
+      : [`_agent_url="${value(url)}"`, `_agent_token="${value(token)}"`]),
+    ...(rcon === undefined ? [] : [`_agent_rcon="${value(rcon.name)}"`]),
+    `unset ${names.join(" ")}`,
+  ];
+  const { clear, install, active } = nativeAgentCommands(plan, on);
+  const again = "then run this pipeline again.";
+  const removed = "so the agent's old credentials were removed from the server.";
+  const say = (text: string) => `  echo ${shellQuote(text)}`;
+  const where = single
+    ? `${url} doesn't hold the game agent's address (wss://...), a space and its token`
+    : `The game agent's address (${url}, wss://...) or its token (${token}) isn't one the dashboard gives`;
+  const store = `'${GAME_AGENT_URL_VARIABLE}=%s\\n${GAME_AGENT_TOKEN_SECRET}=%s\\n`;
+  const connection = `  printf ${store}' "$_agent_url" "$_agent_token" | ${install}`;
+  const deliver = [
+    // One line only: grep would look at each line of a longer value by itself.
+    `agent_has() { [ "$(printf '%s\\n' "$1" | wc -l)" -eq 1 ] && printf '%s\\n' "$1" | LC_ALL=C grep -Eq "$2"; }`,
+    'if [ -z "$_agent_token" ]; then',
+    `  ${clear}`,
+    say(
+      `Warning: The game's agent waits for a dashboard token. ${single ? `Store the dashboard's address, a space and the agent's token in ${url}` : `Store the dashboard's address in ${url} and the agent's token in ${token}`}, ${again}`,
+    ),
+    `elif ! { agent_has "$_agent_url" ${shellQuote(NATIVE_GAME_URL_PATTERN)} && agent_has "$_agent_token" ${shellQuote(GAME_AGENT_TOKEN_PATTERN)}; }; then`,
+    `  ${clear}`,
+    `${say(`${where}, ${removed} Copy both from the dashboard, ${again}`)} >&2`,
+    "  exit 1",
+    ...(rcon === undefined
+      ? []
+      : linuxGsmRconToken(plan)
+        ? [
+            'elif [ -z "$_agent_rcon" ]; then',
+            connection,
+            say(
+              `Warning: The game's remote console waits for its token. Make one in the game's own console with server.GenerateAPIToken, store it with ${storeValue(plan, rcon.variable)}, ${again}`,
+            ),
+            `elif _agent_body="\${_agent_rcon%.*}" _agent_hex="\${_agent_rcon##*.}" && ! { [ "\${#_agent_body}" -le ${CONSOLE_TOKEN_MAX.body} ] && [ "\${#_agent_hex}" -le ${CONSOLE_TOKEN_MAX.hex} ] && agent_has "$_agent_rcon" ${shellQuote(CONSOLE_TOKEN_PATTERN)}; }; then`,
+            `  ${clear}`,
+            `${say(`The token of the game's remote console (${rcon.name}) doesn't look like one the game makes (a long text, a point and hexadecimal digits), ${removed} Make one in the game's own console with server.GenerateAPIToken, store it with ${storeValue(plan, rcon.variable)}, ${again}`)} >&2`,
+            "  exit 1",
+          ]
+        : [
+            `elif ! agent_has "$_agent_rcon" '^[A-Za-z0-9]{24,128}$'; then`,
+            `  ${clear}`,
+            `${say(`RCON's password (${rcon.name}) isn't 24 to 128 letters and digits, ${removed} Leave ${rcon.variable} to OpsCrew, which generates it: run ${provisionCommand(plan)}, ${again}`)} >&2`,
+            "  exit 1",
+          ]),
+    "else",
+    rcon === undefined
+      ? connection
+      : `  printf ${store}${GAME_RCON_PASSWORD_SECRET}=%s\\n' "$_agent_url" "$_agent_token" "$_agent_rcon" | ${install}`,
+    "fi",
+    `unset _agent_url _agent_token _agent_rcon${linuxGsmRconToken(plan) ? " _agent_body _agent_hex" : ""}`,
+    `if ! ${active}; then`,
+    `${say(`The game agent's service isn't running on the server. Run ${provisionCommand(plan)} to put it back, ${again}`)} >&2`,
+    "  exit 1",
+    "fi",
+  ];
+  return { take: [take.join("\n")], deliver: [deliver.join("\n")] };
+}
+
+/** The command that stores the app's value `name`: `opscrew values set` where it writes there. */
+function storeValue(plan: DeployPlan, name: string): string {
+  const { provider } = plan.cicd;
+  return provider === "azure-pipelines" || provider === "bitbucket-pipelines"
+    ? `${provisionCommand(plan)}, which asks for ${name}`
+    : opscrew(plan, `values set ${name}`);
 }
 
 /**
@@ -177,17 +302,30 @@ export function gameAgentUploadEnv(plan: DeployPlan): string[] {
 }
 
 /**
- * The variables a pipeline outside GitHub reads for the agent of a game in a container, under the
- * names GitHub has them: the address's is the same for every environment, the token's has the
- * environment's prefix. On Bitbucket {@link GAME_AGENT_CONNECTION_VARIABLE} alone holds both. None
- * for every other plan.
+ * The variables a pipeline outside GitHub reads for a game's agent, under the names GitHub has
+ * them: the address's is the same for every environment, the token's has the environment's prefix.
+ * On Bitbucket {@link GAME_AGENT_CONNECTION_VARIABLE} alone holds both. Last, for a native game
+ * with RCON, {@link GAME_RCON_PASSWORD_SECRET}. None for every other plan.
  */
 export function gameAgentVariables(plan: DeployPlan): string[] {
-  if (linuxGsmOf(plan) !== undefined || gameServerAgentOf(plan) === undefined) return [];
-  if (plan.cicd.provider === "bitbucket-pipelines") {
-    return [deploySecretName(plan, GAME_AGENT_CONNECTION_VARIABLE)];
-  }
-  return [GAME_AGENT_URL_VARIABLE, deploySecretName(plan, GAME_AGENT_TOKEN_SECRET)];
+  if (gameServerAgentOf(plan) === undefined) return [];
+  return [
+    ...(plan.cicd.provider === "bitbucket-pipelines"
+      ? [deploySecretName(plan, GAME_AGENT_CONNECTION_VARIABLE)]
+      : [GAME_AGENT_URL_VARIABLE, deploySecretName(plan, GAME_AGENT_TOKEN_SECRET)]),
+    ...(nativeRconVariable(plan) === undefined
+      ? []
+      : [deploySecretName(plan, GAME_RCON_PASSWORD_SECRET)]),
+  ];
+}
+
+/** Splits the one variable `name` into `$_agent_url` and `$_agent_token`, both empty without it. */
+function connectionParts(name: string): string[] {
+  return [
+    `_agent="$(printf '%s' "\${${name}:-}" | tr '\\t\\r\\n' '   ' | tr -s ' ')"`,
+    '_agent="${_agent# }"; _agent="${_agent% }"',
+    '_agent_url="${_agent%% *}"; _agent_token="${_agent#* }"',
+  ];
 }
 
 /**
@@ -200,9 +338,7 @@ export function gameAgentConnectionLines(name: string): string[] {
     `printf '%s\\n' "$${variable}" | LC_ALL=C grep -Eq ${shellQuote(pattern)}`;
   return [
     [
-      `_agent="$(printf '%s' "\${${name}:-}" | tr '\\t\\r\\n' '   ' | tr -s ' ')"`,
-      '_agent="${_agent# }"; _agent="${_agent% }"',
-      '_agent_url="${_agent%% *}"; _agent_token="${_agent#* }"',
+      ...connectionParts(name),
       `if [ -n "$_agent" ] && ! { ${matches("_agent_url", NATIVE_GAME_URL_PATTERN)} && ${matches("_agent_token", GAME_AGENT_TOKEN_PATTERN)}; }; then`,
       `  echo ${shellQuote(`The variable ${name} doesn't hold the game agent's address and token, so nothing changed. Set it to the address (wss://...), a space and the token, all on one line, both copied from the dashboard, then run the pipeline again.`)} >&2`,
       "  exit 1",

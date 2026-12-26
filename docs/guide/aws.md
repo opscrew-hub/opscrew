@@ -678,6 +678,9 @@ since HTTP-01 and TLS-ALPN-01 reach CloudFront instead of the host.
   `/wp-login.php` open, so its owner can sign in, and blocks the other four. With
   [`security.wordpressXmlrpc: true`](php-runtimes.md#xmlrpcphp) it leaves that site's
   `xmlrpc.php` open as well, for Jetpack and the WordPress mobile apps.
+  The function blocks a path wherever it appears in the address; with
+  [`security.probeRule: root`](declared-app.md#security) it blocks the six only at the start of the path, and in
+  a path a server may read as one of them, such as `//.env`.
   `security.wafCustomRules: false` in `opscrew/plan.yaml` turns the blocking off: behind a load
   balancer the distribution then has no function, and on `ec2-compose` the function stays, since
   it also carries the origin's header, and blocks no path. `npx opscrew design` keeps both

@@ -1,6 +1,12 @@
 import { join } from "node:path";
 import { CloudflareClient } from "@opscrew/connector-cloudflare";
-import { exists, listText, OpsCrewError, toPosixRelative } from "@opscrew/core";
+import {
+  exists,
+  listText,
+  OpsCrewError,
+  projectHomeFolderId,
+  toPosixRelative,
+} from "@opscrew/core";
 import {
   additionsPath,
   homeMode,
@@ -58,7 +64,7 @@ import {
 import { requireGitPlatformRemote, requirePlanRemote } from "../shared/git-platform";
 import { githubClientFromToken } from "../shared/github";
 import { readOwnServerRecord } from "../shared/own-server";
-import { isWordPressSite } from "../shared/wordpress-site";
+import { siteForProbeRule } from "../shared/wordpress-site";
 import { letsIn } from "../shares/web-ports";
 import { type AgentGitHub, previewServerAgent } from "./agent";
 import { buildFilesContext } from "./build-files";
@@ -256,7 +262,7 @@ export async function deploymentRenderContext(
   const buildFiles = await buildFilesContext(deps, input.plan);
   const serverSshPorts = await ownServerSshPorts(deps, input.plan);
   // The probe rule of an edge in front of a WordPress site leaves its sign-in open (T8313).
-  const wordpress = await isWordPressSite(deps.paths);
+  const wordpress = await siteForProbeRule(deps.paths, input.plan);
   const gameAgentRemoved =
     gameServerAgentOf(input.plan) === undefined &&
     (input.plan.gameServer?.agent?.enabled === false ||
@@ -270,7 +276,7 @@ export async function deploymentRenderContext(
     opscrewVersion: deps.version,
     github: { owner: input.github.owner, repo: input.github.repo },
     deploySshPublicKey: input.deployPublicKey,
-    projectId: deps.paths.projectId,
+    projectId: projectHomeFolderId(deps.paths) ?? deps.paths.projectId,
     ...(server !== undefined ? { serverIpv4: server.ipv4 } : {}),
     ...(server?.ipv6 !== undefined ? { serverIpv6: server.ipv6 } : {}),
     ...(requirements?.contactEmail ? { acmeEmail: requirements.contactEmail } : {}),
