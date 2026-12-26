@@ -44,7 +44,7 @@ function recorder(name: string): string {
     'echo >> "$WORK/calls"',
     'prev=; for a in "$@"; do [ "$prev" != -L ] || { cat "$a"; echo ==; } >> "$WORK/lists"; prev="$a"; done',
     // `-f <file>`: the file `$<NAME>_WRITES` goes to.
-    `prev=; for a in "$@"; do [ "$prev" != -f ] || echo "\${${prefix}_WRITES:-}" > "$a"; prev="$a"; done`,
+    `prev=; for a in "$@"; do [ "$prev" != -f ] || printf '%s\\n' "\${${prefix}_WRITES:-}" > "$a"; prev="$a"; done`,
     `cat >> "$WORK/stdin-${name}"`,
     `[ -z "\${${prefix}_PRINTS:-}" ] || echo "$${prefix}_PRINTS"`,
     `exit "\${${prefix}_EXIT:-0}"`,
@@ -135,8 +135,12 @@ describe.skipIf(!shWorks())("the logins' scripts", () => {
     const differ = lines(db).filter((line, i) => line !== lines(other)[i]);
     expect(differ).toEqual([
       expect.stringContaining("PostgreSQL db has event triggers"),
+      // Which of the two depends on the rights the login has.
       expect.stringContaining(
         "already exists in db with other rights than OpsCrew gives it. Drop or rename it, then deploy again.",
+      ),
+      expect.stringContaining(
+        "A restore of PostgreSQL db was cut off before it ended, so its data may be incomplete. Run the restore again, then deploy again.",
       ),
     ]);
   });
@@ -437,18 +441,52 @@ describe.skipIf(!shWorks())("the load of a dump", () => {
       ["app", "keep", true],
       ["app_owner", "drop", true],
     ]);
-    // What the load lends is taken back, the membership last.
+    // The database is closed to the other logins before anything is lent, and opened at the end.
     const sql = ran.psqlStdin;
     const order = [
+      "REVOKE CONNECT ON DATABASE app FROM PUBLIC;",
       "ALTER ROLE app_owner INHERIT;",
+      "GRANT app_runtime TO app_owner;",
+      "GRANT CREATE ON DATABASE app TO app_runtime;",
       "ALTER DATABASE app OWNER TO app_owner;",
       "REVOKE CREATE ON DATABASE app FROM app_runtime;",
       "ALTER DEFAULT PRIVILEGES FOR ROLE app_owner",
+      "ALTER DATABASE app CONNECTION LIMIT 0;",
       "GRANT CONNECT, TEMPORARY ON DATABASE app TO PUBLIC;",
+      "ALTER DATABASE app CONNECTION LIMIT :limit;",
     ].map((line) => sql.indexOf(line));
+    expect(order).not.toContain(-1);
     expect(order).toEqual([...order].sort((a, b) => a - b));
-    expect(order[0]).toBeGreaterThan(0);
-    expect(sql.lastIndexOf("REVOKE app_runtime FROM app_owner;")).toBeGreaterThan(order[3] ?? 0);
+    expect(sql.match(/GRANT CONNECT[A-Z, ]* ON DATABASE/g)).toHaveLength(1);
+    expect(sql.trim().endsWith("CONNECTION LIMIT :limit;\nCOMMIT;")).toBe(true);
+    // The membership is taken back after the dump's rights, before the database opens.
+    const back = sql.lastIndexOf("REVOKE app_runtime FROM app_owner;");
+    expect(back).toBeGreaterThan(sql.indexOf("CONNECTION LIMIT 0;"));
+    expect(back).toBeLessThan(sql.indexOf("CONNECTION LIMIT :limit;"));
+  });
+
+  it("lends CREATE only where the runtime login has objects", () => {
+    const own = [
+      "219; 1259 16471 TABLE my schema a app_runtime",
+      "220; 1259 16472 TABLE other b app_owner",
+      "3474; 2613 4711 BLOB METADATA - 4711 app_runtime",
+    ];
+    // The fake psql prints the schemas' list for every call.
+    const ran = run(loginsLoad({ host: "db", file, setup: true }), {
+      PG_RESTORE_PRINTS: [...TOC, ...own].join("\n"),
+      PSQL_PRINTS: "2200 public\n16439 shop\n16440 my schema\n16441 other\n16442 my",
+    });
+    expect(ran.status, ran.output).toBe(0);
+    // `my` counts too: the list doesn't say where a schema's name ends.
+    expect(ran.calls.find((call) => call.includes("create_in"))).toContain(
+      "[-v] [create_in=16440,16442]",
+    );
+    expect(ran.psqlStdin).toContain("n.oid IN (:create_in)");
+    const none = run(loginsLoad({ host: "db", file, setup: true }), {
+      PG_RESTORE_PRINTS: [...TOC, ...own.slice(1)].join("\n"),
+      PSQL_PRINTS: "2200 public",
+    });
+    expect(none.calls.find((call) => call.includes("create_in"))).toContain("[-v] [create_in=0]");
   });
 
   it("gives back the rights on the database itself, while nobody can connect", () => {
@@ -458,6 +496,7 @@ describe.skipIf(!shWorks())("the load of a dump", () => {
       "--",
       "-- Name: DATABASE app; Type: ACL; Schema: -; Owner: it's",
       "--",
+      "SET client_encoding = 'UTF8';",
       "CREATE DATABASE app WITH TEMPLATE = template0;",
       "ALTER ROLE app_runtime IN DATABASE app SET application_name TO 'x''",
       "GRANT ALL ON DATABASE app TO PUBLIC;",
@@ -466,6 +505,8 @@ describe.skipIf(!shWorks())("the load of a dump", () => {
       "GRANT TEMPORARY ON DATABASE app TO app_runtime;",
       "GRANT CONNECT ON DATABASE app TO app_runtime WITH GRANT OPTION;",
       'GRANT CONNECT ON DATABASE app TO "a reader";',
+      'GRANT CONNECT ON DATABASE app TO "a',
+      'GRANT ALL ON DATABASE app TO PUBLIC;";',
     ];
     const ran = run(loginsLoad({ host: "db", file, setup: true }), {
       ...DUMP,
@@ -480,13 +521,33 @@ describe.skipIf(!shWorks())("the load of a dump", () => {
       "REVOKE ALL ON DATABASE app FROM PUBLIC, app_runtime;",
       "GRANT CONNECT, TEMPORARY ON DATABASE app TO PUBLIC;",
       "COMMIT;",
-      ...text.slice(7),
+      "SET client_encoding = 'UTF8';",
+      ...text.slice(8, 11),
+      "SET client_encoding = 'UTF8';",
+      ...text.slice(11),
+      "BEGIN;",
+      "SET LOCAL search_path = pg_catalog;",
+      "SET LOCAL client_min_messages = warning;",
+      "GRANT app_runtime TO app_owner;",
+      "COMMIT;",
+      "SET client_encoding = 'UTF8';",
+      "SET ROLE app_runtime;",
+      ...text.slice(5, 8),
+      "BEGIN;",
+      "SET LOCAL search_path = pg_catalog;",
+      "REVOKE app_runtime FROM app_owner;",
+      "ALTER ROLE app_owner NOINHERIT;",
+      "COMMIT;",
       "BEGIN;",
       "SET LOCAL search_path = pg_catalog;",
       "REVOKE TEMPORARY ON DATABASE app FROM PUBLIC;",
       "ALTER DATABASE app CONNECTION LIMIT :limit;",
       "COMMIT;",
     ]);
+    // Only the other logins' rights go on after one that fails.
+    const connects = ran.calls.slice(-6, -4);
+    expect(connects[0]).toMatch(/\[ON_ERROR_STOP=1\] \[-1\]/);
+    expect(connects[1]).not.toMatch(/ON_ERROR_STOP|\[-1\]/);
     expect(ran.calls.at(-1)).toContain("[limit=-1]");
   });
 
@@ -499,7 +560,11 @@ describe.skipIf(!shWorks())("the load of a dump", () => {
       "';",
     ].join("\n");
     const zone = "ALTER DATABASE app SET \"TimeZone\" TO 'Europe/Belgrade';";
+    // How the dump writes text: psql reads a backslash and a letter as the dump's server wrote them.
+    const session = ["SET client_encoding = 'LATIN1';", "SET standard_conforming_strings = off;"];
     const text = [
+      ...session,
+      "SELECT pg_catalog.set_config('search_path', '', false);",
       "CREATE DATABASE app WITH TEMPLATE = template0;",
       "GRANT TEMPORARY ON DATABASE app TO app_runtime;",
       "ALTER DATABASE app CONNECTION LIMIT = 40;",
@@ -520,8 +585,11 @@ describe.skipIf(!shWorks())("the load of a dump", () => {
     ).toEqual([
       "GRANT app_runtime TO app_owner;",
       "COMMIT;",
+      ...session,
       zone,
+      ...session,
       tenant,
+      ...session,
       "SET ROLE app_runtime;",
       ...odd.split("\n"),
       "BEGIN;",

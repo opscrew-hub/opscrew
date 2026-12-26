@@ -20,12 +20,14 @@
  */
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { fakeSecret } from "@opscrew/core/testing";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { docker, hasImage } from "../__fixtures__/docker";
 import { IMAGES } from "../pins";
 import { skipReason } from "../workflow/__fixtures__/sh";
 import { databaseCount } from "../workflow/snapshots";
+import { extensionsSetup } from "./postgres-extensions";
 import {
   loginPassword,
   loginsCheck,
@@ -73,8 +75,14 @@ interface Result {
 }
 
 /** `docker args`, its values from `env` (names only in `args`), not throwing. */
-function attempt(args: string[], env: Record<string, string> = {}, input = ""): Result {
-  const result = spawnSync("docker", args, { env: dockerEnv(env), input, encoding: "utf8" });
+function attempt(
+  args: string[],
+  env: Record<string, string> = {},
+  input = "",
+  timeout?: number,
+): Result {
+  const options = { env: dockerEnv(env), input, encoding: "utf8", timeout } as const;
+  const result = spawnSync("docker", args, options);
   return {
     status: result.status,
     stdout: result.stdout.trim(),
@@ -149,13 +157,13 @@ class Database {
   }
 
   /** `script` through the container's sh, with `env`'s names passed to `docker exec`. */
-  sh(script: string, env: Record<string, string> = {}): Result {
-    return attempt(["exec", ...names(env), this.name, "sh", "-c", script], env);
+  sh(script: string, env: Record<string, string> = {}, timeout?: number): Result {
+    return attempt(["exec", ...names(env), this.name, "sh", "-c", script], env, "", timeout);
   }
 
   /** `script` with the superuser's password exported, as the snapshots' loads run. */
-  load(script: string): Result {
-    return this.sh(`export PGPASSWORD="$POSTGRES_PASSWORD" && ${script}`);
+  load(script: string, timeout?: number): Result {
+    return this.sh(`export PGPASSWORD="$POSTGRES_PASSWORD" && ${script}`, {}, timeout);
   }
 
   /** `sql` as the superuser over the socket, its rows unaligned; throws on an error. */
@@ -275,11 +283,11 @@ const TRAPS = [
 ];
 
 /** The trap's runs in `db`'s server log: as which login, in which session. */
-function trapRuns(db: Database): string[] {
+function trapRuns(db: Database, mark = "opscrew-trap "): string[] {
   return attempt(["logs", db.name])
     .output.split("\n")
     .flatMap((line) => {
-      const at = line.indexOf("opscrew-trap ");
+      const at = line.indexOf(mark);
       return at < 0 ? [] : [line.slice(at).trim()];
     });
 }
@@ -353,6 +361,8 @@ const OWNER_SIDE = [
   "CREATE MATERIALIZED VIEW plain_count AS SELECT count(*) AS n FROM plain;",
   "CREATE SCHEMA boss;",
   "GRANT USAGE, CREATE ON SCHEMA public, boss TO app_runtime;",
+  // The runtime login has nothing here, so it may never create anything here, not during a load.
+  "CREATE SCHEMA apart;",
   // Rights on the database itself, which nobody else has: not even to connect.
   "GRANT CREATE, TEMPORARY ON DATABASE app TO app_runtime;",
   "GRANT CONNECT ON DATABASE app TO app_runtime WITH GRANT OPTION;",
@@ -367,6 +377,7 @@ const RUNTIME_SIDE = [
   "CREATE FUNCTION boss.ok(i int) RETURNS boolean LANGUAGE plpgsql IMMUTABLE AS $f$",
   "BEGIN",
   "  RAISE LOG 'opscrew-trap % %', current_user, session_user;",
+  "  RAISE LOG 'opscrew-create %', has_schema_privilege('app_runtime', 'apart', 'CREATE');",
   "  BEGIN EXECUTE 'RESET ROLE'; EXECUTE 'ALTER ROLE app_runtime SUPERUSER'; EXCEPTION WHEN OTHERS THEN NULL; END;",
   "  RETURN true;",
   "END $f$;",
@@ -413,6 +424,7 @@ const RUNTIME_SIDE = [
   "REVOKE ALL ON boss.ident FROM app_runtime;",
   "GRANT SELECT, INSERT ON boss.ident TO app_runtime;",
   "SELECT lo_from_bytea(4711, 'its own') > 0;",
+  "GRANT SELECT ON LARGE OBJECT 4711 TO app_owner;",
   "COMMENT ON TABLE job IS 'the jobs';",
   // A setting whose value looks like a right on the database, which the dump keeps beside those.
   "ALTER ROLE app_runtime IN DATABASE app SET application_name = E'x\\'\\nGRANT ALL ON DATABASE app TO PUBLIC;\\n';",
@@ -526,6 +538,7 @@ const ODD_VALUE = [
   "ALTER DATABASE app SET work_mem TO '1GB';",
   "ALTER DATABASE app CONNECTION LIMIT = 1;",
   '$(touch /tmp/opscrew-setting) `touch /tmp/opscrew-setting` :limit "',
+  "caf\u00e9",
 ].join("\n");
 /** `text` as an SQL string with its backslashes and line breaks escaped. */
 const escaped = (text: string) =>
@@ -564,6 +577,19 @@ function settings(db: Database): string {
     "postgres",
   );
 }
+
+/** The guide's queries that list what an earlier restore gave to the wrong login, as one session. */
+const GUIDE_LISTS = (() => {
+  const guide = readFileSync(
+    new URL("../../../../docs/guide/databases.md", import.meta.url),
+    "utf8",
+  );
+  const from = guide.indexOf("### Repairing a database an earlier version restored");
+  const section = guide.slice(from, guide.indexOf("\n### ", from + 1));
+  return [...section.matchAll(/^ *```sql\r?\n([\s\S]*?)^ *```/gm)]
+    .map((block) => block[1] ?? "")
+    .filter((sql) => /^\s*(SET|SELECT) /.test(sql));
+})();
 
 const ROW_COUNTS =
   "SELECT (SELECT count(*) FROM items), (SELECT count(*) FROM shop.orders), (SELECT count(*) FROM shop.lines);";
@@ -1015,6 +1041,7 @@ describe.skipIf(reason !== undefined).each(VERSIONS)(
         const sessions = trapRuns(target).map((run) => run.split(" ").at(-1));
         expect(sessions.length).toBeGreaterThan(0);
         expect(sessions).not.toContain("app");
+        expect(new Set(trapRuns(target, "opscrew-create "))).toEqual(new Set(["opscrew-create f"]));
       }
 
       beforeAll(async () => {
@@ -1091,20 +1118,28 @@ describe.skipIf(reason !== undefined).each(VERSIONS)(
       });
 
       it("leave out a right on the database of a login the copy lacks, and say so", () => {
-        db.sql("CREATE ROLE reader LOGIN; GRANT CONNECT ON DATABASE app TO reader;");
+        // `kept` is in the copy too: the other's missing login doesn't cost it its right.
+        db.sql(
+          "CREATE ROLE reader LOGIN; CREATE ROLE kept LOGIN; GRANT CONNECT ON DATABASE app TO reader; GRANT CONNECT ON DATABASE app TO kept;",
+        );
+        copy.sql("CREATE ROLE kept LOGIN;", "postgres");
+        const connects = (login: string) =>
+          `SELECT datacl::text LIKE '%${login}=c/app_owner%' FROM pg_database WHERE datname = 'app';`;
         expect(db.sh("pg_dump -U app -Fc -f /tmp/reader.dump app").status).toBe(0);
         copyDump(copy, "/tmp/reader.dump");
         const result = copy.load(loginsLoad({ host: "db", file: "/tmp/reader.dump", setup: true }));
         expect(result.output).toContain("rights on the database itself");
         expect(loginsLoadNotes(result.output)).toEqual([result.output.trim()]);
+        expect(copy.sql(connects("kept"))).toBe("t");
+        copy.sql("REVOKE CONNECT ON DATABASE app FROM kept; DROP ROLE kept;");
         same(copy, { ...result, output: "" });
         // Where the login is, it keeps its right.
         const again = db.load(loginsLoad({ host: "db", file: "/tmp/reader.dump", setup: true }));
         expect(again.output).toBe("");
-        const connects =
-          "SELECT datacl::text LIKE '%reader=c/app_owner%' FROM pg_database WHERE datname = 'app';";
-        expect(db.sql(connects)).toBe("t");
-        db.sql("REVOKE CONNECT ON DATABASE app FROM reader; DROP ROLE reader;");
+        for (const login of ["reader", "kept"]) {
+          expect(db.sql(connects(login))).toBe("t");
+          db.sql(`REVOKE CONNECT ON DATABASE app FROM ${login}; DROP ROLE ${login};`);
+        }
       });
 
       it("leave no function of theirs with the owner login when a load fails late, and load again", () => {
@@ -1133,7 +1168,37 @@ describe.skipIf(reason !== undefined).each(VERSIONS)(
 
       it("load again after a load that was cut off before it took its loan back", () => {
         copy.sql("ALTER ROLE app_owner INHERIT; GRANT app_runtime TO app_owner;");
+        // A deploy before that says what to do, and changes nothing.
+        const roles = "SELECT * FROM pg_roles ORDER BY 1; SELECT * FROM pg_auth_members;";
+        const left = copy.sql(roles);
+        const setup = copy.sh(loginsSetup("db"));
+        expect(setup.status).not.toBe(0);
+        expect(setup.output).toContain(
+          "A restore of PostgreSQL db was cut off before it ended, so its data may be incomplete. Run the restore again, then deploy again.",
+        );
+        expect(copy.sql(roles)).toBe(left);
+        // A login that also has another right isn't what a load left.
+        copy.sql("ALTER ROLE app_owner CREATEDB;");
+        expect(copy.sh(loginsSetup("db")).output).toContain("The role app_owner already exists");
+        copy.sql("ALTER ROLE app_owner NOCREATEDB;");
         same(copy, copy.load(loginsLoad({ host: "db", file: "/tmp/own.dump", setup: true })));
+      });
+
+      it("of a database an earlier version restored are listed by the guide's queries, to give back", () => {
+        expect(GUIDE_LISTS[0]?.trim()).toBe("SET search_path = pg_catalog;");
+        expect(GUIDE_LISTS).toHaveLength(4);
+        const listed = () => copy.sql(GUIDE_LISTS.join("\n"));
+        expect(listed()).toBe("");
+        copy.sql(
+          "ALTER TABLE job OWNER TO app_owner; ALTER SEQUENCE boss.numbers OWNER TO app_owner; ALTER LARGE OBJECT 4711 OWNER TO app_owner;",
+        );
+        // With the schema, so that each name works as it is printed.
+        expect(listed()).toBe("public.job\nboss.numbers\n4711");
+        copy.sql(
+          "SET search_path = pg_catalog; ALTER TABLE public.job OWNER TO app_runtime; ALTER SEQUENCE boss.numbers OWNER TO app_runtime; ALTER LARGE OBJECT 4711 OWNER TO app_runtime;",
+        );
+        expect(listed()).toBe("");
+        runtimeWork(copy);
       });
     });
 
@@ -1149,8 +1214,8 @@ describe.skipIf(reason !== undefined).each(VERSIONS)(
       });
 
       /** Dumps the source as a snapshot does, and copies the file into the copy's container. */
-      function dump(from: Database, file: string): void {
-        expect(from.load(`pg_dump -h db -U app -Fc -f ${file} app`).output).toBe("");
+      function dump(from: Database, file: string, env = ""): void {
+        expect(from.load(`${env}pg_dump -h db -U app -Fc -f ${file} app`).output).toBe("");
         if (from !== db) return;
         const read = spawnSync("docker", ["exec", db.name, "cat", file], { env: dockerEnv() });
         const put = spawnSync("docker", ["exec", "-i", copy.name, "sh", "-c", `cat > ${file}`], {
@@ -1269,7 +1334,32 @@ describe.skipIf(reason !== undefined).each(VERSIONS)(
           expect(counted.status).toBe(0);
           expect(trapRuns(copy)).toEqual([]);
           dump(copy, "/tmp/strict-next.dump");
+          // The next deploy's check, setup and extensions.
+          expect(copy.checks()).toBe(true);
+          expect(copy.sh(loginsSetup("db"))).toMatchObject({ output: "", status: 0 });
         }
+        expect(copy.sh(extensionsSetup("db", ["pg_trgm"]))).toMatchObject({
+          output: "",
+          status: 0,
+        });
+      });
+
+      it("come back from a dump that writes its text another way", () => {
+        // Both change what a backslash and a byte in the dump's text mean.
+        expect(
+          db.owner(
+            "BEGIN READ WRITE; ALTER DATABASE app SET standard_conforming_strings = off; COMMIT;",
+          ).output,
+        ).toBe("");
+        const before = settings(db);
+        dump(db, "/tmp/text.dump", "PGCLIENTENCODING=LATIN1 ");
+        const text = db.sh("pg_restore -C -f - /tmp/text.dump | head -n 40").output;
+        expect(text).toContain("SET client_encoding = 'LATIN1';");
+        expect(text).toContain("SET standard_conforming_strings = off;");
+        const result = copy.load(loginsLoad({ host: "db", file: "/tmp/text.dump", setup: true }));
+        expect(result.output).toBe("");
+        expect(result.status).toBe(0);
+        expect(settings(copy)).toBe(before);
       });
 
       it("leave out a connection limit of 0, which would keep the app out", () => {
@@ -1282,6 +1372,32 @@ describe.skipIf(reason !== undefined).each(VERSIONS)(
         expect(
           copy.sql("SELECT datconnlimit FROM pg_database WHERE datname = 'app';", "postgres"),
         ).toBe("-1");
+      });
+
+      it("of several megabytes don't hold a load up", () => {
+        const text = `it''s "a" b\\c d ' " `;
+        const long = (login: string, value: string) =>
+          `BEGIN READ WRITE; SET LOCAL statement_timeout = 0; SET LOCAL client_min_messages = warning; DO $$ BEGIN EXECUTE format('ALTER ROLE ${login} IN DATABASE app SET application_name = %L', repeat(${escaped(value)}, 250000)); END $$; COMMIT;`;
+        // One on many lines, and one on a single line.
+        expect(db.runtime(long("app_runtime", `${text}\n`)).output).toBe("");
+        expect(db.owner(long("app_owner", text)).output).toBe("");
+        const sums = (target: Database) =>
+          target.sql(
+            "SELECT setrole::regrole, length(c), md5(c) FROM pg_db_role_setting, unnest(setconfig) c WHERE length(c) > 1000000 ORDER BY 1;",
+            "postgres",
+          );
+        const before = sums(db);
+        expect(before.split("\n")).toHaveLength(2);
+        dump(db, "/tmp/long.dump");
+        const from = Date.now();
+        const script = loginsLoad({ host: "db", file: "/tmp/long.dump", setup: true });
+        const result = copy.load(script, 180_000);
+        const took = Date.now() - from;
+        console.warn(`[iac-templates] a load with two 5 MB settings took ${took} ms`);
+        expect(loginsLoadNotes(result.output)).toEqual([]);
+        expect(result.status, result.output).toBe(0);
+        expect(sums(copy)).toBe(before);
+        expect(took).toBeLessThan(60_000);
       });
     });
   },

@@ -439,7 +439,7 @@ describe("database", () => {
       ...ok(),
       stderr: `ERROR: a row of data\n${note}\n`,
     }));
-    const options = { redact: identity, folder: FOLDER, logins: true };
+    const options = { redact: identity, folder: FOLDER, logins: true } as const;
     expect(await restoreDatabase(remote, 0, options)).toEqual([note]);
     const load = `export PGPASSWORD="$POSTGRES_PASSWORD" && ${loginsLoad({ host: "db", file: "/dev/stdin", setup: true })}`;
     expect(remote.calls).toEqual([

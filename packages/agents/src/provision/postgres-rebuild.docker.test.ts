@@ -20,6 +20,7 @@ import { fakeSecret } from "@opscrew/core/testing";
 import {
   appDir,
   IMAGES,
+  loginsLoadNotes,
   loginsSetup,
   OWNER_PASSWORD_ENV,
   RUNTIME_PASSWORD_ENV,
@@ -507,7 +508,11 @@ describe.skipIf(reason !== undefined)("the rebuild's look on Docker (T4508)", ()
         },
       };
       const before = sql(ROWS);
-      const checksum = await prepareRebuild(mapped, input, hash);
+      // The rebuilds leave it out, since it would keep the app out, and say so.
+      sql("ALTER DATABASE app CONNECTION LIMIT 0;");
+      const leftOut: string[] = [];
+      const checksum = await prepareRebuild(mapped, input, hash, (note) => leftOut.push(note));
+      expect(leftOut).toEqual([expect.stringContaining("the connection limit of 0")]);
       expect(checksum).toMatch(/^[0-9a-f]{64}$/);
       expect(await preparedArchive(mapped, input, hash)).toBe(checksum);
       await expect(preparedArchive(mapped, input, "1".repeat(64))).rejects.toThrow();
@@ -531,6 +536,7 @@ describe.skipIf(reason !== undefined)("the rebuild's look on Docker (T4508)", ()
         timeoutMs: HOOK_MS,
       });
       expect(copy.stdout).toMatch(new RegExp(`verified ${cutoverHash} [0-9a-f]{64} [0-9a-f]{64}`));
+      expect(loginsLoadNotes(copy.stderr)).toEqual(leftOut);
       expect(
         docker(["inspect", "-f", "{{.State.Running}} {{.HostConfig.NetworkMode}}", finalName]),
       ).toBe("false none");
