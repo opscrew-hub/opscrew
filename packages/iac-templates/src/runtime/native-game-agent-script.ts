@@ -1,6 +1,8 @@
 import {
   type DeployPlan,
   GAME_CONFIG_LIMITS,
+  GAME_RCON_DIALECTS,
+  type GameRconDialect,
   type GameServerAction,
   gameNeedsSteamLogin,
   gameServerAgentOf,
@@ -20,9 +22,11 @@ import { renderNativeGameData } from "./native-game-data";
 import {
   KEEP_FILE,
   LINUXGSM_RCON_AGENT,
+  LINUXGSM_RCON_DIALECT,
   linuxGsmRconConsole,
   linuxGsmRconHeader,
   linuxGsmRconSync,
+  RCON_ADDRESS_LOOKUP,
   RCON_REFUSAL,
 } from "./native-game-rcon";
 import {
@@ -267,8 +271,10 @@ function validateControlBounds(b) {
   requireSafe(b.controls === undefined || Array.isArray(b.controls));
   const { rcon } = b;
   if (rcon === undefined) return;
+  const configFile = rconConfigFile(rcon.dialect);
   requireSafe(rcon !== null && typeof rcon === "object" && Object.hasOwn(GAME_CONTROLS.dialects, rcon.dialect) &&
-    GAME_CONTROLS.dialects[rcon.dialect].protocol === rcon.protocol && rcon.configFile === rconConfigFile(rcon.dialect) &&
+    GAME_CONTROLS.dialects[rcon.dialect].protocol === rcon.protocol &&
+    typeof configFile === "string" && rcon.configFile === configFile &&
     Number.isInteger(rcon.port) && rcon.port >= 1 && rcon.port <= 65535 &&
     (rcon.permission === "monitor" || rcon.permission === "admin"));
 }
@@ -280,9 +286,14 @@ function validateControlBounds(b) {
  * own actions and RCON. `console-command` stays on the game's tmux; no command goes from one to the
  * other.
  */
-const CONTROLS_AGENT = (linuxGsmRcon: boolean, start: boolean, rconScript?: string): string =>
+const CONTROLS_AGENT = (
+  linuxGsmRcon: boolean,
+  start: boolean,
+  rconScript?: string,
+  hasDialect = false,
+): string =>
   linuxGsmRcon
-    ? `${RECORD_LAST}${LINUXGSM_RCON_AGENT}${readGameStart(start)}${linuxGsmRconSync(serviceWait(start), start ? START_SCRIPT_WAIT : "")}${rconScript === undefined ? "" : linuxGsmRconConsole(rconScript)}${NO_DIALECT}${CONTROL_CORE}`
+    ? `${RECORD_LAST}${LINUXGSM_RCON_AGENT}${readGameStart(start)}${linuxGsmRconSync(serviceWait(start), start ? START_SCRIPT_WAIT : "")}${rconScript === undefined ? (hasDialect ? RCON_ADDRESS_LOOKUP : "") : linuxGsmRconConsole(rconScript)}${hasDialect ? LINUXGSM_RCON_DIALECT : NO_DIALECT}${CONTROL_CORE}`
     : `${RECORD_LAST}${ARMA_RCON_STATE}${readGameStart(start)}${ARMA_RCON_AGENT}${CONTROL_CORE}`;
 
 /** The moderation handlers come only with a dialect. */
@@ -613,7 +624,18 @@ export function renderNativeGameAgentScript(plan?: DeployPlan): string {
   // whose console needs only a token has nothing to take back without RCON.
   const rconGame = controls ? linuxGsmRconGame(native?.serverScript) : undefined;
   const rconConsole = rconGame !== undefined && agent?.console === "rcon";
+  const hasDialect = rconGame !== undefined && agent?.rcon?.dialect !== undefined;
   const linuxGsmRcon = rconConsole || (rconGame !== undefined && rconGame.writes.length > 0);
+  const configDialect =
+    controls && !linuxGsmRcon && native?.serverScript !== undefined
+      ? Object.entries(GAME_RCON_DIALECTS).find(([, spec]) => {
+          const dialect: GameRconDialect = spec;
+          return (
+            dialect.configFile !== undefined &&
+            dialect.nativeServerScripts?.includes(native.serverScript) === true
+          );
+        })?.[0]
+      : undefined;
   const rconSecret =
     rconConsole && rconGame.token === true ? GAME_CONSOLE_TOKEN_FORM : "[A-Za-z0-9]{24,128}";
   const held = plan !== undefined && hasRemoteServices(plan);
@@ -635,7 +657,7 @@ const MAX_BYTES = 65536;
 const SYSTEMCTL = "/usr/bin/systemctl";
 const SUDO = "/usr/bin/sudo";
 const noLinks = fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK;
-${typed ? typedHeader() : ""}${controls ? controlsHeader(typed, linuxGsmRcon) : ""}${query ? queryHeader() : ""}${renderNativeGameData(typed, controls, linuxGsmRcon)}
+${typed ? typedHeader() : ""}${controls ? controlsHeader(typed, linuxGsmRcon) : ""}${query ? queryHeader() : ""}${renderNativeGameData(typed, controls, linuxGsmRcon, configDialect)}
 
 function read(file, credentials) {
   const fd = fs.openSync(file, fs.constants.O_RDONLY | noLinks);
@@ -668,10 +690,10 @@ function audit(file, entry) {
 }
 
 ${held ? `${HOLD_READER.slice(1)}\n` : ""}// No shell, inherited credentials, helper arguments from the request, or stderr in replies.
-function execute(file, args, timeout, input = "") {
+function execute(file, args, timeout, input = ""${hasDialect ? ", maxBuffer = MAX_BYTES" : ""}) {
   return new Promise((resolve) => {
     const child = execFile(file, args, {
-      timeout, maxBuffer: MAX_BYTES, encoding: "utf8",
+      timeout, maxBuffer: ${hasDialect ? "maxBuffer" : "MAX_BYTES"}, encoding: "utf8",
       env: { PATH: "/usr/sbin:/usr/bin:/sbin:/bin", LANG: "C", SYSTEMD_PAGER: "cat" },
     }, (error, stdout) => resolve({ code: error ? error.code : 0, stdout }));
     child.stdin.on("error", () => {});
@@ -811,9 +833,9 @@ function createAgent({ env, read, execute, audit, WebSocket, now = Date.now, rea
     return { url: url.href, token: match[2]${controls ? ", rconPassword: match[3]" : ""} };
   }
   const record = (entry) => audit(env.OPSCREW_GAME_AUDIT_LOG, redact(entry, current?.token));
-  const dataHelper = (input, timeout) => {
+  const dataHelper = (input, timeout${hasDialect ? ", maxBuffer" : ""}) => {
     const helper = "/usr/local/libexec/opscrew-linuxgsm-data-" + app;
-    return execute(SUDO, ["-n", "-u", user, helper], timeout, JSON.stringify(input) + "\n");
+    return execute(SUDO, ["-n", "-u", user, helper], timeout, JSON.stringify(input) + "\n"${hasDialect ? ", maxBuffer" : ""});
   };
   // The update helper takes no input, so a game-update's backup is pinned through the data helper,
   // which is installed only for config-edit or world-backup.
@@ -822,7 +844,7 @@ function createAgent({ env, read, execute, audit, WebSocket, now = Date.now, rea
   let mutating = false;
   let windowStart = now();
   let count = 0;
-${start ? START_SCRIPT_AGENT : ""}${typed ? typedAgent(start) : ""}${controls && !typed ? GAME_RUNNING : ""}${controls ? CONTROLS_AGENT(linuxGsmRcon, start, rconConsole ? native?.serverScript : undefined) : ""}  async function dispatch(request, token) {
+${start ? START_SCRIPT_AGENT : ""}${typed ? typedAgent(start) : ""}${controls && !typed ? GAME_RUNNING : ""}${controls ? CONTROLS_AGENT(linuxGsmRcon, start, rconConsole ? native?.serverScript : undefined, hasDialect) : ""}  async function dispatch(request, token) {
     const { requestId, action } = request;
 ${controls ? '    // A control is no action: the controls in the bounds are its grant (spec FR-9143).\n    if (action === "control") return handleControl(request);\n' : ""}    const allowed = bounds.allowedActions.includes(action);
     const entry = { requestId, action: ACTIONS.has(action) ? action : "unknown" };

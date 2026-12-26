@@ -246,10 +246,11 @@ describe("the game controls fragment", () => {
     expect(GAME_CONTROLS_SCRIPT).not.toMatch(/zod/i);
   });
 
-  // Half of it is feature 089's JSON adapter, for the native sync of Arma Reforger's config. The
-  // native agent embeds this fragment beside the config and query ones, in at most 512 KiB.
-  it("stays under 96 KiB", () => {
-    expect(Buffer.byteLength(GAME_CONTROLS_SCRIPT, "utf8")).toBeLessThan(96 * 1024);
+  // Includes feature 089's JSON adapter (for Arma Reforger's native config sync) and the built-in
+  // moderation dialects. The native agent embeds this fragment beside the config, RCON and query
+  // ones, within the host step's 768 KiB limit (inside the update helper's 1 MiB runtime folder).
+  it("stays under 160 KiB", () => {
+    expect(Buffer.byteLength(GAME_CONTROLS_SCRIPT, "utf8")).toBeLessThan(160 * 1024);
   });
 
   it("holds no secret-shaped literal", () => {

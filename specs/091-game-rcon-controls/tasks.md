@@ -553,7 +553,7 @@ reuse them.
 
 ## Wave 6: more dialects (#634)
 
-- [ ] T9119 Each dialect sets its ids, its scripts and its transport
+- [x] T9119 Each dialect sets its ids, its scripts and its transport
   - **Owns:** `packages/plan-schema/src/game-server.ts` and its schema; `packages/server-agent/src/game-controls/**`
     and `src/game-rcon/dialects/**`; `packages/iac-templates/src/runtime/native-game-*.ts`, `game-agent*.ts`;
     `packages/secops/src/policies/game-server.ts`; the approval note and design's summary in `packages/agents`.
@@ -569,7 +569,7 @@ reuse them.
       `console: rcon`, nor a parent of one; the plan and SecOps refuse it.
   - **Verify:** `pnpm check`.
   - **Effort:** high.
-- [ ] T9122 Minecraft Java
+- [x] T9122 Minecraft Java
   - **Owns:** T9119's files; the guide.
   - **Depends:** T9119.
   - **Accept:**
@@ -583,7 +583,7 @@ reuse them.
     - a container test against a real server started with no player: an empty roster, a kick of someone gone.
   - **Verify:** `pnpm check`, and `docker-tests.yml` for the container test.
   - **Effort:** high.
-- [ ] T9121 Quake III, RTCW, Enemy Territory, Quake 2, QuakeWorld, CoD4x, and Rust's roster
+- [x] T9121 Quake III, RTCW, Enemy Territory, Quake 2, QuakeWorld, CoD4x, and Rust's roster
   - **Owns:** T9119's files; the guide.
   - **Depends:** T9119.
   - **Accept:**

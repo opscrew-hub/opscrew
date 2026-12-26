@@ -107,8 +107,17 @@ const DIALECTS: Readonly<Record<DatagramProtocol, Dialect>> = {
     answer: "n",
     // The same words answer a wrong password and more commands in a second than the game takes.
     refusals: [[/^Bad rcon_password\./, REFUSED_OR_LIMITED]],
-    // Letters come in two colours, the second one with the eighth bit set.
-    decode: (bytes) => Buffer.from(bytes.map((byte) => byte & 0x7f)).toString("latin1"),
+    // Letters come in two colours, the second one with the eighth bit set. Map high-bit control
+    // bytes (0x80-0x9f, 0xff) to U+FFFD rather than clearing their 8th bit so 0x8a cannot become
+    // a newline and forge a status row; MVDSV yellow userids (0x12-0x1b) are low bytes and stay.
+    decode: (bytes) => {
+      let out = "";
+      for (const byte of bytes) {
+        if ((byte >= 0x80 && byte <= 0x9f) || byte === 0xff) out += "\uFFFD";
+        else out += String.fromCharCode(byte & 0x7f);
+      }
+      return out;
+    },
   },
   darkplaces: {
     challenge: { ask: "getchallenge", answer: /^challenge ([!-~]{11,64})(?:\0|$)/ },
