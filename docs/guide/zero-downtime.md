@@ -139,18 +139,38 @@ an app with `app.single: true` goes in this order:
 4. Once it answers its health check, the workers and scheduled jobs start on the new version, and
    must keep running for 30 seconds.
 
-When step 3 or 4 fails, or the run is cancelled, the old version's web process comes back first, then
-the workers and scheduled jobs that ran before. At Azure and Google Cloud, a run that is cancelled
-from step 2 on goes on to its end on the server instead. `opscrew rollback` and `opscrew promote` go
-in the same order.
+When step 3 or 4 fails, or the run is cancelled, what happens depends on where the deploy runs. In
+each case only the workers and scheduled jobs that ran before start again:
+
+- **GitHub, Forgejo, Gitea, previews and this computer:** the run's rollback step brings the old
+  version's web process back first, then its workers and scheduled jobs.
+- **GitLab, Bitbucket and Azure Pipelines:** these pipelines have no rollback step, so the old
+  version doesn't come back by itself. When the new web process fails its health check, it is
+  removed and **the app is down**. When the job is cancelled, or a worker fails its check, the new
+  web process stays. Either way the workers and scheduled jobs start on the new version, and the
+  job's log says what runs and what is down. Fix the cause and push again, or start the rollback
+  pipeline with the digest of the image tagged `opscrew-<env>`, the last one that deployed.
+- **The app's own server at Azure or Google Cloud:** the program that deploys there brings the old
+  version back itself, the web process first, and the job says so when a part of it doesn't start. A
+  run that is cancelled from step 2 on goes on to its end on the server.
+
+`opscrew rollback` and `opscrew promote` go in the same order.
 
 - **The release command runs beside the old version.** Its web process serves until step 3, so a
   migration there must fit the old version anyway, and stopping only the jobs would not change that.
   It would also leave you without jobs for as long as the command runs. Leave a change that nothing
   may see half done to the new version's own start.
 - **When the server restarts, or can't be reached, between steps 2 and 4,** the workers and scheduled
-  jobs can stay stopped: Docker doesn't start again what was stopped on purpose. The run's rollback
-  step starts them when it reaches the server. If it can't, run the deploy again: it starts them.
+  jobs can stay stopped: Docker doesn't start again what was stopped on purpose. Where the run has a
+  rollback step, that starts them when it reaches the server. Otherwise run the deploy again: it
+  starts them.
+- **`opscrew restore` starts the web process and the jobs together,** on the version that ran. With
+  a snapshot from an older version of the app, the web process upgrades the restored files and
+  tables while the jobs already use them. Before such a restore, stop each worker and the scheduled
+  jobs with `opscrew stop --service <name>` (`cron` for the scheduled jobs): the restore starts only
+  those that ran. Start them with `opscrew start --service <name>` once the app has upgraded itself.
+  A worker in `scaling.workerAutoscale` can't be stopped alone, since the autoscaler would start it
+  again: take it out of there and run `opscrew provision` first.
 - **In a Portainer (standalone Docker),** Docker Compose stops the old web process, workers and jobs
   before it starts anything new, the release command included. The new workers and jobs then start
   together with the new web process and don't wait for its health check. If a job must not run while

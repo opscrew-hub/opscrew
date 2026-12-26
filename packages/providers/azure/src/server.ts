@@ -166,14 +166,15 @@ const STOP_PROCESSES = `
 
     def stop_processes():
         """Whatever runs beside the app and Caddy, also what the plan no longer has: each gets its
-        usual time to finish."""
+        usual time to finish. False when Docker refused."""
         form = '{{.ID}} {{.Label "com.docker.compose.service"}}'
         listed = ["docker", "ps", "--filter", "label=com.docker.compose.project=opscrew", "--format", form]
-        said = subprocess.run(listed, text=True, stdout=subprocess.PIPE).stdout
-        found = [one.split() for one in said.splitlines()]
+        said = subprocess.run(listed, text=True, stdout=subprocess.PIPE)
+        if said.returncode != 0:
+            return False
+        found = [one.split() for one in said.stdout.splitlines()]
         beside_it = [one[0] for one in found if one[1:] not in (["app"], ["caddy"])]
-        if beside_it:
-            docker("stop", *beside_it)`;
+        return not beside_it or docker("stop", *beside_it)`;
 
 const deployProgram = (
   port: number,
@@ -347,7 +348,7 @@ with tempfile.TemporaryDirectory(dir="/run") as config:
     def start(names, values):
         """Starts what the Compose file says, whose variables have these names, in this order."""
         for index, name in enumerate(names, 1):
-            env[f"OPSCREW_SECRET_{index}"] = values.get(name, "")${stopsFirst ? "\n        stop_processes()" : ""}
+            env[f"OPSCREW_SECRET_{index}"] = values.get(name, "")
         return docker(
             ${
               processes === undefined
@@ -360,12 +361,12 @@ with tempfile.TemporaryDirectory(dir="/run") as config:
         """Starts the version before this one again, and says whether it runs."""
         with open(FAILED, "w") as log:
             subprocess.run(
-                ["docker", "logs", "--tail", "200", ${processes === undefined ? '"opscrew-app-1"' : "container"}], stdout=log, stderr=log
+                ["docker", "logs", "--tail", "200", ${processes === undefined ? '"opscrew-app-1"' : stopsFirst ? 'container or "opscrew-app-1"' : "container"}], stdout=log, stderr=log
             )
         said = (
             "The new version didn't start. "
             + problem
-            + f" What it logged is on the server: in the Azure portal, open the server's Run command, and run \`cat {FAILED}\` with RunShellScript."
+            + ${stopsFirst ? '("" if container is None else ' : ""}f" What it logged is on the server: in the Azure portal, open the server's Run command, and run \`cat {FAILED}\` with RunShellScript."${stopsFirst ? ")" : ""}
         )
         if good is None:
             stop(said + "\\nNo version ran before it, so the app is down until a deploy works.")
@@ -374,11 +375,18 @@ with tempfile.TemporaryDirectory(dir="/run") as config:
         # The vault's values are the newest; what only the version before it had is in its container.
         ${
           stopsFirst
-            ? `runs = start(good["secrets"], {**settings, **values}) and keeps_answering(
+            ? `stop_processes()
+        runs = start(good["secrets"], {**settings, **values}) and keeps_answering(
             good["port"], good["path"]
         )
         # What runs beside it comes after it, and also when it doesn't answer.
-        if beside() and runs:`
+        others = beside()
+        if runs and not others:
+            stop(
+                said
+                + "\\nThe version before it runs again, but Docker couldn't start its workers and scheduled jobs. A new deploy starts them. What the new version changed in the database stays."
+            )
+        if runs:`
             : `if start(good["secrets"], {**settings, **values}) and ${processes === undefined ? "" : "beside() and "}keeps_answering(
             good["port"], good["path"]
         ):`
@@ -394,7 +402,13 @@ with tempfile.TemporaryDirectory(dir="/run") as config:
     good = last_good()
     settings = {} if good is None else container_settings()
     names = [variable for variable, _ in SECRETS]
-    if not start(names, values):
+${
+  stopsFirst
+    ? `    if not stop_processes():
+        give_up("Docker couldn't stop the workers and scheduled jobs that ran before it.", None)
+`
+    : ""
+}    if not start(names, values):
         give_up("Docker couldn't start it.")
     if not keeps_answering(PORT, HEALTH_PATH):
         give_up(

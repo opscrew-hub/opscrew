@@ -173,9 +173,11 @@ describe("@opscrew/provider-azure (Wave 2: T3802, T3803, T3805)", () => {
     const text = (more: object) => renderAzureDeployWorkflow({ ...base, ...more }).content;
     const beside = text({ processes, stopGraceSeconds: 35 });
     expect(beside).toMatch(
-      /def start\(names, values\):[\s\S]+?\n +stop_processes\(\)\n +return docker\(/,
+      /\n +if not stop_processes\(\):\n +give_up\(.+, None\)\n +if not start\(names, values\):/,
     );
-    expect(beside).toMatch(/runs = start\([\s\S]+?\n +if beside\(\) and runs:/);
+    expect(beside).toMatch(
+      /\n +stop_processes\(\)\n +runs = start\([\s\S]+?\n +others = beside\(\)\n +if runs and not others:/,
+    );
     for (const other of [text({ processes }), text({ stopGraceSeconds: 35 })]) {
       expect(other).not.toContain("stop_processes");
     }

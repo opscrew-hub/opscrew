@@ -404,6 +404,7 @@ export function serverSteps(
   const initSteps = initStepsFor(plan);
   const startScript = switchCommands(plan, initSteps, edgeFiles, {
     deployedLine: saysDeployed(plan),
+    noRollbackStep: true,
     gameAgent: ctx.gameAgent,
   }).join("\n");
   const targetDir = appDir(plan);

@@ -137,24 +137,37 @@ def goes(*command):
 
 
 def stop_processes():
-    # Also what the plan no longer has. Each gets its usual time to finish.
+    # Also what the plan no longer has. Each gets its usual time to finish. False: Docker refused.
     form = '{{.ID}} {{.Label "com.docker.compose.service"}}'
-    said = answer("docker", "ps", "--filter", "label=com.docker.compose.project=opscrew", "--format", form) or ""
+    said = answer("docker", "ps", "--filter", "label=com.docker.compose.project=opscrew", "--format", form)
+    if said is None:
+        return False
     found = [one.split() for one in said.splitlines()]
     beside = [one[0] for one in found if one[1:] not in (["app"], ["caddy"])]
-    if beside:
-        goes("docker", "stop", *beside)`;
+    return not beside or goes("docker", "stop", *beside)`;
 
-/** {@link FAILS} for the same app: its workers and cron come back after the app of that version. */
+/**
+ * {@link FAILS} for the same app: its workers and cron come back after the app of that version, and
+ * it says which of the two didn't.
+ */
 const FAILS_WEB_FIRST = FAILS.replace(
   `        run(*compose("app.json", "up", "-d", "--remove-orphans"))
+        again = "The version before it runs again. If the new version changed the database, that stays."
 `,
   `        stop_processes()
-        goes(*compose("app.json", "up", "-d", "app", "caddy"))
+        web = goes(*compose("app.json", "up", "-d", "app", "caddy"))
         before = answer(*compose("app.json", "ps", "-aq", "app"))
-        if before:
-            stays_up(before, port)
-        goes(*compose("app.json", "up", "-d", "--remove-orphans"))
+        web = bool(before) and stays_up(before, port) and web
+        beside = goes(*compose("app.json", "up", "-d", "--remove-orphans"))
+        if web and beside:
+            again = "The version before it runs again."
+        elif web:
+            again = "The version before it runs again, but Docker couldn't start its workers and scheduled jobs. A new deploy starts them."
+        else:
+            again = "The version before it didn't start again or doesn't answer, so the app is down until a deploy works."
+            if not beside:
+                again += " Docker couldn't start its workers and scheduled jobs either."
+        again += " If the new version changed the database, that stays."
 `,
 );
 
@@ -164,7 +177,8 @@ const START_WEB_FIRST = START_WITH_PROCESSES.replace(
 if caddy:
     run(*compose("next.json", "restart", "caddy"))
 `,
-  `stop_processes()
+  `if not stop_processes():
+    fails("Docker couldn't stop the workers and scheduled jobs that ran before, so the new version wasn't started.", None)
 if not goes(*compose("next.json", "up", "-d", "app", "caddy")) or caddy and not goes(*compose("next.json", "restart", "caddy")):
     fails("Docker couldn't start the new version.", None)
 `,

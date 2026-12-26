@@ -65,8 +65,9 @@ def opened(self, asked, data=None, timeout=None):
 urllib.request.OpenerDirector.open = opened
 `;
 
-/** The images are of this test and those of others stay; the rest goes to Docker. */
+/** The images are of this test and those of others stay; the rest goes to Docker, but what DOCKER_FAILS has in it. */
 const DOCKER = (real: string) => `#!/bin/sh
+if [ -n "$DOCKER_FAILS" ]; then case "$*" in *"$DOCKER_FAILS"*) exit 1;; esac; fi
 case "$*" in login*|pull*|"image prune"*|*" pull "*) exit 0;; esac
 exec ${real} "$@"
 `;
@@ -101,7 +102,7 @@ describe.skipIf(!RUN).each(CLOUDS)(
   "the server of an app at $id, $app, with a real Docker (110)",
   ({ id, compute, build, single }) => {
     let dir = "";
-    let deploy: (version: string) => Promise<string>;
+    let deploy: (version: string, fails?: string) => Promise<string>;
     const docker = async (...args: string[]) => {
       const { stdout, stderr } = await run("docker", args);
       return stdout + stderr;
@@ -221,7 +222,7 @@ CMD ["node", "/app.js"]
       }
       await mkdir(path.join(dir, "python"));
       await writeFile(path.join(dir, "python", "sitecustomize.py"), CLOUD(VALUES, metadata));
-      deploy = (version) => {
+      deploy = (version, fails = "") => {
         const [file = "", ...args] = command;
         const { APP_SECRETS = "", HEALTH_PATH = "", ...env } = given;
         const own = id === "gcp" ? [image(version), "acme-1", APP_SECRETS, HEALTH_PATH] : [];
@@ -230,6 +231,7 @@ CMD ["node", "/app.js"]
             ...process.env,
             ...env,
             OPSCREW_IMAGE: image(version),
+            DOCKER_FAILS: fails,
             PATH: `${bin}:${process.env.PATH}`,
             PYTHONPATH: path.join(dir, "python"),
           },
@@ -355,5 +357,33 @@ CMD ["node", "/app.js"]
         expect(await docker("exec", `opscrew-${service}-1`, "printenv", "VERSION")).toBe("two\n");
       }
     }, 400_000);
+
+    it.skipIf(!single)(
+      "starts nothing new when the old worker can't be stopped",
+      async () => {
+        let said = "";
+        const order = await orderDuring(async () => {
+          said = await deploy("one", "stop ");
+        });
+        expect(said).toMatch(/^failed: .*Docker couldn't stop the workers and scheduled jobs/s);
+        expect(order.join("\n")).not.toMatch(/ one$/m);
+        expect(await docker("exec", "opscrew-app-1", "printenv", "VERSION")).toBe("two\n");
+      },
+      400_000,
+    );
+
+    it.skipIf(!single)(
+      "says when the earlier version runs without its worker",
+      async () => {
+        const said = await deploy("one", "--remove-orphans");
+        expect(said).toMatch(
+          /^failed: .*The version before it runs again, but Docker couldn't start its workers and scheduled jobs\./s,
+        );
+        expect(await docker("exec", "opscrew-app-1", "printenv", "VERSION")).toBe("two\n");
+        expect(await deploy("one")).not.toMatch(/^failed: /);
+        expect(await state("mailer", "{{.State.Status}}")).toBe("running");
+      },
+      400_000,
+    );
   },
 );

@@ -477,10 +477,12 @@ describe("the app on a Compute Engine server (#540)", () => {
       single?: boolean;
       /** Docker can't start the new version. */
       refuses?: boolean;
+      /** Docker also fails each command that has one of these in it. */
+      broken?: readonly string[];
     } = {},
   ) {
     const { previous, running, restarts = false, processes, stops = "" } = server;
-    const { single = false, refuses = false } = server;
+    const { single = false, refuses = false, broken = [] } = server;
     const dir = mkdtempSync(path.join(process.env.OPSCREW_TEST_TMP ?? os.tmpdir(), "gce-"));
     try {
       const home = path.join(dir, "home").replaceAll("\\", "/");
@@ -524,6 +526,8 @@ def urlopen(request, timeout):
 def run(command, **options):
     calls.append(list(command))
     text = b""
+    if any(one in " ".join(command) for one in ${JSON.stringify(broken)}):
+        return subprocess.CompletedProcess(command, 1, "", "")
     if options.get("stderr") == subprocess.STDOUT:
         refused = ${refuses ? "True" : "False"} and "up" in command and any("next.json" in one for one in command)
         return subprocess.CompletedProcess(command, 1 if refused else 0, "", None)
@@ -720,6 +724,39 @@ json.dump([said, calls, asked, clock[0]], open(${JSON.stringify(log)}, "w"))
         ]);
       },
     );
+
+    it.skipIf(python === undefined).each(["docker stop", "docker ps"])(
+      "doesn't start the new version when %s fails",
+      (command) => {
+        const { said, commands, app } = deployOnServer([200], { ...server, broken: [command] });
+        expect(said).toContain("Docker couldn't stop the workers and scheduled jobs");
+        expect(app).toBe("the earlier version");
+        expect(commands).not.toContain(web("next.json"));
+        expect(commands.at(-1)).toBe(up("app.json"));
+      },
+    );
+
+    it.skipIf(python === undefined).each([
+      [
+        "its workers",
+        ["app.json up -d --remove-orphans"],
+        "runs again, but Docker couldn't start its workers and scheduled jobs. A new deploy starts them.",
+      ],
+      [
+        "it",
+        ["app.json up -d app caddy"],
+        "didn't start again or doesn't answer, so the app is down until a deploy works. If",
+      ],
+      [
+        "either",
+        ["app.json up"],
+        "the app is down until a deploy works. Docker couldn't start its workers and scheduled jobs either.",
+      ],
+    ])("says of the earlier version when Docker can't start %s", (_what, broken, text) => {
+      const { said } = deployOnServer([200], { ...server, refuses: true, broken });
+      expect(said).toContain(text);
+      expect(said).not.toContain("The version before it runs again.");
+    });
 
     it("changes nothing without workers and jobs, or for an app that may run twice", () => {
       expect(deployProgram(undefined, true)).toBe(deployProgram());

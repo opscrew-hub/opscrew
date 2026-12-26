@@ -42,8 +42,10 @@ import {
   withSqlite,
 } from "./__fixtures__/plans";
 import { fakeBin } from "./__fixtures__/sh";
+import { renderAzurePipeline } from "./azure-pipelines";
+import { renderBitbucketPipeline } from "./bitbucket-pipelines";
 import { renderGitLabPipeline } from "./gitlab";
-import { type ServiceInitStep, switchCommands } from "./switch";
+import { rollbackCommands, type ServiceInitStep, switchCommands } from "./switch";
 
 /*
  * Runs the generated "Start the new version" and "Roll back" scripts in bash against a fake server:
@@ -1603,6 +1605,151 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
       expect(run(steps.start, { RELEASE_FAIL: "1" }).status).not.toBe(0);
       expect(run(steps.rollback).output).toContain("still runs the version it had");
       expect(processStatus()).toEqual({ worker: "exited" });
+    });
+
+    it("starts those of the web's version when a signal ends the rollback before its switch", () => {
+      before();
+      expect(run(steps.start, { CRASH: "worker" }).status).toBe(1);
+      run(steps.rollback, { KILL_AT: "shop stop worker beat cron" });
+      expect(read(".env")).toBe(`APP_IMAGE=${NEW}`);
+      expect(processImages()).toEqual(all(NEW));
+      expect(processStatus()).toEqual(RUNNING);
+      expect(read(MARKER)).toBeUndefined();
+    });
+
+    it("starts the version .env names when a rollback was cut off after it wrote that", () => {
+      before();
+      expect(run(steps.start, { CRASH: "worker" }).status).toBe(1);
+      run(steps.rollback, { KILL_AT: `shop ${START_WEB.slice(15)}`, KILL_WITH: "KILL" });
+      expect(read(".env")).toBe(`APP_IMAGE=${OLD}`);
+      expect(processStatus()).toEqual(STOPPED);
+      expect(run(steps.start, { RELEASE_FAIL: "1", IMAGE: OLDER }).status).not.toBe(0);
+      expect(processImages()).toEqual(all(OLD));
+      expect(processStatus()).toEqual(RUNNING);
+    });
+
+    it.each([
+      ["the old web runs", {}],
+      ["the old web fails too", { UNHEALTHY: OLD }],
+    ])("says so and keeps the record when Docker can't start them and %s", (_what, web) => {
+      before();
+      expect(run(steps.start, { UNHEALTHY: NEW }).status).toBe(1);
+      const rollback = run(steps.rollback, { ...web, PROCESS_UP_FAIL: "1" });
+      expect(rollback.status).toBe(1);
+      expect(rollback.output).toContain("did not start again. Run the deploy again");
+      expect(rollback.output).not.toContain("restored the previous version");
+      expect(processStatus()).toEqual(STOPPED);
+      expect(read(MARKER)).toContain("worker\nbeat\ncron");
+    });
+
+    it("starts none of an app the user stopped after a deploy was cut off", () => {
+      before();
+      const cut = { KILL_AT: "kamal-proxy pause shop", KILL_WITH: "KILL" };
+      expect(run(steps.start, cut).status).not.toBe(0);
+      writeFileSync(join(work, "containers-shop"), `c90 shop-app-90 ${OLD} exited\n`);
+      expect(run(steps.start, { RELEASE_FAIL: "1" }).status).not.toBe(0);
+      expect(run(steps.rollback).output).toContain("still runs the version it had");
+      expect(processStatus()).toEqual(STOPPED);
+      expect(read(MARKER)).toBeUndefined();
+    });
+
+    it("puts back a worker the autoscaler started since the deploy", () => {
+      const scaling = { workerAutoscale: { workers: [{ worker: "worker" }] } };
+      const back = [
+        'ssh "deploy@${HOST}" sh -s -- "$IMAGE" <<\'REMOTE\'',
+        ...rollbackCommands({ ...single, scaling } as unknown as DeployPlan),
+        "REMOTE",
+      ].join("\n");
+      for (const status of ["running", "exited"]) {
+        before();
+        server({ ".env": NEW, ".env.previous": OLD }, [NEW]);
+        writeFileSync(appFile(".start.switched"), "");
+        writeFileSync(appFile(".processes.previous"), "beat\ncron\n");
+        writeFileSync(appFile(".processes.idle"), "worker\n");
+        writeFileSync(
+          join(work, "processes-shop"),
+          `p80 worker ${NEW} ${status} 0\np81 beat ${NEW} running 0\np82 cron ${NEW} running 0\n`,
+        );
+        resetCalls();
+        const rollback = run(back);
+        expect(rollback.output).toContain("restored");
+        const started = status === "running" ? START_JOBS : START_JOBS.replace(" worker", "");
+        inOrder(STOP, START_WEB, started);
+        expect(dockerCalls().includes("up --no-start --no-deps worker")).toBe(status === "exited");
+      }
+    });
+
+    describe.each([
+      ["GitLab", renderGitLabPipeline, { provider: "gitlab-ci", registry: "gitlab-registry" }],
+      [
+        "Bitbucket",
+        renderBitbucketPipeline,
+        { provider: "bitbucket-pipelines", registry: "bitbucket-packages" },
+      ],
+      [
+        "Azure Pipelines",
+        renderAzurePipeline,
+        { provider: "azure-pipelines", registry: "acr", registryHost: "acmeshop.azurecr.io" },
+      ],
+    ] as const)("on %s, which has no rollback step", (_name, render, cicd) => {
+      const rendered = render(
+        DeployPlanSchema.parse({
+          ...single,
+          cicd: { ...single.cicd, workflowPath: undefined, ...cicd },
+        }),
+        cicd.registry === "acr" ? { ...ctx, github: { owner: "acme/Shop", repo: "Web" } } : ctx,
+      ).content;
+      /** The script the pipeline sends to the server. */
+      const sent = (node: unknown): string | undefined => {
+        if (typeof node === "string") {
+          return /<<'OPSCREW_SWITCH_EOF'[^\n]*\n([\s\S]*?)\nOPSCREW_SWITCH_EOF/.exec(node)?.[1];
+        }
+        if (node === null || typeof node !== "object") return undefined;
+        for (const one of Object.values(node)) {
+          const found = sent(one);
+          if (found !== undefined) return found;
+        }
+        return undefined;
+      };
+      const script = sent(parseAllDocuments(rendered).map((doc) => doc.toJS()));
+      const start = `ssh "deploy@\${HOST}" sh -s -- "$IMAGE" deploy <<'REMOTE'\n${script}\nREMOTE`;
+
+      it("starts them on the new version when the new web fails, and says that the app is down", () => {
+        expect(script).toContain("processes_back");
+        before();
+        const failed = run(start, { UNHEALTHY: NEW });
+        expect(failed.status).toBe(1);
+        expect(containers()).toEqual([]);
+        expect(failed.output).toContain("::error::shop is down: its web process does not run");
+        expect(failed.output).toContain("the image your registry tags opscrew-prod");
+        expect(processImages()).toEqual(all(NEW));
+        expect(processStatus()).toEqual(RUNNING);
+        expect(read(MARKER)).toBeUndefined();
+      });
+
+      it("starts them beside the new web when the job is cancelled while it starts", () => {
+        before();
+        const cut = run(start, { KILL_AT: DEPLOY_WEB });
+        expect(cut.status).not.toBe(0);
+        expect(containers()).toEqual([NEW]);
+        expect(cut.output).toContain("The web process runs and stays as it is");
+        expect(processImages()).toEqual(all(NEW));
+        expect(processStatus()).toEqual(RUNNING);
+        expect(read(MARKER)).toBeUndefined();
+      });
+
+      it("promises no earlier version when a new worker fails, and says nothing when all runs", () => {
+        before();
+        const failed = run(start, { CRASH: "worker" });
+        expect(failed.status).toBe(1);
+        expect(failed.output).toContain("::error::The worker container did not keep running");
+        expect(failed.output).not.toContain("puts the web and the workers back");
+        before();
+        const good = run(start);
+        expect(good.status, good.output).toBe(0);
+        expect(good.output).not.toMatch(/did not finish|is down/);
+        expect(processImages()).toEqual(all(NEW));
+      });
     });
 
     it("starts none on a first deploy that is cut off", () => {
