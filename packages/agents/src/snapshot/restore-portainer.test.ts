@@ -283,6 +283,22 @@ describe.skipIf(!SH_AVAILABLE)("what OpsCrew stopped in the user's Portainer (#5
 });
 
 describe.skipIf(!SH_AVAILABLE)("opscrew restore in the user's Portainer", () => {
+  it("shows what the load left out of the database, and nothing else it said", async () => {
+    const world = await portainerWorld(plan());
+    world.probe.version = RUNNING;
+    world.store(ID, record());
+    const note =
+      "OpsCrew left out of the database in PostgreSQL db: the settings app.tenant (every login). They belong to a login other than app_owner and app_runtime, or PostgreSQL did not let these two make them. If the app needs them, make them again as the superuser.";
+    const start = world.docker.onStart;
+    world.docker.onStart = (each) =>
+      (each.cmd[2] ?? "").includes("pg_restore")
+        ? { exitCode: 0, stderr: `ERROR: a row of data\n${note}\n` }
+        : start?.(each);
+    await restoreSnapshot(world.deps, ID, { services: world.services });
+    expect(world.deps.reporter.lines).toContainEqual({ level: "warn", message: note });
+    expect(world.deps.reporter.text()).not.toContain("a row of data");
+  });
+
   it("stops the app, copies the data first, puts each part back exactly, and starts the app", async () => {
     const world = await portainerWorld(plan());
     world.probe.version = RUNNING;

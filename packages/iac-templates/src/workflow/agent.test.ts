@@ -382,6 +382,14 @@ describe.skipIf(!shWorks())("the agent's lines on the server", { timeout: 180_00
     });
   }
 
+  it("keeps .env as it was when it can't write it whole", () => {
+    const env = `APP_IMAGE=${IMAGE}\nOTHER=1\n`;
+    write(app(".env"), env);
+    fakeBin(work, { sed: "#!/bin/sh\necho APP_IMAGE=part; exit 4" });
+    expect(upload().status).not.toBe(0);
+    expect(read(app(".env"))).toBe(env);
+  });
+
   it("writes agent.env, the ids in .env and the upload's progress, leaking nothing", () => {
     write(app(".env"), `APP_IMAGE=${IMAGE}\n`);
     write(app(".deploy-progress"), "1111\tswitch\tdone\t2026-11-20T10:00:00Z\n");
