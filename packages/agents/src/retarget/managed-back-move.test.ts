@@ -240,6 +240,18 @@ describe.skipIf(!findExecutable("git"))("a move from AWS to a server (feature 10
     expect([...volumes.keys()], said).not.toContain(name);
   });
 
+  it("goes on, once begun, when app.single is set", async () => {
+    const h = await ready();
+    const plan = await planOf(h);
+    await writeArtifact("plan", h.paths.files.plan, {
+      ...plan,
+      app: { ...plan.app, single: true },
+      deploy: { ...plan.deploy, strategy: "recreate" },
+    });
+    expect(await run(h)).toMatchObject({ step: "switched", done: true });
+    atServer(h);
+  });
+
   it("runs the release command once, in the window", async () => {
     const h = await switched({ release: true });
     expect(h.host().db).toBe(`${DATA} (migrated)`);

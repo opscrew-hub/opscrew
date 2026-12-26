@@ -287,6 +287,20 @@ export function siteServerNoMove(plan: Pick<DeployPlan, "app">): OpsCrewError {
 const cloudHere = () => new Error("A move with a managed cloud on one side doesn't start here.");
 
 /**
+ * An app whose web process must never run twice (`app.single`, #623) doesn't move while the old
+ * side runs: both sides run for some minutes during a move. A move off a lost server is allowed.
+ */
+export function singleWebNoMove(plan: Pick<DeployPlan, "app">): OpsCrewError {
+  return new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `${plan.app.name} has app.single set, so its web process must never run twice, and during a move both sides run for some minutes while the new side is checked and before traffic switches. Nothing was changed.`,
+    {
+      hint: "If you can accept both sides running briefly for the move, take app.single out of opscrew/plan.yaml (and opscrew/declared.yaml if set there), run the move, and set app.single again after it finishes.",
+    },
+  );
+}
+
+/**
  * The plain stop for a side that would need a Cloudflare Tunnel, or Portainer behind the user's
  * own proxy with Cloudflare DNS: a move switches between address records only (FR-2301, plan.md
  * "4.").
@@ -602,7 +616,11 @@ async function cloudSide(
       chosen.target.architecture === "arm" ? "arm64" : "amd64",
     ),
     deploy: {
-      ...deployStrategyFor(chosen, plan.storage?.sqlite !== undefined),
+      ...deployStrategyFor(
+        chosen,
+        plan.storage?.sqlite !== undefined,
+        plan.app.single !== undefined,
+      ),
       drainSeconds: plan.deploy.drainSeconds,
       ...snapshotSettings(plan.deploy),
     },
@@ -1291,6 +1309,9 @@ export async function startMove(
   if (isManagedCloudProvider(from.provider)) throw cloudHere();
   if (from.provider === "own" && from.home !== undefined) throw homeNoMove();
   if (from.provider === "portainer" && from.swarm === true) throw swarmNoMove(plan, "old");
+  if (plan.app.single !== undefined && options.serverLost === undefined) {
+    throw singleWebNoMove(plan);
+  }
   // A side over SSH is reached at its public address before it joins the app's private network.
   if (plan.network?.publicSsh === false) {
     throw new OpsCrewError(

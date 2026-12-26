@@ -4,7 +4,7 @@ import type { ManagedCloudConnector } from "@opscrew/contracts";
 import { findExecutable, tfstateFile } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { DATA_TASK_MARK } from "@opscrew/iac-templates";
-import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
+import { type DeployPlan, DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import type { PhaseDeps } from "../context";
 import type { OwnServerAnswers } from "../interview/own-server";
@@ -30,6 +30,7 @@ import { writeManagedState } from "../testing/managed-cloud";
 import { planBack } from "./managed-back";
 import { keptBucket } from "./managed-back-bucket";
 import { movingDeps } from "./managed-side";
+import { runRetarget } from "./run";
 import type { RetargetOptions, RetargetSummary } from "./types";
 
 const OWN: OwnServerAnswers = {
@@ -261,6 +262,21 @@ describe.skipIf(!findExecutable("git"))("the start of a move from a cloud to a s
       hint: expect.stringContaining("Run `opscrew provision` first"),
     });
     expect(await left(deps)).toEqual(before);
+  });
+
+  it("refuses an app whose web process must never run twice, before anything is made", async () => {
+    const { cloud, deps, plan, services } = await deployed("aws", {
+      setFlags: ["compute.service=ec2-compose"],
+    });
+    await writeArtifact("plan", deps.paths.files.plan, {
+      ...plan,
+      app: { ...plan.app, single: true },
+      deploy: { ...plan.deploy, strategy: "recreate" },
+    });
+    const before = await left(deps);
+    await expect(runRetarget(deps, { to: "hetzner", services })).rejects.toThrow("app.single");
+    expect(await left(deps)).toEqual(before);
+    expect(cloud.calls.filter(({ method }) => WRITES.includes(method))).toEqual([]);
   });
 
   it("refuses an app that was never provisioned", async () => {

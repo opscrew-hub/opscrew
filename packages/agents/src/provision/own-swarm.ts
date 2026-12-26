@@ -272,6 +272,7 @@ export async function provisionOwnSwarm(
     configFiles,
     ports,
     ownedByOpsCrew: resolved.pinned,
+    ...(plan.app.single === true ? { singleWeb: true } : {}),
   });
 
   if (swarmPlan.findings.length > 0) {

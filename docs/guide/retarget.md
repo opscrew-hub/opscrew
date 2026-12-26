@@ -542,6 +542,7 @@ Cloud goes on billing the bucket.
 - workers or scheduled jobs that Google Cloud or Azure run beside the app (not those on a virtual
   machine there): OpsCrew can't stop them yet, so both sides could work on the same data;
 - a plan with another domain than the app was last deployed at: run `npx opscrew provision` first;
+- an app with `app.single`, whose web process must never run twice: take it out for the move;
 - a server's design with more servers, Bunny.net, Gcore or Fastly, Cloudflare Access, a load
   balancer, or Portainer or Beszel at a subdomain: turn those on once the app runs on the server;
 - an environment that takes only promotions, and a computer without the app's values
@@ -1101,6 +1102,12 @@ offers a snapshot first), so back up your data first and restore it on the new t
   the server first (a snapshot stays on the same server unless it has an
   [off-site copy](snapshots.md)), then remove the app with `destroy` and set it up on the new
   target. A move started before this check can still be stopped with `opscrew retarget --abort`.
+- **An app with `app.single: true`:** during a move both sides run for some minutes while the new
+  server is checked and before DNS switches, which breaks the promise that the web process never
+  runs twice. If that brief overlap during the move is acceptable, take `app.single` out of
+  `opscrew/plan.yaml` (and `opscrew/declared.yaml` if set there), run the move, and set
+  `app.single: true` again after `--finish`. Moving off a lost server (`--server-lost`) is still
+  allowed because the old server is gone.
 - **An app with [copies on other servers](scaling.md)** (`app.servers`, or a worker's `servers`):
   the maintenance window stops the app on its own server only, so the copies would keep writing
   while the data is copied, and those writes would be lost. Scale back first: in
