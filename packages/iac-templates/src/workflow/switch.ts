@@ -77,7 +77,7 @@ import {
 } from "../php/server";
 import { originCertificateFolder, usesSelfSignedOriginCertificate } from "../predicates";
 import { pythonKamalProxyFlags } from "../python/server";
-import { RELEASE_LIMIT_MINUTES, releaseGone, releaseUnfinished } from "../release-task/limit";
+import { releaseGone, releaseLimitMinutes, releaseUnfinished } from "../release-task/limit";
 import { rubyKamalProxyFlags } from "../ruby/server";
 import {
   cryptVolumeDevice,
@@ -242,9 +242,9 @@ function releaseFailed(plan: DeployPlan): string {
   return `::error::${releaseName(plan)} failed, so the ${releaseEnd(plan)}`;
 }
 
-/** Shown when the release command reached its limit ({@link RELEASE_LIMIT_MINUTES}). */
+/** Shown when the release command reached its limit ({@link releaseLimitMinutes}). */
 function releaseLate(plan: DeployPlan, stopped: boolean): string {
-  return `::error::${releaseUnfinished(releaseName(plan), RELEASE_LIMIT_MINUTES, stopped)} The ${releaseEnd(plan)}`;
+  return `::error::${releaseUnfinished(releaseName(plan), releaseLimitMinutes(plan), stopped)} The ${releaseEnd(plan)}`;
 }
 
 /** Shown when an earlier deploy's release container can't be removed: two never run at once. */
@@ -271,10 +271,10 @@ function releaseEnd(plan: DeployPlan): string {
  * The release command's limit, as the words before Docker's, and when it began. A computer without
  * `timeout` (macOS) runs it without a limit of its own.
  */
-const RELEASE_LIMIT = [
+const releaseLimit = (seconds: number) => [
   '  _release_began="$(date +%s)"',
   '  _release_limit=""',
-  `  if command -v timeout > /dev/null 2>&1; then _release_limit="timeout -s KILL ${RELEASE_LIMIT_MINUTES * 60}"; fi`,
+  `  if command -v timeout > /dev/null 2>&1; then _release_limit="timeout -s KILL ${seconds}"; fi`,
 ];
 
 /** Printed by a rollback's start script instead of running the release command. */
@@ -3526,9 +3526,9 @@ export function switchCommands(
                 `  ${releaseGone(composeProject(plan))}`,
                 `  if ! release_gone; then echo ${shellMessage(releaseLeft(plan))}; exit 1; fi`,
                 ...releaseCompanionLines(plan).map((line) => `  ${line}`),
-                ...RELEASE_LIMIT,
+                ...releaseLimit(releaseLimitMinutes(plan) * 60),
                 `  if ! (umask 077; $_release_limit docker compose run --rm --no-deps -T release < /dev/null > ${releaseLog(plan)} 2>&1); then`,
-                `    if [ -n "$_release_limit" ] && [ "$(($(date +%s) - _release_began))" -ge ${RELEASE_LIMIT_MINUTES * 60} ]; then`,
+                `    if [ -n "$_release_limit" ] && [ "$(($(date +%s) - _release_began))" -ge ${releaseLimitMinutes(plan) * 60} ]; then`,
                 // The limit ends Docker's client: its container goes on until it is removed.
                 `      if release_gone; then echo ${shellMessage(releaseLate(plan, true))}; else echo ${shellMessage(releaseLate(plan, false))}; fi`,
                 "    else",

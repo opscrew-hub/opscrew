@@ -47,6 +47,7 @@ import { ownServerFreeDiskGb } from "../design/sizing";
 import {
   deployStrategyFor,
   keptHealthTimeout,
+  keptReleaseTimeout,
   ROLLING_NOTE,
   snapshotSettings,
 } from "../design/strategy";
@@ -641,6 +642,7 @@ async function cloudSide(
       drainSeconds: plan.deploy.drainSeconds,
       ...snapshotSettings(plan.deploy),
       ...keptHealthTimeout(chosen.target, plan.deploy),
+      ...keptReleaseTimeout({ target: chosen.target, cicd: plan.cicd }, plan.deploy),
     },
   };
 }

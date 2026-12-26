@@ -10,6 +10,7 @@ import {
   healthPath,
   hostingKeptFolders,
   releaseBranch,
+  releaseLimitMinutes,
   renderAgentSettings,
 } from "@opscrew/iac-templates";
 import {
@@ -553,7 +554,7 @@ export function removedByUser(record: HostingRecord | undefined): string[] {
 /** The agent's own files: the agent, its first settings and GitHub's host keys. */
 export function agentContents(settings: string, knownHosts: readonly string[]): FileContents {
   return new Map([
-    ["agent.sh", agentScript(settings)],
+    ["agent.sh", agentScript(settings, releaseLimitMinutes(plan))],
     ["settings.sh", settings],
     ["keys/known_hosts", `${knownHosts.join("\n")}\n`],
   ]);

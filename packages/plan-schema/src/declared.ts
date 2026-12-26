@@ -59,6 +59,7 @@ import { PHP_BUILD_FIELDS, phpBuildIssues } from "./php-runtime";
 import { AppBuildSchema, AppVariableSchema, MaxBodyMbSchema, ProbeRuleSchema } from "./plan";
 import { PublicPortsSchema } from "./public-ports";
 import { PYTHON_BUILD_FIELDS, pythonBuildIssues } from "./python-runtime";
+import { ReleaseTimeoutMinutesSchema } from "./release-timeout";
 import { RUBY_BUILD_FIELDS, rubyBuildIssues } from "./ruby-runtime";
 import {
   checkServiceEntryVariables,
@@ -267,6 +268,9 @@ const DeclaredWebSchema = z
     ),
     healthTimeoutSeconds: HealthTimeoutSecondsSchema.optional().describe(
       "The longest a new version may take to pass its health check, in seconds, 60 to 900 (the plan's deploy.healthTimeoutSeconds); left out, 60, or 120 for a PHP app and for healthCheck's kind linuxgsm.",
+    ),
+    releaseTimeoutMinutes: ReleaseTimeoutMinutesSchema.optional().describe(
+      "The longest releaseCommand may take, in minutes, 5 to 300 (the plan's deploy.releaseTimeoutMinutes); at most 120 in a Portainer and on GitLab, Forgejo and Gitea. Left out: 60, or 20 in a Portainer.",
     ),
     single: SingleWebSchema.optional().describe(
       "true when the web process must never run twice: each deploy stops the old version before the new one starts; never with healthCheck.",

@@ -1416,6 +1416,13 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
           if (key === "healthTimeoutSeconds" && ("drainSeconds" in node || "healthPath" in node)) {
             continue;
           }
+          // Issue #664: the release command's own limit.
+          if (
+            key === "releaseTimeoutMinutes" &&
+            ("drainSeconds" in node || "releaseCommand" in node)
+          ) {
+            continue;
+          }
           // Issue #623: `app.single`, a web process that must never run twice.
           if (key === "single" && "healthCheck" in node && "healthPath" in node) continue;
           // Issue #650: the check of LinuxGSM's game, the third kind.

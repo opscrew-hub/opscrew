@@ -50,7 +50,7 @@ import {
   pythonTmpfs,
 } from "../python/server";
 import { imageEnvironment } from "../railpack-laravel";
-import { PORTAINER_RELEASE_MINUTES, releaseUnfinished } from "../release-task/limit";
+import { releaseLimitMinutes, releaseUnfinished } from "../release-task/limit";
 import { rubyRuntimeEnvironment, rubyRuntimeOf, rubyTmpfs } from "../ruby/server";
 import { type RuntimeContext, siteHosts } from "../runtime";
 import { COMPANION_FOLDERS_SERVICE, companionFoldersService } from "../runtime/companion-folders";
@@ -122,16 +122,13 @@ export const PORTAINER_IMAGE_PLACEHOLDER = "__OPSCREW_APP_IMAGE__";
 export const PORTAINER_VERSION_PLACEHOLDER = "__OPSCREW_APP_VERSION__";
 
 /**
- * `command` with its limit ({@link PORTAINER_RELEASE_MINUTES}). Portainer deploys nothing else, the
+ * `command` with its limit, {@link releaseLimitMinutes}. Portainer deploys nothing else, the
  * previous version neither, while it runs, and nothing outside the container can stop it. It runs in
  * the shell its container starts; an image without `timeout` runs it without a limit.
  */
-function limitedRelease(command: string): string {
-  const seconds = PORTAINER_RELEASE_MINUTES * 60;
-  const late = releaseUnfinished(
-    "The release command (app.releaseCommand)",
-    PORTAINER_RELEASE_MINUTES,
-  );
+function limitedRelease(command: string, minutes: number): string {
+  const seconds = minutes * 60;
+  const late = releaseUnfinished("The release command (app.releaseCommand)", minutes);
   return [
     'began="$(date +%s)"; limit=""',
     `if command -v timeout > /dev/null 2>&1; then limit="timeout -s KILL ${seconds}"; fi`,
@@ -786,7 +783,7 @@ export function renderPortainerStack(plan: DeployPlan, ctx: RuntimeContext): Ren
       // `$$` keeps Compose from substituting variables: the shell in the container sees `$`.
       ...oneOffStart(
         plan,
-        `if [ "$OPSCREW_RELEASE" = skip ]; then exit 0; fi; ${limitedRelease(release)}`,
+        `if [ "$OPSCREW_RELEASE" = skip ]; then exit 0; fi; ${limitedRelease(release, releaseLimitMinutes(plan))}`,
       ),
       ...memoryLimit(plan.app.memoryMb),
       ...(Object.keys(releaseReady).length > 0 ? { depends_on: releaseReady } : {}),

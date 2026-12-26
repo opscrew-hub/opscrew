@@ -9,7 +9,12 @@ import { describe, expect, it } from "vitest";
 import { readingsOf, validated } from "../advise/rules/__fixtures__/rule-readings";
 import { reliabilityRules } from "../advise/rules/reliability";
 import { snapshotDesignLines } from "../design/snapshots";
-import { healthTimeoutSentence, keptHealthTimeout } from "../design/strategy";
+import {
+  healthTimeoutSentence,
+  keptHealthTimeout,
+  keptReleaseTimeout,
+  releaseTimeoutSentence,
+} from "../design/strategy";
 import { deploySetupPullRequestBody } from "../provision/publish";
 import { oneShotServices } from "../status/components";
 import { createTestPhaseDeps, testPlan } from "../testing";
@@ -210,6 +215,33 @@ describe("deploy.healthTimeoutSeconds in the design", () => {
     }
     expect(keptHealthTimeout({ provider: "github-pages" }, deploy)).toEqual({});
     expect(keptHealthTimeout({ provider: "hetzner" }, SERVER.deploy)).toEqual({});
+  });
+});
+
+describe("deploy.releaseTimeoutMinutes in the design (#664)", () => {
+  const deploy = { ...SERVER.deploy, releaseTimeoutMinutes: 240 };
+  const app = { ...SERVER.app, releaseCommand: "npm run migrate" };
+
+  it("says how long the release command has, when there is one", () => {
+    expect(releaseTimeoutSentence({ app, deploy })).toContain("up to 240 minutes");
+    expect(releaseTimeoutSentence({ app, deploy: SERVER.deploy })).toBeUndefined();
+    expect(
+      releaseTimeoutSentence({ app: { ...app, releaseCommand: undefined }, deploy }),
+    ).toBeUndefined();
+  });
+
+  it("is kept on another target, no longer than that one holds", () => {
+    const { cicd } = SERVER;
+    const kept = (provider: Parameters<typeof keptReleaseTimeout>[0]["target"]["provider"]) =>
+      keptReleaseTimeout({ target: { provider }, cicd }, deploy);
+    expect(kept("own")).toEqual({ releaseTimeoutMinutes: 240 });
+    expect(kept("hosting")).toEqual({ releaseTimeoutMinutes: 240 });
+    expect(kept("portainer")).toEqual({ releaseTimeoutMinutes: 120 });
+    expect(kept("aws")).toEqual({});
+    expect(kept("github-pages")).toEqual({});
+    expect(
+      keptReleaseTimeout({ target: { provider: "own" }, cicd: { provider: "gitlab-ci" } }, deploy),
+    ).toEqual({ releaseTimeoutMinutes: 120 });
   });
 });
 

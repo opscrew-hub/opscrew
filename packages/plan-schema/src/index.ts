@@ -277,6 +277,7 @@ export {
   PythonRuntimeSchema,
 } from "./python-runtime";
 export { ENABLED_PYTHON_RUNTIMES } from "./python-runtime-gate";
+export { mostJobMinutes, mostReleaseMinutes } from "./release-timeout";
 export * from "./requirements";
 export {
   RUBY_BUILD_FIELD_KINDS,

@@ -14,6 +14,7 @@ import {
   agentScript,
   drillName,
   RELEASE_SIGNING_KEY_SECRET,
+  releaseLimitMinutes,
   renderEnvPhp,
 } from "@opscrew/iac-templates";
 import { type DeployPlan, type Requirements, readArtifact } from "@opscrew/plan-schema";
@@ -358,7 +359,7 @@ export async function provisionHosting(
     files: [
       {
         path: `${committed}/agent.sh`,
-        content: agentScript(settings),
+        content: agentScript(settings, releaseLimitMinutes(plan)),
         kind: "runtime",
         mode: 0o755,
       },

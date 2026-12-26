@@ -32,6 +32,7 @@ import {
   portainerTarget,
   portainerWebhookHostname,
   type RuntimeContext,
+  releaseLimitMinutes,
   renderBackups,
   renderStorage,
   siteHosts,
@@ -738,7 +739,12 @@ export function preparePortainerStacks(
         secrets,
         valueKey,
         again: input.command,
-        ...(services.wait !== undefined ? { wait: services.wait } : {}),
+        // Portainer starts the app once the release command ended, which the plan may let take longer.
+        ...(services.wait !== undefined
+          ? { wait: services.wait }
+          : plan.app.releaseCommand !== undefined && plan.deploy.releaseTimeoutMinutes !== undefined
+            ? { wait: { timeoutMs: (releaseLimitMinutes(plan) + 10) * 60_000 } }
+            : {}),
         ...(stack.swarm !== undefined
           ? { swarmConfigs: stack.swarm.configs, stackFile: stack.swarm.stackFile }
           : {}),

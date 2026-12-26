@@ -4,6 +4,7 @@ import {
   isCloudTarget,
   isServerlessProvider,
   LINUXGSM_INSTALL_SECONDS_DEFAULT,
+  mostReleaseMinutes,
   onOneServer,
 } from "@opscrew/plan-schema";
 
@@ -107,6 +108,30 @@ export function keptHealthTimeout(
 ): Pick<DeployPlan["deploy"], "healthTimeoutSeconds"> {
   const waits = onOneServer(provider) || provider === "localhost" || provider === "portainer";
   return waits && healthTimeoutSeconds !== undefined ? { healthTimeoutSeconds } : {};
+}
+
+/**
+ * The user's `deploy.releaseTimeoutMinutes` (#664) where the plan's target and Git host take one, no
+ * more than they hold: a move to another of them must not end in a plan that is refused.
+ */
+export function keptReleaseTimeout(
+  plan: Parameters<typeof mostReleaseMinutes>[0],
+  { releaseTimeoutMinutes }: DeployPlan["deploy"],
+): Pick<DeployPlan["deploy"], "releaseTimeoutMinutes"> {
+  const most = mostReleaseMinutes(plan)?.minutes;
+  return most === undefined || releaseTimeoutMinutes === undefined
+    ? {}
+    : { releaseTimeoutMinutes: Math.min(releaseTimeoutMinutes, most) };
+}
+
+/** What design says of `deploy.releaseTimeoutMinutes`; undefined without it or a release command. */
+export function releaseTimeoutSentence({
+  app,
+  deploy,
+}: Pick<DeployPlan, "app" | "deploy">): string | undefined {
+  const minutes = deploy.releaseTimeoutMinutes;
+  if (minutes === undefined || app.releaseCommand === undefined) return undefined;
+  return `The release command has up to ${minutes} minutes (deploy.releaseTimeoutMinutes); then it is stopped and the new version isn't started.`;
 }
 
 /**

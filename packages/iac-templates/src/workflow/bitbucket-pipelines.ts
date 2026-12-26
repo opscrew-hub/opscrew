@@ -11,6 +11,7 @@ import { REGISTRY_USER_SECRET } from "./azure-pipelines";
 import { FORGE_REGISTRY_TOKEN_SECRET } from "./forgejo-gitea";
 import { gitlabEnvironmentName } from "./gitlab";
 import { imageScanLines, scanFromArchive } from "./image-scan";
+import { DEPLOY_JOB_MINUTES, deployJobMinutes } from "./job-limit";
 import {
   dockerBuildLines,
   GUARD_FUNCTIONS,
@@ -287,8 +288,11 @@ export function renderBitbucketPipeline(plan: DeployPlan, ctx: RuntimeContext): 
 
   const sshGuards = [...registrySetup, ...guards('safe_word DEPLOY_HOST "$DEPLOY_HOST"')];
 
+  const jobMinutes = deployJobMinutes(plan) ?? DEPLOY_JOB_MINUTES;
   const deployStep: Record<string, unknown> = {
     name: `Deploy (${envName})`,
+    // Bitbucket ends a step after 120 minutes unless it says otherwise.
+    ...(jobMinutes > DEPLOY_JOB_MINUTES ? { "max-time": jobMinutes } : {}),
     ...onOwnRunner(),
     services: ["docker"],
     script: [

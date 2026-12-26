@@ -1,14 +1,31 @@
+import type { DeployPlan } from "@opscrew/plan-schema";
+
 /**
- * How long the release command may take on a server and on a hosting account (#622): stopping a real
- * migration halfway is worse than a long wait for one that hangs.
+ * How long the release command may take on a server and on a hosting account (#622) unless the plan
+ * says otherwise: stopping a real migration halfway is worse than a long wait for one that hangs.
  */
 export const RELEASE_LIMIT_MINUTES = 60;
 
 /**
- * How long it may take in the user's Portainer. Portainer deploys nothing else meanwhile, the
- * previous version neither, so the deploy's own wait there is only a little longer.
+ * How long it may take in the user's Portainer unless the plan says otherwise. Portainer deploys
+ * nothing else meanwhile, the previous version neither, so the deploy's own wait there is only a
+ * little longer.
  */
 export const PORTAINER_RELEASE_MINUTES = 20;
+
+/**
+ * The minutes that `plan`'s release command may take: `deploy.releaseTimeoutMinutes` (#664), else its
+ * target's own limit. Every wait around the command counts from this.
+ */
+export function releaseLimitMinutes(plan: {
+  readonly target: Pick<DeployPlan["target"], "provider">;
+  readonly deploy: Pick<DeployPlan["deploy"], "releaseTimeoutMinutes">;
+}): number {
+  return (
+    plan.deploy.releaseTimeoutMinutes ??
+    (plan.target.provider === "portainer" ? PORTAINER_RELEASE_MINUTES : RELEASE_LIMIT_MINUTES)
+  );
+}
 
 /**
  * What every target says of a release command that reached its limit there; `stopped` is false when

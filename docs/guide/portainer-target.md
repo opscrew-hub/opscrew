@@ -203,7 +203,9 @@ again. Portainer shows the command's output under **Stacks** → `opscrew-<app>`
 container's logs: when it says the command failed, cancel the run in GitHub, and the previous
 version is written back at once.
 
-The release command itself has 20 minutes. Then it is stopped, and its log says that it didn't
+The release command itself has 20 minutes, or what
+[`deploy.releaseTimeoutMinutes`](when-a-deploy-fails.md#a-release-command-that-needs-longer) says (120 at
+most); the check then waits 5 minutes longer than that. Then it is stopped, and its log says that it didn't
 finish: check that it exits when its work is done. Portainer deploys nothing else while it runs, the
 previous version neither, and in redeploy mode `updater` it can start a failed one again. To get the
 previous version back sooner, cancel the run in GitHub and stop the `release` container in

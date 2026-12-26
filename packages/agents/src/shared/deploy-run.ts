@@ -4,7 +4,12 @@
  */
 import type { GitHubClient } from "@opscrew/connector-github";
 import { type ErrorCode, OpsCrewError, realSleep } from "@opscrew/core";
-import { deployJobName, RELEASE_LIMIT_MINUTES } from "@opscrew/iac-templates";
+import {
+  deployJobName,
+  linuxgsmInstallSeconds,
+  RELEASE_LIMIT_MINUTES,
+  releaseLimitMinutes,
+} from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
@@ -16,11 +21,15 @@ const NOTHING = "Nothing was deployed.";
 
 /**
  * How long OpsCrew waits for a run of `plan`'s deploy workflow: 30 minutes, and with a release
- * command the whole time that one may take besides (#622). The run itself goes on after it.
+ * command the whole time that one may take besides (#622), an hour at least, and with LinuxGSM's game
+ * the time its install may take. The run itself goes on after it.
  */
-export function deployWaitMs(plan: Pick<DeployPlan, "app">): number {
-  const release = plan.app.releaseCommand === undefined ? 0 : RELEASE_LIMIT_MINUTES;
-  return (30 + release) * 60_000;
+export function deployWaitMs(plan: Pick<DeployPlan, "app" | "deploy" | "target">): number {
+  const release =
+    plan.app.releaseCommand === undefined
+      ? 0
+      : Math.max(RELEASE_LIMIT_MINUTES, releaseLimitMinutes(plan));
+  return (30 + release + linuxgsmInstallSeconds(plan) / 60) * 60_000;
 }
 
 /** The repository the workflow runs in, with the GitHub calls a dispatch needs. */

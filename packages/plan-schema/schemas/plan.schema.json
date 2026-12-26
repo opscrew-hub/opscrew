@@ -2472,6 +2472,11 @@
           "type": "integer",
           "minimum": 60,
           "maximum": 900
+        },
+        "releaseTimeoutMinutes": {
+          "type": "integer",
+          "minimum": 5,
+          "maximum": 300
         }
       },
       "additionalProperties": false
@@ -7623,6 +7628,11 @@
                   "type": "integer",
                   "minimum": 60,
                   "maximum": 900
+                },
+                "releaseTimeoutMinutes": {
+                  "type": "integer",
+                  "minimum": 5,
+                  "maximum": 300
                 }
               },
               "additionalProperties": false

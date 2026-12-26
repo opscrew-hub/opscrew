@@ -11,10 +11,10 @@ import {
 import { stringify } from "yaml";
 import { IMAGES } from "../pins";
 import type { RuntimeContext } from "../runtime";
-import { linuxgsmInstallSeconds } from "../runtime/healthcheck";
 import { shellQuote } from "../runtime/services";
 import type { RenderedFile } from "../types";
 import { imageScanLines, SCAN_FROM_DOCKER } from "./image-scan";
+import { deployJobMinutes } from "./job-limit";
 import {
   dockerBuildLines,
   GUARD_FUNCTIONS,
@@ -300,10 +300,8 @@ export function renderGitLabPipeline(plan: DeployPlan, ctx: RuntimeContext): Ren
 
   // A project's own limit is an hour by default, as the release command's; LinuxGSM's install may take
   // longer.
-  const releaseTimeout =
-    plan.app.releaseCommand === undefined && linuxgsmInstallSeconds(plan) === 0
-      ? {}
-      : { timeout: "2 hours" };
+  const jobMinutes = deployJobMinutes(plan);
+  const releaseTimeout = jobMinutes === undefined ? {} : { timeout: `${jobMinutes / 60} hours` };
   const deployJob: Record<string, unknown> = {
     stage: "deploy",
     ...sshMachine,
