@@ -146,6 +146,14 @@ export {
 } from "./autoscale-pool";
 export { AUTOSCALE_ACTIVE_WORKERS_REL } from "./autoscale-workers";
 export {
+  BEDROCK_PUBLIC_IP_HELPER_STAT,
+  BEDROCK_PUBLIC_IP_STATE_FILE,
+  BEDROCK_SERVER_SCRIPT,
+  type BedrockPreexecutableFile,
+  bedrockPublicIpHelperPath,
+  renderBedrockPublicIpHelper,
+} from "./bedrock-public-ip";
+export {
   BENCHMARK_STOPS,
   type BenchmarkEvent,
   type BenchmarkReading,
@@ -227,6 +235,8 @@ export {
   CADDY_RELOAD,
   checkKeyComment,
   checkKeyLine,
+  DOCKER_32BIT_FIXED,
+  DOCKER_WITHOUT_32BIT,
   DRILL_DIR,
   DRILL_LIMIT_SECONDS,
   DRILL_RECIPE,
@@ -767,6 +777,14 @@ export {
   renderLinuxGsmUnit,
 } from "./linuxgsm";
 export { type DesiredLinuxGsmPorts, linuxGsmUfwComment } from "./linuxgsm-ports";
+export {
+  planSteamGuardLogin,
+  STEAM_LOGIN_BEGIN,
+  STEAM_LOGIN_END,
+  type SteamLogin,
+  steamMessages,
+  steamValueIssue,
+} from "./linuxgsm-steam-plan";
 export { localExec } from "./local";
 export {
   askMailcowPassword,
@@ -826,7 +844,12 @@ export {
   readNetworkFilter,
 } from "./network-filter";
 export { dropNetworkPeers, type NetworkPeers } from "./network-peers";
-export { canonicalSshSource, isPublicAddress, publishesHostPort } from "./parse";
+export {
+  canonicalSshSource,
+  dockerStops32Bit,
+  isPublicAddress,
+  publishesHostPort,
+} from "./parse";
 export {
   type AddonConnector,
   type AddonEnable,

@@ -22,6 +22,7 @@ import {
   linuxGsmInstalled,
   linuxGsmUnitName,
   planLinuxGsm,
+  type SteamLogin,
 } from "@opscrew/connector-ssh-host";
 import type { PhaseName, RemoteExec } from "@opscrew/contracts";
 import { listText, OpsCrewError, readTextIfExists } from "@opscrew/core";
@@ -37,6 +38,7 @@ import {
 } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
+  gameNeedsSteamLogin,
   gameServerAgentOf,
   gameServerRuntimeOf,
   isCloudTarget,
@@ -49,6 +51,7 @@ import {
 import { parse as parseYaml } from "yaml";
 import type { PhaseDeps } from "../context";
 import { MIGRATE_COMMAND } from "../game-migrate/texts";
+import { keepSteamLogin, requireSteamLogin } from "../game-steam/login";
 import { planFile } from "../runners/words";
 import { approveAndApplyHostPlan, type HostAdapterApi, type HostPlanOutcome } from "../shared";
 import { SECOND_APP_ROOT_IMAGE } from "../shared/own-server";
@@ -64,6 +67,7 @@ export interface CloudLinuxGsmHost {
     app: string,
     serverScript?: string,
     ports?: DesiredLinuxGsmPorts,
+    steamLogin?: SteamLogin,
   ) => Promise<LinuxGsmFacts>;
   apply?: HostAdapterApi["apply"];
 }
@@ -156,6 +160,17 @@ function rconOffWords(game: LinuxGsmRconGame, home: string): string {
       return changes.length === 0 ? [] : [`${listText(changes)} in ${path}`];
     }),
   );
+}
+
+export function bedrockPreexecutableNote(
+  plan: DeployPlan,
+  current: Pick<LinuxGsmFacts, "bedrockPreexecutable"> | undefined,
+): string | undefined {
+  if (linuxGsmOf(plan)?.serverScript !== "mcbserver") return undefined;
+  const file = current?.bedrockPreexecutable;
+  if (file === undefined) return undefined;
+  const home = linuxGsmHomeDir(plan.app.name);
+  return `Note: ${home}/lgsm/config-lgsm/mcbserver/${file} sets preexecutable, which overrides OpsCrew's Bedrock public-IP helper. OpsCrew left your config unchanged; if this server is behind NAT, set server-public-ip=<public-ip> in ${home}/serverfiles/server.properties by hand.`;
 }
 
 /**
@@ -260,6 +275,7 @@ export function cloudLinuxGsmPlan(
     const ports = linuxGsmPortsOf(plan);
     const ufwPublicPorts = gameUfwPorts(plan);
     const { startScript } = options;
+    const steamLogin = gameNeedsSteamLogin(plan);
     if (lgsm.startScript !== undefined && startScript === undefined) {
       throw new Error("The plan's start script was not read before its host plan.");
     }
@@ -280,11 +296,13 @@ export function cloudLinuxGsmPlan(
               boundsJson: bounds.content,
               script: renderNativeGameAgentScript(plan),
               ...(startScript === undefined ? {} : { startScript: true }),
+              ...(steamLogin ? { steamLogin: true } : {}),
             },
           }),
       ...(startScript === undefined ? {} : { startScript }),
       ...(ports === undefined ? {} : { ports }),
       ...(ufwPublicPorts === undefined ? {} : { ufwPublicPorts }),
+      ...(steamLogin ? { steamLogin: true } : {}),
       current,
     });
   }
@@ -296,11 +314,17 @@ export function cloudLinuxGsmPlan(
       purgeData: options.purgeData,
       // The app's Docker side serves its public ports from now on: ufw keeps their rules (094).
       retainPorts: (plan.app.publicPorts ?? []).map((port) => `${port.port}/${port.protocol}`),
+      // The game's files stay on the server, but not the account that downloaded them (#636).
+      dropSteamLogin: current?.steamLogin === "present",
       current,
     });
   }
   return undefined;
 }
+
+/** Shown with the approval of a game with a Steam login: what LinuxGSM itself does with it (#636). */
+const STEAM_LOGIN_NOTE =
+  "Note: this game's server files need a Steam login. OpsCrew sends it to the server on standard input and never shows it. LinuxGSM passes the user name and the password to SteamCMD on its command line, where the server's other users can see them while SteamCMD runs, so use a Steam account made only for this server.";
 
 async function applyLinuxGsmOnRemote(
   deps: PhaseDeps,
@@ -327,18 +351,26 @@ async function applyLinuxGsmOnRemote(
   const enabled = lgsm !== undefined;
   if (!enabled && !input.removing && input.probe !== true) return undefined;
   if (enabled) requireValidGameServerPolicies(plan);
+  const steamLogin = await requireSteamLogin(deps, plan);
 
   const unit = linuxGsmUnitName(plan.app.name);
   const readFacts =
     input.inspect ??
-    ((r: RemoteExec, app: string, script?: string, ports?: DesiredLinuxGsmPorts) =>
-      inspectLinuxGsm(r, app, script, privilege, rootImage, ports));
+    ((
+      r: RemoteExec,
+      app: string,
+      script?: string,
+      ports?: DesiredLinuxGsmPorts,
+      login?: SteamLogin,
+    ) => inspectLinuxGsm(r, app, script, privilege, rootImage, ports, login));
   // The same ports as the step's, so the inspection reads what the step would write.
   const ports = linuxGsmPortsOf(plan);
   const current =
-    ports === undefined
-      ? await readFacts(remote, plan.app.name, lgsm?.serverScript)
-      : await readFacts(remote, plan.app.name, lgsm?.serverScript, ports);
+    steamLogin !== undefined
+      ? await readFacts(remote, plan.app.name, lgsm?.serverScript, ports, steamLogin)
+      : ports === undefined
+        ? await readFacts(remote, plan.app.name, lgsm?.serverScript)
+        : await readFacts(remote, plan.app.name, lgsm?.serverScript, ports);
   await deps.audit.append({
     kind: "remote-exec",
     actor: "opscrew",
@@ -368,6 +400,8 @@ async function applyLinuxGsmOnRemote(
           startScriptApprovalNote(plan),
           otherReleaseWaitsNote(startScript, current),
           droppedRconNote(plan, current),
+          steamLogin === undefined ? undefined : STEAM_LOGIN_NOTE,
+          bedrockPreexecutableNote(plan, current),
         ]
       : input.skipNativeToDockerNote === true
         ? []
@@ -391,7 +425,11 @@ async function applyLinuxGsmOnRemote(
     command: input.command,
     phase: input.phase,
     ...(input.planOnly === true ? { planOnly: true } : {}),
-    secrets: async () => ({}),
+    secrets: async (changes) => {
+      if (steamLogin === undefined || changes.length === 0) return {};
+      await keepSteamLogin(deps, steamLogin);
+      return { steamUser: steamLogin.user, steamPassword: steamLogin.password };
+    },
     applying: enabled
       ? `Installing bare-metal LinuxGSM runtime (${lgsm.serverScript})`
       : `Removing bare-metal LinuxGSM runtime (${unit})`,

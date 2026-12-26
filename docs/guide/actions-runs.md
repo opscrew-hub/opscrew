@@ -72,9 +72,9 @@ GitHub Environments) are supplied:
   because every non-ciphertext field is redacted and only GitHub's private key can open
   `encryptedValue`.
 
-### GitLab, Forgejo, and Gitea runs
+### GitLab, Forgejo, Gitea, Azure DevOps and Bitbucket runs
 
-GitLab, Forgejo, and Gitea do not use GitHub's sealed-box Actions public key. When running an
+These hosts do not use GitHub's sealed-box Actions public key. When running an
 Actions-style job (`OPSCREW_ACTIONS_RUN=1`) on those hosts, OpsCrew writes generated secrets
 (deploy secrets, updated app values, and first-run `OPSCREW_RECOVERY_KEY`) directly through the
 host's API and leaves `report.json`'s `secrets[]` empty:
@@ -88,6 +88,30 @@ host's API and leaves `report.json`'s `secrets[]` empty:
   value cannot be masked under GitLab's rules, OpsCrew prints a warning naming the variable.
 - **Forgejo and Gitea:** stores secrets directly via the repository Actions secrets API
   (`PUT /api/v1/repos/{owner}/{repo}/actions/secrets/{name}`).
+- **Azure DevOps:** stores deploy secrets and app values in the environment's variable group, and
+  `OPSCREW_RECOVERY_KEY` in the repository's, which only this run's pipeline may use
+  ([details](azure-devops.md#the-recovery-copy-and-its-key)).
+- **Bitbucket:** stores deploy secrets and app values as secured variables of the app's deployment
+  environment. `OPSCREW_RECOVERY_KEY` goes in the environment `opscrew-cloud`, only when you pass
+  `--confirm <workspace>/<repository>`, since everyone who can push can read it
+  ([details](bitbucket.md#the-recovery-copy-of-the-apps-secrets)).
+
+On all five, a run that has to make the first `OPSCREW_RECOVERY_KEY` settles that before its first
+change, and stops there otherwise: when the approval is declined, the repository isn't private, an
+earlier run's pull or merge request is still open, a key is already stored (OpsCrew never replaces
+one) or the host can't say whether one is (Forgejo before 8.0, Gitea before 1.22). A `--plan-only`
+run says what the real one will need. With `--recipient <age1…>`, the copy is encrypted to your own
+key and none is stored.
+
+Two choices lose something with a runner that isn't kept, as a hosted one isn't. OpsCrew warns about
+both before the first change and in a `--plan-only` run:
+
+- **A public repository with `--recipient` or `--key-out`:** the run commits no copy, so you lose the
+  infrastructure state and its passphrase, the generated passwords, the server's deploy key and
+  OpsCrew's records. The server keeps running and costing money, but OpsCrew can't change or remove
+  it any more. Make the repository private, or do the first provision on your own computer.
+- **`--key-out <path>`:** the new key is written to a file on the runner. Your workflow has to save
+  that file itself, or nothing opens the copy.
 
 Every secret write remains gated behind a `github-secrets` approval listing only secret names,
 and zero plaintext secret values appear in `report.json`, logs, or audit entries.

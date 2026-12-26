@@ -6,6 +6,8 @@
  * second app's game, on the server OpsCrew created for its first app (feature 094).
  */
 import {
+  BEDROCK_PUBLIC_IP_HELPER_STAT,
+  bedrockPublicIpHelperPath,
   type DesiredStartScript,
   type HostPrivilege,
   type HostStep,
@@ -28,9 +30,16 @@ import {
 } from "@opscrew/connector-ssh-host";
 import { errorText, listText } from "@opscrew/core";
 import { IMAGES } from "@opscrew/iac-templates";
-import { APP_SERVER, type DeployPlan, isCloudTarget, linuxGsmOf } from "@opscrew/plan-schema";
+import {
+  APP_SERVER,
+  type DeployPlan,
+  gameNeedsSteamLogin,
+  isCloudTarget,
+  linuxGsmOf,
+} from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { hasGameMigration } from "../game-migrate";
+import { knownSteamLogin } from "../game-steam/login";
 import { cloudLinuxGsmPlan, linuxGsmPortsOf } from "../provision/linuxgsm";
 import { sharesOf } from "../provision/own";
 import { readStartScript } from "../provision/start-script";
@@ -119,6 +128,22 @@ function startScriptDetails(app: string, step: HostStep, current: LinuxGsmFacts)
     : [`The start script's check ${helper} or its folder is not root's with mode 755.`];
 }
 
+/** What differs of the Bedrock public-IP helper (issue #651) from the LinuxGSM `step`. */
+function bedrockPublicIpDetails(app: string, step: HostStep, current: LinuxGsmFacts): string[] {
+  const { bedrockPublicIpHelperSha256 } = step.params;
+  if (typeof bedrockPublicIpHelperSha256 !== "string") return [];
+  const helper = bedrockPublicIpHelperPath(app);
+  if (
+    current.bedrockPublicIpHelperSha256 !== bedrockPublicIpHelperSha256 ||
+    current.bedrockPublicIpHelperStat !== BEDROCK_PUBLIC_IP_HELPER_STAT
+  ) {
+    return [
+      `The Bedrock public-IP helper ${helper} is missing, changed, or not root's with mode 755.`,
+    ];
+  }
+  return [];
+}
+
 /** Why provision would apply the LinuxGSM `step`, from what the server has (`current`). */
 function linuxGsmDetails(plan: DeployPlan, step: HostStep, current: LinuxGsmFacts): string[] {
   const app = plan.app.name;
@@ -180,7 +205,18 @@ function linuxGsmDetails(plan: DeployPlan, step: HostStep, current: LinuxGsmFact
   ) {
     out.push("The sudoers rule or helpers of an older game agent are still there.");
   }
-  out.push(...portDetails(app, step, current), ...startScriptDetails(app, step, current));
+  if (step.params.steamLogin === "written") {
+    out.push(
+      current.steamLogin === "absent"
+        ? "The game's Steam login isn't on the server."
+        : "The game's Steam login on the server differs from the one set on this computer (OPSCREW_GAME_STEAM_USER and OPSCREW_GAME_STEAM_PASSWORD), or others can read its file.",
+    );
+  }
+  out.push(
+    ...portDetails(app, step, current),
+    ...startScriptDetails(app, step, current),
+    ...bedrockPublicIpDetails(app, step, current),
+  );
   return out.length > 0 ? out : [`differs from ${PLAN}.`];
 }
 
@@ -277,6 +313,8 @@ export async function linuxGsmDrift(
       shared ? SECOND_APP_ROOT_IMAGE : probed === "docker" ? IMAGES.caddy.ref : undefined,
       // As provision reads them, so the ports are compared with the step's.
       lgsm === undefined ? undefined : linuxGsmPortsOf(plan),
+      // Without the values on this computer, only whether the server has a login of OpsCrew's.
+      gameNeedsSteamLogin(plan) ? ((await knownSteamLogin(deps, plan)) ?? "needed") : undefined,
     );
     await deps.audit.append({
       kind: "remote-exec",

@@ -19,6 +19,12 @@ store deploy secrets as **GitLab CI/CD variables** scoped to the app's environme
     the container registry);
   - `create_runner` scope as well when OpsCrew installs a runner on your server or runner machine,
     with a role that may manage the project's runners (Owner is always enough).
+- For `opscrew provision --plan-only`, which changes nothing, a smaller token is enough: the
+  `read_api` scope with the **Reporter** role. GitLab shows CI/CD variables only to Maintainers, so
+  the plan can't check whether the app's values are there. On the computer that set the app up it
+  goes on. On another one it stops when the app was applied before, and says how to bring the values
+  over. With a [self-hosted runner](runners.md) the plan also reads the project's runners, which
+  GitLab shows only to Maintainers: use a Maintainer's token with the `read_api` scope there.
 - For a self-managed GitLab, set `GITLAB_HOST=<your-host>`. OpsCrew uses `GITLAB_TOKEN` only for
   `gitlab.com` and that host. A `glab` login is used only for the host it was made for.
 
@@ -191,7 +197,10 @@ terminal.
   only for a repository on GitHub.
 - **`opscrew rotate <name>`:** it stops before anything happens. It has to replace the deploy secrets and pause
   the deploys, which OpsCrew does only on GitHub. Give the app a new value of one of its own secrets
-  with `npx opscrew values set <name>`.
+  with `npx opscrew values set <name>`. `npx opscrew rotate recovery-key` works here too.
+  So does `npx opscrew rotate app:RCON_PASSWORD`, with your variable's name, for a bare-metal LinuxGSM
+  game's [RCON password](game-server-agent.md#the-rcon-password): it stores the new one and starts the
+  pipeline, without waiting for its end.
 - **The check from outside a [server at home](home-hosting.md):** `opscrew verify` skips it and says
   how to check with your phone.
 

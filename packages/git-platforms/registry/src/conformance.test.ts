@@ -1,4 +1,5 @@
 import { GIT_PLATFORM_CONTRACT_VERSION } from "@opscrew/contracts";
+import { isForbidden } from "@opscrew/core";
 import { fakeFetch, fakeSecret } from "@opscrew/core/testing";
 import { DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
@@ -76,6 +77,32 @@ describe("@opscrew/git-platforms registry conformance", () => {
     }
   });
 
+  it("tells a token that may not look at a secret (403) from a wrong one (401) on every platform", async () => {
+    for (const platform of GIT_PLATFORMS) {
+      const owner = platform.id === "azure-devops" ? "acme/Shop" : "acme";
+      const environment =
+        platform.id === "bitbucket" ? { environment: "opscrew-production" } : undefined;
+      const options = platform.id === "azure-devops" ? { environment: "production" } : environment;
+      const remote = {
+        host: platform.defaultHost,
+        owner,
+        repo: "shop",
+        fullPath: `${owner}/shop`,
+      };
+      for (const status of [401, 403]) {
+        const { client } = platform.createConnector({
+          token: "the-token",
+          host: platform.defaultHost,
+          remote,
+          fetch: async () => new Response(JSON.stringify({ message: "no" }), { status }),
+        });
+        const error = await client?.secretExists(remote, "OPSCREW_HOST", options).catch((e) => e);
+        expect(error, `${platform.id} ${status}`).toMatchObject({ code: "CREDENTIALS_INVALID" });
+        expect(isForbidden(error), `${platform.id} ${status}`).toBe(status === 403);
+      }
+    }
+  });
+
   it("matches plan-schema's cicd.provider and cicd.registry enums", () => {
     for (const platform of GIT_PLATFORMS) {
       const parsed = DeployPlanSchema.safeParse({
@@ -124,6 +151,9 @@ describe("@opscrew/git-platforms registry conformance", () => {
       expect(gitPlatformWording(platform).pipelineAccess !== undefined, platform.id).toBe(
         client?.ensurePipeline !== undefined,
       );
+      expect(gitPlatformWording(platform).recoveryKeyAccess !== undefined, platform.id).toBe(
+        client?.limitRepositorySecrets !== undefined,
+      );
     }
     const azure = gitPlatformWording(gitPlatform("azure-devops"));
     const access = azure.pipelineAccess?.({
@@ -138,6 +168,15 @@ describe("@opscrew/git-platforms registry conformance", () => {
     expect(access).toContain(
       "use the variable group opscrew-web-staging, the deploy key's secure file opscrew-web-staging-ssh-key and the environment opscrew-web-staging",
     );
+    expect(access).not.toContain("agent pool");
+    const withPool = azure.pipelineAccess?.({
+      remote: { host: "dev.azure.com", owner: "acme/Shop", repo: "web", fullPath: "acme/Shop/web" },
+      workflowFile: ".azure-pipelines/opscrew-deploy.yml",
+      environment: "production",
+      branch: "main",
+      pool: "Home",
+    });
+    expect(withPool).toContain("use the agent pool Home too");
     const detail = (url: string) => {
       const found = detectGitPlatform(url);
       return found && gitPlatformWording(found.platform).remoteDetail?.(found.remote);
@@ -149,6 +188,27 @@ describe("@opscrew/git-platforms registry conformance", () => {
       " (Azure DevOps Server: collection tfs/DefaultCollection, project Shop, repository web)",
     );
     expect(gitPlatformWording(gitPlatform("gitlab"))).toEqual({});
+  });
+
+  it("hands secrets over sealed only on GitHub, and asks a typed consent for shared secrets only on Bitbucket", () => {
+    const ids = (which: (platform: (typeof GIT_PLATFORMS)[number]) => boolean) =>
+      GIT_PLATFORMS.filter(which).map((platform) => platform.id);
+    expect(ids((platform) => platform.sealsRunSecrets === true)).toEqual(["github"]);
+    expect(ids((platform) => gitPlatformWording(platform).sharedSecrets !== undefined)).toEqual([
+      "bitbucket",
+    ]);
+    const shared = gitPlatformWording(gitPlatform("bitbucket")).sharedSecrets;
+    expect(shared?.environment).toBe("opscrew-cloud");
+    expect(
+      shared?.consent({
+        host: "bitbucket.org",
+        owner: "acme",
+        repo: "shop",
+        fullPath: "acme/shop",
+      }),
+    ).toBe(
+      "Everyone who can push to acme/shop will be able to read these secrets and, with them, this app's servers and data. Bitbucket can only limit this on Premium.",
+    );
   });
 
   it("throws INVALID_INPUT for unknown platform or CI/CD provider ids", () => {

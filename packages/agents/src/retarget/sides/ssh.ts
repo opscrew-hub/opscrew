@@ -13,6 +13,8 @@ import {
 import {
   APP_KAMAL_PROXY_SERVICE,
   APPS_DIR,
+  companionsInOrder,
+  companionsWrite,
   EDGE_PROXIES,
   type EdgeProxy,
   edgeProxy,
@@ -26,6 +28,7 @@ import {
   servicesOn,
 } from "@opscrew/plan-schema";
 import { sshArgs } from "../../shared";
+import { OldCompanionError, oldCompanionsOn } from "../old-companions";
 import { oldPrimaries } from "../old-primary";
 import type { MoveServer } from "../removal";
 import {
@@ -43,6 +46,7 @@ import {
   startService,
   stopService,
   waitAppHealthy,
+  webReadyTimeoutMs,
 } from "../server-ops";
 import { auditMove, type MoveBase, remoteFor, waitsOf } from "../session";
 import { sideTarget } from ".";
@@ -185,6 +189,24 @@ export function sshSide(input: SshSideInput): SshSideParts {
       `docker compose -p ${MONITORING_PROJECT} ${args}`,
       `${verb} the monitoring stack`,
     );
+  }
+
+  /** Each companion alone (`--no-deps`): the old side's file may name a promoted database. */
+  async function startCompanions(session: MoveBase): Promise<void> {
+    const { plan } = session;
+    if (input.which === "old" && companionsWrite(plan)) {
+      const [found] = await withDocker(session, ({ client }) =>
+        oldCompanionsOn(session, plan.app.name, client),
+      );
+      if (found !== undefined) throw new OldCompanionError(plan, found, input.words(session));
+    }
+    for (const { name } of companionsInOrder(session.plan)) {
+      await run(
+        session,
+        `cd ${opsOf(session).folder} && docker compose up -d --no-deps --wait ${name}`,
+        `start the companion ${name}`,
+      );
+    }
   }
 
   /** Runs `command` as deploy on the side's server; a failure says it could not do `action`. */
@@ -336,6 +358,7 @@ export function sshSide(input: SshSideInput): SshSideParts {
           waitAppHealthy(remote, web.port, web.healthPath, {
             ...ops,
             edge,
+            timeoutMs: webReadyTimeoutMs(plan),
             ...waitsOf(session.services),
           }),
         );
@@ -362,9 +385,18 @@ export function sshSide(input: SshSideInput): SshSideParts {
     async stopApp(session) {
       const remote = await remoteOf(session);
       await inWords(session, () => stopService(remote, "app", opsOf(session)));
+      const names = companionsInOrder(session.plan).map(({ name }) => name);
+      if (names.length === 0) return;
+      await run(
+        session,
+        `cd ${opsOf(session).folder} && docker compose stop -t ${STOP_SECONDS} ${names.join(" ")}`,
+        `stop the companions ${listText(names)}`,
+      );
     },
+    startCompanions,
 
     async startApp(session, { webOnly = false } = {}) {
+      await startCompanions(session);
       const remote = await remoteOf(session);
       // The old side's compose file may have the app depend on a promoted database's old primary.
       const noDeps = input.which === "old" && oldPrimaries(session.plan).length > 0;

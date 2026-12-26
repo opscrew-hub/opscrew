@@ -44,10 +44,12 @@ const APP_FIELD_ORDER: readonly (keyof DeclaredWeb)[] = [
   "port",
   "healthPath",
   "healthCheck",
+  "healthTimeoutSeconds",
   "single",
   "buildContext",
   "dockerfile",
   "releaseCommand",
+  "dependsOn",
   "memoryMb",
   "maxBodyMb",
   "capAdd",
@@ -65,13 +67,14 @@ const APP_FIELD_ORDER: readonly (keyof DeclaredWeb)[] = [
  *   managed design builds the PHP runtime's image from them); the rest of `app.build` is reported per field.
  * - Every kind strips `app.capAdd`: none runs a container of the app to add capabilities to.
  * - `serverless` (server-rendered Cloudflare hosting): strips `processes`, `services`, `storage`,
- *   and image/server-only `app` fields (`dockerfile`, `releaseCommand`, `memoryMb`, `maxBodyMb`, `build`).
+ *   and image/server-only `app` fields (`healthTimeoutSeconds`, `dockerfile`,
+ *   `releaseCommand`, `memoryMb`, `maxBodyMb`, `build`).
  * - `serverless-static` (static Cloudflare hosting, GitHub Pages): also strips `app.port` and `app.healthPath`.
  * - `hosting` (a hosting account): strips `processes`, `services`, and image-only `app` fields
- *   (`dockerfile`, `memoryMb`, `maxBodyMb`, `build`).
+ *   (`healthTimeoutSeconds`, `dockerfile`, `memoryMb`, `maxBodyMb`, `build`).
  * - `runs` keeps `processes.workers` and `processes.cron`, for a managed cloud's compute that runs
  *   them; `runs.routes` keeps of the jobs those that call a route.
- * Every kind strips `companions` and `game` (the game-server action agent runs only on a server).
+ * Every kind strips `companions`, `app.dependsOn` that names them, and `game` (the game-server action agent runs only on a server).
  * `security` is kept on every target.
  * Undefined `declared` returns `{ declared: undefined, notUsed: [] }`.
  */

@@ -4,6 +4,7 @@ import { Readable } from "node:stream";
 import type { DockerClient } from "@opscrew/connector-docker";
 import { COMPOSE_PROJECT_LABEL, COMPOSE_SERVICE_LABEL } from "@opscrew/connector-portainer";
 import {
+  durationText,
   type ErrorCode,
   isUserFacingError,
   listText,
@@ -14,6 +15,8 @@ import {
 } from "@opscrew/core";
 import {
   checkEnvironmentKey,
+  companionServices,
+  isDatabaseCompanion,
   POSTGRES_OWNER,
   portainerStackName,
   processServices,
@@ -22,6 +25,7 @@ import {
 } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
+  companionsOf,
   type DeployPlan,
   hasLocalStorage,
   isManagedCloudTarget,
@@ -58,10 +62,11 @@ import {
 import { closedUnknown, oldSideClosed, requireOldSideOpen, stillClosed } from "./closed";
 import { forgetWindow, hasWholeCopy, newSideGoneToo, noteWholeCopy, noteWindow } from "./copied";
 import { type MountDelta, mountDelta } from "./delta";
+import { OldCompanionError, requireNoOldCompanion } from "./old-companions";
 import { oldPrimaries } from "./old-primary";
 import type { MoveServer } from "./removal";
 import type { DeployedState } from "./server-ops";
-import { AppClosedError } from "./server-ops";
+import { AppClosedError, webReadyTimeoutMs } from "./server-ops";
 import { assertDistinctServers } from "./servers";
 import {
   auditMove,
@@ -128,8 +133,6 @@ export function stepIndex(step: Retarget["step"]): number {
 export function stepBefore(step: Retarget["step"], other: Retarget["step"]): boolean {
   return stepIndex(step) < stepIndex(other);
 }
-
-const HEALTH_WAIT_MS = 5 * 60_000;
 
 /** The stateful services on the app's server, which stop and start around the copy. */
 function statefulServices(plan: DeployPlan): string[] {
@@ -788,6 +791,7 @@ export async function maintenanceWindow(
   }
   // Before the first copy, and again once the window begins.
   await requireWholeData(session, old, "copy");
+  await requireNoOldCompanion(session, old, "copy");
   // The plan has no copies on other servers here, but one it had may still run until its deploy,
   // or until provision removes its server: found before any copy.
   const words = { again: `${RUN_COMMAND}${flags}`, abort: abortWords(plan, flags) };
@@ -878,6 +882,7 @@ export async function maintenanceWindow(
       await requireCopiesStopped(deps, plan, session.services, words);
       // A restore from a computer that doesn't know of the move may have failed since.
       await requireWholeData(session, old, "copy");
+      await requireNoOldCompanion(session, old, "copy");
       // The scheduled check opens no issue while the app is offline for the window. Paused last: a
       // window that never opens leaves it on.
       if (
@@ -1150,7 +1155,21 @@ async function runWindow(
     const dump = postgres === undefined ? undefined : await dumpDatabase(copying, postgres);
     await audited(session, "stop services", oldWords, async () => {
       await old.stopServices(session, window.services);
-      await requireCleanStop(session, old, docker.old, window.services);
+      // The companions stopped with the app. A database, or one with a folder that is only copied
+      // while it is stopped, must have ended cleanly where it writes.
+      const stopped = new Set(
+        plan.storage?.volumes?.flatMap((one) => (one.snapshot === "stopped" ? [one.name] : [])),
+      );
+      const writers = companionsOf(plan)
+        .filter((companion) =>
+          companion.volumes?.some(
+            (mount) =>
+              mount.readOnly !== true &&
+              (isDatabaseCompanion(companion) || stopped.has(mount.volume)),
+          ),
+        )
+        .map((companion) => companion.name);
+      await requireCleanStop(session, old, docker.old, [...window.services, ...writers]);
     });
     await audited(session, "stop app", freshWords, () => fresh.stopApp(session));
     await audited(session, "stop services", freshWords, () =>
@@ -1170,6 +1189,10 @@ async function runWindow(
     await audited(session, "start services", freshWords, () =>
       fresh.startServices(session, freshServices),
     );
+    // On their copied folders, before the release command, which may need them.
+    if (companionServices(plan).length > 0) {
+      await audited(session, "start companions", freshWords, () => fresh.startCompanions(session));
+    }
     if (postgres !== undefined && dump !== undefined) {
       await restoreDatabase(copying, postgres, dump, () => {
         changed.restoring = true;
@@ -1296,7 +1319,7 @@ interface Changed {
 const KILLED = 137;
 
 /**
- * Stops unless each of the old side's stateful services `names` stopped cleanly (T2306), failing
+ * Stops unless each of the old side's stateful services and companions `names` stopped cleanly (T2306), failing
  * closed: only a container that exited on its own (any code but 137) or never ran (`created`)
  * counts. One still running, restarting or paused, or one Docker killed (exit 137: its stop
  * timeout ran out, or it ran out of memory), may have left its files half-written, so they are
@@ -1326,22 +1349,22 @@ async function requireCleanStop(
     "COMMAND_FAILED",
     `${listText(unclean)} did not stop cleanly on ${sideWords(moveOf(session).from.target, "old")} (Docker killed ${unclean.length === 1 ? "it" : "them"} when the 120 seconds to stop ran out or for lack of memory, or ${unclean.length === 1 ? "it" : "they"} did not stop), so OpsCrew does not copy ${unclean.length === 1 ? "its" : "their"} files.`,
     {
-      hint: "Check the service's logs there and give it more memory if it ran out, then run the move again.",
+      hint: "Check the service's logs there: its program may ignore the stop signal, or need more time or memory to stop. Give it what it needs, then run the move again.",
     },
   );
 }
 
-/** Waits up to 5 minutes for the app to answer its health route on the new side. */
+/** Waits ({@link webReadyTimeoutMs}) for the app to answer its health route on the new side. */
 export async function waitHealthy(session: MoveBase, fresh: MoveSide): Promise<void> {
   const healthy = await pollUntil(async () => ((await fresh.healthy(session)) ? true : undefined), {
-    timeoutMs: HEALTH_WAIT_MS,
+    timeoutMs: webReadyTimeoutMs(session.plan),
     intervalMs: 5000,
     ...waitsOf(session.services),
   });
   if (healthy) return;
   throw new OpsCrewError(
     "COMMAND_FAILED",
-    `The app on ${sideWords(session.plan.target, "new")} did not answer on its health route (${requireWebProcess(session.plan, "the move window").healthPath}) within 5 minutes.`,
+    `The app on ${sideWords(session.plan.target, "new")} did not answer on its health route (${requireWebProcess(session.plan, "the move window").healthPath}) within ${durationText(webReadyTimeoutMs(session.plan))}.`,
     {
       hint: "Look at the app's logs there (as deploy: `docker compose logs --tail 200 app` in the app's folder; in Portainer: the app container's logs).",
     },
@@ -1532,6 +1555,8 @@ export async function restartOldApp(
   const old = moveSide(session, "old");
   let failure: unknown;
   let unread: { reason: string } | undefined;
+  /** How to stop an old companion there, which starting the app by hand would double. */
+  let beside: string | undefined;
   // Asked before a service starts, which changes what it says. Unknown data starts no app either.
   let changed: Awaited<ReturnType<NonNullable<typeof old.partlyChanged>>>;
   try {
@@ -1562,13 +1587,16 @@ export async function restartOldApp(
     }
     // The app starts even when a service didn't: it may serve without it. The failure is said.
     try {
-      if (!closed) await old.startApp(session);
+      await (closed ? old.startCompanions(session) : old.startApp(session));
     } catch (error) {
       if (error instanceof AppClosedError) {
         // Closed since that look.
         closed = true;
         what = "the app's services";
-      } else failure ??= error;
+      } else {
+        if (error instanceof OldCompanionError) beside = error.hint;
+        failure ??= error;
+      }
     }
   }
   if (failure !== undefined) {
@@ -1584,7 +1612,7 @@ export async function restartOldApp(
       "COMMAND_FAILED",
       `${before}OpsCrew could not start ${what} on ${words} again: ${failureReason(error)}. ${closed ? "The app is still closed for maintenance there" : "Your app is offline until it runs again"}.`,
       {
-        hint: `${closed === undefined ? `Check that ${words} is on and answers` : startByHand(session, closed)}, then run \`${RUN_COMMAND}\` (or \`${ABORT_COMMAND}\`); OpsCrew checks it again first.`,
+        hint: `${closed === undefined ? `Check that ${words} is on and answers` : (beside ?? startByHand(session, closed))}, then run \`${RUN_COMMAND}\` (or \`${ABORT_COMMAND}\`); OpsCrew checks it again first.`,
       },
     );
   }
@@ -1693,6 +1721,7 @@ export async function startOnWholeCopy(session: MoveSession): Promise<void> {
   await audited(session, "start the app on its copied data", words, async () => {
     try {
       await fresh.startServices(session, statefulServices(plan));
+      await fresh.startCompanions(session);
       // Its own words speak of the old side's data, and of a size nobody can measure any more.
       await fresh.release(session, Number.POSITIVE_INFINITY).catch((error: unknown) => {
         throw new OpsCrewError(

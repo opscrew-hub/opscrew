@@ -11,7 +11,7 @@ import type {
   GitPlatformSecretOptions,
   ProviderRedactor,
 } from "@opscrew/contracts";
-import { OpsCrewError, Redactor } from "@opscrew/core";
+import { OpsCrewError, Redactor, tokenRefused } from "@opscrew/core";
 import { z } from "zod";
 import { BITBUCKET_CLOUD_HOST } from "./remote";
 
@@ -293,7 +293,7 @@ export class BitbucketClient implements GitPlatformClient {
         : `HTTP ${response.status}`;
     const detail = this.#redactor.redact(rawDetail);
     if (response.status === 401 || response.status === 403) {
-      throw new OpsCrewError("CREDENTIALS_INVALID", `Bitbucket refused to ${what}: ${detail}.`, {
+      throw tokenRefused(response.status, `Bitbucket refused to ${what}: ${detail}.`, {
         hint: "Check BITBUCKET_TOKEN (use a Bitbucket Repository Access Token with Bearer auth) and its scopes.",
       });
     }
@@ -368,7 +368,8 @@ export class BitbucketClient implements GitPlatformClient {
     const what = `read ${remote.fullPath}`;
     const { json } = await this.#request("GET", repoPath(remote), what);
     const repo = this.#parse(RepoSchema, json, what);
-    const isPrivate = repo.is_private ?? true;
+    // Only a repository Bitbucket says is private is: a public one's recovery copy is asked about.
+    const isPrivate = repo.is_private === true;
     return {
       id: repo.uuid,
       fullPath: repo.full_name,

@@ -59,7 +59,7 @@ cheaper/higher-availability alternatives:
 
 | Preset | Typical compute | Best for |
 | --- | --- | --- |
-| `aws-lean` | EC2 + Compose for an app with a database, a cache, workers or cron jobs that run a command; otherwise Lightsail Containers, or Lambda Web Functions for an app that reads no environment variable | Side projects, low-traffic apps, tight budgets |
+| `aws-lean` | EC2 + Compose for an app with a database, a cache, a storage bucket, workers or cron jobs that run a command; otherwise Lightsail Containers. Lambda Web Functions instead for a JavaScript or TypeScript app with under 1,000 users a month, without websockets and without environment variables, in a region that has them | Side projects, low-traffic apps, tight budgets |
 | `aws-balanced` | ECS Fargate behind an ALB + RDS Single-AZ | Production SaaS with managed upgrades and zero server patching |
 | `aws-production-ha` | ECS Fargate multi-task + RDS Multi-AZ | High-availability workloads with strict uptime needs |
 

@@ -308,6 +308,37 @@ describe.skipIf(!findExecutable("git"))("--finish and --abort on a server the us
     }
   });
 
+  it("after an abort, gives the old app its deploy.healthTimeoutSeconds to answer (#617)", async () => {
+    for (const healthTimeoutSeconds of [undefined, 600]) {
+      const s = await ownMove("old");
+      await restoreOldConnection(s.deps.paths, { from: "own", to: "hetzner" });
+      const { retarget: _aborted, ...restored } = s.plan;
+      s.session.plan = DeployPlanSchema.parse({
+        ...restored,
+        target: ownPlan().target,
+        deploy: { ...restored.deploy, healthTimeoutSeconds },
+      });
+      const hosts = new FakeHosts([]);
+      let now = 0;
+      s.session.services = {
+        ...s.session.services,
+        remote: hosts.remote,
+        now: () => now,
+        // The app needs five minutes to start.
+        sleep: async (ms) => {
+          now += ms;
+          if (now >= 300_000) hosts.deploy(LAN_IPV4);
+        },
+      };
+      await reportAborted(s.session, { ipv4: OWN_IPV4 });
+      expect(s.deps.reporter.text()).toContain(
+        healthTimeoutSeconds === undefined
+          ? "does not answer its health check"
+          : "The move is aborted; shop runs on your old server.",
+      );
+    }
+  });
+
   it("after an abort, waits for the old app that was just started again before it warns", async () => {
     // Found live: a single check right after the old app's restart warned about a healthy app.
     const s = await ownMove("old");

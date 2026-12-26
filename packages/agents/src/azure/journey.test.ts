@@ -494,7 +494,8 @@ az() {
         if [ "$REFUSES" = INT ] && [ ! -e "$FAKE/ended" ]; then touch "$FAKE/ended"; kill -INT $$; kill -TERM $$; fi ;;
       "webapp stop"*)
         # The run is cancelled before Azure has the stop.
-        if [ "$REFUSES" = "INT before the stop" ]; then kill -INT $$; command sleep 3; fi ;;
+        if [ "$REFUSES" = "INT before the stop" ]; then kill -INT $$; command sleep 3; fi
+        if [ "$REFUSES" = "INT as the stop is asked" ]; then command sleep 3; fi ;;
     esac
   fi
   revision() { local name; name=$(of --"$1" "\${@:2}"); sed -n "\${name##*--}p" "$STATE/revisions"; }
@@ -590,6 +591,11 @@ curl() {
   esac
   printf %s "$status"
 }
+if [ "$RESTORING $REFUSES" = "true INT as the stop is asked" ]; then
+  # Before the shell's next command once it has put the stop in the background.
+  set -T
+  trap 'if [ "\${!:-}" != "" ] && [ "$BASHPID" = "$$" ] && [ ! -e "$FAKE/ended" ]; then touch "$FAKE/ended"; kill -INT $$; fi' DEBUG
+fi
 ${filled(step.run)}`;
     const env = Object.entries(step.env ?? {}).map(([name, value]) => [
       name,
@@ -1224,6 +1230,7 @@ describe("a new version that doesn't start on Azure (#540)", () => {
     "webapp config container set",
     "INT",
     "INT before the stop",
+    "INT as the stop is asked",
   ])(
     "starts App Service also when putting the version back ends at %s, and says so",
     async (refuses) => {

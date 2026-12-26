@@ -361,6 +361,22 @@ describe("feature 068 T6806: design without a web process", () => {
       expect(copiedWeb.app.healthPath).toBe(web.app.healthPath);
       expect(copiedWeb.app.healthCheck).toBeUndefined();
     });
+
+    it("compares and copies app.dependsOn with the companions it names (#617)", () => {
+      const plain = noWebPlan({ kind: "process" });
+      const image = { repository: "postgres", tag: "17", digest: `sha256:${"a".repeat(64)}` };
+      const companions = [{ name: "pg", image, memoryMb: 256 }];
+      const source = DeployPlanSchema.parse({
+        ...plain,
+        app: { ...plain.app, dependsOn: ["pg"] },
+        companions,
+      });
+      expect(sharedPartsDiffer(source, DeployPlanSchema.parse({ ...plain, companions }))).toEqual([
+        "app.dependsOn",
+      ]);
+      expect(withSharedParts(plain, source).app.dependsOn).toEqual(["pg"]);
+      expect(withSharedParts(source, plain).app).not.toHaveProperty("dependsOn");
+    });
   });
 
   describe("runDesign on the three fixtures (FR-6813)", () => {

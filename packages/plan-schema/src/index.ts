@@ -17,6 +17,7 @@ export {
 } from "./catalogue";
 export {
   AbsContainerPathSchema,
+  AppDependsOnSchema,
   allCompanionsOf,
   COMPANION_CAP_ALLOWLIST,
   type CompanionCapability,
@@ -165,6 +166,15 @@ export {
   linuxGsmRconRefusal,
   linuxGsmRconTransport,
 } from "./linuxgsm-rcon";
+export {
+  GAME_STEAM_LOGIN_NAMES,
+  GAME_STEAM_PASSWORD,
+  GAME_STEAM_USER,
+  gameNeedsSteamLogin,
+  isGameSteamLoginName,
+  LINUXGSM_STEAM_LOGIN_SCRIPTS,
+  linuxGsmNeedsSteamLogin,
+} from "./linuxgsm-steam-login";
 export * from "./mail-server";
 export { mailServerEnabled } from "./mail-server-gate";
 export {
@@ -299,12 +309,16 @@ export {
   hasLocalStorage,
   MAX_STORAGE_VOLUMES,
   RESERVED_STORAGE_VOLUME_NAMES,
+  STORAGE_VOLUME_SNAPSHOTS,
   type StorageVolume,
   StorageVolumeNameSchema,
   StorageVolumeSchema,
+  type StorageVolumeSnapshot,
   StorageVolumesSchema,
   storageDirsOverlap,
   storageVolumeKey,
+  storageVolumeSnapshotOf,
+  storageVolumesCopied,
   storageVolumesOf,
 } from "./storage-volumes";
 export {

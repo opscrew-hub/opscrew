@@ -73,6 +73,7 @@ export const HOST_STEP_IDS = [
   "game-agent",
   "game-migrate",
   "linuxgsm",
+  "steam-login",
   "mailcow-install",
   "mailcow-admin",
   "mailcow-open",
@@ -529,6 +530,9 @@ export const DesiredUptimeReportSchema = z.strictObject({
 });
 export type DesiredUptimeReport = z.infer<typeof DesiredUptimeReportSchema>;
 
+/** The plan's `deploy.healthTimeoutSeconds`, as plan-schema allows it. */
+export const HealthTimeoutSecondsSchema = z.number().int().min(60).max(900);
+
 /**
  * Desired one-time crash-loop rollback controller on this server (`DesiredHost.crashLoop`,
  * ADR 0042 Follow-up PR 3). Every bound is hashed into `hostPlanHash`.
@@ -542,6 +546,8 @@ export const DesiredCrashLoopSchema = z.strictObject({
   observationWindowSeconds: z.number().int().min(60).max(3600).default(300),
   previousReleaseSource: z.literal("recorded-digest").default("recorded-digest"),
   timerIntervalSec: z.number().int().min(10).max(300).default(30),
+  /** The plan's `deploy.healthTimeoutSeconds`: how much longer a rollback's start may take (#617). */
+  healthTimeoutSeconds: HealthTimeoutSecondsSchema.optional(),
   /** Pinned Node image (`node:24-alpine@sha256:...`) used to run the isolated decision container. */
   nodeImage: z.string().regex(/^[a-z0-9][a-z0-9._:/-]+@sha256:[0-9a-f]{64}$/, {
     message: "must be a pinned image digest (<repo>@sha256:<64 hex>)",
@@ -695,6 +701,8 @@ const WebAutoscaleSchema = z.strictObject({
   drainSeconds: z.number().int().min(0).max(3600).default(15),
   healthCheckPath: z.string().startsWith("/").default("/"),
   healthCheckIntervalSeconds: z.number().int().min(5).max(300).default(10),
+  /** The plan's `deploy.healthTimeoutSeconds`: how long a started copy may take (#617). */
+  healthTimeoutSeconds: HealthTimeoutSecondsSchema.optional(),
   primaryHost: z.string().min(1).optional(),
   copyKeySha256: Sha256Schema,
   timerIntervalSec: z.number().int().min(10).max(3600).default(60),
@@ -856,6 +864,11 @@ export const DesiredHostSchema = z
     web: z.literal(false).optional(),
     /** The desired game runs under OpsCrew's native LinuxGSM service. */
     linuxGsm: z.literal(true).optional(),
+    /**
+     * The app is a game in Docker: the `docker` step upgrades exactly Docker 29.4.2, in which
+     * SteamCMD cannot use the network (#653). Absent for every other app and a native game.
+     */
+    dockerGame: z.literal(true).optional(),
     /**
      * The app is a mail server (feature 103), set up by its own host plan (`planMailcow`): it needs
      * the server to itself, and ufw stays as it is, since mailcow manages the firewall's rules.
@@ -1219,6 +1232,14 @@ export interface ApplySecrets {
    * it: lines of `NAME=value`.
    */
   mailcowOffsiteEnv?: string;
+  /**
+   * The Steam login of a bare-metal game whose files need one (`linuxgsm`, `steam-login`, #636):
+   * written only to the game's own `secrets-<script>.cfg`, never in the plan.
+   */
+  steamUser?: string;
+  steamPassword?: string;
+  /** A Steam Guard code (`steam-login`): used once, then gone. OpsCrew keeps it nowhere. */
+  steamGuardCode?: string;
 }
 
 export type SecretName = keyof ApplySecrets;

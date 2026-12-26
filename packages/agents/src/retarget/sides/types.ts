@@ -100,13 +100,18 @@ export interface MoveSide {
   shell?(session: MoveBase): Promise<RemoteExec>;
   /** A server's side: what its last deploy left in the app's folder. */
   deployed?(session: MoveBase): Promise<DeployedState>;
-  /** Stops the app, its workers and its cron (not its stateful services, not the edge). */
+  /**
+   * Stops the app, its workers and its cron, then its companions cleanly, which write to its folders
+   * too (not its stateful services, not the edge).
+   */
   stopApp(session: MoveBase): Promise<void>;
   /**
    * Starts what {@link stopApp} stopped, in place (the app's container and its route stay);
    * `webOnly` leaves the workers and cron stopped on a server.
    */
   startApp(session: MoveBase, how?: { webOnly?: boolean }): Promise<void>;
+  /** Starts the app's companions alone, in their order, each ready before the next. */
+  startCompanions(session: MoveBase): Promise<void>;
   /**
    * Stops the named stateful services cleanly (Compose service names), and the app's own
    * monitoring stack when it runs on this side's server.
