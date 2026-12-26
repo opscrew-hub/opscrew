@@ -89,6 +89,13 @@ function planFor({ shmSizeMb = 128, fails = false, helper }: Shape = {}): Deploy
     app: {
       ...own.app,
       name: APP,
+      build: {
+        builder: "own-dockerfile",
+        chosen: "user",
+        reason: "Test builder",
+        probe: "none",
+        workdir: "/work",
+      },
       releaseCommand: fails ? `${MIGRATE} && exit 3` : MIGRATE,
       dependsOn: ["pg", ...(helper === undefined ? [] : ["helper"])],
     },
