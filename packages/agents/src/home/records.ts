@@ -36,6 +36,25 @@ export interface UpdaterRecordsTarget {
   app: string;
   zoneId: string;
   name: string;
+  /** Only the records that are as they were then ({@link updaterRecordPrints}); all without it. */
+  known?: readonly string[];
+}
+
+/** One record's hash: it says whether the record changed, and not what its address is. */
+const printOf = ({ id, type, content }: { id: string; type: string; content: string }): string =>
+  sha256Hex(canonicalJson([id, type, content]));
+
+/** The updater's A and AAAA records at a name now, each as a hash. */
+export async function updaterRecordPrints(
+  client: Pick<UpdaterRecordsClient, "listDnsRecords">,
+  { zoneId, name }: Pick<UpdaterRecordsTarget, "zoneId" | "name">,
+): Promise<string[]> {
+  return (await client.listDnsRecords(zoneId, { name }))
+    .filter(({ comment, type }) => {
+      return comment === UPDATER_RECORD_COMMENT && (type === "A" || type === "AAAA");
+    })
+    .map(printOf)
+    .sort();
 }
 
 /**
@@ -44,11 +63,12 @@ export interface UpdaterRecordsTarget {
  */
 export async function planRecordDeletion(
   client: UpdaterRecordsClient,
-  { app, zoneId, name }: UpdaterRecordsTarget,
+  { app, zoneId, name, known }: UpdaterRecordsTarget,
 ): Promise<UpdaterRecordsDeletion | undefined> {
   const listed = await client.listDnsRecords(zoneId, { name });
   const records: UpdaterRecordsDeletion["records"] = listed
     .filter((record) => record.comment === UPDATER_RECORD_COMMENT)
+    .filter((record) => known === undefined || known.includes(printOf(record)))
     .flatMap(({ id, type, name: at }) =>
       type === "A" || type === "AAAA" ? [{ id, type, name: at } as const] : [],
     )

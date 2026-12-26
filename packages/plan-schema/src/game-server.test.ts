@@ -1166,6 +1166,7 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
     // the plan and declared schemas re-pinned at e3f913f3a, after feature 085's Ruby fields,
     // and the architecture, declared and plan schemas re-pinned after feature 087's Elixir fields.
     // The declared schema re-pinned after feature 091's T9113 reworded game.rcon's description.
+    // The declared and plan schemas re-pinned after #629's security.probeRule.
     const BEFORE = {
       "plan.yaml": "840f365f6c73e5be81fb61baacbfec35e975bebfb6afb456049316dd85e5bcb0",
       "plan-no-web.yaml": "9bbfd275ca0d97932755b8df04561a81de0515c2bf38aadb1107515ab7caee0e",
@@ -1186,10 +1187,10 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
       "legacy plan": "c364173f1ac479f638a64a38bc0b52773171b8ae6268e5b425f88079c4716201",
       "legacy declared": "c9d05b3dca2b23f56949696be582431769dc9f92a2f5f4deef41fcd6deddae82",
       "schema app": "50defe16a399ff2e902248f47eb3bffcd4c9ed04d28fbc2c0c7d87b315df405c",
-      "schema declared": "ff80afa84343855d107d55c33b895be29e0801db3724636e08d23b98eb505df0",
+      "schema declared": "820401a6d53e45a6a5546de777114e995c37de2a5eb60144a60d9645b051844e",
       "schema architecture": "1bb6131eac5776f8e38829b7fc6312569aef702fe20bb94641701b6192073d3d",
       "schema requirements": "09e6e326aaa604422b02f4a6caec9c95859a800c5224b90cc09c0273bace58e5",
-      "schema plan": "9113f6a61d4d98b6e081d71349b7f6282183a39ca1ab2f61826e1c5ef0148430",
+      "schema plan": "9cf8359b8f659b10dc6c4f62e6c25cfe886578bfb1ca5bcdeccaf8178e9f6c93",
       "schema credentials": "af61145a075699203195868646dcc112147808ea51c9d8c436b9b357fd34962c",
     };
 
@@ -1256,6 +1257,7 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
       const sharedWeb: unknown[] = [];
       const migrations: unknown[] = [];
       const declaredConfigs: unknown[] = [];
+      const declaredBuildMarkers: unknown[] = [];
       /**
        * The schema with each `writableConfigs` union put back to its legacy branch, each
        * agent's optional `query` (feature 090) and `controls` and each `rcon`'s optional
@@ -1264,8 +1266,8 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
        * `denoPermissions` left out, and each linuxgsm's optional `diskGb`, `ports` and
        * `portOffset` and each cloud target's optional `sharedPorts` (feature 094) and
        * `sharedWeb`, and the deployment's `webPortsOpenTo` (feature 108) left out, and
-       * the declared app's optional `game.writableConfigs` (#559) and each linuxgsm's optional
-       * `startScript` (#609) left out.
+       * the declared app's optional `game.writableConfigs` (#559), `game.buildMarkerPath` (#635)
+       * and each linuxgsm's optional `startScript` (#609) left out.
        */
       const laterBuildKeys = new Set([
         "jvmMaxRamPercentage",
@@ -1315,6 +1317,10 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
           }
           if (declaredGameProperties && key === "writableConfigs") {
             declaredConfigs.push(value);
+            continue;
+          }
+          if (declaredGameProperties && key === "buildMarkerPath") {
+            declaredBuildMarkers.push(value);
             continue;
           }
           if (agentProperties && key === "query") {
@@ -1401,6 +1407,8 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
           if (key === "googleStorage" && "objectStorage" in node) continue;
           // Issue #540: what the user chose with `--set`, which a cloud's target keeps.
           if (key === "choices" && "preset" in node && "pins" in node) continue;
+          // Issue #623: `app.single`, a web process that must never run twice.
+          if (key === "single" && "healthCheck" in node && "healthPath" in node) continue;
           const items = (value as { items?: { anyOf?: unknown[] } } | null)?.items;
           if (key === "writableConfigs" && items?.anyOf !== undefined) {
             expect(items.anyOf).toHaveLength(2);
@@ -1441,6 +1449,12 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
       expect(declaredConfigs[0]).toMatchObject({
         type: "array",
         items: { anyOf: [expect.any(Object), typedBranches[0]] },
+      });
+      // #635: only the declared app's game gains the build marker path on its own.
+      expect(declaredBuildMarkers).toHaveLength(1);
+      expect(declaredBuildMarkers[0]).toMatchObject({
+        type: "string",
+        minLength: 1,
       });
       // Feature 090: the plan's gameServer.agent and the declared app's game.agent each gain the
       // same optional query, and nothing else changes.

@@ -133,13 +133,14 @@ import { requireOwnHostnames } from "../environments/hostnames";
 import { requireSharedParts, sharedPartsSource } from "../environments/shared-parts";
 import { hasGameMigration, requireNoGameMigration } from "../game-migrate";
 import { runGcpProvision } from "../gcp";
+import { deleteLeftNames, previewLeftNames } from "../home/left";
 import { removeUnusedOutsideCheck } from "../home/outside-check";
 import { provisionHosting } from "../hosting/provision";
 import { localPlanFile } from "../localhost/plan";
 import { provisionLocalhost } from "../localhost/provision";
 import { finishMove, recordSwitchedMove, requireMovable, runMove } from "../move";
 import { moveShell } from "../move/shells";
-import { isOwnSwarmPlan } from "../own/swarm";
+import { isOwnSwarmPlan, requireNoOwnSwarmPin, requireNoOwnSwarmStackOnHost } from "../own/swarm";
 import { cloudConnectorRemoval } from "../portainer/run";
 import { appZoneDomain, requireAppZonePreviews, waitForPreviewsPack } from "../previews/app-zone";
 import {
@@ -367,7 +368,7 @@ import {
   setupGitPlatform,
 } from "./git-platform";
 import { requireNoMoveInProgress, warnInTempFolder } from "./guard";
-import { type LeavingHome, switchAccessMode } from "./home-switch";
+import { type LeavingHome, sayDeletion, switchAccessMode } from "./home-switch";
 import { appSetUp, requireKnownValues, requireNewestValues, storedAppValues } from "./known-values";
 import {
   applyCloudLinuxGsm,
@@ -877,6 +878,9 @@ async function provisionFlow(
   const flags = await commandFlags(root, deps.paths.environment, deps.paths.app);
   /** The command again for this environment. */
   const rerun = `${command}${flags}`;
+  if (ownServer && phase === "provision") {
+    await requireNoOwnSwarmPin(deps.paths, plan, flags);
+  }
   /** What pauses the environment's deploys, once it is read below. */
   let paused: DeployPause | undefined;
   /** Servers on demand that the plan doesn't have any more go (feature 100, T10021). */
@@ -1150,6 +1154,9 @@ async function provisionFlow(
   // A preview environment on the user's own server is refused first when the server holds another
   // app: previews need a server with nothing else on it.
   if (previews && early !== undefined) requireServerForPreviews(early.facts, plan.app.name, again);
+  if (ownServer && phase === "provision" && early !== undefined) {
+    requireNoOwnSwarmStackOnHost(plan, early.facts, flags);
+  }
   const cloudflare = await setupCloudflare(deps, plan, services);
   const thirdPartyEdge = await setupThirdPartyEdge(deps, plan, services);
   // Previews below the app's zone (FR-2231): the zone checked again, read-only, before any plan.
@@ -2588,6 +2595,18 @@ async function provisionFlow(
         appHost = host;
         hostPlanHash = host.hash;
         appPending = host.plan.steps.some((step) => step.state === "change");
+        if (leavingHome === undefined) {
+          const planned = await previewLeftNames(deps, { plan, facts: ownRun.facts });
+          for (const deletion of planned) {
+            sayDeletion(deps, plan.app.name, {
+              ...deletion,
+              hostHash: appPending ? host.hash : undefined,
+            });
+          }
+          if (planned.length > 0) {
+            leavingHome = { recordsPlanHashes: planned.map(({ planHash }) => planHash) };
+          }
+        }
         linuxGsmHost = await applyOwnLinuxGsm(deps, {
           plan,
           remote: ownRun.session.remote,
@@ -3085,6 +3104,7 @@ async function provisionFlow(
       command,
     });
     if (host.approval) approvals.push(approvalEntry(host.approval));
+    await deleteLeftNames(deps, { plan, facts: ownRun.facts, command, phase });
     // The server changed before the removal already when that deleted the tunnel.
     let hostApplied = host.applied || earlyHost?.applied === true;
     plan = record(hostApplied);
@@ -4914,6 +4934,9 @@ async function provisionManagedCloud(
       ? {}
       : { typedNames: { [result.planSummary.planHash]: { phrase: typedName, deletes: true } } }),
     ...(result.dnsPlanHash === undefined ? {} : { cloudflarePlanHash: result.dnsPlanHash }),
+    ...(result.leftDnsPlanHash === undefined
+      ? {}
+      : { leftRecordsPlanHash: result.leftDnsPlanHash }),
     ...pr,
   };
 }
@@ -5019,11 +5042,11 @@ function typedNamesOf(outcomes: readonly (HostPlanOutcome | undefined)[]) {
 /** The plans of leaving home a `--plan-only` run names for its approval command. */
 function leavingHashes(
   leaving: LeavingHome | undefined,
-): Pick<ProvisionResult, "leaveHomeHostPlanHash" | "homeRecordsPlanHash"> {
+): Pick<ProvisionResult, "leaveHomeHostPlanHash" | "homeRecordsPlanHashes"> {
   return {
     ...(leaving?.hostPlanHash !== undefined ? { leaveHomeHostPlanHash: leaving.hostPlanHash } : {}),
-    ...(leaving?.recordsPlanHash !== undefined
-      ? { homeRecordsPlanHash: leaving.recordsPlanHash }
+    ...(leaving?.recordsPlanHashes !== undefined
+      ? { homeRecordsPlanHashes: leaving.recordsPlanHashes }
       : {}),
   };
 }

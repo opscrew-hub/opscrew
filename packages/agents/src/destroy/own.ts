@@ -43,6 +43,7 @@ import {
 import { cloudProvider } from "@opscrew/providers";
 import { planUptimeTeardown } from "../check/uptime";
 import type { PhaseDeps } from "../context";
+import { noteNamesOfTeardown } from "../home/left";
 import { providerProfile } from "../providers";
 import {
   checkProvider,
@@ -1560,6 +1561,7 @@ export async function destroyOwnServer(
         : destroyed.length > 0
           ? "The app's Cloudflare resources are deleted already; the app is still on your server. Run `opscrew destroy` again to finish."
           : undefined;
+      if (facts !== undefined) await noteNamesOfTeardown(deps, facts, plan);
       const result = await applyHostPlanApproved(deps, host, teardown, {
         deployPlan: plan,
         name,
@@ -1592,6 +1594,7 @@ export async function destroyOwnServer(
       });
       // A second app's key line is off the server: its next login is the first app's again.
       if (removedKey(result.steps)) await forgetJoined(deps.paths);
+      if (facts !== undefined) await noteNamesOfTeardown(deps, facts, plan);
       hostPlans.teardown = result.hash;
       teardownApproval = result.approval;
       deps.reporter.success(
@@ -1624,7 +1627,7 @@ export async function destroyOwnServer(
 
   // 6a. At home: the records the address updater kept, once the teardown removed it from the
   // server, through their own plan approved by its hash with the app's name typed.
-  if (removeApp) await deleteHomeRecords(deps, plan, command);
+  if (removeApp) await deleteHomeRecords(deps, plan, command, facts);
 
   // 6b. This app's hostnames leave OpsCrew's shared Cloudflare rules (`cloudflare-apply`)
   const sharedApproval = await applySharedRemoval(deps, plan, shared);

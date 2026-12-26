@@ -38,6 +38,7 @@ import {
   projectRunner,
   readyRemote,
   ScriptedApprovalHandler,
+  sitePlan,
   testPlan,
   writeArchitecture,
 } from "../testing";
@@ -451,6 +452,89 @@ describe("a WordPress site's xmlrpc.php left open behind Cloudflare's probe rule
     expect((await record(s)).hostnames).toEqual({ [WORDPRESS]: hosts, [TLS]: hosts });
     expect(s.zone.opscrewRule(WAF, XMLRPC)).toBeUndefined();
     expect(s.zone.opscrewRule(WAF, WORDPRESS)).toMatchObject({ action: "block", enabled: true });
+  });
+});
+
+// #629: apps whose own paths hold a probe's name below the root (`security.probeRule: root`).
+describe("an app whose probe rule checks only the start of the path", () => {
+  const ROOT = "opscrew-block-probes-root";
+  const hosts = ["cloud.example.com"];
+  const base = testPlan({ domain: "cloud.example.com" });
+  const root = { ...base, security: { ...base.security, probeRule: "root" as const } };
+  const planned = async (s: Hetzner, plan: DeployPlan) =>
+    (
+      await planSharedCloudflare(s.deps, {
+        services: s.services,
+        plan,
+        cloudflare: {
+          zoneId: FAKE_ZONE_ID,
+          zoneName: "example.com",
+          accountId: FAKE_ACCOUNT_ID,
+        },
+        command: "opscrew provision",
+      })
+    )?.main;
+  const apply = async (s: Hetzner, plan: DeployPlan) => {
+    const main = await planned(s, plan);
+    if (main === undefined) throw new Error("no plan");
+    const client = fakeSharedCloudflare(s.zone);
+    const result = await applyShared(client, main.plan, { approvedHash: main.plan.hash });
+    await mkdir(dirname(s.deps.paths.files.cloudflareRecord), { recursive: true });
+    await writeFile(s.deps.paths.files.cloudflareRecord, JSON.stringify(result.record));
+    return main;
+  };
+
+  it("sharedDesired names the rule in place of the common one, on a server and on Cloudflare's hosting", () => {
+    expect(sharedDesired(root, "example.com")).toEqual({
+      hostnames: { [BLOCK]: [], [ROOT]: hosts, [TLS]: hosts },
+    });
+    const site = sitePlan();
+    const rooted = { ...site, security: { ...site.security, probeRule: "root" as const } };
+    const before = sharedDesired(site, "example.com").hostnames;
+    expect(before).not.toHaveProperty(ROOT);
+    expect(sharedDesired(rooted, "example.com").hostnames).toEqual({
+      ...before,
+      [BLOCK]: [],
+      [ROOT]: before[BLOCK],
+    });
+  });
+
+  it("moves the app when the setting is turned on or off, and leaves another app's hostname", async () => {
+    const s = await hetzner();
+    await otherApp(s.zone, ["shop.example.com"]);
+    await apply(s, base);
+    const on = await apply(s, root);
+    expect(on.plan.changes.map((c) => c.kind)).toEqual(["update-hostnames", "add-rule"]);
+    expect((await record(s)).hostnames).toEqual({ [ROOT]: hosts, [TLS]: hosts });
+    expect(s.zone.opscrewRule(WAF, BLOCK)?.expression).toContain('{"shop.example.com"}');
+    // Drift and the next provision plan the same: nothing to change.
+    expect((await planned(s, root))?.plan).toMatchObject({ changes: [], findings: [] });
+
+    await apply(s, base);
+    expect((await record(s)).hostnames).toEqual({ [BLOCK]: hosts, [TLS]: hosts });
+    expect(s.zone.opscrewRule(WAF, ROOT)).toBeUndefined();
+  });
+
+  it("says in the approval that the app uses one more WAF custom rule, and the Free plan's limit", async () => {
+    const s = await hetzner();
+    expect((await planned(s, root))?.details).toContain(
+      "This app's probe rule checks only the start of the path (security.probeRule: root), through a probe rule of its own kind, so the zone uses one more WAF custom rule (Cloudflare's Free plan allows 5 in a zone).",
+    );
+    expect((await planned(s, base))?.details).not.toContain("probeRule");
+  });
+
+  it("is refused for a WordPress site", async () => {
+    const s = await hetzner();
+    await writeArchitecture(s.deps.paths.files.architecture, "cloud");
+    const file = s.deps.paths.files.architecture;
+    const architecture = await readArtifact("architecture", file);
+    await writeArtifact("architecture", file, {
+      ...architecture,
+      facts: { ...architecture.facts, frameworks: [{ name: "wordpress", path: "." }] },
+    });
+    const error = (await planned(s, root).catch((e: unknown) => e)) as OpsCrewError;
+    expect(error.code).toBe("INVALID_INPUT");
+    expect(error.message).toContain("security.probeRule: root can't go with a WordPress site");
   });
 });
 

@@ -40,6 +40,7 @@ import {
   appBucketName,
   bucketAtDestroy,
   bucketStatusLines,
+  endDestroy,
   spareKeysText,
 } from "../shared/cloud-bucket-life";
 import { cloudWorkerAndJobNames, cloudWorkersAndJobs } from "../shared/cloud-jobs";
@@ -58,6 +59,7 @@ import {
   takeManagedSnapshot,
   writeManagedSecrets,
 } from "../shared/managed-cloud";
+import { notedDomain } from "../shared/managed-dns-left";
 import {
   outputsBeforeDestroy,
   removeManagedDns,
@@ -621,27 +623,30 @@ async function destroy(
     // Only now that the resources are gone: the records OpsCrew wrote for them.
     // As `runGcpProvision` wrote them: the DNS authorization CNAME, and the record to the global
     // load balancer's IP (`alb_ip`), else a Compute Engine server's (`app_endpoint`).
-    const written = writtenRecords(plan, outputs, {
-      validation: "acme_validation_records",
-      type: "CNAME",
-      address:
-        typeof outputs.alb_ip === "string"
-          ? outputs.alb_ip
-          : target.compute === "compute-engine"
-            ? outputs.app_endpoint
-            : undefined,
-    });
-    const { left } = await removeManagedDns(deps, {
-      ...(options.backAt === undefined ? {} : { backAt: options.backAt }),
+    const written = writtenRecords(
       plan,
-      provider: "Google Cloud",
-      ...written,
-    });
-    return {
-      planSummary,
-      destroyed: true,
-      recordsLeft: [...(left === undefined ? [] : [left]), ...(await bucket.finish())],
-    };
+      outputs,
+      {
+        validation: "acme_validation_records",
+        type: "CNAME",
+        address:
+          typeof outputs.alb_ip === "string"
+            ? outputs.alb_ip
+            : target.compute === "compute-engine"
+              ? outputs.app_endpoint
+              : undefined,
+      },
+      await notedDomain(deps.paths),
+    );
+    const records = () =>
+      removeManagedDns(deps, {
+        ...(options.backAt === undefined ? {} : { backAt: options.backAt }),
+        plan,
+        provider: "Google Cloud",
+        ...written,
+      });
+    const recordsLeft = await endDestroy(deps, records, bucket);
+    return { planSummary, destroyed: true, recordsLeft };
   } finally {
     await release();
     await bucket.close();

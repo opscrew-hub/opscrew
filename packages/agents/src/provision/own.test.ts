@@ -25,6 +25,7 @@ import { describe, expect, it } from "vitest";
 import { runDns } from "../dns";
 import { allocateNetwork } from "../network";
 import { networked, splitPlan, withNetwork } from "../network/__fixtures__/plans";
+import { recordOwnSwarmPin } from "../own/swarm";
 import type { PortainerServices } from "../portainer";
 import { type OwnHostPlanInput, rotateSshKey } from "../rotate/keys";
 import { planAndCopyFiles } from "../secrets/__fixtures__/world";
@@ -859,6 +860,93 @@ describe.skipIf(!findExecutable("git"))("runProvision on a server the user owns"
         });
         expect(run.facts.arch).toBe(arch);
       }
+    });
+
+    it("refuses Compose provision in prepareOwnServer when the server still has the app's Swarm stack (#623)", async () => {
+      const plan = ownPlan();
+      const base = freshFacts();
+      const s = await setup({
+        plan,
+        facts: {
+          ...base,
+          docker: { ...base.docker, swarm: true, swarmStacks: [`opscrew-${plan.app.name}`] },
+        },
+      });
+      const err = (await prepareOwnServer(s.deps, {
+        plan,
+        options: { hostKey: ED25519_FINGERPRINT },
+        services: s.services,
+        deployPublicKey: OTHER_DEPLOY_KEY,
+        deployKeyFile: s.deps.paths.files.deployKey,
+        phase: "provision",
+        command: "opscrew provision",
+      }).catch((e: unknown) => e)) as OpsCrewError;
+      expect(err.code).toBe("PHASE_PRECONDITION");
+      expect(err.message).toContain(`opscrew-${plan.app.name}`);
+      expect(err.hint).toContain(`docker stack rm opscrew-${plan.app.name}`);
+      expect(err.hint).not.toContain("opscrew destroy");
+      expect(s.host.applies).toHaveLength(0);
+    });
+
+    it("stops runProvision on an own server before any change when a Swarm pin exists, or when the server still has the Swarm stack without a pin (#623)", async () => {
+      const plan = ownPlan();
+      const stackName = `opscrew-${plan.app.name}`;
+
+      // 1. Local Swarm pin present -> stops at runProvision's pin check before connecting or mutating.
+      const withPin = await setup({ plan });
+      await recordOwnSwarmPin(withPin.deps.paths, {
+        clusterId: "cluster-11111111111111111",
+        dataNodeId: "aaaaaaaaaaaaaaaaaaaaaaaaa",
+      });
+      const pinErr = (await runProvision(withPin.deps, {
+        services: withPin.services,
+        hostKey: ED25519_FINGERPRINT,
+        planOnly: true,
+      }).catch((e: unknown) => e)) as OpsCrewError;
+      expect(pinErr.code).toBe("PHASE_PRECONDITION");
+      expect(pinErr.message).toContain(stackName);
+      expect(pinErr.hint).toContain("set `server.swarm` back to `no`");
+      expect(withPin.host.applies).toHaveLength(0);
+
+      // 2. No pin, but server still runs the Swarm stack -> stops at runProvision's early check.
+      const base = freshFacts();
+      const withStack = await setup({
+        plan,
+        facts: {
+          ...base,
+          docker: { ...base.docker, swarm: true, swarmStacks: [stackName] },
+        },
+      });
+      const stackErr = (await runProvision(withStack.deps, {
+        services: withStack.services,
+        hostKey: ED25519_FINGERPRINT,
+        planOnly: true,
+      }).catch((e: unknown) => e)) as OpsCrewError;
+      expect(stackErr.code).toBe("PHASE_PRECONDITION");
+      expect(stackErr.message).toContain(stackName);
+      expect(stackErr.hint).toContain(`docker stack rm ${stackName}`);
+      expect(stackErr.hint).not.toContain("opscrew destroy");
+      expect(withStack.host.applies).toHaveLength(0);
+
+      // 3. No pin, active Swarm manager where docker stack ls failed -> stops before any change.
+      const withFailedCheck = await setup({
+        plan,
+        facts: {
+          ...base,
+          docker: { ...base.docker, swarm: true, swarmStacksCheckFailed: true },
+        },
+      });
+      await expect(
+        runProvision(withFailedCheck.deps, {
+          services: withFailedCheck.services,
+          hostKey: ED25519_FINGERPRINT,
+          planOnly: true,
+        }),
+      ).rejects.toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringContaining("docker stack ls"),
+      });
+      expect(withFailedCheck.host.applies).toHaveLength(0);
     });
 
     it("refuses PostGIS in prepareExtraOwnServer when inspected facts report arm64, while allowing amd64 and vector on arm64", async () => {

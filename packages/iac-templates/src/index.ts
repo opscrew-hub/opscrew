@@ -150,6 +150,7 @@ export {
   pythonMatrixFramework,
   quotedOr,
 } from "./python/dockerfile";
+export { appStopGraceSeconds } from "./python/server";
 export {
   type PythonLimits,
   type PythonSizing,
