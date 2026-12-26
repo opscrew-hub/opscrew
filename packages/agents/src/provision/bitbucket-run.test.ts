@@ -4,7 +4,7 @@ import { fakeSecret } from "@opscrew/core/testing";
 import { gitPlatform, gitPlatformWording } from "@opscrew/git-platforms";
 import { DASHBOARD_ENVIRONMENT } from "@opscrew/iac-templates";
 import { describe, expect, it } from "vitest";
-import { checkBitbucketRun } from "./bitbucket-run";
+import { BITBUCKET_RUN_INPUTS, checkBitbucketRun } from "./bitbucket-run";
 
 const STEP_TOKEN = fakeSecret("bitbucket-token", "step");
 const ENV = {
@@ -29,7 +29,9 @@ async function check(
     });
     if (answer instanceof Error) throw answer;
     if (typeof answer === "number") return new Response("{}", { status: answer });
-    return new Response(JSON.stringify({ uuid: "{p}", build_number: 12, ...answer }));
+    return new Response(
+      JSON.stringify({ uuid: ENV.BITBUCKET_PIPELINE_UUID, build_number: 12, ...answer }),
+    );
   };
   const note = checkBitbucketRun(
     { env: { ...ENV, ...env }, fetch, redactor: new Redactor(), version: "9.9.9" },
@@ -44,7 +46,7 @@ const variables = (...names: string[]) => ({
 
 describe("a dashboard job in a Bitbucket pipeline (#638)", () => {
   it("goes on with the job's own inputs, asking with the step's token", async () => {
-    const { note, asked } = await check(variables("OP", "OPSCREW_JOB_KEY"), {
+    const { note, asked } = await check(variables("OP", "JOB_KEY", ...BITBUCKET_RUN_INPUTS), {
       BITBUCKET_TOKEN: fakeSecret("bitbucket-token", "stored"),
     });
     expect(note).toBeUndefined();
@@ -63,6 +65,10 @@ describe("a dashboard job in a Bitbucket pipeline (#638)", () => {
       "OPSCREW_RECOVERY_KEY",
       "OPSCREW_STATE_PASSPHRASE",
       "OPSCREW_STORAGE_SECRET_ACCESS_KEY",
+      "OPSCREW_REGISTRY_TOKEN",
+      "OPSCREW_DATA_KEY",
+      "OPSCREW_SECRETS_KEY",
+      "OPSCREW_A_LATER_ONE",
       "BITBUCKET_OAUTH_TOKEN",
     ]) {
       const error = await check(variables("OP", name)).then(
@@ -79,6 +85,23 @@ describe("a dashboard job in a Bitbucket pipeline (#638)", () => {
     await expect(check(variables("HCLOUD_TOKEN", "CLOUDFLARE_API_TOKEN"))).rejects.toMatchObject({
       message: expect.stringContaining("CLOUDFLARE_API_TOKEN and HCLOUD_TOKEN"),
     });
+  });
+
+  it("checks a run that turns the job's flag off, in the dashboard's environment", async () => {
+    for (const flag of ["0", undefined]) {
+      const env = {
+        OPSCREW_ACTIONS_RUN: flag,
+        BITBUCKET_DEPLOYMENT_ENVIRONMENT: DASHBOARD_ENVIRONMENT,
+      };
+      await expect(check(variables("HCLOUD_TOKEN"), env)).rejects.toMatchObject({
+        code: "PHASE_PRECONDITION",
+      });
+    }
+  });
+
+  it("doesn't take another run's answer for its own", async () => {
+    const other = { uuid: "{00000000-0000-4000-8000-000000000002}", ...variables() };
+    expect((await check(other)).note).toContain("Bitbucket's answer is about another run");
   });
 
   it("goes on and says so when Bitbucket doesn't tell", async () => {
@@ -107,6 +130,7 @@ describe("a dashboard job in a Bitbucket pipeline (#638)", () => {
   it("does nothing outside such a job", async () => {
     for (const env of [
       { OPSCREW_ACTIONS_RUN: undefined },
+      { OPSCREW_ACTIONS_RUN: "0", BITBUCKET_DEPLOYMENT_ENVIRONMENT: "opscrew-production" },
       { BITBUCKET_PIPELINE_UUID: undefined },
     ]) {
       const { note, asked } = await check(500, { ...env, BITBUCKET_REPO_IS_PRIVATE: "false" });

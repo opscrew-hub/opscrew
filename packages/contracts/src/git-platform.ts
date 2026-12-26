@@ -109,6 +109,8 @@ export interface GitPlatformPipelineRun {
   ref?: string;
   sha?: string;
   createdAt?: string;
+  /** The platform's own id of the run, where it has one besides the number (Bitbucket). */
+  uuid?: string;
   /** The names of the variables the run was started with, where the platform says (Bitbucket). */
   variableNames?: readonly string[];
 }

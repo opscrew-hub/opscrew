@@ -203,6 +203,7 @@ function toPipelineRun(
     ...(raw.target?.ref_name !== undefined ? { ref: raw.target.ref_name } : {}),
     ...(raw.target?.commit?.hash !== undefined ? { sha: raw.target.commit.hash } : {}),
     ...(raw.created_on !== undefined ? { createdAt: raw.created_on } : {}),
+    uuid: raw.uuid,
     ...(raw.variables !== undefined ? { variableNames: raw.variables.map(({ key }) => key) } : {}),
   };
 }

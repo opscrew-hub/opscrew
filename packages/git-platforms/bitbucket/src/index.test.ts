@@ -408,6 +408,7 @@ describe("BitbucketClient REST API 2.0", () => {
     });
     const ran = await client.getPipelineRun(remote, 42);
     expect(ran.status).toBe("success");
+    expect(ran.uuid).toEqual(expect.any(String));
     // This answer doesn't name the run's variables, which isn't the same as naming none.
     expect(ran.variableNames).toBeUndefined();
     // Retrying a custom rollback run must refuse instead of triggering a branch deploy!

@@ -1,26 +1,25 @@
 /**
  * What a command checks first when it runs in a Bitbucket pipeline as a job of the dashboard's
  * (`OPSCREW_ACTIONS_RUN`, #638). Whoever starts a pipeline can give it variables that win over the
- * ones stored in the deployment environment, a secret's included, so a run with its own value for
- * one stops. This catches mistakes and simple misuse. It is no security boundary: people who can
+ * ones stored in the deployment environment, so a run with its own value for a secret or a setting
+ * of OpsCrew's stops. This catches mistakes and simple misuse. It is no security boundary: people who can
  * push can change the job itself.
  */
 import type { FetchLike, GitPlatformRemote } from "@opscrew/contracts";
 import { errorText, isActionsRun, listText, OpsCrewError, type Redactor } from "@opscrew/core";
 import { gitPlatform } from "@opscrew/git-platforms";
-import { RECOVERY_KEY_SECRET } from "./git-platform";
-import { NEW_STORAGE_KEY_VARS, STORAGE_KEY_VARS } from "./storage";
+import { DASHBOARD_ENVIRONMENT } from "@opscrew/iac-templates";
 
 /** The token Bitbucket makes for each step, for its own repository and only while the step runs. */
 const STEP_TOKEN = "BITBUCKET_OAUTH_TOKEN";
 
-/** The secrets of OpsCrew's own a run may not bring; the providers' tokens come from the caller. */
-const OWN_SECRETS: readonly string[] = [
-  RECOVERY_KEY_SECRET,
-  "OPSCREW_STATE_PASSPHRASE",
-  ...Object.values(STORAGE_KEY_VARS),
-  ...Object.values(NEW_STORAGE_KEY_VARS),
-  STEP_TOKEN,
+/**
+ * The only `OPSCREW_*` names a run may bring: the job's inputs, as docs/guide/actions-runs.md lists
+ * them for Bitbucket. Every other one is refused, so a new secret is covered from the start.
+ */
+export const BITBUCKET_RUN_INPUTS: readonly string[] = [
+  "OPSCREW_ACTIONS_RUN",
+  "OPSCREW_REPORT_PATH",
 ];
 
 /** How long Bitbucket may take to answer. */
@@ -50,13 +49,14 @@ async function runVariables(
     timer = setTimeout(() => resolve({ why: "Bitbucket didn't answer" }), ANSWER_MS);
   });
   try {
-    const asked = client
-      .getPipelineRun(remote, build)
-      .then(({ variableNames }) =>
-        variableNames === undefined
-          ? { why: "Bitbucket's answer doesn't name them" }
-          : { names: variableNames },
-      );
+    const asked = client.getPipelineRun(remote, build).then(({ variableNames, uuid }) => {
+      if (uuid?.toLowerCase() !== deps.env.BITBUCKET_PIPELINE_UUID?.trim().toLowerCase()) {
+        return { why: "Bitbucket's answer is about another run" };
+      }
+      return variableNames === undefined
+        ? { why: "Bitbucket's answer doesn't name them" }
+        : { names: variableNames };
+    });
     return await Promise.race([asked, late]);
   } catch (error) {
     return { why: deps.redactor.redact(errorText(error)).trim().replace(/\.$/, "") };
@@ -74,8 +74,10 @@ interface CheckDeps {
 
 /**
  * Stops a job of the dashboard's in a Bitbucket pipeline when the repository isn't private, or when
- * the run was started with its own value for one of OpsCrew's secrets or for one of `tokens` (the
- * providers' token names). Does nothing anywhere else.
+ * the run was started with its own value for an `OPSCREW_*` name that isn't one of
+ * {@link BITBUCKET_RUN_INPUTS}, or for one of `tokens` (the providers' token names). A job is one
+ * with `OPSCREW_ACTIONS_RUN`, which a run could turn off, or in the environment `opscrew-cloud`.
+ * Does nothing anywhere else.
  * @returns what to tell the user when Bitbucket doesn't say which variables the run has; the job
  *   goes on then.
  * @throws OpsCrewError `PHASE_PRECONDITION`; it names variables and never a value.
@@ -87,7 +89,10 @@ export async function checkBitbucketRun(
   const { env } = deps;
   const fullPath = env.BITBUCKET_REPO_FULL_NAME ?? "";
   const [owner, repo, ...more] = fullPath.split("/");
-  if (!isActionsRun(env) || env.BITBUCKET_PIPELINE_UUID === undefined) return undefined;
+  if (env.BITBUCKET_PIPELINE_UUID === undefined) return undefined;
+  if (!isActionsRun(env) && env.BITBUCKET_DEPLOYMENT_ENVIRONMENT !== DASHBOARD_ENVIRONMENT) {
+    return undefined;
+  }
   if (!/^(?:true|1)$/i.test(env.BITBUCKET_REPO_IS_PRIVATE?.trim() ?? "")) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
@@ -104,14 +109,17 @@ export async function checkBitbucketRun(
   if ("why" in read) {
     return `OpsCrew couldn't check whether this run was started with its own values for stored secrets (${read.why}). If you didn't start it yourself, see who did on Bitbucket.`;
   }
-  const secrets = new Set([...OWN_SECRETS, ...tokens]);
-  const brought = [...new Set(read.names)].filter((name) => secrets.has(name)).sort();
+  const refused = (name: string) =>
+    name === STEP_TOKEN ||
+    tokens.includes(name) ||
+    (name.startsWith("OPSCREW_") && !BITBUCKET_RUN_INPUTS.includes(name));
+  const brought = [...new Set(read.names)].filter(refused).sort();
   if (brought.length === 0) return undefined;
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
     `This run was started with its own value for ${listText(brought)}. Nothing was changed.`,
     {
-      hint: `Start it again without ${brought.length === 1 ? "it" : "them"}: the job takes its secrets from the deployment environment opscrew-cloud.`,
+      hint: `Start it again without ${brought.length === 1 ? "it" : "them"}: the job has its own settings, and its secrets come from the deployment environment ${DASHBOARD_ENVIRONMENT}.`,
     },
   );
 }
