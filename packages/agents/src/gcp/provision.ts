@@ -61,6 +61,7 @@ import {
   stateAddresses,
 } from "../shared/managed-cloud";
 import {
+  appRecords,
   type HeldAddress,
   type ManagedDnsRecord,
   type ManagedDnsZone,
@@ -69,6 +70,7 @@ import {
   syncManagedDns,
   validationPairs,
 } from "../shared/managed-dns";
+import { noteManagedDomain, removeEarlierDns } from "../shared/managed-dns-left";
 import { GCP_RENDERED_FILES, removedText, removeUnrendered } from "../shared/managed-files";
 import { placeOf } from "../shared/managed-place";
 import { releaseTaskText, serverReleaseText } from "../shared/release-task";
@@ -150,6 +152,8 @@ export interface GcpProvisionResult {
   readonly heldDnsRecords?: readonly ManagedDnsRecord[];
   /** The Cloudflare records plan's hash while it waits for approval (`planOnly`). */
   readonly dnsPlanHash?: string;
+  /** The hash of the deletion of the records at the domain before, while it waits (`planOnly`). */
+  readonly leftDnsPlanHash?: string;
   /** What approving the plan makes the user type, when that is the bucket it deletes. */
   readonly typedName?: string;
   /** What to do before the next push, when the workflow on the branch no longer fits. */
@@ -252,12 +256,19 @@ function safeRepoPath(root: string, rel: string): string {
   return resolved;
 }
 
+/** The address the domain points at, from the outputs: {@link syncGcpDns}. */
+function gcpAddress(compute: string, outputs: Record<string, unknown>): string | undefined {
+  if (typeof outputs.alb_ip === "string") return outputs.alb_ip;
+  const { app_endpoint: endpoint } = outputs;
+  return compute === "compute-engine" && typeof endpoint === "string" ? endpoint : undefined;
+}
+
 /**
  * The domain's records from the outputs: Certificate Manager's DNS authorization CNAME, and the
  * address the domain points at: the global load balancer's IP (`alb_ip`), else a Compute Engine
  * server's (`app_endpoint`). Cloud Run without the load balancer serves only its `run.app` address.
  */
-function syncGcpDns(
+async function syncGcpDns(
   deps: PhaseDeps,
   input: {
     plan: DeployPlan;
@@ -269,12 +280,8 @@ function syncGcpDns(
   },
 ) {
   const { outputs, plan, compute } = input;
-  const address =
-    typeof outputs.alb_ip === "string"
-      ? outputs.alb_ip
-      : compute === "compute-engine" && typeof outputs.app_endpoint === "string"
-        ? outputs.app_endpoint
-        : undefined;
+  // The next run finds these records by it, once the plan names another domain (#607).
+  if (!input.planOnly) await noteManagedDomain(deps.paths, plan);
   return syncManagedDns(deps, {
     plan,
     provider: "Google Cloud",
@@ -286,7 +293,7 @@ function syncGcpDns(
       purpose:
         "Google Certificate Manager checks this record before it issues the domain's certificate.",
     })),
-    address,
+    address: gcpAddress(compute, outputs),
     noAddress:
       compute === "cloud-run"
         ? `Cloud Run without the global load balancer serves only its run.app address, so OpsCrew wrote no record for ${plan.dns.domain}: the domain does not reach the app. Choose the load balancer with \`opscrew design --set edge.service=global-alb-cloud-cdn\`, then run \`opscrew provision\` again.`
@@ -656,11 +663,23 @@ async function provision(
   const dnsInput = { plan, compute: target.compute, zone: options.cloudflare, hold };
   const heldRecords = (dns: Awaited<ReturnType<typeof syncGcpDns>>) =>
     dns.held === undefined ? {} : { heldDnsRecords: dns.held };
+  // The domain before the plan's: its records go right before the apply (#607).
+  const leaveDomain = (outputs: Record<string, unknown>, planOnly: boolean) =>
+    removeEarlierDns(deps, {
+      plan,
+      provider: "Google Cloud",
+      outputs,
+      records: appRecords(plan, gcpAddress(target.compute, outputs)),
+      planOnly,
+      moving: options.holdAddress !== undefined,
+      command: again,
+    });
   if (options.planOnly === true) {
     for (const text of effects) deps.reporter.warn(text);
     if (filesText !== "") deps.reporter.info(filesText.trim());
     if (fileKey.due) deps.reporter.info(`After the apply:${fileKey.text}`);
     // The records plan of what an earlier apply left in the state, so a script can approve it too.
+    const leaving = await leaveDomain(earlier, true);
     const dns = await syncGcpDns(deps, {
       ...dnsInput,
       outputs: earlier,
@@ -677,6 +696,7 @@ async function provision(
       ...heldRecords(dns),
       ...(dropped === undefined ? {} : { typedName: dropped.name }),
       ...(dns.pendingHash === undefined ? {} : { dnsPlanHash: dns.pendingHash }),
+      ...(leaving.pendingHash === undefined ? {} : { leftDnsPlanHash: leaving.pendingHash }),
     };
   }
 
@@ -691,6 +711,7 @@ async function provision(
     await keepProcesses(deps, plan, computeRuns(target.compute).cron);
     deps.reporter.success(`The Google Cloud infrastructure of ${plan.app.name} is up to date.`);
     for (const text of stop.texts) deps.reporter.info(text);
+    await leaveDomain(earlier, false);
     const dns = await syncGcpDns(deps, {
       ...dnsInput,
       outputs: earlier,
@@ -729,6 +750,7 @@ async function provision(
     allowDestroy: deletes,
   });
   await stop.requireStill();
+  await leaveDomain(earlier, false);
 
   await values.keep();
   await dropped?.empty(planSummary.planHash);

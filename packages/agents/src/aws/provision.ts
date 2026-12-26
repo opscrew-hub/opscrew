@@ -95,6 +95,7 @@ import {
   writeManagedSecrets,
 } from "../shared/managed-cloud";
 import {
+  appRecords,
   type HeldAddress,
   type ManagedDnsRecord,
   type ManagedDnsZone,
@@ -103,6 +104,7 @@ import {
   syncManagedDns,
   validationPairs,
 } from "../shared/managed-dns";
+import { noteManagedDomain, removeEarlierDns } from "../shared/managed-dns-left";
 import { AWS_RENDERED_FILES, removedText, removeUnrendered } from "../shared/managed-files";
 import { deployedResources } from "../shared/managed-place";
 import { releaseTaskText, serverReleaseText } from "../shared/release-task";
@@ -291,6 +293,8 @@ export interface AwsProvisionResult {
   readonly dnsPlanHash?: string;
   /** What to do before the next push, when the workflow on the branch no longer fits. */
   readonly mergeFirst?: string;
+  /** The hash of the deletion of the records at the domain before, while it waits (`planOnly`). */
+  readonly leftDnsPlanHash?: string;
   /** What the approval of the plan takes typed, when it takes something (`planOnly`). */
   readonly typedName?: string;
   /**
@@ -1104,6 +1108,25 @@ function cloudFrontInRoute53(target: AwsTarget): boolean {
   return edge?.service === AWS_CLOUDFRONT_EDGE_SERVICE && edge.config.keepCloudflareDns === false;
 }
 
+/** The address the domain points at: the load balancer's DNS name, or another compute's address. */
+const awsAddress = ({ app_endpoint: endpoint }: Record<string, unknown>): string | undefined =>
+  typeof endpoint === "string" && endpoint !== "" ? endpoint : undefined;
+
+/**
+ * `www.<domain>`'s record, once CloudFront's distribution serves it: it points where the domain does,
+ * and goes with the records written before the domain's own.
+ */
+function wwwRecord(
+  plan: DeployPlan,
+  target: AwsTarget,
+  address: string | undefined,
+): ManagedDnsRecord[] {
+  const name = `www.${plan.dns.domain}`;
+  if (plan.dns.domain === undefined || address === undefined) return [];
+  if (awsCloudFrontLiveNames(target)?.includes(name) !== true) return [];
+  return [{ type: "CNAME", name, content: address, purpose: `Points ${name} at the app on AWS.` }];
+}
+
 /**
  * The domain's records from the outputs: ACM's validation CNAMEs, and `app_endpoint` (the load
  * balancer's DNS name, or another compute's address) for the domain to point at. With CloudFront
@@ -1121,6 +1144,8 @@ async function syncAwsDns(
   },
 ) {
   const { outputs, plan, target } = input;
+  // The next run finds these records by it, once the plan names another domain (#607).
+  if (!input.planOnly) await noteManagedDomain(deps.paths, plan);
   if (plan.dns.domain !== undefined && cloudFrontInRoute53(target)) {
     deps.reporter.info(
       `OpenTofu writes ${plan.dns.domain}'s records in its Route 53 zone: the certificates' validation record, and the alias records to CloudFront once the distribution exists.`,
@@ -1131,23 +1156,7 @@ async function syncAwsDns(
       held: undefined as ManagedDnsRecord[] | undefined,
     };
   }
-  const endpoint = outputs.app_endpoint;
-  const address = typeof endpoint === "string" ? endpoint : undefined;
-  // Once CloudFront's distribution serves www.<domain>, it points where the domain does; it goes
-  // with the records written before the domain's own.
-  const www: ManagedDnsRecord[] =
-    plan.dns.domain !== undefined &&
-    address !== undefined &&
-    awsCloudFrontLiveNames(target)?.includes(`www.${plan.dns.domain}`) === true
-      ? [
-          {
-            type: "CNAME",
-            name: `www.${plan.dns.domain}`,
-            content: address,
-            purpose: `Points www.${plan.dns.domain} at the app on AWS.`,
-          },
-        ]
-      : [];
+  const address = awsAddress(outputs);
   return syncManagedDns(deps, {
     plan,
     provider: "AWS",
@@ -1160,7 +1169,7 @@ async function syncAwsDns(
         purpose:
           "AWS Certificate Manager checks this record before it issues the domain's certificate.",
       })),
-      ...www,
+      ...wwwRecord(plan, target, address),
     ],
     address,
     noAddress: `The AWS ${target.compute} setup has no address (the \`app_endpoint\` output) for ${plan.dns.domain} to point at, so OpsCrew wrote no record for the domain itself: the domain does not reach the app yet.`,
@@ -1814,6 +1823,19 @@ async function provision(
   const dnsInput = { plan, target: rendered, zone: options.cloudflare, hold };
   const heldRecords = (dns: Awaited<ReturnType<typeof syncAwsDns>>) =>
     dns.held === undefined ? {} : { heldDnsRecords: dns.held };
+  // The domain before the plan's: its records go right before the apply (#607). Those in Route 53 are
+  // OpenTofu's, and go with it.
+  const leaveDomain = async (
+    outputs: Record<string, unknown>,
+    planOnly: boolean,
+  ): Promise<{ applied: boolean; pendingHash?: string }> => {
+    if (cloudFrontInRoute53(rendered)) return { applied: false };
+    const address = awsAddress(outputs);
+    const records = [...appRecords(plan, address), ...wwwRecord(plan, rendered, address)];
+    const moving = options.holdAddress !== undefined;
+    const input = { plan, provider: "AWS", outputs, records, planOnly, moving, command: again };
+    return removeEarlierDns(deps, input);
+  };
   const serviceName = `opscrew-${plan.app.name}-${deps.paths.environment}`;
   const autoscale = plugin.describeAutoscale?.({ target, serviceName });
   const scaleInRemoval =
@@ -1827,11 +1849,9 @@ async function provision(
   if (options.planOnly === true) {
     for (const text of effects) deps.reporter.warn(text);
     // The records plan of what an earlier apply left in the state, so a script can approve it too.
-    const dns = await syncAwsDns(deps, {
-      ...dnsInput,
-      outputs: await options.engine.output(infraDir, { env: deps.env }),
-      planOnly: true,
-    });
+    const outputs = await options.engine.output(infraDir, { env: deps.env });
+    const leaving = await leaveDomain(outputs, true);
+    const dns = await syncAwsDns(deps, { ...dnsInput, outputs, planOnly: true });
     return {
       ...(identity.accountId === undefined ? {} : { accountId: identity.accountId }),
       renderedFiles,
@@ -1843,6 +1863,7 @@ async function provision(
       ...heldRecords(dns),
       ...(requiresDestroyApproval ? { typedName: confirmPhrase } : {}),
       ...(dns.pendingHash === undefined ? {} : { dnsPlanHash: dns.pendingHash }),
+      ...(leaving.pendingHash === undefined ? {} : { leftDnsPlanHash: leaving.pendingHash }),
     };
   }
 
@@ -1855,6 +1876,7 @@ async function provision(
     const recorded = await recordOidcProvider(deps, plan, target, createOidcProvider);
     await recordValidatedNames(deps, recorded, rendered);
     const outputs = await options.engine.output(infraDir, { env: deps.env });
+    await leaveDomain(outputs, false);
     const dns = await syncAwsDns(deps, { ...dnsInput, outputs, planOnly: false });
     const serverHost = ec2Compose ? serverHostOf(outputs) : undefined;
     return {
@@ -1902,6 +1924,7 @@ async function provision(
     allowDestroy: requiresDestroyApproval,
   });
   await stop.requireStill();
+  await leaveDomain(await options.engine.output(infraDir, { env: deps.env }), false);
 
   await values.keep();
   if (left !== undefined && (left.at !== "ssm" || left.fills === true) && !ec2Compose) {

@@ -30,7 +30,12 @@ import { managedDrift } from "../drift/managed";
 import type { DriftReport } from "../drift/types";
 import { forgetDatabaseLogin, managedStoreNames } from "../provision/managed-values";
 import { writePlanIfChanged } from "../shared";
-import { appBucketName, bucketAtDestroy, bucketStatusLines } from "../shared/cloud-bucket-life";
+import {
+  appBucketName,
+  bucketAtDestroy,
+  bucketStatusLines,
+  endDestroy,
+} from "../shared/cloud-bucket-life";
 import { cloudWorkerAndJobNames } from "../shared/cloud-jobs";
 import { dataTaskInput } from "../shared/data-task";
 import { deployedDatabaseInput } from "../shared/deployed-database";
@@ -47,6 +52,7 @@ import {
   takeManagedSnapshot,
   writeManagedSecrets,
 } from "../shared/managed-cloud";
+import { notedDomain } from "../shared/managed-dns-left";
 import {
   outputsBeforeDestroy,
   removeManagedDns,
@@ -885,22 +891,25 @@ async function destroy(
     if (clearRecordAfterDestroy) await clearOidcRecord(deps, plan, target);
     // Only now that the resources are gone: the records OpsCrew wrote for them.
     // As `runAwsProvision` wrote them: ACM's validation CNAMEs and the record to `app_endpoint`.
-    const written = writtenRecords(plan, outputs, {
-      validation: "acm_validation_records",
-      type: "CNAME",
-      address: outputs.app_endpoint,
-    });
-    const { left } = await removeManagedDns(deps, {
-      ...(options.backAt === undefined ? {} : { backAt: options.backAt }),
+    const written = writtenRecords(
       plan,
-      provider: "AWS",
-      ...written,
-    });
-    return {
-      planSummary,
-      destroyed: true,
-      recordsLeft: [...(left === undefined ? [] : [left]), ...(await bucket.finish())],
-    };
+      outputs,
+      {
+        validation: "acm_validation_records",
+        type: "CNAME",
+        address: outputs.app_endpoint,
+      },
+      await notedDomain(deps.paths),
+    );
+    const records = () =>
+      removeManagedDns(deps, {
+        ...(options.backAt === undefined ? {} : { backAt: options.backAt }),
+        plan,
+        provider: "AWS",
+        ...written,
+      });
+    const recordsLeft = await endDestroy(deps, records, bucket);
+    return { planSummary, destroyed: true, recordsLeft };
   } finally {
     await bucket.close();
   }

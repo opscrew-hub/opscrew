@@ -891,6 +891,90 @@ describe("Google Cloud destroy removes the domain's records (issue #86)", () => 
   });
 });
 
+describe("another domain for an app on Google Cloud", () => {
+  it("a change of the domain deletes the records at the one before, right before the apply (#607)", async () => {
+    const cloudflare = fakeManagedZone();
+    const { fake, zone } = cloudflare;
+    fake.addRecord(zone, {
+      type: "CNAME",
+      name: "_acme-challenge.shop.example.com",
+      content: "token.authorize.certificatemanager.goog",
+      comment: OPSCREW_MANAGED_COMMENT,
+    });
+    fake.addRecord(zone, {
+      type: "A",
+      name: "shop.example.com",
+      content: "34.120.0.10",
+      comment: OPSCREW_MANAGED_COMMENT,
+    });
+    const { deps } = await createTestDeps({
+      confirmText: "shop-api",
+      fetch: cloudflare.fake.fetch,
+    });
+    deps.env.CLOUDFLARE_API_TOKEN = cloudflare.token;
+    const designed = await runGcpDesign(deps, {
+      optionId: "gcp-balanced",
+      allowWorkspaceFallback: true,
+    });
+    const engine = fakeEngine({
+      outputs: {
+        acme_validation_records: [
+          {
+            name: "_acme-challenge.store.example.com.",
+            value: "other.authorize.certificatemanager.goog.",
+          },
+        ],
+        alb_ip: "34.120.0.10",
+      },
+    });
+    const now = engine.output.bind(engine);
+    engine.output = async (...args: Parameters<typeof now>) =>
+      engine.applyCalls > 0
+        ? now(...args)
+        : {
+            acme_validation_records: [
+              {
+                name: "_acme-challenge.shop.example.com.",
+                value: "token.authorize.certificatemanager.goog.",
+              },
+            ],
+            alb_ip: "34.120.0.10",
+          };
+    const request = vi.spyOn(deps.approvals, "request");
+    const run = (planOnly: boolean) =>
+      runGcpProvision(deps, {
+        plan: {
+          ...designed.plan,
+          dns: { ...designed.plan.dns, domain: "store.example.com" },
+        },
+        engine,
+        githubRepo: "acme/shop",
+        connector: fakeConnector(),
+        allowWorkspaceFallback: true,
+        cloudflare: cloudflare.managed,
+        planOnly,
+      });
+
+    const planned = await run(true);
+    expect(planned.leftDnsPlanHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(cloudflare.writes()).toEqual([]);
+
+    request.mockClear();
+    const apply = engine.apply.bind(engine);
+    engine.apply = async (...args: Parameters<typeof apply>) => {
+      expect(cloudflare.records()).toEqual([]);
+      return apply(...args);
+    };
+    await run(false);
+    const deletion = request.mock.calls.map(([r]) => r).find((r) => r.kind === "cloudflare-apply");
+    expect(deletion?.planHash).toBe(planned.leftDnsPlanHash);
+    expect(engine.applyCalls).toBeGreaterThan(0);
+    expect(cloudflare.records().filter((record) => record.includes("shop.example.com"))).toEqual(
+      [],
+    );
+  });
+});
+
 describe("a script approves a Gcp plan by the hash --plan-only printed (#86)", () => {
   /** The fake engine, its plans written as real files whose SHA-256 is the plan's hash. */
   function filedEngine() {

@@ -181,6 +181,7 @@ const APPROVALS: Record<string, Partial<Record<Shown, number>>> = {
   "shared/files.ts": { applying: 2 },
   "shared/host-plan.ts": { shared: 2 },
   "shared/managed-cloud.ts": { elsewhere: 2 },
+  "shared/managed-dns-left.ts": { planned: 1 },
   "shared/managed-dns-removal.ts": { elsewhere: 1 },
   "shared/managed-dns.ts": { planned: 1 },
   "shared/own-server.ts": { applying: 1 },

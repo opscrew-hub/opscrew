@@ -84,9 +84,16 @@ export interface ApprovalAsk {
   guard?: { allowDestroy: true; confirmPhrase: string } | undefined;
   /**
    * The refusal: the plan in words, what stayed as it was, and the command that asks again
-   * (`scripted`, true unless said: its hint names `--approve <hash>` for a script).
+   * (`scripted`, true unless said: its hint names `--approve <hash>` for a script, and `--confirm`
+   * with the name `confirm`).
    */
-  refused: { plan: string; unchanged: string; again: string; scripted?: boolean };
+  refused: {
+    plan: string;
+    unchanged: string;
+    again: string;
+    scripted?: boolean;
+    confirm?: string;
+  };
 }
 
 /**
@@ -101,11 +108,12 @@ export async function requestApproval(
   const { kind = "remote-exec", title, details, hash, guard, refused } = ask;
   const approval = await deps.approvals.request({ kind, title, details, planHash: hash, ...guard });
   if (approval.approved) return approval;
-  const { plan, unchanged, again, scripted = true } = refused;
+  const { plan, unchanged, again, scripted = true, confirm } = refused;
+  const script = `--approve ${hash}${confirm === undefined ? "" : ` --confirm ${confirm}`}`;
   throw new PlanRefusedError({
     plan,
     ...(approval.reason === undefined ? {} : { reason: approval.reason }),
     unchanged,
-    hint: `Run \`${again}\` again when you are ready${scripted ? ` (in a script: --approve ${hash})` : ""}.`,
+    hint: `Run \`${again}\` again when you are ready${scripted ? ` (in a script: ${script})` : ""}.`,
   });
 }
