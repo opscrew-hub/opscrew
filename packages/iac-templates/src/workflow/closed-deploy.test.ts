@@ -334,13 +334,15 @@ describe.skipIf(!SH_OK)("deploys in a move from a cloud before its switch (104)"
     ["recreate", recreate],
   ] as const)("a %s one starts the web and only makes the workers", (_strategy, of) => {
     const host = new Host({ app: exited(), mailer: exited(), reports: exited() });
+    host.withoutReading();
     host.write(".move.waiting", "copied\n");
     host.write(".move.beside", "");
     expect(host.run(switchCommands(of(), []), [NEW, "deploy"]).status).toBe(0);
     expect(runs(host)).toEqual(["app"]);
     expect(host.container("mailer")).toMatch(/^created/);
     rmSync(join(host.app, ".move.beside"));
-    expect(host.run(switchCommands(of(), []), [NEW, "deploy"]).status).toBe(0);
+    const open = host.run(switchCommands(of(), []), [NEW, "deploy"]);
+    expect(open.status, open.stdout + open.stderr).toBe(0);
     expect(runs(host)).toEqual(["app", "mailer", "reports"]);
   });
 });

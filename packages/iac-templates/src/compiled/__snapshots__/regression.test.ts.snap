@@ -145,7 +145,7 @@ exports[`Compiled/JVM apps on Railpack, Buildpacks or own Dockerfile render byte
   ".dockerignore": "fe1cdcd6d60bcf9f9f86c70b27fcc3070436f7cd53123715acf27848d2e2d972",
   ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
   "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
-  "opscrew/deploy-steps/deploy-start.sh": "e32e196e93b54c187c2d8f2d27f33c92fecd1237428ba38b58a2b35b1559cd2b 644",
+  "opscrew/deploy-steps/deploy-start.sh": "ae2137a35fc91ad058e3d273925782fc11dc01d4c9f16977d74f8720c3dc958b 644",
   "opscrew/deploy-steps/deploy-upload.sh": "ce4466e7ce23277a16f909afa2b77bdbdc577fc7479ed8e79c5d23fb2b897656 644",
   "opscrew/runtime/compose.yaml": "d558c5c1991024c8b58b584f0ddcd6fa7adf46843a201b99889db445eb6e67cd",
   "opscrew/runtime/crontab": "20e5f6741db73d7115953e3c3728ca0b3fb78fd4aa8152a46872bf620a1271d0",

@@ -536,6 +536,40 @@ describe.skipIf(!findExecutable("git"))("workers and scheduled jobs on the way b
     },
   );
 
+  it("never work on the data before the switch, so a cut run goes back without loss", {
+    timeout: 120_000,
+  }, async () => {
+    const whole = await ready({ beside: true });
+    const from = whole.kill.seen.length;
+    expect(await run(whole)).toMatchObject({ step: "switched", done: true });
+    const seen = whole.kill.seen.slice(from);
+    const copied = seen.lastIndexOf("runDataTask dump");
+    const written = seen.findIndex((change) => change.startsWith("Cloudflare"));
+    expect(copied).toBeGreaterThanOrEqual(0);
+    expect(written).toBeGreaterThan(copied);
+    for (let i = copied; i <= written; i++) {
+      for (const after of i === written ? [false] : [false, true]) {
+        const where = `cut ${after ? "after" : "before"} ${seen[i]} (${i + 1})`;
+        const h = await ready({ beside: true });
+        Object.assign(h.kill, { at: h.kill.seen.length + i + 1, after });
+        await run(h).catch(() => undefined);
+        expect(h.kill.dead, where).toBe(true);
+        expect(beside(h), where).toEqual({ server: false, cloud: false });
+        revive(h);
+        const asked = h.handler.requests.length;
+        expect(await abort(h), where).toMatchObject({ step: "aborted", done: true });
+        atCloud(h, where);
+        expect(h.runs, where).toEqual({ web: 1, ...every });
+        const phrases = h.handler.requests.slice(asked).map((one) => one.confirmPhrase ?? "");
+        expect(
+          phrases.filter((phrase) => phrase.startsWith("lose")),
+          where,
+        ).toEqual([]);
+        expect(h.clashes, where).toEqual([]);
+      }
+    }
+  });
+
   it("start in the next run when the first one ended right after the switch", async () => {
     const h = await ready({ beside: true });
     Object.assign(h.kill, { on: "docker compose up -d mailer cron", after: false });
