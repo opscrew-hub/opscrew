@@ -136,7 +136,9 @@ describe("the deploy key of a server the user owns, after its folder moved", () 
     const plan = { ...ownPlan({ deployed: true }), deployment: DEPLOYED };
     const moved = await movedProject(plan);
     await rm(moved.deps.paths.files.deployKey);
-    const { lines } = await componentStatusReport(moved.deps, plan, { services });
+    const { lines } = await componentStatusReport(moved.deps, plan, {
+      services: { github: null, deploys: null },
+    });
     expect(lines.join("\n")).toContain(
       "that OpsCrew should log in to your server with is not on this computer.",
     );
