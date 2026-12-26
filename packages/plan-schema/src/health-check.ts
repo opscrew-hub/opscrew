@@ -13,10 +13,14 @@ import { targetName } from "./placement";
 /** Maximum allowed Docker `start_period` in seconds for a command health check (#300). */
 const COMMAND_HEALTHCHECK_START_PERIOD_MAX = 900;
 
+/** `app.healthCheck.installSeconds` when the plan has none (#650). */
+export const LINUXGSM_INSTALL_SECONDS_DEFAULT = 1800;
+
 /**
  * Health check for an app without a web process (`app.healthCheck`):
  * - `process`: checks that the app container keeps running without restarting;
- * - `command`: runs a one-line command inside the app container (exit 0 is healthy).
+ * - `command`: runs a one-line command inside the app container (exit 0 is healthy);
+ * - `linuxgsm`: checks that LinuxGSM's game runs inside the app container (#650).
  */
 export const HealthCheckSchema = z
   .discriminatedUnion("kind", [
@@ -41,9 +45,24 @@ export const HealthCheckSchema = z
           "Seconds Docker allows the container to start before failed checks count toward retries (0–900; default 60 when omitted).",
         ),
     }),
+    z.strictObject({
+      kind: z
+        .literal("linuxgsm")
+        .describe(
+          "Checks that the game runs inside a container of LinuxGSM's image: its tmux session exists.",
+        ),
+      installSeconds: z
+        .int()
+        .min(300)
+        .max(5400)
+        .optional()
+        .describe(
+          `The longest a deploy waits while LinuxGSM installs, updates or validates the game, in seconds (300–5400; default ${LINUXGSM_INSTALL_SECONDS_DEFAULT} when omitted).`,
+        ),
+    }),
   ])
   .describe(
-    "Health check for an app without a web process (process or command); mutually exclusive with app.port and app.healthPath.",
+    "Health check for an app without a web process (process, command or linuxgsm); mutually exclusive with app.port and app.healthPath.",
   );
 export type HealthCheck = z.output<typeof HealthCheckSchema>;
 
@@ -104,12 +123,15 @@ export interface HealthCheckPlanFields {
     readonly healthPath?: string | undefined;
     readonly healthCheck?: HealthCheck | undefined;
     readonly servers?: readonly string[] | undefined;
+    readonly build?: { readonly builder: string } | undefined;
   };
   readonly target: {
     readonly provider: string;
     readonly access?: string | undefined;
     readonly home?: unknown;
+    readonly swarm?: unknown;
   };
+  readonly gameServer?: { readonly runtime: string } | undefined;
   readonly dns: {
     readonly provider: string;
     readonly domain?: string | undefined;
@@ -176,6 +198,20 @@ export function checkHealthCheck(plan: HealthCheckPlanFields, ctx: z.RefinementC
       ["app", "healthPath"],
       "is for an app with a web process; remove app.healthPath when app.healthCheck is set",
     );
+  }
+
+  if (healthCheck.kind === "linuxgsm") {
+    const why =
+      plan.gameServer?.runtime === "linuxgsm"
+        ? "is refused for a game on bare metal, which has no container: OpsCrew checks its service"
+        : plan.target.swarm === true
+          ? "is refused on a Docker Swarm"
+          : plan.app.build !== undefined && plan.app.build.builder !== "own-dockerfile"
+            ? "needs your own Dockerfile, based on LinuxGSM's image (app.build.builder: own-dockerfile)"
+            : undefined;
+    if (why !== undefined) {
+      issue(["app", "healthCheck", "kind"], `linuxgsm ${why}; use kind: process instead`);
+    }
   }
 
   // FR-6803: target restrictions (cloud server or own server with access: public and no home).

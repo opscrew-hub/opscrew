@@ -122,6 +122,7 @@ export {
 export {
   type HealthCheck,
   HealthCheckSchema,
+  LINUXGSM_INSTALL_SECONDS_DEFAULT,
   requireWebProcess,
   type WebProcess,
   webProcessOf,

@@ -2686,7 +2686,8 @@ export const DeploySettingsSchema = z.strictObject({
   /**
    * The longest a new copy may take to answer its health check, in seconds, wherever one is waited
    * for: a deploy, a rollback, a canary, a copy the autoscaler adds, a restore drill (#617). Absent:
-   * 60, or 120 for a PHP app.
+   * 60, or 120 for a PHP app. With `app.healthCheck` of kind `linuxgsm`, the longest the game may be
+   * down while LinuxGSM installs and updates nothing (#650), 120 when absent.
    */
   healthTimeoutSeconds: HealthTimeoutSecondsSchema.optional(),
 });
