@@ -2,9 +2,14 @@
  * A dump on its way from the app's old server into the data task's bucket (feature 104, plan.md
  * decision 10): this computer signs one address for each part, and the old server, which has no
  * sign-in to AWS, sends the parts to them. Each address takes one `PUT` of one part for a few hours.
+ * On the way back to a server, one address gives the file to one `GET` the same way.
  * https://docs.aws.amazon.com/AmazonS3/latest/API/sigv4-query-string-auth.html
  */
-import type { ManagedCloudDumpPlace, ManagedCloudDumpUpload } from "@opscrew/contracts";
+import type {
+  ManagedCloudDumpPlace,
+  ManagedCloudDumpRead,
+  ManagedCloudDumpUpload,
+} from "@opscrew/contracts";
 import { AwsProviderError } from "./connector";
 import { bucketCalls, errorCode, escaped, PART, succeeded, type Tools, tag } from "./file-store";
 
@@ -103,6 +108,15 @@ export async function startAwsDumpUpload(
       await deleteAwsDump(tools, input);
     },
   };
+}
+
+/** The connector's `openDump`. `sign` makes the address that gives one file. */
+export function openAwsDump(
+  sign: (path: string) => string,
+  input: ManagedCloudDumpPlace,
+): ManagedCloudDumpRead {
+  const { bucket, path } = placeOf(input);
+  return { url: sign(`/${bucket}${path}`), headers: {} };
 }
 
 /** The connector's `deleteDump`. */

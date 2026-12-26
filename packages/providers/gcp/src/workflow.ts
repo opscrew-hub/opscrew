@@ -45,6 +45,8 @@ export interface RenderGcpWorkflowInput {
   readonly secretNames?: readonly string[];
   /** What a Compute Engine server runs beside the app's web process. */
   readonly processes?: ManagedCloudProcesses;
+  /** Only for an app whose web process never runs twice (`app.single`, #623) on Compute Engine. */
+  readonly stopGraceSeconds?: number;
   /** The app's enabled workers and scheduled jobs, on Cloud Run. */
   readonly workers?: readonly ManagedCloudWorker[];
   readonly jobs?: readonly ManagedCloudJob[];
@@ -162,7 +164,7 @@ export function renderGcpDeployWorkflow(input: RenderGcpWorkflowInput): ManagedC
       : envLine("APP_SECRETS", secrets.map(([name, id]) => `${name}=${id}:latest`).join(",")),
   ].join("");
   const { release } = input;
-  const program = deployProgram(processes);
+  const program = deployProgram(processes, input.stopGraceSeconds !== undefined);
   // It needs no second sign-in: what google-github-actions/auth writes names GitHub's own address for
   // tokens, and gcloud asks there for a new one whenever Google's has ended.
   const releaseStep =

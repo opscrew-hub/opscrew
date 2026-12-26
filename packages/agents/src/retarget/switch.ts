@@ -10,7 +10,12 @@ import {
   thirdPartyEdgeId,
   usesOriginMtls,
 } from "@opscrew/iac-templates";
-import { type DeployPlan, isCloudProvider, requireWebProcess } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  isCloudProvider,
+  isManagedCloudProvider,
+  requireWebProcess,
+} from "@opscrew/plan-schema";
 import { z } from "zod";
 import { DNSSRV_CUTOVER_TTL, DNSSRV_STANDARD_TTL } from "../dnssrv/client";
 import { commandFlags } from "../environments/choice";
@@ -85,7 +90,7 @@ const URL_WAIT_MS = 5 * 60_000;
 const URL_INTERVAL_MS = 10_000;
 
 /** Where the app answers after the switch: its domain, else the new side's address. */
-function publicUrl(plan: DeployPlan, ipv4: string): string {
+export function publicUrl(plan: DeployPlan, ipv4: string): string {
   return plan.dns.domain !== undefined ? `https://${plan.dns.domain}` : `http://${ipv4}`;
 }
 
@@ -294,7 +299,7 @@ function dnsHosts(plan: DeployPlan): string[] {
  * Records the switch: the new side receives the traffic (its address in OpsCrew's local state
  * first, then the domain URL in `deployment`) and the step is `switched` (abort is over).
  */
-async function recordSwitched(
+export async function recordSwitched(
   session: MoveSession,
   input: { url: string; applied?: { planHash: string; approval?: ApprovalRecord } },
 ): Promise<void> {
@@ -581,7 +586,7 @@ async function requireOpenOrRollBack(session: MoveSession): Promise<void> {
  * knows whom it lets in: after the switch the move can't be aborted (spec 108). A move off a lost
  * server can't be aborted even now, so its hint doesn't offer it.
  */
-async function requireVisitorsReach(session: MoveSession): Promise<void> {
+export async function requireVisitorsReach(session: MoveSession): Promise<void> {
   const { deps, plan } = session;
   const web = await siteWebPorts(deps, plan);
   const notice = web?.notice;
@@ -836,9 +841,14 @@ function logsHint(session: MoveSession): string {
  * proxied domain resolves to Cloudflare's edge). Returns the site, or stops with `refuse(…)`: the
  * old side is kept.
  */
-async function settleSwitch(
+export async function settleSwitch(
   session: MoveSession,
   refuse: (unsettled: Unsettled) => OpsCrewError,
+  /**
+   * Stops the app on the old side, which for a managed cloud is no {@link moveSide}. It has asked
+   * the user where it can't: so its failure ends the command.
+   */
+  stopOld?: () => Promise<void>,
 ): Promise<string> {
   const { deps, plan } = session;
   const move = moveOf(session);
@@ -863,7 +873,10 @@ async function settleSwitch(
   });
   const domain = plan.dns.domain;
   const behind = edgeMove(plan);
-  if (domain !== undefined && !managedDns(plan) && !behind) {
+  // Its app at a managed cloud would answer the check below while the change is on its way.
+  const ownRecords = managedDns(plan);
+  const leaves = isManagedCloudProvider(move.from.target.provider) && !plan.dns.proxied;
+  if (domain !== undefined && !behind && (!ownRecords || leaves)) {
     deps.reporter.step(`Checking that ${domain} resolves to ${fresh} (up to 5 minutes)`);
     const from = session.servers.from;
     const problem = await waitForDns(session, domain, {
@@ -879,11 +892,13 @@ async function settleSwitch(
     if (problem !== undefined) {
       throw refuse({
         problem,
-        hint: dnssrvMove(plan)
-          ? `OpsCrew switched the records in OpsCrew Managed DNS with a ${DNSSRV_CUTOVER_TTL}-second TTL; resolvers may take a few minutes more. Wait, then run \`${RUN_COMMAND}\` to check again.`
-          : rootSwitches(plan)
-            ? `OpsCrew switched the records at ${edgeName(plan)}; resolvers may keep the old ones for a few minutes. Wait, then run \`${RUN_COMMAND}\` to check again.`
-            : `Change the DNS records of ${dnsHosts(plan).join(" and ")} to ${fresh}'s address at your DNS provider (and remove the old addresses), wait until the change reaches this computer, then run \`${RUN_COMMAND}\` to check again.`,
+        hint: ownRecords
+          ? `OpsCrew changed the records at Cloudflare, which takes a few minutes to reach every DNS server. Wait, then run \`${RUN_COMMAND}\` to check again.`
+          : dnssrvMove(plan)
+            ? `OpsCrew switched the records in OpsCrew Managed DNS with a ${DNSSRV_CUTOVER_TTL}-second TTL; resolvers may take a few minutes more. Wait, then run \`${RUN_COMMAND}\` to check again.`
+            : rootSwitches(plan)
+              ? `OpsCrew switched the records at ${edgeName(plan)}; resolvers may keep the old ones for a few minutes. Wait, then run \`${RUN_COMMAND}\` to check again.`
+              : `Change the DNS records of ${dnsHosts(plan).join(" and ")} to ${fresh}'s address at your DNS provider (and remove the old addresses), wait until the change reaches this computer, then run \`${RUN_COMMAND}\` to check again.`,
       });
     }
   }
@@ -920,7 +935,7 @@ async function settleSwitch(
   ) {
     deps.reporter.step(`Stopping the app on ${old} (traffic goes to the new side)`);
     try {
-      await moveSide(session, "old").stopApp(session);
+      await (stopOld?.() ?? moveSide(session, "old").stopApp(session));
       await saveMove(session, {
         ...moveOf(session),
         oldAppStoppedAt: deps.clock.now().toISOString(),
@@ -932,6 +947,7 @@ async function settleSwitch(
         decision: "approved",
       });
     } catch (error) {
+      if (stopOld !== undefined) throw error;
       deps.reporter.warn(
         `OpsCrew could not stop the app on ${old}: ${reasonOf(error)}. It keeps running until \`${FINISH_COMMAND}\` removes it.`,
       );
