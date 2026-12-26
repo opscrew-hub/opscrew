@@ -176,11 +176,35 @@ const RUNTIME_RIGHTS = [
 const LENT_MEMBERSHIP = `SELECT FROM pg_auth_members m WHERE m.roleid = to_regrole('${RUNTIME}') AND m.member = to_regrole('${OWNER}')`;
 
 /**
+ * The database's connection limit while the owner login restores: one that keeps nobody out, and
+ * that only a load sets. Before and after that it is 0. So a load that was cut off leaves one of the
+ * two, whatever the dump holds.
+ */
+const LOADING_LIMIT = 2147483646;
+/** Whether a load left its limit, in the catalog. */
+const LOADING = `EXISTS (SELECT FROM pg_database d WHERE d.datname = '${DATABASE}' AND d.datconnlimit IN (0, ${LOADING_LIMIT}))`;
+
+/** Shown for a load that never ended; names the service only. */
+function cutOff(service: string): string {
+  return `A restore of PostgreSQL ${service} was cut off before it ended, so its data may be incomplete. Run the restore again, then deploy again.`;
+}
+
+/** The setup's refusal of a database a load was cut off in ({@link LOADING}). */
+function wholeDatabase(service: string): string[] {
+  return [
+    "DO $$",
+    "BEGIN",
+    `  IF ${LOADING} THEN RAISE EXCEPTION '${cutOff(service)}'; END IF;`,
+    "END $$;",
+  ];
+}
+
+/**
  * The setup's step 1 (data-model.md): each login created when missing, its password read from the
  * environment then only, so a rotation stays the only change of an existing one's. An existing
  * login with any other right stops the transaction with a message naming `service`. So does what a
- * load lent and never took back, with a message of its own: the load was cut off (its container
- * stopped), so the data may be half loaded and only another load puts it right.
+ * load lent and never took back, with a message of its own ({@link cutOff}): the data may be half
+ * loaded and only another load puts it right.
  */
 function roles(service: string): string[] {
   const create = (login: string, variable: string, env: string) => [
@@ -204,7 +228,7 @@ function roles(service: string): string[] {
     `    RAISE EXCEPTION 'The role % already exists in ${service} with other rights than OpsCrew gives it. Drop or rename it, then deploy again.', taken;`,
     "  END IF;",
     "  IF cut_off THEN",
-    `    RAISE EXCEPTION 'A restore of PostgreSQL ${service} was cut off before it ended, so its data may be incomplete. Run the restore again, then deploy again.';`,
+    `    RAISE EXCEPTION '${cutOff(service)}';`,
     "  END IF;",
     "END $$;",
     `SELECT NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '${OWNER}') AS create_owner,`,
@@ -289,14 +313,15 @@ const GRANTS = [
 ];
 
 /**
- * Whether steps 1, 2, 3 and 5 hold (and {@link TOPOLOGY_GRANTS} when `postgis_topology` is
+ * Whether no load was cut off ({@link LOADING}) and steps 1, 2, 3 and 5 hold (and {@link TOPOLOGY_GRANTS} when `postgis_topology` is
  * installed): `t` or `f`. Step 4's rights on the app's own objects are given once, and the app's
  * migrations may narrow them. Each role and `topology` object is looked up with `to_reg*`, which
  * gives NULL rather than an error before setup or when `postgis_topology` is absent.
  */
 const CHECK = [
   "SELECT (",
-  `  (SELECT count(*) FROM pg_roles r WHERE r.rolname IN ('${OWNER}', '${RUNTIME}') AND r.rolcanlogin`,
+  `  NOT ${LOADING}`,
+  `  AND (SELECT count(*) FROM pg_roles r WHERE r.rolname IN ('${OWNER}', '${RUNTIME}') AND r.rolcanlogin`,
   "    AND NOT (r.rolsuper OR r.rolinherit OR r.rolcreaterole OR r.rolcreatedb OR r.rolreplication OR r.rolbypassrls)",
   "    AND NOT EXISTS (SELECT FROM pg_auth_members m WHERE m.member = r.oid)) = 2",
   `  AND (SELECT d.datdba FROM pg_database d WHERE d.datname = '${DATABASE}') = to_regrole('${OWNER}')`,
@@ -354,12 +379,21 @@ function transaction(lines: readonly string[]): string[] {
 
 /**
  * The setup step's run (sh in the database's container, over its socket): data-model.md's steps 1
- * to 5 in one transaction, after the refusal of event triggers, so a failure changes nothing.
+ * to 5 in one transaction, after the refusals of event triggers and of a database a load was cut off
+ * in, so a failure changes nothing.
  * Running it again changes nothing either. `service` is the database's service, named in the
  * refusals.
  */
 export function loginsSetup(service: string): string {
-  return piped(transaction([...noEventTriggers(service), ...roles(service), ...GRANTS]), DATABASE);
+  return piped(
+    transaction([
+      ...noEventTriggers(service),
+      ...wholeDatabase(service),
+      ...roles(service),
+      ...GRANTS,
+    ]),
+    DATABASE,
+  );
 }
 
 /**
@@ -784,7 +818,7 @@ export function loginsLoad(o: LoginsLoad): string {
       transaction([
         ...OWNERS,
         ...TOPOLOGY_GRANTS,
-        `ALTER DATABASE ${DATABASE} CONNECTION LIMIT -1;`,
+        `ALTER DATABASE ${DATABASE} CONNECTION LIMIT ${LOADING_LIMIT};`,
       ]),
       DATABASE,
       host,
