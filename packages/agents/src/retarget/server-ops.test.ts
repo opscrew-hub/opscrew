@@ -818,15 +818,20 @@ describe("the release command in the maintenance window", () => {
     expect(error.message).toContain("read the Compose services on h");
   });
 
-  it("runs the release service in a one-off container with a size-scaled timeout", async () => {
+  it("runs the release service in a one-off container with a deploy's time at least", async () => {
     const remote = new FakeRemote("h");
     await runRelease(remote, 250 * MB, { folder: FOLDER });
     expect(remote.calls).toEqual([
       {
         command: "cd /srv/apps/shop && docker compose run --rm --no-deps -T release",
-        timeoutMs: moveTimeoutMs(250 * MB),
+        timeoutMs: 60 * MIN,
       },
     ]);
+    // A larger database gets more, up to the move's 6 hours.
+    const large = new FakeRemote("h");
+    await runRelease(large, 10 * 1024 * MB, { folder: FOLDER });
+    await runRelease(large, Number.POSITIVE_INFINITY, { folder: FOLDER });
+    expect(large.calls.map((call) => call.timeoutMs)).toEqual([108 * MIN, 360 * MIN]);
   });
 
   it.each([
@@ -862,7 +867,7 @@ describe("the release command in the maintenance window", () => {
     }));
     const late = await caught(runRelease(slow, 0, { folder: FOLDER }));
     expect(late.message).toContain(
-      "it didn't finish within 5 minutes, and it may still run there; check that it exits when its work is done",
+      "it didn't finish within 60 minutes, and it may still run there; check that it exits when its work is done",
     );
     // Its container outlives the connection: the move stops it.
     const hangs = new FakeRemote("h", (command: string) => ({
@@ -872,7 +877,7 @@ describe("the release command in the maintenance window", () => {
       timedOut: !command.startsWith("docker rm"),
     }));
     const stopped = await caught(runRelease(hangs, 0, { folder: FOLDER }));
-    expect(stopped.message).toContain("it didn't finish within 5 minutes, so it was stopped;");
+    expect(stopped.message).toContain("it didn't finish within 60 minutes, so it was stopped;");
     expect(hangs.calls[1]?.command).toBe(
       "docker rm --force $(docker ps -q --filter label=com.docker.compose.project.working_dir=/srv/apps/shop --filter label=com.docker.compose.service=release)",
     );

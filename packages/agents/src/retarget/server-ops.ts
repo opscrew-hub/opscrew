@@ -21,6 +21,7 @@ import {
   MOVE_WAITING,
   OPENLITESPEED_COMMAND,
   processServices,
+  RELEASE_LIMIT_MINUTES,
   shellQuote,
 } from "@opscrew/iac-templates";
 import { type DeployPlan, webProcessOf } from "@opscrew/plan-schema";
@@ -129,6 +130,14 @@ export function moveTimeoutMs(sizeBytes: number): number {
   if (!Number.isFinite(sizeBytes)) return ceiling;
   const extra = Math.ceil(Math.max(0, sizeBytes) / HUNDRED_MB) * MINUTE;
   return Math.min(ceiling, floor + extra);
+}
+
+/**
+ * Timeout for the release command on the copied data: never less than a deploy gives it on a server
+ * ({@link RELEASE_LIMIT_MINUTES}), and as long as {@link moveTimeoutMs} where that is more.
+ */
+export function releaseTimeoutMs(sizeBytes: number): number {
+  return Math.max(RELEASE_LIMIT_MINUTES * MINUTE, moveTimeoutMs(sizeBytes));
 }
 
 /** Redacts first (so a secret is never cut in half), then truncates. */
@@ -671,7 +680,7 @@ export async function hasReleaseService(
 /**
  * Runs the `release` service (`app.releaseCommand`, usually the database migrations) once in a
  * one-off container of the deployed image, without starting other services. Timeout scaled by
- * {@link moveTimeoutMs}: migrations of the copied data take longer on a larger database.
+ * {@link releaseTimeoutMs}: migrations of the copied data take longer on a larger database.
  *
  * A failure names only the exit code: migration output quotes rows and SQL parameters (Prisma
  * `DbError { detail: … }`, SQLAlchemy `[parameters: …]`), so none of it reaches errors, logs or
@@ -682,7 +691,7 @@ export async function runRelease(
   sizeBytes: number,
   options: Pick<ServerOpOptions, "folder">,
 ): Promise<void> {
-  const timeoutMs = moveTimeoutMs(sizeBytes);
+  const timeoutMs = releaseTimeoutMs(sizeBytes);
   const failed = (why: string) =>
     new OpsCrewError(
       "COMMAND_FAILED",

@@ -15,6 +15,7 @@ import {
   EDGE_PROXIES,
   edgeProxy,
   MOVE_WAITING,
+  RELEASE_LIMIT_MINUTES,
   type RenderedFile,
   ROLLBACK_INPUTS,
   renderCloudInit,
@@ -1115,7 +1116,10 @@ export async function dispatchAndWaitDeployWorkflow(
       workflowFile,
       ref: branch,
       runId,
-      timeoutMs: WORKFLOW_WAIT_MS,
+      // The run may give the release command its whole time (#622).
+      timeoutMs:
+        WORKFLOW_WAIT_MS +
+        (plan.app.releaseCommand === undefined ? 0 : RELEASE_LIMIT_MINUTES * 60_000),
       // In the maintenance window the app is offline while a reviewer is awaited.
       onWaiting: (url: string) =>
         deps.reporter.info(
