@@ -702,8 +702,8 @@ export async function committedHasAutoscale(
 }
 
 /**
- * True when the controller may be on the server though the plan no longer asks for it: this
- * computer recorded its approved recipe, which a commit of the removal doesn't change, or the
+ * True when the controller may be on the server though the plan no longer asks for it, by what is
+ * here (`leftOnServer` asks the server): this computer recorded its approved recipe, which a commit of the removal doesn't change, or the
  * committed plan still has it ({@link committedHasAutoscale}).
  */
 export async function hadAutoscaleController(

@@ -177,6 +177,9 @@ export async function planAfterInfrastructure(
       true,
     );
     if (scales) afterServer("the autoscaling controller's host plans", "follow");
+    else if (input.hadAutoscale && !input.creating) {
+      afterServer("the host plan that removes the autoscaling controller", "follows");
+    }
   } else {
     add(
       await step("The autoscaling controller's host plans", async () => {

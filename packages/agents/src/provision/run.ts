@@ -410,6 +410,7 @@ import { managedCacheConnected } from "./managed-values";
 import { monitoringHostPlans } from "./monitoring";
 import { markMeshNodesFiltered } from "./network";
 import { checkOffsiteWriteOnServers } from "./offsite-check";
+import { askApp, leftOnServer, type OnServer } from "./on-server";
 import { orderedServerFollows, ordersServer, rebuildOrdered, resolveEarlierOrder } from "./ordered";
 import {
   deployRenewedCertificate,
@@ -1936,6 +1937,22 @@ async function provisionFlow(
     plan.scaling?.crashLoopRollback === undefined && (await hadCrashLoopController(deps));
   const hadAutoscale =
     plan.scaling?.autoscale === undefined && (await hadAutoscaleController(deps));
+  // What the server itself still has of them is asked once it can answer (#668).
+  const recorded: OnServer = {
+    crashLoop: hadCrashLoop,
+    autoscale: hadAutoscale,
+    linuxGsm: hadLinuxGsm,
+  };
+  const asked = askApp(deps, { plan, services, admin: ownRun?.session.remote });
+  const installed = async (notChecked?: string[]): Promise<OnServer> =>
+    hadDeployment && sharedRun === undefined
+      ? leftOnServer(deps, {
+          plan,
+          had: recorded,
+          ask: asked,
+          ...(notChecked === undefined ? {} : { notChecked }),
+        })
+      : recorded;
   const ctx = {
     ...(await deploymentRenderContext(deps, {
       plan,
@@ -2644,6 +2661,10 @@ async function provisionFlow(
     /** The app's server the user owns has setup changes to apply first. */
     let appPending = false;
     const pending = (applied.plan?.changes.length ?? 0) > 0;
+    const there =
+      creating || createsServer(applied.plan?.changes ?? [], profile)
+        ? recorded
+        : await installed(notChecked);
     if (!ownRun && pending && tunnelChange(applied.plan?.changes ?? [], "delete")) {
       // The connector's removal goes before this plan: show it now, so both can be approved.
       appHost = await cloudConnector(true);
@@ -2694,7 +2715,7 @@ async function provisionFlow(
           phase,
           command,
           planOnly: true,
-          hadLinuxGsm,
+          hadLinuxGsm: there.linuxGsm,
           skipNativeToDockerNote: nativeToDockerNoteShown,
         });
       } else {
@@ -2739,7 +2760,7 @@ async function provisionFlow(
           applyCloudGameAgent(deps, { ...controller, hadGameAgent }),
         ),
         await planStep(deps, unplanned, "The crash-loop controller's host plan", () =>
-          applyCloudCrashLoop(deps, { ...controller, hadCrashLoop }),
+          applyCloudCrashLoop(deps, { ...controller, hadCrashLoop: there.crashLoop }),
         ),
         await planStep(deps, unplanned, "The host plan for the server's certificate", () =>
           originCertificateStep(deps, {
@@ -2763,7 +2784,7 @@ async function provisionFlow(
         command,
         planOnly: true,
         later,
-        hadLinuxGsm,
+        hadLinuxGsm: there.linuxGsm,
         skipNativeToDockerNote: nativeToDockerNoteShown,
       });
     }
@@ -2816,7 +2837,7 @@ async function provisionFlow(
     });
     const poolApproval =
       hadDeployment || (await readPoolRecord(deps.paths)) !== undefined
-        ? await previewCreatedServers(deps, { ...leftPoolRemoval(plan), notChecked })
+        ? await previewCreatedServers(deps, { ...leftPoolRemoval(plan), notChecked, asked })
         : undefined;
     // The app's servers' own host plans (feature 018), then the storage server's (feature 076),
     // then the monitoring's (feature 020), shown and saved in apply order where the servers exist.
@@ -2864,7 +2885,7 @@ async function provisionFlow(
         },
         encryption: encryptionInput,
         loadBalancer: { stage: lbStage, managed: lbManaged },
-        hadAutoscale,
+        hadAutoscale: there.autoscale,
         ...(previewsInput === undefined
           ? {}
           : {
@@ -3180,6 +3201,7 @@ async function provisionFlow(
     tunnel?: { serviceTokenId: string; serviceTokenSecret: string };
   };
   let host: HostPlanOutcome | undefined;
+  let there = recorded;
   if (sharedRun !== undefined) {
     // 7 (another environment's server): GitHub's machines reach it as that environment's do.
     secretsTarget = { host: sharedRun.reach.host, knownHosts: sharedRun.reach.knownHosts };
@@ -3200,6 +3222,7 @@ async function provisionFlow(
     let hostApplied = host.applied || earlyHost?.applied === true;
     plan = record(hostApplied);
     await writePlanIfChanged(deps, persisted(plan));
+    there = await installed();
     // 7 (own server, bare-metal LinuxGSM): separate hash-approved host plan so both approvals are recorded.
     linuxGsmHost = await applyOwnLinuxGsm(deps, {
       plan,
@@ -3208,7 +3231,7 @@ async function provisionFlow(
       apply: ownRun.host.apply,
       phase,
       command,
-      hadLinuxGsm,
+      hadLinuxGsm: there.linuxGsm,
       skipNativeToDockerNote: nativeToDockerNoteShown,
     });
     if (linuxGsmHost?.approval) {
@@ -3262,6 +3285,7 @@ async function provisionFlow(
       plan = record(host.applied);
       await writePlanIfChanged(deps, persisted(plan));
     }
+    there = await installed();
     // 7b-2. Game-server standing approval bounds manifest (ADR 0043 D1): root-owned host plan.
     const gameAgentHost = await applyCloudGameAgent(deps, {
       plan,
@@ -3281,7 +3305,7 @@ async function provisionFlow(
       services,
       phase,
       command,
-      hadLinuxGsm,
+      hadLinuxGsm: there.linuxGsm,
       skipNativeToDockerNote: nativeToDockerNoteShown,
     });
     if (linuxGsmHost?.approval) {
@@ -3297,7 +3321,7 @@ async function provisionFlow(
       services,
       phase,
       command,
-      hadCrashLoop,
+      hadCrashLoop: there.crashLoop,
     });
     if (crashLoopHost?.approval) {
       approvals.push(approvalEntry(crashLoopHost.approval));
@@ -3340,7 +3364,7 @@ async function provisionFlow(
   // 7c-2. Servers on demand that the plan doesn't have any more (feature 100): deleted while `app`
   // still reaches them over the private network, and before anything is installed in their place.
   if (hadDeployment || (await readPoolRecord(deps.paths)) !== undefined) {
-    const removed = await removeCreatedServers(deps, leftPoolRemoval(plan));
+    const removed = await removeCreatedServers(deps, { ...leftPoolRemoval(plan), asked });
     if (removed.length > 0) {
       for (const approval of removed) approvals.push(approvalEntry(approval));
       plan = record(true);
@@ -3440,7 +3464,7 @@ async function provisionFlow(
     command,
     pool,
     next: scalingNext,
-    hadAutoscale,
+    hadAutoscale: there.autoscale,
     serverReach,
     link: {
       save: async (keys) => {
