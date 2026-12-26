@@ -685,6 +685,22 @@ function giveSettings(host: string): string {
 }
 
 /**
+ * grep's lines of `file` in the load's folder, into `to` there. Only finding none is no failure
+ * (exit 1): anything else stops the load, which would go on with a part of a list.
+ */
+function picked(args: string, file: string, to: string): string {
+  return `{ grep ${args} "$d/${file}" || [ $? = 1 ]; } > "$d/${to}"`;
+}
+
+/**
+ * Whether the load's folder still has room for a copy of `file`, which awk made other files from:
+ * not every awk reports what it couldn't write.
+ */
+function room(file: string): string {
+  return `cp "$d/${file}" "$d/room"`;
+}
+
+/**
  * The load of a dump with the two logins (data-model.md), one sh command in a subshell, its lists
  * in a folder it removes. The app's objects and rows are restored as `app_owner`, which logs in
  * itself: a CHECK, a domain or a trigger can call the owner's functions during the restore, and
@@ -748,9 +764,10 @@ export function loginsLoad(o: LoginsLoad): string {
     ...(withExtensions ? [available] : []),
     logins,
     `${psql("postgres", host)} -c "DROP DATABASE IF EXISTS ${DATABASE} WITH (FORCE)" -c "CREATE DATABASE ${DATABASE} CONNECTION LIMIT 0"`,
-    `{ grep -E ${RUNTIME_SCHEMAS} "$d/toc" || true; } > "$d/schemas"`,
+    picked(`-E ${RUNTIME_SCHEMAS}`, "toc", "schemas"),
     `{ [ ! -s "$d/schemas" ] || ${restore(SUPERUSER, "schemas")}; }`,
-    `{ grep -E ${entries(FIRST)} "$d/toc" | grep -vE ${RUNTIME_SCHEMAS} || true; } > "$d/first"`,
+    picked(`-vE ${RUNTIME_SCHEMAS}`, "toc", "others"),
+    picked(`-E ${entries(FIRST)}`, "others", "first"),
     restore(SUPERUSER, "first", " --no-owner"),
     ...(withExtensions ? [install] : []),
   ];
@@ -773,20 +790,24 @@ export function loginsLoad(o: LoginsLoad): string {
       host,
     ),
     `${piped(EXTENSION_TABLES, DATABASE, host, " -At")} > "$d/extension-tables"`,
-    `{ ${extensionRows(false)} | grep -vE ${entries(`${FIRST}|${LAST}`)} || true; } > "$d/owner"`,
+    `${extensionRows(false)} > "$d/rows"`,
+    picked(`-vE ${entries(`${FIRST}|${LAST}`)}`, "rows", "owner"),
     [
-      `if [ -e "$d/own" ]; then ${RUNS} && ( for run in "$d"/run.*; do [ -e "$run" ] || continue;`,
+      `if [ -e "$d/own" ]; then ${RUNS} && ${room("toc")} && ( for run in "$d"/run.*; do [ -e "$run" ] || continue;`,
       `run="\${run##*/}"; case "$run" in *.keep) ${asOwner("$run")} ;; *) ${asOwner("$run", " --no-owner")} ;; esac || exit 1; done )`,
       `&& ${piped(transaction(TAKE_BACK_RIGHTS), DATABASE, host)}; else ${asOwner("owner", " --no-owner")}; fi`,
     ].join(" "),
-    `{ grep -E ${entries(LAST)} "$d/toc"; ${extensionRows(true)}; true; } > "$d/last"`,
+    picked(`-E ${entries(LAST)}`, "toc", "last"),
+    `${extensionRows(true)} >> "$d/last"`,
     restore(SUPERUSER, "last"),
     loginsGrants(host),
     `{ [ ! -e "$d/refresh" ] || ${asOwner("refresh", " --no-owner")}; }`,
-    `{ pg_restore -C -l ${file} | grep -E ${entries("ACL - DATABASE")} || true; } > "$d/rights-list"`,
+    `pg_restore -C -l ${file} > "$d/whole-toc"`,
+    picked(`-E ${entries("ACL - DATABASE")}`, "whole-toc", "rights-list"),
     `pg_restore -C -f "$d/database-text" -L "$d/rights-list" ${file}`,
-    ': > "$d/session"; : > "$d/rights"; : > "$d/other-rights"',
+    ': > "$d/session" && : > "$d/rights" && : > "$d/other-rights"',
     DATABASE_PARTS,
+    room("database-text"),
     piped(transaction(NEW_RIGHTS), DATABASE, host),
     `cat "$d/session" "$d/rights" | ${psql(DATABASE, host, " -1")}`,
     `{ [ ! -s "$d/other-rights" ] || { ${giveOtherRights(host)} && [ ! -s "$d/refused" ]; } || echo ${shellQuote(otherRights(host))} >&2; }`,
