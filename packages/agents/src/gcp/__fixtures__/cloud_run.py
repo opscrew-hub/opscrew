@@ -3,9 +3,9 @@
 # each `<name> <image>` that never starts, `cancels` each whose change ends the run that asked for it,
 # while Google Cloud goes on with it. Nothing is said of those in `silent` once they changed, those in
 # `gone` aren't there, and a new version of those in `refuses` is an error. The answer about those in
-# `breaks` ends halfway once they changed. A provision makes
-# those in `turns` single once somebody asked for them. The deploy's login may only change what `rights` has, and not
-# those in `denied`, nor those in `loses` once the run changed something. `twice` gets the name of a
+# `breaks` ends halfway once they changed. A provision makes those in `turns` single once somebody
+# asked for them, and a run of the jobs in `starts` begins then, which gives them another etag. The
+# deploy's login may only change what `rights` has, and not those in `denied`, nor those in `loses` once the run changed something. `twice` gets the name of a
 # worker that may run only once and would have run beside its other version.
 import atexit, copy, http.client, io, json, os, subprocess, time, urllib.error, urllib.request
 
@@ -24,6 +24,14 @@ def fake_keep():
         json.dump(CLOUD, file)
 
 
+# A version of a worker can have these, by the type it shares with a service's; a worker's template can't.
+NOT_OF_A_WORKER = {
+    "executionEnvironment": "EXECUTION_ENVIRONMENT_GEN2",
+    "maxInstanceRequestConcurrency": 80,
+    "scaling": {"maxInstanceCount": 1},
+    "sessionAffinity": False,
+    "timeout": "300s",
+}
 time.sleep = fake_sleep
 atexit.register(fake_keep)
 
@@ -140,7 +148,7 @@ def fake_open(request, timeout):
     fake_finish(path, now)
     if revision:
         assert request.get_method() == "GET"
-        return Answer(json.dumps({"name": f"{path}/revisions/{revision}", "etag": "v", **now["_revisions"][revision]}).encode())
+        return Answer(json.dumps({"name": f"{path}/revisions/{revision}", "etag": "v", **(NOT_OF_A_WORKER if path.startswith("workerPools/") else {}), **now["_revisions"][revision]}).encode())
     if request.get_method() == "GET":
         if name in CLOUD.get("breaks", []) and f"release {name}" in CLOUD["changes"]:
             return Broken()
@@ -153,6 +161,8 @@ def fake_open(request, timeout):
         if shown["reconciling"]:
             shown["terminalCondition"] = {"state": "CONDITION_RECONCILING"}
         shown["etag"] = now["generation"]
+        if name in CLOUD.get("starts", []):
+            shown["etag"] = "before the run"
         return Answer(json.dumps(shown).encode())
     body = json.loads(request.data)
     if path.startswith("jobs/"):
@@ -162,6 +172,9 @@ def fake_open(request, timeout):
             fake_refuse(address, 409, "The job was changed meanwhile.")
     else:
         assert query == "updateMask=" + ",".join(body), (query, list(body))
+    unknown = [key for key in NOT_OF_A_WORKER if key in body.get("template", {})]
+    if path.startswith("workerPools/") and unknown:
+        fake_refuse(address, 400, f'Invalid JSON payload received. Unknown name "{unknown[0]}" at \'worker_pool.template\': Cannot find field.')
     if "template" in body and name in CLOUD.get("refuses", []):
         fake_refuse(address, 409, "Conflict.")
     CLOUD["changes"].append(f"{'stop' if list(body) == ['scaling'] else 'release'} {name}")

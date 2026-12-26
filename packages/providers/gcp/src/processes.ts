@@ -374,7 +374,8 @@ def give(part, now, template, copies=0):
     if part["kind"] == "job":
         template.update(taskCount=1, parallelism=1)
         template["template"]["maxRetries"] = 0
-        ask(part["path"], {**now, "template": template})
+        # Without its etag: a run that starts right now may change that, and nothing else of the job.
+        ask(part["path"], {**{name: value for name, value in now.items() if name != "etag"}, "template": template})
     elif part["kind"] == "web":
         ask(part["path"], {"template": template}, "template")
     else:
@@ -483,6 +484,8 @@ def order(part):
 
 # What a template and a version of it have in common, by Google's own names.
 SAME = ("annotations", "containers", "encryptionKey", "encryptionKeyRevocationAction", "encryptionKeyShutdownDuration", "executionEnvironment", "gpuZonalRedundancyDisabled", "labels", "maxInstanceRequestConcurrency", "nodeSelector", "scaling", "serviceAccount", "serviceMesh", "sessionAffinity", "timeout", "volumes", "vpcAccess")
+# Of those, what a worker's template doesn't have, though a version of it may.
+NOT_OF_A_WORKER = ("executionEnvironment", "maxInstanceRequestConcurrency", "scaling", "sessionAffinity", "timeout")
 
 
 def worked(part):
@@ -494,7 +497,8 @@ def worked(part):
     if not ready:
         return None
     version = ask(f"{part['path']}/revisions/{ready.split('/')[-1]}")
-    return {name: version[name] for name in SAME if name in version}
+    without = NOT_OF_A_WORKER if part["kind"] == "worker" else ()
+    return {name: version[name] for name in SAME if name in version and name not in without}
 
 
 asked = []

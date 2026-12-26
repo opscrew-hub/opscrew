@@ -176,7 +176,7 @@ export function processLoad(
         "INVALID_INPUT",
         `${place.cloud} can't start ${them} on ${place.name} in ${region}: it has no scheduler in that region.`,
         {
-          hint: `Choose another region with \`opscrew interview\`, or run the app on a server there, which starts its jobs itself: \`opscrew design --set compute=${serverOf(place.compute)}\`.`,
+          hint: `Choose another region with \`opscrew interview\`, or run the app on a server there, which starts its jobs itself: \`opscrew design --set compute=${serverOf(place.compute)}\`. To go on without ${jobs.length === 1 ? "it" : "them"}, set \`enabled: false\` for ${jobs.length === 1 ? "it" : "each"} in opscrew/plan.yaml (processes.cron), or in opscrew/declared.yaml if it is written there.`,
         },
       );
     }
