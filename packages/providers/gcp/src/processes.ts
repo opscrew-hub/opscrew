@@ -474,7 +474,10 @@ for part in sorted([web, *changed], key=order):
         image = image_of({"template": template or before["template"]})
         sample = template is None or image.startswith("${SAMPLES}")
         if sample and part["kind"] == "web":
-            error("No version ran before it", "There is nothing to put back. The app may be down until a deploy works.")
+            if looks_good(part, image_of(now)):
+                error("No version ran before it", "There is nothing to put back. The web process keeps the new version, which runs.")
+            else:
+                error("No version ran before it", "There is nothing to put back. The app may be down until a deploy works.")
             continue
         print(f"The {what} goes back to {image}." if template else f"No version of the {what} ever started, so it stops.")
         if part["single"]:

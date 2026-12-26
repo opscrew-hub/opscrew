@@ -618,6 +618,9 @@ describe.skipIf(python === undefined)("a deploy of the workers and jobs on Cloud
     expect(first.log).not.toContain("is back");
     expect(first.log).toContain("No version of clock ran before it");
     expect(first.running("clock")).toEqual([]);
-    expect(first.log).toContain("The app may be down until a deploy works");
+    expect(first.log).toContain("The web process keeps the new version, which runs.");
+    expect(first.log).not.toContain("may be down");
+    const web = await cloudAfter(workflow, ["app:1"], { 0: { fails: ["web app:1"] } });
+    expect(web.log).toContain("The app may be down until a deploy works");
   });
 });
