@@ -832,8 +832,6 @@ async function provisionFlow(
   };
   const services = options.services ?? {};
   if (linuxGsmOf(plan) !== undefined) checkGameServerAgent(plan);
-  // Before any plan is shown: a game whose files need a Steam login has both values (#636).
-  if (phase === "provision") await requireSteamLogin(deps, plan);
   // A live service's move stops the app's containers during its window; a native game has none,
   // so it would go on writing to the old copy (093, D7): neither a placement edited by hand nor a
   // move goes on, before any change.
@@ -4494,6 +4492,12 @@ export async function runPhaseFlow(
   extras: PhaseFlowExtras = {},
 ): Promise<ProvisionResult> {
   return runPhase(deps, phase, async () => {
+    // Before any plan is shown or anything changes, in both phases: a game whose files need a Steam
+    // login has both values (#636).
+    await requireSteamLogin(
+      deps,
+      extras.plan ?? (await readArtifact("plan", deps.paths.files.plan)),
+    );
     const logins = await loginsFirst(deps, phase, options, extras);
     if (logins.stop !== undefined) return logins.stop;
     const lastFiles: LastRootFiles = {};

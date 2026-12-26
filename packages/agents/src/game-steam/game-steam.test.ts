@@ -12,6 +12,7 @@ import { OpsCrewError } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { runDns } from "../dns/run";
 import { linuxGsmDifferences } from "../drift/linuxgsm";
 import { applyCloudLinuxGsm } from "../provision/linuxgsm";
 import { runProvision } from "../provision/run";
@@ -146,6 +147,16 @@ describe("the Steam login a native game needs (#636)", () => {
     for (const name of missing) expect(error.hint).toContain(`opscrew values set ${name}`);
     expect(said(error)).not.toContain(PASSWORD);
     expect(s.approvals).toEqual([]);
+  });
+
+  it("dns refuses before any approval too, and leaves the plan as it was", async () => {
+    const s = await setup({ stored: { OPSCREW_GAME_STEAM_USER: USER } });
+    const before = await readFile(s.deps.paths.files.plan, "utf8");
+    const error = await errorOf(runDns(s.deps, { domain: "play.example.com" }));
+    expect(error.code).toBe("CREDENTIALS_MISSING");
+    expect(error.message).toContain("Nothing was changed.");
+    expect(s.approvals).toEqual([]);
+    expect(await readFile(s.deps.paths.files.plan, "utf8")).toBe(before);
   });
 
   it("asks nothing for a game that downloads anonymously", async () => {
