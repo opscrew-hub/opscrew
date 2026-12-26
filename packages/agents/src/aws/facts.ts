@@ -1,4 +1,5 @@
 /** What AWS calls things and how it behaves (`../clouds`). */
+import { AWS_CLOUDFRONT_EDGE_SERVICE } from "@opscrew/plan-schema";
 import type { CloudFacts } from "../clouds/types";
 
 export const AWS_FACTS: CloudFacts = {
@@ -16,6 +17,18 @@ export const AWS_FACTS: CloudFacts = {
     return compute === "ecs-ec2" ? 2 : 1;
   },
   logsByPart: () => false,
+
+  probeRule: ({ components }) => components.edge?.service === AWS_CLOUDFRONT_EDGE_SERVICE,
+  // OpsCrew 0.2.17 planned a cache there and never made it.
+  keepsUnusedCache: false,
+  keepsOwnSizes: false,
+  singleStopGrace: () => false,
+  recreatePause: undefined,
+  applyStartsStopped: true,
+  plannedAccount: () => undefined,
+
+  bucketClient: () => ({}),
+  bucketSignInText: ", which the app signs in to as itself, so there is no key",
 
   dailyBackups: (target) => target.provider !== "aws" || target.guardrails.automatedBackups,
   expiresSnapshots: false,

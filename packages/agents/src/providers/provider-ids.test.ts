@@ -92,10 +92,8 @@ describe("cloud provider ids", () => {
   it("are never kept in a list or a map: code, fakes, fixtures and tests read the registry", () => {
     const skip = (file: string) => OBJECT_STORAGE.has(file) || OBJECT_STORAGE_TESTS.has(file);
     expect(idListsUnder(SRC, IDS, skip)).toEqual([
-      // Object storage: Hetzner and DigitalOcean as bucket providers, and where each bucket
-      // provider's storage is offered.
+      // Object storage: Hetzner and DigitalOcean as bucket providers.
       expect.stringMatching(/^design\/components\.test\.ts:\d+: for \(const provider of \[/),
-      expect.stringMatching(/^interview\/components\.ts:\d+: const OFFERED_WHERE/),
       // The providers whose new server the fake engines script one by one (`scenario`, the
       // Droplet's plan), until their plans come from each module's resources.
       expect.stringMatching(/^provision\/first-boot\.test\.ts:\d+: describe\.each\(\[/),

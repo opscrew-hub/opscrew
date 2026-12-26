@@ -1,6 +1,11 @@
-import type { DeployPlan } from "@opscrew/plan-schema";
+import {
+  AWS_CLOUDFRONT_EDGE_SERVICE,
+  type DeployPlan,
+  type ProjectFacts,
+} from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { AWS_CLOUD } from "../aws/cloud";
+import { singleWebRecreateNote } from "../design/strategy";
 import { createTestPhaseDeps, MANAGED_CLOUDS, testPlan } from "../testing";
 import { cloudFacts } from "./facts";
 import { type Cloud, type CloudTarget, cloudOf, cloudOfPlan } from "./index";
@@ -91,6 +96,82 @@ describe("a cloud's rules", () => {
     expect(cloudOf("azure").logsByPart(target("container-apps"))).toBe(false);
     expect(cloudOf("gcp").logsByPart(target("compute-engine"))).toBe(false);
     expect(cloudOf("aws").logsByPart(target("ec2-compose"))).toBe(false);
+  });
+
+  it("differs in what a design keeps, and in what an apply starts", () => {
+    const about = (id: (typeof MANAGED_CLOUDS)[number]) => {
+      const cloud = cloudFacts(id);
+      return [cloud.keepsUnusedCache, cloud.keepsOwnSizes, cloud.applyStartsStopped];
+    };
+    expect(about("aws")).toEqual([false, false, true]);
+    expect(about("azure")).toEqual([true, true, false]);
+    expect(about("gcp")).toEqual([true, false, true]);
+  });
+
+  it("has OpsCrew's probe rule at AWS alone, once CloudFront is in front", () => {
+    const behind = (service?: string) =>
+      ({
+        components: service === undefined ? {} : { edge: { service } },
+      }) as unknown as CloudTarget;
+    expect(cloudFacts("aws").probeRule(behind(AWS_CLOUDFRONT_EDGE_SERVICE))).toBe(true);
+    expect(cloudFacts("aws").probeRule(behind("alb"))).toBe(false);
+    expect(cloudFacts("aws").probeRule(behind())).toBe(false);
+    expect(cloudFacts("azure").probeRule(behind("front-door"))).toBeUndefined();
+    expect(cloudFacts("gcp").probeRule(behind("cloud-cdn"))).toBeUndefined();
+  });
+
+  it("knows the servers where an app that never runs twice needs a stop grace and gets a pause", () => {
+    const servers = ["vm-compose", "compute-engine", "ec2-compose", "cloud-run"];
+    const grace = (id: (typeof MANAGED_CLOUDS)[number]) =>
+      servers.filter((compute) => cloudFacts(id).singleStopGrace(target(compute)));
+    expect(grace("aws")).toEqual([]);
+    expect(grace("azure")).toEqual(["vm-compose"]);
+    expect(grace("gcp")).toEqual(["compute-engine"]);
+    const paused = "Requests wait meanwhile, so visitors see a short pause, not an error.";
+    for (const provider of ["aws", "azure", "hetzner"]) {
+      expect(singleWebRecreateNote({ provider })).toContain(paused);
+    }
+    expect(singleWebRecreateNote({ provider: "gcp" })).toBe(
+      "Each deploy stops the old version before the new one starts, because the app's web process must never run twice (app.single). Visitors get an error for that moment.",
+    );
+  });
+
+  it("reads the account from the plan at Google Cloud alone", () => {
+    const planned = (provider: string, projectId: string) =>
+      cloudFacts(provider as "aws").plannedAccount({
+        provider,
+        pins: { projectId },
+      } as unknown as CloudTarget);
+    expect(planned("gcp", "shop-project")).toBe("shop-project");
+    expect(planned("gcp", "")).toBeUndefined();
+    expect(planned("aws", "shop-project")).toBeUndefined();
+    expect(planned("azure", "shop-project")).toBeUndefined();
+  });
+
+  it("gives an app's bucket to Google's own client first, and what each client needs of it", () => {
+    const own = {
+      client: "@google-cloud/storage",
+      presignedUploads: false,
+      signsLinks: true,
+      variables: ["BUCKET"],
+    };
+    const facts = { googleStorage: own } as unknown as ProjectFacts;
+    const client = (id: (typeof MANAGED_CLOUDS)[number], keyed: boolean, of = facts) =>
+      cloudFacts(id).bucketClient(of, keyed);
+    expect(client("gcp", false)).toEqual({ own, allows: { signsLinks: true, s3Key: false } });
+    const s3 = { own: undefined, allows: { signsLinks: false, s3Key: true } };
+    expect(client("gcp", true)).toEqual(s3);
+    expect(client("gcp", false, {} as ProjectFacts)).toEqual(s3);
+    expect(client("aws", false)).toEqual({});
+    expect(client("azure", false)).toEqual({});
+  });
+
+  it("offers a new bucket in the interview at AWS and Google Cloud, and not at Azure", () => {
+    expect(MANAGED_CLOUDS.map((id) => cloudFacts(id).bucketSignInText)).toEqual([
+      ", which the app signs in to as itself, so there is no key",
+      undefined,
+      ", with a key for this bucket alone, which OpsCrew writes to Secret Manager",
+    ]);
   });
 
   it("knows how each cloud keeps a database's snapshots", () => {

@@ -13,6 +13,23 @@ export const GCP_FACTS: CloudFacts = {
   webCopies: () => 1,
   logsByPart: () => false,
 
+  probeRule: () => undefined,
+  keepsUnusedCache: true,
+  keepsOwnSizes: false,
+  singleStopGrace: ({ compute }) => compute === "compute-engine",
+  // Its server has no proxy that holds requests.
+  recreatePause: "Visitors get an error for that moment.",
+  applyStartsStopped: true,
+  plannedAccount: (target) =>
+    target.provider === "gcp" ? target.pins.projectId || undefined : undefined,
+
+  bucketClient: ({ googleStorage }, keyed) => {
+    const own = keyed ? undefined : googleStorage;
+    // As the code says; `--set storage.signsLinks` stands above it, among the plan's choices.
+    return { own, allows: { signsLinks: own?.signsLinks === true, s3Key: own === undefined } };
+  },
+  bucketSignInText: ", with a key for this bucket alone, which OpsCrew writes to Secret Manager",
+
   dailyBackups: () => true,
   expiresSnapshots: false,
   restoresToATime: false,

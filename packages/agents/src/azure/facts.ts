@@ -12,6 +12,17 @@ export const AZURE_FACTS: CloudFacts = {
   webCopies: () => 1,
   logsByPart: ({ compute }) => compute === "vm-compose",
 
+  probeRule: () => undefined,
+  keepsUnusedCache: true,
+  keepsOwnSizes: true,
+  singleStopGrace: ({ compute }) => compute === "vm-compose",
+  recreatePause: undefined,
+  applyStartsStopped: false,
+  plannedAccount: () => undefined,
+
+  bucketClient: () => ({}),
+  bucketSignInText: undefined,
+
   dailyBackups: () => true,
   expiresSnapshots: true,
   restoresToATime: true,

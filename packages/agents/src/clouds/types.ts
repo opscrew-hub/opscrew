@@ -139,6 +139,17 @@ export interface CloudVerify {
   }[];
 }
 
+/** The client that an app's bucket at a cloud is for. */
+export interface CloudBucketClient {
+  /**
+   * The app's client of the cloud's own, which goes first there as it needs no key; absent for S3's,
+   * and with `keyed`, for an app with both whose files go by the S3 one.
+   */
+  readonly own?: NonNullable<ProjectFacts["googleStorage"]> | undefined;
+  /** What the bucket has to allow that client, where the cloud's buckets differ in it. */
+  readonly allows?: { readonly signsLinks: boolean; readonly s3Key: boolean };
+}
+
 /**
  * What a managed cloud calls things and how it behaves (`<cloud>/facts.ts`), for any code to read
  * through `cloudFacts(id)`: it runs none of the cloud's code.
@@ -157,6 +168,33 @@ export interface CloudFacts {
   readonly webCopies: (target: CloudTarget) => number;
   /** Whether `logs` can show one part's lines on `target`: the app's own server is asked for them. */
   readonly logsByPart: (target: CloudTarget) => boolean;
+
+  // The design.
+  /**
+   * Whether an edge with OpsCrew's probe rule is in front of the app; `undefined` where OpsCrew has
+   * no such rule.
+   */
+  readonly probeRule: (target: CloudTarget) => boolean | undefined;
+  /** Whether a design keeps a cache of the deployed app that its compute can't reach. */
+  readonly keepsUnusedCache: boolean;
+  /** Whether the cloud's own design keeps the server size of a deployed app. */
+  readonly keepsOwnSizes: boolean;
+  /** Whether an app whose web process never runs twice needs a stop grace on `target`. */
+  readonly singleStopGrace: (target: CloudTarget) => boolean;
+  /** What visitors see while a recreate replaces the app, where no proxy holds their requests. */
+  readonly recreatePause: string | undefined;
+  /** Whether an apply can start a part of the app that is stopped. */
+  readonly applyStartsStopped: boolean;
+  /** The account that the plan names; `undefined` where the credentials alone choose it. */
+  readonly plannedAccount: (target: CloudTarget) => string | undefined;
+
+  // The app's bucket.
+  readonly bucketClient: (facts: ProjectFacts, keyed: boolean) => CloudBucketClient;
+  /**
+   * How an app with an S3 client signs in to a bucket of its own, to end the interview's sentence on
+   * one; `undefined` where OpsCrew offers none.
+   */
+  readonly bucketSignInText: string | undefined;
 
   // The database's snapshots.
   /** Whether the plan has the cloud's daily backups on. */

@@ -9,8 +9,9 @@ import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import type { IacEngine, IacRunOptions } from "@opscrew/contracts";
 import { loadManagedProviderPlugin, OpsCrewError, readTextIfExists } from "@opscrew/core";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { type DeployPlan, isManagedCloudTarget } from "@opscrew/plan-schema";
 import { z } from "zod";
+import { cloudFacts } from "../clouds/facts";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import { appliedProject } from "../gcp/project";
@@ -102,7 +103,9 @@ const PLACES: Partial<Record<DeployPlan["target"]["provider"], PlaceOfCloud>> = 
     }),
     planned: {
       account: ({ target }) =>
-        target.provider === "gcp" ? target.pins.projectId || undefined : undefined,
+        isManagedCloudTarget(target)
+          ? cloudFacts(target.provider).plannedAccount(target)
+          : undefined,
       flag: "pins.projectId",
       variable: "TF_VAR_project_id",
     },

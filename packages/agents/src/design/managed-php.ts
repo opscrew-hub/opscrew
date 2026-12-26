@@ -26,6 +26,7 @@ import {
   type ProjectFacts,
 } from "@opscrew/plan-schema";
 import { phpRuntimeSignals } from "../analyze/php";
+import { cloudFacts } from "../clouds/facts";
 import { FRAMEWORK_ENV, fixedProductionValue } from "../shared/app-env";
 import { releaseInput } from "../shared/release-task";
 import { appBuildOf, chooseBuilder } from "./builder";
@@ -557,11 +558,12 @@ export function managedRenderInputs(plan: DeployPlan): {
   release?: ManagedCloudRelease;
 } {
   const appEnv = managedAppEnv(plan);
+  const { target } = plan;
   const stopGraceSeconds =
     managedStopGraceSeconds(plan) ??
     (plan.app.single === true &&
-    ((plan.target.provider === "azure" && plan.target.compute === "vm-compose") ||
-      (plan.target.provider === "gcp" && plan.target.compute === "compute-engine"))
+    isManagedCloudTarget(target) &&
+    cloudFacts(target.provider).singleStopGrace(target)
       ? appStopGraceSeconds(plan)
       : undefined);
   return {
