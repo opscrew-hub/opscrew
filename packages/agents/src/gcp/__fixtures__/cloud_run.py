@@ -25,7 +25,7 @@ def fake_keep():
 
 
 # A version of a worker can have these, by the type it shares with a service's; a worker's template can't.
-NOT_OF_A_WORKER = {
+FAKE_SERVICES_ONLY = {
     "executionEnvironment": "EXECUTION_ENVIRONMENT_GEN2",
     "maxInstanceRequestConcurrency": 80,
     "scaling": {"maxInstanceCount": 1},
@@ -148,7 +148,7 @@ def fake_open(request, timeout):
     fake_finish(path, now)
     if revision:
         assert request.get_method() == "GET"
-        return Answer(json.dumps({"name": f"{path}/revisions/{revision}", "etag": "v", **(NOT_OF_A_WORKER if path.startswith("workerPools/") else {}), **now["_revisions"][revision]}).encode())
+        return Answer(json.dumps({"name": f"{path}/revisions/{revision}", "etag": "v", **(FAKE_SERVICES_ONLY if path.startswith("workerPools/") else {}), **now["_revisions"][revision]}).encode())
     if request.get_method() == "GET":
         if name in CLOUD.get("breaks", []) and f"release {name}" in CLOUD["changes"]:
             return Broken()
@@ -172,7 +172,7 @@ def fake_open(request, timeout):
             fake_refuse(address, 409, "The job was changed meanwhile.")
     else:
         assert query == "updateMask=" + ",".join(body), (query, list(body))
-    unknown = [key for key in NOT_OF_A_WORKER if key in body.get("template", {})]
+    unknown = [key for key in FAKE_SERVICES_ONLY if key in body.get("template", {})]
     if path.startswith("workerPools/") and unknown:
         fake_refuse(address, 400, f'Invalid JSON payload received. Unknown name "{unknown[0]}" at \'worker_pool.template\': Cannot find field.')
     if "template" in body and name in CLOUD.get("refuses", []):
