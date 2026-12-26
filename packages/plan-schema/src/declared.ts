@@ -7,7 +7,12 @@
  * {@link DECLARED_BY_DESIGN}.
  */
 import { z } from "zod";
-import { CapAddSchema, CompanionsSchema, checkDeclaredCompanions } from "./companions";
+import {
+  AppDependsOnSchema,
+  CapAddSchema,
+  CompanionsSchema,
+  checkDeclaredCompanions,
+} from "./companions";
 import { COMPILED_BUILD_FIELDS, compiledBuildIssues } from "./compiled-runtime";
 import {
   ComponentNameSchema,
@@ -272,6 +277,9 @@ const DeclaredWebSchema = z
     ),
     releaseCommand: CommandLineSchema.optional().describe(
       "Runs before each new version takes traffic, such as the database migrations.",
+    ),
+    dependsOn: AppDependsOnSchema.optional().describe(
+      "Companions that are up and healthy before the release command runs, such as the app's own database.",
     ),
     memoryMb: MemoryMbSchema.optional().describe("The web process's memory limit, in MB."),
     maxBodyMb: MaxBodyMbSchema.optional().describe(

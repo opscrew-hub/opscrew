@@ -4,7 +4,7 @@ import { z } from "zod";
 import { AppKeySchema, infraDirFor, workflowPathFor } from "./apps";
 import { AwsTargetSchema, isAwsGravitonInstanceType } from "./aws";
 import { AzureTargetSchema } from "./azure";
-import { CapAddSchema, CompanionsSchema, checkCompanions } from "./companions";
+import { AppDependsOnSchema, CapAddSchema, CompanionsSchema, checkCompanions } from "./companions";
 import { COMPILED_BUILD_FIELDS, compiledBuildIssues } from "./compiled-runtime";
 import {
   APP_SERVER,
@@ -3226,6 +3226,14 @@ const DeployPlanFieldsSchema = z.strictObject({
      * while analyze finds a command (a later design says so).
      */
     releaseCommand: CommandLineSchema.optional(),
+    /**
+     * The companions the release command needs (#617): these, and what they depend on, are up and
+     * healthy before it runs, started when they are missing or stopped. A changed one is still
+     * replaced after the release command. Absent: the companions start after it, as before.
+     */
+    dependsOn: AppDependsOnSchema.optional().describe(
+      "Companions that are up and healthy before the release command runs.",
+    ),
     /**
      * How a rollback undoes the newer version's migrations: the tool, and its commands that print
      * the applied migrations and undo them. Requires `releaseCommand`.

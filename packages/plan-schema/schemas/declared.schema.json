@@ -122,6 +122,16 @@
           "type": "string",
           "pattern": "^[^\\r\\n\\0]*\\S[^\\r\\n\\0]*$"
         },
+        "dependsOn": {
+          "description": "Companions that are up and healthy before the release command runs, such as the app's own database.",
+          "minItems": 1,
+          "maxItems": 24,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]*$"
+          }
+        },
         "memoryMb": {
           "description": "The web process's memory limit, in MB.",
           "type": "integer",

@@ -17,6 +17,7 @@ export {
 } from "./catalogue";
 export {
   AbsContainerPathSchema,
+  AppDependsOnSchema,
   allCompanionsOf,
   COMPANION_CAP_ALLOWLIST,
   type CompanionCapability,
