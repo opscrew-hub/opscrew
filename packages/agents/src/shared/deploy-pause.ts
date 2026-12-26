@@ -10,7 +10,14 @@
  */
 import { posix } from "node:path";
 import type { GitHubClient } from "@opscrew/connector-github";
-import { canonicalJson, OpsCrewError, realSleep, sha256Hex, toPosixRelative } from "@opscrew/core";
+import {
+  canonicalJson,
+  durationText,
+  OpsCrewError,
+  realSleep,
+  sha256Hex,
+  toPosixRelative,
+} from "@opscrew/core";
 import {
   checkEnvironmentKey,
   DEPLOY_PAUSED_VARIABLE,
@@ -23,6 +30,7 @@ import { followsBranch } from "../environments/branches";
 import { commandFlags } from "../environments/choice";
 import type { ProvisionServices } from "../provision/types";
 import { readPendingRotation, rotateCommand } from "../rotate/values-pending";
+import { deployWaitMs } from "./deploy-run";
 import { codeOf } from "./errors";
 import { pollUntil } from "./wait";
 
@@ -82,8 +90,7 @@ export const DeployPauseSchema: z.ZodType<DeployPause> = z.discriminatedUnion("r
 /** The variable as a whole: other environments' entries are only checked loosely, and kept. */
 const PausesSchema = z.record(z.string(), z.looseObject({ reason: z.string(), since: z.string() }));
 
-/** How long the window waits for a running deploy of the app, and how often it looks. */
-const WAIT_MS = 30 * 60_000;
+/** How often the window looks whether a deploy of the app still runs. */
 const POLL_MS = 10_000;
 
 /** The repository, with the GitHub calls `K`. */
@@ -588,8 +595,9 @@ export async function runningDeploy(
 }
 
 /**
- * What a caller of {@link waitForDeploys} says when a deploy still runs after 30 minutes: what did
- * not happen, following "…still runs after 30 minutes, so", and the next step.
+ * What a caller of {@link waitForDeploys} says when a deploy still runs after its time
+ * ({@link deployWaitMs}): what did not happen, following "…still runs after 30 minutes, so", and
+ * the next step.
  */
 export interface DeploysStillRun {
   outcome: string;
@@ -599,8 +607,8 @@ export interface DeploysStillRun {
 /**
  * Waits until no run of the app's deploy workflow is queued or in progress, looking first one
  * poll interval after the pause was set.
- * @throws OpsCrewError `COMMAND_FAILED` with `stillRun`'s words when one still runs after 30
- * minutes.
+ * @throws OpsCrewError `COMMAND_FAILED` with `stillRun`'s words when one still runs after its time
+ * ({@link deployWaitMs}).
  */
 export async function waitForDeploys(
   deps: Pick<PhaseDeps, "reporter">,
@@ -620,7 +628,7 @@ export async function waitForDeploys(
       return undefined;
     },
     {
-      timeoutMs: WAIT_MS,
+      timeoutMs: deployWaitMs(plan),
       intervalMs: POLL_MS,
       ...(services.sleep !== undefined ? { sleep: services.sleep } : {}),
       ...(services.now !== undefined ? { now: services.now } : {}),
@@ -629,7 +637,7 @@ export async function waitForDeploys(
   if (idle) return;
   throw new OpsCrewError(
     "COMMAND_FAILED",
-    `A deploy of ${plan.app.name} (${posix.basename(plan.cicd.workflowPath)}) still runs after 30 minutes, so ${stillRun.outcome}`,
+    `A deploy of ${plan.app.name} (${posix.basename(plan.cicd.workflowPath)}) still runs after ${durationText(deployWaitMs(plan))}, so ${stillRun.outcome}`,
     { hint: stillRun.hint },
   );
 }
