@@ -4,11 +4,12 @@ import type { ManagedCloudConnector } from "@opscrew/contracts";
 import { findExecutable, tfstateFile } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { DATA_TASK_MARK } from "@opscrew/iac-templates";
-import { DeployPlanSchema } from "@opscrew/plan-schema";
+import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import type { PhaseDeps } from "../context";
 import type { OwnServerAnswers } from "../interview/own-server";
 import { keepDatabasePassword } from "../provision/managed-values";
+import { noteManagedDomain } from "../shared/managed-dns-left";
 import {
   CLOUD_FACTS,
   DATA_TASK_OUTPUTS,
@@ -246,6 +247,20 @@ describe.skipIf(!findExecutable("git"))("the start of a move from a cloud to a s
       hint: expect.stringContaining("opscrew retarget --abort"),
     });
     expect(await readFile(state, "utf8")).toContain("resources");
+  });
+
+  it("refuses while the plan's domain isn't the one the app was last deployed at", async () => {
+    const app_endpoint = "shop.eu-central-1.elb.amazonaws.com";
+    const { deps, back } = await deployed("aws", {
+      outputs: { ...DATA_TASK_OUTPUTS, app_endpoint },
+    });
+    await noteManagedDomain(deps.paths, { dns: { domain: "old.example.com" } } as DeployPlan);
+    const before = await left(deps);
+    await expect(back("hetzner")).rejects.toMatchObject({
+      message: expect.stringContaining("was last deployed at old.example.com"),
+      hint: expect.stringContaining("Run `opscrew provision` first"),
+    });
+    expect(await left(deps)).toEqual(before);
   });
 
   it("refuses an app that was never provisioned", async () => {

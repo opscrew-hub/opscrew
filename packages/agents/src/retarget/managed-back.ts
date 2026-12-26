@@ -34,9 +34,11 @@ import {
   requireManagedAccess,
 } from "../shared/managed-cloud";
 import { planManagedDns } from "../shared/managed-dns";
+import { earlierRecords, notedDomain } from "../shared/managed-dns-left";
 import { requireOwnPlace } from "../shared/managed-place";
 import { inspectOwnServerForDesign } from "../shared/own-server-design";
 import { olderPackage, restoredDatabase } from "../snapshot/cloud";
+import { otherDomain } from "./domain";
 import { seedValues } from "./managed";
 import { bucketVariables, type KeptBucket, keepsBucket, keptBucket } from "./managed-back-bucket";
 import {
@@ -480,6 +482,8 @@ export async function planBack(
   await requireManagedAccess(deps, at.plugin, at.connector);
   await requireStoppable(deps, old, options.services ?? {}, at.connector);
   const outputs = await cloud.outputs();
+  const served = earlierRecords(old, outputs, await notedDomain(deps.paths))?.domain;
+  if (served !== undefined) throw await otherDomain(deps, old, served);
   const database = await databaseAtCloud(deps, old, at, outputs, options);
   const files = await filesAt(deps, old, at, outputs.files);
   const kept = await keptBucket(deps, old, at, outputs);
