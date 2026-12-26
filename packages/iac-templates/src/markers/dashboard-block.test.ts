@@ -11,7 +11,7 @@ import { classifyCopy, contentDigest, parseMarker, stampMarker, TEMPLATE_REVISIO
 const step = (name: string, more: string[] = []) => [
   `    ${name}:`,
   "      - variables:",
-  "          - name: OPSCREW_RESULT_ID",
+  "          - name: OPSCREW_JOB_INPUT",
   "      - step:",
   "          name: Plan # a comment",
   "          image: node:24-alpine",

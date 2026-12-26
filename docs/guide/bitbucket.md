@@ -161,19 +161,6 @@ names start with `opscrew-cloud-`.
   [above](#deployment-environments-secret-exposure-and-security).
 - **A plan for a server at home** can't be changed from these jobs. Run OpsCrew on your computer.
 
-### What a job's log shows
-
-Everyone who can read the repository can read its pipelines' logs. A job of the dashboard therefore
-sends its command's output to a file and ends with:
-
-```bash
-opscrew result print --report <report.json> --output <file>
-```
-
-It prints one plain line, such as `OpsCrew: ok` or `OpsCrew: needs approval`, and then the report and
-the end of the output, encrypted to a key made for that one run. Known secrets are masked before
-that. See [the format](actions-runs.md#bitbucket-runs).
-
 ## Roll back
 
 `opscrew rollback` works only for a repository on GitHub so far. On Bitbucket it stops before
