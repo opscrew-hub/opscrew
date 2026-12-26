@@ -1,0 +1,231 @@
+/**
+ * What OpsCrew asks a managed cloud (feature 119): its code for each command, its words and its
+ * rules. Each cloud answers in its own folder (`<cloud>/facts.ts`, `<cloud>/cloud.ts`), and shared
+ * code reads `cloudFacts(id)` or `cloudOf(id)` instead of comparing ids. Every member is required, also where most clouds answer
+ * nothing, so that a new cloud has to answer each question.
+ */
+import type {
+  IacApplyResult,
+  IacEngine,
+  ManagedCloudConnector,
+  ManagedCloudLogLine,
+  ManagedCloudProviderDefinition,
+  ManagedCloudSnapshotEntry,
+  ManagedCloudStatusSummary,
+  PlanSummary,
+  PolicyResult,
+} from "@opscrew/contracts";
+import type {
+  DeclaredApp,
+  DeployPlan,
+  DesignOption,
+  ManagedCloudProvider,
+  ProjectFacts,
+  Requirements,
+} from "@opscrew/plan-schema";
+import type { PhaseDeps } from "../context";
+import type { DriftReport } from "../drift/types";
+import type { ManagedStore } from "../provision/managed-values";
+import type { ProvisionServices } from "../provision/types";
+import type { AppEnvironment } from "../shared/app-env";
+import type { ManagedAppAt, ManagedDatabaseAt } from "../shared/managed-cloud";
+import type { ManagedDnsRecord, ManagedDnsZone } from "../shared/managed-dns";
+import type { NewEnvironment } from "../shared/managed-environment";
+
+/** A plan's target at a managed cloud. */
+export type CloudTarget = Extract<DeployPlan["target"], { provider: ManagedCloudProvider }>;
+
+/** The app that a command is about; `engine` reads its infrastructure's outputs, where one does. */
+export interface CloudAppInput {
+  readonly plan: DeployPlan;
+  readonly engine?: IacEngine;
+}
+
+export interface CloudDesignInput {
+  readonly facts?: ProjectFacts;
+  readonly requirements?: Requirements;
+  readonly declared?: DeclaredApp;
+  readonly optionId?: string;
+  readonly choose?: (options: readonly DesignOption[]) => Promise<string>;
+  readonly setFlags?: readonly string[];
+  readonly branch?: string;
+  readonly environment?: NewEnvironment;
+  readonly appName?: string;
+  /** Prices and plans without writing `opscrew/plan.yaml`. */
+  readonly preview?: true;
+}
+
+export interface CloudDesign {
+  readonly options: DesignOption[];
+  readonly chosen: DesignOption;
+  readonly plan: DeployPlan;
+  readonly priceSource: "live" | "static";
+  readonly warnings: string[];
+  readonly lines: string[];
+}
+
+export interface CloudProvisionInput {
+  readonly plan: DeployPlan;
+  readonly engine: IacEngine;
+  /** The app's GitHub repository (`owner/repo`); absent when it isn't known. */
+  readonly githubRepo?: string;
+  readonly cloudflare?: ManagedDnsZone;
+  readonly planOnly?: boolean;
+  readonly approveHashes?: readonly string[];
+  readonly valueServices?: Pick<ProvisionServices, "askEnv" | "askEnvBatch">;
+  /** A move's new side: the domain keeps leading to the old one. */
+  readonly holdAddress?: boolean;
+}
+
+export interface CloudProvision {
+  readonly renderedFiles: readonly string[];
+  readonly planSummary: PlanSummary;
+  readonly policyResults: readonly PolicyResult[];
+  readonly applied: boolean;
+  readonly applyResult?: IacApplyResult;
+  readonly dnsRecords: readonly ManagedDnsRecord[];
+  readonly heldDnsRecords?: readonly ManagedDnsRecord[];
+  readonly dnsPlanHash?: string;
+  readonly leftDnsPlanHash?: string;
+  readonly typedName?: string;
+  readonly mergeFirst?: string;
+  /** For a server that a deploy reaches over SSH: its address, whether it is new, its settings. */
+  readonly serverHost?: string;
+  readonly serverCreated?: boolean;
+  readonly appEnvironment?: AppEnvironment;
+  /** Where the domain is bound to the app in a step of its own: whether it is, or the plan that waits. */
+  readonly domainBound?: boolean;
+  readonly bindingPlanHash?: string;
+}
+
+export interface CloudDestroyInput {
+  readonly plan: DeployPlan;
+  readonly engine: IacEngine;
+  /** Also deletes the app's files, through an approval of their own. */
+  readonly deleteData?: boolean;
+  /** The place, in words, that the domain leads to again: a move there was undone. */
+  readonly backAt?: string;
+}
+
+/** A cloud's advice on the plan. */
+export interface CloudAdvice {
+  readonly id: string;
+  readonly severity: "info" | "warn";
+  readonly title: string;
+  readonly detail: string;
+  readonly estimatedMonthlySavingsUsd?: number;
+}
+
+export interface CloudLogsInput extends CloudAppInput {
+  readonly limit: number;
+  readonly since?: Date;
+  /** One part of the app, where {@link CloudFacts.logsByPart} says so. */
+  readonly service?: string;
+}
+
+/** The lines that a cloud's log store keeps, the store in words, and what may be missing (or ""). */
+export interface CloudLogs {
+  readonly store: string;
+  readonly lines: readonly ManagedCloudLogLine[];
+  readonly note: string;
+}
+
+export interface CloudVerify {
+  readonly ok: boolean;
+  readonly checks: readonly {
+    readonly id: string;
+    readonly ok: boolean;
+    readonly detail: string;
+  }[];
+}
+
+/**
+ * What a managed cloud calls things and how it behaves (`<cloud>/facts.ts`), for any code to read
+ * through `cloudFacts(id)`: it runs none of the cloud's code.
+ */
+export interface CloudFacts {
+  /** What it calls the account that holds and pays for the app's resources. */
+  readonly account: string;
+  /** Its web console, and where that shows log lines and the backups of the databases it runs. */
+  readonly console: string;
+  readonly logsConsole: string;
+  readonly databaseConsole: string;
+
+  /** Whether its autoscaling stops the copies it no longer needs, by the compute's settings. */
+  readonly stopsSpareCopies: (config: Readonly<Record<string, unknown>>) => boolean;
+  /** How many copies of the web process a start gives back. */
+  readonly webCopies: (target: CloudTarget) => number;
+  /** Whether `logs` can show one part's lines on `target`: the app's own server is asked for them. */
+  readonly logsByPart: (target: CloudTarget) => boolean;
+}
+
+/**
+ * One managed cloud: its facts, and its code for each command (`<cloud>/cloud.ts`). What a cloud
+ * needs first (its own project, its store's address) is its entry's to find.
+ */
+export interface Cloud extends CloudFacts {
+  readonly design: (deps: PhaseDeps, input: CloudDesignInput) => Promise<CloudDesign>;
+  /** @throws OpsCrewError `PHASE_PRECONDITION` where the cloud needs a known repository. */
+  readonly provision: (deps: PhaseDeps, input: CloudProvisionInput) => Promise<CloudProvision>;
+  readonly destroy: (
+    deps: PhaseDeps,
+    input: CloudDestroyInput,
+  ) => Promise<{
+    readonly destroyed: boolean;
+    readonly planSummary: PlanSummary;
+    readonly recordsLeft: readonly string[];
+  }>;
+  readonly drift: (
+    deps: PhaseDeps,
+    input: { readonly plan: DeployPlan; readonly engine: IacEngine; readonly githubRepo: string },
+  ) => Promise<DriftReport>;
+  readonly status: (
+    deps: PhaseDeps,
+    input: CloudAppInput,
+  ) => Promise<{
+    /** Absent for a compute whose own state isn't read. */
+    readonly status?: ManagedCloudStatusSummary;
+    readonly lines: string[];
+  }>;
+  readonly verify: (
+    deps: PhaseDeps,
+    input: CloudAppInput & { readonly url?: string },
+  ) => Promise<CloudVerify>;
+  readonly logs: (deps: PhaseDeps, input: CloudLogsInput) => Promise<CloudLogs>;
+  readonly advise: (
+    deps: PhaseDeps,
+    input: { readonly plan: DeployPlan },
+  ) => Promise<readonly CloudAdvice[]>;
+  /**
+   * Stops a rotation while the app reads its values from another store than the plan's.
+   * @throws OpsCrewError `PHASE_PRECONDITION` then; nothing was rotated.
+   */
+  readonly requireStoreInUse: (deps: PhaseDeps, plan: DeployPlan) => Promise<void>;
+  /** Writes the app's new secrets, once their plan is approved. */
+  readonly rotateSecrets: (
+    deps: PhaseDeps,
+    input: CloudAppInput & {
+      readonly secrets: readonly { readonly name: string; readonly value: string }[];
+    },
+  ) => Promise<{ readonly planHash: string; readonly written: readonly string[] }>;
+  /** The cloud's package, and where the app's values go there: this environment's own store. */
+  readonly valueStore: (
+    deps: PhaseDeps,
+    input: { readonly plan: DeployPlan; readonly engine: IacEngine },
+  ) => Promise<{ readonly plugin: ManagedCloudProviderDefinition; readonly store: ManagedStore }>;
+  readonly snapshotList: (
+    deps: PhaseDeps,
+    input: CloudAppInput,
+  ) => Promise<readonly ManagedCloudSnapshotEntry[]>;
+  readonly snapshotTake: (
+    deps: PhaseDeps,
+    input: CloudAppInput,
+  ) => Promise<ManagedCloudSnapshotEntry>;
+  /** The database that the cloud runs for the app. */
+  readonly database: (deps: PhaseDeps, input: CloudAppInput) => Promise<ManagedDatabaseAt>;
+  /** The app that runs there, for a look at its parts, a start and a stop. */
+  readonly running: (deps: PhaseDeps, input: CloudAppInput) => Promise<ManagedAppAt>;
+  readonly plugin: (deps: PhaseDeps) => Promise<ManagedCloudProviderDefinition>;
+  /** The connector to where the app is. */
+  readonly connector: (deps: PhaseDeps, input: CloudAppInput) => Promise<ManagedCloudConnector>;
+}
