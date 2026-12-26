@@ -681,12 +681,16 @@ class FakeCloudflareAccounts {
     return ok(this.#listed(zone, record));
   }
 
-  /** One transaction of posts (at most 200): any refusal creates none of them. */
+  /** One transaction of deletes, then posts (at most 200): any refusal changes nothing. */
   #batch(zone: FakeCloudflareZone, body: unknown): FakeReply {
-    const { posts = [], ...others } = body as { posts?: unknown[] } & Record<string, unknown>;
+    const {
+      posts = [],
+      deletes = [],
+      ...others
+    } = body as { posts?: unknown[]; deletes?: { id: string }[] } & Record<string, unknown>;
     if (Object.keys(others).length > 0) {
       throw new Error(
-        "fake cloudflare: a batch's deletes, patches and puts are not answered: only its posts are answered",
+        "fake cloudflare: a batch's patches and puts are not answered: only its deletes and posts are answered",
       );
     }
     if (posts.length > BATCH_LIMIT) {
@@ -697,15 +701,18 @@ class FakeCloudflareAccounts {
         `A batch may create at most ${BATCH_LIMIT} records in one call; this one creates ${posts.length}.`,
       );
     }
+    const missing = deletes.find(({ id }) => !zone.records.some((record) => record.id === id));
+    if (missing !== undefined) return refuse(404, 81044, "Record does not exist.");
+    const kept = zone.records.filter((record) => !deletes.some(({ id }) => id === record.id));
     const created: FakeDnsRecord[] = [];
     for (const post of posts) {
-      const made = this.#newRecord(zone, [...zone.records, ...created], post);
+      const made = this.#newRecord(zone, [...kept, ...created], post);
       if (!("id" in made)) return made;
       created.push(made);
     }
-    zone.records.push(...created);
+    zone.records.splice(0, zone.records.length, ...kept, ...created);
     return ok({
-      deletes: [],
+      deletes,
       patches: [],
       puts: [],
       posts: created.map((r) => this.#listed(zone, r)),
