@@ -16,7 +16,7 @@ import {
   ecsTaskSettings,
   ecsWeb,
 } from "../ecs-task";
-import { awsAppBucket } from "../file-access";
+import { awsAppBucket, ECS_APP_ROLE_SUFFIX } from "../file-access";
 import { cloudFrontLive } from "./cloudfront";
 import {
   contextSecrets,
@@ -194,6 +194,16 @@ function ecsJobs(ctx: RenderAwsHclContext): string {
     }) : null
 `
     : "";
+  const role = (suffix: string) =>
+    `"arn:\${local.partition}:iam::\${local.account_id}:role/\${local.resource_name}${suffix}"`;
+  // With a bucket the tasks also run as the app's own role.
+  const passed =
+    awsAppBucket(ctx.target) === undefined
+      ? role("-ecs-exec")
+      : `[
+          ${role("-ecs-exec")},
+          ${role(ECS_APP_ROLE_SUFFIX)}
+        ]`;
   return `# The app's scheduled jobs, at their times in UTC: each run is a task of the app's image, and one that
 # failed isn't repeated.
 locals {
@@ -225,7 +235,7 @@ ${jobs.map(({ name }) => `          "${familyArn(name)}"`).join(",\n")}
         Sid      = "PassEcsExecutionRole"
         Effect   = "Allow"
         Action   = ["iam:PassRole"]
-        Resource = "arn:\${local.partition}:iam::\${local.account_id}:role/\${local.resource_name}-ecs-exec"
+        Resource = ${passed}
         Condition = {
           StringEquals = { "iam:PassedToService" = "ecs-tasks.amazonaws.com" }
         }

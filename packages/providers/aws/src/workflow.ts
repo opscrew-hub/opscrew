@@ -364,6 +364,8 @@ function ecsDeployStep(input: RenderAwsWorkflowInput): { check: string; deploy: 
     workers: workers.map(({ name }) => name),
     jobs: jobDefinitions,
     secretName: hasSecrets && secrets.store === "secrets-manager" ? secrets.secretName : undefined,
+    appRole:
+      awsAppBucket(target) === undefined ? undefined : `${serviceName}${ECS_APP_ROLE_SUFFIX}`,
     signIn: signInStep(
       input,
       "Sign in to AWS once more",

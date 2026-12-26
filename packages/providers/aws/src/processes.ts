@@ -31,6 +31,8 @@ export interface AwsProcessSteps {
   }[];
   /** The Secrets Manager secret of the app's values, where that is their store. */
   readonly secretName: string | undefined;
+  /** The role with which the app signs in to its bucket, where it has one. */
+  readonly appRole: string | undefined;
   /** The step that signs in to AWS once more after a failure. */
   readonly signIn: string;
 }
@@ -193,6 +195,8 @@ try:
     for part in jobs:
         task = json.loads(os.environ["JOB_TASK_DEFINITIONS"])[part["name"]]
         task["executionRoleArn"] = f"arn:{partition}:iam::{account}:role/{APP}-ecs-exec"
+        if os.environ.get("APP_ROLE"):
+            task["taskRoleArn"] = f"arn:{partition}:iam::{account}:role/{os.environ['APP_ROLE']}"
         container = task["containerDefinitions"][0]
         container.update(json.loads(os.environ["JOB_SETTINGS"]), image=os.environ["IMAGE_URI"])
         for one in container.get("secrets", []):
@@ -273,7 +277,7 @@ for part in lost:
  * jobs' schedules to the release (after the services), and that undo a deploy that fails.
  */
 export function processSteps(input: AwsProcessSteps): { check: string; deploy: string } {
-  const { serviceName, region, workers, jobs, secretName, signIn } = input;
+  const { serviceName, region, workers, jobs, secretName, appRole, signIn } = input;
   if (workers.length + jobs.length === 0) return { check: "", deploy: "" };
   const line = (name: string, value: string) =>
     `\n          ${name}: ${JSON.stringify(value).replaceAll("${{", "${{ '${{' }}")}`;
@@ -325,7 +329,7 @@ ${step(
     : "Give the scheduled jobs the image and the app's settings",
   jobs.length === 0
     ? ""
-    : `${line("JOB_TASK_DEFINITIONS", JSON.stringify(definitions))}${line("JOB_SETTINGS", JSON.stringify(settings))}${secretName === undefined ? "" : line("APP_SECRET_ID", secretName)}`,
+    : `${line("JOB_TASK_DEFINITIONS", JSON.stringify(definitions))}${line("JOB_SETTINGS", JSON.stringify(settings))}${secretName === undefined ? "" : line("APP_SECRET_ID", secretName)}${appRole === undefined ? "" : line("APP_ROLE", appRole)}`,
   DEPLOY,
 )}
 

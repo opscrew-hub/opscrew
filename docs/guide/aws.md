@@ -172,7 +172,7 @@ figures it counts with; the bucket itself has no limit.
 
 | Where the app runs | How it signs in |
 | --- | --- |
-| ECS (Fargate or EC2) | A role of its own for its web and worker tasks and its release command |
+| ECS (Fargate or EC2) | A role of its own for its web, worker and scheduled job tasks and its release command |
 | EC2 + Compose | The server's role: **every container on that server can read and write the files** |
 | Lambda | The function's role |
 | Lightsail Containers | It can't: AWS gives those containers no role. OpsCrew refuses a bucket there before it makes anything. Use EC2 + Compose or ECS, or keep your own storage |
