@@ -168,7 +168,12 @@ except Refused as refused:
 with open(BEFORE, "w") as file:
     json.dump(before, file)`;
 
-const DEPLOY = `
+/** A job's container signs in as the app does. */
+const ROLE_LINE = `        task["taskRoleArn"] = f"arn:{partition}:iam::{account}:role/{os.environ['APP_ROLE']}"
+`;
+
+/** `signsIn`: the app has a role of its own, for its bucket. */
+const deployProgram = (signsIn: boolean) => `
 try:
     now = running()
 except Refused as refused:
@@ -195,9 +200,7 @@ try:
     for part in jobs:
         task = json.loads(os.environ["JOB_TASK_DEFINITIONS"])[part["name"]]
         task["executionRoleArn"] = f"arn:{partition}:iam::{account}:role/{APP}-ecs-exec"
-        if os.environ.get("APP_ROLE"):
-            task["taskRoleArn"] = f"arn:{partition}:iam::{account}:role/{os.environ['APP_ROLE']}"
-        container = task["containerDefinitions"][0]
+${signsIn ? ROLE_LINE : ""}        container = task["containerDefinitions"][0]
         container.update(json.loads(os.environ["JOB_SETTINGS"]), image=os.environ["IMAGE_URI"])
         for one in container.get("secrets", []):
             one["valueFrom"] = start + one["valueFrom"]
@@ -330,7 +333,7 @@ ${step(
   jobs.length === 0
     ? ""
     : `${line("JOB_TASK_DEFINITIONS", JSON.stringify(definitions))}${line("JOB_SETTINGS", JSON.stringify(settings))}${secretName === undefined ? "" : line("APP_SECRET_ID", secretName)}${appRole === undefined ? "" : line("APP_ROLE", appRole)}`,
-  DEPLOY,
+  deployProgram(appRole !== undefined),
 )}
 
 ${signIn}
