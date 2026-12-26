@@ -2696,7 +2696,10 @@ describe("git-platform agents integration (Bitbucket Cloud, 062)", () => {
     const deps = await createTestPhaseDeps({
       runner: gitRunner("https://bitbucket.org/acme/shop.git"),
     });
-    const plan = { ...bitbucketPlan(), environment: { name: "cloud" } } as unknown as DeployPlan;
+    const plan = {
+      ...bitbucketPlan(),
+      environment: { name: "cloud" },
+    } as unknown as ReturnType<typeof bitbucketPlan>;
     await expect(setupGitPlatform(deps, plan, { client })).rejects.toMatchObject({
       code: "INVALID_INPUT",
       message: expect.stringContaining("opscrew-cloud"),
