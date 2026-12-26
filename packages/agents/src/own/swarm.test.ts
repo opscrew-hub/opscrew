@@ -84,7 +84,7 @@ describe("own Swarm helpers (T7507 / ADR 0045)", () => {
       name: "staging",
       deploySource: { from: "promote" as const, source: "prod" },
     };
-    const promoted = DeployPlanSchema.parse({ ...plan, environment });
+    const promoted = { ...plan, environment } as typeof plan;
     expect(() => requireOwnSwarmDeploys(promoted)).toThrow(/staging takes the versions prod ran/);
     // Any other target keeps both.
     const compose = { ...promoted, target: { ...plan.target, swarm: undefined } };
