@@ -228,13 +228,14 @@ function beforeScript(plan: DeployPlan, o: StagedDeploy): string[] {
     '  git show "$previous:compose.yaml" > "$RUNNER_TEMP/previous.yaml"',
     '  held="$(sed -n \'s/^ *OPSCREW_RUN: "\\{0,1\\}\\([0-9a-f-]*\\)"\\{0,1\\}$/\\1/p\' "$RUNNER_TEMP/previous.yaml" | head -n 1)"',
     '  if [[ -n "$held" && "$(fill "$held")" == "$(cat "$RUNNER_TEMP/previous.yaml")" ]]; then run="$held"; fi',
-    // What a failure goes back to, and the image that runs: never one that only a stage names.
+    // What a failure goes back to, and the image that runs: `app`'s own, never one that only a stage
+    // or its stamp names.
     `  cat > "$RUNNER_TEMP/rest.awk" <<'AWK'`,
     ...REST_AWK.trim().split("\n"),
     "AWK",
     '  fill "$run" | awk -f "$RUNNER_TEMP/rest.awk" file=1 - file=2 "$RUNNER_TEMP/previous.yaml" > "$RUNNER_TEMP/resting.yaml"',
     '  mv "$RUNNER_TEMP/resting.yaml" "$RUNNER_TEMP/previous.yaml"',
-    '  previous_image="$(grep -v "^#" "$RUNNER_TEMP/previous.yaml" | grep -o "${IMAGE%@*}@sha256:[0-9a-f]\\{64\\}" | head -n 1 || true)"',
+    `  previous_image="$(awk '/^[^ #]/ { s = /^services:/ } /^  [^ ]/ { a = s && $1 == "app:" } a && $1 == "image:" { print $2 }' "$RUNNER_TEMP/previous.yaml" | grep -o "\${IMAGE%@*}@sha256:[0-9a-f]\\{64\\}" | head -n 1 || true)"`,
     "fi",
     "{",
     '  echo "run=$run"',

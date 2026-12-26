@@ -357,6 +357,22 @@ describe.skipIf(!bashWorks())("a Portainer Swarm's deploy in stages (bash + git)
   );
 
   it(
+    "never names a version that didn't run as the one before, after a failed first deploy",
+    () => {
+      const first = deploy(releasing, V1, { RELEASE: "failed release 3" });
+      expect(first.failed).toBe(true);
+      expect(first.previousImage).toBe("");
+      // The stage that is left names the version all the same: its stamp has it.
+      expect(history().at(-1)?.text).toContain(V1);
+      const second = deploy(releasing, V2);
+      expect(second.failed, second.output).toBe(false);
+      expect(second.previousImage).toBe("");
+      expect(deploy(releasing, V3).previousImage).toBe(V2);
+    },
+    timeout,
+  );
+
+  it(
     "goes back without the release command that a cut run left on the branch",
     () => {
       expect(deploy(releasing, V1).failed).toBe(false);
