@@ -764,6 +764,9 @@ describe("dockerFirewall", () => {
     const fake = new FakeHost();
     expect((await inspectHost(fake)).docker.swarmStacks).toBeUndefined();
 
+    fake.dockerRunning = true;
+    expect((await inspectHost(fake)).docker.swarmStacks).toBeUndefined();
+
     fake.swarm = true;
     fake.swarmStacks = ["opscrew-shop", "other-stack", "opscrew-shop"];
     expect((await inspectHost(fake)).docker.swarmStacks).toEqual(["opscrew-shop", "other-stack"]);
