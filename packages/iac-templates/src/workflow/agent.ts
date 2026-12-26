@@ -79,6 +79,12 @@ export const withRunId = (variable: string) => `env ${RUN_ID_VARIABLE}="$${varia
 /** {@link withRunId} with the id of a run on GitHub, Forgejo or Gitea. */
 export const WITH_RUN_ID = withRunId("GITHUB_RUN_ID");
 
+/**
+ * The start script's run id when nothing gave it one: the controllers on the server run the kept
+ * script again (`.controllers/start.sh`) with no deploy's id, and `set -u` would stop it.
+ */
+export const RUN_ID_OR_NONE = `: "\${${RUN_ID_VARIABLE}:=0}"`;
+
 /** The run's id in a script started with {@link WITH_RUN_ID}. */
 const RUN_ID = `"$${RUN_ID_VARIABLE}"`;
 
