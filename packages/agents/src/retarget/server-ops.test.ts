@@ -24,6 +24,7 @@ import {
   hasReleaseService,
   isAppHealthy,
   isAppReady,
+  markBeside,
   markMove,
   moveTimeoutMs,
   readDeployed,
@@ -667,6 +668,16 @@ describe("a move's marker on the new server (FR-3027)", () => {
       markMove(new FakeRemote("h", () => fail("Permission denied")), "waiting", ops),
     );
     expect(error.message).toBe("Could not hold the app for its data on h: Permission denied");
+  });
+
+  it("keeps the workers and cron stopped by a marker of their own", async () => {
+    const remote = new FakeRemote("h");
+    await markBeside(remote, true, ops);
+    await markBeside(remote, false, ops);
+    expect(remote.calls.map(({ command }) => command)).toEqual([
+      "mkdir -p /srv/apps/shop && : > /srv/apps/shop/.move.beside",
+      "rm -f /srv/apps/shop/.move.beside",
+    ]);
   });
 
   it("reads the image the deploy left, and whether the move's marker holds the app", async () => {

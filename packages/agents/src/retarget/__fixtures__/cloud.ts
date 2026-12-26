@@ -737,6 +737,7 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
     app,
     applied,
     atCloud,
+    besideWorks,
     both,
     bucket,
     byHand,

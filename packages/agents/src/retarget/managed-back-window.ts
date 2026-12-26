@@ -3,7 +3,7 @@
  * decision 10): the maintenance window (`migrated`) and the switch. The app at the cloud serves until
  * the window, and starts again when anything in it fails, or when a run was cut in it.
  */
-import { errorText, OpsCrewError } from "@opscrew/core";
+import { errorText, listText, OpsCrewError } from "@opscrew/core";
 import { CAA_ISSUERS, caaIssuers, edgeProxy } from "@opscrew/iac-templates";
 import { changeCheckPause } from "../check/pause";
 import { withDeploysPaused } from "../move/deploys";
@@ -19,6 +19,7 @@ import {
   isHalted,
   leftStopped,
   notBack,
+  releaseBeside,
   resumeServer,
 } from "./managed-back-turn";
 import {
@@ -29,6 +30,7 @@ import {
   visitorsAt,
 } from "./managed-back-where";
 import { MOVE_RUNS } from "./managed-copy";
+import { enabledBeside, reachCloud } from "./managed-rest";
 import { type CloudRunOptions, noteMove, readMoveRecord } from "./managed-side";
 import { bringBack, emptyCopy, isWhole, keepTo, readyToSwitch, takeCopy } from "./managed-turn";
 import { auditMove, auditStep, moveOf, newServer, saveMove } from "./session";
@@ -321,6 +323,7 @@ export async function windowStep(
       ...(bucket ? ["files that changed"] : []),
     ].join(" and the ");
     const takes = stopTakes(old);
+    const beside = listText(enabledBeside(old));
     const more = [
       ...(takes === undefined ? [] : [takes]),
       ...(domain === undefined || (plan.dns.proxied && !byHand)
@@ -352,11 +355,12 @@ export async function windowStep(
       kind: "remote-exec",
       title: `${MAINTENANCE_WINDOW_TITLE} stop ${plan.app.name} on ${cloud} and copy its ${data} to ${words} (about ${minutes} minutes of downtime)`,
       details: [
-        `1. Stop the app and its workers on ${cloud}. Its data there is only read.`,
+        `1. Stop the app${beside === "" ? "" : ` and ${beside}`} on ${cloud}. Its data there is only read.`,
         `2. Copy its ${data} to ${words}.`,
         plan.app.releaseCommand === undefined
           ? `3. Start the app on ${words} and check it there.`
           : `3. Run the release command (app.releaseCommand) once on ${words}, on the copied data, then start the app there and check it. What that command takes on all the data comes on top of the minutes above.`,
+        ...(beside === "" ? [] : [`OpsCrew starts ${beside} on ${words} only after the switch.`]),
         `If a step fails, the app on ${cloud} starts again with its data as it was.`,
         ...(byHand ? [`The app is offline for that long${after}.`] : []),
         ...more,
@@ -497,14 +501,17 @@ export const lostByAbort = (side: BackSide): string =>
 
 /**
  * After the switch: stops unless the app answers at its domain from the new server, then stops an app
- * at the cloud that still runs (one with no data to copy). Asked again before `--finish`.
+ * at the cloud that still runs (one with no data to copy), and starts the workers and cron that waited
+ * for both. Asked again before `--finish`.
  */
 export async function requireServed(move: BackMove): Promise<string> {
   const { base, cloud } = move;
   // A way back that was undone halfway left it stopped.
   await resumeServer(move);
   const sides = backSides(move);
+  const beside = (await readMoveRecord(move)).waiting === true;
   let asked = false;
+  let kept = false;
   const site = await settleSwitch(
     base,
     ({ problem, hint }) =>
@@ -516,19 +523,29 @@ export async function requireServed(move: BackMove): Promise<string> {
     async () => {
       asked = true;
       await keepTo(sides);
+      kept = true;
     },
   );
-  if (asked) return site;
+  // It said so where the app there couldn't be stopped.
+  if (asked && !kept && !beside) return site;
   try {
-    await keepTo(sides);
+    if (!kept) await keepTo(sides);
   } catch (error) {
     if (sides.data) throw error;
     const clean = await withoutAddresses(base);
     const why = base.deps.redactor.redact(clean(errorText(error))).replace(/\.$/, "");
+    if (beside) {
+      throw new OpsCrewError(
+        "COMMAND_FAILED",
+        `OpsCrew couldn't stop the app on ${cloud} (${why}), so it didn't start ${listText(enabledBeside(base.plan))} on ${newWords(move)}: they would run twice.`,
+        { hint: `${reachCloud(cloud)}, then run \`${base.command}\` again.` },
+      );
+    }
     base.deps.reporter.warn(
       `OpsCrew couldn't stop the app on ${cloud} (${why}). It keeps running until \`${FINISH_COMMAND}\` removes it.`,
     );
   }
+  await releaseBeside(move);
   return site;
 }
 

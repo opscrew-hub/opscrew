@@ -32,6 +32,7 @@ import {
   AppClosedError,
   hasReleaseService,
   isAppHealthy,
+  markBeside,
   markMove,
   readDeployed,
   reloadEdge,
@@ -348,6 +349,11 @@ export function sshSide(input: SshSideInput): SshSideParts {
       await inWords(session, () => markMove(remote, marker, opsOf(session)));
     },
 
+    async markBeside(session, held) {
+      const remote = await remoteOf(session);
+      await inWords(session, () => markBeside(remote, held, opsOf(session)));
+    },
+
     async deployed(session) {
       const remote = await remoteOf(session);
       return inWords(session, () => readDeployed(remote, opsOf(session)));
@@ -358,11 +364,15 @@ export function sshSide(input: SshSideInput): SshSideParts {
       await inWords(session, () => stopService(remote, "app", opsOf(session)));
     },
 
-    async startApp(session) {
+    async startApp(session, { webOnly = false } = {}) {
       const remote = await remoteOf(session);
       // The old side's compose file may have the app depend on a promoted database's old primary.
       const noDeps = input.which === "old" && oldPrimaries(session.plan).length > 0;
-      const ops = { ...opsOf(session), ...(noDeps ? { noDeps } : {}) };
+      const ops = {
+        ...opsOf(session),
+        ...(noDeps ? { noDeps } : {}),
+        ...(webOnly ? { processes: [] } : {}),
+      };
       await inWords(session, () => startService(remote, "app", ops));
     },
 

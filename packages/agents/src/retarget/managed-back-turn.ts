@@ -3,7 +3,8 @@
  * them (feature 104, plan.md decision 10), and what is said when a way back ends elsewhere.
  */
 import type { ManagedCloudProviderId } from "@opscrew/contracts";
-import { OpsCrewError } from "@opscrew/core";
+import { listText, OpsCrewError } from "@opscrew/core";
+import { processServices } from "@opscrew/iac-templates";
 import { requireWebProcess } from "@opscrew/plan-schema";
 import { pollUntil } from "../shared/wait";
 import { serverDatabase } from "./managed-back-check";
@@ -13,6 +14,7 @@ import { startOld, stopOld, whyOldCantStart } from "./managed-back-stop";
 import { askApp } from "./managed-probe";
 import {
   confirmOnce,
+  enabledBeside,
   markStopped,
   reachCloud,
   type SideTexts,
@@ -119,6 +121,33 @@ async function startAtCloud(side: BackSide): Promise<void> {
   await saveMove(base, rest);
 }
 
+/**
+ * Keeps the workers and cron on the server stopped until the switch, whatever deploys there: what they
+ * do on the copied data would be lost with a way back.
+ */
+export async function holdBeside(side: BackSide): Promise<void> {
+  const { base } = side;
+  if (processServices(base.plan).length === 0) return;
+  await noteMove(side, { waiting: true });
+  await audited(base, "keep workers and cron stopped", newWords(side), async () => {
+    await moveSide(base, "new").markBeside?.(base, true);
+  });
+}
+
+/** Starts the workers and cron on the server: after the switch, with the app at the cloud stopped. */
+export async function releaseBeside(side: BackSide): Promise<void> {
+  if ((await readMoveRecord(side)).waiting !== true) return;
+  const { base } = side;
+  const words = newWords(side);
+  base.deps.reporter.step(`Starting ${listText(enabledBeside(base.plan))} on ${words}`);
+  await audited(base, "start workers and cron", words, async () => {
+    const fresh = moveSide(base, "new");
+    await fresh.markBeside?.(base, false);
+    await fresh.startApp(base);
+  });
+  await noteMove(side, { waiting: false });
+}
+
 /** Both sides of the move as `managed-turn.ts` starts, stops and empties them. */
 export function backSides(side: BackSide): TurnSides {
   const { base } = side;
@@ -164,8 +193,9 @@ export function backSides(side: BackSide): TurnSides {
       const { abort: _mark, ...rest } = moveOf(base);
       const step = (await read()).visitors === "to" ? "switched" : "migrated";
       await saveMove(base, { ...rest, step });
+      const { waiting: webOnly = false } = await readMoveRecord(side);
       deps.reporter.step(`Starting the app on ${words}`);
-      await audited(base, "start app", words, () => fresh().startApp(base));
+      await audited(base, "start app", words, () => fresh().startApp(base, { webOnly }));
       await waitHealthy(base, fresh());
       await fresh().markMove?.(base, undefined);
       await noteMove(side, { halted: false });

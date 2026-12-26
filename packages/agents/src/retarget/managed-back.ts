@@ -409,7 +409,9 @@ function summaryOf(
       : []),
     ...(beside.length === 0
       ? []
-      : [`The server's design also runs ${listText(beside)} beside the app.`]),
+      : [
+          `OpsCrew starts ${listText(beside)} on ${words} only after the switch, once the app on ${cloud} is stopped.`,
+        ]),
   ];
   const data: MoveData[] = [
     ...(copies ? [{ owner: database.name, key: "database", bytes, copy: true }] : []),

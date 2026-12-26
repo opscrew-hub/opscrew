@@ -1,5 +1,6 @@
 import type { CommandResult, CommandRunner, RemoteExec } from "@opscrew/contracts";
 import {
+  APP_MARKERS,
   closedTest,
   durationText,
   errorMessage,
@@ -823,6 +824,31 @@ export async function markMove(
     MINUTE,
     {
       what: marker === undefined ? "remove the move's marker" : what[marker],
+      hint: composePsHint(remote.host, options),
+    },
+    options.redact,
+  );
+}
+
+/**
+ * Writes the marker with which the deploys on the server only make the containers of the app's
+ * workers and cron, and removes it again: a move from a cloud starts them after its switch.
+ */
+export async function markBeside(
+  remote: RemoteExec,
+  held: boolean,
+  options: ServerOpOptions,
+): Promise<void> {
+  const { folder } = options;
+  const file = `${folder}/${APP_MARKERS.beside.file}`;
+  await runStep(
+    remote,
+    held ? `mkdir -p ${folder} && : > ${file}` : `rm -f ${file}`,
+    MINUTE,
+    {
+      what: held
+        ? "keep the app's workers and cron stopped"
+        : "let the app's workers and cron start",
       hint: composePsHint(remote.host, options),
     },
     options.redact,

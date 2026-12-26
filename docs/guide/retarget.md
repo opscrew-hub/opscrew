@@ -537,8 +537,6 @@ Cloud goes on billing the bucket.
   `npx opscrew interview`, and `objectStorage` with where the bucket goes (`garage` keeps it on the
   server). A file over 5 GB, one in the storage classes Glacier Flexible Retrieval and Deep Archive,
   or one with `.` or `..` as a part of its name (`a/../b`) can't be copied;
-- workers or scheduled jobs that Google Cloud or Azure run beside the app (not those on a virtual
-  machine there): OpsCrew can't stop them yet, so both sides could work on the same data;
 - a plan with another domain than the app was last deployed at: run `npx opscrew provision` first;
 - an app with `app.single`, whose web process must never run twice: take it out for the move;
 - a server's design with more servers, Bunny.net, Gcore or Fastly, Cloudflare Access, a load
@@ -550,18 +548,21 @@ Cloud goes on billing the bucket.
    plan you approve by its hash. Your domain stays on the cloud.
 2. **The deploy workflow.** OpsCrew opens a pull request with the server's workflow. Merge it and run
    `npx opscrew retarget` again. From the merge on, pushes deploy to the server and no longer to
-   the cloud, which keeps serving the version it has. The app itself doesn't start on the server yet.
+   the cloud, which keeps serving the version it has. The app itself doesn't start on the server yet,
+   unless it has no data to copy. Its workers and cron jobs never do before the switch.
 3. **A trial copy.** The database is copied once while your app serves, which shows that it loads
    there and how long that takes, then taken out again. Most of the files are copied now, too.
 4. **The maintenance window.** The DNS change is shown and approved first. Then the window, with its
-   own approval: the app and its workers stop at the cloud, the database is copied in full, with the files
+   own approval: the app, its workers and its scheduled jobs stop at the cloud, the database is copied in full, with the files
    that changed since, and OpsCrew compares the files' number and sizes. The release command
    (`app.releaseCommand`) runs once on the copied data, then the app starts on the server and is
    checked. If any of it fails, the app at the cloud starts again, as it was. A Lambda function stops only
    once its longest request may have ended, up to 15 minutes; the approval says so.
 5. **The switch.** The domain points to the server, with Cloudflare's proxy and `www` as the server's
    design has them. Behind the proxy HTTPS works at once. Otherwise the server gets its certificate
-   only once the domain leads there, so for a short while browsers show a warning or an error.
+   only once the domain leads there, so for a short while browsers show a warning or an error. Once the
+   app answers there at your domain and the one at the cloud is stopped, its workers and cron jobs start
+   on the server. Not earlier: `--abort` before the switch would lose what they did.
 
 **The copies** go from the cloud straight to the server over HTTPS, at addresses that work for a few
 hours at most. The server keeps those addresses only in memory, never on its disk, and OpsCrew deletes

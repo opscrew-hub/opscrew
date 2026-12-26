@@ -27,7 +27,7 @@ import {
 import type { StorageLogin } from "../shared";
 import { createFirstBucket } from "./bucket";
 import type { BackMove } from "./managed-back-side";
-import { backSides } from "./managed-back-turn";
+import { backSides, holdBeside } from "./managed-back-turn";
 import { noteMove, orStop, readMoveRecord } from "./managed-side";
 import { type MoveSession, renderFiles } from "./session";
 import { deploymentBranchSnapshot, deployStep, pendingStop } from "./steps";
@@ -121,6 +121,7 @@ export async function arriveStep(
 ): Promise<RetargetResult | undefined> {
   const { base } = move;
   await noteReplaced(move);
+  await holdBeside(move);
   // Noted either way: without data to wait for, the first deploy starts the app there.
   await backSides(move).note(copiesData(base.plan) ? {} : { to: "may-run" });
   return (

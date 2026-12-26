@@ -23,6 +23,8 @@ export interface BackHarnessOptions extends Pick<CloudHarnessOptions, "cloud" | 
   interactive?: boolean;
   /** The app's files in its bucket at the cloud: their content by name. */
   files?: Record<string, string>;
+  /** The app has the worker `mailer` and a scheduled job. */
+  beside?: boolean;
 }
 
 /** Where the infrastructure of the cloud's side is, whose files stay in place during the move. */
@@ -30,7 +32,7 @@ const atRealPlace = (dir: unknown) =>
   typeof dir === "string" && /[\\/]infra[\\/]/.test(dir) && !dir.includes("-moving");
 
 export async function backHarness(options: BackHarnessOptions = {}) {
-  const { files, interactive = true, release = false, ...rest } = options;
+  const { files, interactive = true, release = false, beside = false, ...rest } = options;
   const { cloud = "aws" } = rest;
   /** The bucket's versions, the newest of a file last; each write makes one. */
   const versions: (ManagedCloudFileVersion & { content: string })[] = [];
@@ -50,6 +52,7 @@ export async function backHarness(options: BackHarnessOptions = {}) {
   const h = await cloudHarness({
     ...rest,
     from: "digitalocean",
+    ...(beside ? { workers: { found: "mailer" }, jobs: ["cron"] } : {}),
     fileStore: () =>
       ({
         async *versions() {
@@ -108,6 +111,12 @@ export async function backHarness(options: BackHarnessOptions = {}) {
       },
     });
   }
+  if (beside) {
+    const cronJobs = [{ schedule: "0 5 * * *", command: "node cron.js", source: "cron.js" }];
+    const facts = { ...architecture.facts, cronJobs } as typeof architecture.facts;
+    await writeArtifact("architecture", h.paths.files.architecture, { ...architecture, facts });
+    h.hosts.processes = ["mailer", "cron"];
+  }
   await writeArtifact("requirements", h.paths.files.requirements, {
     ...requirements,
     ...(files === undefined
@@ -132,7 +141,10 @@ export async function backHarness(options: BackHarnessOptions = {}) {
     options.kind === "mysql"
       ? !docker.folders.get(`/srv/data/${APP}/mysql`)?.files.size
       : host().db === "empty";
-  h.both.work = () => host().app && h.app.deployed && h.runs.web > 0 && !empty();
+  h.both.work = () =>
+    (host().app || host().beside === true) &&
+    ((h.app.deployed && h.runs.web > 0) || h.besideWorks()) &&
+    !empty();
   const imported: string[] = [];
   h.engine.importResource = async (...args: unknown[]) => void imported.push(String(args[1]));
 

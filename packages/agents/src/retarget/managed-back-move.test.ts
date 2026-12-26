@@ -473,3 +473,90 @@ describe.skipIf(!findExecutable("git"))("a move from AWS to a server (feature 10
     expect(h.clashes).toEqual([]);
   });
 });
+
+describe.skipIf(!findExecutable("git"))("workers and scheduled jobs on the way back (110)", () => {
+  const beside = (h: BackHarness) => ({
+    server: h.host().beside === true,
+    cloud: h.besideWorks(),
+  });
+  const none = { workers: { mailer: 0 }, jobs: { cron: 0 } };
+  const every = { workers: { mailer: 2 }, jobs: { cron: 1 } };
+
+  it.each(["aws", "azure", "gcp"] as const)(
+    "stop at the cloud before the last copy and start on the server after the switch: %s",
+    async (cloud) => {
+      const h = await ready({ cloud, beside: true });
+      const plan = await planOf(h);
+      expect(plan.processes.workers.map(({ name }) => name)).toEqual(["mailer"]);
+      expect(plan.processes.cron).toHaveLength(1);
+      expect(h.runs).toEqual({ web: 1, ...every });
+      expect(beside(h)).toEqual({ server: false, cloud: true });
+      expect(await run(h)).toMatchObject({ step: "switched", done: true });
+      expect(h.runs).toEqual({ web: 0, ...none });
+      expect(beside(h)).toEqual({ server: true, cloud: false });
+      const at = (change: string) => h.kill.seen.findIndex((one) => one.startsWith(change));
+      expect(at("stopApp")).toBeLessThan(h.kill.seen.lastIndexOf("runDataTask dump"));
+      expect(at("Cloudflare")).toBeGreaterThan(at("stopApp"));
+      expect(h.kill.seen.indexOf("docker compose up -d mailer cron")).toBeGreaterThan(
+        at("Cloudflare"),
+      );
+      const window = h.handler.requests.find(({ title }) => title.startsWith("Maintenance"));
+      expect(window?.details).toMatch(/Stop the app and mailer and cron on /);
+      expect(window?.details).toContain("OpsCrew starts mailer and cron on");
+      expect(h.clashes).toEqual([]);
+
+      expect(await abort(h)).toMatchObject({ step: "aborted", done: true });
+      expect(h.runs).toEqual({ web: 1, ...every });
+      expect(h.clashes).toEqual([]);
+    },
+  );
+
+  it.each(["is aborted", "goes on"])(
+    "did nothing yet when a run is cut before the switch and the move %s",
+    async (then) => {
+      const h = await ready({ beside: true });
+      Object.assign(h.kill, { on: "Cloudflare", after: false });
+      await run(h).catch(() => undefined);
+      expect(h.kill.dead).toBe(true);
+      expect((await planOf(h)).retarget?.step).toBe("migrated");
+      // The app on the server waits for visitors, and its workers for the switch.
+      expect(h.host().app).toBe(true);
+      expect(beside(h)).toEqual({ server: false, cloud: false });
+      revive(h);
+      if (then === "goes on") {
+        expect(await run(h)).toMatchObject({ step: "switched", done: true });
+        expect(beside(h)).toEqual({ server: true, cloud: false });
+        return;
+      }
+      expect(await abort(h)).toMatchObject({ step: "aborted", done: true });
+      atCloud(h);
+      expect(h.runs).toEqual({ web: 1, ...every });
+      expect(h.kill.seen).not.toContain("docker compose up -d mailer cron");
+      expect(h.clashes).toEqual([]);
+    },
+  );
+
+  it("start in the next run when the first one ended right after the switch", async () => {
+    const h = await ready({ beside: true });
+    Object.assign(h.kill, { on: "docker compose up -d mailer cron", after: false });
+    await run(h).catch(() => undefined);
+    expect(h.kill.dead).toBe(true);
+    expect((await planOf(h)).retarget?.step).toBe("switched");
+    expect(beside(h)).toEqual({ server: false, cloud: false });
+    revive(h);
+    expect(await run(h)).toMatchObject({ step: "switched", done: true });
+    expect(beside(h)).toEqual({ server: true, cloud: false });
+  });
+
+  it("wait without data to copy too, until the app at the cloud is stopped", async () => {
+    const h = await ready({ beside: true, postgres: false });
+    h.fail.stop = true;
+    const error = await caught(run(h));
+    expect(h.host().app).toBe(true);
+    expect(beside(h)).toEqual({ server: false, cloud: true });
+    expect(error.message).toContain("so it didn't start mailer and cron on");
+    h.fail.stop = undefined;
+    expect(await run(h)).toMatchObject({ step: "switched", done: true });
+    expect(beside(h)).toEqual({ server: true, cloud: false });
+  });
+});
