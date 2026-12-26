@@ -3,6 +3,8 @@
  * name the one before: two whole runs of `opscrew provision`, where the first leaves what the second
  * needs to know.
  */
+import { rm } from "node:fs/promises";
+import { join } from "node:path";
 import { OPSCREW_MANAGED_COMMENT } from "@opscrew/connector-cloudflare";
 import type { IacEngine } from "@opscrew/contracts";
 import { fakeSecret } from "@opscrew/core/testing";
@@ -160,7 +162,8 @@ describe.each(SERVERS)("another domain for an app on a server of $id", (server) 
     const [type = "", , content = ""] = server.record.split(" ");
     s.fake.addRecord(s.zone, { type, name: OLD, content, comment: OPSCREW_MANAGED_COMMENT });
     await s.at(NEW);
-    // The fixture made the app without `opscrew provision`, which is what notes the domain.
+    // An older one left no note, and the fixture's own first run said nothing of this.
+    await rm(join(s.deps.paths.stateDir, "managed-domain.json"));
     const before = s.deps.reporter.text().length;
     await s.provision();
     await s.provision();
