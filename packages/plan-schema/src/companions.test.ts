@@ -57,7 +57,98 @@ function issuesOf(result: {
   }));
 }
 
+describe("app.dependsOn (#617)", () => {
+  const withApp = (dependsOn: unknown, overrides: Record<string, unknown> = {}) =>
+    DeployPlanSchema.safeParse({
+      ...BASE_PLAN,
+      app: { ...(BASE_PLAN.app as object), dependsOn },
+      companions: [makeCompanion(), makeCompanion({ name: "off", enabled: false })],
+      ...overrides,
+    });
+
+  it("takes the names of enabled companions, each once", () => {
+    const parsed = withApp(["ml"]);
+    expect(issuesOf(parsed)).toEqual([]);
+    expect(parsed.data?.app.dependsOn).toEqual(["ml"]);
+    expect(makePlan().app).not.toHaveProperty("dependsOn");
+    expect(issuesOf(withApp([]))).toEqual([
+      {
+        path: "app.dependsOn",
+        message: "must name at least one companion, or omit dependsOn",
+      },
+    ]);
+    expect(issuesOf(withApp(["ml", "ml"]))).toEqual([
+      { path: "app.dependsOn.1", message: 'names "ml" twice; list each companion once' },
+    ]);
+  });
+
+  it("refuses any other name, also without companions", () => {
+    expect(issuesOf(withApp(["db", "off"]))).toEqual([
+      {
+        path: "app.dependsOn.0",
+        message:
+          'names "db", which is not a companion; list only names from companions (OpsCrew\'s own services are always ready before the release command)',
+      },
+      {
+        path: "app.dependsOn.1",
+        message: 'names the disabled companion "off"; enable it, or take it out of app.dependsOn',
+      },
+    ]);
+    expect(issuesOf(withApp(["ml"], { companions: undefined })).map(({ path }) => path)).toEqual([
+      "app.dependsOn.0",
+    ]);
+  });
+
+  it("is refused where the target has no companions", () => {
+    const site = withApp(["ml"], {
+      companions: undefined,
+      target: {
+        provider: "github-pages",
+        mode: "pages-workflow",
+        site: { tool: "hugo", command: "hugo --minify", outputDir: "public" },
+      },
+    });
+    expect(issuesOf(site)).toContainEqual({
+      path: "app.dependsOn",
+      message:
+        "is refused with GitHub Pages: companions run only on a server, in Portainer or on localhost; take app.dependsOn out, or choose such a target",
+    });
+  });
+
+  it("is checked in declared.yaml against the companions there", () => {
+    const declared = (companions?: unknown) =>
+      DeclaredAppSchema.safeParse({ schemaVersion: 1, app: { dependsOn: ["pg"] }, companions });
+    expect(issuesOf(declared([makeCompanion()]))).toEqual([
+      {
+        path: "app.dependsOn.0",
+        message:
+          'names "pg", which is not a companion; list only names from companions (OpsCrew\'s own services are always ready before the release command)',
+      },
+    ]);
+    // Companions the plan holds are checked there.
+    expect(declared().success).toBe(true);
+    expect(declared([makeCompanion({ name: "pg" })]).success).toBe(true);
+  });
+});
+
 describe("CompanionServiceSchema and helpers (Feature 070)", () => {
+  it("takes shared memory of 64 to 4096 MB, at most the companion's own memory (#617)", () => {
+    const shm = (shmSizeMb: number, memoryMb = 512) =>
+      CompanionServiceSchema.safeParse(makeCompanion({ memoryMb, shmSizeMb }));
+    expect(shm(64).success).toBe(true);
+    expect(shm(512).success).toBe(true);
+    expect(shm(4096, 8192).success).toBe(true);
+    expect(shm(63).success).toBe(false);
+    expect(shm(4097, 8192).success).toBe(false);
+    expect(issuesOf(shm(513))).toEqual([
+      {
+        path: "shmSizeMb",
+        message:
+          "must be at most the companion's memoryMb (512): shared memory counts toward the container's memory; lower shmSizeMb or raise memoryMb",
+      },
+    ]);
+  });
+
   it("parses valid digest-pinned companions with exec-form commands, non-secret env, envFrom, volumes, healthCheck, publicPorts, readOnlyRoot, tmpfs, and allowlisted capAdd", () => {
     const parsed = CompanionServiceSchema.parse(
       makeCompanion({

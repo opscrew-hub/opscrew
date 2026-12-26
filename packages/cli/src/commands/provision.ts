@@ -3,6 +3,7 @@ import {
   appBucketName,
   applyCommand,
   approveLaterHint,
+  asksSharedSecretsConsent,
   giveUpExtraServer,
   HOST_KEY_FINGERPRINT,
   isRemovalLiftRequest,
@@ -22,6 +23,7 @@ import {
   type ReplaceableToken,
   type RunProvisionOptions,
   readSavedPlanChanges,
+  requireSteamLogin,
   restText,
   runProvision,
   type SavedPlanKind,
@@ -34,6 +36,7 @@ import {
   ageKeyKind,
   agePostQuantumAvailable,
   approvalDecision,
+  isActionsRun,
   isAgeRecipient,
   isPlanHash,
   listText,
@@ -56,6 +59,7 @@ import {
   withAllowDowntime,
   withServerLost,
   withServerRepair,
+  withSharedSecretsConsent,
 } from "../approval";
 import type { CliContext } from "../context";
 import { createPhaseDeps, promptsOf, servicesOf } from "../deps";
@@ -405,6 +409,13 @@ function localhostHasNoDns(environment: ChosenEnvironment): OpsCrewError {
 }
 
 /**
+ * True for a `--confirm` value that is a repository's full name (`<workspace>/<repository>`), which
+ * no app, server, bucket or DNS record name can be: it only answers the consent to store secrets
+ * everyone who can push can read (`withSharedSecretsConsent`).
+ */
+const namesRepository = (value: string): boolean => value.includes("/");
+
+/**
  * In a script's `--confirm` run that lifts, then only plans: approves the delete protection lift
  * (`isRemovalLiftRequest`, whose servers provision checked against `names` before planning it), the
  * only infrastructure change such a run applies; every other request goes to `base`.
@@ -449,7 +460,7 @@ export async function runInfraCommand(
     command === "provision" &&
     !ctx.isInteractive &&
     flags.planOnly !== true &&
-    (flags.confirm ?? []).length > 0 &&
+    (flags.confirm ?? []).some((value) => !namesRepository(value)) &&
     (flags.approve ?? []).length === 0;
   const planOnly = flags.planOnly === true || liftRun;
   // A wrong `--confirm` name is its own error, not a missing `--yes`.
@@ -464,7 +475,9 @@ export async function runInfraCommand(
       const recipients = checkRecipients(flags);
       const publicImage = imageChoice(flags);
       const hostKey = flags.hostKey?.trim();
-      const confirms = (flags.confirm ?? []).map((value) => value.trim());
+      const given = (flags.confirm ?? []).map((value) => value.trim());
+      const repositories = given.filter(namesRepository);
+      const confirms = given.filter((value) => !namesRepository(value));
       const environment = await chooseEnvironment(ctx, flags, command);
       flag = environment.flag;
       const { paths } = createPhaseDeps(ctx, {
@@ -501,7 +514,11 @@ export async function runInfraCommand(
           confirms.length === 0 ? undefined : await appBucketName(paths, planInfo.plan);
         const controllerPhrase = `${planInfo.app}-${planInfo.env}`;
         // The app's name, an extra server name (`<app>-<server>`), or the controller standing-approval phrase (`<app>-<env>`).
-        const wrong = confirms.find(
+        // A repository's name answers only the consent for secrets, which other hosts don't ask.
+        const names = asksSharedSecretsConsent(planInfo.plan)
+          ? confirms
+          : [...confirms, ...repositories];
+        const wrong = names.find(
           (value) =>
             value !== planInfo.app &&
             value !== controllerPhrase &&
@@ -540,7 +557,8 @@ export async function runInfraCommand(
             ? removalLiftApproval(typedNames, confirms, ctx.stdout, clock)
             : typedNames;
           const repair = withServerRepair(ctx, { names: confirms, hashes }, lift, clock);
-          return withAllowDowntime(ctx, flags.allowDowntime, repair, clock);
+          const consent = withSharedSecretsConsent(ctx, repositories, repair, clock);
+          return withAllowDowntime(ctx, flags.allowDowntime, consent, clock);
         },
       });
       const result = await run(deps, {
@@ -619,9 +637,15 @@ export async function runInfraCommand(
         typed: pending.filter(({ confirm }) => confirm.length > 0),
         confirmNames:
           command === "provision" && confirmNames.size > 0 ? [...confirmNames] : undefined,
-        // No key for this app's recovery copy yet: the apply makes its first key.
+        // No key for this app's recovery copy yet: the apply makes its first key. A run off GitHub
+        // said what it needs, and one that seals its secrets needs nothing.
         keyWanted:
           planOnly &&
+          !(
+            isActionsRun(ctx.env) &&
+            (ctx.report?.sealedSecrets !== undefined ||
+              (plan !== undefined && plan.cicd.provider !== "github-actions"))
+          ) &&
           command === "provision" &&
           result.promotion === undefined &&
           flags.keyOut === undefined &&
@@ -688,6 +712,7 @@ export async function runInfraCommand(
       } else {
         const names = result.confirmNames ?? [];
         const confirmFlags = names.map((name) => ` --confirm ${name}`).join("");
+        const repository = result.result.confirmRepository;
         printPlanHashes(
           ctx,
           result.planned,
@@ -707,11 +732,13 @@ export async function runInfraCommand(
               ...(flags.yes === true ? { yes: true } : {}),
               ...(flags.keyOut === undefined ? {} : { keyOut: userPath(ctx, flags.keyOut) }),
             },
-          )}${result.recipients.map((key) => ` --recipient ${key}`).join("")}${skipOtherAppsFlag(flags)}${confirmFlags}`,
+          )}${result.recipients.map((key) => ` --recipient ${key}`).join("")}${skipOtherAppsFlag(flags)}${confirmFlags}${repository === undefined ? "" : ` --confirm ${repository}`}`,
         );
         if (result.keyWanted) {
           ctx.stdout(
-            "The first encrypted recovery copy of this app's secrets needs an age key: in a script, add --recipient <your age public key>, or --key-out <file outside the repository> for a new key, to the command above (a terminal asks for them).\n",
+            isActionsRun(ctx.env)
+              ? "The first encrypted recovery copy of this app's secrets needs an age key: add --recipient <your age public key> to the command above.\n"
+              : "The first encrypted recovery copy of this app's secrets needs an age key: in a script, add --recipient <your age public key>, or --key-out <file outside the repository> for a new key, to the command above (a terminal asks for them).\n",
           );
         }
         if (names.length > 0) {
@@ -951,6 +978,11 @@ async function serverLostCommand(ctx: CliContext, flags: InfraFlags): Promise<vo
           clock,
         ),
     });
+    const moves = (plan: DeployPlan) =>
+      moveInProgress(plan) !== undefined || plan.cloudflareMove !== undefined;
+    // The run that follows in a terminal refuses without it (#636): so before the server is forgotten.
+    const before = await readArtifact("plan", deps.paths.files.plan);
+    if (ctx.isInteractive && !moves(before)) await requireSteamLogin(deps, before);
     const { provision, retarget } = servicesOf(ctx);
     await giveUpExtraServer(deps, {
       name,
@@ -959,7 +991,7 @@ async function serverLostCommand(ctx: CliContext, flags: InfraFlags): Promise<vo
       services: { ...provision, ...retarget },
     });
     const plan = await readArtifact("plan", deps.paths.files.plan);
-    const moving = moveInProgress(plan) !== undefined || plan.cloudflareMove !== undefined;
+    const moving = moves(plan);
     goesOn = ctx.isInteractive && !moving;
     if (goesOn) return;
     printNextSteps(ctx, [
@@ -1049,7 +1081,7 @@ export function register(program: Command, ctx: CliContext): void {
     .option("--yes", YES_DESCRIPTION)
     .option(
       "--confirm <name>",
-      "The app's name, to apply a plan that deletes or replaces resources without a prompt (for scripts; with --approve and that plan's hash); again for each extra server the plan deletes (<app>-<server>); for a plan that deletes the app's bucket on AWS or Google Cloud, the bucket's name instead; in a script without --approve, lifts the delete protection of the extra servers it names and only plans their deletion; with --approve, also approves restarting the app's new server when its first boot failed, or installing it again with --approve and the install's hash; with --finish-move, the moved service's name",
+      "The app's name, to apply a plan that deletes or replaces resources without a prompt (for scripts; with --approve and that plan's hash); again for each extra server the plan deletes (<app>-<server>); for a plan that deletes the app's bucket on AWS or Google Cloud, the bucket's name instead; in a script without --approve, lifts the delete protection of the extra servers it names and only plans their deletion; with --approve, also approves restarting the app's new server when its first boot failed, or installing it again with --approve and the install's hash; with --finish-move, the moved service's name; on Bitbucket, <workspace>/<repository> alone agrees to store secrets everyone who can push can read",
       collect,
     )
     .option(

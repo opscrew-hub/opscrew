@@ -687,6 +687,112 @@ describe("Azure Pipelines: values a run could forge (059 US3)", () => {
     };
   };
 
+  /** What `stdout`'s `task.setsecret` lines have the agent mask, `%AZP25` decoded as it does. */
+  const masked = (stdout: string) =>
+    stdout
+      .split("\n")
+      .filter((line) => line.startsWith("##vso[task.setsecret]"))
+      .map((line) => line.slice("##vso[task.setsecret]".length).replaceAll("%AZP25", "%"));
+
+  it.skipIf(!SH_BIN)("has the agent mask each value a step takes out of a secret", () => {
+    const base = azurePlan();
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      security: { ...base.security, basicAuth: { username: "team" } },
+    });
+    const jobs = jobsOf(
+      pipelineOf(
+        renderWorkflow(plan, { ...azureContext(), originTls: { hostnames: ["shop.example.com"] } })
+          .content,
+      ),
+    );
+    const block = (kind: string, body: string) =>
+      [`-----BEGIN ${kind}-----`, body, `-----END ${kind}-----`].join("\n");
+    const hash = `$2b$12$${"a".repeat(53)}`;
+    const values = group({
+      OPSCREW_BUILD_ENV: "VITE_TITLE=public-title",
+      OPSCREW_BUILD_SECRETS: 'COMPOSER_AUTH={"token":"composer-value"}\nSHORT=abc',
+      OPSCREW_APP_ENV: [
+        "# a comment-line",
+        "APP_ENV=production",
+        "APP_URL=https://shop.example.com",
+        "DJANGO_ALLOWED_HOSTS=shop.example.com",
+        "CALLBACK=https://db.example.com/a%0Ab%5D",
+        "PHRASE='two words; and ]'",
+        'LINES="first line\\nsecond \\"$$line\\\\"',
+        "PORT=3000",
+      ].join("\n"),
+      OPSCREW_SERVICE_DB_ENV: "POSTGRES_PASSWORD=database-value",
+      OPSCREW_ORIGIN_TLS: [
+        block("CERTIFICATE", "certificate-line"),
+        block("PRIVATE KEY", "private-key-line"),
+      ].join("\n"),
+      OPSCREW_BASIC_AUTH: `team:${hash}`,
+    });
+    const build = runStep(stepNamed(jobs.get("build"), "build"), { values });
+    expect(build.status, build.stderr).toBe(0);
+    expect(masked(build.stdout)).toEqual(['{"token":"composer-value"}']);
+
+    const parts = [
+      "https://db.example.com/a%0Ab%5D",
+      "two words; and ]",
+      "first line",
+      'second "$line\\',
+      "database-value",
+      "private-key-line",
+      hash,
+    ];
+    const deploy = runStep(stepNamed(jobs.get("deploy"), "deploy"), {
+      values,
+      builtImage: `${IMAGE}@${DIGEST}`,
+    });
+    expect(deploy.status, deploy.stderr).toBe(0);
+    expect(masked(deploy.stdout)).toEqual(parts);
+    const rollback = runStep(stepNamed(jobs.get("rollback"), "rollback"), {
+      values,
+      rollbackTo: DIGEST,
+    });
+    expect(rollback.status, rollback.stderr).toBe(0);
+    expect(masked(rollback.stdout)).toEqual(parts);
+    // A carriage return ends the agent's line too: each part is masked, a private key's included.
+    const returns = runStep(stepNamed(jobs.get("build"), "build"), {
+      values: group({
+        OPSCREW_BUILD_SECRETS: [
+          "PAIR=first-half\rsecond-half\rshort",
+          `KEY="quoted-one\rquoted-two"\r`,
+          block("PRIVATE KEY", "key-line-one\rkey-line-two\r"),
+        ].join("\n"),
+      }),
+    });
+    expect(returns.status, returns.stderr).toBe(0);
+    expect(masked(returns.stdout)).toEqual([
+      "first-half",
+      "second-half",
+      "quoted-one",
+      "quoted-two",
+      "key-line-one",
+      "key-line-two",
+    ]);
+    // A part of the image's address stays readable: the dashboard reads the image from the log.
+    const registryHost = IMAGE.split("/")[0] as string;
+    const part = runStep(stepNamed(jobs.get("build"), "build"), {
+      values: group({ OPSCREW_BUILD_SECRETS: `REGISTRY=${registryHost}\nTOKEN=build-secret` }),
+    });
+    expect(part.status, part.stderr).toBe(0);
+    expect(masked(part.stdout)).toEqual(["build-secret"]);
+    // Before the first command that could print one.
+    for (const [job, step] of [
+      ["build", "build"],
+      ["deploy", "deploy"],
+      ["rollback", "rollback"],
+    ] as const) {
+      const script = stepNamed(jobs.get(job), step).script as string;
+      const at = script.indexOf("##vso[task.setsecret]");
+      expect(at).toBeGreaterThan(0);
+      expect(script.slice(0, at)).not.toMatch(/^\s*(ssh|scp|docker) /m);
+    }
+  });
+
   const hex63 = "b".repeat(63);
   const hex65 = "b".repeat(65);
   /** US3 scenario 2's values, each as `field` takes it. */

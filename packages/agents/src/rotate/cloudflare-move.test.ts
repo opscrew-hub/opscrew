@@ -25,7 +25,7 @@ const none = {} as never;
 const ROTATIONS: [string, (deps: TestPhaseDeps, plan: DeployPlan) => Promise<unknown>][] = [
   [
     "recovery-key",
-    (d, plan) => publishRotatedKey(d, { git: none, github: none, plan, keyOut: "" }),
+    (d, plan) => publishRotatedKey(d, { git: none, repository: none, plan, keyOut: "" }),
   ],
   ["beszel", (d, plan) => rotateBeszel(d, plan)],
   ["monitoring", (d, plan) => rotateMonitoring(d, plan)],

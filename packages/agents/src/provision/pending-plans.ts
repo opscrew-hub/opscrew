@@ -76,6 +76,7 @@ export const RESULT_FIELDS = {
   stackApplied: null,
   localApplied: null,
   typedNames: null,
+  confirmRepository: null,
   later: null,
   notChecked: null,
   outputs: null,

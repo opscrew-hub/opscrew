@@ -11,6 +11,7 @@ import {
   type DeployPlan,
   storageVolumeKey,
 } from "@opscrew/plan-schema";
+import { companionFolders } from "./companion-folders";
 import { memoryLimit } from "./components";
 import { composeLiteral, hardened } from "./services";
 
@@ -21,6 +22,8 @@ export interface CompanionRenderOptions {
   readonly backingDependsOn: Readonly<Record<string, { condition: string }>>;
   /** Additional setup dependencies in Portainer stacks (for example `<service>-init`). */
   readonly ready?: Readonly<Record<string, { condition: string }>> | undefined;
+  /** The one-off service that gives new folders their owner: companions with one wait for it. */
+  readonly folders?: string | undefined;
 }
 
 /** Rendered companion services and any named volumes they mount. */
@@ -75,7 +78,11 @@ export function filterCompanionEnv(appEnvText: string, envFrom: readonly string[
  * from `app.env`, keeping only that companion's declared `envFrom` keys (Constitution Principle IV).
  * Empty when no enabled companion declares `envFrom`.
  */
-export function writeCompanionEnvFilesScript(plan: DeployPlan): string[] {
+export function writeCompanionEnvFilesScript(
+  plan: DeployPlan,
+  /** A drill's copy: its folder, ending in `/`, and the command that prints its app's settings. */
+  copy?: { dir: string; settings: string },
+): string[] {
   const lines: string[] = [];
   for (const companion of companionsOf(plan)) {
     const envFrom = companion.envFrom ?? [];
@@ -85,10 +92,11 @@ export function writeCompanionEnvFilesScript(plan: DeployPlan): string[] {
         throw new Error(`Invalid envFrom key for companion ${companion.name}: ${key}`);
       }
     }
-    const file = companionEnvFile(companion.name);
+    const file = `${copy?.dir ?? ""}${companionEnvFile(companion.name)}`;
+    const [read, input] = copy === undefined ? ["", " app.env"] : [`{ ${copy.settings}; } | `, ""];
     const cond = envFrom.map((key) => `k == "${key}"`).join(" || ");
     lines.push(
-      `(umask 077 && awk '{ i = index($0, "="); if (i > 1) { k = substr($0, 1, i - 1); if (${cond}) print $0 } }' app.env > ${file}.tmp && mv -f ${file}.tmp ${file})`,
+      `(umask 077 && ${read}awk '{ i = index($0, "="); if (i > 1) { k = substr($0, 1, i - 1); if (${cond}) print $0 } }'${input} > ${file}.tmp && mv -f ${file}.tmp ${file})`,
     );
   }
   return lines;
@@ -143,7 +151,25 @@ function companionDependsOn(
       };
     }
   }
+  if (options.folders !== undefined && companionFolders({ companions: [companion] }).length > 0) {
+    dependsOn[options.folders] = { condition: "service_completed_successfully" };
+  }
   return dependsOn;
+}
+
+/** The enabled companions, each after those its `dependsOn` names, else in the plan's order. */
+export function companionsInOrder(plan: Pick<DeployPlan, "companions">): CompanionService[] {
+  const left = [...companionsOf(plan)];
+  const ordered: CompanionService[] = [];
+  while (left.length > 0) {
+    // The plan refuses a circle; were there one, the plan's order goes on.
+    const next = Math.max(
+      left.findIndex((each) => !left.some((other) => each.dependsOn?.includes(other.name))),
+      0,
+    );
+    ordered.push(...left.splice(next, 1));
+  }
+  return ordered;
 }
 
 /**
@@ -200,6 +226,7 @@ export function renderCompanions(
       ...(healthcheck === undefined ? {} : { healthcheck }),
       ...(Object.keys(dependsOn).length > 0 ? { depends_on: dependsOn } : {}),
       ...memoryLimit(companion.memoryMb),
+      ...(companion.shmSizeMb === undefined ? {} : { shm_size: `${companion.shmSizeMb}m` }),
       ...hardened({ noCapabilities: true, internal: true }),
       ...(capAdd.length > 0 ? { cap_add: capAdd } : {}),
     };

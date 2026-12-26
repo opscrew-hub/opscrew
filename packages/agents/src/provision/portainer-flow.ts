@@ -92,6 +92,7 @@ import {
 } from "../shared";
 import { requireBasicAuthSecret } from "../shared/app-secrets";
 import { STACK_FOLLOWS, STACK_PLAN } from "../shared/apply-command";
+import { checkDockerFor32Bit, PORTAINER_DOCKER_HINT } from "../shared/docker-32bit";
 import { reasonOf } from "../shared/errors";
 import { gitClient } from "../shared/github";
 import { connectorFirst, tunnelChange } from "../shared/tunnel-connections";
@@ -1255,6 +1256,11 @@ export async function provisionPortainer(
     token,
     services: portainerServices,
     phase,
+  });
+  await checkDockerFor32Bit(deps, plan, facts.environment?.dockerVersion, {
+    where: "Your Portainer's host",
+    command,
+    hint: PORTAINER_DOCKER_HINT,
   });
   // The values the app's stack runs with, by their fingerprints: none is replaced unseen (#580).
   const running = (

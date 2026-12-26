@@ -38,6 +38,7 @@ import {
   rotateCloudAppSecrets,
   rotateDataKey,
   rotateDevice,
+  rotatedKeyRepository,
   rotateEdgeOriginToken,
   rotateGrant,
   rotateLocalServices,
@@ -68,6 +69,7 @@ import {
   listText,
   OpsCrewError,
   toPosixRelative,
+  upperFirst,
   writeFileAtomic,
 } from "@opscrew/core";
 import {
@@ -642,17 +644,19 @@ async function rotate(
   if (request.kind === "recovery-key") {
     const keyOut = await keyOutFor(ctx, flags, flag);
     const git = await requireGitRepo(deps);
-    const github = await setupGitHub(deps, git, provision);
+    const repository = await rotatedKeyRepository(deps, git, plan, provision);
     const rotated = await publishRotatedKey(deps, {
       git,
-      github,
+      repository,
       plan,
       keyOut,
       ...(flags.backup === false ? { backup: null } : {}),
       ...(typeof flags.backup === "string" ? { backup: flags.backup } : {}),
     });
     ctx.stdout(`${rotated.message}\n`);
-    if (rotated.prUrl !== undefined) ctx.stdout(`Pull request: ${rotated.prUrl}\n`);
+    if (rotated.prUrl !== undefined) {
+      ctx.stdout(`${upperFirst(rotated.noun)}: ${rotated.prUrl}\n`);
+    }
     return;
   }
   refuseCloudRotation(plan, request.kind, [nameOf(request)], flag);
@@ -709,7 +713,12 @@ async function rotate(
     others = inventory
       .filter((c) => rotates(c) && !together(c) && c.kind !== "app-secret")
       // Outside GitHub every other one is refused.
-      .filter((c) => plan.cicd.provider === "github-actions" || c.name === "controller-token")
+      .filter(
+        (c) =>
+          plan.cicd.provider === "github-actions" ||
+          c.name === "controller-token" ||
+          c.name === "recovery-key",
+      )
       .map((c) => `\`opscrew rotate ${c.name}${flag}\``);
     if (names.length === 0) {
       ctx.stdout(`${plan.app.name} has no services or app secrets to rotate in ${name}.\n`);
@@ -721,7 +730,7 @@ async function rotate(
     }
     request = { kind: "services", names };
   }
-  // The one rotation outside GitHub: a native game's RCON password, which only its deploy delivers.
+  // The one rotation outside GitHub that needs a deploy: a native game's RCON password.
   if (
     plan.cicd.provider !== "github-actions" &&
     request.kind === "services" &&

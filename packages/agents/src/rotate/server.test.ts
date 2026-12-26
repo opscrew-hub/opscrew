@@ -1193,6 +1193,17 @@ describe("rotateServices looks at every server before the first change", () => {
     expect((await refused(server, line)).message).toContain(said);
   });
 
+  it("names both companions and the way out when an old one still writes to a folder (#621)", async () => {
+    const error = await refused("app", "companion db pg pgdata");
+    expect(error.message).toContain(
+      "On the app's server, the container of the companion db still writes to the folder pgdata",
+    );
+    expect(error.message).toContain(
+      "now gives to the companion pg. Two at once can damage the data",
+    );
+    expect(error.hint).toContain("Deploy a version that starts, or give pg its old name db again");
+  });
+
   it("refuses when a server doesn't answer, and looks again at nothing once a rotation began", async () => {
     const w = await world(splitStagingPlan());
     w.servers.data.needs = { exitCode: 255, stdout: "", stderr: "" };

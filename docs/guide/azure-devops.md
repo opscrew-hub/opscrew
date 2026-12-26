@@ -54,6 +54,9 @@ address has one (`AZURE_DEVOPS_HOST=tfs.example.com:8443`).
   - Pipeline Resources (Use & manage)
   - Project and Team (Read & write)
 
+  With an [agent pool of yours](#your-own-agent-pool) in `cicd.pool`, add **Agent Pools (Read)** if
+  OpsCrew should open the pool to its pipeline.
+
   Several of these are marked high privilege. The token can never do more than your own account
   can, but within that it can change your project's repositories, pipelines and their secrets, so
   keep it out of files and shared shells. OpsCrew masks it in everything it prints.
@@ -176,6 +179,44 @@ the deploy branch builds the image on the agent, pushes it to your registry, dep
 your server, and checks the site. Deploys and rollbacks tag the running image `opscrew-<env>` in
 your registry (prod's is `opscrew-prod`), and the one before it `opscrew-<env>-previous`.
 
+### Your own agent pool
+
+A pool lets a pipeline in only once somebody permits it. With `cicd.pool` set, provision permits
+OpsCrew's pipeline on that pool, and nothing more: it never opens the pool to every pipeline, and
+changes no other pipeline's access. That needs the **Agent Pools (Read)** scope and the
+Administrator role on the pool. Without them provision warns and goes on, and the first run waits
+until you permit it: open **Project settings > Agent pools >** your pool **> Security** and add the
+pipeline under **Pipeline permissions**, or choose **View > Permit** on the waiting run.
+
+### The recovery copy and its key
+
+Provision also commits the [encrypted recovery copy](secrets-recovery.md) of the app's secrets
+(`opscrew/secrets.sops.json`). In a terminal it writes the copy's age key once, to a file outside the
+project, and stores it nowhere else. If you set the app up before OpsCrew did this on Azure DevOps,
+your next `opscrew provision` adds the copy. It asks where to write the key, and the pull request you
+approve also has the copy, `opscrew/.sops.yaml` and `.gitattributes` in it.
+
+In a pipeline (`OPSCREW_ACTIONS_RUN=1`) OpsCrew asks for one more approval and stores the first key as
+`OPSCREW_RECOVERY_KEY` in a variable group of the repository's own, `opscrew-<repo>_repository`, which
+belongs to no environment. Only the pipeline of that run may use the group, and only on the
+repository's default branch. OpsCrew's deploy pipeline can't. The run's pipeline must have its YAML
+file in this repository. Nobody can read the key back.
+
+The run asks before its first change, and stops there when you decline, when the repository is
+public, while an earlier run's pull request is open, and when the group already holds a key: a new
+one would lock the copy made with the stored one. With your own age key (`--recipient <age1…>`) no
+key is stored.
+
+### What the pipeline's log hides
+
+Azure DevOps masks the whole value of a secret variable, and several of OpsCrew's hold more than one
+value. So before a step does anything else, it has the agent mask each value it takes out: every one
+of the app's and its services' env files and of the build's secrets, each line of the origin
+certificate's private key, and the basic auth password's hash. Some stay readable: values under 8
+characters, a value that is part of the image's address or the environment's name, and the app's own
+addresses (`APP_URL`, `DEFAULT_URI`, `ALLOWED_HOSTS` and `CSRF_TRUSTED_ORIGINS`). The values of
+`OPSCREW_BUILD_ENV` are public, since the build writes them into the site.
+
 ### A game server's agent
 
 For a game with [OpsCrew's agent](game-server-agent.md), add two variables to the
@@ -273,7 +314,10 @@ command in a terminal.
     a repository on GitHub.
   - `opscrew rotate <name>` stops before anything happens: it has to replace the deploy secrets and pause the
     deploys, which OpsCrew does only on GitHub. Give the app a new value of one of its own secrets with
-    `npx opscrew values set <name>`.
+    `npx opscrew values set <name>`. `npx opscrew rotate recovery-key` works here too.
+    So does `npx opscrew rotate app:RCON_PASSWORD`, with your variable's name, for a bare-metal LinuxGSM
+    game's [RCON password](game-server-agent.md#the-rcon-password): it stores the new one and starts the
+    pipeline, without waiting for its end.
   - `opscrew verify` skips the check from outside a [server at home](home-hosting.md) and says how to
     check with your phone.
 - **No previews.** Azure Repos pipelines can't start on a pull request from the pipeline file (that
@@ -293,6 +337,7 @@ command in a terminal.
   environment:
   - the pipeline in the folder `\OpsCrew\<repository name>` (**Pipelines**, the pipeline's menu, **Delete**);
   - the variable group `opscrew-<repo>-<environment>` (**Pipelines > Library**);
+  - once, the repository's variable group `opscrew-<repo>_repository`, if there is one;
   - the secure file `opscrew-<repo>-<environment>-ssh-key` (**Pipelines > Library > Secure files**);
   - the environment `opscrew-<repo>-<environment>` (**Pipelines > Environments**);
   - if no other pipeline needs it, **Limit variables that can be set at queue time** (**Project

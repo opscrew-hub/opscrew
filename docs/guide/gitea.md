@@ -11,6 +11,8 @@ self-hosted Gitea instances — through the same plan-and-approval safety model 
 
 - **Gitea version:** Gitea **1.21+** for Actions secrets and variables, and **1.23+** for
   triggering workflows through the API (`workflow_dispatch`, which OpsCrew cloud runs need).
+  A run that makes the app's first [recovery key](actions-runs.md) stops on a Gitea before
+  **1.22**, which can't say whether a key is already stored.
   Rolling back and promoting need **1.25+** ([below](#roll-back-or-promote)).
 - **Gitea Actions enabled** on the instance and repository, with at least one `act_runner`
   attached.
@@ -176,7 +178,11 @@ answer from Gitea, let a running deploy end before you reboot or restore one of 
   only for a repository on GitHub.
 - **`opscrew rotate <name>`:** it stops before anything happens. It has to replace the deploy secrets and pause
   the deploys, which OpsCrew does only on GitHub. Give the app a new value of one of its own secrets
-  with `npx opscrew values set <name>`. `opscrew rotate controller-token` works here too.
+  with `npx opscrew values set <name>`. `opscrew rotate controller-token` and
+  `opscrew rotate recovery-key` work here too.
+  So does `npx opscrew rotate app:RCON_PASSWORD`, with your variable's name, for a bare-metal LinuxGSM
+  game's [RCON password](game-server-agent.md#the-rcon-password): it stores the new one and starts the
+  pipeline, without waiting for its end.
 - **The [scheduled check](alerts.md) in Actions:** it isn't added to your repository, and design,
   provision and status say so. With the app's DNS on Cloudflare,
   [a Worker in your Cloudflare account](alerts.md#in-your-cloudflare-account-instead-of-github-actions)

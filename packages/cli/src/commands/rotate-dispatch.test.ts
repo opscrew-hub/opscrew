@@ -284,7 +284,7 @@ describe.skipIf(GIT === undefined)("opscrew rotate's dispatch", () => {
     const all = context(p, { services }).ctx;
     expect(await run(all, "rotate", "--all"), all.errors).toBe(0);
     expect(host.calls).toHaveLength(2);
-    expect(all.output).not.toMatch(/opscrew rotate (?!controller-token)/);
+    expect(all.output).not.toMatch(/opscrew rotate (?!controller-token|recovery-key)/);
 
     const refused = context(p, { services }).ctx;
     expect(await run(refused, "rotate", "deploy-key")).not.toBe(0);

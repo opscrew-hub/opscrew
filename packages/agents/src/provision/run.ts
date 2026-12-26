@@ -133,6 +133,7 @@ import { commandFlags } from "../environments/choice";
 import { requireOwnHostnames } from "../environments/hostnames";
 import { requireSharedParts, sharedPartsSource } from "../environments/shared-parts";
 import { hasGameMigration, requireNoGameMigration } from "../game-migrate";
+import { requireSteamLogin } from "../game-steam/login";
 import { runGcpProvision } from "../gcp";
 import { deleteLeftNames, previewLeftNames } from "../home/left";
 import { removeUnusedOutsideCheck } from "../home/outside-check";
@@ -232,6 +233,7 @@ import {
   readableDeployPause,
   rotationPauseRefusal,
 } from "../shared/deploy-pause";
+import { dockerVersionOver, isDockerGame, requireDockerFor32Bit } from "../shared/docker-32bit";
 import {
   gitHubOnlySettingWarnings,
   repositoryOf,
@@ -361,6 +363,7 @@ import { dataEncryptionStep, refuseDataVolumeDeletion } from "./encryption-step"
 import { applyCloudGameAgent, committedHasGameAgent } from "./game-agent";
 import {
   platformEnvironmentName,
+  prepareFirstRecoveryKey,
   publishPlatformDeployment,
   registryLoginSecrets,
   removeGitHubWorkflow,
@@ -1308,6 +1311,20 @@ async function provisionFlow(
     recovery: options.recovery,
     ...(options.rotateStorageKey === true ? { rotate: true } : {}),
   });
+  // Off GitHub, a run that has to make the recovery copy's first key can keep it and the copy, or
+  // stops here: what it creates would be lost with its runner.
+  const firstKey =
+    gitPlatform === undefined
+      ? undefined
+      : await prepareFirstRecoveryKey(deps, {
+          git,
+          setup: gitPlatform,
+          plan,
+          push: options.push !== false,
+          recovery,
+          planOnly: options.planOnly === true && (options.approveHashes ?? []).length === 0,
+          phase,
+        });
   // The app's own additions to its site, checked before any change (FR-1443) against the site
   // this run means to deploy.
   const cloudflareIntended = originTlsHostnames(plan);
@@ -1706,6 +1723,11 @@ async function provisionFlow(
       if (removal.host?.approval) approvals.push(approvalEntry(removal.host.approval));
     }
   } else {
+    // A game in Docker on a server that is there already: its Docker must let SteamCMD connect.
+    if (phase === "provision" && (await isDockerGame(deps, plan))) {
+      const version = await dockerVersionOver(() => deployShell(deps, plan, services));
+      requireDockerFor32Bit(version, "The server", command);
+    }
     // A server OpsCrew creates with the server's runner, before any change: an existing server's
     // first-boot parts the runner needs, and the repository's check (a public one needs its own
     // approval, FR-1527). One that can't be read may be gone: the plan says so further on.
@@ -2531,6 +2553,11 @@ async function provisionFlow(
         why: "The host plan that installs the LinuxGSM game server follows once the server's own host plan is applied: applying that shows it and asks for its approval separately.",
       });
     };
+    // The run that applies this asks for it: no plan of its own.
+    if (firstKey?.waits !== undefined) {
+      deps.reporter.info(firstKey.waits);
+      later.push({ why: firstKey.waits });
+    }
     /** The host plan of the app's server, when it has one. */
     let appHost: HostPlanOutcome | undefined;
     /** The controllers' host plans on a server OpsCrew created. */
@@ -2881,6 +2908,7 @@ async function provisionFlow(
       ...serverHashes(serverPlans),
       ...(poolApproval === undefined ? {} : { poolPlanHash: poolApproval.hash }),
       ...(Object.keys(typedNames).length > 0 ? { typedNames } : {}),
+      ...(firstKey?.confirm === undefined ? {} : { confirmRepository: firstKey.confirm }),
       ...(later.length > 0 ? { later } : {}),
       ...(notChecked.length > 0 ? { notChecked } : {}),
       applied: false,
@@ -3744,6 +3772,7 @@ async function provisionFlow(
           phase,
           ...(recovery !== undefined ? { recovery } : {}),
           ...(recoveryCopy !== undefined ? { recoveryCopy } : {}),
+          ...(firstKey?.store !== undefined ? { firstKey: firstKey.store } : {}),
         })
       : await publishDeployment(deps, {
           git,
@@ -4561,6 +4590,14 @@ export async function runPhaseFlow(
   extras: PhaseFlowExtras = {},
 ): Promise<ProvisionResult> {
   return runPhase(deps, phase, async () => {
+    // Before any plan is shown or anything changes, in both phases: a game whose files need a Steam
+    // login has both values (#636). Cancelling a PostgreSQL upgrade never touches the game.
+    if (options.cancelPostgresRebuild !== true) {
+      await requireSteamLogin(
+        deps,
+        extras.plan ?? (await readArtifact("plan", deps.paths.files.plan)),
+      );
+    }
     const logins = await loginsFirst(deps, phase, options, extras);
     if (logins.stop !== undefined) return logins.stop;
     const lastFiles: LastRootFiles = {};

@@ -2,7 +2,7 @@ import { PHASES, type PhaseName } from "@opscrew/contracts";
 import { isUserFacingError, type PhaseRecord } from "@opscrew/core";
 import { type DeployPlan, isManagedCloudTarget, isServerlessProvider } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
-import { deploySentence } from "../design/strategy";
+import { deploySentence, healthTimeoutSentence } from "../design/strategy";
 import { signingPublicLog } from "../interview/questions";
 import { isCloudHost } from "./managed-cloud";
 
@@ -38,9 +38,11 @@ export function buildStatusLines(
   if (plan.mailServer !== undefined) return [];
   const { build } = plan.app;
   const { deploy } = plan;
+  const timeout = healthTimeoutSentence(deploy);
   return [
     ...(build === undefined ? [] : [`Image builder: ${build.builder}. ${build.reason}`]),
     `Deploys: ${deploy.strategy}. ${deploySentence(deploy, designed)}`.trimEnd(),
+    ...(timeout === undefined ? [] : [timeout]),
   ];
 }
 
