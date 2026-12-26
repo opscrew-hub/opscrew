@@ -155,7 +155,8 @@ describe("BitbucketClient REST API 2.0", () => {
     const refused = (status: number) =>
       new BitbucketClient({
         token: accessToken,
-        fetch: async () => new Response(JSON.stringify({ error: { message: "Forbidden" } }), { status }),
+        fetch: async () =>
+          new Response(JSON.stringify({ error: { message: "Forbidden" } }), { status }),
       });
     await expect(refused(403).triggerPipeline(remote, { ref: "main" })).rejects.toMatchObject({
       code: "CREDENTIALS_INVALID",
