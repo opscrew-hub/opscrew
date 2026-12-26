@@ -28,6 +28,8 @@ export interface FakeSourceScript {
   readonly login?: (packet: ClientPacket) => readonly FakeOut[];
   /** What follows the n-th command packet (0-based). Default: nothing. */
   readonly command?: (packet: ClientPacket, index: number) => readonly FakeOut[];
+  /** What follows an empty `SERVERDATA_RESPONSE_VALUE` (type 0) follow-up packet. Default: nothing. */
+  readonly probe?: (packet: ClientPacket, index: number) => readonly FakeOut[];
 }
 
 /** Splits bytes into chunks at the given offsets, each sent as its own `data` event. */
@@ -96,7 +98,9 @@ class FakeTcpSocket implements RconTcpSocket {
     const outs =
       packet.type === 3
         ? (script.login?.(packet) ?? [])
-        : (script.command?.(packet, this.server.commands - 1) ?? []);
+        : packet.type === 0
+          ? (script.probe?.(packet, this.server.probes - 1) ?? [])
+          : (script.command?.(packet, this.server.commands - 1) ?? []);
     for (const out of outs) {
       const deliver = () => {
         if (this.server.destroyed) return;
@@ -135,6 +139,11 @@ export class FakeSourceServer {
   /** The client's command packets (type 2). */
   get commands(): number {
     return this.packets.filter((packet) => packet.type === 2).length;
+  }
+
+  /** The client's `SERVERDATA_RESPONSE_VALUE` follow-up probe packets (type 0). */
+  get probes(): number {
+    return this.packets.filter((packet) => packet.type === 0).length;
   }
 
   /** Every byte the client wrote. */

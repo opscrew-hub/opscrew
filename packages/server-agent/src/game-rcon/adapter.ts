@@ -29,15 +29,35 @@ export interface RconStep {
   /** `bercon`: whether a server message in the window answers this step (else it is ignored). */
   match?(message: string): boolean;
   /**
-   * `source`: join multiple answer packets with this step's id using a quiet window, for dialects
-   * whose rosters exceed a single 4 KiB Source RCON packet (Minecraft Java, CoD4x).
+   * `source`: join multiple answer packets with this step's id up to `maxAnswerBytes` (default
+   * 64 KiB). Requires a proven end via `complete` and/or `endProbe`; without one, fails closed as
+   * `ambiguous`.
    */
   readonly multiPacket?: boolean;
   /**
    * `source` with `multiPacket`: returns true once the joined answer is proven complete (such as
-   * Minecraft's count or CoD4x's `#end`), finishing the step without waiting out the quiet window.
+   * Minecraft's count, CoD4x's `#end`, or Squad's second header).
    */
   complete?(answer: string): boolean;
+  /**
+   * `source` with `multiPacket`: sends an empty `SERVERDATA_RESPONSE_VALUE` (type 0) follow-up
+   * packet with a fresh id right after the command packet (Valve's Source RCON multi-packet
+   * sentinel, documented on the Valve Developer Community "Source RCON Protocol" wiki). Because
+   * TCP is FIFO and type 0 executes nothing, the server's answer with that id proves all packets
+   * of the command's answer have arrived.
+   */
+  readonly endProbe?: "response-value";
+  /**
+   * `source`: maximum joined answer text in bytes for this step (default 65 536 for `multiPacket`,
+   * capped at 65 536). Exceeding it fails closed as `oversized`.
+   */
+  readonly maxAnswerBytes?: number;
+  /**
+   * `source`: appends a trailing space to the command when the packet's low size byte would be
+   * `0x16` (22, e.g. any 12-byte command), which causes Garry's Mod's RCON server to drop the
+   * connection (research.md R12).
+   */
+  readonly padSizeByte?: boolean;
   /**
    * Called with this step's answer (`acknowledged` or `answered`) when another step follows. A stop
    * ends the session: the steps after this one never run and get `none` with the stop's code.
