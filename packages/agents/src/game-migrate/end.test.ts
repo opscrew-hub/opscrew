@@ -48,6 +48,7 @@ import {
   type FixtureGameId,
   GAME_FIXTURES,
   makeInspectFixture,
+  withRconCommands,
 } from "./__fixtures__/plans";
 import {
   type AbortGameMigrationOptions,
@@ -1404,6 +1405,62 @@ describe("abortGameMigration (--abort)", () => {
       ],
       secret,
     );
+  });
+
+  it("puts back a Docker plan's rcon.commands and its password variable (#666)", async () => {
+    const pair = await designGamePlanPair("armarserver", { direction: "docker-to-native" });
+    const source = withRconCommands(pair.docker);
+    expect(pair.native.app.env.map((variable) => variable.name)).not.toContain("RCON_PASSWORD");
+    const deps = await createTestPhaseDeps({
+      interactive: true,
+      approvalHandler: new ScriptedApprovalHandler(() => true),
+    });
+    const archive = { sha256: ARCHIVE_SHA, bytes: ARCHIVE_BYTES, files: ARCHIVE_FILES };
+    await writeArtifact(
+      "plan",
+      deps.paths.files.plan,
+      withRecordedMigration(pair.native, source, "cut-over", archive),
+    );
+    const server = new FakeEndGameServer({
+      gameId: "armarserver",
+      direction: "docker-to-native",
+      sourcePlan: source,
+      sourceRunning: false,
+      destRunning: true,
+    });
+    server.states.set(MIGRATION_ID, makeState(server));
+    const files = makeDeployFiles("linuxgsm", "reforger").map((f) => [f.path, f.content]);
+    const proposed: DeployPlan[] = [];
+    const a2s = createFakeA2sSockets({
+      answers: [{ reply: gameFixtureA2sReply("armarserver") }],
+    });
+
+    const result = await abortGameMigration(deps, {
+      owner: "acme",
+      repo: "reforger",
+      remote: dummyRemote,
+      hostAddress: SERVER_IPV4,
+      services: {
+        host: server.hostApi(),
+        readBranchSnapshot: async () => makeBranchSnapshot(Object.fromEntries(files)),
+        renderDeployFiles: async (p) => makeDeployFiles(gameServerRuntimeOf(p), p.app.name),
+        proposeDeployFiles: async ({ plan, branch }) => {
+          proposed.push(plan);
+          const prUrl = "https://github.com/acme/reforger/pull/88";
+          return { kind: "proposed", branch, prUrl, merge: `Merge ${prUrl}` };
+        },
+        createSocket: a2s.createSocket,
+        sleep: async () => {},
+      },
+    });
+
+    expect(result.outcome).toBe("aborted");
+    const restored = await readArtifact("plan", deps.paths.files.plan);
+    expect(proposed).toHaveLength(1);
+    for (const plan of [restored, ...proposed]) {
+      expect(plan.gameServer).toEqual(source.gameServer);
+      expect(plan.app.env).toEqual(source.app.env);
+    }
   });
 
   it("non-interactive --abort requires --approve <hash> and refuses missing or stale hashes before any change", async () => {

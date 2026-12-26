@@ -489,3 +489,21 @@ export function fixtureRoots(gameId: FixtureGameId): { dockerRoot: string; nativ
     nativeRoot: gameMigrateNativeRoot(spec.appName),
   };
 }
+
+/** `docker` with `rcon.commands` (#666) and the generated password variable design adds for it. */
+export function withRconCommands(docker: DeployPlan): DeployPlan {
+  return DeployPlanSchema.parse({
+    ...docker,
+    app: {
+      ...docker.app,
+      env: [...docker.app.env, { name: "RCON_PASSWORD", secret: true, source: "generated" }],
+    },
+    gameServer: {
+      ...docker.gameServer,
+      agent: {
+        ...docker.gameServer?.agent,
+        rcon: { port: 27015, passwordVar: "RCON_PASSWORD", commands: true },
+      },
+    },
+  });
+}

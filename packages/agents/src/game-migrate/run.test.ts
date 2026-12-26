@@ -73,6 +73,7 @@ import {
   type FixtureGameId,
   GAME_FIXTURES,
   makeInspectFixture,
+  withRconCommands,
 } from "./__fixtures__/plans";
 import {
   buildRollbackHostPlan,
@@ -703,6 +704,8 @@ interface HarnessOptions {
   readonly faults?: FaultInjection;
   /** Changes both designed plans the same way, such as RCON for their agents. */
   readonly both?: (plan: DeployPlan) => DeployPlan;
+  /** Changes the designed source plan alone, such as a field that only its runtime takes. */
+  readonly source?: (plan: DeployPlan) => DeployPlan;
   /** Changes the designed destination plan, such as its LinuxGSM ports. */
   readonly destination?: (plan: DeployPlan) => DeployPlan;
 }
@@ -710,7 +713,8 @@ interface HarnessOptions {
 async function createRunHarness(opts: HarnessOptions) {
   const pair = await designGamePlanPair(opts.gameId, { direction: opts.direction });
   const both = opts.both ?? ((plan: DeployPlan) => plan);
-  const source = both(opts.direction === "docker-to-native" ? pair.docker : pair.native);
+  const designedSource = both(opts.direction === "docker-to-native" ? pair.docker : pair.native);
+  const source = opts.source?.(designedSource) ?? designedSource;
   const designed = both(opts.direction === "docker-to-native" ? pair.native : pair.docker);
   const destination = opts.destination?.(designed) ?? designed;
 
@@ -2393,6 +2397,39 @@ describe("091: RCON's password on a move to native", () => {
     expect(plain.deps.reporter.text()).not.toContain(SECRET);
     expect(plain.approvalRequests.map((r) => r.details).join("\n")).not.toContain(SECRET);
   });
+});
+
+describe("#666: a Docker game with rcon.commands moves to native", () => {
+  it.each([
+    ["the deploy branch already has the native plan", "native"],
+    ["the deploy branch's plan can't be read", "unreadable"],
+  ] as const)(
+    "resumes when %s, and a rollback puts back the field and its password variable",
+    async (_label, branchPlan) => {
+      const h = await createRunHarness({
+        gameId: "armarserver",
+        direction: "docker-to-native",
+        source: withRconCommands,
+        faults: { dropConnectionAtStep: "linuxgsm" },
+      });
+      expect(h.destination.app.env.map((variable) => variable.name)).not.toContain("RCON_PASSWORD");
+      await expect(runGameMigration(h.deps, h.buildOptions())).rejects.toThrow();
+      const recorded = await readArtifact("plan", h.deps.paths.files.plan);
+      expect(gameServerMigrationOf(recorded)?.from.agent?.rcon?.commands).toBe(true);
+
+      const path = "opscrew/plan.yaml";
+      if (branchPlan === "native") h.github.setPlan(h.source.cicd.branch, path, recorded);
+      else h.github.setFile(h.source.cicd.branch, path, "app: [unclosed");
+      h.server.faults.failDestinationCheck = true;
+      const result = await runGameMigration(h.deps, h.buildOptions());
+
+      expect(result.outcome).toBe("rolled-back");
+      expect(h.server.sourceRunning).toBe(true);
+      const restored = await readArtifact("plan", h.deps.paths.files.plan);
+      expect(restored.gameServer).toEqual(h.source.gameServer);
+      expect(restored.app.env).toEqual(h.source.app.env);
+    },
+  );
 });
 
 describe("094: a game migration's ports and ufw rules (the core lead's 092 ruling)", () => {
