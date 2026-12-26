@@ -14,6 +14,7 @@ import {
   rotationWindowText,
   runningDeploy,
   setDeployPause,
+  waitForDeploys,
 } from "./deploy-pause";
 
 const SINCE = "2026-10-11T12:00:00.000Z";
@@ -316,6 +317,35 @@ describe("pinnedText", () => {
     expect(pinnedText({ ...pinned, image: "12345678901" })).toBe(
       "`opscrew rollback` pinned it to c0ffeec (12345678901)",
     );
+  });
+});
+
+describe("waitForDeploys", () => {
+  it("gives a deploy its release command's hour on top of the 30 minutes (#622)", async () => {
+    const deps = await createTestPhaseDeps();
+    const run = { status: "in_progress", htmlUrl: "https://github.com/acme/shop/actions/runs/1" };
+    const api = { listWorkflowRuns: async () => [run] } as unknown as FakeGitHub;
+    const plan = testPlan();
+    const migrates = { ...plan, app: { ...plan.app, releaseCommand: "npm run migrate" } };
+    for (const [one, minutes] of [
+      [plan, 30],
+      [migrates, 90],
+    ] as const) {
+      let now = 0;
+      const sleep = async (ms: number) => {
+        now += ms;
+      };
+      await expect(
+        waitForDeploys(
+          deps,
+          { api, owner: "acme", repo: "shop" },
+          one,
+          { sleep, now: () => now },
+          { outcome: "nothing was changed.", hint: "Wait." },
+        ),
+      ).rejects.toThrow(`still runs after ${minutes} minutes, so nothing was changed.`);
+      expect(now).toBeGreaterThanOrEqual(minutes * 60_000);
+    }
   });
 });
 

@@ -277,8 +277,8 @@ async function rollbackPages(run: RollbackRun): Promise<RollbackResult> {
  * ({@link rollbackWorker}), a re-run on GitHub Pages ({@link rollbackPages}).
  * @throws OpsCrewError `PHASE_PRECONDITION` for each refusal, `PLAN_NOT_APPROVED` when
  * `approveHash` names another rollback, `APPROVAL_REFUSED` when the user does not approve, and
- * `COMMAND_FAILED` when the Pages run does not succeed or a deploy still runs 30 minutes after
- * the pause.
+ * `COMMAND_FAILED` when the Pages run does not succeed or a deploy still runs once
+ * `deployWaitMs` passed after the pause.
  */
 export async function rollbackSite(run: RollbackRun): Promise<RollbackResult> {
   return run.plan.target.provider === "github-pages" ? rollbackPages(run) : rollbackWorker(run);
