@@ -221,7 +221,7 @@ describe("destroying one of two apps with a secret of the same name", () => {
     const target = { api: github, ...REPO };
 
     const removed = await removeDeploySecrets(deps, target, { plan: own, ...DONE });
-    expect(removed).toContain("OPSCREW_SERVER_DATA_SSH_KEY");
+    expect(removed).toContain("OPSCREW_SERVER_DATA_SSH_PRIVATE_KEY");
     expect(removed).not.toContain(NAME);
     expect(handler.requests.at(-1)?.details).toContain(
       `Kept, since another app or environment of the repository reads them too (names only):\n  ${NAME}: the first app's prod\n  OPSCREW_SERVER_DATA_KNOWN_HOSTS: the first app's prod`,
@@ -253,7 +253,7 @@ describe("destroying one of two apps with a secret of the same name", () => {
       /\(([^)]*)\): OpsCrew removes nothing/.exec(text)?.[1]?.split(", ");
 
     const ofOwn = await left(deps, own);
-    expect(listed(ofOwn)).toContain("OPSCREW_SERVER_DATA_SSH_KEY");
+    expect(listed(ofOwn)).toContain("OPSCREW_SERVER_DATA_SSH_PRIVATE_KEY");
     expect(listed(ofOwn)).not.toContain(NAME);
     expect(ofOwn).toContain(`${NAME} stays, since the first app's prod also reads it`);
 
