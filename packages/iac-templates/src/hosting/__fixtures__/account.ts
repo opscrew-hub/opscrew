@@ -12,7 +12,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
-import { AGENT_SH, type AgentSettings, renderAgentSettings } from "../agent";
+import { type AgentSettings, agentScript, renderAgentSettings } from "../agent";
 import { renderEnvPhp } from "../env-php";
 import { releaseKeyPair, releaseMessage, releaseTrailer, signRelease } from "./release-signing";
 
@@ -169,8 +169,9 @@ export class Account {
       database: "acct_notes",
       ...settings,
     };
-    writeFileSync(`${this.dir}/agent.sh`, probingUnder(this.phpRoot, AGENT_SH));
-    writeFileSync(`${this.dir}/settings.sh`, renderAgentSettings(this.settings));
+    const text = renderAgentSettings(this.settings);
+    writeFileSync(`${this.dir}/agent.sh`, probingUnder(this.phpRoot, agentScript(text)));
+    writeFileSync(`${this.dir}/settings.sh`, text);
     writeFileSync(`${this.dir}/keys/known_hosts`, "");
     writeFileSync(`${this.dir}/shared/.env`, "APP_NAME=notes\n");
     writeFileSync(`${this.dir}/shared/mysql.cnf`, "[client]\nuser=acct_notes\n");

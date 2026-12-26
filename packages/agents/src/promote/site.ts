@@ -43,7 +43,12 @@ import { PAGES_ENVIRONMENT } from "../serverless/pages/plan";
 import { hasDeployment, PlanRefusedError, serverlessName } from "../shared";
 import { shellWord } from "../shared/apply-command";
 import { readableDeployPause } from "../shared/deploy-pause";
-import { auditFinishedRun, DeployRunError, requireDeployed } from "../shared/deploy-run";
+import {
+  auditFinishedRun,
+  DeployRunError,
+  deployWaitMs,
+  requireDeployed,
+} from "../shared/deploy-run";
 import { codeOf, hintOf, reasonOf } from "../shared/errors";
 import { pagesMarks, runningVersions, versionBuild } from "../status/site";
 import {
@@ -231,6 +236,7 @@ async function followRun(
       workflowFile: input.workflowFile,
       ref: input.ref,
       runId: input.id,
+      timeoutMs: deployWaitMs(run.plan),
       onWaiting: (url) =>
         deps.reporter.info(
           `${target}'s deploy run waits in GitHub for a required reviewer: approve it at ${url}.`,

@@ -371,6 +371,36 @@ If 090 lands first, 091 keeps 090's hello field as it is; if 091 lands first, 09
 - **`rconweb` and `TelnetEnabled`** have the same text on and off: the console stays on, and without RCON its
   password becomes a random one.
 
+### D11. More dialects: Minecraft Java, id's games, CoD4x and Rust's roster (#634, 2026-12-26)
+
+The commands and the answers, with their sources, are in #634, sections 2 and 3.
+
+- **Each dialect sets its ids.** `playerId` is an integer or a string with an anchored pattern and at most 64
+  characters, and so is `bans.remove`'s id; `players.list` and `bans.list` answer with the same type. An id
+  that doesn't fit a JSON number is a string. Arma Reforger keeps its bounds and its bytes.
+- **No name on a console line** (FR-9153 stays). Where a game acts on names, use a form that takes the checked
+  id: in Minecraft `kick <uuid>`, and `execute as <uuid> run ban @s` where `ban` refuses a UUID. The builder
+  reads in Mojang's `server.jar` which forms the supported versions take. A handler that works only with a
+  name is left out, and the issue gets the finding: only the founder can widen that rule.
+- **Which handlers a dialect has** is only what #634 confirms. No `players.ban` in Minecraft, no bans in id's
+  games, no kick in Enemy Territory.
+- **`nativeServerScript` becomes a list**, `nativeServerScripts`; the plan, SecOps and the config file's name
+  read it. A dialect also names the transport it speaks, among those the agent has for the game (D9, D10).
+- **A slot is not a person.** In id's games and CoD4x's kick the number goes to the next player who joins, so
+  the roster is read right before the command in the same session, and must show the number under the same
+  name. A name cut by the game counts only together with an id that isn't reused; otherwise `ambiguous`.
+- **Addresses never leave the server:** parsers drop them before anything is returned, logged or quoted in an
+  error.
+- **Success is what the game says, or a second reading.** `clientkick` answers nothing, so the roster is read
+  once more; that isn't a second attempt.
+- **Players choose their names.** A row is anchored at both ends, and a name that imitates a row, a separator
+  or a colour code makes the answer `ambiguous`, never a false entry. The tests try it for each parser.
+- **Minecraft's ban list** comes from `banned-players.json` (at most 1 MiB), read as the agent already reads a
+  granted config file, since `banlist` over RCON runs its entries together. Without the file: not offered.
+- **Rust** gets `players.list` alone, from `SteamID` and `DisplayName`.
+- **Waiting for a real answer,** so not built: Rust's other handlers, Factorio, the Source games, BattlEye's
+  (Arma 3, DayZ), Insurgency: Sandstorm and Squad. `docs/e2e-coverage.md` lists the capture for each.
+
 ## Security model
 
 - **Who grants:** the owner, by approving the plan's hash. The approval note and a line of the

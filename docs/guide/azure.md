@@ -311,7 +311,7 @@ usual ones, such as `prisma migrate deploy`; set another in
   machine the deploy runs it in a container beside the app.
 - **When it fails,** or takes longer than 30 minutes, the deploy stops there. The new version isn't
   started, and the one before it goes on. What a migration changed until then stays: fix it and push
-  again.
+  again. A command that takes too long is stopped: check that it exits when its work is done.
 - **What it wrote:** the run on GitHub shows its last lines when it fails. The app's secrets, the
   passwords in its addresses, e-mail addresses and the rows that a database quotes in its errors are
   taken out inside the app's own container, before anything is logged. An image without a shell and
