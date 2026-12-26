@@ -450,8 +450,8 @@ function valuesChanged(plan: DeployPlan, server: string): string[] {
  * the values from before.
  */
 const BEFORE_SWITCH_BACK = [
-  `if [ ! -f ${START_SWITCHED} ]; then restore_values; echo unchanged; exit 0; fi`,
-  'if ! grep -qxF "APP_IMAGE=$1" .env 2> /dev/null; then restore_values; echo unchanged; exit 0; fi',
+  `if [ ! -f ${START_SWITCHED} ]; then restore_values; if [ ! -f .env.previous ] && ! grep -qs "^APP_IMAGE=" .env; then echo no-previous; else echo unchanged; fi; exit 0; fi`,
+  'if ! grep -qxF "APP_IMAGE=$1" .env 2> /dev/null; then restore_values; if [ ! -f .env.previous ] && ! grep -qs "^APP_IMAGE=" .env; then echo no-previous; else echo unchanged; fi; exit 0; fi',
   "if [ ! -f .env.previous ]; then echo no-previous; exit 0; fi",
   'if cmp -s .env .env.previous && [ -z "$values" ]; then echo no-previous; exit 0; fi',
 ];
@@ -1194,12 +1194,17 @@ const PROCESS_CHECK_SECONDS = 30;
 /**
  * printf's format for a worker that stopped: `%s` is its Compose service, twice. It points to the
  * worker's kept lines, since after the switch back its Compose logs are the previous version's.
- * `stays`: nothing switches back ({@link leaveProcesses}).
+ * `stays`: nothing switches back ({@link leaveProcesses}); `hasPrevious`: false on a first deploy,
+ * where there is no previous version to restore.
  */
-function processFailed(plan: DeployPlan, stays = false): string {
+function processFailed(plan: DeployPlan, stays = false, hasPrevious = true): string {
+  const subject =
+    webProcessOf(plan) === undefined ? "the app and the workers" : "the web and the workers";
   const next = stays
     ? "so the deploy failed. Read its last lines"
-    : "so the deploy failed and OpsCrew puts the web and the workers back on the previous version, if there is one. Read its last lines, from before OpsCrew put the previous version back,";
+    : hasPrevious
+      ? `so the deploy failed and OpsCrew puts ${subject} back on the previous version, if there is one. Read its last lines, from before OpsCrew put the previous version back,`
+      : "so the deploy failed, and there is no previous version to restore (first deploy). Read its last lines";
   return `::error::The %s container did not keep running for ${PROCESS_CHECK_SECONDS} seconds after it started with the new version, ${next} with \`${failedLogs(plan, "%s")}\`, then fix its command (processes in ${planFilePath(plan)}) or the app, and push again.\\n`;
 }
 
@@ -2585,27 +2590,47 @@ function switchLines(
 }
 
 /**
- * Why a new copy failed: it got no traffic (rolling), where its lines are, what to check, and the
- * builder hint.
+ * Why a new copy failed: what happened to traffic (`rolling` keeps serving the previous version,
+ * `recreate` is down until rollback puts it back, and a first deploy has no previous version),
+ * where its lines are, what to check, and the builder hint.
  */
-function healthFailed(plan: DeployPlan): string {
+function healthFailed(plan: DeployPlan, stays = false, hasPrevious = true): string {
   const path = healthPath(plan);
-  const traffic =
-    plan.deploy.strategy === "rolling"
+  const traffic = !hasPrevious
+    ? " This is the first deploy, so there is no previous version to serve."
+    : plan.deploy.strategy === "rolling"
       ? " It received no traffic: the previous version keeps serving."
-      : "";
+      : stays
+        ? " The app is down."
+        : " The app is down until OpsCrew puts the previous version back.";
   const { port } = requireWebProcess(plan, "the deploy switch");
   return `::error::The new version did not pass its health check (GET ${path} on port ${port}) within ${deployTimeoutSeconds(plan)} seconds, so OpsCrew removed it.${traffic} Its last lines are kept on the server: \`${failedLogs(plan)}\`. Check that the app listens on port ${port} (app.port in ${planFilePath(plan)}, passed to the app as PORT) and answers ${path}. ${builderHint(plan)}`;
 }
 
 /** Shown when an app without a web process exits or restarts within 30 seconds (FR-6807). */
-function appProcessFailed(plan: DeployPlan): string {
-  return `::error::The app container did not keep running for ${PROCESS_CHECK_SECONDS} seconds after it started with the new version, so the deploy failed and OpsCrew puts the previous version back, if there is one. Read its last lines with \`${failedLogs(plan)}\`, then fix the app or its command and push again.`;
+function appProcessFailed(plan: DeployPlan, stays = false, hasPrevious = true): string {
+  const next = stays
+    ? "so the deploy failed."
+    : hasPrevious
+      ? "so the deploy failed and OpsCrew puts the previous version back, if there is one."
+      : "so the deploy failed, and there is no previous version to restore (first deploy).";
+  return `::error::The app container did not keep running for ${PROCESS_CHECK_SECONDS} seconds after it started with the new version, ${next} Read its last lines with \`${failedLogs(plan)}\`, then fix the app or its command and push again.`;
 }
 
 /** Shown when an app without a web process fails its command health check (FR-6807, #300). */
-function appCommandFailed(plan: DeployPlan, command: string, waitSeconds: number): string {
-  return `::error::The new version did not pass its health check (\`${command}\`, app.healthCheck in ${planFilePath(plan)}) within ${waitSeconds} seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`${failedLogs(plan)}\`. Run the command in the container to see why it fails.`;
+function appCommandFailed(
+  plan: DeployPlan,
+  command: string,
+  waitSeconds: number,
+  stays = false,
+  hasPrevious = true,
+): string {
+  const next = stays
+    ? "so OpsCrew removed it and the app is not running."
+    : hasPrevious
+      ? "so OpsCrew removed it and puts the previous version back."
+      : "so OpsCrew removed it. There is no previous version to restore (first deploy), so the app is not running.";
+  return `::error::The new version did not pass its health check (\`${command}\`, app.healthCheck in ${planFilePath(plan)}) within ${waitSeconds} seconds, ${next} Its last lines are kept on the server: \`${failedLogs(plan)}\`. Run the command in the container to see why it fails.`;
 }
 
 /** The app's site as the server had it before this deploy, while the edge takes the new one. */
@@ -3848,7 +3873,9 @@ export function switchCommands(
   const switchBy = (p: DeployPlan) => {
     const noWebCheck = webProcessOf(p) === undefined ? p.app.healthCheck : undefined;
     if (noWebCheck !== undefined) {
-      const procMsg = `echo ${shellQuote(appProcessFailed(p))}`;
+      const procMsg = stays
+        ? `(echo ${shellQuote(appProcessFailed(p, true))}) || true`
+        : `if [ -f .env.previous ]; then (echo ${shellQuote(appProcessFailed(p, false, true))}) || true; else (echo ${shellQuote(appProcessFailed(p, false, false))}) || true; fi`;
       const keepCmd = 'if [ -n "$id" ]; then keep_failed app "$id" health; fi';
       const keepProc = 'if [ -n "$id" ]; then keep_failed app "$id" process; fi';
       // Break any `${{` in the user's health command into adjacent POSIX single-quoted strings
@@ -3858,7 +3885,9 @@ export function switchCommands(
         noWebCheck.kind === "command"
           ? [
               keepCmd,
-              `echo ${cmdQuote(appCommandFailed(p, noWebCheck.command, commandHealthWaitSeconds(noWebCheck, plan.deploy.healthTimeoutSeconds)))}`,
+              stays
+                ? `(echo ${cmdQuote(appCommandFailed(p, noWebCheck.command, commandHealthWaitSeconds(noWebCheck, plan.deploy.healthTimeoutSeconds), true))}) || true`
+                : `if [ -f .env.previous ]; then (echo ${cmdQuote(appCommandFailed(p, noWebCheck.command, commandHealthWaitSeconds(noWebCheck, plan.deploy.healthTimeoutSeconds), false, true))}) || true; else (echo ${cmdQuote(appCommandFailed(p, noWebCheck.command, commandHealthWaitSeconds(noWebCheck, plan.deploy.healthTimeoutSeconds), false, false))}) || true; fi`,
             ]
           : noWebCheck.kind === "linuxgsm"
             ? [keepCmd, ...linuxgsmFailed(p, failedLogs(p))]
@@ -3874,9 +3903,7 @@ export function switchCommands(
       hosts,
       [
         'keep_failed app "$new" health',
-        single
-          ? `(echo ${shellQuote(healthFailed(p))}) || true`
-          : `echo ${shellQuote(healthFailed(p))}`,
+        `if [ -f .env.previous ]; then (echo ${shellQuote(healthFailed(p, stays, true))}) || true; else (echo ${shellQuote(healthFailed(p, stays, false))}) || true; fi`,
       ],
       exitCommands(plan, o),
       {
@@ -4041,8 +4068,12 @@ export function switchCommands(
     ...startProcesses(
       processServices(plan),
       [
-        `printf ${shellMessage(processFailed(plan, single && stays))} "$service" "$service"`,
         'keep_failed "$service" "$id" "process $service"',
+        ...(stays
+          ? [`(printf ${shellMessage(processFailed(plan, true))} "$service" "$service") || true`]
+          : [
+              `if [ -f .env.previous ]; then (printf ${shellMessage(processFailed(plan, false, true))} "$service" "$service") || true; else (printf ${shellMessage(processFailed(plan, false, false))} "$service" "$service") || true; fi`,
+            ]),
       ],
       scaled,
       o.preview !== true && canClose(plan),
@@ -4572,21 +4603,15 @@ export function rollbackCommands(
   const game = startGameAgent(plan);
   const alsoFailed = `echo ${shellQuote("::error::The previous version did not pass its health check either.")}`;
   const back = (p: DeployPlan) => [
-    ...switchApp(
-      p,
-      proxyHosts(plan, localhost),
-      [single ? `(${alsoFailed}) || true` : alsoFailed],
-      onExit,
-      {
-        writeEnv: single ? [writeEnv, "_processes=restore"].join("\n") : writeEnv,
-        ...(single
-          ? {
-              beforeHold: stopProcesses(p, onExit, recordBeforeBack(plan, scaled)),
-              quiet: true,
-            }
-          : {}),
-      },
-    ),
+    ...switchApp(p, proxyHosts(plan, localhost), [`(${alsoFailed}) || true`], onExit, {
+      writeEnv: single ? [writeEnv, "_processes=restore"].join("\n") : writeEnv,
+      ...(single
+        ? {
+            beforeHold: stopProcesses(p, onExit, recordBeforeBack(plan, scaled)),
+            quiet: true,
+          }
+        : {}),
+    }),
     ...(single ? ["processes_back"] : restore),
     // The game-server agent a database rollback stopped with the app (stopApp).
     ...(game === undefined ? [] : [game]),

@@ -186,6 +186,32 @@ names start with `opscrew-cloud-`.
 
 ## Roll back
 
+### Automatic rollback on a failed deploy
+
+The `Deploy` (and `Rollback`) step's `after-script` runs OpsCrew's rollback script whenever the step
+fails (`BITBUCKET_EXIT_CODE != 0`), including when the switch fails, a worker fails its 30-second
+check, the post-deploy health check fails, or the SSH connection drops and reconnects. It puts the
+previous version back — web process, workers, and scheduled jobs — and restores `app.env` if values
+changed. On a first deploy there is no previous version to restore, and the log says so.
+
+Bitbucket Cloud terminates a step container immediately (`SIGKILL`) on a manual **Stop**, before
+`after-script` can run. If a deploy is stopped by hand mid-switch, the next deploy puts the app
+right. To restore the previous version by hand right away:
+
+- **With the custom rollback pipeline (below):** run `rollback` with `OPSCREW_ROLLBACK_TO` set to
+  the digest of the image tagged `opscrew-<env>` (the last version that deployed cleanly).
+- **Directly on the server:** connect with the SSH command in `opscrew/RUNBOOK.md` and run:
+
+```bash
+cd /srv/apps/<app>
+cp .env.previous .env
+docker compose up -d --no-deps --remove-orphans app
+# If the app has workers or scheduled jobs, start them too:
+docker compose up -d --no-deps <worker-or-cron-services>
+```
+
+### Rolling back by hand
+
 `opscrew rollback` works only for a repository on GitHub so far. On Bitbucket it stops before
 anything happens and names what to start: in the repository's **Pipelines**, choose **Run
 pipeline** on your deploy branch, the custom pipeline **rollback**, with the variable

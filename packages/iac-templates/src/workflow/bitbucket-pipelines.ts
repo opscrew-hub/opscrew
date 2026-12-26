@@ -15,6 +15,7 @@ import {
   GUARD_FUNCTIONS,
   labelLines,
   reachCheck,
+  ROLLBACK_TARGET_FILE,
   serverSteps,
   sshPreamble,
 } from "./pipeline-shell";
@@ -270,6 +271,19 @@ export function renderBitbucketPipeline(plan: DeployPlan, ctx: RuntimeContext): 
   };
 
   const sshGuards = [...registrySetup, ...guards('safe_word DEPLOY_HOST "$DEPLOY_HOST"')];
+  const rollbackGuards = [
+    ...registrySetup,
+    GUARD_FUNCTIONS,
+    'safe_word OPSCREW_IMAGE_BASE "$APP_IMAGE_BASE"',
+    'safe_word DEPLOY_HOST "$DEPLOY_HOST"',
+  ];
+  const rollbackAfterScript = server.rollback({
+    before: sshDirLines,
+    guards: rollbackGuards,
+    when: [
+      `if [ "\${BITBUCKET_EXIT_CODE:-1}" -eq 0 ]; then rm -f ${ROLLBACK_TARGET_FILE}; exit 0; fi`,
+    ],
+  });
 
   const deployStep: Record<string, unknown> = {
     name: `Deploy (${envName})`,
@@ -288,13 +302,15 @@ export function renderBitbucketPipeline(plan: DeployPlan, ctx: RuntimeContext): 
       "SWITCHED=\"$(sed -n 's/^SWITCHED=//p' deploy.env)\"",
       "PREVIOUS_IMAGE=\"$(sed -n 's/^PREVIOUS_IMAGE=//p' deploy.env)\"",
       labels.switched,
+      ...healthCheckLines,
+      `rm -f ${ROLLBACK_TARGET_FILE}`,
       labels.image,
       dockerConfig,
       ...agentLogin(keyGone),
       ...labels.tags,
-      ...healthCheckLines,
       server.deployed('"$APP_IMAGE"'),
     ],
+    "after-script": rollbackAfterScript,
   };
 
   const rollbackStep: Record<string, unknown> = {
@@ -312,6 +328,7 @@ export function renderBitbucketPipeline(plan: DeployPlan, ctx: RuntimeContext): 
         args: '"$TARGET_IMAGE" rollback',
         report: "rollback.env",
       }),
+      `rm -f ${ROLLBACK_TARGET_FILE}`,
       "SWITCHED=\"$(sed -n 's/^SWITCHED=//p' rollback.env)\"",
       "PREVIOUS_IMAGE=\"$(sed -n 's/^PREVIOUS_IMAGE=//p' rollback.env)\"",
       "APP_IMAGE=\"$(sed -n 's/^APP_IMAGE=//p' rollback.env)\"",
@@ -322,6 +339,7 @@ export function renderBitbucketPipeline(plan: DeployPlan, ctx: RuntimeContext): 
       ...labels.tags,
       server.deployed('"$TARGET_IMAGE"'),
     ],
+    "after-script": rollbackAfterScript,
   };
 
   const nativePipeline = () => ({

@@ -39,6 +39,13 @@ function collectScripts(doc: Node): Array<{ label: string; script: string }> {
       for (const item of entry.stage.steps) {
         const lines = item.step.script as string[];
         out.push({ label: `branch:${branch}:${String(item.step.name)}`, script: lines.join("\n") });
+        const after = item.step["after-script"] as string[] | undefined;
+        if (after !== undefined) {
+          out.push({
+            label: `branch:${branch}:${String(item.step.name)}:after-script`,
+            script: after.join("\n"),
+          });
+        }
       }
     }
   }
@@ -46,6 +53,13 @@ function collectScripts(doc: Node): Array<{ label: string; script: string }> {
     if (entry.step !== undefined) {
       const lines = entry.step.script as string[];
       out.push({ label: `custom:rollback:${String(entry.step.name)}`, script: lines.join("\n") });
+      const after = entry.step["after-script"] as string[] | undefined;
+      if (after !== undefined) {
+        out.push({
+          label: `custom:rollback:${String(entry.step.name)}:after-script`,
+          script: after.join("\n"),
+        });
+      }
     }
   }
   return out;

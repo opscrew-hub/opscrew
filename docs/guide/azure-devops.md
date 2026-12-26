@@ -267,6 +267,32 @@ after each:
 
 ## Roll back
 
+### Automatic rollback on a failed or canceled deploy
+
+The `deploy` (and `rollback`) job includes a **Roll back to the previous version** step with
+`condition: or(failed(), canceled())`. Whenever the deploy fails, is canceled, or loses its SSH
+connection and reconnects, it runs OpsCrew's rollback script on the server to bring the previous
+version back — web process, workers, and scheduled jobs — and restores `app.env` if values changed.
+On a first deploy there is no previous version to restore, and the log says so.
+
+If Azure Pipelines ends the job before that step can run (for example, the agent is lost or exceeds
+its cancel timeout), the next deploy puts the app right. To restore the previous version by hand
+right away:
+
+- **With the rollback mode (below):** run the pipeline with `mode: rollback` and `rollback_to` set
+  to the digest of the image tagged `opscrew-<env>` (the last version that deployed cleanly).
+- **Directly on the server:** connect with the SSH command in `opscrew/RUNBOOK.md` and run:
+
+```bash
+cd /srv/apps/<app>
+cp .env.previous .env
+docker compose up -d --no-deps --remove-orphans app
+# If the app has workers or scheduled jobs, start them too:
+docker compose up -d --no-deps <worker-or-cron-services>
+```
+
+### Rolling back by hand
+
 Start the pipeline on the deploy branch with the parameters `mode: rollback` and `rollback_to` set
 to the digest (`sha256:` and 64 hexadecimal digits) of the version to go back to. In Azure DevOps:
 **Pipelines**, the folder **OpsCrew**, then your repository's folder, your pipeline, **Run pipeline**. The run pane shows both

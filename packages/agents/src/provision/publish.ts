@@ -220,6 +220,31 @@ function imageArrives(plan: DeployPlan): { promoted: boolean; text: string } {
 }
 
 /**
+ * Describes the deploy workflow or pipeline file in the pull request body, naming the registry
+ * ({@link imageRegistry}) and how a failed deploy rolls back on that CI host.
+ */
+function deployWorkflowLine(
+  plan: DeployPlan,
+  arrives: { promoted: boolean; text: string },
+): string {
+  const path = `\`${plan.cicd.workflowPath}\``;
+  if (arrives.promoted) {
+    return `- ${path}: deploys ${arrives.text}, rolling back when the health check fails.`;
+  }
+  const registry = imageRegistry(plan.cicd);
+  switch (plan.cicd.provider) {
+    case "gitlab-ci":
+      return `- ${path}: builds the image, pushes it to ${registry} and deploys it on ${arrives.text}, rolling back to the previous version when the deploy fails or is cancelled.`;
+    case "bitbucket-pipelines":
+      return `- ${path}: builds the image, pushes it to ${registry} and deploys it on ${arrives.text}, rolling back to the previous version when the deploy or health check fails.`;
+    case "azure-pipelines":
+      return `- ${path}: builds the image, pushes it to ${registry} and deploys it on ${arrives.text}, rolling back to the previous version when the deploy fails or is canceled.`;
+    default:
+      return `- ${path}: builds the image, pushes it to ${registry} and deploys it on ${arrives.text}, rolling back when the health check fails.`;
+  }
+}
+
+/**
  * Pull request body for the generated deployment files. `secretsStored` (default true) says
  * whether the deploy secrets are known to be stored for this server; when they are
  * not, the body tells the user to run `opscrew provision` in a terminal before merging. It names
@@ -282,9 +307,7 @@ export function deploySetupPullRequestBody(
     tunnel
       ? `- \`${runtime}/\`: Docker Compose and Caddy configuration for the server, and the Cloudflare Tunnel connector (\`cloudflared/compose.yaml\`; its token is only on the server).`
       : `- \`${runtime}/\`: Docker Compose and Caddy configuration for the server.`,
-    arrives.promoted
-      ? `- \`${plan.cicd.workflowPath}\`: deploys ${arrives.text}, rolling back when the health check fails.`
-      : `- \`${plan.cicd.workflowPath}\`: builds the image, pushes it to ${imageRegistry(plan.cicd)} and deploys it on ${arrives.text}, rolling back when the health check fails.`,
+    deployWorkflowLine(plan, arrives),
     ...(home && plan.cicd.provider === "github-actions" ? [outsideCheckLine(flag)] : []),
     pinsServerAddress(plan)
       ? `- \`${file}\`: the deployment plan. The server's address${home ? " on your home network" : ""} and its SSH host key are in \`${plan.cicd.workflowPath}\`, so everyone who can read the repository sees them.`

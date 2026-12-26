@@ -18,6 +18,7 @@ import {
   pipelineEnvFiles,
   reachCheck,
   readVar,
+  ROLLBACK_TARGET_FILE,
   serverSteps,
   unlessClosedPage,
 } from "./pipeline-shell";
@@ -176,11 +177,13 @@ function scriptStep(
   lines: string[],
   env: Record<string, string>,
   settable: "none" | string[] = "none",
+  condition?: string,
 ): Record<string, unknown> {
   return {
     script: lines.join("\n").replace(MACRO, "$( $1)"),
     name,
     displayName,
+    ...(condition !== undefined ? { condition } : {}),
     ...(Object.keys(env).length > 0 ? { env } : {}),
     target: { commands: "restricted", settableVariables: settable },
   };
@@ -375,6 +378,32 @@ export function renderAzurePipeline(plan: DeployPlan, ctx: RuntimeContext): Rend
     ...registrySetup,
     ...guards(`safe_word ${secret(DEPLOY_SECRETS.host)} "$DEPLOY_HOST"`),
   ];
+  const rollbackSecrets = [secret(DEPLOY_SECRETS.host), secret(DEPLOY_SECRETS.knownHosts)].sort();
+  const rollbackEnv = {
+    ...secretEnv(rollbackSecrets),
+    [keyVar]: "$(deployKey.secureFilePath)",
+  };
+  const rollbackGuards = [
+    ...registrySetup,
+    GUARD_FUNCTIONS,
+    [
+      'safe_word OPSCREW_IMAGE_BASE "$APP_IMAGE_BASE"',
+      `safe_word ${secret(DEPLOY_SECRETS.host)} "$DEPLOY_HOST"`,
+    ].join("\n"),
+  ];
+  const restoreStep = () =>
+    scriptStep(
+      "restore",
+      "Roll back to the previous version",
+      server.rollback({
+        before: [...unexpanded(rollbackSecrets), ...sshDirLines],
+        guards: rollbackGuards,
+        exitCode: 1,
+      }),
+      rollbackEnv,
+      "none",
+      "or(failed(), canceled())",
+    );
   const labels = labelLines(label);
   /** The label step after a deploy or a rollback, reading what it wrote to `report`. */
   const labelStep = (report: string, appImage: boolean) =>
@@ -439,9 +468,10 @@ export function renderAzurePipeline(plan: DeployPlan, ctx: RuntimeContext): Rend
             args: '"$APP_IMAGE"',
             report: "deploy.env",
           })
-          .concat(server.deployed('"$APP_IMAGE"')),
+          .concat(`rm -f ${ROLLBACK_TARGET_FILE}`, server.deployed('"$APP_IMAGE"')),
         { APP_IMAGE: "$(OPSCREW_BUILT_IMAGE)", ...toServerEnv },
       ),
+      restoreStep(),
       labelStep("deploy.env", true),
     ],
     {
@@ -512,9 +542,10 @@ export function renderAzurePipeline(plan: DeployPlan, ctx: RuntimeContext): Rend
           args: '"$TARGET_IMAGE" rollback',
           report: "rollback.env",
         })
-        .concat(server.deployed('"$TARGET_IMAGE"')),
+        .concat(`rm -f ${ROLLBACK_TARGET_FILE}`, server.deployed('"$TARGET_IMAGE"')),
       { ...toServerEnv, OPSCREW_ROLLBACK_TO: "${{ parameters.rollback_to }}" },
     ),
+    restoreStep(),
     labelStep("rollback.env", false),
   ]);
 

@@ -106,6 +106,19 @@ new version fails its health check, visitors get errors until OpsCrew has switch
 migration the release command already ran stays applied; see
 [Small servers restart the app instead](zero-downtime.md#small-servers-restart-the-app-instead).
 
+This automatic rollback runs on GitHub, Forgejo, Gitea, GitLab, Bitbucket and Azure Pipelines. If a
+CI host ends the job before its rollback step can run (for example, a Force Cancel on GitLab, a
+manual Stop on Bitbucket Pipelines, or a lost runner), the next deploy puts the app right. To
+restore the previous version by hand right away, start the host's rollback pipeline with the digest
+of `opscrew-<env>` (the last version that deployed cleanly), or connect to the server using
+`opscrew/RUNBOOK.md` and restore `/srv/apps/<app>/.env.previous`:
+
+```bash
+cd /srv/apps/<app>
+cp .env.previous .env
+docker compose up -d --no-deps --remove-orphans app
+```
+
 ### An app without a web process
 
 For an [app without a web process](apps-without-web.md) (`app.healthCheck` instead of `app.port`),
