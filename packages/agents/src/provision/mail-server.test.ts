@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FakeDocker } from "@opscrew/connector-docker/testing";
 import { hostPlanHash } from "@opscrew/connector-ssh-host";
+import type { ServerSnapshotApi } from "@opscrew/contracts";
 import { exists, findExecutable } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { readArtifact, writeArtifact } from "@opscrew/plan-schema";
@@ -376,6 +377,23 @@ describe.skipIf(!findExecutable("git"))("provision of a mail server (103)", () =
       expect(await exists(join(root, "opscrew/secrets.sops.json"))).toBe(visibility === "private");
     },
   );
+
+  it("buys no second server when the provider has the mail server and no state is here (#663)", async () => {
+    const { deps, engine, handler, services } = await cloudProject();
+    const { name } = mailPlan({ cloud: true }).app;
+    const servers = {
+      findAppServers: async () => [{ id: "4711", name, status: "running" }],
+    } as unknown as ServerSnapshotApi;
+    const provider = { ...services.provider, servers } as ProvisionServices["provider"];
+    await expect(runProvision(deps, { services: { ...services, provider } })).rejects.toMatchObject(
+      {
+        code: "PHASE_PRECONDITION",
+        message: expect.stringContaining(`has the server ${name} (id 4711)`),
+      },
+    );
+    expect(engine.calls).toEqual([]);
+    expect(handler.requests).toEqual([]);
+  });
 
   it("does the same on a server OpsCrew creates, over the deploy login", async () => {
     const { deps, handler, host, mailcow, services, zone } = await cloudProject();
