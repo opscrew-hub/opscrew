@@ -243,7 +243,15 @@ exec "$@"`,
       `case "$1" in
   enable) touch "$S/enabled" "$S/active" ;;
   disable) rm -f "$S/enabled" ;;
-  stop) rm -f "$S/active" ;;
+  stop)
+    case "$2" in
+      opscrew-game-update-arma.service)
+        [ ! -e "$S/updating" ] || [ -e "$S/stuck" ] || rm -f "$S/updating"
+        ;;
+      *) rm -f "$S/active" ;;
+    esac
+    ;;
+  show) case "$*" in *opscrew-game-update-*) if [ -e "$S/updating" ]; then echo deactivating; else echo inactive; fi ;; esac ;;
   is-active) [ -f "$S/active" ] ;;
   is-enabled) [ -f "$S/enabled" ] ;;
   is-failed) exit 1 ;;
@@ -410,6 +418,27 @@ esac`,
     expect(run(scripts.verify).status).toBe(0);
     expect(run(scripts.check).stdout).toContain("state=in-place");
     expect((await inspectAny()).steamLogin).toBe("absent");
+  });
+
+  it("stops a running update before it deletes the login SteamCMD remembers", () => {
+    expect(apply(login).result.status).toBe(0);
+    const remembered = `${home}/.local/share/Steam/config/config.vdf`;
+    h.write(remembered, "the token");
+    h.write("/state/updating", "");
+    h.write("/state/stuck", "");
+    const [removal] = planLinuxGsm({ app: "arma", enabled: false, dropSteamLogin: true }).steps;
+    const scripts = linuxGsmStepScripts(removal as HostStep);
+    const refused = run(scripts.apply);
+    expect(refused.status).not.toBe(0);
+    expect(refused.stderr).toContain("An update of the game still runs");
+    expect(h.exists(remembered)).toBe(true);
+    expect(h.read(secretsFile)).toContain(STEAM_LOGIN_BEGIN);
+    unlinkSync(h.native("/state/stuck"));
+    const result = run(scripts.apply);
+    expect(result.status, result.stderr).toBe(0);
+    expect(h.calls()).toContain("systemctl stop opscrew-game-update-arma.service");
+    expect(h.exists(remembered)).toBe(false);
+    expect(run(scripts.verify).status).toBe(0);
   });
 
   it("deletes SteamCMD's remembered login through no link, and says so", () => {

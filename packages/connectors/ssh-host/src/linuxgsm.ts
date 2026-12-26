@@ -1342,7 +1342,7 @@ export function linuxGsmStepScripts(step: HostStep): StepScripts {
       UFW_COMMENT: linuxGsmUfwComment(app),
       ...startScriptPaths(app),
       PURGE_DATA: purge,
-      ...(login ? STEAM_MARKS : {}),
+      ...(login ? { ...STEAM_MARKS, UPDATE_UNIT: `opscrew-game-update-${app}.service` } : {}),
     };
     return {
       check: buildScript(

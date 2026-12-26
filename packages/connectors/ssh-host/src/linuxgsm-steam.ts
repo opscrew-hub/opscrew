@@ -270,7 +270,9 @@ done' opscrew "$HOME_DIR" "$1" </dev/null 2>/dev/null
 
 /**
  * A removal's lines for a login that goes while the game's files stay: SteamCMD's remembered one
- * first, because OpsCrew's block is what a run after a stop finds the login by.
+ * first, because OpsCrew's block is what a run after a stop finds the login by. An update that the
+ * dashboard started runs in a unit of its own (`UPDATE_UNIT`) and could write that file again, so
+ * it stops before; the agent that starts one is gone by then.
  */
 export const STEAM_REMOVAL = {
   functions: `${STEAM_EACH}
@@ -281,6 +283,14 @@ ${STEAM_REMEMBERED}`,
   printf '%s' "\${steam_want%x}" | steam_write ||
     fail "OpsCrew could not take the Steam login out of $STEAM_SECRETS. Check its folder, then run the command again."
 }
+if command -v systemctl >/dev/null 2>&1; then
+  systemctl stop "$UPDATE_UNIT" >/dev/null 2>&1 || true
+  case "$(systemctl show -p ActiveState --value "$UPDATE_UNIT" 2>/dev/null)" in
+    active | activating | deactivating | reloading)
+      fail "An update of the game still runs ($UPDATE_UNIT). Wait until it ends, then run the command again."
+      ;;
+  esac
+fi
 if id -u "$GAME_USER" >/dev/null 2>&1; then
   steam_remembered drop ||
     fail "OpsCrew could not delete the login SteamCMD remembers in $HOME_DIR: its file config/config.vdf is behind a link, or can't be deleted. Delete it, then run the command again."
