@@ -11,12 +11,17 @@
  * - {@link appControlHash}, {@link appControlRequest}, {@link isAppControlRequest}: single-use
  *   SHA-256 hash and `remote-exec` approval binding (FR-7902–FR-7904).
  */
-import type { AppControlFacts, AppControlStep } from "@opscrew/connector-ssh-host";
+import {
+  type AppControlFacts,
+  type AppControlStep,
+  swarmStackName,
+} from "@opscrew/connector-ssh-host";
 import type { ApprovalRequest } from "@opscrew/contracts";
 import { canonicalJson, isPlanHash, listText, OpsCrewError, sha256Hex } from "@opscrew/core";
 import {
   GAME_AGENT_PROXY_SERVICE,
   GAME_AGENT_SERVICE,
+  isOwnSwarmPlan,
   processServices,
   serviceSpec,
 } from "@opscrew/iac-templates";
@@ -508,6 +513,17 @@ export function targetRefusal(plan: DeployPlan, verb: AppControlVerb): OpsCrewEr
       );
     }
     return undefined;
+  }
+
+  if (isOwnSwarmPlan(plan)) {
+    const service = `${swarmStackName(plan.app.name)}_app`;
+    return refusedBeforeChange(
+      "PHASE_PRECONDITION",
+      `${gerund} the app is not available on your own Docker Swarm, nothing was changed.`,
+      verb === "restart"
+        ? `On the Swarm manager, \`docker service update --force ${service}\` restarts the app; do the same for its workers' services, which \`docker stack services ${swarmStackName(plan.app.name)}\` lists.`
+        : `On the Swarm manager, \`docker service scale ${service}=0\` stops the app; do the same for its workers' services, which \`docker stack services ${swarmStackName(plan.app.name)}\` lists. \`opscrew provision\` starts them again.`,
+    );
   }
 
   if (isHostingProvider(target.provider)) {
