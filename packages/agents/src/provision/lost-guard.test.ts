@@ -256,7 +256,7 @@ describe.skipIf(!findExecutable("git"))("opscrew provision after the app's serve
   };
 
   it.each(Object.entries(noAnswer))(
-    "says the same for a game in Docker, and plans as before when its server only doesn't answer (%s)",
+    "says the same for a game in Docker, also when its server is there but doesn't answer (%s)",
     async (_, run) => {
       const outcome = async (plan: DeployPlan, gone: boolean) => {
         const { deps, engine, services } = await setup(plan);
@@ -293,8 +293,12 @@ describe.skipIf(!findExecutable("git"))("opscrew provision after the app's serve
         message: expect.stringContaining("The server shop ran on is gone"),
       });
       expect(await outcome(dockerGame(), true)).toEqual({ ...app, read: true });
-      expect(await outcome(planWith(DEPLOYED), false)).toEqual({ read: false, planned: true });
-      expect(await outcome(dockerGame(), false)).toEqual({ read: true, planned: true });
+      const silent = await outcome(planWith(DEPLOYED), false);
+      expect(silent).toMatchObject({
+        read: false,
+        message: expect.stringMatching(/^OpsCrew could not .* on the server\.$/),
+      });
+      expect(await outcome(dockerGame(), false)).toEqual({ ...silent, read: true });
     },
   );
 
