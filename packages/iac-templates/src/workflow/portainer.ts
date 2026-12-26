@@ -101,6 +101,16 @@ export function portainerHealthUrl(plan: DeployPlan): string | undefined {
   return `https://${plan.dns.domain}${healthPath(plan)}`;
 }
 
+/**
+ * When a deploy of `plan` in stages (`deploysInStages`) has them, for the approval: always, only
+ * while GitHub reaches the site behind the user's own proxy, or never, without a domain. It goes in
+ * one step otherwise; with a release command it stops instead.
+ */
+export function portainerStagesWhen(plan: DeployPlan): "always" | "reachable" | "never" {
+  if (portainerHealthUrl(plan) === undefined) return "never";
+  return portainerTarget(plan.target).web.mode === "proxy" ? "reachable" : "always";
+}
+
 /** The commit identity of the deploy job's commits to the deploy branch. */
 const GIT_IDENTITY = [
   "export GIT_AUTHOR_NAME='github-actions[bot]' GIT_AUTHOR_EMAIL='41898282+github-actions[bot]@users.noreply.github.com'",
@@ -292,11 +302,10 @@ const PROBE_SCRIPT = [
  * the release command nor the snapshot before it runs again.
  */
 function rollbackScript(plan: DeployPlan, branch: string, cloudflare: boolean): string[] {
+  const staged = deploysInStages(plan);
   const done = cloudflare
     ? [
-        ...(deploysInStages(plan)
-          ? [...askPortainer(plan, WEBHOOK_CALL), ...ASK_UNTIL_TAKEN]
-          : WEBHOOK_CALL),
+        ...(staged ? [...askPortainer(plan, WEBHOOK_CALL), ...ASK_UNTIL_TAKEN] : WEBHOOK_CALL),
         'if [[ "$code" == 2[0-9][0-9] ]]; then',
         `  echo "::error::The deploy failed; OpsCrew wrote the previous version back to the ${branch} branch and asked Portainer to deploy it."`,
         "else",
@@ -314,8 +323,10 @@ function rollbackScript(plan: DeployPlan, branch: string, cloudflare: boolean): 
     "fi",
     ...GIT_IDENTITY,
     // As a rollback's: the release switch is `skip`, so neither the release command nor the
-    // snapshot before it runs again.
-    `if ! git show "$PREVIOUS:compose.yaml" | sed 's/^\\([[:space:]]*OPSCREW_RELEASE: \\)run$/\\1skip/' > "$RUNNER_TEMP/revert.yaml" ||`,
+    // snapshot before it runs again. On a Swarm the step `before` already put `release` at rest.
+    staged
+      ? 'if ! cp "$RUNNER_TEMP/previous.yaml" "$RUNNER_TEMP/revert.yaml" ||'
+      : `if ! git show "$PREVIOUS:compose.yaml" | sed 's/^\\([[:space:]]*OPSCREW_RELEASE: \\)run$/\\1skip/' > "$RUNNER_TEMP/revert.yaml" ||`,
     `  ! tree="$(printf '100644 blob %s\\tcompose.yaml\\n' "$(git hash-object -w "$RUNNER_TEMP/revert.yaml")" | git mktree)" ||`,
     '  ! restored="$(git commit-tree "$tree" -p "$DEPLOYED" -m "Roll back to the previous version" -m "$IMAGE did not come up; OpsCrew wrote the version before it back, without its release command.")" ||',
     `  ! git push origin "$restored:refs/heads/${branch}"; then`,

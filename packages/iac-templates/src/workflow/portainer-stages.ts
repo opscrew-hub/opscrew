@@ -24,7 +24,7 @@ import {
   swarmDataServices,
   swarmOneShots,
 } from "../swarm/stack";
-import { appFlag, DIGEST_REF_PATTERN, provisionCommand, run } from "./shared";
+import { appFlag, DIGEST_REF_PATTERN, planFilePath, provisionCommand, run } from "./shared";
 
 /** The seconds between two looks at the site. */
 const LOOK_SECONDS = 10;
@@ -87,8 +87,32 @@ END {
   write("services"); write("networks"); write("volumes"); write("configs")
 }`;
 
-/** The state the site serves, the second line of its version file; empty when it can't be read. */
-const LOOK = `state="$(curl -fs --max-time 10 "$VERSION_URL" | sed -n 2p)" || state=""`;
+/**
+ * The stack file to go back to: the one the branch holds (`file=2`), with `release` at rest as the
+ * new stack file (`file=1`) has it, when a run that was cut left the release command in it. Else
+ * going back would run that command again, perhaps after a newer one.
+ */
+const REST_AWK = String.raw`
+function flush() {
+  if (block ~ /\n +OPSCREW_RELEASE: run\n/) block = idle
+  printf "%s", block
+  block = ""
+}
+/^[^ #]/ { services = /^services:/; release = 0 }
+/^  [^ ]/ { release = services && $1 == "release:" }
+file == 1 { if (release) idle = idle $0 "\n"; next }
+release { block = block $0 "\n"; next }
+{ flush(); print }
+END { flush() }`;
+
+/**
+ * Reads the site's version file: `state` is its second line, empty when it can't be read, and
+ * `answered` whether it could be since the wait began.
+ */
+const LOOK = [
+  'seen="$(curl -fs --max-time 10 "$VERSION_URL")" && answered=true || seen=""',
+  `state="$(sed -n 2p <<< "$seen")"`,
+];
 
 /** Commits `$1` as the deploy branch's file on top of `$2` (nothing for a first commit). */
 function commitFunction(branch: string): string[] {
@@ -178,6 +202,8 @@ function beforeScript(plan: DeployPlan, o: StagedDeploy): string[] {
   const oneShots = swarmOneShots(plan);
   const first = [...swarmDataServices(plan), ...oneShots, "stamp", SWARM_STATUS_SERVICE];
   const release = plan.app.releaseCommand !== undefined;
+  const oneStep = (why: string) =>
+    `  echo "::notice::${why}, so this workflow can't learn when the one-time setups (${oneShots.join(", ")}) are done. It deploys in one step: the new version starts beside them, may restart until they are done, and also starts when one fails."`;
   return [
     "set -euo pipefail",
     `if [[ ! "$IMAGE" =~ ${DIGEST_REF_PATTERN} ]]; then`,
@@ -200,9 +226,15 @@ function beforeScript(plan: DeployPlan, o: StagedDeploy): string[] {
     `  git fetch --no-tags --depth=1 origin +refs/heads/${o.branch}:refs/remotes/origin/${o.branch}`,
     `  previous="$(git rev-parse refs/remotes/origin/${o.branch})"`,
     '  git show "$previous:compose.yaml" > "$RUNNER_TEMP/previous.yaml"',
-    '  previous_image="$(grep -o "${IMAGE%@*}@sha256:[0-9a-f]\\{64\\}" "$RUNNER_TEMP/previous.yaml" | head -n 1 || true)"',
     '  held="$(sed -n \'s/^ *OPSCREW_RUN: "\\{0,1\\}\\([0-9a-f-]*\\)"\\{0,1\\}$/\\1/p\' "$RUNNER_TEMP/previous.yaml" | head -n 1)"',
     '  if [[ -n "$held" && "$(fill "$held")" == "$(cat "$RUNNER_TEMP/previous.yaml")" ]]; then run="$held"; fi',
+    // What a failure goes back to, and the image that runs: never one that only a stage names.
+    `  cat > "$RUNNER_TEMP/rest.awk" <<'AWK'`,
+    ...REST_AWK.trim().split("\n"),
+    "AWK",
+    '  fill "$run" | awk -f "$RUNNER_TEMP/rest.awk" file=1 - file=2 "$RUNNER_TEMP/previous.yaml" > "$RUNNER_TEMP/resting.yaml"',
+    '  mv "$RUNNER_TEMP/resting.yaml" "$RUNNER_TEMP/previous.yaml"',
+    '  previous_image="$(grep -v "^#" "$RUNNER_TEMP/previous.yaml" | grep -o "${IMAGE%@*}@sha256:[0-9a-f]\\{64\\}" | head -n 1 || true)"',
     "fi",
     "{",
     '  echo "run=$run"',
@@ -218,12 +250,12 @@ function beforeScript(plan: DeployPlan, o: StagedDeploy): string[] {
                 `  echo "::error::GitHub cannot reach the site at ${plan.dns.domain}, which is how this workflow learns that the release command has ended, so it deployed nothing. Make the site answer on the internet, or run the migrations in the app's start command instead of app.releaseCommand."`,
                 "  exit 1",
               ]
-            : ["  exit 0"]),
+            : [oneStep(`GitHub cannot reach the site at ${plan.dns.domain}`), "  exit 0"]),
           "fi",
         ]
       : []),
     ...(o.versionUrl === undefined
-      ? []
+      ? [oneStep(`${planFilePath(plan)} has no domain`).trim()]
       : [
           'fill "$run" > "$RUNNER_TEMP/new.yaml"',
           `cat > "$RUNNER_TEMP/stage.awk" <<'AWK'`,
@@ -232,7 +264,7 @@ function beforeScript(plan: DeployPlan, o: StagedDeploy): string[] {
           // The release command's service, as the comment at the template's end holds it.
           `{ echo "services:"; sed -n 's/^${SWARM_RELEASE_MARK}//p' "$RUNNER_TEMP/new.yaml"; } > "$RUNNER_TEMP/release-service.yaml"`,
           "stage() {",
-          `  echo "${PORTAINER_STAGE_MARK} $1 ($IMAGE)."`,
+          `  echo "${PORTAINER_STAGE_MARK} $1."`,
           `  awk -v first=" ${first.join(" ")} " -v needed=" caddy cloudflared " -f "$RUNNER_TEMP/stage.awk" file=1 "$RUNNER_TEMP/new.yaml" file=2 "$RUNNER_TEMP/previous.yaml" file=3 "$2"`,
           "}",
           'stage "the data services and their one-time setups" /dev/null > "$RUNNER_TEMP/before.yaml"',
@@ -255,14 +287,17 @@ function waitScript(
   o: StagedDeploy,
   wait: { done: string; minutes: number; failed: readonly string[]; late: string },
 ): string[] {
+  const stack = portainerStackName(plan);
   return [
     "set -euo pipefail",
+    'state=""',
+    "answered=false",
     ...askPortainer(plan, o.webhook?.call),
     `for attempt in $(seq 1 ${(wait.minutes * 60) / LOOK_SECONDS}); do`,
     ...(o.webhook === undefined
       ? []
       : ['  if [[ "$code" != 2[0-9][0-9] ]]; then ask || exit 1; fi']),
-    `  ${LOOK}`,
+    ...LOOK.map((line) => `  ${line}`),
     '  case "$state" in',
     `    "$RUN ${wait.done}") exit 0 ;;`,
     '    "$RUN failed "*)',
@@ -272,7 +307,14 @@ function waitScript(
     "  esac",
     `  sleep ${LOOK_SECONDS}`,
     "done",
-    `echo "::error::${wait.late}"`,
+    // Three reasons, as what helps differs: GitHub's way to the site, Portainer, the stage itself.
+    'if [[ "$answered" != true ]]; then',
+    `  echo "::error::GitHub could not read $VERSION_URL for ${wait.minutes} minutes, which is how this workflow learns how far the deploy is, so it did not start the new version. Check that ${plan.dns.domain} answers on the internet, and in Portainer that the stack ${stack} runs, then run the workflow again."`,
+    'elif [[ "$state" != "$RUN "* ]]; then',
+    `  echo "::error::Portainer did not deploy this step within ${wait.minutes} minutes, so the new version was not started: the site still answers from the deploy before. Portainer shows why under Stacks → ${stack}. Then run the workflow again."`,
+    "else",
+    `  echo "::error::${wait.late}"`,
+    "fi",
     "exit 1",
   ];
 }
@@ -356,7 +398,8 @@ export function stageSteps(plan: DeployPlan, o: StagedDeploy): string[] {
 /**
  * The step after a stage failed or the run was cancelled in one: the branch gets a file at rest
  * again, without the release command and its password. Once the data services were ready that is
- * the first stage, which keeps the app that runs; else the version before, when there was one.
+ * the first stage, which keeps the app that runs; else the version before, when there was one
+ * ({@link REST_AWK}).
  */
 export function restStep(plan: DeployPlan, o: StagedDeploy): string[] {
   if (o.versionUrl === undefined) return [];

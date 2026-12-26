@@ -31,6 +31,7 @@ import {
   portainerStackEnvKeys,
   portainerStackName,
   portainerStackVolumes,
+  portainerStagesWhen,
   portainerTarget,
   portainerWebhookHostname,
   type RuntimeContext,
@@ -38,6 +39,7 @@ import {
   renderStorage,
   siteHosts,
   snapshotParts,
+  swarmOneShots,
 } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
@@ -636,14 +638,7 @@ export function preparePortainerStacks(
       `${JSON.stringify(stackPlan, null, 2)}\n`,
       { mode: 0o600 },
     );
-    const staged = deploysInStages(plan)
-      ? [
-          "",
-          "Before each new version starts, the deploy workflow has these done, in this order:",
-          ...stageWords(plan, PORTAINER_RELEASE_MINUTES),
-          "If one of them fails, the version that runs goes on, and the new one isn't started.",
-        ]
-      : [];
+    const staged = deploysInStages(plan) ? ["", ...stagedDeployWords(plan)] : [];
     const details = [describeStackPlan(stackPlan, hash, facts.environment?.name), ...staged].join(
       "\n",
     );
@@ -1148,6 +1143,32 @@ export function requireStackValues(
         : "other";
     },
   });
+}
+
+/** What the approval says of a plan whose deploys go in stages, as the deploy workflow does them. */
+export function stagedDeployWords(plan: DeployPlan): string[] {
+  const oneStep =
+    "goes in one step: it starts beside the one-time setups, may restart until they are done, and also starts when one fails";
+  const when = portainerStagesWhen(plan);
+  if (when === "never") {
+    return [
+      `The app has no domain, so GitHub can't learn when its one-time setups (${swarmOneShots(plan).join(", ")}) are done. Each new version ${oneStep}.`,
+    ];
+  }
+  return [
+    "Before each new version starts, the deploy workflow has these done, in this order:",
+    ...stageWords(plan, PORTAINER_RELEASE_MINUTES),
+    "If one of them fails, the version that runs goes on, and the new one isn't started.",
+    ...(when === "always"
+      ? []
+      : [
+          `This needs GitHub to reach the site at ${plan.dns.domain}. ${
+            plan.app.releaseCommand === undefined
+              ? `When it can't, that new version ${oneStep}.`
+              : "When it can't, the workflow stops before it changes anything."
+          }`,
+        ]),
+  ];
 }
 
 /**

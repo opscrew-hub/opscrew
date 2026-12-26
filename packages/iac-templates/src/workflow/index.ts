@@ -249,6 +249,7 @@ export {
   PORTAINER_DEPLOY_SECRETS,
   PORTAINER_DEPLOY_SECRETS_NEW,
   portainerHealthUrl,
+  portainerStagesWhen,
 } from "./portainer";
 export {
   deploysInStages,

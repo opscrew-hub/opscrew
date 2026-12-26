@@ -39,6 +39,7 @@ type Stack = {
 const ctx = testContext();
 const V1 = `ghcr.io/acme/shop@sha256:${"a".repeat(64)}`;
 const V2 = `ghcr.io/acme/shop@sha256:${"b".repeat(64)}`;
+const V3 = `ghcr.io/acme/shop@sha256:${"c".repeat(64)}`;
 
 function swarmPlan(
   o: Parameters<typeof portainerTestPlan>[0] = {},
@@ -76,6 +77,7 @@ const FAKES = [
   "    return 0",
   "  fi",
   '  if [[ "$url" != */.well-known/opscrew-version ]]; then return 0; fi',
+  '  if [[ -n "${UNREACHABLE:-}" ]]; then return 28; fi',
   "  git fetch -q origin +refs/heads/opscrew-deploy:refs/fake/deploy",
   // Behind a webhook the site is what the last call Portainer took deployed.
   "  local at=refs/fake/deploy",
@@ -83,6 +85,7 @@ const FAKES = [
   '  file="$(git show "$at:compose.yaml")"',
   "  app=\"$(sed -n '/^  app:$/,/^  [a-z]/p' <<< \"$file\" | grep -o 'sha256:[0-9a-f]\\{12\\}' | head -n 1)\"",
   '  version="${app#sha256:}"',
+  '  if [[ -n "${HEALTH:-}" ]] && ! grep -q "^# A deploy in stages" <<< "$file"; then printf "failed %s %s\\n" "$HEALTH" "$version"; return 0; fi',
   "  run=\"$(grep -v '^#' <<< \"$file\" | sed -n 's/^ *OPSCREW_RUN: //p' | head -n 1)\"",
   "  if grep -q '^ *OPSCREW_RELEASE: run$' <<< \"$file\"; then",
   '    printf \'%s\\n%s\\n\' "$version" "$run ${RELEASE:-released}"',
@@ -144,7 +147,7 @@ function pushBranch(content: string): void {
   const blob = git(["hash-object", "-w", join(work, "file.yaml")]);
   const tree = git(["mktree"], `100644 blob ${blob}\tcompose.yaml\n`);
   const commit = git(["commit-tree", tree, "-m", "provision"]);
-  git(["push", "-q", "origin", `${commit}:refs/heads/opscrew-deploy`]);
+  git(["push", "-q", "--force", "origin", `${commit}:refs/heads/opscrew-deploy`]);
 }
 
 const useTemplate = (content: string) =>
@@ -154,13 +157,14 @@ let runs = 0;
 
 /**
  * Runs the job as GitHub does: each step whose `if:` holds, with the outputs and outcomes of the
- * ones before; `failure()` once one failed. Answers what ran, and all output.
+ * ones before; `failure()` once one failed. Answers what ran, all output, and the app's image that
+ * ran before, which the clean-up job labels.
  */
 function deploy(
   plan: DeployPlan,
   image: string,
   env: Record<string, string> = {},
-): { failed: boolean; ran: string[]; output: string } {
+): { failed: boolean; ran: string[]; output: string; previousImage: string | undefined } {
   runs += 1;
   for (const name of ["webhook-count", "sleeps"]) rmSync(join(work, name), { force: true });
   const state: Record<string, { outputs: Record<string, string>; outcome: string }> = {};
@@ -226,7 +230,7 @@ function deploy(
     };
     failed ||= result.status !== 0;
   }
-  return { failed, ran, output };
+  return { failed, ran, output, previousImage: state.before?.outputs.previous_image };
 }
 
 const timeout = 120_000;
@@ -335,6 +339,7 @@ describe.skipIf(!bashWorks())("a Portainer Swarm's deploy in stages (bash + git)
       );
       expect(failed.output).toContain("`opscrew logs --service release` shows its output");
       expect(failed.ran).not.toContain("write");
+      expect(failed.previousImage).toBe(V1);
       const [before, release, rest] = history().slice(-3);
       expect(release?.stack.services.release?.environment?.OPSCREW_RELEASE).toBe("run");
       expect(rest?.text).toBe(before?.text);
@@ -344,7 +349,83 @@ describe.skipIf(!bashWorks())("a Portainer Swarm's deploy in stages (bash + git)
       // The fixed version deploys on top of that, with a run of its own.
       const fixed = deploy(releasing, V2);
       expect(fixed.failed, fixed.output).toBe(false);
+      // What ran is still the version before, though the branch rested in a stage of this one.
+      expect(fixed.previousImage).toBe(V1);
       expect(history().at(-1)?.stack.services.app?.image).toBe(V2);
+    },
+    timeout,
+  );
+
+  it(
+    "goes back without the release command that a cut run left on the branch",
+    () => {
+      expect(deploy(releasing, V1).failed).toBe(false);
+      expect(deploy(releasing, V2, { RELEASE: "running" }).failed).toBe(true);
+      // The runner is lost there: nothing puts the stack back to rest.
+      const cut = history().at(-2);
+      expect(cut?.stack.services.release).toMatchObject({
+        image: V2,
+        environment: { OPSCREW_RELEASE: "run" },
+      });
+      for (const [env, wrote] of [
+        [{ BEFORE: "failed db-init 1" }, false],
+        [{ HEALTH: "rollback_completed" }, true],
+      ] as const) {
+        pushBranch(`${cut?.text}\n`);
+        const next = deploy(releasing, V3, env);
+        expect(next.failed).toBe(true);
+        expect(next.ran.includes("write")).toBe(wrote);
+        expect(next.previousImage).toBe(V1);
+        const back = history().at(-1);
+        expect(back?.stack.services.app?.image).toBe(V1);
+        expect(back?.stack.services.release?.image).not.toBe(V2);
+        expect(back?.stack.services.release?.environment).toEqual({
+          OPSCREW_RELEASE: "skip",
+          OPSCREW_RUN: expect.any(String),
+        });
+        // Nothing else of the file changed.
+        expect({ ...back?.stack.services, release: undefined }).toEqual({
+          ...cut?.stack.services,
+          release: undefined,
+        });
+      }
+    },
+    timeout,
+  );
+
+  it(
+    "tells a site GitHub can't read from a stage that isn't deployed or isn't done",
+    () => {
+      const unread = deploy(releasing, V1, { UNREACHABLE: "yes" });
+      expect(unread.failed).toBe(true);
+      expect(unread.output).toContain("GitHub could not read https://");
+      expect(unread.output).not.toContain("were not done");
+      expect(unread.ran).not.toContain("release");
+      expect(deploy(releasing, V1).failed).toBe(false);
+      const refused = deploy(releasing, V2, { WEBHOOK_CODES: "409" });
+      expect(refused.output).toContain("Portainer did not deploy this step within 20 minutes");
+      const waiting = deploy(releasing, V2, { BEFORE: "waiting" });
+      expect(waiting.output).toContain(
+        "The data services and their one-time setups were not done after 20 minutes",
+      );
+    },
+    timeout,
+  );
+
+  it(
+    "says that it deploys in one step without a site to learn from",
+    () => {
+      const setups = swarmPlan({ web: { mode: "proxy", port: 8080 } });
+      useTemplate(template(setups));
+      const steps = deploy(setups, V1, { UNREACHABLE: "yes" });
+      expect(steps.output).not.toContain("::notice::GitHub cannot reach the site at");
+      const apart = deploy(setups, V2, { REACHABLE: "false" });
+      expect(apart.failed, apart.output).toBe(false);
+      expect(apart.output).toContain("::notice::GitHub cannot reach the site at");
+      expect(apart.output).toContain(
+        "the one-time setups (db-init) are done. It deploys in one step",
+      );
+      expect(apart.ran).not.toContain("ready");
     },
     timeout,
   );

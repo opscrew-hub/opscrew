@@ -287,7 +287,7 @@ describe.skipIf(!findExecutable("git"))("opscrew drift for the user's Portainer"
     await writeBranch(
       s.bare,
       "opscrew-deploy",
-      `${PORTAINER_STAGE_MARK} the release command (${APP_IMAGE}).\n${written}`,
+      `${PORTAINER_STAGE_MARK} the release command.\n${written}`,
     );
     report = await drift(s);
     expect(titles(report)).toEqual([

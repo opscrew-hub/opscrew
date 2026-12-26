@@ -28,7 +28,7 @@ import {
   portainerPlan,
   ScriptedApprovalHandler,
 } from "../testing";
-import { preparePortainerStacks, swarmConfigsInUseText } from "./portainer-flow";
+import { preparePortainerStacks, stagedDeployWords, swarmConfigsInUseText } from "./portainer-flow";
 
 const TOKEN = fakeSecret("generic-password", "portainer-token");
 const STRIPE = fakeSecret("stripe-live-key");
@@ -203,6 +203,43 @@ describe("from design to provision on a Swarm Portainer (FR-7509)", () => {
     const env = fake.stacks.find((item) => item.Name === `opscrew-${plan.app.name}`)?.Env ?? [];
     const owner = env.find(({ name }) => name.endsWith("_OWNER_PASSWORD"));
     expect(owner?.value).toBeTruthy();
+  });
+});
+
+describe("what the approval says of a deploy in stages (#619)", () => {
+  const plan = (options: Parameters<typeof swarmPlan>[0], releaseCommand?: string) => {
+    const base = swarmPlan(options);
+    return {
+      ...base,
+      app: { ...base.app, ...(releaseCommand === undefined ? {} : { releaseCommand }) },
+      services: base.services.map((service) =>
+        service.kind === "postgres" ? { ...service, options: { logins: "separate" } } : service,
+      ),
+    } as DeployPlan;
+  };
+  const proxy = { mode: "proxy", port: 8080 } as const;
+
+  it("promises the stages only where GitHub can follow them", () => {
+    const tunnel = stagedDeployWords(plan({})).join("\n");
+    expect(tunnel).toContain("Before each new version starts, the deploy workflow has these done");
+    expect(tunnel).not.toContain("one step");
+    expect(tunnel).not.toContain("needs GitHub to reach");
+
+    const behindProxy = stagedDeployWords(plan({ web: proxy })).join("\n");
+    expect(behindProxy).toContain("Before each new version starts");
+    expect(behindProxy).toContain("This needs GitHub to reach the site at shop.example.com.");
+    expect(behindProxy).toContain("When it can't, that new version goes in one step");
+
+    const releasing = stagedDeployWords(plan({ web: proxy }, "npm run migrate")).join("\n");
+    expect(releasing).toContain("When it can't, the workflow stops before it changes anything.");
+    expect(releasing).not.toContain("one step");
+
+    const noDomain = stagedDeployWords(plan({ web: proxy, domain: null })).join("\n");
+    expect(noDomain).toContain("The app has no domain");
+    expect(noDomain).toContain("(db-init)");
+    expect(noDomain).toContain("goes in one step");
+    expect(noDomain).toContain("also starts when one fails");
+    expect(noDomain).not.toContain("the new one isn't started");
   });
 });
 
