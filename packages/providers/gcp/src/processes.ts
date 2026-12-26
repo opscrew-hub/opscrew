@@ -345,8 +345,8 @@ def misfits(part, now):
 
 
 def held(part, now):
-    """Whether OpsCrew stopped this worker, as a move does until the app's data is there."""
-    return part["kind"] == "worker" and now.get("labels", {}).get("${STOPPED_LABEL}") == "true"
+    """Whether OpsCrew stopped this worker, as a move does until the switch, and nobody started it since."""
+    return part["kind"] == "worker" and now.get("labels", {}).get("${STOPPED_LABEL}") == "true" and not now.get("scaling", {}).get("manualInstanceCount")
 
 
 def image_of(now):
@@ -396,7 +396,11 @@ def give(part, now, template, copies=0):
 def stop(part, now):
     """Ends a worker that may never run twice, and waits until it is gone."""
     if now.get("scaling", {}).get("manualInstanceCount"):
-        ask(part["path"], {"scaling": {"scalingMode": "MANUAL", "manualInstanceCount": 0}}, "scaling")
+        change = {"scaling": {"scalingMode": "MANUAL", "manualInstanceCount": 0}}
+        # Somebody started it by hand. With the label a run that is cut here would leave it stopped for good.
+        if "${STOPPED_LABEL}" in now.get("labels", {}):
+            change["labels"] = {name: value for name, value in now["labels"].items() if name != "${STOPPED_LABEL}"}
+        ask(part["path"], change, ",".join(change))
         if settled(part) is None:
             raise Refused(part["why"])
     # Google Cloud ends a copy 10 seconds after it asks it to stop, and doesn't say when it is gone.
