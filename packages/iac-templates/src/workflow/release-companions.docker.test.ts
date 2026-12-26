@@ -94,6 +94,7 @@ function planFor({ shmSizeMb = 128, fails = false, helper }: Shape = {}): Deploy
         chosen: "user",
         reason: "Test builder",
         probe: "none",
+        runtime: { language: "node", version: "22" },
         workdir: "/work",
       },
       releaseCommand: fails ? `${MIGRATE} && exit 3` : MIGRATE,
