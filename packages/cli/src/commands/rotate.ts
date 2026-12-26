@@ -708,6 +708,8 @@ async function rotate(
     const names = inventory.filter((c) => rotates(c) && together(c)).map((c) => c.name);
     others = inventory
       .filter((c) => rotates(c) && !together(c) && c.kind !== "app-secret")
+      // Outside GitHub every other one is refused.
+      .filter((c) => plan.cicd.provider === "github-actions" || c.name === "controller-token")
       .map((c) => `\`opscrew rotate ${c.name}${flag}\``);
     if (names.length === 0) {
       ctx.stdout(`${plan.app.name} has no services or app secrets to rotate in ${name}.\n`);

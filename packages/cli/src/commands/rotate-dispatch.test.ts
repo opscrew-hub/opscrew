@@ -241,7 +241,7 @@ describe.skipIf(GIT === undefined)("opscrew rotate's dispatch", () => {
   });
 
   it("a native game's RCON password rotates on GitLab too, and nothing else does (#637)", async () => {
-    const base = testPlan({ deployed: true, userSecret: false });
+    const base = testPlan({ deployed: true, userSecret: false, postgres: false });
     const plan = DeployPlanSchema.parse({
       ...base,
       app: { ...base.app, env: [{ name: "RCON_PASSWORD", secret: true, source: "generated" }] },
@@ -279,6 +279,12 @@ describe.skipIf(GIT === undefined)("opscrew rotate's dispatch", () => {
     expect(fresh).not.toBe(password);
     expect(ctx.output + ctx.errors).not.toContain(fresh);
     expect(ctx.output).toContain("commit opscrew/credentials.yaml");
+
+    // `--all` names no command that is refused here.
+    const all = context(p, { services }).ctx;
+    expect(await run(all, "rotate", "--all"), all.errors).toBe(0);
+    expect(host.calls).toHaveLength(2);
+    expect(all.output).not.toMatch(/opscrew rotate (?!controller-token)/);
 
     const refused = context(p, { services }).ctx;
     expect(await run(refused, "rotate", "deploy-key")).not.toBe(0);
