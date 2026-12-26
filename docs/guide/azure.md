@@ -464,7 +464,9 @@ out, allow your address under Networking in the Azure portal.
 **`provision` deletes the storage account only when you type its name.** That happens for a design without
 storage, and for an app from OpsCrew 0.2.17, whose storage account gets a name of the app's own: Azure can't
 rename one, so an empty one takes its place. The approval names the account and how many files are in it by
-Azure's own count, says that they are gone afterwards, and asks for its name. In a script that is
+Azure's own count, says that they are gone afterwards, and asks for its name. For an app from 0.2.17 every
+later `provision` plans the same, so to keep the files, copy them out first (allow your address under
+Networking in the Azure portal), then approve. In a script that is
 `--approve <hash> --confirm <storage account's name>`. Without it nothing changes. While a restore of the
 app's files that you began on this computer hasn't ended, `provision` stops instead. When
 `opscrew/plan.yaml` only lost the storage, `opscrew design` puts it back.

@@ -282,7 +282,7 @@ export async function requireBucketKept(
   const kept = again
     ? "A cloud makes such storage anew when a setting changes that it can't change in place, such as the region. To keep it, put `target.region`, or what else changed under `target`, in opscrew/plan.yaml back as it is in an earlier commit."
     : renames
-      ? "To keep it, don't approve this plan: the app that runs now goes on with it."
+      ? "To keep them, copy the files out first (allow your address under Networking in the Azure portal), then approve: every later provision plans the same. Until you approve, the app that runs now goes on with this account."
       : `To keep it, run \`opscrew design\`, which puts the ${word} back in the plan, or put \`target.components.storage\` back in opscrew/plan.yaml from an earlier commit.`;
   if (
     again ||
@@ -315,7 +315,7 @@ export async function requireBucketKept(
   deps.reporter.warn(`${what} ${kept}`);
   return {
     name,
-    text: ` ${what} Type "${name}" to confirm.`,
+    text: ` ${what}${renames ? ` ${kept}` : ""} Type "${name}" to confirm.`,
     empty: async (hash) => {
       // The engine would refuse the plan too, but only once the files are gone.
       if (!sameState(state, await stateVersion(path.join(deps.paths.root, plan.infra.dir)))) {
