@@ -359,6 +359,9 @@ because of the files. When the cloud stops answering during it, run the same com
 with the rest. It also works later, for a bucket that an earlier destroy kept. OpsCrew can't bring the
 files back afterwards; Google's soft delete, above, keeps them for a week.
 
+While another run, on any computer, replaces the key of the app's bucket (`opscrew rotate storage`, or a
+first `opscrew provision`), a destroy stops before anything is deleted and says until when to wait.
+
 **Reconnecting.** When you deploy the app again, `opscrew provision` finds a bucket that a destroy kept,
 says what is in it, and connects the app to it again with every file. It only takes one in your own
 Google Cloud project with the marks OpsCrew gives this app's bucket (the labels `managed-by`, `app` and
