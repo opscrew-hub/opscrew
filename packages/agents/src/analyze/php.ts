@@ -45,7 +45,8 @@ function uploadsOf(site: NonNullable<PhpRuntimeSignals["wordpress"]>): string | 
 /**
  * `facts` for a WordPress site detection reports (`signals.wordpress`), which it may not name as a
  * framework (a classic site with its files committed, with or without a composer.json): the
- * `wordpress` framework, app kind `fullstack`, port 8080 unless detection found one, the folder its
+ * `wordpress` framework, app kind `fullstack`, port 8080 unless detection found one or the site has
+ * its own Dockerfile, which says the port it serves on or nothing does (#629), the folder its
  * layout serves as the web root, its uploads folder as the folder the app keeps (unless detection
  * found one), and a MySQL database unless detection found MySQL or MariaDB: WordPress runs on
  * nothing else, so a PostgreSQL detection found is replaced. `facts` itself for any other app.
@@ -58,13 +59,14 @@ export function withWordPressFacts(
   if (site === undefined) return facts;
   const uploads = facts.files === undefined ? uploadsOf(site) : undefined;
   const mysql = facts.services.some((s) => s.kind === "mysql" || s.kind === "mariadb");
+  const port = facts.port ?? (facts.docker.dockerfile === undefined ? PHP_PORT : undefined);
   return {
     ...facts,
     frameworks: facts.frameworks.some((f) => f.name === "wordpress")
       ? facts.frameworks
       : [...facts.frameworks, { name: "wordpress", path: facts.appDir }],
     appKind: "fullstack",
-    port: facts.port ?? PHP_PORT,
+    ...(port === undefined ? {} : { port }),
     webRoot: WORDPRESS_WEB_ROOTS[site.layout],
     ...(uploads === undefined ? {} : { files: { dir: uploads } }),
     services: mysql

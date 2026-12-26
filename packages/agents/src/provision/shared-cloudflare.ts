@@ -40,7 +40,7 @@ import {
   describeAdapterPlan,
   PlanRefusedError,
 } from "../shared";
-import { isWordPressSite } from "../shared/wordpress-site";
+import { siteForProbeRule } from "../shared/wordpress-site";
 import { type CloudflareSetup, cloudflareTokenMissing, portainerCloudflare } from "./credentials";
 import { approveLaterHint } from "./plan-apply";
 import type { ProvisionResult, ProvisionServices } from "./types";
@@ -70,6 +70,10 @@ export const RULES: Record<SharedRuleRef, { name: string; kind: string }> = {
   },
   "opscrew-block-probes-wordpress-xmlrpc": {
     name: "Block probes for secrets and admin panels on a WordPress site with xmlrpc.php left open (/.env, /.git and /phpmyadmin stay blocked; /wp-admin, /wp-login.php and /xmlrpc.php stay open, for Jetpack and the WordPress mobile apps)",
+    kind: "WAF custom rules",
+  },
+  "opscrew-block-probes-root": {
+    name: "Block probes for secrets and admin panels at the start of the path only (/.env, /.git, /wp-admin, /wp-login.php, /xmlrpc.php and /phpmyadmin; the app's own paths below the root stay open)",
     kind: "WAF custom rules",
   },
   "opscrew-strict-tls": {
@@ -152,11 +156,13 @@ export function previewZoneNames(plan: DeployPlan): string[] {
  * Trust organization whenever the plan has Cloudflare Access (a tunnel's SSH, Portainer or Beszel
  * hostname, Portainer's webhook), and the one-time PIN login with Portainer or Beszel on a
  * subdomain. A site on Cloudflare's hosting has rules of its own ({@link siteRulesDesired}).
- * A WordPress site (`wordpress`, {@link isWordPressSite}) is blocked by the WordPress sites' rule
+ * A WordPress site (`wordpress`, `isWordPressSite`) is blocked by the WordPress sites' rule
  * instead of the common one (T8313): that rule leaves `/wp-admin` and `/wp-login.php` open, so its
  * owner can sign in, and a site the common rule already lists leaves it in the same plan. With
  * `security.wordpressXmlrpc`, a WordPress site is in a third rule instead, which leaves
- * `/xmlrpc.php` open as well (T8315); the setting does nothing for any other app.
+ * `/xmlrpc.php` open as well (T8315); the setting does nothing for any other app. With
+ * `security.probeRule: root` any other app is in a rule that blocks the probes only at the start of
+ * the path (#629); a WordPress site doesn't take it ({@link siteForProbeRule}).
  */
 export function sharedDesired(plan: DeployPlan, zone: string, wordpress = false): SharedDesired {
   if (plan.target.provider === "cloudflare-workers") return siteRulesDesired(plan, zone);
@@ -175,11 +181,13 @@ export function sharedDesired(plan: DeployPlan, zone: string, wordpress = false)
   const appAccess = plan.security.cloudflareAccess !== undefined;
   const access = usesTunnel(plan) || portainer?.webhook === true || appAccess;
   const xmlrpc = wordpress && plan.security.wordpressXmlrpc === true;
+  const root = !wordpress && plan.security.probeRule === "root";
   return {
     hostnames: {
-      "opscrew-block-probes": block && !wordpress ? hosts : [],
+      "opscrew-block-probes": block && !wordpress && !root ? hosts : [],
       ...(wordpress ? { "opscrew-block-probes-wordpress": block && !xmlrpc ? hosts : [] } : {}),
       ...(xmlrpc ? { "opscrew-block-probes-wordpress-xmlrpc": block ? hosts : [] } : {}),
+      ...(root ? { "opscrew-block-probes-root": block ? hosts : [] } : {}),
       "opscrew-strict-tls": tls ? hosts : [],
     },
     ...(access
@@ -404,6 +412,10 @@ export function describeCloudflarePlan(
     (desired.hostnames["opscrew-block-probes-wordpress-xmlrpc"] ?? []).length > 0
       ? " This site leaves /xmlrpc.php open too (security.wordpressXmlrpc), through a third probe rule for such sites, which uses one more."
       : "";
+  const root =
+    (desired.hostnames["opscrew-block-probes-root"] ?? []).length > 0
+      ? " This app's probe rule checks only the start of the path (security.probeRule: root), through a probe rule of its own kind, so the zone uses one more WAF custom rule (Cloudflare's Free plan allows 5 in a zone)."
+      : "";
   return describeAdapterPlan({
     heading: `Cloudflare plan for ${zone}`,
     items,
@@ -411,7 +423,7 @@ export function describeCloudflarePlan(
     note: [
       ...advice,
       ...notes,
-      `OpsCrew keeps one rule of its own per kind of rule in the zone, listing the hostnames of every OpsCrew app there, and changes only this app's hostnames in it. Its WordPress sites have a second probe rule, which leaves their sign-in open, so a zone with one uses one more WAF custom rule.${xmlrpc} Rules OpsCrew did not create stay exactly as they are, in the same order.`,
+      `OpsCrew keeps one rule of its own per kind of rule in the zone, listing the hostnames of every OpsCrew app there, and changes only this app's hostnames in it. Its WordPress sites have a second probe rule, which leaves their sign-in open, so a zone with one uses one more WAF custom rule.${xmlrpc}${root} Rules OpsCrew did not create stay exactly as they are, in the same order.`,
     ].join("\n"),
     hashLabel: "Cloudflare plan hash",
     hash: plan.hash,
@@ -572,7 +584,7 @@ export async function planSharedCloudflare(
         });
   let main: ZonePlan | undefined;
   if (cloudflare !== undefined) {
-    const wordpress = await isWordPressSite(deps.paths);
+    const wordpress = await siteForProbeRule(deps.paths, input.plan);
     const desired = {
       ...sharedDesired(input.plan, cloudflare.zoneName, wordpress),
       ...input.tls,

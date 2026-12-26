@@ -4,8 +4,8 @@
  * site's owner signs in and runs it. The plan carries no framework, so the phases that plan or
  * render the rule read it here, from the analysis.
  */
-import type { ProjectPaths } from "@opscrew/core";
-import { readArtifactFields } from "@opscrew/plan-schema";
+import { OpsCrewError, type ProjectPaths } from "@opscrew/core";
+import { type DeployPlan, readArtifactFields } from "@opscrew/plan-schema";
 import { z } from "zod";
 
 /**
@@ -31,4 +31,33 @@ export async function isWordPressSite(paths: Pick<ProjectPaths, "files">): Promi
     FrameworkNamesSchema,
   );
   return analysis?.facts.frameworks.some((framework) => framework.name === "wordpress") === true;
+}
+
+/**
+ * Refuses `security.probeRule: root` for a WordPress site (#629): its own probe rule leaves its
+ * sign-in open, and blocks `/xmlrpc.php` below the root too, where Bedrock serves WordPress.
+ * @throws OpsCrewError `INVALID_INPUT`, before anything changes.
+ */
+export function refuseRootProbes(plan: Pick<DeployPlan, "security">, wordpress: boolean): void {
+  if (!wordpress || plan.security.probeRule !== "root") return;
+  throw new OpsCrewError(
+    "INVALID_INPUT",
+    "security.probeRule: root can't go with a WordPress site: the edge's probe rule has a form of its own for WordPress, which leaves its sign-in open and also guards the folder WordPress is in. Nothing was changed.",
+    {
+      hint: "Remove security.probeRule from opscrew/plan.yaml, and from opscrew/declared.yaml if it is there too, then run `opscrew design` again.",
+    },
+  );
+}
+
+/**
+ * {@link isWordPressSite} for the probe rule `plan` asks for, which a WordPress site may not take
+ * ({@link refuseRootProbes}).
+ */
+export async function siteForProbeRule(
+  paths: Pick<ProjectPaths, "files">,
+  plan: Pick<DeployPlan, "security">,
+): Promise<boolean> {
+  const wordpress = await isWordPressSite(paths);
+  refuseRootProbes(plan, wordpress);
+  return wordpress;
 }
