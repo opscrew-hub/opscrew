@@ -29,6 +29,8 @@ interface Place {
   readonly mostMemoryMb: number;
   /** How long a worker has to stop there, where the cloud doesn't let the app choose. */
   readonly stopSeconds?: number;
+  /** Its regions without the cloud's scheduler, which starts the jobs. */
+  readonly noSchedules?: readonly string[];
   /** The settings of the design's compute with which the plugin prices them. */
   readonly config: (load: {
     /** Each copy's memory. */
@@ -71,6 +73,12 @@ export const CLOUD_RUN: Place = {
   cloud: "Google Cloud",
   mostMemoryMb: 32_768,
   stopSeconds: 10,
+  // Cloud Run's regions that aren't among Cloud Scheduler's (docs.cloud.google.com/scheduler/docs/locations).
+  noSchedules: [
+    ...["africa-south1", "australia-southeast2", "europe-north1", "europe-north2"],
+    ...["europe-southwest1", "europe-west10", "northamerica-south1", "southamerica-west1"],
+    "us-east5",
+  ],
   config: ({ copies, jobs }) => ({
     ...copiesConfig(copies),
     ...jobsConfig(jobs, () => ({
@@ -118,6 +126,7 @@ export function processLoad(
   processes: Pick<CloudProcesses, "runs">,
   appMemoryMb: number,
   place: Place,
+  region?: string,
 ): ProcessLoad {
   const workers = processes.runs.workers.filter(({ enabled }) => enabled);
   const jobs = processes.runs.cron
@@ -129,6 +138,16 @@ export function processLoad(
     }));
   const names = [...workers, ...jobs].map(({ name }) => name);
   try {
+    if (jobs.length > 0 && region !== undefined && place.noSchedules?.includes(region)) {
+      const them = listText(jobs.map(({ name }) => name));
+      throw new OpsCrewError(
+        "INVALID_INPUT",
+        `${place.cloud} can't start ${them} on ${place.name} in ${region}: it has no scheduler in that region.`,
+        {
+          hint: `Choose another region with \`opscrew interview\`, or run the app on a server there, which starts its jobs itself: \`opscrew design --set compute=${serverOf(place.compute)}\`.`,
+        },
+      );
+    }
     for (const job of jobs) cloudJobSchedule(job, place.compute);
     const large = [...workers, ...jobs].find(({ memoryMb }) => memoryMb > place.mostMemoryMb);
     if (large !== undefined) {

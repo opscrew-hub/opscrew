@@ -7,7 +7,13 @@ import { spawnSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type DeclaredApp, DeclaredAppSchema, type DeployPlan } from "@opscrew/plan-schema";
+import {
+  type DeclaredApp,
+  DeclaredAppSchema,
+  type DeployPlan,
+  readArtifact,
+  writeArtifact,
+} from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import type { ScriptedApprovalHandler } from "../testing";
@@ -111,6 +117,28 @@ describe("the design of an app with workers and jobs on Cloud Run", () => {
       declared: DECLARED,
     });
     expect(plan.target).toMatchObject({ compute: "cloud-run" });
+  });
+
+  it("refuses jobs in a region where Google has no scheduler, and takes a server there", async () => {
+    const { deps } = await managedCloudProject("gcp", { deployed: false });
+    const saved = await readArtifact("requirements", deps.paths.files.requirements);
+    const north = { ...saved, region: "eu-north" as const };
+    await writeArtifact("requirements", deps.paths.files.requirements, north);
+    await expect(design(deps, { declared: DECLARED })).rejects.toMatchObject({
+      message: expect.stringMatching(/can't start report and tick on Cloud Run in europe-north1/),
+      hint: expect.stringMatching(/another region .*--set compute=compute-engine/),
+    });
+    const server = { declared: DECLARED, setFlags: ["compute=compute-engine"] };
+    expect((await design(deps, server)).plan.target).toMatchObject({ compute: "compute-engine" });
+    await rm(deps.paths.files.plan);
+    const lean = (await design(deps, { preset: "lean", declared: DECLARED })).plan;
+    expect(lean.target).toMatchObject({ compute: "compute-engine", region: "europe-north1" });
+    await rm(deps.paths.files.plan);
+    // A worker needs no scheduler.
+    const workers = app({ workers: [{ name: "mailer", command: "node m.js" }] });
+    expect((await design(deps, { declared: workers })).plan.target).toMatchObject({
+      compute: "cloud-run",
+    });
   });
 
   it("refuses a schedule that no crontab has, and a worker that is too large", async () => {

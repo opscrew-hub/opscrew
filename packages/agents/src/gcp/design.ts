@@ -173,7 +173,8 @@ export async function runGcpDesign(
     cloud: "gcp",
     php: setsPhp({ ...rawDeclared?.app?.build, ...phpSetFlags(options.setFlags).settings }),
   });
-  const load = processLoad(processes, previous?.app.memoryMb ?? 512, CLOUD_RUN);
+  const loadIn = (region: string) =>
+    processLoad(processes, previous?.app.memoryMb ?? 512, CLOUD_RUN, region);
   const pricing = {
     applyOverrides: plugin.applyOverrides,
     parse: (target: unknown) => GcpTargetSchema.parse(target),
@@ -186,7 +187,11 @@ export async function runGcpDesign(
       processes,
       previous,
     });
-    return cheaperOf(pricing, { designed, server: GcpTargetSchema.parse(server.target), load });
+    return cheaperOf(pricing, {
+      designed,
+      server: GcpTargetSchema.parse(server.target),
+      load: loadIn(designed.region),
+    });
   };
   const recommendedPreset = defaultPresetFor(requirements);
   const designedByPreset = new Map<
@@ -206,7 +211,7 @@ export async function runGcpDesign(
     const validatedTarget =
       processes.any && preset === "lean"
         ? cheaper(designed)
-        : withProcessPrice(pricing, designed, load);
+        : withProcessPrice(pricing, designed, loadIn(designed.region));
     designedByPreset.set(preset, {
       target: validatedTarget,
       estimatedMonthlyUsd: raw.estimatedMonthlyUsd,
@@ -316,7 +321,9 @@ export async function runGcpDesign(
     choices: choices.choices,
     deployed,
   });
-  finalTarget = withProcessPrice(pricing, GcpTargetSchema.parse(server.target), load);
+  finalTarget = GcpTargetSchema.parse(server.target);
+  const load = loadIn(finalTarget.region);
+  finalTarget = withProcessPrice(pricing, finalTarget, load);
   if (finalTarget.compute === "cloud-run") {
     if (load.refused !== undefined) throw load.refused;
     lines.push(...load.lines);
