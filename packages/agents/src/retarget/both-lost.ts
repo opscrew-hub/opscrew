@@ -25,7 +25,7 @@ import { sideWords } from "./sides";
 import { ABORT_COMMAND, providerWords, RUN_COMMAND } from "./texts";
 
 /** The look for a lost server speaks of the old one; here it is the new one that is looked for. */
-const asNew = (text: string): string => text.replace(/\bold server\b/g, "new server");
+export const asNew = (text: string): string => text.replace(/\bold server\b/g, "new server");
 
 /** Asks the new side whether it still exists, in full, as the old one is asked. Reads only. */
 export async function askNewSide(session: MoveSession, confirmedOff: boolean): Promise<LostAnswer> {

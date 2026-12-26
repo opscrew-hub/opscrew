@@ -125,6 +125,30 @@ describe("the upload of a dump into the data task's bucket (feature 104)", () =>
     await connector.deleteDump?.({ region: "eu-central-1", task: TASK, file: "move-1.dump" });
   });
 
+  it("gives an address that reads the one file, and asks S3 nothing", async () => {
+    const { calls, hidden, connector } = s3(() => head(1));
+    const read = await connector.openDump?.({
+      region: "eu-central-1",
+      task: TASK,
+      file: "move-1.dump",
+    });
+    const url = new URL(read?.url ?? "");
+    expect(url.pathname).toBe("/opscrew-data-1/dumps/move-1.dump");
+    expect(url.searchParams.get("X-Amz-Expires")).toBe("21600");
+    expect(read?.headers).toEqual({});
+    // Whoever has the address can read the app's data.
+    expect(hidden).toContain(read?.url);
+    expect(calls).toEqual([]);
+    // It is no address that writes the file.
+    const upload = await connector.startDumpUpload?.({
+      region: "eu-central-1",
+      task: TASK,
+      file: "move-1.dump",
+      bytes: 5,
+    });
+    expect(upload?.parts[0]?.url).not.toBe(read?.url);
+  });
+
   it("takes no other name than a plain one, and no infrastructure without the task", async () => {
     const { calls, start } = s3(() => head(1));
     for (const file of ["", "../x", ".hidden", "a b"]) {

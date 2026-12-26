@@ -380,6 +380,21 @@ describe.skipIf(!findExecutable("git"))("the way back of a move to a cloud (feat
     backAtOld(h, "");
   });
 
+  it.each([
+    ["--finish", finish, "finished"],
+    ["--abort", abort, "aborted"],
+  ] as const)("does the last steps of %s after a cut that ended the move", async (_, act, step) => {
+    const h = await switched();
+    crashOn(h, `retarget ${step}`);
+    await expect(act(h)).rejects.toThrow("interrupted");
+    expect((await planOf(h)).retarget).toBeUndefined();
+    const result = await act(h);
+    expect(result).toMatchObject({ step, done: true });
+    expect(result.next.join("\n")).toContain("so the repository describes the deployment");
+    // Once: then no move is there any more.
+    expect((await caught(act(h))).message).toContain("No move is in progress");
+  });
+
   it("starts anew where an ended move left files, and never over one under way", async () => {
     const h = await cloudHarness();
     const moving = join(h.paths.stateDir, "moving");
@@ -850,8 +865,12 @@ describe.skipIf(!findExecutable("git"))("a way back that can't be walked (featur
       started = true;
       return sleep?.(ms);
     };
+    h.stops.length = 0;
     expect((await abort(h)).done).toBe(false);
     expect([started, h.runs.web]).toEqual([true, 0]);
+    // The first stop of a run asks what runs there; the ones after it know of that one.
+    expect(h.stops[0]).toBe(false);
+    expect(h.stops.slice(1)).toContain(true);
     expect(everythingPrinted(h)).toContain("was started again since OpsCrew stopped it");
   });
 

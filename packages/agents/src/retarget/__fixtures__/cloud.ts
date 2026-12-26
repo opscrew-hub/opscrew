@@ -9,7 +9,7 @@ import { basename, join } from "node:path";
 import { CloudflareClient, OPSCREW_MANAGED_COMMENT } from "@opscrew/connector-cloudflare";
 import { fakeCloudflareAccounts } from "@opscrew/connector-cloudflare/testing";
 import type { FakeContainer, FakeRun } from "@opscrew/connector-docker/testing";
-import type { IacEngine, ManagedCloudDataTaskRun, ResourceChange } from "@opscrew/contracts";
+import type { IacEngine, ManagedCloudConnector, ManagedCloudDataTaskRun, ResourceChange } from "@opscrew/contracts";
 import { registerBundledManagedProvider } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { DATA_TASK_MARK, IMAGES } from "@opscrew/iac-templates";
@@ -111,6 +111,8 @@ export interface CloudHarnessOptions extends MoveHarnessOptions {
   kind?: "postgres" | "mysql";
   /** The app's workers: ones the analysis found and one named only in the plan. */
   workers?: { found?: string; own?: string };
+  /** The app's bucket there, for a move away from the cloud. */
+  fileStore?: ManagedCloudConnector["fileStore"];
   /** The app's scheduled commands, by name. */
   jobs?: readonly string[];
 }
@@ -241,6 +243,8 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
   const data: CloudData = { app: "empty", run: undefined, at: "none" };
   /** Whether the app's release runs at the cloud, and what its database had at each deploy. */
   const app = { deployed: false, saw: [] as string[] };
+  /** What each stop there was told of the one before it in the same run. */
+  const stops: boolean[] = [];
   /** The copies that run there: the web process's, and each worker's; and the jobs whose times count. */
   const runs = {
     web: 0,
@@ -279,6 +283,11 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
    * jobs ran beside the other side's.
    */
   const clashes: string[] = [];
+  /** Whether it does now; a move away from the cloud says it of its own server. */
+  const both = {
+    work: () =>
+      h.hosts.host(SERVER_IPV4).app && (works() || besideWorks()) && data.app !== "empty",
+  };
   const die = (): never => {
     kill.dead = true;
     throw new Error("killed");
@@ -292,7 +301,7 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
     const mine = nth === kill.at || (kill.on !== undefined && name.startsWith(kill.on));
     if (mine && !kill.after) die();
     const result = await run();
-    if (h.hosts.host(SERVER_IPV4).app && (works() || besideWorks()) && data.app !== "empty") clashes.push(name);
+    if (both.work()) clashes.push(name);
     if (oldBeside.run && cloudBeside()) clashes.push(`${name}: the workers and jobs of both run`);
     if (mine) die();
     return result;
@@ -306,6 +315,14 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
     job?: (job: string, run: string) => string | undefined;
     send?: boolean;
     stop?: boolean;
+    /** Nobody can look at the app there. */
+    status?: boolean;
+    /** The app there starts and the answer is lost, or it never starts. */
+    start?: "lost" | "never";
+    /** The server's calls that get no answer, by the start of their Docker command. */
+    server?: string;
+    /** No write at Cloudflare gets through. */
+    dns?: boolean;
     deleteDump?: boolean;
   } = {};
   let sending = "";
@@ -322,7 +339,7 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
     switch (job) {
       case "look":
         return says(
-          `done job=look run=${data.run ?? "-"} at=${data.at === "none" ? "-" : data.at} app=in back=${data.at === "loaded" ? "yes" : "no"} free=yes bytes=8000000 others=8000000`,
+          `done job=look run=${data.run ?? "-"} at=${data.at === "none" ? "-" : data.at} app=in back=${data.at === "loaded" ? "yes" : "no"} free=yes bytes=8000000 others=8000000${kind === "postgres" ? " extensions=-" : ""}`,
         );
       case "load": {
         const dump = bucket.get(variables.DATA_FILE ?? "");
@@ -334,6 +351,14 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
         });
         return says("done tables=3 rows=40");
       }
+      case "dump": {
+        const dump = Buffer.from(data.app);
+        bucket.set(variables.DATA_FILE ?? "", data.app);
+        return says(
+          `file bytes=${dump.length} sha256=${createHash("sha256").update(dump).digest("hex")}`,
+          `done job=dump tables=3 rows=40 bytes=${dump.length}`,
+        );
+      }
       case "undo":
         Object.assign(data, { app: "empty", run: undefined, at: "none" });
         return says("done back=yes");
@@ -344,6 +369,7 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
         return says("failed reason=unknown app=in");
     }
   };
+  const { readStatus } = fakeCloud(id);
   /** What the cloud's secret store has, by the app's own names for it. */
   const store = new Map<string, string>();
   const cloud = fakeCloud(id, {
@@ -355,8 +381,26 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
       return { written: secrets.map(({ name }) => name) };
     },
     storedSecrets: async ({ names }) => names.filter((name) => store.has(name)),
+    readStatus: async (input) => {
+      if (fail.status === true) throw new Error("the sign-in ended");
+      return readStatus(input);
+    },
     runDataTask,
     listDatabaseCopies: async () => [],
+    readDatabase: async () => ({
+      size: "small",
+      storageGb: 20,
+      keepsDays: 7,
+      version: kind === "mysql" ? "8.4" : "17.5",
+    }),
+    openDump: async ({ file }) => ({
+      url: `https://bucket.example/${file}`,
+      headers: {},
+      ...(id === "azure"
+        ? { sealed: { name: file, key: Buffer.alloc(32, "k").toString("base64") } }
+        : {}),
+    }),
+    ...(options.fileStore === undefined ? {} : { fileStore: options.fileStore }),
     startDumpUpload: async ({ file, bytes }) => {
       sending = file;
       const url = `https://bucket.example/${file}?X-Signature=0123`;
@@ -381,7 +425,8 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
       if (fail.deleteDump === true) throw new Error("the bucket is closed");
       bucket.delete(file);
     },
-    stopApp: async ({ keepWeb, note }) => {
+    stopApp: async ({ again, keepWeb, note }) => {
+      stops.push(again === true);
       if (fail.stop === true) throw new Error("the cloud doesn't answer");
       const counts = Object.entries(runs.workers).filter(
         ([name, count]) => count > 0 || (id === "gcp" && !held.has(name)),
@@ -414,19 +459,22 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
       for (const name of Object.keys(runs.jobs)) runs.jobs[name] = 0;
     },
     startApp: async ({ stopped }) => {
+      if (fail.start === "never") throw new Error("the cloud has no room for it");
       if (stopped.web !== undefined) runs.web = Number(stopped.web.count);
       for (const [name, part] of Object.entries(stopped.workers ?? {})) {
         runs.workers[name] = Number(part.count ?? part.copies);
         held.delete(name);
       }
       for (const name of Object.keys(stopped.jobs ?? {})) runs.jobs[name] = 1;
+      if (fail.start === "lost") throw new Error("the cloud's answer was lost");
     },
   });
   const changes = ["stopApp", "startApp", "deleteDump", "writeSecrets", "setDatabasePassword"];
   const wired = Object.fromEntries(
     Object.entries(cloud).map(([name, call]) => [
       name,
-      typeof call !== "function"
+      // `fileStore` answers at once: it only makes the store.
+      typeof call !== "function" || name === "fileStore"
         ? call
         : async (input: never) => {
             alive();
@@ -445,6 +493,9 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
     alive();
     const what = /docker compose (stop|up -d)\b.*$/.exec(command)?.[0];
     if (what === undefined) return onHost(ip, command);
+    if (fail.server !== undefined && what.startsWith(fail.server)) {
+      throw new Error("the server doesn't answer");
+    }
     return effect(what, async () => {
       const result = await onHost(ip, command);
       const beside = [...Object.values(workers), ...(scheduled.length > 0 ? ["cron"] : [])];
@@ -482,6 +533,7 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
   const outputs = {
     ...(holdsData ? DATA_TASK_OUTPUTS : {}),
     ...there.outputs,
+    ...(options.fileStore === undefined ? {} : { files: { bucket: "shop-files" } }),
     ...(dns === "none" ? {} : { [there.proves]: [{ domain: DOMAIN, ...there.proof }] }),
   };
   const made = fakeCloudEngine(outputs);
@@ -566,7 +618,7 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
   });
   const ending = { on: false };
   const moving = (dir: unknown) => typeof dir === "string" && dir.includes("-moving");
-  const both = new Proxy(h.engine as unknown as IacEngine, {
+  const sides = new Proxy(h.engine as unknown as IacEngine, {
     get: (server, name) => {
       const target = ending.on ? destroyer : server;
       const old = Reflect.get(target, name, target) as unknown;
@@ -607,6 +659,7 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
   const atCloudflare: typeof accounts.fetch = async (input, init) => {
     const { method = "GET" } = init ?? {};
     if (method !== "GET") {
+      if (fail.dns === true) throw new Error("Cloudflare doesn't answer");
       return effect(`Cloudflare ${method}`, () => accounts.fetch(input, init));
     }
     alive();
@@ -621,7 +674,7 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
   const normal = (name: string) => name.replace(/\.$/, "").toLowerCase();
   const probes: CloudProbeInput[] = [];
   Object.assign(h.services, {
-    engine: async () => both,
+    engine: async () => sides,
     sharedCloudflare: new CloudflareClient({ token, fetch: atCloudflare, sleep: async () => {} }),
     resolve: async (name: string) =>
       name === there.address
@@ -700,6 +753,9 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
     accounts,
     app,
     applied,
+    atCloud,
+    besideWorks,
+    both,
     bucket,
     byHand,
     clashes,
@@ -707,7 +763,9 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
     data,
     deploys,
     destroyer,
+    effect,
     ending,
+    engineThere: engine,
     fail,
     failApply,
     filled,
@@ -717,6 +775,7 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
     lost,
     oldBeside,
     runs,
+    stops,
     probes,
     sent,
     store,
