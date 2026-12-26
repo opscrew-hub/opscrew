@@ -2565,7 +2565,8 @@ function localDeploy(plan: DeployPlan, upload: Upload): Deploy {
  * a runner machine), the connection: the host, the SSH key, the known hosts and in tunnel mode the
  * Access service token. The server's and the local runner deploy on their own machine, so they
  * need no connection secret. With extra servers, each one's {@link serverDeploySecrets} (only its
- * known hosts once public SSH is closed), and the SSH key also for a deploy in place.
+ * known hosts once public SSH is closed), and the SSH key also for a deploy in place. With copies on
+ * servers created on demand, their env files ({@link createdEnvFiles}).
  *
  * For a server-less target, the app's variables one by one ({@link siteEnvSecret}) and the
  * previous values a rotation keeps beside its generated secrets (`previousValueVariables`), which the
@@ -2659,6 +2660,7 @@ export function deploySecretNamesFor(plan: DeployPlan): string[] {
     ...(hasReleaseDbEnv(plan) ? [RELEASE_DB_ENV.secret] : []),
     ...(hasWorkerDbEnv(plan) ? [WORKER_DB_ENV.secret] : []),
     ...copyEnvSecrets,
+    ...createdEnvFiles(plan).map(({ secret }) => secret),
     ...enabledServices(plan).map(({ name }) => serviceEnvSecret(name)),
     ...(snapshotOffsiteOf(plan) !== undefined ? [OFFSITE_ENV_SECRET] : []),
     ...(tunnel ? [] : [DEPLOY_SECRETS.originTls]),
