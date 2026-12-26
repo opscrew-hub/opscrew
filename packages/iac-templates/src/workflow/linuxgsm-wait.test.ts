@@ -163,6 +163,39 @@ describe.skipIf(!shWorks())("the wait for a game in LinuxGSM's image", () => {
     expect(result.output).toMatch(/Restarts of the container while OpsCrew waited: [23]\./);
   });
 
+  /** Tries of `tries` seconds each: LinuxGSM works for `work` seconds, then the game is down. */
+  const failing = (tries: number, seconds: number, work: number): Moment[] =>
+    Array.from({ length: tries }, (_, restarts) => {
+      const started = restarts * seconds;
+      const at = (second: number, log: Moment["log"]): Moment => ({
+        at: started + second,
+        restarts,
+        started,
+        log,
+      });
+      return [at(0, []), at(5, [[started + 5, "working"]]), at(work, [[started + work, "down"]])];
+    }).flat();
+
+  it("ends a start that fails again and again at its idle seconds, and says how often it failed", () => {
+    // LinuxGSM fetches its files anew in each try, and the container ends 75 seconds after the start.
+    const result = run(failing(20, 115, 40));
+    expect(result).toMatchObject({ status: 1, removed: true });
+    // 80 idle seconds in the first try, the rest in the second: the work in between resets nothing.
+    expect(result.seconds).toBeGreaterThan(180);
+    expect(result.seconds).toBeLessThan(230);
+    expect(result.output).toContain("::error::The game failed to start 2 times");
+    expect(result.output).toContain("`LOGS`");
+    expect(result.output).not.toContain("installed or updated nothing");
+  });
+
+  it("never calls it an install when the last of many failed tries is at work at the limit", () => {
+    const result = run(failing(40, 100, 98), { plan: linuxgsm(300) });
+    expect(result).toMatchObject({ status: 1, removed: true, seconds: 300 });
+    expect(result.output).toMatch(/::error::The game failed to start [34] times/);
+    expect(result.output).not.toContain("still installing");
+    expect(result.output).toContain("LinuxGSM works on the game again");
+  });
+
   it("counts an install's time on across a restart in the middle of it", () => {
     const moments: Moment[] = [
       { at: 0, log: [[5, "working"]] },
