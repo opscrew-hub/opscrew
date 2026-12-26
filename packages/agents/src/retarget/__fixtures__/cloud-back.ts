@@ -198,7 +198,7 @@ export async function backHarness(options: BackHarnessOptions = {}) {
   });
   // Like a real engine's, the same plan made again has the same hash.
   const plans = undo.plan.bind(undo);
-  undo.plan = async (dir, file, how) => {
+  undo.plan = async (dir, file, how?: Parameters<IacEngine["plan"]>[2]) => {
     const made = await plans(dir, file, how);
     const text = JSON.stringify([how?.destroy === true, made.changes]);
     await writeFile(file, text);
@@ -208,7 +208,7 @@ export async function backHarness(options: BackHarnessOptions = {}) {
       planHash: createHash("sha256").update(text).digest("hex"),
       // Only a look at the provider tells that somebody deleted the server there.
       ...(how?.refreshOnly === true && h.engine.gone.has(server.id)
-        ? { changes: [], drift: lost.map((one) => ({ ...one, action: "delete" as const })) }
+        ? { changes: [], drift: lost.map((one) => ({ ...one, action: "delete" as const, attributes: [] })) }
         : {}),
     };
   };

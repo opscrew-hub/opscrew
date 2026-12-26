@@ -226,8 +226,8 @@ describe.skipIf(!findExecutable("git"))("which side runs on the way back from a 
     const unseen = "OpsCrew couldn't look at this server. Everything on it is deleted";
     const removals = h.handler.requests.filter(({ kind }) => kind === "iac-apply");
     expect(removals.at(-1)?.details).toContain(unseen);
-    expect(h.deps.reporter.text()).toContain(unseen);
-    expect(h.deps.reporter.text()).not.toContain("--skip-other-apps-check");
+    expect(h.reporter.text()).toContain(unseen);
+    expect(h.reporter.text()).not.toContain("--skip-other-apps-check");
   });
 
   it.each([
@@ -291,7 +291,7 @@ describe.skipIf(!findExecutable("git"))("which side runs on the way back from a 
     expect(off?.details).toContain("so it is deleted");
     expect(running(h).cloud).toBe(true);
     // There is nothing left to look at.
-    expect(h.deps.reporter.text()).not.toContain("OpsCrew couldn't look at this server");
+    expect(h.reporter.text()).not.toContain("OpsCrew couldn't look at this server");
   });
 
   it("20: a silent server that still serves behind an edge isn't given up", async () => {

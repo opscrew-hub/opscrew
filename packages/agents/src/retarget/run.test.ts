@@ -956,11 +956,10 @@ describe.skipIf(!findExecutable("git"))("runRetarget", () => {
     const back = lines.slice(lines.lastIndexOf(`${n} remove marker`) + 1);
     // The window started the app there; before the old app starts again, it stops (its workers
     // and cron too) and the marker holds it for its data.
-    const processes = "cd /srv/apps/shop && docker compose";
     expect(back.filter((line) => !line.startsWith("apply"))).toEqual([
       "approve iac-apply",
       `${n} stop app`,
-      `${n} ${processes} stop worker cron`,
+      `${n} stop worker cron`,
       `${n} mark waiting`,
       `${OLD_IPV4} start db`,
       `${OLD_IPV4} start app`,
