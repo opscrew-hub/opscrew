@@ -1054,7 +1054,7 @@ function removalStep(
     title: `${
       purgeData
         ? `Stop and remove the bare-metal LinuxGSM game server of "${app}" with its user ${linuxGsmUser(app)} and its files in ${home}`
-        : `Stop and remove the bare-metal LinuxGSM service of "${app}" (its files in ${home} stay${dropSteamLogin ? " without the game's Steam login that OpsCrew wrote; the login SteamCMD remembers stays with them until you sign the account out of all devices at Steam" : ""})`
+        : `Stop and remove the bare-metal LinuxGSM service of "${app}" (its files in ${home} stay${dropSteamLogin ? " without the game's Steam login, the one OpsCrew wrote and the one SteamCMD remembers" : ""})`
     }${retainPortsTitle(retainPorts)}`,
     state,
     scope,
@@ -1320,7 +1320,7 @@ export function linuxGsmStepScripts(step: HostStep): StepScripts {
       ? {
           functions: `${STEAM_REMOVAL.functions}\n`,
           gone: " && ! steam_there",
-          apply: `\n# The game's files stay, but not the Steam login OpsCrew wrote in them.\n${STEAM_REMOVAL.apply}`,
+          apply: `\n# The game's files stay, but not the Steam login in them.\n${STEAM_REMOVAL.apply}`,
           verify: `\n${STEAM_REMOVAL.verify}`,
         }
       : { functions: "", gone: "", apply: "", verify: "" };

@@ -391,17 +391,44 @@ esac`,
       current,
     }).steps;
     if (!removal) throw new Error("Expected a removal");
-    expect(removal.title).toContain("without the game's Steam login that OpsCrew wrote");
-    expect(removal.title).toContain("the login SteamCMD remembers stays");
+    expect(removal.title).toContain("without the game's Steam login");
+    expect(removal.title).toContain("the one SteamCMD remembers");
+    // Where Steam's folder can be; what else is in it stays.
+    const remembered = [".local/share/Steam", ".steam/steamcmd", "Steam"].map(
+      (folder) => `${home}/${folder}/config/config.vdf`,
+    );
+    for (const file of remembered) h.write(file, "the token");
+    h.write(`${home}/.steam/steamcmd/config/other.vdf`, "other\n");
     const scripts = linuxGsmStepScripts(removal);
     expect(run(scripts.check).stdout).toContain("state=change");
     const result = run(scripts.apply);
     expect(result.status, result.stderr).toBe(0);
     expect(h.read(secretsFile)).toBe('servername="mine"\n');
     expect(h.read(`${home}/serverfiles/game`)).toBe("installed\n");
+    for (const file of remembered) expect(h.exists(file)).toBe(false);
+    expect(h.read(`${home}/.steam/steamcmd/config/other.vdf`)).toBe("other\n");
     expect(run(scripts.verify).status).toBe(0);
     expect(run(scripts.check).stdout).toContain("state=in-place");
     expect((await inspectAny()).steamLogin).toBe("absent");
+  });
+
+  it("deletes SteamCMD's remembered login through no link, and says so", () => {
+    expect(apply(login).result.status).toBe(0);
+    h.write("/state/elsewhere/config.vdf", "not the game's\n");
+    mkdirSync(h.native(`${home}/.local/share/Steam`), { recursive: true });
+    symlinkSync(h.native("/state/elsewhere"), h.native(`${home}/.local/share/Steam/config`));
+    const [removal] = planLinuxGsm({ app: "arma", enabled: false, dropSteamLogin: true }).steps;
+    const scripts = linuxGsmStepScripts(removal as HostStep);
+    const result = run(scripts.apply);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("is behind a link");
+    expect(h.read("/state/elsewhere/config.vdf")).toBe("not the game's\n");
+    expect(run(scripts.verify).stderr).toContain("The login SteamCMD remembers is still");
+    // The block still marks the login, so the next run goes on once the link is gone.
+    expect(h.read(secretsFile)).toContain(STEAM_LOGIN_BEGIN);
+    unlinkSync(h.native(`${home}/.local/share/Steam/config`));
+    expect(run(scripts.apply).status).toBe(0);
+    expect(run(scripts.verify).status).toBe(0);
   });
 
   describe("the Steam Guard step", () => {

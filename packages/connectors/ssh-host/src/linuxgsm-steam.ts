@@ -248,19 +248,47 @@ export const STEAM_ANY_INSPECTION = `${STEAM_EACH}
 if steam_there; then echo steam_login=present; else echo steam_login=absent; fi`;
 
 /**
- * A removal's lines for the login OpsCrew wrote, which goes while the game's files stay. What
- * SteamCMD remembers stays: neither Valve nor LinuxGSM says which of its files hold it.
+ * `steam_remembered drop|look`: deletes the file with the login token SteamCMD keeps, or fails while
+ * it is there. Valve names it `<Steam>/config/config.vdf`
+ * (https://partner.steamgames.com/doc/sdk/uploading); the folders are the one LinuxGSM makes for
+ * Steam, SteamCMD's own and Steam's older one. The game's user deletes it, and never through a link.
+ */
+const STEAM_REMEMBERED = `steam_remembered() {
+  runuser -u "$GAME_USER" -- timeout -k 2s 10s /bin/sh -c 'IFS=/
+for dir in .local/share/Steam .steam/steamcmd Steam; do
+  p=$1
+  linked=0
+  [ ! -L "$p" ] || linked=1
+  for part in $dir config config.vdf; do
+    p=$p/$part
+    [ ! -L "$p" ] || linked=1
+  done
+  [ -e "$p" ] || continue
+  [ "$2" = drop ] && [ "$linked" = 0 ] && rm -f "$p" || exit 1
+done' opscrew "$HOME_DIR" "$1" </dev/null 2>/dev/null
+}`;
+
+/**
+ * A removal's lines for a login that goes while the game's files stay: SteamCMD's remembered one
+ * first, because OpsCrew's block is what a run after a stop finds the login by.
  */
 export const STEAM_REMOVAL = {
-  functions: STEAM_EACH,
+  functions: `${STEAM_EACH}
+${STEAM_REMEMBERED}`,
   apply: `steam_drop() {
   steam_want=$(steam_config && echo x) ||
     fail "OpsCrew's block in $STEAM_SECRETS has no end line. Remove the Steam login from that file, then run the command again."
   printf '%s' "\${steam_want%x}" | steam_write ||
     fail "OpsCrew could not take the Steam login out of $STEAM_SECRETS. Check its folder, then run the command again."
 }
-! id -u "$GAME_USER" >/dev/null 2>&1 || steam_each steam_drop`,
-  verify: '! steam_there || fail "The Steam login is still in the files of $GAME_USER." 5',
+if id -u "$GAME_USER" >/dev/null 2>&1; then
+  steam_remembered drop ||
+    fail "OpsCrew could not delete the login SteamCMD remembers in $HOME_DIR: its file config/config.vdf is behind a link, or can't be deleted. Delete it, then run the command again."
+  steam_each steam_drop
+fi`,
+  verify: `! id -u "$GAME_USER" >/dev/null 2>&1 || steam_remembered look ||
+  fail "The login SteamCMD remembers is still in the files of $GAME_USER." 5
+! steam_there || fail "The Steam login is still in the files of $GAME_USER." 5`,
 };
 
 /** What Steam said, as the exit code of {@link STEAM_RUN}: codes LinuxGSM and `timeout` don't use. */
