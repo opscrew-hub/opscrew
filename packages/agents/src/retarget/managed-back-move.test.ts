@@ -486,6 +486,7 @@ describe.skipIf(!findExecutable("git"))("workers and scheduled jobs on the way b
     "stop at the cloud before the last copy and start on the server after the switch: %s",
     async (cloud) => {
       const h = await ready({ cloud, beside: true });
+      const from = h.kill.seen.length;
       const plan = await planOf(h);
       // As the user has them in the plan: two copies, and a job that nothing in the code names.
       expect(plan.processes.workers).toMatchObject([{ name: "mailer", count: 2 }]);
@@ -495,12 +496,12 @@ describe.skipIf(!findExecutable("git"))("workers and scheduled jobs on the way b
       expect(await run(h)).toMatchObject({ step: "switched", done: true });
       expect(h.runs).toEqual({ web: 0, ...none });
       expect(beside(h)).toEqual({ server: true, cloud: false });
-      const at = (change: string) => h.kill.seen.findIndex((one) => one.startsWith(change));
-      expect(at("stopApp")).toBeLessThan(h.kill.seen.lastIndexOf("runDataTask dump"));
+      const seen = h.kill.seen.slice(from);
+      const at = (change: string) => seen.findIndex((one) => one.startsWith(change));
+      expect(at("stopApp")).toBeGreaterThan(-1);
+      expect(at("stopApp")).toBeLessThan(seen.lastIndexOf("runDataTask dump"));
       expect(at("Cloudflare")).toBeGreaterThan(at("stopApp"));
-      expect(h.kill.seen.indexOf("docker compose up -d mailer cron")).toBeGreaterThan(
-        at("Cloudflare"),
-      );
+      expect(at("docker compose up -d mailer cron")).toBeGreaterThan(at("Cloudflare"));
       const window = h.handler.requests.find(({ title }) => title.startsWith("Maintenance"));
       expect(window?.details).toMatch(/Stop the app and mailer and cron on /);
       expect(window?.details).toContain("OpsCrew starts mailer and cron on");
@@ -593,5 +594,55 @@ describe.skipIf(!findExecutable("git"))("workers and scheduled jobs on the way b
     h.fail.stop = undefined;
     expect(await run(h)).toMatchObject({ step: "switched", done: true });
     expect(beside(h)).toEqual({ server: true, cloud: false });
+    expect(h.clashes).toEqual([]);
   });
+
+  it.each(["goes on", "is aborted"])(
+    "never run beside the cloud's app without data to copy, whatever cuts a move that %s",
+    { timeout: 300_000 },
+    async (then) => {
+      const without = { beside: true, postgres: false } as const;
+      const whole = await ready(without);
+      const from = whole.kill.seen.length;
+      expect(await run(whole)).toMatchObject({ step: "switched", done: true });
+      expect(whole.clashes).toEqual([]);
+      const seen = whole.kill.seen.slice(from);
+      const start = seen.findIndex((change) => change.startsWith("Cloudflare"));
+      expect(start).toBeGreaterThan(-1);
+      for (let i = start; i < seen.length; i++) {
+        for (const after of i === start ? [false, true] : [true]) {
+          const where = `cut ${after ? "after" : "before"} ${seen[i]} (${i + 1})`;
+          const h = await ready(without);
+          Object.assign(h.kill, { at: h.kill.seen.length + i + 1, after });
+          await run(h).catch(() => undefined);
+          expect(h.kill.dead, where).toBe(true);
+          revive(h);
+          if (then === "goes on") {
+            expect(await run(h), where).toMatchObject({ step: "switched", done: true });
+            expect(beside(h), where).toEqual({ server: true, cloud: false });
+          } else {
+            expect(await abort(h), where).toMatchObject({ step: "aborted", done: true });
+            expect(h.runs, where).toEqual({ web: 1, ...every });
+          }
+          expect(h.clashes, where).toEqual([]);
+        }
+      }
+    },
+  );
+
+  it.each([undefined, false] as const)(
+    "never run beside the cloud's app after an --abort that is undone (postgres: %s)",
+    async (postgres) => {
+      const h = await ready({ beside: true, ...(postgres === undefined ? {} : { postgres }) });
+      expect(await run(h)).toMatchObject({ step: "switched", done: true });
+      h.app.deployed = false;
+      await caught(abort(h));
+      expect(h.host().app).toBe(true);
+      expect(h.clashes).toEqual([]);
+      h.app.deployed = true;
+      expect(await run(h)).toMatchObject({ step: "switched", done: true });
+      expect(beside(h)).toEqual({ server: true, cloud: false });
+      expect(h.clashes).toEqual([]);
+    },
+  );
 });

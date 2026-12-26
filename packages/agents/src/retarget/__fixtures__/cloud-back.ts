@@ -136,10 +136,13 @@ export async function backHarness(options: BackHarnessOptions = {}) {
     options.kind === "mysql"
       ? !docker.folders.get(`/srv/data/${APP}/mysql`)?.files.size
       : host().db === "empty";
+  // With no data to share, two web processes may run; the server's workers never beside the cloud's app.
+  const twice = () => host().beside === true && (h.runs.web > 0 || h.besideWorks());
   h.both.work = () =>
-    (host().app || host().beside === true) &&
+    twice() ||
+    ((host().app || host().beside === true) &&
     ((h.app.deployed && h.runs.web > 0) || h.besideWorks()) &&
-    !empty();
+    !empty());
   const imported: string[] = [];
   h.engine.importResource = async (...args: unknown[]) => void imported.push(String(args[1]));
 
