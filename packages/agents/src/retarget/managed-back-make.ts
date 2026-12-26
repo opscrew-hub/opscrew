@@ -121,8 +121,8 @@ export async function arriveStep(
 ): Promise<RetargetResult | undefined> {
   const { base } = move;
   await noteReplaced(move);
-  // Without data to wait for, the first deploy starts the app there.
-  if (!copiesData(base.plan)) await backSides(move).note({ to: "may-run" });
+  // Noted either way: without data to wait for, the first deploy starts the app there.
+  await backSides(move).note(copiesData(base.plan) ? {} : { to: "may-run" });
   return (
     (await makeBucket(base)) ?? (await makeCertificate(base)) ?? (await deployStep(base, options))
   );
