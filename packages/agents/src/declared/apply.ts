@@ -506,9 +506,11 @@ export function applyDeclared(
   const noWeb = own.healthCheck !== undefined;
   const port = noWeb ? undefined : (own.port ?? prevPort);
   const healthPath = noWeb ? undefined : (own.healthPath ?? prevHealthPath);
-  const healthCheck = own.port !== undefined ? undefined : (own.healthCheck ?? prevHealthCheck);
+  const rawHealthCheck = own.port !== undefined ? undefined : (own.healthCheck ?? prevHealthCheck);
   // A native game's declared ports are its own: they go where its `portOffset` moves them.
   const linuxgsm = linuxGsmOf(merged);
+  const coercedLinuxGsmHealthCheck = linuxgsm !== undefined && rawHealthCheck?.kind === "linuxgsm";
+  const healthCheck = coercedLinuxGsmHealthCheck ? ({ kind: "process" } as const) : rawHealthCheck;
   const ports = linuxgsm?.ports ?? [];
   const offset = linuxgsm?.portOffset ?? 0;
   const publicPorts =
@@ -586,6 +588,11 @@ export function applyDeclared(
   }
   if (notWaited !== undefined) {
     lines.push(`app.healthTimeoutSeconds from ${file} is not used for ${notWaited}.`);
+  }
+  if (coercedLinuxGsmHealthCheck) {
+    lines.push(
+      `app.healthCheck: linuxgsm from ${file} is not used for a game server on bare metal (OpsCrew checks its systemd service); used kind: process instead.`,
+    );
   }
   const unused =
     probeRule === undefined || (usesProbeRule && guarded(applied))

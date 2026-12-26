@@ -991,6 +991,7 @@ export async function recordTeardown(
     url,
     provisionedPlanSha256: _provisioned,
     provisionedBy: _provisionedBy,
+    gameRuntime: _gameRuntime,
     // No firewall is left that opens the web ports to anyone.
     webPortsOpenTo: _web,
     ...kept

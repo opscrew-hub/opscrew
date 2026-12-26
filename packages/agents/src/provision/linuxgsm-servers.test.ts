@@ -20,6 +20,7 @@ import { allocateNetwork } from "../network";
 import { withNetwork } from "../network/__fixtures__/plans";
 import type { HostAdapterApi } from "../shared";
 import { recordGeneratedEntries } from "../shared/app-secrets";
+import { provisionedPlanSha256 } from "../shared/provisioned-plan";
 import { recordOwnServer, updateServerAddresses } from "../shared/server-record";
 import {
   createProject,
@@ -442,7 +443,7 @@ describe.skipIf(!findExecutable("git"))(
     async function committedCompose(s: Setup, body: string): Promise<void> {
       const compose = join(s.root, "opscrew", "runtime", "compose.yaml");
       await mkdir(dirname(compose), { recursive: true });
-      await writeFile(compose, body);
+      await writeFile(compose, `# LinuxGSM runs under systemd.\n${body}`);
       await s.git(s.root, "add", "opscrew/runtime/compose.yaml");
       await s.git(s.root, "commit", "-m", "chore(opscrew): deployment files");
     }
@@ -496,12 +497,20 @@ describe.skipIf(!findExecutable("git"))(
         const { plan } = nativeServersPlan({ host, game });
         const name = plan.services[0]?.name ?? "";
         // It runs on the game host; plan.yaml was edited to place it on data, without design.
-        const edited = DeployPlanSchema.parse({
+        const editedBase = DeployPlanSchema.parse({
           ...plan,
           deployment: {
             lastApplyAt: "2026-12-17T08:00:00.000Z",
             firstDeployAt: "2026-12-17T09:00:00.000Z",
             placement: { [name]: "app" },
+          },
+        });
+        const edited = DeployPlanSchema.parse({
+          ...editedBase,
+          deployment: {
+            ...editedBase.deployment,
+            provisionedPlanSha256: provisionedPlanSha256(editedBase, "0.2.18"),
+            provisionedBy: "0.2.18",
           },
         });
         const s = await setup(host, game, edited);
@@ -534,7 +543,7 @@ describe.skipIf(!findExecutable("git"))(
       "%s, %s: refuses a plan with a move of %s before any change",
       async (host, game, name) => {
         const { plan } = nativeServersPlan({ host, game });
-        const moving = DeployPlanSchema.parse({
+        const movingBase = DeployPlanSchema.parse({
           ...plan,
           deployment: {
             lastApplyAt: "2026-12-17T08:00:00.000Z",
@@ -542,6 +551,14 @@ describe.skipIf(!findExecutable("git"))(
             placement: { [name]: "app" },
           },
           move: { service: name, from: "app", to: "data", step: "started", copy: "dump" },
+        });
+        const moving = DeployPlanSchema.parse({
+          ...movingBase,
+          deployment: {
+            ...movingBase.deployment,
+            provisionedPlanSha256: provisionedPlanSha256(movingBase, "0.2.18"),
+            provisionedBy: "0.2.18",
+          },
         });
         const s = await setup(host, game, moving);
         // Besides the phase's own record of the failed run (`.opscrew/state.json`).
