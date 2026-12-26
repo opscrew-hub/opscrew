@@ -1,8 +1,8 @@
 /**
  * What OpsCrew asks a managed cloud (feature 119): its code for each command, its words and its
  * rules. Each cloud answers in its own folder (`<cloud>/facts.ts`, `<cloud>/cloud.ts`), and shared
- * code reads `cloudFacts(id)` or `cloudOf(id)` instead of comparing ids. Every member is required, also where most clouds answer
- * nothing, so that a new cloud has to answer each question.
+ * code reads `cloudFacts(id)` or `cloudOf(id)` instead of comparing ids. Every member is required,
+ * also where most clouds answer nothing, so that a new cloud has to answer each question.
  */
 import type {
   IacApplyResult,

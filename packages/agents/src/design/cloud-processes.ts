@@ -314,7 +314,7 @@ export function withServerFor(
   const { current, currentMemoryMb } = running ?? designed;
   const target = current === designed.current ? input.target : withSize(current);
   if (!processes.any) {
-    // Another option of the user's brings its own sizes. Some clouds' design keeps those that run itself.
+    // Another option of the user's brings its own sizes. Some clouds' own design keeps those that run.
     const stays =
       current !== designed.current &&
       deployed?.preset === input.target.preset &&
