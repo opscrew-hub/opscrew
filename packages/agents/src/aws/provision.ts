@@ -1665,6 +1665,7 @@ async function provision(
     region: target.region,
     state: planned.state,
     end,
+    kept: keptBucket.input.keptBucket,
   });
   if (ec2Compose && createdBeforeServerDeploy(planSummary)) {
     deps.reporter.warn(

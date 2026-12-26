@@ -50,7 +50,7 @@ import { managedCloudVariableInputs } from "../provision/publish";
 import { type RunningCompute, runningVariables } from "../provision/running-variables";
 import type { ProvisionServices } from "../provision/types";
 import { addedProcesses, keepProcesses, mergeFirstText } from "../shared/added-processes";
-import { findKeptBucket } from "../shared/cloud-bucket-life";
+import { type BucketDrop, findKeptBucket, requireBucketKept } from "../shared/cloud-bucket-life";
 import { resizedServerTexts } from "../shared/cloud-data";
 import { cloudWorkerAndJobNames, cloudWorkersAndJobs } from "../shared/cloud-jobs";
 import { dataTaskInput, dataTaskText } from "../shared/data-task";
@@ -76,6 +76,7 @@ import {
 import { AZURE_RENDERED_FILES, removedText, removeUnrendered } from "../shared/managed-files";
 import { managedAddresses } from "../shared/managed-services";
 import { releaseTaskText, serverReleaseText } from "../shared/release-task";
+import { type RunEnd, sayingAtTheEnd } from "../shared/run-end";
 import { fileRulesInput } from "../snapshot/cloud-files-rules";
 import { deletesOldVersions, fileVersionsText } from "../snapshot/cloud-files-text";
 import { deletedParts, deployedParts, partsOfTarget, plannedChanges } from "./deployed";
@@ -120,6 +121,8 @@ export interface AzureProvisionResult {
   readonly dnsRecords: readonly ManagedDnsRecord[];
   /** The Cloudflare records plan's hash while it waits for approval (`planOnly`). */
   readonly dnsPlanHash?: string;
+  /** What a script passes to `--confirm` when this plan deletes the app's files. */
+  readonly typedName?: string;
   /** The domain is bound to the app (its binding rendered in this run's last plan). */
   readonly domainBound: boolean;
   /**
@@ -255,6 +258,8 @@ interface Round {
   policyResults: readonly PolicyResult[];
   applyResult?: IacApplyResult;
   outputs: Record<string, unknown>;
+  /** The app's files that the plan deletes, while it waits for its approval. */
+  dropped?: BucketDrop;
   /** The domain's binding round was not approved: its plan is saved for a later `--approve`. */
   unapproved?: true;
 }
@@ -268,9 +273,17 @@ interface Round {
  * holds them, so the run that writes them plans the binding next, approved by its own hash. With
  * the domain on Cloudflare and no zone, stops before anything changes.
  */
-export async function runAzureProvision(
+export function runAzureProvision(
+  deps: PhaseDeps,
+  options: RunAzureProvisionOptions,
+): Promise<AzureProvisionResult> {
+  return sayingAtTheEnd(deps, (end) => provision(deps, options, end));
+}
+
+async function provision(
   phase: PhaseDeps,
   options: RunAzureProvisionOptions,
+  end: RunEnd,
 ): Promise<AzureProvisionResult> {
   const deps: PhaseDeps = { ...phase, env: azureEngineEnv(phase.env) };
   const plan = options.plan ?? (await readArtifact("plan", deps.paths.files.plan));
@@ -564,6 +577,15 @@ export async function runAzureProvision(
         { hint: refused.hint },
       );
     }
+    const dropped = await requireBucketKept(deps, plan, planSummary.changes, {
+      planOnly: options.planOnly,
+      connector,
+      region: target.region,
+      state: planned.state,
+      end,
+      // The round before the domain's binding took it into the state.
+      kept: binding ? undefined : keptBucket.input.keptBucket,
+    });
 
     const policyResults = evaluatePlanPolicies(planSummary.planJson, plan);
     const failures = blockingPolicyFailures(policyResults);
@@ -610,19 +632,24 @@ export async function runAzureProvision(
         deps.reporter.success(`The Azure infrastructure of ${plan.app.name} is up to date.`);
       }
       // What an earlier apply left in the state.
-      return { planSummary, policyResults, outputs: earlier };
+      return {
+        planSummary,
+        policyResults,
+        outputs: earlier,
+        ...(dropped === undefined ? {} : { dropped }),
+      };
     }
 
     const deletes = planSummary.hasDestroy || deletesOldVersions(planSummary);
     const approvalTitle = `Apply Azure ${target.preset} plan for ${plan.app.name} (${target.region})`;
-    const approvalDetails = `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).${binding ? "" : keptBucket.text}${lost === "" ? "" : ` ${lost}`}${dataTaskText(planSummary.changes)}${releaseTaskText(plan, planSummary)}${fileVersionsText(planSummary)}${databaseTlsText(target)}${binding ? "" : await managedValuesText(values, withCache(earlier), STORE)}`;
+    const approvalDetails = `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).${dropped?.text ?? ""}${binding ? "" : keptBucket.text}${lost === "" ? "" : ` ${lost}`}${dataTaskText(planSummary.changes)}${releaseTaskText(plan, planSummary)}${fileVersionsText(planSummary)}${databaseTlsText(target)}${binding ? "" : await managedValuesText(values, withCache(earlier), STORE)}`;
     const decision = await deps.approvals.request({
       kind: "iac-apply",
       title: approvalTitle,
       details: approvalDetails,
       planHash: planSummary.planHash,
       policy: policyResults,
-      ...(deletes ? { allowDestroy: true, confirmPhrase: plan.app.name } : {}),
+      ...(deletes ? { allowDestroy: true, confirmPhrase: dropped?.name ?? plan.app.name } : {}),
     });
     // The run already applied its first plan and wrote the records: the binding waits for its own
     // approval, by the saved plan's hash, instead of failing as if nothing had changed.
@@ -640,6 +667,7 @@ export async function runAzureProvision(
     });
 
     if (!binding) await values.keep();
+    await dropped?.empty(planSummary.planHash);
     deps.reporter.step("Applying approved Azure plan");
     const applyResult = await options.engine.apply(
       infraDir,
@@ -748,6 +776,7 @@ export async function runAzureProvision(
     dnsRecords: dns.records,
     ...(dns.pendingHash === undefined ? {} : { dnsPlanHash: dns.pendingHash }),
     domainBound: bound,
+    ...(planOnly && last.dropped !== undefined ? { typedName: last.dropped.name } : {}),
     ...(bindingPlanHash === undefined ? {} : { bindingPlanHash }),
     ...(mergeFirst === undefined ? {} : { mergeFirst }),
   };

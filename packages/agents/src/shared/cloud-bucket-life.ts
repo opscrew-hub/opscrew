@@ -36,6 +36,7 @@ import {
   deployedResources,
   nothingToDestroy,
   type StateVersion,
+  samePlace,
   sameState,
   stateVersion,
 } from "./managed-place";
@@ -252,41 +253,65 @@ export async function requireBucketKept(
     /** The state the plan was made from. */
     state: StateVersion | undefined;
     end: RunEnd;
+    /** The bucket that this provision connects the app to again, which the state doesn't hold yet. */
+    kept?: string | undefined;
   },
 ): Promise<BucketDrop | undefined> {
   const its = cloudOf(plan);
-  // Azure's provision names its storage among what its plan deletes.
-  if (its === undefined || plan.target.provider === "azure") return undefined;
+  if (its === undefined) return undefined;
   const lost = changes.find(
     ({ type, name, action }) => type === its.type && name !== DATA_TASK_NAME && deletes(action),
   );
+  const { connector, region, planOnly, state, end, kept: reconnects } = options;
+  if (
+    reconnects !== undefined &&
+    (lost !== undefined ||
+      changes.some((one) => `${one.type}.${one.name}` === AZURE_GROUP && deletes(one.action)))
+  ) {
+    throw await keptElsewhere(deps, plan, reconnects);
+  }
   if (lost === undefined) return undefined;
   const cloud = nameOf(plan);
+  const word = thing(plan);
+  const azure = plan.target.provider === "azure";
   const name = await appBucketName(deps.paths, plan);
-  const { connector, region, planOnly, state, end } = options;
-  const again = lost.action === "replace";
+  // OpsCrew 0.2.17 gave it a name without the part that is the app's own, and Azure renames none.
+  const renames =
+    azure && lost.action === "replace" && name !== undefined && !/[0-9a-f]{8}$/.test(name);
+  const again = lost.action === "replace" && !renames;
   const kept = again
-    ? "A cloud makes a bucket anew when a setting changes that it can't change in place, such as the region. To keep it, put `target.region`, or what else changed under `target`, in opscrew/plan.yaml back as it is in an earlier commit."
-    : "To keep it, run `opscrew design`, which puts the bucket back in the plan, or put `target.components.storage` back in opscrew/plan.yaml from an earlier commit.";
+    ? "A cloud makes such storage anew when a setting changes that it can't change in place, such as the region. To keep it, put `target.region`, or what else changed under `target`, in opscrew/plan.yaml back as it is in an earlier commit."
+    : renames
+      ? "To keep it, don't approve this plan: the app that runs now goes on with it."
+      : `To keep it, run \`opscrew design\`, which puts the ${word} back in the plan, or put \`target.components.storage\` back in opscrew/plan.yaml from an earlier commit.`;
   if (
     again ||
     name === undefined ||
-    connector.emptyBucket === undefined ||
-    (isManagedCloudTarget(plan.target) && plan.target.components.storage !== undefined)
+    // Azure deletes the files with their account, in the apply.
+    (!azure && connector.emptyBucket === undefined) ||
+    (!renames && isManagedCloudTarget(plan.target) && plan.target.components.storage !== undefined)
   ) {
-    const message = `This plan ${again ? "replaces" : "deletes"} the app's bucket${name === undefined ? "" : ` ${name}`} on ${cloud}. It holds the app's files, and OpsCrew doesn't do that in a provision. Nothing was changed.`;
+    const message = `This plan ${again ? "replaces" : "deletes"} the app's ${word}${name === undefined ? "" : ` ${name}`} on ${cloud}. It holds the app's files, and OpsCrew doesn't do that in a provision. Nothing was changed.`;
     const hint = `${kept} Then run provision again.`;
     if (planOnly !== true) throw new OpsCrewError("PHASE_PRECONDITION", message, { hint });
     deps.reporter.warn(`${message} ${hint}`);
     return undefined;
   }
-  if (planOnly !== true) await requireNoUnfinishedFiles(deps, plan, "delete the app's bucket");
+  if (planOnly !== true) await requireNoUnfinishedFiles(deps, plan, `delete the app's ${word}`);
   const at = { plan, connector, region };
-  const { emptyBucket } = connector;
-  const count = await beforeChanges(deps, () => lossText(deps, at, { name, whose: "app" }));
+  const count = await beforeChanges(deps, async () => {
+    // The other clouds' files are counted one by one.
+    const seen = azure ? await connector.bucket?.({ ...appOf(deps, at), name }) : undefined;
+    return lossText(deps, at, { ...seen, name, whose: "app" });
+  });
   // The app goes on until the apply takes its right to the files away.
-  const meanwhile = `The app can store files until the apply takes its right to them away: one that comes in after OpsCrew deleted the files makes ${cloud} keep the bucket and the apply fail, and another \`opscrew provision\` then deletes both.`;
-  const what = `This design has no bucket for the app, so this plan deletes the app's bucket ${name} on ${cloud} with ${count}. ${goneText(plan)} ${meanwhile}`;
+  const meanwhile = azure
+    ? "The app can store files until then, and those go too."
+    : `The app can store files until the apply takes its right to them away: one that comes in after OpsCrew deleted the files makes ${cloud} keep the bucket and the apply fail, and another \`opscrew provision\` then deletes both.`;
+  const why = renames
+    ? `OpsCrew 0.2.17 gave the app's storage account a name that another customer can take, and Azure can't rename one, so this plan makes an empty one under a name of the app's own and deletes`
+    : `This design has no ${word} for the app, so this plan deletes`;
+  const what = `${why} the app's ${word} ${name} on ${cloud} with ${count}. ${goneText(plan)} ${meanwhile}`;
   deps.reporter.warn(`${what} ${kept}`);
   return {
     name,
@@ -302,10 +327,20 @@ export async function requireBucketKept(
           },
         );
       }
-      deps.reporter.step(`Deleting the files in ${name}`);
-      end.says({ said: `Some of the files in ${name} may be deleted already.` });
-      await erase(deps, { ...at, connector: { emptyBucket } }, name, hash, false);
-      end.says({ said: `The files in ${name} are deleted already.` });
+      const said = `The files in ${name} are deleted already.`;
+      const some = `Some of the files in ${name} may be deleted already.`;
+      if (azure) {
+        end.says({
+          said,
+          stopped: `The files in ${name} may be deleted already.`,
+          holds: async () => (await appBucketName(deps.paths, plan)) !== name,
+        });
+      } else {
+        deps.reporter.step(`Deleting the files in ${name}`);
+        end.says({ said: some });
+      }
+      await erase(deps, at, name, hash, false);
+      if (!azure) end.says({ said });
     },
   };
 }
@@ -385,6 +420,12 @@ export async function findKeptBucket(
       },
     );
   }
+  const { region: is } = found;
+  if (is !== undefined && samePlace(plan.target.provider, "region", is, input.region) === false) {
+    // As the cloud's own commands and `design` write a region.
+    const plainName = is.replace(/\s+/g, "").toLowerCase();
+    throw await keptElsewhere(deps, plan, name, { is: plainName, wants: input.region });
+  }
   // It is only told: a count that fails stops nothing.
   const holds = (await countedText(deps, input, name).catch(() => undefined)) ?? holdsText(found);
   const says = `The app's ${word} ${name} from an earlier deployment is still on ${cloud}, with ${holds === "" ? "files that OpsCrew couldn't count" : holds}: this plan connects the app to it again and deletes nothing in it.`;
@@ -434,6 +475,37 @@ export async function switchApprovalText(
       ? `OpsCrew makes the bucket, and it is empty: approve this when nobody uploads files, copy the files as soon as the bucket is there, then deploy, and ${COPY_AGAIN}.`
       : `So copy the files that the app needs to the bucket before you approve this, deploy after it, and ${COPY_AGAIN}.`
   }`;
+}
+
+/**
+ * A provision whose bucket from an earlier deployment can't stay where the plan puts the app: Azure
+ * would make the storage account anew, without its files.
+ */
+async function keptElsewhere(
+  deps: Pick<PhaseDeps, "paths">,
+  plan: Pick<DeployPlan, "target">,
+  name: string,
+  /** Where the files are, and the plan's region; absent when it is anything else that changed. */
+  regions?: { is: string; wants: string },
+): Promise<OpsCrewError> {
+  const { root, environment, app } = deps.paths;
+  const flags = await commandFlags(root, environment, app);
+  const cloud = nameOf(plan);
+  const word = thing(plan);
+  const deletes =
+    (await leftName(deps, plan)) === name
+      ? `run \`opscrew destroy${flags} --delete-data\``
+      : `delete the ${word} ${name} in ${plan.target.provider === "azure" ? "the Azure portal" : `${cloud}'s console`}`;
+  const provision = `opscrew provision${flags}`;
+  return new OpsCrewError(
+    "PHASE_PRECONDITION",
+    regions === undefined
+      ? `This plan deletes the app's ${word} ${name} from an earlier deployment, or makes it anew, and the files in it would be gone. Nothing was changed.`
+      : `The app's files from an earlier deployment are in the ${word} ${name} in ${regions.is} on ${cloud}, and opscrew/plan.yaml puts the app in ${regions.wants}. ${cloud} can't move a ${word}, so it would make an empty one and delete those files. Nothing was changed.`,
+    {
+      hint: `${regions === undefined ? `To keep the files, put what changed under \`target\` in opscrew/plan.yaml back as it is in an earlier commit` : `To keep the files, put the app where they are: \`opscrew design${flags} --set region=${regions.is}\``}, then run \`${provision}\`. To give them up instead, delete them on purpose: ${deletes}, then run \`${provision}\`.`,
+    },
+  );
 }
 
 /** Where this computer keeps which bucket a destroy left. */

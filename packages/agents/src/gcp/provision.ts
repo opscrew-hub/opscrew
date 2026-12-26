@@ -511,6 +511,7 @@ async function provision(
     region: target.region,
     state: planned.state,
     end,
+    kept: keptBucket.input.keptBucket,
   });
   await requireProject(deps, plan, planSummary.planJson);
 
