@@ -39,7 +39,12 @@ import {
   shellQuote,
   usesSharedOriginHeader,
 } from "@opscrew/iac-templates";
-import { APP_SERVER, activeEdgeProvider, type DeployPlan } from "@opscrew/plan-schema";
+import {
+  APP_SERVER,
+  activeEdgeProvider,
+  type DeployPlan,
+  hasCloudFront,
+} from "@opscrew/plan-schema";
 import { loadAwsPlugin, resolveAwsConnector } from "../aws/loader";
 import type { PutCloudFrontKvsKeyFn } from "../aws/server";
 import type { PhaseDeps } from "../context";
@@ -161,10 +166,7 @@ export async function rotateEdgeOriginToken(
       "This environment does not use a shared-header edge provider, so there is no edge-origin-token to rotate. Nothing was changed.",
     );
   }
-  const isAwsEc2CloudFront =
-    plan.target.provider === "aws" &&
-    plan.target.compute === "ec2-compose" &&
-    plan.target.components.edge?.service === "cloudfront-acm";
+  const isAwsEc2CloudFront = hasCloudFront(plan.target);
 
   const edgeId = activeEdgeProvider(plan);
   if (!isAwsEc2CloudFront && edgeId === undefined) {
