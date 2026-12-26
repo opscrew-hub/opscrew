@@ -58,6 +58,25 @@ Docker Swarm in Portainer.
 - **`110` Workers and scheduled jobs on Azure, Google Cloud and AWS**
   ([#575](https://github.com/opscrew-hub/opscrew/issues/575), 0.2.18), and `stop`, `start` and `restart`
   there. [specs/110-cloud-workers-jobs/](110-cloud-workers-jobs/).
+- **`111` Apps in a Kubernetes cluster the user already runs** (the founder, 2026-12-26: the version
+  after 0.2.18; no issue yet). Starts with research and a written plan once 0.2.18 is out.
+  - **First step:** the web service, workers, scheduled jobs and the release command in an existing
+    cluster (EKS, GKE, AKS, DOKS, k3s), in a namespace of the app's own, with access limited to it.
+    Changes go through the same plan, approval by hash and security checks as everywhere else.
+  - **Scaling:** the cluster's own autoscaler, set up within the fewest and most copies the user
+    approved. OpsCrew's server autoscaler (058) isn't used there.
+  - **The database stays outside the cluster** (managed, or on a server) in the first step.
+    Databases inside it, with their snapshots and restores, are a feature of their own.
+  - **OpsCrew never creates clusters.**
+  - **Day to day:** logs, status, rollback, drift, secret rotation and the dashboard's side belong to
+    the feature.
+  - **Argo CD** (the lead's proposal, to settle in the research): never installed or required. The
+    first step recognises a namespace that Argo CD or Flux manages and stops, since the two would
+    undo each other's changes. Handing a user's existing Argo CD the rendered manifests through a
+    Git repository can follow, once it is clear how an approval by hash holds when Argo CD applies
+    whatever is in Git.
+  - **Before it is built:** Principle X of the constitution excludes Kubernetes from v1, and needs
+    an amendment.
 
 - **Completed release blocker (2026-11-29).** The fix for [#96](https://github.com/opscrew-hub/opscrew/issues/96) landed
   before further feature work. GitHub rejected affected deploy workflows before starting
@@ -1571,6 +1590,4 @@ for a model too weak for the Code-change agent.
   - **Placed:** GitLab is 042 and Forgejo and Gitea are 043. Azure DevOps Git is 059, followed by
     the Bitbucket adapter (062). Both follow 042's Git platform contract.
   - **Not planned:** Jenkins; Ansible is not used.
-- **Kubernetes:** out of v1. Later, deploying into a cluster the user already runs (EKS, GKE,
-  AKS, DOKS, k3s) with Helm charts and the same plan, approval and security gates; OpsCrew never
-  creates clusters.
+- **Kubernetes:** placed as `111`, for the version after 0.2.18 (see Next, above).
