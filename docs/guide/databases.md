@@ -260,10 +260,10 @@ already restored says whose they were, so you hand them back yourself, once:
    ```sql
    SELECT c.oid::regclass AS name
    FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-   WHERE c.relkind = 'S'
+   WHERE CASE c.relkind WHEN 'S' THEN NOT has_sequence_privilege('app_runtime', c.oid, 'USAGE')
+       ELSE false END
      AND n.nspname <> 'information_schema' AND n.nspname !~ '^pg_'
      AND c.relowner = 'app_owner'::regrole
-     AND NOT has_sequence_privilege('app_runtime', c.oid, 'USAGE')
      AND NOT EXISTS (SELECT FROM pg_depend d WHERE d.classid = 'pg_class'::regclass
        AND d.objid = c.oid AND d.deptype IN ('a', 'i'));
    ```

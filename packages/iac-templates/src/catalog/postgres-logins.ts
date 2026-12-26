@@ -757,11 +757,11 @@ export function loginsLoad(o: LoginsLoad): string {
   // From here on a failure takes back what the load lent, so it is no part of `steps`.
   const lent = [
     ifOwn(
-      [
+      `{ ${[
         `${piped(NAMED_SCHEMAS, DATABASE, host, " -At")} > "$d/schema-names"`,
         `${CREATE_IN} > "$d/create-in"`,
         piped(transaction(LEND), DATABASE, host, ` -v create_in="$(cat "$d/create-in")"`),
-      ].join(" && "),
+      ].join(" && ")}; }`,
     ),
     piped(
       transaction([

@@ -1372,6 +1372,7 @@ describe.skipIf(reason !== undefined).each(VERSIONS)(
         expect(
           copy.sql("SELECT datconnlimit FROM pg_database WHERE datname = 'app';", "postgres"),
         ).toBe("-1");
+        db.sql("ALTER DATABASE app CONNECTION LIMIT -1;", "postgres");
       });
 
       it("of several megabytes don't hold a load up", () => {
