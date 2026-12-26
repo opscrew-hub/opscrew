@@ -95,7 +95,7 @@ export function giteaSettings(plan: DeployPlan, request: GiteaEnableRequest): Gi
       "INVALID_INPUT",
       `Self-hosted Gitea is already configured with \`${existing.database}\`; switching to \`${request.database}\` in place would boot an empty database without migrating repositories or metadata. Nothing was changed.`,
       {
-        hint: "Back up your Gitea data first (`opscrew snapshot take`), disable Gitea with `--delete-data`, and re-enable it with the desired `--database`.",
+        hint: "A snapshot can't be restored into the other database. Take one anyway (`opscrew snapshot take`), push every repository to another place (`git push --mirror`), disable Gitea with `--delete-data`, enable it with the `--database` you want and push the repositories back. Users, issues and pull requests don't come along.",
       },
     );
   }
