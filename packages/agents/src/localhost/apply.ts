@@ -16,6 +16,7 @@ import {
   initStepsFor,
   type LocalhostSite,
   localhostTlsUpload,
+  RELEASE_LIMIT_MINUTES,
   ROTATION_HOLDER,
   rollbackCommands,
   START_SWITCHED,
@@ -391,7 +392,12 @@ export async function switchTo(
         `set -- ${shellQuote(image)}${input.rollback === true ? " rollback" : ""}`,
         ...switchCommands(plan, initStepsFor(plan), edgeFiles),
       ].join("\n"),
-      { timeoutMs: SCRIPT_TIMEOUT_MS },
+      // The release command has a limit of its own, which says what happened.
+      {
+        timeoutMs:
+          SCRIPT_TIMEOUT_MS +
+          (plan.app.releaseCommand === undefined ? 0 : RELEASE_LIMIT_MINUTES * 60_000),
+      },
     ),
   );
   // Caddy skips a configuration that didn't change, and with it the new files, unless told to.

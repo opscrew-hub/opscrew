@@ -300,7 +300,7 @@ volumes:
       type: tmpfs
       device: tmpfs
       o: size=1m,uid=${OPSCREW_DEPLOY_UID:?OPSCREW_DEPLOY_UID is not set; deploy with the OpsCrew workflow},gid=${OPSCREW_DEPLOY_GID:?OPSCREW_DEPLOY_GID is not set; deploy with the OpsCrew workflow},mode=0755,noexec,nosuid,nodev
-=== .github/workflows/opscrew-deploy.yml sha256:e8aabdfabff19152949fae97481f65507e14643a92f26185c7f27f0576e6b98f
-=== opscrew/deploy-steps/deploy-upload.sh sha256:a3899e6f3c73b7526ecac45dc4bffcb34b775dd0d176f99284bca2891b65f9f5
-=== opscrew/deploy-steps/deploy-start.sh sha256:4a28f9e90dd63940fb045e5a84acfd07e05968ff0b747742481786e39648dd5a
+=== .github/workflows/opscrew-deploy.yml sha256:e26a72047d3f95aa485023e9de16d26daadc378930338c66a8415fd71c54e80d
+=== opscrew/deploy-steps/deploy-upload.sh sha256:d6952612dfeb2ad334e9705218fb2cb022ca9357dd4b7269f8bbf48c7aa862ff
+=== opscrew/deploy-steps/deploy-start.sh sha256:2e467018e69c14b9b6da7652e1ff5a55e710fdd7d3804ab3867cab28ed1a8b67
 === opscrew/deploy-steps/.gitattributes sha256:1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e

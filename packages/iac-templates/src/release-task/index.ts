@@ -5,6 +5,8 @@
  */
 import { plainWords } from "../runtime/components";
 
+export * from "./limit";
+
 /**
  * Runs its arguments and prints what they print, without the app's secrets, then a last line with
  * their exit status, and ends with it:
@@ -190,6 +192,7 @@ export const RELEASE_TASK_NAME = "release";
  * - `release_words(image, command, names)`: the words a container of the local `image` runs, with
  *   the image's own entrypoint, as on a server, and whether their output is clean of the values of
  *   the variables `names`: an image without a shell or awk can't clean it;
+ * - `EXITS`: what to check of a command that didn't end in time;
  * - `until(done, minutes)`: what `done()` answers once that is something, or None when it doesn't;
  * - `show(lines)`: prints the last of the command's lines, where GitHub reads none as its own;
  * - `gathered(lines, minutes)`: what `lines()` answers once the command's end is among them, or
@@ -207,8 +210,9 @@ MINUTES = 30
 UNCHANGED = "The new version was not started, and what ran before it still runs."
 RELEASE_FAILED = UNCHANGED + " A migration that stopped halfway may have changed a part of the database, and that stays. Fix it and push again."
 UNCLEAN = "The app's image has no shell with awk, so OpsCrew can't take the app's secrets out of what the command wrote, and doesn't show it here."
-TOO_LONG = f"The release command (app.releaseCommand) took longer than {MINUTES} minutes"
-LATE = f"{TOO_LONG}, so it was stopped."
+TOO_LONG = f"The release command (app.releaseCommand) didn't finish within {MINUTES} minutes"
+EXITS = "Check that it exits when its work is done."
+LATE = f"{TOO_LONG}, so it was stopped. {EXITS}"
 CLEANED = ${JSON.stringify(CLEANED)}
 
 
