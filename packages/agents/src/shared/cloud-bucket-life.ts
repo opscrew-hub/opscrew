@@ -3,7 +3,7 @@
  * outlives the app unless the user asks for its deletion and types a name for it, a new provision
  * connects the app to it again, and `opscrew status` shows it.
  */
-import { copyFile, mkdtemp, readdir, rm } from "node:fs/promises";
+import { rm } from "node:fs/promises";
 import path from "node:path";
 import type {
   IacEngine,
@@ -33,6 +33,7 @@ import { hintOf } from "./errors";
 import { readValidJson } from "./files";
 import { beforeChanges, managedCloudName } from "./managed-cloud";
 import { deployedResources } from "./managed-place";
+import { planningCopy, removeLeftCopies } from "./planning-copy";
 
 type Connector = Pick<ManagedCloudConnector, "bucket" | "emptyBucket" | "fileStore">;
 type Cloud = "aws" | "azure" | "gcp";
@@ -428,10 +429,6 @@ export interface BucketAtDestroy {
   close(): Promise<void>;
 }
 
-/** The files of the root module, and its state, that a plan needs. */
-const PLANNED =
-  /(?:\.tf|\.tf\.json|\.tfvars|\.tfvars\.json|^\.terraform\.lock\.hcl|^terraform\.tfstate)$/;
-
 /**
  * The app's bucket in `opscrew destroy`. A destroy plan deletes all that the state holds, and a cloud
  * refuses to delete a bucket with files, halfway through. So the bucket is no part of that plan: it is
@@ -462,6 +459,7 @@ export async function bucketAtDestroy(
     close: async () => undefined,
   };
   if (its === undefined) return nothing;
+  await removeLeftCopies(deps.paths.stateDir);
   const inState = await appBucketName(deps.paths, plan);
   const file = leftFile(deps, plan);
   const left = (await readValidJson(file, LeftSchema))?.name;
@@ -538,13 +536,7 @@ export async function bucketAtDestroy(
   const stays = `The app's ${word} ${name} on ${cloud} stays with its files${holds === "" ? "" : ` (${holds})`}, and ${costText(plan, bucket)}.`;
 
   // Copied so that a refused plan leaves the state as it was.
-  let copy: string | undefined;
-  if (addresses.length > 0) {
-    copy = await mkdtemp(path.join(deps.paths.stateDir, "destroy-"));
-    for (const one of await readdir(infraDir)) {
-      if (PLANNED.test(one)) await copyFile(path.join(infraDir, one), path.join(copy, one));
-    }
-  }
+  const copy = addresses.length > 0 ? await planningCopy(infraDir, deps.paths.stateDir) : undefined;
   const env =
     copy === undefined
       ? deps.env
