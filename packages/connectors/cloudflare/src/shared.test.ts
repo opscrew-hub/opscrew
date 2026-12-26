@@ -197,8 +197,11 @@ describe("the probe rule of apps that check only the start of the path (#629)", 
       "/ana/phpmyadmin/compare/v1.0...v2.0",
       "/ana/site/src/branch/main/xmlrpc.php",
       "/remote.php/dav/files/ana/100%20days/.env",
+      "/ana/site/src/branch/main/.github/50%25.md",
     ]) {
       for (const how of WAYS) expect(blocks(expression, path, how), path).toBe(false);
+      // The common rule has `/.git` only at the start.
+      if (path.includes("/.git")) continue;
       if (path.length > 1) expect(blocks(blockExpression(CLOUD), path), path).toBe(true);
     }
   });

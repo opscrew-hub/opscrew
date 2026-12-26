@@ -1188,6 +1188,11 @@ describe("a static site's port", () => {
     const exposed = await detectProject(await site({ Dockerfile: `${nginx}EXPOSE 80\n` }));
     expect(exposed).toMatchObject({ appKind: "static-spa", port: 80 });
     expect((await detectProject(await site({ Dockerfile: nginx }))).port).toBeUndefined();
+    // Only the last stage is in the image.
+    const stages = `FROM node:24 AS dev\nEXPOSE 5173\n${nginx}`;
+    const last = await detectProject(await site({ Dockerfile: `${stages}EXPOSE 8081\n` }));
+    expect(last.port).toBe(8081);
+    expect((await detectProject(await site({ Dockerfile: stages }))).port).toBeUndefined();
     expect((await detectProject(await site({}))).port).toBeUndefined();
   });
 });
