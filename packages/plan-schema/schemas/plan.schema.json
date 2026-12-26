@@ -5282,6 +5282,23 @@
               "type": "integer",
               "minimum": 0,
               "maximum": 1000
+            },
+            "startScript": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "files": {
+                  "maxItems": 16,
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": ["path"],
+              "additionalProperties": false
             }
           },
           "required": ["serverScript"],
@@ -5968,6 +5985,23 @@
                       "type": "integer",
                       "minimum": 0,
                       "maximum": 1000
+                    },
+                    "startScript": {
+                      "type": "object",
+                      "properties": {
+                        "path": {
+                          "type": "string"
+                        },
+                        "files": {
+                          "maxItems": 16,
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        }
+                      },
+                      "required": ["path"],
+                      "additionalProperties": false
                     }
                   },
                   "required": ["serverScript"],

@@ -63,6 +63,7 @@ import { mayGoBack } from "../shared/running-release";
 import { serverWords } from "../shared/server-address";
 import { typedApprovalRefused } from "../snapshot/restore-checks";
 import { bucketKeyVariable, readAppValues } from "../values/record";
+import { edgeMove } from "./edge";
 import { oldSideTarget } from "./layouts";
 import { askOldSide, type LostAnswer } from "./lost-check";
 import type { LostPool } from "./lost-pool";
@@ -82,7 +83,15 @@ import { oldPrimaries } from "./old-primary";
 import { oldServer, sameAddress, sharesHost } from "./servers";
 import { auditMove, type MoveSession, moveOf, remoteFor } from "./session";
 import { placeWords, sideWords } from "./sides";
-import { ABORT_COMMAND, FINISH_COMMAND, managedDns, providerWords, RUN_COMMAND } from "./texts";
+import {
+  ABORT_COMMAND,
+  edgeName,
+  FINISH_COMMAND,
+  managedDns,
+  providerWords,
+  RUN_COMMAND,
+  rootSwitches,
+} from "./texts";
 import type { RetargetOptions } from "./types";
 import { stepBefore } from "./window";
 
@@ -689,7 +698,11 @@ export async function approveLost(
     ...(input.pool === undefined ? [] : ["", ...input.pool.lines, ""]),
     managedDns(plan)
       ? `The DNS records of ${plan.dns.domain} point to the new address as soon as OpsCrew has it.`
-      : "OpsCrew shows you the new address for your DNS records as soon as it has it.",
+      : edgeMove(plan)
+        ? `${edgeName(plan)} gets the new server as its origin server; the records of ${plan.dns.domain} stay as they are.`
+        : rootSwitches(plan)
+          ? `The DNS records of ${plan.dns.domain} at ${edgeName(plan)} point to the new address as soon as OpsCrew has it.`
+          : "OpsCrew shows you the new address for your DNS records as soon as it has it.",
     `There is no way back once the new side exists: until then \`${ABORT_COMMAND}${flags}\` undoes the move.`,
     ...(comesBack ? ["", comesBackText(plan, from)] : []),
     ...rotationText(plan, flags),

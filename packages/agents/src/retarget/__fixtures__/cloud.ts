@@ -285,6 +285,12 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
     job?: (job: string, run: string) => string | undefined;
     send?: boolean;
     stop?: boolean;
+    /** The app there starts and the answer is lost, or it never starts. */
+    start?: "lost" | "never";
+    /** The server's calls that get no answer, by the start of their Docker command. */
+    server?: string;
+    /** No write at Cloudflare gets through. */
+    dns?: boolean;
     deleteDump?: boolean;
   } = {};
   let sending = "";
@@ -383,10 +389,12 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
       for (const name of Object.keys(runs.workers)) runs.workers[name] = 0;
     },
     startApp: async ({ stopped }) => {
+      if (fail.start === "never") throw new Error("the cloud has no room for it");
       if (stopped.web !== undefined) runs.web = Number(stopped.web.count);
       for (const [name, part] of Object.entries(stopped.workers ?? {})) {
         runs.workers[name] = Number(part.count);
       }
+      if (fail.start === "lost") throw new Error("the cloud's answer was lost");
     },
   });
   const changes = ["stopApp", "startApp", "deleteDump", "writeSecrets", "setDatabasePassword"];
@@ -412,6 +420,9 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
   h.hosts.run = async (ip, command) => {
     alive();
     const what = /docker compose (stop|up -d)\b.*$/.exec(command)?.[0];
+    if (fail.server !== undefined && what?.startsWith(fail.server)) {
+      throw new Error("the server doesn't answer");
+    }
     return what === undefined ? onHost(ip, command) : effect(what, () => onHost(ip, command));
   };
 
@@ -562,6 +573,7 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
   const atCloudflare: typeof accounts.fetch = async (input, init) => {
     const { method = "GET" } = init ?? {};
     if (method !== "GET") {
+      if (fail.dns === true) throw new Error("Cloudflare doesn't answer");
       return effect(`Cloudflare ${method}`, () => accounts.fetch(input, init));
     }
     alive();

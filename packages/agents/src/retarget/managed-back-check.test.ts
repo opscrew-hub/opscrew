@@ -19,6 +19,7 @@ const service = (kind: string, name: string, version = "8", options = {}) => ({
 });
 const server = (...services: object[]) => ({ ...next, services }) as unknown as DeployPlan;
 
+const COMPUTES = { aws: "ecs-fargate", azure: "container-apps", gcp: "cloud-run" } as const;
 const SERVICES = { aws: "rds", azure: "flexible", gcp: "cloud-sql" } as const;
 
 /** The app at `provider`, with a database of `kind` and the other `components`. */
@@ -31,7 +32,11 @@ function cloud(
   return {
     ...next,
     services: [],
-    target: { provider, components: { ...(database && { database }), ...components } },
+    target: {
+      provider,
+      compute: COMPUTES[provider],
+      components: { ...(database && { database }), ...components },
+    },
   } as unknown as DeployPlan;
 }
 
@@ -81,6 +86,24 @@ describe("what a move from a cloud takes (feature 104)", () => {
       /out of aurora-dsql[\s\S]*opscrew promote/,
     );
     expect(() => requireLeavable(cloud(), "your new server")).not.toThrow();
+  });
+
+  it("takes workers and scheduled jobs along only where a stop at the cloud takes them too", () => {
+    const at = (provider: keyof typeof SERVICES, compute: string) => {
+      const old = cloud(provider);
+      const one = (name: string) => ({ name, command: "node it.js", enabled: true });
+      const processes = { ...old.processes, workers: [one("mailer")], cron: [one("nightly")] };
+      const plan = { ...old, processes, target: { ...old.target, compute } };
+      return () => requireLeavable(plan as unknown as DeployPlan, "your new server");
+    };
+    expect(at("aws", "ecs-fargate")).not.toThrow();
+    expect(at("aws", "ec2-compose")).not.toThrow();
+    expect(at("gcp", "compute-engine")).not.toThrow();
+    // Nothing runs them there.
+    expect(at("gcp", "cloud-run")).not.toThrow();
+    expect(at("azure", "container-apps")).toThrow(
+      "it runs mailer and nightly beside its web process, and OpsCrew can't stop them on Azure yet",
+    );
   });
 
   it.each([

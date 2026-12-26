@@ -131,14 +131,14 @@ const DISK: TestFigures = {
   figures: {
     write: words("Writing one large file", "MB/s", "higher"),
     "random-read": words("Reads of 4 KB at random places", "per second", "higher"),
-    "random-read-p99": words("Slowest 1 in 100 of them", "ms", "lower"),
+    "random-read-p99": words("Slowest 1 in 100 reads of 4 KB", "ms", "lower"),
     "random-write": words("Writes of 4 KB at random places", "per second", "higher"),
     "synced-write": words(
       "Writes that wait until the disk has them for good",
       "per second",
       "higher",
     ),
-    "synced-write-p99": words("Slowest 1 in 100 of those waits", "ms", "lower"),
+    "synced-write-p99": words("Slowest 1 in 100 writes that wait for the disk", "ms", "lower"),
   },
 };
 
@@ -177,7 +177,7 @@ const WAKE: TestFigures = {
   },
   figures: {
     mean: words("How late a waiting program wakes, on average", "µs", "lower"),
-    worst: words("The latest of them", "µs", "lower"),
+    worst: words("The latest a waiting program woke", "µs", "lower"),
   },
 };
 

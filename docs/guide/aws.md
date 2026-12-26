@@ -59,7 +59,7 @@ cheaper/higher-availability alternatives:
 
 | Preset | Typical compute | Best for |
 | --- | --- | --- |
-| `aws-lean` | EC2 + Compose for an app with a database, a cache or workers; otherwise Lightsail Containers, or Lambda Web Functions for an app that reads no environment variable | Side projects, low-traffic apps, tight budgets |
+| `aws-lean` | EC2 + Compose for an app with a database, a cache, workers or cron jobs; otherwise Lightsail Containers, or Lambda Web Functions for an app that reads no environment variable | Side projects, low-traffic apps, tight budgets |
 | `aws-balanced` | ECS Fargate behind an ALB + RDS Single-AZ | Production SaaS with managed upgrades and zero server patching |
 | `aws-production-ha` | ECS Fargate multi-task + RDS Multi-AZ | High-availability workloads with strict uptime needs |
 
@@ -157,10 +157,10 @@ variables.
 Design doesn't offer what OpsCrew can't set up and connect: Aurora, DocumentDB, Keyspaces, a
 database on the instance's own disk, S3 buckets, SES, EventBridge schedules, and a database or cache
 beside Lambda or Lightsail, which don't reach the private network. A plan that names one is refused
-before the apply, and the message says what to do. For files, mail and scheduled jobs, use a service
-of your own and give the app its settings. OpsCrew runs no cron jobs on AWS (from `vercel.json`,
-`cron.php` or `opscrew/declared.yaml`): `design` names the ones it found. Jobs that the app's own code
-starts, with node-cron or APScheduler for example, run where the app runs all the time, once in each
+before the apply, and the message says what to do. For files and mail, use a service of your own and
+give the app its settings. OpsCrew runs the app's [cron jobs](workers-and-cron.md#cron-jobs) (from
+`vercel.json`, `cron.php` or `opscrew/declared.yaml`) on EC2 + Compose only: elsewhere `design` names
+the ones that won't run. Jobs that the app's own code starts, with node-cron or APScheduler for example, run where the app runs all the time, once in each
 copy of it; on Lambda they don't run on time, and `design` says so. **An app that already has a
 bucket of OpsCrew's keeps it**, also when you run `design` again.
 
@@ -409,6 +409,15 @@ servers. The instance has an Elastic IP, so its address survives a stop and star
 `instance_public_ip` the address itself (an `A` record target). Its disk is 20 GB, room for your
 images (Ubuntu's own image has 8 GiB); change it with `--set compute.volumeGb=<GB>`, and the price
 follows. A later apply never replaces the instance for a newer Ubuntu image.
+
+The app's [workers and cron jobs](workers-and-cron.md) run on that instance too, beside the web
+process, as on OpsCrew's servers. They have no price of their own, but they need memory. For a new
+instance, `design` picks the cheapest size of its family that holds the app with them. A type you
+chose and an instance that runs already stay as they are: `design` warns when they are too small and
+names the type to choose. Another type stops and starts the instance, and the approval says so. Without
+its last worker or job, an instance stays as large as it is: `design` names the type it would choose
+now. For an app that is deployed, `provision` names the workers and jobs it adds, and the next deploy
+starts them. A deploy [cuts off a job](workers-and-cron.md#cron-jobs) that still runs after 10 seconds.
 
 On Lightsail Containers, the `app_endpoint` output is the container service's default domain
 (`<service>.<id>.<region>.cs.amazonlightsail.com`); on Lambda, it is the function URL's host

@@ -133,6 +133,7 @@ function printed(facts: LinuxGsmFacts): string {
     `unit_active=${facts.unitActive ? "active" : "inactive"}`,
     `unit_enabled=${facts.unitEnabled ? "yes" : "no"}`,
     `unit_failed=${facts.unitFailed ? "yes" : "no"}`,
+    ...(facts.unitReloadDue ? ["unit_reload=due"] : []),
     ...(facts.portsBlock === undefined ? [] : [`ports_block=${facts.portsBlock}`]),
     ...(facts.ufwOpen === undefined ? [] : [`ufw_open=${facts.ufwOpen.join(" ")} `]),
     ...(facts.ufwOwn === undefined ? [] : [`ufw_own=${facts.ufwOwn.join(" ")} `]),
@@ -153,6 +154,7 @@ describe("bare-metal LinuxGSM drift (feature 082, #398)", () => {
       unitSha256: "b".repeat(64),
       journalSudoersSha256: undefined,
       unitEnabled: false,
+      unitReloadDue: true,
       envPresent: true,
     };
     const differences = linuxGsmDifferences(plan, changed);
@@ -164,6 +166,7 @@ describe("bare-metal LinuxGSM drift (feature 082, #398)", () => {
       `The systemd unit /etc/systemd/system/opscrew-gamesrv-${app}.service is missing or differs from opscrew/plan.yaml.`,
       `The read-only journal helper /usr/local/libexec/opscrew-linuxgsm-journal-${app} that \`opscrew logs\` runs, or its sudoers rule /etc/sudoers.d/opscrew-linuxgsm-journal-${app}, is missing or differs from opscrew/plan.yaml.`,
       `The service opscrew-gamesrv-${app}.service does not start at boot.`,
+      `systemd hasn't read the newest files of the service opscrew-gamesrv-${app}.service yet.`,
       `The environment file an older version created (/etc/opscrew/gamesrv/${app}.env) is there.`,
     ]);
   });

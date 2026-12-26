@@ -17,7 +17,7 @@ import { movingDeps } from "../managed-side";
 import { run } from "./assert";
 import { type CloudHarnessOptions, cloudHarness, finish, planOf, toSwitch } from "./cloud";
 
-export interface BackHarnessOptions extends Pick<CloudHarnessOptions, "kind" | "postgres"> {
+export interface BackHarnessOptions extends Pick<CloudHarnessOptions, "cloud" | "kind" | "postgres"> {
   dns?: "cloudflare" | "other";
   release?: boolean;
   interactive?: boolean;
@@ -31,6 +31,7 @@ const atRealPlace = (dir: unknown) =>
 
 export async function backHarness(options: BackHarnessOptions = {}) {
   const { files, interactive = true, release = false, ...rest } = options;
+  const { cloud = "aws" } = rest;
   /** The bucket's versions, the newest of a file last; each write makes one. */
   const versions: (ManagedCloudFileVersion & { content: string })[] = [];
   const put = (name: string, content: string) => {
@@ -59,11 +60,11 @@ export async function backHarness(options: BackHarnessOptions = {}) {
   });
   h.byHand.proved = true;
   if (rest.dns === "other") {
-    await run(h, { to: "aws" });
+    await run(h, { to: cloud });
     await h.merge();
     h.byHand.moved = true;
     expect(await run(h)).toMatchObject({ step: "switched", done: true });
-  } else expect(await toSwitch(h)).toMatchObject({ step: "switched", done: true });
+  } else expect(await toSwitch(h, { to: cloud })).toMatchObject({ step: "switched", done: true });
   expect(await finish(h)).toMatchObject({ step: "finished", done: true });
   // Its last pull request is merged, and the user is on that branch.
   await h.git(h.root, "checkout", "-B", "main");

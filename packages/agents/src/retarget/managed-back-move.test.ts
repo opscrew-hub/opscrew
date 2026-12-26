@@ -2,7 +2,7 @@ import { findExecutable } from "@opscrew/core";
 import { describe, expect, it } from "vitest";
 import { APP, DOMAIN } from "../testing";
 import { caught, crashOn, everythingPrinted, run } from "./__fixtures__/assert";
-import { CLOUD_ADDRESS, planOf, visits } from "./__fixtures__/cloud";
+import { CLOUD_ADDRESS, CLOUDS, planOf, visits } from "./__fixtures__/cloud";
 import { type BackHarness, type BackHarnessOptions, backHarness } from "./__fixtures__/cloud-back";
 import { abortRetarget, finishRetarget } from "./index";
 import type { RetargetOptions, RetargetResult } from "./types";
@@ -342,6 +342,24 @@ describe.skipIf(!findExecutable("git"))("a move from AWS to a server (feature 10
     expect(h.infra.up).toBe(true);
     expect(h.clashes).toEqual([]);
   });
+
+  it.each(["postgres", "mysql"] as const)(
+    "moves an app with %s from Google Cloud",
+    async (kind) => {
+      const h = await ready({ cloud: "gcp", kind });
+      expect(await run(h)).toMatchObject({ step: "switched", done: true });
+      expect([h.host().app, h.runs.web]).toEqual([true, 0]);
+      expect(await abort(h)).toMatchObject({ step: "aborted", done: true });
+      expect([h.host().app, h.runs.web, h.infra.up]).toEqual([false, 1, true]);
+      expect(visits(h)).toEqual([`A ${CLOUDS.gcp.address}`]);
+      expect(h.clashes).toEqual([]);
+
+      const ends = await switched({ cloud: "gcp", kind });
+      expect(await finish(ends)).toMatchObject({ step: "finished", done: true });
+      expect(ends.infra.up).toBe(false);
+      expect((await planOf(ends)).target).toMatchObject({ provider: ends.to });
+    },
+  );
 
   it("moves MySQL too", async () => {
     const h = await switched({ kind: "mysql" });

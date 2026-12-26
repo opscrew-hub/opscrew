@@ -1,7 +1,7 @@
 import { cp, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { findExecutable } from "@opscrew/core";
-import { writeArtifact } from "@opscrew/plan-schema";
+import { readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { APP, DOMAIN, SERVER_IPV4 } from "../testing";
 import { caught, crashOn, everythingPrinted, run } from "./__fixtures__/assert";
@@ -674,16 +674,75 @@ describe.skipIf(!findExecutable("git"))("the workers of an app that moves (featu
     expect(h.clashes).toEqual([]);
   });
 
+  it("never go to AWS's option with a server, whose workers a move couldn't stop", async () => {
+    const h = await cloudHarness({ workers });
+    const error = await caught(run(h, { to: "aws", option: "lean" }));
+    expect(error.message).toContain("it needs the app on ecs-fargate and ecs-ec2");
+    expect(h.applied).toEqual([]);
+  });
+
+  it("start again on AWS when the way back is undone, as they were", async () => {
+    const h = await cloudHarness({ workers });
+    expect(await toSwitch(h)).toMatchObject({ step: "switched", done: true });
+    h.hosts.fail = (_host, op) => (op === "start app" ? new Error("no such image") : undefined);
+    await caught(abort(h));
+    expect(h.runs).toEqual({ web: 1, workers: { mailer: 2, reports: 2 } });
+    h.hosts.fail = undefined;
+    expect(await abort(h)).toMatchObject({ step: "aborted", done: true });
+    expect(h.clashes).toEqual([]);
+  });
+
   it.each([
-    { cloud: "gcp", named: { found: "mailer" } },
-    { cloud: "gcp", named: { own: "reports" } },
-    { cloud: "azure", named: { own: "reports" } },
+    [
+      "a worker",
+      {
+        workers: [
+          {
+            name: "mailer",
+            command: "node mailer.js",
+            evidence: ["Procfile"],
+            source: "procfile",
+            single: false,
+          },
+        ],
+      },
+      "mailer",
+    ],
+    [
+      "a job",
+      { cronJobs: [{ schedule: "0 5 * * *", command: "php cron.php", source: "cron.php" }] },
+      "cron",
+    ],
+    // Azure can't say this one: the move's own reason comes first.
+    [
+      "a job Azure can't time",
+      { cronJobs: [{ schedule: "0 0 1 * 1", command: "php cron.php", source: "cron.php" }] },
+      "cron",
+    ],
+  ])("stop a move to Azure that would add %s", async (_what, found, name) => {
+    const h = await cloudHarness({ cloud: "azure" });
+    const file = h.paths.files.architecture;
+    const architecture = await readArtifact("architecture", file);
+    const facts = { ...architecture.facts, ...found } as typeof architecture.facts;
+    await writeArtifact("architecture", file, { ...architecture, facts });
+    const error = await caught(run(h, { to: "azure" }));
+    expect(error.message).toContain(`${name} would run there, and OpsCrew can't stop it on Azure`);
+    expect(error.hint).not.toContain("--set");
+    expect(h.applied).toEqual([]);
+    expect((await planOf(h)).target).toEqual(h.plan.target);
+  });
+
+  it.each([
+    { cloud: "gcp", named: { found: "mailer" }, why: "doesn't run on Cloud Run yet" },
+    { cloud: "gcp", named: { own: "reports" }, why: "doesn't run on Cloud Run yet" },
+    { cloud: "azure", named: { own: "reports" }, why: "can't stop it on Azure yet" },
   ] as const)(
-    "are refused where only the web process runs: $cloud $named",
-    async ({ cloud, named }) => {
+    "are refused where they don't run or can't be stopped: $cloud $named",
+    async ({ cloud, named, why }) => {
       const h = await cloudHarness({ cloud, workers: named });
       const error = await caught(run(h, { to: cloud }));
-      expect(error.message).toContain(`${Object.values(named)[0]} wouldn't run there`);
+      expect(error.message).toContain(String(Object.values(named)[0]));
+      expect(error.message).toContain(why);
       expect(error.hint).toContain("enabled: false");
       expect(h.applied).toEqual([]);
       expect((await planOf(h)).target).toEqual(h.plan.target);

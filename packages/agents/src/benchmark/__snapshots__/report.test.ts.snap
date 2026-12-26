@@ -52,13 +52,13 @@ Disk
     It decides how long a backup, a restore or a large upload takes to store.
   Reads of 4 KB at random places: 95,361 per second (95,361 to 95,361 in 3 runs)
     It decides how fast a database or a large app answers when what it needs isn't in memory yet.
-  Slowest 1 in 100 of them: 0.67 ms (0.67 to 0.67 in 3 runs)
+  Slowest 1 in 100 reads of 4 KB: 0.67 ms (0.67 to 0.67 in 3 runs)
     One read in a hundred waited longer than this, and whoever asked waits with it.
   Writes of 4 KB at random places: 83,592 per second (83,592 to 83,592 in 3 runs)
     It decides how many small changes at once the disk takes in.
   Writes that wait until the disk has them for good: 612 per second (612 to 612 in 3 runs)
     A database waits like this before it says that a change is saved, so one user's changes can't be saved faster than this.
-  Slowest 1 in 100 of those waits: 1.8 ms (1.8 to 1.8 in 3 runs)
+  Slowest 1 in 100 writes that wait for the disk: 1.8 ms (1.8 to 1.8 in 3 runs)
     One saved change in a hundred waits longer than this for the disk alone, before the database's own work.
 
 HTTPS handshakes
@@ -80,7 +80,7 @@ PostgreSQL (db)
     The app waits this long for PostgreSQL each time it asks, while the server is at full load.
   Transactions that read and write: 4,280 per second (4,280 to 4,280 in 3 runs)
     It is the most PostgreSQL did here with made-up data in the memory it has; the app's own work is often heavier, so count on a part of it.
-  Mean delay of such a transaction: 1.9 ms (1.9 to 1.9 in 3 runs)
+  Mean delay of a transaction that reads and writes: 1.9 ms (1.9 to 1.9 in 3 runs)
     The app waits this long for PostgreSQL each time it asks, while the server is at full load.
 
 CPU, one core again at the end

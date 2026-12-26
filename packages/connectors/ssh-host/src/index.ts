@@ -904,6 +904,14 @@ export {
 } from "./server-firewall";
 export { settleHostPlan } from "./settle";
 export {
+  type DesiredStartScript,
+  GAME_RELEASE_FILE,
+  GAME_RELEASE_WAITING_FILE,
+  START_SCRIPT_MINUTES,
+  startScriptHelperPath,
+  startScriptStateDir,
+} from "./start-script";
+export {
   STORAGE_DROP_IN,
   STORAGE_EDGE_DIR,
   STORAGE_EDGE_PROJECT,

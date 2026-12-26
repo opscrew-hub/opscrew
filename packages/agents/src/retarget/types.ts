@@ -82,6 +82,8 @@ export interface RetargetServices
     | "objectStorage"
     // OpsCrew Managed DNS (#187): the domain's records at the cutover.
     | "dnssrv"
+    // A third-party edge or DNS provider (#607): its key's check, its zone and its origin server.
+    | "edgeFetch"
     // A lost app server's servers on demand, deleted from this computer (100, 105).
     | "serverPool"
   > {

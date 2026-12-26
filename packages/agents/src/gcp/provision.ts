@@ -18,11 +18,12 @@ import type {
   PolicyResult,
 } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
-import type { RenderedFile } from "@opscrew/iac-templates";
+import { cloudProcesses, type RenderedFile } from "@opscrew/iac-templates";
 import { type DeployPlan, readArtifact, requireWebProcess } from "@opscrew/plan-schema";
 import { blockingPolicyFailures, evaluatePlanPolicies } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
 import { databaseTlsText } from "../design/database-tls";
+import { computeRuns } from "../design/idle-processes";
 import { managedRenderInputs } from "../design/managed-php";
 import { managedPlan, markManagedPlanApplied, saveManagedPlan } from "../provision/managed-plan";
 import {
@@ -38,8 +39,9 @@ import {
 import { managedCloudVariableInputs } from "../provision/publish";
 import { type RunningCompute, runningVariables } from "../provision/running-variables";
 import type { ProvisionServices } from "../provision/types";
+import { addedProcesses, keepProcesses } from "../shared/added-processes";
 import { changeGenerated, GeneratedValuesSchema, generatedValuesFile } from "../shared/app-secrets";
-import { deletedDataTexts } from "../shared/cloud-data";
+import { deletedDataTexts, resizedServerTexts } from "../shared/cloud-data";
 import { dataTaskInput, dataTaskText } from "../shared/data-task";
 import { deployedDatabaseInput } from "../shared/deployed-database";
 import { approveAndWriteRenderedFiles, readValidJson } from "../shared/files";
@@ -78,6 +80,7 @@ import {
   plannedProject,
   requireProject,
 } from "./project";
+import { reservedByUser, serverAddress } from "./server-address";
 
 const CLOUD_RUN: RunningCompute = {
   computeKind: "cloud-run",
@@ -313,6 +316,19 @@ export async function runGcpProvision(
     }),
   );
 
+  const address = await serverAddress(deps, connector, {
+    app: {
+      appName: plan.app.name,
+      environment: deps.paths.environment,
+      region,
+      compute: target.compute,
+    },
+    held,
+    reservedAs: await reservedByUser(infraDir),
+    again,
+  });
+  if (address.unknown !== undefined) deps.reporter.warn(address.unknown);
+
   const settings = managedRenderInputs(plan);
   const web = requireWebProcess(plan, "the Google Cloud render");
   const hclFiles = plugin.renderHcl({
@@ -328,6 +344,8 @@ export async function runGcpProvision(
     ...(values.names.length > 0 ? { secretNames: values.names } : {}),
     ...settings,
     ...(held.length > 0 ? { stateResources: held } : {}),
+    ...(address.unknown === undefined ? {} : { serverAddressUnknown: true }),
+    ...(address.reservedAs === undefined ? {} : { serverAddressReservedAs: address.reservedAs }),
     ...(await fileRulesInput(deps, { plan, connector, outputs, held })),
     ...(await deployedDatabaseInput(deps, {
       plan,
@@ -338,6 +356,11 @@ export async function runGcpProvision(
     })),
   });
 
+  const processes = computeRuns(target.compute).cron ? cloudProcesses(plan) : undefined;
+  const added =
+    processes === undefined || held.length === 0
+      ? undefined
+      : await addedProcesses(deps, plan, { workflow: plan.cicd.workflowPath });
   const workflowFile = plugin.renderWorkflow({
     appName: plan.app.name,
     environment: deps.paths.environment,
@@ -349,6 +372,7 @@ export async function runGcpProvision(
     ...(settings.appEnv === undefined ? {} : { appEnv: settings.appEnv }),
     ...(settings.release === undefined ? {} : { release: settings.release }),
     ...managedCloudVariableInputs(plan),
+    ...(processes === undefined ? {} : { processes }),
     imageRegistry: plan.cicd.registry === "ghcr" ? "ghcr" : "artifact-registry",
   });
 
@@ -366,6 +390,7 @@ export async function runGcpProvision(
     what: "the deploy workflow",
     note: serverReleaseText(plan),
   });
+  if (added !== undefined) deps.reporter.info(added);
 
   await mkdir(infraDir, { recursive: true });
   const writeRendered = async (
@@ -395,12 +420,20 @@ export async function runGcpProvision(
 
   deps.reporter.step("Running OpenTofu init and plan for Google Cloud");
   await options.engine.init(infraDir, { env: deps.env });
-  const planned = await managedPlan(deps, {
-    cloud: "gcp",
-    engine: options.engine,
-    dir: infraDir,
-    ...(options.approveHashes === undefined ? {} : { approveHashes: options.approveHashes }),
-  });
+  // As a variable: the infrastructure's files, which are committed, never name the address.
+  const env =
+    address.present === undefined
+      ? deps.env
+      : { ...deps.env, TF_VAR_server_address: address.present };
+  const planned = await managedPlan(
+    { ...deps, env },
+    {
+      cloud: "gcp",
+      engine: options.engine,
+      dir: infraDir,
+      ...(options.approveHashes === undefined ? {} : { approveHashes: options.approveHashes }),
+    },
+  );
   const planSummary = planned.summary;
   await requireProject(deps, plan, planSummary.planJson);
 
@@ -428,7 +461,20 @@ export async function runGcpProvision(
 
   // Saved like a server target's plan, so the hash shown can be approved by a later run.
   await saveManagedPlan(deps, planned, policyResults);
-  const deleted = deletedDataTexts(plan, planSummary.changes);
+  const effects = [
+    ...deletedDataTexts(plan, planSummary.changes),
+    ...resizedServerTexts(planSummary, { keepsAddress: address.unknown === undefined }),
+    ...(address.present === undefined
+      ? []
+      : [
+          "This plan reserves the public address the app's server has, so it stays the same when the server stops and starts. It costs the same.",
+        ]),
+    ...(address.reservedAs === undefined || held.includes("data.google_compute_address.app")
+      ? []
+      : [
+          `The app's server keeps your own reserved address ${address.reservedAs}: OpsCrew neither changes nor deletes it.`,
+        ]),
+  ];
 
   values.newDatabase?.(planSummary.changes);
   const hold = options.holdAddress === true ? { issuer: "pki.goog" } : undefined;
@@ -436,7 +482,7 @@ export async function runGcpProvision(
   const heldRecords = (dns: Awaited<ReturnType<typeof syncGcpDns>>) =>
     dns.held === undefined ? {} : { heldDnsRecords: dns.held };
   if (options.planOnly === true) {
-    for (const text of deleted) deps.reporter.warn(text);
+    for (const text of effects) deps.reporter.warn(text);
     // The records plan of what an earlier apply left in the state, so a script can approve it too.
     const dns = await syncGcpDns(deps, {
       ...dnsInput,
@@ -461,6 +507,7 @@ export async function runGcpProvision(
   const earlier = await options.engine.output(infraDir, { env: deps.env });
   if (planChangesNothing(planSummary) && !(await hasManagedValues(values, earlier))) {
     await keepEarlierServer(deps, false);
+    await keepProcesses(deps, plan, processes !== undefined);
     deps.reporter.success(`The Google Cloud infrastructure of ${plan.app.name} is up to date.`);
     const dns = await syncGcpDns(deps, {
       ...dnsInput,
@@ -485,7 +532,7 @@ export async function runGcpProvision(
   const decision = await deps.approvals.request({
     kind: "iac-apply",
     title: `Apply GCP ${target.preset} plan for ${plan.app.name} (${target.region})`,
-    details: `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).${project === undefined ? "" : ` In the Google Cloud project ${project}.`}${deleted.map((text) => ` ${text}`).join("")}${dataTaskText(planSummary.changes)}${releaseTaskText(plan, planSummary)}${fileVersionsText(planSummary)}${databaseTlsText(target)}${letGo.before}${await managedValuesText(values, earlier, STORE)}`,
+    details: `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).${project === undefined ? "" : ` In the Google Cloud project ${project}.`}${effects.map((text) => ` ${text}`).join("")}${dataTaskText(planSummary.changes)}${releaseTaskText(plan, planSummary)}${fileVersionsText(planSummary)}${databaseTlsText(target)}${letGo.before}${await managedValuesText(values, earlier, STORE)}`,
     planHash: planSummary.planHash,
     policy: policyResults,
     ...(deletes ? { allowDestroy: true, confirmPhrase: plan.app.name } : {}),
@@ -538,6 +585,7 @@ export async function runGcpProvision(
   });
 
   await keepEarlierServer(deps, false);
+  await keepProcesses(deps, plan, processes !== undefined);
   deps.reporter.success(
     `Applied GCP plan for ${plan.app.name} in ${target.region} (plan hash ${planSummary.planHash.slice(0, 12)}).`,
   );

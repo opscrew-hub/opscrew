@@ -1581,6 +1581,47 @@ describe.skipIf(!findExecutable("git"))("runProvision", () => {
     });
   });
 
+  it("refuses OpsCrew's own Dockerfile from before the app had cron jobs (#575)", async () => {
+    const { deps, services, git, root, engine } = await setup();
+    const plan = await readArtifact("plan", deps.paths.files.plan);
+    const job = { name: "cleanup", schedule: "0 3 * * *", command: "npm run cleanup" };
+    const withJob = (enabled: boolean, builder: "generated-dockerfile" | "own-dockerfile") =>
+      writeArtifact("plan", deps.paths.files.plan, {
+        ...plan,
+        app: {
+          ...plan.app,
+          build: {
+            builder,
+            chosen: "auto",
+            reason: "a Node.js app",
+            runtime: { language: "node", version: "22" },
+            probe: "node",
+            automatic: builder,
+          },
+        },
+        processes: { ...plan.processes, cron: [{ ...job, enabled }] },
+      });
+    const provision = () => runProvision(deps, { services, planOnly: true });
+    await withJob(true, "generated-dockerfile");
+    await expect(provision()).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringMatching(/^Dockerfile lacks supercronic/),
+      hint: expect.stringMatching(
+        /`opscrew adapt`.*\bADD --checksum=sha256:\S+ .*supercronic.*enabled: false/,
+      ),
+    });
+    expect(engine.calls).not.toContain("plan");
+    // The deploy adds it to the user's own image itself, and an app without jobs needs none.
+    await withJob(true, "own-dockerfile");
+    await expect(provision()).resolves.toBeDefined();
+    await withJob(false, "generated-dockerfile");
+    await expect(provision()).resolves.toBeDefined();
+    await writeFile(join(root, "Dockerfile"), "FROM node\nADD x /usr/local/bin/supercronic\n");
+    await git(root, "commit", "-qam", "supercronic");
+    await withJob(true, "generated-dockerfile");
+    await expect(provision()).resolves.toBeDefined();
+  });
+
   it("needs no committed Dockerfile when Buildpacks or Railpack builds the image (012)", async () => {
     for (const builder of ["buildpacks", "railpack"] as const) {
       const { deps, services, git, root } = await setup();

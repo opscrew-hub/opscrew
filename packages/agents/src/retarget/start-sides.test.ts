@@ -183,7 +183,7 @@ describe.skipIf(!findExecutable("git"))("startMove: every refusal comes before a
         www: false,
       },
       options: { to: "own", ownServer: OWN_ANSWERS },
-      says: "OpsCrew can't switch Bunny.net's origin server in a move yet",
+      says: "OpsCrew can switch Bunny.net's origin server only between servers it creates at a cloud provider",
     },
     {
       what: "an app behind Gcore with its DNS elsewhere (#607)",
@@ -195,7 +195,7 @@ describe.skipIf(!findExecutable("git"))("startMove: every refusal comes before a
         www: false,
       },
       options: { to: "own", ownServer: OWN_ANSWERS },
-      says: "OpsCrew can't switch Gcore's origin server in a move yet",
+      says: "OpsCrew can switch Gcore's origin server only between servers it creates at a cloud provider",
     },
     {
       what: "an app whose records are at Bunny, with no edge in front (#607)",
@@ -208,7 +208,7 @@ describe.skipIf(!findExecutable("git"))("startMove: every refusal comes before a
       },
       open: true,
       options: { to: "own", ownServer: OWN_ANSWERS },
-      says: "OpsCrew can't point them at the new server in a move yet",
+      says: "OpsCrew can switch them only between servers it creates at a cloud provider",
     },
     {
       what: "a new own server reached through a tunnel",

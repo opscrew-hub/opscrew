@@ -9,9 +9,92 @@ import {
   type ManagedCloudProvider,
   type PlanService,
   postgresExtensions,
+  type Requirements,
+  readArtifact,
 } from "@opscrew/plan-schema";
+import type { PhaseDeps } from "../context";
+import { readDeclared } from "../declared";
+import { designCloudProcesses } from "../design/cloud-processes";
+import { type CloudCompute, computeRuns, placeOf, runsOnServer } from "../design/idle-processes";
+import { setsPhp } from "../design/managed-php";
 import { followsBranch } from "../environments/branches";
 import { extraServers, hasExtraServers } from "../shared/servers";
+
+/** The computes whose app runs all the time as the old server's did, with the database's network. */
+export const MOVE_COMPUTES: Record<ManagedCloudProvider, readonly CloudCompute[]> = {
+  aws: ["ecs-fargate", "ecs-ec2"],
+  azure: ["container-apps"],
+  gcp: ["cloud-run"],
+};
+
+export const isMoveCompute = (provider: ManagedCloudProvider, compute: string): boolean =>
+  (MOVE_COMPUTES[provider] as readonly string[]).includes(compute);
+
+type Processes = DeployPlan["processes"];
+type Kind = keyof Processes;
+
+/**
+ * What the connector's `stopApp` stops, and `startApp` starts again, on {@link MOVE_COMPUTES}. A move
+ * needs that of everything that runs there: nothing may work on the copied data beside the old side.
+ * T11005 (feature 110) lifts the refusal of the others here, once both calls take them.
+ */
+const STOPS: Record<ManagedCloudProvider, Record<Kind, boolean>> = {
+  aws: { workers: true, cron: false },
+  azure: { workers: false, cron: false },
+  gcp: { workers: false, cron: false },
+};
+
+const KINDS = ["workers", "cron"] as const;
+const namesOf = (processes: Processes, kind: Kind) =>
+  processes[kind].filter((one) => one.enabled).map(({ name }) => name);
+const runsThere = (provider: ManagedCloudProvider, kind: Kind) =>
+  MOVE_COMPUTES[provider].some((compute) => computeRuns(compute)[kind]);
+
+/** The workers and scheduled jobs of `processes` that would run there and that a move can't stop. */
+const unstoppable = (processes: Processes, provider: ManagedCloudProvider): string[] =>
+  KINDS.filter((kind) => runsThere(provider, kind) && !STOPS[provider][kind]).flatMap((kind) =>
+    namesOf(processes, kind),
+  );
+
+const cantStop = (names: readonly string[], cloud: string) =>
+  `OpsCrew can't stop ${names.length === 1 ? "it" : "them"} on ${cloud} yet, so both sides could work on the same data`;
+
+/**
+ * Why an app on `compute` can't leave it, as the end of "…because": workers or scheduled jobs of its
+ * that a stop there leaves running. On a server the stop takes all of its Compose project.
+ */
+export function leftRunning(
+  processes: Processes,
+  { provider, compute }: { provider: ManagedCloudProvider; compute: CloudCompute },
+  cloud: string,
+): string[] {
+  if (runsOnServer(compute)) return [];
+  const names = KINDS.filter(
+    (kind) => computeRuns(compute)[kind] && !STOPS[provider][kind],
+  ).flatMap((kind) => namesOf(processes, kind));
+  return names.length === 0
+    ? []
+    : [`it runs ${listText(names)} beside its web process, and ${cantStop(names, cloud)}`];
+}
+
+function processProblems(processes: Processes, provider: ManagedCloudProvider, cloud: string) {
+  const held = unstoppable(processes, provider);
+  const places = listText(
+    MOVE_COMPUTES[provider].map(placeOf).filter((p, i, all) => all.indexOf(p) === i),
+  );
+  return [
+    ...(held.length === 0
+      ? []
+      : [`it runs ${listText(held)} beside its web process, and ${cantStop(held, cloud)}`]),
+    ...KINDS.flatMap((kind) => {
+      const names = runsThere(provider, kind) ? [] : namesOf(processes, kind);
+      const what = kind === "workers" ? "workers" : "scheduled commands";
+      return names.length === 0
+        ? []
+        : [`it has ${what} (${listText(names)}), which OpsCrew doesn't run on ${places} yet`];
+    }),
+  ];
+}
 
 /** The databases of a new app at every cloud (T10409). A dump only loads into its own or a newer one. */
 const CLOUD_VERSIONS = { postgres: 17, mysql: 8.4 } as const;
@@ -122,12 +205,7 @@ function problemsOf(
   if (plan.scaling !== undefined) {
     problems.push(`it scales over servers (scaling), and ${cloud} scales the app its own way`);
   }
-  const crons = plan.processes.cron.filter((cron) => cron.enabled).map((cron) => cron.name);
-  if (crons.length > 0) {
-    problems.push(
-      `it has scheduled commands (${listText(crons)}), which OpsCrew doesn't run on ${cloud}`,
-    );
-  }
+  problems.push(...processProblems(plan.processes, provider, cloud));
   if (["buildpacks", "railpack"].includes(plan.app.build?.builder ?? "")) {
     problems.push(
       `its image is built without a Dockerfile, and the deploys to ${cloud} build it from one`,
@@ -199,7 +277,41 @@ export function requireMovable(
       "A move there takes one PostgreSQL or MySQL database, a cache and files in a bucket. Nothing was changed.",
     ].join("\n"),
     {
-      hint: `Change what is named above and provision the app where it is, then run the same command again. Or move it to another server (\`opscrew retarget --to <target>\`), or set it up on ${cloud} beside this one (\`opscrew env add <name>\`) and bring its data over yourself.`,
+      hint: `${processProblems(plan.processes, provider, cloud).length === 0 ? "" : "If the app can do without a worker or a scheduled command, set enabled: false on it under processes in opscrew/plan.yaml. "}Change what is named above and provision the app where it is, then run the same command again. Or move it to another server (\`opscrew retarget --to <target>\`), or set it up on ${cloud} beside this one (\`opscrew env add <name>\`) and bring its data over yourself.`,
+    },
+  );
+}
+
+/**
+ * Stops when the design would add a worker or a scheduled job that {@link requireMovable} didn't see,
+ * as the app doesn't have it where it is yet: found in the code or declared since its last design.
+ * Asked before the design, which reads each job's schedule for the cloud.
+ */
+export async function requireStoppable(
+  deps: PhaseDeps,
+  old: DeployPlan,
+  provider: ManagedCloudProvider,
+  cloud: string,
+  requirements: Requirements,
+): Promise<void> {
+  const { facts } = await readArtifact("architecture", deps.paths.files.architecture);
+  const declared = await readDeclared(deps.paths.files);
+  const { runs } = designCloudProcesses({
+    facts,
+    requirements,
+    declared,
+    previous: old,
+    app: deps.paths.app,
+    cloud: provider,
+    php: setsPhp({ ...declared?.app?.build }),
+  });
+  const added = unstoppable(runs, provider);
+  if (added.length === 0) return;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `OpsCrew can't move ${old.app.name} to ${cloud} as it is: ${listText(added)} would run there, and ${cantStop(added, cloud)}. The app doesn't have ${added.length === 1 ? "it" : "them"} where it runs now: OpsCrew found ${added.length === 1 ? "it" : "them"} in the code or in opscrew/declared.yaml since. Nothing was changed.`,
+    {
+      hint: "Run `opscrew design`, which adds what it found to opscrew/plan.yaml. If the app can do without, set enabled: false on it there under processes, or in opscrew/declared.yaml where that file names it, and run `opscrew provision` and then the same command again. Or move the app to another server (`opscrew retarget --to <target>`).",
     },
   );
 }
