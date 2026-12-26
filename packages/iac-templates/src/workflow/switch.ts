@@ -159,6 +159,7 @@ import {
   planFilePath,
   printfFormat,
   processServices,
+  processStopSeconds,
   RELEASE_LOG,
   runbookFilePath,
   said,
@@ -1566,6 +1567,8 @@ function stopProcesses(
     ...record,
     `trap '${onExit.join("; ")}' EXIT`,
     ...EXIT_ON_SIGNALS,
+    // Docker Compose says nothing until they stopped. A lost connection may end the script here.
+    `echo ${shellQuote(`The workers and cron stop now. Each gets its usual time to finish a job, so this takes up to ${processStopSeconds(plan)} seconds.`)} >&2`,
     "_stopping=1",
     `quietly docker compose stop ${processServices(plan).join(" ")}`,
     "_stopping=",

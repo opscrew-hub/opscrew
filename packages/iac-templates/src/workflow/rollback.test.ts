@@ -1512,6 +1512,23 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
       expect(read(MARKER)).toBeUndefined();
     });
 
+    it("says before the stop how long it may take", () => {
+      const text = "The workers and cron stop now. Each gets its usual time to finish a job";
+      before();
+      const cut = run(steps.start, { KILL_AT: STOP.replace("docker ", "") });
+      expect(cut.output).toContain(`${text}, so this takes up to 30 seconds.`);
+      const [worker, ...others] = single.processes.workers;
+      const slow = DeployPlanSchema.parse({
+        ...single,
+        processes: {
+          ...single.processes,
+          workers: [{ ...worker, stopGraceSeconds: 600 }, ...others],
+        },
+      });
+      expect(scripts(slow).start).toContain("so this takes up to 600 seconds.");
+      expect(scripts(slow).rollback).toContain("so this takes up to 600 seconds.");
+    });
+
     it("starts the app's companions before they stop, so one that fails leaves them running", () => {
       const own = withOwnDatabase(withBuild(single, "generated-dockerfile"), {
         volumes: [{ name: "search", dir: "search" }],
