@@ -9,7 +9,7 @@ cloud-server-encrypted:opscrew/deploy-steps/.gitattributes deploy-steps@25 sha25
 no-web-command:.github/workflows/opscrew-deploy.yml gha-deploy@19 sha256:ee46a1717527413fd4d067987109629e7a8b20017a9f1f7b70ef78d6b9256fed
 several-servers:.github/workflows/opscrew-deploy.yml gha-deploy@19 sha256:56fd83330e077b8f9e446e999d62b4c060e4ab2563395d24fcf474052cb3758d
 several-servers:opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh deploy-steps@25 sha256:438cdcd1e5268bf83660e20072a661bbe507f42584ddb5d9885109cb1d14f687
-several-servers:opscrew/deploy-steps/deploy-update-the-services-on-the-server-box-2.sh deploy-steps@25 sha256:0375606021e8fdcb083efdc8a64cc0326925e05870a1c3e59ccad7d369f0dfbb
+several-servers:opscrew/deploy-steps/deploy-update-the-services-on-the-server-box-2.sh deploy-steps@24 sha256:0375606021e8fdcb083efdc8a64cc0326925e05870a1c3e59ccad7d369f0dfbb
 several-servers:opscrew/deploy-steps/deploy-upload.sh deploy-steps@25 sha256:fc3bbd1e68f5586ac94f36a74a3141d40fa669edaac476259c96c34682bb7ba9
 several-servers:opscrew/deploy-steps/deploy-start.sh deploy-steps@25 sha256:eb9da18a6cbb0f7c05eaac558009934e932294bc5e8b2df099cde97e45c49f57
 several-servers:opscrew/deploy-steps/deploy-roll-back-to-the-previous-version.sh deploy-steps@25 sha256:8fbd76c3eceb490eb6ff5807c6339ebab03fcbb4b43d9e80b04cf8212d5f5ff2
