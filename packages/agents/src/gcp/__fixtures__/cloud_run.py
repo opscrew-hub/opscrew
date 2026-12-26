@@ -94,6 +94,7 @@ def fake_change(path, now, body):
         now["template"].setdefault("taskCount", 1)
         now["template"]["template"].setdefault("maxRetries", 3)
     if "scaling" in body:
+        assert body["scaling"]["scalingMode"] == "MANUAL", body
         now["scaling"] = body["scaling"]
     now["_until"] = CLOUD["clock"] + 30
     if path.startswith("workerPools/"):

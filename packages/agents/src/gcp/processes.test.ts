@@ -167,6 +167,7 @@ describe("provision of an app with workers and jobs on Cloud Run", () => {
     expect(tf).toMatch(/"tick" = \{ .*schedule = "\*\/5 \* \* \* \*", timeout = "300s" \}/);
     expect(tf).toMatch(/max_retries\s+= 0/);
     expect(tf).toMatch(/retry_count = 0/);
+    expect(tf).toMatch(/scaling_mode\s+= "MANUAL"/);
     // Each schedule may start its own job, and nothing there is a value of the app's.
     expect(tf.match(/role\s+= .*/g)).toEqual([expect.stringContaining("roles/run.invoker")]);
     expect(tf).toMatch(/name\s+= google_cloud_run_v2_job\.job\[each\.key\]\.name/);
@@ -419,7 +420,7 @@ describe.skipIf(python === undefined)("a deploy of the workers and jobs on Cloud
     expect(now.twice).toEqual([]);
 
     const mailer = there("mailer");
-    expect(mailer?.scaling).toEqual({ manualInstanceCount: 2 });
+    expect(mailer?.scaling).toEqual({ scalingMode: "MANUAL", manualInstanceCount: 2 });
     expect(mailer?.template).toMatchObject({ serviceAccount: "runtime" });
     const [container] = mailer?.template.containers ?? [];
     expect(container).toMatchObject({

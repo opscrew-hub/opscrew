@@ -97,6 +97,7 @@ resource "google_cloud_run_v2_worker_pool" "worker" {
   }
 
   scaling {
+    scaling_mode          = "MANUAL"
     manual_instance_count = 0
   }
 
@@ -341,13 +342,13 @@ def give(part, now, template, copies=0):
     elif part["kind"] == "web":
         ask(part["path"], {"template": template}, "template")
     else:
-        ask(part["path"], {"template": template, "scaling": {"manualInstanceCount": copies}}, "template,scaling")
+        ask(part["path"], {"template": template, "scaling": {"scalingMode": "MANUAL", "manualInstanceCount": copies}}, "template,scaling")
 
 
 def stop(part, now):
     """Ends a worker that may never run twice, and waits until it is gone."""
     if now.get("scaling", {}).get("manualInstanceCount"):
-        ask(part["path"], {"scaling": {"manualInstanceCount": 0}}, "scaling")
+        ask(part["path"], {"scaling": {"scalingMode": "MANUAL", "manualInstanceCount": 0}}, "scaling")
         if settled(part) is None:
             raise Refused(part["why"])
     # Google Cloud ends a copy 10 seconds after it asks it to stop, and doesn't say when it is gone.
