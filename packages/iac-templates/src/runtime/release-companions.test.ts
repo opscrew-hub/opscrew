@@ -186,7 +186,7 @@ describe("app.dependsOn", () => {
     const order = [
       "if ! docker stop -t 120",
       "for _companion in pg indexer idle; do",
-      ' app\nnew="$(docker compose ps -aq app)"',
+      '|| echo --remove-orphans) app',
     ].map((part) => text.indexOf(part));
     expect(order).not.toContain(-1);
     expect(order).toEqual([...order].sort((x, y) => x - y));
