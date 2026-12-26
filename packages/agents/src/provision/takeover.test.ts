@@ -664,6 +664,28 @@ describe("the servers of an app with no state on this computer (#663)", () => {
     expect(error?.hint).toContain("cancel it in");
   });
 
+  it("names the servers at every provider in one stop", async () => {
+    const extra = fakeServers([{ id: "12", name: "shop-data", status: "active", nameOnly: true }]);
+    const { error } = await look([{ id: "4711", name: "shop", status: "running" }], {
+      plan: withData("digitalocean"),
+      others: {
+        digitalocean: {
+          configured: true,
+          verify: async () => ({ ok: true, message: "ok" }),
+          servers: extra.api,
+        },
+      },
+    });
+    expect(error?.message).toBe(
+      "Hetzner Cloud has the server shop (id 4711), tagged as shop's, and DigitalOcean has the Droplet shop-data (id 12), which has the name of this app's but not OpsCrew's tag, but this computer has no infrastructure state of prod. OpsCrew doesn't take them over without the state and the deploy key, and a plan would buy another server. OpsCrew stopped before planning, so no server was bought.",
+    );
+    expect(error?.hint).toContain(
+      "left them, delete shop in the Hetzner Cloud Console and cancel shop-data in",
+    );
+    expect(error?.hint).toContain("If shop belongs to another app named shop in that account,");
+    expect(error?.hint).toContain("If shop-data isn't this app's, rename it there,");
+  });
+
   it("goes on after a cancelled server, and says that another one is bought", async () => {
     const { error, deps } = await look([
       { id: "77", name: "shop", status: "running", cancelledUntil: "2026-12-31T00:00:00Z" },
