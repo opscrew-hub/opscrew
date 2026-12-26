@@ -698,7 +698,16 @@ case "$DEC_ACTION" in
     # rollback never retries automatically (ADR 0042 D6 step 3, D7 "once").
     write_state true "rolled back $DEC_FROM to $DEC_TO" "$NEXT_ROLLED_JSON" "$HOLDER" "$LEASE_EXPIRES_MS" "$NOW_ISO"
     # Execute feature 019 rollback switch with OPSCREW_CONTROLLER_ROLLBACK=1 (never touches DB, servers, or volumes).
-    if ! (cd "$APP_DIR" && OPSCREW_CONTROLLER_ROLLBACK=1 "$START_SCRIPT" "$DEC_TO" rollback); then
+    (cd "$APP_DIR" && OPSCREW_CONTROLLER_ROLLBACK=1 "$START_SCRIPT" "$DEC_TO" rollback) &
+    _rb_pid=$!
+    _rb_sec=0
+    while kill -0 "$_rb_pid" 2>/dev/null; do
+      sleep 1
+      _rb_sec=$((_rb_sec + 1))
+      # A long one isn't taken for a controller that stopped.
+      if [ $((_rb_sec % 240)) -eq 0 ]; then mark_run 0 || true; fi
+    done
+    if ! wait "$_rb_pid"; then
       write_paused "$DEC_FROM" "$DEC_TO" "crash-loop-rollback-failed"
       write_state true "rollback failed from $DEC_FROM to $DEC_TO" "$NEXT_ROLLED_JSON" "$HOLDER" "$LEASE_EXPIRES_MS" "$NOW_ISO"
       rm -f "$ALERTED_FILE" 2>/dev/null || true

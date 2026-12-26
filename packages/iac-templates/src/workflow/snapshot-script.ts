@@ -326,7 +326,10 @@ function takeCommand(plan: DeployPlan, server: string): string[] {
     // copy that was killed left stopped starts again.
     ...(stopsApp.length === 0
       ? []
-      : ["  snapshot_stopped_start left || true", `  _stop="$_stop ${stopsApp.join(" ")}"`]),
+      : [
+          "  (trap '' HUP INT TERM; snapshot_stopped_start left) || true",
+          `  _stop="$_stop ${stopsApp.join(" ")}"`,
+        ]),
     '  _skip=""; _id=""; _hex="$(snapshot_version)"',
     '  while [ "$#" -gt 0 ]; do',
     '    [ "$#" -ge 2 ] || { snapshot_usage; return 1; }',

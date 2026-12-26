@@ -1256,11 +1256,12 @@ function stoppedFunctions(plan: DeployPlan, folder: string): string[] {
     ...shellFunction("snapshot_stopped_one", [
       // $1: the container, $2: its service, $3: its restart policy.
       '  docker inspect "$1" > /dev/null 2>&1 || return 0',
-      `  if [ -z "$_keep_stopped" ] && ! docker start "$1" >> ${log} 2>&1; then`,
+      // Twice, as a signal the script ignores still ends a docker command that is under way (#621).
+      `  if [ -z "$_keep_stopped" ] && ! { docker start "$1" || docker start "$1"; } >> ${log} 2>&1; then`,
       `    printf ${printfFormat(`%s did not start again after the copy of its folder. Its output is in %s/${SNAPSHOT_LOG}; start it with docker compose up -d %s in %s.`)} "$2" ${folder} "$2" ${folder} >&2`,
       "    return 1",
       "  fi",
-      `  docker update --restart "$3" "$1" >> ${log} 2>&1 || true`,
+      `  { docker update --restart "$3" "$1" || docker update --restart "$3" "$1"; } >> ${log} 2>&1 || true`,
     ]),
     ...shellFunction("snapshot_stopped_start", [
       `  [ -f ${list} ] || return 0`,
@@ -1352,15 +1353,16 @@ function stoppedFunctions(plan: DeployPlan, folder: string): string[] {
     `    mv -f ${list}.new ${list} || exit 1`,
     // The unfinished copy goes first: the app must not start on a disk it fills. Then all is
     // stopped once more: a stop that a signal cut may still be on its way, and Docker would take a
-    // start before it as one of a container that runs.
-    `    trap 'rm -rf ${SNAPSHOTS_DIR}/"$_st_to"; docker stop -t 120 $_st_ids >> ${log} 2>&1; snapshot_stopped_start' EXIT`,
+    // start before it as one of a container that runs. From there no signal ends it before all run
+    // again, which each wait's own limit bounds: a stopped app would stay down (#621).
+    `    trap 'trap "" HUP INT TERM; rm -rf ${SNAPSHOTS_DIR}/"$_st_to"; { docker stop -t 120 $_st_ids || docker stop -t 120 $_st_ids; } >> ${log} 2>&1; snapshot_stopped_start' EXIT`,
     "    trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM",
     `    docker update --restart always $_st_ids >> ${log} 2>&1 || exit 1`,
     `    if [ -n "$_st_apps" ]; then docker stop -t 120 $_st_apps >> ${log} 2>&1 || exit 1; fi`,
     "    for _st_id in $_st_companions; do",
     `      docker stop -t 120 "$_st_id" >> ${log} 2>&1 || exit 1`,
     `      if [ "$(docker inspect --format '{{.State.ExitCode}}' "$_st_id")" = 137 ] && snapshot_stopped_writes "$_st_id"; then`,
-    `        printf ${printfFormat("%s did not stop cleanly within 120 seconds (Docker killed it when the time ran out, or it ran out of memory), so OpsCrew did not copy its files.")} "$(docker inspect --format '{{index .Config.Labels "com.docker.compose.service"}}' "$_st_id")" >&2`,
+    `        printf ${printfFormat("%s did not stop cleanly within 120 seconds: Docker killed it. Its program may ignore the stop signal, or need more time or memory. OpsCrew did not copy its files.")} "$(docker inspect --format '{{index .Config.Labels "com.docker.compose.service"}}' "$_st_id")" >&2`,
     "        exit 1",
     "      fi",
     "    done",
@@ -1377,7 +1379,8 @@ function stoppedFunctions(plan: DeployPlan, folder: string): string[] {
     "    snapshot_room || exit 2",
     "  done",
     '  if [ -n "$_st_ids" ]; then',
-    "    trap - EXIT HUP INT TERM",
+    "    trap '' HUP INT TERM",
+    "    trap - EXIT",
     "    snapshot_stopped_start || exit 1",
     "  fi",
     ")",

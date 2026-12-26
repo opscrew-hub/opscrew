@@ -1406,19 +1406,24 @@ function ensureAppProxy(plan: DeployPlan): string[] {
  */
 export const START_LOCK = ".start.lock";
 
-/** How long the rollback script waits for the start script's lock. */
-const START_LOCK_WAIT_SECONDS = 900;
+/**
+ * How long the rollback script waits for the start script's lock: 15 minutes, and as much longer as
+ * `deploy.healthTimeoutSeconds` lets the start script wait for its new copy (#621).
+ */
+const startLockWaitSeconds = (plan: DeployPlan) => 900 + (plan.deploy.healthTimeoutSeconds ?? 0);
+/** The same in a message, in whole minutes. */
+const startLockWaitMinutes = (plan: DeployPlan) => Math.ceil(startLockWaitSeconds(plan) / 60);
 
 /**
  * Takes {@link START_LOCK}: the start script waits as long as it takes; the rollback script, with
- * `timedOut` (its message), waits {@link START_LOCK_WAIT_SECONDS} and then stops, changing
+ * `timedOut` (its message), waits {@link startLockWaitSeconds} and then stops, changing
  * nothing. On this computer only where `flock` exists, as the edge's lock.
  */
 export function startLock(plan: DeployPlan, timedOut?: string): string[] {
   const take =
     timedOut === undefined
       ? "flock 7"
-      : `flock -w ${START_LOCK_WAIT_SECONDS} 7 || { echo ${shellQuote(timedOut)} >&2; exit 1; }`;
+      : `flock -w ${startLockWaitSeconds(plan)} 7 || { echo ${shellQuote(timedOut)} >&2; exit 1; }`;
   const acquire =
     plan.target.provider === "localhost"
       ? `if command -v flock > /dev/null 2>&1; then ${take}; fi`
@@ -1811,7 +1816,7 @@ export function canaryRollbackCommands(plan: DeployPlan): string[] {
     `cd ${appFolder(plan)}`,
     ...startLock(
       plan,
-      `::error::The start script of this run is still running on the server after ${START_LOCK_WAIT_SECONDS / 60} minutes, so the canary cleanup changed nothing.`,
+      `::error::The start script of this run is still running on the server after ${startLockWaitMinutes(plan)} minutes, so the canary cleanup changed nothing.`,
     ),
     `if [ -z "\${1:-}" ] || [ "$(cat ${CANARY_RUN_FILE} 2> /dev/null || true)" != "$1" ]; then`,
     "  echo unchanged",
@@ -4046,7 +4051,7 @@ export const OTHERS_HELD = ".others.held";
 export function appHoldCommands(plan: DeployPlan): string[] {
   const lock = startLock(
     plan,
-    `::error::The start script is still running on the app's server after ${START_LOCK_WAIT_SECONDS / 60} minutes, so OpsCrew changed nothing. Check the app on the server (${runbookFilePath(plan)} has the SSH command), then run the deploy or opscrew rollback again.`,
+    `::error::The start script is still running on the app's server after ${startLockWaitMinutes(plan)} minutes, so OpsCrew changed nothing. Check the app on the server (${runbookFilePath(plan)} has the SSH command), then run the deploy or opscrew rollback again.`,
   );
   const record = recordRunning(plan);
   // The hold may have come while this waited for the lock. Only for an app with a controller or a
@@ -4174,7 +4179,7 @@ export function rollbackCommands(
     `cd ${appFolder(plan)}`,
     ...startLock(
       plan,
-      `::error::The start script of this run is still running on the server after ${START_LOCK_WAIT_SECONDS / 60} minutes, so the rollback step changed nothing. Check the app on the server (${runbookFilePath(plan)} has the SSH command), then run the deploy or opscrew rollback again.`,
+      `::error::The start script of this run is still running on the server after ${startLockWaitMinutes(plan)} minutes, so the rollback step changed nothing. Check the app on the server (${runbookFilePath(plan)} has the SSH command), then run the deploy or opscrew rollback again.`,
     ),
     ...heldRefusal(plan, o, "held"),
     ...(closes ? staysClosed(plan, APP_SERVER, onExit) : []),
@@ -4599,7 +4604,7 @@ export function copyServerRollbackCommands(plan: DeployPlan, server: string): st
     `cd ${appFolder(plan)}`,
     ...startLock(
       plan,
-      `::error::The start script of this run is still running on the copy server ${server} after ${START_LOCK_WAIT_SECONDS / 60} minutes, so the rollback step changed nothing there.`,
+      `::error::The start script of this run is still running on the copy server ${server} after ${startLockWaitMinutes(plan)} minutes, so the rollback step changed nothing there.`,
     ),
     ...heldRefusal(plan, {}, "held"),
     ...staysClosed(plan, server, onExit),

@@ -900,7 +900,7 @@ export async function stopCleanly(
         "COMMAND_FAILED",
         `${part.name} did not stop cleanly within ${STOP_SECONDS} seconds (Docker killed it when the time ran out, or it ran out of memory), so OpsCrew did not ${what}.`,
         {
-          hint: "Check its logs in Portainer and give it more memory if it ran out, then try again.",
+          hint: "Check its logs in Portainer: its program may ignore the stop signal, or need more time or memory. Then try again.",
         },
       );
     }

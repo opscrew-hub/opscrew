@@ -334,7 +334,7 @@ export function autoscaleServiceDropInText(options: {
           // Only root can read whether the private network works. Never a reason not to run.
           `ExecStartPre=+-/bin/sh ${CREATED_COPIES_SCRIPT} ${options.app} tunnel ${options.pool.interface}`,
           // Bringing the created copies to a release comes on top of a run (`./created-copies`).
-          `TimeoutStartSec=${900 + 3 * CREATED_ROUND_SEC + slow}`,
+          `TimeoutStartSec=${900 + 3 * (CREATED_ROUND_SEC + slow) + slow}`,
         ]),
     ...(options.pool === undefined && slow > 0 ? [`TimeoutStartSec=${900 + slow}`] : []),
     ...(options.workers === true ? ["KillMode=process"] : []),

@@ -167,6 +167,33 @@ companions:
   minute, give each new version more time with
   [`deploy.healthTimeoutSeconds`](zero-downtime.md#an-app-that-starts-slowly).
 
+### A release command that needs a companion
+
+A deploy runs `app.releaseCommand` before it starts or updates the companions. On a first deploy the
+app's own database isn't there yet, so a migration would fail. Name the companions the command needs:
+
+```yaml
+app:
+  releaseCommand: npm run migrate
+  dependsOn:
+    - database
+```
+
+- **Before the command,** these companions, and the ones they depend on themselves, are up and
+  healthy (one without a `healthCheck`: running). OpsCrew starts only those that are missing or
+  stopped. One that already runs stays as it is: if you changed it, for example to a new image, it is
+  replaced after the command, as without this setting.
+- **When one isn't up in time,** the deploy stops before the command, names it, and the previous
+  version goes on.
+- **When the command fails,** the previous version goes on, and the companions go on running, also
+  after a first deploy. The next deploy uses them. Those that no finished deploy has started yet are
+  made again when you changed them, so a fix to a wrong setting takes effect.
+- **On Portainer,** Compose updates the whole stack at once, so a companion you changed is replaced
+  before the command.
+- **Without `app.releaseCommand`** the setting changes nothing: the companions are always up before
+  the new version starts on a server and on your computer. On Portainer the app itself does not wait
+  for them.
+
 ## Supported targets
 
 Companions run on:
@@ -188,7 +215,8 @@ accounts, managed clouds (`aws`, `azure`, `gcp`), multi-server copies (`app.serv
   across promoted environments.
 - **Deploys & rotation:** deploys start and update enabled companions with
   `docker compose up -d --wait`, wait for companion health checks before switching `app`, and remove
-  companions you disable or delete. `opscrew rotate` recreates companions that use `envFrom`.
+  companions you disable or delete. The companions that [`app.dependsOn`](#a-release-command-that-needs-a-companion)
+  names are up before the release command. `opscrew rotate` recreates companions that use `envFrom`.
 - **Status, verify, and logs:**
   - `opscrew status` lists every enabled companion and its Docker health status (`healthy`,
     `unhealthy`, `starting`).

@@ -79,8 +79,8 @@ export function companionFolders(plan: Pick<DeployPlan, "companions">): Companio
  */
 function ownScript(folders: readonly CompanionFolder[]): string {
   return [
-    // A folder it can't read counts as one with content.
-    'own() { c="$(ls -A "$1")" || return 0; [ -z "$c" ] || return 0; o="$(stat -c %u:%g "$1")"; if [ "$3" = db ] || [ "$o" = 0:0 ] || [ "$o" = "$n" ]; then chown "$2" "$1"; fi; }',
+    // A folder it can't read counts as one with content, by the error it prints.
+    'own() { c="$(find "$1" -mindepth 1 -maxdepth 1 2>&1 | head -n 1)"; [ -z "$c" ] || return 0; o="$(stat -c %u:%g "$1")"; if [ "$3" = db ] || [ "$o" = 0:0 ] || [ "$o" = "$n" ]; then chown "$2" "$1"; fi; }',
     'n="${1:-0:0}"',
     ...folders.map(
       ({ user, database }, index) => `own /f${index} ${user} ${database ? "db" : "-"}`,

@@ -14,6 +14,7 @@ import {
 import {
   checkEnvironmentKey,
   companionServices,
+  isDatabaseCompanion,
   POSTGRES_OWNER,
   portainerStackName,
   processServices,
@@ -1132,9 +1133,19 @@ async function runWindow(
     const dump = postgres === undefined ? undefined : await dumpDatabase(copying, postgres);
     await audited(session, "stop services", oldWords, async () => {
       await old.stopServices(session, window.services);
-      // The companions stopped with the app; one that writes to a folder must have ended cleanly.
+      // The companions stopped with the app. A database, or one with a folder that is only copied
+      // while it is stopped, must have ended cleanly where it writes.
+      const stopped = new Set(
+        plan.storage?.volumes?.flatMap((one) => (one.snapshot === "stopped" ? [one.name] : [])),
+      );
       const writers = companionsOf(plan)
-        .filter((companion) => companion.volumes?.some((mount) => mount.readOnly !== true))
+        .filter((companion) =>
+          companion.volumes?.some(
+            (mount) =>
+              mount.readOnly !== true &&
+              (isDatabaseCompanion(companion) || stopped.has(mount.volume)),
+          ),
+        )
         .map((companion) => companion.name);
       await requireCleanStop(session, old, docker.old, [...window.services, ...writers]);
     });
@@ -1316,7 +1327,7 @@ async function requireCleanStop(
     "COMMAND_FAILED",
     `${listText(unclean)} did not stop cleanly on ${sideWords(moveOf(session).from.target, "old")} (Docker killed ${unclean.length === 1 ? "it" : "them"} when the 120 seconds to stop ran out or for lack of memory, or ${unclean.length === 1 ? "it" : "they"} did not stop), so OpsCrew does not copy ${unclean.length === 1 ? "its" : "their"} files.`,
     {
-      hint: "Check the service's logs there and give it more memory if it ran out, then run the move again.",
+      hint: "Check the service's logs there: its program may ignore the stop signal, or need more time or memory to stop. Give it what it needs, then run the move again.",
     },
   );
 }
