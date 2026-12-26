@@ -11,6 +11,8 @@ self-hosted Gitea instances — through the same plan-and-approval safety model 
 
 - **Gitea version:** Gitea **1.21+** for Actions secrets and variables, and **1.23+** for
   triggering workflows through the API (`workflow_dispatch`, which OpsCrew cloud runs need).
+  A run that makes the app's first [recovery key](actions-runs.md) stops on a Gitea before
+  **1.22**, which can't say whether a key is already stored.
   Rolling back and promoting need **1.25+** ([below](#roll-back-or-promote)).
 - **Gitea Actions enabled** on the instance and repository, with at least one `act_runner`
   attached.

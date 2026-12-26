@@ -433,7 +433,7 @@ export class ForgejoGiteaClient implements GitPlatformClient {
   async secretExists(
     remote: GitPlatformRemote,
     name: string,
-    _options?: Pick<GitPlatformSecretOptions, "environment">,
+    options?: Pick<GitPlatformSecretOptions, "environment"> & { sure?: boolean },
   ): Promise<boolean> {
     this.assertHost(remote);
     const target = name.toUpperCase();
@@ -444,12 +444,29 @@ export class ForgejoGiteaClient implements GitPlatformClient {
         undefined,
         [404],
       );
-      if (status === 404) return false;
+      // Forgejo before 8.0 and Gitea before 1.22 store secrets but have no list of them.
+      if (status === 404) {
+        if (options?.sure !== true) return false;
+        const first = this.flavor === "forgejo" ? "8.0" : "1.22";
+        throw new OpsCrewError(
+          "PHASE_PRECONDITION",
+          `This ${this.displayName} server doesn't list the secrets of ${remote.fullPath}. Most likely it is older than ${this.displayName} ${first}, or Actions are turned off for the repository.`,
+          {
+            hint: `Update the server to ${this.displayName} ${first} or later and check that Actions are on for the repository, then run the command again. Or give your own age key with \`--recipient <age1…>\`: no key is then stored on ${this.displayName}.`,
+          },
+        );
+      }
       const list = this.parsePayload(z.array(SecretItemSchema), data, "secrets list");
       if (list.some((item) => item.name.toUpperCase() === target)) return true;
-      if (list.length < 50) return false;
+      // Not at a short page: the server cuts each one to its own limit.
+      if (list.length === 0) return false;
     }
-    return false;
+    if (options?.sure !== true) return false;
+    throw new OpsCrewError(
+      "PROVIDER_ERROR",
+      `${remote.fullPath} has more secrets on ${this.displayName} than OpsCrew reads, so it can't tell whether ${name} is there.`,
+      { hint: "Delete the secrets you no longer use, then run the command again." },
+    );
   }
 
   async deleteSecret(

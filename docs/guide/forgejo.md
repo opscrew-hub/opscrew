@@ -9,6 +9,9 @@ secret is written to your repository, logs, or audit trail.
 
 - **Forgejo version:** Forgejo **1.21+** for Actions secrets and variables, and **7.0+** for
   triggering workflows through the API (`workflow_dispatch`, which OpsCrew cloud runs need).
+  A cloud run that makes the app's first [recovery key](actions-runs.md) needs **8.0+**: an older
+  server can't say whether a key is already stored, so the run stops before its first change. With
+  your own age key (`--recipient <age1…>`), it doesn't need that.
   Rolling back and promoting need **12.0+** ([below](#roll-back-or-promote)).
 - **Forgejo Actions enabled** on the instance and repository, with at least one `forgejo-runner`
   attached (instance, organization, or repository level).
