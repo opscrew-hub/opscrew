@@ -2033,12 +2033,18 @@ describe("the scripts' database commands", () => {
     expect(line("db", "rw")).toContain(
       `'umask 077 && export PGPASSWORD="$POSTGRES_PASSWORD" && pg_dump -h db -U app -Fc -f /snapshot/db.dump app'`,
     );
-    expect(line("orders", "rw")).toContain(
-      `'umask 077 && export MYSQL_PWD="$MYSQL_ROOT_PASSWORD" && mysqldump -h orders -u root --single-transaction --routines --events --triggers --no-tablespaces app > /snapshot/orders.dump'`,
-    );
-    expect(line("shopdb", "rw")).toContain(
-      `'umask 077 && export MYSQL_PWD="$MARIADB_ROOT_PASSWORD" && mariadb-dump -h shopdb -u root --single-transaction --routines --events --triggers --no-tablespaces app > /snapshot/shopdb.dump'`,
-    );
+    for (const [service, client, dump, password] of [
+      ["orders", "mysql", "mysqldump", "MYSQL_ROOT_PASSWORD"],
+      ["shopdb", "mariadb", "mariadb-dump", "MARIADB_ROOT_PASSWORD"],
+    ] as const) {
+      // The database's character set first, which the tools leave out.
+      expect(line(service, "rw")).toContain(
+        `'umask 077 && export MYSQL_PWD="$${password}" && { ${client} -h ${service} -u root -N -B -e "SELECT CONCAT('\\''ALTER DATABASE CHARACTER SET '\\'', DEFAULT_CHARACTER_SET_NAME, `,
+      );
+      expect(line(service, "rw")).toContain(
+        ` && ${dump} -h ${service} -u root --max-allowed-packet=1G --single-transaction --routines --events --triggers --no-tablespaces app; } > /snapshot/${service}.dump'`,
+      );
+    }
     expect(line("docs", "rw")).toContain(
       `mongodump --host docs --username app --authenticationDatabase admin --config /tmp/opscrew-mongo.yaml --db app --archive=/snapshot/docs.dump --gzip`,
     );
@@ -2051,12 +2057,15 @@ describe("the scripts' database commands", () => {
     expect(line("db", "ro")).toContain(
       `-d postgres -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS app WITH (FORCE)" -c "CREATE DATABASE app OWNER app" && pg_restore -h db -U app -d app --no-owner --single-transaction /snapshot/db.dump`,
     );
-    expect(line("orders", "ro")).toContain(
-      `mysql -h orders -u root -e "DROP DATABASE IF EXISTS app; CREATE DATABASE app" && mysql -h orders -u root app < /snapshot/orders.dump`,
-    );
-    expect(line("shopdb", "ro")).toContain(
-      `mariadb -h shopdb -u root -e "DROP DATABASE IF EXISTS app; CREATE DATABASE app" && mariadb -h shopdb -u root app < /snapshot/shopdb.dump`,
-    );
+    for (const [service, client] of [
+      ["orders", "mysql"],
+      ["shopdb", "mariadb"],
+    ] as const) {
+      const run = `${client} -h ${service} -u root`;
+      expect(line(service, "ro")).toContain(
+        `most="$(${run} -N -B -e "SELECT @@GLOBAL.max_allowed_packet")" && ${run} -e "SET GLOBAL max_allowed_packet = 1073741824; DROP DATABASE IF EXISTS app; CREATE DATABASE app" && { loaded=yes; ${run} --max-allowed-packet=1G app < /snapshot/${service}.dump || loaded=no; ${run} -e "SET GLOBAL max_allowed_packet = $most" && [ "$loaded" = yes ]; }`,
+      );
+    }
     expect(line("docs", "ro")).toContain(`c.getSiblingDB("app").dropDatabase()`);
     expect(line("docs", "ro")).toContain(
       `mongorestore --host docs --username app --authenticationDatabase admin --config /tmp/opscrew-mongo.yaml --nsInclude="app.*" --archive=/snapshot/docs.dump --gzip`,
