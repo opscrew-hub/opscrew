@@ -172,10 +172,15 @@ const RUNTIME_RIGHTS = [
   `  FROM pg_largeobject_metadata l WHERE l.lomowner = '${OWNER}'::regrole`,
 ];
 
+/** What {@link LEND_MEMBERSHIP} gives, in the catalog; no row when one of the logins is missing. */
+const LENT_MEMBERSHIP = `SELECT FROM pg_auth_members m WHERE m.roleid = to_regrole('${RUNTIME}') AND m.member = to_regrole('${OWNER}')`;
+
 /**
  * The setup's step 1 (data-model.md): each login created when missing, its password read from the
  * environment then only, so a rotation stays the only change of an existing one's. An existing
- * login with any other right stops the transaction with a message naming `service`.
+ * login with any other right stops the transaction with a message naming `service`. So does what a
+ * load lent and never took back, with a message of its own: the load was cut off (its container
+ * stopped), so the data may be half loaded and only another load puts it right.
  */
 function roles(service: string): string[] {
   const create = (login: string, variable: string, env: string) => [
@@ -187,14 +192,19 @@ function roles(service: string): string[] {
   return [
     ...LOGGING_OFF,
     "DO $$",
-    "DECLARE taken text;",
+    "DECLARE",
+    "  taken text;",
+    `  cut_off boolean := EXISTS (${LENT_MEMBERSHIP});`,
     "BEGIN",
     `  SELECT r.rolname INTO taken FROM pg_roles r WHERE r.rolname IN ('${OWNER}', '${RUNTIME}')`,
-    "    AND (NOT r.rolcanlogin OR r.rolsuper OR r.rolinherit OR r.rolcreaterole OR r.rolcreatedb OR r.rolreplication OR r.rolbypassrls",
-    "      OR EXISTS (SELECT FROM pg_auth_members m WHERE m.member = r.oid))",
+    `    AND (NOT r.rolcanlogin OR r.rolsuper OR r.rolinherit AND NOT (cut_off AND r.rolname = '${OWNER}') OR r.rolcreaterole OR r.rolcreatedb OR r.rolreplication OR r.rolbypassrls`,
+    `      OR EXISTS (SELECT FROM pg_auth_members m WHERE m.member = r.oid AND NOT (cut_off AND r.rolname = '${OWNER}' AND m.roleid = to_regrole('${RUNTIME}'))))`,
     "    ORDER BY r.rolname LIMIT 1;",
     "  IF taken IS NOT NULL THEN",
     `    RAISE EXCEPTION 'The role % already exists in ${service} with other rights than OpsCrew gives it. Drop or rename it, then deploy again.', taken;`,
+    "  END IF;",
+    "  IF cut_off THEN",
+    `    RAISE EXCEPTION 'A restore of PostgreSQL ${service} was cut off before it ended, so its data may be incomplete. Run the restore again, then deploy again.';`,
     "  END IF;",
     "END $$;",
     `SELECT NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '${OWNER}') AS create_owner,`,
@@ -506,7 +516,7 @@ const TAKE_BACK_MEMBERSHIP = [`REVOKE ${RUNTIME} FROM ${OWNER}`, `ALTER ROLE ${O
 const LEFT_MEMBERSHIP = [
   "DO $$",
   "BEGIN",
-  `  IF EXISTS (SELECT FROM pg_auth_members m WHERE m.roleid = to_regrole('${RUNTIME}') AND m.member = to_regrole('${OWNER}')) THEN`,
+  `  IF EXISTS (${LENT_MEMBERSHIP}) THEN`,
   ...TAKE_BACK_MEMBERSHIP.map((sql) => `    ${sql};`),
   "  END IF;",
   "END $$;",
@@ -748,6 +758,7 @@ export function loginsLoad(o: LoginsLoad): string {
       ` -v limit="$(cat "$d/limit" 2> /dev/null || echo -1)"`,
     ),
   ];
-  const takeBack = `${psql("postgres", host)} ${TAKE_BACK_MEMBERSHIP.map((sql) => `-c "${sql}"`).join(" ")} > /dev/null 2>&1`;
+  // In one transaction, so {@link roles} never finds half of it.
+  const takeBack = `${psql("postgres", host, " -1")} ${TAKE_BACK_MEMBERSHIP.map((sql) => `-c "${sql}"`).join(" ")} > /dev/null 2>&1`;
   return `( ${steps.join(" && ")} && { ${lent.join(" && ")} || { ${ifOwn(takeBack)}; false; }; } )`;
 }
