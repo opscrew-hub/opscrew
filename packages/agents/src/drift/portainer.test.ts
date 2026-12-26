@@ -115,6 +115,34 @@ describe.skipIf(!findExecutable("git"))("opscrew drift for the user's Portainer"
     await expectNothingLeaked(s, report);
   });
 
+  it("on a Docker Swarm, compares an app variable named OPSCREW_… under its name in the stack (#670)", async () => {
+    const base = swarmPlan();
+    const variable = { name: "OPSCREW_TOKEN", secret: true, source: "user" as const };
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      app: { ...base.app, env: [...base.app.env, variable] },
+    });
+    const s = await portainerProject({ plan, swarm: true });
+    const value = fakeSecret("generic-password", "the app's own token");
+    await writeFile(
+      join(s.root, "production.env"),
+      `STRIPE_SECRET_KEY=${s.secrets.stripe}\nOPSCREW_TOKEN=${value}\n`,
+    );
+    await provisionPortainerProject(s);
+    await deployImage(s);
+    const held = s.fake.stacks
+      .find((stack) => stack.Name === "opscrew-shop")
+      ?.Env.find(({ name }) => name === "OPSCREW_APPENV_OPSCREW_TOKEN");
+    expect(held?.value).toBe(value);
+    expect((await drift(s)).portainer?.differences).toEqual([]);
+
+    if (held !== undefined) held.value = "changed in Portainer";
+    const report = await drift(s);
+    expect(titles(report)[0]).toContain("the environment variables");
+    const shown = `${await everythingShown(s)}\n${JSON.stringify(report)}`;
+    expect(shown).not.toContain(value);
+  });
+
   it("on a Docker Swarm, reports a config of the app's stack gone from the Swarm", async () => {
     const s = await deployed({ plan: swarmPlan(), swarm: true });
     const fake = s.fake as SwarmPortainer;

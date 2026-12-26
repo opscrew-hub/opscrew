@@ -23,6 +23,7 @@ import {
   portainerTarget,
   type RenderedSwarmStack,
   renderPlaceholderStack,
+  swarmAppVariable,
 } from "@opscrew/iac-templates";
 import { type DeployPlan, ghcrImageFor, type PortainerDeployTarget } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
@@ -136,7 +137,8 @@ function asRemote(
 const UNKNOWN = "__OPSCREW_DRIFT_UNKNOWN__";
 
 /**
- * The app stack's values as `opscrew provision` would send them, into `values` (by name; a value
+ * The app stack's values as `opscrew provision` would send them, into `values` (by their names in
+ * the stack; a value
  * this computer cannot know is left out, so it compares as Portainer has it): the production
  * values from the file `OPSCREW_APP_ENV_FILE` names, and the values provision generated, read from
  * its record without writing it or anything else (a damaged record adds a note to `notes`), with
@@ -185,7 +187,10 @@ async function readAppValues(
   }
   const known = (value: string | undefined) =>
     value === undefined || value.includes(UNKNOWN) ? undefined : value;
-  for (const name of appKeys) values[name] = known(environment.values.app[name] ?? "");
+  // A Swarm's stack may hold one under another name; any other target has none that needs it.
+  for (const name of appKeys) {
+    values[swarmAppVariable(name)] = known(environment.values.app[name] ?? "");
+  }
   const { db, services } = environment.values;
   values[PORTAINER_STACK_VARIABLES.dbUser] = known(db?.user);
   values[PORTAINER_STACK_VARIABLES.dbName] = known(db?.name);
