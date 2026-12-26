@@ -71,4 +71,24 @@ describe("Arma Reforger's RCON settings in its config (feature 091)", () => {
     }
     expect(setArmaReforgerRcon(bytes("{"), "off")).toBeUndefined();
   });
+
+  it("matches feature 089's JSON adapter on repeated keys outside rcon, deep nesting, and non-string off cases (finding 12)", () => {
+    // Repeated key outside /rcon (e.g. inside game) is allowed.
+    const dupOutside = `{"game": {"k": 1, "k": 2}, "rcon": {"address": "", "port": 19999, "password": "${OLD}", "permission": "admin"}}`;
+    const patched = setArmaReforgerRcon(bytes(dupOutside), SETTINGS);
+    expect(patched?.changed).toBe(true);
+    expect(text(patched)).toContain(`"password": "${NEW}"`);
+
+    // More than 64 levels of nesting outside /rcon (up to JSON adapter's 200) is allowed.
+    const deep = `{"game": ${"[".repeat(80)}1${"]".repeat(80)}, "rcon": {"address": "", "port": 19999, "password": "${OLD}", "permission": "admin"}}`;
+    expect(setArmaReforgerRcon(bytes(deep), SETTINGS)?.changed).toBe(true);
+
+    // Turning RCON off when rcon is null/array or password isn't a string means nothing to change.
+    for (const config of ['{"rcon": null}', '{"rcon": []}', '{"rcon": {"password": 123}}']) {
+      expect(setArmaReforgerRcon(bytes(config), "off"), config).toEqual({
+        changed: false,
+        bytes: bytes(config),
+      });
+    }
+  });
 });

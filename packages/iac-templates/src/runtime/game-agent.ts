@@ -4,9 +4,12 @@ import {
   type DeployPlan,
   GAME_APP_TMUX_ROOT,
   GAME_CONTROL_HANDLERS,
+  GAME_RCON_DIALECTS,
   type GameControl,
   type GameControlHandler,
   type GameControlParam,
+  type GameRconDialect,
+  type GameRconDialectId,
   type GameRconPermission,
   type GameServerAction,
   type GameServerAgent,
@@ -19,6 +22,7 @@ import {
   GameServerTypedConfigSchema,
   type GameServerUpdateLimits,
   type GameServerWritableConfig,
+  gameControlHandlerParams,
   gameRconPermission,
   gameServerAgentOf,
   gameServerDataDirIssue,
@@ -221,7 +225,8 @@ export type LinuxGsmRconFiles = Pick<
 /** The target-enforced read-only JSON bounds manifest installed by a hash-approved host plan. */
 export interface GameAgentBoundsManifest {
   /**
-   * 3 in feature 091's new mode (`rcon.protocol`, `rcon.dialect` or `controls`), with or without
+   * 3 in feature 091's new mode (`rcon.protocol`, `rcon.dialect` or `controls`) and with
+   * `rcon.commands` (#666), with or without
    * typed config grants; 2 with a typed config grant (feature 089); 1 otherwise. Each agent loads
    * only the version it was rendered for.
    */
@@ -288,12 +293,20 @@ function rconControls(agent: GameServerAgent): GameControl[] {
 }
 
 /**
- * Whether the agent reaches the game's RCON: `console-command` over it (`console: rcon`), or a
- * control whose handler runs through RCON's dialect (feature 091). Natively always on loopback; in
- * Docker on {@link GAME_RCON_NETWORK}.
+ * Whether `console-command` goes over RCON with `console: linuxgsm` (`rcon.commands`, #666), which
+ * the plan's schema takes only in Docker.
+ */
+function gameCommandsOverRcon(plan: Pick<DeployPlan, "gameServer">): boolean {
+  return gameConsoleOf(plan) === "linuxgsm" && gameServerAgentOf(plan)?.rcon?.commands === true;
+}
+
+/**
+ * Whether the agent reaches the game's RCON: `console-command` over it (`console: rcon` or
+ * `rcon.commands`), or a control whose handler runs through RCON's dialect (feature 091). Natively
+ * always on loopback; in Docker on {@link GAME_RCON_NETWORK}.
  */
 function gameRconReached(plan: Pick<DeployPlan, "gameServer">): boolean {
-  if (gameConsoleOf(plan) === "rcon") return true;
+  if (gameConsoleOf(plan) === "rcon" || gameCommandsOverRcon(plan)) return true;
   const agent = gameServerAgentOf(plan);
   return agent?.rcon?.dialect !== undefined && rconControls(agent).length > 0;
 }
@@ -301,7 +314,8 @@ function gameRconReached(plan: Pick<DeployPlan, "gameServer">): boolean {
 /**
  * Plain-English Constitution I / ADR 0043 D7 disclosure stating who on the server can exceed the
  * game-server action agent's standing-approval bounds, with `console: linuxgsm` what the console
- * relay's tmux socket reaches (the 2026-12-10 amendment), with `console: rcon` what the private
+ * relay's tmux socket reaches (the 2026-12-10 amendment), with `console: rcon` or `rcon.commands`
+ * (#666) what the private
  * network and the game's inspect reach (the 2026-12-11 amendment), with RCON for controls alone
  * the same reach (feature 091), and in Docker with a game query what its private network reaches
  * (the 2026-12-17 amendment).
@@ -324,6 +338,7 @@ export function gameServerBoundsDisclosure(
       "Anyone able to change the deploy workflow or dashboard URL can redirect the bearer token."
     );
   }
+  const commandsOverRcon = plan !== undefined && gameCommandsOverRcon(plan);
   return (
     `The game-server action agent's bearer token is scoped to ${scope} and enforces the ` +
     `root-owned read-only bounds in ${hostPath} on the server (installed only by a SHA-256 ` +
@@ -341,8 +356,8 @@ export function gameServerBoundsDisclosure(
         `commands as the game's own user inside the game's container, though not as root, on the ` +
         `host or in another container.`
       : "") +
-    (plan !== undefined && gameConsoleOf(plan) === "rcon"
-      ? ` With \`console: rcon\`, the agent and the game share a network that no other container ` +
+    (plan !== undefined && (gameConsoleOf(plan) === "rcon" || commandsOverRcon)
+      ? ` With \`${commandsOverRcon ? "rcon.commands: true" : "console: rcon"}\`, the agent and the game share a network that no other container ` +
         `joins: a tampered agent can reach any port of the game's container on it, not only ` +
         `RCON's (Docker can't limit a network to one port), and gets the game's full RCON ` +
         `console, the reach console-command already gives. And through the game container's ` +
@@ -351,7 +366,10 @@ export function gameServerBoundsDisclosure(
         `port is also reachable from the app's other services on its internal network, as every ` +
         `port the game listens on is, behind the generated 32-character password.`
       : "") +
-    (plan !== undefined && gameConsoleOf(plan) !== "rcon" && gameRconReached(plan)
+    (plan !== undefined &&
+    gameConsoleOf(plan) !== "rcon" &&
+    !commandsOverRcon &&
+    gameRconReached(plan)
       ? ` With RCON for controls, the agent and the game share a network that no other ` +
         `container joins: a tampered agent can reach any port of the game's container on it, ` +
         `not only RCON's (Docker can't limit a network to one port), and through the game ` +
@@ -430,13 +448,17 @@ export function checkGameServerAgent(plan: DeployPlan): void {
     // a password that works from the internet. A token only the game makes can't be chosen.
     if (
       plan.cicd.provider === "bitbucket-pipelines" &&
-      agent.console === "rcon" &&
+      (agent.console === "rcon" || agent.rcon?.dialect !== undefined) &&
       own?.token !== true &&
       (linuxGsmRconReachable(own) || own?.adminPassword === true)
     ) {
+      const what =
+        agent.console === "rcon"
+          ? "gameServer.agent.console can't be rcon"
+          : `gameServer.agent.rcon with dialect ${agent.rcon?.dialect} can't run`;
       throw new OpsCrewError(
         "INVALID_INPUT",
-        `gameServer.agent.console can't be rcon for ${script} on Bitbucket: ${linuxGsmRconReachable(own) ? "the game's remote console answers on its public port" : "RCON's password also makes a player an admin in the game"}, and anyone allowed to start a pipeline there can replace the password for that run with one they know.`,
+        `${what} for ${script} on Bitbucket: ${linuxGsmRconReachable(own) ? "the game's remote console answers on its public port" : "RCON's password also makes a player an admin in the game"}, and anyone allowed to start a pipeline there can replace the password for that run with one they know.`,
         {
           hint: "Set gameServer.agent.console to linuxgsm and remove gameServer.agent.rcon: console commands then reach the game without a password. In opscrew/declared.yaml the two are game.agent.console and game.agent.rcon.",
         },
@@ -538,8 +560,9 @@ export function gameAgentAppVolumes(plan: DeployPlan): string[] {
 
 /**
  * The networks of the game's `app` service: its project's `internal`, with `console: rcon` (and
- * `console-command`) or a control run through RCON's dialect {@link GAME_RCON_NETWORK}, on which
- * the agent reaches RCON over TCP or UDP, and with a game query {@link GAME_QUERY_NETWORK}, on
+ * `console-command`), `rcon.commands` (#666) or a control run through RCON's dialect
+ * {@link GAME_RCON_NETWORK}, on which the agent reaches RCON over TCP or UDP, and with a game query
+ * {@link GAME_QUERY_NETWORK}, on
  * which it asks the game for its counts. `{}` with neither, keeping `app` as it was.
  */
 export function gameAgentAppNetworks(plan: DeployPlan): { networks?: string[] } {
@@ -648,13 +671,16 @@ export function gameAgentTypedConfigLine(
 }
 
 /**
- * The parameters a control takes, as the agents check them: the handler's own with the plan's
- * narrowed limits in their place, or with `test.ping` the control's own.
+ * The parameters a control takes, as the agents check them: the dialect's or handler's own with
+ * the plan's narrowed limits in their place, or with `test.ping` the control's own.
  */
-function controlParamsOf(control: GameControl): Readonly<Record<string, GameControlParam>> {
-  const handler: GameControlHandler = GAME_CONTROL_HANDLERS[control.handler];
-  if (handler.params === "any") return control.params ?? {};
-  return { ...handler.params, ...control.params };
+function controlParamsOf(
+  control: GameControl,
+  dialect?: GameRconDialectId,
+): Readonly<Record<string, GameControlParam>> {
+  const params = gameControlHandlerParams(control.handler, dialect);
+  if (params === "any") return control.params ?? {};
+  return { ...params, ...control.params };
 }
 
 /** A control parameter and its limits in words. */
@@ -676,7 +702,7 @@ function paramWords(name: string, param: GameControlParam): string {
  * FR-9180): each control with its id, version, handler and parameter limits; RCON's protocol,
  * dialect and port and where it is reachable; the game permission OpsCrew sets natively, and what
  * `admin` lets the password do; and what ADR 0043's 2026-12-17 amendments widen. `undefined`
- * without `rcon.protocol`, `rcon.dialect` or `controls`.
+ * without `rcon.protocol`, `rcon.dialect`, `rcon.commands` or `controls`.
  */
 export function gameAgentControlsLine(
   plan: Pick<DeployPlan, "gameServer"> & Partial<Pick<DeployPlan, "cicd">>,
@@ -687,8 +713,8 @@ export function gameAgentControlsLine(
   const lines: string[] = [];
   if (agent.controls !== undefined) {
     const listed = agent.controls.map((control) => {
-      const params = Object.entries(controlParamsOf(control)).map(([name, param]) =>
-        paramWords(name, param),
+      const params = Object.entries(controlParamsOf(control, agent.rcon?.dialect)).map(
+        ([name, param]) => paramWords(name, param),
       );
       return `${control.id} version ${control.version} (${control.handler}${params.length === 0 ? "" : `: ${params.join(", ")}`})`;
     });
@@ -699,16 +725,42 @@ export function gameAgentControlsLine(
     );
   }
   const own =
-    agent.console === "rcon" ? linuxGsmRconGame(linuxGsmOf(plan)?.serverScript) : undefined;
+    agent.rcon !== undefined && (agent.console === "rcon" || agent.rcon.dialect !== undefined)
+      ? linuxGsmRconGame(linuxGsmOf(plan)?.serverScript)
+      : undefined;
   if (own !== undefined && agent.rcon !== undefined) {
     const onGitHub = (plan.cicd?.provider ?? "github-actions") === "github-actions";
     const secrets = onGitHub ? "GitHub's secrets" : "the Git host's deploy secrets";
     lines.push(linuxGsmRconLine(own, agent.rcon, agent.allowedActions, secrets));
+    if (agent.rcon.dialect === undefined) return lines.join(" ");
+    const handlers = [...new Set(rconControls(agent).map((control) => control.handler))];
+    const reads = handlers.includes("players.list") || handlers.includes("bans.list");
+    const acting = handlers.filter(
+      (handler) => handler !== "players.list" && handler !== "bans.list",
+    );
+    const token = [
+      ...(acting.length > 0
+        ? [`run ${acting.join(", ")} within the granted controls and their limits`]
+        : []),
+      ...(reads ? ["read players' names and game ids"] : []),
+    ];
+    lines.push(
+      `Moderation dialect (ADR 0043, 2026-12-26 amendment, #634): ${agent.rcon.dialect} (${GAME_RCON_DIALECTS[agent.rcon.dialect].protocol} over ${GAME_RCON_DIALECTS[agent.rcon.dialect].transport.toUpperCase()}). None of the dialects has been tried on a live server.` +
+        (token.length > 0
+          ? ` A leaked agent token can ${token.join(", and ")}; players' addresses never leave the server.`
+          : ""),
+    );
     return lines.join(" ");
   }
   const rcon = agent.rcon;
   if (rcon !== undefined) {
     const protocol = rcon.protocol ?? "source";
+    const transport =
+      rcon.dialect !== undefined
+        ? GAME_RCON_DIALECTS[rcon.dialect].transport.toUpperCase()
+        : protocol === "bercon"
+          ? "UDP"
+          : "TCP";
     const permission = gameRconPermission(agent);
     const where = native
       ? "only on the server's loopback address; the firewall never opens its port"
@@ -721,9 +773,15 @@ export function gameAgentControlsLine(
           ? " OpsCrew sets the game's RCON permission to monitor: the game itself refuses RCON commands that change its state."
           : "";
     lines.push(
-      `RCON (ADR 0043, 2026-12-17 amendment, #383 and #391): ${protocol} over ${protocol === "bercon" ? "UDP" : "TCP"} on port ${rcon.port}` +
+      `RCON (ADR 0043, 2026-12-17 amendment, #383 and #391): ${protocol} over ${transport} on port ${rcon.port}` +
         `${rcon.dialect === undefined ? "" : ` with the ${rcon.dialect} dialect`}, reached ${where}. ` +
         `Each reply that uses it says whether the command reached the game, and the agent never sends a command twice.${native ? ` ${refusedLine("password")}` : ""}${setting}`,
+    );
+  }
+  const commandsOverRcon = gameCommandsOverRcon(plan);
+  if (commandsOverRcon) {
+    lines.push(
+      "Console commands go over this RCON instead of the game's tmux session (#666), under the same limits, and the reply carries the game's answer. When RCON fails, the command fails too: it is never sent again through the game's console.",
     );
   }
   const handlers = [...new Set(rconControls(agent).map((control) => control.handler))];
@@ -742,6 +800,11 @@ export function gameAgentControlsLine(
     ...(reads
       ? [
           "players' names and game ids leave the server in replies to the dashboard, and the agent keeps none of them",
+        ]
+      : []),
+    ...(commandsOverRcon
+      ? [
+          "the game's answers to console commands, which can name players and their addresses, leave the server in replies to the dashboard with the secrets the agent knows masked, and the agent's log keeps only their length",
         ]
       : []),
     ...(rcon !== undefined && native
@@ -904,15 +967,22 @@ function rconBounds(
 ): GameAgentRconBounds {
   const linuxGsm = linuxGsmOf(plan);
   if (linuxGsm === undefined || !usesControls(agent, true)) return { ...rcon };
-  const own = agent.console === "rcon" ? linuxGsmRconGame(linuxGsm.serverScript) : undefined;
+  const own =
+    agent.console === "rcon" || rcon.dialect !== undefined
+      ? linuxGsmRconGame(linuxGsm.serverScript)
+      : undefined;
   if (own !== undefined) {
     // The protocol always spelled out, as the agent's check wants it.
     return { ...rcon, protocol: own.protocol, game: rconFilesOf(own) };
   }
   const permission = gameRconPermission(agent);
+  const configFile =
+    rcon.dialect !== undefined
+      ? (GAME_RCON_DIALECTS[rcon.dialect] as GameRconDialect).configFile
+      : undefined;
   return {
     ...rcon,
-    configFile: `${linuxGsm.serverScript}_config.json`,
+    ...(configFile !== undefined ? { configFile } : {}),
     ...(permission !== undefined ? { permission } : {}),
   };
 }
@@ -1077,6 +1147,7 @@ export function renderGameAgentFiles(plan: DeployPlan): RenderedFile[] {
       typedConfigs: typedGameConfigs(plan).length > 0,
       query: agent.query !== undefined,
       controls: usesControls(agent),
+      rconCommands: agent.rcon?.commands === true,
     }),
     kind: "runtime",
   };
@@ -1178,8 +1249,8 @@ export function gameAgentAppEnvironment(plan: DeployPlan): Record<string, string
  *   in-memory volumes it shares: the game's tmux folder with `app`, its pipe and reply with the
  *   agent (mounted at `/game-console`). The agent, the relay and the game all run as the deploy
  *   user;
- * - with `console: rcon`, or a control run through RCON's dialect, the agent also joins
- *   {@link GAME_RCON_NETWORK} (`internal: true`), which only `app` shares
+ * - with `console: rcon`, `rcon.commands` (#666) or a control run through RCON's dialect, the agent
+ *   also joins {@link GAME_RCON_NETWORK} (`internal: true`), which only `app` shares
  *   ({@link gameAgentAppNetworks}), for `source` (TCP) and `bercon` (UDP) alike, with no port
  *   published;
  * - with a game query, the agent also joins {@link GAME_QUERY_NETWORK} (`internal: true`), which
@@ -1221,8 +1292,15 @@ export function gameAgentServices(
   const needsConfigWrite = agent.allowedActions.includes("config-edit");
   const needsBackup =
     agent.allowedActions.includes("world-backup") || agent.allowedActions.includes("game-update");
+  const dialectSpec: GameRconDialect | undefined =
+    agent.rcon?.dialect !== undefined ? GAME_RCON_DIALECTS[agent.rcon.dialect] : undefined;
+  const needsBanListFile =
+    dialectSpec?.banListFile !== undefined &&
+    rconControls(agent).some(
+      (control) => control.handler === "bans.list" || control.handler === "bans.remove",
+    );
 
-  if (needsConfigWrite || needsBackup) {
+  if (needsConfigWrite || needsBackup || needsBanListFile) {
     const dataDir = safeDataMountSubpath(agent.dataDir);
     volumes.push(
       needsConfigWrite

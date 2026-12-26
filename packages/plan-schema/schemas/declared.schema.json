@@ -2102,7 +2102,21 @@
                     },
                     "dialect": {
                       "type": "string",
-                      "enum": ["arma-reforger"]
+                      "enum": [
+                        "arma-reforger",
+                        "minecraft-java",
+                        "quake3",
+                        "rtcw",
+                        "enemy-territory",
+                        "quake2",
+                        "quakeworld",
+                        "cod4x",
+                        "rust"
+                      ]
+                    },
+                    "commands": {
+                      "type": "boolean",
+                      "const": true
                     }
                   },
                   "required": ["port", "passwordVar"],
@@ -2396,7 +2410,17 @@
                           },
                           "dialect": {
                             "type": "string",
-                            "enum": ["arma-reforger"]
+                            "enum": [
+                              "arma-reforger",
+                              "minecraft-java",
+                              "quake3",
+                              "rtcw",
+                              "enemy-territory",
+                              "quake2",
+                              "quakeworld",
+                              "cod4x",
+                              "rust"
+                            ]
                           }
                         },
                         "additionalProperties": false
@@ -2772,7 +2796,7 @@
           "enum": ["attach", "linuxgsm", "rcon"]
         },
         "rcon": {
-          "description": "RCON's settings in Docker: the port the game listens on for RCON (TCP for source, UDP for bercon) and the variable it reads RCON's password from, which OpsCrew generates (never declare that variable in app.env), with the protocol and the dialect when the game needs them. It serves console-command with console: rcon, and controls under any console with a dialect. Natively, set game.agent.rcon instead.",
+          "description": "RCON's settings in Docker: the port the game listens on for RCON (TCP for source, UDP for bercon) and the variable it reads RCON's password from, which OpsCrew generates (never declare that variable in app.env), with the protocol and the dialect when the game needs them. It serves console-command with console: rcon, and controls under any console with a dialect. With console: linuxgsm, commands: true sends console-command over RCON too, so its reply carries the game's answer. Natively, set game.agent.rcon instead.",
           "type": "object",
           "properties": {
             "port": {
@@ -2800,7 +2824,21 @@
             },
             "dialect": {
               "type": "string",
-              "enum": ["arma-reforger"]
+              "enum": [
+                "arma-reforger",
+                "minecraft-java",
+                "quake3",
+                "rtcw",
+                "enemy-territory",
+                "quake2",
+                "quakeworld",
+                "cod4x",
+                "rust"
+              ]
+            },
+            "commands": {
+              "type": "boolean",
+              "const": true
             }
           },
           "required": ["port", "passwordVar"],

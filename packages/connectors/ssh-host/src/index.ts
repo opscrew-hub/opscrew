@@ -830,7 +830,13 @@ export {
   renderReadMaintenanceScript,
   runMaintenanceStep,
 } from "./maintenance";
-export { type DesiredNativeAgent, nativeAgentFiles } from "./native-game-agent";
+export {
+  type DesiredNativeAgent,
+  NATIVE_RCON_DIALECTS,
+  NATIVE_RCON_FORMATS,
+  NATIVE_RCON_PROTOCOLS,
+  nativeAgentFiles,
+} from "./native-game-agent";
 export {
   type NativeGameAction,
   type NativeGameState,
