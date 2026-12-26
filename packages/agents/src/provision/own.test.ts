@@ -751,7 +751,7 @@ describe.skipIf(!findExecutable("git"))("runProvision on a server the user owns"
         if (declared) {
           await writeFile(
             s.deps.paths.files.declared,
-            "schemaVersion: 1\ngame:\n  runtime: docker\n",
+            "schemaVersion: 1\ngame:\n  runtime: docker\n  console: attach\n",
           );
         }
         const isGame = declared || plan === game;

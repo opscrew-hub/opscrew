@@ -148,7 +148,10 @@ describe.skipIf(!findExecutable("git"))("runProvision", () => {
         },
       });
       if (declared) {
-        await writeFile(deps.paths.files.declared, "schemaVersion: 1\ngame:\n  runtime: docker\n");
+        await writeFile(
+          deps.paths.files.declared,
+          "schemaVersion: 1\ngame:\n  runtime: docker\n  console: attach\n",
+        );
       }
       await expect(runProvision(deps, { services })).rejects.toMatchObject({
         code: "PHASE_PRECONDITION",

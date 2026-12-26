@@ -42,7 +42,7 @@ async function project(declared?: string) {
   }
   return deps;
 }
-const DOCKER_GAME = "schemaVersion: 1\ngame:\n  runtime: docker\n";
+const DOCKER_GAME = "schemaVersion: 1\ngame:\n  runtime: docker\n  console: attach\n";
 const NATIVE_GAME =
   "schemaVersion: 1\ngame:\n  runtime: linuxgsm\n  linuxgsm:\n    serverScript: armarserver\n";
 
