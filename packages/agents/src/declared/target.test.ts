@@ -1,6 +1,6 @@
 import { type DeclaredApp, DeployPlanSchema, type ProjectFacts } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
-import { makeFacts, testPlan } from "../testing";
+import { makeFacts, sitePlan, testPlan } from "../testing";
 import { applyDeclared } from "./apply";
 import { declaredForTarget } from "./target";
 
@@ -345,5 +345,42 @@ describe("applyDeclared app.migrations following declared releaseCommand (066 T6
     );
     expect(plan.app.releaseCommand).toBe("./scripts/custom-migrate.sh");
     expect(plan.app.migrations).toEqual(knexMigrations);
+  });
+});
+
+// #629: the one security setting an app declares.
+describe("security.probeRule", () => {
+  const declared: DeclaredApp = { schemaVersion: 1, security: { probeRule: "root" } };
+
+  it("is kept on every target, and design puts it in the plan", () => {
+    for (const kind of ["managed-cloud", "serverless", "serverless-static", "hosting"] as const) {
+      expect(declaredForTarget(declared, kind, "AWS", "opscrew/declared.yaml")).toEqual({
+        declared,
+        notUsed: [],
+      });
+    }
+    const { plan, lines } = applyDeclared(testPlan(), declared, makeFacts());
+    expect(plan.security.probeRule).toBe("root");
+    expect(lines).toEqual([]);
+    expect(applyDeclared(testPlan(), { schemaVersion: 1 }, makeFacts()).plan.security).toEqual(
+      testPlan().security,
+    );
+  });
+
+  it("is said to be unused where OpsCrew has no probe rule", () => {
+    const pages = sitePlan({ provider: "github-pages" });
+    const { plan, lines } = applyDeclared(pages, declared, makeFacts());
+    expect(plan.security).toEqual(pages.security);
+    expect(lines).toEqual([
+      "security.probeRule from opscrew/declared.yaml is not used: OpsCrew puts no probe rule in front of this app.",
+    ]);
+  });
+
+  it("is refused, with the file's name, when plan.yaml turned the probe rule off", () => {
+    const base = testPlan();
+    const off = { ...base, security: { ...base.security, wafCustomRules: false } };
+    expect(() => applyDeclared(off, declared, makeFacts())).toThrow(
+      /opscrew\/declared\.yaml[\s\S]*security\.probeRule: can't go with security\.wafCustomRules: false/,
+    );
   });
 });

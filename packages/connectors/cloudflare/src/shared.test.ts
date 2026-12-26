@@ -107,15 +107,195 @@ async function rejection(promise: Promise<unknown>): Promise<OpsCrewError> {
 }
 
 describe("SHARED_RULES", () => {
-  it("names each rule by its fixed ref: one per phase, three in the WAF and two in the redirect phase", () => {
+  it("names each rule by its fixed ref: one per phase, four in the WAF and two in the redirect phase", () => {
     expect(SHARED_RULES).toEqual({
       "opscrew-block-probes": { phase: WAF },
       "opscrew-block-probes-wordpress": { phase: WAF },
       "opscrew-block-probes-wordpress-xmlrpc": { phase: WAF },
+      "opscrew-block-probes-root": { phase: WAF },
       "opscrew-strict-tls": { phase: CONFIG },
       "opscrew-www-redirect": { phase: REDIRECT },
       "opscrew-https-redirect": { phase: REDIRECT },
     });
+  });
+});
+
+// #629: apps whose own paths hold a probe's name below the root (Nextcloud's files, a Git host's).
+describe("the probe rule of apps that check only the start of the path (#629)", () => {
+  const ROOT = "opscrew-block-probes-root";
+  const CLOUD = ["cloud.example.com"];
+  const GIT = ["git.example.com"];
+  const DESCRIPTION =
+    "OpsCrew: block probes for secrets and admin panels (at the start of the path only)";
+  /** Whether a request for `path` is blocked by the rule with `expression`. */
+  const blocks = (expression: string, path: string) => {
+    const code = expression
+      .replace(/^\(http\.host in \{[^}]*\}\) and /, "")
+      .replace(/starts_with\(http\.request\.uri\.path, ("(?:[^"\\]|\\.)*")\)/g, "p.startsWith($1)")
+      .replace(/http\.request\.uri\.path contains ("(?:[^"\\]|\\.)*")/g, "p.includes($1)")
+      .replaceAll(" or ", " || ")
+      .replaceAll(" and ", " && ");
+    return new Function("p", `return ${code};`)(path) as boolean;
+  };
+  const deployed = async () => {
+    const zone = new FakeZone();
+    const root = await deploy(zone, { hostnames: { [ROOT]: CLOUD } });
+    const expression = zone.opscrewRule(WAF, ROOT)?.expression ?? "";
+    return { zone, root, expression };
+  };
+
+  it("blocks the six probes at the start of the path and lets them through below it", async () => {
+    const { expression, zone } = await deployed();
+    expect(zone.opscrewRule(WAF, ROOT)).toMatchObject({
+      description: DESCRIPTION,
+      action: "block",
+      enabled: true,
+    });
+    expect(expression.startsWith(`${hostSet(CLOUD)} and (`)).toBe(true);
+    for (const path of [
+      "/.env",
+      "/.env.local",
+      "/.git/config",
+      "/wp-admin/",
+      "/wp-login.php",
+      "/xmlrpc.php",
+      "/phpmyadmin/index.php",
+    ]) {
+      expect(blocks(expression, path), path).toBe(true);
+    }
+    for (const path of [
+      "/",
+      "/remote.php/dav/files/ana/project/.env",
+      "/remote.php/dav/files/ana/site/wp-admin/index.php",
+      "/ana/site/src/branch/main/.env.example",
+      "/ana/phpmyadmin-docker",
+      "/ana/phpmyadmin/compare/v1.0...v2.0",
+      "/ana/site/src/branch/main/xmlrpc.php",
+    ]) {
+      expect(blocks(expression, path), path).toBe(false);
+      if (path.length > 1) expect(blocks(blockExpression(CLOUD), path), path).toBe(true);
+    }
+  });
+
+  it("is no weaker than the common rule for a path a server may read as one at the root", async () => {
+    const { expression } = await deployed();
+    const common = blockExpression(CLOUD);
+    const before = [
+      "/",
+      "//",
+      "/./",
+      "/%2e/",
+      "/%2E/",
+      "/%2f/",
+      "/%2F/",
+      "/%5c/",
+      "/%5C/",
+      "/\\/",
+      "/;/",
+      "/;a=b/",
+      "/.;/",
+      "/a/../",
+      "/a/b/../../",
+      "/a/%2e%2e/",
+      "/a/..;/",
+      "/a/..%2f/",
+      "/a%2f../",
+      "/a/..%5C/",
+      "/a/..//",
+    ].map((prefix) => prefix.slice(0, -1));
+    for (const start of before) {
+      for (const probe of [
+        "/.env",
+        "/.git/config",
+        "/wp-admin/",
+        "/wp-login.php",
+        "/xmlrpc.php",
+        "/phpmyadmin/",
+      ]) {
+        const path = `${start}${probe}`;
+        if (blocks(common, path)) expect(blocks(expression, path), path).toBe(true);
+      }
+      expect(blocks(expression, `${start}/.env`), start).toBe(true);
+    }
+  });
+
+  it("fits a hundred characters of hostnames many times over in Cloudflare's limit", async () => {
+    const { expression } = await deployed();
+    expect(expression.length).toBeLessThan(2000);
+  });
+
+  it("moves an app that turns the setting on or off, and leaves the other apps' rules alone", async () => {
+    const zone = new FakeZone();
+    await deploy(zone, { hostnames: both(A) });
+    await deploy(zone, { hostnames: { [ROOT]: GIT } });
+    const earlier = await deploy(zone, { hostnames: { [BLOCK]: CLOUD } });
+
+    const on = await deploy(
+      zone,
+      { hostnames: { [BLOCK]: [], [ROOT]: CLOUD } },
+      earlier.result.record,
+    );
+    expect(kinds(on.plan)).toEqual(["update-hostnames", "update-hostnames"]);
+    expect(on.result.record.hostnames).toEqual({ [ROOT]: CLOUD });
+    expect(SharedRecordSchema.parse(on.result.record)).toEqual(on.result.record);
+    expect(zone.opscrewRule(WAF, BLOCK)).toMatchObject({ expression: blockExpression(A) });
+    expect(zone.opscrewRule(WAF, ROOT)?.expression).toContain(hostSet([...CLOUD, ...GIT]));
+    // Again with nothing changed: nothing to do.
+    const again = await planFor(
+      zone,
+      { hostnames: { [BLOCK]: [], [ROOT]: CLOUD } },
+      on.result.record,
+    );
+    expect(again).toMatchObject({ changes: [], findings: [] });
+
+    const off = await deploy(zone, { hostnames: { [BLOCK]: CLOUD } }, on.result.record);
+    expect(off.result.record.hostnames).toEqual({ [BLOCK]: CLOUD });
+    expect(zone.opscrewRule(WAF, ROOT)?.expression).toContain(hostSet(GIT));
+    expect(zone.opscrewRule(WAF, BLOCK)).toMatchObject({
+      expression: blockExpression([...A, ...CLOUD].sort()),
+    });
+  });
+
+  it("is deleted with its last app, and a move finds its hostnames", async () => {
+    const { zone, root } = await deployed();
+    const facts = await inspectShared(clientFor(zone), {
+      zoneId: ZONE_ID,
+      accountId: ACCOUNT_ID,
+      access: false,
+    });
+    expect(sharedRuleHostnames(facts)).toEqual(CLOUD);
+    await deploy(zone, { hostnames: {} }, root.result.record);
+    expect(zone.opscrewRule(WAF, ROOT)).toBeUndefined();
+  });
+
+  it("stops when the common rule lists the hostname and the record doesn't, and the other way round", async () => {
+    const zone = new FakeZone();
+    await deploy(zone, { hostnames: { [BLOCK]: CLOUD } });
+    expect((await planFor(zone, { hostnames: { [ROOT]: CLOUD } })).findings).toMatchObject([
+      { code: "hostname-claimed" },
+    ]);
+    const other = await deployed();
+    expect((await planFor(other.zone, { hostnames: { [BLOCK]: CLOUD } })).findings).toMatchObject([
+      { code: "hostname-claimed", message: expect.stringContaining(DESCRIPTION) },
+    ]);
+  });
+
+  it("says the Free plan's limit and why it needs one more rule when no slot is left", async () => {
+    const zone = new FakeZone();
+    zone.plan = "free";
+    for (let i = 0; i < 5; i++) {
+      zone.seedRule(WAF, {
+        description: `user ${i}`,
+        expression: `(http.host eq "u${i}.example.com")`,
+        action: "block",
+      });
+    }
+    const { findings } = await planFor(zone, { hostnames: { [ROOT]: CLOUD } });
+    expect(findings).toMatchObject([{ code: "no-rule-slot" }]);
+    expect(findings[0]?.message).toContain("Free plan allows (5)");
+    expect(findings[0]?.hint).toContain(
+      "one more when an app among them sets security.probeRule: root",
+    );
   });
 });
 

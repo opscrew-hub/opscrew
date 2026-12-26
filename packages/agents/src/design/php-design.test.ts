@@ -304,6 +304,34 @@ describe("design: PHP runtimes (083)", () => {
     );
   });
 
+  // #629: the edge's probe rule checks only the start of the path.
+  it("takes security.probeRule from declared.yaml, keeps it from plan.yaml, and refuses it for WordPress", async () => {
+    const app = await setup(laravel(), { "composer.json": COMPOSER });
+    await writeArtifact("declared", app.paths.files.declared, {
+      schemaVersion: 1,
+      security: { probeRule: "root" },
+    });
+    expect((await runDesign(app, { catalog: euCatalog() })).plan.security.probeRule).toBe("root");
+    await writeArtifact("declared", app.paths.files.declared, { schemaVersion: 1 });
+    expect((await runDesign(app, { catalog: euCatalog() })).plan.security.probeRule).toBe("root");
+
+    const site = await setup(
+      laravel({
+        frameworks: [{ name: "wordpress", path: "." }],
+        services: [{ kind: "mysql", evidence: ["framework:wordpress"] }],
+      }),
+      { "wp-config.php": "<?php\n" },
+    );
+    await writeArtifact("declared", site.paths.files.declared, {
+      schemaVersion: 1,
+      security: { probeRule: "root" },
+    });
+    await expect(runDesign(site, { catalog: euCatalog() })).rejects.toMatchObject({
+      code: "INVALID_INPUT",
+      message: expect.stringContaining("security.probeRule: root can't go with a WordPress site"),
+    });
+  });
+
   it("refuses PostgreSQL for a WordPress site analyzed before OpsCrew planned MySQL for it", async () => {
     const facts = makeFacts({
       name: "blog",

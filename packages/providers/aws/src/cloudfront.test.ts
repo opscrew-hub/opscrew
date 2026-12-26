@@ -54,6 +54,7 @@ function render(
     compute?: AwsComputeKind;
     wordpress?: boolean;
     wordpressXmlrpc?: boolean;
+    probeRule?: "root";
     wafCustomRules?: boolean;
   } = {},
 ) {
@@ -85,6 +86,7 @@ function render(
     sshAllowedCidrs: ["0.0.0.0/0"],
     ...(options.wordpress === undefined ? {} : { wordpress: options.wordpress }),
     ...(options.wordpressXmlrpc === undefined ? {} : { wordpressXmlrpc: options.wordpressXmlrpc }),
+    ...(options.probeRule === undefined ? {} : { probeRule: options.probeRule }),
     ...(options.wafCustomRules === undefined ? {} : { wafCustomRules: options.wafCustomRules }),
   });
   const file = (name: string) => files.find((f) => f.path === `./${name}`)?.content ?? "";
@@ -695,6 +697,56 @@ describe("the CloudFront Function of a WordPress site leaves its sign-in open", 
       }).find((f) => f.path === "./cloudfront.tf")?.content ?? "";
     expect(functionOf(rendered(true)).blocked).not.toContain("/wp-login.php");
     expect(functionOf(rendered(false)).blocked).toContain("/wp-login.php");
+  });
+});
+
+// #629: `security.probeRule: root`.
+describe("the CloudFront Function that checks only the start of the path", () => {
+  const cloudfront = (compute: AwsComputeKind, options: { probeRule?: "root" } = {}) =>
+    render(
+      compute === "ecs-fargate"
+        ? ["pins.cloudFront=true", "edge.httpsListener=true"]
+        : ["pins.cloudFront=true"],
+      { validated: ["shop.example.com"], compute, ...options },
+    ).file("cloudfront.tf");
+  const codeOf = (text: string) => /code {4}= <<-EOT\n([\s\S]*?)\n {2}EOT/.exec(text)?.[1] ?? "";
+
+  it("blocks the six probes at the root only, and paths a server may read as one there", () => {
+    const code = codeOf(cloudfront("ecs-fargate", { probeRule: "root" }));
+    const handler = new Function(`${code}\nreturn handler;`)() as (event: {
+      request: { uri: string };
+    }) => { statusCode?: number };
+    const status = (uri: string) => handler({ request: { uri } }).statusCode;
+    for (const path of CLOUDFRONT_PROBE_PATHS) {
+      expect(status(`${path}x`), path).toBe(403);
+      expect(status(`/files/ana${path}x`), path).toBeUndefined();
+      for (const start of [
+        "/",
+        "/.",
+        "/%2E",
+        "/%2f",
+        "/%5C",
+        "/\\",
+        "/;a",
+        "/a/..",
+        "/a/%2e%2e",
+        "/a/..;",
+        "/a/..%2F",
+      ]) {
+        expect(status(`${start}${path}x`), `${start}${path}`).toBe(403);
+      }
+    }
+    expect(status("/WP-ADMIN/")).toBe(403);
+    expect(status("/ana/phpmyadmin/compare/v1.0...v2.0")).toBeUndefined();
+    expect(status("/")).toBeUndefined();
+  });
+
+  it("is in the ec2-compose function too, and every other app's file stays as it was", () => {
+    expect(codeOf(cloudfront("ec2-compose", { probeRule: "root" }))).toContain("var ODD");
+    for (const compute of ["ecs-fargate", "ec2-compose"] as const) {
+      expect(cloudfront(compute)).not.toContain("ODD");
+      expect(cloudfront(compute, { probeRule: "root" })).not.toBe(cloudfront(compute));
+    }
   });
 });
 

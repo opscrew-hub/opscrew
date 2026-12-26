@@ -3948,6 +3948,15 @@ describe("CloudFront in front of an AWS app: the domain's records and the switch
     expect(blocked(await other.file("cloudfront.tf"))).toContain("/xmlrpc.php");
     expect(blocked(await other.file("cloudfront.tf"))).toHaveLength(6);
 
+    // #629: security.probeRule: root checks only the start of the path.
+    const root = await provision({ ...live, security: { probeRule: "root" } });
+    await root.result;
+    expect(await root.file("cloudfront.tf")).toContain("var ODD");
+    expect(await other.file("cloudfront.tf")).not.toContain("var ODD");
+    expect(await driftedOf(root)).toEqual([]);
+    await edit(root, { probeRule: undefined });
+    expect(await driftedOf(root)).toEqual(["cloudfront.tf"]);
+
     // security.wafCustomRules off: behind the load balancer CloudFront has no Function.
     const off = await provision({ ...live, wordpress: true, security: { wafCustomRules: false } });
     await off.result;
