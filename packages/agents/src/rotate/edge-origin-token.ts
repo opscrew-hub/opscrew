@@ -52,6 +52,7 @@ import {
   requireThirdPartyEdgeKey,
   writeEdgeOriginToken,
 } from "../provision/edge-origin-token";
+import { requireNoMoveInProgress } from "../provision/guard";
 import { deploySecretPlace, setSecretAt } from "../provision/secrets";
 import type { ProvisionServices } from "../provision/types";
 import { type RefreshRecoveryResult, refreshRecoveryCopy } from "../secrets/copy";
@@ -190,6 +191,7 @@ export async function rotateEdgeOriginToken(
   }
 
   if (isAwsEc2CloudFront) {
+    requireNoMoveInProgress(plan);
     await requireOwnPlace(deps, plan, { command: "rotate edge-origin-token" });
   }
   const existing = await readEdgeOriginToken(deps);

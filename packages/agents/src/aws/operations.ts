@@ -2,7 +2,7 @@
  * AWS operational phases (Feature 034, T3409):
  * status, logs (CloudWatch), verify, drift, snapshots, rotate (out-of-band),
  * advise, destroy (typed confirmation + hash-bound apply), and `planAwsRetarget`, which no command
- * uses: `opscrew retarget` refuses AWS (issue #531).
+ * uses: `opscrew retarget` moves an app to AWS by itself (`retarget/managed.ts`), and not away.
  */
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -747,6 +747,8 @@ type AwsDestroyOptions = AwsPlanInput & {
   readonly engine: IacEngine;
   /** Also deletes the app's files, through an approval of their own. */
   readonly deleteData?: boolean;
+  /** The place, in words, that the domain leads to again: a move there was undone. */
+  readonly backAt?: string;
 };
 
 interface AwsDestroyResult {
@@ -860,7 +862,12 @@ async function destroy(
       type: "CNAME",
       address: outputs.app_endpoint,
     });
-    const { left } = await removeManagedDns(deps, { plan, provider: "AWS", ...written });
+    const { left } = await removeManagedDns(deps, {
+      ...(options.backAt === undefined ? {} : { backAt: options.backAt }),
+      plan,
+      provider: "AWS",
+      ...written,
+    });
     return {
       planSummary,
       destroyed: true,

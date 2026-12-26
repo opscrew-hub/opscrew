@@ -338,6 +338,17 @@ describe("CloudflareClient records with every field", () => {
     });
   });
 
+  it("deletes the records a new one takes the place of in the same transaction", async () => {
+    const { cf, calls } = client({ [`POST ${RECORDS}/batch`]: ok({ posts: [{ id: "new" }] }) });
+    const record = { type: "CNAME", name: "app.example.com", content: "lb.example.net", ttl: 1 };
+    expect(await cf.createZoneRecords(ZONE_A, [record], ["a1", "aaaa1"])).toEqual(["new"]);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.body).toStrictEqual({
+      deletes: [{ id: "a1" }, { id: "aaaa1" }],
+      posts: [record],
+    });
+  });
+
   it("never sends a batch again after a server error, saying it may have been made", async () => {
     const { cf, calls } = client({
       [`POST ${RECORDS}/batch`]: { status: 502, body: { success: false, errors: [] } },
