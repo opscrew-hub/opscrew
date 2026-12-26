@@ -806,11 +806,13 @@ On [Bitbucket Pipelines](bitbucket.md#a-game-servers-agent) one secured variable
 - **RCON's password on bare metal** is a third value, `OPSCREW_GAME_RCON_PASSWORD` (with the
   environment's name outside prod). `opscrew provision` stores it for you beside the other deploy
   secrets.
-- **On Bitbucket, some bare-metal games can't have RCON** (`console: rcon`), and the plan is refused:
-  those whose [console answers on the game's public port](#consoles-on-the-games-public-port), Call of
-  Duty 4 (`cod4server`) among them, and those where RCON's password also makes a player an admin (ARK, Palworld). Anyone allowed to start a
+- **On Bitbucket, some bare-metal games can't have RCON** (`console: rcon`), and the plan is
+  refused: those whose [console answers on the game's public
+  port](#consoles-on-the-games-public-port), Call of Duty 4 (`cod4server`) among them, and those
+  where RCON's password also makes a player an admin (ARK, Palworld). Anyone allowed to start a
   pipeline there can replace the password for that run, with one that then works from the internet.
-  `console: linuxgsm` works for them. Satisfactory is allowed, since only the game can make its token.
+  `console: linuxgsm` works for them. Satisfactory is allowed, since only the game can make its
+  token.
 
 ## What the agent can do (target-enforced bounds)
 
