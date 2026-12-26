@@ -980,17 +980,6 @@ describe.skipIf(reason !== undefined).each(VERSIONS)(
         copyDump(move, "/tmp/own.dump");
       }, HOOK_MS);
 
-      it("PROBE settings", () => {
-        db.owner("ALTER DATABASE app SET work_mem = '5MB';");
-        db.runtime("ALTER ROLE app_runtime IN DATABASE app SET work_mem = '6MB';");
-        const read = "SELECT setrole::regrole, setconfig FROM pg_db_role_setting ORDER BY 1;";
-        const was = db.sql(read);
-        db.sh("pg_dump -U app -Fc -f /tmp/set.dump app");
-        const toc = db.sh("pg_restore -C -l /tmp/set.dump | grep DATABASE").output;
-        db.load(loginsLoad({ host: "db", file: "/tmp/set.dump", setup: true }));
-        expect(`${toc}\nNOW ${db.sql(read)}`).toBe(`${toc}\nNOW ${was}`);
-      });
-
       it("come back with their owner in place", () => {
         same(db, db.load(loginsLoad({ host: "db", file: "/tmp/own.dump", setup: true })));
       });

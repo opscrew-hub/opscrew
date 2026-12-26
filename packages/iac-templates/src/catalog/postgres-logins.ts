@@ -533,6 +533,30 @@ function extensionRows(rows: boolean): string {
 }
 
 /**
+ * Before the dump's rights on the database itself: the rights of a new database, which the dump's
+ * entry changes. Nobody but a superuser connects until {@link OPENED}.
+ */
+const NEW_RIGHTS = [
+  `ALTER DATABASE ${DATABASE} CONNECTION LIMIT 0;`,
+  `REVOKE ALL ON DATABASE ${DATABASE} FROM PUBLIC, ${RUNTIME};`,
+  `GRANT CONNECT, TEMPORARY ON DATABASE ${DATABASE} TO PUBLIC;`,
+];
+
+/** After them: what the setup takes from `PUBLIC`, also when the dump is from before it. */
+const OPENED = [
+  `REVOKE TEMPORARY ON DATABASE ${DATABASE} FROM PUBLIC;`,
+  `ALTER DATABASE ${DATABASE} CONNECTION LIMIT -1;`,
+];
+
+/** `pg_restore`'s statements on the database's rights that name only `PUBLIC` and the two logins. */
+const OWN_RIGHTS = `'^(GRANT|REVOKE) [A-Z, ]+ ON DATABASE ${DATABASE} (TO|FROM) (PUBLIC|${OWNER}|${RUNTIME})( WITH GRANT OPTION)?;$'`;
+
+/** Shown when the dump's rights on the database name a login that isn't here; names no login. */
+function missingGrantees(host: string): string {
+  return `OpsCrew: a login that has rights on the database itself in the snapshot isn't in PostgreSQL ${host}, so OpsCrew gave back only the rights of ${OWNER}, ${RUNTIME} and PUBLIC. Everything else was loaded. Create that login, then grant it its rights on the database again.`;
+}
+
+/**
  * The load of a dump with the two logins (data-model.md), one sh command in a subshell, its lists
  * in a folder it removes. The app's objects and rows are restored as `app_owner`, which logs in
  * itself: a CHECK, a domain or a trigger can call the owner's functions during the restore, and
@@ -547,8 +571,12 @@ function extensionRows(rows: boolean): string {
  *    logins gives the owner every object), the rights and the extensions' tables' rows;
  * 6. as the superuser, the extensions' tables' rows, whose constraints are the extension's, and the
  *    rights, as the dump has them;
- * 7. the grants part, for the database's own grants, which a dump without `--create` lacks, and the
- *    runtime login's rights on a dump from before the logins.
+ * 7. the grants part, for the owner's default privileges and the runtime login's rights on a dump
+ *    from before the logins;
+ * 8. the rights on the database itself, as the dump has them. Every `pg_dump -Fc` holds them, but
+ *    `pg_restore` lists and restores them only with `--create`, which makes no database here, since
+ *    the list has only the rights. The entry is one step, so when it names a login this server
+ *    lacks, none of it holds, and the two logins' and `PUBLIC`'s rights are given alone.
  *
  * When the dump has objects of the runtime login's, `pg_restore` gives each one back right after it
  * makes it, in the transaction of step 5, so a failure leaves none with the owner login. For that:
@@ -620,16 +648,15 @@ export function loginsLoad(o: LoginsLoad): string {
     restore(SUPERUSER, "last"),
     loginsGrants(host),
     `{ [ ! -e "$d/refresh" ] || ${asOwner("refresh", " --no-owner")}; }`,
-    ifOwn(
-      piped(
-        transaction([
-          ...TAKE_BACK_MEMBERSHIP.map((sql) => `${sql};`),
-          `GRANT CONNECT ON DATABASE ${DATABASE} TO PUBLIC;`,
-        ]),
-        DATABASE,
-        host,
-      ),
-    ),
+    ifOwn(piped(transaction(TAKE_BACK_MEMBERSHIP.map((sql) => `${sql};`)), DATABASE, host)),
+    `{ pg_restore -C -l ${file} | grep -E '^[0-9]+; [0-9]+ [0-9]+ ACL - DATABASE ' || true; } > "$d/rights"`,
+    piped(transaction(NEW_RIGHTS), DATABASE, host),
+    [
+      `{ [ ! -s "$d/rights" ]`,
+      `pg_restore -h ${host} -U ${SUPERUSER} -d ${DATABASE} -C --exit-on-error -L "$d/rights" ${file} 2> /dev/null`,
+      `{ pg_restore -C -f - -L "$d/rights" ${file} | grep -E ${OWN_RIGHTS} | ${psql(DATABASE, host, " -1")} && echo ${shellQuote(missingGrantees(host))} >&2; }; }`,
+    ].join(" || "),
+    piped(transaction(OPENED), DATABASE, host),
   ];
   const takeBack = `${psql("postgres", host)} ${TAKE_BACK_MEMBERSHIP.map((sql) => `-c "${sql}"`).join(" ")} > /dev/null 2>&1`;
   return `( ${steps.join(" && ")} && { ${lent.join(" && ")} || { ${ifOwn(takeBack)}; false; }; } )`;

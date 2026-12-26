@@ -141,7 +141,9 @@ container of your app has it.
   [your devices](private-network.md) and of the [monitoring](monitoring.md) keep working.
 
 Snapshots, restores, rollbacks, the restore drill and [moves](retarget.md) keep the owners and
-the grants, so `app_runtime` works after each of them as before.
+the grants, those on the database itself too, so `app_runtime` works after each of them as before.
+They don't keep settings made with `ALTER DATABASE … SET` or `ALTER ROLE … IN DATABASE … SET`, nor a
+connection limit on the database: make those again afterwards.
 
 ### Tables your migrations create
 
@@ -228,8 +230,14 @@ already restored says whose they were, so you hand them back yourself, once:
 
 If the app also made schemas, functions or types itself, hand those back too, with `ALTER SCHEMA`,
 `ALTER ROUTINE` and `ALTER TYPE … OWNER TO app_runtime`. `\df+ pgboss.*` and `\dT+ pgboss.*` list a
-schema's functions and types with their owners. A snapshot taken before the first such restore still
-has the right owners: restoring that one with a later version brings them back without these steps.
+schema's functions and types with their owners. 
+The same restores also lost the rights given on the database itself, such as
+`GRANT TEMPORARY ON DATABASE app TO app_runtime`, and nothing in the database says which there were.
+Look for `ON DATABASE` in your migrations and run those statements again, `REVOKE` too.
+
+A snapshot taken before the first such restore still has the right owners and these rights, whichever
+version took it. Restoring it with a later version brings both back without these steps, but also
+the data of that day.
 
 ### PostgreSQL 15 or later
 
