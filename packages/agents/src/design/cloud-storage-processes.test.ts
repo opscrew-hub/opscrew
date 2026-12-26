@@ -1,0 +1,160 @@
+/**
+ * The app's workers and scheduled jobs beside a bucket for its files (features 109 and 110): on each
+ * compute that runs them they get what the web process gets of the bucket. The clouds are fakes.
+ */
+import { readdir, readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { runtimeDir } from "@opscrew/iac-templates";
+import type { DeployPlan, ProjectFacts } from "@opscrew/plan-schema";
+import { describe, expect, it } from "vitest";
+import { parse } from "yaml";
+import { fakeFileKeys } from "../testing/file-keys";
+import {
+  type ManagedCloudProjectOptions,
+  managedCloudProject,
+  provisionWithValues,
+} from "../testing/managed-cloud";
+
+type Cloud = Parameters<typeof managedCloudProject>[0];
+
+const variable = (name: string, secretLikely = false) => ({
+  name,
+  files: ["src/files.ts"],
+  clientExposed: false,
+  secretLikely,
+});
+const S3: Partial<ProjectFacts> = {
+  services: [{ kind: "s3", evidence: ["dependency:@aws-sdk/client-s3"] }],
+  objectStorage: {
+    client: "@aws-sdk/client-s3",
+    presignedUploads: false,
+    variables: ["S3_BUCKET"],
+  },
+  envVars: [
+    variable("AWS_ACCESS_KEY_ID", true),
+    variable("AWS_SECRET_ACCESS_KEY", true),
+    variable("S3_BUCKET"),
+  ],
+};
+const GOOGLE: Partial<ProjectFacts> = {
+  services: [],
+  googleStorage: {
+    client: "@google-cloud/storage",
+    presignedUploads: false,
+    signsLinks: false,
+    variables: ["GCS_BUCKET"],
+  },
+  envVars: [variable("GCS_BUCKET")],
+};
+const PROCESSES: Partial<ProjectFacts> = {
+  workers: [
+    {
+      name: "worker",
+      command: "node dist/worker.js",
+      source: "procfile",
+      single: false,
+      evidence: ["Procfile"],
+    },
+  ],
+  cronJobs: [{ schedule: "0 3 * * *", route: "/api/cron/cleanup", source: "vercel.json" }],
+};
+
+const project = (id: Cloud, compute: string, options: ManagedCloudProjectOptions = {}) =>
+  managedCloudProject(id, { deployed: false, setFlags: [`compute=${compute}`], ...options });
+
+const storageOf = ({ target }: DeployPlan) =>
+  "components" in target ? target.components.storage : undefined;
+
+const COMPUTES: [Cloud, string, string, Partial<ProjectFacts>][] = [
+  ["aws", "ec2-compose", "an S3 client", S3],
+  ["aws", "ecs-fargate", "an S3 client", S3],
+  ["gcp", "compute-engine", "an S3 client", S3],
+  ["gcp", "compute-engine", "Google's client", GOOGLE],
+  ["azure", "vm-compose", "an S3 client", S3],
+  ["azure", "container-apps", "an S3 client", S3],
+];
+
+describe("109 the design of an app with a bucket, workers and jobs", () => {
+  it.each(COMPUTES)("on %s's %s plans the same bucket as without them (%s)", async (...row) => {
+    const [id, compute, , facts] = row;
+    const alone = await project(id, compute, { facts });
+    const beside = await project(id, compute, { facts: { ...facts, ...PROCESSES } });
+    expect(beside.plan.processes.workers).toMatchObject([{ name: "worker", enabled: true }]);
+    expect(storageOf(beside.plan)).toBeDefined();
+    expect(storageOf(beside.plan)).toEqual(storageOf(alone.plan));
+    const names = (plan: DeployPlan) => plan.app.env.map(({ name }) => name);
+    expect(names(beside.plan)).toEqual(expect.arrayContaining(names(alone.plan)));
+  });
+});
+
+const BUCKET = `opscrew-files-${"ab12".repeat(10)}`;
+const outputs = {
+  app_endpoint: "https://shop.example",
+  files: { bucket: BUCKET, since: "2026-12-25T00:00:00Z" },
+  files_key_account: "files-shop-prod-1a2b3c@shop-project.iam.gserviceaccount.com",
+};
+
+async function provisioned(id: Cloud, compute: string, facts: Partial<ProjectFacts>) {
+  const { plan } = await project(id, compute, { facts: { ...facts, ...PROCESSES } });
+  const made = await project(id, compute, {
+    facts: { ...facts, ...PROCESSES },
+    outputs,
+    ...(id === "gcp" ? { cloud: fakeFileKeys().cloud } : {}),
+    edit: () => plan,
+  });
+  await provisionWithValues(id, made.deps, { plan, engine: made.engine });
+  const { root } = made.deps.paths;
+  const infra = join(root, plan.infra.dir);
+  const hcl = (await readdir(infra)).filter((file) => file.endsWith(".tf"));
+  return {
+    ...made,
+    plan,
+    workflow: await readFile(join(root, plan.cicd.workflowPath), "utf8"),
+    hcl: (await Promise.all(hcl.map((file) => readFile(join(infra, file), "utf8")))).join("\n"),
+  };
+}
+
+describe("109 the app's workers and jobs reach its bucket as the web process does", () => {
+  it("on EC2 + Compose, with the same settings", async () => {
+    const { deps, plan } = await provisioned("aws", "ec2-compose", S3);
+    const file = join(deps.paths.root, runtimeDir(plan), "compose.yaml");
+    const { services } = parse(await readFile(file, "utf8")) as {
+      services: Record<string, { environment?: Record<string, string> }>;
+    };
+    const web = Object.values(services).find(
+      ({ environment }) => environment?.S3_BUCKET !== undefined,
+    )?.environment;
+    for (const name of ["worker", "cron"]) {
+      for (const key of ["S3_BUCKET", "AWS_REGION", "AWS_DEFAULT_REGION"]) {
+        expect(services[name]?.environment?.[key], `${name}'s ${key}`).toBe(web?.[key]);
+        expect(web?.[key]).toBeDefined();
+      }
+    }
+  });
+
+  it.each([
+    ["an S3 client", S3, ["S3_BUCKET", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"]],
+    ["Google's client", GOOGLE, ["GCS_BUCKET"]],
+  ])("on Compute Engine, with %s", async (_what, facts, names) => {
+    const { workflow } = await provisioned("gcp", "compute-engine", facts);
+    // One set of values from Secret Manager for the app and for each of PROCESSES.
+    expect(workflow).toContain('"environment": {"PORT": str(port), **environment}}');
+    expect(workflow).toMatch(/"worker": \{[\s\S]*"cron": \{/);
+    for (const name of names) expect(workflow).toContain(name);
+  });
+
+  it("on Azure Container Apps, with the identity that may use the storage account", async () => {
+    const { hcl } = await provisioned("azure", "container-apps", S3);
+    const block = (type: string, name: string) =>
+      hcl.split(`resource "${type}" "${name}" {`)[1]?.split("\n}\n")[0] ?? "";
+    expect(block("azurerm_role_assignment", "runtime_storage_blob")).toContain(
+      "azurerm_user_assigned_identity.runtime.principal_id",
+    );
+    for (const one of [
+      block("azurerm_container_app", "worker"),
+      block("azurerm_container_app_job", "job"),
+    ]) {
+      expect(one).toContain("identity_ids = [azurerm_user_assigned_identity.runtime.id]");
+    }
+  });
+});

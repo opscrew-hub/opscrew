@@ -490,8 +490,14 @@ describe("109 the app gets the bucket's name by the road its other settings take
   });
 
   describe("when the app runs already", () => {
-    const approval = async (creates: boolean, setFlags: string[] = [], runs = true) => {
+    const approval = async (
+      creates: boolean,
+      setFlags: string[] = [],
+      runs = true,
+      facts: Partial<ProjectFacts> = {},
+    ) => {
       const { deps, plan, engine } = await project({
+        facts,
         edit,
         setFlags,
         outputs: creates ? { app_endpoint: outputs.app_endpoint } : outputs,
@@ -524,6 +530,22 @@ describe("109 the app gets the bucket's name by the road its other settings take
       );
       expect(await approval(true)).toMatch(
         /new copies.*right after this apply.*empty.*copy the files.*as soon as.*deploy/is,
+      );
+    });
+
+    it("the approval names the app's workers, whose new copies do so too", async () => {
+      const worker = {
+        name: "worker",
+        command: "node dist/worker.js",
+        source: "procfile" as const,
+        single: false,
+        evidence: ["Procfile"],
+      };
+      expect(await approval(false, [], true, { workers: [worker] })).toContain(
+        "new copies of the version that runs now, also of its workers, do so right after this apply",
+      );
+      expect(await approval(false)).toContain(
+        "new copies of the version that runs now do so right after this apply",
       );
     });
 
