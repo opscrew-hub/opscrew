@@ -308,6 +308,33 @@ game:
     passwordVar: RCON_PASSWORD
 ```
 
+### `security`
+
+One setting, for an app whose own paths hold a name that bots probe for: a file server that serves
+`/remote.php/dav/files/ana/site/.env`, or a Git host with a repository named `phpmyadmin-docker`.
+
+```yaml
+schemaVersion: 1
+security:
+  probeRule: root
+```
+
+| Field | Meaning |
+| --- | --- |
+| `security.probeRule` | `root`: the probe rule of the edge in front of the app blocks `/.env`, `/.git`, `/wp-admin`, `/wp-login.php`, `/xmlrpc.php` and `/phpmyadmin` only at the start of the path. Without it, [Cloudflare](cloudflare.md), [Bunny.net](bunny.md) and [CloudFront](aws.md) block them anywhere in the path (`/.git` on Cloudflare only at the start), and [Fastly](fastly.md) and [Gcore](gcore.md) only at the start |
+
+- **The start of the path stays as guarded as before.** A path a server may read as one of the six
+  at the root, such as `//.env` or `/a/../.env`, is blocked wherever it was blocked without the
+  setting.
+- **No list of paths.** The six are the same for every app; `security.wafCustomRules: false` in
+  `opscrew/plan.yaml` turns the whole rule off, and is refused together with this setting.
+- **Not for a WordPress site.** Its rule has [a form of its own](php-runtimes.md#the-edges-probe-rule),
+  so design refuses the setting there.
+- **In the plan too.** Design copies it to `security.probeRule` in `opscrew/plan.yaml` and a later
+  design keeps it there. To go back, remove it from both files.
+- **Where OpsCrew has no probe rule** (GitHub Pages, a hosting account, Azure, Google Cloud, or a
+  site with only a `workers.dev` address), design says the setting is not used.
+
 ## Precedence and how the phases use it
 
 Precedence is **declared, then detected, then default**, field by field:
@@ -375,8 +402,8 @@ targets that cannot run every part:
 ## What cannot be declared
 
 `opscrew/declared.yaml` describes the app itself, never where or how it is deployed. Fields that
-only design sets (such as `target`, `dns`, `cicd`, `cost`, `deploy`, `security`, `observability`,
-`app.name`, `app.migrations` or `services[].version`) are refused with a plain message telling you
+only design sets (such as `target`, `dns`, `cicd`, `cost`, `deploy`, `observability`,
+the rest of `security`, `app.name`, `app.migrations` or `services[].version`) are refused with a plain message telling you
 to remove them. Environment variable **values** never belong in `declared.yaml`; pass them through
 `.env` or your secret store during `opscrew provision`.
 

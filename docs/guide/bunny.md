@@ -150,6 +150,9 @@ with the recorded token pair so live traffic is never dropped.
   `/wp-login.php` open, so its owner can sign in, and blocks the other four. With
   [`security.wordpressXmlrpc: true`](php-runtimes.md#xmlrpcphp) it leaves that site's
   `xmlrpc.php` open as well, for Jetpack and the WordPress mobile apps.
+  The rule blocks a path wherever it appears in the address. With
+  [`security.probeRule: root`](declared-app.md#security) it blocks the six only at the start of the path, and
+  a second Edge Rule blocks them in a path a server may read as one of them, such as `//.env`.
 
 ## Moving to another server
 

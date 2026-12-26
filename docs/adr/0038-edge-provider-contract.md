@@ -95,6 +95,11 @@ all four providers in view so the contract is never shaped by one.
   - `renderHcl` takes `wordpressXmlrpc?` and `wafCustomRules?`; `designTarget` and `applyOverrides` take `wafCustomRules?`. Absent means true.
   - `wafCustomRules: false` turns CloudFront's probe function off like every other edge's rule. Behind a load balancer, the function and its association go and the estimate counts no Function calls; on `ec2-compose`, the function stays for the origin header and blocks nothing.
 
+## Addendum: probes only at the start of the path (#629, 2026-12-26)
+
+- **`EdgeRootInput.probeRule?: "root"`**, and the same on the managed `renderHcl` input: the plan's `security.probeRule`. An edge's module then blocks its probe paths only at the start of the request's path, and is no weaker there than before. Absent, the root renders as before; it never comes with `wordpress`.
+- **Bunny.net and CloudFront** read it. Fastly's and Gcore's rules match only there already, so they ignore it.
+
 ## Addendum: an edge in front of OpsCrew Managed DNS (#599, 2026-12-25)
 
 `dns.provider: "dnssrv"` with `dns.edge` was refused, because the domain's records could only be A
