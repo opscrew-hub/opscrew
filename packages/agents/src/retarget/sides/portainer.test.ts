@@ -47,6 +47,8 @@ const OFFSITE_KEY = {
 };
 
 interface HarnessOptions {
+  /** The wait for the stacks' deploys (default: no time passes). */
+  wait?: NonNullable<PortainerServices["wait"]>;
   /** The plan's off-server copy of its snapshots, its key in the environment. */
   offsite?: NonNullable<DeployPlan["snapshots"]>["offsite"];
   /** The side under test (default: the new one). */
@@ -174,7 +176,7 @@ async function harness(options: HarnessOptions = {}) {
       portainerClient(endpoint, token, { ...clientDeps, request: portainer.request, stream }),
     inspectCertificate: async () => CERT,
     randomUUID: () => "6f1c2d3e-4a5b-4c6d-8e7f-901a2b3c4d5e",
-    wait: { now: () => 0, sleep: async () => undefined },
+    wait: options.wait ?? { now: () => 0, sleep: async () => undefined },
   };
   const handler = new ScriptedApprovalHandler((item) => options.answer?.(item) ?? true);
   const inherited = { ...process.env };
@@ -341,6 +343,17 @@ describe("the Portainer side of a move", () => {
     // What OpsCrew created is recorded for --finish and --abort.
     const recorded = await readPortainerConnection(h.deps.paths);
     expect(recorded?.created.stacks.map((stack) => stack.role).sort()).toEqual(["app", "updater"]);
+  });
+
+  it("names the move's own command when the first deploy takes too long (#622)", async () => {
+    let now = 0;
+    const h = await harness({
+      wait: { timeoutMs: 0, now: () => now++, sleep: async () => undefined },
+    });
+    const error = await h.side.deploy(h.session).catch((caught: unknown) => caught);
+    expect(errorMessage(error)).toContain("is still deploying after");
+    expect(JSON.stringify(error)).toContain("run opscrew retarget again");
+    expect(JSON.stringify(error)).not.toContain("opscrew provision");
   });
 
   it("stops a script at the stack plan until --approve names its hash, with nothing changed", async () => {
