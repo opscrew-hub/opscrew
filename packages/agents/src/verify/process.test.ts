@@ -416,7 +416,8 @@ describe("runVerify for an app without a web process (FR-6810)", () => {
     expect(result.passed).toBe(true);
     expect(result.url).toBeUndefined();
     expect(result.runbookPath).toBe("opscrew/RUNBOOK.md");
-    expect(shell.commands).toHaveLength(1);
+    // The container, and Docker's version (#653).
+    expect(shell.commands).toHaveLength(2);
     expect(github.urls.every((u) => u.startsWith("https://api.github.com/"))).toBe(true);
 
     const skippedIds = [

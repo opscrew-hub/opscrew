@@ -22,6 +22,7 @@ import {
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
+import { requireSteamLogin } from "../game-steam/login";
 import { publicSshHostPlan, readNetwork } from "../network";
 import { refusedBeforeChange, requireNoSharedPreviews } from "../previews/host";
 import { runProvision } from "../provision/run";
@@ -446,6 +447,8 @@ export async function closePublicSsh(
   const plan = await readArtifact("plan", deps.paths.files.plan);
   requireServers(plan, "opscrew secure --close-public-ssh");
   const command = await commandOf(deps, "--close-public-ssh");
+  // Provision runs after the first change here, and stops without a native game's Steam login (#636).
+  await requireSteamLogin(deps, plan);
   // A second app's server is its first app's, and its deploys reach it over public SSH (FR-3011).
   const first = plan.target.provider === "own" ? plan.target.shares?.app : undefined;
   if (first !== undefined) {
@@ -543,6 +546,8 @@ export async function openPublicSsh(
     const provision = await provisionStep(deps, options, finish, privately);
     return { open: true, provision, hostPlanHashes: [], hostApplied: false };
   }
+  // Provision runs after the servers' own plans, and stops without a native game's Steam login (#636).
+  await requireSteamLogin(deps, plan);
   const command = await commandOf(deps, "--open-public-ssh");
   const open = reopenedPlan(plan);
   const reach = await openingReach(deps, plan, open, command);

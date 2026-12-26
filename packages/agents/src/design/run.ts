@@ -154,6 +154,7 @@ import {
   sharedStorage,
   withSharedParts,
 } from "../environments/shared-parts";
+import { steamLoginDesignLine } from "../game-steam/login";
 import { runGcpDesign } from "../gcp";
 import {
   buildLocalhostOption,
@@ -3367,6 +3368,10 @@ async function design(
     plan,
     (ownServer?.apps ?? []).map((app) => app.name).filter((app) => app !== plan.app.name),
   );
+  const steamLoginLine = steamLoginDesignLine(
+    plan,
+    await commandFlags(paths.root, name, paths.app),
+  );
   const linuxGsmLines =
     lgsm === undefined
       ? []
@@ -3374,6 +3379,7 @@ async function design(
           say(
             `Bare-metal LinuxGSM runtime: ${lgsm.serverScript} (systemd unit opscrew-gamesrv-${plan.app.name}.service, dedicated unprivileged user; no Docker container for the game).`,
           ),
+          ...(steamLoginLine === undefined ? [] : [say(steamLoginLine)]),
           ...(lgsm.startScript === undefined
             ? []
             : [

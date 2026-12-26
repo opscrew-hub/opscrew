@@ -119,6 +119,39 @@ pipeline** on your deploy branch, the custom pipeline **rollback**, with the var
 `opscrew-prod-previous` is the version before the one running now, and the log of each build ends
 with its image: `OpsCrew image: <registry>/<image>@sha256:…`.
 
+## The recovery copy of the app's secrets
+
+`opscrew provision` also commits the [encrypted recovery copy](secrets-recovery.md) of the app's secrets
+(`opscrew/secrets.sops.json`). In a terminal it writes the copy's age key once, to a file outside the
+project, and stores it nowhere else. If you set the app up before OpsCrew did this on Bitbucket, your
+next `opscrew provision` adds the copy. It asks where to write the key, and the pull request you
+approve also has the copy, `opscrew/.sops.yaml` and `.gitattributes` in it. For a public repository
+it asks first whether to commit the copy.
+
+In a pipeline (`OPSCREW_ACTIONS_RUN=1`) nobody can keep a key file, so OpsCrew can store the first
+key in Bitbucket as `OPSCREW_RECOVERY_KEY`: a secured variable of a deployment environment of its own,
+`opscrew-cloud`. Only a step with `deployment: opscrew-cloud` gets it.
+
+**Everyone who can push to the repository can read that key**, because they can add such a step.
+With it they can open the recovery copy, in older commits too. It holds the app's passwords, its
+deploy key and the state passphrase, so they reach your servers and data. The same goes for anyone
+you give write access later. Bitbucket can only limit this on Premium: in **Repository settings >
+Deployments > `opscrew-cloud` > Deployment permissions**, name the people who may deploy there.
+Allowing a branch isn't enough, since anyone who may push to it still gets the key.
+
+So OpsCrew asks before it stores the key:
+
+- **In a terminal,** you type the repository's name, `<workspace>/<repository>`.
+- **In a pipeline,** you add it to the command: `opscrew provision … --confirm
+  <workspace>/<repository>`. `--yes` alone never agrees to it. A `--plan-only` run names it.
+
+A pipeline asks before its first change and stops there without your answer, because the server's
+state and the app's passwords would otherwise be lost with the runner. It also stops there for a
+public repository, while an earlier run's pull request is open, and when Bitbucket already holds an
+`OPSCREW_RECOVERY_KEY`: a new key would lock the copy made with that one. To store no key in
+Bitbucket, give your own age key with `--recipient <age1…>`, or run
+`npx opscrew provision --key-out <path>` on your computer and keep the key yourself.
+
 ## Commands that wait for a running deploy
 
 Restart, start, stop, maintenance, reboot, snapshots and restores stop while a deploy is queued or
@@ -147,7 +180,10 @@ terminal.
   only for a repository on GitHub.
 - **`opscrew rotate <name>`:** it stops before anything happens. It has to replace the deploy secrets and pause
   the deploys, which OpsCrew does only on GitHub. Give the app a new value of one of its own secrets
-  with `npx opscrew values set <name>`.
+  with `npx opscrew values set <name>`. `npx opscrew rotate recovery-key` works here too.
+  So does `npx opscrew rotate app:RCON_PASSWORD`, with your variable's name, for a bare-metal LinuxGSM
+  game's [RCON password](game-server-agent.md#the-rcon-password): it stores the new one and starts the
+  pipeline, without waiting for its end.
 - **The check from outside a [server at home](home-hosting.md):** `opscrew verify` skips it and says
   how to check with your phone.
 
