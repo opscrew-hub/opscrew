@@ -22,6 +22,16 @@ const LINUXGSM_INSPECT_FORMAT = `${APP_INSPECT_FORMAT}{{if .State.Health}}{{rang
 /** A Compose project name as Compose allows it (checked before it reaches a shell command). */
 const PROJECT_NAME = /^[a-z0-9][a-z0-9_-]*$/;
 
+/**
+ * What `verify` says first of an app without a web process when no check failed: that it runs, unless
+ * its own check only warns, as when someone stopped it (#650).
+ */
+export function appRunsLine(app: string, checks: readonly CheckResult[], summary: string): string {
+  return checks.some(({ id, status }) => id === "app-running" && status === "warn")
+    ? `No check of ${app} failed, but read the warning about its process (${summary}).`
+    : `${app} is running (${summary}).`;
+}
+
 /** Parsed state from {@link APP_INSPECT_FORMAT}. */
 export interface AppProcessState {
   /** Docker container status (`running`, `exited`, `restarting`, `created`, `paused`, `dead`). */
