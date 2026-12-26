@@ -327,7 +327,7 @@ describe("design with RCON protocols, dialects and controls (feature 091, T9113)
           console: "linuxgsm",
           rcon,
           allowedActions: ["status", "console-command", "world-backup"],
-          worldDir: "world",
+          worldDir: "serverfiles/world",
           backupLimits: { dir: "backups", maxCount: 5, minFreeDiskMb: 1024 },
         });
         await declare(deps, {
