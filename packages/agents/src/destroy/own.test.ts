@@ -551,6 +551,24 @@ describe.skipIf(!findExecutable("git"))("runDestroy on a server the user owns", 
     expect(result.remaining.join("\n")).not.toContain("The app's data stays on your server");
   });
 
+  it("asks a server that a move gave up nothing, and names what stays there", async () => {
+    const s = await deployed();
+    const before = [s.host.inspections, s.host.applies.length];
+    const result = await runDestroy(s.deps, {
+      services: services(s),
+      deleteData: true,
+      moved: true,
+      serverOff: true,
+      skipOtherAppsCheck: true,
+    });
+    expect([s.host.inspections, s.host.applies.length]).toEqual(before);
+    expect(kinds(s)).not.toContain("host-apply");
+    expect(kinds(s)).toContain("cloudflare-apply");
+    expect(result.remaining[0]).toContain("shop on your server, with its data");
+    expect(result.remaining[0]).toContain("`docker compose down` in /srv/apps/shop");
+    expect(s.deps.reporter.text()).not.toContain("shop is removed");
+  });
+
   it("stops and removes the app's bare-metal LinuxGSM game server, keeping its files without --delete-data (#398)", async () => {
     const s = await deployed();
     s.host.facts = HostFactsSchema.parse({
