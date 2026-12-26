@@ -93,15 +93,15 @@ const backAtOld = (h: CloudHarness, where: string) => {
 };
 
 describe.skipIf(!findExecutable("git"))("a move to a cloud that is cut (feature 104)", () => {
-  it("goes back after the switch from every cut", { timeout: 60_000 }, async () => {
+  it("goes back after the switch from every cut", async () => {
     await cutEverywhere(() => switched(), abort, backAtOld);
   });
 
-  it("goes back from a cut switch, from every cut", { timeout: 60_000 }, async () => {
+  it("goes back from a cut switch, from every cut", async () => {
     await cutEverywhere(() => cutSwitch(), abort, backAtOld);
   });
 
-  it("finishes from every cut", { timeout: 60_000 }, async () => {
+  it("finishes from every cut", async () => {
     await cutEverywhere(
       () => switched(),
       finish,
@@ -1107,6 +1107,8 @@ describe.skipIf(!findExecutable("git"))("the workers of an app that moves (featu
   const none = { workers: { mailer: 0, reports: 0 }, jobs: { nightly: 0 } };
   const every = { workers: { mailer: 2, reports: 2 }, jobs: { nightly: 1 } };
   const names = ["mailer", "nightly", "reports"];
+  /** How the old side stops its workers and jobs, after its web process. */
+  const STOP_OLD = "docker compose stop mailer reports cron";
 
   it.each(["aws", "azure", "gcp"] as const)(
     "and its scheduled commands stop and start on both sides: %s",
@@ -1158,12 +1160,197 @@ describe.skipIf(!findExecutable("git"))("the workers of an app that moves (featu
       );
       expect(h.runs).toEqual({ web: 1, ...every });
       expect([...h.filled].sort()).toEqual(names);
+      // At each change, not only when a deploy ends: the old ones run until right before these start.
+      expect(h.clashes).toEqual([]);
+      const { seen: changes } = h.kill;
+      expect(changes.lastIndexOf("startApp")).toBeGreaterThan(changes.lastIndexOf(STOP_OLD));
+      expect(changes.lastIndexOf(STOP_OLD)).toBeGreaterThan(0);
+    },
+  );
+
+  const sidesOf = (h: CloudHarness) => [old(h).app, h.oldBeside.run, h.runs];
+  /** The old app starts and doesn't pass its health check; with `stays` it can't be stopped then. */
+  const silent = (h: CloudHarness, stays = false) => {
+    let started = false;
+    h.hosts.fail = (_host, op) => {
+      started ||= op === "start app";
+      return op === "health" || (stays && started && op === "stop app")
+        ? new Error("no answer")
+        : undefined;
+    };
+  };
+
+  const clouds = ["aws", "azure", "gcp"] as const;
+  const both = clouds.flatMap((cloud) => [true, false].map((postgres) => ({ cloud, postgres })));
+
+  it.each(both)(
+    "never run on both sides after a way back that is undone: $cloud, with a database: $postgres",
+    async ({ cloud, postgres }) => {
+      const h = await cloudHarness({ cloud, ...all, postgres });
+      expect(await toSwitch(h, { to: cloud })).toMatchObject({ step: "switched", done: true });
+      silent(h);
+      const error = await caught(abort(h));
+      expect(error.message).toContain("runs on");
+      expect(error.message).not.toContain("OpsCrew left mailer");
+      // The old app had started: it is stopped again before these start.
+      expect(sidesOf(h)).toEqual([false, false, { web: 1, ...every }]);
+      expect(h.clashes).toEqual([]);
+      h.hosts.fail = undefined;
+      expect(await run(h)).toMatchObject({ step: "switched", done: true });
+      expect(await abort(h)).toMatchObject({ step: "aborted", done: true });
+      expect([old(h).app, h.oldBeside.run]).toEqual([true, true]);
+      expect(h.clashes).toEqual([]);
+    },
+  );
+
+  it.each(clouds)(
+    "wait on %s, and are named, while the old app can't be stopped after an undone way back",
+    async (cloud) => {
+      const h = await cloudHarness({ cloud, ...all, postgres: false });
+      await toSwitch(h, { to: cloud });
+      silent(h, true);
+      const usual = refuse(h, "without the app on");
+      const error = await caught(abort(h));
+      expect(error.message).toContain(
+        "OpsCrew left mailer, reports and nightly stopped there, since it couldn't make sure that the app on the old server",
+      );
+      expect(error.message).toContain("`opscrew retarget` does that, then starts them.");
+      // The app there answers its visitors meanwhile.
+      expect(sidesOf(h)).toEqual([true, true, { web: 1, ...none }]);
+      // The commands that go on keep to it too, and ask.
+      for (const act of [run, finish]) {
+        const asked = await caught(act(h));
+        expect(asked.message).toContain("You didn't confirm that the app on the old server");
+        expect(asked.message).toContain("without mailer, reports and nightly");
+        expect(sidesOf(h)).toEqual([true, true, { web: 1, ...none }]);
+      }
+      const { details } = h.handler.requests.at(-1) ?? {};
+      expect(details).toContain("Its workers and scheduled commands would then run on both sides.");
+      expect(details).not.toContain("old data");
+      usual();
+      h.hosts.fail = undefined;
+      expect(await run(h)).toMatchObject({ step: "switched", done: true });
+      expect(sidesOf(h)).toEqual([false, false, { web: 1, ...every }]);
+      expect(h.clashes).toEqual([]);
+    },
+  );
+
+  it("start on the user's word when the old server is gone for good, without a database too", async () => {
+    const h = await cloudHarness({ ...all, postgres: false });
+    await run(h, { to: "aws" });
+    await h.merge();
+    const { waitForWorkflowRun } = h.github;
+    h.github.waitForWorkflowRun = async (...input) => {
+      const ended = await waitForWorkflowRun(...input);
+      old(h).app = false;
+      h.oldBeside.run = false;
+      h.hosts.breakDocker(SERVER_IPV4, `ssh: connect to host ${SERVER_IPV4}: timed out`);
+      h.hosts.fail = () => ({ exitCode: 255, stdout: "", stderr: "ssh: connect: timed out" });
+      return ended;
+    };
+    const usual = refuse(h, "without the app on");
+    expect((await caught(run(h))).message).toContain("You didn't confirm that the app on");
+    expect(h.runs).toEqual({ web: 1, ...none });
+    usual();
+    expect(await run(h)).toMatchObject({ step: "switched", done: true });
+    expect(h.runs).toEqual({ web: 1, ...every });
+    expect(await finish(h)).toMatchObject({ step: "finished", done: true });
+  });
+
+  it.each(clouds)(
+    "keep the old app from starting while the one on %s can't be stopped, without a database",
+    async (cloud) => {
+      const h = await cloudHarness({ cloud, ...all, postgres: false });
+      await toSwitch(h, { to: cloud });
+      h.fail.stop = true;
+      const error = await caught(abort(h));
+      expect(error.message).toContain("the workers and scheduled commands of both would run");
+      expect(error.hint).toContain("Check your sign-in to");
+      expect(error.hint).toContain("`opscrew retarget --abort` again");
+      expect(sidesOf(h)).toEqual([false, false, { web: 1, ...every }]);
+      h.fail.stop = false;
+      expect(await abort(h)).toMatchObject({ step: "aborted", done: true });
+      expect([old(h).app, h.oldBeside.run]).toEqual([true, true]);
+      expect(h.clashes).toEqual([]);
+    },
+  );
+
+  it.each([
+    ["goes on", run],
+    ["is finished", finish],
+    ["is aborted", abort],
+  ] as const)(
+    "never run on both sides when an undone way back is cut anywhere, then %s",
+    async (_, act) => {
+      const undo = async (at: number, after: boolean) => {
+        const h = await switched({ ...all, postgres: false });
+        silent(h);
+        h.kill.seen.length = 0;
+        Object.assign(h.kill, { at, after });
+        await caught(abort(h));
+        return h;
+      };
+      const changes = [...(await undo(Number.POSITIVE_INFINITY, false)).kill.seen];
+      expect(changes).toContain("startApp");
+      for (const [i, change] of changes.entries()) {
+        for (const after of [false, true]) {
+          const where = `cut ${after ? "after" : "before"} ${change} (${i + 1})`;
+          const h = await undo(i + 1, after);
+          expect(h.kill.dead, where).toBe(true);
+          Object.assign(h.kill, { at: Number.POSITIVE_INFINITY, after: false, dead: false });
+          h.hosts.fail = undefined;
+          // A move that is being aborted can only be aborted.
+          const aborting = (await planOf(h)).retarget?.abort !== undefined;
+          const result = await (aborting ? abort : act)(h).catch((e: Error) => e.message);
+          expect(result, where).toMatchObject({ done: true });
+          const back = aborting || act === abort;
+          expect([old(h).app, h.oldBeside.run], where).toEqual([back, back]);
+          if (!back) expect(h.runs, where).toEqual({ web: 1, ...every });
+          expect(h.clashes, where).toEqual([]);
+        }
+      }
+    },
+  );
+
+  it.each(
+    clouds.flatMap((cloud) =>
+      (["goes on", "is aborted"] as const).map((then) => ({ cloud, then })),
+    ),
+  )(
+    "never run on both sides when a move without a database is cut anywhere: $cloud, then it $then",
+    async ({ cloud, then }) => {
+      const prepare = async () => {
+        const h = await cloudHarness({ cloud, ...all, postgres: false });
+        await run(h, { to: cloud });
+        await h.merge();
+        h.kill.seen.length = 0;
+        return h;
+      };
+      const whole = await prepare();
+      expect(await run(whole)).toMatchObject({ step: "switched", done: true });
+      const { seen } = whole.kill;
+      expect(seen.lastIndexOf("startApp")).toBeGreaterThan(seen.indexOf(STOP_OLD));
+      for (const [i, change] of seen.entries()) {
+        for (const after of [false, true]) {
+          const where = `cut ${after ? "after" : "before"} ${change} (${i + 1})`;
+          const h = await prepare();
+          Object.assign(h.kill, { at: i + 1, after });
+          await run(h).catch(() => undefined);
+          expect(h.kill.dead, where).toBe(true);
+          Object.assign(h.kill, { at: Number.POSITIVE_INFINITY, after: false, dead: false });
+          const goesOn = then === "goes on";
+          const result = await (goesOn ? run : abort)(h).catch((e: Error) => e.message);
+          expect(result, where).toMatchObject({ done: true });
+          expect([old(h).app, h.oldBeside.run], where).toEqual([!goesOn, !goesOn]);
+          if (goesOn) expect(h.runs, where).toEqual({ web: 1, ...every });
+          expect(h.clashes, where).toEqual([]);
+        }
+      }
     },
   );
 
   it.each(["aws", "azure", "gcp"] as const)(
     "never work on the data before the switch, so a cut run goes back without loss: %s",
-    { timeout: 60_000 },
     async (cloud) => {
       const prepare = async () => {
         const h = await cloudHarness({ cloud, ...all });

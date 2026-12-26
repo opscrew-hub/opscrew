@@ -64,6 +64,8 @@ type Outside = "off" | "runs" | "ran";
 
 interface State {
   data: boolean;
+  /** The app has workers or jobs. */
+  beside: boolean;
   turn: Turn;
   from: Outside;
   to: Outside;
@@ -72,12 +74,17 @@ interface State {
 const newer = ({ newest }: Turn, side: TurnSide) => newest === side || newest === "both";
 
 /** Two sides whose every call can fail, which note what breaks a rule. */
-function world({ data, turn, from, to }: State, broken: string[]) {
+function world({ data, beside, turn, from, to }: State, broken: string[]) {
   /** An app that ran on its own over a whole copy wrote there: a side that can't tell says so. */
   const wrote = (side: TurnSide, did: Outside) =>
     data && isWhole(turn) && turn[side] === "stopped" && did !== "off";
+  /** From the switch on they run with the app there, unless OpsCrew stopped it. */
+  const started = beside && turn.visitors === "to" && turn.to === "may-run";
   const w = {
     turn: { ...turn },
+    /** The new side's workers and jobs: whether they run, and whether OpsCrew's own start is due. */
+    beside: started && to === "runs" && (!data || isWhole(turn)),
+    waits: beside && !started,
     runs: { from: from === "runs", to: to === "runs" } as Record<TurnSide, boolean>,
     /** It ran since the last stop that was proven. */
     ran: { from: from === "ran", to: to === "ran" } as Record<TurnSide, boolean>,
@@ -111,6 +118,7 @@ function world({ data, turn, from, to }: State, broken: string[]) {
   const reaches = (side: TurnSide) => side === "to" || is("reached");
   const sides: TurnSides = {
     data,
+    beside,
     read: async () => ({ ...w.turn }),
     note: async (change) => {
       const before = { ...w.turn };
@@ -128,6 +136,7 @@ function world({ data, turn, from, to }: State, broken: string[]) {
       const seen = w.runs[side];
       try {
         act(() => {
+          if (side === "to") Object.assign(w, { beside: false, waits: beside });
           w.runs[side] = false;
           w.ran[side] = ran;
         }, reaches(side));
@@ -144,10 +153,21 @@ function world({ data, turn, from, to }: State, broken: string[]) {
         const other = side === "from" ? "to" : "from";
         rule(!shares() || !w.runs[other] || w.runs[side], `${side} started beside ${other}`);
         rule(side === "from" || !data || w.turn.copy === "released", "started on no whole copy");
+        rule(side === "to" || !w.beside || w.runs.from, "the old workers started beside the new");
         // One that runs already is left alone, and one that somebody stopped by hand starts too.
         if (side === "to" && !w.runs.to) w.begun = true;
         w.runs[side] = true;
       }, reaches(side));
+    },
+    runs: async () => w.runs.from && w.turn.from === "may-run",
+    waits: async () => w.waits,
+    startBeside: async () => {
+      rule(w.turn.visitors === "to", "the workers started before the switch");
+      act(() => {
+        rule(!w.runs.from, "the new workers started beside the old");
+        w.beside = true;
+      });
+      w.waits = false;
     },
     answers: async () => {
       w.answered = w.runs.from && is("healthy");
@@ -191,11 +211,14 @@ const states: State[] = [true, false].flatMap((data) =>
   turns.flatMap((turn) => {
     // Without a database there is no copy.
     if (!data && turn.copy !== "none") return [];
+    const has = data ? [true] : [true, false];
     // No path leads here: rule 1.
     if (data && turn.copy !== "none" && turn.from === "may-run" && turn.to === "may-run") return [];
     const may = (side: TurnSide): Outside[] =>
       turn[side] === "may-run" ? ["runs", "off"] : ["off", "runs", "ran"];
-    return may("from").flatMap((from) => may("to").map((to) => ({ data, turn, from, to })));
+    return has.flatMap((beside) =>
+      may("from").flatMap((from) => may("to").map((to) => ({ data, beside, turn, from, to }))),
+    );
   }),
 );
 
@@ -236,6 +259,9 @@ describe("which side of a move may run the app (feature 104)", () => {
           if (!data && end.at === "from" && w.runs.to && w.said.length === 0) {
             say("left the new app running without a word");
           }
+          if (end.at === "to" && w.turn.visitors === "to" && w.waits && !("waits" in end)) {
+            say("left the workers off without a word");
+          }
           // What only one side has goes with the user's word alone.
           if (data && isWhole(turn)) {
             // Nobody asks about what no side can tell where no visitor was, or where it was approved.
@@ -249,7 +275,14 @@ describe("which side of a move may run the app (feature 104)", () => {
               // The new app ran on, and the old side didn't answer: it is asked once that does.
               const later = !w.begun && w.unproven && end.at === "to" && w.turn.from === "stopped";
               if (later) {
-                const now = { turn: { ...w.turn }, runs: { ...w.runs }, ran: { ...w.ran } };
+                const { beside, waits } = w;
+                const now = {
+                  turn: { ...w.turn },
+                  runs: { ...w.runs },
+                  ran: { ...w.ran },
+                  beside,
+                  waits,
+                };
                 const { types, reached } = w.asked;
                 Object.assign(w.asked, { types: true, reached: true });
                 w.pick = first;
@@ -271,7 +304,21 @@ describe("which side of a move may run the app (feature 104)", () => {
           w.pick = first;
           const loaded = w.asked.loaded ?? true;
           Object.assign(w.asked, { healthy: true, types: true, reached: true, loaded });
+          const { beside, waits } = w;
           const left = { turn: { ...w.turn }, runs: { ...w.runs } };
+          // The next run of the move starts the workers, whatever kept them off.
+          if (end.at === "to" && w.turn.visitors === "to") {
+            const ran = { ...w.ran };
+            await keepTo(sides);
+            if (w.runs.from || (state.beside && !w.beside)) say("the workers stay off");
+            Object.assign(w, {
+              turn: { ...left.turn },
+              runs: { ...left.runs },
+              ran,
+              beside,
+              waits,
+            });
+          }
           // While the visitors come back, a push starts the new app, and somebody stops the old one.
           if (approved && end.at === "from" && data && isWhole(w.turn)) {
             for (const seen of [true, false]) {
@@ -301,6 +348,8 @@ describe("which side of a move may run the app (feature 104)", () => {
           Object.assign(w, {
             runs: { ...left.runs, from: false },
             ran: { from: false, to: false },
+            beside,
+            waits,
           });
           w.asked.reached = false;
           const on = await bringBack(sides, { loses: true });
@@ -327,7 +376,17 @@ describe("which side of a move may run the app (feature 104)", () => {
   );
 
   const at = (change: Partial<Turn>, more: Partial<State> = {}) =>
-    world({ data: true, turn: { ...FIRST_TURN, ...change }, from: "off", to: "off", ...more }, []);
+    world(
+      {
+        data: true,
+        beside: true,
+        turn: { ...FIRST_TURN, ...change },
+        from: "off",
+        to: "off",
+        ...more,
+      },
+      [],
+    );
   type Why = Parameters<TurnSides["confirm"]>[0];
   /** The sides, with what the user is asked. */
   const asking = ({ sides }: ReturnType<typeof world>, whys: Why[]): TurnSides => ({
