@@ -101,6 +101,7 @@ interface Change {
     before: Attributes | null;
     after: Attributes | null;
     after_unknown: Attributes;
+    after_sensitive?: unknown;
     replace_paths?: unknown[];
   };
 }
@@ -113,6 +114,26 @@ interface Held {
   name: string;
   key?: string | number;
   attributes: Attributes;
+  /** Where the attributes hold what a state marks as sensitive. */
+  sensitive?: Step[][];
+}
+/** One step of the way to a value, as a state writes it. */
+type Step =
+  | { type: "get_attr"; value: string }
+  | { type: "index"; value: { value: number; type: "number" } };
+
+/** The ways to each value that the engine shows as sensitive. */
+function sensitiveIn(shown: unknown, at: Step[] = []): Step[][] {
+  if (shown === true) return [at];
+  if (Array.isArray(shown)) {
+    return shown.flatMap((one, value) =>
+      sensitiveIn(one, [...at, { type: "index", value: { value, type: "number" } }]),
+    );
+  }
+  if (typeof shown !== "object" || shown === null) return [];
+  return Object.entries(shown).flatMap(([value, one]) =>
+    sensitiveIn(one, [...at, { type: "get_attr", value }]),
+  );
 }
 
 /** The provider's versions of the resources that aren't on their first. */
@@ -150,6 +171,8 @@ function applied(plan: PlanJson): Held[] {
         name,
         ...(index === undefined ? {} : { key: index }),
         attributes: { ...change.after, ...made },
+        // Without them the engine sees a change in each: the state had them as no secret.
+        sensitive: sensitiveIn(change.after_sensitive),
       };
     });
 }
@@ -193,10 +216,11 @@ async function tofuPlan(
         all[0]?.type === "terraform_data"
           ? 'provider["terraform.io/builtin/terraform"]'
           : 'provider["registry.opentofu.org/hashicorp/google"]',
-      instances: all.map(({ key, attributes }) => ({
+      instances: all.map(({ key, attributes, sensitive = [] }) => ({
         ...(key === undefined ? {} : { index_key: key }),
         schema_version: SCHEMA_VERSIONS[all[0]?.type ?? ""] ?? 0,
         attributes: all[0]?.type === "terraform_data" ? withTypes(attributes) : attributes,
+        sensitive_attributes: sensitive,
       })),
     })),
   };
@@ -327,12 +351,7 @@ describe.skipIf(!IT_ENABLED)("what a plan on Google Cloud does (#540)", () => {
       const plan = await tofuPlan(files(size, false), state, { TF_VAR_server_address: lent });
       const server = does(plan, "google_compute_instance.app");
       expect(server.fields).toEqual(differs);
-      const whole = plan.resource_changes.find(
-        ({ address }) => address === "google_compute_instance.app",
-      );
-      expect(server.actions, JSON.stringify(whole)).toEqual([
-        differs.length === 0 ? "no-op" : "update",
-      ]);
+      expect(server.actions).toEqual([differs.length === 0 ? "no-op" : "update"]);
       const address = does(plan, "google_compute_address.app");
       expect([address.actions, address.after?.address]).toEqual([["create"], lent]);
       // The next plan doesn't name the address again, and keeps it.
