@@ -46,6 +46,7 @@ import {
   writeManagedSecrets,
 } from "../shared/managed-cloud";
 import { appRecord } from "../shared/managed-dns";
+import { notedDomain } from "../shared/managed-dns-left";
 import {
   outputsBeforeDestroy,
   removeManagedDns,
@@ -532,12 +533,17 @@ export async function runAzureDestroy(
   // Only now that the resources are gone: the records OpsCrew wrote for them.
   // As `runAzureProvision` wrote them: the `asuid` TXT records and the CNAME to `app_fqdn`, or an
   // A record to `static_ip` for a server, and for a Container App at the zone's root.
-  const written = writtenRecords(plan, outputs, {
-    validation: "asuid_validation_records",
-    type: "TXT",
-    hideContent: true,
-    address: target.compute === "vm-compose" ? outputs.static_ip : outputs.app_fqdn,
-  });
+  const written = writtenRecords(
+    plan,
+    outputs,
+    {
+      validation: "asuid_validation_records",
+      type: "TXT",
+      hideContent: true,
+      address: target.compute === "vm-compose" ? outputs.static_ip : outputs.app_fqdn,
+    },
+    await notedDomain(deps.paths),
+  );
   const staticIp = outputs.static_ip;
   const { left } = await removeManagedDns(deps, {
     plan,

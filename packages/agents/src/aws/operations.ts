@@ -44,6 +44,7 @@ import {
   takeManagedSnapshot,
   writeManagedSecrets,
 } from "../shared/managed-cloud";
+import { notedDomain } from "../shared/managed-dns-left";
 import {
   outputsBeforeDestroy,
   removeManagedDns,
@@ -823,11 +824,16 @@ export async function runAwsDestroy(
   if (clearRecordAfterDestroy) await clearOidcRecord(deps, plan, target);
   // Only now that the resources are gone: the records OpsCrew wrote for them.
   // As `runAwsProvision` wrote them: ACM's validation CNAMEs and the record to `app_endpoint`.
-  const written = writtenRecords(plan, outputs, {
-    validation: "acm_validation_records",
-    type: "CNAME",
-    address: outputs.app_endpoint,
-  });
+  const written = writtenRecords(
+    plan,
+    outputs,
+    {
+      validation: "acm_validation_records",
+      type: "CNAME",
+      address: outputs.app_endpoint,
+    },
+    await notedDomain(deps.paths),
+  );
   const { left } = await removeManagedDns(deps, { plan, provider: "AWS", ...written });
   return { planSummary, destroyed: true, recordsLeft: left === undefined ? [] : [left] };
 }

@@ -326,9 +326,9 @@ token can't see the zone, it stops before it changes anything.
 **When the app gets another domain,** `npx opscrew provision` first deletes the records it wrote at the
 domain before, right before it applies the infrastructure plan: a Cloudflare plan of its own that you
 approve by its hash with the app's name typed (`--confirm <app>` in a script). Only records with OpsCrew's
-comment that lead to this app go. If you refuse, or a record that isn't OpsCrew's is already at the new
-domain, nothing is changed. The records for the certificate check stay while anything else is at the domain
-before. When OpsCrew can't reach that domain's zone, it lists the records for you to delete and goes on.
+comment that lead to this app go. If you refuse, or a record at the new domain is in the way
+of the app's, nothing is changed. The records for the certificate check stay while anything else is at
+the domain before. When OpsCrew can't reach that domain's zone, it lists the records for you to delete and goes on.
 For an app on a server, it knows the domain before from the last run on the same computer.
 
 After the infrastructure apply, OpsCrew shows a **Cloudflare records plan** with the records your
@@ -896,7 +896,8 @@ task or a deployment starts.
   keeps the validation records while another deployment's address record sits at the domain (they
   can be the same for both), and when the outputs list validation records, it removes the records of
   the domain the deployment was provisioned for, even when the plan now names another domain or
-  none. Without validation records it uses the plan's domain and says which domain it looked at.
+  none. Without validation records it uses the domain of the last
+  `opscrew provision` on this computer; without one, the plan's, and it says so.
   Without a Cloudflare token, when the token can't see the zone, or when your DNS isn't on
   Cloudflare, the destroy still finishes and lists the records for you to delete yourself. Delete
   them: an EC2 instance's public DNS name carries its public IP, which AWS may give to another
