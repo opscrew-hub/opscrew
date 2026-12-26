@@ -163,8 +163,9 @@ describe("a deploy secret two apps would both store", () => {
         paths.files.deploySecrets,
         JSON.stringify({ repo: "acme/shop", names: [NAME], environment }),
       );
+    // Its plan reads it in its own environment, so its next provision gives this place up.
     await recordIn("server-data-production");
-    await expect(store()).rejects.toThrow(MESSAGE);
+    await expect(store()).rejects.toThrow("which still holds a value of the first app's prod");
     expect(stored).toEqual([]);
     await recordIn("production");
     await store();
@@ -209,7 +210,7 @@ describe("the same clash, by the names alone before the first change", () => {
     const { servers: _servers, network: _network, ...rest } = first;
     await writeArtifact("plan", paths.files.plan, DeployPlanSchema.parse({ ...rest, services }));
     await expect(requireOwnSecretNames(deps, REPO, own)).rejects.toMatchObject({
-      message: `The app server-data's prod needs the secret ${NAME}, which still holds a value of the first app's prod. That one's plan no longer uses it, but it wasn't provisioned since. Nothing was changed.`,
+      message: `The app server-data's prod needs the secret ${NAME}, which still holds a value of the first app's prod. That one's plan no longer reads it there, but it wasn't provisioned since. Nothing was changed.`,
       hint: "Run `opscrew provision --app .` first, then `opscrew provision --app server-data`. If the first plan deletes a server, take a snapshot of its data before you approve it.",
     });
   });

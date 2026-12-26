@@ -260,8 +260,8 @@ async function stopSharedPlace<P extends SecretPlace>(
 }
 
 /**
- * The stop for the secret `name` that `other` stored and its plan no longer reads (a server was
- * renamed or taken out): its next provision gives it up, and nothing else has to change.
+ * The stop for the secret `name` that `other` stored and its plan no longer reads in that place (a
+ * server was renamed or taken out, or its secrets moved to a GitHub environment): its next provision gives it up, and nothing else has to change.
  */
 async function leftSecretError(
   paths: ProjectPaths,
@@ -274,7 +274,7 @@ async function leftSecretError(
     `\`opscrew provision${await commandFlags(paths.root, environment, app)}\``;
   return new OpsCrewError(
     "PHASE_PRECONDITION",
-    `${upperFirst(environmentText(self))} needs the secret ${name}, which still holds a value of ${environmentText(other)}. That one's plan no longer uses it, but it wasn't provisioned since. ${state}`,
+    `${upperFirst(environmentText(self))} needs the secret ${name}, which still holds a value of ${environmentText(other)}. That one's plan no longer reads it there, but it wasn't provisioned since. ${state}`,
     {
       hint: `Run ${await provision(other)} first, then ${await provision(self)}. If the first plan deletes a server, take a snapshot of its data before you approve it.`,
     },
