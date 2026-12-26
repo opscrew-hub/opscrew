@@ -15,7 +15,7 @@ import { addressUpdaterName, homeMode } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { servedDomain } from "../dnssrv/edge";
-import { deleteLeftName, leftNames } from "../home/left";
+import { deleteLeftName, forgetLeftName, leftNames } from "../home/left";
 import { OUTSIDE_CHECK_PATH, outsideCheckUnused } from "../home/outside-check";
 import { deleteUpdaterRecords } from "../home/records";
 import { cloudflareTokenMissing } from "../provision/credentials";
@@ -30,8 +30,8 @@ import type { DestroyGitHubApi } from "./types";
  * from the server (it would write them again): the zone found with the Cloudflare token, then
  * `deleteUpdaterRecords` (its plan approved by its hash with `allowDestroy` and the app's name
  * typed, the records read again). Nothing for an app that has no updater. A zone the token can't
- * see leaves them, with a warning saying where to delete them. After a change of the app's domain,
- * the names the updater kept (`noteNamesOfTeardown`) say what goes instead of the plan's.
+ * see leaves them, with a warning saying where to delete them. The names the updater kept on the
+ * server (`noteNamesOfTeardown`) say what goes; without such a note, the domain deployed last does.
  */
 export async function deleteHomeRecords(
   deps: PhaseDeps,
@@ -39,22 +39,28 @@ export async function deleteHomeRecords(
   command: string,
   facts?: Pick<HostFacts, "dnsUpdaters">,
 ): Promise<void> {
-  // The domain deployed last is the one the updater kept, whatever the plan says since then.
   const planned = addressUpdaterName(plan);
   const name = planned === undefined ? undefined : (servedDomain(plan) ?? planned);
   const client = cloudflareConnector(deps).client;
   const app = plan.app.name;
   const left = await leftNames(deps, { app, ...(facts === undefined ? {} : { facts }) });
+  const noZone = (at: string) =>
+    deps.reporter.warn(
+      `Cloudflare shows this token no zone for ${at}, so OpsCrew could not delete the records your server's address updater kept there: delete the A and AAAA records of ${at} in the Cloudflare dashboard (DNS → Records).`,
+    );
   for (const each of left) {
-    await deleteLeftName(deps, client, each, { app, command, phase: "provision" });
+    if (client !== undefined && (await client.findZone(each.name)) === undefined) {
+      noZone(each.name);
+      await forgetLeftName(deps.paths, each.name);
+    } else {
+      await deleteLeftName(deps, client, each, { plan, command, phase: "provision" });
+    }
   }
   if (left.length > 0 || name === undefined) return;
   if (client === undefined) throw cloudflareTokenMissing(deps);
   const zone = await client.findZone(plan.dns.zone ?? name);
   if (zone === undefined) {
-    deps.reporter.warn(
-      `Cloudflare shows this token no zone for ${name}, so OpsCrew could not delete the records your server's address updater kept there: delete the A and AAAA records of ${name} in the Cloudflare dashboard (DNS → Records).`,
-    );
+    noZone(name);
     return;
   }
   await deleteUpdaterRecords(deps, client, {

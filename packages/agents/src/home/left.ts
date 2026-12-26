@@ -18,6 +18,7 @@ import { homeMode } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
+import { cloudflareTokenMissing } from "../provision/credentials";
 import { hintOf, reasonOf } from "../shared/errors";
 import {
   deleteUpdaterRecords,
@@ -28,7 +29,7 @@ import {
 } from "./records";
 
 const LeftNameSchema = z.object({
-  zoneId: z.string(),
+  zoneId: z.string().regex(/^[0-9a-f]{32}$/),
   name: z.string(),
   /**
    * The records as the updater left them, each a hash without the address: one that changed since
@@ -101,23 +102,19 @@ export async function noteLeftName(deps: PhaseDeps, left: LeftName): Promise<voi
 }
 
 /**
- * Before and after a teardown: with a name to note besides the plan's own, every name the updater
- * kept is noted, since a later run finds no updater on the server that says it.
+ * Before and after a teardown: the name the updater kept is noted, the plan's own too, since a later
+ * run finds no updater on the server that says it.
  */
 export async function noteNamesOfTeardown(
   deps: PhaseDeps,
   facts: Pick<HostFacts, "dnsUpdaters">,
-  plan: DeployPlan,
+  plan: Pick<DeployPlan, "app">,
 ): Promise<void> {
   const kept = keptOnServer(facts, plan.app.name);
-  if (kept === undefined) return;
-  const same =
-    homeMode(plan) && plan.dns.provider === "cloudflare" && kept.name === plan.dns.domain;
-  if (same && (await readNames(deps.paths)).length === 0) return;
-  await noteLeftName(deps, kept);
+  if (kept !== undefined) await noteLeftName(deps, kept);
 }
 
-async function forget(paths: ProjectPaths, name: string): Promise<void> {
+export async function forgetLeftName(paths: ProjectPaths, name: string): Promise<void> {
   const names = await readNames(paths);
   if (names.some((left) => left.name === name)) {
     await writeNames(
@@ -155,31 +152,42 @@ function leaveAlone(deps: PhaseDeps, name: string, why: string): void {
   );
 }
 
+/** True for the plan's own domain on Cloudflare: the updater's records there are this app's. */
+const atDomain = ({ dns }: Pick<DeployPlan, "dns">, name: string): boolean =>
+  dns.provider === "cloudflare" && dns.domain === name;
+
 /**
  * Deletes the records of `left` that are as the updater left them, through their own approved plan
- * (`deleteUpdaterRecords`, whose errors it passes on), then forgets the name.
+ * (`deleteUpdaterRecords`, whose errors it passes on), then forgets the name. At the plan's own
+ * domain all of the updater's go, and one that can't be read stops here with the name still noted.
+ * @throws OpsCrewError `CREDENTIALS_MISSING` without a Cloudflare token for the plan's own domain.
  */
 export async function deleteLeftName(
   deps: PhaseDeps,
   client: UpdaterRecordsClient | undefined,
   left: LeftName,
-  request: Pick<UpdaterRecordsRequest, "app" | "command" | "phase">,
+  request: Pick<UpdaterRecordsRequest, "command" | "phase"> & { plan: DeployPlan },
 ): Promise<void> {
   const { zoneId, name, records } = left;
-  if (client === undefined || records === undefined) {
+  const { plan, command, phase } = request;
+  const target = { app: plan.app.name, zoneId, name };
+  if (atDomain(plan, name)) {
+    if (client === undefined) throw cloudflareTokenMissing(deps);
+    await deleteUpdaterRecords(deps, client, { ...target, command, phase });
+  } else if (client === undefined || records === undefined) {
     leaveAlone(deps, name, "OpsCrew couldn't read them at Cloudflare");
   } else {
-    const target = { app: request.app, zoneId, name };
     const deleted = await deleteUpdaterRecords(deps, client, {
-      ...request,
       ...target,
+      command,
+      phase,
       known: records,
     });
     if (deleted === undefined && (await planRecordDeletion(client, target)) !== undefined) {
       leaveAlone(deps, name, "They changed since then");
     }
   }
-  await forget(deps.paths, name);
+  await forgetLeftName(deps.paths, name);
 }
 
 /**
@@ -201,7 +209,7 @@ export async function deleteLeftNames(
   for (const left of await leftNames(deps, { facts, app, current: currentName(plan) })) {
     try {
       const client = cloudflareConnector(deps).client;
-      await deleteLeftName(deps, client, left, { app, command, phase });
+      await deleteLeftName(deps, client, left, { plan, command, phase });
     } catch (error) {
       if (!isUserFacingError(error)) throw error;
       const hint = hintOf(error).trim();
@@ -230,11 +238,14 @@ export async function previewLeftNames(
   const noted = await leftNames(deps, { facts, app, current: currentName(plan) });
   const names: LeftName[] = [
     ...(now === undefined ? [] : [now]),
-    ...noted.filter(({ name, records }) => name !== now?.name && records !== undefined),
+    ...noted.filter(
+      ({ name, records }) => name !== now?.name && (records !== undefined || atDomain(plan, name)),
+    ),
   ];
   const found: { planHash: string; records: string }[] = [];
   for (const { zoneId, name, records } of names) {
-    const target = { app, zoneId, name, ...(records === undefined ? {} : { known: records }) };
+    const known = records === undefined || atDomain(plan, name) ? {} : { known: records };
+    const target = { app, zoneId, name, ...known };
     const deletion = await planRecordDeletion(client, target).catch((error: unknown) => {
       if (!isUserFacingError(error)) throw error;
       deps.reporter.warn(
