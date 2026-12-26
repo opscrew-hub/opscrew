@@ -25,6 +25,8 @@ export const COMPANIONS = [
     name: COMPANION,
     image: { repository, tag, digest },
     memoryMb: 64,
+    // As the image's own user: its start script can't change to it without capabilities.
+    user: "999:1000",
     healthCheck: { command: ["valkey-cli", "ping"] },
   },
 ];
