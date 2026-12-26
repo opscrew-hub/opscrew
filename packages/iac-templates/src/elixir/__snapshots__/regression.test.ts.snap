@@ -6,7 +6,7 @@ exports[`non-Elixir plans render byte-for-byte identically after feature 087 (SC
   ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
   "Dockerfile": "697ef785c8073723b6ee9770f790e65789ded59fc3874683ebbc29e14dfc607e",
   "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
-  "opscrew/deploy-steps/deploy-start.sh": "446dfd09c436a7235abc09ba14615521e45f1de506681d9c2d5857f9b7493e83 644",
+  "opscrew/deploy-steps/deploy-start.sh": "305b5bec0a6535d24ad7c6bad9b1c688ca7b0c92bd22aac2bc480aafc981e613 644",
   "opscrew/deploy-steps/deploy-upload.sh": "6b796434165ae6844acc2eda2bdfa46c5d6e16b85914de98e54160a6e6686bae 644",
   "opscrew/runtime/compose.yaml": "8236e47ed3b5a06b88a0918c83f21439076c9187334117e593605b7a928cd676",
   "opscrew/runtime/edge/sites/shop.caddy": "20e8a255de61411f5c2d989216e61a87131411d83ec2fe81f273ca5c11bb1cd9",
@@ -42,6 +42,6 @@ exports[`non-Elixir plans render byte-for-byte identically after feature 087 (SC
 {
   ".dockerignore": "fe1cdcd6d60bcf9f9f86c70b27fcc3070436f7cd53123715acf27848d2e2d972",
   ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
-  "opscrew/runtime/compose.yaml": "0c77f1b0a73b239746c4d3f00d52bcb1425be8a3e47abef1b1ecd8989582f772",
+  "opscrew/runtime/compose.yaml": "0357fcb53eb1f74b06ffcf185a1d374d6650d66de6f5ac14825f6644991377fc",
 }
 `;

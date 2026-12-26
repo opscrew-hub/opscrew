@@ -277,7 +277,8 @@ describe("renderPortainerStack", () => {
         return spawnSync(shell, [flag, script], { env, encoding: "utf8", timeout: 25_000 });
       };
       const late = ran("echo 'its work'; sleep 30; echo more", 1);
-      expect(late.status).toBe(137);
+      // 137 or 124, by the version of `timeout`.
+      expect([124, 137]).toContain(late.status);
       expect(late.stdout).toBe("its work\n");
       expect(late.stderr).toContain("didn't finish within 20 minutes, so it was stopped.");
       const failed = ran("echo no >&2; exit 3", 20);

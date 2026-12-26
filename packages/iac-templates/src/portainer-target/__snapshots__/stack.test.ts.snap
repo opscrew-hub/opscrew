@@ -348,7 +348,7 @@ services:
     command:
       - sh
       - -c
-      - if [ "$$OPSCREW_RELEASE" = skip ]; then exit 0; fi; npx prisma migrate deploy && echo $$HOME
+      - if [ "$$OPSCREW_RELEASE" = skip ]; then exit 0; fi; began="$$(date +%s)"; limit=""; if command -v timeout > /dev/null 2>&1; then limit="timeout -s KILL 1200"; fi; ended=0; $$limit "$\${BASH:-sh}" -c 'npx prisma migrate deploy && echo $$HOME' || ended=$$?; if [ "$$ended" -ne 0 ] && [ "$$(($$(date +%s) - began))" -ge 1200 ]; then echo 'The release command (app.releaseCommand) didn'\\''t finish within 20 minutes, so it was stopped. Check that it exits when its work is done.' >&2; fi; exit "$$ended"
     mem_limit: 512m
     memswap_limit: 512m
     depends_on:
@@ -839,7 +839,7 @@ services:
     volumes:
       - sqlite:/app/data
     command:
-      - if [ "$$OPSCREW_RELEASE" = skip ]; then exit 0; fi; npm run migrate
+      - if [ "$$OPSCREW_RELEASE" = skip ]; then exit 0; fi; began="$$(date +%s)"; limit=""; if command -v timeout > /dev/null 2>&1; then limit="timeout -s KILL 1200"; fi; ended=0; $$limit "$\${BASH:-sh}" -c 'npm run migrate' || ended=$$?; if [ "$$ended" -ne 0 ] && [ "$$(($$(date +%s) - began))" -ge 1200 ]; then echo 'The release command (app.releaseCommand) didn'\\''t finish within 20 minutes, so it was stopped. Check that it exits when its work is done.' >&2; fi; exit "$$ended"
     mem_limit: 768m
     memswap_limit: 768m
     depends_on:
@@ -1513,7 +1513,7 @@ services:
       STRIPE_KEY: \${STRIPE_KEY}
       OPSCREW_RELEASE: __OPSCREW_RELEASE__
     command:
-      - if [ "$$OPSCREW_RELEASE" = skip ]; then exit 0; fi; npm run migrate
+      - if [ "$$OPSCREW_RELEASE" = skip ]; then exit 0; fi; began="$$(date +%s)"; limit=""; if command -v timeout > /dev/null 2>&1; then limit="timeout -s KILL 1200"; fi; ended=0; $$limit "$\${BASH:-sh}" -c 'npm run migrate' || ended=$$?; if [ "$$ended" -ne 0 ] && [ "$$(($$(date +%s) - began))" -ge 1200 ]; then echo 'The release command (app.releaseCommand) didn'\\''t finish within 20 minutes, so it was stopped. Check that it exits when its work is done.' >&2; fi; exit "$$ended"
     mem_limit: 768m
     memswap_limit: 768m
     depends_on:
