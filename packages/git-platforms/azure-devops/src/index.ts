@@ -12,6 +12,8 @@ import {
   AZURE_DEVOPS_TOKEN_SCOPES,
   AzureDevOpsClient,
   azurePipelineAccess,
+  azureRecoveryKeyAccess,
+  azureRecoveryKeyPlace,
   azureRepoSlug,
 } from "./client";
 import {
@@ -35,12 +37,14 @@ export {
 
 /**
  * Azure DevOps's wording that ADR 0039's texts have no field for, which `@opscrew/git-platforms`
- * hands to init and provision: where a remote is (Services or Server) and what `ensurePipeline`
- * registers and authorises.
+ * hands to init and provision: where a remote is (Services or Server), what `ensurePipeline`
+ * registers and authorises, and where the recovery key goes.
  */
 export const wording = {
   remoteDetail: describeAzureDevOpsRemote,
   pipelineAccess: azurePipelineAccess,
+  recoveryKeyAccess: azureRecoveryKeyAccess,
+  recoveryKeyPlace: azureRecoveryKeyPlace,
 };
 
 const TOKEN_ENV = "AZURE_DEVOPS_TOKEN";
