@@ -1,2 +1,2 @@
-cloud-run:.github/workflows/opscrew-deploy.yml gcp-deploy@4 sha256:20c867d2be8577bfd6b7f52e1b285e4e25f86aedece42557d18d27f8928e0b8e
+cloud-run:.github/workflows/opscrew-deploy.yml gcp-deploy@4 sha256:984f293972cf8e3da847eff2fd0a2ba266012258c24f8fd1bb2b2625279669e1
 compute-engine:.github/workflows/opscrew-deploy.yml gcp-deploy@4 sha256:a17ed63b7e2516841d004b2d334898266624aacdc1c1a22e62a355f57a003bfa

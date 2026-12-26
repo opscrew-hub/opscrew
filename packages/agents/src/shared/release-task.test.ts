@@ -561,7 +561,9 @@ describe.each(MANAGED_CLOUDS)("the release command on %s", (id) => {
     const { ran } = await run({ end: "hangs", ...only });
     expect(ran.status).toBe(1);
     expect(ran.out).toContain(`::error title=The release command ${how}`);
-    expect(ran.out).toMatch(/no rights on .* Run opscrew provision, and merge the deploy workflow/);
+    expect(ran.out).toMatch(
+      /no rights on .* some minutes later\. Otherwise run opscrew provision, and merge the deploy workflow/,
+    );
     expect(ran.seconds).toBeLessThan(60);
   });
 

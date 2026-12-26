@@ -224,7 +224,7 @@ ${
           case "$state" in STOPPING | STOPPED | TERMINATED) off=true ;; *) off=false ;; esac`
     : `          token="$(gcloud auth print-access-token)"
           found="$(curl -fsS --retry 3 -H "Authorization: Bearer $token" "https://run.googleapis.com/v2/projects/$PROJECT_ID/locations/$REGION/services/$SERVICE_NAME")" || {
-            echo "::error title=The app can't be deployed::Google Cloud doesn't show the Cloud Run service $SERVICE_NAME, as the line above says. When that is a 403, the deploy's login has no rights on it, or it is gone: run opscrew provision, and merge the deploy workflow that it writes. Nothing was deployed."
+            echo "::error title=The app can't be deployed::Google Cloud doesn't show the Cloud Run service $SERVICE_NAME, as the line above says. When that is a 403, the deploy's login has no rights on it, or it is gone. Was a run of opscrew provision approved minutes ago? Then only run this workflow again some minutes later. Otherwise run opscrew provision, and merge the deploy workflow that it writes. Nothing was deployed."
             exit 1
           }
           off="$(python3 -c 'import json, sys; own = json.load(sys.stdin).get("scaling", {}); print("true" if own.get("scalingMode") == "MANUAL" and not own.get("manualInstanceCount") else "false")' <<< "$found")"`
@@ -265,7 +265,7 @@ ${
             --image "$IMAGE_REF" \\
 ${variables.map((flag) => `            ${flag} \\\n`).join("")}            --quiet 2>&1 | tee "$RUNNER_TEMP/opscrew-deploy" || {
             if grep -qE "PERMISSION_DENIED|does not have permission" "$RUNNER_TEMP/opscrew-deploy"; then
-              echo "::error title=The deploy has no rights::The deploy's login may not do what Google Cloud names above, on the Cloud Run service $SERVICE_NAME or the login that the app runs as. Run opscrew provision, and merge the deploy workflow that it writes."
+              echo "::error title=The deploy has no rights::The deploy's login may not do what Google Cloud names above, on the Cloud Run service $SERVICE_NAME or the login that the app runs as. Was a run of opscrew provision approved minutes ago? Then only run this workflow again some minutes later. Otherwise run opscrew provision, and merge the deploy workflow that it writes."
             fi
             exit 1
           }${beside.deploy}`;
