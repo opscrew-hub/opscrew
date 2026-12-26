@@ -19,6 +19,9 @@ import { enterEventMode, eventSessionOf, terminalCommand } from "./ui/events/con
 import { resultLine } from "./ui/events/result";
 import { EventSession, type PasswordsPolicy } from "./ui/events/session";
 
+/** The command that prints a finished run's report (`commands/result.ts`). */
+const RESULT_PRINT = "result print";
+
 /** Command path without the root `opscrew` binary name, for example `provision` or `secrets restore`. */
 function commandPath(cmd: Command): string {
   const parts: string[] = [];
@@ -161,8 +164,10 @@ export function createProgram(ctx: CliContext): Command {
       const opts = program.opts<ReportGlobalFlags & UiFlags & { cwd?: string }>();
       if (opts.cwd !== undefined) ctx.cwd = path.resolve(ctx.cwd, opts.cwd);
       if (opts.ui === "events") startEventMode(ctx, opts, actionCommand);
-      const reportPath = resolveReportPath(ctx.cwd, opts, ctx.env);
       const op = commandPath(actionCommand);
+      // `result print` reads the report another command wrote, so it never writes one of its own.
+      const reportPath =
+        op === RESULT_PRINT ? undefined : resolveReportPath(ctx.cwd, opts, ctx.env);
       const actionOpts = actionCommand.opts<{ planOnly?: boolean }>();
       // Initialize collector before validating keys/actions so any early failure still writes report.json.
       if (reportPath !== undefined) {
@@ -231,7 +236,7 @@ export async function runProgram(
   // The error the run ends with, as printed: the one caught, or the one a `CliExit` names.
   let ended = caught instanceof CliExit ? caught.error : caught;
   // If parsing failed before preAction ran (e.g. CommanderError), still write report.json when configured.
-  if (ctx.report === undefined && caught !== undefined) {
+  if (ctx.report === undefined && caught !== undefined && program.args[0] !== "result") {
     const opts = program.opts<ReportGlobalFlags & { cwd?: string }>();
     const baseCwd = opts.cwd !== undefined ? path.resolve(ctx.cwd, opts.cwd) : ctx.cwd;
     const reportPath = resolveReportPath(baseCwd, opts, ctx.env);

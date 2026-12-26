@@ -86,6 +86,7 @@ describe("opscrew program", () => {
       "cloudflare",
       "providers",
       "bug-report",
+      "result",
       "canary",
       "workflows",
       "wordpress",

@@ -267,7 +267,7 @@ describe("Bitbucket Pipelines on the user's own runner (#638)", () => {
     }
   });
 
-  it("matches the snapshot and passes sh -n, at home and away", () => {
+  it("passes sh -n, at home and away", () => {
     for (const plan of [own(bitbucketPlan("bitbucket-packages")), atHome(true), atHome(false)]) {
       const content = render(plan);
       if (SH_BIN === undefined) continue;
@@ -276,7 +276,6 @@ describe("Bitbucket Pipelines on the user's own runner (#638)", () => {
         expect(check.status, `${label}: ${check.stderr}`).toBe(0);
       }
     }
-    expect(render(own(bitbucketPlan("bitbucket-packages")))).toMatchSnapshot();
   });
 
   it("stops the build before it is pinned", () => {

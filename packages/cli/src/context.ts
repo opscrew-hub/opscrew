@@ -47,7 +47,8 @@ export interface CliContext {
   stderr(text: string): void;
   /**
    * Writes `text` to standard output without redaction (no newline added): only for a secret the
-   * user asked to be shown once, such as a device's database password from `opscrew vpn grant`.
+   * user asked to be shown once, such as a device's database password from `opscrew vpn grant`, and
+   * for encrypted text, where a masked part would make it unreadable (`opscrew result print`).
    */
   showOnce(text: string): void;
   reporter: Reporter;

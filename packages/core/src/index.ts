@@ -26,6 +26,7 @@ export {
   isAgeRecipient,
   shortAgeRecipient,
 } from "./crypto/age";
+export { ageEncryptTo, isX25519Recipient } from "./crypto/age-encrypt";
 export {
   formatHtpasswdLine,
   hashBasicAuthPassword,

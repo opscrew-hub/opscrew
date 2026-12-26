@@ -34,6 +34,7 @@ import * as provision from "./provision";
 import * as publish from "./publish";
 import * as reboot from "./reboot";
 import * as restore from "./restore";
+import * as result from "./result";
 import * as retarget from "./retarget";
 import * as rollback from "./rollback";
 import * as rotate from "./rotate";
@@ -108,4 +109,5 @@ export const ALL_COMMANDS: readonly CommandModule[] = [
   providers,
   mcp,
   bugReport,
+  result,
 ];

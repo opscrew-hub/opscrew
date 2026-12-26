@@ -1,34 +1,24 @@
 /**
  * age encryption for tests: what the servers' pinned age writes for a snapshot's off-server copy
  * (age-encryption.org/v1), so `ageDecryptStream` is tested against age's format with keys a test
- * generates, of both kinds. Production never encrypts on this computer. Only its HKDF differs from
+ * generates, of both kinds. Production encrypts only to one X25519 key (`crypto/age-encrypt.ts`, which
+ * holds the parts both share). Only its HKDF differs from
  * `crypto/xwing.ts` (Node.js's `hkdfSync` here, HMAC there); the rest follows the same reading of
  * the specs, so a round trip doesn't check that reading. age's published test vectors (run in the
  * lead's review) and the live check with age 1.4 (T7811) do.
  */
 import * as nodeCrypto from "node:crypto";
 import {
-  createCipheriv,
   createHash,
   createHmac,
-  createPublicKey,
   diffieHellman,
   generateKeyPairSync,
   hkdfSync,
   type KeyObject,
   randomBytes,
 } from "node:crypto";
-import {
-  AGE_VERSION,
-  ageKeyKind,
-  bech32Decode,
-  CHUNK_BYTES,
-  hkdf,
-  isAgeRecipient,
-  MLKEM768X25519_INFO,
-  X25519_INFO,
-  X25519_SPKI_PREFIX,
-} from "../crypto/age";
+import { ageKeyKind, bech32Decode, isAgeRecipient, MLKEM768X25519_INFO } from "../crypto/age";
+import { ageFile, base64Text, seal, x25519PublicKey, x25519Stanza } from "../crypto/age-encrypt";
 import { OpsCrewError } from "../errors";
 
 /**
@@ -43,26 +33,6 @@ const raw = nodeCrypto as unknown as {
   }): KeyObject;
   encapsulate(key: KeyObject): { sharedKey: Buffer; ciphertext: Buffer };
 };
-
-/** `bytes` as unpadded standard base64, as age writes it. */
-function base64Text(bytes: Uint8Array): string {
-  return Buffer.from(bytes).toString("base64").replace(/=+$/, "");
-}
-
-/** ChaCha20-Poly1305's sealing of `plain`, its tag last. */
-function seal(key: Uint8Array, nonce: Uint8Array, plain: Buffer): Buffer {
-  const cipher = createCipheriv("chacha20-poly1305", key, nonce, { authTagLength: 16 });
-  return Buffer.concat([cipher.update(plain), cipher.final(), cipher.getAuthTag()]);
-}
-
-/** The X25519 public key `raw32` (32 bytes) as a key object. */
-function x25519PublicKey(raw32: Uint8Array): KeyObject {
-  return createPublicKey({
-    key: Buffer.concat([X25519_SPKI_PREFIX, raw32]),
-    format: "der",
-    type: "spki",
-  });
-}
 
 /**
  * X-Wing's encapsulation (draft-connolly-cfrg-xwing-kem `Encapsulate`) to `publicKey` (1,216
@@ -119,15 +89,6 @@ export function hpkeSealBase(sharedSecret: Uint8Array, info: string, plain: Buff
   return seal(expand("key", 32), expand("base_nonce", 12), plain);
 }
 
-/** The stanza wrapping `fileKey` for an X25519 recipient's 32-byte public key. */
-function x25519Stanza(theirs: Buffer, fileKey: Buffer): string {
-  const { privateKey, publicKey } = generateKeyPairSync("x25519");
-  const share = publicKey.export({ format: "der", type: "spki" }).subarray(-32);
-  const shared = diffieHellman({ privateKey, publicKey: x25519PublicKey(theirs) });
-  const wrap = hkdf(shared, Buffer.concat([share, theirs]), X25519_INFO);
-  return `-> X25519 ${base64Text(share)}\n${base64Text(seal(wrap, Buffer.alloc(12), fileKey))}\n`;
-}
-
 /** The stanza wrapping `fileKey` for a post-quantum recipient's 1,216-byte public key. */
 function hybridStanza(theirs: Buffer, fileKey: Buffer): string {
   const { sharedSecret, enc } = xwingEncapsulate(theirs);
@@ -156,18 +117,5 @@ export function ageEncrypt(plain: Buffer, recipients: readonly string[]): Buffer
       ? hybridStanza(theirs, fileKey)
       : x25519Stanza(theirs, fileKey);
   });
-  const covered = `${AGE_VERSION}\n${stanzas.join("")}---`;
-  const mac = createHmac("sha256", hkdf(fileKey, Buffer.alloc(0), "header"))
-    .update(covered)
-    .digest();
-  const nonce = randomBytes(16);
-  const key = hkdf(fileKey, nonce, "payload");
-  const count = Math.max(1, Math.ceil(plain.length / CHUNK_BYTES));
-  const chunks = Array.from({ length: count }, (_, index) => {
-    const chunkNonce = Buffer.alloc(12);
-    chunkNonce.writeUIntBE(index, 5, 6);
-    chunkNonce[11] = index === count - 1 ? 1 : 0;
-    return seal(key, chunkNonce, plain.subarray(index * CHUNK_BYTES, (index + 1) * CHUNK_BYTES));
-  });
-  return Buffer.concat([Buffer.from(`${covered} ${base64Text(mac)}\n`), nonce, ...chunks]);
+  return ageFile(fileKey, stanzas, plain);
 }
