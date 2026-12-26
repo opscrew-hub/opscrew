@@ -105,9 +105,11 @@ function truncatingAdapter(answerFor: (step: RconStep, index: number) => RconRes
 
 describe("arma-reforger dialect metadata and capabilities", () => {
   it("declares bercon, armarserver, FR-9150 permissions, and announce as unsupported", () => {
-    expect(ARMA_REFORGER_DIALECT).toEqual({
+    expect(ARMA_REFORGER_DIALECT).toMatchObject({
       protocol: "bercon",
-      nativeServerScript: "armarserver",
+      transport: "udp",
+      docker: true,
+      nativeServerScripts: ["armarserver"],
       handlers: {
         "players.list": { permission: "monitor" },
         "players.kick": { permission: "admin" },
@@ -201,7 +203,7 @@ describe("arma-reforger parsers (synthetic R4 fixtures pending T9110)", () => {
       });
     });
 
-    it("keeps U+2028 and U+2029 in a name, and replaces its control characters", () => {
+    it("replaces U+2028, U+2029, bidi controls and control characters with U+FFFD", () => {
       const roster = playersAnswer([
         { playerId: 1, name: "Line\u2028Para\u2029End" },
         { playerId: 2, name: "Tab\tBell\u0007Nel\u0085" },
@@ -210,7 +212,7 @@ describe("arma-reforger parsers (synthetic R4 fixtures pending T9110)", () => {
       expect(parseArmaReforgerPlayers(roster)).toEqual({
         ok: true,
         players: [
-          { playerId: 1, name: "Line\u2028Para\u2029End" },
+          { playerId: 1, name: "Line\uFFFDPara\uFFFDEnd" },
           { playerId: 2, name: "Tab\uFFFDBell\uFFFDNel\uFFFD" },
           { playerId: 3, name: "Plain" },
         ],
@@ -294,12 +296,12 @@ describe("arma-reforger parsers (synthetic R4 fixtures pending T9110)", () => {
       });
     });
 
-    it("keeps U+2028 in a banned name, and replaces its control characters", () => {
+    it("replaces U+2028 and control characters in a banned name", () => {
       const page = `Ban list (page 1):\n${SYNTHETIC_UUID_1} ; 60s ; A\u2028B\tC`;
       expect(parseArmaReforgerBans(page, 1)).toEqual({
         ok: true,
         page: 1,
-        bans: [{ identityId: SYNTHETIC_UUID_1, remaining: "60s", name: "A\u2028B\uFFFDC" }],
+        bans: [{ identityId: SYNTHETIC_UUID_1, remaining: "60s", name: "A\uFFFDB\uFFFDC" }],
       });
     });
 
@@ -1053,7 +1055,10 @@ describe("arma-reforger argument validation and receipts", () => {
       ["players.kick", { playerId: -1, playerName: "A" }],
       ["players.kick", { playerId: 2_147_483_648, playerName: "A" }],
       ["players.kick", { playerId: 1.5, playerName: "A" }],
-      ["players.kick", { playerId: 1, playerName: "" }],
+      ["players.kick", { playerId: 1, playerName: "a\u2028b" }],
+      ["players.kick", { playerId: 1, playerName: "a\u2029b" }],
+      ["players.kick", { playerId: 1, playerName: "a\u202Eb" }],
+      ["players.kick", { playerId: 1, playerName: "a\u2066b" }],
       ["players.kick", { playerId: 1, playerName: "a".repeat(65) }],
       ["players.ban", { playerId: 1, playerName: "A", durationSeconds: 0 }],
       ["players.ban", { playerId: 1, playerName: "A", durationSeconds: 59 }],
@@ -1072,6 +1077,44 @@ describe("arma-reforger argument validation and receipts", () => {
       });
       expect(fake.sockets).toBe(0);
     }
+  });
+
+  it("cleans U+2028/U+2029/bidi controls, allows empty names, cuts >64-char names, and refuses slot kick when cut (T9119)", async () => {
+    const longName = "X".repeat(70);
+    const bidiName = "Al\u2028\u2029\u202A\u202E\u2066\u2069ice";
+    const roster = playersAnswer([
+      { playerId: 1, name: bidiName },
+      { playerId: 2, name: "" },
+      { playerId: 3, name: longName },
+    ]);
+
+    const command = (d: { body: string; seq?: number }) =>
+      d.body === "#players" ? reply(ackWith(d.seq ?? 0, roster)) : reply(ack(d.seq ?? 0));
+
+    const listed = await runDialect({ login: accept, command }, "players.list", {});
+    expect(listed.result).toMatchObject({
+      ok: true,
+      players: [
+        { playerId: 1, name: "Al\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD\uFFFDice" },
+        { playerId: 2, name: "" },
+        { playerId: 3, name: "X".repeat(64) },
+      ],
+    });
+
+    // Empty name works on both sides.
+    const emptyKick = await runDialect({ login: accept, command }, "players.kick", {
+      playerId: 2,
+      playerName: "",
+    });
+    expect(emptyKick.result).toMatchObject({ ok: true, receipt: "acknowledged" });
+
+    // Slot id + name cut to 64 chars fails closed as ambiguous without sending #kick.
+    const cutKick = await runDialect({ login: accept, command }, "players.kick", {
+      playerId: 3,
+      playerName: "X".repeat(64),
+    });
+    expect(cutKick.result).toMatchObject({ ok: false, receipt: "none", code: "ambiguous" });
+    expect(cutKick.fake.commands.map((c) => c.body)).toEqual(["#players"]);
   });
 
   it("reports unknown receipt when the acting command gets no answer, never sending it twice", async () => {

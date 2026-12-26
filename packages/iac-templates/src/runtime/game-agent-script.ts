@@ -695,7 +695,9 @@ function checkControlBounds(bounds) {
         typeof rcon.passwordVar === "string" &&
         (rcon.dialect === undefined
           ? bounds.console === "rcon"
-          : Object.hasOwn(dialects, rcon.dialect) && dialects[rcon.dialect].protocol === protocol);
+          : Object.hasOwn(dialects, rcon.dialect) &&
+            dialects[rcon.dialect].docker === true &&
+            dialects[rcon.dialect].protocol === protocol);
   if (!rconFits || (bounds.controls !== undefined && !Array.isArray(bounds.controls))) {
     throw new Error(
       \`Refusing to start: the bounds manifest at \${BOUNDS_PATH} names RCON settings or controls this agent doesn't run together. Apply the newest plan (opscrew provision), then deploy again.\`,
@@ -738,12 +740,50 @@ function rconAdapterOf(bounds) {
   });
 }
 
+// Reads a dialect's local ban list file (at most 1 MiB, regular file, no links) from DATA_ROOT.
+function readBanListFileSync(relativeFile) {
+  try {
+    const target = path.join(DATA_ROOT, relativeFile);
+    const fd = fs.openSync(target, fs.constants.O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+    try {
+      const st = fs.fstatSync(fd);
+      if (!st.isFile() || st.nlink !== 1) return { ok: false, code: "not-regular-file" };
+      if (st.size > 1_048_576) return { ok: false, code: "too-large" };
+      const buf = Buffer.alloc(st.size + 1);
+      const got = fs.readSync(fd, buf, 0, buf.length, 0);
+      if (got !== st.size) return { ok: false, code: "read-failed" };
+      return { ok: true, text: buf.subarray(0, st.size).toString("utf8") };
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch (err) {
+    return { ok: false, code: err?.code === "ENOENT" ? "missing-file" : "read-failed" };
+  }
+}
+
+function banListFilePresent(relativeFile) {
+  try {
+    const st = fs.lstatSync(path.join(DATA_ROOT, relativeFile));
+    return st.isFile() && st.nlink === 1 && st.size <= 1_048_576;
+  } catch {
+    return false;
+  }
+}
+
 // The bounds' dialect over its adapter, names redacted before they leave; undefined without one.
 function rconDialectOf(bounds) {
   if (bounds.rcon?.dialect === undefined) return undefined;
+  const spec = GAME_CONTROLS.dialects[bounds.rcon.dialect];
+  const banListFile = spec?.banListFile;
   return GAME_CONTROLS.createRconDialect(bounds.rcon.dialect, {
     adapter: rconAdapterOf(bounds),
     redact: (text) => redactString(text),
+    ...(banListFile !== undefined
+      ? {
+          readBanListFile: async () => readBanListFileSync(banListFile),
+          hasBanListFile: () => banListFilePresent(banListFile),
+        }
+      : {}),
   });
 }
 

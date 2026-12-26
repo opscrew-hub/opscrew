@@ -2308,7 +2308,19 @@ describe("the game-server agent's controls and RCON protocols (feature 091)", ()
     setWindowCount(count: number): void;
     windowCountNow(): number;
     setUpdateInFlight(value: boolean): void;
-    GAME_CONTROLS: { handlers: object; dialects: object; protocols: readonly string[] };
+    GAME_CONTROLS: {
+      handlers: object;
+      dialects: object;
+      protocols: readonly string[];
+      createCommandSessionAdapter: (
+        protocol: string,
+        run: (command: string, password: string) => Promise<unknown>,
+      ) => unknown;
+      createRconDialect: (
+        dialect: string,
+        options: { adapter: unknown; redact: (s: string) => string },
+      ) => { run: unknown } | undefined;
+    };
   };
   /** The controls-mode agent, with its hello, its fragment, and the shared window and update lock. */
   const loadControls = (typedConfigs = false) =>
@@ -2489,6 +2501,23 @@ describe("the game-server agent's controls and RCON protocols (feature 091)", ()
     expect(plain(agent.GAME_CONTROLS.handlers)).toEqual(GAME_CONTROL_HANDLERS);
     expect(plain(agent.GAME_CONTROLS.dialects)).toEqual(GAME_RCON_DIALECTS);
     expect(plain(agent.GAME_CONTROLS.protocols)).toEqual([...GAME_RCON_PROTOCOLS]);
+    // T9119 parity check over every dialect's id shape (<= 64 chars, anchored string pattern).
+    for (const [id, spec] of Object.entries(GAME_RCON_DIALECTS)) {
+      for (const param of [spec.playerId, ...("banId" in spec ? [spec.banId] : [])]) {
+        if (param.type === "string") {
+          expect(param.pattern.startsWith("^") && param.pattern.endsWith("$"), id).toBe(true);
+          expect(param.maxLength, id).toBeLessThanOrEqual(64);
+        }
+      }
+      expect(
+        typeof agent.GAME_CONTROLS.createRconDialect(id, {
+          adapter: agent.GAME_CONTROLS.createCommandSessionAdapter(spec.protocol, async () => ({
+            receipt: "acknowledged",
+          })),
+          redact: (s: string) => s,
+        })?.run,
+      ).toBe("function");
+    }
   });
 
   describe("console-command over RCON", () => {

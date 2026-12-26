@@ -1,6 +1,16 @@
 import { GAME_RCON_DIALECTS, GAME_CONTROL_HANDLERS as PLAN_HANDLERS } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { ARMA_REFORGER_DIALECT, ARMA_REFORGER_HANDLERS } from "../game-rcon/dialects/arma-reforger";
+import { COD4X_DIALECT } from "../game-rcon/dialects/cod4x";
+import {
+  ENEMY_TERRITORY_DIALECT,
+  QUAKE2_DIALECT,
+  QUAKE3_DIALECT,
+  QUAKEWORLD_DIALECT,
+  RTCW_DIALECT,
+} from "../game-rcon/dialects/id-games";
+import { MINECRAFT_JAVA_DIALECT } from "../game-rcon/dialects/minecraft-java";
+import { RUST_DIALECT } from "../game-rcon/dialects/rust";
 import { controlHandler, GAME_CONTROL_HANDLERS, handlerKind } from "./handlers";
 
 describe("the agent's handler table", () => {
@@ -8,8 +18,18 @@ describe("the agent's handler table", () => {
     expect({ ...GAME_CONTROL_HANDLERS, ...ARMA_REFORGER_HANDLERS }).toEqual(PLAN_HANDLERS);
   });
 
-  it("knows the arma-reforger dialect as plan-schema does", () => {
-    expect({ "arma-reforger": ARMA_REFORGER_DIALECT }).toEqual(GAME_RCON_DIALECTS);
+  it("knows every dialect as plan-schema does", () => {
+    expect({
+      "arma-reforger": ARMA_REFORGER_DIALECT,
+      "minecraft-java": MINECRAFT_JAVA_DIALECT,
+      quake3: QUAKE3_DIALECT,
+      rtcw: RTCW_DIALECT,
+      "enemy-territory": ENEMY_TERRITORY_DIALECT,
+      quake2: QUAKE2_DIALECT,
+      quakeworld: QUAKEWORLD_DIALECT,
+      cod4x: COD4X_DIALECT,
+      rust: RUST_DIALECT,
+    }).toEqual(GAME_RCON_DIALECTS);
   });
 
   it("never holds console-command or config-edit", () => {

@@ -933,4 +933,36 @@ describe("controls and RCON bounds (feature 091, T9112)", () => {
       planLinuxGsm({ ...base, nativeAgent: agentWith(overRcon(), ["status", "console-command"]) }),
     ).toThrow("rcon needs config-edit or world-backup in allowedActions");
   });
+
+  it("accepts LinuxGSM RCON files with a moderation dialect under console: linuxgsm or console: rcon (T9119)", () => {
+    const mcFiles = {
+      writes: [
+        {
+          root: "data",
+          file: "server.properties",
+          format: "properties",
+          password: "/rcon.password",
+          port: "/rcon.port",
+          enabled: { pointer: "/enable-rcon", text: ["true", "false"] },
+        },
+      ],
+      whenStopped: true,
+    };
+    const mcRcon = {
+      port: 25575,
+      passwordVar: "RCON_PASSWORD",
+      protocol: "source",
+      dialect: "minecraft-java",
+      game: mcFiles,
+    };
+    for (const consoleMode of ["linuxgsm", "rcon"] as const) {
+      const agent = agentWith({
+        schemaVersion: 3,
+        console: consoleMode,
+        rcon: mcRcon,
+        controls: [{ id: "players.list", version: 1, handler: "players.list" }],
+      });
+      expect(() => planLinuxGsm({ ...base, nativeAgent: agent }), consoleMode).not.toThrow();
+    }
+  });
 });

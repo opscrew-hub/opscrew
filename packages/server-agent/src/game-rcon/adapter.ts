@@ -3,7 +3,7 @@
  * validated values; an adapter runs them over one login and never sends a command twice. No
  * imports but types: this is bundled into the agents' fragment.
  */
-import type { RconResult } from "./receipt";
+import { endSession, type RconResult } from "./receipt";
 
 /** The bounds of one session (spec FR-9132). */
 export const RCON_LIMITS = {
@@ -43,7 +43,7 @@ export interface RconRunOptions {
 
 /** An RCON protocol. */
 export interface RconAdapter {
-  readonly protocol: "source" | "bercon";
+  readonly protocol: string;
   readonly version: number;
   /**
    * One session on a new socket: log in, then for each step send its command once and collect its
@@ -52,6 +52,40 @@ export interface RconAdapter {
    * result per step: a step that never ran gets `none` with the code that ended the session.
    */
   runSession(steps: readonly RconStep[], options: RconRunOptions): Promise<RconResult[]>;
+}
+
+/**
+ * Adapts a single-command RCON runner (such as the native `quake`, `quakeworld`, or `webrcon`
+ * clients) into an {@link RconAdapter} that runs steps one by one, stopping on failure or a
+ * step's `check` refusal and never sending a command twice.
+ */
+export function createCommandSessionAdapter(
+  protocol: string,
+  runCommand: (command: string, password: string) => Promise<RconResult>,
+): RconAdapter {
+  return {
+    protocol,
+    version: 1,
+    async runSession(steps, { password }): Promise<RconResult[]> {
+      checkSteps(steps);
+      const results: RconResult[] = [];
+      for (let i = 0; i < steps.length; i += 1) {
+        const step = steps[i];
+        if (!step) break;
+        const result = await runCommand(step.command, password);
+        results.push(result);
+        if (i === steps.length - 1) break;
+        if (result.receipt === "none" || result.receipt === "unknown") {
+          return endSession(results, steps.length, result.code);
+        }
+        const verdict = step.check?.(result);
+        if (verdict?.stop) {
+          return endSession(results, steps.length, verdict.code);
+        }
+      }
+      return results;
+    },
+  };
 }
 
 /** Refuses a session outside the bounds before anything is sent: one to four steps. */

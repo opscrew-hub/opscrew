@@ -812,7 +812,7 @@ describe("evaluateGameServerPolicies with RCON protocols, dialects and controls 
       [
         nativeRcon("cssserver", 27015, "source", { dialect: "arma-reforger" }),
         "game-server-rcon-combination",
-        "dialect goes with no console: rcon on bare metal",
+        "dialect arma-reforger isn't cssserver's; remove it",
       ],
       [
         nativeRcon("qlserver", 28960),
@@ -980,6 +980,195 @@ describe("evaluateGameServerPolicies with RCON protocols, dialects and controls 
     expect(result?.passed).toBe(false);
     expect(result?.message).toContain("gameServer.agent.controls[0] (players.kick)");
     expect(result?.message).toContain("rcon.dialect");
+  });
+
+  it("checks Wave 6 dialects (minecraft-java, id's games, cod4x, rust) across Docker, native scripts, and public-port rules (T9119-T9121)", () => {
+    // Minecraft Java works in Docker and natively for both mcserver and pmcserver.
+    const mcRcon = {
+      port: 25575,
+      passwordVar: "RCON_PASSWORD",
+      protocol: "source",
+      dialect: "minecraft-java",
+    };
+    const mcDocker = dockerPlan(
+      {},
+      {
+        console: "rcon",
+        rcon: mcRcon,
+        allowedActions: ["status", "console-command"],
+        controls: [
+          { id: "players.list", version: 1, handler: "players.list" },
+          { id: "players.kick", version: 1, handler: "players.kick" },
+          { id: "bans.list", version: 1, handler: "bans.list" },
+          { id: "bans.remove", version: 1, handler: "bans.remove" },
+        ],
+      },
+    );
+    expect(blockingPolicyFailures(evaluateGameServerPolicies(mcDocker))).toEqual([]);
+    for (const script of ["mcserver", "pmcserver"]) {
+      const mcNative = nativePlan(
+        {},
+        {
+          console: "linuxgsm",
+          rcon: mcRcon,
+          controls: [{ id: "players.list", version: 1, handler: "players.list" }],
+        },
+        script,
+      );
+      expect(blockingPolicyFailures(evaluateGameServerPolicies(mcNative)), script).toEqual([]);
+    }
+    // Minecraft Java omits temporary players.ban.
+    const mcTempBan = dockerPlan(
+      {},
+      {
+        console: "rcon",
+        rcon: mcRcon,
+        allowedActions: ["status", "console-command"],
+        controls: [{ id: "players.ban", version: 1, handler: "players.ban" }],
+      },
+    );
+    expect(rule(mcTempBan, "game-server-control-dialect-supported")?.passed).toBe(false);
+
+    // Native-only dialect (quake3) is refused in Docker and allowed on q3server's public UDP port.
+    const q3Docker = dockerPlan(
+      {},
+      {
+        console: "attach",
+        rcon: { port: 27960, passwordVar: "RCON_PASSWORD", protocol: "quake", dialect: "quake3" },
+        controls: [{ id: "players.list", version: 1, handler: "players.list" }],
+      },
+    );
+    expect(rule(q3Docker, "game-server-rcon-combination")?.passed).toBe(false);
+    const q3Native = nativePlan(
+      { publicPorts: [{ port: 27960, protocol: "udp" }] },
+      {
+        console: "linuxgsm",
+        rcon: { port: 27960, passwordVar: "RCON_PASSWORD", protocol: "quake", dialect: "quake3" },
+        controls: [
+          { id: "players.list", version: 1, handler: "players.list" },
+          { id: "players.kick", version: 1, handler: "players.kick" },
+        ],
+      },
+      "q3server",
+    );
+    expect(blockingPolicyFailures(evaluateGameServerPolicies(q3Native))).toEqual([]);
+
+    // Enemy Territory works on both etlserver and wetserver for players.list, refuses players.kick.
+    for (const script of ["etlserver", "wetserver"]) {
+      const etOk = nativePlan(
+        { publicPorts: [{ port: 27960, protocol: "udp" }] },
+        {
+          console: "linuxgsm",
+          rcon: {
+            port: 27960,
+            passwordVar: "RCON_PASSWORD",
+            protocol: "quake",
+            dialect: "enemy-territory",
+          },
+          controls: [{ id: "players.list", version: 1, handler: "players.list" }],
+        },
+        script,
+      );
+      expect(blockingPolicyFailures(evaluateGameServerPolicies(etOk)), script).toEqual([]);
+    }
+    const etKick = nativePlan(
+      { publicPorts: [{ port: 27960, protocol: "udp" }] },
+      {
+        console: "linuxgsm",
+        rcon: {
+          port: 27960,
+          passwordVar: "RCON_PASSWORD",
+          protocol: "quake",
+          dialect: "enemy-territory",
+        },
+        controls: [{ id: "players.kick", version: 1, handler: "players.kick" }],
+      },
+      "etlserver",
+    );
+    expect(rule(etKick, "game-server-control-dialect-supported")?.passed).toBe(false);
+
+    // Rust supports players.list alone natively over webrcon TCP (private port).
+    const rustNative = nativePlan(
+      {},
+      {
+        console: "linuxgsm",
+        rcon: { port: 28016, passwordVar: "RCON_PASSWORD", protocol: "webrcon", dialect: "rust" },
+        controls: [{ id: "players.list", version: 1, handler: "players.list" }],
+      },
+      "rustserver",
+    );
+    expect(blockingPolicyFailures(evaluateGameServerPolicies(rustNative))).toEqual([]);
+  });
+
+  it("blocks writableConfigs grants on any setting OpsCrew writes for RCON, including parent pointers, case and ./ (T9119)", () => {
+    const armaGrant = (path: string, pointer: string, access: "read" | "read-write" = "read") =>
+      nativePlan(
+        {},
+        {
+          allowedActions: ["status", "config-edit"],
+          writableConfigs: [
+            {
+              path,
+              format: "json",
+              fields: [{ pointer, type: "string", maxLength: 64, access }],
+            },
+          ],
+        },
+        "armarserver",
+      );
+
+    for (const [path, pointer, access] of [
+      ["armarserver_config.json", "/rcon/address", "read"],
+      ["armarserver_config.json", "/rcon/port", "read-write"],
+      ["armarserver_config.json", "/rcon/permission", "read"],
+      ["armarserver_config.json", "/rcon/password", "read"],
+      ["armarserver_config.json", "/rcon", "read"],
+      ["ArmarServer_Config.json", "/rcon/port", "read"],
+      ["./armarserver_config.json", "/rcon/port", "read"],
+      ["./ArmarServer_Config.json", "/rcon", "read-write"],
+    ] as const) {
+      const result = rule(armaGrant(path, pointer, access), "game-server-agent-grants-skip-rcon");
+      expect(result, `${path} ${pointer} ${access}`).toMatchObject({
+        passed: false,
+        severity: "critical",
+      });
+      expect(result?.message).toContain("a setting of the game's RCON");
+    }
+
+    // Non-RCON settings in armarserver_config.json pass.
+    expect(
+      rule(
+        armaGrant("armarserver_config.json", "/game/name", "read-write"),
+        "game-server-agent-grants-skip-rcon",
+      )?.passed,
+    ).toBe(true);
+    expect(
+      rule(
+        armaGrant("armarserver_config.json", "/a2s/port", "read"),
+        "game-server-agent-grants-skip-rcon",
+      )?.passed,
+    ).toBe(true);
+
+    // LINUXGSM_RCON_GAMES dialect (minecraft-java with console: linuxgsm) blocks its RCON settings too.
+    const mcGrant = nativePlan(
+      {},
+      {
+        console: "linuxgsm",
+        rcon: {
+          port: 25575,
+          passwordVar: "RCON_PASSWORD",
+          protocol: "source",
+          dialect: "minecraft-java",
+        },
+        allowedActions: ["status", "config-edit"],
+        writableConfigs: [{ path: "./Server.Properties", allowedKeys: ["enable-rcon"] }],
+      },
+      "mcserver",
+    );
+    expect(rule(mcGrant, "game-server-agent-grants-skip-rcon")).toMatchObject({
+      passed: false,
+      severity: "critical",
+    });
   });
 
   it("adds no new rule to a plan without rcon or controls", () => {

@@ -154,6 +154,19 @@ const consoleRconSchema = z.strictObject({
     "telnet",
     "satisfactory",
   ]),
+  dialect: z
+    .enum([
+      "arma-reforger",
+      "minecraft-java",
+      "quake3",
+      "rtcw",
+      "enemy-territory",
+      "quake2",
+      "quakeworld",
+      "cod4x",
+      "rust",
+    ])
+    .optional(),
   game: rconFilesSchema,
 });
 /** Either of the two, by its settings files, so that a refusal names the field that doesn't fit. */
@@ -249,7 +262,15 @@ const boundsSchema = z
       });
     }
     const overRcon = bounds.rcon !== undefined && "game" in bounds.rcon;
-    if ((bounds.console === "rcon") !== overRcon) {
+    const dialectFiles =
+      overRcon &&
+      bounds.rcon !== undefined &&
+      "dialect" in bounds.rcon &&
+      bounds.rcon.dialect !== undefined;
+    if (
+      (bounds.console === "rcon" && !overRcon) ||
+      (bounds.console !== "rcon" && overRcon && !dialectFiles)
+    ) {
       ctx.addIssue({
         code: "custom",
         path: ["console"],
