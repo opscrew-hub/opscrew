@@ -877,7 +877,7 @@ async function lostWithRunner(
   ) {
     return `${remote.fullPath} isn't private, so a run commits no recovery copy of this app's secrets there${newKeyFile ? ", and writes no file for `--key-out`" : ""}. On a runner that isn't kept, you lose what OpsCrew needs to manage the app: the infrastructure state and its passphrase, the generated passwords, the server's deploy key and OpsCrew's records. The server would keep running and costing money, but OpsCrew couldn't change or remove it, and the next run would start from nothing. Make the repository private first, or do the first provision on your own computer, which keeps all of it and asks about the copy. Go on only if this runner keeps \`~/.opscrew\` and the project's \`.opscrew/\`, or the workflow saves both.`;
   }
-  if (!newKeyFile || recovery.backup !== undefined) return undefined;
+  if (!newKeyFile || recovery?.backup !== undefined) return undefined;
   if ((await knownRecipients(deps.paths)) !== undefined) return undefined;
   if ((await readRecord(deps.paths)).copySha256 !== undefined) return undefined;
   return `\`--key-out\` writes the new age key to a file on this runner, and only that key opens the recovery copy. On a runner that isn't kept, the file goes with it and nothing opens the copy any more. Have the workflow save the file, or leave \`--key-out\` out: OpsCrew then stores the key as ${RECOVERY_KEY_SECRET} in ${platform.displayName} (${storedKeyPlace(setup)}).`;

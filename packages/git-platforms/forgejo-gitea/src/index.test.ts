@@ -276,7 +276,12 @@ describe("ForgejoGiteaClient protocol behavior (Forgejo vs Gitea)", () => {
       if (!remote) throw new Error("expected a remote");
       const { fetch } = makeFakeFetch(() => ({ status: 404, body: { message: "not found" } }));
       const definition = name === "Forgejo" ? forgejoDefinition : giteaDefinition;
-      const client = definition.createClient({ token: "tok", redactor: new Redactor(), fetch });
+      const { client } = definition.createConnector({
+        token: forgejoToken,
+        host: remote.host,
+        fetch,
+      });
+      if (!client) throw new Error("expected a client");
       expect(await client.secretExists(remote, "OPSCREW_HOST")).toBe(false);
       await expect(
         client.secretExists(remote, "OPSCREW_RECOVERY_KEY", { sure: true }),
@@ -298,11 +303,12 @@ describe("ForgejoGiteaClient protocol behavior (Forgejo vs Gitea)", () => {
       const names = endless ? ["A", "B"] : (pages[page - 1] ?? []);
       return { status: 200, body: names.map((name) => ({ name })) };
     });
-    const client = forgejoDefinition.createClient({
-      token: "tok",
-      redactor: new Redactor(),
+    const { client } = forgejoDefinition.createConnector({
+      token: forgejoToken,
+      host: remote.host,
       fetch,
     });
+    if (!client) throw new Error("expected a client");
     expect(await client.secretExists(remote, "OPSCREW_RECOVERY_KEY")).toBe(true);
     expect(await client.secretExists(remote, "MISSING", { sure: true })).toBe(false);
     endless = true;
