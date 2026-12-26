@@ -350,7 +350,7 @@ describe.skipIf(!shWorks())("the load of a dump", () => {
     expect(ran.status).toBe(0);
     const [toc, roles, database, superuser, moves, config, owner, later, grants, rights] =
       ran.calls;
-    expect(ran.calls).toHaveLength(15);
+    expect(ran.calls).toHaveLength(14);
     expect(toc).toBe(`pg_restore [-l] [${file}]`);
     expect(roles).toContain("[-h] [db] [-U] [app] [-d] [postgres]");
     expect(database).toContain(
@@ -501,7 +501,7 @@ describe.skipIf(!shWorks())("the load of a dump", () => {
   it("without the setup, checks that both logins exist first", () => {
     const ran = run(loginsLoad({ host: "db", file, setup: false }), { ...DUMP, PSQL_PRINTS: "2" });
     expect(ran.status).toBe(0);
-    expect(ran.calls).toHaveLength(15);
+    expect(ran.calls).toHaveLength(14);
     expect(ran.calls[1]).toContain("[-d] [postgres]");
     expect(ran.calls[1]).toContain("app_owner");
     expect(ran.psqlStdin).not.toContain("getenv");
@@ -535,7 +535,7 @@ describe.skipIf(!shWorks())("the load of a dump", () => {
       // The fake psql prints 1 for every call: the availability count of one extension.
       const ran = run(load, { ...DUMP, PSQL_PRINTS: "1" });
       expect(ran.status, ran.output).toBe(0);
-      expect(ran.calls).toHaveLength(17);
+      expect(ran.calls).toHaveLength(16);
       const [toc, available, roles, database, first, install, moves] = ran.calls;
       expect(toc).toBe(`pg_restore [-l] [${file}]`);
       expect(available).toContain("[-At] [-h] [db] [-U] [app] [-d] [postgres]");
