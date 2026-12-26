@@ -575,6 +575,7 @@ None needs a live server.
 5. **Copy control.**
    - The `copy-control` step and command on copies.
    - The crash-loop rollback across copies (take the crashing copy out, then roll one at a time).
+     **Not built:** it is `115` in [the roadmap](../../specs/roadmap.md).
    - Tests: the command's argument checks (another app, another digest, a path), and the serial
      rollback against fake hosts.
 6. **The autoscaler, version 1.**
@@ -618,6 +619,8 @@ The core's lead settled points 1 to 4 and 7 on 2026-12-04. Points 5 and 6 were s
    (push/managed alerts) where the DNS and hosting setup allow it.
 6. **What ships as "autoscaling" first (accepted, 2026-12-06):** pull requests 1 to 5 (crash-loop
    rollback and copy control) and pull request 6 (version 1 kept-pool autoscaling) both ship.
+   The crash-loop rollback ships for an app on one server only; the one on several servers is
+   `115` in [the roadmap](../../specs/roadmap.md).
    Version 1 is clearly labeled as a fixed kept-pool controller (warm copies stopped/started, fixed
    monthly server cost) and establishes the verified loop, lock, lease, drain, and audit foundation
    for Version 2 (on-demand cloud pool, PR 7).

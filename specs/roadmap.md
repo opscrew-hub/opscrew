@@ -949,8 +949,8 @@ number.
 output. A small agent on the server streams them in about a second. Everything that changes the
 server stays in Actions and in plans approved by their hash.
 
-**What:** [ADR 0036](../docs/adr/0036-server-agent.md) (Proposed) gives the design and the
-protocol:
+**What** (shipped in 0.2.13, [spec](040-server-agent/spec.md)):
+[ADR 0036](../docs/adr/0036-server-agent.md) (Accepted) gives the design and the protocol:
 - one outbound WebSocket, with an environment's own token (`OPSCREW_AGENT_TOKEN` for the first app's
   prod, prefixed like the other deploy secrets elsewhere);
 - read-only Docker access, through a socket proxy;
