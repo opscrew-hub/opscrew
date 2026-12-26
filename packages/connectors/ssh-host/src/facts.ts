@@ -665,6 +665,8 @@ export const HostFactsSchema = z.object({
     daemonFlags: z.array(z.string()),
     /** The node is part of an active Swarm (live-restore cannot be used). */
     swarm: z.boolean(),
+    /** Swarm stack names on this host (manager only; omitted when none or not a Swarm manager). */
+    swarmStacks: z.array(z.string()).optional(),
   }),
   /** All containers (running or not) with their Compose project label and Docker networks. */
   containers: z.array(

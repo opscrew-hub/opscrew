@@ -1,6 +1,7 @@
 import { readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import {
+  type HostFacts,
   type SwarmConfigFile,
   type SwarmHostFacts,
   swarmStackName,
@@ -91,6 +92,48 @@ export async function recordOwnSwarmPin(
 /** Removes `.opscrew/own-swarm.json` after the Swarm stack has been removed by `destroy`. */
 export async function removeOwnSwarmPin(paths: Pick<ProjectPaths, "stateDir">): Promise<void> {
   await rm(ownSwarmPinFile(paths), { force: true });
+}
+
+/**
+ * Refuses provisioning an own server with standalone Compose while `.opscrew/own-swarm.json`
+ * still records a Swarm stack for this app (for every app, #623).
+ */
+export async function requireNoOwnSwarmPin(
+  paths: Pick<ProjectPaths, "root" | "stateDir">,
+  plan: Pick<DeployPlan, "app">,
+  command: string,
+): Promise<void> {
+  const pin = await readOwnSwarmPin(paths);
+  if (pin === undefined) return;
+  const stackName = swarmStackName(plan.app.name);
+  const pinRel = toPosixRelative(paths.root, ownSwarmPinFile(paths));
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `This app is still recorded as a Docker Swarm stack ("${stackName}") in ${pinRel}, so deploying it with standalone Docker Compose would run it beside that stack. Nothing was changed.`,
+    {
+      hint: `Remove the Swarm stack first: either run \`docker stack rm ${stackName}\` on the Swarm manager and delete ${pinRel}, or set \`server.swarm\` back to \`yes\` in \`opscrew interview\`, run \`opscrew design\`, and run \`opscrew destroy\`, then run \`${command}\` again.`,
+    },
+  );
+}
+
+/**
+ * Refuses provisioning an own server with standalone Compose while the server still has the app's
+ * Docker Swarm stack (`opscrew-<app>`, for every app, #623).
+ */
+export function requireNoOwnSwarmStackOnHost(
+  plan: Pick<DeployPlan, "app">,
+  facts: Pick<HostFacts, "docker">,
+  command: string,
+): void {
+  const stackName = swarmStackName(plan.app.name);
+  if (!facts.docker.swarmStacks?.includes(stackName)) return;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `Your server still has the Docker Swarm stack "${stackName}", so deploying "${plan.app.name}" with standalone Docker Compose would run two copies on the same server. Nothing was changed.`,
+    {
+      hint: `Remove the Swarm stack first: either run \`docker stack rm ${stackName}\` on the Swarm manager, or set \`server.swarm\` back to \`yes\` in \`opscrew interview\`, run \`opscrew design\`, and run \`opscrew destroy\`, then run \`${command}\` again.`,
+    },
+  );
 }
 
 /** Resolved own-Swarm cluster/node identity, plus any multi-manager advisory (ADR 0045). */

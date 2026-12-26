@@ -758,4 +758,14 @@ describe("dockerFirewall", () => {
       "nftdropin:/etc/systemd/system/opscrew-web-filter.service.d/nftables.conf",
     );
   });
+
+  it("parses running Docker Swarm stack names into docker.swarmStacks when present (#623)", async () => {
+    expect(inspectScript()).toContain("docker stack ls --format '{{.Name}}'");
+    const fake = new FakeHost();
+    expect((await inspectHost(fake)).docker.swarmStacks).toBeUndefined();
+
+    fake.swarm = true;
+    fake.swarmStacks = ["opscrew-shop", "other-stack", "opscrew-shop"];
+    expect((await inspectHost(fake)).docker.swarmStacks).toEqual(["opscrew-shop", "other-stack"]);
+  });
 });

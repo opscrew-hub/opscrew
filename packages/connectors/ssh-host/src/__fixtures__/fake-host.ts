@@ -414,6 +414,7 @@ export class FakeHost implements RemoteExec {
   /** dockerd flags in its systemd unit. */
   dockerdFlags: string[] = [];
   swarm = false;
+  swarmStacks: string[] = [];
   /** /etc/default/ufw policies. */
   ufwDefaults = { incoming: "deny", outgoing: "allow", routed: "deny" };
   ufwIpv6 = "yes";
@@ -1114,6 +1115,11 @@ export class FakeHost implements RemoteExec {
     );
     add("docker-exec", `ExecStart={ path=/usr/bin/dockerd ; argv[]=/usr/bin/dockerd -H fd:// ${this.dockerdFlags.join(" ")} }`);
     add("docker-swarm", this.dockerRunning ? (this.swarm ? "active" : "inactive") : "", this.dockerRunning ? 0 : 1);
+    add(
+      "docker-swarm-stacks",
+      this.dockerRunning && this.swarm ? this.swarmStacks.join("\n") : "",
+      this.dockerRunning && this.swarm ? 0 : 1,
+    );
     add(
       "users",
       users

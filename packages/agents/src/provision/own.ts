@@ -76,6 +76,7 @@ import {
 import { carrierNatWarning, outsideCheckByHand } from "../home/texts";
 import { checkUpdaterToken, UPDATER_TOKEN_VAR } from "../home/token";
 import { serverNetworkInputs } from "../network";
+import { requireNoOwnSwarmStackOnHost } from "../own/swarm";
 import {
   applyRunnerSettings,
   checkedRepositoryUrl,
@@ -854,6 +855,9 @@ export async function prepareOwnServer(
       services: input.services,
       phase: input.phase,
     }));
+  if (input.phase === "provision") {
+    requireNoOwnSwarmStackOnHost(plan, facts, input.command);
+  }
   if ((facts.arch === "amd64" || facts.arch === "arm64") && facts.arch !== target.arch) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",

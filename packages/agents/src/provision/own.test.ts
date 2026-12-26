@@ -861,6 +861,34 @@ describe.skipIf(!findExecutable("git"))("runProvision on a server the user owns"
       }
     });
 
+    it("refuses Compose provision in prepareOwnServer when the server still has the app's Swarm stack (#623)", async () => {
+      const plan = ownPlan();
+      const base = freshFacts();
+      const s = await setup({
+        plan,
+        facts: {
+          ...base,
+          docker: { ...base.docker, swarm: true, swarmStacks: [`opscrew-${plan.app.name}`] },
+        },
+      });
+      await expect(
+        prepareOwnServer(s.deps, {
+          plan,
+          options: { hostKey: ED25519_FINGERPRINT },
+          services: s.services,
+          deployPublicKey: OTHER_DEPLOY_KEY,
+          deployKeyFile: s.deps.paths.files.deployKey,
+          phase: "provision",
+          command: "opscrew provision",
+        }),
+      ).rejects.toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringContaining(`opscrew-${plan.app.name}`),
+        hint: expect.stringMatching(/docker stack rm .*opscrew destroy/),
+      });
+      expect(s.host.applies).toHaveLength(0);
+    });
+
     it("refuses PostGIS in prepareExtraOwnServer when inspected facts report arm64, while allowing amd64 and vector on arm64", async () => {
       const extraPlan = (
         arch: "amd64" | "arm64",

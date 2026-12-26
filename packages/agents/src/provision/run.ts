@@ -139,7 +139,7 @@ import { localPlanFile } from "../localhost/plan";
 import { provisionLocalhost } from "../localhost/provision";
 import { finishMove, recordSwitchedMove, requireMovable, runMove } from "../move";
 import { moveShell } from "../move/shells";
-import { isOwnSwarmPlan } from "../own/swarm";
+import { isOwnSwarmPlan, requireNoOwnSwarmPin, requireNoOwnSwarmStackOnHost } from "../own/swarm";
 import { cloudConnectorRemoval } from "../portainer/run";
 import { appZoneDomain, requireAppZonePreviews, waitForPreviewsPack } from "../previews/app-zone";
 import {
@@ -872,6 +872,9 @@ async function provisionFlow(
   const flags = await commandFlags(root, deps.paths.environment, deps.paths.app);
   /** The command again for this environment. */
   const rerun = `${command}${flags}`;
+  if (ownServer && phase === "provision") {
+    await requireNoOwnSwarmPin(deps.paths, plan, rerun);
+  }
   /** What pauses the environment's deploys, once it is read below. */
   let paused: DeployPause | undefined;
   /** Servers on demand that the plan doesn't have any more go (feature 100, T10021). */
@@ -1145,6 +1148,9 @@ async function provisionFlow(
   // A preview environment on the user's own server is refused first when the server holds another
   // app: previews need a server with nothing else on it.
   if (previews && early !== undefined) requireServerForPreviews(early.facts, plan.app.name, again);
+  if (ownServer && phase === "provision" && early !== undefined) {
+    requireNoOwnSwarmStackOnHost(plan, early.facts, rerun);
+  }
   const cloudflare = await setupCloudflare(deps, plan, services);
   const thirdPartyEdge = await setupThirdPartyEdge(deps, plan, services);
   // Previews below the app's zone (FR-2231): the zone checked again, read-only, before any plan.
