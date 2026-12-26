@@ -541,6 +541,7 @@ Cloud goes on billing the bucket.
   or one with `.` or `..` as a part of its name (`a/../b`) can't be copied;
 - workers or scheduled jobs that Google Cloud or Azure run beside the app (not those on a virtual
   machine there): OpsCrew can't stop them yet, so both sides could work on the same data;
+- a plan with another domain than the app was last deployed at: run `npx opscrew provision` first;
 - a server's design with more servers, Bunny.net, Gcore or Fastly, Cloudflare Access, a load
   balancer, or Portainer or Beszel at a subdomain: turn those on once the app runs on the server;
 - an environment that takes only promotions, and a computer without the app's values
@@ -567,6 +568,10 @@ Cloud goes on billing the bucket.
 hours at most. The server keeps those addresses only in memory, never on its disk, and OpsCrew deletes
 the database's dump on both sides after the copy. The files are as private in the new bucket as in the
 one on AWS: OpsCrew blocks all public access to that one.
+
+**Rights in PostgreSQL** that you granted at the cloud don't come along, because they name logins of the
+cloud's database. The app's own login (or [logins](databases.md)) on the server gets what it needs. Grant
+the others again there.
 
 **From Azure** the dump goes through the app's own container registry, encrypted with a key that only
 the server and the data task get, because OpsCrew opens no storage of yours to the internet.
