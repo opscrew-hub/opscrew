@@ -389,7 +389,7 @@ export function cloudSides(side: CloudSide): TurnSides & { closed(): boolean } {
     },
     runs: async () =>
       moveOf(base).oldAppStoppedAt === undefined &&
-      (await oldStarts(base).catch(() => undefined))?.web === true,
+      (await startsOn(base, "old").catch(() => undefined))?.web === true,
     waits: () => besideHalted(side),
     startBeside: () => startThere(side, "beside"),
     answers: async () => closed || oldAnswers(base),
