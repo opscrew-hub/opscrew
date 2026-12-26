@@ -263,7 +263,7 @@ describe("renderPortainerStack", () => {
   it.skipIf(process.platform === "win32")(
     "stops a release command that never ends, and says so in its log (#622)",
     () => {
-      const ran = (releaseCommand: string, seconds: number) => {
+      const ran = (releaseCommand: string, seconds: number, timeout = "timeout") => {
         const plan = portainerTestPlan({ releaseCommand });
         const { services } = parse(renderPortainerStack(plan, testContext()).content) as {
           services: { release: { command: string[] } };
@@ -272,7 +272,8 @@ describe("renderPortainerStack", () => {
         const script = text
           .replaceAll("$$", "$")
           .replace("-s KILL 1200", `-s KILL ${seconds}`)
-          .replace("-ge 1200 ]", `-ge ${seconds} ]`);
+          .replace("-ge 1200 ]", `-ge ${seconds} ]`)
+          .replace("command -v timeout", `command -v ${timeout}`);
         const env = { ...process.env, OPSCREW_RELEASE: "run" };
         return spawnSync(shell, [flag, script], { env, encoding: "utf8", timeout: 25_000 });
       };
@@ -283,6 +284,9 @@ describe("renderPortainerStack", () => {
       expect(late.stderr).toContain("didn't finish within 20 minutes, so it was stopped.");
       const failed = ran("echo no >&2; exit 3", 20);
       expect([failed.status, failed.stderr]).toEqual([3, "no\n"]);
+      // An image without `timeout` has no limit: a slow command that fails wasn't stopped.
+      const slow = ran("sleep 2; echo no >&2; exit 3", 1, "no-such-timeout");
+      expect([slow.status, slow.stderr]).toEqual([3, "no\n"]);
       expect(ran("FOO=bar; [ $FOO = bar ]", 20).status).toBe(0);
     },
   );
@@ -295,7 +299,7 @@ describe("renderPortainerStack", () => {
     expect(release?.command).toEqual([
       "sh",
       "-c",
-      `if [ "$$OPSCREW_RELEASE" = skip ]; then exit 0; fi; began="$$(date +%s)"; limit=""; if command -v timeout > /dev/null 2>&1; then limit="timeout -s KILL 1200"; fi; ended=0; $$limit "$\${BASH:-sh}" -c 'npx prisma migrate deploy && echo $$HOME' || ended=$$?; if [ "$$ended" -ne 0 ] && [ "$$(($$(date +%s) - began))" -ge 1200 ]; then echo 'The release command (app.releaseCommand) didn'\\''t finish within 20 minutes, so it was stopped. Check that it exits when its work is done.' >&2; fi; exit "$$ended"`,
+      `if [ "$$OPSCREW_RELEASE" = skip ]; then exit 0; fi; began="$$(date +%s)"; limit=""; if command -v timeout > /dev/null 2>&1; then limit="timeout -s KILL 1200"; fi; ended=0; $$limit "$\${BASH:-sh}" -c 'npx prisma migrate deploy && echo $$HOME' || ended=$$?; if [ "$$ended" -ne 0 ] && [ -n "$$limit" ] && [ "$$(($$(date +%s) - began))" -ge 1200 ]; then echo 'The release command (app.releaseCommand) didn'\\''t finish within 20 minutes, so it was stopped. Check that it exits when its work is done.' >&2; fi; exit "$$ended"`,
     ]);
     expect(release?.environment?.OPSCREW_RELEASE).toBe("__OPSCREW_RELEASE__");
     expect(fillPortainerStack(fullFile.content, IMAGE)).toContain("OPSCREW_RELEASE: run\n");

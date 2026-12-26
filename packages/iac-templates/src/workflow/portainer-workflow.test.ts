@@ -162,7 +162,7 @@ describe("renderWorkflow for a Portainer target", () => {
     expect(portainerHealthUrl(updaterPlan)).toBe("https://shop.example.com/api/health");
   });
 
-  it("waits 20 minutes with a release command, in both redeploy modes, and changes nothing else", () => {
+  it("waits 25 minutes with a release command, in both redeploy modes, and changes nothing else", () => {
     for (const [redeploy, attempts] of [
       ["updater", 60],
       ["cloudflare", 30],

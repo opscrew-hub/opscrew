@@ -60,6 +60,8 @@ const identity = (text: string) => text;
 const MIN = 60_000;
 const MB = 1024 * 1024;
 const FOLDER = "/srv/apps/shop";
+/** What the release command's run takes. */
+const RELEASE_OPS = { folder: FOLDER, app: "shop" };
 
 async function caught(promise: Promise<unknown>): Promise<OpsCrewError> {
   try {
@@ -820,17 +822,25 @@ describe("the release command in the maintenance window", () => {
 
   it("runs the release service in a one-off container with a deploy's time at least", async () => {
     const remote = new FakeRemote("h");
-    await runRelease(remote, 250 * MB, { folder: FOLDER });
-    expect(remote.calls).toEqual([
-      {
-        command: "cd /srv/apps/shop && docker compose run --rm --no-deps -T release",
-        timeoutMs: 60 * MIN,
-      },
-    ]);
+    await runRelease(remote, 250 * MB, RELEASE_OPS);
+    expect(remote.calls).toHaveLength(1);
+    const { command, timeoutMs } = remote.calls[0] ?? { command: "" };
+    expect(timeoutMs).toBe(60 * MIN);
+    // Under the app's start lock, a release container left there goes first (#622).
+    const steps = [
+      "cd /srv/apps/shop && exec 7> .start.lock && ",
+      "flock -n 7",
+      "--filter label=com.docker.compose.project=shop --filter label=com.docker.compose.service=release --filter label=com.docker.compose.oneoff=True",
+      "docker rm --force",
+      "docker compose run --rm --no-deps -T release",
+    ].map((step) => command.indexOf(step));
+    expect(steps[0]).toBe(0);
+    expect(steps).toEqual([...steps].sort((a, b) => a - b));
+    expect(command.endsWith(" && docker compose run --rm --no-deps -T release")).toBe(true);
     // A larger database gets more, up to the move's 6 hours.
     const large = new FakeRemote("h");
-    await runRelease(large, 10 * 1024 * MB, { folder: FOLDER });
-    await runRelease(large, Number.POSITIVE_INFINITY, { folder: FOLDER });
+    await runRelease(large, 10 * 1024 * MB, RELEASE_OPS);
+    await runRelease(large, Number.POSITIVE_INFINITY, RELEASE_OPS);
     expect(large.calls.map((call) => call.timeoutMs)).toEqual([108 * MIN, 360 * MIN]);
   });
 
@@ -843,7 +853,7 @@ describe("the release command in the maintenance window", () => {
       stdout: stderr,
       stderr,
     }));
-    const error = await caught(runRelease(remote, 0, { folder: FOLDER }));
+    const error = await caught(runRelease(remote, 0, RELEASE_OPS));
     expect(error.code).toBe("COMMAND_FAILED");
     expect(error.message).toBe(
       "Could not run the release command (app.releaseCommand in opscrew/plan.yaml) on 198.51.100.7: it exited with code 1 (it ran only on the copy of the database on the new server; your users' data on the old server is untouched).",
@@ -865,26 +875,35 @@ describe("the release command in the maintenance window", () => {
       stderr: SQLALCHEMY_ERROR,
       timedOut: true,
     }));
-    const late = await caught(runRelease(slow, 0, { folder: FOLDER }));
+    const late = await caught(runRelease(slow, 0, RELEASE_OPS));
     expect(late.message).toContain(
       "it didn't finish within 60 minutes, and it may still run there; check that it exits when its work is done",
     );
     // Its container outlives the connection: the move stops it.
     const hangs = new FakeRemote("h", (command: string) => ({
-      exitCode: command.startsWith("docker rm") ? 0 : 1,
+      exitCode: command.endsWith("-T release") ? 1 : 0,
       stdout: "",
       stderr: "",
-      timedOut: !command.startsWith("docker rm"),
+      timedOut: command.endsWith("-T release"),
     }));
-    const stopped = await caught(runRelease(hangs, 0, { folder: FOLDER }));
+    const stopped = await caught(runRelease(hangs, 0, RELEASE_OPS));
     expect(stopped.message).toContain("it didn't finish within 60 minutes, so it was stopped;");
-    expect(hangs.calls[1]?.command).toBe(
-      "docker rm --force $(docker ps -q --filter label=com.docker.compose.project.working_dir=/srv/apps/shop --filter label=com.docker.compose.service=release)",
+    expect(hangs.calls[1]?.command).toContain(
+      "--filter label=com.docker.compose.project=shop --filter label=com.docker.compose.service=release --filter label=com.docker.compose.oneoff=True",
     );
+    // Nothing ran: a deploy is at work there, or an earlier command couldn't be stopped.
+    for (const [exitCode, stdout, why] of [
+      [75, "opscrew: busy\n", "a deploy still runs there"],
+      [76, "opscrew: stuck\n", "one of an earlier run may still run there and couldn't be stopped"],
+      [75, "", "it exited with code 75"],
+    ] as const) {
+      const held = new FakeRemote("h", () => ({ exitCode, stdout, stderr: "" }));
+      expect((await caught(runRelease(held, 0, RELEASE_OPS))).message).toContain(why);
+    }
     const broken = new FakeRemote("h", () => {
       throw new Error(SQLALCHEMY_ERROR);
     });
-    const lost = await caught(runRelease(broken, 0, { folder: FOLDER }));
+    const lost = await caught(runRelease(broken, 0, RELEASE_OPS));
     expect(lost.message).toContain("the SSH connection failed");
     for (const fragment of RELEASE_OUTPUT_FRAGMENTS) {
       expect(`${late.message}${late.hint}${lost.message}${lost.hint}`).not.toContain(fragment);
