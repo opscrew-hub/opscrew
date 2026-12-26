@@ -96,6 +96,8 @@ const FAKES = [
   '  version="${app#sha256:}"',
   '  if [[ -n "${HEALTH:-}" ]] && ! grep -q "^# A deploy in stages" <<< "$file"; then printf "failed %s %s\\n" "$HEALTH" "$version"; return 0; fi',
   "  run=\"$(grep -v '^#' <<< \"$file\" | sed -n 's/^ *OPSCREW_RUN: //p' | head -n 1)\"",
+  // A stack without stages has a stamp that writes the version alone.
+  '  if [[ -z "$run" ]]; then echo "$version"; return 0; fi',
   "  if grep -q '^ *OPSCREW_RELEASE: run$' <<< \"$file\"; then",
   '    printf \'%s\\n%s\\n\' "$version" "$run ${RELEASE:-released}"',
   "  else",
