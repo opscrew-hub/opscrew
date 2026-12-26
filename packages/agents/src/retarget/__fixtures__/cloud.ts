@@ -317,8 +317,17 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
         return says("failed reason=unknown app=in");
     }
   };
+  /** What the cloud's secret store has, by the app's own names for it. */
+  const store = new Map<string, string>();
   const cloud = fakeCloud(id, {
     ...fakeDatabaseServers().cloud,
+    writeSecrets: async ({ secrets }) => {
+      for (const { name, value } of secrets) {
+        store.set(name.replace(/^(?:\/opscrew\/shop\/prod\/|opscrew_shop_prod_)/, ""), value);
+      }
+      return { written: secrets.map(({ name }) => name) };
+    },
+    storedSecrets: async ({ names }) => names.filter((name) => store.has(name)),
     runDataTask,
     listDatabaseCopies: async () => [],
     startDumpUpload: async ({ file, bytes }) => {
@@ -643,6 +652,7 @@ export async function cloudHarness(options: CloudHarnessOptions = {}) {
     runs,
     probes,
     sent,
+    store,
     workflow,
     zone,
     /** Merges OpsCrew's pull request, as the user does on GitHub. */

@@ -455,13 +455,7 @@ describe.skipIf(!findExecutable("git"))("the files of an app that moves (feature
       const { h, secretAccessKey } = await withOldBucket(cloud);
       expect(await toSwitch(h, { to: cloud })).toMatchObject({ step: "switched", done: true });
       expect(await storageOf(h)).toBeUndefined();
-      const stored = h.cloud.calls.flatMap(({ method, input }) =>
-        method === "writeSecrets"
-          ? (input as { secrets: { name: string; value: string }[] }).secrets
-          : [],
-      );
-      const values = Object.fromEntries(stored.map(({ name, value }) => [name, value]));
-      expect(values).toMatchObject({
+      expect(Object.fromEntries(h.store)).toMatchObject({
         S3_BUCKET: "shop-uploads",
         AWS_REGION: "fsn1",
         AWS_ENDPOINT_URL_S3: "https://fsn1.your-objectstorage.com",
