@@ -1552,9 +1552,16 @@ async function reconstructSourcePlan(
     recorded.from.workers ??
     (recorded.from.runtime === "linuxgsm" ? [] : destination.processes.workers);
   const { healthTimeoutSeconds: _dropTimeout, ...baseDeploy } = destination.deploy;
+  const restoredApp =
+    recorded.from.healthCheck !== undefined
+      ? { ...destination.app, healthCheck: recorded.from.healthCheck }
+      : recorded.from.runtime === "linuxgsm" && destination.app.healthCheck?.kind === "linuxgsm"
+        ? { ...destination.app, healthCheck: { kind: "process" as const } }
+        : destination.app;
   return {
     source: DeployPlanSchema.parse({
       ...destination,
+      app: restoredApp,
       deploy:
         recorded.from.healthTimeoutSeconds !== undefined
           ? { ...baseDeploy, healthTimeoutSeconds: recorded.from.healthTimeoutSeconds }

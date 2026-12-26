@@ -43,17 +43,17 @@ export function isCatalogAgentWorker(worker: Worker): boolean {
 }
 
 /**
- * Handles `processes.workers` when designing a bare-metal LinuxGSM plan (issue #632, re-review
- * finding 2):
- * - Drops an enabled `agent` worker when switching from Docker to native OR when it matches the
- *   Docker catalog's `agent` worker command (so repeated `opscrew design` runs with the catalog's
- *   `declared.yaml` keep dropping it without manual edits).
+ * Handles `processes.workers` when designing a bare-metal LinuxGSM plan (issue #632):
+ * - Drops an enabled `agent` worker ONLY when it matches the Docker catalog's `agent` worker
+ *   command ({@link isCatalogAgentWorker}), both on the initial Docker -> native switch and on
+ *   repeated `opscrew design` runs.
  * - Leaves disabled workers untouched (preserving unchanged native plan bytes).
- * - Refuses any other enabled worker by name in `design` (without changing `plan.yaml`).
+ * - Refuses any other enabled worker by name in `design` (including a user's own `agent` worker
+ *   with a different command, without changing `plan.yaml`).
  */
 export function dropNativeCatalogAgentWorker(
   workers: readonly Worker[],
-  options: { isNative: boolean; switchingFromDockerToNative: boolean },
+  options: { isNative: boolean },
 ): { workers: Worker[]; dropped: boolean; note?: string } {
   if (!options.isNative) return { workers: [...workers], dropped: false };
   const kept: Worker[] = [];
@@ -64,11 +64,7 @@ export function dropNativeCatalogAgentWorker(
       kept.push(worker);
       continue;
     }
-    if (
-      worker.name === CATALOG_AGENT_WORKER_NAME &&
-      (options.switchingFromDockerToNative ||
-        CATALOG_AGENT_WORKER_COMMAND_RE.test(worker.command.trim()))
-    ) {
+    if (isCatalogAgentWorker(worker)) {
       dropped = true;
       continue;
     }

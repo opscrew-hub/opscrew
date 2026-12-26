@@ -312,6 +312,23 @@ function canonicalWritableConfig(
 }
 
 /**
+ * True when `source` and `destination` differ in `app.healthCheck` ONLY by switching between
+ * Docker's LinuxGSM container check (`kind: "linuxgsm"`) and bare-metal's `kind: "process"`
+ * during a Docker <-> native LinuxGSM runtime switch (#650, #632). Every other `app.healthCheck`
+ * change (`process` <-> `command`, `linuxgsm` <-> `command`, changing a command, etc.) stays
+ * refused.
+ */
+function isLinuxGsmProcessHealthCheckSwitch(source: DeployPlan, destination: DeployPlan): boolean {
+  if (gameServerRuntimeOf(source) === gameServerRuntimeOf(destination)) return false;
+  const srcKind = source.app.healthCheck?.kind;
+  const dstKind = destination.app.healthCheck?.kind;
+  return (
+    (srcKind === "linuxgsm" && dstKind === "process") ||
+    (srcKind === "process" && dstKind === "linuxgsm")
+  );
+}
+
+/**
  * Returns every plan field path that changed between `source` and `destination` outside
  * `runtimeFields` (default {@link RUNTIME_FIELDS}).
  *
@@ -319,7 +336,9 @@ function canonicalWritableConfig(
  * limits, `controls`, `rcon`) are diffed strictly; `allowedActions` is compared as an unordered
  * set so re-ordering without changing permissions does not false-positive, and `writableConfigs`
  * is compared after rebasing `serverfiles/` vs `/data` so widening grants or keys is refused while
- * pure path rebasing is allowed.
+ * pure path rebasing is allowed. Switching `app.healthCheck` strictly between `linuxgsm` and
+ * `process` as part of a Docker <-> native move is allowed; every other `app.healthCheck` change
+ * is refused.
  */
 export function nonRuntimePlanDiff(
   source: DeployPlan,
@@ -328,6 +347,10 @@ export function nonRuntimePlanDiff(
 ): string[] {
   const strippedSource = stripRuntimeFields(source, runtimeFields);
   const strippedDest = stripRuntimeFields(destination, runtimeFields);
+  if (isLinuxGsmProcessHealthCheckSwitch(source, destination)) {
+    deleteDotPath(strippedSource, "app.healthCheck");
+    deleteDotPath(strippedDest, "app.healthCheck");
+  }
 
   // Normalize `allowedActions` order before deep-diffing so order-only differences don't trigger,
   // while any added/removed action reports `gameServer.agent.allowedActions`.

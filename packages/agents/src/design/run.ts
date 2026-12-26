@@ -1252,12 +1252,9 @@ async function componentsFor(
   });
   const targetIsNativeGame =
     (declared?.game?.runtime ?? previous?.gameServer?.runtime) === "linuxgsm";
-  const switchingFromDockerToNative =
-    previous !== undefined && previous.gameServer?.runtime !== "linuxgsm" && targetIsNativeGame;
   if (targetIsNativeGame) {
     const stripped = dropNativeCatalogAgentWorker(designed.components.processes.workers, {
       isNative: true,
-      switchingFromDockerToNative,
     });
     designed.components.processes.workers = stripped.workers;
     if (stripped.note !== undefined) designed.lines.push(stripped.note);
@@ -2677,11 +2674,8 @@ async function design(
       : { plan: withFreshDeclaredGame(edited.plan, inputs.declared), added: [], notes: [] };
     const applied = applyDeclared(shaped(plan), inputs.declared, inputs.rawFacts, edits?.app);
     const isNative = linuxGsmOf(applied.plan) !== undefined;
-    const switchingFromDockerToNative =
-      previous !== undefined && previous.gameServer?.runtime !== "linuxgsm" && isNative;
     const catalogWorker = dropNativeCatalogAgentWorker(applied.plan.processes.workers, {
       isNative,
-      switchingFromDockerToNative,
     });
     const finalPlan = catalogWorker.dropped
       ? {
@@ -4741,9 +4735,17 @@ function withFreshDeclaredGame(fresh: DeployPlan, declared: DeclaredApp | undefi
   if (declared?.game?.runtime !== "linuxgsm" || declared.game.linuxgsm === undefined) return fresh;
   const gameServer = withDeclaredGameServer(undefined, declared.game);
   const rconPassword = rconSecretVariable(gameServer, declared, fresh);
+  const healthCheck =
+    fresh.app.healthCheck?.kind === "linuxgsm"
+      ? ({ kind: "process" } as const)
+      : fresh.app.healthCheck;
   return {
     ...fresh,
-    app: { ...fresh.app, env: withRconPassword(fresh.app.env, rconPassword) },
+    app: {
+      ...fresh.app,
+      ...(healthCheck === undefined ? {} : { healthCheck }),
+      env: withRconPassword(fresh.app.env, rconPassword),
+    },
     deploy: { ...fresh.deploy, strategy: "recreate" },
     ...(gameServer === undefined ? {} : { gameServer }),
   };
@@ -4907,6 +4909,9 @@ function keepPlanSettings(
     target: keptTarget(fresh.target, previous.target, previous.app.name, leavingWorkersDev),
     app: {
       ...fresh.app,
+      ...(gameServer?.runtime === "linuxgsm" && fresh.app.healthCheck?.kind === "linuxgsm"
+        ? { healthCheck: { kind: "process" as const } }
+        : {}),
       name: previous.app.name,
       maxBodyMb: previous.app.maxBodyMb,
       // The capabilities the user added back, where the app still runs as a container.

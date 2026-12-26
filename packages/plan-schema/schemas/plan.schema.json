@@ -6620,6 +6620,64 @@
                   "type": "integer",
                   "minimum": 60,
                   "maximum": 900
+                },
+                "healthCheck": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "const": "process",
+                          "description": "Checks that the app container keeps running without restarting."
+                        }
+                      },
+                      "required": ["kind"],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "const": "command",
+                          "description": "Runs a command inside the app container to decide whether it is healthy."
+                        },
+                        "command": {
+                          "type": "string",
+                          "pattern": "^[^\\r\\n\\0]*\\S[^\\r\\n\\0]*$",
+                          "description": "One-line command run inside the app container (exit 0 is healthy); never put a secret in it."
+                        },
+                        "startPeriodSeconds": {
+                          "description": "Seconds Docker allows the container to start before failed checks count toward retries (0–900; default 60 when omitted).",
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 900
+                        }
+                      },
+                      "required": ["kind", "command"],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "const": "linuxgsm",
+                          "description": "Checks that the game runs inside a container of LinuxGSM's image: its tmux session exists."
+                        },
+                        "installSeconds": {
+                          "description": "The longest a deploy waits while LinuxGSM installs, updates or validates the game, in seconds (300–5400; default 1800 when omitted).",
+                          "type": "integer",
+                          "minimum": 300,
+                          "maximum": 5400
+                        }
+                      },
+                      "required": ["kind"],
+                      "additionalProperties": false
+                    }
+                  ],
+                  "description": "Health check for an app without a web process (process, command or linuxgsm); mutually exclusive with app.port and app.healthPath."
                 }
               },
               "required": ["runtime"],

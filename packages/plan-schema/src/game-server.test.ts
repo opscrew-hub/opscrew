@@ -4552,6 +4552,44 @@ describe("gameServer.migration: moving a game server between Docker and native L
         expect.stringMatching(/gameServer\.migration\.from\.healthTimeoutSeconds/),
       );
 
+      // Optional migration.from.healthCheck (#650, #632): Docker source accepts `kind: "linuxgsm"`,
+      // native source accepts `kind: "process"` and refuses `kind: "linuxgsm"`.
+      const withLinuxGsmCheck = dockerToNative({
+        from: {
+          runtime: "docker",
+          agent: DOCKER_AGENT,
+          workers: [],
+          healthCheck: { kind: "linuxgsm", installSeconds: 2400 },
+        },
+      });
+      expect(await planIssues(withLinuxGsmCheck)).toEqual([]);
+      expect(GameMigrationFromSchema.parse(withLinuxGsmCheck.migration.from).healthCheck).toEqual({
+        kind: "linuxgsm",
+        installSeconds: 2400,
+      });
+
+      const nativeWithProcessCheck = nativeToDocker({
+        from: {
+          runtime: "linuxgsm",
+          linuxgsm: { serverScript: "armarserver" },
+          workers: [],
+          healthCheck: { kind: "process" },
+        },
+      });
+      expect(await planIssues(nativeWithProcessCheck)).toEqual([]);
+
+      const nativeWithLinuxGsmCheck = nativeToDocker({
+        from: {
+          runtime: "linuxgsm",
+          linuxgsm: { serverScript: "armarserver" },
+          workers: [],
+          healthCheck: { kind: "linuxgsm" },
+        },
+      });
+      expect(await planIssues(nativeWithLinuxGsmCheck)).toContainEqual(
+        expect.stringMatching(/gameServer\.migration\.from\.healthCheck\.kind/),
+      );
+
       // deployment.gameRuntime accepts "docker" | "linuxgsm" and keeps bytes unchanged when omitted.
       const base = await basePlan();
       expect("gameRuntime" in base.deployment).toBe(false);

@@ -104,6 +104,7 @@ function withRecordedMigration(
           ...(source.deploy.healthTimeoutSeconds !== undefined
             ? { healthTimeoutSeconds: source.deploy.healthTimeoutSeconds }
             : {}),
+          ...(source.app.healthCheck !== undefined ? { healthCheck: source.app.healthCheck } : {}),
         },
         ...(archive !== undefined ? { archive } : {}),
       },
@@ -2731,10 +2732,12 @@ describe("PR #479 review hardening", () => {
   });
 
   it("re-review finding 6 (#621): --abort restores deploy.healthTimeoutSeconds on Docker->native and strips it on native->Docker, updating deployment.gameRuntime", async () => {
-    // 1. Docker (healthTimeoutSeconds: 300) -> native abort restores 300 and gameRuntime: "docker".
+    // 1. Docker (healthTimeoutSeconds: 300 + healthCheck: linuxgsm) -> native abort restores
+    //    both and sets gameRuntime: "docker".
     const pair1 = await designGamePlanPair("armarserver", { direction: "docker-to-native" });
     const dockerWithTimeout = DeployPlanSchema.parse({
       ...pair1.docker,
+      app: { ...pair1.docker.app, healthCheck: { kind: "linuxgsm", installSeconds: 2400 } },
       deploy: { ...pair1.docker.deploy, healthTimeoutSeconds: 300 },
     });
     const deps1 = await createTestPhaseDeps({
@@ -2781,12 +2784,15 @@ describe("PR #479 review hardening", () => {
     expect(aborted1.outcome).toBe("aborted");
     const restored1 = await readArtifact("plan", deps1.paths.files.plan);
     expect(restored1.deploy.healthTimeoutSeconds).toBe(300);
+    expect(restored1.app.healthCheck).toEqual({ kind: "linuxgsm", installSeconds: 2400 });
     expect(restored1.deployment.gameRuntime).toBe("docker");
 
-    // 2. Native -> Docker (healthTimeoutSeconds: 300) abort strips it cleanly and sets gameRuntime: "linuxgsm".
+    // 2. Native (healthCheck: process) -> Docker (healthTimeoutSeconds: 300 + healthCheck: linuxgsm)
+    //    abort strips healthTimeoutSeconds, restores process healthCheck, and sets gameRuntime: "linuxgsm".
     const pair2 = await designGamePlanPair("armarserver", { direction: "native-to-docker" });
     const dockerDestWithTimeout = DeployPlanSchema.parse({
       ...pair2.docker,
+      app: { ...pair2.docker.app, healthCheck: { kind: "linuxgsm", installSeconds: 2400 } },
       deploy: { ...pair2.docker.deploy, healthTimeoutSeconds: 300 },
     });
     const deps2 = await createTestPhaseDeps({
@@ -2834,6 +2840,7 @@ describe("PR #479 review hardening", () => {
     expect(aborted2.outcome).toBe("aborted");
     const restored2 = await readArtifact("plan", deps2.paths.files.plan);
     expect(restored2.deploy.healthTimeoutSeconds).toBeUndefined();
+    expect(restored2.app.healthCheck).toEqual({ kind: "process" });
     expect(restored2.deployment.gameRuntime).toBe("linuxgsm");
   });
 });

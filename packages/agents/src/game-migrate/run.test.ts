@@ -2568,14 +2568,16 @@ describe("094: a game migration's ports and ufw rules (the core lead's 092 rulin
       enabled: true,
     };
 
-    // 1. Docker (with `agent` worker + deploy.healthTimeoutSeconds: 300) -> native automatic
-    //    rollback restores Docker's `agent` worker, healthTimeoutSeconds, and deployment.gameRuntime!
+    // 1. Docker (with `agent` worker + deploy.healthTimeoutSeconds: 300 + healthCheck: linuxgsm)
+    //    -> native automatic rollback restores Docker's worker, healthTimeoutSeconds, healthCheck,
+    //    and deployment.gameRuntime!
     const h1 = await createRunHarness({
       gameId: "armarserver",
       direction: "docker-to-native",
       source: (p) =>
         DeployPlanSchema.parse({
           ...p,
+          app: { ...p.app, healthCheck: { kind: "linuxgsm", installSeconds: 2400 } },
           deploy: { ...p.deploy, healthTimeoutSeconds: 300 },
           processes: { ...p.processes, workers: [agentWorker] },
         }),
@@ -2587,17 +2589,20 @@ describe("094: a game migration's ports and ufw rules (the core lead's 092 rulin
     expect(gameServerRuntimeOf(restored1)).toBe("docker");
     expect(restored1.deployment.gameRuntime).toBe("docker");
     expect(restored1.deploy.healthTimeoutSeconds).toBe(300);
+    expect(restored1.app.healthCheck).toEqual({ kind: "linuxgsm", installSeconds: 2400 });
     expect(restored1.processes.workers.map((w) => w.name)).toEqual(["agent"]);
 
-    // 2. Native (no workers, no healthTimeoutSeconds) -> Docker (with `agent` worker +
-    //    healthTimeoutSeconds: 300) automatic rollback restores native `workers: []`, strips
-    //    healthTimeoutSeconds, and sets deployment.gameRuntime: "linuxgsm"!
+    // 2. Native (no workers, no healthTimeoutSeconds, healthCheck: process) -> Docker (with `agent`
+    //    worker + healthTimeoutSeconds: 300 + healthCheck: linuxgsm) automatic rollback restores
+    //    native `workers: []`, strips healthTimeoutSeconds, restores process healthCheck, and sets
+    //    deployment.gameRuntime: "linuxgsm"!
     const h2 = await createRunHarness({
       gameId: "armarserver",
       direction: "native-to-docker",
       destination: (p) =>
         DeployPlanSchema.parse({
           ...p,
+          app: { ...p.app, healthCheck: { kind: "linuxgsm", installSeconds: 2400 } },
           deploy: { ...p.deploy, healthTimeoutSeconds: 300 },
           processes: { ...p.processes, workers: [agentWorker] },
         }),
@@ -2613,6 +2618,7 @@ describe("094: a game migration's ports and ufw rules (the core lead's 092 rulin
     expect(gameServerRuntimeOf(restored2)).toBe("linuxgsm");
     expect(restored2.deployment.gameRuntime).toBe("linuxgsm");
     expect(restored2.deploy.healthTimeoutSeconds).toBeUndefined();
+    expect(restored2.app.healthCheck).toEqual({ kind: "process" });
     expect(restored2.processes.workers).toEqual([]);
 
     // 3. Resuming an older-version migration without `from.workers` when branch already switched

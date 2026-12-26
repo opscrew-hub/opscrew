@@ -1285,6 +1285,75 @@ describe("runDesign with opscrew/declared.yaml (066 T6604)", () => {
         message: expect.stringMatching(/worker "queue".*plan\.yaml was not changed/i),
       });
       expect(await readFile(deps.paths.files.plan, "utf8")).toBe(beforeDisabled);
+
+      // 4. Round-3 finding 3: switching a Docker game with a custom `agent` worker (`node custom-agent.mjs`)
+      //    to native is refused on the VERY FIRST `opscrew design` (not dropped once and refused later).
+      await writeArtifact("plan", deps.paths.files.plan, deployedDocker);
+      const beforeCustomSwitch = await readFile(deps.paths.files.plan, "utf8");
+      await writeDeclared(
+        deps.paths.files.declared,
+        [
+          "schemaVersion: 1",
+          "app:",
+          "  healthCheck: { kind: process }",
+          "  build: { builder: own-dockerfile }",
+          "  dockerfile: Dockerfile",
+          "  publicPorts:",
+          "    - { port: 2001, protocol: udp, purpose: Game traffic }",
+          "    - { port: 17777, protocol: udp, purpose: A2S query }",
+          "processes:",
+          "  workers:",
+          '    - { name: agent, command: "node custom-agent.mjs", memoryMb: 128, enabled: true }',
+          "game:",
+          "  runtime: linuxgsm",
+          "  linuxgsm: { serverScript: armarserver }",
+          "",
+        ].join("\n"),
+      );
+      await expect(runDesign(deps, { catalog: euCatalog() })).rejects.toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringMatching(/worker "agent".*plan\.yaml was not changed/i),
+      });
+      expect(await readFile(deps.paths.files.plan, "utf8")).toBe(beforeCustomSwitch);
+
+      // 5. Round-3 finding 2 (#650): switching a Docker game with `app.healthCheck: { kind: linuxgsm }`
+      //    to native LinuxGSM switches `app.healthCheck` to `{ kind: process }` and passes refusals!
+      const dockerLinuxGsmHealth = DeployPlanSchema.parse({
+        ...deployedDocker,
+        app: {
+          ...deployedDocker.app,
+          healthCheck: { kind: "linuxgsm", installSeconds: 2400 },
+        },
+      });
+      await writeArtifact("plan", deps.paths.files.plan, dockerLinuxGsmHealth);
+      await writeDeclared(
+        deps.paths.files.declared,
+        [
+          "schemaVersion: 1",
+          "app:",
+          "  healthCheck: { kind: linuxgsm, installSeconds: 2400 }",
+          "  build: { builder: own-dockerfile }",
+          "  dockerfile: Dockerfile",
+          "  publicPorts:",
+          "    - { port: 2001, protocol: udp, purpose: Game traffic }",
+          "    - { port: 17777, protocol: udp, purpose: A2S query }",
+          "processes:",
+          "  workers:",
+          '    - { name: agent, command: "node agent.mjs", memoryMb: 128, enabled: true }',
+          "game:",
+          "  runtime: linuxgsm",
+          "  linuxgsm: { serverScript: armarserver }",
+          "",
+        ].join("\n"),
+      );
+      const nativeFromLinuxGsmCheck = await runDesign(deps, { catalog: euCatalog() });
+      expect(nativeFromLinuxGsmCheck.plan.app.healthCheck).toEqual({ kind: "process" });
+      expect(
+        evaluateGameMigrationPlanRefusals({
+          source: dockerLinuxGsmHealth,
+          destination: nativeFromLinuxGsmCheck.plan,
+        }),
+      ).toEqual([]);
     });
 
     it("refuses in design when a user-written path has no counterpart on bare-metal LinuxGSM (item 6)", async () => {

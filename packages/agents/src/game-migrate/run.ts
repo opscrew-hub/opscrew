@@ -539,7 +539,21 @@ function migrationFromOf(plan: DeployPlan): GameMigration["from"] {
     ...(plan.deploy.healthTimeoutSeconds !== undefined
       ? { healthTimeoutSeconds: plan.deploy.healthTimeoutSeconds }
       : {}),
+    ...(plan.app.healthCheck !== undefined ? { healthCheck: plan.app.healthCheck } : {}),
   };
+}
+
+function restoredSourceApp(
+  baseApp: DeployPlan["app"],
+  from: GameMigration["from"],
+): DeployPlan["app"] {
+  if (from.healthCheck !== undefined) {
+    return { ...baseApp, healthCheck: from.healthCheck };
+  }
+  if (from.runtime === "linuxgsm" && baseApp.healthCheck?.kind === "linuxgsm") {
+    return { ...baseApp, healthCheck: { kind: "process" } };
+  }
+  return baseApp;
 }
 
 const MISSING_FROM_WORKERS_ERRORS = new WeakSet<Error>();
@@ -1769,6 +1783,7 @@ export async function runGameMigration(
       const { healthTimeoutSeconds: _dropTimeout, ...baseDeploy } = loaded.source.deploy;
       source = DeployPlanSchema.parse({
         ...loaded.source,
+        app: restoredSourceApp(loaded.source.app, recorded.from),
         deploy:
           recorded.from.healthTimeoutSeconds !== undefined
             ? { ...baseDeploy, healthTimeoutSeconds: recorded.from.healthTimeoutSeconds }
@@ -1797,6 +1812,7 @@ export async function runGameMigration(
     const { healthTimeoutSeconds: _dropTimeout, ...baseDeploy } = destination.deploy;
     source = DeployPlanSchema.parse({
       ...destination,
+      app: restoredSourceApp(destination.app, recorded.from),
       deploy:
         recorded.from.healthTimeoutSeconds !== undefined
           ? { ...baseDeploy, healthTimeoutSeconds: recorded.from.healthTimeoutSeconds }

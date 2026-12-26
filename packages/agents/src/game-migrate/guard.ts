@@ -9,6 +9,7 @@ import { OpsCrewError, readTextIfExists } from "@opscrew/core";
 import { runtimeDir, workflowStepPaths } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
+  DeployPlanSchema,
   type GameMigration,
   gameServerMigrationOf,
   gameServerRuntimeOf,
@@ -170,9 +171,10 @@ async function classifyWorkflowRuntime(
  *   `HEAD` or repo files (so a stale `HEAD` after `--finish` can never trick the guard, and an
  *   always-native game with uncommitted record updates is never locked out).
  * - When `plan.deployment.gameRuntime` is absent (0.2.17 or older):
- *   - `"linuxgsm"`: `asLastProvisioned(plan)`, a `HEAD` plan on `linuxgsm` (even when
- *     `provisionedPlanSha256` differs so 0.2.17 native owners editing memory/ports stay unblocked),
- *     or committed native deploy files without a Docker `app` Compose service.
+ *   - `"linuxgsm"`: `asLastProvisioned(plan)`, a `HEAD` plan on `linuxgsm` whose own
+ *     `provisionedPlanSha256` matches `HEAD` (`asLastProvisioned(headPlan)` — never compared with
+ *     the working copy's record), or committed native deploy files without a Docker `app` Compose
+ *     service.
  *   - `"docker"`: `HEAD` plan is not `linuxgsm`, or committed workflow/Compose deploys containers.
  *   - `"unknown"`: cannot be confirmed (fail closed!).
  */
@@ -192,10 +194,12 @@ export async function detectDeployedGameRuntime(
   if (asLastProvisioned(plan)) return "linuxgsm";
 
   // 3. Fallback for pre-0.2.18 plans (no `deployment.gameRuntime`): check git HEAD's plan.yaml.
-  //    Count HEAD's runtime as it is even when `provisionedPlanSha256` differs so 0.2.17 owners
-  //    who re-provisioned or edited their plan are never locked out.
+  //    Count a native HEAD ONLY when `asLastProvisioned` holds for HEAD's own plan (without
+  //    comparing against the working copy's record), so committing an unmigrated switch cannot
+  //    bypass the guard while 0.2.17 always-native owners who edited or re-provisioned stay
+  //    unblocked.
   const relPlan = planFile(plan);
-  let headNative = false;
+  let headProvisionedNative = false;
   if (runner !== undefined) {
     try {
       const headRes = await runner.run("git", ["show", `HEAD:${relPlan}`], { cwd: root });
@@ -205,7 +209,10 @@ export async function detectDeployedGameRuntime(
         } | null;
         if (rawHead !== null && typeof rawHead === "object") {
           if (rawHead.gameServer?.runtime === "linuxgsm") {
-            headNative = true;
+            const parsedHead = DeployPlanSchema.safeParse(rawHead);
+            if (parsedHead.success && asLastProvisioned(parsedHead.data)) {
+              headProvisionedNative = true;
+            }
           } else {
             return "docker";
           }
@@ -239,7 +246,7 @@ export async function detectDeployedGameRuntime(
 
   // 5. Require positive proof that the deployed app is already native LinuxGSM.
   if (workflowKind === "linuxgsm") return "linuxgsm";
-  if (headNative) return "linuxgsm";
+  if (headProvisionedNative) return "linuxgsm";
   if (composeKind === "linuxgsm") return "linuxgsm";
 
   return "unknown";
@@ -285,7 +292,7 @@ export async function requireNoUnmigratedRuntimeSwitch(
     "PHASE_PRECONDITION",
     `${file} asks for bare-metal LinuxGSM on an existing deployment (${plan.app.name}), but OpsCrew cannot confirm from ${file}'s deployment record or committed deploy files that the deployed game already runs bare-metal LinuxGSM rather than Docker. OpsCrew refuses to run ${command} so two game servers never run together. ${NOTHING_CHANGED}`,
     {
-      hint: `If ${plan.app.name} currently runs in Docker, move it with \`${migrateCmd}\`. If it already runs bare-metal LinuxGSM, commit ${file} or run \`git pull\` so your checkout includes the latest ${file} and ${plan.cicd.workflowPath}.`,
+      hint: `If ${plan.app.name} currently runs in Docker, move it with \`${migrateCmd}\`. If it already runs bare-metal LinuxGSM, commit ${file} or run \`git pull\` to pull the merged deploy setup (${plan.cicd.workflowPath}).`,
     },
   );
 }

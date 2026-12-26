@@ -1222,5 +1222,42 @@ describe("game-migrate refusals (T9209, FR-9212, SC-9205)", () => {
         destination: pair.native,
       }),
     ).toEqual([]);
+
+    // Round-3 finding 2 (#650): switching `app.healthCheck` strictly between `kind: "linuxgsm"`
+    // (Docker) and `kind: "process"` (native) is allowed in both directions, while any other
+    // `app.healthCheck` change (`command` <-> `process`, `command` <-> `linuxgsm`) stays refused.
+    const dockerWithLinuxGsmCheck = DeployPlanSchema.parse({
+      ...pair.docker,
+      app: { ...pair.docker.app, healthCheck: { kind: "linuxgsm", installSeconds: 2400 } },
+    });
+    expect(
+      evaluatePlanRefusals({
+        source: dockerWithLinuxGsmCheck,
+        destination: pair.native,
+      }),
+    ).toEqual([]);
+    expect(
+      evaluatePlanRefusals({
+        source: pair.native,
+        destination: dockerWithLinuxGsmCheck,
+        dockerfileExists: true,
+      }),
+    ).toEqual([]);
+
+    const dockerWithCommandCheck = DeployPlanSchema.parse({
+      ...pair.docker,
+      app: { ...pair.docker.app, healthCheck: { kind: "command", command: "true" } },
+    });
+    expect(
+      evaluatePlanRefusals({
+        source: dockerWithCommandCheck,
+        destination: pair.native,
+      }),
+    ).toContainEqual(
+      expect.objectContaining({
+        code: "extra-plan-changes",
+        message: expect.stringContaining("app.healthCheck"),
+      }),
+    );
   });
 });

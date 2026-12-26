@@ -606,6 +606,36 @@ describe("unmigrated Docker -> native LinuxGSM switch guard (issue #632 item 1)"
       ).toBe("linuxgsm");
     }
 
+    // Row 4 (round-3 finding 1): unmigrated switch committed to HEAD without `deployment.gameRuntime`
+    // and without deploy files (HEAD's own `provisionedPlanSha256` does not match HEAD) ->
+    // returns `"unknown"` and refuses with a hint to pull the merged deploy setup!
+    const committedSwitchPlan = DeployPlanSchema.parse({
+      ...plan,
+      deployment: {
+        ...plan.deployment,
+        provisionedPlanSha256: "a".repeat(64),
+        provisionedBy: "0.2.17",
+      },
+    });
+    const committedSwitchRunner = makeHeadRunner(serializeArtifact("plan", committedSwitchPlan));
+    expect(
+      await detectDeployedGameRuntime(deps.paths.root, committedSwitchPlan, committedSwitchRunner),
+    ).toBe("unknown");
+    let committedSwitchErr: unknown;
+    try {
+      await requireNoUnmigratedRuntimeSwitch(
+        { paths: deps.paths, runner: committedSwitchRunner },
+        committedSwitchPlan,
+        "opscrew provision",
+      );
+    } catch (err) {
+      committedSwitchErr = err;
+    }
+    expect(committedSwitchErr).toMatchObject({
+      code: "PHASE_PRECONDITION",
+      hint: expect.stringMatching(/git pull.*merged deploy setup/i),
+    });
+
     // Stale HEAD after native -> Docker `--finish` (`deployment.gameRuntime: "docker"` recorded):
     // guard trusts `deployment.gameRuntime` alone and ignores stale native HEAD -> refuses!
     const workingAfterNativeToDockerFinish = DeployPlanSchema.parse({
