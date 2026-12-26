@@ -1610,7 +1610,7 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
     it("starts those of the web's version when a signal ends the rollback before its switch", () => {
       before();
       expect(run(steps.start, { CRASH: "worker" }).status).toBe(1);
-      run(steps.rollback, { KILL_AT: "shop stop worker beat cron" });
+      run(steps.rollback, { KILL_AT: "compose stop worker beat cron" });
       expect(read(".env")).toBe(`APP_IMAGE=${NEW}`);
       expect(processImages()).toEqual(all(NEW));
       expect(processStatus()).toEqual(RUNNING);
@@ -1620,7 +1620,7 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
     it("starts the version .env names when a rollback was cut off after it wrote that", () => {
       before();
       expect(run(steps.start, { CRASH: "worker" }).status).toBe(1);
-      run(steps.rollback, { KILL_AT: `shop ${START_WEB.slice(15)}`, KILL_WITH: "KILL" });
+      run(steps.rollback, { KILL_AT: START_WEB.replace("docker ", ""), KILL_WITH: "KILL" });
       expect(read(".env")).toBe(`APP_IMAGE=${OLD}`);
       expect(processStatus()).toEqual(STOPPED);
       expect(run(steps.start, { RELEASE_FAIL: "1", IMAGE: OLDER }).status).not.toBe(0);

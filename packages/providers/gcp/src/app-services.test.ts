@@ -506,6 +506,8 @@ clock = [0.0]
 class App(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         status = replies[min(len(asked), len(replies) - 1)]
+        # The earlier version, once it is started again, is fine.
+        if any("up" in one and "app.json" in " ".join(one) for one in calls): status = 200
         asked.append(self.path)
         if status == "none": return
         self.send_response(status)
