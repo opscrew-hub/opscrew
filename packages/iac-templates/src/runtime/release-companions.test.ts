@@ -41,8 +41,13 @@ describe("app.dependsOn", () => {
   });
 
   it("starts them on a server and on this computer before the release command", () => {
-    for (const plan of [SERVER, needing(withOwnDatabase(onThisComputer(BASE)), ["pg"])]) {
-      const text = switchCommands(plan, []).join("\n");
+    const local = switchCommands(needing(withOwnDatabase(onThisComputer(BASE)), ["pg"]), [], {
+      originTls: false,
+      additions: false,
+      localhost: { hostname: "shop.localhost" },
+    });
+    for (const script of [switchCommands(SERVER, []), local]) {
+      const text = script.join("\n");
       const at = (part: string) => {
         expect(text, part).toContain(part);
         return text.indexOf(part);
@@ -119,11 +124,16 @@ describe("app.dependsOn", () => {
   });
 
   it("makes the release command wait for them in Portainer", () => {
-    const base = withBuild(portainerTestPlan(), "railpack", NODE);
+    const base = withOwnDatabase(withBuild(portainerTestPlan(), "railpack", NODE), {
+      volumes: [
+        { name: "pgdata", dir: "pgdata" },
+        { name: "scratch", dir: "scratch", snapshot: "none" },
+      ],
+    });
     const stack = (plan: DeployPlan) =>
       parse(renderPortainerStack(plan, testContext()).content).services;
-    const without = stack(needing(withOwnDatabase(base), undefined));
-    const services = stack(needing(withOwnDatabase(base), ["indexer", "pg"]));
+    const without = stack(needing(base, undefined));
+    const services = stack(needing(base, ["indexer", "pg"]));
     expect(services.release.depends_on).toEqual({
       ...without.release.depends_on,
       indexer: { condition: "service_started" },
