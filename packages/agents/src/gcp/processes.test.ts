@@ -311,6 +311,12 @@ describe("provision of an app with workers and jobs on Cloud Run", () => {
       const { requests } = deps.approvalHandler as ScriptedApprovalHandler;
       return requests.filter(({ kind }) => kind === "iac-apply").at(-1);
     };
+    // As the real engine says of a plan that deletes something.
+    const { plan: planned } = engine;
+    engine.plan = async (...input) => {
+      const summary = await planned(...input);
+      return { ...summary, hasDestroy: summary.changes.some(({ action }) => action === "delete") };
+    };
     engine.pending = [{ ...role, action: "delete" }];
     const request = await asked();
     expect(request?.details).toContain("The deploys lose the role that let them change every app");
