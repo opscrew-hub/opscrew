@@ -4,6 +4,7 @@ import { normalizeHostName } from "@opscrew/core";
 import { ADDRESS_TYPES, zoneHolds } from "../shared/managed-dns";
 import { cloudSides } from "./managed-rest";
 import { type CloudSide, cloudOutputs, cloudZone, phasesOf, readMoveRecord } from "./managed-side";
+import { withoutNewer } from "./managed-turn";
 import type { MoveBase } from "./session";
 import { systemResolve } from "./switch";
 
@@ -79,8 +80,11 @@ export async function noteVisitors(side: CloudSide): ReturnType<typeof visitorsA
   if (seen.at === "old" && side.plan.dns.provider === "cloudflare") {
     // What the app there wrote on its own, before or after, stays newer.
     const { newest, visitors } = await read();
-    const attempt = visitors !== "from" && newest === "to";
-    await note({ visitors: "from", ...(attempt ? { newest: "same" } : {}) });
+    const attempt = visitors !== "from";
+    await note({
+      visitors: "from",
+      ...(attempt ? { newest: withoutNewer(newest, "to") } : {}),
+    });
   }
   return seen;
 }

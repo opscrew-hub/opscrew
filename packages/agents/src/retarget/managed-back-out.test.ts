@@ -868,17 +868,14 @@ describe.skipIf(!findExecutable("git"))("a way back that can't be walked (featur
 
   it("asks before it goes back over what the cloud's app wrote when it ran again", async () => {
     const h = await cutSwitch(false);
-    // Cut once the app there was stopped, and that was noted.
-    Object.assign(h.kill, { on: "docker compose up", after: false });
-    await abort(h).catch(() => undefined);
-    Object.assign(h.kill, { on: undefined, dead: false });
-    expect([old(h).app, h.runs.web]).toEqual([false, 0]);
-    h.runs.web = 1;
+    // An abort was cut once the app there was stopped, and that was noted. A push started it.
+    const record = JSON.parse(await readFile(moveFile(h), "utf8"));
+    Object.assign(record.turn, { to: "stopped", newest: "same", visitors: "from" });
+    await writeFile(moveFile(h), JSON.stringify(record));
     const usual = refuse(h, LOSS);
     const error = await caught(abort(h));
     expect(error.message).toContain("You didn't confirm that what only AWS has may be lost");
-    // The old one may have served as well, which isn't let go either: neither starts.
-    expect([old(h).app, h.runs.web, h.data.app]).toEqual([false, 0, DATA]);
+    expect([old(h).app, h.runs.web, h.data.app]).toEqual([false, 1, DATA]);
     usual();
     expect(await abort(h)).toMatchObject({ step: "aborted", done: true });
     expect(phrases(h)).toContain(NEWER);

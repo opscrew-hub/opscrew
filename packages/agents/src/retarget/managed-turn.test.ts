@@ -139,7 +139,7 @@ function world({ data, turn, from, to }: State, broken: string[]) {
       rule(w.turn[side] === "may-run", `${side} started before it was noted`);
       act(() => {
         const other = side === "from" ? "to" : "from";
-        rule(!shares() || !w.runs[other], `${side} started beside ${other}`);
+        rule(!shares() || !w.runs[other] || w.runs[side], `${side} started beside ${other}`);
         rule(side === "from" || !data || w.turn.copy === "released", "started on no whole copy");
         w.runs[side] = true;
       }, reaches(side));

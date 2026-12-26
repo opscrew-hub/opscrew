@@ -119,6 +119,7 @@ export async function startThere(side: CloudSide, part: "web" | "workers"): Prom
   const { stopped = {} } = await readMoveRecord(side);
   if (stopped[part] === undefined) return;
   const { base, cloud } = side;
+  thisRun(side).stopped.delete("to");
   const { connector, app } = await runningApp(side);
   const what = part === "web" ? "the app" : listText(Object.keys(stopped.workers ?? {}));
   base.deps.reporter.step(`Starting ${what} on ${cloud}`);

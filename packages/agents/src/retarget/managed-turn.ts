@@ -142,7 +142,8 @@ const hasNewer = ({ newest }: Pick<Turn, "newest">, side: TurnSide): boolean =>
   newest === side || newest === "both";
 const withNewer = (newest: Turn["newest"], side: TurnSide): Turn["newest"] =>
   newest === "same" || newest === side ? side : "both";
-const withoutNewer = (newest: Turn["newest"], side: TurnSide): Turn["newest"] =>
+/** `newest` once what `side` alone has is let go, or proven not to be there. */
+export const withoutNewer = (newest: Turn["newest"], side: TurnSide): Turn["newest"] =>
   newest === "both" ? (side === "from" ? "to" : "from") : newest === side ? "same" : newest;
 
 /**
@@ -201,6 +202,10 @@ export async function runFrom(sides: TurnSides, { loses = false } = {}): Promise
       if (!sides.data) await sides.unstopped(stop);
     }
     await approve();
+  }
+  // From here on its own start hides whether it had run again: the new side may yet have to go on.
+  if (sides.data && visitors === "to" && (await sides.read()).from === "stopped") {
+    await proveStopped(sides, "from").catch(() => undefined);
   }
   const { newest } = await sides.read();
   await sides.note({
