@@ -9,7 +9,8 @@
  *
  * Gated: `OPSCREW_DOCKER_TESTS=1` with a running Docker daemon. Runs on GitHub Actions via
  * `docker-tests.yml` (`-f package=@opscrew/agents -f files="src/logs/swarm.docker.test.ts"`).
- * Every container, network and newly pulled image is removed in `afterAll`.
+ * Both containers (with their volumes), the network, and `docker:28-dind` (when pulled by this
+ * test) are removed in `afterAll`.
  */
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -83,9 +84,9 @@ async function dockerOk(args: string[], options?: { input?: string; timeoutMs?: 
   return res.stdout;
 }
 
-async function imageIds(): Promise<Set<string>> {
-  const out = await dockerOk(["image", "ls", "-a", "-q", "--no-trunc"]);
-  return new Set(out.split(/\s+/).filter((id) => id !== ""));
+async function hasImage(ref: string): Promise<boolean> {
+  const res = await execDocker(["image", "inspect", ref]);
+  return res.exitCode === 0;
 }
 
 async function until<T>(what: string, ms: number, probe: () => Promise<T | undefined>): Promise<T> {
@@ -152,7 +153,7 @@ function dockerEngineRequest(port: number): PinnedRequest {
 }
 
 describe.skipIf(SKIP !== undefined)("two-node Docker Swarm logs with a stopped node (#619)", () => {
-  let beforeImages = new Set<string>();
+  let hadDindImage = true;
   let mgrPort = 0;
   let clusterId = "";
   let nodeId = "";
@@ -160,7 +161,7 @@ describe.skipIf(SKIP !== undefined)("two-node Docker Swarm logs with a stopped n
   const secret = fakeSecret("github-pat", "swarm-dind-logs");
 
   beforeAll(async () => {
-    beforeImages = await imageIds();
+    hadDindImage = await hasImage(DIND_IMAGE);
     await dockerOk(["network", "create", NET]);
     await dockerOk([
       "run",
@@ -258,12 +259,10 @@ describe.skipIf(SKIP !== undefined)("two-node Docker Swarm logs with a stopped n
   }, 5 * MINUTES);
 
   afterAll(async () => {
-    await execDocker(["rm", "-f", MGR, WRK]);
+    await execDocker(["rm", "-f", "-v", MGR, WRK]);
     await execDocker(["network", "rm", NET]);
     if (tempHome !== undefined) await rm(tempHome, { recursive: true, force: true });
-    const afterImages = await imageIds().catch(() => new Set<string>());
-    const added = [...afterImages].filter((id) => !beforeImages.has(id));
-    if (added.length > 0) await execDocker(["image", "rm", "-f", ...added]);
+    if (!hadDindImage) await execDocker(["image", "rm", DIND_IMAGE]);
   }, 2 * MINUTES);
 
   function managerRemote(): RemoteExec {
