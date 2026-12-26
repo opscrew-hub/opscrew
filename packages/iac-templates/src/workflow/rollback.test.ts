@@ -1860,7 +1860,7 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
         ["while the old workers start", "worker beat cron"],
       ])("goes on to its end when it is lost %s", (_when, CLOSE_AT) => {
         lose(plans[name] as DeployPlan, { CLOSE_AT });
-        expect(file("srv/apps/shop/.env")).toBe(`APP_IMAGE=${OLD}\n`);
+        expect(file("srv/apps/shop/.env")).toBe(`APP_IMAGE=${OLD}`);
         expect(containers()).toEqual([OLD]);
         expect(routed()).toBe(OLD);
         expect(processImages()).toEqual({ worker: OLD, beat: OLD, cron: OLD });
@@ -1874,7 +1874,7 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
       lose(plans.rolling as DeployPlan, { CLOSE_AT: "kamal-proxy deploy shop", UNHEALTHY: OLD });
       expect(containers()).toEqual([NEW]);
       expect(routed()).toBe(NEW);
-      expect(file("srv/apps/shop/.env")).toBe(`APP_IMAGE=${NEW}\n`);
+      expect(file("srv/apps/shop/.env")).toBe(`APP_IMAGE=${NEW}`);
     });
   });
 
