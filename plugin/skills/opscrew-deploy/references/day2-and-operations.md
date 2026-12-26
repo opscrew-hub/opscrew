@@ -312,9 +312,10 @@ advanced certificate; ACM stays on (and billed) until turned off in the dashboar
   repository variables for the user to add before they merge its pull request. On Azure the
   domain has no HTTPS for some minutes after the switch, until a second plan that they approve binds
   it. An app moves from AWS, Azure or Google Cloud to a server too, with its database. Its files
-  come along from AWS alone, when the server's design has a bucket (`objectStorage` in the interview);
-  before `--finish` the user empties the bucket at AWS themselves. An app with files in a bucket on Azure or
-  Google Cloud is refused. A server at a cloud provider is billed until the move is finished. `opscrew_status` (or
+  come along from AWS when the server's design has a bucket (`objectStorage` in the interview). On Google
+  Cloud an app with a key for its bucket (an S3 client) keeps using that bucket. An app that reaches files with
+  Azure's or Google Cloud's own library is refused. The bucket at the cloud stays after `--finish`, for the user
+  to delete. A server at a cloud provider is billed until the move is finished. `opscrew_status` (or
   `npx opscrew status`) shows where a move stands; while it is in progress, design, provision and
   drift stop with the commands to continue, finish or abort it, so pass those on to the user.
 - **A server that is gone for good.** Terminal-only too. First ask whether the provider has a backup or
