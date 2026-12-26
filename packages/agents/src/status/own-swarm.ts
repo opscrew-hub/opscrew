@@ -34,7 +34,10 @@ export async function ownSwarmStatusReport(
   options: ComponentStatusOptions & { check?: () => Promise<void> } = {},
 ): Promise<ComponentStatusReport> {
   const planned = componentStatusLines(plan, undefined);
-  if (!hasDeployment(plan)) return { lines: planned };
+  // Recorded before the first stage, so a first deploy that stopped there counts too (#619).
+  if (!hasDeployment(plan) && (await readOwnSwarmPin(deps.paths)) === undefined) {
+    return { lines: planned };
+  }
   const stack = swarmStackName(plan.app.name);
   try {
     await options.check?.();
