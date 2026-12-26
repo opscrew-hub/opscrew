@@ -40,6 +40,15 @@ export type GitHubOnlyFeature = "deployTags" | "sign" | "previews";
  */
 export type RegistryLogin = "user-and-token" | "optional-token";
 
+/**
+ * Which registry and host-specific plan rules `checkCicd` applies:
+ * - `own`: the host's own single registry (`registry`),
+ * - `external`: no registry of its own; pushes to the user's external registry with `registryHost`,
+ * - `own-or-external`: requires an explicit choice between the host's own registry and an external
+ *   one, with single-file restrictions.
+ */
+export type CicdRegistryMode = "own" | "external" | "own-or-external";
+
 /** One Git host's pipelines, as a plan may use them. */
 export interface CicdHost {
   /** The platform's id in `@opscrew/git-platforms`. */
@@ -55,11 +64,15 @@ export interface CicdHost {
   readonly workflowPath: (parts: readonly string[]) => string;
   /** `cicd.registry` of a plan that names none. */
   readonly registry: CicdRegistry;
+  /** Which registry and host-specific plan rules `checkCicd` applies. */
+  readonly registryMode: CicdRegistryMode;
   /**
    * The `cicd` field that names a machine of the user's own to deploy from, where OpsCrew installs
    * no runner; undefined where it does (`environment.runner`).
    */
   readonly ownMachine: "pool" | "runnerLabels" | undefined;
+  /** Whether OpsCrew can install a deploy runner on the app's server (`environment.runner: "server"`). */
+  readonly serverRunner: boolean;
   /** The login its pipeline needs for `registry` (`cicd.registry`); undefined for none. */
   readonly registryLogin: (registry: string | undefined) => RegistryLogin | undefined;
   /** Whether its pipeline deploys over SSH to the app's own server alone. */
@@ -87,7 +100,9 @@ export const CICD_HOSTS: Readonly<Record<CicdProvider, CicdHost>> = {
     pipeline: "GitHub Actions",
     workflowPath: workflowsIn(".github/workflows"),
     registry: "ghcr",
+    registryMode: "own",
     ownMachine: undefined,
+    serverRunner: true,
     registryLogin: () => undefined,
     sshOnly: false,
     filtersPaths: true,
@@ -102,7 +117,9 @@ export const CICD_HOSTS: Readonly<Record<CicdProvider, CicdHost>> = {
     workflowPath: (parts) =>
       parts.length === 0 ? ".gitlab-ci.yml" : `.gitlab/opscrew-deploy-${parts.join("-")}.yml`,
     registry: "gitlab-registry",
+    registryMode: "own",
     ownMachine: undefined,
+    serverRunner: true,
     registryLogin: () => undefined,
     sshOnly: true,
     filtersPaths: false,
@@ -116,7 +133,9 @@ export const CICD_HOSTS: Readonly<Record<CicdProvider, CicdHost>> = {
     pipeline: "Forgejo Actions",
     workflowPath: workflowsIn(".forgejo/workflows"),
     registry: "forgejo-registry",
+    registryMode: "own",
     ownMachine: undefined,
+    serverRunner: true,
     registryLogin: () => "optional-token",
     sshOnly: false,
     filtersPaths: true,
@@ -130,7 +149,9 @@ export const CICD_HOSTS: Readonly<Record<CicdProvider, CicdHost>> = {
     pipeline: "Gitea Actions",
     workflowPath: workflowsIn(".gitea/workflows"),
     registry: "gitea-registry",
+    registryMode: "own",
     ownMachine: undefined,
+    serverRunner: true,
     registryLogin: () => "optional-token",
     sshOnly: false,
     filtersPaths: true,
@@ -144,7 +165,9 @@ export const CICD_HOSTS: Readonly<Record<CicdProvider, CicdHost>> = {
     pipeline: "Azure Pipelines",
     workflowPath: workflowsIn(".azure-pipelines"),
     registry: "acr",
+    registryMode: "external",
     ownMachine: "pool",
+    serverRunner: false,
     // Azure DevOps has no registry of its own.
     registryLogin: () => "user-and-token",
     sshOnly: true,
@@ -161,7 +184,9 @@ export const CICD_HOSTS: Readonly<Record<CicdProvider, CicdHost>> = {
     // Bitbucket reads this one file and no other.
     workflowPath: () => "bitbucket-pipelines.yml",
     registry: "bitbucket-packages",
+    registryMode: "own-or-external",
     ownMachine: "runnerLabels",
+    serverRunner: false,
     registryLogin: (registry) => (registry === "bitbucket-packages" ? undefined : "user-and-token"),
     sshOnly: true,
     filtersPaths: false,

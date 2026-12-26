@@ -1,9 +1,20 @@
-import { CLOUD_PROVIDER_DECLARATIONS } from "@opscrew/contracts";
+import {
+  BACKUP_STORAGE_PROVIDERS,
+  type BackupStorageProviderId,
+  CLOUD_PROVIDER_DECLARATIONS,
+} from "@opscrew/contracts";
 import { listText, orText } from "@opscrew/core";
 import { z } from "zod";
 import { AppKeySchema, infraDirFor, workflowPathFor } from "./apps";
 import { AwsTargetSchema, isAwsGravitonInstanceType } from "./aws";
 import { AzureTargetSchema } from "./azure";
+import {
+  CICD_HOSTS,
+  CICD_PROVIDERS,
+  CICD_REGISTRIES,
+  DEFAULT_CICD_PROVIDER,
+  onGitHub,
+} from "./cicd-hosts";
 import { AppDependsOnSchema, CapAddSchema, CompanionsSchema, checkCompanions } from "./companions";
 import { COMPILED_BUILD_FIELDS, compiledBuildIssues } from "./compiled-runtime";
 import {
@@ -30,6 +41,7 @@ import {
   DataEncryptionSchema,
 } from "./data-encryption";
 import { CostEstimateSchema, CostItemSchema } from "./design";
+import { EDGES, type EdgeProviderId, SEPARATE_EDGE_PROVIDER_IDS } from "./edges";
 import { ELIXIR_BUILD_FIELDS, elixirBuildIssues } from "./elixir-runtime";
 import {
   CLOUD_TARGET_PROVIDER_IDS,
@@ -861,27 +873,6 @@ export function isManagedCloudTarget<T extends { provider: string }>(
   target: T,
 ): target is Extract<T, { provider: ManagedCloudProvider }> {
   return isManagedCloudProvider(target.provider);
-}
-
-/** True for an AWS managed-services target, narrowing it to one. */
-export function isAwsTarget<T extends { provider: string }>(
-  target: T,
-): target is Extract<T, { provider: "aws" }> {
-  return target.provider === "aws";
-}
-
-/** True for an Azure managed-services target, narrowing it to one. */
-export function isAzureTarget<T extends { provider: string }>(
-  target: T,
-): target is Extract<T, { provider: "azure" }> {
-  return target.provider === "azure";
-}
-
-/** True for a GCP managed-services target, narrowing it to one. */
-export function isGcpTarget<T extends { provider: string }>(
-  target: T,
-): target is Extract<T, { provider: "gcp" }> {
-  return target.provider === "gcp";
 }
 
 /** True for a shared hosting account's target, narrowing it to one. */
@@ -2777,7 +2768,7 @@ export const SnapshotsSchema = z.strictObject({
     .discriminatedUnion("provider", [
       z
         .strictObject({
-          provider: z.enum(["r2", "hetzner", "digitalocean"]),
+          provider: z.enum(["r2", ...BACKUP_STORAGE_PROVIDERS]),
           bucket: StorageSchema.shape.objectStorage.unwrap().shape.bucket,
           /**
            * The bucket's region or location, for example `fsn1` (Hetzner) or `fra1`
@@ -2879,7 +2870,7 @@ export function snapshotScheduleOf(plan: {
 }
 
 /** The providers of the bucket OpsCrew plans for the copies, in the `backups` root. */
-export type BackupsBucketProvider = "r2" | "hetzner" | "digitalocean";
+export type BackupsBucketProvider = "r2" | BackupStorageProviderId;
 
 /** A bucket OpsCrew plans for the copies ({@link backupsBucketOf}), with its defaults. */
 export interface BackupsBucket {
@@ -3340,7 +3331,7 @@ const DeployPlanFieldsSchema = z.strictObject({
      * without `proxied: true`; `"fastly"` is also refused with `dns.provider: "none"`.
      */
     edge: z
-      .enum(["bunny", "gcore", "fastly"], {
+      .enum(SEPARATE_EDGE_PROVIDER_IDS, {
         error: (issue) =>
           issue.input === "cloudflare"
             ? 'must not be "cloudflare": leave dns.edge unset when using Cloudflare as both DNS and edge (dns.provider: "cloudflare" with dns.proxied: true)'
@@ -3377,16 +3368,7 @@ const DeployPlanFieldsSchema = z.strictObject({
       .optional(),
   }),
   cicd: z.strictObject({
-    provider: z
-      .enum([
-        "github-actions",
-        "gitlab-ci",
-        "forgejo-actions",
-        "gitea-actions",
-        "azure-pipelines",
-        "bitbucket-pipelines",
-      ])
-      .default("github-actions"),
+    provider: z.enum(CICD_PROVIDERS).default(DEFAULT_CICD_PROVIDER),
     /**
      * Defaults to the app's environment's own, `workflowPathFor(app.key, environment.name, provider)`.
      * A later design keeps it.
@@ -3398,17 +3380,7 @@ const DeployPlanFieldsSchema = z.strictObject({
      * Azure DevOps has none, so Azure Pipelines pushes to the user's: `acr` (Azure Container
      * Registry, the default), `ghcr` or `docker-hub`.
      */
-    registry: z
-      .enum([
-        "ghcr",
-        "gitlab-registry",
-        "forgejo-registry",
-        "gitea-registry",
-        "acr",
-        "docker-hub",
-        "bitbucket-packages",
-      ])
-      .optional(),
+    registry: z.enum(CICD_REGISTRIES).optional(),
     /** Self-managed git platform host (e.g. `gitlab.company.internal`, `forgejo.example.com`); absent uses the platform default. */
     host: z.string().min(1).optional(),
     /**
@@ -3595,7 +3567,7 @@ const DeployPlanFieldsSchema = z.strictObject({
        */
       edgeNames: z
         .strictObject({
-          edge: z.enum(["bunny", "gcore", "fastly"]),
+          edge: z.enum(SEPARATE_EDGE_PROVIDER_IDS),
           hostnames: z.array(z.string().min(1)),
           at: IsoDateTimeSchema.optional(),
         })
@@ -4023,15 +3995,6 @@ function checkEnvironmentProtection(plan: DeployPlanFields, ctx: z.RefinementCtx
   }
 }
 
-const DEFAULT_CICD_REGISTRY = {
-  "github-actions": "ghcr",
-  "gitlab-ci": "gitlab-registry",
-  "forgejo-actions": "forgejo-registry",
-  "gitea-actions": "gitea-registry",
-  "azure-pipelines": "acr",
-  "bitbucket-pipelines": "bitbucket-packages",
-} as const;
-
 /**
  * One OCI repository path component: lower-case letters and digits, joined by `.`, `_` or `-`
  * (a regular expression's source, without anchors).
@@ -4057,19 +4020,19 @@ const AZURE_PIPELINES_REGISTRY_HOSTS = {
 } as const;
 
 /**
- * CI/CD provider rules: `cicd.registry` matches `cicd.provider` (Azure Pipelines pushes to the
- * user's registry, `checkAzurePipelines`), `cicd.pool` is Azure Pipelines' alone,
- * `cicd.runnerLabels` Bitbucket's, and non-GitHub
- * CI/CD providers target only cloud VPS and own-server deployments until other targets have
- * matching pipelines. `cicd.skipPaths` needs a push path filter: none on GitLab, Azure or
- * Bitbucket pipelines, or in a managed cloud service's deploy workflow (one rule for every managed
- * cloud target, an ec2-compose host included). `cicd.deployTags`, `supplyChain.sign` and previews
- * are refused on Forgejo and Gitea: their jobs work only on GitHub.
+ * CI/CD provider rules, driven by {@link CICD_HOSTS}: `cicd.registry` matches `cicd.provider`
+ * (external-registry hosts push to the user's registry), `cicd.pool` and `cicd.runnerLabels` stay
+ * on the host whose `ownMachine` names them, and non-GitHub CI/CD providers target only cloud VPS
+ * and own-server deployments until other targets have matching pipelines. `cicd.skipPaths` needs a
+ * push path filter (`filtersPaths`), and is refused on managed cloud targets (one rule for every
+ * managed cloud, an ec2-compose host included). GitHub-only features (`refuses`) are refused with
+ * the host's platform name.
  */
 function checkCicd(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
   const { provider, registry } = plan.cicd;
+  const host = CICD_HOSTS[provider];
   const skips = (plan.cicd.skipPaths?.length ?? 0) > 0;
-  if (plan.cicd.runnerLabels !== undefined && provider !== "bitbucket-pipelines") {
+  if (plan.cicd.runnerLabels !== undefined && host.ownMachine !== "runnerLabels") {
     ctx.addIssue({
       code: "custom",
       path: ["cicd", "runnerLabels"],
@@ -4077,78 +4040,61 @@ function checkCicd(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
         'is only for cicd.provider "bitbucket-pipelines": the labels of your own Bitbucket runner; remove cicd.runnerLabels',
     });
   }
-  if (provider === "azure-pipelines") {
-    checkAzurePipelines(plan, ctx);
-  } else if (provider === "bitbucket-pipelines") {
-    checkBitbucketPipelines(plan, ctx);
-  } else {
-    const expectedRegistry = DEFAULT_CICD_REGISTRY[provider];
-    if (registry !== undefined && registry !== expectedRegistry) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["cicd", "registry"],
-        message: `must be "${expectedRegistry}" when cicd.provider is "${provider}"`,
-      });
-    }
-    if (plan.cicd.pool !== undefined) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["cicd", "pool"],
-        message:
-          'is only for cicd.provider "azure-pipelines": the agent pool its pipeline runs on; remove cicd.pool',
-      });
-    }
+  if (plan.cicd.pool !== undefined && host.ownMachine !== "pool") {
+    ctx.addIssue({
+      code: "custom",
+      path: ["cicd", "pool"],
+      message:
+        'is only for cicd.provider "azure-pipelines": the agent pool its pipeline runs on; remove cicd.pool',
+    });
   }
-  if (
-    plan.cicd.provider !== "github-actions" &&
-    !isCloudTarget(plan.target) &&
-    plan.target.provider !== "own"
-  ) {
+  if (host.registryMode === "external") {
+    checkAzurePipelines(plan, ctx);
+  } else if (host.registryMode === "own-or-external") {
+    checkBitbucketPipelines(plan, ctx);
+  } else if (registry !== undefined && registry !== host.registry) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["cicd", "registry"],
+      message: `must be "${host.registry}" when cicd.provider is "${provider}"`,
+    });
+  }
+  if (!onGitHub(plan.cicd) && !isCloudTarget(plan.target) && plan.target.provider !== "own") {
     ctx.addIssue({
       code: "custom",
       path: ["cicd", "provider"],
       message: `is supported only for cloud server and own-server targets (not "${plan.target.provider}")`,
     });
   }
-  if (
-    provider === "gitlab-ci" ||
-    provider === "azure-pipelines" ||
-    provider === "bitbucket-pipelines"
-  ) {
+  if (host.sshOnly) {
     checkSshPipeline(plan, ctx);
-    if (skips) {
-      const name = {
-        "gitlab-ci": "GitLab CI",
-        "azure-pipelines": "Azure Pipelines",
-        "bitbucket-pipelines": "Bitbucket Pipelines",
-      }[provider];
-      ctx.addIssue({
-        code: "custom",
-        path: ["cicd", "skipPaths"],
-        message: `can't be used with cicd.provider "${provider}": OpsCrew's ${name} pipeline doesn't filter pushes by path, so it can't skip these paths there. cicd.skipPaths works only on GitHub Actions and Forgejo or Gitea Actions; remove it`,
-      });
-    }
   }
-  if (provider === "forgejo-actions" || provider === "gitea-actions") {
-    const name = { "forgejo-actions": "Forgejo", "gitea-actions": "Gitea" }[provider];
+  if (skips && !host.filtersPaths) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["cicd", "skipPaths"],
+      message: `can't be used with cicd.provider "${provider}": OpsCrew's ${host.pipeline} pipeline doesn't filter pushes by path, so it can't skip these paths there. cicd.skipPaths works only on GitHub Actions and Forgejo or Gitea Actions; remove it`,
+    });
+  }
+  if (host.refuses.length > 0) {
     const issue = (path: string[], message: string) =>
       ctx.addIssue({ code: "custom", path, message });
-    if (plan.cicd.deployTags.enabled) {
+    if (host.refuses.includes("deployTags") && plan.cicd.deployTags.enabled) {
       issue(
         ["cicd", "deployTags", "enabled"],
-        `must be false with cicd.provider "${provider}": the job that tags deploys works only on GitHub, not on ${name}; set cicd.deployTags.enabled to false`,
+        `must be false with cicd.provider "${provider}": the job that tags deploys works only on GitHub, not on ${host.platform}; set cicd.deployTags.enabled to false`,
       );
     }
-    if (plan.supplyChain.sign) {
+    if (host.refuses.includes("sign") && plan.supplyChain.sign) {
       issue(
         ["supplyChain", "sign"],
-        `must be false with cicd.provider "${provider}": images are signed with the identity GitHub gives a workflow, which ${name} has no equivalent of here; set supplyChain.sign to false`,
+        `must be false with cicd.provider "${provider}": images are signed with the identity GitHub gives a workflow, which ${host.platform} has no equivalent of here; set supplyChain.sign to false`,
       );
     }
-    if (plan.environment?.previews !== undefined) {
+    if (host.refuses.includes("previews") && plan.environment?.previews !== undefined) {
       issue(
         ["environment", "previews"],
-        `can't be used with cicd.provider "${provider}" yet: the preview workflow works only on GitHub and GitLab, not on ${name}; remove environment.previews`,
+        `can't be used with cicd.provider "${provider}" yet: the preview workflow works only on GitHub and GitLab, not on ${host.platform}; remove environment.previews`,
       );
     }
   }
@@ -4163,29 +4109,23 @@ function checkCicd(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
 }
 
 /**
- * The edges that let a request through to the server only with OpsCrew's origin header: their
- * definitions' `originAuth: "shared-header"` in `@opscrew/edge-providers`, which imports this
- * package, so it can't be read here; a test in `@opscrew/agents` keeps the two the same.
- */
-const SHARED_HEADER_EDGES: readonly EdgeProviderId[] = ["bunny", "gcore"];
-
-/**
- * GitLab CI's, Azure Pipelines' and Bitbucket's rules: their pipelines deploy over SSH to the app's server alone
- * (`pipeline-shell.ts`), so a tunnel (unless GitLab's runner deploys on the server), extra servers,
- * servers a pool creates (100) and an edge's origin header, which they don't deploy, are refused.
+ * Rules for SSH-only pipelines (`host.sshOnly`): their pipelines deploy over SSH to the app's
+ * server alone (`pipeline-shell.ts`), so a tunnel (unless OpsCrew installs a runner on the server
+ * and the plan uses it), extra servers, servers a pool creates (100) and an edge's origin header,
+ * which they don't deploy, are refused.
  */
 function checkSshPipeline(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
   const { provider } = plan.cicd;
+  const host = CICD_HOSTS[provider];
   const onServer = plan.environment?.runner === "server";
   if (plan.target.provider === "own" && plan.target.access === "tunnel" && !onServer) {
     const reach = "its pipeline reaches the server over SSH, which the tunnel doesn't open to it";
     ctx.addIssue({
       code: "custom",
       path: ["target", "access"],
-      message:
-        provider === "gitlab-ci"
-          ? `can't be "tunnel" with cicd.provider "${provider}" unless the deploy runs on the server: ${reach}; set environment.runner to "server", or target.access to "public"`
-          : `can't be "tunnel" with cicd.provider "${provider}" yet: ${reach}; set target.access to "public"`,
+      message: host.serverRunner
+        ? `can't be "tunnel" with cicd.provider "${provider}" unless the deploy runs on the server: ${reach}; set environment.runner to "server", or target.access to "public"`
+        : `can't be "tunnel" with cicd.provider "${provider}" yet: ${reach}; set target.access to "public"`,
     });
   }
   if (plan.servers !== undefined && plan.servers.length > 0) {
@@ -4203,11 +4143,7 @@ function checkSshPipeline(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
     });
   }
   const edge = activeEdgeProvider(plan);
-  if (
-    edge !== undefined &&
-    SHARED_HEADER_EDGES.includes(edge) &&
-    plan.security.httpAllowedFrom === "edge"
-  ) {
+  if (edge !== undefined && EDGES[edge].sharedHeader && plan.security.httpAllowedFrom === "edge") {
     ctx.addIssue({
       code: "custom",
       path: ["security", "httpAllowedFrom"],
@@ -4224,12 +4160,6 @@ function checkSshPipeline(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
 function checkBitbucketPipelines(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
   const issue = (path: string[], message: string) =>
     ctx.addIssue({ code: "custom", path, message });
-  if (plan.cicd.pool !== undefined) {
-    issue(
-      ["cicd", "pool"],
-      'is only for cicd.provider "azure-pipelines": the agent pool its pipeline runs on; remove cicd.pool',
-    );
-  }
   const { registry } = plan.cicd;
   if (registry === undefined) {
     issue(
@@ -4302,7 +4232,7 @@ function checkBitbucketPipelines(plan: DeployPlanFields, ctx: z.RefinementCtx): 
 function checkAzurePipelines(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
   const issue = (path: string[], message: string) =>
     ctx.addIssue({ code: "custom", path, message });
-  const registry = plan.cicd.registry ?? DEFAULT_CICD_REGISTRY["azure-pipelines"];
+  const registry = plan.cicd.registry ?? CICD_HOSTS[plan.cicd.provider].registry;
   const { registryHost } = plan.cicd;
   if (!Object.hasOwn(AZURE_PIPELINES_REGISTRY_HOSTS, registry)) {
     const allowed = Object.keys(AZURE_PIPELINES_REGISTRY_HOSTS).map((id) => `"${id}"`);
@@ -4950,7 +4880,7 @@ export const DeployPlanSchema = DeployPlanObjectSchema.transform((plan) => {
     cicd: {
       provider,
       workflowPath: workflowPath ?? workflowPathFor(key, environment, provider),
-      registry: registry ?? DEFAULT_CICD_REGISTRY[provider],
+      registry: registry ?? CICD_HOSTS[provider].registry,
       ...cicd,
     },
     ...(plan.retarget === undefined
@@ -5042,9 +4972,6 @@ export type BeszelSettings = NonNullable<Observability["beszel"]>;
 export type GrafanaCloudSettings = NonNullable<Observability["grafanaCloud"]>;
 /** Self-hosted monitoring's settings with their defaults filled in. */
 export type MonitoringSettings = z.output<typeof MonitoringSchema>;
-
-/** Edge proxy provider ids supported by `opscrew/plan.yaml`. */
-export type EdgeProviderId = "cloudflare" | "bunny" | "gcore" | "fastly";
 
 /**
  * The edge proxy provider serving the app for `plan`, or `undefined` when traffic is not proxied

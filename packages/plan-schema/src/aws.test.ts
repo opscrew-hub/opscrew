@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { AwsTargetSchema, isAwsGravitonInstanceType } from "./aws";
 import { DeployProviderSchema, isManagedCloudProvider } from "./enums";
-import { isAwsTarget, isManagedCloudTarget, targetArch } from "./plan";
+import { isManagedCloudTarget, targetArch } from "./plan";
 
 function baseAwsTarget(overrides: Record<string, unknown> = {}) {
   return {
@@ -58,7 +58,6 @@ describe("034 AWS target schema (T3403)", () => {
     });
     expect(parsed.observability.logsRetentionDays).toBe(30);
     expect(parsed.observability.alarms).toBe(true);
-    expect(isAwsTarget(parsed)).toBe(true);
     expect(isManagedCloudTarget(parsed)).toBe(true);
     expect(isManagedCloudProvider("aws")).toBe(true);
     expect(DeployProviderSchema.options).toContain("aws");
