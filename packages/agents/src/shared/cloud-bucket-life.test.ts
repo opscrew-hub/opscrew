@@ -985,7 +985,9 @@ describe("104 a destroy on Google Cloud at the end of a move that takes the buck
     expect(recordsLeft.join("\n")).toContain(
       keepsBucket ? "The app goes on using it, with its key" : "The app no longer uses it",
     );
+    // The key itself is made by a call of OpsCrew's and is no resource, so no plan could delete it.
     expect(keys.keys.map(({ id }) => id)).toEqual(["GOOG1A"]);
+    expect(keys.done).toEqual([]);
   });
 });
 
