@@ -160,6 +160,7 @@ time limit. Run a longer migration in steps.
 |---|---|
 | A server, also a preview's and this computer | 60 minutes. A Mac without the `timeout` command (part of GNU coreutils) has no limit of its own: OpsCrew ends the deploy after 90 minutes, the command may still run, and the next deploy stops it first |
 | A move to a server (`opscrew retarget`), on the copied data | 60 minutes, more for a database over about 5 GB, up to 6 hours |
+| A move to your Portainer, on the copied data | 20 minutes, whatever the size of the database |
 | A hosting account with a panel | 60 minutes. The run on GitHub waits 10 minutes for the release, and the account goes on after that |
 | Your Portainer | 20 minutes (see [How new versions reach Portainer](portainer-target.md#how-new-versions-reach-portainer)) |
 | AWS, Azure or Google Cloud | 30 minutes |
@@ -176,6 +177,8 @@ the command at its own limit.
 
 OpsCrew's own commands that wait for a deploy, such as `opscrew promote`, wait 30 minutes, or 90 with
 a release command. When they stop waiting, the run goes on: follow it at the address they print.
+Google Antigravity and Codex end a tool call after 30 minutes, so `opscrew_promote` can end there
+before the deploy does: the run goes on too, and you follow it on GitHub, under **Actions**.
 
 ## The snapshot before the release fails
 
