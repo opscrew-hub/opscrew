@@ -672,8 +672,6 @@ export {
 } from "./game-migrate-end";
 export {
   GAME_MIGRATE_COMPOSE_CHECK_HELPER,
-  GAME_MIGRATE_COMPOSE_CHECK_HELPER,
-  gameMigrateSavedComposePath,
   gameMigrateSavedComposePath,
 } from "./game-migrate-hold";
 export {

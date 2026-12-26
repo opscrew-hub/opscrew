@@ -526,6 +526,9 @@ describe("unmigrated Docker -> native LinuxGSM switch guard (issue #632 item 1)"
 
     // 5. Re-review finding 1: all three always-native rows WITH and WITHOUT `deployment.gameRuntime`,
     //    plus stale HEAD after `--finish` (both directions)!
+    //    Clear disk deploy files first so the table proves HEAD / deployment.gameRuntime alone.
+    await rm(join(deps.paths.root, plan.cicd.workflowPath), { force: true });
+    await rm(join(deps.paths.root, "opscrew", "runtime", "compose.yaml"), { force: true });
     const nativeV1 = DeployPlanSchema.parse({
       ...plan,
       deployment: {
@@ -538,21 +541,21 @@ describe("unmigrated Docker -> native LinuxGSM switch guard (issue #632 item 1)"
     const nativeWorkflowText = `name: Deploy\njobs:\n  deploy:\n    steps:\n      - run: systemctl is-active opscrew-gamesrv-${plan.app.name}.service\n`;
     const nativeComposeText =
       "# LinuxGSM runs under systemd. Only separate supporting services belong in this file.\nservices: {}\n";
-    const makeHeadRunner = (headPlanYaml: string, headWorkflow: string, headCompose: string) => ({
+    const makeHeadRunner = (planYaml: string, workflow?: string, compose?: string) => ({
       run: async (_cmd: string, args: readonly string[]) => {
         if (args[0] !== "show") return { exitCode: 128, stdout: "", stderr: "not found" };
-        if (args[1]?.endsWith("plan.yaml"))
-          return { exitCode: 0, stdout: headPlanYaml, stderr: "" };
-        if (args[1]?.endsWith(plan.cicd.workflowPath)) {
-          return { exitCode: 0, stdout: headWorkflow, stderr: "" };
+        if (args[1]?.endsWith("plan.yaml")) return { exitCode: 0, stdout: planYaml, stderr: "" };
+        if (workflow !== undefined && args[1]?.endsWith(plan.cicd.workflowPath)) {
+          return { exitCode: 0, stdout: workflow, stderr: "" };
         }
-        if (args[1]?.endsWith("compose.yaml")) {
-          return { exitCode: 0, stdout: headCompose, stderr: "" };
+        if (compose !== undefined && args[1]?.endsWith("compose.yaml")) {
+          return { exitCode: 0, stdout: compose, stderr: "" };
         }
         return { exitCode: 128, stdout: "", stderr: "not found" };
       },
     });
     const nativeHeadRunner = makeHeadRunner(nativeV1Yaml, nativeWorkflowText, nativeComposeText);
+    const planOnlyRunner = makeHeadRunner(nativeV1Yaml);
 
     // Table rows for an always-native game (WITHOUT deployment.gameRuntime — 0.2.17 legacy — AND WITH it):
     for (const withGameRuntime of [false, true]) {
@@ -563,7 +566,7 @@ describe("unmigrated Docker -> native LinuxGSM switch guard (issue #632 item 1)"
         app: { ...nativeV1.app, memoryMb: nativeV1.app.memoryMb + 512 },
         deployment: { ...nativeV1.deployment, ...runtimeField },
       });
-      expect(await detectDeployedGameRuntime(deps.paths.root, row1Edited, nativeHeadRunner)).toBe(
+      expect(await detectDeployedGameRuntime(deps.paths.root, row1Edited, planOnlyRunner)).toBe(
         "linuxgsm",
       );
 
@@ -582,12 +585,12 @@ describe("unmigrated Docker -> native LinuxGSM switch guard (issue #632 item 1)"
         await detectDeployedGameRuntime(
           deps.paths.root,
           row2ReprovisionedThenEdited,
-          nativeHeadRunner,
+          planOnlyRunner,
         ),
       ).toBe("linuxgsm");
 
-      // Row 3: provisioned on branch, back on main before PR merged (different provisionedPlanSha256),
-      // then edited -> allowed!
+      // Row 3: provisioned on branch, back on main before PR merged (no workflow/compose on HEAD yet,
+      // different provisionedPlanSha256), then edited -> allowed!
       const row3UnmergedPrThenEdited = DeployPlanSchema.parse({
         ...nativeV1,
         app: { ...nativeV1.app, memoryMb: nativeV1.app.memoryMb + 2048 },
@@ -599,11 +602,7 @@ describe("unmigrated Docker -> native LinuxGSM switch guard (issue #632 item 1)"
         },
       });
       expect(
-        await detectDeployedGameRuntime(
-          deps.paths.root,
-          row3UnmergedPrThenEdited,
-          nativeHeadRunner,
-        ),
+        await detectDeployedGameRuntime(deps.paths.root, row3UnmergedPrThenEdited, planOnlyRunner),
       ).toBe("linuxgsm");
     }
 
@@ -763,6 +762,36 @@ describe("unmigrated Docker -> native LinuxGSM switch guard (issue #632 item 1)"
       }),
     ).rejects.toThrow("reached-destroy-engine");
     expect(engineReached).toBe(true);
+
+    // 7. `destroy` STILL refuses a recorded migration, with a hint explaining what to do when
+    //    the server no longer exists or cannot be reached (re-review finding 4).
+    const withRecorded = DeployPlanSchema.parse({
+      ...plan,
+      gameServer: {
+        ...plan.gameServer,
+        migration: {
+          id: "gm-20261226-abcd1234",
+          startedAt: "2026-12-26T00:00:00.000Z",
+          step: "cut-over",
+          from: { runtime: "docker", workers: [] },
+        },
+      },
+    });
+    await writeArtifact("plan", deps.paths.files.plan, withRecorded);
+    let destroyMigrationErr: unknown;
+    try {
+      await runDestroy(deps, {
+        services: { engine: failIfCalled("destroy engine with migration") },
+      });
+    } catch (err) {
+      destroyMigrationErr = err;
+    }
+    expect(destroyMigrationErr).toMatchObject({
+      code: "PHASE_PRECONDITION",
+      hint: expect.stringMatching(
+        /server no longer exists.*remove `gameServer\.migration` from opscrew\/plan\.yaml/i,
+      ),
+    });
 
     expect(deps.audit.entries).toEqual([]);
   });

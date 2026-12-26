@@ -1145,7 +1145,7 @@ describe("runDesign with opscrew/declared.yaml (066 T6604)", () => {
       ).toEqual([]);
     });
 
-    it("does NOT drop an agent worker on an already-native plan or when disabled, keeping unchanged native plan bytes (issue #632 review finding 8)", async () => {
+    it("leaves a disabled agent worker untouched and refuses non-catalog enabled workers on an already-native plan (issue #632 re-review finding 2)", async () => {
       const { deps, deployedDocker } = await setupCatalogDockerGame();
       const baseAgent = deployedDocker.gameServer?.agent;
       if (baseAgent === undefined) throw new Error("expected agent on deployedDocker");

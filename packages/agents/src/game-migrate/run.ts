@@ -2224,7 +2224,7 @@ export async function runGameMigration(
       await writePlan(
         deps,
         deps.paths.files.plan,
-        withMigrationRecord(destination, { ...recorded, step: "cut-over", archive }),
+        withMigrationRecord(destination, { ...recorded, step: "cut-over", archive }, toRuntime),
       );
     }
     let proposal: DeployFilesProposal | undefined;
