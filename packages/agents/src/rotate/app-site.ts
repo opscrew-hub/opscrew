@@ -40,13 +40,10 @@ import type { PhaseDeps } from "../context";
 import { followsBranch, workflowBranch } from "../environments/branches";
 import { commandFlags } from "../environments/choice";
 import { type RunningReads, runningInputs } from "../promote/running";
-import {
-  type GitPlatformSetup,
-  platformEnvironmentName,
-  warnIfUnmaskedSecret,
-} from "../provision/git-platform";
+import { type GitPlatformSetup, warnIfUnmaskedSecret } from "../provision/git-platform";
 import { moveInProgress, requireNoCloudflareMove } from "../provision/guard";
 import { requireNewestValues } from "../provision/known-values";
+import { platformEnvironmentName } from "../provision/platform-environment";
 import {
   deploySecretPlace,
   forgetSecretAt,
