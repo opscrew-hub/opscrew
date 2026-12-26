@@ -353,7 +353,7 @@ export interface ManagedCloudProjectOptions extends TestPhaseDepsOptions {
   /** What `opscrew analyze` found, over the test's app. */
   facts?: Partial<Architecture["facts"]>;
   /** False: designed, never provisioned. */
-  deployed?: false;
+  deployed?: boolean;
 }
 
 /** The project {@link managedCloudProject} makes. */

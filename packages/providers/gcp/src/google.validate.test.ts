@@ -166,6 +166,9 @@ function applied(plan: PlanJson): Held[] {
       if (type === "google_compute_address" && change.after_unknown.address === true) {
         made.address = "203.0.113.5";
       }
+      if (type === "google_compute_address" && change.after_unknown.users === true) {
+        made.users = ["projects/acme-dev-1234/zones/us-central1-a/instances/opscrew-shop-prod"];
+      }
       return {
         type,
         name,
