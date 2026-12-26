@@ -11,12 +11,14 @@ import type {
   PhaseName,
 } from "@opscrew/contracts";
 import {
+  errorText,
   exists,
   isActionsRun,
   isForbidden,
   OpsCrewError,
   readTextIfExists,
   shortAgeRecipient,
+  tokenRefused,
   toPosixRelative,
   writeFileAtomic,
 } from "@opscrew/core";
@@ -43,7 +45,14 @@ import { RECOVERY_KEY_SECRET } from "../apps/secret-names";
 import type { PhaseDeps } from "../context";
 import { workflowBranch } from "../environments/branches";
 import { type RefreshRecoveryOptions, refreshRecoveryCopy } from "../secrets/copy";
-import { keyHandoverNote } from "../secrets/store";
+import { copyPath } from "../secrets/files";
+import {
+  keyHandoverNote,
+  knownRecipients,
+  readRecord,
+  readRepositoryCopy,
+  SOPS_CONFIG_PATH,
+} from "../secrets/store";
 import { consumeApprovedArtifacts, writePlanIfChanged } from "../shared";
 import { gitPlatformConnectorFor, requirePlanRemote } from "../shared/git-platform";
 import { trackedFiles } from "../shared/github";
@@ -52,20 +61,24 @@ import { platformEnvironmentName } from "./platform-environment";
 import {
   DEPLOY_SETUP_BRANCH,
   deploySetupPullRequestBody,
+  hasUnpublishedFiles,
   type PublishResult,
+  type PullRequestGitHub,
   type RecoveryCopy,
 } from "./publish";
+import { consentToSharedSecrets } from "./secrets-consent";
 import { requireOwnSecretPlaces } from "./shared-secrets";
 import type { ProvisionPhase } from "./steps";
 
 export { RECOVERY_KEY_SECRET };
 
-/** Non-GitHub CI/CD providers that write Actions-run secrets and app values directly via API (#126 C2). */
-const DIRECT_SECRET_PLATFORMS = new Set(["gitlab-ci", "forgejo-actions", "gitea-actions"]);
-
-/** True when `provider` uses direct API secret delivery in #126 C2 (GitLab, Forgejo, Gitea — not Azure DevOps). */
+/**
+ * True when OpsCrew stores secrets on `provider`'s platform through its API, in a run too, and so
+ * works on the repository through {@link setupGitPlatform}: every platform but GitHub, whose runs
+ * hand their secrets over sealed.
+ */
 export function usesDirectPlatformSecrets(provider: string): boolean {
-  return DIRECT_SECRET_PLATFORMS.has(provider);
+  return gitPlatformByCicdProvider(provider).sealsRunSecrets !== true;
 }
 
 /**
@@ -199,6 +212,29 @@ export async function setupGitPlatform(
 }
 
 /**
+ * The repository of `setup` behind the calls a deploy branch and its pull request make on GitHub
+ * (`chooseDeployBranch`, `commitAndPropose`), with the platform's own words in their messages.
+ */
+export function platformRepository(
+  setup: Pick<GitPlatformSetup, "platform" | "remote" | "client" | "defaultBranch">,
+): PullRequestGitHub {
+  const { platform, remote, client, defaultBranch } = setup;
+  return {
+    owner: remote.owner,
+    repo: remote.repo,
+    defaultBranch,
+    words: { name: platform.displayName, noun: platform.texts.changeRequestNoun },
+    api: {
+      findOpenPullRequest: (_owner, _repo, head) => client.findOpenChangeRequest(remote, head),
+      createPullRequest: ({ title, body, head, base }) =>
+        client.createChangeRequest(remote, { title, body, head, base }),
+      updatePullRequest: ({ number, title, body }) =>
+        client.updateChangeRequest(remote, number, { title, body }),
+    },
+  };
+}
+
+/**
  * The registry login stored beside the deploy secrets, read before any change with its token
  * registered with the redactor: Azure Pipelines pushes to the user's registry, so it needs
  * `OPSCREW_REGISTRY_USER` and `OPSCREW_REGISTRY_TOKEN` (plan D4, D19); Forgejo and Gitea take an
@@ -248,6 +284,25 @@ export function registryLoginSecrets(
 }
 
 /**
+ * Lets the pipeline use the user's agent pool. A refusal only warns, with what to do on the
+ * platform: the pool is the user's, who may have allowed the pipeline already, and until then its
+ * runs wait rather than fail.
+ */
+async function allowPool(
+  deps: Pick<PhaseDeps, "reporter">,
+  setup: Pick<GitPlatformSetup, "remote" | "client">,
+  workflowFile: string,
+  pool: string,
+): Promise<void> {
+  try {
+    await setup.client.authorisePool?.(setup.remote, { workflowFile, pool });
+  } catch (error) {
+    if (!(error instanceof OpsCrewError)) throw error;
+    deps.reporter.warn(error.hint === undefined ? error.message : `${error.message} ${error.hint}`);
+  }
+}
+
+/**
  * Gates secret upload behind a `github-secrets` approval listing only secret names (Constitution I),
  * then turns off pipeline variables, ensures the deployment environment (when supported) and the
  * pipeline (where pushing its file isn't enough), and stores each deploy secret on the git
@@ -289,6 +344,7 @@ export async function setPlatformDeploySecrets(
     placeOf: (other) => (envScope === undefined ? undefined : platformEnvironmentName(other)),
     state: "The server is running.",
   });
+  const wording = gitPlatformWording(setup.platform);
   // Where pushing the file runs nothing (Azure DevOps): the pipeline and what only it may use.
   const pipeline =
     setup.client.ensurePipeline === undefined
@@ -298,6 +354,9 @@ export async function setPlatformDeploySecrets(
           environment: envScope ?? gitlabEnvironmentName(plan),
           branch: plan.cicd.branch,
         };
+  // The user's own agent pool (`cicd.pool`), which lets no pipeline in by itself.
+  const pool =
+    pipeline === undefined || setup.client.authorisePool === undefined ? undefined : plan.cicd.pool;
   // Before each environment and app had its own (#126), an earlier OpsCrew stored prefixed
   // secrets in GitLab's shared `production` environment: those copies go once the approval below
   // lists them. Strictly limited to GitLab CI so no other platform's `production` environment is touched.
@@ -316,7 +375,6 @@ export async function setPlatformDeploySecrets(
     }
   }
   const variableNames = input.variableNames ?? [];
-  const wording = gitPlatformWording(setup.platform);
   const pipelineAccess = wording.pipelineAccess;
   const secretsNotice = wording.secretsNotice?.({
     environment: envScope ?? platformEnvironmentName(plan),
@@ -344,7 +402,13 @@ export async function setPlatformDeploySecrets(
       ...(secretsNotice === undefined ? [] : [secretsNotice]),
       ...(pipeline === undefined || pipelineAccess === undefined
         ? []
-        : [pipelineAccess({ remote: setup.remote, ...pipeline })]),
+        : [
+            pipelineAccess({
+              remote: setup.remote,
+              ...pipeline,
+              ...(pool !== undefined ? { pool } : {}),
+            }),
+          ]),
       ...(setup.client.restrictPipelineVariables === undefined
         ? []
         : [
@@ -373,6 +437,7 @@ export async function setPlatformDeploySecrets(
   // and lets only the pipeline, from the branch, use it and the secrets.
   if (pipeline !== undefined) {
     await setup.client.ensurePipeline?.(setup.remote, pipeline);
+    if (pool !== undefined) await allowPool(deps, setup, pipeline.workflowFile, pool);
   } else if (envScope !== undefined) {
     await setup.client.ensureEnvironment(setup.remote, envScope);
   }
@@ -512,18 +577,64 @@ export async function publishPlatformChangeRequest(
  * GitHub's Actions public key in `report.json`:
  * - GitLab: masked, hidden, raw project CI/CD variable (after turning off pipeline variables),
  *   protected only when the repository's default branch is protected;
- * - Forgejo / Gitea: repository Actions secret via `PUT .../actions/secrets/OPSCREW_RECOVERY_KEY`.
+ * - Forgejo / Gitea: repository Actions secret via `PUT .../actions/secrets/OPSCREW_RECOVERY_KEY`;
+ * - Azure DevOps: a secret variable of the repository's variable group, which only this run's
+ *   pipeline may use (`limitRepositorySecrets`);
+ * - Bitbucket: a secured variable of the deployment environment `opscrew-cloud`, never of the
+ *   repository, after the user typed the repository's name ({@link consentToSharedSecrets}).
  *
  * Gated behind a `github-secrets` approval listing only the secret name (Constitution I). Never
- * logs, audits, or prints the key value (Constitution IV).
+ * logs, audits, or prints the key value (Constitution IV). Never replaces a stored key
+ * ({@link requireNoStoredKey}).
  */
 export async function storePlatformRecoveryKey(
-  deps: Pick<PhaseDeps, "approvals" | "audit" | "redactor" | "reporter">,
-  setup: Pick<GitPlatformSetup, "platform" | "remote" | "client"> & { defaultBranch?: string },
+  deps: KeyStoreDeps,
+  setup: KeyStoreSetup,
   identity: string,
   phase?: PhaseName,
 ): Promise<void> {
-  deps.redactor.addLiteral(identity, "age-identity");
+  const store = await approvePlatformRecoveryKey(deps, setup, phase, "Nothing was stored.");
+  await store(identity);
+}
+
+type KeyStoreDeps = Pick<PhaseDeps, "approvals" | "audit" | "env" | "redactor" | "reporter">;
+type KeyStoreSetup = Pick<GitPlatformSetup, "platform" | "remote" | "client"> & {
+  defaultBranch?: string;
+};
+
+/** Stores the recovery copy's first age key (its private half) where its approval said. */
+export type StoreFirstKey = (identity: string) => Promise<void>;
+
+/**
+ * The approval of {@link storePlatformRecoveryKey}, asked now; the function it returns stores the
+ * key, after looking again that none got stored meanwhile. `nothing` says what was left alone.
+ */
+async function approvePlatformRecoveryKey(
+  deps: KeyStoreDeps,
+  setup: KeyStoreSetup,
+  phase: PhaseName | undefined,
+  nothing: string,
+): Promise<StoreFirstKey> {
+  await requireNoStoredKey(deps, setup, nothing);
+  const checked = (store: StoreFirstKey): StoreFirstKey => {
+    return async (identity) => {
+      deps.redactor.addLiteral(identity, "age-identity");
+      await requireNoStoredKey(deps, setup, "OpsCrew made no recovery copy.");
+      await store(identity);
+    };
+  };
+  const wording = gitPlatformWording(setup.platform);
+  if (wording.sharedSecrets !== undefined) {
+    const environment = await consentToSharedSecrets(deps, setup, {
+      names: [RECOVERY_KEY_SECRET],
+      purpose:
+        "It is the age key that opens this repository's encrypted recovery copy, which holds the app's passwords, its deploy key and the state passphrase, in older commits too.",
+    });
+    return checked(async (identity) => {
+      await setup.client.setSecret(setup.remote, RECOVERY_KEY_SECRET, identity, { environment });
+      await recordStoredKey(deps, setup, `${RECOVERY_KEY_SECRET} (${environment})`, phase);
+    });
+  }
   const defaultBranch =
     setup.defaultBranch ?? (await setup.client.getRepo(setup.remote)).defaultBranch;
   const capability = await setup.client.environmentCapability(setup.remote, {
@@ -534,6 +645,8 @@ export async function storePlatformRecoveryKey(
   const protectionText = protect
     ? "protected"
     : `unprotected (default branch ${defaultBranch} is not protected)`;
+  const limit = { branch: defaultBranch, env: deps.env };
+  const access = wording.recoveryKeyAccess?.({ remote: setup.remote, ...limit });
   const approval = await deps.approvals.request({
     kind: "github-secrets",
     title: `Store ${RECOVERY_KEY_SECRET} in ${setup.platform.displayName} ${setup.platform.texts.pipelineNoun} for ${setup.remote.fullPath}`,
@@ -541,11 +654,16 @@ export async function storePlatformRecoveryKey(
       `Secret (name only; value is never shown):`,
       `  ${RECOVERY_KEY_SECRET}`,
       "Holds the age private key that opens this repository's encrypted recovery copy on ephemeral CI runners.",
+      ...(access === undefined ? [] : [access]),
       ...(setup.client.restrictPipelineVariables === undefined
         ? []
-        : [
-            `Turns off pipeline variables in the project holding ${setup.remote.fullPath} before storing ${RECOVERY_KEY_SECRET} as a masked, hidden, ${protectionText}, raw CI/CD variable.`,
-          ]),
+        : access !== undefined
+          ? [
+              `First turns off pipeline variables in the project holding ${setup.remote.fullPath}: no one can set a variable when starting a pipeline. This applies to every pipeline in that project, your own included.`,
+            ]
+          : [
+              `Turns off pipeline variables in the project holding ${setup.remote.fullPath} before storing ${RECOVERY_KEY_SECRET} as a masked, hidden, ${protectionText}, raw CI/CD variable.`,
+            ]),
     ].join("\n"),
   });
   if (!approval.approved) {
@@ -555,21 +673,34 @@ export async function storePlatformRecoveryKey(
       { hint: "Run the command again when you are ready." },
     );
   }
-  if (setup.client.restrictPipelineVariables !== undefined) {
-    await setup.client.restrictPipelineVariables(setup.remote);
-  }
-  const setResult = await setup.client.setSecret(
-    setup.remote,
-    RECOVERY_KEY_SECRET,
-    identity,
-    branchProtected !== undefined ? { protected: protect } : undefined,
-  );
-  warnIfUnmaskedSecret(deps.reporter, setup.platform.displayName, RECOVERY_KEY_SECRET, setResult);
-  if (branchProtected === false) {
-    deps.reporter.info(
-      `Default branch ${defaultBranch} is not protected on ${setup.platform.displayName}, so ${RECOVERY_KEY_SECRET} was stored unprotected.`,
+  return checked(async (identity) => {
+    if (setup.client.restrictPipelineVariables !== undefined) {
+      await setup.client.restrictPipelineVariables(setup.remote);
+    }
+    await setup.client.limitRepositorySecrets?.(setup.remote, limit);
+    const setResult = await setup.client.setSecret(
+      setup.remote,
+      RECOVERY_KEY_SECRET,
+      identity,
+      branchProtected !== undefined ? { protected: protect } : undefined,
     );
-  }
+    warnIfUnmaskedSecret(deps.reporter, setup.platform.displayName, RECOVERY_KEY_SECRET, setResult);
+    if (branchProtected === false) {
+      deps.reporter.info(
+        `Default branch ${defaultBranch} is not protected on ${setup.platform.displayName}, so ${RECOVERY_KEY_SECRET} was stored unprotected.`,
+      );
+    }
+    await recordStoredKey(deps, setup, RECOVERY_KEY_SECRET, phase);
+  });
+}
+
+/** Audits and reports the stored recovery key; `detail` names it and its environment. */
+async function recordStoredKey(
+  deps: Pick<PhaseDeps, "audit" | "reporter">,
+  setup: Pick<GitPlatformSetup, "platform" | "remote">,
+  detail: string,
+  phase: PhaseName | undefined,
+): Promise<void> {
   await deps.audit.append({
     kind: "secret-set",
     actor: "opscrew",
@@ -577,35 +708,280 @@ export async function storePlatformRecoveryKey(
     ...(phase !== undefined ? { phase } : {}),
     target: setup.remote.fullPath,
     decision: "approved",
-    detail: RECOVERY_KEY_SECRET,
+    detail,
   });
   deps.reporter.success(`Stored ${RECOVERY_KEY_SECRET} in ${setup.platform.displayName}.`);
 }
 
+/** Where `setup`'s platform keeps the recovery key, in words. */
+export function storedKeyPlace(setup: Pick<GitPlatformSetup, "platform" | "remote">): string {
+  const wording = gitPlatformWording(setup.platform);
+  return wording.recoveryKeyPlace?.(setup.remote) ?? "the repository's CI/CD secrets";
+}
+
+/** Whether the platform has {@link RECOVERY_KEY_SECRET}, where OpsCrew stores it. */
+export function recoveryKeyStored(
+  setup: Pick<GitPlatformSetup, "platform" | "remote" | "client">,
+): Promise<boolean> {
+  const environment = gitPlatformWording(setup.platform).sharedSecrets?.environment;
+  return setup.client.secretExists(setup.remote, RECOVERY_KEY_SECRET, {
+    sure: true,
+    ...(environment === undefined ? {} : { environment }),
+  });
+}
+
+/**
+ * Stops when the platform already has a recovery key, or can't say: a run never replaces it, since
+ * a copy sealed to it (merged, in an open request, or another app's or environment's) would no
+ * longer open. `nothing` says what was left alone.
+ */
+async function requireNoStoredKey(
+  deps: Pick<PhaseDeps, "redactor">,
+  setup: Pick<GitPlatformSetup, "platform" | "remote" | "client">,
+  nothing: string,
+): Promise<void> {
+  const { displayName, texts } = setup.platform;
+  const place = storedKeyPlace(setup);
+  let stored: boolean;
+  try {
+    stored = await recoveryKeyStored(setup);
+  } catch (error) {
+    const message = `OpsCrew couldn't check whether ${displayName} already has ${RECOVERY_KEY_SECRET} (${place}), and never replaces a stored key. ${nothing} ${deps.redactor.redact(errorText(error))}`;
+    const options = {
+      hint:
+        (error instanceof OpsCrewError ? error.hint : undefined) ??
+        `Run the command again once ${displayName} answers and your token may read its secrets.`,
+    };
+    // Still marked as refused, for a plan ({@link requireRoomForFirstKey}).
+    if (isForbidden(error)) throw tokenRefused(403, message, options);
+    throw new OpsCrewError(
+      error instanceof OpsCrewError ? error.code : "PROVIDER_ERROR",
+      message,
+      options,
+    );
+  }
+  if (!stored) return;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `${displayName} already has the key of a recovery copy: ${RECOVERY_KEY_SECRET} (${place}). This checkout has no key for this app's copy in ${SOPS_CONFIG_PATH}, so this run would make a new one, and replacing the stored key would lock the copy sealed to it. ${nothing}`,
+    {
+      hint: `If another app, environment or branch has that copy, merge its ${texts.changeRequestNoun} and run the command from a checkout with its ${SOPS_CONFIG_PATH}, or give the public key named there with \`--recipient <age1…>\`. Only if no copy was merged or is waiting, delete ${RECOVERY_KEY_SECRET} there and OpsCrew's leftover branch, then run the command again.`,
+    },
+  );
+}
+
+/** The app's deploy setup branch, which its environments share. */
+function setupBranch(plan: Pick<DeployPlan, "app">): string {
+  return plan.app.key === undefined
+    ? DEPLOY_SETUP_BRANCH
+    : `${DEPLOY_SETUP_BRANCH}-${plan.app.key}`;
+}
+
+/** What {@link requireRoomForFirstKey} looks at. */
+interface FirstKeyInput {
+  git: GitClient;
+  setup: GitPlatformSetup;
+  plan: Pick<DeployPlan, "app">;
+  /** Whether the run pushes the copy. */
+  push: boolean;
+}
+
+/**
+ * Stops where a run can't keep a new recovery key and its copy, changing nothing: the setup's
+ * change request from an earlier run is open (into any branch: environments share its head), a key
+ * is stored, the earlier run's branch would refuse the push, or the repository isn't private.
+ * `onRefused` is a plan's, whose token may not be allowed to see the key: it is told, and the other
+ * checks go on.
+ */
+async function requireRoomForFirstKey(
+  deps: PhaseDeps,
+  { git, setup, plan, push }: FirstKeyInput,
+  nothing: string,
+  onRefused?: () => void,
+): Promise<void> {
+  const { platform, remote, client } = setup;
+  const branch = setupBranch(plan);
+  const onBranch = (await git.currentBranch()) === branch;
+  const open = onBranch ? undefined : await client.findOpenChangeRequest(remote, branch);
+  if (open !== undefined) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `The ${platform.texts.changeRequestNoun} ${open.url} from an earlier OpsCrew run is still open. A recovery copy in it opens only with the key stored for it, so this run can't make another key. ${nothing}`,
+      {
+        hint: `Merge ${open.url}, then run the command again from a checkout with it. If you don't want it, close it, delete its branch and, only if no other copy was merged or is waiting, ${RECOVERY_KEY_SECRET} (${storedKeyPlace(setup)}), then run the command again.`,
+      },
+    );
+  }
+  try {
+    await requireNoStoredKey(deps, setup, nothing);
+  } catch (error) {
+    if (onRefused === undefined || !isForbidden(error)) throw error;
+    onRefused();
+  }
+  const left = push && !onBranch ? await git.remoteBranchSha(branch) : undefined;
+  if (left !== undefined && !(await git.isAncestor(left, "HEAD"))) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `The branch ${branch} from an earlier OpsCrew run is still on ${platform.displayName}, and this checkout doesn't have its commits, so the recovery copy couldn't be pushed. ${nothing}`,
+      {
+        hint: `Merge ${branch} if you need what is in it, then run the command from a checkout with it; otherwise delete it on ${platform.displayName} and run the command again.`,
+      },
+    );
+  }
+  if ((await client.getRepo(remote)).private === true) return;
+  if ((await readRecord(deps.paths)).publicConfirmed === true) return;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `${remote.fullPath} isn't private, so a run commits no recovery copy of this app's secrets there, and what it makes would be lost with the runner. ${nothing}`,
+    {
+      hint: "Make the repository private and run the command again, or run `opscrew provision` on your computer, which keeps them and asks about the copy.",
+    },
+  );
+}
+
+/** The way to a copy without a stored key, which works in a run too. */
+const OWN_KEY_INSTEAD =
+  "Or give your own age key with `--recipient <age1…>`: the copy is then encrypted to it, and no key is stored.";
+
+/** {@link requireRoomForFirstKey}, then the approval; returns what stores the key. */
+async function approveFirstKey(
+  deps: PhaseDeps,
+  input: FirstKeyInput,
+  phase: PhaseName,
+  nothing: string,
+): Promise<StoreFirstKey> {
+  await requireRoomForFirstKey(deps, input, nothing);
+  try {
+    return await approvePlatformRecoveryKey(deps, input.setup, phase, nothing);
+  } catch (error) {
+    if (!(error instanceof OpsCrewError) || error.code !== "APPROVAL_REFUSED") throw error;
+    throw new OpsCrewError(error.code, `${error.message} ${nothing}`, {
+      hint: [error.hint, OWN_KEY_INSTEAD].filter((line) => line !== undefined).join(" "),
+    });
+  }
+}
+
+/** What a run asks for the recovery copy's first key (`ProvisionOptions.recovery`). */
+type RecoveryInput = Pick<
+  RefreshRecoveryOptions,
+  "recipient" | "keyOut" | "sealFirstKey" | "backup"
+>;
+
+const inRun = (deps: Pick<PhaseDeps, "env" | "sealedSecrets">) =>
+  isActionsRun(deps.env) || deps.sealedSecrets !== undefined;
+
+/** True in a run whose first key goes to the platform: no key of the user's, no file for a new one. */
+function storesFirstKey(
+  deps: Pick<PhaseDeps, "env" | "sealedSecrets">,
+  recovery: RecoveryInput | undefined,
+): boolean {
+  return inRun(deps) && recovery?.recipient === undefined && recovery?.keyOut === undefined;
+}
+
+/**
+ * What a run that stores no key on the platform loses with a runner that isn't kept: everything
+ * when the repository isn't private, since no copy is committed there, or else the only key of the
+ * copy it commits (`--key-out`). OpsCrew can't tell such a runner from one that is kept, so this
+ * is only a warning.
+ */
+async function lostWithRunner(
+  deps: PhaseDeps,
+  setup: GitPlatformSetup,
+  recovery: RecoveryInput | undefined,
+): Promise<string | undefined> {
+  if (!inRun(deps) || deps.interactive) return undefined;
+  if ((await readRepositoryCopy(deps.paths)) !== undefined) return undefined;
+  const newKeyFile = recovery?.recipient === undefined && recovery?.keyOut !== undefined;
+  const { remote, platform } = setup;
+  if (
+    (await readRecord(deps.paths)).publicConfirmed !== true &&
+    (await setup.client.getRepo(remote)).private !== true
+  ) {
+    return `${remote.fullPath} isn't private, so a run commits no recovery copy of this app's secrets there${newKeyFile ? ", and writes no file for `--key-out`" : ""}. On a runner that isn't kept, you lose what OpsCrew needs to manage the app: the infrastructure state and its passphrase, the generated passwords, the server's deploy key and OpsCrew's records. The server would keep running and costing money, but OpsCrew couldn't change or remove it, and the next run would start from nothing. Make the repository private first, or do the first provision on your own computer, which keeps all of it and asks about the copy. Go on only if this runner keeps \`~/.opscrew\` and the project's \`.opscrew/\`, or the workflow saves both.`;
+  }
+  if (!newKeyFile || recovery?.backup !== undefined) return undefined;
+  if ((await knownRecipients(deps.paths)) !== undefined) return undefined;
+  if ((await readRecord(deps.paths)).copySha256 !== undefined) return undefined;
+  return `\`--key-out\` writes the new age key to a file on this runner, and only that key opens the recovery copy. On a runner that isn't kept, the file goes with it and nothing opens the copy any more. Have the workflow save the file, or leave \`--key-out\` out: OpsCrew then stores the key as ${RECOVERY_KEY_SECRET} in ${platform.displayName} (${storedKeyPlace(setup)}).`;
+}
+
+/**
+ * Before the first change of a run that has to make the recovery copy's first key: everything that
+ * would stop it from keeping the key and the copy ({@link requireRoomForFirstKey}) and the approval
+ * to store the key, because what the run creates is lost with its runner without them. Returns
+ * what {@link publishPlatformDeployment} stores the key with; `undefined` when no key is made: on
+ * the user's computer, with their own key or a key file, or when the copy has its key.
+ *
+ * With `planOnly` nothing is asked: `waits` says what the run that applies this needs, or why it
+ * would stop, and `confirm` is the name its `--confirm` takes.
+ *
+ * A run that stores no key is told what it would lose with its runner ({@link lostWithRunner}).
+ */
+export async function prepareFirstRecoveryKey(
+  deps: PhaseDeps,
+  input: FirstKeyInput & {
+    recovery: RecoveryInput | undefined;
+    planOnly: boolean;
+    phase: PhaseName;
+  },
+): Promise<{ store?: StoreFirstKey; waits?: string; confirm?: string }> {
+  if (!storesFirstKey(deps, input.recovery)) {
+    const lost = await lostWithRunner(deps, input.setup, input.recovery);
+    if (lost !== undefined) deps.reporter.warn(lost);
+    return {};
+  }
+  if ((await knownRecipients(deps.paths)) !== undefined) return {};
+  if ((await readRecord(deps.paths)).copySha256 !== undefined) return {};
+  const nothing = "Nothing was changed.";
+  if (!input.planOnly) {
+    return { store: await approveFirstKey(deps, input, input.phase, nothing) };
+  }
+  const { platform, remote } = input.setup;
+  let unchecked = "";
+  try {
+    await requireRoomForFirstKey(deps, input, nothing, () => {
+      unchecked = ` This plan's token may not see whether ${platform.displayName} already has a stored key, so the run that applies this checks that before its first change.`;
+    });
+  } catch (error) {
+    if (!(error instanceof OpsCrewError)) throw error;
+    return {
+      waits: `The run that applies this stops before its first change until this is solved: ${error.message}${error.hint === undefined ? "" : ` ${error.hint}`}${unchecked}`,
+    };
+  }
+  const shared = gitPlatformWording(platform).sharedSecrets;
+  const stores = `The run that applies this makes the first age key of this app's recovery copy and stores it as ${RECOVERY_KEY_SECRET} in ${platform.displayName} (${storedKeyPlace(input.setup)}). It asks for that before its first change`;
+  return shared === undefined
+    ? {
+        waits: `${stores}: approve it, or add \`--yes\` in a script. ${OWN_KEY_INSTEAD}${unchecked}`,
+      }
+    : {
+        waits: `${stores}: type ${remote.fullPath}, or add \`--confirm ${remote.fullPath}\` in a script. ${shared.consent(remote)} ${OWN_KEY_INSTEAD}${unchecked}`,
+        confirm: remote.fullPath,
+      };
+}
+
 async function platformRecoveryCopyFiles(
   deps: PhaseDeps,
-  setup: Pick<GitPlatformSetup, "platform" | "remote" | "client" | "defaultBranch">,
-  plan: DeployPlan,
-  phase: PhaseName,
-  recovery: Pick<RefreshRecoveryOptions, "recipient" | "keyOut" | "sealFirstKey" | "backup"> = {},
+  input: FirstKeyInput & { plan: DeployPlan; phase: PhaseName; firstKey?: StoreFirstKey },
+  recovery: RecoveryInput = {},
 ): Promise<RenderedFile[]> {
-  const actionsRun =
-    (isActionsRun(deps.env) || deps.sealedSecrets !== undefined) &&
-    usesDirectPlatformSecrets(plan.cicd.provider);
-  const resolved: RefreshRecoveryOptions = {
+  const { setup, plan, phase } = input;
+  const result = await refreshRecoveryCopy(deps, plan, {
     repositoryPrivate: async () => (await setup.client.getRepo(setup.remote)).private,
     ...recovery,
-    // On GitLab, Forgejo, and Gitea, Actions-style runs write OPSCREW_RECOVERY_KEY directly via
-    // the host's API instead of sealing it into GitHub's report.json secrets[] (#126 C2).
-    ...(actionsRun && recovery.recipient === undefined && recovery.keyOut === undefined
+    // Off GitHub, Actions-style runs write OPSCREW_RECOVERY_KEY directly via the host's API instead
+    // of sealing it into GitHub's report.json secrets[] (#126 C2).
+    ...(storesFirstKey(deps, recovery)
       ? {
           sealFirstKey: async (identity) => {
-            await storePlatformRecoveryKey(deps, setup, identity, phase);
+            const store =
+              input.firstKey ??
+              (await approveFirstKey(deps, input, phase, "OpsCrew made no recovery copy."));
+            await store(identity);
           },
         }
       : {}),
-  };
-  const result = await refreshRecoveryCopy(deps, plan, resolved);
+  });
   if (result.changed && result.firstKey !== undefined) {
     deps.reporter.warn(keyHandoverNote(result.firstKey));
   }
@@ -621,8 +997,50 @@ async function platformRecoveryCopyFiles(
   return result.changed ? result.repositoryFiles : [];
 }
 
+/** Whether `base` on the host already has everything in HEAD, as far as this clone knows. */
+async function isMerged(git: GitClient, base: string): Promise<boolean> {
+  const tip = await git.remoteBranchSha(base);
+  return tip !== undefined && (await git.isAncestor("HEAD", tip));
+}
+
+/** Commits `paths` on `branch`, audited with the approvals they were written under. */
+async function commitSetup(
+  deps: PhaseDeps,
+  git: GitClient,
+  input: { plan: DeployPlan; branch: string; paths: readonly string[]; phase: ProvisionPhase },
+): Promise<string> {
+  const { plan, branch, paths, phase } = input;
+  const commitMessage = `chore(opscrew): deployment infrastructure for ${plan.app.name}\n\nGenerated by OpsCrew ${deps.version}.`;
+  const commit = await git.commit(commitMessage, paths);
+  const recorded = await consumeApprovedArtifacts(deps.approvals, deps.paths.root, paths);
+  if (recorded.length === 0) {
+    await deps.audit.append({
+      kind: "git",
+      actor: "opscrew",
+      action: "commit",
+      phase,
+      target: branch,
+      detail: commit,
+    });
+  } else {
+    for (const group of recorded) {
+      await deps.audit.append({
+        kind: "git",
+        actor: "opscrew",
+        action: "commit",
+        phase,
+        target: branch,
+        detail: commit,
+        artifacts: group.artifacts,
+        approvalId: group.approvalId,
+      });
+    }
+  }
+  return commit;
+}
+
 /**
- * Writes `opscrew/plan.yaml` (and the encrypted recovery copy when changed on GitLab/Forgejo/Gitea),
+ * Writes `opscrew/plan.yaml` (and the encrypted recovery copy when changed),
  * commits generated deployment files on the deploy branch, requests a `git-push` approval before
  * pushing, and opens/updates the platform's change request (merge request on GitLab) behind a
  * `pull-request` approval.
@@ -637,16 +1055,19 @@ export async function publishPlatformDeployment(
     push: boolean;
     secretsStored: boolean;
     phase: ProvisionPhase;
-    recovery?: Pick<RefreshRecoveryOptions, "recipient" | "keyOut" | "sealFirstKey" | "backup">;
+    recovery?: RecoveryInput;
     recoveryCopy?: RecoveryCopy;
+    /** From {@link prepareFirstRecoveryKey}; without it, a run that makes a first key asks here. */
+    firstKey?: StoreFirstKey;
   },
 ): Promise<{ plan: DeployPlan; published: PublishResult }> {
   const { git, setup, plan } = input;
   await writePlanIfChanged(deps, plan);
-  const recoveryFiles = usesDirectPlatformSecrets(plan.cicd.provider)
-    ? (input.recoveryCopy?.files ??
-      (await platformRecoveryCopyFiles(deps, setup, plan, input.phase, input.recovery)))
-    : [];
+  const base = workflowBranch(plan, setup.defaultBranch);
+  const branch = setupBranch(plan);
+  const current = await git.currentBranch();
+  const recoveryFiles =
+    input.recoveryCopy?.files ?? (await platformRecoveryCopyFiles(deps, input, input.recovery));
   for (const file of recoveryFiles) {
     await writeFileAtomic(join(deps.paths.root, file.path), file.content);
   }
@@ -657,13 +1078,19 @@ export async function publishPlatformDeployment(
       ...recoveryFiles.map((file) => file.path),
     ]),
   ];
-  const base = workflowBranch(plan, setup.defaultBranch);
-  const branch =
-    plan.app.key === undefined ? DEPLOY_SETUP_BRANCH : `${DEPLOY_SETUP_BRANCH}-${plan.app.key}`;
-  const current = await git.currentBranch();
   await git.add(paths);
   const staged = await git.hasStagedChanges(paths);
-  if (!staged) {
+  // An earlier run's commit whose push was declined or failed: go on to the push.
+  const earlier = [
+    ...new Set([...paths, copyPath(deps.paths), SOPS_CONFIG_PATH, ".gitattributes"]),
+  ];
+  const unpushed =
+    !staged &&
+    input.push &&
+    current === branch &&
+    !(await isMerged(git, base)) &&
+    (await hasUnpublishedFiles(deps, git, { branch, base, paths: earlier }));
+  if (!staged && !unpushed) {
     return {
       plan,
       published: { branch: current, base, published: false, pushed: false },
@@ -673,43 +1100,13 @@ export async function publishPlatformDeployment(
     if (await git.branchExists(branch)) await git.checkout(branch);
     else await git.createBranch(branch);
   }
-  const commitMessage = `chore(opscrew): deployment infrastructure for ${plan.app.name}\n\nGenerated by OpsCrew ${deps.version}.`;
-  const commit = await git.commit(commitMessage, paths);
-  const recorded = await consumeApprovedArtifacts(deps.approvals, deps.paths.root, paths);
-  if (recorded.length === 0) {
-    await deps.audit.append({
-      kind: "git",
-      actor: "opscrew",
-      action: "commit",
-      phase: input.phase,
-      target: branch,
-      detail: commit,
-    });
-  } else {
-    for (const group of recorded) {
-      await deps.audit.append({
-        kind: "git",
-        actor: "opscrew",
-        action: "commit",
-        phase: input.phase,
-        target: branch,
-        detail: commit,
-        artifacts: group.artifacts,
-        approvalId: group.approvalId,
-      });
-    }
-  }
-  const result: PublishResult = {
-    branch,
-    base,
-    commit,
-    published: true,
-    pushed: false,
-  };
+  const result: PublishResult = { branch, base, published: true, pushed: false };
+  if (staged)
+    result.commit = await commitSetup(deps, git, { plan, branch, paths, phase: input.phase });
   if (!input.push) return { plan, published: result };
 
   const files = await Promise.all(
-    paths.map(async (path) =>
+    (staged ? paths : earlier).map(async (path) =>
       (await exists(join(deps.paths.root, path))) ? `  ${path}` : `  ${path} (deleted)`,
     ),
   );

@@ -172,10 +172,14 @@ export interface GitPlatformClient {
     options?: GitPlatformSecretOptions,
     // biome-ignore lint/suspicious/noConfusingVoidType: allows existing Promise<void> implementations alongside platforms returning masking metadata.
   ): Promise<void | GitPlatformSetSecretResult>;
+  /**
+   * With `sure`, a host that can't list its secrets (an old version) is an error; without it, it
+   * counts as not having `name`.
+   */
   secretExists(
     remote: GitPlatformRemote,
     name: string,
-    options?: Pick<GitPlatformSecretOptions, "environment">,
+    options?: Pick<GitPlatformSecretOptions, "environment"> & { sure?: boolean },
   ): Promise<boolean>;
   deleteSecret(
     remote: GitPlatformRemote,
@@ -194,6 +198,27 @@ export interface GitPlatformClient {
   ensurePipeline?(
     remote: GitPlatformRemote,
     input: { workflowFile: string; environment: string; branch: string },
+  ): Promise<void>;
+
+  /**
+   * Lets `workflowFile`'s registered pipeline, and no further one, use the agent pool `pool` the
+   * user runs (Azure DevOps). It never opens the pool to every pipeline and takes no other
+   * pipeline's access away. Absent where a pipeline needs no such permission.
+   */
+  authorisePool?(
+    remote: GitPlatformRemote,
+    input: { workflowFile: string; pool: string },
+  ): Promise<void>;
+
+  /**
+   * Makes the place of the secrets that belong to no environment ready before the first is stored
+   * (Azure DevOps: a variable group of the repository), open only to the pipeline this run is of,
+   * read from `env`, and only from `branch`. Outside a run no pipeline is added. Absent where the
+   * platform has such a place already.
+   */
+  limitRepositorySecrets?(
+    remote: GitPlatformRemote,
+    input: { branch: string; env: Record<string, string | undefined> },
   ): Promise<void>;
 
   triggerPipeline(
@@ -245,6 +270,11 @@ export interface GitPlatformDefinition {
   defaultHost: string;
   /** Value of `cicd.provider` in `opscrew/plan.yaml` (e.g. `"github-actions"`, `"gitlab-ci"`). */
   cicdProvider: string;
+  /**
+   * True where a run can't store secrets itself and hands them over sealed in its report (GitHub).
+   * Absent where OpsCrew stores them through the platform's API, in a run and in a terminal alike.
+   */
+  sealsRunSecrets?: true;
   /** Value of `cicd.registry` in `opscrew/plan.yaml` (e.g. `"ghcr"`, `"gitlab-registry"`). */
   registryId: string;
   credentials: GitPlatformCredentials;

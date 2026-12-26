@@ -123,6 +123,11 @@ export {
   setDeploySecrets,
   storeNativeRconPassword,
 } from "./secrets";
+export {
+  asksSharedSecretsConsent,
+  consentToSharedSecrets,
+  isSharedSecretsConsent,
+} from "./secrets-consent";
 export { isRemovalLiftRequest, removalConfirmPhrase } from "./servers";
 export { describeStackPlan, ROUTE_CHANGE_NOTE } from "./stack-plan";
 export {
