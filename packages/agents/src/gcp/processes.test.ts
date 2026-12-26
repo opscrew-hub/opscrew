@@ -16,6 +16,7 @@ import {
 } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
+import { CLOUD_RUN } from "../design/cloud-process-load";
 import type { ScriptedApprovalHandler } from "../testing";
 import type { TestPhaseDeps } from "../testing/deps";
 import {
@@ -227,6 +228,23 @@ describe("provision of an app with workers and jobs on Cloud Run", () => {
     const gives = stepsOf(text).find(({ name }) => name.startsWith("Give"));
     expect(gives?.env?.APP_URL).toBe("https://shop.example.com");
     expect(gives?.env?.PROCESSES).toContain('"callsApp":true');
+  });
+
+  it("gives each the CPUs that the design's price counts", async () => {
+    const sizes = [512, 4096, 4097, 8192, 8193, 16_384, 16_385, 24_576, 24_577, 32_768];
+    const workers = sizes.map((memoryMb) => ({
+      ...{ name: `w-${memoryMb}`, command: "node w.js" },
+      memoryMb,
+    }));
+    const { workflow } = await provisioned(app({ workers }));
+    const gives = stepsOf(workflow).find(({ name }) => name.startsWith("Give"));
+    const given = JSON.parse(gives?.env?.PROCESSES ?? "[]") as { limits: { cpu: string } }[];
+    expect(given.map(({ limits }) => Number(limits.cpu))).toEqual(
+      sizes.map(
+        (memoryMb) =>
+          CLOUD_RUN.config({ copies: [], jobs: [{ memoryMb, seconds: 1 }] }).jobCpuSeconds,
+      ),
+    );
   });
 
   it("names what it adds to an app that runs, once", async () => {
