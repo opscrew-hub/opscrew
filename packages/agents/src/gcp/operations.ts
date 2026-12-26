@@ -519,6 +519,8 @@ type GcpDestroyOptions = GcpPlanInput & {
   readonly engine: IacEngine;
   /** Also deletes the app's files, through an approval of their own. */
   readonly deleteData?: boolean;
+  /** The place, in words, that the domain leads to again: a move there was undone. */
+  readonly backAt?: string;
 };
 
 interface GcpDestroyResult {
@@ -653,6 +655,7 @@ async function destroy(
             : undefined,
     });
     const { left } = await removeManagedDns(deps, {
+      ...(options.backAt === undefined ? {} : { backAt: options.backAt }),
       plan,
       provider: "Google Cloud",
       ...written,

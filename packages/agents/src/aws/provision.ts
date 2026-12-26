@@ -95,6 +95,7 @@ import {
   writeManagedSecrets,
 } from "../shared/managed-cloud";
 import {
+  type HeldAddress,
   type ManagedDnsRecord,
   type ManagedDnsZone,
   planChangesNothing,
@@ -104,7 +105,6 @@ import {
 } from "../shared/managed-dns";
 import { AWS_RENDERED_FILES, removedText, removeUnrendered } from "../shared/managed-files";
 import { deployedResources } from "../shared/managed-place";
-import { managedAppServices } from "../shared/managed-services";
 import { releaseTaskText, serverReleaseText } from "../shared/release-task";
 import { type RunEnd, sayingAtTheEnd } from "../shared/run-end";
 import { isWordPressSite } from "../shared/wordpress-site";
@@ -144,6 +144,8 @@ export interface RunAwsProvisionOptions extends AwsPluginOptions {
   readonly valueServices?: Pick<ProvisionServices, "askEnv" | "askEnvBatch">;
   /** The domain's Cloudflare zone, required when the plan's DNS is on Cloudflare. */
   readonly cloudflare?: ManagedDnsZone;
+  /** A move's new side (feature 104): the domain keeps leading to the old one. */
+  readonly holdAddress?: boolean;
   /** Optional custom AWS endpoint URL (e.g., `http://localhost:4566` for `floci`). */
   readonly endpointUrl?: string;
   /** When true, stops after rendering, planning, and policy checks without applying. */
@@ -283,6 +285,8 @@ export interface AwsProvisionResult {
   readonly writtenSecretNames: readonly string[];
   /** The records the domain needs (validation, then the app's), as far as the outputs tell. */
   readonly dnsRecords: readonly ManagedDnsRecord[];
+  /** With `holdAddress`: the records that send visitors to the app here, for later. */
+  readonly heldDnsRecords?: readonly ManagedDnsRecord[];
   /** The Cloudflare records plan's hash while it waits for approval (`planOnly`). */
   readonly dnsPlanHash?: string;
   /** What to do before the next push, when the workflow on the branch no longer fits. */
@@ -1113,6 +1117,7 @@ async function syncAwsDns(
     zone: ManagedDnsZone | undefined;
     outputs: Record<string, unknown>;
     planOnly: boolean;
+    hold?: HeldAddress | undefined;
   },
 ) {
   const { outputs, plan, target } = input;
@@ -1120,7 +1125,11 @@ async function syncAwsDns(
     deps.reporter.info(
       `OpenTofu writes ${plan.dns.domain}'s records in its Route 53 zone: the certificates' validation record, and the alias records to CloudFront once the distribution exists.`,
     );
-    return { applied: false, records: [] as ManagedDnsRecord[] };
+    return {
+      applied: false,
+      records: [] as ManagedDnsRecord[],
+      held: undefined as ManagedDnsRecord[] | undefined,
+    };
   }
   const endpoint = outputs.app_endpoint;
   const address = typeof endpoint === "string" ? endpoint : undefined;
@@ -1156,6 +1165,7 @@ async function syncAwsDns(
     address,
     noAddress: `The AWS ${target.compute} setup has no address (the \`app_endpoint\` output) for ${plan.dns.domain} to point at, so OpsCrew wrote no record for the domain itself: the domain does not reach the app yet.`,
     planOnly: input.planOnly,
+    hold: input.hold,
   });
 }
 
@@ -1800,7 +1810,10 @@ async function provision(
   ];
 
   values.newDatabase?.(planSummary.changes);
-  const dnsInput = { plan, target: rendered, zone: options.cloudflare };
+  const hold = options.holdAddress === true ? { issuer: "amazon.com" } : undefined;
+  const dnsInput = { plan, target: rendered, zone: options.cloudflare, hold };
+  const heldRecords = (dns: Awaited<ReturnType<typeof syncAwsDns>>) =>
+    dns.held === undefined ? {} : { heldDnsRecords: dns.held };
   const serviceName = `opscrew-${plan.app.name}-${deps.paths.environment}`;
   const autoscale = plugin.describeAutoscale?.({ target, serviceName });
   const scaleInRemoval =
@@ -1827,6 +1840,7 @@ async function provision(
       applied: false,
       writtenSecretNames: [],
       dnsRecords: dns.records,
+      ...heldRecords(dns),
       ...(requiresDestroyApproval ? { typedName: confirmPhrase } : {}),
       ...(dns.pendingHash === undefined ? {} : { dnsPlanHash: dns.pendingHash }),
     };
@@ -1851,6 +1865,7 @@ async function provision(
       applied: false,
       writtenSecretNames: [],
       dnsRecords: dns.records,
+      ...heldRecords(dns),
       ...(serverHost === undefined ? {} : { serverHost }),
       ...(await hostSettings(outputs)),
     };
@@ -1997,6 +2012,7 @@ async function provision(
     writtenSecretNames,
     dnsRecords: dns.records,
     ...(mergeFirst === undefined ? {} : { mergeFirst }),
+    ...heldRecords(dns),
     ...(serverHost === undefined ? {} : { serverHost }),
     ...(serverCreated ? { serverCreated: true } : {}),
     ...(await hostSettings(applyResult.outputs)),

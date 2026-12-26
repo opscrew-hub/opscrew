@@ -519,6 +519,18 @@ export interface ManagedCloudConnector {
    */
   runDataTask?(input: ManagedCloudDataTaskRun): Promise<ManagedCloudDataTaskEnd>;
   /**
+   * Opens the way for one dump from the app's old server into the data task's bucket (for Azure the
+   * app's container registry, see `ManagedCloudDumpUpload.sealed`), where a `load`
+   * finds it as `file`: addresses that take the file and give nothing, for a few hours. Whoever has
+   * one can write that file, so they are secret. Called only after an approval that names the move
+   * (feature 104). Optional.
+   */
+  startDumpUpload?(
+    input: ManagedCloudDumpPlace & { readonly bytes: number },
+  ): Promise<ManagedCloudDumpUpload>;
+  /** Deletes such a file; one that isn't there is no error. Optional. */
+  deleteDump?(input: ManagedCloudDumpPlace): Promise<void>;
+  /**
    * The app's file bucket with its old versions, for a cloud whose bucket this computer reaches
    * (feature 104). `files` is the infrastructure's output `files`, as the provider wrote it. Its
    * two writes are called only after an approval. Optional: see `putFilesBack`.
@@ -717,6 +729,55 @@ export interface ManagedCloudDataTaskRun {
   readonly lookOnly?: boolean;
   /** Once aborted, it waits no longer, takes the login back and throws. */
   readonly stop?: AbortSignal;
+}
+
+/** A dump's file in the data task's bucket. */
+export interface ManagedCloudDumpPlace {
+  readonly region: string;
+  /** The infrastructure's output `data_task`, as the provider wrote it. */
+  readonly task: unknown;
+  /** The run's `DATA_FILE`: letters, digits, dots, hyphens and underscores. */
+  readonly file: string;
+}
+
+/** An upload of a dump that was opened: the old server sends the parts, one after another. */
+export interface ManagedCloudDumpUpload {
+  /** Empty with `sealed`. */
+  readonly parts: readonly ManagedCloudDumpPart[];
+  /** Set where the file goes encrypted to the app's container registry instead. */
+  readonly sealed?: ManagedCloudSealedDump;
+  /**
+   * Once every part is there: `etags` is each answer's `ETag` header, in the order of the parts. With
+   * `sealed` it is the one digest (`sha256:…`) of what was sent.
+   */
+  finish(etags: readonly (string | undefined)[]): Promise<void>;
+  /** Leaves nothing of an upload that wasn't finished. */
+  cancel(): Promise<void>;
+}
+
+/**
+ * How a dump travels as one blob of a container registry (feature 104), where others than the data
+ * task may read: 12 random bytes, the file encrypted with AES-256-GCM under `key` and those bytes,
+ * with `name` as its additional data, and the 16 bytes of its tag.
+ */
+export interface ManagedCloudSealedDump {
+  /** The registry's address, as `https://<host>`. */
+  readonly registry: string;
+  /** The one repository that `token` is for. */
+  readonly repository: string;
+  readonly name: string;
+  /** 32 random bytes in Base64, made for this one file. Secret. */
+  readonly key: string;
+  /** A new sign-in for the repository, for about an hour; asked again while the upload runs. Secret. */
+  token(): Promise<string>;
+}
+
+/** A piece of the file, which one `PUT` to `url` sends. */
+export interface ManagedCloudDumpPart {
+  readonly url: string;
+  readonly headers: Readonly<Record<string, string>>;
+  readonly offset: number;
+  readonly bytes: number;
 }
 
 /** How a run of the data task ended. */

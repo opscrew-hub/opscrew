@@ -61,6 +61,7 @@ import {
   stateAddresses,
 } from "../shared/managed-cloud";
 import {
+  type HeldAddress,
   type ManagedDnsRecord,
   type ManagedDnsZone,
   planChangesNothing,
@@ -123,6 +124,8 @@ export interface RunGcpProvisionOptions extends GcpPluginOptions {
   readonly valueServices?: Pick<ProvisionServices, "askEnv" | "askEnvBatch">;
   /** The domain's Cloudflare zone, required when the plan's DNS is on Cloudflare. */
   readonly cloudflare?: ManagedDnsZone;
+  /** A move's new side (feature 104): the domain keeps leading to the old one. */
+  readonly holdAddress?: boolean;
   readonly planOnly?: boolean;
   /** Waits between two tries of a write. */
   readonly sleep?: (ms: number) => Promise<void>;
@@ -143,6 +146,8 @@ export interface GcpProvisionResult {
   readonly writtenSecretNames: readonly string[];
   /** The records the domain needs (validation, then the app's), as far as the outputs tell. */
   readonly dnsRecords: readonly ManagedDnsRecord[];
+  /** With `holdAddress`: the records that send visitors to the app here, for later. */
+  readonly heldDnsRecords?: readonly ManagedDnsRecord[];
   /** The Cloudflare records plan's hash while it waits for approval (`planOnly`). */
   readonly dnsPlanHash?: string;
   /** What approving the plan makes the user type, when that is the bucket it deletes. */
@@ -260,6 +265,7 @@ function syncGcpDns(
     zone: ManagedDnsZone | undefined;
     outputs: Record<string, unknown>;
     planOnly: boolean;
+    hold?: HeldAddress | undefined;
   },
 ) {
   const { outputs, plan, compute } = input;
@@ -286,6 +292,7 @@ function syncGcpDns(
         ? `Cloud Run without the global load balancer serves only its run.app address, so OpsCrew wrote no record for ${plan.dns.domain}: the domain does not reach the app. Choose the load balancer with \`opscrew design --set edge.service=global-alb-cloud-cdn\`, then run \`opscrew provision\` again.`
         : `The Google Cloud ${compute} setup has no address for ${plan.dns.domain} to point at, so OpsCrew wrote no record for the domain itself: the domain does not reach the app yet.`,
     planOnly: input.planOnly,
+    hold: input.hold,
   });
 }
 
@@ -645,7 +652,10 @@ async function provision(
     }),
   );
   if (old !== undefined) deps.reporter.warn(old);
-  const dnsInput = { plan, compute: target.compute, zone: options.cloudflare };
+  const hold = options.holdAddress === true ? { issuer: "pki.goog" } : undefined;
+  const dnsInput = { plan, compute: target.compute, zone: options.cloudflare, hold };
+  const heldRecords = (dns: Awaited<ReturnType<typeof syncGcpDns>>) =>
+    dns.held === undefined ? {} : { heldDnsRecords: dns.held };
   if (options.planOnly === true) {
     for (const text of effects) deps.reporter.warn(text);
     if (filesText !== "") deps.reporter.info(filesText.trim());
@@ -664,6 +674,7 @@ async function provision(
       applied: false,
       writtenSecretNames: [],
       dnsRecords: dns.records,
+      ...heldRecords(dns),
       ...(dropped === undefined ? {} : { typedName: dropped.name }),
       ...(dns.pendingHash === undefined ? {} : { dnsPlanHash: dns.pendingHash }),
     };
@@ -693,6 +704,7 @@ async function provision(
       applied: false,
       writtenSecretNames: [],
       dnsRecords: dns.records,
+      ...heldRecords(dns),
     };
   }
 
@@ -785,6 +797,7 @@ async function provision(
     applyResult,
     writtenSecretNames,
     dnsRecords: dns.records,
+    ...heldRecords(dns),
     ...(mergeFirst === undefined ? {} : { mergeFirst }),
   };
 }
