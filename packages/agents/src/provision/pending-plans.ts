@@ -34,7 +34,7 @@ export const RESULT_FIELDS = {
   uptimePlanHash: "listed",
   uptimeReportPlanHash: "listed",
   leaveHomeHostPlanHash: "listed",
-  homeRecordsPlanHash: "listed",
+  homeRecordsPlanHashes: "listed",
   poolPlanHash: "listed",
   storagePlanHash: "listed",
   backupsPlanHash: "listed",
@@ -104,11 +104,11 @@ const LABELS: Record<PlanField, string> = {
   uptimePlanHash: "Cloudflare uptime plan",
   uptimeReportPlanHash: "host plan for the uptime report",
   leaveHomeHostPlanHash: "host plan that removes the address updater",
-  homeRecordsPlanHash: "deletion of the address updater's records",
+  homeRecordsPlanHashes: "deletion of the address updater's records",
   poolPlanHash: "deletion of the servers on demand",
   storagePlanHash: "bucket (object storage)",
   backupsPlanHash: "bucket of the off-server copies",
-  leftRecordsPlanHash: "deletion of the OpsCrew Managed DNS records left at the edge",
+  leftRecordsPlanHash: "deletion of the DNS records the app no longer uses",
   planHash: "infrastructure",
   loadBalancerCertificatePlanHash: "deletion of the load balancer's certificate",
   dnsRecordsPlanHash: "OpsCrew Managed DNS records",
@@ -199,7 +199,7 @@ function confirmOf(
   }
   const deletes =
     saved?.hasDestroy === true ||
-    field === "homeRecordsPlanHash" ||
+    field === "homeRecordsPlanHashes" ||
     field === "leftRecordsPlanHash" ||
     (field === "cloudflarePlanHash" && result.cloudflarePlanDeletes === true) ||
     (field === "postgresRebuildPlanHash" && result.postgresCutover === true);

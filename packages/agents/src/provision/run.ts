@@ -133,6 +133,7 @@ import { requireOwnHostnames } from "../environments/hostnames";
 import { requireSharedParts, sharedPartsSource } from "../environments/shared-parts";
 import { hasGameMigration, requireNoGameMigration } from "../game-migrate";
 import { runGcpProvision } from "../gcp";
+import { deleteLeftNames, previewLeftNames } from "../home/left";
 import { removeUnusedOutsideCheck } from "../home/outside-check";
 import { provisionHosting } from "../hosting/provision";
 import { localPlanFile } from "../localhost/plan";
@@ -368,7 +369,7 @@ import {
   setupGitPlatform,
 } from "./git-platform";
 import { requireNoMoveInProgress, warnInTempFolder } from "./guard";
-import { type LeavingHome, switchAccessMode } from "./home-switch";
+import { type LeavingHome, sayDeletion, switchAccessMode } from "./home-switch";
 import { appSetUp, requireKnownValues, requireNewestValues, storedAppValues } from "./known-values";
 import {
   applyCloudLinuxGsm,
@@ -2590,6 +2591,18 @@ async function provisionFlow(
         appHost = host;
         hostPlanHash = host.hash;
         appPending = host.plan.steps.some((step) => step.state === "change");
+        if (leavingHome === undefined) {
+          const planned = await previewLeftNames(deps, { plan, facts: ownRun.facts });
+          for (const deletion of planned) {
+            sayDeletion(deps, plan.app.name, {
+              ...deletion,
+              hostHash: appPending ? host.hash : undefined,
+            });
+          }
+          if (planned.length > 0) {
+            leavingHome = { recordsPlanHashes: planned.map(({ planHash }) => planHash) };
+          }
+        }
         linuxGsmHost = await applyOwnLinuxGsm(deps, {
           plan,
           remote: ownRun.session.remote,
@@ -3087,6 +3100,7 @@ async function provisionFlow(
       command,
     });
     if (host.approval) approvals.push(approvalEntry(host.approval));
+    await deleteLeftNames(deps, { plan, facts: ownRun.facts, command, phase });
     // The server changed before the removal already when that deleted the tunnel.
     let hostApplied = host.applied || earlyHost?.applied === true;
     plan = record(hostApplied);
@@ -4916,6 +4930,9 @@ async function provisionManagedCloud(
       ? {}
       : { typedNames: { [result.planSummary.planHash]: { phrase: typedName, deletes: true } } }),
     ...(result.dnsPlanHash === undefined ? {} : { cloudflarePlanHash: result.dnsPlanHash }),
+    ...(result.leftDnsPlanHash === undefined
+      ? {}
+      : { leftRecordsPlanHash: result.leftDnsPlanHash }),
     ...pr,
   };
 }
@@ -5021,11 +5038,11 @@ function typedNamesOf(outcomes: readonly (HostPlanOutcome | undefined)[]) {
 /** The plans of leaving home a `--plan-only` run names for its approval command. */
 function leavingHashes(
   leaving: LeavingHome | undefined,
-): Pick<ProvisionResult, "leaveHomeHostPlanHash" | "homeRecordsPlanHash"> {
+): Pick<ProvisionResult, "leaveHomeHostPlanHash" | "homeRecordsPlanHashes"> {
   return {
     ...(leaving?.hostPlanHash !== undefined ? { leaveHomeHostPlanHash: leaving.hostPlanHash } : {}),
-    ...(leaving?.recordsPlanHash !== undefined
-      ? { homeRecordsPlanHash: leaving.recordsPlanHash }
+    ...(leaving?.recordsPlanHashes !== undefined
+      ? { homeRecordsPlanHashes: leaving.recordsPlanHashes }
       : {}),
   };
 }
