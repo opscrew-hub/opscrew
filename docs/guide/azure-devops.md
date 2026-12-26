@@ -188,6 +188,9 @@ Administrator role on the pool. Without them provision warns and goes on, and th
 until you permit it: open **Project settings > Agent pools >** your pool **> Security** and add the
 pipeline under **Pipeline permissions**, or choose **View > Permit** on the waiting run.
 
+Everyone who can push to the repository can run code on the pool's agents, since a pipeline file on
+any branch can use a pool its pipeline is permitted on. Keep other things off those machines.
+
 ### The recovery copy and its key
 
 Provision also commits the [encrypted recovery copy](secrets-recovery.md) of the app's secrets

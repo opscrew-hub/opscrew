@@ -69,6 +69,18 @@ current.
 - The live pass runs on Hetzner stand-ins (a cloud firewall as the router); a real home line is the
   founder's optional check.
 
+## Amendment (2026-12-26, #638): Azure DevOps and Bitbucket
+
+OpsCrew installs no runner on these two, so there a machine of the user's on the home network
+deploys: an agent pool (`cicd.pool`) or a Bitbucket runner (`cicd.runnerLabels`).
+
+- **D1:** `environment.runner: github` is refused at home only without one of those two fields.
+- **D7:** on Bitbucket the pipeline file holds the server's address on the home network and its SSH
+  host key, in a repository that has to be private. The approval and the pull request say so. On
+  Azure DevOps the address stays in the pipeline's secret variables.
+- **D7:** a DNS-only app's health check from another machine than the server uses curl's
+  `--connect-to`, which takes a server's name too.
+
 ## Alternatives considered
 
 - **The root owns the records:** a stale variable reverts the updater, and the AAAA collides.

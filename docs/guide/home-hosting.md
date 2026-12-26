@@ -333,6 +333,10 @@ not on the app's server, and name it in the plan. Design asks for it:
   home network is then written in `bitbucket-pipelines.yml`, where everyone who can read the
   repository sees it.
 
+**On both, everyone who can push to the repository can run code on that machine,** inside your home
+network: a pipeline file on any branch can use it. On Azure DevOps that also goes for every other
+pipeline the pool lets in. Keep other things off that machine.
+
 That machine's address must be among [SSH's sources](#ssh-only-from-your-home-network). The pipeline
 checks before the build that it reaches the server.
 
