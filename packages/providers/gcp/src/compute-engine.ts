@@ -6,7 +6,7 @@
  */
 
 import type { ManagedCloudProcesses } from "@opscrew/contracts";
-import { installServerLogs } from "./server-logs";
+import { installServerLogs, SEND_LAST_LINES } from "./server-logs";
 
 /** The server's metadata keys. */
 const COMPOSE_KEY = "opscrew-compose";
@@ -95,6 +95,7 @@ if caddy:
 container = answer(*compose("next.json", "ps", "-aq", "app")) or ""
 if not stays_up(container, port):
     fails(f"The new version didn't answer {route} on port {port} three times in a row within 4 minutes, without an error or a restart.", container)
+send_last_lines()
 # Each one's old copy gets its time to finish and is gone before the new one starts.
 up = subprocess.run(compose("next.json", "up", "-d", "--remove-orphans"), stdin=subprocess.DEVNULL)
 stopped = stopped_process()
@@ -252,6 +253,7 @@ caddy = write("Caddyfile", metadata("attributes/${CADDY_KEY}"))
 write("next.json", ${processes === undefined ? APP_ONLY : WITH_PROCESSES})
 run("docker", "login", "-u", "oauth2accesstoken", "--password-stdin", "https://" + image.split("/")[0], input=token.encode())
 run(*compose("next.json", "pull", "app"))
+${SEND_LAST_LINES}
 ${installServerLogs(["app", ...Object.keys(processes?.services ?? {})])}
 ${processes === undefined ? START : START_WITH_PROCESSES}
 os.replace(HOME + "/next.json", HOME + "/app.json")

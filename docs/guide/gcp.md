@@ -499,11 +499,12 @@ On a server, nothing sends the containers' lines to Cloud Logging by itself, so 
   workers and its jobs, and how their containers do. It sends nothing of a database or of the system.
 - **Late or missing lines:** a line can be about a minute late. One run sends at most 2,000 lines or
   1 MB, the newest, cuts a line at 4,000 characters, and says when it left lines out. When it can't
-  reach Cloud Logging, it tries again the next minute; the app goes on either way.
+  reach Cloud Logging, it tries again the next minute; the app goes on either way. A deploy sends the
+  newest lines once more before it replaces the containers, so only what they write as they end is lost.
 - **Where they are:** in your Google project, for 30 days unless you changed that. Whoever may read the
   project's logs can read them, also what the app logs of its users.
 - **What it costs:** the [first 50 GiB of logs a month](https://cloud.google.com/stackdriver/pricing)
-  in a project are free, then 0.50 USD per GiB. One server sends about 42 GiB a month at most, and
+  in a project are free, then 0.50 USD per GiB. One server sends about 50 GiB a month at most, and
   usually far less.
 - **On the server** each container keeps up to 30 MB: `sudo docker logs opscrew-app-1`, after
   `gcloud compute ssh <server> --tunnel-through-iap`.

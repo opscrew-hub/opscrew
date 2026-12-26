@@ -596,7 +596,7 @@ async function provision(
       ({ address, action }) => address === SERVER_LOG_ROLE && action === "create",
     )
       ? [
-          "The server's own account may from now on write log lines into the Google project (the role Logs Writer, roles/logging.logWriter), and gets no other right by it. The next deploy sets up a timer on the server, which once a minute sends the new lines of the app, its workers and its scheduled jobs, and of no database, to Cloud Logging. They are stored in your project then, 30 days unless you changed that, and whoever may read its logs can read them. Google charges nothing for the first 50 GiB of logs a month in a project, and 0.50 USD per GiB after that; this server sends at most about 42 GiB a month.",
+          "The server's own account may from now on write log lines into the Google project (the role Logs Writer, roles/logging.logWriter), and gets no other right by it. The next deploy sets up a timer on the server, which once a minute sends the new lines of the app, its workers and its scheduled jobs, and of no database, to Cloud Logging. They are stored in your project then, 30 days unless you changed that, and whoever may read its logs can read them. Google charges nothing for the first 50 GiB of logs a month in a project, and 0.50 USD per GiB after that; this server sends at most about 50 GiB a month.",
         ]
       : []),
     ...(address.present === undefined

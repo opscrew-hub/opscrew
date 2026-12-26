@@ -192,6 +192,22 @@ export const serverLogFiles = (names: readonly string[]): Readonly<Record<string
   "/etc/systemd/system/opscrew-logs.timer": TIMER,
 });
 
+/**
+ * The deploy program's function that sends the lines since the timer's last run, right before it
+ * replaces the containers that have them. A failure only means missing lines.
+ */
+export const SEND_LAST_LINES = `
+def send_last_lines():
+    if not os.path.exists("/etc/systemd/system/opscrew-logs.service"):
+        return
+    try:
+        run("systemctl", "start", "opscrew-logs.service", timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        print("The log lines of the last minute before this deploy may be missing in opscrew logs.", flush=True)
+
+
+send_last_lines()`;
+
 /** The deploy program's part that writes them. A failure only means missing lines. */
 export const installServerLogs = (names: readonly string[]): string => `
 LOGS = json.loads(${JSON.stringify(JSON.stringify(serverLogFiles(names)))})

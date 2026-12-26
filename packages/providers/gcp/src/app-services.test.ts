@@ -472,9 +472,11 @@ describe("the app on a Compute Engine server (#540)", () => {
       processes?: ManagedCloudProcesses;
       /** The worker or cron that starts again and again. */
       stops?: string;
+      /** Whether an earlier deploy installed what sends the lines, and whether that works. */
+      logs?: "sends" | "fails";
     } = {},
   ) {
-    const { previous, running, restarts = false, processes, stops = "" } = server;
+    const { previous, running, restarts = false, processes, stops = "", logs } = server;
     const dir = mkdtempSync(path.join(process.env.OPSCREW_TEST_TMP ?? os.tmpdir(), "gce-"));
     try {
       const home = path.join(dir, "home").replaceAll("\\", "/");
@@ -487,6 +489,10 @@ describe("the app on a Compute Engine server (#540)", () => {
       if (running !== undefined) {
         mkdirSync(home, { recursive: true });
         writeFileSync(path.join(home, "compose.yml"), "of an earlier OpsCrew");
+      }
+      if (logs !== undefined) {
+        mkdirSync(`${home}-units`, { recursive: true });
+        writeFileSync(`${home}-units/opscrew-logs.service`, "of an earlier deploy");
       }
       const harness = `
 import base64, http.server, io, json, os, socket, subprocess, sys, threading, time, urllib.request
@@ -517,6 +523,8 @@ def urlopen(request, timeout):
     return io.BytesIO(body.encode())
 def run(command, **options):
     calls.append(list(command))
+    if command[:2] == ["systemctl", "start"] and ${logs === "fails" ? "True" : "False"}:
+        raise subprocess.CalledProcessError(1, command)
     text = b""
     if options.get("text"):
         text = "active"
@@ -551,7 +559,8 @@ json.dump([said, calls, asked, clock[0]], open(${JSON.stringify(log)}, "w"))
       const file = path.join(dir, "harness.py");
       writeFileSync(file, harness);
       const printed = execFileSync(python ?? "", [file], { encoding: "utf8" });
-      expect(printed).toBe("");
+      if (logs === "fails") expect(printed).toContain("may be missing in opscrew logs");
+      else expect(printed).toBe("");
       const [said, calls, asked, seconds] = JSON.parse(readFileSync(log, "utf8")) as [
         string,
         string[][],
@@ -664,6 +673,25 @@ json.dump([said, calls, asked, clock[0]], open(${JSON.stringify(log)}, "w"))
       expect(web).toBeGreaterThan(0);
       expect(commands.indexOf(up("next.json"))).toBeGreaterThan(web);
       expect(commands.at(-1)).toBe("docker image prune -af");
+    },
+  );
+
+  it.skipIf(python === undefined)(
+    "sends the last lines of what it replaces, once an earlier deploy installed what does",
+    () => {
+      const last = "systemctl start opscrew-logs.service";
+      expect(deployOnServer([200]).commands).not.toContain(last);
+      for (const logs of ["sends", "fails"] as const) {
+        const { said, commands } = deployOnServer([200], { logs });
+        expect(said).toBe("");
+        expect(commands.filter((command) => command === last)).toHaveLength(1);
+        expect(commands.indexOf(last)).toBeLessThan(commands.indexOf(up("next.json")));
+        const both = deployOnServer([200], { logs, processes: PROCESSES }).commands;
+        const web = "docker compose -f ~/compose.yml -f ~/next.json up -d app caddy";
+        const order = [last, web, last, up("next.json")];
+        // The workers and jobs go minutes after the web process, so their lines go once more.
+        expect(both.filter((command) => order.includes(command))).toEqual(order);
+      }
     },
   );
 
