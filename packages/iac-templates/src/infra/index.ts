@@ -432,6 +432,9 @@ function thirdPartyEdgeRoots(
           ...(ctx.wordpress === true && plan.security.wordpressXmlrpc === true
             ? { wordpressXmlrpc: true }
             : {}),
+          ...(ctx.wordpress !== true && plan.security.probeRule === "root"
+            ? { probeRule: "root" as const }
+            : {}),
           ipv4Expr: ipv4,
           ipv6Expr: ipv6,
           hasDomainVar,
