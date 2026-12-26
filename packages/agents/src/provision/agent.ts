@@ -337,7 +337,7 @@ export async function serverAgentOf(
   }
   const committed = await composeHasAgent(root, plan);
   const off = async (
-    more: Pick<ServerAgentState, "reason" | "token" | "warning" | "gone"> = {},
+    more: Pick<ServerAgentState, "reason" | "token" | "misplaced" | "warning" | "gone"> = {},
   ): Promise<ServerAgentState> => ({
     serverAgent: committed || (await workflowHasAgent(root, plan)) ? "removed" : undefined,
     committed,

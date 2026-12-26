@@ -85,8 +85,7 @@ For [OpsCrew's agent on the server](server-agent.md), which shows the hosted das
 and state live, add one variable to the deployment environment `opscrew-production` under
 **Repository settings > Deployments**:
 
-- **Name:** `OPSCREW_AGENT_CONNECTION`. For another app its name and the environment have the app's
-  key: `OPSCREW_DOCS_AGENT_CONNECTION`.
+- **Name:** `OPSCREW_AGENT_CONNECTION`
 - **Value:** the dashboard's address, a space and the agent's token, on one line:
   `wss://<address> <token>`
 - **Secured:** on

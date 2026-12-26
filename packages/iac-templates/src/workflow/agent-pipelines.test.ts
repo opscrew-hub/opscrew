@@ -89,9 +89,12 @@ describe("where the agent's address and token are, by Git host (#667)", () => {
       const prod = planOn(provider);
       expect(agentVariables(prod)).toEqual(one ? [CONNECTION_NAME] : [URL_NAME, TOKEN_NAME]);
       expect(agentSecret(prod)).toBe(one ? CONNECTION_NAME : TOKEN_NAME);
-      expect(agentVariables(planOn(provider, { name: "staging" }))).toEqual(
-        one ? ["OPSCREW_STAGING_AGENT_CONNECTION"] : [URL_NAME, "OPSCREW_STAGING_AGENT_TOKEN"],
-      );
+      // Bitbucket deploys production alone.
+      if (one) continue;
+      expect(agentVariables(planOn(provider, { name: "staging" }))).toEqual([
+        URL_NAME,
+        "OPSCREW_STAGING_AGENT_TOKEN",
+      ]);
     }
   });
 });

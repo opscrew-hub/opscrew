@@ -317,24 +317,16 @@ describe("the app game's agent and the first app's game agent (#642, #667)", () 
   });
 
   it("each have their own where the host keeps them per environment", async () => {
-    for (const [host, name, scopes] of [
-      [GITLAB, NAME, ["game-production", "production"]],
-      [
-        BITBUCKET,
-        "OPSCREW_GAME_AGENT_CONNECTION",
-        ["opscrew-game-production", "opscrew-production"],
-      ],
-    ] as const) {
-      const { game, first, gameDeps, firstDeps } = await apps(host);
-      const s = stored(host, {
-        [at(scopes[0], name)]: "x",
-        [at(scopes[1], name)]: "y",
-        [at(scopes[0], URL_NAME)]: DASHBOARD,
-      });
-      expect(await serverAgentOf(gameDeps, game, s.source)).toMatchObject({ serverAgent: "on" });
-      await requireOwnGameAgentToken(firstDeps, first, s.source);
-      expect(s.calls).toContain(`exists ${at(scopes[0], name)}`);
-    }
+    // Bitbucket deploys one app per repository, so its two can't meet.
+    const { game, first, gameDeps, firstDeps } = await apps(GITLAB);
+    const s = stored(GITLAB, {
+      [at("game-production", NAME)]: "x",
+      [at("production", NAME)]: "y",
+      [at("game-production", URL_NAME)]: DASHBOARD,
+    });
+    expect(await serverAgentOf(gameDeps, game, s.source)).toMatchObject({ serverAgent: "on" });
+    await requireOwnGameAgentToken(firstDeps, first, s.source);
+    expect(s.calls).toContain(`exists ${at("game-production", NAME)}`);
   });
 });
 

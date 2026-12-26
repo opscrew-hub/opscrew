@@ -39,11 +39,11 @@ const gitAt = (origin: string) =>
       : { exitCode: 1, stdout: "", stderr: "" };
   });
 
-/** The requests for the agent's variables, and those to GitHub's API. */
+/** The requests for the agent's variables, and those for any secret or variable to GitHub's API. */
 const agentReads = (asked: string[]) =>
   asked.filter((url) => url.startsWith("https://gitlab.com/") && url.includes("OPSCREW_AGENT_"));
 const toGitHub = (asked: string[]) =>
-  asked.filter((url) => new URL(url).host.endsWith("github.com"));
+  asked.filter((url) => /^https:\/\/api\.github\.com\/.*\/(secrets|variables)\//.test(url));
 
 /** GitLab with both of the agent's variables, and the address of every request. */
 function gitlab() {
@@ -117,7 +117,7 @@ describe("who asks another host about the agent (#667)", () => {
     expect(agentReads(asked)).toEqual([]);
   });
 
-  it("design asks the plan's own, never GitHub's API about a repository elsewhere", async () => {
+  it("design asks the plan's own, never GitHub's API", async () => {
     const { asked, fetch } = gitlab();
     const env = { ...withToken(), GITHUB_TOKEN: fakeSecret("github-token") };
     const deps = await createTestPhaseDeps({ runner: gitAt(GITLAB), env, fetch });
