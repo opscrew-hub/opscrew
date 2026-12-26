@@ -54,6 +54,9 @@ address has one (`AZURE_DEVOPS_HOST=tfs.example.com:8443`).
   - Pipeline Resources (Use & manage)
   - Project and Team (Read & write)
 
+  With an [agent pool of yours](#your-own-agent-pool) in `cicd.pool`, add **Agent Pools (Read)** if
+  OpsCrew should open the pool to its pipeline.
+
   Several of these are marked high privilege. The token can never do more than your own account
   can, but within that it can change your project's repositories, pipelines and their secrets, so
   keep it out of files and shared shells. OpsCrew masks it in everything it prints.
@@ -165,6 +168,29 @@ another pipeline, or of OpsCrew's pipeline on another branch, reaches none of th
 edits the pipeline file on that branch to print a secret. The environment also gets an **Exclusive
 lock** check, so one deploy or rollback runs at a time.
 
+### Your own agent pool
+
+A pool lets a pipeline in only once somebody permits it. With `cicd.pool` set, provision permits
+OpsCrew's pipeline on that pool, and nothing more: it never opens the pool to every pipeline, and
+changes no other pipeline's access. That needs the **Agent Pools (Read)** scope and the
+Administrator role on the pool. Without them provision warns and goes on, and the first run waits
+until you permit it: open **Project settings > Agent pools >** your pool **> Security** and add the
+pipeline under **Pipeline permissions**, or choose **View > Permit** on the waiting run.
+
+### The recovery copy and its key
+
+Provision also commits the [encrypted recovery copy](secrets-recovery.md) of the app's secrets
+(`opscrew/secrets.sops.json`). In a terminal it writes the copy's age key once, to a file outside the
+project, and stores it nowhere else. If you set the app up before OpsCrew did this on Azure DevOps,
+your next `opscrew provision` adds the copy. It asks where to write the key, and the pull request you
+approve also has the copy, `opscrew/.sops.yaml` and `.gitattributes` in it.
+
+In a pipeline (`OPSCREW_ACTIONS_RUN=1`) OpsCrew asks for one more approval and stores the first key as
+`OPSCREW_RECOVERY_KEY` in a variable group of the repository's own, `opscrew-<repo>_repository`, which
+belongs to no environment. Only the pipeline of that run may use the group, and only on the
+repository's default branch. OpsCrew's deploy pipeline can't. The run's pipeline must have its YAML
+file in this repository. Nobody can read the key back.
+
 Everything OpsCrew creates says `Managed by OpsCrew (<its name>, repository <repository id>); do
 not edit.` in its description. If a group, secure file or environment of the same name exists
 without that line, or with another repository's id, provision leaves it unchanged and stops before
@@ -269,7 +295,7 @@ command in a terminal.
     a repository on GitHub.
   - `opscrew rotate <name>` stops before anything happens: it has to replace the deploy secrets and pause the
     deploys, which OpsCrew does only on GitHub. Give the app a new value of one of its own secrets with
-    `npx opscrew values set <name>`.
+    `npx opscrew values set <name>`. `npx opscrew rotate recovery-key` works here too.
   - `opscrew verify` skips the check from outside a [server at home](home-hosting.md) and says how to
     check with your phone.
 - **No previews.** Azure Repos pipelines can't start on a pull request from the pipeline file (that
@@ -289,6 +315,7 @@ command in a terminal.
   environment:
   - the pipeline in the folder `\OpsCrew\<repository name>` (**Pipelines**, the pipeline's menu, **Delete**);
   - the variable group `opscrew-<repo>-<environment>` (**Pipelines > Library**);
+  - once, the repository's variable group `opscrew-<repo>_repository`, if there is one;
   - the secure file `opscrew-<repo>-<environment>-ssh-key` (**Pipelines > Library > Secure files**);
   - the environment `opscrew-<repo>-<environment>` (**Pipelines > Environments**);
   - if no other pipeline needs it, **Limit variables that can be set at queue time** (**Project
