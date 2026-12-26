@@ -12,7 +12,7 @@
  */
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   DOCKER_LINUXGSM_ENV_PATHS,
@@ -28,7 +28,7 @@ import {
   type LinuxGsmFacts,
   linuxGsmUser,
 } from "@opscrew/connector-ssh-host";
-import type { RemoteExec } from "@opscrew/contracts";
+import type { RemoteExec, RenderedFile } from "@opscrew/contracts";
 import { sha256Hex } from "@opscrew/core";
 import { materializeFixture } from "@opscrew/core/testing";
 import {
@@ -52,6 +52,7 @@ import { previewDeploymentFiles, runProvision } from "../provision";
 import { deploymentRenderContext } from "../provision/render";
 import { updateWorkflows } from "../provision/workflows-update";
 import type { DeployFilesProposal } from "../retarget/steps";
+import { prepareRenderedFile } from "../shared";
 import { provisionedPlanSha256 } from "../shared/provisioned-plan";
 import { createTestPhaseDeps, euCatalog, makeRequirements, SERVER_IPV4 } from "../testing";
 import { a2sConnectionRefused, buildA2sInfoReply, createFakeA2sSockets } from "./__fixtures__/a2s";
@@ -527,15 +528,19 @@ describe("end-to-end fake-world game runtime migration in BOTH directions (issue
     // Seed fake GitHub deploy branch with the deployed Docker plan + rendered Docker files.
     const branchFiles = new Map<string, string>();
     const github = new FakeMigrationGitHub();
+    const applyFileToBranch = async (f: RenderedFile) => {
+      const prepared = prepareRenderedFile(f, branchFiles.get(f.path), deps.version);
+      branchFiles.set(f.path, prepared.content);
+      await mkdir(dirname(join(root, f.path)), { recursive: true });
+      await writeFile(join(root, f.path), prepared.content, "utf8");
+    };
     const syncBranch = async (plan: DeployPlan) => {
       const planYaml = serializeArtifact("plan", plan);
       github.setPlan(plan.cicd.branch, "opscrew/plan.yaml", plan);
       branchFiles.set("opscrew/plan.yaml", planYaml);
       const files = await renderRealFiles(plan);
       for (const f of files) {
-        branchFiles.set(f.path, f.content);
-        await mkdir(join(root, f.path, ".."), { recursive: true });
-        await writeFile(join(root, f.path), f.content, "utf8");
+        await applyFileToBranch(f);
       }
     };
     await syncBranch(deployedDocker);
@@ -545,7 +550,7 @@ describe("end-to-end fake-world game runtime migration in BOTH directions (issue
     server.boundsSha256 = initBounds ? sha256Hex(initBounds.content) : undefined;
 
     let nowMs = Date.parse("2026-12-26T12:00:00.000Z");
-    let pendingPrFiles: readonly { path: string; content: string }[] = [];
+    let pendingPrFiles: readonly RenderedFile[] = [];
     const proposedPrs: string[] = [];
 
     const makeServices = () => ({
@@ -566,7 +571,7 @@ describe("end-to-end fake-world game runtime migration in BOTH directions (issue
         branch,
       }: {
         plan: DeployPlan;
-        files: readonly { path: string; content: string }[];
+        files: readonly RenderedFile[];
         branch: string;
       }): Promise<DeployFilesProposal> => {
         pendingPrFiles = files;
@@ -581,9 +586,7 @@ describe("end-to-end fake-world game runtime migration in BOTH directions (issue
 
     const mergePendingPr = async (planForBranch: DeployPlan) => {
       for (const f of pendingPrFiles) {
-        branchFiles.set(f.path, f.content);
-        await mkdir(join(root, f.path, ".."), { recursive: true });
-        await writeFile(join(root, f.path), f.content, "utf8");
+        await applyFileToBranch(f);
       }
       github.setPlan(planForBranch.cicd.branch, "opscrew/plan.yaml", planForBranch);
       branchFiles.set("opscrew/plan.yaml", serializeArtifact("plan", planForBranch));
@@ -690,7 +693,12 @@ describe("end-to-end fake-world game runtime migration in BOTH directions (issue
     // =========================================================================
     // DIRECTION 2: native LinuxGSM -> Docker
     // =========================================================================
-    await writeDeclaredYaml([...dockerDeclared, "game:", "  runtime: docker"]);
+    await writeDeclaredYaml([
+      ...dockerDeclared,
+      "game:",
+      "  runtime: docker",
+      "  console: linuxgsm",
+    ]);
     const designedDocker = await runDesign(deps, { catalog: euCatalog() });
     expect(designedDocker.plan.gameServer?.runtime).toBe("docker");
     expect(designedDocker.plan.processes.workers.map((w) => w.name)).toEqual(["agent"]);

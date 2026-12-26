@@ -1113,6 +1113,7 @@ describe("runDesign with opscrew/declared.yaml (066 T6604)", () => {
           '    - { name: agent, command: "node agent.mjs", memoryMb: 128, enabled: true }',
           "game:",
           "  runtime: docker",
+          "  console: linuxgsm",
           "",
         ].join("\n"),
       );

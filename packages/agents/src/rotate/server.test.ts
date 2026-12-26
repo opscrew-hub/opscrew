@@ -1312,6 +1312,7 @@ describe("rotateServices of a native LinuxGSM game (093)", () => {
         agent: {
           enabled: true,
           console: "rcon",
+          allowedActions: ["status"],
           rcon: { port: 7777, passwordVar: "RCON_PASSWORD", protocol: "satisfactory" },
         },
       },
