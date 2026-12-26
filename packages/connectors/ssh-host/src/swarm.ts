@@ -501,7 +501,8 @@ const SwarmTaskSchema = z.object({
  * The state of each service of the stack `stack` and of its tasks, strictly read-only; `undefined`
  * when the manager gave no whole answer, as when a task went while it was read. A task's and its
  * service's settings are compared by their SHA-256, made on the manager: no value of them leaves
- * it but the run number.
+ * it but the run number. Docker shows a service with the defaults its file left out (Docker's
+ * `InterpolateService`) and a task without them, so both are compared without.
  */
 export async function swarmStackState(
   remote: RemoteExec,
@@ -511,14 +512,17 @@ export async function swarmStackState(
     "swarm-state",
     { STACK: stack },
     `
+_digest() {
+  sed -e 's/,"StopGracePeriod":10000000000//' -e 's/,"DNSConfig":{}//' -e 's/,"Resources":{}//' -e 's/,"Delay":5000000000//' -e 's/,"RestartPolicy":{"Condition":"any","MaxAttempts":0}//' -e 's/,"Placement":{}//' | sha256sum | cut -d ' ' -f 1
+}
 for _id in $(docker service ls --quiet --filter "label=com.docker.stack.namespace=$STACK"); do
   printf 'service '
   docker service inspect --format '{"name":{{json .Spec.Name}},"replicas":{{if .Spec.Mode.Replicated}}{{json .Spec.Mode.Replicated.Replicas}}{{else}}null{{end}},"update":"{{if .UpdateStatus}}{{.UpdateStatus.State}}{{end}}","run":"{{range .Spec.TaskTemplate.ContainerSpec.Env}}{{$pair := split . "="}}{{if eq (index $pair 0) "OPSCREW_RUN"}}{{index $pair 1}}{{end}}{{end}}"}' "$_id"
-  printf 'spec %s\\n' "$(docker service inspect --format '{{json .Spec.TaskTemplate}}' "$_id" | sha256sum | cut -d ' ' -f 1)"
+  printf 'spec %s\\n' "$(docker service inspect --format '{{json .Spec.TaskTemplate}}' "$_id" | _digest)"
   for _task in $(docker service ps --quiet --no-trunc "$_id"); do
     printf 'task '
     docker inspect --type task --format '{"id":{{json .ID}},"state":{{json .Status.State}},"exit":{{if .Status.ContainerStatus}}{{json .Status.ContainerStatus.ExitCode}}{{else}}null{{end}},"error":{{json .Status.Err}}}' "$_task"
-    printf 'made %s\\n' "$(docker inspect --type task --format '{{json .Spec}}' "$_task" | sha256sum | cut -d ' ' -f 1)"
+    printf 'made %s\\n' "$(docker inspect --type task --format '{{json .Spec}}' "$_task" | _digest)"
   done
 done
 echo end

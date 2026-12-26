@@ -882,19 +882,22 @@ esac`,
     const [old, now] = ["o".repeat(25), "n".repeat(25)];
     try {
       const secret = sha256Hex("owner");
-      const spec = `{"ContainerSpec":{"Env":["OWNER=${secret}","OPSCREW_RUN=7"]}}`;
+      // Docker shows a service with its defaults, and a task as the file has it.
+      const env = `{"ContainerSpec":{"Image":"app","Env":["OWNER=${secret}","OPSCREW_RUN=7"]`;
+      const service = `${env},"StopGracePeriod":10000000000,"DNSConfig":{}},"Resources":{},"RestartPolicy":{"Condition":"none","Delay":5000000000,"MaxAttempts":1},"Placement":{},"ForceUpdate":0}`;
+      const task = `${env}},"RestartPolicy":{"Condition":"none","MaxAttempts":1},"ForceUpdate":0}`;
       h.stub(
         "docker",
         `case "$1 $2" in
   "service ls") echo id1 ;;
   "service ps") printf '%s\\n' ${now} ${old} ;;
   "service inspect") case "$4" in
-    '{{json .Spec.TaskTemplate}}') echo '${spec}' ;;
+    '{{json .Spec.TaskTemplate}}') echo '${service}' ;;
     *) echo '{"name":"opscrew-shop_release","replicas":1,"update":"completed","run":"7"}' ;;
   esac ;;
   "inspect --type") case "$5 $6" in
-    '{{json .Spec}} ${now}') echo '${spec}' ;;
-    '{{json .Spec}} ${old}') echo '{"ContainerSpec":{"Env":["OPSCREW_RUN=6"]}}' ;;
+    '{{json .Spec}} ${now}') echo '${task}' ;;
+    '{{json .Spec}} ${old}') echo '${task.replace("RUN=7", "RUN=6")}' ;;
     *${now}) echo '{"id":"${now}","state":"failed","exit":3,"error":"task: non-zero exit (3)"}' ;;
     *) echo '{"id":"${old}","state":"complete","exit":0,"error":""}' ;;
   esac ;;
