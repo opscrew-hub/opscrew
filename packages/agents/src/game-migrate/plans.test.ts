@@ -1,5 +1,5 @@
 import { writeFile } from "node:fs/promises";
-import { DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
+import { type DeployPlan, DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { createTestPhaseDeps } from "../testing";
 import {
@@ -13,6 +13,7 @@ import {
   nonRuntimePlanDiff,
   RUNTIME_FIELDS,
 } from "./plans";
+import { withRconVariable } from "./rcon-commands";
 
 describe("game-migrate plans & RUNTIME_FIELDS (T9209, D1, FR-9210)", () => {
   it("reads the source plan from the deploy branch on fake GitHub and the destination from the working copy", async () => {
@@ -110,6 +111,37 @@ describe("game-migrate plans & RUNTIME_FIELDS (T9209, D1, FR-9210)", () => {
       }
     },
   );
+
+  it("takes a Docker plan's rcon.commands as part of the move to bare metal, and rebuilds its password variable (#666)", async () => {
+    const { docker, native } = await designGamePlanPair("armarserver");
+    const variable = { name: "RCON_PASSWORD", secret: true, source: "generated" as const };
+    const withRcon = (plan: DeployPlan, rcon: object, env = [...plan.app.env, variable]) =>
+      DeployPlanSchema.parse({
+        ...plan,
+        app: { ...plan.app, env },
+        gameServer: { ...plan.gameServer, agent: { ...plan.gameServer?.agent, rcon } },
+      });
+    const own = { port: 27015, passwordVar: "RCON_PASSWORD" };
+    const source = withRcon(docker, { ...own, commands: true });
+    expect(nonRuntimePlanDiff(source, native)).toEqual([]);
+    // A native plan that still has the variable is no other change either.
+    const kept = DeployPlanSchema.parse({ ...native, app: { ...native.app, env: source.app.env } });
+    expect(nonRuntimePlanDiff(source, kept)).toEqual([]);
+    expect(withRconVariable(native, source.gameServer?.agent).app.env).toEqual(source.app.env);
+    expect(withRconVariable(kept, source.gameServer?.agent)).toBe(kept);
+    expect(withRconVariable(native, docker.gameServer?.agent)).toBe(native);
+
+    // With a dialect, only commands goes; any other difference is still one.
+    const dialect = { ...own, protocol: "bercon", dialect: "arma-reforger" };
+    const both = withRcon(docker, { ...dialect, commands: true });
+    expect(nonRuntimePlanDiff(both, withRcon(native, dialect))).toEqual([]);
+    expect(nonRuntimePlanDiff(both, withRcon(native, { ...dialect, port: 27016 }))).toEqual([
+      "gameServer.agent.rcon.port",
+    ]);
+    expect(nonRuntimePlanDiff(both, native)).toContain("gameServer.agent.rcon");
+    // Turning it on isn't part of a move to Docker.
+    expect(nonRuntimePlanDiff(native, source)).toContain("gameServer.agent.rcon");
+  });
 
   it("flags memory changes in memoryChangedPlanPair as disallowed non-runtime changes", async () => {
     const { docker, native } = await memoryChangedPlanPair("armarserver");

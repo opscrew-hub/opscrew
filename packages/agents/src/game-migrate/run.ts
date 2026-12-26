@@ -135,6 +135,7 @@ import {
   readDestinationPlan,
 } from "./plans";
 import { buildGameMigrationPreview, formatGameMigrationPreview } from "./preview";
+import { withRconVariable } from "./rcon-commands";
 import {
   type A2SBaselineResult,
   assertNoGameMigrationRefusals,
@@ -1632,7 +1633,7 @@ export async function runGameMigration(
     if (recorded !== undefined && gameServerRuntimeOf(loaded.source) !== recorded.from.runtime) {
       // Branch already updated `opscrew/plan.yaml`; reconstruct source from `migration.from`.
       source = DeployPlanSchema.parse({
-        ...loaded.source,
+        ...withRconVariable(loaded.source, recorded.from.agent),
         gameServer: {
           runtime: recorded.from.runtime,
           ...(recorded.from.linuxgsm !== undefined ? { linuxgsm: recorded.from.linuxgsm } : {}),
@@ -1646,7 +1647,7 @@ export async function runGameMigration(
     if (recorded === undefined) throw error;
     // Fallback when resuming an already-recorded migration whose branch plan cannot be read.
     source = DeployPlanSchema.parse({
-      ...destination,
+      ...withRconVariable(destination, recorded.from.agent),
       gameServer: {
         runtime: recorded.from.runtime,
         ...(recorded.from.linuxgsm !== undefined ? { linuxgsm: recorded.from.linuxgsm } : {}),

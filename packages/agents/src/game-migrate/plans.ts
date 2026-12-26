@@ -18,6 +18,7 @@ import {
 } from "@opscrew/plan-schema";
 import { parse as parseYaml } from "yaml";
 import type { PhaseDeps } from "../context";
+import { withoutDockerRconCommands } from "./rcon-commands";
 import { MIGRATE_COMMAND, refused } from "./texts";
 
 /**
@@ -248,14 +249,18 @@ function canonicalWritableConfig(
  * limits, `controls`, `rcon`) are diffed strictly; `allowedActions` is compared as an unordered
  * set so re-ordering without changing permissions does not false-positive, and `writableConfigs`
  * is compared after rebasing `serverfiles/` vs `/data` so widening grants or keys is refused while
- * pure path rebasing is allowed.
+ * pure path rebasing is allowed. A move to bare metal loses `rcon.commands`
+ * ({@link withoutDockerRconCommands}), which is no other change.
  */
 export function nonRuntimePlanDiff(
   source: DeployPlan,
   destination: DeployPlan,
   runtimeFields: readonly string[] = RUNTIME_FIELDS,
 ): string[] {
-  const strippedSource = stripRuntimeFields(source, runtimeFields);
+  const strippedSource = stripRuntimeFields(
+    withoutDockerRconCommands(source, destination),
+    runtimeFields,
+  );
   const strippedDest = stripRuntimeFields(destination, runtimeFields);
 
   // Normalize `allowedActions` order before deep-diffing so order-only differences don't trigger,

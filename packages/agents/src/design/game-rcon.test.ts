@@ -296,6 +296,49 @@ describe("design with RCON protocols, dialects and controls (feature 091, T9113)
       expect(passwords(switched.plan)).toEqual([]);
     });
 
+    it("takes rcon.commands beside console: linuxgsm, keeps it on a re-design, and says when a declared console drops it (#666)", async () => {
+      const rcon = { port: 27015, passwordVar: "RCON_PASSWORD", commands: true };
+      const deps = await dockerPlan({ console: "linuxgsm" });
+      await declare(deps, { game: { console: "linuxgsm", rcon } });
+      const first = await design(deps);
+      expect(first.plan.gameServer?.agent).toMatchObject({ console: "linuxgsm", rcon });
+      expect(passwords(first.plan)).toEqual([GENERATED]);
+      expect(controlsLine(deps)).toContain("Console commands go over this RCON");
+      await declare(deps, {});
+      const kept = await design(deps);
+      expect(kept.plan.gameServer?.agent?.rcon).toEqual(rcon);
+      expect(passwords(kept.plan)).toEqual([GENERATED]);
+      expect(deps.reporter.text()).not.toContain("Left out gameServer.agent.rcon.commands");
+
+      await declare(deps, { game: { console: "linuxgsm" } });
+      const dropped = await design(deps);
+      expect(dropped.plan.gameServer?.agent).not.toHaveProperty("rcon");
+      expect(deps.reporter.text()).toContain(
+        "Left out gameServer.agent.rcon.commands, so console commands go through the game's tmux session again",
+      );
+    });
+
+    it("leaves rcon.commands out of a plan that moves to bare metal, keeping a dialect's RCON (#666)", async () => {
+      for (const [rcon, left] of [
+        [{ port: 27015, passwordVar: "RCON_PASSWORD", commands: true }, undefined],
+        [{ ...BERCON, commands: true }, BERCON],
+      ] as const) {
+        const deps = await dockerPlan({
+          console: "linuxgsm",
+          rcon,
+          allowedActions: ["status", "console-command", "world-backup"],
+          worldDir: "world",
+          backupLimits: { dir: "backups", maxCount: 5, minFreeDiskMb: 1024 },
+        });
+        await declare(deps, {
+          game: { runtime: "linuxgsm", linuxgsm: { serverScript: "armarserver" } },
+        });
+        const { plan } = await design(deps);
+        expect(plan.gameServer?.agent?.rcon).toEqual(left);
+        expect(deps.reporter.text()).toContain("it works only in Docker");
+      }
+    });
+
     it("never picks RCON by itself", async () => {
       const deps = await dockerPlan({});
       await declare(deps, {});

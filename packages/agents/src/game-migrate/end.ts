@@ -133,6 +133,7 @@ import {
   loadMigrationPlans,
   readDestinationPlan,
 } from "./plans";
+import { withRconVariable } from "./rcon-commands";
 import type { A2SBaselineResult } from "./refusals";
 import {
   buildGameMigrationStepParams,
@@ -1529,7 +1530,7 @@ async function reconstructSourcePlan(
   }
 
   return DeployPlanSchema.parse({
-    ...destination,
+    ...withRconVariable(destination, recorded.from.agent),
     gameServer: {
       runtime: recorded.from.runtime,
       ...(recorded.from.linuxgsm !== undefined ? { linuxgsm: recorded.from.linuxgsm } : {}),
