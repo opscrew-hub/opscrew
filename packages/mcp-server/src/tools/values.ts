@@ -17,6 +17,7 @@ import {
   requireGitRepo,
   setupGitHub,
   setupGitPlatform,
+  steamLoginRows,
   usesDirectPlatformSecrets,
 } from "@opscrew/agents";
 import { listText, OpsCrewError, Redactor, toPosixRelative, upperFirst } from "@opscrew/core";
@@ -108,7 +109,8 @@ export function registerValuesTools(
         const plan = await readArtifact("plan", phase.paths.files.plan);
         const record = await readAppValues(phase);
         const listRedactor = makeRecordRedactor(recordedSecretValues(plan, record));
-        const rows = appValueRows(plan, record).map((row) =>
+        const steam = await steamLoginRows(phase, plan);
+        const rows = [...appValueRows(plan, record), ...steam].map((row) =>
           !row.secret && row.value !== undefined
             ? { ...row, value: phase.redactor.redact(listRedactor.redact(row.value)) }
             : row,

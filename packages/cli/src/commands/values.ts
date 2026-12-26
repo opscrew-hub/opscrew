@@ -3,6 +3,9 @@ import {
   appValueRows,
   changeAppValues,
   changePlatformAppValues,
+  changeSteamLogin,
+  changesSteamLogin,
+  checkSteamLoginChange,
   checkValueChange,
   chooseDeployBranch,
   cloudValuesNote,
@@ -15,6 +18,7 @@ import {
   requireGitRepo,
   setupGitHub,
   setupGitPlatform,
+  steamLoginRows,
   usesDirectPlatformSecrets,
 } from "@opscrew/agents";
 import { errorText, listText, OpsCrewError, Redactor, toPosixRelative } from "@opscrew/core";
@@ -215,6 +219,30 @@ async function change(
     ...(flags.yes === true ? { assumeYes: true } : {}),
   });
   const plan = await readArtifact("plan", deps.paths.files.plan);
+  // The game's Steam login (#636) stays on this computer: no GitHub, no plan entry, no deploy.
+  const login = { set: setNames, unset: command === "unset" ? names : [] };
+  if (changesSteamLogin(login)) {
+    await checkSteamLoginChange(deps, plan, {
+      ...login,
+      plain: flags.plain,
+      redeploy: flags.redeploy,
+    });
+    const [only] = setNames;
+    const set =
+      flags.planOnly === true && fromFile === undefined
+        ? Object.fromEntries(setNames.map((item) => [item, undefined]))
+        : (fromFile ??
+          (only === undefined
+            ? {}
+            : { [only]: await inputValueOf(ctx, only, flags, name, again) }));
+    await changeSteamLogin(deps, plan, {
+      set,
+      unset: login.unset,
+      planOnly: flags.planOnly === true,
+    });
+    if (flags.planOnly === true) ctx.report?.markPlanOnly();
+    return;
+  }
   const services = servicesOf(ctx).provision ?? {};
   // Every check that needs no value runs before one is asked for or read.
   const checked = await checkValueChange(
@@ -282,7 +310,10 @@ async function list(ctx: CliContext, flags: AppEnvFlags): Promise<void> {
   for (const secret of recordedSecretValues(plan, record)) {
     listRedactor.addLiteral(secret, "app-env");
   }
-  const rows = appValueRows(plan, record);
+  const steam = await steamLoginRows(deps, plan);
+  const rows = [...appValueRows(plan, record), ...steam].sort((a, b) =>
+    a.name.localeCompare(b.name),
+  );
   if (rows.length === 0) {
     ctx.stdout(`The app has no values in ${name}.\n`);
     return;
