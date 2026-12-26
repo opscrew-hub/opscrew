@@ -29,6 +29,26 @@ export interface ContainerMount {
   destination: string;
 }
 
+const mountOf = (mount: MountSpec) => ({
+  Type: mount.type,
+  Source: mount.source,
+  Target: mount.target,
+  ReadOnly: mount.readOnly ?? false,
+});
+
+/** {@link ContainerSpec.memory}, as `docker volume create --opt type=tmpfs` makes it. */
+const memoryAt = (target: string) => ({
+  Type: "volume",
+  Target: target,
+  VolumeOptions: {
+    NoCopy: true,
+    DriverConfig: {
+      Name: "local",
+      Options: { type: "tmpfs", device: "tmpfs", o: "size=64m,mode=0700" },
+    },
+  },
+});
+
 /** What {@link DockerClient.createContainer} creates. */
 export interface ContainerSpec {
   image: string;
@@ -40,6 +60,13 @@ export interface ContainerSpec {
    * creating it (a named volume is still created).
    */
   mounts?: readonly MountSpec[];
+  /**
+   * A folder at this path that is only in the server's memory (a tmpfs), for root alone. It is an
+   * unnamed volume, since an archive can't reach a container's own tmpfs: it starts empty with the
+   * container, takes archives only while that runs, and is gone when the container ends, also when
+   * it is killed.
+   */
+  memory?: string;
   /** The network it joins (`none` for none); Docker's default bridge when omitted. */
   network?: string;
 }
@@ -300,12 +327,10 @@ export function dockerClient(transport: DockerTransport): DockerClient {
         Env: Object.entries(spec.env ?? {}).map(([name, value]) => `${name}=${value}`),
         Labels: spec.labels ?? {},
         HostConfig: {
-          Mounts: spec.mounts?.map((mount) => ({
-            Type: mount.type,
-            Source: mount.source,
-            Target: mount.target,
-            ReadOnly: mount.readOnly ?? false,
-          })),
+          Mounts:
+            spec.memory === undefined
+              ? spec.mounts?.map(mountOf)
+              : [...(spec.mounts ?? []).map(mountOf), memoryAt(spec.memory)],
           NetworkMode: spec.network,
         },
       };

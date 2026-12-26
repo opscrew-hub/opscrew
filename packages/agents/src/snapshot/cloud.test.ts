@@ -1,7 +1,7 @@
 /** `opscrew snapshot delete` and `snapshot schedule` on AWS, Azure and Google Cloud (US3). */
 import { readFile } from "node:fs/promises";
 import type { ManagedCloudConnector } from "@opscrew/contracts";
-import { type DeployPlan, readArtifact } from "@opscrew/plan-schema";
+import { type DeployPlan, readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import {
   CLOUD_FACTS,
@@ -10,9 +10,12 @@ import {
   type ManagedCloudProjectOptions,
   managedCloudProject,
   ScriptedApprovalHandler,
+  testPlan,
 } from "../testing";
 import { deleteSnapshot } from "./delete";
+import { drillSnapshot } from "./drill";
 import { snapshotScheduleOff, snapshotScheduleOn } from "./schedule";
+import { takeSnapshot } from "./take";
 
 type Cloud = (typeof MANAGED_CLOUDS)[number];
 
@@ -37,6 +40,32 @@ async function deployed(
 
 describe.each(MANAGED_CLOUDS)("opscrew snapshot delete on %s", (id) => {
   const { name, region, database } = CLOUD_FACTS[id];
+
+  it("is refused with a snapshot and a drill while the app moves there", async () => {
+    const { deps, services, requests, methods } = await deployed(id);
+    const plan = await readArtifact("plan", deps.paths.files.plan);
+    // The database there may be empty until the move's window.
+    const retarget = {
+      from: { target: testPlan({ provider: "digitalocean" }).target, deploy: plan.deploy },
+      step: "created" as const,
+      empty: [],
+      startedAt: "2026-10-13T12:00:00.000Z",
+    };
+    await writeArtifact("plan", deps.paths.files.plan, { ...plan, retarget });
+    const before = methods().length;
+    for (const [run, what] of [
+      [() => takeSnapshot(deps, { services }), "take a snapshot"],
+      [() => deleteSnapshot(deps, "backup-1", { services }), "delete a snapshot"],
+      [() => drillSnapshot(deps, undefined, { services }), "run a restore drill"],
+    ] as const) {
+      await expect(run()).rejects.toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringContaining(`OpsCrew does not ${what} while the app moves`),
+      });
+    }
+    expect(requests()).toEqual([]);
+    expect(methods()).toHaveLength(before);
+  });
 
   it("lists again before it says that one was already gone", async () => {
     let listed = 0;

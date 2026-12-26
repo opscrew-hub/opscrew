@@ -2,7 +2,7 @@
  * Azure operational phases (Feature 038, T3806):
  * status, logs (Log Analytics), verify, drift, backups/restore drills (approval-gated),
  * Key Vault secret rotation (out-of-band), advise, destroy (typed confirmation + hash-bound apply),
- * and `planAzureRetarget`, which no command uses: `opscrew retarget` refuses Azure (issue #531).
+ * and `planAzureRetarget`, which no command uses.
  */
 import { createHash } from "node:crypto";
 import { mkdir } from "node:fs/promises";
@@ -464,6 +464,8 @@ type AzureDestroyOptions = AzurePlanInput & {
   readonly engine: IacEngine;
   /** Also deletes the app's files, through an approval of their own. */
   readonly deleteData?: boolean;
+  /** The place, in words, that the domain leads to again: a move there was undone. */
+  readonly backAt?: string;
 };
 
 interface AzureDestroyResult {
@@ -572,6 +574,7 @@ async function destroy(
     });
     const staticIp = outputs.static_ip;
     const { left } = await removeManagedDns(deps, {
+      ...(options.backAt === undefined ? {} : { backAt: options.backAt }),
       plan,
       provider: "Azure",
       ...written,

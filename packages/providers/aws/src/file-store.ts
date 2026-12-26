@@ -14,7 +14,7 @@ import { AwsProviderError } from "./connector";
 const GIB = 1024 ** 3;
 /** S3 copies a larger file only in parts, of which it takes 10,000. */
 const ONE_COPY = 5 * GIB;
-const PART = GIB / 2;
+export const PART = GIB / 2;
 const PARTS = 10_000;
 /** The tries of one call that S3 is too busy for: about a minute in all. */
 const TRIES = 7;
@@ -67,7 +67,7 @@ export const tag = (xml: string, name: string) => {
   const value = new RegExp(`<${name}>([^<]*)</${name}>`).exec(xml)?.[1];
   return value === undefined ? undefined : plain(value);
 };
-const errorCode = ({ text }: Answer) =>
+export const errorCode = ({ text }: Answer) =>
   /<Error>/.test(text) ? (tag(text, "Code") ?? "unknown") : undefined;
 
 export interface Tools {
@@ -84,7 +84,7 @@ export interface Tools {
   readonly sleep: (ms: number) => Promise<void>;
 }
 
-const succeeded = ({ status }: Answer) => status >= 200 && status < 300;
+export const succeeded = ({ status }: Answer) => status >= 200 && status < 300;
 
 /** The calls to one bucket. */
 export function bucketCalls(tools: Tools, bucket: string) {

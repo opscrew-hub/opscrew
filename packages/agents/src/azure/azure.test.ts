@@ -1429,6 +1429,40 @@ describe("Azure core phase orchestration (Feature 038 T3806)", () => {
     expect(iamTf).toContain("repo:acme/shop:environment:prod");
   });
 
+  it("holds the domain's record back for a move, and binds nothing until it leads here (feature 104)", async () => {
+    const { deps, root } = await createTestDeps();
+    const designed = await runAzureDesign(deps, {
+      optionId: "azure-lean",
+      setFlags: ["compute=container-apps"],
+      allowWorkspaceFallback: true,
+    });
+    const fqdn = "opscrew-shop-api-prod.blueriver-1a2b3c.westeurope.azurecontainerapps.io";
+    const engine = fakeEngine({
+      outputs: {
+        asuid_validation_records: [{ name: "asuid.shop.example.com", value: "TOKEN-123" }],
+        app_fqdn: fqdn,
+      },
+    });
+    const cloudflare = fakeManagedZone();
+    const result = await runAzureProvision(deps, {
+      plan: designed.plan,
+      engine,
+      githubRepo: "acme/shop",
+      connector: fakeConnector(),
+      allowWorkspaceFallback: true,
+      cloudflare: cloudflare.managed,
+      holdAddress: true,
+    });
+    expect(cloudflare.records()).toEqual(['TXT asuid.shop.example.com "TOKEN-123"']);
+    expect(result.heldDnsRecords).toEqual([
+      expect.objectContaining({ type: "CNAME", name: "shop.example.com", content: fqdn }),
+    ]);
+    expect(result.domainBound).toBe(false);
+    expect(engine.applyCalls).toBe(1);
+    const files = await readdir(path.join(root, designed.plan.infra.dir));
+    expect(files).not.toContain("custom-domain.tf");
+  });
+
   it("asks about a hand-edited deploy workflow only once even when custom-domain binding runs two rounds", async () => {
     const { deps, root } = await createTestDeps();
     const designed = await runAzureDesign(deps, {

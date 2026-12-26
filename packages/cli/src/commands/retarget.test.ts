@@ -420,14 +420,19 @@ describe.skipIf(!GIT)("opscrew retarget", () => {
     expect((await readArtifact("plan", move.paths.files.plan)).retarget).toBeUndefined();
   });
 
-  it.each(["aws", "azure", "gcp"])("refuses a move to %s plainly (#531)", async (cloud) => {
+  it("offers a move to AWS and Google Cloud, with the flags those take", async () => {
     move = await moveProject();
     const ctx = move.context();
-    expect(await run(ctx, "retarget", "--to", cloud)).toBe(1);
-    expect(ctx.errors).toContain("OpsCrew doesn't move an app to or away from");
-    expect(ctx.errors).toContain("opscrew destroy");
-    expect(move.events).toEqual([]);
-    expect((await readArtifact("plan", move.paths.files.plan)).retarget).toBeUndefined();
+    expect(await run(ctx, "retarget", "--help")).toBe(0);
+    expect(ctx.output).toContain("opscrew retarget --to aws");
+    expect(ctx.output).toContain("opscrew retarget --to azure");
+    expect(ctx.output).toContain("opscrew retarget --to gcp");
+    for (const to of ["aws", "azure", "gcp"] as const) {
+      const flags = { to, option: "balanced", empty: ["cache"], allowDowntime: true };
+      expect(flagProblems(flags)).toEqual([]);
+      expect(flagProblems({ to, keepBucket: true })).toHaveLength(1);
+      expect(flagProblems({ to, serverLost: "app" })).toHaveLength(1);
+    }
   });
 
   it("refuses --to a provider whose servers are set up by host plans (ADR 0029 D15)", async () => {
