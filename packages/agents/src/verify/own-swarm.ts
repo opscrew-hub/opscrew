@@ -164,7 +164,7 @@ export async function verifyOwnSwarmStack(
         "fail",
         `The stack doesn't run what the last deploy was approved for. ${differences.join(" ")}`,
         {
-          remediation: `Run \`docker stack ps ${stackName} --no-trunc\` and \`docker service logs\` on the Swarm manager to see why the new version didn't start. Fix it, push, and run \`opscrew provision\` once the workflow has built the image.`,
+          remediation: `Run \`docker stack ps ${stackName} --no-trunc\` on the Swarm manager and \`opscrew logs\` to see why the new version didn't start. Fix it, push, and run \`opscrew provision\` once the workflow has built the image.`,
         },
       ),
     );

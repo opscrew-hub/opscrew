@@ -168,7 +168,7 @@ describe.skipIf(SKIP !== undefined)("an app on the user's own Swarm", () => {
     await until("Swarm to go back", () => (state() === "rollback_completed" ? true : undefined), 8);
     const back = await version();
     expect(back).toMatchObject({ status: "fail" });
-    expect(back?.detail).toMatch(/app runs sha256:\w{12}, not the approved sha256:\w{12}/);
+    expect(back?.message).toMatch(/app runs sha256:\w{12}, not the approved sha256:\w{12}/);
     expect(nodes.site()).toBe("v2");
   });
 });
