@@ -326,6 +326,12 @@ function isOpsCrewFile(file: string): boolean {
   return file.startsWith("opscrew/") || /^\.github\/workflows\/opscrew-[^/]*\.ya?ml$/.test(file);
 }
 
+/** The first port the Dockerfile text (or one stage of it) names with `EXPOSE`. */
+function exposedPortOf(text: string | undefined): number | undefined {
+  const port = Number(/^[ \t]*EXPOSE[ \t]+(\d{1,5})\b/im.exec(text ?? "")?.[1]);
+  return port > 0 && port <= 65535 ? port : undefined;
+}
+
 /** Detects repository facts and returns them with the app directory and monorepo candidates. */
 export async function detectProjectDetails(
   root: string,
@@ -788,16 +794,18 @@ export async function detectProjectDetails(
   ]
     .flatMap((command) => (command ? portsInCommand(command) : []))
     .at(0);
-  const exposedPort =
-    Number(/^[ \t]*EXPOSE[ \t]+(\d{1,5})\b/im.exec(dockerText ?? "")?.[1]) || undefined;
   const sourcePort = appCode.flatMap((f) => signals.get(f)?.ports ?? []).at(0);
   const servesHttp = appKind !== "static-spa" && appKind !== "worker";
+  // A static site has a port only where its own Dockerfile serves it, from the last stage.
+  const lastStage = dockerText?.split(/^[ \t]*FROM[ \t]/im).at(-1);
   const port = servesHttp
     ? (explicitPort ??
-      (exposedPort && exposedPort <= 65535 ? exposedPort : undefined) ??
+      exposedPortOf(dockerText) ??
       sourcePort ??
       defaultPort(primary?.frameworks ?? [], plainPhp))
-    : undefined;
+    : appKind === "static-spa"
+      ? exposedPortOf(lastStage)
+      : undefined;
 
   const notes: string[] = [];
   // A base image whose server binary cannot start in OpsCrew's hardened container.

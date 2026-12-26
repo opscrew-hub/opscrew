@@ -21,7 +21,10 @@ function ctx(wordpress?: boolean) {
 }
 
 /** Bunny and Gcore host the DNS too; Fastly is the edge in front of Bunny's DNS. */
-function plan(edge: Edge, security: { wordpressXmlrpc?: boolean; wafCustomRules?: boolean } = {}) {
+function plan(
+  edge: Edge,
+  security: { wordpressXmlrpc?: boolean; wafCustomRules?: boolean; probeRule?: "root" } = {},
+) {
   return DeployPlanSchema.parse({
     schemaVersion: 1,
     createdAt: "2026-12-17T00:00:00.000Z",
@@ -149,4 +152,18 @@ it("a DNS-only module in front of another edge gets no WordPress setting", () =>
   expect(moduleBlock(openMain, "edge")).toContain("var.fastly_wordpress_xmlrpc");
   expect(moduleBlock(openMain, "dns")).not.toContain("wordpress");
   expect(openMain).not.toContain("bunny_wordpress");
+});
+
+// #629: Fastly's and Gcore's rules check only the start of the path already.
+describe("security.probeRule: root", () => {
+  it.each<Edge>(["bunny", "gcore", "fastly"])("reaches %s only where its rule differs", (edge) => {
+    const root = renderInfra(plan(edge, { probeRule: "root" }), ctx());
+    const before = renderInfra(plan(edge), ctx());
+    if (edge === "bunny") {
+      const tfvars = root.find((f) => f.path.endsWith("/terraform.tfvars.json"))?.content ?? "{}";
+      expect((JSON.parse(tfvars) as Record<string, unknown>).bunny_probe_root).toBe(true);
+    } else {
+      expect(root).toEqual(before);
+    }
+  });
 });
