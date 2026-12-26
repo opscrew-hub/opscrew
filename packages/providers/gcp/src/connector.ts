@@ -19,7 +19,7 @@ import type {
 import { startGcpApp, stopGcpApp } from "./app-stop";
 import { runGcpDataTask } from "./data-task";
 import { gcpDatabaseCopies } from "./database-copy";
-import { deleteGcpDump, startGcpDumpUpload } from "./dump-upload";
+import { deleteGcpDump, openGcpDump, startGcpDumpUpload } from "./dump-upload";
 import { gcpFileRules, gcpFileStore } from "./file-store";
 
 export class GcpProviderError extends Error {
@@ -601,6 +601,10 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
     startApp: (input) => startGcpApp({ fetch: gcpFetch, refused, serviceUrl, sleep }, input),
 
     startDumpUpload: (input) => startGcpDumpUpload({ fetch: gcpFetch, refused, deps }, input),
+    openDump: (input) => {
+      const { accessToken } = readCredentials(deps.env);
+      return openGcpDump({ fetch: deps.fetch, refused, deps, accessToken }, input);
+    },
     deleteDump: (input) => deleteGcpDump({ fetch: gcpFetch, refused, deps }, input),
 
     fileStore: ({ files }) => gcpFileStore({ fetch: gcpFetch, refused, deps, sleep }, files),

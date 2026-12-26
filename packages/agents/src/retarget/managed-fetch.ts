@@ -141,7 +141,9 @@ export async function fetchDump(
         hint:
           why === "ENOSPC"
             ? "Its disk is full: make room there, then run the command again."
-            : "Check that the new server reaches the internet over HTTPS (port 443), then run the command again.",
+            : why === "401"
+              ? `Your sign-in to ${cloud} in this terminal ended while it read. Sign in again, then run the command again.`
+              : "Check that the new server reaches the internet over HTTPS (port 443), then run the command again.",
       },
     );
   }
