@@ -73,6 +73,28 @@ export function pipelineBuilds(cicd: PipelineMachines): string {
   return `${pipelinePlace(cicd)} build${own ? "s" : ""} its image`;
 }
 
+/** The registry the plan's pipeline pushes the app's image to, in words. */
+export function imageRegistry(cicd: Pick<DeployPlan["cicd"], "registry">): string {
+  return REGISTRY_NAMES[cicd.registry];
+}
+
+const REGISTRY_NAMES: Record<DeployPlan["cicd"]["registry"], string> = {
+  ghcr: "GitHub Container Registry",
+  "gitlab-registry": "GitLab's container registry",
+  "forgejo-registry": "Forgejo's container registry",
+  "gitea-registry": "Gitea's container registry",
+  acr: "Azure Container Registry",
+  "docker-hub": "Docker Hub",
+  "bitbucket-packages": "Bitbucket Packages",
+};
+
+/** Where the plan's deploy secrets are stored, in words: `GitHub Actions`, `Bitbucket`. */
+export function secretsPlace(cicd: Pick<DeployPlan["cicd"], "provider">): string {
+  return cicd.provider === "github-actions"
+    ? "GitHub Actions"
+    : gitPlatformByCicdProvider(cicd.provider).displayName;
+}
+
 /** The fields of `cicd` that say whose machines a pipeline runs on. */
 export type PipelineMachines = Pick<DeployPlan["cicd"], "provider" | "pool" | "runnerLabels">;
 
