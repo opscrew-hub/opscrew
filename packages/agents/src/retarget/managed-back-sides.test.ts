@@ -199,6 +199,7 @@ describe.skipIf(!findExecutable("git"))("which side runs on the way back from a 
       ...plan,
       target: { provider: "own", ...own },
     });
+    h.undo.script.resources = [];
     await recordOwnServer(movingDeps(h.deps).paths, {
       host: h.server.ipv4,
       port: 22,
@@ -223,8 +224,8 @@ describe.skipIf(!findExecutable("git"))("which side runs on the way back from a 
     expect(running(h)).toEqual({ server: false, cloud: true });
     // Nobody could look for another app there: the approval says so, and the question before it.
     const unseen = "OpsCrew couldn't look at this server. Everything on it is deleted";
-    const removal = h.handler.requests.find(({ kind }) => kind === "iac-apply");
-    expect(removal?.details).toContain(unseen);
+    const removals = h.handler.requests.filter(({ kind }) => kind === "iac-apply");
+    expect(removals.at(-1)?.details).toContain(unseen);
     expect(h.deps.reporter.text()).toContain(unseen);
     expect(h.deps.reporter.text()).not.toContain("--skip-other-apps-check");
   });

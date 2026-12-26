@@ -212,9 +212,9 @@ export async function backHarness(options: BackHarnessOptions = {}) {
         : {}),
     };
   };
-  const inState = undo.script.resources?.map(({ address }) => address) ?? [];
+  const inState = () => undo.script.resources?.map(({ address }) => address) ?? [];
   Object.assign(undo, {
-    stateResources: async () => (undo.applied.some(({ kind }) => kind === "destroy") ? [] : inState),
+    stateResources: async () => (undo.applied.some(({ kind }) => kind === "destroy") ? [] : inState()),
   });
   const ending = { on: false };
   /** The new server answers nothing from now on: it was deleted, or its disk died. */
@@ -307,7 +307,9 @@ export async function backHarness(options: BackHarnessOptions = {}) {
     if (hostname !== DOMAIN || h.atCloud()) return outside(input, init);
     const at = h.hosts.hosts.get(leadsTo() ?? "");
     const ok = at?.app === true && at.caddy;
-    return new Response(ok ? "ok" : "bad gateway", { status: ok ? 200 : 502 });
+    // What Cloudflare says of a server that gives no answer.
+    const down = dead.on ? 522 : 502;
+    return new Response(ok ? "ok" : "bad gateway", { status: ok ? 200 : down });
   };
   if (!interactive) {
     h.deps.interactive = false;

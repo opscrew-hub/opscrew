@@ -725,6 +725,8 @@ export async function sayNotBack(
     `The app on ${cloud} is still stopped too: OpsCrew couldn't start it again (${say(again)}). Your app is offline.`,
     // What was declined is what brings the app back.
     (code === "APPROVAL_REFUSED" ? hint : undefined) ??
+      // A server that can't even start the app may never do so again.
+      (texts.silent === undefined ? undefined : silent) ??
       `Run \`${moveOf(base).abort === undefined ? RUN_COMMAND : ABORT_COMMAND}\`: it goes on from here.`,
   );
 }
