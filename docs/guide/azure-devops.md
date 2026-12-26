@@ -219,7 +219,7 @@ addresses (`APP_URL`, `DEFAULT_URI`, `ALLOWED_HOSTS` and `CSRF_TRUSTED_ORIGINS`)
 
 ### A game server's agent
 
-For a game in a container with [OpsCrew's agent](game-server-agent.md), add two variables to the
+For a game with [OpsCrew's agent](game-server-agent.md), add two variables to the
 group `opscrew-<repo>-<environment>` under **Pipelines > Library**:
 
 - `OPSCREW_GAME_AGENT_URL`, the dashboard's address (`wss://…`);
@@ -227,6 +227,10 @@ group `opscrew-<repo>-<environment>` under **Pipelines > Library**:
   another environment its name has the environment's, such as `OPSCREW_STAGING_GAME_AGENT_TOKEN`.
 
 The next deploy brings them to the server. A later `opscrew provision` keeps both.
+
+A LinuxGSM game on bare metal takes the same two. When its agent has
+[RCON](game-server-agent.md#the-rcon-password), `opscrew provision` stores the password in the group
+as the secret `OPSCREW_GAME_RCON_PASSWORD`; don't set it yourself.
 
 ### Other settings worth turning on
 
@@ -311,6 +315,9 @@ command in a terminal.
   - `opscrew rotate <name>` stops before anything happens: it has to replace the deploy secrets and pause the
     deploys, which OpsCrew does only on GitHub. Give the app a new value of one of its own secrets with
     `npx opscrew values set <name>`. `npx opscrew rotate recovery-key` works here too.
+    So does `npx opscrew rotate app:RCON_PASSWORD`, with your variable's name, for a bare-metal LinuxGSM
+    game's [RCON password](game-server-agent.md#the-rcon-password): it stores the new one and starts the
+    pipeline, without waiting for its end.
   - `opscrew verify` skips the check from outside a [server at home](home-hosting.md) and says how to
     check with your phone.
 - **No previews.** Azure Repos pipelines can't start on a pull request from the pipeline file (that

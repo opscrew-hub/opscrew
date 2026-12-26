@@ -79,7 +79,7 @@ deployment variable (`secured: true`), masked in logs and unreadable via the UI 
 
 ### A game server's agent
 
-For a game in a container with [OpsCrew's agent](game-server-agent.md), add one variable to the
+For a game with [OpsCrew's agent](game-server-agent.md), add one variable to the
 deployment environment `opscrew-production` under **Repository settings > Deployments**:
 
 - **Name:** `OPSCREW_GAME_AGENT_CONNECTION`
@@ -97,6 +97,18 @@ value, and so connect the agent to another dashboard with that one's token, whic
 your next deploy. Let only people you trust with the game start pipelines. On Bitbucket Premium that
 can include people who can't push to the deploy branch, so
 [restrict the environment](#deployment-environments-secret-exposure-and-security) too.
+
+A LinuxGSM game on bare metal takes the same variable. When its agent has
+[RCON](game-server-agent.md#the-rcon-password), `opscrew provision` stores the password beside it as
+the secured `OPSCREW_GAME_RCON_PASSWORD`; don't set it yourself. On bare metal a value of another
+form, or none, also removes the agent's old credentials from the server, so a run started with a
+wrong value takes the agent offline until the next deploy. A run can replace RCON's password too:
+
+- **RCON that only the server can reach** then has a password that isn't your game's, and the agent's
+  RCON stops working. The next deploy puts yours back. Restart the game if it started meanwhile.
+- **RCON that works from the internet**, or whose password makes a player an admin in the game, would
+  have a password that person knows. OpsCrew refuses `console: rcon` for those games here:
+  [which ones](game-server-agent.md#where-the-agents-address-and-token-go).
 
 ## Roll back
 
@@ -169,6 +181,9 @@ terminal.
 - **`opscrew rotate <name>`:** it stops before anything happens. It has to replace the deploy secrets and pause
   the deploys, which OpsCrew does only on GitHub. Give the app a new value of one of its own secrets
   with `npx opscrew values set <name>`. `npx opscrew rotate recovery-key` works here too.
+  So does `npx opscrew rotate app:RCON_PASSWORD`, with your variable's name, for a bare-metal LinuxGSM
+  game's [RCON password](game-server-agent.md#the-rcon-password): it stores the new one and starts the
+  pipeline, without waiting for its end.
 - **The check from outside a [server at home](home-hosting.md):** `opscrew verify` skips it and says
   how to check with your phone.
 

@@ -108,6 +108,19 @@ See [GitLab, Forgejo, and Gitea runners](runners.md#gitlab-forgejo-and-gitea-run
 including what the jobs still fetch from GitHub and how to
 [remove old images](runners.md#old-images-stay-in-the-registry), which OpsCrew doesn't do here.
 
+## A game server's agent
+
+For a game with [OpsCrew's agent](game-server-agent.md), open the repository's **Settings > Actions**
+and add:
+
+- under **Variables**, `OPSCREW_GAME_AGENT_URL`, the dashboard's address (`wss://…`);
+- under **Secrets**, `OPSCREW_GAME_AGENT_TOKEN`, the agent's token. For another environment its name has
+  the environment's, such as `OPSCREW_STAGING_GAME_AGENT_TOKEN`.
+
+The next deploy brings them to the server. For a LinuxGSM game on bare metal whose agent has
+[RCON](game-server-agent.md#the-rcon-password), `opscrew provision` stores the password as the secret
+`OPSCREW_GAME_RCON_PASSWORD`; don't set it yourself.
+
 ## Roll back or promote
 
 `opscrew rollback` and `opscrew promote` work only for a repository on GitHub so far. On Gitea,
@@ -165,7 +178,11 @@ answer from Gitea, let a running deploy end before you reboot or restore one of 
   only for a repository on GitHub.
 - **`opscrew rotate <name>`:** it stops before anything happens. It has to replace the deploy secrets and pause
   the deploys, which OpsCrew does only on GitHub. Give the app a new value of one of its own secrets
-  with `npx opscrew values set <name>`. `opscrew rotate controller-token` works here too.
+  with `npx opscrew values set <name>`. `opscrew rotate controller-token` and
+  `opscrew rotate recovery-key` work here too.
+  So does `npx opscrew rotate app:RCON_PASSWORD`, with your variable's name, for a bare-metal LinuxGSM
+  game's [RCON password](game-server-agent.md#the-rcon-password): it stores the new one and starts the
+  pipeline, without waiting for its end.
 - **The [scheduled check](alerts.md) in Actions:** it isn't added to your repository, and design,
   provision and status say so. With the app's DNS on Cloudflare,
   [a Worker in your Cloudflare account](alerts.md#in-your-cloudflare-account-instead-of-github-actions)

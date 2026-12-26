@@ -83,6 +83,7 @@ export {
   rotatePortainerPassword,
 } from "./rotate/addons-portainer";
 export {
+  type PlatformRconOptions,
   rotateSiteAppSecrets,
   rotatesNativeRcon,
   type SiteRotation,

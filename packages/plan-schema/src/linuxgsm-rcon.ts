@@ -76,6 +76,11 @@ export interface LinuxGsmRconGame {
    * private: only for the games here that the founder approved as exceptions by name (#601).
    */
   readonly port: "game" | "own" | "public";
+  /**
+   * The game takes the same password over UDP too, on the port players reach. OpsCrew uses the
+   * private `port`, but no firewall can keep the console private: see {@link linuxGsmRconReachable}.
+   */
+  readonly alsoPublic?: true;
   /** Empty for a game whose console needs no setting, only a {@link token}. */
   readonly writes: readonly LinuxGsmRconWrite[];
   /** The game may write the file itself, at its end too, so OpsCrew writes only while it is stopped. */
@@ -326,9 +331,10 @@ export const LINUXGSM_RCON_GAMES: Readonly<Record<string, LinuxGsmRconGame>> = {
     writes: [
       { root: "data", file: "main/cod4server.cfg", format: "cvars", password: "/rcon_password" },
     ],
+    alsoPublic: true,
     emptyIsOff: true,
     evidence:
-      "The password's line is in LinuxGSM's default config; CoD4x's source, the server LinuxGSM runs, has the protocol and its TCP port.",
+      "The password's line is in LinuxGSM's default config; CoD4x's source, the server LinuxGSM runs, has the protocol and its TCP port, and takes `rcon` with the same password in its UDP packets too.",
     checkedLive: false,
   },
   fctrserver: {
@@ -764,6 +770,16 @@ const UDP_PROTOCOLS: ReadonlySet<LinuxGsmRconProtocol> = new Set([
   "quakeworld",
   "darkplaces",
 ]);
+
+/**
+ * Whether whoever holds RCON's password of `game` can use it from the internet: for what a plan
+ * warns about or refuses. Where the agent connects is `port` alone.
+ */
+export function linuxGsmRconReachable(
+  game: Pick<LinuxGsmRconGame, "port" | "alsoPublic"> | undefined,
+): boolean {
+  return game?.port === "public" || game?.alsoPublic === true;
+}
 
 /** Whether RCON of `game` runs over TCP or UDP. */
 export function linuxGsmRconTransport(game: Pick<LinuxGsmRconGame, "protocol">): "tcp" | "udp" {
