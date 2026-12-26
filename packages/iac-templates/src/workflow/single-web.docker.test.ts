@@ -55,6 +55,7 @@ function singleWebPlan(): DeployPlan {
       single: true,
       build: { ...base.app.build, probe: "wget" },
     },
+    services: [],
     dns: { provider: "none", proxied: false },
     deploy: {
       strategy: "recreate",

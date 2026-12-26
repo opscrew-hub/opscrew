@@ -806,7 +806,7 @@ describe("app.single on Docker Swarm (#623)", () => {
         order: "stop-first",
       },
       rollback_config: { parallelism: 1, order: "stop-first" },
-      placement: { constraints: [`node.id == ${DATA_NODE}`] },
+      placement: { constraints: [`node.id == ${NODE}`] },
     });
   });
 

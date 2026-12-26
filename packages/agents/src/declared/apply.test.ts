@@ -869,8 +869,11 @@ describe("applyDeclared: app.single (#623)", () => {
   it("keeps an earlier plan's app.single when declared omits it, and drops it if declared switches to healthCheck", () => {
     const base = designed();
     const withSingle = applyDeclared(base, { schemaVersion: 1, app: { single: true } }, FACTS).plan;
-    const stillSingle = applyDeclared(withSingle, { schemaVersion: 1, app: { port: 4000 } }, FACTS)
-      .plan;
+    const stillSingle = applyDeclared(
+      withSingle,
+      { schemaVersion: 1, app: { port: 4000 } },
+      FACTS,
+    ).plan;
     expect(stillSingle.app.single).toBe(true);
     expect(stillSingle.deploy.strategy).toBe("recreate");
 
