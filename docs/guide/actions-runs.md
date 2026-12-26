@@ -94,7 +94,10 @@ host's API and leaves `report.json`'s `secrets[]` empty:
 - **Bitbucket:** stores deploy secrets and app values as secured variables of the app's deployment
   environment. `OPSCREW_RECOVERY_KEY` goes in the environment `opscrew-cloud`, only when you pass
   `--confirm <workspace>/<repository>`, since everyone who can push can read it
-  ([details](bitbucket.md#the-recovery-copy-of-the-apps-secrets)).
+  ([details](bitbucket.md#the-recovery-copy-of-the-apps-secrets)). Every command in such a job first
+  checks that the repository is private and that the run brought no value of its own for a stored
+  secret. It asks Bitbucket with the step's own token (`BITBUCKET_OAUTH_TOKEN`), so a step with an
+  `auth` block needs the scope `read:pipeline:bitbucket`.
 
 Every secret write remains gated behind a `github-secrets` approval listing only secret names,
 and zero plaintext secret values appear in `report.json`, logs, or audit entries.

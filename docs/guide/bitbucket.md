@@ -154,11 +154,18 @@ names start with `opscrew-cloud-`.
   between them.
 - **One dashboard part per repository.** OpsCrew supports one app and one environment per repository
   on Bitbucket, so its jobs belong to that app.
-- **`opscrew-cloud` is reserved** for the deployment environment of those jobs, so an environment of
-  your app can't be called `cloud`.
-- **Who can read that environment's secrets:** on Free and Standard, everyone who can push to the
-  repository. On Premium, limit `opscrew-cloud` to named people, as
-  [above](#deployment-environments-secret-exposure-and-security).
+- **Private repositories only.** In a public one, a job stops before it does anything.
+- **The jobs' secrets** are secured variables of the deployment environment `opscrew-cloud`, never of
+  the repository, so your other pipelines don't get them. That name is reserved: an environment of
+  your app can't be called `cloud`. On Free and Standard, everyone who can push to the repository can
+  read them ([more](#the-recovery-copy-of-the-apps-secrets)). On Premium, limit `opscrew-cloud` to
+  named people.
+- **A run can't bring its own secrets.** Whoever starts a pipeline can give it variables, and those
+  win over stored ones. So a job first asks Bitbucket which variables its run was started with, and
+  stops when one is a secret of OpsCrew's, such as the recovery key, the state passphrase, a storage
+  key or a provider's token. When Bitbucket doesn't say, the job goes on, and its output and report say
+  so. This catches mistakes and simple misuse. It doesn't protect you from people who can push, since
+  they can change the job.
 - **A plan for a server at home** can't be changed from these jobs. Run OpsCrew on your computer.
 
 ## Roll back

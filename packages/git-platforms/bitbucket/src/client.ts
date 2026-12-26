@@ -104,6 +104,11 @@ const DeployKeySchema = z.looseObject({
 });
 
 const PipelineSchema = z.looseObject({
+  // What the run was started with. The API's schema has it; a secured one comes without its value.
+  variables: z
+    .array(z.looseObject({ key: z.string() }))
+    .optional()
+    .catch(undefined),
   uuid: z.string().min(1),
   build_number: z.number(),
   created_on: z.string().optional(),
@@ -198,6 +203,7 @@ function toPipelineRun(
     ...(raw.target?.ref_name !== undefined ? { ref: raw.target.ref_name } : {}),
     ...(raw.target?.commit?.hash !== undefined ? { sha: raw.target.commit.hash } : {}),
     ...(raw.created_on !== undefined ? { createdAt: raw.created_on } : {}),
+    ...(raw.variables !== undefined ? { variableNames: raw.variables.map(({ key }) => key) } : {}),
   };
 }
 

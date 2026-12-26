@@ -109,6 +109,8 @@ export interface GitPlatformPipelineRun {
   ref?: string;
   sha?: string;
   createdAt?: string;
+  /** The names of the variables the run was started with, where the platform says (Bitbucket). */
+  variableNames?: readonly string[];
 }
 
 /** A project-scoped self-hosted runner. */
