@@ -3,6 +3,7 @@ import {
   componentStatusReport,
   createdCopiesLine,
   formatServerAddress,
+  givenUpServer,
   imageStatusLines,
   isCloudHost,
   managedCloudName,
@@ -239,7 +240,9 @@ export function register(program: Command, ctx: CliContext): void {
       return;
     }
     const state = await deps.state.read();
-    const move = plan === undefined ? undefined : retargetStatusLine(plan);
+    const line = plan === undefined ? undefined : retargetStatusLine(plan);
+    const givenUp = plan === undefined ? undefined : await givenUpServer(deps, plan);
+    const move = givenUp === undefined ? line : `${line} ${givenUp}`;
     // A move to another Cloudflare account: each environment's step, and B's prepared apps.
     const cloudflareMove = await cloudflareMoveStatus(deps);
     if (json) {

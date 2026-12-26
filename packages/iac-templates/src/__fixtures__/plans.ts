@@ -187,7 +187,8 @@ export interface NoWebPlanOptions {
   provider?: CloudProvider | "own";
   healthCheck?:
     | { kind: "process" }
-    | { kind: "command"; command: string; startPeriodSeconds?: number | undefined };
+    | { kind: "command"; command: string; startPeriodSeconds?: number | undefined }
+    | { kind: "linuxgsm"; installSeconds?: number | undefined };
   builder?: AppBuild["builder"];
   postgres?: boolean;
 }

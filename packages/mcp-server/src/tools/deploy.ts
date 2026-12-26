@@ -1,6 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import {
   applyCommand,
+  appRunsLine,
   BACKUPS_PLAN_SUFFIX,
   CHECK_MARK,
   describeChanges,
@@ -1413,7 +1414,7 @@ export function registerDeployTools(
                 localOnlyRun
                   ? "Next: call opscrew_verify to check the app on the user's computer."
                   : swarmPlanHash !== undefined
-                    ? "Next: call opscrew_verify to check the live site. A Swarm app has no pull request or deploy secrets: opscrew_plan and opscrew_apply deploy each change."
+                    ? "Next: call opscrew_verify to check the live site. Merging builds a new version's image and deploys nothing on a Swarm: once the deploy workflow has built it, opscrew_plan and opscrew_apply put it live."
                     : nextLine(result, secrets),
               ]),
         ].join("\n");
@@ -1567,7 +1568,7 @@ export function registerDeployTools(
         const text = [
           result.passed
             ? checked === undefined
-              ? `${subject} is running (${summary}).`
+              ? appRunsLine(subject, checks, summary)
               : `${checked} is live and healthy (${summary}).`
             : `Verification of ${subject} found problems (${summary}). Fix them and call opscrew_verify again.`,
           ...checkLines(checks),

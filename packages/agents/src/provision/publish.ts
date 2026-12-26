@@ -16,6 +16,7 @@ import {
   CHECK_WORKFLOW_FILE,
   deploySecretName,
   homeMode,
+  isOwnSwarmPlan,
   OUTSIDE_CHECK_WORKFLOW_FILE,
   pagesVerificationRootDir,
   portainerDeployBranch,
@@ -36,6 +37,11 @@ import {
   type ManagedCloudProvider,
 } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
+import {
+  MANAGED_CLOUD_VARIABLES,
+  type ManagedCloudVariable,
+  type ManagedCloudVariableInput,
+} from "../apps/secret-names";
 import type { PhaseDeps } from "../context";
 import { OWN_SERVER_BACKUPS_NOTE } from "../design/own";
 import { PORTAINER_HOST_NOTE, portainerBackupsNote, portainerHasData } from "../design/portainer";
@@ -43,7 +49,7 @@ import { followsBranch, workflowBranch } from "../environments/branches";
 import { homeForwards } from "../home/forwards";
 import { hostingPullRequestBody } from "../hosting/provision-pr";
 import { planProvider, providerProfile } from "../providers";
-import { planFile, planWhere } from "../runners/words";
+import { imageRegistry, pipelinePlace, planFile, planWhere, secretsPlace } from "../runners/words";
 import {
   copyPath,
   keyHandoverNote,
@@ -76,6 +82,21 @@ export const DEPLOY_SETUP_BRANCH = "opscrew/deploy-setup";
 /** The outside check's workflow: one per repository, which every app of it at home shares. */
 const OUTSIDE_CHECK_WORKFLOW_PATH = `.github/workflows/${OUTSIDE_CHECK_WORKFLOW_FILE}`;
 
+/**
+ * True when the pipeline file holds the server's address and SSH host key: Bitbucket's, so that
+ * nobody who starts a run can lead a deploy elsewhere with a variable.
+ */
+function pinsServerAddress(plan: Pick<DeployPlan, "cicd">): boolean {
+  return plan.cicd.provider === "bitbucket-pipelines";
+}
+
+/** What the approval to write `plan`'s files says when the pipeline file holds the address. */
+export function pinnedAddressNote(plan: DeployPlan): string | undefined {
+  if (!pinsServerAddress(plan)) return undefined;
+  const address = homeMode(plan) ? "address on your home network" : "address";
+  return `${plan.cicd.workflowPath} holds your server's ${address} and its SSH host key, once OpsCrew knows them: everyone who can read the repository sees them.`;
+}
+
 /** The pull request's line about the outside check's workflow (`flag`: ` --env <name>`, or ""). */
 function outsideCheckLine(flag: string): string {
   return `- \`${OUTSIDE_CHECK_WORKFLOW_PATH}\`: the outside check, which \`opscrew verify${flag}\` starts. From GitHub's network, outside your home, it requests the site on ports 80 and 443 and logs only each try's status code. It has no permissions, secrets or actions, changes nothing and never gets your home's address. Every app of this repository at home uses this one file.`;
@@ -84,7 +105,7 @@ function outsideCheckLine(flag: string): string {
 /**
  * What a server at home needs on the router before its pull request is merged, from the plan
  * alone: the server's address on the home network, which `opscrew provision` named, and SSH's
- * sources are never written into a pull request. With DNS only, the first deploy fetches the
+ * sources are never written into this text. With DNS only, the first deploy fetches the
  * site's certificate through the forwards; behind the proxy, Cloudflare reaches the server
  * through them.
  */
@@ -108,8 +129,11 @@ function homeRouterLines(plan: DeployPlan, flag: string): string[] {
   const when = proxied
     ? "so Cloudflare reaches your server"
     : "the first deploy fetches the site's certificate through them";
+  const written = pinsServerAddress(plan)
+    ? `which this pull request writes only in \`${plan.cicd.workflowPath}\``
+    : "which is never written here";
   return [
-    `**Before merging, set your router** (${when}). \`opscrew provision${flag}\` named the server's address on your home network, which is never written here:`,
+    `**Before merging, set your router** (${when}). \`opscrew provision${flag}\` named the server's address on your home network, ${written}:`,
     ...lines.map((line) => `- ${line}`),
   ];
 }
@@ -146,6 +170,7 @@ export interface PublishResult {
  * a terminal. `ready` says what is set up already; `flag` is the environment's ` --env <name>`.
  */
 function nextStepLines(
+  cicd: DeployPlan["cicd"],
   secretsStored: boolean | undefined,
   ready: string,
   where: string,
@@ -153,11 +178,11 @@ function nextStepLines(
 ): string[] {
   return secretsStored === false
     ? [
-        `${ready}, but OpsCrew has no record of storing the deploy secrets in GitHub Actions, so a deploy would fail.`,
+        `${ready}, but OpsCrew has no record of storing the deploy secrets in ${secretsPlace(cicd)}, so a deploy would fail.`,
         `**Before merging, run \`opscrew provision${flag}\` in a terminal in the project directory.** It finds nothing to change, asks for the production environment values and stores the secrets. After that, merging this pull request deploys the app to ${where}. When the first deploy finishes, run \`opscrew verify${flag}\`.`,
       ]
     : [
-        `${ready} and the deploy secrets are stored in GitHub Actions. **Merging this pull request deploys the app to ${where}.** After the first deploy finishes, run \`opscrew verify${flag}\`.`,
+        `${ready} and the deploy secrets are stored in ${secretsPlace(cicd)}. **Merging this pull request deploys the app to ${where}.** After the first deploy finishes, run \`opscrew verify${flag}\`.`,
       ];
 }
 
@@ -196,7 +221,7 @@ function imageArrives(plan: DeployPlan): { promoted: boolean; text: string } {
 
 /**
  * Pull request body for the generated deployment files. `secretsStored` (default true) says
- * whether the GitHub Actions deploy secrets are known to be stored for this server; when they are
+ * whether the deploy secrets are known to be stored for this server; when they are
  * not, the body tells the user to run `opscrew provision` in a terminal before merging. It names
  * the domain or "the server", never the server's IP address (pull requests are often public).
  */
@@ -209,6 +234,7 @@ export function deploySetupPullRequestBody(
     return previewsPullRequestBody(plan, version, options);
   }
   if (plan.target.provider === "portainer") return portainerPullRequestBody(plan, version, options);
+  if (isOwnSwarmPlan(plan)) return ownSwarmPullRequestBody(plan, version, options);
   if (plan.target.provider === "localhost") return localPullRequestBody(plan, version, options);
   if (isServerlessProvider(plan.target.provider)) {
     return sitePullRequestBody(plan, version, options);
@@ -258,14 +284,16 @@ export function deploySetupPullRequestBody(
       : `- \`${runtime}/\`: Docker Compose and Caddy configuration for the server.`,
     arrives.promoted
       ? `- \`${plan.cicd.workflowPath}\`: deploys ${arrives.text}, rolling back when the health check fails.`
-      : `- \`${plan.cicd.workflowPath}\`: builds the image, pushes it to GitHub Container Registry and deploys it on ${arrives.text}, rolling back when the health check fails.`,
+      : `- \`${plan.cicd.workflowPath}\`: builds the image, pushes it to ${imageRegistry(plan.cicd)} and deploys it on ${arrives.text}, rolling back when the health check fails.`,
     ...(home && plan.cicd.provider === "github-actions" ? [outsideCheckLine(flag)] : []),
-    `- \`${file}\`: the deployment plan. The server's IP address is not in the repository; \`opscrew status${flag}\` shows it on the computer that ran \`opscrew provision${flag}\`.`,
+    pinsServerAddress(plan)
+      ? `- \`${file}\`: the deployment plan. The server's address${home ? " on your home network" : ""} and its SSH host key are in \`${plan.cicd.workflowPath}\`, so everyone who can read the repository sees them.`
+      : `- \`${file}\`: the deployment plan. The server's IP address is not in the repository; \`opscrew status${flag}\` shows it on the computer that ran \`opscrew provision${flag}\`.`,
     ...(options.recoveryCopy === undefined ? [] : [recoveryCopyLine(options.recoveryCopy)]),
     ...dependabotPullRequestLines(options.dependabot),
     "",
     ...(home ? [...homeRouterLines(plan, flag), ""] : []),
-    ...nextStepLines(options.secretsStored, ready, host, flag),
+    ...nextStepLines(plan.cicd, options.secretsStored, ready, host, flag),
     ...(own ? ["", OWN_SERVER_BACKUPS_NOTE] : []),
     ...appStopLines(plan),
     ...(options.agentNote !== undefined ? ["", options.agentNote] : []),
@@ -285,66 +313,6 @@ function appStopLines(plan: DeployPlan): string[] {
   const stops = planStopsText(plan);
   return stops === undefined ? [] : ["", `**${stops}**`];
 }
-
-/** The names a managed cloud's `renderWorkflow` takes for the variables it signs in with. */
-type ManagedCloudVariableInput =
-  | "roleArnVar"
-  | "clientIdVar"
-  | "tenantIdVar"
-  | "subscriptionIdVar"
-  | "wifProviderVar"
-  | "deployServiceAccountVar"
-  | "projectIdVar";
-
-export interface ManagedCloudVariable {
-  /** The field of `renderWorkflow`'s input that takes the name. */
-  readonly input: ManagedCloudVariableInput;
-  readonly name: string;
-  /** Where its value comes from. */
-  readonly source: string;
-}
-
-/**
- * GitHub Actions repository variables each managed-cloud deploy workflow reads for OIDC sign-in,
- * as the first app's prod names them, and where each value comes from. OpsCrew does not write them
- * to GitHub automatically yet, so managed-cloud pull requests tell the user to add them before
- * merging.
- */
-const MANAGED_CLOUD_VARIABLES: Record<ManagedCloudProvider, readonly ManagedCloudVariable[]> = {
-  aws: [
-    {
-      input: "roleArnVar",
-      name: "OPSCREW_AWS_DEPLOY_ROLE_ARN",
-      source: "infrastructure output `deploy_role_arn`",
-    },
-  ],
-  azure: [
-    {
-      input: "clientIdVar",
-      name: "AZURE_CLIENT_ID",
-      source: "infrastructure output `deploy_client_id`",
-    },
-    { input: "tenantIdVar", name: "AZURE_TENANT_ID", source: "your Azure tenant ID" },
-    {
-      input: "subscriptionIdVar",
-      name: "AZURE_SUBSCRIPTION_ID",
-      source: "your Azure subscription ID",
-    },
-  ],
-  gcp: [
-    {
-      input: "wifProviderVar",
-      name: "GCP_WIF_PROVIDER",
-      source: "infrastructure output `wif_provider`",
-    },
-    {
-      input: "deployServiceAccountVar",
-      name: "GCP_DEPLOY_SERVICE_ACCOUNT",
-      source: "infrastructure output `deploy_service_account`",
-    },
-    { input: "projectIdVar", name: "GCP_PROJECT_ID", source: "your Google Cloud project ID" },
-  ],
-};
 
 /**
  * The variables `plan`'s deploy workflow signs in with: under their usual names for the first
@@ -427,13 +395,14 @@ function ec2ComposePullRequestBody(
     "",
     `- \`${plan.infra.dir}/\`: infrastructure code for the EC2 instance${plan.dns.provider === "cloudflare" ? " and the Cloudflare DNS records" : ""} (works with OpenTofu and Terraform).`,
     `- \`${runtimeDir(plan)}/\`: Docker Compose and Caddy configuration for the EC2 instance.`,
-    `- \`${plan.cicd.workflowPath}\`: builds the image, pushes it to GitHub Container Registry and deploys it over SSH on every push to \`${plan.cicd.branch}\`, rolling back when the health check fails.`,
+    `- \`${plan.cicd.workflowPath}\`: builds the image, pushes it to ${imageRegistry(plan.cicd)} and deploys it over SSH on every push to \`${plan.cicd.branch}\`, rolling back when the health check fails.`,
     `- \`${file}\`: the deployment plan. The instance's IP address is not in the repository; \`opscrew status${flag}\` shows it on the computer that ran \`opscrew provision${flag}\`.`,
     ...(options.recoveryCopy === undefined ? [] : [recoveryCopyLine(options.recoveryCopy)]),
     ...dependabotPullRequestLines(options.dependabot),
     "",
     ...appNoteLines(options.appNote),
     ...nextStepLines(
+      plan.cicd,
       options.secretsStored,
       "The EC2 instance is already running",
       plan.dns.domain ?? "the EC2 instance",
@@ -518,14 +487,14 @@ function previewsPullRequestBody(
     `This pull request sets up previews of pull requests for **${plan.app.name}**, generated by OpsCrew from \`${planFile(plan)}\`:`,
     "",
     `- \`${plan.infra.dir}/\` and \`opscrew/infra/modules/\`: ${server} *.${base}${own ? ", which points at your server" : ""} (works with OpenTofu and Terraform).`,
-    `- \`${previewWorkflowPath(plan)}\`: builds each pull request from a branch of this repository on GitHub's machines and asks the preview server to start, update or remove its preview; pull requests from forks and Dependabot get none.`,
+    `- \`${previewWorkflowPath(plan)}\`: builds each pull request from a branch of this repository on ${pipelinePlace(plan.cicd)} and asks the preview server to start, update or remove its preview; pull requests from forks and Dependabot get none.`,
     `- \`${previewRecipeDir(plan)}/\`: the preview recipe you approved, as the preview server has it without its values: its bounds (\`settings.env\`), each preview's files (\`template/\`) and the command that enforces them (\`bin/opscrew-preview\`).`,
     `- \`${planFile(plan)}\`: the deployment plan. The server's IP address is not in the repository.`,
     ...(options.recoveryCopy === undefined ? [] : [recoveryCopyLine(options.recoveryCopy)]),
     "",
     options.secretsStored === false
-      ? `The preview server is set up, but OpsCrew has no record of storing its secrets in GitHub Actions, so previews would fail. **Before merging, run \`opscrew provision${flag}\` in a terminal in the project directory.**`
-      : `The preview server is set up and its secrets are stored in GitHub Actions. **Once this pull request is merged, ${previewsNext(plan)}.**`,
+      ? `The preview server is set up, but OpsCrew has no record of storing its secrets in ${secretsPlace(plan.cicd)}, so previews would fail. **Before merging, run \`opscrew provision${flag}\` in a terminal in the project directory.**`
+      : `The preview server is set up and its secrets are stored in ${secretsPlace(plan.cicd)}. **Once this pull request is merged, ${previewsNext(plan)}.**`,
     ...deployReviewLines(
       options.checks,
       "The bounds in `settings.env` and the files in `template/` are the ones you approved.",
@@ -554,13 +523,13 @@ function localPullRequestBody(
     `- \`${runtimeDir(plan)}/\`: Docker Compose and the edge's configuration for your computer (on 127.0.0.1 only, with OpsCrew's local certificate authority).`,
     arrives.promoted
       ? `- \`${plan.cicd.workflowPath}\`: deploys ${arrives.text} with the runner on your computer, rolling back when the health check fails.`
-      : `- \`${plan.cicd.workflowPath}\`: builds the image on GitHub's machines, pushes it to GitHub Container Registry and, on ${arrives.text}, deploys it with the runner on your computer, rolling back when the health check fails.`,
+      : `- \`${plan.cicd.workflowPath}\`: builds the image on ${pipelinePlace(plan.cicd)}, pushes it to ${imageRegistry(plan.cicd)} and, on ${arrives.text}, deploys it with the runner on your computer, rolling back when the health check fails.`,
     `- \`${file}\`: the deployment plan.`,
     ...(options.recoveryCopy === undefined ? [] : [recoveryCopyLine(options.recoveryCopy)]),
     ...dependabotPullRequestLines(options.dependabot),
     "",
     ...(options.secretsStored === false
-      ? nextStepLines(false, "The app runs on your computer", "your computer", flag)
+      ? nextStepLines(plan.cicd, false, "The app runs on your computer", "your computer", flag)
       : [
           `The app runs on your computer and the deploy secrets are stored in GitHub Actions. **After merging, ${arrives.promoted ? `each \`opscrew promote --to ${plan.environment?.name ?? "prod"}\`` : `each push to \`${plan.cicd.branch}\``} deploys it there while \`${start}\` runs.**`,
         ]),
@@ -618,6 +587,7 @@ function sitePullRequestBody(
     ...dependabotPullRequestLines(options.dependabot),
     "",
     ...nextStepLines(
+      plan.cicd,
       options.secretsStored,
       workers !== undefined
         ? "The Worker and its custom domains are set up"
@@ -714,12 +684,13 @@ function portainerPullRequestBody(
     `- \`${portainerStackTemplatePath(plan)}\`: the app's stack in your Portainer (the app, its release command and the services it needs). The deploy workflow fills in each new image and writes the file to the \`${branch}\` branch, which Portainer deploys. The values of its variables live only in the stack's environment in Portainer.`,
     arrives.promoted
       ? `- \`${plan.cicd.workflowPath}\`: writes ${arrives.text} to the \`${branch}\` branch; ${redeploy}. It checks the site and writes the previous version back when the health check fails.`
-      : `- \`${plan.cicd.workflowPath}\`: builds the image, pushes it to GitHub Container Registry and writes it to the \`${branch}\` branch on ${arrives.text}; ${redeploy}. It checks the site and writes the previous version back when the health check fails.`,
+      : `- \`${plan.cicd.workflowPath}\`: builds the image, pushes it to ${imageRegistry(plan.cicd)} and writes it to the \`${branch}\` branch on ${arrives.text}; ${redeploy}. It checks the site and writes the previous version back when the health check fails.`,
     `- \`${file}\`: the deployment plan. Portainer's address is not in the repository; it stays on the computer that ran \`opscrew provision${flag}\`.`,
     ...(options.recoveryCopy === undefined ? [] : [recoveryCopyLine(options.recoveryCopy)]),
     ...dependabotPullRequestLines(options.dependabot),
     "",
     ...nextStepLines(
+      plan.cicd,
       options.secretsStored,
       "The app's stacks are set up in your Portainer",
       where,
@@ -732,6 +703,44 @@ function portainerPullRequestBody(
     ...deployReviewLines(
       options.checks,
       "The stacks and the registry entry OpsCrew showed before creating them in Portainer match what you expect.",
+    ),
+    "",
+    `Opened by OpsCrew ${version}.`,
+  ].join("\n");
+}
+
+/**
+ * The pull request body for the user's own Docker Swarm (ADR 0045): the workflow only builds the
+ * image, and `opscrew provision` puts each version live, so merging deploys nothing. Never the
+ * manager's address.
+ */
+function ownSwarmPullRequestBody(
+  plan: DeployPlan,
+  version: string,
+  options: DeploySetupBodyOptions,
+): string {
+  const file = planFile(plan);
+  const provision = `opscrew provision${options.flag ?? ""}`;
+  return [
+    `This pull request adds the deployment setup that OpsCrew generated from \`${file}\` for **${plan.app.name}**, which runs on your own Docker Swarm:`,
+    "",
+    `- \`${plan.cicd.workflowPath}\`: builds the app's image on ${imageArrives(plan).text} and pushes it to GitHub Container Registry. It deploys nothing: GitHub gets no login to your Swarm.`,
+    `- \`${file}\`: the deployment plan. The manager's address is not in the repository; it stays on the computer that ran \`${provision}\`.`,
+    ...(options.recoveryCopy === undefined ? [] : [recoveryCopyLine(options.recoveryCopy)]),
+    ...dependabotPullRequestLines(options.dependabot),
+    "",
+    ...(options.secretsStored === false
+      ? [
+          `OpsCrew has no record of storing the build's values in GitHub Actions, so the image would be built without them. **Before merging, run \`${provision}\` in a terminal in the project directory** to store them.`,
+          "",
+        ]
+      : []),
+    `**Merging this pull request does not deploy the app; it builds the image.** A new version goes live with \`${provision}\`: when the workflow has finished, check out the updated ${plan.cicd.branch} and run it on the computer you deploy from. It shows the plan with the new image and deploys it to your Swarm once you approve it. Do the same for every later version.`,
+    "",
+    "If the image is private, Docker on the Swarm manager needs its own login to ghcr.io (`docker login ghcr.io`, with a classic token with only `read:packages`), which it hands to the nodes that pull the image. OpsCrew checks that before it asks for the approval and never stores that login.",
+    ...deployReviewLines(
+      options.checks,
+      "The workflow only builds and pushes the image; no step of it reaches your Swarm.",
     ),
     "",
     `Opened by OpsCrew ${version}.`,
@@ -1353,11 +1362,21 @@ function deploymentUpdate(
     ...appNoteLines(options.appNote),
     ...(isManagedCloudTarget(plan.target) && !deploysOverSsh(plan)
       ? managedCloudVariableCheck(plan, plan.target.provider)
-      : [
-          options.secretsStored
-            ? "Nothing else is needed before merging: the deploy secrets are stored in GitHub Actions."
-            : `OpsCrew has no record of storing the deploy secrets in GitHub Actions, so a deploy would fail. **Before merging, run \`opscrew provision${options.flag}\` in a terminal in the project directory.**`,
-        ]),
+      : isOwnSwarmPlan(plan)
+        ? [
+            ...(options.secretsStored
+              ? []
+              : [
+                  `OpsCrew has no record of storing the build's values in GitHub Actions, so the image would be built without them. **Before merging, run \`opscrew provision${options.flag}\` in a terminal in the project directory** to store them.`,
+                  "",
+                ]),
+            `Merging it deploys nothing by itself: a new version goes live with \`opscrew provision${options.flag}\`, once the workflow has built its image.`,
+          ]
+        : [
+            options.secretsStored
+              ? "Nothing else is needed before merging: the deploy secrets are stored in GitHub Actions."
+              : `OpsCrew has no record of storing the deploy secrets in GitHub Actions, so a deploy would fail. **Before merging, run \`opscrew provision${options.flag}\` in a terminal in the project directory.**`,
+          ]),
     ...appStopLines(plan),
     ...(workflowChanged ? reviewListLines(workflowItems(options.checks?.workflow), "label") : []),
     "",

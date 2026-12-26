@@ -11,6 +11,7 @@ import {
 import { stringify } from "yaml";
 import { IMAGES } from "../pins";
 import type { RuntimeContext } from "../runtime";
+import { linuxgsmInstallSeconds } from "../runtime/healthcheck";
 import { shellQuote } from "../runtime/services";
 import type { RenderedFile } from "../types";
 import {
@@ -280,8 +281,12 @@ export function renderGitLabPipeline(plan: DeployPlan, ctx: RuntimeContext): Ren
     },
   };
 
-  // A project's own limit is an hour by default, as the release command's.
-  const releaseTimeout = plan.app.releaseCommand === undefined ? {} : { timeout: "2 hours" };
+  // A project's own limit is an hour by default, as the release command's; LinuxGSM's install may take
+  // longer.
+  const releaseTimeout =
+    plan.app.releaseCommand === undefined && linuxgsmInstallSeconds(plan) === 0
+      ? {}
+      : { timeout: "2 hours" };
   const deployJob: Record<string, unknown> = {
     stage: "deploy",
     ...sshMachine,
@@ -317,7 +322,7 @@ export function renderGitLabPipeline(plan: DeployPlan, ctx: RuntimeContext): Ren
         ? { before: "", resolve: ` --resolve ${plan.dns.domain}:443:127.0.0.1` }
         : {
             before: `EDGE="$(${readVar(deploySecretName(plan, DEPLOY_SECRETS.host))} | tr -d '\\r\\n')"; case "$EDGE" in *:*) EDGE="[$EDGE]" ;; esac; `,
-            resolve: ` --resolve "${plan.dns.domain}:443:$EDGE"`,
+            resolve: ` --connect-to "${plan.dns.domain}:443:$EDGE:443"`,
           };
   const verifyJob: Record<string, unknown> = {
     stage: "verify",

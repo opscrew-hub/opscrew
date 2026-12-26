@@ -121,7 +121,7 @@ import { elixirBuiltApp, elixirRuntimeSignals } from "../analyze/elixir";
 import { phpRuntimeSignals } from "../analyze/php";
 import { appCandidatesText } from "../analyze/summary";
 import { appFlag } from "../apps/choice";
-import { requireOnePagesSite, requireUniqueNames } from "../apps/names";
+import { requireOnePagesSite, requireUniqueNames, uniqueNamesHint } from "../apps/names";
 import { runAwsDesign } from "../aws";
 import { runAzureDesign } from "../azure";
 import { readBenchmarkStore } from "../benchmark/store";
@@ -167,6 +167,7 @@ import {
 import { githubRegistry, type LocalRegistry } from "../localhost/image";
 import type { LocalhostServices } from "../localhost/services";
 import type { NetworkHostFacts } from "../network";
+import { requireOwnSwarmDeploys, swarmPasswordLines } from "../own/swarm";
 import { requireSwarmStack } from "../portainer/swarm";
 import { refusedBeforeChange, sharedPreviewsLimit } from "../previews/host";
 import {
@@ -255,6 +256,7 @@ import {
   dropUnsupportedAbsoluteStorage,
   keptChangesLine,
   memoryText,
+  type PlannedProcesses,
   routeJobsOffText,
   uncallableRouteJobs,
 } from "./components";
@@ -514,6 +516,8 @@ export interface RunDesignOptions extends PlacementOptions {
    * `inspectHost`; a fake in tests).
    */
   otherApps?: OtherAppsServices;
+  /** Where this design replaces no plan: the workers and cron jobs the app runs where it is now. */
+  running?: PlannedProcesses;
 }
 
 /**
@@ -1209,8 +1213,8 @@ async function componentsFor(
   previous: DeployPlan | undefined,
   warn: (text: string) => void,
   vcpus: number | undefined,
-  swarm: boolean,
   storageServer: string | undefined,
+  running: PlannedProcesses | undefined,
 ): Promise<Designed> {
   // mailcow brings everything a mail server runs.
   if (declared?.mailServer !== undefined) {
@@ -1230,8 +1234,8 @@ async function componentsFor(
     facts,
     requirements,
     previous,
+    running,
     vcpus,
-    swarm,
     storageServer,
     ...(declared?.app?.build?.builder === undefined ? {} : { builder: declared.app.build.builder }),
     ...(declared === undefined
@@ -1256,6 +1260,8 @@ async function componentsFor(
 interface PlanBasis {
   previous: DeployPlan | undefined;
   shared: DeployPlan | undefined;
+  /** {@link RunDesignOptions.running}. */
+  running?: PlannedProcesses | undefined;
   /** Health check for an app without a web process (FR-6813); skips the edge in sizing and refuses unsupported targets. */
   noWeb?: HealthCheck | undefined;
   /**
@@ -1543,8 +1549,8 @@ async function priceOptions(
     shared ?? previous,
     warner(deps, warnings),
     vcpus,
-    portainer?.swarm === true || ownSwarm,
     basis.storageServer,
+    basis.running,
   );
   if (noWeb !== undefined) requireNoWebCron(designed.components.processes.cron);
   // Caddy's memory limit: the user's, else 64 MB for a lone small site.
@@ -2090,6 +2096,7 @@ async function design(
   const sharedPreviews = previews === undefined ? await sharedPreviewsLimit(paths) : undefined;
   const planBasis: PlanBasis = {
     previous,
+    running: options.running,
     gitHost,
     shared: basis?.plan,
     agent:
@@ -3146,17 +3153,14 @@ async function design(
   }
   // On a Docker Swarm, what its stack cannot carry stops here, not first in provision (FR-7509).
   requireSwarmStack(plan);
+  requireOwnSwarmDeploys(plan);
   await requireOwnHostnames(paths, plan);
   requireCheckSettingsPlace(paths, plan);
   // The Cloudflare uptime Worker: not on a hosting account yet, and only with the webhook.
   await requireUptimeSettings(paths, plan);
   // No other app or environment of the repository may share its names or its Pages site.
   const self = { ...(paths.app === undefined ? {} : { app: paths.app }), environment: name };
-  await requireUniqueNames(
-    paths,
-    { ...self, plan },
-    `Give the apps names of their own: a further app takes another key (\`opscrew app remove <key>\`, then \`opscrew app add <new key> --dir <folder>\`), and a name set by hand in a plan.yaml another value; then run \`opscrew design${await appFlag(paths.root, paths.app)}\` again.`,
-  );
+  await requireUniqueNames(paths, { ...self, plan }, await uniqueNamesHint(paths));
   if (plan.target.provider === "github-pages") await requireOnePagesSite(paths, self);
   // A name or hostname another app on the shared server holds stops here, not first in provision.
   if (shares !== undefined && !sharedGame) await requireSecondAppFits(deps, shares, plan);
@@ -3283,10 +3287,10 @@ async function design(
         ]),
   ].map(say);
   for (const line of componentLines) reporter.info(line);
-  const snapshotLines = snapshotDesignLines(
-    plan,
-    await commandFlags(paths.root, name, paths.app),
-  ).map(say);
+  const snapshotLines = [
+    ...snapshotDesignLines(plan, await commandFlags(paths.root, name, paths.app)),
+    ...swarmPasswordLines(plan),
+  ].map(say);
   for (const line of snapshotLines) reporter.info(line);
   // Each server, the total, each hop's delay, what has no login and a move's window.
   const placementLines = placement.lines.map(say);

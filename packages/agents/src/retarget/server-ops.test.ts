@@ -17,6 +17,7 @@ import {
   SQLALCHEMY_ERROR,
 } from "./__fixtures__/release-output";
 import {
+  appReadyTimeoutMs,
   copyDump,
   databaseSize,
   dumpDatabase,
@@ -24,6 +25,7 @@ import {
   hasReleaseService,
   isAppHealthy,
   isAppReady,
+  markBeside,
   markMove,
   moveTimeoutMs,
   readDeployed,
@@ -669,6 +671,16 @@ describe("a move's marker on the new server (FR-3027)", () => {
     expect(error.message).toBe("Could not hold the app for its data on h: Permission denied");
   });
 
+  it("keeps the workers and cron stopped by a marker of their own", async () => {
+    const remote = new FakeRemote("h");
+    await markBeside(remote, true, ops);
+    await markBeside(remote, false, ops);
+    expect(remote.calls.map(({ command }) => command)).toEqual([
+      "mkdir -p /srv/apps/shop && : > /srv/apps/shop/.move.beside",
+      "rm -f /srv/apps/shop/.move.beside",
+    ]);
+  });
+
   it("reads the image the deploy left, and whether the move's marker holds the app", async () => {
     const answer = (image: string, marker: string) =>
       new FakeRemote("h", () => ok(`image=${image}\nmarker=${marker}\n`));
@@ -1121,6 +1133,16 @@ describe("waitAppReady and isAppReady (FR-6812)", () => {
 
     const exited = new FakeRemote("203.0.113.10", () => ok("exited false 1 \n"));
     expect(await isAppReady(exited, plan)).toBe(false);
+  });
+
+  it("for kind=linuxgsm, wants the game up and gives an install its time (#650)", async () => {
+    const plan = noWebPlan({ kind: "linuxgsm" });
+    const installing = new FakeRemote("203.0.113.10", () => ok("running false 0 starting\n"));
+    expect(await isAppReady(installing, plan)).toBe(false);
+    const up = new FakeRemote("203.0.113.10", () => ok("running false 0 healthy\n"));
+    expect(await isAppReady(up, plan)).toBe(true);
+    expect(appReadyTimeoutMs(plan)).toBe(1_830_000);
+    expect(appReadyTimeoutMs(noWebPlan({ kind: "linuxgsm", installSeconds: 300 }))).toBe(330_000);
   });
 
   it("for kind=command, waits until healthy and stable, and fails when unhealthy", async () => {

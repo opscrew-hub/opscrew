@@ -94,9 +94,10 @@ writes a plan without a web process, with the process check, instead of inventin
 ## Requirements *(mandatory)*
 
 - **FR-6801**: The plan's `app` gets `healthCheck` (optional): `{ kind: "process" }` or
-  `{ kind: "command", command }`, `command` a `CommandLineSchema` string. `app.port` and
-  `app.healthPath` become optional, and the plan's transform fills `healthPath: /health` when
-  `port` is set.
+  `{ kind: "command", command }`, `command` a `CommandLineSchema` string, or (#650)
+  `{ kind: "linuxgsm", installSeconds? }` (300 to 5400, default 1800) for a game in LinuxGSM's
+  image, built from the user's own Dockerfile. `app.port` and `app.healthPath` become optional, and
+  the plan's transform fills `healthPath: /health` when `port` is set.
 - **FR-6802**: Exactly one of `app.port` and `app.healthCheck` is set; `app.healthPath` only with
   `app.port`. A plan with neither or both is refused with the field and the fix.
 - **FR-6803**: With `app.healthCheck`, the plan is refused unless: the target is a server OpsCrew
@@ -111,7 +112,8 @@ writes a plan without a web process, with the process check, instead of inventin
 - **FR-6806**: Without a web process, the Compose file's `app` has no `PORT`, no `app-proxy`, no
   `kamal-proxy-config` volume and no edge network. Its health check is `disable: true` for
   `process`, and the command (exec form for plain words, else the image's shell, through the
-  Buildpacks launcher where it applies) for `command`. The runtime files hold no site and no edge
+  Buildpacks launcher where it applies) for `command`. For `linuxgsm` it is OpsCrew's own read-only
+  check of the game's tmux session, which prints `running`, `working`, `stopped` or `down`. The runtime files hold no site and no edge
   Compose file.
 - **FR-6807**: The start script starts `app` with `docker compose up -d --no-deps --remove-orphans
   app` and checks it as it checks a worker (running, restart count unchanged, 30 seconds); with
@@ -126,9 +128,12 @@ writes a plan without a web process, with the process check, instead of inventin
   and its rollback still runs when the start step fails.
 - **FR-6810**: `verify` skips the site checks with the reason "the app has no web process", adds
   the check "The app's process runs" over the deploy user's shell, keeps the deploy-run, server
-  and monitoring checks, and commits no URL.
+  and monitoring checks, and commits no URL. For every kind it warns, instead of failing, about a
+  container someone stopped, and fails when OpsCrew holds the app or its encrypted data is locked.
+  With `linuxgsm` it also warns while LinuxGSM works on the game or after its `stop`, and fails when
+  the game is down (#650).
 - **FR-6811**: `status` names `app` "the app's process", expects no `app-proxy`, and with
-  `command` shows Docker's health status.
+  `command` or `linuxgsm` shows Docker's health status.
 - **FR-6812**: The server operations that wait for the app (a service's move between servers,
   a standby's promotion) wait for its process check instead of its HTTP route. `opscrew
   retarget` and `opscrew dns` refuse such an app with a plain message.

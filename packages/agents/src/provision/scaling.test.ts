@@ -1,5 +1,7 @@
 // Feature 033 (T3311 & T3312): provision deploy secrets, WireGuard network filter rules, status
 // component reporting, drift expectations, verify checks, and multi-copy secret rotation.
+import type { GitPlatformClient } from "@opscrew/contracts";
+import { gitPlatform } from "@opscrew/git-platforms";
 import {
   APP_COPY_PROXY_PORT,
   APP_KAMAL_PROXY_SERVICE,
@@ -17,9 +19,10 @@ import { assembleAppEnv, copyServerAppEnv } from "../shared";
 import { restoreSnapshot } from "../snapshot/restore";
 import { componentStatus, componentStatusLines } from "../status/components";
 import { serviceWords } from "../status/network";
-import { createTestPhaseDeps, testPlan } from "../testing";
+import { createTestPhaseDeps, FakeGitHub, ScriptedApprovalHandler, testPlan } from "../testing";
 import { withCreatedCopies } from "../testing/on-demand";
-import { copyEnvSecrets, deploySecretNames, deploySecrets } from "./secrets";
+import { setPlatformDeploySecrets } from "./git-platform";
+import { copyEnvSecrets, deploySecretNames, deploySecrets, setDeploySecrets } from "./secrets";
 
 const WG_KEY = (n: number) => `${String(n).repeat(42)}A=`;
 
@@ -171,6 +174,61 @@ describe("033 provision deploy secrets & WireGuard network filter (T3311)", () =
     // Web copies alone have no workers' database settings.
     const web = withCreatedCopies(scaledPlan({ withPooler: true }), { worker: false });
     expect(deploySecretNames(web)).not.toContain(workerDbEnv);
+  });
+
+  it("stores a pool's settings on GitHub and on Forgejo, whose workflows read them (100)", async () => {
+    const plan = withCreatedCopies(scaledPlan({ withPooler: true }));
+    const environment = await assembleAppEnv({
+      plan,
+      dotenvText: "STRIPE_SECRET_KEY=test-val\n",
+      password: () => "generated-pw-1234",
+    });
+    const secrets = deploySecrets({
+      plan,
+      host: "198.51.100.1",
+      privateKey: "key",
+      knownHosts: "known",
+      environment,
+    });
+    const { appEnv, workerDbEnv } = CREATED_ENV_SECRETS;
+    const approvalHandler = new ScriptedApprovalHandler();
+
+    const github = new FakeGitHub();
+    const setup = { api: github, owner: "acme", repo: "shop", defaultBranch: "main" };
+    await setDeploySecrets(
+      await createTestPhaseDeps({ approvalHandler }),
+      setup,
+      plan,
+      secrets,
+      [],
+    );
+    expect(github.secrets.get(appEnv)).toBe(secrets[appEnv]);
+    expect(github.secrets.get(workerDbEnv)).toBe(secrets[workerDbEnv]);
+
+    const stored = new Map<string, string>();
+    const client = {
+      environmentCapability: async () => ({ available: false, protectedAvailable: false }),
+      secretExists: async () => false,
+      setSecret: async (_r: unknown, name: string, value: string) => {
+        stored.set(name, value);
+      },
+    } as unknown as GitPlatformClient;
+    const forgejo = {
+      platform: gitPlatform("forgejo"),
+      remote: { host: "forgejo.test", owner: "acme", repo: "shop", fullPath: "acme/shop" },
+      client,
+    } as Parameters<typeof setPlatformDeploySecrets>[1];
+    await setPlatformDeploySecrets(
+      await createTestPhaseDeps({ approvalHandler }),
+      forgejo,
+      {
+        ...plan,
+        cicd: { ...plan.cicd, provider: "forgejo-actions", registry: "forgejo-registry" },
+      },
+      { secrets },
+    );
+    expect(stored.get(appEnv)).toBe(secrets[appEnv]);
+    expect(stored.get(workerDbEnv)).toBe(secrets[workerDbEnv]);
   });
 
   it("admits copy servers to backing services and admits only APP_SERVER to copy app-proxy:18090", () => {

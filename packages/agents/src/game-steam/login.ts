@@ -111,7 +111,7 @@ export async function requireSteamLogin(
     const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
     throw new OpsCrewError(
       "CREDENTIALS_MISSING",
-      `${linuxGsmOf(plan)?.serverScript} needs a Steam login: Steam gives this game's server files only to an account that owns the game. ${listText([...GAME_STEAM_LOGIN_NAMES])} are needed for ${deps.paths.environment}, and ${listText(missing)} ${missing.length === 1 ? "is" : "are"} not set on this computer. Nothing was changed.`,
+      `${linuxGsmOf(plan)?.serverScript} needs a Steam login: Steam gives this game's server files only to a signed-in account, and for some games it must own the game. ${listText([...GAME_STEAM_LOGIN_NAMES])} are needed for ${deps.paths.environment}, and ${listText(missing)} ${missing.length === 1 ? "is" : "are"} not set on this computer. Nothing was changed.`,
       {
         hint: `Run ${setCommands(missing, flags)}, then try again. Use a Steam account made only for this server.`,
       },
@@ -263,5 +263,5 @@ export async function steamLoginRows(
 /** What `opscrew design` says of a game that needs a login; `undefined` for any other. */
 export function steamLoginDesignLine(plan: DeployPlan, flags: string): string | undefined {
   if (!gameNeedsSteamLogin(plan)) return undefined;
-  return `${linuxGsmOf(plan)?.serverScript} needs a Steam login: Steam gives this game's server files only to an account that owns the game. Before \`opscrew provision${flags}\`, set it with ${setCommands(GAME_STEAM_LOGIN_NAMES, flags)}. Use a Steam account made only for this server: LinuxGSM passes the password to SteamCMD on its command line, where the server's other users can see it while SteamCMD runs.`;
+  return `${linuxGsmOf(plan)?.serverScript} needs a Steam login: Steam gives this game's server files only to a signed-in account, and for some games it must own the game. Before \`opscrew provision${flags}\`, set it with ${setCommands(GAME_STEAM_LOGIN_NAMES, flags)}. Use a Steam account made only for this server: LinuxGSM passes the password to SteamCMD on its command line, where the server's other users can see it while SteamCMD runs.`;
 }

@@ -23,6 +23,7 @@ import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import { environmentPaths } from "../environments/paths";
 import { serverNetworkInputs } from "../network/inputs";
+import { isOwnSwarmPlan } from "../own/swarm";
 import { deployLogin } from "../provision/origin-tls";
 import { appMemoryMb, type MemoryLimit } from "../shared/memory";
 import { hasDeployment, sameIp, serverAddress } from "../shared/server-address";
@@ -367,6 +368,9 @@ function hostProblem(plan: DeployPlan, host: string): string | undefined {
   }
   if (provider === "localhost") {
     return `${host} runs on this computer, which GitHub's machines can't reach.`;
+  }
+  if (isOwnSwarmPlan(plan)) {
+    return `${host} runs on your own Docker Swarm, and previews need a server where OpsCrew runs Docker Compose.`;
   }
   if (isServerlessProvider(provider)) {
     return `${host} is a site without a server of its own.`;

@@ -284,9 +284,10 @@ function bucketStop(what: string, command: string): { lead: string; hint: string
 
 /** One plan of the move's `storage` root. */
 interface StoragePlan {
-  layout: MoveLayoutName;
+  /** Absent for the root as it is outside a move, with one bucket. */
+  layout?: MoveLayoutName;
   /** The default `aws` provider's key, and the `aws.previous` provider's when the layout has it. */
-  key: StorageLogin;
+  key: StorageLogin | undefined;
   previous?: StorageLogin;
   check: (saved: Pick<SavedPlan, "changes" | "moves">) => void;
   /** The new bucket's creation, through `applyStorage` (which keeps a bucket shown late). */
@@ -343,7 +344,11 @@ async function storagePlan(
 ): Promise<"applied" | "unchanged" | RetargetResult> {
   const { deps } = session;
   const plan = session.plan;
-  const files = renderStorage(plan, storageContext(session), { layout: step.layout });
+  const files = renderStorage(
+    plan,
+    storageContext(session),
+    step.layout === undefined ? {} : { layout: step.layout },
+  );
   await writeRenderedFiles(deps.paths.root, files, { version: deps.version });
   const deleted = step.deletes;
   // Each step's saved plans end in a name of their own, so `--approve` names one step's plan.
@@ -450,6 +455,28 @@ export async function renameBucket(session: MoveSession): Promise<RetargetResult
     check: planBounded({
       ...bucketStop("renaming the bucket in its state", session.command),
       move: (m) => slotOf(m.from) === "this" && slotOf(m.to) === "previous",
+    }),
+  });
+  return typeof done === "string" ? undefined : done;
+}
+
+/**
+ * In a move from a managed cloud (feature 104): the plan that creates the bucket of the server's
+ * design, which has none beside it to leave.
+ */
+export async function createFirstBucket(
+  session: MoveSession,
+  key: StorageLogin | undefined,
+): Promise<RetargetResult | undefined> {
+  const bucket = providerBucket(session.plan);
+  if (bucket === undefined) return undefined;
+  session.deps.reporter.step(`Creating the bucket ${bucketWords(bucket)}`);
+  const done = await storagePlan(session, {
+    key,
+    creates: true,
+    check: planBounded({
+      ...bucketStop("creating the new bucket", session.command),
+      change: (c) => c.action !== "delete" && c.action !== "replace",
     }),
   });
   return typeof done === "string" ? undefined : done;

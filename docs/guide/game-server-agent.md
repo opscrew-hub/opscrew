@@ -93,7 +93,7 @@ game:
   starting the service. For games with a licence prompt, LinuxGSM can accept the terms on your
   behalf. Allow enough disk space and time for the game download. If the download fails, preview
   provisioning again and review the retry. OpsCrew preserves existing installations on reruns.
-  Some games' files need a Steam account that owns the game (see
+  Some games' files need a Steam login (see
   [Games whose files need a Steam login](#games-whose-files-need-a-steam-login)).
   On Ubuntu, the packages need its `universe` component: when your server's apt sources leave it
   off, the install stops before changing anything and asks you to run
@@ -187,8 +187,8 @@ game:
 
 ## Games whose files need a Steam login
 
-Steam gives most game servers' files to anyone. For these LinuxGSM games it gives them only to an
-account that owns the game: `acserver` (Assetto Corsa), `ahl2server` (Action: Source),
+Steam gives most game servers' files to anyone. For these LinuxGSM games it gives them only to a
+signed-in account, and for some of them the account must own the game: `acserver` (Assetto Corsa), `ahl2server` (Action: Source),
 `arma3server`, `bfeserver` (Battlefront Eternal), `bsserver` (Blade Symphony), `dayzserver`,
 `jk2server` and `jk3server` (Jedi Outcast and Jedi Academy), `kfserver` (Killing Floor),
 `ndserver` (Nuclear Dawn), `pc2server` (Project Cars 2), `q4server` (Quake 4), `roserver` (Red
@@ -196,8 +196,8 @@ Orchestra), `rwrserver` (Running with Rifles), `sbserver` (Starbound), `terraria
 `twserver` (Teeworlds). On bare metal, OpsCrew gives LinuxGSM a Steam login for them. `opscrew design` says when
 your game is one of them.
 
-**Make a Steam account only for this server.** Buy the game for it if the game isn't free, and keep
-nothing else on it. LinuxGSM passes the user name and the password to SteamCMD on SteamCMD's command
+**Make a Steam account only for this server** and keep nothing else on it. Try it before you buy the
+game for it: if the account must own the game, OpsCrew says so and stops. LinuxGSM passes the user name and the password to SteamCMD on SteamCMD's command
 line. While SteamCMD runs, at an install and at every update, the server's other users can see both
 in the list of processes. OpsCrew can't change that.
 
@@ -635,7 +635,7 @@ server doesn't show them, because the game is stopped for example, design stops 
 Provision then writes the ports into the game's settings. When a port of an installed game changes,
 **the game restarts**. The plan says so before you approve it. If the change fails halfway, the game
 starts again; if it can't start, the error says that the game is stopped, and running the command
-again starts it. OpsCrew never writes into LinuxGSM's `secrets-<script>.cfg`: when that file sets
+again starts it. OpsCrew never writes into LinuxGSM's `secrets-<serverScript>.cfg`: when that file sets
 one of the ports, provision stops and names it, and you remove that line yourself.
 
 ### Is the server large enough?
@@ -884,7 +884,7 @@ copy:
 | Missing `serverScript` or mismatch with Docker image's `GAMESERVER` | Set the same LinuxGSM script name on both sides. |
 | The native game's files [need a Steam login](#games-whose-files-need-a-steam-login) and a value is missing | Set `OPSCREW_GAME_STEAM_USER` and `OPSCREW_GAME_STEAM_PASSWORD` with `opscrew values set`. |
 | Denied game (`hytserver`) | Hytale's saved credentials depend on `/etc/machine-id`. Keep its current runtime or start a fresh server. |
-| Source folder missing, symlink, unreadable, missing `config-lgsm/<script>/`, or empty `serverfiles/` | Verify the game is installed, has started at least once, and is readable by its runtime owner. |
+| Source folder missing, symlink, unreadable, missing `config-lgsm/<serverScript>/`, or empty `serverfiles/` | Verify the game is installed, has started at least once, and is readable by its runtime owner. |
 | Docker destination missing `app.build.builder: own-dockerfile` or `Dockerfile` | Add the one-line `FROM` `Dockerfile` above, commit it, and run `opscrew analyze` and `opscrew design`. |
 | Native game user has a crontab | Inspect it with `sudo crontab -u gamesrv-<app> -l` and remove or disable its jobs (`sudo crontab -u gamesrv-<app> -r`) so it cannot restart the game during the move. |
 | `gameServer.agent.query` missing | Add `gameServer.agent.query: { protocol: a2s, port: <port> }` to both plans (and provision the source first). |
@@ -1773,6 +1773,10 @@ gameServer:
 
 The image doesn't start without `SETUID`, `SETGID` and `DAC_OVERRIDE`. With `KILL` its entrypoint can
 end an update that hangs at its own time limit; without it, only Docker's stop does, after longer.
+
+The image's container stays up when its game never starts. To have a deploy fail then, and give an
+install the time it needs, set `app.healthCheck: { kind: linuxgsm }` (see
+[A game on LinuxGSM's image](apps-without-web.md#a-game-on-linuxgsms-image)).
 
 Its console commands go through the console relay (`console: linuxgsm`, see
 [How a console command reaches the game](#how-a-console-command-reaches-the-game)).

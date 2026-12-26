@@ -67,7 +67,8 @@ const NO_TOKEN = "No GitHub token is available (set GITHUB_TOKEN or run `gh auth
 /** The images a target holds: the one it runs and the one before, and since when it runs it. */
 interface Held {
   running?: string;
-  previous?: string;
+  /** `null` where nothing keeps the one before, so it isn't spoken of. */
+  previous?: string | null;
   /** When `.env` was written, at the switch (ISO 8601). */
   since?: string;
   /** Raw stdout of the server read (carries `.controllers/` sections for `controllerStatusReport`). */
@@ -386,15 +387,19 @@ async function versionsSection(
     return digest === undefined ? undefined : views.get(digest);
   };
   const running = viewOf(held.running);
-  const previous = held.previous === undefined ? undefined : viewOf(held.previous);
+  const previous = held.previous ? viewOf(held.previous) : undefined;
   const since = held.since === undefined ? "" : `, since ${formatUtc(held.since)}`;
   return {
     lines: [
       ...read.before,
       `  Running: ${versionWords(held.running, running)}${since}`,
-      held.previous === undefined
-        ? "  Before it: none kept"
-        : `  Before it: ${versionWords(held.previous, previous)}`,
+      ...(held.previous === null
+        ? []
+        : [
+            held.previous === undefined
+              ? "  Before it: none kept"
+              : `  Before it: ${versionWords(held.previous, previous)}`,
+          ]),
       ...notes,
     ],
     ...(running !== undefined ? { running } : {}),
@@ -541,5 +546,36 @@ export async function deployStateReport(
     lines: lines.map((line) => deps.redactor.redact(line)),
     deploys,
     ...(controllersOutput === undefined ? {} : { controllersOutput }),
+  };
+}
+
+/**
+ * The deploys' section of an app on the user's own Docker Swarm, which runs `running` (its image as
+ * the manager named it): only the user's `opscrew provision` deploys it, so there is no pause and
+ * no kept version before it.
+ */
+export async function ownSwarmDeploysReport(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  options: ComponentStatusOptions,
+  running: string | undefined,
+): Promise<{ lines: string[]; deploys: DeployState }> {
+  const github = await readRepository(deps, options);
+  const given: Held = { ...(running === undefined ? {} : { running }), previous: null };
+  const versions = await versionsSection(deps, plan, options, github, "server", {
+    given,
+    before: [],
+  });
+  const flag = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
+  return {
+    lines: [
+      "Deploys (read from your Swarm manager and GitHub now):",
+      ...versions.lines,
+      ...("why" in github && versions.unread !== undefined
+        ? [`  OpsCrew could not read ${versions.unread} from GitHub. ${github.why}`]
+        : []),
+      `  A push deploys nothing by itself: \`opscrew provision${flag}\` puts the newest version the deploy workflow built live.`,
+    ].map((line) => deps.redactor.redact(line)),
+    deploys: versions.running === undefined ? {} : { running: versions.running },
   };
 }

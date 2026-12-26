@@ -227,7 +227,11 @@ export class GitLabClient implements GitPlatformClient {
     );
     if (response.status === 401 || response.status === 403) {
       throw tokenRefused(response.status, `GitLab refused to ${what}: ${detail}.`, {
-        hint: "Check GITLAB_TOKEN (needs api scope, or create_runner for self-hosted runners) and your project role (Maintainer or Owner).",
+        // A plan only reads: its hint must not ask for a token that may do more.
+        hint:
+          method === "GET"
+            ? "Check GITLAB_TOKEN and your project role. `opscrew provision --plan-only` needs only the read_api scope and the Reporter role (Maintainer when the plan reads the project's runners). Everything else needs the api scope, or create_runner for self-hosted runners, and Maintainer or Owner."
+            : "Check GITLAB_TOKEN (needs api scope, or create_runner for self-hosted runners) and your project role (Maintainer or Owner).",
       });
     }
     throw new OpsCrewError("PROVIDER_ERROR", `GitLab could not ${what}: ${detail}.`);

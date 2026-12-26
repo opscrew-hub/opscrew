@@ -42,6 +42,7 @@ import { noOtherApps } from "../testing/other-apps";
 import { changePlatformAppValues, checkValueChange } from "../values";
 import { writeAppValues } from "../values/record";
 import {
+  checkOwnRunner,
   prepareFirstRecoveryKey,
   publishPlatformChangeRequest,
   publishPlatformDeployment,
@@ -2796,6 +2797,29 @@ describe("git-platform agents integration (Bitbucket Cloud, 062)", () => {
     });
   }
 
+  it("refuses an environment that would get the dashboard's jobs' secrets, before it asks anything", async () => {
+    const calls: string[] = [];
+    const client = {
+      getRepo: async () => {
+        calls.push("getRepo");
+        return { fullPath: "acme/shop", defaultBranch: "main", private: true };
+      },
+    } as unknown as GitPlatformClient;
+    const deps = await createTestPhaseDeps({
+      runner: gitRunner("https://bitbucket.org/acme/shop.git"),
+    });
+    const plan = {
+      ...bitbucketPlan(),
+      environment: { name: "cloud" },
+    } as unknown as ReturnType<typeof bitbucketPlan>;
+    await expect(setupGitPlatform(deps, plan, { client })).rejects.toMatchObject({
+      code: "INVALID_INPUT",
+      message: expect.stringContaining("opscrew-cloud"),
+      hint: "Give the environment another name.",
+    });
+    expect(calls).toEqual([]);
+  });
+
   it("reads registryLoginSecrets only for external Bitbucket registries, never for bitbucket-packages", async () => {
     const registryToken = fakeSecret("github-token", "bb-ext-reg");
     const packagesPlan = bitbucketPlan();
@@ -3107,4 +3131,89 @@ describe("git-platform agents integration (Bitbucket Cloud, 062)", () => {
       expect(repinned).toContain(`${replacedIpv4} ssh-ed25519 `);
     },
   );
+});
+
+describe("the user's own Bitbucket runner (cicd.runnerLabels, #638)", () => {
+  const platform = gitPlatform("bitbucket");
+  const remote = { host: "bitbucket.org", owner: "acme", repo: "shop", fullPath: "acme/shop" };
+  const planWith = (runnerLabels?: string[], arch = "amd64") =>
+    ({
+      cicd: {
+        provider: "bitbucket-pipelines",
+        workflowPath: "bitbucket-pipelines.yml",
+        runnerLabels,
+      },
+      target: { provider: "own", arch },
+    }) as unknown as Parameters<typeof checkOwnRunner>[2];
+  async function check(o: {
+    labels?: string[];
+    arch?: string;
+    repo?: { private: boolean; visibility?: string };
+    runners?: { online: boolean; labels: string[] }[] | Error;
+  }) {
+    const said: string[] = [];
+    let calls = 0;
+    const client = {
+      getRepo: async () => {
+        calls += 1;
+        return { fullPath: "acme/shop", defaultBranch: "main", private: true, ...o.repo };
+      },
+      listRunners: async () => {
+        if (o.runners instanceof Error) throw o.runners;
+        return o.runners ?? [];
+      },
+    } as unknown as GitPlatformClient;
+    const reporter = { warn: (text: string) => said.push(text), info: () => {} };
+    await checkOwnRunner(
+      { reporter } as unknown as Parameters<typeof checkOwnRunner>[0],
+      { platform, remote, client },
+      planWith(o.labels, o.arch),
+    );
+    return { said, calls };
+  }
+
+  it("asks nothing of a plan without labels", async () => {
+    expect(await check({})).toEqual({ said: [], calls: 0 });
+  });
+
+  it("stops while the repository isn't private", async () => {
+    for (const repo of [{ private: false }, { private: true, visibility: "public" }]) {
+      await expect(check({ labels: ["home"], repo })).rejects.toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringContaining("is not private"),
+      });
+    }
+  });
+
+  it("says nothing with a runner online that has every label, else only warns", async () => {
+    const online = { online: true, labels: ["self.hosted", "linux", "home", "shop"] };
+    expect((await check({ labels: ["home", "shop"], runners: [online] })).said).toEqual([]);
+    for (const runners of [
+      [],
+      [{ ...online, online: false }],
+      [{ online: true, labels: ["self.hosted", "linux", "home"] }],
+    ]) {
+      const { said } = await check({ labels: ["home", "shop"], runners });
+      expect(said).toEqual([
+        expect.stringContaining("with the labels self.hosted, linux, home, shop is online"),
+      ]);
+    }
+    // A Linux Shell runner, and one of another CPU type, get none of the steps.
+    for (const [arch, own, ready] of [
+      ["amd64", "linux.shell", false],
+      ["amd64", "linux.arm64", false],
+      ["arm64", "linux", false],
+      ["arm64", "linux.arm64", true],
+    ] as const) {
+      const runners = [{ online: true, labels: ["self.hosted", own, "home"] }];
+      const { said } = await check({ labels: ["home"], arch, runners });
+      expect(said, `${own} for ${arch}`).toEqual(
+        ready ? [] : [expect.stringContaining("is a Linux Docker runner (not Linux Shell)")],
+      );
+    }
+    const denied = new OpsCrewError("PROVIDER_ERROR", "Bitbucket refused.");
+    expect((await check({ labels: ["home"], runners: denied })).said).toEqual([
+      expect.stringContaining("the token may not list runners"),
+    ]);
+  });
 });
