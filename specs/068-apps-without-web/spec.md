@@ -96,8 +96,8 @@ writes a plan without a web process, with the process check, instead of inventin
 - **FR-6801**: The plan's `app` gets `healthCheck` (optional): `{ kind: "process" }` or
   `{ kind: "command", command }`, `command` a `CommandLineSchema` string, or (#650)
   `{ kind: "linuxgsm", installSeconds? }` (300 to 5400, default 1800) for a game in LinuxGSM's
-  image, built from the user's own Dockerfile. `app.port` and `app.healthPath` become optional, and the plan's transform fills `healthPath: /health` when
-  `port` is set.
+  image, built from the user's own Dockerfile. `app.port` and `app.healthPath` become optional, and
+  the plan's transform fills `healthPath: /health` when `port` is set.
 - **FR-6802**: Exactly one of `app.port` and `app.healthCheck` is set; `app.healthPath` only with
   `app.port`. A plan with neither or both is refused with the field and the fix.
 - **FR-6803**: With `app.healthCheck`, the plan is refused unless: the target is a server OpsCrew

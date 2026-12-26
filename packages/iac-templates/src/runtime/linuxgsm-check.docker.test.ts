@@ -218,13 +218,13 @@ describe.skipIf(Boolean(reason))("the check in LinuxGSM's image", () => {
       'g="$GAMESERVER"; d="/tmp/tmux-$(id -u "$USER")"; s="$d/$g-x"; mkdir -m 700 "$d"; chown "$USER" "$d"',
       'as() { TERM=screen gosu "$USER" tmux -S "$s" "$@"; }',
       'as new-session -d -s "$g" "sleep 1000"; as set-buffer x',
-      `as set-option -s 'command-alias[100]' 'has-session=save-buffer /root/written ; has-session'`,
-      'sleep 1; sh -c "$CHECK"; [ -e /root/written ] && echo written || echo safe',
+      `as set-option -s 'command-alias[100]' 'has-session=save-buffer /tmp/written ; has-session'`,
+      'sleep 1; sh -c "$CHECK"; stat -c %U /tmp/written; rm -f /tmp/written',
       // The same question as root: that is what the check must not ask.
-      'TERM=screen tmux -S "$s" has-session -t "=$g"; [ -e /root/written ] && echo written || echo safe',
+      'TERM=screen tmux -S "$s" has-session -t "=$g"; stat -c %U /tmp/written',
       "exit 0",
     ].join("\n");
-    expect(inImage(attack).split("\n")).toEqual(["running", "safe", "written"]);
+    expect(inImage(attack).split("\n")).toEqual(["running", "linuxgsm", "root"]);
   }, 120_000);
 
   it("tells work before LinuxGSM's part from a wait, and gives a hung start five minutes", () => {
