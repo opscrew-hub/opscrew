@@ -580,8 +580,10 @@ describe("end-to-end fake-world game runtime migration in BOTH directions (issue
         proposedPrs.push(prUrl);
         return { kind: "proposed", branch, prUrl, merge: `Merge ${prUrl}` };
       },
-      runDeployWorkflow: async () => {
+      runDeployWorkflow: async ({ plan }: { plan: DeployPlan }) => {
         server.dockerRunning = true;
+        const bounds = renderGameAgentBounds(plan);
+        server.boundsSha256 = bounds ? sha256Hex(bounds.content) : undefined;
       },
     });
 

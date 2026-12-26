@@ -61,6 +61,7 @@ import {
   renderGameAgentBounds,
   renderNativeGameAgentScript,
   renderWorkflowFiles,
+  runtimeDir,
   shellQuote,
   TOOLS,
   workflowStepPaths,
@@ -169,9 +170,33 @@ const IMAGE_WITH_DIGEST_RE = /^[^@\s'"`$\\]+@(sha256:[0-9a-f]{64})$/;
 const STATE_DIGEST_DETAIL_RE = /\bdigest=(sha256:[0-9a-f]{64})\b/;
 /** Positive markers for a native LinuxGSM deploy workflow (never inferred merely by absence of `docker compose`). */
 const POSITIVE_LINUXGSM_WORKFLOW_RE = /\bopscrew-gamesrv-[a-z0-9-]+\.service\b|\blinuxgsm\b/i;
+/** Exact systemd unit marker emitted by OpsCrew's native LinuxGSM workflow. */
+const NATIVE_UNIT_WORKFLOW_RE = /\bopscrew-gamesrv-[a-z0-9-]+\.service\b/;
 /** Container/orchestrator deploy markers that MUST NOT be classified as LinuxGSM. */
 const CONTAINER_DEPLOY_WORKFLOW_RE =
   /\bdocker[\s-]+compose\b|\bdocker\s+stack\b|\bdocker\s+run\b|\bportainer\b|\/api\/stacks\b/i;
+/** App-image or non-Compose container deployers that never appear in a native LinuxGSM workflow. */
+const APP_CONTAINER_WORKFLOW_RE =
+  /\bAPP_IMAGE\b|\bdocker\s+stack\b|\bdocker\s+run\b|\bportainer\b|\/api\/stacks\b/i;
+
+function isNativeSupportingCompose(text: string): boolean {
+  if (!text.includes("LinuxGSM runs under systemd")) return false;
+  try {
+    const parsed = parseYaml(text) as { services?: Record<string, unknown> } | null;
+    if (
+      parsed !== null &&
+      typeof parsed === "object" &&
+      parsed.services !== null &&
+      typeof parsed.services === "object" &&
+      "app" in parsed.services
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
 const DEFAULT_ROLLBACK_VERIFY_TIMEOUT_MS = 5 * 60_000;
 
 /** Low-level SSH / TCP transport error codes indicating a dropped connection. */
@@ -732,6 +757,22 @@ export async function checkMarkerWorkflow(
   if (hasPositiveLinuxGsm && !hasContainerDeploy) {
     await auditCheck(commitSha, true, "linuxgsm");
     return { ok: true, mode: "linuxgsm", commitSha };
+  }
+
+  // A native LinuxGSM game with supporting services (e.g. Postgres, Valkey, or server-agent) runs
+  // `docker compose up -d` for those supporting services alongside its systemd unit check. Confirm
+  // it is native-only by checking the unit marker, absence of APP_IMAGE / other container
+  // deployers, and the branch's compose.yaml carrying the native header with no `app` service.
+  if (
+    NATIVE_UNIT_WORKFLOW_RE.test(combined) &&
+    !APP_CONTAINER_WORKFLOW_RE.test(combined) &&
+    !hasMoveHoldSentinel
+  ) {
+    const composeText = await snapshot.read(`${runtimeDir(plan)}/compose.yaml`);
+    if (composeText !== undefined && isNativeSupportingCompose(composeText)) {
+      await auditCheck(commitSha, true, "linuxgsm");
+      return { ok: true, mode: "linuxgsm", commitSha };
+    }
   }
 
   if (hasMoveHoldSentinel) {

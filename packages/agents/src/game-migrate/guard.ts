@@ -84,6 +84,8 @@ export function requireNoGameMigration(
 
 const CONTAINER_DEPLOY_RE =
   /\bdocker[\s-]+compose\b|\bdocker\s+stack\b|\bdocker\s+run\b|\bportainer\b|\/api\/stacks\b|\bAPP_IMAGE\b/i;
+const APP_CONTAINER_DEPLOY_RE =
+  /\bAPP_IMAGE\b|\bdocker\s+stack\b|\bdocker\s+run\b|\bportainer\b|\/api\/stacks\b/i;
 
 async function readRepoFile(
   root: string,
@@ -128,6 +130,7 @@ async function classifyWorkflowRuntime(
   plan: DeployPlan,
   workflowText: string,
   source: "git" | "disk",
+  composeKind: "docker" | "linuxgsm" | "unknown",
   runner?: Pick<PhaseDeps["runner"], "run">,
 ): Promise<"docker" | "linuxgsm" | "unknown"> {
   const parts = [workflowText];
@@ -147,6 +150,9 @@ async function classifyWorkflowRuntime(
   const hasNative = combined.includes(nativeMarker);
   const hasContainer = CONTAINER_DEPLOY_RE.test(combined);
   if (hasNative && !hasContainer) return "linuxgsm";
+  if (hasNative && !APP_CONTAINER_DEPLOY_RE.test(combined) && composeKind === "linuxgsm") {
+    return "linuxgsm";
+  }
   if (hasContainer && !hasNative) return "docker";
   return "unknown";
 }
@@ -205,7 +211,14 @@ export async function detectDeployedGameRuntime(
   const workflowKind =
     workflowFile === undefined
       ? "unknown"
-      : await classifyWorkflowRuntime(root, plan, workflowFile.text, workflowFile.source, runner);
+      : await classifyWorkflowRuntime(
+          root,
+          plan,
+          workflowFile.text,
+          workflowFile.source,
+          composeKind,
+          runner,
+        );
   if (workflowKind === "docker") return "docker";
 
   // 4. Require positive proof that the deployed app is already native LinuxGSM.
