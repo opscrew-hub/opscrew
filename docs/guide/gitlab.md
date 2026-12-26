@@ -122,7 +122,8 @@ and state live, add two variables under **Settings > CI/CD > Variables**:
   another app or environment its name has theirs, such as `OPSCREW_STAGING_AGENT_TOKEN`.
 
 Set each one's **Environments** to the app's own GitLab environment (`production` for prod): OpsCrew
-looks for them only there. Turn on **Protect variable** only when the deploy branch is protected.
+looks for them only there. With one left at **All (default)**, provision installs no agent and says
+which environment to set. Turn on **Protect variable** only when the deploy branch is protected.
 Then run `opscrew provision` again, and merge its request: the deploy after it starts the agent. To
 remove the agent, delete the token and do the same.
 

@@ -92,14 +92,14 @@ and state live, add one variable to the deployment environment `opscrew-producti
 - **Secured:** on
 
 Then run `opscrew provision` again, and merge its request: the deploy after it starts the agent. To
-remove the agent, delete the token and do the same.
+remove the agent, delete the variable `OPSCREW_AGENT_CONNECTION` and do the same.
 
 Bitbucket never gives a secured value back, so `opscrew provision` sees only that the variable is
-there. The deploy checks its form, and one of another form stops it before anything changes on the
-server, without showing the value. The two are one variable because someone allowed to start a
-pipeline can replace a variable for that run: with one, they can't send your token to an address of
-their own. They can still replace the whole value, and so show the app's masked logs to another
-dashboard until your next deploy, so
+there. The deploy checks its form. With one of another form it warns, without showing the value, and
+goes on without the agent until you correct the variable and deploy again. The two are one variable
+because someone allowed to start a pipeline can replace a variable for that run: with one, they
+can't send your token to an address of their own. They can still replace the whole value, and so show
+the app's masked logs to another dashboard until your next deploy, so
 [restrict the environment](#deployment-environments-secret-exposure-and-security).
 
 ### A game server's agent

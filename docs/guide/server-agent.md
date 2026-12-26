@@ -194,13 +194,15 @@ pulled or it doesn't start, the deploy says so, and the app's new version serves
 
 When the environment has the token but no valid `OPSCREW_AGENT_URL`,
 provision installs no agent and says what to set. Without the token it installs none and says
-nothing, since the address serves every app in the repository.
+nothing, since the address serves every app in the repository; on GitLab it says so when the token
+is there for all environments instead of the app's own. On Bitbucket the deploy checks the
+variable's form instead: with one of another form it warns and goes on without the agent.
 
 `npx opscrew status` then shows `OpsCrew's agent for the dashboard: running` under the app's
 containers, or `stopped` with what to do.
 
-**Removing it:** delete the token, from the dashboard or where your repository is, then run
-`npx opscrew provision` again. Its pull request removes the two services and the agent's files
+**Removing it:** delete the token (on Bitbucket the variable `OPSCREW_AGENT_CONNECTION`), from the
+dashboard or where your repository is, then run `npx opscrew provision` again. Its pull request removes the two services and the agent's files
 (`agent/` in the runtime folder), and the deploy after it removes the agent's containers and
 deletes its files on the server: `agent.env`, the deploy's progress and the `agent/` folder.
 
