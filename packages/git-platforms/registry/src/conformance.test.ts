@@ -124,6 +124,9 @@ describe("@opscrew/git-platforms registry conformance", () => {
       expect(gitPlatformWording(platform).pipelineAccess !== undefined, platform.id).toBe(
         client?.ensurePipeline !== undefined,
       );
+      expect(gitPlatformWording(platform).recoveryKeyAccess !== undefined, platform.id).toBe(
+        client?.limitRepositorySecrets !== undefined,
+      );
     }
     const azure = gitPlatformWording(gitPlatform("azure-devops"));
     const access = azure.pipelineAccess?.({
@@ -138,6 +141,15 @@ describe("@opscrew/git-platforms registry conformance", () => {
     expect(access).toContain(
       "use the variable group opscrew-web-staging, the deploy key's secure file opscrew-web-staging-ssh-key and the environment opscrew-web-staging",
     );
+    expect(access).not.toContain("agent pool");
+    const withPool = azure.pipelineAccess?.({
+      remote: { host: "dev.azure.com", owner: "acme/Shop", repo: "web", fullPath: "acme/Shop/web" },
+      workflowFile: ".azure-pipelines/opscrew-deploy.yml",
+      environment: "production",
+      branch: "main",
+      pool: "Home",
+    });
+    expect(withPool).toContain("use the agent pool Home too");
     const detail = (url: string) => {
       const found = detectGitPlatform(url);
       return found && gitPlatformWording(found.platform).remoteDetail?.(found.remote);
@@ -149,6 +161,27 @@ describe("@opscrew/git-platforms registry conformance", () => {
       " (Azure DevOps Server: collection tfs/DefaultCollection, project Shop, repository web)",
     );
     expect(gitPlatformWording(gitPlatform("gitlab"))).toEqual({});
+  });
+
+  it("hands secrets over sealed only on GitHub, and asks a typed consent for shared secrets only on Bitbucket", () => {
+    const ids = (which: (platform: (typeof GIT_PLATFORMS)[number]) => boolean) =>
+      GIT_PLATFORMS.filter(which).map((platform) => platform.id);
+    expect(ids((platform) => platform.sealsRunSecrets === true)).toEqual(["github"]);
+    expect(ids((platform) => gitPlatformWording(platform).sharedSecrets !== undefined)).toEqual([
+      "bitbucket",
+    ]);
+    const shared = gitPlatformWording(gitPlatform("bitbucket")).sharedSecrets;
+    expect(shared?.environment).toBe("opscrew-cloud");
+    expect(
+      shared?.consent({
+        host: "bitbucket.org",
+        owner: "acme",
+        repo: "shop",
+        fullPath: "acme/shop",
+      }),
+    ).toBe(
+      "Everyone who can push to acme/shop will be able to read these secrets and, with them, this app's servers and data. Bitbucket can only limit this on Premium.",
+    );
   });
 
   it("throws INVALID_INPUT for unknown platform or CI/CD provider ids", () => {
