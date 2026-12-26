@@ -122,14 +122,17 @@ function homePlan(): DeployPlan {
 }
 
 /** The app's address updater as inspection reads it on the server. */
-function updaterOn(zoneId: string): NonNullable<HostFacts["dnsUpdaters"]>[number] {
+function updaterOn(
+  zoneId: string,
+  name: string = NAME,
+): NonNullable<HostFacts["dnsUpdaters"]>[number] {
   return {
     app: "shop",
     config: {
       schemaVersion: 1,
       app: "shop",
       zoneId,
-      name: NAME,
+      name,
       proxied: true,
       ipv4: true,
       ipv6: false,
@@ -210,6 +213,18 @@ async function setup(o: SwitchSetup) {
       host.facts = {
         ...host.facts,
         dnsUpdaters: (host.facts.dnsUpdaters ?? []).filter((item) => item.app !== "shop"),
+      };
+    }
+    // Set up again, it keeps the records of the name the step gave it.
+    const set = plan.steps.find(
+      (step) =>
+        step.id === "dns-updater" && step.state === "change" && step.params.name !== undefined,
+    );
+    if (set !== undefined) {
+      const now = updaterOn(zoneId, String(set.params.name));
+      host.facts = {
+        ...host.facts,
+        dnsUpdaters: [...(host.facts.dnsUpdaters ?? []).filter((item) => item.app !== "shop"), now],
       };
     }
     return result;
@@ -533,7 +548,7 @@ describe.skipIf(!findExecutable("git"))("leaving home on one server", () => {
     // the records' deletion (found by the live home pass, H7).
     expect(planned).toMatchObject({
       leaveHomeHostPlanHash: hostHash,
-      homeRecordsPlanHash: recordsHash,
+      homeRecordsPlanHashes: [recordsHash],
     });
 
     await provision(s, {
@@ -712,5 +727,180 @@ describe.skipIf(!findExecutable("git"))("coming home on one server", () => {
     });
     expect(s.host.applies[1]?.options.secrets?.dnsUpdaterToken).toBe(UPDATER);
     expect(s.engine.applies.map((apply) => apply.destroy)).toEqual([true, false]);
+  });
+});
+
+describe.skipIf(!findExecutable("git"))("another domain for an app at home (#607)", () => {
+  const NEW = "store.example.com";
+
+  /** `plan` with the app's domain changed since the server's updater was set up. */
+  const renamed = (plan: DeployPlan): DeployPlan =>
+    DeployPlanSchema.parse({ ...plan, dns: { ...plan.dns, domain: NEW } });
+
+  const atHome = (zoneId: string): HostFacts =>
+    HostFactsSchema.parse({ ...homeFacts(), dnsUpdaters: [updaterOn(zoneId)] });
+
+  const stays = (o: Partial<SwitchSetup> = {}) =>
+    setup({
+      plan: renamed(homePlan()),
+      last: HOME_OUTPUTS,
+      changes: FROM_NOTHING,
+      next: { ...HOME_OUTPUTS, url: `https://${NEW}` },
+      facts: atHome,
+      own: HOME_LOGIN,
+      ...o,
+    });
+
+  /** The next run, from `main` with the pull request of the run before merged. */
+  const again = async (s: Setup) => {
+    const branch = (await s.git(s.root, "rev-parse", "--abbrev-ref", "HEAD")).trim();
+    if (branch !== "main") {
+      await s.git(s.root, "checkout", "-q", "main");
+      await s.git(s.root, "merge", "-q", branch);
+    }
+    await provision(s);
+  };
+
+  const isDeletion = (request: ApprovalRequest) =>
+    request.title.startsWith("Delete the address updater's");
+  const deletions = (s: Setup) => s.handler.requests.filter(isDeletion);
+
+  it("deletes the records at the name before, once the updater keeps the new one", async () => {
+    const s = await stays();
+    await provision(s);
+    expect(s.events).toContain("host");
+    expect(s.events.indexOf("host")).toBeLessThan(s.events.indexOf("records-delete"));
+    const text = s.deps.reporter.text();
+    expect(text).toContain(`keeps the records of ${NEW} instead of ${NAME}`);
+    const [asked] = deletions(s);
+    expect(asked).toMatchObject({ allowDestroy: true, confirmPhrase: "shop" });
+    expect(asked?.details).toContain(`A ${NAME}, AAAA ${NAME}`);
+    expect(s.updaterRecords()).toEqual([]);
+    expect(s.zone.records.map((record) => record.type)).toContain("CAA");
+    const said = await seen(s);
+    const kept = await readFile(join(s.deps.paths.stateDir, "updater-names.json"), "utf8");
+    for (const value of [HOME_IPV4, HOME_IPV6, UPDATER]) {
+      expect(said).not.toContain(value);
+      expect(kept).not.toContain(value);
+    }
+
+    await again(s);
+    expect(deletions(s)).toHaveLength(1);
+  });
+
+  it("goes on when their deletion is refused, and asks again in the next run", async () => {
+    let refuse = true;
+    const s = await stays({ answer: (request) => !(refuse && isDeletion(request)) });
+    await provision(s);
+    expect(s.github.pulls).toHaveLength(1);
+    expect(s.updaterRecords()).toEqual([`A ${NAME}`, `AAAA ${NAME}`]);
+    expect(s.deps.reporter.text()).toContain(`The address updater's records of ${NAME} are still`);
+
+    refuse = false;
+    await again(s);
+    expect(s.updaterRecords()).toEqual([]);
+  });
+
+  it("leaves records that changed since then, and says so once", async () => {
+    let refuse = true;
+    const s = await stays({ answer: (request) => !(refuse && isDeletion(request)) });
+    await provision(s);
+    refuse = false;
+    const asked = deletions(s).length;
+    for (const record of s.zone.records) {
+      if (record.name === NAME && record.type === "A") record.content = "203.0.113.200";
+      if (record.name === NAME && record.type === "AAAA") record.content = "2001:db8::200";
+    }
+    await again(s);
+    expect(deletions(s)).toHaveLength(asked);
+    expect(s.updaterRecords()).toEqual([`A ${NAME}`, `AAAA ${NAME}`]);
+    const notes = () => s.deps.reporter.text().split("changed since").length - 1;
+    expect(notes()).toBe(1);
+    await again(s);
+    expect(notes()).toBe(1);
+  });
+
+  it("leaves the name when another app's updater on the server keeps it by now", async () => {
+    let refuse = true;
+    const s = await stays({ answer: (request) => !(refuse && isDeletion(request)) });
+    await provision(s);
+    refuse = false;
+    const other = updaterOn(s.zone.id, NAME);
+    s.host.facts = {
+      ...s.host.facts,
+      dnsUpdaters: [
+        ...(s.host.facts.dnsUpdaters ?? []),
+        { ...other, app: "blog", config: other.config && { ...other.config, app: "blog" } },
+      ],
+    };
+    const asked = deletions(s).length;
+    await again(s);
+    expect(deletions(s)).toHaveLength(asked);
+    expect(s.updaterRecords()).toEqual([`A ${NAME}`, `AAAA ${NAME}`]);
+  });
+
+  it("--plan-only shows the deletion with its hash, which approves it", async () => {
+    const s = await stays();
+    const planned = await provision(s, { planOnly: true });
+    const [hash = ""] = planned.homeRecordsPlanHashes ?? [];
+    expect(hash).toMatch(/^[0-9a-f]{64}$/);
+    expect(s.deps.reporter.text()).toContain(hash);
+    expect(s.updaterRecords()).toEqual([`A ${NAME}`, `AAAA ${NAME}`]);
+    await provision(s, {
+      approveHashes: [
+        planned.hostPlanHash,
+        hash,
+        planned.planHash,
+        planned.cloudflarePlanHash,
+      ].filter((hash) => hash !== undefined),
+    });
+    expect(deletions(s)[0]?.planHash).toBe(hash);
+    expect(s.updaterRecords()).toEqual([]);
+  });
+
+  it("--plan-only gives the hash of each deletion when several names are left", async () => {
+    let refuse = true;
+    const s = await stays({ answer: (request) => !(refuse && isDeletion(request)) });
+    await provision(s);
+    // Another change of the domain, while the records of the first name are still there.
+    const branch = (await s.git(s.root, "rev-parse", "--abbrev-ref", "HEAD")).trim();
+    await s.git(s.root, "checkout", "-q", "main");
+    await s.git(s.root, "merge", "-q", branch);
+    const plan = await readArtifact("plan", s.deps.paths.files.plan);
+    await writeArtifact("plan", s.deps.paths.files.plan, {
+      ...plan,
+      dns: { ...plan.dns, domain: "third.example.com" },
+    });
+    s.zone.records.push(
+      ...s.zone.records
+        .filter((record) => record.name === NAME && record.type === "A")
+        .map((record) => ({ ...record, id: "f".repeat(32), name: NEW })),
+    );
+    refuse = false;
+    const { homeRecordsPlanHashes = [] } = await provision(s, { planOnly: true });
+    expect(new Set(homeRecordsPlanHashes).size).toBe(2);
+    for (const hash of homeRecordsPlanHashes) expect(s.deps.reporter.text()).toContain(hash);
+  });
+
+  it("leaving home with another domain, deletes what the server's updater kept, not the new name's", async () => {
+    let refuse = true;
+    const s = await setup({
+      plan: renamed(ownPlan({ access: "public" })),
+      last: HOME_OUTPUTS,
+      changes: PUBLIC_CHANGES,
+      next: publicOutputs(),
+      facts: withUpdater,
+      own: PUBLIC_LOGIN,
+      answer: (request) => !(refuse && isDeletion(request)),
+    });
+    await expect(provision(s)).rejects.toThrow("was not approved");
+    refuse = false;
+    // The updater is off the server by now: this computer's note says what is left.
+    await provision(s);
+    for (const { details } of deletions(s)) {
+      expect(details).toContain(`A ${NAME}, AAAA ${NAME}`);
+      expect(details).not.toContain(NEW);
+    }
+    expect(s.updaterRecords()).toEqual([]);
   });
 });

@@ -77,13 +77,32 @@ object. Its PostgreSQL design reviewed as sound, but:
     - create `app`, the superuser's until its extensions are made;
     - as the superuser, the dump's schemas and extensions (extensions need a superuser), then the
       database and the schemas moved to `app_owner`;
-    - as `app_owner`, everything else with `--no-owner`, so every object is `app_owner`'s, also
-      from a dump made before the switch;
+    - as `app_owner`, everything else. What the dump lists as `app_runtime`'s goes back to it: right
+      after `pg_restore` makes each object, it gives it its owner, in the same transaction. For
+      that, the superuser lends the two logins rights for the load only: `app_owner` is a member of
+      `app_runtime`, and `app_runtime` may create in the schemas where it has objects. Everything else is
+      `app_owner`'s (`--no-owner`), also from a dump made before the switch, and so is a table the
+      superuser made by hand (#620);
     - as the superuser, the rows of the extensions' own tables (`pg_extension_config_dump`, such as
       PostGIS's `spatial_ref_sys`), matched whole with their owner so no table of `app_owner`'s
       passes for one, whose constraints are the extension's, and the dump's rights, which run no
       code;
-    - then the setup's grants part.
+    - then the setup's grants part, and the materialized views' rows of a dump with objects of
+      `app_runtime`'s;
+    - last, what the dump holds of the database itself: its rights, its settings (`ALTER DATABASE
+      … SET`, `ALTER ROLE … IN DATABASE … SET`) and its connection limit, but for a limit of 0,
+      which would keep the app out.
+  - **The settings run as the login that may make them, never as the superuser:** the database's and
+    `app_owner`'s own as `app_owner`, `app_runtime`'s as `app_runtime`. PostgreSQL then refuses what
+    only a superuser may set, so OpsCrew keeps no list of its own. What it refuses, and what belongs
+    to a login the load can't log in as, is left out, and the user is told the setting's name, never
+    its value. The load goes on.
+  - **The rights of other logins on the database** are given one by one, so a login that isn't there
+    costs only its own.
+  - **A load that was cut off** (its container stopped, or a step failed) leaves the database with a
+    connection limit only a load sets, and perhaps `app_owner` a member of `app_runtime`. The next
+    deploy's check doesn't pass then, and its setup says to run the restore again. It puts nothing
+    right itself: the data may be half loaded.
   - **The drill** uses placeholder passwords.
   - **Moves** work with both logins.
   - **What can't load:** a dump with objects only a superuser may create (operator classes and

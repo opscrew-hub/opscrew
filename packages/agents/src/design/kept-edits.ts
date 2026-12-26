@@ -15,7 +15,7 @@ import {
   webProcessOf,
 } from "@opscrew/plan-schema";
 import { planFile } from "../runners/words";
-import { PUBLIC_PORTS_RECREATE_NOTE, SQLITE_RECREATE_NOTE } from "./strategy";
+import { PUBLIC_PORTS_RECREATE_NOTE, SQLITE_RECREATE_NOTE, singleWebDeploy } from "./strategy";
 
 /**
  * `fresh` with the values the user set where design sets them from what analyze detects. The
@@ -49,6 +49,15 @@ export function keptEdits(
   let storage = fresh.storage;
   let companions = fresh.companions;
   let deploy = fresh.deploy;
+  if (shared?.app.single !== undefined && fresh.app.healthCheck === undefined) {
+    // Kept on every target: the plan's rules refuse one that can't keep the promise (#623).
+    const file = planFile(shared);
+    app = { ...app, single: true };
+    deploy = singleWebDeploy(fresh.target, deploy);
+    lines.push(
+      `Kept app.single from ${file}: the app's web process never runs twice. To let it, remove app.single in ${file}.`,
+    );
+  }
   // Both plans have a server, so the parts it runs with apply to both.
   const servers =
     shared !== undefined && !isServerlessTarget(fresh.target) && !isServerlessTarget(shared.target);

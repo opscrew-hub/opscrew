@@ -17,6 +17,7 @@ import {
   edgeProxy,
   IMAGES,
   loginsLoad,
+  loginsLoadNotes,
   MOVE_COPIED,
   MOVE_WAITING,
   OPENLITESPEED_COMMAND,
@@ -591,7 +592,7 @@ export async function databaseSize(remote: RemoteExec, options: ServerOpOptions)
 
 /**
  * Writes a custom-format `pg_dump` of the `app` database to {@link dumpPath} (created with
- * `umask 077`). Timeout scaled by {@link moveTimeoutMs}.
+ * `umask 077`). With {@link ServerOpOptions.logins}, whatever role the database gives its sessions. Timeout scaled by {@link moveTimeoutMs}.
  */
 export async function dumpDatabase(
   remote: RemoteExec,
@@ -602,7 +603,7 @@ export async function dumpDatabase(
   const dump = dumpPath(folder);
   await runStep(
     remote,
-    `cd ${folder} && umask 077 && rm -f ${dump} && docker compose exec -T ${databaseOf(options)} pg_dump -U app -Fc app > ${dump}`,
+    `cd ${folder} && umask 077 && rm -f ${dump} && docker compose exec -T ${databaseOf(options)} pg_dump -U app${options.logins === true ? " --role=app" : ""} -Fc app > ${dump}`,
     moveTimeoutMs(sizeBytes),
     { what: "dump the database", hint: dbHint(remote.host, options), filter: withoutData },
     options.redact,
@@ -634,13 +635,14 @@ export async function recreateDatabase(
  * the service's own container loads it as `loginsLoad` says instead: the logins made when missing
  * (with the passwords of its environment), the database made anew owned by `app_owner`, the dump
  * restored with its owners and grants, then the grants part; the superuser's password comes from
- * that environment too, never an argument. Timeout scaled by {@link moveTimeoutMs}.
+ * that environment too, never an argument. Returns what that load left out of the database, for the
+ * user (`loginsLoadNotes`). Timeout scaled by {@link moveTimeoutMs}.
  */
 export async function restoreDatabase(
   remote: RemoteExec,
   sizeBytes: number,
   options: ServerOpOptions,
-): Promise<void> {
+): Promise<string[]> {
   const { folder } = options;
   const dump = dumpPath(folder);
   const db = databaseOf(options);
@@ -648,13 +650,14 @@ export async function restoreDatabase(
     options.logins === true
       ? `sh -c ${shellQuote(`export PGPASSWORD="$POSTGRES_PASSWORD" && ${loginsLoad({ host: db, file: "/dev/stdin", setup: true })}`)}`
       : "pg_restore -U app -d app --no-owner --single-transaction";
-  await runStep(
+  const restored = await runStep(
     remote,
     `cd ${folder} && chmod 600 ${dump} && docker compose exec -T ${db} ${load} < ${dump}`,
     moveTimeoutMs(sizeBytes),
     { what: "restore the database", hint: dbHint(remote.host, options), filter: withoutData },
     options.redact,
   );
+  return options.logins === true ? loginsLoadNotes(restored.stderr) : [];
 }
 
 /** The Compose service that runs `app.releaseCommand` (only `docker compose run` starts it). */

@@ -1709,6 +1709,84 @@ describe("Azure apply result ok=false fails closed (issue #87)", () => {
     ).resolves.toContain("azurerm_container_app_custom_domain");
   });
 
+  it("a change of the domain deletes the records at the one before, right before the apply (#607)", async () => {
+    const cloudflare = fakeManagedZone();
+    const { fake, zone } = cloudflare;
+    fake.addRecord(zone, {
+      type: "TXT",
+      name: "asuid.shop.example.com",
+      content: '"VERIFICATION-TOKEN-123"',
+      comment: OPSCREW_MANAGED_COMMENT,
+    });
+    fake.addRecord(zone, {
+      type: "CNAME",
+      name: "shop.example.com",
+      content: "opscrew-shop-api-prod.blueriver-1a2b3c.westeurope.azurecontainerapps.io",
+      comment: OPSCREW_MANAGED_COMMENT,
+    });
+    const { deps } = await createTestDeps({
+      confirmText: "shop-api",
+      fetch: cloudflare.fake.fetch,
+    });
+    deps.env.CLOUDFLARE_API_TOKEN = cloudflare.token;
+    const designed = await runAzureDesign(deps, {
+      optionId: "azure-lean",
+      setFlags: ["compute=container-apps"],
+      allowWorkspaceFallback: true,
+    });
+    const engine = fakeEngine({
+      outputs: {
+        asuid_validation_records: [
+          { name: "asuid.store.example.com", value: "VERIFICATION-TOKEN-123" },
+        ],
+        app_fqdn: "opscrew-shop-api-prod.blueriver-1a2b3c.westeurope.azurecontainerapps.io",
+      },
+    });
+    const now = engine.output.bind(engine);
+    engine.output = async (...args: Parameters<typeof now>) =>
+      engine.applyCalls > 0
+        ? now(...args)
+        : {
+            asuid_validation_records: [
+              { name: "asuid.shop.example.com", value: "VERIFICATION-TOKEN-123" },
+            ],
+            app_fqdn: "opscrew-shop-api-prod.blueriver-1a2b3c.westeurope.azurecontainerapps.io",
+          };
+    const request = vi.spyOn(deps.approvals, "request");
+    const run = (planOnly: boolean) =>
+      runAzureProvision(deps, {
+        plan: {
+          ...designed.plan,
+          dns: { ...designed.plan.dns, domain: "store.example.com" },
+        },
+        engine,
+        githubRepo: "acme/shop",
+        connector: fakeConnector(),
+        allowWorkspaceFallback: true,
+        cloudflare: cloudflare.managed,
+        planOnly,
+      });
+
+    const planned = await run(true);
+    expect(planned.leftDnsPlanHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(cloudflare.writes()).toEqual([]);
+
+    request.mockClear();
+    const apply = engine.apply.bind(engine);
+    engine.apply = async (...args: Parameters<typeof apply>) => {
+      // The second one binds the new domain, whose records are there by then.
+      if (engine.applyCalls === 0) expect(cloudflare.records()).toEqual([]);
+      return apply(...args);
+    };
+    await run(false);
+    const deletion = request.mock.calls.map(([r]) => r).find((r) => r.kind === "cloudflare-apply");
+    expect(deletion?.planHash).toBe(planned.leftDnsPlanHash);
+    expect(engine.applyCalls).toBeGreaterThan(0);
+    expect(cloudflare.records().filter((record) => record.includes("shop.example.com"))).toEqual(
+      [],
+    );
+  });
+
   it("asks for and applies a plan without changes when there are secrets to write, and writes them", async () => {
     const { deps } = await createTestDeps();
     const designed = await runAzureDesign(deps, {

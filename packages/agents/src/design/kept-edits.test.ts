@@ -337,3 +337,43 @@ describe("keptEdits: app.port", () => {
     expect(guessed.lines).toEqual([]);
   });
 });
+
+describe("keptEdits: app.single (#623)", () => {
+  it("keeps app.single from the previous plan and forces recreate", () => {
+    const base = testPlan();
+    const prev = DeployPlanSchema.parse({
+      ...base,
+      app: { ...base.app, single: true },
+      deploy: { ...base.deploy, strategy: "recreate" },
+    });
+    const fresh = testPlan();
+    expect(fresh.deploy.strategy).toBe("rolling");
+    const { plan, lines } = keptEdits(fresh, prev, prev);
+    expect(plan.app.single).toBe(true);
+    expect(plan.deploy.strategy).toBe("recreate");
+    expect(plan.deploy.reason).toContain("app.single");
+    expect(lines).toContain(
+      "Kept app.single from opscrew/plan.yaml: the app's web process never runs twice. To let it, remove app.single in opscrew/plan.yaml.",
+    );
+  });
+
+  it("does not copy app.single onto an app without a web process", () => {
+    const base = testPlan();
+    const prev = DeployPlanSchema.parse({
+      ...base,
+      app: { ...base.app, single: true },
+      deploy: { ...base.deploy, strategy: "recreate" },
+    });
+    const { port: _p, healthPath: _h, ...appNoWeb } = base.app;
+    const noWeb = DeployPlanSchema.parse({
+      ...base,
+      app: { ...appNoWeb, healthCheck: { kind: "process" } },
+      deploy: { ...base.deploy, strategy: "recreate" },
+      dns: { provider: "none", proxied: false },
+      processes: { workers: [], cron: [] },
+    });
+    const { plan } = keptEdits(noWeb, prev, prev);
+    expect(plan.app.single).toBeUndefined();
+    expect(plan.app.healthCheck).toEqual({ kind: "process" });
+  });
+});

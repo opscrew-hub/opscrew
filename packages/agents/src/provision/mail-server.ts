@@ -61,6 +61,7 @@ import {
   writePlanIfChanged,
   writeRenderedFiles,
 } from "../shared";
+import { requireDeployedMailName } from "../shared/mail-server";
 import { readOwnServerRecord } from "../shared/own-server";
 import { withAppliedWebPorts } from "../shared/provisioned-plan";
 import {
@@ -312,6 +313,7 @@ export async function provisionMailServer(
       `\`opscrew ${phase}\` does not change a mail server's records: \`opscrew provision\` manages them with the server. Nothing was changed.`,
     );
   }
+  requireDeployedMailName(plan, command);
   const services = options.services ?? {};
   const { root } = deps.paths;
   const ownServer = plan.target.provider === "own";

@@ -4,7 +4,8 @@
  * image, each made as the catalog's setup step makes it (`loginsSetup`), the old one with a table
  * its migration made as `app_owner`. The dump is copied with the carrier and loaded on the new
  * side, which refuses first while the new side lacks the logins. Afterwards the owners and grants
- * hold there, a narrowed grant stays narrowed, and `app_runtime` writes with the new side's own
+ * hold there, what `app_runtime` made in a schema it may create in is still its own, a narrowed
+ * grant stays narrowed, and `app_runtime` writes with the new side's own
  * password but can't change the schema. No password reaches a one-off container's Env or Cmd. It
  * pulls the pinned postgres and busybox images, so it runs only with OPSCREW_DOCKER_TESTS=1, and
  * removes what it made (the images too, when they weren't there before).
@@ -191,10 +192,17 @@ describe.skipIf(reason !== undefined)("PostgreSQL's two logins in a move against
     const migrated = as(
       oldDb,
       "app_owner",
-      "CREATE TABLE orders (id serial PRIMARY KEY, item text); INSERT INTO orders (item) VALUES ('tea'), ('cake'); CREATE TABLE audit (line text); REVOKE DELETE ON audit FROM app_runtime;",
+      "CREATE TABLE orders (id serial PRIMARY KEY, item text); INSERT INTO orders (item) VALUES ('tea'), ('cake'); CREATE TABLE audit (line text); REVOKE DELETE ON audit FROM app_runtime; CREATE SCHEMA boss; GRANT USAGE, CREATE ON SCHEMA boss TO app_runtime;",
     );
     expect(migrated.stderr).toBe("");
     expect(migrated.status).toBe(0);
+    const own = as(
+      oldDb,
+      "app_runtime",
+      "CREATE TABLE boss.job (id serial PRIMARY KEY, v text); INSERT INTO boss.job (v) VALUES ('a');",
+    );
+    expect(own.stderr).toBe("");
+    expect(own.status).toBe(0);
     query(newDb, "CREATE TABLE stale (id int)");
   }, 300_000);
 
@@ -255,6 +263,13 @@ describe.skipIf(reason !== undefined)("PostgreSQL's two logins in a move against
       "permission denied",
     );
     expect(as(newDb, "app_owner", "ALTER TABLE orders ADD COLUMN note text").status).toBe(0);
+    const job = as(
+      newDb,
+      "app_runtime",
+      "ALTER TABLE boss.job ADD COLUMN n int; INSERT INTO boss.job (v) VALUES ('b') RETURNING id",
+    );
+    expect(job.stderr).toBe("");
+    expect(job.stdout.trim()).toBe("2");
 
     // No password in a one-off container's Env or Cmd.
     for (const spec of created) {

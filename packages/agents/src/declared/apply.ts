@@ -23,7 +23,11 @@ import { behindProbeRule } from "../design/php-runtime";
 import { NO_WEB_RECREATE_NOTE } from "../design/plan";
 import { newPostgresOptions } from "../design/postgres-logins";
 import { migrationsInImage } from "../design/release";
-import { PUBLIC_PORTS_RECREATE_NOTE, SQLITE_RECREATE_NOTE } from "../design/strategy";
+import {
+  PUBLIC_PORTS_RECREATE_NOTE,
+  SQLITE_RECREATE_NOTE,
+  singleWebDeploy,
+} from "../design/strategy";
 import { declaredKinds, detectedKind } from "./facts";
 
 type Worker = DeployPlan["processes"]["workers"][number];
@@ -420,8 +424,9 @@ const guarded = (plan: DeployPlan): boolean =>
  * `plan` with `declared` applied over it (FR-6604, FR-6605): run after design's keep rules, so a
  * declared value wins over detection and over a value kept from the previous plan. It sets the
  * web process's port, health route, build folder, Dockerfile, release command, memory and body
- * size, where the edge's probe rule looks (`security.probeRule`), and the public ports (a native
- * game's where the plan's `portOffset` moves them, {@link movedGamePort}); merges the variables by name ({@link envWith}); makes a declared builder
+ * size, that it never runs twice, where the edge's probe rule looks (`security.probeRule`), and the
+ * public ports (a native game's where the plan's `portOffset` moves them, {@link movedGamePort});
+ * merges the variables by name ({@link envWith}); makes a declared builder
  * the user's choice (`app.build.chosen: user`; design passes it to `chooseBuilder` first, so its
  * refusal applies) with the declared runtime and probe; and merges the components
  * ({@link withDeclaredComponents}). As
@@ -474,6 +479,7 @@ export function applyDeclared(
     port: prevPort,
     healthPath: prevHealthPath,
     healthCheck: prevHealthCheck,
+    single: prevSingle,
     publicPorts: prevPublicPorts,
     ...restApp
   } = merged.app;
@@ -499,6 +505,7 @@ export function applyDeclared(
   // The one security setting an app declares (#629).
   const probeRule = declared.security?.probeRule;
   const usesProbeRule = probeRule !== undefined && hasProbeRule(merged);
+  const single = noWeb ? own.single : (own.single ?? prevSingle);
   const applied = checked(
     DeployPlanSchema,
     {
@@ -511,6 +518,7 @@ export function applyDeclared(
           port,
           healthPath,
           healthCheck,
+          single,
           publicPorts,
           buildContext: own.buildContext,
           dockerfile: own.dockerfile,
@@ -523,19 +531,22 @@ export function applyDeclared(
         ...defined({ build: nextBuild }),
       },
       ...(noWeb ? { dns: { provider: "none", proxied: false } } : {}),
-      ...(noWeb && merged.deploy.strategy !== "recreate"
-        ? { deploy: { ...merged.deploy, strategy: "recreate", reason: NO_WEB_RECREATE_NOTE } }
-        : hasPublicPorts && merged.deploy.strategy !== "recreate"
-          ? {
-              deploy: {
-                ...merged.deploy,
-                strategy: "recreate",
-                reason: PUBLIC_PORTS_RECREATE_NOTE,
-              },
-            }
-          : sqlite
-            ? { deploy: { ...merged.deploy, strategy: "recreate", reason: SQLITE_RECREATE_NOTE } }
-            : {}),
+      // Over every other reason to recreate: it is the one that also keeps later changes out.
+      ...(single
+        ? { deploy: singleWebDeploy(merged.target, merged.deploy) }
+        : noWeb && merged.deploy.strategy !== "recreate"
+          ? { deploy: { ...merged.deploy, strategy: "recreate", reason: NO_WEB_RECREATE_NOTE } }
+          : hasPublicPorts && merged.deploy.strategy !== "recreate"
+            ? {
+                deploy: {
+                  ...merged.deploy,
+                  strategy: "recreate",
+                  reason: PUBLIC_PORTS_RECREATE_NOTE,
+                },
+              }
+            : sqlite
+              ? { deploy: { ...merged.deploy, strategy: "recreate", reason: SQLITE_RECREATE_NOTE } }
+              : {}),
     },
     "",
     file,

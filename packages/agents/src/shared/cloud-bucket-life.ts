@@ -822,6 +822,32 @@ export async function bucketAtDestroy(
 }
 
 /**
+ * The end of a destroy whose resources are gone: the domain's records, through an approval of their
+ * own, then the bucket, whose approval was given before anything went. So the bucket's part is done
+ * also when the records' stops, which is thrown after it. Answers what is left for the user.
+ */
+export async function endDestroy(
+  deps: Pick<PhaseDeps, "reporter" | "redactor">,
+  records: () => Promise<{ left?: string }>,
+  bucket: Pick<BucketAtDestroy, "finish">,
+): Promise<readonly string[]> {
+  const removed = await records().catch((error: unknown) => ({ error }));
+  if (!("error" in removed)) {
+    return [...(removed.left === undefined ? [] : [removed.left]), ...(await bucket.finish())];
+  }
+  const { error } = removed;
+  let kept: readonly string[];
+  try {
+    kept = await bucket.finish();
+  } catch (failed) {
+    deps.reporter.warn(deps.redactor.redact(errorText(error)));
+    throw failed;
+  }
+  for (const line of kept) deps.reporter.info(deps.redactor.redact(line));
+  throw error;
+}
+
+/**
  * The bucket's row in `opscrew status`, from calls that only read and cost nothing; none for an app
  * without one. `more` is what else a cloud has to say of it.
  */

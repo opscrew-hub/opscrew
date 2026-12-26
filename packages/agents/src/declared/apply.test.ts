@@ -855,3 +855,35 @@ describe("applyDeclared: a native game's public ports (094, FR-9413)", () => {
     ]);
   });
 });
+
+describe("applyDeclared: app.single (#623)", () => {
+  it("applies app.single and forces recreate with the app.single reason over rolling or SQLite", () => {
+    const base = designed();
+    expect(base.deploy.strategy).toBe("rolling");
+    const { plan } = applyDeclared(base, { schemaVersion: 1, app: { single: true } }, FACTS);
+    expect(plan.app.single).toBe(true);
+    expect(plan.deploy.strategy).toBe("recreate");
+    expect(plan.deploy.reason).toContain("app.single");
+  });
+
+  it("keeps an earlier plan's app.single when declared omits it, and drops it if declared switches to healthCheck", () => {
+    const base = designed();
+    const withSingle = applyDeclared(base, { schemaVersion: 1, app: { single: true } }, FACTS).plan;
+    const stillSingle = applyDeclared(
+      withSingle,
+      { schemaVersion: 1, app: { port: 4000 } },
+      FACTS,
+    ).plan;
+    expect(stillSingle.app.single).toBe(true);
+    expect(stillSingle.deploy.strategy).toBe("recreate");
+
+    const noCron = { ...withSingle, processes: { ...withSingle.processes, cron: [] } };
+    const switchedNoWeb = applyDeclared(
+      noCron,
+      { schemaVersion: 1, app: { healthCheck: { kind: "process" } } },
+      FACTS,
+    ).plan;
+    expect(switchedNoWeb.app.single).toBeUndefined();
+    expect(switchedNoWeb.app.healthCheck).toEqual({ kind: "process" });
+  });
+});
