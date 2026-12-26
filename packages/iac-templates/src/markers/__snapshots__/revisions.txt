@@ -41,6 +41,6 @@ hosting-sftp:.github/workflows/opscrew-deploy.yml gha-sftp@2 sha256:4c3e35d2c3c9
 gitlab:.gitlab-ci.yml gitlab-deploy@16 sha256:7ba1a502c4453f09c197559f3182c62259f625797d3cbb847cdd98c6be2cec99
 forgejo:.forgejo/workflows/opscrew-deploy.yml forgejo-gitea-deploy@21 sha256:a89f9ff0fa8bd6f9c64b14649dc7d7d6eac95187ba1db7f08f8c0435e2ee6765
 gitea:.gitea/workflows/opscrew-deploy.yml forgejo-gitea-deploy@21 sha256:094a5a4b1e11e2b259bd1d79d2bf8654fb4c8e49e08be68acf48e8e3a5bfd1bb
-azure-pipelines:.azure-pipelines/opscrew-deploy.yml azure-pipelines-deploy@16 sha256:cb67820afb7d6397240231ec32c3b4e61989cdee2922b282843c23ea82128c57
+azure-pipelines:.azure-pipelines/opscrew-deploy.yml azure-pipelines-deploy@17 sha256:bada32e5835b87f3da2930dd6f3a0f9cd06ef3a5cc8ff31d4a7729b1bd5ef62a
 bitbucket:bitbucket-pipelines.yml bitbucket-deploy@16 sha256:154e288fd320a74e45a551b877988f072593d8b87a9b0f1a44d6230140f979cc
 linuxgsm-ports:opscrew-linuxgsm-ports.cjs linuxgsm-ports@3 sha256:ce13119336cfd4358a9ee10d29bbeb09b199e28ae82494845d9be1d627182342

@@ -29,7 +29,7 @@ export const TEMPLATE_REVISIONS = {
   "gha-sftp": 2,
   "gitlab-deploy": 16,
   "forgejo-gitea-deploy": 21,
-  "azure-pipelines-deploy": 16,
+  "azure-pipelines-deploy": 17,
   "bitbucket-deploy": 16,
   "deploy-steps": 23,
   "check-script": 10,
