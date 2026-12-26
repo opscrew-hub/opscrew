@@ -2775,6 +2775,46 @@
       "required": ["runtime", "hostname", "domain", "timezone"],
       "additionalProperties": false
     },
+    "security": {
+      "description": "Where the probe rule of the edge in front of the app looks.",
+      "type": "object",
+      "properties": {
+        "probeRule": {
+          "description": "Set to root for an app whose own paths hold a name bots probe for, such as /files/site/.env or /user/phpmyadmin: the probe rule of the edge in front of it then blocks /.env, /.git, /wp-admin, /wp-login.php, /xmlrpc.php and /phpmyadmin only at the start of the path. Not for a WordPress site.",
+          "type": "string",
+          "enum": ["root"]
+        },
+        "sshAllowedCidrs": {
+          "description": "Set by design, not declared.",
+          "not": {}
+        },
+        "httpAllowedFrom": {
+          "description": "Set by design, not declared.",
+          "not": {}
+        },
+        "wafCustomRules": {
+          "description": "Set by design, not declared.",
+          "not": {}
+        },
+        "wordpressXmlrpc": {
+          "description": "Set by design, not declared.",
+          "not": {}
+        },
+        "imageScan": {
+          "description": "Set by design, not declared.",
+          "not": {}
+        },
+        "basicAuth": {
+          "description": "Set by design, not declared.",
+          "not": {}
+        },
+        "cloudflareAccess": {
+          "description": "Set by design, not declared.",
+          "not": {}
+        }
+      },
+      "additionalProperties": false
+    },
     "createdAt": {
       "description": "Set by design, not declared.",
       "not": {}
@@ -2832,10 +2872,6 @@
       "not": {}
     },
     "cicd": {
-      "description": "Set by design, not declared.",
-      "not": {}
-    },
-    "security": {
       "description": "Set by design, not declared.",
       "not": {}
     },

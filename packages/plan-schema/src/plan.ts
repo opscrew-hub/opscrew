@@ -3147,6 +3147,14 @@ export const AppVariableSchema = z
     });
   });
 
+/**
+ * `security.probeRule`: `root` has the edge's probe rule (`security.wafCustomRules`) block its paths
+ * only at the start of the request's path. For an app whose own paths hold a probe's name below the
+ * root, such as a file server's or a Git host's (#629); a WordPress site doesn't take it. Absent:
+ * each edge's rule as it is for every other app.
+ */
+export const ProbeRuleSchema = z.enum(["root"]);
+
 const DeployPlanFieldsSchema = z.strictObject({
   schemaVersion: z.literal(1),
   createdAt: IsoDateTimeSchema,
@@ -3444,6 +3452,8 @@ const DeployPlanFieldsSchema = z.strictObject({
        * Absent: blocked.
        */
       wordpressXmlrpc: z.boolean().optional(),
+      /** Where in the path the edge's probe rule looks; {@link ProbeRuleSchema}. */
+      probeRule: ProbeRuleSchema.optional(),
       imageScan: z.boolean().default(true),
       /** Opt-in HTTP Basic Auth rendered on OpsCrew's reverse proxy (055). */
       basicAuth: BasicAuthSchema.optional(),
@@ -3610,6 +3620,18 @@ type DeployPlanFields = z.output<typeof DeployPlanFieldsSchema>;
 const DeployPlanObjectSchema = DeployPlanFieldsSchema.superRefine((plan, ctx) => {
   const { environment } = plan;
   const { target } = plan;
+  // A site no Cloudflare WAF sees must have the rule off: the setting waits there, unused.
+  const ruleForcedOff =
+    target.provider === "github-pages" ||
+    (target.provider === "cloudflare-workers" && plan.dns.provider === "none");
+  if (plan.security.probeRule !== undefined && !plan.security.wafCustomRules && !ruleForcedOff) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["security", "probeRule"],
+      message:
+        "can't go with security.wafCustomRules: false, which turns the probe rule off; remove one of the two",
+    });
+  }
   if (
     "edge" in target &&
     "caddyMemoryMb" in target &&
@@ -4842,6 +4864,7 @@ export const DeployPlanSchema = DeployPlanObjectSchema.transform((plan) => {
       ...(plan.security.wordpressXmlrpc === undefined
         ? {}
         : { wordpressXmlrpc: plan.security.wordpressXmlrpc }),
+      ...(plan.security.probeRule === undefined ? {} : { probeRule: plan.security.probeRule }),
       imageScan: plan.security.imageScan,
       ...(plan.security.basicAuth === undefined ? {} : { basicAuth: plan.security.basicAuth }),
       ...(plan.security.cloudflareAccess === undefined
