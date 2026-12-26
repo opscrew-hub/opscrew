@@ -182,7 +182,10 @@ async function app(
   };
   engine.stateRemove = async (dir, addresses) => {
     done.push(`lets go ${dir === infra ? "in place" : "on a copy"}`);
-    expect(addresses).toEqual(expect.arrayContaining([addressOf(id), ...group]));
+    // Nothing is left that would keep Azure's group.
+    expect(addresses).toEqual(
+      expect.arrayContaining([addressOf(id), ...(bucket.is === undefined ? [] : group)]),
+    );
     if (dir !== infra) return;
     engine.resources = engine.resources.filter((one) => !addresses.includes(one));
     await writeManagedState(deps, plan, { resources: [held(service, "app")] });

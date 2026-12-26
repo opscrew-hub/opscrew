@@ -52,7 +52,7 @@ import {
   removeManagedDns,
   writtenRecords,
 } from "../shared/managed-dns-removal";
-import { nothingToDestroy } from "../shared/managed-place";
+import { type RunEnd, sayingAtTheEnd } from "../shared/run-end";
 import { requireNoCopies } from "../snapshot/cloud-copy";
 import { type FileRulesInput, fileRulesRenders } from "../snapshot/cloud-files-rules";
 import {
@@ -460,6 +460,19 @@ export async function runAzureAdvise(
   return items;
 }
 
+type AzureDestroyOptions = AzurePlanInput & {
+  readonly engine: IacEngine;
+  /** Also deletes the app's files, through an approval of their own. */
+  readonly deleteData?: boolean;
+};
+
+interface AzureDestroyResult {
+  readonly planSummary: PlanSummary;
+  readonly destroyed: boolean;
+  /** What stays: the app's files, and the domain's records the user has to delete by hand. */
+  readonly recordsLeft: readonly string[];
+}
+
 /**
  * `opscrew destroy` for Azure targets (Constitution I & IV): plans a destroy via `IacEngine`,
  * requires `allowDestroy: true` + typed confirmation of `plan.app.name` bound to the destroy
@@ -468,19 +481,18 @@ export async function runAzureAdvise(
  * plan approved with the same typed name (`removeManagedDns`); without Cloudflare they are listed
  * for the user to delete by hand.
  */
-export async function runAzureDestroy(
+export function runAzureDestroy(
+  deps: PhaseDeps,
+  options: AzureDestroyOptions,
+): Promise<AzureDestroyResult> {
+  return sayingAtTheEnd(deps, (end) => destroy(deps, options, end));
+}
+
+async function destroy(
   phase: PhaseDeps,
-  options: AzurePlanInput & {
-    readonly engine: IacEngine;
-    /** Also deletes the app's files, through an approval of their own. */
-    readonly deleteData?: boolean;
-  },
-): Promise<{
-  readonly planSummary: PlanSummary;
-  readonly destroyed: boolean;
-  /** What stays: the app's files, and the domain's records the user has to delete by hand. */
-  readonly recordsLeft: readonly string[];
-}> {
+  options: AzureDestroyOptions,
+  end: RunEnd,
+): Promise<AzureDestroyResult> {
   const deps: PhaseDeps = { ...phase, env: azureEngineEnv(phase.env) };
   const { plan, target } = await resolvePlanAndTarget(deps, options);
   const infraDir = path.resolve(deps.paths.root, plan.infra.dir);
@@ -495,6 +507,7 @@ export async function runAzureDestroy(
     engine: options.engine,
     infraDir,
     deleteData: options.deleteData === true,
+    end,
   });
   try {
     const planSummary = await options.engine.plan(bucket.dir, planFile, {
@@ -504,11 +517,7 @@ export async function runAzureDestroy(
     bucket.check(planSummary);
 
     if (planSummary.changes.length === 0) {
-      // Only the bucket may be left of the app.
-      if (!bucket.deletes) await nothingToDestroy(deps, plan);
-      await bucket.approve();
-      await bucket.letGo();
-      return { planSummary, destroyed: false, recordsLeft: await bucket.finish() };
+      return { planSummary, destroyed: false, recordsLeft: await bucket.alone() };
     }
     await requireNoCopies(deps, plan, () => azureDatabase(deps, { ...options, plan }));
     // The outputs that name the domain's records, read before the destroy removes them.

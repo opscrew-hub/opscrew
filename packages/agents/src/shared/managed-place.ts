@@ -487,14 +487,23 @@ export function placedEngine(
 
 /**
  * Says that a destroy found nothing, unless the state on this computer has the app: then the cloud
- * showed the engine none of it, which isn't the same.
+ * showed the engine none of it, which isn't the same. `files` is the app's bucket, which a destroy
+ * leaves out of its plan: it alone is no reason to stop.
  * @throws OpsCrewError `PHASE_PRECONDITION`; nothing was destroyed.
  */
-export async function nothingToDestroy(deps: PhaseDeps, plan: DeployPlan): Promise<void> {
+export async function nothingToDestroy(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  files?: { addresses: readonly string[]; name: string; again: string },
+): Promise<void> {
   const cloud = managedCloudName(plan.target.provider) ?? plan.target.provider;
   const { resources } = await readState(deps.paths, plan);
-  const held = resources.filter(({ mode }) => mode !== "data").length;
+  const held = resources.filter(
+    ({ mode, type, name }) =>
+      mode !== "data" && files?.addresses.includes(`${type}.${name}`) !== true,
+  ).length;
   if (held === 0) {
+    if (files !== undefined) return;
     deps.reporter.info(`No ${cloud} resources to destroy.`);
     return;
   }
@@ -505,7 +514,11 @@ export async function nothingToDestroy(deps: PhaseDeps, plan: DeployPlan): Promi
     "PHASE_PRECONDITION",
     `The infrastructure's state on this computer has resources of ${plan.app.name} (${environment}), and ${cloud} shows none of them${region === undefined ? "" : ` in ${region}`} to the credentials in this terminal. Nothing was destroyed.`,
     {
-      hint: `Check in ${cloud}'s console that you are signed in to the ${wordFor(plan, "account")} the app runs in, then run \`${again}\` again. If all of it was deleted there by hand, delete ${plan.infra.dir}/terraform.tfstate: there is nothing left to destroy.`,
+      hint: `Check in ${cloud}'s console that you are signed in to the ${wordFor(plan, "account")} the app runs in, then run \`${again}\` again. ${
+        files === undefined
+          ? `If all of it was deleted there by hand, delete ${plan.infra.dir}/terraform.tfstate: there is nothing left to destroy.`
+          : `If all but the app's ${files.name} was deleted there by hand, \`${files.again}\` deletes that with its files. To keep the files, note that name, then delete ${plan.infra.dir}/terraform.tfstate: there is nothing else left to destroy.`
+      }`,
     },
   );
 }

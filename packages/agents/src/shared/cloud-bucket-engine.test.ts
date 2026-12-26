@@ -71,6 +71,7 @@ describe.skipIf(!runIt)("109 a destroy beside a bucket, with a real engine", () 
             engine,
             infraDir: infra,
             deleteData: false,
+            end: { says: () => undefined },
             connect: async () => ({ bucket: async () => ({ name: "the-files", whose: "app" }) }),
           },
         );

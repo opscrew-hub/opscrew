@@ -30,10 +30,15 @@ import { storageVariableKind } from "./app-env";
 import { requestApproval } from "./approvals";
 import { COPY_AGAIN, connectedBucket, connectedBucketValue, MANAGED_BUCKET } from "./cloud-bucket";
 import { DATA_TASK_NAME } from "./data-task";
-import { hintOf } from "./errors";
 import { readValidJson } from "./files";
 import { beforeChanges, managedCloudName, provisionCommand } from "./managed-cloud";
-import { deployedResources, type StateVersion, sameState, stateVersion } from "./managed-place";
+import {
+  deployedResources,
+  nothingToDestroy,
+  type StateVersion,
+  sameState,
+  stateVersion,
+} from "./managed-place";
 import { planningCopy, removeLeftCopies } from "./planning-copy";
 import type { RunEnd } from "./run-end";
 
@@ -94,6 +99,7 @@ const BUCKETS: Readonly<Record<Cloud, BucketOfCloud>> = {
   },
 };
 
+const AZURE_GROUP = "azurerm_resource_group.app";
 const cloudOf = (plan: Pick<DeployPlan, "target">): BucketOfCloud | undefined =>
   BUCKETS[plan.target.provider as Cloud];
 const nameOf = (plan: Pick<DeployPlan, "target">) =>
@@ -454,8 +460,6 @@ export interface BucketAtDestroy {
   readonly env: Readonly<Record<string, string | undefined>>;
   /** What the destroy's approval says of it. */
   readonly text: string;
-  /** The bucket is to be deleted. */
-  readonly deletes: boolean;
   /** @throws OpsCrewError when the destroy's plan has the bucket in it; nothing was deleted. */
   check(planned: Pick<PlanSummary, "changes">): void;
   /** Asks for the bucket's own deletion, where it goes too, before anything changes. */
@@ -464,6 +468,8 @@ export interface BucketAtDestroy {
   letGo(): Promise<void>;
   /** Deletes the bucket where that was approved. What stays, for the user to know. */
   finish(): Promise<readonly string[]>;
+  /** All of that for a destroy whose plan is empty: at most the bucket is left. What stays. */
+  alone(): Promise<readonly string[]>;
   /** Removes what planning needed. */
   close(): Promise<void>;
 }
@@ -483,19 +489,23 @@ export async function bucketAtDestroy(
     engine: IacEngine;
     infraDir: string;
     deleteData: boolean;
+    end: RunEnd;
   },
 ): Promise<BucketAtDestroy> {
-  const { plan, region, engine, infraDir, deleteData } = input;
+  const { plan, region, engine, infraDir, deleteData, end } = input;
   const its = cloudOf(plan);
   const nothing: { -readonly [key in keyof BucketAtDestroy]: BucketAtDestroy[key] } = {
     dir: infraDir,
     env: deps.env,
     text: "",
-    deletes: false,
     check: () => undefined,
     approve: async () => undefined,
     letGo: async () => undefined,
     finish: async () => [],
+    alone: async () => {
+      await nothingToDestroy(deps, plan);
+      return [];
+    },
     close: async () => undefined,
   };
   if (its === undefined) return nothing;
@@ -526,16 +536,24 @@ export async function bucketAtDestroy(
   const cloud = nameOf(plan);
   const word = thing(plan);
   const { root, environment, app } = deps.paths;
-  const again = `opscrew destroy${await commandFlags(root, environment, app)} --delete-data`;
+  const plain = `opscrew destroy${await commandFlags(root, environment, app)}`;
+  const again = `${plain} --delete-data`;
 
   let bucket: ManagedCloudBucket | undefined;
   let marked = true;
+  /** Somebody deleted it at the cloud: the state still has it. */
+  let gone = false;
   if (inState !== undefined) {
     // The state says that it is the app's. What the cloud adds is only told.
     const seen = deleteData
       ? await beforeChanges(deps, () => look(inState))
-      : await look(inState).catch(() => undefined);
-    marked = seen === undefined || isOwn(seen, inState);
+      : await look(inState).catch(() => ({}) as Partial<ManagedCloudBucket>);
+    gone = seen === undefined && connector.bucket !== undefined;
+    marked =
+      seen === undefined ||
+      seen.whose === undefined ||
+      seen.whose === "app" ||
+      seen.whose === "unmarked";
     bucket = { ...seen, name: inState, whose: "app" };
   } else if (left !== undefined && !deleteData) {
     // An earlier destroy left it, or one that stopped halfway.
@@ -546,12 +564,11 @@ export async function bucketAtDestroy(
     bucket = await beforeChanges(deps, () => look(left));
     if (bucket === undefined) return nothing;
     if (left === undefined) {
-      const forget = again.replace(/ --delete-data$/, "");
       throw new OpsCrewError(
         "PHASE_PRECONDITION",
         `OpsCrew can't tell from this computer whether the app still runs: it has neither the app's bucket in its state nor a record of a destroy that kept the files. So it leaves the ${word} ${bucket.name} on ${cloud} alone. Nothing was changed.`,
         {
-          hint: `Run \`${again}\` on the computer that you deployed the app from. If the app no longer runs anywhere and you need nothing in the ${word}, delete it in ${cloud}'s console. \`${forget}\` destroys what this computer knows of and leaves the files.`,
+          hint: `Run \`${again}\` on the computer that you deployed the app from. If the app no longer runs anywhere and you need nothing in the ${word}, delete it in ${cloud}'s console. \`${plain}\` destroys what this computer knows of and leaves the files.`,
         },
       );
     }
@@ -566,7 +583,8 @@ export async function bucketAtDestroy(
     }
   }
   const { name } = bucket;
-  if (deleteData && connector.emptyBucket === undefined) {
+  const deletesFiles = deleteData && !gone;
+  if (deletesFiles && connector.emptyBucket === undefined) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       `This version of the ${cloud} package can't delete the app's ${word}. Nothing was changed.`,
@@ -578,9 +596,14 @@ export async function bucketAtDestroy(
       ? []
       : (
           await engine.stateResources(path.join(infraDir, "terraform.tfstate"), { env: deps.env })
-        ).filter((one) => one === `${its.type}.${its.name}` || its.with.includes(one));
+        ).filter(
+          (one) =>
+            one === `${its.type}.${its.name}` ||
+            // Without it nothing keeps Azure's group, so that goes with the rest.
+            (its.with.includes(one) && !(gone && one === AZURE_GROUP)),
+        );
 
-  const count = deleteData
+  const count = deletesFiles
     ? await beforeChanges(deps, () => lossText(deps, at, bucket))
     : undefined;
   const details = `Deletes the app's ${word} ${name} on ${cloud} with ${count}. ${goneText(plan)}`;
@@ -600,6 +623,7 @@ export async function bucketAtDestroy(
 
   // Copied so that a refused plan leaves the state as it was.
   const copy = addresses.length > 0 ? await planningCopy(infraDir, deps.paths.stateDir) : undefined;
+  const planned = copy === undefined ? undefined : await stateVersion(copy);
   const env =
     copy === undefined
       ? deps.env
@@ -615,73 +639,110 @@ export async function bucketAtDestroy(
       throw error;
     }
   }
+  const approve = async () => {
+    if (!deletesFiles) return;
+    await requestApproval(deps, {
+      kind: "iac-apply",
+      title: `Delete the files of ${plan.app.name} on ${cloud}`,
+      details: `${details} Type "${plan.app.name}" to confirm.`,
+      hash,
+      guard: { allowDestroy: true, confirmPhrase: plan.app.name },
+      refused: {
+        plan: `deletion of the app's ${word}`,
+        unchanged: "Nothing was deleted.",
+        again,
+        scripted: false,
+      },
+    });
+    await deps.approvals.assertApprovedPlan(hash, { allowDestroy: true });
+  };
+  const letGo = async () => {
+    if (copy !== undefined && !sameState(planned, await stateVersion(infraDir))) {
+      throw new OpsCrewError(
+        "PLAN_HASH_MISMATCH",
+        "The infrastructure changed after this destroy was planned. Nothing was deleted.",
+        {
+          hint: `Run \`${deleteData ? again : plain}\` again: it plans anew and asks for your approval.`,
+        },
+      );
+    }
+    if (!gone) {
+      end.says({
+        said: `The app's ${word} ${name} on ${cloud} is still there with its files.`,
+        next: deleteData
+          ? `\`${again}\` goes on with the rest, and deletes them last.`
+          : `\`${plain}\` goes on with the rest and leaves them.`,
+      });
+    }
+    if (addresses.length === 0) return;
+    // First, so that a run that stops here still finds the bucket.
+    if (!gone) await writeFileAtomic(file, `${JSON.stringify({ name })}\n`);
+    await engine.stateRemove(infraDir, addresses, { env: deps.env });
+  };
+  const finish = async () => {
+    if (gone) {
+      await rm(file, { force: true });
+      deps.reporter.info(`The app's ${word} ${name} was gone from ${cloud} already.`);
+      return [];
+    }
+    if (!deleteData) {
+      const group =
+        plan.target.provider === "azure"
+          ? " It is reached only from inside a network of its own, which is gone: to copy files out, allow your address under Networking in the Azure portal."
+          : "";
+      // S3 completed the name of an earlier OpsCrew's bucket, so no other run comes to it.
+      const other =
+        plan.target.provider === "aws" &&
+        isManagedCloudTarget(plan.target) &&
+        plan.target.components.storage?.config.ownName !== true;
+      const back = other
+        ? "A new deployment gets another bucket: copy the files you need there."
+        : marked
+          ? "The next `opscrew provision` of this app connects it to them again."
+          : "The next `opscrew provision` of this app finds it, and says what to do with it.";
+      return [`${stays} ${back}${group} To delete it with every file in it, run \`${again}\`.`];
+    }
+    deps.reporter.step(`Deleting the app's ${word} ${name} with its files`);
+    end.says({
+      said: `Everything else of the app on ${cloud} is gone. The ${word} ${name} is still there, and its files are deleted already, some or all of them.`,
+      next: `\`${again}\` goes on with the rest.`,
+    });
+    await erase(deps, at, name, hash, true);
+    end.says({ said: `The files in ${name} are deleted already, and the ${word} too.` });
+    await rm(file, { force: true });
+    deps.reporter.success(`Deleted the app's ${word} ${name} with every file in it.`);
+    return [];
+  };
   return {
     dir: copy ?? infraDir,
     env,
-    text: deleteData
-      ? ` The app's ${word} ${name} and its files go last, with an approval of their own.`
-      : ` ${stays} To delete it with every file as well, stop here and run \`${again}\`.`,
-    deletes: deleteData,
+    text: gone
+      ? ` The app's ${word} ${name} is gone from ${cloud} already.`
+      : deleteData
+        ? ` The app's ${word} ${name} and its files go last, with an approval of their own.`
+        : ` ${stays} To delete it with every file as well, stop here and run \`${again}\`.`,
     check: check([`${its.type}.${its.name}`, ...addresses]),
-    approve: async () => {
-      if (!deleteData) return;
-      await requestApproval(deps, {
-        kind: "iac-apply",
-        title: `Delete the files of ${plan.app.name} on ${cloud}`,
-        details: `${details} Type "${plan.app.name}" to confirm.`,
-        hash,
-        guard: { allowDestroy: true, confirmPhrase: plan.app.name },
-        refused: {
-          plan: `deletion of the app's ${word}`,
-          unchanged: "Nothing was deleted.",
-          again,
-          scripted: false,
-        },
-      });
-      await deps.approvals.assertApprovedPlan(hash, { allowDestroy: true });
-    },
-    letGo: async () => {
-      if (addresses.length === 0) return;
-      // First, so that a run that stops here still finds the bucket.
-      await writeFileAtomic(file, `${JSON.stringify({ name })}\n`);
-      await engine.stateRemove(infraDir, addresses, { env: deps.env });
-    },
-    finish: async () => {
-      if (!deleteData) {
-        const group =
-          plan.target.provider === "azure"
-            ? " It is reached only from inside a network of its own, which is gone: to copy files out, allow your address under Networking in the Azure portal."
-            : "";
-        // S3 completed the name of an earlier OpsCrew's bucket, so no other run comes to it.
-        const other =
-          plan.target.provider === "aws" &&
-          isManagedCloudTarget(plan.target) &&
-          plan.target.components.storage?.config.ownName !== true;
-        const back = other
-          ? "A new deployment gets another bucket: copy the files you need there."
-          : marked
-            ? "The next `opscrew provision` of this app connects it to them again."
-            : "The next `opscrew provision` of this app finds it, and says what to do with it.";
-        return [`${stays} ${back}${group} To delete it with every file in it, run \`${again}\`.`];
-      }
-      deps.reporter.step(`Deleting the app's ${word} ${name} with its files`);
-      try {
-        await erase(deps, at, name, hash, true);
-      } catch (error) {
-        const why = deps.redactor.redact(errorText(error)).replace(/\.$/, "");
-        throw new OpsCrewError(
-          "COMMAND_FAILED",
-          `${why}. Everything else of the app on ${cloud} is gone. The ${word} ${name} is still there, and some of its files may be deleted already.`,
-          {
-            hint: `${hintOf(error)}\`${again}\` goes on with the rest.`,
-            cause: error,
-          },
+    approve,
+    letGo,
+    alone: async () => {
+      if (!deletesFiles) {
+        await nothingToDestroy(
+          deps,
+          plan,
+          addresses.length === 0 ? undefined : { addresses, name: `${word} ${name}`, again },
         );
+        // Nothing has to change for it: the state goes on naming it.
+        if (inState !== undefined && !gone) {
+          return [
+            `Only the app's ${word} ${name} is left on ${cloud}, with its files${holds === "" ? "" : ` (${holds})`}, and ${costText(plan, bucket)}. To delete it with every file in it, run \`${again}\`.`,
+          ];
+        }
       }
-      await rm(file, { force: true });
-      deps.reporter.success(`Deleted the app's ${word} ${name} with every file in it.`);
-      return [];
+      await approve();
+      await letGo();
+      return finish();
     },
+    finish,
     close,
   };
 }

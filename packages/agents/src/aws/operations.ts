@@ -50,7 +50,7 @@ import {
   removeManagedDns,
   writtenRecords,
 } from "../shared/managed-dns-removal";
-import { nothingToDestroy } from "../shared/managed-place";
+import { type RunEnd, sayingAtTheEnd } from "../shared/run-end";
 import { isWordPressSite } from "../shared/wordpress-site";
 import { requireNoCopies } from "../snapshot/cloud-copy";
 import { fileRulesRenders } from "../snapshot/cloud-files-rules";
@@ -743,6 +743,19 @@ function forgetPlanChanges(
   return { forgets, others };
 }
 
+type AwsDestroyOptions = AwsPlanInput & {
+  readonly engine: IacEngine;
+  /** Also deletes the app's files, through an approval of their own. */
+  readonly deleteData?: boolean;
+};
+
+interface AwsDestroyResult {
+  readonly planSummary: PlanSummary;
+  readonly destroyed: boolean;
+  /** What stays: the app's files, and the domain's records the user has to delete by hand. */
+  readonly recordsLeft: readonly string[];
+}
+
 /**
  * `opscrew destroy` for AWS targets (Constitution I & IV):
  * Plans a destroy via `IacEngine`, requires `allowDestroy: true` + typed confirmation of
@@ -752,19 +765,18 @@ function forgetPlanChanges(
  * for the user to delete by hand. An app whose infrastructure created the account's GitHub OIDC
  * provider first forgets it through a plan of its own ({@link keepOidcProvider}).
  */
-export async function runAwsDestroy(
+export function runAwsDestroy(
   deps: PhaseDeps,
-  options: AwsPlanInput & {
-    readonly engine: IacEngine;
-    /** Also deletes the app's files, through an approval of their own. */
-    readonly deleteData?: boolean;
-  },
-): Promise<{
-  readonly planSummary: PlanSummary;
-  readonly destroyed: boolean;
-  /** What stays: the app's files, and the domain's records the user has to delete by hand. */
-  readonly recordsLeft: readonly string[];
-}> {
+  options: AwsDestroyOptions,
+): Promise<AwsDestroyResult> {
+  return sayingAtTheEnd(deps, (end) => destroy(deps, options, end));
+}
+
+async function destroy(
+  deps: PhaseDeps,
+  options: AwsDestroyOptions,
+  end: RunEnd,
+): Promise<AwsDestroyResult> {
   const { plan, target } = await resolvePlanAndTarget(deps, options);
   const infraDir = path.resolve(deps.paths.root, plan.infra.dir);
   const planFile = path.join(deps.paths.stateDir, `aws-destroy-${deps.paths.environment}.tfplan`);
@@ -786,6 +798,7 @@ export async function runAwsDestroy(
     engine: options.engine,
     infraDir,
     deleteData: options.deleteData === true,
+    end,
   });
   try {
     const planSummary = await options.engine.plan(bucket.dir, planFile, {
@@ -795,11 +808,7 @@ export async function runAwsDestroy(
     bucket.check(planSummary);
 
     if (planSummary.changes.length === 0) {
-      // Only the bucket may be left of the app.
-      if (!bucket.deletes) await nothingToDestroy(deps, plan);
-      await bucket.approve();
-      await bucket.letGo();
-      return { planSummary, destroyed: false, recordsLeft: await bucket.finish() };
+      return { planSummary, destroyed: false, recordsLeft: await bucket.alone() };
     }
     await requireNoCopies(deps, plan, () => awsDatabase(deps, { ...options, plan }));
     // The outputs that name the domain's records, read before the destroy removes them.
