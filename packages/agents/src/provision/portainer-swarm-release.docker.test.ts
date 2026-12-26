@@ -104,7 +104,13 @@ describe.skipIf(SKIP !== undefined)("a deploy in stages to a Swarm in Portainer"
   /** Runs the deploy job for `image`, step by step, and answers how it went. */
   function deploy(image: string, mode = "deploy"): { failed: boolean; output: string } {
     runs += 1;
-    const { steps } = parse(renderWorkflow(plan, {}).content).jobs.deploy as { steps: Step[] };
+    const { steps } = parse(
+      renderWorkflow(plan, {
+        opscrewVersion: "0.0.0-test",
+        github: { owner: "acme", repo: "shop" },
+        deploySshPublicKey: "",
+      }).content,
+    ).jobs.deploy as { steps: Step[] };
     const state: Record<string, { outcome: string; outputs: Record<string, string> }> = {};
     let failed = false;
     let output = "";

@@ -1,5 +1,6 @@
 import {
   AGE_KEY_KINDS,
+  appBucketName,
   applyCommand,
   approveLaterHint,
   giveUpExtraServer,
@@ -465,11 +466,12 @@ export async function runInfraCommand(
       const confirms = (flags.confirm ?? []).map((value) => value.trim());
       const environment = await chooseEnvironment(ctx, flags, command);
       flag = environment.flag;
-      const planFile = createPhaseDeps(ctx, {
+      const { paths } = createPhaseDeps(ctx, {
         ai: false,
         app: environment.app,
         environment: environment.name,
-      }).paths.files.plan;
+      });
+      const planFile = paths.files.plan;
       if (command === "dns") {
         const plan = await readArtifact("plan", planFile).catch(() => undefined);
         if (plan?.target.provider === "localhost") throw localhostHasNoDns(environment);
@@ -480,6 +482,7 @@ export async function runInfraCommand(
           ? await readArtifact("plan", planFile)
               .then((plan) => ({
                 app: plan.app.name,
+                plan,
                 env: plan.environment?.name ?? "prod",
                 // A mail server's record that isn't OpsCrew's: `--confirm MX --confirm example.com`.
                 records:
@@ -492,12 +495,16 @@ export async function runInfraCommand(
           : undefined;
       const app = planInfo?.app;
       if (planInfo !== undefined) {
+        // On a cloud, the bucket of the app that its design no longer has.
+        const bucket =
+          confirms.length === 0 ? undefined : await appBucketName(paths, planInfo.plan);
         const controllerPhrase = `${planInfo.app}-${planInfo.env}`;
         // The app's name, an extra server name (`<app>-<server>`), or the controller standing-approval phrase (`<app>-<env>`).
         const wrong = confirms.find(
           (value) =>
             value !== planInfo.app &&
             value !== controllerPhrase &&
+            value !== bucket &&
             planInfo.records?.has(value) !== true &&
             !extraServerName(planInfo.app, value),
         );
@@ -1057,7 +1064,7 @@ export function register(program: Command, ctx: CliContext): void {
     .option("--yes", YES_DESCRIPTION)
     .option(
       "--confirm <name>",
-      "The app's name, to apply a plan that deletes or replaces resources without a prompt (for scripts; with --approve and that plan's hash); again for each extra server the plan deletes (<app>-<server>); in a script without --approve, lifts the delete protection of the extra servers it names and only plans their deletion; with --approve, also approves restarting the app's new server when its first boot failed, or installing it again with --approve and the install's hash; with --finish-move, the moved service's name",
+      "The app's name, to apply a plan that deletes or replaces resources without a prompt (for scripts; with --approve and that plan's hash); again for each extra server the plan deletes (<app>-<server>); for a plan that deletes the app's bucket on AWS or Google Cloud, the bucket's name instead; in a script without --approve, lifts the delete protection of the extra servers it names and only plans their deletion; with --approve, also approves restarting the app's new server when its first boot failed, or installing it again with --approve and the install's hash; with --finish-move, the moved service's name",
       collect,
     )
     .option(

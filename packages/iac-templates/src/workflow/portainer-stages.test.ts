@@ -271,6 +271,8 @@ describe.skipIf(!bashWorks())("a Portainer Swarm's deploy in stages (bash + git)
         environment: { OPSCREW_RELEASE: "run", OPSCREW_RUN: "1001-1" },
       });
       expect(release?.stack.services.release?.environment?.DATABASE_URL).toContain("app_owner");
+      // It ends by itself after 20 minutes, also when nothing of the workflow is left to stop it.
+      expect(JSON.stringify(release?.stack.services.release)).toContain("timeout -s KILL 1200");
       expect({ ...release?.stack.services, release: undefined }).toEqual({
         ...before?.stack.services,
         release: undefined,
@@ -338,6 +340,7 @@ describe.skipIf(!bashWorks())("a Portainer Swarm's deploy in stages (bash + git)
       expect(rest?.text).toBe(before?.text);
       expect(rest?.stack.services.app?.image).toBe(V1);
       expect(rest?.stack.services.release?.environment).not.toHaveProperty("DATABASE_URL");
+      expect(failed.output).not.toContain("by its limit");
       // The fixed version deploys on top of that, with a run of its own.
       const fixed = deploy(releasing, V2);
       expect(fixed.failed, fixed.output).toBe(false);

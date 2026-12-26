@@ -305,7 +305,7 @@ describe("renderWorkflow", () => {
 
     it("stops with a plain message that names neither the server nor a secret", () => {
       const remote = serverScript(plan({ release: "x" }));
-      const message = /echo '(::error::The release[^']*)'/.exec(remote)?.[1] ?? "";
+      const message = /echo '(::error::The release[^']* failed, [^']*)'/.exec(remote)?.[1] ?? "";
       expect(message).toContain("release command");
       expect(message).toContain("app.releaseCommand");
       expect(message).toContain("previous version keeps serving");

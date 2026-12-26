@@ -15,6 +15,8 @@ import type { Clock, RemoteExec, Reporter } from "@opscrew/contracts";
 import { listText, OpsCrewError } from "@opscrew/core";
 import {
   POSTGRES_OWNER,
+  RELEASE_LIMIT_MINUTES,
+  releaseUnfinished,
   releaseVariables,
   SWARM_RELEASE_SERVICE,
   type SwarmStages,
@@ -30,8 +32,8 @@ const POLL_MS = 5_000;
 const BEFORE_MINUTES = 20;
 /** How long the release command may wait for its image and a node, before its own limit starts. */
 const RELEASE_START_MINUTES = 15;
-/** How long the release command may run, as on a server. */
-export const RELEASE_LIMIT_MINUTES = 60;
+/** How long a release command that is stopped may take to be gone. */
+const STOP_MINUTES = 2;
 /** How long the app's services may take to run and pass their health checks. */
 export const SWARM_HEALTHY_MINUTES = 10;
 /** An update Swarm paused is given a minute: its next try may still succeed. */
@@ -309,10 +311,13 @@ export async function runSwarmStages(
 
   const output = result === undefined ? "" : await outputOf(watch, result);
   // Back to the idle `release`, which stops a command that still runs and holds no password.
-  const stopped = await o.send("before").then(
+  const sent = await o.send("before").then(
     () => true,
     () => false,
   );
+  // Swarm starts the idle one only once the command is gone.
+  const stopped =
+    sent && (result !== undefined || (await release(STOP_MINUTES, () => false)) !== undefined);
   const what =
     result !== undefined
       ? `The release command \`${command}\` failed${
@@ -324,7 +329,7 @@ export async function runSwarmStages(
         }.`
       : started === undefined
         ? `The release command \`${command}\` didn't start within ${RELEASE_START_MINUTES} minutes.`
-        : `The release command \`${command}\` didn't finish within ${RELEASE_LIMIT_MINUTES} minutes, ${stopped ? "so it was stopped" : "and OpsCrew couldn't stop it, so it may still run"}. Check that it exits when its work is done.`;
+        : releaseUnfinished(`The release command \`${command}\``, RELEASE_LIMIT_MINUTES, stopped);
   throw new OpsCrewError(
     "COMMAND_FAILED",
     `${what} ${kept} A migration that stopped partway may have made some of its changes already.${output}`,

@@ -15,6 +15,7 @@ import {
   PORTAINER_VERSION_PLACEHOLDER,
   portainerStackName,
 } from "../portainer-target/stack";
+import { PORTAINER_RELEASE_MINUTES } from "../release-task/limit";
 import { SWARM_RELEASE_SERVICE } from "../swarm/one-shot";
 import { isOwnSwarmPlan, onSwarm } from "../swarm/own";
 import {
@@ -29,8 +30,6 @@ import { appFlag, DIGEST_REF_PATTERN, provisionCommand, run } from "./shared";
 const LOOK_SECONDS = 10;
 /** How long the data services and their setups may take, their images' pull included. */
 const BEFORE_MINUTES = 20;
-/** How long the release command may take, as in a Portainer without a Swarm. */
-export const SWARM_PORTAINER_RELEASE_MINUTES = 20;
 /** What the wait for the release command adds: its image's pull, and the updater's minute. */
 const RELEASE_START_MINUTES = 5;
 /** How long Portainer may refuse a redeploy because it still finishes the one before. */
@@ -339,11 +338,14 @@ export function stageSteps(plan: DeployPlan, o: StagedDeploy): string[] {
       ...run(
         waitScript(plan, o, {
           done: "released",
-          minutes: SWARM_PORTAINER_RELEASE_MINUTES + RELEASE_START_MINUTES,
+          minutes: PORTAINER_RELEASE_MINUTES + RELEASE_START_MINUTES,
           failed: [
-            `echo "::error::The release command (app.releaseCommand) failed (exit code $why), so the new version was not started. ${outputOf(plan, SWARM_RELEASE_SERVICE)} A migration that stopped partway may have made some of its changes already."`,
+            // `timeout -s KILL` in the container (`limitedRelease`), or a command out of memory.
+            'late=""',
+            `if [[ "$why" == 137 ]]; then late=" It was killed: by its limit of ${PORTAINER_RELEASE_MINUTES} minutes when its output says so, else most likely because it ran out of memory."; fi`,
+            `echo "::error::The release command (app.releaseCommand) failed (exit code $why), so the new version was not started.$late ${outputOf(plan, SWARM_RELEASE_SERVICE)} A migration that stopped partway may have made some of its changes already."`,
           ],
-          late: `The release command (app.releaseCommand) didn't finish within ${SWARM_PORTAINER_RELEASE_MINUTES} minutes, so OpsCrew stops it, and the new version was not started. Check that it exits when its work is done. ${outputOf(plan, SWARM_RELEASE_SERVICE)}`,
+          late: `The release command (app.releaseCommand) didn't finish within ${PORTAINER_RELEASE_MINUTES} minutes, so OpsCrew stops it, and the new version was not started. Check that it exits when its work is done. ${outputOf(plan, SWARM_RELEASE_SERVICE)}`,
         }),
       ),
     );

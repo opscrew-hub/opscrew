@@ -678,7 +678,8 @@ describe("renderSwarmStack", () => {
     const url = (service: Record<string, unknown> | undefined) =>
       String((service?.environment as Record<string, string> | undefined)?.DATABASE_URL);
     expect(url(running)).toContain("app_owner");
-    expect(url(doc.services.app)).toContain("app_runtime");
+    // The app's own address comes from its environment file, with the login it always runs with.
+    expect(url(doc.services.app)).toBe("${DATABASE_URL}");
     for (const [name, service] of Object.entries(doc.services)) {
       if (name === "db" || name === "db-init") continue;
       expect(JSON.stringify(service), name).not.toMatch(/OWNER_PASSWORD|app_owner/);

@@ -841,6 +841,14 @@ export function runbookFilePath(plan: AppEnvironment): string {
   return `${artefactsFolder(plan)}/RUNBOOK.md`;
 }
 
+/**
+ * ssh's keep-alive in every connection a deploy pipeline opens: a release command or an image pull
+ * can print nothing for minutes, and a router in between would forget a connection that carries
+ * nothing (Azure's after 4 minutes). An answer missing for 5 minutes ends the connection, so a
+ * shorter outage doesn't cut a migration's deploy short.
+ */
+export const SSH_KEEP_ALIVE = "-o ServerAliveInterval=30 -o ServerAliveCountMax=10";
+
 /** The release command's and down migrations' output, in the app's folder. */
 export const RELEASE_LOG = "release.log";
 

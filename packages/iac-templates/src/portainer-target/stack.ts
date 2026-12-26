@@ -50,6 +50,7 @@ import {
   pythonTmpfs,
 } from "../python/server";
 import { imageEnvironment } from "../railpack-laravel";
+import { PORTAINER_RELEASE_MINUTES, releaseUnfinished } from "../release-task/limit";
 import { rubyRuntimeEnvironment, rubyRuntimeOf, rubyTmpfs } from "../ruby/server";
 import { type RuntimeContext, siteHosts } from "../runtime";
 import { renderCompanions } from "../runtime/companions";
@@ -124,6 +125,27 @@ export const PORTAINER_VERSION_PLACEHOLDER = "__OPSCREW_APP_VERSION__";
  * (`OPSCREW_RUN`), in a Swarm stack's template: the deploy workflow writes its run and attempt.
  */
 export const PORTAINER_RUN_PLACEHOLDER = "__OPSCREW_RUN__";
+
+/**
+ * `command` with its limit ({@link PORTAINER_RELEASE_MINUTES}). Portainer deploys nothing else, the
+ * previous version neither, while it runs, and nothing outside the container can stop it. It runs in
+ * the shell its container starts; an image without `timeout` runs it without a limit. On a Swarm the
+ * deploy workflow stops it too, unless that was cut off.
+ */
+export function limitedRelease(command: string): string {
+  const seconds = PORTAINER_RELEASE_MINUTES * 60;
+  const late = releaseUnfinished(
+    "The release command (app.releaseCommand)",
+    PORTAINER_RELEASE_MINUTES,
+  );
+  return [
+    'began="$(date +%s)"; limit=""',
+    `if command -v timeout > /dev/null 2>&1; then limit="timeout -s KILL ${seconds}"; fi`,
+    `ended=0; $limit "\${BASH:-sh}" -c ${shellQuote(command)} || ended=$?`,
+    `if [ "$ended" -ne 0 ] && [ -n "$limit" ] && [ "$(($(date +%s) - began))" -ge ${seconds} ]; then echo ${shellQuote(late)} >&2; fi`,
+    'exit "$ended"',
+  ].join("; ");
+}
 
 /**
  * Stands for the `release` service's switch (`OPSCREW_RELEASE`) in the template: the deploy
@@ -765,7 +787,10 @@ export function renderPortainerStack(plan: DeployPlan, ctx: RuntimeContext): Ren
       ...elixirTmpfs(plan),
       ...jsRuntimeSecurity(plan),
       // `$$` keeps Compose from substituting variables: the shell in the container sees `$`.
-      ...oneOffStart(plan, `if [ "$OPSCREW_RELEASE" = skip ]; then exit 0; fi; ${release}`),
+      ...oneOffStart(
+        plan,
+        `if [ "$OPSCREW_RELEASE" = skip ]; then exit 0; fi; ${limitedRelease(release)}`,
+      ),
       ...memoryLimit(plan.app.memoryMb),
       ...(Object.keys(ready).length > 0 ? { depends_on: ready } : {}),
       ...hardened({ noCapabilities: true, internal: true }),

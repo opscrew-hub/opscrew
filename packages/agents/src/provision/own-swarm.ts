@@ -17,6 +17,7 @@ import { OpsCrewError, readTextIfExists, toPosixRelative, writeFileAtomic } from
 import {
   PORTAINER_STACK_VARIABLES,
   portainerSecretVariables,
+  RELEASE_LIMIT_MINUTES,
   secretVariables,
   swarmOneShots,
 } from "@opscrew/iac-templates";
@@ -36,7 +37,6 @@ import {
 } from "../own/swarm";
 import {
   lastSwarmRun,
-  RELEASE_LIMIT_MINUTES,
   runSwarmStages,
   SWARM_HEALTHY_MINUTES,
   type SwarmWatch,

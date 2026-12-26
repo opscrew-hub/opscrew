@@ -107,7 +107,6 @@ import { afterDeployJobs, deployJob, jobsBeforeDeploy } from "./jobs";
 import { linuxGsmCheckScript } from "./linuxgsm";
 import { moveLongRuns, runsFromFile, STEP_SCRIPTS_FOLDER } from "./long-runs";
 import { closedPagePath } from "./maintenance";
-import { hasManagedRelease } from "./managed-release";
 import { renderOwnSwarmWorkflow } from "./own-swarm";
 import { inFolder, pushPaths } from "./paths";
 import { unpaused } from "./pause";
@@ -152,6 +151,7 @@ import {
   runbookFilePath,
   runnerLabel,
   runnerStartCommand,
+  SSH_KEEP_ALIVE,
   secret,
   selfHosted,
   serviceEnvSecret,
@@ -253,7 +253,6 @@ export {
 export {
   deploysInStages,
   PORTAINER_STAGE_MARK,
-  SWARM_PORTAINER_RELEASE_MINUTES,
 } from "./portainer-stages";
 export { copyServerEnvSecrets, serverDeploySecrets, standbysPublished } from "./servers";
 export {
@@ -338,8 +337,7 @@ export const TUNNEL_DEPLOY_SECRETS_NEW = {
   serviceTokenSecret: "OPSCREW_TUNNEL_SERVICE_TOKEN_SECRET_NEW",
 } as const;
 
-const SSH_OPTS_BASE =
-  "-o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20";
+const SSH_OPTS_BASE = `-o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20 ${SSH_KEEP_ALIVE}`;
 
 /**
  * Where the deploy keeps its SSH key (`opscrew`), known hosts and, in tunnel mode, SSH config: the
@@ -362,19 +360,14 @@ function portOption(port: number | undefined): string {
  * which makes ssh look up `[host]:port` in known_hosts, as provision writes it). Tunnel mode never
  * gets it: cloudflared's ProxyCommand ignores the client-side port, the tunnel itself routes to the
  * server's sshd port, and known_hosts holds the bare SSH hostname. On a runner machine the options
- * name the job's own known hosts and SSH config ({@link sshFile}) too. With `silent`, a command can
- * print nothing for so long that a router in between would forget the connection.
+ * name the job's own known hosts and SSH config ({@link sshFile}) too. Every
+ * connection is kept alive ({@link SSH_KEEP_ALIVE}).
  */
-export function sshOptsLine(
-  port: number | undefined,
-  tunnel: boolean,
-  machine: boolean,
-  silent = false,
-): string {
+export function sshOptsLine(port: number | undefined, tunnel: boolean, machine: boolean): string {
   const portOpt = tunnel ? "" : portOption(port);
   const known = machine ? ` -o UserKnownHostsFile=${sshFile(machine, "known_hosts")}` : "";
   const config = machine ? ` -F ${sshFile(machine, "config")}` : "";
-  return `ssh_opts=(-i ${sshFile(machine, "opscrew")}${known}${config} ${SSH_OPTS_BASE}${portOpt}${silent ? " -o ServerAliveInterval=30" : ""})`;
+  return `ssh_opts=(-i ${sshFile(machine, "opscrew")}${known}${config} ${SSH_OPTS_BASE}${portOpt})`;
 }
 
 /**
@@ -1488,7 +1481,7 @@ function sshDeploy(plan: DeployPlan, ctx: RuntimeContext, upload: Upload): Deplo
   const tunnelHost = sshHostname(plan);
   const machine = onRunnerMachine(plan);
   const file = (name: string) => sshFile(machine, name);
-  const sshOpts = `    ${sshOptsLine(ctx.sshPort, tunnelHost !== undefined, machine, hasManagedRelease(plan))}`;
+  const sshOpts = `    ${sshOptsLine(ctx.sshPort, tunnelHost !== undefined, machine)}`;
   // On GitHub's machines the path is fixed; a runner machine's folder is expanded when written.
   const proxyCommand = `  ProxyCommand ${machine ? "$RUNNER_TEMP/opscrew-ssh" : "~/.ssh"}/${ACCESS_SSH} %h`;
   // The tunnel's SSH config; on a runner machine always the job's own (empty in public mode), so
@@ -2138,7 +2131,7 @@ function extraServerSteps(
           : isCopy
             ? block(CHECK_IMAGE, 4)
             : []),
-        `    ssh_opts=(-i ${serversFile("key")} -o UserKnownHostsFile=${serversFile("known_hosts")} -F ${serversFile("config")} ${SSH_OPTS_BASE}${portOption(port)} -o ServerAliveInterval=30)`,
+        `    ssh_opts=(-i ${serversFile("key")} -o UserKnownHostsFile=${serversFile("known_hosts")} -F ${serversFile("config")} ${SSH_OPTS_BASE}${portOption(port)})`,
         // The storage server's volume first: nothing changes there without it.
         ...(storage.length === 0
           ? []

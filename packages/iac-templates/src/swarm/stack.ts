@@ -52,6 +52,7 @@ import { jsRuntimeEnvironment, jsRuntimeOf } from "../js/server";
 import { PHP_DEPLOY_TIMEOUT_SECONDS, phpRuntimeOf } from "../php/server";
 import { IMAGES } from "../pins";
 import {
+  limitedRelease,
   PORTAINER_IMAGE_PLACEHOLDER,
   PORTAINER_RUN_PLACEHOLDER,
   PORTAINER_STACK_VARIABLES,
@@ -253,12 +254,6 @@ export const SWARM_STATUS_SERVICE = "swarm-status";
 /** The one capability Caddy's binary carries as a file capability: without it, it does not start. */
 const CADDY_CAPABILITIES = ["NET_BIND_SERVICE"];
 
-const DB_ENV = [
-  ["POSTGRES_USER", PORTAINER_STACK_VARIABLES.dbUser],
-  ["POSTGRES_DB", PORTAINER_STACK_VARIABLES.dbName],
-  ["POSTGRES_PASSWORD", PORTAINER_STACK_VARIABLES.dbPassword],
-] as const;
-
 function swarmStackVariable(service: PlanService, secret: string): string {
   return service.kind === "postgres" && secret === "password"
     ? PORTAINER_STACK_VARIABLES.dbPassword
@@ -274,8 +269,12 @@ function swarmServiceEnvironment(plan: DeployPlan) {
     const ref = (secret: string) => swarmStackRef(service, secret);
     const environment = spec.environment(renderContext(plan, service, ref));
     if (service.kind !== "postgres") return environment;
-    const db = Object.fromEntries(DB_ENV.map(([name, variable]) => [name, `\${${variable}}`]));
-    return { ...environment, ...db };
+    return {
+      ...environment,
+      POSTGRES_USER: `\${${PORTAINER_STACK_VARIABLES.dbUser}}`,
+      POSTGRES_DB: `\${${PORTAINER_STACK_VARIABLES.dbName}}`,
+      POSTGRES_PASSWORD: `\${${PORTAINER_STACK_VARIABLES.dbPassword}}`,
+    };
   };
 }
 
@@ -1147,7 +1146,11 @@ export function renderSwarmStack(
             ...appCapAdd(plan),
           },
           {
-            start: oneOffStart(plan, releaseCommand),
+            // On the user's own Swarm, `opscrew provision` waits beside it and stops it.
+            start: oneOffStart(
+              plan,
+              isOwnSwarmPlan(plan) ? releaseCommand : limitedRelease(releaseCommand),
+            ),
             owner: releaseVariables(plan, swarmStackRef),
             run,
             memoryMb: plan.app.memoryMb,

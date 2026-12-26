@@ -676,6 +676,7 @@ const SavedPlanSchema = z.object({
     .unknown()
     .refine((value) => value !== undefined && value !== null, "the plan JSON is missing"),
   appliedAt: z.string().optional(),
+  state: z.object({ lineage: z.string(), serial: z.number() }).optional(),
 });
 
 /** The first problem zod found, as `changes.0.address: …`. */
@@ -732,9 +733,15 @@ export async function findSavedPlan(
         },
       );
     }
-    const { moves, planJson, ...rest } = saved.data;
+    const { moves, planJson, state, ...rest } = saved.data;
     const planFile = join(plansDir, name.slice(0, -SIDECAR_SUFFIX.length));
-    return { ...rest, planFile, ...(moves !== undefined ? { moves } : {}), planJson };
+    return {
+      ...rest,
+      planFile,
+      ...(moves !== undefined ? { moves } : {}),
+      planJson,
+      ...(state === undefined ? {} : { state }),
+    };
   }
   return undefined;
 }

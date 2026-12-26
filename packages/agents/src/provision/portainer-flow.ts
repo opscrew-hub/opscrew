@@ -24,6 +24,7 @@ import {
   drillName,
   drillScheduleHours,
   drillSlotText,
+  PORTAINER_RELEASE_MINUTES,
   PORTAINER_STACK_VARIABLES,
   portainerSecretVariables,
   portainerSnapshotsVolume,
@@ -35,7 +36,6 @@ import {
   type RuntimeContext,
   renderBackups,
   renderStorage,
-  SWARM_PORTAINER_RELEASE_MINUTES,
   siteHosts,
   snapshotParts,
 } from "@opscrew/iac-templates";
@@ -640,7 +640,7 @@ export function preparePortainerStacks(
       ? [
           "",
           "Before each new version starts, the deploy workflow has these done, in this order:",
-          ...stageWords(plan, SWARM_PORTAINER_RELEASE_MINUTES),
+          ...stageWords(plan, PORTAINER_RELEASE_MINUTES),
           "If one of them fails, the version that runs goes on, and the new one isn't started.",
         ]
       : [];
@@ -749,6 +749,7 @@ export function preparePortainerStacks(
       options: {
         secrets,
         valueKey,
+        again: input.command,
         ...(services.wait !== undefined ? { wait: services.wait } : {}),
         ...(stack.swarm !== undefined
           ? { swarmConfigs: stack.swarm.configs, stackFile: stack.swarm.stackFile }

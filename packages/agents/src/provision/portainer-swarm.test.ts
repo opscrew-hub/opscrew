@@ -70,12 +70,13 @@ async function prepared(
   });
   const connection = await readPortainerConnection(deps.paths);
   if (connection === undefined) throw new Error("no connection recorded");
-  const secrets = Object.fromEntries(
-    portainerSecretVariables(plan).map(({ service, secret }) => [
-      service,
-      { [secret]: fakeSecret("generic-password", `${service} ${secret}`) },
-    ]),
-  );
+  const secrets: Record<string, Record<string, string>> = {};
+  for (const { service, secret } of portainerSecretVariables(plan)) {
+    secrets[service] = {
+      ...secrets[service],
+      [secret]: fakeSecret("generic-password", `${service} ${secret}`),
+    };
+  }
   const stacks = preparePortainerStacks(deps, {
     plan,
     phase: "provision",

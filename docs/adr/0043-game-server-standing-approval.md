@@ -996,3 +996,19 @@ name, where it is usual for the game and secure enough. `LINUXGSM_RCON_GAMES` ma
 - The plan, the design summary, SecOps and the guide say plainly that the console is on the public port.
 
 No entry has been checked on a live server yet. This amendment loosens no other bound.
+
+## Amendment (2026-12-26, #634): moderation for more games
+
+Decided by the core's lead, within what the founder approved on 2026-12-17: the same handlers, each granted
+through its own control, for more games than Arma Reforger.
+
+- **New dialects** for Minecraft Java, Quake III and its relatives, Quake 2, QuakeWorld and CoD4x, and Rust's
+  roster. Each names its transport, its LinuxGSM scripts, its handlers and the form of its ids.
+- **Ids may be strings,** such as a UUID or a SteamID64, checked by the dialect's own anchored pattern.
+- **Unchanged:** the console line holds only fixed words, integers and checked ids, never a name or free
+  text; the roster is read right before a kick or a ban; one attempt; an unknown answer is `ambiguous`.
+- **Players' addresses,** which some of these games print beside each player, never leave the server.
+- **What this widens:** a leaked agent token can do in these games what it already could in Arma Reforger,
+  within the controls the plan grants. Where the plan grants `console-command`, it could already.
+
+None of the dialects has been tried on a live server.

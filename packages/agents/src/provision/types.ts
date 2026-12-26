@@ -685,4 +685,6 @@ export interface SavedPlan {
   planJson?: unknown;
   /** When this plan was applied; absent while it waits for its approval. */
   appliedAt?: string;
+  /** The state a managed cloud's plan was made from. */
+  state?: { lineage: string; serial: number };
 }

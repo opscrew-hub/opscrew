@@ -17,6 +17,7 @@ import {
   MANAGED_CLOUDS,
   type ManagedCloudProjectOptions,
   managedCloudProject,
+  provisionWithValues,
 } from "../testing/managed-cloud";
 import { releaseTaskText } from "./release-task";
 
@@ -316,6 +317,55 @@ const inContainer = (given: readonly string[]) => given.slice(given.indexOf("ops
 const OWN = 2;
 const RUNS = ["docker-entrypoint.sh", "npx", "prisma", "migrate", "deploy"];
 
+it.skipIf(python === undefined)(
+  "the release command on AWS signs in to the app's bucket as the app does",
+  async () => {
+    const variable = { name: "S3_BUCKET", files: ["src/files.ts"], clientExposed: false };
+    const facts: ManagedCloudProjectOptions["facts"] = {
+      build: { releaseCommand: COMMAND },
+      services: [{ kind: "s3", evidence: ["dependency:@aws-sdk/client-s3"] }],
+      objectStorage: {
+        client: "@aws-sdk/client-s3",
+        presignedUploads: false,
+        variables: ["S3_BUCKET"],
+      },
+      envVars: [{ ...variable, secretLikely: false }],
+    };
+    const task = async (steps: Step[]) => {
+      const step = steps.find(({ name }) => name === NAME);
+      const [given = []] = words(
+        await ranStep("aws", step as Step, {}),
+        "ecs",
+        "register-task-definition",
+      );
+      return JSON.parse(given[given.indexOf("--cli-input-json") + 1] ?? "");
+    };
+    const { plan } = await managedCloudProject("aws", { facts, deployed: false });
+    const outputs = {
+      app_endpoint: "https://shop.example",
+      files: { bucket: "opscrew-files-shop", since: "2026-12-25T00:00:00Z" },
+    };
+    const made = await managedCloudProject("aws", {
+      facts,
+      outputs,
+      deployed: false,
+      edit: () => plan,
+    });
+    await provisionWithValues("aws", made.deps, { plan, engine: made.engine });
+    const text = await readFile(join(made.deps.paths.root, plan.cicd.workflowPath), "utf8");
+    const its = await task(
+      (parse(text) as { jobs: { deploy: { steps: Step[] } } }).jobs.deploy.steps,
+    );
+    const [container] = its.containerDefinitions;
+    const { secrets = [], environment = [] } = container;
+    const names = [...secrets, ...environment].map(({ name }: { name: string }) => name);
+    expect(names).toEqual(expect.arrayContaining(["S3_BUCKET", "AWS_REGION"]));
+    expect(its.taskRoleArn).toBe("arn:aws:iam::1:role/opscrew-shop-api-prod-ecs-app");
+    // Without a bucket there is no such role.
+    expect(await task((await app("aws")).steps)).not.toHaveProperty("taskRoleArn");
+  },
+);
+
 describe.each(MANAGED_CLOUDS)("the release command on %s", (id) => {
   const skip = python === undefined;
   const run = async (world: World = {}, called = NAME) => {
@@ -475,7 +525,9 @@ describe.each(MANAGED_CLOUDS)("the release command on %s", (id) => {
   it.skipIf(skip)("stops one that goes on for more than its time", async () => {
     const { ran } = await run({ end: "hangs" });
     expect(ran.status).toBe(1);
-    expect(ran.out).toMatch(/took longer than 30 minutes, so it was stopped/);
+    expect(ran.out).toMatch(
+      /didn't finish within 30 minutes.*Check that it exits when its work is done\./,
+    );
     const stop = { aws: ["ecs", "stop-task"], gcp: ["POST executions/release-1:cancel"] };
     const asked =
       id === "azure"
@@ -489,7 +541,7 @@ describe.each(MANAGED_CLOUDS)("the release command on %s", (id) => {
     const { ran } = await run({ end: "hangs", stays: true });
     expect(ran.status).toBe(1);
     expect(ran.out).toMatch(
-      /took longer than 30 minutes, and (AWS|Azure|Google Cloud) didn't confirm that it was stopped\. It may still run\./,
+      /didn't finish within 30 minutes, and (AWS|Azure|Google Cloud) didn't confirm that it was stopped\. It may still run\./,
     );
     expect(ran.out).not.toContain("so it was stopped");
     expect(ran.seconds).toBeLessThan(60 * 60);
@@ -785,7 +837,12 @@ describe.each(SERVERS)("the release command on a server of $id", ({ id, compute 
 
   it.skipIf(skip).each([
     ["fails", { end: 3 }, "ended with status 3", 0],
-    ["takes too long", { end: "hangs" }, "took longer than 30 minutes, so it was stopped", 1],
+    [
+      "takes too long",
+      { end: "hangs" },
+      "didn't finish within 30 minutes, so it was stopped. Check that it exits when its work is done.",
+      1,
+    ],
   ] as const)("leaves the app as it was when it %s", async (_what, world, why, removed) => {
     const { programs } = await deploy();
     const ran = await ranThere(programs[0]?.program ?? "", world);

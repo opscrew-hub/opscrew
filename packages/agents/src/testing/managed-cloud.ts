@@ -286,6 +286,7 @@ export async function provisionWithValues(
     plan: DeployPlan;
     engine: IacEngine;
     planOnly?: boolean;
+    approveHashes?: readonly string[];
     services?: Pick<ProvisionServices, "askEnv" | "askEnvBatch">;
   },
 ) {
@@ -298,7 +299,7 @@ export async function provisionWithValues(
     ? runAwsProvision(deps, options)
     : id === "azure"
       ? runAzureProvision(deps, options)
-      : runGcpProvision(deps, options);
+      : runGcpProvision(deps, { ...options, sleep: async () => {} });
 }
 
 /** `opscrew provision` of `plan` on `id`, with the values it writes to the cloud's store. */
@@ -327,13 +328,14 @@ export async function provisionManagedCloud(
 export async function writeManagedState(
   deps: Pick<TestPhaseDeps, "paths">,
   plan: Pick<DeployPlan, "infra">,
-  holds: { outputs?: Record<string, unknown>; resources?: unknown[] } = {},
+  holds: { outputs?: Record<string, unknown>; resources?: unknown[]; serial?: number } = {},
 ): Promise<void> {
   const dir = join(deps.paths.root, plan.infra.dir);
   await mkdir(dir, { recursive: true });
-  const { outputs = {}, resources = [{}] } = holds;
+  const { outputs = {}, resources = [{}], serial = 1 } = holds;
   const values = Object.entries(outputs).map(([name, value]) => [name, { value, type: "string" }]);
-  const state = { version: 4, outputs: Object.fromEntries(values), resources };
+  const named = { version: 4, serial, lineage: "0b1c2d3e-0000-4000-8000-000000000000" };
+  const state = { ...named, outputs: Object.fromEntries(values), resources };
   await writeFile(join(dir, "terraform.tfstate"), `${JSON.stringify(state)}\n`);
 }
 
@@ -351,7 +353,7 @@ export interface ManagedCloudProjectOptions extends TestPhaseDepsOptions {
   /** What `opscrew analyze` found, over the test's app. */
   facts?: Partial<Architecture["facts"]>;
   /** False: designed, never provisioned. */
-  deployed?: false;
+  deployed?: boolean;
 }
 
 /** The project {@link managedCloudProject} makes. */

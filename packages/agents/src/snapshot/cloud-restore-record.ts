@@ -362,3 +362,28 @@ export async function requireNoUnfinishedRestore(
     `The restore of ${unfinished.snapshot} that was begun here has ended: nothing of it is in the database or at ${cloud} any more.`,
   );
 }
+
+/**
+ * Stops `what` while a restore of the app's files that was begun on this computer hasn't ended: it
+ * writes to the app's bucket. Only this computer's record knows of one.
+ * @throws OpsCrewError `PHASE_PRECONDITION`, with what goes on with it or gives it up.
+ */
+export async function requireNoUnfinishedFiles(
+  deps: Pick<PhaseDeps, "paths">,
+  plan: Pick<DeployPlan, "target">,
+  what: string,
+): Promise<void> {
+  const { files, unfinished } = await readRestoreRecord(deps);
+  if (files === undefined) return;
+  const { root, environment, app } = deps.paths;
+  const flags = await commandFlags(root, environment, app);
+  const more = files.withDatabase && unfinished !== undefined ? "--files" : "--only files";
+  const begun = files.began === undefined ? "" : ` at ${files.began}`;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `A restore of the app's files on ${managedCloudName(plan.target.provider)} to ${files.of} was begun here${begun} and hasn't ended, so OpsCrew doesn't ${what} now. Nothing was changed.`,
+    {
+      hint: `If it runs in another terminal, wait until it has ended. Otherwise \`opscrew restore ${files.of} ${more}${flags}\` does what is left.${unfinished === undefined ? ` To leave the files as they are now instead, delete ${recordFile(deps)}, this computer's record of the restore.` : ""} Then run this command again.`,
+    },
+  );
+}
