@@ -191,6 +191,32 @@ describe("design: PHP runtimes (083)", () => {
     );
   });
 
+  // #629: a site of the official image, whose Dockerfile says no port.
+  it("plans no port of OpsCrew's image for a WordPress site with its own Dockerfile, and says so", async () => {
+    const facts = makeFacts({
+      name: "blog",
+      languages: ["php"],
+      packageManager: "none",
+      frameworks: [{ name: "wordpress", path: "." }],
+      appKind: "fullstack",
+      port: undefined,
+      webRoot: ".",
+      docker: { dockerfile: "Dockerfile" },
+      services: [{ kind: "mysql", evidence: ["framework:wordpress"] }],
+    });
+    const files = { Dockerfile: "FROM wordpress:6.8-php8.3-apache\n", "wp-config.php": "<?php\n" };
+    const own = await runDesign(await setup(facts, files), { catalog: euCatalog() });
+    expect(own.plan.app.build?.builder).toBe("own-dockerfile");
+    expect(own.plan.app.port).toBe(3000);
+    expect(own.warnings.join("\n")).toContain("so it planned port 3000");
+
+    const exposed = await runDesign(await setup({ ...facts, port: 80 }, files), {
+      catalog: euCatalog(),
+    });
+    expect(exposed.plan.app.port).toBe(80);
+    expect(exposed.warnings.join("\n")).not.toContain("planned port");
+  });
+
   // T8313: the probe rule of the edge in front of a WordPress site leaves its sign-in open.
   it("says which probe paths stay blocked for a WordPress site behind Cloudflare, and nothing without an edge", async () => {
     const facts = makeFacts({

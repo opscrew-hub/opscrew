@@ -6,7 +6,9 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { PHP_RUNTIME_IMAGES } from "@opscrew/iac-templates";
 import { afterEach, describe, expect, it } from "vitest";
-import { createTestPhaseDeps, makeFacts } from "../testing";
+import { sharedDesired } from "../provision/shared-cloudflare";
+import { isWordPressSite } from "../shared/wordpress-site";
+import { createTestPhaseDeps, makeFacts, testPlan } from "../testing";
 import { frameworkName } from "./names";
 import { PINNED_PHP_MINORS, withWordPressFacts, wordPressDatabaseRisk } from "./php";
 import { runAnalyze } from "./run";
@@ -180,6 +182,66 @@ describe("analyze: WordPress sites", () => {
       "public/index.php": "<?php echo 'hi';\n",
     });
     expect(facts.frameworks).toEqual([]);
+  });
+
+  // #629: the port of the user's own Dockerfile is what that Dockerfile says, never OpsCrew's own.
+  const OWN_IMAGE = {
+    "wp-config.php": "<?php\ndefine('DB_NAME', getenv('WORDPRESS_DB_NAME'));\n",
+    Dockerfile: "FROM wordpress:6.8-php8.3-apache\nCOPY wp-config.php ./\n",
+  };
+
+  it("recognises a site of the official image, by its wp-config.php and its own Dockerfile", async () => {
+    const { facts } = await analyzed(OWN_IMAGE);
+    expect(facts.frameworks.map((f) => f.name)).toEqual(["wordpress"]);
+    expect(facts.docker.dockerfile).toBe("Dockerfile");
+    expect(facts.port).toBeUndefined();
+  });
+
+  it("takes the port the site's own Dockerfile exposes", async () => {
+    const { facts } = await analyzed({
+      ...OWN_IMAGE,
+      Dockerfile: `${OWN_IMAGE.Dockerfile}EXPOSE 80\n`,
+    });
+    expect(facts.port).toBe(80);
+  });
+
+  it("recognises the files OpsCrew's WordPress template writes, and leaves its sign-in open at the edge", async () => {
+    root = await mkdtemp(join(tmpdir(), "opscrew-analyze-php-"));
+    const files: Record<string, string> = {
+      ...OWN_IMAGE,
+      "opscrew-health.php": "<?php\nhttp_response_code(200);\n",
+      "opscrew-smtp.php": "<?php\n",
+      "uploads.ini": "upload_max_filesize = 64M\n",
+      "apache-workers.conf": "<IfModule mpm_prefork_module>\n</IfModule>\n",
+      "opscrew/declared.yaml": [
+        "app:",
+        "  port: 80",
+        "  healthPath: /opscrew-health.php",
+        "  build:",
+        "    builder: own-dockerfile",
+        "    probe: none",
+        "storage:",
+        "  files:",
+        "    dir: wp-content",
+        "services:",
+        "  - kind: mariadb",
+        "    memoryMb: 384",
+        "",
+      ].join("\n"),
+    };
+    for (const [path, content] of Object.entries(files)) {
+      await mkdir(dirname(join(root, path)), { recursive: true });
+      await writeFile(join(root, path), content);
+    }
+    const deps = await createTestPhaseDeps({ root });
+    await runAnalyze(deps, { ai: false });
+    // What provision asks the saved analysis, and the rule it then puts the site's names in.
+    const wordpress = await isWordPressSite(deps.paths);
+    expect(wordpress).toBe(true);
+    const plan = testPlan({ domain: "blog.example.com" });
+    const { hostnames } = sharedDesired(plan, "example.com", wordpress);
+    expect(hostnames["opscrew-block-probes-wordpress"]).toContain("blog.example.com");
+    expect(hostnames["opscrew-block-probes"] ?? []).toEqual([]);
   });
 
   it("picks PHP minors only from those OpsCrew has pinned images for", () => {
