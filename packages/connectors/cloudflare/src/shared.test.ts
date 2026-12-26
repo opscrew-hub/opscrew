@@ -140,7 +140,7 @@ describe("the probe rule of apps that check only the start of the path (#629)", 
   const deployed = async () => {
     const zone = new FakeZone();
     const root = await deploy(zone, { hostnames: { [ROOT]: CLOUD } });
-    const expression = zone.opscrewRule(WAF, ROOT)?.expression ?? "";
+    const expression = String(zone.opscrewRule(WAF, ROOT)?.expression);
     return { zone, root, expression };
   };
 
