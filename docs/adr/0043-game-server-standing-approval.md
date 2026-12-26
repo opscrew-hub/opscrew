@@ -1045,3 +1045,29 @@ through its own control, for more games than Arma Reforger.
   within the controls the plan grants. Where the plan grants `console-command`, it could already.
 
 None of the dialects has been tried on a live server.
+
+## Amendment (2026-12-26, #666): answers from a LinuxGSM image over RCON
+
+**Context.** With `console: linuxgsm` a command is typed into the game's tmux session, so the reply can't
+carry what the game answered. The 2026-12-11 amendment took `rcon` exactly when `console` is `rcon`.
+
+**Decision (the core's lead, 2026-12-26).** `rcon` also takes `commands: true`, only with
+`console: linuxgsm` in Docker. The agent then sends `console-command` over RCON (`source` or `bercon`), and
+the reply carries the answer.
+
+- **Only by an approved plan.** The field is in the bounds manifest. An agent whose bounds lack it keeps
+  using tmux; one that finds it with another console refuses to start. Plans without it keep their hashes.
+- **The limits on a command are unchanged,** and so are the masking and the audit entry, which holds the
+  answer's length and never its text.
+- **No fallback.** When RCON fails, the command fails. It is never typed into tmux afterwards, and a
+  connection that breaks after sending answers that the command may have run.
+- **RCON's rules are the 2026-12-11 amendment's:** the private network, the generated password, and SecOps's
+  refusal of a public RCON port. The schema and SecOps refuse the field with any other console and on bare
+  metal, and a move there leaves it out.
+
+**What this widens.** Only what `console: rcon` already does, now for these images: a tampered agent reaches
+any port of the game's container on the private network, and the game's answers leave the server in replies
+to the dashboard. They can name players and their addresses; the secrets the agent knows are masked. The
+approval says so. No bound of another plan changes.
+
+It has not been tried on a live server.

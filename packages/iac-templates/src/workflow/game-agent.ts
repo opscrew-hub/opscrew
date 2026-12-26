@@ -26,8 +26,16 @@ import {
   NATIVE_GAME_URL_PATTERN,
 } from "../runtime/native-game-agent-script";
 import { shellQuote } from "../runtime/services";
+import { agentSecretOf, agentVariablesOf, connectionLines, connectionParts } from "./agent-hosts";
 import { PIPELINE_FACTS } from "./git-host-facts";
-import { deploySecretName, MOVE_HELD_TEST, printfFormat, provisionCommand, secret } from "./shared";
+import {
+  deploySecretName,
+  MOVE_HELD_TEST,
+  opscrew,
+  printfFormat,
+  provisionCommand,
+  secret,
+} from "./shared";
 
 /** Per-environment bearer token secret for the game-server action agent (ADR 0043 D2). */
 export const GAME_AGENT_TOKEN_SECRET = "OPSCREW_GAME_AGENT_TOKEN";
@@ -198,7 +206,7 @@ export function nativeGameAgentLines(
     // A variable a run brought in under these names would stay exported.
     "unset _agent _agent_url _agent_token _agent_rcon",
     ...(single
-      ? connectionParts(url)
+      ? connectionParts(url, "_agent")
       : [`_agent_url="${value(url)}"`, `_agent_token="${value(token)}"`]),
     ...(rcon === undefined ? [] : [`_agent_rcon="${value(rcon.name)}"`]),
     `unset ${names.join(" ")}`,
@@ -292,6 +300,14 @@ export function gameAgentUploadEnv(plan: DeployPlan): string[] {
   ];
 }
 
+/** The base name of the secret with the game agent's token on `plan`'s Git host. */
+export function gameAgentSecret(plan: Pick<DeployPlan, "cicd">): string {
+  return agentSecretOf(plan, {
+    token: GAME_AGENT_TOKEN_SECRET,
+    connection: GAME_AGENT_CONNECTION_VARIABLE,
+  });
+}
+
 /**
  * The variables a pipeline outside GitHub reads for a game's agent, under the names GitHub has
  * them: the address's is the same for every environment, the token's has the environment's prefix.
@@ -301,21 +317,14 @@ export function gameAgentUploadEnv(plan: DeployPlan): string[] {
 export function gameAgentVariables(plan: DeployPlan): string[] {
   if (gameServerAgentOf(plan) === undefined) return [];
   return [
-    ...(PIPELINE_FACTS[plan.cicd.provider].pinsServerAddress
-      ? [deploySecretName(plan, GAME_AGENT_CONNECTION_VARIABLE)]
-      : [GAME_AGENT_URL_VARIABLE, deploySecretName(plan, GAME_AGENT_TOKEN_SECRET)]),
+    ...agentVariablesOf(plan, {
+      url: GAME_AGENT_URL_VARIABLE,
+      token: GAME_AGENT_TOKEN_SECRET,
+      connection: GAME_AGENT_CONNECTION_VARIABLE,
+    }),
     ...(nativeRconVariable(plan) === undefined
       ? []
       : [deploySecretName(plan, GAME_RCON_PASSWORD_SECRET)]),
-  ];
-}
-
-/** Splits the one variable `name` into `$_agent_url` and `$_agent_token`, both empty without it. */
-function connectionParts(name: string): string[] {
-  return [
-    `_agent="$(printf '%s' "\${${name}:-}" | tr '\\t\\r\\n' '   ' | tr -s ' ')"`,
-    '_agent="${_agent# }"; _agent="${_agent% }"',
-    '_agent_url="${_agent%% *}"; _agent_token="${_agent#* }"',
   ];
 }
 
@@ -325,17 +334,11 @@ function connectionParts(name: string): string[] {
  * message never shows it.
  */
 export function gameAgentConnectionLines(name: string): string[] {
-  const matches = (variable: string, pattern: string) =>
-    `printf '%s\\n' "$${variable}" | LC_ALL=C grep -Eq ${shellQuote(pattern)}`;
-  return [
-    [
-      ...connectionParts(name),
-      `if [ -n "$_agent" ] && ! { ${matches("_agent_url", NATIVE_GAME_URL_PATTERN)} && ${matches("_agent_token", GAME_AGENT_TOKEN_PATTERN)}; }; then`,
-      `  echo ${shellQuote(`The variable ${name} doesn't hold the game agent's address and token, so nothing changed. Set it to the address (wss://...), a space and the token, all on one line, both copied from the dashboard, then run the pipeline again.`)} >&2`,
-      "  exit 1",
-      "fi",
-    ].join("\n"),
-  ];
+  return connectionLines(name, {
+    into: "_agent",
+    tokenPattern: GAME_AGENT_TOKEN_PATTERN,
+    whose: "the game agent's",
+  });
 }
 
 /**

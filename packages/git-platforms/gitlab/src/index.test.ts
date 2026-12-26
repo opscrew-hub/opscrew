@@ -525,6 +525,35 @@ describe("GitLabClient REST API v4", () => {
     });
   });
 
+  it("reads a visible variable, and tells a missing one from a project it can't see", async () => {
+    const path = "GET /projects/acme%2Fsub%2Fshop/variables/OPSCREW_AGENT_URL";
+    const ask = (reply: { status?: number; body: unknown }) => {
+      const { fetch } = fakeFetch({ [path]: reply }, { base: "https://gitlab.com/api/v4" });
+      return new GitLabClient({ token, fetch });
+    };
+    const scope = { environment: "opscrew-production" };
+    const read = (reply: { status?: number; body: unknown }) =>
+      ask(reply).readVariable(remote, "OPSCREW_AGENT_URL", scope);
+    const exists = (reply: { status?: number; body: unknown }) =>
+      ask(reply).secretExists(remote, "OPSCREW_AGENT_URL", { ...scope, sure: true });
+
+    const there = { body: { key: "OPSCREW_AGENT_URL", value: "wss://a.example.com" } };
+    expect(await read(there)).toBe("wss://a.example.com");
+    expect(await exists(there)).toBe(true);
+    const missing = { status: 404, body: { message: "404 Variable Not Found" } };
+    expect(await read(missing)).toBeUndefined();
+    expect(await exists(missing)).toBe(false);
+    const unseen = { status: 404, body: { message: "404 Project Not Found" } };
+    await expect(read(unseen)).rejects.toMatchObject({ code: "PROVIDER_ERROR" });
+    await expect(exists(unseen)).rejects.toThrow(/found no project acme\/sub\/shop/);
+    await expect(
+      read({ body: { key: "OPSCREW_AGENT_URL", value: null, hidden: true } }),
+    ).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("GitLab hides the value"),
+    });
+  });
+
   it("doesn't count a project without a visibility as private", async () => {
     const { fetch } = fakeFetch(
       {

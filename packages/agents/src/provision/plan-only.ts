@@ -191,6 +191,8 @@ export async function planAfterInfrastructure(
     if (scales) {
       const { autoscale } = await readApprovedControllerHashes(deps.paths);
       afterServer("the autoscaling controller's host plans", "follow", autoscale !== undefined);
+    } else if (input.hadAutoscale && !fresh) {
+      afterServer("the host plan that removes the autoscaling controller", "follows", false);
     }
   } else {
     add(

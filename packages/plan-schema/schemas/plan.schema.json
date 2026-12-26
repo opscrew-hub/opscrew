@@ -5426,6 +5426,10 @@
                     "cod4x",
                     "rust"
                   ]
+                },
+                "commands": {
+                  "type": "boolean",
+                  "const": true
                 }
               },
               "required": ["port", "passwordVar"],
@@ -6149,6 +6153,10 @@
                             "cod4x",
                             "rust"
                           ]
+                        },
+                        "commands": {
+                          "type": "boolean",
+                          "const": true
                         }
                       },
                       "required": ["port", "passwordVar"],

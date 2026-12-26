@@ -1,18 +1,25 @@
 import { rm, rmdir } from "node:fs/promises";
 import { join } from "node:path";
 import type { GitHubClient } from "@opscrew/connector-github";
+import type {
+  GitPlatformClient,
+  GitPlatformDefinition,
+  GitPlatformRemote,
+} from "@opscrew/contracts";
 import { isUserFacingError, OpsCrewError, readTextIfExists } from "@opscrew/core";
 import {
   AGENT_MEMORY_MB,
   AGENT_PROXY_MEMORY_MB,
   AGENT_PROXY_SERVICE,
   AGENT_SERVICE,
-  AGENT_TOKEN_SECRET,
   AGENT_URL_VARIABLE,
+  agentSecret,
   agentUnavailable,
+  agentVariables,
   deploySecretName,
-  GAME_AGENT_TOKEN_SECRET,
+  gameAgentSecret,
   githubEnvironment,
+  PIPELINES,
   type RenderContext,
   runtimeDir,
 } from "@opscrew/iac-templates";
@@ -23,7 +30,7 @@ import { commandFlags } from "../environments/choice";
 import { hasDeployment } from "../shared";
 import { trackedFiles } from "../shared/github";
 import { readWorkflowScripts } from "../shared/workflow-scripts";
-import { composeHasAgent } from "./shared-secrets";
+import { composeHasAgent, platformScope } from "./shared-secrets";
 
 /** The memory OpsCrew's agent and its proxy take on the app's server, in MB (FR-4020). */
 export const AGENT_TOTAL_MEMORY_MB = AGENT_MEMORY_MB + AGENT_PROXY_MEMORY_MB;
@@ -38,6 +45,26 @@ export interface AgentGitHub {
   repo: string;
 }
 
+/** The same reads from another Git host, through its typed client (#667). */
+export interface AgentPlatform {
+  platform: Pick<GitPlatformDefinition, "displayName">;
+  remote: GitPlatformRemote;
+  client: Pick<GitPlatformClient, "secretExists" | "readVariable">;
+}
+
+/** Where the plan's Git host answers for the agent. */
+export type AgentSource = AgentGitHub | AgentPlatform;
+
+/** The Git host's reads that say where a token is, by its name. */
+type TokenSource =
+  | (Pick<AgentGitHub, "owner" | "repo"> & {
+      api: Pick<AgentGitHub["api"], "actionsSecretExists" | "environmentSecretExists">;
+    })
+  | AgentPlatform;
+
+const hostName = (source: TokenSource): string =>
+  "client" in source ? source.platform.displayName : "GitHub";
+
 /** Whether OpsCrew's agent runs for a plan's environment, and why not. */
 export interface ServerAgentState {
   /** What rendering gets (`RenderContext.serverAgent`); `undefined` is off. */
@@ -46,29 +73,37 @@ export interface ServerAgentState {
   reason?: string;
   /** Why it goes, as a clause for the pull request, when it has a token and a URL to go on with. */
   gone?: string;
-  /** Whether the environment has the agent's token; absent without GitHub access. */
+  /** Whether the environment has the agent's token; absent without access to the Git host. */
   token?: boolean;
+  /** The Git host has the token where this environment's deploy doesn't look, as `reason` says. */
+  misplaced?: true;
   /** Whether the committed Compose file runs the agent (what the server has after a deploy). */
   committed: boolean;
-  /** Why GitHub could not tell, and that the committed files decided instead. */
+  /** Why the Git host could not tell, and that the committed files decided instead. */
   warning?: string;
 }
 
 /**
- * Where the agent's token of `plan`'s environment is, by name only (its value is never read):
- * in the deploy job's GitHub environment (`githubEnvironment`) when it has one, and in the
- * repository, GitHub's fallback for a missing environment secret.
+ * Where the agent's token of `plan`'s environment is, by name only (its value is never read). On
+ * GitHub: in the deploy job's GitHub environment (`githubEnvironment`) when it has one, and in the
+ * repository, GitHub's fallback for a missing environment secret. On another host: with the
+ * environment's deploy secrets (`platformScope`), the repository's on Forgejo and Gitea.
+ * @throws OpsCrewError when the host doesn't say.
  */
 export async function agentTokenPlaces(
-  github: Pick<AgentGitHub, "owner" | "repo"> & {
-    api: Pick<AgentGitHub["api"], "actionsSecretExists" | "environmentSecretExists">;
-  },
+  source: TokenSource,
   plan: DeployPlan,
-  /** Another token the deploy job reads the same way: the game agent's. */
-  secret: string = AGENT_TOKEN_SECRET,
+  /** Another token the deploy job reads the same way: the game agent's (`gameAgentSecret`). */
+  secret: string = agentSecret(plan),
 ): Promise<{ name: string; environment?: string }[]> {
-  const { api, owner, repo } = github;
   const name = deploySecretName(plan, secret);
+  if ("client" in source) {
+    const environment = platformScope(plan);
+    const scoped = environment === undefined ? {} : { environment };
+    const there = await source.client.secretExists(source.remote, name, { ...scoped, sure: true });
+    return there ? [{ name, ...scoped }] : [];
+  }
+  const { api, owner, repo } = source;
   const environment = githubEnvironment(plan);
   const places: { name: string; environment?: string }[] = [];
   if (
@@ -82,11 +117,53 @@ export async function agentTokenPlaces(
 }
 
 /**
+ * The dashboard's address ({@link AGENT_URL_VARIABLE}), or `undefined` when the host has none for
+ * `plan`'s deploy.
+ */
+async function agentUrl(source: AgentSource, plan: DeployPlan): Promise<string | undefined> {
+  if (!("client" in source)) {
+    return source.api.getRepoVariable(source.owner, source.repo, AGENT_URL_VARIABLE);
+  }
+  const { client, remote } = source;
+  if (client.readVariable === undefined) {
+    throw new OpsCrewError(
+      "PROVIDER_ERROR",
+      `OpsCrew can't read variables from ${hostName(source)}, so it can't check ${AGENT_URL_VARIABLE}.`,
+    );
+  }
+  const environment = platformScope(plan);
+  return client.readVariable(
+    remote,
+    AGENT_URL_VARIABLE,
+    environment === undefined ? {} : { environment },
+  );
+}
+
+/**
+ * What GitLab, say, calls a variable for every environment, when `has` finds one there: OpsCrew
+ * looks in the deploy's own environment only, so its owner sees a variable OpsCrew says is missing.
+ * Undefined where the host has no such place, nothing is there or it doesn't say.
+ */
+async function forEveryEnvironment(
+  plan: DeployPlan,
+  has: () => Promise<boolean>,
+): Promise<string | undefined> {
+  const { everyEnvironment } = PIPELINES[plan.cicd.provider];
+  if (everyEnvironment === undefined) return undefined;
+  try {
+    return (await has()) ? everyEnvironment : undefined;
+  } catch (error) {
+    if (!isUserFacingError(error)) throw error;
+    return undefined;
+  }
+}
+
+/**
  * Why `url` (the repository variable {@link AGENT_URL_VARIABLE}) can't be the dashboard's address
  * (FR-4021): only a `wss://` URL with a host and no user name or password is; undefined then. The
  * reason never repeats the value, which may hold credentials.
  */
-function badUrl(url: string): string | undefined {
+function badUrl(url: string, source: AgentSource): string | undefined {
   try {
     const { protocol, hostname, username, password } = new URL(url);
     if (protocol === "wss:" && hostname !== "" && username === "" && password === "") {
@@ -95,21 +172,21 @@ function badUrl(url: string): string | undefined {
   } catch {
     // Not a URL at all: refused below.
   }
-  return `The repository variable ${AGENT_URL_VARIABLE} is not a wss:// address with a host and no user name or password, so OpsCrew installs no agent for the dashboard and changes nothing else for it. Set ${AGENT_URL_VARIABLE} to the dashboard's address, such as wss://app.opscrew.dev/agent, then run \`opscrew provision\` again.`;
+  return `The ${"client" in source ? "" : "repository "}variable ${AGENT_URL_VARIABLE} is not a wss:// address with a host and no user name or password, so OpsCrew installs no agent for the dashboard and changes nothing else for it. Set ${AGENT_URL_VARIABLE} to the dashboard's address, such as wss://app.opscrew.dev/agent, then run \`opscrew provision\` again.`;
 }
 
 /**
  * The other app or environment whose game agent reads the repository secret in `places`, the only
- * token GitHub has for the dashboard's agent of `plan`'s environment: the app `game`'s
+ * token the Git host has for the dashboard's agent of `plan`'s environment: the app `game`'s
  * `OPSCREW_GAME_AGENT_TOKEN` is also the name of the game agent's of the first app's prod (#642).
  */
 async function gameAgentsToken(
   deps: Pick<PhaseDeps, "paths">,
   plan: DeployPlan,
-  github: Parameters<typeof agentTokenPlaces>[0],
+  source: TokenSource,
   places: readonly { name: string; environment?: string }[],
 ): Promise<(AppEnvironmentPlan & { plan: DeployPlan }) | undefined> {
-  // A job reads its GitHub environment's secret before the repository's.
+  // A job reads its environment's secret before the repository's.
   const [read] = places;
   if (read === undefined || read.environment !== undefined) return undefined;
   for (const other of await othersOf(deps.paths, selfOf(deps), { deployed: true, lenient: true })) {
@@ -118,12 +195,12 @@ async function gameAgentsToken(
       played === undefined ||
       !hasDeployment(played) ||
       gameServerAgentOf(played) === undefined ||
-      deploySecretName(played, GAME_AGENT_TOKEN_SECRET) !==
-        deploySecretName(plan, AGENT_TOKEN_SECRET)
+      deploySecretName(played, gameAgentSecret(played)) !==
+        deploySecretName(plan, agentSecret(plan))
     ) {
       continue;
     }
-    const [its] = await agentTokenPlaces(github, played, GAME_AGENT_TOKEN_SECRET);
+    const [its] = await agentTokenPlaces(source, played, gameAgentSecret(played));
     if (its !== undefined && its.environment === undefined) return { ...other, plan: played };
   }
   return undefined;
@@ -131,14 +208,16 @@ async function gameAgentsToken(
 
 /**
  * How two apps get the token `name` each in a place of its own: in the GitHub environment of either
- * deploy job, whose secret a job reads before the repository's; none where GitHub has none for them.
+ * deploy job, whose secret a job reads before the repository's; none where GitHub has none for them,
+ * nor on another host, which keeps them per environment already or has no environments.
  */
 function ownTokenPlaces(
+  source: TokenSource,
   name: string,
   entries: readonly (AppEnvironmentPlan & { plan: DeployPlan })[],
 ) {
   return entries.flatMap((entry) => {
-    const environment = githubEnvironment(entry.plan);
+    const environment = "client" in source ? undefined : githubEnvironment(entry.plan);
     return environment === undefined
       ? []
       : [`that of ${environmentText(entry)} as ${name} in the GitHub environment ${environment}`];
@@ -147,42 +226,42 @@ function ownTokenPlaces(
 
 /**
  * Stops while the game agent of `plan`'s environment and the dashboard's agent another environment
- * runs, by its committed files, would get the same secret of GitHub's as their token (#642). The
+ * runs, by its committed files, would get the same secret of the Git host as their token (#642). The
  * dashboard or the owner stores both, so OpsCrew looks by name where each deploy job finds its
  * own: only the same place is a clash. The other way round, {@link serverAgentOf} leaves the
- * dashboard's agent out. A place GitHub doesn't let this token read stops nothing.
+ * dashboard's agent out. A place the host doesn't let this token read stops nothing.
  * @throws OpsCrewError `PHASE_PRECONDITION` naming the secret and both; nothing was changed.
  */
 export async function requireOwnGameAgentToken(
   deps: Pick<PhaseDeps, "paths">,
   plan: DeployPlan,
-  github: Parameters<typeof agentTokenPlaces>[0],
+  source: TokenSource,
 ): Promise<void> {
   if (gameServerAgentOf(plan) === undefined) return;
   const { root } = deps.paths;
   const self = { ...selfOf(deps), plan };
-  const name = deploySecretName(plan, GAME_AGENT_TOKEN_SECRET);
+  const name = deploySecretName(plan, gameAgentSecret(plan));
   for (const other of await othersOf(deps.paths, self, { deployed: true, lenient: true })) {
     const live = other.plan;
     if (
       live === undefined ||
       !hasDeployment(live) ||
-      deploySecretName(live, AGENT_TOKEN_SECRET) !== name ||
+      deploySecretName(live, agentSecret(live)) !== name ||
       !(await composeHasAgent(root, live))
     ) {
       continue;
     }
     let same: boolean;
     try {
-      const [one] = await agentTokenPlaces(github, live);
-      const [two] = await agentTokenPlaces(github, plan, GAME_AGENT_TOKEN_SECRET);
+      const [one] = await agentTokenPlaces(source, live);
+      const [two] = await agentTokenPlaces(source, plan, gameAgentSecret(plan));
       same = one !== undefined && two !== undefined && one.environment === two.environment;
     } catch (error) {
       if (!isUserFacingError(error)) throw error;
       same = false;
     }
     if (!same) continue;
-    const apart = ownTokenPlaces(name, [self, { ...other, plan: live }]);
+    const apart = ownTokenPlaces(source, name, [self, { ...other, plan: live }]);
     const again = async (entry: AppEnvironmentPlan) =>
       `\`opscrew provision${await commandFlags(root, entry.environment, entry.app)}\``;
     const flags = await commandFlags(root, other.environment, other.app);
@@ -216,48 +295,49 @@ async function workflowHasAgent(root: string, plan: DeployPlan): Promise<boolean
  * Whether OpsCrew's agent for the dashboard runs for `plan`'s environment (ADR 0036, research R9),
  * the one answer for every caller that renders the deploy files:
  * - **`on`:** the environment has the agent's token ({@link agentTokenPlaces}) and the repository
- *   a valid {@link AGENT_URL_VARIABLE};
+ *   a valid {@link AGENT_URL_VARIABLE}; on Bitbucket one secured variable holds both, whose form
+ *   the pipeline checks, since nothing can read it back;
  * - **off** (`undefined`), with the reason: no token, one that is another app's game agent's
  *   ({@link gameAgentsToken}), no URL, a bad URL, or a target where the agent can't run (FR-4002:
  *   Portainer, this computer, a hosting account, a site, previews);
  * - **`removed`** instead of off on a server when the committed workflow has the agent's lines,
  *   so the next deploy removes the agent and its `agent.env`.
  *
- * Without `github` (no GitHub access) it keeps what the committed `compose.yaml` has: `on` with
- * the agent there, else `removed` or off as the workflow says. So does a GitHub read refused (a
+ * Without `source` (no access to the Git host) it keeps what the committed `compose.yaml` has: `on` with
+ * the agent there, else `removed` or off as the workflow says. So does a read the host refused (a
  * token without Environments: Read, which an app with one environment needs nowhere else), with a
  * warning that says so. It reads the token's name only.
  */
 export async function serverAgentOf(
   deps: Pick<PhaseDeps, "paths">,
   plan: DeployPlan,
-  github?: AgentGitHub,
+  source?: AgentSource,
 ): Promise<ServerAgentState> {
   const { root } = deps.paths;
-  const name = deploySecretName(plan, AGENT_TOKEN_SECRET);
+  const name = deploySecretName(plan, agentSecret(plan));
   const where = agentUnavailable(plan);
   if (where !== undefined) {
     const token =
-      github === undefined
+      source === undefined
         ? false
-        : await agentTokenPlaces(github, plan).then(
+        : await agentTokenPlaces(source, plan).then(
             (places) => places.length > 0,
             () => false,
           );
     return {
       serverAgent: undefined,
       committed: false,
-      ...(github !== undefined ? { token } : {}),
+      ...(source !== undefined ? { token } : {}),
       ...(token
         ? {
-            reason: `This environment has the dashboard's token for OpsCrew's agent (${name}), but the agent runs only on the app's server, a server OpsCrew created or one you own, so OpsCrew installs none ${where}. The dashboard keeps reading the app's logs through GitHub Actions.`,
+            reason: `This environment has the dashboard's token for OpsCrew's agent (${name}), but the agent runs only on the app's server, a server OpsCrew created or one you own, so OpsCrew installs none ${where}.${source !== undefined && "client" in source ? "" : " The dashboard keeps reading the app's logs through GitHub Actions."}`,
           }
         : {}),
     };
   }
   const committed = await composeHasAgent(root, plan);
   const off = async (
-    more: Pick<ServerAgentState, "reason" | "token" | "warning" | "gone"> = {},
+    more: Pick<ServerAgentState, "reason" | "token" | "misplaced" | "warning" | "gone"> = {},
   ): Promise<ServerAgentState> => ({
     serverAgent: committed || (await workflowHasAgent(root, plan)) ? "removed" : undefined,
     committed,
@@ -265,32 +345,45 @@ export async function serverAgentOf(
   });
   const offline = (more: Pick<ServerAgentState, "warning"> = {}) =>
     committed ? Promise.resolve({ serverAgent: "on" as const, committed, ...more }) : off(more);
-  if (github === undefined) return offline();
+  if (source === undefined) return offline();
+  const oneVariable = PIPELINES[plan.cicd.provider].pinsServerAddress;
   let token: boolean;
   let url: string | undefined;
   let game: Awaited<ReturnType<typeof gameAgentsToken>>;
   try {
-    const places = await agentTokenPlaces(github, plan);
+    const places = await agentTokenPlaces(source, plan);
     token = places.length > 0;
-    game = await gameAgentsToken(deps, plan, github, places);
-    url = token
-      ? await github.api.getRepoVariable(github.owner, github.repo, AGENT_URL_VARIABLE)
-      : undefined;
+    game = await gameAgentsToken(deps, plan, source, places);
+    url = token && !oneVariable ? await agentUrl(source, plan) : undefined;
   } catch (error) {
     if (!isUserFacingError(error)) throw error;
     return offline({
-      warning: `OpsCrew could not read from GitHub whether this environment has the dashboard's token for OpsCrew's agent (${name}), so the agent stays as the committed files have it: ${error.message}`,
+      warning: `OpsCrew could not read from ${hostName(source)} whether this environment has the dashboard's token for OpsCrew's agent (${name}), so the agent stays as the committed files have it: ${error.message}`,
     });
   }
+  const environment = platformScope(plan);
   if (!token) {
+    const every =
+      "client" in source
+        ? await forEveryEnvironment(plan, () =>
+            source.client.secretExists(source.remote, name, { sure: true }),
+          )
+        : undefined;
+    if (every !== undefined) {
+      return off({
+        token,
+        misplaced: true,
+        reason: `${hostName(source)} has the variable ${name} for the environment ${every}, but OpsCrew looks for the token of the dashboard's agent only in this app's own environment, ${environment}, so it installs no agent. If the token is this app's, set the variable's environment to ${environment}, and that of ${AGENT_URL_VARIABLE} too, then run \`opscrew provision\` again.`,
+      });
+    }
     return off({
       token,
       reason: `This environment has no token for OpsCrew's agent (${name}), so OpsCrew installs no agent for the dashboard.`,
     });
   }
   if (game !== undefined) {
-    const [own] = ownTokenPlaces(name, [{ ...selfOf(deps), plan }]);
-    const [its] = ownTokenPlaces(name, [game]);
+    const [own] = ownTokenPlaces(source, name, [{ ...selfOf(deps), plan }]);
+    const [its] = ownTokenPlaces(source, name, [game]);
     return off({
       token,
       gone: `the only token for it is the repository secret \`${name}\`, which the game agent of ${environmentText(game)} also reads`,
@@ -299,33 +392,50 @@ export async function serverAgentOf(
           ? `store its own token apart, ${own}`
           : its !== undefined
             ? `store the game agent's token apart, ${its}, and this app's as the repository secret`
-            : "it needs another key or environment name: GitHub has no environments here that would keep the two apart"
+            : `it needs another key or environment name: ${hostName(source)} has no environments here that would keep the two apart`
       }, then run \`opscrew provision\` again.`,
     });
   }
+  if (oneVariable) return { serverAgent: "on", token, committed };
   if (url === undefined) {
+    if ("client" in source) {
+      const { client, remote } = source;
+      const every = await forEveryEnvironment(
+        plan,
+        async () => (await client.readVariable?.(remote, AGENT_URL_VARIABLE)) !== undefined,
+      );
+      const inOwn = environment === undefined ? "" : `, for the environment ${environment}`;
+      return off({
+        token,
+        reason: `This environment has the dashboard's token for OpsCrew's agent (${name}), but not the dashboard's address, so OpsCrew installs no agent. Its deploy reads both from ${PIPELINES[plan.cicd.provider].valuesPlace(agentVariables(plan))}${inOwn}. ${
+          every === undefined
+            ? `Set ${AGENT_URL_VARIABLE} there to the dashboard's wss:// address`
+            : `${AGENT_URL_VARIABLE} is there for the environment ${every} only: set its environment to ${environment}`
+        }, then run \`opscrew provision\` again.`,
+      });
+    }
     return off({
       token,
       reason: `This environment has the dashboard's token for OpsCrew's agent (${name}), but the repository has no variable ${AGENT_URL_VARIABLE}, so OpsCrew installs no agent. Set ${AGENT_URL_VARIABLE} to the dashboard's wss:// address, then run \`opscrew provision\` again.`,
     });
   }
-  const bad = badUrl(url);
+  const bad = badUrl(url, source);
   if (bad !== undefined) return off({ token, reason: bad });
   return { serverAgent: "on", token, committed };
 }
 
 /**
  * {@link serverAgentOf}'s `serverAgent` for a render that only compares or previews
- * (`opscrew_render`, drift): on the app's server only, GitHub asked through what `github`
+ * (`opscrew_render`, drift): on the app's server only, the Git host asked through what `source`
  * resolves (undefined: no access).
  */
 export async function previewServerAgent(
   deps: Pick<PhaseDeps, "paths">,
   plan: DeployPlan,
-  github: () => Promise<AgentGitHub | undefined>,
+  source: () => Promise<AgentSource | undefined>,
 ): Promise<RenderContext["serverAgent"]> {
   if (agentUnavailable(plan) !== undefined) return undefined;
-  return (await serverAgentOf(deps, plan, await github())).serverAgent;
+  return (await serverAgentOf(deps, plan, await source())).serverAgent;
 }
 
 /**
@@ -349,29 +459,39 @@ export async function removeAgentFiles(
 }
 
 /**
- * Says why the agent stays off when the environment has its token (a Portainer target, a bad URL),
- * and when GitHub could not be read.
+ * Says why the agent stays off when the environment has its token (a Portainer target, a bad URL) or
+ * the token is where the deploy doesn't look, and when the Git host could not be read.
  */
 export function reportServerAgent(
   deps: Pick<PhaseDeps, "reporter">,
   agent: ServerAgentState,
 ): void {
   if (agent.warning !== undefined) deps.reporter.warn(agent.warning);
-  if (agent.token === true && agent.reason !== undefined) deps.reporter.warn(agent.reason);
+  if ((agent.token === true || agent.misplaced === true) && agent.reason !== undefined) {
+    deps.reporter.warn(agent.reason);
+  }
 }
 
 /**
  * The deploy-setup pull request's paragraph when this run adds the agent (on, and the committed
  * Compose file has none) or removes it (`removed`, and the committed Compose file has it): what it
- * does, what it can't, its 96 MB and the guide. Undefined otherwise.
+ * does, what it can't, its 96 MB and the guide. Undefined otherwise. `stored`, on another host than
+ * GitHub, names the variables its deploy reads the address and the token from (`agentVariables`).
  */
-export function agentPullRequestParagraph(agent: ServerAgentState): string | undefined {
+export function agentPullRequestParagraph(
+  agent: ServerAgentState,
+  stored?: readonly string[],
+): string | undefined {
+  const both =
+    stored === undefined
+      ? undefined
+      : `the dashboard's address and token (${stored.map((name) => `\`${name}\``).join(" and ")})`;
   const what = `OpsCrew's agent opens one outbound connection to the dashboard and sends it the app's logs, its containers' state and each deploy's progress, with the app's secrets masked. It can't change anything on the server: it has no shell and runs no command, its Docker proxy lets it only read this app's containers, and nothing on the server listens for the dashboard. It takes up to ${AGENT_TOTAL_MEMORY_MB} MB of the server's memory (${AGENT_MEMORY_MB} MB for the agent, ${AGENT_PROXY_MEMORY_MB} MB for its proxy). More: ${AGENT_GUIDE}`;
   if (agent.serverAgent === "on" && !agent.committed) {
-    return `**OpsCrew's agent for the dashboard:** this environment has the dashboard's token and the repository its \`${AGENT_URL_VARIABLE}\`, so this pull request adds the agent (\`${AGENT_SERVICE}\`) and its read-only Docker proxy (\`${AGENT_PROXY_SERVICE}\`) to the app's Compose project. ${what}`;
+    return `**OpsCrew's agent for the dashboard:** this environment has ${both ?? `the dashboard's token and the repository its \`${AGENT_URL_VARIABLE}\``}, so this pull request adds the agent (\`${AGENT_SERVICE}\`) and its read-only Docker proxy (\`${AGENT_PROXY_SERVICE}\`) to the app's Compose project. ${what}`;
   }
   if (agent.serverAgent === "removed" && agent.committed) {
-    return `**OpsCrew's agent for the dashboard goes:** ${agent.gone ?? `this environment no longer has both the dashboard's token and a valid \`${AGENT_URL_VARIABLE}\``}, so this pull request removes the agent (\`${AGENT_SERVICE}\`) and its proxy (\`${AGENT_PROXY_SERVICE}\`) with their files. The next deploy removes their containers on the server and deletes the agent's files there, its token file (\`agent.env\`) with them, which frees their memory. ${what}`;
+    return `**OpsCrew's agent for the dashboard goes:** ${agent.gone ?? (both === undefined ? `this environment no longer has both the dashboard's token and a valid \`${AGENT_URL_VARIABLE}\`` : `this environment no longer has ${both}`)}, so this pull request removes the agent (\`${AGENT_SERVICE}\`) and its proxy (\`${AGENT_PROXY_SERVICE}\`) with their files. The next deploy removes their containers on the server and deletes the agent's files there, its token file (\`agent.env\`) with them, which frees their memory. ${what}`;
   }
   return undefined;
 }

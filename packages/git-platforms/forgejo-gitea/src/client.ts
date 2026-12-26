@@ -41,6 +41,8 @@ const PullSchema = z.object({
   base: z.object({ ref: z.string().optional() }).optional(),
 });
 const SecretItemSchema = z.object({ name: z.string() });
+/** An Actions variable: its value is in `data`. */
+const VariableItemSchema = z.object({ data: z.string() });
 const RegistrationTokenSchema = z.object({ token: z.string().min(1) });
 const RegisteredRunnerSchema = z.object({
   id: z.number(),
@@ -470,6 +472,23 @@ export class ForgejoGiteaClient implements GitPlatformClient {
       `${remote.fullPath} has more secrets on ${this.displayName} than OpsCrew reads, so it can't tell whether ${name} is there.`,
       { hint: "Delete the secrets you no longer use, then run the command again." },
     );
+  }
+
+  /** `GET /repos/{owner}/{repo}/actions/variables/{name}`, on Forgejo and Gitea alike. */
+  async readVariable(
+    remote: GitPlatformRemote,
+    name: string,
+    _options?: Pick<GitPlatformSecretOptions, "environment">,
+  ): Promise<string | undefined> {
+    this.assertHost(remote);
+    const { status, data } = await this.request(
+      "GET",
+      `${repoBase(remote)}/actions/variables/${encodeURIComponent(name)}`,
+      undefined,
+      [404],
+    );
+    if (status === 404) return undefined;
+    return this.parsePayload(VariableItemSchema, data, `variable ${name}`).data;
   }
 
   async deleteSecret(

@@ -51,6 +51,7 @@ import { IMAGES } from "../pins";
 import { runtimeDir } from "../runtime-dir";
 import type { RenderedFile } from "../types";
 import { gameAgentVariables } from "../workflow/game-agent";
+import { PIPELINE_FACTS } from "../workflow/git-host-facts";
 import { environmentName, planFilePath } from "../workflow/shared";
 import { memoryLimit } from "./components";
 import { GAME_RELAY_CONSOLE_DIR, renderConsoleRelayScript } from "./console-relay-script";
@@ -225,7 +226,8 @@ export type LinuxGsmRconFiles = Pick<
 /** The target-enforced read-only JSON bounds manifest installed by a hash-approved host plan. */
 export interface GameAgentBoundsManifest {
   /**
-   * 3 in feature 091's new mode (`rcon.protocol`, `rcon.dialect` or `controls`), with or without
+   * 3 in feature 091's new mode (`rcon.protocol`, `rcon.dialect` or `controls`) and with
+   * `rcon.commands` (#666), with or without
    * typed config grants; 2 with a typed config grant (feature 089); 1 otherwise. Each agent loads
    * only the version it was rendered for.
    */
@@ -292,12 +294,20 @@ function rconControls(agent: GameServerAgent): GameControl[] {
 }
 
 /**
- * Whether the agent reaches the game's RCON: `console-command` over it (`console: rcon`), or a
- * control whose handler runs through RCON's dialect (feature 091). Natively always on loopback; in
- * Docker on {@link GAME_RCON_NETWORK}.
+ * Whether `console-command` goes over RCON with `console: linuxgsm` (`rcon.commands`, #666), which
+ * the plan's schema takes only in Docker.
+ */
+function gameCommandsOverRcon(plan: Pick<DeployPlan, "gameServer">): boolean {
+  return gameConsoleOf(plan) === "linuxgsm" && gameServerAgentOf(plan)?.rcon?.commands === true;
+}
+
+/**
+ * Whether the agent reaches the game's RCON: `console-command` over it (`console: rcon` or
+ * `rcon.commands`), or a control whose handler runs through RCON's dialect (feature 091). Natively
+ * always on loopback; in Docker on {@link GAME_RCON_NETWORK}.
  */
 function gameRconReached(plan: Pick<DeployPlan, "gameServer">): boolean {
-  if (gameConsoleOf(plan) === "rcon") return true;
+  if (gameConsoleOf(plan) === "rcon" || gameCommandsOverRcon(plan)) return true;
   const agent = gameServerAgentOf(plan);
   return agent?.rcon?.dialect !== undefined && rconControls(agent).length > 0;
 }
@@ -305,7 +315,8 @@ function gameRconReached(plan: Pick<DeployPlan, "gameServer">): boolean {
 /**
  * Plain-English Constitution I / ADR 0043 D7 disclosure stating who on the server can exceed the
  * game-server action agent's standing-approval bounds, with `console: linuxgsm` what the console
- * relay's tmux socket reaches (the 2026-12-10 amendment), with `console: rcon` what the private
+ * relay's tmux socket reaches (the 2026-12-10 amendment), with `console: rcon` or `rcon.commands`
+ * (#666) what the private
  * network and the game's inspect reach (the 2026-12-11 amendment), with RCON for controls alone
  * the same reach (feature 091), and in Docker with a game query what its private network reaches
  * (the 2026-12-17 amendment).
@@ -328,6 +339,7 @@ export function gameServerBoundsDisclosure(
       "Anyone able to change the deploy workflow or dashboard URL can redirect the bearer token."
     );
   }
+  const commandsOverRcon = plan !== undefined && gameCommandsOverRcon(plan);
   return (
     `The game-server action agent's bearer token is scoped to ${scope} and enforces the ` +
     `root-owned read-only bounds in ${hostPath} on the server (installed only by a SHA-256 ` +
@@ -345,8 +357,8 @@ export function gameServerBoundsDisclosure(
         `commands as the game's own user inside the game's container, though not as root, on the ` +
         `host or in another container.`
       : "") +
-    (plan !== undefined && gameConsoleOf(plan) === "rcon"
-      ? ` With \`console: rcon\`, the agent and the game share a network that no other container ` +
+    (plan !== undefined && (gameConsoleOf(plan) === "rcon" || commandsOverRcon)
+      ? ` With \`${commandsOverRcon ? "rcon.commands: true" : "console: rcon"}\`, the agent and the game share a network that no other container ` +
         `joins: a tampered agent can reach any port of the game's container on it, not only ` +
         `RCON's (Docker can't limit a network to one port), and gets the game's full RCON ` +
         `console, the reach console-command already gives. And through the game container's ` +
@@ -355,7 +367,10 @@ export function gameServerBoundsDisclosure(
         `port is also reachable from the app's other services on its internal network, as every ` +
         `port the game listens on is, behind the generated 32-character password.`
       : "") +
-    (plan !== undefined && gameConsoleOf(plan) !== "rcon" && gameRconReached(plan)
+    (plan !== undefined &&
+    gameConsoleOf(plan) !== "rcon" &&
+    !commandsOverRcon &&
+    gameRconReached(plan)
       ? ` With RCON for controls, the agent and the game share a network that no other ` +
         `container joins: a tampered agent can reach any port of the game's container on it, ` +
         `not only RCON's (Docker can't limit a network to one port), and through the game ` +
@@ -546,8 +561,9 @@ export function gameAgentAppVolumes(plan: DeployPlan): string[] {
 
 /**
  * The networks of the game's `app` service: its project's `internal`, with `console: rcon` (and
- * `console-command`) or a control run through RCON's dialect {@link GAME_RCON_NETWORK}, on which
- * the agent reaches RCON over TCP or UDP, and with a game query {@link GAME_QUERY_NETWORK}, on
+ * `console-command`), `rcon.commands` (#666) or a control run through RCON's dialect
+ * {@link GAME_RCON_NETWORK}, on which the agent reaches RCON over TCP or UDP, and with a game query
+ * {@link GAME_QUERY_NETWORK}, on
  * which it asks the game for its counts. `{}` with neither, keeping `app` as it was.
  */
 export function gameAgentAppNetworks(plan: DeployPlan): { networks?: string[] } {
@@ -687,7 +703,7 @@ function paramWords(name: string, param: GameControlParam): string {
  * FR-9180): each control with its id, version, handler and parameter limits; RCON's protocol,
  * dialect and port and where it is reachable; the game permission OpsCrew sets natively, and what
  * `admin` lets the password do; and what ADR 0043's 2026-12-17 amendments widen. `undefined`
- * without `rcon.protocol`, `rcon.dialect` or `controls`.
+ * without `rcon.protocol`, `rcon.dialect`, `rcon.commands` or `controls`.
  */
 export function gameAgentControlsLine(
   plan: Pick<DeployPlan, "gameServer"> & Partial<Pick<DeployPlan, "cicd">>,
@@ -763,6 +779,12 @@ export function gameAgentControlsLine(
         `Each reply that uses it says whether the command reached the game, and the agent never sends a command twice.${native ? ` ${refusedLine("password")}` : ""}${setting}`,
     );
   }
+  const commandsOverRcon = gameCommandsOverRcon(plan);
+  if (commandsOverRcon) {
+    lines.push(
+      "Console commands go over this RCON instead of the game's tmux session (#666), under the same limits, and the reply carries the game's answer. When RCON fails, the command fails too: it is never sent again through the game's console.",
+    );
+  }
   const handlers = [...new Set(rconControls(agent).map((control) => control.handler))];
   const reads = handlers.includes("players.list") || handlers.includes("bans.list");
   const acting = handlers.filter(
@@ -779,6 +801,11 @@ export function gameAgentControlsLine(
     ...(reads
       ? [
           "players' names and game ids leave the server in replies to the dashboard, and the agent keeps none of them",
+        ]
+      : []),
+    ...(commandsOverRcon
+      ? [
+          "the game's answers to console commands, which can name players and their addresses, leave the server in replies to the dashboard with the secrets the agent knows masked, and the agent's log keeps only their length",
         ]
       : []),
     ...(rcon !== undefined && native
@@ -1049,15 +1076,7 @@ export function gameAgentBoundsHash(plan: DeployPlan): string | undefined {
 function nativeAgentPlaces(plan: DeployPlan): string {
   const { provider } = plan.cicd;
   if (linuxGsmOf(plan) === undefined || provider === "github-actions") return "";
-  const [url, token] = gameAgentVariables(plan);
-  const stored =
-    provider === "bitbucket-pipelines"
-      ? `the secured variable ${url} (the address, a space and the token) of the environment's deployment variables on Bitbucket`
-      : provider === "azure-pipelines"
-        ? `the variables ${url} and ${token} (secret) of the environment's variable group in Azure Pipelines`
-        : provider === "gitlab-ci"
-          ? `the project's CI/CD variables ${url} and ${token} (masked) on GitLab`
-          : `the repository's Actions variable ${url} and its Actions secret ${token}`;
+  const stored = PIPELINE_FACTS[provider].valuesPlace(gameAgentVariables(plan));
   return ` Each deploy takes the dashboard's address and the agent's token from ${stored}. You store them there; until then the agent waits.`;
 }
 
@@ -1121,6 +1140,7 @@ export function renderGameAgentFiles(plan: DeployPlan): RenderedFile[] {
       typedConfigs: typedGameConfigs(plan).length > 0,
       query: agent.query !== undefined,
       controls: usesControls(agent),
+      rconCommands: agent.rcon?.commands === true,
     }),
     kind: "runtime",
   };
@@ -1222,8 +1242,8 @@ export function gameAgentAppEnvironment(plan: DeployPlan): Record<string, string
  *   in-memory volumes it shares: the game's tmux folder with `app`, its pipe and reply with the
  *   agent (mounted at `/game-console`). The agent, the relay and the game all run as the deploy
  *   user;
- * - with `console: rcon`, or a control run through RCON's dialect, the agent also joins
- *   {@link GAME_RCON_NETWORK} (`internal: true`), which only `app` shares
+ * - with `console: rcon`, `rcon.commands` (#666) or a control run through RCON's dialect, the agent
+ *   also joins {@link GAME_RCON_NETWORK} (`internal: true`), which only `app` shares
  *   ({@link gameAgentAppNetworks}), for `source` (TCP) and `bercon` (UDP) alike, with no port
  *   published;
  * - with a game query, the agent also joins {@link GAME_QUERY_NETWORK} (`internal: true`), which

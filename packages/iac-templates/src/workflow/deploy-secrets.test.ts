@@ -26,7 +26,7 @@ import {
   withSqlite,
 } from "./__fixtures__/plans";
 import { poolPlan, scalingPlan } from "./__fixtures__/scaling";
-import { AGENT_TOKEN_SECRET } from "./agent";
+import { AGENT_TOKEN_SECRET, AGENT_URL_VARIABLE } from "./agent";
 import { GAME_AGENT_TOKEN_SECRET } from "./game-agent";
 import { deploySecretName, deploySecretNamesFor, renderWorkflowFiles } from "./index";
 
@@ -103,12 +103,14 @@ const PLANS: Record<string, DeployPlan> = {
 
 /**
  * Read by the workflow, but not provision's to store: GitHub's own token, what Azure's pipeline sets
- * itself, the two tokens the dashboard or the owner stores, and the `_NEW` ones a move to another
+ * itself, the two tokens and the address the dashboard or the owner stores, and the `_NEW` ones a move to another
  * Cloudflare account sets.
  */
 function isOthers(plan: DeployPlan, name: string): boolean {
   return (
-    ["GITHUB_TOKEN", "OPSCREW_IMAGE_BASE", "OPSCREW_BUILT_IMAGE"].includes(name) ||
+    ["GITHUB_TOKEN", "OPSCREW_IMAGE_BASE", "OPSCREW_BUILT_IMAGE", AGENT_URL_VARIABLE].includes(
+      name,
+    ) ||
     name.endsWith("_NEW") ||
     [AGENT_TOKEN_SECRET, GAME_AGENT_TOKEN_SECRET].some(
       (own) => deploySecretName(plan, own) === name,

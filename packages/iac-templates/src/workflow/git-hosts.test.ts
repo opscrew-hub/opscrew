@@ -233,13 +233,24 @@ describe("PIPELINES", () => {
     expect(CICD_PROVIDERS.filter((provider) => PIPELINES[provider].formerEnvironment)).toEqual([
       "gitlab-ci",
     ]);
+    expect(CICD_PROVIDERS.filter((provider) => PIPELINES[provider].everyEnvironment)).toEqual([
+      "gitlab-ci",
+    ]);
+    expect(CICD_PROVIDERS.map((provider) => PIPELINES[provider].runId)).toEqual([
+      "GITHUB_RUN_ID",
+      "CI_PIPELINE_ID",
+      "GITHUB_RUN_ID",
+      "GITHUB_RUN_ID",
+      "BUILD_BUILDID",
+      "BITBUCKET_BUILD_NUMBER",
+    ]);
     expect(CICD_PROVIDERS.filter((provider) => onForge(planOn(provider)))).toEqual(
       having("namesInstance"),
     );
   });
 
   it("says where a game agent's address and token go, and which command stores a value", () => {
-    const place = (provider: CicdProvider) => PIPELINES[provider].valuesPlace("ADDRESS", "TOKEN");
+    const place = (provider: CicdProvider) => PIPELINES[provider].valuesPlace(["ADDRESS", "TOKEN"]);
     expect(CICD_PROVIDERS.map(place)).toEqual([
       "the repository's Actions variable ADDRESS and its Actions secret TOKEN",
       "the project's CI/CD variables ADDRESS and TOKEN (masked) on GitLab",

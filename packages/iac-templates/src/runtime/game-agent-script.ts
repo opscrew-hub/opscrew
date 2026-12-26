@@ -8,8 +8,9 @@ import { GAME_CONFIG_SCRIPT, GAME_CONTROLS_SCRIPT, GAME_QUERY_SCRIPT } from "@op
 import { CONSOLE_RELAY_PIPE, CONSOLE_RELAY_REPLY } from "./console-relay-script";
 
 /**
- * Feature 091's new mode (plan.md D7): `rcon.protocol`, `rcon.dialect` or `controls`. Only then do
- * the bounds take version 3 and the agents render their controls mode. On
+ * Feature 091's new mode (plan.md D7): `rcon.protocol`, `rcon.dialect` or `controls`, and #666's
+ * `rcon.commands`, whose replies need its receipts. Only then do the bounds take version 3 and the
+ * agents render their controls mode. On
  * bare metal (`native`) any `rcon` does: #600's, whose protocol may be left out.
  */
 export function usesControls(agent: GameServerAgent, native = false): boolean {
@@ -17,6 +18,7 @@ export function usesControls(agent: GameServerAgent, native = false): boolean {
     (native && agent.rcon !== undefined) ||
     agent.rcon?.protocol !== undefined ||
     agent.rcon?.dialect !== undefined ||
+    agent.rcon?.commands !== undefined ||
     agent.controls !== undefined
   );
 }
@@ -660,12 +662,49 @@ const AUDIT_WRITE_CHECKED = `    const written = fs.writeSync(fd, line, undefine
     if (written !== Buffer.byteLength(line)) throw new Error("The action log took only a part of the entry.");
 `;
 
+/** With `commands` (#666), the grant that sends `console-command` over RCON beside `console: rcon`. */
+const orCommands = (commands: boolean): string =>
+  commands ? ' || (bounds.console === "linuxgsm" && bounds.rcon?.commands === true)' : "";
+
 /** Controls mode's `console-command` over RCON: the adapter of the bounds' protocol, with receipts. */
-const CONTROLS_RCON_CONSOLE = `      if (bounds.console === "rcon") return await rconConsoleCommand(bounds, info, requestId, rawCmd);
+const controlsRconConsole = (
+  commands: boolean,
+): string => `      if (bounds.console === "rcon"${orCommands(commands)}) return await rconConsoleCommand(bounds, info, requestId, rawCmd);
+`;
+
+/** #666's check of the bounds: `rcon.commands` is `true` beside `console: linuxgsm`, or absent. */
+const COMMANDS_CHECK = `  if (rcon?.commands !== undefined && (rcon.commands !== true || bounds.console !== "linuxgsm")) {
+    throw new Error(
+      \`Refusing to start: the bounds manifest at \${BOUNDS_PATH} has rcon.commands without console: linuxgsm. Apply the newest plan (opscrew provision), then deploy again.\`,
+    );
+  }
+`;
+
+/**
+ * #666's reply: the game's whole answer, its packets joined, masked first and cut only then to
+ * 16 KiB, never inside a character, with `truncated: true` when a part is missing.
+ */
+const RCON_WHOLE_REPLY = `const MAX_RCON_REPLY_BYTES = 16_384;
+
+function rconWholeReply(answer, password) {
+  const reply = rconReply(answer, password);
+  const bytes = Buffer.from(reply, "utf8");
+  if (bytes.length <= MAX_RCON_REPLY_BYTES) return { reply };
+  let end = MAX_RCON_REPLY_BYTES;
+  while (end > 0 && (bytes[end] & 0xc0) === 0x80) end--;
+  return { reply: bytes.toString("utf8", 0, end), truncated: true };
+}
+
+`;
+
+/** #666's reason for an answer past what the adapter joins: the command left all the same. */
+const OVERSIZED_ANSWER = `    if (result.code === "oversized") {
+      return "The command reached the game's RCON, but the answer was too long for the agent to take, so it may have run. Check the game before you send it again; the agent never sends a command twice.";
+    }
 `;
 
 /** Controls mode's RCON, `console-command` over it, the control core's ports and the hello. */
-const CONTROLS_ROUTES = `
+const controlsRoutes = (commands: boolean): string => `
 // Game controls and RCON (feature 091, plan.md D2, D4): the bounds name RCON's protocol, dialect
 // and port and the granted controls, never a request. Each RCON session opens its own socket,
 // logs in once and never sends a command twice.
@@ -683,7 +722,7 @@ const controlDispatchers = new WeakMap();
 // protocol, and RCON for console-command or a dialect's controls. Anything else keeps it down.
 function checkControlBounds(bounds) {
   const rcon = bounds.rcon;
-  const dialects = GAME_CONTROLS.dialects;
+${commands ? COMMANDS_CHECK : ""}  const dialects = GAME_CONTROLS.dialects;
   const protocol = rcon?.protocol ?? "source";
   const rconFits =
     rcon === undefined
@@ -694,7 +733,7 @@ function checkControlBounds(bounds) {
         rcon.port <= 65535 &&
         typeof rcon.passwordVar === "string" &&
         (rcon.dialect === undefined
-          ? bounds.console === "rcon"
+          ? bounds.console === "rcon"${orCommands(commands)}
           : Object.hasOwn(dialects, rcon.dialect) &&
             dialects[rcon.dialect].docker === true &&
             dialects[rcon.dialect].protocol === protocol);
@@ -791,7 +830,7 @@ function rconDialectOf(bounds) {
 // have run, so the owner checks the game before sending it again.
 function rconConsoleError(bounds, result) {
   if (result.receipt === "unknown") {
-    return "The command reached the game's RCON, but no answer came in time, so it may have run. Check the game (its console log or its state) before you send it again; the agent never sends a command twice.";
+${commands ? OVERSIZED_ANSWER : ""}    return "The command reached the game's RCON, but no answer came in time, so it may have run. Check the game (its console log or its state) before you send it again; the agent never sends a command twice.";
   }
   const port = bounds.rcon.port;
   let why;
@@ -815,7 +854,7 @@ function rconConsoleError(bounds, result) {
   return \`\${why} Nothing reached the game, so it is safe to send the command again once that is fixed.\`;
 }
 
-// console-command over RCON (spec FR-9130, FR-9161): one session with the one command, over the
+${commands ? RCON_WHOLE_REPLY : ""}// console-command over RCON (spec FR-9130, FR-9161): one session with the one command, over the
 // adapter of the bounds' protocol, its receipt in the reply and the audit. After a refused login,
 // no login until the game starts again. Nothing is sent before the audit log has its requested
 // entry; an entry that fails after that never hides what the command did.
@@ -850,7 +889,7 @@ async function rconConsoleCommand(bounds, info, requestId, rawCmd) {
       const error = "The agent couldn't write to its action log, so nothing was sent; free disk space on the server, then try again.";
       return { ok: false, requestId, delivery: "rcon", receipt: "none", code: "audit-unavailable", error };
     }
-    const results = await rconAdapterOf(bounds).runSession([{ command: rawCmd }], { password });
+    const results = await rconAdapterOf(bounds).runSession([{ command: rawCmd${commands ? ", multiPacket: true" : ""} }], { password });
     result = results[0];
     noteRconLogin(result, info);
   }
@@ -862,7 +901,7 @@ async function rconConsoleCommand(bounds, info, requestId, rawCmd) {
       requestId,
       delivery: "rcon",
       receipt: result.receipt,
-      ...(result.receipt === "answered" ? { reply: rconReply(answer, password) } : {}),
+      ...(result.receipt === "answered" ? ${commands ? "rconWholeReply(answer, password)" : "{ reply: rconReply(answer, password) }"} : {}),
     };
   }
   const error = rconConsoleError(bounds, result);
@@ -972,13 +1011,20 @@ export interface GameAgentScriptOptions {
    */
   readonly query?: boolean;
   /**
-   * Controls mode (feature 091), only when the plan's agent has `controls`, `rcon.protocol` or
-   * `rcon.dialect`: the script embeds `GAME_CONTROLS_SCRIPT` instead of its own Source RCON
+   * Controls mode (feature 091), only when the plan's agent has `controls`, `rcon.protocol`,
+   * `rcon.dialect` or `rcon.commands`: the script embeds `GAME_CONTROLS_SCRIPT` instead of its own
+   * Source RCON
    * client, serves `control` requests, answers `console-command` over RCON with a receipt,
    * announces its controls and RCON in its hello and loads only version 3 bounds. Without it, the
    * script renders byte for byte as before controls mode.
    */
   readonly controls?: boolean;
+  /**
+   * Only with `rcon.commands` in the plan (#666), beside {@link controls}: with
+   * `console: linuxgsm` and that field in its bounds, the script sends `console-command` over RCON
+   * and never through the console relay. Without it, the script has none of that.
+   */
+  readonly rconCommands?: boolean;
 }
 
 /**
@@ -1054,12 +1100,16 @@ export interface GameAgentScriptOptions {
  *   `rcon.protocol` (Source over TCP, BattlEye over UDP) and replies with a receipt (`none`,
  *   `unknown`, `acknowledged`, `answered`), saying what to do next on `none` and `unknown`. After
  *   a refused login, RCON is `refused` and the agent logs in again only once the game's container
- *   has started again. The hello carries the controls it can run and RCON's state.
+ *   has started again. The hello carries the controls it can run and RCON's state;
+ * - with `rcon.commands` in its bounds beside `console: linuxgsm`
+ *   ({@link GameAgentScriptOptions.rconCommands}, #666), sends `console-command` the same way as
+ *   with `console: rcon`. A failure is the reply; the line never goes to the relay after it.
  */
 export function renderGameAgentScript(options: GameAgentScriptOptions = {}): string {
   const typed = options.typedConfigs === true;
   const query = options.query === true;
   const controls = options.controls === true;
+  const rconCommands = options.rconCommands === true;
   return `// Generated by OpsCrew (ADR 0043): bounded outbound-only game-server action agent.
 // Enforces root-owned read-only bounds on the target; never opens an inbound port.
 import { createHash, randomBytes } from "node:crypto";
@@ -1502,7 +1552,7 @@ function applyConfigEdit(bounds, relPath, updates) {
 ${GAME_CONFIG_PATCH.slice(1)}
   writeAtomic(target, \`\${next.join("\\n")}\\n\`, fileMode, owner);
 }
-${typed ? TYPED_ROUTES : ""}${query ? QUERY_ROUTES : ""}${controls ? CONTROLS_ROUTES : ""}${GAME_BACKUP_PIN}
+${typed ? TYPED_ROUTES : ""}${query ? QUERY_ROUTES : ""}${controls ? controlsRoutes(rconCommands) : ""}${GAME_BACKUP_PIN}
 
 // A copy in progress, beside the backups: no backup until it is complete and renamed.
 const STAGING = /^\\.pending-[0-9a-f]{12}$/;
@@ -1622,7 +1672,7 @@ ${query ? QUERY_STATUS : ""}      appendAudit({ requestId, action, outcome: "ok"
           \`console-command must be a single printable non-empty line up to \${MAX_CONSOLE_CMD_CHARS} characters.\`,
         );
       }
-${controls ? CONTROLS_RCON_CONSOLE : LEGACY_RCON_CONSOLE}      if (bounds.console === "linuxgsm") {
+${controls ? controlsRconConsole(rconCommands) : LEGACY_RCON_CONSOLE}      if (bounds.console === "linuxgsm") {
         // ok: the relay typed the line into the game's tmux session (its exit 0).
         let exit;
         try {

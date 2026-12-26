@@ -155,7 +155,8 @@ function rconPolicies(
 /**
  * The protocol, dialect and runtime of an agent's `rcon` against plan.md's selection table (spec
  * FR-9101, FR-9102): a known protocol and dialect, the dialect's own protocol, a dialect with any
- * console but `rcon` in Docker, and natively only a dialect that runs on bare metal with its
+ * console but `rcon` in Docker or `commands: true` with `console: linuxgsm` there (#666), and
+ * natively only a dialect that runs on bare metal with its
  * `linuxgsm.serverScript`. `console: rcon` natively is the `game-server-linuxgsm-console` block's.
  */
 function rconCombinationPolicy(
@@ -192,6 +193,12 @@ function rconCombinationPolicy(
   if (dialect !== undefined && protocols.includes(protocol) && protocol !== dialect.protocol) {
     issues.push(
       `gameServer.agent.rcon.protocol is ${rcon.protocol === undefined ? "left out, which means source" : String(protocol)}, but dialect ${dialectId} speaks ${dialect.protocol}; set protocol: ${dialect.protocol}`,
+    );
+  }
+  const commandsFit = rcon.commands === true && !native && agent.console === "linuxgsm";
+  if (rcon.commands !== undefined && !commandsFit) {
+    issues.push(
+      'gameServer.agent.rcon.commands takes only true, and only with console: linuxgsm and runtime: "docker"; remove it',
     );
   }
   if (native) {
@@ -239,7 +246,7 @@ function rconCombinationPolicy(
     issues.push(
       `gameServer.agent.rcon.dialect is ${dialectId}, which OpsCrew reaches only on bare metal (runtime: "linuxgsm"); remove rcon, or set runtime: "linuxgsm"`,
     );
-  } else if (agent.console !== "rcon" && dialectId === undefined) {
+  } else if (agent.console !== "rcon" && dialectId === undefined && !commandsFit) {
     issues.push(
       `gameServer.agent.rcon with console: ${String(agent.console ?? "attach").slice(0, 64)} serves only controls, which need its dialect; set gameServer.agent.rcon.dialect (${dialectList}) with its protocol, set console: rcon, or remove rcon`,
     );
@@ -1055,7 +1062,10 @@ export function evaluateGameServerPolicies(
   }
   if (
     rcon !== undefined &&
-    (rcon.protocol !== undefined || rcon.dialect !== undefined || agent.console !== "rcon")
+    (rcon.protocol !== undefined ||
+      rcon.dialect !== undefined ||
+      rcon.commands !== undefined ||
+      agent.console !== "rcon")
   ) {
     results.push(rconCombinationPolicy(agent, rcon, rawGameServer));
   }

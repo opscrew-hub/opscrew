@@ -108,6 +108,23 @@ See [GitLab, Forgejo, and Gitea runners](runners.md#gitlab-forgejo-and-gitea-run
 including what the jobs still fetch from GitHub and how to
 [remove old images](runners.md#old-images-stay-in-the-registry), which OpsCrew doesn't do here.
 
+## The dashboard's agent
+
+For [OpsCrew's agent on the server](server-agent.md), which shows the hosted dashboard the app's logs
+and state live, open the repository's **Settings > Actions** and add:
+
+- under **Variables**, `OPSCREW_AGENT_URL`, the dashboard's address (`wss://…`), for every app of the
+  repository;
+- under **Secrets**, `OPSCREW_AGENT_TOKEN`, the agent's token. For another app or environment its name
+  has theirs, such as `OPSCREW_STAGING_AGENT_TOKEN`.
+
+Then run `opscrew provision` again, and merge its request: the deploy after it starts the agent. To
+remove the agent, delete the token and do the same.
+
+An app with the key `game` would read the same secret as the game agent of the repository's first
+app, `OPSCREW_GAME_AGENT_TOKEN`. OpsCrew never lets the two share it: it leaves the dashboard's agent
+out and says so. Give that app another key.
+
 ## A game server's agent
 
 For a game with [OpsCrew's agent](game-server-agent.md), open the repository's **Settings > Actions**
