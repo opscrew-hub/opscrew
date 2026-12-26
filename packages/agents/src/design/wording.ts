@@ -16,6 +16,8 @@ export interface DesignWording {
    * no price API, or a server the user owns).
    */
   tokenVar?: string;
+  /** True when live prices need no credentials: the provider publishes its price list. */
+  publicPrices?: true;
 }
 
 /**
@@ -28,12 +30,13 @@ export function designWording(provider: VpsProviderId): DesignWording {
     return { profile, name: "your own server", summaryNoun: "server", titleSuffix: "" };
   }
   const { name, texts } = cloudProvider(provider);
-  const { summaryNoun, titleSuffix, livePricesVar } = texts.design;
+  const { summaryNoun, titleSuffix, livePricesVar, livePricesPublic } = texts.design;
   return {
     profile,
     name,
     summaryNoun,
     titleSuffix,
     ...(livePricesVar === undefined ? {} : { tokenVar: livePricesVar }),
+    ...(livePricesPublic === true ? { publicPrices: true as const } : {}),
   };
 }

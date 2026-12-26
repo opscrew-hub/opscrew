@@ -3,11 +3,15 @@
 // plugin/mcpb/manifest.json, plugin/assets/logo.png, packages/cli/dist/opscrew.js, plugin/skills/**,
 // plugin/README.md, and LICENSE (Feature 065, FR-6502).
 //
-// Zero external npm dependencies: uses built-in node:zlib with sorted POSIX entry paths, fixed DOS
+// The CLI's own bundle leaves its npm packages outside, because npm installs them beside it. Claude
+// Desktop installs nothing, so they are bundled in here, at the lockfile's versions, with their
+// licenses in THIRD_PARTY_LICENSES.txt. The bundler is esbuild, which builds the CLI too (tsup).
+//
+// The archive itself needs no npm package: it uses built-in node:zlib with sorted POSIX entry paths, fixed DOS
 // timestamp (1980-01-01 00:00:00), and normalized file modes so repeated builds are byte-identical.
 // Supports the official modelcontextprotocol/mcpb PKCS#7 detached signature trailer
 // (`MCPB_SIG_V1` + 4-byte LE DER length + DER PKCS#7 signature + `MCPB_SIG_END`) via OpenSSL CMS.
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, X509Certificate } from "node:crypto";
 import {
   existsSync,
@@ -19,6 +23,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -409,8 +414,75 @@ function collectDirEntries(dir, prefix) {
   return out;
 }
 
+/** The esbuild that tsup builds the CLI with. */
+function loadEsbuild() {
+  const fromCli = createRequire(join(defaultRepoRoot, "packages", "cli", "package.json"));
+  return createRequire(fromCli.resolve("tsup"))("esbuild");
+}
+
+/** The folder of the npm package a bundled file belongs to, or undefined for OpsCrew's own code. */
+function packageFolder(file) {
+  const match = /^(.*[\\/]node_modules[\\/](?:@[^\\/]+[\\/])?[^\\/]+)[\\/]/.exec(file);
+  return match?.[1];
+}
+
+/**
+ * Bundles the built CLI with the npm packages it imports into one file that runs alone, and
+ * collects those packages' licenses. The Claude Agent SDK stays outside: the MCP server never
+ * calls a model.
+ */
+async function bundleStandalone(cliBundlePath) {
+  const result = await loadEsbuild().build({
+    absWorkingDir: dirname(cliBundlePath),
+    entryPoints: [cliBundlePath],
+    bundle: true,
+    platform: "node",
+    format: "esm",
+    target: "node22",
+    external: ["@anthropic-ai/claude-agent-sdk"],
+    // Packages in CommonJS call `require` for Node's own modules, which an ES module doesn't have.
+    banner: {
+      js: 'import { createRequire as __mcpbRequire } from "node:module"; const require = __mcpbRequire(import.meta.url);',
+    },
+    // Whitespace only, which also drops the comments that name this computer's folders.
+    minifyWhitespace: true,
+    legalComments: "none",
+    logLevel: "silent",
+    metafile: true,
+    write: false,
+  });
+  const packages = new Map();
+  for (const input of Object.keys(result.metafile.inputs)) {
+    const folder = packageFolder(resolve(dirname(cliBundlePath), input));
+    if (folder === undefined || packages.has(folder)) continue;
+    const { name, version, license } = JSON.parse(
+      readFileSync(join(folder, "package.json"), "utf8"),
+    );
+    const texts = readdirSync(folder)
+      .filter((file) => /^(licen[cs]e|notice|copying)/i.test(file))
+      .sort()
+      .map((file) => readFileSync(join(folder, file), "utf8").replaceAll("\r\n", "\n").trim());
+    packages.set(folder, {
+      title: `${name} ${version}${typeof license === "string" ? ` (${license})` : ""}`,
+      texts,
+    });
+  }
+  const sections = [...packages.values()]
+    .sort((a, b) => (a.title < b.title ? -1 : a.title > b.title ? 1 : 0))
+    .map(({ title, texts }) => [title, "=".repeat(title.length), ...texts].join("\n\n"));
+  return {
+    code: Buffer.from(result.outputFiles[0].contents),
+    licenses: Buffer.from(
+      `${["The npm packages in server/opscrew.js, and their licenses.", ...new Set(sections)].join("\n\n\n")}\n`,
+      "utf8",
+    ),
+  };
+}
+
 /**
  * Validates the repository plugin manifests and builds a reproducible `.mcpb` archive.
+ * `releaseVersion` replaces the manifest's version: at a release's tag the plugins still name the
+ * version before, since they move once npm has the new one (docs/releasing.md).
  * Throws if manifest validation fails or `packages/cli/dist/opscrew.js` has not been built.
  */
 export async function packMcpb(options = {}) {
@@ -421,9 +493,12 @@ export async function packMcpb(options = {}) {
   }
 
   const manifestPath = join(repoRoot, "plugin", "mcpb", "manifest.json");
-  const manifestBuf = readFileSync(manifestPath);
-  const manifest = JSON.parse(manifestBuf.toString("utf8"));
-  const version = manifest.version;
+  const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+  const version = options.releaseVersion ?? manifest.version;
+  if (!/^\d+\.\d+\.\d+$/.test(version)) {
+    throw new Error(`Not a release's version: ${version}. Give it as 1.2.3, without a "v".`);
+  }
+  const manifestBuf = Buffer.from(`${JSON.stringify({ ...manifest, version }, null, 2)}\n`, "utf8");
 
   const cliBundlePath = resolve(
     options.cliBundlePath ?? join(repoRoot, "packages", "cli", "dist", "opscrew.js"),
@@ -439,11 +514,15 @@ export async function packMcpb(options = {}) {
   const readmePath = join(repoRoot, "plugin", "README.md");
   const skillsDir = join(repoRoot, "plugin", "skills");
 
+  const server = await bundleStandalone(cliBundlePath);
   const entries = [
     { name: "manifest.json", data: manifestBuf },
     { name: "icon.png", data: readFileSync(iconPath) },
-    { name: "server/opscrew.js", data: readFileSync(cliBundlePath) },
+    { name: "server/opscrew.js", data: server.code },
+    // Node reads the file above as an ES module only with this beside it.
+    { name: "server/package.json", data: Buffer.from('{ "type": "module" }\n', "utf8") },
     { name: "LICENSE", data: readFileSync(licensePath) },
+    { name: "THIRD_PARTY_LICENSES.txt", data: server.licenses },
     { name: "README.md", data: readFileSync(readmePath) },
     ...collectDirEntries(skillsDir, "skills"),
   ];
@@ -489,31 +568,90 @@ export async function packMcpb(options = {}) {
   };
 }
 
+/**
+ * Unpacks an archive into a folder of its own and starts what is in it, as Claude Desktop does:
+ * the command must report the manifest's version, and its MCP server must answer. Nothing else is
+ * in that folder, so a package that wasn't bundled stops it.
+ */
+export function checkMcpb(mcpbPath) {
+  const entries = readZipEntries(parseMcpbSignature(readFileSync(mcpbPath)).zipBuffer);
+  const { version } = JSON.parse(entries.get("manifest.json").toString("utf8"));
+  const folder = mkdtempSync(join(tmpdir(), "opscrew-mcpb-check-"));
+  try {
+    for (const [name, data] of entries) {
+      const file = resolve(folder, name);
+      if (!file.startsWith(folder)) throw new Error(`The archive has a path outside it: ${name}`);
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, data);
+    }
+    const run = (args, input) => {
+      const done = spawnSync(process.execPath, [join(folder, "server", "opscrew.js"), ...args], {
+        cwd: folder,
+        encoding: "utf8",
+        input,
+        timeout: 60_000,
+      });
+      if (done.status !== 0) {
+        throw new Error(`The extension doesn't start (${args[0]}):\n${done.stderr}`);
+      }
+      return done.stdout;
+    };
+    const reported = run(["--version"], "").trim();
+    // A build off the release's tag adds `-dev.<commit>`: fine for a rehearsal, and the Release
+    // workflow checks its own build's version exactly.
+    if (reported.replace(/-dev\..*$/, "") !== version) {
+      throw new Error(`The extension's command reports ${reported}, its manifest ${version}.`);
+    }
+    const hello = {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: {
+        protocolVersion: "2025-06-18",
+        capabilities: {},
+        clientInfo: { name: "pack-mcpb", version: "1" },
+      },
+    };
+    if (!run(["mcp"], `${JSON.stringify(hello)}\n`).includes('"serverInfo"')) {
+      throw new Error("The extension's MCP server doesn't answer.");
+    }
+    return { version };
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+}
+
 const isDirectRun =
   process.argv[1] !== undefined && import.meta.url === pathToFileURL(resolve(process.argv[1])).href;
 
 if (isDirectRun) {
   const args = process.argv.slice(2);
   let outputPath;
+  let releaseVersion;
   let cliBundlePath;
   let signCertPath;
   let signKeyPath;
   let signIntermediatePath;
   let verifyPath;
+  let checkPath;
   let caPath;
   let opensslBin;
   for (let i = 0; i < args.length; i++) {
     if (args[i] === "--out" && args[i + 1]) outputPath = args[++i];
+    else if (args[i] === "--release-version" && args[i + 1]) releaseVersion = args[++i];
     else if (args[i] === "--cli-bundle" && args[i + 1]) cliBundlePath = args[++i];
     else if (args[i] === "--sign-cert" && args[i + 1]) signCertPath = args[++i];
     else if (args[i] === "--sign-key" && args[i + 1]) signKeyPath = args[++i];
     else if (args[i] === "--sign-intermediate" && args[i + 1]) signIntermediatePath = args[++i];
     else if (args[i] === "--verify" && args[i + 1]) verifyPath = args[++i];
+    else if (args[i] === "--check" && args[i + 1]) checkPath = args[++i];
     else if (args[i] === "--ca" && args[i + 1]) caPath = args[++i];
     else if (args[i] === "--openssl" && args[i + 1]) opensslBin = args[++i];
   }
 
-  if (verifyPath) {
+  if (checkPath) {
+    console.log(`${checkPath} starts on its own and reports ${checkMcpb(checkPath).version}.`);
+  } else if (verifyPath) {
     const verified = verifyMcpbFile({ mcpbPath: verifyPath, caPath, opensslBin });
     console.log(
       `Verified ${verifyPath} (sha256:${verified.sha256}, signer:${verified.subject}, sig:${verified.signatureBytes} bytes)`,
@@ -521,15 +659,14 @@ if (isDirectRun) {
   } else {
     const result = await packMcpb({
       ...(outputPath !== undefined ? { outputPath } : {}),
+      ...(releaseVersion !== undefined ? { releaseVersion } : {}),
       ...(cliBundlePath !== undefined ? { cliBundlePath } : {}),
       ...(signCertPath !== undefined ? { signCertPath } : {}),
       ...(signKeyPath !== undefined ? { signKeyPath } : {}),
       ...(signIntermediatePath !== undefined ? { signIntermediatePath } : {}),
       ...(opensslBin !== undefined ? { opensslBin } : {}),
     });
-    const status = result.signed
-      ? `signed (${result.signatureBytes}B PKCS#7)`
-      : "unsigned (local dev build)";
+    const status = result.signed ? `signed (${result.signatureBytes}B PKCS#7)` : "unsigned";
     console.log(
       `Packed ${result.outputPath} (${result.bytes} bytes, ${result.entriesCount} entries, ${status}, sha256:${result.sha256})`,
     );

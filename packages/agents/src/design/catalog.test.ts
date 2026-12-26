@@ -1,3 +1,5 @@
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { createTestPhaseDeps } from "../testing";
 import { resolveCatalog } from "./run";
@@ -31,6 +33,31 @@ describe("resolveCatalog", () => {
       );
       expect((await resolved.catalog.listOffers("EU")).map((offer) => offer.id)).toContain("V153");
     }
+  });
+
+  it("reads a published price list live without credentials, and says so when it can't", async () => {
+    const list = await readFile(
+      join(
+        import.meta.dirname,
+        "../../../providers/kamatera/src/__fixtures__/catalog-calculator.js.php",
+      ),
+      "utf8",
+    );
+    const online = await createTestPhaseDeps({ env: {}, fetch: async () => new Response(list) });
+    const live = await resolveCatalog(online, "kamatera", "EU-FR");
+    expect(live).toMatchObject({ isStatic: false });
+    expect(live.warning).toBeUndefined();
+    expect((await live.catalog.listOffers("EU-FR"))[0]).toMatchObject({ source: "live" });
+
+    const offline = await createTestPhaseDeps({
+      env: {},
+      fetch: async () => new Response("", { status: 503 }),
+    });
+    const dated = await resolveCatalog(offline, "kamatera", "EU-FR");
+    expect(dated.isStatic).toBe(true);
+    expect(dated.warning).toMatch(
+      /^Kamatera's public price list could not be read, so prices come from OpsCrew's copy of it dated \d{4}-\d{2}-\d{2} and are estimates/,
+    );
   });
 
   it("says wrong credentials of a provider without a price API, and prices from its list", async () => {
