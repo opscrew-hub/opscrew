@@ -97,6 +97,8 @@ export function writtenRecords(
     type: "CNAME" | "TXT";
     hideContent?: boolean;
     address: unknown;
+    /** `www.<domain>` was pointed at the address too, whatever the domain's own record is. */
+    www?: boolean;
   },
 ): WrittenRecords {
   const pairs = validationPairs(outputs[input.validation]);
@@ -117,6 +119,10 @@ export function writtenRecords(
   }));
   if (typeof input.address === "string" && input.address !== "") {
     records.push(appRecord(domain, input.address, "Pointed the domain at the app."));
+    if (input.www === true) {
+      const www = appRecord(`www.${domain}`, input.address, `Pointed www.${domain} at the app.`);
+      records.push(www);
+    }
   }
   return { domain, ...(provisioned === undefined ? { fromPlan: true as const } : {}), records };
 }
@@ -262,10 +268,17 @@ const DASHBOARD =
 /** Where the records are deleted by hand when the plan doesn't say Cloudflare. */
 const DNS_PROVIDER = "at your DNS provider";
 
+/** Whether a record led the visitors of `domain`, or of its `www.` name, to the app. */
+const ledVisitors = (domain: string) => {
+  const name = normalizeHostName(domain);
+  return (record: Pick<ManagedDnsRecord, "name">) =>
+    [name, `www.${name}`].includes(normalizeHostName(record.name));
+};
+
 /** Who still needs the validation records: anything else that serves the domain. */
 function validationNote(domain: string, records: readonly ManagedDnsRecord[]): string {
-  const name = normalizeHostName(domain);
-  return records.some((record) => normalizeHostName(record.name) !== name)
+  const led = ledVisitors(domain);
+  return records.some((record) => !led(record))
     ? ` Keep the validation records if another deployment still serves ${domain}.`
     : "";
 }
@@ -413,6 +426,7 @@ export async function removeManagedDns(
     }
     const name = normalizeHostName(domain);
     const atDomain = (record: ManagedDnsRecord) => normalizeHostName(record.name) === name;
+    const led = ledVisitors(domain);
     const wanted =
       name === normalizeHostName(zone.name) && rootRecord !== undefined
         ? [...records.filter((record) => !atDomain(record)), rootRecord]
@@ -421,7 +435,7 @@ export async function removeManagedDns(
     /** The deletion read from the zone now, without the validation records another uses. */
     const planNow = async () => {
       const others = await otherDeployments(client, zone.id, domain, wanted);
-      const kept = others.length > 0 ? wanted.filter((record) => !atDomain(record)) : [];
+      const kept = others.length > 0 ? wanted.filter((record) => !led(record)) : [];
       const deletable = wanted.filter((record) => !kept.includes(record));
       const deletion = await planManagedDnsDeletion(client, {
         app,

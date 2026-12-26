@@ -19,6 +19,7 @@ import {
   type AwsPreset,
   type AwsTarget,
   AwsTargetSchema,
+  awsCloudFrontLiveNames,
   type DeployPlan,
   type ProjectFacts,
   readArtifact,
@@ -861,6 +862,7 @@ async function destroy(
       validation: "acm_validation_records",
       type: "CNAME",
       address: outputs.app_endpoint,
+      www: awsCloudFrontLiveNames(target)?.includes(`www.${plan.dns.domain}`) === true,
     });
     const { left } = await removeManagedDns(deps, {
       ...(options.backAt === undefined ? {} : { backAt: options.backAt }),

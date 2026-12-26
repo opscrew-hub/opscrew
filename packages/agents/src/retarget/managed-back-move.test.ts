@@ -1,3 +1,4 @@
+import { OPSCREW_MANAGED_COMMENT } from "@opscrew/connector-cloudflare";
 import { findExecutable } from "@opscrew/core";
 import { writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
@@ -183,6 +184,33 @@ describe.skipIf(!findExecutable("git"))("a move from AWS to a server (feature 10
     expect(result.next.join("\n")).toContain("so the repository describes the deployment");
     // Once: then no move is there any more.
     expect((await caught(act(h))).message).toContain("No move is in progress");
+  });
+
+  it("brings AWS's own www record back after a declined --finish, and deletes it in no abort", async () => {
+    const h = await ready();
+    const name = `www.${DOMAIN}`;
+    const records = () =>
+      h.zone.records.filter((one) => one.name === name).map(({ content }) => content);
+    const plan = await planOf(h);
+    await writeArtifact("plan", h.paths.files.plan, { ...plan, dns: { ...plan.dns, www: true } });
+    const own = { name, proxied: false, comment: OPSCREW_MANAGED_COMMENT };
+    h.accounts.addRecord(h.zone, { ...own, type: "CNAME", content: CLOUD_ADDRESS });
+    expect(await run(h)).toMatchObject({ step: "switched", done: true });
+    expect(records()).toEqual([DOMAIN]);
+    // The declined run took the server's records into the server's infrastructure state.
+    const { answer } = h.handler;
+    h.handler.answer = (request) =>
+      request.title.startsWith("Destroy AWS")
+        ? false
+        : typeof answer === "function"
+          ? answer(request)
+          : true;
+    await caught(finish(h));
+    h.handler.answer = answer;
+    expect(h.imported.join()).toContain("www[0]");
+    expect(await abort(h)).toMatchObject({ step: "aborted", done: true });
+    expect(records()).toEqual([CLOUD_ADDRESS]);
+    atCloud(h);
   });
 
   it("leaves no copy of the database on the user's own server after --abort", async () => {
