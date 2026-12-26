@@ -11,7 +11,7 @@ import {
   shortestGapSeconds,
 } from "@opscrew/plan-schema";
 import { cloudJobSchedule } from "../design/cloud-processes";
-import { computeRuns, runsJob, schedulerOf } from "../design/idle-processes";
+import { computeRuns, runsJob, runsOnServer, schedulerOf } from "../design/idle-processes";
 
 type CronJob = DeployPlan["processes"]["cron"][number];
 
@@ -74,11 +74,27 @@ export function cloudWorkersAndJobs(plan: DeployPlan): {
   };
 }
 
-/** Their names, for a status. */
+/** Their names, for what asks the cloud for each of them. */
 export function cloudWorkerAndJobNames(plan: DeployPlan): { workers?: string[]; jobs?: string[] } {
   const { workers, jobs } = cloudWorkersAndJobs(plan);
   return {
     ...(workers === undefined ? {} : { workers: workers.map(({ name }) => name) }),
     ...(jobs === undefined ? {} : { jobs: jobs.map(({ name }) => name) }),
+  };
+}
+
+/**
+ * The names of the workers and jobs that the app runs, for its status and its logs: also of those on
+ * an app's own server at the cloud, which run there in Docker Compose.
+ */
+export function namesBeside(plan: DeployPlan): { workers?: string[]; jobs?: string[] } {
+  if (!isManagedCloudTarget(plan.target) || !runsOnServer(plan.target.compute)) {
+    return cloudWorkerAndJobNames(plan);
+  }
+  const workers = plan.processes.workers.filter((one) => one.enabled).map(({ name }) => name);
+  const jobs = enabledJobs(plan).map(({ name }) => name);
+  return {
+    ...(workers.length === 0 ? {} : { workers }),
+    ...(jobs.length === 0 ? {} : { jobs }),
   };
 }

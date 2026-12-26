@@ -1617,8 +1617,8 @@ describe("Azure core phase orchestration (Feature 038 T3806)", () => {
     const known = { ...input, connector, engine };
     await runAzureStatus(deps, known);
     expect(asks()).toHaveLength(before);
-    const worker = { name: "mailer", command: "node m.js", source: "user" as const };
-    const processes = { ...onServer.processes, workers: [worker] } as DeployPlan["processes"];
+    const worker = { name: "mailer", command: "node m.js", source: "user", enabled: true };
+    const processes = { workers: [worker], cron: [] } as unknown as DeployPlan["processes"];
     const beside = { ...known, plan: { ...onServer, processes } };
     await runAzureStatus(deps, beside);
     await runAzureVerify(deps, beside);

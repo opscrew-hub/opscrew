@@ -32,7 +32,7 @@ import { managedDrift } from "../drift/managed";
 import type { DriftReport } from "../drift/types";
 import { forgetDatabaseLogin, managedStoreNames } from "../provision/managed-values";
 import { appBucketName, bucketAtDestroy, bucketStatusLines } from "../shared/cloud-bucket-life";
-import { cloudWorkerAndJobNames, cloudWorkersAndJobs } from "../shared/cloud-jobs";
+import { cloudWorkerAndJobNames, cloudWorkersAndJobs, namesBeside } from "../shared/cloud-jobs";
 import { dataTaskInput } from "../shared/data-task";
 import { deployedDatabaseInput } from "../shared/deployed-database";
 import { addressUrl, readManagedAddress, readOwnId } from "../shared/managed-address";
@@ -116,7 +116,7 @@ async function readAzureStatus(
   target: AzureTarget,
   connector: ManagedCloudConnector,
 ): Promise<ManagedCloudStatusSummary> {
-  const beside = cloudWorkerAndJobNames(plan);
+  const beside = namesBeside(plan);
   const parts = [...(beside.workers ?? []), ...(beside.jobs === undefined ? [] : ["cron"])];
   if (target.compute === "vm-compose" && parts.length > 0) {
     await noteServerRead(deps, plan, "how the app's workers and jobs do", parts);
@@ -175,7 +175,7 @@ export async function runAzureLogs(
   if (target.compute === "vm-compose") {
     // They stay on the server, which is asked itself.
     const { environment } = deps.paths;
-    const beside = cloudWorkerAndJobNames(plan);
+    const beside = namesBeside(plan);
     const parts = [
       "app",
       ...(beside.workers ?? []),

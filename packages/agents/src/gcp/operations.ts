@@ -42,7 +42,7 @@ import {
   bucketStatusLines,
   spareKeysText,
 } from "../shared/cloud-bucket-life";
-import { cloudWorkerAndJobNames, cloudWorkersAndJobs } from "../shared/cloud-jobs";
+import { cloudWorkerAndJobNames, cloudWorkersAndJobs, namesBeside } from "../shared/cloud-jobs";
 import { dataTaskInput } from "../shared/data-task";
 import { deployedDatabaseInput } from "../shared/deployed-database";
 import { addressUrl, readManagedAddress } from "../shared/managed-address";
@@ -152,7 +152,7 @@ export async function runGcpStatus(
     environment: deps.paths.environment,
     region: target.region,
     computeKind: target.compute,
-    ...cloudWorkerAndJobNames(plan),
+    ...namesBeside(plan),
   });
   const address = await readManagedAddress(deps, plan, ADDRESS_OUTPUTS, options.engine);
   const files = await bucketStatusLines(deps, { plan, connector, region: target.region }, () =>
@@ -187,7 +187,7 @@ export async function runGcpLogs(
   const connector = resolveGcpConnector(plugin, own, options);
   const { environment } = deps.paths;
   const serviceName = options.serviceName ?? gcpServiceName(plan.app.name, environment);
-  const beside = cloudWorkerAndJobNames(plan);
+  const beside = namesBeside(plan);
   const lines = await connector.readLogs({
     logGroup: serviceName,
     region: target.region,
@@ -238,7 +238,7 @@ export async function runGcpVerify(
     environment: deps.paths.environment,
     region: target.region,
     computeKind: target.compute,
-    ...cloudWorkerAndJobNames(plan),
+    ...namesBeside(plan),
   });
   checks.push({
     id: "gcp-compute",
