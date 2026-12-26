@@ -43,14 +43,16 @@ app:
     dockerfile: Dockerfile
   healthCheck:
     kind: linuxgsm
-    # Optional: 300–5400 seconds (default 1800).
+    # Optional: 300–7200 seconds (default 1800).
     installSeconds: 3600
 ```
 
 A deploy succeeds once the game has run for 30 seconds without a break. Until then, two limits apply:
 
 - **`installSeconds`** (30 minutes by default) is the longest a deploy waits in all, while the image
-  prepares its folders and LinuxGSM installs, updates or starts the game. Raise it for a large game.
+  prepares its folders and LinuxGSM installs, updates or starts the game. Raise it for a large game, up to
+  2 hours. [Your Git host's job](when-a-deploy-fails.md#the-time-limit-of-the-deploys-job) has to last
+  as long.
 - **`app.healthTimeoutSeconds`** (2 minutes by default) is the longest nothing may happen: the game
   is down and LinuxGSM does nothing about it. A start that hangs counts as nothing after 5 minutes.
 

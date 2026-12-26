@@ -367,9 +367,9 @@ describe("the scripts and jobs of a game in LinuxGSM's image", () => {
     expect(back).not.toContain("GAMESERVER=");
   });
 
-  it("let the step after a cancelled deploy wait for the install, and a job run two hours", () => {
-    const files = (provider: string, registry: string, more = {}) => {
-      const plan = linuxgsm(5400);
+  it("let the step after a cancelled deploy wait for the install, and a job run two hours, or three for the longest one", () => {
+    const files = (provider: string, registry: string, more = {}, install = 5400) => {
+      const plan = linuxgsm(install);
       const cicd = { ...plan.cicd, provider, registry, ...more };
       return renderWorkflowFiles(DeployPlanSchema.parse({ ...plan, cicd }), {
         ...testContext(),
@@ -383,5 +383,12 @@ describe("the scripts and jobs of a game in LinuxGSM's image", () => {
       "timeoutInMinutes: 120",
     );
     expect(files("gitlab-ci", "gitlab-registry")).toMatch(/timeout: "?2 hours/);
+    const bitbucket = { registryHost: "ghcr.io/acme" };
+    expect(files("bitbucket-pipelines", "ghcr", bitbucket)).not.toContain("max-time:");
+    // Counter-Strike 2 is 60 GB (#650): the longest install fits in the job too.
+    expect(files("github-actions", "ghcr", {}, 7200)).toContain("flock -w 8100 7");
+    expect(files("azure-pipelines", "ghcr", bitbucket, 7200)).toContain("timeoutInMinutes: 180");
+    expect(files("gitlab-ci", "gitlab-registry", {}, 7200)).toMatch(/timeout: "?3 hours/);
+    expect(files("bitbucket-pipelines", "ghcr", bitbucket, 7200)).toContain("max-time: 180");
   });
 });
