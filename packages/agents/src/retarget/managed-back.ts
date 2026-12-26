@@ -553,6 +553,7 @@ export async function startBack(
   const again = `${RUN_COMMAND} --to ${to}${flags}`;
   const fresh = backDeps(deps);
   let session: MoveSession | undefined;
+  let bucket: KeptBucket | undefined;
   await planBack(deps, old, to, options, async (plan, kept) => {
     const sets = await requireKnownValues(deps, old, { again, there: () => true });
     const retarget: Retarget = {
@@ -574,7 +575,8 @@ export async function startBack(
       services,
       ...(options.engine === undefined ? {} : { preference: options.engine }),
     });
-    await seedValues(deps, fresh, { plan, bucket: (await kept?.values()) ?? {} });
+    bucket = kept;
+    await seedValues(deps, fresh, { plan, bucket: {} });
     session = await openSession(
       fresh,
       { ...plan, retarget },
@@ -613,6 +615,10 @@ export async function startBack(
   if (session === undefined) throw new Error("The move has no session.");
   const move: BackMove = { base: session, fresh, deps, old, cloud };
   try {
+    // The key's secret: only the user's yes puts it on this computer.
+    if (bucket !== undefined) {
+      await seedValues(deps, fresh, { plan: session.plan, bucket: await bucket.values() });
+    }
     await startMoveServers(fresh, {});
     await noteMove(move, {});
     await savePlan(session, session.plan);
