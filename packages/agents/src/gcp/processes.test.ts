@@ -11,6 +11,7 @@ import {
   type DeclaredApp,
   DeclaredAppSchema,
   type DeployPlan,
+  DeployPlanSchema,
   readArtifact,
   writeArtifact,
 } from "@opscrew/plan-schema";
@@ -128,7 +129,9 @@ describe("the design of an app with workers and jobs on Cloud Run", () => {
     await writeArtifact("requirements", deps.paths.files.requirements, north);
     await expect(design(deps, { declared: DECLARED })).rejects.toMatchObject({
       message: expect.stringMatching(/can't start report and tick on Cloud Run in europe-north1/),
-      hint: expect.stringMatching(/another region .*--set compute=compute-engine/),
+      hint: expect.stringMatching(
+        /another region .*--set compute=compute-engine.*`enabled: false`/,
+      ),
     });
     const server = { declared: DECLARED, setFlags: ["compute=compute-engine"] };
     expect((await design(deps, server)).plan.target).toMatchObject({ compute: "compute-engine" });
@@ -138,9 +141,17 @@ describe("the design of an app with workers and jobs on Cloud Run", () => {
     await rm(deps.paths.files.plan);
     // A worker needs no scheduler.
     const workers = app({ workers: [{ name: "mailer", command: "node m.js" }] });
-    expect((await design(deps, { declared: workers })).plan.target).toMatchObject({
-      compute: "cloud-run",
-    });
+    const { plan } = await design(deps, { declared: workers });
+    expect(plan.target).toMatchObject({ compute: "cloud-run" });
+    // Nor do jobs that are turned off, in the plan or where the app declares them.
+    const jobs = DECLARED.processes?.cron ?? [];
+    const off = jobs.map((job) => ({ ...job, enabled: false }));
+    const without = { ...plan, processes: { ...plan.processes, cron: off } };
+    await writeArtifact("plan", deps.paths.files.plan, DeployPlanSchema.parse(without));
+    for (const declared of [workers, app({ cron: off })]) {
+      const next = (await design(deps, { declared })).plan;
+      expect(next.target).toMatchObject({ compute: "cloud-run" });
+    }
   });
 
   it("refuses a schedule that no crontab has, and a worker that is too large", async () => {
@@ -348,7 +359,16 @@ describe("provision of an app with workers and jobs on Cloud Run", () => {
 /** What goes wrong in one run: see `__fixtures__/cloud_run.py`. */
 type Wrong = Partial<
   Record<
-    "fails" | "cancels" | "silent" | "gone" | "refuses" | "turns" | "breaks" | "denied" | "loses",
+    | "fails"
+    | "cancels"
+    | "silent"
+    | "gone"
+    | "refuses"
+    | "turns"
+    | "breaks"
+    | "denied"
+    | "loses"
+    | "starts",
     string[]
   >
 > & {
@@ -701,6 +721,18 @@ describe.skipIf(python === undefined)("a deploy of the workers and jobs on Cloud
     const file = join(project.deps.paths.root, plan.cicd.workflowPath);
     const names = stepsOf(await readFile(file, "utf8")).map(({ name }) => name.split(" ")[0]);
     expect(names.slice(-5)).toEqual(["Check", "Run", "Deploy", "Give", "Put"]);
+  });
+
+  it("changes a job also when a run of it starts right before", async () => {
+    const shop = await provisioned(DECLARED);
+    const { imageOf, failed, log } = await cloudAfter(shop, ["app:1", "app:2"], {
+      0: { starts: ["tick"] },
+      1: { starts: ["tick"], fails: ["mailer app:2"] },
+    });
+    expect(failed).toBe(true);
+    expect(log).not.toContain("changed meanwhile");
+    expect(log).toContain("The scheduled job tick gets app:2.");
+    expect(imageOf("tick"), log).toBe("app:1");
   });
 
   it("doesn't count a worker as running when Google Cloud doesn't say so", async () => {
