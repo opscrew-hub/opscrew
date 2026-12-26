@@ -582,6 +582,39 @@ describe.skipIf(!findExecutable("git"))("runProvision with extra servers", () =>
     );
   });
 
+  it("with --plan-only on an extra server its plan replaces, plans nothing for the one that goes", async () => {
+    const { plan, privateKeys } = networkedPlan();
+    const engine = new FakeEngine({ outputs: splitOutputs() });
+    const s = await setup({
+      plan: DeployPlanSchema.parse({
+        ...plan,
+        deployment: { lastApplyAt: DEPLOYED_AT, placement: { db: "data" } },
+        tuning: [{ setting: "vm.swappiness", value: 10, server: "data" }],
+      }),
+      privateKeys,
+      engine,
+    });
+    await updateServerAddresses(s.deps.paths, (current) => ({
+      ...current,
+      servers: { data: { ipv4: DATA_IPV4, ipv6: DATA_IPV6 } },
+    }));
+    engine.scenario.changes = [
+      {
+        address: "module.server_data.hcloud_server.this",
+        type: "hcloud_server",
+        name: "this",
+        provider: "registry.opentofu.org/hetznercloud/hcloud",
+        action: "replace",
+      },
+    ];
+    const planned = await runProvision(s.deps, { services: s.services, planOnly: true });
+    expect(planned.serverHostPlanHashes).toBeUndefined();
+    expect(followingPlans(planned)).toEqual([
+      { plan: "the private network's host plans", certain: true },
+      { plan: "the host plan that tunes server data", certain: true },
+    ]);
+  });
+
   it("in a script that names an applied infrastructure plan again, plans afresh rather than applying it twice", async () => {
     const { plan, privateKeys } = networkedPlan();
     const deployed = DeployPlanSchema.parse({
@@ -874,6 +907,15 @@ describe.skipIf(!findExecutable("git"))("runProvision with extra servers", () =>
   it("puts Portainer on the own app server's private address once the network is up there", async () => {
     const { plan, privateKeys, prefix } = withLaptop(withPortainer(ownPlan()), ["app"]);
     const s = await ownAppSetup(plan, privateKeys);
+    const planned = await runProvision(s.deps, {
+      services: s.services,
+      hostKey: ED25519_FINGERPRINT,
+      planOnly: true,
+    });
+    expect(followingPlans(planned)).toContainEqual({
+      plan: "the host plan that puts Portainer's web UI on your server's private address",
+      certain: true,
+    });
     const privatePort = `${prefix}.1:9443:9443`;
     const portainerCompose = (hostPlan: HostPlan | undefined) =>
       String(hostPlan && stepOf(hostPlan, "portainer")?.params.composeFinal);

@@ -9,7 +9,7 @@ import { type DeployPlan, isServerlessProvider } from "@opscrew/plan-schema";
 import { savedLocalPlanChanges } from "../localhost/plan";
 import { readSavedPlanChanges, type SavedPlanKind } from "../shared/saved-plan";
 import { infraConfirmPhrase, remakesLostServer } from "./lost-guard";
-import { laterTexts } from "./more-plans";
+import { laterTexts, notCheckedTexts } from "./more-plans";
 import { changesNothing, findSavedPlan } from "./plan-apply";
 import type { ProvisionResult, SavedPlan } from "./types";
 
@@ -272,8 +272,8 @@ export function restText(
 
 /** What a `--plan-only` run could not look at, as one sentence. */
 export function notCheckedText(result: Pick<ProvisionResult, "notChecked">): string | undefined {
-  const { notChecked = [] } = result;
-  return notChecked.length === 0 ? undefined : `Not checked here: ${notChecked.join("; ")}.`;
+  const texts = notCheckedTexts(result.notChecked);
+  return texts.length === 0 ? undefined : `Not checked here: ${texts.join("; ")}.`;
 }
 
 /**

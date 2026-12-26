@@ -33,6 +33,7 @@ export const TEMPLATE_REVISIONS = {
   "gha-check": 3,
   "gha-outside-check": 1,
   "gha-portainer": 6,
+  "gha-own-swarm": 1,
   "gha-cloudflare-workers": 1,
   "gha-pages": 1,
   "gha-hosting": 2,

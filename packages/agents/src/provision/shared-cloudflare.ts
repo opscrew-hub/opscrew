@@ -42,6 +42,7 @@ import {
 } from "../shared";
 import { siteForProbeRule } from "../shared/wordpress-site";
 import { type CloudflareSetup, cloudflareTokenMissing, portainerCloudflare } from "./credentials";
+import { type OriginTlsStep, originTlsToCome } from "./origin-tls";
 import { approveLaterHint } from "./plan-apply";
 import { follows } from "./plan-steps";
 import type { LaterPlan, ProvisionResult, ProvisionServices } from "./types";
@@ -635,6 +636,8 @@ export interface SharedCloudflareInput {
    * also when the apply stops after creating it.
    */
   keepOriginCertificate?: (certificate: string) => Promise<void>;
+  /** The app's origin TLS as planned, whose clean-up at Cloudflare waits for the server. */
+  originTls?: OriginTlsStep;
 }
 /** The outcome of {@link applySharedCloudflare}. */
 export interface SharedCloudflareResult {
@@ -815,6 +818,11 @@ export async function applySharedCloudflare(
       plan: "the infrastructure plan",
       why: `The infrastructure plan follows once this Cloudflare plan is applied, because it needs the one-time PIN login the Cloudflare plan adds (in scripts: run \`${command} --approve ${main.plan.hash}\`, then again with \`--approve\` and the infrastructure plan's hash).`,
     });
+  }
+  if (input.planOnly && main !== undefined && input.originTls !== undefined) {
+    for (const plan of originTlsToCome(input.originTls, main.plan, command)) {
+      follows(deps, later, plan);
+    }
   }
   return {
     fields,

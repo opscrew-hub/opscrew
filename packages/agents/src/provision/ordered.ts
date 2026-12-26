@@ -16,7 +16,7 @@ import {
 } from "./created";
 import { type PlanAndApplyOptions, type PlanAndApplyResult, planAndApply } from "./plan-apply";
 import { currentOutputs } from "./steps";
-import type { LaterPlan, ProvisionServices } from "./types";
+import type { PlanToCome, ProvisionServices } from "./types";
 
 /** True for a server OpsCrew orders with two plans. */
 export function ordersServer(plan: Pick<DeployPlan, "target">): boolean {
@@ -27,7 +27,7 @@ export function ordersServer(plan: Pick<DeployPlan, "target">): boolean {
 }
 
 /** What a `--plan-only` run that shows the first of the two plans says of the second. */
-export function orderedServerFollows(): LaterPlan & { plan: string } {
+export function orderedServerFollows(): PlanToCome {
   return {
     plan: "the infrastructure plan that installs the new server with your SSH key",
     why: "A second infrastructure plan, which installs the ordered server again with your admin SSH key, follows once the order is applied, because OpsCrew can read its system image's id only then: applying the order shows it and asks for its approval separately.",

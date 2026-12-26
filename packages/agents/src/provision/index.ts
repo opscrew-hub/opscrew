@@ -54,7 +54,9 @@ export {
   type FollowingPlan,
   followingPlans,
   laterTexts,
+  type MorePlansFields,
   morePlansText,
+  notCheckedTexts,
 } from "./more-plans";
 export {
   applyOwnHostPlan,
@@ -167,6 +169,7 @@ export type {
   GitHubApi,
   LaterPlan,
   MailServerOutcome,
+  NotChecked,
   OwnServerServices,
   ProvisionOptions,
   ProvisionResult,

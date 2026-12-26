@@ -849,6 +849,16 @@ describe.skipIf(!findExecutable("git"))("runProvision with a PostgreSQL rebuild 
         const cancel = (planOnly: boolean) =>
           runProvision(s.deps, { services, planOnly, cancelPostgresRebuild: true });
         const preview = await cancel(true);
+        const others = {
+          plan: "provision's other plans",
+          certain: false,
+          when: "if anything else has to change",
+        };
+        // Its second plan asks for an approval of its own, and nothing follows that one.
+        expect(followingPlans(preview)).toEqual([
+          { plan: "the plan that lets the deploys go on", certain: true },
+          others,
+        ]);
         expect(preview.postgresRebuildPlanHash).not.toBe(stage.postgresRebuildPlanHash);
         expect((await cancel(false)).postgresReleaseStaged).toBe(true);
         expect(await github.getRepoVariable("acme", "shop", "OPSCREW_DEPLOY_PAUSED")).toBeDefined();
@@ -863,9 +873,9 @@ describe.skipIf(!findExecutable("git"))("runProvision with a PostgreSQL rebuild 
         });
         expect(revertedPlan).toContain(": *enabled");
         expect(parse(revertedPlan).deployment.postgresDataGenerations).toBeUndefined();
-        expect((await cancel(true)).postgresRebuildPlanHash).not.toBe(
-          preview.postgresRebuildPlanHash,
-        );
+        const resume = await cancel(true);
+        expect(resume.postgresRebuildPlanHash).not.toBe(preview.postgresRebuildPlanHash);
+        expect(followingPlans(resume)).toEqual([others]);
         await cancel(false);
         expect(
           await github.getRepoVariable("acme", "shop", "OPSCREW_DEPLOY_PAUSED"),

@@ -706,6 +706,16 @@ describe("provision on a cPanel account", () => {
     expect(again.error).toBeUndefined();
     expect(again.result?.hostingPlanHashes).toBeUndefined();
     expect(followingPlans(again.result ?? {})).toEqual([]);
+
+    // A new version of the agent alone: plan B may have nothing to change.
+    s.fake.writeText(`${FOLDER}/agent.sh`, "# an older agent\n", 0o700);
+    const updated = await s.run({ planOnly: true });
+    expect(updated.result?.hostingPlanHashes).toHaveLength(1);
+    expect(followingPlans(updated.result ?? {})[0]).toEqual({
+      plan: "hosting plan B (the app)",
+      certain: false,
+      when: "if it needs a change",
+    });
   });
 
   it("approves the plans that turn drills on with allowDestroy and <app>-drill typed, and the others as before", async () => {

@@ -1,7 +1,7 @@
 /** What a `--plan-only` run says of the plans it can't show, and its steps that may stop alone. */
 import { type ErrorCode, errorText, isUserFacingError } from "@opscrew/core";
 import type { PhaseDeps } from "../context";
-import type { LaterPlan } from "./types";
+import type { LaterPlan, NotChecked, PlanToCome } from "./types";
 
 /**
  * Says why a plan follows only later, and keeps it for the run's result (`later`), which the last
@@ -10,7 +10,7 @@ import type { LaterPlan } from "./types";
 export function follows(
   deps: Pick<PhaseDeps, "reporter">,
   later: LaterPlan[] | undefined,
-  plan: LaterPlan & { plan: string },
+  plan: PlanToCome,
 ): void {
   deps.reporter.info(plan.why);
   later?.push(plan);
@@ -23,7 +23,7 @@ export function follows(
  */
 export interface Unplanned {
   later: LaterPlan[];
-  notChecked: string[];
+  notChecked: NotChecked[];
 }
 
 /** Where a stopped step's reason goes; an error with any other code stops the whole run. */
@@ -39,6 +39,9 @@ const STOPS: Partial<Record<ErrorCode, keyof Unplanned>> = {
   CREDENTIALS_MISSING: "notChecked",
   PROVIDER_ERROR: "notChecked",
 };
+
+/** Why a stopped step that makes no plan leaves none to follow. */
+const NO_PLAN_STEP = "the step only looks; the plans it is for are named by their own steps";
 
 /**
  * Runs one read-only step of a `--plan-only` run. One that stops with a plain reason doesn't take
@@ -58,18 +61,18 @@ export async function planStep<T>(
     const kind = isUserFacingError(error) ? STOPS[error.code as ErrorCode] : undefined;
     if (kind === undefined) throw error;
     const reason = deps.redactor.redact(errorText(error));
+    const plan = `${what.charAt(0).toLowerCase()}${what.slice(1)}`;
     if (kind === "later" && noPlan) {
       const why = `${what} can't be made yet: ${reason}`;
       deps.reporter.info(why);
-      unplanned.later.push({ why });
+      unplanned.later.push({ why, noPlan: NO_PLAN_STEP });
     } else if (kind === "later") {
-      const plan = `${what.charAt(0).toLowerCase()}${what.slice(1)}`;
       const why = `${what} can't be made yet: ${reason}`;
       follows(deps, unplanned.later, { plan, why, when: "if it needs a change" });
     } else {
-      const open = `${what} (${reason})`;
-      deps.reporter.info(open);
-      unplanned.notChecked.push(open);
+      const text = `${what} (${reason})`;
+      deps.reporter.info(text);
+      unplanned.notChecked.push(noPlan ? { text, noPlan: NO_PLAN_STEP } : { text, plan });
     }
     return undefined;
   }

@@ -74,3 +74,55 @@ deploying and removing an app's Docker Swarm stack over SSH on an existing Swarm
   `StackPlan` without touching host firewall, systemd, or Swarm cluster membership.
 - Moving an app's data to another Swarm node is explicit: stop the app, copy its
   `<stack>_*` volumes to the new node, remove `.opscrew/own-swarm.json`, and re-provision.
+
+## Amendment (2026-12-26, #619): the app's image, release commands and one-time setups
+
+- **The image.** The environment's workflow builds and pushes the app's image and tags it
+  `opscrew-<environment>.next`. `opscrew provision` reads that tag's digest and, as `opscrew promote`
+  does, the image's record of the run and branch that built it; it refuses another image. The digest
+  is in the stack file, so the plan's hash binds it. GitHub gets no login to the Swarm.
+- **A private image.** The nodes pull it with the login the manager's own Docker has
+  (`--with-registry-auth`). OpsCrew makes, sees and stores none; before the approval it asks the
+  manager whether it can read the image.
+- **Stages.** With a release command or a one-time setup, one `SwarmHostPlan` binds up to three stack
+  files, `stages` next to `stackSha256`, and one approval covers them. The details list each file and
+  say that the command runs with the login that owns the database. The first two are partial files,
+  sent without `--prune`: the data services with their setups, then the release command. The app
+  isn't in them, so it goes on as it runs. The full file comes last, with `--prune`.
+- **The companions the command needs** (`app.dependsOn`) are in the first stage when they are missing
+  or stopped, with the label `opscrew.companion.new` on the service (not on its tasks, so taking it
+  off restarts nothing). The full file has no such label: a companion that runs without it is in use
+  by a version, stays out of the first stage and changes only with the full file. OpsCrew reads this
+  before the approval (`swarmServiceUses`: image, count, volumes and label names, read-only). In a
+  Portainer the workflow decides the same from the file on the deploy branch.
+- **One folder, one writer.** Swarm starts a new service while a removed one still stops. A companion
+  that would write to a folder where another one of the stack runs is refused before the approval, and
+  in a Portainer before the workflow writes anything.
+- **The deploy's number.** `OPSCREW_RUN` in the one-shot services is the highest one on the Swarm plus
+  one. It is in the files, so in the hash, and Swarm runs a one-shot again on a new one. Before each
+  step the read state must carry this deploy's number; another one stops the deploy.
+- **Two deploys at once** plan the same number, so the approval alone doesn't tell them apart. Right
+  after it, and again on the manager in each script that writes a file or deploys one, the highest
+  number on the Swarm must be the one this deploy expects: the one it planned from before its first
+  change, its own after it. Those scripts hold a lock on the app's folder, and the deploying one
+  checks the SHA-256 of the files it reads. A script waits for the lock for a minute at most, so none
+  goes on after its user was told that it failed. The values on its input count only once their last
+  line came, so a connection that is cut never deploys empty ones. Before a deploy's first change, a
+  `release` that holds a command and has no ended task of its present settings stops it too: sending
+  any stage would end that command halfway.
+- **Reads** (`swarmStackState`, `swarmTaskLogs`): the stack's services and tasks by name, with
+  states, exit codes and `OPSCREW_RUN` only; and a finished task's last lines, redacted, when it
+  failed.
+- **After a failure** the first stage is sent again, also when sending the release stage itself failed:
+  `release` is idle, without the owner's password, and the app was never touched. When that fails too,
+  the error says what may still run. `.opscrew/own-swarm.json` marks a deploy that hasn't come to its last
+  file, which `status` and `drift` name.
+- **Healthy, then "Deployed".** Provision waits until every service runs its present settings on
+  every copy, in the same containers for 30 seconds. When one doesn't, the deploy is recorded, since
+  it is on the Swarm, and the command fails and says what Docker says. An app without a web process,
+  `cron` and the workers of an app that keeps files are updated with the old copy stopped first, as
+  before, and Swarm goes back by itself when the new one fails.
+- **`rotate`, `stop`, `start` and `restart`** are refused before any change: they work on the Compose
+  project of a server, which a Swarm doesn't have. Each names the way that works.
+- **Rollback and promotion** are refused: both start from GitHub, which doesn't know what this Swarm
+  runs. The way back is an earlier image through `opscrew provision`.

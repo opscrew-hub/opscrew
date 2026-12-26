@@ -2669,6 +2669,7 @@ describe.skipIf(!findExecutable("git"))("the recovery copy on Azure DevOps and B
     if (!("result" in planned)) throw planned.error;
     // Said, but no further plan: the run that applies this one asks for it itself.
     expect(planned.result.later).toContainEqual({
+      noPlan: expect.any(String),
       why: expect.stringContaining(RECOVERY_KEY_SECRET),
     });
     expect(followingPlans(planned.result)).toEqual([]);

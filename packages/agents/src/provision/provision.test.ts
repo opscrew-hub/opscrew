@@ -57,7 +57,7 @@ import {
 import { withCreatedCopies } from "../testing/on-demand";
 import { firstAppLook, noOtherApps } from "../testing/other-apps";
 import { staleServerFirewallPlanJson } from "./__fixtures__/stale-server-firewall";
-import { followingPlans, laterTexts } from "./more-plans";
+import { followingPlans, laterTexts, notCheckedTexts } from "./more-plans";
 import { pendingPlans } from "./pending-plans";
 import { findSavedPlan } from "./plan-apply";
 import { DEPLOY_SETUP_BRANCH } from "./publish";
@@ -1569,7 +1569,9 @@ describe.skipIf(!findExecutable("git"))("runProvision", () => {
 
         const planned = await runProvision(s.deps, { services: s.services, planOnly: true });
         expect(planned.poolPlanHash).toBeUndefined();
-        expect(planned.notChecked).toContainEqual(expect.stringContaining(message));
+        expect(planned.notChecked).toContainEqual(
+          expect.objectContaining({ text: expect.stringContaining(message) }),
+        );
       },
     );
 
@@ -1630,7 +1632,7 @@ describe.skipIf(!findExecutable("git"))("runProvision", () => {
       expect(s.handler.requests).toEqual([]);
       expect([pool.deleted, s.github.secrets.size, s.github.pulls]).toEqual([[], 0, []]);
       const planned = await runProvision(s.deps, { services: s.services, planOnly: true });
-      const open = [...laterTexts(planned.later), ...(planned.notChecked ?? [])];
+      const open = [...laterTexts(planned.later), ...notCheckedTexts(planned.notChecked)];
       expect(open).toContainEqual(expect.stringContaining(message));
     };
     await stopped({}, new FakeServerPool([]), "token of their own at Hetzner Cloud");

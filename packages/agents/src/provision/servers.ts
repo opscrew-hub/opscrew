@@ -48,7 +48,7 @@ import {
   loginShell,
 } from "../shared/servers";
 import { networkServer } from "../vpn/servers";
-import { applyNetworkPlans, type NetworkServer } from "./network";
+import { applyNetworkPlans, type NetworkServer, networkInPlace } from "./network";
 import {
   addExtraServerCheckKey,
   applyExtraOwnHostPlan,
@@ -564,8 +564,15 @@ export async function serverHostPlans(
   const hasMeshNodes = (plan.network?.mesh?.nodes.length ?? 0) > 0;
   if (plan.network === undefined || (!hasWireGuard && !hasMeshNodes)) return outcomes;
   if (planOnly && (pending || !(await serversExist(deps, plan)))) {
+    // Each server is there with its part of it, and only something else on one changes first.
+    const own = ownNetworkServers(input);
+    const joined =
+      own.length > 0 &&
+      (await serversExist(deps, plan)) &&
+      (await networkInPlace(deps, input, own));
     follows(deps, input.later, {
       plan: "the private network's host plans",
+      ...(joined ? { when: "if they need a change" } : {}),
       why: "The private network's host plans follow once every server exists and is set up: they need each server's address and what it runs. Applying the plans above shows them and asks for their approval (in scripts: run with `--approve` and these hashes, then again with `--approve` and theirs).",
     });
     return outcomes;
@@ -578,6 +585,22 @@ export async function serverHostPlans(
     ...run,
   });
   return [...outcomes, ...network.values()];
+}
+
+/** The app's servers the user owns as the network's host plan reaches them, as inspected before. */
+function ownNetworkServers(
+  input: Pick<ServerHostPlansInput, "plan" | "ownRun" | "extraOwn">,
+): NetworkServer[] {
+  const app = input.ownRun === undefined ? [] : [{ ...input.ownRun, name: APP_SERVER }];
+  return [...app, ...input.extraOwn].map(({ name, session, facts, host, verifyLogin }) => ({
+    name,
+    remote: session.remote,
+    facts,
+    apply: host.apply,
+    verifyLogin,
+    sshPort: networkSshPort(facts, session.connection.port),
+    alone: otherActiveApps(facts.apps, input.plan.app.name).length === 0,
+  }));
 }
 
 /** True when this computer knows the address of every server OpsCrew creates for the plan. */

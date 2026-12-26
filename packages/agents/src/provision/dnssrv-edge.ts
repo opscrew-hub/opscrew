@@ -34,7 +34,7 @@ import {
   usesCompactEdgeCidrs,
   usesDns01OriginCertificate,
 } from "@opscrew/iac-templates";
-import { APP_SERVER, type DeployPlan } from "@opscrew/plan-schema";
+import { APP_SERVER, type DeployPlan, isCloudTarget } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { requireDnssrvAcmeToken, requireProviderAcmeToken } from "../dnssrv/acme-token";
 import { DNSSRV_DEFAULT_URL, type DnssrvClient } from "../dnssrv/client";
@@ -52,7 +52,7 @@ import { type LeftAtEdge, leftNote } from "../dnssrv/left";
 import { type DnssrvRecordsOutcome, syncDnssrvRecords } from "../dnssrv/records";
 import { approveAndApplyHostPlan, type HostPlanOutcome } from "../shared/host-plan";
 import { lookupPublicAddresses, type PublicAddressLookup } from "../shared/public-dns";
-import { committableUrl } from "../shared/server-address";
+import { committableUrl, serverAddress } from "../shared/server-address";
 import type { ServerAddress } from "../shared/server-record";
 import { pollUntil } from "../shared/wait";
 import type { NetworkServer } from "./network";
@@ -514,6 +514,19 @@ export async function originCertificateStep(
   const app = plan.app.name;
   const wanted = certificateOf(plan);
   const planOnly = input.planOnly === true ? { planOnly: true } : {};
+  if (
+    input.planOnly === true &&
+    isCloudTarget(plan.target) &&
+    (await serverAddress(deps, plan)) === undefined
+  ) {
+    if (wanted !== undefined) {
+      follows(deps, input.later, {
+        plan: "the host plan for the server's certificate",
+        why: "The host plan for the server's certificate follows once the server exists: the run that creates it shows the plan and asks for its approval separately.",
+      });
+    }
+    return undefined;
+  }
   if (wanted === undefined) {
     if ((await recordedCertificate(deps.paths)) === undefined) {
       const { domain, www } = plan.dns;

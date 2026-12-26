@@ -14,9 +14,11 @@ import {
   laterTexts,
   loginsNeedSecrets,
   type MailServerOutcome,
+  type MorePlansFields,
   mailReplaceLines,
   mailServerRest,
   notCheckedText,
+  notCheckedTexts,
   OFFSITE_KEY_VARS,
   OWN_SERVER_BACKUPS_NOTE,
   type PendingPlan,
@@ -518,7 +520,7 @@ function replacedRecordTexts(
 }
 
 /** The plans that can only be made once the ones shown are applied, as the CLI's last line has them. */
-function morePlansData(result: Pick<ProvisionResult, "later" | "mailServer">): {
+function morePlansData(result: MorePlansFields): {
   morePlans?: FollowingPlan[];
 } {
   const morePlans = followingPlans(result);
@@ -877,7 +879,7 @@ export function registerDeployTools(
         const local = plan.target.provider === "localhost";
         const { mailServer } = result;
         const cost = own || portainer ? undefined : plan.cost;
-        const { notChecked = [] } = result;
+        const notChecked = notCheckedTexts(result.notChecked);
         const later = laterTexts(result.later);
         const provision = `npx opscrew provision${flag}`;
         if (pending.length === 0) {
@@ -889,6 +891,7 @@ export function registerDeployTools(
               data: {
                 ...(later.length > 0 ? { later } : {}),
                 ...(notChecked.length > 0 ? { notChecked } : {}),
+                ...morePlansData(result),
                 cost,
               },
             };
@@ -1429,7 +1432,7 @@ export function registerDeployTools(
                 localOnlyRun
                   ? "Next: call opscrew_verify to check the app on the user's computer."
                   : swarmPlanHash !== undefined
-                    ? "Next: call opscrew_verify to check the live site. A Swarm app has no pull request or deploy secrets: opscrew_plan and opscrew_apply deploy each change."
+                    ? "Next: call opscrew_verify to check the live site. Merging builds a new version's image and deploys nothing on a Swarm: once the deploy workflow has built it, opscrew_plan and opscrew_apply put it live."
                     : nextLine(result, secrets),
               ]),
         ].join("\n");
