@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { parseAllDocuments } from "yaml";
-import { testContext } from "../__fixtures__/plans";
+import { testContext, testPlan } from "../__fixtures__/plans";
 import type { RuntimeContext } from "../runtime";
 import { checkGameServerAgent, gameAgentApprovalNote } from "../runtime/game-agent";
 import { nativePlan } from "./__fixtures__/native-servers";
@@ -87,8 +87,8 @@ function planOn(
   });
 }
 
-/** The one deploy step of `plan`: its script, and the variables Azure maps into it. */
-function deployStep(plan: DeployPlan): { script: string; env: Record<string, string> } {
+/** Every step of `plan`'s pipelines: its script, and the variables Azure maps into it. */
+function stepsOf(plan: DeployPlan): { script: string; env: Record<string, string> }[] {
   const steps: { script: string; env: Record<string, string> }[] = [];
   const visit = (node: unknown): void => {
     if (typeof node !== "object" || node === null) return;
@@ -102,7 +102,12 @@ function deployStep(plan: DeployPlan): { script: string; env: Record<string, str
     for (const [key, value] of Object.entries(node)) if (key !== "script") visit(value);
   };
   for (const doc of parseAllDocuments(renderWorkflow(plan, context()).content)) visit(doc.toJS());
-  const found = steps.filter((step) => step.script.includes("OPSCREW_NATIVE"));
+  return steps;
+}
+
+/** Its one deploy step. */
+function deployStep(plan: DeployPlan): { script: string; env: Record<string, string> } {
+  const found = stepsOf(plan).filter((step) => step.script.includes("OPSCREW_NATIVE"));
   expect(found).toHaveLength(1);
   return found[0] as { script: string; env: Record<string, string> };
 }
@@ -239,6 +244,33 @@ describe.each(PIPELINES)("a bare-metal game's agent from %s (#637)", (provider) 
     expect(renderWorkflow(planOn(provider, BERCON), context()).content).toContain(RCON_NAME);
   });
 
+  it("asks no more repeats of a pattern than Alpine's grep takes, in any step", () => {
+    const image = (more: Record<string, unknown>) =>
+      DeployPlanSchema.parse({
+        ...testPlan({ postgres: true }),
+        cicd: { provider, branch: "main", ...CICD[provider] },
+        ...more,
+      });
+    const agent = { enabled: true, dataDir: "d", allowedActions: ["status"], appDataPath: "/d" };
+    const steps = [
+      planOn(provider, false),
+      planOn(provider, BERCON, { postgres: true }),
+      planOn(provider, SATISFACTORY, { serverScript: "sfserver" }),
+      image({}),
+      image({ deploy: { ...testPlan().deploy, strategy: "recreate" }, gameServer: { agent } }),
+    ].flatMap(stepsOf);
+    const counts = steps.flatMap(({ script }) =>
+      [...script.matchAll(/\{(\d*)(?:,(\d*))?\}/g)].flatMap(([, from, to]) => [
+        Number(from ?? 0),
+        Number(to ?? 0),
+      ]),
+    );
+    // The agent token's own form is among them, so the patterns were found.
+    expect(counts).toContain(128);
+    // RE_DUP_MAX: BusyBox with musl refuses the whole pattern above it, whatever the value.
+    expect(Math.max(...counts)).toBeLessThanOrEqual(255);
+  });
+
   it.skipIf(!shWorks())("is a script sh reads", () => {
     for (const more of [{}, BERCON]) {
       for (const postgres of [false, true]) {
@@ -373,11 +405,22 @@ describe.each(PIPELINES)("a bare-metal game's agent from %s (#637)", (provider) 
       expect(done.status, done.output).toBe(0);
       expect(done.file).toBe(`${both}${RCON_NAME}=${made}\n`);
       expectUnseen(done, token, made);
-      const refused = deploy(plan, { ...values, [RCON_NAME]: `${made}"$(id)` });
-      expect(refused.status).toBe(1);
-      expect(refused.output).toContain("doesn't look like one the game makes");
-      expect(refused.file).toBeUndefined();
-      expectUnseen(refused, token, made);
+      const longest = `${"a".repeat(512)}.${"AB12".repeat(64)}`;
+      expect(deploy(plan, { ...values, [RCON_NAME]: longest }).file).toBe(
+        `${both}${RCON_NAME}=${longest}\n`,
+      );
+      for (const bad of [
+        `${made}"$(id)`,
+        `${longest}A`,
+        `short.${"AB12".repeat(8)}`,
+        "a".repeat(64),
+      ]) {
+        const refused = deploy(plan, { ...values, [RCON_NAME]: bad });
+        expect(refused.status).toBe(1);
+        expect(refused.output).toContain("doesn't look like one the game makes");
+        expect(refused.file).toBeUndefined();
+        expectUnseen(refused, token, bad);
+      }
     });
   });
 });
@@ -477,6 +520,8 @@ describe("what each platform needs of its own (#637)", () => {
     });
     const refused = [
       ["csserver", { ...source(2001), rcon: { ...source(2001).rcon, protocol: "goldsrc" } }],
+      // Its RCON is on TCP, and the password works over UDP on the players' port too.
+      ["cod4server", source(2001)],
       ["arkserver", source(27020)],
       ["pwserver", source(25575)],
     ] as const;

@@ -807,8 +807,8 @@ On [Bitbucket Pipelines](bitbucket.md#a-game-servers-agent) one secured variable
   environment's name outside prod). `opscrew provision` stores it for you beside the other deploy
   secrets.
 - **On Bitbucket, some bare-metal games can't have RCON** (`console: rcon`), and the plan is refused:
-  those whose [console answers on the game's public port](#consoles-on-the-games-public-port), and
-  those where RCON's password also makes a player an admin (ARK, Palworld). Anyone allowed to start a
+  those whose [console answers on the game's public port](#consoles-on-the-games-public-port), Call of
+  Duty 4 (`cod4server`) among them, and those where RCON's password also makes a player an admin (ARK, Palworld). Anyone allowed to start a
   pipeline there can replace the password for that run, with one that then works from the internet.
   `console: linuxgsm` works for them. Satisfactory is allowed, since only the game can make its token.
 
@@ -1827,7 +1827,7 @@ then restart the game. `console: linuxgsm` stays the default.
 |---|---|---|
 | Source engine games: `ahl2server` `bb2server` `bmdmserver` `bsserver` `ccserver` `csgoserver` `cssserver` `dodsserver` `doiserver` `dysserver` `emserver` `fofserver` `gmodserver` `hl2dmserver` `hldmsserver` `insserver` `iosserver` `jbep3server` `l4d2server` `l4dserver` `mcvserver` `ndserver` `nmrihserver` `pvkiiserver` `sfcserver` `tf2server` `tf2cserver` `zmrserver` `zpsserver` | `source`, TCP on the game's port | `rcon_password` in the game's `cfg/<serverScript>.cfg` (`cfg/server.cfg` for `l4dserver`) |
 | Counter-Strike 2 (`cs2server`) | `source`, TCP on the game's port | `rcon_password` in `serverfiles/game/csgo/cfg/cs2server.cfg` |
-| Call of Duty 4 with CoD4x (`cod4server`) | `source`, TCP on the game's port | `rcon_password` in `serverfiles/main/cod4server.cfg` |
+| Call of Duty 4 with CoD4x (`cod4server`) | `source`, TCP on the game's port | `rcon_password` in `serverfiles/main/cod4server.cfg`. The password also works over UDP on the port players use: see [Consoles on the game's public port](#consoles-on-the-games-public-port) |
 | Minecraft: Java Edition and Paper (`mcserver`, `pmcserver`) * | `source`, its own TCP port | `serverfiles/server.properties` |
 | Factorio (`fctrserver`), Insurgency: Sandstorm (`inssserver`) | `source`, its own TCP port | `lgsm/config-lgsm/<serverScript>/secrets-<serverScript>.cfg`. Every user of the server can read the password in the process list, because LinuxGSM passes it as a start parameter |
 | Squad (`squadserver`), Squad 44 (`squad44server`) | `source`, its own TCP port, loopback only | `ServerConfig/Rcon.cfg` in the game's folder |
@@ -1938,6 +1938,11 @@ replaces that password with 32 random letters and digits.
 | QuakeWorld (`qwserver`) | `quakeworld`, UDP | A hash of the password and the time, which works again for about a minute | `ktx/qwserver.cfg` |
 | Xonotic (`xntserver`) | `darkplaces`, UDP | A hash that works once | `xntserver/data/server.cfg` |
 | Satisfactory (`sfserver`) | `satisfactory`, HTTPS on TCP | A token, over an encrypted connection | Nothing: see below |
+
+**Call of Duty 4 with CoD4x** (`cod4server`) belongs here too, though its `protocol` stays `source`. The
+agent uses its RCON on TCP, a port OpsCrew doesn't open. But the game takes the same password over UDP on
+the port players use, readable in each command. So everything below about the password holds for it. For a
+password you set yourself it doesn't: OpsCrew replaces that one, as in the other games of the first table.
 
 Set `rcon.port` to the game's own port, the one players connect to:
 

@@ -161,6 +161,7 @@ export {
   type LinuxGsmRconProtocol,
   type LinuxGsmRconWrite,
   linuxGsmRconGame,
+  linuxGsmRconReachable,
   linuxGsmRconRefusal,
   linuxGsmRconTransport,
 } from "./linuxgsm-rcon";

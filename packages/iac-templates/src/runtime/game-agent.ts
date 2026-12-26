@@ -28,6 +28,7 @@ import {
   type LinuxGsmRconProtocol,
   linuxGsmOf,
   linuxGsmRconGame,
+  linuxGsmRconReachable,
   linuxGsmRconRefusal,
   linuxGsmRconTransport,
   normalizeContainerPath,
@@ -431,11 +432,11 @@ export function checkGameServerAgent(plan: DeployPlan): void {
       plan.cicd.provider === "bitbucket-pipelines" &&
       agent.console === "rcon" &&
       own?.token !== true &&
-      (own?.port === "public" || own?.adminPassword === true)
+      (linuxGsmRconReachable(own) || own?.adminPassword === true)
     ) {
       throw new OpsCrewError(
         "INVALID_INPUT",
-        `gameServer.agent.console can't be rcon for ${script} on Bitbucket: ${own.port === "public" ? "the game's remote console answers on its public port" : "RCON's password also makes a player an admin in the game"}, and anyone allowed to start a pipeline there can replace the password for that run with one they know.`,
+        `gameServer.agent.console can't be rcon for ${script} on Bitbucket: ${linuxGsmRconReachable(own) ? "the game's remote console answers on its public port" : "RCON's password also makes a player an admin in the game"}, and anyone allowed to start a pipeline there can replace the password for that run with one they know.`,
         {
           hint: "Set gameServer.agent.console to linuxgsm and remove gameServer.agent.rcon: console commands then reach the game without a password. In opscrew/declared.yaml the two are game.agent.console and game.agent.rcon.",
         },
@@ -788,9 +789,10 @@ function linuxGsmRconLine(
     root === "data" ? `serverfiles/${file}` : file,
   );
   const isPublic = game.port === "public";
+  const reachable = linuxGsmRconReachable(game);
   const loopback = game.writes.some((write) => write.address !== undefined);
   const cycle = actions.includes("stop") && actions.includes("start");
-  const issue = isPublic || (LINUXGSM_RCON_PROTOCOLS as readonly string[]).includes(game.protocol);
+  const issue = reachable || (LINUXGSM_RCON_PROTOCOLS as readonly string[]).includes(game.protocol);
   const intro = `RCON for console-command (ADR 0043, 2026-12-25 amendment, ${issue ? "#601" : "#600"}): ${game.protocol} over ${transport} on port ${port}. `;
   const counts =
     "A command counts as done only when the game answered it, the agent never sends one twice, and never falls back to the game's console.";
@@ -809,7 +811,7 @@ function linuxGsmRconLine(
     ].join(" ");
   }
   return [
-    `${intro}OpsCrew turns it on with a password it generates${isPublic ? " (32 random letters and digits)" : ""}, writes only RCON's own settings in ${files.join(" and ")} in the game user's home folder, and takes them back when a later plan drops RCON.`,
+    `${intro}OpsCrew turns it on with a password it generates${reachable ? " (32 random letters and digits)" : ""}, writes only RCON's own settings in ${files.join(" and ")} in the game user's home folder, and takes them back when a later plan drops RCON.`,
     ...(isPublic
       ? [
           `The console listens on the game's own public port, ${port}/${transport}, which players reach from the internet, so no firewall rule can keep it private: anyone on the internet can try passwords there, and only the password protects it. OpsCrew allows this only for the games it lists by name.`,
@@ -822,7 +824,13 @@ function linuxGsmRconLine(
         }.`
       : "The game reads the settings when it next starts.",
     "The agent never restarts the game on its own.",
-    ...(isPublic
+    ...(game.alsoPublic === true
+      ? [
+          `The agent uses RCON over ${transport}, for which OpsCrew opens no port. But the game takes the same password over UDP on its own public port, ${port}/UDP, which players reach from the internet, so no firewall rule can keep the console private: anyone on the internet can try passwords there, and only the password protects it. OpsCrew allows this only for the games it lists by name.`,
+          "There the game takes the password readable in each command, so don't use it from another computer.",
+        ]
+      : []),
+    ...(reachable
       ? []
       : [
           loopback
@@ -861,7 +869,7 @@ function linuxGsmRconLine(
       : []),
     ...untried,
     refusedLine(game.token === true ? "token" : "password"),
-    isPublic
+    reachable
       ? `What this widens: a leaked agent token can run any RCON command of the game, as it already can in the game's console, and with one of them it can set another RCON password, which works from anywhere on the internet until the game's next start. RCON's password is in that file, in ${secrets} and in the deploy user's game-agent.env, and whoever holds it can run any RCON command from anywhere on the internet: kick and ban players, change the map and the settings, run the game's other config files, and stop the game. Before each command the agent checks that the game's own user holds the port, but a program that takes it between the check and the command gets what the agent sends.`
       : "What this widens: a leaked agent token can run any RCON command of the game, as it already can in the game's console; RCON's password is in that file and in the deploy user's game-agent.env, and whoever holds it can run any RCON command from any program on the server; before each login the agent checks that the game's own user holds the port, but a program that takes it between the check and the login gets the password.",
   ].join(" ");
