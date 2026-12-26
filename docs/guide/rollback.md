@@ -447,10 +447,11 @@ while you decide, OpsCrew changes nothing and asks you to run it again; when it 
 before the run starts, OpsCrew says which commit it builds instead. When that run waits in
 GitHub for a required reviewer, OpsCrew says so with the run's link: it deploys once the reviewer
 approves it. When deploys aren't paused, `--resume` alone says so and changes nothing. On a server it
-says so only once the server answered: a [crash-loop rollback](#automatic-rollback-on-a-crash-loop) you have since removed from
-the plan may still pause the deploys there. If OpsCrew can't read the server, it lifts the pause in
-GitHub, if there is one, and ends with an error that says so; with `--deploy` it changes nothing. A promoted
-environment takes no `--deploy`: run `--resume`, then `opscrew promote --to <env>`.
+says so only once the server answered: a [crash-loop rollback](#automatic-rollback-on-a-crash-loop)
+you have since removed from the plan may still pause the deploys there. If OpsCrew can't read the
+server, it lifts the pause in GitHub, if there is one, and ends with an error that says so; with
+`--deploy` it changes nothing. A promoted environment takes no `--deploy`: run `--resume`,
+then `opscrew promote --to <env>`.
 
 While a rollback pauses the environment, `npx opscrew provision` says that the files its pull
 request merges deploy only after `opscrew rollback --resume --deploy` (for a promoted environment,

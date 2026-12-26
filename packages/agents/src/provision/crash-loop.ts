@@ -234,8 +234,8 @@ export async function committedHasCrashLoop(
 
 /**
  * True when the controller may be on the server though the plan no longer asks for it, by what is
- * here (`leftOnServer` asks the server): this computer recorded its approved recipe, which a commit of the removal doesn't change, or the
- * committed plan still has it ({@link committedHasCrashLoop}).
+ * here (`leftOnServer` asks the server): this computer recorded its approved recipe, which a commit
+ * of the removal doesn't change, or the committed plan still has it ({@link committedHasCrashLoop}).
  */
 export async function hadCrashLoopController(
   deps: Pick<PhaseDeps, "paths" | "runner">,
