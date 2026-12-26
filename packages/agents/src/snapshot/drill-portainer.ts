@@ -43,6 +43,7 @@ import {
   DRILL_RUNNING_SECONDS,
   type DrillRecord,
   databaseCount,
+  drillCompanions,
   drillHealthSeconds,
   drillName,
   drillPlan,
@@ -117,8 +118,8 @@ const NOT_CHECKED =
 /** How many of the manual Portainer drills' records this computer keeps, the newest last. */
 const KEPT_DRILLS = 20;
 
-/** A word of the record: letters, digits and hyphens, never a value. */
-const WORD = /^[a-z0-9-]+$/;
+/** A word of the record: letters, digits, hyphens and a volume's `vol_`, never a value. */
+const WORD = /^[a-z0-9_-]+$/;
 
 /** One drill's record, the fields of a server's `drills.log` line (`drillRecord`'s shape). */
 const DrillRecordSchema = z.strictObject({
@@ -150,6 +151,7 @@ const DrillRecordSchema = z.strictObject({
   removal: z.enum(["removed", "kept", "failed"]).optional(),
   cleaned: z.boolean(),
   reason: z.string().regex(WORD).optional(),
+  companion: z.string().regex(WORD).optional(),
 });
 
 const DrillsFileSchema = z.strictObject({ drills: z.array(DrillRecordSchema).max(KEPT_DRILLS) });
@@ -410,6 +412,44 @@ async function databasesReady(
 }
 
 /**
+ * Waits until each companion of the copy runs and, with a health check, reports healthy, as a
+ * server's drill does before it starts the app (#617). `undefined` once all are; otherwise the first
+ * one, in the order they start in, that isn't.
+ */
+async function companionNotReady(copy: Copy, leftMs: number): Promise<string | undefined> {
+  const names = drillCompanions(copy.drill);
+  if (names.length === 0) return undefined;
+  const wait = copy.run.services.portainer?.wait;
+  let waiting: string | undefined;
+  const ended = await pollUntil(
+    async () => {
+      const containers = await copyContainers(copy);
+      waiting = undefined;
+      for (const name of names) {
+        const [container] = ofService(containers, name);
+        if (container === undefined) return { failed: name };
+        const { state, health } = await copy.client.containerInspect(
+          copy.environmentId,
+          container.id,
+        );
+        if (state === "exited" || state === "dead" || health === "unhealthy") {
+          return { failed: name };
+        }
+        if (state !== "running" || (health ?? "healthy") !== "healthy") waiting ??= name;
+      }
+      return waiting === undefined ? { failed: undefined } : undefined;
+    },
+    {
+      timeoutMs: Math.max(1, Math.min(HEALTH_MS, leftMs)),
+      intervalMs: HEALTH_POLL_MS,
+      sleep: wait?.sleep ?? realSleep,
+      now: wait?.now ?? Date.now,
+    },
+  );
+  return ended === undefined ? waiting : ended.failed;
+}
+
+/**
  * Puts `part` back from the snapshot `id` into the copy (`partRestore`): a stop-only part's
  * container stopped, its volumes filled by a busybox one-off, started again; the app's volumes
  * filled the same way; a database loaded by a one-off of its own image with the copy's secrets on
@@ -628,7 +668,9 @@ export async function drillInPortainer(
   const seconds = (from: Date) =>
     Math.max(0, Math.round((deps.clock.now().getTime() - from.getTime()) / 1000));
   let stackId: number | undefined;
-  const outcome = async (): Promise<Pick<DrillRecord, "result" | "reason" | "health">> => {
+  const outcome = async (): Promise<
+    Pick<DrillRecord, "result" | "reason" | "health" | "companion">
+  > => {
     const created = await createDrillStack(client, stackPlan, options());
     stackId = created.stackId;
     if (late()) return timedOut;
@@ -656,7 +698,13 @@ export async function drillInPortainer(
     }
     const app = await startDrillApp(client, stackPlan, stackId, options());
     if (late()) return timedOut;
-    if (app.failure !== undefined) return { result: "failed", reason: deployReason(app.failure) };
+    if (app.failure !== undefined && deployReason(app.failure) !== "start") {
+      return { result: "failed", reason: deployReason(app.failure) };
+    }
+    const companion = await companionNotReady(copy, app.failure === undefined ? left() : 1);
+    if (late()) return timedOut;
+    if (companion !== undefined) return { result: "failed", reason: "start", companion };
+    if (app.failure !== undefined) return { result: "failed", reason: "start" };
     if (!(await cutOff(copy))) return { result: "failed", reason: "network" };
     const health = await appHealth(copy, left());
     const read = { state: health.state, seconds: Math.round(health.ms / 1000) };
@@ -673,7 +721,7 @@ export async function drillInPortainer(
       health: read,
     };
   };
-  let ended: Pick<DrillRecord, "result" | "reason" | "health">;
+  let ended: Pick<DrillRecord, "result" | "reason" | "health" | "companion">;
   let thrown: unknown;
   try {
     ended = await outcome();

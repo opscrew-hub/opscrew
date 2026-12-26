@@ -47,6 +47,9 @@ export const HealthCheckSchema = z
   );
 export type HealthCheck = z.output<typeof HealthCheckSchema>;
 
+/** `deploy.healthTimeoutSeconds`, and `app.healthTimeoutSeconds` of `opscrew/declared.yaml` (#617). */
+export const HealthTimeoutSecondsSchema = z.int().min(60).max(900);
+
 /** The web process's container port and HTTP health route. */
 export interface WebProcess {
   readonly port: number;

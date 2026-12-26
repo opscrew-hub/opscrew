@@ -16,9 +16,16 @@ import {
 import { wrongTarget } from "../providers";
 import { noStartMigrations } from "../railpack-laravel";
 import type { RuntimeContext } from "../runtime";
+import { COMPANION_FOLDERS_SERVICE } from "../runtime/companion-folders";
 import { appHealthcheck } from "../runtime/healthcheck";
 import { planFilePath } from "../workflow/shared";
-import { type DrillSnapshot, drillImageOk, drillPlan, drillServices } from "./index";
+import {
+  type DrillSnapshot,
+  drillCompanions,
+  drillImageOk,
+  drillPlan,
+  drillServices,
+} from "./index";
 
 /** Each restored database's table count, which a Portainer drill runs in a one-off of its image. */
 export { databaseCount } from "../workflow/snapshots";
@@ -59,13 +66,13 @@ const NO_CONTEXT: RuntimeContext = {
  * The drill's stack of the snapshot in the user's Portainer, rendered like the app's stack
  * (`renderPortainerStack`) from {@link drillPlan} with the app at `o.image`: the app and the
  * snapshot's services ({@link drillServices}: a PostgreSQL's pooler too) with their one-time setup
- * (MongoDB's replica set), their health checks (the
+ * (MongoDB's replica set), the plan's companions ({@link drillCompanions}), their health checks (the
  * app the one a server's Compose file gives it, which the app's stack has none of),
  * memory limits, secrets as the stack's variables and settings inline; no release command,
  * workers, cron, Caddy, tunnel, stamp or snapshot service; one network `internal` with
  * `internal: true`, no published port, every container `restart: "no"`; the app's snapshots
- * volume declared external. `services` has the app under the profile `app`, so Portainer's deploy
- * starts only the services, which the drill restores into before it deploys `withApp`.
+ * volume declared external. `services` has the app and the companions under the profile `app`, so
+ * Portainer's deploy starts only the services, which the drill restores into before it deploys `withApp`.
  * @throws OpsCrewError for a target that is not a Portainer, an image not pinned by its digest, or
  * a snapshot id or part the plan can't restore.
  */
@@ -92,9 +99,13 @@ export function renderPortainerDrill(
     configs?: Record<string, unknown>;
   };
   const backing = drillServices(drill);
+  // The companions, with the one-off service that gives their new folders an owner, start with the
+  // app, once the data is back (#617).
+  const companions = [COMPANION_FOLDERS_SERVICE, ...drillCompanions(drill)];
   const kept = Object.keys(rendered.services).filter(
     (key) =>
       key === "app" ||
+      companions.includes(key) ||
       backing.includes(key) ||
       backing.some((service) => key === `${service}-init`),
   );
@@ -118,7 +129,16 @@ export function renderPortainerDrill(
           if (/^[a-z0-9_]+$/.test(source)) volumes.add(source);
         }
         for (const config of service.configs ?? []) configs.add(config.source);
-        const after = Object.entries(depends_on ?? {}).filter(([other]) => kept.includes(other));
+        const after = [
+          ...Object.entries(depends_on ?? {}).filter(([other]) => kept.includes(other)),
+          // Nothing starts a container of the copy again, so its app waits for the companions.
+          ...(key === "app"
+            ? drillCompanions(drill).map((name) => {
+                const checked = rendered.services[name]?.healthcheck !== undefined;
+                return [name, { condition: checked ? "service_healthy" : "service_started" }];
+              })
+            : []),
+        ];
         // Quoted: a YAML 1.1 reader takes a plain `no` for false.
         const restart = new Scalar("no");
         restart.type = Scalar.QUOTE_DOUBLE;
@@ -131,7 +151,9 @@ export function renderPortainerDrill(
             ...(key === "app"
               ? { environment: { ...(service.environment as object), ...noStartMigrations(plan) } }
               : {}),
-            ...(key === "app" && !withApp ? { profiles: ["app"] } : {}),
+            ...((key === "app" || companions.includes(key)) && !withApp
+              ? { profiles: ["app"] }
+              : {}),
             restart,
             ...(service.network_mode === undefined ? { networks: ["internal"] } : {}),
             ...(after.length > 0 ? { depends_on: Object.fromEntries(after) } : {}),

@@ -1,5 +1,14 @@
 import { APP_SERVER, type DeployPlan } from "@opscrew/plan-schema";
 import { APPS_DIR, appDir } from "../edge";
+import { companionFolderLines } from "../runtime/companion-folders";
+import {
+  companionsWrite,
+  forgetReplacedLines,
+  takenBackLines,
+  takeoverDone,
+  takeoverFunctions,
+  takeoverLines,
+} from "../runtime/companion-takeover";
 import { writeCompanionEnvFilesScript } from "../runtime/companions";
 import { linuxGsmProcessCommand, linuxGsmService, nativeRemoteServices } from "../runtime/linuxgsm";
 import { shellQuote } from "../runtime/services";
@@ -47,7 +56,19 @@ export function linuxGsmCheckScript(
                 `mv -f ${SNAPSHOT_SCRIPT}.new ${SNAPSHOT_SCRIPT}`,
               ]
             : []),
-          "docker compose up -d",
+          ...takeoverFunctions(plan),
+          ...forgetReplacedLines(plan),
+          ...takeoverLines(plan),
+          ...companionFolderLines(plan, takenBackLines(plan)),
+          ...(companionsWrite(plan)
+            ? [
+                "if ! docker compose up -d; then",
+                ...takenBackLines(plan).map((line) => `  ${line}`),
+                "  exit 1",
+                "fi",
+              ]
+            : ["docker compose up -d"]),
+          ...takeoverDone(plan),
           `APPS_DIR=${APPS_DIR}`,
           ...snapshotScheduleLines(plan, APP_SERVER),
         ]

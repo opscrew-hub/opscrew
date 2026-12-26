@@ -2,12 +2,13 @@ import { createHash } from "node:crypto";
 import { readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { HostFactsSchema } from "@opscrew/connector-ssh-host";
-import { findExecutable, OpsCrewError } from "@opscrew/core";
+import { findExecutable, OpsCrewError, sha256Hex } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { renderEdgeSite } from "@opscrew/iac-templates";
 import { DeployPlanSchema, readArtifact, serviceOf, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { selfHostedServices } from "../design/sizing";
+import { desiredDrills } from "../provision/drills";
 import { recordedEdge, siteContext } from "../provision/render";
 import { lastHostSetup, passwordLoginChoice, recordOwnServer } from "../shared";
 import { CF_V4, CF_V6, filteredFacts, ownCloudflare, ownPlan, withOtherApp } from "../testing";
@@ -94,6 +95,53 @@ describe.skipIf(!findExecutable("git"))("runDrift: Docker 29.4.2 under a game (#
         restoredByProvision: true,
       },
     ]);
+  });
+});
+
+describe.skipIf(!findExecutable("git"))("runDrift: the scheduled restore drill (#617)", () => {
+  it("reports a recipe from before drills started the app's companions, and names provision", async () => {
+    const base = ownPlan({ access: "public" });
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      companions: [
+        {
+          name: "search",
+          image: { repository: "example/search", tag: "1", digest: `sha256:${"d".repeat(64)}` },
+          memoryMb: 128,
+        },
+      ],
+      snapshots: { schedule: { every: "daily", keep: 2 }, drills: { schedule: "weekly" } },
+    });
+    const s = await ownProject({ plan });
+    await provisionOwn(s);
+    const now = await desiredDrills(s.deps, plan);
+    const before = await desiredDrills(s.deps, { ...plan, companions: undefined });
+    if (now === undefined || before === undefined) throw new Error("no scheduled drill");
+    const drillsOf = async (recipe: typeof now) => {
+      edit(s, (f) => {
+        f.drills = [
+          {
+            app: "shop",
+            recipe: true,
+            files: Object.fromEntries(
+              Object.entries(recipe.files).map(([path, text]) => [path, sha256Hex(text)]),
+            ),
+            values: { mode: "600", sha256: recipe.valuesSha256 },
+            cron: [
+              "30 * * * * sh /srv/apps/shop/snapshot.sh drill scheduled > /dev/null 2>&1 # opscrew-drill shop",
+            ],
+            left: false,
+          },
+        ];
+      });
+      const report = await runDrift(s.deps, { services: s.services });
+      return { report, drills: details(report).filter((line) => line.includes("restore drill")) };
+    };
+    expect((await drillsOf(now)).drills).toEqual([]);
+    const old = await drillsOf(before);
+    expect(old.drills).toHaveLength(1);
+    expect(old.drills[0]).toContain("The scheduled restore drill's recipe");
+    expect(driftNextSteps(old.report, plan).join("\n")).toContain("`opscrew provision`");
   });
 });
 

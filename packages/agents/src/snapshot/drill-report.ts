@@ -172,6 +172,9 @@ export function drillSummary(record: DrillRecord, o: DrillWords): string {
         case "stopped":
           return "The drill was stopped before it ended, and its copy removed.";
         default:
+          if (record.companion !== undefined) {
+            return `The companion ${record.companion} did not start or did not get healthy on the restored data, so the app was not started and the drill failed. Check its log and its settings: the copy has no internet and none of your production values, so what it needs goes in .env.preview; a database's folder copied while it runs may not open again (storage.volumes[].snapshot: "stopped" copies it with the database stopped). ${DRILL_TARGET_WORDS[o.target ?? "server"].failedHint(o.flags, o.id)}`;
+          }
           return `The copy could not be made or started (${reason}), so the drill proves nothing either way. ${DRILL_TARGET_WORDS[o.target ?? "server"].failedHint(o.flags, o.id)}`;
       }
   }
@@ -213,6 +216,7 @@ export function drillReport(
     tables: record.tables,
     ...(record.removal === undefined ? {} : { removal: record.removal }),
     ...(record.reason === undefined ? {} : { reason: record.reason }),
+    ...(record.companion === undefined ? {} : { companion: record.companion }),
     ownLogins: [...o.ownLogins],
   };
 }
