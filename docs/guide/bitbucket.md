@@ -79,6 +79,29 @@ deployment variable (`secured: true`), masked in logs and unreadable via the UI 
   2. Under **Branches allowed to deploy**, allow only your deploy branch (for example `main`).
   3. Restrict deployment permissions to **Admins only**.
 
+### The dashboard's agent
+
+For [OpsCrew's agent on the server](server-agent.md), which shows the hosted dashboard the app's logs
+and state live, add one variable to the deployment environment `opscrew-production` under
+**Repository settings > Deployments**:
+
+- **Name:** `OPSCREW_AGENT_CONNECTION`. For another app its name and the environment have the app's
+  key: `OPSCREW_DOCS_AGENT_CONNECTION`.
+- **Value:** the dashboard's address, a space and the agent's token, on one line:
+  `wss://<address> <token>`
+- **Secured:** on
+
+Then run `opscrew provision` again, and merge its request: the deploy after it starts the agent. To
+remove the agent, delete the token and do the same.
+
+Bitbucket never gives a secured value back, so `opscrew provision` sees only that the variable is
+there. The deploy checks its form, and one of another form stops it before anything changes on the
+server, without showing the value. The two are one variable because someone allowed to start a
+pipeline can replace a variable for that run: with one, they can't send your token to an address of
+their own. They can still replace the whole value, and so show the app's masked logs to another
+dashboard until your next deploy, so
+[restrict the environment](#deployment-environments-secret-exposure-and-security).
+
 ### A game server's agent
 
 For a game with [OpsCrew's agent](game-server-agent.md), add one variable to the

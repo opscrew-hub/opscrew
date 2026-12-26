@@ -220,6 +220,20 @@ characters, a value that is part of the image's address or the environment's nam
 addresses (`APP_URL`, `DEFAULT_URI`, `ALLOWED_HOSTS` and `CSRF_TRUSTED_ORIGINS`). The values of
 `OPSCREW_BUILD_ENV` are public, since the build writes them into the site.
 
+### The dashboard's agent
+
+For [OpsCrew's agent on the server](server-agent.md), which shows the hosted dashboard the app's logs
+and state live, add two variables to the group `opscrew-<repo>-<environment>` under **Pipelines >
+Library**, which the first `opscrew provision` creates:
+
+- `OPSCREW_AGENT_URL`, the dashboard's address (`wss://…`), with the lock icon off, since
+  `opscrew provision` checks it and can't read a secret one;
+- `OPSCREW_AGENT_TOKEN`, the agent's token, with the lock icon on so that it's secret. For another app
+  or environment its name has theirs, such as `OPSCREW_STAGING_AGENT_TOKEN`.
+
+Then run `opscrew provision` again, and merge its request: the deploy after it starts the agent. To
+remove the agent, delete the token and do the same.
+
 ### A game server's agent
 
 For a game with [OpsCrew's agent](game-server-agent.md), add two variables to the
