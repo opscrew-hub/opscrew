@@ -2063,7 +2063,7 @@ describe("the scripts' database commands", () => {
     ] as const) {
       const run = `${client} -h ${service} -u root`;
       expect(line(service, "ro")).toContain(
-        `most="$(${run} -N -B -e "SELECT @@GLOBAL.max_allowed_packet")" && ${run} -e "SET GLOBAL max_allowed_packet = 1073741824; DROP DATABASE IF EXISTS app; CREATE DATABASE app" && { loaded=yes; ${run} --max-allowed-packet=1G app < /snapshot/${service}.dump || loaded=no; ${run} -e "SET GLOBAL max_allowed_packet = $most" && [ "$loaded" = yes ]; }`,
+        `{ tries=0; until ${run} -e "SELECT 1" > /dev/null 2>&1; do tries=$((tries + 1)); [ "$tries" -lt 60 ] || break; sleep 1; done; } && most="$(${run} -N -B -e "SELECT @@GLOBAL.max_allowed_packet")" && ${run} -e "SET GLOBAL max_allowed_packet = 1073741824; DROP DATABASE IF EXISTS app; CREATE DATABASE app" && { loaded=yes; ${run} --max-allowed-packet=1G app < /snapshot/${service}.dump || loaded=no; ${run} -e "SET GLOBAL max_allowed_packet = $most" && [ "$loaded" = yes ]; }`,
       );
     }
     expect(line("docs", "ro")).toContain(`c.getSiblingDB("app").dropDatabase()`);

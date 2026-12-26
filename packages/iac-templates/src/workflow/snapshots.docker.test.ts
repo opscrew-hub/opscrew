@@ -879,7 +879,8 @@ describe.skipIf(reason !== undefined)("snapshot.sh on Docker", { timeout: 3_600_
       const database = DATABASES.find((each) => each.kind === kind) as Database;
       await withProject(
         `${kind}-large`,
-        casePlan([{ kind, name: "db" }]),
+        // A server reads such a statement into its memory, several times over.
+        casePlan([{ kind, name: "db", memoryMb: 1024 }]),
         "db",
         secretsOf(kind),
         { image: IMAGES.busybox.ref, command: IDLE },

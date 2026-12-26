@@ -488,7 +488,8 @@ const CHARACTER_SET =
  * MySQL's and MariaDB's commands: root, whose password reaches the client in `MYSQL_PWD`. A dump
  * begins with the database's own character set, which the tools leave out; a dump of an earlier
  * OpsCrew has none, and its database gets the server's. A row's bytes can be twice as long in the
- * dump, so the server takes longer statements than usual until the load ends.
+ * dump, so the server takes longer statements than usual until the load ends. One that such a row was
+ * too much for starts again by itself: the data from before the restore is put back once it answers.
  */
 function mysqlCommands(client: string, dump: string, rootPassword: string): DatabaseCommands {
   return {
@@ -497,7 +498,8 @@ function mysqlCommands(client: string, dump: string, rootPassword: string): Data
       `{ ${client} -h ${host} -u root -N -B -e "${CHARACTER_SET}" && ${dump} -h ${host} -u root ${LARGE_ROWS} --single-transaction --routines --events --triggers --no-tablespaces app; } > ${file}`,
     restore: (host, file) => {
       const run = `${client} -h ${host} -u root`;
-      return `most="$(${run} -N -B -e "SELECT @@GLOBAL.max_allowed_packet")" && ${run} -e "SET GLOBAL max_allowed_packet = 1073741824; DROP DATABASE IF EXISTS app; CREATE DATABASE app" && { loaded=yes; ${run} ${LARGE_ROWS} app < ${file} || loaded=no; ${run} -e "SET GLOBAL max_allowed_packet = $most" && [ "$loaded" = yes ]; }`;
+      const answers = `{ tries=0; until ${run} -e "SELECT 1" > /dev/null 2>&1; do tries=$((tries + 1)); [ "$tries" -lt 60 ] || break; sleep 1; done; }`;
+      return `${answers} && most="$(${run} -N -B -e "SELECT @@GLOBAL.max_allowed_packet")" && ${run} -e "SET GLOBAL max_allowed_packet = 1073741824; DROP DATABASE IF EXISTS app; CREATE DATABASE app" && { loaded=yes; ${run} ${LARGE_ROWS} app < ${file} || loaded=no; ${run} -e "SET GLOBAL max_allowed_packet = $most" && [ "$loaded" = yes ]; }`;
     },
   };
 }
