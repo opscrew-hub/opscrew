@@ -633,7 +633,7 @@ describe("the dashboard's pipelines in bitbucket-pipelines.yml (#638)", () => {
     await approveAndWriteRenderedFiles(deps, root, [pipelines("deploy again")]);
     const request = handler.requests[asked];
     expect(request?.details).toContain(
-      `changed  ${PATH} (keeps the dashboard's 1 pipeline as it is)`,
+      `changed  ${PATH} (keeps the dashboard's 1 pipeline as it is: opscrew-cloud-plan)`,
     );
     const after = await readFile(file, "utf8");
     const tail = before.slice(own.length);

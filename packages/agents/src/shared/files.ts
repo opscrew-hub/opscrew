@@ -225,14 +225,14 @@ export async function requireDashboardPart(
   );
 }
 
-/** What an approval adds beside a file that keeps the dashboard's pipelines. */
+/** What an approval adds beside a file that keeps the dashboard's pipelines: which ones. */
 function keptPipelines(file: RenderedFile): string {
   if (file.template?.id !== "bitbucket-deploy") return "";
   const split = splitDashboardBlock(file.content);
   const names = split.problem === undefined ? split.block?.pipelines : undefined;
   return names === undefined
     ? ""
-    : ` (keeps the dashboard's ${plural(names.length, "pipeline")} as ${names.length === 1 ? "it is" : "they are"})`;
+    : ` (keeps the dashboard's ${plural(names.length, "pipeline")} as ${names.length === 1 ? "it is" : "they are"}: ${names.join(", ")})`;
 }
 
 /**
