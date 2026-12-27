@@ -2726,7 +2726,8 @@ describe("the game-server agent's controls and RCON protocols (feature 091)", ()
         expect(script).toContain("globalThis.OpsCrewGameRcon");
         expect(script.includes("class RconWebSocket")).toBe(protocol === "webrcon");
         const agent = await loadClient(protocol);
-        const check = (rcon: object) => () => agent.checkControlBounds(commandBounds(25575, rcon));
+        const check = (rcon: Record<string, unknown>) => () =>
+          agent.checkControlBounds(commandBounds(25575, rcon));
         expect(check({ protocol })).not.toThrow();
         for (const another of ["source", "webrcon", "telnet", "fivem"].filter(
           (one) => one !== protocol,
