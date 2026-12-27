@@ -940,11 +940,12 @@ describe("a compute that can't run a release command", () => {
 });
 
 describe("what the approval says of the release command", () => {
-  const target = { provider: "aws", compute: "ecs-fargate" };
-  const plan = { app: { releaseCommand: COMMAND }, target } as Parameters<
-    typeof releaseTaskText
-  >[0];
-  const none = { app: {}, target } as Parameters<typeof releaseTaskText>[0];
+  const at = (provider: ManagedCloudProviderId, app: object = { releaseCommand: COMMAND }) =>
+    ({ app, target: { provider, compute: "containers" } }) as unknown as Parameters<
+      typeof releaseTaskText
+    >[0];
+  const plan = at("aws");
+  const none = at("aws", {});
   const change = (type: string, action: "create" | "update" | "delete", name = "release") => ({
     type,
     name,
@@ -964,12 +965,12 @@ describe("what the approval says of the release command", () => {
 
   it("names what a plan adds, and what it takes out", () => {
     const adds = [
-      { changes: [change("google_cloud_run_v2_job", "create")], planJson: {} },
-      { changes: [change("azurerm_container_app_job", "create")], planJson: {} },
-      role('{"Sid":"DeployEcs"}'),
-      role(undefined, ["create"]),
-    ];
-    for (const summary of adds) {
+      [at("gcp"), { changes: [change("google_cloud_run_v2_job", "create")], planJson: {} }],
+      [at("azure"), { changes: [change("azurerm_container_app_job", "create")], planJson: {} }],
+      [plan, role('{"Sid":"DeployEcs"}')],
+      [plan, role(undefined, ["create"])],
+    ] as const;
+    for (const [plan, summary] of adds) {
       expect(releaseTaskText(plan, summary)).toContain(
         `Each deploy then runs the release command (app.releaseCommand), \`${COMMAND}\`, once in the new image`,
       );
@@ -979,10 +980,10 @@ describe("what the approval says of the release command", () => {
     expect(releaseTaskText(plan, role("{}"))).toContain(
       "look at and stop any task of the app's cluster",
     );
-    for (const summary of [
-      { changes: [change("google_cloud_run_v2_job", "delete")], planJson: {} },
-      role('{"Sid":"StartReleaseCommand"}'),
-    ]) {
+    for (const [none, summary] of [
+      [at("gcp", {}), { changes: [change("google_cloud_run_v2_job", "delete")], planJson: {} }],
+      [at("aws", {}), role('{"Sid":"StartReleaseCommand"}')],
+    ] as const) {
       expect(releaseTaskText(none, summary)).toBe(
         " Deploys no longer run a release command (app.releaseCommand).",
       );
@@ -996,7 +997,7 @@ describe("what the approval says of the release command", () => {
     expect(releaseTaskText(plan, { changes: [], planJson: {} })).toBe("");
     expect(releaseTaskText(none, role("{}"))).toBe("");
     const job = change("google_cloud_run_v2_job", "create", "data_task");
-    expect(releaseTaskText(plan, { changes: [job], planJson: {} })).toBe("");
+    expect(releaseTaskText(at("gcp"), { changes: [job], planJson: {} })).toBe("");
   });
 
   it("names it each time on one server, whose plan has nothing of it", () => {

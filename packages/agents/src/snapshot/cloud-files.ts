@@ -16,10 +16,7 @@ import {
 } from "@opscrew/contracts";
 import { canonicalJson, errorText, OpsCrewError, plural, sha256Hex } from "@opscrew/core";
 import { formatUtc } from "@opscrew/secops";
-import { loadAwsPlugin, resolveAwsConnector } from "../aws/loader";
-import { loadAzurePlugin, resolveAzureConnector } from "../azure/loader";
-import { loadGcpPlugin, resolveGcpConnector } from "../gcp/loader";
-import { withOwnProject } from "../gcp/project";
+import { cloudOfPlan } from "../clouds";
 import { NOTHING_CHANGED } from "../promote/shared";
 import { chooseEngine } from "../shared/engine";
 import {
@@ -59,34 +56,28 @@ export interface CloudFilesPlan extends Omit<ManagedCloudFilesAsk, "write"> {
   readonly files: unknown;
 }
 
-interface Cloud {
+interface AtCloud {
   readonly plugin: Pick<ManagedCloudProviderDefinition, "id" | "credentials">;
   readonly connector: ManagedCloudConnector;
 }
 
-async function cloudOf(run: SnapshotRun): Promise<Cloud> {
-  const { deps, plan, services } = run;
-  const { provider } = plan.target;
-  if (provider === "aws") {
-    const plugin = await loadAwsPlugin(deps);
-    return { plugin, connector: resolveAwsConnector(plugin, deps) };
-  }
-  if (provider === "azure") {
-    const plugin = await loadAzurePlugin(deps);
-    return { plugin, connector: resolveAzureConnector(plugin, deps) };
-  }
-  const plugin = await loadGcpPlugin(deps);
+async function openCloud({ deps, plan, services }: SnapshotRun): Promise<AtCloud> {
+  const cloud = cloudOfPlan(plan);
   const engine = await services.engine?.(plan.infra.engine);
   return {
-    plugin,
-    connector: resolveGcpConnector(plugin, await withOwnProject(deps, plan, engine, true)),
+    plugin: await cloud.plugin(deps),
+    connector: await cloud.connector(deps, {
+      plan,
+      change: true,
+      ...(engine === undefined ? {} : { engine }),
+    }),
   };
 }
 
 /** Counts, or puts back, on this computer or in the app's network. */
 async function atCloud(
   run: SnapshotRun,
-  { connector }: Cloud,
+  { connector }: AtCloud,
   input: ManagedCloudFilesAsk & { readonly region: string; readonly files: unknown },
 ): Promise<ManagedCloudFilesResult> {
   const { deps, plan } = run;
@@ -158,6 +149,7 @@ function planLines(
   now: number,
 ): string[] {
   const cloud = managedCloudName(run.plan.target.provider);
+  const facts = cloudOfPlan(run.plan);
   const { found, first } = result;
   const total = sum(found);
   const when = formatUtc(ask.moment);
@@ -188,22 +180,15 @@ function planLines(
       : [
           `OpsCrew can't be sure that the bucket still has every version from then: that is longer ago than old versions are surely kept, from before OpsCrew had the bucket keep them, or a rule of yours decides how long they are kept. ${result.unknown === 0 ? "A file" : plural(result.unknown, "file")} without a version from then stay${result.unknown > 1 ? "" : "s"} as now, and a file that was deleted and has no version left can't be brought back.`,
         ]),
-    ...(run.plan.target.provider === "azure"
-      ? [
-          "Azure doesn't say when a file was deleted. So while an old version of it is kept, a file that was deleted before that moment comes back too, one that was deleted before it and made again since gets back what it had first, and one that the app deletes from now on comes back without being counted here.",
-          "It keeps no old version of what an app adds or changes in place, in a file that it opened for that (an append or page blob, for logs or disks): what was written in place stays.",
-          result.undoes === undefined
-            ? "OpsCrew has no record of a run that began right after that moment, so a file that an earlier run brought back stays. A run's result names the exact moment that undoes it."
-            : now - Date.parse(ask.moment) < KEPT_MS
-              ? `This undoes OpsCrew's run that ended on ${formatUtc(result.undoes)}: the files that it brought back go again, and what a later run brought back stays. A file that the app itself deleted while that run went on, and that the run then brought back, goes too: Azure can't tell it from the others.`
-              : `This is the moment before OpsCrew's run that ended on ${formatUtc(result.undoes)}, but it is longer ago than 7 days, and Azure may no longer say what else was there. So the files that the run brought back stay.`,
-        ]
-      : []),
+    ...facts.oldFilesNotes({
+      undoes: result.undoes,
+      recent: now - Date.parse(ask.moment) < KEPT_MS,
+    }),
     ...(total === 0
       ? []
       : [
           `A file written after ${formatUtc(result.through)}, when OpsCrew looked, stays as it is${result.newer === 0 ? "" : ` (${result.newer} so far)`}.`,
-          `What each file has now stays in the bucket as an old version, for as long as the bucket keeps them, so this can be undone the same way: the result names the moment for it.${run.plan.target.provider === "azure" && found.back > 0 ? " A file that comes back with a content from before its last one then gets the last one, instead of going again." : ""}`,
+          `What each file has now stays in the bucket as an old version, for as long as the bucket keeps them, so this can be undone the same way: the result names the moment for it.${found.back > 0 ? facts.undoFilesNote : ""}`,
         ]),
   ];
 }
@@ -255,7 +240,7 @@ export async function planCloudFiles(
       },
     );
   }
-  const its = await cloudOf(run);
+  const its = await openCloud(run);
   const account = await requireManagedAccount(deps, its.plugin, its.connector);
   const moment = new Date(at).toISOString();
   const complete = hasAll(files, at, now.getTime());
@@ -353,7 +338,7 @@ export async function runCloudFiles(
       { hint: "Run the command again: it looks at the files anew." },
     );
   }
-  const its = await cloudOf(run);
+  const its = await openCloud(run);
   await requireSameAccount(deps, its.plugin, its.connector, files.account);
   const audit = (detail: string) =>
     deps.audit.append({

@@ -1,6 +1,7 @@
 /** Azure, as the commands ask it (`../clouds`). */
 import type { IacEngine } from "@opscrew/contracts";
 import type { DeployPlan } from "@opscrew/plan-schema";
+import { outputTexts } from "../clouds/outputs";
 import type { Cloud } from "../clouds/types";
 import type { PhaseDeps } from "../context";
 import { readOwnId } from "../shared/managed-address";
@@ -22,7 +23,7 @@ import {
   runAzureVerify,
 } from "./index";
 import { azureApp, azureDatabase } from "./operations";
-import { azureValueStore } from "./provision";
+import { azureValueStore, withBinding } from "./provision";
 
 /** The environment's own Key Vault, which a change goes to whatever the terminal names. */
 function ownKeyVault(
@@ -85,4 +86,15 @@ export const AZURE_CLOUD: Cloud = {
   running: (deps, { plan }) => azureApp(deps, { plan }),
   plugin: (deps) => loadAzurePlugin(deps),
   connector: async (deps) => resolveAzureConnector(await loadAzurePlugin(deps), deps),
+  connectorHere: (deps, plugin) => resolveAzureConnector(plugin, deps),
+  withHttps: (target) => target,
+  // It looks for the domain by its CNAME, or over HTTP where that has an address (its zone's root),
+  // and documents no other way for a Container App.
+  bindLast: (target, named) => {
+    if (target.provider !== "azure") return target;
+    const bound = withBinding(target, !named);
+    if (named) delete bound.components.compute?.config.customDomainValidation;
+    return bound;
+  },
+  deploySignIn: ({ deploy_client_id }) => outputTexts({ clientIdVar: deploy_client_id }),
 };

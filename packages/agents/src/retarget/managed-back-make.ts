@@ -6,6 +6,7 @@
  */
 import { OpsCrewError } from "@opscrew/core";
 import { providerBucket } from "@opscrew/iac-templates";
+import { orderedStorageAt } from "../design/storage";
 import { workflowBranch } from "../environments/branches";
 import {
   keepCertificateRequest,
@@ -63,7 +64,7 @@ async function makeBucket(session: MoveSession): Promise<RetargetResult | undefi
   const bucket = providerBucket(plan);
   if (bucket === undefined) return undefined;
   let key: StorageLogin | undefined;
-  if (bucket.provider === "contabo") {
+  if (orderedStorageAt(bucket.provider) !== undefined) {
     const ordered = await orStop(session, deps, (watched) =>
       prepareOrderedStorage(watched, plan, services, { command, phase: "retarget" }),
     );

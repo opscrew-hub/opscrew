@@ -3,10 +3,10 @@
  * them (feature 104, plan.md decision 10), and what is said when a way back ends elsewhere.
  */
 import { join } from "node:path";
-import type { ManagedCloudProviderId } from "@opscrew/contracts";
 import { isUserFacingError, listText, OpsCrewError, tfstateFile } from "@opscrew/core";
 import { processServices } from "@opscrew/iac-templates";
 import { isCloudProvider, requireWebProcess } from "@opscrew/plan-schema";
+import { cloudOfPlan } from "../clouds";
 import { projectEngine, readServerAddresses } from "../shared";
 import { pollUntil } from "../shared/wait";
 import { asNew } from "./both-lost";
@@ -29,7 +29,7 @@ import {
   stopping,
   thisRun,
 } from "./managed-rest";
-import { cloudPhases, noteMove, notHere, readMoveRecord } from "./managed-side";
+import { noteMove, notHere, readMoveRecord } from "./managed-side";
 import {
   bringBack,
   emptyCopy,
@@ -55,14 +55,10 @@ import {
 /** The minutes that the app at the cloud has to answer after a start. */
 const ANSWER_MINUTES = 5;
 
-/** The phases of the cloud that the app leaves. */
-export const phasesAt = ({ old }: Pick<BackSide, "old">) =>
-  cloudPhases(old.target.provider as ManagedCloudProviderId);
-
 /** Where the app answers at the cloud, whatever its domain says. */
 export async function placeAtCloud(side: BackSide) {
   const { outputs } = await atCloud(side);
-  const endpoint = phasesAt(side).endpoint(outputs);
+  const endpoint = cloudOfPlan(side.old).endpoint(outputs);
   return endpoint === undefined ? undefined : { endpoint, staticIp: outputs.static_ip };
 }
 

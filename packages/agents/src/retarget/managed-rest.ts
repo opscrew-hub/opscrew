@@ -19,16 +19,18 @@ import {
 } from "@opscrew/core";
 import { portainerStackName, processServices } from "@opscrew/iac-templates";
 import { type DeployPlan, isManagedCloudTarget } from "@opscrew/plan-schema";
+import { factsOfTarget } from "../clouds/facts";
 import { pollUntil } from "../shared/wait";
 import { movedDatabase } from "./managed-check";
 import { clearCloud, lookAtCloud, MOVE_RUNS } from "./managed-copy";
 import {
   type CloudSide,
+  cloudAt,
   cloudDatabaseOf,
   cloudOutputs,
+  connectHere,
   noteMove,
   notHere,
-  phasesOf,
   readMoveRecord,
 } from "./managed-side";
 import {
@@ -74,7 +76,7 @@ async function runningApp(
 ): Promise<{ connector: ManagedCloudConnector; app: ManagedRunningApp }> {
   const { plan, fresh } = side;
   if (!isManagedCloudTarget(plan.target)) throw new Error("The new side is no managed cloud.");
-  const { connector } = await phasesOf(side).plugin(fresh);
+  const { connector } = await connectHere(cloudAt(side), fresh);
   const app = {
     region: plan.target.region,
     appName: plan.app.name,
@@ -135,12 +137,9 @@ async function stopThere(
   });
 }
 
-/**
- * Whether a deploy to this cloud leaves a stopped worker or job without the app: Azure doesn't
- * document what a change of one starts. On the others it gets the app and stays stopped.
- */
+/** Whether a deploy to this cloud leaves a stopped worker or job without the app. */
 export const deploysLeaveStopped = ({ target }: Pick<DeployPlan, "target">): boolean =>
-  target.provider === "azure";
+  factsOfTarget(target)?.deploysLeaveStopped === true;
 
 /**
  * Stops the workers and jobs there until the switch: the first deploys have an empty database, and
