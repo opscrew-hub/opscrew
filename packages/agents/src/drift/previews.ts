@@ -18,6 +18,7 @@ import { appZoneChecks, appZoneDomain } from "../previews/app-zone";
 import { previewServer } from "../previews/host";
 import { sharedCloudflareClient } from "../provision/shared-cloudflare";
 import type { ProvisionServices } from "../provision/types";
+import { HostKeyStop } from "../shared/host-keys";
 import { serverShell } from "../status/servers";
 import { AREA_TITLES, type HostDifference } from "./host";
 import type { ServersDriftOptions } from "./servers";
@@ -96,7 +97,7 @@ export async function previewRecipeDrift(
       shell.login.own ? {} : { rootImage: IMAGES.caddy.ref },
     );
   } catch (error) {
-    if (!isUserFacingError(error)) throw error;
+    if (!isUserFacingError(error) || error instanceof HostKeyStop) throw error;
     notes.push(`OpsCrew could not compare the previews' recipe on the server. ${errorText(error)}`);
     return [];
   }
