@@ -3544,7 +3544,7 @@ describe("bercon, the arma-reforger dialect, moderation handlers and native RCON
   });
 
   describe("the tables", () => {
-    it("lists all nine dialects with anchored string or integer ids (<= 64 chars), nativeServerScripts, and transports (T9119-T9121)", () => {
+    it("lists all twenty-one dialects with anchored string or integer ids (<= 64 chars), nativeServerScripts, and transports (T9119-T9137)", () => {
       expect(GAME_RCON_DIALECT_IDS).toEqual([
         "arma-reforger",
         "minecraft-java",
@@ -3555,6 +3555,18 @@ describe("bercon, the arma-reforger dialect, moderation handlers and native RCON
         "quakeworld",
         "cod4x",
         "rust",
+        "source-engine",
+        "cs2",
+        "squad",
+        "ark",
+        "sandstorm",
+        "factorio",
+        "zomboid",
+        "goldsrc",
+        "battleye",
+        "conan",
+        "palworld",
+        "seven-days",
       ]);
       expect(GAME_RCON_DIALECTS["arma-reforger"]).toMatchObject({
         protocol: "bercon",
@@ -3618,6 +3630,116 @@ describe("bercon, the arma-reforger dialect, moderation handlers and native RCON
       ).toEqual([
         "gameServer.agent.controls.0.handler: runs players.ban, which dialect minecraft-java doesn't support; remove this control",
       ]);
+
+      // Wave 7 Source RCON dialects (T9125, T9127, T9129, T9130, T9131, T9133, T9134).
+      // Source engine accepts TF2/CS:S/CS:GO/GMod/L4D2 and refuses l4dserver.
+      const srcRcon = {
+        port: 27015,
+        passwordVar: "RCON_PASSWORD",
+        protocol: "source",
+        dialect: "source-engine",
+      };
+      expect(
+        await planIssues({
+          runtime: "linuxgsm",
+          linuxgsm: { serverScript: "tf2server" },
+          agent: agent({
+            console: "linuxgsm",
+            rcon: srcRcon,
+            controls: [{ id: "bans.remove", version: 1, handler: "bans.remove" }],
+          }),
+        }),
+      ).toEqual([]);
+      expect(
+        await planIssues({
+          runtime: "linuxgsm",
+          linuxgsm: { serverScript: "l4dserver" },
+          agent: agent({
+            console: "linuxgsm",
+            rcon: srcRcon,
+            controls: [{ id: "players.list", version: 1, handler: "players.list" }],
+          }),
+        }),
+      ).toEqual([
+        'gameServer.agent.rcon: with dialect source-engine is only for linuxgsm.serverScript: tf2server, cssserver, csgoserver, gmodserver, l4d2server on runtime: "linuxgsm", not l4dserver; remove rcon, or set runtime: "docker" to reach this game over RCON',
+      ]);
+      // Sandstorm accepts inssserver and refuses insserver (the 2014 Source game).
+      const sandstormRcon = {
+        port: 27015,
+        passwordVar: "RCON_PASSWORD",
+        protocol: "source",
+        dialect: "sandstorm",
+      };
+      expect(
+        await planIssues({
+          runtime: "linuxgsm",
+          linuxgsm: { serverScript: "inssserver" },
+          agent: agent({
+            console: "linuxgsm",
+            rcon: sandstormRcon,
+            controls: [{ id: "bans.remove", version: 1, handler: "bans.remove" }],
+          }),
+        }),
+      ).toEqual([]);
+      expect(
+        await planIssues({
+          runtime: "linuxgsm",
+          linuxgsm: { serverScript: "insserver" },
+          agent: agent({
+            console: "linuxgsm",
+            rcon: sandstormRcon,
+            controls: [{ id: "players.list", version: 1, handler: "players.list" }],
+          }),
+        }),
+      ).toEqual([
+        'gameServer.agent.rcon: with dialect sandstorm is only for linuxgsm.serverScript: inssserver on runtime: "linuxgsm", not insserver; remove rcon, or set runtime: "docker" to reach this game over RCON',
+      ]);
+      // CS2, Squad, ARK, Factorio, Zomboid, GoldSrc, BattlEye, Rust, Conan, Palworld, 7D2D parse on their LinuxGSM scripts and refuse unsupported handlers.
+      for (const [dialect, protocol, script, badHandler] of [
+        ["cs2", "source", "cs2server", "players.ban-permanent"],
+        ["squad", "source", "squadserver", "bans.list"],
+        ["squad", "source", "squad44server", "players.ban"],
+        ["ark", "source", "arkserver", "bans.remove"],
+        ["factorio", "source", "fctrserver", "players.ban"],
+        ["zomboid", "source", "pzserver", "players.ban-permanent"],
+        ["goldsrc", "goldsrc", "csserver", "announce"],
+        ["battleye", "bercon", "arma3server", "announce"],
+        ["battleye", "bercon", "dayzserver", "announce"],
+        ["rust", "webrcon", "rustserver", "players.ban"],
+        ["conan", "source", "ceserver", "bans.list"],
+        ["palworld", "source", "pwserver", "players.ban-permanent"],
+        ["seven-days", "telnet", "sdtdserver", "bans.remove"],
+      ] as const) {
+        const rcon = { port: 27015, passwordVar: "RCON_PASSWORD", protocol, dialect };
+        expect(
+          await planIssues({
+            runtime: "linuxgsm",
+            linuxgsm: { serverScript: script },
+            agent: agent({
+              console: "linuxgsm",
+              rcon,
+              controls: [{ id: "players.kick", version: 1, handler: "players.kick" }],
+            }),
+          }),
+          `${dialect}/${script}`,
+        ).toEqual([]);
+        if (badHandler !== "announce") {
+          expect(
+            await planIssues({
+              runtime: "linuxgsm",
+              linuxgsm: { serverScript: script },
+              agent: agent({
+                console: "linuxgsm",
+                rcon,
+                controls: [{ id: "bad.ctrl", version: 1, handler: badHandler }],
+              }),
+            }),
+            `${dialect}/${badHandler}`,
+          ).toEqual([
+            `gameServer.agent.controls.0.handler: runs ${badHandler}, which dialect ${dialect} doesn't support; remove this control`,
+          ]);
+        }
+      }
 
       // Enemy Territory accepts both etlserver and wetserver for players.list, refuses players.kick and Docker.
       const etRcon = {

@@ -45,5 +45,10 @@ describe("GAME_RCON_SCRIPT", () => {
     for (const [id, pattern] of Object.entries(TOKEN_PATTERNS)) {
       expect(GAME_RCON_SCRIPT.match(new RegExp(pattern.source, pattern.flags)), id).toBeNull();
     }
+    // T9137: telnet runner forwards maxAnswerBytes into TELNET_LIMITS.
+    expect(GAME_RCON_SCRIPT).toContain("TELNET_LIMITS");
+    expect(GAME_RCON_SCRIPT).toMatch(
+      /runTelnetCommand\(\{\s*connectTcp:\s*import_node_net\.connect,\s*host,\s*port,\s*mask,\s*limits\s*\}/,
+    );
   });
 });

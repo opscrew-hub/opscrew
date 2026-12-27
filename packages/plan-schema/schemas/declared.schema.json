@@ -2111,7 +2111,19 @@
                         "quake2",
                         "quakeworld",
                         "cod4x",
-                        "rust"
+                        "rust",
+                        "source-engine",
+                        "cs2",
+                        "squad",
+                        "ark",
+                        "sandstorm",
+                        "factorio",
+                        "zomboid",
+                        "goldsrc",
+                        "battleye",
+                        "conan",
+                        "palworld",
+                        "seven-days"
                       ]
                     },
                     "commands": {
@@ -2419,7 +2431,19 @@
                               "quake2",
                               "quakeworld",
                               "cod4x",
-                              "rust"
+                              "rust",
+                              "source-engine",
+                              "cs2",
+                              "squad",
+                              "ark",
+                              "sandstorm",
+                              "factorio",
+                              "zomboid",
+                              "goldsrc",
+                              "battleye",
+                              "conan",
+                              "palworld",
+                              "seven-days"
                             ]
                           }
                         },
@@ -2833,7 +2857,19 @@
                 "quake2",
                 "quakeworld",
                 "cod4x",
-                "rust"
+                "rust",
+                "source-engine",
+                "cs2",
+                "squad",
+                "ark",
+                "sandstorm",
+                "factorio",
+                "zomboid",
+                "goldsrc",
+                "battleye",
+                "conan",
+                "palworld",
+                "seven-days"
               ]
             },
             "commands": {

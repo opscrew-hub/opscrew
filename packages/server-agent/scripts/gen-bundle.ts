@@ -180,6 +180,48 @@ export const DIALECT_BUNDLES: readonly DialectBundleSpec[] = [
   },
   { id: "cod4x", module: "cod4x", spec: "COD4X_DIALECT", create: "createCod4xDialect" },
   { id: "rust", module: "rust", spec: "RUST_DIALECT", create: "createRustDialect" },
+  {
+    id: "source-engine",
+    module: "source-engine",
+    spec: "SOURCE_ENGINE_DIALECT",
+    create: "createSourceEngineDialect",
+  },
+  { id: "cs2", module: "cs2", spec: "CS2_DIALECT", create: "createCs2Dialect" },
+  { id: "squad", module: "squad", spec: "SQUAD_DIALECT", create: "createSquadDialect" },
+  { id: "ark", module: "ark", spec: "ARK_DIALECT", create: "createArkDialect" },
+  {
+    id: "sandstorm",
+    module: "sandstorm",
+    spec: "SANDSTORM_DIALECT",
+    create: "createSandstormDialect",
+  },
+  {
+    id: "factorio",
+    module: "factorio",
+    spec: "FACTORIO_DIALECT",
+    create: "createFactorioDialect",
+  },
+  { id: "zomboid", module: "zomboid", spec: "ZOMBOID_DIALECT", create: "createZomboidDialect" },
+  { id: "goldsrc", module: "goldsrc", spec: "GOLDSRC_DIALECT", create: "createGoldSrcDialect" },
+  {
+    id: "battleye",
+    module: "battleye",
+    spec: "BATTLEYE_DIALECT",
+    create: "createBattlEyeDialect",
+  },
+  { id: "conan", module: "conan", spec: "CONAN_DIALECT", create: "createConanDialect" },
+  {
+    id: "palworld",
+    module: "palworld",
+    spec: "PALWORLD_DIALECT",
+    create: "createPalworldDialect",
+  },
+  {
+    id: "seven-days",
+    module: "seven-days",
+    spec: "SEVEN_DAYS_DIALECT",
+    create: "createSevenDaysDialect",
+  },
 ];
 
 const dialectsDir = fileURLToPath(new URL("../src/game-rcon/dialects", import.meta.url));

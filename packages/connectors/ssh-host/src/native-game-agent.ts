@@ -109,6 +109,18 @@ export const NATIVE_RCON_DIALECTS = {
   quakeworld: { protocol: "quakeworld" },
   cod4x: { protocol: "source" },
   rust: { protocol: "webrcon" },
+  "source-engine": { protocol: "source" },
+  cs2: { protocol: "source" },
+  squad: { protocol: "source" },
+  ark: { protocol: "source" },
+  sandstorm: { protocol: "source" },
+  factorio: { protocol: "source" },
+  zomboid: { protocol: "source" },
+  goldsrc: { protocol: "goldsrc" },
+  battleye: { protocol: "bercon" },
+  conan: { protocol: "source" },
+  palworld: { protocol: "source" },
+  "seven-days": { protocol: "telnet" },
 } as const satisfies Readonly<
   Record<
     string,

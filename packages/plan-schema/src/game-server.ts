@@ -453,6 +453,8 @@ export interface GameRconDialect {
 }
 
 const ARMA_PLAYER_ID = { type: "integer", min: 0, max: 2_147_483_647 } as const;
+const SOURCE_USER_ID = { type: "integer", min: 1, max: 2_147_483_647 } as const;
+const CS2_SLOT_ID = { type: "integer", min: 0, max: 65_534 } as const;
 const SLOT_PLAYER_ID = { type: "integer", min: 0, max: 1023 } as const;
 const COD4X_SLOT_ID = { type: "integer", min: 0, max: 63 } as const;
 const UUID_ID_PARAM = {
@@ -465,10 +467,35 @@ const COD4X_BAN_ID_PARAM = {
   pattern: "^\\[U:(?:1|3[2-9]):(?:0|[1-9][0-9]{0,9})\\]$",
   maxLength: 20,
 } as const;
-const RUST_STEAM_ID_PARAM = {
+const SOURCE_BAN_ID_PARAM = {
+  type: "string",
+  pattern: "^(?:\\[U:[0-9]{1,2}:[0-9]{1,10}\\]|STEAM_[0-5]:[01]:[0-9]{1,10})$",
+  maxLength: 32,
+} as const;
+const GOLDSRC_BAN_ID_PARAM = {
+  type: "string",
+  pattern: "^(?:STEAM_[0-5]:[01]:[0-9]{1,10}|VALVE_[0-9A-Za-z_:-]{1,32})$",
+  maxLength: 40,
+} as const;
+const SQUAD_ONLINE_ID_PARAM = {
+  type: "string",
+  pattern: "^(?:[0-9a-f]{32}|[0-9]{17})$",
+  maxLength: 32,
+} as const;
+const STEAM64_ID_PARAM = {
   type: "string",
   pattern: "^[0-9]{17}$",
   maxLength: 17,
+} as const;
+const CONAN_PLATFORM_ID_PARAM = {
+  type: "string",
+  pattern: "^[A-Za-z0-9_-]{4,64}$",
+  maxLength: 64,
+} as const;
+const PALWORLD_STEAM_ID_PARAM = {
+  type: "string",
+  pattern: "^(?:steam_)?[0-9]{17}$",
+  maxLength: 23,
 } as const;
 const PLAYER_NAME_PARAM = {
   type: "string",
@@ -477,9 +504,31 @@ const PLAYER_NAME_PARAM = {
 } as const;
 const BAN_PAGE_PARAM = { type: "integer", min: 1, max: 40 } as const;
 const ARMA_PLAYER_PARAMS = { playerId: ARMA_PLAYER_ID, playerName: PLAYER_NAME_PARAM } as const;
+const SOURCE_PLAYER_PARAMS = { playerId: SOURCE_USER_ID, playerName: PLAYER_NAME_PARAM } as const;
+const CS2_PLAYER_PARAMS = { playerId: CS2_SLOT_ID, playerName: PLAYER_NAME_PARAM } as const;
 const UUID_PLAYER_PARAMS = { playerId: UUID_ID_PARAM, playerName: PLAYER_NAME_PARAM } as const;
 const SLOT_PLAYER_PARAMS = { playerId: SLOT_PLAYER_ID, playerName: PLAYER_NAME_PARAM } as const;
 const COD4X_PLAYER_PARAMS = { playerId: COD4X_SLOT_ID, playerName: PLAYER_NAME_PARAM } as const;
+const SQUAD_PLAYER_PARAMS = {
+  playerId: SQUAD_ONLINE_ID_PARAM,
+  playerName: PLAYER_NAME_PARAM,
+} as const;
+const STEAM64_PLAYER_PARAMS = {
+  playerId: STEAM64_ID_PARAM,
+  playerName: PLAYER_NAME_PARAM,
+} as const;
+const CONAN_PLAYER_PARAMS = {
+  playerId: CONAN_PLATFORM_ID_PARAM,
+  playerName: PLAYER_NAME_PARAM,
+} as const;
+const PALWORLD_PLAYER_PARAMS = {
+  playerId: PALWORLD_STEAM_ID_PARAM,
+  playerName: PLAYER_NAME_PARAM,
+} as const;
+const NAME_ID_PLAYER_PARAMS = {
+  playerId: GAME_RCON_NAME_ID_PARAM,
+  playerName: PLAYER_NAME_PARAM,
+} as const;
 const ID_NO_BANS = [
   "announce",
   "players.ban",
@@ -634,18 +683,231 @@ export const GAME_RCON_DIALECTS = {
     transport: "tcp",
     docker: false,
     nativeServerScripts: ["rustserver"],
-    playerId: RUST_STEAM_ID_PARAM,
+    playerId: STEAM64_ID_PARAM,
+    banId: STEAM64_ID_PARAM,
     handlers: {
       "players.list": { permission: "monitor", params: {} },
+      "players.kick": { permission: "admin", params: STEAM64_PLAYER_PARAMS },
+      "players.ban-permanent": { permission: "admin", params: STEAM64_PLAYER_PARAMS },
+      "bans.list": { permission: "admin", params: {} },
+      "bans.remove": { permission: "admin", params: { identityId: STEAM64_ID_PARAM } },
     },
-    unsupported: [
-      "announce",
-      "players.kick",
-      "players.ban",
-      "players.ban-permanent",
-      "bans.list",
-      "bans.remove",
+    unsupported: ["announce", "players.ban"],
+  },
+  "source-engine": {
+    protocol: "source",
+    transport: "tcp",
+    docker: true,
+    nativeServerScripts: ["tf2server", "cssserver", "csgoserver", "gmodserver", "l4d2server"],
+    playerId: SOURCE_USER_ID,
+    banId: SOURCE_BAN_ID_PARAM,
+    handlers: {
+      "players.list": { permission: "monitor", params: {} },
+      "players.kick": { permission: "admin", params: SOURCE_PLAYER_PARAMS },
+      "players.ban": {
+        permission: "admin",
+        params: {
+          ...SOURCE_PLAYER_PARAMS,
+          durationSeconds: { type: "integer", min: 60, max: 31_536_000 },
+        },
+      },
+      "players.ban-permanent": { permission: "admin", params: SOURCE_PLAYER_PARAMS },
+      "bans.list": { permission: "admin", params: {} },
+      "bans.remove": { permission: "admin", params: { identityId: SOURCE_BAN_ID_PARAM } },
+    },
+    unsupported: ["announce"],
+  },
+  cs2: {
+    protocol: "source",
+    transport: "tcp",
+    docker: true,
+    nativeServerScripts: ["cs2server"],
+    playerId: CS2_SLOT_ID,
+    handlers: {
+      "players.list": { permission: "monitor", params: {} },
+      "players.kick": { permission: "admin", params: CS2_PLAYER_PARAMS },
+    },
+    unsupported: [...ID_NO_BANS],
+  },
+  squad: {
+    protocol: "source",
+    transport: "tcp",
+    docker: true,
+    nativeServerScripts: ["squadserver", "squad44server"],
+    playerId: SQUAD_ONLINE_ID_PARAM,
+    handlers: {
+      "players.list": { permission: "monitor", params: {} },
+      "players.kick": { permission: "admin", params: SQUAD_PLAYER_PARAMS },
+      "players.ban-permanent": { permission: "admin", params: SQUAD_PLAYER_PARAMS },
+    },
+    unsupported: ["announce", "players.ban", "bans.list", "bans.remove"],
+  },
+  ark: {
+    protocol: "source",
+    transport: "tcp",
+    docker: true,
+    nativeServerScripts: ["arkserver"],
+    playerId: STEAM64_ID_PARAM,
+    handlers: {
+      "players.list": { permission: "monitor", params: {} },
+      "players.kick": { permission: "admin", params: STEAM64_PLAYER_PARAMS },
+      "players.ban-permanent": { permission: "admin", params: STEAM64_PLAYER_PARAMS },
+    },
+    unsupported: ["announce", "players.ban", "bans.list", "bans.remove"],
+  },
+  sandstorm: {
+    protocol: "source",
+    transport: "tcp",
+    docker: true,
+    nativeServerScripts: ["inssserver"],
+    playerId: STEAM64_ID_PARAM,
+    banId: STEAM64_ID_PARAM,
+    banListFile: "Insurgency/Config/Server/Bans.json",
+    handlers: {
+      "players.list": { permission: "monitor", params: {} },
+      "players.kick": { permission: "admin", params: STEAM64_PLAYER_PARAMS },
+      "players.ban-permanent": { permission: "admin", params: STEAM64_PLAYER_PARAMS },
+      "bans.list": { permission: "admin", params: {} },
+      "bans.remove": { permission: "admin", params: { identityId: STEAM64_ID_PARAM } },
+    },
+    unsupported: ["announce", "players.ban"],
+  },
+  factorio: {
+    protocol: "source",
+    transport: "tcp",
+    docker: true,
+    nativeServerScripts: ["fctrserver"],
+    playerId: GAME_RCON_NAME_ID_PARAM,
+    banId: GAME_RCON_NAME_ID_PARAM,
+    banListFile: "server-banlist.json",
+    nameArg: {
+      allowedPattern: "^[A-Za-z0-9][A-Za-z0-9_.-]{0,59}$",
+      encode: { style: "bare" },
+      compare: "case-insensitive",
+    },
+    handlers: {
+      "players.list": { permission: "monitor", params: {} },
+      "players.kick": { permission: "admin", params: NAME_ID_PLAYER_PARAMS },
+      "players.ban-permanent": { permission: "admin", params: NAME_ID_PLAYER_PARAMS },
+      "bans.list": { permission: "admin", params: {} },
+      "bans.remove": { permission: "admin", params: { identityId: GAME_RCON_NAME_ID_PARAM } },
+    },
+    unsupported: ["announce", "players.ban"],
+  },
+  zomboid: {
+    protocol: "source",
+    transport: "tcp",
+    docker: true,
+    nativeServerScripts: ["pzserver"],
+    playerId: GAME_RCON_NAME_ID_PARAM,
+    nameArg: {
+      allowedPattern: '^[^\\x00-\\x1F\\x7F"\\\\;]{1,64}$',
+      encode: { style: "quoted", quote: '"' },
+      compare: "case-insensitive-substring",
+    },
+    handlers: {
+      "players.list": { permission: "monitor", params: {} },
+      "players.kick": { permission: "admin", params: NAME_ID_PLAYER_PARAMS },
+    },
+    unsupported: [...ID_NO_BANS],
+  },
+  goldsrc: {
+    protocol: "goldsrc",
+    transport: "udp",
+    docker: false,
+    nativeServerScripts: [
+      "ahlserver",
+      "bbserver",
+      "bdserver",
+      "csserver",
+      "csczserver",
+      "dmcserver",
+      "dodserver",
+      "hldmserver",
+      "nsserver",
+      "opforserver",
+      "ricochetserver",
+      "svenserver",
+      "tfcserver",
+      "tsserver",
+      "vsserver",
     ],
+    playerId: SOURCE_USER_ID,
+    banId: GOLDSRC_BAN_ID_PARAM,
+    handlers: {
+      "players.list": { permission: "monitor", params: {} },
+      "players.kick": { permission: "admin", params: SOURCE_PLAYER_PARAMS },
+      "players.ban": {
+        permission: "admin",
+        params: {
+          ...SOURCE_PLAYER_PARAMS,
+          durationSeconds: { type: "integer", min: 60, max: 31_536_000 },
+        },
+      },
+      "players.ban-permanent": { permission: "admin", params: SOURCE_PLAYER_PARAMS },
+      "bans.list": { permission: "admin", params: {} },
+      "bans.remove": { permission: "admin", params: { identityId: GOLDSRC_BAN_ID_PARAM } },
+    },
+    unsupported: ["announce"],
+  },
+  battleye: {
+    protocol: "bercon",
+    transport: "udp",
+    docker: true,
+    nativeServerScripts: ["arma3server", "dayzserver"],
+    playerId: GAME_RCON_NAME_ID_PARAM,
+    banId: GAME_RCON_NAME_ID_PARAM,
+    handlers: {
+      "players.list": { permission: "monitor", params: {} },
+      "players.kick": { permission: "admin", params: NAME_ID_PLAYER_PARAMS },
+      "players.ban": {
+        permission: "admin",
+        params: {
+          ...NAME_ID_PLAYER_PARAMS,
+          durationSeconds: { type: "integer", min: 60, max: 31_536_000 },
+        },
+      },
+      "players.ban-permanent": { permission: "admin", params: NAME_ID_PLAYER_PARAMS },
+      "bans.list": { permission: "admin", params: {} },
+      "bans.remove": { permission: "admin", params: { identityId: GAME_RCON_NAME_ID_PARAM } },
+    },
+    unsupported: ["announce"],
+  },
+  conan: {
+    protocol: "source",
+    transport: "tcp",
+    docker: false,
+    nativeServerScripts: ["ceserver"],
+    playerId: CONAN_PLATFORM_ID_PARAM,
+    handlers: {
+      "players.list": { permission: "monitor", params: {} },
+      "players.kick": { permission: "admin", params: CONAN_PLAYER_PARAMS },
+    },
+    unsupported: [...ID_NO_BANS],
+  },
+  palworld: {
+    protocol: "source",
+    transport: "tcp",
+    docker: false,
+    nativeServerScripts: ["pwserver"],
+    playerId: PALWORLD_STEAM_ID_PARAM,
+    handlers: {
+      "players.list": { permission: "monitor", params: {} },
+      "players.kick": { permission: "admin", params: PALWORLD_PLAYER_PARAMS },
+    },
+    unsupported: [...ID_NO_BANS],
+  },
+  "seven-days": {
+    protocol: "telnet",
+    transport: "tcp",
+    docker: false,
+    nativeServerScripts: ["sdtdserver"],
+    playerId: SOURCE_USER_ID,
+    handlers: {
+      "players.list": { permission: "monitor", params: {} },
+      "players.kick": { permission: "admin", params: SOURCE_PLAYER_PARAMS },
+    },
+    unsupported: [...ID_NO_BANS],
   },
 } as const satisfies Readonly<Record<string, GameRconDialect>>;
 

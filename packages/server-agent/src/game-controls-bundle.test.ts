@@ -32,6 +32,18 @@ const DIALECT_MARKERS: Readonly<Record<string, readonly string[]>> = {
   quakeworld: ["qwserver", "QUAKEWORLD_DIALECT", "parseQuakeWorldStatus"],
   cod4x: ["cod4server", "COD4X_DIALECT", "cod4xSteam3To64"],
   rust: ["rustserver", "RUST_DIALECT", "parseRustPlayers"],
+  "source-engine": ["SOURCE_ENGINE_DIALECT", "parseSourceEngineStatus", "parseSourceEngineListId"],
+  cs2: ["CS2_DIALECT", "parseCs2Status", "isCs2StatusComplete"],
+  squad: ["SQUAD_DIALECT", "parseSquadPlayers", "isSquadListComplete"],
+  ark: ["ARK_DIALECT", "parseArkPlayers", "BanPlayer "],
+  sandstorm: ["SANDSTORM_DIALECT", "parseSandstormPlayers", "Insurgency/Config/Server/Bans.json"],
+  factorio: ["FACTORIO_DIALECT", "parseFactorioPlayers", "server-banlist.json"],
+  zomboid: ["ZOMBOID_DIALECT", "parseZomboidPlayers", "kickuser "],
+  goldsrc: ["GOLDSRC_DIALECT", "parseGoldSrcStatus", "parseGoldSrcListId"],
+  battleye: ["BATTLEYE_DIALECT", "parseBattlEyePlayers", "parseBattlEyeBans"],
+  conan: ["CONAN_DIALECT", "parseConanPlayers", "kickplayer platformid"],
+  palworld: ["PALWORLD_DIALECT", "parsePalworldPlayers", "ShowPlayers"],
+  "seven-days": ["SEVEN_DAYS_DIALECT", "parseSevenDaysPlayers", "Total of "],
 };
 
 /**
