@@ -359,6 +359,56 @@ export type GameRconIdParam =
   | { readonly type: "string"; readonly pattern: string; readonly maxLength: number };
 
 /**
+ * Pattern for a synthetic id derived from a raw player or ban name (first 32 lowercase hex
+ * characters of SHA-256) for lists that carry names alone (feature 091, T9123).
+ */
+export const GAME_RCON_NAME_ID_PATTERN = "^[0-9a-f]{32}$";
+
+/** Parameter shape for a 32-hex SHA-256 name-derived entry id (feature 091, T9123). */
+export const GAME_RCON_NAME_ID_PARAM = {
+  type: "string",
+  pattern: GAME_RCON_NAME_ID_PATTERN,
+  maxLength: 32,
+} as const satisfies GameRconIdParam;
+
+/**
+ * How a game that acts only on names encodes a checked player or ban name on its console line
+ * (ADR 0043's #634 amendment, T9123): a bare word, or quoted with the game's proven escape pairs.
+ */
+export type GameRconNameEncode =
+  | { readonly style: "bare" }
+  | {
+      readonly style: "quoted";
+      readonly quote: '"' | "'";
+      readonly escapes?: readonly (readonly [string, string])[];
+    };
+
+/**
+ * How a game matches a command's name argument against its roster or ban list
+ * (ADR 0043's #634 amendment, T9123).
+ */
+export type GameRconNameCompare =
+  | "exact"
+  | "case-insensitive"
+  | "substring"
+  | "case-insensitive-substring";
+
+/**
+ * Declarative name-argument rules for a dialect whose game acts only on names
+ * (ADR 0043's #634 amendment, T9123).
+ */
+export interface GameRconNameArg {
+  /** Anchored (`^...$`) pattern of characters the game's parser takes literally in that slot. */
+  readonly allowedPattern: string;
+  /** How the checked name is placed on the console line (bare word, or quoted with escapes). */
+  readonly encode: GameRconNameEncode;
+  /** How the game compares names when resolving the command's target. */
+  readonly compare: GameRconNameCompare;
+  /** Optional anchored patterns of extra game-specific tokens or selectors refused as `name-unsafe`. */
+  readonly rejectPatterns?: readonly string[];
+}
+
+/**
  * A game's RCON command set (plan.md D1, D5, D11): the protocol and transport it speaks, whether it
  * runs in Docker, the LinuxGSM scripts whose games may use it on bare metal, the shape of its
  * player and ban ids, each moderation handler it runs with its game permission and parameters, and
@@ -387,6 +437,11 @@ export interface GameRconDialect {
   readonly banId?: GameRconIdParam;
   /** Relative file inside the game's data folder read for `bans.list`, when file-backed. */
   readonly banListFile?: string;
+  /**
+   * Rules for checking and placing a player or ban name on the console line, only for games that
+   * have no id form for moderation commands (ADR 0043's #634 amendment, T9123).
+   */
+  readonly nameArg?: GameRconNameArg;
   /** The moderation handlers the dialect runs, each with its game permission and parameters. */
   readonly handlers: Readonly<
     Partial<

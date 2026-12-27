@@ -27,11 +27,15 @@ import { fakeSecret } from "@opscrew/core/testing";
 import {
   type DeployPlan,
   DeployPlanSchema,
+  GAME_RCON_DIALECTS,
+  type GameRconDialect,
+  type GameRconDialectId,
   LINUXGSM_RCON_GAMES,
   type LinuxGsmRconGame,
   type LinuxGsmRconWrite,
   linuxGsmRconToken,
 } from "@opscrew/plan-schema";
+import { GAME_CONTROLS_SCRIPT, GAME_RCON_DIALECT_SCRIPTS } from "@opscrew/server-agent";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { noWebProcessPlan } from "../__fixtures__/plans";
 import { checkGameServerAgent, gameAgentApprovalNote, renderGameAgentBounds } from "./game-agent";
@@ -1384,7 +1388,7 @@ describe("the bounds and the script", () => {
     expect(start({ ...bounds, console: "linuxgsm" })).toThrow("Invalid game data");
   });
 
-  it("fits the host step's 768 KiB, parses, and never names the console's helper", () => {
+  it("fits the host step's 512 KiB, parses, and never names the console's helper", () => {
     const plan = planOf("cs2server", { rcon: 27015 });
     const agentPart = plan.gameServer?.agent;
     const full = DeployPlanSchema.parse({
@@ -1409,7 +1413,7 @@ describe("the bounds and the script", () => {
       },
     });
     const script = renderNativeGameAgentScript(full);
-    expect(Buffer.byteLength(script)).toBeLessThan(786432);
+    expect(Buffer.byteLength(script)).toBeLessThan(524288);
     expect(script).not.toContain("opscrew-linuxgsm-send-");
     const file = join(dir, "full.mjs");
     writeFileSync(file, script);
@@ -1576,5 +1580,114 @@ describe("bare-metal dialect helpers (findings 8, 9, 10, 11)", () => {
     expect(script).toContain('const maxAnswerBytes = protocol === "webrcon" ? 131072 : 65536;');
     expect(script).not.toContain("const mask = (text) => redact(text, current?.token);");
     expect(script).toContain("redact: (text) => redact(text, current?.token)");
+  });
+
+  it("embeds only the game's own dialect fragment in native agents, none without a dialect, and stays under 512 KiB (T9138)", () => {
+    const markers: Record<GameRconDialectId, readonly string[]> = {
+      "arma-reforger": ["armarserver_config.json", "setArmaReforgerRcon", "ARMA_REFORGER_DIALECT"],
+      "minecraft-java": ["banned-players.json", "MINECRAFT_JAVA_DIALECT", "execute as "],
+      quake3: ["q3server", "QUAKE3_DIALECT"],
+      rtcw: ["rtcwserver", "RTCW_DIALECT", "parseIortcwStatus"],
+      "enemy-territory": ["etlserver", "ENEMY_TERRITORY_DIALECT", "parseEnemyTerritoryStatus"],
+      quake2: ["q2server", "QUAKE2_DIALECT", "parseQuake2Status"],
+      quakeworld: ["qwserver", "QUAKEWORLD_DIALECT", "parseQuakeWorldStatus"],
+      cod4x: ["cod4server", "COD4X_DIALECT", "cod4xSteam3To64"],
+      rust: ["rustserver", "RUST_DIALECT", "parseRustPlayers"],
+    };
+    const dialectIds = Object.keys(GAME_RCON_DIALECTS) as GameRconDialectId[];
+
+    // Native agents without a dialect (both non-RCON controls and LinuxGSM console: rcon) embed zero dialects.
+    const noDialectPlans: readonly [string, DeployPlan][] = [
+      [
+        "vhserver (controls, no rcon)",
+        DeployPlanSchema.parse({
+          ...noWebProcessPlan({ provider: "own" }),
+          gameServer: {
+            runtime: "linuxgsm",
+            linuxgsm: { serverScript: "vhserver" },
+            agent: {
+              enabled: true,
+              console: "linuxgsm",
+              allowedActions: ["status", "restart"],
+              controls: [{ id: "gamesrv.restart-now", version: 1, handler: "restart" }],
+            },
+          },
+        }),
+      ],
+      ["cs2server (console: rcon, no dialect)", planOf("cs2server", { rcon: 27015 })],
+    ];
+    for (const [label, plan] of noDialectPlans) {
+      const script = renderNativeGameAgentScript(plan);
+      expect(script, label).toContain(GAME_CONTROLS_SCRIPT.trimEnd());
+      expect(Buffer.byteLength(script, "utf8"), label).toBeLessThan(524288);
+      for (const id of dialectIds) {
+        expect(script, `${label} must not embed ${id}`).not.toContain(
+          GAME_RCON_DIALECT_SCRIPTS[id]?.trimEnd() ?? "",
+        );
+        for (const marker of markers[id]) {
+          expect(script, `${label} must not contain ${id}:${marker}`).not.toContain(marker);
+        }
+      }
+    }
+
+    // One native agent per dialect: embeds ONLY its own dialect fragment, no other dialect's code,
+    // and fits under 512 KiB even with typed config grants, query, startScript and LinuxGSM RCON.
+    for (const id of dialectIds) {
+      const spec: GameRconDialect = GAME_RCON_DIALECTS[id];
+      const serverScript = spec.nativeServerScripts?.[0];
+      expect(serverScript, id).toBeDefined();
+      const usesLinuxGsmRcon = serverScript !== undefined && serverScript in LINUXGSM_RCON_GAMES;
+      const plan = DeployPlanSchema.parse({
+        ...noWebProcessPlan({ provider: "own" }),
+        gameServer: {
+          runtime: "linuxgsm",
+          linuxgsm: {
+            serverScript: serverScript ?? "armarserver",
+            startScript: { path: "scripts/prepare.sh", files: ["scripts/data.txt"] },
+          },
+          agent: {
+            enabled: true,
+            console: usesLinuxGsmRcon ? "rcon" : "linuxgsm",
+            allowedActions: ["status", "restart", "config-edit", "world-backup", "game-update"],
+            worldDir: "world",
+            backupLimits: { dir: "copies", minFreeDiskMb: 100, maxCount: 1 },
+            updateLimits: { requireBackupFirst: true, minIntervalSeconds: 600, minFreeDiskMb: 100 },
+            writableConfigs: [
+              {
+                path: "config.json",
+                format: "json",
+                fields: [{ pointer: "/name", type: "string", maxLength: 64, access: "read-write" }],
+              },
+            ],
+            query: { protocol: "a2s", port: 27015 },
+            rcon: {
+              port: 25575,
+              passwordVar: "RCON_PASSWORD",
+              protocol: spec.protocol,
+              dialect: id,
+            },
+            controls: [{ id: "players.list", version: 1, handler: "players.list" }],
+          },
+        },
+      });
+      const script = renderNativeGameAgentScript(plan);
+      expect(script, id).toContain(GAME_CONTROLS_SCRIPT.trimEnd());
+      expect(script, id).toContain(GAME_RCON_DIALECT_SCRIPTS[id]?.trimEnd() ?? "");
+      expect(Buffer.byteLength(script, "utf8"), id).toBeLessThan(524288);
+      for (const other of dialectIds) {
+        if (other === id) continue;
+        expect(script, `${id} must not embed ${other}`).not.toContain(
+          GAME_RCON_DIALECT_SCRIPTS[other]?.trimEnd() ?? "",
+        );
+        for (const marker of markers[other]) {
+          expect(script, `${id} must not contain ${other}:${marker}`).not.toContain(marker);
+        }
+      }
+      const file = join(dir, `dialect-${id}.mjs`);
+      writeFileSync(file, script);
+      expect(spawnSync(process.execPath, ["--check", file], { encoding: "utf8" }).stderr, id).toBe(
+        "",
+      );
+    }
   });
 });

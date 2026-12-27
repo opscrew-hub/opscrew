@@ -29,11 +29,14 @@ import {
   GAME_QUERY_PROTOCOLS,
   GAME_RCON_DIALECTS,
   GAME_RCON_PROTOCOLS,
+  type GameRconDialectId,
 } from "@opscrew/plan-schema";
 import {
   GAME_CONFIG_ADAPTERS,
   GAME_CONFIG_SCRIPT,
+  GAME_CONTROLS_SCRIPT,
   GAME_QUERY_PROTOCOLS_SPOKEN,
+  GAME_RCON_DIALECT_SCRIPTS,
   GameQuerySampleSchema,
 } from "@opscrew/server-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -2330,9 +2333,16 @@ describe("the game-server agent's controls and RCON protocols (feature 091)", ()
     };
   };
   /** The controls-mode agent, with its hello, its fragment, and the shared window and update lock. */
-  const loadControls = (typedConfigs = false) =>
+  const loadControls = (
+    typedConfigs = false,
+    dialect: GameRconDialectId | null = "arma-reforger",
+  ) =>
     loadAgent<ControlsAgent>(
-      renderGameAgentScript({ typedConfigs, controls: true }),
+      renderGameAgentScript({
+        typedConfigs,
+        controls: true,
+        ...(dialect === null ? {} : { dialect }),
+      }),
       [
         "export { controlsHello, GAME_CONTROLS };",
         "export function setWindowCount(count) { windowCount = count; }",
@@ -2444,10 +2454,24 @@ describe("the game-server agent's controls and RCON protocols (feature 091)", ()
     }
 
     it("loads only version 3 in controls mode, and says to apply the newest plan otherwise", async () => {
-      const controls = renderGameAgentScript({ controls: true });
+      const controls = renderGameAgentScript({ controls: true, dialect: "arma-reforger" });
       expect((await loadBoundsOf(controls, controlsBounds(19999)))()).toMatchObject({
         schemaVersion: 3,
       });
+      // Without a dialect fragment, bounds with no dialect load, and bounds naming a dialect fail closed.
+      const dialectFree = renderGameAgentScript({ controls: true });
+      const { rcon: _rcon, console: _console, ...noDialectBounds } = controlsBounds(19999);
+      expect(
+        (
+          await loadBoundsOf(dialectFree, {
+            ...noDialectBounds,
+            controls: [{ id: "gamesrv.ping", version: 2, handler: "test.ping" }],
+          })
+        )(),
+      ).toMatchObject({ schemaVersion: 3 });
+      expect(await loadBoundsOf(dialectFree, controlsBounds(19999))).toThrow(
+        /names RCON settings or controls this agent doesn't run together\. Apply the newest plan \(opscrew provision\), then deploy again\./,
+      );
       for (const schemaVersion of [1, 2]) {
         expect(await loadBoundsOf(controls, { ...controlsBounds(19999), schemaVersion })).toThrow(
           new RegExp(
@@ -2502,29 +2526,62 @@ describe("the game-server agent's controls and RCON protocols (feature 091)", ()
     ]);
   });
 
-  it("runs exactly the handlers, dialects and protocols of the plan's schema", async () => {
-    const agent = await loadControls();
+  it("runs exactly the handlers, dialects and protocols of the plan's schema, each dialect isolated to its own agent (T9138)", async () => {
     const plain = (value: unknown) => JSON.parse(JSON.stringify(value));
-    expect(plain(agent.GAME_CONTROLS.handlers)).toEqual(GAME_CONTROL_HANDLERS);
-    expect(plain(agent.GAME_CONTROLS.dialects)).toEqual(GAME_RCON_DIALECTS);
-    expect(plain(agent.GAME_CONTROLS.protocols)).toEqual([...GAME_RCON_PROTOCOLS]);
-    // T9119 parity check over every dialect's id shape (<= 64 chars, anchored string pattern).
-    for (const [id, spec] of Object.entries(GAME_RCON_DIALECTS)) {
+    const coreOnly = await loadControls(false, null);
+    expect(plain(coreOnly.GAME_CONTROLS.protocols)).toEqual([...GAME_RCON_PROTOCOLS]);
+    expect(plain(coreOnly.GAME_CONTROLS.dialects)).toEqual({});
+    const nonModerationHandlers = Object.fromEntries(
+      Object.entries(GAME_CONTROL_HANDLERS).filter(([, h]) => !("moderation" in h && h.moderation)),
+    );
+    expect(plain(coreOnly.GAME_CONTROLS.handlers)).toEqual(nonModerationHandlers);
+
+    const allDialects: Record<string, unknown> = {};
+    const seenHandlerIds = new Set(Object.keys(nonModerationHandlers));
+    const dialectIds = Object.keys(GAME_RCON_DIALECTS) as GameRconDialectId[];
+    for (const id of dialectIds) {
+      const spec = GAME_RCON_DIALECTS[id];
+      const agent = await loadControls(false, id);
+      const dialects = plain(agent.GAME_CONTROLS.dialects) as Record<string, unknown>;
+      expect(dialects, id).toEqual({ [id]: spec });
+      Object.assign(allDialects, dialects);
+      const expectedHandlers = {
+        ...nonModerationHandlers,
+        ...Object.fromEntries(
+          Object.entries(spec.handlers).map(([handlerId, handler]) => [
+            handlerId,
+            { moderation: true, params: handler.params },
+          ]),
+        ),
+      };
+      const agentHandlers = plain(agent.GAME_CONTROLS.handlers) as Record<string, unknown>;
+      expect(agentHandlers, id).toEqual(expectedHandlers);
+      for (const handlerId of Object.keys(agentHandlers)) seenHandlerIds.add(handlerId);
+      // T9119 parity check over every dialect's id shape (<= 64 chars, anchored string pattern).
       for (const param of [spec.playerId, ...("banId" in spec ? [spec.banId] : [])]) {
         if (param.type === "string") {
           expect(param.pattern.startsWith("^") && param.pattern.endsWith("$"), id).toBe(true);
           expect(param.maxLength, id).toBeLessThanOrEqual(64);
         }
       }
+      const adapter = agent.GAME_CONTROLS.createCommandSessionAdapter(spec.protocol, async () => ({
+        receipt: "acknowledged",
+      }));
       expect(
-        typeof agent.GAME_CONTROLS.createRconDialect(id, {
-          adapter: agent.GAME_CONTROLS.createCommandSessionAdapter(spec.protocol, async () => ({
-            receipt: "acknowledged",
-          })),
-          redact: (s: string) => s,
-        })?.run,
+        typeof agent.GAME_CONTROLS.createRconDialect(id, { adapter, redact: (s: string) => s })
+          ?.run,
       ).toBe("function");
+      for (const other of dialectIds) {
+        if (other !== id) {
+          expect(
+            agent.GAME_CONTROLS.createRconDialect(other, { adapter, redact: (s: string) => s }),
+            `${id} must not instantiate ${other}`,
+          ).toBeUndefined();
+        }
+      }
     }
+    expect(allDialects).toEqual(GAME_RCON_DIALECTS);
+    expect([...seenHandlerIds].sort()).toEqual(Object.keys(GAME_CONTROL_HANDLERS).sort());
   });
 
   describe("rcon.commands beside console: linuxgsm (#666)", () => {
@@ -2533,9 +2590,13 @@ describe("the game-server agent's controls and RCON protocols (feature 091)", ()
       console: "linuxgsm",
       rcon: { port, passwordVar: "RCON_PASSWORD", commands: true, ...rcon },
     });
-    const loadCommands = () =>
+    const loadCommands = (dialect?: GameRconDialectId) =>
       loadAgent<Agent & { checkControlBounds(bounds: object): void }>(
-        renderGameAgentScript({ controls: true, rconCommands: true }),
+        renderGameAgentScript({
+          controls: true,
+          rconCommands: true,
+          ...(dialect === undefined ? {} : { dialect }),
+        }),
         "export { checkControlBounds };\n",
       );
 
@@ -2760,10 +2821,18 @@ describe("the game-server agent's controls and RCON protocols (feature 091)", ()
 
       const check = (bounds: object) => () => agent.checkControlBounds(bounds);
       expect(check(commandBounds(25575))).not.toThrow();
-      expect(check(commandBounds(25575, dialect))).not.toThrow();
-      // Every dialect that runs in Docker may stand beside it, and no other.
-      for (const [id, spec] of Object.entries(GAME_RCON_DIALECTS)) {
-        const start = check(commandBounds(25575, { dialect: id, protocol: spec.protocol }));
+      // Without a dialect fragment, bounds naming a dialect fail closed.
+      expect(check(commandBounds(25575, dialect))).toThrow("doesn't run together");
+      // Every dialect that runs in Docker may stand beside it when embedded, and no other.
+      for (const [id, spec] of Object.entries(GAME_RCON_DIALECTS) as [
+        GameRconDialectId,
+        (typeof GAME_RCON_DIALECTS)[GameRconDialectId],
+      ][]) {
+        const withDialect = await loadCommands(id);
+        const start = () =>
+          withDialect.checkControlBounds(
+            commandBounds(25575, { dialect: id, protocol: spec.protocol }),
+          );
         if (spec.docker) expect(start, id).not.toThrow();
         else expect(start, id).toThrow("doesn't run together");
       }
@@ -3308,7 +3377,12 @@ describe("the game-server agent's controls and RCON protocols (feature 091)", ()
   });
 
   it("loads with typed mode and query mode too, the fragments sharing one require", async () => {
-    const script = renderGameAgentScript({ typedConfigs: true, query: true, controls: true });
+    const script = renderGameAgentScript({
+      typedConfigs: true,
+      query: true,
+      controls: true,
+      dialect: "arma-reforger",
+    });
     expect(script.split("const require = createRequire(import.meta.url);")).toHaveLength(2);
     expect(script.split('import { createRequire } from "node:module";')).toHaveLength(2);
     const agent = await loadAgent(script);
@@ -3317,6 +3391,47 @@ describe("the game-server agent's controls and RCON protocols (feature 091)", ()
       control("t-1", "gamesrv.ping", 2, { note: "typed" }),
     );
     expect(ping).toMatchObject({ ok: true, requestId: "t-1", args: { note: "typed" } });
+  });
+
+  it("embeds only the plan's own dialect fragment, and none without a dialect (T9138)", () => {
+    const markers: Record<GameRconDialectId, readonly string[]> = {
+      "arma-reforger": ["armarserver_config.json", "setArmaReforgerRcon", "ARMA_REFORGER_DIALECT"],
+      "minecraft-java": ["banned-players.json", "MINECRAFT_JAVA_DIALECT", "execute as "],
+      quake3: ["q3server", "QUAKE3_DIALECT"],
+      rtcw: ["rtcwserver", "RTCW_DIALECT", "parseIortcwStatus"],
+      "enemy-territory": ["etlserver", "ENEMY_TERRITORY_DIALECT", "parseEnemyTerritoryStatus"],
+      quake2: ["q2server", "QUAKE2_DIALECT", "parseQuake2Status"],
+      quakeworld: ["qwserver", "QUAKEWORLD_DIALECT", "parseQuakeWorldStatus"],
+      cod4x: ["cod4server", "COD4X_DIALECT", "cod4xSteam3To64"],
+      rust: ["rustserver", "RUST_DIALECT", "parseRustPlayers"],
+    };
+    const dialectIds = Object.keys(GAME_RCON_DIALECTS) as GameRconDialectId[];
+    const withoutDialect = renderGameAgentScript({ controls: true });
+    expect(withoutDialect).toContain(GAME_CONTROLS_SCRIPT.trimEnd());
+    for (const id of dialectIds) {
+      const fragment = GAME_RCON_DIALECT_SCRIPTS[id];
+      expect(fragment, id).toBeDefined();
+      expect(withoutDialect, `no-dialect must not embed ${id}`).not.toContain(
+        fragment?.trimEnd() ?? "",
+      );
+      for (const marker of markers[id]) {
+        expect(withoutDialect, `no-dialect must not contain ${id}:${marker}`).not.toContain(marker);
+      }
+    }
+    for (const id of dialectIds) {
+      const withDialect = renderGameAgentScript({ controls: true, dialect: id });
+      expect(withDialect).toContain(GAME_CONTROLS_SCRIPT.trimEnd());
+      expect(withDialect).toContain(GAME_RCON_DIALECT_SCRIPTS[id]?.trimEnd() ?? "");
+      for (const other of dialectIds) {
+        if (other === id) continue;
+        expect(withDialect, `${id} must not embed ${other}`).not.toContain(
+          GAME_RCON_DIALECT_SCRIPTS[other]?.trimEnd() ?? "",
+        );
+        for (const marker of markers[other]) {
+          expect(withDialect, `${id} must not contain ${other}:${marker}`).not.toContain(marker);
+        }
+      }
+    }
   });
 });
 

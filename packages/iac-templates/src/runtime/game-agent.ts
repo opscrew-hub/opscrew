@@ -1157,6 +1157,7 @@ export function renderGameAgentFiles(plan: DeployPlan): RenderedFile[] {
       controls: usesControls(agent),
       rconCommands: agent.rcon?.commands === true,
       ...(rconClient === undefined ? {} : { rconClient }),
+      ...(agent.rcon?.dialect === undefined ? {} : { dialect: agent.rcon.dialect }),
     }),
     kind: "runtime",
   };

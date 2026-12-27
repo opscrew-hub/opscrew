@@ -43,13 +43,6 @@ const QW_PARAMS = {
   playerId: QW_ID,
   playerName: PLAYER_NAME_PARAM,
 } as const satisfies Readonly<Record<string, ControlParam>>;
-const NO_BANS = [
-  "announce",
-  "players.ban",
-  "players.ban-permanent",
-  "bans.list",
-  "bans.remove",
-] as const;
 
 const slotDialect = (scripts: readonly string[]): RconDialectSpec => ({
   protocol: "quake",
@@ -61,12 +54,12 @@ const slotDialect = (scripts: readonly string[]): RconDialectSpec => ({
     "players.list": { permission: "monitor", params: {} },
     "players.kick": { permission: "admin", params: SLOT_PARAMS },
   },
-  unsupported: [...NO_BANS],
+  unsupported: ["announce", "players.ban", "players.ban-permanent", "bans.list", "bans.remove"],
 });
 
-export const QUAKE3_DIALECT = slotDialect(["q3server"]);
-export const RTCW_DIALECT = slotDialect(["rtcwserver"]);
-export const QUAKE2_DIALECT = slotDialect(["q2server"]);
+export const QUAKE3_DIALECT = /* @__PURE__ */ slotDialect(["q3server"]);
+export const RTCW_DIALECT = /* @__PURE__ */ slotDialect(["rtcwserver"]);
+export const QUAKE2_DIALECT = /* @__PURE__ */ slotDialect(["q2server"]);
 export const ENEMY_TERRITORY_DIALECT = {
   protocol: "quake",
   transport: "udp",
@@ -74,7 +67,14 @@ export const ENEMY_TERRITORY_DIALECT = {
   nativeServerScripts: ["etlserver", "wetserver"],
   playerId: SLOT_ID,
   handlers: { "players.list": { permission: "monitor", params: {} } },
-  unsupported: ["announce", "players.kick", ...NO_BANS.slice(1)],
+  unsupported: [
+    "announce",
+    "players.kick",
+    "players.ban",
+    "players.ban-permanent",
+    "bans.list",
+    "bans.remove",
+  ],
 } as const satisfies RconDialectSpec;
 export const QUAKEWORLD_DIALECT = {
   protocol: "quakeworld",
@@ -86,7 +86,7 @@ export const QUAKEWORLD_DIALECT = {
     "players.list": { permission: "monitor", params: {} },
     "players.kick": { permission: "admin", params: QW_PARAMS },
   },
-  unsupported: [...NO_BANS],
+  unsupported: ["announce", "players.ban", "players.ban-permanent", "bans.list", "bans.remove"],
 } as const satisfies RconDialectSpec;
 
 export type IdGameState = "active" | "connected" | "zombie" | "demo";
@@ -389,241 +389,231 @@ export function parseQuakeWorldStatus(answer: string): ParseIdPlayersResult {
   return { ok: true, players };
 }
 
-type IdVariant = "quake3" | "rtcw" | "enemy-territory" | "quake2" | "quakeworld";
-const VARIANT_SPEC: Readonly<Record<IdVariant, RconDialectSpec>> = {
-  quake3: QUAKE3_DIALECT,
-  rtcw: RTCW_DIALECT,
-  "enemy-territory": ENEMY_TERRITORY_DIALECT,
-  quake2: QUAKE2_DIALECT,
-  quakeworld: QUAKEWORLD_DIALECT,
-};
-
-function parseFor(v: IdVariant, answer: string): ParseIdPlayersResult {
-  if (v === "quake3") return parseQ3FamilyStatus(answer, true);
-  if (v === "rtcw") return parseIortcwStatus(answer);
-  if (v === "enemy-territory") return parseEnemyTerritoryStatus(answer);
-  return v === "quake2" ? parseQuake2Status(answer) : parseQuakeWorldStatus(answer);
-}
-
 /**
  * Matches Quake III / iortcw `SV_SendServerCommand` console echo of `SV_DropClient(..., "was kicked")`.
  * Dedicated servers also emit `ClientDisconnect: <slot>` (and game events such as a dropped flag)
  * on additional lines inside the same RCON redirect, so any line matching the exact broadcast for
  * the matched player counts and the follow-up `status` read confirms the kick.
  */
-function isQ3BroadcastKick(variant: "quake3" | "rtcw", answer: string, rawName: string): boolean {
-  const lines = splitLines(answer);
-  if (lines === undefined || lines.length === 0) return false;
-  const expected =
-    variant === "rtcw"
-      ? `broadcast: print "[lof]${rawName}^7 [lon]was kicked\\n"`
-      : `broadcast: print "${rawName}^7 was kicked\\n"`;
-  return lines.some((line) => line === expected);
+function hasExactLine(answer: string, expected: string): boolean {
+  return splitLines(answer)?.some((line) => line === expected) ?? false;
 }
 
-function createIdDialect(variant: IdVariant, { adapter, redact }: RconDialectOptions): RconDialect {
-  requireRedact(`createIdDialect(${variant})`, redact);
-  const spec = VARIANT_SPEC[variant];
-  const supports = (handler: string): boolean => Object.hasOwn(spec.handlers, handler);
-  const parse = (answer: string) => parseFor(variant, answer);
+type IdKickRunner = (args: {
+  readonly adapter: RconDialectOptions["adapter"];
+  readonly redact: RconDialectOptions["redact"];
+  readonly parse: (answer: string) => ParseIdPlayersResult;
+  readonly playerId: number;
+  readonly playerName: string;
+  readonly options: Parameters<RconDialect["run"]>[2];
+}) => Promise<RconControlReply>;
 
-  return {
-    id: variant,
-    protocol: spec.protocol,
-    handlers: spec.handlers,
-    unsupported: spec.unsupported,
-    supports,
+function makeRosterCheck(
+  parse: (answer: string) => ParseIdPlayersResult,
+  playerId: number,
+  playerName: string,
+  redact: RconDialectOptions["redact"],
+  isSlot: boolean,
+  onMatch: (entry: IdGamePlayer) => void,
+  onStop: (code: string) => void,
+): (res: RconResult) => RconCheck {
+  return (res) => {
+    const r = resolveRosterEntry(res, parse, playerId, playerName, redact, isSlot);
+    if (!r.ok) {
+      onStop(r.check.code);
+      return r.check;
+    }
+    onMatch(r.entry);
+    return { stop: false };
+  };
+}
 
-    async run(handler, rawArgs, options): Promise<RconControlReply> {
-      const checked = checkHandlerArgs(variant, spec, supports, handler, rawArgs);
-      if (!checked.ok) return checked.reply;
-      if (handler === "players.list") {
-        return runRosterList(adapter, { command: "status" }, parse, redact, options);
-      }
-
-      const playerId = checked.args.playerId as number;
-      const playerName = checked.args.playerName as string;
-      let matchedRawName: string | undefined;
-      let matchedSpectator = false;
-      let stopCode: string | undefined;
-      const checkRoster = (res: RconResult): RconCheck => {
-        const r = resolveRosterEntry(
-          res,
-          parse,
-          playerId,
-          playerName,
-          redact,
-          variant !== "quakeworld",
-        );
-        if (!r.ok) {
-          stopCode = r.check.code;
-          return r.check;
-        }
-        matchedRawName = r.entry.rawName;
-        matchedSpectator = r.entry.spectator === true;
-        return { stop: false };
+function makeQ3FamilyKick(expectedBroadcast: (rawName: string) => string): IdKickRunner {
+  return async ({ adapter, redact, parse, playerId, playerName, options }) => {
+    let matchedRawName: string | undefined;
+    let stopCode: string | undefined;
+    const checkRoster = makeRosterCheck(
+      parse,
+      playerId,
+      playerName,
+      redact,
+      true,
+      (entry) => {
+        matchedRawName = entry.rawName;
+      },
+      (code) => {
+        stopCode = code;
+      },
+    );
+    const steps: RconStep[] = [
+      { command: "status", check: checkRoster },
+      {
+        command: `clientkick ${playerId}`,
+        check: (res): RconCheck => {
+          if (res.receipt === "acknowledged") return { stop: false };
+          if (res.receipt === "answered" && res.truncated !== true && res.answer !== undefined) {
+            const kickLines = splitLines(res.answer);
+            if (kickLines?.length === 1 && kickLines[0] === `Client ${playerId} is not active`) {
+              stopCode = "player-gone";
+              return { stop: true, code: "player-gone" };
+            }
+            if (hasExactLine(res.answer, expectedBroadcast(matchedRawName ?? ""))) {
+              return { stop: false };
+            }
+          }
+          stopCode = "ambiguous";
+          return { stop: true, code: "ambiguous" };
+        },
+      },
+      { command: "status" },
+    ];
+    const results = await adapter.runSession(steps, options);
+    if (stopCode !== undefined) {
+      const sent = results.length >= 2 && results[1]?.receipt !== "none";
+      return {
+        ok: false,
+        receipt: sent ? (results[1]?.receipt ?? "answered") : "none",
+        ...(sent && results[1]?.answer !== undefined
+          ? { answerLength: lengthOf(results[1].answer) }
+          : {}),
+        code: stopCode,
+        error:
+          sent && stopCode === "ambiguous"
+            ? UNRECOGNIZED_REPLY_ERROR
+            : refusalMessage(stopCode, "roster"),
       };
+    }
+    const fail = actingStepFailure(results.slice(0, 2), 2, undefined, "roster");
+    if (fail !== undefined) return fail;
+    const verify = results[2];
+    const verifyAnswer =
+      verify?.receipt === "answered" && verify.truncated !== true ? verify.answer : undefined;
+    const after = verifyAnswer !== undefined ? parse(verifyAnswer) : undefined;
+    if (!after?.ok || verifyAnswer === undefined) {
+      return {
+        ok: false,
+        receipt: verify?.receipt === "answered" ? "answered" : "acknowledged",
+        ...(verify?.answer !== undefined ? { answerLength: lengthOf(verify.answer) } : {}),
+        code: "ambiguous",
+        error:
+          "The kick was sent, but the confirmation roster read was ambiguous; read the roster to confirm.",
+      };
+    }
+    // A kicked player either disappears, stays briefly as ZMBI/ZMB for sv_zombietime seconds,
+    // or the slot is reused by a different player.
+    const stillThere = after.players.some(
+      (p) =>
+        p.playerId === playerId &&
+        p.state !== "zombie" &&
+        formatPlayerName(p.name, redact).name === playerName,
+    );
+    if (stillThere) {
+      return {
+        ok: false,
+        receipt: "answered",
+        answerLength: lengthOf(verifyAnswer),
+        code: "failed",
+        error: "The player is still on the roster after clientkick.",
+      };
+    }
+    return { ok: true, receipt: "answered", answerLength: lengthOf(verifyAnswer) };
+  };
+}
 
-      if (variant === "quake3" || variant === "rtcw") {
-        const steps: RconStep[] = [
-          { command: "status", check: checkRoster },
-          {
-            command: `clientkick ${playerId}`,
-            check: (res): RconCheck => {
-              if (res.receipt === "acknowledged") return { stop: false };
-              if (
-                res.receipt === "answered" &&
-                res.truncated !== true &&
-                res.answer !== undefined
-              ) {
-                const kickLines = splitLines(res.answer);
-                if (
-                  kickLines?.length === 1 &&
-                  kickLines[0] === `Client ${playerId} is not active`
-                ) {
-                  stopCode = "player-gone";
-                  return { stop: true, code: "player-gone" };
-                }
-                if (isQ3BroadcastKick(variant, res.answer, matchedRawName ?? "")) {
-                  return { stop: false };
-                }
-              }
-              stopCode = "ambiguous";
-              return { stop: true, code: "ambiguous" };
-            },
-          },
-          { command: "status" },
-        ];
-        const results = await adapter.runSession(steps, options);
-        if (stopCode !== undefined) {
-          const sent = results.length >= 2 && results[1]?.receipt !== "none";
-          return {
-            ok: false,
-            receipt: sent ? (results[1]?.receipt ?? "answered") : "none",
-            ...(sent && results[1]?.answer !== undefined
-              ? { answerLength: lengthOf(results[1].answer) }
-              : {}),
-            code: stopCode,
-            error:
-              sent && stopCode === "ambiguous"
-                ? UNRECOGNIZED_REPLY_ERROR
-                : refusalMessage(stopCode, "roster"),
-          };
-        }
-        const fail = actingStepFailure(results.slice(0, 2), 2, undefined, "roster");
-        if (fail !== undefined) return fail;
-        const verify = results[2];
-        const verifyAnswer =
-          verify?.receipt === "answered" && verify.truncated !== true ? verify.answer : undefined;
-        const after = verifyAnswer !== undefined ? parse(verifyAnswer) : undefined;
-        if (!after?.ok || verifyAnswer === undefined) {
-          return {
-            ok: false,
-            receipt: verify?.receipt === "answered" ? "answered" : "acknowledged",
-            ...(verify?.answer !== undefined ? { answerLength: lengthOf(verify.answer) } : {}),
-            code: "ambiguous",
-            error:
-              "The kick was sent, but the confirmation roster read was ambiguous; read the roster to confirm.",
-          };
-        }
-        // A kicked player either disappears, stays briefly as ZMBI/ZMB for sv_zombietime seconds,
-        // or the slot is reused by a different player.
-        const stillThere = after.players.some(
-          (p) =>
-            p.playerId === playerId &&
-            p.state !== "zombie" &&
-            formatPlayerName(p.name, redact).name === playerName,
-        );
-        if (stillThere) {
+async function runSingleStepKick(
+  adapter: RconDialectOptions["adapter"],
+  redact: RconDialectOptions["redact"],
+  parse: (answer: string) => ParseIdPlayersResult,
+  playerId: number,
+  playerName: string,
+  isSlot: boolean,
+  options: Parameters<RconDialect["run"]>[2],
+  evaluate: (
+    lines: string[] | undefined,
+    answer: string,
+    matched: IdGamePlayer | undefined,
+  ) => RconControlReply,
+): Promise<RconControlReply> {
+  let matched: IdGamePlayer | undefined;
+  let stopCode: string | undefined;
+  const checkRoster = makeRosterCheck(
+    parse,
+    playerId,
+    playerName,
+    redact,
+    isSlot,
+    (entry) => {
+      matched = entry;
+    },
+    (code) => {
+      stopCode = code;
+    },
+  );
+  const steps: RconStep[] = [
+    { command: "status", check: checkRoster },
+    { command: `kick ${playerId}` },
+  ];
+  const results = await adapter.runSession(steps, options);
+  const fail = actingStepFailure(results, 2, stopCode, "roster");
+  if (fail !== undefined) return fail;
+  const act = results[1];
+  if (act === undefined) {
+    return {
+      ok: false,
+      receipt: "none",
+      code: "unreachable",
+      error: refusalMessage("unreachable", "roster"),
+    };
+  }
+  const answer = act.answer ?? "";
+  if (act.receipt !== "answered" || act.truncated === true) {
+    return {
+      ok: false,
+      receipt: act.receipt,
+      ...(act.answer !== undefined ? { answerLength: lengthOf(act.answer) } : {}),
+      code: "ambiguous",
+      error: UNRECOGNIZED_REPLY_ERROR,
+    };
+  }
+  return evaluate(splitLines(answer), answer, matched);
+}
+
+const runQuake2Kick: IdKickRunner = ({ adapter, redact, parse, playerId, playerName, options }) =>
+  runSingleStepKick(
+    adapter,
+    redact,
+    parse,
+    playerId,
+    playerName,
+    true,
+    options,
+    (lines, answer, matched) => {
+      const rawName = matched?.rawName ?? "";
+      if (lines?.length === 1) {
+        const line = lines[0] ?? "";
+        if (line === "Bad userid" || /^Client \d+ is not active$/.test(line)) {
           return {
             ok: false,
             receipt: "answered",
-            answerLength: lengthOf(verifyAnswer),
-            code: "failed",
-            error: "The player is still on the roster after clientkick.",
+            answerLength: lengthOf(answer),
+            code: "player-gone",
+            error: refusalMessage("player-gone", "roster"),
           };
         }
-        return { ok: true, receipt: "answered", answerLength: lengthOf(verifyAnswer) };
-      }
-
-      const steps: RconStep[] = [
-        { command: "status", check: checkRoster },
-        { command: `kick ${playerId}` },
-      ];
-      const results = await adapter.runSession(steps, options);
-      const fail = actingStepFailure(results, 2, stopCode, "roster");
-      if (fail !== undefined) return fail;
-      const act = results[1];
-      if (act === undefined) {
-        return {
-          ok: false,
-          receipt: "none",
-          code: "unreachable",
-          error: refusalMessage("unreachable", "roster"),
-        };
-      }
-      const answer = act.answer ?? "";
-      if (act.receipt !== "answered" || act.truncated === true) {
-        return {
-          ok: false,
-          receipt: act.receipt,
-          ...(act.answer !== undefined ? { answerLength: lengthOf(act.answer) } : {}),
-          code: "ambiguous",
-          error: UNRECOGNIZED_REPLY_ERROR,
-        };
-      }
-      const lines = splitLines(answer);
-      const rawName = matchedRawName ?? "";
-
-      if (variant === "quake2") {
-        if (lines?.length === 1) {
-          const line = lines[0] ?? "";
-          if (line === "Bad userid" || /^Client \d+ is not active$/.test(line)) {
-            return {
-              ok: false,
-              receipt: "answered",
-              answerLength: lengthOf(answer),
-              code: "player-gone",
-              error: refusalMessage("player-gone", "roster"),
-            };
-          }
-          // Connecting client (before spawning): only `<name> was kicked`.
-          if (line === `${rawName} was kicked`) {
-            return { ok: true, receipt: "answered", answerLength: lengthOf(answer) };
-          }
-        }
-        // Playing client: `SV_Kick_f` broadcasts `<name> was kicked` and `ClientDisconnect`
-        // broadcasts `<name> disconnected`, both echoed to the dedicated console.
-        if (
-          lines?.length === 2 &&
-          lines[0] === `${rawName} was kicked` &&
-          lines[1] === `${rawName} disconnected`
-        ) {
+        // Connecting client (before spawning): only `<name> was kicked`.
+        if (line === `${rawName} was kicked`) {
           return { ok: true, receipt: "answered", answerLength: lengthOf(answer) };
         }
-      } else if (variant === "quakeworld") {
-        if (lines?.length === 1) {
-          const line = lines[0] ?? "";
-          if (line === `Couldn't find user number ${playerId}`) {
-            return {
-              ok: false,
-              receipt: "answered",
-              answerLength: lengthOf(answer),
-              code: "player-gone",
-              error: refusalMessage("player-gone", "roster"),
-            };
-          }
-          // MVDSV `SV_KickClient` calls `SV_BroadcastPrintf` (`Sys_Printf`, not RCON-redirected)
-          // then `SV_DropClient` (`Con_Printf("Client %s removed\n")` or `"Spectator %s removed\n"`).
-          const expected = matchedSpectator
-            ? `Spectator ${rawName} removed`
-            : `Client ${rawName} removed`;
-          if (line === expected) {
-            return { ok: true, receipt: "answered", answerLength: lengthOf(answer) };
-          }
-        }
       }
-
+      // Playing client: `SV_Kick_f` broadcasts `<name> was kicked` and `ClientDisconnect`
+      // broadcasts `<name> disconnected`, both echoed to the dedicated console.
+      if (
+        lines?.length === 2 &&
+        lines[0] === `${rawName} was kicked` &&
+        lines[1] === `${rawName} disconnected`
+      ) {
+        return { ok: true, receipt: "answered", answerLength: lengthOf(answer) };
+      }
       return {
         ok: false,
         receipt: "answered",
@@ -632,15 +622,117 @@ function createIdDialect(variant: IdVariant, { adapter, redact }: RconDialectOpt
         error: UNRECOGNIZED_REPLY_ERROR,
       };
     },
+  );
+
+const runQuakeWorldKick: IdKickRunner = ({
+  adapter,
+  redact,
+  parse,
+  playerId,
+  playerName,
+  options,
+}) =>
+  runSingleStepKick(
+    adapter,
+    redact,
+    parse,
+    playerId,
+    playerName,
+    false,
+    options,
+    (lines, answer, matched) => {
+      const rawName = matched?.rawName ?? "";
+      if (lines?.length === 1) {
+        const line = lines[0] ?? "";
+        if (line === `Couldn't find user number ${playerId}`) {
+          return {
+            ok: false,
+            receipt: "answered",
+            answerLength: lengthOf(answer),
+            code: "player-gone",
+            error: refusalMessage("player-gone", "roster"),
+          };
+        }
+        // MVDSV `SV_KickClient` calls `SV_BroadcastPrintf` (`Sys_Printf`, not RCON-redirected)
+        // then `SV_DropClient` (`Con_Printf("Client %s removed\n")` or `"Spectator %s removed\n"`).
+        const expected =
+          matched?.spectator === true
+            ? `Spectator ${rawName} removed`
+            : `Client ${rawName} removed`;
+        if (line === expected) {
+          return { ok: true, receipt: "answered", answerLength: lengthOf(answer) };
+        }
+      }
+      return {
+        ok: false,
+        receipt: "answered",
+        answerLength: lengthOf(answer),
+        code: "ambiguous",
+        error: UNRECOGNIZED_REPLY_ERROR,
+      };
+    },
+  );
+
+function createIdDialect(
+  id: string,
+  spec: RconDialectSpec,
+  parse: (answer: string) => ParseIdPlayersResult,
+  runKick: IdKickRunner | undefined,
+  { adapter, redact }: RconDialectOptions,
+): RconDialect {
+  requireRedact(`createIdDialect(${id})`, redact);
+  const supports = (handler: string): boolean => Object.hasOwn(spec.handlers, handler);
+
+  return {
+    id,
+    protocol: spec.protocol,
+    handlers: spec.handlers,
+    unsupported: spec.unsupported,
+    supports,
+
+    async run(handler, rawArgs, options): Promise<RconControlReply> {
+      const checked = checkHandlerArgs(id, spec, supports, handler, rawArgs);
+      if (!checked.ok) return checked.reply;
+      if (handler === "players.list" || runKick === undefined) {
+        return runRosterList(adapter, { command: "status" }, parse, redact, options);
+      }
+      return runKick({
+        adapter,
+        redact,
+        parse,
+        playerId: checked.args.playerId as number,
+        playerName: checked.args.playerName as string,
+        options,
+      });
+    },
   };
 }
 
 export const createQuake3Dialect = (o: RconDialectOptions): RconDialect =>
-  createIdDialect("quake3", o);
-export const createRtcwDialect = (o: RconDialectOptions): RconDialect => createIdDialect("rtcw", o);
+  createIdDialect(
+    "quake3",
+    QUAKE3_DIALECT,
+    (answer) => parseQ3FamilyStatus(answer, true),
+    makeQ3FamilyKick((rawName) => `broadcast: print "${rawName}^7 was kicked\\n"`),
+    o,
+  );
+export const createRtcwDialect = (o: RconDialectOptions): RconDialect =>
+  createIdDialect(
+    "rtcw",
+    RTCW_DIALECT,
+    parseIortcwStatus,
+    makeQ3FamilyKick((rawName) => `broadcast: print "[lof]${rawName}^7 [lon]was kicked\\n"`),
+    o,
+  );
 export const createEnemyTerritoryDialect = (o: RconDialectOptions): RconDialect =>
-  createIdDialect("enemy-territory", o);
+  createIdDialect(
+    "enemy-territory",
+    ENEMY_TERRITORY_DIALECT,
+    parseEnemyTerritoryStatus,
+    undefined,
+    o,
+  );
 export const createQuake2Dialect = (o: RconDialectOptions): RconDialect =>
-  createIdDialect("quake2", o);
+  createIdDialect("quake2", QUAKE2_DIALECT, parseQuake2Status, runQuake2Kick, o);
 export const createQuakeWorldDialect = (o: RconDialectOptions): RconDialect =>
-  createIdDialect("quakeworld", o);
+  createIdDialect("quakeworld", QUAKEWORLD_DIALECT, parseQuakeWorldStatus, runQuakeWorldKick, o);
