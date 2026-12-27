@@ -8,10 +8,16 @@
  * The app's deploys are paused in GitHub as the servers' rotation pauses them
  * (`withDeploysPausedUntilDone`: still paused after a failure, until the rotation or its undo is
  * run to its end). OpsCrew changes nothing else in Portainer and never its host.
+ *
+ * On a Docker Swarm (#631) a service's container is the one Swarm labels with the stack, the
+ * service and the node its data stays on, looked up before every command, and the stack is sent in
+ * rounds (`./swarm-switch`): each has its own stack plan, all planned and shown before the one
+ * approval and bound into its hash, and is over once every copy runs on it.
  */
 import { dockerClient } from "@opscrew/connector-docker";
 import type { PortainerClient } from "@opscrew/connector-portainer";
-import { OpsCrewError } from "@opscrew/core";
+import type { ApprovalRecord } from "@opscrew/contracts";
+import { canonicalJson, OpsCrewError, realSleep, sha256Hex } from "@opscrew/core";
 import {
   portainerSnapshotsVolume,
   portainerStackName,
@@ -22,6 +28,8 @@ import { APP_SERVER, type DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import { withDeploysPausedUntilDone } from "../move/deploys";
+import type { SwarmWait } from "../own/swarm-stages";
+import { swarmDataNode } from "../portainer/swarm";
 import { setupGitHub } from "../provision/credentials";
 import { requireNoCloudflareMove } from "../provision/guard";
 import { requirePortainerConnection, requirePortainerToken } from "../provision/portainer";
@@ -36,14 +44,26 @@ import { gitClient } from "../shared/github";
 import { portainerClientFor } from "../shared/portainer-stacks";
 import { hidePortainerAddress } from "../shared/server-address";
 import { partlyChanged, placeOf, readStopped, stackContainers } from "../snapshot/portainer";
-import { isAppName, withAppRecord } from "./app-values";
+import { withAppRecord } from "./app-values";
 import {
   boundHash,
   type DockerRotation,
   type DockerRotationOptions,
+  type DockerRound,
   type DockerUndo,
   rotateThroughDocker,
 } from "./portainer-localhost";
+import {
+  type HeldServiceState,
+  leavingValues,
+  requireReleaseAtRest,
+  requireSteadyStack,
+  roundServices,
+  type Side,
+  type SwitchRound,
+  switchRounds,
+  waitForRound,
+} from "./swarm-switch";
 import { type ServiceValues, serviceSides, swapAppEnv } from "./values";
 import { type RotationValues, rotateCommand } from "./values-pending";
 
@@ -94,32 +114,40 @@ const WHERE = "in your Portainer";
 /**
  * `environment` with the new side of `values`: the services' secrets (`to`), and the app's settings
  * swapped as on a server (`swapAppEnv`, which stops on a value of the user's own that quotes one).
+ * With `round`, only where that round of a Swarm's switch has the new side.
  */
 function withNewValues(
   plan: DeployPlan,
   environment: AppEnvironment,
   values: RotationValues,
   sides: { from: ServiceValues; to: ServiceValues },
+  round?: SwitchRound,
 ): AppEnvironment {
+  const { from, to } = sides;
+  const services = {
+    ...environment.values.services,
+    ...(round === undefined ? to : roundServices(plan, round, { old: from, new: to })),
+  };
+  if (round?.sides.app === "old") {
+    return { ...environment, values: { ...environment.values, services } };
+  }
   // One value at a time: a value the swap leaves as it is stays byte for byte (a dotenv line does
   // not read back every value as written); a swapped one is OpsCrew's own address or key.
   const withServices = Object.fromEntries(
     Object.entries(environment.values.app).map(([name, value]) => {
       const line = `${dotenvLine(name, value)}\n`;
-      const swapped = swapAppEnv(plan, line, values, sides.from, sides.to);
+      const swapped = swapAppEnv(plan, line, values, from, to);
       return [name, swapped === line ? value : (parseDotenv(swapped).get(name) ?? value)];
     }),
   );
   // The app's own secrets by name (`./app-values`).
   const app = withAppRecord(withServices, values.app, "new");
-  return {
-    ...environment,
-    values: {
-      ...environment.values,
-      app,
-      services: { ...environment.values.services, ...sides.to },
-    },
-  };
+  return { ...environment, values: { ...environment.values, app, services } };
+}
+
+/** `<hash> (2 changes)`, as the rotation's approval names a stack plan. */
+function plannedText({ hash, changes }: PlannedStacks): string {
+  return `${hash} (${changes} ${changes === 1 ? "change" : "changes"})`;
 }
 
 /**
@@ -127,7 +155,7 @@ function withNewValues(
  * Portainer (`rotateThroughDocker`): before the approval, the app's stack plan with the new values
  * (`portainerStacksFor`), shown and bound into the rotation's hash; once approved, the deploys
  * paused for the whole run, `begin` and `finish` through Docker's exec there, and that stack plan
- * applied under the rotation's approval.
+ * applied under the rotation's approval (on a Docker Swarm, a stack plan for each round).
  * With `options.undo`, the unfinished rotation's undo, whose stack plan has its own approval.
  * @throws OpsCrewError as `rotateThroughDocker` and provision's preconditions, before anything
  * changes when Portainer or GitHub can't be reached.
@@ -140,14 +168,6 @@ export async function rotatePortainerServices(
 ): Promise<DockerRotation | DockerUndo> {
   requireNoCloudflareMove(plan);
   const { environmentId, swarm } = portainerTarget(plan.target);
-  // Its containers aren't Compose's, so a service would seem not to run.
-  if (swarm === true && options.undo !== true && !names.every(isAppName)) {
-    throw new OpsCrewError(
-      "PHASE_PRECONDITION",
-      `${plan.app.name} runs on a Docker Swarm ${WHERE}, where OpsCrew can't change a service's password yet. Nothing was changed.`,
-      { hint: "There is no way through OpsCrew yet. On a server without Swarm there is." },
-    );
-  }
   const stack = portainerStackName(plan);
   // The rotation never asks for the app's values: one missing shows as a change of the stack.
   const { askEnv: _ask, askEnvBatch: _askBatch, ...provision } = options.services?.provision ?? {};
@@ -181,13 +201,87 @@ export async function rotatePortainerServices(
       command: await command(),
       ...(rewrite === undefined ? {} : { rewrite }),
     });
-  /** The stack plan the rotation's approval covers, planned before it. */
-  let prepared: { setup: PortainerStacksSetup; planned: PlannedStacks; bound: string } | undefined;
-  /** The running container of `service` in the app's stack, when there is one. */
-  const containerOf = async (service: string) =>
-    (await (await connect()).listContainers(environmentId)).find(
-      (c) => c.project === stack && c.service === service && c.running,
+  /** A stack plan the rotation's approval covers, planned before it, with its round on a Swarm. */
+  type Prepared = { setup: PortainerStacksSetup; planned: PlannedStacks; round?: SwitchRound };
+  let prepared: { stacks: Prepared[]; bound: string } | undefined;
+  let dataNode: string | undefined;
+  /** On a Docker Swarm, the node the services' data and containers stay on. */
+  const swarmNode = async (): Promise<string> => {
+    if (dataNode !== undefined) return dataNode;
+    const { swarmId = "", swarmNodeId: nodeId } = await (await portainer()).client.dockerInfo(
+      environmentId,
     );
+    const environment = {
+      id: environmentId,
+      name: WHERE,
+      ...(nodeId === undefined ? {} : { swarm: { id: swarmId, nodeId } }),
+    };
+    dataNode = await swarmDataNode(deps.paths, plan, { environment }, await command());
+    return dataNode;
+  };
+  /**
+   * The running container of `service` in the app's stack, when there is one. On a Swarm it is
+   * found by its labels every time: each start of a task makes another container.
+   */
+  const containerOf = async (service: string) => {
+    const containers = await (await connect()).listContainers(environmentId);
+    if (swarm !== true) {
+      return containers.find((c) => c.project === stack && c.service === service && c.running);
+    }
+    const node = await swarmNode();
+    return containers.find(
+      ({ running, swarm: task }) =>
+        running &&
+        task?.stack === stack &&
+        task.service === `${stack}_${service}` &&
+        task.node === node,
+    );
+  };
+  /** The app's services as the Swarm runs them, and which of the values `leaving` each holds. */
+  const watch = (leaving: Record<string, string> = {}): SwarmWait<HeldServiceState> => ({
+    stack,
+    clock: deps.clock,
+    sleep: provision.sleep ?? realSleep,
+    state: async () => (await portainer()).client.swarmStackState(environmentId, stack, leaving),
+  });
+  /** Applies the stack plan shown (`round`'s on a Swarm), only under the rotation's `approval`. */
+  const applyPrepared = async (approval: ApprovalRecord | undefined, round?: SwitchRound) => {
+    const mine = prepared?.stacks.find((each) => each.round?.what === round?.what);
+    if (prepared === undefined || mine === undefined) {
+      throw new OpsCrewError("INTERNAL", "The rotation's stack plan was not planned before it.");
+    }
+    // Its hash is bound into the approval's, as the approval store records it.
+    if (approval?.approved !== true || approval.planHash !== prepared.bound) {
+      throw new OpsCrewError(
+        "INTERNAL",
+        "The rotation's stack plan is applied only under the approval bound to its hash.",
+      );
+    }
+    await deps.approvals.assertApprovedRemoteExec(prepared.bound);
+    await mine.setup.stacks.apply(mine.planned, approval);
+  };
+  /** The rounds of a Swarm's switch to `to`; an undo's stack plans ask their own approvals. */
+  const rounds = (to: Side, values: RotationValues, begun: number): DockerRound[] =>
+    switchRounds(plan, values, to, begun).map((round) => ({
+      what: round.what,
+      async run(approval) {
+        if (to === "new") {
+          await applyPrepared(approval, round);
+        } else {
+          const sides = await serviceSides(deps, plan, values, "new");
+          const setup = await stacksFor((environment) =>
+            withNewValues(plan, environment, values, sides, round),
+          );
+          await setup.stacks.step(setup.outputs, { planOnly: false });
+        }
+        await waitForRound(
+          watch(leavingValues(values, to)),
+          plan,
+          round,
+          `If Docker Swarm went back to the settings before, send the stack again too: in Portainer, open Stacks → ${stack} and choose "Pull and redeploy".`,
+        );
+      },
+    }));
   return rotateThroughDocker(
     deps,
     plan,
@@ -196,12 +290,16 @@ export async function rotatePortainerServices(
       target: "portainer",
       where: WHERE,
       valuesText:
-        "The app's stack gets the new values through its stack plan, shown above and applied under this approval (the values by their fingerprints only); Portainer creates the containers whose values changed again, the app's among them.",
-      async check() {
+        swarm === true
+          ? "The app's stack gets the new values through the stack plans shown above, applied in that order under this approval (the values by their fingerprints only). Docker Swarm replaces the copies of the services each one changes, and OpsCrew goes on once every copy runs on it and none from before is left."
+          : "The app's stack gets the new values through its stack plan, shown above and applied under this approval (the values by their fingerprints only); Portainer creates the containers whose values changed again, the app's among them.",
+      async check(_steps, _values, _hash, begun) {
         const { client, recorded } = await portainer();
         await requireWholeData(deps, plan, client, provision, recorded);
+        if (swarm === true && !begun) await requireSteadyStack(watch(), plan);
       },
-      async prepare(values, identity, untouched) {
+      ...(swarm === true ? { rounds } : {}),
+      async prepare(values, identity, untouched, switched) {
         // Before the switch began: with the old values the stack plan is empty, or it holds
         // changes the rotation did not make, which its approval must not carry.
         if (untouched) {
@@ -219,20 +317,41 @@ export async function rotatePortainerServices(
           }
         }
         const sides = await serviceSides(deps, plan, values, "new");
-        const setup = await stacksFor((environment) =>
-          withNewValues(plan, environment, values, sides),
-        );
-        const planned = await setup.stacks.plan(setup.outputs);
-        prepared = { setup, planned, bound: boundHash(identity, planned.hash) };
-        return {
-          hash: planned.hash,
-          what: `Its stack plan's hash: ${planned.hash} (${planned.changes} ${planned.changes === 1 ? "change" : "changes"}).`,
+        const planFor = async (round?: SwitchRound): Promise<Prepared> => {
+          const setup = await stacksFor((environment) =>
+            withNewValues(plan, environment, values, sides, round),
+          );
+          const planned = await setup.stacks.plan(setup.outputs);
+          return { setup, planned, ...(round === undefined ? {} : { round }) };
         };
+        if (swarm !== true) {
+          const only = await planFor();
+          const { hash } = only.planned;
+          prepared = { stacks: [only], bound: boundHash(identity, hash) };
+          return { hash, what: `Its stack plan's hash: ${plannedText(only.planned)}.` };
+        }
+        const stacks: Prepared[] = [];
+        for (const round of switchRounds(plan, values, "new").slice(switched)) {
+          deps.reporter.step(`Planning the stack for ${round.what}`);
+          stacks.push(await planFor(round));
+        }
+        const hash = sha256Hex(canonicalJson(stacks.map(({ planned }) => planned.hash)));
+        prepared = { stacks, bound: boundHash(identity, hash) };
+        const said = stacks.map(({ planned }) => plannedText(planned)).join(", ");
+        return { hash, what: `The stack plans' hashes, in that order: ${said}.` };
       },
       async locked(fn, rotation) {
         // Deploys stay paused after a failure, until the rotation or its undo is run to its end.
         const github = await setupGitHub(deps, gitClient(deps), provision);
-        return withDeploysPausedUntilDone(deps, github, plan, provision, rotation, fn);
+        const ready = () => requireReleaseAtRest(watch());
+        return withDeploysPausedUntilDone(
+          deps,
+          github,
+          plan,
+          provision,
+          swarm === true && options.undo !== true ? { ...rotation, ready } : rotation,
+          fn,
+        );
       },
       async startCommand(service) {
         const container = await containerOf(service);
@@ -260,28 +379,13 @@ export async function rotatePortainerServices(
       // The values this computer keeps are what the stack plan sends.
       async writeValues() {},
       async switchApp(which, approval) {
-        if (which === "old" || approval === undefined) {
-          // An undo: the stack plan with the old values, approved by its own hash.
-          const setup = await stacksFor();
-          await setup.stacks.step(setup.outputs, { planOnly: false });
+        if (which === "new") {
+          await applyPrepared(approval);
           return;
         }
-        if (prepared === undefined) {
-          throw new OpsCrewError(
-            "INTERNAL",
-            "The rotation's stack plan was not planned before it.",
-          );
-        }
-        // Exactly the stack plan shown, only under the approval its hash is bound into, as the
-        // approval store records it.
-        if (!approval.approved || approval.planHash !== prepared.bound) {
-          throw new OpsCrewError(
-            "INTERNAL",
-            "The rotation's stack plan is applied only under the approval bound to its hash.",
-          );
-        }
-        await deps.approvals.assertApprovedRemoteExec(prepared.bound);
-        await prepared.setup.stacks.apply(prepared.planned, approval);
+        // An undo: the stack plan with the old values, approved by its own hash.
+        const setup = await stacksFor();
+        await setup.stacks.step(setup.outputs, { planOnly: false });
       },
     },
     options,
