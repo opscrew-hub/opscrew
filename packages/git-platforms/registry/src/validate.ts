@@ -1,4 +1,9 @@
-import { GIT_PLATFORM_CONTRACT_VERSION, type GitPlatformDefinition } from "@opscrew/contracts";
+import {
+  GIT_PLATFORM_CONTRACT_VERSION,
+  type GitPlatformDefinition,
+  type GitPlatformRuns,
+  type GitPlatformWording,
+} from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
 import { z } from "zod";
 
@@ -9,6 +14,35 @@ const TokenRuleSchema = z.object({
   pattern: z.instanceof(RegExp),
   group: z.number().int().positive().optional(),
   description: z.string().min(1),
+});
+
+const func = <T>() => z.custom<T>((v) => typeof v === "function");
+
+const WordingSchema = z.object({
+  remoteDetail: func<GitPlatformWording["remoteDetail"]>().optional(),
+  pipelineAccess: func<GitPlatformWording["pipelineAccess"]>().optional(),
+  recoveryKeyAccess: func<GitPlatformWording["recoveryKeyAccess"]>().optional(),
+  sharedSecrets: z
+    .object({
+      environment: z.string().min(1),
+      consent: func<NonNullable<GitPlatformWording["sharedSecrets"]>["consent"]>(),
+      limit: z.string().min(1),
+    })
+    .optional(),
+  recoveryKeyPlace: func<GitPlatformWording["recoveryKeyPlace"]>().optional(),
+  secretsNotice: func<GitPlatformWording["secretsNotice"]>().optional(),
+});
+
+const PlanningSchema = z.object({
+  hostVariable: z
+    .string()
+    .regex(/^[A-Z][A-Z0-9_]*$/)
+    .optional(),
+  externalRegistry: z.enum(["required", "optional"]).optional(),
+  ownPool: z.literal(true).optional(),
+  registryNote: z.string().min(1).optional(),
+  rootPipeline: z.literal(true).optional(),
+  promotesNothing: z.literal(true).optional(),
 });
 
 const DefinitionSchema = z.object({
@@ -30,12 +64,19 @@ const DefinitionSchema = z.object({
     remoteFixHint: z.string().min(1),
     tokenFixHint: z.string().min(1),
   }),
-  parseRemote: z.custom<GitPlatformDefinition["parseRemote"]>((v) => typeof v === "function"),
-  containerImage: z.custom<GitPlatformDefinition["containerImage"]>((v) => typeof v === "function"),
-  resolveToken: z.custom<GitPlatformDefinition["resolveToken"]>((v) => typeof v === "function"),
-  createConnector: z.custom<GitPlatformDefinition["createConnector"]>(
-    (v) => typeof v === "function",
-  ),
+  wording: WordingSchema.optional(),
+  planning: PlanningSchema.optional(),
+  runs: z
+    .object({
+      wholeRepository: z.literal(true).optional(),
+      ownId: func<GitPlatformRuns["ownId"]>(),
+    })
+    .optional(),
+  machines: z.string().min(1).optional(),
+  parseRemote: func<GitPlatformDefinition["parseRemote"]>(),
+  containerImage: func<GitPlatformDefinition["containerImage"]>(),
+  resolveToken: func<GitPlatformDefinition["resolveToken"]>(),
+  createConnector: func<GitPlatformDefinition["createConnector"]>(),
 });
 
 /** Validates a git platform definition at registry load time (ADR 0039 D3). */

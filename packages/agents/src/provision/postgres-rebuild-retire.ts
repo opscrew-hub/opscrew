@@ -24,6 +24,7 @@ import {
   AppNameSchema,
   type DeployPlan,
   isCloudTarget,
+  onGitHub,
   type PlanService,
   postgresGenerationFolder,
   readArtifact,
@@ -599,7 +600,7 @@ export async function retirePostgresSource(
         `A PostgreSQL rebuild checkpoint is still open on the server (${remotePending.service}). Finish or cancel the rebuild with \`npx opscrew provision\` before retiring retained source artifacts. Nothing was changed.`,
       );
     }
-    if (plan.cicd.provider === "github-actions") {
+    if (onGitHub(plan.cicd)) {
       const git = await requireGitRepo(deps);
       const github = await setupGitHub(deps, git, options.services ?? {});
       const pause = await deployPauseOf(github, plan);

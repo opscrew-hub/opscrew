@@ -14,10 +14,13 @@ import {
   gitPlatformPlanning,
 } from "@opscrew/git-platforms";
 import {
+  CICD_HOSTS,
+  DEFAULT_CICD_PROVIDER,
   type DeployPlan,
   DeployPlanSchema,
   isCloudProvider,
   OwnTargetSchema,
+  onGitHub,
   ownMachineField,
   type Requirements,
   workflowPathFor,
@@ -110,8 +113,6 @@ export async function readOrigin(
   const unknownHost = hostOfRemote(url);
   return unknownHost === undefined ? {} : { unknownHost };
 }
-
-const onGitHub = (cicd: Pick<Cicd, "provider">) => cicd.provider === "github-actions";
 
 /**
  * The git platform `plan` deploys from: `cicd.provider`, its `registry`, a self-managed platform's
@@ -252,7 +253,7 @@ export function designGitHost(input: {
     }
     // A prod on this computer too says GitHub whatever origin is.
     const at = [origin.found?.platform.cicdProvider, prod?.cicd.provider].find(
-      (provider) => provider !== undefined && provider !== "github-actions",
+      (provider) => provider !== undefined && !onGitHub({ provider }),
     );
     return {
       previous:
@@ -260,7 +261,7 @@ export function designGitHost(input: {
           ? previous
           : planOnGitHost(previous, ON_GITHUB),
       fresh: false,
-      provider: "github-actions",
+      provider: ON_GITHUB.provider,
       ...(input.mail || previous?.target.provider === "localhost" || at === undefined
         ? {}
         : { imagesOn: gitPlatformByCicdProvider(at).displayName }),
@@ -385,7 +386,10 @@ export function designGitHost(input: {
 }
 
 /** GitHub's own fields. */
-const ON_GITHUB: GitHostFields = { provider: "github-actions", registry: "ghcr" };
+const ON_GITHUB: GitHostFields = {
+  provider: DEFAULT_CICD_PROVIDER,
+  registry: CICD_HOSTS[DEFAULT_CICD_PROVIDER].registry,
+};
 
 const displayNameOf = (cicd: Pick<Cicd, "provider">) =>
   gitPlatformByCicdProvider(cicd.provider).displayName;
@@ -463,7 +467,7 @@ function requireTarget(
   provider: Cicd["provider"],
   adding: string | undefined,
 ): void {
-  if (provider === "github-actions" || target === "own" || isCloudProvider(target)) return;
+  if (onGitHub({ provider }) || target === "own" || isCloudProvider(target)) return;
   const { displayName } = gitPlatformByCicdProvider(provider);
   throw new OpsCrewError(
     "PHASE_PRECONDITION",

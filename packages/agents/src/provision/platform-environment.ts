@@ -1,4 +1,4 @@
-import { bitbucketEnvironmentName, gitlabEnvironmentName } from "@opscrew/iac-templates";
+import { PIPELINES } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 
 /**
@@ -7,7 +7,5 @@ import type { DeployPlan } from "@opscrew/plan-schema";
  * platforms use `gitlabEnvironmentName`.
  */
 export function platformEnvironmentName(plan: DeployPlan): string {
-  return plan.cicd.provider === "bitbucket-pipelines"
-    ? bitbucketEnvironmentName(plan)
-    : gitlabEnvironmentName(plan);
+  return PIPELINES[plan.cicd.provider].environmentName(plan);
 }

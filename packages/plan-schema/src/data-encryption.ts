@@ -3,10 +3,10 @@
  * `dataEncryption` in `opscrew/plan.yaml` and its cross-field rules (FR-8101–FR-8104).
  */
 import { CLOUD_PROVIDER_DECLARATIONS, type CloudProviderDeclaration } from "@opscrew/contracts";
-import { orText } from "@opscrew/core";
+import { MANAGED_CLOUD_NAMES, orText } from "@opscrew/core";
 import { z } from "zod";
 import { APP_SERVER, type PlanService } from "./components";
-import { isCloudProvider } from "./enums";
+import { isCloudProvider, isManagedCloudProvider } from "./enums";
 import type { Move } from "./placement";
 import type { StorageServer } from "./storage-server";
 
@@ -95,6 +95,9 @@ function refusedTargetLabel(target: DataEncryptionFields["target"]): string {
   if (target.provider === "own" && target.swarm === true) {
     return "Docker Swarm on your own server";
   }
+  if (isManagedCloudProvider(target.provider)) {
+    return `${MANAGED_CLOUD_NAMES[target.provider].withArticle} managed-cloud target (not vps-compose)`;
+  }
   switch (target.provider) {
     case "localhost":
       return "the localhost target";
@@ -104,12 +107,6 @@ function refusedTargetLabel(target: DataEncryptionFields["target"]): string {
       return "Cloudflare hosting";
     case "github-pages":
       return "GitHub Pages";
-    case "aws":
-      return "an AWS managed-cloud target (not vps-compose)";
-    case "azure":
-      return "an Azure managed-cloud target (not vps-compose)";
-    case "gcp":
-      return "a Google Cloud managed-cloud target (not vps-compose)";
     default:
       return target.provider;
   }

@@ -10,7 +10,7 @@ import {
   previewWorkflowPath,
   workflowStepPaths,
 } from "@opscrew/iac-templates";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { CICD_HOSTS, type DeployPlan, onGitHub } from "@opscrew/plan-schema";
 import { followsBranch } from "../environments/branches";
 
 type Read = (path: string) => Promise<string | undefined>;
@@ -81,16 +81,16 @@ export function generatedWorkflowPaths(plan: DeployPlan, deployWorkflowText?: st
   if (plan.environment?.previews !== undefined) {
     candidates.add(previewWorkflowPath(plan));
   }
-  const onGitHub = plan.cicd.provider === "github-actions";
+  const github = onGitHub(plan.cicd);
   if (
-    onGitHub &&
+    github &&
     plan.observability?.check?.enabled === true &&
     plan.observability.check.runner !== "cloudflare"
   ) {
     candidates.add(`.github/workflows/${CHECK_WORKFLOW_FILE}`);
     candidates.add(CHECK_SCRIPT_PATH);
   }
-  if (onGitHub && homeMode(plan)) {
+  if (github && homeMode(plan)) {
     candidates.add(`.github/workflows/${OUTSIDE_CHECK_WORKFLOW_FILE}`);
   }
   if (deployWorkflowText !== undefined) {
@@ -99,24 +99,6 @@ export function generatedWorkflowPaths(plan: DeployPlan, deployWorkflowText?: st
     }
   }
   return [...candidates].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-}
-
-/** Human-readable name for a non-GitHub CI/CD platform. */
-function cicdPlatformLabel(provider: DeployPlan["cicd"]["provider"]): string {
-  switch (provider) {
-    case "gitlab-ci":
-      return "GitLab CI";
-    case "forgejo-actions":
-      return "Forgejo Actions";
-    case "gitea-actions":
-      return "Gitea Actions";
-    case "azure-pipelines":
-      return "Azure Pipelines";
-    case "bitbucket-pipelines":
-      return "Bitbucket Pipelines";
-    default:
-      return provider;
-  }
 }
 
 /** Formats an unknown error for a plain-English "not checked" reason. */
@@ -160,11 +142,11 @@ export async function checkRunningWorkflows(input: {
   github?: RunningWorkflowGitHub;
 }): Promise<RunningWorkflowResult | undefined> {
   const { root, plan, github } = input;
-  if (plan.cicd.provider !== "github-actions") {
+  if (!onGitHub(plan.cicd)) {
     return {
       status: "not-checked",
       platformUnsupported: true,
-      reason: `only GitHub Actions workflows are checked after merge (${cicdPlatformLabel(plan.cicd.provider)} is not checked yet)`,
+      reason: `only GitHub Actions workflows are checked after merge (${CICD_HOSTS[plan.cicd.provider].pipeline} is not checked yet)`,
     };
   }
 

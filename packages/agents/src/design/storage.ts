@@ -6,6 +6,7 @@ import {
   FILES_VOLUME,
   IMAGES,
   portainerStackName,
+  providerStorage,
   SQLITE_VOLUME,
   STORAGE_NAMES,
   STORAGE_PRICES,
@@ -24,6 +25,7 @@ import {
   storageVolumeKey,
   type UserScale,
 } from "@opscrew/plan-schema";
+import { cloudProvider } from "@opscrew/providers";
 import { DEFAULT_CLOUD_PROVIDER, providerProfile } from "../providers";
 import { convertMoney } from "./cost";
 
@@ -126,47 +128,27 @@ export function expectedStorageUse(users: UserScale): ObjectStorage["expected"] 
   return { ...EXPECTED_USE[users] };
 }
 
-/** Hetzner Object Storage's locations (research R3); other Hetzner locations have none. */
-export const HETZNER_STORAGE_LOCATIONS: readonly string[] = ["fsn1", "nbg1", "hel1"];
-/** Droplet locations whose Spaces region has another name. */
-const SPACES_REGION: Readonly<Record<string, string>> = { nyc1: "nyc3" };
-/**
- * Contabo Object Storage's region (EU, US-central or SIN; research R15) at each Contabo server
- * region: both US server regions use US-central.
- */
-const CONTABO_STORAGE_REGION: Readonly<Record<string, string>> = {
-  EU: "EU",
-  "US-east": "US-central",
-  "US-west": "US-central",
-  SIN: "SIN",
-};
-
-/**
- * The size of the Contabo Object Storage OpsCrew orders, in GB: 0.25 TB, the size Contabo's
- * smallest price is for (026 research R2; unverified live, R15). It is offered only for an app
- * expected to store no more.
- */
-export const CONTABO_STORAGE_GB = 250;
-
-/** A cloud provider that sells the buckets OpsCrew uses (plan 3: bucket providers stay apart). */
+/** A cloud provider that sells the buckets OpsCrew uses. */
 type BucketCloud = Extract<StorageProvider, CloudProvider>;
 
-/** True for a cloud provider that sells the buckets OpsCrew uses: Hetzner, DigitalOcean, Contabo. */
+/** True for a cloud provider that sells the buckets OpsCrew uses, by its definition. */
 export function sellsBuckets(provider: DeployProvider): provider is BucketCloud {
-  return provider === "hetzner" || provider === "digitalocean" || provider === "contabo";
+  return providerStorage(provider) !== undefined;
 }
 
 /**
- * The region of `provider`'s object storage at its server location `location`: the location
- * itself at Hetzner where it has object storage (else undefined), the Spaces region at
- * DigitalOcean, Contabo Object Storage's region at Contabo.
+ * The region of `provider`'s object storage at its server location `location`, by its definition;
+ * undefined where it has none.
  */
 export function storageRegionAt(provider: BucketCloud, location: string): string | undefined {
-  if (provider === "hetzner") {
-    return HETZNER_STORAGE_LOCATIONS.includes(location) ? location : undefined;
-  }
-  if (provider === "contabo") return CONTABO_STORAGE_REGION[location];
-  return SPACES_REGION[location] ?? location;
+  return providerStorage(provider)?.regionAt(location);
+}
+
+/** The storage OpsCrew orders at `provider`, with the provider's name; undefined at any other. */
+export function orderedStorageAt(provider: string) {
+  const storage = providerStorage(provider);
+  if (storage?.key.made !== "ordered") return undefined;
+  return { who: cloudProvider(provider).name, name: storage.name, ...storage.key };
 }
 
 /** One priced object storage choice. */
@@ -191,8 +173,8 @@ export function storagePrice(
 /**
  * The object storage options for where the app runs, priced for `expected` and cheapest first
  * (FR-1316): Garage on the app's server on every target (opt-in on a cloud server), the cloud
- * provider's own storage where it sells one and its location has it (Contabo's only up to the
- * size OpsCrew orders, {@link CONTABO_STORAGE_GB}), and Cloudflare R2 when the
+ * provider's own storage where it sells one and its location has it (one OpsCrew orders only up to
+ * the size it orders, {@link orderedStorageAt}), and Cloudflare R2 when the
  * domain is on Cloudflare (it needs OpsCrew's Cloudflare token and account). Ties keep that order.
  */
 export function storageOffers(
@@ -212,7 +194,8 @@ export function storageOffers(
     const location = locations
       .map((l) => storageRegionAt(provider, l))
       .find((region) => region !== undefined);
-    const fits = provider !== "contabo" || expected.storageGb <= CONTABO_STORAGE_GB;
+    const ordered = orderedStorageAt(provider);
+    const fits = ordered === undefined || expected.storageGb <= ordered.sizeGb;
     if (location !== undefined && fits) offers.push({ provider, region: location });
   }
   if (requirements.dnsProvider === "cloudflare" && requirements.domain !== undefined) {
@@ -228,17 +211,16 @@ export function storageOffers(
 }
 
 /**
- * Why Contabo Object Storage is not offered on Contabo, when the app is expected to store more
- * than the storage OpsCrew orders; undefined otherwise.
+ * Why the provider's object storage is not offered, when the app is expected to store more than the
+ * storage OpsCrew orders there; undefined otherwise.
  */
 export function storageNotOffered(
   requirements: Pick<Requirements, "provider">,
   expected: ObjectStorage["expected"],
 ): string | undefined {
-  if (requirements.provider !== "contabo" || expected.storageGb <= CONTABO_STORAGE_GB) {
-    return undefined;
-  }
-  return `${STORAGE_NAMES.contabo} is not offered: OpsCrew orders it with ${CONTABO_STORAGE_GB} GB, less than the ${expected.storageGb} GB the app is expected to store (storage.objectStorage.expected).`;
+  const ordered = orderedStorageAt(requirements.provider ?? DEFAULT_CLOUD_PROVIDER);
+  if (ordered === undefined || expected.storageGb <= ordered.sizeGb) return undefined;
+  return `${ordered.name} is not offered: OpsCrew orders it with ${ordered.sizeGb} GB, less than the ${expected.storageGb} GB the app is expected to store (storage.objectStorage.expected).`;
 }
 
 /** The offer design picks unless the user chooses one: the cheapest that is not opt-in. */
@@ -248,12 +230,15 @@ export function defaultStorageOffer(offers: readonly StorageOffer[]): StorageOff
 
 /**
  * `Cloudflare R2 $0.00/month`; for Garage also its memory on the server, and that the files live
- * only there; for Contabo that its price is from its smallest size, and above it Contabo's.
+ * only there; for a storage OpsCrew orders that its price is from its smallest size, and above it
+ * the provider's.
  */
 export function storageOfferText(offer: Pick<StorageOffer, "provider" | "price">): string {
   const text = `${STORAGE_NAMES[offer.provider]} ${formatMoney(offer.price)}/month`;
-  if (offer.provider === "contabo") {
-    return `${STORAGE_NAMES.contabo} from ${formatMoney(offer.price)}/month (its smallest size, free transfer; OpsCrew orders it through Contabo's API, or uses the one your account has in the region; a larger size costs what Contabo charges, not checked by OpsCrew)`;
+  const ordered = orderedStorageAt(offer.provider);
+  if (ordered !== undefined) {
+    const { who, transfer } = ordered;
+    return `${ordered.name} from ${formatMoney(offer.price)}/month (its smallest size, ${transfer}; OpsCrew orders it through ${who}'s API, or uses the one your account has in the region; a larger size costs what ${who} charges, not checked by OpsCrew)`;
   }
   if (offer.provider !== "garage") return text;
   return `${text} plus ${serviceSpec("garage").memory.defaultMb} MB of the server's memory, with the files on that server only`;

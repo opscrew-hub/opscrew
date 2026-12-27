@@ -11,7 +11,7 @@
  */
 import type { SwapDeviceFact } from "@opscrew/connector-ssh-host";
 import { CLOUD_PROVIDER_DECLARATIONS, type Money, type ProviderExtras } from "@opscrew/contracts";
-import { formatMoney, listText, OpsCrewError } from "@opscrew/core";
+import { formatMoney, listText, MANAGED_CLOUD_NAMES, OpsCrewError } from "@opscrew/core";
 import { githubEnvironment } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
@@ -20,9 +20,12 @@ import {
   DATA_ENCRYPTION_FILE_SIZE_GB_RANGE,
   DATABASE_KINDS,
   type DataEncryption,
+  DEFAULT_CICD_PROVIDER,
   type DeployPlan,
   isCloudProvider,
+  isManagedCloudProvider,
   type Move,
+  onGitHub,
   type PlanService,
   type Requirements,
   type SelfHostedServiceKind,
@@ -99,14 +102,10 @@ function targetLabel(provider: string, swarm?: boolean): string {
       return "Cloudflare hosting";
     case "github-pages":
       return "GitHub Pages";
-    case "aws":
-      return "an AWS managed-cloud target";
-    case "azure":
-      return "an Azure managed-cloud target";
-    case "gcp":
-      return "a Google Cloud managed-cloud target";
     default:
-      return provider;
+      return isManagedCloudProvider(provider)
+        ? `${MANAGED_CLOUD_NAMES[provider].withArticle} managed-cloud target`
+        : provider;
   }
 }
 
@@ -169,8 +168,8 @@ export function requireDataEncryptionSupported(input: DataEncryptionCheckInput):
     );
   }
 
-  const ci = input.cicdProvider ?? "github-actions";
-  if (ci !== "github-actions") {
+  const ci = input.cicdProvider ?? DEFAULT_CICD_PROVIDER;
+  if (!onGitHub({ provider: ci })) {
     throw new OpsCrewError(
       "INVALID_INPUT",
       `Encryption at rest (dataEncryption) requires GitHub Actions (the deploy and scheduled unlock use GitHub environment secrets), not ${ci}.`,

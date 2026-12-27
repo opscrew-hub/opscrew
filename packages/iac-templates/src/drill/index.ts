@@ -12,6 +12,7 @@ import {
   giteaOf,
   isHostingTarget,
   isServerlessTarget,
+  onGitHub,
   poolerName,
   postgresPooler,
   storageVolumeKey,
@@ -64,11 +65,10 @@ export function drillImageShape(plan: Pick<DeployPlan, "cicd">): {
   glob: string;
   start: string;
 } {
-  const { provider } = plan.cicd;
-  if (provider !== "github-actions" && !onForge(plan)) {
+  if (!onGitHub(plan.cicd) && !onForge(plan)) {
     return { sed: "[a-z0-9][a-z0-9.:-]*/[a-z0-9._/-]*", glob: "[a-z0-9]*/*", start: "" };
   }
-  const host = provider === "github-actions" ? "ghcr.io" : forgeHosts(plan).registryHost;
+  const host = onGitHub(plan.cicd) ? "ghcr.io" : forgeHosts(plan).registryHost;
   return { sed: `${escapeRegex(host)}/[a-z0-9._/-]*`, glob: `${host}/*`, start: `${host}/` };
 }
 
@@ -80,8 +80,7 @@ const ANY_DIGEST_REF = /^[a-z0-9][a-z0-9.-]*(?::\d+)?\/[a-z0-9._/-]+@sha256:[0-9
  * or on this computer a local build's tag ({@link localBuildImage}).
  */
 export function drillImageOk(plan: DeployPlan, image: string): boolean {
-  const pinned =
-    plan.cicd.provider === "github-actions" ? new RegExp(DIGEST_REF_PATTERN) : ANY_DIGEST_REF;
+  const pinned = onGitHub(plan.cicd) ? new RegExp(DIGEST_REF_PATTERN) : ANY_DIGEST_REF;
   if (pinned.test(image)) return true;
   return (
     plan.target.provider === "localhost" &&
@@ -253,7 +252,7 @@ export function renderDrill(
   }
   if (!drillImageOk(plan, o.image)) {
     throw wrongTarget(
-      `The image ${JSON.stringify(o.image)} is not pinned by its digest (${plan.cicd.provider === "github-actions" ? "ghcr.io" : "<registry>"}/…@sha256:<hex>).`,
+      `The image ${JSON.stringify(o.image)} is not pinned by its digest (${onGitHub(plan.cicd) ? "ghcr.io" : "<registry>"}/…@sha256:<hex>).`,
     );
   }
   const dir = drillDir(snapshot.id);

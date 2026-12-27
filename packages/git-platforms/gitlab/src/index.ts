@@ -144,6 +144,13 @@ export const definition: GitPlatformDefinition = {
     tokenFixHint:
       "Set GITLAB_TOKEN (with `api` scope; add `create_runner` for a self-hosted runner) or run `glab auth login`.",
   },
+  planning: { hostVariable: "GITLAB_HOST", rootPipeline: true, promotesNothing: true },
+  runs: {
+    wholeRepository: true,
+    // Ids are the instance's, so another project's is on no list here:
+    // https://docs.gitlab.com/ci/variables/predefined_variables/
+    ownId: (env) => Number(env.CI_PIPELINE_ID) || undefined,
+  },
   parseRemote: parseGitLabRemote,
   containerImage: gitlabContainerImage,
   resolveToken: resolveGitLabToken,

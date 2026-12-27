@@ -2,6 +2,7 @@
  * The app's components besides the web process, in `opscrew/plan.yaml`: workers and cron jobs
  * (`processes`), the backing services OpsCrew runs (`services`) and persistent storage (`storage`).
  */
+import { OBJECT_STORAGE_PROVIDERS } from "@opscrew/contracts";
 import { z } from "zod";
 import {
   CommandLineSchema,
@@ -507,7 +508,7 @@ export function poolerName(service: Pick<PlanService, "name">): string {
  * Contabo's bucket is in its Object Storage, which OpsCrew orders (or reuses) through Contabo's API.
  */
 const ObjectStorageSchema = z.strictObject({
-  provider: z.enum(["r2", "digitalocean", "hetzner", "contabo", "garage"]),
+  provider: z.enum(["r2", ...OBJECT_STORAGE_PROVIDERS, "garage"]),
   bucket: z.string().regex(/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/, {
     message: "must be 3–63 lower-case letters, digits or hyphens, starting and ending with one",
   }),

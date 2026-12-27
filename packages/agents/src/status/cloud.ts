@@ -6,11 +6,9 @@ import type { IacEngine, ManagedCloudStatusSummary } from "@opscrew/contracts";
 import { listText, upperFirst } from "@opscrew/core";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { cloudAppAt } from "../app-control/cloud";
-import { runAwsStatus } from "../aws/operations";
-import { runAzureStatus } from "../azure/operations";
+import { cloudOfPlan } from "../clouds";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
-import { runGcpStatus } from "../gcp/operations";
 import { appStopped, partName } from "../shared/cloud-parts";
 import {
   isCloudHost,
@@ -86,12 +84,7 @@ export async function cloudStatusReport(
   const input = { plan, ...(engine === undefined ? {} : { engine }) };
   try {
     deps.reporter.step(`Reading the app's state on ${name} (read-only)`);
-    const read =
-      plan.target.provider === "aws"
-        ? await runAwsStatus(deps, input)
-        : plan.target.provider === "azure"
-          ? await runAzureStatus(deps, input)
-          : await runGcpStatus(deps, input);
+    const read = await cloudOfPlan(plan).status(deps, input);
     const off = await stoppedLines(deps, plan, flag, engine);
     return {
       ...off,

@@ -2,12 +2,12 @@ import { OpsCrewError, resolveProjectPaths, toPosixRelative } from "@opscrew/cor
 import { isSecretLikely } from "@opscrew/detect";
 import { releaseCommandInImage, serviceSpec } from "@opscrew/iac-templates";
 import {
-  AWS_CLOUDFRONT_EDGE_SERVICE,
   CronJobSchema,
   type DeclaredApp,
   type DeployPlan,
   DeployPlanSchema,
   isHostingTarget,
+  isManagedCloudTarget,
   type LinuxGsmPort,
   linuxGsmOf,
   type PlanService,
@@ -17,6 +17,7 @@ import {
   WorkerSchema,
 } from "@opscrew/plan-schema";
 import type { z } from "zod";
+import { cloudFacts } from "../clouds/facts";
 import { BUILDER_NAMES, runtimeLanguageOf } from "../design/builder";
 import { workerName } from "../design/components";
 import { behindProbeRule } from "../design/php-runtime";
@@ -412,22 +413,24 @@ function noHealthWait(plan: DeployPlan): string | undefined {
 
 /** Whether OpsCrew has a probe rule for the plan's target, once an edge is in front of the app. */
 function hasProbeRule(plan: DeployPlan): boolean {
-  switch (plan.target.provider) {
+  const { target } = plan;
+  if (isManagedCloudTarget(target)) {
+    return cloudFacts(target.provider).probeRule(target) !== undefined;
+  }
+  switch (target.provider) {
     case "github-pages":
-    case "azure":
-    case "gcp":
       return false;
     case "cloudflare-workers":
       return plan.dns.provider === "cloudflare";
     default:
-      return !isHostingTarget(plan.target);
+      return !isHostingTarget(target);
   }
 }
 
 /** Whether an edge with OpsCrew's probe rule is in front of the plan's app now. */
 const guarded = (plan: DeployPlan): boolean =>
-  plan.target.provider === "aws"
-    ? plan.target.components.edge?.service === AWS_CLOUDFRONT_EDGE_SERVICE
+  isManagedCloudTarget(plan.target)
+    ? cloudFacts(plan.target.provider).probeRule(plan.target) === true
     : behindProbeRule(plan);
 
 /**

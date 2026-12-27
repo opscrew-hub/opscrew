@@ -1256,7 +1256,7 @@ describe.skipIf(!findExecutable("git"))("runDestroy", () => {
       expect(request?.details).toContain(stay);
       expect(s.deps.reporter.text()).toContain(stay);
       expect(result.remaining.join("\n")).toMatch(
-        /The bucket shop-prod-backups on Hetzner Object Storage \(fsn1\) with the off-server copies .*delete the bucket in the Hetzner Console/,
+        /The bucket shop-prod-backups on Hetzner Object Storage \(fsn1\) with the off-server copies .*delete the bucket in the Hetzner Cloud Console/,
       );
       // Only the server goes: no plan of the bucket's own, and its passwords open nothing any more.
       expect(result.destroyed).toEqual(deployedResources());

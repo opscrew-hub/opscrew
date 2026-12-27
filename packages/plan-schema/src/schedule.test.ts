@@ -145,6 +145,43 @@ describe("a job's schedule on every target", () => {
   });
 });
 
+describe("what a cloud can't be told", () => {
+  /** The texts before each cloud had a row of its own (feature 119). */
+  const NAMES = {
+    aws: "AWS's scheduler",
+    azure: "Azure's job scheduler",
+    gcp: "Google's Cloud Scheduler",
+  } as const;
+
+  it.each(TARGETS)("is said with %s's own scheduler", (target) => {
+    const cloud = NAMES[target];
+    const said = (schedule: string) => {
+      try {
+        return translate(schedule, target);
+      } catch (error) {
+        return (error as Error).message.replace(/^.*?which can't be used: /, "");
+      }
+    };
+    expect(said("*/10 * * * * * *")).toBe(
+      `it runs several times a minute, and ${cloud} starts a job at most once a minute. Write five fields, such as \`* * * * *\` for once a minute, or make it a worker that waits between its runs.`,
+    );
+    expect(said("30 0 4 * * * *")).toBe(
+      `it starts at second 30, and ${cloud} starts jobs on the minute. Write 0 for the seconds, or leave that field out.`,
+    );
+    expect(said("0 0 13 * 5")).toBe(
+      target === "gcp"
+        ? "0 0 13 * 5"
+        : `it names days of the month and days of the week. A server runs it on a day that matches either, which ${cloud} can't be told in one schedule. Write \`*\` for one of the two, or two jobs with one of them each (a day that matches both then gets both).`,
+    );
+    expect(said("0 0 LW * *")).toBe(
+      `${cloud} can't be told \`LW\`. Write the days as numbers; for the last day of the month, \`28-31\` and a command that ends at once when tomorrow is in the same month.`,
+    );
+    expect(said("0 0 L * *")).toBe(
+      target === "aws" ? "0 0 L * ? *" : said("0 0 LW * *").replace("LW", "L"),
+    );
+  });
+});
+
 describe("the days a server runs a schedule on", () => {
   it.each<[string, number, number, number[]]>([
     // Both day fields set: a day that matches either.

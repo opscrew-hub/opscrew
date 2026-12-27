@@ -6,10 +6,8 @@
 import { OpsCrewError } from "@opscrew/core";
 import { gitPlatformByCicdProvider } from "@opscrew/git-platforms";
 import { gitlabEnvironmentName } from "@opscrew/iac-templates";
-import { type DeployPlan, linuxGsmOf } from "@opscrew/plan-schema";
+import { type CicdProvider, type DeployPlan, linuxGsmOf } from "@opscrew/plan-schema";
 import { type CheckedFor, nothingChanged } from "./shared";
-
-type Provider = Exclude<DeployPlan["cicd"]["provider"], "github-actions">;
 
 /** What to start by hand for a rollback and for a promotion. */
 type ByHand = Record<CheckedFor, (plan: DeployPlan) => string>;
@@ -38,7 +36,9 @@ const promoteByPush = (plan: DeployPlan) =>
 const PREVIOUS = (plan: DeployPlan) =>
   `the image's digest, sha256:… (your registry's tag opscrew-${environmentOf(plan)}-previous is the version before this one)`;
 
-const BY_HAND: Readonly<Record<Provider, ByHand>> = {
+/** What to start by hand on each Git host; undefined where the commands themselves do it. */
+const BY_HAND: Readonly<Record<CicdProvider, ByHand | undefined>> = {
+  "github-actions": undefined,
   "forgejo-actions": FORGE,
   "gitea-actions": FORGE,
   "gitlab-ci": {
@@ -68,12 +68,13 @@ const NO_IMAGE =
  */
 export function requireOnGitHub(plan: DeployPlan, what: CheckedFor): void {
   const { provider } = plan.cicd;
-  if (provider === "github-actions") return;
+  const byHand = BY_HAND[provider];
+  if (byHand === undefined) return;
   const { displayName } = gitPlatformByCicdProvider(provider);
   const command = what === "rollback" ? "opscrew rollback" : "opscrew promote";
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
     `\`${command}\` works only for a repository on GitHub so far, and this one is on ${displayName}. ${nothingChanged(what)}`,
-    { hint: linuxGsmOf(plan) === undefined ? BY_HAND[provider][what](plan) : NO_IMAGE },
+    { hint: linuxGsmOf(plan) === undefined ? byHand[what](plan) : NO_IMAGE },
   );
 }
