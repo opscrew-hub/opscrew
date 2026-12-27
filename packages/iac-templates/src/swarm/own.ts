@@ -13,6 +13,15 @@ export function onSwarm(plan: Pick<DeployPlan, "target">): boolean {
   return (target.provider === "own" || target.provider === "portainer") && target.swarm === true;
 }
 
+/** True when `plan` encrypts the traffic between its Swarm's nodes (`target.overlayEncrypted`). */
+export function swarmOverlayEncrypted(plan: Pick<DeployPlan, "target">): boolean {
+  const { target } = plan;
+  return (
+    (target.provider === "own" || target.provider === "portainer") &&
+    target.overlayEncrypted === true
+  );
+}
+
 /**
  * The registry tag of the newest image an own Docker Swarm's workflow built for `environment`,
  * which `opscrew provision` deploys. Not `opscrew-<env>`, which names the image an environment

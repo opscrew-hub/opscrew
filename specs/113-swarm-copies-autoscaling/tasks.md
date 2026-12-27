@@ -39,7 +39,7 @@ Built one after another: `T11301` (shared `plan-schema`), `T11302`, `T11303`, th
   - **Effort:** high. **Size:** M.
 
 - [ ] T11302 Render fixed web copies, rolling updates, and opt-in overlay encryption in Swarm stacks, and fix the ignored `tmpfs:`
-  - **Owns:** `packages/iac-templates/src/swarm/{stack,index,stack.test,plan-fields.test}.ts`
+  - **Owns:** `packages/iac-templates/src/swarm/{stack,own,index,stack.test,plan-fields.test}.ts`
   - **Reads:** `plan.md` D1, D2, D5; `packages/iac-templates/src/swarm/stack.ts:539-572,940-1200`
   - **Depends:** T11301
   - **Accept:** FR-11301, FR-11304, FR-11312 (the `tmpfs` fix), FR-11330.
