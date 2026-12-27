@@ -659,7 +659,7 @@ every game (T9125 to T9137) on T9138 too.
   - **Verify:** `pnpm check`.
   - **Effort:** xhigh.
   - **Size:** M.
-- [ ] T9125 Source engine: TF2, CS: Source, CS:GO, Garry's Mod, Left 4 Dead 2
+- [x] T9125 Source engine: TF2, CS: Source, CS:GO, Garry's Mod, Left 4 Dead 2
   - **Owns:** the dialect's own (`source-engine.ts`).
   - **Reads:** research.md R12, "Source engine".
   - **Depends:** T9119, T9124.
@@ -672,7 +672,7 @@ every game (T9125 to T9137) on T9138 too.
   - **Verify:** `pnpm check`.
   - **Effort:** high.
   - **Size:** L.
-- [ ] T9126 GoldSrc
+- [x] T9126 GoldSrc
   - **Owns:** the dialect's own (`goldsrc.ts`).
   - **Reads:** research.md R11, R12 "Counter-Strike 1.6".
   - **Depends:** T9119.
@@ -683,7 +683,7 @@ every game (T9125 to T9137) on T9138 too.
   - **Verify:** `pnpm check`.
   - **Effort:** high.
   - **Size:** M.
-- [ ] T9127 Counter-Strike 2: list and kick
+- [x] T9127 Counter-Strike 2: list and kick
   - **Owns:** the dialect's own (`cs2.ts`).
   - **Reads:** research.md R12, "Counter-Strike 2".
   - **Depends:** T9119, T9124.
@@ -691,7 +691,7 @@ every game (T9125 to T9137) on T9138 too.
   - **Verify:** `pnpm check`.
   - **Effort:** high.
   - **Size:** S.
-- [ ] T9128 BattlEye: Arma 3 and DayZ
+- [x] T9128 BattlEye: Arma 3 and DayZ
   - **Owns:** the dialect's own (`battleye.ts`).
   - **Reads:** research.md R12, "Arma 3 and DayZ".
   - **Depends:** T9119.
@@ -702,7 +702,7 @@ every game (T9125 to T9137) on T9138 too.
   - **Verify:** `pnpm check`.
   - **Effort:** high.
   - **Size:** M.
-- [ ] T9129 Squad and Squad 44
+- [x] T9129 Squad and Squad 44
   - **Owns:** the dialect's own (`squad.ts`).
   - **Reads:** research.md R12, "Squad and Squad 44".
   - **Depends:** T9119, T9124.
@@ -711,7 +711,7 @@ every game (T9125 to T9137) on T9138 too.
   - **Verify:** `pnpm check`.
   - **Effort:** high.
   - **Size:** M.
-- [ ] T9130 ARK: Survival Evolved
+- [x] T9130 ARK: Survival Evolved
   - **Owns:** the dialect's own (`ark.ts`).
   - **Reads:** research.md R12, "ARK".
   - **Depends:** T9119, T9124.
@@ -720,7 +720,7 @@ every game (T9125 to T9137) on T9138 too.
   - **Verify:** `pnpm check`.
   - **Effort:** high.
   - **Size:** S.
-- [ ] T9131 Insurgency: Sandstorm
+- [x] T9131 Insurgency: Sandstorm
   - **Owns:** the dialect's own (`sandstorm.ts`).
   - **Reads:** research.md R12, "Insurgency: Sandstorm".
   - **Depends:** T9119, T9124.
@@ -729,7 +729,7 @@ every game (T9125 to T9137) on T9138 too.
   - **Verify:** `pnpm check`.
   - **Effort:** high.
   - **Size:** M.
-- [ ] T9132 Rust: kick, ban and unban
+- [x] T9132 Rust: kick, ban and unban
   - **Owns:** #658's Rust dialect and its table entry; the guide.
   - **Reads:** research.md R12, "Rust".
   - **Depends:** T9119, T9121.
@@ -738,7 +738,7 @@ every game (T9125 to T9137) on T9138 too.
   - **Verify:** `pnpm check`.
   - **Effort:** high.
   - **Size:** M.
-- [ ] T9133 Factorio (names)
+- [x] T9133 Factorio (names)
   - **Owns:** the dialect's own (`factorio.ts`).
   - **Reads:** research.md R12, "Factorio"; ADR 0043's #634 amendment.
   - **Depends:** T9119, T9123.
@@ -747,7 +747,7 @@ every game (T9125 to T9137) on T9138 too.
   - **Verify:** `pnpm check`.
   - **Effort:** high.
   - **Size:** M.
-- [ ] T9134 Project Zomboid (names): list and kick
+- [x] T9134 Project Zomboid (names): list and kick
   - **Owns:** the dialect's own (`zomboid.ts`).
   - **Reads:** research.md R12, "Project Zomboid".
   - **Depends:** T9119, T9123.
@@ -756,7 +756,7 @@ every game (T9125 to T9137) on T9138 too.
   - **Verify:** `pnpm check`.
   - **Effort:** high.
   - **Size:** S.
-- [ ] T9135 Conan Exiles: list and kick
+- [x] T9135 Conan Exiles: list and kick
   - **Owns:** the dialect's own (`conan.ts`).
   - **Reads:** research.md R12, "Conan Exiles".
   - **Depends:** T9119.
@@ -766,7 +766,7 @@ every game (T9125 to T9137) on T9138 too.
   - **Verify:** `pnpm check`.
   - **Effort:** high.
   - **Size:** S.
-- [ ] T9136 Palworld: list and kick
+- [x] T9136 Palworld: list and kick
   - **Owns:** the dialect's own (`palworld.ts`).
   - **Reads:** research.md R12, "Palworld".
   - **Depends:** T9119.
@@ -775,7 +775,7 @@ every game (T9125 to T9137) on T9138 too.
   - **Verify:** `pnpm check`.
   - **Effort:** high.
   - **Size:** S.
-- [ ] T9137 7 Days to Die: list and kick
+- [x] T9137 7 Days to Die: list and kick
   - **Owns:** the dialect's own (`seven-days.ts`), over the telnet adapter.
   - **Reads:** research.md R11, R12 "7 Days to Die".
   - **Depends:** T9119.
