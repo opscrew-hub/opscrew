@@ -235,4 +235,23 @@ describe("createGoldSrcDialect (T9126)", () => {
       await dialect.run("bans.remove", { identityId: GOLDSRC_STEAM_ALICE }, { password: PASSWORD }),
     ).toMatchObject({ ok: false, code: "ambiguous" });
   });
+
+  it("never says nothing was sent when only saving the ban fails", async () => {
+    for (const save of ["none", "unknown"] as const) {
+      const { adapter, commands } = fakeAdapter((cmd) => {
+        if (cmd === "status") return { receipt: "answered", answer: GOLDSRC_STATUS_TWO_AND_BOT };
+        if (cmd === "writeid") return { receipt: save, code: "unreachable" };
+        return { receipt: "acknowledged" };
+      });
+      const dialect = createGoldSrcDialect({ adapter, redact });
+      expect(
+        await dialect.run(
+          "players.ban-permanent",
+          { playerId: 14, playerName: "Alice" },
+          { password: PASSWORD },
+        ),
+      ).toMatchObject({ ok: false, receipt: "acknowledged", code: "ambiguous" });
+      expect(commands.at(-1)).toBe("writeid");
+    }
+  });
 });

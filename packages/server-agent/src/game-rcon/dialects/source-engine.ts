@@ -547,7 +547,7 @@ export function createSourceEngineDialect({ adapter, redact }: RconDialectOption
         ) {
           return {
             ok: false,
-            receipt: writeRes?.receipt ?? "unknown",
+            receipt: results[1]?.receipt ?? "unknown",
             code: "ambiguous",
             error:
               "The banid command was sent, but writeid did not confirm saving permanent bans; check listid and banned_user.cfg.",
