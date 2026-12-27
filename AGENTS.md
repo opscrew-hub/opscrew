@@ -20,13 +20,15 @@ before changing anything; it overrides this file.
 - `packages/contracts` — shared TypeScript interfaces (`@opscrew/contracts`). One owner per
   contract; consumers import only from the package root.
 - `packages/plan-schema` — zod schemas for `opscrew/architecture.json`, `opscrew/requirements.yaml`,
-  `opscrew/plan.yaml`.
+  `opscrew/plan.yaml`. `src/cicd-hosts.ts` has a row for each Git host: what a plan may say there.
 - `packages/core` — config/paths, redaction, audit log, approvals, safety policy, the agent runtime
   contract and its fake, orchestrator, cost ledger. `packages/runtime-claude` is the Claude Agent
   SDK adapter; `packages/runtime-openai` the OpenAI Responses API adapter.
 - `packages/detect` — deterministic repository analysis (frameworks, platform exports, env vars).
 - `packages/secops` — `opscrew scan` engine, built-in rules, optional external scanners, policies.
 - `packages/agents` — Analyst, Interviewer, Architect, Code-change, Infra, Domain, SecOps, Verifier.
+  - `src/clouds`: the table of managed clouds. Shared code reads `cloudFacts(id)` or `cloudOf(id)` and
+    never compares a cloud's id; each cloud answers in `src/<cloud>/{facts,cloud}.ts` (ADR 0040).
   - `src/cloudflare-move`: moves an app's Cloudflare setup to another account (prepare, switch,
     finish, abort; ADR 0032).
   - `src/home`: serves an app from a computer at the user's home (network read, router forwards,
@@ -45,7 +47,8 @@ before changing anything; it overrides this file.
     rotation, drift, status, guards; ADR 0044, feature 081).
 - `packages/iac-engine` — `tofu`/`terraform` abstraction (plan JSON, plan-hash-bound apply).
 - `packages/iac-templates` — vendored HCL modules, runtime templates (compose, Caddyfile,
-  cloud-init, GitHub workflow) and the renderer.
+  cloud-init, GitHub workflow) and the renderer. `src/workflow/git-hosts.ts` has a row for each Git
+  host: its pipeline's renderer and facts. No shared code compares a Git host's id either (ADR 0039).
 - `packages/providers/*` — one package per cloud server provider (`@opscrew/provider-<id>`):
   `declaration.json` (the facts every package reads), definition (contract in ADR 0029), connector
   and server module. `pnpm gen:providers` writes every provider list from them (ADR 0041);

@@ -273,7 +273,21 @@ kinds, not on which cloud.
   every list generated from them.
 - Hetzner's and DigitalOcean's plans, generated files, prices and messages are unchanged by the
   move. The snapshot tests prove it.
-- Object storage (bucket providers r2, hetzner, digitalocean, garage) stays outside the contract
-  until a cloud provider's own storage is added.
+- Object storage was outside the contract at first. Since feature 119 it is in it (the amendment
+  below).
 - A definition is validated on every start. A broken built-in fails the tests long before a user
   sees it.
+
+## Amendment: object storage (2026-12-27, feature 119)
+
+- **What moved:** a provider that sells buckets says so in `declaration.json` (`objectStorage`, with
+  whether they may hold the encrypted copies of snapshots). Its definition's `objectStorage` holds the
+  rest: regions, endpoint, how requests are signed, who makes the key, prices and the texts.
+  `pnpm gen:providers` writes the ids into the plan's enums. Cloudflare R2 and Garage are no server
+  provider's, so OpsCrew keeps them itself.
+- **Why:** these facts were in tables by id in five files of `agents` and three of `iac-templates`,
+  so a provider's storage needed an edit in each. The prices stay in the definition and out of
+  `declaration.json`, as server prices do: that file is for what the packages below the registry must
+  know, and here that is only the ids.
+- **The guard:** `provider-ids.test.ts` in `agents` and in `iac-templates` has no exemption for the
+  storage code any more.
