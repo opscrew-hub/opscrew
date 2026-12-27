@@ -340,7 +340,19 @@ describe("Azure Pipelines rendering (059)", () => {
       "OPSCREW_SSH_PRIVATE_KEY",
     ];
     expect(envOf("deploy", "deploy")).toEqual(["APP_IMAGE", ...toServer]);
+    expect(envOf("deploy", "restore")).toEqual([
+      "OPSCREW_HOST",
+      "OPSCREW_SSH_KNOWN_HOSTS",
+      "OPSCREW_SSH_PRIVATE_KEY",
+    ]);
+    expect(stepNamed(jobs.get("deploy"), "restore").condition).toBe("or(failed(), canceled())");
     expect(envOf("rollback", "rollback")).toEqual([...toServer, "OPSCREW_ROLLBACK_TO"].sort());
+    expect(envOf("rollback", "restore")).toEqual([
+      "OPSCREW_HOST",
+      "OPSCREW_SSH_KNOWN_HOSTS",
+      "OPSCREW_SSH_PRIVATE_KEY",
+    ]);
+    expect(stepNamed(jobs.get("rollback"), "restore").condition).toBe("or(failed(), canceled())");
     expect(envOf("deploy", "label")).toEqual([
       "APP_IMAGE",
       "OPSCREW_REGISTRY_TOKEN",

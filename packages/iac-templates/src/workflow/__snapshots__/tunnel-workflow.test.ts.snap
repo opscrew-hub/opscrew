@@ -1715,7 +1715,7 @@ jobs:
             name="$(docker inspect --format '{{.Name}}' "$new")"
             if ! docker compose exec -T app-proxy kamal-proxy deploy shop --target "\${name#/}:3000" --host shop.example.com --health-check-path '/api/health' --deploy-timeout 60s --drain-timeout 30s --target-timeout 300s < /dev/null; then
               keep_failed app "$new" health
-              echo '::error::The new version did not pass its health check (GET /api/health on port 3000) within 60 seconds, so OpsCrew removed it. It received no traffic: the previous version keeps serving. Its last lines are kept on the server: \`opscrew logs --failed\`. Check that the app listens on port 3000 (app.port in opscrew/plan.yaml, passed to the app as PORT) and answers /api/health. It was built from Dockerfile; to let OpsCrew choose a builder, run opscrew design, opscrew adapt and opscrew provision.'
+              if [ -f .env.previous ]; then (echo '::error::The new version did not pass its health check (GET /api/health on port 3000) within 60 seconds, so OpsCrew removed it. It received no traffic: the previous version keeps serving. Its last lines are kept on the server: \`opscrew logs --failed\`. Check that the app listens on port 3000 (app.port in opscrew/plan.yaml, passed to the app as PORT) and answers /api/health. It was built from Dockerfile; to let OpsCrew choose a builder, run opscrew design, opscrew adapt and opscrew provision.') || true; else (echo '::error::The new version did not pass its health check (GET /api/health on port 3000) within 60 seconds, so OpsCrew removed it. This is the first deploy, so there is no previous version to serve. Its last lines are kept on the server: \`opscrew logs --failed\`. Check that the app listens on port 3000 (app.port in opscrew/plan.yaml, passed to the app as PORT) and answers /api/health. It was built from Dockerfile; to let OpsCrew choose a builder, run opscrew design, opscrew adapt and opscrew provision.') || true; fi
               docker rm -f "$new" > /dev/null
               exit 1
             fi
@@ -1744,7 +1744,7 @@ jobs:
             name="$(docker inspect --format '{{.Name}}' "$new")"
             if ! docker compose exec -T app-proxy kamal-proxy deploy shop --target "\${name#/}:3000" --host shop.example.com --health-check-path '/api/health' --deploy-timeout 60s --drain-timeout 30s --target-timeout 300s < /dev/null; then
               keep_failed app "$new" health
-              echo '::error::The new version did not pass its health check (GET /api/health on port 3000) within 60 seconds, so OpsCrew removed it. Its last lines are kept on the server: \`opscrew logs --failed\`. Check that the app listens on port 3000 (app.port in opscrew/plan.yaml, passed to the app as PORT) and answers /api/health. It was built from Dockerfile; to let OpsCrew choose a builder, run opscrew design, opscrew adapt and opscrew provision.'
+              if [ -f .env.previous ]; then (echo '::error::The new version did not pass its health check (GET /api/health on port 3000) within 60 seconds, so OpsCrew removed it. The app is down until OpsCrew puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Check that the app listens on port 3000 (app.port in opscrew/plan.yaml, passed to the app as PORT) and answers /api/health. It was built from Dockerfile; to let OpsCrew choose a builder, run opscrew design, opscrew adapt and opscrew provision.') || true; else (echo '::error::The new version did not pass its health check (GET /api/health on port 3000) within 60 seconds, so OpsCrew removed it. This is the first deploy, so there is no previous version to serve. Its last lines are kept on the server: \`opscrew logs --failed\`. Check that the app listens on port 3000 (app.port in opscrew/plan.yaml, passed to the app as PORT) and answers /api/health. It was built from Dockerfile; to let OpsCrew choose a builder, run opscrew design, opscrew adapt and opscrew provision.') || true; fi
               docker rm -f "$new" > /dev/null
               exit 1
             fi
@@ -2009,7 +2009,7 @@ jobs:
               new="$(docker compose ps -aq app)"
               name="$(docker inspect --format '{{.Name}}' "$new")"
               if ! docker compose exec -T app-proxy kamal-proxy deploy shop --target "\${name#/}:3000" --host shop.example.com --health-check-path '/api/health' --deploy-timeout 60s --drain-timeout 30s --target-timeout 300s < /dev/null; then
-                echo '::error::The previous version did not pass its health check either.'
+                (echo '::error::The previous version did not pass its health check either.') || true
                 docker rm -f "$new" > /dev/null
                 exit 1
               fi
@@ -2035,8 +2035,8 @@ jobs:
             echo "$result"
             exit 0
           fi
-          if [ ! -f .start.switched ]; then restore_values; echo unchanged; exit 0; fi
-          if ! grep -qxF "APP_IMAGE=$1" .env 2> /dev/null; then restore_values; echo unchanged; exit 0; fi
+          if [ ! -f .start.switched ]; then restore_values; if [ ! -f .env.previous ] && ! grep -qs "^APP_IMAGE=" .env; then echo no-previous; else echo unchanged; fi; exit 0; fi
+          if ! grep -qxF "APP_IMAGE=$1" .env 2> /dev/null; then restore_values; if [ ! -f .env.previous ] && ! grep -qs "^APP_IMAGE=" .env; then echo no-previous; else echo unchanged; fi; exit 0; fi
           if [ ! -f .env.previous ]; then echo no-previous; exit 0; fi
           if cmp -s .env .env.previous && [ -z "$values" ]; then echo no-previous; exit 0; fi
           outcome="$(cat .start.outcome 2> /dev/null || true)"
@@ -2058,7 +2058,7 @@ jobs:
             done
             name="$(docker inspect --format '{{.Name}}' "$new")"
             if ! docker compose exec -T app-proxy kamal-proxy deploy shop --target "\${name#/}:3000" --host shop.example.com --health-check-path '/api/health' --deploy-timeout 60s --drain-timeout 30s --target-timeout 300s < /dev/null; then
-              echo '::error::The previous version did not pass its health check either.'
+              (echo '::error::The previous version did not pass its health check either.') || true
               docker rm -f "$new" > /dev/null
               exit 1
             fi
