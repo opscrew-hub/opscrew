@@ -25,8 +25,8 @@ import {
 import {
   PORTAINER_STACK_VARIABLES,
   portainerSecretVariables,
-  RELEASE_LIMIT_MINUTES,
   secretVariables,
+  swarmAppVariable,
   swarmOneShots,
 } from "@opscrew/iac-templates";
 import { companionsOf, type DeployPlan, type Requirements } from "@opscrew/plan-schema";
@@ -194,13 +194,13 @@ export async function valuesOfRunningStack(
   const { running, services } = input;
   const variables = portainerSecretVariables(plan);
   const nameOf = ({ variable, service, secret }: GeneratedValue) =>
-    variable ??
+    (variable === undefined ? undefined : swarmAppVariable(variable)) ??
     variables.find((one) => one.service === service && one.secret === secret)?.variable ??
     "";
   const keptOf = await keptGeneratedValues(deps, plan, { recorded: false });
   const adopted: GeneratedValues = {};
   for (const { name, source } of plan.app.env) {
-    const value = running.get(name);
+    const value = running.get(swarmAppVariable(name));
     if (source !== "generated" || value === undefined) continue;
     if (keptOf({ variable: name }) === undefined) adopted.env = { ...adopted.env, [name]: value };
   }
@@ -248,7 +248,7 @@ function stageLines(app: DeployPlan, plan: SwarmHostPlan): string[] {
   return [
     "",
     "Before the new version starts, in this order:",
-    ...stageWords(app, RELEASE_LIMIT_MINUTES),
+    ...stageWords(app),
     plan.replacingExisting
       ? "If one of them fails, the version that runs now goes on, and the new one isn't started."
       : "If one of them fails, the app isn't started.",

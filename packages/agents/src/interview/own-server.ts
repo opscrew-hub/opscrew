@@ -256,6 +256,9 @@ export function suggestReachable(host: string): boolean | undefined {
   return undefined;
 }
 
+/** SSH's usual port. */
+const SSH_PORT = 22;
+
 /** Options of {@link buildServerQuestions} and {@link answersToOwnServer}. */
 export interface OwnServerContext {
   /** The connection recorded earlier (`.opscrew/server.json` → `own`); pre-filled as defaults. */
@@ -339,6 +342,27 @@ function homeDefault(context: AccessContext, host?: string): boolean {
     return previous.home !== undefined;
   }
   return host !== undefined && suggestReachable(host) === false;
+}
+
+/** The SSH port when none is given: the earlier one for the same address, else 22. */
+function portDefault({ previous }: OwnServerContext, host?: string): number {
+  if (previous === undefined) return SSH_PORT;
+  return host === undefined || sameHost(host, previous.host) ? previous.port : SSH_PORT;
+}
+
+/**
+ * What to tell the user when `server`, checked from `split`, has another address than the earlier
+ * one and no port was given: the earlier port doesn't go with it. `undefined`: nothing changed.
+ */
+export function portNote(
+  split: Pick<FollowUps<ServerField>, "values">,
+  server: Pick<OwnServerAnswers, "host" | "port">,
+  options: OwnServerContext,
+): string | undefined {
+  const { previous } = ownContext(options);
+  if (previous === undefined || !isBlank(split.values.port)) return undefined;
+  if (sameHost(server.host, previous.host) || server.port === previous.port) return undefined;
+  return `Your server has another address now, so OpsCrew connects to it on the usual SSH port ${server.port}, no longer on ${previous.port}. If it uses another port, answer server.port (\`opscrew interview --advanced\` asks for it).`;
 }
 
 /** The serving choices for a server at home, in the order offered. */
@@ -482,7 +506,7 @@ export function buildServerQuestions(given: OwnServerContext = {}): ServerQuesti
       prompt: "Which port do you connect to for SSH?",
       help: "The port this computer and GitHub Actions connect to, usually 22. When a router forwards another port to your server (for example 2222 to the server's 22), give the forwarded port (2222).",
       kind: "text",
-      default: String(previous?.port ?? 22),
+      default: String(portDefault(context, context.host)),
       required: true,
     },
     {
@@ -756,10 +780,11 @@ export async function askServerQuestions(
 /**
  * Validates the follow-up answers for a server the user already has. Answers that were not given
  * fall back to the previous ones (port 22, the SSH agent and the reachability suggestion when
- * there are none; at home when the address is private or local). A server at home takes
- * `server.sshFrom` and refuses `server.reachable`. Throws `OpsCrewError("INVALID_INPUT")` naming each missing or invalid answer;
- * a password or passphrase is always refused, and never echoed. The answers naming another app's
- * server (`server.shares*`) are refused: only {@link answersToSharedServer} takes them.
+ * there are none, and port 22 for another address; at home when the address is private or local). A
+ * server at home takes `server.sshFrom` and refuses `server.reachable`. Throws
+ * `OpsCrewError("INVALID_INPUT")` naming each missing or invalid answer; a password or
+ * passphrase is always refused, and never echoed. The answers naming another app's server
+ * (`server.shares*`) are refused: only {@link answersToSharedServer} takes them.
  */
 export function answersToOwnServer(
   split: Pick<FollowUps<ServerField>, "values" | "unknown">,
@@ -797,7 +822,7 @@ export function answersToOwnServer(
     problems.push("server.host (your server's address) is missing");
   }
 
-  let port = previous?.port ?? 22;
+  let port = portDefault(context, host);
   if (given("port")) {
     const value = portAnswer(split.values.port);
     if (value !== undefined) port = value;

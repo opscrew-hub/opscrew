@@ -233,6 +233,34 @@ describe("the app's own secret on every road (#580)", () => {
   });
 });
 
+describe("an app variable named OPSCREW_… on a Swarm in Portainer (#670)", () => {
+  it("is compared under the name the stack has it by", async () => {
+    const name = "OPSCREW_SESSION_SECRET";
+    const held = `OPSCREW_APPENV_${name}`;
+    const base = portainerPlan({ deployed: true });
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      target: { ...base.target, swarm: true },
+      deploy: { ...base.deploy, snapshots: false },
+      snapshots: undefined,
+      app: { ...base.app, env: [{ name, secret: true, source: "generated" }] },
+    });
+    const look = async (running: string) => {
+      const deps = await createTestPhaseDeps({ interactive: false });
+      await mkdir(dirname(generatedValuesFile(deps)), { recursive: true });
+      await writeFile(generatedValuesFile(deps), JSON.stringify({ env: { [name]: MINE } }));
+      return requireStackValues(deps, plan, {
+        running: { [held]: valueFingerprint(VALUE_KEY, held, running) },
+        valueKey: VALUE_KEY,
+        again,
+        planOnly: false,
+      });
+    };
+    await look(MINE);
+    await expect(look(RUNNING)).rejects.toThrow(`other values of ${name}`);
+  });
+});
+
 describe("a database's password on every road (#580)", () => {
   const cells = Object.keys(roads(true))
     .filter((road) => road !== "a site" && road !== "a hosting account")

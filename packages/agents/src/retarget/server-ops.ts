@@ -139,10 +139,13 @@ export function moveTimeoutMs(sizeBytes: number): number {
 
 /**
  * Timeout for the release command on the copied data: never less than a deploy gives it on a server
- * ({@link RELEASE_LIMIT_MINUTES}), and as long as {@link moveTimeoutMs} where that is more.
+ * (`limitMinutes`, the plan's), and as long as {@link moveTimeoutMs} where that is more.
  */
-export function releaseTimeoutMs(sizeBytes: number): number {
-  return Math.max(RELEASE_LIMIT_MINUTES * MINUTE, moveTimeoutMs(sizeBytes));
+export function releaseTimeoutMs(
+  sizeBytes: number,
+  limitMinutes: number = RELEASE_LIMIT_MINUTES,
+): number {
+  return Math.max(limitMinutes * MINUTE, moveTimeoutMs(sizeBytes));
 }
 
 /** Redacts first (so a secret is never cut in half), then truncates. */
@@ -719,9 +722,13 @@ export async function hasReleaseService(
 export async function runRelease(
   remote: RemoteExec,
   sizeBytes: number,
-  options: Pick<ServerOpOptions, "folder" | "command"> & { app: string },
+  options: Pick<ServerOpOptions, "folder" | "command"> & {
+    app: string;
+    /** The plan's limit for the command (`releaseLimitMinutes`). */
+    releaseMinutes?: number;
+  },
 ): Promise<void> {
-  const limitMs = releaseTimeoutMs(sizeBytes);
+  const limitMs = releaseTimeoutMs(sizeBytes, options.releaseMinutes);
   const limitSeconds = limitMs / 1000;
   const again = `run \`${commandOf(options)}\` again.`;
   const untouched = "your users' data on the old server is untouched";

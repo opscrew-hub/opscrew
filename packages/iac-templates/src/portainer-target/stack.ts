@@ -23,11 +23,7 @@ import {
   workerVariables,
 } from "../catalog";
 import type { ServiceSpec } from "../catalog/types";
-import {
-  compiledRuntimeEnvironment,
-  compiledRuntimeLanguageOf,
-  compiledRuntimeSecurity,
-} from "../compiled/server";
+import { compiledRuntimeEnvironment, compiledRuntimeSecurity } from "../compiled/server";
 import { isBuildValue } from "../docker";
 import {
   BASIC_AUTH_FILE,
@@ -36,22 +32,17 @@ import {
   basicAuthSiteFor,
   caddyMemoryMb,
 } from "../edge";
-import { elixirReadOnly, elixirTmpfs, isElixirPlan } from "../elixir/server";
-import { jsRuntimeEnvironment, jsRuntimeOf, jsRuntimeSecurity } from "../js/server";
+import { elixirReadOnly, elixirTmpfs } from "../elixir/server";
+import { jsRuntimeEnvironment, jsRuntimeSecurity } from "../js/server";
 import { offsiteVariables } from "../offsite";
-import { phpRuntimeOf, phpTmpfs } from "../php/server";
+import { phpTmpfs } from "../php/server";
 import { IMAGES } from "../pins";
 import { previousValueVariables } from "../previous-values";
 import { portainerTarget } from "../providers";
-import {
-  appStopGraceSeconds,
-  pythonRuntimeEnvironment,
-  pythonRuntimeOf,
-  pythonTmpfs,
-} from "../python/server";
+import { appStopGraceSeconds, pythonRuntimeEnvironment, pythonTmpfs } from "../python/server";
 import { imageEnvironment } from "../railpack-laravel";
-import { PORTAINER_RELEASE_MINUTES, releaseUnfinished } from "../release-task/limit";
-import { rubyRuntimeEnvironment, rubyRuntimeOf, rubyTmpfs } from "../ruby/server";
+import { releaseLimitMinutes, releaseUnfinished } from "../release-task/limit";
+import { rubyRuntimeEnvironment, rubyTmpfs } from "../ruby/server";
 import { type RuntimeContext, siteHosts } from "../runtime";
 import { COMPANION_FOLDERS_SERVICE, companionFoldersService } from "../runtime/companion-folders";
 import { renderCompanions } from "../runtime/companions";
@@ -77,6 +68,7 @@ import {
   shellQuote,
 } from "../runtime/services";
 import { runtimeDir } from "../runtime-dir";
+import { onSwarm } from "../swarm/own";
 import { CONNECTOR_MEMORY_MB } from "../tunnel";
 import type { RenderedFile } from "../types";
 import { DIGEST_REF_PATTERN, hasCronJobs, planFilePath } from "../workflow/shared";
@@ -128,17 +120,14 @@ export const PORTAINER_VERSION_PLACEHOLDER = "__OPSCREW_APP_VERSION__";
 export const PORTAINER_RUN_PLACEHOLDER = "__OPSCREW_DEPLOY_RUN__";
 
 /**
- * `command` with its limit ({@link PORTAINER_RELEASE_MINUTES}). Portainer deploys nothing else, the
+ * `command` with its limit, {@link releaseLimitMinutes}. Portainer deploys nothing else, the
  * previous version neither, while it runs, and nothing outside the container can stop it. It runs in
  * the shell its container starts; an image without `timeout` runs it without a limit. On a Swarm the
  * deploy workflow stops it too, unless that was cut off.
  */
-export function limitedRelease(command: string): string {
-  const seconds = PORTAINER_RELEASE_MINUTES * 60;
-  const late = releaseUnfinished(
-    "The release command (app.releaseCommand)",
-    PORTAINER_RELEASE_MINUTES,
-  );
+export function limitedRelease(command: string, minutes: number): string {
+  const seconds = minutes * 60;
+  const late = releaseUnfinished("The release command (app.releaseCommand)", minutes);
   return [
     'began="$(date +%s)"; limit=""',
     `if command -v timeout > /dev/null 2>&1; then limit="timeout -s KILL ${seconds}"; fi`,
@@ -497,10 +486,12 @@ function appEnvKeys(plan: DeployPlan): string[] {
 }
 
 /**
- * Refuses app variables whose names the stack's one environment keeps for OpsCrew or Compose.
+ * Refuses app variables whose names the stack's one environment keeps for OpsCrew or Compose. A
+ * Swarm stack gives them another name there (`swarm/variables.ts`), so it takes them.
  * @throws OpsCrewError `INVALID_INPUT` naming every such variable.
  */
 function checkAppEnvNames(plan: DeployPlan): void {
+  if (onSwarm(plan)) return;
   for (const { prefix, reason } of RESERVED_PREFIXES) {
     const taken = plan.app.env
       .map((variable) => variable.name)
@@ -550,8 +541,9 @@ function stackOriginTls(plan: DeployPlan, ctx: Pick<RuntimeContext, "originTls">
  * overlap. With `ctx.originTls` in web mode `caddy`, OpsCrew's include
  * {@link PORTAINER_STACK_VARIABLES}' `originTls`. The app's include each of
  * `ctx.previousValues` the stack names bare (`previousValueVariables`): those that hold a value.
- * @throws OpsCrewError `INVALID_INPUT` for an app variable named `OPSCREW_*` or `COMPOSE_*`, or a
- * service that needs a setting of the Docker host (so provision stops before any change).
+ * @throws OpsCrewError `INVALID_INPUT` for an app variable named `OPSCREW_*` or `COMPOSE_*` (not on a
+ * Swarm, whose stack holds it under another name), or a service that needs a setting of the Docker
+ * host (so provision stops before any change).
  */
 export function portainerStackEnvKeys(
   plan: DeployPlan,
@@ -754,18 +746,9 @@ export function renderPortainerStack(plan: DeployPlan, ctx: RuntimeContext): Ren
     ...elixirTmpfs(plan),
     ...compiledRuntimeSecurity(plan),
     ...jsRuntimeSecurity(plan),
-    // A PHP, Python, Ruby, Elixir, compiled or JavaScript runtime drains its requests on SIGTERM,
-    // and an app with `app.single` (#623) must finish stopping before the new copy starts;
-    // Docker's own 10 s would cut them.
-    ...(plan.app.single === undefined &&
-    phpRuntimeOf(plan) === undefined &&
-    pythonRuntimeOf(plan) === undefined &&
-    rubyRuntimeOf(plan) === undefined &&
-    !isElixirPlan(plan) &&
-    jsRuntimeOf(plan) === undefined &&
-    compiledRuntimeLanguageOf(plan) === undefined
-      ? {}
-      : { stop_grace_period: `${appStopGraceSeconds(plan)}s` }),
+    // The app finishes its open requests on SIGTERM (`deploy.drainSeconds`), and one with
+    // `app.single` (#623) before the new copy starts; Docker's own 10 s would cut them.
+    stop_grace_period: `${appStopGraceSeconds(plan)}s`,
     ...memoryLimit(plan.app.memoryMb),
     ...hardened({ noCapabilities: true, internal: true }),
     ...appCapAdd(plan),
@@ -799,7 +782,7 @@ export function renderPortainerStack(plan: DeployPlan, ctx: RuntimeContext): Ren
       // `$$` keeps Compose from substituting variables: the shell in the container sees `$`.
       ...oneOffStart(
         plan,
-        `if [ "$OPSCREW_RELEASE" = skip ]; then exit 0; fi; ${limitedRelease(release)}`,
+        `if [ "$OPSCREW_RELEASE" = skip ]; then exit 0; fi; ${limitedRelease(release, releaseLimitMinutes(plan))}`,
       ),
       ...memoryLimit(plan.app.memoryMb),
       ...(Object.keys(releaseReady).length > 0 ? { depends_on: releaseReady } : {}),

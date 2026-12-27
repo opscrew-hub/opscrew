@@ -20,6 +20,9 @@ export const SWARM_RELEASE_SERVICE = "release";
 /** What tells one run of a one-shot service from the next: Swarm starts it again on a new value. */
 export const SWARM_RUN_VARIABLE = "OPSCREW_RUN";
 
+/** Whether {@link SWARM_RELEASE_SERVICE} holds the release command (`run`) or is at rest (`skip`). */
+export const SWARM_RELEASE_VARIABLE = "OPSCREW_RELEASE";
+
 /**
  * The service label of a companion that a stage started and no finished deploy has used yet: the
  * whole stack file has it no more. The next deploy's fix must reach such a companion before the
@@ -141,7 +144,7 @@ export function swarmReleaseIdle(run: string, dataNodeId: string): Record<string
   return {
     image: IMAGES.curl.ref,
     entrypoint: ["/bin/true"],
-    environment: { OPSCREW_RELEASE: "skip", [SWARM_RUN_VARIABLE]: run },
+    environment: { [SWARM_RELEASE_VARIABLE]: "skip", [SWARM_RUN_VARIABLE]: run },
     cap_drop: ["ALL"],
     logging: serviceLogging(),
     deploy: oneShotDeploy(`${IDLE_MEMORY_MB}M`, dataNodeId),
@@ -170,7 +173,7 @@ export function swarmRelease(
     environment: {
       ...app.environment,
       ...options.owner,
-      OPSCREW_RELEASE: "run",
+      [SWARM_RELEASE_VARIABLE]: "run",
       [SWARM_RUN_VARIABLE]: options.run,
     },
     ...options.start,

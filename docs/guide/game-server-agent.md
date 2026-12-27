@@ -734,11 +734,15 @@ This command runs in your terminal only; no MCP tool runs it.
    commands (`app.releaseCommand`), and preview seeds (`environment.previews.seed`) are not
    supported on native LinuxGSM and must be removed while on Docker with `opscrew provision` before
    switching. Do not change memory, ports, query settings, backup limits or actions in the same
-   move; apply those with `opscrew provision` after `--finish`. Once switched to native,
+   move; apply those with `opscrew provision` after `--finish`. Once switched in either direction,
    `opscrew game migrate` is the only command that applies it — `provision`, `rollback`, `snapshot`,
    `restore`, `rotate`, `retarget`, `promote`, `start`/`stop`/`restart`, `maintenance`, `render`,
    and `cloudflare move` all refuse until the move is finished (`opscrew destroy` still works once
-   any recorded migration is cleared).
+   any recorded migration is cleared). Do not merge the runtime switch to your deploy branch before
+   running `opscrew game migrate`, because OpsCrew reads the old runtime's settings from that
+   branch. If you already merged it, set `game.runtime` back to the deployed runtime in
+   `opscrew/declared.yaml`, run `opscrew design`, merge that change first, then switch again and
+   run `opscrew game migrate` before merging.
 2. **Keep A2S query enabled.** Both plans must set `gameServer.agent.query` (`protocol: a2s`,
    `port`), and the query port (and any game port A2S advertises) must be in `app.publicPorts`
    with `containerPort` equal to `port`.
@@ -753,7 +757,10 @@ This command runs in your terminal only; no MCP tool runs it.
    ```
 
    Commit the `Dockerfile`, then run `opscrew analyze` and `opscrew design`.
-4. **Preview first.** Run `opscrew game migrate --plan-only` to check layouts, disk space, ports,
+4. **For a native destination, a server of its own.** The move doesn't know the ports that OpsCrew
+   shifts for several games on one server (`portOffset`), so it refuses a server with another OpsCrew
+   app on it. Move the game to its own server first (`opscrew retarget --to <provider>`).
+5. **Preview first.** Run `opscrew game migrate --plan-only` to check layouts, disk space, ports,
    estimated downtime and any refusals without changing anything.
 
 ### Moving from Docker to native LinuxGSM

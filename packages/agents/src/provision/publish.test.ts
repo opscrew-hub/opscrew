@@ -827,4 +827,42 @@ describe("managed-cloud pull request text (061)", () => {
       expect(updateBody).not.toContain("run `opscrew provision");
     },
   );
+
+  it("describes the host's registry and rollback accurately for GitLab, Bitbucket and Azure Pipelines (#659)", () => {
+    const base = testPlan();
+    const gitlab = DeployPlanSchema.parse({
+      ...base,
+      cicd: { provider: "gitlab-ci", registry: "gitlab-registry", branch: "main" },
+    });
+    const gitlabBody = deploySetupPullRequestBody(gitlab, "0.2.18");
+    expect(gitlabBody).toContain(
+      "pushes it to GitLab's container registry and deploys it on every push to `main`, rolling back to the previous version when the deploy fails or is cancelled.",
+    );
+    expect(gitlabBody).not.toContain("GitHub Container Registry");
+
+    const bitbucket = DeployPlanSchema.parse({
+      ...base,
+      cicd: { provider: "bitbucket-pipelines", registry: "bitbucket-packages", branch: "main" },
+    });
+    const bitbucketBody = deploySetupPullRequestBody(bitbucket, "0.2.18");
+    expect(bitbucketBody).toContain(
+      "pushes it to Bitbucket Packages and deploys it on every push to `main`, rolling back to the previous version when the deploy or health check fails.",
+    );
+    expect(bitbucketBody).not.toContain("GitHub Container Registry");
+
+    const azure = DeployPlanSchema.parse({
+      ...base,
+      cicd: {
+        provider: "azure-pipelines",
+        registry: "acr",
+        registryHost: "acmeshop.azurecr.io",
+        branch: "main",
+      },
+    });
+    const azureBody = deploySetupPullRequestBody(azure, "0.2.18");
+    expect(azureBody).toContain(
+      "pushes it to Azure Container Registry and deploys it on every push to `main`, rolling back to the previous version when the deploy fails or is canceled.",
+    );
+    expect(azureBody).not.toContain("GitHub Container Registry");
+  });
 });

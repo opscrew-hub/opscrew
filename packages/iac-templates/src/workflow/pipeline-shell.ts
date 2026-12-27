@@ -25,13 +25,7 @@ import { hasSupportingServices } from "../runtime/linuxgsm";
 import { shellQuote } from "../runtime/services";
 import { runtimeDir } from "../runtime-dir";
 import { tunnelMode } from "../tunnel";
-import {
-  agentConnectionLines,
-  agentUploadLines,
-  agentVariables,
-  RUN_ID_VARIABLE,
-  withRunId,
-} from "./agent";
+import { agentConnectionLines, agentUploadLines, agentVariables, withRunId } from "./agent";
 import { agentHost } from "./agent-hosts";
 import { composeTakeOver } from "./crypt-unlock";
 import { COMMIT_LABEL, pipelineDeployedLines, sayNotDeployed, saysDeployed } from "./deployed-line";
@@ -50,6 +44,7 @@ import {
   hasWorkerDbEnv,
   provisionCommand,
   RELEASE_DB_ENV,
+  runbookFilePath,
   SSH_KEEP_ALIVE,
   serviceEnvSecret,
   WORKER_DB_ENV,
@@ -57,15 +52,22 @@ import {
 import { OFFSITE_ENV_FILE, OFFSITE_ENV_SECRET } from "./snapshot-script";
 import { snapshotParts } from "./snapshots";
 import {
+  appEnvWrite,
   CONTROLLERS_DIR,
   dockerConfig,
   type EdgeFiles,
+  HELD_ROLLBACK,
+  heldSaid,
   KEPT_START_SCRIPT,
   pausedProbe,
   pausedRefusalLines,
+  rollbackCommands,
   START_OUTCOME,
   switchCommands,
 } from "./switch";
+
+/** File recording the image and mode being deployed so the rollback step/after-script can restore on failure. */
+export const ROLLBACK_TARGET_FILE = ".opscrew-rollback.target";
 
 /**
  * The shell of the pipelines OpsCrew writes for platforms other than GitHub (GitLab CI, Azure
@@ -445,6 +447,19 @@ export interface ServerSteps {
     args: string;
     report: string;
   }): string[];
+  /**
+   * Runs OpsCrew's rollback script ({@link rollbackCommands}) on the server when the deploy or
+   * manual rollback failed, was cancelled, or lost its SSH connection after touching the server
+   * ({@link ROLLBACK_TARGET_FILE}). Does nothing when `when` exits early (e.g. a successful job)
+   * or when the deploy stopped before touching the server.
+   */
+  rollback(o: {
+    before?: string[];
+    guards: string[];
+    when?: string[];
+    installSsh?: string[];
+    exitCode?: number;
+  }): string[];
   /** Prints the `opscrew-deployed:` line for `image` (a shell word) once the switch finished. */
   deployed(image: string): string;
   /**
@@ -486,16 +501,14 @@ export function serverSteps(
   const initSteps = initStepsFor(plan);
   const startScript = switchCommands(plan, initSteps, edgeFiles, {
     deployedLine: saysDeployed(plan),
-    noRollbackStep: true,
     gameAgent: ctx.gameAgent,
     serverAgent: ctx.serverAgent,
   });
   const dashboard = ctx.serverAgent === "on";
-  const startText = [
-    // The controllers on the server run the kept script with no pipeline's id.
-    ...(dashboard ? [`: "\${${RUN_ID_VARIABLE}:=0}"`] : []),
-    ...startScript,
-  ].join("\n");
+  const startText = startScript.join("\n");
+  const rollbackScript = rollbackCommands(plan, ctx.localhost, {
+    serverAgent: ctx.serverAgent,
+  }).join("\n");
   const targetDir = appDir(plan);
   const targetDockerConfig = dockerConfig(plan);
   const uploadPaths = runtimeUploadPaths(plan, edgeFiles.additions, ctx.serverAgent);
@@ -506,9 +519,10 @@ export function serverSteps(
   const onSsh = (cmd: string) => `ssh $SSH_OPTS "deploy@$DEPLOY_HOST" '${cmd}'`;
   const onTarget = onServer ? onLocal : onSsh;
 
-  const envWriteLines = envFiles.map(
-    ({ file, variable }) =>
-      `(${readVar(variable)}) | ${onTarget(`umask 077 && cat > ${targetDir}/${file}`)}`,
+  const envWriteLines = envFiles.map(({ file, variable }) =>
+    file === "app.env"
+      ? `(${readVar(variable)}) | ${onTarget(appEnvWrite(targetDir))}`
+      : `(${readVar(variable)}) | ${onTarget(`umask 077 && cat > ${targetDir}/${file}`)}`,
   );
   const agent = gameAgentLines(plan, targetDir, onTarget);
   const serverAgent = dashboard
@@ -517,8 +531,9 @@ export function serverSteps(
   const originTlsLines = edgeFiles.originTls ? originTlsWriteLines(plan, onTarget) : [];
   const basicAuthLines = edgeFiles.basicAuth ? basicAuthWriteLines(plan, onTarget) : [];
   const savePreviousLine = onTarget(
-    // The agent's ids are in `.env` before the first deploy's image: no previous version then.
-    `cd ${targetDir} && rm -f .env.previous && if ${dashboard ? 'grep -qs "^APP_IMAGE=" .env' : "[ -f .env ]"}; then cp .env .env.previous; fi`,
+    // An agent's upload writes the deploy user's ids into `.env` before the first deploy's image:
+    // a `.env` without `APP_IMAGE=` holds no previous version.
+    `cd ${targetDir} && rm -f .env.previous && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous; fi`,
   );
   /** `$RUNNING_IMAGE`: the image the server runs now (empty before the first deploy). */
   const runningImageLine = `RUNNING_IMAGE="$( ${onTarget(`cat ${targetDir}/.env 2> /dev/null || true`)} | sed -n 's/^APP_IMAGE=//p')"`;
@@ -610,29 +625,80 @@ export function serverSteps(
         ].join("\n"),
       ];
     },
-    toServer: ({ before = [], guards, checks, pulled, args, report }) => [
-      ...connect(before),
-      ...agent.check,
-      ...serverAgent.check,
-      ...releaseDbEnvCheckLines(plan),
+    toServer: ({ before = [], guards, checks, pulled, args, report }) => {
+      const isRollback = /\brollback\b/.test(args);
+      const targetImage = isRollback ? '"$TARGET_IMAGE"' : '"$APP_IMAGE"';
+      return [
+        ...connect(before),
+        `rm -f ${ROLLBACK_TARGET_FILE}`,
+        ...agent.check,
+        ...serverAgent.check,
+        ...releaseDbEnvCheckLines(plan),
+        ...guards,
+        ...serverAgent.guard,
+        ...checks,
+        ...(isRollback ? [] : pauseCheckLines),
+        serverLogoutFunc,
+        serverLoginLine,
+        "trap cleanup_logout EXIT",
+        ...pulled,
+        `printf 'IMAGE=%s\\nMODE=%s\\n' ${targetImage} ${isRollback ? "rollback" : "deploy"} > ${ROLLBACK_TARGET_FILE}`,
+        ...upload,
+        ...envWriteLines,
+        ...agent.write,
+        ...serverAgent.write,
+        ...originTlsLines,
+        ...basicAuthLines,
+        savePreviousLine,
+        switchLine(args),
+        `OUTCOME="$( ${onTarget(`cat ${targetDir}/${START_OUTCOME} 2> /dev/null || true`)})"`,
+        `if [ "$OUTCOME" = finished ]; then printf 'SWITCHED=yes\\n' >> ${report}; fi`,
+      ];
+    },
+    rollback: ({ before = [], guards, when = [], installSsh = [], exitCode }) => [
+      "set -eu",
+      ...when,
+      `if [ ! -f ${ROLLBACK_TARGET_FILE} ]; then exit 0; fi`,
+      `IMAGE="$(sed -n 's/^IMAGE=//p' ${ROLLBACK_TARGET_FILE})"`,
+      `MODE="$(sed -n 's/^MODE=//p' ${ROLLBACK_TARGET_FILE})"`,
+      `rm -f ${ROLLBACK_TARGET_FILE}`,
+      ...(onServer
+        ? []
+        : [
+            ...installSsh,
+            `if ! command -v ssh > /dev/null 2>&1; then echo ${shellQuote(`The rollback did not run because ssh is not available in this job. Re-run the deploy, run the rollback pipeline, or restore the previous version on the server (see ${runbookFilePath(plan)}).`)} >&2; exit 1; fi`,
+          ]),
+      ...connect(before).slice(1),
       ...guards,
-      ...serverAgent.guard,
-      ...checks,
-      ...(/\brollback\b/.test(args) ? [] : pauseCheckLines),
-      serverLogoutFunc,
-      serverLoginLine,
-      "trap cleanup_logout EXIT",
-      ...pulled,
-      ...upload,
-      ...envWriteLines,
-      ...agent.write,
-      ...serverAgent.write,
-      ...originTlsLines,
-      ...basicAuthLines,
-      savePreviousLine,
-      switchLine(args),
-      `OUTCOME="$( ${onTarget(`cat ${targetDir}/${START_OUTCOME} 2> /dev/null || true`)})"`,
-      `if [ "$OUTCOME" = finished ]; then printf 'SWITCHED=yes\\n' >> ${report}; fi`,
+      'image_digest IMAGE "$IMAGE" "$APP_IMAGE_BASE"',
+      'ROLLBACK_SCRIPT_TMP="$(umask 077 && mktemp)"',
+      `cleanup_rollback() { rm -f "\${ROLLBACK_SCRIPT_TMP:-}";${onExit} }`,
+      "trap cleanup_rollback EXIT",
+      [
+        `cat <<'OPSCREW_ROLLBACK_EOF' > "$ROLLBACK_SCRIPT_TMP"\n#!/bin/sh\n${rollbackScript}\nOPSCREW_ROLLBACK_EOF`,
+        'outcome=""',
+        onServer
+          ? 'outcome="$(sh -s -- "$IMAGE" < "$ROLLBACK_SCRIPT_TMP")" || true'
+          : 'outcome="$(ssh $SSH_OPTS "deploy@$DEPLOY_HOST" sh -s -- "$IMAGE" < "$ROLLBACK_SCRIPT_TMP")" || true',
+        'case "${MODE:-deploy}:$outcome" in',
+        `  *:held*) ${heldSaid(plan, "outcome", HELD_ROLLBACK)} ;;`,
+        "  rollback:restored)",
+        '    echo "The rollback failed: the earlier version did not pass its checks, so OpsCrew put back the version that ran before the rollback." >&2 ;;',
+        "  rollback:unchanged)",
+        '    echo "The rollback failed before the earlier version took traffic; the server still runs the version it had." >&2 ;;',
+        "  rollback:*)",
+        `    echo "The rollback failed and OpsCrew could not put back the version that ran before it. Connect to the server and run \\\`docker compose ps\\\` in ${targetDir}." >&2 ;;`,
+        "  *:restored)",
+        '    echo "The deploy failed; OpsCrew restored the previous version." >&2 ;;',
+        "  *:unchanged)",
+        '    echo "The deploy failed before the new version took traffic; the server still runs the version it had." >&2 ;;',
+        "  *:no-previous)",
+        '    echo "The deploy failed and there is no earlier version to restore (first deploy, or the same image was already running). Fix the problem and push again." >&2 ;;',
+        "  *)",
+        `    echo "The deploy failed and OpsCrew could not restore the previous version. Connect to the server and run \\\`docker compose ps\\\` in ${targetDir}." >&2 ;;`,
+        "esac",
+        ...(exitCode === undefined ? [] : [`exit ${exitCode}`]),
+      ].join("\n"),
     ],
     unlessClosed: (check) =>
       canClose(plan)

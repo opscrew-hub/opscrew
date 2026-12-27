@@ -167,16 +167,17 @@ an app with `app.single: true` goes in this order:
 When step 3 or 4 fails, or the run is cancelled, what happens depends on where the deploy runs. In
 each case only the workers and scheduled jobs that ran before start again:
 
-- **GitHub, Forgejo, Gitea, previews and this computer:** the run's rollback step brings the old
-  version's web process back first, then its workers and scheduled jobs.
-- **GitLab, Bitbucket and Azure Pipelines:** these pipelines have no rollback step, so the old
-  version doesn't come back by itself. When the new web process fails its health check, it is
-  removed and **the app is down**. When the job is cancelled, or a worker fails its check, the new
-  web process stays. Either way the workers and scheduled jobs start on the new version, also when
-  the connection to the server is lost, and the job's log says what runs and what is down. When the
-  job ends while they still stop, before step 3, the old version stays whole: they start again on
-  it. Fix the cause and push again, or start the rollback pipeline with the digest of the image
-  tagged `opscrew-<env>`, the last one that deployed.
+- **GitHub, Forgejo, Gitea, GitLab, Bitbucket, Azure Pipelines, previews and this computer:** the
+  run's rollback step (an `after_script` on GitLab, `after-script` on Bitbucket, and a
+  `or(failed(), canceled())` step on Azure Pipelines) brings the old version's web process back
+  first, then its workers and scheduled jobs, when the switch fails, when the job is cancelled
+  (GitLab and Azure Pipelines), or when the SSH connection drops and comes back. If the CI host ends
+  the job before rollback can run (for example, a manual stop on Bitbucket Pipelines or a Force
+  Cancel on GitLab), the next deploy puts the app and its jobs right; to restore the previous
+  version by hand right away, start the host's rollback pipeline with the digest of the image tagged
+  `opscrew-<env>` (the last one that deployed cleanly), or connect to the server (see
+  `opscrew/RUNBOOK.md`) and restore `/srv/apps/<app>/.env.previous` (see
+  [When a deploy fails](when-a-deploy-fails.md)).
 - **The app's own server at Azure or Google Cloud:** the program that deploys there brings the old
   version back itself, the web process first, and the job says so when a part of it doesn't start. A
   run that is cancelled from step 2 on goes on to its end on the server.

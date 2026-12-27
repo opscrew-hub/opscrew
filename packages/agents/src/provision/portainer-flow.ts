@@ -24,7 +24,6 @@ import {
   drillName,
   drillScheduleHours,
   drillSlotText,
-  PORTAINER_RELEASE_MINUTES,
   PORTAINER_STACK_VARIABLES,
   portainerSecretVariables,
   portainerSnapshotsVolume,
@@ -35,10 +34,12 @@ import {
   portainerTarget,
   portainerWebhookHostname,
   type RuntimeContext,
+  releaseLimitMinutes,
   renderBackups,
   renderStorage,
   siteHosts,
   snapshotParts,
+  swarmAppVariable,
   swarmOneShots,
 } from "@opscrew/iac-templates";
 import {
@@ -747,7 +748,13 @@ export function preparePortainerStacks(
         secrets,
         valueKey,
         again: input.command,
-        ...(services.wait !== undefined ? { wait: services.wait } : {}),
+        // Portainer starts the app once the release command ended, which the plan may let take
+        // longer.
+        ...(services.wait !== undefined
+          ? { wait: services.wait }
+          : plan.app.releaseCommand !== undefined && plan.deploy.releaseTimeoutMinutes !== undefined
+            ? { wait: { timeoutMs: (releaseLimitMinutes(plan) + 10) * 60_000 } }
+            : {}),
         ...(stack.swarm !== undefined
           ? { swarmConfigs: stack.swarm.configs, stackFile: stack.swarm.stackFile }
           : {}),
@@ -1135,9 +1142,11 @@ export function requireStackValues(
     planOnly,
     where: "in your Portainer",
     seen: ({ variable, service, secret }, kept) => {
+      // By its name in the stack: standalone, no app variable has another one there.
       const name =
-        variable ??
-        variables.find((one) => one.service === service && one.secret === secret)?.variable;
+        variable === undefined
+          ? variables.find((one) => one.service === service && one.secret === secret)?.variable
+          : swarmAppVariable(variable);
       const held = name === undefined ? undefined : running?.[name];
       if (name === undefined || held === undefined) return "none";
       return kept !== undefined && held === valueFingerprint(valueKey, name, kept)
@@ -1159,7 +1168,7 @@ export function stagedDeployWords(plan: DeployPlan): string[] {
   }
   return [
     "Before each new version starts, the deploy workflow has these done, in this order:",
-    ...stageWords(plan, PORTAINER_RELEASE_MINUTES),
+    ...stageWords(plan),
     "If one of them fails, the version that runs goes on, and the new one isn't started.",
     ...(when === "always"
       ? []

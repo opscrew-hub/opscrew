@@ -6,12 +6,13 @@
  * the same way.
  */
 import { resolve } from "node:path";
-import type {
-  ManagedCloudConnector,
-  ManagedCloudFileCounts,
-  ManagedCloudFilesAsk,
-  ManagedCloudFilesResult,
-  ManagedCloudProviderDefinition,
+import {
+  type ManagedCloudConnector,
+  type ManagedCloudFileCounts,
+  type ManagedCloudFilesAsk,
+  type ManagedCloudFilesResult,
+  type ManagedCloudProviderDefinition,
+  MIN_FILE_VERSION_DAYS,
 } from "@opscrew/contracts";
 import { canonicalJson, errorText, OpsCrewError, plural, sha256Hex } from "@opscrew/core";
 import { formatUtc } from "@opscrew/secops";
@@ -40,7 +41,7 @@ import type { SnapshotRun } from "./run";
  * How long each cloud's bucket keeps an old version at the least, whatever the design says: for a
  * moment in it, less the time of a run (`RUN_MS`), no version from then is missing.
  */
-const KEPT_MS = 7 * 24 * 60 * 60 * 1000;
+const KEPT_MS = MIN_FILE_VERSION_DAYS * 24 * 60 * 60 * 1000;
 
 /** What putting the files back to `moment` does, as {@link planCloudFiles} found it. */
 export interface CloudFilesPlan extends Omit<ManagedCloudFilesAsk, "write"> {

@@ -14,6 +14,7 @@ import {
   agentScript,
   drillName,
   RELEASE_SIGNING_KEY_SECRET,
+  releaseLimitMinutes,
   renderEnvPhp,
 } from "@opscrew/iac-templates";
 import { type DeployPlan, type Requirements, readArtifact } from "@opscrew/plan-schema";
@@ -211,6 +212,7 @@ export async function provisionHosting(
   const agentFiles = agentContents(
     agentSettingsText(plan, { repository, laravel, ...(names ? { database: names.name } : {}) }),
     await client.githubSshHostKeys(),
+    releaseLimitMinutes(plan),
   );
   const agentPlan = await buildAgentPlan({ header, panel, files, record, contents: agentFiles });
   const a = await panelPlanStep(deps, {
@@ -375,7 +377,7 @@ export async function provisionHosting(
     files: [
       {
         path: `${committed}/agent.sh`,
-        content: agentScript(settings),
+        content: agentScript(settings, releaseLimitMinutes(plan)),
         kind: "runtime",
         mode: 0o755,
       },

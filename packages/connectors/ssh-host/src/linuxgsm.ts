@@ -190,9 +190,12 @@ export const LINUXGSM_BASE_APT_PACKAGES = [
   "xz-utils",
 ] as const;
 
-// v26.6.0 launchers whose lgsm/config-default/config-lgsm/*/_default.cfg has no
-// appid. Keep these off i386 unless the game itself requests a multiarch dependency.
-const NON_STEAM_SERVERS = new Set([
+/**
+ * The launchers of the LinuxGSM release OpsCrew installs whose `_default.cfg` has no `appid`: they
+ * get no i386 libraries unless the game itself asks for one. A test in `@opscrew/iac-templates`
+ * compares the list with the pinned release.
+ */
+export const LINUXGSM_WITHOUT_STEAM: ReadonlySet<string> = new Set([
   "bf1942server",
   "bfvserver",
   "cod2server",
@@ -233,7 +236,7 @@ const NON_STEAM_SERVERS = new Set([
 
 function baseAptPackages(serverScript: string): string {
   // LinuxGSM downloads SteamCMD as the game user. Only its runtime libraries need root.
-  const steamDependencies = NON_STEAM_SERVERS.has(serverScript)
+  const steamDependencies = LINUXGSM_WITHOUT_STEAM.has(serverScript)
     ? []
     : ["lib32gcc-s1", "lib32stdc++6", "libsdl2-2.0-0:i386"];
   return [...LINUXGSM_BASE_APT_PACKAGES, ...steamDependencies].join(" ");

@@ -39,6 +39,7 @@ import {
   MIN_DISK_RESERVE_MB,
   RETARGET_COMMAND,
   refused,
+  runtimeLabel,
   sizeText,
 } from "./texts";
 
@@ -69,6 +70,7 @@ export type GameMigrationRefusalCode =
   | "unsupported-target"
   | "another-move-in-progress"
   | "data-encryption-enabled"
+  | "switch-merged"
   | "same-runtime"
   | "extra-plan-changes"
   | "docker-agent-disabled"
@@ -361,19 +363,30 @@ export function evaluatePlanRefusals(ctx: GameMigrationRefusalContext): GameMigr
 
   const fromRuntime: GameMigrationRuntime = gameServerRuntimeOf(source);
   const toRuntime: GameMigrationRuntime = gameServerRuntimeOf(destination);
+  const deployedRuntime = source.deployment.gameRuntime;
+  const switchMerged =
+    gameServerMigrationOf(source) === undefined &&
+    deployedRuntime !== undefined &&
+    deployedRuntime !== fromRuntime;
 
-  // 4. Runtime must actually change.
-  if (fromRuntime === toRuntime) {
+  // 4. Runtime must actually change, and the switch must not already be merged on the deploy branch.
+  if (switchMerged) {
+    refusals.push({
+      code: "switch-merged",
+      message: `The deploy branch's plan already switched gameServer.runtime to "${fromRuntime}", while its deployment record shows "${deployedRuntime}" is still deployed, so the deploy branch no longer holds the old ${runtimeLabel(deployedRuntime)} settings.`,
+      hint: `Set \`game.runtime: ${deployedRuntime}\` back in opscrew/declared.yaml, run \`opscrew design\`, and merge that first. Then switch \`game.runtime\` back to \`${fromRuntime}\`, run \`opscrew design\`, and run \`${MIGRATE_COMMAND}\` before merging.`,
+    });
+  } else if (fromRuntime === toRuntime) {
     const other = fromRuntime === "docker" ? "linuxgsm" : "docker";
     refusals.push({
       code: "same-runtime",
       message: `Both the deployed plan and the working copy use gameServer.runtime "${fromRuntime}", so the plan does not change the runtime.`,
-      hint: `Set \`game.runtime: ${other}\` in opscrew/declared.yaml and run \`opscrew design\` (or update gameServer.runtime in opscrew/plan.yaml), then run \`${MIGRATE_COMMAND}\` again.`,
+      hint: `Set \`game.runtime: ${other}\` in opscrew/declared.yaml and run \`opscrew design\` (or update gameServer.runtime in opscrew/plan.yaml), then run \`${MIGRATE_COMMAND}\` again. If you already merged the runtime switch before migrating, set \`game.runtime: ${other}\` back in opscrew/declared.yaml, run \`opscrew design\`, merge that, then switch again and run \`${MIGRATE_COMMAND}\` before merging.`,
     });
   }
 
   // 5. No non-runtime changes in the same migration plan (plan.md D1).
-  if (fromRuntime !== toRuntime) {
+  if (!switchMerged && fromRuntime !== toRuntime) {
     const extraChanges = nonRuntimePlanDiff(source, destination);
     if (extraChanges.length > 0) {
       refusals.push({
@@ -476,7 +489,8 @@ export function evaluatePlanRefusals(ctx: GameMigrationRefusalContext): GameMigr
       items.push(`release command (\`app.releaseCommand\`)`);
       nonRuntimeRemovals.push("remove `app.releaseCommand`");
     }
-    if (previewSeed !== undefined) {
+    // `null` says that previews get no seed.
+    if (typeof previewSeed === "string") {
       items.push(`preview seed (\`environment.previews.seed\`)`);
       nonRuntimeRemovals.push("remove `environment.previews.seed`");
     }

@@ -468,8 +468,9 @@ describe("GitLab CI pipeline rendering (042)", () => {
       const parsed = jobsOf(file.content);
       const buildLines = (parsed.build?.script as string[] | undefined) ?? [];
       const deployLines = (parsed.deploy?.script as string[] | undefined) ?? [];
+      const afterLines = (parsed.deploy?.after_script as string[] | undefined) ?? [];
 
-      // Both full scripts must pass POSIX sh syntax check without nested-quote errors.
+      // All full scripts must pass POSIX sh syntax check without nested-quote errors.
       const sh = SH_BIN as string;
       // GitLab runs a trace command before each YAML item, so every item must be self-contained.
       const runnerTraced = (items: string[]) =>
@@ -484,6 +485,12 @@ describe("GitLab CI pipeline rendering (042)", () => {
         encoding: "utf8",
       });
       expect(deploySyntax.status, deploySyntax.stderr).toBe(0);
+      expect(afterLines.length).toBeGreaterThan(0);
+      const afterSyntax = spawnSync(sh, ["-n"], {
+        input: runnerTraced(afterLines),
+        encoding: "utf8",
+      });
+      expect(afterSyntax.status, afterSyntax.stderr).toBe(0);
       const [db] = testServices({ postgres: true });
       const separateFile = renderWorkflow(
         gitlabPlan({ services: [{ ...db, options: { logins: "separate" } }] }),
@@ -676,6 +683,10 @@ describe("GitLab CI: one pipeline per project (#126)", () => {
           }),
           cloud_job: expect.objectContaining({ default: "" }),
           cloud_args: expect.objectContaining({ default: "" }),
+          cloud_runner: expect.objectContaining({
+            default: "",
+            regex: "^([A-Za-z0-9._-]{1,64})?$",
+          }),
         },
       },
     });
@@ -686,6 +697,7 @@ describe("GitLab CI: one pipeline per project (#126)", () => {
       OPSCREW_ROLLBACK_TO: { value: "$[[ inputs.rollback_to ]]", expand: false },
       OPSCREW_CLOUD_JOB: { value: "$[[ inputs.cloud_job ]]", expand: false },
       OPSCREW_CLOUD_ARGS: { value: "$[[ inputs.cloud_args ]]", expand: false },
+      OPSCREW_CLOUD_RUNNER: { value: "$[[ inputs.cloud_runner ]]", expand: false },
     });
     expect(pipeline.include).toEqual([
       {

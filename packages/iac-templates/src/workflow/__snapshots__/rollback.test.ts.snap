@@ -1252,7 +1252,7 @@ exports[`the deploy job per strategy > matches the snapshot for recreate 1`] = `
           name="$(docker inspect --format '{{.Name}}' "$new")"
           if ! docker compose exec -T app-proxy kamal-proxy deploy shop --target "\${name#/}:3000" --health-check-path '/api/health' --deploy-timeout 60s --drain-timeout 30s --target-timeout 300s < /dev/null; then
             keep_failed app "$new" health
-            echo '::error::The new version did not pass its health check (GET /api/health on port 3000) within 60 seconds, so OpsCrew removed it. Its last lines are kept on the server: \`opscrew logs --failed\`. Check that the app listens on port 3000 (app.port in opscrew/plan.yaml, passed to the app as PORT) and answers /api/health. It was built with Buildpacks (app.build.builder: buildpacks in opscrew/plan.yaml).'
+            if [ -f .env.previous ]; then (echo '::error::The new version did not pass its health check (GET /api/health on port 3000) within 60 seconds, so OpsCrew removed it. The app is down until OpsCrew puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Check that the app listens on port 3000 (app.port in opscrew/plan.yaml, passed to the app as PORT) and answers /api/health. It was built with Buildpacks (app.build.builder: buildpacks in opscrew/plan.yaml).') || true; else (echo '::error::The new version did not pass its health check (GET /api/health on port 3000) within 60 seconds, so OpsCrew removed it. This is the first deploy, so there is no previous version to serve. Its last lines are kept on the server: \`opscrew logs --failed\`. Check that the app listens on port 3000 (app.port in opscrew/plan.yaml, passed to the app as PORT) and answers /api/health. It was built with Buildpacks (app.build.builder: buildpacks in opscrew/plan.yaml).') || true; fi
             docker rm -f "$new" > /dev/null
             exit 1
           fi
@@ -1512,7 +1512,7 @@ exports[`the deploy job per strategy > matches the snapshot for recreate 1`] = `
               new="$(docker compose ps -aq app)"
               name="$(docker inspect --format '{{.Name}}' "$new")"
               if ! docker compose exec -T app-proxy kamal-proxy deploy shop --target "\${name#/}:3000" --health-check-path '/api/health' --deploy-timeout 60s --drain-timeout 30s --target-timeout 300s < /dev/null; then
-                echo '::error::The previous version did not pass its health check either.'
+                (echo '::error::The previous version did not pass its health check either.') || true
                 docker rm -f "$new" > /dev/null
                 exit 1
               fi
@@ -1538,8 +1538,8 @@ exports[`the deploy job per strategy > matches the snapshot for recreate 1`] = `
             echo "$result"
             exit 0
           fi
-          if [ ! -f .start.switched ]; then restore_values; echo unchanged; exit 0; fi
-          if ! grep -qxF "APP_IMAGE=$1" .env 2> /dev/null; then restore_values; echo unchanged; exit 0; fi
+          if [ ! -f .start.switched ]; then restore_values; if [ ! -f .env.previous ] && ! grep -qs "^APP_IMAGE=" .env; then echo no-previous; else echo unchanged; fi; exit 0; fi
+          if ! grep -qxF "APP_IMAGE=$1" .env 2> /dev/null; then restore_values; if [ ! -f .env.previous ] && ! grep -qs "^APP_IMAGE=" .env; then echo no-previous; else echo unchanged; fi; exit 0; fi
           if [ ! -f .env.previous ]; then echo no-previous; exit 0; fi
           if cmp -s .env .env.previous && [ -z "$values" ]; then echo no-previous; exit 0; fi
           outcome="$(cat .start.outcome 2> /dev/null || true)"
@@ -1560,7 +1560,7 @@ exports[`the deploy job per strategy > matches the snapshot for recreate 1`] = `
             new="$(docker compose ps -aq app)"
             name="$(docker inspect --format '{{.Name}}' "$new")"
             if ! docker compose exec -T app-proxy kamal-proxy deploy shop --target "\${name#/}:3000" --health-check-path '/api/health' --deploy-timeout 60s --drain-timeout 30s --target-timeout 300s < /dev/null; then
-              echo '::error::The previous version did not pass its health check either.'
+              (echo '::error::The previous version did not pass its health check either.') || true
               docker rm -f "$new" > /dev/null
               exit 1
             fi
@@ -2869,7 +2869,7 @@ exports[`the deploy job per strategy > matches the snapshot for rolling 1`] = `
             name="$(docker inspect --format '{{.Name}}' "$new")"
             if ! docker compose exec -T app-proxy kamal-proxy deploy shop --target "\${name#/}:3000" --health-check-path '/api/health' --deploy-timeout 60s --drain-timeout 30s --target-timeout 300s < /dev/null; then
               keep_failed app "$new" health
-              echo '::error::The new version did not pass its health check (GET /api/health on port 3000) within 60 seconds, so OpsCrew removed it. It received no traffic: the previous version keeps serving. Its last lines are kept on the server: \`opscrew logs --failed\`. Check that the app listens on port 3000 (app.port in opscrew/plan.yaml, passed to the app as PORT) and answers /api/health. It was built with Buildpacks (app.build.builder: buildpacks in opscrew/plan.yaml).'
+              if [ -f .env.previous ]; then (echo '::error::The new version did not pass its health check (GET /api/health on port 3000) within 60 seconds, so OpsCrew removed it. It received no traffic: the previous version keeps serving. Its last lines are kept on the server: \`opscrew logs --failed\`. Check that the app listens on port 3000 (app.port in opscrew/plan.yaml, passed to the app as PORT) and answers /api/health. It was built with Buildpacks (app.build.builder: buildpacks in opscrew/plan.yaml).') || true; else (echo '::error::The new version did not pass its health check (GET /api/health on port 3000) within 60 seconds, so OpsCrew removed it. This is the first deploy, so there is no previous version to serve. Its last lines are kept on the server: \`opscrew logs --failed\`. Check that the app listens on port 3000 (app.port in opscrew/plan.yaml, passed to the app as PORT) and answers /api/health. It was built with Buildpacks (app.build.builder: buildpacks in opscrew/plan.yaml).') || true; fi
               docker rm -f "$new" > /dev/null
               exit 1
             fi
@@ -2898,7 +2898,7 @@ exports[`the deploy job per strategy > matches the snapshot for rolling 1`] = `
             name="$(docker inspect --format '{{.Name}}' "$new")"
             if ! docker compose exec -T app-proxy kamal-proxy deploy shop --target "\${name#/}:3000" --health-check-path '/api/health' --deploy-timeout 60s --drain-timeout 30s --target-timeout 300s < /dev/null; then
               keep_failed app "$new" health
-              echo '::error::The new version did not pass its health check (GET /api/health on port 3000) within 60 seconds, so OpsCrew removed it. Its last lines are kept on the server: \`opscrew logs --failed\`. Check that the app listens on port 3000 (app.port in opscrew/plan.yaml, passed to the app as PORT) and answers /api/health. It was built with Buildpacks (app.build.builder: buildpacks in opscrew/plan.yaml).'
+              if [ -f .env.previous ]; then (echo '::error::The new version did not pass its health check (GET /api/health on port 3000) within 60 seconds, so OpsCrew removed it. The app is down until OpsCrew puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Check that the app listens on port 3000 (app.port in opscrew/plan.yaml, passed to the app as PORT) and answers /api/health. It was built with Buildpacks (app.build.builder: buildpacks in opscrew/plan.yaml).') || true; else (echo '::error::The new version did not pass its health check (GET /api/health on port 3000) within 60 seconds, so OpsCrew removed it. This is the first deploy, so there is no previous version to serve. Its last lines are kept on the server: \`opscrew logs --failed\`. Check that the app listens on port 3000 (app.port in opscrew/plan.yaml, passed to the app as PORT) and answers /api/health. It was built with Buildpacks (app.build.builder: buildpacks in opscrew/plan.yaml).') || true; fi
               docker rm -f "$new" > /dev/null
               exit 1
             fi
@@ -3159,7 +3159,7 @@ exports[`the deploy job per strategy > matches the snapshot for rolling 1`] = `
               new="$(docker compose ps -aq app)"
               name="$(docker inspect --format '{{.Name}}' "$new")"
               if ! docker compose exec -T app-proxy kamal-proxy deploy shop --target "\${name#/}:3000" --health-check-path '/api/health' --deploy-timeout 60s --drain-timeout 30s --target-timeout 300s < /dev/null; then
-                echo '::error::The previous version did not pass its health check either.'
+                (echo '::error::The previous version did not pass its health check either.') || true
                 docker rm -f "$new" > /dev/null
                 exit 1
               fi
@@ -3185,8 +3185,8 @@ exports[`the deploy job per strategy > matches the snapshot for rolling 1`] = `
             echo "$result"
             exit 0
           fi
-          if [ ! -f .start.switched ]; then restore_values; echo unchanged; exit 0; fi
-          if ! grep -qxF "APP_IMAGE=$1" .env 2> /dev/null; then restore_values; echo unchanged; exit 0; fi
+          if [ ! -f .start.switched ]; then restore_values; if [ ! -f .env.previous ] && ! grep -qs "^APP_IMAGE=" .env; then echo no-previous; else echo unchanged; fi; exit 0; fi
+          if ! grep -qxF "APP_IMAGE=$1" .env 2> /dev/null; then restore_values; if [ ! -f .env.previous ] && ! grep -qs "^APP_IMAGE=" .env; then echo no-previous; else echo unchanged; fi; exit 0; fi
           if [ ! -f .env.previous ]; then echo no-previous; exit 0; fi
           if cmp -s .env .env.previous && [ -z "$values" ]; then echo no-previous; exit 0; fi
           outcome="$(cat .start.outcome 2> /dev/null || true)"
@@ -3208,7 +3208,7 @@ exports[`the deploy job per strategy > matches the snapshot for rolling 1`] = `
             done
             name="$(docker inspect --format '{{.Name}}' "$new")"
             if ! docker compose exec -T app-proxy kamal-proxy deploy shop --target "\${name#/}:3000" --health-check-path '/api/health' --deploy-timeout 60s --drain-timeout 30s --target-timeout 300s < /dev/null; then
-              echo '::error::The previous version did not pass its health check either.'
+              (echo '::error::The previous version did not pass its health check either.') || true
               docker rm -f "$new" > /dev/null
               exit 1
             fi
@@ -4583,7 +4583,7 @@ exports[`the deploy job per strategy > matches the snapshot with services, worke
             name="$(docker inspect --format '{{.Name}}' "$new")"
             if ! docker compose exec -T app-proxy kamal-proxy deploy shop --target "\${name#/}:3000" --health-check-path '/api/health' --deploy-timeout 60s --drain-timeout 30s --target-timeout 300s < /dev/null; then
               keep_failed app "$new" health
-              echo '::error::The new version did not pass its health check (GET /api/health on port 3000) within 60 seconds, so OpsCrew removed it. It received no traffic: the previous version keeps serving. Its last lines are kept on the server: \`opscrew logs --failed\`. Check that the app listens on port 3000 (app.port in opscrew/plan.yaml, passed to the app as PORT) and answers /api/health. It was built from Dockerfile; to let OpsCrew choose a builder, run opscrew design, opscrew adapt and opscrew provision.'
+              if [ -f .env.previous ]; then (echo '::error::The new version did not pass its health check (GET /api/health on port 3000) within 60 seconds, so OpsCrew removed it. It received no traffic: the previous version keeps serving. Its last lines are kept on the server: \`opscrew logs --failed\`. Check that the app listens on port 3000 (app.port in opscrew/plan.yaml, passed to the app as PORT) and answers /api/health. It was built from Dockerfile; to let OpsCrew choose a builder, run opscrew design, opscrew adapt and opscrew provision.') || true; else (echo '::error::The new version did not pass its health check (GET /api/health on port 3000) within 60 seconds, so OpsCrew removed it. This is the first deploy, so there is no previous version to serve. Its last lines are kept on the server: \`opscrew logs --failed\`. Check that the app listens on port 3000 (app.port in opscrew/plan.yaml, passed to the app as PORT) and answers /api/health. It was built from Dockerfile; to let OpsCrew choose a builder, run opscrew design, opscrew adapt and opscrew provision.') || true; fi
               docker rm -f "$new" > /dev/null
               exit 1
             fi
@@ -4612,7 +4612,7 @@ exports[`the deploy job per strategy > matches the snapshot with services, worke
             name="$(docker inspect --format '{{.Name}}' "$new")"
             if ! docker compose exec -T app-proxy kamal-proxy deploy shop --target "\${name#/}:3000" --health-check-path '/api/health' --deploy-timeout 60s --drain-timeout 30s --target-timeout 300s < /dev/null; then
               keep_failed app "$new" health
-              echo '::error::The new version did not pass its health check (GET /api/health on port 3000) within 60 seconds, so OpsCrew removed it. Its last lines are kept on the server: \`opscrew logs --failed\`. Check that the app listens on port 3000 (app.port in opscrew/plan.yaml, passed to the app as PORT) and answers /api/health. It was built from Dockerfile; to let OpsCrew choose a builder, run opscrew design, opscrew adapt and opscrew provision.'
+              if [ -f .env.previous ]; then (echo '::error::The new version did not pass its health check (GET /api/health on port 3000) within 60 seconds, so OpsCrew removed it. The app is down until OpsCrew puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Check that the app listens on port 3000 (app.port in opscrew/plan.yaml, passed to the app as PORT) and answers /api/health. It was built from Dockerfile; to let OpsCrew choose a builder, run opscrew design, opscrew adapt and opscrew provision.') || true; else (echo '::error::The new version did not pass its health check (GET /api/health on port 3000) within 60 seconds, so OpsCrew removed it. This is the first deploy, so there is no previous version to serve. Its last lines are kept on the server: \`opscrew logs --failed\`. Check that the app listens on port 3000 (app.port in opscrew/plan.yaml, passed to the app as PORT) and answers /api/health. It was built from Dockerfile; to let OpsCrew choose a builder, run opscrew design, opscrew adapt and opscrew provision.') || true; fi
               docker rm -f "$new" > /dev/null
               exit 1
             fi
@@ -4637,8 +4637,8 @@ exports[`the deploy job per strategy > matches the snapshot with services, worke
               for id in $(docker compose ps -aq "$service"); do
                 now="$id=$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}' "$id")"
                 case " $started " in *" $now "*) continue ;; esac
-                printf '::error::The %s container did not keep running for 30 seconds after it started with the new version, so the deploy failed and OpsCrew puts the web and the workers back on the previous version, if there is one. Read its last lines, from before OpsCrew put the previous version back, with \`opscrew logs --failed --service %s\`, then fix its command (processes in opscrew/plan.yaml) or the app, and push again.\\n' "$service" "$service"
                 keep_failed "$service" "$id" "process $service"
+                if [ -f .env.previous ]; then (printf '::error::The %s container did not keep running for 30 seconds after it started with the new version, so the deploy failed and OpsCrew puts the web and the workers back on the previous version, if there is one. Read its last lines, from before OpsCrew put the previous version back, with \`opscrew logs --failed --service %s\`, then fix its command (processes in opscrew/plan.yaml) or the app, and push again.\\n' "$service" "$service") || true; else (printf '::error::The %s container did not keep running for 30 seconds after it started with the new version, so the deploy failed, and there is no previous version to restore (first deploy). Read its last lines with \`opscrew logs --failed --service %s\`, then fix its command (processes in opscrew/plan.yaml) or the app, and push again.\\n' "$service" "$service") || true; fi
                 exit 1
               done
             done
@@ -4894,7 +4894,7 @@ exports[`the deploy job per strategy > matches the snapshot with services, worke
               new="$(docker compose ps -aq app)"
               name="$(docker inspect --format '{{.Name}}' "$new")"
               if ! docker compose exec -T app-proxy kamal-proxy deploy shop --target "\${name#/}:3000" --health-check-path '/api/health' --deploy-timeout 60s --drain-timeout 30s --target-timeout 300s < /dev/null; then
-                echo '::error::The previous version did not pass its health check either.'
+                (echo '::error::The previous version did not pass its health check either.') || true
                 docker rm -f "$new" > /dev/null
                 exit 1
               fi
@@ -4931,8 +4931,8 @@ exports[`the deploy job per strategy > matches the snapshot with services, worke
             echo "$result"
             exit 0
           fi
-          if [ ! -f .start.switched ]; then restore_values; echo unchanged; exit 0; fi
-          if ! grep -qxF "APP_IMAGE=$1" .env 2> /dev/null; then restore_values; echo unchanged; exit 0; fi
+          if [ ! -f .start.switched ]; then restore_values; if [ ! -f .env.previous ] && ! grep -qs "^APP_IMAGE=" .env; then echo no-previous; else echo unchanged; fi; exit 0; fi
+          if ! grep -qxF "APP_IMAGE=$1" .env 2> /dev/null; then restore_values; if [ ! -f .env.previous ] && ! grep -qs "^APP_IMAGE=" .env; then echo no-previous; else echo unchanged; fi; exit 0; fi
           if [ ! -f .env.previous ]; then echo no-previous; exit 0; fi
           if cmp -s .env .env.previous && [ -z "$values" ]; then echo no-previous; exit 0; fi
           outcome="$(cat .start.outcome 2> /dev/null || true)"
@@ -4954,7 +4954,7 @@ exports[`the deploy job per strategy > matches the snapshot with services, worke
             done
             name="$(docker inspect --format '{{.Name}}' "$new")"
             if ! docker compose exec -T app-proxy kamal-proxy deploy shop --target "\${name#/}:3000" --health-check-path '/api/health' --deploy-timeout 60s --drain-timeout 30s --target-timeout 300s < /dev/null; then
-              echo '::error::The previous version did not pass its health check either.'
+              (echo '::error::The previous version did not pass its health check either.') || true
               docker rm -f "$new" > /dev/null
               exit 1
             fi

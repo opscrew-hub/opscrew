@@ -127,11 +127,11 @@ describe("a Portainer stack", () => {
     expect(app.stop_grace_period).toBe("40s");
   });
 
-  it("leaves an app without a Python runtime as it was", () => {
+  it("gives an app without a Python runtime only the plan's own stop grace", () => {
     const plan = onRuntime(portainerTestPlan(), undefined);
     const app = parse(renderPortainerStack(plan, CTX).content).services.app;
     expect(app).not.toHaveProperty("tmpfs");
-    expect(app).not.toHaveProperty("stop_grace_period");
+    expect(app.stop_grace_period).toBe("35s");
   });
 });
 
@@ -155,9 +155,9 @@ describe("a Swarm stack", () => {
     expect(app).not.toHaveProperty("tmpfs");
   });
 
-  it("leaves an app without a Python runtime as it was", () => {
+  it("gives an app without a Python runtime only the plan's own stop grace", () => {
     const app = swarm(onRuntime(portainerTestPlan(), undefined));
-    expect(app).not.toHaveProperty("stop_grace_period");
+    expect(app.stop_grace_period).toBe("35s");
     expect(JSON.stringify(app)).not.toContain("OPSCREW_PYTHON");
   });
 });

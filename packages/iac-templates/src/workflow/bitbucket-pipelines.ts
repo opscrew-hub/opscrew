@@ -10,10 +10,13 @@ import type { RenderedFile } from "../types";
 import { REGISTRY_USER_SECRET } from "./azure-pipelines";
 import { FORGE_REGISTRY_TOKEN_SECRET } from "./forgejo-gitea";
 import { gitlabEnvironmentName } from "./gitlab";
+import { imageScanLines, scanFromArchive } from "./image-scan";
+import { DEPLOY_JOB_MINUTES, deployJobMinutes } from "./job-limit";
 import {
   dockerBuildLines,
   GUARD_FUNCTIONS,
   labelLines,
+  ROLLBACK_TARGET_FILE,
   reachCheck,
   serverSteps,
   sshPreamble,
@@ -31,6 +34,13 @@ import { templateOf } from "./template";
 
 /** Bitbucket Packages native container registry hostname (Standard/Premium monthly plans). */
 const BITBUCKET_PACKAGES_HOST = "crg.apkg.io";
+
+/**
+ * The most memory the image scan takes. Bitbucket's Docker service has 1024 MB for its daemon and
+ * every container together, and a step whose service goes over it fails. It mounts nothing outside
+ * the build's folder either, Docker's socket included, so the scan reads a saved image.
+ */
+const SCAN_MEMORY_MB = 768;
 
 /**
  * Stops a step on the user's own runner once the repository isn't private: anyone could then
@@ -265,14 +275,39 @@ export function renderBitbucketPipeline(plan: DeployPlan, ctx: RuntimeContext): 
       'image_digest APP_IMAGE "$APP_IMAGE" "$APP_IMAGE_BASE"',
       "printf 'APP_IMAGE=%s\\n' \"$APP_IMAGE\" > .opscrew-image.env",
       'echo "OpsCrew image: $APP_IMAGE"',
+      ...(plan.security.imageScan
+        ? [
+            "agent_logout",
+            'SCAN_DIR="$BITBUCKET_CLONE_DIR/.opscrew-scan"',
+            ...imageScanLines(`"${commitTag}"`, scanFromArchive(SCAN_MEMORY_MB)),
+            'rm -rf "$SCAN_DIR" || true',
+          ]
+        : []),
     ],
     artifacts: [".opscrew-image.env"],
   };
 
   const sshGuards = [...registrySetup, ...guards('safe_word DEPLOY_HOST "$DEPLOY_HOST"')];
+  const rollbackGuards = [
+    ...registrySetup,
+    GUARD_FUNCTIONS,
+    'safe_word OPSCREW_IMAGE_BASE "$APP_IMAGE_BASE"',
+    'safe_word DEPLOY_HOST "$DEPLOY_HOST"',
+  ];
+  const rollbackAfterScript = server.rollback({
+    before: sshDirLines,
+    guards: rollbackGuards,
+    when: [
+      ...privateOnly,
+      `if [ "\${BITBUCKET_EXIT_CODE:-1}" -eq 0 ]; then rm -f ${ROLLBACK_TARGET_FILE}; exit 0; fi`,
+    ],
+  });
 
+  const jobMinutes = deployJobMinutes(plan) ?? DEPLOY_JOB_MINUTES;
   const deployStep: Record<string, unknown> = {
     name: `Deploy (${envName})`,
+    // Bitbucket ends a step after 120 minutes unless it says otherwise.
+    ...(jobMinutes > DEPLOY_JOB_MINUTES ? { "max-time": jobMinutes } : {}),
     ...onOwnRunner(),
     services: ["docker"],
     script: [
@@ -288,13 +323,15 @@ export function renderBitbucketPipeline(plan: DeployPlan, ctx: RuntimeContext): 
       "SWITCHED=\"$(sed -n 's/^SWITCHED=//p' deploy.env)\"",
       "PREVIOUS_IMAGE=\"$(sed -n 's/^PREVIOUS_IMAGE=//p' deploy.env)\"",
       labels.switched,
+      ...healthCheckLines,
+      `rm -f ${ROLLBACK_TARGET_FILE}`,
       labels.image,
       dockerConfig,
       ...agentLogin(keyGone),
       ...labels.tags,
-      ...healthCheckLines,
       server.deployed('"$APP_IMAGE"'),
     ],
+    "after-script": [...rollbackAfterScript],
   };
 
   const rollbackStep: Record<string, unknown> = {
@@ -312,6 +349,7 @@ export function renderBitbucketPipeline(plan: DeployPlan, ctx: RuntimeContext): 
         args: '"$TARGET_IMAGE" rollback',
         report: "rollback.env",
       }),
+      `rm -f ${ROLLBACK_TARGET_FILE}`,
       "SWITCHED=\"$(sed -n 's/^SWITCHED=//p' rollback.env)\"",
       "PREVIOUS_IMAGE=\"$(sed -n 's/^PREVIOUS_IMAGE=//p' rollback.env)\"",
       "APP_IMAGE=\"$(sed -n 's/^APP_IMAGE=//p' rollback.env)\"",
@@ -322,6 +360,7 @@ export function renderBitbucketPipeline(plan: DeployPlan, ctx: RuntimeContext): 
       ...labels.tags,
       server.deployed('"$TARGET_IMAGE"'),
     ],
+    "after-script": [...rollbackAfterScript],
   };
 
   const nativePipeline = () => ({
@@ -381,7 +420,7 @@ export function renderBitbucketPipeline(plan: DeployPlan, ctx: RuntimeContext): 
   return {
     path: plan.cicd.workflowPath,
     kind: "workflow",
-    content: `${header}${stringify(doc, { lineWidth: 0 })}`,
+    content: `${header}${stringify(doc, { lineWidth: 0, aliasDuplicateObjects: false })}`,
     template: templateOf("bitbucket-deploy"),
   };
 }

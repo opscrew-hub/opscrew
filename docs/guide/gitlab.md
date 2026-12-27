@@ -159,8 +159,42 @@ since GitLab 17.7.
 | `rollback_to` | empty | In a rollback, the digest (`sha256:…`) of the app's image to deploy again |
 | `cloud_job` | empty | Set by OpsCrew's dashboard for its own jobs |
 | `cloud_args` | empty | Set by OpsCrew's dashboard beside `cloud_job`: that job's parameters |
+| `cloud_runner` | empty | Set by OpsCrew's dashboard beside `cloud_job`: the tag of your own runner for that job |
 
 ## Roll back
+
+### Automatic rollback on a failed or cancelled deploy
+
+The `deploy` (and `rollback`) job's `after_script` runs OpsCrew's rollback script whenever the job
+fails, is cancelled (GitLab 17.0+, `$CI_JOB_STATUS != success`), or loses its SSH connection and
+reconnects. OpsCrew sets `RUNNER_SCRIPT_TIMEOUT` and `RUNNER_AFTER_SCRIPT_TIMEOUT` on both jobs from
+the plan's waits so `after_script` still runs if the deploy script times out and has time to wait
+for the start lock and health check. If GitLab still cuts `after_script` off before it prints its
+result, the rollback script already running on the server keeps going to its end; connect with
+`opscrew/RUNBOOK.md` and run `docker compose ps` in `/srv/apps/<app>` (or run `npx opscrew status`)
+to see what is running. After a failed switch, a failing worker, or a cancellation after the switch,
+it puts the previous version back — web process, workers, and scheduled jobs — and restores
+`app.env` if values changed. On a first deploy there is no previous version to restore, and the log
+says so.
+
+If GitLab ends the job before `after_script` can run (for example, a **Force Cancel**, a job timeout
+shorter than the job's own limit, or a lost runner), the next deploy puts the app right. To restore
+the previous version by hand right away:
+
+- **With the rollback pipeline (below):** run it with the digest of the image tagged `opscrew-<env>`
+  (the last version that deployed cleanly; `label` does not update that tag on a failed deploy).
+- **Directly on the server:** connect with the SSH command in `opscrew/RUNBOOK.md` and run:
+
+```bash
+cd /srv/apps/<app>
+cp .env.previous .env
+if [ -f app.env.previous ]; then cp -p app.env.previous app.env; fi
+docker compose up -d --no-deps --remove-orphans app
+# If the app has workers or scheduled jobs, start them too:
+docker compose up -d --no-deps <worker-or-cron-services>
+```
+
+### Rolling back by hand
 
 Start a pipeline on the environment's branch with `mode: rollback`, `target` set to its GitLab
 environment and `rollback_to` set to the digest of the version to go back to (the registry's

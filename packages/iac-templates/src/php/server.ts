@@ -149,3 +149,24 @@ export function phpTmpfs(plan: DeployPlan): { tmpfs?: string[] } {
 export function phpKamalProxyFlags(plan: DeployPlan): string {
   return phpRuntimeOf(plan) === undefined ? "" : " --forward-headers";
 }
+
+/**
+ * The variables of OpsCrew's own that an image of a {@link SizedPhpRuntime} works with: what the
+ * worker sizer reads, and what it exports to the server. Empty for any other app.
+ */
+export function phpImageVariables(plan: DeployPlan): readonly string[] {
+  return phpRuntimeOf(plan) === undefined ? [] : PHP_IMAGE_VARIABLES;
+}
+
+const PHP_IMAGE_VARIABLES = [
+  "OPSCREW_FPM_MAX_CHILDREN",
+  "OPSCREW_PHP_CPU_MULTIPLIER",
+  "OPSCREW_PHP_FALLBACK_CPUS",
+  "OPSCREW_PHP_FALLBACK_MEMORY_MB",
+  "OPSCREW_PHP_FIXED_WORKERS",
+  "OPSCREW_PHP_MEMORY_LIMIT",
+  "OPSCREW_PHP_PER_WORKER_MB",
+  "OPSCREW_PHP_RESERVE_MB",
+  "OPSCREW_PHP_TASK_WORKERS",
+  "OPSCREW_PHP_WORKERS",
+];

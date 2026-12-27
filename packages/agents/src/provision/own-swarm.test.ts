@@ -274,6 +274,8 @@ async function makeOwnSwarmPlan() {
   return DeployPlanSchema.parse({
     ...base,
     app: { ...base.app, env: [] },
+    // The fixture limits SSH, which a Swarm refuses (#670).
+    security: { ...base.security, sshAllowedCidrs: ["0.0.0.0/0", "::/0"] },
     dns: { ...base.dns, proxied: false },
     target: {
       provider: "own",
@@ -537,6 +539,44 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
     expect((await deployed(deps, plan, running)).SESSION_SECRET).toBe("the-running-one");
     await rm(join(deps.paths.projectHomeDir, "generated_values.json"));
     expect((await deployed(deps, plan, false)).SESSION_SECRET).toBe("from-the-record");
+  });
+
+  it("keeps an app variable named OPSCREW_… apart in the stack, and takes it over from there (#670)", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "opscrew-own-swarm-named-"));
+    dirs.push(dir);
+    const deps = await makeDeps(dir);
+    const name = "OPSCREW_SESSION_SECRET";
+    const plan = await swarmPlanWith([], [{ name, secret: true, source: "generated" as const }]);
+    const first = await deployed(deps, plan, false);
+    const made = first[`OPSCREW_APPENV_${name}`] ?? "";
+    expect(made).toMatch(/.{20}/);
+    expect(first).not.toHaveProperty(name);
+    // The app's container has it under its own name, and that value stays.
+    await rm(join(deps.paths.projectHomeDir, "generated_values.json"));
+    const again = await deployed(deps, plan, { app: { [name]: "the-running-one" } });
+    expect(again[`OPSCREW_APPENV_${name}`]).toBe("the-running-one");
+  });
+
+  it("refuses public ports before it reaches the server (#670)", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "opscrew-own-swarm-ports-"));
+    dirs.push(dir);
+    const deps = await makeDeps(dir);
+    const base = await makeOwnSwarmPlan();
+    const publicPorts = [{ port: 25565, protocol: "udp" as const, purpose: "Game" }];
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      app: { ...base.app, publicPorts },
+      deploy: { ...base.deploy, strategy: "recreate" },
+    });
+    const { remote, calls } = makeFakeRemote(swarmInspectStdout({}));
+    await expect(
+      provisionOwnSwarm(deps, plan, { services: { own: { remote: () => remote } } }),
+    ).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("25565/udp (app.publicPorts)"),
+      hint: expect.stringContaining("remove app.publicPorts"),
+    });
+    expect(calls).toEqual([]);
   });
 
   it("reads the values file from the project's folder, as its guard does (#580)", async () => {
@@ -957,6 +997,7 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
     const base = parseArtifact("plan", await readFile(PLAN_FIXTURE, "utf8"), "plan.yaml");
     const tunnelPlan = DeployPlanSchema.parse({
       ...base,
+      security: { ...base.security, sshAllowedCidrs: ["0.0.0.0/0", "::/0"] },
       dns: { ...base.dns, proxied: true },
       target: {
         provider: "own",

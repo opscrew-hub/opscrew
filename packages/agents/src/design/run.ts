@@ -435,7 +435,13 @@ import {
 import { noProviderBackupsText, snapshotDesignLines, withDesignedSnapshots } from "./snapshots";
 import { checkKeptFolder, checkSqliteFolder, volumeOwnerWarning } from "./storage";
 import { s3StorageServer, withStoragePlacement } from "./storage-server";
-import { keptDeploy, keptHealthTimeout, snapshotSettings } from "./strategy";
+import {
+  keptDeploy,
+  keptHealthTimeout,
+  keptReleaseTimeout,
+  releaseTimeoutNote,
+  snapshotSettings,
+} from "./strategy";
 import { designWording } from "./wording";
 
 /**
@@ -5006,7 +5012,10 @@ function keepPlanSettings(
         : keptDeploy(fresh, previous)),
       ...(gameServer?.runtime === "linuxgsm"
         ? { strategy: "recreate" as const }
-        : keptHealthTimeout(fresh.target, previous.deploy)),
+        : {
+            ...keptHealthTimeout(fresh.target, previous.deploy),
+            ...keptReleaseTimeout({ target: fresh.target, cicd: previous.cicd }, previous.deploy),
+          }),
     },
     cicd: {
       ...freshCicd,
@@ -5035,7 +5044,16 @@ function keepPlanSettings(
           ]
         : [];
     notes.push(...droppedRconCommands(previous, gameServer, declaredFile(previous.app.key)));
-    return { plan: kept.data, added: names, notes };
+    // `declared.yaml`'s own time is taken after this, whatever the plan had.
+    const release =
+      declared?.app?.releaseTimeoutMinutes === undefined
+        ? releaseTimeoutNote(previous.deploy, kept.data)
+        : undefined;
+    return {
+      plan: kept.data,
+      added: names,
+      notes: [...notes, ...(release === undefined ? [] : [release])],
+    };
   }
   const portainer = previous.portainer;
   const issue = kept.error.issues[0];

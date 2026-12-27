@@ -13,6 +13,9 @@ import { targetName } from "./placement";
 /** Maximum allowed Docker `start_period` in seconds for a command health check (#300). */
 const COMMAND_HEALTHCHECK_START_PERIOD_MAX = 900;
 
+/** The most `app.healthCheck.installSeconds` takes: what a game without Docker gets too. */
+const LINUXGSM_INSTALL_SECONDS_MAX = 7200;
+
 /** `app.healthCheck.installSeconds` when the plan has none (#650). */
 export const LINUXGSM_INSTALL_SECONDS_DEFAULT = 1800;
 
@@ -54,10 +57,10 @@ export const HealthCheckSchema = z
       installSeconds: z
         .int()
         .min(300)
-        .max(5400)
+        .max(LINUXGSM_INSTALL_SECONDS_MAX)
         .optional()
         .describe(
-          `The longest a deploy waits while LinuxGSM installs, updates or validates the game, in seconds (300–5400; default ${LINUXGSM_INSTALL_SECONDS_DEFAULT} when omitted).`,
+          `The longest a deploy waits while LinuxGSM installs, updates or validates the game, in seconds (300–${LINUXGSM_INSTALL_SECONDS_MAX}; default ${LINUXGSM_INSTALL_SECONDS_DEFAULT} when omitted).`,
         ),
     }),
   ])

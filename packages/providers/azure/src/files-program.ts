@@ -1,3 +1,8 @@
+import type { MIN_FILE_VERSION_DAYS } from "@opscrew/contracts";
+
+/** The days this package keeps a file's old version at the least: the contract's. */
+export const LEAST_FILE_VERSION_DAYS: typeof MIN_FILE_VERSION_DAYS = 7;
+
 /** What each line that OpsCrew reads of the files task starts with. */
 export const FILES_MARK = "opscrew-files";
 
@@ -31,7 +36,7 @@ const env = process.env;
 const base = env.FILES_URL.replace(/\/+$/, "");
 const moment = Date.parse(env.FILES_MOMENT);
 const RUN_MS = 2 * 60 * 60 * 1000;
-const KEPT_MS = 7 * 24 * 60 * 60 * 1000;
+const KEPT_MS = ${LEAST_FILE_VERSION_DAYS} * 24 * 60 * 60 * 1000;
 const undone = Date.parse(env.FILES_UNDOES || "");
 const started = Date.now();
 const complete = () =>
