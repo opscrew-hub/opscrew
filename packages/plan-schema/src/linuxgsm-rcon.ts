@@ -49,6 +49,29 @@ export const LINUXGSM_RCON_PROTOCOLS = [
   "satisfactory",
 ] as const;
 
+/**
+ * Those of them that the agent also speaks in Docker (#666): with `console: linuxgsm` and
+ * `rcon.commands: true`, for a LinuxGSM image of Rust or of 7 Days to Die.
+ */
+export const DOCKER_COMMAND_RCON_PROTOCOLS = [
+  "webrcon",
+  "telnet",
+] as const satisfies readonly (typeof LINUXGSM_RCON_PROTOCOLS)[number][];
+
+export type DockerCommandRconProtocol = (typeof DOCKER_COMMAND_RCON_PROTOCOLS)[number];
+
+/**
+ * The protocol with which `rcon` sends console commands in Docker through the client of the
+ * bare-metal agent, or `undefined` for any other `rcon`.
+ */
+export function dockerCommandRconProtocol(
+  rcon: { readonly protocol?: unknown; readonly commands?: unknown } | undefined,
+): DockerCommandRconProtocol | undefined {
+  return rcon?.commands === true
+    ? DOCKER_COMMAND_RCON_PROTOCOLS.find((protocol) => protocol === rcon.protocol)
+    : undefined;
+}
+
 export type LinuxGsmRconProtocol = "source" | "bercon" | (typeof LINUXGSM_RCON_PROTOCOLS)[number];
 
 /** One file with RCON's settings. Every name is a JSON Pointer in the file's format. */

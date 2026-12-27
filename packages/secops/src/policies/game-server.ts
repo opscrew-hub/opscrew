@@ -5,6 +5,7 @@ import {
   checkLinuxGsmPortGrants,
   comparedGameConfigTokens,
   type DeployPlan,
+  DOCKER_COMMAND_RCON_PROTOCOLS,
   GAME_CONFIG_BOOLEAN_TEXT_ISSUE,
   GAME_CONFIG_FORMATS,
   GAME_CONFIG_LIMITS,
@@ -173,11 +174,15 @@ function rconCombinationPolicy(
     typeof dialectId === "string" && Object.hasOwn(dialects, dialectId)
       ? dialects[dialectId]
       : undefined;
-  // Some protocols only games on bare metal speak (#601, #634).
+  const commandsFit = rcon.commands === true && !native && agent.console === "linuxgsm";
+  // Some protocols only games on bare metal speak (#601, #634), and in Docker console commands
+  // take two of them (#666).
   const protocols: readonly unknown[] =
     native && (nativeConsole || dialect !== undefined)
       ? [...GAME_RCON_PROTOCOLS, ...LINUXGSM_RCON_PROTOCOLS]
-      : GAME_RCON_PROTOCOLS;
+      : commandsFit && dialectId === undefined
+        ? [...GAME_RCON_PROTOCOLS, ...DOCKER_COMMAND_RCON_PROTOCOLS]
+        : GAME_RCON_PROTOCOLS;
   const dialectList = GAME_RCON_DIALECT_IDS.join(", ");
   const protocol = rcon.protocol ?? "source";
   if (!protocols.includes(protocol)) {
@@ -195,7 +200,6 @@ function rconCombinationPolicy(
       `gameServer.agent.rcon.protocol is ${rcon.protocol === undefined ? "left out, which means source" : String(protocol)}, but dialect ${dialectId} speaks ${dialect.protocol}; set protocol: ${dialect.protocol}`,
     );
   }
-  const commandsFit = rcon.commands === true && !native && agent.console === "linuxgsm";
   if (rcon.commands !== undefined && !commandsFit) {
     issues.push(
       'gameServer.agent.rcon.commands takes only true, and only with console: linuxgsm and runtime: "docker"; remove it',

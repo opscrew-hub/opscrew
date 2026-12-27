@@ -741,6 +741,24 @@ describe("evaluateGameServerPolicies with RCON protocols, dialects and controls 
     expect(
       rule(dockerPlan({ env: [] }, agent), "game-server-rcon-password-generated")?.passed,
     ).toBe(false);
+    // Rust's and 7 Days to Die's protocols, for console commands alone, and private as well.
+    for (const protocol of ["webrcon", "telnet"]) {
+      const own = { ...agent, rcon: { ...rcon, protocol } };
+      expect(blockingPolicyFailures(evaluateGameServerPolicies(dockerPlan({}, own)))).toEqual([]);
+      expect(rule(dockerPlan({ publicPorts }, own), "game-server-rcon-port-private")?.passed).toBe(
+        false,
+      );
+      const { commands: _commands, ...without } = own.rcon;
+      expect(
+        rule(dockerPlan({}, { ...own, rcon: without }), "game-server-rcon-combination")?.passed,
+      ).toBe(false);
+    }
+    expect(
+      rule(
+        dockerPlan({}, { ...agent, rcon: { ...rcon, protocol: "quake" } }),
+        "game-server-rcon-combination",
+      )?.message,
+    ).toContain("source, bercon, webrcon, telnet");
     const dialect = { ...BERCON, commands: true };
     expect(
       rule(dockerPlan({}, { rcon: dialect, console: "linuxgsm" }), "game-server-rcon-combination")

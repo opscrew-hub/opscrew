@@ -1992,9 +1992,21 @@ gameServer:
     allowedActions: [start, stop, restart, status, console-stream, console-command]
 ```
 
-- **Which images it helps:** LinuxGSM images in Docker whose game speaks Source RCON over TCP (the
-  protocol when `protocol` is left out) or BattlEye's RCON over UDP (`protocol: bercon`). For any other
-  protocol, leave `commands` out. OpsCrew hasn't tried it on a live server yet.
+- **Which images it helps:** LinuxGSM images in Docker whose game speaks one of these protocols. For any
+  other one, leave `commands` out. OpsCrew hasn't tried it on a live server yet.
+
+  | `protocol` | Games |
+  |---|---|
+  | `source`, or left out | Source RCON over TCP: Source engine games, Minecraft, ARK, Palworld and others |
+  | `bercon` | BattlEye's RCON over UDP: Arma 3, DayZ |
+  | `webrcon` | Rust, a WebSocket over TCP |
+  | `telnet` | 7 Days to Die, its Telnet console over TCP |
+
+- **Rust and 7 Days to Die** take the password readable, so it stays on the private network. 7 Days to
+  Die's Telnet listens beyond `127.0.0.1` only when it has a password: write the variable's value into
+  `TelnetPassword`. For Rust, keep `rcon.web 1`. Rust says nothing about a wrong password and closes the
+  connection. If it does so after the command was sent, the receipt is `unknown` and the agent sends
+  nothing more until the game has started again.
 - **The game must already use the password.** OpsCrew generates it and puts it in the variable
   `passwordVar` names, but a LinuxGSM image doesn't read that variable, and OpsCrew doesn't write the
   game's RCON settings in Docker. Have your app's own start script write the variable's value into the
@@ -2281,8 +2293,9 @@ RCON, and for those the agent must know the game's RCON **protocol** (how messag
 | **`bercon`**: BERCon over UDP | Built from documentation, not yet checked against a live server: `console-command` with `console: rcon` or `rcon.commands`, and controls with the `arma-reforger` dialect | Built from documentation, not yet checked against a live server: Arma Reforger (`serverScript: armarserver`) for controls, while `console-command` keeps using its tmux session; Arma 3 and DayZ for `console-command` with `console: rcon` |
 | **`quake`**: Quake RCON over UDP | Unsupported | `console-command` with `console: rcon` for the games in [RCON on bare metal](#rcon-on-bare-metal), and controls with `quake3` (`q3server`), `rtcw` (`rtcwserver`), `enemy-territory` (`etlserver`, `wetserver`), or `quake2` (`q2server`) |
 | **`quakeworld`**: QuakeWorld RCON over UDP | Unsupported | `console-command` with `console: rcon`, and controls with `quakeworld` (`qwserver`) |
-| **`webrcon`**: Rust WebSocket RCON over TCP | Unsupported | `console-command` with `console: rcon`, and `players.list` alone with `rust` (`rustserver`) |
-| **`goldsrc`**, **`fivem`**, **`darkplaces`**, **`telnet`** (7 Days to Die), **`satisfactory`** | Unsupported | `console-command` with `console: rcon`, for the games in [RCON on bare metal](#rcon-on-bare-metal), not yet checked against a live server |
+| **`webrcon`**: Rust WebSocket RCON over TCP | `console-command` with `console: linuxgsm` and `rcon.commands`, not yet checked against a live server | `console-command` with `console: rcon`, and `players.list` alone with `rust` (`rustserver`) |
+| **`telnet`**: 7 Days to Die's console over TCP | As `webrcon` | `console-command` with `console: rcon`, not yet checked against a live server |
+| **`goldsrc`**, **`fivem`**, **`darkplaces`**, **`satisfactory`** | Unsupported | `console-command` with `console: rcon`, for the games in [RCON on bare metal](#rcon-on-bare-metal), not yet checked against a live server |
 | **econ** (Teeworlds) and others | Unsupported: OpsCrew has no adapter for them | Unsupported, for the same reason |
 
 OpsCrew never guesses a protocol from the game, and never turns RCON on by itself: the plan or your

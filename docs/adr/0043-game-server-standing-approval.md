@@ -1064,6 +1064,9 @@ the reply carries the answer.
   answer's length and never its text.
 - **No fallback.** When RCON fails, the command fails. It is never typed into tmux afterwards, and a
   connection that breaks after sending answers that the command may have run.
+- **Rust and 7 Days to Die (added 2026-12-27):** with `commands`, `protocol` may also be `webrcon` or
+  `telnet`. The Docker agent then carries the bare-metal agent's client and speaks that protocol alone. The
+  password goes readable, on the private network only.
 - **RCON's rules are the 2026-12-11 amendment's:** the private network, the generated password, and SecOps's
   refusal of a public RCON port. The schema and SecOps refuse the field with any other console and on bare
   metal, and a move there leaves it out.

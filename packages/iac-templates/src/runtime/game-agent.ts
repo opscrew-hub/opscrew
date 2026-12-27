@@ -2,6 +2,7 @@
 import { OpsCrewError, sha256Hex } from "@opscrew/core";
 import {
   type DeployPlan,
+  dockerCommandRconProtocol,
   GAME_APP_TMUX_ROOT,
   GAME_CONTROL_HANDLERS,
   GAME_RCON_DIALECTS,
@@ -756,12 +757,7 @@ export function gameAgentControlsLine(
   const rcon = agent.rcon;
   if (rcon !== undefined) {
     const protocol = rcon.protocol ?? "source";
-    const transport =
-      rcon.dialect !== undefined
-        ? GAME_RCON_DIALECTS[rcon.dialect].transport.toUpperCase()
-        : protocol === "bercon"
-          ? "UDP"
-          : "TCP";
+    const transport = linuxGsmRconTransport({ protocol }).toUpperCase();
     const permission = gameRconPermission(agent);
     const where = native
       ? "only on the server's loopback address; the firewall never opens its port"
@@ -784,6 +780,11 @@ export function gameAgentControlsLine(
     lines.push(
       "Console commands go over this RCON instead of the game's tmux session (#666), under the same limits, and the reply carries the game's answer. When RCON fails, the command fails too: it is never sent again through the game's console. In some games, ARK and Palworld among them, RCON's password is also the one players become admins with: whoever knows it is an admin in the game.",
     );
+    if (dockerCommandRconProtocol(agent.rcon) !== undefined) {
+      lines.push(
+        "This protocol sends the password and the answers readable, so they stay on that private network inside the server.",
+      );
+    }
   }
   const handlers = [...new Set(rconControls(agent).map((control) => control.handler))];
   const reads = handlers.includes("players.list") || handlers.includes("bans.list");
@@ -1140,6 +1141,7 @@ export function renderGameAgentFiles(plan: DeployPlan): RenderedFile[] {
     }),
     kind: "runtime",
   };
+  const rconClient = dockerCommandRconProtocol(agent.rcon);
   const scriptFile: RenderedFile = {
     path: `${runtimeDir(plan)}/game-agent/game-agent.mjs`,
     content: renderGameAgentScript({
@@ -1147,6 +1149,7 @@ export function renderGameAgentFiles(plan: DeployPlan): RenderedFile[] {
       query: agent.query !== undefined,
       controls: usesControls(agent),
       rconCommands: agent.rcon?.commands === true,
+      ...(rconClient === undefined ? {} : { rconClient }),
     }),
     kind: "runtime",
   };

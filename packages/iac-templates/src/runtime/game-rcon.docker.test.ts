@@ -13,6 +13,9 @@
  *   would; one that another user runs on the port gets no login. The controls then
  *   run over loopback.
  *
+ * - **A LinuxGSM image (#666):** the same agent sends a console command over Rust's and 7 Days to
+ *   Die's protocols, with the right password and with a wrong one.
+ *
  * `__fixtures__/game-rcon-server.mjs` prints every packet it gets, which shows that each request
  * sent its command once. `__fixtures__/game-rcon-runner.mjs` calls the agents' handlers.
  *
@@ -32,7 +35,11 @@ import {
   nativeAgentFiles,
 } from "@opscrew/connector-ssh-host";
 import { expandFakeSecrets, fakeSecret } from "@opscrew/core/testing";
-import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  DeployPlanSchema,
+  DOCKER_COMMAND_RCON_PROTOCOLS,
+} from "@opscrew/plan-schema";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { docker, hasImage } from "../__fixtures__/docker";
 import { noWebProcessPlan, testPlan } from "../__fixtures__/plans";
@@ -70,6 +77,7 @@ const WRONG = password("docker-rcon-wrong");
 const OTHER = password("docker-rcon-other");
 const RCON_PORT = 19999;
 const SOURCE_PORT = 25575;
+const COMMAND_PORT = 28016;
 
 const CONTROLS = [
   { id: "players.list", version: 1, handler: "players.list" },
@@ -571,6 +579,47 @@ describe.skipIf(reason !== undefined)("controls and RCON in Docker (091, T9116)"
     expect(entry).toMatchObject({ outcome: "ok", replyLength: "hostname: fixture".length });
     expect(entry).not.toHaveProperty("receipt");
   }, 120_000);
+
+  it.each(DOCKER_COMMAND_RCON_PROTOCOLS)(
+    "answers a LinuxGSM image's console-command over %s, and refuses a wrong password (#666)",
+    async (protocol) => {
+      const network = internalNetwork(protocol);
+      const game = await rconServer(
+        protocol,
+        { protocol, address: "0.0.0.0", port: COMMAND_PORT, password: RCON },
+        ["--network", network, "--network-alias", "app"],
+      );
+      const plan = dockerPlan({
+        console: "linuxgsm",
+        rcon: { port: COMMAND_PORT, passwordVar: "RCON_PASSWORD", protocol, commands: true },
+        allowedActions: ["status", "console-command"],
+      });
+      const agent = dockerAgent(`agent-${protocol}`, plan, 3, network);
+      const right = agent.runner("right");
+      expect(await right.next()).toMatchObject({ rcon: { protocol, state: "ready" } });
+      expect(await right.ask({ action: "console-command", command: "status" })).toMatchObject({
+        ok: true,
+        delivery: "rcon",
+        receipt: "answered",
+        reply: expect.stringMatching(/^hostname: fixture\n?$/),
+      });
+      expect(game.since()).toEqual({ logins: [true], commands: ["status"] });
+      await right.close();
+
+      const wrong = agent.runner("wrong");
+      await wrong.next();
+      for (const code of ["login-refused", "rcon-refused"]) {
+        expect(await wrong.ask({ action: "console-command", command: "status" })).toMatchObject({
+          ok: false,
+          receipt: "none",
+          code,
+        });
+      }
+      expect(game.since()).toEqual({ logins: [false], commands: [] });
+      await wrong.close();
+    },
+    120_000,
+  );
 
   it("puts no password in any reply, audit line or log", () => {
     expectNoSecret(RCON, WRONG, OTHER);
