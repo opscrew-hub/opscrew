@@ -752,7 +752,15 @@ function rconWholeReply(answer, password) {
 export const FIVEM_SILENT =
   "After several wrong passwords FiveM gives no answer at all for a while, so this can also mean that the password is wrong: compare rcon_password in server.cfg with RCON's. ";
 
-/** That, in the Docker agent's reply. */
+/** What a login 7 Days to Die doesn't answer can mean too: it refuses only the first wrong password. */
+export const TELNET_SILENT =
+  "After a first wrong password 7 Days to Die doesn't answer later ones, so this can also mean that the password is wrong: compare TelnetPassword in the game's config with RCON's. ";
+
+/** What a connection Rust doesn't take can mean too: it closes one with a wrong password at once. */
+export const RUST_CLOSED =
+  "Rust closes a connection with a wrong password without a word, so this can also mean that the password is wrong: compare rcon.password in the game's start parameters with RCON's. ";
+
+/** FiveM's, in the Docker agent's reply. */
 const FIVEM_SILENCE = `    if (result.code === "timeout-after-send") {
       return "The command reached the game's RCON, but no answer came in time, so it may have run. ${FIVEM_SILENT}Check the game before you send it again; the agent never sends a command twice.";
     }
@@ -925,14 +933,14 @@ ${commands || client !== undefined ? OVERSIZED_ANSWER : ""}${client === "fivem" 
       why = "The game refused RCON's password before, so the agent didn't log in again. Restart the game, then try again.";
       break;
     case "login-timeout":
-      why = \`The game's RCON on port \${port} didn't answer the login. Check that RCON is on in the game and speaks the protocol gameServer.agent.rcon.protocol names.\`;
+      why = \`The game's RCON on port \${port} didn't answer the login. ${client === "telnet" ? TELNET_SILENT : ""}Check that RCON is on in the game and speaks the protocol gameServer.agent.rcon.protocol names.\`;
       break;
     case "malformed":
     case "oversized":
       why = \`The game's RCON on port \${port} answered with a packet the agent couldn't read. Check that the port and gameServer.agent.rcon.protocol are the game's.\`;
       break;
     default:
-      why = \`The agent could not reach the game's RCON on port \${port}. Check that the game is running and listens for RCON on that port.\`;
+      why = \`The agent could not reach the game's RCON on port \${port}. ${client === "webrcon" ? RUST_CLOSED : ""}Check that the game is running and listens for RCON on that port.\`;
   }
   return \`\${why} Nothing reached the game, so it is safe to send the command again once that is fixed.\`;
 }

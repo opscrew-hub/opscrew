@@ -2542,11 +2542,11 @@ the game.
 | `name-shared` | More than one player on the roster or entry on the ban list matches that name under the game's rules (exact, without case, or by part), so nothing was sent | Refresh the list, or use the game's console directly if the plan grants it |
 | `ambiguous` | The game's answer wasn't one the agent knows | See `receipt`. With `none`, nothing changed. With `answered`, the command was sent: check before you try again |
 | `login-refused` | The game refused the password just now | Restart the game |
-| `login-timeout` | The game didn't answer the login | Check that the game has finished starting and that its RCON is on |
+| `login-timeout` | The game didn't answer the login. 7 Days to Die does this with a wrong password too, after refusing a first one | Check that the game has finished starting and that its RCON is on; for 7 Days to Die the password too |
 | `rcon-not-listening` | On bare metal: the game doesn't listen for RCON yet, so nothing was sent | Wait until the game has finished starting |
 | `rcon-port-taken` | On bare metal: a program of another user holds RCON's port, so the password wasn't sent | Stop that program, then restart the game |
 | `rcon-port-unknown` | On bare metal: the agent couldn't tell who holds RCON's port, so the password wasn't sent | Restart the agent's service (`opscrew-game-agent-<app>.service`) on the server |
-| `unreachable` | Nothing listens on RCON's port | Check that the game is running and uses the plan's port |
+| `unreachable` | Nothing listens on RCON's port. With a wrong password Rust closes the connection, which looks the same | Check that the game is running and uses the plan's port; for Rust the password too |
 | `refused-or-limited` | QuakeWorld's one answer for a wrong password and for too many commands at once, or Xonotic's for a wrong password and for a login a flood pushed out. Anyone on the internet can cause it | It most likely didn't run: check, then try again; restart the game if it stays |
 | `timeout-after-send`, `closed-after-send` | The command left, and no answer came back | It may have run: check before you try again |
 | `command-failed` | Satisfactory answered that the command failed | Read the error, which has the game's reason |

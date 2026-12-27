@@ -53,7 +53,9 @@ import {
 import {
   GAME_CONFIG_CAPABILITY,
   GAME_CONFIG_EDIT_CHECKS,
+  RUST_CLOSED,
   renderGameAgentScript,
+  TELNET_SILENT,
 } from "./game-agent-script";
 
 type Reply = Record<string, unknown>;
@@ -2781,6 +2783,60 @@ describe("the game-server agent's controls and RCON protocols (feature 091)", ()
       expect(reply.error).toContain("After several wrong passwords FiveM gives no answer");
       expect(received).toEqual([`\xff\xff\xff\xffrcon ${PASSWORD} status`]);
     }, 20_000);
+
+    it("says that a wrong password looks the same where 7 Days to Die is silent and Rust hangs up, and only there", async () => {
+      /** A game that takes a connection and says nothing, or closes it. */
+      const tcpGame = async (hangUp: boolean) => {
+        const server = createTcpServer((socket) => {
+          socket.on("error", () => {});
+          if (hangUp) socket.destroy();
+        });
+        await new Promise<void>((resolve) =>
+          server.listen(0, [127, 0, 0, 1].join("."), () => resolve()),
+        );
+        closers.push(() => new Promise((resolve) => server.close(() => resolve())));
+        const address = server.address();
+        return typeof address === "object" && address ? address.port : 0;
+      };
+      const silent = await tcpGame(false);
+      const login = (port: number, more = "") =>
+        `The game's RCON on port ${port} didn't answer the login. ${more}Check that RCON is on in the game and speaks the protocol gameServer.agent.rcon.protocol names. Nothing reached the game, so it is safe to send the command again once that is fixed.`;
+      const gone = (port: number, more = "") =>
+        `The agent could not reach the game's RCON on port ${port}. ${more}Check that the game is running and listens for RCON on that port. Nothing reached the game, so it is safe to send the command again once that is fixed.`;
+
+      const telnet = await loadClient("telnet");
+      const own = commandBounds(silent, { protocol: "telnet" });
+      expect(await telnet.handleAction(own, command("p-1", "status"))).toMatchObject({
+        receipt: "none",
+        code: "login-timeout",
+        error: login(silent, TELNET_SILENT),
+      });
+      const closed = commandBounds(1, { protocol: "telnet" });
+      expect((await telnet.handleAction(closed, command("p-2", "status"))).error).toBe(gone(1));
+
+      const closing = await tcpGame(true);
+      const rust = await loadClient("webrcon");
+      const web = commandBounds(closing, { protocol: "webrcon" });
+      expect(await rust.handleAction(web, command("p-3", "status"))).toMatchObject({
+        receipt: "none",
+        code: "unreachable",
+        error: gone(closing, RUST_CLOSED),
+      });
+
+      const others = await loadCommands();
+      expect(
+        (await others.handleAction(commandBounds(silent), command("p-4", "status"))).error,
+      ).toBe(login(silent));
+      expect((await others.handleAction(commandBounds(1), command("p-5", "status"))).error).toBe(
+        gone(1),
+      );
+      const udp = createUdpSocket("udp4");
+      closers.push(() => new Promise((resolve) => udp.close(() => resolve())));
+      await new Promise<void>((resolve) => udp.bind(0, [127, 0, 0, 1].join("."), () => resolve()));
+      const { port } = udp.address();
+      const bercon = commandBounds(port, { protocol: "bercon" });
+      expect((await others.handleAction(bercon, command("p-6", "status"))).error).toBe(login(port));
+    }, 40_000);
 
     it("carries that client only for a game of its protocol, and starts only with that game's bounds", async () => {
       const plain = renderGameAgentScript({ controls: true, rconCommands: true });
