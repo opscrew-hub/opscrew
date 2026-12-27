@@ -410,4 +410,23 @@ describe("createSourceEngineDialect (T9125)", () => {
     expect(removePkt?.body).toBe("removeid 123 ");
     expect((removePkt?.size ?? 0) & 0xff).not.toBe(0x16);
   });
+
+  it("never says nothing was sent when only saving the ban fails", async () => {
+    for (const save of ["none", "unknown"] as const) {
+      const { adapter, commands } = fakeAdapter((cmd) => {
+        if (cmd === "status") return { receipt: "answered", answer: TF2_STATUS_TWO_AND_BOT };
+        if (cmd === "writeid") return { receipt: save, code: "unreachable" };
+        return { receipt: "acknowledged" };
+      });
+      const dialect = createSourceEngineDialect({ adapter, redact });
+      expect(
+        await dialect.run(
+          "players.ban-permanent",
+          { playerId: 2, playerName: "Alice" },
+          { password: PASSWORD },
+        ),
+      ).toMatchObject({ ok: false, receipt: "acknowledged", code: "ambiguous" });
+      expect(commands.at(-1)).toBe("writeid");
+    }
+  });
 });
