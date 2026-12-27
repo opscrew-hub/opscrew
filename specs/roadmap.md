@@ -102,12 +102,12 @@ Docker Swarm in Portainer.
   - **Two gaps to close with it** (the lead, 2026-12-26): public ports of an app or a companion, for games
     and mail, which 0.2.18 only refuses on a Swarm (#670); and changing a service's password there, which
     `rotate` refuses (#631).
-  - **What else 0.2.18 refuses on a Swarm** (#670): the lead's proposal, waiting for the founder's yes.
+  - **What else 0.2.18 refuses on a Swarm** (#670): the founder approved this list on 2026-12-27.
     - **In this version:** snapshots with their schedule and restore, HTTP Basic Auth, Cloudflare Access,
       previews of pull requests, and a companion's `tmpfs`; on an own Swarm also buckets that OpsCrew
       creates, and deploy tags.
     - **After public ports work:** game servers.
-    - **Also possible, each as a stack or service of its own:** the add-ons (a monitoring agent on
+    - **Also in this version, each as a stack or service of its own:** the add-ons (a monitoring agent on
       every node), and a web server other than Caddy in front of the app.
     - **Stays refused, with the reason in the message:** extra servers, firewall rules and SSH
       addresses, which belong to the Swarm's own nodes; and `network`, OpsCrew's private network between
