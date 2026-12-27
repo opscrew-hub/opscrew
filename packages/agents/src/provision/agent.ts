@@ -330,7 +330,7 @@ export async function serverAgentOf(
       ...(source !== undefined ? { token } : {}),
       ...(token
         ? {
-            reason: `This environment has the dashboard's token for OpsCrew's agent (${name}), but the agent runs only on the app's server, a server OpsCrew created or one you own, so OpsCrew installs none ${where}.${source !== undefined && "client" in source ? "" : " The dashboard keeps reading the app's logs through GitHub Actions."}`,
+            reason: `This environment has the dashboard's token for OpsCrew's agent (${name}), but the agent runs only on the app's server, a server OpsCrew created or one you own, so OpsCrew installs none ${where}.${(source !== undefined && "client" in source) || plan.mailServer !== undefined ? "" : " The dashboard keeps reading the app's logs through GitHub Actions."}`,
           }
         : {}),
     };

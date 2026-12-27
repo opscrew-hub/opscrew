@@ -157,7 +157,7 @@ T11913 and T11915 beside them.
     their records, and a new edge id doesn't compile without its row. Which engines count as databases is written once.
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/plan-schema && pnpm --filter @opscrew/agents typecheck && pnpm --filter @opscrew/agents exec vitest run src/advise`
   - **Effort:** high. **Size:** M.
-- [ ] T11913 (after 541 and 664) Moves, buckets and file versions
+- [x] T11913 (after 541 and 664) Moves, buckets and file versions
   - **Owns:** `packages/agents/src/retarget/**`, `packages/agents/src/shared/{cloud-bucket-life,cloud-bucket,s3,release-task}.ts`,
     `packages/agents/src/snapshot/cloud-files.ts`, `packages/agents/src/clouds/**`, `packages/agents/src/{aws,azure,gcp}/cloud.ts`
   - **Reads:** plan decisions 1 and 3; the merged code of #541 and #664

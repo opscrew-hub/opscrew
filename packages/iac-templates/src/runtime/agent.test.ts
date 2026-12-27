@@ -3,7 +3,7 @@ import { OpsCrewError } from "@opscrew/core";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { parse } from "yaml";
-import { testContext, testPlan } from "../__fixtures__/plans";
+import { mailServerPlan, testContext, testPlan } from "../__fixtures__/plans";
 import { renderAgentCaddyfile } from "../addons/proxy";
 import { withServices } from "../catalog/__fixtures__/plans";
 import { localhostPlan } from "../edge/__fixtures__/localhost";
@@ -85,6 +85,14 @@ function ownPlan(plan: DeployPlan): DeployPlan {
   return DeployPlanSchema.parse({
     ...plan,
     target: { provider: "own", mode: "vps-compose", arch: "amd64", access: "public" },
+  });
+}
+
+/** `plan` targeting the user's own Docker Swarm manager over SSH. */
+function ownSwarmPlan(plan: DeployPlan = testPlan()): DeployPlan {
+  return DeployPlanSchema.parse({
+    ...plan,
+    target: { provider: "own", mode: "vps-compose", arch: "amd64", access: "public", swarm: true },
   });
 }
 
@@ -370,6 +378,7 @@ describe("refusals", () => {
     ["Cloudflare's hosting", cloudflarePlan()],
     ["GitHub Pages", pagesPlan()],
     ["this computer", localhostPlan()],
+    ["your own Docker Swarm", ownSwarmPlan()],
     [
       "a hosting account",
       DeployPlanSchema.parse({
@@ -386,6 +395,7 @@ describe("refusals", () => {
         security: { httpAllowedFrom: "any" },
       }),
     ],
+    ["a mail server", mailServerPlan()],
     ["a preview environment", previewPlan()],
   ])("refuses the agent on %s", (_label, plan) => {
     const where = agentUnavailable(plan);
@@ -396,6 +406,12 @@ describe("refusals", () => {
       expect(compose.message).toBe(
         `OpsCrew's agent for the dashboard runs only on the app's server, a server OpsCrew created or one you own, so it can't run ${where}.`,
       );
+      if (plan.mailServer !== undefined) {
+        expect(compose.hint).not.toMatch(/secret|repository/i);
+        expect(compose.hint).toContain("opscrew provision");
+      } else {
+        expect(compose.hint).toContain("secrets");
+      }
       const files = refusal(() => renderRuntimeFiles(plan, { serverAgent }));
       expect(files.code).toBe("INVALID_INPUT");
     }
@@ -404,7 +420,9 @@ describe("refusals", () => {
   it("names where the agent can't run, and nothing on a server", () => {
     expect(agentUnavailable(portainerTestPlan())).toBe("in your existing Portainer");
     expect(agentUnavailable(localhostPlan())).toBe("on this computer");
+    expect(agentUnavailable(ownSwarmPlan())).toBe("on your own Docker Swarm");
     expect(agentUnavailable(pagesPlan())).toBe("for a site without a server of its own");
+    expect(agentUnavailable(mailServerPlan())).toBe("on a mail server");
     expect(agentUnavailable(previewPlan())).toBe("for previews");
     expect(agentUnavailable(testPlan())).toBeUndefined();
   });
