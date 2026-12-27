@@ -81,6 +81,11 @@ const SECRET_KEY_PROVIDERS = new Set([
   "NOTION",
   "PINECONE",
 ]);
+/**
+ * Providers with secret keys besides ones that are public by design: a server's variable that names
+ * several of their keys (`STRIPE_KEYS`) holds secrets, unless its name says that they are public.
+ */
+const MIXED_KEY_PROVIDERS = new Set(["STRIPE"]);
 /** Final name segments that hold a key or token. */
 const KEY_SEGMENTS = new Set(["KEY", "APIKEY", "TOKEN"]);
 /** Segments that mark a key as public by design (Turnstile/reCAPTCHA site keys, publishable keys). */
@@ -108,6 +113,12 @@ const SECRET_KEY_RING_SEGMENTS = new Set([
 /** Rotation qualifiers allowed between a key-ring segment and `KEYS` (e.g. `APP_PREVIOUS_KEYS`). */
 const KEY_RING_ROTATION_SEGMENTS = new Set(["PREVIOUS", "OLD", "FALLBACK", "ROTATION", "LEGACY"]);
 
+/** Whether several keys named after `segment` are secret: what they are for, or whose they are. */
+const namesSecretKeys = (segment: string): boolean =>
+  SECRET_KEY_RING_SEGMENTS.has(segment) ||
+  SECRET_KEY_PROVIDERS.has(segment) ||
+  MIXED_KEY_PROVIDERS.has(segment);
+
 /**
  * True when `segments` names a plural secret key ring rather than a non-secret `*_KEYS` setting.
  * (`API_KEYS` and `*_API_KEYS` are already matched earlier via `SECRET_MARKERS`'s `"API_KEY"`.)
@@ -118,12 +129,10 @@ function isSecretKeyRing(segments: readonly string[]): boolean {
   if (last !== "KEYS" || segments.length < 2) return false;
   const before = segments[segments.length - 2];
   if (before === undefined) return false;
-  if (SECRET_KEY_RING_SEGMENTS.has(before)) return true;
+  if (namesSecretKeys(before)) return true;
   const earlier = segments[segments.length - 3];
   return (
-    KEY_RING_ROTATION_SEGMENTS.has(before) &&
-    earlier !== undefined &&
-    SECRET_KEY_RING_SEGMENTS.has(earlier)
+    KEY_RING_ROTATION_SEGMENTS.has(before) && earlier !== undefined && namesSecretKeys(earlier)
   );
 }
 
@@ -161,7 +170,7 @@ function isClientSecret(upper: string): boolean {
  * True when the name looks like it holds a secret. Client-exposed names count only in the
  * dangerous case: a secret marker or a known secret-bearing provider's key (see `isClientSecret`).
  * Server-side names ending in `_KEY` / `_APIKEY` and plural secret key rings (`APP_KEYS`,
- * `APP_PREVIOUS_KEYS`, `SIGNING_KEYS`, `ENCRYPTION_KEYS`) count too unless they are public by
+ * `APP_PREVIOUS_KEYS`, `SIGNING_KEYS`, `STRIPE_KEYS`) count too unless they are public by
  * design, so a dev default in the code never makes such a key optional and generated plans keep
  * them secret.
  */

@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import type { ComputeOffer } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
 import {
@@ -474,6 +474,20 @@ describe("runDesign for a server the user owns", () => {
       status: "ok",
       summary: "own-server, no server cost",
     });
+  });
+
+  it("refuses public ports on a Swarm before it writes the plan (#670)", async () => {
+    const deps = await setup(ownRequirements());
+    await recordOwnServerAnswers(deps.paths, { ...answers(true), swarm: true });
+    await writeFile(
+      deps.paths.files.declared,
+      "schemaVersion: 1\napp:\n  publicPorts:\n    - { port: 25565, protocol: tcp, purpose: Game }\n",
+    );
+    await expect(runDesign(deps, { ownServer: { facts: BIG } })).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("25565/tcp (app.publicPorts)"),
+    });
+    await expect(readFile(deps.paths.files.plan, "utf8")).rejects.toThrow();
   });
 
   it("plans the tunnel for a server the internet cannot reach, with a Cloudflare domain", async () => {

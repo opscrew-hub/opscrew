@@ -92,9 +92,13 @@ the scan runs it too and puts its findings in the same report:
   `--offline`);
 - [OSV-Scanner](https://google.github.io/osv-scanner/) checks dependencies, in place of the scan's own lookup.
 
-For each one that is missing, the scan says so and how to install it. Apart from that, the generated deploy
-workflow on GitHub, Forgejo and Gitea scans every image it builds with Trivy and reports the HIGH and
-CRITICAL vulnerabilities; it never stops a deploy (`security.imageScan` in `opscrew/plan.yaml`).
+For each one that is missing, the scan says so and how to install it.
+
+Apart from that, the generated deploy pipeline scans every image it builds with Trivy, whatever your Git host
+(GitHub, Forgejo, Gitea, GitLab, Bitbucket or Azure DevOps), and lists the HIGH and CRITICAL vulnerabilities in the
+run's log. It never stops a deploy: a scan that can't run only leaves a warning. `security.imageScan: false` in
+`opscrew/plan.yaml` turns it off. On Bitbucket the scan gets at most 768 MB of the Docker service's memory, so a very
+large image may end with that warning instead of a report.
 
 ### What the scan leaves out
 

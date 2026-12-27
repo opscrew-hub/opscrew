@@ -637,6 +637,17 @@ describe("provision onto the user's own Swarm, from the repository to the stack 
       expect(s.manager.services.has("app")).toBe(false);
     });
 
+    it("gives the release command the plan's own time, which the approval says (#664)", async () => {
+      const plan = releasing();
+      const s = await ready({ ...plan, deploy: { ...plan.deploy, releaseTimeoutMinutes: 240 } });
+      s.manager.ends.set("release", { state: "running", exit: 0 });
+      const error = (await s.provision().catch((e: unknown) => e)) as OpsCrewError;
+      expect(error.message).toContain("didn't finish within 240 minutes, so it was stopped");
+      const asked = s.handler.requests.find(({ kind }) => kind === "host-apply")?.details ?? "";
+      expect(asked).toContain("It is stopped after 240 minutes.");
+      expect(s.deps.reporter.text()).toContain("(at most 240 minutes)");
+    });
+
     it("runs no release command when the one-time setup fails", async () => {
       const s = await ready();
       s.manager.ends.set("db-init", { state: "failed", exit: 1 });

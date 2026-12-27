@@ -9,7 +9,7 @@
 **Input**: The founder's decision of 2026-11-21, at the hosted dashboard's request: a small agent
 on the server streams an app's logs, its containers' state and a deploy's progress to the
 dashboard in about a second, rather than the 47-second median of a GitHub Actions job. Design and
-protocol: [ADR 0036](../../docs/adr/0036-server-agent.md) (Proposed). Research:
+protocol: [ADR 0036](../../docs/adr/0036-server-agent.md) (Accepted). Research:
 [research.md](research.md). Ships in 0.2.13 with 032.
 
 ## User Scenarios & Testing *(mandatory)*

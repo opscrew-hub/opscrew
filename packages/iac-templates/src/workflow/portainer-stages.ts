@@ -16,7 +16,7 @@ import {
   PORTAINER_VERSION_PLACEHOLDER,
   portainerStackName,
 } from "../portainer-target/stack";
-import { PORTAINER_RELEASE_MINUTES } from "../release-task/limit";
+import { releaseLimitMinutes } from "../release-task/limit";
 import { COMPANION_FOLDERS_SERVICE } from "../runtime/companion-folders";
 import { writtenFolders } from "../runtime/companion-takeover";
 import { releaseCompanionsStay } from "../runtime/release-companions";
@@ -457,15 +457,15 @@ export function stageSteps(plan: DeployPlan, o: StagedDeploy): string[] {
       ...run(
         waitScript(plan, o, {
           done: "released",
-          minutes: PORTAINER_RELEASE_MINUTES + RELEASE_START_MINUTES,
+          minutes: releaseLimitMinutes(plan) + RELEASE_START_MINUTES,
           failed: [
             // `timeout -s KILL` in the container (`limitedRelease`), or a command out of memory.
             'late=""',
-            `if [[ "$why" == 137 ]]; then late=" It was killed: by its limit of ${PORTAINER_RELEASE_MINUTES} minutes when its output says so, else most likely because it ran out of memory."; fi`,
+            `if [[ "$why" == 137 ]]; then late=" It was killed: by its limit of ${releaseLimitMinutes(plan)} minutes when its output says so, else most likely because it ran out of memory."; fi`,
             `echo "::error::The release command (app.releaseCommand) failed (exit code $why), so the new version was not started.$late ${outputOf(plan, SWARM_RELEASE_SERVICE)} A migration that stopped partway may have made some of its changes already.${releaseCompanionsStay(plan)}"`,
           ],
           late: [
-            `echo "::error::The release command (app.releaseCommand) didn't finish within ${PORTAINER_RELEASE_MINUTES} minutes, so OpsCrew stops it, and the new version was not started. Check that it exits when its work is done. ${outputOf(plan, SWARM_RELEASE_SERVICE)}${releaseCompanionsStay(plan)}"`,
+            `echo "::error::The release command (app.releaseCommand) didn't finish within ${releaseLimitMinutes(plan)} minutes, so OpsCrew stops it, and the new version was not started. Check that it exits when its work is done. ${outputOf(plan, SWARM_RELEASE_SERVICE)}${releaseCompanionsStay(plan)}"`,
           ],
         }),
       ),

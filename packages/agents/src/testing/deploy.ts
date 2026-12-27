@@ -1015,13 +1015,20 @@ const NO_RUNNERS = [
   .map(([name, text]) => `\n@@opscrew-section ${name}\n${text}\n@@opscrew-exit 0`)
   .join("\n");
 
+/** What a server says that has nothing of the app's which the plan doesn't have (`installedQuestion`). */
+const NOTHING_LEFT = "ready\ninstalled:read\n";
+
 /** Remote shell fake: cloud-init is finished, and the server has no runner. */
 export function readyRemote(host: string): RemoteExec {
   return {
     host,
     run: async (command) => ({
       exitCode: 0,
-      stdout: command.includes("# opscrew-host: runners.inspect") ? NO_RUNNERS : "ready\n",
+      stdout: command.includes("# opscrew-host: runners.inspect")
+        ? NO_RUNNERS
+        : command.includes("echo installed:read")
+          ? NOTHING_LEFT
+          : "ready\n",
       stderr: "",
     }),
   };
@@ -1034,7 +1041,12 @@ export function projectRunner(hostKey = HOST_KEY): ScriptedRunner {
     if (command === "ssh-keyscan") {
       return { exitCode: 0, stdout: `${args[args.length - 1]} ${hostKey}\n`, stderr: "" };
     }
-    if (command === "ssh") return { exitCode: 0, stdout: "ready\n", stderr: "" };
+    if (command === "ssh") {
+      const stdout = args.some((arg) => arg.includes("echo installed:read"))
+        ? NOTHING_LEFT
+        : "ready\n";
+      return { exitCode: 0, stdout, stderr: "" };
+    }
     return real.run(command, args, options);
   });
 }

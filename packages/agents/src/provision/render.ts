@@ -44,7 +44,9 @@ import { z } from "zod";
 import { renderedCheckKeyLine } from "../check/provision";
 import type { PhaseDeps } from "../context";
 import { builderBranch } from "../environments/branches";
+import { commandFlags } from "../environments/choice";
 import { readEnvironmentRequirements } from "../environments/requirements";
+import { requireNoUnmigratedRuntimeSwitch } from "../game-migrate/guard";
 import { previewLocalStack } from "../localhost/stack";
 import { previewServer } from "../previews/host";
 import { previewEnvironment } from "../previews/setup";
@@ -67,7 +69,8 @@ import { githubClientFromToken } from "../shared/github";
 import { readOwnServerRecord } from "../shared/own-server";
 import { siteForProbeRule } from "../shared/wordpress-site";
 import { letsIn } from "../shares/web-ports";
-import { type AgentGitHub, previewServerAgent } from "./agent";
+import { type AgentSource, previewServerAgent } from "./agent";
+import { platformAgentSource } from "./agent-source";
 import { buildFilesContext } from "./build-files";
 import { type CloudflareSetup, setupCloudflare } from "./credentials";
 import { committedHasGameAgent } from "./game-agent";
@@ -530,7 +533,7 @@ export function withCloudflareZone(
  * The render context of `plan`'s files from this computer's records and the committed files
  * alone, with no Cloudflare, GitHub or server call: the plan's own zone unless the caller asked
  * Cloudflare (`cloudflare`), and OpsCrew's agent as the committed files have it unless
- * `agentGitHub` lets GitHub say. The deploy key is read, or with `createDeployKey` (default true)
+ * `agentSource` lets the Git host say. The deploy key is read, or with `createDeployKey` (default true)
  * created once. {@link deploymentPreviewContext} builds on it; `opscrew workflows update` uses it
  * as it is.
  */
@@ -540,7 +543,7 @@ export async function recordedRenderContext(
   input: {
     github: { owner: string; repo: string };
     cloudflare?: CloudflareSetup | undefined;
-    agentGitHub?: () => Promise<AgentGitHub | undefined>;
+    agentSource?: () => Promise<AgentSource | undefined>;
     createDeployKey?: boolean;
     /** What OpsCrew can't do when the deploy key it only reads is missing (`cannot render …`). */
     cannot?: string;
@@ -571,11 +574,11 @@ export async function recordedRenderContext(
     `${github.owner}/${github.repo}`,
     create,
   );
-  // OpsCrew's agent as provision decides it: GitHub's answer when asked, else the committed files.
+  // OpsCrew's agent as provision decides it: the Git host's answer when asked, else the committed files.
   const serverAgent = await previewServerAgent(
     deps,
     plan,
-    input.agentGitHub ?? (async () => undefined),
+    input.agentSource ?? (async () => undefined),
   );
   const context = await deploymentRenderContext(deps, {
     plan,
@@ -618,9 +621,10 @@ export async function deploymentPreviewContext(
     cloudflare,
     infrastructure: true,
     ...(options.createDeployKey !== undefined ? { createDeployKey: options.createDeployKey } : {}),
-    agentGitHub: async () => {
+    agentSource: async () => {
+      if (!onGitHub) return platformAgentSource(deps, plan, options.services?.gitPlatform);
       const api = options.services?.github;
-      if (api === null || !onGitHub) return undefined;
+      if (api === null) return undefined;
       const client = api ?? (await githubClientFromToken(deps));
       return client === undefined ? undefined : { api: client, ...github };
     },
@@ -647,9 +651,15 @@ export async function previewDeploymentFiles(
     foreignRecords?: "stop" | "report";
     /** Create the project's deploy key when it is missing (default true; drift passes false). */
     createDeployKey?: boolean;
+    /** Allow an active or unmigrated game runtime switch in read-only drift comparisons (default false). */
+    allowGameRuntimeSwitch?: boolean;
   } = {},
 ): Promise<DeploymentPreview> {
   let plan = await readArtifact("plan", deps.paths.files.plan);
+  if (options.allowGameRuntimeSwitch !== true) {
+    const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
+    await requireNoUnmigratedRuntimeSwitch(deps, plan, `opscrew render${flags}`, { flags });
+  }
   if (plan.target.provider === "localhost") return previewLocalStack(deps, plan);
   if (isServerlessProvider(plan.target.provider)) {
     const files = [plan.cicd.workflowPath];

@@ -13,6 +13,7 @@ import { postgresOn } from "@opscrew/iac-templates";
 import { type DeployPlan, monitoringOf, onOneServer } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
+import { requireNoUnmigratedRuntimeSwitch } from "../game-migrate/guard";
 import { monitoringOwner } from "../network";
 import { requireNoCloudflareMove, requireNoMoveInProgress } from "../provision/guard";
 import { type MonitoringRotation, monitoringRotationHostPlans } from "../provision/monitoring";
@@ -148,6 +149,7 @@ export async function rotateMonitoring(
   const { root, environment, app } = deps.paths;
   const flags = await commandFlags(root, environment, app);
   const command = `opscrew rotate monitoring${flags}`;
+  await requireNoUnmigratedRuntimeSwitch(deps, plan, command, { flags });
   const monitoring = monitoringOf(plan);
   if (monitoring === undefined) {
     throw new OpsCrewError(

@@ -21,12 +21,14 @@ import {
   deploySecretName,
   deploySecretNamesFor,
   isBuildValue,
+  onSwarm,
   portainerSecretVariables,
   portainerStackName,
   secretVariables,
   serviceEnvSecret,
   serviceSpec,
   siteEnvSecret,
+  swarmAppVariable,
 } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
@@ -182,11 +184,13 @@ function runningValues(
     }
   }
   for (const name of values.app.filter((one) => !buildValue(plan, one))) {
+    // Portainer shows the stack's variables, which a Swarm's may hold under another name.
+    const held = portainer && onSwarm(plan) ? swarmAppVariable(name) : name;
     at(
       isHostingTarget(target) ? "shared/.env in the app's folder on the account" : placeOf("app"),
-      name,
+      held,
     );
-    file.env = { ...file.env, [name]: `<${name}>` };
+    file.env = { ...file.env, [name]: `<${held}>` };
   }
   if (names.size === 0) return undefined;
   return {

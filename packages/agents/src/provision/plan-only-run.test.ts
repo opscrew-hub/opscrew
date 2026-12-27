@@ -15,7 +15,8 @@ import {
   writeArtifact,
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
-import { boundHostAdapter, recordServerAddress } from "../shared";
+import { boundHostAdapter, readServerAddresses, recordServerAddress } from "../shared";
+import { readApprovedControllerHashes } from "../status/controllers";
 import {
   createProject,
   createTestPhaseDeps,
@@ -33,6 +34,7 @@ import {
 } from "../testing";
 import { noOtherApps } from "../testing/other-apps";
 import { crashLoopConfirmPhrase } from "./crash-loop";
+import { followingPlans, notCheckedTexts } from "./more-plans";
 import { runProvision, unfinished } from "./run";
 import type { ProvisionServices } from "./types";
 
@@ -181,6 +183,45 @@ describe.skipIf(!findExecutable("git"))("provision --plan-only on a created serv
     expect(servers.servers[SERVER_IPV4]).toEqual(freshTuning());
   });
 
+  it("treats a server its plan replaces as one that isn't there yet, and names what follows", async () => {
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      snapshots: { schedule: { every: "daily", keep: 2 }, drills: { schedule: "weekly" } },
+      tuning: [{ setting: "vm.swappiness", value: 10 }],
+      scaling: {
+        crashLoopRollback: {
+          app: base.app.name,
+          environment: "prod",
+          restartThreshold: 4,
+          observationWindowSeconds: 420,
+          previousReleaseSource: "recorded-digest",
+        },
+      },
+    });
+    const s = await deployed(plan);
+    s.engine.scenario.changes = [
+      {
+        address: "module.server.hcloud_server.this",
+        type: "hcloud_server",
+        name: "this",
+        provider: "registry.opentofu.org/hetznercloud/hcloud",
+        action: "replace",
+      },
+    ];
+    const planned = await runProvision(s.deps, { services: s.services, planOnly: true });
+    expect(planned.planHash).toBeDefined();
+    expect(followingPlans(planned)).toEqual([
+      { plan: "the host plan for the restore drills", certain: true },
+      { plan: "the crash-loop controller's host plan", certain: true },
+      { plan: "the host plan that tunes the server", certain: true },
+    ]);
+    // Nothing of the server that goes is planned.
+    expect(planned.serverHostPlanHashes).toBeUndefined();
+    expect(s.ran.filter((text) => text.includes("crash-loop.inspect"))).toEqual([]);
+    // Its address stays on record until the plan is applied.
+    expect((await readServerAddresses(s.deps.paths)).deployment?.ipv4).toBe(SERVER_IPV4);
+  });
+
   it("writes down where tuning may be before it tunes, so a cut run is taken back later (106)", async () => {
     const s = await deployed(
       DeployPlanSchema.parse({ ...base, tuning: [{ setting: "vm.swappiness", value: 10 }] }),
@@ -236,11 +277,119 @@ describe.skipIf(!findExecutable("git"))("provision --plan-only on a created serv
       },
     };
     const planned = await runProvision(s.deps, { services: shared, planOnly: true });
-    expect(planned.later?.join("\n")).toMatch(
+    expect(planned.later?.map(({ why }) => why).join("\n")).toMatch(
       /The crash-loop controller's host plan can't be made yet: [\s\S]*blog/,
     );
   });
 });
+
+describe.skipIf(!findExecutable("git"))(
+  "a controller the plan doesn't have any more (#668)",
+  () => {
+    const plan = testPlan({ deployed: true });
+    const FILE = `644 root ${"a".repeat(64)}`;
+    /** What the server's inspection says of each controller, installed for `app`. */
+    const FACTS: Record<string, (app: string) => string> = {
+      "crash-loop": (app) =>
+        `app ${app}\ndropin ${app} ${FILE}\nrecipe ${app} ${FILE}\nunit ${app} enabled active\n`,
+      autoscale: (app) =>
+        `app ${app}\napp ${app} dropIn ${FILE}\napp ${app} recipe ${FILE}\napp ${app} timer yes yes\n`,
+    };
+
+    /** A fresh checkout: neither this computer nor the committed plan knows of a controller. */
+    async function checkout(answer: { stdout?: string; exitCode?: number }, app = plan.app.name) {
+      const s = await deployed(plan);
+      const reach = s.services.remote;
+      const services: ProvisionServices = {
+        ...s.services,
+        remote: (name): RemoteExec => {
+          const inner = reach?.(name) as RemoteExec;
+          return {
+            host: name,
+            run: async (command, options) => {
+              const result = await inner.run(command, options);
+              if (command.includes("echo installed:read")) {
+                return { exitCode: 0, stdout: "", stderr: "", ...answer };
+              }
+              const text = `${command}\n${options?.input ?? ""}`;
+              const facts = /opscrew-host: (crash-loop|autoscale)\.inspect/.exec(text)?.[1];
+              return facts === undefined
+                ? result
+                : { exitCode: 0, stdout: FACTS[facts]?.(app) ?? "", stderr: "" };
+            },
+          };
+        },
+      };
+      expect(await readApprovedControllerHashes(s.deps.paths)).toEqual({});
+      const asked = () => s.ran.filter((text) => text.includes("echo installed:read")).length;
+      return { ...s, services, asked };
+    }
+
+    it.each([
+      ["crashLoop", "crash-loop"],
+      ["autoscale", "autoscale"],
+    ])(
+      "plans the removal of an installed %s, and the approved run removes it",
+      async (part, step) => {
+        const s = await checkout({
+          stdout: `pool_program:no\ninstalled:${part}\ninstalled:read\n`,
+        });
+        const planned = await runProvision(s.deps, { services: s.services, planOnly: true });
+        expect(s.asked()).toBe(1);
+        expect(s.host.applies).toEqual([]);
+        expect(planned.serverHostPlanHashes).toHaveLength(1);
+        const [hash = ""] = planned.serverHostPlanHashes ?? [];
+        expect(planned.typedNames?.[hash]).toEqual({
+          phrase: crashLoopConfirmPhrase(plan),
+          deletes: false,
+        });
+        expect(planned.notChecked).toBeUndefined();
+
+        await runProvision(s.deps, { services: s.services });
+        expect(s.asked()).toBe(2);
+        const applied = s.host.applies.map((item) => item.plan);
+        expect(applied.map(hostPlanHash)).toEqual([hash]);
+        expect(applied[0]?.steps).toMatchObject([{ id: step, params: { remove: true } }]);
+      },
+    );
+
+    it("plans and says nothing when the server has none", async () => {
+      const s = await checkout({ stdout: "pool_program:no\ninstalled:read\n" }, "blog");
+      const planned = await runProvision(s.deps, { services: s.services, planOnly: true });
+      expect(planned.serverHostPlanHashes ?? []).toEqual([]);
+      expect([planned.later, planned.notChecked]).toEqual([undefined, undefined]);
+      await runProvision(s.deps, { services: s.services });
+      expect(s.host.applies).toEqual([]);
+      expect(s.deps.reporter.text()).not.toMatch(/crash-loop|autoscal/);
+    });
+
+    it.each([
+      ["the server didn't answer", { exitCode: 255 }],
+      ["its login can't read the app's folder", { stdout: "installed:hidden\ninstalled:read\n" }],
+    ])("says that it couldn't look when %s", async (why, answer) => {
+      const s = await checkout(answer);
+      const planned = await runProvision(s.deps, { services: s.services, planOnly: true });
+      expect(planned.serverHostPlanHashes ?? []).toEqual([]);
+      expect(planned.notChecked).toContainEqual(
+        expect.objectContaining({
+          text: expect.stringMatching(
+            /^Whether the server still has the crash-loop rollback(,| or) the autoscaler.*which the plan doesn't have/,
+          ),
+        }),
+      );
+      expect(notCheckedTexts(planned.notChecked).join("\n")).toContain(`(${why})`);
+      expect(followingPlans(planned)).toContainEqual({
+        plan: expect.stringMatching(/^the host plan that removes the crash-loop rollback/),
+        certain: false,
+        when: "if the server still has it; it couldn't be checked",
+      });
+      await runProvision(s.deps, { services: s.services });
+      expect(s.deps.reporter.text()).toContain(
+        "OpsCrew couldn't look whether the server still has",
+      );
+    });
+  },
+);
 
 describe("what a plan-only run says is unfinished", () => {
   it("names a move until it switched", () => {
@@ -251,7 +400,10 @@ describe("what a plan-only run says is unfinished", () => {
         move: { service: "db", from: "app", to: "data", step, copy: "dump" },
       }) as DeployPlan;
     expect(unfinished(moving("started"), "provision")).toEqual([
-      "The move of db to another server isn't finished.",
+      {
+        plan: "the switch of db to another server",
+        why: "The move of db to another server isn't finished.",
+      },
     ]);
     expect(unfinished(moving("switched"), "provision")).toEqual([]);
     expect(unfinished(plan, "provision")).toEqual([]);

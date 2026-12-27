@@ -731,4 +731,46 @@ describe("one at a time", () => {
     expect((await first).ok).toBe(true);
     expect(f.rcon.run).toHaveBeenCalledTimes(1);
   });
+
+  it("checks dialect-specific string playerId bounds and audits only string lengths (T9119)", async () => {
+    const f = fake();
+    const uuid = "0f8fad5b-d9cb-469f-a165-70867728950e";
+    const dialects = {
+      "minecraft-java": {
+        handlers: {
+          "players.kick": {
+            params: {
+              playerId: {
+                type: "string" as const,
+                pattern:
+                  "^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$",
+                maxLength: 36,
+              },
+              playerName: {
+                type: "string" as const,
+                pattern: "^[^\\p{Cc}\\u2028\\u2029\\u202A-\\u202E\\u2066-\\u2069]*$",
+                maxLength: 64,
+              },
+            },
+          },
+        },
+      },
+    };
+    const bounds: ControlBounds = {
+      ...BOUNDS,
+      rcon: { dialect: "minecraft-java" },
+    };
+    const dispatch = createControlDispatcher(bounds, f.ports, HANDLERS, dialects);
+    expect(
+      refusal(
+        await dispatch(request("players.kick", 3, { playerId: "not-a-uuid", playerName: "Alice" })),
+      ),
+    ).toBe("invalid-args");
+    expect(f.rcon.run).not.toHaveBeenCalled();
+
+    const ok = await dispatch(request("players.kick", 3, { playerId: uuid, playerName: "Alice" }));
+    expect(ok.ok).toBe(true);
+    expect(JSON.stringify(f.audits)).not.toContain(uuid);
+    expect(JSON.stringify(f.audits)).not.toContain("Alice");
+  });
 });

@@ -25,10 +25,10 @@ import {
   type ApplyResult,
   applyHostPlan,
   GAME_MIGRATE_ARCHIVE_VERIFY_HELPER,
+  GAME_MIGRATE_COMPOSE_CHECK_HELPER,
   GAME_MIGRATE_DIR_AND_LOCK_HELPERS,
   GAME_MIGRATE_MANIFEST_VERIFY_HELPER,
   GAME_MIGRATE_ROOT_DIR,
-  GAME_MIGRATION_ID_RE,
   type GameMigrateInspectResult,
   type GameMigratePhase,
   type GameMigrateState,
@@ -47,6 +47,7 @@ import {
   gameMigrateLogicalHome,
   gameMigrateManifestPath,
   gameMigrateNativeRoot,
+  gameMigrateSavedComposePath,
   gameMigrateStatePath,
   type HostPlan,
   HostPlanSchema,
@@ -59,7 +60,6 @@ import {
   type LinuxGsmFacts,
   linuxGsmUnitName,
   linuxGsmUser,
-  parseGameMigrateState,
   planGameMigrateDiscard,
   planGameMigrateFinish,
   readGameAgentBoundsSha256,
@@ -118,6 +118,7 @@ import {
   writePlan,
 } from "../shared";
 import { reasonOf } from "../shared/errors";
+import { asLastProvisioned, provisionedPlanSha256 } from "../shared/provisioned-plan";
 import { deployShell } from "../status/certificates";
 import {
   checkDestinationListeners,
@@ -127,18 +128,22 @@ import {
   resolveMigrationServerAddress,
   toStoredBaseline,
 } from "./check";
+import { recordUsedMigrationId } from "./id";
 import {
   dockerServicesMountingGameData,
   type GameMigrateGitHubReader,
   loadMigrationPlans,
   readDestinationPlan,
 } from "./plans";
+import { withRconVariable } from "./rcon-commands";
 import type { A2SBaselineResult } from "./refusals";
 import {
   buildGameMigrationStepParams,
   buildRollbackHostPlan,
   type GameMigrationHostApi,
   isConnectionDroppedError,
+  listGameMigrateStates,
+  missingFromWorkersRefusal,
   type PinnedBranchSnapshot,
 } from "./run";
 import {
@@ -199,7 +204,6 @@ export interface OpenPullRequestInfo {
 
 /** Server-side adapter for `--finish`, `--abort`, and `--discard` (extends {@link GameMigrationHostApi}). */
 export interface GameMigrationEndHostApi extends GameMigrationHostApi {
-  listStates?(remote: RemoteExec, app: string): Promise<readonly GameMigrateState[]>;
   measurePaths?(
     remote: RemoteExec,
     paths: readonly string[],
@@ -219,6 +223,18 @@ export interface GameMigrationEndHostApi extends GameMigrationHostApi {
       readonly toRoot: string;
     },
   ): Promise<DestinationWorldChangeCheck>;
+  /**
+   * Read-only pre-check before `--abort` stops a native destination: confirms either the app's
+   * `compose.yaml` or `<id>/source-compose.yaml` defines all Docker source services (finding 5).
+   */
+  checkDockerReleaseCompose?(
+    remote: RemoteExec,
+    input: {
+      readonly app: string;
+      readonly id: string;
+      readonly dockerServices: readonly string[];
+    },
+  ): Promise<{ readonly ok: boolean; readonly reason?: string | undefined }>;
   readServerScriptFromImage?(remote: RemoteExec, digest: string): Promise<string | undefined>;
 }
 
@@ -503,6 +519,10 @@ function restoreSourcePlan(source: DeployPlan, destination: DeployPlan): DeployP
   return DeployPlanSchema.parse({
     ...source,
     approvals: mergedApprovals,
+    deployment: {
+      ...source.deployment,
+      gameRuntime: gameServerRuntimeOf(source),
+    },
     ...(source.gameServer !== undefined ? { gameServer: cleanGameServer } : {}),
   });
 }
@@ -652,45 +672,7 @@ export function defaultGameMigrationEndHost(
         );
       }
     },
-    listStates: async (remote, app) => {
-      const appMigrationsDir = gameMigrateAppDir(app);
-      const script = [
-        "set -eu",
-        `MIGRATIONS_ROOT=${shellQuote(GAME_MIGRATE_ROOT_DIR)}`,
-        `MIGRATIONS_APP_DIR=${shellQuote(appMigrationsDir)}`,
-        'for d in /srv /srv/opscrew "$MIGRATIONS_ROOT" "$MIGRATIONS_APP_DIR"; do [ ! -L "$d" ] || exit 3; done',
-        'if [ ! -d "$MIGRATIONS_APP_DIR" ]; then exit 0; fi',
-        'for d in "$MIGRATIONS_APP_DIR"/*; do',
-        '  [ -d "$d" ] && [ ! -L "$d" ] || continue',
-        '  id=$(basename "$d")',
-        '  sf="$d/state.json"',
-        '  [ -f "$sf" ] && [ ! -L "$sf" ] || continue',
-        '  sz=$(stat -c "%s" "$sf" 2>/dev/null || wc -c < "$sf" | tr -d " ")',
-        '  [ "${sz:-0}" -le 262144 ] || continue',
-        '  printf "===STATE:%s===\\n" "$id"',
-        '  cat "$sf"',
-        '  printf "\\n"',
-        "done",
-      ].join("\n");
-      const res = await runRootScript(remote, privilege, effectiveImage, script);
-      if (res.exitCode !== 0) return [];
-      const states: GameMigrateState[] = [];
-      const chunks = res.stdout.split(/^===STATE:([^=]+)===\r?\n/m);
-      for (let i = 1; i + 1 < chunks.length; i += 2) {
-        const id = chunks[i]?.trim() ?? "";
-        const body = chunks[i + 1]?.trim() ?? "";
-        if (!GAME_MIGRATION_ID_RE.test(id) || body === "") continue;
-        try {
-          const parsed = parseGameMigrateState(body);
-          if (parsed.id === id && parsed.app === app) {
-            states.push(parsed);
-          }
-        } catch {
-          // Skip malformed state files rather than failing unrelated queries.
-        }
-      }
-      return states;
-    },
+    listStates: (remote, app) => listGameMigrateStates(remote, app, privilege, effectiveImage),
     measurePaths: async (remote, paths) => {
       if (paths.length === 0) return {};
       const lines: string[] = ["set -eu"];
@@ -869,6 +851,38 @@ export function defaultGameMigrationEndHost(
         "Check /srv/opscrew/game-migrations on the server, then try again.",
       );
     },
+    checkDockerReleaseCompose: async (remote, input) => {
+      const composeFile = `${dockerAppDir}/compose.yaml`;
+      const savedComposeFile = gameMigrateSavedComposePath(input.app, input.id);
+      const dockerServices = input.dockerServices.join(" ");
+      const script = [
+        "set -eu",
+        `APP_DIR=${shellQuote(dockerAppDir)}`,
+        `COMPOSE_FILE=${shellQuote(composeFile)}`,
+        `SAVED_COMPOSE_FILE=${shellQuote(savedComposeFile)}`,
+        `DOCKER_SERVICES=${shellQuote(dockerServices)}`,
+        GAME_MIGRATE_COMPOSE_CHECK_HELPER,
+        'if [ -L "$COMPOSE_FILE" ]; then printf "BAD:Refusing a symbolic link at %s.\\n" "$COMPOSE_FILE"; exit 0; fi',
+        'if compose_file_has_target_services "$COMPOSE_FILE"; then printf "OK\\n"; exit 0; fi',
+        'if [ -L "$SAVED_COMPOSE_FILE" ]; then printf "BAD:Refusing a symbolic link at %s.\\n" "$SAVED_COMPOSE_FILE"; exit 0; fi',
+        'if [ -f "$SAVED_COMPOSE_FILE" ] && compose_file_has_target_services "$SAVED_COMPOSE_FILE"; then printf "OK\\n"; exit 0; fi',
+        'printf "BAD:Compose file %s no longer defines Docker source services (%s), and no saved copy exists at %s.\\n" "$COMPOSE_FILE" "$DOCKER_SERVICES" "$SAVED_COMPOSE_FILE"',
+      ].join("\n");
+      const res = await runRootScript(remote, privilege, effectiveImage, script);
+      if (res.exitCode !== 0) {
+        return {
+          ok: false,
+          reason: `could not inspect ${composeFile} or ${savedComposeFile} (exit ${res.exitCode})`,
+        };
+      }
+      const line = res.stdout.trim();
+      if (line === "OK") return { ok: true };
+      if (line.startsWith("BAD:")) return { ok: false, reason: line.slice(4).trim() };
+      return {
+        ok: false,
+        reason: `could not confirm ${composeFile} or ${savedComposeFile} defines ${dockerServices}`,
+      };
+    },
     apply: (remote, plan, options) =>
       applyHostPlan(
         remote,
@@ -983,6 +997,7 @@ async function proposeFilesOrPublishFinal(input: {
       branch,
       ...(snapshot !== undefined ? { readBranchFile: snapshot.read } : {}),
       phase: "provision",
+      allowGameRuntimeSwitch: true,
     });
   }
   const planRelPath = toPosixRelative(deps.paths.root, deps.paths.files.plan);
@@ -995,6 +1010,7 @@ async function proposeFilesOrPublishFinal(input: {
     paths: [...new Set([...diffDeploy, planRelPath])],
     push: true,
     phase: "provision",
+    allowGameRuntimeSwitch: true,
   });
   return {
     kind: "proposed",
@@ -1508,9 +1524,10 @@ async function reconstructSourcePlan(
   destination: DeployPlan,
   options: GameMigrationEndBaseOptions,
   branch: string,
-): Promise<DeployPlan> {
+  settings: { readonly requireWorkers: boolean; readonly command: string },
+): Promise<{ readonly source: DeployPlan; readonly workersUnknown: boolean }> {
   const recorded = gameServerMigrationOf(destination);
-  if (recorded === undefined) return destination;
+  if (recorded === undefined) return { source: destination, workersUnknown: false };
 
   if (options.github !== undefined && options.owner !== undefined && options.repo !== undefined) {
     try {
@@ -1521,21 +1538,47 @@ async function reconstructSourcePlan(
         branch,
       });
       if (gameServerRuntimeOf(loaded.source) === recorded.from.runtime) {
-        return loaded.source;
+        return { source: loaded.source, workersUnknown: false };
       }
     } catch {
       // Fall through to reconstructing from `recorded.from`.
     }
   }
 
-  return DeployPlanSchema.parse({
-    ...destination,
-    gameServer: {
-      runtime: recorded.from.runtime,
-      ...(recorded.from.linuxgsm !== undefined ? { linuxgsm: recorded.from.linuxgsm } : {}),
-      ...(recorded.from.agent !== undefined ? { agent: recorded.from.agent } : {}),
-    },
-  });
+  const workersUnknown = recorded.from.workers === undefined;
+  if (workersUnknown && settings.requireWorkers) {
+    throw missingFromWorkersRefusal(recorded.id, branch, settings.command);
+  }
+  const workers =
+    recorded.from.workers ??
+    (recorded.from.runtime === "linuxgsm" ? [] : destination.processes.workers);
+  const { healthTimeoutSeconds: _dropTimeout, ...baseDeploy } = destination.deploy;
+  const restoredApp =
+    recorded.from.healthCheck !== undefined
+      ? { ...destination.app, healthCheck: recorded.from.healthCheck }
+      : recorded.from.runtime === "linuxgsm" && destination.app.healthCheck?.kind === "linuxgsm"
+        ? { ...destination.app, healthCheck: { kind: "process" as const } }
+        : destination.app;
+  return {
+    source: DeployPlanSchema.parse({
+      ...destination,
+      app: withRconVariable(restoredApp, recorded.from.agent),
+      deploy:
+        recorded.from.healthTimeoutSeconds !== undefined
+          ? { ...baseDeploy, healthTimeoutSeconds: recorded.from.healthTimeoutSeconds }
+          : baseDeploy,
+      processes: {
+        ...destination.processes,
+        workers,
+      },
+      gameServer: {
+        runtime: recorded.from.runtime,
+        ...(recorded.from.linuxgsm !== undefined ? { linuxgsm: recorded.from.linuxgsm } : {}),
+        ...(recorded.from.agent !== undefined ? { agent: recorded.from.agent } : {}),
+      },
+    }),
+    workersUnknown,
+  };
 }
 
 async function resolveRemoteAndHost(
@@ -1598,7 +1641,13 @@ export async function finishGameMigration(
 
   const branch =
     options.branch ?? workflowBranch(destination, options.defaultBranch ?? destination.cicd.branch);
-  const source = await reconstructSourcePlan(deps, destination, options, branch);
+  const { source, workersUnknown } = await reconstructSourcePlan(
+    deps,
+    destination,
+    options,
+    branch,
+    { requireWorkers: false, command: FINISH_COMMAND },
+  );
   const fromRuntime: GameMigrationRuntime = gameServerRuntimeOf(source);
   const toRuntime: GameMigrationRuntime = gameServerRuntimeOf(destination);
   const app = destination.app.name;
@@ -1639,6 +1688,9 @@ export async function finishGameMigration(
 
   // 1. Interrupted rollback resumes FIRST before `--finish` deletes or mutates anything!
   if (serverState !== undefined && isInterruptedRollbackState(serverState, true)) {
+    if (workersUnknown) {
+      throw missingFromWorkersRefusal(recorded.id, branch, FINISH_COMMAND);
+    }
     const resumed = await resumeInterruptedRollbackFirst({
       deps,
       options,
@@ -1906,8 +1958,35 @@ export async function finishGameMigration(
     allowDestroy: true,
   });
 
-  // 10. Remove `gameServer.migration` from `opscrew/plan.yaml` (keeping destination runtime).
-  const finalPlan = stripMigrationRecord(destination);
+  // 10. Remove `gameServer.migration` from `opscrew/plan.yaml` (keeping destination runtime) and
+  //     always record `deployment.gameRuntime` so the migration guard trusts it directly without
+  //     looking at HEAD (re-review finding 1). Record `provisionedPlanSha256` / `provisionedBy`
+  //     ONLY when the source plan was itself recorded as provisioned; otherwise leave them out so
+  //     the next `opscrew provision` writes them (issue #632).
+  await recordUsedMigrationId(deps.paths, recorded.id);
+  const strippedPlan = stripMigrationRecord(destination);
+  const sourceProvisionedBy =
+    !workersUnknown && asLastProvisioned(source) ? source.deployment.provisionedBy : undefined;
+  const {
+    provisionedPlanSha256: _oldProvisionedSha,
+    provisionedBy: _oldProvisionedBy,
+    ...cleanDeployment
+  } = strippedPlan.deployment;
+  const finalPlan = DeployPlanSchema.parse({
+    ...strippedPlan,
+    deployment:
+      sourceProvisionedBy !== undefined
+        ? {
+            ...cleanDeployment,
+            gameRuntime: toRuntime,
+            provisionedPlanSha256: provisionedPlanSha256(strippedPlan, sourceProvisionedBy),
+            provisionedBy: sourceProvisionedBy,
+          }
+        : {
+            ...cleanDeployment,
+            gameRuntime: toRuntime,
+          },
+  });
   await writePlan(deps, deps.paths.files.plan, finalPlan);
 
   // 11. Publish final files if the deploy branch still needs them (e.g. `plan.yaml` still has `migration`).
@@ -2060,7 +2139,10 @@ export async function abortGameMigration(
 
   const branch =
     options.branch ?? workflowBranch(destination, options.defaultBranch ?? destination.cicd.branch);
-  const source = await reconstructSourcePlan(deps, destination, options, branch);
+  const { source } = await reconstructSourcePlan(deps, destination, options, branch, {
+    requireWorkers: true,
+    command: ABORT_COMMAND,
+  });
   const fromRuntime: GameMigrationRuntime = gameServerRuntimeOf(source);
   const toRuntime: GameMigrationRuntime = gameServerRuntimeOf(destination);
   const dockerPlan = fromRuntime === "docker" ? source : destination;
@@ -2246,6 +2328,7 @@ export async function abortGameMigration(
     );
 
     // Restore `opscrew/plan.yaml` back to `from`, removing `gameServer.migration`.
+    await recordUsedMigrationId(deps.paths, recorded.id);
     const restoredPlan = restoreSourcePlan(source, destination);
     await writePlan(deps, deps.paths.files.plan, restoredPlan);
 
@@ -2366,6 +2449,23 @@ export async function abortGameMigration(
       const msg = `Destination world check: could not compare ${toRoot} against manifest.json (${destinationChanged.reason}).`;
       worldChangeLines.push(msg);
       deps.reporter.warn(deps.redactor.redact(msg));
+    }
+  }
+
+  // B1b. For Docker source (older attempts without source-compose.yaml): verify BEFORE asking for
+  //      approval or stopping the native destination that either compose.yaml or
+  //      source-compose.yaml defines the Docker source services (re-review finding 5).
+  if (fromRuntime === "docker" && host.checkDockerReleaseCompose !== undefined) {
+    const composeCheck = await host.checkDockerReleaseCompose(remote, {
+      app,
+      id: recorded.id,
+      dockerServices,
+    });
+    if (!composeCheck.ok) {
+      throw refused(
+        `Refusing to abort and stop ${linuxGsmUnitName(app)}: ${composeCheck.reason ?? `compose.yaml no longer defines Docker source services (${dockerServices.join(", ")}) and no saved copy exists`}. Nothing on the server was changed.`,
+        `Restore opscrew/runtime/compose.yaml from git onto the server (or merge the Docker compose file), then run \`${ABORT_COMMAND}\` again.`,
+      );
     }
   }
 
@@ -2534,6 +2634,7 @@ export async function abortGameMigration(
     }),
   );
 
+  await recordUsedMigrationId(deps.paths, recorded.id);
   const restoredPlan = restoreSourcePlan(source, destination);
   await writePlan(deps, deps.paths.files.plan, restoredPlan);
 
@@ -2693,7 +2794,10 @@ export async function discardGameMigration(
         `Run \`${MIGRATE_COMMAND}\` on the computer that started ${interrupted.id} (or restore its opscrew/plan.yaml) to finish rolling back first before running \`${DISCARD_COMMAND}\`.`,
       );
     }
-    const source = await reconstructSourcePlan(deps, plan, options, branch);
+    const { source } = await reconstructSourcePlan(deps, plan, options, branch, {
+      requireWorkers: true,
+      command: DISCARD_COMMAND,
+    });
     const saved = await readSavedMigrationParams(deps, interrupted.id);
     const serverScript =
       options.serverScript ??

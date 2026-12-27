@@ -37,6 +37,7 @@ import {
   testKeyMaker,
 } from "../testing";
 import { noOtherApps } from "../testing/other-apps";
+import { laterTexts } from "./more-plans";
 import { runProvision } from "./run";
 import type { ProvisionServices } from "./types";
 
@@ -153,7 +154,7 @@ describe.skipIf(!findExecutable("git"))("runProvision with a PostgreSQL standby"
     const s = await setup();
     const result = await runProvision(s.deps, { services: s.services, planOnly: true });
     // The standby's copy has approvals of its own later: the run doesn't pass for a finished one.
-    expect(result.later).toContain(
+    expect(laterTexts(result.later)).toContain(
       "The standby of db still has to be copied or removed, which has approvals of its own.",
     );
 

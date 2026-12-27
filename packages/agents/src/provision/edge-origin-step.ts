@@ -21,6 +21,7 @@ import { type OriginMove, syncOriginMtls } from "./fastly-origin-mtls";
 import { readOriginTlsValues } from "./origin-tls";
 import { keepShownHash } from "./pending-plans";
 import { follows } from "./plan-steps";
+import type { LaterPlan } from "./types";
 
 /** What {@link edgeOriginStep} needs of the run. */
 export interface EdgeOriginStepInput {
@@ -37,7 +38,7 @@ export interface EdgeOriginStepInput {
   planOnly?: boolean;
   /** With `planOnly`: the infrastructure plan shown before has changes to apply. */
   pending?: boolean;
-  later?: string[];
+  later?: LaterPlan[];
   /** A move to another server, which changes the origin of an edge with a client certificate. */
   move?: OriginMove | undefined;
 }
@@ -95,11 +96,10 @@ export async function edgeOriginStep(
           },
         );
       }
-      follows(
-        deps,
-        input.later,
-        `The plan for the header ${displayName} proves itself with to your server follows once the infrastructure plan is applied, because it needs ${displayName}'s resource: applying that shows it and asks for its approval separately.`,
-      );
+      follows(deps, input.later, {
+        plan: `the plan for the header ${displayName} proves itself with`,
+        why: `The plan for the header ${displayName} proves itself with to your server follows once the infrastructure plan is applied, because it needs ${displayName}'s resource: applying that shows it and asks for its approval separately.`,
+      });
     } else {
       const { plan: planned, applied } = await syncEdgeOriginHeader(deps, plan, {
         ...common,
@@ -117,11 +117,11 @@ export async function edgeOriginStep(
     const backend = outputText(outputs, backendOutput);
     // The plan names the service's active version, which applying the infrastructure changes.
     if (planOnly && (input.pending === true || id === undefined || backend === undefined)) {
-      follows(
-        deps,
-        input.later,
-        `The plan for the client certificate ${displayName} proves itself with to your server, when it needs a change, follows once the infrastructure plan is applied: applying that shows it and asks for its approval separately.`,
-      );
+      follows(deps, input.later, {
+        plan: `the plan for the client certificate ${displayName} proves itself with`,
+        why: `The plan for the client certificate ${displayName} proves itself with to your server, when it needs a change, follows once the infrastructure plan is applied: applying that shows it and asks for its approval separately.`,
+        when: "if it needs a change",
+      });
       return result;
     }
     if (id === undefined || backend === undefined) {

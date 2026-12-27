@@ -244,6 +244,15 @@ describe("the deploy with the agent", () => {
     expect(stepOf(server, undefined, "start").run).not.toContain("OPSCREW_RUN_ID");
   });
 
+  it("gives the kept start script a run id when the controllers run it with none (#664)", () => {
+    for (const [, plan] of RUNNERS) {
+      const script = stepOf(plan, "on", "start").run ?? "";
+      const at = script.indexOf(': "${OPSCREW_RUN_ID:=0}"');
+      expect(at).toBeGreaterThan(-1);
+      expect(at).toBeLessThan(script.indexOf("progress_line()"));
+    }
+  });
+
   it("keeps the progress and the ids in a recreate's hold and a rollback's database step", () => {
     const recreate = stepOf(withPlan(server, { deploy: { strategy: "recreate" } }), "on", "start");
     expect(recreate.run).toMatch(

@@ -6,14 +6,19 @@ import {
   CHECK_MARK,
   describeChanges,
   describePlan,
+  type FollowingPlan,
   findSavedPlan,
+  followingPlans,
   isPostgresExtensionEnableRequest,
   isPostgresRehearsalRequest,
+  laterTexts,
   loginsNeedSecrets,
   type MailServerOutcome,
+  type MorePlansFields,
   mailReplaceLines,
   mailServerRest,
   notCheckedText,
+  notCheckedTexts,
   OFFSITE_KEY_VARS,
   OWN_SERVER_BACKUPS_NOTE,
   type PendingPlan,
@@ -31,6 +36,7 @@ import {
   readSavedLocalPlan,
   readSavedPlanChanges,
   remakesLostServer,
+  requireNoUnmigratedRuntimeSwitch,
   restText,
   runProvision,
   runSecure,
@@ -448,10 +454,10 @@ function promotionReply(
  */
 function hostingPlanReply(
   messages: readonly { message: string }[],
-  input: { pending: readonly PendingPlan[]; plan: DeployPlan },
+  input: { pending: readonly PendingPlan[]; plan: DeployPlan; result: ProvisionResult },
   flag: string,
 ): { text: string; data: Record<string, unknown> } {
-  const { pending, plan } = input;
+  const { pending, plan, result } = input;
   const hashes = pending.map(({ hash }) => hash);
   if (hashes.length === 0) {
     return {
@@ -470,6 +476,7 @@ function hostingPlanReply(
     data: {
       ...plansData(pending),
       ...(dns !== undefined ? planData(dns) : {}),
+      ...morePlansData(result),
       applyCommand: command,
     },
   };
@@ -513,10 +520,18 @@ function replacedRecordTexts(
   ]);
 }
 
+/** The plans that can only be made once the ones shown are applied, as the CLI's last line has them. */
+function morePlansData(result: MorePlansFields): {
+  morePlans?: FollowingPlan[];
+} {
+  const morePlans = followingPlans(result);
+  return morePlans.length === 0 ? {} : { morePlans };
+}
+
 /** What a mail server's run left, in the structured content. */
 function mailData(outcome: MailServerOutcome): Record<string, unknown> {
   return {
-    ...(outcome.later.length > 0 ? { later: outcome.later } : {}),
+    ...(outcome.later.length > 0 ? { later: laterTexts(outcome.later) } : {}),
     ...(outcome.replaces.length > 0 ? { replaces: outcome.replaces } : {}),
   };
 }
@@ -547,7 +562,7 @@ function mailApplyLines(
         : [
             `OpsCrew doesn't manage the mail domain's DNS records: \`npx opscrew provision${flag}\` in a terminal lists the ones to set.`,
           ]),
-    ...later,
+    ...laterTexts(later),
     ...mailReplaceLines(result.mailServer, `npx opscrew provision${flag}`),
     `The user signs in at https://${plan.mailServer?.hostname}/admin as "admin" and creates the mailboxes there. \`npx opscrew provision${flag}\` in a terminal says where the password is: never read it into the chat.`,
     "",
@@ -845,6 +860,7 @@ export function registerDeployTools(
               postgresRebuildPlanHash: result.postgresRebuildPlanHash,
               phase: result.postgresRebuildSummary?.phase,
               postgresCutover: result.postgresCutover === true,
+              ...morePlansData(result),
             },
           };
         }
@@ -857,14 +873,15 @@ export function registerDeployTools(
         const pending = await pendingPlans(phase.paths, plan, result, PLAN_HINTS);
         const { messages } = call.reporter;
         if (plan.target.provider === "hosting") {
-          return hostingPlanReply(messages, { pending, plan }, flag);
+          return hostingPlanReply(messages, { pending, plan, result }, flag);
         }
         const own = plan.target.provider === "own";
         const portainer = plan.target.provider === "portainer";
         const local = plan.target.provider === "localhost";
         const { mailServer } = result;
         const cost = own || portainer ? undefined : plan.cost;
-        const { later = [], notChecked = [] } = result;
+        const notChecked = notCheckedTexts(result.notChecked);
+        const later = laterTexts(result.later);
         const provision = `npx opscrew provision${flag}`;
         if (pending.length === 0) {
           if (mailServer !== undefined) return mailRestReply(messages, mailServer, flag, cost);
@@ -875,6 +892,7 @@ export function registerDeployTools(
               data: {
                 ...(later.length > 0 ? { later } : {}),
                 ...(notChecked.length > 0 ? { notChecked } : {}),
+                ...morePlansData(result),
                 cost,
               },
             };
@@ -958,7 +976,7 @@ export function registerDeployTools(
           ...(unchecked === undefined ? [] : [unchecked]),
           ...(mailServer === undefined
             ? []
-            : [...mailServer.later, ...mailReplaceLines(mailServer, provision)]),
+            : [...laterTexts(mailServer.later), ...mailReplaceLines(mailServer, provision)]),
           ...(saved !== undefined && remakesLostServer(plan, saved)
             ? ["This plan makes a new, empty server in place of the one that is gone."]
             : []),
@@ -976,6 +994,7 @@ export function registerDeployTools(
             ...(later.length > 0 ? { later } : {}),
             ...(notChecked.length > 0 ? { notChecked } : {}),
             ...(mailServer === undefined ? {} : mailData(mailServer)),
+            ...morePlansData(result),
             cost,
             applyCommand: command,
           },
@@ -1085,6 +1104,22 @@ export function registerDeployTools(
             );
           const hash = postgresRebuildPlanHash.toLowerCase();
           const { appKey, name, flag } = await toolEnvironment(call.projectDir, app, environment);
+          const rebuildPaths = resolveProjectPaths(call.projectDir, {
+            env: deps.env,
+            app: appKey,
+            environment: name,
+          });
+          const rebuildTarget = await readArtifact("plan", rebuildPaths.files.plan).catch(
+            () => undefined,
+          );
+          if (rebuildTarget !== undefined) {
+            await requireNoUnmigratedRuntimeSwitch(
+              { paths: rebuildPaths, runner: deps.runner },
+              rebuildTarget,
+              `opscrew_apply${flag}`,
+              { flags: flag },
+            );
+          }
           requireDialogs(ctx, `opscrew provision${flag}`);
           const dialogs = dialogHandler(deps, ctx);
           const phase = await call.phaseDeps({
@@ -1193,6 +1228,14 @@ export function registerDeployTools(
         // A hosting account is set up in the terminal, before any dialog.
         const target = await readArtifact("plan", paths.files.plan).catch(() => undefined);
         if (target?.target.provider === "hosting") throw hostingInTerminal(flag);
+        if (target !== undefined) {
+          await requireNoUnmigratedRuntimeSwitch(
+            { paths: paths, runner: deps.runner },
+            target,
+            `opscrew_apply${flag}`,
+            { flags: flag },
+          );
+        }
         const terminal = `${applyCommand(`provision${flag}`, hashes, {
           ...(passwordLogins === undefined ? {} : { passwordLogins }),
           ...(publicImage === undefined ? {} : { publicImage }),
@@ -1408,7 +1451,7 @@ export function registerDeployTools(
             ? mailApplyLines({ ...result, mailServer }, plan, flag)
             : [
                 ...publishedLines(result),
-                ...(result.later ?? []),
+                ...laterTexts(result.later),
                 ...secretsNote,
                 "",
                 localOnlyRun
@@ -1446,7 +1489,7 @@ export function registerDeployTools(
               : {}),
             outputs: own || portainer ? {} : result.outputs,
             ...(swarmPlanHash === undefined ? {} : { swarmPlanHash }),
-            ...(result.later === undefined ? {} : { later: result.later }),
+            ...(result.later === undefined ? {} : { later: laterTexts(result.later) }),
             ...(swarmPlanHash !== undefined
               ? {}
               : mailServer === undefined

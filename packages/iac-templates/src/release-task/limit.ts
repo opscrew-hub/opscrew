@@ -1,14 +1,9 @@
-/**
- * How long the release command may take on a server and on a hosting account (#622): stopping a real
- * migration halfway is worse than a long wait for one that hangs.
- */
-export const RELEASE_LIMIT_MINUTES = 60;
-
-/**
- * How long it may take in the user's Portainer. Portainer deploys nothing else meanwhile, the
- * previous version neither, so the deploy's own wait there is only a little longer.
- */
-export const PORTAINER_RELEASE_MINUTES = 20;
+// How long the release command may take is the plan's to say (`@opscrew/plan-schema`).
+export {
+  PORTAINER_RELEASE_MINUTES,
+  RELEASE_LIMIT_MINUTES,
+  releaseLimitMinutes,
+} from "@opscrew/plan-schema";
 
 /**
  * What every target says of a release command that reached its limit there; `stopped` is false when

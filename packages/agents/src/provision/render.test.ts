@@ -185,12 +185,12 @@ describe("recordedRenderContext", () => {
     expect(context.deploySshPublicKey).toMatch(/^ssh-ed25519 /);
   });
 
-  it("asks GitHub about the agent only through agentGitHub", async () => {
+  it("asks the Git host about the agent only through agentSource", async () => {
     const deps = await createTestPhaseDeps();
     let asked = 0;
     const { serverAgent } = await recordedRenderContext(deps, testPlan(), {
       github: { owner: "acme", repo: "shop" },
-      agentGitHub: async () => {
+      agentSource: async () => {
         asked += 1;
         return undefined;
       },

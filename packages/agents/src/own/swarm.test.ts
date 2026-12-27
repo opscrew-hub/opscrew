@@ -34,6 +34,8 @@ async function makeOwnSwarmPlan(overrides?: {
   const base = parseArtifact("plan", await readFile(PLAN_FIXTURE, "utf8"), "plan.yaml");
   return DeployPlanSchema.parse({
     ...base,
+    // The fixture limits SSH, which a Swarm refuses (#670).
+    security: { ...base.security, sshAllowedCidrs: ["0.0.0.0/0", "::/0"] },
     dns: {
       ...base.dns,
       proxied: overrides?.proxied ?? false,
@@ -220,5 +222,12 @@ describe("own Swarm helpers (T7507 / ADR 0045)", () => {
 
     const withSnapshots = await makeOwnSwarmPlan({ snapshots: true });
     expect(() => requireOwnSwarmStack(withSnapshots)).toThrow(/snapshots/i);
+
+    const withPorts = DeployPlanSchema.parse({
+      ...publicPlan,
+      app: { ...publicPlan.app, publicPorts: [{ port: 25565, protocol: "tcp", purpose: "Game" }] },
+      deploy: { ...publicPlan.deploy, strategy: "recreate" },
+    });
+    expect(() => requireOwnSwarmStack(withPorts)).toThrow(/25565\/tcp \(app\.publicPorts\)/);
   });
 });

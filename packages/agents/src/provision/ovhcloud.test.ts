@@ -238,7 +238,11 @@ describe.skipIf(!findExecutable("git"))("an OVHcloud app through OpsCrew's flows
     const variable = 'variable "ovhcloud_project_id" {';
 
     // provision: the engine gets the project's id from the environment, never from a file.
+    // OVHcloud has the app's server only once this run created it.
+    const created = p.servers.servers;
+    p.servers.servers = [];
     const provisioned = await runProvision(p.deps, { services: p.services });
+    p.servers.servers = created;
     expect(provisioned.applied).toBe(true);
     expect(p.engine.planOptions[0]?.env?.TF_VAR_ovhcloud_project_id).toBe(OVH_PROJECT);
     expect(p.engine.planOptions[0]?.vars ?? {}).not.toHaveProperty("ovhcloud_project_id");

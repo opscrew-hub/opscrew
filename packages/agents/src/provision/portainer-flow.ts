@@ -24,7 +24,6 @@ import {
   drillName,
   drillScheduleHours,
   drillSlotText,
-  PORTAINER_RELEASE_MINUTES,
   PORTAINER_STACK_VARIABLES,
   portainerSecretVariables,
   portainerSnapshotsVolume,
@@ -35,10 +34,12 @@ import {
   portainerTarget,
   portainerWebhookHostname,
   type RuntimeContext,
+  releaseLimitMinutes,
   renderBackups,
   renderStorage,
   siteHosts,
   snapshotParts,
+  swarmAppVariable,
   swarmOneShots,
 } from "@opscrew/iac-templates";
 import {
@@ -96,7 +97,7 @@ import {
   writePlanIfChanged,
 } from "../shared";
 import { requireBasicAuthSecret } from "../shared/app-secrets";
-import { STACK_FOLLOWS } from "../shared/apply-command";
+import { STACK_FOLLOWS, STACK_PLAN } from "../shared/apply-command";
 import { checkDockerFor32Bit, PORTAINER_DOCKER_HINT } from "../shared/docker-32bit";
 import { reasonOf } from "../shared/errors";
 import { gitClient } from "../shared/github";
@@ -188,6 +189,7 @@ import {
   storageLogin,
 } from "./storage";
 import type {
+  LaterPlan,
   PortainerServices,
   ProvisionOptions,
   ProvisionResult,
@@ -746,7 +748,13 @@ export function preparePortainerStacks(
         secrets,
         valueKey,
         again: input.command,
-        ...(services.wait !== undefined ? { wait: services.wait } : {}),
+        // Portainer starts the app once the release command ended, which the plan may let take
+        // longer.
+        ...(services.wait !== undefined
+          ? { wait: services.wait }
+          : plan.app.releaseCommand !== undefined && plan.deploy.releaseTimeoutMinutes !== undefined
+            ? { wait: { timeoutMs: (releaseLimitMinutes(plan) + 10) * 60_000 } }
+            : {}),
         ...(stack.swarm !== undefined
           ? { swarmConfigs: stack.swarm.configs, stackFile: stack.swarm.stackFile }
           : {}),
@@ -1134,9 +1142,11 @@ export function requireStackValues(
     planOnly,
     where: "in your Portainer",
     seen: ({ variable, service, secret }, kept) => {
+      // By its name in the stack: standalone, no app variable has another one there.
       const name =
-        variable ??
-        variables.find((one) => one.service === service && one.secret === secret)?.variable;
+        variable === undefined
+          ? variables.find((one) => one.service === service && one.secret === secret)?.variable
+          : swarmAppVariable(variable);
       const held = name === undefined ? undefined : running?.[name];
       if (name === undefined || held === undefined) return "none";
       return kept !== undefined && held === valueFingerprint(valueKey, name, kept)
@@ -1158,7 +1168,7 @@ export function stagedDeployWords(plan: DeployPlan): string[] {
   }
   return [
     "Before each new version starts, the deploy workflow has these done, in this order:",
-    ...stageWords(plan, PORTAINER_RELEASE_MINUTES),
+    ...stageWords(plan),
     "If one of them fails, the version that runs goes on, and the new one isn't started.",
     ...(when === "always"
       ? []
@@ -1531,7 +1541,9 @@ export async function provisionPortainer(
           ...originTlsApply(deps, tls, services),
         });
   const cloudflareHash = sharedResult?.fields ?? {};
-  if (sharedResult?.infrastructureWaits) return { ...cloudflareHash, applied: false, outputs: {} };
+  if (sharedResult?.infrastructureWaits) {
+    return { ...cloudflareHash, later: sharedResult.later, applied: false, outputs: {} };
+  }
 
   // 3b. Render and write the files, with the stack Caddy's origin TLS as Cloudflare now has it.
   // Applying a saved plan keeps the infrastructure code the --plan-only run wrote, which that plan
@@ -1726,7 +1738,7 @@ export async function provisionPortainer(
       (updater || stringOutput(outputs, "portainer_tunnel_token") !== undefined);
     let originFollows = false;
     /** Why the stack plan isn't among this run's plans, when it isn't. */
-    const later: string[] = [];
+    const later: LaterPlan[] = [...(sharedResult?.later ?? [])];
     if (createsAppStack) {
       const state = await deployBranchState(git, github, plan);
       if (state !== "placeholder") {
@@ -1738,39 +1750,34 @@ export async function provisionPortainer(
       }
     }
     if (bucketPending) {
-      follows(
-        deps,
-        later,
-        `${STACK_FOLLOWS} once the app's bucket exists, because the app's stack gets the bucket's key. Applying the bucket's plan shows the stack plan and asks for its approval separately (in scripts: run with \`--approve\` and the hashes shown, then again with \`--approve\` and the stack plan's hash).`,
-      );
+      follows(deps, later, {
+        plan: STACK_PLAN,
+        why: `${STACK_FOLLOWS} once the app's bucket exists, because the app's stack gets the bucket's key. Applying the bucket's plan shows the stack plan and asks for its approval separately (in scripts: run with \`--approve\` and the hashes shown, then again with \`--approve\` and the stack plan's hash).`,
+      });
     } else if (backupsPending) {
-      follows(
-        deps,
-        later,
-        `${STACK_FOLLOWS} once the off-server copies' bucket exists, because the app's stack gets its key. Applying the bucket's plan shows the stack plan and asks for its approval separately (in scripts: run with \`--approve\` and the hashes shown, then again with \`--approve\` and the stack plan's hash).`,
-      );
+      follows(deps, later, {
+        plan: STACK_PLAN,
+        why: `${STACK_FOLLOWS} once the off-server copies' bucket exists, because the app's stack gets its key. Applying the bucket's plan shows the stack plan and asks for its approval separately (in scripts: run with \`--approve\` and the hashes shown, then again with \`--approve\` and the stack plan's hash).`,
+      });
     } else if (recipientPending) {
-      follows(
-        deps,
-        later,
-        `${STACK_FOLLOWS} once the recovery copy's age key exists, because the off-server copies are encrypted to it: a run that applies makes it, then shows the stack plan and asks for its approval separately (in scripts: run with \`--approve\` and the hashes shown and \`--key-out <path>\`, then again with \`--approve\` and the stack plan's hash).`,
-      );
+      follows(deps, later, {
+        plan: STACK_PLAN,
+        why: `${STACK_FOLLOWS} once the recovery copy's age key exists, because the off-server copies are encrypted to it: a run that applies makes it, then shows the stack plan and asks for its approval separately (in scripts: run with \`--approve\` and the hashes shown and \`--key-out <path>\`, then again with \`--approve\` and the stack plan's hash).`,
+      });
     } else if (!tokensKnown || tunnelChange(changes, "create", "replace")) {
-      follows(
-        deps,
-        later,
-        `${STACK_FOLLOWS} once this infrastructure plan is applied, because it needs the Cloudflare Tunnel's token. Applying it shows the stack plan and asks for its approval separately (in scripts: run with \`--approve\` and this hash, then again with \`--approve\` and the stack plan's hash).`,
-      );
+      follows(deps, later, {
+        plan: STACK_PLAN,
+        why: `${STACK_FOLLOWS} once this infrastructure plan is applied, because it needs the Cloudflare Tunnel's token. Applying it shows the stack plan and asks for its approval separately (in scripts: run with \`--approve\` and this hash, then again with \`--approve\` and the stack plan's hash).`,
+      });
     } else if (
       shared?.main !== undefined &&
       bringsOriginTls(shared.main.plan, ctx.originTls?.hostnames ?? [])
     ) {
       originFollows = true;
-      follows(
-        deps,
-        later,
-        `${STACK_FOLLOWS} once this Cloudflare plan is applied, because the stack's Caddy needs the origin certificate it creates. Applying it shows the stack plan and asks for its approval separately (in scripts: run with \`--approve\` and this hash, then again with \`--approve\` and the stack plan's hash).`,
-      );
+      follows(deps, later, {
+        plan: STACK_PLAN,
+        why: `${STACK_FOLLOWS} once this Cloudflare plan is applied, because the stack's Caddy needs the origin certificate it creates. Applying it shows the stack plan and asks for its approval separately (in scripts: run with \`--approve\` and this hash, then again with \`--approve\` and the stack plan's hash).`,
+      });
     } else {
       stackHash = (await stackStep(outputs, true)).hash;
     }
@@ -1792,6 +1799,7 @@ export async function provisionPortainer(
       command,
       phase,
       planOnly: true,
+      later,
     });
     if (learned.zoneLearned) await writePlanIfChanged(deps, plan);
     return {

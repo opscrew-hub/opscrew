@@ -39,6 +39,7 @@ import {
   MIN_DISK_RESERVE_MB,
   RETARGET_COMMAND,
   refused,
+  runtimeLabel,
   sizeText,
 } from "./texts";
 
@@ -69,6 +70,7 @@ export type GameMigrationRefusalCode =
   | "unsupported-target"
   | "another-move-in-progress"
   | "data-encryption-enabled"
+  | "switch-merged"
   | "same-runtime"
   | "extra-plan-changes"
   | "docker-agent-disabled"
@@ -96,7 +98,8 @@ export type GameMigrationRefusalCode =
   | "layout-collision"
   | "unsafe-filenames"
   | "old-paths-in-config"
-  | "agent-paths-not-carried";
+  | "agent-paths-not-carried"
+  | "native-image-processes";
 
 export interface GameMigrationRefusal {
   readonly code: GameMigrationRefusalCode;
@@ -360,19 +363,30 @@ export function evaluatePlanRefusals(ctx: GameMigrationRefusalContext): GameMigr
 
   const fromRuntime: GameMigrationRuntime = gameServerRuntimeOf(source);
   const toRuntime: GameMigrationRuntime = gameServerRuntimeOf(destination);
+  const deployedRuntime = source.deployment.gameRuntime;
+  const switchMerged =
+    gameServerMigrationOf(source) === undefined &&
+    deployedRuntime !== undefined &&
+    deployedRuntime !== fromRuntime;
 
-  // 4. Runtime must actually change.
-  if (fromRuntime === toRuntime) {
+  // 4. Runtime must actually change, and the switch must not already be merged on the deploy branch.
+  if (switchMerged) {
+    refusals.push({
+      code: "switch-merged",
+      message: `The deploy branch's plan already switched gameServer.runtime to "${fromRuntime}", while its deployment record shows "${deployedRuntime}" is still deployed, so the deploy branch no longer holds the old ${runtimeLabel(deployedRuntime)} settings.`,
+      hint: `Set \`game.runtime: ${deployedRuntime}\` back in opscrew/declared.yaml, run \`opscrew design\`, and merge that first. Then switch \`game.runtime\` back to \`${fromRuntime}\`, run \`opscrew design\`, and run \`${MIGRATE_COMMAND}\` before merging.`,
+    });
+  } else if (fromRuntime === toRuntime) {
     const other = fromRuntime === "docker" ? "linuxgsm" : "docker";
     refusals.push({
       code: "same-runtime",
       message: `Both the deployed plan and the working copy use gameServer.runtime "${fromRuntime}", so the plan does not change the runtime.`,
-      hint: `Set \`game.runtime: ${other}\` in opscrew/declared.yaml and run \`opscrew design\` (or update gameServer.runtime in opscrew/plan.yaml), then run \`${MIGRATE_COMMAND}\` again.`,
+      hint: `Set \`game.runtime: ${other}\` in opscrew/declared.yaml and run \`opscrew design\` (or update gameServer.runtime in opscrew/plan.yaml), then run \`${MIGRATE_COMMAND}\` again. If you already merged the runtime switch before migrating, set \`game.runtime: ${other}\` back in opscrew/declared.yaml, run \`opscrew design\`, merge that, then switch again and run \`${MIGRATE_COMMAND}\` before merging.`,
     });
   }
 
   // 5. No non-runtime changes in the same migration plan (plan.md D1).
-  if (fromRuntime !== toRuntime) {
+  if (!switchMerged && fromRuntime !== toRuntime) {
     const extraChanges = nonRuntimePlanDiff(source, destination);
     if (extraChanges.length > 0) {
       refusals.push({
@@ -447,6 +461,52 @@ export function evaluatePlanRefusals(ctx: GameMigrationRefusalContext): GameMigr
         code: "docker-destination-dockerfile",
         message: `The Docker destination's Dockerfile ("${dockerfilePath}") is missing from this repository (or points outside it).`,
         hint: `Create "${dockerfilePath}" inside the repository with your LinuxGSM image (see docs/guide/game-server-agent.md), commit it, then run \`${MIGRATE_COMMAND}\` again.`,
+      });
+    }
+  }
+
+  // 8b. Native destination cannot run image-based processes (enabled workers, enabled cron jobs,
+  //     releaseCommand, or preview seed; matches `renderCompose` in `@opscrew/iac-templates`).
+  if (toRuntime === "linuxgsm") {
+    const enabledWorkers = destination.processes.workers.filter((w) => w.enabled);
+    const enabledCron = destination.processes.cron.filter((c) => c.enabled);
+    const releaseCommand = destination.app.releaseCommand;
+    const previewSeed = destination.environment?.previews?.seed;
+    const items: string[] = [];
+    const nonRuntimeRemovals: string[] = [];
+    const workerNames = enabledWorkers.map((w) => `"${w.name}"`).join(", ");
+    if (enabledWorkers.length > 0) {
+      items.push(enabledWorkers.length === 1 ? `worker ${workerNames}` : `workers ${workerNames}`);
+    }
+    if (enabledCron.length > 0) {
+      const names = enabledCron.map((c) => `"${c.name}"`).join(", ");
+      items.push(enabledCron.length === 1 ? `cron job ${names}` : `cron jobs ${names}`);
+      nonRuntimeRemovals.push(
+        `remove ${names} from \`processes.cron\` (or set \`enabled: false\`)`,
+      );
+    }
+    if (releaseCommand !== undefined) {
+      items.push(`release command (\`app.releaseCommand\`)`);
+      nonRuntimeRemovals.push("remove `app.releaseCommand`");
+    }
+    // `null` says that previews get no seed.
+    if (typeof previewSeed === "string") {
+      items.push(`preview seed (\`environment.previews.seed\`)`);
+      nonRuntimeRemovals.push("remove `environment.previews.seed`");
+    }
+    if (items.length > 0) {
+      const workerRemoval =
+        enabledWorkers.length > 0
+          ? `remove ${workerNames} from \`processes.workers\` (or set \`enabled: false\`)`
+          : undefined;
+      const hint =
+        nonRuntimeRemovals.length === 0
+          ? `In opscrew/declared.yaml and opscrew/plan.yaml, ${workerRemoval}, then run \`${MIGRATE_COMMAND}\` again.`
+          : `Set \`game.runtime\` back to \`docker\`, ${nonRuntimeRemovals.join("; ")}, run \`opscrew design\` and \`opscrew provision\`, then switch \`game.runtime\` to \`linuxgsm\`${workerRemoval !== undefined ? ` and ${workerRemoval}` : ""} and run \`${MIGRATE_COMMAND}\` again.`;
+      refusals.push({
+        code: "native-image-processes",
+        message: `Bare-metal LinuxGSM has no app image, so the destination plan cannot keep ${items.join(", ")}.`,
+        hint,
       });
     }
   }

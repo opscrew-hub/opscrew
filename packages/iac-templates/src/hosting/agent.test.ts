@@ -41,6 +41,9 @@ describe("agentScript", () => {
     const command = { ...STATIC_SITE, releaseCommand: "npm run migrate" };
     const limited = agentScript(renderAgentSettings(command));
     expect(limited).toContain('timeout -s KILL 3600 bash -c "$RELEASE_COMMAND" 9>&-');
+    // The plan's own limit (#664).
+    expect(agentScript(renderAgentSettings(command), 240)).toContain("timeout -s KILL 14400 ");
+    expect(agentScript(renderAgentSettings(command), 240)).toContain("within 240 minutes");
     const [before, after] = limited.split(/^ {4}local began=\$SECONDS\n[\s\S]*?^ {4}\}\n/m);
     expect(AGENT_SH.startsWith(before ?? "none")).toBe(true);
     expect(AGENT_SH.endsWith(after ?? "none")).toBe(true);

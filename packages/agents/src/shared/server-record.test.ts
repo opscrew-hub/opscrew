@@ -27,6 +27,7 @@ import {
   restoreOldConnection,
   setAsideOldConnection,
   updateServerAddresses,
+  withUnmadeServers,
 } from "./server-record";
 
 const OLD_OWN: OwnServerConnectionInput = {
@@ -151,6 +152,30 @@ describe("a move's connections in server.json", () => {
     expect(record.own).toBeUndefined();
     expect(record.portainer?.environmentId).toBe(2);
     expect(record.retarget?.fromPortainer).toBeUndefined();
+  });
+});
+
+describe("withUnmadeServers", () => {
+  it("leaves out the addresses of the servers a plan makes, and keeps them in the file", async () => {
+    const deps = await createTestPhaseDeps();
+    const servers = { data: { ipv4: OWN_IPV4 }, web: { ipv4: LAN_IPV4 } };
+    await updateServerAddresses(deps.paths, (current) => ({
+      ...current,
+      deployment: { ipv4: SERVER_IPV4 },
+      servers,
+    }));
+    expect(withUnmadeServers(deps, new Set())).toBe(deps);
+    const { paths } = withUnmadeServers(deps, new Set(["app", "data"]));
+    expect(await readServerAddresses(paths)).toEqual({
+      schemaVersion: 1,
+      servers: { web: servers.web },
+    });
+    // A step that writes the record keeps what the reader left out.
+    await updateServerAddresses(paths, (current) => ({ ...current }));
+    expect(await readServerAddresses(deps.paths)).toMatchObject({
+      deployment: { ipv4: SERVER_IPV4 },
+      servers,
+    });
   });
 });
 

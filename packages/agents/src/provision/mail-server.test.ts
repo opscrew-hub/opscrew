@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FakeDocker } from "@opscrew/connector-docker/testing";
 import { hostPlanHash } from "@opscrew/connector-ssh-host";
+import type { ServerSnapshotApi } from "@opscrew/contracts";
 import { exists, findExecutable } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { readArtifact, writeArtifact } from "@opscrew/plan-schema";
@@ -31,6 +32,7 @@ import {
   mailZone,
 } from "./__fixtures__/mail-server";
 import { mailcowSecretsFile } from "./mailcow-secrets";
+import { followingPlans, laterTexts } from "./more-plans";
 import { runProvision } from "./run";
 import { OFFSITE_KEY_VARS } from "./storage";
 import type { ProvisionOptions, ProvisionServices } from "./types";
@@ -170,7 +172,12 @@ describe.skipIf(!findExecutable("git"))("provision of a mail server (103)", () =
     expect(result.serverHostPlanHashes).toHaveLength(1);
     expect(result.mailServer).toMatchObject({
       dns: true,
-      later: [expect.stringContaining("DKIM key")],
+      later: [
+        {
+          plan: "the plan for the mail domain's DNS records",
+          why: expect.stringContaining("DKIM key"),
+        },
+      ],
       replaces: [],
     });
     expect(s.engine.calls).not.toContain("apply");
@@ -377,6 +384,23 @@ describe.skipIf(!findExecutable("git"))("provision of a mail server (103)", () =
     },
   );
 
+  it("buys no second server when the provider has the mail server and no state is here (#663)", async () => {
+    const { deps, engine, handler, services } = await cloudProject();
+    const { name } = mailPlan({ cloud: true }).app;
+    const servers = {
+      findAppServers: async () => [{ id: "4711", name, status: "running" }],
+    } as unknown as ServerSnapshotApi;
+    const provider = { ...services.provider, servers } as ProvisionServices["provider"];
+    await expect(runProvision(deps, { services: { ...services, provider } })).rejects.toMatchObject(
+      {
+        code: "PHASE_PRECONDITION",
+        message: expect.stringContaining(`has the server ${name} (id 4711)`),
+      },
+    );
+    expect(engine.calls).toEqual([]);
+    expect(handler.requests).toEqual([]);
+  });
+
   it("does the same on a server OpsCrew creates, over the deploy login", async () => {
     const { deps, handler, host, mailcow, services, zone } = await cloudProject();
     await runProvision(deps, { services });
@@ -432,13 +456,36 @@ describe.skipIf(!findExecutable("git"))("provision of a mail server (103)", () =
     expect(zone.all).toHaveLength(6);
   });
 
+  it("plans nothing on a server its plan replaces, and names what the new one needs", async () => {
+    const { deps, engine, host, services, zone } = await cloudProject();
+    await runProvision(deps, { services });
+    const [applies, records] = [host.applies.length, zone.all.length];
+    engine.scenario.changes = [
+      {
+        address: "module.server.hcloud_server.this",
+        type: "hcloud_server",
+        name: "this",
+        provider: "registry.opentofu.org/hetznercloud/hcloud",
+        action: "replace",
+      },
+    ];
+    const result = await runProvision(deps, { services, planOnly: true });
+    expect(result.planHash).toBeDefined();
+    expect([result.serverHostPlanHashes, result.mailDnsPlanHash]).toEqual([undefined, undefined]);
+    expect(followingPlans(result)).toEqual([
+      { plan: "the host plan that installs mailcow", certain: true },
+      { plan: "the plan for the mail domain's DNS records", certain: true },
+    ]);
+    expect([host.applies.length, zone.all.length]).toEqual([applies, records]);
+  });
+
   it("says with --plan-only that mailcow's plan follows once the server exists", async () => {
     const { deps, engine, services } = await cloudProject();
     const result = await runProvision(deps, { services, planOnly: true });
     expect(result.planHash).toBeDefined();
     expect(result.serverHostPlanHashes).toBeUndefined();
     expect(engine.applied).toEqual([]);
-    expect(result.mailServer?.later).toEqual([
+    expect(laterTexts(result.mailServer?.later)).toEqual([
       expect.stringContaining("The host plan that installs mailcow follows"),
       expect.stringContaining("DKIM key"),
     ]);

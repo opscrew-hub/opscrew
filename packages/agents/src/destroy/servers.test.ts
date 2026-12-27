@@ -22,6 +22,7 @@ import { splitPlan, withNetwork } from "../network/__fixtures__/plans";
 import { nativeServersPlan } from "../provision/__fixtures__/native-servers";
 import { removalNotes } from "../provision/servers";
 import { ensureStatePassphrase, type HostAdapterApi, recordOwnServer } from "../shared";
+import { provisionedPlanSha256 } from "../shared/provisioned-plan";
 import { readServerAddresses, updateServerAddresses } from "../shared/server-record";
 import {
   createProject,
@@ -1124,13 +1125,21 @@ describe.skipIf(!findExecutable("git"))(
         host,
         game: host === "own" ? "mcserver" : "armarserver",
       });
-      return DeployPlanSchema.parse({
+      const deployed = DeployPlanSchema.parse({
         ...plan,
         deployment: {
           ...plan.deployment,
           lastPlanHash: "a".repeat(64),
           lastApplyAt: "2026-12-10T09:00:00.000Z",
           firstDeployAt: "2026-12-10T09:30:00.000Z",
+        },
+      });
+      return DeployPlanSchema.parse({
+        ...deployed,
+        deployment: {
+          ...deployed.deployment,
+          provisionedPlanSha256: provisionedPlanSha256(deployed, "0.2.0"),
+          provisionedBy: "0.2.0",
         },
       });
     }

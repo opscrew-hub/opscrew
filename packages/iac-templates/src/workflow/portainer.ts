@@ -11,7 +11,7 @@ import {
   portainerStackTemplatePath,
 } from "../portainer-target/stack";
 import { portainerTarget } from "../providers";
-import { PORTAINER_RELEASE_MINUTES } from "../release-task/limit";
+import { releaseLimitMinutes } from "../release-task/limit";
 import { PORTAINER_VERSION_PATH } from "../runtime/services";
 import type { RenderContext, RenderedFile } from "../types";
 import { buildReads } from "./build";
@@ -76,12 +76,14 @@ const HEALTH_INTERVAL = 10;
 const HEALTH_ATTEMPTS = { updater: 60, cloudflare: 30 } as const;
 
 /**
- * The fewest checks with a release command: the 20 minutes it may take (#622), and 5 for the image
+ * The fewest checks with a release command: the time it may take ({@link releaseLimitMinutes},
+ * #622), and 5 for the image
  * pull before. The command has ended by then, so Portainer takes the previous version again; in the
  * `updater` mode it may have started a failed command a second time, and takes that version only
  * once this one ended too.
  */
-const RELEASE_ATTEMPTS = ((PORTAINER_RELEASE_MINUTES + 5) * 60) / HEALTH_INTERVAL;
+const releaseAttempts = (plan: DeployPlan) =>
+  ((releaseLimitMinutes(plan) + 5) * 60) / HEALTH_INTERVAL;
 
 /**
  * How many checks the deploy waits for a new version. Portainer starts the app only once the
@@ -92,7 +94,7 @@ function healthAttempts(plan: DeployPlan): number {
   const { redeploy, swarm } = portainerTarget(plan.target);
   const release = plan.app.releaseCommand !== undefined && swarm !== true;
   const more = Math.ceil((plan.deploy.healthTimeoutSeconds ?? 0) / HEALTH_INTERVAL);
-  return Math.max(HEALTH_ATTEMPTS[redeploy], release ? RELEASE_ATTEMPTS : 0) + more;
+  return Math.max(HEALTH_ATTEMPTS[redeploy], release ? releaseAttempts(plan) : 0) + more;
 }
 
 /**
@@ -243,7 +245,7 @@ function healthScript(plan: DeployPlan, attempts: number): string[] {
   const release =
     plan.app.releaseCommand === undefined || swarm === true
       ? ""
-      : ` The release command (app.releaseCommand) has ${PORTAINER_RELEASE_MINUTES} minutes there: when it didn't finish within them, the log of the stack's release container says so. Check then that it exits when its work is done.`;
+      : ` The release command (app.releaseCommand) has ${releaseLimitMinutes(plan)} minutes there: when it didn't finish within them, the log of the stack's release container says so. Check then that it exits when its work is done.`;
   const where = `Portainer shows why under Stacks → ${portainerStackName(plan)}.${release}${route}`;
   const staged = deploysInStages(plan);
   const failed =

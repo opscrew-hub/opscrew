@@ -44,6 +44,7 @@ import {
   ScriptedRunner,
 } from "../testing";
 import { adoptApproved, adoptionNotes, requireAdoptableServer } from "./adopted";
+import { followingPlans } from "./more-plans";
 import { runProvision } from "./run";
 import type { ProvisionServices } from "./types";
 
@@ -537,6 +538,9 @@ describe.skipIf(!findExecutable("git"))("runProvision for a server the user orde
     });
     expect(p.events).not.toContain("adopt");
     expect(p.engine.applies).toEqual([]);
+    expect(followingPlans(planned)).toEqual([
+      { plan: "the host plan for the new server", certain: true },
+    ]);
     return {
       planned,
       hashes: [planned.cloudflarePlanHash, planned.planHash].filter(

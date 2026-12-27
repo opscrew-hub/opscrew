@@ -26,6 +26,7 @@ import {
   renderSwarmStack,
   SWARM_NEW_COMPANION,
   SWARM_RELEASE_SERVICE,
+  swarmAppVariable,
   swarmOneShots,
   swarmStackEnvKeys,
 } from "@opscrew/iac-templates";
@@ -551,17 +552,20 @@ export function ownSwarmStackEnv(
     content === undefined ? [] : swarmStackEnvKeys(content),
   );
   const keys = [...new Set([...named, ...held])].sort();
-  const appNames = new Set([...values.appNames, ...Object.keys(values.app)]);
+  // By their names in the stack's environment.
+  const appNames = new Map(
+    [...values.appNames, ...Object.keys(values.app)].map((name) => [swarmAppVariable(name), name]),
+  );
   for (const key of keys) {
     if (Object.hasOwn(values.opscrew, key)) {
       const value = values.opscrew[key];
       if (value === undefined) missing.push(key);
       else env[key] = value;
-    } else if (appNames.has(key)) {
-      env[key] = values.app[key] ?? "";
-    } else {
-      missing.push(key);
+      continue;
     }
+    const name = appNames.get(key);
+    if (name === undefined) missing.push(key);
+    else env[key] = values.app[name] ?? "";
   }
   if (missing.length > 0) {
     throw new OpsCrewError(

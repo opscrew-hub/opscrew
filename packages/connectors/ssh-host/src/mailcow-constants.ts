@@ -27,7 +27,10 @@ export const MAILCOW_PROJECT = "mailcowdockerized";
 /** The install's log, root-only: a dropped SSH session can't stop a command that writes to it. */
 export const MAILCOW_LOG = "/var/log/opscrew/mailcow.log";
 
-/** The ports mailcow answers the internet on; a copy of plan-schema's `MAIL_SERVER_PORTS`. */
+/**
+ * The ports mailcow answers the internet on; a copy of plan-schema's `MAIL_SERVER_PORTS`, which
+ * `@opscrew/agents` compares it with.
+ */
 export const MAIL_SERVER_HOST_PORTS = [25, 80, 110, 143, 443, 465, 587, 993, 995, 4190] as const;
 
 /** What the server must have; a copy of plan-schema's `MAIL_SERVER_NEEDS` (`diskGb` is free). */

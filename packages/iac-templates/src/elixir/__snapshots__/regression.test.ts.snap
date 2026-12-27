@@ -42,6 +42,6 @@ exports[`non-Elixir plans render byte-for-byte identically after feature 087 (SC
 {
   ".dockerignore": "fe1cdcd6d60bcf9f9f86c70b27fcc3070436f7cd53123715acf27848d2e2d972",
   ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
-  "opscrew/runtime/compose.yaml": "e7b2673895c191418f0563acfb708f722b62685154159b5fd63ace524a0eca84",
+  "opscrew/runtime/compose.yaml": "fac73c8d040eca4ab7c73094258983180f77c143e22d65db83b32f802fa82052",
 }
 `;
