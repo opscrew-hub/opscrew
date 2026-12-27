@@ -1667,4 +1667,38 @@ describe("bare-metal dialect helpers (findings 8, 9, 10, 11)", () => {
       );
     }
   });
+
+  it("routes zeroId native source dialects (Conan Exiles, Palworld) through GAME_RCON.runCommand with zeroId: true (T9135, T9136)", () => {
+    for (const [scriptName, dialect] of [
+      ["ceserver", "conan"],
+      ["pwserver", "palworld"],
+    ] as const) {
+      const plan = DeployPlanSchema.parse({
+        ...noWebProcessPlan({ provider: "own" }),
+        gameServer: {
+          runtime: "linuxgsm",
+          linuxgsm: { serverScript: scriptName },
+          agent: {
+            enabled: true,
+            console: "rcon",
+            allowedActions: ["status", "restart", "world-backup"],
+            worldDir: "world",
+            backupLimits: { dir: "copies", minFreeDiskMb: 100, maxCount: 1 },
+            rcon: {
+              port: 25575,
+              passwordVar: "RCON_PASSWORD",
+              protocol: "source",
+              dialect,
+            },
+            controls: [{ id: "players.list", version: 1, handler: "players.list" }],
+          },
+        },
+      });
+      const rendered = renderNativeGameAgentScript(plan);
+      expect(rendered, dialect).toContain(
+        'if ((protocol === "source" && rconGame.zeroId !== true) || protocol === "bercon")',
+      );
+      expect(rendered, dialect).toContain("zeroId: rconGame.zeroId === true");
+    }
+  });
 });

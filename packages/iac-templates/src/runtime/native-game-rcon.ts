@@ -467,7 +467,7 @@ export const LINUXGSM_RCON_DIALECT = String.raw`  function dialectAdapter() {
       (all, secret) => (typeof secret === "string" && secret.length > 0 ? all.replaceAll(secret, "[REDACTED]") : all),
       text,
     );
-    if (protocol === "source" || protocol === "bercon") {
+    if ((protocol === "source" && rconGame.zeroId !== true) || protocol === "bercon") {
       return {
         protocol,
         version: 1,
