@@ -45,3 +45,8 @@ export function jsRuntimeSecurity(plan: DeployPlan): { read_only?: true; tmpfs?:
 export function jsKamalProxyFlags(plan: DeployPlan): string {
   return jsRuntimeOf(plan) === undefined ? "" : " --forward-headers";
 }
+
+/** The variables of OpsCrew's own that the image of a JavaScript runtime works with. */
+export function jsImageVariables(plan: DeployPlan): readonly string[] {
+  return Object.keys(jsRuntimeEnvironment(plan));
+}

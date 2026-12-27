@@ -39,6 +39,7 @@ import {
   renderStorage,
   siteHosts,
   snapshotParts,
+  swarmAppVariable,
   swarmOneShots,
 } from "@opscrew/iac-templates";
 import {
@@ -1141,9 +1142,11 @@ export function requireStackValues(
     planOnly,
     where: "in your Portainer",
     seen: ({ variable, service, secret }, kept) => {
+      // By its name in the stack: standalone, no app variable has another one there.
       const name =
-        variable ??
-        variables.find((one) => one.service === service && one.secret === secret)?.variable;
+        variable === undefined
+          ? variables.find((one) => one.service === service && one.secret === secret)?.variable
+          : swarmAppVariable(variable);
       const held = name === undefined ? undefined : running?.[name];
       if (name === undefined || held === undefined) return "none";
       return kept !== undefined && held === valueFingerprint(valueKey, name, kept)

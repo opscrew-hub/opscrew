@@ -17,6 +17,7 @@ import {
   type RuntimeContext,
   renderSwarmStack,
   requireSwarmStackSupport,
+  swarmAppVariable,
   swarmStackEnvKeys,
 } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
@@ -201,7 +202,8 @@ export function swarmConfigContents(swarm: RenderedSwarmStack): Record<string, s
  * The Swarm stack's `Env`: each of its variables ({@link swarmEnvKeys}) from `values`. OpsCrew's
  * own variables (`values.opscrew`: the services' secrets, the database's login, the tunnel's
  * token) need a value, so a missing one never becomes an empty password (FR-7507); an app
- * variable without a production value is sent empty, as for every Portainer stack. A variable
+ * variable (under its name in the stack, `swarmAppVariable`) without a production value is sent
+ * empty, as for every Portainer stack. A variable
  * that is neither stops plainly. Never prints a value.
  */
 export function swarmStackEnv(
@@ -218,17 +220,19 @@ export function swarmStackEnv(
 ): Record<string, string> {
   const env: Record<string, string> = {};
   const missing: string[] = [];
-  const appNames = new Set([...values.appNames, ...Object.keys(values.app)]);
+  const appNames = new Map(
+    [...values.appNames, ...Object.keys(values.app)].map((name) => [swarmAppVariable(name), name]),
+  );
   for (const key of swarmEnvKeys(swarm, held)) {
     if (Object.hasOwn(values.opscrew, key)) {
       const value = values.opscrew[key];
       if (value === undefined) missing.push(key);
       else env[key] = value;
-    } else if (appNames.has(key)) {
-      env[key] = values.app[key] ?? "";
-    } else {
-      missing.push(key);
+      continue;
     }
+    const name = appNames.get(key);
+    if (name === undefined) missing.push(key);
+    else env[key] = values.app[name] ?? "";
   }
   if (missing.length > 0) {
     throw new OpsCrewError(

@@ -40,7 +40,7 @@ exports[`Ruby apps without a Ruby runtime render as before feature 085 (SC-8501)
 {
   ".dockerignore": "fe1cdcd6d60bcf9f9f86c70b27fcc3070436f7cd53123715acf27848d2e2d972",
   ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
-  "opscrew/runtime/compose.yaml": "19ebb7dc05222fa116d0128aa62d2ddecc7c5d19c2eada60f4e906b75167b218",
+  "opscrew/runtime/compose.yaml": "0a62a7c61a21db1d0f578ea2b4064dab122a53cfd0c661d3db712e95f1bcf1a5",
 }
 `;
 
