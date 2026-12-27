@@ -551,9 +551,14 @@ describe.skipIf(!findExecutable("git"))("opscrew provision for the user's Portai
     s.github.secrets.set("OPSCREW_AGENT_TOKEN", token);
     s.github.variables.set("OPSCREW_AGENT_URL", "wss://app.example.com/agent");
     await s.run();
-    expect(s.deps.reporter.text()).toContain(
-      "so OpsCrew installs none in your existing Portainer. The dashboard keeps reading the app's logs through GitHub Actions.",
+    const warnings = s.deps.reporter.lines.filter(
+      (line) =>
+        line.level === "warn" &&
+        line.message.includes(
+          "so OpsCrew installs none in your existing Portainer. The dashboard keeps reading the app's logs through GitHub Actions.",
+        ),
     );
+    expect(warnings).toHaveLength(1);
     const published = await everythingPublished(s);
     expect(published).not.toContain("opscrew-agent");
     expect(published).not.toContain(token);

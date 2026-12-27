@@ -491,4 +491,18 @@ describe.skipIf(!findExecutable("git"))("provision of a mail server (103)", () =
     ]);
     expect(deps.reporter.text()).toContain("The host plan that installs mailcow follows");
   });
+
+  it("warns once when the server-agent token is set and goes on normally (#667)", async () => {
+    const { deps, services } = await cloudProject();
+    const github = new FakeGitHub();
+    github.secrets.set("OPSCREW_AGENT_TOKEN", "stored");
+    const result = await runProvision(deps, { services: { ...services, github }, planOnly: true });
+    expect(result.planHash).toBeDefined();
+    const warnings = deps.reporter.lines.filter(
+      (line) =>
+        line.level === "warn" &&
+        line.message.includes("so OpsCrew installs none on a mail server."),
+    );
+    expect(warnings).toHaveLength(1);
+  });
 });

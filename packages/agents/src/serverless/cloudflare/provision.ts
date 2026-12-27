@@ -11,7 +11,6 @@ import { deploySetupCheck, provisionCheck, resumeCheck } from "../../check/provi
 import { provisionUptime } from "../../check/uptime";
 import type { PhaseDeps } from "../../context";
 import { builderCicd } from "../../environments/branches";
-import { reportServerAgent, serverAgentOf } from "../../provision/agent";
 import { setupCloudflare, setupCloudflareAccount, setupGitHub } from "../../provision/credentials";
 import { deploySetupDependabot } from "../../provision/dependabot";
 import { onlyPlans } from "../../provision/known-values";
@@ -125,8 +124,6 @@ export async function provisionCloudflareWorkers(
       mayRefuse: onlyPlans(options),
     });
   }
-  // OpsCrew's agent runs on servers only: with its token, say why there is none here.
-  reportServerAgent(deps, await serverAgentOf(deps, input.plan, github));
   const client = sharedCloudflareClient(deps, services);
   const deployToken = await requireWorkersTokens(deps, {
     client,
