@@ -800,8 +800,7 @@ async function savedInfrastructureHashes(
     if (savedPlan?.planFile.endsWith(ROTATION_PLAN_SUFFIX)) continue;
     // A managed cloud's saved plan (AWS, Azure, Google Cloud) is only ever applied in that cloud's
     // root, never in a server's or a serverless target's.
-    if (Object.values(MANAGED_PLAN_SUFFIXES).some((suffix) => savedPlan?.planFile.endsWith(suffix)))
-      continue;
+    if (MANAGED_PLAN_SUFFIXES.some((suffix) => savedPlan?.planFile.endsWith(suffix))) continue;
     if (savedPlan !== undefined) saved.set(hash, savedPlan);
     // A host plan's (a server's or a runner machine's) or the local plan's hash is granted by the
     // approval handler: it never names the infrastructure plan.

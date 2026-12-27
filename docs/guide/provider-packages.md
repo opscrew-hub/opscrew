@@ -171,8 +171,8 @@ below is one file or folder, and `gcp` is the example to copy.
 | `packages/cli/src/bundled-providers.ts` | The line that ships the package with the CLI, and the dependency in `package.json` |
 | `docs/guide/<id>.md` | Its guide page |
 
-Add the id first, then run `pnpm turbo run typecheck --continue`: it names every table that still needs a row.
-It doesn't notice a missing package, line in the plan's target, interview answer, line in the CLI or guide page.
+Add the id first, then run `pnpm turbo run typecheck --continue`: it names every table that still needs a row,
+and the plan's target. It doesn't notice a missing package, interview answer, line in the CLI or guide page.
 
 ## A Git host
 

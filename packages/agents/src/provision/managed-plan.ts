@@ -7,6 +7,7 @@
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import type { IacEngine, PlanSummary, PolicyResult } from "@opscrew/contracts";
+import { type ManagedCloudProvider, ManagedCloudProviderSchema } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { type StateVersion, stateVersion } from "../shared/managed-place";
 import {
@@ -18,21 +19,17 @@ import {
 } from "./plan-apply";
 import type { SavedPlan } from "./types";
 
-/** The managed clouds whose plans are saved, by the prefix their plan files carry. */
-export type ManagedPlanCloud = "aws" | "azure" | "gcp";
-
 /**
  * The ending of each managed cloud's saved plan files, so a hash never names another root's plan:
  * neither another cloud's nor, on a server or serverless target, a managed cloud's.
  */
-export const MANAGED_PLAN_SUFFIXES: Readonly<Record<ManagedPlanCloud, string>> = {
-  aws: ".aws.tfplan",
-  azure: ".azure.tfplan",
-  gcp: ".gcp.tfplan",
-};
+const planSuffix = (cloud: ManagedCloudProvider): string => `.${cloud}.tfplan`;
+
+export const MANAGED_PLAN_SUFFIXES: readonly string[] =
+  ManagedCloudProviderSchema.options.map(planSuffix);
 
 export interface ManagedPlanOptions {
-  readonly cloud: ManagedPlanCloud;
+  readonly cloud: ManagedCloudProvider;
   readonly engine: IacEngine;
   /** The root module's folder. */
   readonly dir: string;
@@ -59,7 +56,7 @@ export async function managedPlan(
   options: ManagedPlanOptions,
 ): Promise<ManagedPlan> {
   const command = "opscrew provision";
-  const suffix = MANAGED_PLAN_SUFFIXES[options.cloud];
+  const suffix = planSuffix(options.cloud);
   for (const hash of options.approveHashes ?? []) {
     const saved = await findSavedPlan(deps.paths.files.plansDir, hash, {
       hint: `Run \`${command} --plan-only\` again, review the plan and approve the new hash.`,
