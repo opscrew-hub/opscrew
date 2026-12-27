@@ -321,7 +321,7 @@ export const LINUXGSM_RCON_GAMES: Readonly<Record<string, LinuxGsmRconGame>> = {
   l4dserver: sourceGame("l4dserver", "left4dead", { file: "server.cfg" }),
   cs2server: sourceGame("cs2server", "game/csgo", {
     evidence:
-      "LinuxGSM starts the game with this config, which has no rcon_password line of its own; clients made for the game speak the protocol, and their guides start it with -usercon, which LinuxGSM doesn't pass.",
+      "LinuxGSM starts the game with this config, which has no rcon_password line of its own; answered RCON on LinuxGSM's own start line without -usercon in LinuxGSM's container (ghcr.io/gameservermanagers/gameserver:cs2, https://github.com/opscrew-hub/templates/actions/runs/52038704736); a server without Docker wasn't tried.",
   }),
   mcserver: MINECRAFT,
   pmcserver: MINECRAFT,

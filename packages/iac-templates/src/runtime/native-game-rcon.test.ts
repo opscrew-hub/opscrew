@@ -809,7 +809,11 @@ describe("the agent of a game with console: rcon", () => {
   it("says for each game what may keep it from listening", () => {
     const hint = (script: string) =>
       renderNativeGameAgentScript(planOf(script, { rcon: RCON_PORT(script) }));
-    expect(hint("cs2server")).toContain("only with -usercon");
+    const cs2Hint = hint("cs2server");
+    expect(cs2Hint).not.toContain("only with -usercon");
+    expect(cs2Hint).toContain("rcon_password in serverfiles/game/csgo/cfg/cs2server.cfg");
+    expect(cs2Hint).toContain("try adding -usercon");
+    expect(cs2Hint.indexOf("cs2server.cfg")).toBeLessThan(cs2Hint.indexOf("-usercon"));
     for (const script of ["cssserver", "sbserver"]) {
       expect(hint(script)).not.toContain("-usercon");
       expect(hint(script)).not.toContain("BattlEye is off");
