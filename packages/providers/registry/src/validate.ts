@@ -1,8 +1,10 @@
 import {
+  BACKUP_STORAGE_PROVIDERS,
   CLOUD_PROVIDER_CONTRACT_VERSION,
   CLOUD_PROVIDER_DECLARATIONS,
   type CloudProviderDeclaration,
   type CloudProviderDefinition,
+  OBJECT_STORAGE_PROVIDERS,
 } from "@opscrew/contracts";
 import { isRecord, OpsCrewError, zodIssues } from "@opscrew/core";
 import {
@@ -343,8 +345,62 @@ const texts = z.object({
   }),
 });
 
+type ObjectStorage = NonNullable<Definition["objectStorage"]>;
+type ConsoleKey = Extract<ObjectStorage["key"], { made: "console" }>;
+
+const objectStorage = z
+  .object({
+    name: z.string().min(1),
+    regionAt: fn<ObjectStorage["regionAt"]>(),
+    regions: lines.min(1).optional(),
+    regionDescription: fn<ObjectStorage["regionDescription"]>(),
+    endpoint: fn<NonNullable<ObjectStorage["endpoint"]>>().optional(),
+    signing: z.object({ region: z.string().min(1), note: z.string().min(1) }).optional(),
+    rclone: z.object({
+      provider: z.string().min(1),
+      moveProvider: z.string().min(1).optional(),
+    }),
+    key: z.discriminatedUnion("made", [
+      z.object({
+        made: z.literal("console"),
+        steps: fn<ConsoleKey["steps"]>(),
+        place: z.string().min(1),
+      }),
+      z.object({
+        made: z.literal("ordered"),
+        sizeGb: z.number().positive(),
+        transfer: z.string().min(1),
+        panel: z.string().min(1),
+      }),
+    ]),
+    backups: z.object({ expires: z.boolean(), regionHelp: z.string().min(1) }).optional(),
+    monthlyPrice: fn<ObjectStorage["monthlyPrice"]>(),
+    offeredWhere: z.string().min(1),
+    egressText: fn<NonNullable<ObjectStorage["egressText"]>>().optional(),
+  })
+  .superRefine((storage, ctx) => {
+    const refuse = (field: string, message: string) =>
+      ctx.addIssue({ code: "custom", path: [field], message });
+    const console = storage.key.made === "console";
+    if (console && storage.endpoint === undefined) {
+      refuse("endpoint", "is required with a key the user makes: only an order's answer has one");
+    }
+    if (storage.endpoint === undefined && storage.signing === undefined) {
+      refuse("signing", "is required without an endpoint, whose region is no S3 region");
+    }
+    if (console !== (storage.egressText !== undefined)) {
+      refuse("egressText", "is needed exactly with a key the user makes: only such a bucket moves");
+    }
+  });
+
 /** The declarations a definition is read against: the generated list's (ADR 0041). */
 type Declarations = readonly CloudProviderDeclaration<RegExp>[];
+
+/** The ids whose declaration has `objectStorage`, and those whose bucket may hold copies. */
+interface StorageLists {
+  all: readonly string[];
+  backups: readonly string[];
+}
 
 /**
  * The contract's shape. Typed against `CloudProviderDefinition`, so a required field the contract
@@ -370,11 +426,12 @@ const definitionSchema: z.ZodType<Definition> = z.object({
   offering,
   terraform,
   texts,
+  objectStorage: objectStorage.optional(),
   samples,
 });
 
 /** {@link definitionSchema} with the checks across its parts and against its declaration. */
-function checkedSchema(declarations: Declarations) {
+function checkedSchema(declarations: Declarations, storage: StorageLists) {
   return definitionSchema.superRefine((definition, ctx) => {
     const declared = declarations.find(({ id }) => id === definition.id);
     if (hostPlanProviderIds(declarations).has(definition.id)) {
@@ -420,6 +477,7 @@ function checkedSchema(declarations: Declarations) {
     }
     checkRootVariables(definition, ctx);
     checkDeclaration(definition, declared, ctx);
+    if (declared !== undefined) checkObjectStorage(definition, storage, ctx);
   });
 }
 
@@ -569,6 +627,26 @@ function checkParity(
   }
 }
 
+/** `objectStorage` against the generated lists, which hold what `declaration.json` says of it. */
+function checkObjectStorage(
+  { id, objectStorage, texts }: Definition,
+  { all, backups }: StorageLists,
+  ctx: z.RefinementCtx,
+): void {
+  checkParity("objectStorage", all.includes(id), ctx, [[["objectStorage"], objectStorage]]);
+  if (objectStorage === undefined || !all.includes(id)) return;
+  checkParity("objectStorage.backups", backups.includes(id), ctx, [
+    [["objectStorage", "backups"], objectStorage.backups],
+  ]);
+  if (texts.destroy.storageConsole === undefined) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["texts", "destroy", "storageConsole"],
+      message: "is required with objectStorage: it names where a bucket is deleted by hand",
+    });
+  }
+}
+
 /**
  * Each root variable (ADR 0029, D11): an HCL identifier clashing with no server variable, declared
  * once, read from one of the provider's credential variables, and described.
@@ -598,15 +676,16 @@ function checkRootVariables(definition: Definition, ctx: z.RefinementCtx): void 
 }
 
 /**
- * Checks a cloud provider definition against the contract (ADR 0029) and its declaration in
- * `declarations` (the generated list's; a test passes its own), and returns it unchanged. Throws
- * an `INTERNAL` error naming the provider's id and the parts that fail.
+ * Checks a cloud provider definition against the contract (ADR 0029), its declaration in
+ * `declarations` and the lists of object `storage` (the generated ones; a test passes its own), and
+ * returns it unchanged. Throws an `INTERNAL` error naming the provider's id and the parts that fail.
  */
 export function validateCloudProvider(
   candidate: unknown,
   declarations: Declarations = CLOUD_PROVIDER_DECLARATIONS,
+  storage: StorageLists = { all: OBJECT_STORAGE_PROVIDERS, backups: BACKUP_STORAGE_PROVIDERS },
 ): CloudProviderDefinition {
-  const parsed = checkedSchema(declarations).safeParse(candidate);
+  const parsed = checkedSchema(declarations, storage).safeParse(candidate);
   if (parsed.success) return candidate as CloudProviderDefinition;
   const id = isRecord(candidate) && typeof candidate.id === "string" ? candidate.id : undefined;
   const which =

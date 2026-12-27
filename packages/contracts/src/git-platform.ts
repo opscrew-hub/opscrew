@@ -275,6 +275,97 @@ export interface GitPlatformConnector extends Omit<Connector, "id"> {
   readonly client: GitPlatformClient | undefined;
 }
 
+/** How a platform lists its runs, for the question whether a deploy runs there (feature 119). */
+export interface GitPlatformRuns {
+  /**
+   * The platform has one pipeline for the whole repository, so any run of the deploy branch may be a
+   * deploy. Absent: the runs of the deploy's own workflow file are.
+   */
+  wholeRepository?: true;
+  /**
+   * The id, as {@link GitPlatformPipelineRun} has it, of the run the command is part of, read from
+   * `env`; undefined outside a run of `remote`'s repository.
+   */
+  ownId(
+    env: Record<string, string | undefined>,
+    remote: Pick<GitPlatformRemote, "fullPath">,
+  ): number | undefined;
+}
+
+/**
+ * A platform's wording beyond {@link GitPlatformTexts}, read by init and provision so they name no
+ * platform themselves.
+ */
+export interface GitPlatformWording {
+  /** Init's note after the remote's path, such as which Azure DevOps it is on. */
+  remoteDetail?(remote: GitPlatformRemote): string;
+  /**
+   * The secrets approval's line for what the client's `ensurePipeline` registers and lets only the
+   * pipeline use; every platform whose client has `ensurePipeline` has it.
+   */
+  pipelineAccess?(input: {
+    remote: GitPlatformRemote;
+    workflowFile: string;
+    environment: string;
+    branch: string;
+    /** The agent pool `authorisePool` lets the pipeline use. */
+    pool?: string;
+  }): string;
+  /**
+   * What the approval of a stored recovery key says of who can use it, where the client's
+   * `limitRepositorySecrets` limits that; every platform whose client has it has this.
+   */
+  recoveryKeyAccess?(input: {
+    remote: GitPlatformRemote;
+    branch: string;
+    env: Record<string, string | undefined>;
+  }): string;
+  /**
+   * Where secrets that belong to no environment of the app go on a platform that can't keep them
+   * from people who can push, stored only after the user typed the repository's name.
+   */
+  sharedSecrets?: {
+    /** The deployment environment that holds them, OpsCrew's own. */
+    environment: string;
+    /** What the user accepts. */
+    consent(remote: GitPlatformRemote): string;
+    /** How to limit who can use them, where the platform can. */
+    limit: string;
+  };
+  /** Where the user replaces the stored recovery key by hand. */
+  recoveryKeyPlace?(remote: GitPlatformRemote): string;
+  /**
+   * Optional platform-specific security notice shown in the secrets approval prompt (e.g.
+   * Bitbucket Cloud's Free/Standard branch exposure limit and Premium manual restriction steps).
+   */
+  secretsNotice?(input: { environment: string; branch: string }): string;
+}
+
+/**
+ * What a new plan's `cicd` block needs on a platform beyond its definition's other fields (#594),
+ * read by design so it names no platform itself.
+ */
+export interface GitPlatformPlanning {
+  /** The variable that names the user's own instance, the only one their token is used for. */
+  hostVariable?: string;
+  /**
+   * The pipeline can push to a registry of the user's (`cicd.registryHost`): `required` where the
+   * platform has none of its own.
+   */
+  externalRegistry?: "required" | "optional";
+  /** An instance other than the public one has no machines: the plan names the user's (`cicd.pool`). */
+  ownPool?: true;
+  /** Said with a new plan about the platform's own registry. */
+  registryNote?: string;
+  /**
+   * The platform runs one pipeline file, the first app's prod's, which includes every other app's
+   * and environment's: without it, nothing runs theirs.
+   */
+  rootPipeline?: true;
+  /** The pipeline builds each environment's image itself and promotes none. */
+  promotesNothing?: true;
+}
+
 /** Everything OpsCrew reads about one git hosting & CI/CD platform (ADR 0039). */
 export interface GitPlatformDefinition {
   contractVersion: typeof GIT_PLATFORM_CONTRACT_VERSION;
@@ -293,6 +384,14 @@ export interface GitPlatformDefinition {
   registryId: string;
   credentials: GitPlatformCredentials;
   texts: GitPlatformTexts;
+  /** Wording most platforms don't need. */
+  wording?: GitPlatformWording;
+  /** What a new plan needs to know; absent where the other fields say everything. */
+  planning?: GitPlatformPlanning;
+  /** How it lists its runs; absent where a run is found by its workflow file, and by nothing else. */
+  runs?: GitPlatformRuns;
+  /** Whose machines run a pipeline (`"Microsoft's machines"`); absent: `<displayName>'s machines`. */
+  machines?: string;
   /** Parses a git remote URL if it belongs to this platform; returns `undefined` otherwise. */
   parseRemote(url: string, env?: Record<string, string | undefined>): GitPlatformRemote | undefined;
   /** Builds the lower-case container image name for this platform's registry. */

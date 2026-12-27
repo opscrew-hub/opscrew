@@ -19,46 +19,22 @@ import {
   errorText,
   isUserFacingError,
   listText,
+  MANAGED_CLOUD_NAMES,
   OpsCrewError,
   sha256Hex,
 } from "@opscrew/core";
 import {
   type DeployPlan,
+  isCloudHostTarget,
   isManagedCloudProvider,
   isManagedCloudTarget,
   readArtifact,
 } from "@opscrew/plan-schema";
+import { cloudFacts, factsOfTarget } from "../clouds/facts";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import { requestApproval } from "./approvals";
 import { stateHoldsNothing } from "./infra-state";
-
-const NAMES: Readonly<Record<ManagedCloudProviderId, string>> = {
-  aws: "AWS",
-  azure: "Azure",
-  gcp: "Google Cloud",
-};
-
-/** What each cloud calls the account that holds and pays for the app's resources. */
-const ACCOUNTS: Readonly<Record<ManagedCloudProviderId, string>> = {
-  aws: "AWS account",
-  azure: "Azure subscription",
-  gcp: "Google Cloud project",
-};
-
-/** Each cloud's web console. */
-const CONSOLES: Readonly<Record<ManagedCloudProviderId, string>> = {
-  aws: "the AWS console",
-  azure: "the Azure portal",
-  gcp: "the Google Cloud console",
-};
-
-/** Where each cloud's console keeps the backups of the databases it runs. */
-const DATABASE_CONSOLE = {
-  aws: "the RDS console on AWS (Snapshots)",
-  azure: "the Azure portal (the database's Backup and restore page)",
-  gcp: "the Google Cloud console (Cloud SQL, the instance's Backups page)",
-} as const;
 
 /** The databases a cloud runs and backs up whole, by the plan's service name. */
 const DATABASES: ReadonlySet<string> = new Set([
@@ -79,9 +55,7 @@ export function managedDatabase(plan: Pick<DeployPlan, "target">): string | unde
 
 /** The cloud's name in prose; `undefined` for a target that isn't a managed cloud. */
 export function managedCloudName(provider: string): string | undefined {
-  return isManagedCloudProvider(provider as DeployPlan["target"]["provider"])
-    ? NAMES[provider as ManagedCloudProviderId]
-    : undefined;
+  return isManagedCloudProvider(provider) ? MANAGED_CLOUD_NAMES[provider].name : undefined;
 }
 
 /**
@@ -89,7 +63,7 @@ export function managedCloudName(provider: string): string | undefined {
  * (`ec2-compose`): what the commands do on a server holds there too.
  */
 export function isCloudHost(plan: Pick<DeployPlan, "target">): boolean {
-  return plan.target.provider === "aws" && plan.target.compute === "ec2-compose";
+  return isCloudHostTarget(plan.target);
 }
 
 /**
@@ -174,7 +148,7 @@ export async function requireManagedAccess(
   plugin: Pick<ManagedCloudProviderDefinition, "id" | "credentials">,
   connector: Pick<ManagedCloudConnector, "verifyCredentials">,
 ): Promise<string | undefined> {
-  const cloud = NAMES[plugin.id];
+  const cloud = MANAGED_CLOUD_NAMES[plugin.id].name;
   deps.reporter.step(`Checking your ${cloud} access`);
   const identity = await connector.verifyCredentials();
   if (identity.ok) return identity.accountId;
@@ -195,7 +169,7 @@ export async function requireManagedAccount(
   if (account !== undefined) return account;
   throw new OpsCrewError(
     "CREDENTIALS_INVALID",
-    `${NAMES[plugin.id]} didn't say which ${ACCOUNTS[plugin.id]} your credentials belong to, so OpsCrew can't name it for your approval. Nothing was changed.`,
+    `${MANAGED_CLOUD_NAMES[plugin.id].name} didn't say which ${cloudFacts(plugin.id).account} your credentials belong to, so OpsCrew can't name it for your approval. Nothing was changed.`,
     { hint: plugin.credentials.instructions },
   );
 }
@@ -215,7 +189,7 @@ export async function requireSameAccount(
   if (now === approved) return;
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
-    `Your credentials now belong to the ${ACCOUNTS[plugin.id]} ${now ?? "(not known)"}, and you approved this change in ${approved}. Nothing was changed.`,
+    `Your credentials now belong to the ${cloudFacts(plugin.id).account} ${now ?? "(not known)"}, and you approved this change in ${approved}. Nothing was changed.`,
     { hint: "Sign in to the account you mean, then run the command again." },
   );
 }
@@ -243,7 +217,7 @@ export function accountText(
   plugin: Pick<ManagedCloudProviderDefinition, "id">,
   account: string,
 ): string {
-  return `the ${ACCOUNTS[plugin.id]} ${account}`;
+  return `the ${cloudFacts(plugin.id).account} ${account}`;
 }
 
 /** A backup of the plan's managed database, and what takes it. */
@@ -268,7 +242,7 @@ export async function takeManagedSnapshot(
   input: ManagedSnapshotTake,
 ): Promise<ManagedCloudSnapshotEntry> {
   const { plan, plugin, connector, region, instanceId } = input;
-  const cloud = NAMES[plugin.id];
+  const cloud = MANAGED_CLOUD_NAMES[plugin.id].name;
   const service = managedDatabase(plan);
   if (service === undefined) {
     throw new OpsCrewError(
@@ -299,7 +273,7 @@ export async function takeManagedSnapshot(
   );
   await requestApproval(deps, {
     title: `Take a snapshot of ${plan.app.name}'s database on ${cloud}`,
-    details: `${cloud} backs up the database ${instanceId} (${service}, ${region}, in the ${ACCOUNTS[plugin.id]} ${account}) as ${snapshotId}, while it runs. ${cloud} may bill the backup's storage until it is deleted; OpsCrew doesn't delete it.`,
+    details: `${cloud} backs up the database ${instanceId} (${service}, ${region}, in the ${cloudFacts(plugin.id).account} ${account}) as ${snapshotId}, while it runs. ${cloud} may bill the backup's storage until it is deleted; OpsCrew doesn't delete it.`,
     hash,
     refused: {
       plan: "snapshot",
@@ -318,7 +292,7 @@ export async function takeManagedSnapshot(
     action: "take a snapshot of the managed database",
     target: hash,
     decision: "allow",
-    detail: `${cloud}: ${snapshotId} of ${instanceId} (${service}, ${region}, in the ${ACCOUNTS[plugin.id]} ${account})`,
+    detail: `${cloud}: ${snapshotId} of ${instanceId} (${service}, ${region}, in the ${cloudFacts(plugin.id).account} ${account})`,
   });
   return taken;
 }
@@ -365,8 +339,8 @@ export async function approveManagedRotation(
     }),
   );
   await requestApproval(deps, {
-    title: `Replace ${names.length === 1 ? "a secret" : `${names.length} secrets`} of ${plan.app.name} on ${NAMES[plugin.id]} (${region})`,
-    details: `Writes the new value of ${names.join(", ")} to ${store}, in the ${ACCOUNTS[plugin.id]} ${account}. OpsCrew keeps no copy of the old one. The app goes on with the old value until its next deploy.`,
+    title: `Replace ${names.length === 1 ? "a secret" : `${names.length} secrets`} of ${plan.app.name} on ${MANAGED_CLOUD_NAMES[plugin.id].name} (${region})`,
+    details: `Writes the new value of ${names.join(", ")} to ${store}, in the ${cloudFacts(plugin.id).account} ${account}. OpsCrew keeps no copy of the old one. The app goes on with the old value until its next deploy.`,
     hash,
     refused: {
       plan: "secret rotation",
@@ -466,7 +440,7 @@ export async function writeManagedSecrets(
         `OpsCrew stopped while it wrote the app's secrets to ${input.store}. ${is} ${errorText(error)}`,
       ),
       {
-        hint: `Run \`${input.again}\` again, with the same values in this terminal. That is safe: it writes each value once more, and ${NAMES[input.provider]} keeps it as the newest.`,
+        hint: `Run \`${input.again}\` again, with the same values in this terminal. That is safe: it writes each value once more, and ${MANAGED_CLOUD_NAMES[input.provider].name} keeps it as the newest.`,
       },
     );
   }
@@ -576,8 +550,8 @@ export function refuseOnCloud(
 
 /** Where to see an app a cloud runs, in place of what OpsCrew puts on its own servers. */
 export function seeOnCloud(plan: Pick<DeployPlan, "target">, flags: string): string {
-  const provider = plan.target.provider as ManagedCloudProviderId;
-  return `\`opscrew status${flags}\` shows whether the app runs and \`opscrew logs${flags}\` its lines; ${CONSOLES[provider] ?? "the cloud's console"} shows the rest.`;
+  const shown = factsOfTarget(plan.target)?.console ?? "the cloud's console";
+  return `\`opscrew status${flags}\` shows whether the app runs and \`opscrew logs${flags}\` its lines; ${shown} shows the rest.`;
 }
 
 /**
@@ -591,7 +565,7 @@ export function refuseDatabaseOnCloud(plan: Pick<DeployPlan, "target">, what: st
     plan,
     what,
     managedDatabase(plan) === undefined
-      ? `This app has no database that ${NAMES[provider]} runs, and OpsCrew keeps a database's standby only on servers of its own providers and yours. \`opscrew design\` shows the databases ${NAMES[provider]} can run for the app.`
-      : `${NAMES[provider]} runs the app's database, with its standby, its upgrades and its backups: see ${DATABASE_CONSOLE[provider]}.`,
+      ? `This app has no database that ${MANAGED_CLOUD_NAMES[provider].name} runs, and OpsCrew keeps a database's standby only on servers of its own providers and yours. \`opscrew design\` shows the databases ${MANAGED_CLOUD_NAMES[provider].name} can run for the app.`
+      : `${MANAGED_CLOUD_NAMES[provider].name} runs the app's database, with its standby, its upgrades and its backups: see ${cloudFacts(provider).databaseConsole}.`,
   );
 }

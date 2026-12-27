@@ -17,6 +17,7 @@
     "@opscrew/contracts": "workspace:*",
     "@opscrew/core": "workspace:*",
     "@opscrew/edge-providers": "workspace:*",
+    "@opscrew/git-platforms": "workspace:*",
     "@opscrew/plan-schema": "workspace:*",
     "@opscrew/providers": "workspace:*",
     "@opscrew/secops": "workspace:*",

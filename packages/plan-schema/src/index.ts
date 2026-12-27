@@ -16,6 +16,20 @@ export {
   ProviderCatalogueSchema,
 } from "./catalogue";
 export {
+  CICD_HOSTS,
+  CICD_PROVIDERS,
+  CICD_REGISTRIES,
+  type CicdHost,
+  type CicdProvider,
+  type CicdRegistry,
+  cicdHost,
+  DEFAULT_CICD_PROVIDER,
+  type GitHubOnlyFeature,
+  onGitHub,
+  type RegistryLogin,
+} from "./cicd-hosts";
+export { hasCloudFront, isCloudHostTarget } from "./cloud-host";
+export {
   AbsContainerPathSchema,
   AppDependsOnSchema,
   allCompanionsOf,

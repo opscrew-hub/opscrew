@@ -18,6 +18,7 @@ import {
   type DeployPlan,
   ghcrImageFor,
   isCloudProvider,
+  onGitHub,
   readOptionalArtifact,
   workflowPathFor,
 } from "@opscrew/plan-schema";
@@ -76,14 +77,14 @@ export async function repositoryOf(
   deps: GitPlatformDeps,
   plan: Pick<DeployPlan, "cicd">,
 ): Promise<{ owner: string; repo: string }> {
-  if (plan.cicd.provider === "github-actions") return githubCoordinates(gitClient(deps), deps.env);
+  if (onGitHub(plan.cicd)) return githubCoordinates(gitClient(deps), deps.env);
   const { remote } = await requireGitPlatformRemote(deps);
   return { owner: remote.owner, repo: remote.repo };
 }
 
 /** The app's image, without a tag or digest, as the pipeline on `plan`'s Git host pushes it. */
 export async function appImageName(deps: GitPlatformDeps, plan: DeployPlan): Promise<string> {
-  if (plan.cicd.provider === "github-actions") {
+  if (onGitHub(plan.cicd)) {
     const { owner, repo } = await githubCoordinates(gitClient(deps), deps.env);
     return ghcrImageFor(`${owner}/${repo}`, plan.app.key);
   }
@@ -329,7 +330,7 @@ export function gitHubOnlySettingWarnings(
   plan: Pick<DeployPlan, "app" | "environment" | "cicd" | "supplyChain">,
 ): string[] {
   const { provider, deployTags } = plan.cicd;
-  if (provider === "github-actions") return [];
+  if (onGitHub(plan.cicd)) return [];
   const { displayName } = gitPlatformByCicdProvider(provider);
   const file = planFile(plan);
   return [
@@ -354,11 +355,11 @@ export async function platformBesideGitHub(
   deps: GitPlatformDeps,
   plan: Pick<DeployPlan, "cicd"> | undefined,
 ): Promise<string | undefined> {
-  if (plan !== undefined && plan.cicd.provider !== "github-actions") {
+  if (plan !== undefined && !onGitHub(plan.cicd)) {
     return gitPlatformByCicdProvider(plan.cicd.provider).displayName;
   }
   const detected = await detectProjectGitPlatform(deps).catch(() => undefined);
-  return detected === undefined || detected.platform.cicdProvider === "github-actions"
+  return detected === undefined || onGitHub({ provider: detected.platform.cicdProvider })
     ? undefined
     : detected.platform.displayName;
 }

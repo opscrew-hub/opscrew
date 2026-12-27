@@ -14,7 +14,7 @@ T11908, T11909, T11911. T11906 needs T11910, and T11908 needs T11901; nothing el
 
 ## Wave 1: what no open branch touches (one pull request)
 
-- [ ] T11901 (A, starts today) The guard and the ground: names, server predicates, `CICD_HOSTS`
+- [x] T11901 (A, starts today) The guard and the ground: names, server predicates, `CICD_HOSTS`
   - **Owns:** `packages/core/src/testing/{id-lists,comparisons,index}.ts`, `packages/core/src/plugins/index.ts`,
     `packages/core/src/index.ts`, `packages/plan-schema/src/{cloud-host,cicd-hosts,apps,runner-labels,data-encryption,index}.ts`,
     `packages/cli/src/named-hosts.test.ts`
@@ -27,7 +27,7 @@ T11908, T11909, T11911. T11906 needs T11910, and T11908 needs T11901; nothing el
     same path for every host, app and environment. `plan.ts` isn't touched (T11912).
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/core --filter=@opscrew/plan-schema && pnpm --filter @opscrew/cli exec vitest run src/named-hosts.test.ts`
   - **Effort:** high. **Size:** M.
-- [ ] T11902 (B, starts today; shared: contracts) What a Git platform does, in its definition
+- [x] T11902 (B, starts today; shared: contracts) What a Git platform does, in its definition
   - **Owns:** `packages/contracts/src/git-platform.ts`, `packages/contracts/src/index.ts`, `packages/git-platforms/**`
   - **Reads:** plan decision 2; ADR 0039 (Git platforms); `agents/src/shared/host-deploy.ts`, `agents/src/runners/words.ts`
   - **Depends:** nothing
@@ -36,7 +36,7 @@ T11908, T11909, T11911. T11906 needs T11910, and T11908 needs T11901; nothing el
     Each package tests its own run id, with another repository's pipeline and a missing variable.
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/contracts --filter="@opscrew/git-*"`
   - **Effort:** medium. **Size:** M.
-- [ ] T11903 (A) The names and the server predicates where they are asked
+- [x] T11903 (A) The names and the server predicates where they are asked
   - **Owns:** `packages/agents/src/shared/{managed-cloud,server-address,vps-target}.ts`,
     `packages/agents/src/benchmark/look.ts`, `packages/agents/src/rotate/edge-origin-token.ts`,
     `packages/agents/src/design/{data-encryption,managed-php}.ts`, `packages/iac-templates/src/edge/index.ts`,
@@ -48,7 +48,7 @@ T11908, T11909, T11911. T11906 needs T11910, and T11908 needs T11901; nothing el
     are T11906's).
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/iac-templates && pnpm --filter @opscrew/agents typecheck && pnpm --filter @opscrew/agents exec vitest run src/shared src/benchmark src/rotate/edge-origin-token.test.ts src/design/managed-php.test.ts src/design/data-encryption.test.ts && pnpm --filter @opscrew/cli typecheck`
   - **Effort:** medium. **Size:** S.
-- [ ] T11904 (A) The table of clouds and the commands that read an app
+- [x] T11904 (A) The table of clouds and the commands that read an app
   - **Owns:** `packages/agents/src/clouds/**`, `packages/agents/src/{aws,azure,gcp}/cloud.ts`,
     `packages/agents/src/{advise,app-control,drift,logs,status,rotate}/cloud.ts`,
     `packages/agents/src/rotate/cloud-database.ts`, `packages/agents/src/verify/run.ts`,
@@ -61,7 +61,7 @@ T11908, T11909, T11911. T11906 needs T11910, and T11908 needs T11901; nothing el
     `provision.ts` aren't touched.
   - **Verify:** `pnpm --filter @opscrew/agents typecheck && pnpm --filter @opscrew/agents exec vitest run src/clouds src/advise src/app-control src/drift src/logs src/status src/verify src/rotate/cloud`
   - **Effort:** high. **Size:** L.
-- [ ] T11905 (A) Snapshots, restores and drills on a cloud
+- [x] T11905 (A) Snapshots, restores and drills on a cloud
   - **Owns:** `packages/agents/src/snapshot/{cloud,cloud-restore,cloud-restore-plan,cloud-restore-record,cloud-drill}.ts`,
     `packages/agents/src/clouds/**`, `packages/agents/src/{aws,azure,gcp}/cloud.ts`
   - **Reads:** plan decision 1's rows for `snapshot/`
@@ -70,7 +70,7 @@ T11908, T11909, T11911. T11906 needs T11910, and T11908 needs T11901; nothing el
     `main`, letter by letter. `cloud-files.ts` isn't touched (T11913).
   - **Verify:** `pnpm --filter @opscrew/agents typecheck && pnpm --filter @opscrew/agents exec vitest run src/clouds src/snapshot/cloud`
   - **Effort:** high. **Size:** M.
-- [ ] T11906 (A) Design, interview and shared rules by cloud
+- [x] T11906 (A) Design, interview and shared rules by cloud
   - **Owns:** `packages/agents/src/design/{cloud-choices,cloud-processes,cloud-storage,managed-php,strategy}.ts`,
     `packages/agents/src/interview/components.ts`, `packages/agents/src/declared/apply.ts`,
     `packages/agents/src/shared/{cloud-parts,managed-place}.ts`, `packages/agents/src/clouds/**`,
@@ -81,7 +81,7 @@ T11908, T11909, T11911. T11906 needs T11910, and T11908 needs T11901; nothing el
     stays where it is; only its question about Google goes. The interview offers a new bucket at AWS and Google Cloud and not at Azure, as today.
   - **Verify:** `pnpm --filter @opscrew/agents typecheck && pnpm --filter @opscrew/agents exec vitest run src/clouds src/design/cloud src/design/managed-php.test.ts src/design/strategy.test.ts src/interview src/declared src/shared`
   - **Effort:** high. **Size:** M.
-- [ ] T11907 (A) Schedules and policies by cloud
+- [x] T11907 (A) Schedules and policies by cloud
   - **Owns:** `packages/plan-schema/src/schedule.ts`, `packages/secops/src/policies/plan.ts`
   - **Reads:** plan decision 1, "Below agents"
   - **Depends:** T11901 (any time after it, before or after the other tasks of A)
@@ -89,7 +89,7 @@ T11908, T11909, T11911. T11906 needs T11910, and T11908 needs T11901; nothing el
     doesn't compile without a cloud's policies, and a cloud's plan never reaches the server policies.
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/plan-schema --filter=@opscrew/secops`
   - **Effort:** medium. **Size:** S.
-- [ ] T11908 (B; shared: lockfile) The pipelines' table in iac-templates
+- [x] T11908 (B; shared: lockfile) The pipelines' table in iac-templates
   - **Owns:** `packages/iac-templates/src/workflow/{git-hosts,forgejo-gitea,game-agent}.ts`,
     `packages/iac-templates/src/drill/index.ts`, `packages/iac-templates/src/runbook/{own,observability}.ts`,
     `packages/iac-templates/src/index.ts`, `packages/iac-templates/package.json`, `pnpm-lock.yaml`
@@ -100,7 +100,7 @@ T11908, T11909, T11911. T11906 needs T11910, and T11908 needs T11901; nothing el
     The lockfile changes by the workspace link alone. `workflow/index.ts` isn't touched (T11915).
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/iac-templates`
   - **Effort:** medium. **Size:** M.
-- [ ] T11909 (B) Git hosts in the agents
+- [x] T11909 (B) Git hosts in the agents
   - **Owns:** in `packages/agents/src`: `advise/readings.ts`, `advise/rules/reliability.ts`, `design/git-host.ts`, `destroy/common.ts`,
     `drift/workflow.ts`, `home/{outside-check,texts}.ts`, `init/checks.ts`, `promote/platforms.ts`,
     `provision/{git-platform,platform-environment,postgres-rebuild-retire,postgres-rebuild-stage,promotion,shared-secrets}.ts`,
@@ -113,7 +113,7 @@ T11908, T11909, T11911. T11906 needs T11910, and T11908 needs T11901; nothing el
     for whose machines run it.
   - **Verify:** `pnpm --filter @opscrew/agents typecheck && pnpm --filter @opscrew/agents exec vitest run src/advise src/design/git-host.test.ts src/drift src/home src/init src/promote src/provision/git-platform.test.ts src/replica src/runners src/shared src/status`
   - **Effort:** high. **Size:** L.
-- [ ] T11910 (B; shared: contracts, plan-schema, generator) Object storage in the provider's package
+- [x] T11910 (B; shared: contracts, plan-schema, generator) Object storage in the provider's package
   - **Owns:** `packages/contracts/src/provider.ts`, `packages/contracts/src/index.ts`, `packages/contracts/src/generated/**`,
     `scripts/gen-providers.ts` and its fixture and tests, `packages/plan-schema/src/components.ts`,
     `packages/plan-schema/schemas/**`, `packages/providers/{hetzner,digitalocean,contabo}/{declaration.json,src/definition.ts}`,
@@ -121,11 +121,12 @@ T11908, T11909, T11911. T11906 needs T11910, and T11908 needs T11901; nothing el
   - **Reads:** plan decisions 3 and 6; `packages/iac-templates/src/{prices,infra/storage}.ts`; `packages/agents/src/design/storage.ts:125-260`
   - **Depends:** T11902 (both export from contracts)
   - **Accept:** a definition without `objectStorage` whose declaration has the block is refused, and the other way
-    round. Each provider's price for a small, an included and a large use equals today's formula to the cent. `controllers/src/generated/bundle.ts` is
-    byte-identical, and `pool-bundle.ts` differs by these fields alone (decision 6). The one schema change is the order of the bucket providers.
+    round. Each provider's price for a small, an included and a large use equals today's formula to the cent. `controllers/src/generated/bundle.ts`
+    differs by the list of bucket providers and the enum that reads it, with its behaviour tests unchanged, and `pool-bundle.ts` by these
+    fields alone (decision 6). The one schema change is the order of the bucket providers.
   - **Verify:** `pnpm gen:providers && pnpm turbo run typecheck test --filter=@opscrew/contracts --filter=@opscrew/plan-schema --filter=@opscrew/providers --filter=@opscrew/provider-hetzner --filter=@opscrew/provider-digitalocean --filter=@opscrew/provider-contabo --filter=@opscrew/controllers && node scripts/provider-fixture-smoke.mjs`
   - **Effort:** high. **Size:** M.
-- [ ] T11911 (B) Object storage read from there
+- [x] T11911 (B) Object storage read from there
   - **Owns:** `packages/iac-templates/src/{prices,offsite}.ts`, `packages/iac-templates/src/infra/storage.ts`,
     `packages/iac-templates/src/runbook/components.ts`, `packages/iac-templates/src/index.ts`, `packages/agents/src/design/{storage,storage-server}.ts`,
     `packages/agents/src/provision/storage.ts`, `packages/agents/src/destroy/storage.ts`,

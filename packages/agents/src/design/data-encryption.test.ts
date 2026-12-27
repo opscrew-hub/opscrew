@@ -177,6 +177,17 @@ describe("design/data-encryption (081, T8113)", () => {
       });
     }
 
+    for (const [provider, name] of Object.entries({
+      aws: "an AWS managed-cloud target",
+      azure: "an Azure managed-cloud target",
+      gcp: "a Google Cloud managed-cloud target",
+      hosting: "a hosting account",
+    })) {
+      expect(() => requireDataEncryptionSupported({ provider, services: [] })).toThrow(
+        `runs only on a cloud server OpsCrew creates or your own server, not on ${name}.`,
+      );
+    }
+
     expect(() =>
       requireDataEncryptionSupported({ provider: "hetzner", isPreview: true, services: [] }),
     ).toThrow(/preview environments/i);

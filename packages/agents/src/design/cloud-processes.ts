@@ -23,6 +23,7 @@ import {
   type Requirements,
   readSchedule,
 } from "@opscrew/plan-schema";
+import { cloudFacts } from "../clouds/facts";
 import { withDeclaredComponents } from "../declared";
 import { appMemoryLimits, memoryHeadroom } from "../shared/memory";
 import { appBuildOf, chooseBuilder, probeFor, runtimeLanguageOf } from "./builder";
@@ -313,11 +314,11 @@ export function withServerFor(
   const { current, currentMemoryMb } = running ?? designed;
   const target = current === designed.current ? input.target : withSize(current);
   if (!processes.any) {
-    // Another option of the user's brings its own sizes. Azure's design keeps those that run itself.
+    // Another option of the user's brings its own sizes. Some clouds' own design keeps those that run.
     const stays =
       current !== designed.current &&
       deployed?.preset === input.target.preset &&
-      input.target.provider !== "azure";
+      !cloudFacts(input.target.provider).keepsOwnSizes;
     return stays
       ? { target, lines: [keptSizesText(setting, current, designed.current)], warnings: [] }
       : asDesigned;

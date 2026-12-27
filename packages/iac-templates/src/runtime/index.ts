@@ -8,6 +8,7 @@ import {
   canaryEnabled,
   type DeployPlan,
   gameServerAgentOf,
+  hasCloudFront,
   isServerlessTarget,
   linuxGsmOf,
   publicPortsOf,
@@ -727,18 +728,9 @@ function realIpRanges(plan: DeployPlan, ctx: SiteContext): readonly string[] | u
 /** Origin-verification header enforced by Caddy on AWS `ec2-compose` behind CloudFront (T3415). */
 export const AWS_CLOUDFRONT_ORIGIN_HEADER = "X-OpsCrew-Origin-Verify";
 
-/** True when `plan` deploys an AWS `ec2-compose` app behind Amazon CloudFront (`cloudfront-acm`). */
-function isAwsEc2CloudFront(plan: DeployPlan): boolean {
-  return (
-    plan.target.provider === "aws" &&
-    plan.target.compute === "ec2-compose" &&
-    plan.target.components.edge?.service === "cloudfront-acm"
-  );
-}
-
 /** Shared-header origin protection metadata for `plan` on `proxy`, or `undefined` otherwise. */
 function sharedOriginHeaderFor(plan: DeployPlan, proxy: EdgeProxy): SharedOriginHeader | undefined {
-  if (isAwsEc2CloudFront(plan)) {
+  if (hasCloudFront(plan.target)) {
     return {
       headerName: AWS_CLOUDFRONT_ORIGIN_HEADER,
       realIpHeader: "CloudFront-Viewer-Address",
@@ -836,10 +828,9 @@ export function renderCaddyfile(plan: DeployPlan, ctx: SiteContext): RenderedFil
             ? { lockedApp: app }
             : {}),
           ...(canClose(plan) && ctx.preview === undefined ? { closedApp: app } : {}),
-          ...(isAwsEc2CloudFront(plan) && ctx.preview === undefined
+          ...(hasCloudFront(plan.target) && ctx.preview === undefined
             ? {
                 dnsChallenge:
-                  plan.target.provider === "aws" &&
                   plan.target.components.edge?.config.keepCloudflareDns === false
                     ? ("route53" as const)
                     : ("cloudflare" as const),

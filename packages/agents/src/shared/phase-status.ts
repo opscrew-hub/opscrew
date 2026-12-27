@@ -1,6 +1,11 @@
 import { PHASES, type PhaseName } from "@opscrew/contracts";
 import { isUserFacingError, type PhaseRecord } from "@opscrew/core";
-import { type DeployPlan, isManagedCloudTarget, isServerlessProvider } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  isManagedCloudTarget,
+  isServerlessProvider,
+  onGitHub,
+} from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { deploySentence, healthTimeoutSentence, releaseTimeoutSentence } from "../design/strategy";
 import { signingPublicLog } from "../interview/questions";
@@ -61,16 +66,16 @@ export function supplyChainLines(
   if (plan.mailServer !== undefined) return [];
   const { deployTags, imageRetention } = plan.cicd;
   const publicLog = signingPublicLog(undefined);
-  const onGitHub = plan.cicd.provider === "github-actions";
+  const github = onGitHub(plan.cicd);
   return [
-    !onGitHub
+    !github
       ? plan.supplyChain.sign
         ? "Image signing: NOT done, although supplyChain.sign is true. It works only for a repository on GitHub."
         : "Image signing: off. It works only for a repository on GitHub."
       : plan.supplyChain.sign
         ? `Image signing: on. Each image gets a keyless cosign signature. ${publicLog}`
         : `Image signing: off (the default). Set supplyChain.sign: true in opscrew/plan.yaml to sign each image with cosign. ${publicLog}`,
-    !onGitHub
+    !github
       ? deployTags.enabled
         ? "Deploy tags: not made, although cicd.deployTags.enabled is true. They work only for a repository on GitHub."
         : "Deploy tags: off. They work only for a repository on GitHub."

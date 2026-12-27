@@ -1,0 +1,101 @@
+/**
+ * The facts of {@link PIPELINES} (`./git-hosts`) that the pipelines' own parts read: a file of its
+ * own, since the table with the renderers imports those parts.
+ */
+import type { CicdProvider, DeployPlan } from "@opscrew/plan-schema";
+import { opscrew, provisionCommand } from "./shared";
+
+/** What the pipeline OpsCrew writes for one Git host is like, besides its renderer. */
+export interface GitHostFacts {
+  /** Whether the platform keeps secrets by environment; elsewhere the repository has them all. */
+  secretsByEnvironment: boolean;
+  /**
+   * Whether the pipeline file holds the server's address and SSH host key: whoever may start a
+   * pipeline there may replace a variable for that run, and could lead a deploy elsewhere. For the
+   * same reason one stored variable holds an agent's address and token together: with two, they
+   * could send the stored token to an address of their own.
+   */
+  pinsServerAddress: boolean;
+  /**
+   * Whether the workflow names the instance the repository is on (`cicd.host`), its registry and
+   * its API, so that the plan has to name the right one.
+   */
+  namesInstance: boolean;
+  /**
+   * The environment an earlier OpsCrew stored every environment's prefixed secrets in, before each
+   * had its own ({@link PIPELINES}' `environmentName`, #126); undefined where it never did.
+   */
+  formerEnvironment?: string;
+  /** Whether the platform runs one pipeline file for the whole repository, which others write too. */
+  singleFile: boolean;
+  /** The variable of the run that holds its id, digits only (`.deploy-progress`'s first column). */
+  runId: string;
+  /**
+   * What the host calls a variable for every environment, where OpsCrew looks for the dashboard's
+   * agent in the deploy's own environment only: such a variable is there, yet not used.
+   */
+  everyEnvironment?: string;
+  /** Where the user stores an agent's `names`: the address and the token, or the one variable. */
+  valuesPlace(names: readonly string[]): string;
+  /** The command that stores the app's value `name`, and what follows it in the sentence. */
+  storeValue(plan: DeployPlan, name: string): string;
+}
+
+const PLAIN = {
+  secretsByEnvironment: true,
+  pinsServerAddress: false,
+  namesInstance: false,
+  singleFile: false,
+  // GitHub's, which Forgejo's and Gitea's runners set too.
+  runId: "GITHUB_RUN_ID",
+} as const;
+
+/** `opscrew values set` stores a value where the pipeline reads it. */
+const setValue: GitHostFacts["storeValue"] = (plan, name) => opscrew(plan, `values set ${name}`);
+
+/** `opscrew values set` doesn't write there yet; provision asks for what is missing. */
+const askedByProvision: GitHostFacts["storeValue"] = (plan, name) =>
+  `${provisionCommand(plan)}, which asks for ${name}`;
+
+const actionsPlace: GitHostFacts["valuesPlace"] = ([variable, secret]) =>
+  `the repository's Actions variable ${variable} and its Actions secret ${secret}`;
+
+const FORGE: GitHostFacts = {
+  ...PLAIN,
+  secretsByEnvironment: false,
+  namesInstance: true,
+  valuesPlace: actionsPlace,
+  storeValue: setValue,
+};
+
+/** The facts of each Git host's pipeline, by `cicd.provider`. */
+export const PIPELINE_FACTS: Readonly<Record<CicdProvider, GitHostFacts>> = {
+  "github-actions": { ...PLAIN, valuesPlace: actionsPlace, storeValue: setValue },
+  "gitlab-ci": {
+    ...PLAIN,
+    formerEnvironment: "production",
+    runId: "CI_PIPELINE_ID",
+    everyEnvironment: "All (default)",
+    valuesPlace: ([variable, secret]) =>
+      `the project's CI/CD variables ${variable} and ${secret} (masked) on GitLab`,
+    storeValue: setValue,
+  },
+  "forgejo-actions": FORGE,
+  "gitea-actions": FORGE,
+  "azure-pipelines": {
+    ...PLAIN,
+    runId: "BUILD_BUILDID",
+    valuesPlace: ([variable, secret]) =>
+      `the variables ${variable} and ${secret} (secret) of the environment's variable group in Azure Pipelines`,
+    storeValue: askedByProvision,
+  },
+  "bitbucket-pipelines": {
+    ...PLAIN,
+    pinsServerAddress: true,
+    singleFile: true,
+    runId: "BITBUCKET_BUILD_NUMBER",
+    valuesPlace: ([variable]) =>
+      `the secured variable ${variable} (the address, a space and the token) of the environment's deployment variables on Bitbucket`,
+    storeValue: askedByProvision,
+  },
+};

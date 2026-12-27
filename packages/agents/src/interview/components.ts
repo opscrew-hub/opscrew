@@ -3,11 +3,12 @@
  * service, keep it or let OpsCrew run one, with what running it on the server would add; and a
  * worker's command when no convention gives it.
  */
-import type { ComputeCatalog } from "@opscrew/contracts";
-import { formatMoney, isRecord, listText, OpsCrewError } from "@opscrew/core";
+import { type ComputeCatalog, OBJECT_STORAGE_PROVIDERS } from "@opscrew/contracts";
+import { formatMoney, isRecord, listText, MANAGED_CLOUD_NAMES, OpsCrewError } from "@opscrew/core";
 import { STORAGE_NAMES, serviceSpec } from "@opscrew/iac-templates";
 import {
   type DesignOption,
+  isManagedCloudProvider,
   isServerlessProvider,
   type ProjectFacts,
   type Question,
@@ -16,6 +17,8 @@ import {
   type ServiceKind,
   ServiceKindSchema,
 } from "@opscrew/plan-schema";
+import { cloudProvider } from "@opscrew/providers";
+import { cloudFacts } from "../clouds/facts";
 import type { PhaseDeps } from "../context";
 import { appKeepsOwnStorage, usesMinioClient } from "../design/cloud-storage";
 import {
@@ -185,8 +188,8 @@ export function answeredKinds(requirements: Requirements, keep: boolean): Servic
 export function storageAnswerText(requirements: Requirements): string | undefined {
   if (requirements.keepExternalServices.s3 !== false) return undefined;
   const storage = requirements.objectStorage;
-  const cloud = CLOUD_BUCKETS[requirements.provider];
-  if (cloud !== undefined) return `a new private bucket on ${cloud}`;
+  const own = cloudBucket(requirements.provider);
+  if (own !== undefined) return `a new private bucket on ${own.cloud}`;
   return storage === undefined
     ? "a new bucket, at the storage design picks"
     : `a new bucket in ${STORAGE_NAMES[storage]}`;
@@ -260,9 +263,7 @@ export async function hostedAdditions(
   if (
     isServerlessProvider(provider) ||
     provider === "hosting" ||
-    provider === "aws" ||
-    provider === "azure" ||
-    provider === "gcp"
+    isManagedCloudProvider(provider)
   ) {
     return additions;
   }
@@ -331,20 +332,23 @@ function offersFor(requirements: Requirements): StorageOffer[] {
   return storageOffers(requirements, expectedStorageUse(requirements.expectedMonthlyUsers));
 }
 
-/** Where each storage is offered, for questions asked before the target is known. */
-const OFFERED_WHERE: Readonly<Record<StorageOffer["provider"], string>> = {
-  garage: "on the app's server: on a cloud server only if you choose it",
-  hetzner: "on Hetzner Cloud in Falkenstein, Nuremberg or Helsinki",
-  digitalocean: "on DigitalOcean",
-  contabo: "on Contabo",
-  r2: "with the domain on Cloudflare",
-};
+/** Each storage with where it is offered, in order, for questions asked before the target is known. */
+const offeredWhere = (): readonly (readonly [StorageOffer["provider"], string])[] => [
+  ["garage", "on the app's server: on a cloud server only if you choose it"],
+  ...OBJECT_STORAGE_PROVIDERS.flatMap((id) => {
+    const { objectStorage } = cloudProvider(id);
+    return objectStorage === undefined ? [] : [[id, objectStorage.offeredWhere] as const];
+  }),
+  ["r2", "with the domain on Cloudflare"],
+];
 
-/** The clouds where OpsCrew makes the app a bucket of its own (feature 109), as they are named. */
-const CLOUD_BUCKETS: Readonly<Record<string, string>> = {
-  aws: "AWS",
-  gcp: "Google Cloud",
-};
+/** How the interview tells of the bucket that OpsCrew makes the app at a cloud (feature 109). */
+function cloudBucket(provider: string | undefined) {
+  if (provider === undefined || !isManagedCloudProvider(provider)) return undefined;
+  const { bucketClient, bucketSignInText } = cloudFacts(provider);
+  if (bucketSignInText === undefined) return undefined;
+  return { provider, cloud: MANAGED_CLOUD_NAMES[provider].name, bucketClient, bucketSignInText };
+}
 
 /** What No means for an app that has files. */
 const EMPTY_BUCKET = ` The app then looks for its files in that new bucket, which is empty, and may do so right after \`opscrew provision\`: new copies of the version that runs now use it already. So ${COPY_ORDER}.`;
@@ -355,9 +359,8 @@ export async function keepsOwnStorage(
   facts: ProjectFacts,
   provider: string,
 ): Promise<boolean> {
-  return (
-    Object.hasOwn(CLOUD_BUCKETS, provider) && (await appKeepsOwnStorage(deps, facts, provider))
-  );
+  const at = cloudBucket(provider);
+  return at !== undefined && (await appKeepsOwnStorage(deps, facts, at.provider));
 }
 
 /**
@@ -375,10 +378,10 @@ function storageQuestions(
     | Pick<Requirements, "keepExternalServices" | "workerCommands" | "objectStorage">,
   keepsOwn: boolean,
 ): ComponentQuestion[] {
-  const cloud = "provider" in defaults ? CLOUD_BUCKETS[defaults.provider] : undefined;
-  const google =
-    "provider" in defaults && defaults.provider === "gcp" ? facts.googleStorage : undefined;
-  if (google !== undefined && cloud !== undefined) {
+  const bucket = "provider" in defaults ? cloudBucket(defaults.provider) : undefined;
+  const cloud = bucket?.cloud;
+  const google = bucket?.bucketClient(facts, false).own;
+  if (google !== undefined) {
     return [
       {
         id: `${KEEP}.s3`,
@@ -408,24 +411,21 @@ function storageQuestions(
     required: false,
   };
   const known = "provider" in defaults;
-  if (known && cloud !== undefined) {
-    const signsIn =
-      defaults.provider === "gcp"
-        ? ", with a key for this bucket alone, which OpsCrew writes to Secret Manager"
-        : ", which the app signs in to as itself, so there is no key";
+  if (bucket !== undefined) {
     const keeps = hosted.length > 0 || keepsOwn || usesMinioClient(facts);
     return [
       {
         ...keep,
-        help: `The app stores files through S3 (${found.client})${where}. Yes keeps that storage: OpsCrew creates no bucket, and you set its address and keys in the app's production environment. No lets OpsCrew create a private bucket for the app on ${cloud}${signsIn}.${keeps ? EMPTY_BUCKET : ""}`,
+        help: `The app stores files through S3 (${found.client})${where}. Yes keeps that storage: OpsCrew creates no bucket, and you set its address and keys in the app's production environment. No lets OpsCrew create a private bucket for the app on ${cloud}${bucket.bucketSignInText}.${keeps ? EMPTY_BUCKET : ""}`,
         default: defaults.keepExternalServices.s3 ?? keeps,
       },
     ];
   }
   const expected = expectedStorageUse(known ? defaults.expectedMonthlyUsers : "<1k");
+  const offered = new Map(offeredWhere());
   const offers: StorageOffer[] = known
     ? storageOffers(defaults, expected)
-    : (Object.keys(OFFERED_WHERE) as StorageOffer["provider"][]).map((provider) => ({
+    : [...offered.keys()].map((provider) => ({
         provider,
         region: provider,
         price: storagePrice(provider, expected),
@@ -444,7 +444,7 @@ function storageQuestions(
         ? offer.optIn
           ? { hint: "only if you choose it" }
           : {}
-        : { hint: OFFERED_WHERE[offer.provider] }),
+        : { hint: offered.get(offer.provider) }),
     })),
     ...(chosen === undefined ? {} : { default: chosen.provider }),
     required: false,

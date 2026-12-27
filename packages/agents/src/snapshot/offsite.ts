@@ -6,14 +6,15 @@
  * upload to it. Only the plan changes here.
  */
 import { join } from "node:path";
-import type { IacEngine } from "@opscrew/contracts";
-import { formatMoney, listText, OpsCrewError } from "@opscrew/core";
+import { BACKUP_STORAGE_PROVIDERS, type IacEngine } from "@opscrew/contracts";
+import { formatMoney, listText, OpsCrewError, orText } from "@opscrew/core";
 import {
   backupsRootDir,
   offsiteExpires,
   offsiteFolder,
   offsiteFolderName,
   offsitePlace,
+  providerStorage,
   STORAGE_NAMES,
 } from "@opscrew/iac-templates";
 import {
@@ -23,9 +24,10 @@ import {
   type SnapshotOffsite,
   snapshotOffsiteOf,
 } from "@opscrew/plan-schema";
+import { BACKUP_STORAGE_CLOUDS, cloudProvider } from "@opscrew/providers";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
-import { HETZNER_STORAGE_LOCATIONS, storagePrice, storageRegionAt } from "../design/storage";
+import { storagePrice, storageRegionAt } from "../design/storage";
 import { NOTHING_CHANGED } from "../promote/shared";
 import {
   backupsCreateFile,
@@ -54,7 +56,7 @@ import {
 } from "./settings";
 
 /**
- * Where the off-server copies go: a bucket OpsCrew plans (`r2`, `hetzner`, `digitalocean`), the
+ * Where the off-server copies go: a bucket OpsCrew plans (`r2`, or a cloud provider), the
  * user's own S3-compatible bucket (`s3`), or a folder on the user's own machine over SFTP (`sftp`).
  */
 export type OffsiteProvider = SnapshotOffsite["provider"];
@@ -64,7 +66,7 @@ export interface OffsiteOnOptions {
   /** `--to`: where the copies go. */
   to: OffsiteProvider;
   /**
-   * `--region`: the bucket's region at Hetzner or DigitalOcean (default: the app's server's
+   * `--region`: the bucket's region at a cloud provider (default: the app's server's
    * location, where that provider has object storage), or of the user's own bucket (default
    * `us-east-1`). R2 picks its own.
    */
@@ -116,7 +118,7 @@ const NEEDED_WORDS = {
   sftp: "the machine, the account the server logs in as, and its folder for the copies",
 } as const;
 
-/** True when the copies go to a bucket OpsCrew plans (`r2`, `hetzner`, `digitalocean`). */
+/** True when the copies go to a bucket OpsCrew plans (at R2 or a cloud provider). */
 function plannedBucket(to: OffsiteProvider): to is BackupsBucketProvider {
   return to !== "s3" && to !== "sftp";
 }
@@ -187,10 +189,10 @@ export function offsiteText(plan: Pick<DeployPlan, "snapshots" | "app" | "enviro
 }
 
 /**
- * The bucket's region: `region` at Hetzner (where it has object storage) or DigitalOcean, else
+ * The bucket's region: `region` where the provider has object storage, else
  * the plan's while the provider stays the same, else the app's server's location where `to` has
  * object storage there; none for R2.
- * @throws OpsCrewError `INVALID_INPUT` for `--region` with R2, a Hetzner location without object
+ * @throws OpsCrewError `INVALID_INPUT` for `--region` with R2, a region without object
  * storage, and when no region is given or known.
  */
 function regionFor(run: SnapshotRun, to: BackupsBucketProvider, region: string | undefined) {
@@ -204,12 +206,13 @@ function regionFor(run: SnapshotRun, to: BackupsBucketProvider, region: string |
       { hint: `Leave out --region: \`opscrew snapshot offsite on --to r2${flags}\`.` },
     );
   }
-  const locations = HETZNER_STORAGE_LOCATIONS.join(", ");
-  if (to === "hetzner" && region !== undefined && !HETZNER_STORAGE_LOCATIONS.includes(region)) {
+  const storage = providerStorage(to);
+  const hint = `${storage?.backups?.regionHelp ?? "Choose a region"}: ${again}.`;
+  if (region !== undefined && storage?.regions?.includes(region) === false) {
     throw new OpsCrewError(
       "INVALID_INPUT",
-      `Hetzner has no object storage in ${region}. ${NOTHING_CHANGED}`,
-      { hint: `Choose one of ${locations}: ${again}.` },
+      `${cloudProvider(to).name} has no object storage in ${region}. ${NOTHING_CHANGED}`,
+      { hint },
     );
   }
   const { target } = plan;
@@ -224,12 +227,7 @@ function regionFor(run: SnapshotRun, to: BackupsBucketProvider, region: string |
   throw new OpsCrewError(
     "INVALID_INPUT",
     `OpsCrew needs the bucket's region at ${STORAGE_NAMES[to]}: ${target.provider === to ? `it has no object storage where the app's server is (${"location" in target ? target.location : "here"})` : "the app's server is elsewhere"}. ${NOTHING_CHANGED}`,
-    {
-      hint:
-        to === "hetzner"
-          ? `Choose one of ${locations}: ${again}.`
-          : `Choose a Spaces region, such as fra1, ams3 or nyc3: ${again}.`,
-    },
+    { hint },
   );
 }
 
@@ -446,7 +444,7 @@ export async function snapshotOffsiteOn(
       "PHASE_PRECONDITION",
       `Cloudflare R2 needs the app's domain on Cloudflare, which gives OpsCrew the account to create the bucket in, and ${run.environment} has none. ${NOTHING_CHANGED}`,
       {
-        hint: `Give the app a domain on Cloudflare (\`opscrew dns --domain <hostname>${flags}\`), or keep the copies at Hetzner or DigitalOcean (\`opscrew snapshot offsite on --to hetzner --region <region>${flags}\`).`,
+        hint: `Give the app a domain on Cloudflare (\`opscrew dns --domain <hostname>${flags}\`), or keep the copies at ${orText(BACKUP_STORAGE_CLOUDS.map(({ name }) => name))} (\`opscrew snapshot offsite on --to ${BACKUP_STORAGE_CLOUDS[0]?.id} --region <region>${flags}\`).`,
       },
     );
   }
@@ -495,23 +493,23 @@ export async function snapshotOffsiteOn(
 }
 
 /** Where to delete a bucket by hand at `provider`. */
-const CONSOLES: Readonly<Record<BackupsBucketProvider, string>> = {
-  r2: "Cloudflare's dashboard (R2 Object Storage)",
-  hetzner: "the Hetzner Console (Object Storage)",
-  digitalocean: "the DigitalOcean control panel (Spaces Object Storage)",
-};
+function consoleOf(provider: BackupsBucketProvider): string {
+  return provider === "r2"
+    ? "Cloudflare's dashboard (R2 Object Storage)"
+    : (cloudProvider(provider).texts.destroy.storageConsole ?? "its provider's console");
+}
 
 /** A backups bucket as the plan or {@link madeBucket} names it. */
 interface KnownBucket {
   bucket: string;
-  /** `s3` when only a plain state names it, at Hetzner or DigitalOcean (both through S3). */
+  /** `s3` when only its state or its region names it, at some cloud provider (all through S3). */
   provider: BackupsBucketProvider | "s3";
   /** Absent for R2, and where the state does not say. */
   region?: string;
 }
 
 const MarkerSchema = z.object({
-  provider: z.enum(["r2", "hetzner", "digitalocean"]),
+  provider: z.enum(["r2", ...BACKUP_STORAGE_PROVIDERS]),
   bucket: z.string(),
   region: z.string(),
 });
@@ -610,7 +608,7 @@ async function requireSameBucket(
     "PHASE_PRECONDITION",
     `The copies of ${run.environment}'s snapshots are in the bucket ${known.bucket}${where}, and OpsCrew does not move that bucket or its copies. ${NOTHING_CHANGED}`,
     {
-      hint: `To keep them in another bucket: first delete the bucket ${known.bucket} in ${provider === "s3" ? "its provider's console" : CONSOLES[provider]}, then delete OpsCrew's record of it (${records}), then run \`opscrew snapshot offsite on${run.flags}\` again.`,
+      hint: `To keep them in another bucket: first delete the bucket ${known.bucket} in ${provider === "s3" ? "its provider's console" : consoleOf(provider)}, then delete OpsCrew's record of it (${records}), then run \`opscrew snapshot offsite on${run.flags}\` again.`,
     },
   );
 }
@@ -626,8 +624,8 @@ function copiesStayText(plan: Pick<DeployPlan, "app" | "environment">, offsite: 
     case "sftp":
       return `The folder ${offsiteFolder(plan, offsite)} on ${offsite.host} and the copies in it stay: OpsCrew never deletes them, and with no more uploads nothing deletes the old ones. To delete them, delete that folder on the machine.`;
     default:
-      // Spaces gets no lifecycle rule: the servers delete the old copies after each upload.
-      return `The bucket ${offsite.bucket} and the copies in it stay: OpsCrew never deletes them${offsite.provider === "digitalocean" ? ", and with no more uploads nothing deletes the old ones" : `, and ${STORAGE_NAMES[offsite.provider]} expires each copy after ${offsite.days} days`}. To delete them sooner, empty and delete the bucket in ${CONSOLES[offsite.provider]}.`;
+      // Without a lifecycle rule, the servers delete the old copies after each upload.
+      return `The bucket ${offsite.bucket} and the copies in it stay: OpsCrew never deletes them${!offsiteExpires(offsite.provider) ? ", and with no more uploads nothing deletes the old ones" : `, and ${STORAGE_NAMES[offsite.provider]} expires each copy after ${offsite.days} days`}. To delete them sooner, empty and delete the bucket in ${consoleOf(offsite.provider)}.`;
   }
 }
 
@@ -652,6 +650,18 @@ interface MadeBucket {
    * set out to make it and stopped, so it may not be there.
    */
   seen: "state" | "unreadable" | "started";
+}
+
+/**
+ * The provider whose bucket has the region `region`, where only an old values file names the bucket:
+ * the one whose short list of regions has it, else the only one without such a list, else unknown
+ * (`s3`).
+ */
+function providerOfRegion(region: string): BackupsBucketProvider | "s3" {
+  const listed = BACKUP_STORAGE_CLOUDS.filter((c) => c.objectStorage?.regions?.includes(region));
+  const open = BACKUP_STORAGE_CLOUDS.filter((c) => c.objectStorage?.regions === undefined);
+  const [found, ...others] = listed.length > 0 ? listed : open;
+  return found !== undefined && others.length === 0 ? (found.id as BackupsBucketProvider) : "s3";
 }
 
 /**
@@ -688,9 +698,7 @@ async function madeBucket(
       : values.region === undefined
         ? {}
         : {
-            provider: HETZNER_STORAGE_LOCATIONS.includes(values.region)
-              ? "hetzner"
-              : "digitalocean",
+            provider: providerOfRegion(values.region),
             region: values.region,
           }),
     ...(values.days === undefined ? {} : { days: values.days }),
@@ -733,8 +741,8 @@ export async function offsiteCopiesLeft(
             : `, and ${STORAGE_NAMES[provider]} expires each copy after ${days} days`;
     left.push(
       seen === "started"
-        ? `The bucket ${bucket}${at}, if it is there: provision stopped while it made it for the off-server copies of the app's snapshots, and OpsCrew never deletes it. Its provider may bill it until it is gone: delete the bucket in ${provider === undefined ? "its provider's console" : CONSOLES[provider]}.`
-        : `The bucket ${bucket}${at} with the off-server copies of the app's snapshots: OpsCrew never deletes them${until}. Its provider may bill the bucket until it is gone: once you no longer need the copies, empty it and delete the bucket in ${provider === undefined ? "its provider's console" : CONSOLES[provider]}.`,
+        ? `The bucket ${bucket}${at}, if it is there: provision stopped while it made it for the off-server copies of the app's snapshots, and OpsCrew never deletes it. Its provider may bill it until it is gone: delete the bucket in ${provider === undefined ? "its provider's console" : consoleOf(provider)}.`
+        : `The bucket ${bucket}${at} with the off-server copies of the app's snapshots: OpsCrew never deletes them${until}. Its provider may bill the bucket until it is gone: once you no longer need the copies, empty it and delete the bucket in ${provider === undefined ? "its provider's console" : consoleOf(provider)}.`,
     );
   }
   const offsite = snapshotOffsiteOf(plan);

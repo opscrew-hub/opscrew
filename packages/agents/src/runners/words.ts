@@ -3,7 +3,7 @@
 import { resolveProjectPaths, toPosixRelative } from "@opscrew/core";
 import { gitPlatformByCicdProvider } from "@opscrew/git-platforms";
 import { runnerLabel } from "@opscrew/iac-templates";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { DEFAULT_CICD_PROVIDER, type DeployPlan, onGitHub } from "@opscrew/plan-schema";
 import { commandFlags } from "../environments/choice";
 
 /** `<app>-<env>` (`shop-prod`, `shop-staging`): the runner's label without `opscrew-`. */
@@ -52,9 +52,8 @@ export async function planWhere(
 
 /** Whose machines run a pipeline, and build its image, unless the plan names the user's own. */
 export function hostedMachines(provider: DeployPlan["cicd"]["provider"] | undefined): string {
-  if (provider === undefined || provider === "github-actions") return "GitHub's machines";
-  if (provider === "azure-pipelines") return "Microsoft's machines";
-  return `${gitPlatformByCicdProvider(provider).displayName}'s machines`;
+  const platform = gitPlatformByCicdProvider(provider ?? DEFAULT_CICD_PROVIDER);
+  return platform.machines ?? `${platform.displayName}'s machines`;
 }
 
 /**
@@ -90,9 +89,7 @@ const REGISTRY_NAMES: Record<DeployPlan["cicd"]["registry"], string> = {
 
 /** Where the plan's deploy secrets are stored, in words: `GitHub Actions`, `Bitbucket`. */
 export function secretsPlace(cicd: Pick<DeployPlan["cicd"], "provider">): string {
-  return cicd.provider === "github-actions"
-    ? "GitHub Actions"
-    : gitPlatformByCicdProvider(cicd.provider).displayName;
+  return onGitHub(cicd) ? "GitHub Actions" : gitPlatformByCicdProvider(cicd.provider).displayName;
 }
 
 /** The fields of `cicd` that say whose machines a pipeline runs on. */

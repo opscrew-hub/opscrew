@@ -5,7 +5,12 @@
  * loop.
  */
 import { listText, plural } from "@opscrew/core";
-import { isServerlessProvider, snapshotOffsiteOf, snapshotScheduleOf } from "@opscrew/plan-schema";
+import {
+  isServerlessProvider,
+  onGitHub,
+  snapshotOffsiteOf,
+  snapshotScheduleOf,
+} from "@opscrew/plan-schema";
 import { backupsByDefault } from "../../design/backups";
 import { noProviderBackups } from "../../design/snapshots";
 import { storagePrice } from "../../design/storage";
@@ -188,7 +193,7 @@ function databaseCopyProposals({ plan }: Readings): Proposal[] {
 /** The scheduled check off for prod, where GitHub has the repository and can reach the app. */
 function checkProposals({ plan }: Readings): Proposal[] {
   const prod = plan.environment?.name === undefined;
-  const reachable = plan.target.provider !== "localhost" && plan.cicd.provider === "github-actions";
+  const reachable = plan.target.provider !== "localhost" && onGitHub(plan.cicd);
   if (!prod || !reachable || plan.observability?.check?.enabled === true) return [];
   return [
     {

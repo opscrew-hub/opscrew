@@ -13,8 +13,8 @@ import {
   takeServerSnapshot,
   takeSnapshot,
 } from "@opscrew/agents";
-import { isUserFacingError, OpsCrewError } from "@opscrew/core";
-import { CLOUD_PROVIDERS } from "@opscrew/providers";
+import { isUserFacingError, OpsCrewError, orText } from "@opscrew/core";
+import { BACKUP_STORAGE_CLOUDS, CLOUD_PROVIDERS } from "@opscrew/providers";
 import { Argument, type Command, InvalidArgumentError, Option } from "commander";
 import { checkConfirmName, FlagConfirmation, withAllowDowntime } from "../approval";
 import type { CliContext } from "../context";
@@ -24,6 +24,9 @@ import { collect, runPhaseCommand } from "../ui/deploy";
 import { type AppEnvFlags, addEnvOption, chooseEnvironment, givenFlags } from "../ui/environment";
 import { printNextSteps } from "../ui/output";
 import { readKeyFile } from "./secrets";
+
+/** The cloud providers `--to` takes for the copies of the snapshots, by id. */
+const COPY_CLOUD_IDS = BACKUP_STORAGE_CLOUDS.map(({ id }) => id);
 
 interface TakeFlags extends AppEnvFlags {
   /** `--skip <service>`, repeatable: services left out of the data snapshot. */
@@ -402,12 +405,12 @@ export function register(program: Command, ctx: CliContext): void {
       .addOption(
         new Option(
           "--to <provider>",
-          "With on: where the copies go: a bucket of its own at Cloudflare R2, Hetzner or DigitalOcean, your own S3-compatible bucket (s3), or your own machine over SFTP (sftp)",
-        ).choices(["r2", "hetzner", "digitalocean", "s3", "sftp"]),
+          `With on: where the copies go: a bucket of its own at ${orText(["Cloudflare R2", ...BACKUP_STORAGE_CLOUDS.map(({ name }) => name)])}, your own S3-compatible bucket (s3), or your own machine over SFTP (sftp)`,
+        ).choices(["r2", ...COPY_CLOUD_IDS, "s3", "sftp"]),
       )
       .option(
         "--region <region>",
-        "With --to hetzner or digitalocean: the bucket's region (default: the server's location, where it has object storage); with --to s3: your bucket's region (default us-east-1)",
+        `With --to ${orText(COPY_CLOUD_IDS)}: the bucket's region (default: the server's location, where it has object storage); with --to s3: your bucket's region (default us-east-1)`,
       )
       .option("--days <n>", "How long each copy is kept, in days (default 90)", wholeNumber)
       .option("--endpoint <url>", "With --to s3: your bucket's S3 endpoint, https://…")
@@ -439,9 +442,9 @@ export function register(program: Command, ctx: CliContext): void {
     if (state === "on" && flags.to === undefined) {
       throw new OpsCrewError(
         "INVALID_INPUT",
-        "`opscrew snapshot offsite on` needs --to: r2 (Cloudflare R2), hetzner or digitalocean, where the copies' bucket is. Or s3 for your own S3-compatible bucket, or sftp for your own machine.",
+        `\`opscrew snapshot offsite on\` needs --to: ${orText(["r2 (Cloudflare R2)", ...COPY_CLOUD_IDS])}, where the copies' bucket is. Or s3 for your own S3-compatible bucket, or sftp for your own machine.`,
         {
-          hint: `Run \`opscrew snapshot offsite on --to r2${given}\`, or with hetzner or digitalocean.`,
+          hint: `Run \`opscrew snapshot offsite on --to r2${given}\`, or with ${orText(COPY_CLOUD_IDS)}.`,
         },
       );
     }
