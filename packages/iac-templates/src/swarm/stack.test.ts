@@ -160,7 +160,7 @@ describe("renderSwarmStack", () => {
       for (const [name, service] of Object.entries(doc.services)) {
         expect(service, `${web.mode} ${name}`).not.toHaveProperty("tmpfs");
       }
-      const memory = (doc.services.caddy?.volumes as unknown[]).filter(
+      const memory = ((doc.services.caddy?.volumes ?? []) as unknown[]).filter(
         (volume) => typeof volume !== "string",
       );
       expect(memory, web.mode).toEqual(
