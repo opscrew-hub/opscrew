@@ -5,6 +5,7 @@
   "description": "Shared TypeScript contracts between OpsCrew packages.",
   "license": "Apache-2.0",
   "type": "module",
+  "sideEffects": false,
   "exports": {
     ".": "./src/index.ts",
     "./testing": "./src/testing.ts"

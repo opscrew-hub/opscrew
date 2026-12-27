@@ -8,13 +8,15 @@
  * directly without needing `.mjs`.
  */
 import { sha256Hex } from "@opscrew/core";
-import { GAME_CONFIG_FORMAT_EXTENSIONS } from "@opscrew/plan-schema";
+import {
+  GAME_CONFIG_FORMAT_EXTENSIONS,
+  LINUXGSM_PORT_FORMATS,
+  type LinuxGsmPortFileFormat,
+} from "@opscrew/plan-schema";
 import { GAME_CONFIG_SCRIPT } from "@opscrew/server-agent";
 import { NATIVE_CONFIG_RECOVERY_DIR } from "./native-game-data";
 
-/** The config file formats the ports helper can read and patch: feature 089's first four. */
-const PORT_FILE_FORMATS = ["json", "ini", "properties", "keyvalue"] as const;
-export type LinuxGsmPortFileFormat = (typeof PORT_FILE_FORMATS)[number];
+export type { LinuxGsmPortFileFormat };
 
 /** One file-based port target sent to the helper on standard input. */
 export interface LinuxGsmPortFileTarget {
@@ -88,7 +90,7 @@ const MAX_TARGETS = 64;
 const MIN_PORT = 1024;
 const MAX_PORT = 65535;
 // Each format's extensions, plan-schema's.
-const FORMATS = ${JSON.stringify(Object.fromEntries(PORT_FILE_FORMATS.map((format) => [format, GAME_CONFIG_FORMAT_EXTENSIONS[format]])))};
+const FORMATS = ${JSON.stringify(Object.fromEntries(LINUXGSM_PORT_FORMATS.map((format) => [format, GAME_CONFIG_FORMAT_EXTENSIONS[format]])))};
 const POINTER_RE = /^(?:\/[\x20\x21\x23-\x5b\x5d-\x7e]*){1,8}$/;
 const BAD_POINTER_ESCAPE = /~(?![01])/;
 const NOT_GAME_FILE =

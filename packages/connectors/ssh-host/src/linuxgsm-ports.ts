@@ -21,6 +21,7 @@
  * `linuxgsm.ts` binds these into the step's parameters, its inspection and its scripts. This module
  * imports nothing from it.
  */
+import { LINUXGSM_PORT_FORMATS, type LinuxGsmPortFileFormat } from "@opscrew/contracts";
 import { listText, OpsCrewError, sha256Hex } from "@opscrew/core";
 import { z } from "zod";
 import { UFW_PUBLIC_PORT_COMMENT } from "./constants";
@@ -51,7 +52,7 @@ export interface LinuxGsmPortVariable {
 /** A port's field in the game's own config file (relative to `serverfiles`) and its port. */
 export interface LinuxGsmPortFile {
   readonly file: string;
-  readonly format: "json" | "ini" | "properties" | "keyvalue";
+  readonly format: LinuxGsmPortFileFormat;
   readonly pointer: string;
   readonly value: number;
 }
@@ -93,7 +94,7 @@ const PortFileSchema = z.strictObject({
         file.split("/").every((part) => part !== "" && part !== "." && part !== ".."),
       { message: "must be a plain path relative to serverfiles" },
     ),
-  format: z.enum(["json", "ini", "properties", "keyvalue"]),
+  format: z.enum(LINUXGSM_PORT_FORMATS),
   pointer: z
     .string()
     .max(256)

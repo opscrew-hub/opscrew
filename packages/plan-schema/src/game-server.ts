@@ -6,6 +6,14 @@
  * named explicitly here so the installing host plan's SHA-256 approval binds to it and the target
  * action agent enforces the root-owned read-only bounds manifest locally.
  */
+import {
+  ALL_GAME_RCON_PROTOCOLS,
+  GAME_CONFIG_FORMATS,
+  GAME_RCON_PROTOCOLS,
+  type GameConfigFormat,
+  LINUXGSM_PORT_FORMATS,
+  type LinuxGsmPortFileFormat,
+} from "@opscrew/contracts";
 import { orText } from "@opscrew/core";
 import { z } from "zod";
 import { AbsContainerPathSchema, normalizeContainerPath } from "./companions";
@@ -315,16 +323,10 @@ export function checkGameRuntime(
  */
 export const GAME_RCON_PASSWORD_MIN_LENGTH = 24;
 
-/**
- * The RCON protocols the game-server agent speaks (feature 091, spec FR-9101, FR-9103): `source` is
- * Valve's Source RCON over TCP, the agent's client today; `bercon` is BattlEye's RCON framing over
- * UDP, which Arma Reforger speaks. Read by the plan's schema; the agents get the plan's choice
- * through the bounds manifest and pick their adapter only from it.
- */
-export const GAME_RCON_PROTOCOLS = ["source", "bercon"] as const;
+export { GAME_RCON_PROTOCOLS };
 
 /** Those, and the ones only a bare-metal game of `LINUXGSM_RCON_GAMES` speaks (#601). */
-export const GameRconProtocolSchema = z.enum([...GAME_RCON_PROTOCOLS, ...LINUXGSM_RCON_PROTOCOLS], {
+export const GameRconProtocolSchema = z.enum(ALL_GAME_RCON_PROTOCOLS, {
   error: `must be one of: ${GAME_RCON_PROTOCOLS.join(", ")}, the RCON protocols OpsCrew speaks, or for some games on bare metal ${LINUXGSM_RCON_PROTOCOLS.join(", ")}; leave it out for source`,
 });
 export type GameRconProtocol = z.output<typeof GameRconProtocolSchema>;
@@ -1158,28 +1160,7 @@ export const ALLOWED_GAME_CONFIG_EXTENSIONS = [
   ".txt",
 ] as const;
 
-/**
- * The file formats a typed `writableConfigs` entry may name (spec FR-8902 and FR-8960; ADR 0043,
- * 2026-12-16 and 2026-12-24 amendments). Read by the plan's schema and by both game agents' config
- * adapters, one per format.
- */
-export const GAME_CONFIG_FORMATS = [
-  "json",
-  "ini",
-  "properties",
-  "keyvalue",
-  "cvars",
-  "xml",
-  "yaml",
-  "armacfg",
-  "sii",
-  "toml",
-  "lua",
-  "unturned",
-  "miniyaml",
-] as const;
-
-export type GameConfigFormat = (typeof GAME_CONFIG_FORMATS)[number];
+export { GAME_CONFIG_FORMATS, type GameConfigFormat };
 
 /**
  * The extensions each typed format fits (spec FR-8902 and FR-8960). Read by the plan's schema,
@@ -2704,11 +2685,7 @@ function portFileIssue(file: string, format: GameConfigFormat): string | undefin
   return formatExtensionIssue(file, format);
 }
 
-/**
- * The formats a port target may name: feature 094's four. The formats #565 added are for
- * `writableConfigs` alone, so the ports helper and the `linuxgsm` host step stay as they were.
- */
-const LINUXGSM_PORT_FORMATS = ["json", "ini", "properties", "keyvalue"] as const;
+export { LINUXGSM_PORT_FORMATS, type LinuxGsmPortFileFormat };
 
 /**
  * A port written into one field of the game's own config file. Read by the ports helper, which

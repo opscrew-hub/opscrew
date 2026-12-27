@@ -12,42 +12,20 @@
  * 0908d34.
  */
 
-/** The formats of RCON's settings. The first five are the config editor's own. */
-export const LINUXGSM_RCON_FORMATS = [
-  "cvars",
-  "ini",
-  "properties",
-  "keyvalue",
-  "json",
-  /** One packed INI value, `Key=(Name=Value,…)`, whose members are the settings. */
-  "packed",
-  /** BattlEye's own: `Name value` lines, read without quotes. */
-  "battleye",
-  /** Variables of LinuxGSM's own shell-sourced config, in a block OpsCrew keeps at its end. */
-  "linuxgsm",
-  "xml",
-] as const;
+import {
+  DATAGRAM_RCON_PROTOCOLS,
+  LINUXGSM_RCON_FORMATS,
+  LINUXGSM_RCON_PROTOCOLS,
+  type LinuxGsmRconFormat,
+  type LinuxGsmRconProtocol,
+} from "@opscrew/contracts";
 
-export type LinuxGsmRconFormat = (typeof LINUXGSM_RCON_FORMATS)[number];
-
-/**
- * The protocols only bare-metal games of this table speak (#601), beside `source` and `bercon`. In
- * the first five a command and its answer go over UDP at the game's own port: `goldsrc`, `quake`
- * and `fivem` (`quake`'s packet with FXServer's own answers) send the password readable,
- * `quakeworld` a hash with the time and `darkplaces` one with a challenge. `webrcon` is Rust's JSON
- * over a WebSocket, `telnet` the lines of 7 Days to Die, and `satisfactory` that game's HTTPS API,
- * with a token the game makes.
- */
-export const LINUXGSM_RCON_PROTOCOLS = [
-  "goldsrc",
-  "quake",
-  "fivem",
-  "quakeworld",
-  "darkplaces",
-  "webrcon",
-  "telnet",
-  "satisfactory",
-] as const;
+export {
+  LINUXGSM_RCON_FORMATS,
+  LINUXGSM_RCON_PROTOCOLS,
+  type LinuxGsmRconFormat,
+  type LinuxGsmRconProtocol,
+};
 
 /**
  * Those of them that the agent also speaks in Docker (#666): with `console: linuxgsm` and
@@ -82,8 +60,6 @@ export function dockerRconMayBePublic(
 ): boolean {
   return dockerCommandRconProtocol(rcon) === "fivem";
 }
-
-export type LinuxGsmRconProtocol = "source" | "bercon" | (typeof LINUXGSM_RCON_PROTOCOLS)[number];
 
 /** One file with RCON's settings. Every name is a JSON Pointer in the file's format. */
 export interface LinuxGsmRconWrite {
@@ -810,11 +786,7 @@ export function linuxGsmRconRefusal(serverScript: string): string {
 
 const UDP_PROTOCOLS: ReadonlySet<LinuxGsmRconProtocol> = new Set([
   "bercon",
-  "goldsrc",
-  "quake",
-  "fivem",
-  "quakeworld",
-  "darkplaces",
+  ...DATAGRAM_RCON_PROTOCOLS,
 ]);
 
 /**

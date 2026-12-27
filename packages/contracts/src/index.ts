@@ -1,6 +1,7 @@
 export * from "./common";
 export * from "./connector";
 export * from "./edge-provider";
+export * from "./game-server";
 export * from "./generated/cloud-providers";
 export * from "./git-platform";
 export * from "./hosting";

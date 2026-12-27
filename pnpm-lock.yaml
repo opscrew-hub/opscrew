@@ -1114,6 +1114,9 @@ importers:
 
   packages/server-agent:
     dependencies:
+      '@opscrew/contracts':
+        specifier: workspace:*
+        version: link:../contracts
       '@opscrew/core':
         specifier: workspace:*
         version: link:../core
