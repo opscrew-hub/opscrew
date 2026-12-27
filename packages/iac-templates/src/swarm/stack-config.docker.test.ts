@@ -116,6 +116,21 @@ describe.skipIf(reason !== undefined)("docker stack config (OPSCREW_DOCKER_TESTS
     ],
   ];
 
+  it("gives an app variable named OPSCREW_… its own value under its own name (#670)", () => {
+    const base = full({ web: { mode: "tunnel" } });
+    const names = ["OPSCREW_DB_PASSWORD", "COMPOSE_PROJECT_NAME"];
+    const env = names.map((name) => ({ name, secret: true, source: "user" as const }));
+    const plan = DeployPlanSchema.parse({ ...base, app: { ...base.app, env } });
+    const result = stackConfig(
+      renderSwarmStack(plan, ctx, { configs: "file", dataNodeId: NODE, image: IMAGE }),
+    );
+    expect(result.stderr).toBe("");
+    for (const name of names) {
+      expect(result.stdout).toContain(`${name}: value-of-opscrew_appenv_${name.toLowerCase()}`);
+    }
+    expect(result.stdout).toContain("POSTGRES_PASSWORD: value-of-opscrew_db_password");
+  });
+
   for (const configs of ["file", "external"] as const) {
     for (const [name, plan, options] of cases) {
       it(`accepts the stack for ${name} with ${configs} configs`, () => {

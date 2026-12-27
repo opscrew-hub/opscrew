@@ -76,6 +76,33 @@ describe("the app's Swarm stack in Portainer", () => {
     expect(desired.stackSha256).toBe(sha256Hex(swarm.stack.content));
   });
 
+  it("sends an app variable named as OpsCrew's own under another name, never as OpsCrew's (#670)", () => {
+    const base = swarmPlan({ postgres: true });
+    const appNames = ["OPSCREW_DB_PASSWORD", "COMPOSE_FILE", "STRIPE_SECRET_KEY"];
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      app: { ...base.app, env: appNames.map((name) => ({ name, secret: true, source: "user" })) },
+    });
+    const swarm = portainerSwarmStack(plan, {}, NODE_ID);
+    const opscrew = Object.fromEntries(
+      swarmEnvKeys(swarm)
+        .filter((key) => key.startsWith("OPSCREW_") && !key.startsWith("OPSCREW_APPENV_"))
+        .map((key) => [key, `value of ${key}`]),
+    );
+    const env = swarmStackEnv(swarm, {
+      app: { OPSCREW_DB_PASSWORD: "the app's", COMPOSE_FILE: "a file", STRIPE_SECRET_KEY: "s" },
+      appNames: [...appNames, "DATABASE_URL"],
+      opscrew,
+    });
+    expect(env).toMatchObject({
+      OPSCREW_DB_PASSWORD: "value of OPSCREW_DB_PASSWORD",
+      OPSCREW_APPENV_OPSCREW_DB_PASSWORD: "the app's",
+      OPSCREW_APPENV_COMPOSE_FILE: "a file",
+      STRIPE_SECRET_KEY: "s",
+    });
+    expect(env).not.toHaveProperty("COMPOSE_FILE");
+  });
+
   it("sends exactly the stack's variables, and none of OpsCrew's empty", () => {
     const plan = swarmPlan({ postgres: true });
     const swarm = portainerSwarmStack(plan, {}, NODE_ID);

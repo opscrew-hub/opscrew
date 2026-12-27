@@ -1,0 +1,438 @@
+/*
+ * Every field a plan on a Docker Swarm may have, by who reads it (#670). A field that the plan's
+ * schema gets and nobody lists here fails the first test: render it (`renderSwarmStack`), refuse it
+ * (`ignored.ts`), or say here why neither is needed. A field the Swarm leaves out silently is a bug.
+ */
+import { readFileSync } from "node:fs";
+import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
+import { describe, expect, it } from "vitest";
+import { testContext } from "../__fixtures__/plans";
+import { withServices } from "../catalog/__fixtures__/plans";
+import { portainerTestPlan } from "../portainer-target/__fixtures__/plans";
+import { withBuild } from "../workflow/__fixtures__/plans";
+import { renderSwarmStack, requireSwarmStackSupport } from "./index";
+
+type Node = {
+  $ref?: string;
+  anyOf?: Node[];
+  oneOf?: Node[];
+  allOf?: Node[];
+  properties?: Record<string, Node>;
+  items?: Node;
+  additionalProperties?: Node | boolean;
+  const?: unknown;
+};
+
+const SCHEMA = JSON.parse(
+  readFileSync(new URL("../../../plan-schema/schemas/plan.schema.json", import.meta.url), "utf8"),
+) as Node;
+
+/** The targets a Swarm has, whose fields count; every other target's don't. */
+const SWARM_TARGETS = ["own", "portainer"];
+
+/** The path of every value in the plan: `[]` for a list's items, `*` for free keys. */
+function planFields(): string[] {
+  const found = new Set<string>();
+  const walk = (node: Node, path: string, seen: readonly string[]): void => {
+    if (node.$ref !== undefined) {
+      if (seen.includes(node.$ref)) return;
+      const at = node.$ref
+        .split("/")
+        .slice(1)
+        .reduce((here, key) => (here as Record<string, unknown>)[key], SCHEMA as unknown);
+      walk(at as Node, path, [...seen, node.$ref]);
+      return;
+    }
+    const choices = [...(node.anyOf ?? []), ...(node.oneOf ?? []), ...(node.allOf ?? [])];
+    for (const each of choices) {
+      const provider = each.properties?.provider?.const;
+      if (path === "target" && !SWARM_TARGETS.includes(String(provider))) continue;
+      walk(each, path, seen);
+    }
+    if (node.properties !== undefined) {
+      for (const [key, value] of Object.entries(node.properties)) {
+        walk(value, path === "" ? key : `${path}.${key}`, seen);
+      }
+    } else if (node.items !== undefined) {
+      walk(node.items, `${path}[]`, seen);
+    } else if (typeof node.additionalProperties === "object") {
+      walk(node.additionalProperties, `${path}.*`, seen);
+    } else if (choices.length === 0) {
+      // A list of plain values is one field.
+      found.add(path.replace(/\[\]$/, ""));
+    }
+  };
+  walk(SCHEMA, "", []);
+  return [...found];
+}
+
+/** `under("a.b", "c d")`: `a.b.c` and `a.b.d`. */
+const under = (at: string, names: string) => names.split(" ").map((name) => `${at}.${name}`);
+
+/** `renderSwarmStack` reads it, proven below. */
+const RENDERED = [
+  ...under("app", "name port healthPath single releaseCommand dependsOn capAdd memoryMb"),
+  ...under("app.healthCheck", "kind command startPeriodSeconds"),
+  ...under("app.env[]", "name buildArg buildSecret"),
+  ...under("app.build", "builder probe phpRuntime pythonRuntime rubyRuntime jsRuntime"),
+  "app.build.runtime.language",
+  ...under("deploy", "strategy drainSeconds snapshots healthTimeoutSeconds"),
+  ...under("processes.workers[]", "name command count single stopGraceSeconds memoryMb enabled"),
+  ...under("processes.cron[]", "name schedule command route enabled"),
+  ...under("services[]", "name kind version memoryMb enabled"),
+  "storage.sqlite.dir",
+  "storage.files.dir",
+  ...under("storage.volumes[]", "name dir"),
+  ...under("companions[]", "name memoryMb enabled user command entrypoint env.* envFrom"),
+  ...under("companions[]", "readOnlyRoot shmSizeMb capAdd"),
+  ...under("companions[].image", "repository tag digest"),
+  ...under("companions[].volumes[]", "volume target readOnly"),
+  ...under("companions[].healthCheck", "command intervalSeconds timeoutSeconds retries"),
+  "companions[].healthCheck.startPeriodSeconds",
+  ...under("dns", "domain www"),
+  ...under("target", "provider swarm access caddyMemoryMb web.mode web.port"),
+  "environment.name",
+];
+
+/** The catalog reads these for a service's container and the app's variables, by the kind. */
+const SERVICE_OPTIONS = [
+  "services[].variable",
+  ...under("services[].variables", "url host port database user password"),
+  ...under("services[].options", "mode lockOnHashtags threads logins extensions pooler poolSize"),
+  ...under("services[].options", "maxClients replicaSet retentionHours retentionGb login"),
+];
+
+/** Refused by the Swarm with the plan's other features (`requireSwarmStackSupport`), each below. */
+const REFUSED = [
+  "app.publicPorts[].**",
+  "companions[].publicPorts[].**",
+  "companions[].tmpfs",
+  "servers[].**",
+  "security.basicAuth.**",
+  "security.cloudflareAccess.**",
+  "security.sshAllowedCidrs",
+  "snapshots.**",
+  "scaling.**",
+  "network.**",
+  "portainer.**",
+  "gitea.**",
+  "headscale.**",
+  "observability.beszel.**",
+  "observability.grafanaCloud.**",
+  "observability.monitoring.**",
+  "gameServer.runtime",
+  "gameServer.linuxgsm.**",
+  "gameServer.agent.**",
+  "environment.previews.**",
+  "target.edge",
+  "storage.objectStorage.**",
+  ...under("cicd.deployTags", "enabled release"),
+];
+
+/** Refused by the plan's schema on a Swarm, or without a meaning once {@link REFUSED} is out. */
+const REFUSED_BY_SCHEMA = [
+  ...under("target", "home.** shares.** created.**"),
+  "mailServer.**",
+  "dataEncryption.**",
+  "tuning[].**",
+  "app.healthCheck.installSeconds",
+  // Each names one of `servers`.
+  "app.servers",
+  "processes.workers[].servers",
+  "services[].server",
+  "services[].replica.**",
+  ...under("services[].variables", "replicaUrl replicaHost replicaPort"),
+  // Of the snapshots, which are off.
+  ...under("deploy", "keepSnapshots snapshotStop"),
+  "storage.volumes[].snapshot",
+  // nginx's alone (`target.edge`): Caddy has no limit.
+  "app.maxBodyMb",
+];
+
+/** The app's image, its Dockerfile and the workflow that builds and checks it, as on any target. */
+const BUILD = [
+  ...under("app", "buildContext dockerfile sharedPaths"),
+  ...under("app.build", "chosen reason automatic workdir webRoot githubToken denoPermissions"),
+  "app.build.runtime.version",
+  ...under("app.build", "phpExtensions phpSwooleExtension phpVersion phpWorkers phpTaskWorkers"),
+  ...under("app.build", "phpMaxRequests phpWorkerMemoryMb phpMemoryLimitMb phpConfigCache"),
+  ...under("app.build", "phpRequestTimeoutSeconds phpSkipPostAutoloadScripts"),
+  ...under("app.build", "phpAuthoritativeAutoload phpSymfonyBuildWarmup"),
+  ...under("app.build", "pythonInterface pythonWorkers pythonWorkerMemoryMb pythonMaxRequests"),
+  ...under("app.build", "rubyVersion rubyWorkers rubyThreads rubyYjit rubyJemalloc"),
+  ...under("app.build", "jvmMaxRamPercentage javaNativeImage goCgoEnabled dotnetNativeAot"),
+  ...under("app.build", "elixirVersion otpVersion"),
+  ...under("cicd", "provider workflowPath registry host registryHost pool runnerLabels branch"),
+  "cicd.skipPaths",
+  "security.imageScan",
+  "supplyChain.sign",
+  ...under("environment", "runner build secrets"),
+  ...under("environment.runnerHost", "name arch"),
+  ...under("environment.deploySource", "from source requiredChecks"),
+];
+
+/** `opscrew provision` and the other commands read it, not the stack. */
+const COMMANDS = [
+  "app.key",
+  ...under("app.env[]", "secret source optional"),
+  ...under("app.migrations", "tool status down"),
+  ...under("target", "arch environmentId redeploy web.records"),
+  ...under("infra", "engine dir stateEncryption"),
+  "credentials.maxAgeDays",
+  // Provision waits that long on the user's own Swarm; in a Portainer the release command has it.
+  "deploy.releaseTimeoutMinutes",
+  "externalServices",
+  // Not set up on the user's own Swarm yet: provision and the guide say so.
+  ...under("observability.check", "enabled intervalMinutes webhook credentials runner"),
+];
+
+/** On the user's own Swarm theirs, or done differently, as docs/guide/docker-swarm.md says. */
+const EXPLAINED = [
+  ...under("dns", "provider edge zone proxied"),
+  ...under("dns.registration", "registrar registeredAt expiresAt autoRenew privacy dnssec"),
+  ...under("security", "httpAllowedFrom wafCustomRules wordpressXmlrpc probeRule"),
+  ...under("cicd.imageRetention", "enabled keep"),
+  // A Swarm starts them together, and one that needs another again until that one is up.
+  "companions[].dependsOn",
+];
+
+/** What a design or a command wrote down, which changes nothing that runs. */
+const RECORDS = [
+  "schemaVersion",
+  "createdAt",
+  "updatedAt",
+  "designOption",
+  "target.mode",
+  "deploy.reason",
+  "processes.workers[].source",
+  ...under("services[]", "reason licence"),
+  "storage.volumes[].purpose",
+  "cost.**",
+  "codeChanges[].**",
+  "approvals[].**",
+  "deployment.**",
+  // A move or a migration under way: its commands and provision's guards read it.
+  "retarget.**",
+  "cloudflareMove.**",
+  "move.**",
+  "gameServer.migration.**",
+];
+
+const LISTED = [
+  ...RENDERED,
+  ...SERVICE_OPTIONS,
+  ...REFUSED,
+  ...REFUSED_BY_SCHEMA,
+  ...BUILD,
+  ...COMMANDS,
+  ...EXPLAINED,
+  ...RECORDS,
+];
+
+const covers = (entry: string, field: string) =>
+  entry.endsWith(".**") ? field.startsWith(entry.slice(0, -2)) : entry === field;
+
+/** `value` behind a proxy that writes each field it is asked for into `read`. */
+function watched<T>(value: T, read: Set<string>, path = ""): T {
+  if (typeof value !== "object" || value === null) return value;
+  return new Proxy(value as object, {
+    get(target, key, receiver) {
+      const got = Reflect.get(target, key, receiver) as unknown;
+      if (typeof key !== "string" || typeof got === "function") return got;
+      if (Array.isArray(target)) {
+        return /^\d+$/.test(key) ? watched(got, read, `${path}[]`) : got;
+      }
+      const at = path === "" ? key : `${path}.${key}`;
+      read.add(at);
+      return watched(got, read, at);
+    },
+  }) as T;
+}
+
+const NODE = "x7g2m9k4p1q8r5t3v6w0y2z4a";
+const OWN = { provider: "own", mode: "vps-compose", arch: "amd64", access: "public", swarm: true };
+const IMAGE = { repository: "example/index", tag: "1", digest: `sha256:${"b".repeat(64)}` };
+
+const noSnapshots = (plan: DeployPlan) => ({
+  ...plan,
+  deploy: { ...plan.deploy, snapshots: false },
+});
+
+/** `shop` on the user's own Swarm, with `fields` over it. */
+function own(fields: Record<string, unknown> = {}): DeployPlan {
+  return DeployPlanSchema.parse({
+    ...noSnapshots(portainerTestPlan({ web: { mode: "caddy" }, proxied: false })),
+    target: OWN,
+    ...fields,
+  });
+}
+
+/** `shop` on a Swarm in the user's Portainer. */
+function portainer(): DeployPlan {
+  const base = noSnapshots(portainerTestPlan({ web: { mode: "proxy", port: 8080 } }));
+  return DeployPlanSchema.parse({ ...base, target: { ...base.target, swarm: true } });
+}
+
+describe("the fields of a plan on a Docker Swarm (#670)", () => {
+  it("lists every one, so that a new field is rendered, refused or explained", () => {
+    const fields = planFields();
+    expect(fields.length).toBeGreaterThan(300);
+    const missing = fields.filter((field) => !LISTED.some((entry) => covers(entry, field)));
+    expect(missing, "nothing says what a Swarm does with these fields").toEqual([]);
+    const gone = LISTED.filter((entry) => !fields.some((field) => covers(entry, field)));
+    expect(gone, "the plan doesn't have these fields any more").toEqual([]);
+    expect(new Set(LISTED).size).toBe(LISTED.length);
+  });
+
+  it("reads each field listed as rendered", () => {
+    const read = new Set<string>();
+    const render = (plan: DeployPlan) =>
+      renderSwarmStack(watched(plan, read), testContext(), { configs: "file", dataNodeId: NODE });
+    const base = withBuild(own(), "railpack");
+    render(
+      own({
+        target: { ...OWN, caddyMemoryMb: 64 },
+        app: {
+          ...base.app,
+          name: "shop-staging",
+          releaseCommand: "bin/migrate",
+          dependsOn: ["index"],
+          env: [{ name: "API_URL", secret: false, source: "user" }],
+        },
+        deploy: { ...base.deploy, strategy: "recreate" },
+        environment: { name: "staging" },
+        processes: {
+          workers: [{ name: "mail", command: "node w.js", source: "user" }],
+          cron: [{ name: "tidy", schedule: "0 3 * * *", command: "node c.js" }],
+        },
+        storage: {
+          sqlite: { dir: "data" },
+          files: { dir: "uploads" },
+          volumes: [{ name: "index", dir: "index", purpose: "The search index" }],
+        },
+        companions: [
+          {
+            name: "index",
+            image: IMAGE,
+            memoryMb: 256,
+            envFrom: ["API_URL"],
+            env: { MODE: "fast" },
+            volumes: [{ volume: "index", target: "/data" }],
+            healthCheck: { command: ["true"] },
+          },
+        ],
+        services: withServices([{ name: "cache", kind: "valkey", enabled: true }]).services,
+      }),
+    );
+    render(portainer());
+    const { port: _port, healthPath: _path, ...app } = base.app;
+    render(
+      own({
+        app: { ...app, healthCheck: { kind: "command", command: "true" } },
+        deploy: { ...base.deploy, strategy: "recreate" },
+        dns: { provider: "none", proxied: false },
+      }),
+    );
+    expect(RENDERED.filter((field) => !read.has(field.replace(/\.\*$/, "")))).toEqual([]);
+  });
+
+  /** Why `plan` is refused, with what to do; `""` when it isn't. */
+  const refusal = (plan: DeployPlan) => {
+    try {
+      requireSwarmStackSupport(plan, {});
+    } catch (error) {
+      expect(error).toMatchObject({ code: "PHASE_PRECONDITION" });
+      const { message, hint } = error as Error & { hint: string };
+      return `${message}\n${hint}`;
+    }
+    return "";
+  };
+
+  it("refuses public ports on both kinds of Swarm, the app's and a companion's", () => {
+    const ports = [
+      { port: 25565, protocol: "tcp", purpose: "The game" },
+      { port: 25565, protocol: "udp", purpose: "The game's query" },
+    ];
+    for (const plan of [own(), portainer()]) {
+      expect(refusal(plan)).toBe("");
+      // Past the schema, which refuses public ports with any Portainer.
+      const game = { ...plan, app: { ...plan.app, publicPorts: ports } } as DeployPlan;
+      expect(refusal(game)).toMatch(
+        /cannot deploy shop to a Docker Swarm yet: it uses the public ports 25565\/tcp and 25565\/udp \(app\.publicPorts\).*\n.*remove app\.publicPorts from opscrew\/plan\.yaml/,
+      );
+      const beside = {
+        ...plan,
+        companions: [
+          { name: "index", image: IMAGE, memoryMb: 256, enabled: true, publicPorts: [ports[0]] },
+          { name: "spare", image: IMAGE, memoryMb: 256, enabled: false, publicPorts: [ports[1]] },
+        ],
+      } as DeployPlan;
+      expect(refusal(beside)).toMatch(/the public port 25565\/tcp of the companion index/);
+      expect(refusal(beside)).not.toContain("spare");
+    }
+  });
+
+  it("refuses what else a Swarm stack has nothing for, by its name", () => {
+    /** Fields as a plan holds them, and what the refusal names. */
+    const fields: [Record<string, unknown>, RegExp][] = [
+      [
+        { companions: [{ name: "index", enabled: true, tmpfs: ["/run"] }] },
+        /folders in memory \(tmpfs\) of the companion index/,
+      ],
+      [{ servers: [{ name: "data" }] }, /extra servers \(servers\)/],
+      [{ scaling: { canary: { enabled: true } } }, /scaling\.canary/],
+      [{ scaling: { crashLoopRollback: {} } }, /scaling\.crashLoopRollback/],
+      [{ network: {} }, /a private network \(network\)/],
+      [{ portainer: { enabled: true } }, /Portainer \(portainer\)/],
+      [{ gitea: { enabled: true } }, /Gitea \(gitea\)/],
+      [{ headscale: { enabled: true } }, /Headscale \(headscale\)/],
+      [{ observability: { beszel: { enabled: true } } }, /Beszel \(observability\.beszel\)/],
+      [
+        { observability: { grafanaCloud: { enabled: true }, monitoring: { enabled: true } } },
+        /Grafana Cloud \(observability\.grafanaCloud\) and self-hosted monitoring \(observability\.monitoring\)/,
+      ],
+      [{ gameServer: { agent: { enabled: true } } }, /a game server's settings \(gameServer\)/],
+      [{ gameServer: { runtime: "linuxgsm", linuxgsm: {} } }, /\(gameServer\)/],
+      [{ environment: { name: "preview", previews: {} } }, /previews of pull requests/],
+      [{ snapshots: {} }, /snapshots of the app's data/],
+    ];
+    const security: [Record<string, unknown>, RegExp][] = [
+      [{ cloudflareAccess: {} }, /a Cloudflare Access login \(security\.cloudflareAccess\)/],
+      [{ basicAuth: {} }, /HTTP Basic Auth \(security\.basicAuth\)/],
+      [{ sshAllowedCidrs: ["203.0.113.4/32"] }, /\(security\.sshAllowedCidrs\)/],
+    ];
+    for (const plan of [own(), portainer()]) {
+      for (const [more, named] of fields) {
+        expect(refusal({ ...plan, ...more } as DeployPlan)).toMatch(named);
+      }
+      for (const [more, named] of security) {
+        const secured = { ...plan, security: { ...plan.security, ...more } } as DeployPlan;
+        expect(refusal(secured)).toMatch(named);
+      }
+      // Off, none of them changes anything.
+      const off = {
+        ...plan,
+        portainer: { enabled: false },
+        scaling: { canary: { enabled: false } },
+        observability: { beszel: { enabled: false }, check: { enabled: true } },
+      } as unknown as DeployPlan;
+      expect(refusal(off)).toBe("");
+    }
+  });
+
+  it("refuses on the user's own Swarm what provision does only for one in Portainer", () => {
+    const fields: [Record<string, unknown>, RegExp][] = [
+      [
+        { storage: { objectStorage: { provider: "r2", bucket: "shop-files" } } },
+        /a storage bucket \(storage\.objectStorage\)/,
+      ],
+      [{ cicd: { ...own().cicd, deployTags: { enabled: true } } }, /\(cicd\.deployTags\)/],
+    ];
+    for (const [more, named] of fields) {
+      expect(refusal({ ...own(), ...more } as DeployPlan)).toMatch(named);
+      expect(refusal({ ...portainer(), ...more } as DeployPlan)).toBe("");
+    }
+    const nginx = { ...own(), target: { ...OWN, edge: "nginx" } } as DeployPlan;
+    expect(refusal(nginx)).toMatch(/the web server nginx \(target\.edge\) in front of the app/);
+  });
+});

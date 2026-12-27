@@ -364,16 +364,16 @@ describe("a PHP runtime in a Portainer or Swarm stack", () => {
     expect(app?.environment).toMatchObject({ OCTANE_SERVER: "frankenphp" });
   });
 
-  it("leaves every other app's stacks as they were", () => {
+  it("gives every other app's stacks only the plan's own stop grace", () => {
     const portainer = services(
       renderPortainerStack(phpPlan("railpack", {}, { where: "portainer" }), testContext()).content,
     ).app;
-    expect(portainer?.stop_grace_period).toBeUndefined();
+    expect(portainer?.stop_grace_period).toBe("35s");
     const swarm = services(
       renderSwarmStack(phpPlan("railpack", {}, { where: "swarm" }), testContext(), SWARM).stack
         .content,
     ).app;
-    expect(swarm?.stop_grace_period).toBeUndefined();
+    expect(swarm?.stop_grace_period).toBe("35s");
     expect(swarm?.healthcheck).toMatchObject({ start_period: "30s" });
   });
 });

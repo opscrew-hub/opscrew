@@ -19,6 +19,7 @@ services:
       REDIS_URL: \${REDIS_URL}
     volumes:
       - sqlite:/app/data
+    stop_grace_period: 35s
     mem_limit: 512m
     memswap_limit: 512m
     security_opt:
@@ -782,6 +783,7 @@ services:
       REDIS_URL: \${REDIS_URL}
     volumes:
       - sqlite:/app/data
+    stop_grace_period: 35s
     mem_limit: 512m
     memswap_limit: 512m
     security_opt:

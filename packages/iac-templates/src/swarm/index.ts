@@ -23,3 +23,4 @@ export {
   swarmReleaseCompanions,
   swarmStackEnvKeys,
 } from "./stack";
+export { swarmAppVariable } from "./variables";
