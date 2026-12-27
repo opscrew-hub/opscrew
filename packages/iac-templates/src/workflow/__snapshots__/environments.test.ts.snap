@@ -1314,9 +1314,45 @@ jobs:
               shift
               case "$_command" in
                 take) snapshot_cmd_take "$@" ;;
-                restore) snapshot_cmd_restore "$@" ;;
-                hold) [ "$#" -eq 0 ] || { snapshot_usage; exit 1; }; snapshot_cmd_hold ;;
-                resume) [ "$#" -eq 0 ] || { snapshot_usage; exit 1; }; snapshot_cmd_resume ;;
+                restore)
+          roll_back() (
+          set -eu
+          snapshot_cmd_restore "$@"
+          )
+          print_while_read() (
+            trap '' PIPE
+            while IFS= read -r _line || [ -n "$_line" ]; do printf '%s\\n' "$_line" 2> /dev/null || break; done
+            cat > /dev/null
+          )
+          set +e
+          exec 3>&1
+          _rc="$({ { {
+            roll_back "$@" < /dev/null 2>&1 >&5 3>&- 4>&- 5>&-
+            echo "$?" >&4
+          } | print_while_read >&2 3>&- 4>&- 5>&-
+          } 5>&1 | print_while_read >&3 3>&- 4>&-; } 4>&1)"
+          exit "\${_rc:-1}"
+                ;;
+                hold | resume)
+                  [ "$#" -eq 0 ] || { snapshot_usage; exit 1; }
+          roll_back() (
+          set -eu
+          snapshot_cmd_"$_command"
+          )
+          print_while_read() (
+            trap '' PIPE
+            while IFS= read -r _line || [ -n "$_line" ]; do printf '%s\\n' "$_line" 2> /dev/null || break; done
+            cat > /dev/null
+          )
+          set +e
+          exec 3>&1
+          _rc="$({ { {
+            roll_back "$@" < /dev/null 2>&1 >&5 3>&- 4>&- 5>&-
+            echo "$?" >&4
+          } | print_while_read >&2 3>&- 4>&- 5>&-
+          } 5>&1 | print_while_read >&3 3>&- 4>&-; } 4>&1)"
+          exit "\${_rc:-1}"
+                ;;
                 delete)
                   [ "$#" -eq 1 ] || { snapshot_usage; exit 1; }
                   snapshot_id "$1"
@@ -1601,6 +1637,21 @@ jobs:
               echo 'OpsCrew took a snapshot of the data before this release: a rollback to the previous version can restore it.'
             fi
           fi
+          echo 'The switch begins: from here on it goes on to its end, also when this connection is lost.'
+          print_while_read() (
+            trap '' HUP INT TERM
+            trap '' PIPE
+            while IFS= read -r _line || [ -n "$_line" ]; do printf '%s\\n' "$_line" 2> /dev/null || break; done
+            cat > /dev/null
+          )
+          rm -f .start.said.1 .start.said.2
+          if [ -f /dev/stdout ] && [ -f /dev/stderr ]; then :
+          elif mkfifo -m 600 .start.said.1 .start.said.2 2> /dev/null; then
+            print_while_read < .start.said.1 7>&- &
+            print_while_read < .start.said.2 >&2 7>&- &
+            exec > .start.said.1 2> .start.said.2
+          fi
+          rm -f .start.said.1 .start.said.2
           if [ "$database" != keep ]; then
             if [ -z "$running" ] || [ "$running" = "$target" ]; then
               echo '::error::The server'\\''s .env names no other version by its image digest, so OpsCrew can'\\''t save its database before changing it, and the rollback changed nothing. Run opscrew rollback again and keep the database as it is.'
@@ -2049,7 +2100,7 @@ jobs:
             echo "$?" >&4
           } | (
             trap '' PIPE
-            while IFS= read -r _line; do printf '%s\\n' "$_line" 2> /dev/null || break; done
+            while IFS= read -r _line || [ -n "$_line" ]; do printf '%s\\n' "$_line" 2> /dev/null || break; done
             cat > /dev/null
           ) >&2 3>&- 4>&-; } 4>&1)"
           exit "\${_rc:-1}"
@@ -3434,9 +3485,45 @@ jobs:
               shift
               case "$_command" in
                 take) snapshot_cmd_take "$@" ;;
-                restore) snapshot_cmd_restore "$@" ;;
-                hold) [ "$#" -eq 0 ] || { snapshot_usage; exit 1; }; snapshot_cmd_hold ;;
-                resume) [ "$#" -eq 0 ] || { snapshot_usage; exit 1; }; snapshot_cmd_resume ;;
+                restore)
+          roll_back() (
+          set -eu
+          snapshot_cmd_restore "$@"
+          )
+          print_while_read() (
+            trap '' PIPE
+            while IFS= read -r _line || [ -n "$_line" ]; do printf '%s\\n' "$_line" 2> /dev/null || break; done
+            cat > /dev/null
+          )
+          set +e
+          exec 3>&1
+          _rc="$({ { {
+            roll_back "$@" < /dev/null 2>&1 >&5 3>&- 4>&- 5>&-
+            echo "$?" >&4
+          } | print_while_read >&2 3>&- 4>&- 5>&-
+          } 5>&1 | print_while_read >&3 3>&- 4>&-; } 4>&1)"
+          exit "\${_rc:-1}"
+                ;;
+                hold | resume)
+                  [ "$#" -eq 0 ] || { snapshot_usage; exit 1; }
+          roll_back() (
+          set -eu
+          snapshot_cmd_"$_command"
+          )
+          print_while_read() (
+            trap '' PIPE
+            while IFS= read -r _line || [ -n "$_line" ]; do printf '%s\\n' "$_line" 2> /dev/null || break; done
+            cat > /dev/null
+          )
+          set +e
+          exec 3>&1
+          _rc="$({ { {
+            roll_back "$@" < /dev/null 2>&1 >&5 3>&- 4>&- 5>&-
+            echo "$?" >&4
+          } | print_while_read >&2 3>&- 4>&- 5>&-
+          } 5>&1 | print_while_read >&3 3>&- 4>&-; } 4>&1)"
+          exit "\${_rc:-1}"
+                ;;
                 delete)
                   [ "$#" -eq 1 ] || { snapshot_usage; exit 1; }
                   snapshot_id "$1"
@@ -3721,6 +3808,21 @@ jobs:
               echo 'OpsCrew took a snapshot of the data before this release: a rollback to the previous version can restore it.'
             fi
           fi
+          echo 'The switch begins: from here on it goes on to its end, also when this connection is lost.'
+          print_while_read() (
+            trap '' HUP INT TERM
+            trap '' PIPE
+            while IFS= read -r _line || [ -n "$_line" ]; do printf '%s\\n' "$_line" 2> /dev/null || break; done
+            cat > /dev/null
+          )
+          rm -f .start.said.1 .start.said.2
+          if [ -f /dev/stdout ] && [ -f /dev/stderr ]; then :
+          elif mkfifo -m 600 .start.said.1 .start.said.2 2> /dev/null; then
+            print_while_read < .start.said.1 7>&- &
+            print_while_read < .start.said.2 >&2 7>&- &
+            exec > .start.said.1 2> .start.said.2
+          fi
+          rm -f .start.said.1 .start.said.2
           if [ "$database" != keep ]; then
             if [ -z "$running" ] || [ "$running" = "$target" ]; then
               echo '::error::The server'\\''s .env names no other version by its image digest, so OpsCrew can'\\''t save its database before changing it, and the rollback changed nothing. Run opscrew rollback again and keep the database as it is.'
@@ -4169,7 +4271,7 @@ jobs:
             echo "$?" >&4
           } | (
             trap '' PIPE
-            while IFS= read -r _line; do printf '%s\\n' "$_line" 2> /dev/null || break; done
+            while IFS= read -r _line || [ -n "$_line" ]; do printf '%s\\n' "$_line" 2> /dev/null || break; done
             cat > /dev/null
           ) >&2 3>&- 4>&-; } 4>&1)"
           exit "\${_rc:-1}"
@@ -5142,9 +5244,45 @@ exports[`the deploy job > reads OPSCREW_<ENV>_* repository secrets with prefixed
               shift
               case "$_command" in
                 take) snapshot_cmd_take "$@" ;;
-                restore) snapshot_cmd_restore "$@" ;;
-                hold) [ "$#" -eq 0 ] || { snapshot_usage; exit 1; }; snapshot_cmd_hold ;;
-                resume) [ "$#" -eq 0 ] || { snapshot_usage; exit 1; }; snapshot_cmd_resume ;;
+                restore)
+          roll_back() (
+          set -eu
+          snapshot_cmd_restore "$@"
+          )
+          print_while_read() (
+            trap '' PIPE
+            while IFS= read -r _line || [ -n "$_line" ]; do printf '%s\\n' "$_line" 2> /dev/null || break; done
+            cat > /dev/null
+          )
+          set +e
+          exec 3>&1
+          _rc="$({ { {
+            roll_back "$@" < /dev/null 2>&1 >&5 3>&- 4>&- 5>&-
+            echo "$?" >&4
+          } | print_while_read >&2 3>&- 4>&- 5>&-
+          } 5>&1 | print_while_read >&3 3>&- 4>&-; } 4>&1)"
+          exit "\${_rc:-1}"
+                ;;
+                hold | resume)
+                  [ "$#" -eq 0 ] || { snapshot_usage; exit 1; }
+          roll_back() (
+          set -eu
+          snapshot_cmd_"$_command"
+          )
+          print_while_read() (
+            trap '' PIPE
+            while IFS= read -r _line || [ -n "$_line" ]; do printf '%s\\n' "$_line" 2> /dev/null || break; done
+            cat > /dev/null
+          )
+          set +e
+          exec 3>&1
+          _rc="$({ { {
+            roll_back "$@" < /dev/null 2>&1 >&5 3>&- 4>&- 5>&-
+            echo "$?" >&4
+          } | print_while_read >&2 3>&- 4>&- 5>&-
+          } 5>&1 | print_while_read >&3 3>&- 4>&-; } 4>&1)"
+          exit "\${_rc:-1}"
+                ;;
                 delete)
                   [ "$#" -eq 1 ] || { snapshot_usage; exit 1; }
                   snapshot_id "$1"
@@ -5429,6 +5567,21 @@ exports[`the deploy job > reads OPSCREW_<ENV>_* repository secrets with prefixed
               echo 'OpsCrew took a snapshot of the data before this release: a rollback to the previous version can restore it.'
             fi
           fi
+          echo 'The switch begins: from here on it goes on to its end, also when this connection is lost.'
+          print_while_read() (
+            trap '' HUP INT TERM
+            trap '' PIPE
+            while IFS= read -r _line || [ -n "$_line" ]; do printf '%s\\n' "$_line" 2> /dev/null || break; done
+            cat > /dev/null
+          )
+          rm -f .start.said.1 .start.said.2
+          if [ -f /dev/stdout ] && [ -f /dev/stderr ]; then :
+          elif mkfifo -m 600 .start.said.1 .start.said.2 2> /dev/null; then
+            print_while_read < .start.said.1 7>&- &
+            print_while_read < .start.said.2 >&2 7>&- &
+            exec > .start.said.1 2> .start.said.2
+          fi
+          rm -f .start.said.1 .start.said.2
           if [ "$database" != keep ]; then
             if [ -z "$running" ] || [ "$running" = "$target" ]; then
               echo '::error::The server'\\''s .env names no other version by its image digest, so OpsCrew can'\\''t save its database before changing it, and the rollback changed nothing. Run opscrew rollback again and keep the database as it is.'
@@ -5877,7 +6030,7 @@ exports[`the deploy job > reads OPSCREW_<ENV>_* repository secrets with prefixed
             echo "$?" >&4
           } | (
             trap '' PIPE
-            while IFS= read -r _line; do printf '%s\\n' "$_line" 2> /dev/null || break; done
+            while IFS= read -r _line || [ -n "$_line" ]; do printf '%s\\n' "$_line" 2> /dev/null || break; done
             cat > /dev/null
           ) >&2 3>&- 4>&-; } 4>&1)"
           exit "\${_rc:-1}"
@@ -6810,9 +6963,45 @@ exports[`the deploy job on a self-hosted runner > deploys on the runner's own ma
               shift
               case "$_command" in
                 take) snapshot_cmd_take "$@" ;;
-                restore) snapshot_cmd_restore "$@" ;;
-                hold) [ "$#" -eq 0 ] || { snapshot_usage; exit 1; }; snapshot_cmd_hold ;;
-                resume) [ "$#" -eq 0 ] || { snapshot_usage; exit 1; }; snapshot_cmd_resume ;;
+                restore)
+          roll_back() (
+          set -eu
+          snapshot_cmd_restore "$@"
+          )
+          print_while_read() (
+            trap '' PIPE
+            while IFS= read -r _line || [ -n "$_line" ]; do printf '%s\\n' "$_line" 2> /dev/null || break; done
+            cat > /dev/null
+          )
+          set +e
+          exec 3>&1
+          _rc="$({ { {
+            roll_back "$@" < /dev/null 2>&1 >&5 3>&- 4>&- 5>&-
+            echo "$?" >&4
+          } | print_while_read >&2 3>&- 4>&- 5>&-
+          } 5>&1 | print_while_read >&3 3>&- 4>&-; } 4>&1)"
+          exit "\${_rc:-1}"
+                ;;
+                hold | resume)
+                  [ "$#" -eq 0 ] || { snapshot_usage; exit 1; }
+          roll_back() (
+          set -eu
+          snapshot_cmd_"$_command"
+          )
+          print_while_read() (
+            trap '' PIPE
+            while IFS= read -r _line || [ -n "$_line" ]; do printf '%s\\n' "$_line" 2> /dev/null || break; done
+            cat > /dev/null
+          )
+          set +e
+          exec 3>&1
+          _rc="$({ { {
+            roll_back "$@" < /dev/null 2>&1 >&5 3>&- 4>&- 5>&-
+            echo "$?" >&4
+          } | print_while_read >&2 3>&- 4>&- 5>&-
+          } 5>&1 | print_while_read >&3 3>&- 4>&-; } 4>&1)"
+          exit "\${_rc:-1}"
+                ;;
                 delete)
                   [ "$#" -eq 1 ] || { snapshot_usage; exit 1; }
                   snapshot_id "$1"
@@ -7097,6 +7286,21 @@ exports[`the deploy job on a self-hosted runner > deploys on the runner's own ma
               echo 'OpsCrew took a snapshot of the data before this release: a rollback to the previous version can restore it.'
             fi
           fi
+          echo 'The switch begins: from here on it goes on to its end, also when this connection is lost.'
+          print_while_read() (
+            trap '' HUP INT TERM
+            trap '' PIPE
+            while IFS= read -r _line || [ -n "$_line" ]; do printf '%s\\n' "$_line" 2> /dev/null || break; done
+            cat > /dev/null
+          )
+          rm -f .start.said.1 .start.said.2
+          if [ -f /dev/stdout ] && [ -f /dev/stderr ]; then :
+          elif mkfifo -m 600 .start.said.1 .start.said.2 2> /dev/null; then
+            print_while_read < .start.said.1 7>&- &
+            print_while_read < .start.said.2 >&2 7>&- &
+            exec > .start.said.1 2> .start.said.2
+          fi
+          rm -f .start.said.1 .start.said.2
           if [ "$database" != keep ]; then
             if [ -z "$running" ] || [ "$running" = "$target" ]; then
               echo '::error::The server'\\''s .env names no other version by its image digest, so OpsCrew can'\\''t save its database before changing it, and the rollback changed nothing. Run opscrew rollback again and keep the database as it is.'
@@ -7544,7 +7748,7 @@ exports[`the deploy job on a self-hosted runner > deploys on the runner's own ma
             echo "$?" >&4
           } | (
             trap '' PIPE
-            while IFS= read -r _line; do printf '%s\\n' "$_line" 2> /dev/null || break; done
+            while IFS= read -r _line || [ -n "$_line" ]; do printf '%s\\n' "$_line" 2> /dev/null || break; done
             cat > /dev/null
           ) >&2 3>&- 4>&-; } 4>&1)"
           exit "\${_rc:-1}"
@@ -8461,9 +8665,45 @@ exports[`the deploy job on a self-hosted runner > deploys on the runner's own ma
               shift
               case "$_command" in
                 take) snapshot_cmd_take "$@" ;;
-                restore) snapshot_cmd_restore "$@" ;;
-                hold) [ "$#" -eq 0 ] || { snapshot_usage; exit 1; }; snapshot_cmd_hold ;;
-                resume) [ "$#" -eq 0 ] || { snapshot_usage; exit 1; }; snapshot_cmd_resume ;;
+                restore)
+          roll_back() (
+          set -eu
+          snapshot_cmd_restore "$@"
+          )
+          print_while_read() (
+            trap '' PIPE
+            while IFS= read -r _line || [ -n "$_line" ]; do printf '%s\\n' "$_line" 2> /dev/null || break; done
+            cat > /dev/null
+          )
+          set +e
+          exec 3>&1
+          _rc="$({ { {
+            roll_back "$@" < /dev/null 2>&1 >&5 3>&- 4>&- 5>&-
+            echo "$?" >&4
+          } | print_while_read >&2 3>&- 4>&- 5>&-
+          } 5>&1 | print_while_read >&3 3>&- 4>&-; } 4>&1)"
+          exit "\${_rc:-1}"
+                ;;
+                hold | resume)
+                  [ "$#" -eq 0 ] || { snapshot_usage; exit 1; }
+          roll_back() (
+          set -eu
+          snapshot_cmd_"$_command"
+          )
+          print_while_read() (
+            trap '' PIPE
+            while IFS= read -r _line || [ -n "$_line" ]; do printf '%s\\n' "$_line" 2> /dev/null || break; done
+            cat > /dev/null
+          )
+          set +e
+          exec 3>&1
+          _rc="$({ { {
+            roll_back "$@" < /dev/null 2>&1 >&5 3>&- 4>&- 5>&-
+            echo "$?" >&4
+          } | print_while_read >&2 3>&- 4>&- 5>&-
+          } 5>&1 | print_while_read >&3 3>&- 4>&-; } 4>&1)"
+          exit "\${_rc:-1}"
+                ;;
                 delete)
                   [ "$#" -eq 1 ] || { snapshot_usage; exit 1; }
                   snapshot_id "$1"
@@ -8749,6 +8989,21 @@ exports[`the deploy job on a self-hosted runner > deploys on the runner's own ma
               echo 'OpsCrew took a snapshot of the data before this release: a rollback to the previous version can restore it.'
             fi
           fi
+          echo 'The switch begins: from here on it goes on to its end, also when this connection is lost.'
+          print_while_read() (
+            trap '' HUP INT TERM
+            trap '' PIPE
+            while IFS= read -r _line || [ -n "$_line" ]; do printf '%s\\n' "$_line" 2> /dev/null || break; done
+            cat > /dev/null
+          )
+          rm -f .start.said.1 .start.said.2
+          if [ -f /dev/stdout ] && [ -f /dev/stderr ]; then :
+          elif mkfifo -m 600 .start.said.1 .start.said.2 2> /dev/null; then
+            print_while_read < .start.said.1 7>&- &
+            print_while_read < .start.said.2 >&2 7>&- &
+            exec > .start.said.1 2> .start.said.2
+          fi
+          rm -f .start.said.1 .start.said.2
           if [ "$database" != keep ]; then
             if [ -z "$running" ] || [ "$running" = "$target" ]; then
               echo '::error::The server'\\''s .env names no other version by its image digest, so OpsCrew can'\\''t save its database before changing it, and the rollback changed nothing. Run opscrew rollback again and keep the database as it is.'
@@ -9152,7 +9407,7 @@ exports[`the deploy job on a self-hosted runner > deploys on the runner's own ma
             echo "$?" >&4
           } | (
             trap '' PIPE
-            while IFS= read -r _line; do printf '%s\\n' "$_line" 2> /dev/null || break; done
+            while IFS= read -r _line || [ -n "$_line" ]; do printf '%s\\n' "$_line" 2> /dev/null || break; done
             cat > /dev/null
           ) >&2 3>&- 4>&-; } 4>&1)"
           exit "\${_rc:-1}"

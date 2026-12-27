@@ -974,6 +974,7 @@ own "$VSNAP" || fail "$snapshots_left"
 put_script || fail "The app runs on its encrypted data, but OpsCrew could not write its snapshot.sh. Run the command again."
 rm -f "$MOVE_FILE"
 fstrim -v / >/dev/null 2>&1 || true`,
+    { finishes: true },
   );
 }
 
@@ -1105,6 +1106,7 @@ ${removeMountPoint("MOUNT_POINT")}
 systemctl daemon-reload >/dev/null 2>&1 || true
 rm -f "$CONFIG_PATH" "$LOCK_FILE"
 rm -f "$MOVE_FILE"`,
+    { finishes: true },
   );
 }
 

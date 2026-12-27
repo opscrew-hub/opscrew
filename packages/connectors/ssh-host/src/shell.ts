@@ -3,6 +3,7 @@
  * shell-quoted, at the top. No command text ever comes from a model or from the server's output.
  */
 
+import { finishesAlone } from "@opscrew/core";
 import { APT_LOG, MAX_SCRIPT_BYTES } from "./constants";
 
 /** How the admin login becomes root: it is root, or it uses passwordless `sudo -n`. */
@@ -31,13 +32,15 @@ const PARAM_NAME_RE = /^[A-Z][A-Z0-9_]*$/;
 
 /**
  * Builds a host script: header, `set -eu` (or `set -u` for read-only scripts that must survive
- * failing probes), a fixed environment, the quoted parameters, then the fixed body.
+ * failing probes), a fixed environment, the quoted parameters, then the fixed body. With `finishes`,
+ * for a body that stops an app, the body goes on to its end when the connection is lost
+ * ({@link finishesAlone}): ignoring PIPE alone would end it at its next line of output.
  */
 export function buildScript(
   name: string,
   params: ScriptParams,
   body: string,
-  options: { tolerant?: boolean } = {},
+  options: { tolerant?: boolean; finishes?: boolean } = {},
 ): string {
   const lines = [`${SCRIPT_HEADER} ${name}`, options.tolerant ? "set -u" : "set -eu", ...PREAMBLE];
   for (const [key, value] of Object.entries(params)) {
@@ -47,7 +50,12 @@ export function buildScript(
     }
     lines.push(`${key}=${shellQuote(String(value))}`);
   }
-  lines.push(body.trim(), "");
+  if (options.finishes === true) {
+    const inner = [options.tolerant ? "set -u" : "set -eu", body.trim()];
+    lines.push("trap '' HUP", ...finishesAlone(inner, { resultsMidway: true, stdin: true }), "");
+  } else {
+    lines.push(body.trim(), "");
+  }
   const script = lines.join("\n");
   if (Buffer.byteLength(script, "utf8") > MAX_SCRIPT_BYTES) {
     throw new Error(`Host script ${name} is too large to send as one command`);

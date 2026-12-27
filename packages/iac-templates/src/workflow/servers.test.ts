@@ -904,6 +904,13 @@ describe("the storage volume's check before the rollback and the running record 
     }
   });
 
+  it.each([
+    ["files", plan],
+    ["data", splitPlan()],
+  ])("lets the rollback on %s go on to its end when the connection is lost (#671)", (name, of) => {
+    expect(serverRollbackCommands(of, name)).toContain("roll_back() (");
+  });
+
   it("sends the storage server its own running record's script, with the check first", () => {
     const run = stepOf(plan, "Record the running version on the app's other servers").run ?? "";
     expect(run).toContain(`cat > "$RUNNER_TEMP/opscrew-running-files.sh" <<'REMOTE'`);

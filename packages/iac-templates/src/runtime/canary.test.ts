@@ -9,7 +9,7 @@ import { parse } from "yaml";
 import { testContext, testPlan } from "../__fixtures__/plans";
 import { localhostPlan } from "../edge/__fixtures__/localhost";
 import { workflowWithScripts } from "../workflow/__fixtures__/deploy-scripts";
-import { fakeBin, runSh, shWorks, write } from "../workflow/__fixtures__/sh";
+import { fakeBin, runSh, runShLost, shWorks, write } from "../workflow/__fixtures__/sh";
 import { renderWorkflow, renderWorkflowFiles } from "../workflow/index";
 import {
   canaryRollbackCommands,
@@ -250,14 +250,15 @@ describe("deploy workflow canary mode and active-rollout guard (058)", () => {
       }
       for (const flag of flags) write(join(work, `fail-${flag}`), "1");
     };
+    const env = () => ({
+      WORK: work.replaceAll("\\", "/"),
+      OPSCREW_APPS_DIR: join(work, "apps").replaceAll("\\", "/"),
+      OPSCREW_EDGE_DIR: join(work, "edge").replaceAll("\\", "/"),
+    });
     const run = (lines: readonly string[], payload: unknown, args: string[]) => {
       write(join(work, "kamal-list.json"), JSON.stringify(payload, null, 2));
       write(join(work, "docker.log"), "");
-      return runSh(lines, args, {
-        WORK: work.replaceAll("\\", "/"),
-        OPSCREW_APPS_DIR: join(work, "apps").replaceAll("\\", "/"),
-        OPSCREW_EDGE_DIR: join(work, "edge").replaceAll("\\", "/"),
-      });
+      return runSh(lines, args, env());
     };
     const deploy = (payload: unknown, args: string[]) =>
       run(switchCommands(withRelease, []), payload, args);
@@ -423,6 +424,15 @@ describe("deploy workflow canary mode and active-rollout guard (058)", () => {
       expect(calls()).toContain("rollout disable shop");
       expect(calls()).toContain("compose --profile canary rm -sf canary");
       expect(cleanUp(emptyRollout).stdout).toBe("unchanged");
+    });
+
+    it("takes away this run's canary to the end when the connection is lost (#671)", () => {
+      expect(deploy(emptyRollout, start).status).toBe(0);
+      write(join(work, "docker.log"), "");
+      expect(runShLost(canaryRollbackCommands(withRelease), [RUN], env())).toBe(0);
+      expect(calls()).toContain("rollout disable shop");
+      expect(calls()).toContain("compose --profile canary rm -sf canary");
+      expect(existsSync(appFile(".canary.run"))).toBe(false);
     });
 
     it("leaves a canary of another run or attempt alone (#611, finding 10)", () => {

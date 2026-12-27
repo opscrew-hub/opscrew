@@ -10,9 +10,19 @@
  * - Scripts run from a file, so stdin is free for secrets.
  */
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { LOST_OUTPUT } from "./lost-output";
 
 /** Paths the scripts use that the harness moves under its root. */
 const MOVED = [
@@ -182,6 +192,29 @@ exec '${this.realInstall}' "$@"`,
       encoding: "utf8",
     });
     return { status: run.status, stdout: run.stdout, stderr: run.stderr };
+  }
+
+  /**
+   * {@link run} over a connection that is lost before the script writes anything; the exit code.
+   * Docker Compose and systemctl then say what they do first, and a write that fails ends them.
+   */
+  runLost(script: string): number | null {
+    for (const name of ["docker", "systemctl"]) {
+      const file = join(this.dir, "bin", name);
+      if (!existsSync(file) || existsSync(`${file}.silent`)) continue;
+      renameSync(file, `${file}.silent`);
+      this.stub(
+        name,
+        `case "$1" in compose | enable | start) echo "${name} $1" >&2 || exit 1 ;; esac
+exec '${this.root}/bin/${name}.silent' "$@"`,
+        { log: false },
+      );
+    }
+    writeFileSync(join(this.dir, "script.sh"), this.rooted(script));
+    return spawnSync("sh", ["-c", LOST_OUTPUT, `${this.root}/script.sh`], {
+      cwd: join(this.dir, "work"),
+      input: "",
+    }).status;
   }
 
   /** Runs a script that already lies under the root (an undo.sh written by a script). */
