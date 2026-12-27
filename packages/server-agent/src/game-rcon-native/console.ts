@@ -82,6 +82,8 @@ export function runSourceCommand(
     let timer: ReturnType<typeof setTimeout> | undefined;
     let deadline: ReturnType<typeof setTimeout> | undefined;
     let done = false;
+    /** How many bytes at the front of `buffer` came before the command left, so can't answer it. */
+    let stale = 0;
     const parts: Buffer[] = [];
     let size = 0;
 
@@ -97,23 +99,31 @@ export function runSourceCommand(
       }
       resolve(result);
     };
-    const answered = () => {
+    const answered = (cut = false) => {
       const { answer, truncated } = maskedAnswer(Buffer.concat(parts).toString("utf8"), {
         mask,
         secret: password,
         maxBytes: limits.maxAnswerBytes,
       });
-      if (answer === "" || NO_RESPONSE.test(answer)) finish({ receipt: "acknowledged" });
-      else finish({ receipt: "answered", answer, ...(truncated ? { truncated } : {}) });
+      const part = truncated || cut ? ({ truncated: true } as const) : {};
+      if (answer === "" || NO_RESPONSE.test(answer)) finish({ receipt: "acknowledged", ...part });
+      else finish({ receipt: "answered", answer, ...part });
     };
     /** The session is over: with the answer so far, or what is known without one. */
     const end = (code: RconRefusalCode) => {
-      if (phase === "command" && parts.length > 0) answered();
-      else finish(phase === "command" ? mayHaveRun(code) : notSent(code));
+      // Of these ends, only the game closing after a whole packet leaves a whole answer.
+      if (phase === "command" && parts.length > 0) {
+        answered(code !== "closed-after-send" || buffer.length > 0);
+      } else finish(phase === "command" ? mayHaveRun(code) : notSent(code));
     };
     const wait = (ms: number, then: () => void) => {
       clearTimeout(timer);
       timer = setTimeout(then, ms);
+    };
+    /** After the pause that ends an answer: goes on waiting while a part of a packet is here. */
+    const settled = (): void => {
+      if (buffer.length > 0) wait(limits.quietMs, settled);
+      else answered();
     };
     const onPacket = (id: number, type: number, body: Buffer) => {
       if (phase === "login") {
@@ -122,6 +132,7 @@ export function runSourceCommand(
         if (id === -1) return end("login-refused");
         if (id !== LOGIN_ID && !(zeroId && id === 0)) return;
         phase = "command";
+        stale = buffer.length;
         wait(limits.answerMs, () => end("timeout-after-send"));
         deadline = setTimeout(() => end("timeout-after-send"), limits.totalMs);
         socket?.write(packet(COMMAND_ID, 2, command));
@@ -134,7 +145,7 @@ export function runSourceCommand(
       parts.push(Buffer.from(body));
       size += body.length;
       if (size > limits.maxAnswerBytes) answered();
-      else wait(limits.quietMs, answered);
+      else wait(limits.quietMs, settled);
     };
     const onData = (chunk: Uint8Array) => {
       if (done) return;
@@ -149,6 +160,10 @@ export function runSourceCommand(
         while (last > 0 && last > content.length - 2 && content[last - 1] === 0) last--;
         const [id, type] = [buffer.readInt32LE(4), buffer.readInt32LE(8)];
         buffer = buffer.subarray(4 + length);
+        if (stale > 0) {
+          stale -= 4 + length;
+          continue;
+        }
         onPacket(id, type, content.subarray(0, last));
       }
     };
