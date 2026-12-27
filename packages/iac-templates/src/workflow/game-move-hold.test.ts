@@ -18,6 +18,7 @@ import {
   MOVE_WAITING,
 } from "../index";
 import { shellQuote } from "../runtime/services";
+import { workflowWithScripts } from "./__fixtures__/deploy-scripts";
 import { runSh, shWorks } from "./__fixtures__/sh";
 import { WRITE_ENV_WITH_IDS } from "./agent";
 import { gameAgentUploadLines } from "./game-agent";
@@ -189,7 +190,7 @@ describe("092-pre: deploy-time move-hold for Docker game workflows", () => {
     expect(holdBlock).not.toContain('progress "$progress_step" done');
 
     // Rendered workflow also carries the sentinel and zero domain notices.
-    const wf = renderWorkflow(plan, testContext()).content;
+    const wf = workflowWithScripts(plan, testContext()).content;
     expect(wf).toContain(MOVE_HOLD_SENTINEL);
     expect(wf).not.toContain("its domain still leads");
   });
@@ -231,7 +232,8 @@ describe("#509: a reader of the run can tell a started app from one a move holds
   type Job = { name?: string; steps?: Step[] };
   const jobs = (plan: Parameters<typeof renderWorkflow>[0]) =>
     Object.values(
-      (parse(renderWorkflow(plan, testContext()).content) as { jobs: Record<string, Job> }).jobs,
+      (parse(workflowWithScripts(plan, testContext()).content) as { jobs: Record<string, Job> })
+        .jobs,
     );
   const steps = (plan: Parameters<typeof renderWorkflow>[0]) =>
     jobs(plan).flatMap((job) => job.steps ?? []);

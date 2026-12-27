@@ -501,6 +501,9 @@ describe("game-migrate-hold script validation and safety invariants", () => {
       expect(scripts.apply).toContain("acquire_move_lock");
       expect(scripts.apply).toContain("flock -n 9");
 
+      // What stops or starts the game goes on to its end when the connection is lost (#671)
+      expect(scripts.apply.includes("roll_back() ("), phase).toBe(phase !== "prepare");
+
       // Zero `awk -v` anywhere
       expect(scripts.check).not.toMatch(/\bawk\s+-v\b/);
       expect(scripts.apply).not.toMatch(/\bawk\s+-v\b/);
@@ -1348,6 +1351,55 @@ volumes:
       expect(plan.steps.map((s) => s.id)).toEqual(["game-migrate"]);
       expect(plan.steps[0]?.params.phase).toBe("release");
     });
+  });
+
+  describe("over a connection that is lost (#671)", () => {
+    it("Docker -> native: the hold and the release go on to their end", () => {
+      h.write("/srv/apps/armar/compose.yaml", SAMPLE_COMPOSE);
+      setupStatefulStubs(h, {
+        dockerContainers: {
+          app: { state: "running", ports: "0.0.0.0:2001->2001/udp, 0.0.0.0:17777->17777/udp" },
+          "opscrew-game-agent": { state: "running", ports: "" },
+        },
+      });
+      const hold = gameMigrateHoldScripts({ ...DOCKER_TO_NATIVE, phase: "hold" }, "hold");
+      expect(h.runLost(hold.apply)).toBe(0);
+      expect(h.read("/state/docker.containers")).not.toContain("app|");
+      expect(h.run(hold.verify).status).toBe(0);
+
+      h.write("/state/docker.app.ports", "0.0.0.0:2001->2001/udp, 0.0.0.0:17777->17777/udp");
+      const release = gameMigrateHoldScripts({ ...DOCKER_TO_NATIVE, phase: "release" }, "release");
+      expect(h.runLost(release.apply)).toBe(0);
+      expect(h.read("/state/docker.containers")).toContain("app|running|");
+      expect(h.read("/state/docker.containers")).toContain("opscrew-game-agent|running|");
+      expect(h.run(release.verify).status).toBe(0);
+    }, 120_000);
+
+    it("native -> Docker: the hold and the release go on to their end", () => {
+      h.write("/srv/apps/valheim/compose.yaml", SAMPLE_COMPOSE);
+      h.write(nativeAgentPaths("valheim").AGENT_UNIT_PATH, "# agent unit\n");
+      setupStatefulStubs(h, {
+        nativeRunning: true,
+        nativeEnabled: true,
+        agentInstalled: true,
+        agentRunning: true,
+        agentEnabled: true,
+        gameProcs: ["5501"],
+        nativePorts: ["udp UNCONN 0 0 0.0.0.0:2456 0.0.0.0:*"],
+      });
+      const hold = gameMigrateHoldScripts({ ...NATIVE_TO_DOCKER, phase: "hold" }, "hold");
+      expect(h.runLost(hold.apply)).toBe(0);
+      expect(h.read("/state/native.running")).toBe("0");
+      expect(h.read("/state/native.masked")).toBe("1");
+      expect(h.run(hold.verify).status).toBe(0);
+
+      const release = gameMigrateHoldScripts({ ...NATIVE_TO_DOCKER, phase: "release" }, "release");
+      expect(h.runLost(release.apply)).toBe(0);
+      expect(h.read("/state/native.running")).toBe("1");
+      expect(h.read("/state/agent.running")).toBe("1");
+      expect(h.run(release.verify).status).toBe(0);
+      assertNeverTwoAtOnce(h);
+    }, 120_000);
   });
 
   describe("interruption and rerun idempotency (Accept bullet 6)", () => {
