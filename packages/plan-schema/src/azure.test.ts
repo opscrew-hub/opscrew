@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { AzureTargetSchema } from "./azure";
 import { DeployProviderSchema, isManagedCloudProvider } from "./enums";
-import { isAzureTarget, isManagedCloudTarget } from "./plan";
+import { isManagedCloudTarget } from "./plan";
 
 function baseAzureTarget(overrides: Record<string, unknown> = {}) {
   return {
@@ -59,7 +59,6 @@ describe("038 Azure target schema (T3801)", () => {
     });
     expect(parsed.observability.logsRetentionDays).toBe(30);
     expect(parsed.observability.alerts).toBe(true);
-    expect(isAzureTarget(parsed)).toBe(true);
     expect(isManagedCloudTarget(parsed)).toBe(true);
     expect(isManagedCloudProvider("azure")).toBe(true);
     expect(DeployProviderSchema.options).toContain("azure");

@@ -9,6 +9,7 @@ import {
   type DeployPlan,
   deploySecretNameOf,
   githubEnvironmentFor,
+  onGitHub,
   postgresLogins,
   postgresPooler,
   requireWebProcess,
@@ -24,6 +25,7 @@ import { type AppEnvironment, artefactsFolder, recoveryCopyPath } from "../runti
 import { isOwnSwarmPlan } from "../swarm/own";
 import { homeMode } from "../tunnel";
 import type { RenderContext } from "../types";
+import { PIPELINE_FACTS } from "./git-host-facts";
 
 /**
  * Shell pattern for a GHCR image pinned by digest, `ghcr.io/<owner>/<repo>[/<key>]@sha256:<hex>`.
@@ -558,7 +560,7 @@ export function valuesOnlyRollout(plan: DeployPlan): boolean {
     !promoted(plan) &&
     plan.target.provider !== "portainer" &&
     !isOwnSwarmPlan(plan) &&
-    plan.cicd.provider === "github-actions"
+    onGitHub(plan.cicd)
   );
 }
 
@@ -599,7 +601,7 @@ export function modeEnv(plan: DeployPlan): string {
  * what the repository supports; none with prefixed secrets.
  */
 export function githubEnvironment(plan: DeployPlan): string | undefined {
-  if (plan.cicd.provider === "forgejo-actions" || plan.cicd.provider === "gitea-actions") {
+  if (!PIPELINE_FACTS[plan.cicd.provider].secretsByEnvironment) {
     return undefined;
   }
   const environment = plan.environment;

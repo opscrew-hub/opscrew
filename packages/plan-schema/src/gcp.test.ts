@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { DeployProviderSchema, isManagedCloudProvider } from "./enums";
 import { GcpTargetSchema } from "./gcp";
-import { isGcpTarget, isManagedCloudTarget } from "./plan";
+import { isManagedCloudTarget } from "./plan";
 
 function baseGcpTarget(overrides: Record<string, unknown> = {}) {
   return {
@@ -53,7 +53,6 @@ describe("039 GCP target schema (T3901)", () => {
       noGlobalAlbOnLean: true,
     });
     expect(parsed.observability.logsRetentionDays).toBe(30);
-    expect(isGcpTarget(parsed)).toBe(true);
     expect(isManagedCloudTarget(parsed)).toBe(true);
     expect(isManagedCloudProvider("gcp")).toBe(true);
     expect(DeployProviderSchema.options).toContain("gcp");

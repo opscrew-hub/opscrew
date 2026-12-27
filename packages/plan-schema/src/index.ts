@@ -22,6 +22,7 @@ export {
   type CicdHost,
   type CicdProvider,
   type CicdRegistry,
+  type CicdRegistryMode,
   cicdHost,
   DEFAULT_CICD_PROVIDER,
   type GitHubOnlyFeature,
@@ -78,6 +79,15 @@ export {
 } from "./data-encryption";
 export { DECLARED_BY_DESIGN, type DeclaredApp, DeclaredAppSchema } from "./declared";
 export * from "./design";
+export {
+  EDGE_PROVIDER_IDS,
+  EDGES,
+  type EdgePlanFacts,
+  type EdgeProviderId,
+  SEPARATE_EDGE_PROVIDER_IDS,
+  type SeparateEdgeProviderId,
+  SHARED_HEADER_EDGE_IDS,
+} from "./edges";
 export {
   ELIXIR_BUILD_FIELDS,
   ELIXIR_OTP_COMPAT,

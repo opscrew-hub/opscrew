@@ -5,6 +5,7 @@ import {
   cleanRepoPath,
   type DeployPlan,
   hasLocalStorage,
+  onGitHub,
   type RuntimeLanguage,
   type SelfHostedServiceKind,
   type ServiceKind,
@@ -947,7 +948,7 @@ export function buildJob(plan: DeployPlan, condition: string, needs?: string): s
     permissions: ["contents: read", "packages: write"],
     outputs: ["image: ${{ steps.final.outputs.ref }}", "tag: ${{ steps.image.outputs.image }}"],
     steps: [
-      ...(own || plan.cicd.provider === "github-actions"
+      ...(own || onGitHub(plan.cicd)
         ? []
         : [
             "- name: Check the runner's CPU",

@@ -36,12 +36,21 @@ const PATHS: Record<CicdProvider, readonly [string, string]> = {
 
 /** What each host's row says, but its names and paths. */
 const FACTS = {
-  "github-actions": ["ghcr", undefined, undefined, false, true, 0],
-  "gitlab-ci": ["gitlab-registry", undefined, undefined, true, false, 0],
-  "forgejo-actions": ["forgejo-registry", undefined, "optional-token", false, true, 3],
-  "gitea-actions": ["gitea-registry", undefined, "optional-token", false, true, 3],
-  "azure-pipelines": ["acr", "pool", "user-and-token", true, false, 0],
-  "bitbucket-pipelines": ["bitbucket-packages", "runnerLabels", undefined, true, false, 0],
+  "github-actions": ["ghcr", "own", undefined, true, undefined, false, true, 0],
+  "gitlab-ci": ["gitlab-registry", "own", undefined, true, undefined, true, false, 0],
+  "forgejo-actions": ["forgejo-registry", "own", undefined, true, "optional-token", false, true, 3],
+  "gitea-actions": ["gitea-registry", "own", undefined, true, "optional-token", false, true, 3],
+  "azure-pipelines": ["acr", "external", "pool", false, "user-and-token", true, false, 0],
+  "bitbucket-pipelines": [
+    "bitbucket-packages",
+    "own-or-external",
+    "runnerLabels",
+    false,
+    undefined,
+    true,
+    false,
+    0,
+  ],
 } satisfies Record<CicdProvider, unknown>;
 
 describe("the Git hosts' pipelines", () => {
@@ -66,7 +75,9 @@ describe("the Git hosts' pipelines", () => {
     const host = CICD_HOSTS[provider];
     expect([
       host.registry,
+      host.registryMode,
       host.ownMachine,
+      host.serverRunner,
       host.registryLogin(host.registry),
       host.sshOnly,
       host.filtersPaths,
