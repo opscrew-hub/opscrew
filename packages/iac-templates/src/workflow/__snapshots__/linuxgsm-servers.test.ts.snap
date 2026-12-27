@@ -1151,7 +1151,7 @@ snapshot_cmd_restore "$@"
 )
 print_while_read() (
   trap '' PIPE
-  while IFS= read -r _line; do printf '%s\\n' "$_line" 2> /dev/null || break; done
+  while IFS= read -r _line || [ -n "$_line" ]; do printf '%s\\n' "$_line" 2> /dev/null || break; done
   cat > /dev/null
 )
 set +e
@@ -1171,7 +1171,7 @@ snapshot_cmd_"$_command"
 )
 print_while_read() (
   trap '' PIPE
-  while IFS= read -r _line; do printf '%s\\n' "$_line" 2> /dev/null || break; done
+  while IFS= read -r _line || [ -n "$_line" ]; do printf '%s\\n' "$_line" 2> /dev/null || break; done
   cat > /dev/null
 )
 set +e
@@ -2151,7 +2151,7 @@ snapshot_cmd_restore "$@"
 )
 print_while_read() (
   trap '' PIPE
-  while IFS= read -r _line; do printf '%s\\n' "$_line" 2> /dev/null || break; done
+  while IFS= read -r _line || [ -n "$_line" ]; do printf '%s\\n' "$_line" 2> /dev/null || break; done
   cat > /dev/null
 )
 set +e
@@ -2171,7 +2171,7 @@ snapshot_cmd_"$_command"
 )
 print_while_read() (
   trap '' PIPE
-  while IFS= read -r _line; do printf '%s\\n' "$_line" 2> /dev/null || break; done
+  while IFS= read -r _line || [ -n "$_line" ]; do printf '%s\\n' "$_line" 2> /dev/null || break; done
   cat > /dev/null
 )
 set +e

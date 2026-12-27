@@ -923,7 +923,7 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
       const start = run(recreate.start, { UNHEALTHY: NEW });
       expect(start.status).toBe(1);
       expect(start.output).toContain(
-        "within 60 seconds, so OpsCrew removed it. Its last lines are kept on the server: `opscrew logs --failed`. Check that",
+        "within 60 seconds, so OpsCrew removed it. The app is down until OpsCrew puts the previous version back. Its last lines are kept on the server: `opscrew logs --failed`. Check that",
       );
       expect(start.output).toContain("It was built with Railpack (app.build.builder: railpack");
       expect(containers()).toEqual([]);
@@ -1046,10 +1046,10 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
       });
       expect(result.status, result.output).toBe(0);
       expect(containers()).toEqual([`${image}@${target}`]);
-      // The pipeline's own values, never the stale copy, which stays as it was.
+      // The pipeline's own values; appEnvWrite replaced the stale copy with the running ones.
       expect(read("app.env")).toBe(DEBUG);
       expect(containerValues()).toEqual([DEBUG]);
-      expect(read("app.env.previous")).toBe("LOG_LEVEL=stale");
+      expect(read("app.env.previous")).toBe(INFO);
     });
 
     it("the running image with the same values has still nothing to go back to", () => {
@@ -1374,11 +1374,11 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
       expect(read(".processes.previous")).toBeUndefined();
     });
 
-    it("says on a first deploy that a failed worker goes back only if there is a previous version", () => {
+    it("says on a first deploy that a failed worker has no previous version to restore", () => {
       const start = run(withWorkers.start, { CRASH: "beat" });
       expect(start.status).toBe(1);
       expect(start.output).toContain(
-        "so the deploy failed and OpsCrew puts the web and the workers back on the previous version, if there is one. Read its last lines, from before OpsCrew put the previous version back, with `opscrew logs --failed --service beat`",
+        "so the deploy failed, and there is no previous version to restore (first deploy). Read its last lines with `opscrew logs --failed --service beat`",
       );
 
       resetCalls();
@@ -1791,7 +1791,7 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
         renderAzurePipeline,
         { provider: "azure-pipelines", registry: "acr", registryHost: "acmeshop.azurecr.io" },
       ],
-    ] as const)("on %s, which has no rollback step", (_name, render, cicd) => {
+    ] as const)("on %s, which runs rollbackCommands on failure (#659)", (_name, render, cicd) => {
       const rendered = render(
         DeployPlanSchema.parse({
           ...single,
@@ -1799,48 +1799,73 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
         }),
         cicd.registry === "acr" ? { ...ctx, github: { owner: "acme/Shop", repo: "Web" } } : ctx,
       ).content;
-      /** The script the pipeline sends to the server. */
-      const sent = (node: unknown): string | undefined => {
+      /** The server script inside `marker` (`OPSCREW_SWITCH_EOF` or `OPSCREW_ROLLBACK_EOF`). */
+      const sent = (node: unknown, marker: string): string | undefined => {
         if (typeof node === "string") {
-          return /<<'OPSCREW_SWITCH_EOF'[^\n]*\n([\s\S]*?)\nOPSCREW_SWITCH_EOF/.exec(node)?.[1];
+          return new RegExp(`<<'${marker}'[^\\n]*\\n([\\s\\S]*?)\\n${marker}`).exec(node)?.[1];
         }
         if (node === null || typeof node !== "object") return undefined;
         for (const one of Object.values(node)) {
-          const found = sent(one);
+          const found = sent(one, marker);
           if (found !== undefined) return found;
         }
         return undefined;
       };
-      const script = sent(parseAllDocuments(rendered).map((doc) => doc.toJS()));
+      const parsedDocs = parseAllDocuments(rendered).map((doc) => doc.toJS());
+      const script = sent(parsedDocs, "OPSCREW_SWITCH_EOF");
+      const rollbackScript = sent(parsedDocs, "OPSCREW_ROLLBACK_EOF");
       const start = `ssh "deploy@\${HOST}" sh -s -- "$IMAGE" deploy <<'REMOTE'\n${script}\nREMOTE`;
-
-      it("starts them on the new version when the new web fails, and says that the app is down", () => {
-        expect(script).toContain("processes_back");
+      const back = `ssh "deploy@\${HOST}" sh -s -- "$IMAGE" <<'REMOTE'\n${rollbackScript}\nREMOTE`;
+      /** Seeds OLD as running and saves .env.previous, as the pipeline's savePreviousLine does. */
+      const beforeDeploy = () => {
         before();
+        writeFileSync(appFile(".env.previous"), `APP_IMAGE=${OLD}\n`);
+      };
+
+      it("brings the old web and workers back when the new web fails its health check", () => {
+        expect(script).toContain("processes_back");
+        expect(rollbackScript).toContain("processes_back");
+        beforeDeploy();
         const failed = run(start, { UNHEALTHY: NEW });
         expect(failed.status).toBe(1);
         expect(containers()).toEqual([]);
-        expect(failed.output).toContain("::error::shop is down: its web process does not run");
-        expect(failed.output).toContain("the image your registry tags opscrew-prod");
-        expect(processImages()).toEqual(all(NEW));
+        expect(failed.output).toContain(
+          "The app is down until OpsCrew puts the previous version back.",
+        );
+        expect(read(MARKER)).toContain("#switched");
+
+        resetCalls();
+        const rolled = run(back);
+        expect(rolled.status, rolled.output).toBe(0);
+        expect(rolled.output).toContain("restored");
+        expect(containers()).toEqual([OLD]);
+        expect(routed()).toBe(OLD);
+        expect(processImages()).toEqual(all(OLD));
         expect(processStatus()).toEqual(RUNNING);
         expect(read(MARKER)).toBeUndefined();
       });
 
-      it("starts them beside the new web when the job is cancelled while it starts", () => {
-        before();
+      it("brings the old web and workers back when the job is cancelled while the new web starts", () => {
+        beforeDeploy();
         const cut = run(start, { KILL_AT: DEPLOY_WEB });
         expect(cut.status).not.toBe(0);
         expect(containers()).toEqual([NEW]);
-        expect(cut.output).toContain("The web process runs and stays as it is");
-        expect(processImages()).toEqual(all(NEW));
+        expect(read(MARKER)).toContain("#switched");
+
+        resetCalls();
+        const rolled = run(back);
+        expect(rolled.status, rolled.output).toBe(0);
+        expect(rolled.output).toContain("restored");
+        expect(containers()).toEqual([OLD]);
+        expect(routed()).toBe(OLD);
+        expect(processImages()).toEqual(all(OLD));
         expect(processStatus()).toEqual(RUNNING);
         expect(read(MARKER)).toBeUndefined();
       });
 
       describe.each(SERVER_SHELLS)("with the connection lost, on %s", (shell) => {
         it("starts the same containers again when it is lost while they stop", () => {
-          before();
+          beforeDeploy();
           runLost(shell, script as string, { CLOSE_AT: "compose stop worker beat cron" });
           expect(dockerCalls()).toContain("docker compose start worker beat cron");
           expect(read(".env")).toBe(`APP_IMAGE=${OLD}`);
@@ -1851,28 +1876,48 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
         });
 
         it.each([
-          ["the new web starts", START_WEB, {}, [NEW]],
-          ["the new web is checked", DEPLOY_WEB, {}, [NEW]],
-          ["the new web fails its check", DEPLOY_WEB, { UNHEALTHY: NEW }, []],
-        ])("starts them on the new version when it is lost while %s", (_what, at, env, web) => {
-          before();
-          const CLOSE_AT = at.replace("docker ", "");
-          runLost(shell, script as string, { CLOSE_AT, ...env });
-          expect(read(".env")).toBe(`APP_IMAGE=${NEW}`);
-          expect(containers()).toEqual(web);
-          expect(processImages()).toEqual(all(NEW));
-          expect(processStatus()).toEqual(RUNNING);
-          expect(read(MARKER)).toBeUndefined();
-        });
+          ["the new web starts", START_WEB, {}],
+          ["the new web is checked", DEPLOY_WEB, {}],
+          ["the new web fails its check", DEPLOY_WEB, { UNHEALTHY: NEW }],
+        ])(
+          "leaves the rollback script to bring the old web and workers back when lost while %s",
+          (_what, at, env) => {
+            beforeDeploy();
+            const CLOSE_AT = at.replace("docker ", "");
+            runLost(shell, script as string, { CLOSE_AT, ...env });
+            expect(read(".env")).toBe(`APP_IMAGE=${NEW}`);
+            expect(read(MARKER)).toContain("#switched");
+
+            resetCalls();
+            const rolled = run(back);
+            expect(rolled.status, rolled.output).toBe(0);
+            expect(rolled.output).toContain("restored");
+            expect(containers()).toEqual([OLD]);
+            expect(routed()).toBe(OLD);
+            expect(processImages()).toEqual(all(OLD));
+            expect(processStatus()).toEqual(RUNNING);
+            expect(read(MARKER)).toBeUndefined();
+          },
+        );
       });
 
-      it("promises no earlier version when a new worker fails, and says nothing when all runs", () => {
-        before();
+      it("brings the old web and workers back when a new worker fails, and says nothing when all runs", () => {
+        beforeDeploy();
         const failed = run(start, { CRASH: "worker" });
         expect(failed.status).toBe(1);
         expect(failed.output).toContain("::error::The worker container did not keep running");
-        expect(failed.output).not.toContain("puts the web and the workers back");
-        before();
+        expect(failed.output).toContain(
+          "puts the web and the workers back on the previous version",
+        );
+
+        resetCalls();
+        const rolled = run(back);
+        expect(rolled.status, rolled.output).toBe(0);
+        expect(rolled.output).toContain("restored");
+        expect(containers()).toEqual([OLD]);
+        expect(processImages()).toEqual(all(OLD));
+
+        beforeDeploy();
         const good = run(start);
         expect(good.status, good.output).toBe(0);
         expect(good.output).not.toMatch(/did not finish|is down/);
