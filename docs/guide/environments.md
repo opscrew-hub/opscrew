@@ -82,7 +82,7 @@ npx opscrew env add qa --target hetzner --runner host --runner-host home --build
 | `--runner <where>` | where its deploy job runs: `github`, `server`, `local` or `host` |
 | `--runner-host <name>` | with `--runner host`: the runner machine (by default the project's only one) |
 | `--build <where>` | where its image is built: `github` or `runner` |
-| `--host-key <fingerprint>` | on a server you already have: its SSH host key fingerprint (`SHA256:…`), for the first connection when no one can confirm it in a terminal |
+| `--host-key <fingerprint>` | on a server you already have: its SSH host key fingerprint (`SHA256:…`), for the first connection when no one can confirm it in a terminal; or set `OPSCREW_HOST_KEY` (see [The host key in a script or job](own-server.md#the-host-key-in-a-script-or-job)) |
 | `--option <id>` | the design option, without asking |
 
 Then provision it like any deployment. Its own plans and approvals are asked for, and prod's plan,

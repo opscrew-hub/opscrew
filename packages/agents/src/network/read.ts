@@ -14,6 +14,8 @@ import {
   readDeployedPlan,
 } from "@opscrew/plan-schema";
 import type { EngineDeps } from "../shared/engine";
+import { elsewhere } from "../shared/host-keys";
+import type { OwnServerDeps } from "../shared/own-server";
 import { failingWhenUnreachable } from "../shared/remote";
 import { serverRemote } from "../shared/server-address";
 import { appServers } from "../shared/servers";
@@ -71,14 +73,14 @@ function roundTrip(stdout: string): number | undefined {
  * the monitoring server another environment owns, with that environment's login.
  */
 async function memberRemote(
-  deps: EngineDeps,
+  deps: EngineDeps & OwnServerDeps,
   plan: DeployPlan,
   server: string,
 ): Promise<RemoteExec> {
   const owner = monitoringOwner(deps.paths, plan);
   if (owner?.server !== server) return serverRemote(deps, plan, server);
   const { plan: ownerPlan } = await readDeployedPlan(owner.paths.files.plan);
-  return serverRemote({ ...deps, paths: owner.paths }, ownerPlan, server);
+  return serverRemote(elsewhere(deps, owner.paths), ownerPlan, server);
 }
 
 /**
@@ -94,7 +96,7 @@ async function memberRemote(
  */
 /** Reads links for a plan configured with Tailscale or Headscale (`plan.network.mesh`). */
 async function readMeshLinks(
-  deps: EngineDeps,
+  deps: EngineDeps & OwnServerDeps,
   plan: DeployPlan,
   services: ReadNetworkServices,
 ): Promise<NetworkLink[]> {
@@ -160,7 +162,7 @@ async function readMeshLinks(
 }
 
 export async function readNetwork(
-  deps: EngineDeps,
+  deps: EngineDeps & OwnServerDeps,
   plan: DeployPlan,
   services: ReadNetworkServices = {},
 ): Promise<NetworkLink[]> {

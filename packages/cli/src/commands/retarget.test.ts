@@ -483,6 +483,10 @@ describe.skipIf(!GIT)("opscrew retarget", () => {
 
   it.each([
     [["--to", "own", "--host-key", "SHA256:short"], "--host-key expects"],
+    [
+      ["--to", "own", "--host-key", "data=SHA256:short"],
+      'The entry "data=SHA256:short" is neither',
+    ],
     [["--to", "portainer", "--portainer-address", "not-an-ip"], "--portainer-address expects"],
     [["--to", "portainer", "--portainer-cert", "nope"], "--portainer-cert expects"],
     [["--finish", "--empty", "db", "--answers", "a.yaml"], "--answers, --empty only apply"],

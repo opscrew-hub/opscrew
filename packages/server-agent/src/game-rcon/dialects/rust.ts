@@ -290,7 +290,7 @@ export function createRustDialect({ adapter, redact }: RconDialectOptions): Rcon
         ) {
           return {
             ok: false,
-            receipt: writeRes?.receipt ?? "unknown",
+            receipt: results[1]?.receipt ?? "unknown",
             code: "ambiguous",
             error:
               "The unban command was sent, but server.writecfg did not confirm saving bans; refresh the ban list.",
@@ -411,7 +411,7 @@ export function createRustDialect({ adapter, redact }: RconDialectOptions): Rcon
       if (writeRes === undefined || writeRes.receipt === "none" || writeRes.receipt === "unknown") {
         return {
           ok: false,
-          receipt: writeRes?.receipt ?? "unknown",
+          receipt: results[1]?.receipt ?? "unknown",
           code: "ambiguous",
           error:
             "The banid command was sent, but server.writecfg did not confirm saving bans; refresh the ban list.",

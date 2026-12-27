@@ -291,6 +291,13 @@ describe.skipIf(!findExecutable("git"))("a runner machine", () => {
     const first = await add({ hostKey: undefined });
     expect(first).toMatchObject({ code: "PHASE_PRECONDITION" });
     expect(first.hint).toContain(`--host-key ${FINGERPRINT}`);
+    // The variable is for the app's servers, not for this machine.
+    s.prod.env.OPSCREW_HOST_KEY = FINGERPRINT;
+    expect(await add({ hostKey: undefined })).toMatchObject({ code: "PHASE_PRECONDITION" });
+    expect(first.hint).not.toContain("OPSCREW_HOST_KEY");
+    const named = await add({ hostKey: `data=${FINGERPRINT}` });
+    expect(named).toMatchObject({ code: "INVALID_INPUT" });
+    expect(named.message).toContain("connects only to the runner machine home");
     expect(await readRunnerHost(s.prod.paths, "home")).toBeUndefined();
     const unknown = await applyRunnerHost(s.prod, {
       name: "home",

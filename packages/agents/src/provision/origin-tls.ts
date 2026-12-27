@@ -56,7 +56,7 @@ import {
   recordedStack,
 } from "../shared";
 import { generatedValuesFile } from "../shared/app-secrets";
-import { readOwnServerRecord } from "../shared/own-server";
+import { type OwnServerDeps, readOwnServerRecord } from "../shared/own-server";
 import type { CloudflareSetup, GitHubSetup } from "./credentials";
 import {
   previewZoneNames,
@@ -731,7 +731,7 @@ export async function deployLogin(
  * down while public SSH is closed.
  */
 export async function readServerEdge(
-  deps: Pick<PhaseDeps, "paths" | "runner" | "audit">,
+  deps: OwnServerDeps & Pick<PhaseDeps, "audit">,
   plan: DeployPlan,
   services: Pick<ProvisionServices, "remote">,
 ): Promise<ServerEdge | undefined> {

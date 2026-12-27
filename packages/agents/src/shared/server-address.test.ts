@@ -2,18 +2,23 @@ import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { HostFactsSchema, type HostPlan, hostPlanHash } from "@opscrew/connector-ssh-host";
-import type { IacEngine, IacInitOptions, IacRunOptions } from "@opscrew/contracts";
+import type { CommandResult, IacEngine, IacInitOptions, IacRunOptions } from "@opscrew/contracts";
 import { orText } from "@opscrew/core";
 import { fakePpk, fakeSecret } from "@opscrew/core/testing";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { type DeployPlan, writeArtifact } from "@opscrew/plan-schema";
 import { CLOUD_TARGET_PROVIDERS } from "@opscrew/providers";
 import { describe, expect, it } from "vitest";
 import { allocateNetwork } from "../network";
 import { splitPlan, withNetwork } from "../network/__fixtures__/plans";
 import {
   createTestPhaseDeps,
+  ED25519,
+  ED25519_FINGERPRINT,
+  fingerprintOf,
   freshFacts,
   HOST_KEY,
+  hostKeyBlob,
+  ownRunner,
   placeholderKey,
   ScriptedRunner,
   testKeyMaker,
@@ -27,6 +32,7 @@ import {
   damagedServerAddressesFile,
   ensureStatePassphrase,
   formatServerAddress,
+  HostKeyStop,
   hasDeployment,
   hidesServerAddress,
   hostPlanFile,
@@ -928,6 +934,8 @@ describe("serverAddress and serverRemote for each of the app's servers", () => {
       schemaVersion: 1,
       own: { host: "192.0.2.5", port: 22, user: "root", agent: true, reachable: false },
     }));
+    const [type = "", key = ""] = PINNED.split(" ");
+    await writeKnownHost(deps.paths.files.knownHosts, "192.0.2.5", [{ type, key }]);
     expect((await serverRemote(deps, plan, "app")).host).toBe("192.0.2.5");
   });
 
@@ -1007,6 +1015,170 @@ describe("serverAddress and serverRemote for each of the app's servers", () => {
       code: "PHASE_PRECONDITION",
       message: "OpsCrew does not know how to log in to server data on this computer.",
     });
+  });
+});
+
+describe("shells on the user's own servers in a fresh job", () => {
+  const WRONG = fingerprintOf(hostKeyBlob("ssh-ed25519", "someone-else"));
+  const refusedLogin = { exitCode: 255, stdout: "", stderr: "Permission denied (publickey)." };
+
+  /** The app's and the `data` server both the user's own, their logins recorded, no key pinned. */
+  async function freshJob(options: { publicSsh?: boolean; ssh?: CommandResult } = {}) {
+    const base = splitPlan({ app: "own", data: "own" });
+    const facts = { udpPortsInUse: [], wireguardInterfaces: [] };
+    const { network } = allocateNetwork(base, { app: facts, data: facts }, testKeyMaker());
+    const plan = withNetwork(base, { ...network, publicSsh: options.publicSsh ?? true });
+    const runner = ownRunner(undefined, () => options.ssh);
+    const deps = await createTestPhaseDeps({ runner });
+    await writeArtifact("plan", deps.paths.files.plan, plan);
+    await mkdir(deps.paths.projectHomeDir, { recursive: true });
+    await writeFile(deps.paths.files.deployKey, "a placeholder for the deploy key\n");
+    await updateServerAddresses(deps.paths, () => ({
+      schemaVersion: 1,
+      own: { host: IPV4, port: 22, user: "root", agent: true, reachable: true },
+      servers: { data: { ipv4: DATA_IPV4 } },
+      ownServers: { data: { host: DATA_IPV4, port: 2222, user: "admin", agent: true } },
+    }));
+    const files = async () => [
+      await readFile(serverAddressesFile(deps.paths), "utf8"),
+      await readFile(deps.paths.files.knownHosts, "utf8").catch(() => undefined),
+    ];
+    const logins = () =>
+      runner.calls.filter((c) => c.command === "ssh").map((c) => c.args.find((a) => /@/.test(a)));
+    return { plan, deps, runner, files, logins };
+  }
+
+  it("confirms an extra server's key with OPSCREW_HOST_KEY, then opens the shell", async () => {
+    const { plan, deps, logins } = await freshJob();
+    deps.env.OPSCREW_HOST_KEY = `data=${ED25519_FINGERPRINT}`;
+    await (await serverRemote(deps, plan, "data")).run("true");
+    expect(logins()).toEqual([`admin@${DATA_IPV4}`, `admin@${DATA_IPV4}`]);
+    expect((await readServerAddresses(deps.paths)).ownServers?.data?.hostKey).toBe(
+      ED25519_FINGERPRINT,
+    );
+    expect(await readFile(deps.paths.files.knownHosts, "utf8")).toBe(
+      `[${DATA_IPV4}]:2222 ssh-ed25519 ${ED25519}\n`,
+    );
+  });
+
+  it("takes the flag's entry the same way (the command's --host-key)", async () => {
+    const { plan, deps } = await freshJob();
+    await serverRemote({ ...deps, hostKey: `data=${ED25519_FINGERPRINT}` }, plan, "data");
+    expect((await readServerAddresses(deps.paths)).ownServers?.data?.hostKey).toBe(
+      ED25519_FINGERPRINT,
+    );
+  });
+
+  it("passes with both servers' keys, and names the server whose key is missing", async () => {
+    const both = await freshJob();
+    both.deps.env.OPSCREW_HOST_KEY = `${ED25519_FINGERPRINT},data=${ED25519_FINGERPRINT}`;
+    await serverRemote(both.deps, both.plan, "app");
+    await serverRemote(both.deps, both.plan, "data");
+
+    const one = await freshJob();
+    one.deps.env.OPSCREW_HOST_KEY = ED25519_FINGERPRINT;
+    await serverRemote(one.deps, one.plan, "app");
+    const before = await one.files();
+    await expect(serverRemote(one.deps, one.plan, "data")).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("first connection to server data"),
+      hint: expect.stringContaining(`--host-key data=${ED25519_FINGERPRINT}`),
+    });
+    expect(await one.files()).toEqual(before);
+  });
+
+  it("stops on another key before any login, for the login's and the deploy user's shell", async () => {
+    const { plan, deps, files, logins } = await freshJob();
+    deps.env.OPSCREW_HOST_KEY = `${WRONG},data=${WRONG}`;
+    const before = await files();
+    for (const open of [
+      () => serverRemote(deps, plan, "data"),
+      () => serverRemote(deps, plan, "app"),
+      () => appServerShell(deps, plan, { host: IPV4, port: 22 }),
+    ]) {
+      const error = await open().then(
+        () => undefined,
+        (caught: unknown) => caught,
+      );
+      expect(error).toBeInstanceOf(HostKeyStop);
+      expect(error).toMatchObject({ message: expect.stringContaining(ED25519_FINGERPRINT) });
+      expect(error).toMatchObject({ message: expect.stringContaining(WRONG) });
+    }
+    expect(logins()).toEqual([]);
+    expect(await files()).toEqual(before);
+  });
+
+  it("confirms the app's server with the deploy user's own login for its shell", async () => {
+    const { plan, deps, runner, logins } = await freshJob();
+    deps.env.OPSCREW_HOST_KEY = ED25519_FINGERPRINT;
+    await (await appServerShell(deps, plan, { host: IPV4, port: 22 })).run("true");
+    expect(logins()).toEqual([`deploy@${IPV4}`, `deploy@${IPV4}`]);
+    const first = runner.calls.find((c) => c.command === "ssh");
+    expect(first?.args).toEqual(expect.arrayContaining(["-i", deps.paths.files.deployKey]));
+    // The recorded admin login stays as it was, with the key pinned.
+    expect(await readOwnServer(deps.paths)).toMatchObject({
+      user: "root",
+      agent: true,
+      hostKey: ED25519_FINGERPRINT,
+    });
+  });
+
+  it("changes nothing when the login fails", async () => {
+    const { plan, deps, files } = await freshJob({ ssh: refusedLogin });
+    deps.env.OPSCREW_HOST_KEY = `${ED25519_FINGERPRINT},data=${ED25519_FINGERPRINT}`;
+    const before = await files();
+    await expect(serverRemote(deps, plan, "data")).rejects.toMatchObject({
+      code: "CREDENTIALS_INVALID",
+    });
+    await expect(appServerShell(deps, plan, { host: IPV4, port: 22 })).rejects.toMatchObject({
+      code: "CREDENTIALS_INVALID",
+    });
+    expect(await files()).toEqual(before);
+  });
+
+  it("stops on a variable that differs from the pinned key, without asking the server", async () => {
+    const { plan, deps, runner, files } = await freshJob();
+    deps.env.OPSCREW_HOST_KEY = `data=${ED25519_FINGERPRINT}`;
+    await serverRemote(deps, plan, "data");
+    const before = await files();
+    const asked = runner.calls.length;
+    deps.env.OPSCREW_HOST_KEY = `data=${WRONG}`;
+    await expect(serverRemote(deps, plan, "data")).rejects.toMatchObject({
+      message: expect.stringContaining("Only --host-key replaces a pinned key"),
+    });
+    expect(runner.calls).toHaveLength(asked);
+    expect(await files()).toEqual(before);
+  });
+
+  it("asks the server nothing more once its key is pinned", async () => {
+    const { plan, deps, runner } = await freshJob();
+    deps.env.OPSCREW_HOST_KEY = `data=${ED25519_FINGERPRINT}`;
+    await serverRemote(deps, plan, "data");
+    const asked = runner.calls.length;
+    await serverRemote(deps, plan, "data");
+    deps.env.OPSCREW_HOST_KEY = undefined;
+    await serverRemote(deps, plan, "data");
+    expect(runner.calls).toHaveLength(asked);
+  });
+
+  it("pins the key at the private address too once public SSH is closed", async () => {
+    const { plan, deps, logins } = await freshJob({ publicSsh: false });
+    deps.env.OPSCREW_HOST_KEY = `data=${ED25519_FINGERPRINT}`;
+    const remote = await serverRemote(deps, plan, "data");
+    expect(remote.host).not.toBe(DATA_IPV4);
+    expect(logins()).toEqual([`admin@${remote.host}`]);
+    const pins = await readFile(deps.paths.files.knownHosts, "utf8");
+    expect(pins).toContain(`[${DATA_IPV4}]:2222 ssh-ed25519 ${ED25519}\n`);
+    expect(pins).toContain(`[${remote.host}]:2222 ssh-ed25519 ${ED25519}\n`);
+  });
+
+  it("refuses a fingerprint for a server OpsCrew created", async () => {
+    const { plan, deps, runner } = await splitWorld();
+    deps.env.OPSCREW_HOST_KEY = `data=${ED25519_FINGERPRINT}`;
+    await expect(serverRemote(deps, plan, "data")).rejects.toMatchObject({
+      message: expect.stringContaining("OpsCrew created that server"),
+    });
+    expect(runner.calls).toEqual([]);
   });
 });
 

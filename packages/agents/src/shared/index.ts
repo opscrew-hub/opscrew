@@ -10,6 +10,7 @@ export * from "./engine";
 export * from "./files";
 export * from "./git-platform";
 export * from "./github";
+export * from "./host-keys";
 export * from "./host-plan";
 export * from "./ipv6-probe";
 export * from "./key-permissions";

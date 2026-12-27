@@ -43,6 +43,7 @@ import {
   stringOutput,
   writePlanIfChanged,
 } from "../shared";
+import { withHostKey } from "../shared/host-keys";
 import { connectorFirst, type HostChangeResult, tunnelChange } from "../shared/tunnel-connections";
 import { optionsDiffer } from "./pending";
 import { CLOUD_TUNNEL_DIR } from "./settings";
@@ -256,9 +257,10 @@ function recorded(
  * `planned` and returns no `plan`.
  */
 export async function runTunnelledChange(
-  deps: PhaseDeps,
+  given: PhaseDeps,
   change: TunnelledChange,
 ): Promise<TunnelledChangeResult> {
+  const deps = await withHostKey(given, change.hostKey);
   const services = change.services ?? {};
   const planOnly = change.planOnly === true;
   const { command, phase, what } = change;

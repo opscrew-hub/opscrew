@@ -3,9 +3,15 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { type HostFacts, inspectHost, isPublicAddress } from "@opscrew/connector-ssh-host";
 import type { CommandResult, PhaseName, RemoteExec } from "@opscrew/contracts";
-import { errorMessage, OpsCrewError, redactOutput, upperFirst } from "@opscrew/core";
+import {
+  errorMessage,
+  OpsCrewError,
+  readTextIfExists,
+  redactOutput,
+  upperFirst,
+} from "@opscrew/core";
 import { IMAGES } from "@opscrew/iac-templates";
-import { APP_SERVER, readOptionalArtifact } from "@opscrew/plan-schema";
+import { APP_SERVER, type DeployPlan, readOptionalArtifact } from "@opscrew/plan-schema";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
 import {
@@ -16,6 +22,15 @@ import {
 } from "../providers";
 import type { OwnServerServices } from "../provision/types";
 import { restoreCommand } from "../secrets/store";
+import {
+  type GivenHostKey,
+  givenHostKeys,
+  HOST_KEY_VARIABLE,
+  HostKeyStop,
+  hostKeyEntry,
+  hostKeySource,
+  readHostKeys,
+} from "./host-keys";
 import { SshRemoteExec } from "./remote";
 import { extraLostWay, ownServerReach, type SshReach, TUNNEL_DOWN_HINT } from "./server-address";
 import {
@@ -23,6 +38,7 @@ import {
   oldConnectionNotRecorded,
   readOldOwnServer,
   readOwnServer,
+  readServerAddresses,
   recordOldOwnServer,
   recordOwnServer,
   type ServerAddress,
@@ -32,8 +48,9 @@ import {
 } from "./server-record";
 import { deployKeyMissing } from "./ssh-keys";
 import {
-  HOST_KEY_FINGERPRINT,
+  hostKeyFingerprint,
   keyExchangeError,
+  keysFor,
   knownHostsName,
   quotePath,
   type ScannedHostKey,
@@ -50,15 +67,16 @@ export const SECOND_APP_ROOT_IMAGE = IMAGES.caddy.ref;
 /** What {@link connectOwnServer} needs from the phase. */
 export type OwnServerDeps = Pick<
   PhaseDeps,
-  "paths" | "runner" | "approvals" | "interactive" | "reporter" | "env" | "redactor"
+  "paths" | "runner" | "approvals" | "interactive" | "reporter" | "env" | "redactor" | "hostKey"
 >;
 
 /** Options of {@link connectOwnServer}. */
 export interface ConnectOwnServerOptions {
   /**
-   * `--host-key SHA256:…`: the fingerprint the user checked on the server. Required on the first
-   * connection when nobody can answer a prompt; when the server presents another key, nothing
-   * connects. A fingerprint that differs from the pinned one replaces it (after a reinstall).
+   * `--host-key`: the fingerprint the user checked on the server (in a list, the `SHA256:…` with
+   * no server's name); default the command's (`deps.hostKey`), then `OPSCREW_HOST_KEY`. Required on
+   * the first connection when nobody can answer a prompt; when the server presents another key,
+   * nothing connects. The flag's replaces a pinned key it differs from (after a reinstall).
    */
   hostKey?: string | undefined;
   /**
@@ -276,7 +294,8 @@ const OVER_TUNNEL =
   "Public SSH is closed, so OpsCrew connects over the app's private network, through this computer's WireGuard tunnel.";
 
 /** What to do when the server presents another host key than the one the user confirmed. */
-const CHANGED_KEY_HINT = `If you did not reinstall the server or change its SSH keys, someone may be intercepting the connection: check the server in its provider's console before going on. If you did, check ${ON_SERVER} Then run the command again with --host-key and the new fingerprint.`;
+const changedKeyHint = (server: string | undefined): string =>
+  `If you did not reinstall the server or change its SSH keys, someone may be intercepting the connection: check the server in its provider's console before going on. If you did, check ${ON_SERVER} Then run the command again with --host-key and the new fingerprint${server === undefined || server === APP_SERVER ? "" : ` (${server}=SHA256:…)`}.`;
 
 function keyName(type: string): string {
   if (type === "ssh-ed25519") return "ED25519";
@@ -304,19 +323,109 @@ export async function connectOwnServer(
   const connection = await requireOwnServerRecord(deps.paths, options.login);
   // A move keeps public SSH open on both sides, and the plan's network describes the new one.
   const reach = old ? undefined : await ownServerReach(deps, APP_SERVER, connection);
+  // The command's and the job's fingerprints are the app's servers' as the plan has them, never a
+  // move's old side's, which takes only one named for this very connection.
+  const given = old
+    ? readHostKeys(options.hostKey, undefined)
+    : await givenHostKeys(
+        { ...deps, hostKey: options.hostKey ?? deps.hostKey },
+        connection.shares === undefined ? { connecting: APP_SERVER } : {},
+      );
   return connectPinnedLogin(
     deps,
     {
-      connection,
-      knownHostsFile: deps.paths.files.knownHosts,
-      pin: (hostKey) =>
-        old
-          ? recordOldOwnServer(deps.paths, { ...connection, hostKey })
-          : recordOwnServer(deps.paths, { ...connection, hostKey }),
-      words: OWN_SERVER_WORDS,
+      ...ownPinnedLogin(deps, APP_SERVER, connection),
+      ...(old
+        ? {
+            pin: (hostKey: string) => recordOldOwnServer(deps.paths, { ...connection, hostKey }),
+            server: undefined,
+          }
+        : {}),
       ...(reach !== undefined ? { reach } : {}),
     },
-    options,
+    { given: given.get(APP_SERVER), services: options.services },
+  );
+}
+
+/** The login of the user's own server `name` (`app` or an extra server) as recorded in `login`. */
+function ownPinnedLogin(
+  deps: Pick<OwnServerDeps, "paths">,
+  name: string,
+  login: OwnServerConnection,
+): PinnedLogin {
+  const common = { connection: login, knownHostsFile: deps.paths.files.knownHosts, server: name };
+  if (name === APP_SERVER) {
+    return {
+      ...common,
+      pin: (hostKey) => recordOwnServer(deps.paths, { ...login, hostKey }),
+      words: OWN_SERVER_WORDS,
+    };
+  }
+  return {
+    ...common,
+    pin: async (hostKey) => {
+      await updateServerAddresses(deps.paths, (current) => ({
+        ...current,
+        ownServers: { ...current.ownServers, [name]: { ...login, hostKey } },
+      }));
+    },
+    words: {
+      noun: `server ${name}`,
+      fix: `\`opscrew design\` (remove ownServers.${name} from .opscrew/server.json first, so it asks again)`,
+      missingKey: extraMissingKey(name),
+      gone: extraLostWay(name),
+    },
+  };
+}
+
+/** The fingerprints pinned in the known_hosts `file` for a server at any of `places`. */
+async function pinnedFingerprints(file: string, places: readonly SshReach[]): Promise<string[]> {
+  const text = (await readTextIfExists(file)) ?? "";
+  return places
+    .flatMap(({ host, port }) => keysFor(text, knownHostsName(host, port)))
+    .map((key) => hostKeyFingerprint(key.split(" ")[1] ?? ""));
+}
+
+/**
+ * Before a shell or tunnel that trusts only the project's known_hosts opens on the server `name`
+ * at its login's address (`at`; once public SSH is closed OpsCrew connects at `reach`): when the
+ * user owns it and no key is pinned for it there, or they gave another fingerprint, the login is
+ * connected through {@link connectPinnedLogin} first, which pins its key or stops. `deploy` is that
+ * login's key file when the shell is the deploy user's, not the recorded admin login's.
+ * @throws HostKeyStop also for a fingerprint given for a server OpsCrew created.
+ */
+export async function confirmHostKey(
+  deps: OwnServerDeps,
+  plan: DeployPlan,
+  name: string,
+  at: SshReach & { own: boolean },
+  options: { reach?: SshReach | undefined; deploy?: string } = {},
+): Promise<void> {
+  const given = (await givenHostKeys(deps, { plan })).get(name);
+  if (!at.own) return;
+  const record =
+    name === APP_SERVER
+      ? await readOwnServerRecord(deps.paths)
+      : (await readServerAddresses(deps.paths)).ownServers?.[name];
+  // A second app's server takes the key the first app pinned (`secondAppLogin`), or none.
+  if (record === undefined || ("shares" in record && record.hostKey === undefined)) return;
+  const pinned = await pinnedFingerprints(deps.paths.files.knownHosts, [at]);
+  if (pinned.length > 0 && (given === undefined || pinned.includes(given.fingerprint))) return;
+  const { reach, deploy } = options;
+  const login = ownPinnedLogin(deps, name, record);
+  await connectPinnedLogin(
+    deps,
+    {
+      ...login,
+      ...(deploy === undefined
+        ? {}
+        : {
+            connection: { ...record, user: "deploy", agent: false, keyPath: deploy },
+            words: { ...login.words, fix: "`opscrew provision`" },
+          }),
+      ...(reach === undefined ? {} : { reach }),
+    },
+    { given },
   );
 }
 
@@ -341,6 +450,11 @@ export interface PinnedLogin {
   knownHostsFile: string;
   /** Records the host key this connection confirmed with the login. */
   pin(hostKey: string): Promise<void>;
+  /**
+   * The app's server this is (`app` or an extra server), whose fingerprint `--host-key` and
+   * `OPSCREW_HOST_KEY` can give; absent for another machine.
+   */
+  server?: string | undefined;
   words: LoginWords;
   /**
    * Where to connect instead of the login's address and port: the server's private address once
@@ -355,12 +469,13 @@ export interface PinnedLogin {
  * right machine (FR-903):
  *
  * - First connection: shows the host key's SHA-256 fingerprint and asks the user to confirm it
- *   (`remote-exec` approval), or takes the fingerprint given with `--host-key` (required when
- *   nobody can answer a prompt). The confirmed key is written to `knownHostsFile` and recorded
- *   with `pin`.
+ *   (`remote-exec` approval), or takes the fingerprint `given` with `--host-key` or
+ *   `OPSCREW_HOST_KEY` (required when nobody can answer a prompt). The confirmed key is written to
+ *   `knownHostsFile` and recorded with `pin`.
  * - Later connections: the machine must present the pinned key; a different key stops everything
  *   with a plain warning and changes nothing. A new key named with `--host-key` (after the user
- *   reinstalled the machine) replaces the pinned one.
+ *   reinstalled the machine) replaces the pinned one; `OPSCREW_HOST_KEY`, which can outlive the
+ *   server it was written for, never does, and stops when it names another key.
  *
  * Then it logs in once (`true`) as the admin login: a host key ssh refuses stops like a changed
  * key, a refused login names the user and key (and `ssh-add` for a key with a passphrase), and an
@@ -371,23 +486,33 @@ export interface PinnedLogin {
 export async function connectPinnedLogin(
   deps: OwnServerDeps,
   login: PinnedLogin,
-  options: ConnectOwnServerOptions = {},
+  options: {
+    given?: GivenHostKey | undefined;
+    services?: ConnectOwnServerOptions["services"];
+  } = {},
 ): Promise<OwnServerSession> {
   const homeDir = options.services?.homeDir;
   const { connection, knownHostsFile, words } = login;
   const { noun, fix } = words;
-  const given = options.hostKey?.trim();
-  if (given !== undefined && !HOST_KEY_FINGERPRINT.test(given)) {
-    throw new OpsCrewError(
-      "INVALID_INPUT",
-      "--host-key expects the server's SHA-256 host key fingerprint, such as SHA256: followed by 43 letters, digits, + or /.",
-      { hint: `${CHECK_ON_SERVER} Pass the SHA256:… part it prints.` },
-    );
-  }
   await requireOwnServerKey(connection, deps.env, homeDir, words, deps.paths);
 
   const at = login.reach ?? connection;
   const where = `${at.host} (SSH port ${at.port})`;
+  const pinned = connection.hostKey;
+  const { given } = options;
+  if (given?.origin === "variable") {
+    const held =
+      pinned === undefined ? await pinnedFingerprints(knownHostsFile, [at, connection]) : [pinned];
+    if (held.length > 0 && !held.includes(given.fingerprint)) {
+      throw new HostKeyStop(
+        "PHASE_PRECONDITION",
+        `The SSH host key of ${noun} is pinned on this computer (${held.join(", ")}), and ${HOST_KEY_VARIABLE} names another one (${given.fingerprint}). Only --host-key replaces a pinned key, so OpsCrew did not connect and changed nothing.`,
+        {
+          hint: `If you did not reinstall the server, take the old value out of ${HOST_KEY_VARIABLE}. If you did, check ${ON_SERVER} Then run a command that takes --host-key once, such as \`opscrew status --host-key\` with ${login.server === undefined || login.server === APP_SERVER ? "the new fingerprint" : `${login.server}= and the new fingerprint`}.`,
+        },
+      );
+    }
+  }
   const scan = await scanHostKeys({ host: at.host, port: at.port, runner: deps.runner });
   const keys = scan.keys;
   if (keys.length === 0) {
@@ -404,17 +529,16 @@ export async function connectPinnedLogin(
     );
   }
 
-  const pinned = connection.hostKey;
-  const wanted = given ?? pinned;
+  const wanted = given?.fingerprint ?? pinned;
   let chosen: ScannedHostKey | undefined;
   if (wanted !== undefined) {
     chosen = keys.find((key) => key.fingerprint === wanted);
     if (chosen === undefined) {
       const presented = keys.map(describeKey).join(", ");
       if (given !== undefined) {
-        throw new OpsCrewError(
+        throw new HostKeyStop(
           "PHASE_PRECONDITION",
-          `The server at ${where} presented the host key ${presented}, not the fingerprint you gave with --host-key (${given}). OpsCrew did not connect and changed nothing.`,
+          `The server at ${where} presented the host key ${presented}, not the fingerprint you gave with ${hostKeySource(given.origin)} (${given.fingerprint}). OpsCrew did not connect and changed nothing.`,
           {
             hint: `If you are sure this is your server, check ${ON_SERVER} Otherwise someone may be intercepting the connection.`,
           },
@@ -425,13 +549,13 @@ export async function connectPinnedLogin(
         words.changedKey?.message ??
           `The SSH host key of ${noun} at ${where} changed since you confirmed it (confirmed: ${pinned}; now: ${presented}). OpsCrew stopped and changed nothing.`,
         {
-          hint: words.changedKey?.hint ?? CHANGED_KEY_HINT,
+          hint: words.changedKey?.hint ?? changedKeyHint(login.server),
         },
       );
     }
-    if (given !== undefined && pinned !== undefined && given !== pinned) {
+    if (given !== undefined && pinned !== undefined && given.fingerprint !== pinned) {
       deps.reporter.warn(
-        `Trusting the new SSH host key you named with --host-key (${given}) instead of the one confirmed earlier (${pinned}).`,
+        `Trusting the new SSH host key you named with --host-key (${given.fingerprint}) instead of the one confirmed earlier (${pinned}).`,
       );
     }
   } else {
@@ -441,7 +565,10 @@ export async function connectPinnedLogin(
         "PHASE_PRECONDITION",
         `This is OpsCrew's first connection to ${noun} at ${where}, and its SSH host key must be confirmed before OpsCrew trusts it. The server presents ${describeKey(first)}.`,
         {
-          hint: `${CHECK_ON_SERVER} If it matches, run the command again with --host-key ${first.fingerprint}, or run it in a terminal to confirm it there.`,
+          hint:
+            login.server === undefined
+              ? `${CHECK_ON_SERVER} If it matches, run the command again with --host-key ${first.fingerprint}, or run it in a terminal to confirm it there.`
+              : `${CHECK_ON_SERVER} If it matches, run the command again with --host-key ${hostKeyEntry(login.server, first.fingerprint)}, or for every command of a job set ${HOST_KEY_VARIABLE} to it (with several servers, a comma-separated list), or run the command in a terminal to confirm it there.`,
         },
       );
     }
@@ -472,14 +599,22 @@ export async function connectPinnedLogin(
   }
 
   const before = await readFile(knownHostsFile, "utf8").catch(() => undefined);
-  // Always (re)write the entry: the known_hosts file may be missing on this computer.
-  await writeKnownHost(knownHostsFile, knownHostsName(at.host, at.port), [chosen]);
+  // Always (re)write the entry: the known_hosts file may be missing on this computer. Reached at its
+  // private address, the server has it under its login's address too, where shells look it up.
+  for (const { host, port } of login.reach === undefined ? [at] : [connection, at]) {
+    await writeKnownHost(knownHostsFile, knownHostsName(host, port), [chosen]);
+  }
   const session = { ...connection, hostKey: chosen.fingerprint };
   const target = { ...session, host: at.host, port: at.port };
   const remote =
     options.services?.remote?.(target) ?? adminRemote(deps, target, knownHostsFile, homeDir);
   try {
-    await testLogin(deps, remote, target, { where, words, tunnel: login.reach !== undefined });
+    await testLogin(deps, remote, target, {
+      where,
+      words,
+      tunnel: login.reach !== undefined,
+      server: login.server,
+    });
   } catch (error) {
     // Nothing changes when the login does not work: the earlier known_hosts comes back.
     if (before === undefined) await rm(knownHostsFile, { force: true });
@@ -556,26 +691,11 @@ export async function connectExtraServer(
   },
 ): Promise<{ session: OwnServerSession; facts: HostFacts }> {
   const reach = await ownServerReach(deps, name, login);
+  const given = await givenHostKeys(deps, { connecting: name });
   const session = await connectPinnedLogin(
     deps,
-    {
-      connection: login,
-      knownHostsFile: deps.paths.files.knownHosts,
-      pin: async (hostKey) => {
-        await updateServerAddresses(deps.paths, (current) => ({
-          ...current,
-          ownServers: { ...current.ownServers, [name]: { ...login, hostKey } },
-        }));
-      },
-      words: {
-        noun: `server ${name}`,
-        fix: `\`opscrew design\` (remove ownServers.${name} from .opscrew/server.json first, so it asks again)`,
-        missingKey: extraMissingKey(name),
-        gone: extraLostWay(name),
-      },
-      ...(reach !== undefined ? { reach } : {}),
-    },
-    { services: options.services },
+    { ...ownPinnedLogin(deps, name, login), ...(reach !== undefined ? { reach } : {}) },
+    { given: given.get(name), services: options.services },
   );
   const facts = await inspectOwnHost(deps, session, {
     services: options.services,
@@ -649,7 +769,12 @@ async function testLogin(
   deps: Pick<OwnServerDeps, "redactor">,
   remote: RemoteExec,
   connection: OwnServerConnection & { hostKey: string },
-  { where, words, tunnel }: { where: string; words: LoginWords; tunnel: boolean },
+  {
+    where,
+    words,
+    tunnel,
+    server,
+  }: { where: string; words: LoginWords; tunnel: boolean; server: string | undefined },
 ): Promise<void> {
   const { noun, fix } = words;
   const gone = words.gone === undefined ? "" : ` ${words.gone}`;
@@ -683,7 +808,7 @@ async function testLogin(
       words.changedKey?.message ??
         `The SSH host key of ${noun} at ${where} is not the one you confirmed (${connection.hostKey}), so ssh refused to log in. OpsCrew stopped and changed nothing.`,
       {
-        hint: `${words.changedKey?.hint ?? CHANGED_KEY_HINT}${detail}`,
+        hint: `${words.changedKey?.hint ?? changedKeyHint(server)}${detail}`,
       },
     );
   }

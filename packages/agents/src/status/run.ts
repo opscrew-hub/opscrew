@@ -41,6 +41,7 @@ import {
   serverAddress,
   serverlessNotSupported,
 } from "../shared";
+import { HostKeyStop, withHostKey } from "../shared/host-keys";
 import { hostView, isCloudHost } from "../shared/managed-cloud";
 import { connectAndInspectOwnServer, readOwnServerRecord } from "../shared/own-server";
 import { appServers, extraServers } from "../shared/servers";
@@ -360,10 +361,11 @@ function readingLines(
  * (`ec2-compose`) the host's own lines after that.
  */
 export async function componentStatusReport(
-  deps: PhaseDeps,
+  given: PhaseDeps,
   plan: DeployPlan,
   options: ComponentStatusOptions & { check?: () => Promise<void> } = {},
 ): Promise<ComponentStatusReport> {
+  const deps = await withHostKey(given, options.hostKey);
   if (plan.environment?.previews !== undefined) return previewStatusReport(deps, plan, options);
   if (plan.target.provider === "hosting") return hostingStatusReport(deps, plan);
   if (plan.mailServer !== undefined) {
@@ -605,7 +607,7 @@ async function previewStatusReport(
   }
   const { check, ...read } = options;
   const note = (what: string, error: unknown) => {
-    if (!isUserFacingError(error)) throw error;
+    if (!isUserFacingError(error) || error instanceof HostKeyStop) throw error;
     return [deps.redactor.redact(`OpsCrew could not read ${what}. ${errorText(error)}`)];
   };
   let resources: ResourceReading | undefined;
@@ -787,7 +789,7 @@ async function extraServerReport(
       return { reading, lines: joinBlocks(lines, storageLines, [deps.redactor.redact(note)]) };
     }
   } catch (error) {
-    if (!isUserFacingError(error)) throw error;
+    if (!isUserFacingError(error) || error instanceof HostKeyStop) throw error;
     // A command that failed on the server gets this server's next step; a missing login its own.
     const why =
       error.code === "COMMAND_FAILED"
@@ -853,7 +855,7 @@ async function appServerReport(
     await check?.();
     status = await readComponentStatus(deps, plan, read, openedShells);
   } catch (error) {
-    if (!isUserFacingError(error)) throw error;
+    if (!isUserFacingError(error) || error instanceof HostKeyStop) throw error;
     return {
       lines: [
         ...componentStatusLines(plan, undefined, APP_SERVER, below),

@@ -34,6 +34,7 @@ import type { ProvisionServices } from "../provision/types";
 import { recoveryStatus } from "../secrets";
 import { appServerShell, checkResult } from "../shared";
 import { isCloudHost } from "../shared/managed-cloud";
+import type { OwnServerDeps } from "../shared/own-server";
 import { defaultTlsConnect, type TlsConnect } from "../verify/net";
 import { readOriginRenewal } from "./origin-renewal";
 
@@ -129,7 +130,7 @@ export function recordCertificateCheck(
  * knows no address or has no deploy key.
  */
 export async function deployShell(
-  deps: Pick<PhaseDeps, "paths" | "runner">,
+  deps: OwnServerDeps,
   plan: DeployPlan,
   services: Pick<ProvisionServices, "remote"> = {},
 ): Promise<RemoteExec | undefined> {

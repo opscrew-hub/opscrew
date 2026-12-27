@@ -8,6 +8,7 @@ import type { PhaseDeps } from "../context";
 import { readOwnerPlan } from "../monitoring/repository";
 import { joinedOn, monitoringOwner, otherServer } from "../network/owner";
 import type { NetworkServer } from "../provision/network";
+import { elsewhere } from "../shared/host-keys";
 import { networkServer, type VpnServices } from "./servers";
 
 /** The monitoring server another environment owns, as `opscrew vpn` changes it. */
@@ -38,7 +39,7 @@ export async function sharedMonitoringServer(
   if (owner === undefined || member === undefined) return undefined;
   const ownerPlan = await readOwnerPlan(deps, owner, "Nothing was changed.");
   const server = await networkServer(
-    { ...deps, paths: owner.paths },
+    elsewhere(deps, owner.paths),
     ownerPlan,
     owner.server,
     services,

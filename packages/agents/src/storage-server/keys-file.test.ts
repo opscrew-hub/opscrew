@@ -87,6 +87,7 @@ describe("the links' keys file", () => {
     const deps = await filesDeps();
     await mkdir(dirname(deps.paths.files.deployKey), { recursive: true });
     await writeFile(deps.paths.files.deployKey, "the deploy key");
+    await writeFile(deps.paths.files.knownHosts, FILES_KNOWN_HOSTS);
     const calls: { command: string; args: readonly string[]; input?: string }[] = [];
     const runnerDeps = {
       ...deps,
