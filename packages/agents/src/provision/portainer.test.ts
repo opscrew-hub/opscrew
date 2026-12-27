@@ -2623,7 +2623,11 @@ describe.skipIf(!findExecutable("git"))(
         const plan = swarmPlan();
         const target = { ...plan.target, ...(wanted ? { overlayEncrypted: true } : {}) };
         const fake = swarmPortainer({ token: PORTAINER_TOKEN, networks: { [network]: live } });
-        const s = await setup({ plan: DeployPlanSchema.parse({ ...plan, target }), fake });
+        const s = await setup({
+          plan: DeployPlanSchema.parse({ ...plan, target }),
+          fake,
+          changes: APP_TUNNEL,
+        });
         const error = await s.run().then(
           () => undefined,
           (e: unknown) => e as OpsCrewError,
