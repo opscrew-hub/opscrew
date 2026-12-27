@@ -212,6 +212,94 @@ describe("portainerClient", () => {
     ).toThrow(/at least 16 bytes/);
   });
 
+  it("names a Swarm container's stack, service and node by its labels (#631)", async () => {
+    const labels = {
+      "com.docker.stack.namespace": "opscrew-shop",
+      "com.docker.swarm.service.name": "opscrew-shop_db",
+      "com.docker.swarm.node.id": "n0de1d0f7hemanager0000001",
+    };
+    const { "com.docker.stack.namespace": _stack, ...alone } = labels;
+    const client = portainerClient(endpoint, fakeSecret("generic-password", "token"), {
+      request: async () => ({
+        status: 200,
+        body: JSON.stringify([
+          { Id: "c1", Labels: labels, State: "running" },
+          { Id: "c2", Labels: labels, State: "exited" },
+          // `docker service create`: a Swarm service of no stack.
+          { Id: "c3", Labels: alone, State: "running" },
+        ]),
+      }),
+    });
+    const swarm = {
+      stack: "opscrew-shop",
+      service: "opscrew-shop_db",
+      node: "n0de1d0f7hemanager0000001",
+    };
+    expect(await client.listContainers(3)).toEqual([
+      { id: "c1", swarm, running: true, publishedPorts: [] },
+      { id: "c2", swarm, running: false, publishedPorts: [] },
+      { id: "c3", running: true, publishedPorts: [] },
+    ]);
+  });
+
+  it("reads how a Swarm stack's services do, and never answers a value of theirs (#631)", async () => {
+    const password = fakeSecret("generic-password", "swarm-state");
+    const other = fakeSecret("stripe-live-key", "swarm-state");
+    const settings = {
+      Image: "postgres:17",
+      Env: [`URL=postgres://a:${password}@db`, `K=${other}`],
+    };
+    const paths: string[] = [];
+    const redactor = new Redactor();
+    const client = portainerClient(endpoint, fakeSecret("generic-password", "token"), {
+      redactor,
+      request: async ({ path }) => {
+        paths.push(decodeURIComponent(path));
+        const body = path.includes("/docker/services")
+          ? [
+              {
+                ID: "s1",
+                Spec: {
+                  Name: "opscrew-shop_app",
+                  TaskTemplate: { ContainerSpec: settings, Runtime: "container" },
+                  Mode: { Replicated: { Replicas: 2 } },
+                },
+              },
+            ]
+          : [
+              {
+                ID: "t1",
+                ServiceID: "s1",
+                Spec: { ContainerSpec: settings },
+                Status: { State: "failed", Err: `no such user ${password}` },
+              },
+            ];
+        return { status: 200, body: JSON.stringify(body) };
+      },
+    });
+    const state = await client.swarmStackState(3, "opscrew-shop", { "db/password": password });
+    expect(paths).toEqual([
+      '/api/endpoints/3/docker/services?filters={"label":["com.docker.stack.namespace=opscrew-shop"]}',
+      '/api/endpoints/3/docker/tasks?filters={"label":["com.docker.stack.namespace=opscrew-shop"]}',
+    ]);
+    expect(state).toEqual([
+      {
+        name: "opscrew-shop_app",
+        replicas: 2,
+        holds: ["db/password"],
+        tasks: [
+          {
+            id: "t1",
+            state: "failed",
+            error: "no such user [REDACTED:db/password]",
+            current: true,
+          },
+        ],
+      },
+    ]);
+    for (const value of [password, other]) expect(JSON.stringify(state)).not.toContain(value);
+  });
+
   it("reduces containers to their project, service and published ports, volumes to name and project", async () => {
     const { client } = setup({
       containers: [

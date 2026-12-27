@@ -71,6 +71,10 @@ export const OPSCREW_APP_LABEL = "opscrew.app";
 
 /** The label that names a Swarm stack's services, networks and volumes (`docker stack deploy`). */
 export const SWARM_STACK_LABEL = "com.docker.stack.namespace";
+/** The label Swarm gives a task's container: the service it is of (`<stack>_<service>`). */
+export const SWARM_SERVICE_LABEL = "com.docker.swarm.service.name";
+/** The label Swarm gives a task's container: the id of the node it runs on. */
+export const SWARM_NODE_LABEL = "com.docker.swarm.node.id";
 
 /** What a scheduled drill's scratch volume's name ends with (iac-templates': `<service>_drill`). */
 const DRILL_SCRATCH_SUFFIX = "_drill";

@@ -36,6 +36,7 @@ export {
   type ContainerLogLine,
   incompleteLogWarning,
   type ServiceLogResult,
+  type StackServiceState,
   sinceAfter,
 } from "./docker";
 export {
