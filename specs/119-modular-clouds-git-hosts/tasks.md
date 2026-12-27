@@ -147,7 +147,7 @@ T11908, T11909, T11911. T11906 needs T11910, and T11908 needs T11901; nothing el
 T11912 to T11915 have no file in common, so two agents can share them: T11912 and T11914 one after the other,
 T11913 and T11915 beside them.
 
-- [ ] T11912 (after 541; shared: plan-schema) `plan.ts` and the edges
+- [x] T11912 (after 541; shared: plan-schema) `plan.ts` and the edges
   - **Owns:** `packages/plan-schema/src/{plan,edges,public-ports,cicd-hosts,index}.ts`, `packages/plan-schema/schemas/**`,
     `packages/agents/src/advise/rules/benchmark.ts`
   - **Reads:** plan decisions 2, 5 and 6
@@ -166,7 +166,7 @@ T11913 and T11915 beside them.
     from each cloud keeps its sentences. #664's facts are read from where it put them, never copied.
   - **Verify:** `pnpm --filter @opscrew/agents typecheck && pnpm --filter @opscrew/agents exec vitest run src/retarget src/clouds src/shared src/snapshot/cloud`
   - **Effort:** xhigh. **Size:** L.
-- [ ] T11914 (after 541, 619, 632, 634, 657 and 663) Design, provision, destroy and the commands
+- [x] T11914 (after 541, 619, 632, 634, 657 and 663) Design, provision, destroy and the commands
   - **Owns:** in `packages/agents/src`: `design/{run,components,plan}.ts`, `provision/{run,publish,render,workflows-update,mail-server}.ts`,
     `destroy/run.ts`, `check/{settings,uptime}.ts`, `environments/list.ts`, `rotate/{app-site,server}.ts`,
     `snapshot/{drill,server}.ts`; `packages/cli/src/commands/{provision,rotate}.ts`
@@ -176,7 +176,7 @@ T11913 and T11915 beside them.
     owns it.
   - **Verify:** `pnpm --filter @opscrew/agents typecheck && pnpm --filter @opscrew/agents exec vitest run src/design src/destroy src/check src/environments src/rotate && pnpm turbo run typecheck --filter=@opscrew/cli`, then the full check on the branch for `src/provision` and `src/snapshot`
   - **Effort:** high. **Size:** L.
-- [ ] T11915 (after 619, 634 and 664) The pipelines' renderer
+- [x] T11915 (after 619, 634 and 664) The pipelines' renderer
   - **Owns:** `packages/iac-templates/src/workflow/{index,jobs,shared,build,git-hosts}.ts`, `packages/iac-templates/src/runtime/game-agent.ts`
   - **Reads:** plan decision 2
   - **Depends:** wave 1 merged; `claude/619-swarm-release`, `antigravity/634-rcon-dialects` and `claude/664-look-back` merged
