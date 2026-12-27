@@ -13,13 +13,13 @@ import {
   AGENT_PROXY_SERVICE,
   AGENT_SERVICE,
   AGENT_URL_VARIABLE,
-  agentHost,
   agentSecret,
   agentUnavailable,
   agentVariables,
   deploySecretName,
   gameAgentSecret,
   githubEnvironment,
+  PIPELINES,
   type RenderContext,
   runtimeDir,
 } from "@opscrew/iac-templates";
@@ -148,7 +148,7 @@ async function forEveryEnvironment(
   plan: DeployPlan,
   has: () => Promise<boolean>,
 ): Promise<string | undefined> {
-  const { everyEnvironment } = agentHost(plan);
+  const { everyEnvironment } = PIPELINES[plan.cicd.provider];
   if (everyEnvironment === undefined) return undefined;
   try {
     return (await has()) ? everyEnvironment : undefined;
@@ -346,7 +346,7 @@ export async function serverAgentOf(
   const offline = (more: Pick<ServerAgentState, "warning"> = {}) =>
     committed ? Promise.resolve({ serverAgent: "on" as const, committed, ...more }) : off(more);
   if (source === undefined) return offline();
-  const oneVariable = agentHost(plan).connection === true;
+  const oneVariable = PIPELINES[plan.cicd.provider].pinsServerAddress;
   let token: boolean;
   let url: string | undefined;
   let game: Awaited<ReturnType<typeof gameAgentsToken>>;
@@ -407,7 +407,7 @@ export async function serverAgentOf(
       const inOwn = environment === undefined ? "" : `, for the environment ${environment}`;
       return off({
         token,
-        reason: `This environment has the dashboard's token for OpsCrew's agent (${name}), but not the dashboard's address, so OpsCrew installs no agent. Its deploy reads both from ${agentHost(plan).stored(agentVariables(plan))}${inOwn}. ${
+        reason: `This environment has the dashboard's token for OpsCrew's agent (${name}), but not the dashboard's address, so OpsCrew installs no agent. Its deploy reads both from ${PIPELINES[plan.cicd.provider].valuesPlace(agentVariables(plan))}${inOwn}. ${
           every === undefined
             ? `Set ${AGENT_URL_VARIABLE} there to the dashboard's wss:// address`
             : `${AGENT_URL_VARIABLE} is there for the environment ${every} only: set its environment to ${environment}`

@@ -3,31 +3,14 @@
  * cloud's own cost and safety advice on the plan, and T10010's rule on autoscaling at its most
  * copies, read from what the cloud's own scaling did. Read-only.
  */
-import type { IacEngine, ManagedCloudConnector, ManagedCloudProviderId } from "@opscrew/contracts";
+import type { IacEngine, ManagedCloudProviderId } from "@opscrew/contracts";
 import { APP_SERVER, type DeployPlan, isManagedCloudTarget } from "@opscrew/plan-schema";
-import { loadAwsPlugin, resolveAwsConnector } from "../aws/loader";
-import { runAwsAdvise } from "../aws/operations";
-import { loadAzurePlugin, resolveAzureConnector } from "../azure/loader";
-import { runAzureAdvise } from "../azure/operations";
+import { type CloudAdvice, type CloudTarget, cloudOf } from "../clouds";
 import type { PhaseDeps } from "../context";
-import { loadGcpPlugin, resolveGcpConnector } from "../gcp/loader";
-import { runGcpAdvise } from "../gcp/operations";
-import { withOwnProject } from "../gcp/project";
 import { managedCloudName, notReadText } from "../shared/managed-cloud";
 import { atMostProposal } from "./rules/autoscaling";
 import { PLAN, withoutStop } from "./rules/shared";
 import type { AdviceReport, Proposal, ProposalCategory } from "./types";
-
-type ManagedCloudTarget = Extract<DeployPlan["target"], { provider: ManagedCloudProviderId }>;
-
-/** A cloud's advice on the plan, as each `run<Cloud>Advise` gives it. */
-interface CloudAdvice {
-  id: string;
-  severity: "info" | "warn";
-  title: string;
-  detail: string;
-  estimatedMonthlySavingsUsd?: number;
-}
 
 /** Where each cloud's own advice goes, and the design settings that follow it. */
 const ADVICE: Readonly<Record<string, { category: ProposalCategory; settings?: string }>> = {
@@ -98,7 +81,7 @@ const SCALED: Readonly<
 };
 
 /** The autoscaling the plan sets on `target`; `undefined` without any. */
-function scalingOf(target: ManagedCloudTarget) {
+function scalingOf(target: CloudTarget) {
   const { computes, min, max } = SCALED[target.provider];
   const config: Record<string, unknown> = target.components.compute?.config ?? {};
   const [least, most] = [config[min], config[max]];
@@ -112,21 +95,9 @@ function scalingOf(target: ManagedCloudTarget) {
   return {
     most,
     max,
-    // Azure and Google Cloud always stop the copies they no longer need.
-    stops: target.provider !== "aws" || config.allowScaleInRemoval === true,
+    stops: cloudOf(target.provider).stopsSpareCopies(config),
     ...(triggers === "" ? {} : { triggers }),
   };
-}
-
-async function connectorOf(
-  deps: PhaseDeps,
-  plan: DeployPlan,
-  provider: ManagedCloudProviderId,
-  engine: IacEngine | undefined,
-): Promise<ManagedCloudConnector> {
-  if (provider === "aws") return resolveAwsConnector(await loadAwsPlugin(deps), deps);
-  if (provider === "azure") return resolveAzureConnector(await loadAzurePlugin(deps), deps);
-  return resolveGcpConnector(await loadGcpPlugin(deps), await withOwnProject(deps, plan, engine));
 }
 
 /** Autoscaling as advise read it: whether the cloud said what it did, and T10010's proposal. */
@@ -142,14 +113,17 @@ interface ScalingAdvice {
 async function atMostCopies(
   deps: PhaseDeps,
   plan: DeployPlan,
-  target: ManagedCloudTarget,
+  target: CloudTarget,
   flags: string,
   engine: IacEngine | undefined,
 ): Promise<ScalingAdvice | undefined> {
   const scaling = scalingOf(target);
   if (scaling === undefined) return undefined;
   const { most, max, ...rest } = scaling;
-  const connector = await connectorOf(deps, plan, target.provider, engine);
+  const connector = await cloudOf(target.provider).connector(deps, {
+    plan,
+    ...(engine === undefined ? {} : { engine }),
+  });
   const read = await connector.readScaling?.({
     appName: plan.app.name,
     environment: deps.paths.environment,
@@ -185,12 +159,7 @@ export async function cloudAdvice(
   if (!isManagedCloudTarget(target)) return undefined;
   const name = managedCloudName(target.provider);
   deps.reporter.step(`Reading the app's settings and scaling on ${name} (read-only)`);
-  const items: readonly CloudAdvice[] =
-    target.provider === "aws"
-      ? await runAwsAdvise(deps, { plan })
-      : target.provider === "azure"
-        ? await runAzureAdvise(deps, { plan })
-        : await runGcpAdvise(deps, { plan });
+  const items = await cloudOf(target.provider).advise(deps, { plan });
   const proposals = items
     .filter((item) => !NOTHING.test(item.id))
     .map((item) => proposalOf(plan, flags, item));

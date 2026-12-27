@@ -9,12 +9,9 @@ import type { IacEngine } from "@opscrew/contracts";
 import { listText, OpsCrewError } from "@opscrew/core";
 import { PREVIOUS_VALUES, usesSharedOriginHeader } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
-import { runAwsRotateSecrets } from "../aws/operations";
-import { requireAwsStoreInUse } from "../aws/provision";
-import { runAzureRotateSecrets } from "../azure/operations";
+import { cloudOfPlan } from "../clouds";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
-import { runGcpRotateSecrets } from "../gcp/operations";
 import { requireNoMoveInProgress } from "../provision/guard";
 import { recordManagedValues } from "../provision/managed-values";
 import { changeGenerated } from "../shared/app-secrets";
@@ -31,12 +28,7 @@ import {
 import { requireOwnPlace } from "../shared/managed-place";
 import { isAppName } from "./app-values";
 import { forgetCloudCandidates, newCloudValue } from "./cloud-candidates";
-import {
-  CLOUD_DATABASE,
-  ownKeyVault,
-  rotateCloudDatabase,
-  rotateHostDatabase,
-} from "./cloud-database";
+import { CLOUD_DATABASE, rotateCloudDatabase, rotateHostDatabase } from "./cloud-database";
 import { CLOUD_STORAGE, noStorageKey, rotateCloudStorageKey } from "./cloud-storage";
 
 export interface CloudRotationOptions {
@@ -124,7 +116,7 @@ export async function rotateCloudAppSecrets(
   if (isCloudHost(plan) && database && keepsOld) {
     const { engine } = options;
     await requireOwnPlace(deps, plan, { command: `rotate ${CLOUD_DATABASE}` });
-    await requireAwsStoreInUse(deps, plan);
+    await cloudOfPlan(plan).requireStoreInUse(deps, plan);
     return rotateHostDatabase(deps, plan, engine === undefined ? {} : { engine });
   }
   if (isCloudHost(plan)) {
@@ -146,7 +138,7 @@ export async function rotateCloudAppSecrets(
     throw await noManagedState(deps, plan, "OpsCrew can't tell whether the secrets exist there");
   }
   await requireOwnPlace(deps, plan, { command: `rotate ${names.join(" ")}` });
-  await requireAwsStoreInUse(deps, plan);
+  await cloudOfPlan(plan).requireStoreInUse(deps, plan);
   if (database) {
     const { engine } = options;
     return rotateCloudDatabase(deps, plan, { flags, ...(engine === undefined ? {} : { engine }) });
@@ -172,7 +164,12 @@ export async function rotateCloudAppSecrets(
       `What the app encrypted with the ${name} it has now (sessions, cookies, encrypted columns) can't be read with a new one.`,
     );
   }
-  const rotated = await write(deps, plan, values, options.engine);
+  const { engine } = options;
+  const rotated = await cloudOfPlan(plan).rotateSecrets(deps, {
+    plan,
+    secrets: values,
+    ...(engine === undefined ? {} : { engine }),
+  });
   // What the next provision compares with, so that it never writes an old value back.
   const generated = values.filter(({ name }) => generates(plan, name));
   if (generated.length > 0) {
@@ -191,30 +188,6 @@ export async function rotateCloudAppSecrets(
     names: variables,
     next: `run the ${workflow} workflow in GitHub (or push to ${plan.cicd.branch}): the app reads the new ${variables.length === 1 ? "value" : "values"} when a deploy starts it again.${note}`,
   };
-}
-
-async function write(
-  deps: PhaseDeps,
-  plan: DeployPlan,
-  values: readonly { name: string; value: string }[],
-  engine: IacEngine | undefined,
-) {
-  const { provider } = plan.target;
-  if (provider === "aws") return runAwsRotateSecrets(deps, { plan, secrets: values });
-  if (provider === "gcp") {
-    const secrets = values.map((value) => ({ store: "secret-manager" as const, ...value }));
-    return runGcpRotateSecrets(deps, {
-      plan,
-      secrets,
-      ...(engine === undefined ? {} : { engine }),
-    });
-  }
-  const url = await ownKeyVault(deps, plan, engine);
-  const secrets = values.map((value) => ({ store: "key-vault" as const, ...value }));
-  return runAzureRotateSecrets(
-    { ...deps, env: { ...deps.env, AZURE_KEY_VAULT_URL: url } },
-    { plan, secrets },
-  );
 }
 
 /**

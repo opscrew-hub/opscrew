@@ -29,7 +29,7 @@ export type CloudProviderId = (typeof CLOUD_PROVIDER_IDS)[number];
 /** A plain-data copy of each built-in cloud server provider's declaration, in order. */
 export const CLOUD_PROVIDER_DECLARATIONS: readonly (Omit<
   CloudProviderDeclaration<RegExp>,
-  "controllerToken" | "outgoingMail"
+  "controllerToken" | "objectStorage" | "outgoingMail"
 > & {
   readonly id: CloudProviderId;
   readonly controllerToken?: Pick<ProviderControllerTokenDeclaration, "envVars">;
@@ -395,3 +395,22 @@ export const CLOUD_PROVIDER_POOL_TEXTS: Readonly<
     setup: "Make a project for them alone, and an IAM application whose policy gives InstancesFullAccess on that project and nothing else. Make an API key for the application, and keep its secret key and the ID of the project.",
   },
 };
+
+/** The providers that sell object storage OpsCrew creates buckets in (feature 119), in order. */
+export const OBJECT_STORAGE_PROVIDERS = [
+  "hetzner",
+  "digitalocean",
+  "contabo",
+] as const;
+
+/** The id of a provider that sells object storage. */
+export type ObjectStorageProviderId = (typeof OBJECT_STORAGE_PROVIDERS)[number];
+
+/** Those of them whose bucket may hold the encrypted copies of an app's snapshots, in order. */
+export const BACKUP_STORAGE_PROVIDERS = [
+  "hetzner",
+  "digitalocean",
+] as const;
+
+/** The id of a provider whose bucket may hold the encrypted copies. */
+export type BackupStorageProviderId = (typeof BACKUP_STORAGE_PROVIDERS)[number];

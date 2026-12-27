@@ -1,5 +1,10 @@
 import { edgeProvider } from "@opscrew/edge-providers";
-import { activeEdgeProvider, type DeployPlan, type WebPortsOpenTo } from "@opscrew/plan-schema";
+import {
+  activeEdgeProvider,
+  type DeployPlan,
+  hasCloudFront,
+  type WebPortsOpenTo,
+} from "@opscrew/plan-schema";
 
 /** True when the plan's DNS is a domain on Cloudflare. */
 export function usesCloudflare(plan: DeployPlan): boolean {
@@ -186,13 +191,7 @@ export function trustsCompactEdgeRealIp(plan: DeployPlan): boolean {
  * (`originAuth: "shared-header"`), verified by the server's reverse proxy before `kamal-proxy`.
  */
 export function usesSharedOriginHeader(plan: DeployPlan): boolean {
-  if (
-    plan.target.provider === "aws" &&
-    plan.target.compute === "ec2-compose" &&
-    plan.target.components.edge?.service === "cloudfront-acm"
-  ) {
-    return true;
-  }
+  if (hasCloudFront(plan.target)) return true;
   const edgeId = activeEdgeProvider(plan);
   if (edgeId === undefined || plan.security.httpAllowedFrom !== "edge") return false;
   return edgeProvider(edgeId).capabilities.originAuth === "shared-header";

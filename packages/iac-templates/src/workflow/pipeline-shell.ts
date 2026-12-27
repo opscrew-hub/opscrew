@@ -26,7 +26,6 @@ import { shellQuote } from "../runtime/services";
 import { runtimeDir } from "../runtime-dir";
 import { tunnelMode } from "../tunnel";
 import { agentConnectionLines, agentUploadLines, agentVariables, withRunId } from "./agent";
-import { agentHost } from "./agent-hosts";
 import { composeTakeOver } from "./crypt-unlock";
 import { COMMIT_LABEL, pipelineDeployedLines, sayNotDeployed, saysDeployed } from "./deployed-line";
 import {
@@ -36,6 +35,7 @@ import {
   nativeGameAgentLines,
 } from "./game-agent";
 import { gameReleaseLines } from "./game-release";
+import { PIPELINE_FACTS } from "./git-host-facts";
 import { linuxGsmCheckScript } from "./linuxgsm";
 import {
   DEPLOY_SECRETS,
@@ -261,7 +261,7 @@ function serverAgentLines(
   dir: string,
   on: (cmd: string) => string,
 ): { check: string[]; guard: string[]; write: string[] } {
-  const { runId } = agentHost(plan);
+  const { runId } = PIPELINE_FACTS[plan.cicd.provider];
   const [url = "", token] = agentVariables(plan);
   const value = (name: string) => `$( (${readVar(name)}) | tr -d '\\r\\n')`;
   const read =
@@ -563,7 +563,7 @@ export function serverSteps(
     ].join("\n"),
   ];
   const saveStartCmd = `umask 077 && mkdir -p ${targetDir}/${CONTROLLERS_DIR} && cat > ${targetDir}/${KEPT_START_SCRIPT}.new && chmod 700 ${targetDir}/${KEPT_START_SCRIPT}.new && mv -f ${targetDir}/${KEPT_START_SCRIPT}.new ${targetDir}/${KEPT_START_SCRIPT}`;
-  const startShell = `${dashboard ? `${withRunId(agentHost(plan).runId)} ` : ""}sh`;
+  const startShell = `${dashboard ? `${withRunId(PIPELINE_FACTS[plan.cicd.provider].runId)} ` : ""}sh`;
   const switchLine = (args: string) =>
     [
       'START_SCRIPT_TMP="$(umask 077 && mktemp)"',

@@ -4,6 +4,7 @@
  */
 import { OpsCrewError } from "@opscrew/core";
 import { START_LOCK } from "@opscrew/iac-templates";
+import { onGitHub } from "@opscrew/plan-schema";
 import { NOTHING_CHANGED } from "../promote/shared";
 import { serverWords } from "../shared/server-address";
 import { READ_TIMEOUT_MS, serverHost } from "./hosts";
@@ -42,7 +43,7 @@ export async function requireNoDeployAtWork(
   command: string,
   o: { last?: boolean } = {},
 ): Promise<void> {
-  if (run.plan.cicd.provider === "github-actions") return;
+  if (onGitHub(run.plan.cicd)) return;
   const unsure: string[] = [];
   for (const server of new Set(servers)) {
     const lock = await lockOn(run, server);

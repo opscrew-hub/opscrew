@@ -258,6 +258,7 @@ const DeclarationSchema = z.strictObject({
       message: "must say what the provider asks for before it opens port 25",
     })
     .optional(),
+  objectStorage: z.strictObject({ backups: z.boolean() }).optional(),
 });
 
 /** A path in the declaration as problems name it, for example `credentials.redaction[0]`. */
@@ -452,11 +453,12 @@ function literal(value: unknown, indent: string): string {
  * `packages/contracts/src/generated/cloud-providers.ts`: the ids and a copy of the declarations.
  * `outgoingMail` is a list of its own, and so are the texts of `controllerToken`: the declarations
  * are bundled into programs that run on servers, which would otherwise carry texts they never use,
- * and change with each other wording (100, 103).
+ * and change with each other wording (100, 103). The providers of object storage are lists of ids
+ * (119).
  */
 export function renderContractsList(declarations: readonly BuiltDeclaration[]): string {
   const ordered = inOrder(declarations);
-  const list = ordered.map(({ outgoingMail: _mail, ...declaration }) =>
+  const list = ordered.map(({ outgoingMail: _mail, objectStorage: _storage, ...declaration }) =>
     declaration.controllerToken === undefined
       ? declaration
       : { ...declaration, controllerToken: { envVars: declaration.controllerToken.envVars } },
@@ -471,6 +473,10 @@ export function renderContractsList(declarations: readonly BuiltDeclaration[]): 
       place === undefined && setup === undefined ? [] : [[id, { place, setup }]],
     ),
   );
+  const ids = (which: (storage: { backups: boolean }) => boolean) =>
+    ordered.flatMap(({ id, objectStorage }) =>
+      objectStorage !== undefined && which(objectStorage) ? [`  ${JSON.stringify(id)},`] : [],
+    );
   return [
     ...HEADER,
     "import type {",
@@ -490,7 +496,7 @@ export function renderContractsList(declarations: readonly BuiltDeclaration[]): 
     "/** A plain-data copy of each built-in cloud server provider's declaration, in order. */",
     "export const CLOUD_PROVIDER_DECLARATIONS: readonly (Omit<",
     "  CloudProviderDeclaration<RegExp>,",
-    '  "controllerToken" | "outgoingMail"',
+    '  "controllerToken" | "objectStorage" | "outgoingMail"',
     "> & {",
     "  readonly id: CloudProviderId;",
     '  readonly controllerToken?: Pick<ProviderControllerTokenDeclaration, "envVars">;',
@@ -505,6 +511,22 @@ export function renderContractsList(declarations: readonly BuiltDeclaration[]): 
     "export const CLOUD_PROVIDER_POOL_TEXTS: Readonly<",
     '  Partial<Record<string, Omit<ProviderControllerTokenDeclaration, "envVars">>>',
     `> = ${Object.keys(pools).length === 0 ? "{}" : literal(pools, "")};`,
+    "",
+    "/** The providers that sell object storage OpsCrew creates buckets in (feature 119), in order. */",
+    "export const OBJECT_STORAGE_PROVIDERS = [",
+    ...ids(() => true),
+    "] as const;",
+    "",
+    "/** The id of a provider that sells object storage. */",
+    "export type ObjectStorageProviderId = (typeof OBJECT_STORAGE_PROVIDERS)[number];",
+    "",
+    "/** Those of them whose bucket may hold the encrypted copies of an app's snapshots, in order. */",
+    "export const BACKUP_STORAGE_PROVIDERS = [",
+    ...ids(({ backups }) => backups),
+    "] as const;",
+    "",
+    "/** The id of a provider whose bucket may hold the encrypted copies. */",
+    "export type BackupStorageProviderId = (typeof BACKUP_STORAGE_PROVIDERS)[number];",
     "",
   ].join("\n");
 }

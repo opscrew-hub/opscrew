@@ -77,6 +77,22 @@ export const OFFICIAL_PROVIDER_PLUGINS: Readonly<
   },
 };
 
+/** What a sentence calls each managed cloud. */
+export const MANAGED_CLOUD_NAMES: Readonly<
+  Record<
+    ManagedCloudProviderId,
+    {
+      readonly name: string;
+      /** The name with its article, before a noun: "an AWS account". */
+      readonly withArticle: string;
+    }
+  >
+> = {
+  aws: { name: "AWS", withArticle: "an AWS" },
+  azure: { name: "Azure", withArticle: "an Azure" },
+  gcp: { name: "Google Cloud", withArticle: "a Google Cloud" },
+};
+
 /** Options for installing, verifying, or loading a provider plugin. */
 export interface ProviderPluginOptions {
   /** OpsCrew's user-level folder (`ProjectPaths.homeDir`); plugins live under `<homeDir>/plugins`. */
@@ -124,8 +140,8 @@ export function bundledManagedProvider(
 /** Returns the official plugin spec for `id`, or throws `INVALID_INPUT` for unknown/third-party names. */
 export function officialPluginSpec(id: string): OfficialPluginSpec {
   const normalized = id.trim().toLowerCase();
-  if (normalized === "aws" || normalized === "azure" || normalized === "gcp") {
-    return OFFICIAL_PROVIDER_PLUGINS[normalized];
+  if (Object.hasOwn(OFFICIAL_PROVIDER_PLUGINS, normalized)) {
+    return OFFICIAL_PROVIDER_PLUGINS[normalized as ManagedCloudProviderId];
   }
   const available = Object.keys(OFFICIAL_PROVIDER_PLUGINS).join(", ");
   throw new OpsCrewError(

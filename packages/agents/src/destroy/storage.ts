@@ -76,7 +76,7 @@ export function bucketDeletionWarning(deletion: Pick<BucketDeletion, "bucket">):
  */
 function bucketConsole(provider: ProviderBucket["provider"]): string {
   if (provider === "r2") return "the Cloudflare dashboard (R2 Object Storage)";
-  // Every bucket provider (Hetzner, DigitalOcean) names its object-storage console.
+  // Every provider with object storage names its console (`validateCloudProvider` checks it).
   return cloudProvider(provider).texts.destroy.storageConsole as string;
 }
 

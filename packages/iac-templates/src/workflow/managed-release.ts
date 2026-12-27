@@ -3,7 +3,7 @@
  * (AWS EC2 with Compose, feature 104, FR-10412): as on the clouds' other compute, it has a time
  * limit, and the run shows its last lines, without the app's secrets, when it fails.
  */
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { type DeployPlan, isCloudHostTarget } from "@opscrew/plan-schema";
 import { releaseTask } from "../release-task";
 import { oneOffShell } from "../runtime/components";
 import { planFilePath, RELEASE_DB_ENV, RELEASE_LOG, runbookFilePath } from "./shared";
@@ -16,8 +16,7 @@ import { planFilePath, RELEASE_DB_ENV, RELEASE_LOG, runbookFilePath } from "./sh
 export function hasManagedRelease(plan: DeployPlan): boolean {
   return (
     plan.app.releaseCommand !== undefined &&
-    plan.target.provider === "aws" &&
-    plan.target.compute === "ec2-compose" &&
+    isCloudHostTarget(plan.target) &&
     oneOffShell(plan).length > 0
   );
 }

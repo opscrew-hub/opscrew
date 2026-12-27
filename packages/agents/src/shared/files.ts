@@ -15,6 +15,7 @@ import {
   type DashboardBlock,
   joinDashboardBlock,
   keepNewerPins,
+  PIPELINES,
   parseMarker,
   type RenderedFile,
   splitDashboardBlock,
@@ -213,7 +214,7 @@ export async function requireDashboardPart(
   root: string,
   { cicd }: Pick<DeployPlan, "cicd">,
 ): Promise<void> {
-  if (cicd.provider !== "bitbucket-pipelines") return;
+  if (!PIPELINES[cicd.provider].singleFile) return;
   const current = await readTextIfExists(join(root, cicd.workflowPath));
   if (current === undefined) return;
   dashboardPart(

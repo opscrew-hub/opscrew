@@ -1,5 +1,6 @@
 import { APP_KEY_MESSAGE, APP_KEY_PATTERN, OpsCrewError } from "@opscrew/core";
 import { z } from "zod";
+import { CICD_HOSTS, type CicdProvider, DEFAULT_CICD_PROVIDER } from "./cicd-hosts";
 import { RepoPathSchema } from "./enums";
 
 export { APP_KEY_MESSAGE, APP_KEY_PATTERN };
@@ -33,45 +34,16 @@ function parts(app: string | undefined, env: string | undefined): string[] {
 }
 
 /**
- * The deploy workflow of an app's environment:
- * - `.github/workflows/opscrew-deploy[-<key>][-<env>].yml` for GitHub Actions;
- * - `.forgejo/workflows/opscrew-deploy[-<key>][-<env>].yml` for Forgejo Actions;
- * - `.gitea/workflows/opscrew-deploy[-<key>][-<env>].yml` for Gitea Actions;
- * - `.azure-pipelines/opscrew-deploy[-<key>][-<env>].yml` for Azure Pipelines;
- * - `.gitlab-ci.yml` (`.gitlab/opscrew-deploy-<key>[-<env>].yml` for further apps/environments)
- *   for GitLab CI.
+ * The deploy workflow of an app's environment, where its Git host reads it ({@link CICD_HOSTS}):
+ * `.github/workflows/opscrew-deploy[-<key>][-<env>].yml` for GitHub Actions.
  * `env` is the environment's name; `prod` or none is prod.
  */
 export function workflowPathFor(
   app?: string,
   env?: string,
-  provider:
-    | "github-actions"
-    | "gitlab-ci"
-    | "forgejo-actions"
-    | "gitea-actions"
-    | "azure-pipelines"
-    | "bitbucket-pipelines" = "github-actions",
+  provider: CicdProvider = DEFAULT_CICD_PROVIDER,
 ): string {
-  const joined = parts(app, env);
-  if (provider === "bitbucket-pipelines") {
-    return "bitbucket-pipelines.yml";
-  }
-  if (provider === "gitlab-ci") {
-    return joined.length === 0
-      ? ".gitlab-ci.yml"
-      : `.gitlab/opscrew-deploy-${joined.join("-")}.yml`;
-  }
-  const suffix = joined.map((part) => `-${part}`).join("");
-  const folder =
-    provider === "forgejo-actions"
-      ? ".forgejo/workflows"
-      : provider === "gitea-actions"
-        ? ".gitea/workflows"
-        : provider === "azure-pipelines"
-          ? ".azure-pipelines"
-          : ".github/workflows";
-  return `${folder}/opscrew-deploy${suffix}.yml`;
+  return CICD_HOSTS[provider].workflowPath(parts(app, env));
 }
 
 /**

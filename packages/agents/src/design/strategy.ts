@@ -10,6 +10,7 @@ import {
   onOneServer,
   targetName,
 } from "@opscrew/plan-schema";
+import { cloudFacts } from "../clouds/facts";
 
 /** FR-1217: what a redeploy in the user's Portainer does. */
 export const PORTAINER_RECREATE_NOTE =
@@ -30,11 +31,12 @@ export const PUBLIC_PORTS_RECREATE_NOTE = `Each deploy stops the old version bef
 
 /**
  * Why an app whose web process must never run twice stops its old copy first (#623), also where
- * another reason would do. Google Cloud's server has no proxy that holds requests.
+ * another reason would do.
  */
 export function singleWebRecreateNote(target: { provider: string }): string {
-  const visitors =
-    target.provider === "gcp" ? "Visitors get an error for that moment." : RECREATE_PAUSE;
+  const { provider } = target;
+  const own = isManagedCloudProvider(provider) ? cloudFacts(provider).recreatePause : undefined;
+  const visitors = own ?? RECREATE_PAUSE;
   return `Each deploy stops the old version before the new one starts, because the app's web process must never run twice (app.single). ${visitors}`;
 }
 

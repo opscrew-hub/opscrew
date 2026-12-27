@@ -39,7 +39,7 @@ import {
 import {
   detectGitPlatform,
   GIT_PLATFORMS,
-  gitPlatform,
+  gitPlatformByCicdProvider,
   gitPlatformWording,
 } from "@opscrew/git-platforms";
 import { detectEngines, MIN_ENGINE_VERSION, versionAtLeast } from "@opscrew/iac-engine";
@@ -47,9 +47,11 @@ import { addressUpdaterName, CHECK_PAUSED_VARIABLE, usesTunnel } from "@opscrew/
 import {
   type ArtifactKind,
   type ArtifactOf,
+  DEFAULT_CICD_PROVIDER,
   type DeployPlan,
   isServerlessProvider,
   likelyCloudflareZone,
+  onGitHub,
   type Requirements,
   readArtifact,
   type ServerlessProvider,
@@ -199,7 +201,8 @@ const MODEL_HINT =
 const remoteFixHint = (): string =>
   GIT_PLATFORMS.map((platform) => platform.texts.remoteFixHint).join(" ");
 
-const githubRemoteFix = (): string => gitPlatform("github").texts.remoteFixHint;
+const githubRemoteFix = (): string =>
+  gitPlatformByCicdProvider(DEFAULT_CICD_PROVIDER).texts.remoteFixHint;
 
 const SCANNERS = [
   { name: "gitleaks", url: "https://github.com/gitleaks/gitleaks#installing" },
@@ -208,8 +211,10 @@ const SCANNERS = [
 ] as const;
 
 /** Derives the init checklist id for a registered git platform without unsafe casts. */
-function gitPlatformCheckId(platform: Pick<GitPlatformDefinition, "id">): InitCheckId {
-  return platform.id === "github" ? "github" : `git-platform:${platform.id}`;
+function gitPlatformCheckId(
+  platform: Pick<GitPlatformDefinition, "id" | "cicdProvider">,
+): InitCheckId {
+  return onGitHub({ provider: platform.cicdProvider }) ? "github" : `git-platform:${platform.id}`;
 }
 
 /** True when no check failed (optional checks never fail, so warnings still pass). */

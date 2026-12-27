@@ -8,13 +8,14 @@ import {
   storageVolumesOf,
   webProcessOf,
 } from "@opscrew/plan-schema";
+import { cloudProvider } from "@opscrew/providers";
 import { dataDirs, enabledServices, serviceSpec } from "../catalog";
 import { additionsPath, appDir, EDGE_PROXIES, type EdgeProxy, edgeProxy } from "../edge";
 import { CAA_ISSUERS } from "../infra/cloudflare";
 import { storageRootDir } from "../infra/storage";
 import { portainerStackName } from "../portainer-target/stack";
 import { usesCloudflare } from "../predicates";
-import { STORAGE_NAMES } from "../prices";
+import { providerStorage, STORAGE_NAMES } from "../prices";
 import { cronMemoryMb, FILES_VOLUME, garageFolder, serverDataFolder } from "../runtime/components";
 import { dataRoot } from "../runtime/data-root";
 import { runtimeDir } from "../runtime-dir";
@@ -460,15 +461,17 @@ export function objectStorageSection(
     "with its files unless you add `--delete-data`.",
     "",
   ];
-  if (storage.provider === "contabo") {
+  const key = providerStorage(storage.provider)?.key;
+  if (key?.made === "ordered") {
+    const { name } = cloudProvider(storage.provider);
     return [
       ...intro,
-      "- **The storage key is Contabo's.** Contabo made it with the account's object storage in this region; OpsCrew",
-      "  reads it through Contabo's API whenever it needs it, never keeps it in a file, this repository or infrastructure",
+      `- **The storage key is ${name}'s.** ${name} made it with the account's object storage in this region; OpsCrew`,
+      `  reads it through ${name}'s API whenever it needs it, never keeps it in a file, this repository or infrastructure`,
       "  state, and the app gets it as `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, with `AWS_REGION` and",
       "  `AWS_ENDPOINT_URL_S3`.",
       "- **The storage itself** holds every bucket of the account in this region and is billed monthly. OpsCrew never",
-      "  cancels it, `--delete-data` included: when nothing uses it, cancel it in Contabo's Customer Control Panel.",
+      `  cancels it, \`--delete-data\` included: when nothing uses it, cancel it in ${key.panel}.`,
       "",
     ];
   }

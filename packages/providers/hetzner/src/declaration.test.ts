@@ -48,6 +48,7 @@ describe("Hetzner's declaration", () => {
         reverseDns:
           "Set it to the mail server's name on the server's IP address, through the provider's console or API.",
       },
+      objectStorage: { backups: true },
     });
     expect(definition.offering.loadBalancer).toEqual({
       pricesAsOf: STATIC_LB_PRICES_AS_OF,

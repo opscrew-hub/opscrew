@@ -34,6 +34,7 @@ const ALLOWED = [
   /^packages\/contracts\/src\/generated\//,
   /^packages\/providers\/registry\/src\/generated\//,
   /^packages\/providers\/registry\/package\.json$/,
+  /^packages\/controllers\/src\/generated\/pool-bundle\.ts$/,
   /^packages\/plan-schema\/schemas\/[^/]+\.schema\.json$/,
   /^plugin\/\.codex-plugin\/plugin\.json$/,
   /^plugin\/\.claude-plugin\/plugin\.json$/,
@@ -56,6 +57,7 @@ const BLOCKS_ONLY = [
     "retarget",
     "advise",
     "databases",
+    "mail-server",
     "snapshots",
   ].map((n) => `docs/guide/${n}.md`),
 ];

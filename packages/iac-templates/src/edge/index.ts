@@ -13,7 +13,10 @@ import {
   activeEdgeProvider,
   type DeployPlan,
   type EdgeProviderId,
+  hasCloudFront,
+  isCloudHostTarget,
   isHostingTarget,
+  isManagedCloudTarget,
   isServerlessTarget,
   type LoadBalancerPolicy,
   poolServers,
@@ -255,13 +258,9 @@ export function edgeProxy(plan: DeployPlan): EdgeProxy {
   if (isHostingTarget(plan.target)) {
     throw wrongTarget("OpsCrew's reverse proxy isn't available for a hosting account.");
   }
-  // An ec2-compose host deploys as OpsCrew's servers do, behind Caddy (#87).
-  if (plan.target.provider === "aws" && plan.target.compute === "ec2-compose") return "caddy";
-  if (
-    plan.target.provider === "aws" ||
-    plan.target.provider === "azure" ||
-    plan.target.provider === "gcp"
-  ) {
+  // A cloud's own server deploys as OpsCrew's servers do, behind Caddy (#87).
+  if (isCloudHostTarget(plan.target)) return "caddy";
+  if (isManagedCloudTarget(plan.target)) {
     throw wrongTarget(
       `OpsCrew's server reverse proxy isn't available for a ${plan.target.provider.toUpperCase()} managed target.`,
     );
@@ -499,12 +498,8 @@ const CADDY_HEALTHCHECK = {
 export function caddyDnsModule(
   plan: DeployPlan,
 ): "github.com/caddy-dns/route53" | "github.com/caddy-dns/cloudflare" | undefined {
-  if (
-    plan.target.provider === "aws" &&
-    plan.target.compute === "ec2-compose" &&
-    plan.target.components.edge?.service === "cloudfront-acm"
-  ) {
-    return plan.target.components.edge.config.keepCloudflareDns === false
+  if (hasCloudFront(plan.target)) {
+    return plan.target.components.edge?.config.keepCloudflareDns === false
       ? "github.com/caddy-dns/route53"
       : "github.com/caddy-dns/cloudflare";
   }

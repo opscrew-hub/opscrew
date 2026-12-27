@@ -2,58 +2,8 @@
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { NATIVE_GAME_URL_PATTERN } from "../runtime/native-game-agent-script";
 import { shellQuote } from "../runtime/services";
+import { PIPELINE_FACTS } from "./git-host-facts";
 import { deploySecretName } from "./shared";
-
-/** What the agents' deploy lines need to know about the Git host whose pipeline runs them. */
-export interface AgentHost {
-  /** The variable of the run that holds its id, digits only (`.deploy-progress`'s first column). */
-  runId: string;
-  /**
-   * One stored variable holds an agent's address and its token: on this host anyone who may start a
-   * pipeline may replace a stored variable for that run, so with two they could send the stored
-   * token to an address of their own.
-   */
-  connection?: true;
-  /**
-   * What this host calls a variable for every environment, where OpsCrew looks for the dashboard's
-   * agent in the deploy's own environment only: such a variable is there, yet not used.
-   */
-  everyEnvironment?: string;
-  /** Where the owner stores an agent's `names`: the address and the token, or the one variable. */
-  stored: (names: readonly string[]) => string;
-}
-
-const inRepository: AgentHost["stored"] = ([url, token]) =>
-  `the repository's Actions variable ${url} and its Actions secret ${token}`;
-
-/** {@link AgentHost} of each Git host a plan can deploy from. */
-const AGENT_HOSTS: Record<DeployPlan["cicd"]["provider"], AgentHost> = {
-  "github-actions": { runId: "GITHUB_RUN_ID", stored: inRepository },
-  "forgejo-actions": { runId: "GITHUB_RUN_ID", stored: inRepository },
-  "gitea-actions": { runId: "GITHUB_RUN_ID", stored: inRepository },
-  "gitlab-ci": {
-    runId: "CI_PIPELINE_ID",
-    everyEnvironment: "All (default)",
-    stored: ([url, token]) =>
-      `the project's CI/CD variables ${url} and ${token} (masked) on GitLab`,
-  },
-  "azure-pipelines": {
-    runId: "BUILD_BUILDID",
-    stored: ([url, token]) =>
-      `the variables ${url} and ${token} (secret) of the environment's variable group in Azure Pipelines`,
-  },
-  "bitbucket-pipelines": {
-    runId: "BITBUCKET_BUILD_NUMBER",
-    connection: true,
-    stored: ([connection]) =>
-      `the secured variable ${connection} (the address, a space and the token) of the environment's deployment variables on Bitbucket`,
-  },
-};
-
-/** {@link AgentHost} of the Git host `plan` deploys from. */
-export function agentHost(plan: Pick<DeployPlan, "cicd">): AgentHost {
-  return AGENT_HOSTS[plan.cicd.provider];
-}
 
 /** The base names of an agent's address and token, and of the one variable with both. */
 interface AgentNames {
@@ -67,7 +17,7 @@ interface AgentNames {
  * and its token, with the environment's prefix; or the one variable that holds both.
  */
 export function agentVariablesOf(plan: DeployPlan, names: AgentNames): string[] {
-  return agentHost(plan).connection === true
+  return PIPELINE_FACTS[plan.cicd.provider].pinsServerAddress
     ? [deploySecretName(plan, names.connection)]
     : [names.url, deploySecretName(plan, names.token)];
 }
@@ -77,7 +27,7 @@ export function agentSecretOf(
   plan: Pick<DeployPlan, "cicd">,
   names: Pick<AgentNames, "token" | "connection">,
 ): string {
-  return agentHost(plan).connection === true ? names.connection : names.token;
+  return PIPELINE_FACTS[plan.cicd.provider].pinsServerAddress ? names.connection : names.token;
 }
 
 /**

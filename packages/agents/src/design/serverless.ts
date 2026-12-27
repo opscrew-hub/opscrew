@@ -13,6 +13,7 @@ import {
   type DesignOption,
   DesignOptionSchema,
   likelyCloudflareZone,
+  onGitHub,
   type ProjectFacts,
   type Requirements,
   type ServerlessProvider,
@@ -231,7 +232,7 @@ export async function pagesAllowedFor(
   }
   // The same owner and name on GitHub could be someone else's repository.
   const { found } = await readOrigin(deps);
-  if (found !== undefined && found.platform.id !== "github") {
+  if (found !== undefined && !onGitHub({ provider: found.platform.cicdProvider })) {
     return {
       allowed: "unknown",
       why: `the repository is on ${found.platform.displayName}, not on GitHub`,
