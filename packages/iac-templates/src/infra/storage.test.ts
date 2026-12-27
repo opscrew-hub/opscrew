@@ -19,9 +19,9 @@ import {
   renderStorage,
 } from "./storage";
 
-type StorageProvider = "r2" | "digitalocean" | "hetzner" | "garage";
-
 const REGIONS = { r2: "auto", digitalocean: "fra1", hetzner: "fsn1", garage: "garage" } as const;
+
+type StorageProvider = keyof typeof REGIONS;
 
 /** A plan for `shop` on `example.com` (with `www.`) storing its files at `provider`. */
 function storagePlan(
@@ -47,7 +47,7 @@ function storagePlan(
   });
 }
 
-type S3Provider = "digitalocean" | "hetzner";
+type S3Provider = keyof typeof ENDPOINTS;
 
 /**
  * A plan moving from `from` to the other cloud provider with its bucket: `shop-uploads` there is
@@ -73,6 +73,8 @@ const ENDPOINTS = {
   hetzner: (region: string) => `https://\${var.${region}}.your-objectstorage.com`,
 } as const;
 
+const S3_PROVIDERS = Object.keys(ENDPOINTS) as S3Provider[];
+
 /** A resource or provider block of `main.tf` (from its first line to its closing brace). */
 function block(main: string, header: string): string | undefined {
   const start = main.indexOf(`${header} {\n`);
@@ -93,7 +95,7 @@ function content(files: readonly RenderedFile[], name: string): string {
 const tfvarsOf = (files: readonly RenderedFile[]) =>
   JSON.parse(content(files, "terraform.tfvars.json")) as Record<string, unknown>;
 
-const PROVIDERS = ["r2", "digitalocean", "hetzner"] as const;
+const PROVIDERS = ["r2", ...S3_PROVIDERS] as const;
 
 describe("renderStorage", () => {
   it("renders nothing without a provider bucket (none, or Garage on the server)", () => {
@@ -194,7 +196,7 @@ describe("renderStorage", () => {
   });
 
   it("lets the aws provider delete the files only when a destroy is allowed (force_destroy is read from the state)", () => {
-    for (const provider of ["digitalocean", "hetzner"] as const) {
+    for (const provider of S3_PROVIDERS) {
       const main = content(renderStorage(storagePlan(provider), ctx()), "main.tf");
       expect(main).toContain("  force_destroy = true\n");
       expect(main).toContain("prevent_destroy = true");
@@ -233,7 +235,7 @@ describe("renderStorage", () => {
   });
 
   it("sets the S3 CORS rule's max_age_seconds, which Hetzner reads back as 0 when unset", () => {
-    for (const provider of ["digitalocean", "hetzner"] as const) {
+    for (const provider of S3_PROVIDERS) {
       const main = content(renderStorage(storagePlan(provider), ctx()), "main.tf");
       expect(main).toMatch(/^ {4}max_age_seconds += 3600$/m);
     }
@@ -466,7 +468,7 @@ describe("renderStorage while the bucket moves to another provider", () => {
   const endpoints = (main: string) =>
     awsProviders(main).map((provider) => /^ {4}s3 = "([^"]+)"$/m.exec(provider)?.[1]);
 
-  for (const from of ["hetzner", "digitalocean"] as const) {
+  for (const from of S3_PROVIDERS) {
     const to = from === "hetzner" ? "digitalocean" : "hetzner";
 
     it(`keeps the bucket being left at ${from} beside the new one, behind a provider of its own`, () => {

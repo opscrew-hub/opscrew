@@ -13,9 +13,6 @@ import { fakeSecret } from "@opscrew/core/testing";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { FakeEngine } from "./deploy";
 
-/** A provider of the app's bucket in the storage tests. */
-type BucketAt = "r2" | "hetzner" | "digitalocean" | "contabo";
-
 /** Each provider's region of the app's bucket in the storage tests. */
 const BUCKET_REGIONS = {
   r2: "auto",
@@ -23,6 +20,9 @@ const BUCKET_REGIONS = {
   digitalocean: "fra1",
   contabo: "EU",
 } as const;
+
+/** A provider of the app's bucket in the storage tests. */
+type BucketAt = keyof typeof BUCKET_REGIONS;
 
 /** The bucket's resources as a plan of the `storage` root creates them. */
 export function bucketChanges(
