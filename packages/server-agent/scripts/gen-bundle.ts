@@ -10,8 +10,11 @@
  * - the game query (`src/game-query/main.ts`) into `src/generated/game-query.ts` as
  *   `GAME_QUERY_SCRIPT`, an IIFE for Node 18 that the game agents embed (feature 090);
  * - the game controls and RCON adapters (`src/game-controls/main.ts`) into
- *   `src/generated/game-controls.ts` as `GAME_CONTROLS_SCRIPT`, an IIFE for Node 18 that the game
- *   agents embed (feature 091);
+ *   `src/generated/game-controls.ts` as `GAME_CONTROLS_SCRIPT`, a dialect-free IIFE for Node 18
+ *   that the game agents embed (feature 091, T9138);
+ * - one per-dialect IIFE fragment for each entry in {@link DIALECT_BUNDLES} into
+ *   `src/generated/game-rcon-dialects.ts` as `GAME_RCON_DIALECT_SCRIPTS`, so each agent carries
+ *   only its own game's dialect (feature 091, T9138);
  * - RCON for bare-metal LinuxGSM games (`src/game-rcon-native/main.ts`) into
  *   `src/generated/game-rcon.ts` as `GAME_RCON_SCRIPT`, an IIFE for Node 18 that the native game
  *   agent embeds (#600).
@@ -134,20 +137,121 @@ export async function buildGameQueryScript(): Promise<string> {
 }
 
 /**
- * The game controls and RCON adapters as one IIFE fragment for Node 18, which sets only
- * `OpsCrewGameControls` (feature 091).
+ * Per-dialect fragments built into `src/generated/game-rcon-dialects.ts` (feature 091, T9138).
+ * Adding a new dialect needs its file under `src/game-rcon/dialects/`, its table entry in
+ * `@opscrew/plan-schema`, and one line here.
+ */
+export interface DialectBundleSpec {
+  readonly id: string;
+  readonly module: string;
+  readonly spec: string;
+  readonly create: string;
+  readonly setConfig?: { readonly module: string; readonly name: string };
+}
+
+export const DIALECT_BUNDLES: readonly DialectBundleSpec[] = [
+  {
+    id: "arma-reforger",
+    module: "arma-reforger",
+    spec: "ARMA_REFORGER_DIALECT",
+    create: "createArmaReforgerDialect",
+    setConfig: { module: "../arma-config", name: "setArmaReforgerRcon" },
+  },
+  {
+    id: "minecraft-java",
+    module: "minecraft-java",
+    spec: "MINECRAFT_JAVA_DIALECT",
+    create: "createMinecraftJavaDialect",
+  },
+  { id: "quake3", module: "id-games", spec: "QUAKE3_DIALECT", create: "createQuake3Dialect" },
+  { id: "rtcw", module: "id-games", spec: "RTCW_DIALECT", create: "createRtcwDialect" },
+  {
+    id: "enemy-territory",
+    module: "id-games",
+    spec: "ENEMY_TERRITORY_DIALECT",
+    create: "createEnemyTerritoryDialect",
+  },
+  { id: "quake2", module: "id-games", spec: "QUAKE2_DIALECT", create: "createQuake2Dialect" },
+  {
+    id: "quakeworld",
+    module: "id-games",
+    spec: "QUAKEWORLD_DIALECT",
+    create: "createQuakeWorldDialect",
+  },
+  { id: "cod4x", module: "cod4x", spec: "COD4X_DIALECT", create: "createCod4xDialect" },
+  { id: "rust", module: "rust", spec: "RUST_DIALECT", create: "createRustDialect" },
+];
+
+const dialectsDir = fileURLToPath(new URL("../src/game-rcon/dialects", import.meta.url));
+
+/**
+ * The game controls and RCON adapters as one dialect-free IIFE fragment for Node 18, which sets
+ * only `OpsCrewGameControls` (feature 091, T9138).
  */
 export function buildGameControlsScript(): Promise<string> {
   return buildScript(
     "src/game-controls/main.ts",
     [
       "// OpsCrew's game controls and RCON adapters for Node 18 and later: sets only globalThis.OpsCrewGameControls.",
-      "// It loads only node:net and node:dgram with `require`; an ESM host defines it with createRequire first.",
+      "// It carries no dialect and loads only node:net and node:dgram with `require`; an ESM host defines it with createRequire first.",
       "// Generated from @opscrew/server-agent's src/game-controls/main.ts; do not edit.",
       "// Regenerate with `pnpm --filter @opscrew/server-agent gen:bundle`.",
     ].join("\n"),
     { format: "iife", target: "node18" },
   );
+}
+
+/** One game's RCON dialect as an IIFE fragment that registers into `OpsCrewGameControls` (T9138). */
+export async function buildGameDialectScript(entry: DialectBundleSpec): Promise<string> {
+  const imports = [
+    `import { ${entry.spec} as spec, ${entry.create} as create } from "./${entry.module}";`,
+    ...(entry.setConfig
+      ? [`import { ${entry.setConfig.name} as setConfig } from "${entry.setConfig.module}";`]
+      : []),
+  ];
+  const reg = entry.setConfig ? "{ spec, create, setConfig }" : "{ spec, create }";
+  const contents = [
+    ...imports,
+    "const controls = (globalThis as { OpsCrewGameControls?: { registerDialect(id: string, entry: unknown): void } }).OpsCrewGameControls;",
+    'if (controls === undefined) throw new Error("OpsCrewGameControls must be loaded before a dialect fragment.");',
+    `controls.registerDialect(${JSON.stringify(entry.id)}, ${reg});`,
+  ].join("\n");
+  const header = [
+    `// OpsCrew's ${entry.id} RCON dialect for Node 18 and later: registers into globalThis.OpsCrewGameControls.`,
+    `// Generated from @opscrew/server-agent's src/game-rcon/dialects/${entry.module}.ts; do not edit.`,
+    "// Regenerate with `pnpm --filter @opscrew/server-agent gen:bundle`.",
+  ].join("\n");
+  const result = await build({
+    absWorkingDir: packageDir,
+    stdin: {
+      contents,
+      resolveDir: dialectsDir,
+      sourcefile: `dialect-${entry.id}.ts`,
+      loader: "ts",
+    },
+    bundle: true,
+    platform: "node",
+    format: "cjs",
+    target: "node18",
+    mainFields: ["module", "main"],
+    minify: false,
+    banner: { js: `${header}\n(() => {\n"use strict";` },
+    footer: { js: "})();" },
+    charset: "utf8",
+    write: false,
+    logLevel: "silent",
+  });
+  const [file] = result.outputFiles;
+  if (!file) throw new Error(`esbuild wrote no bundle for dialect ${entry.id}.`);
+  return file.text;
+}
+
+/** Builds every dialect fragment in {@link DIALECT_BUNDLES}' order. */
+export async function buildGameDialectScripts(): Promise<Record<string, string>> {
+  const entries = await Promise.all(
+    DIALECT_BUNDLES.map(async (entry) => [entry.id, await buildGameDialectScript(entry)] as const),
+  );
+  return Object.fromEntries(entries);
 }
 
 /**
@@ -216,8 +320,24 @@ export function renderGeneratedGameControls(script: string): string {
   return [
     "// Generated by scripts/gen-bundle.ts from src/game-controls/main.ts. Do not edit.",
     "// Run `pnpm --filter @opscrew/server-agent gen:bundle` after changing game controls or RCON.",
-    "/** OpsCrew's game controls and RCON adapters as one IIFE fragment the game agents embed (feature 091). */",
+    "/** OpsCrew's dialect-free game controls and RCON adapters IIFE fragment (feature 091, T9138). */",
     `export const GAME_CONTROLS_SCRIPT = ${JSON.stringify(script)};`,
+    "",
+  ].join("\n");
+}
+
+/** `src/generated/game-rcon-dialects.ts` for `scripts`. */
+export function renderGeneratedGameDialects(scripts: Readonly<Record<string, string>>): string {
+  const lines = Object.entries(scripts).map(
+    ([id, script]) => `  ${JSON.stringify(id)}: ${JSON.stringify(script)},`,
+  );
+  return [
+    "// Generated by scripts/gen-bundle.ts from DIALECT_BUNDLES. Do not edit.",
+    "// Run `pnpm --filter @opscrew/server-agent gen:bundle` after changing an RCON dialect.",
+    "/** One IIFE fragment per RCON dialect, each registering into `OpsCrewGameControls` (feature 091, T9138). */",
+    "export const GAME_RCON_DIALECT_SCRIPTS: Readonly<Record<string, string>> = {",
+    ...lines,
+    "};",
     "",
   ].join("\n");
 }
@@ -240,6 +360,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     ["game-config.ts", renderGeneratedGameConfig(await buildGameConfigScript())],
     ["game-query.ts", renderGeneratedGameQuery(await buildGameQueryScript())],
     ["game-controls.ts", renderGeneratedGameControls(await buildGameControlsScript())],
+    ["game-rcon-dialects.ts", renderGeneratedGameDialects(await buildGameDialectScripts())],
     ["game-rcon.ts", renderGeneratedGameRcon(await buildGameRconScript())],
   ] as const;
   for (const [name, content] of outputs) {

@@ -24,7 +24,12 @@ export type RconRefusalCode =
    * The game's one answer for a wrong password and for something outsiders can cause: too many
    * commands at once (QuakeWorld), or a challenge that a flood pushed out (Xonotic).
    */
-  | "refused-or-limited";
+  | "refused-or-limited"
+  /**
+   * A multi-packet answer ended (or had no configured end proof) without proving it was whole
+   * (feature 091, T9124).
+   */
+  | "ambiguous";
 
 /** One step's outcome. */
 export interface RconResult {

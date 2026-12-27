@@ -8,6 +8,27 @@ export type RconIdParam =
   | { readonly type: "integer"; readonly min: number; readonly max: number }
   | { readonly type: "string"; readonly pattern: string; readonly maxLength: number };
 
+export type RconNameEncode =
+  | { readonly style: "bare" }
+  | {
+      readonly style: "quoted";
+      readonly quote: '"' | "'";
+      readonly escapes?: readonly (readonly [string, string])[];
+    };
+
+export type RconNameCompare =
+  | "exact"
+  | "case-insensitive"
+  | "substring"
+  | "case-insensitive-substring";
+
+export interface RconNameArgSpec {
+  readonly allowedPattern: string;
+  readonly encode: RconNameEncode;
+  readonly compare: RconNameCompare;
+  readonly rejectPatterns?: readonly string[];
+}
+
 export interface RconDialectHandler {
   readonly permission: "monitor" | "admin";
   readonly params: Readonly<Record<string, ControlParam>>;
@@ -22,6 +43,7 @@ export interface RconDialectSpec {
   readonly playerId: RconIdParam;
   readonly banId?: RconIdParam;
   readonly banListFile?: string;
+  readonly nameArg?: RconNameArgSpec;
   readonly handlers: Readonly<Record<string, RconDialectHandler>>;
   readonly unsupported: readonly string[];
 }
@@ -84,6 +106,12 @@ export const UUID_PARAM = {
   pattern: UUID_PATTERN,
   maxLength: 36,
 } as const satisfies RconIdParam;
+export const NAME_ID_PATTERN = "^[0-9a-f]{32}$";
+export const NAME_ID_PARAM = {
+  type: "string",
+  pattern: NAME_ID_PATTERN,
+  maxLength: 32,
+} as const satisfies RconIdParam;
 
 const CONTROL_CHARS_RE = /[\p{Cc}\u2028\u2029\u202A-\u202E\u2066-\u2069]/gu;
 export const ADDRESS_RE =
@@ -125,6 +153,14 @@ export function refusalMessage(code: string | undefined, readKind: ReadKind): st
       return "That player id now belongs to a different player; refresh the roster and pick again.";
     case "ban-gone":
       return "That identity is no longer on the ban list; refresh the ban list to confirm.";
+    case "name-unsafe":
+      return readKind === "roster"
+        ? "That player's name cannot be sent safely on this game's console line, so nothing was sent; use the game's console directly if the plan grants it."
+        : "That banned name cannot be sent safely on this game's console line, so nothing was sent; use the game's console directly if the plan grants it.";
+    case "name-shared":
+      return readKind === "roster"
+        ? "More than one player on the roster matches that name under this game's rules, so nothing was sent; refresh the roster or use the game's console directly."
+        : "More than one entry on the ban list matches that name under this game's rules, so nothing was sent; refresh the ban list or use the game's console directly.";
     case "ambiguous":
       return `The game's ${readKind} answer was ambiguous, so nothing was changed; refresh and try again.`;
     case "login-refused":

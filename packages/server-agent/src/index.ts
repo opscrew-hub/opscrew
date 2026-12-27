@@ -15,6 +15,12 @@ export {
   listGameConfig,
   TEXT_FORMATS as GAME_CONFIG_TEXT_FORMATS,
 } from "./game-config/list";
+export {
+  type ControlCode,
+  GAME_CONTROL_REFUSAL_CODES,
+  MODERATION_REFUSAL_CODES,
+  type ModerationRefusalCode,
+} from "./game-controls/dispatch";
 export { GAME_CONTROL_HANDLERS } from "./game-controls/handlers";
 export type { A2sInfo } from "./game-query/a2s";
 export {
@@ -45,6 +51,7 @@ export { GAME_CONFIG_SCRIPT } from "./generated/game-config";
 export { GAME_CONTROLS_SCRIPT } from "./generated/game-controls";
 export { GAME_QUERY_SCRIPT } from "./generated/game-query";
 export { GAME_RCON_SCRIPT } from "./generated/game-rcon";
+export { GAME_RCON_DIALECT_SCRIPTS } from "./generated/game-rcon-dialects";
 export { VERIFIER_SCRIPT } from "./generated/verifier";
 export { AGENT_VERSION } from "./generated/version";
 export {
