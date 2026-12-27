@@ -1997,7 +1997,8 @@ rcon:
   answer and takes everything the game sends until a pause of 0.4 seconds, up to 16 KiB. A late answer
   to one command never counts as the next one's. The reply says `truncated: true` when the answer was
   longer, or was cut off before that pause.
-- **Not yet tried on a live server.** That these games answer this way rests on programs made for them.
+- **Tried so far:** a real Palworld server in Docker answers this way. For Conan Exiles and HumanitZ it
+  rests on programs made for them.
 
 ### Answers from a LinuxGSM image (`rcon.commands`)
 

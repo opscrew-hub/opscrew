@@ -2787,14 +2787,20 @@ describe("the game-server agent's controls and RCON protocols (feature 091)", ()
     it("says that a wrong password looks the same where 7 Days to Die is silent and Rust hangs up, and only there", async () => {
       /** A game that takes a connection and says nothing, or closes it. */
       const tcpGame = async (hangUp: boolean) => {
+        const sockets = new Set<Socket>();
         const server = createTcpServer((socket) => {
+          sockets.add(socket);
           socket.on("error", () => {});
           if (hangUp) socket.destroy();
         });
         await new Promise<void>((resolve) =>
           server.listen(0, [127, 0, 0, 1].join("."), () => resolve()),
         );
-        closers.push(() => new Promise((resolve) => server.close(() => resolve())));
+        // Nothing reads the silent game's sockets, so they never see the agent hang up by themselves.
+        closers.push(() => {
+          for (const socket of sockets) socket.destroy();
+          return new Promise((resolve) => server.close(() => resolve()));
+        });
         const address = server.address();
         return typeof address === "object" && address ? address.port : 0;
       };
