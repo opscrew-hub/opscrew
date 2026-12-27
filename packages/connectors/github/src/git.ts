@@ -440,6 +440,23 @@ export class GitClient {
     return nulParts(result.stdout).map((path) => path.slice(2));
   }
 
+  /** Those of `paths` that `.gitattributes` gives a filter driver, such as `lfs`, with its name. */
+  async filteredAmong(paths: readonly string[]): Promise<{ path: string; filter: string }[]> {
+    if (paths.length === 0) return [];
+    const { stdout } = await this.#run(["check-attr", "--stdin", "-z", "filter"], false, {
+      input: paths.map((path) => `${path}\0`).join(""),
+      maxOutputBytes: LIST_MAX_BYTES,
+    });
+    // Each file is three parts: its path, `filter` and the value.
+    const parts = nulParts(stdout);
+    const found: { path: string; filter: string }[] = [];
+    for (let i = 0; i + 2 < parts.length; i += 3) {
+      const [path = "", , filter = ""] = parts.slice(i, i + 3);
+      if (!["unspecified", "unset", "set"].includes(filter)) found.push({ path, filter });
+    }
+    return found;
+  }
+
   /** Makes the index hold exactly `paths` as they are on disk; returns the resulting tree's id. */
   async treeOf(paths: readonly string[]): Promise<string> {
     await this.#run(["read-tree", "--empty"]);
