@@ -20,7 +20,8 @@ export interface FinishesAloneOptions {
 /** Reads its input to the end and prints it for as long as somebody reads the output. */
 const PRINT_WHILE_READ = [
   "  trap '' PIPE",
-  `  while IFS= read -r _line; do printf '%s\\n' "$_line" 2> /dev/null || break; done`,
+  // `read` answers no for a last line without a line break, but has read it.
+  `  while IFS= read -r _line || [ -n "$_line" ]; do printf '%s\\n' "$_line" 2> /dev/null || break; done`,
   "  cat > /dev/null",
 ];
 
@@ -73,7 +74,9 @@ export function finishesAlone(
  * ends the script when nobody reads it any more. Then its output goes to two loops in the background
  * that read it to the end. Signals and traps stay as they are. The loops use the named pipes
  * `<pipes>.1` and `<pipes>.2`, which go at once; where they can't be made, the output stays as it
- * was. `$lock` is the file descriptor of a lock the loops must not hold.
+ * was. So does output that goes to files: no connection can lose it, and who reads the file right
+ * after the script finds every line there. `$lock` is the file descriptor of a lock the loops must
+ * not hold.
  */
 export function goesOnAlone(last: string, pipes: string, lock?: number): string[] {
   const unlocked = lock === undefined ? "" : ` ${lock}>&-`;
@@ -84,7 +87,8 @@ export function goesOnAlone(last: string, pipes: string, lock?: number): string[
     ...PRINT_WHILE_READ,
     ")",
     `rm -f ${pipes}.1 ${pipes}.2`,
-    `if mkfifo -m 600 ${pipes}.1 ${pipes}.2 2> /dev/null; then`,
+    "if [ -f /dev/stdout ] && [ -f /dev/stderr ]; then :",
+    `elif mkfifo -m 600 ${pipes}.1 ${pipes}.2 2> /dev/null; then`,
     `  print_while_read < ${pipes}.1${unlocked} &`,
     `  print_while_read < ${pipes}.2 >&2${unlocked} &`,
     `  exec > ${pipes}.1 2> ${pipes}.2`,

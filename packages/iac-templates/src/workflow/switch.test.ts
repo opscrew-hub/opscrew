@@ -862,7 +862,8 @@ describe.skipIf(!shWorks())(
       write(file("app.env"), `${BEFORE}\n`);
       write(file(".start.switched"), "");
 
-      expect(runShLost(copyServerRollbackCommands(copyPlan, "web-2"), [IMAGE], env())).toBe(0);
+      // Nobody reads its last word, `restored`, so its exit code says nothing here.
+      runShLost(copyServerRollbackCommands(copyPlan, "web-2"), [IMAGE], env());
       expect(read(file(".env"))).toBe(`APP_IMAGE=${OLD}\n`);
       expect(calls()).toContain("docker compose up -d --no-deps --no-recreate --scale");
       expect(calls()).toContain("kamal-proxy deploy shop");

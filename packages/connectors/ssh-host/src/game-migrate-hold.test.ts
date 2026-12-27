@@ -501,6 +501,9 @@ describe("game-migrate-hold script validation and safety invariants", () => {
       expect(scripts.apply).toContain("acquire_move_lock");
       expect(scripts.apply).toContain("flock -n 9");
 
+      // What stops or starts the game goes on to its end when the connection is lost (#671)
+      expect(scripts.apply.includes("roll_back() ("), phase).toBe(phase !== "prepare");
+
       // Zero `awk -v` anywhere
       expect(scripts.check).not.toMatch(/\bawk\s+-v\b/);
       expect(scripts.apply).not.toMatch(/\bawk\s+-v\b/);

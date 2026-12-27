@@ -25,6 +25,7 @@ const BODY = [
   'for _ in 1 2 3 4 5 6 7 8 9 10; do if [ -z "${LOST:-}" ] || [ -f "$WORK/gone" ]; then break; fi; sleep 0.1; done',
   "echo message >&2",
   "sh -c 'echo from a command >&2'",
+  "printf 'no line break' >&2",
   'touch "$WORK/started"',
   'sh -c "exit $1"',
   'touch "$WORK/after"',
@@ -76,7 +77,7 @@ describe.each(SHELLS)("finishesAlone under %s", (shell) => {
     it("prints everything while somebody reads it", () => {
       const { status, stdout, stderr } = run(shell, finishesAlone(body, options), 3, false);
       expect(status).toBe(3);
-      expect(stderr).toBe("message\nfrom a command\n");
+      expect(stderr).toBe("message\nfrom a command\nno line break\n");
       expect(stdout).toBe("resultsMidway" in options ? "saved 1\nmore\n" : "");
     });
   });
@@ -131,7 +132,20 @@ describe.each(SHELLS)("finishesAlone under %s", (shell) => {
       const { status, stdout, stderr } = run(shell, lines, 3, false);
       expect(status).toBe(3);
       expect(stdout).toBe("last\n");
-      expect(stderr).toBe("message\nfrom a command\n");
+      expect(stderr).toBe("message\nfrom a command\nno line break\n");
+    });
+
+    it("has written every line to a file when it ends", () => {
+      writeScript([mode, ...from, "sh -c 'echo from a command'", "echo 'why: it failed' >&2"]);
+      const { stdout } = spawnSync(
+        "bash",
+        [
+          "-c",
+          `for _ in 1 2 3 4 5 6 7 8 9 10; do ${shell} script.sh > log 2>&1; tail -n 1 log; done`,
+        ],
+        { cwd: work, env: { ...process.env, WORK: work }, encoding: "utf8", timeout: 20_000 },
+      );
+      expect(stdout).toBe("why: it failed\n".repeat(10));
     });
   });
 

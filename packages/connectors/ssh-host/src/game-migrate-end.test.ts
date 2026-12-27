@@ -484,6 +484,11 @@ describe("game-migrate-end script validation and safety invariants (T9208)", () 
         expect(scripts.apply).toContain("flock -n 9");
       }
 
+      // The purge's guard goes on to its end when the connection is lost (#671)
+      if (params.guardOnly && phase === "purge-source") {
+        expect(scripts.apply).toContain("roll_back() (");
+      }
+
       // Zero `awk -v` anywhere
       expect(scripts.check).not.toMatch(/\bawk\s+-v\b/);
       expect(scripts.apply).not.toMatch(/\bawk\s+-v\b/);

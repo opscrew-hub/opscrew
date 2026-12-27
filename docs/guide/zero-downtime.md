@@ -183,18 +183,6 @@ each case only the workers and scheduled jobs that ran before start again:
 
 `opscrew rollback` and `opscrew promote` go in the same order.
 
-## When the connection to the server is lost
-
-A deploy runs on your server over SSH, and so do a restore, `opscrew maintenance` and moving data into
-or out of encryption. If that connection is lost, or the job is cancelled:
-
-- **Before the switch begins,** a deploy ends and the running version stays as it is. The job's log
-  has the line "The switch begins" at that point.
-- **From then on,** the server finishes the switch by itself, so the app never stays stopped half way.
-  On GitHub, Forgejo and Gitea the run's rollback step may then bring the old version back.
-- **A restore, a move into or out of encryption, or a maintenance step** goes on to its end on the server.
-  OpsCrew couldn't see the result, so run the command again: it says where things stand.
-
 - **The release command runs beside the old version.** Its web process serves until step 3, so a
   migration there must fit the old version anyway, and stopping only the jobs would not change that.
   It would also leave you without jobs for as long as the command runs. Leave a change that nothing
@@ -221,3 +209,15 @@ or out of encryption. If that connection is lost, or the job is cancelled:
 - **A worker's copies on other servers** (`processes.workers[].servers`) are replaced only after the
   app's server, so their old version runs until then. Run the worker on the app's server alone if it
   uses what the app upgrades.
+
+## When the connection to the server is lost
+
+A deploy runs on your server over SSH, and so do a restore, `opscrew maintenance` and moving data into
+or out of encryption. If that connection is lost, or the job is cancelled:
+
+- **Before the switch begins,** a deploy ends and the running version stays as it is. The job's log
+  has the line "The switch begins" at that point.
+- **From then on,** the server finishes the switch by itself, so the app never stays stopped half way.
+  On GitHub, Forgejo and Gitea the run's rollback step may then bring the old version back.
+- **A restore, a move into or out of encryption, or a maintenance step** goes on to its end on the server.
+  OpsCrew couldn't see the result, so run the command again: it says where things stand.

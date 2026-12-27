@@ -3,7 +3,7 @@
  * after a lost SSH connection. Its stdin and its exit code are the script's.
  */
 export const LOST_OUTPUT = [
-  'mkfifo "$0.said" || exit 99',
+  'rm -f "$0.said"; mkfifo "$0.said" || exit 99',
   '(exec < "$0.said") 2> /dev/null &',
   'exec > "$0.said" 2>&1',
   "wait",
