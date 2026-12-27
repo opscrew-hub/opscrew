@@ -60,7 +60,8 @@ export function copyServerLimits(plan: CopyFields, serverName: string): MemoryLi
 /**
  * Plain-English warnings for each stateless-readiness issue detected during `opscrew analyze`
  * (`facts.statelessIssues`) when `app.servers` runs multiple web copies across servers (feature
- * 033), or `app.replicas` on a Docker Swarm (113). Hard blockers (`storage.sqlite`, `storage.files`) are refused by `DeployPlanSchema`.
+ * 033), or `app.replicas` on a Docker Swarm (113). Hard blockers (`storage.sqlite`,
+ * `storage.files`) are refused by `DeployPlanSchema`.
  */
 export function statelessReadinessWarnings(
   plan: Pick<DeployPlan, "app"> & Partial<Pick<DeployPlan, "scaling">>,
@@ -92,9 +93,9 @@ export interface PgBouncerScalingResult {
 /**
  * Recommends and enables PgBouncer (`options.pooler: "pgbouncer"`, with `options.logins:
  * "separate"`) on enabled self-hosted PostgreSQL services when the app has copies on other servers,
- * kept or created (feature 033, 050, 100), or several web copies on a Docker Swarm (113). When PostgreSQL is older than 15 or an already-deployed
- * database does not use `logins: "separate"`, leaves the service untouched and emits a
- * plain-English warning instead.
+ * kept or created (feature 033, 050, 100), or several web copies on a Docker Swarm (113). When
+ * PostgreSQL is older than 15 or an already-deployed database does not use `logins: "separate"`,
+ * leaves the service untouched and emits a plain-English warning instead.
  */
 export function pgBouncerScaling(plan: DeployPlan, deployed = false): PgBouncerScalingResult {
   const copyCount = appCopies(plan).length;
