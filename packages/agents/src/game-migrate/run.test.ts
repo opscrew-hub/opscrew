@@ -73,6 +73,7 @@ import {
   type FixtureGameId,
   GAME_FIXTURES,
   makeInspectFixture,
+  withRconCommands,
 } from "./__fixtures__/plans";
 import {
   buildRollbackHostPlan,
@@ -462,6 +463,7 @@ class StatefulFakeGameServer {
         return this.makeInspect();
       },
       readState: async () => (this.state ? structuredClone(this.state) : undefined),
+      listStates: async () => (this.state ? [structuredClone(this.state)] : []),
       writeState: async (_remote, _app, _id, next) => {
         if (this.faults.lockHeld) {
           throw new OpsCrewError(
@@ -703,6 +705,8 @@ interface HarnessOptions {
   readonly faults?: FaultInjection;
   /** Changes both designed plans the same way, such as RCON for their agents. */
   readonly both?: (plan: DeployPlan) => DeployPlan;
+  /** Changes the designed source plan. */
+  readonly source?: (plan: DeployPlan) => DeployPlan;
   /** Changes the designed destination plan, such as its LinuxGSM ports. */
   readonly destination?: (plan: DeployPlan) => DeployPlan;
 }
@@ -710,7 +714,8 @@ interface HarnessOptions {
 async function createRunHarness(opts: HarnessOptions) {
   const pair = await designGamePlanPair(opts.gameId, { direction: opts.direction });
   const both = opts.both ?? ((plan: DeployPlan) => plan);
-  const source = both(opts.direction === "docker-to-native" ? pair.docker : pair.native);
+  const baseSource = both(opts.direction === "docker-to-native" ? pair.docker : pair.native);
+  const source = opts.source?.(baseSource) ?? baseSource;
   const designed = both(opts.direction === "docker-to-native" ? pair.native : pair.docker);
   const destination = opts.destination?.(designed) ?? designed;
 
@@ -2395,6 +2400,39 @@ describe("091: RCON's password on a move to native", () => {
   });
 });
 
+describe("#666: a Docker game with rcon.commands moves to native", () => {
+  it.each([
+    ["the deploy branch already has the native plan", "native"],
+    ["the deploy branch's plan can't be read", "unreadable"],
+  ] as const)(
+    "resumes when %s, and a rollback puts back the field and its password variable",
+    async (_label, branchPlan) => {
+      const h = await createRunHarness({
+        gameId: "armarserver",
+        direction: "docker-to-native",
+        source: withRconCommands,
+        faults: { dropConnectionAtStep: "linuxgsm" },
+      });
+      expect(h.destination.app.env.map((variable) => variable.name)).not.toContain("RCON_PASSWORD");
+      await expect(runGameMigration(h.deps, h.buildOptions())).rejects.toThrow();
+      const recorded = await readArtifact("plan", h.deps.paths.files.plan);
+      expect(gameServerMigrationOf(recorded)?.from.agent?.rcon?.commands).toBe(true);
+
+      const path = "opscrew/plan.yaml";
+      if (branchPlan === "native") h.github.setPlan(h.source.cicd.branch, path, recorded);
+      else h.github.setFile(h.source.cicd.branch, path, "app: [unclosed");
+      h.server.faults.failDestinationCheck = true;
+      const result = await runGameMigration(h.deps, h.buildOptions());
+
+      expect(result.outcome).toBe("rolled-back");
+      expect(h.server.sourceRunning).toBe(true);
+      const restored = await readArtifact("plan", h.deps.paths.files.plan);
+      expect(restored.gameServer).toEqual(h.source.gameServer);
+      expect(restored.app.env).toEqual(h.source.app.env);
+    },
+  );
+});
+
 describe("094: a game migration's ports and ufw rules (the core lead's 092 ruling)", () => {
   /** Arma Reforger's ports as `linuxgsm.ports`: its game port written as LinuxGSM's `port`. */
   const withPorts = (plan: DeployPlan): DeployPlan =>
@@ -2474,6 +2512,248 @@ describe("094: a game migration's ports and ufw rules (the core lead's 092 rulin
     // Allowed by the cutover under the game's own comment, then kept for the Docker source.
     expect(h.server.ufwOpen).toEqual(["2001/udp", "17777/udp"]);
     expect(h.server.ufwOwn).toEqual([]);
+  });
+
+  it("pre-flight renders destination files BEFORE touching the server so render errors never happen after cutover (issue #632 item 2)", async () => {
+    const h = await createRunHarness({
+      gameId: "armarserver",
+      direction: "docker-to-native",
+    });
+    const planBefore = await readFile(h.deps.paths.files.plan, "utf8");
+    const renderCalls: string[] = [];
+
+    await expect(
+      runGameMigration(
+        h.deps,
+        h.buildOptions({
+          services: {
+            renderDeployFiles: async (plan) => {
+              renderCalls.push(gameServerRuntimeOf(plan));
+              throw new OpsCrewError("INVALID_INPUT", "Simulated destination render failure");
+            },
+          },
+        }),
+      ),
+    ).rejects.toMatchObject({
+      code: "INVALID_INPUT",
+      message: expect.stringContaining("Simulated destination render failure"),
+    });
+
+    expect(renderCalls).toEqual(["linuxgsm"]);
+    expect(h.server.appliedPlans).toEqual([]);
+    expect(h.server.state).toBeUndefined();
+    expect(await readFile(h.deps.paths.files.plan, "utf8")).toBe(planBefore);
+  });
+
+  it("derives a deterministic migration id across --plan-only and first --approve run, and a fresh id for a later move after finish or abort (issue #632 item 5)", async () => {
+    const h = await createRunHarness({
+      gameId: "armarserver",
+      direction: "docker-to-native",
+      interactive: false,
+    });
+    // Omit randomBytes so real deterministic id derivation runs.
+    const optsWithoutRandom = (extra: Partial<RunGameMigrationOptions> = {}) => {
+      const built = h.buildOptions(extra);
+      const { randomBytes: _drop, ...rest } = built;
+      return rest;
+    };
+
+    // 1. Two --plan-only runs before starting yield the exact same migration id and hashes.
+    const previewA = await runGameMigration(h.deps, optsWithoutRandom({ planOnly: true }));
+    const previewB = await runGameMigration(h.deps, optsWithoutRandom({ planOnly: true }));
+    expect(previewA.migrationId).toMatch(/^m-[0-9]{8}-[0-9a-f]{6}$/);
+    expect(previewB.migrationId).toBe(previewA.migrationId);
+    expect(previewB.plans.map((p) => p.hash)).toEqual(previewA.plans.map((p) => p.hash));
+
+    // 2. Non-interactive first run approves using the hashes printed by --plan-only!
+    const approveHashes = previewA.plans.filter((p) => p.hasChanges).map((p) => p.hash);
+    const cutOver = await runGameMigration(h.deps, optsWithoutRandom({ approveHashes }));
+    expect(cutOver.outcome).toBe("cut-over");
+    expect(cutOver.migrationId).toBe(previewA.migrationId);
+
+    // 3. Simulate a subsequent move of the same app with the exact same source & destination plans
+    //    (e.g., after an earlier move was finished or aborted and discarded): must get a NEW id!
+    await writeArtifact("plan", h.deps.paths.files.plan, h.destination);
+    h.server.state = undefined;
+    h.server.sourceRunning = true;
+    h.server.destRunning = false;
+    h.server.destSeeded = false;
+    h.server.nativeInstalled = false;
+    h.server.nativeAgentInstalled = false;
+
+    const previewNextA = await runGameMigration(h.deps, optsWithoutRandom({ planOnly: true }));
+    const previewNextB = await runGameMigration(h.deps, optsWithoutRandom({ planOnly: true }));
+    expect(previewNextA.migrationId).toMatch(/^m-[0-9]{8}-[0-9a-f]{6}$/);
+    expect(previewNextA.migrationId).not.toBe(previewA.migrationId);
+    // And the second move's --plan-only is STILL deterministic until it starts!
+    expect(previewNextB.migrationId).toBe(previewNextA.migrationId);
+    expect(previewNextB.plans.map((p) => p.hash)).toEqual(previewNextA.plans.map((p) => p.hash));
+  });
+
+  it("automatic rollback restores exact source processes.workers in BOTH directions and older migrations without from.workers stop before touching the server (issue #632)", async () => {
+    const agentWorker = {
+      name: "agent",
+      command: "node /game-agent/agent.mjs",
+      source: "user" as const,
+      count: 1,
+      single: false,
+      stopGraceSeconds: 30,
+      memoryMb: 128,
+      enabled: true,
+    };
+
+    // 1. Docker (with `agent` worker + deploy.healthTimeoutSeconds: 300 + healthCheck: linuxgsm)
+    //    -> native automatic rollback restores Docker's worker, healthTimeoutSeconds, healthCheck,
+    //    and deployment.gameRuntime!
+    const h1 = await createRunHarness({
+      gameId: "armarserver",
+      direction: "docker-to-native",
+      source: (p) =>
+        DeployPlanSchema.parse({
+          ...p,
+          app: { ...p.app, healthCheck: { kind: "linuxgsm", installSeconds: 2400 } },
+          deploy: { ...p.deploy, healthTimeoutSeconds: 300 },
+          processes: { ...p.processes, workers: [agentWorker] },
+        }),
+      faults: { failDestinationCheck: true },
+    });
+    const res1 = await runGameMigration(h1.deps, h1.buildOptions());
+    expect(res1.outcome).toBe("rolled-back");
+    const restored1 = await readArtifact("plan", h1.deps.paths.files.plan);
+    expect(gameServerRuntimeOf(restored1)).toBe("docker");
+    expect(restored1.deployment.gameRuntime).toBe("docker");
+    expect(restored1.deploy.healthTimeoutSeconds).toBe(300);
+    expect(restored1.app.healthCheck).toEqual({ kind: "linuxgsm", installSeconds: 2400 });
+    expect(restored1.processes.workers.map((w) => w.name)).toEqual(["agent"]);
+
+    // 2. Native (no workers, no healthTimeoutSeconds, healthCheck: process) -> Docker (with `agent`
+    //    worker + healthTimeoutSeconds: 300 + healthCheck: linuxgsm) automatic rollback restores
+    //    native `workers: []`, strips healthTimeoutSeconds, restores process healthCheck, and sets
+    //    deployment.gameRuntime: "linuxgsm"!
+    const h2 = await createRunHarness({
+      gameId: "armarserver",
+      direction: "native-to-docker",
+      destination: (p) =>
+        DeployPlanSchema.parse({
+          ...p,
+          app: { ...p.app, healthCheck: { kind: "linuxgsm", installSeconds: 2400 } },
+          deploy: { ...p.deploy, healthTimeoutSeconds: 300 },
+          processes: { ...p.processes, workers: [agentWorker] },
+        }),
+      faults: { failDestinationCheck: true },
+    });
+    // Prepare first, then mark branch merged + held deploy so cutover runs and rolls back.
+    const prep2 = await runGameMigration(h2.deps, h2.buildOptions());
+    expect(prep2.outcome).toBe("pr-pending");
+    h2.mergeDockerPrAndRunHeldDeploy();
+    const res2 = await runGameMigration(h2.deps, h2.buildOptions());
+    expect(res2.outcome).toBe("rolled-back");
+    const restored2 = await readArtifact("plan", h2.deps.paths.files.plan);
+    expect(gameServerRuntimeOf(restored2)).toBe("linuxgsm");
+    expect(restored2.deployment.gameRuntime).toBe("linuxgsm");
+    expect(restored2.deploy.healthTimeoutSeconds).toBeUndefined();
+    expect(restored2.app.healthCheck).toEqual({ kind: "process" });
+    expect(restored2.processes.workers).toEqual([]);
+
+    // 3. Resuming an older-version migration without `from.workers` when branch already switched
+    //    stops cleanly BEFORE touching the server!
+    const h3 = await createRunHarness({
+      gameId: "armarserver",
+      direction: "docker-to-native",
+    });
+    const olderPlan = DeployPlanSchema.parse({
+      ...h3.destination,
+      gameServer: {
+        ...h3.destination.gameServer,
+        runtime: "linuxgsm",
+        migration: {
+          id: "m-20261218-1a2b3c",
+          startedAt: "2026-12-18T14:30:00Z",
+          step: "started",
+          from: {
+            runtime: "docker",
+            ...(h3.source.gameServer?.agent !== undefined
+              ? { agent: h3.source.gameServer.agent }
+              : {}),
+          },
+        },
+      },
+    });
+    await writeArtifact("plan", h3.deps.paths.files.plan, olderPlan);
+    h3.github.setPlan(h3.destination.cicd.branch, "opscrew/plan.yaml", h3.destination);
+
+    await expect(runGameMigration(h3.deps, h3.buildOptions())).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringMatching(
+        /earlier version.*from\.workers.*Nothing on the server was changed/i,
+      ),
+    });
+    expect(h3.server.appliedPlans).toEqual([]);
+  });
+
+  it("reads server migration states via required host.listStates when deriving a deterministic id (issue #632 review finding 6)", async () => {
+    const h = await createRunHarness({
+      gameId: "armarserver",
+      direction: "docker-to-native",
+      interactive: false,
+    });
+    const built = h.buildOptions({ planOnly: true });
+    const { randomBytes: _drop, ...optsNoRandom } = built;
+
+    const first = await runGameMigration(h.deps, optsNoRandom);
+    const listCalls: string[] = [];
+    const second = await runGameMigration(h.deps, {
+      ...optsNoRandom,
+      services: {
+        ...optsNoRandom.services,
+        host: {
+          ...h.server.asHostApi(),
+          listStates: async (_remote, app) => {
+            listCalls.push(app);
+            return [
+              GameMigrateStateSchema.parse({
+                schemaVersion: 1,
+                id: first.migrationId,
+                app,
+                environment: "prod",
+                fromRuntime: "docker",
+                toRuntime: "linuxgsm",
+                fromRoot: `/srv/apps/${app}/game-data/data`,
+                toRoot: `/srv/gamesrv/${app}`,
+                status: "finished",
+                events: [{ phase: "purge-source", at: "2026-12-26T00:00:00Z", outcome: "ok" }],
+              }),
+            ];
+          },
+        },
+      },
+    });
+    expect(listCalls).toEqual([h.destination.app.name]);
+    expect(second.migrationId).not.toBe(first.migrationId);
+  });
+
+  it("resumes a recorded migration by falling back to migration.from when opscrew/plan.yaml is missing on the deploy branch (re-review finding 3)", async () => {
+    const h = await createRunHarness({
+      gameId: "armarserver",
+      direction: "docker-to-native",
+    });
+    // Run to cut-over first so migration.from (with workers) is recorded, then delete plan.yaml
+    // from the fake deploy branch and resume (e.g. re-running after cutover).
+    const first = await runGameMigration(h.deps, h.buildOptions());
+    expect(first.outcome).toBe("cut-over");
+    const savedCutOver = await readArtifact("plan", h.deps.paths.files.plan);
+    expect(savedCutOver.deployment.gameRuntime).toBe("linuxgsm");
+
+    // Remove opscrew/plan.yaml from the deploy branch -> `readSourcePlanFromBranch` throws
+    // PHASE_PRECONDITION ("could not find opscrew/plan.yaml"), which MUST fall back to
+    // `recorded.from` rather than failing the resume!
+    const emptyGithub = new FakeMigrationGitHub();
+    const resumed = await runGameMigration(h.deps, {
+      ...h.buildOptions(),
+      github: emptyGithub,
+    });
+    expect(resumed.outcome).toBe("cut-over");
+    expect(resumed.migrationId).toBe(first.migrationId);
   });
 });
 

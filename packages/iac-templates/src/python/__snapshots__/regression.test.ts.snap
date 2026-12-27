@@ -31,7 +31,7 @@ exports[`Python apps without a Python runtime render as before feature 084 (SC-8
   ".dockerignore": "fe1cdcd6d60bcf9f9f86c70b27fcc3070436f7cd53123715acf27848d2e2d972",
   ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
   "Dockerfile": "b3192e71e1f13e0c7f75138f396cb0dc59820ebf0b7218cbbec3fdba1cd6e75a",
-  "opscrew/runtime/compose.yaml": "5d7003c8c53504cacbcc16773c0d4c3942eb9e0556d2e6757e32bbc911a97b9a",
+  "opscrew/runtime/compose.yaml": "aa5df042ec055066f542fe38e7c8b6e52f4728927164698c71d729a7186ef840",
 }
 `;
 

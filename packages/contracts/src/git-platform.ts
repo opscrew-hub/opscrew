@@ -185,6 +185,16 @@ export interface GitPlatformClient {
     name: string,
     options?: Pick<GitPlatformSecretOptions, "environment"> & { sure?: boolean },
   ): Promise<boolean>;
+  /**
+   * The value of the plain CI/CD variable `name`, one that is no secret (an address): `undefined`
+   * only when it isn't there. Absent where a platform gives none back or OpsCrew reads none.
+   * @throws OpsCrewError when the platform doesn't say, also for a variable whose value it hides.
+   */
+  readVariable?(
+    remote: GitPlatformRemote,
+    name: string,
+    options?: Pick<GitPlatformSecretOptions, "environment">,
+  ): Promise<string | undefined>;
   deleteSecret(
     remote: GitPlatformRemote,
     name: string,

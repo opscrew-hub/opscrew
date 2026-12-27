@@ -1100,16 +1100,16 @@ describe("Azure Pipelines at home, from the user's own pool (#638)", () => {
 
   it("checks that the agent reaches the server before the build, with no key", () => {
     const build = stepsOf(jobs(atHome(true)).get("build"));
-    expect(build.map((step) => step.name)).toEqual([undefined, "reach", "build", "image"]);
+    expect(build.map((step) => step.name)).toEqual([undefined, "reach", "build", "image", "scan"]);
     const reach = build[1] as Step;
     expect(reach.env).toEqual({
       OPSCREW_HOST: "$(OPSCREW_HOST)",
       OPSCREW_SSH_KNOWN_HOSTS: "$(OPSCREW_SSH_KNOWN_HOSTS)",
     });
     expect(reach.script).not.toMatch(MACRO);
-    // Away from home the file is as it was, on the user's pool too.
+    // Away from home the job starts with no such check, on the user's pool too.
     const away = stepsOf(jobs(azurePlan({}, { pool: "Home" })).get("build"));
-    expect(away.map((step) => step.name)).toEqual([undefined, "build", "image"]);
+    expect(away.map((step) => step.name)).toEqual([undefined, "build", "image", "scan"]);
   });
 
   it.skipIf(!SH_BIN)("stops when another machine answers, or none does", () => {

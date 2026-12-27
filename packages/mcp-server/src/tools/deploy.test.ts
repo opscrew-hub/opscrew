@@ -13,6 +13,7 @@ import {
   allocateNetwork,
   describeLocalPlan,
   hostPlanFile,
+  type LaterPlan,
   type LocalPlan,
   localPlanFile,
   localPlanHash,
@@ -1309,7 +1310,7 @@ describe.skipIf(!findExecutable("git"))("a mail server (103)", () => {
   const DONE = {
     dns: true,
     applied: { mailcow: false, dns: false },
-    later: [] as string[],
+    later: [] as LaterPlan[],
     replaces: [] as { record: string; hash: string }[],
   };
 
@@ -1366,11 +1367,18 @@ describe.skipIf(!findExecutable("git"))("a mail server (103)", () => {
     const later = ["The host plan that installs mailcow follows."];
     const { text, data } = await planned({
       hostPlanHash: SETUP,
-      mailServer: { ...DONE, later },
+      mailServer: {
+        ...DONE,
+        later: later.map((why) => ({ plan: "the host plan that installs mailcow", why })),
+      },
     });
     expect(text).toContain(`call opscrew_apply with planHash ${SETUP}`);
     expect(text).toContain(later[0]);
-    expect(data).toMatchObject({ hostPlanHash: SETUP, later });
+    expect(data).toMatchObject({
+      hostPlanHash: SETUP,
+      later,
+      morePlans: [{ plan: "the host plan that installs mailcow", certain: true }],
+    });
     expect(data).not.toHaveProperty("upToDate");
   });
 
@@ -1380,7 +1388,10 @@ describe.skipIf(!findExecutable("git"))("a mail server (103)", () => {
     expect(done.text).toContain("opscrew_verify");
     expect(done.text).not.toMatch(/GitHub|pull request/);
     const waiting = await planned({
-      mailServer: { ...DONE, later: ["The host plan that installs mailcow follows."] },
+      mailServer: {
+        ...DONE,
+        later: [{ noPlan: "a fixture", why: "The host plan that installs mailcow follows." }],
+      },
     });
     expect(waiting.data).not.toHaveProperty("upToDate");
     expect(waiting.text).toContain("npx opscrew provision");
@@ -1570,7 +1581,13 @@ describe.skipIf(!findExecutable("git"))("every plan a run leaves to approve (536
     const later = "The private network's host plans follow once every server exists.";
     const h = await connect({
       plan: serversPlan(),
-      tools: { runProvision: async () => ({ applied: false, outputs: {}, later: [later] }) },
+      tools: {
+        runProvision: async () => ({
+          applied: false,
+          outputs: {},
+          later: [{ noPlan: "a fixture", why: later }],
+        }),
+      },
     });
     const reply = await h.call("opscrew_plan");
     expect(reply.isError, textOf(reply)).toBeFalsy();
@@ -1581,7 +1598,8 @@ describe.skipIf(!findExecutable("git"))("every plan a run leaves to approve (536
   });
 
   it("opscrew_plan lets a finished app go on when a plan only couldn't be checked", async () => {
-    const notChecked = ["The previews' host plan (no Cloudflare token)"];
+    const unchecked = "The previews' host plan (no Cloudflare token)";
+    const notChecked = [{ text: unchecked, plan: "the previews' host plan" }];
     const h = await connect({
       plan: serversPlan(),
       tools: { runProvision: async () => ({ applied: false, outputs: {}, notChecked }) },
@@ -1589,10 +1607,19 @@ describe.skipIf(!findExecutable("git"))("every plan a run leaves to approve (536
     const reply = await h.call("opscrew_plan");
     const text = textOf(reply);
     expect(reply.isError, text).toBeFalsy();
-    expect(dataOf(reply)).toMatchObject({ notChecked });
+    expect(dataOf(reply)).toMatchObject({
+      notChecked: [unchecked],
+      morePlans: [
+        {
+          plan: "the previews' host plan",
+          certain: false,
+          when: "if there is something to change; it couldn't be checked",
+        },
+      ],
+    });
     expect(dataOf(reply)).not.toHaveProperty("upToDate");
     expect(dataOf(reply)).not.toHaveProperty("later");
-    expect(text).toContain(`Not checked here: ${notChecked[0]}.`);
+    expect(text).toContain(`Not checked here: ${unchecked}.`);
     expect(text).not.toContain("something is left");
     expect(text).toContain("go on with opscrew_secure and opscrew_verify");
     expect(text).toContain("The user runs `npx opscrew provision` in a terminal");
@@ -1600,14 +1627,18 @@ describe.skipIf(!findExecutable("git"))("every plan a run leaves to approve (536
 
   it("opscrew_plan says what is left and what it couldn't check beside the plans that wait", async () => {
     const later = "The autoscaling controller's host plans follow once each server is set up.";
-    const notChecked = ["The previews' host plan (no Cloudflare token)"];
+    const unchecked = "The previews' host plan (no Cloudflare token)";
+    const notChecked = [{ text: unchecked, plan: "the previews' host plan" }];
     const provision = serversProvision({ pending: [SERVER] });
     const h = await connect({
       plan: serversPlan(),
       tools: {
         runProvision: async (phase, options) => ({
           ...(await provision(phase, options)),
-          later: [later],
+          later: [
+            { plan: "the autoscaling controller's host plans", why: later },
+            { plan: "the previews' host plan", why: later, when: "if it needs a change" },
+          ],
           notChecked,
         }),
       },
@@ -1615,12 +1646,16 @@ describe.skipIf(!findExecutable("git"))("every plan a run leaves to approve (536
     const reply = await h.call("opscrew_plan");
     expect(dataOf(reply)).toMatchObject({
       otherPlanHashes: [SERVER],
-      later: [later],
-      notChecked,
+      later: [later, later],
+      morePlans: [
+        { plan: "the autoscaling controller's host plans", certain: true },
+        { plan: "the previews' host plan", certain: false, when: "if it needs a change" },
+      ],
+      notChecked: [unchecked],
     });
     expect(textOf(reply)).toContain(describeHost(SERVER));
     expect(textOf(reply)).toContain(later);
-    expect(textOf(reply)).toContain(`Not checked here: ${notChecked[0]}.`);
+    expect(textOf(reply)).toContain(`Not checked here: ${unchecked}.`);
   });
 
   it("opscrew_plan says why a name is typed: only a plan that deletes is called one", async () => {
@@ -1765,7 +1800,7 @@ describe.skipIf(!findExecutable("git"))("every plan a run leaves to approve (536
         tools: {
           runProvision: async (phase, options) => ({
             ...(await provision(phase, options)),
-            ...(options?.planOnly === true ? {} : { later: [later] }),
+            ...(options?.planOnly === true ? {} : { later: [{ noPlan: "a fixture", why: later }] }),
           }),
         },
       });
@@ -1887,5 +1922,53 @@ describe.skipIf(!findExecutable("git"))("every plan a run leaves to approve (536
     expect(declined.isError).toBe(true);
     expect(h.elicited).toHaveLength(1);
     expect(JSON.stringify(declined)).not.toContain("--approve");
+  });
+
+  it("opscrew_render, opscrew_plan, and opscrew_apply refuse an unmigrated Docker -> native LinuxGSM switch before any dialog or change (issue #632 item 1)", async () => {
+    const dockerBase = DeployPlanSchema.parse({
+      ...testPlan({ deployed: true }),
+      deploy: { ...testPlan().deploy, strategy: "recreate" },
+      gameServer: {
+        runtime: "docker",
+        agent: {
+          enabled: true,
+          console: "linuxgsm",
+          appDataPath: "/data",
+          allowedActions: ["status", "restart"],
+        },
+      },
+    });
+    const h = await connect({
+      elicit: approveAll,
+      plan: dockerBase,
+    });
+    // Switch working-copy plan.yaml to linuxgsm without migrating (simulating `opscrew design`).
+    const switched = DeployPlanSchema.parse({
+      ...dockerBase,
+      gameServer: {
+        runtime: "linuxgsm",
+        linuxgsm: { serverScript: "armarserver" },
+        agent: {
+          enabled: true,
+          console: "linuxgsm",
+          allowedActions: ["status", "restart"],
+        },
+      },
+    });
+    await writeArtifact("plan", path.join(h.root, "opscrew", "plan.yaml"), switched);
+
+    const rendered = await h.call("opscrew_render");
+    expect(rendered.isError).toBe(true);
+    expect(textOf(rendered)).toContain("opscrew game migrate");
+
+    const planned = await h.call("opscrew_plan");
+    expect(planned.isError).toBe(true);
+    expect(textOf(planned)).toContain("opscrew game migrate");
+
+    const applied = await h.call("opscrew_apply", { planHash: "a".repeat(64) });
+    expect(applied.isError).toBe(true);
+    expect(textOf(applied)).toContain("opscrew game migrate");
+    expect(h.elicited).toEqual([]);
+    expect(h.engine.calls).toEqual([]);
   });
 });

@@ -17,6 +17,7 @@ import { cloudProvider } from "@opscrew/providers";
 import { usesUptimeWorker } from "../check/settings";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
+import { requireNoUnmigratedRuntimeSwitch } from "../game-migrate/guard";
 import { type InitCheckId, type InitServices, runInitChecks } from "../init";
 import { providerProfile, tokenNotSet } from "../providers";
 import { setupGitHub } from "../provision/credentials";
@@ -382,6 +383,7 @@ export async function replaceToken(
   options: ReplaceTokenOptions = {},
 ): Promise<ReplacedToken> {
   requireNoCloudflareMove(plan);
+  await requireNoUnmigratedRuntimeSwitch(deps, plan, `opscrew rotate ${name}`);
   const token = userToken(name);
   const { title } = token;
   // A set of credentials (every one of its variables needed) is spoken of in the plural.

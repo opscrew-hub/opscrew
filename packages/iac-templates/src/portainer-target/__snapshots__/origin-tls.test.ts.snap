@@ -12,6 +12,7 @@ services:
     restart: unless-stopped
     environment:
       PORT: "3000"
+    stop_grace_period: 35s
     mem_limit: 512m
     memswap_limit: 512m
     security_opt:

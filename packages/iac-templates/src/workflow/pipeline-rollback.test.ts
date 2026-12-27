@@ -11,7 +11,16 @@
  * - host hard-killing the job before rollback runs, followed by a next deploy that puts it right.
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { findExecutable } from "@opscrew/core";
@@ -1043,5 +1052,273 @@ describe.skipIf(!hasBash)(
       expect(routedOf()).toBe(OLD);
       expect(readAppFile(".failed-deploy/about")).toContain("failed=check");
     });
+
+    describe("when ssh is missing from PATH (#659 review)", () => {
+      /**
+       * Builds a PATH directory containing coreutils and fake server tools (docker/scp/flock/sleep/
+       * wget) but NO `ssh` binary, so `command -v ssh` genuinely fails.
+       */
+      function makeNoSshBin(apkScript?: string): string {
+        const root = join(work, `no-ssh-${Math.random().toString(36).slice(2, 8)}`);
+        const dir = join(root, "bin");
+        mkdirSync(dir, { recursive: true });
+        const utils = [
+          "sh",
+          "bash",
+          "env",
+          "sed",
+          "rm",
+          "mktemp",
+          "mkdir",
+          "chmod",
+          "cat",
+          "tr",
+          "grep",
+          "cp",
+          "mv",
+          "awk",
+          "wc",
+          "cut",
+          "date",
+          "head",
+          "tail",
+          "cmp",
+          "ls",
+          "basename",
+          "touch",
+        ];
+        for (const name of utils) {
+          const found = findExecutable(name);
+          if (found === undefined) continue;
+          const target = join(dir, name);
+          if (existsSync(target)) continue;
+          if (process.platform === "win32") {
+            fakeBin(root, { [name]: `#!/bin/sh\nexec "${found.replaceAll("\\", "/")}" "$@"\n` });
+          } else {
+            symlinkSync(found, target);
+          }
+        }
+        for (const tool of ["docker", "scp", "flock", "sleep", "wget"]) {
+          const src = join(work, "bin", tool);
+          if (existsSync(src)) copyFileSync(src, join(dir, tool));
+        }
+        if (apkScript !== undefined) {
+          fakeBin(root, { apk: apkScript });
+        }
+        return dir;
+      }
+
+      it("GitLab after_script installs openssh-client only when a rollback is due and ssh is missing", () => {
+        const glHost = HOSTS.find((h) => h.id === "gitlab") as HostSpec;
+        const plan = planForHost(withPlan(BASE_PLAN, { deploy: { strategy: "recreate" } }), glHost);
+        const OLD = `${glHost.imageBase}@${OLD_DIGEST}`;
+        const NEW = `${glHost.imageBase}@${NEW_DIGEST}`;
+        const rendered = glHost.render(plan);
+
+        // 1. On a successful job, after_script must not call apk.
+        resetWork(plan);
+        const noSshSuccess = makeNoSshBin('#!/bin/sh\necho "apk $*" >> "$WORK/apk.log"\nexit 0\n');
+        writeFileSync(
+          join(work, "repos", "shop", ".opscrew-rollback.target"),
+          `IMAGE=${NEW}\nMODE=deploy\n`,
+        );
+        const onSuccess = runScript(
+          rendered.rollback,
+          "shop",
+          rendered.env(work, NEW, { CI_JOB_STATUS: "success", PATH: noSshSuccess }),
+        );
+        expect(onSuccess.status).toBe(0);
+        expect(existsSync(join(work, "apk.log"))).toBe(false);
+
+        // 2. When the job failed before touching the server (no target file), after_script must not call apk.
+        resetWork(plan);
+        const noSshEarly = makeNoSshBin('#!/bin/sh\necho "apk $*" >> "$WORK/apk.log"\nexit 0\n');
+        const onEarlyFail = runScript(
+          rendered.rollback,
+          "shop",
+          rendered.env(work, NEW, { CI_JOB_STATUS: "failed", PATH: noSshEarly }),
+        );
+        expect(onEarlyFail.status).toBe(0);
+        expect(existsSync(join(work, "apk.log"))).toBe(false);
+
+        // 3. After a failed deploy when ssh is absent in after_script, apk installs openssh-client and rollback succeeds.
+        resetWork(plan);
+        seedRunning("shop", OLD);
+        const deploy = runScript(
+          rendered.deploy,
+          "shop",
+          rendered.env(work, NEW, { UNHEALTHY: NEW }),
+        );
+        expect(deploy.status).not.toBe(0);
+        const noSshInstall = makeNoSshBin(
+          [
+            "#!/bin/sh",
+            'echo "apk $*" >> "$WORK/apk.log"',
+            'cp "$WORK/bin/ssh" "$NO_SSH_BIN/ssh"',
+            'chmod +x "$NO_SSH_BIN/ssh"',
+          ].join("\n"),
+        );
+        const rollback = runScript(
+          rendered.rollback,
+          "shop",
+          rendered.env(work, NEW, {
+            CI_JOB_STATUS: "failed",
+            PATH: noSshInstall,
+            NO_SSH_BIN: noSshInstall,
+          }),
+        );
+        expect(rollback.status).toBe(0);
+        expect(readWork("apk.log")).toContain("apk add --no-cache openssh-client");
+        expect(rollback.output).toContain(
+          "The deploy failed; OpsCrew restored the previous version.",
+        );
+        expect(containersOf()).toEqual([OLD]);
+        expect(routedOf()).toBe(OLD);
+      });
+
+      it.each(HOSTS)(
+        "$name says the rollback did not run and exits non-zero when ssh stays unavailable",
+        (host) => {
+          const plan = planForHost(withPlan(BASE_PLAN, { deploy: { strategy: "recreate" } }), host);
+          resetWork(plan);
+          const OLD = `${host.imageBase}@${OLD_DIGEST}`;
+          const NEW = `${host.imageBase}@${NEW_DIGEST}`;
+          seedRunning("shop", OLD);
+          const rendered = host.render(plan);
+          const deploy = runScript(
+            rendered.deploy,
+            "shop",
+            rendered.env(work, NEW, { UNHEALTHY: NEW }),
+          );
+          expect(deploy.status).not.toBe(0);
+
+          const noSshFail = makeNoSshBin("#!/bin/sh\nexit 1\n");
+          const statusEnv: Record<string, string> =
+            host.id === "gitlab"
+              ? { CI_JOB_STATUS: "failed" }
+              : host.id === "bitbucket"
+                ? { BITBUCKET_EXIT_CODE: "1" }
+                : {};
+          const rollback = runScript(
+            rendered.rollback,
+            "shop",
+            rendered.env(work, NEW, { ...statusEnv, PATH: noSshFail }),
+          );
+          expect(rollback.status).toBe(1);
+          expect(rollback.output).toContain(
+            "The rollback did not run because ssh is not available in this job.",
+          );
+          expect(rollback.output).toContain("opscrew/RUNBOOK.md");
+        },
+      );
+    });
   },
 );
+
+describe("pipeline rollback and script timeouts (#659 review)", () => {
+  it("sets GitLab RUNNER_SCRIPT_TIMEOUT and RUNNER_AFTER_SCRIPT_TIMEOUT within the job limit", () => {
+    const parseJobs = (plan: DeployPlan) => {
+      const file = renderGitLabPipeline(plan, CTX);
+      const docs = parseAllDocuments(file.content).map(
+        (d) => d.toJS() as Record<string, Record<string, unknown>>,
+      );
+      return docs[docs.length - 1] as Record<string, Record<string, unknown>>;
+    };
+    const glPlan = (patch: { app?: object; deploy?: object } = {}) =>
+      DeployPlanSchema.parse({
+        ...BASE_PLAN,
+        app: { ...BASE_PLAN.app, ...(patch.app ?? {}) },
+        deploy: { ...BASE_PLAN.deploy, ...(patch.deploy ?? {}) },
+        cicd: { provider: "gitlab-ci", registry: "gitlab-registry", branch: "main" },
+      });
+
+    const plain = parseJobs(glPlan());
+    expect(plain.deploy?.variables).toEqual({
+      RUNNER_SCRIPT_TIMEOUT: "42m",
+      RUNNER_AFTER_SCRIPT_TIMEOUT: "18m",
+    });
+    expect(plain.rollback?.variables).toEqual({
+      RUNNER_SCRIPT_TIMEOUT: "42m",
+      RUNNER_AFTER_SCRIPT_TIMEOUT: "18m",
+    });
+
+    const withRelease = parseJobs(glPlan({ app: { releaseCommand: "npm run migrate" } }));
+    expect(withRelease.deploy?.timeout).toBe("2 hours");
+    expect(withRelease.deploy?.variables).toEqual({
+      RUNNER_SCRIPT_TIMEOUT: "102m",
+      RUNNER_AFTER_SCRIPT_TIMEOUT: "18m",
+    });
+
+    const longRelease = parseJobs(
+      glPlan({
+        app: { releaseCommand: "npm run migrate" },
+        deploy: { releaseTimeoutMinutes: 120 },
+      }),
+    );
+    expect(longRelease.deploy?.timeout).toBe("3 hours");
+    expect(longRelease.deploy?.variables).toEqual({
+      RUNNER_SCRIPT_TIMEOUT: "162m",
+      RUNNER_AFTER_SCRIPT_TIMEOUT: "18m",
+    });
+
+    const slowHealth = parseJobs(glPlan({ deploy: { healthTimeoutSeconds: 300 } }));
+    expect(slowHealth.deploy?.variables).toEqual({
+      RUNNER_SCRIPT_TIMEOUT: "33m",
+      RUNNER_AFTER_SCRIPT_TIMEOUT: "27m",
+    });
+
+    // Longest health check on a 60-minute job still keeps 30m for script and 30m for after_script.
+    const maxHealth = parseJobs(glPlan({ deploy: { healthTimeoutSeconds: 900 } }));
+    expect(maxHealth.deploy?.variables).toEqual({
+      RUNNER_SCRIPT_TIMEOUT: "30m",
+      RUNNER_AFTER_SCRIPT_TIMEOUT: "30m",
+    });
+  });
+
+  it("sets Azure Pipelines cancelTimeoutInMinutes from the plan's rollback wait", () => {
+    const parseStageJobs = (plan: DeployPlan) => {
+      const file = renderAzurePipeline(plan, AZURE_CTX);
+      const doc = parseDocument(file.content).toJS() as {
+        stages: Array<
+          Record<string, Array<{ stage: string; jobs: Array<Record<string, unknown>> }>>
+        >;
+      };
+      const allStages = doc.stages.flatMap((entry) => Object.values(entry).flat());
+      const deployStage = allStages.find((s) => s.stage === "deploy");
+      const rollbackStage = allStages.find((s) => s.stage === "rollback");
+      return {
+        deploy: deployStage?.jobs.find((j) => j.deployment === "deploy"),
+        rollback: rollbackStage?.jobs.find((j) => j.deployment === "rollback"),
+      };
+    };
+    const azPlan = (patch: { app?: object; deploy?: object } = {}) =>
+      DeployPlanSchema.parse({
+        ...BASE_PLAN,
+        app: { ...BASE_PLAN.app, ...(patch.app ?? {}) },
+        deploy: { ...BASE_PLAN.deploy, ...(patch.deploy ?? {}) },
+        cicd: {
+          provider: "azure-pipelines",
+          registry: "ghcr",
+          registryHost: "ghcr.io/acme",
+          branch: "main",
+        },
+      });
+
+    const plain = parseStageJobs(azPlan());
+    expect(plain.deploy?.cancelTimeoutInMinutes).toBe(18);
+    expect(plain.rollback?.cancelTimeoutInMinutes).toBe(18);
+
+    const slowHealth = parseStageJobs(azPlan({ deploy: { healthTimeoutSeconds: 300 } }));
+    expect(slowHealth.deploy?.cancelTimeoutInMinutes).toBe(27);
+    expect(slowHealth.rollback?.cancelTimeoutInMinutes).toBe(27);
+
+    const longDeploy = parseStageJobs(
+      azPlan({
+        app: { releaseCommand: "npm run migrate" },
+        deploy: { healthTimeoutSeconds: 900 },
+      }),
+    );
+    expect(longDeploy.deploy?.timeoutInMinutes).toBe(120);
+    expect(longDeploy.deploy?.cancelTimeoutInMinutes).toBe(47);
+  });
+});

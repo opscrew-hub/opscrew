@@ -202,6 +202,7 @@ describe("app.healthCheck.kind: linuxgsm", () => {
   it("waits 30 minutes for an install, 2 minutes for a game that is down, and less in a rollback", () => {
     expect(linuxgsmInstallSeconds(plan())).toBe(1800);
     expect(linuxgsmInstallSeconds(plan(5400))).toBe(5400);
+    expect(linuxgsmInstallSeconds(plan(7200))).toBe(7200);
     expect(linuxgsmInstallSeconds(noWebCommandPlan())).toBe(0);
     expect([linuxgsmIdleSeconds(plan()), linuxgsmIdleSeconds(slow(plan()))]).toEqual([120, 300]);
     expect([linuxgsmRollbackSeconds(plan()), linuxgsmRollbackSeconds(slow(plan()))]).toEqual([

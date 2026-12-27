@@ -24,6 +24,11 @@ export interface CompanionRenderOptions {
   readonly ready?: Readonly<Record<string, { condition: string }>> | undefined;
   /** The one-off service that gives new folders their owner: companions with one wait for it. */
   readonly folders?: string | undefined;
+  /**
+   * The name an app variable has in the stack's environment (`portainer` only), where a companion's
+   * `envFrom` takes it from; its own when absent.
+   */
+  readonly stackVariable?: ((name: string) => string) | undefined;
 }
 
 /** Rendered companion services and any named volumes they mount. */
@@ -104,7 +109,7 @@ export function writeCompanionEnvFilesScript(
 
 function companionEnvironment(
   companion: CompanionService,
-  kind: "server" | "portainer",
+  { kind, stackVariable = (name) => name }: Pick<CompanionRenderOptions, "kind" | "stackVariable">,
 ): Record<string, unknown> {
   const literalEntries = Object.entries(companion.env ?? {}).map(
     ([key, value]) => [key, composeLiteral(value)] as const,
@@ -113,7 +118,7 @@ function companionEnvironment(
   if (kind === "portainer") {
     const combined: Record<string, string> = {};
     for (const name of envFrom) {
-      combined[name] = `\${${name}}`;
+      combined[name] = `\${${stackVariable(name)}}`;
     }
     for (const [key, value] of literalEntries) {
       combined[key] = value;
@@ -218,7 +223,7 @@ export function renderCompanions(
       ...(companion.command === undefined
         ? {}
         : { command: companion.command.map(composeLiteral) }),
-      ...companionEnvironment(companion, options.kind),
+      ...companionEnvironment(companion, options),
       ...(mounts.length > 0 ? { volumes: mounts } : {}),
       ...(ports.length > 0 ? { ports } : {}),
       ...(companion.readOnlyRoot ? { read_only: true } : {}),

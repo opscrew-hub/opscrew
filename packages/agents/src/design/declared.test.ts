@@ -5,6 +5,8 @@ import { fileURLToPath } from "node:url";
 import { exists, OpsCrewError, registerBundledManagedProvider } from "@opscrew/core";
 import { materializeFixture } from "@opscrew/core/testing";
 import {
+  DeployPlanSchema,
+  isCloudTarget,
   type ProjectFacts,
   type Requirements,
   readArtifact,
@@ -14,6 +16,7 @@ import { describe, expect, it } from "vitest";
 import { runAnalyze } from "../analyze";
 import { loadAwsPlugin } from "../aws/loader";
 import { loadAzurePlugin } from "../azure/loader";
+import { evaluateGameMigrationPlanRefusals } from "../game-migrate";
 import { loadGcpPlugin } from "../gcp/loader";
 import { sqliteVariableValue } from "../shared";
 import { createTestPhaseDeps, euCatalog, makeFacts, makeRequirements } from "../testing";
@@ -922,7 +925,7 @@ describe("runDesign with opscrew/declared.yaml (066 T6604)", () => {
     });
   });
 
-  it("refuses switching an applied Docker deployment to LinuxGSM without migrating it", async () => {
+  it("refuses switching an applied non-LinuxGSM Docker deployment to LinuxGSM without migrating it", async () => {
     const { deps } = await setupFixture("express-api", makeRequirements({ provider: "hetzner" }));
     const first = await runDesign(deps, { catalog: euCatalog() });
     await writeArtifact("plan", deps.paths.files.plan, {
@@ -937,6 +940,580 @@ describe("runDesign with opscrew/declared.yaml (066 T6604)", () => {
     );
     await expect(runDesign(deps, { catalog: euCatalog() })).rejects.toThrow(/Docker.*LinuxGSM/);
     expect((await readArtifact("plan", deps.paths.files.plan)).gameServer?.runtime).toBe("docker");
+  });
+
+  describe("Docker <-> bare-metal LinuxGSM transitions in design (issue #632 items 1, 2, 6)", () => {
+    const CATALOG_DOCKER_AGENT = {
+      enabled: true,
+      dataDir: "data",
+      appDataPath: "/data",
+      console: "linuxgsm" as const,
+      worldDir: "serverfiles/profile",
+      allowedActions: [
+        "status" as const,
+        "start" as const,
+        "stop" as const,
+        "restart" as const,
+        "console-command" as const,
+        "config-edit" as const,
+        "world-backup" as const,
+        "game-update" as const,
+      ],
+      writableConfigs: [
+        {
+          path: "serverfiles/armarserver_config.json",
+          format: "json" as const,
+          fields: [
+            {
+              pointer: "/game/maxPlayers",
+              type: "integer" as const,
+              access: "read-write" as const,
+              min: 1,
+              max: 128,
+            },
+          ],
+        },
+        {
+          path: "custom-home.ini",
+          format: "ini" as const,
+          fields: [
+            {
+              pointer: "/Server/MaxPlayers",
+              type: "integer" as const,
+              access: "read-write" as const,
+              min: 1,
+              max: 128,
+            },
+          ],
+        },
+      ],
+      backupLimits: { dir: "worlds", maxCount: 7, minFreeDiskMb: 1024 },
+      updateLimits: {
+        requireBackupFirst: true as const,
+        minIntervalSeconds: 300,
+        minFreeDiskMb: 1024,
+        buildMarkerPath: "serverfiles/version.txt",
+      },
+      query: { protocol: "a2s" as const, port: 17777 },
+    };
+
+    async function setupCatalogDockerGame() {
+      const { root, deps } = await setupFixture(
+        "express-api",
+        makeRequirements({
+          provider: "hetzner",
+          region: "eu-central",
+          domain: undefined,
+          dnsProvider: "none",
+          budgetMonthly: { amount: 40, currency: "EUR" },
+        }),
+      );
+      await writeFile(join(root, "Dockerfile"), "FROM gameservermanagers/gameserver:armar\n");
+      await writeDeclared(
+        deps.paths.files.declared,
+        [
+          "schemaVersion: 1",
+          "app:",
+          "  healthCheck: { kind: process }",
+          "  build: { builder: own-dockerfile }",
+          "  dockerfile: Dockerfile",
+          "  publicPorts:",
+          "    - { port: 2001, protocol: udp, purpose: Game traffic }",
+          "    - { port: 17777, protocol: udp, purpose: A2S query }",
+          "processes:",
+          "  workers:",
+          '    - { name: agent, command: "node agent.mjs", memoryMb: 128, enabled: true }',
+          "",
+        ].join("\n"),
+      );
+      const designed = await runDesign(deps, { catalog: euCatalog() });
+      const deployedDocker = DeployPlanSchema.parse({
+        ...designed.plan,
+        deploy: { ...designed.plan.deploy, strategy: "recreate" },
+        gameServer: { runtime: "docker", agent: CATALOG_DOCKER_AGENT },
+        deployment: { ...designed.plan.deployment, lastApplyAt: "2026-12-01T00:00:00.000Z" },
+      });
+      await writeArtifact("plan", deps.paths.files.plan, deployedDocker);
+      return { root, deps, deployedDocker };
+    }
+
+    it("allows a deployed catalog docker-linuxgsm game to switch to native and back, rebasing paths, dropping agent worker, and passing evaluatePlanRefusals in BOTH directions", async () => {
+      const { deps, deployedDocker } = await setupCatalogDockerGame();
+      expect(deployedDocker.processes.workers.map((w) => w.name)).toEqual(["agent"]);
+
+      // Direction 1: Docker -> native (without hand-editing workers or agent paths!)
+      await writeDeclared(
+        deps.paths.files.declared,
+        [
+          "schemaVersion: 1",
+          "app:",
+          "  healthCheck: { kind: process }",
+          "  build: { builder: own-dockerfile }",
+          "  dockerfile: Dockerfile",
+          "  publicPorts:",
+          "    - { port: 2001, protocol: udp, purpose: Game traffic }",
+          "    - { port: 17777, protocol: udp, purpose: A2S query }",
+          "processes:",
+          "  workers:",
+          '    - { name: agent, command: "node agent.mjs", memoryMb: 128, enabled: true }',
+          "game:",
+          "  runtime: linuxgsm",
+          "  linuxgsm: { serverScript: armarserver }",
+          "",
+        ].join("\n"),
+      );
+
+      const toNative = await runDesign(deps, { catalog: euCatalog() });
+      expect(toNative.plan.gameServer?.runtime).toBe("linuxgsm");
+      expect(toNative.plan.gameServer?.linuxgsm?.serverScript).toBe("armarserver");
+      // Catalog `agent` worker dropped automatically; plain-English note + game migrate guidance shown.
+      expect(toNative.plan.processes.workers).toEqual([]);
+      expect(toNative.lines.join("\n")).toContain('Dropped worker "agent"');
+      expect(toNative.lines.join("\n")).toContain("opscrew game migrate");
+      expect(deps.reporter.text()).toContain("opscrew game migrate");
+      // Item 6: agent paths rebased cleanly to native `serverfiles/` / `home` root.
+      expect(toNative.plan.gameServer?.agent?.worldDir).toBe("profile");
+      expect(toNative.plan.gameServer?.agent?.updateLimits?.buildMarkerPath).toBe("version.txt");
+      expect(toNative.plan.gameServer?.agent?.writableConfigs).toEqual([
+        expect.objectContaining({ path: "armarserver_config.json" }),
+        expect.objectContaining({ path: "custom-home.ini", root: "home" }),
+      ]);
+      // Passes `evaluatePlanRefusals` with ZERO hand edits!
+      expect(
+        evaluateGameMigrationPlanRefusals({
+          source: deployedDocker,
+          destination: toNative.plan,
+        }),
+      ).toEqual([]);
+
+      // Repeated `opscrew design` with the catalog `agent` worker STILL in `declared.yaml`
+      // keeps dropping it and preserves exact `plan.yaml` bytes across 3 runs (re-review finding 2)!
+      const beforeRepeat = await readFile(deps.paths.files.plan, "utf8");
+      const secondRun = await runDesign(deps, { catalog: euCatalog() });
+      expect(secondRun.plan.processes.workers).toEqual([]);
+      expect(await readFile(deps.paths.files.plan, "utf8")).toBe(beforeRepeat);
+      const thirdRun = await runDesign(deps, { catalog: euCatalog() });
+      expect(thirdRun.plan.processes.workers).toEqual([]);
+      expect(await readFile(deps.paths.files.plan, "utf8")).toBe(beforeRepeat);
+
+      // Direction 2: native -> Docker (switching back in declared.yaml)
+      const deployedNative = toNative.plan;
+      await writeDeclared(
+        deps.paths.files.declared,
+        [
+          "schemaVersion: 1",
+          "app:",
+          "  healthCheck: { kind: process }",
+          "  build: { builder: own-dockerfile }",
+          "  dockerfile: Dockerfile",
+          "  publicPorts:",
+          "    - { port: 2001, protocol: udp, purpose: Game traffic }",
+          "    - { port: 17777, protocol: udp, purpose: A2S query }",
+          "processes:",
+          "  workers:",
+          '    - { name: agent, command: "node agent.mjs", memoryMb: 128, enabled: true }',
+          "game:",
+          "  runtime: docker",
+          "  console: linuxgsm",
+          "",
+        ].join("\n"),
+      );
+
+      const toDocker = await runDesign(deps, { catalog: euCatalog() });
+      expect(toDocker.plan.gameServer?.runtime).toBe("docker");
+      expect(toDocker.plan.gameServer?.linuxgsm).toBeUndefined();
+      // Worker `agent` is back on Docker; paths and appDataPath/console rebased for Docker!
+      expect(toDocker.plan.processes.workers.map((w) => w.name)).toEqual(["agent"]);
+      expect(toDocker.plan.gameServer?.agent?.appDataPath).toBe("/data");
+      expect(toDocker.plan.gameServer?.agent?.console).toBe("linuxgsm");
+      expect(toDocker.plan.gameServer?.agent?.worldDir).toBe("serverfiles/profile");
+      expect(toDocker.plan.gameServer?.agent?.updateLimits?.buildMarkerPath).toBe(
+        "serverfiles/version.txt",
+      );
+      expect(toDocker.plan.gameServer?.agent?.writableConfigs).toEqual([
+        expect.objectContaining({ path: "serverfiles/armarserver_config.json" }),
+        expect.objectContaining({ path: "custom-home.ini" }),
+      ]);
+      expect(toDocker.plan.gameServer?.agent?.writableConfigs?.[1]).not.toHaveProperty("root");
+      // Passes `evaluatePlanRefusals` in native -> Docker direction with ZERO hand edits!
+      expect(
+        evaluateGameMigrationPlanRefusals({
+          source: deployedNative,
+          destination: toDocker.plan,
+          dockerfileExists: true,
+        }),
+      ).toEqual([]);
+    });
+
+    it("designs a deployed Docker game with rcon.commands to native as a move game migrate takes (#666)", async () => {
+      const { deps, deployedDocker } = await setupCatalogDockerGame();
+      const source = DeployPlanSchema.parse({
+        ...deployedDocker,
+        app: {
+          ...deployedDocker.app,
+          env: [
+            ...deployedDocker.app.env,
+            { name: "RCON_PASSWORD", secret: true, source: "generated" },
+          ],
+        },
+        gameServer: {
+          ...deployedDocker.gameServer,
+          agent: {
+            ...CATALOG_DOCKER_AGENT,
+            rcon: { port: 27015, passwordVar: "RCON_PASSWORD", commands: true },
+          },
+        },
+      });
+      await writeArtifact("plan", deps.paths.files.plan, source);
+      const declared = await readFile(deps.paths.files.declared, "utf8");
+      await writeDeclared(
+        deps.paths.files.declared,
+        `${declared}game:\n  runtime: linuxgsm\n  linuxgsm: { serverScript: armarserver }\n`,
+      );
+
+      const { plan } = await runDesign(deps, { catalog: euCatalog() });
+      expect(plan.gameServer?.agent).not.toHaveProperty("rcon");
+      expect(plan.app.env.map((variable) => variable.name)).not.toContain("RCON_PASSWORD");
+      expect(deps.reporter.text()).toContain("Left out gameServer.agent.rcon.commands");
+      expect(evaluateGameMigrationPlanRefusals({ source, destination: plan })).toEqual([]);
+    });
+
+    it("leaves a disabled agent worker untouched and refuses non-catalog enabled workers on an already-native plan (issue #632 re-review finding 2)", async () => {
+      const { deps, deployedDocker } = await setupCatalogDockerGame();
+      const baseAgent = deployedDocker.gameServer?.agent;
+      if (baseAgent === undefined) throw new Error("expected agent on deployedDocker");
+
+      // 1. Already-native plan with a disabled `agent` worker keeps it and preserves exact bytes!
+      const nativeWithDisabledAgent = DeployPlanSchema.parse({
+        ...deployedDocker,
+        processes: {
+          ...deployedDocker.processes,
+          workers: [
+            {
+              name: "agent",
+              command: "node custom-agent.mjs",
+              source: "user",
+              count: 1,
+              single: false,
+              stopGraceSeconds: 30,
+              memoryMb: 128,
+              enabled: false,
+            },
+          ],
+        },
+        gameServer: {
+          runtime: "linuxgsm",
+          linuxgsm: { serverScript: "armarserver" },
+          agent: {
+            ...baseAgent,
+            appDataPath: "/game-data",
+            console: "linuxgsm",
+            worldDir: "profile",
+            writableConfigs: [
+              {
+                path: "armarserver_config.json",
+                format: "json",
+                fields: [
+                  {
+                    pointer: "/game/maxPlayers",
+                    type: "integer",
+                    access: "read-write",
+                    min: 1,
+                    max: 128,
+                  },
+                ],
+              },
+            ],
+            updateLimits: {
+              requireBackupFirst: true,
+              minIntervalSeconds: 300,
+              minFreeDiskMb: 1024,
+              buildMarkerPath: "version.txt",
+            },
+          },
+        },
+      });
+      await writeArtifact("plan", deps.paths.files.plan, nativeWithDisabledAgent);
+      await writeDeclared(
+        deps.paths.files.declared,
+        [
+          "schemaVersion: 1",
+          "app:",
+          "  healthCheck: { kind: process }",
+          "  build: { builder: own-dockerfile }",
+          "  dockerfile: Dockerfile",
+          "  publicPorts:",
+          "    - { port: 2001, protocol: udp, purpose: Game traffic }",
+          "    - { port: 17777, protocol: udp, purpose: A2S query }",
+          "processes:",
+          "  workers:",
+          '    - { name: agent, command: "node custom-agent.mjs", memoryMb: 128, enabled: false }',
+          "game:",
+          "  runtime: linuxgsm",
+          "  linuxgsm: { serverScript: armarserver }",
+          "",
+        ].join("\n"),
+      );
+      const beforeDisabled = await readFile(deps.paths.files.plan, "utf8");
+      const repeatDisabled = await runDesign(deps, { catalog: euCatalog() });
+      expect(repeatDisabled.plan.processes.workers).toHaveLength(1);
+      expect(repeatDisabled.plan.processes.workers[0]).toMatchObject({
+        name: "agent",
+        enabled: false,
+      });
+      expect(repeatDisabled.lines.join("\n")).not.toContain('Dropped worker "agent"');
+      expect(await readFile(deps.paths.files.plan, "utf8")).toBe(beforeDisabled);
+
+      // 2. Already-native plan where the user adds an enabled non-catalog worker named `agent`
+      //    (custom command) or any other worker is REFUSED by name in `design` (plan.yaml unchanged)!
+      await writeDeclared(
+        deps.paths.files.declared,
+        [
+          "schemaVersion: 1",
+          "app:",
+          "  healthCheck: { kind: process }",
+          "  build: { builder: own-dockerfile }",
+          "  dockerfile: Dockerfile",
+          "  publicPorts:",
+          "    - { port: 2001, protocol: udp, purpose: Game traffic }",
+          "    - { port: 17777, protocol: udp, purpose: A2S query }",
+          "processes:",
+          "  workers:",
+          '    - { name: agent, command: "node custom-agent.mjs", memoryMb: 128, enabled: true }',
+          "game:",
+          "  runtime: linuxgsm",
+          "  linuxgsm: { serverScript: armarserver }",
+          "",
+        ].join("\n"),
+      );
+      await expect(runDesign(deps, { catalog: euCatalog() })).rejects.toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringMatching(/worker "agent".*plan\.yaml was not changed/i),
+      });
+      expect(await readFile(deps.paths.files.plan, "utf8")).toBe(beforeDisabled);
+
+      // 3. Another enabled worker (`queue`) on a native plan is also refused by name in `design`.
+      await writeDeclared(
+        deps.paths.files.declared,
+        [
+          "schemaVersion: 1",
+          "app:",
+          "  healthCheck: { kind: process }",
+          "  build: { builder: own-dockerfile }",
+          "  dockerfile: Dockerfile",
+          "  publicPorts:",
+          "    - { port: 2001, protocol: udp, purpose: Game traffic }",
+          "    - { port: 17777, protocol: udp, purpose: A2S query }",
+          "processes:",
+          "  workers:",
+          '    - { name: queue, command: "node queue.mjs", memoryMb: 128, enabled: true }',
+          "game:",
+          "  runtime: linuxgsm",
+          "  linuxgsm: { serverScript: armarserver }",
+          "",
+        ].join("\n"),
+      );
+      await expect(runDesign(deps, { catalog: euCatalog() })).rejects.toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringMatching(/worker "queue".*plan\.yaml was not changed/i),
+      });
+      expect(await readFile(deps.paths.files.plan, "utf8")).toBe(beforeDisabled);
+
+      // 4. Round-3 finding 3: switching a Docker game with a custom `agent` worker (`node custom-agent.mjs`)
+      //    to native is refused on the VERY FIRST `opscrew design` (not dropped once and refused later).
+      await writeArtifact("plan", deps.paths.files.plan, deployedDocker);
+      const beforeCustomSwitch = await readFile(deps.paths.files.plan, "utf8");
+      await writeDeclared(
+        deps.paths.files.declared,
+        [
+          "schemaVersion: 1",
+          "app:",
+          "  healthCheck: { kind: process }",
+          "  build: { builder: own-dockerfile }",
+          "  dockerfile: Dockerfile",
+          "  publicPorts:",
+          "    - { port: 2001, protocol: udp, purpose: Game traffic }",
+          "    - { port: 17777, protocol: udp, purpose: A2S query }",
+          "processes:",
+          "  workers:",
+          '    - { name: agent, command: "node custom-agent.mjs", memoryMb: 128, enabled: true }',
+          "game:",
+          "  runtime: linuxgsm",
+          "  linuxgsm: { serverScript: armarserver }",
+          "",
+        ].join("\n"),
+      );
+      await expect(runDesign(deps, { catalog: euCatalog() })).rejects.toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringMatching(/worker "agent".*plan\.yaml was not changed/i),
+      });
+      expect(await readFile(deps.paths.files.plan, "utf8")).toBe(beforeCustomSwitch);
+
+      // 5. Round-3 finding 2 (#650): switching a Docker game with `app.healthCheck: { kind: linuxgsm }`
+      //    to native LinuxGSM switches `app.healthCheck` to `{ kind: process }` and passes refusals!
+      const dockerLinuxGsmHealth = DeployPlanSchema.parse({
+        ...deployedDocker,
+        app: {
+          ...deployedDocker.app,
+          healthCheck: { kind: "linuxgsm", installSeconds: 2400 },
+        },
+      });
+      await writeArtifact("plan", deps.paths.files.plan, dockerLinuxGsmHealth);
+      await writeDeclared(
+        deps.paths.files.declared,
+        [
+          "schemaVersion: 1",
+          "app:",
+          "  healthCheck: { kind: linuxgsm, installSeconds: 2400 }",
+          "  build: { builder: own-dockerfile }",
+          "  dockerfile: Dockerfile",
+          "  publicPorts:",
+          "    - { port: 2001, protocol: udp, purpose: Game traffic }",
+          "    - { port: 17777, protocol: udp, purpose: A2S query }",
+          "processes:",
+          "  workers:",
+          '    - { name: agent, command: "node agent.mjs", memoryMb: 128, enabled: true }',
+          "game:",
+          "  runtime: linuxgsm",
+          "  linuxgsm: { serverScript: armarserver }",
+          "",
+        ].join("\n"),
+      );
+      const nativeFromLinuxGsmCheck = await runDesign(deps, { catalog: euCatalog() });
+      expect(nativeFromLinuxGsmCheck.plan.app.healthCheck).toEqual({ kind: "process" });
+      expect(
+        evaluateGameMigrationPlanRefusals({
+          source: dockerLinuxGsmHealth,
+          destination: nativeFromLinuxGsmCheck.plan,
+        }),
+      ).toEqual([]);
+    });
+
+    it("refuses in design when a user-written path has no counterpart on bare-metal LinuxGSM (item 6)", async () => {
+      const { deps, deployedDocker } = await setupCatalogDockerGame();
+      const unmappable = DeployPlanSchema.parse({
+        ...deployedDocker,
+        gameServer: {
+          runtime: "docker",
+          agent: {
+            ...CATALOG_DOCKER_AGENT,
+            worldDir: "saves/world",
+            writableConfigs: [{ path: "server.cfg", allowedKeys: ["motd"] }],
+            updateLimits: {
+              ...CATALOG_DOCKER_AGENT.updateLimits,
+              buildMarkerPath: "version.txt",
+            },
+          },
+        },
+      });
+      await writeArtifact("plan", deps.paths.files.plan, unmappable);
+      const before = await readFile(deps.paths.files.plan, "utf8");
+      await writeDeclared(
+        deps.paths.files.declared,
+        [
+          "schemaVersion: 1",
+          "app:",
+          "  healthCheck: { kind: process }",
+          "  publicPorts:",
+          "    - { port: 2001, protocol: udp }",
+          "    - { port: 17777, protocol: udp }",
+          "game:",
+          "  runtime: linuxgsm",
+          "  linuxgsm: { serverScript: armarserver }",
+          "",
+        ].join("\n"),
+      );
+      await expect(runDesign(deps, { catalog: euCatalog() })).rejects.toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringMatching(
+          /gameServer\.agent\.worldDir.*saves\/world.*gameServer\.agent\.writableConfigs.*server\.cfg.*gameServer\.agent\.updateLimits\.buildMarkerPath.*version\.txt/,
+        ),
+      });
+      expect(await readFile(deps.paths.files.plan, "utf8")).toBe(before);
+    });
+
+    it("keeps refusing Docker -> native in design where game migrate cannot do the move (another image, shared server, encryption, denied game)", async () => {
+      const { deps, deployedDocker } = await setupCatalogDockerGame();
+      await writeDeclared(
+        deps.paths.files.declared,
+        [
+          "schemaVersion: 1",
+          "app:",
+          "  healthCheck: { kind: process }",
+          "  publicPorts:",
+          "    - { port: 2001, protocol: udp }",
+          "    - { port: 17777, protocol: udp }",
+          "game:",
+          "  runtime: linuxgsm",
+          "  linuxgsm: { serverScript: armarserver }",
+          "",
+        ].join("\n"),
+      );
+
+      // 1. Another image: appDataPath !== /data
+      await writeArtifact("plan", deps.paths.files.plan, {
+        ...deployedDocker,
+        gameServer: {
+          runtime: "docker",
+          agent: { ...CATALOG_DOCKER_AGENT, appDataPath: "/game-data" },
+        },
+      });
+      await expect(runDesign(deps, { catalog: euCatalog() })).rejects.toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringContaining("/game-data"),
+      });
+
+      // 2. Another image: console !== linuxgsm
+      await writeArtifact("plan", deps.paths.files.plan, {
+        ...deployedDocker,
+        gameServer: {
+          runtime: "docker",
+          agent: { ...CATALOG_DOCKER_AGENT, console: "attach" },
+        },
+      });
+      await expect(runDesign(deps, { catalog: euCatalog() })).rejects.toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringContaining("attach"),
+      });
+
+      // 3. Shared server (cloud server with other apps' ports)
+      if (!isCloudTarget(deployedDocker.target)) {
+        throw new Error("expected cloud target in fixture");
+      }
+      await writeArtifact("plan", deps.paths.files.plan, {
+        ...deployedDocker,
+        target: {
+          ...deployedDocker.target,
+          sharedPorts: [{ app: "blog", port: 3000, protocol: "tcp" as const }],
+        },
+      });
+      await expect(runDesign(deps, { catalog: euCatalog() })).rejects.toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringContaining("shared server"),
+      });
+
+      // 4. Denied game (`hytserver`)
+      await writeArtifact("plan", deps.paths.files.plan, deployedDocker);
+      await writeDeclared(
+        deps.paths.files.declared,
+        [
+          "schemaVersion: 1",
+          "app:",
+          "  healthCheck: { kind: process }",
+          "  publicPorts:",
+          "    - { port: 2001, protocol: udp }",
+          "    - { port: 17777, protocol: udp }",
+          "game:",
+          "  runtime: linuxgsm",
+          "  linuxgsm: { serverScript: hytserver }",
+          "",
+        ].join("\n"),
+      );
+      await expect(runDesign(deps, { catalog: euCatalog() })).rejects.toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringContaining("hytserver"),
+      });
+    });
   });
 
   it("carries a declared native game.agent's query into the plan unchanged (FR-9004)", async () => {
@@ -1207,6 +1784,125 @@ describe("runDesign with opscrew/declared.yaml (066 T6604)", () => {
         /game\.buildMarkerPath.*write "version\.txt" instead.*plan\.yaml was not changed/,
       );
       expect(await readFile(deps.paths.files.plan, "utf8")).toBe(before);
+    });
+
+    it("rewrites carried-over buildMarkerPath on Docker -> native, then checks it", async () => {
+      const { deps } = await setupFixture("express-api", makeRequirements({ provider: "hetzner" }));
+      const base = (await runDesign(deps, { catalog: euCatalog() })).plan;
+      const dockerAgent = {
+        ...UPDATE_AGENT,
+        dataDir: "data",
+        appDataPath: "/data",
+        console: "linuxgsm" as const,
+        worldDir: "serverfiles/world",
+        updateLimits: {
+          ...UPDATE_AGENT.updateLimits,
+          buildMarkerPath: "serverfiles/version.txt",
+        },
+      };
+      await writeArtifact("plan", deps.paths.files.plan, {
+        ...base,
+        deploy: { ...base.deploy, strategy: "recreate" },
+        gameServer: { runtime: "docker", agent: dockerAgent },
+        deployment: { ...base.deployment, lastApplyAt: "2026-12-01T00:00:00.000Z" },
+      });
+      await writeDeclared(
+        deps.paths.files.declared,
+        [
+          "schemaVersion: 1",
+          "game:",
+          "  runtime: linuxgsm",
+          "  linuxgsm: { serverScript: valheimserver }",
+          "",
+        ].join("\n"),
+      );
+
+      // Carried-over Docker path `serverfiles/version.txt` is rewritten to `version.txt` first
+      // and passes native root validation.
+      const moved = await runDesign(deps, { catalog: euCatalog() });
+      expect(moved.plan.gameServer?.runtime).toBe("linuxgsm");
+      expect(moved.plan.gameServer?.agent?.updateLimits?.buildMarkerPath).toBe("version.txt");
+
+      // A carried-over path that STILL starts with `serverfiles/` after rewriting is caught after.
+      await writeArtifact("plan", deps.paths.files.plan, {
+        ...base,
+        deploy: { ...base.deploy, strategy: "recreate" },
+        gameServer: {
+          runtime: "docker",
+          agent: {
+            ...dockerAgent,
+            updateLimits: {
+              ...dockerAgent.updateLimits,
+              buildMarkerPath: "serverfiles/serverfiles/version.txt",
+            },
+          },
+        },
+        deployment: { ...base.deployment, lastApplyAt: "2026-12-01T00:00:00.000Z" },
+      });
+      const beforeInvalid = await readFile(deps.paths.files.plan, "utf8");
+      await expect(runDesign(deps, { catalog: euCatalog() })).rejects.toThrow(
+        /buildMarkerPath.*write "version\.txt" instead.*plan\.yaml was not changed/,
+      );
+      expect(await readFile(deps.paths.files.plan, "utf8")).toBe(beforeInvalid);
+    });
+
+    it("checks declared game.buildMarkerPath for the new runtime without rewriting", async () => {
+      const { deps } = await setupFixture("express-api", makeRequirements({ provider: "hetzner" }));
+      const base = (await runDesign(deps, { catalog: euCatalog() })).plan;
+      const dockerAgent = {
+        ...UPDATE_AGENT,
+        dataDir: "data",
+        appDataPath: "/data",
+        console: "linuxgsm" as const,
+        worldDir: "serverfiles/world",
+        updateLimits: {
+          ...UPDATE_AGENT.updateLimits,
+          buildMarkerPath: "serverfiles/version.txt",
+        },
+      };
+      await writeArtifact("plan", deps.paths.files.plan, {
+        ...base,
+        deploy: { ...base.deploy, strategy: "recreate" },
+        gameServer: { runtime: "docker", agent: dockerAgent },
+        deployment: { ...base.deployment, lastApplyAt: "2026-12-01T00:00:00.000Z" },
+      });
+      const before = await readFile(deps.paths.files.plan, "utf8");
+      await writeDeclared(
+        deps.paths.files.declared,
+        [
+          "schemaVersion: 1",
+          "game:",
+          "  runtime: linuxgsm",
+          "  linuxgsm: { serverScript: valheimserver }",
+          "  buildMarkerPath: serverfiles/version.txt",
+          "",
+        ].join("\n"),
+      );
+
+      // Explicitly declared `game.buildMarkerPath: serverfiles/version.txt` is NOT rewritten for
+      // native; nativeGameRootIssue rejects it and leaves plan.yaml unchanged.
+      await expect(runDesign(deps, { catalog: euCatalog() })).rejects.toThrow(
+        /game\.buildMarkerPath: starts with serverfiles\/.*write "version\.txt" instead/,
+      );
+      expect(await readFile(deps.paths.files.plan, "utf8")).toBe(before);
+
+      // Declaring a valid native path replaces the old Docker buildMarkerPath cleanly.
+      await writeDeclared(
+        deps.paths.files.declared,
+        [
+          "schemaVersion: 1",
+          "game:",
+          "  runtime: linuxgsm",
+          "  linuxgsm: { serverScript: valheimserver }",
+          "  buildMarkerPath: custom-version.txt",
+          "",
+        ].join("\n"),
+      );
+      const switched = await runDesign(deps, { catalog: euCatalog() });
+      expect(switched.plan.gameServer?.runtime).toBe("linuxgsm");
+      expect(switched.plan.gameServer?.agent?.updateLimits?.buildMarkerPath).toBe(
+        "custom-version.txt",
+      );
     });
   });
 });

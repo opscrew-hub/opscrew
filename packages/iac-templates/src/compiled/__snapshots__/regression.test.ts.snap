@@ -100,7 +100,7 @@ exports[`Compiled/JVM apps on Railpack, Buildpacks or own Dockerfile render byte
 {
   ".dockerignore": "fe1cdcd6d60bcf9f9f86c70b27fcc3070436f7cd53123715acf27848d2e2d972",
   ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
-  "opscrew/runtime/compose.yaml": "55eadb4a5c0805499705cbb16d8fc3e1fee39f4837f0c29e191b1a0a0f335830",
+  "opscrew/runtime/compose.yaml": "4819fe4a7d2726a0e95f3898fa492d15a8f35328bde426535beaef41df439049",
 }
 `;
 

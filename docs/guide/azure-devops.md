@@ -220,6 +220,20 @@ characters, a value that is part of the image's address or the environment's nam
 addresses (`APP_URL`, `DEFAULT_URI`, `ALLOWED_HOSTS` and `CSRF_TRUSTED_ORIGINS`). The values of
 `OPSCREW_BUILD_ENV` are public, since the build writes them into the site.
 
+### The dashboard's agent
+
+For [OpsCrew's agent on the server](server-agent.md), which shows the hosted dashboard the app's logs
+and state live, add two variables to the group `opscrew-<repo>-<environment>` under **Pipelines >
+Library**, which the first `opscrew provision` creates:
+
+- `OPSCREW_AGENT_URL`, the dashboard's address (`wss://…`), with the lock icon off, since
+  `opscrew provision` checks it and can't read a secret one;
+- `OPSCREW_AGENT_TOKEN`, the agent's token, with the lock icon on so that it's secret. For another app
+  or environment its name has theirs, such as `OPSCREW_STAGING_AGENT_TOKEN`.
+
+Then run `opscrew provision` again, and merge its request: the deploy after it starts the agent. To
+remove the agent, delete the token and do the same.
+
 ### A game server's agent
 
 For a game with [OpsCrew's agent](game-server-agent.md), add two variables to the
@@ -270,10 +284,15 @@ after each:
 ### Automatic rollback on a failed or canceled deploy
 
 The `deploy` (and `rollback`) job includes a **Roll back to the previous version** step with
-`condition: or(failed(), canceled())`. Whenever the deploy fails, is canceled, or loses its SSH
-connection and reconnects, it runs OpsCrew's rollback script on the server to bring the previous
-version back — web process, workers, and scheduled jobs — and restores `app.env` if values changed.
-On a first deploy there is no previous version to restore, and the log says so.
+`condition: or(failed(), canceled())` and sets `cancelTimeoutInMinutes` from the plan's waits so the
+step has time to wait for the start lock and health check after a cancel. Whenever the deploy fails,
+is canceled, or loses its SSH connection and reconnects, it runs OpsCrew's rollback script on the
+server to bring the previous version back — web process, workers, and scheduled jobs — and restores
+`app.env` if values changed. On a first deploy there is no previous version to restore, and the log
+says so. If Azure Pipelines still cuts the restore step off before it prints its result, the
+rollback script already running on the server keeps going to its end; connect with
+`opscrew/RUNBOOK.md` and run `docker compose ps` in `/srv/apps/<app>` (or run `npx opscrew status`)
+to see what is running.
 
 If Azure Pipelines ends the job before that step can run (for example, the agent is lost or exceeds
 its cancel timeout), the next deploy puts the app right. To restore the previous version by hand
@@ -286,6 +305,7 @@ right away:
 ```bash
 cd /srv/apps/<app>
 cp .env.previous .env
+if [ -f app.env.previous ]; then cp -p app.env.previous app.env; fi
 docker compose up -d --no-deps --remove-orphans app
 # If the app has workers or scheduled jobs, start them too:
 docker compose up -d --no-deps <worker-or-cron-services>

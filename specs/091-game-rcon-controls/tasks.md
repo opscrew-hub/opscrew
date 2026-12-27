@@ -553,7 +553,7 @@ reuse them.
 
 ## Wave 6: more dialects (#634)
 
-- [ ] T9119 Each dialect sets its ids, its scripts and its transport
+- [x] T9119 Each dialect sets its ids, its scripts and its transport
   - **Owns:** `packages/plan-schema/src/game-server.ts` and its schema; `packages/server-agent/src/game-controls/**`
     and `src/game-rcon/dialects/**`; `packages/iac-templates/src/runtime/native-game-*.ts`, `game-agent*.ts`;
     `packages/secops/src/policies/game-server.ts`; the approval note and design's summary in `packages/agents`.
@@ -569,7 +569,7 @@ reuse them.
       `console: rcon`, nor a parent of one; the plan and SecOps refuse it.
   - **Verify:** `pnpm check`.
   - **Effort:** high.
-- [ ] T9122 Minecraft Java
+- [x] T9122 Minecraft Java
   - **Owns:** T9119's files; the guide.
   - **Depends:** T9119.
   - **Accept:**
@@ -583,7 +583,7 @@ reuse them.
     - a container test against a real server started with no player: an empty roster, a kick of someone gone.
   - **Verify:** `pnpm check`, and `docker-tests.yml` for the container test.
   - **Effort:** high.
-- [ ] T9121 Quake III, RTCW, Enemy Territory, Quake 2, QuakeWorld, CoD4x, and Rust's roster
+- [x] T9121 Quake III, RTCW, Enemy Territory, Quake 2, QuakeWorld, CoD4x, and Rust's roster
   - **Owns:** T9119's files; the guide.
   - **Depends:** T9119.
   - **Accept:**
@@ -602,7 +602,8 @@ log, audit entry or error; names that imitate a row make the answer `ambiguous`;
 whole is `ambiguous`; the guide lists the game's controls and says none was tried on a live server. A game is
 named only in the dialect's table entry, its own file and its fixtures. Owns "the dialect's own" means its
 entry in `packages/plan-schema/src/game-server.ts`, `packages/server-agent/src/game-rcon/dialects/<file>.ts`
-with its test and `__fixtures__/<id>/`, and the guide. All depend on #658.
+with its test and `__fixtures__/<id>/`, and the guide. All depend on #658, and
+every game (T9125 to T9137) on T9138 too.
 
 - [ ] T9123 One function checks and places a player's name, for every dialect
   - **Owns:** `packages/server-agent/src/game-rcon/dialects/name-arg.ts` and its test; `dialects/common.ts`;
@@ -637,6 +638,24 @@ with its test and `__fixtures__/<id>/`, and the guide. All depend on #658.
     - other packet types and ids are still skipped; no command is sent twice; dialects without joining keep
       their behaviour and bytes;
     - Garry's Mod's size byte: a dialect can ask for padding, so that no packet's size byte is 0x16.
+  - **Verify:** `pnpm check`.
+  - **Effort:** xhigh.
+  - **Size:** M.
+- [ ] T9138 An agent carries only its own game's dialect
+  - **Owns:** `packages/server-agent/scripts/gen-bundle.ts`, `src/generated/`, `src/game-controls/main.ts`,
+    `src/game-rcon-native/main.ts` and `src/index.ts` with their tests;
+    `packages/iac-templates/src/runtime/{game-agent-script,native-game-agent-script,native-game-rcon}.ts` with
+    their tests and snapshots; the script limits in `packages/connectors/ssh-host`; plan.md D11.
+  - **Reads:** plan.md D6, D11; how #658 embeds the dialects.
+  - **Depends:** #658, #674.
+  - **Accept:**
+    - the generated fragments are one for the controls and RCON themselves, without any dialect, and one for
+      each dialect; a plan's agent embeds the first and, with `rcon.dialect`, that one dialect's;
+    - an agent without a dialect embeds none;
+    - adding a dialect leaves the rendered script of every other agent byte-identical: a test renders one agent
+      for each dialect and one without, and shows that none contains another dialect's code;
+    - a new dialect needs its file, its table entry and one line in the list that the generator reads;
+    - the size limits go back to what the largest agent needs, with the figures in plan.md.
   - **Verify:** `pnpm check`.
   - **Effort:** xhigh.
   - **Size:** M.
@@ -742,7 +761,8 @@ with its test and `__fixtures__/<id>/`, and the guide. All depend on #658.
   - **Reads:** research.md R12, "Conan Exiles".
   - **Depends:** T9119.
   - **Accept:** the six columns, `kickplayer platformid`, proven by a second list; no ban handlers, since the
-    form of a filled `listbans` rests on one reading (the lead, 2026-12-26).
+    form of a filled `listbans` rests on one reading (the lead, 2026-12-26). The dialect passes
+    `zeroId` on over native `source` (`native-game-rcon.ts`; found reviewing #658).
   - **Verify:** `pnpm check`.
   - **Effort:** high.
   - **Size:** S.
@@ -751,7 +771,7 @@ with its test and `__fixtures__/<id>/`, and the guide. All depend on #658.
   - **Reads:** research.md R12, "Palworld".
   - **Depends:** T9119.
   - **Accept:** rows split from the right, a row without a whole id is `ambiguous`; `KickPlayer`, proven by a
-    second list; the guide says RCON is deprecated.
+    second list; the guide says RCON is deprecated. `zeroId` is passed on as in T9135.
   - **Verify:** `pnpm check`.
   - **Effort:** high.
   - **Size:** S.
@@ -760,7 +780,8 @@ with its test and `__fixtures__/<id>/`, and the guide. All depend on #658.
   - **Reads:** research.md R11, R12 "7 Days to Die".
   - **Depends:** T9119.
   - **Accept:** rows anchored around `id=` and `pos=`, `Total of N` equals the rows, log lines ignored;
-    `kick <entity id>`, proven by a second list; no ban handlers.
+    `kick <entity id>`, proven by a second list; no ban handlers. Telnet respects `maxAnswerBytes`
+    (`game-rcon-native/main.ts`; found reviewing #658).
   - **Verify:** `pnpm check`.
   - **Effort:** high.
   - **Size:** S.

@@ -239,11 +239,14 @@ describe("quakeworld", () => {
     expect(Buffer.from(time ?? "", "hex").readBigUInt64LE()).toBe(BigInt(NOW / 1000));
   });
 
-  it("reads the game's coloured letters as plain ones", async () => {
+  it("reads the game's coloured letters as plain ones and replaces high-bit control bytes (0x80-0x9f) with U+FFFD", async () => {
     const { run } = await game("quakeworld", (_, reply) =>
-      reply(Buffer.from([0x6e, 0xf3, 0xf4, 0x0a, 0])),
+      reply(Buffer.from([0x6e, 0xf3, 0xf4, 0x8a, 0x8d, 0x12, 0x0a, 0])),
     );
-    expect(await run("status")).toEqual({ receipt: "answered", answer: "st\n" });
+    expect(await run("status")).toEqual({
+      receipt: "answered",
+      answer: "st\uFFFD\uFFFD\x12\n",
+    });
   });
 
   it("can't tell a wrong password from the game's limit, and says so", async () => {

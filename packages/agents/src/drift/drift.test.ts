@@ -25,6 +25,7 @@ import type { ProvisionServices } from "../provision/types";
 import { ensureDeployKey, ensureStatePassphrase, writeRenderedFiles } from "../shared";
 import { clearPoolRecord, writePoolRecord } from "../shared/pool-record";
 import { markWantedBackups, syncProviderBackups } from "../shared/provider-backups";
+import { provisionedPlanSha256 } from "../shared/provisioned-plan";
 import {
   CF_V4,
   CF_V6,
@@ -899,10 +900,18 @@ describe.skipIf(!findExecutable("git"))("runDrift", () => {
 
   it("checks a bare-metal LinuxGSM game server on its server (#398)", async () => {
     const base = testPlan({ deployed: true });
-    const plan = DeployPlanSchema.parse({
+    const rawPlan = DeployPlanSchema.parse({
       ...base,
       deploy: { ...base.deploy, strategy: "recreate" },
       gameServer: { runtime: "linuxgsm", linuxgsm: { serverScript: "valheimserver" } },
+    });
+    const plan = DeployPlanSchema.parse({
+      ...rawPlan,
+      deployment: {
+        ...rawPlan.deployment,
+        provisionedPlanSha256: provisionedPlanSha256(rawPlan, "0.2.18"),
+        provisionedBy: "0.2.18",
+      },
     });
     const inspected: string[] = [];
     // The deploy user's shell: LinuxGSM's read-only inspection finds no game user yet.

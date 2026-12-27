@@ -67,6 +67,7 @@ import { AbsolutePathSchema } from "./facts";
 import {
   checkLinuxGsmPublicPorts,
   checkLinuxGsmRconPort,
+  GameServerRuntimeSchema,
   GameServerSchema,
   gameServerAgentOf,
   linuxGsmOf,
@@ -100,6 +101,7 @@ import {
   WebPortsOpenToSchema,
 } from "./public-ports";
 import { PYTHON_BUILD_FIELDS, pythonBuildIssues } from "./python-runtime";
+import { checkReleaseTimeout, ReleaseTimeoutMinutesSchema } from "./release-timeout";
 import { RUBY_BUILD_FIELDS, rubyBuildIssues } from "./ruby-runtime";
 import { RunnerLabelsSchema } from "./runner-labels";
 import { checkServiceVariablesUnique, serviceVariableEntries } from "./service-variables";
@@ -2691,6 +2693,12 @@ export const DeploySettingsSchema = z.strictObject({
    * down while LinuxGSM installs and updates nothing (#650), 120 when absent.
    */
   healthTimeoutSeconds: HealthTimeoutSecondsSchema.optional(),
+  /**
+   * The longest `app.releaseCommand` may take, in minutes (#664), on a server, this computer, a
+   * hosting account and in a Portainer. Absent: 60, or 20 in a Portainer. The most is what the
+   * target and the Git host's jobs can hold ({@link checkReleaseTimeout}).
+   */
+  releaseTimeoutMinutes: ReleaseTimeoutMinutesSchema.optional(),
 });
 
 /** How many versions' snapshots stay on the server: `deploy.keepSnapshots`, or 3. */
@@ -3562,6 +3570,14 @@ const DeployPlanFieldsSchema = z.strictObject({
       provisionedPlanSha256: PlanHashSchema.optional(),
       /** The OpsCrew version of that provision, which `provisionedPlanSha256` includes. */
       provisionedBy: z.string().min(1).optional(),
+      /**
+       * Which game runtime currently runs on the server (`"docker"` or `"linuxgsm"`, issue #632).
+       * Written only for a game (`plan.gameServer !== undefined`) by `opscrew provision`,
+       * `opscrew game migrate` when the runtime changes, `--finish`, and `--abort`, and cleared by
+       * `opscrew destroy`. Excluded from `provisionedPlanSha256`; absent on plans from 0.2.17 or
+       * older.
+       */
+      gameRuntime: GameServerRuntimeSchema.optional(),
       lastApplyAt: IsoDateTimeSchema.optional(),
       /**
        * Whom the last successful apply opened ports 80 and 443 of the server OpsCrew created to:
@@ -3876,6 +3892,7 @@ const DeployPlanObjectSchema = DeployPlanFieldsSchema.superRefine((plan, ctx) =>
   checkDatabaseRollback(plan, ctx);
   checkSnapshots(plan, ctx);
   checkHealthTimeout(plan, ctx);
+  checkReleaseTimeout(plan, ctx);
   checkEnvironmentProtection(plan, ctx);
   checkDataEncryption(plan, ctx);
   for (const { path, message } of tuningIssues(plan)) {

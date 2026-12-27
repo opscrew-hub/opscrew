@@ -79,6 +79,28 @@ deployment variable (`secured: true`), masked in logs and unreadable via the UI 
   2. Under **Branches allowed to deploy**, allow only your deploy branch (for example `main`).
   3. Restrict deployment permissions to **Admins only**.
 
+### The dashboard's agent
+
+For [OpsCrew's agent on the server](server-agent.md), which shows the hosted dashboard the app's logs
+and state live, add one variable to the deployment environment `opscrew-production` under
+**Repository settings > Deployments**:
+
+- **Name:** `OPSCREW_AGENT_CONNECTION`
+- **Value:** the dashboard's address, a space and the agent's token, on one line:
+  `wss://<address> <token>`
+- **Secured:** on
+
+Then run `opscrew provision` again, and merge its request: the deploy after it starts the agent. To
+remove the agent, delete the variable `OPSCREW_AGENT_CONNECTION` and do the same.
+
+Bitbucket never gives a secured value back, so `opscrew provision` sees only that the variable is
+there. The deploy checks its form. With one of another form it warns, without showing the value, and
+goes on without the agent until you correct the variable and deploy again. The two are one variable
+because someone allowed to start a pipeline can replace a variable for that run: with one, they
+can't send your token to an address of their own. They can still replace the whole value, and so show
+the app's masked logs to another dashboard until your next deploy, so
+[restrict the environment](#deployment-environments-secret-exposure-and-security).
+
 ### A game server's agent
 
 For a game with [OpsCrew's agent](game-server-agent.md), add one variable to the
@@ -192,7 +214,11 @@ The `Deploy` (and `Rollback`) step's `after-script` runs OpsCrew's rollback scri
 fails (`BITBUCKET_EXIT_CODE != 0`), including when the switch fails, a worker fails its 30-second
 check, the post-deploy health check fails, or the SSH connection drops and reconnects. It puts the
 previous version back — web process, workers, and scheduled jobs — and restores `app.env` if values
-changed. On a first deploy there is no previous version to restore, and the log says so.
+changed. On a first deploy there is no previous version to restore, and the log says so. If
+Bitbucket cuts `after-script` off before it prints its result while the rollback script is already
+running on the server, the rollback keeps going to its end on the server; connect with
+`opscrew/RUNBOOK.md` and run `docker compose ps` in `/srv/apps/<app>` (or run `npx opscrew status`)
+to see what is running.
 
 Bitbucket Cloud terminates a step container immediately (`SIGKILL`) on a manual **Stop**, before
 `after-script` can run. If a deploy is stopped by hand mid-switch, the next deploy puts the app
@@ -205,6 +231,7 @@ right. To restore the previous version by hand right away:
 ```bash
 cd /srv/apps/<app>
 cp .env.previous .env
+if [ -f app.env.previous ]; then cp -p app.env.previous app.env; fi
 docker compose up -d --no-deps --remove-orphans app
 # If the app has workers or scheduled jobs, start them too:
 docker compose up -d --no-deps <worker-or-cron-services>

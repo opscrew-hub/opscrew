@@ -49,7 +49,9 @@ Since feature 082, OpsCrew runs a game natively with LinuxGSM, but only one per 
   - resizing the server from the second app's folder (the first app's folder resizes it).
 - **Ports beyond the offset:**
   - ports the owner picks one by one;
-  - moving the ports of a game that is already installed (design keeps them, plan.md D3).
+  - moving the ports of a game that is already installed (design keeps them, plan.md D3);
+  - `opscrew game migrate` (feature 092) with a `portOffset`: a native game can't move to a server
+    that it shares, where an offset is set, so it is refused there (`shared-native-destination`).
 - **Other limits:**
   - processor accounting across games (`cpuQuotaPercent` stays per game);
   - a web app joining a server whose first app has no web (refused).

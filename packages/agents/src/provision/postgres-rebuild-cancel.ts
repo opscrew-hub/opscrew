@@ -134,6 +134,7 @@ export async function cancelPostgres(
   const result = {
     service: pending.service,
     hash,
+    ...(ready ? {} : { resumes: true }),
     lines,
     estimates: ["The original database stays online."],
     alternatives: ["Continue the staged upgrade."],

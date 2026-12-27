@@ -60,7 +60,7 @@ import {
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { requireUnlocked } from "../crypt";
-import { requireNoGameMigration } from "../game-migrate";
+import { requireNoUnmigratedRuntimeSwitch } from "../game-migrate";
 import { moveShell } from "../move/shells";
 import { refusedBeforeChange } from "../previews/host";
 import { NOTHING_CHANGED } from "../promote/shared";
@@ -247,7 +247,7 @@ export async function maintainApp(
   const { plan, environment, flags } = run;
   const app = plan.app.name;
   const command = `opscrew maintenance ${verb}${flags}`;
-  requireNoGameMigration(plan, command, { flags });
+  await requireNoUnmigratedRuntimeSwitch(deps, plan, command, { flags });
   const refused = maintenanceRefusal(plan, flags);
   if (refused !== undefined) throw refused;
   const page = verb === "on" ? await readMaintenancePage(deps.paths, plan) : undefined;

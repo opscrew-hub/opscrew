@@ -78,7 +78,7 @@ export function checkServerAgent(
       "INVALID_INPUT",
       `OpsCrew's agent for the dashboard runs only on the app's server, a server OpsCrew created or one you own, so it can't run ${where}.`,
       {
-        hint: "Remove the agent's token from the environment's GitHub secrets, then run `opscrew provision` again.",
+        hint: "Remove the agent's token from the environment's secrets where your repository is, then run `opscrew provision` again.",
       },
     );
   }

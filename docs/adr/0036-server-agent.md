@@ -1,10 +1,10 @@
 # ADR 0036: OpsCrew's agent on the server, for the hosted dashboard's live logs and status
 
-**Status**: Proposed (2026-11-21, feature 040). The founder approved it the same day, at the hosted
-dashboard's request: its logs come from a GitHub Actions job, a 47-second median from request to
+**Status**: Accepted (2026-12-26, #664; proposed 2026-11-21, feature 040, shipped in 0.2.13). The
+founder approved it on the day it was proposed, at the hosted dashboard's request: its logs come from a GitHub Actions job, a 47-second median from request to
 output, too slow for what should answer at once. The protocol below is what the dashboard builds
-against; the feature's spec and research may change details before it is Accepted, and any change
-is announced to the dashboard's lead first.
+against; any change is announced to the dashboard's lead first. What the feature's research settled
+is at the end of "Consequences".
 
 ## Context
 
@@ -115,11 +115,20 @@ their hash (constitution I); only reading needs to be fast.
   proxy, no command message), it redacts, it is only outbound, and it is removed with the token.
 - **A contract kept in two places.** The message shapes are a zod schema in the core, exported for
   the dashboard. A field is added with the same `v`; a removal or a change of meaning raises `v`.
-- **Not decided here** (the feature's research):
-  - the agent's image and where it is built;
-  - how the Portainer stack reaches Docker through its own proxy;
-  - the exact deploy steps it reports;
-  - whether the dashboard's URL is configurable for a self-hosted dashboard.
+- **What the feature settled** ([its research](../../specs/040-server-agent/research.md), R1 to R10):
+  - **The image** (R1): none of OpsCrew's own. The agent is one generated script, `agent.mjs`, on the
+    Node image that OpsCrew pins, and it speaks WebSocket by itself (R2).
+  - **A Portainer has no agent yet** (R5), although decision 1 names it: its stack has no files on the
+    host, and the proxy would need the host's Docker socket.
+  - **The deploy steps** (R3): the ones that run on the server, read from `.deploy-progress`. The
+    build and the outside check are in the Git host's own run.
+  - **The URL** (R6): `OPSCREW_AGENT_URL`, so a self-hosted dashboard names its own; only `wss://`.
+  - **Docker** (R4): the add-ons' read-only proxy, with a list of its own. The agent is on a network
+    of its own, on the app's server only (R7).
+  - **Redaction** (R8, R10): every value of 8 or more characters in the app's env files, and it stops
+    when it can't read them.
+  - **Installing** (R9): with the app's own files, in the deploy's pull request, not by a host plan.
+- **Still open:** the live pass on a real server (T4015 of the feature).
 
 ## Amendments
 

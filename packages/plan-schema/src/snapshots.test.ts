@@ -7,6 +7,7 @@ import {
   backupsBucketOf,
   type DeployPlan,
   DeployPlanSchema,
+  mostReleaseMinutes,
   parseArtifact,
   snapshotOffsiteOf,
   snapshotScheduleOf,
@@ -197,6 +198,94 @@ describe("deploy.healthTimeoutSeconds (#617)", () => {
         /^has no effect on .+, which has its own time for a new version to start; remove deploy\.healthTimeoutSeconds$/,
       ),
     });
+  });
+});
+
+describe("deploy.releaseTimeoutMinutes (#664)", () => {
+  const with_ = (base: Loose, releaseTimeoutMinutes: number, cicd: Loose = {}) => ({
+    ...base,
+    cicd: { ...base.cicd, ...cicd },
+    deploy: { ...base.deploy, releaseTimeoutMinutes },
+  });
+  const refused = (plan: Loose) =>
+    (DeployPlanSchema.safeParse(plan).error?.issues ?? [])
+      .filter(({ path }) => path.join(".") === "deploy.releaseTimeoutMinutes")
+      .map(({ message }) => message);
+
+  it("takes 5 to 300 minutes on a server, and less where the Git host's jobs end sooner", async () => {
+    const plan = await prodPlan();
+    for (const good of [5, 61, 300]) {
+      expect(parse(with_(plan, good)).deploy.releaseTimeoutMinutes).toBe(good);
+    }
+    for (const bad of [4, 301, 60.5]) {
+      expect(DeployPlanSchema.safeParse(with_(plan, bad)).success).toBe(false);
+    }
+    expect(parse(plan).deploy).not.toHaveProperty("releaseTimeoutMinutes");
+    const gitlab = { provider: "gitlab-ci", registry: "gitlab-registry", workflowPath: undefined };
+    expect(refused(with_(plan, 120, gitlab))).toEqual([]);
+    expect(refused(with_(plan, 121, gitlab))).toEqual([
+      "can be at most 120 with GitLab CI, whose jobs end after 3 hours; lower it, and run a longer migration in steps",
+    ]);
+  });
+
+  it("counts LinuxGSM's install, which runs in the same deploy job", async () => {
+    const base = await prodPlan();
+    const { port: _port, healthPath: _path, maxBodyMb: _body, ...app } = base.app;
+    const gitlab = { provider: "gitlab-ci", registry: "gitlab-registry", workflowPath: undefined };
+    /** What is said of the two limits, of a game with a release command unless `more` has none. */
+    const both = (installSeconds: number, minutes: number | undefined, cicd: Loose, more = {}) =>
+      (
+        DeployPlanSchema.safeParse({
+          ...base,
+          app: {
+            ...app,
+            releaseCommand: "node migrate.js",
+            healthCheck: { kind: "linuxgsm", installSeconds },
+            ...more,
+          },
+          cicd: { ...base.cicd, ...cicd },
+          deploy: {
+            ...base.deploy,
+            ...(minutes === undefined ? {} : { releaseTimeoutMinutes: minutes }),
+          },
+        }).error?.issues ?? []
+      )
+        .filter(({ message }) => message.includes("one deploy job"))
+        .map(({ path, message }) => `${path.join(".")} ${message}`);
+    // 120 and 30 for the rest leave 30 for the install.
+    expect(both(1800, 120, gitlab)).toEqual([]);
+    expect(both(7200, 120, gitlab)).toEqual([
+      "deploy.releaseTimeoutMinutes doesn't fit in one deploy job of GitLab CI, which ends after 3 hours: the release command may take 120 minutes, LinuxGSM's install 120 and the rest of the deploy 30, 270 in all; lower deploy.releaseTimeoutMinutes or app.healthCheck.installSeconds by 90 minutes together",
+    ]);
+    // Every plan that was valid before installSeconds went above 5400 still is.
+    expect(both(5400, undefined, gitlab)).toEqual([]);
+    expect(both(7200, undefined, gitlab)).toEqual([
+      expect.stringMatching(/^app\.healthCheck\.installSeconds .*\(60 unless you set it\)/),
+    ]);
+    expect(both(7200, undefined, gitlab, { releaseCommand: undefined })).toEqual([]);
+    // GitHub's jobs last 6 hours.
+    expect(both(7200, 210, {})).toEqual([]);
+    expect(both(7200, 211, {})).toHaveLength(1);
+  });
+
+  it("takes at most 120 in a Portainer, which deploys nothing else meanwhile", async () => {
+    const plan = await targetPlan("portainer");
+    expect(refused(with_(plan, 120))).toEqual([]);
+    expect(refused(with_(plan, 121))).toEqual([
+      expect.stringContaining("at most 120 in your Portainer, which deploys nothing else"),
+    ]);
+  });
+
+  it("is refused where OpsCrew runs no release command", async () => {
+    expect(refused(with_(await targetPlan("github-pages"), 90))).toEqual([
+      expect.stringMatching(/^has no effect on .+, which runs no release command; remove /),
+    ]);
+  });
+
+  it("names a cloud's own limit, which can't be changed", () => {
+    expect(
+      mostReleaseMinutes({ target: { provider: "aws" }, cicd: { provider: "github-actions" } }),
+    ).toBe(undefined);
   });
 });
 

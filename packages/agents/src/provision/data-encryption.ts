@@ -76,6 +76,7 @@ import { restrictPrivateKeyPermissions } from "../shared/key-permissions";
 import { ensureSecretFile, readSecretFile, type SecretFile } from "../shared/secret-files";
 import { generateEd25519KeyPair } from "../shared/ssh-keys";
 import { follows } from "./plan-steps";
+import type { LaterPlan } from "./types";
 
 /** Secret name of the 32-byte base64 LUKS2 key in the SOPS copy and GitHub environment. */
 export const DATA_KEY_SECRET_NAME = DATA_KEY_ENV_VAR;
@@ -492,7 +493,7 @@ export interface ProvisionDataEncryptionInput {
   phase: PhaseName;
   planOnly?: boolean;
   /** With `planOnly`: why the move's plan can't be shown yet is kept here for the run's result. */
-  later?: string[] | undefined;
+  later?: LaterPlan[] | undefined;
   checkSettings?: CheckSettings | undefined;
   isPublic?: boolean;
   hasReviewers?: boolean;
@@ -731,11 +732,11 @@ export async function provisionDataEncryption(
 
   let moveInResult: ProvisionDataEncryptionResult["moveIn"];
   if (moveIn !== undefined && input.planOnly === true && facts.backingPresent && !facts.mounted) {
-    follows(
-      deps,
-      input.later,
-      `The plan that moves the unencrypted data of ${app} into its encrypted volume follows once the volume is open: it is locked now, so OpsCrew can't see whether it holds data already. The run that applies the plans opens it, then asks for that approval separately.`,
-    );
+    follows(deps, input.later, {
+      plan: "the plan that moves the app's data into its encrypted volume",
+      why: `The plan that moves the unencrypted data of ${app} into its encrypted volume follows once the volume is open: it is locked now, so OpsCrew can't see whether it holds data already. The run that applies the plans opens it, then asks for that approval separately.`,
+      when: "if the volume doesn't hold its data already",
+    });
   } else if (moveIn !== undefined) {
     if (!facts.mounted && input.planOnly !== true) {
       // What an interrupted move left can only be told apart with both copies in sight.

@@ -14,11 +14,11 @@ import {
 } from "@opscrew/core";
 import {
   AGENT_SERVICE,
-  AGENT_TOKEN_SECRET,
+  agentSecret,
   DEPLOY_SECRETS,
   deploySecretName,
   deploySecretNamesFor,
-  GAME_AGENT_TOKEN_SECRET,
+  gameAgentSecret,
   runtimeDir,
   serverDeploySecrets,
 } from "@opscrew/iac-templates";
@@ -364,8 +364,8 @@ export async function secretsOthersRead(
   )) {
     if (other.plan.deployment.destroyedAt !== undefined) continue;
     const tokens = [
-      ...(gameServerAgentOf(other.plan) === undefined ? [] : [GAME_AGENT_TOKEN_SECRET]),
-      ...((await composeHasAgent(deps.paths.root, other.plan)) ? [AGENT_TOKEN_SECRET] : []),
+      ...(gameServerAgentOf(other.plan) === undefined ? [] : [gameAgentSecret(other.plan)]),
+      ...((await composeHasAgent(deps.paths.root, other.plan)) ? [agentSecret(other.plan)] : []),
     ];
     const theirs = [...stored, ...read];
     for (const token of tokens) {

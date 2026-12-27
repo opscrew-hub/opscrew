@@ -34,7 +34,7 @@ import {
   usesCompactEdgeCidrs,
   usesDns01OriginCertificate,
 } from "@opscrew/iac-templates";
-import { APP_SERVER, type DeployPlan } from "@opscrew/plan-schema";
+import { APP_SERVER, type DeployPlan, isCloudTarget } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { requireDnssrvAcmeToken, requireProviderAcmeToken } from "../dnssrv/acme-token";
 import { DNSSRV_DEFAULT_URL, type DnssrvClient } from "../dnssrv/client";
@@ -52,13 +52,14 @@ import { type LeftAtEdge, leftNote } from "../dnssrv/left";
 import { type DnssrvRecordsOutcome, syncDnssrvRecords } from "../dnssrv/records";
 import { approveAndApplyHostPlan, type HostPlanOutcome } from "../shared/host-plan";
 import { lookupPublicAddresses, type PublicAddressLookup } from "../shared/public-dns";
-import { committableUrl } from "../shared/server-address";
+import { committableUrl, serverAddress } from "../shared/server-address";
 import type { ServerAddress } from "../shared/server-record";
 import { pollUntil } from "../shared/wait";
 import type { NetworkServer } from "./network";
+import { follows } from "./plan-steps";
 import { serverForNetwork } from "./servers";
 import type { ProvisionPhase } from "./steps";
-import type { ProvisionServices } from "./types";
+import type { LaterPlan, ProvisionServices } from "./types";
 
 /** How long provision waits for the names to resolve to the edge, and how often it looks. */
 export const EDGE_NAMES_WAIT_MS = 10 * 60_000;
@@ -505,12 +506,27 @@ export async function originCertificateStep(
     command: string;
     phase: ProvisionPhase | "retarget";
     planOnly?: boolean;
+    /** With `planOnly`: told what follows this plan (`ProvisionResult.later`). */
+    later?: LaterPlan[];
   },
 ): Promise<HostPlanOutcome | undefined> {
   const { plan, zone, command, phase } = input;
   const app = plan.app.name;
   const wanted = certificateOf(plan);
   const planOnly = input.planOnly === true ? { planOnly: true } : {};
+  if (
+    input.planOnly === true &&
+    isCloudTarget(plan.target) &&
+    (await serverAddress(deps, plan)) === undefined
+  ) {
+    if (wanted !== undefined) {
+      follows(deps, input.later, {
+        plan: "the host plan for the server's certificate",
+        why: "The host plan for the server's certificate follows once the server exists: the run that creates it shows the plan and asks for its approval separately.",
+      });
+    }
+    return undefined;
+  }
   if (wanted === undefined) {
     if ((await recordedCertificate(deps.paths)) === undefined) {
       const { domain, www } = plan.dns;
@@ -534,6 +550,13 @@ export async function originCertificateStep(
         await recordCertificate(deps.paths, undefined);
       }
       return undefined;
+    }
+    if (input.planOnly === true) {
+      follows(deps, input.later, {
+        plan: "the host plan that removes the old certificate's files",
+        why: "The certificate's files follow in a host plan of their own once a deploy has changed the site.",
+        when: "if the app's site still uses them",
+      });
     }
     return approveAndApplyHostPlan(deps, {
       plan: removal,

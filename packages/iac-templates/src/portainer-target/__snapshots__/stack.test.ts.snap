@@ -42,6 +42,7 @@ services:
     restart: unless-stopped
     environment:
       PORT: "3000"
+    stop_grace_period: 35s
     mem_limit: 512m
     memswap_limit: 512m
     security_opt:
@@ -180,6 +181,7 @@ services:
     restart: unless-stopped
     environment:
       PORT: "3000"
+    stop_grace_period: 35s
     mem_limit: 512m
     memswap_limit: 512m
     security_opt:
@@ -313,6 +315,7 @@ services:
       REDIS_URL: \${REDIS_URL}
       SESSION_SECRET: \${SESSION_SECRET}
       STRIPE_KEY: \${STRIPE_KEY}
+    stop_grace_period: 35s
     mem_limit: 512m
     memswap_limit: 512m
     security_opt:
@@ -799,6 +802,7 @@ services:
       STRIPE_KEY: \${STRIPE_KEY}
     volumes:
       - sqlite:/app/data
+    stop_grace_period: 35s
     mem_limit: 768m
     memswap_limit: 768m
     security_opt:
@@ -1475,6 +1479,7 @@ services:
       RABBITMQ_URL: \${RABBITMQ_URL}
       SESSION_SECRET: \${SESSION_SECRET}
       STRIPE_KEY: \${STRIPE_KEY}
+    stop_grace_period: 35s
     mem_limit: 768m
     memswap_limit: 768m
     security_opt:

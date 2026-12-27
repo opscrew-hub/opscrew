@@ -8,6 +8,7 @@ import { DEPLOY_PAUSED_VARIABLE, pagesVerificationRootDir } from "@opscrew/iac-t
 import { readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it, vi } from "vitest";
 import { fakeUptimeAccount, WEBHOOK_URL } from "../../check/uptime.fakes";
+import { followingPlans } from "../../provision/more-plans";
 import { runProvision } from "../../provision/run";
 import type { ProvisionOptions } from "../../provision/types";
 import { pagesVerificationStateFile } from "../../shared";
@@ -498,6 +499,9 @@ describe.skipIf(!findExecutable("git"))("provision on GitHub Pages", () => {
     ] as string[];
     expect(hashes.every((hash) => /^[0-9a-f]{64}$/.test(hash))).toBe(true);
     expect(new Set(hashes).size).toBe(3);
+    expect(followingPlans(planned)).toEqual([
+      { plan: "the Pages plan for the site's certificate and HTTPS", certain: true },
+    ]);
 
     // A script approves the three hashes: anything else is refused.
     const approved = await run({

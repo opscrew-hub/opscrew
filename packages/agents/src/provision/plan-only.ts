@@ -4,9 +4,9 @@
  * reading the servers and the providers; one that can't be made yet says why (`Unplanned.later`),
  * and one OpsCrew could not look at is named (`Unplanned.notChecked`).
  */
-import { readTextIfExists } from "@opscrew/core";
+import { readTextIfExists, upperFirst } from "@opscrew/core";
 import { allocateLoadBalancerPrivateIps } from "@opscrew/iac-templates";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { APP_SERVER, type DeployPlan, webServers } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { applyPreviewsHostPlan, type PreviewsHostInput } from "../previews/setup";
 import { readServerAddresses } from "../shared";
@@ -15,8 +15,10 @@ import { privateReach } from "../shared/server-address";
 import { extraCloudServers } from "../shared/servers";
 import { keysFor, knownHostsName } from "../shared/wait";
 import { deployShell } from "../status/certificates";
+import { readApprovedControllerHashes } from "../status/controllers";
 import { tuneCreatedServers } from "../tuning";
 import { applyAutoscaleController, controlledCopies } from "./autoscale";
+import { keepsUnlockKey } from "./data-encryption";
 import { type EdgeOriginStepInput, edgeOriginStep } from "./edge-origin-step";
 import { type DataEncryptionStepInput, dataEncryptionStep } from "./encryption-step";
 import { applyLoadBalancerPrivateFilters, type LoadBalancerStage } from "./load-balancer";
@@ -34,6 +36,8 @@ export interface AfterInfrastructureInput {
   pending: boolean;
   /** The app's server doesn't exist yet, or its own setup has changes to apply first. */
   serverPending: boolean;
+  /** The servers this run's plan makes: anew, or in the place of one that is gone or replaced. */
+  unmade: ReadonlySet<string>;
   /** The run creates the app's server. */
   creating: boolean;
   servers: Omit<ServerHostPlansInput, "plan" | "appPending" | "planOnly" | "later">;
@@ -74,12 +78,16 @@ export async function planAfterInfrastructure(
   const step = <T>(what: string, run: () => Promise<T>) => planStep(deps, unplanned, what, run);
   const add = (outcomes: readonly HostPlanOutcome[] | undefined) =>
     plans.outcomes.push(...(outcomes ?? []));
-  const afterServer = (what: string) =>
-    follows(
-      deps,
-      later,
-      `${what} once the app's server exists and is set up: the run that applies the plans above shows what it needs then and asks for that approval separately.`,
-    );
+  const fresh = input.creating || input.unmade.has(APP_SERVER);
+  /** `setUp`: a server that stays has it already, so only a change of it makes a plan. */
+  const afterServer = (what: string, verb: "follow" | "follows", setUp: boolean) =>
+    follows(deps, later, {
+      plan: what,
+      ...(setUp && !fresh
+        ? { when: verb === "follow" ? "if they need a change" : "if it needs a change" }
+        : {}),
+      why: `${upperFirst(what)} ${verb} once the app's server exists and is set up: the run that applies the plans above shows what it needs then and asks for that approval separately.`,
+    });
 
   const edge = await step(
     "The plan for how the edge provider proves itself to your server",
@@ -89,7 +97,7 @@ export async function planAfterInfrastructure(
   Object.assign(plans.fields, edge?.hashes);
 
   if (plan.dataEncryption !== undefined && serverPending) {
-    afterServer("The host plans for encryption at rest follow");
+    afterServer("the host plans for encryption at rest", "follow", await keepsUnlockKey(deps));
   } else if (!input.creating) {
     await step("The host plans for encryption at rest", async () => {
       if (
@@ -97,11 +105,10 @@ export async function planAfterInfrastructure(
         input.pending &&
         (await input.encryption.outputs()).crypt_volume === undefined
       ) {
-        follows(
-          deps,
-          later,
-          "The host plans for encryption at rest follow once the infrastructure plan is applied, because they need the volume it creates: applying it shows each and asks for its approval separately.",
-        );
+        follows(deps, later, {
+          plan: "the host plans for encryption at rest",
+          why: "The host plans for encryption at rest follow once the infrastructure plan is applied, because they need the volume it creates: applying it shows each and asks for its approval separately.",
+        });
         return;
       }
       const { hostPlans, move } = await dataEncryptionStep(deps, {
@@ -130,12 +137,14 @@ export async function planAfterInfrastructure(
   const { stage, managed } = input.loadBalancer;
   const previous = plan.deployment.loadBalancer;
   const filters = { ...input.servers, plan, planOnly: true };
-  if (managed && stage === "prepare" && input.pending) {
-    follows(
-      deps,
-      later,
-      "The host plans that let only the load balancer reach the app's servers follow once the infrastructure plan is applied, because they filter the private network it creates: applying it shows each and asks for its approval separately.",
-    );
+  const missing = webServers(plan).some((name) => input.unmade.has(name));
+  if (managed && stage === "active" && missing) {
+    afterServer("the host plans for the load balancer's private network", "follow", false);
+  } else if (managed && stage === "prepare" && input.pending) {
+    follows(deps, later, {
+      plan: "the host plans for the load balancer's private network",
+      why: "The host plans that let only the load balancer reach the app's servers follow once the infrastructure plan is applied, because they filter the private network it creates: applying it shows each and asks for its approval separately.",
+    });
   } else if (managed && (stage === "prepare" || stage === "active")) {
     add(
       await step("The host plans for the load balancer's private network", () =>
@@ -166,15 +175,25 @@ export async function planAfterInfrastructure(
     plan.scaling?.autoscale !== undefined || plan.scaling?.workerAutoscale !== undefined;
   if (serverPending) {
     // The credential for servers on demand and its project, which wait for no server.
-    await step("The servers on demand", () =>
-      preparePool(deps, {
-        plan,
-        command,
-        remote: () => deployShell(deps, plan, services),
-        pool: services.serverPool,
-      }),
+    await planStep(
+      deps,
+      unplanned,
+      "The servers on demand",
+      () =>
+        preparePool(deps, {
+          plan,
+          command,
+          remote: () => deployShell(deps, plan, services),
+          pool: services.serverPool,
+        }),
+      true,
     );
-    if (scales) afterServer("The autoscaling controller's host plans follow");
+    if (scales) {
+      const { autoscale } = await readApprovedControllerHashes(deps.paths);
+      afterServer("the autoscaling controller's host plans", "follow", autoscale !== undefined);
+    } else if (input.hadAutoscale && !fresh) {
+      afterServer("the host plan that removes the autoscaling controller", "follows", false);
+    }
   } else {
     add(
       await step("The autoscaling controller's host plans", async () => {
@@ -183,11 +202,10 @@ export async function planAfterInfrastructure(
           .map(({ name }) => name)
           .filter((name) => !serverReach.some((reach) => reach.name === name));
         if (unknown.length > 0) {
-          follows(
-            deps,
-            later,
-            `The autoscaling controller's host plans follow once each server it starts and stops is set up (${unknown.join(", ")}): \`${command}\` shows them then and asks for each approval separately.`,
-          );
+          follows(deps, later, {
+            plan: "the autoscaling controller's host plans",
+            why: `The autoscaling controller's host plans follow once each server it starts and stops is set up (${unknown.join(", ")}): \`${command}\` shows them then and asks for each approval separately.`,
+          });
           return [];
         }
         return applyAutoscaleController(deps, {
@@ -206,13 +224,12 @@ export async function planAfterInfrastructure(
 
   const { previews } = input;
   if (previews !== undefined && serverPending) {
-    afterServer("The previews' host plan follows");
+    afterServer("the previews' host plan", "follows", input.encryption.hadDeployment);
   } else if (previews?.certificatePending === true) {
-    follows(
-      deps,
-      later,
-      "The previews' host plan follows once the Cloudflare plan is applied, because it installs the certificate that one makes: applying it shows the host plan and asks for its approval separately.",
-    );
+    follows(deps, later, {
+      plan: "the previews' host plan",
+      why: "The previews' host plan follows once the Cloudflare plan is applied, because it installs the certificate that one makes: applying it shows the host plan and asks for its approval separately.",
+    });
   } else if (previews !== undefined) {
     const host = await step("The previews' host plan", async () =>
       applyPreviewsHostPlan(deps, plan, {

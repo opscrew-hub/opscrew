@@ -17,7 +17,7 @@ exports[`JavaScript apps without a jsRuntime render as before feature 086 (SC-86
   ".dockerignore": "fe1cdcd6d60bcf9f9f86c70b27fcc3070436f7cd53123715acf27848d2e2d972",
   ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
   "Dockerfile": "03d8e0d0e2ad3fd8b9f48920bbf73ee8ac0a3b863f4c67a58b3024418b97099f",
-  "opscrew/runtime/compose.yaml": "ba664000e8e9fb2f271ed3ca546659e115818b3d9a5136c918967794475fb0bf",
+  "opscrew/runtime/compose.yaml": "7c0c91f886e8931922c8103cd4ff6869ef90d496dd3a1139bdc3baafe4db2949",
 }
 `;
 
@@ -26,7 +26,7 @@ exports[`JavaScript apps without a jsRuntime render as before feature 086 (SC-86
   ".dockerignore": "fe1cdcd6d60bcf9f9f86c70b27fcc3070436f7cd53123715acf27848d2e2d972",
   ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
   "Dockerfile": "421433b99b6736bbe513506c52bc55c8d28485e5592c4347654a8b401d9cc72a",
-  "opscrew/runtime/swarm-stack.yaml": "4941f975915803ab739592d672025ba7534f427f7354710b593c89d03416d158",
+  "opscrew/runtime/swarm-stack.yaml": "a2b4dc8a42c17e561098a2bcd6324976b33c8e445c05b89923d29abd78e173f1",
 }
 `;
 

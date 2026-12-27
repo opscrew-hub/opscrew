@@ -111,6 +111,22 @@ allowed); when GitLab refuses, provision stops before it stores any secret and s
 `.gitlab/opscrew-cloud.yml` holds the jobs of OpsCrew's dashboard: in a pipeline it starts with
 the `cloud_job` input, every OpsCrew deploy job skips.
 
+### The dashboard's agent
+
+For [OpsCrew's agent on the server](server-agent.md), which shows the hosted dashboard the app's logs
+and state live, add two variables under **Settings > CI/CD > Variables**:
+
+- `OPSCREW_AGENT_URL`, the dashboard's address (`wss://…`), with visibility **Visible**, since
+  `opscrew provision` checks it and can't read a hidden one;
+- `OPSCREW_AGENT_TOKEN`, the agent's token, with visibility **Masked** or **Masked and hidden**. For
+  another app or environment its name has theirs, such as `OPSCREW_STAGING_AGENT_TOKEN`.
+
+Set each one's **Environments** to the app's own GitLab environment (`production` for prod): OpsCrew
+looks for them only there. With one left at **All (default)**, provision installs no agent and says
+which environment to set. Turn on **Protect variable** only when the deploy branch is protected.
+Then run `opscrew provision` again, and merge its request: the deploy after it starts the agent. To
+remove the agent, delete the token and do the same.
+
 ### A game server's agent
 
 For a game with [OpsCrew's agent](game-server-agent.md), add two variables under
@@ -143,6 +159,7 @@ since GitLab 17.7.
 | `rollback_to` | empty | In a rollback, the digest (`sha256:…`) of the app's image to deploy again |
 | `cloud_job` | empty | Set by OpsCrew's dashboard for its own jobs |
 | `cloud_args` | empty | Set by OpsCrew's dashboard beside `cloud_job`: that job's parameters |
+| `cloud_runner` | empty | Set by OpsCrew's dashboard beside `cloud_job`: the tag of your own runner for that job |
 
 ## Roll back
 
@@ -150,12 +167,19 @@ since GitLab 17.7.
 
 The `deploy` (and `rollback`) job's `after_script` runs OpsCrew's rollback script whenever the job
 fails, is cancelled (GitLab 17.0+, `$CI_JOB_STATUS != success`), or loses its SSH connection and
-reconnects. After a failed switch, a failing worker, or a cancellation after the switch, it puts the
-previous version back — web process, workers, and scheduled jobs — and restores `app.env` if values
-changed. On a first deploy there is no previous version to restore, and the log says so.
+reconnects. OpsCrew sets `RUNNER_SCRIPT_TIMEOUT` and `RUNNER_AFTER_SCRIPT_TIMEOUT` on both jobs from
+the plan's waits so `after_script` still runs if the deploy script times out and has time to wait
+for the start lock and health check. If GitLab still cuts `after_script` off before it prints its
+result, the rollback script already running on the server keeps going to its end; connect with
+`opscrew/RUNBOOK.md` and run `docker compose ps` in `/srv/apps/<app>` (or run `npx opscrew status`)
+to see what is running. After a failed switch, a failing worker, or a cancellation after the switch,
+it puts the previous version back — web process, workers, and scheduled jobs — and restores
+`app.env` if values changed. On a first deploy there is no previous version to restore, and the log
+says so.
 
-If GitLab ends the job before `after_script` can run (for example, a **Force Cancel** or a lost
-runner), the next deploy puts the app right. To restore the previous version by hand right away:
+If GitLab ends the job before `after_script` can run (for example, a **Force Cancel**, a job timeout
+shorter than the job's own limit, or a lost runner), the next deploy puts the app right. To restore
+the previous version by hand right away:
 
 - **With the rollback pipeline (below):** run it with the digest of the image tagged `opscrew-<env>`
   (the last version that deployed cleanly; `label` does not update that tag on a failed deploy).
@@ -164,6 +188,7 @@ runner), the next deploy puts the app right. To restore the previous version by 
 ```bash
 cd /srv/apps/<app>
 cp .env.previous .env
+if [ -f app.env.previous ]; then cp -p app.env.previous app.env; fi
 docker compose up -d --no-deps --remove-orphans app
 # If the app has workers or scheduled jobs, start them too:
 docker compose up -d --no-deps <worker-or-cron-services>

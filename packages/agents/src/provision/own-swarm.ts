@@ -25,8 +25,8 @@ import {
 import {
   PORTAINER_STACK_VARIABLES,
   portainerSecretVariables,
-  RELEASE_LIMIT_MINUTES,
   secretVariables,
+  swarmAppVariable,
   swarmOneShots,
 } from "@opscrew/iac-templates";
 import { companionsOf, type DeployPlan, type Requirements } from "@opscrew/plan-schema";
@@ -77,7 +77,7 @@ import type { OwnSwarmRepository } from "./own-swarm-repository";
 import { clearDestroyedAt } from "./plan-apply";
 import type { PublishResult } from "./publish";
 import { deploymentRecord } from "./steps";
-import type { ProvisionOptions, ProvisionResult } from "./types";
+import type { PlanToCome, ProvisionOptions, ProvisionResult } from "./types";
 
 /** The services of a stack file OpsCrew rendered. */
 const StackServicesSchema = z.object({ services: z.record(z.string(), z.unknown()) });
@@ -194,13 +194,13 @@ export async function valuesOfRunningStack(
   const { running, services } = input;
   const variables = portainerSecretVariables(plan);
   const nameOf = ({ variable, service, secret }: GeneratedValue) =>
-    variable ??
+    (variable === undefined ? undefined : swarmAppVariable(variable)) ??
     variables.find((one) => one.service === service && one.secret === secret)?.variable ??
     "";
   const keptOf = await keptGeneratedValues(deps, plan, { recorded: false });
   const adopted: GeneratedValues = {};
   for (const { name, source } of plan.app.env) {
-    const value = running.get(name);
+    const value = running.get(swarmAppVariable(name));
     if (source !== "generated" || value === undefined) continue;
     if (keptOf({ variable: name }) === undefined) adopted.env = { ...adopted.env, [name]: value };
   }
@@ -248,7 +248,7 @@ function stageLines(app: DeployPlan, plan: SwarmHostPlan): string[] {
   return [
     "",
     "Before the new version starts, in this order:",
-    ...stageWords(app, RELEASE_LIMIT_MINUTES),
+    ...stageWords(app),
     plan.replacingExisting
       ? "If one of them fails, the version that runs now goes on, and the new one isn't started."
       : "If one of them fails, the app isn't started.",
@@ -336,9 +336,11 @@ async function requireImageAccess(
       );
 }
 
-/** What is left while no image is built yet, for a plan-only run and the tools that read it. */
-const NO_IMAGE_YET =
-  "GitHub Container Registry has no image of the app for this environment yet, and your Swarm can run only a built one: the deploy workflow builds it once its pull request is merged.";
+/** What is left while no image is built yet: the plan of the run after the workflow built one. */
+const NO_IMAGE_YET: PlanToCome = {
+  plan: "the plan that deploys the app's image to your Swarm",
+  why: "GitHub Container Registry has no image of the app for this environment yet, and your Swarm can run only a built one: the deploy workflow builds it once its pull request is merged. `opscrew provision` then shows the plan with that image and asks for its approval.",
+};
 
 /**
  * How a new version reaches the user's own Swarm once `published`: never by the push alone. Without

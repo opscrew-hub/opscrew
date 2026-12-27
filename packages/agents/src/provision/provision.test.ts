@@ -8,6 +8,7 @@ import { findExecutable, OpsCrewError } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { DEPLOY_PAUSED_VARIABLE, renderDependabot, renderRunbook } from "@opscrew/iac-templates";
 import {
+  CLOUD_TARGET_PROVIDER_IDS,
   type CloudProvider,
   DeployPlanSchema,
   readArtifact,
@@ -19,6 +20,7 @@ import { networked } from "../network/__fixtures__/plans";
 import { keepPendingRotation } from "../rotate/values-pending";
 import { boundHostAdapter, hostPlanFile, parseDotenv, readServerAddresses } from "../shared";
 import { readPoolRecord, writePoolRecord } from "../shared/pool-record";
+import { provisionedPlanSha256 } from "../shared/provisioned-plan";
 import { hasDeployment } from "../shared/server-address";
 import {
   CF_V4,
@@ -56,6 +58,7 @@ import {
 import { withCreatedCopies } from "../testing/on-demand";
 import { firstAppLook, noOtherApps } from "../testing/other-apps";
 import { staleServerFirewallPlanJson } from "./__fixtures__/stale-server-firewall";
+import { followingPlans, laterTexts, notCheckedTexts } from "./more-plans";
 import { pendingPlans } from "./pending-plans";
 import { findSavedPlan } from "./plan-apply";
 import { DEPLOY_SETUP_BRANCH } from "./publish";
@@ -1148,11 +1151,19 @@ describe.skipIf(!findExecutable("git"))("runProvision", () => {
 
   it("--plan-only previews the LinuxGSM host plan applied on an existing Hetzner server", async () => {
     const base = testPlan({ provider: "hetzner", deployed: true, postgres: false });
-    const plan = DeployPlanSchema.parse({
+    const rawPlan = DeployPlanSchema.parse({
       ...base,
       app: { name: base.app.name, healthCheck: { kind: "process" }, env: [] },
       deploy: { ...base.deploy, strategy: "recreate" },
       gameServer: { runtime: "linuxgsm", linuxgsm: { serverScript: "armarserver" } },
+    });
+    const plan = DeployPlanSchema.parse({
+      ...rawPlan,
+      deployment: {
+        ...rawPlan.deployment,
+        provisionedPlanSha256: provisionedPlanSha256(rawPlan, "0.2.18"),
+        provisionedBy: "0.2.18",
+      },
     });
     const host = new FakeHostServer();
     let hash = "";
@@ -1246,6 +1257,25 @@ describe.skipIf(!findExecutable("git"))("runProvision", () => {
     expect(applied).toMatchObject({ applied: true, planHash });
     expect((await readArtifact("plan", file)).deployment.webPortsOpenTo).toBe("cloudflare");
   });
+
+  it.each(CLOUD_TARGET_PROVIDER_IDS)(
+    "says of a usual first setup on a new server at %s, with its one plan, that nothing follows",
+    async (provider) => {
+      for (const domain of [undefined, "shop.example.com"]) {
+        const { deps, services } = await setup({
+          plan: testPlan({ provider, ...(domain === undefined ? {} : { domain }) }),
+          engine: new FakeEngine({
+            ...(provider === "digitalocean" ? { changes: DIGITALOCEAN_CREATE } : {}),
+            planJson: planJsonFor({ provider, proxied: domain !== undefined }),
+          }),
+          services: { cloudflare: fakeCloudflare() },
+        });
+        const planned = await runProvision(deps, { services, planOnly: true });
+        expect(planned.planHash).toBeDefined();
+        expect(followingPlans(planned)).toEqual([]);
+      }
+    },
+  );
 
   it("never applies a credential rotation's saved plan, which only that rotation applies", async () => {
     let approved = "";
@@ -1548,7 +1578,9 @@ describe.skipIf(!findExecutable("git"))("runProvision", () => {
 
         const planned = await runProvision(s.deps, { services: s.services, planOnly: true });
         expect(planned.poolPlanHash).toBeUndefined();
-        expect(planned.notChecked).toContainEqual(expect.stringContaining(message));
+        expect(planned.notChecked).toContainEqual(
+          expect.objectContaining({ text: expect.stringContaining(message) }),
+        );
       },
     );
 
@@ -1609,7 +1641,7 @@ describe.skipIf(!findExecutable("git"))("runProvision", () => {
       expect(s.handler.requests).toEqual([]);
       expect([pool.deleted, s.github.secrets.size, s.github.pulls]).toEqual([[], 0, []]);
       const planned = await runProvision(s.deps, { services: s.services, planOnly: true });
-      const open = [...(planned.later ?? []), ...(planned.notChecked ?? [])];
+      const open = [...laterTexts(planned.later), ...notCheckedTexts(planned.notChecked)];
       expect(open).toContainEqual(expect.stringContaining(message));
     };
     await stopped({}, new FakeServerPool([]), "token of their own at Hetzner Cloud");
@@ -2285,6 +2317,8 @@ describe.skipIf(!findExecutable("git"))("runProvision on DigitalOcean", () => {
           { status: options.status, headers: { "content-type": "application/json" } },
         );
       }
+      // No Droplet of the app's yet.
+      if (String(input).includes("/v2/droplets")) return Response.json({ droplets: [] });
       return new Response(
         JSON.stringify({
           account: {
@@ -2359,6 +2393,8 @@ describe.skipIf(!findExecutable("git"))("runProvision on DigitalOcean", () => {
 
     expect(api.calls).toEqual([
       { url: "https://api.digitalocean.com/v2/account", authorized: true },
+      // Before a first setup: whether the app has a Droplet already (#663).
+      { url: expect.stringContaining("/v2/droplets?"), authorized: true },
     ]);
     expect(run.handler.requests.map((r) => r.kind)).toEqual([
       "repo-write",

@@ -250,14 +250,23 @@ describe("what a --plan-only run without a plan to approve says", () => {
   });
 
   it("says that something is left only when something is", () => {
-    const text = say({ later: ["The host plan follows once the server exists."] });
+    const text = say({
+      later: [
+        {
+          plan: "the server's host plan",
+          why: "The host plan follows once the server exists.",
+        },
+      ],
+    });
     expect(text).toContain("something is left");
     expect(text).toContain("The host plan follows once the server exists.");
     expect(text).toContain("`opscrew provision` goes on from what is there");
   });
 
   it("lets an app go on when OpsCrew only couldn't look at something", () => {
-    const text = say({ notChecked: ["The previews' host plan (no token)"] });
+    const text = say({
+      notChecked: [{ text: "The previews' host plan (no token)", plan: "the previews' host plan" }],
+    });
     expect(text).not.toContain("something is left");
     expect(text).toContain("No plan waits for approval.");
     expect(text).toContain("Not checked here: The previews' host plan (no token).");
@@ -267,8 +276,8 @@ describe("what a --plan-only run without a plan to approve says", () => {
 
   it("keeps the two apart when both apply", () => {
     const text = say({
-      later: ["The move isn't finished."],
-      notChecked: ["The filters (offline)"],
+      later: [{ noPlan: "a fixture", why: "The move isn't finished." }],
+      notChecked: [{ text: "The filters (offline)", plan: "the filters" }],
     });
     expect(text).toContain("something is left. The move isn't finished.");
     expect(text).toContain("Not checked here: The filters (offline).");

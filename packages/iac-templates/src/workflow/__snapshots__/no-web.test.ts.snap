@@ -160,6 +160,19 @@ stages:
                   commands: restricted
                   settableVariables:
                     - APP_IMAGE
+              - script: |-
+                  set -eu
+                  REGISTRY_HOST='ghcr.io'
+                  APP_IMAGE_BASE="$OPSCREW_IMAGE_BASE"
+                  IMAGE="\${APP_IMAGE_BASE}:$BUILD_SOURCEVERSION"
+                  if ! docker run --rm -v /var/run/docker.sock:/var/run/docker.sock <pin:IMAGES.trivy> image --no-progress --severity HIGH,CRITICAL --exit-code 0 "$IMAGE"; then
+                    echo "##vso[task.logissue type=warning]The image scan (Trivy) could not run, so this build has no scan report. The deploy goes on: the scan only reports."
+                  fi
+                name: scan
+                displayName: Scan the image (report only)
+                target:
+                  commands: restricted
+                  settableVariables: none
       - stage: deploy
         displayName: Deploy
         dependsOn: build
@@ -168,6 +181,7 @@ stages:
             displayName: Deploy to the server
             condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
             environment: opscrew-shop-production
+            cancelTimeoutInMinutes: 18
             variables:
               OPSCREW_BUILT_IMAGE: $[ stageDependencies.build.build.outputs['image.APP_IMAGE'] ]
             strategy:
@@ -300,7 +314,7 @@ stages:
                         ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/bot'
                         scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/"
                         (if [ -f "\${OPSCREW_APP_ENV:-}" ]; then cat "\${OPSCREW_APP_ENV}"; else printf '%s\\n' "\${OPSCREW_APP_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/bot/.start.switched && umask 077 && { if [ -f /srv/apps/bot/app.env ]; then cp -p /srv/apps/bot/app.env /srv/apps/bot/app.env.previous; else rm -f /srv/apps/bot/app.env.previous; fi; } && cat > /srv/apps/bot/app.env'
-                        ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && rm -f .env.previous && if [ -f .env ] && grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous; fi'
+                        ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && rm -f .env.previous && if [ -f .env ]; then cp .env .env.previous; fi'
                         START_SCRIPT_TMP="$(umask 077 && mktemp)"
                         cat <<'OPSCREW_SWITCH_EOF' > "$START_SCRIPT_TMP"
                         #!/bin/sh
@@ -539,7 +553,7 @@ stages:
                         IMAGE="$(sed -n 's/^IMAGE=//p' .opscrew-rollback.target)"
                         MODE="$(sed -n 's/^MODE=//p' .opscrew-rollback.target)"
                         rm -f .opscrew-rollback.target
-                        if ! command -v ssh > /dev/null 2>&1; then exit 0; fi
+                        if ! command -v ssh > /dev/null 2>&1; then echo 'The rollback did not run because ssh is not available in this job. Re-run the deploy, run the rollback pipeline, or restore the previous version on the server (see opscrew/RUNBOOK.md).' >&2; exit 1; fi
                         case "\${OPSCREW_HOST:-}" in '$('*) OPSCREW_HOST= ;; esac
                         case "\${OPSCREW_SSH_KNOWN_HOSTS:-}" in '$('*) OPSCREW_SSH_KNOWN_HOSTS= ;; esac
                         OPSCREW_SSH_DIR="$AGENT_TEMPDIRECTORY/opscrew-ssh"
@@ -751,6 +765,7 @@ stages:
             displayName: Roll back on the server
             condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
             environment: opscrew-shop-production
+            cancelTimeoutInMinutes: 18
             strategy:
               runOnce:
                 deploy:
@@ -847,7 +862,7 @@ stages:
                         ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/bot'
                         scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/"
                         (if [ -f "\${OPSCREW_APP_ENV:-}" ]; then cat "\${OPSCREW_APP_ENV}"; else printf '%s\\n' "\${OPSCREW_APP_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/bot/.start.switched && umask 077 && { if [ -f /srv/apps/bot/app.env ]; then cp -p /srv/apps/bot/app.env /srv/apps/bot/app.env.previous; else rm -f /srv/apps/bot/app.env.previous; fi; } && cat > /srv/apps/bot/app.env'
-                        ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && rm -f .env.previous && if [ -f .env ] && grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous; fi'
+                        ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && rm -f .env.previous && if [ -f .env ]; then cp .env .env.previous; fi'
                         START_SCRIPT_TMP="$(umask 077 && mktemp)"
                         cat <<'OPSCREW_SWITCH_EOF' > "$START_SCRIPT_TMP"
                         #!/bin/sh
@@ -1086,7 +1101,7 @@ stages:
                         IMAGE="$(sed -n 's/^IMAGE=//p' .opscrew-rollback.target)"
                         MODE="$(sed -n 's/^MODE=//p' .opscrew-rollback.target)"
                         rm -f .opscrew-rollback.target
-                        if ! command -v ssh > /dev/null 2>&1; then exit 0; fi
+                        if ! command -v ssh > /dev/null 2>&1; then echo 'The rollback did not run because ssh is not available in this job. Re-run the deploy, run the rollback pipeline, or restore the previous version on the server (see opscrew/RUNBOOK.md).' >&2; exit 1; fi
                         case "\${OPSCREW_HOST:-}" in '$('*) OPSCREW_HOST= ;; esac
                         case "\${OPSCREW_SSH_KNOWN_HOSTS:-}" in '$('*) OPSCREW_SSH_KNOWN_HOSTS= ;; esac
                         OPSCREW_SSH_DIR="$AGENT_TEMPDIRECTORY/opscrew-ssh"
@@ -1437,6 +1452,19 @@ stages:
                   commands: restricted
                   settableVariables:
                     - APP_IMAGE
+              - script: |-
+                  set -eu
+                  REGISTRY_HOST='ghcr.io'
+                  APP_IMAGE_BASE="$OPSCREW_IMAGE_BASE"
+                  IMAGE="\${APP_IMAGE_BASE}:$BUILD_SOURCEVERSION"
+                  if ! docker run --rm -v /var/run/docker.sock:/var/run/docker.sock <pin:IMAGES.trivy> image --no-progress --severity HIGH,CRITICAL --exit-code 0 "$IMAGE"; then
+                    echo "##vso[task.logissue type=warning]The image scan (Trivy) could not run, so this build has no scan report. The deploy goes on: the scan only reports."
+                  fi
+                name: scan
+                displayName: Scan the image (report only)
+                target:
+                  commands: restricted
+                  settableVariables: none
       - stage: deploy
         displayName: Deploy
         dependsOn: build
@@ -1445,6 +1473,7 @@ stages:
             displayName: Deploy to the server
             condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
             environment: opscrew-shop-production
+            cancelTimeoutInMinutes: 18
             variables:
               OPSCREW_BUILT_IMAGE: $[ stageDependencies.build.build.outputs['image.APP_IMAGE'] ]
             strategy:
@@ -1577,7 +1606,7 @@ stages:
                         ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/bot'
                         scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/"
                         (if [ -f "\${OPSCREW_APP_ENV:-}" ]; then cat "\${OPSCREW_APP_ENV}"; else printf '%s\\n' "\${OPSCREW_APP_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/bot/.start.switched && umask 077 && { if [ -f /srv/apps/bot/app.env ]; then cp -p /srv/apps/bot/app.env /srv/apps/bot/app.env.previous; else rm -f /srv/apps/bot/app.env.previous; fi; } && cat > /srv/apps/bot/app.env'
-                        ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && rm -f .env.previous && if [ -f .env ] && grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous; fi'
+                        ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && rm -f .env.previous && if [ -f .env ]; then cp .env .env.previous; fi'
                         START_SCRIPT_TMP="$(umask 077 && mktemp)"
                         cat <<'OPSCREW_SWITCH_EOF' > "$START_SCRIPT_TMP"
                         #!/bin/sh
@@ -1793,7 +1822,7 @@ stages:
                         IMAGE="$(sed -n 's/^IMAGE=//p' .opscrew-rollback.target)"
                         MODE="$(sed -n 's/^MODE=//p' .opscrew-rollback.target)"
                         rm -f .opscrew-rollback.target
-                        if ! command -v ssh > /dev/null 2>&1; then exit 0; fi
+                        if ! command -v ssh > /dev/null 2>&1; then echo 'The rollback did not run because ssh is not available in this job. Re-run the deploy, run the rollback pipeline, or restore the previous version on the server (see opscrew/RUNBOOK.md).' >&2; exit 1; fi
                         case "\${OPSCREW_HOST:-}" in '$('*) OPSCREW_HOST= ;; esac
                         case "\${OPSCREW_SSH_KNOWN_HOSTS:-}" in '$('*) OPSCREW_SSH_KNOWN_HOSTS= ;; esac
                         OPSCREW_SSH_DIR="$AGENT_TEMPDIRECTORY/opscrew-ssh"
@@ -1984,6 +2013,7 @@ stages:
             displayName: Roll back on the server
             condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
             environment: opscrew-shop-production
+            cancelTimeoutInMinutes: 18
             strategy:
               runOnce:
                 deploy:
@@ -2080,7 +2110,7 @@ stages:
                         ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/bot'
                         scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/"
                         (if [ -f "\${OPSCREW_APP_ENV:-}" ]; then cat "\${OPSCREW_APP_ENV}"; else printf '%s\\n' "\${OPSCREW_APP_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/bot/.start.switched && umask 077 && { if [ -f /srv/apps/bot/app.env ]; then cp -p /srv/apps/bot/app.env /srv/apps/bot/app.env.previous; else rm -f /srv/apps/bot/app.env.previous; fi; } && cat > /srv/apps/bot/app.env'
-                        ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && rm -f .env.previous && if [ -f .env ] && grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous; fi'
+                        ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && rm -f .env.previous && if [ -f .env ]; then cp .env .env.previous; fi'
                         START_SCRIPT_TMP="$(umask 077 && mktemp)"
                         cat <<'OPSCREW_SWITCH_EOF' > "$START_SCRIPT_TMP"
                         #!/bin/sh
@@ -2296,7 +2326,7 @@ stages:
                         IMAGE="$(sed -n 's/^IMAGE=//p' .opscrew-rollback.target)"
                         MODE="$(sed -n 's/^MODE=//p' .opscrew-rollback.target)"
                         rm -f .opscrew-rollback.target
-                        if ! command -v ssh > /dev/null 2>&1; then exit 0; fi
+                        if ! command -v ssh > /dev/null 2>&1; then echo 'The rollback did not run because ssh is not available in this job. Re-run the deploy, run the rollback pipeline, or restore the previous version on the server (see opscrew/RUNBOOK.md).' >&2; exit 1; fi
                         case "\${OPSCREW_HOST:-}" in '$('*) OPSCREW_HOST= ;; esac
                         case "\${OPSCREW_SSH_KNOWN_HOSTS:-}" in '$('*) OPSCREW_SSH_KNOWN_HOSTS= ;; esac
                         OPSCREW_SSH_DIR="$AGENT_TEMPDIRECTORY/opscrew-ssh"
@@ -2546,6 +2576,14 @@ pipelines:
                   - image_digest APP_IMAGE "$APP_IMAGE" "$APP_IMAGE_BASE"
                   - printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .opscrew-image.env
                   - 'echo "OpsCrew image: $APP_IMAGE"'
+                  - agent_logout
+                  - SCAN_DIR="$BITBUCKET_CLONE_DIR/.opscrew-scan"
+                  - |-
+                    IMAGE="\${APP_IMAGE_BASE}:$BITBUCKET_COMMIT"
+                    if ! { mkdir -p "$SCAN_DIR" && docker save -o "$SCAN_DIR/image.tar" "$IMAGE" && chmod -R a+rX "$SCAN_DIR" && docker run --rm --memory 768m -v "$SCAN_DIR:/scan:ro" <pin:IMAGES.trivy> image --no-progress --severity HIGH,CRITICAL --exit-code 0 --input /scan/image.tar; }; then
+                      echo "Warning: The image scan (Trivy) could not run, so this build has no scan report. The deploy goes on: the scan only reports."
+                    fi
+                  - rm -rf "$SCAN_DIR" || true
                 artifacts:
                   - .opscrew-image.env
             - step:
@@ -2629,7 +2667,7 @@ pipelines:
                   - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/bot'
                   - scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/"
                   - (if [ -f "\${OPSCREW_APP_ENV:-}" ]; then cat "\${OPSCREW_APP_ENV}"; else printf '%s\\n' "\${OPSCREW_APP_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/bot/.start.switched && umask 077 && { if [ -f /srv/apps/bot/app.env ]; then cp -p /srv/apps/bot/app.env /srv/apps/bot/app.env.previous; else rm -f /srv/apps/bot/app.env.previous; fi; } && cat > /srv/apps/bot/app.env'
-                  - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && rm -f .env.previous && if [ -f .env ] && grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous; fi'
+                  - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && rm -f .env.previous && if [ -f .env ]; then cp .env .env.previous; fi'
                   - |-
                     START_SCRIPT_TMP="$(umask 077 && mktemp)"
                     cat <<'OPSCREW_SWITCH_EOF' > "$START_SCRIPT_TMP"
@@ -2881,7 +2919,7 @@ pipelines:
                   - IMAGE="$(sed -n 's/^IMAGE=//p' .opscrew-rollback.target)"
                   - MODE="$(sed -n 's/^MODE=//p' .opscrew-rollback.target)"
                   - rm -f .opscrew-rollback.target
-                  - if ! command -v ssh > /dev/null 2>&1; then exit 0; fi
+                  - if ! command -v ssh > /dev/null 2>&1; then echo 'The rollback did not run because ssh is not available in this job. Re-run the deploy, run the rollback pipeline, or restore the previous version on the server (see opscrew/RUNBOOK.md).' >&2; exit 1; fi
                   - echo "Server host and SSH host key are not pinned in this pipeline file yet. Run opscrew provision to pin them before deploying." >&2
                   - exit 1
                   - REGISTRY_HOST='ghcr.io'
@@ -3065,7 +3103,7 @@ pipelines:
             - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/bot'
             - scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/"
             - (if [ -f "\${OPSCREW_APP_ENV:-}" ]; then cat "\${OPSCREW_APP_ENV}"; else printf '%s\\n' "\${OPSCREW_APP_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/bot/.start.switched && umask 077 && { if [ -f /srv/apps/bot/app.env ]; then cp -p /srv/apps/bot/app.env /srv/apps/bot/app.env.previous; else rm -f /srv/apps/bot/app.env.previous; fi; } && cat > /srv/apps/bot/app.env'
-            - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && rm -f .env.previous && if [ -f .env ] && grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous; fi'
+            - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && rm -f .env.previous && if [ -f .env ]; then cp .env .env.previous; fi'
             - |-
               START_SCRIPT_TMP="$(umask 077 && mktemp)"
               cat <<'OPSCREW_SWITCH_EOF' > "$START_SCRIPT_TMP"
@@ -3317,7 +3355,7 @@ pipelines:
             - IMAGE="$(sed -n 's/^IMAGE=//p' .opscrew-rollback.target)"
             - MODE="$(sed -n 's/^MODE=//p' .opscrew-rollback.target)"
             - rm -f .opscrew-rollback.target
-            - if ! command -v ssh > /dev/null 2>&1; then exit 0; fi
+            - if ! command -v ssh > /dev/null 2>&1; then echo 'The rollback did not run because ssh is not available in this job. Re-run the deploy, run the rollback pipeline, or restore the previous version on the server (see opscrew/RUNBOOK.md).' >&2; exit 1; fi
             - echo "Server host and SSH host key are not pinned in this pipeline file yet. Run opscrew provision to pin them before deploying." >&2
             - exit 1
             - REGISTRY_HOST='ghcr.io'
@@ -3529,6 +3567,14 @@ pipelines:
                   - image_digest APP_IMAGE "$APP_IMAGE" "$APP_IMAGE_BASE"
                   - printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .opscrew-image.env
                   - 'echo "OpsCrew image: $APP_IMAGE"'
+                  - agent_logout
+                  - SCAN_DIR="$BITBUCKET_CLONE_DIR/.opscrew-scan"
+                  - |-
+                    IMAGE="\${APP_IMAGE_BASE}:$BITBUCKET_COMMIT"
+                    if ! { mkdir -p "$SCAN_DIR" && docker save -o "$SCAN_DIR/image.tar" "$IMAGE" && chmod -R a+rX "$SCAN_DIR" && docker run --rm --memory 768m -v "$SCAN_DIR:/scan:ro" <pin:IMAGES.trivy> image --no-progress --severity HIGH,CRITICAL --exit-code 0 --input /scan/image.tar; }; then
+                      echo "Warning: The image scan (Trivy) could not run, so this build has no scan report. The deploy goes on: the scan only reports."
+                    fi
+                  - rm -rf "$SCAN_DIR" || true
                 artifacts:
                   - .opscrew-image.env
             - step:
@@ -3612,7 +3658,7 @@ pipelines:
                   - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/bot'
                   - scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/"
                   - (if [ -f "\${OPSCREW_APP_ENV:-}" ]; then cat "\${OPSCREW_APP_ENV}"; else printf '%s\\n' "\${OPSCREW_APP_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/bot/.start.switched && umask 077 && { if [ -f /srv/apps/bot/app.env ]; then cp -p /srv/apps/bot/app.env /srv/apps/bot/app.env.previous; else rm -f /srv/apps/bot/app.env.previous; fi; } && cat > /srv/apps/bot/app.env'
-                  - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && rm -f .env.previous && if [ -f .env ] && grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous; fi'
+                  - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && rm -f .env.previous && if [ -f .env ]; then cp .env .env.previous; fi'
                   - |-
                     START_SCRIPT_TMP="$(umask 077 && mktemp)"
                     cat <<'OPSCREW_SWITCH_EOF' > "$START_SCRIPT_TMP"
@@ -3841,7 +3887,7 @@ pipelines:
                   - IMAGE="$(sed -n 's/^IMAGE=//p' .opscrew-rollback.target)"
                   - MODE="$(sed -n 's/^MODE=//p' .opscrew-rollback.target)"
                   - rm -f .opscrew-rollback.target
-                  - if ! command -v ssh > /dev/null 2>&1; then exit 0; fi
+                  - if ! command -v ssh > /dev/null 2>&1; then echo 'The rollback did not run because ssh is not available in this job. Re-run the deploy, run the rollback pipeline, or restore the previous version on the server (see opscrew/RUNBOOK.md).' >&2; exit 1; fi
                   - echo "Server host and SSH host key are not pinned in this pipeline file yet. Run opscrew provision to pin them before deploying." >&2
                   - exit 1
                   - REGISTRY_HOST='ghcr.io'
@@ -4004,7 +4050,7 @@ pipelines:
             - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/bot'
             - scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/"
             - (if [ -f "\${OPSCREW_APP_ENV:-}" ]; then cat "\${OPSCREW_APP_ENV}"; else printf '%s\\n' "\${OPSCREW_APP_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/bot/.start.switched && umask 077 && { if [ -f /srv/apps/bot/app.env ]; then cp -p /srv/apps/bot/app.env /srv/apps/bot/app.env.previous; else rm -f /srv/apps/bot/app.env.previous; fi; } && cat > /srv/apps/bot/app.env'
-            - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && rm -f .env.previous && if [ -f .env ] && grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous; fi'
+            - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && rm -f .env.previous && if [ -f .env ]; then cp .env .env.previous; fi'
             - |-
               START_SCRIPT_TMP="$(umask 077 && mktemp)"
               cat <<'OPSCREW_SWITCH_EOF' > "$START_SCRIPT_TMP"
@@ -4233,7 +4279,7 @@ pipelines:
             - IMAGE="$(sed -n 's/^IMAGE=//p' .opscrew-rollback.target)"
             - MODE="$(sed -n 's/^MODE=//p' .opscrew-rollback.target)"
             - rm -f .opscrew-rollback.target
-            - if ! command -v ssh > /dev/null 2>&1; then exit 0; fi
+            - if ! command -v ssh > /dev/null 2>&1; then echo 'The rollback did not run because ssh is not available in this job. Re-run the deploy, run the rollback pipeline, or restore the previous version on the server (see opscrew/RUNBOOK.md).' >&2; exit 1; fi
             - echo "Server host and SSH host key are not pinned in this pipeline file yet. Run opscrew provision to pin them before deploying." >&2
             - exit 1
             - REGISTRY_HOST='ghcr.io'
@@ -8511,6 +8557,10 @@ spec:
     cloud_args:
       description: "Set by OpsCrew's dashboard beside cloud_job: that job's parameters, which only its own file reads."
       default: ""
+    cloud_runner:
+      description: "Set by OpsCrew's dashboard beside cloud_job: the tag of your own runner for that job."
+      default: ""
+      regex: ^([A-Za-z0-9._-]{1,64})?$
 ---
 include:
   - local: .gitlab/opscrew-deploy-*.yml
@@ -8536,6 +8586,9 @@ variables:
     expand: false
   OPSCREW_CLOUD_ARGS:
     value: $[[ inputs.cloud_args ]]
+    expand: false
+  OPSCREW_CLOUD_RUNNER:
+    value: $[[ inputs.cloud_runner ]]
     expand: false
 workflow:
   rules:
@@ -8566,12 +8619,16 @@ build:
     - case "$(uname -m)" in x86_64 | amd64) ;; *) echo 'The server is x86-64 and this runner is not, so the image it builds would not run there. Give this project an x86-64 runner, or deploy from an x86-64 runner machine (environment.runner host), which also builds the image. Then retry the job.' >&2; exit 1 ;; esac
     - REGISTRY_HOST="$CI_REGISTRY"
     - APP_IMAGE_BASE="$CI_REGISTRY_IMAGE"
+    - DOCKER_CONFIG="$(mktemp -d)"
+    - export DOCKER_CONFIG
+    - agent_logout() { docker logout "$REGISTRY_HOST" > /dev/null 2>&1 || true; rm -rf "$DOCKER_CONFIG"; }
+    - trap agent_logout EXIT
     - printf "%s\\n" "$CI_JOB_TOKEN" | docker login "$REGISTRY_HOST" -u "$CI_REGISTRY_USER" --password-stdin
     - |-
       export DOCKER_BUILDKIT=1
       BUILD_SECRETS_DIR="$(umask 077 && mktemp -d)"
       chmod 700 "$BUILD_SECRETS_DIR"
-      cleanup_build_secrets() { rm -rf "$BUILD_SECRETS_DIR"; }
+      cleanup_build_secrets() { rm -rf "$BUILD_SECRETS_DIR"; agent_logout; }
       trap cleanup_build_secrets EXIT
       set --
       if [ -n "\${OPSCREW_BUILD_ENV:-}" ]; then
@@ -8611,6 +8668,12 @@ build:
     - docker push "\${APP_IMAGE_BASE}:$CI_COMMIT_SHA"
     - DIGEST="$(docker inspect --format='{{index .RepoDigests 0}}' "\${APP_IMAGE_BASE}:$CI_COMMIT_SHA")"
     - echo "APP_IMAGE=$DIGEST" > build.env
+    - agent_logout
+    - |-
+      IMAGE="$DIGEST"
+      if ! docker run --rm -v /var/run/docker.sock:/var/run/docker.sock <pin:IMAGES.trivy> image --no-progress --severity HIGH,CRITICAL --exit-code 0 "$IMAGE"; then
+        echo "Warning: The image scan (Trivy) could not run, so this build has no scan report. The deploy goes on: the scan only reports."
+      fi
   artifacts:
     reports:
       dotenv: build.env
@@ -8620,6 +8683,9 @@ deploy:
   needs:
     - job: build
       artifacts: true
+  variables:
+    RUNNER_SCRIPT_TIMEOUT: 42m
+    RUNNER_AFTER_SCRIPT_TIMEOUT: 18m
   resource_group: opscrew-bot
   environment:
     name: production
@@ -8716,7 +8782,7 @@ deploy:
     - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/bot'
     - scp -P 22 -i ~/.ssh/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/"
     - (if [ -f "\${OPSCREW_APP_ENV:-}" ]; then cat "\${OPSCREW_APP_ENV}"; else printf '%s\\n' "\${OPSCREW_APP_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/bot/.start.switched && umask 077 && { if [ -f /srv/apps/bot/app.env ]; then cp -p /srv/apps/bot/app.env /srv/apps/bot/app.env.previous; else rm -f /srv/apps/bot/app.env.previous; fi; } && cat > /srv/apps/bot/app.env'
-    - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && rm -f .env.previous && if [ -f .env ] && grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous; fi'
+    - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && rm -f .env.previous && if [ -f .env ]; then cp .env .env.previous; fi'
     - |-
       START_SCRIPT_TMP="$(umask 077 && mktemp)"
       cat <<'OPSCREW_SWITCH_EOF' > "$START_SCRIPT_TMP"
@@ -8944,7 +9010,8 @@ deploy:
     - IMAGE="$(sed -n 's/^IMAGE=//p' .opscrew-rollback.target)"
     - MODE="$(sed -n 's/^MODE=//p' .opscrew-rollback.target)"
     - rm -f .opscrew-rollback.target
-    - if ! command -v ssh > /dev/null 2>&1; then exit 0; fi
+    - if ! command -v ssh > /dev/null 2>&1; then apk add --no-cache openssh-client || true; fi
+    - if ! command -v ssh > /dev/null 2>&1; then echo 'The rollback did not run because ssh is not available in this job. Re-run the deploy, run the rollback pipeline, or restore the previous version on the server (see opscrew/RUNBOOK.md).' >&2; exit 1; fi
     - mkdir -p ~/.ssh && chmod 700 ~/.ssh
     - if [ -f "\${OPSCREW_SSH_PRIVATE_KEY:-}" ]; then cp "\${OPSCREW_SSH_PRIVATE_KEY}" ~/.ssh/id_deploy; else printf '%s\\n' "\${OPSCREW_SSH_PRIVATE_KEY:-}" > ~/.ssh/id_deploy; fi
     - chmod 600 ~/.ssh/id_deploy
@@ -9100,6 +9167,9 @@ verify:
 rollback:
   stage: deploy
   image: <pin:IMAGES.alpine>
+  variables:
+    RUNNER_SCRIPT_TIMEOUT: 42m
+    RUNNER_AFTER_SCRIPT_TIMEOUT: 18m
   resource_group: opscrew-bot
   environment:
     name: production
@@ -9161,7 +9231,7 @@ rollback:
     - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/bot'
     - scp -P 22 -i ~/.ssh/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/"
     - (if [ -f "\${OPSCREW_APP_ENV:-}" ]; then cat "\${OPSCREW_APP_ENV}"; else printf '%s\\n' "\${OPSCREW_APP_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/bot/.start.switched && umask 077 && { if [ -f /srv/apps/bot/app.env ]; then cp -p /srv/apps/bot/app.env /srv/apps/bot/app.env.previous; else rm -f /srv/apps/bot/app.env.previous; fi; } && cat > /srv/apps/bot/app.env'
-    - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && rm -f .env.previous && if [ -f .env ] && grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous; fi'
+    - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && rm -f .env.previous && if [ -f .env ]; then cp .env .env.previous; fi'
     - |-
       START_SCRIPT_TMP="$(umask 077 && mktemp)"
       cat <<'OPSCREW_SWITCH_EOF' > "$START_SCRIPT_TMP"
@@ -9389,7 +9459,8 @@ rollback:
     - IMAGE="$(sed -n 's/^IMAGE=//p' .opscrew-rollback.target)"
     - MODE="$(sed -n 's/^MODE=//p' .opscrew-rollback.target)"
     - rm -f .opscrew-rollback.target
-    - if ! command -v ssh > /dev/null 2>&1; then exit 0; fi
+    - if ! command -v ssh > /dev/null 2>&1; then apk add --no-cache openssh-client || true; fi
+    - if ! command -v ssh > /dev/null 2>&1; then echo 'The rollback did not run because ssh is not available in this job. Re-run the deploy, run the rollback pipeline, or restore the previous version on the server (see opscrew/RUNBOOK.md).' >&2; exit 1; fi
     - mkdir -p ~/.ssh && chmod 700 ~/.ssh
     - if [ -f "\${OPSCREW_SSH_PRIVATE_KEY:-}" ]; then cp "\${OPSCREW_SSH_PRIVATE_KEY}" ~/.ssh/id_deploy; else printf '%s\\n' "\${OPSCREW_SSH_PRIVATE_KEY:-}" > ~/.ssh/id_deploy; fi
     - chmod 600 ~/.ssh/id_deploy
@@ -9600,6 +9671,10 @@ spec:
     cloud_args:
       description: "Set by OpsCrew's dashboard beside cloud_job: that job's parameters, which only its own file reads."
       default: ""
+    cloud_runner:
+      description: "Set by OpsCrew's dashboard beside cloud_job: the tag of your own runner for that job."
+      default: ""
+      regex: ^([A-Za-z0-9._-]{1,64})?$
 ---
 include:
   - local: .gitlab/opscrew-deploy-*.yml
@@ -9625,6 +9700,9 @@ variables:
     expand: false
   OPSCREW_CLOUD_ARGS:
     value: $[[ inputs.cloud_args ]]
+    expand: false
+  OPSCREW_CLOUD_RUNNER:
+    value: $[[ inputs.cloud_runner ]]
     expand: false
 workflow:
   rules:
@@ -9655,12 +9733,16 @@ build:
     - case "$(uname -m)" in x86_64 | amd64) ;; *) echo 'The server is x86-64 and this runner is not, so the image it builds would not run there. Give this project an x86-64 runner, or deploy from an x86-64 runner machine (environment.runner host), which also builds the image. Then retry the job.' >&2; exit 1 ;; esac
     - REGISTRY_HOST="$CI_REGISTRY"
     - APP_IMAGE_BASE="$CI_REGISTRY_IMAGE"
+    - DOCKER_CONFIG="$(mktemp -d)"
+    - export DOCKER_CONFIG
+    - agent_logout() { docker logout "$REGISTRY_HOST" > /dev/null 2>&1 || true; rm -rf "$DOCKER_CONFIG"; }
+    - trap agent_logout EXIT
     - printf "%s\\n" "$CI_JOB_TOKEN" | docker login "$REGISTRY_HOST" -u "$CI_REGISTRY_USER" --password-stdin
     - |-
       export DOCKER_BUILDKIT=1
       BUILD_SECRETS_DIR="$(umask 077 && mktemp -d)"
       chmod 700 "$BUILD_SECRETS_DIR"
-      cleanup_build_secrets() { rm -rf "$BUILD_SECRETS_DIR"; }
+      cleanup_build_secrets() { rm -rf "$BUILD_SECRETS_DIR"; agent_logout; }
       trap cleanup_build_secrets EXIT
       set --
       if [ -n "\${OPSCREW_BUILD_ENV:-}" ]; then
@@ -9700,6 +9782,12 @@ build:
     - docker push "\${APP_IMAGE_BASE}:$CI_COMMIT_SHA"
     - DIGEST="$(docker inspect --format='{{index .RepoDigests 0}}' "\${APP_IMAGE_BASE}:$CI_COMMIT_SHA")"
     - echo "APP_IMAGE=$DIGEST" > build.env
+    - agent_logout
+    - |-
+      IMAGE="$DIGEST"
+      if ! docker run --rm -v /var/run/docker.sock:/var/run/docker.sock <pin:IMAGES.trivy> image --no-progress --severity HIGH,CRITICAL --exit-code 0 "$IMAGE"; then
+        echo "Warning: The image scan (Trivy) could not run, so this build has no scan report. The deploy goes on: the scan only reports."
+      fi
   artifacts:
     reports:
       dotenv: build.env
@@ -9709,6 +9797,9 @@ deploy:
   needs:
     - job: build
       artifacts: true
+  variables:
+    RUNNER_SCRIPT_TIMEOUT: 42m
+    RUNNER_AFTER_SCRIPT_TIMEOUT: 18m
   resource_group: opscrew-bot
   environment:
     name: production
@@ -9805,7 +9896,7 @@ deploy:
     - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/bot'
     - scp -P 22 -i ~/.ssh/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/"
     - (if [ -f "\${OPSCREW_APP_ENV:-}" ]; then cat "\${OPSCREW_APP_ENV}"; else printf '%s\\n' "\${OPSCREW_APP_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/bot/.start.switched && umask 077 && { if [ -f /srv/apps/bot/app.env ]; then cp -p /srv/apps/bot/app.env /srv/apps/bot/app.env.previous; else rm -f /srv/apps/bot/app.env.previous; fi; } && cat > /srv/apps/bot/app.env'
-    - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && rm -f .env.previous && if [ -f .env ] && grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous; fi'
+    - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && rm -f .env.previous && if [ -f .env ]; then cp .env .env.previous; fi'
     - |-
       START_SCRIPT_TMP="$(umask 077 && mktemp)"
       cat <<'OPSCREW_SWITCH_EOF' > "$START_SCRIPT_TMP"
@@ -10010,7 +10101,8 @@ deploy:
     - IMAGE="$(sed -n 's/^IMAGE=//p' .opscrew-rollback.target)"
     - MODE="$(sed -n 's/^MODE=//p' .opscrew-rollback.target)"
     - rm -f .opscrew-rollback.target
-    - if ! command -v ssh > /dev/null 2>&1; then exit 0; fi
+    - if ! command -v ssh > /dev/null 2>&1; then apk add --no-cache openssh-client || true; fi
+    - if ! command -v ssh > /dev/null 2>&1; then echo 'The rollback did not run because ssh is not available in this job. Re-run the deploy, run the rollback pipeline, or restore the previous version on the server (see opscrew/RUNBOOK.md).' >&2; exit 1; fi
     - mkdir -p ~/.ssh && chmod 700 ~/.ssh
     - if [ -f "\${OPSCREW_SSH_PRIVATE_KEY:-}" ]; then cp "\${OPSCREW_SSH_PRIVATE_KEY}" ~/.ssh/id_deploy; else printf '%s\\n' "\${OPSCREW_SSH_PRIVATE_KEY:-}" > ~/.ssh/id_deploy; fi
     - chmod 600 ~/.ssh/id_deploy
@@ -10145,6 +10237,9 @@ verify:
 rollback:
   stage: deploy
   image: <pin:IMAGES.alpine>
+  variables:
+    RUNNER_SCRIPT_TIMEOUT: 42m
+    RUNNER_AFTER_SCRIPT_TIMEOUT: 18m
   resource_group: opscrew-bot
   environment:
     name: production
@@ -10206,7 +10301,7 @@ rollback:
     - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/bot'
     - scp -P 22 -i ~/.ssh/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/"
     - (if [ -f "\${OPSCREW_APP_ENV:-}" ]; then cat "\${OPSCREW_APP_ENV}"; else printf '%s\\n' "\${OPSCREW_APP_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/bot/.start.switched && umask 077 && { if [ -f /srv/apps/bot/app.env ]; then cp -p /srv/apps/bot/app.env /srv/apps/bot/app.env.previous; else rm -f /srv/apps/bot/app.env.previous; fi; } && cat > /srv/apps/bot/app.env'
-    - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && rm -f .env.previous && if [ -f .env ] && grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous; fi'
+    - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && rm -f .env.previous && if [ -f .env ]; then cp .env .env.previous; fi'
     - |-
       START_SCRIPT_TMP="$(umask 077 && mktemp)"
       cat <<'OPSCREW_SWITCH_EOF' > "$START_SCRIPT_TMP"
@@ -10411,7 +10506,8 @@ rollback:
     - IMAGE="$(sed -n 's/^IMAGE=//p' .opscrew-rollback.target)"
     - MODE="$(sed -n 's/^MODE=//p' .opscrew-rollback.target)"
     - rm -f .opscrew-rollback.target
-    - if ! command -v ssh > /dev/null 2>&1; then exit 0; fi
+    - if ! command -v ssh > /dev/null 2>&1; then apk add --no-cache openssh-client || true; fi
+    - if ! command -v ssh > /dev/null 2>&1; then echo 'The rollback did not run because ssh is not available in this job. Re-run the deploy, run the rollback pipeline, or restore the previous version on the server (see opscrew/RUNBOOK.md).' >&2; exit 1; fi
     - mkdir -p ~/.ssh && chmod 700 ~/.ssh
     - if [ -f "\${OPSCREW_SSH_PRIVATE_KEY:-}" ]; then cp "\${OPSCREW_SSH_PRIVATE_KEY}" ~/.ssh/id_deploy; else printf '%s\\n' "\${OPSCREW_SSH_PRIVATE_KEY:-}" > ~/.ssh/id_deploy; fi
     - chmod 600 ~/.ssh/id_deploy

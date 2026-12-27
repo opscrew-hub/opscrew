@@ -17,6 +17,7 @@ import { missing, setupCloudflare, setupGitHub } from "../../provision/credentia
 import { deploySetupDependabot } from "../../provision/dependabot";
 import { onlyPlans } from "../../provision/known-values";
 import { findSavedPlan, planAndApply, ROTATION_PLAN_SUFFIX } from "../../provision/plan-apply";
+import { follows } from "../../provision/plan-steps";
 import { deploymentFiles, deploymentRenderContext } from "../../provision/render";
 import {
   deployBranchFor,
@@ -28,7 +29,7 @@ import {
   reportPausedMerge,
   withLearnedZone,
 } from "../../provision/steps";
-import type { ProvisionOptions, ProvisionResult } from "../../provision/types";
+import type { LaterPlan, ProvisionOptions, ProvisionResult } from "../../provision/types";
 import {
   approvalEntry,
   approveAndWriteRenderedFiles,
@@ -371,9 +372,18 @@ export async function provisionPages(
       planOnly: true,
     });
     if (learned.zoneLearned) await writePlanIfChanged(deps, plan);
+    const later: LaterPlan[] = [];
+    const enforces = pagesPlan.steps.some((step) => step.kind === "enforce-https");
+    if (!enforces && !(before.enabled && before.httpsEnforced)) {
+      follows(deps, later, {
+        plan: "the Pages plan for the site's certificate and HTTPS",
+        why: `A further Pages plan for the certificate of ${domain} and HTTPS follows once GitHub sees its DNS records, which can take an hour or more: \`${command}\` then shows it and asks for its approval separately.`,
+      });
+    }
     return {
       ...hashes,
       ...uptimeHashes,
+      ...(later.length === 0 ? {} : { later }),
       applied: false,
       outputs: {},
     };

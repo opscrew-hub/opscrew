@@ -233,6 +233,12 @@ describe("what the approval says of a deploy in stages (#619)", () => {
     const releasing = stagedDeployWords(plan({ web: proxy }, "npm run migrate")).join("\n");
     expect(releasing).toContain("When it can't, the workflow stops before it changes anything.");
     expect(releasing).not.toContain("one step");
+    const longer = plan({ web: proxy }, "npm run migrate");
+    const words = stagedDeployWords({
+      ...longer,
+      deploy: { ...longer.deploy, releaseTimeoutMinutes: 90 },
+    });
+    expect(words.join("\n")).toContain("It is stopped after 90 minutes.");
 
     const noDomain = stagedDeployWords(plan({ web: proxy, domain: null })).join("\n");
     expect(noDomain).toContain("The app has no domain");

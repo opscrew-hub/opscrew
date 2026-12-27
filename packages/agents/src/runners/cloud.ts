@@ -20,7 +20,8 @@ import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { VPS_PROVIDERS } from "../providers";
 import { desiredDrills, drillEnv } from "../provision/drills";
-import type { ProvisionServices } from "../provision/types";
+import { follows } from "../provision/plan-steps";
+import type { LaterPlan, ProvisionServices } from "../provision/types";
 import { approveAndApplyHostPlan, type HostAdapterApi, type HostPlanOutcome } from "../shared";
 import { deployShell } from "../status/certificates";
 import {
@@ -183,6 +184,8 @@ export async function applyCloudRunner(
     phase: PhaseName;
     command: string;
     planOnly?: boolean;
+    /** With `planOnly`: told why the plan can't be shown yet (`ProvisionResult.later`). */
+    later?: LaterPlan[];
     /** The repository {@link checkCloudRunner} read; otherwise read when a removal needs it. */
     repository?: RunnerRepository | undefined;
   },
@@ -196,11 +199,14 @@ export async function applyCloudRunner(
     // Without the server's address there is no runner or drill of this computer's to remove either.
     if (!installs && !drills) return undefined;
     if (input.planOnly === true) {
-      deps.reporter.info(
-        installs
+      follows(deps, input.later, {
+        plan: installs
+          ? "the host plan for the server's runner"
+          : "the host plan for the restore drills",
+        why: installs
           ? "The server's runner has a host plan of its own, shown once the server exists (approve it then, or name its hash with --approve)."
           : "The server's restore drills have a host plan of their own, shown once the server exists (approve it then, or name its hash with --approve).",
-      );
+      });
       return undefined;
     }
     throw new OpsCrewError(
