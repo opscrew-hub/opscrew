@@ -47,6 +47,7 @@ import { requireNoMoveInProgress } from "../provision/guard";
 import { planFile } from "../runners/words";
 import { recordGeneratedEntries } from "../shared/app-secrets";
 import { keepCostTimes } from "../shared/cost-times";
+import { elsewhere } from "../shared/host-keys";
 import {
   appMemoryMb,
   type MemoryLimit,
@@ -498,7 +499,7 @@ async function sharedStackServer(
 ): Promise<StackServer & { facts: HostFacts }> {
   const paths = appPaths(deps.paths, ownerPlan.app.key, ownerPlan.environment?.name);
   const { facts } = await networkServer(
-    { ...deps, paths },
+    elsewhere(deps, paths),
     ownerPlan,
     owner.server,
     inspection(services, ownerPlan),

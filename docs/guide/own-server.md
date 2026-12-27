@@ -388,11 +388,91 @@ mode (and a Portainer subdomain) also needs:
 
 ## The server's host key
 
-The first time OpsCrew connects, you confirm the server's SSH host key fingerprint (or pass it with
-`--host-key` in scripts). OpsCrew pins it for this project. If the server ever presents a different
+The first time OpsCrew connects, you confirm the server's SSH host key fingerprint (or pass it
+[in a script or job](#the-host-key-in-a-script-or-job)). OpsCrew pins it for this project. If the server ever presents a different
 key, every command stops with a warning and changes nothing: someone may be intercepting the
 connection. If you reinstalled the server or replaced its keys yourself, check the new fingerprint
 on the server and run the command again with `--host-key` and that fingerprint.
+
+### The host key in a script or job
+
+Without a terminal nobody can confirm the key, so you give the fingerprint you checked. OpsCrew never
+trusts a server only because it answered first. Read the fingerprint on the server itself, for
+example in your provider's web console, and use the `SHA256:…` part:
+
+```bash
+ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
+```
+
+Then give it in one of two ways:
+
+- **`OPSCREW_HOST_KEY`:** for every command of a job that connects to a server of yours.
+- **`--host-key`:** for one command, where the command has that flag. It wins over the variable.
+
+Both take one fingerprint for the app's server, or a comma-separated list when the app has
+[extra servers](split-placement.md) of yours. An extra server's entry starts with its name in the plan:
+
+```bash
+export OPSCREW_HOST_KEY="SHA256:<app's server>,data=SHA256:<server data>"
+```
+
+The command reads the keys the server presents. When one has your fingerprint, OpsCrew logs in and
+pins it. It stops, before it logs in and without changing anything, when:
+
+- the server presents no key with that fingerprint (it names both);
+- a key is pinned already and the variable names another one. A variable can outlive the server it was
+  written for, so only `--host-key` replaces a pinned key;
+- an entry is malformed, given twice, or names a server the plan doesn't have;
+- the entry is for a server OpsCrew created: OpsCrew pins that key itself.
+
+A complete GitHub Actions job on a fresh runner. The address, the user and the key are the job's
+secrets, and the fingerprint is a repository variable. Don't commit the fingerprint: whoever can push
+could then choose the server your job trusts.
+
+```yaml
+jobs:
+  status:
+    runs-on: ubuntu-latest
+    env:
+      OPSCREW_HOST_KEY: ${{ vars.OPSCREW_HOST_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Say how to log in to the server
+        env:
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+          SERVER_USER: ${{ secrets.SERVER_USER }}
+          SERVER_SSH_KEY: ${{ secrets.SERVER_SSH_KEY }}
+        run: |
+          mkdir -p ~/.ssh
+          (umask 077; printf '%s\n' "$SERVER_SSH_KEY" > ~/.ssh/app_server)
+          cat > "$RUNNER_TEMP/answers.yaml" <<EOF
+          provider: own
+          server.host: $SERVER_HOST
+          server.port: 22
+          server.user: $SERVER_USER
+          server.key: ~/.ssh/app_server
+          server.home: no
+          server.reachable: true
+          server.serve: proxy
+          EOF
+          npx opscrew interview --answers "$RUNNER_TEMP/answers.yaml"
+      - run: npx opscrew status
+```
+
+Give the same `server.*` answers as on your computer ([Step by step](#step-by-step)).
+
+The fingerprint replaces only the confirmation. These still need the
+[recovery copy](secrets-recovery.md), restored with
+`npx opscrew secrets restore --from-env --use-copy` instead of the interview step
+([State across ephemeral runners](actions-runs.md#state-across-ephemeral-runners-opscrew_recovery_key)):
+
+- commands that log in with the project's deploy key, such as `opscrew addon status`;
+- commands that need the infrastructure state or the generated passwords, such as `opscrew provision`
+  on an app that is already deployed;
+- the logins of extra servers, which `opscrew design` asks for only in a terminal.
+
+A recovery copy also has the keys pinned when it was made, so such a job needs the variable only for a
+server added since.
 
 ## Where your server's address is kept
 

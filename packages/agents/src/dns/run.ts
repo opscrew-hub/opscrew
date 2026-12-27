@@ -14,6 +14,7 @@ import { requireNoMoveInProgress } from "../provision/guard";
 import { runPhaseFlow } from "../provision/run";
 import type { ProvisionOptions, ProvisionResult } from "../provision/types";
 import { hasDeployment, hidesServerAddress, writePlan } from "../shared";
+import { withHostKey } from "../shared/host-keys";
 import { refuseMailServer } from "../shared/mail-server";
 import { refuseOnCloud } from "../shared/managed-cloud";
 
@@ -29,7 +30,8 @@ export interface DnsOptions extends ProvisionOptions {
  * again when no server exists yet. Stops with `PHASE_PRECONDITION` before changing anything while
  * `opscrew retarget` is moving the deployment.
  */
-export async function runDns(deps: PhaseDeps, options: DnsOptions = {}): Promise<ProvisionResult> {
+export async function runDns(given: PhaseDeps, options: DnsOptions = {}): Promise<ProvisionResult> {
+  const deps = await withHostKey(given, options.hostKey);
   const { domain: requested, ...rest } = options;
   let plan = await readArtifact("plan", deps.paths.files.plan);
   refuseMailServer(

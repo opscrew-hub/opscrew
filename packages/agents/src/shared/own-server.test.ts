@@ -8,6 +8,7 @@ import { OpsCrewError, Redactor } from "@opscrew/core";
 import { fakePpk, fakeSecret } from "@opscrew/core/testing";
 import { writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import type { PhaseDeps } from "../context";
 import { allocateNetwork } from "../network";
 import { withNetwork } from "../network/__fixtures__/plans";
 import {
@@ -29,6 +30,7 @@ import {
   unsupportedKexRunner,
   withOtherApp,
 } from "../testing";
+import { HostKeyStop } from "./host-keys";
 import {
   connectAndInspectOwnServer,
   connectOwnServer,
@@ -279,6 +281,10 @@ describe("connectOwnServer", () => {
     expect((error as OpsCrewError).code).toBe("PHASE_PRECONDITION");
     expect((error as OpsCrewError).hint).toContain("--host-key");
     expect((error as OpsCrewError).hint).toContain("ssh-keygen -lf");
+    // Both ways to give it, with the fingerprint the server presents.
+    expect((error as OpsCrewError).message).toContain(ED25519_FINGERPRINT);
+    expect((error as OpsCrewError).hint).toContain(`--host-key ${ED25519_FINGERPRINT}`);
+    expect((error as OpsCrewError).hint).toContain("OPSCREW_HOST_KEY");
     expect(handler.requests).toHaveLength(0);
     expect((await readOwnServer(deps.paths))?.hostKey).toBeUndefined();
   });
@@ -453,6 +459,110 @@ describe("connectOwnServer", () => {
       `[${address}]:2222 ssh-ed25519 ${ED25519}`,
     );
     expect((await readOwnServer(deps.paths))?.host).toBe(OWN_IPV4);
+  });
+});
+
+describe("connectOwnServer with OPSCREW_HOST_KEY", () => {
+  const LOGIN = { host: OWN_IPV4, port: 22, user: "root", agent: true };
+
+  /** The bytes of the two files that say which key is trusted; undefined for a missing one. */
+  async function trusted(deps: PhaseDeps) {
+    const read = (file: string) => readFile(file, "utf8").catch(() => undefined);
+    return {
+      knownHosts: await read(deps.paths.files.knownHosts),
+      record: await read(serverAddressesFile(deps.paths)),
+    };
+  }
+
+  /** `run`, which must stop with both files byte-identical; the error. */
+  async function stopped(deps: PhaseDeps, run: () => Promise<unknown>): Promise<OpsCrewError> {
+    const before = await trusted(deps);
+    const error = await run().then(
+      () => undefined,
+      (caught: unknown) => caught,
+    );
+    expect(error).toBeInstanceOf(OpsCrewError);
+    expect(await trusted(deps)).toEqual(before);
+    return error as OpsCrewError;
+  }
+
+  const sshCalls = (runner: ScriptedRunner) => runner.calls.filter((c) => c.command === "ssh");
+
+  it("pins the key it names on the first connection, also when nobody can answer", async () => {
+    const { deps, handler, runner } = await connectSetup();
+    deps.env.OPSCREW_HOST_KEY = ED25519_FINGERPRINT;
+    const session = await connectOwnServer(deps);
+    expect(session.pinned).toBe(true);
+    expect(handler.requests).toHaveLength(0);
+    expect(sshCalls(runner)).toHaveLength(1);
+    expect((await readOwnServer(deps.paths))?.hostKey).toBe(ED25519_FINGERPRINT);
+    expect(await readFile(deps.paths.files.knownHosts, "utf8")).toBe(
+      `${OWN_IPV4} ssh-ed25519 ${ED25519}\n`,
+    );
+  });
+
+  it("stops before any login when the server presents another key, naming both", async () => {
+    const { deps, runner } = await connectSetup({ interactive: true });
+    const given = hostKeyFingerprint(OTHER);
+    deps.env.OPSCREW_HOST_KEY = given;
+    const error = await stopped(deps, () => connectOwnServer(deps));
+    expect(error).toBeInstanceOf(HostKeyStop);
+    expect(error.message).toContain(ED25519_FINGERPRINT);
+    expect(error.message).toContain(`you gave with OPSCREW_HOST_KEY (${given})`);
+    expect(sshCalls(runner)).toEqual([]);
+  });
+
+  it("never replaces a pinned key: it stops before the server is asked, and names --host-key", async () => {
+    const pinned = hostKeyFingerprint(OTHER);
+    const { deps, runner } = await connectSetup({ own: { ...LOGIN, hostKey: pinned } });
+    await writeKnownHost(deps.paths.files.knownHosts, OWN_IPV4, [
+      { type: "ssh-ed25519", key: OTHER },
+    ]);
+    // The server really has the key the variable names: only the flag may say so.
+    deps.env.OPSCREW_HOST_KEY = ED25519_FINGERPRINT;
+    const error = await stopped(deps, () => connectOwnServer(deps));
+    expect(error).toBeInstanceOf(HostKeyStop);
+    expect(error.message).toContain(`is pinned on this computer (${pinned})`);
+    expect(error.message).toContain("Only --host-key replaces a pinned key");
+    expect(runner.calls).toEqual([]);
+
+    // The flag wins over the variable and replaces it, as it always did.
+    await connectOwnServer(deps, { hostKey: ED25519_FINGERPRINT });
+    expect((await readOwnServer(deps.paths))?.hostKey).toBe(ED25519_FINGERPRINT);
+  });
+
+  it("never replaces a key only known_hosts has", async () => {
+    const { deps, runner } = await connectSetup();
+    await writeKnownHost(deps.paths.files.knownHosts, OWN_IPV4, [
+      { type: "ssh-ed25519", key: OTHER },
+    ]);
+    deps.env.OPSCREW_HOST_KEY = ED25519_FINGERPRINT;
+    const error = await stopped(deps, () => connectOwnServer(deps));
+    expect(error.message).toContain(hostKeyFingerprint(OTHER));
+    expect(runner.calls).toEqual([]);
+  });
+
+  it("changes nothing when it names the pinned key", async () => {
+    const { deps } = await connectSetup({ own: { ...LOGIN, hostKey: ED25519_FINGERPRINT } });
+    deps.env.OPSCREW_HOST_KEY = ED25519_FINGERPRINT;
+    expect((await connectOwnServer(deps)).pinned).toBe(false);
+  });
+
+  it("leaves both files as they were when the login fails", async () => {
+    const { deps } = await connectSetup({
+      ssh: { exitCode: 255, stdout: "", stderr: "Permission denied (publickey)." },
+    });
+    deps.env.OPSCREW_HOST_KEY = ED25519_FINGERPRINT;
+    const error = await stopped(deps, () => connectOwnServer(deps));
+    expect(error.message).toContain("root");
+  });
+
+  it("stops on a malformed entry before any connection", async () => {
+    const { deps, runner } = await connectSetup();
+    deps.env.OPSCREW_HOST_KEY = `${ED25519_FINGERPRINT},data=nope`;
+    const error = await stopped(deps, () => connectOwnServer(deps));
+    expect(error.message).toContain('The entry "data=nope" is neither.');
+    expect(runner.calls).toEqual([]);
   });
 });
 

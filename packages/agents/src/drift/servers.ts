@@ -49,6 +49,7 @@ import {
 import type { ProvisionServices } from "../provision/types";
 import { committedText, readValidJson } from "../shared";
 import { GeneratedValuesSchema, generatedValuesFile } from "../shared/app-secrets";
+import { HostKeyStop } from "../shared/host-keys";
 import { networkSshPort } from "../shared/server-address";
 import { appServers, hasExtraServers } from "../shared/servers";
 import { serverShell } from "../status/servers";
@@ -403,7 +404,7 @@ export async function serversDrift(
       ];
       differences.push(...namedDifferences(plan, name, found));
     } catch (error) {
-      if (!isUserFacingError(error)) throw error;
+      if (!isUserFacingError(error) || error instanceof HostKeyStop) throw error;
       notes.push(`OpsCrew could not compare server ${name}. ${errorText(error)}`);
     }
   }

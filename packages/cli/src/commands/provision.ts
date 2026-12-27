@@ -5,7 +5,6 @@ import {
   approveLaterHint,
   asksSharedSecretsConsent,
   giveUpExtraServer,
-  HOST_KEY_FINGERPRINT,
   isRemovalLiftRequest,
   knownRecipients,
   mailRecordWords,
@@ -22,6 +21,7 @@ import {
   REPOSITORY_TOKEN_VAR,
   type ReplaceableToken,
   type RunProvisionOptions,
+  readHostKeys,
   readSavedPlanChanges,
   requireSteamLogin,
   restText,
@@ -91,7 +91,7 @@ export interface InfraFlags {
   /** False with `--no-push` (`dns` has no such flag, so it stays undefined there). */
   push?: boolean;
   yes?: boolean;
-  /** `--host-key SHA256:…`: the fingerprint of the user's own server, for its first connection. */
+  /** `--host-key`: the fingerprints of the user's own servers (`readHostKeys`), for first contact. */
   hostKey?: string;
   /** `--password-logins off|keep` (`provision` only): the choice a server with password users needs. */
   passwordLogins?: "off" | "keep";
@@ -333,13 +333,13 @@ export function skipOtherAppsFlag(flags: { skipOtherAppsCheck?: boolean }): stri
 export function addHostKeyOption(command: Command): Command {
   return command.option(
     "--host-key <fingerprint>",
-    "Your own server: trust this SSH host key fingerprint (SHA256:…) on the first connection, for scripts; check it on the server first",
+    "Your own server: trust this SSH host key fingerprint (SHA256:…) on the first connection, for scripts; check it on the server first. For extra servers of yours, a comma-separated list with <server>=SHA256:…. OPSCREW_HOST_KEY gives the same for every command of a job",
   );
 }
 
 /**
  * Checks `--approve` values (each a 64-character SHA-256 hash, not together with `--plan-only`)
- * and `--host-key` (a `SHA256:…` fingerprint) before anything runs. `shows` is the command that
+ * and `--host-key` (its list of fingerprints, `readHostKeys`) before anything runs. `shows` is the command that
  * prints the plan's hash (default: `opscrew <command> --plan-only`). Returns the trimmed hashes.
  */
 export function checkApproveFlags(
@@ -360,16 +360,7 @@ export function checkApproveFlags(
       { hint: `Run \`${shows}\` to get the hash of the current plan.` },
     );
   }
-  const hostKey = flags.hostKey?.trim();
-  if (hostKey !== undefined && !HOST_KEY_FINGERPRINT.test(hostKey)) {
-    throw new OpsCrewError(
-      "INVALID_INPUT",
-      "--host-key expects the server's SHA-256 host key fingerprint: SHA256: followed by 43 letters, digits, + or /.",
-      {
-        hint: "Read it on the server itself, for example `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`, and pass the SHA256:… part.",
-      },
-    );
-  }
+  readHostKeys(flags.hostKey, undefined);
   return hashes;
 }
 

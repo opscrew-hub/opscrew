@@ -18,10 +18,11 @@ import type { PhaseDeps } from "../context";
 import type { ServerApp } from "../design/sizing";
 import { refusedBeforeChange } from "../previews/host";
 import { deployLogin } from "../provision/origin-tls";
+import type { OwnServerDeps } from "../shared/own-server";
 import { appServerShell, hasDeployment, withoutServerAddress } from "../shared/server-address";
 
 /** What {@link otherAppsOnServer} needs from the phase. */
-export type OtherAppsDeps = Pick<PhaseDeps, "paths" | "runner" | "audit" | "reporter" | "redactor">;
+export type OtherAppsDeps = OwnServerDeps & Pick<PhaseDeps, "audit">;
 
 /** Stand-ins for the server in tests: the deploy login's shell, and inspection. */
 export interface OtherAppsServices {

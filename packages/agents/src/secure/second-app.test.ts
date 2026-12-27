@@ -12,9 +12,16 @@ import type { LocalDocker, TcpConnect } from "@opscrew/secops";
 import { describe, expect, it } from "vitest";
 import { inventoryPlan } from "../provision/__fixtures__/second-app";
 import { recordOwnServer, recordServerAddress } from "../shared";
+import { writeKnownHost } from "../shared/wait";
 import { botPlan } from "../shares/__fixtures__/first-apps";
 import { firstAppPaths } from "../shares/reference";
-import { createTestPhaseDeps, ED25519_FINGERPRINT, ScriptedRunner, SERVER_IPV4 } from "../testing";
+import {
+  createTestPhaseDeps,
+  ED25519,
+  ED25519_FINGERPRINT,
+  ScriptedRunner,
+  SERVER_IPV4,
+} from "../testing";
 import { firstAppHardening, ownSecureTarget } from "./own";
 import { runSecure } from "./run";
 
@@ -54,6 +61,10 @@ async function secondApp() {
     shares: { root: join(root, "elsewhere", "shop"), environment: "prod" },
     joined: true,
   });
+  // The host key the first app pinned, without which ssh would refuse the server.
+  await writeKnownHost(deps.paths.files.knownHosts, SERVER_IPV4, [
+    { type: "ssh-ed25519", key: ED25519 },
+  ]);
   await recordServerAddress(deps.paths, { ipv4: SERVER_IPV4 });
   await mkdir(dirname(deps.paths.files.deployKey), { recursive: true });
   await writeFile(deps.paths.files.deployKey, "placeholder for the deploy key file\n");

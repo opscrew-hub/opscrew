@@ -159,6 +159,10 @@ environment under `opscrew/environments/<env>/secrets.sops.json`):
 npx opscrew --report hydrate-report.json secrets restore --from-env --use-copy
 ```
 
+The copy brings the pinned SSH host keys of your own servers too. For a server added since, or a job
+without the copy, set `OPSCREW_HOST_KEY` to the fingerprint you checked: see
+[The host key in a script or job](own-server.md#the-host-key-in-a-script-or-job).
+
 ## Provisioning a server that already exists
 
 Before it changes a server OpsCrew created that is already deployed, `opscrew provision` logs in to

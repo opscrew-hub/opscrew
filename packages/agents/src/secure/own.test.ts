@@ -13,7 +13,15 @@ import {
   recordOwnServer,
   recordServerAddress,
 } from "../shared";
-import { createTestPhaseDeps, LAN_IPV4, OWN_IPV4, ownPlan, ScriptedRunner } from "../testing";
+import { knownHostsName, writeKnownHost } from "../shared/wait";
+import {
+  createTestPhaseDeps,
+  ED25519,
+  LAN_IPV4,
+  OWN_IPV4,
+  ownPlan,
+  ScriptedRunner,
+} from "../testing";
 
 import { runSecure } from "./run";
 
@@ -143,6 +151,12 @@ async function setup(input: {
     deployment: { lastApplyAt: NOW },
   });
   await recordOwnServer(deps.paths, input.own);
+  // The host key provision pinned, without which ssh would refuse the server.
+  await writeKnownHost(
+    deps.paths.files.knownHosts,
+    knownHostsName(input.own.host, input.own.port),
+    [{ type: "ssh-ed25519", key: ED25519 }],
+  );
   if (input.deployment !== undefined)
     await recordServerAddress(deps.paths, { ipv4: input.deployment });
   await mkdir(dirname(deps.paths.files.deployKey), { recursive: true });

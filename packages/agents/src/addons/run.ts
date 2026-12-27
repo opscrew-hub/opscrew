@@ -52,6 +52,7 @@ import {
 } from "../provision/own";
 import { monitoringPassword, monitoringValues } from "../provision/secrets";
 import { approveAndApplyHostPlan, hasDeployment } from "../shared";
+import { withHostKey } from "../shared/host-keys";
 import { refuseMailServer } from "../shared/mail-server";
 import { refuseOnCloud, seeOnCloud } from "../shared/managed-cloud";
 import { connectAndInspectOwnServer } from "../shared/own-server";
@@ -923,11 +924,12 @@ function serverAddonServices<T extends { otherApps?: AddonServices["otherApps"] 
  * with the host plan, and past it the `--log-sampling` that would fit (never a refusal). A subdomain for Beszel's dashboard goes through Portainer's tunnel and Access path.
  */
 export async function addonEnable(
-  deps: PhaseDeps,
+  given: PhaseDeps,
   plan: DeployPlan,
   kind: AddonKind | "monitoring" | "gitea" | "headscale",
   options: AddonEnableOptions = {},
 ): Promise<AddonResult> {
+  const deps = await withHostKey(given, options.hostKey);
   const flag = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
   const command = `opscrew addon enable ${kind}${flag}`;
   refuseMailServer(
@@ -1066,11 +1068,12 @@ export async function addonEnable(
  * connector, then the tunnel and Access as Portainer's.
  */
 export async function addonDisable(
-  deps: PhaseDeps,
+  given: PhaseDeps,
   plan: DeployPlan,
   kind: AddonKind | "monitoring" | "gitea" | "headscale",
   options: AddonDisableOptions = {},
 ): Promise<AddonResult> {
+  const deps = await withHostKey(given, options.hostKey);
   const flag = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
   refuseOnCloud(
     plan,
