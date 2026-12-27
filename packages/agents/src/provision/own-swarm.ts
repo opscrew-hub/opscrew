@@ -12,6 +12,7 @@ import {
   swarmPlanHash,
   swarmServiceEnv,
   swarmServiceUses,
+  swarmStackState,
   swarmStackName,
   swarmStageFilePath,
 } from "@opscrew/connector-ssh-host";
@@ -634,6 +635,7 @@ export async function provisionOwnSwarm(
   const watch: SwarmWatch = {
     remote: session.remote,
     stack: stackName,
+    state: () => swarmStackState(session.remote, stackName),
     clock: deps.clock,
     sleep: options.services?.sleep ?? ((ms) => setTimeout(ms)),
     redact: (text) => deps.redactor.redact(text),

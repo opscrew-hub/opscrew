@@ -87,14 +87,20 @@ export async function withDeployInWindow<T>(
  * them only once `window` succeeds: a failed one keeps them paused, so no deploy runs on a change
  * made half way, until the rotation or its undo is run to its end (`command` goes on). When a
  * deploy still runs and `window` never starts, the deploys are paused as they were before (an
- * earlier run's pause stays). A whole-server restore's rotation marks its entry with `restore`.
+ * earlier run's pause stays); so they are when `ready`, asked once no deploy runs, stops it. A
+ * whole-server restore's rotation marks its entry with `restore`.
  */
 export async function withDeploysPausedUntilDone<T>(
   deps: Deps,
   github: GitHub,
   plan: DeployPlan,
   services: Pick<ProvisionServices, "sleep" | "now">,
-  rotation: { command: string; hash: string; restore?: { server: string } },
+  rotation: {
+    command: string;
+    hash: string;
+    restore?: { server: string };
+    ready?: () => Promise<void>;
+  },
   window: () => Promise<T>,
 ): Promise<T> {
   const before = await setDeployPause(deps, github, plan, {
@@ -108,6 +114,7 @@ export async function withDeploysPausedUntilDone<T>(
       outcome: "nothing was changed on the servers.",
       hint: `Let it end (https://github.com/${github.owner}/${github.repo}/actions), then run \`${rotation.command}\` again.`,
     });
+    await rotation.ready?.();
   } catch (error) {
     if (before === undefined) await resumeDeploys(deps, github, plan, "rotation");
     throw error;

@@ -9,7 +9,6 @@ import {
   type SwarmStageName,
   type SwarmTask,
   swarmOvertaken,
-  swarmStackState,
   swarmTaskLogs,
 } from "@opscrew/connector-ssh-host";
 import type { Clock, RemoteExec, Reporter } from "@opscrew/contracts";
@@ -70,13 +69,19 @@ const PAUSED_POLLS = 12;
 /** How many of a failed task's last lines are shown. */
 const OUTPUT_LINES = 60;
 
-/** What waiting on the Swarm needs. */
-export interface SwarmWatch {
-  remote: RemoteExec;
+/** What waiting on a stack's services needs, on the user's own Swarm and one in Portainer. */
+export interface SwarmWait<S extends SwarmServiceState = SwarmServiceState> {
   /** `opscrew-<app>`. */
   stack: string;
   clock: Clock;
   sleep: (ms: number) => Promise<void>;
+  /** How the stack's services do now; `undefined` when the manager gave no whole answer. */
+  state: () => Promise<S[] | undefined>;
+}
+
+/** What the stages of a deploy need: {@link SwarmWait} on a manager reached over SSH. */
+export interface SwarmWatch extends SwarmWait {
+  remote: RemoteExec;
   /** Takes known secrets out of a command's output. */
   redact: (text: string) => string;
 }
@@ -92,7 +97,7 @@ export function lastSwarmRun(services: ReadonlyMap<string, ReadonlyMap<string, s
  * when time is up. A read that fails is only asked again: SSH may drop during a long command.
  */
 async function waitFor<T>(
-  watch: SwarmWatch,
+  watch: SwarmWait,
   minutes: number,
   look: (services: Map<string, SwarmServiceState>) => T | undefined,
 ): Promise<T | undefined> {
@@ -100,7 +105,7 @@ async function waitFor<T>(
   const polls = Math.ceil((minutes * 60_000) / POLL_MS);
   for (let poll = 0; poll <= polls; poll += 1) {
     if (poll > 0) await watch.sleep(POLL_MS);
-    const state = await swarmStackState(watch.remote, watch.stack).catch(() => undefined);
+    const state = await watch.state().catch(() => undefined);
     if (state !== undefined) {
       const answer = look(
         new Map(state.map((service) => [service.name.slice(watch.stack.length + 1), service])),
@@ -112,19 +117,21 @@ async function waitFor<T>(
   return undefined;
 }
 
+/** Swarm's states of a task that hasn't ended. */
+const LIVE = [
+  "new",
+  "pending",
+  "assigned",
+  "accepted",
+  "ready",
+  "preparing",
+  "starting",
+  "running",
+];
+
 /** The task of this deploy of the one-shot `service` that ended, or undefined while none did. */
 function ended(service: SwarmServiceState): SwarmTask | undefined {
-  const running = [
-    "new",
-    "pending",
-    "assigned",
-    "accepted",
-    "ready",
-    "preparing",
-    "starting",
-    "running",
-  ];
-  return service.tasks.find((task) => task.current && !running.includes(task.state));
+  return service.tasks.find((task) => task.current && !LIVE.includes(task.state));
 }
 
 /** The tasks of `service` that run its present settings, healthy where it has a health check. */
@@ -176,7 +183,7 @@ function notHealthy(
  * undefined when all is well. Swarm going back to the version before ends the wait at once.
  */
 export async function waitSwarmHealthy(
-  watch: SwarmWatch,
+  watch: SwarmWait,
   names: readonly string[],
   minutes: number,
   steady = false,
@@ -233,6 +240,26 @@ export async function waitSwarmHealthy(
     restarts.join(" ") ||
     "OpsCrew couldn't read the stack's state from the Swarm manager, so it doesn't know whether it runs."
   );
+}
+
+/**
+ * Waits until no task of earlier settings of the services `names` is left, which
+ * {@link waitSwarmHealthy} says nothing of: Swarm starts the new copies before the old ones have
+ * ended. Answers the services that still have one after `minutes`.
+ */
+export async function waitSwarmReplaced(
+  watch: SwarmWait,
+  names: readonly string[],
+  minutes: number,
+): Promise<string[]> {
+  let left = [...names];
+  await waitFor(watch, minutes, (services) => {
+    left = names.filter((name) =>
+      services.get(name)?.tasks.some((task) => !task.current && LIVE.includes(task.state)),
+    );
+    return left.length === 0 ? true : undefined;
+  });
+  return left;
 }
 
 /** Sends one stack file of the approved plan. */
