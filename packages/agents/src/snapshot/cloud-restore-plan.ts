@@ -10,6 +10,7 @@ import type {
 } from "@opscrew/contracts";
 import { listText, plural } from "@opscrew/core";
 import { formatUtc } from "@opscrew/secops";
+import { cloudFacts } from "../clouds/facts";
 import type { DataTaskFound } from "../shared/data-task";
 import { managedCloudName } from "../shared/managed-cloud";
 import { named, priceText, runsItself } from "./cloud-drill";
@@ -43,10 +44,6 @@ export function chooseWay(
   if (needs > disk) return { needs };
   return { way: "in-place", ...(kind === "postgres" ? { lacks: beside } : {}) };
 }
-
-/** Whether the cloud takes no snapshot by hand of a server of this size: Azure's burstable ones. */
-export const takesNone = (provider: ManagedCloudProviderId, size: string) =>
-  provider === "azure" && size.startsWith("B_");
 
 /** What a run does, by what the database says of an earlier one. */
 export type Course =
@@ -92,20 +89,14 @@ function wayBackLine(
   flags: string,
 ): string {
   const kept = plural(facts.keepsDays, "day");
-  if (takesNone(provider, facts.size)) {
-    return `Azure takes no snapshot by hand of a server of this size (${facts.size}). The way back is its point in time right before the change, which OpsCrew names then: \`opscrew restore <that time>${flags}\` brings it back. Azure keeps it for ${kept}, at no extra price.`;
-  }
   const cloud = managedCloudName(provider);
+  const { takesNone, wayBackKept } = cloudFacts(provider);
+  if (takesNone(facts.size)) {
+    return `${cloud} takes no snapshot by hand of a server of this size (${facts.size}). The way back is its point in time right before the change, which OpsCrew names then: \`opscrew restore <that time>${flags}\` brings it back. ${cloud} keeps it for ${kept}, at no extra price.`;
+  }
   const first = `Before anything is changed, ${cloud} takes a snapshot of the database as it is then, and OpsCrew waits until it is done and names it: \`opscrew restore <its id>${flags}\` brings that back.`;
   const until = `It is kept until you delete it with \`opscrew snapshot delete <its id>${flags}\``;
-  switch (provider) {
-    case "aws":
-      return `${first} ${until}, and counts as backup storage: AWS charges for that by the GB past what is free with your databases, and OpsCrew has no price for it.`;
-    case "azure":
-      return `${first} Azure keeps it for ${kept}, as its daily ones, then deletes it. Backups up to the size of the server's disk cost nothing extra; Azure charges for more by the GB.`;
-    case "gcp":
-      return `${first} ${until}, and costs about $0.08 a month for each GB, at most the size of the data.`;
-  }
+  return `${first} ${wayBackKept(kept, until)}`;
 }
 
 /** How long the app is away, and how long that took the last time. */
@@ -255,10 +246,14 @@ export function olderText(
   const shown = older.slice(0, 5).map(({ id }) => id);
   const more = older.length > shown.length ? [`${older.length - shown.length} more`] : [];
   const what = `Earlier restores took ${older.length === 1 ? "a snapshot" : "snapshots"} first that ${older.length === 1 ? "is" : "are"} still there: ${listText([...shown, ...more])}.`;
-  return provider === "azure"
-    ? `${what} Azure deletes ${older.length === 1 ? "it" : "each"} by itself, as its daily ones.`
+  return cloudFacts(provider).expiresSnapshots
+    ? `${what} ${managedCloudName(provider)} deletes ${older.length === 1 ? "it" : "each"} by itself, as its daily ones.`
     : `${what} ${older.length === 1 ? "It costs" : "They cost"} money until you delete ${older.length === 1 ? "it" : "them"}: \`opscrew snapshot delete <its id>${flags}\`.`;
 }
+
+/** That the snapshot `id`, which a restore that didn't happen took first, is still there. */
+export const wayBackStays = (provider: ManagedCloudProviderId, id: string, flags: string) =>
+  `The snapshot ${id}, taken as the way back, stays${cloudFacts(provider).expiresSnapshots ? "" : ` and costs money until \`opscrew snapshot delete ${id}${flags}\``}.`;
 
 /** What Ctrl-C does, for a run that has something of its own to stop. */
 const STOPS: Readonly<Record<Course, string>> = {

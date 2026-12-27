@@ -35,7 +35,7 @@ import {
   requireOffsiteSftpKey,
 } from "../provision/storage";
 import type { CloudflareApi } from "../provision/types";
-import { r2Endpoint, STORAGE_ENDPOINTS } from "../shared";
+import { r2Endpoint, storageEndpoint } from "../shared";
 import { hostFailure, READ_TIMEOUT_MS, type ScriptHost } from "./hosts";
 import type { OffsiteProvider } from "./offsite";
 import { box, DIR, failed, ONE_OFF_LABEL, type PortainerPlace } from "./portainer";
@@ -208,7 +208,7 @@ export async function offsiteBucket(
   } else if (offsite.provider === "s3") {
     endpoint = offsite.endpoint;
   } else {
-    endpoint = STORAGE_ENDPOINTS[offsite.provider]?.(offsite.region) ?? "";
+    endpoint = storageEndpoint(offsite, undefined) ?? "";
   }
   const { settings, docker } = offsiteRclone(offsite, endpoint, key);
   const tool = await rcloneHere(run, docker);

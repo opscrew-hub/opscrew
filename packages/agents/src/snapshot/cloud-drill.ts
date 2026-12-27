@@ -24,6 +24,7 @@ import {
 } from "@opscrew/core";
 import { drillName } from "@opscrew/iac-templates";
 import { formatUtc } from "@opscrew/secops";
+import { cloudFacts, factsOfTarget } from "../clouds/facts";
 import { NOTHING_CHANGED } from "../promote/shared";
 import {
   type DataTaskResult,
@@ -140,15 +141,7 @@ export function requireLastingSignIn(run: SnapshotRun, endsAt: string | undefine
 
 /** What the approval says of the sign-in, which has to last until the server is deleted. */
 export function signInLine(provider: ManagedCloudProviderId, endsAt: string | undefined): string {
-  const after = "If it ends earlier, the server stays and costs money until you sign in again and";
-  switch (provider) {
-    case "gcp":
-      return `Google Cloud's access token ${endsAt === undefined ? "lasts an hour at most, and OpsCrew couldn't read how long yours still does" : `ends ${formatUtc(endsAt)}`}. ${after}`;
-    case "aws":
-      return `If you are signed in to AWS for a limited time (AWS_SESSION_TOKEN is set: SSO, or a role), that has to last until the server is deleted. ${after}`;
-    case "azure":
-      return `If you gave OpsCrew an access token of Azure's (AZURE_ACCESS_TOKEN), it lasts about an hour. ${after}`;
-  }
+  return `${cloudFacts(provider).signInEnds(endsAt)} If it ends earlier, the server stays and costs money until you sign in again and`;
 }
 
 /** The backup that `id` names, the newest finished one without it. */
@@ -189,14 +182,11 @@ export async function outputsWithTask(run: SnapshotRun, { connector }: CopyPlace
   const { deps, plan, services } = run;
   const engine = await chooseEngine(deps, plan.infra.engine, services.engine);
   const outputs = await previousOutputs(engine, resolve(deps.paths.root, plan.infra.dir), deps.env);
-  const { provider } = plan.target;
   const compute = "compute" in plan.target ? plan.target.compute : undefined;
   const { database } = requireDataTask(
     connector,
     outputs,
-    provider === "azure" && compute !== "container-apps"
-      ? `This design on Azure has it only when you ask, for about 22 USD a month: run \`opscrew design --set network.dataSubnetCidr=10.42.14.0/27${run.flags}\`, then \`opscrew provision${run.flags}\`, then this command again.`
-      : undefined,
+    factsOfTarget(plan.target)?.dataTaskHint(compute, run.flags),
   );
   return { outputs, user: database.user };
 }
@@ -392,6 +382,7 @@ async function approved(
   const { backup, facts, leftovers, account } = o;
   const provider = plugin.id;
   const cloud = managedCloudName(provider);
+  const closed = cloudFacts(provider).closesCopies;
   const name = drillName(plan.app.name);
   const prefix = copyPrefix(instance, "drill");
   const hash = sha256Hex(
@@ -418,7 +409,7 @@ async function approved(
       `The drill restores the snapshot ${backup.id} (${backup.automatic === true ? "a daily backup" : "taken by hand"}, ${formatUtc(backup.createdAt)}) into a throwaway database server, reads every table of it, then deletes the server.`,
       `  It creates and deletes: the ${service} server ${prefix}<time> in ${region}, in ${accountText(plugin, account)}, as large as the app's own (${instance}).`,
       `  Price: ${priceText(provider, facts)} A drill often takes 15 to 60 minutes, longer with much data.`,
-      `  Network: no public address. ${provider === "aws" ? "Only OpsCrew's data task can reach it" : "It is in the app's own private network, so what runs there can reach it"}, and it opens only with a new password that is made for this drill and kept nowhere${provider === "aws" ? "" : ", and with the database logins the snapshot itself has"}.`,
+      `  Network: no public address. ${closed ? "Only OpsCrew's data task can reach it" : "It is in the app's own private network, so what runs there can reach it"}, and it opens only with a new password that is made for this drill and kept nowhere${closed ? "" : ", and with the database logins the snapshot itself has"}.`,
       ...(leftovers.length === 0
         ? []
         : [

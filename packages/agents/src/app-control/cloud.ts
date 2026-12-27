@@ -12,10 +12,8 @@ import type {
 } from "@opscrew/contracts";
 import { listText, OpsCrewError, realSleep } from "@opscrew/core";
 import type { DeployPlan } from "@opscrew/plan-schema";
-import { awsApp, runAwsVerify } from "../aws/operations";
-import { azureApp, runAzureVerify } from "../azure/operations";
+import { type CloudTarget, cloudOfPlan } from "../clouds";
 import type { PhaseDeps } from "../context";
-import { gcpApp, runGcpVerify } from "../gcp/operations";
 import { NOTHING_CHANGED } from "../promote/shared";
 import { appStopped, partName } from "../shared/cloud-parts";
 import {
@@ -51,22 +49,10 @@ export function cloudAppAt(
   plan: DeployPlan,
   engine?: IacEngine,
 ): Promise<ManagedAppAt> {
-  const { provider } = plan.target;
-  return provider === "aws"
-    ? awsApp(deps, { plan })
-    : provider === "azure"
-      ? azureApp(deps, { plan })
-      : gcpApp(deps, { plan, ...(engine === undefined ? {} : { engine }) });
-}
-
-/** How many copies of the web process the plan has, where the cloud counts them (AWS's ECS). */
-function webCopies({ target }: DeployPlan): number {
-  const { desiredCount, minCopies } =
-    target.provider === "aws" ? (target.components.compute?.config ?? {}) : {};
-  if (typeof desiredCount === "number") return desiredCount;
-  if (typeof minCopies === "number") return minCopies;
-  // As many as its instances, which are two unless the plan says otherwise.
-  return target.provider === "aws" && target.compute === "ecs-ec2" ? 2 : 1;
+  return cloudOfPlan(plan).running(deps, {
+    plan,
+    ...(engine === undefined ? {} : { engine }),
+  });
 }
 
 /** `parts` as a start gives them back: as many copies as the plan has, each job's times on. */
@@ -77,7 +63,9 @@ function asPlanned(plan: DeployPlan, parts: readonly ManagedAppPart[]): ManagedS
   const count = (worker: string) =>
     plan.processes.workers.find(({ name }) => name === worker)?.count ?? 1;
   return {
-    ...(names("web").length === 0 ? {} : { web: { copies: webCopies(plan) } }),
+    ...(names("web").length === 0
+      ? {}
+      : { web: { copies: cloudOfPlan(plan).webCopies(plan.target as CloudTarget) } }),
     ...(workers.length === 0
       ? {}
       : { workers: Object.fromEntries(workers.map((name) => [name, { copies: count(name) }])) }),
@@ -148,18 +136,11 @@ async function answers(
 ): Promise<{ readonly wrong?: string; readonly asked: boolean }> {
   const { deps, plan } = run;
   const options = { plan, ...(engine === undefined ? {} : { engine }) };
-  const { provider } = plan.target;
-  const look = () =>
-    provider === "aws"
-      ? runAwsVerify(deps, options)
-      : provider === "azure"
-        ? runAzureVerify(deps, options)
-        : runGcpVerify(deps, options);
   const end = wait.now() + ANSWER_MS;
   for (;;) {
     let wrong: string;
     try {
-      const { checks } = await look();
+      const { checks } = await cloudOfPlan(plan).verify(deps, options);
       // An alarm goes off by the stop itself, and ends minutes later.
       const bad = checks.filter(({ id, ok }) => !ok && !id.endsWith("-alarms"));
       if (bad.length === 0) return { asked: checks.some(({ id }) => id.endsWith("-endpoint")) };

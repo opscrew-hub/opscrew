@@ -118,7 +118,7 @@ describe("opscrew snapshot offsite on", () => {
       message:
         "The copies of staging's snapshots are in the bucket shop-staging-backups on Hetzner Object Storage (fsn1), and OpsCrew does not move that bucket or its copies. Nothing was changed.",
       hint: expect.stringContaining(
-        `first delete the bucket shop-staging-backups in the Hetzner Console (Object Storage), then delete OpsCrew's record of it (${state}`,
+        `first delete the bucket shop-staging-backups in the Hetzner Cloud Console (Object Storage), then delete OpsCrew's record of it (${state}`,
       ),
     });
     await expect(snapshotOffsiteOn(deps, { to: "hetzner", region: "hel1" })).rejects.toMatchObject({
@@ -237,7 +237,7 @@ describe("opscrew snapshot offsite off", () => {
     expect((await readArtifact("plan", deps.paths.files.plan)).snapshots).toEqual({ schedule });
     expect(change.lines).toEqual([
       "The copy of staging's snapshots off the server (snapshots.offsite in opscrew/environments/staging/plan.yaml): the private bucket shop-staging-backups on Hetzner Object Storage (nbg1), each copy kept 60 days → off.",
-      "The bucket shop-staging-backups and the copies in it stay: OpsCrew never deletes them, and Hetzner Object Storage expires each copy after 60 days. To delete them sooner, empty and delete the bucket in the Hetzner Console (Object Storage).",
+      "The bucket shop-staging-backups and the copies in it stay: OpsCrew never deletes them, and Hetzner Object Storage expires each copy after 60 days. To delete them sooner, empty and delete the bucket in the Hetzner Cloud Console (Object Storage).",
       "Run `opscrew provision` to stop the uploads.",
     ]);
   });
@@ -667,7 +667,7 @@ describe("what a teardown leaves of the off-server copies", () => {
       const items = await offsiteCopiesLeft(deps, plan);
       expect(items).toHaveLength(1);
       expect(items[0]).toContain("The bucket shop-copies on Hetzner Object Storage (fsn1), if");
-      expect(items[0]).toContain("delete the bucket in the Hetzner Console");
+      expect(items[0]).toContain("delete the bucket in the Hetzner Cloud Console");
     }
   });
 

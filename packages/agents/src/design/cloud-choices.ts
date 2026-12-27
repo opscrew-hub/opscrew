@@ -13,6 +13,7 @@ import {
   type GcpTarget,
   isManagedCloudTarget,
 } from "@opscrew/plan-schema";
+import { cloudFacts } from "../clouds/facts";
 import type { PhaseDeps } from "../context";
 import { DISK_FIELDS, deployedComputes, requireDeployedDisk } from "../shared/cloud-data";
 import { managedDeployed } from "../shared/managed-cloud";
@@ -88,13 +89,15 @@ function unlistedChoices(
 
 /**
  * `target` without what the compute of a deployed app may not reach: a cache and a database that the
- * app has none of at the cloud yet. On AWS, 0.2.17 planned a cache and never made it.
+ * app has none of at the cloud yet.
  */
 function withoutUnreached(target: CloudTarget, deployed: CloudTarget | undefined) {
   const { cache, database, ...others } = target.components;
   const keepsDatabase = database !== undefined && deployed?.components.database !== undefined;
   const keepsCache =
-    cache !== undefined && deployed?.components.cache !== undefined && deployed.provider !== "aws";
+    cache !== undefined &&
+    deployed?.components.cache !== undefined &&
+    cloudFacts(deployed.provider).keepsUnusedCache;
   const left = [
     ...(cache === undefined || keepsCache ? [] : ["cache"]),
     ...(database === undefined || keepsDatabase ? [] : ["database"]),

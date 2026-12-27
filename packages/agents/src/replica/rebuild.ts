@@ -21,6 +21,7 @@ import { checkEnvironmentKey, serverDataFolder } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
   type DeployPlan,
+  onGitHub,
   postgresPooler,
   type ReplicaRecord,
   readArtifact,
@@ -191,7 +192,7 @@ async function requirePublished(
   services: ProvisionServices,
 ): Promise<void> {
   // Only an app on GitHub has a promotion, or its pause.
-  if (plan.cicd.provider !== "github-actions") return;
+  if (!onGitHub(plan.cicd)) return;
   const db = service.name;
   const github = await setupGitHub(deps, await requireGitRepo(deps), services);
   const pause = await deployPauseOf(github, plan);

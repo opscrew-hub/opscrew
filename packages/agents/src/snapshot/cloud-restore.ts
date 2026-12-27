@@ -22,9 +22,8 @@ import {
   sha256Hex,
 } from "@opscrew/core";
 import { formatUtc } from "@opscrew/secops";
-import { runAwsVerify } from "../aws/operations";
-import { runAzureVerify } from "../azure/operations";
-import { runGcpVerify } from "../gcp/operations";
+import { cloudOfPlan } from "../clouds";
+import { cloudFacts } from "../clouds/facts";
 import { NOTHING_CHANGED } from "../promote/shared";
 import { databasePassword } from "../provision/managed-values";
 import {
@@ -78,7 +77,7 @@ import {
   loads,
   olderText,
   restoreLines,
-  takesNone,
+  wayBackStays,
 } from "./cloud-restore-plan";
 import {
   type RestoreRecord,
@@ -277,7 +276,10 @@ const same = (a: DataTaskFound, b: DataTaskFound) =>
   a.at === b.at && a.run === b.run && a.app === b.app && a.back === b.back;
 
 /** The snapshot that the data task's run `name` puts back, where that can be told. */
-function snapshotOf({ record, backups }: Session, name: string | undefined): string | undefined {
+function snapshotOf(
+  { record, backups }: Pick<Session, "record" | "backups">,
+  name: string | undefined,
+): string | undefined {
   if (name === undefined) return undefined;
   return record.unfinished?.run === name
     ? record.unfinished.snapshot
@@ -285,7 +287,7 @@ function snapshotOf({ record, backups }: Session, name: string | undefined): str
 }
 
 /** The snapshots that restores took first, newest first. */
-const takenFirst = ({ record, backups }: Session) =>
+const takenFirst = ({ record, backups }: Pick<Session, "record" | "backups">) =>
   backups.filter(
     ({ id, name, automatic, status }) =>
       automatic !== true &&
@@ -294,17 +296,21 @@ const takenFirst = ({ record, backups }: Session) =>
   );
 
 /** What brings back what the app had before the restore that the database has now, in words. */
-function lastWayBack(s: Session): string {
+export function lastWayBack(
+  s: Pick<Session, "run" | "at" | "live" | "facts" | "copies" | "record" | "backups">,
+): string {
   const { run, at, live, facts, copies, record } = s;
   const { unfinished } = record;
   const own = unfinished?.run === live.run ? unfinished?.wayBack : undefined;
   const back = (id: string, when: string) => `\`${again(run, id)}\` puts it back, ${when}`;
-  if (takesNone(at.plugin.id, facts.size)) {
+  const { takesNone, namesSnapshots } = cloudFacts(at.plugin.id);
+  const cloud = managedCloudName(at.plugin.id);
+  if (takesNone(facts.size)) {
     if (own !== undefined && TIME.test(own)) return back(own, "as it was right before the change");
     const key = live.run?.replace("restore-", "") ?? "";
     const made = copies.own.find(({ id }) => key !== "" && id.endsWith(key))?.createdAt;
     return made === undefined
-      ? `Azure takes no snapshot by hand of a server of this size, but can go back to a time right before that restore: \`opscrew restore <that time>${run.flags}\`, such as 2026-12-25T10:00:00Z`
+      ? `${cloud} takes no snapshot by hand of a server of this size, but can go back to a time right before that restore: \`opscrew restore <that time>${run.flags}\`, such as 2026-12-25T10:00:00Z`
       : back(
           new Date(made).toISOString().replace(/\.\d+/, ""),
           "as it was when that restore made its throwaway server, without what the app wrote in the minutes after",
@@ -312,10 +318,10 @@ function lastWayBack(s: Session): string {
   }
   const restored = snapshotOf(s, live.run);
   const named = takenFirst(s).find(({ id }) => id !== restored);
-  // Where Google Cloud says no name, that restore's is the newest one taken by hand.
+  // Where the cloud says no name, that restore's is the newest one taken by hand.
   const newest =
     named ??
-    (at.plugin.id === "gcp"
+    (!namesSnapshots
       ? s.backups.find(
           ({ id, name, automatic, status }) =>
             name === undefined && automatic !== true && !UNFINISHED.test(status) && id !== restored,
@@ -325,7 +331,7 @@ function lastWayBack(s: Session): string {
     return `it is in the snapshot that restore took first, but the cloud doesn't list one now: \`opscrew snapshot list${run.flags}\` shows what there is`;
   }
   const sure = newest === named || newest.id === own;
-  return `${back(newest.id, `as it was at ${formatUtc(newest.createdAt)}`)}${sure ? "" : ". That is the newest snapshot taken by hand: Google Cloud doesn't say here that the restore took it"}`;
+  return `${back(newest.id, `as it was at ${formatUtc(newest.createdAt)}`)}${sure ? "" : `. That is the newest snapshot taken by hand: ${cloud} doesn't say here that the restore took it`}`;
 }
 
 /** Notes how far the restore came. What is done stays done, so a full disk here is a warning. */
@@ -370,13 +376,7 @@ async function answers({ run }: Session): Promise<boolean | undefined> {
   try {
     const engine = await services.engine?.(plan.infra.engine);
     const options = { plan, ...(engine === undefined ? {} : { engine }) };
-    const { provider } = plan.target;
-    const { checks } =
-      provider === "aws"
-        ? await runAwsVerify(deps, options)
-        : provider === "azure"
-          ? await runAzureVerify(deps, options)
-          : await runGcpVerify(deps, options);
+    const { checks } = await cloudOfPlan(plan).verify(deps, options);
     return checks.find(({ id }) => id.endsWith("-https-endpoint"))?.ok;
   } catch {
     return undefined;
@@ -389,7 +389,7 @@ async function wayBack(s: Session, stop: AbortSignal | undefined): Promise<strin
   const { connector, region, service, instance, plugin } = s.at;
   const cloud = managedCloudName(plugin.id);
   const stamp = deps.clock.now().toISOString().replace(/\.\d+/, "");
-  if (takesNone(plugin.id, s.facts.size)) return stamp;
+  if (cloudFacts(plugin.id).takesNone(s.facts.size)) return stamp;
   deps.reporter.step(
     `${cloud} takes a snapshot of the database as it is now, the way back: this can take minutes`,
   );
@@ -426,13 +426,13 @@ async function wayBack(s: Session, stop: AbortSignal | undefined): Promise<strin
   throw new Error(`${cloud} didn't finish the snapshot ${id} in the two hours OpsCrew waits.`);
 }
 
-/** The snapshot `id`, or on Azure the point in time it says. */
+/** The snapshot `id`, or the point in time it says at a cloud that goes back to one. */
 export async function chosen(
   run: SnapshotRun,
   at: CopyPlace,
   id: string,
 ): Promise<{ backup: ManagedCloudSnapshotEntry; point: boolean }> {
-  if (at.plugin.id !== "azure" || !TIME.test(id)) {
+  if (!cloudFacts(at.plugin.id).restoresToATime || !TIME.test(id)) {
     return { backup: await pickBackup(run, at, id, "restore"), point: false };
   }
   const [then, now] = [Date.parse(id), run.deps.clock.now().getTime()];
@@ -441,7 +441,7 @@ export async function chosen(
   if (Number.isNaN(then) || then >= now || now - then > days * 86_400_000) {
     throw new OpsCrewError(
       "INVALID_INPUT",
-      `Azure can't go back to ${id}: it keeps ${days} days, up to now. ${NOTHING_CHANGED}`,
+      `${managedCloudName(at.plugin.id)} can't go back to ${id}: it keeps ${days} days, up to now. ${NOTHING_CHANGED}`,
       { hint: `\`opscrew snapshot list${run.flags}\` shows the snapshots.` },
     );
   }
@@ -1005,7 +1005,7 @@ async function giveUp(
   const back =
     unfinished.wayBack === undefined || TIME.test(unfinished.wayBack)
       ? ""
-      : ` The snapshot ${unfinished.wayBack}, taken as the way back, stays${run.plan.target.provider === "azure" ? "" : ` and costs money until \`opscrew snapshot delete ${unfinished.wayBack}${flags}\``}.`;
+      : ` ${wayBackStays(s.at.plugin.id, unfinished.wayBack, flags)}`;
   return failure(
     `${why} ${app}${left === undefined ? " Nothing of the restore is left." : ""}${back}`,
     `Run \`${again(run, id)}\` to start it again.`,

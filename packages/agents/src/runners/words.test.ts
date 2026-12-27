@@ -1,5 +1,12 @@
+import { CICD_PROVIDERS } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
-import { deployJobPlace, pipelineBuilds, pipelinePlace } from "./words";
+import {
+  deployJobPlace,
+  hostedMachines,
+  pipelineBuilds,
+  pipelinePlace,
+  secretsPlace,
+} from "./words";
 
 describe("whose machines a pipeline runs on (#638)", () => {
   it("names the Git host's machines, or the user's own there", () => {
@@ -17,6 +24,25 @@ describe("whose machines a pipeline runs on (#638)", () => {
     expect(pipelineBuilds({ provider: "github-actions" })).toBe(
       "GitHub's machines build its image",
     );
+  });
+
+  it("has words for every Git host (119)", () => {
+    expect(CICD_PROVIDERS.map(hostedMachines)).toEqual([
+      "GitHub's machines",
+      "GitLab's machines",
+      "Forgejo's machines",
+      "Gitea's machines",
+      "Microsoft's machines",
+      "Bitbucket's machines",
+    ]);
+    expect(CICD_PROVIDERS.map((provider) => secretsPlace({ provider }))).toEqual([
+      "GitHub Actions",
+      "GitLab",
+      "Forgejo",
+      "Gitea",
+      "Azure DevOps",
+      "Bitbucket",
+    ]);
   });
 
   it("keeps OpsCrew's own runners' words", () => {

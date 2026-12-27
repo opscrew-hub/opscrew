@@ -77,6 +77,14 @@ export const CLOUD_TARGET_PROVIDERS: readonly CloudProviderDefinition[] = CLOUD_
 );
 
 /**
+ * The built-in cloud providers whose buckets may hold the encrypted copies of an app's snapshots, in
+ * order: those `declaration.json` says so of (`objectStorage.backups`, feature 119).
+ */
+export const BACKUP_STORAGE_CLOUDS: readonly CloudProviderDefinition[] = CLOUD_PROVIDERS.filter(
+  (provider) => provider.objectStorage?.backups !== undefined,
+);
+
+/**
  * Each cloud provider's credential variables and its name, for help texts: the first variable
  * (`HCLOUD_TOKEN for Hetzner Cloud`), or every variable of a set all of which are needed
  * (`A, B, C and D for Contabo`).

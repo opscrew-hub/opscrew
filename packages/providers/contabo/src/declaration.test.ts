@@ -19,6 +19,7 @@ describe("Contabo's declaration", () => {
         reverseDns:
           "Set it to the mail server's name on the server's IP address, through the provider's console or API.",
       },
+      objectStorage: { backups: false },
     });
   });
 

@@ -475,6 +475,7 @@ ${destinationRunningCheck}
 if [ "$state_status" != purging ]; then
   update_move_state purge-source started "" purging
 fi`,
+        { finishes: true },
       ),
       verify: buildScript(
         "game-migrate.purge-source.guard.verify",

@@ -1,11 +1,13 @@
 import { mkdir, readFile, rm } from "node:fs/promises";
 import { devNull } from "node:os";
 import { dirname, join } from "node:path";
-import type {
-  IacEngine,
-  ObjectStorageApi,
-  PhaseName,
-  ProviderObjectStorage,
+import {
+  type IacEngine,
+  OBJECT_STORAGE_PROVIDERS,
+  type ObjectStorageApi,
+  type ObjectStorageProviderId,
+  type PhaseName,
+  type ProviderObjectStorage,
 } from "@opscrew/contracts";
 import {
   canonicalJson,
@@ -14,6 +16,7 @@ import {
   isPpk,
   OpsCrewError,
   openSshFromPpk,
+  orText,
   type ProjectPaths,
   readTextIfExists,
   realSleep,
@@ -27,23 +30,25 @@ import {
   PREVIOUS_BUCKET_PROFILE,
   type ProviderBucket,
   providerBucket,
+  providerStorage,
   type RenderedFile,
   STORAGE_NAMES,
   STORAGE_PRICES,
   storageRootDir,
 } from "@opscrew/iac-templates";
 import { backupsBucketOf, type DeployPlan, snapshotOffsiteOf } from "@opscrew/plan-schema";
+import { BACKUP_STORAGE_CLOUDS } from "@opscrew/providers";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
-import { CONTABO_STORAGE_GB } from "../design/storage";
+import { orderedStorageAt } from "../design/storage";
 import { vpsConnector } from "../providers";
 import type { RefreshRecoveryOptions } from "../secrets";
 import { keyFilePath, knownRecipients } from "../secrets/store";
 import {
   backupsStateFile,
   r2Endpoint,
-  STORAGE_ENDPOINTS,
   type StorageLogin,
+  storageEndpoint,
   storageStateFile,
 } from "../shared";
 import { credentialsMissing } from "../shared/errors";
@@ -108,54 +113,59 @@ const LEFT_KEY_VARS = new Map<KeyVars, KeyVars>([
 /** A bucket as its key, its marker and its S3 endpoint need it. */
 type Bucket = Pick<ProviderBucket, "provider" | "bucket" | "region">;
 
+/** A bucket in a storage OpsCrew orders from its provider. */
+type OrderedBucket = Bucket & { provider: ObjectStorageProviderId };
+
+const isOrdered = (bucket: Bucket): bucket is OrderedBucket =>
+  orderedStorageAt(bucket.provider) !== undefined;
+
 /**
- * A bucket whose key the user creates: every provider's but Contabo's, which Contabo makes, and
- * the user's own S3-compatible bucket of the off-server copies (`s3`, at its `endpoint`).
+ * A bucket whose key the user creates: at R2, at a cloud provider whose storage OpsCrew doesn't order
+ * ({@link orderedStorageAt}), or the user's own S3-compatible bucket of the off-server copies (`s3`,
+ * at its `endpoint`).
  */
 type UserKeyedBucket = Pick<Bucket, "bucket"> &
-  (
-    | { provider: Exclude<BucketProvider, "contabo">; endpoint?: undefined }
-    | { provider: "s3"; endpoint: string }
-  );
+  ({ provider: BucketProvider; endpoint?: undefined } | { provider: "s3"; endpoint: string });
 
 /** Where a bucket whose key the user creates is, in words: the provider, or the endpoint's host. */
 function keyedStorageName(bucket: UserKeyedBucket): string {
   return bucket.provider === "s3" ? new URL(bucket.endpoint).host : STORAGE_NAMES[bucket.provider];
 }
 
-/** The steps to create the key in each provider's console, for `app` and `bucket`. */
-const KEY_STEPS: Readonly<
-  Record<UserKeyedBucket["provider"], (app: string, bucket: string) => string[]>
-> = {
-  hetzner: (app) => [
-    "Open the Hetzner Cloud Console (https://console.hetzner.cloud), choose the project the server is in, and go to Security → S3 credentials.",
-    `Choose Generate credentials, with the description opscrew-${app}. A Hetzner key works for every bucket of its project; a key of this app's own can be revoked without touching other apps.`,
-    "Copy the access key and the secret key: Hetzner shows the secret key only once.",
-  ],
-  digitalocean: (app) => [
-    "Open Spaces Object Storage → Access Keys in the DigitalOcean control panel (https://cloud.digitalocean.com/spaces/access_keys) and choose Create Access Key.",
-    `Choose Full Access (a key limited to buckets cannot create the bucket) and name it opscrew-${app}.`,
-    "Copy the access key ID and the secret key: DigitalOcean shows the secret key only once.",
-  ],
-  r2: (app, bucket) => [
-    "Open R2 Object Storage in the Cloudflare dashboard (https://dash.cloudflare.com), choose Manage API tokens, then Create Account API token.",
-    `Name it opscrew-${app}, give it the Object Read & Write permission, apply it to specific buckets only and pick ${bucket}.`,
-    "Create it and copy the 32-character hex Access Key ID and 64-character hex Secret Access Key (not the Cloudflare API token value): Cloudflare shows the secret only once.",
-  ],
-  s3: (app, bucket) => [
-    `In your storage provider's console, create an access key named opscrew-${app} that can list, read, write and delete objects in the bucket ${bucket}, and only there where the provider allows it.`,
-    "Copy the access key ID and the secret key: most providers show the secret only once.",
-  ],
+/** How the user makes a bucket's key: the console's steps for `app` and `bucket`, and its place. */
+interface KeyAdvice {
+  steps(app: string, bucket: string): readonly string[];
+  /** Where a replaced key is revoked. */
+  place: string;
+}
+
+/** The keys of buckets that are at no cloud provider. */
+const OTHER_KEYS: Readonly<Record<"r2" | "s3", KeyAdvice>> = {
+  r2: {
+    steps: (app, bucket) => [
+      "Open R2 Object Storage in the Cloudflare dashboard (https://dash.cloudflare.com), choose Manage API tokens, then Create Account API token.",
+      `Name it opscrew-${app}, give it the Object Read & Write permission, apply it to specific buckets only and pick ${bucket}.`,
+      "Create it and copy the 32-character hex Access Key ID and 64-character hex Secret Access Key (not the Cloudflare API token value): Cloudflare shows the secret only once.",
+    ],
+    place:
+      "Cloudflare dashboard → R2 Object Storage → Manage API tokens (https://dash.cloudflare.com)",
+  },
+  s3: {
+    steps: (app, bucket) => [
+      `In your storage provider's console, create an access key named opscrew-${app} that can list, read, write and delete objects in the bucket ${bucket}, and only there where the provider allows it.`,
+      "Copy the access key ID and the secret key: most providers show the secret only once.",
+    ],
+    place: "your storage provider's console",
+  },
 };
 
-/** Where to revoke a replaced storage key in each provider's console. */
-const REVOKE_WHERE: Readonly<Record<UserKeyedBucket["provider"], string>> = {
-  hetzner: "Hetzner Cloud Console → Security → S3 credentials (https://console.hetzner.cloud)",
-  digitalocean:
-    "DigitalOcean control panel → Spaces Object Storage → Access Keys (https://cloud.digitalocean.com/spaces/access_keys)",
-  r2: "Cloudflare dashboard → R2 Object Storage → Manage API tokens (https://dash.cloudflare.com)",
-  s3: "your storage provider's console",
-};
+/** The {@link KeyAdvice} of a bucket at `provider`: a cloud provider's is in its definition. */
+function keyAdvice(provider: UserKeyedBucket["provider"]): KeyAdvice {
+  if (provider === "r2" || provider === "s3") return OTHER_KEYS[provider];
+  const key = providerStorage(provider)?.key;
+  if (key?.made !== "console") throw new Error(`The user makes no key at ${provider}.`);
+  return key;
+}
 
 /**
  * Shortens an access key ID (`first6…last4`) so the user can identify which old key to revoke
@@ -169,7 +179,7 @@ function maskKeyId(accessKeyId: string): string {
 const KEY_PART = /^[A-Za-z0-9+/=_.-]{16,256}$/;
 
 const StoredKeySchema = z.object({
-  provider: z.enum(["r2", "digitalocean", "hetzner", "s3"]),
+  provider: z.enum(["r2", ...OBJECT_STORAGE_PROVIDERS, "s3"]),
   bucket: z.string(),
   /**
    * An R2 bucket's Cloudflare account: the same-named buckets of two accounts keep their own keys
@@ -201,9 +211,9 @@ function keyHint(
   command: string,
   how: { asks: boolean; vars: KeyVars },
 ): string {
-  const steps = KEY_STEPS[bucket.provider](app, bucket.bucket).map(
-    (step, i) => `${i + 1}. ${step}`,
-  );
+  const steps = keyAdvice(bucket.provider)
+    .steps(app, bucket.bucket)
+    .map((step, i) => `${i + 1}. ${step}`);
   const variables = `${how.vars.accessKeyId} and ${how.vars.secretAccessKey}`;
   const left = LEFT_KEY_VARS.get(how.vars);
   const moving =
@@ -397,10 +407,10 @@ export async function forgetStorageKey(
  * provider token in a private file ({@link storageKeyFile}, mode 0600, outside the repository,
  * beside the other buckets' keys). While a move takes the bucket along
  * (`plan.retarget.from.objectStorage`), those variables hold only the key of the bucket being left,
- * and the new bucket's is read from {@link NEW_STORAGE_KEY_VARS} instead. Hetzner's and Spaces' key is needed before the bucket, R2's (a
+ * and the new bucket's is read from {@link NEW_STORAGE_KEY_VARS} instead. A cloud provider's key is needed before the bucket, R2's (a
  * token limited to the bucket) after it. An R2 bucket names its Cloudflare `account`: its key is
  * kept with it, and while a move to another Cloudflare account (`plan.cloudflareMove`) takes the
- * bucket along, the bucket in the account it goes to reads {@link NEW_STORAGE_KEY_VARS}. A bucket in Contabo's storage has the key Contabo made
+ * bucket along, the bucket in the account it goes to reads {@link NEW_STORAGE_KEY_VARS}. A bucket in a storage OpsCrew orders has the key the provider made
  * with the storage, read through its API ({@link orderedStorageKey}), never asked, kept or
  * taken from the variables. Registered with the redactor.
  * @throws OpsCrewError `CREDENTIALS_MISSING` with the steps when no key is known and nobody can be
@@ -424,7 +434,7 @@ export async function requireStorageKey(
 ): Promise<StorageLogin> {
   const bucket = options.bucket ?? providerBucket(plan);
   if (bucket === undefined) throw new Error("The plan has no bucket at a provider.");
-  if (bucket.provider === "contabo") return orderedStorageKey(deps, bucket, services, options);
+  if (isOrdered(bucket)) return orderedStorageKey(deps, bucket, services, options);
   const leaving = plan.retarget?.from.objectStorage;
   const moveTo = plan.cloudflareMove?.to.accountId;
   const vars =
@@ -445,8 +455,8 @@ export async function requireStorageKey(
 /**
  * The user's key for the bucket of the off-server copies (`snapshots.offsite`, 024 plan.md 7.), as
  * {@link requireStorageKey} gets the app's: from {@link OFFSITE_KEY_VARS}, else the key kept for
- * that bucket beside the others, else asked once (interactive runs only) and kept. Hetzner's,
- * Spaces' and the user's own bucket's (`s3`) key is needed before any change, R2's (a token
+ * that bucket beside the others, else asked once (interactive runs only) and kept. A cloud
+ * provider's and the user's own bucket's (`s3`) key is needed before any change, R2's (a token
  * limited to the bucket) after its bucket. An R2 bucket names its Cloudflare `account`, as with
  * {@link requireStorageKey}; the bucket in the account a move goes to reads
  * {@link NEW_OFFSITE_KEY_VARS}. Registered with the redactor.
@@ -646,7 +656,7 @@ async function bucketKey(
     const answer = await services.askStorageKey({
       provider: name,
       bucket: bucket.bucket,
-      steps: KEY_STEPS[bucket.provider](what.keyName, bucket.bucket),
+      steps: [...keyAdvice(bucket.provider).steps(what.keyName, bucket.bucket)],
     });
     const entered = {
       accessKeyId: answer.accessKeyId.trim(),
@@ -683,7 +693,7 @@ async function bucketKey(
     previous.accessKeyId !== key.accessKeyId
   ) {
     deps.reporter.info(
-      `Revoke the old ${name} key (${maskKeyId(previous.accessKeyId)}) in ${REVOKE_WHERE[bucket.provider]} once the app deploys with the new key.`,
+      `Revoke the old ${name} key (${maskKeyId(previous.accessKeyId)}) in ${keyAdvice(bucket.provider).place} once the app deploys with the new key.`,
     );
   }
   deps.redactor.addLiteral(key.accessKeyId, "storage-key");
@@ -692,12 +702,12 @@ async function bucketKey(
 }
 
 /**
- * What OpsCrew knows of the object storage that holds the environment's bucket at Contabo: its id,
- * so a storage Contabo no longer lists is noticed. Without `storageId`, an order OpsCrew sent and
+ * What OpsCrew knows of the ordered object storage that holds the environment's bucket: its id,
+ * so a storage the provider no longer lists is noticed. Without `storageId`, an order OpsCrew sent and
  * whose outcome it does not know: it may still be under way, so no second one is offered.
  */
 const OrderedStorageRecordSchema = z.object({
-  provider: z.literal("contabo"),
+  provider: z.enum(OBJECT_STORAGE_PROVIDERS),
   region: z.string(),
   storageId: z.string().optional(),
   at: z.string(),
@@ -709,12 +719,20 @@ export function orderedStorageFile(paths: Pick<ProjectPaths, "projectHomeDir">):
   return join(paths.projectHomeDir, "object-storage.json");
 }
 
-/** The environment's {@link OrderedStorageRecord}, or undefined; a damaged one stops. */
+/** The storage OpsCrew orders at `provider`, which must be one ({@link orderedStorageAt}). */
+function orderedAt(provider: string) {
+  const ordered = orderedStorageAt(provider);
+  if (ordered === undefined) throw new Error(`OpsCrew orders no object storage at ${provider}.`);
+  return ordered;
+}
+
+/** The environment's {@link OrderedStorageRecord} at `provider`, or undefined; a damaged one stops. */
 async function readOrderedStorage(
   deps: Pick<PhaseDeps, "paths">,
+  provider: string,
 ): Promise<OrderedStorageRecord | undefined> {
   const file = orderedStorageFile(deps.paths);
-  return readRecord(
+  const record = await readRecord(
     file,
     OrderedStorageRecordSchema,
     () =>
@@ -722,31 +740,37 @@ async function readOrderedStorage(
         "ARTIFACT_INVALID",
         `OpsCrew's note of the app's object storage (${file}) is damaged, so OpsCrew stopped. Nothing was changed.`,
         {
-          hint: "Check in Contabo's Customer Control Panel which object storage holds the app's bucket, delete that file, then run the command again.",
+          hint: `Check in ${orderedAt(provider).panel} which object storage holds the app's bucket, delete that file, then run the command again.`,
         },
       ),
   );
+  return record?.provider === provider ? record : undefined;
 }
 
-async function writeOrderedStorage(
-  deps: PhaseDeps,
-  record: Omit<OrderedStorageRecord, "provider" | "at">,
-) {
+async function writeOrderedStorage(deps: PhaseDeps, record: Omit<OrderedStorageRecord, "at">) {
   const at = deps.clock.now().toISOString();
-  await writeRecord(orderedStorageFile(deps.paths), { provider: "contabo", ...record, at });
+  await writeRecord(orderedStorageFile(deps.paths), { ...record, at });
 }
 
 /**
- * Contabo's object storage API: the run's (tests), else its connector's.
- * @throws OpsCrewError `CREDENTIALS_MISSING` when Contabo's credentials are not set.
+ * The object storage API of `provider`: the run's (tests), else its connector's.
+ * @throws OpsCrewError `CREDENTIALS_MISSING` when the provider's credentials are not set, and
+ * `INTERNAL`, naming the provider, when its connector can't order its storage.
  */
 function orderedStorageApi(
   deps: Pick<PhaseDeps, "env" | "fetch" | "redactor" | "version">,
   services: Pick<ProvisionServices, "objectStorage">,
+  provider: ObjectStorageProviderId,
 ): ObjectStorageApi {
-  const api = services.objectStorage ?? vpsConnector("contabo", deps).objectStorage;
-  if (api !== undefined) return api;
-  throw credentialsMissing("contabo");
+  if (services.objectStorage !== undefined) return services.objectStorage;
+  const connector = vpsConnector(provider, deps);
+  if (connector.objectStorage !== undefined) return connector.objectStorage;
+  if (!connector.configured) throw credentialsMissing(provider);
+  throw new OpsCrewError(
+    "INTERNAL",
+    `OpsCrew cannot order ${orderedAt(provider).name}: its connector for ${connector.displayName} has no object storage API. Nothing was changed.`,
+    { hint: "This is a bug in OpsCrew; please report it." },
+  );
 }
 
 /** Where the bucket's storage is, in words: `Contabo Object Storage in EU`. */
@@ -755,18 +779,20 @@ function storageWords(bucket: Pick<ProviderBucket, "provider" | "region">): stri
 }
 
 /**
- * The account's storage in the bucket's region (Contabo sells one per region), whoever ordered
+ * The account's storage in the bucket's region (the provider sells one per region), whoever ordered
  * it, recorded by its id; undefined when there is none and nothing is under way.
  * @throws OpsCrewError `PHASE_PRECONDITION` when the recorded storage is no longer listed, or an
  * order OpsCrew sent may still be under way: never a second order then.
  */
 async function knownStorage(
   deps: PhaseDeps,
-  bucket: Bucket,
+  bucket: OrderedBucket,
   api: ObjectStorageApi,
   command: string,
 ): Promise<ProviderObjectStorage | undefined> {
-  const record = await readOrderedStorage(deps);
+  const { provider } = bucket;
+  const { who, panel } = orderedAt(provider);
+  const record = await readOrderedStorage(deps, provider);
   const mine = record?.region === bucket.region ? record : undefined;
   const found = await api.find(bucket.region);
   const file = orderedStorageFile(deps.paths);
@@ -775,22 +801,22 @@ async function knownStorage(
     if (mine.storageId === undefined) {
       throw new OpsCrewError(
         "PHASE_PRECONDITION",
-        `An order of ${storageWords(bucket)} that OpsCrew sent got no clear answer, and Contabo lists no storage there yet: the order may still be in progress. Nothing was changed.`,
+        `An order of ${storageWords(bucket)} that OpsCrew sent got no clear answer, and ${who} lists no storage there yet: the order may still be in progress. Nothing was changed.`,
         {
-          hint: `Check Object Storage in Contabo's Customer Control Panel, then run \`${command}\` again. If the panel shows no storage and no order there, delete ${file} first: OpsCrew then plans a new order.`,
+          hint: `Check Object Storage in ${panel}, then run \`${command}\` again. If the panel shows no storage and no order there, delete ${file} first: OpsCrew then plans a new order.`,
         },
       );
     }
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
-      `Contabo no longer lists the ${storageWords(bucket)} that holds the app's bucket (${mine.storageId}). Nothing was changed.`,
+      `${who} no longer lists the ${storageWords(bucket)} that holds the app's bucket (${mine.storageId}). Nothing was changed.`,
       {
-        hint: `Check Object Storage in Contabo's Customer Control Panel. If the storage is gone, delete ${file} and run \`${command}\` again: OpsCrew then plans a new one.`,
+        hint: `Check Object Storage in ${panel}. If the storage is gone, delete ${file} and run \`${command}\` again: OpsCrew then plans a new one.`,
       },
     );
   }
   if (mine?.storageId !== found.id) {
-    await writeOrderedStorage(deps, { region: bucket.region, storageId: found.id });
+    await writeOrderedStorage(deps, { provider, region: bucket.region, storageId: found.id });
     deps.reporter.info(`The app's bucket goes into the ${storageWords(bucket)} (${found.id}).`);
   }
   return found;
@@ -816,19 +842,19 @@ async function storageKeyOf(
 }
 
 /**
- * The key of a bucket in Contabo's storage with the storage's S3 endpoint, once the storage
- * exists: the key Contabo made with it, read through Contabo's API (never asked, kept in a file or
+ * The key of a bucket in an ordered storage with the storage's S3 endpoint, once the storage
+ * exists: the key the provider made with it, read through its API (never asked, kept in a file or
  * printed). A storage whose cancellation the user asked for still answers until it ends, so its
  * key is read too.
  * @throws OpsCrewError `PHASE_PRECONDITION` when the storage is not ordered yet.
  */
-export async function orderedStorageKey(
+async function orderedStorageKey(
   deps: PhaseDeps,
-  bucket: Bucket,
+  bucket: OrderedBucket,
   services: Pick<ProvisionServices, "objectStorage">,
   options: { command: string; already?: string },
 ): Promise<StorageLogin> {
-  const api = orderedStorageApi(deps, services);
+  const api = orderedStorageApi(deps, services, bucket.provider);
   const storage = await knownStorage(deps, bucket, api, options.command);
   if (storage === undefined) {
     throw new OpsCrewError(
@@ -841,7 +867,7 @@ export async function orderedStorageKey(
 }
 
 /**
- * The line said after `--delete-data` deleted a bucket in Contabo's storage: the storage stays,
+ * The line said after `--delete-data` deleted a bucket in an ordered storage: the storage stays,
  * since other buckets may use it, and the user cancels it when nothing does. Undefined for every
  * other bucket.
  */
@@ -849,15 +875,16 @@ export async function orderedStorageStays(
   deps: Pick<PhaseDeps, "paths">,
   bucket: Pick<ProviderBucket, "provider" | "region">,
 ): Promise<string | undefined> {
-  if (bucket.provider !== "contabo") return undefined;
-  const id = (await readOrderedStorage(deps))?.storageId;
-  return `${STORAGE_NAMES.contabo}${id === undefined ? "" : ` ${id}`} in ${bucket.region} stays and is billed monthly, as other buckets may use it; when nothing uses it, cancel it in Contabo's Customer Control Panel.`;
+  const ordered = orderedStorageAt(bucket.provider);
+  if (ordered === undefined) return undefined;
+  const id = (await readOrderedStorage(deps, bucket.provider))?.storageId;
+  return `${ordered.name}${id === undefined ? "" : ` ${id}`} in ${bucket.region} stays and is billed monthly, as other buckets may use it; when nothing uses it, cancel it in ${ordered.panel}.`;
 }
 
 /** The plan that orders the object storage, whose SHA-256 its approval binds. */
 interface StorageOrderPlan {
   kind: "object-storage-order";
-  provider: "contabo";
+  provider: ObjectStorageProviderId;
   region: string;
   sizeTb: number;
   displayName: string;
@@ -872,12 +899,13 @@ export function storageOrderPlanFile(paths: Pick<ProjectPaths, "files">, hash: s
 /** The order plan in plain English, with its hash: shown before the approval. */
 function orderPlanText(plan: StorageOrderPlan, hash: string): string[] {
   const price = formatMoney({ amount: plan.price.monthly, currency: plan.price.currency });
+  const { who, name, panel, transfer } = orderedAt(plan.provider);
   return [
-    `Object storage plan: order ${STORAGE_NAMES.contabo} in ${plan.region} through Contabo's API, named ${plan.displayName}.`,
-    `  + ${plan.sizeTb * 1000} GB, from ${price}/month with free transfer (${plan.price.source}, checked ${plan.price.checkedOn}); a larger size costs what Contabo charges.`,
-    "  Contabo sells one storage per region: every bucket of your account in this region goes into it.",
-    "  Contabo bills it monthly, and OpsCrew never cancels it, as other buckets may use it: when nothing uses it, cancel it in Contabo's Customer Control Panel.",
-    "  Its S3 key is made by Contabo with it: OpsCrew reads it through Contabo's API and gives it to the app as a secret, never printing or storing it.",
+    `Object storage plan: order ${name} in ${plan.region} through ${who}'s API, named ${plan.displayName}.`,
+    `  + ${plan.sizeTb * 1000} GB, from ${price}/month with ${transfer} (${plan.price.source}, checked ${plan.price.checkedOn}); a larger size costs what ${who} charges.`,
+    `  ${who} sells one storage per region: every bucket of your account in this region goes into it.`,
+    `  ${who} bills it monthly, and OpsCrew never cancels it, as other buckets may use it: when nothing uses it, cancel it in ${panel}.`,
+    `  Its S3 key is made by ${who} with it: OpsCrew reads it through ${who}'s API and gives it to the app as a secret, never printing or storing it.`,
     `Order plan hash: ${hash}`,
   ];
 }
@@ -891,14 +919,14 @@ export type OrderedStorage =
     };
 
 /**
- * Before the `storage` root of a bucket in Contabo's storage: the storage it goes into. The
- * account's storage in the bucket's region, whoever ordered it (Contabo sells one per region),
- * else a new one, ordered through Contabo's API after its plan (region, size, price, that OpsCrew
+ * Before the `storage` root of a bucket in a storage OpsCrew orders: the storage it goes into. The
+ * account's storage in the bucket's region, whoever ordered it (the provider sells one per region),
+ * else a new one, ordered through the provider's API after its plan (region, size, price, that OpsCrew
  * never cancels it) is shown and approved by its SHA-256 (`iac-apply`). A storage whose
  * cancellation the user asked for stops here: the bucket would go with it. Before the order, a
- * record notes it, so an order whose outcome is unknown is never sent twice; Contabo's refusal
+ * record notes it, so an order whose outcome is unknown is never sent twice; a refusal
  * (nothing was ordered) removes it. With `planOnly`, the plan is shown and saved, and its hash
- * returned for `--approve`: nothing is ordered. Returns the key Contabo made with the storage
+ * returned for `--approve`: nothing is ordered. Returns the key the provider made with the storage
  * (read through its API, registered with the redactor) and its S3 endpoint once it exists.
  * @throws OpsCrewError `APPROVAL_REFUSED` when the order is not approved: nothing was ordered.
  */
@@ -909,24 +937,28 @@ export async function prepareOrderedStorage(
   options: { command: string; phase: PhaseName; planOnly?: boolean | undefined },
 ): Promise<OrderedStorage> {
   const bucket = providerBucket(plan);
-  if (bucket?.provider !== "contabo") throw new Error("The plan has no bucket at Contabo.");
-  const api = orderedStorageApi(deps, services);
+  if (bucket === undefined || !isOrdered(bucket)) {
+    throw new Error("The plan has no bucket in a storage OpsCrew orders.");
+  }
+  const { provider } = bucket;
+  const { who, panel, sizeGb } = orderedAt(provider);
+  const api = orderedStorageApi(deps, services, provider);
   const known = await knownStorage(deps, bucket, api, options.command);
   if (known?.cancelledUntil !== undefined) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
-      `Your ${storageWords(bucket)} (${known.id}) is cancelled and ends on ${known.cancelledUntil}, and Contabo sells one storage per region, so OpsCrew can neither use it nor order another. Nothing was changed.`,
+      `Your ${storageWords(bucket)} (${known.id}) is cancelled and ends on ${known.cancelledUntil}, and ${who} sells one storage per region, so OpsCrew can neither use it nor order another. Nothing was changed.`,
       {
-        hint: `Revoke the cancellation in Contabo's Customer Control Panel (Object Storage), then run \`${options.command}\` again.`,
+        hint: `Revoke the cancellation in ${panel} (Object Storage), then run \`${options.command}\` again.`,
       },
     );
   }
   if (known !== undefined) return { key: await storageKeyOf(deps, api, known) };
   const order: StorageOrderPlan = {
     kind: "object-storage-order",
-    provider: "contabo",
+    provider,
     region: bucket.region,
-    sizeTb: CONTABO_STORAGE_GB / 1000,
+    sizeTb: sizeGb / 1000,
     displayName: `opscrew-${plan.app.name}`,
     price: bucket.price,
   };
@@ -956,8 +988,8 @@ export async function prepareOrderedStorage(
     );
   }
   await deps.approvals.assertApprovedPlan(hash);
-  await writeOrderedStorage(deps, { region: bucket.region });
-  deps.reporter.step(`Ordering ${storageWords(bucket)} (Contabo makes it ready in a few minutes)`);
+  await writeOrderedStorage(deps, { provider, region: bucket.region });
+  deps.reporter.step(`Ordering ${storageWords(bucket)} (${who} makes it ready in a few minutes)`);
   const answer = await api.order({
     region: order.region,
     sizeTb: order.sizeTb,
@@ -967,18 +999,18 @@ export async function prepareOrderedStorage(
     await rm(orderedStorageFile(deps.paths), { force: true });
     throw new OpsCrewError(
       "PROVIDER_ERROR",
-      `Contabo refused the order of ${storageWords(bucket)}, so nothing was ordered: ${deps.redactor.redact(answer.refused)}`,
-      { hint: `Fix what Contabo named, then run \`${options.command}\` again.` },
+      `${who} refused the order of ${storageWords(bucket)}, so nothing was ordered: ${deps.redactor.redact(answer.refused)}`,
+      { hint: `Fix what ${who} named, then run \`${options.command}\` again.` },
     );
   }
   const storage = answer.ordered;
-  await writeOrderedStorage(deps, { region: bucket.region, storageId: storage.id });
+  await writeOrderedStorage(deps, { provider, region: bucket.region, storageId: storage.id });
   await deps.audit.append({
     kind: "provider-call",
     actor: "opscrew",
     action: "order object storage",
     phase: options.phase,
-    target: `contabo object storage ${storage.id}`,
+    target: `${provider} object storage ${storage.id}`,
     detail: `${bucket.region}, ${order.sizeTb} TB`,
   });
   deps.reporter.success(`Ordered ${storageWords(bucket)} (${storage.id}).`);
@@ -1005,7 +1037,7 @@ export function requireR2Cloudflare(plan: DeployPlan, cloudflare: CloudflareSetu
       "PHASE_PRECONDITION",
       "opscrew/plan.yaml keeps the off-server copies of the app's snapshots on Cloudflare R2, but the app has no domain on Cloudflare, so OpsCrew has no Cloudflare account to create their bucket in. Nothing was changed.",
       {
-        hint: "Give the app a domain on Cloudflare (`opscrew dns --domain <hostname>`), or keep the copies at Hetzner or DigitalOcean (`opscrew snapshot offsite on --to hetzner --region <region>`), then run the command again.",
+        hint: `Give the app a domain on Cloudflare (\`opscrew dns --domain <hostname>\`), or keep the copies at ${orText(BACKUP_STORAGE_CLOUDS.map(({ name }) => name))} (\`opscrew snapshot offsite on --to ${BACKUP_STORAGE_CLOUDS[0]?.id} --region <region>\`), then run the command again.`,
       },
     );
   }
@@ -1013,7 +1045,7 @@ export function requireR2Cloudflare(plan: DeployPlan, cloudflare: CloudflareSetu
 
 /**
  * What the app receives besides `key`: R2's endpoint, from the zone's Cloudflare account; a
- * bucket in Contabo's storage has its storage's endpoint in `key`.
+ * bucket in an ordered storage has its storage's endpoint in `key`.
  */
 export function storageLogin(
   plan: DeployPlan,
@@ -1025,7 +1057,7 @@ export function storageLogin(
 }
 
 /**
- * The engine's environment for the `storage` root. For Spaces and Hetzner the `aws` provider
+ * The engine's environment for the `storage` root. For a cloud provider's bucket the `aws` provider
  * reads the user's key from `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, never a `TF_VAR_`
  * (the saved plan would keep it); every other `AWS_*` variable is left out and the AWS config and
  * credentials files point at the null device, so the user's own AWS login (a session token, a
@@ -1058,7 +1090,7 @@ export function backupsEngineEnv(
 
 /**
  * `env` without `AWS_*`, with `key` for the `aws` provider and no AWS files but `credentials`;
- * a Contabo storage's endpoint, which comes with its key, as `TF_VAR_endpoint`.
+ * an ordered storage's endpoint, which comes with its key, as `TF_VAR_endpoint`.
  */
 function s3EngineEnv(
   env: Record<string, string | undefined>,
@@ -1108,9 +1140,9 @@ export function offsiteValues(
   } else if (offsite.provider === "s3") {
     endpoint = offsite.endpoint;
   } else {
-    const at = STORAGE_ENDPOINTS[offsite.provider];
+    const at = storageEndpoint(offsite, undefined);
     if (at === undefined) throw new Error(`No S3 endpoint is known for ${offsite.provider}.`);
-    endpoint = at(offsite.region);
+    endpoint = at;
   }
   return {
     [v.endpoint]: endpoint,
@@ -1163,7 +1195,7 @@ export async function requireOffsiteRecipient(
 
 /**
  * Before any change of a run with `snapshots.offsite` (024 plan.md 7., D16): the copies' login
- * ({@link requireOffsiteLogin}: a Hetzner, Spaces or own bucket's key, or an SFTP machine's private
+ * ({@link requireOffsiteLogin}: a cloud provider's or own bucket's key, or an SFTP machine's private
  * key; R2's comes after its bucket), and, unless the run only plans, the age key they are encrypted to ({@link requireOffsiteRecipient}).
  */
 export async function offsitePreflight(
@@ -1197,7 +1229,7 @@ export async function offsitePreflight(
 
 /**
  * {@link offsiteValues} for the deploy secrets or the stack, when `snapshots.offsite` is on: the
- * bucket's key (`key`, read before the bucket at Hetzner and Spaces; R2's, a token limited to the
+ * bucket's key (`key`, read before the bucket at a cloud provider; R2's, a token limited to the
  * bucket, asked now that it exists) and the first recipient of the recovery copy
  * (`knownRecipients`). When there is none yet (the first provision) and `github` is given, the
  * recovery copy is brought up to date now, which makes its age key (D11), and is returned for the
@@ -1291,7 +1323,7 @@ export async function withPreviousBucketKey<T>(
   }
 }
 
-/** The bucket's resource at Hetzner and Spaces, in the `storage` and the `backups` root. */
+/** The bucket's resource at a cloud provider, in the `storage` and the `backups` root. */
 const S3_BUCKET = "aws_s3_bucket.this";
 
 /**
@@ -1325,7 +1357,7 @@ export function backupsCreateFile(paths: Pick<ProjectPaths, "projectHomeDir">): 
 }
 
 const CreateMarkerSchema = z.object({
-  provider: z.enum(["r2", "digitalocean", "hetzner", "contabo"]),
+  provider: z.enum(["r2", ...OBJECT_STORAGE_PROVIDERS]),
   bucket: z.string(),
   region: z.string(),
   planHash: z.string(),
@@ -1386,7 +1418,7 @@ function writeMarker(deps: PhaseDeps, root: BucketRoot, planHash: string) {
 
 const removeMarker = (root: BucketRoot) => rm(root.markerFile, { force: true });
 
-/** What a failed apply of a bucket root at Hetzner or Spaces needs to keep the bucket. */
+/** What a failed apply of a bucket root at a cloud provider needs to keep the bucket. */
 interface FailedBucketApply {
   engine: IacEngine;
   root: BucketRoot;

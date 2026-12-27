@@ -709,6 +709,101 @@ export interface ProviderOutgoingMailDeclaration {
 }
 
 /**
+ * That the provider sells buckets OpsCrew uses (feature 119): only what the plan's schema needs. All
+ * else is in the definition's {@link ProviderObjectStorageSpec}.
+ */
+export interface ProviderObjectStorageDeclaration {
+  /** Whether a bucket there may hold the encrypted copies of an app's snapshots. */
+  backups: boolean;
+}
+
+/** The use an object storage's price is estimated for: GB stored all month and GB sent out a month. */
+export interface ObjectStorageUse {
+  storageGb: number;
+  egressGbPerMonth: number;
+}
+
+/** An object storage's monthly estimate, without VAT and not rounded, with where it comes from. */
+export interface ObjectStoragePrice {
+  amount: number;
+  currency: Currency;
+  /** What the user should know about the figure, such as a base price charged per account. */
+  note?: string;
+  source: string;
+  /** The day the source was read, `YYYY-MM-DD`. */
+  checkedOn: string;
+}
+
+/**
+ * A provider's S3-compatible object storage, as OpsCrew uses it (feature 119). Cloudflare R2 and
+ * Garage are no server provider's, so OpsCrew keeps them itself.
+ */
+export interface ProviderObjectStorageSpec {
+  /** What it is called in a sentence, for example `Hetzner Object Storage`. */
+  name: string;
+  /** Its region for a server at `location`; undefined where it has none. */
+  regionAt(location: string): string | undefined;
+  /** Every region it has, where that is a short list the provider documents; absent: any name. */
+  regions?: readonly string[];
+  /**
+   * What the variable that names the region of `bucket` holds, as one sentence (with no
+   * {@link endpoint}: the variable that holds its S3 endpoint).
+   */
+  regionDescription(bucket: string): string;
+  /** The S3 endpoint of `region`; absent where only the provider's answer to an order gives it. */
+  endpoint?(region: string): string;
+  /**
+   * The region requests are signed for, where it isn't the bucket's own, with why, as the comment in
+   * the infrastructure code. Without an {@link endpoint} the app is told this region too.
+   */
+  signing?: { region: string; note: string };
+  /** rclone's name for it (`provider` of its `s3` type). */
+  rclone: {
+    provider: string;
+    /** The name used when a move copies a bucket's files, where it is another. */
+    moveProvider?: string;
+  };
+  /** Who makes the bucket's key: the user in the provider's console, or the provider with an order. */
+  key:
+    | {
+        made: "console";
+        /** The steps to make a key for the app `app`, a sentence or two each. */
+        steps(app: string): readonly string[];
+        /** Where a replaced key is revoked: `Hetzner Cloud Console → Security → S3 credentials (…)`. */
+        place: string;
+      }
+    | {
+        /**
+         * OpsCrew orders the storage through the connector's `objectStorage`, which the provider's
+         * connector must then have, one for each region.
+         */
+        made: "ordered";
+        /** The size it orders, so also the most the app may be expected to store. */
+        sizeGb: number;
+        /** What the price says of transfer: `free transfer`. */
+        transfer: string;
+        /** Where the user sees and cancels it: `Contabo's Customer Control Panel`. */
+        panel: string;
+      };
+  /** Present exactly when the declaration's `backups` is true. */
+  backups?: {
+    /** Whether OpsCrew's lifecycle rule expires old copies there; without it, the server deletes them. */
+    expires: boolean;
+    /** Which region to choose, for a command without one: `Choose a Spaces region, such as fra1`. */
+    regionHelp: string;
+  };
+  /** The month's price for `use`, by the provider's price page. */
+  monthlyPrice(use: ObjectStorageUse): ObjectStoragePrice;
+  /** Where it is offered, for a question asked before the app's place is known: `on DigitalOcean`. */
+  offeredWhere: string;
+  /**
+   * What sending a bucket's files out costs, for the plan of a move: `sent` is their size in words,
+   * `gib` in started GiB. Present exactly with a key the user makes, since only such a bucket moves.
+   */
+  egressText?(sent: string, gib: number): string;
+}
+
+/**
  * The facts about a cloud server provider that the layers below the registry need (ADR 0041 D1,
  * D13): plain data in `declaration.json` at the package's root, which OpsCrew reads and never
  * runs. There each `pattern` is a {@link RegExpJson}; the generator (`pnpm gen:providers`) builds
@@ -756,6 +851,8 @@ export interface CloudProviderDeclaration<Pattern = RegExpJson> {
   volume?: ProviderVolumeDeclaration;
   /** Optional facts on outgoing mail and reverse DNS (feature 103); absent means unknown. */
   outgoingMail?: ProviderOutgoingMailDeclaration;
+  /** Optional S3-compatible object storage OpsCrew creates buckets in (feature 119). */
+  objectStorage?: ProviderObjectStorageDeclaration;
 }
 
 /**
@@ -825,6 +922,8 @@ export interface CloudProviderDefinition {
   offering: ProviderOffering;
   terraform: ProviderTerraform;
   texts: ProviderTexts;
+  /** Its object storage; present exactly when `declaration.json` declares `objectStorage`. */
+  objectStorage?: ProviderObjectStorageSpec;
   /** Facts the shared test fakes read. */
   samples: ProviderSamples;
 }

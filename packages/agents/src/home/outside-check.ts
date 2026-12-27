@@ -15,7 +15,7 @@ import {
   OUTSIDE_CHECK_WORKFLOW_FILE,
   type OutsideCheckJob,
 } from "@opscrew/iac-templates";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { type DeployPlan, onGitHub } from "@opscrew/plan-schema";
 import { otherPlans } from "../check/files";
 import type { PhaseDeps } from "../context";
 import { environmentDeployed } from "../environments/list";
@@ -217,7 +217,7 @@ export async function outsideCheckUnused(
   plan: DeployPlan,
   options: { leaving: boolean },
 ): Promise<boolean> {
-  const checks = (one: DeployPlan) => homeMode(one) && one.cicd.provider === "github-actions";
+  const checks = (one: DeployPlan) => homeMode(one) && onGitHub(one.cicd);
   if (!options.leaving && checks(plan)) return false;
   for (const other of await otherPlans(deps.paths, plan)) {
     if (checks(other.plan) && (await environmentDeployed(other.paths, other.plan))) return false;

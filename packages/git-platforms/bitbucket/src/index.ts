@@ -4,6 +4,8 @@ import {
   type GitPlatformConnector,
   type GitPlatformConnectorDeps,
   type GitPlatformDefinition,
+  type GitPlatformRemote,
+  type GitPlatformWording,
 } from "@opscrew/contracts";
 import { errorText, Redactor, TOKEN_PATTERNS } from "@opscrew/core";
 import { BITBUCKET_TOKEN_SCOPES, BitbucketClient } from "./client";
@@ -80,6 +82,32 @@ function createBitbucketConnector(deps: GitPlatformConnectorDeps): GitPlatformCo
   };
 }
 
+/** Bitbucket's deployment environment for secrets that belong to no environment of the app. */
+const BITBUCKET_SHARED_ENVIRONMENT = "opscrew-cloud";
+
+const wording: GitPlatformWording = {
+  secretsNotice: ({ environment, branch }) =>
+    `Bitbucket Cloud security note: on Free and Standard workspaces, anyone who can push a branch can add "deployment: ${environment}" in bitbucket-pipelines.yml and read these deployment secrets. On Bitbucket Cloud Premium, restrict "${environment}" manually in Repository settings > Deployments > ${environment} > Deployment permissions (allow branch "${branch}" and Admins only).`,
+  sharedSecrets: {
+    environment: BITBUCKET_SHARED_ENVIRONMENT,
+    consent: (remote) =>
+      `Everyone who can push to ${remote.fullPath} will be able to read these secrets and, with them, this app's servers and data. Bitbucket can only limit this on Premium.`,
+    limit: `On Premium, limit it to named people in Repository settings > Deployments > ${BITBUCKET_SHARED_ENVIRONMENT} > Deployment permissions.`,
+  },
+  recoveryKeyPlace: () =>
+    `Repository settings > Deployments > ${BITBUCKET_SHARED_ENVIRONMENT}, with Secured on`,
+};
+
+/** The pipeline this command runs in. Bitbucket counts per repository, so another's is none of these. */
+function ownPipeline(
+  env: Record<string, string | undefined>,
+  remote: Pick<GitPlatformRemote, "fullPath">,
+): number | undefined {
+  // https://support.atlassian.com/bitbucket-cloud/docs/variables-and-secrets/
+  const here = env.BITBUCKET_REPO_FULL_NAME?.toLowerCase() === remote.fullPath.toLowerCase();
+  return here ? Number(env.BITBUCKET_BUILD_NUMBER) || undefined : undefined;
+}
+
 /** The Bitbucket Cloud git platform definition (ADR 0039, Feature 062). */
 export const definition: GitPlatformDefinition = {
   contractVersion: GIT_PLATFORM_CONTRACT_VERSION,
@@ -109,6 +137,14 @@ export const definition: GitPlatformDefinition = {
       "Create the repository on Bitbucket Cloud, run `git remote add origin https://bitbucket.org/<workspace>/<repo>.git`, push, then run `opscrew init` again.",
     tokenFixHint: TOKEN_HINT,
   },
+  wording,
+  planning: {
+    externalRegistry: "optional",
+    promotesNothing: true,
+    registryNote:
+      "The pipeline pushes the app's image to Bitbucket Packages, which needs Bitbucket's Standard or Premium plan and a package you create and link first.",
+  },
+  runs: { wholeRepository: true, ownId: ownPipeline },
   parseRemote: parseBitbucketRemote,
   containerImage: bitbucketContainerImage,
   resolveToken: resolveBitbucketToken,

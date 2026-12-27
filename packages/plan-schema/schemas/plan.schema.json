@@ -3760,7 +3760,7 @@
           "properties": {
             "provider": {
               "type": "string",
-              "enum": ["r2", "digitalocean", "hetzner", "contabo", "garage"]
+              "enum": ["r2", "hetzner", "digitalocean", "contabo", "garage"]
             },
             "bucket": {
               "type": "string",
@@ -8759,7 +8759,7 @@
               "properties": {
                 "provider": {
                   "type": "string",
-                  "enum": ["r2", "digitalocean", "hetzner", "contabo", "garage"]
+                  "enum": ["r2", "hetzner", "digitalocean", "contabo", "garage"]
                 },
                 "bucket": {
                   "type": "string",

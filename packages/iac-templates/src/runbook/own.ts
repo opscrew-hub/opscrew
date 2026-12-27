@@ -5,6 +5,7 @@ import {
   ghcrImageFor,
   linuxGsmOf,
   type OwnDeployTarget,
+  onGitHub,
   serviceOf,
   webProcessOf,
 } from "@opscrew/plan-schema";
@@ -381,7 +382,7 @@ function costCell(
  */
 function outsideCheckText(plan: DeployPlan, verify: string): string[] {
   const proof = "A request from inside your network is not proof: it can pass when";
-  if (plan.cicd.provider !== "github-actions") {
+  if (!onGitHub(plan.cicd)) {
     return [
       `OpsCrew's own check from outside your network works only for a repository on GitHub so far, so \`${verify}\` skips it.`,
       "Open the site on a phone with Wi-Fi turned off, over https:// and over http://. " + proof,

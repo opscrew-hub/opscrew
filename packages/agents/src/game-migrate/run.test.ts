@@ -1105,12 +1105,14 @@ describe("T9211: Accept #2 — While the marker holds (rendered start script & C
 
     // 1. Rendered Docker workflow holds at .move.waiting sentinel before any `docker compose up -d`.
     const dockerFiles = renderWorkflowFiles(pair.docker, ctx);
-    const dockerCombined = dockerFiles.map((f) => f.content).join("\n");
-    const holdIdx = dockerCombined.indexOf(GAME_MIGRATE_MOVE_HOLD_SENTINEL);
-    const upDIdx = dockerCombined.indexOf("docker compose up -d");
-    expect(holdIdx).toBeGreaterThanOrEqual(0);
+    // The start script is in the workflow, or in a file of its own when it is too long for it.
+    const starting = dockerFiles.filter((f) => f.content.includes(GAME_MIGRATE_MOVE_HOLD_SENTINEL));
+    expect(starting).toHaveLength(1);
+    const startText = starting[0]?.content ?? "";
+    const holdIdx = startText.indexOf(GAME_MIGRATE_MOVE_HOLD_SENTINEL);
+    const upDIdx = startText.indexOf("docker compose up -d");
     expect(upDIdx).toBeGreaterThan(holdIdx);
-    expect(dockerCombined.slice(holdIdx, upDIdx)).toContain("exit 0");
+    expect(startText.slice(holdIdx, upDIdx)).toContain("exit 0");
 
     // 2. Rendered native LinuxGSM workflow contains NO `docker compose up` for the game at all.
     const nativeFiles = renderWorkflowFiles(pair.native, ctx);

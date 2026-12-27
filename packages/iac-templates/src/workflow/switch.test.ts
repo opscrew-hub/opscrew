@@ -12,7 +12,7 @@ import { FAILED_DEPLOY_DIR } from "../index";
 import { renderCompose, renderEdgeSite, renderRuntimeFiles } from "../runtime";
 import { runtimeDir } from "../runtime-dir";
 import { NIGHTLY, splitPlan, withPlan, withProcesses } from "./__fixtures__/plans";
-import { COMPOSE_PROLOGUE, fakeBin, runSh, shWorks, write } from "./__fixtures__/sh";
+import { COMPOSE_PROLOGUE, fakeBin, runSh, runShLost, shWorks, write } from "./__fixtures__/sh";
 import {
   CONTROLLER_PAUSED_FILE,
   copyServerRollbackCommands,
@@ -751,9 +751,13 @@ describe.skipIf(!shWorks())(
         ],
       },
     });
-    /** The fake `docker`: logs every call; web-2's app-proxy is up on its private address. */
+    /**
+     * The fake `docker`: logs every call; web-2's app-proxy is up on its private address. `up` says
+     * what it does first, and a write that fails ends it, as Compose's does.
+     */
     const docker = [
       "#!/bin/sh",
+      'case "$*" in "compose up"*) echo " Container shop-app-1" >&2 || exit 1 ;; esac',
       'echo "docker $*" >> "$WORK/docker.log"',
       'case "$*" in',
       '  "compose port app-proxy 80") echo 10.200.0.2:18090 ;;',
@@ -850,6 +854,20 @@ describe.skipIf(!shWorks())(
       expect(calls()).toContain("docker compose up -d --no-deps --no-recreate --scale");
       expect(calls()).toContain("kamal-proxy deploy shop");
       expect(calls()).not.toContain("--no-start");
+    });
+
+    it("an active copy goes back to the end when the connection is lost (#671)", () => {
+      write(file(".env"), `APP_IMAGE=${IMAGE}\n`);
+      write(file(".env.previous"), `APP_IMAGE=${OLD}\n`);
+      write(file("app.env"), `${BEFORE}\n`);
+      write(file(".start.switched"), "");
+
+      // Nobody reads its last word, `restored`, so its exit code says nothing here.
+      runShLost(copyServerRollbackCommands(copyPlan, "web-2"), [IMAGE], env());
+      expect(read(file(".env"))).toBe(`APP_IMAGE=${OLD}\n`);
+      expect(calls()).toContain("docker compose up -d --no-deps --no-recreate --scale");
+      expect(calls()).toContain("kamal-proxy deploy shop");
+      expect(existsSync(file(".env.previous"))).toBe(false);
     });
 
     it("removes .stopped on a copy server during switch, and keeps it when held (T7908)", () => {

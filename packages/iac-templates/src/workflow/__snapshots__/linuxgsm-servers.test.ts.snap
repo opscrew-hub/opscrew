@@ -2,58 +2,58 @@
 
 exports[`today's renders stay byte for byte (093 D8) > a Docker app with extra servers 1`] = `
 "secrets: OPSCREW_HOST OPSCREW_SSH_PRIVATE_KEY OPSCREW_SSH_KNOWN_HOSTS OPSCREW_SERVER_DATA_HOST OPSCREW_SERVER_DATA_KNOWN_HOSTS OPSCREW_SERVER_BOX_2_HOST OPSCREW_SERVER_BOX_2_KNOWN_HOSTS OPSCREW_APP_ENV OPSCREW_SERVICE_DB_ENV OPSCREW_SERVICE_DOCS_ENV OPSCREW_SERVICE_ORDERS_ENV OPSCREW_SERVICE_CACHE_ENV OPSCREW_ORIGIN_TLS OPSCREW_BUILD_ENV OPSCREW_BUILD_SECRETS
-.github/workflows/opscrew-deploy.yml sha256:f668bc45d1dd1e7472b5acccc5204c5989113b172fb83a98b7af7cb31bde7914
-opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:add74f8d682d750d0e3121a5a452d1abc9122c51e4c5dea36fb2b89f24613b23
-opscrew/deploy-steps/deploy-update-the-services-on-the-server-box-2.sh sha256:40177f38e0f3663779c0976452f3b2c6d6913960ede552aac1e8f04718604187
-opscrew/deploy-steps/deploy-upload.sh sha256:06a97e4c01234190f57f40420e33860df239a384bb34011b961cf9e01716c0b1
-opscrew/deploy-steps/deploy-start.sh sha256:a6b5b07cb2036b5100b74733842d0675ead579139e9b502af2b5b1a89b0ea488
-opscrew/deploy-steps/deploy-roll-back-to-the-previous-version.sh sha256:9f4cd6aa94abc738e302e97143652c92addae5f51701c053cd8771d361ba5cd1
+.github/workflows/opscrew-deploy.yml sha256:dd58a9fdb73e4c3b3d2ec714690d7276678bcb69ebf0fa0566c9f01888c007fb
+opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:959424f1fb9bbebbf68dcb826deed3a18fcb6e62797cac64949a45e4d4e108a1
+opscrew/deploy-steps/deploy-update-the-services-on-the-server-box-2.sh sha256:9dcdbb10b4c528797b7f125ce0e34ec98b27cb7792af581467a58a72775add96
+opscrew/deploy-steps/deploy-upload.sh sha256:b385c0c61ba1b1d2ce876925601de8da9528d33e0371b8f67b7f4fb12c9d8f04
+opscrew/deploy-steps/deploy-start.sh sha256:f57bb8ab1666db486e002875088ccee4eefe34f80f0702cc4f361ea250114127
+opscrew/deploy-steps/deploy-roll-back-to-the-previous-version.sh sha256:96a89e6b8fef1db472d6e8a1b8a9d277308c1b45d806b8f761ea3b819408cefc
 opscrew/deploy-steps/.gitattributes sha256:1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e"
 `;
 
 exports[`today's renders stay byte for byte (093 D8) > a Docker app with extra servers and public SSH closed 1`] = `
 "secrets: OPSCREW_SSH_PRIVATE_KEY OPSCREW_SERVER_DATA_KNOWN_HOSTS OPSCREW_SERVER_BOX_2_KNOWN_HOSTS OPSCREW_APP_ENV OPSCREW_SERVICE_DB_ENV OPSCREW_SERVICE_DOCS_ENV OPSCREW_SERVICE_ORDERS_ENV OPSCREW_SERVICE_CACHE_ENV OPSCREW_ORIGIN_TLS OPSCREW_BUILD_ENV OPSCREW_BUILD_SECRETS
-.github/workflows/opscrew-deploy.yml sha256:5293be087c3e17f8df6a2d87388f7c5267f9ac9417fa4456921b32c2abaaa704
-opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:add74f8d682d750d0e3121a5a452d1abc9122c51e4c5dea36fb2b89f24613b23
-opscrew/deploy-steps/deploy-update-the-services-on-the-server-box-2.sh sha256:40177f38e0f3663779c0976452f3b2c6d6913960ede552aac1e8f04718604187
-opscrew/deploy-steps/deploy-upload.sh sha256:bb8940f53064f849952e5d43667efb416ac5093bf150397cbc01338ac0142e33
-opscrew/deploy-steps/deploy-start.sh sha256:5450d7a8506535543c81f2fe7a51eebf5f292b2bebea21e1ad6f0c23ddd6ed84
-opscrew/deploy-steps/deploy-roll-back-to-the-previous-version.sh sha256:1166bbab88ffd0d7d884dbf34adac001cce98977f92eaabc4b04e8070502f4e8
+.github/workflows/opscrew-deploy.yml sha256:d22cf840e225e416ca235f3a25859de7e4613ac0632912ccb7edc8de923762fd
+opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:959424f1fb9bbebbf68dcb826deed3a18fcb6e62797cac64949a45e4d4e108a1
+opscrew/deploy-steps/deploy-update-the-services-on-the-server-box-2.sh sha256:9dcdbb10b4c528797b7f125ce0e34ec98b27cb7792af581467a58a72775add96
+opscrew/deploy-steps/deploy-upload.sh sha256:a80a24061bb0987f0196ddf98a3d6eb006c87d90b81adfcf82073f75cad4e481
+opscrew/deploy-steps/deploy-start.sh sha256:d5f14ee6c8c46cdb9ff3e363c6c3829e90eea6b625756bb60e1ab3ac60497006
+opscrew/deploy-steps/deploy-roll-back-to-the-previous-version.sh sha256:752a092a549be8a9139c94a2d029b9a79c022d07bab5d21ef6003f07f26a5e2c
 opscrew/deploy-steps/.gitattributes sha256:1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e"
 `;
 
 exports[`today's renders stay byte for byte (093 D8) > a Docker app with extra servers on Forgejo 1`] = `
 "secrets: OPSCREW_HOST OPSCREW_SSH_PRIVATE_KEY OPSCREW_SSH_KNOWN_HOSTS OPSCREW_SERVER_DATA_HOST OPSCREW_SERVER_DATA_KNOWN_HOSTS OPSCREW_SERVER_BOX_2_HOST OPSCREW_SERVER_BOX_2_KNOWN_HOSTS OPSCREW_REGISTRY_TOKEN OPSCREW_APP_ENV OPSCREW_SERVICE_DB_ENV OPSCREW_SERVICE_DOCS_ENV OPSCREW_SERVICE_ORDERS_ENV OPSCREW_SERVICE_CACHE_ENV OPSCREW_ORIGIN_TLS OPSCREW_BUILD_ENV OPSCREW_BUILD_SECRETS
-.forgejo/workflows/opscrew-deploy.yml sha256:6c916688285b88c89ada91170f3da9ad3de2781006e8a2f48fc9e3983303b73b"
+.forgejo/workflows/opscrew-deploy.yml sha256:0d7416b0fd6bfeae22edb85c2dab3a66fbd13bad34a49b9444050aac188a8e4a"
 `;
 
 exports[`today's renders stay byte for byte (093 D8) > a Docker app with extra servers on the server's runner 1`] = `
 "secrets: OPSCREW_SSH_PRIVATE_KEY OPSCREW_SERVER_DATA_HOST OPSCREW_SERVER_DATA_KNOWN_HOSTS OPSCREW_SERVER_BOX_2_HOST OPSCREW_SERVER_BOX_2_KNOWN_HOSTS OPSCREW_APP_ENV OPSCREW_SERVICE_DB_ENV OPSCREW_SERVICE_DOCS_ENV OPSCREW_SERVICE_ORDERS_ENV OPSCREW_SERVICE_CACHE_ENV OPSCREW_ORIGIN_TLS OPSCREW_BUILD_ENV OPSCREW_BUILD_SECRETS
-.github/workflows/opscrew-deploy.yml sha256:487a5b47a9323e4d4bcaf561f74718d20b96fdcfa37c2fc1672df519fd3e8dca
-opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:add74f8d682d750d0e3121a5a452d1abc9122c51e4c5dea36fb2b89f24613b23
-opscrew/deploy-steps/deploy-update-the-services-on-the-server-box-2.sh sha256:40177f38e0f3663779c0976452f3b2c6d6913960ede552aac1e8f04718604187
-opscrew/deploy-steps/deploy-upload.sh sha256:bb8940f53064f849952e5d43667efb416ac5093bf150397cbc01338ac0142e33
-opscrew/deploy-steps/deploy-start.sh sha256:5450d7a8506535543c81f2fe7a51eebf5f292b2bebea21e1ad6f0c23ddd6ed84
-opscrew/deploy-steps/deploy-roll-back-to-the-previous-version.sh sha256:1166bbab88ffd0d7d884dbf34adac001cce98977f92eaabc4b04e8070502f4e8
+.github/workflows/opscrew-deploy.yml sha256:3433b04d0a35ef995dc8e2792d4e861da0c37d0390372e95fadeb7fa68d7f606
+opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:959424f1fb9bbebbf68dcb826deed3a18fcb6e62797cac64949a45e4d4e108a1
+opscrew/deploy-steps/deploy-update-the-services-on-the-server-box-2.sh sha256:9dcdbb10b4c528797b7f125ce0e34ec98b27cb7792af581467a58a72775add96
+opscrew/deploy-steps/deploy-upload.sh sha256:a80a24061bb0987f0196ddf98a3d6eb006c87d90b81adfcf82073f75cad4e481
+opscrew/deploy-steps/deploy-start.sh sha256:d5f14ee6c8c46cdb9ff3e363c6c3829e90eea6b625756bb60e1ab3ac60497006
+opscrew/deploy-steps/deploy-roll-back-to-the-previous-version.sh sha256:752a092a549be8a9139c94a2d029b9a79c022d07bab5d21ef6003f07f26a5e2c
 opscrew/deploy-steps/.gitattributes sha256:1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e"
 `;
 
 exports[`today's renders stay byte for byte (093 D8) > a Docker game server 1`] = `
 "secrets: OPSCREW_HOST OPSCREW_SSH_PRIVATE_KEY OPSCREW_SSH_KNOWN_HOSTS OPSCREW_APP_ENV OPSCREW_ORIGIN_TLS OPSCREW_BUILD_ENV OPSCREW_BUILD_SECRETS
-.github/workflows/opscrew-deploy.yml sha256:12d09c46c2ca8f4e00bc8680ad9f2b06118695f1a57eb03c8d5e3c0573f65c1f
-opscrew/deploy-steps/deploy-upload.sh sha256:502f6fb27cfdc25a299278aad0a1520bedc6c6eb359bfcb0ece5da8d2471a358
-opscrew/deploy-steps/deploy-start.sh sha256:86c7eec2a5b12390c7b28955e6e3b30a2ab9c6f1ff8dec34f244cc590bda9fdc
+.github/workflows/opscrew-deploy.yml sha256:cdf9226fb96c7566bfccbe61aa2e4418065ec2e2586ffacb49206ae4cf692962
+opscrew/deploy-steps/deploy-upload.sh sha256:e1c33e3ca6706f49084e1534b106bcba7d8edab81e634e07ed06ced535f6dd08
+opscrew/deploy-steps/deploy-start.sh sha256:08771030c6babe71c9bc66b3a87d2451f0000f6f4e0ceef16c7fd95a14d4ec89
 opscrew/deploy-steps/.gitattributes sha256:1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e"
 `;
 
 exports[`today's renders stay byte for byte (093 D8) > a Docker game server with extra servers 1`] = `
 "secrets: OPSCREW_HOST OPSCREW_SSH_PRIVATE_KEY OPSCREW_SSH_KNOWN_HOSTS OPSCREW_SERVER_DATA_HOST OPSCREW_SERVER_DATA_KNOWN_HOSTS OPSCREW_SERVER_BOX_2_HOST OPSCREW_SERVER_BOX_2_KNOWN_HOSTS OPSCREW_APP_ENV OPSCREW_SERVICE_DB_ENV OPSCREW_SERVICE_DOCS_ENV OPSCREW_SERVICE_ORDERS_ENV OPSCREW_SERVICE_CACHE_ENV OPSCREW_ORIGIN_TLS OPSCREW_BUILD_ENV OPSCREW_BUILD_SECRETS
-.github/workflows/opscrew-deploy.yml sha256:712527ed072d3d65c0e02844698f1c31594aa299b520392a08b7475649a493cd
-opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:add74f8d682d750d0e3121a5a452d1abc9122c51e4c5dea36fb2b89f24613b23
-opscrew/deploy-steps/deploy-update-the-services-on-the-server-box-2.sh sha256:40177f38e0f3663779c0976452f3b2c6d6913960ede552aac1e8f04718604187
-opscrew/deploy-steps/deploy-upload.sh sha256:5cae350e02d808000d27bc3014c34a3da6d19a6e28d83ad75bd08c8cb80cf69c
-opscrew/deploy-steps/deploy-start.sh sha256:090ebbdf2febdf59be329b74dc0c11a35d6b47d13f068e18cb4e97cfafd693c3
-opscrew/deploy-steps/deploy-roll-back-to-the-previous-version.sh sha256:7e4d925a9b43a760b7abfaa1f4059f9b6064a12ec5d39a28051aa6c187c6e043
+.github/workflows/opscrew-deploy.yml sha256:4785df25c8e04ffbad175cf757bc9b77a1af5288b3712bc65845da35caf4d5b8
+opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:959424f1fb9bbebbf68dcb826deed3a18fcb6e62797cac64949a45e4d4e108a1
+opscrew/deploy-steps/deploy-update-the-services-on-the-server-box-2.sh sha256:9dcdbb10b4c528797b7f125ce0e34ec98b27cb7792af581467a58a72775add96
+opscrew/deploy-steps/deploy-upload.sh sha256:def7ded532e094e2bf1635d7ca9430edc0c91f0db0470053df9129ed053e6cb6
+opscrew/deploy-steps/deploy-start.sh sha256:892e92baf5fe61c777f8ab19382eaf19d22e0d286e64c885d86fdfbca60718be
+opscrew/deploy-steps/deploy-roll-back-to-the-previous-version.sh sha256:8d30ad21898e3afa344584237c7b4c0c96b7f2916553b110e4d29b0a88bf0674
 opscrew/deploy-steps/.gitattributes sha256:1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e"
 `;
 
@@ -1145,9 +1145,45 @@ case "\${1:-}" in
     shift
     case "$_command" in
       take) snapshot_cmd_take "$@" ;;
-      restore) snapshot_cmd_restore "$@" ;;
-      hold) [ "$#" -eq 0 ] || { snapshot_usage; exit 1; }; snapshot_cmd_hold ;;
-      resume) [ "$#" -eq 0 ] || { snapshot_usage; exit 1; }; snapshot_cmd_resume ;;
+      restore)
+roll_back() (
+set -eu
+snapshot_cmd_restore "$@"
+)
+print_while_read() (
+  trap '' PIPE
+  while IFS= read -r _line || [ -n "$_line" ]; do printf '%s\\n' "$_line" 2> /dev/null || break; done
+  cat > /dev/null
+)
+set +e
+exec 3>&1
+_rc="$({ { {
+  roll_back "$@" < /dev/null 2>&1 >&5 3>&- 4>&- 5>&-
+  echo "$?" >&4
+} | print_while_read >&2 3>&- 4>&- 5>&-
+} 5>&1 | print_while_read >&3 3>&- 4>&-; } 4>&1)"
+exit "\${_rc:-1}"
+      ;;
+      hold | resume)
+        [ "$#" -eq 0 ] || { snapshot_usage; exit 1; }
+roll_back() (
+set -eu
+snapshot_cmd_"$_command"
+)
+print_while_read() (
+  trap '' PIPE
+  while IFS= read -r _line || [ -n "$_line" ]; do printf '%s\\n' "$_line" 2> /dev/null || break; done
+  cat > /dev/null
+)
+set +e
+exec 3>&1
+_rc="$({ { {
+  roll_back "$@" < /dev/null 2>&1 >&5 3>&- 4>&- 5>&-
+  echo "$?" >&4
+} | print_while_read >&2 3>&- 4>&- 5>&-
+} 5>&1 | print_while_read >&3 3>&- 4>&-; } 4>&1)"
+exit "\${_rc:-1}"
+      ;;
       delete)
         [ "$#" -eq 1 ] || { snapshot_usage; exit 1; }
         snapshot_id "$1"
@@ -2109,9 +2145,45 @@ case "\${1:-}" in
     shift
     case "$_command" in
       take) snapshot_cmd_take "$@" ;;
-      restore) snapshot_cmd_restore "$@" ;;
-      hold) [ "$#" -eq 0 ] || { snapshot_usage; exit 1; }; snapshot_cmd_hold ;;
-      resume) [ "$#" -eq 0 ] || { snapshot_usage; exit 1; }; snapshot_cmd_resume ;;
+      restore)
+roll_back() (
+set -eu
+snapshot_cmd_restore "$@"
+)
+print_while_read() (
+  trap '' PIPE
+  while IFS= read -r _line || [ -n "$_line" ]; do printf '%s\\n' "$_line" 2> /dev/null || break; done
+  cat > /dev/null
+)
+set +e
+exec 3>&1
+_rc="$({ { {
+  roll_back "$@" < /dev/null 2>&1 >&5 3>&- 4>&- 5>&-
+  echo "$?" >&4
+} | print_while_read >&2 3>&- 4>&- 5>&-
+} 5>&1 | print_while_read >&3 3>&- 4>&-; } 4>&1)"
+exit "\${_rc:-1}"
+      ;;
+      hold | resume)
+        [ "$#" -eq 0 ] || { snapshot_usage; exit 1; }
+roll_back() (
+set -eu
+snapshot_cmd_"$_command"
+)
+print_while_read() (
+  trap '' PIPE
+  while IFS= read -r _line || [ -n "$_line" ]; do printf '%s\\n' "$_line" 2> /dev/null || break; done
+  cat > /dev/null
+)
+set +e
+exec 3>&1
+_rc="$({ { {
+  roll_back "$@" < /dev/null 2>&1 >&5 3>&- 4>&- 5>&-
+  echo "$?" >&4
+} | print_while_read >&2 3>&- 4>&- 5>&-
+} 5>&1 | print_while_read >&3 3>&- 4>&-; } 4>&1)"
+exit "\${_rc:-1}"
+      ;;
       delete)
         [ "$#" -eq 1 ] || { snapshot_usage; exit 1; }
         snapshot_id "$1"

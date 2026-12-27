@@ -8,14 +8,8 @@ import { posix, resolve } from "node:path";
 import type { IacEngine } from "@opscrew/contracts";
 import { canonicalJson, listText, OpsCrewError, sha256Hex } from "@opscrew/core";
 import { type DeployPlan, readOptionalArtifact } from "@opscrew/plan-schema";
-import { loadAwsPlugin, requireAwsTarget, resolveAwsConnector } from "../aws/loader";
-import { awsValueStore } from "../aws/provision";
-import { loadAzurePlugin, resolveAzureConnector } from "../azure/loader";
-import { azureValueStore } from "../azure/provision";
+import { cloudOfPlan } from "../clouds";
 import type { PhaseDeps } from "../context";
-import { loadGcpPlugin, resolveGcpConnector } from "../gcp/loader";
-import { withOwnProject } from "../gcp/project";
-import { gcpValueStore } from "../gcp/provision";
 import {
   keepDatabasePassword,
   managedDatabaseValues,
@@ -25,7 +19,6 @@ import {
 } from "../provision/managed-values";
 import { requestApproval } from "../shared/approvals";
 import { chooseEngine } from "../shared/engine";
-import { readOwnId } from "../shared/managed-address";
 import {
   managedCloudName,
   notOnManagedCloud,
@@ -43,46 +36,9 @@ import { forgetCloudCandidates, newCloudValue } from "./cloud-candidates";
 /** The name `opscrew rotate` takes for it. */
 export const CLOUD_DATABASE = "database";
 
-/** The environment's own Key Vault, which a change goes to whatever the terminal names. */
-export function ownKeyVault(
-  deps: PhaseDeps,
-  plan: DeployPlan,
-  engine: IacEngine | undefined,
-): Promise<string> {
-  return readOwnId(deps, plan, {
-    output: "key_vault_uri",
-    variable: "AZURE_KEY_VAULT_URL",
-    what: "Key Vault",
-    change: true,
-    engine,
-  });
-}
-
 /** The cloud's package, and where the app's values go there: this environment's own store. */
-export async function cloudStore(deps: PhaseDeps, plan: DeployPlan, engine: IacEngine) {
-  const { provider, region } = plan.target as { provider: string; region: string };
-  if (provider === "aws") {
-    const plugin = await loadAwsPlugin(deps, {});
-    const connector = resolveAwsConnector(plugin, deps, {});
-    return {
-      plugin,
-      store: awsValueStore(deps, { plan, target: requireAwsTarget(plan), connector }),
-    };
-  }
-  if (provider === "azure") {
-    const plugin = await loadAzurePlugin(deps, {});
-    const connector = resolveAzureConnector(plugin, deps, {
-      envOverrides: { AZURE_KEY_VAULT_URL: await ownKeyVault(deps, plan, engine) },
-    });
-    return { plugin, store: azureValueStore(connector, region) };
-  }
-  const plugin = await loadGcpPlugin(deps, {});
-  const connector = resolveGcpConnector(plugin, await withOwnProject(deps, plan, engine, true), {});
-  return {
-    plugin,
-    store: gcpValueStore(connector, region, { plan, environment: deps.paths.environment }),
-  };
-}
+export const cloudStore = (deps: PhaseDeps, plan: DeployPlan, engine: IacEngine) =>
+  cloudOfPlan(plan).valueStore(deps, { plan, engine });
 
 /**
  * Gives the app's database a new password.
@@ -180,7 +136,7 @@ export async function rotateHostDatabase(
   plan: DeployPlan,
   options: { engine?: IacEngine } = {},
 ): Promise<CloudRotation> {
-  const plugin = await loadAwsPlugin(deps, {});
+  const plugin = await cloudOfPlan(plan).plugin(deps);
   const { database } = managedAppServices(plugin, plan.target);
   if (database === undefined) throw noDatabase(plan);
   await requireManagedDatabase(deps, plan, { database }, await appFacts(deps));

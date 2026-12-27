@@ -30,7 +30,7 @@ import {
   swarmOneShots,
   swarmStackEnvKeys,
 } from "@opscrew/iac-templates";
-import { companionsOf, type DeployPlan, webProcessOf } from "@opscrew/plan-schema";
+import { companionsOf, type DeployPlan, onGitHub, webProcessOf } from "@opscrew/plan-schema";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
 import { requireSwarmStack } from "../portainer/swarm";
@@ -268,7 +268,7 @@ export function requireOwnSwarmDeploys(
   plan: Pick<DeployPlan, "target" | "cicd" | "environment" | "app">,
 ): void {
   if (!isOwnSwarmPlan(plan)) return;
-  if (plan.cicd.provider !== "github-actions") {
+  if (!onGitHub(plan.cicd)) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       `OpsCrew can deploy to your own Docker Swarm only from a repository on GitHub so far, and this plan is for ${gitPlatformByCicdProvider(plan.cicd.provider).displayName}. Nothing was changed.`,

@@ -436,6 +436,46 @@ describe("collectDeclarations", () => {
       });
     });
 
+    describe("object storage (119)", () => {
+      const withStorage = (id: string, order: number, objectStorage: unknown) =>
+        copyFixture({
+          declaration: (d) => ({ ...d, id, order, objectStorage }),
+          packageJson: (pkg) => ({ ...pkg, name: `@opscrew/provider-${id}` }),
+        });
+
+      it.each([
+        ["without whether it holds copies", {}, "objectStorage has no backups"],
+        ["with another fact", { backups: true, price: 5 }, "price"],
+      ])("%s", (_what, storage, problem) => {
+        const message = refusal([withStorage("oak", 1, storage)]);
+        expect(message).toContain(problem);
+        expect(message).toContain("Fix:");
+      });
+
+      it("is copied into two lists of ids, which the declarations' readers don't bundle", async () => {
+        const declarations = collectDeclarations([
+          withStorage("pine", 3, { backups: true }),
+          withStorage("oak", 2, { backups: false }),
+          copyAs("elm", 1),
+        ]);
+        const list = await loadContractsList("object-storage", renderContractsList(declarations));
+        expect(list.OBJECT_STORAGE_PROVIDERS).toEqual(["oak", "pine"]);
+        expect(list.BACKUP_STORAGE_PROVIDERS).toEqual(["pine"]);
+        for (const declaration of list.CLOUD_PROVIDER_DECLARATIONS) {
+          expect(declaration).not.toHaveProperty("objectStorage");
+        }
+      });
+
+      it("leaves both lists empty without one", async () => {
+        const list = await loadContractsList(
+          "no-object-storage",
+          renderContractsList(collectDeclarations([copyAs("elm")])),
+        );
+        expect(list.OBJECT_STORAGE_PROVIDERS).toEqual([]);
+        expect(list.BACKUP_STORAGE_PROVIDERS).toEqual([]);
+      });
+    });
+
     it("a declaration.json that isn't JSON", () => {
       const dir = copyFixture({});
       writeFileSync(join(dir, "declaration.json"), "{ id: fixturecloud }");
@@ -554,6 +594,8 @@ async function loadContractsList(name: string, text: string) {
     CLOUD_PROVIDER_DECLARATIONS: readonly BuiltDeclaration[];
     CLOUD_PROVIDER_OUTGOING_MAIL: Readonly<Record<string, unknown>>;
     CLOUD_PROVIDER_POOL_TEXTS: Readonly<Record<string, unknown>>;
+    OBJECT_STORAGE_PROVIDERS: readonly string[];
+    BACKUP_STORAGE_PROVIDERS: readonly string[];
   };
 }
 

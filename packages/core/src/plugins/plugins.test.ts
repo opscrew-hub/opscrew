@@ -9,6 +9,7 @@ import {
   installProviderPlugin,
   listInstalledPlugins,
   loadManagedProviderPlugin,
+  MANAGED_CLOUD_NAMES,
   OFFICIAL_PROVIDER_PLUGINS,
   officialPluginSpec,
   PLUGIN_RECORD_FILE,
@@ -129,6 +130,17 @@ function makeFakeNpmRunner(overrides?: {
   return { runner, calls };
 }
 
+describe("the managed clouds' names", () => {
+  it("cover every official plugin, each with its article", () => {
+    expect(Object.keys(MANAGED_CLOUD_NAMES)).toEqual(Object.keys(OFFICIAL_PROVIDER_PLUGINS));
+    expect(Object.values(MANAGED_CLOUD_NAMES)).toEqual([
+      { name: "AWS", withArticle: "an AWS" },
+      { name: "Azure", withArticle: "an Azure" },
+      { name: "Google Cloud", withArticle: "a Google Cloud" },
+    ]);
+  });
+});
+
 describe("034 official provider plugin manager (T3402)", () => {
   it("parses real npm audit signatures --json output and verifies SLSA provenance against official repo/workflow/ref", () => {
     expect(parseNpmSignatureAuditJson('{"invalid":[],"missing":[]}')).toEqual({ ok: true });
@@ -162,6 +174,7 @@ describe("034 official provider plugin manager (T3402)", () => {
     expect(() => officialPluginSpec("evil-plugin")).toThrow(/Unknown provider plugin/);
     expect(() => officialPluginSpec("aws").packageName).not.toThrow();
     expect(officialPluginSpec("AWS").packageName).toBe("@opscrew/provider-aws");
+    expect(() => officialPluginSpec("toString")).toThrow(/Unknown provider plugin/);
   });
 
   it("installs pinned official plugin with --ignore-scripts, verifies real npm JSON signatures + provenance, lists, loads, and removes cleanly", async () => {
