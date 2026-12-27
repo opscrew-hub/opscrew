@@ -1685,6 +1685,20 @@ jobs:
               echo 'OpsCrew took a snapshot of the data before this release: a rollback to the previous version can restore it.'
             fi
           fi
+          echo 'The switch begins: from here on it goes on to its end, also when this connection is lost.'
+          print_while_read() (
+            trap '' HUP INT TERM
+            trap '' PIPE
+            while IFS= read -r _line; do printf '%s\\n' "$_line" 2> /dev/null || break; done
+            cat > /dev/null
+          )
+          rm -f .start.said.1 .start.said.2
+          if mkfifo -m 600 .start.said.1 .start.said.2 2> /dev/null; then
+            print_while_read < .start.said.1 7>&- &
+            print_while_read < .start.said.2 >&2 7>&- &
+            exec > .start.said.1 2> .start.said.2
+          fi
+          rm -f .start.said.1 .start.said.2
           if [ "$database" != keep ]; then
             if [ -z "$running" ] || [ "$running" = "$target" ]; then
               echo '::error::The server'\\''s .env names no other version by its image digest, so OpsCrew can'\\''t save its database before changing it, and the rollback changed nothing. Run opscrew rollback again and keep the database as it is.'

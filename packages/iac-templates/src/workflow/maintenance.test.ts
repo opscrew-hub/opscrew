@@ -77,16 +77,16 @@ const opening = (of: DeployPlan) => {
 };
 
 /**
- * A Docker that keeps each container's state in a file, and kills the script (`$TOP`) at its call
- * number `$CUT`, before or after it did what it was asked. `seen` gets `open` or `closed` after each
- * call: whether a visitor's request reaches the app then.
+ * A Docker that keeps each container's state in a file, and kills the script with all it runs (its
+ * process group, `$TOP`) at its call number `$CUT`, before or after it did what it was asked. `seen`
+ * gets `open` or `closed` after each call: whether a visitor's request reaches the app then.
  */
 const DOCKER = [
   "#!/bin/sh",
   'n=$(($(cat "$STATE/calls") + 1))',
   'echo "$n" > "$STATE/calls"',
   'echo "$*" >> "$STATE/log"',
-  'cut() { if [ "$n $1" = "${CUT:-} $CUT_AT" ]; then kill -9 "$TOP"; exit 1; fi; }',
+  'cut() { if [ "$n $1" = "${CUT:-} $CUT_AT" ]; then kill -9 "-$TOP"; exit 1; fi; }',
   "cut before",
   "code=0",
   "compose() {",
@@ -182,8 +182,10 @@ class Server {
     for (const { input, ...step } of steps) {
       const script = join(this.root, "step.sh");
       writeFileSync(script, renderMaintenanceStep({ app: "shop", what: "do it", ...step }));
-      const result = spawnSync("sh", ["-c", 'TOP=$$; export TOP; exec sh "$0"', script], {
-        encoding: "utf8",
+      const options = {
+        encoding: "utf8" as const,
+        // A process group of its own, which a cut ends as a whole.
+        detached: true,
         input: input ?? "",
         env: {
           ...process.env,
@@ -195,7 +197,8 @@ class Server {
           CUT: String(cut?.call ?? ""),
           CUT_AT: cut?.at ?? "",
         },
-      });
+      };
+      const result = spawnSync("sh", ["-c", 'TOP=$$; export TOP; exec sh "$0"', script], options);
       stdout += result.stdout;
       if (result.status !== 0) return { status: result.status, stdout: stdout + result.stderr };
     }

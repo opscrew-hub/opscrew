@@ -1219,6 +1219,20 @@ exports[`the deploy job per strategy > matches the snapshot for recreate 1`] = `
           fi
           if [ "$MODE" = deploy ] && [ -f .move.waiting ]; then echo '::notice::A move to this server is under way (opscrew retarget), so this deploy starts the app before the switch. opscrew retarget checks the app on this server: its domain still leads to the server the app moves from.'; fi
           if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots shop$'; then crontab -l | grep -v ' # opscrew-snapshots shop$' | crontab -; fi
+          echo 'The switch begins: from here on it goes on to its end, also when this connection is lost.'
+          print_while_read() (
+            trap '' HUP INT TERM
+            trap '' PIPE
+            while IFS= read -r _line; do printf '%s\\n' "$_line" 2> /dev/null || break; done
+            cat > /dev/null
+          )
+          rm -f .start.said.1 .start.said.2
+          if mkfifo -m 600 .start.said.1 .start.said.2 2> /dev/null; then
+            print_while_read < .start.said.1 7>&- &
+            print_while_read < .start.said.2 >&2 7>&- &
+            exec > .start.said.1 2> .start.said.2
+          fi
+          rm -f .start.said.1 .start.said.2
           if [ "$database" != keep ]; then
             if [ -z "$running" ] || [ "$running" = "$target" ]; then
               echo '::error::The server'\\''s .env names no other version by its image digest, so OpsCrew can'\\''t save its database before changing it, and the rollback changed nothing. Run opscrew rollback again and keep the database as it is.'
@@ -2875,6 +2889,20 @@ exports[`the deploy job per strategy > matches the snapshot for rolling 1`] = `
           fi
           if [ "$MODE" = deploy ] && [ -f .move.waiting ]; then echo '::notice::A move to this server is under way (opscrew retarget), so this deploy starts the app before the switch. opscrew retarget checks the app on this server: its domain still leads to the server the app moves from.'; fi
           if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots shop$'; then crontab -l | grep -v ' # opscrew-snapshots shop$' | crontab -; fi
+          echo 'The switch begins: from here on it goes on to its end, also when this connection is lost.'
+          print_while_read() (
+            trap '' HUP INT TERM
+            trap '' PIPE
+            while IFS= read -r _line; do printf '%s\\n' "$_line" 2> /dev/null || break; done
+            cat > /dev/null
+          )
+          rm -f .start.said.1 .start.said.2
+          if mkfifo -m 600 .start.said.1 .start.said.2 2> /dev/null; then
+            print_while_read < .start.said.1 7>&- &
+            print_while_read < .start.said.2 >&2 7>&- &
+            exec > .start.said.1 2> .start.said.2
+          fi
+          rm -f .start.said.1 .start.said.2
           if [ "$database" != keep ]; then
             if [ -z "$running" ] || [ "$running" = "$target" ]; then
               echo '::error::The server'\\''s .env names no other version by its image digest, so OpsCrew can'\\''t save its database before changing it, and the rollback changed nothing. Run opscrew rollback again and keep the database as it is.'
@@ -4625,6 +4653,20 @@ exports[`the deploy job per strategy > matches the snapshot with services, worke
           for service in worker beat cron; do
             if [ -n "$(docker compose ps -q "$service")" ]; then echo "$service"; fi
           done > .processes.previous
+          echo 'The switch begins: from here on it goes on to its end, also when this connection is lost.'
+          print_while_read() (
+            trap '' HUP INT TERM
+            trap '' PIPE
+            while IFS= read -r _line; do printf '%s\\n' "$_line" 2> /dev/null || break; done
+            cat > /dev/null
+          )
+          rm -f .start.said.1 .start.said.2
+          if mkfifo -m 600 .start.said.1 .start.said.2 2> /dev/null; then
+            print_while_read < .start.said.1 7>&- &
+            print_while_read < .start.said.2 >&2 7>&- &
+            exec > .start.said.1 2> .start.said.2
+          fi
+          rm -f .start.said.1 .start.said.2
           if [ "$database" != keep ]; then
             if [ -z "$running" ] || [ "$running" = "$target" ]; then
               echo '::error::The server'\\''s .env names no other version by its image digest, so OpsCrew can'\\''t save its database before changing it, and the rollback changed nothing. Run opscrew rollback again and keep the database as it is.'

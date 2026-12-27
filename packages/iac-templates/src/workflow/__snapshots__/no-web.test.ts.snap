@@ -400,6 +400,20 @@ stages:
                           docker compose pull
                         fi
                         if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
+                        echo 'The switch begins: from here on it goes on to its end, also when this connection is lost.'
+                        print_while_read() (
+                          trap '' HUP INT TERM
+                          trap '' PIPE
+                          while IFS= read -r _line; do printf '%s\\n' "$_line" 2> /dev/null || break; done
+                          cat > /dev/null
+                        )
+                        rm -f .start.said.1 .start.said.2
+                        if mkfifo -m 600 .start.said.1 .start.said.2 2> /dev/null; then
+                          print_while_read < .start.said.1 7>&- &
+                          print_while_read < .start.said.2 >&2 7>&- &
+                          exec > .start.said.1 2> .start.said.2
+                        fi
+                        rm -f .start.said.1 .start.said.2
                         printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
                         docker compose up -d --no-deps --remove-orphans app
                         id="$(docker compose ps -aq app | head -n 1)"
@@ -790,6 +804,20 @@ stages:
                           docker compose pull
                         fi
                         if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
+                        echo 'The switch begins: from here on it goes on to its end, also when this connection is lost.'
+                        print_while_read() (
+                          trap '' HUP INT TERM
+                          trap '' PIPE
+                          while IFS= read -r _line; do printf '%s\\n' "$_line" 2> /dev/null || break; done
+                          cat > /dev/null
+                        )
+                        rm -f .start.said.1 .start.said.2
+                        if mkfifo -m 600 .start.said.1 .start.said.2 2> /dev/null; then
+                          print_while_read < .start.said.1 7>&- &
+                          print_while_read < .start.said.2 >&2 7>&- &
+                          exec > .start.said.1 2> .start.said.2
+                        fi
+                        rm -f .start.said.1 .start.said.2
                         printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
                         docker compose up -d --no-deps --remove-orphans app
                         id="$(docker compose ps -aq app | head -n 1)"
@@ -1376,6 +1404,20 @@ stages:
                           docker compose pull
                         fi
                         if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
+                        echo 'The switch begins: from here on it goes on to its end, also when this connection is lost.'
+                        print_while_read() (
+                          trap '' HUP INT TERM
+                          trap '' PIPE
+                          while IFS= read -r _line; do printf '%s\\n' "$_line" 2> /dev/null || break; done
+                          cat > /dev/null
+                        )
+                        rm -f .start.said.1 .start.said.2
+                        if mkfifo -m 600 .start.said.1 .start.said.2 2> /dev/null; then
+                          print_while_read < .start.said.1 7>&- &
+                          print_while_read < .start.said.2 >&2 7>&- &
+                          exec > .start.said.1 2> .start.said.2
+                        fi
+                        rm -f .start.said.1 .start.said.2
                         printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
                         docker compose up -d --no-deps --remove-orphans app
                         id="$(docker compose ps -aq app | head -n 1)"
@@ -1743,6 +1785,20 @@ stages:
                           docker compose pull
                         fi
                         if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
+                        echo 'The switch begins: from here on it goes on to its end, also when this connection is lost.'
+                        print_while_read() (
+                          trap '' HUP INT TERM
+                          trap '' PIPE
+                          while IFS= read -r _line; do printf '%s\\n' "$_line" 2> /dev/null || break; done
+                          cat > /dev/null
+                        )
+                        rm -f .start.said.1 .start.said.2
+                        if mkfifo -m 600 .start.said.1 .start.said.2 2> /dev/null; then
+                          print_while_read < .start.said.1 7>&- &
+                          print_while_read < .start.said.2 >&2 7>&- &
+                          exec > .start.said.1 2> .start.said.2
+                        fi
+                        rm -f .start.said.1 .start.said.2
                         printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
                         docker compose up -d --no-deps --remove-orphans app
                         id="$(docker compose ps -aq app | head -n 1)"
@@ -2165,6 +2221,20 @@ pipelines:
                       docker compose pull
                     fi
                     if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
+                    echo 'The switch begins: from here on it goes on to its end, also when this connection is lost.'
+                    print_while_read() (
+                      trap '' HUP INT TERM
+                      trap '' PIPE
+                      while IFS= read -r _line; do printf '%s\\n' "$_line" 2> /dev/null || break; done
+                      cat > /dev/null
+                    )
+                    rm -f .start.said.1 .start.said.2
+                    if mkfifo -m 600 .start.said.1 .start.said.2 2> /dev/null; then
+                      print_while_read < .start.said.1 7>&- &
+                      print_while_read < .start.said.2 >&2 7>&- &
+                      exec > .start.said.1 2> .start.said.2
+                    fi
+                    rm -f .start.said.1 .start.said.2
                     printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
                     docker compose up -d --no-deps --remove-orphans app
                     id="$(docker compose ps -aq app | head -n 1)"
@@ -2462,6 +2532,20 @@ pipelines:
                 docker compose pull
               fi
               if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
+              echo 'The switch begins: from here on it goes on to its end, also when this connection is lost.'
+              print_while_read() (
+                trap '' HUP INT TERM
+                trap '' PIPE
+                while IFS= read -r _line; do printf '%s\\n' "$_line" 2> /dev/null || break; done
+                cat > /dev/null
+              )
+              rm -f .start.said.1 .start.said.2
+              if mkfifo -m 600 .start.said.1 .start.said.2 2> /dev/null; then
+                print_while_read < .start.said.1 7>&- &
+                print_while_read < .start.said.2 >&2 7>&- &
+                exec > .start.said.1 2> .start.said.2
+              fi
+              rm -f .start.said.1 .start.said.2
               printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
               docker compose up -d --no-deps --remove-orphans app
               id="$(docker compose ps -aq app | head -n 1)"
@@ -2878,6 +2962,20 @@ pipelines:
                       docker compose pull
                     fi
                     if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
+                    echo 'The switch begins: from here on it goes on to its end, also when this connection is lost.'
+                    print_while_read() (
+                      trap '' HUP INT TERM
+                      trap '' PIPE
+                      while IFS= read -r _line; do printf '%s\\n' "$_line" 2> /dev/null || break; done
+                      cat > /dev/null
+                    )
+                    rm -f .start.said.1 .start.said.2
+                    if mkfifo -m 600 .start.said.1 .start.said.2 2> /dev/null; then
+                      print_while_read < .start.said.1 7>&- &
+                      print_while_read < .start.said.2 >&2 7>&- &
+                      exec > .start.said.1 2> .start.said.2
+                    fi
+                    rm -f .start.said.1 .start.said.2
                     printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
                     docker compose up -d --no-deps --remove-orphans app
                     id="$(docker compose ps -aq app | head -n 1)"
@@ -3152,6 +3250,20 @@ pipelines:
                 docker compose pull
               fi
               if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
+              echo 'The switch begins: from here on it goes on to its end, also when this connection is lost.'
+              print_while_read() (
+                trap '' HUP INT TERM
+                trap '' PIPE
+                while IFS= read -r _line; do printf '%s\\n' "$_line" 2> /dev/null || break; done
+                cat > /dev/null
+              )
+              rm -f .start.said.1 .start.said.2
+              if mkfifo -m 600 .start.said.1 .start.said.2 2> /dev/null; then
+                print_while_read < .start.said.1 7>&- &
+                print_while_read < .start.said.2 >&2 7>&- &
+                exec > .start.said.1 2> .start.said.2
+              fi
+              rm -f .start.said.1 .start.said.2
               printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
               docker compose up -d --no-deps --remove-orphans app
               id="$(docker compose ps -aq app | head -n 1)"
@@ -3866,6 +3978,20 @@ jobs:
             docker compose pull
           fi
           if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
+          echo 'The switch begins: from here on it goes on to its end, also when this connection is lost.'
+          print_while_read() (
+            trap '' HUP INT TERM
+            trap '' PIPE
+            while IFS= read -r _line; do printf '%s\\n' "$_line" 2> /dev/null || break; done
+            cat > /dev/null
+          )
+          rm -f .start.said.1 .start.said.2
+          if mkfifo -m 600 .start.said.1 .start.said.2 2> /dev/null; then
+            print_while_read < .start.said.1 7>&- &
+            print_while_read < .start.said.2 >&2 7>&- &
+            exec > .start.said.1 2> .start.said.2
+          fi
+          rm -f .start.said.1 .start.said.2
           printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
           docker compose up -d --no-deps --remove-orphans app
           id="$(docker compose ps -aq app | head -n 1)"
@@ -4785,6 +4911,20 @@ jobs:
             docker compose pull
           fi
           if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
+          echo 'The switch begins: from here on it goes on to its end, also when this connection is lost.'
+          print_while_read() (
+            trap '' HUP INT TERM
+            trap '' PIPE
+            while IFS= read -r _line; do printf '%s\\n' "$_line" 2> /dev/null || break; done
+            cat > /dev/null
+          )
+          rm -f .start.said.1 .start.said.2
+          if mkfifo -m 600 .start.said.1 .start.said.2 2> /dev/null; then
+            print_while_read < .start.said.1 7>&- &
+            print_while_read < .start.said.2 >&2 7>&- &
+            exec > .start.said.1 2> .start.said.2
+          fi
+          rm -f .start.said.1 .start.said.2
           printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
           docker compose up -d --no-deps --remove-orphans app
           id="$(docker compose ps -aq app | head -n 1)"
@@ -5683,6 +5823,20 @@ jobs:
             docker compose pull
           fi
           if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
+          echo 'The switch begins: from here on it goes on to its end, also when this connection is lost.'
+          print_while_read() (
+            trap '' HUP INT TERM
+            trap '' PIPE
+            while IFS= read -r _line; do printf '%s\\n' "$_line" 2> /dev/null || break; done
+            cat > /dev/null
+          )
+          rm -f .start.said.1 .start.said.2
+          if mkfifo -m 600 .start.said.1 .start.said.2 2> /dev/null; then
+            print_while_read < .start.said.1 7>&- &
+            print_while_read < .start.said.2 >&2 7>&- &
+            exec > .start.said.1 2> .start.said.2
+          fi
+          rm -f .start.said.1 .start.said.2
           printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
           docker compose up -d --no-deps --remove-orphans app
           id="$(docker compose ps -aq app | head -n 1)"
@@ -6880,6 +7034,20 @@ jobs:
             docker compose pull
           fi
           if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
+          echo 'The switch begins: from here on it goes on to its end, also when this connection is lost.'
+          print_while_read() (
+            trap '' HUP INT TERM
+            trap '' PIPE
+            while IFS= read -r _line; do printf '%s\\n' "$_line" 2> /dev/null || break; done
+            cat > /dev/null
+          )
+          rm -f .start.said.1 .start.said.2
+          if mkfifo -m 600 .start.said.1 .start.said.2 2> /dev/null; then
+            print_while_read < .start.said.1 7>&- &
+            print_while_read < .start.said.2 >&2 7>&- &
+            exec > .start.said.1 2> .start.said.2
+          fi
+          rm -f .start.said.1 .start.said.2
           printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
           docker compose up -d --no-deps --remove-orphans app
           id="$(docker compose ps -aq app | head -n 1)"
@@ -7763,6 +7931,20 @@ deploy:
         docker compose pull
       fi
       if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
+      echo 'The switch begins: from here on it goes on to its end, also when this connection is lost.'
+      print_while_read() (
+        trap '' HUP INT TERM
+        trap '' PIPE
+        while IFS= read -r _line; do printf '%s\\n' "$_line" 2> /dev/null || break; done
+        cat > /dev/null
+      )
+      rm -f .start.said.1 .start.said.2
+      if mkfifo -m 600 .start.said.1 .start.said.2 2> /dev/null; then
+        print_while_read < .start.said.1 7>&- &
+        print_while_read < .start.said.2 >&2 7>&- &
+        exec > .start.said.1 2> .start.said.2
+      fi
+      rm -f .start.said.1 .start.said.2
       printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
       docker compose up -d --no-deps --remove-orphans app
       id="$(docker compose ps -aq app | head -n 1)"
@@ -8064,6 +8246,20 @@ rollback:
         docker compose pull
       fi
       if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
+      echo 'The switch begins: from here on it goes on to its end, also when this connection is lost.'
+      print_while_read() (
+        trap '' HUP INT TERM
+        trap '' PIPE
+        while IFS= read -r _line; do printf '%s\\n' "$_line" 2> /dev/null || break; done
+        cat > /dev/null
+      )
+      rm -f .start.said.1 .start.said.2
+      if mkfifo -m 600 .start.said.1 .start.said.2 2> /dev/null; then
+        print_while_read < .start.said.1 7>&- &
+        print_while_read < .start.said.2 >&2 7>&- &
+        exec > .start.said.1 2> .start.said.2
+      fi
+      rm -f .start.said.1 .start.said.2
       printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
       docker compose up -d --no-deps --remove-orphans app
       id="$(docker compose ps -aq app | head -n 1)"
@@ -8581,6 +8777,20 @@ deploy:
         docker compose pull
       fi
       if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
+      echo 'The switch begins: from here on it goes on to its end, also when this connection is lost.'
+      print_while_read() (
+        trap '' HUP INT TERM
+        trap '' PIPE
+        while IFS= read -r _line; do printf '%s\\n' "$_line" 2> /dev/null || break; done
+        cat > /dev/null
+      )
+      rm -f .start.said.1 .start.said.2
+      if mkfifo -m 600 .start.said.1 .start.said.2 2> /dev/null; then
+        print_while_read < .start.said.1 7>&- &
+        print_while_read < .start.said.2 >&2 7>&- &
+        exec > .start.said.1 2> .start.said.2
+      fi
+      rm -f .start.said.1 .start.said.2
       printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
       docker compose up -d --no-deps --remove-orphans app
       id="$(docker compose ps -aq app | head -n 1)"
@@ -8859,6 +9069,20 @@ rollback:
         docker compose pull
       fi
       if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
+      echo 'The switch begins: from here on it goes on to its end, also when this connection is lost.'
+      print_while_read() (
+        trap '' HUP INT TERM
+        trap '' PIPE
+        while IFS= read -r _line; do printf '%s\\n' "$_line" 2> /dev/null || break; done
+        cat > /dev/null
+      )
+      rm -f .start.said.1 .start.said.2
+      if mkfifo -m 600 .start.said.1 .start.said.2 2> /dev/null; then
+        print_while_read < .start.said.1 7>&- &
+        print_while_read < .start.said.2 >&2 7>&- &
+        exec > .start.said.1 2> .start.said.2
+      fi
+      rm -f .start.said.1 .start.said.2
       printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
       docker compose up -d --no-deps --remove-orphans app
       id="$(docker compose ps -aq app | head -n 1)"
@@ -9546,6 +9770,20 @@ if [ "$MODE" != rollback ] || ! docker image inspect "$APP_IMAGE" > /dev/null 2>
   docker compose pull
 fi
 if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
+echo 'The switch begins: from here on it goes on to its end, also when this connection is lost.'
+print_while_read() (
+  trap '' HUP INT TERM
+  trap '' PIPE
+  while IFS= read -r _line; do printf '%s\\n' "$_line" 2> /dev/null || break; done
+  cat > /dev/null
+)
+rm -f .start.said.1 .start.said.2
+if mkfifo -m 600 .start.said.1 .start.said.2 2> /dev/null; then
+  print_while_read < .start.said.1 7>&- &
+  print_while_read < .start.said.2 >&2 7>&- &
+  exec > .start.said.1 2> .start.said.2
+fi
+rm -f .start.said.1 .start.said.2
 printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
 docker compose up -d --no-deps --remove-orphans app
 id="$(docker compose ps -aq app | head -n 1)"
@@ -9820,6 +10058,20 @@ if [ "$MODE" != rollback ] || ! docker image inspect "$APP_IMAGE" > /dev/null 2>
   docker compose pull
 fi
 if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
+echo 'The switch begins: from here on it goes on to its end, also when this connection is lost.'
+print_while_read() (
+  trap '' HUP INT TERM
+  trap '' PIPE
+  while IFS= read -r _line; do printf '%s\\n' "$_line" 2> /dev/null || break; done
+  cat > /dev/null
+)
+rm -f .start.said.1 .start.said.2
+if mkfifo -m 600 .start.said.1 .start.said.2 2> /dev/null; then
+  print_while_read < .start.said.1 7>&- &
+  print_while_read < .start.said.2 >&2 7>&- &
+  exec > .start.said.1 2> .start.said.2
+fi
+rm -f .start.said.1 .start.said.2
 printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
 docker compose up -d --no-deps --remove-orphans app
 id="$(docker compose ps -aq app | head -n 1)"
