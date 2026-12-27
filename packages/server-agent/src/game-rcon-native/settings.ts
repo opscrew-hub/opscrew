@@ -5,6 +5,7 @@
  * keeps its bytes. The config editor's adapters read and write the formats they know; the packed
  * value, XML's attributes, BattlEye's lines and LinuxGSM's shell variables are written here.
  */
+import type { LinuxGsmRconFormat } from "@opscrew/contracts";
 import {
   type ConfigRefusal,
   encodeConfigText,
@@ -28,16 +29,7 @@ import { parseXmlTokens, plainText, type XmlElement, xmlAdapter } from "../game-
 export interface RconWrite {
   readonly root: "data" | "home";
   readonly file: string;
-  readonly format:
-    | "cvars"
-    | "ini"
-    | "properties"
-    | "keyvalue"
-    | "json"
-    | "packed"
-    | "battleye"
-    | "linuxgsm"
-    | "xml";
+  readonly format: LinuxGsmRconFormat;
   readonly password?: string;
   readonly port?: string;
   readonly defaultPort?: number;

@@ -1,5 +1,10 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: fixed remote shell snippets
 /** The sibling systemd service for a native LinuxGSM game (ADR 0043). */
+import {
+  ALL_GAME_RCON_PROTOCOLS,
+  GAME_CONFIG_FORMATS,
+  LINUXGSM_RCON_FORMATS,
+} from "@opscrew/contracts";
 import { canonicalJson, OpsCrewError, sha256Hex } from "@opscrew/core";
 import { z } from "zod";
 import { APPS_DIR, OPSCREW_DIR } from "./constants";
@@ -41,21 +46,7 @@ export interface DesiredNativeAgent {
 const typedConfigSchema = z.strictObject({
   path: z.string().min(1),
   root: z.enum(["data", "home"]).optional(),
-  format: z.enum([
-    "json",
-    "ini",
-    "properties",
-    "keyvalue",
-    "cvars",
-    "xml",
-    "yaml",
-    "armacfg",
-    "sii",
-    "toml",
-    "lua",
-    "unturned",
-    "miniyaml",
-  ]),
+  format: z.enum(GAME_CONFIG_FORMATS),
   fields: z
     .array(
       z.object({
@@ -70,35 +61,15 @@ const typedConfigSchema = z.strictObject({
 });
 
 /**
- * RCON formats, protocols and dialect facts mirrored from `@opscrew/plan-schema`
- * (`LINUXGSM_RCON_FORMATS`, `GAME_RCON_PROTOCOLS`, `LINUXGSM_RCON_PROTOCOLS`, `GAME_RCON_DIALECTS`),
- * which this package doesn't import. `packages/agents/src/provision/game-rcon-parity.test.ts`
+ * RCON formats and protocols come directly from `@opscrew/contracts` (the same tables
+ * `@opscrew/plan-schema` exports as `LINUXGSM_RCON_FORMATS`, `GAME_RCON_PROTOCOLS`, and
+ * `LINUXGSM_RCON_PROTOCOLS`). Dialect facts remain mirrored here because this package doesn't
+ * import `@opscrew/plan-schema`, and `packages/agents/src/provision/game-rcon-parity.test.ts`
  * verifies exact parity with `plan-schema`.
  */
-export const NATIVE_RCON_FORMATS = [
-  "cvars",
-  "ini",
-  "properties",
-  "keyvalue",
-  "json",
-  "packed",
-  "battleye",
-  "linuxgsm",
-  "xml",
-] as const;
+export const NATIVE_RCON_FORMATS = LINUXGSM_RCON_FORMATS;
 
-export const NATIVE_RCON_PROTOCOLS = [
-  "source",
-  "bercon",
-  "goldsrc",
-  "quake",
-  "fivem",
-  "quakeworld",
-  "darkplaces",
-  "webrcon",
-  "telnet",
-  "satisfactory",
-] as const;
+export const NATIVE_RCON_PROTOCOLS = ALL_GAME_RCON_PROTOCOLS;
 
 export const NATIVE_RCON_DIALECTS = {
   "arma-reforger": { protocol: "bercon", configFile: "armarserver_config.json" },

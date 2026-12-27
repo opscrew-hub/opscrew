@@ -11,6 +11,7 @@
  */
 import { createSocket } from "node:dgram";
 import { connect } from "node:net";
+import { GAME_RCON_PROTOCOLS } from "@opscrew/contracts";
 import { createCommandSessionAdapter, RCON_LIMITS, type RconAdapter } from "../game-rcon/adapter";
 import { berconAdapter as makeBerconAdapter } from "../game-rcon/bercon";
 import type {
@@ -48,7 +49,7 @@ function deepFreeze<T>(value: T, seen: WeakSet<object> = new WeakSet()): T {
   return value;
 }
 
-const PROTOCOLS = deepFreeze(["source", "bercon"] as const);
+const PROTOCOLS = deepFreeze([...GAME_RCON_PROTOCOLS] as const);
 
 interface DialectEntry {
   readonly spec: RconDialectSpec;

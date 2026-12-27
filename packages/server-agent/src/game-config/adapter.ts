@@ -4,21 +4,10 @@
  * agents get from the bounds manifest; this package runs on servers and doesn't depend on it.
  */
 
-/** The formats a typed `writableConfigs` entry may name (spec FR-8902, FR-8960, FR-8989 and FR-8990). */
-export type GameConfigFormat =
-  | "json"
-  | "ini"
-  | "properties"
-  | "keyvalue"
-  | "cvars"
-  | "xml"
-  | "yaml"
-  | "armacfg"
-  | "sii"
-  | "toml"
-  | "lua"
-  | "unturned"
-  | "miniyaml";
+import type { GameConfigFormat } from "@opscrew/contracts";
+
+/** The formats a typed `writableConfigs` entry may name (from `@opscrew/contracts`). */
+export type { GameConfigFormat };
 
 /** One value a field holds or a patch sets: a JSON scalar other than `null`. */
 export type FieldValue = string | number | boolean;

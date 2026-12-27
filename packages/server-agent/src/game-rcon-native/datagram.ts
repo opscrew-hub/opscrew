@@ -9,20 +9,15 @@
  * question for a challenge, which holds nothing secret, is asked again.
  */
 import { createHash } from "node:crypto";
+import { DATAGRAM_RCON_PROTOCOLS, type DatagramRconProtocol } from "@opscrew/contracts";
 import { mayHaveRun, notSent, type RconRefusalCode } from "../game-rcon/receipt";
 import type { CreateUdpSocket, RconUdpSocket } from "../game-rcon/transport";
 import { answerResult } from "./answer";
 import type { ConsoleResult } from "./console";
 import { hmacMd4 } from "./md4";
 
-export const DATAGRAM_PROTOCOLS = [
-  "goldsrc",
-  "quake",
-  "fivem",
-  "quakeworld",
-  "darkplaces",
-] as const;
-export type DatagramProtocol = (typeof DATAGRAM_PROTOCOLS)[number];
+export const DATAGRAM_PROTOCOLS = DATAGRAM_RCON_PROTOCOLS;
+export type DatagramProtocol = DatagramRconProtocol;
 
 export const DATAGRAM_LIMITS = {
   /** How long the game may take to give its challenge. */
