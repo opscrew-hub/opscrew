@@ -154,6 +154,8 @@ export interface NetworkInspection {
   name: string;
   /** `Internal`: the network has no route out of the Docker host. */
   internal: boolean;
+  /** `true` for a Swarm's network that encrypts the traffic between the nodes; absent otherwise. */
+  encrypted?: true;
 }
 
 /** A Docker volume, reduced to its name and its Compose project or Swarm stack. */
@@ -872,7 +874,12 @@ export function portainerClient(
         notFound: "absent",
       });
       if (details === "absent" || details === undefined) return undefined;
-      return { name: details.Name, internal: details.Internal };
+      return {
+        name: details.Name,
+        internal: details.Internal,
+        // The overlay driver looks only for the option's name.
+        ...(Object.hasOwn(details.Options ?? {}, "encrypted") ? { encrypted: true } : {}),
+      };
     },
     async containerExec(environmentId, containerId, input) {
       if (input.command.length === 0) {
@@ -1507,7 +1514,11 @@ const inspectSchema = z.object({
     })
     .optional(),
 });
-const networkSchema = z.object({ Name: z.string(), Internal: z.boolean() });
+const networkSchema = z.object({
+  Name: z.string(),
+  Internal: z.boolean(),
+  Options: z.record(z.string(), z.string()).nullish(),
+});
 const execCreatedSchema = z.object({ Id: z.string().regex(/^[0-9a-f]{64}$/) });
 const execStateSchema = z.object({ Running: z.boolean(), ExitCode: z.int().nullable() });
 const volumesSchema = z.object({

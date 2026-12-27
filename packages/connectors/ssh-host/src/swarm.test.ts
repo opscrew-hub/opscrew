@@ -18,6 +18,7 @@ import {
   type SwarmHostPlan,
   type SwarmTurn,
   swarmImageAccess,
+  swarmNetworks,
   swarmPlanHash,
   swarmServiceEnv,
   swarmServiceLogsArgs,
@@ -277,6 +278,40 @@ describe("swarmServiceUses (#619)", () => {
       await expect(
         swarmServiceUses(fakeRemote(() => answer).remote, "opscrew-shop"),
       ).rejects.toThrow(/could not read which of the app's Docker Swarm services run/);
+    }
+  });
+});
+
+describe("swarmNetworks (FR-11304)", () => {
+  it("reads which of the stack's networks are encrypted, and stops when it can't", async () => {
+    const lines = [
+      {
+        name: "opscrew-shop_edge",
+        options: { "com.docker.network.driver.overlay.vxlanid": "4097" },
+      },
+      { name: "opscrew-shop_internal", options: { encrypted: "" } },
+      { name: "opscrew-shop_status", options: { encrypted: "true" } },
+      { name: "opscrew-shop_old", options: null },
+    ].map((line) => JSON.stringify(line));
+    const { remote, calls } = fakeRemote(() => ({ exitCode: 0, stdout: `${lines.join("\n")}\n` }));
+    expect(await swarmNetworks(remote, "opscrew-shop")).toEqual([
+      { name: "opscrew-shop_edge", encrypted: false },
+      { name: "opscrew-shop_internal", encrypted: true },
+      { name: "opscrew-shop_status", encrypted: true },
+      { name: "opscrew-shop_old", encrypted: false },
+    ]);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.command).toContain("opscrew-host: swarm-networks");
+    expect(
+      await swarmNetworks(fakeRemote(() => ({ exitCode: 0, stdout: "" })).remote, "x"),
+    ).toEqual([]);
+    for (const answer of [
+      { exitCode: 1, stdout: "" },
+      { exitCode: 0, stdout: "{" },
+    ]) {
+      await expect(swarmNetworks(fakeRemote(() => answer).remote, "opscrew-shop")).rejects.toThrow(
+        /could not read the networks of the app's stack/,
+      );
     }
   });
 });

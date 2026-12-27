@@ -57,6 +57,7 @@ import { portainerNotes } from "../design/portainer";
 import { requirePostgisArch } from "../design/postgres-extensions";
 import { builderBranch } from "../environments/branches";
 import { commandFlags } from "../environments/choice";
+import { swarmEncryptionRefusal, swarmEncryptionWarnings } from "../own/swarm";
 import { stageWords } from "../own/swarm-stages";
 import {
   type PortainerSwarm,
@@ -930,22 +931,38 @@ export function swarmConfigsInUseText(names: readonly string[], command: string)
  * On a Docker Swarm (`target.swarm`): the node the app's data stays on (`swarmDataNode`, which
  * refuses a node other than the recorded one before anything changes) and the stack Caddy's ACME
  * email, as the deployment's render takes it. `undefined` on a standalone environment.
+ * Stops when the app's networks there are not encrypted as the plan asks.
  */
 async function portainerSwarm(
   deps: PhaseDeps,
   input: {
     plan: DeployPlan;
     facts: PortainerFacts;
+    client: PortainerClient;
     /** Read only on a Swarm. */
     requirements: () => Promise<Requirements | undefined>;
     command: string;
   },
 ): Promise<PortainerSwarm | undefined> {
-  const { plan } = input;
-  if (portainerTarget(plan.target).swarm !== true) return undefined;
+  const { plan, client, command } = input;
+  const { swarm, environmentId } = portainerTarget(plan.target);
+  if (swarm !== true) return undefined;
   const requirements = await input.requirements();
+  const dataNodeId = await swarmDataNode(deps.paths, plan, input.facts, command);
+  const stack = portainerStackName(plan);
+  const networks: { name: string; encrypted: boolean }[] = [];
+  for (const network of ["edge", "internal", "status"]) {
+    const live = await client.networkInspect(environmentId, `${stack}_${network}`);
+    if (live !== undefined) networks.push({ name: live.name, encrypted: live.encrypted === true });
+  }
+  const encryption = swarmEncryptionRefusal(
+    plan,
+    networks,
+    `To change it, open the environment in Portainer and remove the app's services (${stack}_…), then its networks (${listText(networks.map(({ name }) => name))}). Keep the stack itself, which holds the app's values, and its volumes, which hold the data. The app is down until the next deploy has finished. Then run \`${command}\` again.`,
+  );
+  if (encryption !== undefined) throw encryption;
   return {
-    dataNodeId: await swarmDataNode(deps.paths, plan, input.facts, input.command),
+    dataNodeId,
     ...(requirements?.contactEmail ? { acmeEmail: requirements.contactEmail } : {}),
   };
 }
@@ -1030,6 +1047,7 @@ export async function recordedPortainerStacks(
   const swarm = await portainerSwarm(deps, {
     plan,
     facts: connected.facts,
+    client: connected.client,
     requirements: () => readRequirements(deps),
     command,
   });
@@ -1339,9 +1357,11 @@ export async function provisionPortainer(
   const swarm = await portainerSwarm(deps, {
     plan,
     facts,
+    client,
     requirements: async () => input.requirements,
     command,
   });
+  for (const warning of swarmEncryptionWarnings(plan)) deps.reporter.warn(warning);
   // The app's own additions: a Portainer stack has none yet (said when there is a file).
   await portainerAdditionsNote(deps);
   // The stack Caddy's origin TLS, planned against what the stack serves now (its file and the

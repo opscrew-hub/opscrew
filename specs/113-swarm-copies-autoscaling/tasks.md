@@ -64,7 +64,7 @@ Built one after another: `T11301` (shared `plan-schema`), `T11302`, `T11303`, th
   - **Owns:** `packages/agents/src/design/{scaling,placement,strategy,plan,run}.ts` and their tests
     (`portainer.test.ts` and `own.test.ts` in the same folder included),
     `packages/agents/src/own/{swarm,swarm.test}.ts`,
-    `packages/agents/src/provision/{own-swarm,own-swarm.test,portainer-flow,portainer-swarm.test}.ts`,
+    `packages/agents/src/provision/{own-swarm,own-swarm.test,portainer-flow,portainer.test}.ts`,
     `packages/agents/src/portainer/__fixtures__/swarm.ts`,
     `packages/connectors/ssh-host/src/{swarm,swarm.test,index}.ts`,
     `packages/connectors/portainer/src/{client,client.test}.ts`
@@ -86,7 +86,7 @@ Built one after another: `T11301` (shared `plan-schema`), `T11302`, `T11303`, th
       IP protocol 50 (ESP), Linux-only support, CPU/MTU overhead, and network-recreation downtime.
     - Given a running stack whose live overlay networks differ from `target.overlayEncrypted`,
       `opscrew provision` stops before changing anything, on both targets, with the steps to take.
-  - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/connector-ssh-host --filter=@opscrew/connector-portainer && pnpm --filter @opscrew/agents typecheck && pnpm --filter @opscrew/agents exec vitest run src/design src/own/swarm src/provision/own-swarm src/provision/portainer-swarm`
+  - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/connector-ssh-host --filter=@opscrew/connector-portainer && pnpm --filter @opscrew/agents typecheck && pnpm --filter @opscrew/agents exec vitest run src/design src/own/swarm src/provision/own-swarm src/provision/portainer`
   - **Effort:** high. **Size:** M.
 
 - [ ] T11304 Service password rotation (`#631`) on Portainer Swarm

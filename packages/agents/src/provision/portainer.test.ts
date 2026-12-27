@@ -35,7 +35,7 @@ import {
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { runDns } from "../dns";
-import { swarmPortainer } from "../portainer/__fixtures__/swarm";
+import { swarmPlan, swarmPortainer } from "../portainer/__fixtures__/swarm";
 import { keepPendingRotation } from "../rotate/values-pending";
 import { planAndCopyFiles } from "../secrets/__fixtures__/world";
 import { knownRecipients, sopsConfigFile } from "../secrets/store";
@@ -2615,6 +2615,35 @@ describe.skipIf(!findExecutable("git"))(
       expect(s.handler.requests).toEqual([]);
       expect(s.fake.mutations()).toEqual([]);
       expect(await readOriginTlsValues(s.deps)).toEqual({});
+    });
+
+    it("on a Docker Swarm, stops before anything changes when its networks aren't encrypted as the plan asks (FR-11304)", async () => {
+      const network = "opscrew-shop_internal";
+      const provision = async (wanted: boolean, live: boolean) => {
+        const plan = swarmPlan();
+        const target = { ...plan.target, ...(wanted ? { overlayEncrypted: true } : {}) };
+        const fake = swarmPortainer({ token: PORTAINER_TOKEN, networks: { [network]: live } });
+        const s = await setup({ plan: DeployPlanSchema.parse({ ...plan, target }), fake });
+        const error = await s.run().then(
+          () => undefined,
+          (e: unknown) => e as OpsCrewError,
+        );
+        return { s, error };
+      };
+      for (const wanted of [true, false]) {
+        const { s, error } = await provision(wanted, !wanted);
+        expect(error?.code).toBe("PHASE_PRECONDITION");
+        expect(error?.message).toContain(
+          `(${network}) are ${wanted ? "not encrypted" : "encrypted"}`,
+        );
+        expect(error?.hint).toContain("remove the app's services (opscrew-shop_…)");
+        expect(error?.hint).toContain("Keep the stack itself");
+        expect(s.fake.mutations()).toEqual([]);
+        expect(s.handler.requests).toEqual([]);
+      }
+      const { s, error } = await provision(true, true);
+      expect(error).toBeUndefined();
+      expect(s.deps.reporter.text()).toContain("IP protocol 50 (ESP)");
     });
 
     it("web mode caddy behind Cloudflare's proxy: Cloudflare first, then the stack holds the certificates in one variable", async () => {

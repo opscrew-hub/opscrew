@@ -612,6 +612,50 @@ docker service inspect --format '{"name":{{json .Spec.Name}},"image":{{json .Spe
   }
 }
 
+/** A network of a stack as the Swarm has it. */
+export interface SwarmNetwork {
+  /** `<stack>_<network>`. */
+  name: string;
+  /** Its traffic between the nodes is encrypted (the overlay driver's option `encrypted`). */
+  encrypted: boolean;
+}
+
+const SwarmNetworkSchema = z.object({
+  name: z.string().min(1),
+  options: z.record(z.string(), z.string()).nullable(),
+});
+
+/** Each network of the stack `stack` the Swarm has now, strictly read-only. */
+export async function swarmNetworks(remote: RemoteExec, stack: string): Promise<SwarmNetwork[]> {
+  const script = buildScript(
+    "swarm-networks",
+    { STACK: stack },
+    `
+ids="$(docker network ls --quiet --filter "label=com.docker.stack.namespace=$STACK")"
+[ -n "$ids" ] || exit 0
+docker network inspect --format '{"name":{{json .Name}},"options":{{json .Options}}}' $ids
+`,
+  );
+  const result = await remote.run(`sh -c ${shellQuote(script)}`, { timeoutMs: INSPECT_TIMEOUT_MS });
+  try {
+    if (result.timedOut || result.exitCode !== 0) throw new Error("not read");
+    return result.stdout
+      .split(/\r?\n/)
+      .filter((line) => line.trim() !== "")
+      .map((line) => {
+        const { name, options } = SwarmNetworkSchema.parse(JSON.parse(line));
+        // The driver looks only for the option's name: `encrypted: ""` encrypts too.
+        return { name, encrypted: Object.hasOwn(options ?? {}, "encrypted") };
+      });
+  } catch {
+    throw new OpsCrewError(
+      "COMMAND_FAILED",
+      "OpsCrew could not read the networks of the app's stack on your Docker Swarm. Nothing was changed.",
+      { hint: "Check SSH connectivity and that the login can run `docker network inspect`." },
+    );
+  }
+}
+
 /** The image and the last update's state of each service of the stack `stack`, strictly read-only. */
 export async function swarmServiceVersions(
   remote: RemoteExec,

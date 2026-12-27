@@ -41,6 +41,8 @@ export interface SwarmPortainerOptions extends FakePortainerOptions {
   managers?: number;
   /** Configs the Swarm has already, by name (made elsewhere: no app label). */
   configs?: Record<string, string>;
+  /** The Swarm's networks by name, and whether each is encrypted (default none). */
+  networks?: Record<string, boolean>;
   /** Configs a service uses: Docker refuses to remove them (400, "… is in use …"). */
   inUse?: readonly string[];
 }
@@ -144,6 +146,15 @@ export function swarmPortainer(options: SwarmPortainerOptions): SwarmPortainer {
       return json(204);
     }
     if (authorized && init.method === "GET" && path === `${docker}/services`) return json(200, []);
+    const network = path.startsWith(`${docker}/networks/`) ? path.split("/").at(-1) : undefined;
+    const encrypted = options.networks?.[network ?? ""];
+    if (authorized && init.method === "GET" && encrypted !== undefined) {
+      return json(200, {
+        Name: network,
+        Internal: false,
+        Options: encrypted ? { encrypted: "true" } : {},
+      });
+    }
     const created = /^\/api\/stacks\/create\/swarm\/(repository|string)$/.exec(path);
     if (authorized && init.method === "POST" && created !== null) {
       const { SwarmID, ...body } = JSON.parse(init.body ?? "{}") as Record<string, unknown>;

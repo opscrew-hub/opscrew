@@ -16,6 +16,8 @@ import {
   requireOwnSwarmDeploys,
   requireOwnSwarmStack,
   resolveOwnSwarmNode,
+  swarmCopiesWarnings,
+  swarmEncryptionWarnings,
 } from "./swarm";
 import { swarmHealthyMinutes } from "./swarm-stages";
 
@@ -229,5 +231,42 @@ describe("own Swarm helpers (T7507 / ADR 0045)", () => {
       deploy: { ...publicPlan.deploy, strategy: "recreate" },
     });
     expect(() => requireOwnSwarmStack(withPorts)).toThrow(/25565\/tcp \(app\.publicPorts\)/);
+  });
+});
+
+describe("what a Swarm's copies and encrypted networks need (feature 113)", () => {
+  it("says what target.overlayEncrypted needs of the nodes, and nothing without it (FR-11304)", async () => {
+    const plan = await makeOwnSwarmPlan();
+    expect(swarmEncryptionWarnings(plan)).toEqual([]);
+    const encrypted = { target: { ...plan.target, overlayEncrypted: true } } as typeof plan;
+    const [warning, ...more] = swarmEncryptionWarnings(encrypted);
+    expect(more).toEqual([]);
+    for (const said of [
+      "IP protocol 50 (ESP)",
+      "TCP 2377, TCP and UDP 7946 and UDP 4789",
+      "Linux nodes only",
+      "CPU time and about 100 bytes of every packet",
+      "a short outage",
+    ]) {
+      expect(warning).toContain(said);
+    }
+  });
+
+  it("warns of several copies of an image the Swarm can't ask for the health path (FR-11305)", async () => {
+    const plan = await makeOwnSwarmPlan();
+    const built = (probe: string, replicas?: number) =>
+      ({
+        ...plan,
+        app: {
+          ...plan.app,
+          build: { builder: "railpack", chosen: "auto", reason: "A Go app.", probe },
+          ...(replicas === undefined ? {} : { replicas }),
+        },
+      }) as typeof plan;
+    expect(swarmCopiesWarnings(built("none", 3))).toEqual([
+      expect.stringMatching(/\/api\/health with.*30 seconds.*all 3 copies/),
+    ]);
+    expect(swarmCopiesWarnings(built("none"))).toEqual([]);
+    expect(swarmCopiesWarnings(built("node", 3))).toEqual([]);
   });
 });

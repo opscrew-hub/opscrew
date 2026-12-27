@@ -8,6 +8,7 @@ import {
   type SwarmHostPlan,
   type SwarmStageName,
   swarmImageAccess,
+  swarmNetworks,
   swarmPlanHash,
   swarmServiceEnv,
   swarmServiceUses,
@@ -43,6 +44,8 @@ import {
   requireOwnSwarmStack,
   resolveOwnSwarmNode,
   runningStackValues,
+  swarmEncryptionRefusal,
+  swarmEncryptionWarnings,
   usedCompanions,
 } from "../own/swarm";
 import {
@@ -336,6 +339,16 @@ async function requireImageAccess(
       );
 }
 
+/** How the user has the networks of the stack `stack` made again ({@link swarmEncryptionRefusal}). */
+function encryptionSteps(stack: string, rerun: string, planOnly = false): string {
+  const label = `label=com.docker.stack.namespace=${stack}`;
+  return `${
+    planOnly
+      ? `To change it, first run \`${rerun}\` without --plan-only: it stops here too, and keeps the passwords the stack runs with on this computer. Then remove`
+      : "To change it, remove"
+  } the stack on the Swarm manager with \`docker stack rm ${stack}\`. Its volumes, and so the app's data, stay; the app is down until the next deploy has finished. Wait until \`docker network ls --filter ${label}\` lists nothing, then run \`${rerun}\` again.`;
+}
+
 /** What is left while no image is built yet: the plan of the run after the workflow built one. */
 const NO_IMAGE_YET: PlanToCome = {
   plan: "the plan that deploys the app's image to your Swarm",
@@ -433,6 +446,7 @@ export async function provisionOwnSwarm(
   if (resolved.multiManagerNote !== undefined) {
     deps.reporter.info(resolved.multiManagerNote);
   }
+  for (const warning of swarmEncryptionWarnings(plan)) deps.reporter.warn(warning);
 
   const runtimeCtx = requirements?.contactEmail ? { acmeEmail: requirements.contactEmail } : {};
   // Read from a stack of OpsCrew's own only; the plan below refuses another's of the same name.
@@ -525,6 +539,16 @@ export async function provisionOwnSwarm(
       ownSwarmNextVersion(published, rerun, swarmPlan.replacingExisting ? "untagged" : "first"),
     );
     return { applied: false, stackApplied: false, outputs, ...publishedFields(published) };
+  }
+  const encryption = swarmEncryptionRefusal(
+    plan,
+    resolved.pinned ? await swarmNetworks(session.remote, stackName) : [],
+    encryptionSteps(stackName, rerun, options.planOnly),
+  );
+  if (encryption !== undefined) {
+    // The stack the user removes next may be the only place that has its passwords.
+    if (options.planOnly !== true) await keepGenerated();
+    throw encryption;
   }
   await requireImageAccess(deps, session.remote, image, rerun);
 

@@ -62,6 +62,28 @@ describe("portainerClient", () => {
     expect(redactor.redact(`token ${token}`)).toBe("token [REDACTED:PORTAINER_API_KEY]");
   });
 
+  it("says of a Swarm's network whether it is encrypted (FR-11304)", async () => {
+    const options: Record<string, unknown> = {
+      edge: { "com.docker.network.driver.overlay.vxlanid_list": "4097" },
+      internal: { encrypted: "" },
+      status: null,
+    };
+    const client = portainerClient(endpoint, fakeSecret("generic-password", "token"), {
+      request: async ({ path }) => {
+        const name = path.slice(path.lastIndexOf("/") + 1);
+        const body = { Name: name, Internal: false, Options: options[name] };
+        return { status: 200, body: JSON.stringify(body) };
+      },
+    });
+    expect(await client.networkInspect(3, "edge")).toEqual({ name: "edge", internal: false });
+    expect(await client.networkInspect(3, "internal")).toEqual({
+      name: "internal",
+      internal: false,
+      encrypted: true,
+    });
+    expect(await client.networkInspect(3, "status")).toEqual({ name: "status", internal: false });
+  });
+
   it("parses version, user and environments", async () => {
     const { client } = setup();
     expect(await client.systemStatus()).toEqual({ version: "2.45.2" });

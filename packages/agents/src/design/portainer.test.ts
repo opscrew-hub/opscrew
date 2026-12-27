@@ -464,6 +464,8 @@ describe("runDesign on a Docker Swarm in Portainer (FR-7513)", () => {
     expect(said).toContain("OpsCrew can't change the password of a service (db) on a Docker Swarm");
     expect(said).toContain(PORTAINER_SWARM_NOTE);
     expect(said).not.toContain("opscrew snapshot");
+    // Swarm starts the new version beside the old one; a single Docker host can't.
+    expect(plan.deploy.strategy).toBe("rolling");
     // What the Swarm stack checks before it refuses snapshots.
     expect(snapshotsOn(plan)).toBe(false);
     // PostgreSQL has its two logins there too, made by the stack's one-time setup (#619).
@@ -476,6 +478,47 @@ describe("runDesign on a Docker Swarm in Portainer (FR-7513)", () => {
       ),
     });
     expect(serviceOf((await runDesign(deps)).plan, "postgres")?.options).toEqual({});
+  });
+
+  it("keeps the web copies and the encrypted networks the user set, and drops them off a Swarm (113)", async () => {
+    const facts = nextPostgresFacts({
+      statelessIssues: [
+        {
+          kind: "local-uploads",
+          framework: "Next.js",
+          evidence: "uploads are written to public/uploads",
+          remediation: "Keep them in object storage.",
+        },
+      ],
+    });
+    const deps = await setup(onCloudflare(), { ...CONNECTION, swarm: true }, facts);
+    const first = (await runDesign(deps)).plan;
+    expect(first.app.replicas).toBeUndefined();
+    await writeArtifact("plan", deps.paths.files.plan, {
+      ...first,
+      app: { ...first.app, replicas: 3 },
+      target: { ...first.target, overlayEncrypted: true } as typeof first.target,
+    });
+    deps.reporter.lines.length = 0;
+    const { plan } = await runDesign(deps);
+    expect(plan.app.replicas).toBe(3);
+    expect(plan.target).toMatchObject({ swarm: true, overlayEncrypted: true });
+    expect(serviceOf(plan, "postgres")?.options).toMatchObject({ pooler: "pgbouncer" });
+    const said = deps.reporter.text();
+    expect(said).toContain("Web copies on a Docker Swarm (local file uploads, Next.js)");
+    expect(said).toContain("running 3 web copies multiplies database connections");
+    expect(said).toContain("IP protocol 50 (ESP)");
+    // Again, with nothing changed.
+    expect((await runDesign(deps)).plan).toEqual(plan);
+
+    await recordPortainerConnection(deps.paths, CONNECTION);
+    deps.reporter.lines.length = 0;
+    const single = (await runDesign(deps)).plan;
+    expect(single.app).not.toHaveProperty("replicas");
+    expect(single.target).not.toHaveProperty("overlayEncrypted");
+    expect(deps.reporter.text()).toContain(
+      "app.replicas (3) and target.overlayEncrypted are left out: they are only for a Docker Swarm.",
+    );
   });
 
   it("takes a release command, and stops at one without a site GitHub reaches, saying the way through (#619)", async () => {

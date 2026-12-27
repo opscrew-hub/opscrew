@@ -616,7 +616,12 @@ export function optionToPlan(option: DesignOption, input: OptionToPlanInput): De
     target: targetFor(option, input, components, name),
     deploy:
       noWeb === undefined
-        ? deployStrategyFor(option, plannedStorage?.sqlite !== undefined)
+        ? deployStrategyFor(
+            option,
+            plannedStorage?.sqlite !== undefined,
+            false,
+            input.portainer?.swarm === true,
+          )
         : {
             strategy: "recreate" as const,
             reason: mailServer === undefined ? NO_WEB_RECREATE_NOTE : MAIL_SERVER_RECREATE_NOTE,

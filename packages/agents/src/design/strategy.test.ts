@@ -6,6 +6,7 @@ import {
   keptDeploy,
   PORTAINER_RECREATE_NOTE,
   ROLLING_NOTE,
+  SQLITE_RECREATE_NOTE,
   singleWebDeploy,
   singleWebRecreateNote,
 } from "./strategy";
@@ -61,6 +62,13 @@ describe("deployStrategyFor", () => {
       strategy: "recreate",
       reason: PORTAINER_RECREATE_NOTE,
     });
+  });
+
+  it("rolls on a Docker Swarm in Portainer, except for an app on SQLite (113)", () => {
+    const swarm = (sqlite: boolean) =>
+      deployStrategyFor(target("portainer", 0.01), sqlite, false, true);
+    expect(swarm(false)).toEqual({ strategy: "rolling" });
+    expect(swarm(true)).toEqual({ strategy: "recreate", reason: SQLITE_RECREATE_NOTE });
   });
 
   it("always recreates when app.single is set, with the app.single reason (#623)", () => {
@@ -167,6 +175,19 @@ describe("keptDeploy", () => {
       deploy: { strategy: "rolling", drainSeconds: 30 },
     };
     expect(keptDeploy(fresh, user)).toEqual(fresh.deploy);
+
+    // On its Swarm the user's choice stays, and an earlier design's recreate gives way.
+    const swarm = { ...portainer, swarm: true } as const;
+    const rolling: PlanDeploy = {
+      target: swarm,
+      deploy: { strategy: "rolling", drainSeconds: 30 },
+    };
+    const chosen: PlanDeploy = {
+      target: swarm,
+      deploy: { strategy: "recreate", drainSeconds: 30 },
+    };
+    expect(keptDeploy(rolling, chosen)).toEqual(chosen.deploy);
+    expect(keptDeploy(rolling, { ...fresh, target: swarm })).toEqual(rolling.deploy);
   });
 
   it("never keeps rolling when app.single is set (#623)", () => {

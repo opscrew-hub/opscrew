@@ -60,20 +60,25 @@ export function copyServerLimits(plan: CopyFields, serverName: string): MemoryLi
 /**
  * Plain-English warnings for each stateless-readiness issue detected during `opscrew analyze`
  * (`facts.statelessIssues`) when `app.servers` runs multiple web copies across servers (feature
- * 033). Hard blockers (`storage.sqlite`, `storage.files`) are refused by `DeployPlanSchema`.
+ * 033), or `app.replicas` on a Docker Swarm (113). Hard blockers (`storage.sqlite`, `storage.files`) are refused by `DeployPlanSchema`.
  */
 export function statelessReadinessWarnings(
   plan: Pick<DeployPlan, "app"> & Partial<Pick<DeployPlan, "scaling">>,
   facts: Pick<ProjectFacts, "statelessIssues"> | undefined,
 ): string[] {
+  const replicas = plan.app.replicas ?? 1;
   const count = serversRunning(plan, APP_SERVER).length;
-  if (count === 1) return [];
+  if (count === 1 && replicas === 1) return [];
+  const [scaling, across] =
+    replicas > 1
+      ? ["Web copies on a Docker Swarm", `${replicas} copies`]
+      : ["Multi-server web scaling warning", `${count} web servers`];
   const issues = facts?.statelessIssues ?? [];
   if (issues.length === 0) return [];
   return issues.map((issue) => {
     const label = issue.kind === "local-sessions" ? "local sessions" : "local file uploads";
     const where = issue.file === undefined ? "" : ` in ${issue.file}`;
-    return `Multi-server web scaling warning (${label}, ${issue.framework}${where}): ${issue.evidence}. Across ${count} web servers, visitors routed to different copies can see inconsistent state. ${issue.remediation}`;
+    return `${scaling} (${label}, ${issue.framework}${where}): ${issue.evidence}. Across ${across}, visitors routed to different copies can see inconsistent state. ${issue.remediation}`;
   });
 }
 
@@ -87,16 +92,21 @@ export interface PgBouncerScalingResult {
 /**
  * Recommends and enables PgBouncer (`options.pooler: "pgbouncer"`, with `options.logins:
  * "separate"`) on enabled self-hosted PostgreSQL services when the app has copies on other servers,
- * kept or created (feature 033, 050, 100). When PostgreSQL is older than 15 or an already-deployed
+ * kept or created (feature 033, 050, 100), or several web copies on a Docker Swarm (113). When PostgreSQL is older than 15 or an already-deployed
  * database does not use `logins: "separate"`, leaves the service untouched and emits a
  * plain-English warning instead.
  */
 export function pgBouncerScaling(plan: DeployPlan, deployed = false): PgBouncerScalingResult {
   const copyCount = appCopies(plan).length;
-  if (copyCount === 0) return { plan, lines: [], warnings: [] };
+  const replicas = plan.app.replicas ?? 1;
+  if (copyCount === 0 && replicas === 1) return { plan, lines: [], warnings: [] };
   const webCount = serversRunning(plan, APP_SERVER).length;
   const serverLabel =
-    webCount > 1 ? `${webCount} web servers` : `${1 + copyCount} app/worker servers`;
+    replicas > 1
+      ? `${replicas} web copies`
+      : webCount > 1
+        ? `${webCount} web servers`
+        : `${1 + copyCount} app/worker servers`;
   const lines: string[] = [];
   const warnings: string[] = [];
   let changed = false;
