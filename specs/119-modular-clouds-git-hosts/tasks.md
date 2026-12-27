@@ -184,7 +184,7 @@ T11913 and T11915 beside them.
     GitHub. Every workflow snapshot is unchanged.
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/iac-templates`
   - **Effort:** medium. **Size:** S.
-- [ ] T11916 The guard closes
+- [x] T11916 The guard closes
   - **Owns:** `packages/cli/src/named-hosts.test.ts`, `packages/agents/src/providers/provider-ids.test.ts`,
     `packages/iac-templates/src/provider-ids.test.ts`
   - **Reads:** plan decision 4
@@ -193,7 +193,7 @@ T11913 and T11915 beside them.
     the pull request says why one more is needed. SC-11902 was tried in a scratch copy, and its list of places is in the pull request.
   - **Verify:** `pnpm --filter @opscrew/cli exec vitest run src/named-hosts.test.ts && pnpm --filter @opscrew/agents exec vitest run src/providers/provider-ids.test.ts && pnpm --filter @opscrew/iac-templates exec vitest run src/provider-ids.test.ts`
   - **Effort:** medium. **Size:** S.
-- [ ] T11917 (lead) The ADRs and the guide
+- [x] T11917 (lead) The ADRs and the guide
   - **Owns:** `docs/adr/{0029-cloud-provider-contract,0039-git-platform-contract,0040-managed-cloud-plugins-and-aws,0041-provider-packages-as-source}.md`,
     `docs/guide/provider-packages.md`, `AGENTS.md`
   - **Reads:** plan, "What each takes afterwards"; SC-11902's list
