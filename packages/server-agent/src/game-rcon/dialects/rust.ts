@@ -29,6 +29,7 @@ import {
 } from "./common";
 
 export const RUST_STEAM_ID_PATTERN = "^[0-9]{17}$";
+export const RUST_MAX_BAN_LIST_ENTRIES = 1_000;
 const STEAM_ID_RE = new RegExp(RUST_STEAM_ID_PATTERN);
 const RUST_PLAYER_ID = { type: "string", pattern: RUST_STEAM_ID_PATTERN, maxLength: 17 } as const;
 const PLAYER_PARAMS = {
@@ -72,7 +73,8 @@ export type ParseRustPlayersResult =
 
 export type ParseRustBansResult =
   | { readonly ok: true; readonly bans: readonly RustBan[] }
-  | { readonly ok: false; readonly code: "ambiguous" };
+  | { readonly ok: false; readonly code: "ambiguous" }
+  | { readonly ok: false; readonly code: "too-large"; readonly count: number };
 
 const BANLISTEX_ROW_RE = /^(\d+)\s+([0-9]{17})\s+"([^"\r\n]*)"\s+"([^"\r\n]*)"\s+(-?\d+)\s*$/;
 
@@ -116,7 +118,9 @@ export function parseRustBans(answer: string): ParseRustBansResult {
   const lines = splitLines(answer);
   if (lines === undefined) return { ok: true, bans: [] };
   while (lines.length > 0 && lines.at(-1) === "") lines.pop();
-  if (lines.length > MAX_ROSTER_ENTRIES) return { ok: false, code: "ambiguous" };
+  if (lines.length > RUST_MAX_BAN_LIST_ENTRIES) {
+    return { ok: false, code: "too-large", count: lines.length };
+  }
 
   const seen = new Set<string>();
   const bans: RustBan[] = [];
@@ -133,7 +137,7 @@ export function parseRustBans(answer: string): ParseRustBansResult {
     bans.push({
       identityId: steamId,
       name: cleanText(rawName),
-      remaining: expiry === -1 ? "permanent" : String(expiry),
+      remaining: expiry === -1 ? "permanent" : "timed",
     });
   }
   return { ok: true, bans };
@@ -187,7 +191,10 @@ export function createRustDialect({ adapter, redact }: RconDialectOptions): Rcon
             receipt: res.receipt,
             ...(res.answer !== undefined ? { answerLength: lengthOf(res.answer) } : {}),
             code: "ambiguous",
-            error: refusalMessage("ambiguous", "ban list"),
+            error:
+              parsed.code === "too-large"
+                ? `banlistex returned too many entries (${parsed.count}, maximum ${RUST_MAX_BAN_LIST_ENTRIES}); inspect the ban list on the server.`
+                : refusalMessage("ambiguous", "ban list"),
           };
         }
         return {
@@ -205,6 +212,7 @@ export function createRustDialect({ adapter, redact }: RconDialectOptions): Rcon
       if (handlerId === "bans.remove") {
         const identityId = args.identityId as string;
         let stopCode: string | undefined;
+        let stopError: string | undefined;
         let actStopCode: string | undefined;
 
         const steps: RconStep[] = [
@@ -218,6 +226,9 @@ export function createRustDialect({ adapter, redact }: RconDialectOptions): Rcon
               const parsed = parseRustBans(res.answer ?? "");
               if (!parsed.ok) {
                 stopCode = "ambiguous";
+                if (parsed.code === "too-large") {
+                  stopError = `banlistex returned too many entries (${parsed.count}, maximum ${RUST_MAX_BAN_LIST_ENTRIES}); inspect the ban list on the server.`;
+                }
                 return { stop: true, code: "ambiguous" };
               }
               if (!parsed.bans.some((b) => b.identityId === identityId)) {
@@ -253,7 +264,7 @@ export function createRustDialect({ adapter, redact }: RconDialectOptions): Rcon
             ok: false,
             receipt: "none",
             code: stopCode,
-            error: refusalMessage(stopCode, "ban list"),
+            error: stopError ?? refusalMessage(stopCode, "ban list"),
           };
         }
         if (actStopCode !== undefined) {
@@ -310,16 +321,7 @@ export function createRustDialect({ adapter, redact }: RconDialectOptions): Rcon
       if (handlerId === "players.kick") {
         const steps: RconStep[] = [
           { command: "playerlist", check: checkRoster },
-          {
-            command: `kick ${playerId} Kicked`,
-            check: (res): RconCheck => {
-              if (res.answer !== undefined && /not found/i.test(res.answer)) {
-                actStopCode = "player-gone";
-                return { stop: true, code: "player-gone" };
-              }
-              return { stop: false };
-            },
-          },
+          { command: `kick ${playerId} Kicked` },
           { command: "playerlist" },
         ];
         const results = await adapter.runSession(steps, options);
@@ -329,16 +331,6 @@ export function createRustDialect({ adapter, redact }: RconDialectOptions): Rcon
             receipt: "none",
             code: stopCode,
             error: refusalMessage(stopCode, "roster"),
-          };
-        }
-        if (actStopCode !== undefined) {
-          const act = results[1];
-          return {
-            ok: false,
-            receipt: act?.receipt ?? "answered",
-            ...(act?.answer !== undefined ? { answerLength: lengthOf(act.answer) } : {}),
-            code: actStopCode,
-            error: refusalMessage(actStopCode, "roster"),
           };
         }
         const fail = actingStepFailure(results.slice(0, 2), 2, undefined, "roster");

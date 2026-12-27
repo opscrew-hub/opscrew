@@ -69,13 +69,13 @@ describe("parseRustPlayers & parseRustBans (T9121, T9132)", () => {
     }
   });
 
-  it("parses empty and populated banlistex rows and fails closed when a name holds quotes", () => {
+  it("parses empty and populated banlistex rows (showing timed expiry as 'timed') and fails closed when a name holds quotes", () => {
     expect(parseRustBans("")).toEqual({ ok: true, bans: [] });
     expect(parseRustBans(RUST_BANLISTEX_TWO)).toEqual({
       ok: true,
       bans: [
         { identityId: RUST_STEAM_ALICE, name: "Alice", remaining: "permanent" },
-        { identityId: RUST_STEAM_BOB, name: "Bob", remaining: "1799000000" },
+        { identityId: RUST_STEAM_BOB, name: "Bob", remaining: "timed" },
       ],
     });
     expect(parseRustBans(RUST_BANLISTEX_FORGED_QUOTE)).toEqual({ ok: false, code: "ambiguous" });
@@ -141,7 +141,7 @@ describe("createRustDialect (T9121, T9132)", () => {
       ok: true,
       bans: [
         { identityId: RUST_STEAM_ALICE, name: "Alice", remaining: "permanent" },
-        { identityId: RUST_STEAM_BOB, name: "Bob", remaining: "1799000000" },
+        { identityId: RUST_STEAM_BOB, name: "Bob", remaining: "timed" },
       ],
     });
 
@@ -216,5 +216,61 @@ describe("createRustDialect (T9121, T9132)", () => {
         { password: PASSWORD },
       ),
     ).toMatchObject({ ok: false, code: "ambiguous" });
+  });
+
+  it("lets the second playerlist decide kick even for a player named 'not found', and reports too many entries above 1,000 bans", async () => {
+    const notFoundList = JSON.stringify([
+      { SteamID: RUST_STEAM_ALICE, DisplayName: "not found", Address: RUST_IP_ALICE },
+    ]);
+    // Kick echoes the player's name ("not found"), and the player is STILL on the roster -> failed (not player-gone!)
+    const stillHere = fakeAdapter((cmd) =>
+      cmd === "playerlist"
+        ? { receipt: "answered", answer: notFoundList }
+        : { receipt: "answered", answer: `Kicking ${RUST_STEAM_ALICE} / not found` },
+    );
+    expect(
+      await createRustDialect({ adapter: stillHere.adapter, redact }).run(
+        "players.kick",
+        { playerId: RUST_STEAM_ALICE, playerName: "not found" },
+        { password: PASSWORD },
+      ),
+    ).toMatchObject({ ok: false, code: "failed" });
+
+    // Kick echoes the player's name ("not found"), and the second playerlist is empty -> ok
+    let calls = 0;
+    const kickedOk = fakeAdapter((cmd) => {
+      if (cmd === "playerlist") {
+        calls += 1;
+        return { receipt: "answered", answer: calls === 1 ? notFoundList : "[]" };
+      }
+      return { receipt: "answered", answer: `Kicking ${RUST_STEAM_ALICE} / not found` };
+    });
+    expect(
+      await createRustDialect({ adapter: kickedOk.adapter, redact }).run(
+        "players.kick",
+        { playerId: RUST_STEAM_ALICE, playerName: "not found" },
+        { password: PASSWORD },
+      ),
+    ).toMatchObject({ ok: true });
+
+    // More than 1,000 banlistex rows -> ambiguous with "too many entries" and zero unban commands
+    const bigBanList = Array.from(
+      { length: 1_001 },
+      (_, i) => `${i + 1} ${String(76561198000000000n + BigInt(i))} "P${i}" "Banned" -1`,
+    ).join("\n");
+    const big = fakeAdapter(() => ({ receipt: "answered", answer: bigBanList }));
+    const dBig = createRustDialect({ adapter: big.adapter, redact });
+    const listTooBig = await dBig.run("bans.list", {}, { password: PASSWORD });
+    expect(listTooBig).toMatchObject({ ok: false, code: "ambiguous" });
+    expect(listTooBig.error).toContain("too many entries");
+
+    const removeTooBig = await dBig.run(
+      "bans.remove",
+      { identityId: "76561198000000000" },
+      { password: PASSWORD },
+    );
+    expect(removeTooBig).toMatchObject({ ok: false, receipt: "none", code: "ambiguous" });
+    expect(removeTooBig.error).toContain("too many entries");
+    expect(big.commands).toEqual(["banlistex", "banlistex"]);
   });
 });

@@ -57,13 +57,13 @@ function assertNoAddressesLeak(value: unknown): void {
 }
 
 describe("parseBattlEyePlayers & parseBattlEyeBans (T9128)", () => {
-  it("parses empty and populated rosters, handles key: x, and drops all IP addresses", () => {
+  it("parses empty and populated rosters, strips trailing (Lobby), handles key: x, and drops all IP addresses", () => {
     expect(parseBattlEyePlayers(BE_PLAYERS_EMPTY)).toEqual({ ok: true, players: [] });
     const parsed = parseBattlEyePlayers(BE_PLAYERS_TWO);
     expect(parsed).toEqual({
       ok: true,
       players: [
-        { playerId: BE_GUID_ALICE, slot: 0, name: "Alice (Lobby)", rawName: "Alice (Lobby)" },
+        { playerId: BE_GUID_ALICE, slot: 0, name: "Alice", rawName: "Alice" },
         { playerId: BE_GUID_BOB, slot: 3, name: "key: x", rawName: "key: x" },
       ],
     });
@@ -71,18 +71,60 @@ describe("parseBattlEyePlayers & parseBattlEyeBans (T9128)", () => {
     expect(parseBattlEyePlayers(BE_PLAYERS_TRUNCATED)).toEqual({ ok: false, code: "ambiguous" });
   });
 
-  it("parses GUID bans only, drops IP bans completely, and rejects duplicate GUIDs as ambiguous", () => {
+  it("parses GUID bans only, shows '-' as 'ended or unknown', drops IP bans, and rejects duplicate GUIDs", () => {
     expect(parseBattlEyeBans(BE_BANS_EMPTY)).toEqual({ ok: true, bans: [] });
     const parsed = parseBattlEyeBans(BE_BANS_TWO_AND_IP);
     expect(parsed).toEqual({
       ok: true,
       bans: [
-        { banNumber: 0, identityId: BE_GUID_ALICE, permanent: true, remaining: "permanent" },
-        { banNumber: 1, identityId: BE_GUID_BOB, permanent: false, remaining: "60 min" },
+        {
+          banNumber: 0,
+          identityId: BE_GUID_ALICE,
+          permanent: true,
+          endedOrUnknown: false,
+          remaining: "permanent",
+        },
+        {
+          banNumber: 1,
+          identityId: BE_GUID_BOB,
+          permanent: false,
+          endedOrUnknown: false,
+          remaining: "60 min",
+        },
       ],
     });
     assertNoAddressesLeak(parsed);
     expect(parseBattlEyeBans(BE_BANS_DUPLICATE_GUID)).toEqual({ ok: false, code: "ambiguous" });
+
+    const withDash = [
+      "GUID Bans:",
+      "[#] [GUID] [Minutes left] [Reason]",
+      "-------------------------------------------------------------",
+      `0  ${BE_GUID_ALICE} -      Old ban`,
+      `1  ${BE_GUID_BOB} perm   Perm ban`,
+      "IP Bans:",
+      "[#] [IP Address] [Minutes left] [Reason]",
+      "-------------------------------------------------------------",
+    ].join("\n");
+    expect(parseBattlEyeBans(withDash)).toEqual({
+      ok: true,
+      bans: [
+        {
+          banNumber: 0,
+          identityId: BE_GUID_ALICE,
+          permanent: false,
+          endedOrUnknown: true,
+          remaining: "ended or unknown",
+        },
+        {
+          banNumber: 1,
+          identityId: BE_GUID_BOB,
+          permanent: true,
+          endedOrUnknown: false,
+          remaining: "permanent",
+        },
+      ],
+    });
   });
 });
 
@@ -134,7 +176,7 @@ describe("createBattlEyeDialect (T9128)", () => {
     expect(
       await dialect.run(
         "players.ban-permanent",
-        { playerId: BE_GUID_ALICE, playerName: "Alice (Lobby)" },
+        { playerId: BE_GUID_ALICE, playerName: "Alice" },
         { password: PASSWORD },
       ),
     ).toMatchObject({ ok: true, identityId: BE_GUID_ALICE });
@@ -205,5 +247,80 @@ describe("createBattlEyeDialect (T9128)", () => {
         { password: PASSWORD },
       ),
     ).toMatchObject({ ok: false, receipt: "none", code: "invalid-args" });
+  });
+
+  it("shows '-' bans as 'ended or unknown', refuses '-' as proof of permanent/timed ban, and tolerates leaving (Lobby)", async () => {
+    const dashBans = [
+      "GUID Bans:",
+      "[#] [GUID] [Minutes left] [Reason]",
+      "-------------------------------------------------------------",
+      `0  ${BE_GUID_ALICE} -      Old ban`,
+      "IP Bans:",
+      "[#] [IP Address] [Minutes left] [Reason]",
+      "-------------------------------------------------------------",
+    ].join("\n");
+
+    const { adapter } = fakeAdapter((cmd) => {
+      if (cmd === "players") return { receipt: "answered", answer: BE_PLAYERS_TWO };
+      if (cmd === "bans") return { receipt: "answered", answer: dashBans };
+      return { receipt: "acknowledged" };
+    });
+    const dialect = createBattlEyeDialect({ adapter, redact });
+
+    expect(await dialect.run("bans.list", {}, { password: PASSWORD })).toMatchObject({
+      ok: true,
+      bans: [{ identityId: BE_GUID_ALICE, remaining: "ended or unknown" }],
+    });
+    // Permanent ban must NOT accept a '-' row as proof
+    expect(
+      await dialect.run(
+        "players.ban-permanent",
+        { playerId: BE_GUID_ALICE, playerName: "Alice" },
+        { password: PASSWORD },
+      ),
+    ).toMatchObject({ ok: false, code: "ambiguous" });
+    // Timed ban must NOT accept a '-' row as proof either
+    expect(
+      await dialect.run(
+        "players.ban",
+        { playerId: BE_GUID_ALICE, playerName: "Alice", durationSeconds: 3600 },
+        { password: PASSWORD },
+      ),
+    ).toMatchObject({ ok: false, code: "ambiguous" });
+
+    // Player listed while in "(Lobby)" leaves lobby before kick -> still matches "Alice"
+    const aliceLeftLobby = [
+      "Players on server:",
+      "[#] [IP Address]:[Port] [Ping] [GUID] [Name]",
+      "--------------------------------------------------",
+      `0  ${BE_IP_ALICE} 42 ${BE_GUID_ALICE}(OK) Alice`,
+      "(1 players in total)",
+    ].join("\n");
+    let pCalls = 0;
+    const lobby = fakeAdapter((cmd) => {
+      if (cmd === "players") {
+        pCalls += 1;
+        if (pCalls === 1) return { receipt: "answered", answer: BE_PLAYERS_TWO };
+        if (pCalls === 2) return { receipt: "answered", answer: aliceLeftLobby };
+        return { receipt: "answered", answer: BE_PLAYERS_EMPTY };
+      }
+      return { receipt: "acknowledged" };
+    });
+    const dLobby = createBattlEyeDialect({ adapter: lobby.adapter, redact });
+    const listed = await dLobby.run("players.list", {}, { password: PASSWORD });
+    expect(listed).toMatchObject({
+      ok: true,
+      players: [
+        { playerId: BE_GUID_ALICE, name: "Alice" },
+        { playerId: BE_GUID_BOB, name: "key: [REDACTED]" },
+      ],
+    });
+    expect(
+      await dLobby.run(
+        "players.kick",
+        { playerId: BE_GUID_ALICE, playerName: "Alice" },
+        { password: PASSWORD },
+      ),
+    ).toMatchObject({ ok: true });
   });
 });

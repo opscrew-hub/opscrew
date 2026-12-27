@@ -338,6 +338,7 @@ export function createSourceEngineDialect({ adapter, redact }: RconDialectOption
       if (handlerId === "bans.remove") {
         const identityId = args.identityId as string;
         let entryNumber: number | undefined;
+        let otherPermanentIds: string[] = [];
         let stopCode: string | undefined;
 
         const steps: RconStep[] = [
@@ -357,6 +358,9 @@ export function createSourceEngineDialect({ adapter, redact }: RconDialectOption
               return { stop: true, code: "ban-gone" };
             }
             entryNumber = match.entryNumber;
+            otherPermanentIds = parsed.bans
+              .filter((b) => b.permanent && b.identityId !== identityId)
+              .map((b) => b.identityId);
             return { stop: false };
           }),
           {
@@ -388,14 +392,15 @@ export function createSourceEngineDialect({ adapter, redact }: RconDialectOption
               "The removeid command was sent, but the confirmation listid read was ambiguous; refresh the ban list.",
           };
         }
-        if (after.bans.some((b) => b.identityId === identityId)) {
+        const afterIds = new Set(after.bans.map((b) => b.identityId));
+        if (afterIds.has(identityId) || otherPermanentIds.some((id) => !afterIds.has(id))) {
           return {
             ok: false,
             receipt: "answered",
             answerLength: lengthOf(verifyAnswer),
             code: "ambiguous",
             error:
-              "The removeid command was sent, but the Steam ID is still in listid; refresh the ban list.",
+              "The ban list changed during removeid or the Steam ID is still in listid; refresh the ban list.",
           };
         }
         return { ok: true, receipt: "answered", answerLength: lengthOf(verifyAnswer) };

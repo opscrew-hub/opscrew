@@ -89,5 +89,45 @@ describe("createPalworldDialect (T9136)", () => {
       ),
     ).toMatchObject({ ok: true });
     expect(commands).toEqual(["ShowPlayers", `KickPlayer ${PALWORLD_STEAM_BOB}`, "ShowPlayers"]);
+
+    // Truncated second list missing the last other player -> ambiguous
+    let truncCalls = 0;
+    const truncSecond = fakeAdapter((cmd) => {
+      if (cmd === "ShowPlayers") {
+        truncCalls += 1;
+        return {
+          receipt: "answered",
+          answer: truncCalls === 1 ? PALWORLD_LIST_TWO : PALWORLD_LIST_EMPTY,
+        };
+      }
+      return { receipt: "acknowledged" };
+    });
+    expect(
+      await createPalworldDialect({ adapter: truncSecond.adapter, redact }).run(
+        "players.kick",
+        { playerId: PALWORLD_STEAM_BOB, playerName: "key: [REDACTED]" },
+        { password: PASSWORD },
+      ),
+    ).toMatchObject({ ok: false, code: "ambiguous" });
+
+    // Target was the only player in the first list -> empty second list proves the kick
+    let soloCalls = 0;
+    const solo = fakeAdapter((cmd) => {
+      if (cmd === "ShowPlayers") {
+        soloCalls += 1;
+        return {
+          receipt: "answered",
+          answer: soloCalls === 1 ? PALWORLD_LIST_AFTER_KICK_BOB : PALWORLD_LIST_EMPTY,
+        };
+      }
+      return { receipt: "acknowledged" };
+    });
+    expect(
+      await createPalworldDialect({ adapter: solo.adapter, redact }).run(
+        "players.kick",
+        { playerId: PALWORLD_STEAM_ALICE, playerName: "Alice, Jr." },
+        { password: PASSWORD },
+      ),
+    ).toMatchObject({ ok: true });
   });
 });

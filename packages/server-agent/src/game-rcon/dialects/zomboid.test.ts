@@ -149,7 +149,7 @@ describe("createZomboidDialect (T9134)", () => {
     ).toMatchObject({ ok: false, code: "failed" });
   });
 
-  it('refuses ", \\, ;, numeric names as name-unsafe and substring collisions as name-shared with zero acting commands', async () => {
+  it('refuses ", \\, ;, leading "-", numeric names as name-unsafe and substring collisions as name-shared with zero acting commands', async () => {
     const unsafe = fakeAdapter(() => ({ receipt: "answered", answer: ZOMBOID_PLAYERS_UNSAFE }));
     const dUnsafe = createZomboidDialect({ adapter: unsafe.adapter, redact });
     for (const badName of ['Bad"Quote', "Bad\\Slash", "Bad;Semi", "12345"]) {
@@ -163,6 +163,22 @@ describe("createZomboidDialect (T9134)", () => {
       ).toMatchObject({ ok: false, receipt: "none", code: "name-unsafe" });
     }
     expect(unsafe.commands).toEqual(["players", "players", "players", "players"]);
+
+    // Leading `-` (such as `-r` or `-alice`) is refused as name-unsafe with zero acting commands
+    const dashRoster = "Players connected (2): \n--r\n--alice\n";
+    const dash = fakeAdapter(() => ({ receipt: "answered", answer: dashRoster }));
+    const dDash = createZomboidDialect({ adapter: dash.adapter, redact });
+    for (const dashName of ["-r", "-alice"]) {
+      expect(
+        await dDash.run(
+          "players.kick",
+          { playerId: nameEntryId(dashName), playerName: dashName },
+          { password: PASSWORD },
+        ),
+        dashName,
+      ).toMatchObject({ ok: false, receipt: "none", code: "name-unsafe" });
+    }
+    expect(dash.commands).toEqual(["players", "players"]);
 
     // Substring collision ("Al" matches both "Al" and "Alice" under case-insensitive-substring)
     const shared = fakeAdapter(() => ({

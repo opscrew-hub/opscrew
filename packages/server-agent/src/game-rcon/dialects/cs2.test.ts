@@ -121,6 +121,27 @@ describe("createCs2Dialect (T9127)", () => {
         { password: PASSWORD },
       ),
     ).toMatchObject({ ok: false, code: "failed" });
+
+    // Same slot still occupied under a different name (player renamed) -> ambiguous, never ok
+    const renamedStatus = CS2_STATUS_TWO_WITH_QUOTES.replace("'Alpha_Kilo'", "'Renamed_Player'");
+    let renameCalls = 0;
+    const renamed = fakeAdapter((cmd) => {
+      if (cmd === "status") {
+        renameCalls += 1;
+        return {
+          receipt: "answered",
+          answer: renameCalls === 1 ? CS2_STATUS_TWO_WITH_QUOTES : renamedStatus,
+        };
+      }
+      return { receipt: "acknowledged" };
+    });
+    expect(
+      await createCs2Dialect({ adapter: renamed.adapter, redact }).run(
+        "players.kick",
+        { playerId: 3, playerName: "Alpha_Kilo" },
+        { password: PASSWORD },
+      ),
+    ).toMatchObject({ ok: false, code: "ambiguous" });
   });
 
   it("refuses ban handlers and never kicks a bot or missing player", async () => {

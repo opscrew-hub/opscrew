@@ -214,4 +214,25 @@ describe("createGoldSrcDialect (T9126)", () => {
       code: "ambiguous",
     });
   });
+
+  it("returns ambiguous if another permanent ban disappears during bans.remove", async () => {
+    const preList = [
+      "UserID filter list: 2 entries",
+      `1 ${GOLDSRC_STEAM_ALICE} : permanent`,
+      `2 ${GOLDSRC_STEAM_BOB} : permanent`,
+      "",
+    ].join("\n");
+    let listCalls = 0;
+    const { adapter } = fakeAdapter((cmd) => {
+      if (cmd === "listid") {
+        listCalls += 1;
+        return { receipt: "answered", answer: listCalls === 1 ? preList : GOLDSRC_LISTID_EMPTY };
+      }
+      return { receipt: "acknowledged" };
+    });
+    const dialect = createGoldSrcDialect({ adapter, redact });
+    expect(
+      await dialect.run("bans.remove", { identityId: GOLDSRC_STEAM_ALICE }, { password: PASSWORD }),
+    ).toMatchObject({ ok: false, code: "ambiguous" });
+  });
 });

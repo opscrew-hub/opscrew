@@ -86,6 +86,7 @@ export interface BattlEyeBan {
   readonly banNumber: number;
   readonly identityId: string;
   readonly permanent: boolean;
+  readonly endedOrUnknown: boolean;
   readonly remaining: string;
 }
 
@@ -101,6 +102,7 @@ const PLAYERS_H0 = "Players on server:";
 const PLAYERS_H1 = "[#] [IP Address]:[Port] [Ping] [GUID] [Name]";
 const DASH_RE = /^-{10,}$/;
 const TOTAL_RE = /^\((\d+) players in total\)$/;
+const LOBBY_SUFFIX = " (Lobby)";
 const PLAYER_ROW_RE =
   /^\s*(\d+)\s+(\S+)\s+(-?\d+)\s+(?:([0-9a-fA-F]{32})\((?:OK|\?)\)|-\(\?\))\s+([^\r\n]*)$/;
 
@@ -141,7 +143,11 @@ export function parseBattlEyePlayers(answer: string): ParseBattlEyePlayersResult
     const slot = Number(m[1]);
     const adr = m[2] ?? "";
     const rawGuid = m[4];
-    const rawName = m[5] ?? "";
+    const parsedName = m[5] ?? "";
+    const rawName =
+      parsedName.length > LOBBY_SUFFIX.length && parsedName.endsWith(LOBBY_SUFFIX)
+        ? parsedName.slice(0, -LOBBY_SUFFIX.length)
+        : parsedName;
     if (
       !Number.isSafeInteger(slot) ||
       slot < 0 ||
@@ -196,12 +202,14 @@ export function parseBattlEyeBans(answer: string): ParseBattlEyeBansResult {
     }
     seenNumbers.add(banNumber);
     seenGuids.add(guid);
-    const permanent = rawMin === "perm" || rawMin === "-";
+    const permanent = rawMin === "perm";
+    const endedOrUnknown = rawMin === "-";
     bans.push({
       banNumber,
       identityId: guid,
       permanent,
-      remaining: permanent ? "permanent" : `${rawMin} min`,
+      endedOrUnknown,
+      remaining: permanent ? "permanent" : endedOrUnknown ? "ended or unknown" : `${rawMin} min`,
     });
   }
   return { ok: true, bans };
@@ -443,14 +451,14 @@ export function createBattlEyeDialect({ adapter, redact }: RconDialectOptions): 
         };
       }
       const banEntry = after.bans.find((b) => b.identityId === playerId);
-      if (banEntry === undefined || (permanent && !banEntry.permanent)) {
+      if (banEntry === undefined || banEntry.endedOrUnknown || (permanent && !banEntry.permanent)) {
         return {
           ok: false,
           receipt: "answered",
           answerLength: lengthOf(verifyAnswer),
           code: "ambiguous",
           error:
-            "The ban command was sent, but the GUID does not appear in bans; refresh the ban list.",
+            "The ban command was sent, but the GUID does not appear as an active ban in bans; refresh the ban list.",
         };
       }
       return {

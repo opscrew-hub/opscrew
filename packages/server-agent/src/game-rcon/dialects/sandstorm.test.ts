@@ -73,7 +73,7 @@ describe("parseSandstormPlayers & parseSandstormBans (T9131)", () => {
     assertNoAddressesLeak(perLine);
   });
 
-  it("fails closed on Invalid gamestate, forged pipes, and malformed Bans.json", () => {
+  it("fails closed on Invalid gamestate, forged pipes (including 5-pipe empty-IP forgery), and malformed Bans.json", () => {
     expect(parseSandstormPlayers(SANDSTORM_LIST_INVALID_GAMESTATE)).toEqual({
       ok: false,
       code: "ambiguous",
@@ -82,6 +82,14 @@ describe("parseSandstormPlayers & parseSandstormBans (T9131)", () => {
       ok: false,
       code: "ambiguous",
     });
+    // Hostile name with 5 `|` trying to forge a whole second entry with an empty IP cell
+    const forgedFivePipes = [
+      " ID \t| Name           \t| NetID                     \t| IP             \t| Score \t|",
+      "=======================================================================================",
+      ` 1 \t| x|SteamNWI:76561198000000099||0|2|y \t| SteamNWI:${SANDSTORM_STEAM_ALICE} \t| ${SANDSTORM_IP_ALICE} \t| 10 \t|`,
+      "",
+    ].join("\n");
+    expect(parseSandstormPlayers(forgedFivePipes)).toEqual({ ok: false, code: "ambiguous" });
     expect(parseSandstormBans("not json")).toEqual({ ok: false, code: "ambiguous" });
     expect(parseSandstormBans(JSON.stringify([{ playerId: "bad" }]))).toEqual({
       ok: false,
@@ -89,15 +97,16 @@ describe("parseSandstormPlayers & parseSandstormBans (T9131)", () => {
     });
   });
 
-  it("parses Bans.json entries", () => {
+  it("parses Bans.json entries without labeling duration 0 as permanent", () => {
     expect(parseSandstormBans(SANDSTORM_BANS_EMPTY)).toEqual({ ok: true, bans: [] });
-    expect(parseSandstormBans(SANDSTORM_BANS_TWO)).toEqual({
-      ok: true,
-      bans: [
-        { identityId: SANDSTORM_STEAM_ALICE, remaining: "permanent" },
+    const parsed = parseSandstormBans(SANDSTORM_BANS_TWO);
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(parsed.bans.map(({ identityId, remaining }) => ({ identityId, remaining }))).toEqual([
+        { identityId: SANDSTORM_STEAM_ALICE, remaining: "duration 0" },
         { identityId: SANDSTORM_STEAM_BOB, remaining: "60 min" },
-      ],
-    });
+      ]);
+    }
   });
 });
 
@@ -160,7 +169,7 @@ describe("createSandstormDialect (T9131)", () => {
 
     expect(await dialect.run("bans.list", {}, { password: PASSWORD })).toMatchObject({
       ok: true,
-      bans: [{ identityId: SANDSTORM_STEAM_ALICE, remaining: "permanent" }],
+      bans: [{ identityId: SANDSTORM_STEAM_ALICE, remaining: "duration 0" }],
     });
 
     expect(
@@ -216,6 +225,48 @@ describe("createSandstormDialect (T9131)", () => {
         { password: PASSWORD },
       ),
     ).toMatchObject({ ok: false, code: "ambiguous" });
+
+    // Pre-existing row for Alice in Bans.json that does NOT change after permban -> ambiguous
+    const dUnchanged = createSandstormDialect({
+      adapter,
+      redact,
+      readBanListFile: async () => ({ ok: true, text: SANDSTORM_BANS_ONE }),
+      hasBanListFile: () => true,
+    });
+    expect(
+      await dUnchanged.run(
+        "players.ban-permanent",
+        { playerId: SANDSTORM_STEAM_ALICE, playerName: "Alice" },
+        { password: PASSWORD },
+      ),
+    ).toMatchObject({ ok: false, code: "ambiguous" });
+
+    // Pre-existing row for Alice in Bans.json that DOES change after permban -> ok
+    let banReads = 0;
+    const updatedBans = JSON.stringify([
+      {
+        playerId: SANDSTORM_STEAM_ALICE,
+        banTime: "2026.12.27-04.00.00",
+        duration: "0",
+        banReason: "Banned",
+      },
+    ]);
+    const dChanged = createSandstormDialect({
+      adapter,
+      redact,
+      readBanListFile: async () => {
+        banReads += 1;
+        return { ok: true, text: banReads === 1 ? SANDSTORM_BANS_ONE : updatedBans };
+      },
+      hasBanListFile: () => true,
+    });
+    expect(
+      await dChanged.run(
+        "players.ban-permanent",
+        { playerId: SANDSTORM_STEAM_ALICE, playerName: "Alice" },
+        { password: PASSWORD },
+      ),
+    ).toMatchObject({ ok: true, identityId: SANDSTORM_STEAM_ALICE });
   });
 
   it("joins 2-packet splits (inside a row and at a row boundary) via endProbe and fails closed on truncation", async () => {

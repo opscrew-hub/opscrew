@@ -288,6 +288,28 @@ describe("createSourceEngineDialect (T9125)", () => {
     expect(commands).toEqual(["status", "status", "listid"]);
   });
 
+  it("returns ambiguous if another permanent ban disappears during bans.remove", async () => {
+    const preList = [
+      "ID filter list: 2 entries",
+      `1 ${SRC_STEAM3_ALICE} : permanent`,
+      `2 ${SRC_STEAM3_BOB} : permanent`,
+      "",
+    ].join("\n");
+    let listCalls = 0;
+    const { adapter } = fakeAdapter((cmd) => {
+      if (cmd === "listid") {
+        listCalls += 1;
+        // Post-removeid list is empty: target is gone, but Bob's permanent ban also disappeared!
+        return { receipt: "answered", answer: listCalls === 1 ? preList : SRC_LISTID_EMPTY };
+      }
+      return { receipt: "acknowledged" };
+    });
+    const dialect = createSourceEngineDialect({ adapter, redact });
+    expect(
+      await dialect.run("bans.remove", { identityId: SRC_STEAM3_ALICE }, { password: PASSWORD }),
+    ).toMatchObject({ ok: false, code: "ambiguous" });
+  });
+
   it("joins 2-packet splits (inside a row and at a row boundary), pads 12-byte commands for Garry's Mod, and fails closed on truncated replies", async () => {
     // Split inside a row
     const midRowIdx = TF2_STATUS_TWO_AND_BOT.indexOf("Alice") + 2;

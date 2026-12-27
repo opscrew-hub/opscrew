@@ -262,16 +262,24 @@ export function createCs2Dialect({ adapter, redact }: RconDialectOptions): RconD
             "The kickid command was sent, but the confirmation status read was ambiguous; read the roster to confirm.",
         };
       }
-      const stillThere = after.players.some(
-        (p) => p.playerId === playerId && formatPlayerName(p.name, redact).name === playerName,
-      );
-      if (stillThere) {
+      const slotAfter = after.players.find((p) => p.playerId === playerId);
+      if (slotAfter !== undefined) {
+        if (formatPlayerName(slotAfter.name, redact).name === playerName) {
+          return {
+            ok: false,
+            receipt: "answered",
+            answerLength: lengthOf(verifyAnswer),
+            code: "failed",
+            error: "The player is still on the roster after kickid.",
+          };
+        }
         return {
           ok: false,
           receipt: "answered",
           answerLength: lengthOf(verifyAnswer),
-          code: "failed",
-          error: "The player is still on the roster after kickid.",
+          code: "ambiguous",
+          error:
+            "The kickid command was sent, but that slot is still occupied under a different name; read the roster to confirm.",
         };
       }
       return { ok: true, receipt: "answered", answerLength: lengthOf(verifyAnswer) };

@@ -810,6 +810,7 @@ export const GAME_RCON_DIALECTS = {
       allowedPattern: '^[^\\x00-\\x1F\\x7F"\\\\;]{1,64}$',
       encode: { style: "quoted", quote: '"' },
       compare: "case-insensitive-substring",
+      rejectPatterns: ["^-.*$"],
     },
     handlers: {
       "players.list": { permission: "monitor", params: {} },

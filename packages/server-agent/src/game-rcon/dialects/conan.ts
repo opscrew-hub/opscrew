@@ -146,6 +146,7 @@ export function createConanDialect({ adapter, redact }: RconDialectOptions): Rco
 
       const playerId = args.playerId as string;
       const playerName = args.playerName as string;
+      let lastOtherPlayerId: string | undefined;
       let stopCode: string | undefined;
 
       const steps: RconStep[] = [
@@ -163,6 +164,12 @@ export function createConanDialect({ adapter, redact }: RconDialectOptions): Rco
             if (!r.ok) {
               stopCode = r.check.code;
               return r.check;
+            }
+            const before = parseConanPlayers(res.answer ?? "");
+            if (before.ok) {
+              lastOtherPlayerId = before.players
+                .filter((p) => p.playerId !== playerId)
+                .at(-1)?.playerId;
             }
             return { stop: false };
           },
@@ -195,6 +202,19 @@ export function createConanDialect({ adapter, redact }: RconDialectOptions): Rco
           answerLength: lengthOf(verifyAnswer),
           code: "failed",
           error: "The player is still on the roster after kickplayer.",
+        };
+      }
+      if (
+        lastOtherPlayerId !== undefined &&
+        !after.players.some((p) => p.playerId === lastOtherPlayerId)
+      ) {
+        return {
+          ok: false,
+          receipt: "answered",
+          answerLength: lengthOf(verifyAnswer),
+          code: "ambiguous",
+          error:
+            "The kickplayer command was sent, but the confirmation listplayers read may have stopped early (missing the last other player from before the kick); read the roster to confirm.",
         };
       }
       return { ok: true, receipt: "answered", answerLength: lengthOf(verifyAnswer) };

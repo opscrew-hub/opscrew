@@ -85,6 +85,46 @@ describe("createConanDialect (T9135)", () => {
       `kickplayer platformid ${CONAN_PLATFORM_BOB} Kicked`,
       "listplayers",
     ]);
+
+    // Truncated second list missing the last other player -> ambiguous
+    let truncCalls = 0;
+    const truncSecond = fakeAdapter((cmd) => {
+      if (cmd === "listplayers") {
+        truncCalls += 1;
+        return {
+          receipt: "answered",
+          answer: truncCalls === 1 ? CONAN_LIST_TWO : CONAN_LIST_EMPTY,
+        };
+      }
+      return { receipt: "acknowledged" };
+    });
+    expect(
+      await createConanDialect({ adapter: truncSecond.adapter, redact }).run(
+        "players.kick",
+        { playerId: CONAN_PLATFORM_BOB, playerName: "key: [REDACTED]" },
+        { password: PASSWORD },
+      ),
+    ).toMatchObject({ ok: false, code: "ambiguous" });
+
+    // Target was the only player in the first list -> empty second list proves the kick
+    let soloCalls = 0;
+    const solo = fakeAdapter((cmd) => {
+      if (cmd === "listplayers") {
+        soloCalls += 1;
+        return {
+          receipt: "answered",
+          answer: soloCalls === 1 ? CONAN_LIST_AFTER_KICK_BOB : CONAN_LIST_EMPTY,
+        };
+      }
+      return { receipt: "acknowledged" };
+    });
+    expect(
+      await createConanDialect({ adapter: solo.adapter, redact }).run(
+        "players.kick",
+        { playerId: CONAN_PLATFORM_ALICE, playerName: "Alice" },
+        { password: PASSWORD },
+      ),
+    ).toMatchObject({ ok: true });
   });
 
   it("fails closed on truncated listplayers and unsupported ban handlers", async () => {

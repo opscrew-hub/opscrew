@@ -75,6 +75,7 @@ export interface SandstormPlayer {
 export interface SandstormBan {
   readonly identityId: string;
   readonly remaining?: string;
+  readonly rawEntry: string;
 }
 
 export type ParseSandstormPlayersResult =
@@ -143,11 +144,7 @@ export function parseSandstormPlayers(answer: string): ParseSandstormPlayersResu
       }
       const sm = STEAM_NWI_RE.exec(rawNetId);
       const steamId = sm?.[1];
-      if (
-        steamId === undefined ||
-        seenIds.has(steamId) ||
-        (rawIp !== "" && !ADDRESS_RE.test(rawIp))
-      ) {
+      if (steamId === undefined || seenIds.has(steamId) || !ADDRESS_RE.test(rawIp)) {
         return { ok: false, code: "ambiguous" };
       }
       if (players.length >= MAX_ROSTER_ENTRIES) return { ok: false, code: "ambiguous" };
@@ -183,14 +180,22 @@ export function parseSandstormBans(text: string): ParseSandstormBansResult {
     let remaining: string | undefined;
     if (typeof e.duration === "string" || typeof e.duration === "number") {
       const dur = String(e.duration).trim();
-      if (dur === "0") remaining = "permanent";
+      if (dur === "0" || dur === "-1") remaining = `duration ${dur}`;
       else if (/^\d+$/.test(dur)) remaining = `${dur} min`;
       else return { ok: false, code: "ambiguous" };
     }
+    const rawEntry = JSON.stringify(
+      Object.fromEntries(
+        Object.keys(e)
+          .sort()
+          .map((k) => [k, e[k]]),
+      ),
+    );
     seen.add(e.playerId);
     bans.push({
       identityId: e.playerId,
       ...(remaining !== undefined ? { remaining } : {}),
+      rawEntry,
     });
   }
   return { ok: true, bans };
@@ -393,7 +398,8 @@ export function createSandstormDialect({
         return { ok: true, receipt: "answered", answerLength: lengthOf(verifyAnswer) };
       }
 
-      // players.ban-permanent: proven by Bans.json
+      // players.ban-permanent: read Bans.json before and after permban so an existing unchanged row
+      // never counts as proof.
       if (readBanListFile === undefined) {
         return {
           ok: false,
@@ -402,6 +408,26 @@ export function createSandstormDialect({
           error: `${SANDSTORM_BAN_LIST_FILE} reader is unavailable, so permban cannot be verified.`,
         };
       }
+      const before = await readBanListFile();
+      let priorRawEntry: string | undefined;
+      if (before.ok) {
+        const parsedBefore = parseSandstormBans(before.text);
+        if (!parsedBefore.ok) {
+          return {
+            ok: false,
+            receipt: "none",
+            code: "ambiguous",
+            error:
+              parsedBefore.code === "too-large"
+                ? `${SANDSTORM_BAN_LIST_FILE} has ${parsedBefore.count} entries, more than the ${SANDSTORM_MAX_BAN_LIST_ENTRIES} a ban list check can inspect.`
+                : refusalMessage("ambiguous", "ban list"),
+          };
+        }
+        priorRawEntry = parsedBefore.bans.find((b) => b.identityId === playerId)?.rawEntry;
+      } else if (before.code !== "missing-file") {
+        return banFileError(before.code);
+      }
+
       const steps: RconStep[] = [
         listStep(checkRoster),
         { command: `permban ${playerId} "Banned"` },
@@ -425,7 +451,8 @@ export function createSandstormDialect({
             "The permban command was sent, but Bans.json could not be checked afterwards; refresh the ban list.",
         };
       }
-      if (!parsedAfter.bans.some((b) => b.identityId === playerId)) {
+      const afterEntry = parsedAfter.bans.find((b) => b.identityId === playerId);
+      if (afterEntry === undefined) {
         return {
           ok: false,
           receipt,
@@ -433,6 +460,16 @@ export function createSandstormDialect({
           code: "ambiguous",
           error:
             "The permban command was sent, but the Steam ID does not appear in Bans.json; refresh the ban list.",
+        };
+      }
+      if (priorRawEntry !== undefined && afterEntry.rawEntry === priorRawEntry) {
+        return {
+          ok: false,
+          receipt,
+          ...(answerLength !== undefined ? { answerLength } : {}),
+          code: "ambiguous",
+          error:
+            "The permban command was sent, but the existing Bans.json entry for that Steam ID did not change; refresh the ban list.",
         };
       }
       return {
