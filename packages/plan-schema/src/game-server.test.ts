@@ -1420,6 +1420,10 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
               .replace(
                 " With console: linuxgsm, commands: true sends console-command over RCON too, so its reply carries the game's answer.",
                 "",
+              )
+              .replace(
+                "(declare that variable in app.env only with commands: true, and with secret: true),",
+                "(never declare that variable in app.env),",
               );
             continue;
           }
