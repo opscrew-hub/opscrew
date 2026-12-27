@@ -528,6 +528,8 @@ describe.skipIf(!SH_AVAILABLE)("the previews step's scripts in a real shell", ()
     const h = new ShellHarness();
     h.stub("getent", `echo "deploy:x:1000:1000::${h.root}/home/deploy:/bin/sh"`, { log: false });
     h.stub("id", `case "$1" in -un) echo deploy ;; *) echo 1000 ;; esac`, { log: false });
+    // No edge runs; without it the scripts would ask the test machine's own Docker.
+    h.stub("docker", "exit 0", { log: false });
     h.stub(
       "crontab",
       `case "$1" in
