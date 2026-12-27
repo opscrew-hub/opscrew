@@ -5448,6 +5448,10 @@
                 "commands": {
                   "type": "boolean",
                   "const": true
+                },
+                "zeroId": {
+                  "type": "boolean",
+                  "const": true
                 }
               },
               "required": ["port", "passwordVar"],
@@ -6198,6 +6202,10 @@
                           ]
                         },
                         "commands": {
+                          "type": "boolean",
+                          "const": true
+                        },
+                        "zeroId": {
                           "type": "boolean",
                           "const": true
                         }

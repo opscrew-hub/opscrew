@@ -182,6 +182,15 @@ export function checkGameRconRuntime(
     });
     return;
   }
+  if (game.runtime === "linuxgsm" && game.rcon?.zeroId === true) {
+    ctx.addIssue({
+      code: "custom",
+      path: [...rconPath, "zeroId"],
+      message:
+        'works only in Docker (runtime: "docker"): on bare metal OpsCrew knows it from linuxgsm.serverScript. Remove zeroId',
+    });
+    return;
+  }
   const dialect = game.rcon?.dialect;
   const native = game.runtime === "linuxgsm";
   const nativeConsole = native && game.console === "rcon";
@@ -973,8 +982,34 @@ export const GameServerRconSchema = z
           "must be true, or left out: true sends console commands over RCON and returns the game's answer",
       })
       .optional(),
+    /**
+     * In Docker, with `source`: the game's answers don't carry the command's packet id but 0 or the
+     * login's (Palworld, Conan Exiles, HumanitZ), so the agent takes those too. Other games send
+     * unasked packets with these ids, so it is only `true` or left out, and never a default. A
+     * dialect says it by itself ({@link gameRconZeroId}). Read by the Docker game agent through the
+     * bounds manifest.
+     */
+    zeroId: z
+      .literal(true, {
+        error:
+          "must be true, or left out: true is only for a game whose RCON answers have packet id 0 or the login's, such as Palworld",
+      })
+      .optional(),
   })
   .superRefine((rcon, ctx) => {
+    if (rcon.zeroId !== undefined && (rcon.protocol ?? "source") !== "source") {
+      ctx.addIssue({
+        code: "custom",
+        path: ["zeroId"],
+        message: `is only for protocol: source, and this one is ${rcon.protocol}; remove zeroId, or set protocol: source`,
+      });
+    } else if (rcon.zeroId !== undefined && rcon.dialect !== undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["zeroId"],
+        message: `can't be set with dialect ${rcon.dialect}, which already says how its game answers; remove zeroId`,
+      });
+    }
     if (rcon.dialect === undefined) return;
     const speaks = GAME_RCON_DIALECTS[rcon.dialect].protocol;
     if (rcon.protocol !== speaks) {
@@ -986,6 +1021,19 @@ export const GameServerRconSchema = z
     }
   });
 export type GameServerRcon = z.output<typeof GameServerRconSchema>;
+
+/**
+ * Whether the answers of `rcon`'s game carry id 0 or the login's instead of the command's:
+ * `rcon.zeroId`, or a dialect whose games are marked so in `LINUXGSM_RCON_GAMES`. Read by the
+ * Docker game agent's renderer; on bare metal the game's entry says it.
+ */
+export function gameRconZeroId(
+  rcon: Pick<GameServerRcon, "dialect" | "zeroId"> | undefined,
+): boolean {
+  if (rcon?.dialect === undefined) return rcon?.zeroId === true;
+  const { nativeServerScripts }: GameRconDialect = GAME_RCON_DIALECTS[rcon.dialect];
+  return (nativeServerScripts ?? []).some((script) => linuxGsmRconGame(script)?.zeroId === true);
+}
 
 /**
  * Checks `rcon` against `console` (plan.md D1), for the plan's agent and the declared app's `game`:

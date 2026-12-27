@@ -46,6 +46,7 @@ import {
   gameControlDialectIssue,
   gamePathsOverlap,
   gameRconPermission,
+  gameRconZeroId,
   gameServerAgentOf,
   gameServerMigrationOf,
   isSecretGameConfigKey,
@@ -1379,6 +1380,8 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
             rconCommands.push(value);
             continue;
           }
+          // Feature 091's rcon.zeroId (#505).
+          if (rconProperties && key === "zeroId") continue;
           if (buildProperties && laterBuildKeys.has(key)) {
             continue;
           }
@@ -2804,6 +2807,63 @@ describe("gameServer.agent.controls and rcon.protocol (feature 091, ADR 0043 Ame
           ]);
         }
       }
+    });
+  });
+
+  describe("rcon.zeroId (#505)", () => {
+    const rcon = { port: 25575, passwordVar: "RCON_PASSWORD", zeroId: true };
+
+    it("goes with source, named or left out, in the plan and in the declared app", () => {
+      for (const [console, own] of [
+        ["rcon", rcon],
+        ["rcon", { ...rcon, protocol: "source" }],
+        ["linuxgsm", { ...rcon, protocol: "source", commands: true }],
+      ] as const) {
+        const given = agent({ console, rcon: own });
+        expect(GameServerSchema.parse({ agent: given }).agent?.rcon).toEqual(own);
+        expect(
+          DeclaredAppSchema.parse({ schemaVersion: 1, game: { console, rcon: own } }).game?.rcon,
+        ).toEqual(own);
+      }
+      const { zeroId: _zeroId, ...without } = rcon;
+      expect(GameServerRconSchema.parse(without)).toEqual(without);
+    });
+
+    it("is refused as anything but true, with another protocol, and with a dialect", () => {
+      expect(issuesOf(agent({ console: "rcon", rcon: { ...rcon, zeroId: false } }))).toEqual([
+        expect.stringMatching(/^rcon\.zeroId: must be true, or left out: /),
+      ]);
+      expect(issuesOf(agent({ console: "rcon", rcon: { ...rcon, protocol: "bercon" } }))).toEqual([
+        "rcon.zeroId: is only for protocol: source, and this one is bercon; remove zeroId, or set protocol: source",
+      ]);
+      expect(
+        issuesOf(
+          agent({ console: "linuxgsm", rcon: { ...rcon, protocol: "source", dialect: "ark" } }),
+        ),
+      ).toEqual([
+        "rcon.zeroId: can't be set with dialect ark, which already says how its game answers; remove zeroId",
+      ]);
+    });
+
+    it("is refused on bare metal, where the game's entry says it", () => {
+      const given = agent({ console: "rcon", rcon: { ...rcon, protocol: "source" } });
+      const palworld = { runtime: "linuxgsm", linuxgsm: { serverScript: "pwserver" } };
+      for (const result of [
+        GameServerSchema.safeParse({ ...palworld, agent: given }),
+        DeclaredAppSchema.safeParse({ schemaVersion: 1, game: { ...palworld, agent: given } }),
+      ]) {
+        expect(result.error?.issues.map((issue) => issue.message)).toEqual([
+          expect.stringMatching(/^works only in Docker .* Remove zeroId$/),
+        ]);
+      }
+    });
+
+    it("follows from the dialects whose games LINUXGSM_RCON_GAMES marks, and from no other", () => {
+      const own = GAME_RCON_DIALECT_IDS.filter((dialect) => gameRconZeroId({ dialect }));
+      expect(own).toEqual(["conan", "palworld"]);
+      expect(gameRconZeroId({ zeroId: true })).toBe(true);
+      expect(gameRconZeroId({})).toBe(false);
+      expect(gameRconZeroId(undefined)).toBe(false);
     });
   });
 

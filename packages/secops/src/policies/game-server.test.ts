@@ -805,6 +805,31 @@ describe("evaluateGameServerPolicies with RCON protocols, dialects and controls 
     }
   });
 
+  it("takes rcon.zeroId only as true, with source and no dialect, in Docker (#505)", () => {
+    const rcon = { port: 25575, passwordVar: "RCON_PASSWORD", zeroId: true };
+    const agent = { console: "rcon", rcon, allowedActions: ["status", "console-command"] };
+    const own = { ...agent, controls: undefined };
+    for (const fits of [
+      own,
+      { ...own, rcon: { ...rcon, protocol: "source" } },
+      { ...own, console: "linuxgsm", rcon: { ...rcon, commands: true } },
+    ]) {
+      const plan = dockerPlan({}, fits);
+      expect(blockingPolicyFailures(evaluateGameServerPolicies(plan))).toEqual([]);
+      expect(rule(plan, "game-server-rcon-combination")?.passed).toBe(true);
+    }
+    for (const plan of [
+      dockerPlan({}, { ...own, rcon: { ...rcon, zeroId: false } }),
+      dockerPlan({}, { ...own, rcon: { ...rcon, protocol: "bercon" } }),
+      dockerPlan({}, { ...own, rcon: { ...rcon, protocol: "source", dialect: "ark" } }),
+      nativePlan({}, { ...own, rcon }, "pwserver"),
+    ]) {
+      const result = rule(plan, "game-server-rcon-combination");
+      expect(result).toMatchObject({ passed: false, severity: "critical" });
+      expect(result?.message).toContain("gameServer.agent.rcon.zeroId takes only true");
+    }
+  });
+
   it("blocks a protocol, dialect and runtime combination outside FR-9101 and FR-9102", () => {
     const cases: Array<[DeployPlan, string]> = [
       [

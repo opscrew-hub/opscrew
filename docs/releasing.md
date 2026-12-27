@@ -228,8 +228,11 @@ pushed and the release is live:
    instead of re-tagging.
 2. Check `sites/docs/src/site.mjs` if new top-level guide pages should be placed in a specific
    sidebar group (otherwise Astro Starlight places them under "More").
-3. Commit as `chore(docs): sync v<version> guide` and push to `opscrew-hub/opscrew-website` `main`.
-4. Watch the `OpsCrew deploy docs` workflow to green and verify any new guide URLs on
+3. Do the other steps of that repository's README, "At each OpsCrew release": the integrations
+   registry, and the provider pages' facts with `pnpm sync-providers <version>`. A provider the
+   release adds needs its page there.
+4. Commit as `chore(docs): sync v<version> guide` and push to `opscrew-hub/opscrew-website` `main`.
+5. Watch the `OpsCrew deploy docs` workflow to green and verify any new guide URLs on
    `https://docs.opscrew.dev/<slug>/` return HTTP 200.
 
 ## Option: prepare steps 5 and 6 before the approval

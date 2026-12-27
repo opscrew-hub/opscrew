@@ -119,6 +119,9 @@ Git login.
 
 - It needs Git 2.31 or newer, and your name and e-mail set in Git for a first commit.
 - Changes you haven't committed stay on your computer; the plan says how many files have some.
+- Before the first commit, OpsCrew stops when Git is set to send a file through a filter other than Git
+  LFS, such as git-crypt's. It can't run that filter, so the file would be sent unencrypted. Make the
+  commit yourself, check that the file is encrypted in it, then publish.
 - Files in Git LFS are sent as pointers. Send their contents with `git lfs push origin <branch>`.
 - Of a submodule, only the link is sent.
 - A folder inside a larger repository isn't published on its own: copy it out first.

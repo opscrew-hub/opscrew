@@ -14,7 +14,8 @@
  *   run over loopback.
  *
  * - **A LinuxGSM image (#666):** the same agent sends a console command over Rust's and 7 Days to
- *   Die's and FiveM's protocols, with the right password and with a wrong one.
+ *   Die's and FiveM's protocols and to a Source server that answers with id 0 as Palworld does
+ *   (`rcon.zeroId`), with the right password and with a wrong one.
  *
  * `__fixtures__/game-rcon-server.mjs` prints every packet it gets, which shows that each request
  * sent its command once. `__fixtures__/game-rcon-runner.mjs` calls the agents' handlers.
@@ -580,21 +581,25 @@ describe.skipIf(reason !== undefined)("controls and RCON in Docker (091, T9116)"
     expect(entry).not.toHaveProperty("receipt");
   }, 120_000);
 
-  it.each(DOCKER_COMMAND_RCON_PROTOCOLS)(
+  it.each([
+    ...DOCKER_COMMAND_RCON_PROTOCOLS.map((protocol) => [protocol, { protocol }] as const),
+    ["zero-id", { protocol: "source", zeroId: true }] as const,
+  ])(
     "answers a LinuxGSM image's console-command over %s, and refuses a wrong password (#666)",
-    async (protocol) => {
-      const network = internalNetwork(protocol);
+    async (name, own) => {
+      const { protocol } = own;
+      const network = internalNetwork(name);
       const game = await rconServer(
-        protocol,
-        { protocol, address: "0.0.0.0", port: COMMAND_PORT, password: RCON },
+        name,
+        { ...own, address: "0.0.0.0", port: COMMAND_PORT, password: RCON },
         ["--network", network, "--network-alias", "app"],
       );
       const plan = dockerPlan({
         console: "linuxgsm",
-        rcon: { port: COMMAND_PORT, passwordVar: "RCON_PASSWORD", protocol, commands: true },
+        rcon: { port: COMMAND_PORT, passwordVar: "RCON_PASSWORD", ...own, commands: true },
         allowedActions: ["status", "console-command"],
       });
-      const agent = dockerAgent(`agent-${protocol}`, plan, 3, network);
+      const agent = dockerAgent(`agent-${name}`, plan, 3, network);
       const right = agent.runner("right");
       expect(await right.next()).toMatchObject({ rcon: { protocol, state: "ready" } });
       expect(await right.ask({ action: "console-command", command: "status" })).toMatchObject({

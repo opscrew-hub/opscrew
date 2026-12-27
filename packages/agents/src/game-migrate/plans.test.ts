@@ -141,6 +141,23 @@ describe("game-migrate plans & RUNTIME_FIELDS (T9209, D1, FR-9210)", () => {
       "gameServer.agent.rcon.port",
     ]);
     expect(nonRuntimePlanDiff(both, native)).toContain("gameServer.agent.rcon");
+    // zeroId is Docker's too: a native game's own entry says how it answers.
+    const zeroId = withRcon(docker, { ...own, protocol: "source", commands: true, zeroId: true });
+    expect(nonRuntimePlanDiff(zeroId, native)).toEqual([]);
+    const withoutCommands = {
+      ...source,
+      gameServer: {
+        ...source.gameServer,
+        agent: { ...source.gameServer?.agent, rcon: { ...own, zeroId: true } },
+      },
+    } as DeployPlan;
+    expect(nonRuntimePlanDiff(withoutCommands, native)).toContain("gameServer.agent.rcon");
+    const nativeRcon = {
+      ...kept,
+      gameServer: { ...kept.gameServer, agent: { ...kept.gameServer?.agent, rcon: own } },
+    } as DeployPlan;
+    expect(nonRuntimePlanDiff(withoutCommands, nativeRcon)).toEqual([]);
+
     // Turning it on isn't part of a move to Docker.
     expect(nonRuntimePlanDiff(native, source)).toContain("gameServer.agent.rcon");
   });

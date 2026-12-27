@@ -225,6 +225,30 @@ describe("a folder without a repository", () => {
     expect(JSON.stringify(error) + error.message).not.toContain(token);
   });
 
+  it("never takes a file as plain text that a filter such as git-crypt should encrypt", async () => {
+    folder = await testFolder({
+      ".gitattributes": "conf/*.yaml filter=git-crypt diff=git-crypt\nconf/open.yaml -filter\n",
+      "conf/č-keys.yaml": "a: b\n",
+      "conf/open.yaml": "a: b\n",
+    });
+    const stopped = await refusal(read(folder));
+    expect(stopped.message).toContain("- conf/č-keys.yaml: filter git-crypt");
+    expect(stopped.message).not.toContain("open.yaml");
+    expect(stopped.hint).toContain("git show HEAD:<file>");
+
+    // A repository without commits, whose attributes are only in its Git folder.
+    await rm(join(folder.root, ".gitattributes"));
+    await folder.git(["init", "--quiet", "--initial-branch=main"]);
+    await mkdir(join(folder.root, ".git", "info"), { recursive: true });
+    await writeFile(join(folder.root, ".git", "info", "attributes"), "*.yaml filter=sops\n");
+    expect((await refusal(read(folder))).message).toContain("- conf/open.yaml: filter sops");
+  });
+
+  it("lets Git LFS files into a first commit", async () => {
+    folder = await testFolder({ ".gitattributes": "*.psd filter=lfs\n", "a.psd": "x\n" });
+    expect((await read(folder)).files.map(({ path }) => path)).toContain("a.psd");
+  });
+
   it("refuses an empty folder, a repository inside, and one inside a larger repository", async () => {
     folder = await testFolder();
     expect((await refusal(read(folder))).message).toContain("no file here");
