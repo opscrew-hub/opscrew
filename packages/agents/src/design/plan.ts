@@ -17,7 +17,7 @@ import {
   type DesignOption,
   type HealthCheck,
   type ImageBuilder,
-  isManagedCloudTarget,
+  isManagedCloudProvider,
   isServerlessProvider,
   type MailServer,
   onOneServer,
@@ -260,17 +260,18 @@ function targetFor(
     }
     return input.hosting.target;
   }
-  if (isManagedCloudTarget(target)) {
+  const { provider } = target;
+  if (isManagedCloudProvider(provider)) {
     throw new Error(
-      `${target.provider.toUpperCase()} managed-services designs are built by @opscrew/provider-${target.provider}, not VPS planTarget.`,
+      `${provider.toUpperCase()} managed-services designs are built by @opscrew/provider-${provider}, not VPS planTarget.`,
     );
   }
   return {
-    provider: target.provider,
+    provider,
     mode: "vps-compose",
     location: target.location,
     serverType: target.serverType,
-    image: providerProfile(target.provider).defaultImage,
+    image: providerProfile(provider).defaultImage,
     backups: option.backups,
   } as const;
 }
