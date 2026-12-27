@@ -1032,7 +1032,8 @@ describe("what the approval says of the release command", () => {
     const job = change("azurerm_container_app_job", "create");
     const environment = change("azurerm_container_app_environment", "create", "data_task");
     const data = change("azurerm_container_app_job", "create", "data_task");
-    const text = (...changes: (typeof job)[]) => releaseTaskText(plan, { changes, planJson: {} });
+    const text = (...changes: (typeof job)[]) =>
+      releaseTaskText(at("azure"), { changes, planJson: {} });
     expect(text(job, environment)).toMatch(
       /which Azure charges for all month, is in the price above\.$/,
     );
