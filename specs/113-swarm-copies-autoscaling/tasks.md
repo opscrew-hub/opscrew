@@ -18,7 +18,7 @@ Built one after another: `T11301` (shared `plan-schema`), `T11302`, `T11303`, th
 `T11305`, which change files `T11303` also changes; `T11306` closes Wave 1.
 
 - [ ] T11301 (shared: `plan-schema`) Schema for `app.replicas`, `target.overlayEncrypted`, and Swarm stateless validation
-  - **Owns:** `packages/plan-schema/src/{plan,declared,swarm-copies.test}.ts`,
+  - **Owns:** `packages/plan-schema/src/{plan,declared,swarm-copies,swarm-copies.test}.ts`,
     `packages/plan-schema/schemas/{plan,declared}.schema.json`
   - **Reads:** `plan.md` D1, D2; `specs/113-swarm-copies-autoscaling/research.md` R2
   - **Depends:** nothing

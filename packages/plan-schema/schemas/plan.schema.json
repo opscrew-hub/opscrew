@@ -613,6 +613,11 @@
             "type": "string",
             "pattern": "^[a-z][a-z0-9-]{0,14}$"
           }
+        },
+        "replicas": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50
         }
       },
       "required": ["name", "env"],
@@ -801,6 +806,10 @@
               "type": "boolean",
               "const": true
             },
+            "overlayEncrypted": {
+              "type": "boolean",
+              "const": true
+            },
             "edge": {
               "default": "caddy",
               "type": "string",
@@ -890,6 +899,10 @@
               "maximum": 4096
             },
             "swarm": {
+              "type": "boolean",
+              "const": true
+            },
+            "overlayEncrypted": {
               "type": "boolean",
               "const": true
             }
@@ -7595,6 +7608,10 @@
                       "type": "boolean",
                       "const": true
                     },
+                    "overlayEncrypted": {
+                      "type": "boolean",
+                      "const": true
+                    },
                     "edge": {
                       "default": "caddy",
                       "type": "string",
@@ -7684,6 +7701,10 @@
                       "maximum": 4096
                     },
                     "swarm": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "overlayEncrypted": {
                       "type": "boolean",
                       "const": true
                     }
