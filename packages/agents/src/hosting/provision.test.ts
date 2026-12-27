@@ -387,9 +387,10 @@ async function project(account: Account, o: ProjectOptions = {}) {
   const run = async (
     options: Omit<ProvisionOptions, "services"> & {
       answer?: ConstructorParameters<typeof ScriptedApprovalHandler>[0];
+      githubSecrets?: Record<string, string>;
     } = {},
   ) => {
-    const { answer, ...provision } = options;
+    const { answer, githubSecrets, ...provision } = options;
     const handler = new ScriptedApprovalHandler(answer ?? (() => true));
     const runDeps = await createTestPhaseDeps({
       root,
@@ -399,8 +400,12 @@ async function project(account: Account, o: ProjectOptions = {}) {
       approvalHandler: handler,
     });
     const log: string[] = [];
+    const runGitHub = new LoggedGitHub(log);
+    for (const [name, value] of Object.entries(githubSecrets ?? {})) {
+      runGitHub.secrets.set(name, value);
+    }
     const services = {
-      github: new LoggedGitHub(log),
+      github: runGitHub,
       engine: async () => engine,
       cloudflare,
       sleep: agent(account, text, requests),
@@ -1249,5 +1254,20 @@ describe("provision through Plesk's and DirectAdmin's fakes (SC-2705)", () => {
       "holds files OpsCrew didn't put there (old.php), so OpsCrew won't replace it",
     );
     expect(fake.text("domains/notes.example.com/public_html/old.php")).toBe("<?php echo 'kept';");
+  });
+
+  it("warns once when the server-agent token is set and goes on normally (#667)", async () => {
+    const s = await setup();
+    const { deps, error, result } = await s.run({
+      githubSecrets: { OPSCREW_AGENT_TOKEN: "stored" },
+    });
+    expect(error).toBeUndefined();
+    expect(result?.published).toBe(true);
+    const warnings = deps.reporter.lines.filter(
+      (line) =>
+        line.level === "warn" &&
+        line.message.includes("so OpsCrew installs none on a hosting account."),
+    );
+    expect(warnings).toHaveLength(1);
   });
 });

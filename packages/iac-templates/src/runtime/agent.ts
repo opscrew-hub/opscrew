@@ -17,6 +17,7 @@ import {
 } from "../addons/proxy";
 import { IMAGES } from "../pins";
 import { runtimeDir } from "../runtime-dir";
+import { isOwnSwarmPlan } from "../swarm/own";
 import type { RenderContext, RenderedFile } from "../types";
 import {
   ACTIVE_WORKERS_DIR,
@@ -48,16 +49,19 @@ const ENV_DIR = "/run/opscrew/env";
 
 /**
  * Where OpsCrew's agent can't run for `plan` (FR-4002), in words after "can't run" or "installs
- * none": previews, the user's Portainer, this computer, a hosting account, a site; undefined on the
- * app's server of a server OpsCrew created or one the user owns.
+ * none": previews, the user's Portainer, this computer, the user's own Docker Swarm, a hosting
+ * account, a site, a mail server; undefined on the app's server of a server OpsCrew created or one
+ * the user owns.
  */
 export function agentUnavailable(plan: DeployPlan): string | undefined {
   const { target } = plan;
   if (plan.environment?.previews !== undefined) return "for previews";
   if (target.provider === "portainer") return "in your existing Portainer";
   if (target.provider === "localhost") return "on this computer";
+  if (isOwnSwarmPlan(plan)) return "on your own Docker Swarm";
   if (isHostingTarget(target)) return "on a hosting account";
   if (isServerlessTarget(target)) return "for a site without a server of its own";
+  if (plan.mailServer !== undefined) return "on a mail server";
   return undefined;
 }
 
@@ -78,7 +82,10 @@ export function checkServerAgent(
       "INVALID_INPUT",
       `OpsCrew's agent for the dashboard runs only on the app's server, a server OpsCrew created or one you own, so it can't run ${where}.`,
       {
-        hint: "Remove the agent's token from the environment's secrets where your repository is, then run `opscrew provision` again.",
+        hint:
+          plan.mailServer !== undefined
+            ? "Leave OpsCrew's agent off for a mail server, then run `opscrew provision` again."
+            : "Remove the agent's token from the environment's secrets where your repository is, then run `opscrew provision` again.",
       },
     );
   }
