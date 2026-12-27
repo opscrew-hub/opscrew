@@ -51,6 +51,7 @@ export { GAME_CONFIG_SCRIPT } from "./generated/game-config";
 export { GAME_CONTROLS_SCRIPT } from "./generated/game-controls";
 export { GAME_QUERY_SCRIPT } from "./generated/game-query";
 export { GAME_RCON_SCRIPT } from "./generated/game-rcon";
+export { GAME_RCON_DIALECT_SCRIPTS } from "./generated/game-rcon-dialects";
 export { VERIFIER_SCRIPT } from "./generated/verifier";
 export { AGENT_VERSION } from "./generated/version";
 export {

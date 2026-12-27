@@ -33,6 +33,8 @@ const MIN_SIZE = 10;
 const MAX_SIZE = RCON_LIMITS.maxAnswerBytes.source + MIN_SIZE;
 /** Hard cap on joined multi-packet answer text, in bytes (feature 091, T9124). */
 const MAX_MULTI_PACKET_BYTES = 65_536;
+/** Quiet window for free-form `console-command` multi-packet joins (#666), in ms. */
+const MULTI_PACKET_QUIET_MS = 200;
 /** Low size byte (`22`, e.g. any 12-byte command) that causes Garry's Mod to drop the connection. */
 const GMOD_DROP_SIZE_BYTE = 0x16;
 
@@ -95,6 +97,7 @@ function runSession(
     let buffer = Buffer.alloc(0);
     let done = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let quietTimer: ReturnType<typeof setTimeout> | undefined;
     let nextId = FIRST_COMMAND_ID;
     let cmdId = FIRST_COMMAND_ID;
     let probeId: number | undefined;
@@ -105,6 +108,7 @@ function runSession(
       if (done) return;
       done = true;
       clearTimeout(timer);
+      clearTimeout(quietTimer);
       try {
         socket?.destroy();
       } catch {
@@ -123,9 +127,15 @@ function runSession(
       buffer.length > 0 ? "malformed" : code;
     const arm = () => {
       clearTimeout(timer);
+      clearTimeout(quietTimer);
       timer = setTimeout(() => {
         if (phase === "connecting") fail("unreachable");
         else if (phase === "command" && parts.length > 0 && buffer.length === 0) {
+          const step = steps[results.length];
+          if (step?.endProbe === "quiet-window") {
+            completeStep(Buffer.concat(parts).toString("utf8"));
+            return;
+          }
           // Multi-packet step received partial data without a proven end.
           fail("ambiguous");
         } else {
@@ -154,6 +164,7 @@ function runSession(
       }
     };
     const completeStep = (body: string) => {
+      clearTimeout(quietTimer);
       parts = [];
       joinedBytes = 0;
       probeId = undefined;
@@ -197,6 +208,13 @@ function runSession(
         const joined = Buffer.concat(parts).toString("utf8");
         if (step.complete(joined) === true) return completeStep(joined);
       }
+      if (step.endProbe === "quiet-window") {
+        clearTimeout(quietTimer);
+        quietTimer = setTimeout(
+          () => completeStep(Buffer.concat(parts).toString("utf8")),
+          MULTI_PACKET_QUIET_MS,
+        );
+      }
     };
     const onData = (chunk: Uint8Array) => {
       if (done) return;
@@ -218,6 +236,11 @@ function runSession(
     const onEnd = () => {
       if (done) return;
       if (phase === "command" && parts.length > 0 && buffer.length === 0) {
+        const step = steps[results.length];
+        if (step?.endProbe === "quiet-window") {
+          completeStep(Buffer.concat(parts).toString("utf8"));
+          return;
+        }
         // Multi-packet step closed after partial data without a proven end.
         fail("ambiguous");
         return;

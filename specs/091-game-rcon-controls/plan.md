@@ -415,6 +415,28 @@ The commands and the answers, with their sources, are in #634, sections 2 and 3.
 - **Rust** gets `players.list` alone, from `SteamID` and `DisplayName`.
 - **Waiting for a real answer,** so not built: Rust's other handlers, Factorio, the Source games, BattlEye's
   (Arma 3, DayZ), Insurgency: Sandstorm and Squad. `docs/e2e-coverage.md` lists the capture for each.
+- **Per-dialect fragments (T9138, 2026-12-27).** `GAME_CONTROLS_SCRIPT` (`src/generated/game-controls.ts`)
+  carries only the control core and RCON adapters (no dialects) and exposes
+  `OpsCrewGameControls.registerDialect(id, entry)`. `gen:bundle` builds one IIFE per dialect from
+  `DIALECT_BUNDLES` into `GAME_RCON_DIALECT_SCRIPTS` (`src/generated/game-rcon-dialects.ts`). Adding a new
+  dialect requires its module under `src/game-rcon/dialects/`, its `plan-schema` entry, and one line in
+  `DIALECT_BUNDLES`; every other game's rendered script stays byte-identical. Each Docker and native agent
+  embeds `GAME_CONTROLS_SCRIPT` plus at most its own dialect's fragment (none when the plan has no dialect,
+  except native `armarserver` with controls and no `rcon`, which keeps its own `arma-reforger` fragment so
+  `syncRcon` can turn off a previously written RCON config).
+  - **Measured sizes (T9138):**
+    - `GAME_CONTROLS_SCRIPT` (dialect-free): ~31.1 KiB (limit: 48 KiB, down from 160 KiB);
+    - per-dialect fragments: 9.5–23.4 KiB (`rust` 9.5 KiB, `enemy-territory` 13.1 KiB, `quake2` 16.4 KiB,
+      `rtcw`/`quakeworld` 17.2 KiB, `quake3` 17.4 KiB, `cod4x` 20.2 KiB, `minecraft-java` 23.4 KiB; limit:
+      40 KiB), and `arma-reforger` 61.5 KiB with `jsonc-parser` (limit: 80 KiB);
+    - largest Docker agent (typed configs + query + controls + `rcon.commands`): ~286.2 KiB without a
+      dialect, ~347.8 KiB with `arma-reforger`, ~309.6 KiB with `minecraft-java`;
+    - largest native agent (typed configs + query + controls + `startScript` + LinuxGSM RCON): ~300.0 KiB
+      (`vhserver`, no RCON), ~361.6 KiB (`armarserver`, `arma-reforger`), ~453.9 KiB (`cs2server`, no
+      dialect), ~480.2 KiB (`mcserver`, `minecraft-java`).
+    - `@opscrew/connector-ssh-host` `MAX_SCRIPT_CHARACTERS` is restored from 768 KiB (786,432 bytes) back
+      to **512 KiB (524,288 bytes)**, fitting comfortably with the 64 KiB bounds inside the update helper's
+      1 MiB runtime folder.
 
 ## Security model
 

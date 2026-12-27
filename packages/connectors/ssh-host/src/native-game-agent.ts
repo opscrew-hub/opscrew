@@ -560,11 +560,11 @@ exit "$rc"
 }
 
 /**
- * The longest agent script: with typed config grants, controls, LinuxGSM RCON, all moderation
- * dialects and the query it is over 540 KiB. It must fit, with the 64 KiB bounds, inside the
- * update helper's 1 MiB runtime folder.
+ * The longest agent script: with typed config grants, controls, LinuxGSM RCON, its single game
+ * dialect (T9138) and the query it fits well under 512 KiB (see plan.md D11 for measured sizes).
+ * It must fit, with the 64 KiB bounds, inside the update helper's 1 MiB runtime folder.
  */
-const MAX_SCRIPT_CHARACTERS = 786432;
+const MAX_SCRIPT_CHARACTERS = 524288;
 
 function content(app: string, serverScript: string, agent: DesiredNativeAgent) {
   AppNameSchema.parse(app);
