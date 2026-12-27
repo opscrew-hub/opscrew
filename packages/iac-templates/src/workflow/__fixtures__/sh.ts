@@ -59,6 +59,30 @@ export function runSh(
 }
 
 /**
+ * {@link runSh} over a connection that is lost before the script writes anything: its output is a
+ * pipe whose reader has gone. Returns its exit code.
+ */
+export function runShLost(
+  script: readonly string[],
+  args: readonly string[],
+  env: Record<string, string>,
+): number | null {
+  const lines = [
+    'PATH="$(cd "$WORK/bin" && pwd):$PATH"; export PATH',
+    'rm -f "$WORK/lost.pipe"; mkfifo "$WORK/lost.pipe" || exit 99',
+    '(exec < "$WORK/lost.pipe") 2> /dev/null &',
+    'exec > "$WORK/lost.pipe" 2>&1',
+    "wait",
+    'exec sh -s -- "$@"',
+  ];
+  return spawnSync("sh", ["-c", lines.join("\n"), "sh", ...args], {
+    input: `${script.join("\n")}\n`,
+    env: { ...process.env, ...env },
+    timeout: 60_000,
+  }).status;
+}
+
+/**
  * The fake `docker`'s prologue: strips `compose`'s `-p <project>` and `-f <file>` (the project
  * defaults to the folder's name), sets `$last` to the last argument and `$state` to the project's
  * containers file ($WORK/containers-<project>), which it creates.

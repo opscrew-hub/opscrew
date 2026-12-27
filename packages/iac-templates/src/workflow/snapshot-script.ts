@@ -1,5 +1,5 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are shell syntax, not JavaScript templates.
-import { closedTest } from "@opscrew/core";
+import { closedTest, finishesAlone } from "@opscrew/core";
 import {
   APP_SERVER,
   type DeployPlan,
@@ -584,6 +584,13 @@ function holdCommands(plan: DeployPlan): string[] {
 }
 
 /**
+ * `command`, a command that stops or starts the app, so that it goes on to its end when the
+ * connection is lost ({@link finishesAlone}); the script ends with it.
+ */
+const alone = (command: string): string[] =>
+  finishesAlone(["set -eu", command], { resultsMidway: true });
+
+/**
  * {@link SNAPSHOT_SCRIPT} for `server` (the app's by default, or an extra server's name), rendered
  * from the plan (024 plan.md 1.–3.): POSIX sh that runs in the app's folder there, with
  * {@link snapshotFunctions} and these commands:
@@ -700,11 +707,13 @@ export function snapshotScript(plan: DeployPlan, server: string = APP_SERVER): s
           "        exec 7>&-",
           '        case "${1:-}" in manual | scheduled) snapshot_offsite_pending ;; esac ;;',
         ]),
-    ...(mail ? [] : ['      restore) snapshot_cmd_restore "$@" ;;']),
+    ...(mail ? [] : ["      restore)", ...alone('snapshot_cmd_restore "$@"'), "      ;;"]),
     ...(app
       ? [
-          '      hold) [ "$#" -eq 0 ] || { snapshot_usage; exit 1; }; snapshot_cmd_hold ;;',
-          '      resume) [ "$#" -eq 0 ] || { snapshot_usage; exit 1; }; snapshot_cmd_resume ;;',
+          "      hold | resume)",
+          '        [ "$#" -eq 0 ] || { snapshot_usage; exit 1; }',
+          ...alone('snapshot_cmd_"$_command"'),
+          "      ;;",
         ]
       : []),
     "      delete)",
@@ -745,7 +754,8 @@ function holdScript(plan: DeployPlan): string[] {
     "  hold | resume)",
     `    [ "$#" -eq 1 ] || { echo ${shellQuote(usage)} >&2; exit 1; }`,
     ...startLock(plan).map((line) => `    ${line}`),
-    '    snapshot_cmd_"$1" ;;',
+    ...alone('snapshot_cmd_"$1"'),
+    "    ;;",
     "  *)",
     `    echo ${shellQuote(usage)} >&2`,
     "    exit 1 ;;",

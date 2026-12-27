@@ -1,7 +1,7 @@
 /**
  * Every point where a move of an app's data into its encrypted volume, of its snapshots alone, or
  * out of the volume can stop (#536): the real scripts run against a stand-in server that stops them
- * at step N, for all N, by killing the script (a dead connection, a restarted server), by killing
+ * at step N, for all N, by killing the script (a restarted server), by killing
  * it half way through a copy or a removal, or by failing that one command. From each of those
  * points, whatever the user runs next finishes, and what the app had and wrote is all there. At none
  * of them would a deploy of the version before the encryption start the app without its data.
@@ -243,7 +243,8 @@ class Server {
       this.write(`bin/${name}`, `#!/bin/sh\nPATH=/usr/bin:/bin\nR='${this.root}'\n${body}\n`);
       spawnChmod(this.#at(`bin/${name}`));
     };
-    // Counts the step, then stops there: `kill` ends the script itself, not this command's shell.
+    // Counts the step, then stops there: `kill -9` ends the script with all it runs (its process
+    // group), as a restarted server does. A lost connection's PIPE reaches the shell that writes.
     const counted = (name: string, half: string) => `
 n=$(($(cat "$R/state/steps") + 1)); echo "$n" > "$R/state/steps"
 printf '%s\\n' "$n ${name} $*" >> "$R/state/log"
@@ -252,10 +253,10 @@ if [ -f "$R/state/stop" ]; then
   if [ "$n" = "$at" ]; then
     case "$mode" in
       half) ${half}
-        kill -9 "$(cat "$R/state/pid")"; exit 137 ;;
-      cut) kill -9 "$(cat "$R/state/pid")"; exit 137 ;;
+        kill -9 "-$(cat "$R/state/pid")"; exit 137 ;;
+      cut) kill -9 "-$(cat "$R/state/pid")"; exit 137 ;;
       fail) echo "I/O error" >&2; exit 1 ;;
-      signal) kill -HUP "$(cat "$R/state/pid")"; kill -PIPE "$(cat "$R/state/pid")" ;;
+      signal) kill -HUP "$(cat "$R/state/pid")"; kill -PIPE "$PPID" ;;
     esac
   fi
 fi`;
@@ -526,7 +527,8 @@ interface Ran {
 
 function exec(command: string, args: string[], input = ""): Promise<Ran> {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { stdio: "pipe" });
+    // A process group of its own, which a cut-off ends as a whole.
+    const child = spawn(command, args, { stdio: "pipe", detached: true });
     let [stdout, stderr] = ["", ""];
     child.stdout.on("data", (chunk) => (stdout += chunk));
     child.stderr.on("data", (chunk) => (stderr += chunk));
