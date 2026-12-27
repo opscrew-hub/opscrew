@@ -1254,6 +1254,38 @@ describe("controls and RCON protocols (feature 091)", () => {
     expect(gameServerBoundsDisclosure(both)).not.toContain("With RCON for controls");
   });
 
+  it("carries rcon.zeroId to the bounds, the script and the approval, and changes nothing without it (#505)", () => {
+    const agent = {
+      enabled: true,
+      dataDir: "mc-data",
+      console: "rcon",
+      allowedActions: ["status", "console-command"],
+    };
+    const plan = gamePlan({ ...agent, rcon: { ...RCON, zeroId: true } });
+    expect(buildGameAgentBounds(plan)).toMatchObject({
+      schemaVersion: 3,
+      rcon: { ...RCON, zeroId: true },
+    });
+    expect(script(plan)).toContain("zeroId: true,");
+    expect(gameAgentControlsLine(plan)).toContain("don't say which command they belong to");
+    // The network, the proxy and the services stay as they are for any RCON.
+    const named = gamePlan({ ...agent, rcon: { ...RCON, protocol: "source" } });
+    expect(composeOf(plan).services.app).toEqual(composeOf(named).services.app);
+
+    // Every other plan, one with a dialect whose game sends unasked packets with id 0 included.
+    const ark = gamePlan({
+      ...agent,
+      console: "linuxgsm",
+      appDataPath: "/data",
+      rcon: { ...RCON, protocol: "source", dialect: "ark", commands: true },
+    });
+    for (const other of [gamePlan({ ...agent, rcon: RCON }), named, ark]) {
+      expect(buildGameAgentBounds(other)?.rcon).toEqual(other.gameServer?.agent?.rcon);
+      expect(script(other)).not.toContain("zeroId");
+      expect(gameAgentControlsLine(other) ?? "").not.toContain("don't say which command");
+    }
+  });
+
   it("joins game-rcon for a dialect's controls without console-command, and names its reach in the disclosure", () => {
     const rosterOnly = {
       enabled: true,

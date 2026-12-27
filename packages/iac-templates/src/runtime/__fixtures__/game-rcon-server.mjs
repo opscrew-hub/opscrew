@@ -2,11 +2,12 @@
 // shapes the unit tests' fixtures use (packages/server-agent/src/game-rcon/__fixtures__), written
 // again here because it runs alone in a container:
 //
-//   node game-rcon-server.mjs <settings.json>   { protocol, address, port, password }
+//   node game-rcon-server.mjs <settings.json>   { protocol, address, port, password, zeroId }
 //
 // `bercon` is Arma Reforger's documented RCON over UDP, `source` is Source RCON over TCP, `webrcon`
 // Rust's JSON over a WebSocket and `telnet` the console of 7 Days to Die, and `fivem` FiveM's over UDP (#666). It prints
-// one JSON line per packet it gets, in order: its packet log. A login's line says only whether the
+// one JSON line per packet it gets, in order: its packet log. With `zeroId`, `source` answers a
+// command with id 0, as Palworld does. A login's line says only whether the
 // password was right, never the password.
 import { createHash } from "node:crypto";
 import { createSocket } from "node:dgram";
@@ -14,7 +15,9 @@ import { readFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import { createServer } from "node:net";
 
-const { protocol, address, port, password } = JSON.parse(readFileSync(process.argv[2], "utf8"));
+const { protocol, address, port, password, zeroId } = JSON.parse(
+  readFileSync(process.argv[2], "utf8"),
+);
 const log = (entry) => process.stdout.write(`${JSON.stringify(entry)}\n`);
 /** The first line, with the port that port 0 became. */
 const ready = (server) => log({ kind: "ready", port: server.address().port });
@@ -109,7 +112,7 @@ function source() {
           socket.write(sourcePacket(loggedIn ? id : -1, 2, ""));
         } else if (loggedIn) {
           log({ kind: "command", seq: id, body });
-          socket.write(sourcePacket(id, 0, "hostname: fixture"));
+          socket.write(sourcePacket(zeroId ? 0 : id, 0, "hostname: fixture"));
         } else log({ kind: "before-login" });
       }
     });

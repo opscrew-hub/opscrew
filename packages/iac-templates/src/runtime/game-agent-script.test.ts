@@ -424,6 +424,16 @@ interface FakeRcon {
   connections: string[][];
 }
 
+/** A game whose answers don't carry the command's id: the id and type they have. */
+const ZERO_ID = {
+  /** Palworld: the login's own id, then id 0. */
+  palworld: { login: undefined, answer: [0, 0] },
+  /** Conan Exiles: id 0 for the login, then the login's id and type. */
+  conan: { login: 0, answer: [1, 2] },
+  /** HumanitZ: id 0 for both. */
+  humanitz: { login: 0, answer: [0, 0] },
+} as const;
+
 /**
  * A fake game's RCON on this computer, as Valve's spec describes it: a login (type 3) with
  * `password` gets an empty answer (type 0) then the login's answer with its id (type 2), and with
@@ -2843,6 +2853,107 @@ describe("the game-server agent's controls and RCON protocols (feature 091)", ()
       expect(check(commandBounds(25575, { commands: false }))).toThrow(
         "rcon.commands without console: linuxgsm",
       );
+    });
+  });
+
+  describe("console-command over RCON with rcon.zeroId (#505)", () => {
+    const zeroBounds = (port: number, rcon: Record<string, unknown> = {}) => ({
+      ...sourceBounds(port),
+      rcon: { port, passwordVar: "RCON_PASSWORD", zeroId: true, ...rcon },
+    });
+    const loadZero = (rconCommands = false) =>
+      loadAgent<Agent & { checkControlBounds(bounds: object): void }>(
+        renderGameAgentScript({ controls: true, rconZeroId: true, rconCommands }),
+        "export { checkControlBounds };\n",
+      );
+
+    it.each(Object.entries(ZERO_ID))(
+      "takes the answers of a game like %s, masked, and never a refused password twice",
+      async (_name, { login, answer }) => {
+        const agent = await loadZero();
+        const [id, type] = answer;
+        const raw = Buffer.concat([
+          rconPacket(id, type, `one ${PASSWORD.slice(0, 9)}`),
+          rconPacket(id, type, `${PASSWORD.slice(9)} two`),
+        ]);
+        const game = await fakeRcon({
+          password: PASSWORD,
+          raw,
+          ...(login === 0 ? { loginId: 0 } : {}),
+        });
+        expect(await agent.handleAction(zeroBounds(game.port), command("z-1", "Info"))).toEqual({
+          ok: true,
+          requestId: "z-1",
+          delivery: "rcon",
+          receipt: "answered",
+          reply: "one [REDACTED] two",
+        });
+        expect(game.connections).toEqual([[`3 ${PASSWORD}`, "2 Info"]]);
+        expect(read("audit.jsonl")).not.toContain(PASSWORD);
+
+        const wrong = await fakeRcon({ password: PASSWORD, loginId: -1, raw });
+        for (const code of ["login-refused", "rcon-refused"]) {
+          expect(
+            await agent.handleAction(zeroBounds(wrong.port), command("z-2", "Info")),
+          ).toMatchObject({ ok: false, receipt: "none", code });
+        }
+        expect(wrong.connections).toHaveLength(1);
+      },
+    );
+
+    it("sends rcon.commands' lines the same way, and says when an answer was cut", async () => {
+      const relay = fakeRelay();
+      const agent = await loadZero(true);
+      const long = Buffer.concat(
+        Array.from({ length: 5 }, () => rconPacket(0, 0, "é".repeat(2_000))),
+      );
+      const game = await fakeRcon({ password: PASSWORD, raw: long });
+      const bounds = {
+        ...zeroBounds(game.port, { protocol: "source", commands: true }),
+        console: "linuxgsm",
+      };
+      expect(await agent.handleAction(bounds, command("z-3", "ShowPlayers"))).toMatchObject({
+        ok: true,
+        delivery: "rcon",
+        truncated: true,
+        reply: "é".repeat(8_192),
+      });
+      relay.stop();
+      expect(relay.lines).toEqual([]);
+    });
+
+    it("leaves unasked packets with id 0 out without the field, as before", async () => {
+      const agent = await loadAgent<Agent>(renderGameAgentScript({ controls: true }));
+      const answering = async (raw: Buffer) => {
+        const game = await fakeRcon({ password: PASSWORD, raw });
+        return agent.handleAction(sourceBounds(game.port), command("z-4", "list"));
+      };
+      const chat = rconPacket(0, 0, "chat");
+      expect(await answering(Buffer.concat([chat, rconPacket(2, 0, "players: 0")]))).toMatchObject({
+        ok: true,
+        reply: "players: 0",
+      });
+      expect(await answering(chat)).toMatchObject({
+        ok: false,
+        receipt: "unknown",
+        code: "timeout-after-send",
+      });
+    }, 20_000);
+
+    it("carries that client only then, and starts only with bounds that have the field", async () => {
+      const without = renderGameAgentScript({ controls: true });
+      expect(without).not.toContain("OpsCrewGameRcon");
+      expect(without).not.toContain("zeroId");
+      expect(renderGameAgentScript({ controls: true, rconZeroId: false })).toBe(without);
+      expect(renderGameAgentScript({ rconZeroId: true })).toBe(renderGameAgentScript());
+
+      const agent = await loadZero();
+      expect(() => agent.checkControlBounds(zeroBounds(25575))).not.toThrow();
+      for (const rcon of [{ zeroId: undefined }, { zeroId: "true" }, { protocol: "bercon" }]) {
+        expect(() => agent.checkControlBounds(zeroBounds(25575, rcon))).toThrow(
+          "doesn't run together",
+        );
+      }
     });
   });
 

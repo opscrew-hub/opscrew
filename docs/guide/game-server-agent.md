@@ -1858,7 +1858,7 @@ Which one an image takes:
 - **An image with RCON:** `rcon`. Most native game server images have it, such as itzg's Minecraft
   server (`itzg/minecraft-server`, RCON on port 25575 with its password in `RCON_PASSWORD`), and
   the servers of Source-engine games, ARK, Palworld, Factorio, Conan Exiles, Project Zomboid and
-  Squad.
+  Squad. Palworld and Conan Exiles also need [`rcon.zeroId`](#palworld-conan-exiles-and-humanitz-rconzeroid).
 - **A LinuxGSM image:** `linuxgsm`, with [`rcon.commands`](#answers-from-a-linuxgsm-image-rconcommands)
   when the game has RCON and you want its answers. (For a game LinuxGSM runs without Docker, see
   [RCON on bare metal](#rcon-on-bare-metal).)
@@ -1973,6 +1973,32 @@ the reach `console-command` already gives. And through the game container's insp
 the game's environment, RCON's password included, as redaction already requires; it still mounts
 none of the app's env files.
 
+### Palworld, Conan Exiles and HumanitZ (`rcon.zeroId`)
+
+A Source RCON answer normally has the number of the command it belongs to. These three games send 0 or
+the login's number instead, so in Docker every command runs but its reply says that no answer came. For
+them, set `zeroId: true`:
+
+```yaml
+rcon:
+  port: 25575
+  passwordVar: ADMIN_PASSWORD
+  protocol: source
+  zeroId: true
+```
+
+- **Only for these games.** Others, such as ARK, send messages nobody asked for with the number 0, and
+  with `zeroId` one of them could pass for an answer. It is off unless you set it.
+- **Where it works:** in Docker, with `protocol: source` or none, beside `console: rcon` or
+  [`rcon.commands`](#answers-from-a-linuxgsm-image-rconcommands). With a `dialect` or on bare metal the
+  plan is refused: there OpsCrew knows how the game answers. These games' player lists and kicks work
+  only on [bare metal](#rcon-on-bare-metal).
+- **What changes:** the agent opens a new connection for each command, waits up to 10 seconds for the
+  answer and takes everything the game sends until a pause of 0.4 seconds, up to 16 KiB. A late answer
+  to one command never counts as the next one's. The reply says `truncated: true` when the answer was
+  longer, or was cut off before that pause.
+- **Not yet tried on a live server.** That these games answer this way rests on programs made for them.
+
 ### Answers from a LinuxGSM image (`rcon.commands`)
 
 With `console: linuxgsm` a command is typed into the game's console, and the reply only says that it
@@ -1997,7 +2023,7 @@ gameServer:
 
   | `protocol` | Games |
   |---|---|
-  | `source`, or left out | Source RCON over TCP: Source engine games, Minecraft, ARK, Palworld and others |
+  | `source`, or left out | Source RCON over TCP: Source engine games, Minecraft, ARK and others. Palworld, Conan Exiles and HumanitZ also need [`zeroId: true`](#palworld-conan-exiles-and-humanitz-rconzeroid) |
   | `bercon` | BattlEye's RCON over UDP: Arma 3, DayZ |
   | `webrcon` | Rust, a WebSocket over TCP |
   | `telnet` | 7 Days to Die, its Telnet console over TCP |
