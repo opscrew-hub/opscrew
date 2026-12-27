@@ -785,3 +785,27 @@ every game (T9125 to T9137) on T9138 too.
   - **Verify:** `pnpm check`.
   - **Effort:** high.
   - **Size:** S.
+
+### #666, second part: answers in Docker for four more LinuxGSM games
+
+- [ ] T9139 Rust and 7 Days to Die: `rcon.commands` over `webrcon` and `telnet` in Docker
+  - **Owns:** the `gameServer.agent.rcon` rules in `packages/plan-schema/src/game-server.ts`, the Docker agent's
+    RCON client in `packages/iac-templates/src/runtime/game-agent.ts` with its templates, the guide.
+  - **Reads:** #674, `game-rcon-native`'s clients, `LINUXGSM_RCON_GAMES`.
+  - **Depends:** T9138 on `main`, which decides what the agent's script carries.
+  - **Accept:** the bare-metal clients are used, not copied, and only a game of that protocol carries one. As
+    for `source`: only over the private network, a public or published RCON port is refused, a wrong password
+    is an error and the command is never typed into the session instead, and the answer keeps its protocol's
+    limit and masking. A container test for each game's client has a right and a wrong password.
+  - **Verify:** `pnpm check`.
+  - **Effort:** high.
+  - **Size:** M.
+- [ ] T9140 A declared, generated secret as `passwordVar` (ARK, Palworld)
+  - **Owns:** the `passwordVar` check in `packages/agents/src/design/run.ts` and its plan-schema rule, the guide.
+  - **Accept:** a variable in `app.env` is accepted only with `secret: true` and `source: generated`; one the
+    user types stays refused, as does the agent's own token. The 24 characters stay the least, also after a
+    `rotate`. The plan's text says that this password makes a player an admin. Palworld needs nothing of its
+    own; the guide says that its developer has deprecated RCON.
+  - **Verify:** `pnpm check`.
+  - **Effort:** medium.
+  - **Size:** S.
