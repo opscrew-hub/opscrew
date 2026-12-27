@@ -422,7 +422,7 @@ const PUBLIC_NOT_LISTENING =
 /** What keeps a game from listening for RCON, beyond a start that isn't finished yet. */
 const NOT_LISTENING: Readonly<Record<string, string>> = {
   cs2server:
-    "Counter-Strike 2 opens RCON only with -usercon, which LinuxGSM's start parameters don't have. Add it to startparameters in lgsm/config-lgsm/cs2server/cs2server.cfg, as OpsCrew's guide shows, and restart the game.",
+    "If this stays, restart the game and check rcon_password in serverfiles/game/csgo/cfg/cs2server.cfg. If it still does not listen, try adding -usercon to startparameters in lgsm/config-lgsm/cs2server/cs2server.cfg, as OpsCrew's guide shows, and restart the game.",
   arma3server:
     "If this stays, BattlEye is off, or the game reads its config from another folder than serverfiles/battleye, such as serverfiles/battleye/launch.",
   dayzserver:
@@ -468,7 +468,7 @@ export const LINUXGSM_RCON_DIALECT = String.raw`  function dialectAdapter() {
       (all, secret) => (typeof secret === "string" && secret.length > 0 ? all.replaceAll(secret, "[REDACTED]") : all),
       text,
     );
-    if (protocol === "source" || protocol === "bercon") {
+    if ((protocol === "source" && rconGame.zeroId !== true) || protocol === "bercon") {
       return {
         protocol,
         version: 1,

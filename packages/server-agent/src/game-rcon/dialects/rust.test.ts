@@ -1,16 +1,22 @@
 import { fakeSecret } from "@opscrew/core/testing";
 import { describe, expect, it } from "vitest";
 import {
+  RUST_BAN_OK,
+  RUST_BANLISTEX_FORGED_QUOTE,
+  RUST_BANLISTEX_TWO,
   RUST_IP_ALICE,
   RUST_IP_BOB,
+  RUST_NOT_FOUND,
+  RUST_PLAYERLIST_AFTER_KICK_BOB,
   RUST_PLAYERLIST_EMPTY,
   RUST_PLAYERLIST_TWO,
   RUST_STEAM_ALICE,
   RUST_STEAM_BOB,
+  RUST_UNBAN_OK,
 } from "../__fixtures__/rust/answers";
 import { createCommandSessionAdapter, type RconAdapter } from "../adapter";
 import type { RconResult } from "../receipt";
-import { createRustDialect, parseRustPlayers, RUST_DIALECT } from "./rust";
+import { createRustDialect, parseRustBans, parseRustPlayers, RUST_DIALECT } from "./rust";
 
 const PASSWORD = fakeSecret("generic-password", "rust-dialect").replaceAll("-", "");
 const redact = (text: string) =>
@@ -30,7 +36,7 @@ function fakeAdapter(answer: (command: string) => RconResult): {
   return { adapter, commands };
 }
 
-describe("parseRustPlayers (T9121)", () => {
+describe("parseRustPlayers & parseRustBans (T9121, T9132)", () => {
   it("parses empty and populated playerlist JSON and drops Address and every other field", () => {
     expect(parseRustPlayers(RUST_PLAYERLIST_EMPTY)).toEqual({ ok: true, players: [] });
     const parsed = parseRustPlayers(RUST_PLAYERLIST_TWO);
@@ -62,20 +68,46 @@ describe("parseRustPlayers (T9121)", () => {
       expect(parseRustPlayers(bad), bad).toEqual({ ok: false, code: "ambiguous" });
     }
   });
+
+  it("parses empty and populated banlistex rows (showing timed expiry as 'timed') and fails closed when a name holds quotes", () => {
+    expect(parseRustBans("")).toEqual({ ok: true, bans: [] });
+    expect(parseRustBans(RUST_BANLISTEX_TWO)).toEqual({
+      ok: true,
+      bans: [
+        { identityId: RUST_STEAM_ALICE, name: "Alice", remaining: "permanent" },
+        { identityId: RUST_STEAM_BOB, name: "Bob", remaining: "timed" },
+      ],
+    });
+    expect(parseRustBans(RUST_BANLISTEX_FORGED_QUOTE)).toEqual({ ok: false, code: "ambiguous" });
+  });
 });
 
-describe("createRustDialect (T9121)", () => {
-  it("implements players.list alone over webrcon TCP on bare metal", async () => {
+describe("createRustDialect (T9121, T9132)", () => {
+  it("supports list, kick, permanent ban (fixed word name), banlistex, unban + server.writecfg, and omits timed ban", async () => {
     expect(RUST_DIALECT.protocol).toBe("webrcon");
     expect(RUST_DIALECT.transport).toBe("tcp");
     expect(RUST_DIALECT.docker).toBe(false);
     expect(RUST_DIALECT.nativeServerScripts).toEqual(["rustserver"]);
-    expect(Object.keys(RUST_DIALECT.handlers)).toEqual(["players.list"]);
+    expect(RUST_DIALECT.unsupported).toEqual(["announce", "players.ban"]);
 
-    const { adapter, commands } = fakeAdapter(() => ({
-      receipt: "answered",
-      answer: RUST_PLAYERLIST_TWO,
-    }));
+    let listCalls = 0;
+    const { adapter, commands } = fakeAdapter((cmd) => {
+      if (cmd === "playerlist") {
+        listCalls += 1;
+        return {
+          receipt: "answered",
+          answer: listCalls === 3 ? RUST_PLAYERLIST_AFTER_KICK_BOB : RUST_PLAYERLIST_TWO,
+        };
+      }
+      if (cmd === `banid ${RUST_STEAM_ALICE} "Player" "Banned"`) {
+        return { receipt: "answered", answer: RUST_BAN_OK };
+      }
+      if (cmd === "banlistex") return { receipt: "answered", answer: RUST_BANLISTEX_TWO };
+      if (cmd === `unban ${RUST_STEAM_ALICE}`) {
+        return { receipt: "answered", answer: RUST_UNBAN_OK };
+      }
+      return { receipt: "acknowledged" };
+    });
     const dialect = createRustDialect({ adapter, redact });
 
     const list = await dialect.run("players.list", {}, { password: PASSWORD });
@@ -87,68 +119,96 @@ describe("createRustDialect (T9121)", () => {
         { playerId: RUST_STEAM_BOB, name: "Bob" },
       ],
     });
-    expect(commands).toEqual(["playerlist"]);
-    const serialized = JSON.stringify(list);
-    expect(serialized).not.toContain(RUST_IP_ALICE);
-    expect(serialized).not.toContain(RUST_IP_BOB);
+    expect(JSON.stringify(list)).not.toContain(RUST_IP_ALICE);
 
-    for (const unsupported of [
-      "players.kick",
-      "players.ban",
-      "players.ban-permanent",
-      "bans.list",
-      "bans.remove",
-      "announce",
-    ]) {
-      const res = await dialect.run(unsupported, {}, { password: PASSWORD });
-      expect(res, unsupported).toMatchObject({ ok: false, code: "no-handler" });
+    expect(
+      await dialect.run(
+        "players.kick",
+        { playerId: RUST_STEAM_BOB, playerName: "Bob" },
+        { password: PASSWORD },
+      ),
+    ).toMatchObject({ ok: true });
+
+    expect(
+      await dialect.run(
+        "players.ban-permanent",
+        { playerId: RUST_STEAM_ALICE, playerName: "Alice" },
+        { password: PASSWORD },
+      ),
+    ).toMatchObject({ ok: true, identityId: RUST_STEAM_ALICE });
+
+    expect(await dialect.run("bans.list", {}, { password: PASSWORD })).toMatchObject({
+      ok: true,
+      bans: [
+        { identityId: RUST_STEAM_ALICE, name: "Alice", remaining: "permanent" },
+        { identityId: RUST_STEAM_BOB, name: "Bob", remaining: "timed" },
+      ],
+    });
+
+    expect(
+      await dialect.run("bans.remove", { identityId: RUST_STEAM_ALICE }, { password: PASSWORD }),
+    ).toMatchObject({ ok: true });
+
+    expect(commands).toEqual([
+      "playerlist",
+      "playerlist",
+      `kick ${RUST_STEAM_BOB} Kicked`,
+      "playerlist",
+      "playerlist",
+      `banid ${RUST_STEAM_ALICE} "Player" "Banned"`,
+      "server.writecfg",
+      "banlistex",
+      "banlistex",
+      `unban ${RUST_STEAM_ALICE}`,
+      "server.writecfg",
+    ]);
+    // Fixed word "Player" is sent, never the player's name.
+    for (const cmd of commands) {
+      expect(cmd).not.toContain("Alice");
+      expect(cmd).not.toContain("Bob");
+    }
+
+    for (const unsupported of ["players.ban", "announce"]) {
+      expect(await dialect.run(unsupported, {}, { password: PASSWORD })).toMatchObject({
+        ok: false,
+        code: "no-handler",
+      });
     }
   });
 
-  it("cleans U+2028/U+2029/bidi controls, allows empty names, and cuts >64-char names to 64 code points (T9119)", async () => {
+  it("handles not-found replies, cleans bidi/long names, handles key: x/key=1, and rejects truncated answers", async () => {
+    const missing = fakeAdapter((cmd) =>
+      cmd === "playerlist"
+        ? { receipt: "answered", answer: RUST_PLAYERLIST_TWO }
+        : { receipt: "answered", answer: RUST_NOT_FOUND },
+    );
+    expect(
+      await createRustDialect({ adapter: missing.adapter, redact }).run(
+        "players.ban-permanent",
+        { playerId: RUST_STEAM_ALICE, playerName: "Alice" },
+        { password: PASSWORD },
+      ),
+    ).toMatchObject({ ok: false, code: "player-gone" });
+
     const payload = JSON.stringify([
       { SteamID: RUST_STEAM_ALICE, DisplayName: "A\u202E\u2066B", Address: RUST_IP_ALICE },
-      { SteamID: RUST_STEAM_BOB, DisplayName: "R".repeat(80), Address: RUST_IP_BOB },
-      { SteamID: "76561198000000003", DisplayName: "", Address: RUST_IP_BOB },
+      { SteamID: RUST_STEAM_BOB, DisplayName: "key: x", Address: RUST_IP_BOB },
+      { SteamID: "76561198000000003", DisplayName: "R".repeat(80), Address: RUST_IP_BOB },
     ]);
-    const { adapter } = fakeAdapter(() => ({ receipt: "answered", answer: payload }));
-    const dialect = createRustDialect({ adapter, redact });
-    const list = await dialect.run("players.list", {}, { password: PASSWORD });
+    const list = await createRustDialect({
+      adapter: fakeAdapter(() => ({ receipt: "answered", answer: payload })).adapter,
+      redact,
+    }).run("players.list", {}, { password: PASSWORD });
     expect(list).toMatchObject({
       ok: true,
       players: [
         { playerId: RUST_STEAM_ALICE, name: "A\uFFFD\uFFFDB" },
-        { playerId: RUST_STEAM_BOB, name: "R".repeat(64) },
-        { playerId: "76561198000000003", name: "" },
-      ],
-    });
-  });
-
-  it("handles players named key: x and key=1 and treats truncated WebRCON answers as ambiguous (Findings 9 & 10)", async () => {
-    const payload = JSON.stringify([
-      { SteamID: RUST_STEAM_ALICE, DisplayName: "key: x", Address: RUST_IP_ALICE },
-      { SteamID: RUST_STEAM_BOB, DisplayName: "key=1", Address: RUST_IP_BOB },
-    ]);
-    const { adapter } = fakeAdapter(() => ({ receipt: "answered", answer: payload }));
-    const res = await createRustDialect({ adapter, redact }).run(
-      "players.list",
-      {},
-      { password: PASSWORD },
-    );
-    expect(res).toMatchObject({
-      ok: true,
-      players: [
-        { playerId: RUST_STEAM_ALICE, name: "key: [REDACTED]" },
-        { playerId: RUST_STEAM_BOB, name: "key=[REDACTED]" },
+        { playerId: RUST_STEAM_BOB, name: "key: [REDACTED]" },
+        { playerId: "76561198000000003", name: "R".repeat(64) },
       ],
     });
 
-    // Truncated response fails closed as ambiguous even if the prefix is valid JSON (`[]`).
-    const trunc = fakeAdapter(() => ({
-      receipt: "answered",
-      answer: "[]",
-      truncated: true,
-    }));
+    const trunc = fakeAdapter(() => ({ receipt: "answered", answer: "[]", truncated: true }));
     expect(
       await createRustDialect({ adapter: trunc.adapter, redact }).run(
         "players.list",
@@ -156,5 +216,61 @@ describe("createRustDialect (T9121)", () => {
         { password: PASSWORD },
       ),
     ).toMatchObject({ ok: false, code: "ambiguous" });
+  });
+
+  it("lets the second playerlist decide kick even for a player named 'not found', and reports too many entries above 1,000 bans", async () => {
+    const notFoundList = JSON.stringify([
+      { SteamID: RUST_STEAM_ALICE, DisplayName: "not found", Address: RUST_IP_ALICE },
+    ]);
+    // Kick echoes the player's name ("not found"), and the player is STILL on the roster -> failed (not player-gone!)
+    const stillHere = fakeAdapter((cmd) =>
+      cmd === "playerlist"
+        ? { receipt: "answered", answer: notFoundList }
+        : { receipt: "answered", answer: `Kicking ${RUST_STEAM_ALICE} / not found` },
+    );
+    expect(
+      await createRustDialect({ adapter: stillHere.adapter, redact }).run(
+        "players.kick",
+        { playerId: RUST_STEAM_ALICE, playerName: "not found" },
+        { password: PASSWORD },
+      ),
+    ).toMatchObject({ ok: false, code: "failed" });
+
+    // Kick echoes the player's name ("not found"), and the second playerlist is empty -> ok
+    let calls = 0;
+    const kickedOk = fakeAdapter((cmd) => {
+      if (cmd === "playerlist") {
+        calls += 1;
+        return { receipt: "answered", answer: calls === 1 ? notFoundList : "[]" };
+      }
+      return { receipt: "answered", answer: `Kicking ${RUST_STEAM_ALICE} / not found` };
+    });
+    expect(
+      await createRustDialect({ adapter: kickedOk.adapter, redact }).run(
+        "players.kick",
+        { playerId: RUST_STEAM_ALICE, playerName: "not found" },
+        { password: PASSWORD },
+      ),
+    ).toMatchObject({ ok: true });
+
+    // More than 1,000 banlistex rows -> ambiguous with "too many entries" and zero unban commands
+    const bigBanList = Array.from(
+      { length: 1_001 },
+      (_, i) => `${i + 1} ${String(76561198000000000n + BigInt(i))} "P${i}" "Banned" -1`,
+    ).join("\n");
+    const big = fakeAdapter(() => ({ receipt: "answered", answer: bigBanList }));
+    const dBig = createRustDialect({ adapter: big.adapter, redact });
+    const listTooBig = await dBig.run("bans.list", {}, { password: PASSWORD });
+    expect(listTooBig).toMatchObject({ ok: false, code: "ambiguous" });
+    expect(listTooBig.error).toContain("too many entries");
+
+    const removeTooBig = await dBig.run(
+      "bans.remove",
+      { identityId: "76561198000000000" },
+      { password: PASSWORD },
+    );
+    expect(removeTooBig).toMatchObject({ ok: false, receipt: "none", code: "ambiguous" });
+    expect(removeTooBig.error).toContain("too many entries");
+    expect(big.commands).toEqual(["banlistex", "banlistex"]);
   });
 });

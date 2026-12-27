@@ -19,7 +19,7 @@ import {
 import { runHttpsCommand } from "./https";
 import { rconEndpoint } from "./listeners";
 import { gameLog, setRconFiles } from "./settings";
-import { runTelnetCommand } from "./telnet";
+import { runTelnetCommand, TELNET_LIMITS } from "./telnet";
 import { runWebCommand, WEB_LIMITS, type WebOptions } from "./web";
 
 interface ConsoleOptions {
@@ -57,7 +57,9 @@ function run(o: ConsoleOptions, command: string, password: string): Promise<Cons
     );
   }
   if (protocol === "telnet") {
-    return runTelnetCommand({ connectTcp: connect, host, port, mask }, command, password);
+    const limits =
+      maxAnswerBytes === undefined ? TELNET_LIMITS : { ...TELNET_LIMITS, maxAnswerBytes };
+    return runTelnetCommand({ connectTcp: connect, host, port, mask, limits }, command, password);
   }
   if (protocol === "satisfactory") {
     return runHttpsCommand({ request, host, port, mask }, command, password);

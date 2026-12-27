@@ -809,7 +809,11 @@ describe("the agent of a game with console: rcon", () => {
   it("says for each game what may keep it from listening", () => {
     const hint = (script: string) =>
       renderNativeGameAgentScript(planOf(script, { rcon: RCON_PORT(script) }));
-    expect(hint("cs2server")).toContain("only with -usercon");
+    const cs2Hint = hint("cs2server");
+    expect(cs2Hint).not.toContain("only with -usercon");
+    expect(cs2Hint).toContain("rcon_password in serverfiles/game/csgo/cfg/cs2server.cfg");
+    expect(cs2Hint).toContain("try adding -usercon");
+    expect(cs2Hint.indexOf("cs2server.cfg")).toBeLessThan(cs2Hint.indexOf("-usercon"));
     for (const script of ["cssserver", "sbserver"]) {
       expect(hint(script)).not.toContain("-usercon");
       expect(hint(script)).not.toContain("BattlEye is off");
@@ -1593,6 +1597,26 @@ describe("bare-metal dialect helpers (findings 8, 9, 10, 11)", () => {
       quakeworld: ["qwserver", "QUAKEWORLD_DIALECT", "parseQuakeWorldStatus"],
       cod4x: ["cod4server", "COD4X_DIALECT", "cod4xSteam3To64"],
       rust: ["rustserver", "RUST_DIALECT", "parseRustPlayers"],
+      "source-engine": [
+        "SOURCE_ENGINE_DIALECT",
+        "parseSourceEngineStatus",
+        "parseSourceEngineListId",
+      ],
+      cs2: ["CS2_DIALECT", "parseCs2Status", "isCs2StatusComplete"],
+      squad: ["SQUAD_DIALECT", "parseSquadPlayers", "isSquadListComplete"],
+      ark: ["ARK_DIALECT", "parseArkPlayers", "BanPlayer "],
+      sandstorm: [
+        "SANDSTORM_DIALECT",
+        "parseSandstormPlayers",
+        "Insurgency/Config/Server/Bans.json",
+      ],
+      factorio: ["FACTORIO_DIALECT", "parseFactorioPlayers", "server-banlist.json"],
+      zomboid: ["ZOMBOID_DIALECT", "parseZomboidPlayers", "kickuser "],
+      goldsrc: ["GOLDSRC_DIALECT", "parseGoldSrcStatus", "parseGoldSrcListId"],
+      battleye: ["BATTLEYE_DIALECT", "parseBattlEyePlayers", "parseBattlEyeBans"],
+      conan: ["CONAN_DIALECT", "parseConanPlayers", "kickplayer platformid"],
+      palworld: ["PALWORLD_DIALECT", "parsePalworldPlayers", "ShowPlayers"],
+      "seven-days": ["SEVEN_DAYS_DIALECT", "parseSevenDaysPlayers", "Total of "],
     };
     const dialectIds = Object.keys(GAME_RCON_DIALECTS) as GameRconDialectId[];
 
@@ -1688,6 +1712,40 @@ describe("bare-metal dialect helpers (findings 8, 9, 10, 11)", () => {
       expect(spawnSync(process.execPath, ["--check", file], { encoding: "utf8" }).stderr, id).toBe(
         "",
       );
+    }
+  });
+
+  it("routes zeroId native source dialects (Conan Exiles, Palworld) through GAME_RCON.runCommand with zeroId: true (T9135, T9136)", () => {
+    for (const [scriptName, dialect] of [
+      ["ceserver", "conan"],
+      ["pwserver", "palworld"],
+    ] as const) {
+      const plan = DeployPlanSchema.parse({
+        ...noWebProcessPlan({ provider: "own" }),
+        gameServer: {
+          runtime: "linuxgsm",
+          linuxgsm: { serverScript: scriptName },
+          agent: {
+            enabled: true,
+            console: "rcon",
+            allowedActions: ["status", "restart", "world-backup"],
+            worldDir: "world",
+            backupLimits: { dir: "copies", minFreeDiskMb: 100, maxCount: 1 },
+            rcon: {
+              port: 25575,
+              passwordVar: "RCON_PASSWORD",
+              protocol: "source",
+              dialect,
+            },
+            controls: [{ id: "players.list", version: 1, handler: "players.list" }],
+          },
+        },
+      });
+      const rendered = renderNativeGameAgentScript(plan);
+      expect(rendered, dialect).toContain(
+        'if ((protocol === "source" && rconGame.zeroId !== true) || protocol === "bercon")',
+      );
+      expect(rendered, dialect).toContain("zeroId: rconGame.zeroId === true");
     }
   });
 });

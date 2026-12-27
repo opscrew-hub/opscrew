@@ -99,15 +99,26 @@ describe("runTelnetCommand", () => {
     const chat = (words: string) =>
       log(`Chat (from 'Steam_1', entity id '171', to 'Global'): 'Bob': ${words}`);
     const said = ["Password incorrect, please enter password:", "Too many failed login attempts!"];
+    let resolveLate: (() => void) | undefined;
+    const lateDone = new Promise<void>((resolve) => {
+      resolveLate = resolve;
+    });
     const { run, lines } = await game(
-      (socket) => socket.write("Total of 0 in the game\r\n"),
+      (socket) => {
+        void lateDone.then(() => {
+          if (!socket.destroyed) socket.write("Total of 0 in the game\r\n");
+        });
+      },
       (socket) => {
         socket.write(said.map(chat).join(""));
         socket.write(chat("Press 'exit' to end session."));
-        // The greeting's packet ends inside a line of the log.
+        // The greeting's packet ends inside a line of the log; finish that line before answering.
         const late = chat("hello");
         socket.write(`Logon successful.\r\n\r\n${BANNER}${late.slice(0, 40)}`);
-        setTimeout(() => socket.write(late.slice(40)), 30);
+        setTimeout(() => {
+          if (!socket.destroyed) socket.write(late.slice(40));
+          resolveLate?.();
+        }, 30);
       },
     );
     expect(await run("lp")).toEqual({ receipt: "answered", answer: "Total of 0 in the game" });

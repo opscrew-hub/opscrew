@@ -32,11 +32,17 @@ export {
 } from "./game-query/exchange";
 export { GAME_QUERY_PROTOCOLS_SPOKEN } from "./game-query/reuse";
 export { type GameQuerySample, GameQuerySampleSchema } from "./game-query/schema";
+export { ARK_DIALECT } from "./game-rcon/dialects/ark";
 export {
   ARMA_REFORGER_DIALECT,
   ARMA_REFORGER_HANDLERS,
 } from "./game-rcon/dialects/arma-reforger";
+export { BATTLEYE_DIALECT } from "./game-rcon/dialects/battleye";
 export { COD4X_DIALECT } from "./game-rcon/dialects/cod4x";
+export { CONAN_DIALECT } from "./game-rcon/dialects/conan";
+export { CS2_DIALECT } from "./game-rcon/dialects/cs2";
+export { FACTORIO_DIALECT } from "./game-rcon/dialects/factorio";
+export { GOLDSRC_DIALECT } from "./game-rcon/dialects/goldsrc";
 export {
   ENEMY_TERRITORY_DIALECT,
   QUAKE2_DIALECT,
@@ -45,7 +51,13 @@ export {
   RTCW_DIALECT,
 } from "./game-rcon/dialects/id-games";
 export { MINECRAFT_JAVA_DIALECT } from "./game-rcon/dialects/minecraft-java";
+export { PALWORLD_DIALECT } from "./game-rcon/dialects/palworld";
 export { RUST_DIALECT } from "./game-rcon/dialects/rust";
+export { SANDSTORM_DIALECT } from "./game-rcon/dialects/sandstorm";
+export { SEVEN_DAYS_DIALECT } from "./game-rcon/dialects/seven-days";
+export { SOURCE_ENGINE_DIALECT } from "./game-rcon/dialects/source-engine";
+export { SQUAD_DIALECT } from "./game-rcon/dialects/squad";
+export { ZOMBOID_DIALECT } from "./game-rcon/dialects/zomboid";
 export { AGENT_SCRIPT } from "./generated/bundle";
 export { GAME_CONFIG_SCRIPT } from "./generated/game-config";
 export { GAME_CONTROLS_SCRIPT } from "./generated/game-controls";

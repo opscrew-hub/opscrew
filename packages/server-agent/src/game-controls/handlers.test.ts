@@ -1,7 +1,13 @@
 import { GAME_RCON_DIALECTS, GAME_CONTROL_HANDLERS as PLAN_HANDLERS } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { ARK_DIALECT } from "../game-rcon/dialects/ark";
 import { ARMA_REFORGER_DIALECT, ARMA_REFORGER_HANDLERS } from "../game-rcon/dialects/arma-reforger";
+import { BATTLEYE_DIALECT } from "../game-rcon/dialects/battleye";
 import { COD4X_DIALECT } from "../game-rcon/dialects/cod4x";
+import { CONAN_DIALECT } from "../game-rcon/dialects/conan";
+import { CS2_DIALECT } from "../game-rcon/dialects/cs2";
+import { FACTORIO_DIALECT } from "../game-rcon/dialects/factorio";
+import { GOLDSRC_DIALECT } from "../game-rcon/dialects/goldsrc";
 import {
   ENEMY_TERRITORY_DIALECT,
   QUAKE2_DIALECT,
@@ -10,7 +16,13 @@ import {
   RTCW_DIALECT,
 } from "../game-rcon/dialects/id-games";
 import { MINECRAFT_JAVA_DIALECT } from "../game-rcon/dialects/minecraft-java";
+import { PALWORLD_DIALECT } from "../game-rcon/dialects/palworld";
 import { RUST_DIALECT } from "../game-rcon/dialects/rust";
+import { SANDSTORM_DIALECT } from "../game-rcon/dialects/sandstorm";
+import { SEVEN_DAYS_DIALECT } from "../game-rcon/dialects/seven-days";
+import { SOURCE_ENGINE_DIALECT } from "../game-rcon/dialects/source-engine";
+import { SQUAD_DIALECT } from "../game-rcon/dialects/squad";
+import { ZOMBOID_DIALECT } from "../game-rcon/dialects/zomboid";
 import { controlHandler, GAME_CONTROL_HANDLERS, handlerKind } from "./handlers";
 
 describe("the agent's handler table", () => {
@@ -29,6 +41,18 @@ describe("the agent's handler table", () => {
       quakeworld: QUAKEWORLD_DIALECT,
       cod4x: COD4X_DIALECT,
       rust: RUST_DIALECT,
+      "source-engine": SOURCE_ENGINE_DIALECT,
+      cs2: CS2_DIALECT,
+      squad: SQUAD_DIALECT,
+      ark: ARK_DIALECT,
+      sandstorm: SANDSTORM_DIALECT,
+      factorio: FACTORIO_DIALECT,
+      zomboid: ZOMBOID_DIALECT,
+      goldsrc: GOLDSRC_DIALECT,
+      battleye: BATTLEYE_DIALECT,
+      conan: CONAN_DIALECT,
+      palworld: PALWORLD_DIALECT,
+      "seven-days": SEVEN_DAYS_DIALECT,
     }).toEqual(GAME_RCON_DIALECTS);
   });
 
