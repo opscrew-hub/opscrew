@@ -504,5 +504,7 @@ describe.skipIf(!findExecutable("git"))("provision of a mail server (103)", () =
         line.message.includes("so OpsCrew installs none on a mail server."),
     );
     expect(warnings).toHaveLength(1);
+    // A mail server has no workflow, so nothing reads its logs through one.
+    expect(warnings[0]?.message).not.toContain("GitHub Actions");
   });
 });
