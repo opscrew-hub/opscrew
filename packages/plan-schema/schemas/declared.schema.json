@@ -2093,6 +2093,7 @@
                         "bercon",
                         "goldsrc",
                         "quake",
+                        "fivem",
                         "quakeworld",
                         "darkplaces",
                         "webrcon",
@@ -2820,7 +2821,7 @@
           "enum": ["attach", "linuxgsm", "rcon"]
         },
         "rcon": {
-          "description": "RCON's settings in Docker: the port the game listens on for RCON (TCP for source, UDP for bercon) and the variable it reads RCON's password from, which OpsCrew generates (never declare that variable in app.env), with the protocol and the dialect when the game needs them. It serves console-command with console: rcon, and controls under any console with a dialect. With console: linuxgsm, commands: true sends console-command over RCON too, so its reply carries the game's answer. Natively, set game.agent.rcon instead.",
+          "description": "RCON's settings in Docker: the port the game listens on for RCON (TCP for source, UDP for bercon) and the variable it reads RCON's password from, which OpsCrew generates (declare that variable in app.env only with commands: true, and with secret: true), with the protocol and the dialect when the game needs them. It serves console-command with console: rcon, and controls under any console with a dialect. With console: linuxgsm, commands: true sends console-command over RCON too, so its reply carries the game's answer. Natively, set game.agent.rcon instead.",
           "type": "object",
           "properties": {
             "port": {
@@ -2839,6 +2840,7 @@
                 "bercon",
                 "goldsrc",
                 "quake",
+                "fivem",
                 "quakeworld",
                 "darkplaces",
                 "webrcon",

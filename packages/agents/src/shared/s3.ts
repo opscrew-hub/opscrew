@@ -1,6 +1,7 @@
 import { createHash, createHmac } from "node:crypto";
 import type { FetchLike } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
+import { providerStorage } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { type StorageLogin, storageEndpoint } from "./app-env";
 
@@ -126,19 +127,20 @@ export function s3Client(
 
 /**
  * Where a plan's bucket (its `storage.objectStorage`) is reached: at the provider's endpoint for the
- * bucket's region, or at the endpoint that comes with a Contabo storage's or R2's key. All but
- * Hetzner's sign with `us-east-1`, as the `storage` root's provider does for Spaces and Contabo; the
- * endpoint picks the region.
+ * bucket's region, or at the endpoint that comes with a Contabo storage's or R2's key. Requests
+ * are signed for the region its provider names (`signing`), as the `storage` root's provider does,
+ * else for the bucket's own; R2 takes `us-east-1`.
  */
 export function storageBucket(
   bucket: Pick<ObjectStorage, "provider" | "region" | "bucket">,
   key: StorageLogin,
 ): S3Bucket {
   const at = storageEndpoint(bucket, key);
+  const storage = providerStorage(bucket.provider);
   if (at === undefined) throw new Error(`No S3 endpoint is known for ${bucket.provider}.`);
   return {
     endpoint: at,
-    region: bucket.provider === "hetzner" ? bucket.region : "us-east-1",
+    region: storage === undefined ? "us-east-1" : (storage.signing?.region ?? bucket.region),
     bucket: bucket.bucket,
   };
 }

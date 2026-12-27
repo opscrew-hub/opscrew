@@ -3,19 +3,22 @@
  * isn't on GitHub (#667), and when they ask none, so that the committed files decide.
  */
 import type { FetchLike, GitPlatformClient } from "@opscrew/contracts";
+import { OpsCrewError } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { type DeployPlan, DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { runDesign } from "../design/run";
+import { gitClient } from "../shared/github";
 import {
   createTestPhaseDeps,
   euCatalog,
+  FakeGitHub,
   makeRequirements,
   nextPostgresFacts,
   ScriptedRunner,
   testPlan,
 } from "../testing";
-import { platformAgentSource } from "./agent-source";
+import { platformAgentSource, warnUnavailableServerAgent } from "./agent-source";
 import { deploymentPreviewContext } from "./render";
 
 const GITLAB = "https://gitlab.com/acme/shop.git";
@@ -135,5 +138,100 @@ describe("who asks another host about the agent (#667)", () => {
     await runDesign(deps, { catalog: euCatalog() });
     expect(agentReads(asked)).not.toEqual([]);
     expect(toGitHub(asked)).toEqual([]);
+  });
+});
+
+describe("warnUnavailableServerAgent (#667)", () => {
+  const GITHUB = "https://github.com/acme/shop.git";
+  const unavailableGitHubPlan = (): DeployPlan =>
+    DeployPlanSchema.parse({
+      ...testPlan(),
+      target: {
+        provider: "own",
+        mode: "vps-compose",
+        arch: "amd64",
+        access: "public",
+        swarm: true,
+      },
+    });
+  const unavailableGitLabPlan = (): DeployPlan =>
+    DeployPlanSchema.parse({
+      ...gitlabPlan(),
+      target: {
+        provider: "own",
+        mode: "vps-compose",
+        arch: "amd64",
+        access: "public",
+        swarm: true,
+      },
+    });
+
+  it("warns once on an unavailable target when the plan's own Git host has the token", async () => {
+    const github = new FakeGitHub();
+    github.secrets.set("OPSCREW_AGENT_TOKEN", "stored");
+    const ghDeps = await createTestPhaseDeps({ runner: gitAt(GITHUB) });
+    await warnUnavailableServerAgent(ghDeps, unavailableGitHubPlan(), gitClient(ghDeps), {
+      github,
+    });
+    const ghWarnings = ghDeps.reporter.lines.filter((line) => line.level === "warn");
+    expect(ghWarnings).toHaveLength(1);
+    expect(ghWarnings[0]?.message).toContain("so OpsCrew installs none on your own Docker Swarm.");
+
+    const platform = {
+      secretExists: async (_remote, name, options) =>
+        name === "OPSCREW_AGENT_TOKEN" && options?.environment === "production",
+    } as GitPlatformClient;
+    const glDeps = await createTestPhaseDeps({ runner: gitAt(GITLAB) });
+    await warnUnavailableServerAgent(glDeps, unavailableGitLabPlan(), gitClient(glDeps), {
+      gitPlatform: platform,
+    });
+    const glWarnings = glDeps.reporter.lines.filter((line) => line.level === "warn");
+    expect(glWarnings).toHaveLength(1);
+    expect(glWarnings[0]?.message).toContain("so OpsCrew installs none on your own Docker Swarm.");
+    expect(glWarnings[0]?.message).not.toContain("GitHub Actions");
+  });
+
+  it("says nothing and never fails when the Git host has no token or doesn't answer", async () => {
+    // Missing token on GitHub and GitLab.
+    const noGhToken = await createTestPhaseDeps({ runner: gitAt(GITHUB) });
+    await expect(
+      warnUnavailableServerAgent(noGhToken, unavailableGitHubPlan(), gitClient(noGhToken)),
+    ).resolves.toBeUndefined();
+    expect(noGhToken.reporter.lines.filter((line) => line.level === "warn")).toEqual([]);
+
+    const noGlToken = await createTestPhaseDeps({ runner: gitAt(GITLAB) });
+    await expect(
+      warnUnavailableServerAgent(noGlToken, unavailableGitLabPlan(), gitClient(noGlToken)),
+    ).resolves.toBeUndefined();
+    expect(noGlToken.reporter.lines.filter((line) => line.level === "warn")).toEqual([]);
+
+    // Host lookup error on GitHub and GitLab.
+    const failingGitHub = new FakeGitHub();
+    failingGitHub.environmentSecretExists = async () => {
+      throw new OpsCrewError("PROVIDER_ERROR", "GitHub is unreachable");
+    };
+    failingGitHub.actionsSecretExists = async () => {
+      throw new OpsCrewError("PROVIDER_ERROR", "GitHub is unreachable");
+    };
+    const ghErrDeps = await createTestPhaseDeps({ runner: gitAt(GITHUB) });
+    await expect(
+      warnUnavailableServerAgent(ghErrDeps, unavailableGitHubPlan(), gitClient(ghErrDeps), {
+        github: failingGitHub,
+      }),
+    ).resolves.toBeUndefined();
+    expect(ghErrDeps.reporter.lines.filter((line) => line.level === "warn")).toEqual([]);
+
+    const failingPlatform = {
+      secretExists: async () => {
+        throw new OpsCrewError("PROVIDER_ERROR", "GitLab refused the request");
+      },
+    } as unknown as GitPlatformClient;
+    const glErrDeps = await createTestPhaseDeps({ runner: gitAt(GITLAB) });
+    await expect(
+      warnUnavailableServerAgent(glErrDeps, unavailableGitLabPlan(), gitClient(glErrDeps), {
+        gitPlatform: failingPlatform,
+      }),
+    ).resolves.toBeUndefined();
+    expect(glErrDeps.reporter.lines.filter((line) => line.level === "warn")).toEqual([]);
   });
 });

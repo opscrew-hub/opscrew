@@ -3,7 +3,7 @@ import { resolveCname } from "node:dns/promises";
 import { normalizeHostName } from "@opscrew/core";
 import { ADDRESS_TYPES, zoneHolds } from "../shared/managed-dns";
 import { cloudSides } from "./managed-rest";
-import { type CloudSide, cloudOutputs, cloudZone, phasesOf, readMoveRecord } from "./managed-side";
+import { type CloudSide, cloudAt, cloudOutputs, cloudZone, readMoveRecord } from "./managed-side";
 import { withoutNewer } from "./managed-turn";
 import type { MoveBase } from "./session";
 import { systemResolve } from "./switch";
@@ -50,7 +50,7 @@ export async function whereLeads(
   if (now.some((ip) => old.includes(ip))) return "old";
   if (now.length === 0) return "nowhere";
   const outputs = await cloudOutputs(side);
-  const endpoint = phasesOf(side).endpoint(outputs);
+  const endpoint = cloudAt(side).endpoint(outputs);
   if (endpoint === undefined) return "hidden";
   const at = { endpoint, staticIp: outputs.static_ip };
   return (await leadsToCloud(side.base.services, at, domain, now)) ? "cloud" : "hidden";

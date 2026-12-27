@@ -1217,6 +1217,29 @@ describe("controls and RCON protocols (feature 091)", () => {
     expect(line).toContain("the game's answers to console commands, which can name players");
     expect(gameAgentApprovalNote(plan)).toContain(line);
 
+    // Rust's and 7 Days to Die's protocols take the bare-metal agent's client along.
+    expect(script(plan)).not.toContain("OpsCrewGameRcon");
+    for (const protocol of ["webrcon", "telnet"]) {
+      const own = gamePlan({ ...agent, rcon: { ...rcon, protocol } });
+      expect(script(own)).toContain("globalThis.OpsCrewGameRcon");
+      expect(composeOf(own).services.app).toEqual(doc.services.app);
+      const text = gameAgentControlsLine(own);
+      expect(text).toContain(
+        `${protocol} over TCP on port 25575, reached only on the private game-rcon`,
+      );
+      expect(text).toContain("sends the password and the answers readable");
+    }
+    expect(line).not.toContain("sends the password and the answers readable");
+    // FiveM's console is on the players' port, and the approval says who opens it (T9141).
+    const fivem = gamePlan({ ...agent, rcon: { ...rcon, port: 30120, protocol: "fivem" } });
+    expect(script(fivem)).toContain("globalThis.OpsCrewGameRcon");
+    const open = gameAgentControlsLine(fivem);
+    expect(open).toContain("fivem over UDP on port 30120");
+    expect(open).not.toContain("with no port published");
+    expect(open).toContain("anyone on the internet can try passwords there");
+    expect(open).toContain("it is this setting that opens it to the internet");
+    expect(line).not.toContain("anyone on the internet");
+
     // Without console-command, RCON is not reached and nothing says it is.
     const off = gamePlan({ ...agent, allowedActions: ["status"], rcon });
     expect(composeOf(off).networks).not.toHaveProperty(GAME_RCON_NETWORK);

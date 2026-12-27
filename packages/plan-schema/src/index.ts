@@ -171,6 +171,10 @@ export {
 } from "./js-runtime";
 export { ENABLED_JS_RUNTIMES } from "./js-runtime-gate";
 export {
+  DOCKER_COMMAND_RCON_PROTOCOLS,
+  type DockerCommandRconProtocol,
+  dockerCommandRconProtocol,
+  dockerRconMayBePublic,
   LINUXGSM_RCON_FORMATS,
   LINUXGSM_RCON_GAMES,
   LINUXGSM_RCON_PROTOCOLS,

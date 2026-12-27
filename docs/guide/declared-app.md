@@ -303,7 +303,9 @@ without `game.rcon` removes the plan's `rcon`). Console settings alone never ena
 
 RCON's password is OpsCrew's: design adds `passwordVar` to the plan's `app.env` as a generated
 secret, so `opscrew provision` generates it once and keeps it. Don't list that variable in
-`app.env` here: design refuses a declared app that does, and plan.yaml stays as it was. For Satisfactory,
+`app.env` here: design refuses a declared app that does, and plan.yaml stays as it was. The exception is
+a Docker game with `commands: true`, which may list it with `secret: true` (see
+[Answers from a LinuxGSM image](game-server-agent.md#answers-from-a-linuxgsm-image-rconcommands)). For Satisfactory,
 design adds it as your own optional secret, because the game makes its console's token itself (see
 [Consoles on the game's public port](game-server-agent.md#consoles-on-the-games-public-port)).
 

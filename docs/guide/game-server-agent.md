@@ -1992,14 +1992,38 @@ gameServer:
     allowedActions: [start, stop, restart, status, console-stream, console-command]
 ```
 
-- **Which images it helps:** LinuxGSM images in Docker whose game speaks Source RCON over TCP (the
-  protocol when `protocol` is left out) or BattlEye's RCON over UDP (`protocol: bercon`). For any other
-  protocol, leave `commands` out. OpsCrew hasn't tried it on a live server yet.
+- **Which images it helps:** LinuxGSM images in Docker whose game speaks one of these protocols. For any
+  other one, leave `commands` out. OpsCrew hasn't tried it on a live server yet.
+
+  | `protocol` | Games |
+  |---|---|
+  | `source`, or left out | Source RCON over TCP: Source engine games, Minecraft, ARK, Palworld and others |
+  | `bercon` | BattlEye's RCON over UDP: Arma 3, DayZ |
+  | `webrcon` | Rust, a WebSocket over TCP |
+  | `telnet` | 7 Days to Die, its Telnet console over TCP |
+  | `fivem` | FiveM, over UDP on the game's own port |
+
+- **FiveM's console is on the port players use, so it's open to the internet.** It's off until
+  `rcon_password` is set in `server.cfg`, so turning this on is what opens it: anyone can try passwords
+  there, and only OpsCrew's 32 random characters protect it. The approval and the design summary say so. Set
+  `rcon.port` to the game's own port, such as 30120. Your app's `app.env` can't list the variable. FiveM is
+  the only game whose RCON may be on a public port in Docker. After several wrong passwords it gives no
+  answer at all for a while, so a command that stays `unknown` can also mean a wrong password.
+- **Rust and 7 Days to Die** take the password readable, so it stays on the private network. 7 Days to
+  Die's Telnet listens beyond `127.0.0.1` only when it has a password: write the variable's value into
+  `TelnetPassword`. For Rust, keep `rcon.web 1`. Rust says nothing about a wrong password and closes the
+  connection. If it does so after the command was sent, the receipt is `unknown` and the agent sends
+  nothing more until the game has started again.
 - **The game must already use the password.** OpsCrew generates it and puts it in the variable
   `passwordVar` names, but a LinuxGSM image doesn't read that variable, and OpsCrew doesn't write the
   game's RCON settings in Docker. Have your app's own start script write the variable's value into the
   game's config as its RCON password before the game starts, and turn RCON on there, on the port in
   `rcon.port`. The game must listen on all its addresses, not only `127.0.0.1`.
+- **A game whose RCON password is also its admin password,** such as ARK or Palworld: whoever knows it
+  is an admin in the game. A declared app may list the variable in its own `app.env` here, with
+  `secret: true`. OpsCrew still generates the value (32 characters), so you can't choose it, and
+  the agent refuses one shorter than 24. To change it, run `opscrew rotate app:<variable>`. Palworld's developer has
+  deprecated its RCON, so a later version of the game may drop it.
 - **What stays the same:** everything else about `console: linuxgsm`, with its relay and the game's
   user. A command has the same limits (one printable line, at most 256 characters, 60 requests a
   minute), and the reply and the action log are masked the same way. The log keeps the answer's length,
@@ -2164,11 +2188,17 @@ LinuxGSM's install turns most of these consoles on by itself, with a password of
 characters. So the console may be open to the internet now, without OpsCrew. With `console: rcon`, OpsCrew
 replaces that password with 32 random letters and digits.
 
+**FiveM's console is the other way round:** it is off until `rcon_password` is set, so here OpsCrew opens it
+to the internet. In `server.cfg` OpsCrew changes only that line; your licence key and the rest stay as they
+are. After several wrong passwords FiveM gives an address no answer at all for a while, so a command that
+stays `unknown` can also mean that the password is wrong.
+
 | Games (`serverScript`) | `protocol` | How the game takes the password | Where OpsCrew writes it, in `serverfiles` |
 |---|---|---|---|
 | GoldSrc games: `ahlserver` `bbserver` `bdserver` `csserver` `csczserver` `cswonserver` `dmcserver` `dodserver` `hldmserver` `hlwonserver` `nsserver` `opforserver` `ricochetserver` `svenserver` `tfcserver` `tsserver` `vsserver` | `goldsrc`, UDP | Readable, in each command | `rcon_password` in `<game folder>/<serverScript>.cfg` |
 | Quake 3 (`q3server`), ET: Legacy (`etlserver`), Wolfenstein: Enemy Territory (`wetserver`), Return to Castle Wolfenstein (`rtcwserver`), Jedi Knight II (`jk2server`), Jedi Academy (`jk3server`), Soldier of Fortune 2 (`sof2server`), Call of Duty (`codserver`), United Offensive (`coduoserver`) | `quake`, UDP | Readable, in each command | `rconpassword` in the config LinuxGSM starts the game with |
 | Quake 2 (`q2server`), Warfork (`wfserver`), Call of Duty 2 (`cod2server`), World at War (`codwawserver`) | `quake`, UDP | Readable, in each command | `rcon_password` in the config LinuxGSM starts the game with |
+| FiveM (`fivemserver`) | `fivem`, UDP | Readable, in each command | `rcon_password` in `server.cfg` |
 | QuakeWorld (`qwserver`) | `quakeworld`, UDP | A hash of the password and the time, which works again for about a minute | `ktx/qwserver.cfg` |
 | Xonotic (`xntserver`) | `darkplaces`, UDP | A hash that works once | `xntserver/data/server.cfg` |
 | Satisfactory (`sfserver`) | `satisfactory`, HTTPS on TCP | A token, over an encrypted connection | Nothing: see below |
@@ -2237,7 +2267,7 @@ repeat steps 2 and 3. OpsCrew can't rotate it for you.
 |---|---|
 | Quake Live | RCON over ZeroMQ |
 | Project CARS, Natural Selection 2, Killing Floor, Red Orchestra, Unreal Tournament, Multi Theft Auto | A web page or web service |
-| FiveM, San Andreas Multiplayer, Soldat, Pavlov VR, Chivalry, Teeworlds, The Isle, SCP: Secret Laboratory, TeamSpeak 3, Quake 4 | A protocol of their own |
+| San Andreas Multiplayer, Soldat, Pavlov VR, Chivalry, Teeworlds, The Isle, SCP: Secret Laboratory, TeamSpeak 3, Quake 4 | A protocol of their own |
 | Medal of Honor, Rising World, Colony Survival, Unreal Tournament 4 and a few more | No source confirms a protocol OpsCrew speaks |
 | Minecraft: Bedrock Edition, Valheim, Terraria | No remote console |
 
@@ -2272,9 +2302,10 @@ RCON, and for those the agent must know the game's RCON **protocol** (how messag
 | **`bercon`**: BERCon over UDP | Built from documentation, not yet checked against a live server: `console-command` with `console: rcon` or `rcon.commands`, and controls with `arma-reforger` or `battleye` | Built from documentation, not yet checked against a live server: Arma Reforger (`serverScript: armarserver`) for controls (`arma-reforger`), while `console-command` keeps using its tmux session; Arma 3 (`arma3server`) and DayZ (`dayzserver`) for `console-command` with `console: rcon` and controls with `battleye` |
 | **`quake`**: Quake RCON over UDP | Unsupported | `console-command` with `console: rcon` for the games in [RCON on bare metal](#rcon-on-bare-metal), and controls with `quake3` (`q3server`), `rtcw` (`rtcwserver`), `enemy-territory` (`etlserver`, `wetserver`), or `quake2` (`q2server`) |
 | **`quakeworld`**: QuakeWorld RCON over UDP | Unsupported | `console-command` with `console: rcon`, and controls with `quakeworld` (`qwserver`) |
-| **`webrcon`**: Rust WebSocket RCON over TCP | Unsupported | `console-command` with `console: rcon`, and controls with `rust` (`rustserver`) |
-| **`goldsrc`**: GoldSrc RCON over UDP | Unsupported | `console-command` with `console: rcon` and controls with `goldsrc` (Steam HLDS scripts; excludes WON2 `cswonserver`, `hlwonserver`) |
-| **`telnet`**: 7 Days to Die Telnet over TCP | Unsupported | `console-command` with `console: rcon` and controls with `seven-days` (`sdtdserver`) |
+| **`webrcon`**: Rust WebSocket RCON over TCP | `console-command` with `console: linuxgsm` and `rcon.commands`, not yet checked against a live server | `console-command` with `console: rcon`, and controls with `rust` (`rustserver`) |
+| **`telnet`**: 7 Days to Die's console over TCP | As `webrcon` | `console-command` with `console: rcon`, and controls with `seven-days` (`sdtdserver`) |
+| **`fivem`**: FiveM's RCON over UDP | As `webrcon` | `console-command` with `console: rcon` (`fivemserver`), not yet checked against a live server |
+| **`goldsrc`**: GoldSrc RCON over UDP | Unsupported | `console-command` with `console: rcon`, and controls with `goldsrc` (`ahlserver`, `bbserver`, `bdserver`, `csserver`, `csczserver`, `dmcserver`, `dodserver`, `hldmserver`, `nsserver`, `opforserver`, `ricochetserver`, `svenserver`, `tfcserver`, `tsserver`, `vsserver`; excludes WON2 `cswonserver`, `hlwonserver`) |
 | **`darkplaces`**, **`satisfactory`** | Unsupported | `console-command` with `console: rcon`, for the games in [RCON on bare metal](#rcon-on-bare-metal), not yet checked against a live server |
 | **econ** (Teeworlds) and others | Unsupported: OpsCrew has no adapter for them | Unsupported, for the same reason |
 
@@ -2307,11 +2338,11 @@ dialects has been tried on a live server yet.**
 | `source-engine` | `source` (TCP); Docker, `tf2server`, `cssserver`, `csgoserver`, `gmodserver`, `l4d2server` | Valve Source dedicated server (TF2, CS: Source, CS:GO legacy build 1.38.8, Garry's Mod, Left 4 Dead 2; fixtures from `tf2_bot_detector`, SourceBans++, B3, IW4M-Admin, LANPilot, `l4d2-panel`, Paperboard, `serveme`) | Userid integer (`1..2147483647`) | `players.list` (`status`), `players.kick` (`kickid`, proven by `status`), `players.ban` (60s–365d, `banid`, proven by `listid`), `players.ban-permanent` (`banid 0` + `writeid`, proven by `listid`), `bans.list` (`listid`), `bans.remove` (`removeid` by list number + `writeid`, proven by `listid`) | Integers and fixed words only. Drops CS:GO's appended `L ...: rcon from` log lines and all player IPs; joins multi-packet replies via Valve's `SERVERDATA_RESPONSE_VALUE` sentinel; pads 12-byte commands (size byte `0x16`) for Garry's Mod. Permanent bans run `writeid` to write `banned_user.cfg` — add `exec banned_user.cfg` to `server.cfg` so permanent bans survive a server restart. `l4dserver` (Left 4 Dead 1) is not offered. |
 | `cs2` | `source` (TCP); Docker and `cs2server` | Valve Counter-Strike 2 dedicated server (fixtures from GG-Core, Paperboard, `cs2-watch`, LANPilot) | Slot integer (`0..65534`) | `players.list` (`status`), `players.kick` (`kickid`, proven by a second `status`) | No ban handlers (CS2 removed `banid`/`listid`). Joins multi-packet `status` replies until `#end` with one command in flight per step; omits bots and `65535 [NoChan]` slots and drops all IPs. Answers RCON on LinuxGSM's own start line without `-usercon` (see [RCON on bare metal](#rcon-on-bare-metal) if nothing listens). |
 | `squad` | `source` (TCP); Docker, `squadserver`, `squad44server` | Offworld Industries Squad & Squad 44 dedicated server (fixtures from SquadJS, Squad-RCON-PHP, PostScriptum-RCON-PHP) | Online id string (32-hex EOS id preferred, or 17-digit SteamID64) | `players.list` (`ListPlayers`), `players.kick` (`AdminKick`), `players.ban-permanent` (`AdminBan`) | Joins multi-packet `ListPlayers` replies until the `----- Recently Disconnected Players [Max of N] -----` header; disconnected players are never listed. Succeeds only on the `Kicked player ` / `Banned player ` answer prefixes. No ban list, unban, or timed ban over RCON. |
-| `ark` | `source` (TCP); Docker and `arkserver` | Studio Wildcard ARK: Survival Evolved dedicated server (fixtures from ArkRcon, `arkmanager`) | SteamID64 (17-digit string) | `players.list` (`ListPlayers`), `players.kick` (`KickPlayer`), `players.ban-permanent` (`BanPlayer`) | Succeeds only on exact `<steamid64> Kicked` / `<steamid64> Banned` replies. Epic crossplay rows fail closed as `ambiguous`. No `bans.list` or `bans.remove` over RCON (there is no RCON ban list to pick from; unban directly on the game console with `UnbanPlayer <steamid64>`). |
+| `ark` | `source` (TCP); Docker and `arkserver` | Studio Wildcard ARK: Survival Evolved dedicated server (fixtures from ArkRcon, `arkmanager`) | SteamID64 (17-digit string) | `players.list` (`ListPlayers`), `players.kick` (`KickPlayer`), `players.ban-permanent` (`BanPlayer`) | Succeeds only on exact `<steamid64> Kicked` / `<steamid64> Banned` replies. Epic crossplay rows fail closed as `ambiguous`. No timed `players.ban`, `bans.list`, or `bans.remove` over RCON (there is no RCON ban list to pick from; unban directly on the game console with `UnbanPlayer <steamid64>`). |
 | `sandstorm` | `source` (TCP); Docker and `inssserver` (not `insserver`) | New World Interactive Insurgency: Sandstorm dedicated server (fixtures from `sandstorm-admin-wrapper`, `sandpanel`, ISRT) | SteamID64 (17-digit string) | `players.list` (`listplayers`), `players.kick` (`kick`, proven by `listplayers`), `players.ban-permanent` (`permban`, proven by `Bans.json`), `bans.list` (`Insurgency/Config/Server/Bans.json`, ≤ 1 MiB, up to 1,000 entries), `bans.remove` (`unban`, proven by `Bans.json`) | No timed ban (`players.ban`). Bots (`None:INVALID`) are never listed or selectable; all IPs are dropped. Fails closed on `Invalid gamestate` during map changes and whenever `Bans.json` does not confirm a ban or unban. |
 | `factorio` | `source` (TCP); Docker and `fctrserver` | Wube Factorio dedicated server 2.1.24 / 2.1.25 (fixtures from Paperboard, `factorio-admin-rcon`, LANPilot) | 32-hex SHA-256 name id | `players.list` (`/players online`), `players.kick` (`/kick`, proven by `/players online`), `players.ban-permanent` (`/ban`, proven by `server-banlist.json`), `bans.list` (`server-banlist.json`, ≤ 1 MiB, up to 1,000 entries), `bans.remove` (`/unban`, proven by `server-banlist.json`) | Acts on names only under ADR 0043's 2026-12-26 amendment: bare names without spaces (`^[A-Za-z0-9][A-Za-z0-9_.-]{0,59}$`), compared case-insensitively through OpsCrew's shared validator (`name-unsafe` / `name-shared` send nothing). Every command starts with a fixed `/` command; never chat or Lua. No timed ban. |
 | `zomboid` | `source` (TCP); Docker and `pzserver` | The Indie Stone Project Zomboid dedicated server (fixtures from `zomboid-control-panel`) | 32-hex SHA-256 name id | `players.list` (`players`), `players.kick` (`kickuser`, proven by a second `players`) | Acts on names only under ADR 0043's 2026-12-26 amendment: double-quoted with no escape (`"`, `\`, `;`, control chars, slots/ids/selectors are `name-unsafe`), compared by case-insensitive substring (`name-shared` sends nothing). No ban handlers (no RCON ban list). |
-| `goldsrc` | `goldsrc` (UDP); Steam HLDS scripts (`csserver`, `dodserver`, `hldmserver`, `tfcserver`, etc., bare metal only) | Valve HLDS build 10211 (fixtures from ReHLDS `host_cmd.cpp` / `sv_main.cpp` / `common.cpp`, LANPilot CS 1.6) | Userid integer (`1..2147483647`) | `players.list` (`status`), `players.kick` (`kick #<id>`, proven by `status`), `players.ban` (60s–365d, `banid`, proven by `listid`), `players.ban-permanent` (`banid 0` + `writeid`, proven by `listid`), `bans.list` (`listid`), `bans.remove` (`removeid #<num>` + `writeid`, proven by `listid`) | Bare metal only (answers on the game's public UDP port; joins split UDP packets; never resends a refused password). Unbans strictly by `listid` entry number (`removeid #<num>`), never by `STEAM_` string (GoldSrc splits on `:`). Excludes WON2 (`cswonserver`, `hlwonserver`) and drops all IPs. |
+| `goldsrc` | `goldsrc` (UDP); `ahlserver`, `bbserver`, `bdserver`, `csserver`, `csczserver`, `dmcserver`, `dodserver`, `hldmserver`, `nsserver`, `opforserver`, `ricochetserver`, `svenserver`, `tfcserver`, `tsserver`, `vsserver` (bare metal only) | Valve HLDS build 10211 (fixtures from ReHLDS `host_cmd.cpp` / `sv_main.cpp` / `common.cpp`, LANPilot CS 1.6) | Userid integer (`1..2147483647`) | `players.list` (`status`), `players.kick` (`kick #<id>`, proven by `status`), `players.ban` (60s–365d, `banid`, proven by `listid`), `players.ban-permanent` (`banid 0` + `writeid`, proven by `listid`), `bans.list` (`listid`), `bans.remove` (`removeid #<num>` + `writeid`, proven by `listid`) | Bare metal only (answers on the game's public UDP port; joins split UDP packets; never resends a refused password). Unbans strictly by `listid` entry number (`removeid #<num>`), never by `STEAM_` string (GoldSrc splits on `:`). Excludes WON2 (`cswonserver`, `hlwonserver`) and drops all IPs. |
 | `battleye` | `bercon` (UDP); Docker, `arma3server`, `dayzserver` | BattlEye RCon for Arma 3 and DayZ (fixtures from `WoozyMasta/bercon`, `berconpy`) | 32-hex BattlEye GUID | `players.list` (`players`), `players.kick` (`kick <slot>`, proven by `players`), `players.ban` (60s–365d, `ban <slot> <min>`, proven by `bans`), `players.ban-permanent` (`ban <slot> 0` + `writeBans`, proven by `bans`), `bans.list` (`bans`, GUID bans only), `bans.remove` (`removeBan <num>` + `writeBans`, proven by `bans`) | Resolves slot and ban index fresh before every command; duplicate GUIDs or a shifted ban list fail closed as `ambiguous`. IP bans and all client IP addresses are dropped and cannot be listed or removed. |
 | `conan` | `source` (TCP, `zeroId`); `ceserver` (bare metal only) | Funcom Conan Exiles dedicated server (fixtures from `conan-exiles-server-manager`, `PlaTs-Gaming-CE-Enhanced-RCON-Admin`) | Platform ID string (4–64 chars) | `players.list` (`listplayers`), `players.kick` (`kickplayer platformid`, proven by `listplayers`) | Uses bare-metal `source` with `zeroId: true` (server replies carry id 0 / login id). Any name containing `|` fails closed as `ambiguous`. No ban handlers (filled `listbans` format unproven). |
 | `palworld` | `source` (TCP, `zeroId`); `pwserver` (bare metal only) | Pocketpair Palworld dedicated server (fixtures from `PalworldRcon`, `palworld-palbot`, official command docs) | SteamID64 (`[steam_]17 digits`) | `players.list` (`ShowPlayers`), `players.kick` (`KickPlayer`, proven by `ShowPlayers`) | Uses bare-metal `source` with `zeroId: true`. **Palworld's developer has deprecated RCON.** CSV rows split from the right so names with commas work; rows without a whole `playeruid`/`steamid` fail closed as `ambiguous`. No ban handlers. |
@@ -2336,7 +2367,8 @@ use `source` where an image's own documentation says the game speaks Source RCON
 | `mohaa` | Medal of Honor: Allied Assault | Unverified; likely Quake's own RCON |
 | `rust` | Rust | `webrcon` |
 | `tw` | Teeworlds | Unverified; likely econ, a console over TCP. No adapter |
-| `cd` `cmw` `col` `fivem` `q4` `ql` `rw` `samp` `ti` | Chivalry: Medieval Warfare, Colony Survival, FiveM, Quake 4, Quake Live, Rising World, San Andreas Multiplayer, The Isle (`cd` serves no game in the pinned release) | Unverified |
+| `fivem` | FiveM | `fivem`: Quake's packets with FXServer's own answers |
+| `cd` `cmw` `col` `q4` `ql` `rw` `samp` `ti` | Chivalry: Medieval Warfare, Colony Survival, Quake 4, Quake Live, Rising World, San Andreas Multiplayer, The Isle (`cd` serves no game in the pinned release) | Unverified |
 
 For OpsCrew's developers: whenever the pinned LinuxGSM release (`LINUXGSM_RELEASE`) changes, run
 the check below on that release's `lgsm/modules/info_game.sh`. It fails when a parser that reads

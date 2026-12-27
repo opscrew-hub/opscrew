@@ -15,13 +15,13 @@ import {
   upperFirst,
 } from "@opscrew/core";
 import {
-  AwsTargetSchema,
   type DeployPlan,
   isCloudProvider,
+  isManagedCloudTarget,
   requireWebProcess,
 } from "@opscrew/plan-schema";
-import { withBinding } from "../azure/provision";
 import { changeCheckPause } from "../check/pause";
+import { cloudOfPlan } from "../clouds";
 import { workflowBranch } from "../environments/branches";
 import { withDeploysPaused } from "../move/deploys";
 import { managedCloudVariables } from "../provision/publish";
@@ -56,6 +56,7 @@ import {
   type CloudMove,
   type CloudRunOptions,
   type CloudSide,
+  cloudAt,
   cloudDatabaseOf,
   cloudOutputs,
   cloudZone,
@@ -63,7 +64,6 @@ import {
   noteMove,
   notHere,
   type OrStop,
-  phasesOf,
   provisionCloud,
   readMoveRecord,
 } from "./managed-side";
@@ -104,9 +104,8 @@ import {
 } from "./window";
 
 const MB_100 = 100 * 1024 ** 2;
-const LISTENER = "edge.httpsListener=true";
 
-/** Said with Azure's second plan: the domain has no certificate there before it. */
+/** Said with a cloud's second plan: the domain has no certificate there before it. */
 const UNTIL_BOUND = "Visitors see an error in the place of the app until this plan is applied.";
 
 /** The minutes that a copy of `bytes` takes at most, before one showed how long it is. */
@@ -142,18 +141,16 @@ const stop = (move: CloudMove, next: string[], pendingPlanHash?: string): Retarg
 
 /**
  * Said before a switch to a cloud that makes the domain's certificate only once the domain leads
- * there: Azure looks for it over HTTP or by its CNAME, and documents no other way for a Container
- * App. `undefined` where HTTPS is proved before the switch.
+ * there (`bindLast`). `undefined` where HTTPS is proved before the switch.
  */
 export function httpsGap(plan: Pick<DeployPlan, "dns" | "target">, cloud: string) {
   const { domain } = plan.dns;
-  if (plan.target.provider !== "azure" || domain === undefined) return undefined;
+  if (domain === undefined || cloudOfPlan(plan).bindLast === undefined) return undefined;
   return `${cloud} makes the certificate of ${domain} only once the domain leads there, with a second plan that you approve then. Until that one is applied, some minutes after the switch, visitors see an error in the place of the app. Browsers that remember that the site is HTTPS only (HSTS, which OpsCrew's web server and many others ask of them) let nobody past that error.`;
 }
 
 /**
- * `plan` with its load balancer serving HTTPS. AWS makes that listener only once the certificate is
- * there, so the first apply goes without it; Google Cloud's load balancer has it from the start.
+ * `plan` with HTTPS for its domain on, which a cloud may turn on only once the certificate is there.
  * @throws OpsCrewError when `option` has no load balancer that could.
  */
 export function withHttps(
@@ -162,17 +159,9 @@ export function withHttps(
   option: string,
 ): DeployPlan {
   const { target } = plan;
-  if (target.provider === "aws") {
-    const secured = plugin.applyOverrides?.({ target, setFlags: [LISTENER] }).target;
-    const parsed = AwsTargetSchema.safeParse(secured);
-    if (parsed.success && parsed.data.components.edge?.config.httpsListener === true) {
-      return { ...plan, target: parsed.data };
-    }
-  } else if (target.provider !== "gcp") {
-    return plan;
-  } else if (target.components.edge?.service === "global-alb-cloud-cdn") {
-    return plan;
-  }
+  if (!isManagedCloudTarget(target)) return plan;
+  const secured = cloudOfPlan(plan).withHttps(target, plugin);
+  if (secured !== undefined) return { ...plan, target: secured };
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
     `${option} has no load balancer that serves ${plan.dns.domain} over HTTPS, so the domain can't move there. Nothing was changed.`,
@@ -182,7 +171,7 @@ export function withHttps(
 
 /** Where the app answers at the cloud, before its domain leads there. */
 export async function addressOf(move: CloudMove): Promise<string> {
-  const address = phasesOf(move).endpoint(await cloudOutputs(move));
+  const address = cloudAt(move).endpoint(await cloudOutputs(move));
   if (address === undefined) throw notHere(move);
   return address;
 }
@@ -194,14 +183,11 @@ async function awaitRecords(
   outputs: Record<string, unknown>,
 ): Promise<{ name: string; value: string }[]> {
   const { base } = move;
-  // Azure's own is a TXT record, for which it takes the domain.
-  const { asuid_validation_records: asuid } = outputs;
+  const { type, output } = cloudAt(move).domainProof;
   const { resolveCname: cname = resolveCname, resolveTxt: txt = resolveTxt } = base.services;
   const lookup = async (name: string) =>
-    asuid === undefined ? cname(name) : (await txt(name)).map((pieces) => pieces.join(""));
-  const records = validationPairs(
-    asuid ?? outputs.acm_validation_records ?? outputs.acme_validation_records,
-  );
+    type === "CNAME" ? cname(name) : (await txt(name)).map((pieces) => pieces.join(""));
+  const records = validationPairs(outputs[output]);
   if (records.length === 0) {
     throw new OpsCrewError(
       "PROVIDER_ERROR",
@@ -242,7 +228,7 @@ export async function makeStep(move: CloudMove): Promise<RetargetResult | undefi
   if (domain !== undefined) {
     const records = await awaitRecords(move, domain, made.value.outputs);
     if (records.length > 0) {
-      const type = move.plan.target.provider === "azure" ? "TXT" : "CNAME";
+      const { type } = cloudAt(move).domainProof;
       const lines = records.map(({ name, value }) => `  ${type} ${name} → ${value}`);
       return stop(
         move,
@@ -259,7 +245,7 @@ export async function makeStep(move: CloudMove): Promise<RetargetResult | undefi
             ],
       );
     }
-    const { plugin } = await phasesOf(move).plugin(move.fresh);
+    const plugin = await cloudAt(move).plugin(move.fresh);
     const next = withHttps(move.plan, plugin, cloud);
     if (JSON.stringify(next.target) !== JSON.stringify(move.plan.target)) {
       move.plan = next;
@@ -276,8 +262,7 @@ export async function makeStep(move: CloudMove): Promise<RetargetResult | undefi
       base.services,
       { address: await addressOf(move), domain, path: healthPath(move.plan) },
       {
-        // Google issues the certificate only now, and its load balancer takes a while to serve it.
-        minutes: move.plan.target.provider === "gcp" ? 30 : 10,
+        minutes: cloudAt(move).certificateMinutes,
         // Nothing is deployed there yet: any answer over a valid certificate will do.
         served: false,
         what: `${cloud} didn't serve ${domain} over HTTPS with a valid certificate`,
@@ -382,7 +367,7 @@ async function trialCopy(move: CloudMove): Promise<void> {
 /** The variables the deploy workflow signs in with that GitHub doesn't have, or has otherwise. */
 async function missingVariables(move: CloudMove): Promise<string[]> {
   const { githubApi, github } = move.base;
-  const values = phasesOf(move).signIn(await cloudOutputs(move));
+  const values = cloudAt(move).deploySignIn(await cloudOutputs(move));
   const missing: string[] = [];
   for (const { input, name, source } of managedCloudVariables(move.plan)) {
     const value = values[input];
@@ -411,7 +396,7 @@ async function publishWorkflow(move: CloudMove): Promise<RetargetResult | undefi
   if ((await readMoveRecord(move)).workflow === undefined) {
     await noteMove(move, { workflow: (await read(path)) ?? null });
   }
-  const { plugin } = await phasesOf(move).plugin(move.fresh);
+  const plugin = await cloudAt(move).plugin(move.fresh);
   const proposal = await proposeRenderedDeployFiles({
     deps,
     git,
@@ -460,7 +445,7 @@ async function deployThere(move: CloudMove, still: string): Promise<void> {
     plan,
     how: { inputs: {}, purpose: `for ${cloud}`, still, hint: again },
   });
-  // Before the switch Azure knows the app by its own name alone.
+  // Before the switch such a cloud knows the app by its own name alone.
   const domain = httpsGap(plan, cloud) === undefined ? plan.dns.domain : undefined;
   deps.reporter.step(`Checking the app on ${cloud} at its own address`);
   await awaitApp(
@@ -540,13 +525,13 @@ async function recordLines(move: CloudMove): Promise<string[]> {
   }
   const { held } = await readMoveRecord(move);
   if (held === undefined || held.length === 0) throw notHere(move);
-  const { static_ip: root } = await cloudOutputs(move);
+  const root = cloudAt(move).rootAddress(await cloudOutputs(move));
   return [
     `Put this in the place of ${domain}'s A, AAAA and CNAME records at your DNS provider:`,
     ...held.map(({ type, name, content }) => `  ${type} ${name} → ${content}`),
     ...(!held.some(({ type, name }) => type === "CNAME" && name === domain)
       ? []
-      : move.plan.target.provider === "azure" && typeof root === "string"
+      : root !== undefined
         ? [
             `If ${domain} is the root of its zone (example.com, not app.example.com), put this there instead:`,
             `  A ${domain} → ${root}`,
@@ -925,22 +910,22 @@ export const lostByAbort = (move: Pick<CloudSide, "base" | "cloud">): string =>
     : ` What the app wrote on ${move.cloud} is lost with that.`;
 
 /**
- * Azure's last step: a provision that binds the domain, which leads there now, and makes its
- * certificate, by a plan of its own. Once done it isn't asked again.
+ * The last step at a cloud with `bindLast`: a provision that binds the domain, which leads there now,
+ * and makes its certificate, by a plan of its own. Once done it isn't asked again.
  */
 async function bindDomain(move: CloudMove): Promise<RetargetResult | undefined> {
   const { base, cloud, plan } = move;
   const { domain, provider } = plan.dns;
   const { target } = plan;
-  if (domain === undefined || target.provider !== "azure") return undefined;
+  const { bindLast } = cloudOfPlan(plan);
+  if (domain === undefined || bindLast === undefined || !isManagedCloudTarget(target)) {
+    return undefined;
+  }
   if ((await readMoveRecord(move)).bound === true) return undefined;
   if (provider !== "cloudflare") {
-    // How Azure checks the domain: by its CNAME, or over HTTP where it has an address (its zone's root).
     const lookup = base.services.resolveCname ?? resolveCname;
     const named = (await lookup(domain).catch((): string[] => [])).length > 0;
-    const next = withBinding(target, !named);
-    if (named) delete next.components.compute?.config.customDomainValidation;
-    move.plan = { ...plan, target: next };
+    move.plan = { ...plan, target: bindLast(target, named) };
   }
   base.deps.reporter.step(
     `Binding ${domain} to the app on ${cloud}, with its certificate (this can take several minutes)`,

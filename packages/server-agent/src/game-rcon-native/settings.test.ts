@@ -171,6 +171,14 @@ const FILES: Record<string, { before: (string | undefined)[]; on: string[][]; of
     on: [[`rcon_password "${PASSWORD}"\n`, '//rcon_restricted_password ""']],
     off: [['rcon_password ""\n']],
   },
+  // The licence key and the commented line stay as they are.
+  fivemserver: {
+    before: [
+      'endpoint_add_udp "0.0.0.0:30120"\nsv_licenseKey "x"\nsets locale "en-US"\n#rcon_password ""\nset steam_webApiKey "none"\n',
+    ],
+    on: [[`\nrcon_password ${PASSWORD}\n`, 'sv_licenseKey "x"\n', '\n#rcon_password ""\n']],
+    off: [["\nrcon_password "]],
+  },
   // LinuxGSM's own line sets a name these two games don't read.
   cod2server: {
     before: ['set sv_hostname "x"\nset rconpassword "ADMINPASSWORD"\n'],

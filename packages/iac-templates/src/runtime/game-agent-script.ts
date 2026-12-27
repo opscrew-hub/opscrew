@@ -1,4 +1,5 @@
 import {
+  type DockerCommandRconProtocol,
   GAME_CONFIG_LIMITS,
   GAME_RCON_PASSWORD_MIN_LENGTH,
   type GameConfigFormat,
@@ -10,6 +11,7 @@ import {
   GAME_CONTROLS_SCRIPT,
   GAME_QUERY_SCRIPT,
   GAME_RCON_DIALECT_SCRIPTS,
+  GAME_RCON_SCRIPT,
 } from "@opscrew/server-agent";
 import { CONSOLE_RELAY_PIPE, CONSOLE_RELAY_REPLY } from "./console-relay-script";
 
@@ -649,6 +651,38 @@ ${dialectScript === undefined ? "" : `${dialectScript.replace(/\n$/, "")}\n`}con
 `;
 };
 
+/** Rust's client takes the `ws` package's interface: this gives it Node's own WebSocket. */
+const RCON_WEB_SOCKET = `
+// Node's WebSocket for RCON's client. An error says nothing of the address, which has the password.
+class RconWebSocket {
+  constructor(url) {
+    this.socket = new WebSocket(url);
+  }
+  on(event, listener) {
+    this.socket.addEventListener(event, (got) => {
+      listener(event === "message" ? got.data : event === "error" ? new Error("connection failed") : undefined);
+    });
+  }
+  send(text) {
+    this.socket.send(text);
+  }
+  terminate() {
+    this.socket.close();
+  }
+}
+`;
+
+/**
+ * With `rcon.commands` in one of the bare-metal protocols (#666): the bare-metal agent's clients,
+ * after controls mode's fragment, which defines `require`.
+ */
+const rconClientFragment = (client: DockerCommandRconProtocol): string => `
+// RCON over ${client} (#666): the clients of OpsCrew's agent for games without Docker, which set only
+// globalThis.OpsCrewGameRcon.
+${GAME_RCON_SCRIPT.replace(/\n$/, "")}
+const GAME_RCON = globalThis.OpsCrewGameRcon;
+${client === "webrcon" ? RCON_WEB_SOCKET : ""}`;
+
 /** Controls mode's check of the bounds: only version 3, then RCON and the controls (plan.md D1). */
 const CONTROLS_VERSION_CHECK = `  if (parsed.schemaVersion !== 3) {
     throw new Error(
@@ -710,14 +744,47 @@ function rconWholeReply(answer, password) {
 
 `;
 
+/** What FiveM's silence can mean too: its server drops messages after a few wrong passwords (T9141). */
+export const FIVEM_SILENT =
+  "After several wrong passwords FiveM gives no answer at all for a while, so this can also mean that the password is wrong: compare rcon_password in server.cfg with RCON's. ";
+
+/** That, in the Docker agent's reply. */
+const FIVEM_SILENCE = `    if (result.code === "timeout-after-send") {
+      return "The command reached the game's RCON, but no answer came in time, so it may have run. ${FIVEM_SILENT}Check the game before you send it again; the agent never sends a command twice.";
+    }
+`;
+
 /** #666's reason for an answer past what the adapter joins: the command left all the same. */
 const OVERSIZED_ANSWER = `    if (result.code === "oversized") {
       return "The command reached the game's RCON, but the answer was too long for the agent to take, so it may have run. Check the game before you send it again; the agent never sends a command twice.";
     }
 `;
 
+/** The rest of `rconAdapterOf`: controls mode's own adapters, by the bounds' protocol. */
+const OWN_ADAPTER = `  return GAME_CONTROLS.createRconAdapter({
+    protocol: bounds.rcon.protocol ?? "source",
+    host: RCON_HOST,
+    port: bounds.rcon.port,
+  });
+}
+`;
+
+/** The same for the one protocol of a script with {@link rconClientFragment}. */
+const clientAdapter = (
+  client: DockerCommandRconProtocol,
+): string => `  return GAME_CONTROLS.createCommandSessionAdapter("${client}", (command, password) =>
+    GAME_RCON.runCommand({
+      protocol: "${client}",
+      host: RCON_HOST,
+      port: bounds.rcon.port,
+      mask: (text) => redactString(text),${client === "webrcon" ? "\n      WebSocket: RconWebSocket," : ""}
+    }, command, password),
+  );
+}
+`;
+
 /** Controls mode's RCON, `console-command` over it, the control core's ports and the hello. */
-const controlsRoutes = (commands: boolean): string => `
+const controlsRoutes = (commands: boolean, client?: DockerCommandRconProtocol): string => `
 // Game controls and RCON (feature 091, plan.md D2, D4): the bounds name RCON's protocol, dialect
 // and port and the granted controls, never a request. Each RCON session opens its own socket,
 // logs in once and never sends a command twice.
@@ -740,7 +807,7 @@ ${commands ? COMMANDS_CHECK : ""}  const dialects = GAME_CONTROLS.dialects;
   const rconFits =
     rcon === undefined
       ? bounds.console !== "rcon"
-      : GAME_CONTROLS.protocols.includes(protocol) &&
+      : ${client === undefined ? "GAME_CONTROLS.protocols.includes(protocol)" : `protocol === "${client}"`} &&
         Number.isInteger(rcon.port) &&
         rcon.port >= 1 &&
         rcon.port <= 65535 &&
@@ -781,17 +848,11 @@ function rconState(bounds, info) {
 }
 
 function noteRconLogin(result, info) {
-  if (result.code === "login-refused") rconRefusedAt = info?.State?.StartedAt ?? "";
+  ${client === "webrcon" ? "// Rust closes the connection on a wrong password, sometimes only after the command.\n  " : ""}if (result.code === "login-refused"${client === "webrcon" ? ' || result.code === "closed-after-send"' : ""}) rconRefusedAt = info?.State?.StartedAt ?? "";
 }
 
 function rconAdapterOf(bounds) {
-  return GAME_CONTROLS.createRconAdapter({
-    protocol: bounds.rcon.protocol ?? "source",
-    host: RCON_HOST,
-    port: bounds.rcon.port,
-  });
-}
-
+${client === undefined ? OWN_ADAPTER : clientAdapter(client)}
 // Reads a dialect's local ban list file (at most 1 MiB, regular file, no links) from DATA_ROOT.
 function readBanListFileSync(relativeFile) {
   try {
@@ -843,7 +904,7 @@ function rconDialectOf(bounds) {
 // have run, so the owner checks the game before sending it again.
 function rconConsoleError(bounds, result) {
   if (result.receipt === "unknown") {
-${commands ? OVERSIZED_ANSWER : ""}    return "The command reached the game's RCON, but no answer came in time, so it may have run. Check the game (its console log or its state) before you send it again; the agent never sends a command twice.";
+${commands ? OVERSIZED_ANSWER : ""}${client === "fivem" ? FIVEM_SILENCE : ""}    return "The command reached the game's RCON, but no answer came in time, so it may have run. Check the game (its console log or its state) before you send it again; the agent never sends a command twice.";
   }
   const port = bounds.rcon.port;
   let why;
@@ -914,7 +975,7 @@ async function rconConsoleCommand(bounds, info, requestId, rawCmd) {
       requestId,
       delivery: "rcon",
       receipt: result.receipt,
-      ...(result.receipt === "answered" ? ${commands ? "rconWholeReply(answer, password)" : "{ reply: rconReply(answer, password) }"} : {}),
+      ...(result.receipt === "answered" ? ${commands ? "rconWholeReply(answer, password)" : "{ reply: rconReply(answer, password) }"} : {}),${commands ? "\n      ...(result.truncated === true ? { truncated: true } : {})," : ""}
     };
   }
   const error = rconConsoleError(bounds, result);
@@ -1039,6 +1100,12 @@ export interface GameAgentScriptOptions {
    */
   readonly rconCommands?: boolean;
   /**
+   * The protocol of {@link rconCommands} when it is one of the bare-metal games' (#666): the script
+   * then also embeds `GAME_RCON_SCRIPT`, whose client reaches the game on the same private network,
+   * and speaks that protocol alone.
+   */
+  readonly rconClient?: DockerCommandRconProtocol;
+  /**
    * The plan's `rcon.dialect` (feature 091, T9138), only beside {@link controls}: embeds only
    * that one dialect's fragment right after `GAME_CONTROLS_SCRIPT`. Absent when the plan has no
    * dialect, so no dialect code is embedded.
@@ -1122,13 +1189,16 @@ export interface GameAgentScriptOptions {
  *   has started again. The hello carries the controls it can run and RCON's state;
  * - with `rcon.commands` in its bounds beside `console: linuxgsm`
  *   ({@link GameAgentScriptOptions.rconCommands}, #666), sends `console-command` the same way as
- *   with `console: rcon`. A failure is the reply; the line never goes to the relay after it.
+ *   with `console: rcon`. A failure is the reply; the line never goes to the relay after it. In
+ *   Rust's, 7 Days to Die's or FiveM's protocol ({@link GameAgentScriptOptions.rconClient}) the
+ *   bare-metal agent's client sends it.
  */
 export function renderGameAgentScript(options: GameAgentScriptOptions = {}): string {
   const typed = options.typedConfigs === true;
   const query = options.query === true;
   const controls = options.controls === true;
   const rconCommands = options.rconCommands === true;
+  const rconClient = rconCommands ? options.rconClient : undefined;
   const dialect = controls ? options.dialect : undefined;
   return `// Generated by OpsCrew (ADR 0043): bounded outbound-only game-server action agent.
 // Enforces root-owned read-only bounds on the target; never opens an inbound port.
@@ -1136,7 +1206,7 @@ import { createHash, randomBytes } from "node:crypto";
 ${query ? 'import dgram from "node:dgram";\n' : ""}import fs from "node:fs";
 import http from "node:http";
 ${controls ? "" : 'import net from "node:net";\n'}import path from "node:path";
-${typed || controls ? TYPED_IMPORTS : ""}${typed ? typedFragment() : ""}${controls ? controlsFragment(typed, dialect) : ""}${query ? queryFragment() : ""}
+${typed || controls ? TYPED_IMPORTS : ""}${typed ? typedFragment() : ""}${controls ? controlsFragment(typed, dialect) : ""}${rconClient === undefined ? "" : rconClientFragment(rconClient)}${query ? queryFragment() : ""}
 const BOUNDS_PATH = process.env.OPSCREW_GAME_BOUNDS_FILE || "/etc/opscrew/game-agent.bounds.json";
 const EXPECTED_SHA256 = process.env.OPSCREW_GAME_BOUNDS_SHA256 || "";
 const AUDIT_PATH = process.env.OPSCREW_GAME_AUDIT_LOG || "/var/log/opscrew/game-agent.audit.jsonl";
@@ -1572,7 +1642,7 @@ function applyConfigEdit(bounds, relPath, updates) {
 ${GAME_CONFIG_PATCH.slice(1)}
   writeAtomic(target, \`\${next.join("\\n")}\\n\`, fileMode, owner);
 }
-${typed ? TYPED_ROUTES : ""}${query ? QUERY_ROUTES : ""}${controls ? controlsRoutes(rconCommands) : ""}${GAME_BACKUP_PIN}
+${typed ? TYPED_ROUTES : ""}${query ? QUERY_ROUTES : ""}${controls ? controlsRoutes(rconCommands, rconClient) : ""}${GAME_BACKUP_PIN}
 
 // A copy in progress, beside the backups: no backup until it is complete and renamed.
 const STAGING = /^\\.pending-[0-9a-f]{12}$/;

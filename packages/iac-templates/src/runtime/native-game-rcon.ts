@@ -6,6 +6,7 @@ import {
   linuxGsmRconTransport,
 } from "@opscrew/plan-schema";
 import { GAME_RCON_SCRIPT } from "@opscrew/server-agent";
+import { FIVEM_SILENT } from "./game-agent-script";
 
 /**
  * RCON for the bare-metal games of plan-schema's `LINUXGSM_RCON_GAMES` (#600, #601, ADR 0043's
@@ -618,7 +619,8 @@ ${RCON_ADDRESS_LOOKUP}  // One login and the command once. ok only when the game
         (bounds.rcon.protocol === "darkplaces" ? "a login that others' requests pushed out" : "too many commands at once") +
         ", which anyone on the internet can cause on its public port, so the command most likely didn't run. Check the game before you send it again; the agent never sends a command twice. If this stays, restart the game: it reads RCON's password when it starts."
       : receipt === "unknown"
-      ? "The command reached the game's RCON, but the game confirmed nothing in time, so it may have run. Some games don't answer a command they don't know. Check the game before you send it again; the agent never sends a command twice."
+      ? "The command reached the game's RCON, but the game confirmed nothing in time, so it may have run. " +
+        (bounds.rcon.protocol === "fivem" ? ${JSON.stringify(FIVEM_SILENT)} : "Some games don't answer a command they don't know. ") + "Check the game before you send it again; the agent never sends a command twice."
       : (RCON_ERRORS[code] ?? (() => "The game's RCON on port " + bounds.rcon.port + " answered with something the agent couldn't read. Check that the port is RCON's."))() +
         " Nothing was sent to the game.";
     return { ok: false, delivery: "rcon", receipt, code, error };

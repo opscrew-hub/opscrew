@@ -13,6 +13,8 @@ import { WorkerSchema } from "./components";
 import { EnvVarNameSchema, PortSchema } from "./enums";
 import { HealthCheckSchema, HealthTimeoutSecondsSchema } from "./health-check";
 import {
+  DOCKER_COMMAND_RCON_PROTOCOLS,
+  dockerCommandRconProtocol,
   LINUXGSM_RCON_PROTOCOLS,
   linuxGsmRconGame,
   linuxGsmRconRefusal,
@@ -179,12 +181,16 @@ export function checkGameRconRuntime(
   const serverScript = game.linuxgsm?.serverScript;
   if (
     !(native && (nativeConsole || dialect !== undefined)) &&
-    LINUXGSM_RCON_PROTOCOLS.some((protocol) => protocol === named)
+    LINUXGSM_RCON_PROTOCOLS.some((protocol) => protocol === named) &&
+    (native || dockerCommandRconProtocol(game.rcon) === undefined)
   ) {
     ctx.addIssue({
       code: "custom",
       path: [...rconPath, "protocol"],
-      message: `is ${named}, which only some games on bare metal speak, with runtime: linuxgsm and console: rcon; set ${orText([...GAME_RCON_PROTOCOLS])}`,
+      message:
+        !native && DOCKER_COMMAND_RCON_PROTOCOLS.some((protocol) => protocol === named)
+          ? `is ${named}, which in Docker OpsCrew speaks only for console commands, with console: linuxgsm and rcon.commands: true; set those, or set ${orText([...GAME_RCON_PROTOCOLS])}`
+          : `is ${named}, which only some games on bare metal speak, with runtime: linuxgsm and console: rcon; set ${orText([...GAME_RCON_PROTOCOLS])}`,
     });
     return;
   }
@@ -954,8 +960,9 @@ export const GameServerRconSchema = z
     dialect: GameRconDialectSchema.optional(),
     /**
      * With `console: linuxgsm` in Docker only (#666): `console-command` goes over RCON instead of
-     * the game's tmux session, so the reply carries the game's answer. It needs no dialect. Only
-     * `true` or left out. Read by the Docker game agent through the bounds manifest.
+     * the game's tmux session, so the reply carries the game's answer. It needs no dialect, and
+     * takes {@link DOCKER_COMMAND_RCON_PROTOCOLS} too. Only `true` or left out. Read by the Docker
+     * game agent through the bounds manifest.
      */
     commands: z
       .literal(true, {

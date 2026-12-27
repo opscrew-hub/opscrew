@@ -23,11 +23,13 @@ import type {
   ProjectFacts,
   Requirements,
 } from "@opscrew/plan-schema";
+import type { ManagedCloudVariable } from "../apps/secret-names";
 import type { PhaseDeps } from "../context";
 import type { DriftReport } from "../drift/types";
 import type { ManagedStore } from "../provision/managed-values";
 import type { ProvisionServices } from "../provision/types";
 import type { AppEnvironment } from "../shared/app-env";
+import type { MovedAway } from "../shared/cloud-bucket-life";
 import type { ManagedAppAt, ManagedDatabaseAt } from "../shared/managed-cloud";
 import type { ManagedDnsRecord, ManagedDnsZone } from "../shared/managed-dns";
 import type { NewEnvironment } from "../shared/managed-environment";
@@ -105,6 +107,8 @@ export interface CloudDestroyInput {
   readonly deleteData?: boolean;
   /** The place, in words, that the domain leads to again: a move there was undone. */
   readonly backAt?: string;
+  /** The end of a move: the app runs elsewhere. */
+  readonly moved?: MovedAway;
 }
 
 /** A cloud's advice on the plan. */
@@ -148,6 +152,44 @@ export interface CloudBucketClient {
   readonly own?: NonNullable<ProjectFacts["googleStorage"]> | undefined;
   /** What the bucket has to allow that client, where the cloud's buckets differ in it. */
   readonly allows?: { readonly signsLinks: boolean; readonly s3Key: boolean };
+}
+
+/** The app's bucket in the infrastructure of a cloud: what a command finds it and its parts by. */
+export interface CloudBucketParts {
+  /** The bucket's resource, and its attribute with the name. */
+  readonly type: string;
+  readonly name: string;
+  readonly attribute: string;
+  /** What stays with it, by address: its own settings, and what it is in. */
+  readonly with: readonly string[];
+  /** Of those, what it is in and goes with, where the cloud has such a thing. */
+  readonly container?: string;
+  /** The account of the key that the app reaches it with, and that account's right to it. */
+  readonly key?: readonly string[];
+  /** The right the app has to its files, the narrower one first, and who has it. */
+  readonly rights: readonly {
+    readonly type: string;
+    readonly name: string;
+    readonly identity: string;
+    readonly right?: string;
+  }[];
+  /** The outputs that name a bucket the state doesn't hold, for the look at its rules. */
+  readonly outputs: (name: string) => Record<string, unknown>;
+}
+
+/** The release command's part of a cloud's infrastructure (`app.releaseCommand`). */
+export interface CloudReleaseTask {
+  /** The kind of resource that runs it; `undefined` where the deploy starts a task of its own. */
+  readonly job: string | undefined;
+  /** What the deploy may do for it, for an approval. */
+  readonly rights: string;
+  /** Whether the app had one before `planJson`, without a {@link job}; `undefined`: no change. */
+  readonly hadBefore: (planJson: unknown) => boolean | undefined;
+  /**
+   * What the cloud charges for it beside the price, after a space, or ""; `addsForData` says whether
+   * the plan makes a resource of that type for the data task.
+   */
+  readonly charge: (addsForData: (type: string) => boolean) => string;
 }
 
 /**
@@ -195,6 +237,70 @@ export interface CloudFacts {
    * one; `undefined` where OpsCrew offers none.
    */
   readonly bucketSignInText: string | undefined;
+  /** How an app that is connected to its bucket signs in to it, by the bucket's settings. */
+  readonly bucketSignIn: (
+    config: Readonly<Record<string, string | number | boolean>>,
+  ) => "role" | "google" | "key";
+  /** What it calls such a store (`bucket`), and where the user deletes one by hand. */
+  readonly store: string;
+  readonly storeConsole: string;
+  readonly bucket: CloudBucketParts;
+  /** The marks OpsCrew gives the app's bucket, in words. */
+  readonly ownMarks: (app: string, environment: string) => string;
+  /** Whether a computer outside the app's network can read the files. */
+  readonly readsFilesFromOutside: boolean;
+  /** What the user has to know to reach a bucket whose app is gone, after a space, or "". */
+  readonly leftFilesNote: string;
+  /** Whether the files go with their bucket, in the apply that deletes it, and not before it. */
+  readonly filesGoWithStore: boolean;
+  /** What nobody can bring back once the files are deleted. */
+  readonly filesGone: string;
+  /** Whether the app uses its bucket without a setting that connects it. */
+  readonly alwaysConnected: boolean;
+  /** Whether the cloud completed the bucket's name, so that no later deployment comes to it. */
+  readonly completedName: (target: CloudTarget) => boolean;
+  /**
+   * The new name that an earlier OpsCrew's bucket gets, which only a new one can have: whether
+   * `name` is such an old one, why the plan deletes it, and how to keep its files.
+   */
+  readonly renamesStore:
+    | {
+        readonly isOld: (name: string) => boolean;
+        readonly why: string;
+        readonly keep: string;
+      }
+    | undefined;
+
+  // The app's files, put back to a moment.
+  /** What the cloud doesn't say about them; `recent`: the moment is one it still keeps. */
+  readonly oldFilesNotes: (at: {
+    readonly undoes: string | undefined;
+    readonly recent: boolean;
+  }) => readonly string[];
+  /** What undoing it does otherwise with a file that comes back, after a space, or "". */
+  readonly undoFilesNote: string;
+
+  readonly releaseTask: CloudReleaseTask;
+
+  // A move there and back.
+  /** Where the app answers by the infrastructure's outputs, whatever its domain says. */
+  readonly endpoint: (outputs: Readonly<Record<string, unknown>>) => string | undefined;
+  /** The address for a domain that is its zone's root, where the cloud has one for it. */
+  readonly rootAddress: (outputs: Readonly<Record<string, unknown>>) => string | undefined;
+  /** The record that proves the domain to it, and the output that lists them. */
+  readonly domainProof: { readonly type: "CNAME" | "TXT"; readonly output: string };
+  /** How long it may take to serve a certificate that it just made. */
+  readonly certificateMinutes: number;
+  /**
+   * Whether a deploy leaves a stopped worker or job without the app, so that it needs one more once
+   * it runs again. On the others it gets the app and stays stopped.
+   */
+  readonly deploysLeaveStopped: boolean;
+  /**
+   * What an app has to change first so that a server can reach its files, where it signs in to its
+   * bucket with the cloud's own library; `undefined` where it does so with an S3 client.
+   */
+  readonly keylessFilesHint: string | undefined;
 
   // The database's snapshots.
   /** Whether the plan has the cloud's daily backups on. */
@@ -287,6 +393,33 @@ export interface Cloud extends CloudFacts {
   /** The app that runs there, for a look at its parts, a start and a stop. */
   readonly running: (deps: PhaseDeps, input: CloudAppInput) => Promise<ManagedAppAt>;
   readonly plugin: (deps: PhaseDeps) => Promise<ManagedCloudProviderDefinition>;
-  /** The connector to where the app is. */
-  readonly connector: (deps: PhaseDeps, input: CloudAppInput) => Promise<ManagedCloudConnector>;
+  /**
+   * The connector to where the app is.
+   * @throws OpsCrewError `PHASE_PRECONDITION` for a `change` where that isn't known.
+   */
+  readonly connector: (
+    deps: PhaseDeps,
+    input: CloudAppInput & { readonly change?: boolean },
+  ) => Promise<ManagedCloudConnector>;
+  /** The connector to where the terminal is signed in: an app that moves there isn't there yet. */
+  readonly connectorHere: (
+    deps: PhaseDeps,
+    plugin: ManagedCloudProviderDefinition,
+  ) => ManagedCloudConnector;
+
+  // A move there.
+  /** `target` with HTTPS for the app's domain on; `undefined` where it has nothing that serves it. */
+  readonly withHttps: (
+    target: CloudTarget,
+    plugin: ManagedCloudProviderDefinition,
+  ) => CloudTarget | undefined;
+  /**
+   * `target` with the domain bound to the app, for a cloud that makes the certificate only once the
+   * domain leads there (`named`: by a CNAME). `undefined` where HTTPS is proved before the switch.
+   */
+  readonly bindLast: ((target: CloudTarget, named: boolean) => CloudTarget) | undefined;
+  /** What the deploy workflow signs in with, by the workflow's input. */
+  readonly deploySignIn: (
+    outputs: Readonly<Record<string, unknown>>,
+  ) => Partial<Record<ManagedCloudVariable["input"], string>>;
 }

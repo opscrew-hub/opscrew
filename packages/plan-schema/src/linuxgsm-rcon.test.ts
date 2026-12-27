@@ -131,9 +131,9 @@ describe("LINUXGSM_RCON_GAMES", () => {
         // GoldSrc, 17.
         "ahlserver bbserver bdserver csserver csczserver cswonserver dmcserver dodserver hldmserver",
         "hlwonserver nsserver opforserver ricochetserver svenserver tfcserver tsserver vsserver",
-        // Quake's family, 15.
+        // Quake's family, 15, and FiveM.
         "q2server q3server qwserver etlserver wetserver rtcwserver jk2server jk3server sof2server",
-        "wfserver xntserver codserver coduoserver cod2server codwawserver",
+        "wfserver fivemserver xntserver codserver coduoserver cod2server codwawserver",
         "sfserver",
       ]
         .join(" ")
@@ -168,6 +168,7 @@ describe("LINUXGSM_RCON_GAMES", () => {
       "udp",
       "udp",
       "udp",
+      "udp",
       "tcp",
       "tcp",
       "tcp",
@@ -180,7 +181,7 @@ describe("LINUXGSM_RCON_GAMES", () => {
 describe("console: rcon on bare metal in the plan", () => {
   it("says why a game is left out", () => {
     for (const [script, reason] of [
-      ["fivemserver", "a protocol of its own"],
+      ["sampserver", "a protocol of its own"],
       ["qlserver", "ZeroMQ"],
       ["kfserver", "a web page"],
       ["mohaaserver", "no source confirms"],

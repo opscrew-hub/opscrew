@@ -15,6 +15,7 @@ import {
   POSTGRES_EXTENSIONS,
   postgresExtensions,
 } from "@opscrew/plan-schema";
+import { factsOfTarget } from "../clouds/facts";
 import { followsBranch } from "../environments/branches";
 import { managedCloudName, managedDatabase } from "../shared/managed-cloud";
 import { enabledBeside } from "./managed-rest";
@@ -248,13 +249,10 @@ function fileProblems(
 ): string[] {
   if (files === undefined || files.count === 0) return [];
   const has = `the app's bucket on ${cloud} has ${plural(files.count, "file")}`;
-  if (old.target.provider !== "aws") {
+  const hint = factsOfTarget(old.target)?.keylessFilesHint;
+  if (hint !== undefined) {
     const why = `${has}, which the app reaches with ${cloud}'s own library and no key, as its account there. A server can't sign in like that`;
-    return [
-      old.target.provider === "gcp"
-        ? `${why}. Have the app's code reach the bucket with an S3 client. Then run \`opscrew analyze\`, \`opscrew design\` and \`opscrew provision\`, which makes a key for it, and deploy: the app then keeps that bucket and its files on the server`
-        : `${why}. Have the app keep its files in an S3-compatible bucket and copy them there. Then run \`opscrew analyze\` and answer keepExternalServices.s3: true in \`opscrew interview\`, run \`opscrew design\` and \`opscrew provision\`, and deploy`,
-    ];
+    return [`${why}. ${hint}`];
   }
   if (next.storage?.objectStorage !== undefined) return [];
   return [

@@ -28,6 +28,7 @@ import {
   storageRootDir,
 } from "@opscrew/iac-templates";
 import { type DeployPlan, readArtifact } from "@opscrew/plan-schema";
+import { cloudOfPlan } from "../clouds";
 import type { PhaseDeps } from "../context";
 import { runDestroy } from "../destroy/run";
 import { withCloudflareZone } from "../provision/render";
@@ -64,7 +65,6 @@ import {
   isHalted,
   leftStopped,
   notBack,
-  phasesAt,
   placeAtCloud,
   serverAtEnd,
   waitAtCloud,
@@ -178,7 +178,7 @@ async function destroyOld(
     },
   });
   const gone = await orStop(base, { ...deps, approvals }, (watched) =>
-    phasesAt(move).destroy(watched, {
+    cloudOfPlan(move.old).destroy(watched, {
       plan: old,
       engine,
       backAt: newWords(move),

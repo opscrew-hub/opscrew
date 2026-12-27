@@ -313,6 +313,7 @@ import {
   requireOwnGameAgentToken,
   serverAgentOf,
 } from "./agent";
+import { warnUnavailableServerAgent } from "./agent-source";
 import { applyAutoscaleController, hadAutoscaleController } from "./autoscale";
 import {
   cancelApprovalNotes,
@@ -984,6 +985,7 @@ async function provisionFlow(
     await requireDockerfile(deps, git, plan);
     const noCheck = checkLeftOut(plan);
     if (noCheck !== undefined) deps.reporter.warn(noCheck);
+    await warnUnavailableServerAgent(deps, plan, git, services);
     const input = { plan, git, options, phase, requirements };
     return provisionOwnSwarm(
       deps,
@@ -1014,6 +1016,7 @@ async function provisionFlow(
   const uptimeHashes = uptime === undefined ? [] : [uptime.plan.hash];
   // A server-less site needs no Dockerfile, server or deploy key.
   if (isServerlessProvider(plan.target.provider)) {
+    await warnUnavailableServerAgent(deps, plan, git, services);
     const saved = await savedInfrastructureHashes(deps, options, plan, uptimeHashes);
     const input = { plan, requirements, git, saved, uptime };
     return plan.target.provider === "cloudflare-workers"
@@ -1032,11 +1035,13 @@ async function provisionFlow(
         },
       );
     }
+    await warnUnavailableServerAgent(deps, plan, git, services);
     return provisionHosting(deps, options, { plan, requirements, git });
   }
   // A mail server (feature 103): mailcow's own installer sets it up, with no image, workflow,
   // deploy secrets or pull request.
   if (plan.mailServer !== undefined) {
+    await warnUnavailableServerAgent(deps, plan, git, services);
     return provisionMailServer(deps, options, {
       plan,
       mail: plan.mailServer,

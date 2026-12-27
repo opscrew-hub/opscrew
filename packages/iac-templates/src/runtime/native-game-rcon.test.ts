@@ -286,7 +286,7 @@ describe("what the helper decides", () => {
   });
 
   it("keeps a password somebody set for a public console, and replaces LinuxGSM's own", () => {
-    for (const script of ["csserver", "q3server", "qwserver", "xntserver"]) {
+    for (const script of ["csserver", "q3server", "fivemserver", "qwserver", "xntserver"]) {
       const f = home(script);
       const name = gameOf(script).writes[0]?.password?.slice(1);
       const run = () => native.runData(f.env, bounds(script), "--data", request());
@@ -1171,6 +1171,24 @@ describe("the agent of a console on the game's public port, or with a protocol o
     expect(await socket.ask(command("status"))).toMatchObject({ code: "login-refused" });
   });
 
+  it("runs a command on FiveM, and never sends its refused password again (#666)", async () => {
+    let answer: string | undefined = "print hostname: mine\n";
+    const { port, received } = await udpGame(() => answer);
+    const { a, f, socket } = await ready("fivemserver", port);
+    expect(await socket.ask(command("status"))).toMatchObject({ ok: true, receipt: "answered" });
+    expect(received).toEqual(["rcon <password> status"]);
+    expect(f.text()).toContain('hostname "mine"');
+    answer = undefined;
+    const silent = await socket.ask(command("status"));
+    expect(silent).toMatchObject({ ok: false, receipt: "unknown", code: "timeout-after-send" });
+    expect(silent.error).toContain("After several wrong passwords FiveM gives no answer");
+    answer = "print Invalid password.\n";
+    expect(await socket.ask(command("status"))).toMatchObject({ ok: false, code: "login-refused" });
+    expect(await socket.ask(command("status"))).toMatchObject({ ok: false, code: "rcon-refused" });
+    expect(received).toHaveLength(3);
+    expect(JSON.stringify([a.entries(), a.calls, socket.frames])).not.toContain(PASSWORD);
+  }, 20_000);
+
   it("counts a command as unconfirmed when outsiders may have caused the refusal", async () => {
     for (const [script, answer] of [
       ["qwserver", "nBad rcon_password.\n"],
@@ -1418,7 +1436,7 @@ describe("the bounds and the script", () => {
     const publicOnes = Object.keys(LINUXGSM_RCON_GAMES).filter(
       (script) => gameOf(script).port === "public",
     );
-    expect(publicOnes).toHaveLength(33);
+    expect(publicOnes).toHaveLength(34);
     for (const script of Object.keys(LINUXGSM_RCON_GAMES)) {
       const text = gameAgentApprovalNote(planOf(script, { rcon: RCON_PORT(script) })) ?? "";
       const isPublic = publicOnes.includes(script);
@@ -1432,7 +1450,9 @@ describe("the bounds and the script", () => {
         "The console listens on the game's own public port, 27015/UDP, which players reach from the internet, so no firewall rule can keep it private",
       );
       expect(text, script).toContain("32 random letters and digits");
-      expect(text, script).toContain("Any other password already there stays");
+      expect(text, script).toMatch(
+        /(Any other password|A password) already there (that OpsCrew didn't write )?stays/,
+      );
       expect(text, script).toMatch(/The game takes (the password|with each command a hash)/);
     }
     const note = (script: string) =>
@@ -1448,6 +1468,9 @@ describe("the bounds and the script", () => {
     expect(note("csserver")).toContain("a plugin, the mod's own files");
     expect(note("csserver")).toContain("more than 32 configs, or one over 1 MiB");
     expect(note("csserver")).toContain("also after the agent itself restarts");
+    expect(note("fivemserver")).toContain("it is OpsCrew that opens it to the internet");
+    expect(note("fivemserver")).not.toContain("LinuxGSM's install usually turns this console on");
+    expect(note("q3server")).toContain("LinuxGSM's install usually turns this console on");
     expect(note("qwserver")).toContain("send again within a minute");
     expect(note("xntserver")).toContain("that works once");
     expect(note("sfserver")).toContain("open to the internet with or without OpsCrew");

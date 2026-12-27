@@ -92,6 +92,7 @@ export const NATIVE_RCON_PROTOCOLS = [
   "bercon",
   "goldsrc",
   "quake",
+  "fivem",
   "quakeworld",
   "darkplaces",
   "webrcon",

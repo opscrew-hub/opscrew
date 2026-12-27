@@ -5,7 +5,12 @@ import type { FetchLike } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
 import { fakeSecret, materializeFixture } from "@opscrew/core/testing";
 import { detectProject } from "@opscrew/detect";
-import { AGENT_SERVICE, cloudTarget, runtimeDir } from "@opscrew/iac-templates";
+import {
+  AGENT_SERVICE,
+  cloudTarget,
+  gameAgentControlsLine,
+  runtimeDir,
+} from "@opscrew/iac-templates";
 import {
   type Architecture,
   type DeployPlan,
@@ -1457,6 +1462,54 @@ describe("runDesign", () => {
         expect(switched.plan.gameServer?.agent?.console).toBe("linuxgsm");
         expect(switched.plan.gameServer?.agent).not.toHaveProperty("rcon");
         expect(rconVariables(switched.plan)).toEqual([]);
+      });
+
+      describe("with rcon.commands in Docker (#666)", () => {
+        const COMMANDS = {
+          console: "linuxgsm",
+          appDataPath: "/data",
+          rcon: { ...RCON, commands: true },
+        };
+        const declaring = (variable: Record<string, unknown>) =>
+          withRcon(COMMANDS, { app: { env: [{ name: "RCON_PASSWORD", ...variable }] } });
+
+        it("takes a password variable the app declares as a secret, and generates it all the same", async () => {
+          const deps = await declaring({ secret: true });
+          const { plan } = await design(deps);
+          expect(rconVariables(plan)).toEqual([GENERATED]);
+          expect(gameAgentControlsLine(plan)).toContain("whoever knows it is an admin in the game");
+          const { values } = await assembleAppEnv({ plan, dotenvText: "" });
+          expect(values.app.RCON_PASSWORD?.length).toBeGreaterThanOrEqual(
+            GAME_RCON_PASSWORD_MIN_LENGTH,
+          );
+        });
+
+        it("refuses one the app declares for FiveM, whose console is on the players' port", async () => {
+          const deps = await withRcon(
+            { ...COMMANDS, rcon: { ...COMMANDS.rcon, port: 30120, protocol: "fivem" } },
+            { app: { env: [{ name: "RCON_PASSWORD", secret: true }] } },
+          );
+          await expect(design(deps)).rejects.toMatchObject({
+            code: "INVALID_INPUT",
+            message: expect.stringContaining("OpsCrew generates RCON's password in it"),
+          });
+        });
+
+        it.each([{}, { secret: false }])(
+          "refuses one declared with %j, leaving plan.yaml as it was",
+          async (variable) => {
+            const deps = await declaring(variable);
+            const before = await readFile(deps.paths.files.plan, "utf8");
+            await expect(design(deps)).rejects.toMatchObject({
+              code: "INVALID_INPUT",
+              message: expect.stringContaining(
+                "declares RCON_PASSWORD in app.env without secret: true",
+              ),
+              hint: expect.stringContaining("Add secret: true to RCON_PASSWORD"),
+            });
+            expect(await readFile(deps.paths.files.plan, "utf8")).toBe(before);
+          },
+        );
       });
 
       it("refuses a declared app that declares rcon's password variable itself, leaving plan.yaml as it was", async () => {

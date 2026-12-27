@@ -793,4 +793,17 @@ describe("provision onto the user's own Swarm, from the repository to the stack 
       expect(JSON.stringify(drift)).toContain("stopped before the app's new version");
     });
   });
+
+  it("warns once when the server-agent token is set and goes on normally (#667)", async () => {
+    const s = await project();
+    s.github.secrets.set("OPSCREW_AGENT_TOKEN", "stored");
+    const first = await runProvision(s.deps, { services: s.services });
+    expect(first).toMatchObject({ applied: false, stackApplied: false, published: true });
+    const warnings = s.deps.reporter.lines.filter(
+      (line) =>
+        line.level === "warn" &&
+        line.message.includes("so OpsCrew installs none on your own Docker Swarm."),
+    );
+    expect(warnings).toHaveLength(1);
+  });
 });

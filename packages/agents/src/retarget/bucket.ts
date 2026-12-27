@@ -1,9 +1,11 @@
 import { join } from "node:path";
-import { exists, formatMoney, plural, realSleep } from "@opscrew/core";
+import { OBJECT_STORAGE_PROVIDERS } from "@opscrew/contracts";
+import { exists, listText, plural, realSleep } from "@opscrew/core";
 import {
   type MoveLayoutName,
   type ProviderBucket,
   providerBucket,
+  providerStorage,
   type RenderContext,
   type RenderedFile,
   renderStorage,
@@ -12,7 +14,7 @@ import {
 } from "@opscrew/iac-templates";
 import type { DeployPlan, Requirements } from "@opscrew/plan-schema";
 import { isCloudProvider } from "@opscrew/plan-schema";
-import { sellsBuckets, storageOffers } from "../design/storage";
+import { orderedStorageAt, sellsBuckets, storageOffers } from "../design/storage";
 import { confirmBucketGone } from "../destroy/storage";
 import { providerProfile } from "../providers";
 import { findSavedPlan, isMovesOnly, planAndApply, type SavedPlan } from "../provision";
@@ -101,10 +103,11 @@ export function bucketChoice(
       stays: `${billing}: OpsCrew uses no object storage at ${providerProfile(to).displayName}; ${same}.`,
     };
   }
-  // Contabo's storage is ordered through its API, not the `storage` root a move changes.
-  if (old.provider === "contabo" || to === "contabo") {
+  // One that is ordered through the provider's API isn't in the `storage` root a move changes.
+  if (orderedStorageAt(old.provider) !== undefined || orderedStorageAt(to) !== undefined) {
+    const movable = OBJECT_STORAGE_PROVIDERS.filter((id) => orderedStorageAt(id) === undefined);
     return {
-      stays: `${billing}: OpsCrew moves a bucket only between Hetzner Object Storage and DigitalOcean Spaces; ${same}.`,
+      stays: `${billing}: OpsCrew moves a bucket only between ${listText(movable.map((id) => STORAGE_NAMES[id]))}; ${same}.`,
     };
   }
   const offer =
@@ -180,13 +183,10 @@ export function bucketStep(bucket: MovingBucket): string {
 export function bucketSummaryLines(bucket: MovingBucket, size: BucketSize): string[] {
   const { old } = bucket;
   const sent = sizeText(size.bytes);
-  const egress =
-    old.provider === "digitalocean"
-      ? `Egress: the copy sends about ${sent} out of DigitalOcean Spaces, which includes 1,024 GiB of outbound traffic a month and then charges $0.01 per GiB: at most ${formatMoney({ amount: Math.ceil(size.bytes / GIB) * 0.01, currency: "USD" })} for this copy.`
-      : `Egress: the copy sends about ${sent} out of Hetzner Object Storage, which includes about 1 TB of traffic a month in its base price; what Hetzner charges beyond that is not known to OpsCrew.`;
+  const egress = providerStorage(old.provider)?.egressText?.(sent, Math.ceil(size.bytes / GIB));
   return [
     `Bucket: ${bucketWords(old)} moves to ${bucketWords(bucket.next)}: ${sent} in ${plural(size.count, "object")}, about ${bucketMinutes(size)} minutes to copy before the maintenance window; the window copies only what changed since.`,
-    egress,
+    ...(egress === undefined ? [] : [egress]),
     `${bucketWords(old)} keeps billing until \`${FINISH_COMMAND}\` deletes it, after you type its name.`,
   ];
 }
