@@ -13,6 +13,7 @@ import {
 } from "@opscrew/plan-schema";
 import type { ProvisionServices } from "../provision/types";
 import type { EngineDeps } from "./engine";
+import type { OwnServerDeps } from "./own-server";
 import { type ServerLogin, serverLogin, serverRemote } from "./server-address";
 
 /** The target of `plan`'s server `server` (`app` or an extra server); `undefined` for none. */
@@ -104,7 +105,7 @@ export function serversToMake(
 
 /** The login's shell on the server `name`: `serverRemote`, or `services.remote` (tests). */
 export async function loginShell(
-  deps: EngineDeps,
+  deps: EngineDeps & OwnServerDeps,
   plan: DeployPlan,
   name: string,
   services: Pick<ProvisionServices, "remote">,

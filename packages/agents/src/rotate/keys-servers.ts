@@ -13,6 +13,7 @@ import { keyReadsMore } from "../check/host";
 import { checkReachesOverSsh } from "../check/provision";
 import type { PhaseDeps } from "../context";
 import { previewServer } from "../previews/host";
+import { elsewhere } from "../shared/host-keys";
 import { appServerShell, serverLogin, serverWords } from "../shared/server-address";
 import { extraServers, targetOf } from "../shared/servers";
 import { bareKey, type SshKeyName } from "./keys-files";
@@ -105,7 +106,7 @@ export async function keyHolders(
     )
     .flatMap((entry) =>
       [...(checkReachesOverSsh(entry.plan) ? [APP_SERVER] : []), ...extraServers(entry.plan)].map(
-        (server) => holder({ ...deps, paths: entry.paths }, entry.plan, server, which, current),
+        (server) => holder(elsewhere(deps, entry.paths), entry.plan, server, which, current),
       ),
     );
 }

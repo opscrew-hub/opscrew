@@ -39,6 +39,7 @@ import type { DeployPlan } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
 import type { PhaseDeps } from "../context";
 import { PlanRefusedError } from "../shared";
+import type { OwnServerDeps } from "../shared/own-server";
 import { newPoolId } from "../shared/pool-id";
 import { poolPlace } from "../shared/pool-place";
 import {
@@ -168,7 +169,7 @@ function byHand(
  * @throws OpsCrewError when OpsCrew can't look at it.
  */
 export async function readPoolHost(
-  deps: Pick<PhaseDeps, "paths" | "runner" | "redactor">,
+  deps: OwnServerDeps,
   input: Pick<PoolFromHereInput, "plan" | "record" | "appDeleted" | "look" | "services">,
 ): Promise<PoolHost> {
   const { plan, services = {} } = input;

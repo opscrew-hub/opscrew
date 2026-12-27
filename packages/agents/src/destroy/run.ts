@@ -55,6 +55,7 @@ import {
   serverAddress,
 } from "../shared";
 import { removeFirewalls } from "../shared/firewalls";
+import { withHostKey } from "../shared/host-keys";
 import { placedEngine, requireOwnPlace } from "../shared/managed-place";
 import { readPoolRecord } from "../shared/pool-record";
 import { extraCloudProviders, extraCloudServers } from "../shared/servers";
@@ -679,9 +680,10 @@ function remainingAfterDestroy(input: {
  * stays on, which the result's `remaining` and the reporter say (spec.md US10 #4).
  */
 export async function runDestroy(
-  deps: PhaseDeps,
+  given: PhaseDeps,
   options: DestroyOptions = {},
 ): Promise<DestroyResult> {
+  const deps = await withHostKey(given, options.hostKey);
   const { plan, notice } = await readDeployedPlan(deps.paths.files.plan);
   if (notice !== undefined) deps.reporter.warn(notice);
   if (hasGameMigration(plan)) {

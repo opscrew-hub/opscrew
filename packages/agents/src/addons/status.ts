@@ -8,6 +8,7 @@ import {
 } from "@opscrew/core";
 import { type AddonKind, BESZEL_PORT, beszelHostname } from "@opscrew/iac-templates";
 import {
+  APP_SERVER,
   type DeployPlan,
   MONITORING_GRAFANA_PORT,
   type MonitoringSettings,
@@ -30,6 +31,7 @@ import { serverEndpoint } from "../portainer/status";
 import { generatedValuesFile } from "../shared/app-secrets";
 import { managedCloudName, refuseOnCloud, seeOnCloud } from "../shared/managed-cloud";
 import { appMemoryLimits } from "../shared/memory";
+import { confirmHostKey, type OwnServerDeps } from "../shared/own-server";
 import { appServerShell, serverLogin } from "../shared/server-address";
 import { readServerAddresses } from "../shared/server-record";
 import { dashboardOnNetwork } from "../vpn/dashboards";
@@ -229,7 +231,7 @@ export function describeAddonStatus(state: AddonState, app?: string): string {
  * once public SSH is closed (`appServerShell`).
  */
 export async function deployUserShell(
-  deps: Pick<PhaseDeps, "paths" | "runner">,
+  deps: OwnServerDeps,
   plan: DeployPlan,
   services: Pick<TunnelledChangeServices, "deployRemote">,
 ): Promise<RemoteExec> {
@@ -538,6 +540,13 @@ export async function addonOpen(
       },
     );
   }
+  await confirmHostKey(
+    deps,
+    plan,
+    APP_SERVER,
+    { ...server, own: plan.target.provider === "own" },
+    { deploy: deps.paths.files.deployKey },
+  );
   deps.reporter.info(
     [
       `Beszel's dashboard is at ${BESZEL_LOCAL_URL} while this runs (stop it with Ctrl+C).`,
@@ -592,6 +601,7 @@ async function monitoringOpen(
     );
   }
   const login = await serverLogin(stack.deps, stack.plan, stack.server);
+  await confirmHostKey(stack.deps, stack.plan, stack.server, login);
   const local = options.port ?? MONITORING_GRAFANA_PORT;
   deps.reporter.info(
     [

@@ -16,6 +16,7 @@ import type { PhaseDeps } from "../context";
 import { type MonitoringOwner, monitoringOwner } from "../network/owner";
 import type { ProvisionServices } from "../provision/types";
 import { sizeText } from "../retarget/texts";
+import { elsewhere } from "../shared/host-keys";
 import { appServers } from "../shared/servers";
 import { ageText } from "../status/network";
 import { serverShell } from "../status/servers";
@@ -84,7 +85,7 @@ export async function monitoringStack(deps: PhaseDeps, plan: DeployPlan): Promis
   if (where.kind === "server") return { plan, deps, server: where.server };
   const owner = monitoringOwner(deps.paths, plan) as MonitoringOwner;
   const ownerPlan = await readOwnerPlan(deps, owner, "Nothing was changed.", { deployed: true });
-  return { plan: ownerPlan, deps: { ...deps, paths: owner.paths }, server: owner.server };
+  return { plan: ownerPlan, deps: elsewhere(deps, owner.paths), server: owner.server };
 }
 
 /** The `env` label of a plan's figures and lines. */

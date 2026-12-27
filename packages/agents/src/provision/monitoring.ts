@@ -79,6 +79,7 @@ import {
   serverWords,
 } from "../shared";
 import { generatedValuesFile } from "../shared/app-secrets";
+import { elsewhere } from "../shared/host-keys";
 import { appServers, extraCloudServers, targetOf } from "../shared/servers";
 import { applyNetworkPlans, type NetworkServer } from "./network";
 import { follows } from "./plan-steps";
@@ -768,7 +769,7 @@ async function leave(run: Run, old: Owner): Promise<Change[]> {
     return [forget];
   }
   const paths = appPaths(deps.paths, ownerPlan.app.key, ownerPlan.environment?.name);
-  const server = await reachServer({ ...deps, paths }, input, ownerPlan, old.server, false);
+  const server = await reachServer(elsewhere(deps, paths), input, ownerPlan, old.server, false);
   const password = await ownerPassword(run, ownerPlan, paths);
   const senders = (await senderPlans(deps, ownerPlan, { deployed: true })).filter(
     (sender) => planFile(sender) !== planFile(plan) && joinedOn(sender, server.facts),
@@ -899,7 +900,7 @@ async function stackChanges(
   if (owner === undefined || current === undefined) throw new Error("A sender has its owner.");
   const { plan: ownerPlan, password } = owner;
   const server = await reachServer(
-    { ...deps, paths: owner.paths },
+    elsewhere(deps, owner.paths),
     input,
     ownerPlan,
     owner.server,

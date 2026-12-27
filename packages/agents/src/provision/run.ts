@@ -256,6 +256,7 @@ import {
   requireRootPipeline,
   requireSourceOnHost,
 } from "../shared/git-platform";
+import { withHostKey } from "../shared/host-keys";
 import { hostPlanFile } from "../shared/host-plan";
 import { hostView, managedDeployed } from "../shared/managed-cloud";
 import { placedEngine, requireOwnPlace } from "../shared/managed-place";
@@ -4825,9 +4826,10 @@ export interface RunProvisionOptions extends ProvisionOptions {
  * in the system's temporary folder gets a warning before the flow starts (`warnInTempFolder`).
  */
 export async function runProvision(
-  deps: PhaseDeps,
+  given: PhaseDeps,
   options: RunProvisionOptions = {},
 ): Promise<ProvisionResult> {
+  const deps = await withHostKey(given, options.hostKey);
   if (options.finishMove && typeof options.postgresRebuildHash === "string")
     throw new OpsCrewError(
       "INVALID_INPUT",

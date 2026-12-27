@@ -18,6 +18,7 @@ import type { PhaseDeps } from "../context";
 import { hostingLogs } from "../hosting/logs";
 import { registerAppSecrets } from "../shared/app-secrets";
 import { createdCopiesLeftOut } from "../shared/created-copies";
+import { withHostKey } from "../shared/host-keys";
 import { refuseMailServer } from "../shared/mail-server";
 import { isCloudHost } from "../shared/managed-cloud";
 import { hasExtraServers } from "../shared/servers";
@@ -104,10 +105,11 @@ function firstLine(
  * @throws OpsCrewError `INVALID_INPUT` for a bad `--service`, `--since` or `--tail`.
  */
 export async function readLogs(
-  deps: PhaseDeps,
+  given: PhaseDeps,
   plan: DeployPlan,
   options: LogOptions = {},
 ): Promise<LogRead> {
+  const deps = await withHostKey(given, options.hostKey);
   refuseMailServer(
     plan,
     "opscrew logs",
