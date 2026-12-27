@@ -1263,8 +1263,6 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
       const migrations: unknown[] = [];
       const declaredConfigs: unknown[] = [];
       const declaredBuildMarkers: unknown[] = [];
-      const webCopies: unknown[] = [];
-      const encryptedNetworks: unknown[] = [];
       /**
        * The schema with each `writableConfigs` union put back to its legacy branch, each
        * agent's optional `query` (feature 090) and `controls` and each `rcon`'s optional
@@ -1273,8 +1271,7 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
        * left out, feature 088's optional compiled build fields and feature 086's `jsRuntime` and
        * `denoPermissions` left out, and each linuxgsm's optional `diskGb`, `ports` and
        * `portOffset` and each cloud target's optional `sharedPorts` (feature 094) and
-       * `sharedWeb`, and the deployment's `webPortsOpenTo` (feature 108) left out, the web app's
-       * optional `replicas` and each Swarm target's `overlayEncrypted` (feature 113) left out, and
+       * `sharedWeb`, and the deployment's `webPortsOpenTo` (feature 108) left out, and
        * the declared app's optional `game.writableConfigs` (#559), `game.buildMarkerPath` (#635)
        * and each linuxgsm's optional `startScript` (#609) left out.
        */
@@ -1488,16 +1485,6 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
             key === "releaseTimeoutMinutes" &&
             ("drainSeconds" in node || "releaseCommand" in node)
           ) {
-            continue;
-          }
-          // Feature 113: how many copies of the web app a Docker Swarm runs (`deployment.replicas`,
-          // the database's standby servers, is not it), and its networks' encryption.
-          if (key === "replicas" && "releaseCommand" in node) {
-            webCopies.push(value);
-            continue;
-          }
-          if (key === "overlayEncrypted" && "swarm" in node) {
-            encryptedNetworks.push(value);
             continue;
           }
           // Issue #623: `app.single`, a web process that must never run twice.
@@ -1714,12 +1701,6 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
         { type: "string", enum: ["any", "cloudflare", "bunny", "gcore", "fastly"] },
         { type: "string", enum: ["cloudflare"] },
       ]);
-      // Feature 113: the plan's app.replicas, which the declared app names only to refuse it, and
-      // overlayEncrypted of the two targets that can be a Swarm (each also where the app moved from).
-      expect(webCopies).toHaveLength(2);
-      expect(webCopies).toContainEqual({ type: "integer", minimum: 1, maximum: 50 });
-      expect(webCopies).toContainEqual({ description: "Set by design, not declared.", not: {} });
-      expect(encryptedNetworks).toEqual(Array(4).fill({ type: "boolean", const: true }));
       // Issue #632: optional deployment.gameRuntime for games.
       expect(gameRuntimeRecords).toEqual([{ type: "string", enum: ["docker", "linuxgsm"] }]);
       expect(sharedPorts).toHaveLength(2);
