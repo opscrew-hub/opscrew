@@ -47,6 +47,7 @@ import {
 import {
   type DeployPlan,
   isServerlessProvider,
+  onGitHub,
   readArtifact,
   ServerNameSchema,
 } from "@opscrew/plan-schema";
@@ -645,7 +646,7 @@ export async function runInfraCommand(
           !(
             isActionsRun(ctx.env) &&
             (ctx.report?.sealedSecrets !== undefined ||
-              (plan !== undefined && plan.cicd.provider !== "github-actions"))
+              (plan !== undefined && !onGitHub(plan.cicd)))
           ) &&
           command === "provision" &&
           result.promotion === undefined &&

@@ -6,6 +6,7 @@ import {
   type DeployPlan,
   isHostingTarget,
   type Observability,
+  onGitHub,
   readOptionalDeployedPlan,
 } from "@opscrew/plan-schema";
 import { appPaths } from "../apps/list";
@@ -78,7 +79,7 @@ export function checkReachesOverSsh(plan: DeployPlan): boolean {
 /** True when `plan`'s environment has the check on in GitHub Actions, for a repository on GitHub. */
 export function checksInActions(plan: DeployPlan): boolean {
   return (
-    plan.cicd.provider === "github-actions" &&
+    onGitHub(plan.cicd) &&
     plan.observability?.check?.enabled === true &&
     checkRunner(plan) === "actions"
   );
@@ -95,7 +96,7 @@ export function checkLeftOut(plan: DeployPlan): string | undefined {
       : undefined;
   }
   if (
-    plan.cicd.provider === "github-actions" ||
+    onGitHub(plan.cicd) ||
     plan.observability?.check?.enabled !== true ||
     checkRunner(plan) !== "actions"
   ) {

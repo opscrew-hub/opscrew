@@ -48,7 +48,7 @@ import {
   UPTIME_WORKER_SCRIPT,
   UPTIME_WORKER_SHA256,
 } from "@opscrew/iac-templates";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { type DeployPlan, onGitHub } from "@opscrew/plan-schema";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
@@ -717,10 +717,9 @@ export async function planUptimeTeardown(
     return undefined;
   }
   // Off GitHub, destroy resolved no repository there: the entry's id has the plan's own.
-  const { owner, repo } =
-    plan.cicd.provider === "github-actions"
-      ? input.github
-      : await repositoryOf(deps, plan).catch(() => ({ owner: undefined, repo: undefined }));
+  const { owner, repo } = onGitHub(plan.cicd)
+    ? input.github
+    : await repositoryOf(deps, plan).catch(() => ({ owner: undefined, repo: undefined }));
   const client = sharedCloudflareClient(deps, input.services);
   const repository = owner !== undefined && repo !== undefined ? `${owner}/${repo}` : undefined;
   const target = await uptimeTarget(deps.paths, plan, { client, repository });

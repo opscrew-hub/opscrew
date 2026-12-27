@@ -40,6 +40,7 @@ import {
   type CloudProvider,
   type DeployPlan,
   isCloudProvider,
+  onGitHub,
   postgresReplica,
 } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
@@ -820,9 +821,8 @@ export async function restoreServerSnapshot(
   }
   const keys = await restoredKeys(run, found.entry);
   // Elsewhere than on GitHub OpsCrew never pauses the deploys, so there is no pause to respect.
-  const onGitHub = run.plan.cicd.provider === "github-actions";
   const repository = async () => {
-    if (!onGitHub) {
+    if (!onGitHub(run.plan.cicd)) {
       const { displayName } = gitPlatformByCicdProvider(run.plan.cicd.provider);
       throw new OpsCrewError(
         "PHASE_PRECONDITION",

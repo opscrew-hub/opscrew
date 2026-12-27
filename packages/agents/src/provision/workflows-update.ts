@@ -5,10 +5,12 @@ import {
   renderWorkflowFiles,
 } from "@opscrew/iac-templates";
 import {
+  CICD_HOSTS,
   type DeployPlan,
   isCloudTarget,
   isHostingTarget,
   isManagedCloudTarget,
+  onGitHub,
   readArtifact,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
@@ -67,7 +69,7 @@ function unsupported(plan: DeployPlan): string | undefined {
     return `\`opscrew workflows update\` writes the pipeline files of an app on a server; this app runs ${where}.`;
   }
   const ci = plan.cicd.provider;
-  if (ci !== "github-actions" && ci !== "forgejo-actions" && ci !== "gitea-actions") {
+  if (!CICD_HOSTS[ci].filtersPaths) {
     return `\`opscrew workflows update\` writes GitHub, Forgejo and Gitea Actions workflows; this app's pipeline (cicd.provider "${ci}") has no path filter for it to change.`;
   }
   return undefined;
@@ -174,7 +176,7 @@ export async function updateWorkflows(
 
   const git = await requireGitRepo(deps);
   await requireDeployCheckout(git, plan, "workflows");
-  const forge = plan.cicd.provider !== "github-actions";
+  const forge = !onGitHub(plan.cicd);
   const repository = forge
     ? (await requireGitPlatformRemote(deps)).remote
     : await githubCoordinates(git, deps.env);

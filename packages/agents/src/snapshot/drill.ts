@@ -33,6 +33,7 @@ import {
   drillProject,
   drillRecordsIn,
   localComposeProject,
+  PIPELINES,
   type RenderedFile,
   renderDrill,
   SNAPSHOT_SCRIPT,
@@ -43,7 +44,7 @@ import {
   storageDrillPartName,
   storageFolder,
 } from "@opscrew/iac-templates";
-import { APP_SERVER, type DeployPlan, isHostingTarget } from "@opscrew/plan-schema";
+import { APP_SERVER, type DeployPlan, isHostingTarget, onGitHub } from "@opscrew/plan-schema";
 import { formatUtc } from "@opscrew/secops";
 import { parse } from "yaml";
 import type { PhaseDeps } from "../context";
@@ -139,7 +140,7 @@ async function probe(
     `${scriptCommand(["list"])} || exit $?`,
     `grep -q snapshot_cmd_drill ${SNAPSHOT_SCRIPT} || echo no-drill`,
     // Scripts from before #587 run images from GHCR only.
-    ...(plan.cicd.provider === "github-actions"
+    ...(onGitHub(plan.cicd)
       ? []
       : [`if grep -qF 'ghcr.io/*@sha256:*' ${SNAPSHOT_SCRIPT}; then echo ghcr-only; fi`]),
     ...(version
@@ -478,6 +479,7 @@ async function drillOn(
   // 4. The report: one line per step, then the outcome in plain words.
   const words = partWordsOf(parts);
   for (const step of drillSteps(record, words)) deps.reporter.step(step);
+  const { publicRegistry } = PIPELINES[plan.cicd.provider];
   const report = drillReport(record, {
     id: about.id,
     flags,
@@ -485,10 +487,10 @@ async function drillOn(
     where: host.where,
     target,
     app: plan.app.name,
-    // A self-managed GitLab's registry may have any address; only the plan can say it.
-    ...(plan.cicd.provider === "gitlab-ci" &&
+    // A self-managed instance's registry may have any address; only the plan can say it.
+    ...(publicRegistry !== undefined &&
     plan.cicd.registryHost === undefined &&
-    !image.startsWith("registry.gitlab.com/")
+    !image.startsWith(`${publicRegistry}/`)
       ? { guessedImage: image.replace(/@.*$/, "") }
       : {}),
   });

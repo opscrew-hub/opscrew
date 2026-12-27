@@ -12,6 +12,7 @@ import {
   isUserFacingError,
   listText,
   lowerFirst,
+  MANAGED_CLOUD_NAMES,
   OpsCrewError,
   plural,
   readTextIfExists,
@@ -57,6 +58,7 @@ import {
   type CloudProvider,
   CloudProviderSchema,
   type DataEncryption,
+  DEFAULT_CICD_PROVIDER,
   type DeclaredApp,
   type DeployPlan,
   DeployPlanSchema,
@@ -87,6 +89,7 @@ import {
   nativeGameRootIssue,
   type Observability,
   type OwnDeployTarget,
+  onGitHub,
   onOneServer,
   type PlanService,
   type PortainerDeployTarget,
@@ -123,8 +126,6 @@ import { phpRuntimeSignals } from "../analyze/php";
 import { appCandidatesText } from "../analyze/summary";
 import { appFlag } from "../apps/choice";
 import { requireOnePagesSite, requireUniqueNames, uniqueNamesHint } from "../apps/names";
-import { runAwsDesign } from "../aws";
-import { runAzureDesign } from "../azure";
 import { readBenchmarkStore } from "../benchmark/store";
 import { type CheckRepositoryApi, checkDesignText, readCheckRepository } from "../check/design";
 import {
@@ -133,6 +134,7 @@ import {
   requireUptimeSettings,
   withDesignedCheck,
 } from "../check/settings";
+import { cloudOf } from "../clouds";
 import type { PhaseDeps } from "../context";
 import {
   applyDeclared,
@@ -156,7 +158,6 @@ import {
   withSharedParts,
 } from "../environments/shared-parts";
 import { steamLoginDesignLine } from "../game-steam/login";
-import { runGcpDesign } from "../gcp";
 import {
   buildLocalhostOption,
   LOCALHOST_PRICE_NOTE,
@@ -758,7 +759,7 @@ async function designAgent(
 ): Promise<boolean> {
   if (previous === undefined) return false;
   const agent = await previewServerAgent(deps, previous, async () => {
-    if (previous.cicd.provider !== "github-actions") {
+    if (!onGitHub(previous.cicd)) {
       return platformAgentSource(deps, previous, api === null ? null : undefined);
     }
     const { owner, repo } = git;
@@ -1860,8 +1861,8 @@ async function optionChoice(
 }
 
 /**
- * The design of the cloud the requirements name; `undefined` when that isn't AWS, Azure or Google
- * Cloud. With `preview` it writes nothing.
+ * The design of the managed cloud the requirements name; `undefined` when they name none. With
+ * `preview` it writes nothing.
  */
 async function designManagedCloud(
   deps: PhaseDeps,
@@ -1876,16 +1877,10 @@ async function designManagedCloud(
     ...(inputs.rawDeclared === undefined ? {} : { declared: inputs.rawDeclared }),
     ...options,
   };
-  switch (inputs.requirements.provider) {
-    case "aws":
-      return runAwsDesign(deps, input);
-    case "azure":
-      return runAzureDesign(deps, input);
-    case "gcp":
-      return runGcpDesign(deps, input);
-    default:
-      return undefined;
-  }
+  const { provider } = inputs.requirements;
+  return provider !== undefined && isManagedCloudProvider(provider)
+    ? cloudOf(provider).design(deps, input)
+    : undefined;
 }
 
 async function design(
@@ -2727,7 +2722,7 @@ async function design(
   if (source !== undefined && gitHost.fresh) {
     if (own.target.provider !== "localhost") {
       await requireSourceOnHost(paths, source, own.cicd.provider, "Nothing was written.");
-    } else if (source.plan.cicd.provider !== "github-actions") {
+    } else if (!onGitHub(source.plan.cicd)) {
       throw noImageHere(gitPlatformByCicdProvider(source.plan.cicd.provider).displayName);
     }
   }
@@ -3597,17 +3592,17 @@ function environmentNames(
   platform: DeployPlan | undefined,
 ): DeployPlan {
   const app = `${baseApp ?? plan.app.name}-${name}`;
-  const onGitHub = (platform ?? plan).cicd.provider === "github-actions";
+  const github = onGitHub((platform ?? plan).cicd);
   const cicd = {
     ...plan.cicd,
     ...(platform === undefined ? {} : gitPlatformOf(platform)),
     ...(platform?.cicd.skipPaths === undefined ? {} : { skipPaths: platform.cicd.skipPaths }),
     // Images are signed and deploys tagged only on GitHub.
-    ...(onGitHub ? {} : { deployTags: { enabled: false, release: false } }),
+    ...(github ? {} : { deployTags: { enabled: false, release: false } }),
   };
   return {
     ...plan,
-    ...(onGitHub ? {} : { supplyChain: { ...plan.supplyChain, sign: false } }),
+    ...(github ? {} : { supplyChain: { ...plan.supplyChain, sign: false } }),
     environment: EnvironmentSchema.parse({
       ...(options.environment ?? { deploySource: { from: "main" } }),
       name,
@@ -3727,14 +3722,14 @@ export async function requireEnvironmentsGitHost(
     deploySource.from === "promote" ? await sharedPartsSource(paths, input) : undefined;
   if (requirements.provider === "localhost") {
     const elsewhere =
-      source !== undefined && source.plan.cicd.provider !== "github-actions"
+      source !== undefined && !onGitHub(source.plan.cicd)
         ? gitPlatformByCicdProvider(source.plan.cicd.provider).displayName
         : imagesOn;
     const runsAnothers = source !== undefined || input.environment.runner === "local";
     if (elsewhere !== undefined && runsAnothers) throw noImageHere(elsewhere);
     return;
   }
-  const onHost = fields !== undefined && fields.provider !== "github-actions" ? fields : undefined;
+  const onHost = fields !== undefined && !onGitHub(fields) ? fields : undefined;
   const name = paths.environment === "prod" ? undefined : paths.environment;
   const environment = { ...input.environment, ...(name === undefined ? {} : { name }) };
   const answers = { environment, tunnel: input.tunnel === true, command };
@@ -3766,7 +3761,7 @@ export async function requireEnvironmentsGitHost(
     }
   }
   if (source !== undefined) {
-    const provider = fields?.provider ?? "github-actions";
+    const provider = fields?.provider ?? DEFAULT_CICD_PROVIDER;
     await requireSourceOnHost(paths, source, provider, "Nothing was written.");
   }
 }
@@ -4006,9 +4001,7 @@ function providerName(id: DeployProvider): string {
   if (id === "localhost") return "this computer";
   if (isServerlessProvider(id)) return serverlessName(id);
   if (id === "hosting") return "a hosting account";
-  if (id === "aws") return "AWS";
-  if (id === "azure") return "Azure";
-  if (id === "gcp") return "Google Cloud";
+  if (isManagedCloudProvider(id)) return MANAGED_CLOUD_NAMES[id].name;
   return providerProfile(id).displayName;
 }
 
@@ -4902,9 +4895,8 @@ function keepPlanSettings(
     (fresh.dns.domain === zone || (fresh.dns.domain ?? "").endsWith(`.${zone}`));
   // The interview's answers on signing and deploy tags replace plan.yaml's only when newer, and
   // only on GitHub, where OpsCrew does both.
-  const onGitHub = previous.cicd.provider === "github-actions";
   const answeredLater =
-    onGitHub && Date.parse(requirements.answeredAt) > Date.parse(previous.updatedAt);
+    onGitHub(previous.cicd) && Date.parse(requirements.answeredAt) > Date.parse(previous.updatedAt);
   // The skip list is the environment's own: prod's copy goes only into a new environment's plan.
   const { skipPaths: _prodSkipPaths, ...freshCicd } = fresh.cicd;
   const filledBefore = serviceFilledNames(previous);

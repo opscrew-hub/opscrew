@@ -4,6 +4,7 @@ import {
   type DeployProvider,
   environmentsOf,
   isManagedCloudTarget,
+  onGitHub,
   readArtifact,
 } from "@opscrew/plan-schema";
 import { isOwnSwarmPlan, readOwnSwarmPin } from "../own/swarm";
@@ -84,7 +85,7 @@ export async function listEnvironments(paths: ProjectPaths): Promise<Environment
         ...(plan.environment?.runnerHost !== undefined
           ? { runnerHost: plan.environment.runnerHost.name }
           : {}),
-        ...(plan.cicd.provider === "github-actions"
+        ...(onGitHub(plan.cicd)
           ? {}
           : {
               cicd: {

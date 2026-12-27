@@ -13,14 +13,12 @@ import {
   isManagedCloudTarget,
   readDeployedPlan,
 } from "@opscrew/plan-schema";
-import { runAwsDestroy } from "../aws";
-import { runAzureDestroy } from "../azure";
 import { planUptimeTeardown, type UptimeStep } from "../check/uptime";
+import { cloudOfPlan } from "../clouds";
 import type { PhaseDeps } from "../context";
 import { recordCertificate } from "../dnssrv/edge";
 import { commandFlags } from "../environments/choice";
 import { hasGameMigration, requireNoGameMigration } from "../game-migrate";
-import { runGcpDestroy } from "../gcp";
 import { destroyHosting } from "../hosting/destroy";
 import { destroyLocalhost } from "../localhost/destroy";
 import { isOwnSwarmPlan } from "../own/swarm";
@@ -698,7 +696,7 @@ export async function runDestroy(
 }
 
 /**
- * {@link runDestroy} of an app AWS, Azure or Google Cloud runs. Its state is as its provision wrote
+ * {@link runDestroy} of an app a managed cloud runs. Its state is as its provision wrote
  * it, beside its files and without OpsCrew's passphrase.
  */
 async function destroyAtCloud(
@@ -718,13 +716,7 @@ async function destroyAtCloud(
     engine: placedEngine(deps, plan, chosen),
     deleteData: options.deleteData === true,
   };
-  const { provider } = plan.target;
-  const { destroyed, planSummary, recordsLeft } =
-    provider === "aws"
-      ? await runAwsDestroy(deps, input)
-      : provider === "azure"
-        ? await runAzureDestroy(deps, input)
-        : await runGcpDestroy(deps, input);
+  const { destroyed, planSummary, recordsLeft } = await cloudOfPlan(plan).destroy(deps, input);
   return {
     destroyed: destroyed ? planSummary.changes : [],
     secretsRemoved: [],

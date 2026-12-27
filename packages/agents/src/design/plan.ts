@@ -8,13 +8,16 @@ import {
   serviceUrlKind,
 } from "@opscrew/iac-templates";
 import {
+  CICD_HOSTS,
   type DataEncryption,
+  DEFAULT_CICD_PROVIDER,
   type DeclaredApp,
   type DeployPlan,
   DeployPlanSchema,
   type DesignOption,
   type HealthCheck,
   type ImageBuilder,
+  isManagedCloudTarget,
   isServerlessProvider,
   type MailServer,
   onOneServer,
@@ -257,7 +260,7 @@ function targetFor(
     }
     return input.hosting.target;
   }
-  if (target.provider === "aws" || target.provider === "azure" || target.provider === "gcp") {
+  if (isManagedCloudTarget(target)) {
     throw new Error(
       `${target.provider.toUpperCase()} managed-services designs are built by @opscrew/provider-${target.provider}, not VPS planTarget.`,
     );
@@ -641,8 +644,8 @@ export function optionToPlan(option: DesignOption, input: OptionToPlanInput): De
       ? { security: { wafCustomRules: false } }
       : {}),
     cicd: {
-      provider: "github-actions",
-      registry: "ghcr",
+      provider: DEFAULT_CICD_PROVIDER,
+      registry: CICD_HOSTS[DEFAULT_CICD_PROVIDER].registry,
       branch: defaultBranchOf(facts),
       deployTags: {
         enabled: mailServer === undefined && tags !== undefined && tags !== "off",

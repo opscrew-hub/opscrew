@@ -24,6 +24,7 @@ import {
   type DeployPlan,
   isCloudTarget,
   type MailServer,
+  onGitHub,
   type Requirements,
   snapshotOffsiteOf,
 } from "@opscrew/plan-schema";
@@ -862,7 +863,7 @@ export async function provisionMailServer(
       repositoryPrivate: async () => {
         try {
           const detected = await detectProjectGitPlatform(deps);
-          if (detected !== undefined && detected.platform.cicdProvider !== "github-actions") {
+          if (detected !== undefined && !onGitHub({ provider: detected.platform.cicdProvider })) {
             return services.gitPlatform
               ? (await services.gitPlatform.getRepo(detected.remote)).private
               : (await repositoryPrivate(deps)) === true;

@@ -34,10 +34,10 @@ import {
   previewRecipeDir,
   proxyingEdge,
   renderBackups,
-  renderBitbucketPipeline,
   renderCloudInit,
   renderInfra,
   renderStorage,
+  renderWorkflowFiles,
   rootMainFile,
   thirdPartyEdgeId,
   tunnelMode,
@@ -53,12 +53,14 @@ import {
   type CloudProvider,
   type DeployPlan,
   gameServerRuntimeOf,
+  isCloudHostTarget,
   isCloudProvider,
   isCloudTarget,
   isHostingTarget,
   isManagedCloudTarget,
   isServerlessProvider,
   linuxGsmOf,
+  onGitHub,
   type ProjectFacts,
   readArtifact,
   rendersServerFirewall,
@@ -66,13 +68,11 @@ import {
   tunedServers,
 } from "@opscrew/plan-schema";
 import { closedPublicPorts } from "@opscrew/secops";
-import { type AwsProvisionResult, runAwsProvision } from "../aws";
 import {
   readyEc2ComposeHost,
   requireCloudflareDnsToken,
   storeEc2ComposeDeploySecrets,
 } from "../aws/server";
-import { runAzureProvision } from "../azure";
 import { hasCheckKey, listsCheckKey } from "../check/host";
 import type { CheckKey } from "../check/key";
 import {
@@ -86,13 +86,16 @@ import {
 } from "../check/provision";
 import { checkLeftOut, requireCheckSettingsPlace, requireUptimeSettings } from "../check/settings";
 import { planProvisionUptime, provisionUptime } from "../check/uptime";
+import { cloudOfPlan } from "../clouds";
 import type { PhaseDeps } from "../context";
 import { requireCronInImage } from "../design/cloud-processes";
 import { setupFeeOf } from "../design/cost";
+import { serverOf } from "../design/idle-processes";
 import { requireNoNativeMove, withRanPlacement } from "../design/moves";
 import { resolveCatalog } from "../design/run";
 import { appServerChange } from "../design/server-changes";
 import { ownServerMemory } from "../design/sizing";
+import { orderedStorageAt } from "../design/storage";
 import { readStorageRemovalContext } from "../destroy/servers";
 import { createDnssrvClient } from "../dnssrv/client";
 import {
@@ -139,7 +142,6 @@ import {
   requireNoUnmigratedRuntimeSwitch,
 } from "../game-migrate";
 import { requireSteamLogin } from "../game-steam/login";
-import { runGcpProvision } from "../gcp";
 import { deleteLeftNames, previewLeftNames } from "../home/left";
 import { removeUnusedOutsideCheck } from "../home/outside-check";
 import { provisionHosting } from "../hosting/provision";
@@ -503,7 +505,12 @@ import {
   stagePostgres,
 } from "./postgres-rebuild-stage";
 import { promotionNotRecorded, publishPromotionDuringMove } from "./promotion";
-import { pinnedAddressNote, type RecoveryCopy, requireDeployCheckout } from "./publish";
+import {
+  pinnedAddressNote,
+  pinsServerAddress,
+  type RecoveryCopy,
+  requireDeployCheckout,
+} from "./publish";
 import { workflowPushPaths } from "./push-paths";
 import {
   committedTfvars,
@@ -1230,13 +1237,12 @@ async function provisionFlow(
   // before any change; `--plan-only`, which changes nothing, only warns when it is missing.
   const refusable = onlyPlans(options);
   const registryLogin = registryLoginSecrets(deps, plan, { planOnly: refusable });
-  const gitPlatform =
-    plan.cicd.provider === "github-actions"
-      ? undefined
-      : await setupGitPlatform(deps, plan, {
-          ...(services.gitPlatform !== undefined ? { client: services.gitPlatform } : {}),
-          mayRefuse: refusable,
-        });
+  const gitPlatform = onGitHub(plan.cicd)
+    ? undefined
+    : await setupGitPlatform(deps, plan, {
+        ...(services.gitPlatform !== undefined ? { client: services.gitPlatform } : {}),
+        mayRefuse: refusable,
+      });
   if (gitPlatform !== undefined) {
     await requireDashboardPart(root, plan);
     await checkOwnRunner(deps, gitPlatform, plan);
@@ -1341,13 +1347,15 @@ async function provisionFlow(
           remote: () => deployShell(deps, plan, services),
           pool: services.serverPool,
         });
-  // The app's bucket at a provider: R2 needs the plan's Cloudflare account, and a Hetzner or
-  // Spaces bucket is created with the user's key, so it is needed now (R2's comes after its bucket;
-  // a bucket in Contabo's storage has the key Contabo made with it, read at 4b).
+  // The app's bucket at a provider: R2 needs the plan's Cloudflare account, and a bucket at a cloud
+  // provider is created with the user's key, so it is needed now (R2's comes after its bucket; a
+  // bucket in a storage OpsCrew orders has the key the provider made with it, read at 4b).
   requireR2Cloudflare(plan, cloudflare);
   const bucket = providerBucket(plan);
   let storageKey =
-    bucket !== undefined && bucket.provider !== "r2" && bucket.provider !== "contabo"
+    bucket !== undefined &&
+    bucket.provider !== "r2" &&
+    orderedStorageAt(bucket.provider) === undefined
       ? await requireStorageKey(deps, plan, services, {
           command,
           ...(options.rotateStorageKey === true ? { rotate: true } : {}),
@@ -1940,9 +1948,9 @@ async function provisionFlow(
     hidesServerAddress(plan) || ownServer
       ? undefined
       : await serverAddress(deps, plan, { engine: async () => engine, engineEnv });
-  // When Bitbucket's host and pinned SSH host key are already known (second and later runs),
+  // When the host and SSH host key that a pipeline file holds are already known (later runs),
   // include `pinnedTarget` up front so `approveAndWriteRenderedFiles` sees zero changes (SC-6104).
-  const pinnedTarget = await knownBitbucketTarget(deps, plan, {
+  const pinnedTarget = await knownPinnedTarget(deps, plan, {
     ...(sharedRun !== undefined ? { sharedRun } : {}),
     ...(ownRun !== undefined ? { ownRun } : {}),
     ...(knownServer !== undefined ? { knownServer } : {}),
@@ -2077,10 +2085,11 @@ async function provisionFlow(
   if (staleEdge !== undefined) deps.reporter.warn(staleEdge);
 
   // 4b. The app's bucket (the `storage` root): its own plan, approved by its hash, before the
-  // infrastructure plan. A bucket in Contabo's storage needs the storage first: the account's in
-  // the region, or one ordered through Contabo's API after its own plan is approved by its hash.
+  // infrastructure plan. A bucket in a storage OpsCrew orders needs the storage first: the
+  // account's in the region, or one ordered through the provider's API after its own plan is approved
+  // by its hash.
   let orderPlanHash: string | undefined;
-  if (bucket?.provider === "contabo") {
+  if (bucket !== undefined && orderedStorageAt(bucket.provider) !== undefined) {
     const ordered = await prepareOrderedStorage(deps, plan, services, {
       command,
       phase,
@@ -3729,16 +3738,15 @@ async function provisionFlow(
         ...(serverReach.length > 0 ? { servers: serverReach } : {}),
       });
       if (gitPlatform !== undefined) {
-        // On Bitbucket Cloud, host and known_hosts are pinned directly into bitbucket-pipelines.yml
-        // so a run-time variable can never redirect deploys; omit OPSCREW_HOST/OPSCREW_KNOWN_HOSTS.
-        const platformSecrets =
-          plan.cicd.provider === "bitbucket-pipelines"
-            ? Object.fromEntries(
-                Object.entries({ ...secretValues, ...registryLogin }).filter(
-                  ([k]) => k !== DEPLOY_SECRETS.host && k !== DEPLOY_SECRETS.knownHosts,
-                ),
-              )
-            : { ...secretValues, ...registryLogin };
+        // Where the host and known_hosts are pinned directly into the pipeline file, a run-time
+        // variable can never redirect deploys; omit OPSCREW_HOST/OPSCREW_KNOWN_HOSTS.
+        const platformSecrets = pinsServerAddress(plan)
+          ? Object.fromEntries(
+              Object.entries({ ...secretValues, ...registryLogin }).filter(
+                ([k]) => k !== DEPLOY_SECRETS.host && k !== DEPLOY_SECRETS.knownHosts,
+              ),
+            )
+          : { ...secretValues, ...registryLogin };
         await setPlatformDeploySecrets(deps, gitPlatform, plan, {
           secrets: platformSecrets,
           variableNames: environment.names,
@@ -3803,8 +3811,8 @@ async function provisionFlow(
   // Where each service runs, once verify saw a deploy succeed and no move is under way.
   plan = withPlacement(plan);
 
-  // Pin the server's non-secret host and SSH known_hosts directly into bitbucket-pipelines.yml
-  // before committing so no run-time pipeline variable can redirect a Bitbucket Cloud deploy.
+  // Pin the server's non-secret host and SSH known_hosts directly into the pipeline file, where its
+  // Git host needs that, before committing, so no run-time pipeline variable can redirect a deploy.
   // When the post-apply target differs from the pre-apply target (first run, replaced server, or
   // rotated host key):
   // - If this run already approved and wrote the workflow, rewrite it and update its remembered
@@ -3812,12 +3820,12 @@ async function provisionFlow(
   // - If step 4 saw no change because disk matched OpsCrew's pre-apply render, approve and write
   //   the newly pinned copy through `approveAndWriteRenderedFiles` so the repin is never skipped.
   // - Never overwrite a declined hand-edited copy.
-  const bitbucketTargetChanged =
+  const pinnedTargetChanged =
     pinnedTarget === undefined ||
     pinnedTarget.host !== secretsTarget.host ||
     pinnedTarget.knownHosts.trim() !== secretsTarget.knownHosts.trim();
-  if (plan.cicd.provider === "bitbucket-pipelines" && bitbucketTargetChanged) {
-    const pinnedWorkflow = renderBitbucketPipeline(plan, {
+  if (pinsServerAddress(plan) && pinnedTargetChanged) {
+    const [pinnedWorkflow] = renderWorkflowFiles(plan, {
       ...ctx,
       pinnedTarget: { host: secretsTarget.host, knownHosts: secretsTarget.knownHosts },
     });
@@ -3837,8 +3845,7 @@ async function provisionFlow(
         await approveAndWriteRenderedFiles(deps, deps.paths.root, [pinnedWorkflow], {
           what: "the deploy workflow",
           note: pinnedAddressNote(plan),
-          refused:
-            "Stopped without updating the Bitbucket deploy pipeline to the new server address and host key. Infrastructure changes already applied remain in place.",
+          refused: `Stopped without updating the ${gitPlatformByCicdProvider(plan.cicd.provider).displayName} deploy pipeline to the new server address and host key. Infrastructure changes already applied remain in place.`,
         });
       }
     }
@@ -4859,11 +4866,7 @@ export async function runProvision(
       },
     );
   }
-  if (
-    plan?.target.provider === "aws" ||
-    plan?.target.provider === "azure" ||
-    plan?.target.provider === "gcp"
-  ) {
+  if (plan !== undefined && isManagedCloudTarget(plan.target)) {
     return provisionManagedCloud(deps, plan, options);
   }
   await warnInTempFolder(deps, options.services?.tempDir);
@@ -4874,6 +4877,18 @@ export async function runProvision(
     flow,
     liftConfirmedBy === undefined ? {} : { liftConfirmedBy },
   );
+}
+
+/**
+ * `plan` on its cloud's server that a deploy reaches over SSH, with that compute; `undefined` when
+ * the app is on one, or the cloud has none.
+ */
+function onCloudHost(plan: DeployPlan): { plan: DeployPlan; compute: string } | undefined {
+  const { target } = plan;
+  if (!isManagedCloudTarget(target) || isCloudHostTarget(target)) return undefined;
+  const compute = serverOf(target.compute);
+  const host = { ...target, compute } as typeof target;
+  return isCloudHostTarget(host) ? { plan: { ...plan, target: host }, compute } : undefined;
 }
 
 /** The repository and GitHub a managed cloud's deploy setup is stored in and published to. */
@@ -5010,16 +5025,7 @@ async function provisionManagedCloud(
   );
   const owner = arch?.facts.git.owner?.trim();
   const repo = arch?.facts.git.repo?.trim();
-  if (plan.target.provider === "gcp" && (!owner || !repo)) {
-    throw new OpsCrewError(
-      "PHASE_PRECONDITION",
-      "Cannot pin Google Cloud Workload Identity Federation without a known GitHub repository (owner/repo).",
-      {
-        hint: "Run `opscrew analyze` in a repository with a GitHub origin remote first so WIF pins the exact repository.",
-      },
-    );
-  }
-  const githubRepo = owner && repo ? `${owner}/${repo}` : `owner/${plan.app.name}`;
+  const githubRepo = owner && repo ? `${owner}/${repo}` : undefined;
   const zone = await managedCloudflareZone(deps, plan, options.services ?? {});
   const engine = placedEngine(deps, plan, chosen);
   const flag = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
@@ -5029,11 +5035,7 @@ async function provisionManagedCloud(
   let github: ManagedGitHubTarget | null | undefined;
   // A deploy secret another app keeps a value of its own in stops here, before the server (#642).
   if (owner && repo) await requireOwnSecretNames(deps, { owner, repo }, plan);
-  if (
-    plan.target.provider === "aws" &&
-    plan.target.compute === "ec2-compose" &&
-    options.planOnly !== true
-  ) {
+  if (isCloudHostTarget(plan.target) && options.planOnly !== true) {
     github = (await managedGitHubTarget(deps, options)) ?? null;
     // The deploy secrets stored after the apply need this token: check it before any change.
     if (github !== null && options.secrets !== false) {
@@ -5063,17 +5065,13 @@ async function provisionManagedCloud(
   }
   // An app that leaves its EC2 server takes this computer's values along (#564): older ones than
   // the server's deploys have, or none, stop here (#580). Once it left, those deploys are over.
-  if (
-    plan.target.provider === "aws" &&
-    plan.target.compute !== "ec2-compose" &&
-    options.planOnly !== true
-  ) {
-    const target = { ...plan.target, compute: "ec2-compose" };
-    const host = await hostView(deps, { ...plan, target } as DeployPlan);
+  const server = onCloudHost(plan);
+  if (server !== undefined && options.planOnly !== true) {
+    const host = await hostView(deps, server.plan);
     const on = await deployedComputes(deps.paths, plan);
     // A state that can't be read here says nothing, so this computer's record does.
     const leaves =
-      on.includes("ec2-compose") || (on.length === 0 && (await storedAppValues(deps, host)));
+      on.includes(server.compute) || (on.length === 0 && (await storedAppValues(deps, host)));
     if (leaves) github = (await managedGitHubTarget(deps, options)) ?? null;
     if (leaves && github) {
       await requireNewestValues(deps, host, github.github, { again: `opscrew provision${flag}` });
@@ -5082,25 +5080,17 @@ async function provisionManagedCloud(
   const common = {
     plan,
     engine,
-    githubRepo,
+    ...(githubRepo === undefined ? {} : { githubRepo }),
     ...(zone === undefined ? {} : { cloudflare: zone }),
     ...(options.planOnly === true ? { planOnly: true } : {}),
     // A hash that names the cloud's saved plan applies it instead of planning again.
     ...(options.approveHashes === undefined ? {} : { approveHashes: options.approveHashes }),
     valueServices: options.services ?? {},
   };
-  const result =
-    plan.target.provider === "aws"
-      ? await runAwsProvision(deps, common)
-      : plan.target.provider === "azure"
-        ? await runAzureProvision(deps, common)
-        : await runGcpProvision(deps, common);
+  const result = await cloudOfPlan(plan).provision(deps, common);
   // Then its SSH host key is pinned, its address recorded for the commands that reach it later
   // (status, logs, verify), and the deploy secrets stored in GitHub, before the pull request.
-  const serverHost =
-    "serverHost" in result && typeof result.serverHost === "string" ? result.serverHost : undefined;
-  const serverCreated = "serverCreated" in result && result.serverCreated === true;
-  const { appEnvironment: environment } = result as Pick<AwsProvisionResult, "appEnvironment">;
+  const { serverHost, serverCreated, appEnvironment: environment } = result;
   let stored: { target?: ManagedGitHubTarget | null; secretsStored?: boolean } =
     github === undefined ? {} : { target: github };
   if (serverHost !== undefined && options.planOnly !== true) {
@@ -5153,18 +5143,12 @@ async function provisionManagedCloud(
           appNote: await managedCacheNote(deps, plan, arch?.facts),
         })
       : {};
-  if ("mergeFirst" in result && typeof result.mergeFirst === "string") {
-    deps.reporter.warn(result.mergeFirst);
-  }
+  if (result.mergeFirst !== undefined) deps.reporter.warn(result.mergeFirst);
   // The plan's own counts don't say that it takes a name when it is a rule that deletes.
   const typedName =
     options.planOnly !== true
       ? undefined
-      : "typedName" in result && typeof result.typedName === "string"
-        ? result.typedName
-        : deletesOldVersions(result.planSummary)
-          ? plan.app.name
-          : undefined;
+      : (result.typedName ?? (deletesOldVersions(result.planSummary) ? plan.app.name : undefined));
   return {
     applied: result.applied,
     outputs: result.applyResult?.outputs ?? {},
@@ -5223,12 +5207,12 @@ function appServerRepair(
 }
 
 /**
- * Resolves the server's non-secret host and pinned SSH `known_hosts` for Bitbucket Pipelines
- * before step 4 renders `bitbucket-pipelines.yml`, when they are already known on this machine.
+ * Resolves the server's non-secret host and pinned SSH `known_hosts` for a pipeline file that holds
+ * them ({@link pinsServerAddress}) before step 4 renders it, when they are already known here.
  * On a rerun after the first provision, rendering the pinned workflow up front keeps the copy on
  * disk identical so `approveAndWriteRenderedFiles` sees zero changes (SC-6104).
  */
-async function knownBitbucketTarget(
+async function knownPinnedTarget(
   deps: Pick<PhaseDeps, "paths">,
   plan: DeployPlan,
   input: {
@@ -5237,7 +5221,7 @@ async function knownBitbucketTarget(
     knownServer?: ServerAddress;
   },
 ): Promise<{ host: string; knownHosts: string } | undefined> {
-  if (plan.cicd.provider !== "bitbucket-pipelines") return undefined;
+  if (!pinsServerAddress(plan)) return undefined;
   if (input.sharedRun !== undefined) {
     return { host: input.sharedRun.reach.host, knownHosts: input.sharedRun.reach.knownHosts };
   }
