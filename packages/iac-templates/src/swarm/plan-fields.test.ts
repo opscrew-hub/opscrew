@@ -291,6 +291,7 @@ describe("the fields of a plan on a Docker Swarm (#670)", () => {
     const base = withBuild(own(), "railpack");
     render(
       own({
+        target: { ...OWN, caddyMemoryMb: 64 },
         app: {
           ...base.app,
           name: "shop-staging",

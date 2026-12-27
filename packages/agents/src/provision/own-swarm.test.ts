@@ -997,6 +997,7 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
     const base = parseArtifact("plan", await readFile(PLAN_FIXTURE, "utf8"), "plan.yaml");
     const tunnelPlan = DeployPlanSchema.parse({
       ...base,
+      security: { ...base.security, sshAllowedCidrs: ["0.0.0.0/0", "::/0"] },
       dns: { ...base.dns, proxied: true },
       target: {
         provider: "own",

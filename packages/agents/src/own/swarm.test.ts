@@ -226,6 +226,7 @@ describe("own Swarm helpers (T7507 / ADR 0045)", () => {
     const withPorts = DeployPlanSchema.parse({
       ...publicPlan,
       app: { ...publicPlan.app, publicPorts: [{ port: 25565, protocol: "tcp", purpose: "Game" }] },
+      deploy: { ...publicPlan.deploy, strategy: "recreate" },
     });
     expect(() => requireOwnSwarmStack(withPorts)).toThrow(/25565\/tcp \(app\.publicPorts\)/);
   });
