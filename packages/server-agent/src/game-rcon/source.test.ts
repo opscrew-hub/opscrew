@@ -237,6 +237,55 @@ describe("sourceAdapter", () => {
         ]);
       });
 
+      it("joins free-form quiet-window replies across a 300 ms pause and waits when half a packet is buffered", async () => {
+        // 300 ms pause between packets is below the 400 ms quiet window, so both packets join.
+        const paused = await run(
+          {
+            login: accept,
+            command: (p) => [
+              { bytes: answer(p.id, "line one\n") },
+              { bytes: answer(p.id, "line two\n"), afterMs: 300 },
+            ],
+          },
+          [{ command: "status", multiPacket: true, endProbe: "quiet-window" }],
+        );
+        expect(paused.fake.commands).toBe(1);
+        expect(paused.results).toEqual([{ receipt: "answered", answer: "line one\nline two\n" }]);
+
+        // Packet 2 starts arriving at 250 ms (half in `buffer` when the 400 ms quiet timer fires)
+        // and finishes at 500 ms: the quiet timer waits instead of cutting early.
+        const pkt2 = answer(FIRST_COMMAND_ID, "second half");
+        const mid = Math.floor(pkt2.length / 2);
+        const halfBuffered = await run(
+          {
+            login: accept,
+            command: (p) => [
+              { bytes: answer(p.id, "first ") },
+              { bytes: pkt2.subarray(0, mid), afterMs: 250 },
+              { bytes: pkt2.subarray(mid), afterMs: 500 },
+            ],
+          },
+          [{ command: "status", multiPacket: true, endProbe: "quiet-window" }],
+        );
+        expect(halfBuffered.fake.commands).toBe(1);
+        expect(halfBuffered.results).toEqual([
+          { receipt: "answered", answer: "first second half" },
+        ]);
+
+        // A half-packet that never finishes hits the step deadline and fails closed as malformed.
+        const stuckHalf = await run(
+          {
+            login: accept,
+            command: (p) => [
+              { bytes: answer(p.id, "first ") },
+              { bytes: pkt2.subarray(0, mid), afterMs: 250 },
+            ],
+          },
+          [{ command: "status", multiPacket: true, endProbe: "quiet-window" }],
+        );
+        expect(stuckHalf.results).toEqual([{ receipt: "unknown", code: "malformed" }]);
+      });
+
       it("fails closed as ambiguous without a proven end (missing proof, timeout, close, or unexpected probe reply)", async () => {
         // Neither `complete` nor `endProbe`: refuses before sending any command.
         const unconfigured = await run({ login: accept }, [

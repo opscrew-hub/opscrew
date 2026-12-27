@@ -45,7 +45,7 @@ export interface RconStep {
    *   with a fresh id right after the command packet (Valve's Source RCON multi-packet sentinel).
    *   Because TCP is FIFO and type 0 executes nothing, the server's answer with that id proves
    *   all packets of the command's answer have arrived. Used by dialects.
-   * - `"quiet-window"`: joins packets until 200 ms of silence (or clean socket close after at
+   * - `"quiet-window"`: joins packets until 400 ms of silence (or clean socket close after at
    *   least one packet). Used ONLY for free-form human-read `console-command` output (#666),
    *   never by moderation dialects.
    */

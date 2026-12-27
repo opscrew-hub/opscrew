@@ -98,7 +98,13 @@ export const MODERATION_REFUSAL_CODES = [
 
 export type ModerationRefusalCode = (typeof MODERATION_REFUSAL_CODES)[number];
 
-/** Every refusal or failure code a control reply may carry (plan.md D4, #634, T9123). */
+/**
+ * Refusal and failure codes produced by the control dispatcher and moderation dialects
+ * (plan.md D4, #634, T9123). RCON control replies may also carry a transport/adapter
+ * {@link RconRefusalCode} from `../game-rcon/receipt` (`unreachable`, `login-refused`,
+ * `login-timeout`, `malformed`, `oversized`, `timeout-after-send`, `closed-after-send`,
+ * `refused-or-limited`, `ambiguous`).
+ */
 export const GAME_CONTROL_REFUSAL_CODES = [
   "rate-limited",
   "busy",
@@ -115,7 +121,7 @@ export const GAME_CONTROL_REFUSAL_CODES = [
   ...MODERATION_REFUSAL_CODES,
 ] as const;
 
-/** Why a control was refused or failed. */
+/** Control-dispatcher or moderation refusal/failure code; RCON replies may also carry {@link RconRefusalCode}. */
 export type ControlCode = (typeof GAME_CONTROL_REFUSAL_CODES)[number];
 
 const RCON_STATE_REFUSALS: Readonly<

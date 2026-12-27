@@ -58,10 +58,12 @@ export type NameArgResult =
   | { readonly ok: false; readonly code: NameArgRefusalCode };
 
 /**
- * Line breaks, C0/C1 control characters, Unicode line/paragraph separators, and Unicode
+ * Line breaks, C0/C1 control characters, Unicode replacement character (`U+FFFD`, from broken
+ * UTF-8 bytes), lone surrogates (`\p{Cs}`), Unicode line/paragraph separators, and Unicode
  * bidirectional/direction-control characters — always `name-unsafe` in every dialect.
  */
-const UNSAFE_CHAR_RE = /[\p{Cc}\u061C\u200E\u200F\u2028\u2029\u202A-\u202E\u2066-\u2069]/u;
+const UNSAFE_CHAR_RE =
+  /[\p{Cc}\p{Cs}\uFFFD\u061C\u200E\u200F\u2028\u2029\u202A-\u202E\u2066-\u2069]/u;
 
 /** Characters unconditionally forbidden in a bare (unquoted) console argument. */
 const BARE_FORBIDDEN_RE = /[\s"';\\]/;
@@ -99,11 +101,84 @@ function compileAnchored(pattern: string): RegExp | undefined {
   }
 }
 
+function isValidPort(port: string): boolean {
+  if (!/^\d{1,5}$/.test(port)) return false;
+  const n = Number(port);
+  return n >= 0 && n <= 65_535;
+}
+
+function isIpv4(text: string): boolean {
+  const parts = text.split(".");
+  if (parts.length !== 4) return false;
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) return false;
+    if (Number(part) > 255) return false;
+  }
+  return true;
+}
+
+function isIpv6Core(text: string): boolean {
+  // Strip optional zone id (`fe80::1%eth0`).
+  const zoneIdx = text.indexOf("%");
+  const addr = zoneIdx === -1 ? text : text.slice(0, zoneIdx);
+  if (zoneIdx !== -1 && !/^[A-Za-z0-9._-]+$/.test(text.slice(zoneIdx + 1))) return false;
+  if (!addr.includes(":")) return false;
+  const halves = addr.split("::");
+  if (halves.length > 2) return false;
+  const left = halves[0] === "" ? [] : (halves[0] ?? "").split(":");
+  const right = halves.length === 2 && halves[1] !== "" ? (halves[1] ?? "").split(":") : [];
+  const checkGroups = (groups: string[], allowTrailingIpv4: boolean): number | undefined => {
+    let count = 0;
+    for (let i = 0; i < groups.length; i += 1) {
+      const g = groups[i] ?? "";
+      if (allowTrailingIpv4 && i === groups.length - 1 && g.includes(".")) {
+        if (!isIpv4(g)) return undefined;
+        count += 2;
+      } else if (/^[0-9a-fA-F]{1,4}$/.test(g)) {
+        count += 1;
+      } else {
+        return undefined;
+      }
+    }
+    return count;
+  };
+  const leftCount = checkGroups(left, halves.length === 1);
+  if (leftCount === undefined) return false;
+  if (halves.length === 1) return leftCount === 8;
+  const rightCount = checkGroups(right, true);
+  if (rightCount === undefined) return false;
+  return leftCount + rightCount < 8;
+}
+
+/**
+ * True when `text` is an IPv4 address (with or without `:port`) or an IPv6 address (bare,
+ * `[ipv6]`, or `[ipv6]:port`) — always `name-unsafe` so no console confuses a player name with a
+ * network address.
+ */
+function isIpAddress(text: string): boolean {
+  if (text.startsWith("[")) {
+    const close = text.indexOf("]");
+    if (close === -1) return false;
+    const inside = text.slice(1, close);
+    if (!isIpv6Core(inside)) return false;
+    const rest = text.slice(close + 1);
+    return rest === "" || (rest.startsWith(":") && isValidPort(rest.slice(1)));
+  }
+  const colon = text.indexOf(":");
+  if (colon === -1) return isIpv4(text);
+  // Single colon: check `ipv4:port`. Multiple colons: bare IPv6.
+  if (text.indexOf(":", colon + 1) === -1) {
+    return isIpv4(text.slice(0, colon)) && isValidPort(text.slice(colon + 1));
+  }
+  return isIpv6Core(text);
+}
+
 function looksLikeSlotIdOrSelector(
   rawName: string,
   rejectPatterns: readonly string[] | undefined,
 ): boolean {
   const trimmed = rawName.trim();
+  if (isIpAddress(rawName) || isIpAddress(trimmed)) return true;
   for (const re of AMBIGUOUS_TOKEN_PATTERNS) {
     if (re.test(rawName) || re.test(trimmed)) return true;
   }
@@ -127,11 +202,17 @@ function gameMatchesName(
     case "exact":
       return candidateRaw === targetRaw;
     case "case-insensitive":
-      return candidateRaw.toLowerCase() === targetRaw.toLowerCase();
+      return (
+        candidateRaw.toLowerCase() === targetRaw.toLowerCase() ||
+        candidateRaw.toUpperCase() === targetRaw.toUpperCase()
+      );
     case "substring":
       return candidateRaw.includes(targetRaw);
     case "case-insensitive-substring":
-      return candidateRaw.toLowerCase().includes(targetRaw.toLowerCase());
+      return (
+        candidateRaw.toLowerCase().includes(targetRaw.toLowerCase()) ||
+        candidateRaw.toUpperCase().includes(targetRaw.toUpperCase())
+      );
   }
 }
 

@@ -34,7 +34,7 @@ const MAX_SIZE = RCON_LIMITS.maxAnswerBytes.source + MIN_SIZE;
 /** Hard cap on joined multi-packet answer text, in bytes (feature 091, T9124). */
 const MAX_MULTI_PACKET_BYTES = 65_536;
 /** Quiet window for free-form `console-command` multi-packet joins (#666), in ms. */
-const MULTI_PACKET_QUIET_MS = 200;
+const MULTI_PACKET_QUIET_MS = 400;
 /** Low size byte (`22`, e.g. any 12-byte command) that causes Garry's Mod to drop the connection. */
 const GMOD_DROP_SIZE_BYTE = 0x16;
 
@@ -143,6 +143,18 @@ function runSession(
         }
       }, RCON_LIMITS.commandTimeoutMs);
     };
+    const armQuiet = () => {
+      clearTimeout(quietTimer);
+      quietTimer = setTimeout(() => {
+        if (done) return;
+        // Half a packet is already buffered: wait again for its remaining bytes (bounded by `timer`).
+        if (buffer.length > 0) {
+          armQuiet();
+          return;
+        }
+        completeStep(Buffer.concat(parts).toString("utf8"));
+      }, MULTI_PACKET_QUIET_MS);
+    };
     const sendStep = () => {
       const step = steps[results.length];
       if (!step) return finish();
@@ -209,11 +221,7 @@ function runSession(
         if (step.complete(joined) === true) return completeStep(joined);
       }
       if (step.endProbe === "quiet-window") {
-        clearTimeout(quietTimer);
-        quietTimer = setTimeout(
-          () => completeStep(Buffer.concat(parts).toString("utf8")),
-          MULTI_PACKET_QUIET_MS,
-        );
+        armQuiet();
       }
     };
     const onData = (chunk: Uint8Array) => {

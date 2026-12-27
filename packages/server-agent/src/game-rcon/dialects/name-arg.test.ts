@@ -316,6 +316,22 @@ describe("resolveNameArg refusals (T9123)", () => {
     ["bidi isolate char U+2066", "Alice\u2066Bob", QUOTED_BACKSLASH_SPEC],
     ["RTL mark U+200F", "Alice\u200F", QUOTED_BACKSLASH_SPEC],
     ["Arabic letter mark U+061C", "Alice\u061C", QUOTED_BACKSLASH_SPEC],
+    ["UTF-8 replacement char U+FFFD", "Alice\uFFFDBob", QUOTED_BACKSLASH_SPEC],
+    ["lone high surrogate U+D800", "Alice\uD800Bob", QUOTED_BACKSLASH_SPEC],
+    ["lone low surrogate U+DC00", "Alice\uDC00Bob", QUOTED_BACKSLASH_SPEC],
+    ["reversed surrogate pair", "Alice\uDC00\uD800Bob", QUOTED_BACKSLASH_SPEC],
+    ["IPv4 address", "1.2.3.4", QUOTED_BACKSLASH_SPEC],
+    ["IPv4 address in bare mode", "192.0.2.1", BARE_SPEC],
+    ["IPv4 address with port", "1.2.3.4:27015", QUOTED_BACKSLASH_SPEC],
+    ["padded IPv4 address", " 1.2.3.4 ", QUOTED_NO_ESCAPE_SPEC],
+    ["IPv6 loopback ::1", "::1", QUOTED_BACKSLASH_SPEC],
+    ["IPv6 unspecified ::", "::", QUOTED_BACKSLASH_SPEC],
+    ["IPv6 address", "2001:db8::1", QUOTED_BACKSLASH_SPEC],
+    ["IPv4-mapped IPv6 address", "::ffff:192.0.2.1", QUOTED_BACKSLASH_SPEC],
+    ["bracketed IPv6", "[::1]", QUOTED_BACKSLASH_SPEC],
+    ["bracketed IPv6 with port", "[::1]:27015", QUOTED_BACKSLASH_SPEC],
+    ["bracketed full IPv6 with port", "[2001:db8::1]:27015", QUOTED_BACKSLASH_SPEC],
+    ["IPv6 with zone id", "fe80::1%eth0", QUOTED_BACKSLASH_SPEC],
     ["@a selector", "@a", QUOTED_BACKSLASH_SPEC],
     ["@s[type=player] selector", "@s[type=player]", QUOTED_BACKSLASH_SPEC],
     ["padded selector", " @p ", QUOTED_NO_ESCAPE_SPEC],
@@ -350,6 +366,106 @@ describe("resolveNameArg refusals (T9123)", () => {
       expect(res).toEqual({ ok: false, code: "name-unsafe" });
     },
   );
+
+  it("allows normal dotted/colon names and valid Unicode surrogate pairs when the dialect pattern permits them", () => {
+    const unicodeSpec: RconNameArgSpec = {
+      allowedPattern: "^.{1,64}$",
+      encode: {
+        style: "quoted",
+        quote: '"',
+        escapes: [
+          ['"', '\\"'],
+          ["\\", "\\\\"],
+        ],
+      },
+      compare: "exact",
+    };
+    for (const okName of [
+      "Player1",
+      "a.b",
+      "v1.2",
+      "1.2.3",
+      "999.1.2.3",
+      "1.2.3.4:99999",
+      "a:b",
+      "foo::bar",
+      "Hero😀",
+    ]) {
+      const res = resolveNameArg({
+        spec: unicodeSpec,
+        entries: entriesOf(okName, "Other"),
+        targetId: nameEntryId(okName),
+        kind: "roster",
+      });
+      expect(res.ok, okName).toBe(true);
+    }
+    // Even with `^.{1,64}$`, broken bytes (U+FFFD and lone surrogates) are always refused.
+    for (const broken of ["Hero\uFFFD", "Hero\uD800", "Hero\uDC00", "Hero\uDC00\uD800"]) {
+      expect(
+        resolveNameArg({
+          spec: unicodeSpec,
+          entries: entriesOf(broken, "Other"),
+          targetId: nameEntryId(broken),
+          kind: "roster",
+        }),
+        broken,
+      ).toEqual({ ok: false, code: "name-unsafe" });
+    }
+  });
+
+  it("matches case-insensitive names in both lower and upper case (Greek sigma ς/σ and long s ſ/s)", () => {
+    const ciSpec: RconNameArgSpec = {
+      allowedPattern: "^.{1,64}$",
+      encode: {
+        style: "quoted",
+        quote: '"',
+        escapes: [
+          ['"', '\\"'],
+          ["\\", "\\\\"],
+        ],
+      },
+      compare: "case-insensitive",
+    };
+    const ciSubSpec: RconNameArgSpec = { ...ciSpec, compare: "case-insensitive-substring" };
+    const exactSpec: RconNameArgSpec = { ...ciSpec, compare: "exact" };
+
+    // Greek final sigma (ς, U+03C2) and medial sigma (σ, U+03C3) differ in toLowerCase() but both uppercase to Σ.
+    for (const [a, b] of [
+      ["ας", "ασ"],
+      ["ſam", "sam"],
+    ] as const) {
+      expect(
+        resolveNameArg({
+          spec: ciSpec,
+          entries: entriesOf(a, b),
+          targetId: nameEntryId(a),
+          kind: "roster",
+        }),
+        `case-insensitive ${a} vs ${b}`,
+      ).toEqual({ ok: false, code: "name-shared" });
+
+      expect(
+        resolveNameArg({
+          spec: ciSubSpec,
+          entries: entriesOf(a, `prefix-${b}-suffix`),
+          targetId: nameEntryId(a),
+          kind: "roster",
+        }),
+        `case-insensitive-substring ${a} in ${b}`,
+      ).toEqual({ ok: false, code: "name-shared" });
+
+      // Under exact comparison, distinct code points remain distinct.
+      expect(
+        resolveNameArg({
+          spec: exactSpec,
+          entries: entriesOf(a, b),
+          targetId: nameEntryId(a),
+          kind: "roster",
+        }),
+        `exact ${a} vs ${b}`,
+      ).toMatchObject({ ok: true });
+    }
+  });
 
   it("enforces bare-word invariants even if a dialect writes an overly broad allowedPattern", () => {
     const looseBare: RconNameArgSpec = {
