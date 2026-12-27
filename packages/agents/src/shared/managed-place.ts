@@ -9,7 +9,12 @@ import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import type { IacEngine, IacRunOptions } from "@opscrew/contracts";
 import { loadManagedProviderPlugin, OpsCrewError, readTextIfExists } from "@opscrew/core";
-import { type DeployPlan, isManagedCloudTarget } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  isManagedCloudProvider,
+  isManagedCloudTarget,
+  type ManagedCloudProvider,
+} from "@opscrew/plan-schema";
 import { z } from "zod";
 import { cloudFacts } from "../clouds/facts";
 import type { PhaseDeps } from "../context";
@@ -73,7 +78,8 @@ const StateSchema = z.object({
     .default([]),
 });
 
-const PLACES: Partial<Record<DeployPlan["target"]["provider"], PlaceOfCloud>> = {
+/** Every managed cloud has its row: without one, {@link requireOwnPlace} would check nothing. */
+const PLACES: Record<ManagedCloudProvider, PlaceOfCloud> = {
   aws: {
     account: "account",
     outputs: ({ ecr_repository_url: url }) => {
@@ -147,6 +153,10 @@ const PLACES: Partial<Record<DeployPlan["target"]["provider"], PlaceOfCloud>> = 
   },
 };
 
+/** The row of `provider`; `undefined` for a target that is no managed cloud. */
+const placeRow = (provider: string): PlaceOfCloud | undefined =>
+  isManagedCloudProvider(provider) ? PLACES[provider] : undefined;
+
 /** A region's bare name: some resources keep its URL, or another letter case, or spaces. */
 function plainRegion(region: string): string {
   return (region.trim().split("/").at(-1) ?? "").replace(/\s+/g, "").toLowerCase();
@@ -165,7 +175,7 @@ export function samePlace(
   if (kind === "region") return plainRegion(one) === plainRegion(other);
   if (one.toLowerCase() === other.toLowerCase()) return true;
   const number = (project: string) => /^\d+$/.test(project);
-  return PLACES[provider]?.account === "project" && number(one) !== number(other)
+  return placeRow(provider)?.account === "project" && number(one) !== number(other)
     ? undefined
     : false;
 }
@@ -237,7 +247,7 @@ export async function managedPlace(
   plan: Pick<DeployPlan, "infra" | "target">,
   outputs?: Readonly<Record<string, unknown>>,
 ): Promise<ManagedPlace> {
-  const says = PLACES[plan.target.provider];
+  const says = placeRow(plan.target.provider);
   if (says === undefined) return {};
   const state = await readState(paths, plan);
   const known = Object.entries(state.outputs).map(([name, { value }]) => [name, value]);
@@ -262,7 +272,7 @@ export async function placeOf(
   outputs?: Readonly<Record<string, unknown>>,
 ): Promise<ManagedPlace> {
   const { region } = plan.target as { region?: string };
-  const planned = PLACES[plan.target.provider]?.planned;
+  const planned = placeRow(plan.target.provider)?.planned;
   const account =
     (await managedPlace(deps.paths, plan, outputs)).account ??
     planned?.account(plan) ??
@@ -276,7 +286,7 @@ export async function placeOf(
 /** What `kind` is called on the plan's cloud. */
 function wordFor(plan: Pick<DeployPlan, "target">, kind: keyof ManagedPlace): string {
   if (kind === "group") return "resource group";
-  return kind === "region" ? kind : (PLACES[plan.target.provider]?.account ?? kind);
+  return kind === "region" ? kind : (placeRow(plan.target.provider)?.account ?? kind);
 }
 
 /** What another place means, wherever it is said. */
@@ -335,7 +345,7 @@ export async function requireOwnPlace(
   input: { command: string; engine?: Pick<IacEngine, "output"> },
 ): Promise<void> {
   const { provider, region } = plan.target as { provider: string; region?: string };
-  const cloud = PLACES[plan.target.provider];
+  const cloud = placeRow(plan.target.provider);
   if (cloud === undefined) return;
   const { root, environment, app } = deps.paths;
   const { command, engine } = input;
@@ -451,7 +461,7 @@ export function placedEngine(
   plan: Pick<DeployPlan, "infra" | "target" | "app">,
   engine: IacEngine,
 ): IacEngine {
-  const cloud = PLACES[plan.target.provider];
+  const cloud = placeRow(plan.target.provider);
   if (cloud === undefined) return engine;
   // Once: an apply changes the state, and must have what its plan had.
   let place: Promise<ManagedPlace> | undefined;
