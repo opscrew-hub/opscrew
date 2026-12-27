@@ -12,8 +12,8 @@ import {
   swarmPlanHash,
   swarmServiceEnv,
   swarmServiceUses,
-  swarmStackState,
   swarmStackName,
+  swarmStackState,
   swarmStageFilePath,
 } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
