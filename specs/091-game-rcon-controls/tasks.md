@@ -809,3 +809,21 @@ every game (T9125 to T9137) on T9138 too.
   - **Verify:** `pnpm check`.
   - **Effort:** medium.
   - **Size:** S.
+- [ ] T9141 FiveM: answers over RCON on the game's public port, in Docker and without it
+  - **Condition:** opening an admin login on a public port in Docker is a new exception, so the founder confirms
+    it to the lead before the merge (the dashboard's lead reported his yes on 2026-12-27).
+  - **Owns:** a `fivemserver` row in `packages/plan-schema/src/linuxgsm-rcon.ts`, the public port rule in
+    `packages/plan-schema/src/game-server.ts`, the approval's text, the guide.
+  - **Depends:** T9139.
+  - **First:** in FXServer's source or a container, confirm that it answers on the game's own port, that it speaks
+    the `quake` client's protocol, and how it limits requests. If not, stop and report the size on #666.
+  - **Accept:** as "Consoles on the game's public port" (#601): only when the plan asks, OpsCrew's own
+    32-character password and never a declared one, the public console named in the design summary and in the
+    approval, which also says that FiveM's RCON is off until OpsCrew sets the password. The agent uses it only
+    inside the server or the private network, and never sends a refused password again. Only the RCON line of
+    `server.cfg` changes, and the licence key in that file is never shown. The exception names this one game
+    and protocol; every other public RCON port in Docker stays refused. A real container answers a command
+    and refuses a wrong password.
+  - **Verify:** `pnpm check`.
+  - **Effort:** high.
+  - **Size:** M.
