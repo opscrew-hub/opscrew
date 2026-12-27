@@ -1,7 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { resolveProjectPaths } from "@opscrew/core";
-import { type DeployPlan, writeArtifact } from "@opscrew/plan-schema";
+import { type DeployPlan, DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { networked, splitPlan } from "../network/__fixtures__/plans";
 import { createTestPhaseDeps, fingerprintOf, hostKeyBlob, ownPlan, testPlan } from "../testing";
@@ -129,11 +129,11 @@ describe("givenHostKeys", () => {
   });
 
   it("stops for a second app on a server OpsCrew created for another app", async () => {
-    const plan = ownPlan();
-    const shared = {
+    const plan = ownPlan({ deployed: true });
+    const shared = DeployPlanSchema.parse({
       ...plan,
-      target: { ...plan.target, shares: { app: "first", environment: "prod" } },
-    } as DeployPlan;
+      target: { ...plan.target, shares: { app: "first", provider: "hetzner" } },
+    });
     const { message } = await stopOf(givenHostKeys(await setup(undefined, APP), { plan: shared }));
     expect(message).toContain("OpsCrew created that server");
   });

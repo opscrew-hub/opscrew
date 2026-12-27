@@ -1,6 +1,6 @@
 # Tasks: An own server's host key in a job (118)
 
-One pull request, `claude2/118-host-key-in-jobs`. It merges after the 0.2.18 tag.
+One pull request, `claude2/118-host-key-in-jobs`. It ships in 0.2.18.
 
 - [ ] T11801 The list and where it comes from
   - **Owns:** `packages/agents/src/shared/**`, `packages/agents/src/index.ts`,
@@ -21,6 +21,6 @@ One pull request, `claude2/118-host-key-in-jobs`. It merges after the 0.2.18 tag
   - **Accept:** FR-11808. The example job runs only commands that exist, and says what still needs the
     recovery copy (research R6).
   - **Effort:** low.
-- [ ] T11804 (live, the founder) A job on a hosted runner against an own server
+- [ ] T11804 (live, the founder, after the release) A job on a hosted runner against an own server
   - **Accept:** `status` with the right fingerprint works and with a wrong one stops; the run is
     recorded in `docs/e2e-coverage.md`.

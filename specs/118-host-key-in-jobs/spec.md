@@ -1,6 +1,6 @@
 # Specification: An own server's host key in a job (118)
 
-**Feature:** `118` · **Target release:** 0.2.19 · **Origin:** item 3 of
+**Feature:** `118` · **Target release:** 0.2.18 · **Origin:** item 3 of
 [#403](https://github.com/opscrew-hub/opscrew/issues/403)
 
 ## Goal
