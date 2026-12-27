@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { createSocket as createUdpSocket, type Socket as UdpSocket } from "node:dgram";
 import fs, {
@@ -17,10 +17,13 @@ import { createServer, type Server } from "node:http";
 import { createServer as createTcpServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { createInterface } from "node:readline";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { crc32 } from "node:zlib";
 import { expandFakeSecrets, fakeSecret } from "@opscrew/core/testing";
 import {
+  DOCKER_COMMAND_RCON_PROTOCOLS,
+  type DockerCommandRconProtocol,
   GAME_CONFIG_FORMATS,
   GAME_CONTROL_HANDLERS,
   GAME_QUERY_PROTOCOLS,
@@ -2681,6 +2684,124 @@ describe("the game-server agent's controls and RCON protocols (feature 091)", ()
       expect(noPassword).toMatchObject({ ok: false, delivery: "rcon", receipt: "none" });
       relay.stop();
       expect(relay.lines).toEqual([]);
+    });
+
+    /** A game of the container test's fixture, as a process of its own: its packets, in order. */
+    const fixtureGame = async (protocol: DockerCommandRconProtocol, password = PASSWORD) => {
+      const dir = mkdtempSync(join(tmpdir(), "opscrew-rcon-game-"));
+      const settings = join(dir, "settings.json");
+      writeFileSync(
+        settings,
+        JSON.stringify({ protocol, address: [127, 0, 0, 1].join("."), port: 0, password }),
+      );
+      const server = fileURLToPath(new URL("./__fixtures__/game-rcon-server.mjs", import.meta.url));
+      const child = spawn(process.execPath, [server, settings]);
+      const ended = new Promise((resolve) => child.on("close", resolve));
+      closers.push(async () => {
+        child.kill();
+        await ended;
+        rmSync(dir, { recursive: true, force: true });
+      });
+      const packets: Reply[] = [];
+      const port = await new Promise<number>((resolve, reject) => {
+        child.on("close", () => reject(new Error("The game ended before it listened.")));
+        createInterface({ input: child.stdout }).on("line", (line) => {
+          const packet = JSON.parse(line);
+          if (packet.kind === "ready") resolve(packet.port);
+          else packets.push(packet);
+        });
+      });
+      return { port, packets };
+    };
+    const loadClient = (rconClient: DockerCommandRconProtocol) =>
+      loadAgent<Agent & { checkControlBounds(bounds: object): void }>(
+        renderGameAgentScript({ controls: true, rconCommands: true, rconClient }),
+        "export { checkControlBounds };\n",
+      );
+
+    it.each(DOCKER_COMMAND_RCON_PROTOCOLS)(
+      "speaks %s through the bare-metal agent's client, and never tries a refused password twice",
+      async (protocol) => {
+        const relay = fakeRelay();
+        const game = await fixtureGame(protocol);
+        const agent = await loadClient(protocol);
+        const bounds = commandBounds(game.port, { protocol });
+        expect(await agent.handleAction(bounds, command("w-1", "status"))).toMatchObject({
+          ok: true,
+          delivery: "rcon",
+          receipt: "answered",
+          reply: expect.stringMatching(/^hostname: fixture\n?$/),
+        });
+        await vi.waitFor(() =>
+          expect(game.packets.filter(({ kind }) => kind === "command")).toMatchObject([
+            { body: "status" },
+          ]),
+        );
+
+        const other = await fixtureGame(protocol, `${PASSWORD}x`);
+        const wrong = commandBounds(other.port, { protocol });
+        const refused = await agent.handleAction(wrong, command("w-2", "status"));
+        expect(refused).toMatchObject({ ok: false, receipt: "none", code: "login-refused" });
+        expect(await agent.handleAction(wrong, command("w-3", "status"))).toMatchObject({
+          ok: false,
+          receipt: "none",
+          code: "rcon-refused",
+        });
+        await vi.waitFor(() => expect(other.packets).toEqual([{ kind: "login", ok: false }]));
+        relay.stop();
+        expect(relay.lines).toEqual([]);
+        expect(read("audit.jsonl")).not.toContain(PASSWORD);
+      },
+      20_000,
+    );
+
+    it("says that FiveM's silence can mean a wrong password too, and sends the command once", async () => {
+      const received: string[] = [];
+      const silent = createUdpSocket("udp4", (message) =>
+        received.push(message.toString("latin1")),
+      );
+      closers.push(() => new Promise((resolve) => silent.close(() => resolve())));
+      await new Promise<void>((resolve) =>
+        silent.bind(0, [127, 0, 0, 1].join("."), () => resolve()),
+      );
+      const agent = await loadClient("fivem");
+      const bounds = commandBounds(silent.address().port, { protocol: "fivem" });
+      const reply = await agent.handleAction(bounds, command("f-1", "status"));
+      expect(reply).toMatchObject({ ok: false, receipt: "unknown", code: "timeout-after-send" });
+      expect(reply.error).toContain("After several wrong passwords FiveM gives no answer");
+      expect(received).toEqual([`\xff\xff\xff\xffrcon ${PASSWORD} status`]);
+    }, 20_000);
+
+    it("carries that client only for a game of its protocol, and starts only with that game's bounds", async () => {
+      const plain = renderGameAgentScript({ controls: true, rconCommands: true });
+      expect(plain).not.toContain("OpsCrewGameRcon");
+      expect(renderGameAgentScript({ controls: true, rconClient: "telnet" })).not.toContain(
+        "OpsCrewGameRcon",
+      );
+      for (const protocol of DOCKER_COMMAND_RCON_PROTOCOLS) {
+        const script = renderGameAgentScript({
+          controls: true,
+          rconCommands: true,
+          rconClient: protocol,
+        });
+        expect(script).toContain("globalThis.OpsCrewGameRcon");
+        expect(script.includes("class RconWebSocket")).toBe(protocol === "webrcon");
+        const agent = await loadClient(protocol);
+        const check = (rcon: Record<string, unknown>) => () =>
+          agent.checkControlBounds(commandBounds(25575, rcon));
+        expect(check({ protocol })).not.toThrow();
+        for (const another of ["source", "webrcon", "telnet", "fivem"].filter(
+          (one) => one !== protocol,
+        )) {
+          expect(check({ protocol: another }), another).toThrow("doesn't run together");
+        }
+        expect(() =>
+          agent.checkControlBounds({
+            ...commandBounds(25575, { protocol }),
+            console: "rcon",
+          }),
+        ).toThrow("rcon.commands without console: linuxgsm");
+      }
     });
 
     it("goes through the relay unless the bounds grant it, and starts only with bounds that fit", async () => {

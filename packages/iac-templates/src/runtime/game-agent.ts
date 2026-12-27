@@ -2,6 +2,8 @@
 import { OpsCrewError, sha256Hex } from "@opscrew/core";
 import {
   type DeployPlan,
+  dockerCommandRconProtocol,
+  dockerRconMayBePublic,
   GAME_APP_TMUX_ROOT,
   GAME_CONTROL_HANDLERS,
   GAME_RCON_DIALECTS,
@@ -756,16 +758,12 @@ export function gameAgentControlsLine(
   const rcon = agent.rcon;
   if (rcon !== undefined) {
     const protocol = rcon.protocol ?? "source";
-    const transport =
-      rcon.dialect !== undefined
-        ? GAME_RCON_DIALECTS[rcon.dialect].transport.toUpperCase()
-        : protocol === "bercon"
-          ? "UDP"
-          : "TCP";
+    const transport = linuxGsmRconTransport({ protocol }).toUpperCase();
     const permission = gameRconPermission(agent);
+    const consolePublic = !native && dockerRconMayBePublic(rcon);
     const where = native
       ? "only on the server's loopback address; the firewall never opens its port"
-      : `only on the private ${GAME_RCON_NETWORK} network that the game and the agent alone join, with no port published`;
+      : `only on the private ${GAME_RCON_NETWORK} network that the game and the agent alone join${consolePublic ? "" : ", with no port published"}`;
     const setting = !native
       ? " OpsCrew doesn't set the game's RCON permission in Docker: the game's image does."
       : permission === "admin"
@@ -782,8 +780,18 @@ export function gameAgentControlsLine(
   const commandsOverRcon = gameCommandsOverRcon(plan);
   if (commandsOverRcon) {
     lines.push(
-      "Console commands go over this RCON instead of the game's tmux session (#666), under the same limits, and the reply carries the game's answer. When RCON fails, the command fails too: it is never sent again through the game's console.",
+      "Console commands go over this RCON instead of the game's tmux session (#666), under the same limits, and the reply carries the game's answer. When RCON fails, the command fails too: it is never sent again through the game's console. In some games, ARK and Palworld among them, RCON's password is also the one players become admins with: whoever knows it is an admin in the game.",
     );
+    if (dockerRconMayBePublic(agent.rcon)) {
+      const port = agent.rcon?.port;
+      lines.push(
+        `FiveM's console listens on the game's own port, ${port}/UDP, and where that port is public players reach it from the internet, so no firewall rule can keep it private: anyone on the internet can try passwords there, and only the password protects it, 32 random letters and digits that OpsCrew generates. OpsCrew allows this in Docker only for FiveM. The console is off until the game has a password, so it is this setting that opens it to the internet. The game takes the password readable in each command, so the agent uses the console only on that private network; don't use the password from another computer. Whoever holds the password can run any command of the game's console from anywhere on the internet.`,
+      );
+    } else if (dockerCommandRconProtocol(agent.rcon) !== undefined) {
+      lines.push(
+        "This protocol sends the password and the answers readable, so they stay on that private network inside the server.",
+      );
+    }
   }
   const handlers = [...new Set(rconControls(agent).map((control) => control.handler))];
   const reads = handlers.includes("players.list") || handlers.includes("bans.list");
@@ -832,6 +840,7 @@ const refusedLine = (secret: "password" | "token"): string =>
 const PUBLIC_CONSOLE_SECRET: Partial<Record<LinuxGsmRconProtocol, string>> = {
   goldsrc: "the password readable in each command",
   quake: "the password readable in each command",
+  fivem: "the password readable in each command",
   quakeworld:
     "with each command a hash of the password and the time, which whoever reads it can send again within a minute",
   darkplaces: "with each command a hash of the password that works once",
@@ -913,7 +922,12 @@ function linuxGsmRconLine(
           "For this game RCON's password is also the one players become admins with in the game. An admin password already there that OpsCrew didn't write stays, and RCON stays off until you empty it. The one exception is a password that looks like LinuxGSM's own (admin and eight letters, digits or underscores), which its install makes: OpsCrew replaces it.",
         ]
       : []),
-    ...(game.keepPassword === true
+    ...(game.offAtFirst === true
+      ? [
+          "This console is off until it has a password, so it is OpsCrew that opens it to the internet. A password already there that OpsCrew didn't write stays, and RCON stays off until you empty it.",
+        ]
+      : []),
+    ...(game.keepPassword === true && game.offAtFirst !== true
       ? [
           "LinuxGSM's install usually turns this console on already, with admin and eight letters, digits or underscores as the password: OpsCrew replaces a password of that form. Any other password already there stays, and RCON stays off until you empty it.",
         ]
@@ -1134,6 +1148,7 @@ export function renderGameAgentFiles(plan: DeployPlan): RenderedFile[] {
     }),
     kind: "runtime",
   };
+  const rconClient = dockerCommandRconProtocol(agent.rcon);
   const scriptFile: RenderedFile = {
     path: `${runtimeDir(plan)}/game-agent/game-agent.mjs`,
     content: renderGameAgentScript({
@@ -1141,6 +1156,7 @@ export function renderGameAgentFiles(plan: DeployPlan): RenderedFile[] {
       query: agent.query !== undefined,
       controls: usesControls(agent),
       rconCommands: agent.rcon?.commands === true,
+      ...(rconClient === undefined ? {} : { rconClient }),
       ...(agent.rcon?.dialect === undefined ? {} : { dialect: agent.rcon.dialect }),
     }),
     kind: "runtime",

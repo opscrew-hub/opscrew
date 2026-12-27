@@ -788,7 +788,7 @@ every game (T9125 to T9137) on T9138 too.
 
 ### #666, second part: answers in Docker for four more LinuxGSM games
 
-- [ ] T9139 Rust and 7 Days to Die: `rcon.commands` over `webrcon` and `telnet` in Docker
+- [x] T9139 Rust and 7 Days to Die: `rcon.commands` over `webrcon` and `telnet` in Docker
   - **Owns:** the `gameServer.agent.rcon` rules in `packages/plan-schema/src/game-server.ts`, the Docker agent's
     RCON client in `packages/iac-templates/src/runtime/game-agent.ts` with its templates, the guide.
   - **Reads:** #674, `game-rcon-native`'s clients, `LINUXGSM_RCON_GAMES`.
@@ -800,7 +800,7 @@ every game (T9125 to T9137) on T9138 too.
   - **Verify:** `pnpm check`.
   - **Effort:** high.
   - **Size:** M.
-- [ ] T9140 A declared, generated secret as `passwordVar` (ARK, Palworld)
+- [x] T9140 A declared, generated secret as `passwordVar` (ARK, Palworld)
   - **Owns:** the `passwordVar` check in `packages/agents/src/design/run.ts` and its plan-schema rule, the guide.
   - **Accept:** a variable in `app.env` is accepted only with `secret: true` and `source: generated`; one the
     user types stays refused, as does the agent's own token. The 24 characters stay the least, also after a
@@ -809,7 +809,7 @@ every game (T9125 to T9137) on T9138 too.
   - **Verify:** `pnpm check`.
   - **Effort:** medium.
   - **Size:** S.
-- [ ] T9141 FiveM: answers over RCON on the game's public port, in Docker and without it
+- [x] T9141 FiveM: answers over RCON on the game's public port, in Docker and without it
   - **Decided:** the founder confirmed this new exception, an admin login on a public port in Docker, to the lead
     on 2026-12-27.
   - **Owns:** a `fivemserver` row in `packages/plan-schema/src/linuxgsm-rcon.ts`, the public port rule in
