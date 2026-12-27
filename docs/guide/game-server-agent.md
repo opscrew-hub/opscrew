@@ -2280,11 +2280,14 @@ by the security check, and again by the agent.
 
 ### Moderation dialects and which game has which control
 
-No dialect ever places a player's name or free text on a console line, with one founder-approved
-exception for Minecraft Java's `bans.remove` (ADR 0043, 2026-12-26 amendment): commands carry only
-fixed words, checked numbers and checked ids. Player IP addresses are dropped on the server and
-never returned, logged, audited or quoted in an error. **None of these dialects has been tried on a
-live server yet.**
+No dialect ever places a player's name or free text on a console line, with two founder-approved
+exceptions (ADR 0043, 2026-12-26 amendment): Minecraft Java's `bans.remove`, and games that have no
+id form for moderation commands (where the caller still sends only the entry's 32-hex SHA-256 id,
+the agent takes the exact raw name from the freshly read list, refuses without sending anything if
+the name is `name-unsafe` or `name-shared`, and never removes, replaces or cuts any character).
+Otherwise commands carry only fixed words, checked numbers and checked ids. Player IP addresses are
+dropped on the server and never returned, logged, audited or quoted in an error. **None of these
+dialects has been tried on a live server yet.**
 
 | Dialect | Protocol & where it runs | Server program & version behind fixtures | `playerId` | Supported controls | Notes and what is left out |
 |---|---|---|---|---|---|
@@ -2441,8 +2444,9 @@ hit another player. After `unknown`, you look and decide.
 ### Refusals and what to do
 
 A refused or failed control has `ok: false`, a `code` and an `error` in plain words. With the first
-eleven, nothing was sent to the game. With `player-gone`, `player-changed` and `ban-gone`, the agent
-read a list from the game, but sent nothing that changes the game.
+eleven, nothing was sent to the game. With `player-gone`, `player-changed`, `ban-gone`,
+`name-unsafe` and `name-shared`, the agent read a list from the game, but sent nothing that changes
+the game.
 
 | Code | Why | What to do |
 |---|---|---|
@@ -2460,6 +2464,8 @@ read a list from the game, but sent nothing that changes the game.
 | `player-gone` | That number is no longer on the roster | Refresh the roster |
 | `player-changed` | That number now belongs to another player | Refresh the roster and choose again |
 | `ban-gone` | That id is not on the pages the agent read | Refresh the ban list; the ban may be on another page, or gone |
+| `name-unsafe` | The player's or ban's name cannot be sent safely on this game's console line (for example, it holds quotes, `;`, backslashes, line breaks, control or direction characters, or looks like a slot, id or selector). Nothing is removed, replaced or cut, and nothing was sent | Use the game's console directly if the plan grants it |
+| `name-shared` | More than one player on the roster or entry on the ban list matches that name under the game's rules (exact, without case, or by part), so nothing was sent | Refresh the list, or use the game's console directly if the plan grants it |
 | `ambiguous` | The game's answer wasn't one the agent knows | See `receipt`. With `none`, nothing changed. With `answered`, the command was sent: check before you try again |
 | `login-refused` | The game refused the password just now | Restart the game |
 | `login-timeout` | The game didn't answer the login | Check that the game has finished starting and that its RCON is on |

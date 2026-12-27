@@ -605,7 +605,7 @@ entry in `packages/plan-schema/src/game-server.ts`, `packages/server-agent/src/g
 with its test and `__fixtures__/<id>/`, and the guide. All depend on #658, and
 every game (T9125 to T9137) on T9138 too.
 
-- [ ] T9123 One function checks and places a player's name, for every dialect
+- [x] T9123 One function checks and places a player's name, for every dialect
   - **Owns:** `packages/server-agent/src/game-rcon/dialects/name-arg.ts` and its test; `dialects/common.ts`;
     the dialect interface in `packages/plan-schema/src/game-server.ts`; the contract that carries a control's
     refusal code; the guide.
@@ -628,7 +628,7 @@ every game (T9125 to T9137) on T9138 too.
   - **Verify:** `pnpm check`.
   - **Effort:** xhigh.
   - **Size:** M.
-- [ ] T9124 Source RCON answers in several packets are joined
+- [x] T9124 Source RCON answers in several packets are joined
   - **Owns:** `packages/server-agent/src/game-rcon/source.ts` and its test; `__fixtures__/source/`.
   - **Reads:** plan.md D11; research.md R12 (Source engine, Sandstorm, Squad).
   - **Depends:** #658. Check first what #658 already joins.
@@ -641,7 +641,7 @@ every game (T9125 to T9137) on T9138 too.
   - **Verify:** `pnpm check`.
   - **Effort:** xhigh.
   - **Size:** M.
-- [ ] T9138 An agent carries only its own game's dialect
+- [x] T9138 An agent carries only its own game's dialect
   - **Owns:** `packages/server-agent/scripts/gen-bundle.ts`, `src/generated/`, `src/game-controls/main.ts`,
     `src/game-rcon-native/main.ts` and `src/index.ts` with their tests;
     `packages/iac-templates/src/runtime/{game-agent-script,native-game-agent-script,native-game-rcon}.ts` with

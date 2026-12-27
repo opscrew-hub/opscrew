@@ -3,13 +3,19 @@ import {
   GAME_CONFIG_LIMITS,
   GAME_RCON_DIALECTS,
   type GameRconDialect,
+  type GameRconDialectId,
   type GameServerAction,
   gameNeedsSteamLogin,
   gameServerAgentOf,
   linuxGsmOf,
   linuxGsmRconGame,
 } from "@opscrew/plan-schema";
-import { GAME_CONFIG_SCRIPT, GAME_CONTROLS_SCRIPT, GAME_QUERY_SCRIPT } from "@opscrew/server-agent";
+import {
+  GAME_CONFIG_SCRIPT,
+  GAME_CONTROLS_SCRIPT,
+  GAME_QUERY_SCRIPT,
+  GAME_RCON_DIALECT_SCRIPTS,
+} from "@opscrew/server-agent";
 import {
   GAME_CONFIG_CAPABILITY,
   GAME_KEY_LINES,
@@ -249,15 +255,24 @@ ${start ? '    if (changes && !mutating && await gameStarts("config-edit")) retu
 `;
 
 /**
- * Controls mode's module-level part (feature 091): the controls and RCON fragment and the check of
+ * Controls mode's module-level part (feature 091, T9138): the dialect-free controls and RCON
+ * fragment, optionally followed by the one dialect fragment this plan uses, and the check of
  * version 3 bounds. Built only when controls mode renders.
  */
-function controlsHeader(typed: boolean, linuxGsmRcon: boolean): string {
+function controlsHeader(
+  typed: boolean,
+  linuxGsmRcon: boolean,
+  dialect?: GameRconDialectId,
+): string {
+  const dialectScript = dialect === undefined ? undefined : GAME_RCON_DIALECT_SCRIPTS[dialect];
+  if (dialect !== undefined && dialectScript === undefined) {
+    throw new Error(`No generated RCON dialect fragment for "${dialect}".`);
+  }
   return `${typed ? "" : `\nconst require = createRequire(import.meta.url);\n${STALE_BOUNDS}`}
-// Game controls and RCON (feature 091): OpsCrew's control core and RCON adapters, which set only
+// Game controls and RCON (feature 091): OpsCrew's control core and RCON adapters${dialect === undefined ? "" : `, plus the ${dialect} dialect`}, which set only
 // globalThis.OpsCrewGameControls and reach only the game's RCON on the loopback address.
 ${GAME_CONTROLS_SCRIPT.replace(/\n$/, "")}
-const GAME_CONTROLS = globalThis.OpsCrewGameControls;
+${dialectScript === undefined ? "" : `${dialectScript.replace(/\n$/, "")}\n`}const GAME_CONTROLS = globalThis.OpsCrewGameControls;
 ${linuxGsmRcon ? linuxGsmRconHeader() : ARMA_RCON_HEADER}`;
 }
 
@@ -628,14 +643,17 @@ export function renderNativeGameAgentScript(plan?: DeployPlan): string {
   const linuxGsmRcon = rconConsole || (rconGame !== undefined && rconGame.writes.length > 0);
   const configDialect =
     controls && !linuxGsmRcon && native?.serverScript !== undefined
-      ? Object.entries(GAME_RCON_DIALECTS).find(([, spec]) => {
+      ? (Object.entries(GAME_RCON_DIALECTS).find(([, spec]) => {
           const dialect: GameRconDialect = spec;
           return (
             dialect.configFile !== undefined &&
             dialect.nativeServerScripts?.includes(native.serverScript) === true
           );
-        })?.[0]
+        })?.[0] as GameRconDialectId | undefined)
       : undefined;
+  const embeddedDialect: GameRconDialectId | undefined = controls
+    ? (agent?.rcon?.dialect ?? configDialect)
+    : undefined;
   const rconSecret =
     rconConsole && rconGame.token === true ? GAME_CONSOLE_TOKEN_FORM : "[A-Za-z0-9]{24,128}";
   const held = plan !== undefined && hasRemoteServices(plan);
@@ -657,7 +675,7 @@ const MAX_BYTES = 65536;
 const SYSTEMCTL = "/usr/bin/systemctl";
 const SUDO = "/usr/bin/sudo";
 const noLinks = fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK;
-${typed ? typedHeader() : ""}${controls ? controlsHeader(typed, linuxGsmRcon) : ""}${query ? queryHeader() : ""}${renderNativeGameData(typed, controls, linuxGsmRcon, configDialect)}
+${typed ? typedHeader() : ""}${controls ? controlsHeader(typed, linuxGsmRcon, embeddedDialect) : ""}${query ? queryHeader() : ""}${renderNativeGameData(typed, controls, linuxGsmRcon, configDialect)}
 
 function read(file, credentials) {
   const fd = fs.openSync(file, fs.constants.O_RDONLY | noLinks);

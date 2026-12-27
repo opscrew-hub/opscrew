@@ -8,7 +8,12 @@ import {
   GAME_SERVER_ACTIONS,
   gameServerAgentOf,
 } from "@opscrew/plan-schema";
-import { GAME_CONFIG_SCRIPT, GAME_CONTROLS_SCRIPT, GAME_QUERY_SCRIPT } from "@opscrew/server-agent";
+import {
+  GAME_CONFIG_SCRIPT,
+  GAME_CONTROLS_SCRIPT,
+  GAME_QUERY_SCRIPT,
+  GAME_RCON_DIALECT_SCRIPTS,
+} from "@opscrew/server-agent";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { noWebProcessPlan, testContext, testPlan } from "../__fixtures__/plans";
@@ -1121,9 +1126,23 @@ describe("controls and RCON protocols (feature 091)", () => {
   it("renders the agent in controls mode only with version 3, and as before without it", () => {
     const controls = script(gamePlan(CONTROLS_AGENT));
     expect(controls).toContain(GAME_CONTROLS_SCRIPT.trimEnd());
+    expect(controls).toContain(GAME_RCON_DIALECT_SCRIPTS["arma-reforger"]?.trimEnd() ?? "");
+    expect(controls).not.toContain(GAME_RCON_DIALECT_SCRIPTS["minecraft-java"]?.trimEnd() ?? "");
     expect(controls).toContain("const GAME_CONTROLS = globalThis.OpsCrewGameControls;");
     expect(controls).toContain("...controlsHello(bounds)");
     expect(controls).toContain("parsed.schemaVersion !== 3");
+    // Controls without a dialect embed no dialect fragment (T9138).
+    const noDialect = script(
+      gamePlan({
+        enabled: true,
+        allowedActions: ["status"],
+        controls: [{ id: "gamesrv.ping", version: 1, handler: "test.ping" }],
+      }),
+    );
+    expect(noDialect).toContain(GAME_CONTROLS_SCRIPT.trimEnd());
+    for (const [id, fragment] of Object.entries(GAME_RCON_DIALECT_SCRIPTS)) {
+      expect(noDialect, id).not.toContain(fragment.trimEnd());
+    }
     // Its RCON client is the fragment's: the legacy Source client is gone.
     expect(controls).not.toContain('import net from "node:net";');
     expect(controls).not.toContain("function rconCommand(");
