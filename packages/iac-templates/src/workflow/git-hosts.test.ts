@@ -278,4 +278,19 @@ describe("PIPELINES", () => {
       registryHost: "gitea.com",
     });
   });
+
+  it("defines Forgejo and Gitea run records only on those hosts", () => {
+    expect(CICD_PROVIDERS.filter((p) => PIPELINES[p].forgeRunRecord !== undefined)).toEqual([
+      "forgejo-actions",
+      "gitea-actions",
+    ]);
+  });
+
+  it("chooses the renderer from PIPELINES with no fallback to GitHub", () => {
+    const bogus = {
+      ...planOn("github-actions"),
+      cicd: { ...planOn("github-actions").cicd, provider: "unknown-host" as CicdProvider },
+    };
+    expect(() => renderWorkflowFiles(bogus, context())).toThrow();
+  });
 });

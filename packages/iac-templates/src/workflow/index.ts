@@ -6,10 +6,12 @@ import {
   APP_SERVER,
   activeEdgeProvider,
   appCopyServers,
+  CICD_HOSTS,
   DATA_KEY_ENV_VAR,
   type DeployPlan,
   type ExtraServer,
   gameServerAgentOf,
+  hasCloudFront,
   hasRemoteAppCopies,
   isHostingTarget,
   isManagedCloudTarget,
@@ -62,8 +64,7 @@ import { isOwnSwarmPlan } from "../swarm/own";
 import { sshHostname, tunnelMode } from "../tunnel";
 import type { RenderedFile } from "../types";
 import { agentUploadEnv, agentUploadLines, WITH_RUN_ID } from "./agent";
-import { REGISTRY_USER_SECRET, renderAzurePipeline } from "./azure-pipelines";
-import { renderBitbucketPipeline } from "./bitbucket-pipelines";
+import { REGISTRY_USER_SECRET } from "./azure-pipelines";
 import { buildReads } from "./build";
 import {
   CLOUDFLARE_DEPLOY_SECRETS,
@@ -92,7 +93,7 @@ import {
   type On,
   serviceEnvFiles,
 } from "./env-files";
-import { FORGE_REGISTRY_TOKEN_SECRET, renderForgejoOrGiteaWorkflow } from "./forgejo-gitea";
+import { FORGE_REGISTRY_TOKEN_SECRET } from "./forgejo-gitea";
 import {
   GAME_RCON_PASSWORD_SECRET,
   gameAgentUploadEnv,
@@ -101,8 +102,8 @@ import {
   nativeRconVariable,
 } from "./game-agent";
 import { gameReleaseFiles, gameReleaseLines } from "./game-release";
+import { PIPELINES } from "./git-hosts";
 import { renderGithubPagesWorkflow } from "./github-pages";
-import { renderGitLabPipeline } from "./gitlab";
 import { afterDeployJobs, deployJob, jobsBeforeDeploy } from "./jobs";
 import { linuxGsmCheckScript } from "./linuxgsm";
 import { moveLongRuns, runsFromFile, STEP_SCRIPTS_FOLDER } from "./long-runs";
@@ -692,9 +693,7 @@ function originTokenUpload(plan: DeployPlan, dir: string, on: On): string[] {
   const headerName =
     edgeId !== undefined
       ? edgeProvider(edgeId).capabilities.originAuthHeader
-      : plan.target.provider === "aws" &&
-          plan.target.compute === "ec2-compose" &&
-          plan.target.components.edge?.service === "cloudfront-acm"
+      : hasCloudFront(plan.target)
         ? AWS_CLOUDFRONT_ORIGIN_HEADER
         : undefined;
   if (headerName === undefined) return [];
@@ -2656,12 +2655,11 @@ export function deploySecretNamesFor(plan: DeployPlan): string[] {
   const copyEnvSecrets = appCopyServers(plan).flatMap((server) =>
     copyServerEnvFiles(plan, server).map((env) => env.secret),
   );
+  const login = CICD_HOSTS[plan.cicd.provider].registryLogin(plan.cicd.registry);
   const forgeRegistry =
-    plan.cicd.provider === "forgejo-actions" || plan.cicd.provider === "gitea-actions"
+    login === "optional-token"
       ? [FORGE_REGISTRY_TOKEN_SECRET]
-      : plan.cicd.provider === "azure-pipelines" ||
-          (plan.cicd.provider === "bitbucket-pipelines" &&
-            plan.cicd.registry !== "bitbucket-packages")
+      : login === "user-and-token"
         ? [REGISTRY_USER_SECRET, FORGE_REGISTRY_TOKEN_SECRET]
         : [];
   return [
@@ -2755,20 +2753,11 @@ export function renderWorkflow(plan: DeployPlan, ctx: RuntimeContext): RenderedF
   return renderWorkflowFiles(plan, ctx)[0];
 }
 
-/** The deploy workflow and every repository script it runs. */
-export function renderWorkflowFiles(
+/** The deploy workflow and repository scripts for a repository on GitHub. */
+function renderGitHubWorkflowFiles(
   plan: DeployPlan,
   ctx: RuntimeContext,
 ): [RenderedFile, ...RenderedFile[]] {
-  if (linuxGsmOf(plan) !== undefined) checkGameServerAgent(plan);
-  if (plan.cicd.provider === "gitlab-ci") return [renderGitLabPipeline(plan, ctx)];
-  if (plan.cicd.provider === "azure-pipelines") return [renderAzurePipeline(plan, ctx)];
-  if (plan.cicd.provider === "bitbucket-pipelines") return [renderBitbucketPipeline(plan, ctx)];
-  if (plan.cicd.provider === "forgejo-actions" || plan.cicd.provider === "gitea-actions") {
-    const inline = (input: DeployPlan, context: RuntimeContext) =>
-      renderVpsFiles(input, context, false)[0];
-    return [renderForgejoOrGiteaWorkflow(plan, ctx, inline)];
-  }
   if (plan.target.provider === "cloudflare-workers")
     return [renderCloudflareWorkersWorkflow(plan, ctx)];
   if (plan.target.provider === "github-pages") return [renderGithubPagesWorkflow(plan, ctx)];
@@ -2781,6 +2770,18 @@ export function renderWorkflowFiles(
   if (plan.target.provider === "portainer") return [renderPortainerWorkflow(plan, ctx)];
   if (isOwnSwarmPlan(plan)) return [renderOwnSwarmWorkflow(plan, ctx)];
   return renderVpsFiles(plan, ctx, true);
+}
+
+/** The deploy workflow and every repository script it runs. */
+export function renderWorkflowFiles(
+  plan: DeployPlan,
+  ctx: RuntimeContext,
+): [RenderedFile, ...RenderedFile[]] {
+  if (linuxGsmOf(plan) !== undefined) checkGameServerAgent(plan);
+  return PIPELINES[plan.cicd.provider].render(plan, ctx, {
+    deploy: renderGitHubWorkflowFiles,
+    inline: (input, context) => renderVpsFiles(input, context, false)[0],
+  });
 }
 
 /**

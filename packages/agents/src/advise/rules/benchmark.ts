@@ -4,7 +4,13 @@
  * gives a limit for these, so each threshold is OpsCrew's own, stated with the figure and in
  * docs/guide/benchmark.md.
  */
-import { APP_SERVER, type DeployPlan, gameServerAgentOf, linuxGsmOf } from "@opscrew/plan-schema";
+import {
+  APP_SERVER,
+  DATABASE_KINDS,
+  type DeployPlan,
+  gameServerAgentOf,
+  linuxGsmOf,
+} from "@opscrew/plan-schema";
 import { figureIn } from "../../benchmark/known";
 import type { BenchmarkReport } from "../../benchmark/report";
 import { serverWords } from "../../shared";
@@ -12,7 +18,7 @@ import { targetOf } from "../../shared/servers";
 import { type Basis, type Proposal, type Readings, THRESHOLDS } from "../types";
 
 /** The services that wait for the disk before they say a change is saved. */
-const DATABASES: ReadonlySet<string> = new Set(["postgres", "mysql", "mariadb", "mongodb"]);
+const DATABASES: ReadonlySet<string> = new Set(DATABASE_KINDS);
 
 export function benchmarkRules(readings: Readings): Proposal[] {
   return [

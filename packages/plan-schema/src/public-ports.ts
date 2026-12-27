@@ -5,6 +5,7 @@
  */
 import { z } from "zod";
 import { APP_SERVER } from "./components";
+import { EDGE_PROVIDER_IDS } from "./edges";
 import {
   type CloudProvider,
   isCloudProvider,
@@ -212,7 +213,7 @@ export type SharedWeb = z.output<typeof SharedWebSchema>;
  * Whom ports 80 and 443 of a server are open to: everyone (`any`), or only the addresses of the
  * edge provider named (`deployment.webPortsOpenTo`, spec 108).
  */
-export const WebPortsOpenToSchema = z.enum(["any", "cloudflare", "bunny", "gcore", "fastly"]);
+export const WebPortsOpenToSchema = z.enum(["any", ...EDGE_PROVIDER_IDS]);
 export type WebPortsOpenTo = z.output<typeof WebPortsOpenToSchema>;
 
 /**

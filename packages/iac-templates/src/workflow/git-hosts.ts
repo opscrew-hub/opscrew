@@ -32,6 +32,13 @@ export interface ImageRepository {
   repo?: string;
 }
 
+/** What a Forgejo or Gitea instance's run API holds of a run, as jq reads it (`jobs.ts`). */
+export interface ForgeRunRecord {
+  readonly name: string;
+  readonly since: string;
+  readonly fields: string;
+}
+
 /** The pipeline OpsCrew writes for one Git host. */
 export interface GitHostPipeline extends GitHostFacts {
   /** The deploy pipeline and every repository script it runs. */
@@ -47,6 +54,12 @@ export interface GitHostPipeline extends GitHostFacts {
   image(plan: Pick<DeployPlan, "app" | "cicd">, repository?: ImageRepository): string;
   /** The deployment environment of an app's environment; where the platform has none, its name. */
   environmentName(plan: DeployPlan): string;
+  /**
+   * What a Forgejo or Gitea instance's run record (`GET /api/v1/repos/{owner}/{repo}/actions/runs/{id}`,
+   * where the id is `GITHUB_RUN_ID`) holds of a run, as jq reads it: the event, the repository,
+   * the commit and the ref's branch. Absent elsewhere.
+   */
+  forgeRunRecord?: ForgeRunRecord;
 }
 
 /** `<owner>/<repo>`, with a placeholder for what isn't known. */
@@ -62,7 +75,7 @@ const defaultHost = ({ cicd }: Pick<DeployPlan, "cicd">) =>
   gitPlatformByCicdProvider(cicd.provider).defaultHost;
 
 /** Forgejo's and Gitea's workflow: GitHub's, adapted to the instance the repository is on. */
-const FORGE: Omit<GitHostPipeline, keyof GitHostFacts> = {
+const FORGE: Omit<GitHostPipeline, keyof GitHostFacts | "forgeRunRecord"> = {
   render: (plan, ctx, github) => [renderForgejoOrGiteaWorkflow(plan, ctx, github.inline)],
   image: (plan, repository) => {
     const host = normalizeHost(plan.cicd.registryHost ?? plan.cicd.host, defaultHost(plan));
@@ -92,8 +105,28 @@ export const PIPELINES: Readonly<Record<CicdProvider, GitHostPipeline>> = {
     },
     environmentName: (plan) => gitlabEnvironmentName(plan),
   },
-  "forgejo-actions": { ...PIPELINE_FACTS["forgejo-actions"], ...FORGE },
-  "gitea-actions": { ...PIPELINE_FACTS["gitea-actions"], ...FORGE },
+  "forgejo-actions": {
+    ...PIPELINE_FACTS["forgejo-actions"],
+    ...FORGE,
+    // Forgejo's `event` is empty for a run started by hand, so its `trigger_event` counts, and
+    // the ref is in the event's own payload.
+    forgeRunRecord: {
+      name: "Forgejo",
+      since: "12.0",
+      fields:
+        '.trigger_event, .repository.full_name, .commit_sha, (.event_payload | fromjson | .ref // "" | if startswith("refs/heads/") then .[11:] else "(no branch)" end)',
+    },
+  },
+  "gitea-actions": {
+    ...PIPELINE_FACTS["gitea-actions"],
+    ...FORGE,
+    // Gitea leaves `head_branch` out for a tag; Gitea 1.25 and 1.26 say `push` for a scheduled run.
+    forgeRunRecord: {
+      name: "Gitea",
+      since: "1.25",
+      fields: '.event, .repository.full_name, .head_sha, (.head_branch // "(no branch)")',
+    },
+  },
   "azure-pipelines": {
     ...PIPELINE_FACTS["azure-pipelines"],
     render: (plan, ctx) => [renderAzurePipeline(plan, ctx)],
