@@ -14,11 +14,12 @@ import type { RuntimeContext } from "../runtime";
 import { shellQuote } from "../runtime/services";
 import type { RenderedFile } from "../types";
 import { imageScanLines, SCAN_FROM_DOCKER } from "./image-scan";
-import { deployJobMinutes } from "./job-limit";
+import { deployJobMinutes, gitlabJobTimeouts } from "./job-limit";
 import {
   dockerBuildLines,
   GUARD_FUNCTIONS,
   labelLines,
+  ROLLBACK_TARGET_FILE,
   readVar,
   serverSteps,
   sshPreamble,
@@ -237,6 +238,28 @@ export function renderGitLabPipeline(plan: DeployPlan, ctx: RuntimeContext): Ren
     ...(onMachine ? { sshDir: "$OPSCREW_SSH_DIR", onExit: "remove_ssh_dir" } : {}),
   });
   const guards = [...registrySetup(plan), ...guardLines(plan, !onServer)];
+  const rollbackGuards = [
+    ...registrySetup(plan),
+    GUARD_FUNCTIONS,
+    [
+      'safe_word CI_REGISTRY_IMAGE "$APP_IMAGE_BASE"',
+      ...(onServer
+        ? []
+        : [`safe_word ${deploySecretName(plan, DEPLOY_SECRETS.host)} "$DEPLOY_HOST"`]),
+    ].join("\n"),
+  ];
+  const rollbackAfterScript = server.rollback({
+    before: sshDirLines,
+    guards: rollbackGuards,
+    when: [
+      `if [ "\${CI_JOB_STATUS:-}" = success ]; then rm -f ${ROLLBACK_TARGET_FILE}; exit 0; fi`,
+    ],
+    installSsh: selfHosted
+      ? []
+      : [
+          "if ! command -v ssh > /dev/null 2>&1; then apk add --no-cache openssh-client || true; fi",
+        ],
+  });
 
   /** A push, or a pipeline started by hand or by the API, on the branch, for this environment. */
   const deployRules = [
@@ -308,14 +331,18 @@ export function renderGitLabPipeline(plan: DeployPlan, ctx: RuntimeContext): Ren
   };
 
   // A project's own limit is an hour by default, as the release command's; LinuxGSM's install may take
-  // longer.
+  // longer. Set RUNNER_SCRIPT_TIMEOUT and RUNNER_AFTER_SCRIPT_TIMEOUT so both fit in the job limit
+  // and `after_script` still runs after a script timeout.
   const jobMinutes = deployJobMinutes(plan);
   const releaseTimeout = jobMinutes === undefined ? {} : { timeout: `${jobMinutes / 60} hours` };
+  const deployTimeouts = gitlabJobTimeouts(plan, jobMinutes, true);
+  const rollbackTimeouts = gitlabJobTimeouts(plan, undefined, false);
   const deployJob: Record<string, unknown> = {
     stage: "deploy",
     ...sshMachine,
     needs: [{ job: jobId("build"), artifacts: true }],
     ...releaseTimeout,
+    variables: deployTimeouts,
     resource_group: `opscrew-${app}`,
     environment: {
       name: envName,
@@ -333,6 +360,7 @@ export function renderGitLabPipeline(plan: DeployPlan, ctx: RuntimeContext): Ren
         report: "deploy.env",
       })
       .concat(server.deployed('"$APP_IMAGE"')),
+    after_script: rollbackAfterScript,
     artifacts: { reports: { dotenv: "deploy.env" } },
   };
 
@@ -370,6 +398,7 @@ export function renderGitLabPipeline(plan: DeployPlan, ctx: RuntimeContext): Ren
   const rollbackJob: Record<string, unknown> = {
     stage: "deploy",
     ...sshMachine,
+    variables: rollbackTimeouts,
     resource_group: `opscrew-${app}`,
     environment: {
       name: envName,
@@ -387,6 +416,7 @@ export function renderGitLabPipeline(plan: DeployPlan, ctx: RuntimeContext): Ren
         report: "rollback.env",
       })
       .concat(server.deployed('"$TARGET_IMAGE"')),
+    after_script: rollbackAfterScript,
     artifacts: { reports: { dotenv: "rollback.env" } },
   };
 
