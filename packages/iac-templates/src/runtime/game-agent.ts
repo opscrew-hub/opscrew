@@ -1,6 +1,8 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: Compose interpolation, not JavaScript templates.
 import { OpsCrewError, sha256Hex } from "@opscrew/core";
 import {
+  CICD_HOSTS,
+  DEFAULT_CICD_PROVIDER,
   type DeployPlan,
   GAME_APP_TMUX_ROOT,
   GAME_CONTROL_HANDLERS,
@@ -37,6 +39,7 @@ import {
   linuxGsmRconTransport,
   normalizeContainerPath,
   normalizeGameRelativePath,
+  onGitHub,
   onOneServer,
 } from "@opscrew/plan-schema";
 import {
@@ -448,7 +451,7 @@ export function checkGameServerAgent(plan: DeployPlan): void {
     // There, whoever may start a pipeline may replace a variable for that run, so they would choose
     // a password that works from the internet. A token only the game makes can't be chosen.
     if (
-      plan.cicd.provider === "bitbucket-pipelines" &&
+      PIPELINE_FACTS[plan.cicd.provider].pinsServerAddress &&
       (agent.console === "rcon" || agent.rcon?.dialect !== undefined) &&
       own?.token !== true &&
       (linuxGsmRconReachable(own) || own?.adminPassword === true)
@@ -459,7 +462,7 @@ export function checkGameServerAgent(plan: DeployPlan): void {
           : `gameServer.agent.rcon with dialect ${agent.rcon?.dialect} can't run`;
       throw new OpsCrewError(
         "INVALID_INPUT",
-        `${what} for ${script} on Bitbucket: ${linuxGsmRconReachable(own) ? "the game's remote console answers on its public port" : "RCON's password also makes a player an admin in the game"}, and anyone allowed to start a pipeline there can replace the password for that run with one they know.`,
+        `${what} for ${script} on ${CICD_HOSTS[plan.cicd.provider].platform}: ${linuxGsmRconReachable(own) ? "the game's remote console answers on its public port" : "RCON's password also makes a player an admin in the game"}, and anyone allowed to start a pipeline there can replace the password for that run with one they know.`,
         {
           hint: "Set gameServer.agent.console to linuxgsm and remove gameServer.agent.rcon: console commands then reach the game without a password. In opscrew/declared.yaml the two are game.agent.console and game.agent.rcon.",
         },
@@ -730,8 +733,8 @@ export function gameAgentControlsLine(
       ? linuxGsmRconGame(linuxGsmOf(plan)?.serverScript)
       : undefined;
   if (own !== undefined && agent.rcon !== undefined) {
-    const onGitHub = (plan.cicd?.provider ?? "github-actions") === "github-actions";
-    const secrets = onGitHub ? "GitHub's secrets" : "the Git host's deploy secrets";
+    const github = onGitHub({ provider: plan.cicd?.provider ?? DEFAULT_CICD_PROVIDER });
+    const secrets = github ? "GitHub's secrets" : "the Git host's deploy secrets";
     lines.push(linuxGsmRconLine(own, agent.rcon, agent.allowedActions, secrets));
     if (agent.rcon.dialect === undefined) return lines.join(" ");
     const handlers = [...new Set(rconControls(agent).map((control) => control.handler))];
@@ -1075,7 +1078,7 @@ export function gameAgentBoundsHash(plan: DeployPlan): string | undefined {
 /** Off GitHub, where a native game's deploy takes its agent's address and token from (#637). */
 function nativeAgentPlaces(plan: DeployPlan): string {
   const { provider } = plan.cicd;
-  if (linuxGsmOf(plan) === undefined || provider === "github-actions") return "";
+  if (linuxGsmOf(plan) === undefined || onGitHub(plan.cicd)) return "";
   const stored = PIPELINE_FACTS[provider].valuesPlace(gameAgentVariables(plan));
   return ` Each deploy takes the dashboard's address and the agent's token from ${stored}. You store them there; until then the agent waits.`;
 }

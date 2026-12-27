@@ -1,10 +1,11 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are bash and GitHub Actions syntax, not JavaScript templates.
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { type DeployPlan, onGitHub } from "@opscrew/plan-schema";
 import { ACTIONS, TOOLS } from "../pins";
 import type { RenderContext } from "../types";
 import { buildJob } from "./build";
 import { changesJob } from "./changes";
 import { escapeRegex, forgeHosts, onForge } from "./forgejo-gitea";
+import { PIPELINES } from "./git-hosts";
 import { pausedJob, unpaused } from "./pause";
 import { retentionScript } from "./retention";
 import {
@@ -129,33 +130,15 @@ const GITHUB_RUNS: RunSource = {
 };
 
 /**
- * What each instance's run record (`GET /api/v1/repos/{owner}/{repo}/actions/runs/{id}`, where the
- * id is `GITHUB_RUN_ID`) holds of a run, as jq reads it: the event, the repository, the commit and
- * the ref's branch. Forgejo's `event` is empty for a run started by hand, so its `trigger_event`
- * counts, and the ref is in the event's own payload; Gitea leaves `head_branch` out for a tag.
- * Gitea 1.25 and 1.26 say `push` for a scheduled run, which then counts as one: it too built a
- * commit of that branch. `since` is the first version with this endpoint.
- */
-const FORGE_RUNS = {
-  "forgejo-actions": {
-    name: "Forgejo",
-    since: "12.0",
-    fields:
-      '.trigger_event, .repository.full_name, .commit_sha, (.event_payload | fromjson | .ref // "" | if startswith("refs/heads/") then .[11:] else "(no branch)" end)',
-  },
-  "gitea-actions": {
-    name: "Gitea",
-    since: "1.25",
-    fields: '.event, .repository.full_name, .head_sha, (.head_branch // "(no branch)")',
-  },
-} as const;
-
-/**
  * Forgejo's and Gitea's {@link RunSource}: the plan's own instance. Its API gets the job's token in
  * a header from standard input, and no redirect is followed.
  */
 function forgeRuns(plan: DeployPlan): RunSource {
-  const { name, since, fields } = FORGE_RUNS[plan.cicd.provider as keyof typeof FORGE_RUNS];
+  const record = PIPELINES[plan.cicd.provider].forgeRunRecord;
+  if (record === undefined) {
+    throw new Error(`${plan.cicd.provider} has no Forgejo/Gitea run record.`);
+  }
+  const { name, since, fields } = record;
   const { host } = forgeHosts(plan);
   const start =
     "Start this workflow with the digest and the commit tag of an image in this repository's packages.";
@@ -532,11 +515,11 @@ export function retentionJob(plan: DeployPlan, deploys = true): string[] {
  */
 export function afterDeployJobs(plan: DeployPlan): string[] {
   if (promoted(plan)) return ["", ...labelJob(plan)];
-  const onGitHub = plan.cicd.provider === "github-actions";
+  const github = onGitHub(plan.cicd);
   return [
-    ...(onGitHub && plan.supplyChain.sign ? ["", ...signJob()] : []),
-    ...(onGitHub && plan.cicd.deployTags.enabled ? ["", ...deployTagsJob(plan)] : []),
-    ...(onGitHub ? ["", ...retentionJob(plan)] : []),
+    ...(github && plan.supplyChain.sign ? ["", ...signJob()] : []),
+    ...(github && plan.cicd.deployTags.enabled ? ["", ...deployTagsJob(plan)] : []),
+    ...(github ? ["", ...retentionJob(plan)] : []),
     "",
     ...labelJob(plan),
   ];
