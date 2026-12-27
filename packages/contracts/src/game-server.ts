@@ -17,7 +17,9 @@ export const GAME_RCON_PROTOCOLS = ["source", "bercon"] as const;
 export type GameRconCoreProtocol = (typeof GAME_RCON_PROTOCOLS)[number];
 
 /**
- * GoldSrc and Quake-family RCON protocols over UDP at the game's own port (#601).
+ * GoldSrc and Quake-family RCON protocols over UDP at the game's own port (#601). `goldsrc`,
+ * `quake` and `fivem` send the password readable; `quakeworld` sends a hash with the time, and
+ * `darkplaces` sends a hash with a challenge.
  */
 export const DATAGRAM_RCON_PROTOCOLS = [
   "goldsrc",
@@ -93,8 +95,10 @@ export const GAME_CONFIG_FORMATS = [
 export type GameConfigFormat = (typeof GAME_CONFIG_FORMATS)[number];
 
 /**
- * The config file formats a native LinuxGSM port target may name (feature 094): the first four of
- * {@link GAME_CONFIG_FORMATS}.
+ * The config file formats a native LinuxGSM port target may name (feature 094): stays at the first
+ * four of {@link GAME_CONFIG_FORMATS} (`json`, `ini`, `properties`, `keyvalue`). The later formats
+ * in {@link GAME_CONFIG_FORMATS} are for `writableConfigs` alone, so adding a new config format
+ * does not add it here.
  */
 export const LINUXGSM_PORT_FORMATS = [
   "json",

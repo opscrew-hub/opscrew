@@ -1,7 +1,8 @@
 /**
- * Feature 091 (#634): guarantees the native RCON formats, protocols and dialect facts mirrored in
+ * Feature 091 (#634, #664): guarantees the native RCON dialect facts still mirrored in
  * `@opscrew/connector-ssh-host` (which does not import `@opscrew/plan-schema`) stay identical to
- * `@opscrew/plan-schema`'s authoritative tables.
+ * `@opscrew/plan-schema`'s authoritative `GAME_RCON_DIALECTS`, and verifies that both packages
+ * share the canonical RCON formats and protocols directly from `@opscrew/contracts`.
  */
 import {
   NATIVE_RCON_DIALECTS,
