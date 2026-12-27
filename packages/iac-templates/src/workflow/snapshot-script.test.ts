@@ -31,6 +31,7 @@ import {
   FAKE_FLOCK,
   fakeBin,
   runSh,
+  runShLost,
   shWorks,
   write,
 } from "./__fixtures__/sh";
@@ -1182,6 +1183,26 @@ describe.skipIf(!shWorks())("snapshot.sh", { timeout: 300_000 }, () => {
       expect(running("worker")).toBe(true);
       expect(existsSync(`${work}/paused`)).toBe(false);
       expect(existsSync(at(".snapshots/.held"))).toBe(false);
+    });
+
+    it("holds and resumes the app for its extra servers' data when the connection is lost", () => {
+      server();
+      const lost = (...args: string[]) =>
+        runShLost(appHoldCommands(BASE), args, {
+          WORK: work,
+          OPSCREW_APPS_DIR: appsDir(),
+          OPSCREW_EDGE_DIR: `${work}/srv/edge`,
+          LOST: "1",
+        });
+      expect(lost("hold", "1.1")).toBe(0);
+      expect(running("app")).toBe(false);
+      expect(running("worker")).toBe(false);
+      expect(read(at(".others.held"))).toBe("1.1\n");
+      expect(lost("resume")).toBe(0);
+      expect(running("app")).toBe(true);
+      expect(running("worker")).toBe(true);
+      expect(existsSync(`${work}/paused`)).toBe(false);
+      expect(existsSync(at(".others.held"))).toBe(false);
     });
 
     it("keeps what an unfinished restore's hold says when it holds again", () => {

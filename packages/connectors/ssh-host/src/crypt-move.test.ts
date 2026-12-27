@@ -597,6 +597,19 @@ describe.skipIf(!SH_OK)("crypt-move real-shell execution (T8106)", () => {
       const res = h.run(renderCryptMoveOutScript(plan), OLD_COMPOSE);
       expect(res.status, res.stderr).toBe(0);
 
+      // The same over a connection that is lost: the move goes on to its end (#671).
+      const lost = createMoveHarness();
+      lost.write("/srv/apps/shop/compose.yaml", NEW_COMPOSE);
+      lost.write("/srv/crypt/shop/data/db/rows.dat", "decrypted rows");
+      lost.write("/srv/opscrew-crypt/shop.luks", "LUKS");
+      lost.write("/etc/opscrew/crypt/shop.conf", "schemaVersion=1\n");
+      expect(lost.runLost(renderCryptMoveOutScript(plan), OLD_COMPOSE)).toBe(0);
+      expect(lost.read("/srv/data/shop/db/rows.dat")).toBe("decrypted rows");
+      expect(lost.read("/srv/apps/shop/compose.yaml")).toBe(OLD_COMPOSE);
+      expect(lost.calls().some((c) => c.startsWith("docker compose") && c.includes(" up "))).toBe(
+        true,
+      );
+
       expect(h.read("/srv/data/shop/db/rows.dat")).toBe("decrypted rows");
       expect(h.read("/srv/apps/shop/compose.yaml")).toBe(OLD_COMPOSE);
       expect(h.exists("/srv/apps/shop/.snapshots/snap1/about.json")).toBe(true);
