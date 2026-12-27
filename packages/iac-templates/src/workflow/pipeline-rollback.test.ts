@@ -1053,6 +1053,39 @@ describe.skipIf(!hasBash)(
       expect(readAppFile(".failed-deploy/about")).toContain("failed=check");
     });
 
+    it.each(HOSTS)(
+      "$name first deploy with only the game-server agent on creates no .env.previous (#659 review)",
+      (host) => {
+        const gamePlan = DeployPlanSchema.parse({
+          ...planForHost(noWebProcessPlan(), host),
+          gameServer: {
+            agent: {
+              enabled: true,
+              worldDir: "world",
+              allowedActions: ["restart"],
+            },
+          },
+        });
+        resetWork(gamePlan);
+        const NEW = `${host.imageBase}@${NEW_DIGEST}`;
+        const token = `opscrew_game_agent_${"a".repeat(43)}`;
+        const url = "wss://dashboard.opscrew.dev/agent";
+        const gameAgentEnv: Record<string, string> =
+          host.id === "bitbucket"
+            ? { OPSCREW_GAME_AGENT_CONNECTION: `${url} ${token}` }
+            : { OPSCREW_GAME_AGENT_URL: url, OPSCREW_GAME_AGENT_TOKEN: token };
+        const { deploy, rollback } = runHostDeploy(host, gamePlan, NEW, {
+          extra: { ...gameAgentEnv, APP_CRASH: "1" },
+        });
+        expect(deploy.status).not.toBe(0);
+        // agent.write put OPSCREW_DEPLOY_UID/GID into .env before savePreviousLine ran,
+        // yet no .env.previous was saved because .env held no APP_IMAGE=.
+        expect(readAppFile(".env", "bot")).toContain("OPSCREW_DEPLOY_UID=");
+        expect(existsSync(join(work, "srv/apps/bot/.env.previous"))).toBe(false);
+        expect(rollback.output).toContain("there is no earlier version to restore (first deploy");
+      },
+    );
+
     describe("when ssh is missing from PATH (#659 review)", () => {
       /**
        * Builds a PATH directory containing coreutils and fake server tools (docker/scp/flock/sleep/

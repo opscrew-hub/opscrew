@@ -184,7 +184,7 @@ pipelines:
                   - scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' 'opscrew/runtime/edge' "deploy@$DEPLOY_HOST:/srv/apps/shop/"
                   - (if [ -f "\${OPSCREW_APP_ENV:-}" ]; then cat "\${OPSCREW_APP_ENV}"; else printf '%s\\n' "\${OPSCREW_APP_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/shop/.start.switched && umask 077 && { if [ -f /srv/apps/shop/app.env ]; then cp -p /srv/apps/shop/app.env /srv/apps/shop/app.env.previous; else rm -f /srv/apps/shop/app.env.previous; fi; } && cat > /srv/apps/shop/app.env'
                   - (if [ -f "\${OPSCREW_SERVICE_DB_ENV:-}" ]; then cat "\${OPSCREW_SERVICE_DB_ENV}"; else printf '%s\\n' "\${OPSCREW_SERVICE_DB_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && cat > /srv/apps/shop/db.env'
-                  - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/shop && rm -f .env.previous && if [ -f .env ]; then cp .env .env.previous; fi'
+                  - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/shop && rm -f .env.previous && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous; fi'
                   - |-
                     START_SCRIPT_TMP="$(umask 077 && mktemp)"
                     cat <<'OPSCREW_SWITCH_EOF' > "$START_SCRIPT_TMP"
@@ -947,7 +947,7 @@ pipelines:
             - scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' 'opscrew/runtime/edge' "deploy@$DEPLOY_HOST:/srv/apps/shop/"
             - (if [ -f "\${OPSCREW_APP_ENV:-}" ]; then cat "\${OPSCREW_APP_ENV}"; else printf '%s\\n' "\${OPSCREW_APP_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/shop/.start.switched && umask 077 && { if [ -f /srv/apps/shop/app.env ]; then cp -p /srv/apps/shop/app.env /srv/apps/shop/app.env.previous; else rm -f /srv/apps/shop/app.env.previous; fi; } && cat > /srv/apps/shop/app.env'
             - (if [ -f "\${OPSCREW_SERVICE_DB_ENV:-}" ]; then cat "\${OPSCREW_SERVICE_DB_ENV}"; else printf '%s\\n' "\${OPSCREW_SERVICE_DB_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && cat > /srv/apps/shop/db.env'
-            - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/shop && rm -f .env.previous && if [ -f .env ]; then cp .env .env.previous; fi'
+            - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/shop && rm -f .env.previous && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous; fi'
             - |-
               START_SCRIPT_TMP="$(umask 077 && mktemp)"
               cat <<'OPSCREW_SWITCH_EOF' > "$START_SCRIPT_TMP"
@@ -1830,7 +1830,7 @@ pipelines:
                   - scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' 'opscrew/runtime/edge' "deploy@$DEPLOY_HOST:/srv/apps/shop/"
                   - (if [ -f "\${OPSCREW_APP_ENV:-}" ]; then cat "\${OPSCREW_APP_ENV}"; else printf '%s\\n' "\${OPSCREW_APP_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/shop/.start.switched && umask 077 && { if [ -f /srv/apps/shop/app.env ]; then cp -p /srv/apps/shop/app.env /srv/apps/shop/app.env.previous; else rm -f /srv/apps/shop/app.env.previous; fi; } && cat > /srv/apps/shop/app.env'
                   - (if [ -f "\${OPSCREW_SERVICE_DB_ENV:-}" ]; then cat "\${OPSCREW_SERVICE_DB_ENV}"; else printf '%s\\n' "\${OPSCREW_SERVICE_DB_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && cat > /srv/apps/shop/db.env'
-                  - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/shop && rm -f .env.previous && if [ -f .env ]; then cp .env .env.previous; fi'
+                  - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/shop && rm -f .env.previous && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous; fi'
                   - |-
                     START_SCRIPT_TMP="$(umask 077 && mktemp)"
                     cat <<'OPSCREW_SWITCH_EOF' > "$START_SCRIPT_TMP"
@@ -2593,7 +2593,7 @@ pipelines:
             - scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' 'opscrew/runtime/edge' "deploy@$DEPLOY_HOST:/srv/apps/shop/"
             - (if [ -f "\${OPSCREW_APP_ENV:-}" ]; then cat "\${OPSCREW_APP_ENV}"; else printf '%s\\n' "\${OPSCREW_APP_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/shop/.start.switched && umask 077 && { if [ -f /srv/apps/shop/app.env ]; then cp -p /srv/apps/shop/app.env /srv/apps/shop/app.env.previous; else rm -f /srv/apps/shop/app.env.previous; fi; } && cat > /srv/apps/shop/app.env'
             - (if [ -f "\${OPSCREW_SERVICE_DB_ENV:-}" ]; then cat "\${OPSCREW_SERVICE_DB_ENV}"; else printf '%s\\n' "\${OPSCREW_SERVICE_DB_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && cat > /srv/apps/shop/db.env'
-            - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/shop && rm -f .env.previous && if [ -f .env ]; then cp .env .env.previous; fi'
+            - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/shop && rm -f .env.previous && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous; fi'
             - |-
               START_SCRIPT_TMP="$(umask 077 && mktemp)"
               cat <<'OPSCREW_SWITCH_EOF' > "$START_SCRIPT_TMP"
@@ -3476,7 +3476,7 @@ pipelines:
                   - scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' 'opscrew/runtime/edge' "deploy@$DEPLOY_HOST:/srv/apps/shop/"
                   - (if [ -f "\${OPSCREW_APP_ENV:-}" ]; then cat "\${OPSCREW_APP_ENV}"; else printf '%s\\n' "\${OPSCREW_APP_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/shop/.start.switched && umask 077 && { if [ -f /srv/apps/shop/app.env ]; then cp -p /srv/apps/shop/app.env /srv/apps/shop/app.env.previous; else rm -f /srv/apps/shop/app.env.previous; fi; } && cat > /srv/apps/shop/app.env'
                   - (if [ -f "\${OPSCREW_SERVICE_DB_ENV:-}" ]; then cat "\${OPSCREW_SERVICE_DB_ENV}"; else printf '%s\\n' "\${OPSCREW_SERVICE_DB_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && cat > /srv/apps/shop/db.env'
-                  - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/shop && rm -f .env.previous && if [ -f .env ]; then cp .env .env.previous; fi'
+                  - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/shop && rm -f .env.previous && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous; fi'
                   - |-
                     START_SCRIPT_TMP="$(umask 077 && mktemp)"
                     cat <<'OPSCREW_SWITCH_EOF' > "$START_SCRIPT_TMP"
@@ -4239,7 +4239,7 @@ pipelines:
             - scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' 'opscrew/runtime/edge' "deploy@$DEPLOY_HOST:/srv/apps/shop/"
             - (if [ -f "\${OPSCREW_APP_ENV:-}" ]; then cat "\${OPSCREW_APP_ENV}"; else printf '%s\\n' "\${OPSCREW_APP_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/shop/.start.switched && umask 077 && { if [ -f /srv/apps/shop/app.env ]; then cp -p /srv/apps/shop/app.env /srv/apps/shop/app.env.previous; else rm -f /srv/apps/shop/app.env.previous; fi; } && cat > /srv/apps/shop/app.env'
             - (if [ -f "\${OPSCREW_SERVICE_DB_ENV:-}" ]; then cat "\${OPSCREW_SERVICE_DB_ENV}"; else printf '%s\\n' "\${OPSCREW_SERVICE_DB_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && cat > /srv/apps/shop/db.env'
-            - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/shop && rm -f .env.previous && if [ -f .env ]; then cp .env .env.previous; fi'
+            - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/shop && rm -f .env.previous && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous; fi'
             - |-
               START_SCRIPT_TMP="$(umask 077 && mktemp)"
               cat <<'OPSCREW_SWITCH_EOF' > "$START_SCRIPT_TMP"

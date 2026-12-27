@@ -531,8 +531,9 @@ export function serverSteps(
   const originTlsLines = edgeFiles.originTls ? originTlsWriteLines(plan, onTarget) : [];
   const basicAuthLines = edgeFiles.basicAuth ? basicAuthWriteLines(plan, onTarget) : [];
   const savePreviousLine = onTarget(
-    // The agent's ids are in `.env` before the first deploy's image: no previous version then.
-    `cd ${targetDir} && rm -f .env.previous && if ${dashboard ? 'grep -qs "^APP_IMAGE=" .env' : "[ -f .env ]"}; then cp .env .env.previous; fi`,
+    // An agent's upload writes the deploy user's ids into `.env` before the first deploy's image:
+    // a `.env` without `APP_IMAGE=` holds no previous version.
+    `cd ${targetDir} && rm -f .env.previous && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous; fi`,
   );
   /** `$RUNNING_IMAGE`: the image the server runs now (empty before the first deploy). */
   const runningImageLine = `RUNNING_IMAGE="$( ${onTarget(`cat ${targetDir}/.env 2> /dev/null || true`)} | sed -n 's/^APP_IMAGE=//p')"`;

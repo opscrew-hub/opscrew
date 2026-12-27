@@ -314,7 +314,7 @@ stages:
                         ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/bot'
                         scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/"
                         (if [ -f "\${OPSCREW_APP_ENV:-}" ]; then cat "\${OPSCREW_APP_ENV}"; else printf '%s\\n' "\${OPSCREW_APP_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/bot/.start.switched && umask 077 && { if [ -f /srv/apps/bot/app.env ]; then cp -p /srv/apps/bot/app.env /srv/apps/bot/app.env.previous; else rm -f /srv/apps/bot/app.env.previous; fi; } && cat > /srv/apps/bot/app.env'
-                        ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && rm -f .env.previous && if [ -f .env ]; then cp .env .env.previous; fi'
+                        ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && rm -f .env.previous && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous; fi'
                         START_SCRIPT_TMP="$(umask 077 && mktemp)"
                         cat <<'OPSCREW_SWITCH_EOF' > "$START_SCRIPT_TMP"
                         #!/bin/sh
@@ -862,7 +862,7 @@ stages:
                         ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/bot'
                         scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/"
                         (if [ -f "\${OPSCREW_APP_ENV:-}" ]; then cat "\${OPSCREW_APP_ENV}"; else printf '%s\\n' "\${OPSCREW_APP_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/bot/.start.switched && umask 077 && { if [ -f /srv/apps/bot/app.env ]; then cp -p /srv/apps/bot/app.env /srv/apps/bot/app.env.previous; else rm -f /srv/apps/bot/app.env.previous; fi; } && cat > /srv/apps/bot/app.env'
-                        ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && rm -f .env.previous && if [ -f .env ]; then cp .env .env.previous; fi'
+                        ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && rm -f .env.previous && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous; fi'
                         START_SCRIPT_TMP="$(umask 077 && mktemp)"
                         cat <<'OPSCREW_SWITCH_EOF' > "$START_SCRIPT_TMP"
                         #!/bin/sh
@@ -1606,7 +1606,7 @@ stages:
                         ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/bot'
                         scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/"
                         (if [ -f "\${OPSCREW_APP_ENV:-}" ]; then cat "\${OPSCREW_APP_ENV}"; else printf '%s\\n' "\${OPSCREW_APP_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/bot/.start.switched && umask 077 && { if [ -f /srv/apps/bot/app.env ]; then cp -p /srv/apps/bot/app.env /srv/apps/bot/app.env.previous; else rm -f /srv/apps/bot/app.env.previous; fi; } && cat > /srv/apps/bot/app.env'
-                        ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && rm -f .env.previous && if [ -f .env ]; then cp .env .env.previous; fi'
+                        ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && rm -f .env.previous && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous; fi'
                         START_SCRIPT_TMP="$(umask 077 && mktemp)"
                         cat <<'OPSCREW_SWITCH_EOF' > "$START_SCRIPT_TMP"
                         #!/bin/sh
@@ -2110,7 +2110,7 @@ stages:
                         ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/bot'
                         scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/"
                         (if [ -f "\${OPSCREW_APP_ENV:-}" ]; then cat "\${OPSCREW_APP_ENV}"; else printf '%s\\n' "\${OPSCREW_APP_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/bot/.start.switched && umask 077 && { if [ -f /srv/apps/bot/app.env ]; then cp -p /srv/apps/bot/app.env /srv/apps/bot/app.env.previous; else rm -f /srv/apps/bot/app.env.previous; fi; } && cat > /srv/apps/bot/app.env'
-                        ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && rm -f .env.previous && if [ -f .env ]; then cp .env .env.previous; fi'
+                        ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && rm -f .env.previous && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous; fi'
                         START_SCRIPT_TMP="$(umask 077 && mktemp)"
                         cat <<'OPSCREW_SWITCH_EOF' > "$START_SCRIPT_TMP"
                         #!/bin/sh
@@ -2667,7 +2667,7 @@ pipelines:
                   - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/bot'
                   - scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/"
                   - (if [ -f "\${OPSCREW_APP_ENV:-}" ]; then cat "\${OPSCREW_APP_ENV}"; else printf '%s\\n' "\${OPSCREW_APP_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/bot/.start.switched && umask 077 && { if [ -f /srv/apps/bot/app.env ]; then cp -p /srv/apps/bot/app.env /srv/apps/bot/app.env.previous; else rm -f /srv/apps/bot/app.env.previous; fi; } && cat > /srv/apps/bot/app.env'
-                  - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && rm -f .env.previous && if [ -f .env ]; then cp .env .env.previous; fi'
+                  - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && rm -f .env.previous && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous; fi'
                   - |-
                     START_SCRIPT_TMP="$(umask 077 && mktemp)"
                     cat <<'OPSCREW_SWITCH_EOF' > "$START_SCRIPT_TMP"
@@ -3103,7 +3103,7 @@ pipelines:
             - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/bot'
             - scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/"
             - (if [ -f "\${OPSCREW_APP_ENV:-}" ]; then cat "\${OPSCREW_APP_ENV}"; else printf '%s\\n' "\${OPSCREW_APP_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/bot/.start.switched && umask 077 && { if [ -f /srv/apps/bot/app.env ]; then cp -p /srv/apps/bot/app.env /srv/apps/bot/app.env.previous; else rm -f /srv/apps/bot/app.env.previous; fi; } && cat > /srv/apps/bot/app.env'
-            - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && rm -f .env.previous && if [ -f .env ]; then cp .env .env.previous; fi'
+            - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && rm -f .env.previous && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous; fi'
             - |-
               START_SCRIPT_TMP="$(umask 077 && mktemp)"
               cat <<'OPSCREW_SWITCH_EOF' > "$START_SCRIPT_TMP"
@@ -3658,7 +3658,7 @@ pipelines:
                   - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/bot'
                   - scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/"
                   - (if [ -f "\${OPSCREW_APP_ENV:-}" ]; then cat "\${OPSCREW_APP_ENV}"; else printf '%s\\n' "\${OPSCREW_APP_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/bot/.start.switched && umask 077 && { if [ -f /srv/apps/bot/app.env ]; then cp -p /srv/apps/bot/app.env /srv/apps/bot/app.env.previous; else rm -f /srv/apps/bot/app.env.previous; fi; } && cat > /srv/apps/bot/app.env'
-                  - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && rm -f .env.previous && if [ -f .env ]; then cp .env .env.previous; fi'
+                  - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && rm -f .env.previous && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous; fi'
                   - |-
                     START_SCRIPT_TMP="$(umask 077 && mktemp)"
                     cat <<'OPSCREW_SWITCH_EOF' > "$START_SCRIPT_TMP"
@@ -4050,7 +4050,7 @@ pipelines:
             - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/bot'
             - scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/"
             - (if [ -f "\${OPSCREW_APP_ENV:-}" ]; then cat "\${OPSCREW_APP_ENV}"; else printf '%s\\n' "\${OPSCREW_APP_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/bot/.start.switched && umask 077 && { if [ -f /srv/apps/bot/app.env ]; then cp -p /srv/apps/bot/app.env /srv/apps/bot/app.env.previous; else rm -f /srv/apps/bot/app.env.previous; fi; } && cat > /srv/apps/bot/app.env'
-            - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && rm -f .env.previous && if [ -f .env ]; then cp .env .env.previous; fi'
+            - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && rm -f .env.previous && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous; fi'
             - |-
               START_SCRIPT_TMP="$(umask 077 && mktemp)"
               cat <<'OPSCREW_SWITCH_EOF' > "$START_SCRIPT_TMP"
@@ -8782,7 +8782,7 @@ deploy:
     - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/bot'
     - scp -P 22 -i ~/.ssh/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/"
     - (if [ -f "\${OPSCREW_APP_ENV:-}" ]; then cat "\${OPSCREW_APP_ENV}"; else printf '%s\\n' "\${OPSCREW_APP_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/bot/.start.switched && umask 077 && { if [ -f /srv/apps/bot/app.env ]; then cp -p /srv/apps/bot/app.env /srv/apps/bot/app.env.previous; else rm -f /srv/apps/bot/app.env.previous; fi; } && cat > /srv/apps/bot/app.env'
-    - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && rm -f .env.previous && if [ -f .env ]; then cp .env .env.previous; fi'
+    - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && rm -f .env.previous && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous; fi'
     - |-
       START_SCRIPT_TMP="$(umask 077 && mktemp)"
       cat <<'OPSCREW_SWITCH_EOF' > "$START_SCRIPT_TMP"
@@ -9231,7 +9231,7 @@ rollback:
     - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/bot'
     - scp -P 22 -i ~/.ssh/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/"
     - (if [ -f "\${OPSCREW_APP_ENV:-}" ]; then cat "\${OPSCREW_APP_ENV}"; else printf '%s\\n' "\${OPSCREW_APP_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/bot/.start.switched && umask 077 && { if [ -f /srv/apps/bot/app.env ]; then cp -p /srv/apps/bot/app.env /srv/apps/bot/app.env.previous; else rm -f /srv/apps/bot/app.env.previous; fi; } && cat > /srv/apps/bot/app.env'
-    - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && rm -f .env.previous && if [ -f .env ]; then cp .env .env.previous; fi'
+    - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && rm -f .env.previous && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous; fi'
     - |-
       START_SCRIPT_TMP="$(umask 077 && mktemp)"
       cat <<'OPSCREW_SWITCH_EOF' > "$START_SCRIPT_TMP"
@@ -9896,7 +9896,7 @@ deploy:
     - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/bot'
     - scp -P 22 -i ~/.ssh/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/"
     - (if [ -f "\${OPSCREW_APP_ENV:-}" ]; then cat "\${OPSCREW_APP_ENV}"; else printf '%s\\n' "\${OPSCREW_APP_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/bot/.start.switched && umask 077 && { if [ -f /srv/apps/bot/app.env ]; then cp -p /srv/apps/bot/app.env /srv/apps/bot/app.env.previous; else rm -f /srv/apps/bot/app.env.previous; fi; } && cat > /srv/apps/bot/app.env'
-    - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && rm -f .env.previous && if [ -f .env ]; then cp .env .env.previous; fi'
+    - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && rm -f .env.previous && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous; fi'
     - |-
       START_SCRIPT_TMP="$(umask 077 && mktemp)"
       cat <<'OPSCREW_SWITCH_EOF' > "$START_SCRIPT_TMP"
@@ -10301,7 +10301,7 @@ rollback:
     - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/bot'
     - scp -P 22 -i ~/.ssh/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/"
     - (if [ -f "\${OPSCREW_APP_ENV:-}" ]; then cat "\${OPSCREW_APP_ENV}"; else printf '%s\\n' "\${OPSCREW_APP_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/bot/.start.switched && umask 077 && { if [ -f /srv/apps/bot/app.env ]; then cp -p /srv/apps/bot/app.env /srv/apps/bot/app.env.previous; else rm -f /srv/apps/bot/app.env.previous; fi; } && cat > /srv/apps/bot/app.env'
-    - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && rm -f .env.previous && if [ -f .env ]; then cp .env .env.previous; fi'
+    - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && rm -f .env.previous && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous; fi'
     - |-
       START_SCRIPT_TMP="$(umask 077 && mktemp)"
       cat <<'OPSCREW_SWITCH_EOF' > "$START_SCRIPT_TMP"
