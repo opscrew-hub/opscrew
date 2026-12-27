@@ -73,3 +73,14 @@ At the same time, **Constitution I and IV remain non-negotiable**: all approval 
 - Full AWS OpenTofu plan/apply tests run free and token-less in CI and contributor machines using `floci`, leaving only a narrow optional live pass (real OIDC JWT, ACM DNS-01, CloudFront edge TLS) for throwaway-account verification.
 - Each separately published `@opscrew/provider-*` package adds one staged npm publish approval for the founder.
 
+## Amendment: one entry per cloud in the agents (2026-12-27, feature 119)
+
+- **What moved:** `packages/agents/src/clouds` holds what OpsCrew asks a managed cloud. `CloudFacts` is
+  its words and rules, `Cloud` adds its code for each command, and every cloud answers both in its own
+  folder (`<cloud>/facts.ts`, `<cloud>/cloud.ts`). Shared code reads `cloudFacts(id)` or `cloudOf(id)`.
+- **Why:** shared code compared the ids of three clouds, and a last `else` silently meant Google
+  Cloud. Every member is required, so the type check names what a fourth cloud has to answer.
+- **What stays:** the plugins and their contract are as they were. The entries run in the core, not in
+  a plugin, so approvals, policies and the engine stay there (Part 1).
+- **The guard:** `packages/cli/src/named-hosts.test.ts` fails on a comparison with a cloud's id in
+  shared code.

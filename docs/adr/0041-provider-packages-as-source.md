@@ -338,3 +338,14 @@ imports, and validation and redaction would then load connector code, which the 
 - **Move guide pages into the provider packages and copy them to `docs/guide/`.** This would make
   "the package alone" literal, but it moves seven pages and adds a copy step for one new file
   that edits nothing shared. The lead may still choose it (open question 1 in the tasks file).
+
+## Amendment: object storage is served too (2026-12-27, feature 119)
+
+- **What moved:** the bucket providers, which this decision left for later, now come from the packages
+  by the same mechanism: `objectStorage` in `declaration.json`, and generated copies in the
+  contracts (`OBJECT_STORAGE_PROVIDERS`, `BACKUP_STORAGE_PROVIDERS`) that the plan's enums read.
+- **Why these two lists alone:** they are all that packages below the registry need. The rest is in the
+  definition ([ADR 0029](0029-cloud-provider-contract.md), its amendment).
+- **Not generated:** the managed clouds and the Git hosts. Each has a row of code or of texts in a
+  few tables, which the type check asks for ([ADR 0040](0040-managed-cloud-plugins-and-aws.md) and
+  [ADR 0039](0039-git-platform-contract.md), their amendments).

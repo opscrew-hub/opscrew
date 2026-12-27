@@ -58,3 +58,20 @@ strictly scoped to the fields that have live readers today.
   `GitPlatformClient.limitRepositorySecrets?` (makes and limits the place of secrets that belong to
   no environment) and `GitPlatformClient.authorisePool?` (lets one pipeline use the user's agent
   pool).
+
+## Amendment: three homes for a Git host's facts (2026-12-27, feature 119)
+
+- **What moved:** what differs between Git hosts is in one of three places, by what the fact is about.
+  - **What a plan may say:** `CICD_HOSTS` in `packages/plan-schema/src/cicd-hosts.ts`.
+  - **What the rendered pipeline is like:** `PIPELINES` in
+    `packages/iac-templates/src/workflow/git-hosts.ts`, with the facts its parts read in
+    `git-host-facts.ts` beside it.
+  - **What the platform itself does:** its `GitPlatformDefinition`, in its package.
+- **Why three:** `plan-schema` can't import the platforms, since they import it, and the renderers
+  belong to `iac-templates`. A test in the platforms' registry compares the ids, registries and names
+  that two of them hold.
+- **GitHub stays apart (D5):** sealed secrets, promotion, rollback, previews and signing run on
+  `@opscrew/connector-github`. Code asks `onGitHub(cicd)` for them, and its opposite means "not on
+  GitHub", never one certain other host.
+- **The guard:** `packages/cli/src/named-hosts.test.ts` fails on a comparison with a Git host's id in
+  shared code. Its exceptions are in the test, each with its reason.
