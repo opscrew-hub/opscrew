@@ -144,6 +144,19 @@ Docker Swarm in Portainer.
 - **`118` An own server's host key in a CI job** (#403's third part; the founder, 2026-12-26: the version
   after 0.2.18; no issue yet). The user passes the fingerprint they confirmed (`--host-key`), and a
   job stops when the server shows another one. Nothing is trusted on first contact.
+- **`120` A port that only the app's VPN reaches** (the founder, 2026-12-27: the version after 0.2.18;
+  research in the closed [#684](https://github.com/opscrew-hub/opscrew/issues/684), reopened then). A
+  port of the app or a companion that only devices on the app's private network (056) open, as
+  `opscrew vpn grant` does for the database. It never gets a public port.
+  - **First: a game's own web admin page,** with 7 Days to Die's dashboard. Killing Floor 2 next; Multi
+    Theft Auto, Killing Floor 1, Red Orchestra and Unreal Tournament after a check. A web app's private
+    pages use the same field.
+  - **Each device's access is a plan approved by hash,** and the approval says that it opens an admin
+    page. Refused: the same port in `publicPorts`, and a panel whose first visitor sets the password until
+    it is set.
+  - **FiveM's txAdmin stays out of LinuxGSM's template:** it starts and stops the server itself. It needs a
+    template without LinuxGSM.
+  - **For the plan:** how the owner gets the first login, and plain HTTP inside the VPN or a certificate.
 - **`119` Clouds, Git hosts and object storage from their own packages** (the founder, 2026-12-26: things
   should be modular and extendable wherever possible;
   [#665](https://github.com/opscrew-hub/opscrew/issues/665), 0.2.18).

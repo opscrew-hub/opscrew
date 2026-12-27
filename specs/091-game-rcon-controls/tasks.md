@@ -810,8 +810,8 @@ every game (T9125 to T9137) on T9138 too.
   - **Effort:** medium.
   - **Size:** S.
 - [ ] T9141 FiveM: answers over RCON on the game's public port, in Docker and without it
-  - **Condition:** opening an admin login on a public port in Docker is a new exception, so the founder confirms
-    it to the lead before the merge (the dashboard's lead reported his yes on 2026-12-27).
+  - **Decided:** the founder confirmed this new exception, an admin login on a public port in Docker, to the lead
+    on 2026-12-27.
   - **Owns:** a `fivemserver` row in `packages/plan-schema/src/linuxgsm-rcon.ts`, the public port rule in
     `packages/plan-schema/src/game-server.ts`, the approval's text, the guide.
   - **Depends:** T9139.
