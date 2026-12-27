@@ -58,6 +58,7 @@ export { SEVEN_DAYS_DIALECT } from "./game-rcon/dialects/seven-days";
 export { SOURCE_ENGINE_DIALECT } from "./game-rcon/dialects/source-engine";
 export { SQUAD_DIALECT } from "./game-rcon/dialects/squad";
 export { ZOMBOID_DIALECT } from "./game-rcon/dialects/zomboid";
+export type { RconWrite } from "./game-rcon-native/settings";
 export { AGENT_SCRIPT } from "./generated/bundle";
 export { GAME_CONFIG_SCRIPT } from "./generated/game-config";
 export { GAME_CONTROLS_SCRIPT } from "./generated/game-controls";
