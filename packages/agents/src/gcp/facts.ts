@@ -63,8 +63,7 @@ export const GCP_FACTS: CloudFacts = {
 
   releaseTask: {
     job: "google_cloud_run_v2_job",
-    rights:
-      "The deploy may change and start its job for that, and read what the command wrote.",
+    rights: "The deploy may change and start its job for that, and read what the command wrote.",
     hadBefore: () => undefined,
     charge: () => "",
   },

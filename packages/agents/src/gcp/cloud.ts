@@ -76,7 +76,10 @@ export const GCP_CLOUD: Cloud = {
   running: (deps, input) => gcpApp(deps, input),
   plugin: (deps) => loadGcpPlugin(deps),
   connector: async (deps, { plan, engine, change }) =>
-    resolveGcpConnector(await loadGcpPlugin(deps), await withOwnProject(deps, plan, engine, change)),
+    resolveGcpConnector(
+      await loadGcpPlugin(deps),
+      await withOwnProject(deps, plan, engine, change),
+    ),
   connectorHere: (deps, plugin) => resolveGcpConnector(plugin, deps),
   // Its load balancer has HTTPS from the start.
   withHttps: (target) =>
