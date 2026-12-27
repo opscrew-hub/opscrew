@@ -1,5 +1,6 @@
 /** What Google Cloud calls things and how it behaves (`../clouds`). */
 import { formatUtc } from "@opscrew/secops";
+import { outputText } from "../clouds/outputs";
 import type { CloudFacts } from "../clouds/types";
 
 export const GCP_FACTS: CloudFacts = {
@@ -29,6 +30,53 @@ export const GCP_FACTS: CloudFacts = {
     return { own, allows: { signsLinks: own?.signsLinks === true, s3Key: own === undefined } };
   },
   bucketSignInText: ", with a key for this bucket alone, which OpsCrew writes to Secret Manager",
+  bucketSignIn: ({ s3Key }) => (s3Key === true ? "key" : "google"),
+  store: "bucket",
+  storeConsole: "Google Cloud's console",
+  bucket: {
+    type: "google_storage_bucket",
+    name: "app",
+    attribute: "name",
+    with: [],
+    key: ["google_service_account.files", "google_storage_bucket_iam_member.files_object_user"],
+    rights: ["files_object_user", "runtime_object_user"].map((name) => ({
+      type: "google_storage_bucket_iam_member",
+      name,
+      identity: "member",
+      right: "role",
+    })),
+    outputs: (name) => ({ files: { bucket: name } }),
+  },
+  ownMarks: (app, environment) =>
+    `the labels managed-by=opscrew, app=${app.toLowerCase()} and environment=${environment}`,
+  readsFilesFromOutside: true,
+  leftFilesNote: "",
+  filesGoWithStore: false,
+  filesGone:
+    "They are gone afterwards: OpsCrew can't bring them back. Google Cloud itself keeps what is deleted for a week and bills it (soft delete), unless you changed that.",
+  alwaysConnected: false,
+  completedName: () => false,
+  renamesStore: undefined,
+
+  oldFilesNotes: () => [],
+  undoFilesNote: "",
+
+  releaseTask: {
+    job: "google_cloud_run_v2_job",
+    rights: "The deploy may change and start its job for that, and read what the command wrote.",
+    hadBefore: () => undefined,
+    charge: () => "",
+  },
+
+  // With the load balancer the service takes no visitor at its own address.
+  endpoint: ({ alb_ip, app_endpoint }) => outputText(alb_ip) ?? outputText(app_endpoint),
+  rootAddress: () => undefined,
+  domainProof: { type: "CNAME", output: "acme_validation_records" },
+  // Google issues the certificate only once it is asked, and its load balancer takes a while.
+  certificateMinutes: 30,
+  deploysLeaveStopped: false,
+  keylessFilesHint:
+    "Have the app's code reach the bucket with an S3 client. Then run `opscrew analyze`, `opscrew design` and `opscrew provision`, which makes a key for it, and deploy: the app then keeps that bucket and its files on the server",
 
   dailyBackups: () => true,
   expiresSnapshots: false,

@@ -6,6 +6,7 @@
  */
 import { isStorageKeyName, isStorageRegionName } from "@opscrew/detect";
 import { type DeployPlan, isManagedCloudTarget } from "@opscrew/plan-schema";
+import { factsOfTarget } from "../clouds/facts";
 
 /** Stands for the bucket's name until the infrastructure is there. */
 export const MANAGED_BUCKET = "app-bucket.opscrew.invalid";
@@ -56,9 +57,7 @@ export function bucketSignIn(
   plan: Pick<DeployPlan, "target">,
 ): "role" | "google" | "key" | undefined {
   const config = connectedBucket(plan);
-  if (config === undefined) return undefined;
-  if (plan.target.provider !== "gcp") return "role";
-  return config.s3Key === true ? "key" : "google";
+  return config === undefined ? undefined : factsOfTarget(plan.target)?.bucketSignIn(config);
 }
 
 /** Who else gets at the files of an app that shares its server, by how the app signs in. */

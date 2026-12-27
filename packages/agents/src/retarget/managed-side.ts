@@ -11,7 +11,6 @@ import type {
   ApprovalRequest,
   ManagedCloudConnector,
   ManagedCloudProviderDefinition,
-  ManagedCloudProviderId,
 } from "@opscrew/contracts";
 import {
   exists,
@@ -25,28 +24,17 @@ import {
 import {
   type DeployPlan,
   DeployPlanSchema,
-  type DesignOption,
-  type Requirements,
   type Retarget,
   readArtifact,
 } from "@opscrew/plan-schema";
 import { z } from "zod";
-import type { ManagedCloudVariable } from "../apps/secret-names";
-import { runAwsDesign, runAwsDestroy, runAwsProvision } from "../aws";
-import { loadAwsPlugin, resolveAwsConnector } from "../aws/loader";
-import { runAzureDesign, runAzureDestroy, runAzureProvision } from "../azure";
-import { loadAzurePlugin, resolveAzureConnector } from "../azure/loader";
+import { type Cloud, cloudOfPlan } from "../clouds";
 import type { PhaseDeps } from "../context";
-import { runGcpDesign, runGcpDestroy, runGcpProvision } from "../gcp";
-import { loadGcpPlugin, resolveGcpConnector } from "../gcp/loader";
-import { appliedProject } from "../gcp/project";
 import { managedCloudflareZone } from "../provision/managed-dns";
 import { databasePassword } from "../provision/managed-values";
 import { chooseEngine, readValidJson, writePlan } from "../shared";
-import type { MovedAway } from "../shared/cloud-bucket-life";
 import { stateHoldsNothing } from "../shared/infra-state";
 import { managedCloudName, managedDatabase, previousOutputs } from "../shared/managed-cloud";
-import type { ManagedDnsRecord, ManagedDnsZone } from "../shared/managed-dns";
 import { placedEngine } from "../shared/managed-place";
 import { databaseAt } from "../snapshot/cloud";
 import { movedDatabase } from "./managed-check";
@@ -56,7 +44,7 @@ import { type MoveBase, type MoveSession, moveOf } from "./session";
 import { mysqlDumpVolume } from "./sides/mysql";
 import { pendingStop } from "./steps";
 import { ABORT_COMMAND, RUN_COMMAND } from "./texts";
-import type { RetargetOptions, RetargetResult, RetargetServices } from "./types";
+import type { RetargetOptions, RetargetResult } from "./types";
 
 /** The folder, in OpsCrew's own ones, of what the new side has until the move is finished. */
 const MOVING = "moving";
@@ -330,121 +318,20 @@ export function notHere(side: Pick<CloudSide, "base">, cause?: unknown): OpsCrew
   );
 }
 
-/** What each cloud's phases have in common here. */
-interface CloudPhases {
-  design(
-    deps: PhaseDeps,
-    input: {
-      requirements: Requirements;
-      branch: string;
-      appName: string;
-      choose: (options: readonly DesignOption[]) => Promise<string>;
-    },
-  ): Promise<{ plan: DeployPlan; chosen: DesignOption; warnings: readonly string[] }>;
-  provision(
-    deps: PhaseDeps,
-    input: ProvisionInput,
-  ): Promise<{
-    applyResult?: { outputs: Record<string, unknown> };
-    heldDnsRecords?: readonly ManagedDnsRecord[];
-    renderedFiles: readonly string[];
-    /** Azure's: whether the domain is bound to the app, or the plan that would and waits. */
-    domainBound?: boolean;
-    bindingPlanHash?: string;
-  }>;
-  destroy(
-    deps: PhaseDeps,
-    input: Pick<ProvisionInput, "plan" | "engine"> & {
-      readonly backAt: string;
-      readonly moved: MovedAway;
-    },
-  ): Promise<{ recordsLeft: readonly string[] }>;
-  plugin(
-    deps: PhaseDeps,
-  ): Promise<{ plugin: ManagedCloudProviderDefinition; connector: ManagedCloudConnector }>;
-  /** Where the app answers, whatever its domain says. */
-  endpoint(outputs: Record<string, unknown>): string | undefined;
-  /** What the deploy workflow signs in with, by the workflow's input. */
-  signIn(outputs: Record<string, unknown>): Partial<Record<ManagedCloudVariable["input"], string>>;
+/** The cloud that `side` is at. */
+export const cloudAt = ({ plan }: Pick<CloudSide, "plan">): Cloud => cloudOfPlan(plan);
+
+/**
+ * The package of `cloud`, and its connector to where the terminal is signed in: that is where the new
+ * side is made.
+ */
+export async function connectHere(
+  cloud: Cloud,
+  deps: PhaseDeps,
+): Promise<{ plugin: ManagedCloudProviderDefinition; connector: ManagedCloudConnector }> {
+  const plugin = await cloud.plugin(deps);
+  return { plugin, connector: cloud.connectorHere(deps, plugin) };
 }
-
-const textOf = (value: unknown): string | undefined =>
-  typeof value === "string" && value.trim() !== "" ? value.trim() : undefined;
-
-const given = <K extends string>(values: Record<K, unknown>): Partial<Record<K, string>> =>
-  Object.fromEntries(
-    Object.entries(values).flatMap(([name, value]) => {
-      const text = textOf(value);
-      return text === undefined ? [] : [[name, text]];
-    }),
-  ) as Partial<Record<K, string>>;
-
-interface ProvisionInput {
-  readonly plan: DeployPlan;
-  readonly engine: Parameters<typeof runAwsProvision>[1]["engine"];
-  readonly githubRepo: string;
-  readonly holdAddress: boolean;
-  readonly cloudflare?: ManagedDnsZone;
-  readonly approveHashes?: readonly string[];
-  readonly valueServices: RetargetServices;
-}
-
-/** The clouds a move goes to, each by its own phases. */
-const CLOUDS: Record<ManagedCloudProviderId, CloudPhases> = {
-  aws: {
-    design: (deps, input) => runAwsDesign(deps, { ...input, preview: true }),
-    provision: runAwsProvision,
-    destroy: runAwsDestroy,
-    plugin: async (deps) => {
-      const plugin = await loadAwsPlugin(deps);
-      return { plugin, connector: resolveAwsConnector(plugin, deps) };
-    },
-    endpoint: ({ app_endpoint }) => textOf(app_endpoint),
-    signIn: ({ deploy_role_arn }) => given({ roleArnVar: deploy_role_arn }),
-  },
-  azure: {
-    design: (deps, input) => runAzureDesign(deps, { ...input, preview: true }),
-    provision: runAzureProvision,
-    destroy: runAzureDestroy,
-    plugin: async (deps) => {
-      const plugin = await loadAzurePlugin(deps);
-      return { plugin, connector: resolveAzureConnector(plugin, deps) };
-    },
-    // The app's own name there, for which Azure has a certificate from the start.
-    endpoint: ({ app_fqdn }) => {
-      const name = textOf(app_fqdn);
-      return name === undefined ? undefined : `https://${name}`;
-    },
-    signIn: ({ deploy_client_id }) => given({ clientIdVar: deploy_client_id }),
-  },
-  gcp: {
-    design: (deps, input) => runGcpDesign(deps, { ...input, preview: true }),
-    provision: runGcpProvision,
-    destroy: runGcpDestroy,
-    plugin: async (deps) => {
-      const plugin = await loadGcpPlugin(deps);
-      return { plugin, connector: resolveGcpConnector(plugin, deps) };
-    },
-    // With the load balancer the service takes no visitor at its own address.
-    endpoint: ({ alb_ip, app_endpoint }) => textOf(alb_ip) ?? textOf(app_endpoint),
-    signIn: (outputs) =>
-      given({
-        wifProviderVar: outputs.wif_provider,
-        deployServiceAccountVar: outputs.deploy_service_account,
-        projectIdVar: appliedProject(outputs),
-      }),
-  },
-};
-
-/** The phases of the cloud `provider`. */
-export const cloudPhases = (provider: ManagedCloudProviderId): CloudPhases => CLOUDS[provider];
-
-const providerOf = (plan: Pick<DeployPlan, "target">) =>
-  plan.target.provider as ManagedCloudProviderId;
-
-/** The phases of the cloud that `side` is at. */
-export const phasesOf = ({ plan }: Pick<CloudSide, "plan">): CloudPhases =>
-  cloudPhases(providerOf(plan));
 
 /** The app's infrastructure folder at the new side, as an absolute path. */
 const dirOf = ({ base, plan }: CloudSide) => join(base.deps.paths.root, plan.infra.dir);
@@ -510,7 +397,7 @@ export async function provisionCloud(
   const zone = await cloudZone(move);
   const engine = await engineOf(move);
   const made = await orStop(base, fresh, (deps) =>
-    phasesOf(move).provision(deps, {
+    cloudAt(move).provision(deps, {
       plan,
       engine,
       githubRepo: `${owner}/${repo}`,
@@ -543,7 +430,7 @@ export async function destroyCloud(
   const plan = await writeMovingPlan(move);
   const engine = await engineOf(move);
   const gone = await orStop(base, fresh, (deps) =>
-    phasesOf(move).destroy(deps, {
+    cloudAt(move).destroy(deps, {
       plan,
       engine,
       backAt,

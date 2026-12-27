@@ -1,3 +1,4 @@
+import type { ManagedCloudProviderDefinition } from "@opscrew/contracts";
 import {
   AWS_CLOUDFRONT_EDGE_SERVICE,
   type DeployPlan,
@@ -214,6 +215,139 @@ describe("a cloud's rules", () => {
     expect(hint("azure", "container-apps")).toBeUndefined();
     expect(hint("aws", "ecs-fargate")).toBeUndefined();
     expect(hint("gcp", "cloud-run")).toBeUndefined();
+  });
+
+  it("has its own words for the app's bucket, and what a deletion of it takes", () => {
+    const words = (id: (typeof MANAGED_CLOUDS)[number]) => {
+      const cloud = cloudFacts(id);
+      return [cloud.store, cloud.storeConsole, cloud.ownMarks("Shop", "staging")];
+    };
+    expect(MANAGED_CLOUDS.map(words)).toEqual([
+      ["bucket", "AWS's console", "the tags ManagedBy=opscrew, App=Shop and Environment=staging"],
+      [
+        "storage account",
+        "the Azure portal",
+        "the tags managed_by=opscrew, app=Shop and environment=staging on its resource group",
+      ],
+      [
+        "bucket",
+        "Google Cloud's console",
+        "the labels managed-by=opscrew, app=shop and environment=staging",
+      ],
+    ]);
+    const rules = (id: (typeof MANAGED_CLOUDS)[number]) => {
+      const cloud = cloudFacts(id);
+      return [cloud.readsFilesFromOutside, cloud.filesGoWithStore, cloud.alwaysConnected];
+    };
+    expect(MANAGED_CLOUDS.map(rules)).toEqual([
+      [true, false, false],
+      [false, true, true],
+      [true, false, false],
+    ]);
+  });
+
+  it("knows an earlier OpsCrew's bucket", () => {
+    expect(cloudFacts("azure").renamesStore?.isOld("stshopproduction")).toBe(true);
+    expect(cloudFacts("azure").renamesStore?.isOld("stshopprod0a1b2c3d")).toBe(false);
+    expect(cloudFacts("aws").renamesStore).toBeUndefined();
+    expect(cloudFacts("gcp").renamesStore).toBeUndefined();
+    const completed = (id: (typeof MANAGED_CLOUDS)[number], config: object) =>
+      cloudFacts(id).completedName({
+        components: { storage: { config } },
+      } as unknown as CloudTarget);
+    expect(completed("aws", {})).toBe(true);
+    expect(completed("aws", { ownName: true })).toBe(false);
+    expect(completed("azure", {})).toBe(false);
+    expect(completed("gcp", {})).toBe(false);
+  });
+
+  it("lets an app sign in to its bucket with a key at Google Cloud alone", () => {
+    const signIn = (s3Key: boolean) =>
+      MANAGED_CLOUDS.map((id) => cloudFacts(id).bucketSignIn({ s3Key }));
+    expect(signIn(true)).toEqual(["role", "role", "key"]);
+    expect(signIn(false)).toEqual(["role", "role", "google"]);
+  });
+
+  it("says at Azure alone what a look at old files can't know", () => {
+    const notes = (undoes: string | undefined, recent: boolean) =>
+      cloudFacts("azure").oldFilesNotes({ undoes, recent });
+    const at = "2026-12-20T10:00:00.000Z";
+    expect(notes(undefined, true)[2]).toContain("OpsCrew has no record of a run that began");
+    expect(notes(at, true)[2]).toContain("This undoes OpsCrew's run that ended on");
+    expect(notes(at, false)[2]).toContain("it is longer ago than 7 days");
+    for (const id of ["aws", "gcp"] as const) {
+      expect(cloudFacts(id).oldFilesNotes({ undoes: at, recent: true })).toEqual([]);
+      expect(cloudFacts(id).undoFilesNote).toBe("");
+    }
+  });
+
+  it("finds an app that moves there where the infrastructure says", () => {
+    const outputs = {
+      app_endpoint: "http://app.example.net",
+      alb_ip: "203.0.113.9",
+      app_fqdn: "shop.example.net",
+      static_ip: "203.0.113.90",
+    };
+    const endpoints = (of: Record<string, unknown>) =>
+      MANAGED_CLOUDS.map((id) => cloudFacts(id).endpoint(of));
+    expect(endpoints(outputs)).toEqual([
+      "http://app.example.net",
+      "https://shop.example.net",
+      "203.0.113.9",
+    ]);
+    expect(endpoints({ app_endpoint: outputs.app_endpoint })[2]).toBe("http://app.example.net");
+    expect(endpoints({ app_endpoint: " " })).toEqual([undefined, undefined, undefined]);
+    const roots = MANAGED_CLOUDS.map((id) => cloudFacts(id).rootAddress(outputs));
+    expect(roots).toEqual([undefined, "203.0.113.90", undefined]);
+  });
+
+  it("signs the deploys in with what the infrastructure made for them", () => {
+    const made = {
+      deploy_role_arn: " arn:role ",
+      deploy_client_id: "client-1",
+      wif_provider: "projects/1/provider",
+      deploy_service_account: "",
+      artifact_registry_repository: "europe-west1-docker.pkg.dev/shop-project/shop",
+    };
+    expect(MANAGED_CLOUDS.map((id) => cloudOf(id).deploySignIn(made))).toEqual([
+      { roleArnVar: "arn:role" },
+      { clientIdVar: "client-1" },
+      { wifProviderVar: "projects/1/provider", projectIdVar: "shop-project" },
+    ]);
+  });
+
+  it("proves a domain by its own record, and at Azure binds it last", () => {
+    const about = (id: (typeof MANAGED_CLOUDS)[number]) => {
+      const { domainProof, certificateMinutes, deploysLeaveStopped } = cloudFacts(id);
+      return [domainProof.type, domainProof.output, certificateMinutes, deploysLeaveStopped];
+    };
+    expect(MANAGED_CLOUDS.map(about)).toEqual([
+      ["CNAME", "acm_validation_records", 10, false],
+      ["TXT", "asuid_validation_records", 10, true],
+      ["CNAME", "acme_validation_records", 30, false],
+    ]);
+    expect(cloudOf("aws").bindLast).toBeUndefined();
+    expect(cloudOf("gcp").bindLast).toBeUndefined();
+    const app = {
+      ...target("container-apps", { customDomainValidation: "HTTP" }),
+      provider: "azure",
+    } as CloudTarget;
+    const bound = (named: boolean) =>
+      cloudOf("azure").bindLast?.(app, named).components.compute?.config;
+    expect(bound(true)).toEqual({ customDomain: true });
+    expect(bound(false)).toEqual({ customDomain: true, customDomainValidation: "HTTP" });
+  });
+
+  it("needs a load balancer for HTTPS at Google Cloud, and nothing at Azure", () => {
+    const plugin = {} as ManagedCloudProviderDefinition;
+    const behind = (service: string) =>
+      ({ components: { edge: { service } } }) as unknown as CloudTarget;
+    const balanced = behind("global-alb-cloud-cdn");
+    expect(cloudOf("gcp").withHttps(balanced, plugin)).toBe(balanced);
+    expect(cloudOf("gcp").withHttps(behind("none"), plugin)).toBeUndefined();
+    expect(cloudOf("azure").withHttps(target("container-apps"), plugin)).toBeDefined();
+    // Its package turns the listener on; one that doesn't leaves the option without HTTPS.
+    expect(cloudOf("aws").withHttps(target("ecs-fargate"), plugin)).toBeUndefined();
   });
 
   it("stops a Google Cloud provision without a known repository before anything is read", async () => {

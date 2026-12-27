@@ -1,4 +1,6 @@
 /** AWS, as the commands ask it (`../clouds`). */
+import { AwsTargetSchema } from "@opscrew/plan-schema";
+import { outputTexts } from "../clouds/outputs";
 import type { Cloud } from "../clouds/types";
 import { AWS_FACTS } from "./facts";
 import {
@@ -57,4 +59,16 @@ export const AWS_CLOUD: Cloud = {
   running: (deps, { plan }) => awsApp(deps, { plan }),
   plugin: (deps) => loadAwsPlugin(deps),
   connector: async (deps) => resolveAwsConnector(await loadAwsPlugin(deps), deps),
+  connectorHere: (deps, plugin) => resolveAwsConnector(plugin, deps),
+  // AWS makes that listener only once the certificate is there, so the first apply goes without it.
+  withHttps: (target, plugin) => {
+    const setFlags = ["edge.httpsListener=true"];
+    const secured = plugin.applyOverrides?.({ target, setFlags }).target;
+    const parsed = AwsTargetSchema.safeParse(secured);
+    return parsed.success && parsed.data.components.edge?.config.httpsListener === true
+      ? parsed.data
+      : undefined;
+  },
+  bindLast: undefined,
+  deploySignIn: ({ deploy_role_arn }) => outputTexts({ roleArnVar: deploy_role_arn }),
 };

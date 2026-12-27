@@ -112,8 +112,6 @@ describe("cloud provider ids", () => {
       // A bucket at Hetzner, DigitalOcean (Spaces) or Contabo stays wherever the app runs.
       'design/components.ts: old.provider === "hetzner" ||',
       'design/components.ts: old.provider === "digitalocean" ||',
-      // Only Hetzner signs with the bucket's region; Spaces and Contabo with us-east-1.
-      'shared/s3.ts: region: bucket.provider === "hetzner" ? bucket.region : "us-east-1",',
     ]);
   });
 });

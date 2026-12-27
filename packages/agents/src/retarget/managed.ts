@@ -19,6 +19,7 @@ import {
   type Retarget,
   readArtifact,
 } from "@opscrew/plan-schema";
+import { cloudOf } from "../clouds";
 import type { PhaseDeps } from "../context";
 import { offsiteCopiesStay } from "../destroy/own";
 import { snapshotsOutlive } from "../destroy/texts";
@@ -56,8 +57,8 @@ import {
   type CloudSide,
   clearEndedMove,
   cloudNameOf,
-  cloudPhases,
   cloudZone,
+  connectHere,
   movesData,
   movingDeps,
   movingDir,
@@ -529,8 +530,8 @@ async function start(
     ...(from.provider === "portainer" ? { known: true as const } : {}),
   });
 
-  const phases = cloudPhases(provider);
-  const { plugin, connector } = await phases.plugin(deps);
+  const at = cloudOf(provider);
+  const { plugin, connector } = await connectHere(at, deps);
   requireOlderDatabase(old, plugin.newDatabaseVersions, cloud);
   await requireManagedAccess(deps, plugin, connector);
   const lacks =
@@ -548,7 +549,8 @@ async function start(
   }
   deps.reporter.step(`Designing the app's infrastructure on ${cloud}`);
   const { domain } = old.dns;
-  const design = await phases.design(deps, {
+  const design = await at.design(deps, {
+    preview: true,
     requirements: {
       ...requirements,
       provider,

@@ -56,13 +56,13 @@ import {
 import {
   type CloudMove,
   type CloudSide,
+  cloudAt,
   cloudDatabaseOf,
   cloudZone,
   destroyCloud,
   movingDir,
   movingWorkflowText,
   noteMove,
-  phasesOf,
   readMoveRecord,
   type SavedDnsRecord,
   stateIn,
@@ -345,7 +345,7 @@ function movedNote({ base, cloud }: CloudMove, old: DeployPlan): string {
 
 /** The new side's deploy workflow at its real place. */
 async function workflowFile(move: CloudMove): Promise<RenderedFile> {
-  const { plugin } = await phasesOf(move).plugin(move.fresh);
+  const plugin = await cloudAt(move).plugin(move.fresh);
   return {
     path: move.plan.cicd.workflowPath,
     content: await movingWorkflowText(move),

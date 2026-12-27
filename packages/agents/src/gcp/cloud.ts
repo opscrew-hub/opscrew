@@ -1,5 +1,6 @@
 /** Google Cloud, as the commands ask it (`../clouds`). */
 import { OpsCrewError } from "@opscrew/core";
+import { outputTexts } from "../clouds/outputs";
 import type { Cloud } from "../clouds/types";
 import { GCP_FACTS } from "./facts";
 import {
@@ -19,7 +20,7 @@ import {
   runGcpVerify,
 } from "./index";
 import { gcpApp, gcpDatabase } from "./operations";
-import { withOwnProject } from "./project";
+import { appliedProject, withOwnProject } from "./project";
 import { gcpValueStore } from "./provision";
 
 export const GCP_CLOUD: Cloud = {
@@ -74,6 +75,20 @@ export const GCP_CLOUD: Cloud = {
   database: (deps, input) => gcpDatabase(deps, input),
   running: (deps, input) => gcpApp(deps, input),
   plugin: (deps) => loadGcpPlugin(deps),
-  connector: async (deps, { plan, engine }) =>
-    resolveGcpConnector(await loadGcpPlugin(deps), await withOwnProject(deps, plan, engine)),
+  connector: async (deps, { plan, engine, change }) =>
+    resolveGcpConnector(
+      await loadGcpPlugin(deps),
+      await withOwnProject(deps, plan, engine, change),
+    ),
+  connectorHere: (deps, plugin) => resolveGcpConnector(plugin, deps),
+  // Its load balancer has HTTPS from the start.
+  withHttps: (target) =>
+    target.components.edge?.service === "global-alb-cloud-cdn" ? target : undefined,
+  bindLast: undefined,
+  deploySignIn: (outputs) =>
+    outputTexts({
+      wifProviderVar: outputs.wif_provider,
+      deployServiceAccountVar: outputs.deploy_service_account,
+      projectIdVar: appliedProject(outputs),
+    }),
 };
