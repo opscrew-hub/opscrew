@@ -878,7 +878,7 @@ export async function restoreServerSnapshot(
   if (relogin !== undefined) {
     await requireNoOtherPause(deps, relogin.github, run.plan, { own: hash, again, flags });
   }
-  const github = onGitHub ? await repository() : undefined;
+  const github = onGitHub(run.plan.cicd) ? await repository() : undefined;
   const unread = new Set<string>();
   const requireAlone = async (last = false) => {
     await requireNoDeployAtWork(run, [APP_SERVER, extra?.name ?? APP_SERVER], again, { last });

@@ -1373,7 +1373,7 @@ function deploymentUpdate(
     ...router,
     ...(options.agentNote !== undefined ? [options.agentNote, ""] : []),
     ...appNoteLines(options.appNote),
-    ...(isManagedCloudTarget(plan.target) && !deploysOverSsh(plan)
+    ...(isManagedCloudTarget(plan.target) && !isCloudHostTarget(plan.target)
       ? managedCloudVariableCheck(plan, plan.target.provider)
       : isOwnSwarmPlan(plan)
         ? [
