@@ -108,10 +108,6 @@ describe("cloud provider ids", () => {
   });
 
   it("are never quoted outside the object-storage code", () => {
-    expect(quotedIds()).toEqual([
-      // A bucket at Hetzner, DigitalOcean (Spaces) or Contabo stays wherever the app runs.
-      'design/components.ts: old.provider === "hetzner" ||',
-      'design/components.ts: old.provider === "digitalocean" ||',
-    ]);
+    expect(quotedIds()).toEqual([]);
   });
 });

@@ -11,6 +11,7 @@ import {
   DRAGONFLY_MIN_VCPUS,
   jobStart,
   portainerHostSettingProblem,
+  providerStorage,
   renderPortainerStack,
   renderRuntimeFiles,
   STORAGE_NAMES,
@@ -22,6 +23,7 @@ import {
   ComponentNameSchema,
   type DeployPlan,
   type ImageBuilder,
+  isCloudHostTarget,
   isHostingProvider,
   isManagedCloudTarget,
   isServerlessProvider,
@@ -984,9 +986,9 @@ const STACK_CONTEXT = {
 /**
  * True when the plan's image can call the app's routes with a cron job's secret, by the target's
  * renderer's own rule (the server's runtime files or the Portainer stack; each refuses a route job
- * otherwise): rendering one route job tells. On Azure's and Google Cloud's servers, the renderer
- * is the one of a cloud's processes; where the cloud starts the jobs, a job calls the app's HTTPS
- * address.
+ * otherwise): rendering one route job tells. On a cloud's server that no deploy reaches over SSH, the
+ * renderer is the one of a cloud's processes; where the cloud starts the jobs, a job calls the app's
+ * HTTPS address.
  */
 function callsRoutes(plan: DeployPlan): boolean {
   // A function of OpsCrew's calls them there, whatever the image has.
@@ -1003,7 +1005,7 @@ function callsRoutes(plan: DeployPlan): boolean {
     if (plan.target.provider === "portainer") renderPortainerStack(probe, STACK_CONTEXT);
     else if (isManagedCloudTarget(plan.target) && schedulerOf(plan.target.compute) !== undefined) {
       jobStart(probe, job);
-    } else if (plan.target.provider === "azure" || plan.target.provider === "gcp") {
+    } else if (isManagedCloudTarget(plan.target) && !isCloudHostTarget(plan.target)) {
       cloudProcesses(probe);
     } else renderRuntimeFiles(probe);
     return true;
@@ -1156,9 +1158,7 @@ function objectStorageFor(input: StorageInput): {
   const keepsOld =
     old !== undefined &&
     (offers.some((offer) => offer.provider === old.provider) ||
-      old.provider === "hetzner" ||
-      old.provider === "digitalocean" ||
-      old.provider === "contabo");
+      providerStorage(old.provider) !== undefined);
   const chosen = keepsOld
     ? { provider: old.provider, region: old.provider === "garage" ? "garage" : old.region }
     : (asked ?? defaultStorageOffer(offers));

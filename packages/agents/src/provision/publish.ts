@@ -18,6 +18,7 @@ import {
   homeMode,
   isOwnSwarmPlan,
   OUTSIDE_CHECK_WORKFLOW_FILE,
+  PIPELINES,
   pagesVerificationRootDir,
   portainerDeployBranch,
   portainerStackTemplatePath,
@@ -31,10 +32,12 @@ import {
 } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
+  isCloudHostTarget,
   isHostingTarget,
   isManagedCloudTarget,
   isServerlessProvider,
   type ManagedCloudProvider,
+  onGitHub,
 } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
 import {
@@ -84,11 +87,11 @@ export const DEPLOY_SETUP_BRANCH = "opscrew/deploy-setup";
 const OUTSIDE_CHECK_WORKFLOW_PATH = `.github/workflows/${OUTSIDE_CHECK_WORKFLOW_FILE}`;
 
 /**
- * True when the pipeline file holds the server's address and SSH host key: Bitbucket's, so that
- * nobody who starts a run can lead a deploy elsewhere with a variable.
+ * True when the pipeline file holds the server's address and SSH host key, so that nobody who starts
+ * a run can lead a deploy elsewhere with a variable.
  */
-function pinsServerAddress(plan: Pick<DeployPlan, "cicd">): boolean {
-  return plan.cicd.provider === "bitbucket-pipelines";
+export function pinsServerAddress(plan: Pick<DeployPlan, "cicd">): boolean {
+  return PIPELINES[plan.cicd.provider].pinsServerAddress;
 }
 
 /** What the approval to write `plan`'s files says when the pipeline file holds the address. */
@@ -233,16 +236,8 @@ function deployWorkflowLine(
     return `- ${path}: deploys ${arrives.text}, rolling back when the health check fails.`;
   }
   const registry = imageRegistry(plan.cicd);
-  switch (plan.cicd.provider) {
-    case "gitlab-ci":
-      return `- ${path}: builds the image, pushes it to ${registry} and deploys it on ${arrives.text}, rolling back to the previous version when the deploy fails or is cancelled.`;
-    case "bitbucket-pipelines":
-      return `- ${path}: builds the image, pushes it to ${registry} and deploys it on ${arrives.text}, rolling back to the previous version when the deploy or health check fails.`;
-    case "azure-pipelines":
-      return `- ${path}: builds the image, pushes it to ${registry} and deploys it on ${arrives.text}, rolling back to the previous version when the deploy fails or is canceled.`;
-    default:
-      return `- ${path}: builds the image, pushes it to ${registry} and deploys it on ${arrives.text}, rolling back when the health check fails.`;
-  }
+  const { rollsBack } = PIPELINES[plan.cicd.provider];
+  return `- ${path}: builds the image, pushes it to ${registry} and deploys it on ${arrives.text}, ${rollsBack}.`;
 }
 
 /**
@@ -266,7 +261,9 @@ export function deploySetupPullRequestBody(
     return sitePullRequestBody(plan, version, options);
   }
   if (isHostingTarget(plan.target)) return hostingPullRequestBody(plan, version, options);
-  if (deploysOverSsh(plan)) return ec2ComposePullRequestBody(plan, version, options);
+  // A cloud's server that a deploy reaches over SSH (#87) needs no OIDC variables, only the deploy
+  // secrets.
+  if (isCloudHostTarget(plan.target)) return ec2ComposePullRequestBody(plan, version, options);
   if (isManagedCloudTarget(plan.target)) {
     return managedCloudPullRequestBody(plan, plan.target.provider, version, options);
   }
@@ -309,7 +306,7 @@ export function deploySetupPullRequestBody(
       ? `- \`${runtime}/\`: Docker Compose and Caddy configuration for the server, and the Cloudflare Tunnel connector (\`cloudflared/compose.yaml\`; its token is only on the server).`
       : `- \`${runtime}/\`: Docker Compose and Caddy configuration for the server.`,
     deployWorkflowLine(plan, arrives),
-    ...(home && plan.cicd.provider === "github-actions" ? [outsideCheckLine(flag)] : []),
+    ...(home && onGitHub(plan.cicd) ? [outsideCheckLine(flag)] : []),
     pinsServerAddress(plan)
       ? `- \`${file}\`: the deployment plan. The server's address${home ? " on your home network" : ""} and its SSH host key are in \`${plan.cicd.workflowPath}\`, so everyone who can read the repository sees them.`
       : `- \`${file}\`: the deployment plan. The server's IP address is not in the repository; \`opscrew status${flag}\` shows it on the computer that ran \`opscrew provision${flag}\`.`,
@@ -391,14 +388,6 @@ function managedCloudVariableCheck(plan: DeployPlan, provider: ManagedCloudProvi
   return [
     `Before merging, confirm that the GitHub Actions OIDC repository variables (${usual.map((name) => `\`${name}\``).join(", ")}) are set in this repository (Settings → Secrets and variables → Actions → Variables).`,
   ];
-}
-
-/**
- * A managed cloud's host that OpsCrew deploys over SSH, as its own servers (an AWS ec2-compose
- * host, #87): its pull request needs no OIDC variables, only the deploy secrets.
- */
-function deploysOverSsh(plan: DeployPlan): boolean {
-  return plan.target.provider === "aws" && plan.target.compute === "ec2-compose";
 }
 
 /**
@@ -1384,7 +1373,7 @@ function deploymentUpdate(
     ...router,
     ...(options.agentNote !== undefined ? [options.agentNote, ""] : []),
     ...appNoteLines(options.appNote),
-    ...(isManagedCloudTarget(plan.target) && !deploysOverSsh(plan)
+    ...(isManagedCloudTarget(plan.target) && !isCloudHostTarget(plan.target)
       ? managedCloudVariableCheck(plan, plan.target.provider)
       : isOwnSwarmPlan(plan)
         ? [
@@ -1590,15 +1579,15 @@ export async function hasUnpublishedFiles(
   git: GitClient,
   input: { branch: string; base: string; paths: readonly string[] },
 ): Promise<boolean> {
-  const onGitHub =
+  const published =
     (await git.remoteBranchSha(input.branch)) ?? (await git.remoteBranchSha(input.base));
-  if (onGitHub === undefined) return true;
+  if (published === undefined) return true;
   const diff = await deps.runner.run("git", [
     "-C",
     deps.paths.root,
     "diff",
     "--quiet",
-    onGitHub,
+    published,
     "HEAD",
     "--",
     ...input.paths,

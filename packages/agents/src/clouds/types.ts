@@ -27,7 +27,7 @@ import type { ManagedCloudVariable } from "../apps/secret-names";
 import type { PhaseDeps } from "../context";
 import type { DriftReport } from "../drift/types";
 import type { ManagedStore } from "../provision/managed-values";
-import type { ProvisionServices } from "../provision/types";
+import type { LaterPlan, ProvisionServices } from "../provision/types";
 import type { AppEnvironment } from "../shared/app-env";
 import type { MovedAway } from "../shared/cloud-bucket-life";
 import type { ManagedAppAt, ManagedDatabaseAt } from "../shared/managed-cloud";
@@ -89,6 +89,8 @@ export interface CloudProvision {
   readonly heldDnsRecords?: readonly ManagedDnsRecord[];
   readonly dnsPlanHash?: string;
   readonly leftDnsPlanHash?: string;
+  /** What a run that only plans leaves for the one that applies. */
+  readonly later?: LaterPlan[];
   readonly typedName?: string;
   readonly mergeFirst?: string;
   /** For a server that a deploy reaches over SSH: its address, whether it is new, its settings. */

@@ -24,8 +24,8 @@ import {
   deploySecretName,
   deploySecretNamesFor,
   GAME_RCON_PASSWORD_SECRET,
-  gitlabEnvironmentName,
   nativeRconVariable,
+  PIPELINES,
   siteEnvSecret,
 } from "@opscrew/iac-templates";
 import {
@@ -347,6 +347,7 @@ async function platformHost(
 ): Promise<RotationHost> {
   const { client, remote } = setup;
   const { displayName } = setup.platform;
+  const { environmentInput } = PIPELINES[plan.cicd.provider];
   const branch = workflowBranch(plan, setup.defaultBranch);
   // As `provision` stores them, so the pipeline reads the new value where it read the old.
   const { available, branchProtected } = await client.environmentCapability(remote, { branch });
@@ -356,9 +357,7 @@ async function platformHost(
     name: displayName,
     ready: async () =>
       // One file deploys every environment of the branch there.
-      Object.fromEntries(
-        plan.cicd.provider === "gitlab-ci" ? [["target", gitlabEnvironmentName(plan)]] : [],
-      ),
+      environmentInput === undefined ? {} : { [environmentInput]: platformEnvironmentName(plan) },
     branch,
     secretsText: `${remote.fullPath}'s ${displayName} secret${secrets.length === 1 ? "" : "s"} ${listText(secrets.map((secret) => secret.name))}${where}`,
     notes:

@@ -53,6 +53,7 @@ import {
   hasRemoteAppCopies,
   linuxGsmOf,
   linuxGsmRconToken,
+  onGitHub,
   onOneServer,
   type PlanService,
   poolServers,
@@ -129,7 +130,7 @@ import {
  * @throws OpsCrewError `PHASE_PRECONDITION`; `flags` are the hint's command's.
  */
 export function requireRotationOnGitHub(plan: Pick<DeployPlan, "cicd">, flags: string): void {
-  if (plan.cicd.provider === "github-actions") return;
+  if (onGitHub(plan.cicd)) return;
   const { displayName } = gitPlatformByCicdProvider(plan.cicd.provider);
   throw new OpsCrewError(
     "PHASE_PRECONDITION",

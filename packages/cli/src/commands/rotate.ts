@@ -76,6 +76,7 @@ import {
 import {
   type DeployPlan,
   isManagedCloudTarget,
+  onGitHub,
   onOneServer,
   readArtifact,
 } from "@opscrew/plan-schema";
@@ -716,10 +717,7 @@ async function rotate(
       .filter((c) => rotates(c) && !together(c) && c.kind !== "app-secret")
       // Outside GitHub every other one is refused.
       .filter(
-        (c) =>
-          plan.cicd.provider === "github-actions" ||
-          c.name === "controller-token" ||
-          c.name === "recovery-key",
+        (c) => onGitHub(plan.cicd) || c.name === "controller-token" || c.name === "recovery-key",
       )
       .map((c) => `\`opscrew rotate ${c.name}${flag}\``);
     if (names.length === 0) {
@@ -734,7 +732,7 @@ async function rotate(
   }
   // The one rotation outside GitHub that needs a deploy: a native game's RCON password.
   if (
-    plan.cicd.provider !== "github-actions" &&
+    !onGitHub(plan.cicd) &&
     request.kind === "services" &&
     flags.dropPrevious !== true &&
     rotatesNativeRcon(plan, request.names)

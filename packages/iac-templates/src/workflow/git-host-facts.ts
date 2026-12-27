@@ -30,6 +30,18 @@ export interface GitHostFacts {
   singleFile: boolean;
   /** The variable of the run that holds its id, digits only (`.deploy-progress`'s first column). */
   runId: string;
+  /** What a deploy that fails does there, in words. */
+  rollsBack: string;
+  /**
+   * The input of a run started by hand that names the environment to deploy, where one file deploys
+   * every environment of a branch.
+   */
+  environmentInput?: string;
+  /**
+   * The registry of the platform's own public instance, where a self-managed one's may have any
+   * address, so that OpsCrew only guesses it from a plan that doesn't name it.
+   */
+  publicRegistry?: string;
   /**
    * What the host calls a variable for every environment, where OpsCrew looks for the dashboard's
    * agent in the deploy's own environment only: such a variable is there, yet not used.
@@ -48,6 +60,7 @@ const PLAIN = {
   singleFile: false,
   // GitHub's, which Forgejo's and Gitea's runners set too.
   runId: "GITHUB_RUN_ID",
+  rollsBack: "rolling back when the health check fails",
 } as const;
 
 /** `opscrew values set` stores a value where the pipeline reads it. */
@@ -75,6 +88,9 @@ export const PIPELINE_FACTS: Readonly<Record<CicdProvider, GitHostFacts>> = {
     ...PLAIN,
     formerEnvironment: "production",
     runId: "CI_PIPELINE_ID",
+    rollsBack: "rolling back to the previous version when the deploy fails or is cancelled",
+    environmentInput: "target",
+    publicRegistry: "registry.gitlab.com",
     everyEnvironment: "All (default)",
     valuesPlace: ([variable, secret]) =>
       `the project's CI/CD variables ${variable} and ${secret} (masked) on GitLab`,
@@ -85,6 +101,7 @@ export const PIPELINE_FACTS: Readonly<Record<CicdProvider, GitHostFacts>> = {
   "azure-pipelines": {
     ...PLAIN,
     runId: "BUILD_BUILDID",
+    rollsBack: "rolling back to the previous version when the deploy fails or is canceled",
     valuesPlace: ([variable, secret]) =>
       `the variables ${variable} and ${secret} (secret) of the environment's variable group in Azure Pipelines`,
     storeValue: askedByProvision,
@@ -94,6 +111,7 @@ export const PIPELINE_FACTS: Readonly<Record<CicdProvider, GitHostFacts>> = {
     pinsServerAddress: true,
     singleFile: true,
     runId: "BITBUCKET_BUILD_NUMBER",
+    rollsBack: "rolling back to the previous version when the deploy or health check fails",
     valuesPlace: ([variable]) =>
       `the secured variable ${variable} (the address, a space and the token) of the environment's deployment variables on Bitbucket`,
     storeValue: askedByProvision,

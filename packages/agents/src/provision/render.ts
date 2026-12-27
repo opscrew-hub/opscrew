@@ -36,6 +36,7 @@ import {
   ghcrImageFor,
   isCloudTarget,
   isServerlessProvider,
+  onGitHub,
   otherAppDirs,
   type Requirements,
   readArtifact,
@@ -413,7 +414,7 @@ export function deploymentFiles(
   if (ctx.originTls !== undefined && plan.target.provider !== "portainer") {
     files.push(pullPemFile(plan, values));
   }
-  if (homeMode(plan) && plan.cicd.provider === "github-actions") {
+  if (homeMode(plan) && onGitHub(plan.cicd)) {
     files.push(renderOutsideCheckWorkflow());
   }
   return files;
@@ -608,8 +609,7 @@ export async function deploymentPreviewContext(
   } = {},
 ) {
   const git = await requireGitRepo(deps);
-  const onGitHub = plan.cicd.provider === "github-actions";
-  const github = onGitHub
+  const github = onGitHub(plan.cicd)
     ? await githubCoordinates(git, deps.env)
     : (await requireGitPlatformRemote(deps)).remote;
   const cloudflare = await setupCloudflare(deps, plan, options.services ?? {}, {
@@ -622,7 +622,8 @@ export async function deploymentPreviewContext(
     infrastructure: true,
     ...(options.createDeployKey !== undefined ? { createDeployKey: options.createDeployKey } : {}),
     agentSource: async () => {
-      if (!onGitHub) return platformAgentSource(deps, plan, options.services?.gitPlatform);
+      if (!onGitHub(plan.cicd))
+        return platformAgentSource(deps, plan, options.services?.gitPlatform);
       const api = options.services?.github;
       if (api === null) return undefined;
       const client = api ?? (await githubClientFromToken(deps));
