@@ -943,6 +943,9 @@ name, where it is usual for the game and secure enough. `LINUXGSM_RCON_GAMES` ma
     a minute. Xonotic (`xntserver`), UDP: a hash with a challenge, which works once.
   - Satisfactory (`sfserver`), TCP: the game's own HTTPS API with a token.
 - **Added 2026-12-26 (#637):** `cod4server` belongs on this list too, UDP with the password readable in each command, because CoD4x also answers `rcon` on the game's public port; the agent uses its TCP port.
+- **Added 2026-12-27 (#666, the founder's decision):** FiveM (`fivemserver`), UDP with the password readable in
+  each command, in Quake's packets with FXServer's own answers. Unlike the others it is off until a password
+  is set, so it is OpsCrew that opens it, and the approval says so.
 - **Not public** (2 games): Rust (`rustserver`, a WebSocket) and 7 Days to Die (`sdtdserver`, Telnet) take
   the password readable on a port of their own. #600's rules hold for them: the plan refuses the port among
   the public ones, and provision stops when it can tell that the firewall lets the internet reach it.
@@ -975,7 +978,7 @@ name, where it is usual for the game and secure enough. `LINUXGSM_RCON_GAMES` ma
   with `opscrew values set`. OpsCrew neither makes, rotates nor revokes it, and writes nothing into the
   game's files. Until it is there the agent runs without RCON. The game signs its certificate itself, so the
   agent checks who holds the port and not the certificate.
-- **Still refused,** each with its reason: FiveM, Quake Live, Teeworlds, TeamSpeak 3, Project CARS, the
+- **Still refused,** each with its reason: Quake Live, Teeworlds, TeamSpeak 3, Project CARS, the
   Unreal Tournaments and the others in the guide's list.
 
 **What this widens (D7's disclosure).**

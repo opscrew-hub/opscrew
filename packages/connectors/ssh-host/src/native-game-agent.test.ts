@@ -886,7 +886,7 @@ describe("controls and RCON bounds (feature 091, T9112)", () => {
     const accepts = (rcon: object) =>
       installed(agentWith(overRcon({ ...CONSOLE, ...rcon }), ["config-edit", "console-command"]));
     const kept = { ...GAME, keepPassword: true, logsPassword: true };
-    for (const protocol of ["goldsrc", "quake", "quakeworld", "darkplaces", "webrcon"]) {
+    for (const protocol of ["goldsrc", "quake", "fivem", "quakeworld", "darkplaces", "webrcon"]) {
       expect(() => accepts({ protocol, game: kept }), protocol).not.toThrow();
     }
     const xml = {

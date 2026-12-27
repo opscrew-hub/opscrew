@@ -271,18 +271,18 @@ describe("bare-metal LinuxGSM runtime schema (Feature 082, #346)", () => {
       schemaVersion: 1,
       game: {
         runtime: "linuxgsm",
-        linuxgsm: { serverScript: "fivemserver" },
+        linuxgsm: { serverScript: "sampserver" },
         console: "rcon",
         rcon,
       },
     });
     expect(declared.success).toBe(false);
     expect(declared.error?.issues.map((issue) => issue.message).join("\n")).toMatch(
-      /cannot be "rcon" with runtime: "linuxgsm".*fivemserver: its remote console has a protocol of its own.*Set console to "linuxgsm".*runtime: "docker"/,
+      /cannot be "rcon" with runtime: "linuxgsm".*sampserver: its remote console has a protocol of its own.*Set console to "linuxgsm".*runtime: "docker"/,
     );
     const plan = GameServerSchema.safeParse({
       runtime: "linuxgsm",
-      linuxgsm: { serverScript: "fivemserver" },
+      linuxgsm: { serverScript: "sampserver" },
       agent: {
         enabled: true,
         allowedActions: ["status"],

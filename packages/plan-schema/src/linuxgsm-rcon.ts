@@ -32,14 +32,16 @@ export type LinuxGsmRconFormat = (typeof LINUXGSM_RCON_FORMATS)[number];
 
 /**
  * The protocols only bare-metal games of this table speak (#601), beside `source` and `bercon`. In
- * the first four a command and its answer go over UDP at the game's own port: `goldsrc` and `quake`
- * send the password readable, `quakeworld` a hash with the time and `darkplaces` one with a
- * challenge. `webrcon` is Rust's JSON over a WebSocket, `telnet` the lines of 7 Days to Die, and
- * `satisfactory` that game's HTTPS API, with a token the game makes.
+ * the first five a command and its answer go over UDP at the game's own port: `goldsrc`, `quake`
+ * and `fivem` (`quake`'s packet with FXServer's own answers) send the password readable,
+ * `quakeworld` a hash with the time and `darkplaces` one with a challenge. `webrcon` is Rust's JSON
+ * over a WebSocket, `telnet` the lines of 7 Days to Die, and `satisfactory` that game's HTTPS API,
+ * with a token the game makes.
  */
 export const LINUXGSM_RCON_PROTOCOLS = [
   "goldsrc",
   "quake",
+  "fivem",
   "quakeworld",
   "darkplaces",
   "webrcon",
@@ -91,6 +93,8 @@ export interface LinuxGsmRconGame {
   readonly adminPassword?: true;
   /** A password OpsCrew didn't write stays, and RCON stays off until its owner empties it. */
   readonly keepPassword?: true;
+  /** Neither the game nor LinuxGSM's install turns the console on, so it is OpsCrew that opens it. */
+  readonly offAtFirst?: true;
   /**
    * The game writes each console command with its password to its own log, and can send that log to
    * another server: OpsCrew turns RCON on only while the config names no such server.
@@ -236,7 +240,7 @@ function publicGame(
   file: string,
   password: string,
   evidence: string,
-  more: Pick<LinuxGsmRconGame, "logsPassword"> = {},
+  more: Pick<LinuxGsmRconGame, "logsPassword" | "offAtFirst"> = {},
 ): LinuxGsmRconGame {
   return {
     protocol,
@@ -656,6 +660,13 @@ export const LINUXGSM_RCON_GAMES: Readonly<Record<string, LinuxGsmRconGame>> = {
     "rcon_password",
     "the setting and the protocol rest on an admin tool made for the game",
   ),
+  fivemserver: publicGame(
+    "fivem",
+    "server.cfg",
+    "rcon_password",
+    "LinuxGSM's start parameters run the file, whose own line for the setting is commented out; FXServer's source has the protocol.",
+    { offAtFirst: true },
+  ),
   qwserver: publicGame(
     "quakeworld",
     "ktx/qwserver.cfg",
@@ -747,7 +758,7 @@ const LINUXGSM_RCON_REFUSALS: Readonly<Record<string, string>> = {
         ],
         ["qlserver", "its RCON runs over ZeroMQ, which OpsCrew doesn't speak"],
         [
-          "q4server fivemserver sampserver solserver pvrserver cmwserver twserver tiserver scpslserver ts3server",
+          "q4server sampserver solserver pvrserver cmwserver twserver tiserver scpslserver ts3server",
           "its remote console has a protocol of its own, which OpsCrew doesn't speak",
         ],
         ["mcbserver vhserver terrariaserver", NONE],
@@ -767,6 +778,7 @@ const UDP_PROTOCOLS: ReadonlySet<LinuxGsmRconProtocol> = new Set([
   "bercon",
   "goldsrc",
   "quake",
+  "fivem",
   "quakeworld",
   "darkplaces",
 ]);

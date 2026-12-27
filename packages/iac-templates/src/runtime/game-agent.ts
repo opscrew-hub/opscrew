@@ -832,6 +832,7 @@ const refusedLine = (secret: "password" | "token"): string =>
 const PUBLIC_CONSOLE_SECRET: Partial<Record<LinuxGsmRconProtocol, string>> = {
   goldsrc: "the password readable in each command",
   quake: "the password readable in each command",
+  fivem: "the password readable in each command",
   quakeworld:
     "with each command a hash of the password and the time, which whoever reads it can send again within a minute",
   darkplaces: "with each command a hash of the password that works once",
@@ -913,7 +914,12 @@ function linuxGsmRconLine(
           "For this game RCON's password is also the one players become admins with in the game. An admin password already there that OpsCrew didn't write stays, and RCON stays off until you empty it. The one exception is a password that looks like LinuxGSM's own (admin and eight letters, digits or underscores), which its install makes: OpsCrew replaces it.",
         ]
       : []),
-    ...(game.keepPassword === true
+    ...(game.offAtFirst === true
+      ? [
+          "This console is off until it has a password, so it is OpsCrew that opens it to the internet. A password already there that OpsCrew didn't write stays, and RCON stays off until you empty it.",
+        ]
+      : []),
+    ...(game.keepPassword === true && game.offAtFirst !== true
       ? [
           "LinuxGSM's install usually turns this console on already, with admin and eight letters, digits or underscores as the password: OpsCrew replaces a password of that form. Any other password already there stays, and RCON stays off until you empty it.",
         ]

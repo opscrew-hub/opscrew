@@ -2167,11 +2167,17 @@ LinuxGSM's install turns most of these consoles on by itself, with a password of
 characters. So the console may be open to the internet now, without OpsCrew. With `console: rcon`, OpsCrew
 replaces that password with 32 random letters and digits.
 
+**FiveM's console is the other way round:** it is off until `rcon_password` is set, so here OpsCrew opens it
+to the internet. In `server.cfg` OpsCrew changes only that line; your licence key and the rest stay as they
+are. FiveM drops messages from an address that sent several wrong passwords, without a word, so a command
+then stays `unknown`.
+
 | Games (`serverScript`) | `protocol` | How the game takes the password | Where OpsCrew writes it, in `serverfiles` |
 |---|---|---|---|
 | GoldSrc games: `ahlserver` `bbserver` `bdserver` `csserver` `csczserver` `cswonserver` `dmcserver` `dodserver` `hldmserver` `hlwonserver` `nsserver` `opforserver` `ricochetserver` `svenserver` `tfcserver` `tsserver` `vsserver` | `goldsrc`, UDP | Readable, in each command | `rcon_password` in `<game folder>/<serverScript>.cfg` |
 | Quake 3 (`q3server`), ET: Legacy (`etlserver`), Wolfenstein: Enemy Territory (`wetserver`), Return to Castle Wolfenstein (`rtcwserver`), Jedi Knight II (`jk2server`), Jedi Academy (`jk3server`), Soldier of Fortune 2 (`sof2server`), Call of Duty (`codserver`), United Offensive (`coduoserver`) | `quake`, UDP | Readable, in each command | `rconpassword` in the config LinuxGSM starts the game with |
 | Quake 2 (`q2server`), Warfork (`wfserver`), Call of Duty 2 (`cod2server`), World at War (`codwawserver`) | `quake`, UDP | Readable, in each command | `rcon_password` in the config LinuxGSM starts the game with |
+| FiveM (`fivemserver`) | `fivem`, UDP | Readable, in each command | `rcon_password` in `server.cfg` |
 | QuakeWorld (`qwserver`) | `quakeworld`, UDP | A hash of the password and the time, which works again for about a minute | `ktx/qwserver.cfg` |
 | Xonotic (`xntserver`) | `darkplaces`, UDP | A hash that works once | `xntserver/data/server.cfg` |
 | Satisfactory (`sfserver`) | `satisfactory`, HTTPS on TCP | A token, over an encrypted connection | Nothing: see below |
@@ -2240,7 +2246,7 @@ repeat steps 2 and 3. OpsCrew can't rotate it for you.
 |---|---|
 | Quake Live | RCON over ZeroMQ |
 | Project CARS, Natural Selection 2, Killing Floor, Red Orchestra, Unreal Tournament, Multi Theft Auto | A web page or web service |
-| FiveM, San Andreas Multiplayer, Soldat, Pavlov VR, Chivalry, Teeworlds, The Isle, SCP: Secret Laboratory, TeamSpeak 3, Quake 4 | A protocol of their own |
+| San Andreas Multiplayer, Soldat, Pavlov VR, Chivalry, Teeworlds, The Isle, SCP: Secret Laboratory, TeamSpeak 3, Quake 4 | A protocol of their own |
 | Medal of Honor, Rising World, Colony Survival, Unreal Tournament 4 and a few more | No source confirms a protocol OpsCrew speaks |
 | Minecraft: Bedrock Edition, Valheim, Terraria | No remote console |
 
@@ -2276,7 +2282,7 @@ RCON, and for those the agent must know the game's RCON **protocol** (how messag
 | **`quake`**: Quake RCON over UDP | Unsupported | `console-command` with `console: rcon` for the games in [RCON on bare metal](#rcon-on-bare-metal), and controls with `quake3` (`q3server`), `rtcw` (`rtcwserver`), `enemy-territory` (`etlserver`, `wetserver`), or `quake2` (`q2server`) |
 | **`quakeworld`**: QuakeWorld RCON over UDP | Unsupported | `console-command` with `console: rcon`, and controls with `quakeworld` (`qwserver`) |
 | **`webrcon`**: Rust WebSocket RCON over TCP | Unsupported | `console-command` with `console: rcon`, and `players.list` alone with `rust` (`rustserver`) |
-| **`goldsrc`**, **`darkplaces`**, **`telnet`** (7 Days to Die), **`satisfactory`** | Unsupported | `console-command` with `console: rcon`, for the games in [RCON on bare metal](#rcon-on-bare-metal), not yet checked against a live server |
+| **`goldsrc`**, **`fivem`**, **`darkplaces`**, **`telnet`** (7 Days to Die), **`satisfactory`** | Unsupported | `console-command` with `console: rcon`, for the games in [RCON on bare metal](#rcon-on-bare-metal), not yet checked against a live server |
 | **econ** (Teeworlds) and others | Unsupported: OpsCrew has no adapter for them | Unsupported, for the same reason |
 
 OpsCrew never guesses a protocol from the game, and never turns RCON on by itself: the plan or your
@@ -2322,7 +2328,8 @@ use `source` where an image's own documentation says the game speaks Source RCON
 | `mohaa` | Medal of Honor: Allied Assault | Unverified; likely Quake's own RCON |
 | `rust` | Rust | `webrcon` |
 | `tw` | Teeworlds | Unverified; likely econ, a console over TCP. No adapter |
-| `cd` `cmw` `col` `fivem` `q4` `ql` `rw` `samp` `ti` | Chivalry: Medieval Warfare, Colony Survival, FiveM, Quake 4, Quake Live, Rising World, San Andreas Multiplayer, The Isle (`cd` serves no game in the pinned release) | Unverified |
+| `fivem` | FiveM | `fivem`: Quake's packets with FXServer's own answers |
+| `cd` `cmw` `col` `q4` `ql` `rw` `samp` `ti` | Chivalry: Medieval Warfare, Colony Survival, Quake 4, Quake Live, Rising World, San Andreas Multiplayer, The Isle (`cd` serves no game in the pinned release) | Unverified |
 
 For OpsCrew's developers: whenever the pinned LinuxGSM release (`LINUXGSM_RELEASE`) changes, run
 the check below on that release's `lgsm/modules/info_game.sh`. It fails when a parser that reads
