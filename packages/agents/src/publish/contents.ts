@@ -239,11 +239,33 @@ async function firstCommit(
     );
   }
   requireCheckable(paths.length, 0, false);
+  await requireNoFilters(isRepo ? git : isolated, paths);
   let bytes = 0;
   for (const path of paths) bytes += (await lstat(join(root, path))).size;
   requireCheckable(paths.length, bytes, false);
   const tree = await isolated.treeOf(paths);
   return { tree, files: await isolated.treeFiles(tree), leftOut };
+}
+
+/**
+ * Stops when a file goes through a filter driver at commit, such as git-crypt's: the driver is set
+ * in the project's own Git config, which the temporary repository leaves out, so a file it should
+ * encrypt would be committed as plain text. Git LFS files are allowed: they aren't secrets.
+ */
+async function requireNoFilters(git: GitClient, paths: readonly string[]): Promise<void> {
+  const filtered = (await git.filteredAmong(paths)).filter(({ filter }) => filter !== "lfs");
+  if (filtered.length === 0) return;
+  const problems = filtered.map(({ path, filter }) => ({
+    file: path,
+    kind: `filter ${shownPath(filter)}`,
+  }));
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `Git is set to send these files through a filter when they are committed, for example to encrypt them. OpsCrew can't run it for the first commit, so they would be sent as they are on disk. ${NOTHING_SENT}\n${problemLines(problems)}`,
+    {
+      hint: "Make the first commit yourself with `git add` and `git commit`, check that these files are encrypted in it (`git show HEAD:<file>`), then try again.",
+    },
+  );
 }
 
 /** Stops when there is more than OpsCrew checks in full (plan D4). */
