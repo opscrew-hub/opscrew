@@ -293,6 +293,7 @@ describe("the fields of a plan on a Docker Swarm (#670)", () => {
       own({
         app: {
           ...base.app,
+          name: "shop-staging",
           releaseCommand: "bin/migrate",
           dependsOn: ["index"],
           env: [{ name: "API_URL", secret: false, source: "user" }],

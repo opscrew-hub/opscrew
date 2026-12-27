@@ -274,6 +274,8 @@ async function makeOwnSwarmPlan() {
   return DeployPlanSchema.parse({
     ...base,
     app: { ...base.app, env: [] },
+    // The fixture limits SSH, which a Swarm refuses (#670).
+    security: { ...base.security, sshAllowedCidrs: ["0.0.0.0/0", "::/0"] },
     dns: { ...base.dns, proxied: false },
     target: {
       provider: "own",
@@ -561,7 +563,11 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
     const deps = await makeDeps(dir);
     const base = await makeOwnSwarmPlan();
     const publicPorts = [{ port: 25565, protocol: "udp" as const, purpose: "Game" }];
-    const plan = DeployPlanSchema.parse({ ...base, app: { ...base.app, publicPorts } });
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      app: { ...base.app, publicPorts },
+      deploy: { ...base.deploy, strategy: "recreate" },
+    });
     const { remote, calls } = makeFakeRemote(swarmInspectStdout({}));
     await expect(
       provisionOwnSwarm(deps, plan, { services: { own: { remote: () => remote } } }),

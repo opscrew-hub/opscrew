@@ -91,7 +91,7 @@ describe("the app's Swarm stack in Portainer", () => {
     );
     const env = swarmStackEnv(swarm, {
       app: { OPSCREW_DB_PASSWORD: "the app's", COMPOSE_FILE: "a file", STRIPE_SECRET_KEY: "s" },
-      appNames,
+      appNames: [...appNames, "DATABASE_URL"],
       opscrew,
     });
     expect(env).toMatchObject({

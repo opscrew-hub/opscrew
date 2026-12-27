@@ -138,7 +138,7 @@ describe.skipIf(!findExecutable("git"))("opscrew drift for the user's Portainer"
 
     if (held !== undefined) held.value = "changed in Portainer";
     const report = await drift(s);
-    expect(titles(report)[0]).toContain("the environment variables");
+    expect(titles(report)[0]).toContain("the value of OPSCREW_APPENV_OPSCREW_TOKEN");
     const shown = `${await everythingShown(s)}\n${JSON.stringify(report)}`;
     expect(shown).not.toContain(value);
   });
