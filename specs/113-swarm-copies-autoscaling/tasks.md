@@ -91,8 +91,17 @@ Built one after another: `T11301` (shared `plan-schema`), `T11302`, `T11303`, th
 
 - [ ] T11304 Service password rotation (`#631`) on Portainer Swarm
   - **Owns:** `packages/connectors/portainer/src/{docker,docker.test,inspect,inspect.test}.ts`,
-    `packages/agents/src/rotate/{portainer,portainer.test}.ts`
-  - **Reads:** `plan.md` D3; `research.md` R4; `packages/agents/src/rotate/portainer-localhost.ts`
+    `packages/agents/src/rotate/{portainer,portainer.test}.ts`;
+    `packages/connectors/portainer/src/{client,client.test,index,names}.ts` (what a stack's services
+    run and which copies still have earlier settings);
+    `packages/agents/src/rotate/{swarm-switch,swarm-switch.test}.ts`,
+    `packages/agents/src/rotate/__fixtures__/swarm-stack.ts` (the switch in rounds, which T11305
+    shares, and a fake Swarm to stop it in);
+    `packages/agents/src/rotate/portainer-localhost.ts` (takes one stack plan per round);
+    `packages/agents/src/own/swarm-stages.ts`, `packages/agents/src/provision/own-swarm.ts` (the
+    wait for replaced copies, shared with a Portainer's Swarm);
+    `packages/agents/src/move/deploys.ts` (a refusal under the deploy hold releases it)
+  - **Reads:** `plan.md` D3; `research.md` R4
   - **Depends:** T11303
   - **Accept:** FR-11306, FR-11307.
     - Given a Portainer Swarm stack, when `opscrew rotate <service>` runs for a generated backing
