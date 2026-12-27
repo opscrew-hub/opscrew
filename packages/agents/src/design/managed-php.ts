@@ -20,11 +20,13 @@ import {
   type AzureComputeKind,
   type DeployPlan,
   type GcpComputeKind,
+  isManagedCloudTarget,
   PHP_BUILD_FIELD_KINDS,
   type PhpBuildField,
   type ProjectFacts,
 } from "@opscrew/plan-schema";
 import { phpRuntimeSignals } from "../analyze/php";
+import { cloudFacts } from "../clouds/facts";
 import { FRAMEWORK_ENV, fixedProductionValue } from "../shared/app-env";
 import { releaseInput } from "../shared/release-task";
 import { appBuildOf, chooseBuilder } from "./builder";
@@ -463,9 +465,7 @@ export async function managedPhpBuild(
 
 /** The row of {@link MANAGED_PHP_TARGETS} of a managed plan's compute, if any. */
 function rowOf(target: DeployPlan["target"]): ManagedPhpCapability | undefined {
-  if (target.provider !== "aws" && target.provider !== "gcp" && target.provider !== "azure") {
-    return undefined;
-  }
+  if (!isManagedCloudTarget(target)) return undefined;
   return (MANAGED_PHP_TARGETS[target.provider] as Partial<Record<string, ManagedPhpCapability>>)[
     target.compute
   ];
@@ -484,8 +484,7 @@ export function managedStopGraceSeconds(plan: DeployPlan): number | undefined {
 
 function takesPlainEnv(target: DeployPlan["target"]): boolean {
   return (
-    (target.provider === "aws" || target.provider === "gcp" || target.provider === "azure") &&
-    MANAGED_ENV_COMPUTES[target.provider].includes(target.compute)
+    isManagedCloudTarget(target) && MANAGED_ENV_COMPUTES[target.provider].includes(target.compute)
   );
 }
 
@@ -559,11 +558,12 @@ export function managedRenderInputs(plan: DeployPlan): {
   release?: ManagedCloudRelease;
 } {
   const appEnv = managedAppEnv(plan);
+  const { target } = plan;
   const stopGraceSeconds =
     managedStopGraceSeconds(plan) ??
     (plan.app.single === true &&
-    ((plan.target.provider === "azure" && plan.target.compute === "vm-compose") ||
-      (plan.target.provider === "gcp" && plan.target.compute === "compute-engine"))
+    isManagedCloudTarget(target) &&
+    cloudFacts(target.provider).singleStopGrace(target)
       ? appStopGraceSeconds(plan)
       : undefined);
   return {

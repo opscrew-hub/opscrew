@@ -9,10 +9,9 @@ import type { IacEngine, ManagedCloudSnapshotEntry } from "@opscrew/contracts";
 import { errorText, listText, OpsCrewError, plural } from "@opscrew/core";
 import { type DeployPlan, isManagedCloudTarget } from "@opscrew/plan-schema";
 import { formatUtc } from "@opscrew/secops";
-import { awsDatabase, runAwsSnapshotList, runAwsSnapshotTake } from "../aws/operations";
-import { azureDatabase, runAzureSnapshotList, runAzureSnapshotTake } from "../azure/operations";
+import { cloudOfPlan } from "../clouds";
+import { cloudFacts } from "../clouds/facts";
 import type { PhaseDeps } from "../context";
-import { gcpDatabase, runGcpSnapshotList, runGcpSnapshotTake } from "../gcp/operations";
 import { NOTHING_CHANGED } from "../promote/shared";
 import { planFile } from "../runners/words";
 import { chooseEngine } from "../shared/engine";
@@ -95,12 +94,10 @@ export function databaseAt(
   plan: DeployPlan,
   engine?: IacEngine,
 ): Promise<ManagedDatabaseAt> {
-  const { provider } = plan.target;
-  return provider === "aws"
-    ? awsDatabase(deps, { plan })
-    : provider === "azure"
-      ? azureDatabase(deps, { plan })
-      : gcpDatabase(deps, { plan, ...(engine === undefined ? {} : { engine }) });
+  return cloudOfPlan(plan).database(deps, {
+    plan,
+    ...(engine === undefined ? {} : { engine }),
+  });
 }
 
 /** Where `plan`'s database is and what its infrastructure put out, for a look at a restore of it. */
@@ -150,13 +147,7 @@ export async function listCloudSnapshots(
 ): Promise<SnapshotEntry[]> {
   const { deps, plan } = run;
   const kind = engineOf(await requireDatabase(run));
-  const { provider } = plan.target;
-  const found: readonly ManagedCloudSnapshotEntry[] =
-    provider === "aws"
-      ? await runAwsSnapshotList(deps, { plan })
-      : provider === "azure"
-        ? await runAzureSnapshotList(deps, { plan })
-        : await runGcpSnapshotList(deps, await ownInput(run, services));
+  const found = await cloudOfPlan(plan).snapshotList(deps, await ownInput(run, services));
   return found
     .map(
       ({ id, createdAt, status, sizeGb, automatic }): SnapshotEntry => ({
@@ -194,15 +185,9 @@ export async function takeCloudSnapshot(
     "take a snapshot",
     restoredDatabase(deps, plan, options.services?.engine),
   );
-  const { provider } = plan.target;
-  const taken =
-    provider === "aws"
-      ? await runAwsSnapshotTake(deps, { plan })
-      : provider === "azure"
-        ? await runAzureSnapshotTake(deps, { plan })
-        : await runGcpSnapshotTake(deps, await ownInput(run, options.services));
+  const taken = await cloudOfPlan(plan).snapshotTake(deps, await ownInput(run, options.services));
   deps.reporter.success(
-    `Asked ${managedCloudName(provider)} for the backup ${taken.id} of ${run.environment}'s database. It goes on there until it is done.`,
+    `Asked ${managedCloudName(plan.target.provider)} for the backup ${taken.id} of ${run.environment}'s database. It goes on there until it is done.`,
   );
   return {
     id: taken.id,
@@ -351,7 +336,8 @@ export async function scheduleCloudSnapshots(
   const service = plannedDatabase(run);
   if (!isManagedCloudTarget(target)) throw new Error("only a managed cloud's plan gets here");
   const cloud = managedCloudName(target.provider);
-  if (target.provider === "aws" && !target.guardrails.automatedBackups) {
+  const { dailyBackups, expiresSnapshots } = cloudFacts(target.provider);
+  if (!dailyBackups(target)) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       `The plan of ${environment} has ${cloud}'s daily backups turned off. ${NOTHING_CHANGED}`,
@@ -428,11 +414,11 @@ export async function scheduleCloudSnapshots(
     lines: [
       `Daily backups of ${environment}'s database at ${cloud} (${KEEPS_SETTING} in ${planFile(plan)}): each kept for ${days(now)} → ${days(keep)}.`,
       ...lines,
-      ...(target.provider === "azure"
+      ...(expiresSnapshots
         ? [
             keep < now
-              ? `Once that is set, Azure deletes every backup older than ${days(keep)}, the snapshots you took by hand too: it keeps both kinds equally long.`
-              : "Azure keeps the snapshots you took by hand equally long, so theirs changes too.",
+              ? `Once that is set, ${cloud} deletes every backup older than ${days(keep)}, the snapshots you took by hand too: it keeps both kinds equally long.`
+              : `${cloud} keeps the snapshots you took by hand equally long, so theirs changes too.`,
           ]
         : [
             ...(keep < now

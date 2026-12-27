@@ -13,10 +13,12 @@ import {
   type DeployPlan,
   type GcpTarget,
   isManagedCloudTarget,
+  type ManagedCloudProvider,
   type ProjectFacts,
   type Requirements,
   readOptionalArtifact,
 } from "@opscrew/plan-schema";
+import { cloudFacts } from "../clouds/facts";
 import type { PhaseDeps } from "../context";
 import { parseDotenv, storageVariableKind } from "../shared/app-env";
 import {
@@ -186,11 +188,12 @@ const usesBucket = (plan: DeployPlan): boolean =>
       ({ name, source }) => source === "derived" && storageVariableKind(name) === "bucket",
     ));
 
-/** The client that gets the bucket at `provider`: Google's own needs no key, so it goes first there. */
-function clientOf(facts: ProjectFacts, provider: string, keyed = false) {
-  const google = provider === "gcp" && !keyed ? facts.googleStorage : undefined;
+/** The client that gets the bucket at `provider`, its variables, and what the bucket allows it. */
+function clientOf(facts: ProjectFacts, provider: ManagedCloudProvider, keyed = false) {
+  const { own: google, allows } = cloudFacts(provider).bucketClient(facts, keyed);
   return {
     google,
+    allows,
     variables: google === undefined ? s3Variables(facts) : googleVariables(facts),
   };
 }
@@ -203,7 +206,7 @@ function clientOf(facts: ProjectFacts, provider: string, keyed = false) {
 export async function appKeepsOwnStorage(
   deps: Pick<PhaseDeps, "paths" | "env">,
   facts: ProjectFacts,
-  provider: string,
+  provider: ManagedCloudProvider,
 ): Promise<boolean> {
   const previous = await readOptionalArtifact("plan", deps.paths.files.plan).catch(() => null);
   if (previous === null) return true;
@@ -237,8 +240,7 @@ export async function chooseCloudBucket(
   const connected = earlier !== undefined && usesBucket(earlier);
   // `--set storage.s3Key=true` stays, for an app with both clients whose files go by the S3 one.
   const keyed = connected && planned?.config.s3Key === true && facts.objectStorage !== undefined;
-  const { google, variables } = clientOf(facts, provider, keyed);
-  const s3Key = provider === "gcp" && google === undefined;
+  const { google, variables, allows } = clientOf(facts, provider, keyed);
   const there =
     earlier === undefined || !runs
       ? undefined
@@ -253,13 +255,7 @@ export async function chooseCloudBucket(
       : !(typeof name === "string" && COMPUTED_NAME.test(name));
   const make = (): ManagedCloudAppBucket => ({
     browserUploads: (google ?? facts.objectStorage)?.presignedUploads === true,
-    ...(provider === "gcp"
-      ? {
-          // As the code says; `--set storage.signsLinks` stands above it, among the plan's choices.
-          signsLinks: google?.signsLinks === true,
-          s3Key,
-        }
-      : {}),
+    ...allows,
     ...expectedStorageUse(requirements.expectedMonthlyUsers),
     ...(completed ? { existing: true as const } : {}),
   });
@@ -326,7 +322,7 @@ export async function chooseCloudBucket(
     ...kept,
     warnings: [
       ...back,
-      `The app keeps its files where it stores them now${own === undefined ? "" : ` (${own})`}, so OpsCrew connects it to no bucket on ${cloud}: give it that storage's name and keys as the app's variables. For a private bucket on ${cloud}${s3Key ? "" : " that the app signs in to without keys"}, ${TO_GET_ONE}.${minio ? " The app uses MinIO's client, which can't use that bucket, so its code changes then too." : ""}`,
+      `The app keeps its files where it stores them now${own === undefined ? "" : ` (${own})`}, so OpsCrew connects it to no bucket on ${cloud}: give it that storage's name and keys as the app's variables. For a private bucket on ${cloud}${allows?.s3Key === true ? "" : " that the app signs in to without keys"}, ${TO_GET_ONE}.${minio ? " The app uses MinIO's client, which can't use that bucket, so its code changes then too." : ""}`,
     ],
   };
 }

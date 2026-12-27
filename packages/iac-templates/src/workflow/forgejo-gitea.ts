@@ -1,8 +1,10 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are GitHub/Forgejo/Gitea Actions syntax, not JavaScript templates.
 import { OpsCrewError } from "@opscrew/core";
-import { type DeployPlan, isCloudTarget } from "@opscrew/plan-schema";
+import { gitPlatformByCicdProvider } from "@opscrew/git-platforms";
+import { CICD_HOSTS, type DeployPlan, isCloudTarget } from "@opscrew/plan-schema";
 import type { RuntimeContext } from "../runtime";
 import type { RenderedFile } from "../types";
+import { PIPELINE_FACTS } from "./git-host-facts";
 import { deploySecretName } from "./shared";
 import { templateOf } from "./template";
 
@@ -12,16 +14,17 @@ import { templateOf } from "./template";
  */
 export const FORGE_REGISTRY_TOKEN_SECRET = "OPSCREW_REGISTRY_TOKEN";
 
-/** Whether the plan's workflow runs on Forgejo or Gitea. */
+/** Whether the plan's workflow runs on Forgejo or Gitea: on an instance it names itself. */
 export function onForge(plan: Pick<DeployPlan, "cicd">): boolean {
-  return plan.cicd.provider === "forgejo-actions" || plan.cicd.provider === "gitea-actions";
+  return PIPELINE_FACTS[plan.cicd.provider].namesInstance;
 }
 
 export function escapeRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-function normalizeHost(raw: string | undefined, fallback: string): string {
+/** The host name in an address the user gave, in lower case, or `fallback` without one. */
+export function normalizeHost(raw: string | undefined, fallback: string): string {
   if (!raw) return fallback;
   const cleaned = raw
     .trim()
@@ -37,7 +40,7 @@ function normalizeHost(raw: string | undefined, fallback: string): string {
  * plain host name, with or without a port.
  */
 export function forgeHosts(plan: Pick<DeployPlan, "cicd">): { host: string; registryHost: string } {
-  const fallback = plan.cicd.provider === "forgejo-actions" ? "codeberg.org" : "gitea.com";
+  const fallback = gitPlatformByCicdProvider(plan.cicd.provider).defaultHost;
   const named = (field: "host" | "registryHost", raw: string | undefined): string => {
     const host = normalizeHost(raw, fallback);
     if (/^[a-z0-9._-]+(:[0-9]+)?$/.test(host)) return host;
@@ -76,8 +79,7 @@ export function renderForgejoOrGiteaWorkflow(
   ctx: RuntimeContext,
   renderVpsTemplate: (plan: DeployPlan, ctx: RuntimeContext) => RenderedFile,
 ): RenderedFile {
-  const isForgejo = plan.cicd.provider === "forgejo-actions";
-  const displayName = isForgejo ? "Forgejo" : "Gitea";
+  const displayName = CICD_HOSTS[plan.cicd.provider].platform;
   if (!isCloudTarget(plan.target) && plan.target.provider !== "own") {
     throw new OpsCrewError(
       "INVALID_INPUT",

@@ -62,6 +62,7 @@ describe("DigitalOcean's declaration", () => {
         reverseDnsPage:
           "https://docs.digitalocean.com/products/networking/dns/how-to/manage-records/",
       },
+      objectStorage: { backups: true },
     });
     expect(definition.offering.loadBalancer).toEqual({
       pricesAsOf: STATIC_LB_PRICES_AS_OF,

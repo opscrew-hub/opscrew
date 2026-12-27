@@ -1,4 +1,5 @@
 import type {
+  ManagedCloudProviderId,
   PlannedFirewallRule,
   PlannedResourceJson,
   PolicyResult,
@@ -11,6 +12,7 @@ import {
   activeEdgeProvider,
   allPublicPortsOf,
   type DeployPlan,
+  isManagedCloudTarget,
   requireWebProcess,
   serverPublicPortsOf,
 } from "@opscrew/plan-schema";
@@ -999,6 +1001,18 @@ function providerPolicies(
 }
 
 /**
+ * Each managed cloud's own policies. Every cloud has an entry, so that none is ever checked with a
+ * server's policies, which find nothing in a cloud's plan (feature 119).
+ */
+export const CLOUD_POLICIES: Readonly<
+  Record<ManagedCloudProviderId, (planJson: unknown, deployPlan: DeployPlan) => PolicyResult[]>
+> = {
+  aws: evaluateAwsPlanPolicies,
+  azure: evaluateAzurePlanPolicies,
+  gcp: evaluateGcpPlanPolicies,
+};
+
+/**
  * Policy checks on an engine plan (`show -json`) before the user is asked to approve it. Returns
  * passing and failing results; callers stop on any failed `critical` or `high` result. A root
  * with only Cloudflare resources (a server the user owns or a Portainer target, reached through
@@ -1011,23 +1025,9 @@ export function evaluatePlanPolicies(
   deployPlan: DeployPlan,
   options?: EvaluatePlanPoliciesOptions,
 ): PolicyResult[] {
-  if (deployPlan.target.provider === "aws") {
+  if (isManagedCloudTarget(deployPlan.target)) {
     return [
-      ...evaluateAwsPlanPolicies(planJson, deployPlan),
-      ...evaluateGameServerPolicies(deployPlan),
-      ...evaluateCompanionPolicies(deployPlan),
-    ];
-  }
-  if (deployPlan.target.provider === "azure") {
-    return [
-      ...evaluateAzurePlanPolicies(planJson, deployPlan),
-      ...evaluateGameServerPolicies(deployPlan),
-      ...evaluateCompanionPolicies(deployPlan),
-    ];
-  }
-  if (deployPlan.target.provider === "gcp") {
-    return [
-      ...evaluateGcpPlanPolicies(planJson, deployPlan),
+      ...CLOUD_POLICIES[deployPlan.target.provider](planJson, deployPlan),
       ...evaluateGameServerPolicies(deployPlan),
       ...evaluateCompanionPolicies(deployPlan),
     ];

@@ -3,6 +3,7 @@
  * server, and the same times in a cloud's own syntax, or why that cloud can't say them (feature
  * 110). A schedule is never rounded: a cloud either runs a job when a server would, or refuses it.
  */
+import type { ManagedCloudProviderId } from "@opscrew/contracts";
 
 /** A schedule as supercronic reads it (its `cronexpr` package): the values each field allows. */
 export interface Schedule {
@@ -20,8 +21,8 @@ export interface Schedule {
   years: boolean;
 }
 
-/** Clouds whose own scheduler starts a job. */
-export type ScheduleTarget = "aws" | "azure" | "gcp";
+/** Clouds whose own scheduler starts a job: every managed cloud. */
+export type ScheduleTarget = ManagedCloudProviderId;
 
 /** supercronic's `@` words, spelled out with their seconds and years. */
 const WORDS: Readonly<Record<string, string>> = {
@@ -293,16 +294,49 @@ function listText(values: number[]): string {
   return parts.join(",");
 }
 
-const TARGET_NAMES: Readonly<Record<ScheduleTarget, string>> = {
-  aws: "AWS's scheduler",
-  azure: "Azure's job scheduler",
-  gcp: "Google's Cloud Scheduler",
+/** How one cloud's scheduler takes a schedule. */
+interface CloudCron {
+  /** The scheduler in a sentence. */
+  readonly name: string;
+  /** Whether days of the month beside days of the week mean either of them, as on a server. */
+  readonly eitherDay: boolean;
+  /** Its fields for the days of the month and of the week; undefined when it can't say them. */
+  readonly days: (schedule: Schedule) => [string, string] | undefined;
+  /** Every `step`th value of a field, from its lowest one on. */
+  readonly every: (step: number, field: Field) => string;
+  /** What follows the five fields. */
+  readonly end: string;
+}
+
+const CLOUD_CRON: Readonly<Record<ScheduleTarget, CloudCron>> = {
+  aws: {
+    name: "AWS's scheduler",
+    eitherDay: false,
+    days: awsDays,
+    // AWS documents steps with their start (`0/15`), the others with `*/15`.
+    every: (step, { min }) => `${min}/${step}`,
+    end: " *",
+  },
+  azure: {
+    name: "Azure's job scheduler",
+    eitherDay: false,
+    days: listedDays,
+    every: (step) => `*/${step}`,
+    end: "",
+  },
+  gcp: {
+    name: "Google's Cloud Scheduler",
+    eitherDay: true,
+    days: listedDays,
+    every: (step) => `*/${step}`,
+    end: "",
+  },
 };
 
 /** What a cloud can't say about a schedule, and what to write instead. */
 function objection(schedule: Schedule, target: ScheduleTarget): string | undefined {
   const { seconds, monthDays, weekDays, special } = schedule;
-  const cloud = TARGET_NAMES[target];
+  const { name: cloud, eitherDay, days } = CLOUD_CRON[target];
   if (cycleDays(schedule).length === 0) {
     return "it names a day that no month in it has, so it would never run. Write a day the month has";
   }
@@ -316,13 +350,20 @@ function objection(schedule: Schedule, target: ScheduleTarget): string | undefin
     return "it names years, which OpsCrew leaves out on a cloud. Write it without the last field, and turn the job off when its time is over";
   }
   const specials = [...special.monthDays, ...special.weekDays];
-  if (monthDays && weekDays && target !== "gcp") {
+  if (monthDays && weekDays && !eitherDay) {
     return `it names days of the month and days of the week. A server runs it on a day that matches either, which ${cloud} can't be told in one schedule. Write \`*\` for one of the two, or two jobs with one of them each (a day that matches both then gets both)`;
   }
-  if (specials.length > 0 && !(target === "aws" && awsDays(schedule))) {
+  if (specials.length > 0 && days(schedule) === undefined) {
     return `${cloud} can't be told \`${specials.join(",").toUpperCase()}\`. Write the days as numbers; for the last day of the month, \`28-31\` and a command that ends at once when tomorrow is in the same month`;
   }
   return undefined;
+}
+
+/** The day fields as lists; undefined when a list can't say them. */
+function listedDays({ monthDays, weekDays, special }: Schedule): [string, string] | undefined {
+  if (special.monthDays.length + special.weekDays.length > 0) return undefined;
+  // A cron that reads `*/2` as "every day" would join the two differently.
+  return [monthDays ? listText(monthDays) : "*", weekDays ? listText(weekDays) : "*"];
 }
 
 /** The day fields of an AWS schedule, one of which must be `?`; undefined when AWS can't say them. */
@@ -344,7 +385,7 @@ function awsDays({ monthDays, weekDays, special }: Schedule): [string, string] |
 
 /**
  * A job's schedule in the cloud's own syntax, in UTC: AWS's six fields (without `cron(…)`), or the
- * five fields of Google's and Azure's.
+ * others' five fields.
  *
  * @throws naming the job and what to write instead, when the cloud can't run it at the same times
  *   as a server.
@@ -356,19 +397,13 @@ export function cloudSchedule(
   const schedule = readSchedule(job);
   const why = objection(schedule, target);
   if (why !== undefined) throw refusal(job, why);
-  const every = (field: Field) => (step: number) =>
-    // AWS documents steps with their start (`0/15`), the other two with `*/15`.
-    target === "aws" ? `${field.min}/${step}` : `*/${step}`;
-  const text = (values: number[], field: Field) => fieldText(values, field, every(field));
+  const { days, every, end } = CLOUD_CRON[target];
+  const text = (values: number[], field: Field) =>
+    fieldText(values, field, (step) => every(step, field));
   const time = `${text(schedule.minutes, FIELDS.minute)} ${text(schedule.hours, FIELDS.hour)}`;
   const months = text(schedule.months, FIELDS.month);
-  if (target === "aws") {
-    const [inMonth, inWeek] = awsDays(schedule) as [string, string];
-    return `${time} ${inMonth} ${months} ${inWeek} *`;
-  }
-  // The day fields as lists: a cron that reads `*/2` as "every day" would join them differently.
-  const { monthDays, weekDays } = schedule;
-  return `${time} ${monthDays ? listText(monthDays) : "*"} ${months} ${weekDays ? listText(weekDays) : "*"}`;
+  const [inMonth, inWeek] = days(schedule) as [string, string];
+  return `${time} ${inMonth} ${months} ${inWeek}${end}`;
 }
 
 const refusal = (job: { name: string; schedule: string }, why: string): Error =>

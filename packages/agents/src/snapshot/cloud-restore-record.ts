@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { errorText, listText, OpsCrewError, sha256Hex } from "@opscrew/core";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { z } from "zod";
+import { factsOfTarget } from "../clouds/facts";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import { databasePassword } from "../provision/managed-values";
@@ -155,6 +156,7 @@ export function withoutPassword(
   }
   const { provider } = plan.target;
   const console = `${managedCloudName(provider)}'s console`;
+  const restoresToATime = factsOfTarget(plan.target)?.restoresToATime === true;
   const steps = [
     ...(servers.length === 0
       ? []
@@ -170,7 +172,7 @@ export function withoutPassword(
       ? /^\d{4}-\d\d-\d\dT/.test(unfinished.wayBack)
         ? `the database as it was at ${unfinished.wayBack}`
         : `the snapshot ${unfinished.wayBack}`
-      : `the snapshot the restore took first (\`opscrew snapshot list${flags}\` shows them)${provider === "azure" ? ", or a time right before the restore" : ""}`;
+      : `the snapshot the restore took first (\`opscrew snapshot list${flags}\` shows them)${restoresToATime ? ", or a time right before the restore" : ""}`;
   return {
     why: " The restore may have locked the app's user out, and only the password it had then lets the app in again.",
     hint: `${bring} If it is nowhere any more, the restore can't be ended: ${steps.join(", then ")}. If the app still can't use its database, the restore had locked its user out or emptied it. What the app had is ${had}: restore that in ${console} into a new database server, set DATABASE_URL to its address in this terminal, and run \`opscrew provision${flags}\`.`,

@@ -138,6 +138,7 @@ export const forgejoDefinition: GitPlatformDefinition = {
     tokenFixHint:
       "Set FORGEJO_TOKEN (created at Settings -> Applications with repository and package write scopes).",
   },
+  planning: { hostVariable: "FORGEJO_HOST" },
   parseRemote: parseForgejoRemote,
   containerImage: forgeContainerImage,
   resolveToken: resolveForgejoToken,
@@ -166,6 +167,7 @@ export const giteaDefinition: GitPlatformDefinition = {
     tokenFixHint:
       "Set GITEA_TOKEN (created at Settings -> Applications with repository and package write scopes).",
   },
+  planning: { hostVariable: "GITEA_HOST" },
   parseRemote: parseGiteaRemote,
   containerImage: forgeContainerImage,
   resolveToken: resolveGiteaToken,

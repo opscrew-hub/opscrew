@@ -50,8 +50,8 @@ import { appDir } from "../edge";
 import { IMAGES } from "../pins";
 import { runtimeDir } from "../runtime-dir";
 import type { RenderedFile } from "../types";
-import { agentHost } from "../workflow/agent-hosts";
 import { gameAgentVariables } from "../workflow/game-agent";
+import { PIPELINE_FACTS } from "../workflow/git-host-facts";
 import { environmentName, planFilePath } from "../workflow/shared";
 import { memoryLimit } from "./components";
 import { GAME_RELAY_CONSOLE_DIR, renderConsoleRelayScript } from "./console-relay-script";
@@ -1076,7 +1076,7 @@ export function gameAgentBoundsHash(plan: DeployPlan): string | undefined {
 function nativeAgentPlaces(plan: DeployPlan): string {
   const { provider } = plan.cicd;
   if (linuxGsmOf(plan) === undefined || provider === "github-actions") return "";
-  const stored = agentHost(plan).stored(gameAgentVariables(plan));
+  const stored = PIPELINE_FACTS[provider].valuesPlace(gameAgentVariables(plan));
   return ` Each deploy takes the dashboard's address and the agent's token from ${stored}. You store them there; until then the agent waits.`;
 }
 

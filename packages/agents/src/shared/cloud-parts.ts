@@ -10,6 +10,7 @@ import type {
   ResourceChange,
 } from "@opscrew/contracts";
 import { listText, OpsCrewError } from "@opscrew/core";
+import { cloudFacts } from "../clouds/facts";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import type { ManagedPlan } from "../provision/managed-plan";
@@ -156,7 +157,7 @@ export async function provisionOfStopped(
     env: stopped ? { TF_VAR_stopped: "true" } : {},
     texts: stopped
       ? [`The app is stopped, and stays stopped: \`${start}\` starts it.`]
-      : off.length === 0 || input.cloud === "azure"
+      : off.length === 0 || !cloudFacts(input.cloud).applyStartsStopped
         ? []
         : [
             `Not all of the app is on: ${listText(off.map(partName))} ${off.length === 1 ? "is" : "are"} stopped, and applying this can start ${off.length === 1 ? "it" : "them"}.`,

@@ -19,6 +19,7 @@ import {
   isCloudTarget,
   isHostingTarget,
   isServerlessProvider,
+  onGitHub,
   type Requirements,
   readOptionalArtifact,
 } from "@opscrew/plan-schema";
@@ -592,8 +593,7 @@ async function readGitHub(
   github: ReadingsOptions["github"],
   since: string,
 ): Promise<Lines & GitHubReadings> {
-  const checkOn =
-    plan.observability?.check?.enabled === true && plan.cicd.provider === "github-actions";
+  const checkOn = plan.observability?.check?.enabled === true && onGitHub(plan.cicd);
   const what = listText([
     "Dependabot alerts",
     "Dependabot's open pull requests",

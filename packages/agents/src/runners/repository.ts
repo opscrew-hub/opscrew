@@ -7,7 +7,7 @@ import { parseGitHubRepo } from "@opscrew/connector-github";
 import type { GitPlatformClient, PhaseName } from "@opscrew/contracts";
 import { JoinRepositorySchema, OpsCrewError } from "@opscrew/core";
 import { gitPlatformByCicdProvider } from "@opscrew/git-platforms";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { type DeployPlan, onGitHub } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { gitClient, githubCoordinates } from "../shared";
 import * as github from "./github";
@@ -152,7 +152,7 @@ export async function originWording(deps: PhaseDeps): Promise<RunnerWording> {
 
 /** {@link runnerWording} for the Git platform `plan`'s jobs run on (`cicd.provider`). */
 export function plannedWording(plan: DeployPlan): RunnerWording {
-  return plan.cicd.provider === "github-actions"
+  return onGitHub(plan.cicd)
     ? GITHUB_WORDING
     : platformWording(gitPlatformByCicdProvider(plan.cicd.provider));
 }

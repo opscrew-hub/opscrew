@@ -9,6 +9,7 @@ import { shellQuote } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
   type DeployPlan,
+  isCloudHostTarget,
   isManagedCloudProvider,
   isServerlessProvider,
   onOneServer,
@@ -45,10 +46,8 @@ export function noServerToMeasure(plan: DeployPlan, name: string): OpsCrewError 
   if (target === undefined) return undefined;
   const { provider } = target;
   if (onOneServer(provider)) return undefined;
-  // Its one EC2 machine is a server like any other.
-  if (provider === "aws" && "compute" in target && target.compute === "ec2-compose") {
-    return undefined;
-  }
+  // Its one machine at the cloud is a server like any other.
+  if (isCloudHostTarget(target)) return undefined;
   const refuse = (message: string, hint: string) =>
     refusedBeforeChange("PHASE_PRECONDITION", message, hint);
   if (provider === "localhost") {

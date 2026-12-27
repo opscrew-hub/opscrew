@@ -9,7 +9,7 @@ import type { ForkPrApprovalPolicy } from "@opscrew/connector-github";
 import type { CheckResult } from "@opscrew/contracts";
 import { errorText, isUserFacingError, plural, upperFirst } from "@opscrew/core";
 import { runnerLabel } from "@opscrew/iac-templates";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { type DeployPlan, onGitHub } from "@opscrew/plan-schema";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
 import { checkResult } from "../shared";
@@ -304,7 +304,7 @@ export async function runnerChecks(
       ),
     );
   }
-  if (plan.cicd.provider !== "github-actions") {
+  if (!onGitHub(plan.cicd)) {
     const safe = status.visibility === "private";
     results.push(
       checkResult(
@@ -371,7 +371,7 @@ export async function runnerStatusLines(
     );
   }
   lines.push(
-    plan.cicd.provider !== "github-actions" && status.visibility !== "private"
+    !onGitHub(plan.cicd) && status.visibility !== "private"
       ? `  repository: ${status.visibility}, which a self-hosted runner must not serve: make it private, or set environment.runner to github`
       : status.visibility === "public"
         ? status.forkPrApproval === SAFE_FORK_PR_POLICY

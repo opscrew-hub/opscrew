@@ -26,13 +26,8 @@ import {
   NATIVE_GAME_URL_PATTERN,
 } from "../runtime/native-game-agent-script";
 import { shellQuote } from "../runtime/services";
-import {
-  agentHost,
-  agentSecretOf,
-  agentVariablesOf,
-  connectionLines,
-  connectionParts,
-} from "./agent-hosts";
+import { agentSecretOf, agentVariablesOf, connectionLines, connectionParts } from "./agent-hosts";
+import { PIPELINE_FACTS } from "./git-host-facts";
 import {
   deploySecretName,
   MOVE_HELD_TEST,
@@ -203,7 +198,7 @@ export function nativeGameAgentLines(
           name: deploySecretName(plan, GAME_RCON_PASSWORD_SECRET),
           variable: agent.rcon.passwordVar,
         };
-  const single = agentHost(plan).connection === true;
+  const single = PIPELINE_FACTS[plan.cicd.provider].pinsServerAddress;
   // Spaced: `$((` would start an arithmetic expansion.
   const value = (name: string) => `$( (${read(name)}) | tr -d '\\r')`;
   const take = [
@@ -273,10 +268,7 @@ export function nativeGameAgentLines(
 
 /** The command that stores the app's value `name`: `opscrew values set` where it writes there. */
 function storeValue(plan: DeployPlan, name: string): string {
-  const { provider } = plan.cicd;
-  return provider === "azure-pipelines" || provider === "bitbucket-pipelines"
-    ? `${provisionCommand(plan)}, which asks for ${name}`
-    : opscrew(plan, `values set ${name}`);
+  return PIPELINE_FACTS[plan.cicd.provider].storeValue(plan, name);
 }
 
 /**

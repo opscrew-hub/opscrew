@@ -35,18 +35,6 @@ export {
   parseAzureDevOpsRemote,
 } from "./remote";
 
-/**
- * Azure DevOps's wording that ADR 0039's texts have no field for, which `@opscrew/git-platforms`
- * hands to init and provision: where a remote is (Services or Server), what `ensurePipeline`
- * registers and authorises, and where the recovery key goes.
- */
-export const wording = {
-  remoteDetail: describeAzureDevOpsRemote,
-  pipelineAccess: azurePipelineAccess,
-  recoveryKeyAccess: azureRecoveryKeyAccess,
-  recoveryKeyPlace: azureRecoveryKeyPlace,
-};
-
 const TOKEN_ENV = "AZURE_DEVOPS_TOKEN";
 const PAT_HELP =
   "https://learn.microsoft.com/en-us/azure/devops/organizations/accounts/use-personal-access-tokens-to-authenticate";
@@ -161,6 +149,19 @@ export const definition: GitPlatformDefinition = {
       "Create the repository in Azure Repos, run `git remote add origin https://dev.azure.com/<organisation>/<project>/_git/<repository>`, push, then run `opscrew init` again.",
     tokenFixHint: TOKEN_HINT,
   },
+  wording: {
+    remoteDetail: describeAzureDevOpsRemote,
+    pipelineAccess: azurePipelineAccess,
+    recoveryKeyAccess: azureRecoveryKeyAccess,
+    recoveryKeyPlace: azureRecoveryKeyPlace,
+  },
+  planning: {
+    hostVariable: "AZURE_DEVOPS_HOST",
+    externalRegistry: "required",
+    ownPool: true,
+    promotesNothing: true,
+  },
+  machines: "Microsoft's machines",
   parseRemote: parseAzureDevOpsRemote,
   containerImage: azureContainerImage,
   resolveToken: resolveAzureDevOpsToken,

@@ -22,9 +22,9 @@ import {
   redactOutput,
   replaceNames,
 } from "@opscrew/core";
-import { IMAGES, type ProviderBucket } from "@opscrew/iac-templates";
+import { IMAGES, type ProviderBucket, providerStorage } from "@opscrew/iac-templates";
 import { z } from "zod";
-import { r2Endpoint, STORAGE_ENDPOINTS, type StorageLogin } from "./app-env";
+import { r2Endpoint, type StorageLogin } from "./app-env";
 
 /** A bucket's size, from `rclone size --json`. */
 export interface BucketSize {
@@ -33,22 +33,23 @@ export interface BucketSize {
   count: number;
 }
 
-/** One `[name]` section of rclone's configuration for a Hetzner or Spaces `bucket`, with `key`. */
+/** One `[name]` section of rclone's configuration for a cloud provider's `bucket`, with `key`. */
 export function s3Remote(
   name: string,
   bucket: Pick<ProviderBucket, "provider" | "region">,
   key: StorageLogin,
 ): string[] {
-  const endpoint = STORAGE_ENDPOINTS[bucket.provider];
-  if (endpoint === undefined) throw new Error(`No S3 endpoint is known for ${bucket.provider}.`);
+  const storage = providerStorage(bucket.provider);
+  if (storage?.endpoint === undefined)
+    throw new Error(`No S3 endpoint is known for ${bucket.provider}.`);
   return [
     `[${name}]`,
     "type = s3",
-    `provider = ${bucket.provider === "digitalocean" ? "DigitalOcean" : "Other"}`,
+    `provider = ${storage.rclone.moveProvider ?? storage.rclone.provider}`,
     `access_key_id = ${key.accessKeyId}`,
     `secret_access_key = ${key.secretAccessKey}`,
-    `endpoint = ${endpoint(bucket.region)}`,
-    ...(bucket.provider === "hetzner" ? [`region = ${bucket.region}`] : []),
+    `endpoint = ${storage.endpoint(bucket.region)}`,
+    ...(storage.signing === undefined ? [`region = ${bucket.region}`] : []),
     // The buckets exist: rclone never tries to create one.
     "no_check_bucket = true",
   ];

@@ -802,7 +802,7 @@ jobs:
             echo "$?" >&4
           } | (
             trap '' PIPE
-            while IFS= read -r _line; do printf '%s\\n' "$_line" 2> /dev/null || break; done
+            while IFS= read -r _line || [ -n "$_line" ]; do printf '%s\\n' "$_line" 2> /dev/null || break; done
             cat > /dev/null
           ) >&2 3>&- 4>&-; } 4>&1)"
           exit "\${_rc:-1}"

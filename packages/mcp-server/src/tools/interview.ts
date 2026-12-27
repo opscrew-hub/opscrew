@@ -41,7 +41,13 @@ import {
   withDeclaredFacts,
   withPlanSettings,
 } from "@opscrew/agents";
-import { isUserFacingError, OpsCrewError, type ProjectPaths, toPosixRelative } from "@opscrew/core";
+import {
+  isUserFacingError,
+  OpsCrewError,
+  orText,
+  type ProjectPaths,
+  toPosixRelative,
+} from "@opscrew/core";
 import { detectProject, detectProjectDetails } from "@opscrew/detect";
 import {
   appsOf,
@@ -134,6 +140,16 @@ const AnswerValueSchema = z.union([
   z.null(),
 ]);
 
+/** The storages a bucket can be in, as the answer's help quotes them: `"garage", … or "r2"`. */
+const BUCKET_CHOICES = orText(
+  [
+    "garage",
+    // Only those whose key the user makes: this text never named one OpsCrew orders.
+    ...CLOUD_PROVIDERS.filter((p) => p.objectStorage?.key.made === "console").map(({ id }) => id),
+    "r2",
+  ].map((id) => `"${id}"`),
+);
+
 const ANSWER_HELP: Record<string, string> = {
   provider: `Where the app runs: ${CLOUD_PROVIDERS.map((p) => `"${p.id}" (${p.displayName}), `).join("")}"aws" (Amazon Web Services), "azure" (Microsoft Azure) and "gcp" (Google Cloud), whose own services run the app in the user's account there, "own" (a server the user already has; then also answer the server.* questions), "portainer" (a Portainer the user already runs; then also answer the portainer.* questions), "localhost" (the user's computer, for an environment beside prod such as dev, through opscrew_env_add), and for a site that needs no server, only where the question offers them: "cloudflare-workers" (Cloudflare's hosting, static or server-rendered; uses a domain on Cloudflare or Cloudflare's *.workers.dev address when no domain is given) or "github-pages" (GitHub Pages, static only; needs the domain's DNS on Cloudflare). And "hosting" (a shared hosting account the user already pays for, with cPanel, Plesk or DirectAdmin, or reached over SFTP; offered only when the MCP server's environment or OpsCrew's credentials file (\`npx opscrew credentials set <NAME>\`) has OPSCREW_HOSTING_URL, OPSCREW_HOSTING_USER and OPSCREW_HOSTING_TOKEN, or OPSCREW_SFTP_HOST, OPSCREW_SFTP_USER and OPSCREW_SFTP_KEY; then also answer the hosting.* questions).`,
   expectedMonthlyUsers: "One of <1k, 1k-10k, 10k-100k, >100k.",
@@ -147,8 +163,7 @@ const ANSWER_HELP: Record<string, string> = {
   dnsProvider:
     "DNS provider (a choice value from the question). Skip if the user leaves domain empty.",
   keepExternalServices: `Not answered as one value: answer each hosted service of componentQuestions as keepExternalServices.<kind>, true to keep it where it is hosted, false to let OpsCrew run one on the server. An unanswered hosted service is kept. keepExternalServices.s3: false lets OpsCrew create a bucket for the app's files; true keeps the storage the app uses now, and no bucket is planned; so does no answer, except on AWS and Google Cloud, where a new app that names no storage of its own gets a private bucket. With false on AWS or Google Cloud, a deployed app looks for its files in a new, empty bucket, and new copies of the version that runs may do so right after opscrew provision: tell the user to ${COPY_ORDER}.`,
-  objectStorage:
-    'Where OpsCrew creates the bucket when keepExternalServices.s3 is false: one of the choices of the objectStorage component question ("garage", "hetzner", "digitalocean" or "r2", as offered where the app runs). Without it, design picks the cheapest offer, but never Garage on a cloud server.',
+  objectStorage: `Where OpsCrew creates the bucket when keepExternalServices.s3 is false: one of the choices of the objectStorage component question (${BUCKET_CHOICES}, as offered where the app runs). Without it, design picks the cheapest offer, but never Garage on a cloud server.`,
   workerCommands:
     "Not answered as one value: give each worker's command as workerCommands.<worker>, as componentQuestions lists them.",
   contactEmail: "Contact email for certificates and alerts.",

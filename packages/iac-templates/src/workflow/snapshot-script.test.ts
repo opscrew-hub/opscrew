@@ -31,6 +31,7 @@ import {
   FAKE_FLOCK,
   fakeBin,
   runSh,
+  runShLost,
   shWorks,
   write,
 } from "./__fixtures__/sh";
@@ -141,6 +142,8 @@ const RCLONE_FAILED =
 const FAKE_DOCKER = [
   "#!/bin/sh",
   'echo "docker $*" >> "$WORK/docker.log"',
+  // With LOST, Compose says what it does, and a write that fails ends it before it starts anything.
+  'case "${LOST:-} $1 $2" in "1 compose start" | "1 compose up") echo " Container starts" >&2 || exit 1 ;; esac',
   'case " $* " in *" --env-file "*)',
   '  envfile=""; snap=""; script=""; to=""; files=""; p1=""; n=0',
   '  for arg in "$@"; do',
@@ -192,7 +195,12 @@ const FAKE_DOCKER = [
   "      fi",
   // A cancelled run's hangup once HANGUP has stopped: the script and the shell that stopped it.
   '      if [ "$s" = "${HANGUP:-}" ]; then kill -HUP "$SNAP_PID" "$PPID"; fi',
-  "    done ;;",
+  "    done",
+  // The connection is lost once the app has stopped: the reader of the script's output ends.
+  '    if [ ! -f "$WORK/running/app" ] && [ -f "$WORK/reader" ]; then',
+  '      reader="$(cat "$WORK/reader")"; rm "$WORK/reader"; kill "$reader"',
+  '      for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$reader" 2> /dev/null || break; sleep 0.1; done',
+  "    fi ;;",
   '  "compose start") for s in "$@"; do case "$s" in compose | start) ;; *) touch "$WORK/running/$s" ;; esac; done ;;',
   '  "compose up")',
   '    case " ${START_FAIL:-} " in *" $last "*) exit 1 ;; esac',
@@ -330,6 +338,38 @@ function snap(args: string[], env: Record<string, string> = {}, plan: DeployPlan
     stderr: result.stderr,
     output: `${result.stdout}${result.stderr}`,
   };
+}
+
+/**
+ * {@link snap} over a connection that is lost: the reader of the script's output ends right after
+ * the app has stopped, or with `now` before the script starts. Returns the exit code.
+ */
+function snapLost(args: string[], env: Record<string, string> = {}, now = false): number | null {
+  const lines = [
+    'PATH="$(cd "$WORK/bin" && pwd):$PATH"; SNAP_PID=$$; export PATH SNAP_PID',
+    'rm -f "$WORK/said.pipe" "$WORK/reader"; mkfifo "$WORK/said.pipe"',
+    now
+      ? '(exec < "$WORK/said.pipe") &'
+      : 'cat "$WORK/said.pipe" > "$WORK/said" & echo "$!" > "$WORK/reader"',
+    'exec > "$WORK/said.pipe" 2>&1',
+    ...(now ? ["wait"] : []),
+    'exec sh "$0" "$@"',
+  ];
+  const result = spawnSync("sh", ["-c", lines.join("\n"), `${appDir()}/snapshot.sh`, ...args], {
+    env: {
+      ...process.env,
+      WORK: work,
+      OPSCREW_APPS_DIR: appsDir(),
+      OPSCREW_EDGE_DIR: `${work}/srv/edge`,
+      SECRET_ROW: "row-value-from-the-database",
+      LOST: "1",
+      ...env,
+    },
+    encoding: "utf8",
+    timeout: 60_000,
+  });
+  expect(existsSync(`${work}/reader`), "the reader ended").toBe(false);
+  return result.status;
 }
 
 /** The one-time approval of restoring `id` (`only` one service), valid for `seconds` more. */
@@ -1106,6 +1146,63 @@ describe.skipIf(!shWorks())("snapshot.sh", { timeout: 300_000 }, () => {
       expect(existsSync(`${work}/paused`)).toBe(false);
       expect(existsSync(at(".snapshots/.held"))).toBe(false);
       expect(snap(["hold", "now"]).stderr).toContain("Usage:");
+    });
+
+    it("restores and starts the app again when the connection is lost right after it stopped", () => {
+      const id = taken();
+      approve(id);
+      expect(snapLost(["restore", id])).toBe(0);
+      expect(data("db")).toBe("db rows of before");
+      expect(running("app")).toBe(true);
+      expect(running("worker")).toBe(true);
+      expect(existsSync(`${work}/paused`)).toBe(false);
+    });
+
+    it("puts the data back and starts the app when the restore fails after a lost connection", () => {
+      const id = taken();
+      approve(id);
+      expect(snapLost(["restore", id], { RESTORE_FAIL: "rows of before" })).toBe(1);
+      expect(data("db")).toBe("db rows of now");
+      expect(running("app")).toBe(true);
+    });
+
+    it("keeps the exit code of a restore that got stuck after a lost connection", () => {
+      const id = taken();
+      approve(id);
+      expect(snapLost(["restore", id], { RESTORE_FAIL: "rows of" })).toBe(RESTORE_STUCK);
+      expect(running("app")).toBe(false);
+    });
+
+    it("holds and resumes the app to the end when the connection is lost", () => {
+      server();
+      expect(snapLost(["hold"])).toBe(0);
+      expect(running("app")).toBe(false);
+      expect(existsSync(at(".snapshots/.held"))).toBe(true);
+      expect(snapLost(["resume"], {}, true)).toBe(0);
+      expect(running("app")).toBe(true);
+      expect(running("worker")).toBe(true);
+      expect(existsSync(`${work}/paused`)).toBe(false);
+      expect(existsSync(at(".snapshots/.held"))).toBe(false);
+    });
+
+    it("holds and resumes the app for its extra servers' data when the connection is lost", () => {
+      server();
+      const lost = (...args: string[]) =>
+        runShLost(appHoldCommands(BASE), args, {
+          WORK: work,
+          OPSCREW_APPS_DIR: appsDir(),
+          OPSCREW_EDGE_DIR: `${work}/srv/edge`,
+          LOST: "1",
+        });
+      expect(lost("hold", "1.1")).toBe(0);
+      expect(running("app")).toBe(false);
+      expect(running("worker")).toBe(false);
+      expect(read(at(".others.held"))).toBe("1.1\n");
+      expect(lost("resume")).toBe(0);
+      expect(running("app")).toBe(true);
+      expect(running("worker")).toBe(true);
+      expect(existsSync(`${work}/paused`)).toBe(false);
+      expect(existsSync(at(".others.held"))).toBe(false);
     });
 
     it("keeps what an unfinished restore's hold says when it holds again", () => {

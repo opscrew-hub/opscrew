@@ -85,14 +85,13 @@ function matchesPattern(pattern: RegExp, text: string): boolean {
 }
 
 describe("formatCredentialFix", () => {
-  it("produces byte-identical output to main's init.fix for every built-in provider", () => {
-    expect(Object.keys(GOLDEN_INIT_FIX).sort()).toEqual(
-      CLOUD_PROVIDERS.map((provider) => provider.id).sort(),
-    );
-    expect(Object.keys(LEGACY_FIX_EXCEPTIONS).sort()).toEqual(
-      CLOUD_PROVIDERS.map((provider) => provider.id).sort(),
-    );
-    for (const provider of CLOUD_PROVIDERS) {
+  it("produces byte-identical output to main's init.fix for every provider of that time", () => {
+    // A provider added since has no earlier text to keep, so its package alone adds it (ADR 0041).
+    const before = CLOUD_PROVIDERS.filter(({ id }) => Object.hasOwn(GOLDEN_INIT_FIX, id));
+    const ids = before.map(({ id }) => id).sort();
+    expect(Object.keys(GOLDEN_INIT_FIX).sort()).toEqual(ids);
+    expect(Object.keys(LEGACY_FIX_EXCEPTIONS).sort()).toEqual(ids);
+    for (const provider of before) {
       expect(formatCredentialFix(provider), provider.id).toBe(GOLDEN_INIT_FIX[provider.id]);
       expect(formatCredentialFix(provider, { includeScopeNote: true }), provider.id).toBe(
         `${GOLDEN_INIT_FIX[provider.id]}${provider.texts.init.scopeNote}`,

@@ -1,5 +1,10 @@
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { CommandResult, RemoteExec } from "@opscrew/contracts";
 import { describe, expect, it } from "vitest";
+import { LOST_OUTPUT } from "./__fixtures__/lost-output";
 import {
   closedMarkerLines,
   readMaintenance,
@@ -79,6 +84,31 @@ describe("runMaintenanceStep (107)", () => {
     expect(at).not.toContain(-1);
     expect([...at].sort((a, b) => a - b)).toEqual(at);
   });
+
+  it.skipIf(process.platform !== "linux")(
+    "finishes a step and keeps its exit code when the connection is lost",
+    () => {
+      const root = mkdtempSync(join(tmpdir(), "opscrew-maintenance-"));
+      try {
+        mkdirSync(join(root, "shop"));
+        const script = renderMaintenanceStep({
+          ...step,
+          lines: ["echo stopping", "echo stopped >&2", "cat > page", ": > started", "exit 78"],
+        });
+        writeFileSync(join(root, "step.sh"), script);
+        const result = spawnSync("sh", ["-c", LOST_OUTPUT, join(root, "step.sh")], {
+          input: "<p>Closed</p>",
+          encoding: "utf8",
+          env: { ...process.env, OPSCREW_APPS_DIR: root },
+        });
+        expect(result.status).toBe(78);
+        expect(existsSync(join(root, "shop/started"))).toBe(true);
+        expect(existsSync(join(root, "shop/page"))).toBe(true);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
 
   it("goes on only with the marker of the run it knows, and past `.stopped` only to start the app", () => {
     const script = (more: object) => renderMaintenanceStep({ ...step, ...more });
