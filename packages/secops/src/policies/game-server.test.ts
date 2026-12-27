@@ -741,6 +741,53 @@ describe("evaluateGameServerPolicies with RCON protocols, dialects and controls 
     expect(
       rule(dockerPlan({ env: [] }, agent), "game-server-rcon-password-generated")?.passed,
     ).toBe(false);
+    // Rust's and 7 Days to Die's protocols, for console commands alone, and private as well.
+    for (const protocol of ["webrcon", "telnet"]) {
+      const own = { ...agent, rcon: { ...rcon, protocol } };
+      expect(blockingPolicyFailures(evaluateGameServerPolicies(dockerPlan({}, own)))).toEqual([]);
+      expect(rule(dockerPlan({ publicPorts }, own), "game-server-rcon-port-private")?.passed).toBe(
+        false,
+      );
+      const { commands: _commands, ...without } = own.rcon;
+      expect(
+        rule(dockerPlan({}, { ...own, rcon: without }), "game-server-rcon-combination")?.passed,
+      ).toBe(false);
+    }
+    expect(
+      rule(
+        dockerPlan({}, { ...agent, rcon: { ...rcon, protocol: "quake" } }),
+        "game-server-rcon-combination",
+      )?.message,
+    ).toContain("source, bercon, webrcon, telnet, fivem");
+    // FiveM's console answers on the port players use: the one exception in Docker.
+    const fivem = { ...agent, rcon: { ...rcon, port: 30120, protocol: "fivem" } };
+    const players = [
+      { port: 30120, protocol: "udp" },
+      { port: 30120, protocol: "tcp" },
+    ];
+    const open = dockerPlan({ publicPorts: players }, fivem);
+    expect(blockingPolicyFailures(evaluateGameServerPolicies(open))).toEqual([]);
+    expect(rule(open, "game-server-rcon-port-private")?.message).toContain(
+      "RCON answers on the game's own public port 30120/udp, which players reach from the internet",
+    );
+    expect(rule(dockerPlan({}, fivem), "game-server-rcon-port-private")?.message).toContain(
+      "reached only on the game-server agent's private network",
+    );
+    // Only for that protocol, and only for its console commands.
+    for (const other of [
+      { ...fivem, rcon: { ...fivem.rcon, protocol: "bercon" } },
+      { ...fivem, console: "rcon" },
+      { ...fivem, rcon: { ...fivem.rcon, commands: undefined } },
+    ]) {
+      const plan = dockerPlan({ publicPorts: players }, other);
+      expect(rule(plan, "game-server-rcon-port-private")?.passed).toBe(false);
+    }
+    expect(
+      rule(
+        dockerPlan({ publicPorts: players, env: [] }, fivem),
+        "game-server-rcon-password-generated",
+      )?.passed,
+    ).toBe(false);
     const dialect = { ...BERCON, commands: true };
     expect(
       rule(dockerPlan({}, { rcon: dialect, console: "linuxgsm" }), "game-server-rcon-combination")

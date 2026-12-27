@@ -218,6 +218,37 @@ describe("quake", () => {
   });
 });
 
+describe("fivem", () => {
+  it("sends Quake's packet and reads FXServer's answer, which has a space after its first word", async () => {
+    const { run, texts } = await game("fivem", (_, reply) => {
+      reply("print\nnot FXServer's\n");
+      reply("print hostname: test\nclients: 0\n");
+    });
+    expect(await run("status")).toEqual({
+      receipt: "answered",
+      answer: "hostname: test\nclients: 0\n",
+    });
+    expect(texts()).toEqual([`rcon ${PASSWORD} status`]);
+  });
+
+  it("knows its words for a wrong and a missing password", async () => {
+    for (const words of [
+      "Invalid password.\n",
+      "The server must set rcon_password to be able to use this command.\n",
+    ]) {
+      const { run, heard } = await game("fivem", (_, reply) => reply(`print ${words}`));
+      expect(await run("status"), words).toEqual({ receipt: "none", code: "login-refused" });
+      expect(heard).toHaveLength(1);
+    }
+  });
+
+  it("counts a command dropped at the limit as unconfirmed, sent once", async () => {
+    const { run, heard } = await game("fivem", () => {});
+    expect(await run("status")).toEqual({ receipt: "unknown", code: "timeout-after-send" });
+    expect(heard).toHaveLength(1);
+  });
+});
+
 describe("quakeworld", () => {
   /** MVDSV's check of `rcon <hash><time> <command>`: SHA-1 over the words with the password. */
   const checks = (packet: string, words: readonly string[]) => {

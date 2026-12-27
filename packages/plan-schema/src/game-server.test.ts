@@ -14,6 +14,7 @@ import {
   DEFAULT_GAME_UPDATE_MIN_INTERVAL_SECONDS,
   DeclaredAppSchema,
   DeployPlanSchema,
+  DOCKER_COMMAND_RCON_PROTOCOLS,
   formatGameConfigPointer,
   GAME_APP_TMUX_ROOT,
   GAME_CONFIG_FORMATS,
@@ -1419,6 +1420,10 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
               .replace(
                 " With console: linuxgsm, commands: true sends console-command over RCON too, so its reply carries the game's answer.",
                 "",
+              )
+              .replace(
+                "(declare that variable in app.env only with commands: true, and with secret: true),",
+                "(never declare that variable in app.env),",
               );
             continue;
           }
@@ -2694,7 +2699,9 @@ describe("gameServer.agent.controls and rcon.protocol (feature 091, ADR 0043 Ame
           agent: agent({ console: "rcon", rcon: { ...rcon, protocol } }),
         });
         expect(parsed.error?.issues.map((issue) => issue.message)).toEqual([
-          `is ${protocol}, which only some games on bare metal speak, with runtime: linuxgsm and console: rcon; set source or bercon`,
+          DOCKER_COMMAND_RCON_PROTOCOLS.some((one) => one === protocol)
+            ? `is ${protocol}, which in Docker OpsCrew speaks only for console commands, with console: linuxgsm and rcon.commands: true; set those, or set source or bercon`
+            : `is ${protocol}, which only some games on bare metal speak, with runtime: linuxgsm and console: rcon; set source or bercon`,
         ]);
       }
     });
@@ -2719,6 +2726,7 @@ describe("gameServer.agent.controls and rcon.protocol (feature 091, ADR 0043 Ame
         { ...rcon, protocol: "source" },
         { ...rcon, protocol: "bercon" },
         { ...rcon, protocol: "bercon", dialect: "arma-reforger" },
+        ...DOCKER_COMMAND_RCON_PROTOCOLS.map((protocol) => ({ ...rcon, protocol })),
       ]) {
         const given = agent({ console: "linuxgsm", rcon: own });
         expect(GameServerSchema.parse({ agent: given }).agent?.rcon).toEqual(own);
@@ -2741,6 +2749,27 @@ describe("gameServer.agent.controls and rcon.protocol (feature 091, ADR 0043 Ame
       ]);
       expect(inDocker({ rcon: { passwordVar: "RCON_PASSWORD", commands: true } })).toEqual([
         expect.stringMatching(/^rcon\.port: /),
+      ]);
+    });
+
+    it("speaks Rust's, 7 Days to Die's and FiveM's protocols too, and no other one of bare metal", () => {
+      expect(DOCKER_COMMAND_RCON_PROTOCOLS).toEqual(["webrcon", "telnet", "fivem"]);
+      const messages = (protocol: string, dialect?: string) =>
+        GameServerSchema.safeParse({
+          agent: agent({
+            console: "linuxgsm",
+            rcon: { ...rcon, protocol, ...(dialect === undefined ? {} : { dialect }) },
+          }),
+        }).error?.issues.map((issue) => issue.message);
+      for (const protocol of LINUXGSM_RCON_PROTOCOLS) {
+        if (DOCKER_COMMAND_RCON_PROTOCOLS.some((one) => one === protocol)) continue;
+        expect(messages(protocol)).toEqual([
+          expect.stringContaining(`is ${protocol}, which only some games on bare metal speak`),
+        ]);
+      }
+      // Rust's controls stay on bare metal.
+      expect(messages("webrcon", "rust")).toEqual([
+        expect.stringContaining("is rust, which OpsCrew reaches only on bare metal"),
       ]);
     });
 

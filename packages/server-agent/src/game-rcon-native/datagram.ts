@@ -4,9 +4,9 @@
  * the words around an answer. None marks an answer's end, and all of them run a command and send
  * its whole answer in one go, so a pause ends it.
  *
- * `goldsrc` and `quake` send the password readable, and `quakeworld` a hash that works for a minute:
- * the caller reaches the game only inside the server. A command goes once; only the question for a
- * challenge, which holds nothing secret, is asked again.
+ * `goldsrc`, `quake` and `fivem` send the password readable, and `quakeworld` a hash that works for
+ * a minute: the caller reaches the game only inside the server. A command goes once; only the
+ * question for a challenge, which holds nothing secret, is asked again.
  */
 import { createHash } from "node:crypto";
 import { mayHaveRun, notSent, type RconRefusalCode } from "../game-rcon/receipt";
@@ -15,7 +15,13 @@ import { answerResult } from "./answer";
 import type { ConsoleResult } from "./console";
 import { hmacMd4 } from "./md4";
 
-export const DATAGRAM_PROTOCOLS = ["goldsrc", "quake", "quakeworld", "darkplaces"] as const;
+export const DATAGRAM_PROTOCOLS = [
+  "goldsrc",
+  "quake",
+  "fivem",
+  "quakeworld",
+  "darkplaces",
+] as const;
 export type DatagramProtocol = (typeof DATAGRAM_PROTOCOLS)[number];
 
 export const DATAGRAM_LIMITS = {
@@ -73,6 +79,10 @@ const HEAD = Buffer.from([255, 255, 255, 255]);
 const PIECE_HEAD = Buffer.from([254, 255, 255, 255]);
 const PIECE_BYTES = 9;
 
+/** Quake 3's packet, which FXServer (FiveM) takes too. */
+const quakePacket: Dialect["packet"] = ({ password, command }) =>
+  Buffer.from(`rcon ${password} ${command}`);
+
 const DIALECTS: Readonly<Record<DatagramProtocol, Dialect>> = {
   goldsrc: {
     challenge: { ask: "challenge rcon\n", answer: /^challenge rcon (\d{1,10})\s*\0*$/ },
@@ -86,7 +96,7 @@ const DIALECTS: Readonly<Record<DatagramProtocol, Dialect>> = {
     splits: true,
   },
   quake: {
-    packet: ({ password, command }) => Buffer.from(`rcon ${password} ${command}`),
+    packet: quakePacket,
     answer: "print\n",
     refusals: [
       [
@@ -94,6 +104,13 @@ const DIALECTS: Readonly<Record<DatagramProtocol, Dialect>> = {
         REFUSED,
       ],
     ],
+  },
+  // FXServer takes five messages at once from an address, then one in five seconds, and drops the
+  // others without a word. An accepted password lifts that limit, so only refused ones reach it.
+  fivem: {
+    packet: quakePacket,
+    answer: "print ",
+    refusals: [[/^(?:Invalid password\.|The server must set rcon_password)/, REFUSED]],
   },
   quakeworld: {
     packet: ({ password, command, now }) => {
