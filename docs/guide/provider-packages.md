@@ -57,6 +57,8 @@ a complete example that never leaves the test suite is the fixture provider in
   check names what doesn't. The contract, with what each provider needs from it, is
   [`packages/contracts/src/server-pool.ts`](../../packages/contracts/src/server-pool.ts); Hetzner's
   `src/pool.ts` is the example.
+- **`objectStorage`,** in `declaration.json` and in the definition, when the provider sells buckets
+  that OpsCrew should offer: see [Object storage](#object-storage).
 - **`samples`,** in the definition: plain data the shared test fakes read, so no shared test keeps
   a list of providers:
   - a `location` and a `serverType` from the provider's static price list, with their `monthly`
@@ -73,6 +75,26 @@ a complete example that never leaves the test suite is the fixture provider in
   committed, and the token's pattern must match the filled text.
 - **`module/`:** the provider's OpenTofu and Terraform module for the server, which both engines'
   checks run over.
+
+## Object storage
+
+A provider whose S3-compatible buckets OpsCrew may use needs two blocks, both called `objectStorage`.
+Neither works without the other.
+
+- **In `declaration.json`:** `{ "backups": true }` or `{ "backups": false }`, for whether a bucket there may
+  hold the encrypted copies of an app's snapshots. `pnpm gen:providers` then adds the provider to the
+  plan's lists.
+- **In the definition:** its name, its region for a server's location, its endpoint, its price by use, and
+  the texts users see. The contract is `ProviderObjectStorageSpec` in
+  [`packages/contracts/src/provider.ts`](../../packages/contracts/src/provider.ts), with a comment for
+  each field. `backups` is there exactly when the declaration says `true`.
+- **The bucket's key,** `key.made`:
+  - `console`: the user makes it, by the steps you write. Such a bucket can move to another provider,
+    so `egressText` says what sending its files out costs.
+  - `ordered`: OpsCrew orders the storage through the provider's API, after a plan of its own, and the
+    provider makes the key. Its connector then needs `objectStorage` too (`ObjectStorageApi`).
+
+Hetzner's package is the example with the user's key, and Contabo's the one with an ordered storage.
 
 ## The guide page
 
