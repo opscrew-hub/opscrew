@@ -493,6 +493,15 @@ Also not known from a live run: how each provider's Terraform plugin reports a s
 outside it (a refresh-only plan is expected to show it as deleted), and whether a provider gives the
 old address to the new server.
 
+### An own server's host key in a job (feature 118)
+
+No job on a hosted runner has connected to a real server of the user's own yet. The steps (T11804, the
+founder's, after the release), with the job from
+[the guide](guide/own-server.md) in a repository whose app runs on an own server:
+
+1. **The right fingerprint in `OPSCREW_HOST_KEY`:** `opscrew status` reads the server.
+2. **Another fingerprint:** the job stops, and the server's log shows no login.
+
 ## Confirmed live behaviour
 
 What OpsCrew's adapters and tests assumed about other services, and what the live runs found.
