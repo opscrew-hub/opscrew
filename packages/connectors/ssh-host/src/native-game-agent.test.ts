@@ -647,10 +647,10 @@ describe("typed config bounds (feature 089, T8909)", () => {
     }
   });
 
-  it("installs a script of up to 768 KiB, and none above", () => {
+  it("installs a script of up to 512 KiB, and none above", () => {
     const sized = (bytes: number) => ({ ...configAgent([typed]), script: "x".repeat(bytes) });
-    expect(() => planLinuxGsm({ ...base, nativeAgent: sized(786432) })).not.toThrow();
-    expect(() => planLinuxGsm({ ...base, nativeAgent: sized(786433) })).toThrow();
+    expect(() => planLinuxGsm({ ...base, nativeAgent: sized(524288) })).not.toThrow();
+    expect(() => planLinuxGsm({ ...base, nativeAgent: sized(524289) })).toThrow();
   });
 
   it("accepts a typed file in the game user's home folder (feature 089, FR-8965)", () => {

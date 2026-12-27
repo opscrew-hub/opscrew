@@ -40,6 +40,19 @@ export const answer = (id: number, body: string): Uint8Array => sourcePacket(id,
 /** An empty answer to the command with the given id. */
 export const emptyAnswer = (id: number): Uint8Array => sourcePacket(id, 0, "");
 
+/**
+ * Valve Source RCON's second mirror packet body (`00 01 00 00`) sent in reply to an empty
+ * `SERVERDATA_RESPONSE_VALUE` (type 0) follow-up packet.
+ */
+export const VALVE_END_PROBE_BODY = new Uint8Array([0x00, 0x01, 0x00, 0x00]);
+
+/** Valve Source RCON's two-packet reply to an empty `SERVERDATA_RESPONSE_VALUE` follow-up packet. */
+export const valveEndProbe = (id: number): Uint8Array =>
+  concat(emptyAnswer(id), sourcePacket(id, 0, VALVE_END_PROBE_BODY));
+
+/** A 12-byte Source command whose unpadded packet size is 22 (`0x16`), triggering Garry's Mod's drop. */
+export const SIZE_BYTE_0X16_COMMAND = "removeid 123";
+
 /** The most answer text a command may get (8 KiB). */
 export const MAX_ANSWER_BYTES = 8192;
 

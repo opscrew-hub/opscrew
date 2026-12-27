@@ -4,11 +4,16 @@ import { join } from "node:path";
 import { TOKEN_PATTERNS } from "@opscrew/core/redact";
 import { fakeSecret, tempDir } from "@opscrew/core/testing";
 import { describe, expect, it } from "vitest";
-import { buildGameControlsScript } from "../scripts/gen-bundle";
+import {
+  buildGameControlsScript,
+  buildGameDialectScripts,
+  DIALECT_BUNDLES,
+} from "../scripts/gen-bundle";
 import { GAME_CONTROL_HANDLERS } from "./game-controls/handlers";
 import { PLAYERS_THREE } from "./game-rcon/__fixtures__/arma-reforger/answers";
 import { ARMA_REFORGER_HANDLERS } from "./game-rcon/dialects/arma-reforger";
 import { GAME_CONTROLS_SCRIPT } from "./generated/game-controls";
+import { GAME_RCON_DIALECT_SCRIPTS } from "./generated/game-rcon-dialects";
 
 const ALLOWED_BUILTINS = new Set(["node:net", "node:dgram", "node:crypto", "node:buffer"]);
 const EXPECTED_BUILTINS = ["node:dgram", "node:net"];
@@ -16,13 +21,29 @@ const PASSWORD = fakeSecret("generic-password", "game-controls-bundle").replace(
 /** The IPv4 loopback address, joined so the source holds no dotted address. */
 const LOOPBACK = [127, 0, 0, 1].join(".");
 
+/** Unique code/data markers per dialect so cross-contamination fails loudly (T9138). */
+const DIALECT_MARKERS: Readonly<Record<string, readonly string[]>> = {
+  "arma-reforger": ["armarserver_config.json", "setArmaReforgerRcon", "ARMA_REFORGER_DIALECT"],
+  "minecraft-java": ["banned-players.json", "MINECRAFT_JAVA_DIALECT", "execute as "],
+  quake3: ["q3server", "QUAKE3_DIALECT"],
+  rtcw: ["rtcwserver", "RTCW_DIALECT", "parseIortcwStatus"],
+  "enemy-territory": ["etlserver", "ENEMY_TERRITORY_DIALECT", "parseEnemyTerritoryStatus"],
+  quake2: ["q2server", "QUAKE2_DIALECT", "parseQuake2Status"],
+  quakeworld: ["qwserver", "QUAKEWORLD_DIALECT", "parseQuakeWorldStatus"],
+  cod4x: ["cod4server", "COD4X_DIALECT", "cod4xSteam3To64"],
+  rust: ["rustserver", "RUST_DIALECT", "parseRustPlayers"],
+};
+
 /**
- * An ESM host like the game agents: gives the fragment `require` through `createRequire`, embeds
- * `GAME_CONTROLS_SCRIPT`, verifies deep immutability in strict mode, and runs:
- * 1. a `players.kick` control round trip against a fake BERCon UDP server on loopback;
- * 2. a `status` command round trip against a fake Source TCP server on loopback.
+ * An ESM host like the game agents: gives the fragments `require` through `createRequire`, embeds
+ * `GAME_CONTROLS_SCRIPT` first (verifying it starts with zero dialects and passes a Source command
+ * round trip on its own), then embeds `GAME_RCON_DIALECT_SCRIPTS["arma-reforger"]` (verifying
+ * registration, deep immutability, duplicate-registration refusal, and a BERCon `players.kick`
+ * round trip).
  */
 function hostScript(): string {
+  const armaDialect = GAME_RCON_DIALECT_SCRIPTS["arma-reforger"];
+  if (armaDialect === undefined) throw new Error("Missing arma-reforger dialect fragment.");
   return [
     'import { createRequire } from "node:module";',
     'import { createSocket } from "node:dgram";',
@@ -33,9 +54,61 @@ function hostScript(): string {
     GAME_CONTROLS_SCRIPT,
     "const added = Object.getOwnPropertyNames(globalThis).filter((name) => !before.has(name));",
     "const api = globalThis.OpsCrewGameControls;",
+    "const beforeDialect = {",
+    "  dialects: Object.keys(api.dialects),",
+    "  hasModerationHandler: Object.hasOwn(api.handlers, 'players.kick'),",
+    "};",
     `const LOOPBACK = ${JSON.stringify(LOOPBACK)};`,
     `const PASSWORD = ${JSON.stringify(PASSWORD)};`,
     `const ROSTER = ${JSON.stringify(PLAYERS_THREE)};`,
+    "",
+    "// 1. Fake Source server + command round trip works with zero dialects loaded.",
+    "function srcPacket(id, type, body) {",
+    "  const text = Buffer.from(body, 'utf8');",
+    "  const out = Buffer.alloc(14 + text.length);",
+    "  out.writeInt32LE(10 + text.length, 0);",
+    "  out.writeInt32LE(id, 4);",
+    "  out.writeInt32LE(type, 8);",
+    "  text.copy(out, 12);",
+    "  return out;",
+    "}",
+    "const sourceSeen = [];",
+    "const tcp = createServer((socket) => {",
+    "  let buf = Buffer.alloc(0);",
+    "  socket.on('data', (chunk) => {",
+    "    buf = Buffer.concat([buf, chunk]);",
+    "    while (buf.length >= 4) {",
+    "      const size = buf.readInt32LE(0);",
+    "      if (buf.length < 4 + size) break;",
+    "      const id = buf.readInt32LE(4);",
+    "      const type = buf.readInt32LE(8);",
+    "      const body = buf.toString('utf8', 12, 4 + size - 2);",
+    "      buf = buf.subarray(4 + size);",
+    "      sourceSeen.push({ id, type, body: type === 3 ? '<redacted>' : body });",
+    "      if (type === 3) {",
+    "        const okId = body === PASSWORD ? id : -1;",
+    "        socket.write(Buffer.concat([srcPacket(id, 0, ''), srcPacket(okId, 2, '')]));",
+    "      } else if (type === 2) {",
+    "        socket.write(srcPacket(id, 0, 'hostname: Fixture Server'));",
+    "      }",
+    "    }",
+    "  });",
+    "});",
+    "await new Promise((resolve) => tcp.listen(0, LOOPBACK, resolve));",
+    "const sourcePort = tcp.address().port;",
+    "const source = api.createRconAdapter({ protocol: 'source', host: LOOPBACK, port: sourcePort });",
+    "const sourceResults = await source.runSession([{ command: 'status' }], { password: PASSWORD });",
+    "await new Promise((resolve) => tcp.close(() => resolve()));",
+    "",
+    "// Load the single arma-reforger dialect fragment right after GAME_CONTROLS_SCRIPT.",
+    armaDialect,
+    "const addedAfterDialect = Object.getOwnPropertyNames(globalThis).filter((name) => !before.has(name));",
+    "const afterDialect = {",
+    "  dialects: Object.keys(api.dialects),",
+    "  hasModerationHandler: Object.hasOwn(api.handlers, 'players.kick'),",
+    "};",
+    "let duplicateRejected = false;",
+    "try { api.registerDialect('arma-reforger', { spec: api.dialects['arma-reforger'], create: () => { throw new Error('unused'); } }); } catch { duplicateRejected = true; }",
     "",
     "// Verify deep-freeze on handlers, dialects, protocols and RCON_LIMITS in strict mode.",
     "function throwsTypeError(fn) {",
@@ -73,7 +146,7 @@ function hostScript(): string {
     "  return { valid: true, kind: 'other', body: '' };",
     "}",
     "",
-    "// 1. Fake BERCon server + players.kick round trip through createControlDispatcher.",
+    "// 2. Fake BERCon server + players.kick round trip through createControlDispatcher.",
     "const berconSeen = [];",
     "let resolveLogout;",
     "const logoutSeen = new Promise((resolve) => { resolveLogout = resolve; });",
@@ -126,50 +199,16 @@ function hostScript(): string {
     "await logoutSeen;",
     "await new Promise((resolve) => udp.close(() => resolve()));",
     "",
-    "// 2. Fake Source server + command round trip through createRconAdapter.",
-    "function srcPacket(id, type, body) {",
-    "  const text = Buffer.from(body, 'utf8');",
-    "  const out = Buffer.alloc(14 + text.length);",
-    "  out.writeInt32LE(10 + text.length, 0);",
-    "  out.writeInt32LE(id, 4);",
-    "  out.writeInt32LE(type, 8);",
-    "  text.copy(out, 12);",
-    "  return out;",
-    "}",
-    "const sourceSeen = [];",
-    "const tcp = createServer((socket) => {",
-    "  let buf = Buffer.alloc(0);",
-    "  socket.on('data', (chunk) => {",
-    "    buf = Buffer.concat([buf, chunk]);",
-    "    while (buf.length >= 4) {",
-    "      const size = buf.readInt32LE(0);",
-    "      if (buf.length < 4 + size) break;",
-    "      const id = buf.readInt32LE(4);",
-    "      const type = buf.readInt32LE(8);",
-    "      const body = buf.toString('utf8', 12, 4 + size - 2);",
-    "      buf = buf.subarray(4 + size);",
-    "      sourceSeen.push({ id, type, body: type === 3 ? '<redacted>' : body });",
-    "      if (type === 3) {",
-    "        const okId = body === PASSWORD ? id : -1;",
-    "        socket.write(Buffer.concat([srcPacket(id, 0, ''), srcPacket(okId, 2, '')]));",
-    "      } else if (type === 2) {",
-    "        socket.write(srcPacket(id, 0, 'hostname: Fixture Server'));",
-    "      }",
-    "    }",
-    "  });",
-    "});",
-    "await new Promise((resolve) => tcp.listen(0, LOOPBACK, resolve));",
-    "const sourcePort = tcp.address().port;",
-    "const source = api.createRconAdapter({ protocol: 'source', host: LOOPBACK, port: sourcePort });",
-    "const sourceResults = await source.runSession([{ command: 'status' }], { password: PASSWORD });",
-    "await new Promise((resolve) => tcp.close(() => resolve()));",
-    "",
-    "process.stdout.write(JSON.stringify({ added, frozenChecks, protocols: api.protocols, berconSeen, kickReply, audits, sourceSeen, sourceResults }));",
+    "process.stdout.write(JSON.stringify({ added, addedAfterDialect, beforeDialect, afterDialect, duplicateRejected, frozenChecks, protocols: api.protocols, berconSeen, kickReply, audits, sourceSeen, sourceResults }));",
   ].join("\n");
 }
 
 interface HostRun {
   added: string[];
+  addedAfterDialect: string[];
+  beforeDialect: { dialects: string[]; hasModerationHandler: boolean };
+  afterDialect: { dialects: string[]; hasModerationHandler: boolean };
+  duplicateRejected: boolean;
   frozenChecks: Record<string, boolean>;
   protocols: string[];
   berconSeen: { valid: boolean; kind: string; seq?: number; body: string }[];
@@ -195,7 +234,7 @@ async function runFragment(): Promise<HostRun> {
   return JSON.parse(run.stdout) as HostRun;
 }
 
-describe("the game controls fragment", () => {
+describe("the game controls fragment (dialect-free, T9138)", () => {
   it("is the committed one: run gen:bundle after changing game controls or RCON", async () => {
     expect(GAME_CONTROLS_SCRIPT).toBe(await buildGameControlsScript());
   }, 30_000);
@@ -242,15 +281,14 @@ describe("the game controls fragment", () => {
     }
   });
 
-  it("holds no zod", () => {
+  it("carries no dialect code, holds no zod, and stays under 48 KiB", () => {
     expect(GAME_CONTROLS_SCRIPT).not.toMatch(/zod/i);
-  });
-
-  // Includes feature 089's JSON adapter (for Arma Reforger's native config sync) and the built-in
-  // moderation dialects. The native agent embeds this fragment beside the config, RCON and query
-  // ones, within the host step's 768 KiB limit (inside the update helper's 1 MiB runtime folder).
-  it("stays under 160 KiB", () => {
-    expect(Buffer.byteLength(GAME_CONTROLS_SCRIPT, "utf8")).toBeLessThan(160 * 1024);
+    expect(Buffer.byteLength(GAME_CONTROLS_SCRIPT, "utf8")).toBeLessThan(48 * 1024);
+    for (const [dialect, markers] of Object.entries(DIALECT_MARKERS)) {
+      for (const marker of markers) {
+        expect(GAME_CONTROLS_SCRIPT, `${dialect}:${marker}`).not.toContain(marker);
+      }
+    }
   });
 
   it("holds no secret-shaped literal", () => {
@@ -260,9 +298,13 @@ describe("the game controls fragment", () => {
     }
   });
 
-  it("run under Node, deep-freezes its exports, sets only OpsCrewGameControls, and passes BERCon players.kick and Source command round trips", async () => {
+  it("run under Node, starts dialect-free, passes Source command round trip, then loads arma-reforger and passes BERCon players.kick", async () => {
     const {
       added,
+      addedAfterDialect,
+      beforeDialect,
+      afterDialect,
+      duplicateRejected,
       frozenChecks,
       protocols,
       berconSeen,
@@ -273,6 +315,10 @@ describe("the game controls fragment", () => {
     } = await runFragment();
 
     expect(added).toEqual(["OpsCrewGameControls"]);
+    expect(addedAfterDialect).toEqual(["OpsCrewGameControls"]);
+    expect(beforeDialect).toEqual({ dialects: [], hasModerationHandler: false });
+    expect(afterDialect).toEqual({ dialects: ["arma-reforger"], hasModerationHandler: true });
+    expect(duplicateRejected).toBe(true);
     expect(frozenChecks).toEqual({
       handlerParam: true,
       dialectPermission: true,
@@ -317,4 +363,75 @@ describe("the game controls fragment", () => {
     ]);
     expect(sourceResults).toEqual([{ receipt: "answered", answer: "hostname: Fixture Server" }]);
   }, 30_000);
+});
+
+describe("the per-dialect RCON fragments (T9138)", () => {
+  it("are the committed ones: run gen:bundle after changing any dialect", async () => {
+    expect(GAME_RCON_DIALECT_SCRIPTS).toEqual(await buildGameDialectScripts());
+    expect(Object.keys(GAME_RCON_DIALECT_SCRIPTS)).toEqual(DIALECT_BUNDLES.map((b) => b.id));
+    expect(Object.keys(DIALECT_MARKERS).sort()).toEqual(
+      Object.keys(GAME_RCON_DIALECT_SCRIPTS).sort(),
+    );
+  }, 30_000);
+
+  it("each dialect fragment is a safe IIFE with only allowed built-ins, no secrets, bounded size, and zero other-dialect code", () => {
+    for (const [id, script] of Object.entries(GAME_RCON_DIALECT_SCRIPTS)) {
+      const code = script
+        .split("\n")
+        .filter((line) => !line.startsWith("//") && line.trim() !== "")
+        .join("\n");
+      expect(code, id).toMatch(/^\(\(\) => \{\n"use strict";\n/);
+      expect(code, id).toMatch(/\}\)\(\);$/);
+      expect(script, id).toContain(`registerDialect(${JSON.stringify(id)},`);
+      expect(script, id).not.toMatch(/^\s*(?:import|export)\b/m);
+      expect(script, id).not.toMatch(/zod/i);
+
+      const specifiers = [...script.matchAll(/\brequire\(\s*["']([^"']+)["']\s*\)/g)].map(
+        (match) => match[1] ?? "",
+      );
+      expect(
+        specifiers.filter((specifier) => !ALLOWED_BUILTINS.has(specifier)),
+        id,
+      ).toEqual([]);
+      expect(script, id).not.toMatch(/\brequire\(\s*[^"'\s]/);
+      expect(script, id).not.toMatch(/Dynamic require of/);
+      expect(script, id).not.toMatch(/\beval\b/);
+      expect(script, id).not.toMatch(/(?<![\w$.])Function\s*\(/);
+      expect(script, id).not.toMatch(/\bimport\s*\(/);
+
+      // Arma Reforger embeds jsonc-parser for its native config sync (~61.5 KiB); every other
+      // dialect stays well under 40 KiB (measured 9.5 - 23.4 KiB, plan.md D11).
+      const maxBytes = id === "arma-reforger" ? 80 * 1024 : 40 * 1024;
+      expect(Buffer.byteLength(script, "utf8"), id).toBeLessThan(maxBytes);
+
+      for (const [secretId, pattern] of Object.entries(TOKEN_PATTERNS)) {
+        const found = script.match(new RegExp(pattern.source, pattern.flags));
+        expect(found, `${id}:${secretId}`).toBeNull();
+      }
+
+      // Contains none of any other dialect's code or markers.
+      for (const [other, markers] of Object.entries(DIALECT_MARKERS)) {
+        if (other === id) continue;
+        for (const marker of markers) {
+          expect(script, `${id} must not contain ${other}:${marker}`).not.toContain(marker);
+        }
+      }
+    }
+  });
+
+  it("refuses to load a dialect fragment before OpsCrewGameControls is defined", async () => {
+    const dir = await tempDir("opscrew-dialect-order-");
+    const script = join(dir, "bad-order.mjs");
+    const rustDialect = GAME_RCON_DIALECT_SCRIPTS.rust;
+    if (rustDialect === undefined) throw new Error("Missing rust dialect fragment.");
+    await writeFile(script, rustDialect, "utf8");
+    const system = process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {};
+    const run = spawnSync(process.execPath, [script], {
+      env: system,
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    expect(run.status).not.toBe(0);
+    expect(run.stderr).toContain("OpsCrewGameControls must be loaded before a dialect fragment");
+  });
 });
