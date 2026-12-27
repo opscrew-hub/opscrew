@@ -1164,18 +1164,22 @@ describe("the agent of a console on the game's public port, or with a protocol o
   });
 
   it("runs a command on FiveM, and never sends its refused password again (#666)", async () => {
-    let answer = "print hostname: mine\n";
+    let answer: string | undefined = "print hostname: mine\n";
     const { port, received } = await udpGame(() => answer);
     const { a, f, socket } = await ready("fivemserver", port);
     expect(await socket.ask(command("status"))).toMatchObject({ ok: true, receipt: "answered" });
     expect(received).toEqual(["rcon <password> status"]);
     expect(f.text()).toContain('hostname "mine"');
+    answer = undefined;
+    const silent = await socket.ask(command("status"));
+    expect(silent).toMatchObject({ ok: false, receipt: "unknown", code: "timeout-after-send" });
+    expect(silent.error).toContain("After several wrong passwords FiveM gives no answer");
     answer = "print Invalid password.\n";
     expect(await socket.ask(command("status"))).toMatchObject({ ok: false, code: "login-refused" });
     expect(await socket.ask(command("status"))).toMatchObject({ ok: false, code: "rcon-refused" });
-    expect(received).toHaveLength(2);
+    expect(received).toHaveLength(3);
     expect(JSON.stringify([a.entries(), a.calls, socket.frames])).not.toContain(PASSWORD);
-  });
+  }, 20_000);
 
   it("counts a command as unconfirmed when outsiders may have caused the refusal", async () => {
     for (const [script, answer] of [

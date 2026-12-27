@@ -14,7 +14,7 @@
  *   run over loopback.
  *
  * - **A LinuxGSM image (#666):** the same agent sends a console command over Rust's and 7 Days to
- *   Die's protocols, with the right password and with a wrong one.
+ *   Die's and FiveM's protocols, with the right password and with a wrong one.
  *
  * `__fixtures__/game-rcon-server.mjs` prints every packet it gets, which shows that each request
  * sent its command once. `__fixtures__/game-rcon-runner.mjs` calls the agents' handlers.

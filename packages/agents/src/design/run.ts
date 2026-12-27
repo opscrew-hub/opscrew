@@ -63,6 +63,7 @@ import {
   type DeployProvider,
   type DeployTarget,
   type DesignOption,
+  dockerRconMayBePublic,
   ENABLED_JS_RUNTIMES,
   ENABLED_PYTHON_RUNTIMES,
   EnvironmentSchema,
@@ -4789,7 +4790,7 @@ function withFreshDeclaredGame(fresh: DeployPlan, declared: DeclaredApp | undefi
  * can give it only once the game runs. The variable is OpsCrew's to add, so a declared app that
  * names it itself is refused, but for a Docker game with `rcon.commands`, whose password can be the
  * one its admins log in with (#666): that app may declare it as a secret, and OpsCrew generates it
- * all the same.
+ * all the same. FiveM's stays OpsCrew's alone, since its console is on a public port.
  * @throws OpsCrewError `INVALID_INPUT` when `declared`'s `app.env` names the variable otherwise.
  */
 function rconSecretVariable(
@@ -4802,7 +4803,11 @@ function rconSecretVariable(
   if (agent?.rcon === undefined) return undefined;
   const name = agent.rcon.passwordVar;
   const own = declared?.app?.env?.find((variable) => variable.name === name);
-  const mayDeclare = gameServer?.runtime !== "linuxgsm" && agent.rcon.commands === true;
+  // Never for a console on a public port: that password has no use for players (FiveM, #666).
+  const mayDeclare =
+    gameServer?.runtime !== "linuxgsm" &&
+    agent.rcon.commands === true &&
+    !dockerRconMayBePublic(agent.rcon);
   if (own !== undefined && !(mayDeclare && own.secret === true)) {
     const file = declaredFile(plan.app.key);
     if (mayDeclare) {

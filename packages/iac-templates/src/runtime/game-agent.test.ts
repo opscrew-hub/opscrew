@@ -1211,6 +1211,15 @@ describe("controls and RCON protocols (feature 091)", () => {
       expect(text).toContain("sends the password and the answers readable");
     }
     expect(line).not.toContain("sends the password and the answers readable");
+    // FiveM's console is on the players' port, and the approval says who opens it (T9141).
+    const fivem = gamePlan({ ...agent, rcon: { ...rcon, port: 30120, protocol: "fivem" } });
+    expect(script(fivem)).toContain("globalThis.OpsCrewGameRcon");
+    const open = gameAgentControlsLine(fivem);
+    expect(open).toContain("fivem over UDP on port 30120");
+    expect(open).not.toContain("with no port published");
+    expect(open).toContain("anyone on the internet can try passwords there");
+    expect(open).toContain("it is this setting that opens it to the internet");
+    expect(line).not.toContain("anyone on the internet");
 
     // Without console-command, RCON is not reached and nothing says it is.
     const off = gamePlan({ ...agent, allowedActions: ["status"], rcon });

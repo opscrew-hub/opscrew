@@ -6,6 +6,7 @@ import {
   comparedGameConfigTokens,
   type DeployPlan,
   DOCKER_COMMAND_RCON_PROTOCOLS,
+  dockerRconMayBePublic,
   GAME_CONFIG_BOOLEAN_TEXT_ISSUE,
   GAME_CONFIG_FORMATS,
   GAME_CONFIG_LIMITS,
@@ -83,7 +84,8 @@ function rawRcon(agent: Record<string, unknown>): Record<string, unknown> | unde
  * The RCON checks of an agent with `console: rcon` or `rcon` (spec FR-9122, FR-9170): its port is
  * no public port of the app with its transport (TCP or UDP by its protocol; on either side of a
  * mapping), except for a bare-metal game whose entry (`own`) says that its console answers on the
- * players' port (#601); and its password variable is a generated secret in `app.env`, which OpsCrew
+ * players' port (#601), and for FiveM in Docker (#666); and its password variable is a generated
+ * secret in `app.env`, which OpsCrew
  * generates with at least {@link GAME_RCON_PASSWORD_MIN_LENGTH} characters; a value the plan can't
  * show is held to that length by the agent itself. A game that makes its console's token has the
  * user's secret there instead.
@@ -104,7 +106,7 @@ function rconPolicies(
           )
         ? linuxGsmRconTransport({ protocol: rcon.protocol as LinuxGsmRconGame["protocol"] })
         : "tcp";
-  const onPublicPort = own?.port === "public";
+  const fivem = !native && agent.console === "linuxgsm" && dockerRconMayBePublic(rcon);
   const port = Number.isInteger(rcon.port) && Number(rcon.port) >= 1 ? Number(rcon.port) : 0;
   const variable = typeof rcon.passwordVar === "string" ? rcon.passwordVar : undefined;
   const publicPorts = Array.isArray(app?.publicPorts) ? app.publicPorts : [];
@@ -113,6 +115,8 @@ function rconPolicies(
       entry.protocol === transport &&
       (entry.port === port || (entry.containerPort ?? entry.port) === port),
   );
+  // FiveM in Docker is on this list by its protocol, which no other game speaks (#666).
+  const onPublicPort = own?.port === "public" || (fivem && exposed.length > 0);
   const portOk = port > 0 && port <= 65535 && (onPublicPort || exposed.length === 0);
   const env = Array.isArray(app?.env) ? app.env : [];
   const generated =
@@ -130,7 +134,7 @@ function rconPolicies(
       "critical",
       portOk,
       portOk && onPublicPort
-        ? `RCON answers on the game's own public port ${port}/${transport}, which players reach from the internet: OpsCrew allows that only for the games it lists by name, this one among them. ${own?.token === true ? "Only the game's own token protects it." : "Only its password, 32 random characters, protects it."} The agent uses it only inside the server.`
+        ? `RCON answers on the game's own public port ${port}/${transport}, which players reach from the internet: OpsCrew allows that only for the games it lists by name, this one among them. ${own?.token === true ? "Only the game's own token protects it." : "Only its password, 32 random characters, protects it."} The agent uses it only ${native ? "inside the server" : "on its private network inside the server"}.`
         : portOk
           ? `RCON's port ${port}/${transport} is ${native && agent.console === "rcon" ? "closed in the server's firewall and reached only from the server itself" : `reached only on ${native ? "the server's loopback address" : "the game-server agent's private network"}`}.${own?.alsoPublic === true ? ` But the game takes the same password on its own public port ${port}/udp, which players reach from the internet: OpsCrew allows that only for the games it lists by name, this one among them. Only the password, 32 random characters, protects it.` : ""}`
           : port === 0 || port > 65535
@@ -176,7 +180,7 @@ function rconCombinationPolicy(
       : undefined;
   const commandsFit = rcon.commands === true && !native && agent.console === "linuxgsm";
   // Some protocols only games on bare metal speak (#601, #634), and in Docker console commands
-  // take two of them (#666).
+  // take three of them (#666).
   const protocols: readonly unknown[] =
     native && (nativeConsole || dialect !== undefined)
       ? [...GAME_RCON_PROTOCOLS, ...LINUXGSM_RCON_PROTOCOLS]

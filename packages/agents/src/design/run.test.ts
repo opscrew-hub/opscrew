@@ -1484,6 +1484,17 @@ describe("runDesign", () => {
           );
         });
 
+        it("refuses one the app declares for FiveM, whose console is on the players' port", async () => {
+          const deps = await withRcon(
+            { ...COMMANDS, rcon: { ...COMMANDS.rcon, port: 30120, protocol: "fivem" } },
+            { app: { env: [{ name: "RCON_PASSWORD", secret: true }] } },
+          );
+          await expect(design(deps)).rejects.toMatchObject({
+            code: "INVALID_INPUT",
+            message: expect.stringContaining("OpsCrew generates RCON's password in it"),
+          });
+        });
+
         it.each([{}, { secret: false }])(
           "refuses one declared with %j, leaving plan.yaml as it was",
           async (variable) => {

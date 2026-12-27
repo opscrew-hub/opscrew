@@ -735,6 +735,16 @@ function rconWholeReply(answer, password) {
 
 `;
 
+/** What FiveM's silence can mean too: its server drops messages after a few wrong passwords (T9141). */
+export const FIVEM_SILENT =
+  "After several wrong passwords FiveM gives no answer at all for a while, so this can also mean that the password is wrong: compare rcon_password in server.cfg with RCON's. ";
+
+/** That, in the Docker agent's reply. */
+const FIVEM_SILENCE = `    if (result.code === "timeout-after-send") {
+      return "The command reached the game's RCON, but no answer came in time, so it may have run. ${FIVEM_SILENT}Check the game before you send it again; the agent never sends a command twice.";
+    }
+`;
+
 /** #666's reason for an answer past what the adapter joins: the command left all the same. */
 const OVERSIZED_ANSWER = `    if (result.code === "oversized") {
       return "The command reached the game's RCON, but the answer was too long for the agent to take, so it may have run. Check the game before you send it again; the agent never sends a command twice.";
@@ -885,7 +895,7 @@ function rconDialectOf(bounds) {
 // have run, so the owner checks the game before sending it again.
 function rconConsoleError(bounds, result) {
   if (result.receipt === "unknown") {
-${commands ? OVERSIZED_ANSWER : ""}    return "The command reached the game's RCON, but no answer came in time, so it may have run. Check the game (its console log or its state) before you send it again; the agent never sends a command twice.";
+${commands ? OVERSIZED_ANSWER : ""}${client === "fivem" ? FIVEM_SILENCE : ""}    return "The command reached the game's RCON, but no answer came in time, so it may have run. Check the game (its console log or its state) before you send it again; the agent never sends a command twice.";
   }
   const port = bounds.rcon.port;
   let why;
@@ -1165,8 +1175,8 @@ export interface GameAgentScriptOptions {
  * - with `rcon.commands` in its bounds beside `console: linuxgsm`
  *   ({@link GameAgentScriptOptions.rconCommands}, #666), sends `console-command` the same way as
  *   with `console: rcon`. A failure is the reply; the line never goes to the relay after it. In
- *   Rust's or 7 Days to Die's protocol ({@link GameAgentScriptOptions.rconClient}) the bare-metal
- *   agent's client sends it.
+ *   Rust's, 7 Days to Die's or FiveM's protocol ({@link GameAgentScriptOptions.rconClient}) the
+ *   bare-metal agent's client sends it.
  */
 export function renderGameAgentScript(options: GameAgentScriptOptions = {}): string {
   const typed = options.typedConfigs === true;

@@ -2694,6 +2694,23 @@ describe("the game-server agent's controls and RCON protocols (feature 091)", ()
       20_000,
     );
 
+    it("says that FiveM's silence can mean a wrong password too, and sends the command once", async () => {
+      const received: string[] = [];
+      const silent = createUdpSocket("udp4", (message) =>
+        received.push(message.toString("latin1")),
+      );
+      closers.push(() => new Promise((resolve) => silent.close(() => resolve())));
+      await new Promise<void>((resolve) =>
+        silent.bind(0, [127, 0, 0, 1].join("."), () => resolve()),
+      );
+      const agent = await loadClient("fivem");
+      const bounds = commandBounds(silent.address().port, { protocol: "fivem" });
+      const reply = await agent.handleAction(bounds, command("f-1", "status"));
+      expect(reply).toMatchObject({ ok: false, receipt: "unknown", code: "timeout-after-send" });
+      expect(reply.error).toContain("After several wrong passwords FiveM gives no answer");
+      expect(received).toEqual([`\xff\xff\xff\xffrcon ${PASSWORD} status`]);
+    }, 20_000);
+
     it("carries that client only for a game of its protocol, and starts only with that game's bounds", async () => {
       const plain = renderGameAgentScript({ controls: true, rconCommands: true });
       expect(plain).not.toContain("OpsCrewGameRcon");
@@ -2711,7 +2728,9 @@ describe("the game-server agent's controls and RCON protocols (feature 091)", ()
         const agent = await loadClient(protocol);
         const check = (rcon: object) => () => agent.checkControlBounds(commandBounds(25575, rcon));
         expect(check({ protocol })).not.toThrow();
-        for (const another of ["source", "webrcon", "telnet"].filter((one) => one !== protocol)) {
+        for (const another of ["source", "webrcon", "telnet", "fivem"].filter(
+          (one) => one !== protocol,
+        )) {
           expect(check({ protocol: another }), another).toThrow("doesn't run together");
         }
         expect(() =>

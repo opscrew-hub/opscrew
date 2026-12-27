@@ -2721,8 +2721,8 @@ describe("gameServer.agent.controls and rcon.protocol (feature 091, ADR 0043 Ame
       ]);
     });
 
-    it("speaks Rust's and 7 Days to Die's protocols too, and no other one of bare metal", () => {
-      expect(DOCKER_COMMAND_RCON_PROTOCOLS).toEqual(["webrcon", "telnet"]);
+    it("speaks Rust's, 7 Days to Die's and FiveM's protocols too, and no other one of bare metal", () => {
+      expect(DOCKER_COMMAND_RCON_PROTOCOLS).toEqual(["webrcon", "telnet", "fivem"]);
       const messages = (protocol: string, dialect?: string) =>
         GameServerSchema.safeParse({
           agent: agent({

@@ -1067,6 +1067,11 @@ the reply carries the answer.
 - **Rust and 7 Days to Die (added 2026-12-27):** with `commands`, `protocol` may also be `webrcon` or
   `telnet`. The Docker agent then carries the bare-metal agent's client and speaks that protocol alone. The
   password goes readable, on the private network only.
+- **FiveM (the founder's decision, 2026-12-27):** `protocol` may also be `fivem`, the one console that may
+  answer on a public port in Docker, because FiveM has it on the port players use. It is off until a password
+  is set, so this setting opens it, and the approval says so. The password is OpsCrew's own 32 characters,
+  never one the app declares, and the agent sends it only on the private network. Every other public RCON port
+  in Docker stays refused.
 - **RCON's rules are the 2026-12-11 amendment's:** the private network, the generated password, and SecOps's
   refusal of a public RCON port. The schema and SecOps refuse the field with any other console and on bare
   metal, and a move there leaves it out.

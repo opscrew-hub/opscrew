@@ -2001,7 +2001,14 @@ gameServer:
   | `bercon` | BattlEye's RCON over UDP: Arma 3, DayZ |
   | `webrcon` | Rust, a WebSocket over TCP |
   | `telnet` | 7 Days to Die, its Telnet console over TCP |
+  | `fivem` | FiveM, over UDP on the game's own port |
 
+- **FiveM's console is on the port players use, so it's open to the internet.** It's off until
+  `rcon_password` is set in `server.cfg`, so turning this on is what opens it: anyone can try passwords
+  there, and only OpsCrew's 32 random characters protect it. The approval and the design summary say so. Set
+  `rcon.port` to the game's own port, such as 30120. Your app's `app.env` can't list the variable. FiveM is
+  the only game whose RCON may be on a public port in Docker. After several wrong passwords it gives no
+  answer at all for a while, so a command that stays `unknown` can also mean a wrong password.
 - **Rust and 7 Days to Die** take the password readable, so it stays on the private network. 7 Days to
   Die's Telnet listens beyond `127.0.0.1` only when it has a password: write the variable's value into
   `TelnetPassword`. For Rust, keep `rcon.web 1`. Rust says nothing about a wrong password and closes the
@@ -2181,8 +2188,8 @@ replaces that password with 32 random letters and digits.
 
 **FiveM's console is the other way round:** it is off until `rcon_password` is set, so here OpsCrew opens it
 to the internet. In `server.cfg` OpsCrew changes only that line; your licence key and the rest stay as they
-are. FiveM drops messages from an address that sent several wrong passwords, without a word, so a command
-then stays `unknown`.
+are. After several wrong passwords FiveM gives an address no answer at all for a while, so a command that
+stays `unknown` can also mean that the password is wrong.
 
 | Games (`serverScript`) | `protocol` | How the game takes the password | Where OpsCrew writes it, in `serverfiles` |
 |---|---|---|---|
@@ -2295,7 +2302,8 @@ RCON, and for those the agent must know the game's RCON **protocol** (how messag
 | **`quakeworld`**: QuakeWorld RCON over UDP | Unsupported | `console-command` with `console: rcon`, and controls with `quakeworld` (`qwserver`) |
 | **`webrcon`**: Rust WebSocket RCON over TCP | `console-command` with `console: linuxgsm` and `rcon.commands`, not yet checked against a live server | `console-command` with `console: rcon`, and `players.list` alone with `rust` (`rustserver`) |
 | **`telnet`**: 7 Days to Die's console over TCP | As `webrcon` | `console-command` with `console: rcon`, not yet checked against a live server |
-| **`goldsrc`**, **`fivem`**, **`darkplaces`**, **`satisfactory`** | Unsupported | `console-command` with `console: rcon`, for the games in [RCON on bare metal](#rcon-on-bare-metal), not yet checked against a live server |
+| **`fivem`**: FiveM's RCON over UDP | As `webrcon` | `console-command` with `console: rcon` (`fivemserver`), not yet checked against a live server |
+| **`goldsrc`**, **`darkplaces`**, **`satisfactory`** | Unsupported | `console-command` with `console: rcon`, for the games in [RCON on bare metal](#rcon-on-bare-metal), not yet checked against a live server |
 | **econ** (Teeworlds) and others | Unsupported: OpsCrew has no adapter for them | Unsupported, for the same reason |
 
 OpsCrew never guesses a protocol from the game, and never turns RCON on by itself: the plan or your

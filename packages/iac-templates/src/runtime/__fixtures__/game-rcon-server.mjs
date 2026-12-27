@@ -5,7 +5,7 @@
 //   node game-rcon-server.mjs <settings.json>   { protocol, address, port, password }
 //
 // `bercon` is Arma Reforger's documented RCON over UDP, `source` is Source RCON over TCP, `webrcon`
-// Rust's JSON over a WebSocket and `telnet` the console of 7 Days to Die (#666). It prints
+// Rust's JSON over a WebSocket and `telnet` the console of 7 Days to Die, and `fivem` FiveM's over UDP (#666). It prints
 // one JSON line per packet it gets, in order: its packet log. A login's line says only whether the
 // password was right, never the password.
 import { createHash } from "node:crypto";
@@ -204,7 +204,22 @@ function telnet() {
   server.listen(port, address, () => ready(server));
 }
 
-const servers = { bercon, source, webrcon, telnet };
+/** FiveM's FXServer: Quake 3's packet on UDP, and answers with a space after `print`. */
+function fivem() {
+  const socket = createSocket("udp4");
+  socket.on("message", (bytes, from) => {
+    const [, given, body] = /^\xff{4}rcon (\S+) (.*)$/s.exec(bytes.toString("latin1")) ?? [];
+    if (given === undefined) return log({ kind: "invalid" });
+    const ok = given === password;
+    log({ kind: "login", ok });
+    if (ok) log({ kind: "command", body });
+    const answer = `print ${ok ? "hostname: fixture" : "Invalid password."}\n`;
+    socket.send(Buffer.concat([Buffer.alloc(4, 255), Buffer.from(answer)]), from.port, from.address);
+  });
+  socket.bind(port, address, () => ready(socket));
+}
+
+const servers = { bercon, source, webrcon, telnet, fivem };
 if (!Object.hasOwn(servers, protocol)) {
   throw new Error(
     `Unknown protocol ${JSON.stringify(protocol)}: use ${Object.keys(servers).join(", ")}.`,

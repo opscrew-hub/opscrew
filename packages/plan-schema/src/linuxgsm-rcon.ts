@@ -51,11 +51,12 @@ export const LINUXGSM_RCON_PROTOCOLS = [
 
 /**
  * Those of them that the agent also speaks in Docker (#666): with `console: linuxgsm` and
- * `rcon.commands: true`, for a LinuxGSM image of Rust or of 7 Days to Die.
+ * `rcon.commands: true`, for a LinuxGSM image of Rust, 7 Days to Die or FiveM.
  */
 export const DOCKER_COMMAND_RCON_PROTOCOLS = [
   "webrcon",
   "telnet",
+  "fivem",
 ] as const satisfies readonly (typeof LINUXGSM_RCON_PROTOCOLS)[number][];
 
 export type DockerCommandRconProtocol = (typeof DOCKER_COMMAND_RCON_PROTOCOLS)[number];
@@ -70,6 +71,16 @@ export function dockerCommandRconProtocol(
   return rcon?.commands === true
     ? DOCKER_COMMAND_RCON_PROTOCOLS.find((protocol) => protocol === rcon.protocol)
     : undefined;
+}
+
+/**
+ * Whether `rcon` in Docker is FiveM's (#666, the founder's decision of 2026-12-27): the one console
+ * there that may answer on a public port, since FiveM has it on the port players reach.
+ */
+export function dockerRconMayBePublic(
+  rcon: { readonly protocol?: unknown; readonly commands?: unknown } | undefined,
+): boolean {
+  return dockerCommandRconProtocol(rcon) === "fivem";
 }
 
 export type LinuxGsmRconProtocol = "source" | "bercon" | (typeof LINUXGSM_RCON_PROTOCOLS)[number];

@@ -3,6 +3,7 @@ import { OpsCrewError, sha256Hex } from "@opscrew/core";
 import {
   type DeployPlan,
   dockerCommandRconProtocol,
+  dockerRconMayBePublic,
   GAME_APP_TMUX_ROOT,
   GAME_CONTROL_HANDLERS,
   GAME_RCON_DIALECTS,
@@ -759,9 +760,10 @@ export function gameAgentControlsLine(
     const protocol = rcon.protocol ?? "source";
     const transport = linuxGsmRconTransport({ protocol }).toUpperCase();
     const permission = gameRconPermission(agent);
+    const consolePublic = !native && dockerRconMayBePublic(rcon);
     const where = native
       ? "only on the server's loopback address; the firewall never opens its port"
-      : `only on the private ${GAME_RCON_NETWORK} network that the game and the agent alone join, with no port published`;
+      : `only on the private ${GAME_RCON_NETWORK} network that the game and the agent alone join${consolePublic ? "" : ", with no port published"}`;
     const setting = !native
       ? " OpsCrew doesn't set the game's RCON permission in Docker: the game's image does."
       : permission === "admin"
@@ -780,7 +782,12 @@ export function gameAgentControlsLine(
     lines.push(
       "Console commands go over this RCON instead of the game's tmux session (#666), under the same limits, and the reply carries the game's answer. When RCON fails, the command fails too: it is never sent again through the game's console. In some games, ARK and Palworld among them, RCON's password is also the one players become admins with: whoever knows it is an admin in the game.",
     );
-    if (dockerCommandRconProtocol(agent.rcon) !== undefined) {
+    if (dockerRconMayBePublic(agent.rcon)) {
+      const port = agent.rcon?.port;
+      lines.push(
+        `FiveM's console listens on the game's own port, ${port}/UDP, and where that port is public players reach it from the internet, so no firewall rule can keep it private: anyone on the internet can try passwords there, and only the password protects it, 32 random letters and digits that OpsCrew generates. OpsCrew allows this in Docker only for FiveM. The console is off until the game has a password, so it is this setting that opens it to the internet. The game takes the password readable in each command, so the agent uses the console only on that private network; don't use the password from another computer. Whoever holds the password can run any command of the game's console from anywhere on the internet.`,
+      );
+    } else if (dockerCommandRconProtocol(agent.rcon) !== undefined) {
       lines.push(
         "This protocol sends the password and the answers readable, so they stay on that private network inside the server.",
       );
