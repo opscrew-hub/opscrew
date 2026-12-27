@@ -1,7 +1,7 @@
 import type { GitClient } from "@opscrew/connector-github";
 import type { GitPlatformClient } from "@opscrew/contracts";
 import { isUserFacingError } from "@opscrew/core";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { type DeployPlan, onGitHub } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { gitPlatformConnectorFor, requirePlanRemote } from "../shared/git-platform";
 import { githubClientFromToken, githubCoordinates } from "../shared/github";
@@ -43,7 +43,7 @@ export async function optionalAgentSource(
   git: GitClient,
   services: Pick<ProvisionServices, "github" | "gitPlatform"> = {},
 ): Promise<AgentSource | undefined> {
-  if (plan.cicd.provider !== "github-actions") {
+  if (!onGitHub(plan.cicd)) {
     return platformAgentSource(deps, plan, services.gitPlatform);
   }
   if (services.github === null) return undefined;
