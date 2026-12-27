@@ -53,7 +53,9 @@ import {
 import {
   GAME_CONFIG_CAPABILITY,
   GAME_CONFIG_EDIT_CHECKS,
+  RUST_CLOSED,
   renderGameAgentScript,
+  TELNET_SILENT,
 } from "./game-agent-script";
 
 type Reply = Record<string, unknown>;
@@ -423,6 +425,16 @@ interface FakeRcon {
   /** Each connection's packets from the agent, as `<type> <body>`. */
   connections: string[][];
 }
+
+/** A game whose answers don't carry the command's id: the id and type they have. */
+const ZERO_ID = {
+  /** Palworld: the login's own id, then id 0. */
+  palworld: { login: undefined, answer: [0, 0] },
+  /** Conan Exiles: id 0 for the login, then the login's id and type. */
+  conan: { login: 0, answer: [1, 2] },
+  /** HumanitZ: id 0 for both. */
+  humanitz: { login: 0, answer: [0, 0] },
+} as const;
 
 /**
  * A fake game's RCON on this computer, as Valve's spec describes it: a login (type 3) with
@@ -2772,6 +2784,66 @@ describe("the game-server agent's controls and RCON protocols (feature 091)", ()
       expect(received).toEqual([`\xff\xff\xff\xffrcon ${PASSWORD} status`]);
     }, 20_000);
 
+    it("says that a wrong password looks the same where 7 Days to Die is silent and Rust hangs up, and only there", async () => {
+      /** A game that takes a connection and says nothing, or closes it. */
+      const tcpGame = async (hangUp: boolean) => {
+        const sockets = new Set<Socket>();
+        const server = createTcpServer((socket) => {
+          sockets.add(socket);
+          socket.on("error", () => {});
+          if (hangUp) socket.destroy();
+        });
+        await new Promise<void>((resolve) =>
+          server.listen(0, [127, 0, 0, 1].join("."), () => resolve()),
+        );
+        // Nothing reads the silent game's sockets, so they never see the agent hang up by themselves.
+        closers.push(() => {
+          for (const socket of sockets) socket.destroy();
+          return new Promise((resolve) => server.close(() => resolve()));
+        });
+        const address = server.address();
+        return typeof address === "object" && address ? address.port : 0;
+      };
+      const silent = await tcpGame(false);
+      const login = (port: number, more = "") =>
+        `The game's RCON on port ${port} didn't answer the login. ${more}Check that RCON is on in the game and speaks the protocol gameServer.agent.rcon.protocol names. Nothing reached the game, so it is safe to send the command again once that is fixed.`;
+      const gone = (port: number, more = "") =>
+        `The agent could not reach the game's RCON on port ${port}. ${more}Check that the game is running and listens for RCON on that port. Nothing reached the game, so it is safe to send the command again once that is fixed.`;
+
+      const telnet = await loadClient("telnet");
+      const own = commandBounds(silent, { protocol: "telnet" });
+      expect(await telnet.handleAction(own, command("p-1", "status"))).toMatchObject({
+        receipt: "none",
+        code: "login-timeout",
+        error: login(silent, TELNET_SILENT),
+      });
+      const closed = commandBounds(1, { protocol: "telnet" });
+      expect((await telnet.handleAction(closed, command("p-2", "status"))).error).toBe(gone(1));
+
+      const closing = await tcpGame(true);
+      const rust = await loadClient("webrcon");
+      const web = commandBounds(closing, { protocol: "webrcon" });
+      expect(await rust.handleAction(web, command("p-3", "status"))).toMatchObject({
+        receipt: "none",
+        code: "unreachable",
+        error: gone(closing, RUST_CLOSED),
+      });
+
+      const others = await loadCommands();
+      expect(
+        (await others.handleAction(commandBounds(silent), command("p-4", "status"))).error,
+      ).toBe(login(silent));
+      expect((await others.handleAction(commandBounds(1), command("p-5", "status"))).error).toBe(
+        gone(1),
+      );
+      const udp = createUdpSocket("udp4");
+      closers.push(() => new Promise((resolve) => udp.close(() => resolve())));
+      await new Promise<void>((resolve) => udp.bind(0, [127, 0, 0, 1].join("."), () => resolve()));
+      const { port } = udp.address();
+      const bercon = commandBounds(port, { protocol: "bercon" });
+      expect((await others.handleAction(bercon, command("p-6", "status"))).error).toBe(login(port));
+    }, 40_000);
+
     it("carries that client only for a game of its protocol, and starts only with that game's bounds", async () => {
       const plain = renderGameAgentScript({ controls: true, rconCommands: true });
       expect(plain).not.toContain("OpsCrewGameRcon");
@@ -2843,6 +2915,107 @@ describe("the game-server agent's controls and RCON protocols (feature 091)", ()
       expect(check(commandBounds(25575, { commands: false }))).toThrow(
         "rcon.commands without console: linuxgsm",
       );
+    });
+  });
+
+  describe("console-command over RCON with rcon.zeroId (#505)", () => {
+    const zeroBounds = (port: number, rcon: Record<string, unknown> = {}) => ({
+      ...sourceBounds(port),
+      rcon: { port, passwordVar: "RCON_PASSWORD", zeroId: true, ...rcon },
+    });
+    const loadZero = (rconCommands = false) =>
+      loadAgent<Agent & { checkControlBounds(bounds: object): void }>(
+        renderGameAgentScript({ controls: true, rconZeroId: true, rconCommands }),
+        "export { checkControlBounds };\n",
+      );
+
+    it.each(Object.entries(ZERO_ID))(
+      "takes the answers of a game like %s, masked, and never a refused password twice",
+      async (_name, { login, answer }) => {
+        const agent = await loadZero();
+        const [id, type] = answer;
+        const raw = Buffer.concat([
+          rconPacket(id, type, `one ${PASSWORD.slice(0, 9)}`),
+          rconPacket(id, type, `${PASSWORD.slice(9)} two`),
+        ]);
+        const game = await fakeRcon({
+          password: PASSWORD,
+          raw,
+          ...(login === 0 ? { loginId: 0 } : {}),
+        });
+        expect(await agent.handleAction(zeroBounds(game.port), command("z-1", "Info"))).toEqual({
+          ok: true,
+          requestId: "z-1",
+          delivery: "rcon",
+          receipt: "answered",
+          reply: "one [REDACTED] two",
+        });
+        expect(game.connections).toEqual([[`3 ${PASSWORD}`, "2 Info"]]);
+        expect(read("audit.jsonl")).not.toContain(PASSWORD);
+
+        const wrong = await fakeRcon({ password: PASSWORD, loginId: -1, raw });
+        for (const code of ["login-refused", "rcon-refused"]) {
+          expect(
+            await agent.handleAction(zeroBounds(wrong.port), command("z-2", "Info")),
+          ).toMatchObject({ ok: false, receipt: "none", code });
+        }
+        expect(wrong.connections).toHaveLength(1);
+      },
+    );
+
+    it("sends rcon.commands' lines the same way, and says when an answer was cut", async () => {
+      const relay = fakeRelay();
+      const agent = await loadZero(true);
+      const long = Buffer.concat(
+        Array.from({ length: 5 }, () => rconPacket(0, 0, "é".repeat(2_000))),
+      );
+      const game = await fakeRcon({ password: PASSWORD, raw: long });
+      const bounds = {
+        ...zeroBounds(game.port, { protocol: "source", commands: true }),
+        console: "linuxgsm",
+      };
+      expect(await agent.handleAction(bounds, command("z-3", "ShowPlayers"))).toMatchObject({
+        ok: true,
+        delivery: "rcon",
+        truncated: true,
+        reply: "é".repeat(8_192),
+      });
+      relay.stop();
+      expect(relay.lines).toEqual([]);
+    });
+
+    it("leaves unasked packets with id 0 out without the field, as before", async () => {
+      const agent = await loadAgent<Agent>(renderGameAgentScript({ controls: true }));
+      const answering = async (raw: Buffer) => {
+        const game = await fakeRcon({ password: PASSWORD, raw });
+        return agent.handleAction(sourceBounds(game.port), command("z-4", "list"));
+      };
+      const chat = rconPacket(0, 0, "chat");
+      expect(await answering(Buffer.concat([chat, rconPacket(2, 0, "players: 0")]))).toMatchObject({
+        ok: true,
+        reply: "players: 0",
+      });
+      expect(await answering(chat)).toMatchObject({
+        ok: false,
+        receipt: "unknown",
+        code: "timeout-after-send",
+      });
+    }, 20_000);
+
+    it("carries that client only then, and starts only with bounds that have the field", async () => {
+      const without = renderGameAgentScript({ controls: true });
+      expect(without).not.toContain("OpsCrewGameRcon");
+      expect(without).not.toContain("zeroId");
+      expect(renderGameAgentScript({ controls: true, rconZeroId: false })).toBe(without);
+      expect(renderGameAgentScript({ rconZeroId: true })).toBe(renderGameAgentScript());
+
+      const agent = await loadZero();
+      expect(() => agent.checkControlBounds(zeroBounds(25575))).not.toThrow();
+      for (const rcon of [{ zeroId: undefined }, { zeroId: "true" }, { protocol: "bercon" }]) {
+        expect(() => agent.checkControlBounds(zeroBounds(25575, rcon))).toThrow(
+          "doesn't run together",
+        );
+      }
     });
   });
 

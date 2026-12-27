@@ -39,6 +39,7 @@ import { GAME_CONTROLS_SCRIPT, GAME_RCON_DIALECT_SCRIPTS } from "@opscrew/server
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { noWebProcessPlan } from "../__fixtures__/plans";
 import { checkGameServerAgent, gameAgentApprovalNote, renderGameAgentBounds } from "./game-agent";
+import { RUST_CLOSED, TELNET_SILENT } from "./game-agent-script";
 import { renderNativeGameAgentScript } from "./native-game-agent-script";
 
 /** RCON of bare-metal LinuxGSM games (#600): the settings' files, their states and the console. */
@@ -1291,6 +1292,35 @@ describe("the agent of a console on the game's public port, or with a protocol o
       expect(a.sockets).toHaveLength(2);
     }
   });
+
+  it("says that a wrong password looks the same where 7 Days to Die is silent and Rust hangs up, and only there", async () => {
+    const silent = createServer((socket) => socket.on("error", () => {}));
+    servers.push(silent);
+    await new Promise<void>((resolve) => silent.listen(0, LOOPBACK, resolve));
+    const address = silent.address();
+    const port = typeof address === "object" && address ? address.port : 0;
+    for (const [script, more] of [
+      ["sdtdserver", TELNET_SILENT],
+      ["cssserver", ""],
+    ] as const) {
+      const { socket } = await ready(script, port);
+      expect(await socket.ask(command("status"))).toMatchObject({
+        receipt: "none",
+        code: "login-timeout",
+        error: `The game's RCON on port ${port} didn't answer the login. ${more}Check the game's console log. Nothing was sent to the game.`,
+      });
+    }
+
+    const { a, socket } = await ready("rustserver", 27020);
+    const reply = socket.ask(command("playerlist"));
+    await vi.waitFor(() => expect(a.sockets).toHaveLength(2));
+    a.sockets[1]?.emit("error", new Error("socket hang up"));
+    expect(await reply).toMatchObject({
+      receipt: "none",
+      code: "unreachable",
+      error: `The agent couldn't reach the game's RCON on port 27020. ${RUST_CLOSED}The game may still be starting. Nothing was sent to the game.`,
+    });
+  }, 40_000);
 
   it("reports a command the game says failed as failed, with the game's reason", async () => {
     const token = `${Buffer.from('{"pl":"APIToken"}').toString("base64")}.${"AB12".repeat(32)}`;
