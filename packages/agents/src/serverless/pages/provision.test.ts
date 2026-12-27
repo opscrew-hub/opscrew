@@ -254,10 +254,15 @@ describe.skipIf(!findExecutable("git"))("provision on GitHub Pages", () => {
     const { run, github } = await setup();
     github.secrets.set("OPSCREW_AGENT_TOKEN", "stored");
     const { deps, result } = await run({ pagesVerification: VERIFICATION });
-    await result;
-    expect(deps.reporter.text()).toContain(
-      "so OpsCrew installs none for a site without a server of its own. The dashboard keeps reading the app's logs through GitHub Actions.",
+    expect((await result).published).toBe(true);
+    const warnings = deps.reporter.lines.filter(
+      (line) =>
+        line.level === "warn" &&
+        line.message.includes(
+          "so OpsCrew installs none for a site without a server of its own. The dashboard keeps reading the app's logs through GitHub Actions.",
+        ),
     );
+    expect(warnings).toHaveLength(1);
   });
 
   it("sets up an apex with www: A and AAAA records, and the www CNAME", async () => {

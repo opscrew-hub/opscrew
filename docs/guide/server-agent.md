@@ -21,9 +21,10 @@ server, when it is:
 
 Not yet:
 
-- **[a Portainer you already run](portainer-target.md),** [this computer](localhost.md), a
-  [hosting account](hosting-accounts.md), or a site without a server of its own
-  ([Cloudflare's hosting](cloudflare-hosting.md), [GitHub Pages](github-pages.md));
+- **[a Portainer you already run](portainer-target.md),** [this computer](localhost.md),
+  [your own Docker Swarm](docker-swarm.md), a [hosting account](hosting-accounts.md), a site
+  without a server of its own ([Cloudflare's hosting](cloudflare-hosting.md),
+  [GitHub Pages](github-pages.md)), or a [mail server](mail-server.md);
 - **[previews](previews.md);**
 - **[a server of its own for a service](split-placement.md):** the agent offers only the parts of
   the app on the app's server.
