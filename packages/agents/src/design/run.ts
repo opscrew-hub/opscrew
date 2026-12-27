@@ -4787,8 +4787,10 @@ function withFreshDeclaredGame(fresh: DeployPlan, declared: DeclaredApp | undefi
  * (ADR 0043, 2026-12-11 amendment; feature 091, spec FR-9110, FR-9181), else undefined: a
  * generated secret. A game that makes its console's token itself (#601) has the user's there, who
  * can give it only once the game runs. The variable is OpsCrew's to add, so a declared app that
- * names it itself is refused.
- * @throws OpsCrewError `INVALID_INPUT` when `declared`'s `app.env` names the variable.
+ * names it itself is refused, but for a Docker game with `rcon.commands`, whose password can be the
+ * one its admins log in with (#666): that app may declare it as a secret, and OpsCrew generates it
+ * all the same.
+ * @throws OpsCrewError `INVALID_INPUT` when `declared`'s `app.env` names the variable otherwise.
  */
 function rconSecretVariable(
   gameServer: DeployPlan["gameServer"],
@@ -4799,8 +4801,19 @@ function rconSecretVariable(
   const token = linuxGsmRconToken({ gameServer });
   if (agent?.rcon === undefined) return undefined;
   const name = agent.rcon.passwordVar;
-  if (declared?.app?.env?.some((variable) => variable.name === name)) {
+  const own = declared?.app?.env?.find((variable) => variable.name === name);
+  const mayDeclare = gameServer?.runtime !== "linuxgsm" && agent.rcon.commands === true;
+  if (own !== undefined && !(mayDeclare && own.secret === true)) {
     const file = declaredFile(plan.app.key);
+    if (mayDeclare) {
+      throw new OpsCrewError(
+        "INVALID_INPUT",
+        `${file} declares ${name} in app.env without secret: true, but it holds RCON's password (gameServer.agent.rcon.passwordVar), which OpsCrew generates and keeps secret. plan.yaml was not changed.`,
+        {
+          hint: `Add secret: true to ${name} in app.env in ${file}, or remove it there, then run \`opscrew design\` again.`,
+        },
+      );
+    }
     throw new OpsCrewError(
       "INVALID_INPUT",
       `${file} declares ${name} in app.env, but ${token ? "OpsCrew adds it for the token of the game's console" : "OpsCrew generates RCON's password in it"} (gameServer.agent.rcon.passwordVar). plan.yaml was not changed.`,

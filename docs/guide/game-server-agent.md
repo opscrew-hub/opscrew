@@ -2000,6 +2000,11 @@ gameServer:
   game's RCON settings in Docker. Have your app's own start script write the variable's value into the
   game's config as its RCON password before the game starts, and turn RCON on there, on the port in
   `rcon.port`. The game must listen on all its addresses, not only `127.0.0.1`.
+- **A game whose RCON password is also its admin password,** such as ARK or Palworld: whoever knows it
+  is an admin in the game. A declared app may list the variable in its own `app.env` here, with
+  `secret: true`. OpsCrew still generates the value (32 characters), so you can't choose it, and
+  the agent refuses one shorter than 24. To change it, run `opscrew rotate app:<variable>`. Palworld's developer has
+  deprecated its RCON, so a later version of the game may drop it.
 - **What stays the same:** everything else about `console: linuxgsm`, with its relay and the game's
   user. A command has the same limits (one printable line, at most 256 characters, 60 requests a
   minute), and the reply and the action log are masked the same way. The log keeps the answer's length,

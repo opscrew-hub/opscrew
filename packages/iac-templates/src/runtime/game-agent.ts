@@ -782,7 +782,7 @@ export function gameAgentControlsLine(
   const commandsOverRcon = gameCommandsOverRcon(plan);
   if (commandsOverRcon) {
     lines.push(
-      "Console commands go over this RCON instead of the game's tmux session (#666), under the same limits, and the reply carries the game's answer. When RCON fails, the command fails too: it is never sent again through the game's console.",
+      "Console commands go over this RCON instead of the game's tmux session (#666), under the same limits, and the reply carries the game's answer. When RCON fails, the command fails too: it is never sent again through the game's console. In some games, ARK and Palworld among them, RCON's password is also the one players become admins with: whoever knows it is an admin in the game.",
     );
   }
   const handlers = [...new Set(rconControls(agent).map((control) => control.handler))];
