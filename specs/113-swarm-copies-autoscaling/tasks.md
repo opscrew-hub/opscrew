@@ -14,18 +14,19 @@ Read [spec.md](spec.md), [plan.md](plan.md), and [research.md](research.md) firs
 
 ## Wave 1: Fixed web copies, opt-in overlay encryption, and service password rotation (`#631`)
 
-`T11301` lands first (shared `plan-schema`). After `T11301`, `T11302` and `T11304`–`T11305` have
-disjoint `Owns:` and can run in parallel; `T11303` depends on `T11302`, and `T11306` closes Wave 1.
+Built one after another: `T11301` (shared `plan-schema`), `T11302`, `T11303`, then `T11304` and
+`T11305`, which change files `T11303` also changes; `T11306` closes Wave 1.
 
 - [ ] T11301 (shared: `plan-schema`) Schema for `app.replicas`, `target.overlayEncrypted`, and Swarm stateless validation
-  - **Owns:** `packages/plan-schema/src/plan.ts`, `packages/plan-schema/src/plan.test.ts`,
-    `packages/plan-schema/schemas/plan.schema.json`
+  - **Owns:** `packages/plan-schema/src/{plan,declared,swarm-copies.test}.ts`,
+    `packages/plan-schema/schemas/{plan,declared}.schema.json`
   - **Reads:** `plan.md` D1, D2; `specs/113-swarm-copies-autoscaling/research.md` R2
   - **Depends:** nothing
   - **Accept:** FR-11301, FR-11302, FR-11304.
     - Given a Swarm plan (`own` or `portainer` with `swarm: true`), when `app.replicas` is `1..50`
       and no hard blocker (`storage.sqlite`, `storage.files`, `storage.volumes`, `deploy.strategy: "recreate"`,
-      `app.single`, `app.healthCheck`, `gameServer`) is present, then `DeployPlanSchema` accepts it
+      `app.single`, `app.healthCheck`, `gameServer`, `app.publicPorts`) is present, then
+      `DeployPlanSchema` accepts it
       (including when enabled companions exist without shared local volumes).
     - Given `app.replicas` on a non-Swarm target, or `app.replicas > 1` with any hard blocker, then
       `DeployPlanSchema` refuses with a plain-English error naming the blocker and fix.
@@ -33,15 +34,15 @@ disjoint `Owns:` and can run in parallel; `T11303` depends on `T11302`, and `T11
       given `target.overlayEncrypted: false` or `target.overlayEncrypted: true` on a non-Swarm
       target, then `DeployPlanSchema` refuses it.
     - `plan.schema.json` is regenerated and matches the schema; non-Swarm plans without these
-      fields parse identically.
+      fields parse identically. A declared app names `replicas` as set by design (`declared.ts`).
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/plan-schema`
   - **Effort:** high. **Size:** M.
 
-- [ ] T11302 [P] Render fixed web copies, rolling updates, and opt-in overlay encryption in Swarm stacks
-  - **Owns:** `packages/iac-templates/src/swarm/{stack,stack.test,plan-fields.test}.ts`
-  - **Reads:** `plan.md` D1, D2; `packages/iac-templates/src/swarm/stack.ts:539-572,940-1200`
+- [ ] T11302 Render fixed web copies, rolling updates, and opt-in overlay encryption in Swarm stacks, and fix the ignored `tmpfs:`
+  - **Owns:** `packages/iac-templates/src/swarm/{stack,index,stack.test,plan-fields.test}.ts`
+  - **Reads:** `plan.md` D1, D2, D5; `packages/iac-templates/src/swarm/stack.ts:539-572,940-1200`
   - **Depends:** T11301
-  - **Accept:** FR-11301, FR-11304, FR-11330.
+  - **Accept:** FR-11301, FR-11304, FR-11312 (the `tmpfs` fix), FR-11330.
     - Given a stateless Swarm plan with `app.replicas: 3`, when `renderSwarmStack` runs, then
       `services.app.deploy.replicas === 3`, `update_config.order === "start-first"`,
       `rollback_config.order === "start-first"`, and `max_replicas_per_node` is NOT forced.
@@ -50,36 +51,49 @@ disjoint `Owns:` and can run in parallel; `T11303` depends on `T11302`, and `T11
       default), matching existing snapshots byte-for-byte.
     - Given `target.overlayEncrypted: true`, when `renderSwarmStack` runs, then every rendered
       overlay network carries `driver_opts: { encrypted: "true" }`.
+    - Caddy (tunnel and proxy mode) and `swarm-status` mount `/data` and `/config` as long-syntax
+      `volumes: [{ type: "tmpfs", target: ... }]`; no service has a top-level `tmpfs:`, which
+      `docker stack deploy` ignores. `isSwarmStatusService` still recognises the status service of a
+      stack deployed before the fix. The pull request names this fix.
     - `plan-fields.test.ts` registers and tests `app.replicas` and `target.overlayEncrypted` as
       `RENDERED`.
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/iac-templates`
   - **Effort:** high. **Size:** M.
 
-- [ ] T11303 Design, interview, stateless warnings, PgBouncer/pool sizing, and overlay encryption warnings for Swarm
-  - **Owns:** `packages/agents/src/design/{scaling,scaling.test,run}.ts`,
-    `packages/agents/src/advise/rules/{stateless,stateless.test}.ts`,
+- [ ] T11303 Design, stateless warnings, PgBouncer, and overlay encryption warnings and check for Swarm
+  - **Owns:** `packages/agents/src/design/{scaling,placement,strategy,plan,run}.ts` and their tests
+    (`portainer.test.ts` and `own.test.ts` in the same folder included),
     `packages/agents/src/own/{swarm,swarm.test}.ts`,
-    `packages/agents/src/interview/components.ts`
+    `packages/agents/src/provision/{own-swarm,own-swarm.test,portainer-flow,portainer-swarm.test}.ts`,
+    `packages/agents/src/portainer/__fixtures__/swarm.ts`,
+    `packages/connectors/ssh-host/src/{swarm,swarm.test,index}.ts`,
+    `packages/connectors/portainer/src/{client,client.test}.ts`
   - **Reads:** `plan.md` D1, D2; `research.md` R2.2, R2.3
   - **Depends:** T11302
   - **Accept:** FR-11302, FR-11303, FR-11304, FR-11305.
     - Given a Swarm plan with `app.replicas > 1` and `facts.statelessIssues` (`local-sessions` or
       `local-uploads`), when design runs, then `statelessReadinessWarnings` emits the warnings.
-    - Given a Swarm plan with `app.replicas > 1` and PostgreSQL, when `pgBouncerScaling` and
-      `checkPoolSize` run, then Swarm web replicas are counted in connection sizing and PgBouncer
-      is recommended/enabled just like multi-server Compose.
+    - Given a Swarm plan with `app.replicas > 1` and PostgreSQL, when design runs, then
+      `pgBouncerScaling` counts the web replicas and enables PgBouncer just like multi-server
+      Compose; `checkPoolSize` keeps counting only direct connections (release step and workers).
+    - Given a plan whose user set `app.replicas` or `target.overlayEncrypted`, when design runs again
+      on a Swarm, then both stay; on another target they are left out and design says so.
+    - Given a Swarm in Portainer, design writes `deploy.strategy: "rolling"` unless SQLite or
+      `app.single` needs one copy at a time; Portainer standalone keeps `recreate`.
     - Given `app.replicas > 1` with a minimal/compiled image lacking an HTTP container healthcheck,
       design emits the `monitor: 30s` liveness warning (FR-11305).
     - Given `target.overlayEncrypted: true`, design and provision emit pre-flight warnings naming
       IP protocol 50 (ESP), Linux-only support, CPU/MTU overhead, and network-recreation downtime.
-  - **Verify:** `pnpm --filter @opscrew/agents typecheck && pnpm --filter @opscrew/agents exec vitest run src/design/scaling src/advise/rules/stateless src/own/swarm`
+    - Given a running stack whose live overlay networks differ from `target.overlayEncrypted`,
+      `opscrew provision` stops before changing anything, on both targets, with the steps to take.
+  - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/connector-ssh-host --filter=@opscrew/connector-portainer && pnpm --filter @opscrew/agents typecheck && pnpm --filter @opscrew/agents exec vitest run src/design src/own/swarm src/provision/own-swarm src/provision/portainer-swarm`
   - **Effort:** high. **Size:** M.
 
-- [ ] T11304 [P] Service password rotation (`#631`) on Portainer Swarm
+- [ ] T11304 Service password rotation (`#631`) on Portainer Swarm
   - **Owns:** `packages/connectors/portainer/src/{docker,docker.test,inspect,inspect.test}.ts`,
     `packages/agents/src/rotate/{portainer,portainer.test}.ts`
   - **Reads:** `plan.md` D3; `research.md` R4; `packages/agents/src/rotate/portainer-localhost.ts`
-  - **Depends:** T11301
+  - **Depends:** T11303
   - **Accept:** FR-11306, FR-11307.
     - Given a Portainer Swarm stack, when `opscrew rotate <service>` runs for a generated backing
       service password (PostgreSQL, MySQL, Valkey/Redis, MongoDB), then the Swarm refusal at
@@ -93,12 +107,12 @@ disjoint `Owns:` and can run in parallel; `T11303` depends on `T11302`, and `T11
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/connector-portainer && pnpm --filter @opscrew/agents exec vitest run src/rotate/portainer`
   - **Effort:** xhigh. **Size:** L.
 
-- [ ] T11305 [P] Service password rotation (`#631`) on Own Swarm and remove obsolete warning
+- [ ] T11305 Service password rotation (`#631`) on Own Swarm and remove obsolete warning
   - **Owns:** `packages/connectors/ssh-host/src/{swarm,swarm.test}.ts`,
     `packages/agents/src/rotate/{server,server.test,own-swarm,own-swarm.test}.ts`,
     `packages/agents/src/own/swarm.ts`
   - **Reads:** `plan.md` D3; `research.md` R4; ADR 0045
-  - **Depends:** T11301
+  - **Depends:** T11304
   - **Accept:** FR-11306, FR-11307, FR-11308.
     - Given an Own Swarm app, when `opscrew rotate <service>` or `opscrew rotate <app-secret>`
       runs, then `rotate/server.ts` dispatches to Own Swarm rotation instead of calling
@@ -131,9 +145,9 @@ disjoint `Owns:` and can run in parallel; `T11303` depends on `T11302`, and `T11
 
 ## Wave 2: Features 0.2.18 refuses on a Swarm (`#670`)
 
-`T11307` lands first (shared `plan-schema`). After `T11307`, `T11308`–`T11314` can be split
-across parallel builders with disjoint file ownership (coordinating shared edits to `ignored.ts`
-and `stack.ts` sequentially or via `T11315` final sweep). `T11315` closes Wave 2.
+Two pull requests: `T11307`–`T11311`, then `T11312`–`T11315`. Built one after another, in order:
+most tasks change `swarm/ignored.ts`, and several `swarm/stack.ts` and `provision/own-swarm.ts`.
+`T11315` closes Wave 2.
 
 - [ ] T11307 (shared: `plan-schema`) Enable snapshots fields and `PortainerTargetSchema.edge` on Swarm
   - **Owns:** `packages/plan-schema/src/plan.ts`, `packages/plan-schema/src/plan.test.ts`,
@@ -152,7 +166,7 @@ and `stack.ts` sequentially or via `T11315` final sweep). `T11315` closes Wave 2
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/plan-schema`
   - **Effort:** high. **Size:** M.
 
-- [ ] T11308 Companion `tmpfs`, HTTP Basic Auth (`security.basicAuth`), and Caddy/`swarm-status` `tmpfs` fix on Swarm
+- [ ] T11308 Companion `tmpfs` and HTTP Basic Auth (`security.basicAuth`) on Swarm
   - **Owns:** `packages/iac-templates/src/swarm/{stack,ignored,variables,stack.test,variables.test}.ts`,
     `packages/agents/src/own/{swarm,swarm.test}.ts`,
     `packages/agents/src/provision/{own-swarm,portainer-flow}.ts`
@@ -162,8 +176,6 @@ and `stack.ts` sequentially or via `T11315` final sweep). `T11315` closes Wave 2
     - Given a companion with `tmpfs: ["/tmp", "/var/cache"]`, `renderSwarmStack` emits long-syntax
       `volumes: [{ type: "tmpfs", target: "/tmp" }, { type: "tmpfs", target: "/var/cache" }]`
       (never top-level `tmpfs:`), and `ignored.ts` no longer refuses `companions[].tmpfs`.
-    - Existing Caddy and `swarm-status` tmpfs mounts in `renderSwarmStack` use long-syntax
-      `volumes: [{ type: "tmpfs", target: ... }]`.
     - Given `security.basicAuth`, `renderSwarmStack` passes `OPSCREW_BASIC_AUTH` via env (never
       in Swarm `configs:`), renders Caddy's auth include into `{ type: "tmpfs", target: "/run/opscrew-auth" }`,
       and exempts `app.healthPath` and `/.well-known/opscrew-version`; `assembleOwnSwarmValues`
@@ -176,7 +188,8 @@ and `stack.ts` sequentially or via `T11315` final sweep). `T11315` closes Wave 2
     `packages/connectors/ssh-host/src/{swarm-snapshots,swarm-snapshots.test}.ts`,
     `packages/connectors/portainer/src/{drill,drill.test,plan,plan.test}.ts`,
     `packages/agents/src/design/{snapshots,snapshots.test}.ts`,
-    `packages/agents/src/snapshot/{portainer,portainer.test,swarm,swarm.test,drill}.ts`
+    `packages/agents/src/snapshot/{portainer,portainer.test,swarm,swarm.test,drill}.ts`,
+    `docs/adr/0045-swarm-host-plan.md`, `docs/adr/0012-portainer-target.md` (addendum)
   - **Reads:** `plan.md` D4; `research.md` R6.1; ADR 0034
   - **Depends:** T11308
   - **Accept:** FR-11309, FR-11310, FR-11311.
@@ -185,21 +198,27 @@ and `stack.ts` sequentially or via `T11315` final sweep). `T11315` closes Wave 2
     - Stop-only snapshots and restores on Swarm scale affected services to `replicas: 0` (never
       `docker stop`), wait for all tasks to reach terminal state, tar/restore on `dataNodeId`,
       and scale back to recorded replicas under lock/hold.
+    - The recorded counts are on disk before the first scale-down and put back on every exit; the
+      next run or `--resume` finishes an interrupted one. A test stops the run after each step and
+      checks that no service stays at 0.
     - Scheduled snapshots and ADR 0034 restore drills install via hash-approved systemd timer on
-      Own Swarm and separate static non-Git `dataNodeId`-pinned stack (no `PORTAINER_API_KEY`) on
-      Portainer Swarm.
+      Own Swarm and separate static non-Git `dataNodeId`-pinned stack (no `PORTAINER_API_KEY`, no
+      Docker socket) on Portainer Swarm, whose service joins the app's `internal` network as an
+      external one and dumps with the database's own client. A schedule that would have to stop a
+      service stays refused on Portainer Swarm, with what to do instead.
+    - ADR 0045 and ADR 0012's addendum record what this changes on each target.
     - Unit tests cover online dump, stop-only `scale=0` → wait → restore → scale-back, and drill
       isolation on fake SSH and fake Portainer adapters.
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/iac-templates --filter=@opscrew/connector-ssh-host --filter=@opscrew/connector-portainer && pnpm --filter @opscrew/agents exec vitest run src/design/snapshots src/snapshot`
   - **Effort:** xhigh. **Size:** L.
 
-- [ ] T11310 [P] Cloudflare Access (`security.cloudflareAccess`) on Own Swarm and Portainer Swarm
+- [ ] T11310 Cloudflare Access (`security.cloudflareAccess`) on Own Swarm and Portainer Swarm
   - **Owns:** `packages/iac-templates/src/swarm/ignored.ts`,
     `packages/agents/src/provision/{own-swarm,own-swarm.test,portainer-flow,portainer-flow.test}.ts`,
     `packages/agents/src/destroy/{own-swarm,own-swarm.test}.ts`,
     `packages/agents/src/design/run.ts`
   - **Reads:** `plan.md` D6; `research.md` R6.3
-  - **Depends:** T11307
+  - **Depends:** T11309
   - **Accept:** FR-11313.
     - `ignored.ts` no longer refuses `security.cloudflareAccess` on Swarm.
     - On Portainer Swarm, staged deploy version checks (`/.well-known/opscrew-version`) stay
@@ -211,13 +230,13 @@ and `stack.ts` sequentially or via `T11315` final sweep). `T11315` closes Wave 2
   - **Verify:** `pnpm --filter @opscrew/iac-templates exec vitest run src/swarm && pnpm --filter @opscrew/agents exec vitest run src/provision/own-swarm src/provision/portainer-flow src/destroy/own-swarm`
   - **Effort:** high. **Size:** M.
 
-- [ ] T11311 [P] Own Swarm OpsCrew-created buckets (`storage.objectStorage`) and deploy tags (`cicd.deployTags`)
+- [ ] T11311 Own Swarm OpsCrew-created buckets (`storage.objectStorage`) and deploy tags (`cicd.deployTags`)
   - **Owns:** `packages/iac-templates/src/swarm/ignored.ts`,
     `packages/agents/src/provision/{own-swarm,own-swarm.test}.ts`,
     `packages/agents/src/destroy/{own-swarm,own-swarm.test}.ts`,
     `packages/agents/src/own/{swarm,swarm.test}.ts`
   - **Reads:** `plan.md` D8; `research.md` R6.6; `packages/agents/src/provision/portainer-flow.ts:998,1234`
-  - **Depends:** T11307
+  - **Depends:** T11310
   - **Accept:** FR-11316, FR-11317.
     - Given an Own Swarm plan with `storage.objectStorage`, `provisionOwnSwarm` runs
       `applyStorage` (and `destroyOwnSwarm` tears it down when requested), streams derived S3
@@ -229,25 +248,28 @@ and `stack.ts` sequentially or via `T11315` final sweep). `T11315` closes Wave 2
   - **Verify:** `pnpm --filter @opscrew/iac-templates exec vitest run src/swarm && pnpm --filter @opscrew/agents exec vitest run src/provision/own-swarm src/destroy/own-swarm src/own/swarm`
   - **Effort:** high. **Size:** M.
 
-- [ ] T11312 [P] Pull-request previews (`environment.previews`) on Own Swarm and Portainer Swarm
+- [ ] T11312 Pull-request previews (`environment.previews`) on Own Swarm
   - **Owns:** `packages/iac-templates/src/swarm/{previews,previews.test,ignored}.ts`,
     `packages/connectors/ssh-host/src/{swarm-previews,swarm-previews.test}.ts`,
-    `packages/connectors/portainer/src/{previews,previews.test,plan}.ts`,
-    `packages/agents/src/previews/{host,host.test,swarm,swarm.test}.ts`
+    `packages/agents/src/previews/{host,host.test,swarm,swarm.test}.ts`,
+    `docs/adr/0045-swarm-host-plan.md`, `docs/adr/0012-portainer-target.md` (addendum)
   - **Reads:** `plan.md` D7; `research.md` R6.4; ADR 0026
-  - **Depends:** T11307
+  - **Depends:** T11311
   - **Accept:** FR-11314.
     - Each PR preview deploys as isolated Swarm stack `opscrew-<app>-pr-<N>` (`replicas: 1`,
       `dataNodeId`-pinned stateful services).
     - On Own Swarm, CI uses a dedicated forced-command SSH key (`opscrew-swarm-preview <app>`)
       enforcing the hashed ADR 0026 preview recipe (max previews, strict prefix, memory/TTL caps,
       never touching production stacks).
-    - On Portainer Swarm, previews install a separate static non-Git `opscrew-<app>-preview-gate`
-      stack with an immutable content-hashed Swarm `config` recipe and dedicated per-environment
-      bearer token (never `PORTAINER_API_KEY`).
+    - The forced command renders the stack itself from the approved recipe and accepts only a pull
+      request number and an image digest. Tests give it a stack file, an option, a path and a tag, and
+      each is refused.
+    - On Portainer Swarm, previews stay refused, and the message says why and what to use instead
+      (the gate is T11327, held for the founder).
+    - ADR 0045 and ADR 0012's addendum record what this changes on each target.
     - Tests verify out-of-prefix stack names, exceeding max previews, and tampered recipes are
       refused on the target.
-  - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/iac-templates --filter=@opscrew/connector-ssh-host --filter=@opscrew/connector-portainer && pnpm --filter @opscrew/agents exec vitest run src/previews`
+  - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/iac-templates --filter=@opscrew/connector-ssh-host && pnpm --filter @opscrew/agents exec vitest run src/previews`
   - **Effort:** xhigh. **Size:** L.
 
 - [ ] T11313 Add-ons on Swarm as dedicated stacks/services with global monitoring agents
@@ -256,19 +278,24 @@ and `stack.ts` sequentially or via `T11315` final sweep). `T11315` closes Wave 2
     `packages/connectors/portainer/src/{plan,plan.test}.ts`,
     `packages/agents/src/addons/{settings,settings.test}.ts`,
     `packages/agents/src/monitoring/{settings,settings.test}.ts`,
-    `packages/agents/src/provision/{own-swarm,portainer-flow}.ts`
-  - **Reads:** `plan.md` D9; `research.md` R6.7
-  - **Depends:** T11308
+    `packages/agents/src/provision/{own-swarm,portainer-flow}.ts`,
+    `docs/adr/0045-swarm-host-plan.md`, `docs/adr/0012-portainer-target.md` (addendum)
+  - **Reads:** `plan.md` D9; `research.md` R6.7; `packages/iac-templates/src/addons/proxy.ts`
+  - **Depends:** T11312
   - **Accept:** FR-11318.
     - `observability.monitoring`, `observability.beszel`, `observability.grafanaCloud`, `gitea`,
       `headscale`, and (Own Swarm only) `portainer` render as dedicated Swarm stacks
       (`opscrew-<addon>`), separate from the app stack.
     - Alloy and Beszel monitoring agents render `deploy.mode: global` (no `replicas`),
-      `node.platform.os == linux`, read-only `/proc`/`/sys`/`/var/run/docker.sock`, and **no**
-      `network_mode: host`.
+      `node.platform.os == linux`, read-only `/proc`/`/sys`, and **no** `network_mode: host`.
+    - No add-on service mounts the raw Docker socket, not even `:ro`: agents read Docker through the
+      allowlist proxy, with only the read calls each one needs (tested per agent).
+    - A second app on the same Swarm reuses an add-on's stack, and turning the add-on off or
+      destroying an app never removes a stack another app still uses.
     - Stateful add-on hubs/UIs render `replicas: 1`, `order: stop-first`, pinned to `dataNodeId`.
     - `portainer` add-on stays refused on `target.provider === "portainer"`, and Portainer Swarm
       design warns about `AllowBindMountsForRegularUsers` / Admin token for host bind mounts.
+    - ADR 0045 and ADR 0012's addendum record what this changes on each target.
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/iac-templates --filter=@opscrew/connector-ssh-host --filter=@opscrew/connector-portainer && pnpm --filter @opscrew/agents exec vitest run src/addons src/monitoring src/provision/own-swarm src/provision/portainer-flow`
   - **Effort:** xhigh. **Size:** L.
 
@@ -276,7 +303,7 @@ and `stack.ts` sequentially or via `T11315` final sweep). `T11315` closes Wave 2
   - **Owns:** `packages/iac-templates/src/swarm/{edge,edge.test,stack,stack.test,ignored}.ts`,
     `packages/agents/src/provision/{own-swarm,portainer-flow}.ts`
   - **Reads:** `plan.md` D9; `research.md` R6.8; ADR 0031
-  - **Depends:** T11308
+  - **Depends:** T11313
   - **Accept:** FR-11319.
     - Given `target.edge: "nginx"` on Own Swarm or Portainer Swarm, `renderSwarmStack` renders a
       dedicated Nginx edge service on `edge` with `resolver 127.0.0.11 valid=10s ipv6=off;`,
@@ -466,7 +493,7 @@ and `stack.ts` sequentially or via `T11315` final sweep). `T11315` closes Wave 2
     - `opscrew status` reads `actions.log` on Own Swarm and Portainer Swarm, copies new entries
       once into the user's audit log, and displays armed/paused state, installed recipe hash vs
       approved hash, current replicas, cooldown, last five actions, and open alerts.
-    - `pgBouncerScaling` and `checkPoolSize` count Swarm autoscaler `maxCopies`.
+    - `pgBouncerScaling` counts Swarm autoscaler `maxCopies`; `checkPoolSize` counts the workers'.
     - Design summary includes the mandatory ADR 0042 / Principle I disclosure text and Portainer
       Git redeploy baseline note.
     - `plan-fields.test.ts` registers `scaling.swarmAutoscale.**` and passes.
@@ -486,15 +513,28 @@ and `stack.ts` sequentially or via `T11315` final sweep). `T11315` closes Wave 2
 
 ---
 
-## Later: Live Swarm & Portainer verification (does NOT block release `0.2.19`)
+## Held: pull-request previews on a Portainer Swarm (founder's decision)
 
-- [ ] T11326 (**later — does NOT block `0.2.19`**) Live `OPSCREW_DOCKER_TESTS=1` verification of `research.md` R7 `UNVERIFIED` items
+- [ ] T11327 (**HOLD — founder's decision**) Preview gate for `environment.previews` on Portainer Swarm
+  - **Owns:** decided when the hold is lifted
+  - **Reads:** `plan.md` D7; `research.md` R6.4; ADR 0026
+  - **Depends:** the founder's approval on `[113]`, T11312
+  - **Accept:** The founder decides whether a static, non-Git gate service may hold the manager's Docker
+    socket behind one per-environment token, a new standing right that ADR 0026 doesn't cover (it
+    would need that ADR amended). Until then previews on a Portainer Swarm stay refused.
+  - **Effort:** xhigh. **Size:** L.
+
+---
+
+## Later: Live Swarm & Portainer verification (does NOT block release `0.2.18`)
+
+- [ ] T11326 (**later — does NOT block `0.2.18`**) Live `OPSCREW_DOCKER_TESTS=1` verification of `research.md` R7 `UNVERIFIED` items
   - **Owns:** `packages/iac-templates/src/swarm/*.docker.test.ts`,
     `packages/connectors/ssh-host/src/swarm.docker.test.ts`,
     `packages/connectors/portainer/src/proxy.docker.test.ts`,
-    `specs/113-swarm-copies-autoscaling/research.md`
+    `specs/113-swarm-copies-autoscaling/research.md`, `docs/e2e-coverage.md`
   - **Reads:** `research.md` R7 (items 1–7)
-  - **Depends:** Waves 1–4 as each lands (run when Docker-in-Docker + Portainer CE 2.45.2 test runner is available; does not gate `0.2.19`)
+  - **Depends:** Waves 1–4 as each lands (run when Docker-in-Docker + Portainer CE 2.45.2 test runner is available; does not gate `0.2.18`)
   - **Accept:** Each live test runs only under `OPSCREW_DOCKER_TESTS=1`, tears down cleanly, and
     verifies against real `docker:28-dind` Swarm + Portainer CE 2.45.2:
     1. Portainer 2.45.2 Git stack `Env` update during `#631` password rotation (confirming Git
@@ -506,6 +546,9 @@ and `stack.ts` sequentially or via `T11315` final sweep). `T11315` closes Wave 2
     4. Overlay `encrypted: "true"` behaviour across multi-node Swarm.
     5. Beszel global agent metrics without `network_mode: host`.
     6. OpenLiteSpeed VIP re-resolution after `app` service recreation.
-    Verified findings replace `UNVERIFIED` markers in `research.md`.
+    7. Long-syntax `type: tmpfs` mounts, and the live `encrypted` network option as `provision` reads
+       it.
+    Verified findings replace `UNVERIFIED` markers in `research.md`, and `docs/e2e-coverage.md` has a
+    row for these tests in "At a glance".
   - **Verify:** `OPSCREW_DOCKER_TESTS=1 pnpm turbo run test --filter=@opscrew/iac-templates --filter=@opscrew/connector-ssh-host --filter=@opscrew/connector-portainer`
   - **Effort:** high. **Size:** M.

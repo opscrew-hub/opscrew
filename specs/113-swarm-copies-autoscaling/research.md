@@ -2,7 +2,7 @@
 
 **Feature:** 113 — Copies and autoscaling on a Docker Swarm (user's own Swarm over SSH and Swarm environments in Portainer)  
 **Date:** 2026-12-27  
-**Codebase baseline:** `main` at `dcd800607` (OpsCrew 0.2.18). No live Swarm cluster or Portainer instance was contacted in this pass.  
+**Codebase baseline:** `main` at `dcd800607` (0.2.18, not yet released; this feature ships in it). No live Swarm cluster or Portainer instance was contacted in this pass.  
 **Sources:** Official documentation, official upstream source code (`docker/cli`, `moby/moby`, `portainer/portainer`), and OpsCrew's own codebase/ADRs only. Every external fact includes its exact official URL and read date (`2026-12-27`). Anything not directly confirmed from an official page, upstream source, or live test is marked **`UNVERIFIED`**.
 
 ---
@@ -322,7 +322,7 @@ Audited every Swarm refusal across `packages/plan-schema/src/`, `packages/iac-te
   - On Swarm, stopping a service for a cold snapshot or restore MUST scale its Swarm service to `0` (`POST /services/{id}/update` with `Replicas: 0` / `docker service scale <stack>_<svc>=0`), wait until all tasks reach terminal state (`shutdown`/`complete`/`failed`), tar/restore the volume on `dataNodeId`, and then scale back to the previous replica count (under the autoscaler lock/hold so the autoscaler never fights it!).
 - **Scheduled snapshots & restore drills (ADR 0034):**
   - On Own Swarm: systemd timer on `dataNodeId` (manager) OR a pinned Swarm service with cron on `dataNodeId`.
-  - On Portainer Swarm: a separate static (non-Git) pinned stack on `dataNodeId` running the scheduled snapshot/drill loop (matching ADR 0034 + Constitution Principle I: holds no Portainer token, reaches only this stack's volumes/services; note that stop-only scheduled snapshots would need the scale-gate or online-only mode).
+  - On Portainer Swarm: a separate static (non-Git) pinned stack on `dataNodeId` running the scheduled snapshot/drill loop (matching ADR 0034 + Constitution Principle I: holds no Portainer token and no Docker socket). Its service joins the app's `internal` network as an external one, which a Swarm service can do without `attachable`, and dumps with the database's own client. A schedule that would have to stop a service stays refused there (plan review, 2026-12-27).
 
 ### R6.2 HTTP Basic Auth (`security.basicAuth`) on Swarm
 
@@ -345,7 +345,7 @@ Audited every Swarm refusal across `packages/plan-schema/src/`, `packages/iac-te
 - **On Swarm:** Each PR preview deploys as its own isolated Swarm stack `opscrew-<app>-pr-<N>` (with its own `edge`/`internal` overlay networks, `replicas: 1`, pinned to `dataNodeId` for any preview DB, routed via a preview Caddy/edge proxy).
 - **Scoping & safety (ADR 0026 + Constitution I):**
   - On **Own Swarm**: a dedicated forced-command SSH key (`restrict,command="/usr/local/libexec/opscrew-swarm-preview <app>"`) on the preview Swarm's manager enforces the hashed preview recipe (max PR stacks, allowed stack prefix `opscrew-<app>-pr-`, memory limits, no touching production stacks) before calling `docker stack deploy` / `docker stack rm`. Never grant raw SSH/Docker access to CI.
-  - On **Portainer Swarm**: Portainer's webhook API deploys a single pre-existing stack, not dynamic per-PR stacks — creating/deleting stacks per PR through Portainer's API would require a Portainer API token in CI (which violates ADR 0026/Constitution I because Portainer cannot enforce per-PR recipe bounds or isolate to preview stacks only). Therefore, Portainer Swarm previews need either a separate static, non-Git **preview-gate** service on the preview Swarm manager (with a dedicated bearer token scoped to the hashed preview recipe, never `PORTAINER_API_KEY`) or stay on Own Swarm / Compose preview servers. Highlight this trade-off in `plan.md`.
+  - On **Portainer Swarm**: Portainer's webhook API deploys a single pre-existing stack, not dynamic per-PR stacks — creating/deleting stacks per PR through Portainer's API would require a Portainer API token in CI (which violates ADR 0026/Constitution I because Portainer cannot enforce per-PR recipe bounds or isolate to preview stacks only). Therefore, Portainer Swarm previews need either a separate static, non-Git **preview-gate** service on the preview Swarm manager (with a dedicated bearer token scoped to the hashed preview recipe, never `PORTAINER_API_KEY`) or stay on Own Swarm / Compose preview servers. **Decided (plan review, 2026-12-27):** they stay refused on Portainer Swarm; the gate would hold the manager's Docker socket behind one token, a new standing right ADR 0026 doesn't cover, so it is held for the founder (T11327).
 
 ### R6.5 Companion `tmpfs` (`companions[].tmpfs`) on Swarm
 
@@ -381,6 +381,8 @@ Founder's 2026-12-27 direction: *"each as a stack or service of its own: the add
   - Deploy each as its own dedicated Swarm stack (`opscrew-monitoring`, `opscrew-beszel`, `opscrew-gitea`, `opscrew-headscale`, `opscrew-portainer`) with `replicas: 1`, `order: stop-first`, pinned to `node.id == <dataNodeId>` (keeping their volumes local to `dataNodeId` and preventing them from interfering with the app stack's redeploys).
   - **Portainer non-admin caveat:** On Portainer Swarm, deploying stacks with host bind mounts (`/var/run/docker.sock`, `/proc`, `/sys`) requires either an Admin token or `EndpointSecuritySettings.AllowBindMountsForRegularUsers: true` (verified in `portainer/portainer` `services.go` `CheckServiceBodyRestrictions` above!).
   - **Portainer add-on on a Portainer target:** `portainer` add-on stays nonsensical on `target.provider === "portainer"` (the user already runs Portainer); it applies only to Own Swarm.
+
+- **Decided (plan review, 2026-12-27): no add-on mounts the raw Docker socket,** as the upstream setups above do. `:ro` on a socket doesn't limit what can be asked through it, so agents use an allowlist proxy (`addons/proxy.ts`, `swarm-status`) with only the read calls they need.
 
 ### R6.8 Web servers other than Caddy (`target.edge`: `nginx` or `openlitespeed`) on Swarm
 

@@ -1,6 +1,6 @@
 # Specification: Copies and autoscaling on a Docker Swarm (113)
 
-**Feature:** `113` · **Status:** planned for `0.2.19` · **Research:**
+**Feature:** `113` · **Status:** planned for `0.2.18` · **Research:**
 [research.md](research.md) · **Amends (Wave 4, pending founder approval):**
 [ADR 0042](../../docs/adr/0042-scaling-controllers.md),
 [Constitution Principle I](../../.specify/memory/constitution.md)
@@ -29,9 +29,9 @@ password leaked or grew old. I run `opscrew rotate db` on my own Swarm or Portai
 OpsCrew rotates it without losing data or taking my app down."
 
 **US3 (P1): Everyday features on a Swarm (`#670`).** "On my Swarm I can take and restore
-snapshots (including schedules and drills), turn on HTTP Basic Auth or Cloudflare Access, deploy
-pull-request previews, give companions `tmpfs` folders, run add-ons (with a monitoring agent on
-every node) and Nginx or OpenLiteSpeed in front of my app, and on my own Swarm have OpsCrew
+snapshots (including schedules and drills), turn on HTTP Basic Auth or Cloudflare Access, give
+companions `tmpfs` folders, run add-ons (with a monitoring agent on every node) and Nginx or
+OpenLiteSpeed in front of my app, and on my own Swarm have OpsCrew deploy pull-request previews and
 create storage buckets and deploy tags. Features that belong to Swarm's nodes themselves (extra
 servers, host firewall/SSH CIDRs, and `network`) stay refused with clear reasons."
 
@@ -61,17 +61,23 @@ the audit log, and alerts."
   `app.single`, `app.healthCheck` (no web process), `gameServer`, or `publicPorts` published with
   `mode: host`. Unlike Compose multi-server, an enabled companion does **not** block
   `app.replicas > 1` on Swarm unless it shares a local volume with `app`, because every `app`
-  replica reaches companions over the overlay network. Soft warnings (`facts.statelessIssues`:
-  `local-sessions`, `local-uploads`) are emitted during design just as in feature 033.
-- **FR-11303 (database connection pooling):** `pgBouncerScaling` and `checkPoolSize` count Swarm
-  web replicas (`app.replicas`, and in Wave 4 `maxCopies`) alongside worker counts so PostgreSQL
-  `max_connections` is checked accurately on Swarm.
+  replica reaches companions over the overlay network. Until Wave 3 adds `publishMode`, any
+  `app.publicPorts` entry blocks copies. Soft warnings (`facts.statelessIssues`: `local-sessions`,
+  `local-uploads`) are emitted during design just as in feature 033.
+- **FR-11303 (database connection pooling):** `pgBouncerScaling` counts Swarm web replicas
+  (`app.replicas`, and in Wave 4 `maxCopies`) alongside worker counts, so design turns PgBouncer on
+  for several copies as it does on several servers. `checkPoolSize` keeps counting only direct
+  connections (the release step and the workers): web copies reach PostgreSQL through PgBouncer, so
+  they add none, on a Swarm as on several servers.
 - **FR-11304 (opt-in overlay encryption):** Swarm overlay networks (`edge`, `internal`, `status`)
   keep encryption **OFF by default**. An explicit opt-in field `target.overlayEncrypted: true`
   (Swarm targets only; `false` refused) adds `driver_opts: { encrypted: "true" }` to the stack's
   overlay networks. Design and provision emit plain pre-flight warnings covering IP protocol 50
   (ESP) firewall rules between all nodes, Linux-only support (silent breakage on Windows nodes),
   CPU/MTU overhead, and brief network-recreation downtime when toggling on an existing stack.
+  `docker stack deploy` silently ignores a changed option on a network that exists, so `provision`
+  compares the field with the live networks and stops before changing anything when they differ,
+  with the steps to take.
 - **FR-11305 (compiled-image healthcheck note):** Design warns plainly when `app.replicas > 1` is
   used with a minimal/distroless image that omits an HTTP container healthcheck, explaining that
   Swarm gates rolling updates on `monitor: 30s` process liveness rather than HTTP 200.
@@ -97,33 +103,40 @@ the audit log, and alerts."
   `snapshots.*`, and `storage.volumes[].snapshot: "stopped"` are enabled on Own Swarm and
   Portainer Swarm. All snapshot storage (`<stack>_snapshots`) and dump/restore operations target
   `dataNodeId`. Online dumps execute without setting `attachable: true` on `internal` (using
-  `docker exec` on the running backing-service task or a pinned Swarm task on `dataNodeId`).
+  `docker exec` on the running backing-service task or a pinned Swarm task on `dataNodeId`; a
+  service of a second stack joins `internal` as an external network, which needs no `attachable`).
 - **FR-11310 (stop-only services scale to 0):** For cold/stop-only snapshots and restores on Swarm
   (SQLite, files volumes, `snapshotStop`, `volumes[].snapshot: "stopped"`), OpsCrew MUST scale
   the affected Swarm service(s) to `replicas: 0` (never `docker stop`, which Swarm immediately
   respawns), wait until all tasks reach a terminal state, copy/restore the volume on `dataNodeId`,
-  and scale back to the previous replica count under the deploy/autoscaler lock.
+  and scale back to the previous replica count under the deploy/autoscaler lock. The recorded
+  counts MUST be on disk before the first scale-down and put back on every exit; the next run or
+  `--resume` finishes an interrupted one, so a crash never leaves an app at 0 copies.
 - **FR-11311 (scheduled snapshots & restore drills on Swarm):** Scheduled snapshots and ADR 0034
   restore drills run on `dataNodeId` via a hash-approved systemd timer on Own Swarm, or a
   separate static (non-Git) `dataNodeId`-pinned stack on Portainer Swarm (holding no Portainer
-  credential, reaching only this app's volumes/services).
+  credential and no Docker socket, reaching only this app's `internal` network and snapshot
+  volumes). Where a schedule would have to stop a service, it stays refused on Portainer Swarm.
 - **FR-11312 (HTTP Basic Auth & `tmpfs` fix):** `security.basicAuth` works on Own Swarm and
   Portainer Swarm by passing `OPSCREW_BASIC_AUTH` via stack env / stdin (never in a Swarm
   config) and rendering the auth snippet at entrypoint into a long-syntax `type: tmpfs` volume,
-  leaving `healthPath` and `/.well-known/opscrew-version` open. Existing top-level `tmpfs:` on
-  Caddy and `swarm-status` in `renderSwarmStack` is migrated to long-syntax
-  `volumes: [{ type: "tmpfs", target }]` so `docker stack deploy` honours it.
+  leaving `healthPath` and `/.well-known/opscrew-version` open. The top-level `tmpfs:` on Caddy
+  and `swarm-status`, which `docker stack deploy` ignores (a bug on `main`), is fixed in Wave 1:
+  both use long-syntax `volumes: [{ type: "tmpfs", target }]`.
 - **FR-11313 (Cloudflare Access):** `security.cloudflareAccess` works on Portainer Swarm and Own
   Swarm. On Portainer Swarm, the Cloudflare Access configuration ensures
   `/.well-known/opscrew-version` remains readable for staged deploy checks (via bypass policy or
   configured rule). On Own Swarm, `provisionOwnSwarm` wires the optional Cloudflare IaC root when
   `dns.provider === "cloudflare"` and warns when `target.access === "public"` that the user must
   restrict origin firewall traffic to Cloudflare themselves.
-- **FR-11314 (pull-request previews on Swarm):** `environment.previews` works on Swarm by
+- **FR-11314 (pull-request previews on Own Swarm):** `environment.previews` works on Own Swarm by
   deploying each PR as an isolated stack `opscrew-<app>-pr-<N>` (`replicas: 1`, `dataNodeId`-pinned
-  stateful services) enforcing ADR 0026 recipe bounds on the target: a forced-command SSH helper
-  (`opscrew-swarm-preview`) on Own Swarm, or a separate static non-Git preview-gate service with
-  a scoped bearer token (never `PORTAINER_API_KEY`) on Portainer Swarm.
+  stateful services) enforcing ADR 0026 recipe bounds on the target through a forced-command SSH
+  helper (`opscrew-swarm-preview`). The helper renders the stack itself from the approved recipe and
+  accepts only a pull request number and an image digest, never a stack file, an option or a path.
+  On Portainer Swarm previews stay refused, and the message says why: a preview gate there would hold
+  the manager's Docker socket behind one token, a new standing right ADR 0026 doesn't cover (held
+  for the founder, T11327).
 - **FR-11315 (companion `tmpfs`):** `companions[].tmpfs` renders each declared path as a
   long-syntax Swarm mount `{ type: "tmpfs", target: path }`, with design warning that tmpfs usage
   counts against `deploy.resources.limits.memory`.
@@ -138,9 +151,11 @@ the audit log, and alerts."
   as their own dedicated Swarm stacks/services (`opscrew-<addon>`), separate from the app stack.
   Node monitoring agents (Alloy, Beszel agent) use `deploy.mode: global` (omitting `replicas`),
   `node.platform.os == linux`, and no `network_mode: host`; stateful hubs/UIs run `replicas: 1`,
-  `order: stop-first`, pinned to `dataNodeId`. On Portainer Swarm, design notes that host bind
-  mounts require an Admin token or `AllowBindMountsForRegularUsers`, and `portainer` add-on stays
-  refused on Portainer targets.
+  `order: stop-first`, pinned to `dataNodeId`. No add-on mounts the raw Docker socket, not even
+  read-only: each agent reads Docker through the allowlist proxy, with only the calls it needs. A
+  second app on the same Swarm reuses an add-on's stack, and the stack is never removed while another
+  app uses it. On Portainer Swarm, design notes that host bind mounts require an Admin token or
+  `AllowBindMountsForRegularUsers`, and `portainer` add-on stays refused on Portainer targets.
 - **FR-11319 (non-Caddy web servers on Swarm):** `target.edge` values `nginx` and `openlitespeed`
   work on Own Swarm and Portainer Swarm as dedicated edge services/stacks in front of `app:<port>`
   on the `edge` overlay network. Nginx configures `resolver 127.0.0.11 valid=10s` for dynamic
@@ -236,7 +251,7 @@ the audit log, and alerts."
   downtime (and supports `--undo`) on both Own Swarm and Portainer Swarm in unit/fake-Docker
   tests, leaving `release` idle.
 - **SC-11303:** Every `#670` feature in Wave 2 (snapshots/schedule/restore/drills with `scale=0`,
-  Basic Auth, Cloudflare Access, PR previews, companion `tmpfs`, Own Swarm buckets & deploy tags,
+  Basic Auth, Cloudflare Access, companion `tmpfs`, Own Swarm PR previews, buckets & deploy tags,
   add-ons with global monitoring agents, Nginx/OpenLiteSpeed) renders, validates, and provisions
   cleanly against fake hosts/Portainer APIs; extra servers, host firewall/SSH CIDRs, and `network`
   remain refused with clear messages.
@@ -252,6 +267,7 @@ the audit log, and alerts."
 
 ## Not in this feature
 
+- **Pull-request previews on a Portainer Swarm:** held for the founder (T11327), see FR-11314.
 - **Adding or removing Swarm worker nodes on demand:** covered in research only
   ([research.md R1.6](research.md)); out of scope for v1.
 - **Portainer multi-manager Swarms (`managers > 1`):** stays single-manager until Portainer Swarm

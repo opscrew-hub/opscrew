@@ -6,8 +6,8 @@
 ## Constitution check
 
 - **I (safety gate on every mutation):**
-  - Waves 1–3 introduce **no** new standing approval beyond existing ADR 0026 (previews) and
-    ADR 0034 (scheduled restore drills), both enforced on the Swarm target and installed by
+  - Waves 1–3 introduce **no** new standing approval beyond existing ADR 0026 (previews, Own Swarm
+    only) and ADR 0034 (scheduled restore drills), both enforced on the Swarm target and installed by
     hash-approved `SwarmHostPlan` / `StackPlan` with `allowDestroy` + typed confirmation where
     data or copies are removed.
   - **Wave 4 (HOLD — BLOCKED):** Swarm autoscaling requires amending ADR 0042 (whose D4 currently
@@ -30,7 +30,7 @@
 - **VII (test-first):** every wave is verified offline against fake `RemoteExec`, fake Docker
   CLI/API, and fake Portainer HTTP clients. Live Docker Swarm / Portainer 2.45.2 checks for the
   `research.md` R7 `UNVERIFIED` items are tracked explicitly as **Later** tasks and do not block
-  release `0.2.19`.
+  release `0.2.18`.
 - **IX (plain language & honest UX):** every new field lands with the code that acts on it;
   remaining refusals (`servers`, `sshAllowedCidrs`, `home`, `network`, `linuxgsm`,
   `gameServer.agent`) explain clearly why and what to do next.
@@ -46,30 +46,40 @@
 - **Schema:** add optional `app.replicas: z.int().min(1).max(50).optional()` on `DeployPlanSchema`
   (`packages/plan-schema/src/plan.ts`). Absent means `1` (preserving byte-for-byte output for all
   existing plans). Refused on any non-Swarm target (`!onSwarm(plan)`).
-- **Hard blockers for `app.replicas > 1` on Swarm** (enforced in `plan-schema` and mirrored in
-  `packages/agents/src/advise/rules/stateless.ts`):
+- **Hard blockers for `app.replicas > 1` on Swarm** (enforced in `plan-schema`; `advise` is refused
+  on a Swarm, so its stateless rule needs no copy of them):
   - `storage.sqlite`, `storage.files`, or `storage.volumes.length > 0`;
   - `deploy.strategy === "recreate"`;
   - `app.single === true`;
   - `app.healthCheck !== undefined` (no web process);
   - `gameServer !== undefined`;
   - any `app.publicPorts` entry whose Swarm publish mode is `"host"` (cannot bind two replicas to
-    the same host port on one node).
+    the same host port on one node). `publishMode` comes with Wave 3, so until then any
+    `app.publicPorts` entry blocks.
 - **Companions do NOT block `app.replicas > 1` on Swarm:** unlike Compose multi-server
   (`stateless.ts:34-38`), a companion pinned to `dataNodeId` is reachable from every `app` task
   on every node over the stack's `edge`/`internal` overlay network. Only a shared local volume
   blocks multiple web copies.
 - **Rendering (`packages/iac-templates/src/swarm/stack.ts`):** pass `plan.app.replicas ?? 1` into
-  `services.app` `deploy.replicas` (today `options.replicas ?? 1` already accepts a number at
-  line 972). Keep `update_config: { parallelism: 1, delay: "10s", failure_action: "rollback",
+  `services.app` `deploy.replicas`, in place of the renderer's `replicas` option, which only its
+  tests ever passed. Keep `update_config: { parallelism: 1, delay: "10s", failure_action: "rollback",
   monitor: "30s", order: "start-first" }` and `rollback_config`. Do **not** set
   `max_replicas_per_node: 1` by default (it breaks single-node Swarms and `replicas > nodes`).
 - **Design checks (`packages/agents/src/design/scaling.ts`):**
   - Emit `statelessReadinessWarnings` (`local-sessions`, `local-uploads`) whenever
-    `swarmWebReplicas(plan) > 1`.
-  - Update `pgBouncerScaling` and `checkPoolSize` to count `swarmMaxWebReplicas(plan)` (from
-    `app.replicas`, and in Wave 4 `scaling.swarmAutoscale.web.maxCopies`) plus worker counts so
-    PostgreSQL `max_connections` is protected on Swarm just as on multi-server Compose.
+    `(plan.app.replicas ?? 1) > 1`.
+  - Update `pgBouncerScaling` to count `app.replicas` (and in Wave 4
+    `scaling.swarmAutoscale.web.maxCopies`) plus worker counts. `checkPoolSize` doesn't change: it
+    counts direct connections, and web copies reach PostgreSQL through PgBouncer, on a Swarm as on
+    several servers.
+  - Both are called in `design/placement.ts`, which returns early without named servers, so the
+    early return runs them too. A plan with one copy gets the same output as before.
+  - Design rebuilds the plan from the chosen option, so `design/run.ts` must keep the user's
+    `app.replicas` and `target.overlayEncrypted` on a design run again (and say so when a new target
+    is no Swarm).
+  - `design/strategy.ts` always writes `recreate` for Portainer, also on its Swarm, which would
+    refuse `app.replicas > 1` there. A Swarm in Portainer gets `rolling`, as the guide already says,
+    except where a rule asks for one copy at a time (SQLite, `app.single`).
   - Emit a plain warning when `app.replicas > 1` and `renderSwarmStack` omits an HTTP healthcheck
     (compiled/distroless images without shell/`wget`/`curl`), noting that Swarm gates rolling
     updates on `monitor: 30s` process liveness.
@@ -93,6 +103,11 @@
      VXLAN + ESP).
   4. Toggling encryption on an existing stack requires removing/recreating the overlay networks
      (brief downtime).
+- **Changing it on a running stack:** `docker stack deploy` leaves a network that exists as it is
+  and says nothing, so a warning isn't enough. `opscrew provision` reads the stack's live networks
+  (a read-only call over SSH, or Portainer's network inspect), compares them with
+  `target.overlayEncrypted`, and when they differ stops before changing anything, with the steps:
+  remove the stack (its volumes stay), then provision again, or put the field back.
 - **When off on multi-node Swarms:** `docs/guide/docker-swarm.md` states plainly that cross-node
   container traffic is unencrypted unless nodes run over a private/WireGuard network or
   `target.overlayEncrypted: true` is enabled.
@@ -148,24 +163,34 @@
   "stopped"`, `deploy.snapshotStop`, and restores:
   1. Acquire `.swarm.lock` / `.snapshots/.held` (pausing deploys and Wave 4 autoscaling).
   2. Record current replica counts of each affected Swarm service and scale them to `0`
-     (`POST /services/{id}/update` with `Replicas: 0` or `docker service scale <svc>=0`).
+     (`POST /services/{id}/update` with `Replicas: 0` or `docker service scale <svc>=0`). The counts
+     are written to disk before the first scale-down (next to the hold marker on Own Swarm; in the
+     user's `.opscrew/` on Portainer Swarm, whose snapshots run from the user's computer).
   3. Wait until `docker service ps` / task list shows zero non-terminal tasks for those services.
   4. Tar/restore the `<stack>_<vol>` volume on `dataNodeId` into/from `<stack>_snapshots`.
-  5. Scale every service back to its recorded replica count and release the hold.
+  5. Scale every service back to its recorded replica count, on every exit (success, failure or
+     signal), then remove the record and release the hold. A run that finds a record left by a crash
+     restores those counts first; `--resume` does the same. A new run never writes its own record
+     over one that is still there. Tests stop the run after each step and check that the next one
+     recovers.
 - **Schedules & restore drills (ADR 0034):**
   - Own Swarm: systemd timer + root/deploy-user script on `dataNodeId` (manager), installed by
     `SwarmHostPlan` with `SWARM_GUARD` and hash-bound schedule/drill recipe.
   - Portainer Swarm: a separate static (non-Git) `dataNodeId`-pinned stack (`opscrew-<app>-drill`
-    / schedule stack), holding **no** `PORTAINER_API_KEY`, bound into `StackPlan` by hash.
-    Stop-only scheduled snapshots on Portainer Swarm stay online-only unless approved with the
-    service-scale helper, noted plainly in design.
+    / schedule stack), holding **no** `PORTAINER_API_KEY` and **no Docker socket**, bound into
+    `StackPlan` by hash. Its service joins the app's `internal` network as an `external` one (a
+    Swarm service can, without `attachable`) and dumps with the database's own client. A schedule
+    that would have to stop a service (SQLite, files, `snapshotStop`, `snapshot: "stopped"`) stays
+    refused on Portainer Swarm, and the message says to take that snapshot by hand.
 
-### D5. HTTP Basic Auth (`security.basicAuth`) & fixing latent `tmpfs:` mounts (Wave 2)
+### D5. HTTP Basic Auth (`security.basicAuth`, Wave 2) & fixing `tmpfs:` mounts (Wave 1)
 
-- **Fix latent `tmpfs:` bug in `renderSwarmStack`:** `packages/iac-templates/src/swarm/stack.ts:1129`
+- **Fix the `tmpfs:` bug in `renderSwarmStack` (Wave 1, `T11302`; a bug on `main`, named in the pull
+  request):** `packages/iac-templates/src/swarm/stack.ts:1129`
   currently renders top-level `tmpfs: ["/data", "/config"]` on Caddy (and `statusService`), which
   `docker stack deploy` silently ignores (`docker/cli` `cli/compose/convert/service.go`). Convert
   all Swarm tmpfs entries to long-syntax `volumes: [{ type: "tmpfs", target: ... }]`.
+  `isSwarmStatusService` keeps recognising the status service of a stack deployed before the fix.
 - **Basic Auth on Swarm:** reuse Portainer standalone's `OPSCREW_BASIC_AUTH` (`<user>:<bcrypt>`)
   entrypoint pattern (`packages/iac-templates/src/portainer-target/stack.ts:623-665`):
   - Pass `OPSCREW_BASIC_AUTH` via stack `Env` (Portainer Swarm) or stdin stream in
@@ -189,7 +214,7 @@
   user must block direct origin access on ports 80/443 outside Cloudflare IPs (or use Tunnel
   mode).
 
-### D7. Pull-request previews (`environment.previews`) on Swarm (Wave 2)
+### D7. Pull-request previews (`environment.previews`) on Own Swarm (Wave 2)
 
 - **Per-PR isolated Swarm stack:** each pull request deploys as `opscrew-<app>-pr-<N>` with its
   own `edge`/`internal` overlay networks, `replicas: 1`, and `dataNodeId`-pinned preview database
@@ -199,15 +224,17 @@
     (`restrict,command="/usr/local/libexec/opscrew-swarm-preview <app>"`) on the preview Swarm
     manager verifies the hashed preview recipe (max concurrent PR stacks, strict `opscrew-<app>-pr-<N>`
     stack prefix, memory cap, TTL cleanup, refusal to touch non-preview stacks) before running
-    `docker stack deploy` / `docker stack rm`.
-  - **Portainer Swarm:** Portainer's stack webhook can only redeploy one pre-existing stack and
-    cannot create/delete per-PR stacks without giving CI a `PORTAINER_API_KEY` (which violates
-    ADR 0026 and Constitution Principle I). Therefore, Portainer Swarm previews deploy a separate
-    static (non-Git) **preview-gate** service (`opscrew-<app>-preview-gate`) pinned to the preview
-    Swarm manager, authenticated by a dedicated per-environment bearer token (never
-    `PORTAINER_API_KEY`) and enforcing the immutable content-hashed Swarm `config` preview recipe
-    (prefix `opscrew-<app>-pr-`, max previews, memory cap, TTL). Preview stacks are never allowed
-    on a production environment's Swarm unless explicitly opted in per ADR 0026.
+    `docker stack deploy` / `docker stack rm`. The helper renders the stack file itself from the
+    approved recipe. From CI it accepts only a pull request number and an image digest, and refuses
+    anything else: a stack file, an option, a path.
+  - Preview stacks are never allowed on a production environment's Swarm unless explicitly opted in
+    per ADR 0026.
+- **Portainer Swarm: refused for now, on hold for the founder (`T11327`).** Portainer's stack webhook
+  can only redeploy one pre-existing stack, and creating per-PR stacks from CI would need a
+  `PORTAINER_API_KEY` there, which ADR 0026 and Principle I forbid. The alternative, a static
+  preview-gate service on the manager, would hold the manager's Docker socket behind one bearer
+  token: a new standing right ADR 0026 doesn't cover. The refusal says so and points to previews on
+  an own Swarm or a server.
 
 ### D8. Companion `tmpfs`, Own Swarm buckets, and Own Swarm deploy tags (Wave 2)
 
@@ -236,15 +263,23 @@
   - **Global monitoring agents:** Grafana Alloy (`observability.monitoring`,
     `observability.grafanaCloud`) and Beszel agent (`observability.beszel`) run with
     `deploy.mode: global` (omitting `replicas`), placement constraint `node.platform.os == linux`,
-    read-only `/proc`, `/sys`, and `/var/run/docker.sock` bind mounts, and **no**
-    `network_mode: host` (unsupported by `docker stack deploy`). Alloy uses `discovery.dockerswarm`
-    on the manager + per-node socket/proc scraping; Beszel agent connects via WebSocket to the
-    hub over the add-on's overlay network.
+    read-only `/proc` and `/sys` bind mounts, and **no** `network_mode: host` (unsupported by
+    `docker stack deploy`). Alloy uses `discovery.dockerswarm` on the manager + per-node scraping;
+    Beszel agent connects via WebSocket to the hub over the add-on's overlay network.
+  - **Never the raw Docker socket, not even `:ro`:** a read-only mount doesn't limit what can be asked
+    through a socket. Each agent reads Docker through an allowlist proxy, as `addons/proxy.ts` and
+    `swarm-status` do, with only the read calls that agent needs. The proxy is the one service that
+    mounts the socket, runs on each node beside the agent and publishes no port.
+  - **A second app on the same Swarm:** an add-on's stack belongs to the Swarm, not to one app. An app
+    that turns the add-on on puts the label `dev.opscrew.addon.<addon>` on its own `app` service. When
+    the stack is there already, provision reuses it as it is. Turning the add-on off, or destroying
+    an app, removes the stack only when no other stack's service has that label; otherwise it stays,
+    and the plan says which apps use it.
   - **Stateful hubs/UIs:** Grafana/Prometheus/Loki, Beszel hub, Gitea, Headscale, and Portainer
     (Own Swarm only) run `replicas: 1`, `order: stop-first`, pinned to `dataNodeId`.
   - **Portainer Swarm caveats:** `portainer` add-on stays refused on `target.provider === "portainer"`
     (user already runs Portainer); design notes that stacks with host bind mounts (`/proc`,
-    `/sys`, `/var/run/docker.sock`) require a Portainer Admin token or
+    `/sys`, the proxy's `/var/run/docker.sock`) require a Portainer Admin token or
     `AllowBindMountsForRegularUsers`.
 - **Non-Caddy web servers (`target.edge`: `nginx` | `openlitespeed`):**
   - Add optional `edge: EdgeSchema.optional()` to `PortainerTargetSchema` (valid only when
@@ -391,6 +426,7 @@ Per `AGENTS.md`, every change to a shared file is listed below before implementa
 | `packages/plan-schema/src/controller-policies.ts` & `plan.ts` | Wave 4 — HOLD (`T11320`) | Add `SwarmAutoscalePolicySchema` and `scaling.swarmAutoscale` on `ScalingSchema` (Swarm-only); extend `controllerInstallIssues` for Swarm targets under the approved ADR 0042 amendment. |
 | `packages/plan-schema/schemas/plan.schema.json` | Waves 1, 2, 3, 4 (`T11301`, `T11307`, `T11316`, `T11320`) | Regenerated from `plan-schema` (`pnpm --filter @opscrew/plan-schema run generate` / schema sync test). |
 | `packages/controllers/src/generated/bundle.ts` | Wave 4 — HOLD (`T11320`) | Regenerated decision bundle adding `evaluateSwarmAutoscaleDecision` and `SwarmAutoscalePolicySchema` (existing Compose decisions byte-identical). |
+| `docs/adr/0045-swarm-host-plan.md` (Own Swarm) & `docs/adr/0012-portainer-target.md` addendum (Portainer) | Wave 2 (`T11309`, `T11312`, `T11313`) | Each records what its decision changes there: snapshots and drills, previews (Own Swarm; why Portainer Swarm stays refused), add-ons and their Docker proxy. |
 | `packages/contracts/` | None | **No changes required** (existing `RemoteExec` and `ApprovalGate` contracts suffice). |
 | `packages/providers/registry/` | None | **No changes required.** |
 | `pnpm-lock.yaml` | None | **No changes required** (no new dependencies or workspace links). |
@@ -529,8 +565,9 @@ Proposed text (shown for **Option B**, with the single-sentence swap for **Optio
 
 | Wave | Scope | Pull request strategy | Status |
 |---|---|---|---|
-| **Wave 1** | Fixed web copies, opt-in overlay encryption, `#631` service password rotation | One PR (`T11301`–`T11306`) | Ready to start once `[113]` issue is opened |
-| **Wave 2** | `#670` features (snapshots/schedule/restore, Basic Auth + `tmpfs` fix, Cloudflare Access, PR previews, companion `tmpfs`, Own Swarm buckets & deploy tags, add-ons with global monitoring agents, Nginx/OpenLiteSpeed, remaining refusals) | One PR (or Wave 2a `T11307`–`T11311` + Wave 2b `T11312`–`T11315` if large; `T11307` schema change lands first) | After Wave 1 |
+| **Wave 1** | Fixed web copies, opt-in overlay encryption, the `tmpfs:` fix, `#631` service password rotation | One PR (`T11301`–`T11306`) | In progress |
+| **Wave 2** | `#670` features (snapshots/schedule/restore, Basic Auth, Cloudflare Access, Own Swarm PR previews, companion `tmpfs`, Own Swarm buckets & deploy tags, add-ons with global monitoring agents, Nginx/OpenLiteSpeed, remaining refusals) | Two PRs: `T11307`–`T11311`, then `T11312`–`T11315` | After Wave 1 |
 | **Wave 3** | Public ports (`mode: host` / `mode: ingress`) + containerized game servers | One PR (`T11316`–`T11318`) | After Wave 2 |
 | **Wave 4** | Swarm autoscaler (web + worker queue, global metrics collector, deploy replica preservation) | **HOLD** — `T11319` (ADR + Constitution PR by lead) first, then one PR (`T11320`–`T11325`) | **BLOCKED on ADR 0042 amendment & Mihailo's approval** |
-| **Later** | Live `OPSCREW_DOCKER_TESTS=1` verification of `research.md` R7 `UNVERIFIED` items | Follow-up verification PR (`T11326`) — **does NOT hold up `0.2.19`** | Later |
+| **Held** | Pull-request previews on a Portainer Swarm (`T11327`) | None until the founder decides | **HOLD** |
+| **Later** | Live `OPSCREW_DOCKER_TESTS=1` verification of `research.md` R7 `UNVERIFIED` items | Follow-up verification PR (`T11326`) — **does NOT hold up `0.2.18`** | Later |
