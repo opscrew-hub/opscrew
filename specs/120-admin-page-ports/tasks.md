@@ -32,7 +32,7 @@ Read `spec.md`, `plan.md` and `research.md` first. One pull request for wave 1. 
   - **Effort:** xhigh.
 - [ ] T12005 Design, status and the guide
   - **Owns:** `packages/agents/src/design/**` (summary lines), `packages/agents/src/status/**` (who may open which
-    page), `docs/guide/{vpn,game-server-agent,linuxgsm}.md` or the pages that hold these topics,
+    page), `docs/guide/{private-network,game-server-agent}.md`,
     `docs/e2e-coverage.md`
   - **Depends:** T12004
   - **Accept:** FR-12004, FR-12007. The guide marks what research R8 to R11 couldn't confirm.
