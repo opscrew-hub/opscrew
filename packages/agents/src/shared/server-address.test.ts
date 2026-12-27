@@ -1128,10 +1128,10 @@ describe("shells on the user's own servers in a fresh job", () => {
     deps.env.OPSCREW_HOST_KEY = `${ED25519_FINGERPRINT},data=${ED25519_FINGERPRINT}`;
     const before = await files();
     await expect(serverRemote(deps, plan, "data")).rejects.toMatchObject({
-      code: "COMMAND_FAILED",
+      code: "CREDENTIALS_INVALID",
     });
     await expect(appServerShell(deps, plan, { host: IPV4, port: 22 })).rejects.toMatchObject({
-      code: "COMMAND_FAILED",
+      code: "CREDENTIALS_INVALID",
     });
     expect(await files()).toEqual(before);
   });

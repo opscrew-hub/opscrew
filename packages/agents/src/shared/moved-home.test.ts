@@ -219,7 +219,13 @@ describe("the deploy key of a server the user owns, after its folder moved", () 
     const moved = await movedProject(plan, (former) => ({
       deployment: { ipv4: SERVER_IPV4 },
       servers: { data: { ipv4: OWN_IPV4 } },
-      ownServers: { data: { ...LOGIN, keyPath: join(former, "deploy_key") } },
+      ownServers: {
+        data: {
+          ...LOGIN,
+          keyPath: join(former, "deploy_key"),
+          hostKey: ED25519_FINGERPRINT,
+        },
+      },
     }));
     await componentStatusReport(moved.deps, plan).catch(() => undefined);
     const toData = moved.runner.calls.filter((call) => call.args.includes(`root@${OWN_IPV4}`));

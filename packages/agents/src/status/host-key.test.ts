@@ -19,7 +19,14 @@ const DATA_IPV4 = "203.0.113.40";
 
 /** The app and its database on two servers of the user's, their logins known, no key pinned. */
 async function job(variable: string) {
-  const { plan } = networked(splitPlan({ app: "own", data: "own" }));
+  const facts = { udpPortsInUse: [], wireguardInterfaces: [] };
+  const plan = {
+    ...networked(splitPlan({ app: "own", data: "own" }), { app: facts, data: facts }).plan,
+    deployment: {
+      lastApplyAt: "2026-10-14T11:00:00.000Z",
+      firstDeployAt: "2026-10-14T11:20:00.000Z",
+    },
+  };
   const runner = ownRunner();
   const deps = await createTestPhaseDeps({ runner });
   deps.env.OPSCREW_HOST_KEY = variable;

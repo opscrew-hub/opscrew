@@ -89,6 +89,9 @@ describe("readHostKeys", () => {
   });
 });
 
+/** What the network's allocation reads of a server the user owns. */
+const FACTS = { udpPortsInUse: [], wireguardInterfaces: [] };
+
 /** A phase's dependencies with `plan` on disk, and the job's variable. */
 async function setup(plan?: DeployPlan, variable?: string) {
   const deps = await createTestPhaseDeps();
@@ -106,7 +109,7 @@ async function stopOf(run: Promise<unknown>): Promise<{ message: string; hint: s
 }
 
 describe("givenHostKeys", () => {
-  const ownData = () => networked(splitPlan({ data: "own" })).plan;
+  const ownData = () => networked(splitPlan({ data: "own" }), { data: FACTS }).plan;
 
   it("stops on a server the plan doesn't have, naming the entry and the app's servers", async () => {
     const deps = await setup(ownData(), `dta=${DATA}`);
@@ -164,7 +167,10 @@ describe("givenHostKeys", () => {
 
 describe("withMoveHostKeys", () => {
   it("keeps the flag's app entry for the new server alone, and it wins over the variable's", async () => {
-    const { plan } = networked(splitPlan({ app: "own", data: "own" }));
+    const { plan } = networked(splitPlan({ app: "own", data: "own" }), {
+      app: FACTS,
+      data: FACTS,
+    });
     const deps = await withMoveHostKeys(
       await setup(plan, `${APP},data=${DATA}`),
       `${NEW},data=${NEW}`,
@@ -174,7 +180,10 @@ describe("withMoveHostKeys", () => {
   });
 
   it("keeps the variable for the servers the flag doesn't name, as the variable's", async () => {
-    const { plan } = networked(splitPlan({ app: "own", data: "own" }));
+    const { plan } = networked(splitPlan({ app: "own", data: "own" }), {
+      app: FACTS,
+      data: FACTS,
+    });
     const start = await setup(plan, `${APP},data=${DATA}`);
     const deps = await withMoveHostKeys(start, NEW);
     expect(deps.hostKey).toBeUndefined();

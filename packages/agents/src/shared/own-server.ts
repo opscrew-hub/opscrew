@@ -29,6 +29,7 @@ import {
   HostKeyStop,
   hostKeyEntry,
   hostKeySource,
+  readHostKeys,
 } from "./host-keys";
 import { SshRemoteExec } from "./remote";
 import { extraLostWay, ownServerReach, type SshReach, TUNNEL_DOWN_HINT } from "./server-address";
@@ -322,9 +323,10 @@ export async function connectOwnServer(
   const connection = await requireOwnServerRecord(deps.paths, options.login);
   // A move keeps public SSH open on both sides, and the plan's network describes the new one.
   const reach = old ? undefined : await ownServerReach(deps, APP_SERVER, connection);
-  // The given fingerprints are the app's servers' as the plan has them, never a move's old side's.
+  // The command's and the job's fingerprints are the app's servers' as the plan has them, never a
+  // move's old side's, which takes only one named for this very connection.
   const given = old
-    ? undefined
+    ? readHostKeys(options.hostKey, undefined)
     : await givenHostKeys(
         { ...deps, hostKey: options.hostKey ?? deps.hostKey },
         connection.shares === undefined ? { connecting: APP_SERVER } : {},
@@ -341,7 +343,7 @@ export async function connectOwnServer(
         : {}),
       ...(reach !== undefined ? { reach } : {}),
     },
-    { given: given?.get(APP_SERVER), services: options.services },
+    { given: given.get(APP_SERVER), services: options.services },
   );
 }
 
