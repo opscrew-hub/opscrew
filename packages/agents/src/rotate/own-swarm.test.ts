@@ -767,6 +767,31 @@ describe("rotateServices on the user's own Docker Swarm (#631)", () => {
     }
   });
 
+  it("keeps an app that has the new values on them when only its worker and a service got the old ones back (113)", async () => {
+    const w = await world();
+    const { manager } = w;
+    const { stack } = manager;
+    const old = new Map([["cache/password", w.old.get("cache/password") ?? ""]]);
+    const killed = kill(w, 6);
+    await expect(w.rotate(["cache"])).rejects.toThrow("killed");
+    expect(killed.at).toBe("Checking that the app has the new values on your Docker Swarm");
+    const next = await pendingNew(w);
+    stack.rollBack("cache");
+    stack.rollBack("jobs");
+    expect(stack.dropped.length).toBeGreaterThan(0);
+    stack.dropped.length = 0;
+    const deploys = manager.deploys.length;
+
+    await w.rotate(["cache"]);
+    const sent = manager.deploys.slice(deploys).map(({ values }) => values);
+    expect(sent).toHaveLength(2);
+    expect(JSON.stringify(sent)).not.toContain(old.get("cache/password"));
+    // The worker had lost its login to cache before; the app's round gives it the new one.
+    expect(stack.dropped.filter((copy) => !copy.startsWith("jobs "))).toEqual([]);
+    stack.dropped.length = 0;
+    expectOn(w, next, old);
+  });
+
   it("reports no success when the stack got other values while the old ones were dropped (113)", async () => {
     for (const other of [false, true]) {
       const w = await world();

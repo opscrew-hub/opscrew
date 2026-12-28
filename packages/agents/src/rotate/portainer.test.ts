@@ -705,6 +705,10 @@ describe.skipIf(!findExecutable("git"))("rotatePortainerServices", () => {
     const sent = w.portainer.mutations().length;
     await w.rotate(["db", "cache"]);
     expect(w.portainer.mutations().length).toBeGreaterThan(sent);
+    // One stack plan switches everything here.
+    expect(w.deps.reporter.text()).toContain(
+      "has the old values again, so the rotation sends the new ones once more.",
+    );
     for (const [key, value] of next) {
       expect(stackValues(w)).toContain(value);
       expect(stackValues(w)).not.toContain(w.old.get(key));
@@ -1312,6 +1316,9 @@ describe.skipIf(!findExecutable("git"))("rotatePortainerServices on a Docker Swa
         // One approval, which names the stack plans it sends again: the app's round and then the
         // services', or the other way round once an old value was dropped.
         expect(redeploys(w) - sent).toBe(back ? 2 : 0);
+        expect(
+          w.deps.reporter.text().includes("once more, to its services first and then to the app"),
+        ).toBe(back && done === 7);
         // A drop leaves nothing to change again: Garage's change would rename the key in use.
         expect(w.docker.execs.slice(execs).map(({ service }) => service)).toEqual([
           ...(back && done === 5 ? ["db", "cache"] : []),

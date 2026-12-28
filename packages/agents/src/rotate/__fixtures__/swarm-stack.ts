@@ -156,6 +156,15 @@ export class FakeSwarmStack {
     for (const { node } of ended) service.copies.push(this.#start(name, service.env, node));
   }
 
+  /** `docker service rollback`: every copy of `name` gets the settings before its last update. */
+  rollBack(name: string): void {
+    const service = this.services.get(name);
+    if (service?.before === undefined) throw new Error(`${name} has no settings to go back to.`);
+    [service.before, service.env] = [service.env, service.before];
+    service.update = "updating";
+    for (let i = 0; i <= service.replicas; i += 1) this.tick();
+  }
+
   /** What `command` with `env` does in the running container `id`; its exit code. */
   exec(id: string, command: readonly string[], env: Readonly<Env>): number {
     const [name, copy] = this.#copy(id);

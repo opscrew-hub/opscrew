@@ -744,8 +744,9 @@ export async function rotateThroughDocker(
   }
   if (has === "old") {
     done = switching;
+    const servicesFirst = dropped && target.rounds !== undefined && services.length > 0;
     deps.reporter.warn(
-      `The app's stack ${target.where} has the old values again, so the rotation sends the new ones once more${dropped && services.length > 0 ? ", to its services first and then to the app, since it has begun to drop the old ones" : ""}.`,
+      `The app's stack ${target.where} has the old values again, so the rotation sends the new ones once more${servicesFirst ? ", to its services first and then to the app, since it has begun to drop the old ones" : ""}.`,
     );
   }
   const stack =

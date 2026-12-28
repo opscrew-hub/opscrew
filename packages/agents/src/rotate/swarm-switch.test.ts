@@ -143,10 +143,14 @@ describe("presentSides", () => {
     const [first] = switchRounds(plan(), VALUES, "new", 0, true);
     if (first === undefined) throw new Error("Two rounds were expected.");
     const db = running("db", ["db's password"]);
-    const app = async (holds: string[]) =>
-      (await presentSides(wait([running("app", holds), db]), plan(), first)).app;
+    const app = async (holds: string[], worker: string[] = holds) => {
+      const state = [running("app", holds), running("jobs", worker), db];
+      return (await presentSides(wait(state), plan(), first)).app;
+    };
     expect(await app([])).toBe("new");
     expect(await app(["db's password"])).toBe("old");
+    // A worker that got it back too gets the new one again with the app's round.
+    expect(await app([], ["db's password"])).toBe("new");
   });
 
   it("leaves the app on the old values until its round when the rotation never switched it", async () => {

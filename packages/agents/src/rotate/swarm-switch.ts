@@ -123,7 +123,8 @@ export function roundSides(plan: DeployPlan, round: SwitchRound): StackSides {
  * stack that `wait` looks at (for the values {@link leavingValues} names) has it now. For an undo,
  * the rotation may have stopped before the round that would have switched it: sent the new value
  * then, a service would start again and forget the old login that the undo has just added, while
- * the app's copies move back to it.
+ * the app's copies move back to it. When the new values are sent again, the app keeps those it has:
+ * a worker or companion alone on the old ones gets the new ones again with the app's round.
  */
 export async function presentSides(
   wait: SwarmWait<HeldServiceState>,
@@ -136,7 +137,10 @@ export async function presentSides(
   const running = await runningServices(wait, plan);
   const now = (name: string): Side => ((running.get(name)?.holds.length ?? 0) > 0 ? from : to);
   const data = swarmDataServices(plan);
-  const left = [...running.keys()].some((name) => !data.includes(name) && now(name) === from);
+  const left =
+    to === "new"
+      ? now("app") === from
+      : [...running.keys()].some((name) => !data.includes(name) && now(name) === from);
   return {
     app: app === from && left ? from : to,
     services: Object.fromEntries(
