@@ -483,11 +483,7 @@ function variables(
 ): Record<string, string> {
   const at = "at" in job && job.at !== undefined ? job.at : database;
   const copyServer =
-    "at" in job && job.at !== undefined
-      ? job.at
-      : "source" in job
-        ? job.source
-        : undefined;
+    "at" in job && job.at !== undefined ? job.at : "source" in job ? job.source : undefined;
   return {
     DATA_JOB: job.job,
     DATA_HOST: at.host,

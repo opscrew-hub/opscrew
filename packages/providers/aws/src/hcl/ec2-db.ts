@@ -64,7 +64,7 @@ export function renderEc2DbMountScript(input: {
   const mountPath = input.mountPath ?? EC2_DB_MOUNT_PATH;
   return [
     `VOLUME_ID=${input.volumeIdExpr}`,
-    'VOL_ID_CLEAN="$(printf \'%s\' "$VOLUME_ID" | tr -d \'-\')"',
+    "VOL_ID_CLEAN=\"$(printf '%s' \"$VOLUME_ID\" | tr -d '-')\"",
     'BY_ID_DIR="${OPSCREW_BY_ID_DIR:-/dev/disk/by-id}"',
     'FSTAB_FILE="${OPSCREW_FSTAB_FILE:-/etc/fstab}"',
     'WAIT_MAX_SECS="${OPSCREW_WAIT_MAX_SECS:-120}"',
@@ -187,19 +187,19 @@ export function renderEc2DbContainerStartScript(input: {
           `    -p "${portBind}" \\`,
           `    -e "POSTGRES_USER=${EC2_DB_POSTGRES_ADMIN}" \\`,
           `    -e "POSTGRES_DB=${AWS_DATABASE_NAME}" \\`,
+          `    -e "POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256 --auth-local=trust" \\`,
           `    -e "PGDATA=/var/lib/postgresql/data/pgdata" \\`,
           `    -e "POSTGRES_PASSWORD_FILE=/run/opscrew-bootstrap" \\`,
           `    -v "${mountPath}/data:/var/lib/postgresql/data" \\`,
           `    -v "${mountPath}/tls:/etc/opscrew-tls:ro" \\`,
           `    -v "${mountPath}/.bootstrap:/run/opscrew-bootstrap:ro" \\`,
+          `    --entrypoint sh \\`,
           `    "${spec.image}" \\`,
-          "    -c ssl=on \\",
-          "    -c ssl_cert_file=/etc/opscrew-tls/server.crt \\",
-          "    -c ssl_key_file=/etc/opscrew-tls/server.key",
+          `    -c 'mkdir -p /tmp/opscrew-tls && cp /etc/opscrew-tls/server.crt /etc/opscrew-tls/server.key /tmp/opscrew-tls/ && chown postgres:postgres /tmp/opscrew-tls/server.crt /tmp/opscrew-tls/server.key && chmod 600 /tmp/opscrew-tls/server.key && exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tmp/opscrew-tls/server.crt -c ssl_key_file=/tmp/opscrew-tls/server.key'`,
           "fi",
           "READY=0",
           "for _i in $(seq 1 90); do",
-          `  if docker exec "${containerName}" psql -U "${EC2_DB_POSTGRES_ADMIN}" -d "${AWS_DATABASE_NAME}" -tAc "SELECT 1" >/dev/null 2>&1; then READY=1; break; fi`,
+          `  if docker exec "${containerName}" pg_isready -h 127.0.0.1 -p 5432 -U "${EC2_DB_POSTGRES_ADMIN}" -d "${AWS_DATABASE_NAME}" >/dev/null 2>&1 && docker exec "${containerName}" psql -U "${EC2_DB_POSTGRES_ADMIN}" -d "${AWS_DATABASE_NAME}" -tAc "SELECT 1" >/dev/null 2>&1; then READY=1; break; fi`,
           "  sleep 2",
           "done",
           'if [ "$READY" -ne 1 ]; then echo "Database container did not become ready." >&2; exit 1; fi',
@@ -224,7 +224,7 @@ export function renderEc2DbContainerStartScript(input: {
             "fi",
             "READY=0",
             "for _i in $(seq 1 90); do",
-            `  if docker exec "${containerName}" mariadb --protocol=socket -u root -Nse "SELECT 1" >/dev/null 2>&1; then READY=1; break; fi`,
+            `  if [ "$(docker exec "${containerName}" mariadb --protocol=socket -u root -Nse "SELECT @@skip_networking" 2>/dev/null | tr -d '[:space:]')" = "0" ]; then READY=1; break; fi`,
             "  sleep 2",
             "done",
             'if [ "$READY" -ne 1 ]; then echo "Database container did not become ready." >&2; exit 1; fi',
@@ -248,7 +248,7 @@ export function renderEc2DbContainerStartScript(input: {
             "fi",
             "READY=0",
             "for _i in $(seq 1 90); do",
-            `  if docker exec "${containerName}" mysql --protocol=socket -u root -Nse "SELECT 1" >/dev/null 2>&1; then READY=1; break; fi`,
+            `  if [ "$(docker exec "${containerName}" mysql --protocol=socket -u root -Nse "SELECT @@skip_networking" 2>/dev/null | tr -d '[:space:]')" = "0" ]; then READY=1; break; fi`,
             "  sleep 2",
             "done",
             'if [ "$READY" -ne 1 ]; then echo "Database container did not become ready." >&2; exit 1; fi',
@@ -496,7 +496,7 @@ ${hclReleaseSecretsReadStatement(secrets, releaseDbNames, "ReadReleaseAndAppSecr
       volumeIdExpr: `"${volumeIdPlaceholder}"`,
       requireTls,
     }),
-  ).replace(volumeIdPlaceholder, "\${aws_ebs_volume.db.id}");
+  ).replace(volumeIdPlaceholder, "${aws_ebs_volume.db.id}");
 
   return `# Dedicated private EC2 + EBS container database (${spec.engineLabel}).
 # - Private subnet only, associate_public_ip_address = false (never a public address).

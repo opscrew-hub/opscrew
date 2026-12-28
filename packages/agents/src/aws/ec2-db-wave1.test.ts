@@ -1,12 +1,26 @@
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+/**
+ * Wave 1 6-dimension end-to-end gate tests in `@opscrew/agents` (Feature 114, T11402–T11404,
+ * plus Round 1 fixes B1, B6, B8, L2, L5, L8).
+ */
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import type { IacEngine, ManagedCloudConnector } from "@opscrew/contracts";
-import { type DeployPlan, type ProjectFacts, RequirementsSchema } from "@opscrew/plan-schema";
+import type {
+  IacApplyResult,
+  IacEngine,
+  ManagedCloudConnector,
+  PlanSummary,
+} from "@opscrew/contracts";
+import {
+  type DeployPlan,
+  type ProjectFacts,
+  type Requirements,
+  RequirementsSchema,
+} from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
 import { storeManagedValues } from "../provision/managed-values";
 import { requireEnoughCopyMemory } from "../snapshot/cloud-drill";
-import { createTestPhaseDeps } from "../testing/deps";
+import { createTestPhaseDeps } from "../testing";
 import { readAppValues, writeAppValues } from "../values/record";
 import { runAwsDesign } from "./design";
 import { runAwsDestroy, runAwsSnapshotList, runAwsStatus } from "./operations";
@@ -29,41 +43,81 @@ async function makeWorkspace() {
   return { root, deps };
 }
 
-function makeFakeEngine(outputs: Record<string, unknown>, destroyCount = 3): IacEngine {
+function makeFakeEngine(outputs: Record<string, unknown>, onApply?: () => void): IacEngine {
   return {
-    binary: "tofu",
-    version: async () => "1.9.0",
+    name: "tofu",
     init: async () => undefined,
-    validate: async () => ({ valid: true, errors: [] }),
-    plan: async (_dir, planFile) => ({
-      planFile,
-      planHash: "a".repeat(64),
-      changes:
-        destroyCount > 0
-          ? [
-              {
-                address: "aws_instance.db",
-                type: "aws_instance",
-                name: "db",
-                action: "delete" as const,
-              },
-              {
-                address: "aws_ebs_volume.db",
-                type: "aws_ebs_volume",
-                name: "db",
-                action: "delete" as const,
-              },
-            ]
-          : [],
-      counts: { create: 0, update: 0, delete: destroyCount, replace: 0 },
-      hasDestroy: destroyCount > 0,
-      planJson: { resource_changes: [] },
-    }),
-    apply: async () => ({ ok: true, rawOutput: "", outputs, durationMs: 10 }),
+    validate: async () => ({ valid: true, diagnostics: [] }),
+    plan: async (_dir: string, planFile: string) =>
+      ({
+        planFile,
+        planHash: "a".repeat(64),
+        counts: { create: 0, update: 0, delete: 3, replace: 0 },
+        hasDestroy: true,
+        changes: [
+          { address: "aws_instance.db", type: "aws_instance", name: "db", action: "delete" },
+          { address: "aws_ebs_volume.db", type: "aws_ebs_volume", name: "db", action: "delete" },
+          {
+            address: "aws_dlm_lifecycle_policy.db",
+            type: "aws_dlm_lifecycle_policy",
+            name: "db",
+            action: "delete",
+          },
+        ],
+        planJson: { resource_changes: [] },
+      }) as unknown as PlanSummary,
+    apply: async () => {
+      onApply?.();
+      return {
+        ok: true,
+        outputs,
+        rawOutput: "",
+        durationMs: 10,
+      } as unknown as IacApplyResult;
+    },
     output: async () => outputs,
-    stateList: async () => [],
-  };
+    stateResources: async () => ["aws_instance.db", "aws_ebs_volume.db"],
+  } as unknown as IacEngine;
 }
+
+const baseFacts: ProjectFacts = {
+  name: "shop",
+  appKind: "fullstack",
+  languages: ["typescript"],
+  frameworks: [{ name: "nextjs", path: "." }],
+  platformExport: { platform: "none", evidence: [] },
+  build: {},
+  docker: {},
+  port: 3000,
+  runtimeVersions: { node: "22" },
+  packageManager: "pnpm",
+  healthEndpoint: "/health",
+  monorepo: false,
+  appDir: ".",
+  services: [{ kind: "postgres", evidence: ["dependency:pg"], variable: "DATABASE_URL" }],
+  envVars: [
+    {
+      name: "DATABASE_URL",
+      files: ["src/db.ts"],
+      clientExposed: false,
+      secretLikely: true,
+      urlScheme: "postgres",
+    },
+  ],
+  git: { owner: "acme", repo: "shop", defaultBranch: "main" },
+};
+
+const haRequirements: Requirements = RequirementsSchema.parse({
+  schemaVersion: 1,
+  answeredAt: "2026-12-27T12:00:00.000Z",
+  expectedMonthlyUsers: "1k-10k",
+  budgetMonthly: { amount: 200, currency: "USD" },
+  provider: "aws",
+  region: "us-east",
+  uptime: "high",
+  dataCriticality: "important",
+  dnsProvider: "none",
+});
 
 function makeFakeConnector(overrides: Partial<ManagedCloudConnector> = {}): ManagedCloudConnector {
   return {
@@ -75,7 +129,7 @@ function makeFakeConnector(overrides: Partial<ManagedCloudConnector> = {}): Mana
       services: [],
     }),
     readLogs: async () => [],
-    writeSecrets: async ({ writes }) => writes.map((w) => w.name),
+    writeSecrets: async ({ secrets }) => ({ written: secrets.map((s) => s.name) }),
     listSnapshots: async () => [],
     takeSnapshot: async ({ service, snapshotId }) => ({
       id: snapshotId,
@@ -103,30 +157,10 @@ function makeFakeConnector(overrides: Partial<ManagedCloudConnector> = {}): Mana
 describe("114 Wave 1 — Agent integration & 6-dimension gate (T11404, B1, B6, B8, L2, L5, L8)", () => {
   it("designs dedicated EC2+EBS behind NAT Gateway, refuses colocated on ec2-compose (B1), and reports all-in price", async () => {
     const { deps } = await makeWorkspace();
-    const facts: ProjectFacts = {
-      appKind: "fullstack",
-      languages: ["typescript"],
-      services: [{ kind: "postgres", evidence: ["pg"] }],
-      cronJobs: [],
-      envVars: [{ name: "DATABASE_URL", secret: true, required: true, evidence: [] }],
-      ports: [3000],
-      healthPaths: ["/health"],
-      platformExports: [],
-      warnings: [],
-    };
-    const requirements = RequirementsSchema.parse({
-      answeredAt: "2026-12-27T00:00:00Z",
-      region: "us-east",
-      expectedMonthlyUsers: "1k-10k",
-      uptime: "high",
-      dataCriticality: "important",
-      budgetMonthly: { amount: 200, currency: "USD" },
-    });
-
     const dedicated = await runAwsDesign(deps, {
-      facts,
-      requirements,
-      preset: "production-ha",
+      facts: baseFacts,
+      requirements: haRequirements,
+      optionId: "aws-production-ha",
       setFlags: ["database.service=ec2-ebs-postgres"],
       allowWorkspaceFallback: true,
     });
@@ -136,16 +170,12 @@ describe("114 Wave 1 — Agent integration & 6-dimension gate (T11404, B1, B6, B
 
     await expect(
       runAwsDesign(deps, {
-        facts,
+        facts: baseFacts,
         requirements: RequirementsSchema.parse({
-          answeredAt: "2026-12-27T00:00:00Z",
-          region: "us-east",
-          expectedMonthlyUsers: "1k-10k",
+          ...haRequirements,
           uptime: "standard",
-          dataCriticality: "important",
-          budgetMonthly: { amount: 200, currency: "USD" },
         }),
-        preset: "lean",
+        optionId: "aws-lean",
         setFlags: ["database.service=ec2-ebs-postgres"],
         allowWorkspaceFallback: true,
       }),
@@ -155,26 +185,9 @@ describe("114 Wave 1 — Agent integration & 6-dimension gate (T11404, B1, B6, B
   it("B8: awsValueStore sets BOTH app_runtime AND app_owner passwords and writes separate release-db secret on provision and rotate", async () => {
     const { deps } = await makeWorkspace();
     const designed = await runAwsDesign(deps, {
-      facts: {
-        appKind: "fullstack",
-        languages: ["typescript"],
-        services: [{ kind: "postgres", evidence: ["pg"] }],
-        cronJobs: [],
-        envVars: [{ name: "DATABASE_URL", secret: true, required: true, evidence: [] }],
-        ports: [3000],
-        healthPaths: ["/health"],
-        platformExports: [],
-        warnings: [],
-      },
-      requirements: RequirementsSchema.parse({
-        answeredAt: "2026-12-27T00:00:00Z",
-        region: "us-east",
-        expectedMonthlyUsers: "1k-10k",
-        uptime: "high",
-        dataCriticality: "important",
-        budgetMonthly: { amount: 200, currency: "USD" },
-      }),
-      preset: "production-ha",
+      facts: baseFacts,
+      requirements: haRequirements,
+      optionId: "aws-production-ha",
       setFlags: ["database.service=ec2-ebs-postgres"],
       allowWorkspaceFallback: true,
     });
@@ -185,9 +198,9 @@ describe("114 Wave 1 — Agent integration & 6-dimension gate (T11404, B1, B6, B
       setDatabasePassword: async (input) => {
         setPwCalls.push({ user: input.user, password: input.password, instance: input.instance });
       },
-      writeSecrets: async ({ writes }) => {
-        secretWrites.push(...writes);
-        return writes.map((w) => w.name);
+      writeSecrets: async ({ secrets }) => {
+        secretWrites.push(...secrets);
+        return { written: secrets.map((s) => s.name) };
       },
     });
 
@@ -248,31 +261,17 @@ describe("114 Wave 1 — Agent integration & 6-dimension gate (T11404, B1, B6, B
   });
 
   it("status shows DB instance, EBS volume, and DLM daily snapshots; L5 snapshot list requires known database_instance", async () => {
-    const { deps } = await makeWorkspace();
+    const { root, deps } = await makeWorkspace();
     const designed = await runAwsDesign(deps, {
-      facts: {
-        appKind: "fullstack",
-        languages: ["typescript"],
-        services: [{ kind: "postgres", evidence: ["pg"] }],
-        cronJobs: [],
-        envVars: [],
-        ports: [3000],
-        healthPaths: ["/health"],
-        platformExports: [],
-        warnings: [],
-      },
-      requirements: RequirementsSchema.parse({
-        answeredAt: "2026-12-27T00:00:00Z",
-        region: "us-east",
-        expectedMonthlyUsers: "1k-10k",
-        uptime: "high",
-        dataCriticality: "important",
-        budgetMonthly: { amount: 200, currency: "USD" },
-      }),
-      preset: "production-ha",
+      facts: baseFacts,
+      requirements: haRequirements,
+      optionId: "aws-production-ha",
       setFlags: ["database.service=ec2-ebs-postgres"],
       allowWorkspaceFallback: true,
     });
+    const infraDir = path.join(root, designed.plan.infra.dir);
+    await mkdir(infraDir, { recursive: true });
+    await writeFile(path.join(infraDir, "terraform.tfstate"), "{}", "utf8");
 
     const outputs = { database_instance: "ec2-ebs:i-0db1234:vol-0live1234" };
     const engine = makeFakeEngine(outputs);
@@ -312,44 +311,25 @@ describe("114 Wave 1 — Agent integration & 6-dimension gate (T11404, B1, B6, B
   });
 
   it("B6 + L8: destroy fails closed if database_instance is missing or final snapshot fails, keeping local DB login intact", async () => {
-    const { deps } = await makeWorkspace();
+    const { root, deps } = await makeWorkspace();
     const designed = await runAwsDesign(deps, {
-      facts: {
-        appKind: "fullstack",
-        languages: ["typescript"],
-        services: [{ kind: "postgres", evidence: ["pg"] }],
-        cronJobs: [],
-        envVars: [],
-        ports: [3000],
-        healthPaths: ["/health"],
-        platformExports: [],
-        warnings: [],
-      },
-      requirements: RequirementsSchema.parse({
-        answeredAt: "2026-12-27T00:00:00Z",
-        region: "us-east",
-        expectedMonthlyUsers: "1k-10k",
-        uptime: "high",
-        dataCriticality: "important",
-        budgetMonthly: { amount: 200, currency: "USD" },
-      }),
-      preset: "production-ha",
+      facts: baseFacts,
+      requirements: haRequirements,
+      optionId: "aws-production-ha",
       setFlags: ["database.service=ec2-ebs-postgres"],
       allowWorkspaceFallback: true,
     });
+    const infraDir = path.join(root, designed.plan.infra.dir);
+    await mkdir(infraDir, { recursive: true });
+    await writeFile(path.join(infraDir, "terraform.tfstate"), "{}", "utf8");
 
     let applied = false;
-    const missingOutputEngine: IacEngine = {
-      ...makeFakeEngine({}),
-      apply: async () => {
-        applied = true;
-        return { ok: true, rawOutput: "", outputs: {}, durationMs: 1 };
-      },
-    };
     await expect(
       runAwsDestroy(deps, {
         plan: designed.plan as DeployPlan,
-        engine: missingOutputEngine,
+        engine: makeFakeEngine({}, () => {
+          applied = true;
+        }),
         connector: makeFakeConnector(),
         allowWorkspaceFallback: true,
       }),

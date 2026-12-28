@@ -85,11 +85,7 @@ import type { LaterPlan, ProvisionServices } from "../provision/types";
 import { ensureDeployKey, writePlanIfChanged } from "../shared";
 import { addedProcesses, keepProcesses, mergeFirstText } from "../shared/added-processes";
 import type { AppEnvironment } from "../shared/app-env";
-import {
-  changeGenerated,
-  GeneratedValuesSchema,
-  generatedValuesFile,
-} from "../shared/app-secrets";
+import { changeGenerated, GeneratedValuesSchema, generatedValuesFile } from "../shared/app-secrets";
 import { findKeptBucket, requireBucketKept, switchApprovalText } from "../shared/cloud-bucket-life";
 import { deletedDataTexts, resizedServerTexts } from "../shared/cloud-data";
 import { cloudWorkerAndJobNames, cloudWorkersAndJobs, withRunJobs } from "../shared/cloud-jobs";
@@ -97,7 +93,6 @@ import { provisionOfStopped } from "../shared/cloud-parts";
 import { dataTaskInput, dataTaskText } from "../shared/data-task";
 import { deployedDatabaseInput } from "../shared/deployed-database";
 import { approveAndWriteRenderedFiles, readValidJson } from "../shared/files";
-import { randomPassword } from "../shared/ssh-keys";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import {
   beforeChanges,
@@ -122,6 +117,7 @@ import { AWS_RENDERED_FILES, removedText, removeUnrendered } from "../shared/man
 import { deployedResources } from "../shared/managed-place";
 import { releaseTaskText, serverReleaseText } from "../shared/release-task";
 import { type RunEnd, sayingAtTheEnd } from "../shared/run-end";
+import { randomPassword } from "../shared/ssh-keys";
 import { siteForProbeRule } from "../shared/wordpress-site";
 import { fileRulesInput } from "../snapshot/cloud-files-rules";
 import { deletesOldVersions, fileVersionsText } from "../snapshot/cloud-files-text";
@@ -1103,7 +1099,7 @@ export function awsValueStore(
                   name: `/opscrew/${plan.app.name}/${environment}/release/${name}`,
                   value,
                 }));
-            await connector.writeSecrets({ region, writes });
+            await connector.writeSecrets({ region, secrets: writes });
           },
         }
       : {}),

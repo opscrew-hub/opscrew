@@ -11,8 +11,8 @@ import { DATA_TASK } from "./__fixtures__/data-task";
 import { RELEASE } from "./__fixtures__/release";
 import { createAwsConnector } from "./connector";
 import {
-  applyAwsOverrides,
   AWS_MANAGED_PROVIDER,
+  applyAwsOverrides,
   buildEc2DbDataTaskScript,
   buildEc2DbPasswordScript,
   designAwsTarget,
@@ -153,9 +153,9 @@ describe("114 Wave 1 — all-in endpoint-inclusive pricing & placement (T11402, 
     );
 
     const balanced = designApp(["postgres"], "balanced");
-    expect(() =>
-      applyAwsOverrides(balanced.target, ["database.service=ec2-ebs-postgres"]),
-    ).toThrow(/no viable placement.*NAT Gateway/i);
+    expect(() => applyAwsOverrides(balanced.target, ["database.service=ec2-ebs-postgres"])).toThrow(
+      /no viable placement.*NAT Gateway/i,
+    );
 
     for (const compute of ["lightsail-containers", "lambda-web"] as const) {
       expect(() =>
@@ -212,7 +212,7 @@ describe("114 Wave 1 — HCL invariants, least-privilege IAM, and ADR 0037 relea
 
     const sgMatch = /resource "aws_security_group" "db" \{[\s\S]*?\n\}/.exec(dbTf);
     expect(sgMatch?.[0]).toBeDefined();
-    const ingressMatch = /ingress \{[\s\S]*?\n  \}/.exec(sgMatch?.[0] ?? "");
+    const ingressMatch = /ingress \{[\s\S]*?\n {2}\}/.exec(sgMatch?.[0] ?? "");
     expect(ingressMatch?.[0]).toContain("from_port       = 5432");
     expect(ingressMatch?.[0]).toContain("security_groups = [aws_security_group.app.id]");
     expect(ingressMatch?.[0]).not.toContain("0.0.0.0/0");
@@ -259,6 +259,7 @@ describe("114 Wave 1 — HCL invariants, least-privilege IAM, and ADR 0037 relea
     const wf = renderAwsDeployWorkflow({
       appName: "shop",
       environment: "prod",
+      workflowPath: ".github/workflows/deploy.yml",
       target,
       branch: "main",
       containerPort: 3000,
@@ -360,7 +361,11 @@ describe("114 Wave 1 — B10 & L1 offline execution of disk mount script against
       await writeFile(logFile, "", "utf8");
 
       const cleanVol = input.volumeId.replace(/-/g, "");
-      await writeFile(path.join(byIdDir, `nvme-Amazon_Elastic_Block_Store_${cleanVol}`), "", "utf8");
+      await writeFile(
+        path.join(byIdDir, `nvme-Amazon_Elastic_Block_Store_${cleanVol}`),
+        "",
+        "utf8",
+      );
       if (input.extraVolumeId !== undefined) {
         const cleanExtra = input.extraVolumeId.replace(/-/g, "");
         await writeFile(
@@ -390,10 +395,16 @@ describe("114 Wave 1 — B10 & L1 offline execution of disk mount script against
       await writeBin("mount", `echo "mount $*" >> "${toPosix(logFile)}"\nexit 0`);
       await writeBin("resize2fs", `echo "resize2fs $*" >> "${toPosix(logFile)}"\nexit 0`);
 
-      const script = `set -euo pipefail\n${renderEc2DbMountScript({
-        volumeIdExpr: `"${input.volumeId}"`,
-        mountPath: toPosix(mountPath),
-      })}\n`;
+      const bashBinDir =
+        process.platform === "win32"
+          ? toPosix(binDir).replace(/^([A-Za-z]):/, (_, d: string) => `/${d.toLowerCase()}`)
+          : binDir;
+      const script = `set -euo pipefail\nexport PATH="${bashBinDir}:$PATH"\n${renderEc2DbMountScript(
+        {
+          volumeIdExpr: `"${input.volumeId}"`,
+          mountPath: toPosix(mountPath),
+        },
+      )}\n`;
       const scriptPath = path.join(tmp, "mount.sh");
       await writeFile(scriptPath, script, "utf8");
 
@@ -403,7 +414,6 @@ describe("114 Wave 1 — B10 & L1 offline execution of disk mount script against
         await execFileAsync(resolveBashBin(), [toPosix(scriptPath)], {
           env: {
             ...process.env,
-            PATH: `${toPosix(binDir)}${path.delimiter}${process.env.PATH ?? ""}`,
             OPSCREW_BY_ID_DIR: toPosix(byIdDir),
             OPSCREW_FSTAB_FILE: toPosix(fstabFile),
             OPSCREW_WAIT_MAX_SECS: "2",
@@ -415,9 +425,7 @@ describe("114 Wave 1 — B10 & L1 offline execution of disk mount script against
         stderr = e.stderr ?? "";
       }
 
-      const calls = (await readFile(logFile, "utf8"))
-        .split(/\r?\n/)
-        .filter((l) => l.trim() !== "");
+      const calls = (await readFile(logFile, "utf8")).split(/\r?\n/).filter((l) => l.trim() !== "");
       const fstab = await readFile(fstabFile, "utf8");
       return {
         exitCode,
@@ -538,7 +546,9 @@ describe("114 Wave 1 — scripts & connector invariants (B2, B3, B4, B5, B6, B7,
       isPostgres: false,
       isMariaDb: true,
     });
-    expect(mariaScript).toContain("docker exec -i -e NEW_PW -e DB_USER 'opscrew-db' sh -s <<'EOSH'");
+    expect(mariaScript).toContain(
+      "docker exec -i -e NEW_PW -e DB_USER 'opscrew-db' sh -s <<'EOSH'",
+    );
     expect(mariaScript).toContain("mariadb --protocol=socket -u root");
     expect(mariaScript).not.toContain("'''%s'''");
   });
@@ -578,7 +588,7 @@ describe("114 Wave 1 — scripts & connector invariants (B2, B3, B4, B5, B6, B7,
     expect(restorePg).toContain("label=opscrew-copy=restore-xyz");
     expect(restorePg).toContain("psql -U app_owner -d 'app'");
     expect(restorePg).not.toContain("pg_dump -U opscrew --clean");
-    expect(restorePg).toContain("CREATE SCHEMA public AUTHORIZATION app_owner;");
+    expect(restorePg).toContain("CREATE SCHEMA IF NOT EXISTS public AUTHORIZATION app_owner;");
     expect(restorePg).toContain(
       "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO app_runtime;",
     );
@@ -651,10 +661,9 @@ describe("114 Wave 1 — scripts & connector invariants (B2, B3, B4, B5, B6, B7,
             );
           }
           ssmInvocations += 1;
-          return new Response(
-            JSON.stringify({ Command: { CommandId: `cmd-${ssmInvocations}` } }),
-            { status: 200 },
-          );
+          return new Response(JSON.stringify({ Command: { CommandId: `cmd-${ssmInvocations}` } }), {
+            status: 200,
+          });
         }
         if (action === "GetCommandInvocation") {
           const lastSend = [...calls].reverse().find((c) => c.action === "SendCommand");

@@ -1348,7 +1348,8 @@ describe("114 Wave 1 EC2 + EBS container database SecOps policies (T11401)", () 
               Sid: "ReadEphemeralDbPassword",
               Effect: "Allow",
               Action: ["ssm:GetParameter"],
-              Resource: "arn:aws:ssm:us-east-1:123456789012:parameter/opscrew-db/shop/prod/password",
+              Resource:
+                "arn:aws:ssm:us-east-1:123456789012:parameter/opscrew-db/shop/prod/password",
             },
           ],
         }),

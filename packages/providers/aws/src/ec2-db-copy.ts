@@ -404,8 +404,8 @@ export function buildEc2DbPasswordScript(input: {
   const containerName = input.containerName ?? EC2_DB_CONTAINER_NAME;
   const clientBin = input.isMariaDb ? "mariadb" : "mysql";
   const readyCheck = input.isPostgres
-    ? `docker exec ${shellSingleQuote(containerName)} psql -U ${EC2_DB_POSTGRES_ADMIN} -d app -tAc "SELECT 1" >/dev/null 2>&1`
-    : `docker exec ${shellSingleQuote(containerName)} ${clientBin} --protocol=socket -u root -Nse "SELECT 1" >/dev/null 2>&1`;
+    ? `docker exec ${shellSingleQuote(containerName)} pg_isready -h 127.0.0.1 -p 5432 -U ${EC2_DB_POSTGRES_ADMIN} -d app >/dev/null 2>&1 && docker exec ${shellSingleQuote(containerName)} psql -U ${EC2_DB_POSTGRES_ADMIN} -d app -tAc "SELECT 1" >/dev/null 2>&1`
+    : `[ "$(docker exec ${shellSingleQuote(containerName)} ${clientBin} --protocol=socket -u root -Nse "SELECT @@skip_networking" 2>/dev/null | tr -d '[:space:]')" = "0" ]`;
 
   const waitInit = [
     "set -euo pipefail",
@@ -480,7 +480,7 @@ export function buildEc2DbPasswordScript(input: {
     `docker exec -i -e NEW_PW -e DB_USER ${shellSingleQuote(containerName)} sh -s <<'EOSH'`,
     "set -eu",
     `ESCAPED="$(printf '%s' "$NEW_PW" | sed "s/'/''/g")"`,
-    `printf "SET SESSION sql_mode = CONCAT(@@sql_mode, ',NO_BACKSLASH_ESCAPES'); SET sql_log_bin = 0; ALTER USER '%s'@'%%' IDENTIFIED BY '%s'; FLUSH PRIVILEGES;\\n" "$DB_USER" "$ESCAPED" | ${clientBin} --protocol=socket -u root`,
+    `printf "SET SESSION sql_mode = CONCAT(@@sql_mode, ',NO_BACKSLASH_ESCAPES'); SET sql_log_bin = 0; CREATE USER IF NOT EXISTS '%s'@'%%' IDENTIFIED BY '%s'; ALTER USER '%s'@'%%' IDENTIFIED BY '%s'; GRANT ALL PRIVILEGES ON \\\`app\\\`.* TO '%s'@'%%'; FLUSH PRIVILEGES;\\n" "$DB_USER" "$ESCAPED" "$DB_USER" "$ESCAPED" "$DB_USER" | ${clientBin} --protocol=socket -u root`,
     "EOSH",
     truncateBootstrap,
   ].join("\n");
@@ -1269,17 +1269,16 @@ export function buildEc2DbDataTaskScript(input: {
         "END$$;",
         `ALTER DATABASE ${safeDb} OWNER TO ${EC2_DB_POSTGRES_OWNER};`,
         "DROP SCHEMA IF EXISTS public CASCADE;",
-        `CREATE SCHEMA public AUTHORIZATION ${EC2_DB_POSTGRES_OWNER};`,
-        "REVOKE CREATE ON SCHEMA public FROM PUBLIC;",
-        `GRANT USAGE ON SCHEMA public TO ${EC2_DB_POSTGRES_RUNTIME};`,
-        `ALTER DEFAULT PRIVILEGES FOR ROLE ${EC2_DB_POSTGRES_OWNER} IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO ${EC2_DB_POSTGRES_RUNTIME};`,
-        `ALTER DEFAULT PRIVILEGES FOR ROLE ${EC2_DB_POSTGRES_OWNER} IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO ${EC2_DB_POSTGRES_RUNTIME};`,
         "SQL",
         `docker exec "$COPY_CTR" pg_dump -U ${EC2_DB_POSTGRES_ADMIN} --no-owner --no-privileges --schema=public ${shellSingleQuote(dbName)} | docker exec -i ${liveQ} psql -U ${EC2_DB_POSTGRES_OWNER} -d ${shellSingleQuote(dbName)} -v ON_ERROR_STOP=1 >/dev/null`,
         `docker exec -i ${liveQ} psql -U ${EC2_DB_POSTGRES_ADMIN} -d ${shellSingleQuote(dbName)} -v ON_ERROR_STOP=1 <<'SQL'`,
+        `CREATE SCHEMA IF NOT EXISTS public AUTHORIZATION ${EC2_DB_POSTGRES_OWNER};`,
+        "REVOKE CREATE ON SCHEMA public FROM PUBLIC;",
         `GRANT USAGE ON SCHEMA public TO ${EC2_DB_POSTGRES_RUNTIME};`,
         `GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO ${EC2_DB_POSTGRES_RUNTIME};`,
         `GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO ${EC2_DB_POSTGRES_RUNTIME};`,
+        `ALTER DEFAULT PRIVILEGES FOR ROLE ${EC2_DB_POSTGRES_OWNER} IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO ${EC2_DB_POSTGRES_RUNTIME};`,
+        `ALTER DEFAULT PRIVILEGES FOR ROLE ${EC2_DB_POSTGRES_OWNER} IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO ${EC2_DB_POSTGRES_RUNTIME};`,
         "SQL",
         pgExactCountSnippet(liveQ, dbName, "DST"),
         `echo "${DATA_TASK_MARK} done tables=\${DST_TABLES:-0} rows=\${DST_ROWS:-0}"`,

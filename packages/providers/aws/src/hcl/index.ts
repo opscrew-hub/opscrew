@@ -787,10 +787,8 @@ ${hclSecretsReadStatement(secrets, "ReadAppSecretsForDeployment")}`
         secrets.store === "secrets-manager" && secrets.names.length > 0
           ? `,
 ${hclSecretDescribeStatement("DescribeAppSecret")}${
-              hasReleaseDbOwner
-                ? `,\n${hclReleaseSecretDescribeStatement("DescribeReleaseDbSecret")}`
-                : ""
-            }`
+  hasReleaseDbOwner ? `,\n${hclReleaseSecretDescribeStatement("DescribeReleaseDbSecret")}` : ""
+}`
           : ""
       }${ctx.release === undefined ? "" : hclReleaseStatements()}${(ctx.jobs ?? []).length === 0 ? "" : hclMoveJobsStatements()}`;
 }
