@@ -177,7 +177,11 @@ isn't accepted.
 leaves it as it is without a word. So when the app's networks differ from the plan, in either direction,
 `npx opscrew provision` stops before it changes anything and gives the steps for your Swarm: you remove
 the stack (in Portainer its services and networks, not the stack itself), then run it again. The
-volumes, and so your data, stay. The app is down until that deploy has finished.
+volumes, and so your data, stay. The app is down until the next deploy has finished:
+
+- **On your own Swarm,** that run deploys the app.
+- **In a Portainer,** merge the pull request that run opens, whose deploy starts the app. When it opens
+  none, open **Stacks** → `opscrew-<app>` in Portainer and choose **Pull and redeploy**.
 
 ## Changing a password or secret
 

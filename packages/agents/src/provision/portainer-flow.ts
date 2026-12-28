@@ -233,6 +233,10 @@ const STACKS_SET_UP =
 /** Said when a stack plan changes nothing. */
 const ALREADY_SET_UP = "Your Portainer is already set up as planned; nothing in it changes.";
 
+/** How the app on a Docker Swarm starts again once the services of its stack `stack` were removed. */
+const startsAgain = (stack: string) =>
+  `Merge the pull request that OpsCrew opens: its deploy starts the app. When it opens none, open Stacks → ${stack} in Portainer and choose "Pull and redeploy" instead.`;
+
 /** Said with the stack plan when this run's Cloudflare apply changed the stack Caddy's origin TLS. */
 const ORIGIN_STACK_NOTE =
   "The Cloudflare plan applied in this run changed the origin protection of the stack's Caddy (its certificates), so the stack plan for your Portainer changed with it and needs its own approval (in scripts: run again with `--approve` and the stack plan's hash).";
@@ -706,6 +710,22 @@ export function preparePortainerStacks(
     }
   };
 
+  /**
+   * Says that nothing in Portainer changes. Its status tells nothing of services that someone removed
+   * from the Swarm, and the plan never sends the stack again itself: until the next deploy, the
+   * deploy branch may have the file from before.
+   */
+  const sayInPlace = (): void => {
+    const stack = portainerStackName(plan);
+    if (facts.swarmServices?.every((service) => service.stack !== stack) !== true) {
+      deps.reporter.success(ALREADY_SET_UP);
+      return;
+    }
+    deps.reporter.warn(
+      `Your Portainer has the stack ${stack} as planned, but none of its services is on the Docker Swarm, so the app is down. ${startsAgain(stack)}`,
+    );
+  };
+
   const applyStep = async (
     planned: PlannedStacks,
     approval?: ApprovalRecord,
@@ -716,7 +736,7 @@ export function preparePortainerStacks(
       throw new OpsCrewError("INTERNAL", "Only a stack plan this run planned is applied.");
     }
     if (planned.changes === 0) {
-      deps.reporter.success(ALREADY_SET_UP);
+      sayInPlace();
       // Approved without a change in Portainer (scheduled drills, which the deploy brings): the app
       // stack's volumes it lists are recorded as an apply records them, their scratch among them.
       const app = stackPlan.changes.find((change) => change.id === "app-stack");
@@ -834,7 +854,7 @@ export function preparePortainerStacks(
       const scratchWords = `the scheduled drills' scratch volume${scratch.length === 1 ? "" : "s"}`;
       if (planned.changes === 0 && typed === undefined) {
         if (!planOnly) return applyStep(planned);
-        deps.reporter.success(ALREADY_SET_UP);
+        sayInPlace();
         return { plan: planned.plan, hash, applied: false };
       }
       if (planOnly) {
@@ -984,7 +1004,7 @@ async function portainerSwarm(
   const encryption = swarmEncryptionRefusal(
     plan,
     networks,
-    `To change it, open the environment in Portainer and remove the app's services (${stack}_…), then its networks (${listText(networks.map(({ name }) => name))}). Keep the stack itself, which holds the app's values, and its volumes, which hold the data. The app is down until the next deploy has finished. Then run \`${command}\` again.`,
+    `To change it, open the environment in Portainer and remove the app's services (${stack}_…), then its networks (${listText(networks.map(({ name }) => name))}). Keep the stack itself, which holds the app's values, and its volumes, which hold the data. The app is down until the next deploy has finished. Then run \`${command}\` again. ${startsAgain(stack)}`,
   );
   if (encryption !== undefined) throw encryption;
   return {

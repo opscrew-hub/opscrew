@@ -2706,6 +2706,50 @@ describe.skipIf(!findExecutable("git"))(
       expect(s.deps.reporter.text()).toContain("IP protocol 50 (ESP)");
     });
 
+    it("on a Docker Swarm, says how the app starts once its networks were removed by hand (113)", async () => {
+      const plan = swarmPlan();
+      const network = "opscrew-shop_internal";
+      const networks: Record<string, boolean> = { [network]: true };
+      const fake = swarmPortainer({ token: PORTAINER_TOKEN, networks });
+      const target = { ...plan.target, overlayEncrypted: true };
+      const s = await setup({
+        plan: DeployPlanSchema.parse({ ...plan, target }),
+        fake,
+        changes: APP_TUNNEL,
+      });
+      await s.run();
+      s.github.openPull = OPEN_PULL;
+      s.engine.scenario.changes = [];
+      const mutations = fake.mutations().length;
+
+      // The stack is as planned, and only its network from before is not.
+      networks[network] = false;
+      await expect(s.run()).rejects.toMatchObject({
+        code: "PHASE_PRECONDITION",
+        hint: expect.stringContaining(
+          'open Stacks → opscrew-shop in Portainer and choose "Pull and redeploy"',
+        ),
+      });
+
+      // The user does as it says: the services and the networks go, the stack stays.
+      fake.emptied.add("opscrew-shop");
+      delete networks[network];
+      s.deps.reporter.lines.length = 0;
+      await s.run();
+      const said = s.deps.reporter.text();
+      expect(said).toContain("none of its services is on the Docker Swarm, so the app is down");
+      expect(said).toContain('choose "Pull and redeploy" instead');
+      expect(said).not.toContain("already set up as planned");
+      expect(fake.mutations()).toHaveLength(mutations);
+
+      // A redeploy brings its services back.
+      fake.emptied.clear();
+      networks[network] = true;
+      s.deps.reporter.lines.length = 0;
+      await s.run();
+      expect(s.deps.reporter.text()).toContain("already set up as planned");
+    });
+
     it("web mode caddy behind Cloudflare's proxy: Cloudflare first, then the stack holds the certificates in one variable", async () => {
       const s = await setup({ plan: proxied() });
       const result = await s.run();
