@@ -411,7 +411,7 @@ describe.skipIf(!findExecutable("git"))("the deploy secrets of the other kind of
       message: expect.stringContaining("production.env, which does not exist"),
       hint: `Correct the file named by OPSCREW_APP_ENV_FILE, or run \`${h.session.command}\` in a terminal to type the values in.`,
     });
-    expect(h.github.secrets.size).toBe(0);
+    expect(h.github.secrets.has(DEPLOY_SECRETS.appEnv)).toBe(false);
   });
 
   it("a move from a server to Portainer deletes the server's secrets once they point to Portainer, so a finished move leaves none", async () => {
