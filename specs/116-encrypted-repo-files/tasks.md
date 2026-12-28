@@ -5,34 +5,34 @@ in the test, never a secret-shaped literal.
 
 ## Wave 1: nothing goes wrong unseen
 
-- [ ] T11601 The recogniser
+- [x] T11601 The recogniser
   - **Owns:** `packages/core/src/encrypted-files/**`, `packages/core/src/index.ts`
   - **Accept:** FR-11601, D1, D2. For each tool: a real file's shape, a partly plain one, and a damaged one. A git-crypt
     blob is told from an ordinary binary by its first bytes.
   - **Effort:** high.
-- [ ] T11602 `scan`
+- [x] T11602 `scan`
   - **Owns:** `packages/secops/src/{scan,rules,external}/**`
   - **Depends:** T11601
   - **Accept:** FR-11602, SC-11601's half. Findings of external scanners on ciphertext are dropped the same way. No
     existing finding on a plain file is lost.
   - **Effort:** high.
-- [ ] T11603 `analyze`, `design`, `provision`
+- [x] T11603 `analyze`, `design`, `provision`
   - **Owns:** `packages/detect/src/**`, `packages/agents/src/provision/secrets.ts` and its tests
   - **Depends:** T11601
   - **Accept:** FR-11603, FR-11604.
   - **Effort:** high.
-- [ ] T11604 `publish`
+- [x] T11604 `publish`
   - **Owns:** `packages/agents/src/publish/**`
   - **Depends:** T11601
   - **Accept:** FR-11605, SC-11601's other half, over the whole history that is sent.
   - **Effort:** high.
-- [ ] T11605 Opened files stay away from models and images
+- [x] T11605 Opened files stay away from models and images
   - **Owns:** `packages/core/src/policy.ts`, `packages/agents/src/{analyze,adapt}/**` (what they pass to it),
     `packages/agents/src/design/dockerignore.ts`, `packages/iac-templates/src/docker/**`, and their tests
   - **Depends:** T11601
   - **Accept:** FR-11606, D3, SC-11603.
   - **Effort:** high.
-- [ ] T11606 The guide: a page on encrypted files, and links from `security.md` and `publish.md`
+- [x] T11606 The guide: a page on encrypted files, and links from `security.md` and `publish.md`
   - **Depends:** T11602 to T11605
   - **Effort:** medium.
 
