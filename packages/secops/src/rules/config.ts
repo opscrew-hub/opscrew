@@ -4,6 +4,7 @@ import { isClientExposed, isSecretLikely } from "@opscrew/detect";
 import { CLIENT_ENV_PREFIXES } from "@opscrew/plan-schema";
 import { checkJsRuntimeConfig } from "../js-runtime/config";
 import { createFinding, type FindingInput } from "../scan/finding";
+import { openedByGitCrypt } from "../scan/opened";
 import {
   basename,
   isEnvFile,
@@ -492,12 +493,14 @@ function scanClientExposed(file: string, text: string): Finding[] {
 
 async function scanEnvIgnored(context: ScanContext): Promise<Finding[]> {
   // `context.files` is gitignore-aware: a real dotenv file listed there is not ignored. An encrypted
-  // one is meant to be committed.
-  const envFiles: string[] = [];
+  // one is meant to be committed, also when git-crypt opened it here.
+  const plain: string[] = [];
   for (const file of context.files.filter(isEnvFile)) {
     const text = await context.readFile(file).catch(() => "");
-    if (encryptedFile(file, text) === undefined) envFiles.push(file);
+    if (encryptedFile(file, text) === undefined) plain.push(file);
   }
+  const opened = await openedByGitCrypt(context, plain);
+  const envFiles = plain.filter((file) => !opened.has(file));
   if (envFiles.length === 0) return [];
   const hasGitignore = context.files.includes(".gitignore");
   const shown = envFiles.slice(0, 5).join(", ");

@@ -25,6 +25,7 @@ export const BUILTIN_RULE_IDS: readonly string[] = [
   "config/dockerfile-unpinned-digest",
   "config/env-not-gitignored",
   "config/flask-debug",
+  "config/git-crypt-file-open",
   "firebase/open-rules",
   "firebase/public-read",
   "firebase/rtdb-open",

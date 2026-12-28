@@ -19,7 +19,8 @@ import { createConfigScanner } from "../rules/config";
 import { createSecretsScanner, findSecrets } from "../rules/secrets";
 import { encryptedSpans, isCiphertextLine } from "./encrypted";
 import { applyIgnores } from "./ignore";
-import { contextFor, gitRunner, keys } from "./test-utils";
+import { runScan } from "./run";
+import { contextFor, gitIn, gitRunner, isolatedGit, keys, noFetch } from "./test-utils";
 
 const PLAIN = "secrets/plain-in-encrypted-file";
 const enc = sopsValue("one");
@@ -105,6 +106,26 @@ describe("encrypted files in a scan (116)", () => {
     ]);
   });
 
+  it("follows encrypted_regex, and reports a file whose setting it can't read", () => {
+    const secret = fakeSecret("generic-password");
+    const found = (pattern: string, ...lines: string[]) =>
+      findSecrets("k8s.yaml", sopsYaml(lines, [`    encrypted_regex: ${pattern}`]))
+        .filter(({ ruleId }) => ruleId === PLAIN)
+        .map(({ evidence, line }) => [evidence, line]);
+    const manifest = ["kind: Secret", "data:", `  token: ${enc}`];
+    expect(found("^(data|stringData)$", ...manifest)).toEqual([]);
+    expect(found("^data$", ...manifest, "  added: later-on")).toEqual([['"data.added"', 4]]);
+    // Plain by the pattern, and yet a secret.
+    expect(found("^data$", ...manifest, `db_password: ${secret}`)).toEqual([['"db_password"', 4]]);
+    expect(found("(data", ...manifest)).toEqual([['"kind"', 1]]);
+    expect(found("(data", `token: ${enc}`)).toEqual([["encrypted_regex", undefined]]);
+    const token = fakeSecret("github-token");
+    const text = sopsYaml([`note: ${token}`, `data: ${enc}`], ["    encrypted_regex: ^data$"]);
+    expect(findSecrets("k8s.yaml", text).map(({ ruleId }) => ruleId)).toContain(
+      "secrets/github-token",
+    );
+  });
+
   it("reports the private keys that open such files", () => {
     const hex = "0123456789abcdef".repeat(4);
     const found = (text: string) => findSecrets("notes.txt", text).map(({ ruleId }) => ruleId);
@@ -132,6 +153,75 @@ describe("encrypted files in a scan (116)", () => {
       (shown) => shown,
     );
     expect(kept.findings.map(({ ruleId }) => ruleId)).toEqual(["secrets/github-token"]);
+  });
+});
+
+describe("files git-crypt opened on this computer (116)", () => {
+  const OPEN = "config/git-crypt-file-open";
+  const attributes = ".env filter=git-crypt diff=git-crypt\nconf/** filter=git-crypt\n";
+  const ignored = { ".gitignore": "node_modules\n" };
+
+  /** The findings of a scan of `after` on disk, with `before` committed. */
+  async function scanOpened(
+    before: Record<string, string | Buffer>,
+    after: Record<string, string | Buffer>,
+    ...commands: string[][]
+  ) {
+    const root = await tempDir("opscrew-opened-");
+    const put = async (files: Record<string, string | Buffer>) => {
+      for (const [file, content] of Object.entries(files)) {
+        await mkdir(path.dirname(path.join(root, file)), { recursive: true });
+        await writeFile(path.join(root, file), content);
+      }
+    };
+    await put({ ...ignored, ...before });
+    await gitIn(root, root, ["init", "-q"], ["add", "."], ["commit", "-qm", "first"]);
+    await put(after);
+    await gitIn(root, root, ...commands);
+    const { findings } = await runScan(root, {
+      offline: true,
+      fetch: noFetch,
+      runner: isolatedGit(root),
+      scanners: [createSecretsScanner(), createConfigScanner()],
+      version: "0.0.0",
+    });
+    return findings;
+  }
+
+  it("says once that each is open, and reports none of its secrets as committed", async () => {
+    const token = fakeSecret("github-token");
+    const findings = await scanOpened(
+      { ".gitattributes": attributes, ".env": gitCryptBlob(), "conf/a.yaml": gitCryptBlob("a") },
+      {
+        ".env": `A_TOKEN=${token}\nDB_PASSWORD=hunter\n`,
+        "conf/a.yaml": `token: ${token}\nother: ${fakeSecret("github-token")}\n`,
+      },
+    );
+    expect(keys(findings)).toEqual([`${OPEN}@.env:`, `${OPEN}@conf/a.yaml:`]);
+    expect(findings.every(({ severity }) => severity === "info")).toBe(true);
+    expect(JSON.stringify(findings)).not.toContain(token);
+  });
+
+  it("reports one that Git holds in plain, or can't show, as before", async () => {
+    const env = "DB_PASSWORD=hunter\n";
+    const rules = async (...input: Parameters<typeof scanOpened>) =>
+      (await scanOpened(...input)).map(({ ruleId }) => ruleId).sort();
+    const reported = ["config/env-not-gitignored", "secrets/committed-env"];
+    // Committed before git-crypt was set up.
+    expect(await rules({ ".gitattributes": attributes, ".env": env }, {})).toEqual(reported);
+    // Encrypted in the last commit, and staged in plain for the next.
+    expect(
+      await rules({ ".gitattributes": attributes, ".env": gitCryptBlob() }, { ".env": env }, [
+        "add",
+        ".env",
+      ]),
+    ).toEqual(reported);
+    // Never committed.
+    expect(await rules({ ".gitattributes": attributes }, { ".env": env }, ["add", ".env"])).toEqual(
+      reported,
+    );
+    // No longer set for git-crypt.
+    expect(await rules({ ".env": gitCryptBlob() }, { ".env": env })).toEqual(reported);
   });
 });
 
