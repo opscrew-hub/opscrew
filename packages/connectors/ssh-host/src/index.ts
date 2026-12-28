@@ -64,7 +64,7 @@
  */
 
 export { alloyLegacyBlocked, keyFingerprint } from "./addons";
-export { adminPortRules, adminPortRulesOn } from "./admin-ports";
+export { adminPageExposed, adminPortRules, adminPortRulesOn } from "./admin-ports";
 export {
   needsEnvOf,
   type SharedAlloyMeta,

@@ -13,7 +13,7 @@ import { listText, upperFirst } from "@opscrew/core";
 import { z } from "zod";
 import { UFW_ADMIN_PAGE_COMMENT } from "./constants";
 import type { HostFacts } from "./facts";
-import type { HostFindings } from "./findings";
+import { type HostFindings, hostFindings } from "./findings";
 import { NetworkInterfaceSchema } from "./network";
 import { type NetworkFilterRule, sortedRules } from "./network-filter";
 import { ufwRuleCovers, ufwRuleExposes } from "./parse";
@@ -109,7 +109,30 @@ export function adminPortsBlocker(
   findings: HostFindings,
 ): HostFinding | undefined {
   const rules = params.rules.filter(({ sources }) => sources.length > 0);
-  if (rules.length === 0) return undefined;
+  return rules.length === 0 ? undefined : pagesExposed(facts, rules, findings);
+}
+
+/**
+ * Why others may still open `page` once `command` took a device's access away, or `undefined`: the
+ * same conditions as {@link adminPortsBlocker}'s, for the user to read; they stop nothing.
+ */
+export function adminPageExposed(
+  facts: HostFacts,
+  page: { name: string; port: number },
+  command: string,
+): HostFinding | undefined {
+  const rule = { port: page.port, sources: [], page: { name: page.name, devices: [] } };
+  const finding = pagesExposed(facts, [rule], hostFindings(command));
+  if (finding === undefined) return undefined;
+  // The access is gone already, so there is nothing to run again.
+  return { ...finding, hint: finding.hint.replace(`, then run ${command} again`, "") };
+}
+
+function pagesExposed(
+  facts: HostFacts,
+  rules: readonly NetworkFilterRule[],
+  findings: HostFindings,
+): HostFinding | undefined {
   const pages = pageNames(rules);
   const { ufw, ufwRules, ufwDefaults, ufwIpv6 } = facts.firewall;
   if (facts.network === null) return findings.adminPageUnread(pages);

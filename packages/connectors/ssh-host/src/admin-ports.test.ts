@@ -11,7 +11,7 @@ import {
   wireguardKeys,
 } from "./__fixtures__/helpers";
 import { ShellHarness } from "./__fixtures__/shell-harness";
-import { adminPortRules } from "./admin-ports";
+import { adminPageExposed, adminPortRules } from "./admin-ports";
 import { UFW_ADMIN_PAGE_COMMENT } from "./constants";
 import { inspectHost } from "./inspect";
 import type { NetworkStepParams } from "./network";
@@ -339,6 +339,18 @@ describe("planning a native game's admin pages", () => {
     expect(pageRules(fake)).toEqual([]);
   });
 
+  it.each(SPOILED)("says who may still open a closed page with %s", async (_, how) => {
+    const fake = await ownServer();
+    const page = { name: "dashboard", port: 8080 };
+    expect(adminPageExposed(await inspectHost(fake), page, COMMAND)).toBeUndefined();
+    spoil(fake, how);
+    const exposed = adminPageExposed(await inspectHost(fake), page, COMMAND);
+    expect(exposed?.message).toContain("dashboard (TCP port 8080)");
+    expect(exposed?.message).toContain(how.rule ?? "ufw");
+    // The device's access is gone: there is no command to run again.
+    expect(exposed?.hint).not.toContain(COMMAND);
+  });
+
   it("on a server OpsCrew created, takes access away with ufw off", async () => {
     const fake = cloudServer();
     fake.dockerAccess = true;
@@ -349,10 +361,11 @@ describe("planning a native game's admin pages", () => {
       rootImage: IMAGE,
     });
     fake.ufwActive = false;
-    await applyApproved(fake, await planClosing(fake, [LAPTOP], IMAGE), {
+    const { notes } = await applyApproved(fake, await planClosing(fake, [LAPTOP], IMAGE), {
       command: COMMAND,
       rootImage: IMAGE,
     });
+    expect(notes).toEqual(["The firewall ufw is off on this server."]);
     expect(pageRules(fake)).toEqual([OWN("10.200.4.100")]);
   });
 
@@ -490,12 +503,28 @@ esac`;
     const h = harness([...USER, own("10.200.4.101")]);
     try {
       const fields = networkFilterFields({ interface: IFACE, address: ADDRESS, rules: [LAPTOP] });
-      const scripts = scriptsFor({ ...fields, closing: true });
+      const scripts = scriptsFor({ ...fields, closing: true, sayUfwOff: true });
       expect(h.run(scripts.check).stdout).toContain("state=change");
-      expect(h.run(scripts.apply).status).toBe(0);
+      const run = h.run(scripts.apply);
+      expect(run.status).toBe(0);
+      expect(run.stdout).not.toContain("opscrew.note=");
       expect(rules(h)).toEqual(USER);
       expect(h.run(scripts.verify).status).toBe(0);
       expect(h.run(scripts.check).stdout).toContain("state=in-place");
+    } finally {
+      h.dispose();
+    }
+  });
+
+  it("says that ufw is off when it takes access away", () => {
+    const h = harness([...USER, own("10.200.4.101")]);
+    try {
+      h.run(`rm -f '${h.root}/state/ufw-active'`);
+      const fields = networkFilterFields({ interface: IFACE, address: ADDRESS, rules: [] });
+      const run = h.run(scriptsFor({ ...fields, closing: true, sayUfwOff: true }).apply);
+      expect(run.status).toBe(0);
+      expect(run.stdout).toMatch(/^opscrew\.note=The firewall ufw is off on this server, .+\n/m);
+      expect(rules(h)).toEqual(USER);
     } finally {
       h.dispose();
     }

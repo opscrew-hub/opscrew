@@ -3,7 +3,7 @@
  * FR-12006): one device may open one page's port on the app's server, through the private network.
  * The page has its own login: OpsCrew makes none, and refuses while the page has no password.
  */
-import { pagePasswordOf, readPagePassword } from "@opscrew/connector-ssh-host";
+import { adminPageExposed, pagePasswordOf, readPagePassword } from "@opscrew/connector-ssh-host";
 import { OpsCrewError } from "@opscrew/core";
 import { checkAdminPagePorts, IMAGES, publishedPages } from "@opscrew/iac-templates";
 import {
@@ -297,7 +297,8 @@ export async function vpnGrantPage(
  * `opscrew vpn revoke <device> <page>`: the reverse of {@link vpnGrantPage}. The app's server's
  * host plan stops admitting the device to the page's port, approved by its hash, and then the
  * grant leaves `network.grants`. A page in Docker that no device may open any more is taken off
- * the server's private address by the next deploy, which the reporter says.
+ * the server's private address by the next deploy, which the reporter says. A native game's page
+ * the server's firewall leaves open is closed all the same, with a warning that says why.
  * @throws OpsCrewError before any change when the device may not open the page.
  */
 export async function vpnRevokePage(
@@ -325,22 +326,38 @@ export async function vpnRevokePage(
     network: { ...network, grants: network.grants.filter((g) => g !== grant) },
   };
   const server = await networkServer(deps, plan, APP_SERVER, options.services ?? {});
-  const outcome = await approveAndApplyHostPlan(
+  const step = await pageStep(
     deps,
-    await pageStep(
-      deps,
-      plan,
-      server,
-      command,
-      {
-        title: `Close ${pageText(page)} to device ${device}`,
-        applying: `Closing ${pageText(page)} to device ${device}`,
-      },
-      true,
-    ),
+    plan,
+    server,
+    command,
+    {
+      title: `Close ${pageText(page)} to device ${device}`,
+      applying: `Closing ${pageText(page)} to device ${device}`,
+    },
+    true,
   );
+  // The server's own word that ufw is off, where inspection can't see it; shown as a warning.
+  let noted = false;
+  const outcome = await approveAndApplyHostPlan(deps, {
+    ...step,
+    apply: async (remote, hostPlan, applyOptions) => {
+      const result = await step.apply(remote, hostPlan, applyOptions);
+      noted = (result.notes ?? []).length > 0;
+      return result;
+    },
+  });
   await writePlanIfChanged(deps, withApprovals(plan, [outcome]));
-  deps.reporter.success(`Device ${device} may no longer open the admin page ${page.name}.`);
+  const exposed = isNativeGamePage(before, page)
+    ? adminPageExposed(server.facts, page, command)
+    : undefined;
+  if (exposed === undefined && !noted) {
+    deps.reporter.success(`Device ${device} may no longer open the admin page ${page.name}.`);
+  } else {
+    deps.reporter.warn(
+      `OpsCrew's own firewall rule for device ${device} is gone, but the admin page ${page.name} may still be open to it and to others.${exposed === undefined ? "" : ` ${exposed.message} ${exposed.hint}`}`,
+    );
+  }
   deps.reporter.info(
     `A connection it already has open goes on until it closes. \`opscrew vpn remove ${device}${flag}\` takes the device off the network and ends it at once.`,
   );

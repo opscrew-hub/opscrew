@@ -4127,7 +4127,8 @@ function networkFilterStep(
 
 /**
  * The `admin-ports` step of `planNetwork` (120): the devices' ufw rules to a native game's pages;
- * without a rule left, OpsCrew's own go. With `closing` it only takes rules away and adds none.
+ * without a rule left, OpsCrew's own go. With `closing` it only takes rules away and adds none, and
+ * its script says when ufw is off on a server OpsCrew created, which the facts don't show.
  */
 function adminPortsStep(
   facts: HostFacts,
@@ -4142,7 +4143,11 @@ function adminPortsStep(
     return networkStep(
       "admin-ports",
       `Close the game's admin pages on ${p.address} to every device that isn't granted them`,
-      { ...networkFilterFields({ ...p, rules: [...p.rules] }), closing: true },
+      {
+        ...networkFilterFields({ ...p, rules: [...p.rules] }),
+        closing: true,
+        ...(facts.privilege === "docker" ? { sayUfwOff: true } : {}),
+      },
       blocker,
       facts.network !== null && gone.length === 0,
       `OpsCrew's own ufw rules for devices no longer granted a page are removed${gone.length === 0 ? "" : ` (${gone.map((rule) => `ufw allow ${rule}`).join("; ")})`}. None is added. Your own rules stay.`,

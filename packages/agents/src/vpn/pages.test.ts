@@ -90,6 +90,8 @@ async function world(
     password?: "set" | "not set";
     facts?: Partial<HostFacts>;
     interactive?: boolean;
+    /** What the server's steps say they left undone. */
+    notes?: string[];
   } = {},
 ) {
   const handler = new ScriptedApprovalHandler(o.answer ?? (() => true));
@@ -127,6 +129,7 @@ async function world(
         return {
           applied: plan.steps.filter((s) => s.state === "change").map((s) => s.id),
           skipped: [],
+          ...(o.notes === undefined ? {} : { notes: o.notes }),
         };
       },
     },
@@ -431,6 +434,10 @@ describe("opscrew vpn revoke for an admin page", () => {
     const step = stepOf(w.applies[0]?.plan, "admin-ports");
     expect(step).toMatchObject({ state: "change", params: { rules: "" } });
     expect(await w.grants()).toEqual([]);
+    expect(w.deps.reporter.text()).toContain(
+      "success: Device laptop may no longer open the admin page dashboard.",
+    );
+    expect(w.deps.reporter.text()).not.toContain("warn:");
   });
 
   describe.each([
@@ -512,6 +519,50 @@ describe("opscrew vpn revoke for an admin page", () => {
       expect(stepOf(w.applies[1]?.plan, "grant")?.params).toMatchObject({ remove: true });
       expect(await w.grants()).toEqual([LAPTOP]);
     });
+  });
+
+  it.each([
+    ["a rule that opens it to everyone", "active" as const, ["allow 8080/tcp"], '"allow 8080/tcp"'],
+    ["ufw off", "inactive" as const, [], "The firewall ufw is off on this server"],
+  ])(
+    "warns that the page is still open after the last revoke with %s",
+    async (_, ufw, more, why) => {
+      const base = native("ut99server", [LAPTOP]);
+      const prefix = prefixOf(base.plan);
+      const fresh = freshFacts({ user: "deploy", privilege: "sudo" });
+      const rule = `allow in on wg-opscrew0 from ${prefix}.100 to ${prefix}.1 port 8080 proto tcp`;
+      const w = await world(base, {
+        facts: {
+          privilege: "sudo",
+          firewall: {
+            ...fresh.firewall,
+            ufw,
+            ufwRules: [
+              { rule, comment: "opscrew-admin-page" },
+              ...more.map((one) => ({ rule: one, comment: null })),
+            ],
+          },
+        },
+      });
+      await vpnRevokePage(w.deps, "laptop", "dashboard", { services: w.services });
+      expect(await w.grants()).toEqual([]);
+      expect(w.applies[0]?.plan.findings).toEqual([]);
+      const warning = w.deps.reporter.lines.find((line) => line.level === "warn")?.message;
+      expect(warning).toContain("OpsCrew's own firewall rule for device laptop is gone");
+      expect(warning).toContain(why);
+      expect(warning).toContain("sudo ufw");
+      expect(w.deps.reporter.text()).not.toContain("may no longer open");
+    },
+  );
+
+  it("warns too when only the server's script saw that ufw is off", async () => {
+    const note = "The firewall ufw is off on this server.";
+    const w = await world(native("ut99server", [LAPTOP]), { notes: [note] });
+    await vpnRevokePage(w.deps, "laptop", "dashboard", { services: w.services });
+    const text = w.deps.reporter.text();
+    expect(text).toContain(`warn: ${note}`);
+    expect(text).toContain("may still be open to it and to others");
+    expect(text).not.toContain("may no longer open");
   });
 
   it("looks for the rules on a server they couldn't be read from", async () => {

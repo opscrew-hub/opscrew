@@ -2077,10 +2077,10 @@ systemctl start "$SERVICE"`,
  * comment on the interface. Before anything changes, a rule to add needs ufw on and denying
  * incoming traffic, and no rule of the user's that is the same: ufw would only change its comment,
  * and a later removal would then take the user's away. The rules to take away go first, and need
- * none of that. A step that is `closing` adds no rule.
+ * none of that. A step that is `closing` adds no rule, and with `sayUfwOff` it says when ufw is off.
  */
 function adminPortsScripts(step: HostStep): StepScripts {
-  const { closing, ...fields } = step.params;
+  const { closing, sayUfwOff, ...fields } = step.params;
   const p =
     fields.remove === true
       ? { ...params(step, AdminPortsRemoveParams), address: "", rules: [] }
@@ -2092,6 +2092,7 @@ function adminPortsScripts(step: HostStep): StepScripts {
       WANT: adminPortRules(p).join(";"),
       COMMENT: UFW_ADMIN_PAGE_COMMENT,
       CLOSING: closing === true,
+      SAY_UFW_OFF: sayUfwOff === true,
     },
     helpers: `${UFW_HELPERS}
 # The rules to have, and OpsCrew's on the interface now (from ufw_added), as "ufw allow" takes them.
@@ -2116,6 +2117,9 @@ fi
 extra | while IFS= read -r rule; do ufw --force delete allow $rule >/dev/null; done
 if [ -n "$new" ]; then
   printf '%s\\n' "$new" | while IFS= read -r rule; do ufw allow $rule comment "$COMMENT" >/dev/null; done
+fi
+if [ "$SAY_UFW_OFF" = true ] && ! ufw_active; then
+  echo "opscrew.note=The firewall ufw is off on this server, so nothing keeps others away from the game's admin pages. Allow SSH in it, then turn it on with: sudo ufw enable"
 fi`,
     failed: "The devices that may open the game's admin pages are not as planned in ufw.",
     doing: "setting who may open the game's admin pages",

@@ -2291,7 +2291,7 @@ export class FakeHost implements RemoteExec {
           if (!this.hasRule(rule)) this.ufwRules.push({ rule: `allow ${rule}`, comment: p.COMMENT ?? null });
         }
         this.ufwLog.push(`admin pages ${want.length}`);
-        return result();
+        return result(p.SAY_UFW_OFF === "true" && !this.ufwActive ? "opscrew.note=The firewall ufw is off on this server.\n" : "");
       }
 
       case "public-ssh.check":
