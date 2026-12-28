@@ -372,7 +372,7 @@ export function hostFindings(command: string) {
     adminPageOpen: (pages: string, rules: readonly string[]): HostFinding => ({
       code: "admin-page-open",
       message: `The server's firewall already lets others reach ${pages}: ${rules.map((rule) => `"${rule}"`).join(", ")}. Only the devices you grant may open it, and OpsCrew never removes your own rules.`,
-      hint: `Delete ${rules.length === 1 ? "that rule" : "those rules"} with "sudo ufw delete ${rules[0] ?? ""}"${rules.length === 1 ? "" : " and so on"}, ${rerun}.`,
+      hint: `Delete ${rules.length === 1 ? "that rule" : "those rules"} with "sudo ufw delete ${rules[0] ?? ""}"${rules.length === 1 ? "" : " and so on"}, ${rerun}. If something else needs ${rules.length === 1 ? "it" : "one"}, first add a rule for only the ports that needs.`,
     }),
     adminPageRuleUnclear: (pages: string, rules: readonly string[]): HostFinding => ({
       code: "admin-page-open",

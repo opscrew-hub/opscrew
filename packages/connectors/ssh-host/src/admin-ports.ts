@@ -14,9 +14,9 @@ import { z } from "zod";
 import { UFW_ADMIN_PAGE_COMMENT } from "./constants";
 import type { HostFacts } from "./facts";
 import type { HostFindings } from "./findings";
-import { NetworkInterfaceSchema, networkRange } from "./network";
+import { NetworkInterfaceSchema } from "./network";
 import { type NetworkFilterRule, sortedRules } from "./network-filter";
-import { networkHolds, ufwRuleExposes } from "./parse";
+import { ufwRuleCovers, ufwRuleExposes } from "./parse";
 import type { HostFinding } from "./types";
 
 /** The `admin-ports` step's parameters for a removal: every rule of the interface goes. */
@@ -48,16 +48,18 @@ export function adminPortRules(params: AdminPortsParams): string[] {
 /** The admin pages' rules on `iface` that inspection read, sorted, as {@link adminPortRules}. */
 export function adminPortRulesOn(facts: HostFacts, iface: string): string[] {
   return facts.firewall.ufwRules
-    .filter((rule) => isAdminPortRule(rule, iface))
+    .filter((rule) => adminPageInterface(rule) === iface)
     .map(({ rule }) => rule.slice("allow ".length))
     .sort();
 }
 
-function isAdminPortRule(
-  { rule, comment }: HostFacts["firewall"]["ufwRules"][number],
-  iface: string,
-): boolean {
-  return comment === UFW_ADMIN_PAGE_COMMENT && rule.startsWith(`allow in on ${iface} from `);
+/** The app's WireGuard interface an admin page's rule of OpsCrew's is on; undefined for another rule. */
+function adminPageInterface({
+  rule,
+  comment,
+}: HostFacts["firewall"]["ufwRules"][number]): string | undefined {
+  if (comment !== UFW_ADMIN_PAGE_COMMENT) return undefined;
+  return /^allow in on (wg-opscrew\d+) from /.exec(rule)?.[1];
 }
 
 /** `the admin page dashboard (TCP port 8080)`, for each page of `rules`. */
@@ -85,26 +87,18 @@ export function pagesOpened(rules: readonly NetworkFilterRule[], address: string
 }
 
 /**
- * `rule` as it reads for the other devices of the private network: its interface and the network's
- * addresses count as everyone's, so {@link ufwRuleExposes} says whether it lets them in.
+ * `rule` for everyone: without its interface and source, so {@link ufwRuleExposes} says whether its
+ * ports are known, whoever it lets in.
  */
-function forTheNetwork(rule: string, params: AdminPortsParams): string {
-  const range = networkRange(params.address);
-  const [base = ""] = range.split("/");
-  return rule
-    .replace(` on ${params.interface}`, " on network")
-    .replace(/ from (\d+\.\d+\.\d+\.\d+(?:\/\d+)?)/, (all, source: string) => {
-      const [start = ""] = source.split("/");
-      return networkHolds(range, start) || (source.includes("/") && networkHolds(source, base))
-        ? " from any"
-        : all;
-    });
+function forEveryone(rule: string): string {
+  return rule.replace(/ on \S+/, "").replace(/ from \S+/, " from any");
 }
 
 /**
  * Why the pages of `params` can't be opened to a device on this server (D6), or `undefined`: ufw
- * must be on, deny incoming traffic, and have no rule that lets others reach a page's port, or that
- * OpsCrew can't read. Without a page to open nothing is needed.
+ * must be on, deny incoming traffic, and have no rule but OpsCrew's own for admin pages that covers
+ * a page's port, whoever it lets in, or whose ports OpsCrew can't read. Without a page to open
+ * nothing is needed.
  *
  * On a server OpsCrew created the login can't read whether ufw is on: there only the step's script
  * checks that, before it changes anything.
@@ -125,20 +119,16 @@ export function adminPortsBlocker(
   if (ufwDefaults?.incoming !== "deny" && ufwDefaults?.incoming !== "reject") {
     return findings.adminPageUfwAllows(pages);
   }
-  const others = ufwRules.filter((rule) => !isAdminPortRule(rule, params.interface));
-  const exposed = (result: "open" | "unknown") =>
-    others
-      .filter(({ rule }) =>
-        rules.some(
-          ({ port }) =>
-            ufwRuleExposes(rule, port, "tcp", facts.wireguardInterfaces) === result ||
-            ufwRuleExposes(forTheNetwork(rule, params), port, "tcp") === result,
-        ),
-      )
-      .map(({ rule }) => rule);
-  const open = exposed("open");
+  const others = ufwRules
+    .filter((rule) => adminPageInterface(rule) === undefined)
+    .map(({ rule }) => rule);
+  const open = others.filter((rule) =>
+    rules.some(({ port }) => ufwRuleCovers(rule, port, "tcp").covers),
+  );
   if (open.length > 0) return findings.adminPageOpen(pages, open);
-  const unknown = exposed("unknown");
+  const unknown = others.filter((rule) =>
+    rules.some(({ port }) => ufwRuleExposes(forEveryone(rule), port, "tcp") === "unknown"),
+  );
   if (unknown.length > 0) return findings.adminPageRuleUnclear(pages, unknown);
   if (ufwIpv6 === false && facts.addresses.some((one) => one.family === "ipv6" && one.public)) {
     return findings.adminPageOpenOverIpv6(pages);

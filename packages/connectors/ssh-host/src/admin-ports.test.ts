@@ -201,6 +201,10 @@ describe("planning a native game's admin pages", () => {
       `allow in on ${IFACE}`,
       `allow in on ${IFACE} to any port 8080 proto tcp`,
       "allow from 10.200.4.0/24 to any port 8080 proto tcp",
+      // Another VPN of the user's, and the home network.
+      "allow in on tailscale0",
+      "allow from 192.168.1.0/24 to any port 8080",
+      "allow from 192.168.1.0/24",
       // The very rule OpsCrew would add, but the user's own.
       OWN("10.200.4.100"),
     ]) {
@@ -209,16 +213,34 @@ describe("planning a native game's admin pages", () => {
       const plan = await planPages(fake, [LAPTOP]);
       expectBlocked(plan, /already lets others reach/);
       expect(plan.findings[0]?.message, rule).toContain(`"${rule}"`);
+      expect(plan.findings[0]?.hint, rule).toContain(`sudo ufw delete ${rule}`);
     }
   });
 
+  it("goes on beside another app's own admin page rule, and rules for other ports", async () => {
+    const fake = await ownServer();
+    fake.ufwRules.push(
+      {
+        rule: "allow in on wg-opscrew1 from 10.200.5.100 to 10.200.5.1 port 8080 proto tcp",
+        comment: UFW_ADMIN_PAGE_COMMENT,
+      },
+      { rule: "allow in on tailscale0 to any port 22 proto tcp", comment: null },
+      { rule: "allow from 192.168.1.0/24 to any port 9443", comment: null },
+    );
+    const plan = await planPages(fake, [LAPTOP]);
+    expect(plan.findings).toEqual([]);
+    expect(pageStep(plan)?.state).toBe("change");
+  });
+
   it("stops at a rule it can't read, and at a public IPv6 address ufw doesn't filter", async () => {
-    const unclear = await ownServer();
-    unclear.ufwRules.push({ rule: "allow 'My Panel'", comment: null });
-    const plan = await planPages(unclear, [LAPTOP]);
-    expect(plan.findings[0]).toMatchObject({ code: "admin-page-open" });
-    expect(plan.findings[0]?.message).toContain("My Panel");
-    expect(pageStep(plan)?.state).toBe("blocked");
+    for (const rule of ["allow 'My Panel'", "allow from 192.168.1.0/24 to any app 'My Panel'"]) {
+      const unclear = await ownServer();
+      unclear.ufwRules.push({ rule, comment: null });
+      const plan = await planPages(unclear, [LAPTOP]);
+      expect(plan.findings[0], rule).toMatchObject({ code: "admin-page-open" });
+      expect(plan.findings[0]?.message).toContain("My Panel");
+      expect(pageStep(plan)?.state).toBe("blocked");
+    }
 
     const ipv6 = await ownServer();
     ipv6.ufwIpv6 = "no";

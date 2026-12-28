@@ -132,7 +132,10 @@ prints the address, such as `http://10.200.4.1:8080`.
 - **A game without Docker** listens on every address of the server, so only the server's firewall
   keeps others out. The grant stops before any change unless
   [ufw](https://help.ubuntu.com/community/UFW) is on and denies incoming traffic, and also when a
-  rule of yours opens the page's port to others. OpsCrew names that rule and never removes it.
+  rule of yours opens the page's port to anyone, even only to your home network or another VPN.
+  OpsCrew names that rule and never removes it. A Tailscale you installed yourself with its default
+  settings [may accept its own traffic before ufw sees it](https://tailscale.com/kb/1593/netfilter-modes),
+  so its machines may reach the page, and OpsCrew's check can't see that.
 
 Close the page to the device again with
 
