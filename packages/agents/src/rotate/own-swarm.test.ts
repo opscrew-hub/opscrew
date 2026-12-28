@@ -620,6 +620,32 @@ describe("rotateServices on the user's own Docker Swarm (#631)", () => {
     ]);
   });
 
+  it("goes on with an undo though a service has started again since it was changed back", async () => {
+    const w = await world();
+    const { stack } = w.manager;
+    const before = await current(w);
+    for (const units of [3, 4]) {
+      // Every round is done, so the settings of cache have the new value alone.
+      kill(w, 6);
+      await expect(w.rotate(NAMES)).rejects.toThrow("killed");
+      const next = await pendingNew(w);
+      const undo = kill(w, units);
+      await expect(w.rotate(NAMES, { undo: true })).rejects.toThrow("killed");
+      expect(undo.at).toBe(
+        units === 3
+          ? "Starting search again with the old value on your Docker Swarm"
+          : "Switching the app back to the old values on your Docker Swarm",
+      );
+      expect(stack.accepts.get("cache")).toContain(before.get("cache/password"));
+      stack.restart("cache");
+      expect([...(stack.accepts.get("cache") ?? [])]).toEqual([next.get("cache/password")]);
+
+      await w.rotate(NAMES, { undo: true });
+      expectOn(w, before, next);
+      expect(await current(w)).toEqual(before);
+    }
+  });
+
   it("goes back when the undo comes before Swarm began to replace a service", async () => {
     const w = await world();
     const { stack } = w.manager;

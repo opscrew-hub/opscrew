@@ -136,6 +136,15 @@ export class FakeSwarmStack {
     }
   }
 
+  /** The copies of `name` end by themselves, and Swarm starts others with the same settings. */
+  restart(name: string): void {
+    const service = this.services.get(name);
+    if (service === undefined) throw new Error(`The stack has no ${name}.`);
+    const ended = service.copies.filter(({ state }) => state === "running");
+    for (const copy of ended) copy.state = "shutdown";
+    for (const { node } of ended) service.copies.push(this.#start(name, service.env, node));
+  }
+
   /** What `command` with `env` does in the running container `id`; its exit code. */
   exec(id: string, command: readonly string[], env: Readonly<Env>): number {
     const [name, copy] = this.#copy(id);
