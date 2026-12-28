@@ -353,6 +353,7 @@ const APP_STEPS: ReadonlySet<HostStepId> = new Set([
   "tunnel-connector",
   "network",
   "network-filter",
+  "admin-ports",
   "grant",
 ]);
 
