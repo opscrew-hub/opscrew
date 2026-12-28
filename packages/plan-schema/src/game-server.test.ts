@@ -1507,6 +1507,8 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
             encryptedNetworks.push(value);
             continue;
           }
+          // Feature 116 (T11607): optional `environment.encryptedEnvFile`.
+          if (key === "encryptedEnvFile" && "deploySource" in node && "runner" in node) continue;
           // Issue #623: `app.single`, a web process that must never run twice.
           if (key === "single" && "healthCheck" in node && "healthPath" in node) continue;
           // Issue #650: the check of LinuxGSM's game, the third kind.
