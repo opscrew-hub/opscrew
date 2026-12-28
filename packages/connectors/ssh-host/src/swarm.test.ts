@@ -838,15 +838,110 @@ describe("applySwarmPlan", () => {
 describe("what a credential rotation asks of the manager (#631)", () => {
   const holder = `rotation ${"1".repeat(64)}`;
   const hold = { clusterId: CLUSTER_ID, stackName: "opscrew-shop", holder };
-  /** A manager that answers every script with `result`. */
-  const answering = (result: Partial<CommandResult>): RemoteExec => ({
-    host: "203.0.113.10",
-    run: async () => ({ exitCode: 0, stdout: "", stderr: "", timedOut: false, ...result }),
+  const turn = { run: 3, again: "opscrew rotate db" };
+  const db = { stackName: "opscrew-shop", service: "db", nodeId: NODE_ID };
+  const pair = { old: `it's "${sha256Hex("old")}"`, new: `$HOME ${sha256Hex("new")}` };
+  const base64 = (value: string) => Buffer.from(value, "utf8").toString("base64");
+  const STACK_FILE = swarmStackFilePath("shop");
+  const files = new Map([[STACK_FILE, "a".repeat(64)]]);
+
+  /** A manager that answers every script with `result`, and what it got. */
+  function manager(result: Partial<CommandResult> = {}) {
+    const sent: { script: string; input: unknown }[] = [];
+    const remote: RemoteExec = {
+      host: "203.0.113.10",
+      run: async (command, options) => {
+        sent.push({ script: command.replaceAll("'\\''", "'"), input: options?.input });
+        return { exitCode: 0, stdout: "", stderr: "", timedOut: false, ...result };
+      },
+    };
+    return { remote, sent };
+  }
+
+  it("sends a command's two values on its input alone, with a line that ends them", async () => {
+    const { remote, sent } = manager({ stdout: "exit 0\n" });
+    const command = ["sh", "-c", 'client "$OPSCREW_NEW"'];
+    await swarmServiceExec(remote, hold, db, command, pair);
+    expect(sent.map(({ input }) => input)).toEqual([
+      `${base64(pair.old)}\n${base64(pair.new)}\n.\n`,
+    ]);
+    const script = sent[0]?.script ?? "";
+    expect(script).toContain('docker exec -e OPSCREW_OLD -e OPSCREW_NEW "$_id" ');
+    for (const value of [sha256Hex("old"), sha256Hex("new"), ...Object.values(pair).map(base64)]) {
+      expect(script).not.toContain(value);
+    }
+  });
+
+  it.each([
+    ["none\n", undefined],
+    ["exit 0\n", 0],
+    ["exit 3\n", 3],
+  ])("reads how the command ended from %j", async (stdout, code) => {
+    const { remote } = manager({ stdout });
+    expect(await swarmServiceExec(remote, hold, db, ["true"], pair)).toBe(code);
+  });
+
+  it.each<[string, Partial<CommandResult>]>([
+    ["hold of the app on your Docker Swarm is gone, so OpsCrew changed nothing", { exitCode: 7 }],
+    ["could not run a command in db on your Docker Swarm (exit code 1)", { exitCode: 1 }],
+    ["(exit code 0)", { stdout: "" }],
+    ["(timed out)", { stdout: "exit 0\n", timedOut: true }],
+  ])("takes no command as done that says: %s", async (message, result) => {
+    const { remote } = manager(result);
+    await expect(swarmServiceExec(remote, hold, db, ["true"], pair)).rejects.toMatchObject({
+      code: "COMMAND_FAILED",
+      message: expect.stringContaining(message),
+    });
+  });
+
+  it("takes the hold under the deploys' lock, once the turn and the files were checked", async () => {
+    const { remote, sent } = manager();
+    await holdSwarmApp(remote, hold, { ...turn, rotated: `${holder} 1` }, files);
+    expect(sent).toHaveLength(1);
+    const script = sent[0]?.script ?? "";
+    for (const line of [
+      `CLUSTER_ID='${CLUSTER_ID}'`,
+      "STACK_NAME='opscrew-shop'",
+      "LAST_RUN='2'",
+      "STARTED='false'",
+      `HOLDER='${holder}'`,
+      "HOLD_FILE='/srv/apps/shop/.snapshots/.held'",
+      "ROTATED_FILE='/srv/apps/shop/.snapshots/.rotated'",
+      `ROTATED='${holder} 1'`,
+      "LOCK_FILE='/srv/apps/shop/.swarm.lock'",
+      `FILES='${"a".repeat(64)} ${STACK_FILE}'`,
+    ]) {
+      expect(script).toContain(`\n${line}\n`);
+    }
+    const order = [
+      "until flock -n 9",
+      'if [ -e "$HOLD_FILE" ]',
+      '[ "$_rotated" = "$ROTATED" ]',
+      'sha256sum < "$2"',
+      'mv "$HOLD_FILE.tmp.$$" "$HOLD_FILE"',
+    ].map((part) => script.indexOf(part));
+    expect(order).not.toContain(-1);
+    expect(order).toEqual([...order].sort((one, other) => one - other));
+  });
+
+  it.each([
+    [3, "no longer an active manager of the Docker Swarm"],
+    [4, "stack on your Docker Swarm changed meanwhile"],
+    [5, "release command of another deploy of this app still runs"],
+    [6, "for over 60 seconds"],
+    [7, "Another credential rotation of this app is unfinished"],
+  ])("refuses with what stands in the hold's way (exit status %i)", async (exitCode, message) => {
+    await expect(
+      holdSwarmApp(manager({ exitCode }).remote, hold, turn, files),
+    ).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining(message),
+    });
   });
 
   it("says how to end a hold whose computer is gone (113)", async () => {
-    const turn = { run: 3, started: false, again: "opscrew provision" };
-    const held = requireSwarmTurn(answering({ exitCode: 7 }), hold.stackName, turn);
+    const mine = { run: 3, started: false, again: "opscrew provision" };
+    const held = requireSwarmTurn(manager({ exitCode: 7 }).remote, hold.stackName, mine);
     await expect(held).rejects.toMatchObject({
       code: "PHASE_PRECONDITION",
       message: expect.stringContaining("Another credential rotation of this app is unfinished"),
@@ -854,6 +949,42 @@ describe("what a credential rotation asks of the manager (#631)", () => {
         /on the computer that began it.*`docker stack ps opscrew-shop`.*delete \/srv\/apps\/shop\/\.snapshots\/\.held there.*rotated again/,
       ),
     });
+  });
+
+  it("says so when the manager doesn't answer or a read fails", async () => {
+    const results: Partial<CommandResult>[] = [{ timedOut: true }, { exitCode: 1 }];
+    for (const result of results) {
+      const { remote } = manager(result);
+      for (const read of [
+        () => swarmFileDigests(remote, [STACK_FILE]),
+        () => swarmServiceStart(remote, db),
+        () => lastSwarmRotation(remote, hold.stackName),
+      ]) {
+        await expect(read()).rejects.toMatchObject({
+          code: "COMMAND_FAILED",
+          message: expect.stringContaining("Nothing was changed."),
+        });
+      }
+      for (const change of [
+        () => holdSwarmApp(remote, hold, turn, files),
+        () => releaseSwarmApp(remote, hold),
+      ]) {
+        await expect(change()).rejects.toMatchObject({
+          code: "COMMAND_FAILED",
+          message: expect.stringContaining(result.timedOut ? "(timed out)" : "(exit code 1)"),
+        });
+      }
+    }
+  });
+
+  it("reads a start command and entrypoint, each only when the container has one", async () => {
+    const start = (stdout: string) => swarmServiceStart(manager({ stdout }).remote, db);
+    expect(await start('[["mysqld"],["docker-entrypoint.sh"]]\n')).toEqual({
+      command: ["mysqld"],
+      entrypoint: ["docker-entrypoint.sh"],
+    });
+    expect(await start('[null,["/server"]]\n')).toEqual({ entrypoint: ["/server"] });
+    expect(await start("")).toBeUndefined();
   });
 });
 
@@ -1370,6 +1501,21 @@ esac`,
           } finally {
             h.dispose();
           }
+        }
+      });
+
+      it("holds nothing while another deploy has the lock", async () => {
+        const h = deployed();
+        h.stub("flock", "exit 1");
+        h.stub("sleep", "");
+        try {
+          await expect(holdSwarmApp(shellRemote(h), hold, turn, files)).rejects.toMatchObject({
+            code: "PHASE_PRECONDITION",
+            message: expect.stringContaining("for over 60 seconds"),
+          });
+          expect(h.exists(HELD_FILE)).toBe(false);
+        } finally {
+          h.dispose();
         }
       });
 
