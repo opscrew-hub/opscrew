@@ -119,7 +119,7 @@ interface Prepared {
   files: ReadonlyMap<string, string>;
   /** The stack's environment with the app and its services on these sides. */
   envOf: (on: StackSides) => Record<string, string>;
-  /** The hash the approval is bound to. */
+  /** The hash the approval is bound to: the rotation's, the plan's and the rounds'. */
   bound: string;
   /** Whether this command's run is on the Swarm already. */
   started: boolean;
@@ -274,10 +274,13 @@ export async function rotateOwnSwarmServices(
       const app = apps[on.app];
       return ownSwarmStackEnv(whole, { app, appNames, opscrew }, heldPreviousValues(plan, app));
     };
-    const hash = swarmPlanHash(swarmPlan);
+    const planned = swarmPlanHash(swarmPlan);
+    // The approval covers the rounds too, which the stack file doesn't name.
+    const what = rounds.map((round) => round.what);
+    const hash = sha256Hex(canonicalJson({ plan: planned, rounds: what }));
     prepared = {
       plan: swarmPlan,
-      hash,
+      hash: planned,
       stackContent: whole.stack.content,
       configFiles,
       files,
@@ -287,7 +290,7 @@ export async function rotateOwnSwarmServices(
     };
     return {
       hash,
-      what: `The Swarm plan's hash: ${hash}. It deploys the stack ${stack} from ${stackFile} (sha256 ${sha256Hex(whole.stack.content).slice(0, 12)}) with the image that runs now, ${rounds.length === 1 ? "once" : `${rounds.length} times`}: ${listText(rounds.map(({ what }) => what))}.`,
+      what: `The Swarm plan's hash: ${planned}. It deploys the stack ${stack} from ${stackFile} (sha256 ${sha256Hex(whole.stack.content).slice(0, 12)}) with the image that runs now, ${what.length === 1 ? "once" : `${what.length} times`}: ${listText(what)}.`,
     };
   };
   /** Sends `round` with the values of `on`, only under the rotation's (or its undo's) `approval`. */

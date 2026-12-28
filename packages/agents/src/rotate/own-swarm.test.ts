@@ -685,6 +685,23 @@ describe("rotateServices on the user's own Docker Swarm (#631)", () => {
     }
   });
 
+  it("asks again, by another hash, to send the stack another number of times (113)", async () => {
+    // No service says which deploy sent it, so the stack file is the same one each time.
+    const w = await world(plan([], []));
+    kill(w, 4);
+    await expect(w.rotate(["db", "cache"])).rejects.toThrow("killed");
+    await w.rotate(["db", "cache"]);
+    const [first, second] = rotationRequests(w);
+    const planned = (details = "") => /The Swarm plan's hash: ([0-9a-f]{64})\./.exec(details)?.[1];
+    expect(planned(first?.details)).toMatch(/^[0-9a-f]{64}$/);
+    expect(planned(second?.details)).toBe(planned(first?.details));
+    expect(first?.details).toContain(
+      "2 times: switching the app to the new values and starting db and cache again with the new value.",
+    );
+    expect(second?.details).toContain("once: starting db and cache again with the new value.");
+    expect(second?.planHash).not.toBe(first?.planHash);
+  });
+
   it("goes back when the undo comes before Swarm began to replace a service", async () => {
     const w = await world();
     const { stack } = w.manager;
