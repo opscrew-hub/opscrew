@@ -1,5 +1,5 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: Compose interpolation in sample YAML, not JavaScript templates.
-import type { RemoteExec } from "@opscrew/contracts";
+import type { CommandResult, RemoteExec } from "@opscrew/contracts";
 import { canonicalJson, sha256Hex } from "@opscrew/core";
 import { describe, expect, it } from "vitest";
 import { SH_AVAILABLE } from "./__fixtures__/helpers";
@@ -832,6 +832,28 @@ describe("applySwarmPlan", () => {
     expect(calls).toHaveLength(1);
     expect(calls[0]?.command).toContain('docker stack rm "$STACK_NAME"');
     expect(calls[0]?.command).toContain('"active true $CLUSTER_ID"');
+  });
+});
+
+describe("what a credential rotation asks of the manager (#631)", () => {
+  const holder = `rotation ${"1".repeat(64)}`;
+  const hold = { clusterId: CLUSTER_ID, stackName: "opscrew-shop", holder };
+  /** A manager that answers every script with `result`. */
+  const answering = (result: Partial<CommandResult>): RemoteExec => ({
+    host: "203.0.113.10",
+    run: async () => ({ exitCode: 0, stdout: "", stderr: "", timedOut: false, ...result }),
+  });
+
+  it("says how to end a hold whose computer is gone (113)", async () => {
+    const turn = { run: 3, started: false, again: "opscrew provision" };
+    const held = requireSwarmTurn(answering({ exitCode: 7 }), hold.stackName, turn);
+    await expect(held).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("Another credential rotation of this app is unfinished"),
+      hint: expect.stringMatching(
+        /on the computer that began it.*`docker stack ps opscrew-shop`.*delete \/srv\/apps\/shop\/\.snapshots\/\.held there.*rotated again/,
+      ),
+    });
   });
 });
 

@@ -212,7 +212,9 @@ On your own Swarm, `npx opscrew provision` stops before it changes anything ther
 
 **When it stops partway,** for example because a copy doesn't get healthy, run the same command again
 and it goes on, or add `--undo` to go back to the old values. Undoing works until the old password
-begins to be dropped. Deploys stay stopped until one of the two has run to its end.
+begins to be dropped. Deploys stay stopped until one of the two has run to its end. Both work only on
+the computer that began it; if that one is gone, see
+[below](#when-the-computer-that-began-it-is-gone).
 `docker stack ps opscrew-<app>` on the manager shows which copy doesn't run and why.
 
 On your own Swarm, a service's one-time setup (`db-init`) runs again during a rotation. It can fail
@@ -227,6 +229,28 @@ old password opens nothing. The previous key that Laravel and Better Auth keep o
 
 A secret you gave the app yourself, such as a payment provider's key, isn't rotated here: make the new
 one at the provider, change it in your file of values and run `npx opscrew provision`.
+
+### When the computer that began it is gone
+
+The new passwords of an unfinished rotation are only on the computer that began it. When that
+computer is lost, no other one can finish or undo the rotation, and on your own Swarm its hold goes on
+stopping every deploy. End it by hand:
+
+1. Make sure that nobody runs the rotation any more.
+2. **Look at the app** on the manager: `docker stack ps opscrew-<app>` shows whether every copy runs.
+   Then open the app and try something that reads its data. `npx opscrew logs` shows a login that
+   failed.
+3. **Delete the hold** on the manager: `rm /srv/apps/<app>/.snapshots/.held`.
+4. **Run `npx opscrew provision`** on the computer you deploy from now. Passwords it doesn't have yet,
+   it takes over from the Swarm. If it says that it keeps another one than the app has, the app already
+   runs on the new one: take that service's old password out of `generated_values.json`
+   ([where it is](builders.md#an-installer-that-asks-for-the-databases-password); PostgreSQL's is
+   `dbPassword`) and run it again.
+5. **Rotate a service again when the app can't log in to it,** also when that shows only now: the lost
+   rotation had changed its password, and the Swarm's settings don't have the new one.
+   `npx opscrew rotate <service>` gives both another. PostgreSQL takes it without the lost one. For a
+   service that asks for it, such as Neo4j, first follow its own documentation for a lost password and
+   set the one that the stack has.
 
 ## Variables named like OpsCrew's own
 

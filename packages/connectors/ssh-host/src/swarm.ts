@@ -1417,6 +1417,10 @@ export function swarmOvertaken(again: string): OpsCrewError {
 /** The folder of the app whose stack is `stackName`, on the manager. */
 const appFolder = (stackName: string) => `${APPS_DIR}/${stackName.slice(STACK_PREFIX.length)}`;
 
+/** What to do after a rotation whose computer is gone, in OpsCrew's guide. */
+const ROTATION_GUIDE =
+  "https://docs.opscrew.dev/docker-swarm/#when-the-computer-that-began-it-is-gone";
+
 /** Where the hold of the app whose stack is `stackName` lies on the manager. */
 const holdFile = (stackName: string) => `${appFolder(stackName)}/${HOLD_FILE}`;
 
@@ -1442,7 +1446,7 @@ function checkTurn(result: CommandResult, stackName: string, turn: SwarmTurn | u
       "PHASE_PRECONDITION",
       "Another credential rotation of this app is unfinished and holds its stack on your Docker Swarm, so OpsCrew stopped before its next change.",
       {
-        hint: `Finish that rotation with \`opscrew rotate <name>\` on the computer that began it, or put the old values back with --undo. Then run \`${turn.again}\` again.`,
+        hint: `Finish that rotation with \`opscrew rotate <name>\` on the computer that began it, or put the old values back with --undo. Then run \`${turn.again}\` again. If that computer is gone, look on the manager whether the app runs (\`docker stack ps ${stackName}\`) and delete ${holdFile(stackName)} there. A service that the app can't log in to any more must then be rotated again: ${ROTATION_GUIDE}`,
       },
     );
   }
