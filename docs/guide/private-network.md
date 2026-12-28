@@ -103,9 +103,9 @@ adminPorts:
 Listing a page opens nothing. `opscrew design` keeps it and says who may open it. OpsCrew refuses a
 port that is public too, a port the server needs itself (22, 80 and 443), a game's console (RCON or
 Telnet), and a name a service has. A page needs a server OpsCrew created or
-[one you already have](own-server.md), without Docker Swarm. An app with a page in its own container
-stops its old version before it starts the new one (`deploy.strategy: recreate`), because two copies
-can't hold the page's port at once.
+[one you already have](own-server.md), without Docker Swarm. For a page in the app's own container,
+also set `deploy.strategy` to `recreate` in the same file: two copies can't hold the page's port at
+once, so each deploy stops the old version before it starts the new one.
 
 **2. Set the page's admin password.** OpsCrew makes no login for a page: you sign in with the app's
 own. For the games OpsCrew knows, the guide says
