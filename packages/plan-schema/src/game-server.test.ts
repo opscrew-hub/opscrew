@@ -1435,6 +1435,9 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
           // Feature 100: `scaling.workerAutoscale` and `scaling.pool` beside `scaling.autoscale`.
           if ("autoscale" in node && (key === "workerAutoscale" || key === "pool")) continue;
           // Feature 106: `tuning`, the servers it is on, and `tuning` before a move.
+          if ("dataEncryption" in node && key === "tuning") continue;
+          if ("running" in node && key === "tuning") continue;
+          if ("generatedBy" in node && key === "tuned") continue;
           // Feature 120: `adminPorts`, and a page's grant to a device (`access: admin`).
           if (key === "adminPorts" && "schemaVersion" in node) continue;
           if (key === "access" && "device" in node && "service" in node) {
@@ -1442,9 +1445,6 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
             out[key] = { ...access, enum: access.enum.filter((name) => name !== "admin") };
             continue;
           }
-          if ("dataEncryption" in node && key === "tuning") continue;
-          if ("running" in node && key === "tuning") continue;
-          if ("generatedBy" in node && key === "tuned") continue;
           // Issue #599: the names an edge has its certificates for.
           if ("generatedBy" in node && key === "edgeNames") continue;
           // Feature 105: `retarget.lost`, a move off a server that is gone.
