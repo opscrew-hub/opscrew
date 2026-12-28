@@ -59,6 +59,9 @@ export const COPY_CONTROL_WORKERS_VERSION = 6;
 /** The version installed on a kept web copy behind a provider load balancer (feature 112). */
 export const COPY_CONTROL_GATE_VERSION = 7;
 
+/** The version installed on a kept copy that supports multi-server crash-loop rollback (feature 115). */
+export const COPY_CONTROL_ROLLBACK_VERSION = 8;
+
 /**
  * In an app's folder on a copy server: an empty file per worker the controller stopped there. A
  * deploy on that server reads it (`IDLE_WORKERS_DIR` in iac-templates).
@@ -187,6 +190,23 @@ export const CopyControlStatusSchema = z.strictObject({
   gate: z.enum(["open", "closed"]).optional(),
   /** UTC epoch seconds of the latest self-start recorded on this copy (feature 112). */
   selfStartedAt: z.number().int().nonnegative().nullable().optional(),
+  /** Verified finished release digest on this copy (feature 115, v8). */
+  currentDigest: z.string().nullable().optional(),
+  /** Running `APP_IMAGE` digest in `.env` on this copy (feature 115, v8). */
+  runningDigest: z.string().nullable().optional(),
+  /** Recorded previous release digest matching `.env.previous` and `.release.previous` (feature 115, v8). */
+  previousDigest: z.string().nullable().optional(),
+  /** True when `previousDigest` is present in Docker locally (feature 115, v8). */
+  previousImagePresent: z.boolean().optional(),
+  /**
+   * True when `.release`, `.release.previous`, and live settings files have identical hashes,
+   * false when they differ, null when unknown (feature 115 D4; the hash itself is never printed).
+   */
+  settingsUnchanged: z.boolean().nullable().optional(),
+  /** True when `.controllers/start.sh` is an executable regular file (feature 115, v8). */
+  hasStartScript: z.boolean().optional(),
+  /** True when a deploy, hold, stop, close, pause, or lock is active on this copy (feature 115, v8). */
+  busy: z.boolean().optional(),
 });
 export type CopyControlStatus = z.infer<typeof CopyControlStatusSchema>;
 
@@ -238,6 +258,25 @@ if [ -n "$WORKERS" ]; then
   case ",$WORKERS," in *",$worker,"*) ;; *) refuse worker 2 ;; esac
   set -- status
   cmd=status
+fi
+`;
+
+/** Workers command router when v8 rollback is enabled: also permits `status` and `rollback <digest>`. */
+const WORKERS_ROLLBACK_COMMAND = `worker=""
+if [ -n "$WORKERS" ]; then
+  case "$cmd $#" in
+    "worker-status 2" | "worker-start 2" | "worker-stop 2") worker="$2" ;;
+    "worker-status "* | "worker-start "* | "worker-stop "*) refuse args 2 ;;
+    "status 1" | "rollback 2") ;;
+    "status "* | "rollback "*) refuse args 2 ;;
+    *) refuse command 2 ;;
+  esac
+  if [ -n "$worker" ]; then
+    case "$worker" in "" | -* | *[!a-z0-9-]*) refuse worker 2 ;; esac
+    case ",$WORKERS," in *",$worker,"*) ;; *) refuse worker 2 ;; esac
+    set -- status
+    cmd=status
+  fi
 fi
 `;
 
@@ -348,14 +387,104 @@ fi
  * workers accepts ONLY `worker-status`, `worker-start` and `worker-stop`, each with one of those
  * names; without the option the text is version {@link COPY_CONTROL_VERSION}'s.
  */
-export function renderCopyControlScript(o: { workers?: boolean; gate?: boolean } = {}): string {
+/**
+ * POSIX helpers for Feature 115 (v8): JSON string extraction, canonical D4 settings hash check
+ * (computed on disk and compared locally — never printed), and copy-level busy/wait check.
+ */
+const ROLLBACK_HELPERS = `json_str_file() {
+  if [ -L "$2" ] || [ ! -f "$2" ]; then return 1; fi
+  awk -v k="$1" '
+    { buf = buf " " $0 }
+    END {
+      pat = "\\"" k "\\"[ \\t\\r\\n]*:[ \\t\\r\\n]*\\"[^\\"]*\\""
+      if (match(buf, pat)) {
+        m = substr(buf, RSTART, RLENGTH)
+        sub(/^"[^"]+"[ \\t\\r\\n]*:[ \\t\\r\\n]*"/, "", m)
+        sub(/"$/, "", m)
+        print m
+      }
+    }' "$2" 2>/dev/null || true
+}
+
+env_image_file() {
+  if [ -L "$1" ] || [ ! -f "$1" ]; then return 0; fi
+  sed -n 's/^APP_IMAGE=//p' "$1" 2>/dev/null | head -n 1 | tr -d '\\r'
+}
+
+live_settings_hash() {
+  _lsh_list=$(
+    for _sf in app.env release.db.env worker.db.env; do
+      if [ -L "$APP_DIR/$_sf" ]; then exit 2; fi
+      if [ -f "$APP_DIR/$_sf" ]; then
+        _sf_h=""
+        if command -v sha256sum >/dev/null 2>&1; then
+          _sf_h=$(sha256sum < "$APP_DIR/$_sf" | cut -c 1-64)
+        elif command -v shasum >/dev/null 2>&1; then
+          _sf_h=$(shasum -a 256 < "$APP_DIR/$_sf" | cut -c 1-64)
+        fi
+        valid_hex64 "$_sf_h" || exit 2
+        printf '%s:%s\\n' "$_sf" "$_sf_h"
+      fi
+    done
+  ) || return 1
+  [ -n "$_lsh_list" ] || return 1
+  _lsh_hex=""
+  if command -v sha256sum >/dev/null 2>&1; then
+    _lsh_hex=$(printf '%s\\n' "$_lsh_list" | sha256sum | cut -c 1-64)
+  elif command -v shasum >/dev/null 2>&1; then
+    _lsh_hex=$(printf '%s\\n' "$_lsh_list" | shasum -a 256 | cut -c 1-64)
+  fi
+  valid_hex64 "$_lsh_hex" || return 1
+  printf '%s' "$_lsh_hex"
+}
+
+settings_unchanged_state() {
+  if [ -L "$APP_DIR/.release" ] || [ -L "$APP_DIR/.release.previous" ]; then
+    printf 'null'
+    return 0
+  fi
+  _su_cur=$(json_str_file settingsHash "$APP_DIR/.release" || true)
+  _su_prev=$(json_str_file settingsHash "$APP_DIR/.release.previous" || true)
+  _su_live=$(live_settings_hash || true)
+  if ! valid_hex64 "$_su_cur" || ! valid_hex64 "$_su_prev" || ! valid_hex64 "$_su_live"; then
+    printf 'null'
+    return 0
+  fi
+  if [ "$_su_cur" = "$_su_prev" ] && [ "$_su_cur" = "$_su_live" ]; then
+    printf 'true'
+  else
+    printf 'false'
+  fi
+}
+
+copy_is_busy() {
+  if [ -L "$APP_DIR/.start.lock" ] || [ -L "$APP_DIR/.snapshots" ]; then return 0; fi
+  if ${holdTest("$APP_DIR")} || ${closedTest("$APP_DIR")} || [ -f "$APP_DIR/.stopped" ] || [ -f "$APP_DIR/.controllers/paused" ]; then
+    return 0
+  fi
+  if [ -d "$APP_DIR/.crypt" ] && [ ! -f "/run/opscrew-crypt/$APP.unlocked" ]; then
+    return 0
+  fi
+  if ! (exec 9>"$APP_DIR/.start.lock" && flock -n 9) 2>/dev/null; then
+    return 0
+  fi
+  return 1
+}
+`;
+
+export function renderCopyControlScript(
+  o: { workers?: boolean; gate?: boolean; rollback?: boolean } = {},
+): string {
   const w = o.workers === true;
   const g = o.gate === true;
-  const version = g
-    ? COPY_CONTROL_GATE_VERSION
-    : w
-      ? COPY_CONTROL_WORKERS_VERSION
-      : COPY_CONTROL_VERSION;
+  const r = o.rollback === true;
+  const version = r
+    ? COPY_CONTROL_ROLLBACK_VERSION
+    : g
+      ? COPY_CONTROL_GATE_VERSION
+      : w
+        ? COPY_CONTROL_WORKERS_VERSION
+        : COPY_CONTROL_VERSION;
   const takeLock = g
     ? `take_lock() {
   if [ -L "$APP_DIR/.start.lock" ] || [ -L "$APP_DIR/.snapshots" ]; then refuse symlink 2; fi
@@ -374,17 +503,56 @@ export function renderCopyControlScript(o: { workers?: boolean; gate?: boolean }
 }
 `
     : TAKE_LOCK;
-  const cmdAllow = g
-    ? `case "$cmd $#" in
+  const cmdAllow = r
+    ? g
+      ? `case "$cmd $#" in
+  "status 1" | "stats 1" | "start 2" | "stop 1" | "gate-open 1" | "gate-close 1" | "rollback 2") ;;
+  "status "* | "stats "* | "start "* | "stop "* | "gate-open "* | "gate-close "* | "rollback "*) refuse args 2 ;;
+  *) refuse command 2 ;;
+esac`
+      : `case "$cmd $#" in
+  "status 1" | "stats 1" | "start 2" | "stop 1" | "rollback 2") ;;
+  "status "* | "stats "* | "start "* | "stop "* | "rollback "*) refuse args 2 ;;
+  *) refuse command 2 ;;
+esac`
+    : g
+      ? `case "$cmd $#" in
   "status 1" | "stats 1" | "start 2" | "stop 1" | "gate-open 1" | "gate-close 1") ;;
   "status "* | "stats "* | "start "* | "stop "* | "gate-open "* | "gate-close "*) refuse args 2 ;;
   *) refuse command 2 ;;
 esac`
-    : `case "$cmd $#" in
+      : `case "$cmd $#" in
   "status 1" | "stats 1" | "start 2" | "stop 1") ;;
   "status "* | "stats "* | "start "* | "stop "*) refuse args 2 ;;
   *) refuse command 2 ;;
 esac`;
+  const rollbackStatusVars = r
+    ? `    _run_img=$(env_image_file "$APP_DIR/.env")
+    run_json=null
+    if valid_image_ref "$_run_img"; then run_json="\\"$_run_img\\""; fi
+    _rel_img=$(json_str_file digest "$APP_DIR/.release" || true)
+    _rel_out=$(json_str_file outcome "$APP_DIR/.release" || true)
+    cur_json=null
+    if [ "$_rel_out" = "finished" ] && valid_image_ref "$_rel_img" && [ "$_rel_img" = "$_run_img" ]; then
+      cur_json="\\"$_rel_img\\""
+    fi
+    _prev_env=$(env_image_file "$APP_DIR/.env.previous")
+    _prev_rel=$(json_str_file digest "$APP_DIR/.release.previous" || true)
+    prev_json=null
+    prev_img_ok=false
+    if valid_image_ref "$_prev_env" && [ "$_prev_env" = "$_prev_rel" ]; then
+      prev_json="\\"$_prev_env\\""
+      if docker image inspect "$_prev_env" >/dev/null 2>&1; then prev_img_ok=true; fi
+    fi
+    set_ok=$(settings_unchanged_state)
+    has_start=false
+    if [ -f "$APP_DIR/.controllers/start.sh" ] && [ ! -L "$APP_DIR/.controllers/start.sh" ] && [ -x "$APP_DIR/.controllers/start.sh" ]; then
+      has_start=true
+    fi
+    is_busy=false
+    if copy_is_busy; then is_busy=true; fi
+`
+    : "";
   const statusSuffix = g
     ? `    if [ -L "$APP_DIR/.controllers" ] || [ -L "$APP_DIR/${COPY_SELF_START_LAST_CONTACT_REL}" ] || [ -L "$APP_DIR/${COPY_GATE_DIR_REL}" ] || [ -L "$APP_DIR/${COPY_GATE_OUT_REL}" ] || [ -L "$APP_DIR/${COPY_SELF_START_MARKER_REL}" ]; then
       refuse symlink 2
@@ -407,8 +575,46 @@ esac`;
       _ss_raw=$(head -n 1 "$APP_DIR/${COPY_SELF_START_MARKER_REL}" 2>/dev/null | tr -d ' \\t\\r\\n')
       case "$_ss_raw" in "" | *[!0-9]*) ;; *) self_started="$_ss_raw" ;; esac
     fi
-    printf '{"app":"%s","running":%s,"status":"%s","restarts":%s,"gate":"%s","selfStartedAt":%s}\\n' "$APP" "$running" "$cstatus" "$restarts" "$gate" "$self_started"`
-    : `    printf '{"app":"%s","running":%s,"status":"%s","restarts":%s}\\n' "$APP" "$running" "$cstatus" "$restarts"`;
+${rollbackStatusVars}${
+        r
+          ? `    printf '{"app":"%s","running":%s,"status":"%s","restarts":%s,"gate":"%s","selfStartedAt":%s,"currentDigest":%s,"runningDigest":%s,"previousDigest":%s,"previousImagePresent":%s,"settingsUnchanged":%s,"hasStartScript":%s,"busy":%s}\\n' "$APP" "$running" "$cstatus" "$restarts" "$gate" "$self_started" "$cur_json" "$run_json" "$prev_json" "$prev_img_ok" "$set_ok" "$has_start" "$is_busy"`
+          : `    printf '{"app":"%s","running":%s,"status":"%s","restarts":%s,"gate":"%s","selfStartedAt":%s}\\n' "$APP" "$running" "$cstatus" "$restarts" "$gate" "$self_started"`
+      }`
+    : r
+      ? `${rollbackStatusVars}    printf '{"app":"%s","running":%s,"status":"%s","restarts":%s,"currentDigest":%s,"runningDigest":%s,"previousDigest":%s,"previousImagePresent":%s,"settingsUnchanged":%s,"hasStartScript":%s,"busy":%s}\\n' "$APP" "$running" "$cstatus" "$restarts" "$cur_json" "$run_json" "$prev_json" "$prev_img_ok" "$set_ok" "$has_start" "$is_busy"`
+      : `    printf '{"app":"%s","running":%s,"status":"%s","restarts":%s}\\n' "$APP" "$running" "$cstatus" "$restarts"`;
+  const rollbackBranch = r
+    ? `
+
+  rollback)
+    if ! valid_image_ref "$2"; then refuse image 2; fi
+    for _rp in "$APP_DIR/.env" "$APP_DIR/.env.previous" "$APP_DIR/.release" "$APP_DIR/.release.previous" "$APP_DIR/.controllers" "$APP_DIR/.controllers/start.sh" "$APP_DIR/app.env" "$APP_DIR/release.db.env" "$APP_DIR/worker.db.env"; do
+      if [ -L "$_rp" ]; then refuse symlink 2; fi
+    done
+    take_lock ""
+    if [ -f "$APP_DIR/.stopped" ] || [ -f "$APP_DIR/.controllers/paused" ] || { [ -d "$APP_DIR/.crypt" ] && [ ! -f "/run/opscrew-crypt/$APP.unlocked" ]; }; then
+      printf '{"app":"%s","action":"busy"}\\n' "$APP"
+      exit ${COPY_CONTROL_BUSY_EXIT}
+    fi
+    if [ ! -f "$APP_DIR/.env.previous" ]; then refuse previous-missing 3; fi
+    prev_image=$(env_image_file "$APP_DIR/.env.previous")
+    if ! valid_image_ref "$prev_image"; then refuse previous-missing 3; fi
+    if [ "$2" != "$prev_image" ]; then refuse digest-mismatch 3; fi
+    prev_rel=$(json_str_file digest "$APP_DIR/.release.previous" || true)
+    if [ "$prev_rel" != "$prev_image" ]; then refuse release-mismatch 3; fi
+    cur_env=$(env_image_file "$APP_DIR/.env")
+    if [ "$cur_env" = "$prev_image" ]; then refuse same-release 3; fi
+    if [ "$(settings_unchanged_state)" != "true" ]; then refuse settings-changed 3; fi
+    if ! docker image inspect "$prev_image" >/dev/null 2>&1; then refuse image-missing 3; fi
+    if [ ! -f "$APP_DIR/.controllers/start.sh" ] || [ ! -x "$APP_DIR/.controllers/start.sh" ]; then
+      refuse start-script-missing 3
+    fi
+    if ! OPSCREW_CONTROLLER_ROLLBACK=1 "$APP_DIR/.controllers/start.sh" "$prev_image" rollback >/dev/null 9>&-; then
+      refuse rollback-failed 1
+    fi
+    printf '{"app":"%s","action":"rollback","image":"%s"}\\n' "$APP" "$prev_image"
+    ;;`
+    : "";
   const gateBranches = g
     ? `
 
@@ -437,7 +643,7 @@ esac`;
 # opscrew-copy-control version ${version}
 # Managed by OpsCrew (ADR 0042 D4/D6): forced SSH command on copy servers.
 # Bound per app via authorized_keys: restrict,command="${COPY_CONTROL_SCRIPT} <app>".
-# Accepts only: status, stats, start <image>@sha256:<digest>, stop${g ? ", gate-open, gate-close" : ""}.
+# Accepts only: status, stats, start <image>@sha256:<digest>, stop${g ? ", gate-open, gate-close" : ""}${r ? ", rollback <image>@sha256:<digest>" : ""}.
 ${w ? WORKERS_HEADER : ""}# Never touches volumes, databases, or any other app.
 set -euf
 umask 022
@@ -495,7 +701,7 @@ if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
 fi
 
 cmd="$1"
-${w ? WORKERS_COMMAND : ""}${cmdAllow}
+${w ? (r ? WORKERS_ROLLBACK_COMMAND : WORKERS_COMMAND) : ""}${cmdAllow}
 
 valid_hex64() {
   case "$1" in
@@ -529,7 +735,7 @@ compose() {
   docker compose -p "$APP" -f "$COMPOSE_FILE" "$@"
 }
 
-${takeLock}
+${takeLock}${r ? `\n${ROLLBACK_HELPERS}` : ""}
 cd "$APP_DIR"
 
 ${w ? WORKERS_RUN : ""}case "$cmd" in
@@ -609,13 +815,15 @@ ${statusSuffix}
     take_lock ""
     compose stop app >/dev/null 9>&-
     printf '{"app":"%s","action":"stop"}\\n' "$APP"
-    ;;${gateBranches}
+    ;;${gateBranches}${rollbackBranch}
 esac
 `;
 }
 
 /** SHA-256 of the rendered {@link renderCopyControlScript} output. */
-export function copyControlScriptSha256(o: { workers?: boolean; gate?: boolean } = {}): string {
+export function copyControlScriptSha256(
+  o: { workers?: boolean; gate?: boolean; rollback?: boolean } = {},
+): string {
   return sha256Hex(renderCopyControlScript(o));
 }
 
@@ -637,11 +845,15 @@ export interface DesiredCopyControlInput {
   planWorkers?: readonly string[] | undefined;
   /**
    * Self-start configuration for a kept web copy behind a provider load balancer (Feature 112):
-   * enables gate verbs in `opscrew-copy-control` (v7) and installs the 10-minute fail-open
+   * enables gate verbs in `opscrew-copy-control` (v7/v8) and installs the 10-minute fail-open
    * `opscrew-copy-self-start@<app>.timer` on this copy server. Absent for edge load balancers
    * (keeping edge host plans byte-identical, SC-11203).
    */
   selfStart?: CopySelfStartConfigInput | undefined;
+  /** Enable gate verbs (`gate-open`, `gate-close`) without self-start (Feature 115 behind provider LB without autoscale). */
+  gate?: boolean | undefined;
+  /** Enable `rollback <digest>` verb and release-status fields in `status` (Feature 115, v8). */
+  rollback?: boolean | undefined;
 }
 
 /** Validated `copy-control` install step parameters (all bound into `hostPlanHash`). */
@@ -664,6 +876,8 @@ const CopyControlInstallParamsSchema = z
       .optional(),
     /** Feature 112: gate verbs + fail-open self-start timer on kept copies behind a provider LB. */
     gate: z.literal(true).optional(),
+    /** Feature 115: `rollback <digest>` verb + release/settings status fields (v8). */
+    rollback: z.literal(true).optional(),
     selfStartJson: z.string().min(2).optional(),
     selfStartSilenceSec: z.literal(COPY_SELF_START_SILENCE_SEC).optional(),
     selfStartScriptSha256: Sha256Schema.optional(),
@@ -877,18 +1091,21 @@ export function buildCopyControlStep(
     desired.selfStart === undefined
       ? undefined
       : CopySelfStartConfigSchema.parse(desired.selfStart);
-  const forGate = selfStart !== undefined;
-  const forWorkers = { workers: workers !== undefined, gate: forGate };
+  const forGate = selfStart !== undefined || desired.gate === true;
+  const forRollback = desired.rollback === true;
+  const scriptOpts = { workers: workers !== undefined, gate: forGate, rollback: forRollback };
   const scriptVersion =
     desired.scriptVersion ??
-    (forGate
-      ? COPY_CONTROL_GATE_VERSION
-      : forWorkers.workers
-        ? COPY_CONTROL_WORKERS_VERSION
-        : COPY_CONTROL_VERSION);
-  const scriptSha256 = desired.scriptSha256 ?? copyControlScriptSha256(forWorkers);
+    (forRollback
+      ? COPY_CONTROL_ROLLBACK_VERSION
+      : forGate
+        ? COPY_CONTROL_GATE_VERSION
+        : scriptOpts.workers
+          ? COPY_CONTROL_WORKERS_VERSION
+          : COPY_CONTROL_VERSION);
+  const scriptSha256 = desired.scriptSha256 ?? copyControlScriptSha256(scriptOpts);
   const publicKeySha256 = sha256Hex(bare);
-  const selfStartHashes = forGate ? copySelfStartFileHashes() : undefined;
+  const selfStartHashes = selfStart !== undefined ? copySelfStartFileHashes() : undefined;
   const selfStartDropInSha256 =
     selfStart !== undefined ? sha256Hex(copySelfStartDropInText(app, selfStart)) : undefined;
 
@@ -900,11 +1117,12 @@ export function buildCopyControlStep(
     publicKeySha256,
     ...(workers === undefined ? {} : { workers: workers.join(",") }),
     ...(desired.planWorkers === undefined ? {} : { planWorkers: desired.planWorkers.join(",") }),
+    ...(forGate ? { gate: true as const } : {}),
+    ...(forRollback ? { rollback: true as const } : {}),
     ...(selfStart !== undefined &&
     selfStartHashes !== undefined &&
     selfStartDropInSha256 !== undefined
       ? {
-          gate: true as const,
           selfStartJson: JSON.stringify(selfStart),
           selfStartSilenceSec: COPY_SELF_START_SILENCE_SEC,
           selfStartScriptSha256: selfStartHashes.script,
@@ -997,6 +1215,10 @@ export type PlanCopyControlOptions =
       planWorkers?: readonly string[] | undefined;
       /** Self-start config for a kept web copy behind a provider load balancer (Feature 112). */
       selfStart?: CopySelfStartConfigInput | undefined;
+      /** Enable gate verbs without self-start (Feature 115 behind a provider load balancer). */
+      gate?: boolean | undefined;
+      /** Enable `rollback <digest>` verb and release-status fields (Feature 115, v8). */
+      rollback?: boolean | undefined;
       facts?:
         | Pick<HostFacts, "apps" | "deployUser" | "copyControl" | "previews" | "runners">
         | undefined;
@@ -1054,6 +1276,8 @@ export function planCopyControl(options: PlanCopyControlOptions): HostPlan {
       workers: options.workers,
       planWorkers: options.planWorkers,
       selfStart: options.selfStart,
+      gate: options.gate,
+      rollback: options.rollback,
     },
     options.facts,
     options.otherApps ?? [],
@@ -1187,12 +1411,19 @@ fi`,
   }
   const forWorkers = parsed.data.workers !== undefined;
   const forGate = parsed.data.gate === true;
-  const expectedVersion = forGate
-    ? COPY_CONTROL_GATE_VERSION
-    : forWorkers
-      ? COPY_CONTROL_WORKERS_VERSION
-      : COPY_CONTROL_VERSION;
-  const scriptBody = renderCopyControlScript({ workers: forWorkers, gate: forGate });
+  const forRollback = parsed.data.rollback === true;
+  const expectedVersion = forRollback
+    ? COPY_CONTROL_ROLLBACK_VERSION
+    : forGate
+      ? COPY_CONTROL_GATE_VERSION
+      : forWorkers
+        ? COPY_CONTROL_WORKERS_VERSION
+        : COPY_CONTROL_VERSION;
+  const scriptBody = renderCopyControlScript({
+    workers: forWorkers,
+    gate: forGate,
+    rollback: forRollback,
+  });
   const renderedSha = sha256Hex(scriptBody);
   if (parsed.data.scriptSha256 !== renderedSha || parsed.data.scriptVersion !== expectedVersion) {
     throw new OpsCrewError(

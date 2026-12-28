@@ -946,14 +946,60 @@ function controllerPauseRefusal(plan: DeployPlan, o: ScriptOptions): string[] {
 }
 
 /**
+ * POSIX sh lines that compute `_rel_set` (`"<64hex>"` or `null`) as the SHA-256 of the app's
+ * present settings files (`app.env`, `release.db.env`, `worker.db.env`) in fixed order (Feature 115
+ * D4). Fails closed to `null` if any file is a symlink, missing, or unreadable; never prints any
+ * file contents or hash.
+ */
+function settingsHashLines(): string[] {
+  return [
+    "  _rel_set=null",
+    "  _rel_set_list=\"$(",
+    "    for _sf in app.env release.db.env worker.db.env; do",
+    '      if [ -L "$_sf" ]; then exit 2; fi',
+    '      if [ -f "$_sf" ]; then',
+    '        _sf_h=""',
+    "        if command -v sha256sum > /dev/null 2>&1; then",
+    '          _sf_h="$(sha256sum < "$_sf" | cut -c 1-64)"',
+    "        elif command -v shasum > /dev/null 2>&1; then",
+    '          _sf_h="$(shasum -a 256 < "$_sf" | cut -c 1-64)"',
+    "        fi",
+    '        case "$_sf_h" in "" | *[!0-9a-f]*) exit 2 ;; esac',
+    '        [ "${#_sf_h}" -eq 64 ] || exit 2',
+    '        printf \'%s:%s\\n\' "$_sf" "$_sf_h"',
+    "      fi",
+    "    done",
+    '  )" || _rel_set_list=""',
+    '  if [ -n "$_rel_set_list" ]; then',
+    '    _rel_set_hex=""',
+    "    if command -v sha256sum > /dev/null 2>&1; then",
+    '      _rel_set_hex="$(printf \'%s\\n\' "$_rel_set_list" | sha256sum | cut -c 1-64)"',
+    "    elif command -v shasum > /dev/null 2>&1; then",
+    '      _rel_set_hex="$(printf \'%s\\n\' "$_rel_set_list" | shasum -a 256 | cut -c 1-64)"',
+    "    fi",
+    '    case "$_rel_set_hex" in',
+    '      "" | *[!0-9a-f]*) ;;',
+    '      *) if [ "${#_rel_set_hex}" -eq 64 ]; then _rel_set="\\"$_rel_set_hex\\""; fi ;;',
+    "    esac",
+    "  fi",
+  ];
+}
+
+/**
  * Atomically writes {@link RELEASE_RECORD} (preserving any prior record as
  * {@link PREVIOUS_RELEASE_RECORD}) once the switch and process checks finish (ADR 0042 D7).
  * Computes `migrationRecord` as the 64-char lowercase SHA-256 hex digest of `.schema/<hex>`
- * contents when present (or `null`), matching `ReleaseSchemaMarkersSchema`. Skips writing if
- * `date` does not produce a valid UTC timestamp and positive epoch seconds (fail closed).
+ * contents when present (or `null`), matching `ReleaseSchemaMarkersSchema`. When
+ * `includeSettingsHash` is true (multi-server apps, Feature 115 D4), also writes `settingsHash`
+ * without ever printing it; single-server plans omit it so they render byte-identically (SC-11504).
+ * Skips writing if `date` does not produce a valid UTC timestamp and positive epoch seconds (fail closed).
  */
-function writeReleaseRecord(o: ScriptOptions): string[] {
+function writeReleaseRecord(
+  o: ScriptOptions,
+  options: { includeSettingsHash?: boolean } = {},
+): string[] {
   if (o.preview === true) return [];
+  const withSettings = options.includeSettingsHash === true;
   return [
     "_rel_now=\"$(date -u '+%Y-%m-%dT%H:%M:%SZ %s' 2> /dev/null || true)\"",
     '_rel_at="${_rel_now% *}"',
@@ -979,8 +1025,11 @@ function writeReleaseRecord(o: ScriptOptions): string[] {
     "      esac",
     "    fi ;;",
     "  esac",
+    ...(withSettings ? settingsHashLines() : []),
     `  if [ -f ${RELEASE_RECORD} ]; then (umask 077; cat ${RELEASE_RECORD} > ${PREVIOUS_RELEASE_RECORD}.new && mv -f ${PREVIOUS_RELEASE_RECORD}.new ${PREVIOUS_RELEASE_RECORD}); fi`,
-    `  (umask 077; printf '{"digest":"%s","finishedAt":"%s","finishedAtMs":%s,"outcome":"finished","releaseCommandRan":%s,"migrationRecord":%s}\\n' "$_rel_digest" "$_rel_at" "$_rel_ms" "$_release_ran" "$_rel_mig" > ${RELEASE_RECORD}.new && mv -f ${RELEASE_RECORD}.new ${RELEASE_RECORD})`,
+    withSettings
+      ? `  (umask 077; printf '{"digest":"%s","finishedAt":"%s","finishedAtMs":%s,"outcome":"finished","releaseCommandRan":%s,"migrationRecord":%s,"settingsHash":%s}\\n' "$_rel_digest" "$_rel_at" "$_rel_ms" "$_release_ran" "$_rel_mig" "$_rel_set" > ${RELEASE_RECORD}.new && mv -f ${RELEASE_RECORD}.new ${RELEASE_RECORD})`
+      : `  (umask 077; printf '{"digest":"%s","finishedAt":"%s","finishedAtMs":%s,"outcome":"finished","releaseCommandRan":%s,"migrationRecord":%s}\\n' "$_rel_digest" "$_rel_at" "$_rel_ms" "$_release_ran" "$_rel_mig" > ${RELEASE_RECORD}.new && mv -f ${RELEASE_RECORD}.new ${RELEASE_RECORD})`,
     "fi",
   ];
 }
@@ -4111,7 +4160,7 @@ export function switchCommands(
     ),
     ...(single ? [`rm -f ${STOPPED_PROCESSES}`] : []),
     ...activateCreatedSet(plan),
-    ...writeReleaseRecord(o),
+    ...writeReleaseRecord(o, { includeSettingsHash: hasRemoteAppCopies(plan) }),
     ...(o.preview === true
       ? []
       : canary
@@ -4981,12 +5030,25 @@ export function copyServerSwitchCommands(plan: DeployPlan, server: string): stri
           scaled,
           closes,
         ).map((line) => `  ${line}`),
+        "  _release_ran=false",
+        ...writeReleaseRecord({}, { includeSettingsHash: true }).map((line) => `  ${line}`),
         ...pruneAppImagesCommands().map((line) => `  ${line}`),
         `  echo finished > ${START_OUTCOME}`,
         "  exit 0",
         "fi",
       ]
     : [];
+  const positionalArgs = [
+    ...(canary || inactiveCopy ? [["MODE", "deploy"]] : []),
+    ...(scaled ? [["_active_workers", ""]] : []),
+    ...(closes ? [["closed", "open"]] : []),
+    ...(canary
+      ? [
+          ["CANARY_PERCENT", ""],
+          ["_canary_run", ""],
+        ]
+      : []),
+  ];
   return [
     ...SCRIPT_ROOTS,
     "set -eu",
@@ -4996,17 +5058,16 @@ export function copyServerSwitchCommands(plan: DeployPlan, server: string): stri
     `echo started > ${START_OUTCOME}`,
     ...(isWebCopy ? activeRolloutRefusal(plan) : []),
     'target="${1:-}"',
-    ...[
-      ...(canary || inactiveCopy ? [["MODE", "deploy"]] : []),
-      ...(scaled ? [["_active_workers", ""]] : []),
-      ...(closes ? [["closed", "open"]] : []),
-      ...(canary
-        ? [
-            ["CANARY_PERCENT", ""],
-            ["_canary_run", ""],
-          ]
-        : []),
-    ].map(([name, otherwise], at) => `${name}="\${${at + 2}:-${otherwise}}"`),
+    'if [ "${OPSCREW_CONTROLLER_ROLLBACK:-}" = 1 ] && [ "${2:-}" = rollback ]; then',
+    "  _ctrl_rb=1",
+    ...(canary || inactiveCopy ? ["  MODE=rollback"] : []),
+    ...(scaled ? ['  _active_workers=""'] : []),
+    ...(closes ? ["  closed=open"] : []),
+    ...(canary ? ['  CANARY_PERCENT=""', '  _canary_run=""'] : []),
+    "else",
+    "  _ctrl_rb=0",
+    ...positionalArgs.map(([name, otherwise], at) => `  ${name}="\${${at + 2}:-${otherwise}}"`),
+    "fi",
     ...IMAGE_REF,
     'if [ -z "$target" ] || ! image_ref "$target"; then',
     `  echo ${shellQuote(`::error::The deploy step of the copy server ${server} was given no image digest it can use, so nothing changed there. Run the workflow again.`)}`,
@@ -5017,9 +5078,11 @@ export function copyServerSwitchCommands(plan: DeployPlan, server: string): stri
     ...(canary ? [...canaryPercentCheck(), ...closedCanaryRefusal(plan)] : []),
     ...(canary
       ? [
-          'if [ "$MODE" != canary ]; then rm -f .env.previous && if [ -f .env ]; then cp .env .env.previous; fi; fi',
+          'if [ "$_ctrl_rb" != 1 ] && [ "$MODE" != canary ]; then rm -f .env.previous && if [ -f .env ]; then cp .env .env.previous; fi; fi',
         ]
-      : ["rm -f .env.previous && if [ -f .env ]; then cp .env .env.previous; fi"]),
+      : [
+          'if [ "$_ctrl_rb" != 1 ]; then rm -f .env.previous && if [ -f .env ]; then cp .env .env.previous; fi; fi',
+        ]),
     'export APP_IMAGE="$target"',
     'RUN_IMAGE="$target"',
     ...keepFailed(plan),
@@ -5063,6 +5126,8 @@ export function copyServerSwitchCommands(plan: DeployPlan, server: string): stri
       closes,
     ),
     ...stayClosed(plan, server),
+    "_release_ran=false",
+    ...writeReleaseRecord({}, { includeSettingsHash: true }),
     ...(canary
       ? [
           'if [ "$MODE" != canary ]; then',
@@ -5145,6 +5210,7 @@ export function copyServerRollbackCommands(plan: DeployPlan, server: string): st
       "{",
       ...back.map((line) => `  ${line}`),
       "} >&2",
+      ...restoreReleaseRecord({}),
       `rm -f .env.previous ${PREVIOUS_PROCESSES} ${START_SWITCHED}`,
       "echo restored",
     ]),
