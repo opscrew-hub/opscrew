@@ -39,12 +39,11 @@ import {
   portainerStacksFor,
 } from "../provision/portainer-flow";
 import type { ProvisionServices } from "../provision/types";
-import { type AppEnvironment, dotenvLine, parseDotenv } from "../shared/app-env";
+import type { AppEnvironment } from "../shared/app-env";
 import { gitClient } from "../shared/github";
 import { portainerClientFor } from "../shared/portainer-stacks";
 import { hidePortainerAddress } from "../shared/server-address";
 import { partlyChanged, placeOf, readStopped, stackContainers } from "../snapshot/portainer";
-import { withAppRecord } from "./app-values";
 import {
   boundHash,
   type DockerRotation,
@@ -64,7 +63,7 @@ import {
   switchRounds,
   waitForRound,
 } from "./swarm-switch";
-import { type ServiceValues, serviceSides, swapAppEnv } from "./values";
+import { type ServiceValues, serviceSides, swapAppRecord } from "./values";
 import { type RotationValues, rotateCommand } from "./values-pending";
 
 /** What a rotation in Portainer reaches; each defaults to the real one. */
@@ -113,7 +112,7 @@ const WHERE = "in your Portainer";
 
 /**
  * `environment` with the new side of `values`: the services' secrets (`to`), and the app's settings
- * swapped as on a server (`swapAppEnv`, which stops on a value of the user's own that quotes one).
+ * swapped as on a server (`swapAppRecord`, which stops on a value of the user's own that quotes one).
  * With `round`, only where that round of a Swarm's switch has the new side.
  */
 function withNewValues(
@@ -131,17 +130,7 @@ function withNewValues(
   if (round?.sides.app === "old") {
     return { ...environment, values: { ...environment.values, services } };
   }
-  // One value at a time: a value the swap leaves as it is stays byte for byte (a dotenv line does
-  // not read back every value as written); a swapped one is OpsCrew's own address or key.
-  const withServices = Object.fromEntries(
-    Object.entries(environment.values.app).map(([name, value]) => {
-      const line = `${dotenvLine(name, value)}\n`;
-      const swapped = swapAppEnv(plan, line, values, from, to);
-      return [name, swapped === line ? value : (parseDotenv(swapped).get(name) ?? value)];
-    }),
-  );
-  // The app's own secrets by name (`./app-values`).
-  const app = withAppRecord(withServices, values.app, "new");
+  const app = swapAppRecord(plan, environment.values.app, values, sides, "new");
   return { ...environment, values: { ...environment.values, app, services } };
 }
 
