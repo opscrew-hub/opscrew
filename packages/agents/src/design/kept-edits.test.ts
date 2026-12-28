@@ -240,7 +240,10 @@ describe("keptEdits: adminPorts (feature 120)", () => {
   });
 
   it("leaves the deploy strategy as it was for a companion's page", () => {
-    const own = { ...withPages(), adminPorts: [{ ...pages[0], companion: "panel" }] } as DeployPlan;
+    const own = {
+      ...withPages(),
+      adminPorts: [{ name: "dashboard", port: 8080, companion: "panel" }],
+    };
     expect(keptEdits(plan(), own, undefined).plan.deploy).toEqual(plan().deploy);
   });
 
