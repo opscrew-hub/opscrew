@@ -1,5 +1,6 @@
 // Feature 113, T11304 (#631): the rounds a rotation's switch takes on a Docker Swarm.
 import { fakeSecret } from "@opscrew/core/testing";
+import { serviceSpec } from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { swarmPlan } from "../portainer/__fixtures__/swarm";
@@ -9,12 +10,12 @@ import {
   requireReleaseAtRest,
   requireSteadyStack,
   roundSides,
+  runInService,
   type SwitchRound,
   sideValues,
   switchRounds,
   undoSides,
   waitForRound,
-  waitForService,
 } from "./swarm-switch";
 import type { RotationValues } from "./values-pending";
 
@@ -137,15 +138,89 @@ describe("undoSides", () => {
   });
 });
 
-describe("waitForService", () => {
+describe("runInService", () => {
+  /** `name`, whose task is in one of `states` at each look, and stays in the last. */
+  function looks(name: string, ...states: string[]) {
+    let state = "";
+    return {
+      ...wait([]),
+      state: async (): Promise<HeldServiceState[]> => {
+        state = states.shift() ?? state;
+        return [{ ...running(name), tasks: [{ id: "a", state, current: true }] }];
+      },
+    };
+  }
+
+  /** A command that ends with each of `codes` in turn, and with the last from then on. */
+  function command(...codes: (number | undefined)[]) {
+    const ran: (number | undefined)[] = [];
+    const exec = async () => {
+      const code = codes[Math.min(ran.length, codes.length - 1)];
+      ran.push(code);
+      return code;
+    };
+    return { exec, ran };
+  }
+
   it("waits for the container Swarm still replaces, however its last update went", async () => {
     const before = { ...running("db"), tasks: [{ id: "a", state: "running", current: false }] };
-    await expect(waitForService(wait([before]), plan(), "db")).rejects.toMatchObject({
+    const { exec, ran } = command(0);
+    await expect(runInService(wait([before]), plan(), "db", exec)).rejects.toMatchObject({
       code: "COMMAND_FAILED",
       message: expect.stringContaining("OpsCrew could not change the value of db"),
     });
+    expect(ran).toEqual([]);
     const back: HeldServiceState = { ...running("db"), update: "rollback_completed" };
-    await expect(waitForService(wait([back]), plan(), "db")).resolves.toBeUndefined();
+    expect(await runInService(wait([back]), plan(), "db", exec)).toBe(0);
+  });
+
+  it("tries a command while a service whose data keeps its login starts, until it passes (113)", async () => {
+    // The server doesn't answer yet, then has no container for a moment.
+    const early = command(1, undefined, 0);
+    expect(await runInService(looks("db", "starting"), plan(), "db", early.exec)).toBe(0);
+    expect(early.ran).toEqual([1, undefined, 0]);
+    // Once it is healthy, how the command ends counts.
+    const failing = command(1, 2);
+    const healthy = looks("db", "starting", "running");
+    expect(await runInService(healthy, plan(), "db", failing.exec)).toBe(2);
+    expect(failing.ran).toEqual([1, 2]);
+
+    const never = command(1);
+    await expect(
+      runInService(looks("db", "starting"), plan(), "db", never.exec),
+    ).rejects.toMatchObject({
+      code: "COMMAND_FAILED",
+      message: expect.stringContaining("db: didn't start, or didn't pass its health check"),
+    });
+  });
+
+  it("runs no command before a service that takes its login as it starts is healthy (113)", async () => {
+    const { defaultVersion, licence, memory } = serviceSpec("valkey");
+    const base = plan();
+    const withCache = DeployPlanSchema.parse({
+      ...base,
+      services: [
+        ...base.services,
+        {
+          name: "cache",
+          kind: "valkey",
+          version: defaultVersion,
+          memoryMb: memory.defaultMb,
+          enabled: true,
+          options: { mode: "cache" },
+          reason: "The app uses it.",
+          licence: licence.id,
+        },
+      ],
+    });
+    const { exec, ran } = command(0);
+    const states = looks("cache", "starting", "starting", "running");
+    expect(await runInService(states, withCache, "cache", exec)).toBe(0);
+    expect(ran).toEqual([0]);
+    await expect(
+      runInService(looks("cache", "starting"), withCache, "cache", exec),
+    ).rejects.toMatchObject({ code: "COMMAND_FAILED" });
+    expect(ran).toEqual([0]);
   });
 });
 

@@ -12,6 +12,7 @@ import { listText, OpsCrewError } from "@opscrew/core";
 import {
   SWARM_RELEASE_SERVICE,
   serviceRotation,
+  serviceSpec,
   swarmDataServices,
   swarmOneShots,
 } from "@opscrew/iac-templates";
@@ -19,6 +20,7 @@ import { type DeployPlan, type PlanService, postgresPooler } from "@opscrew/plan
 import {
   type SwarmWait,
   swarmHealthyMinutes,
+  waitInSwarmService,
   waitSwarmHealthy,
   waitSwarmReplaced,
 } from "../own/swarm-stages";
@@ -227,18 +229,34 @@ export async function requireSteadyStack(
 }
 
 /**
- * Waits until the data service `name` runs on its present settings: a login changed in a container
- * that Swarm is about to replace can end with it.
- * @throws OpsCrewError `COMMAND_FAILED` when it doesn't start.
+ * Runs `exec`, a rotation's command in the data service `name`, once the service runs on its
+ * present settings: a login changed in a container that Swarm is about to replace can end with it.
+ * Answers its exit code, or undefined where `exec` found no container.
+ *
+ * A service whose data keeps its login may never get healthy before the command: once started
+ * again between the change of that login and of its settings, its health check logs in with the
+ * other value, until the command gives it the right one. So there the command also runs while the
+ * service starts, again at each look until it passes: one that fails may only have come too early.
+ * Any other service takes its login from its settings as it starts, over what a command changed
+ * meanwhile, so its command waits until it is healthy.
+ * @throws OpsCrewError `COMMAND_FAILED` when the service doesn't start.
  */
-export async function waitForService(
+export async function runInService(
   wait: SwarmWait<HeldServiceState>,
   plan: DeployPlan,
   name: string,
-): Promise<void> {
-  const minutes = swarmHealthyMinutes(plan);
-  const wrong = await waitSwarmHealthy(wait, [name], minutes, false, [name]);
-  if (wrong === undefined) return;
+  exec: () => Promise<number | undefined>,
+): Promise<number | undefined> {
+  const inData = plan.services.some(
+    (service) => service.name === name && serviceSpec(service.kind).loginInData === true,
+  );
+  let exitCode: number | undefined;
+  const wrong = await waitInSwarmService(wait, name, swarmHealthyMinutes(plan), async (healthy) => {
+    if (!healthy && !inData) return false;
+    exitCode = await exec();
+    return healthy || exitCode === 0;
+  });
+  if (wrong === undefined) return exitCode;
   throw new OpsCrewError(
     "COMMAND_FAILED",
     `OpsCrew could not change the value of ${name} on the Docker Swarm. ${wrong}`,

@@ -697,6 +697,33 @@ describe("rotateServices on the user's own Docker Swarm (#631)", () => {
     }
   });
 
+  it("goes on or goes back though a service that logs in to check its health has started again (113)", async () => {
+    const base = plan();
+    const events = { ...service("events", "redpanda"), options: { login: true } };
+    const w = await world(
+      DeployPlanSchema.parse({ ...base, services: [...base.services, events] }),
+    );
+    const { stack } = w.manager;
+    const settings = () =>
+      new Map([["events/password", stack.services.get("events")?.env.RPK_PASS ?? ""]]);
+    for (const undo of [true, false]) {
+      // Before the app's round, and before its own.
+      for (const units of [2, 3]) {
+        const before = settings();
+        kill(w, units);
+        await expect(w.rotate(["events"])).rejects.toThrow("killed");
+        const next = await pendingNew(w);
+        // Its data has the new password, and its settings the old one: it doesn't get healthy.
+        stack.restart("events");
+        stack.tick();
+        expect(stack.running("events")).toEqual([]);
+        await w.rotate(["events"], { undo });
+        if (undo) expectOn(w, before, next);
+        else expectOn(w, next, before);
+      }
+    }
+  });
+
   it("after the app's last switch, ends only with the new values on the Swarm, sent again when it has the old ones (113)", async () => {
     // Without a service that runs once, the stack file has no run number.
     for (const numbered of [true, false]) {

@@ -2,13 +2,15 @@
  * The app's stack on a Docker Swarm in a rotation's tests: the services its stack file makes from
  * the stack's environment, and the logins its data services accept. Swarm replaces one copy of each
  * changed service whenever the state is read. A copy whose login fails doesn't pass its health
- * check, so Swarm goes back to the settings before.
+ * check, so Swarm goes back to the settings before. A data service whose own health check logs in
+ * keeps starting while its data has another login than its container.
  */
 import { isDeepStrictEqual } from "node:util";
 import {
   portainerSecretVariables,
   type RotationStep,
   serviceRotation,
+  serviceSpec,
   swarmDataServices,
   swarmOneShots,
 } from "@opscrew/iac-templates";
@@ -17,15 +19,23 @@ import { parse } from "yaml";
 
 type Env = Record<string, string>;
 
+/** The kinds whose health check logs in to data that keeps its logins. */
+const CHECKS_LOGIN: readonly PlanService["kind"][] = ["redpanda", "opensearch", "elasticsearch"];
+
 /** One task of a service. */
 export interface FakeCopy {
   id: string;
   node: string;
   env: Env;
   /** Swarm's state; one that `ends` still runs until the next look. */
-  state: "running" | "shutdown" | "complete";
+  state: "starting" | "running" | "shutdown" | "complete";
   ends?: true;
+  /** What its health check logs in with: the value it started with, or a command gave it since. */
+  login?: string | undefined;
 }
+
+/** Whether Docker runs the container of a copy, which Swarm says is starting until it is healthy. */
+const runs = ({ state }: FakeCopy) => state === "starting" || state === "running";
 
 interface FakeStackService {
   template: Record<string, string | null>;
@@ -114,6 +124,7 @@ export class FakeSwarmStack {
     for (const [name, service] of this.services) {
       for (const copy of service.copies) {
         if (copy.ends && copy.node !== this.unreachable) copy.state = "shutdown";
+        if (copy.state === "starting" && this.#healthy(name, copy)) copy.state = "running";
       }
       if (service.update !== "updating") continue;
       const old = service.copies.find((copy) => !copy.ends && copy.env !== service.env);
@@ -140,7 +151,7 @@ export class FakeSwarmStack {
   restart(name: string): void {
     const service = this.services.get(name);
     if (service === undefined) throw new Error(`The stack has no ${name}.`);
-    const ended = service.copies.filter(({ state }) => state === "running");
+    const ended = service.copies.filter(runs);
     for (const copy of ended) copy.state = "shutdown";
     for (const { node } of ended) service.copies.push(this.#start(name, service.env, node));
   }
@@ -148,19 +159,20 @@ export class FakeSwarmStack {
   /** What `command` with `env` does in the running container `id`; its exit code. */
   exec(id: string, command: readonly string[], env: Readonly<Env>): number {
     const [name, copy] = this.#copy(id);
-    if (copy.state !== "running" || copy.ends) throw new Error(`No such container: ${id}`);
+    if (!runs(copy) || copy.ends) throw new Error(`No such container: ${id}`);
     const service = this.#plan.services.find((one) => one.name === name) as PlanService;
     const accepted = this.accepts.get(name) as Set<string>;
     const { OPSCREW_OLD: from = "", OPSCREW_NEW: to = "" } = env;
     this.#know(name, to);
     const ctx = { plan: this.#plan, service, secretRef: () => "" };
-    const runs = (steps: readonly RotationStep[]) =>
+    const has = (steps: readonly RotationStep[]) =>
       steps.some((step) => isDeepStrictEqual("run" in step ? step.run : step, command));
     for (const rotation of serviceRotation(service).secrets) {
-      if (runs(rotation.begin(ctx))) {
+      if (has(rotation.begin(ctx))) {
         if (!accepted.has(from) && !accepted.has(to)) return 1;
         this.#accept(name, rotation.mode === "swap" ? [to] : [...accepted, to]);
-      } else if (runs(rotation.finish(ctx))) {
+        if (copy.login !== undefined) copy.login = to;
+      } else if (has(rotation.finish(ctx))) {
         this.#accept(
           name,
           [...accepted].filter((value) => value !== from),
@@ -180,7 +192,7 @@ export class FakeSwarmStack {
     return [...this.services].flatMap(([name, { copies }]) =>
       copies.map((copy) => ({
         id: copy.id,
-        running: copy.state === "running",
+        running: runs(copy),
         publishedPorts: [],
         swarm: { stack: this.name, service: `${this.name}_${name}`, node: copy.node },
       })),
@@ -249,17 +261,24 @@ export class FakeSwarmStack {
     const data = this.#data(name);
     const [here, other] = this.#nodes;
     const secrets = this.#variables.filter(({ service }) => service === name);
-    // PostgreSQL's data keeps its logins; the others take the value they start with, and only it.
-    const kept = this.#plan.services.find((one) => one.name === name)?.kind === "postgres";
-    if (secrets.length > 0 && !(kept && this.accepts.has(name))) {
-      this.#accept(name, this.#logins(env, name));
-    }
-    return {
+    const kind = this.#plan.services.find((one) => one.name === name)?.kind;
+    // The data of some keeps their logins; the others take the value they start with, and only it.
+    const kept = kind !== undefined && serviceSpec(kind).loginInData === true;
+    const logins = this.#logins(env, name);
+    if (secrets.length > 0 && !(kept && this.accepts.has(name))) this.#accept(name, logins);
+    const copy: FakeCopy = {
       id: `task${this.#ids}`,
       node: node ?? (data || this.#ids % 2 === 0 ? here : other),
       env,
       state: this.#oneShots.includes(name) ? "complete" : "running",
+      login: kind !== undefined && CHECKS_LOGIN.includes(kind) ? logins[0] : undefined,
     };
+    return this.#healthy(name, copy) ? copy : { ...copy, state: "starting" };
+  }
+
+  /** Whether the health check of `copy`, one of `name`'s, passes. */
+  #healthy(name: string, { login }: FakeCopy): boolean {
+    return login === undefined || this.accepts.get(name)?.has(login) === true;
   }
 
   #know(service: string, value: string | undefined): void {

@@ -75,13 +75,13 @@ import {
   leavingValues,
   requireSteadyStack,
   roundSides,
+  runInService,
   type StackSides,
   type SwitchRound,
   sideValues,
   switchRounds,
   undoSides,
   waitForRound,
-  waitForService,
 } from "./swarm-switch";
 import { serviceValues, swapAppRecord } from "./values";
 import { type RotationValues, rotateCommand } from "./values-pending";
@@ -437,10 +437,11 @@ export async function rotateOwnSwarmServices(
         return swarmServiceStart(remote, { stackName: stack, service, nodeId: dataNodeId });
       },
       async exec(service, words, values) {
-        await waitForService(watch({}), plan, service);
         const { remote, hold, dataNodeId } = manager();
         const pinned = { stackName: stack, service, nodeId: dataNodeId };
-        const exitCode = await swarmServiceExec(remote, hold, pinned, words, values);
+        const exitCode = await runInService(watch({}), plan, service, () =>
+          swarmServiceExec(remote, hold, pinned, words, values),
+        );
         if (exitCode !== undefined) return exitCode;
         throw new OpsCrewError(
           "COMMAND_FAILED",

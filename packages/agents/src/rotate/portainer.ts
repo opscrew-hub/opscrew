@@ -58,6 +58,7 @@ import {
   requireReleaseAtRest,
   requireSteadyStack,
   roundSides,
+  runInService,
   type Side,
   type StackSides,
   type SwitchRound,
@@ -65,7 +66,6 @@ import {
   switchRounds,
   undoSides,
   waitForRound,
-  waitForService,
 } from "./swarm-switch";
 import { type ServiceValues, serviceSides, swapAppRecord } from "./values";
 import { type RotationValues, readPendingRotation, rotateCommand } from "./values-pending";
@@ -376,19 +376,22 @@ export async function rotatePortainerServices(
         };
       },
       async exec(service, words, values) {
-        if (swarm === true) await waitForService(watch(), plan, service);
-        const container = await containerOf(service);
-        if (container === undefined) {
-          throw new OpsCrewError(
-            "COMMAND_FAILED",
-            `${service} does not run in the app's stack ${stack} in your Portainer, so OpsCrew could not change its value.`,
-            { hint: `Start the stack in Portainer (Stacks → ${stack}).` },
-          );
-        }
-        return (await connect()).containerExec(environmentId, container.id, {
-          command: words,
-          env: { OPSCREW_OLD: values.old, OPSCREW_NEW: values.new },
-        });
+        const run = async () => {
+          const container = await containerOf(service);
+          if (container === undefined) return undefined;
+          return (await connect()).containerExec(environmentId, container.id, {
+            command: words,
+            env: { OPSCREW_OLD: values.old, OPSCREW_NEW: values.new },
+          });
+        };
+        const exitCode =
+          swarm === true ? await runInService(watch(), plan, service, run) : await run();
+        if (exitCode !== undefined) return exitCode;
+        throw new OpsCrewError(
+          "COMMAND_FAILED",
+          `${service} does not run in the app's stack ${stack} in your Portainer, so OpsCrew could not change its value.`,
+          { hint: `Start the stack in Portainer (Stacks → ${stack}).` },
+        );
       },
       // The values this computer keeps are what the stack plan sends.
       async writeValues() {},

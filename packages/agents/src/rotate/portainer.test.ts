@@ -282,8 +282,7 @@ interface SwarmWorld extends World {
 type Answer = (request: { kind: string; planHash?: string }) => boolean;
 
 /** {@link world} on a Docker Swarm. */
-async function swarmWorld(answer?: Answer): Promise<SwarmWorld> {
-  const p = planOnSwarm();
+async function swarmWorld(answer?: Answer, p = planOnSwarm()): Promise<SwarmWorld> {
   const file = portainerSwarmStack(p, {}, NODE_ID).stack.content;
   const stack = new FakeSwarmStack(p, file, [NODE_ID, OTHER_NODE_ID]);
   const options: SwarmPortainerOptions = { token: PORTAINER_TOKEN, failures: {} };
@@ -1373,6 +1372,31 @@ describe.skipIf(!findExecutable("git"))("rotatePortainerServices on a Docker Swa
       } else {
         await w.rotate(["db", "cache"], { undo: true });
         expectOn(w, w.old, next);
+      }
+    }
+  });
+
+  it("goes on or goes back though a service that logs in to check its health has started again (113)", async () => {
+    const base = planOnSwarm();
+    const events = { ...service("events", "redpanda"), options: { login: true } };
+    const w = await swarmWorld(
+      undefined,
+      DeployPlanSchema.parse({ ...base, services: [...base.services, events] }),
+    );
+    for (const undo of [true, false]) {
+      // Before the app's round, and before its own.
+      for (const units of [2, 3]) {
+        const old = await current(w);
+        kill(w, units);
+        await expect(w.rotate(["events"])).rejects.toThrow("killed");
+        const next = await pendingNew(w);
+        // Its data has the new password, and its settings the old one: it doesn't get healthy.
+        w.stack.restart("events");
+        w.stack.tick();
+        expect(w.stack.running("events")).toEqual([]);
+        await w.rotate(["events"], { undo });
+        if (undo) expectOn(w, old, next);
+        else expectOn(w, next, old);
       }
     }
   });

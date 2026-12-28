@@ -133,7 +133,7 @@ export function lastSwarmRun(services: ReadonlyMap<string, ReadonlyMap<string, s
 async function waitFor<T>(
   watch: SwarmWait,
   minutes: number,
-  look: (services: Map<string, SwarmServiceState>) => T | undefined,
+  look: (services: Map<string, SwarmServiceState>) => T | undefined | Promise<T | undefined>,
 ): Promise<T | undefined> {
   const deadline = watch.clock.now().getTime() + minutes * 60_000;
   const polls = Math.ceil((minutes * 60_000) / POLL_MS);
@@ -141,7 +141,7 @@ async function waitFor<T>(
     if (poll > 0) await watch.sleep(POLL_MS);
     const state = await watch.state().catch(() => undefined);
     if (state !== undefined) {
-      const answer = look(
+      const answer = await look(
         new Map(state.map((service) => [service.name.slice(watch.stack.length + 1), service])),
       );
       if (answer !== undefined) return answer;
@@ -274,6 +274,30 @@ export async function waitSwarmHealthy(
     restarts.join(" ") ||
     "OpsCrew couldn't read the stack's state from the Swarm manager, so it doesn't know whether it runs."
   );
+}
+
+/**
+ * Runs `attempt` at each look at which the service `name` has a container on its present settings,
+ * `healthy` or still starting, until it answers true. Answers what is wrong once `minutes` are up,
+ * or undefined when all is well. How the service's last update went doesn't matter.
+ */
+export async function waitInSwarmService(
+  watch: SwarmWait,
+  name: string,
+  minutes: number,
+  attempt: (healthy: boolean) => Promise<boolean>,
+): Promise<string | undefined> {
+  let last: ReadonlyMap<string, SwarmServiceState> = new Map();
+  const done = await waitFor<true>(watch, minutes, async (services) => {
+    const found = services.get(name);
+    if (found === undefined) return undefined;
+    const { update: _update, ...service } = found;
+    last = new Map([[name, service]]);
+    const up = healthy(service);
+    const starts = service.tasks.some((task) => task.current && task.state === "starting");
+    return (up || starts) && (await attempt(up)) ? true : undefined;
+  });
+  return done === true ? undefined : notHealthy([name], last);
 }
 
 /**
