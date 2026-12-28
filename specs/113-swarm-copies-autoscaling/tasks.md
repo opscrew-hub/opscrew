@@ -17,7 +17,7 @@ Read [spec.md](spec.md), [plan.md](plan.md), and [research.md](research.md) firs
 Built one after another: `T11301` (shared `plan-schema`), `T11302`, `T11303`, then `T11304` and
 `T11305`, which change files `T11303` also changes; `T11306` closes Wave 1.
 
-- [ ] T11301 (shared: `plan-schema`) Schema for `app.replicas`, `target.overlayEncrypted`, and Swarm stateless validation
+- [x] T11301 (shared: `plan-schema`) Schema for `app.replicas`, `target.overlayEncrypted`, and Swarm stateless validation
   - **Owns:** `packages/plan-schema/src/{plan,declared,swarm-copies,swarm-copies.test}.ts`,
     `packages/plan-schema/schemas/{plan,declared}.schema.json`
   - **Reads:** `plan.md` D1, D2; `specs/113-swarm-copies-autoscaling/research.md` R2
@@ -38,7 +38,7 @@ Built one after another: `T11301` (shared `plan-schema`), `T11302`, `T11303`, th
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/plan-schema`
   - **Effort:** high. **Size:** M.
 
-- [ ] T11302 Render fixed web copies, rolling updates, and opt-in overlay encryption in Swarm stacks, and fix the ignored `tmpfs:`
+- [x] T11302 Render fixed web copies, rolling updates, and opt-in overlay encryption in Swarm stacks, and fix the ignored `tmpfs:`
   - **Owns:** `packages/iac-templates/src/swarm/{stack,own,index,stack.test,plan-fields.test}.ts`
   - **Reads:** `plan.md` D1, D2, D5; `packages/iac-templates/src/swarm/stack.ts:539-572,940-1200`
   - **Depends:** T11301
@@ -60,7 +60,7 @@ Built one after another: `T11301` (shared `plan-schema`), `T11302`, `T11303`, th
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/iac-templates`
   - **Effort:** high. **Size:** M.
 
-- [ ] T11303 Design, stateless warnings, PgBouncer, and overlay encryption warnings and check for Swarm
+- [x] T11303 Design, stateless warnings, PgBouncer, and overlay encryption warnings and check for Swarm
   - **Owns:** `packages/agents/src/design/{scaling,placement,strategy,plan,run}.ts` and their tests
     (`portainer.test.ts` and `own.test.ts` in the same folder included),
     `packages/agents/src/own/{swarm,swarm.test}.ts`,
@@ -89,7 +89,7 @@ Built one after another: `T11301` (shared `plan-schema`), `T11302`, `T11303`, th
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/connector-ssh-host --filter=@opscrew/connector-portainer && pnpm --filter @opscrew/agents typecheck && pnpm --filter @opscrew/agents exec vitest run src/design src/own/swarm src/provision/own-swarm src/provision/portainer`
   - **Effort:** high. **Size:** M.
 
-- [ ] T11304 Service password rotation (`#631`) on Portainer Swarm
+- [x] T11304 Service password rotation (`#631`) on Portainer Swarm
   - **Owns:** `packages/connectors/portainer/src/{docker,docker.test,inspect,inspect.test}.ts`,
     `packages/agents/src/rotate/{portainer,portainer.test}.ts`;
     `packages/connectors/portainer/src/{client,client.test,index,names}.ts` (what a stack's services
@@ -121,7 +121,7 @@ Built one after another: `T11301` (shared `plan-schema`), `T11302`, `T11303`, th
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/connector-portainer && pnpm --filter @opscrew/agents exec vitest run src/rotate/portainer`
   - **Effort:** xhigh. **Size:** L.
 
-- [ ] T11305 Service password rotation (`#631`) on Own Swarm and remove obsolete warning
+- [x] T11305 Service password rotation (`#631`) on Own Swarm and remove obsolete warning
   - **Owns:** `packages/connectors/ssh-host/src/{swarm,swarm.test}.ts`,
     `packages/agents/src/rotate/{server,server.test,own-swarm,own-swarm.test}.ts`,
     `packages/agents/src/own/swarm.ts`;
@@ -151,7 +151,7 @@ Built one after another: `T11301` (shared `plan-schema`), `T11302`, `T11303`, th
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/connector-ssh-host && pnpm --filter @opscrew/agents exec vitest run src/rotate/server src/rotate/own-swarm src/own/swarm`
   - **Effort:** xhigh. **Size:** L.
 
-- [ ] T11306 Wave 1 documentation and runbook updates
+- [x] T11306 Wave 1 documentation and runbook updates
   - **Owns:** `docs/guide/docker-swarm.md`, `packages/iac-templates/src/runbook/own.ts`;
     `docs/guide/credential-rotation.md` (it says that a rotation refuses on a Swarm)
   - **Reads:** `plan.md` D1–D3; `research.md` R2, R4
