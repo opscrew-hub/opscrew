@@ -32,6 +32,7 @@ export {
   isBcryptHash,
 } from "./crypto/bcrypt";
 export * from "./crypto/x509";
+export * from "./encrypted-files";
 export * from "./env";
 export * from "./errors";
 export * from "./exec";

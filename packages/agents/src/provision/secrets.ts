@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { isAbsolute, join } from "node:path";
+import { join } from "node:path";
 import type {
   BranchPolicy,
   EnvironmentCapability,
@@ -96,6 +96,7 @@ import {
   secretStored,
   storeDated,
 } from "../shared/secret-dates";
+import { readValuesFile, requireDecrypted } from "../shared/values-file";
 import { readAppValues, recordStoredValues } from "../values/record";
 import type { GitHubSetup } from "./credentials";
 import { requireOwnSecretPlaces } from "./shared-secrets";
@@ -201,6 +202,36 @@ export async function monitoringPassword(
 }
 
 /**
+ * The file the app's own values come from: in a terminal that asks for them the environment's own,
+ * `.env` for prod and `.env.<env>` for another (never prod's), else the one `OPSCREW_APP_ENV_FILE`
+ * names; undefined when it names none.
+ */
+function givenValuesFile(
+  deps: Pick<PhaseDeps, "paths" | "env" | "interactive">,
+  services: ProvisionServices,
+): { file: string; from: "terminal" | "script" } | undefined {
+  if (deps.interactive && (services.askEnv ?? services.askEnvBatch) !== undefined) {
+    const { environment } = deps.paths;
+    return { file: environment === "prod" ? ".env" : `.env.${environment}`, from: "terminal" };
+  }
+  const named = deps.env.OPSCREW_APP_ENV_FILE?.trim();
+  return named ? { file: named, from: "script" } : undefined;
+}
+
+/**
+ * Stops before anything changes when the file {@link buildAppEnvironment} will read is encrypted.
+ * @throws OpsCrewError `INVALID_INPUT` ({@link readValuesFile}).
+ */
+export async function requireReadableValues(
+  deps: Pick<PhaseDeps, "paths" | "env" | "interactive">,
+  services: ProvisionServices,
+): Promise<void> {
+  const given = givenValuesFile(deps, services);
+  if (given === undefined) return;
+  await readValuesFile(deps, given.file, { from: given.from, stopped: "Nothing was changed." });
+}
+
+/**
  * Production environment for the deploy secrets. Interactive runs offer each value from the
  * environment's own local file (only after the user confirms it), `.env` for prod and
  * `.env.<env>` for another environment (FR-1538: never prod's), or let them type it;
@@ -219,7 +250,9 @@ export async function monitoringPassword(
  * environment uses (`tokenFirstSeen`, by fingerprint). A value OpsCrew recorded when it last stored
  * the app's settings (`app_values.json`, 048: {@link setDeploySecrets}) is offered to keep in a
  * terminal (unless the local file has one) and fills one the values file of a script lacks.
- * @throws OpsCrewError `PHASE_PRECONDITION` for either stop.
+ * Ciphertext is never a value: an encrypted values file stops it, and so does one encrypted value
+ * from anywhere else (typed, or recorded by an earlier run).
+ * @throws OpsCrewError `PHASE_PRECONDITION` for either stop, `INVALID_INPUT` for ciphertext.
  */
 export async function buildAppEnvironment(
   deps: PhaseDeps,
@@ -259,30 +292,25 @@ export async function buildAppEnvironment(
     const found = userTokenValue(deps.env, token);
     if ("value" in found) await tokenFirstSeen(deps, token.name, found.value);
   }
-  let dotenvText: string | undefined;
   const ask = deps.interactive ? services.askEnv : undefined;
   const askBatch = deps.interactive ? services.askEnvBatch : undefined;
-  // Each environment's own values: prod's `.env` never reaches another environment.
   const name = deps.paths.environment;
-  const file = name === "prod" ? ".env" : `.env.${name}`;
-  if (ask || askBatch) {
-    dotenvText = await readTextIfExists(join(deps.paths.root, file));
-    if (dotenvText === undefined && name !== "prod") {
-      deps.reporter.info(
-        `There is no ${file}, so OpsCrew offers none of your own values for the ${name} environment and asks for each one. It never offers prod's .env there; put the ${name} environment's values in ${file} to have them offered.`,
+  const given = givenValuesFile(deps, services);
+  const dotenvText =
+    given === undefined
+      ? undefined
+      : await readValuesFile(deps, given.file, { from: given.from, stopped });
+  if (given !== undefined && dotenvText === undefined) {
+    if (given.from === "script") {
+      throw new OpsCrewError(
+        "INVALID_INPUT",
+        `OPSCREW_APP_ENV_FILE points to ${given.file}, which does not exist.`,
       );
     }
-  } else {
-    const named = deps.env.OPSCREW_APP_ENV_FILE?.trim();
-    if (named) {
-      const path = isAbsolute(named) ? named : join(deps.paths.root, named);
-      dotenvText = await readTextIfExists(path);
-      if (dotenvText === undefined) {
-        throw new OpsCrewError(
-          "INVALID_INPUT",
-          `OPSCREW_APP_ENV_FILE points to ${named}, which does not exist.`,
-        );
-      }
+    if (name !== "prod") {
+      deps.reporter.info(
+        `There is no ${given.file}, so OpsCrew offers none of your own values for the ${name} environment and asks for each one. It never offers prod's .env there; put the ${name} environment's values in ${given.file} to have them offered.`,
+      );
     }
   }
   const previous = (await readGenerated(deps)) as
@@ -295,7 +323,7 @@ export async function buildAppEnvironment(
     ...(dotenvText !== undefined ? { dotenvText } : {}),
     ...(ask ? { ask } : {}),
     ...(askBatch ? { askBatch } : {}),
-    ...(ask || askBatch ? { local: { environment: name, file } } : {}),
+    ...(given?.from === "terminal" ? { local: { environment: name, file: given.file } } : {}),
     ...(serverHost !== undefined ? { serverHost } : {}),
     ...(previous ? { previous } : {}),
     ...(options.storage !== undefined ? { storage: options.storage } : {}),
@@ -305,6 +333,7 @@ export async function buildAppEnvironment(
       ? { kept: { ...recorded.app, ...recorded.build }, hasRecordedValues: true }
       : {}),
   });
+  requireDecrypted({ ...environment.values.app, ...environment.values.build }, stopped);
   // The origin TLS values stay as provision's Cloudflare step left them, and the network's keys
   // and the device logins' passwords as design and `vpn` made them.
   const kept = Object.fromEntries(

@@ -263,6 +263,7 @@ async function driftOf(
       ...(tunnelId !== undefined ? { tunnelId } : {}),
       ...(services.cloudflare !== undefined ? { cloudflare: services.cloudflare } : {}),
     });
+    notes.push(...(host.notes ?? []));
   } else {
     // A mail server's containers are mailcow's own (compared below).
     const components =

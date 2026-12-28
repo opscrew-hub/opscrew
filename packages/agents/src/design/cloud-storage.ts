@@ -41,6 +41,7 @@ import {
   switchText,
 } from "../shared/cloud-bucket";
 import { deployedResources } from "../shared/managed-place";
+import { encryptedValues } from "../shared/values-file";
 import { readAppValues } from "../values/record";
 import type { CodeChange, StorageCode } from "./code-changes";
 import { expectedStorageUse } from "./storage";
@@ -120,7 +121,8 @@ function namedIn(
 
 /**
  * The app's own storage as its values name it, `S3_BUCKET in .env`, and until one does, each value
- * that OpsCrew took for an example's.
+ * that OpsCrew took for an example's. An encrypted value counts as storage of its own: design can't
+ * tell, and never takes the app away from storage it may use.
  */
 async function ownStorage(
   deps: Pick<PhaseDeps, "paths" | "env">,
@@ -134,11 +136,24 @@ async function ownStorage(
   const record = await readAppValues(deps);
   const file = async (name: string) => {
     const path = isAbsolute(name) ? name : join(root, name);
-    const values = parseDotenv((await readTextIfExists(path)) ?? "");
-    return { where: `in ${name}`, value: (one: string) => values.get(one) };
+    const text = (await readTextIfExists(path)) ?? "";
+    const values = parseDotenv(text);
+    const encrypted = encryptedValues(name, text);
+    const shown =
+      encrypted === undefined ? name : `${name}, which is encrypted with ${encrypted.tool}`;
+    return {
+      where: `in ${shown}`,
+      value: (one: string) => values.get(one),
+      // Not even the names in it can be read, so it may name storage of the app's own.
+      ...(encrypted !== undefined && encrypted.format === undefined ? { unread: shown } : {}),
+    };
   };
   const named = deps.env.OPSCREW_APP_ENV_FILE?.trim();
-  const places = [
+  const places: {
+    where: string;
+    value: (name: string) => string | undefined;
+    unread?: string;
+  }[] = [
     {
       where: "among the values OpsCrew has of the app",
       value: (name: string) => record?.app[name],
@@ -148,7 +163,8 @@ async function ownStorage(
     await file(environment === "prod" ? ".env" : `.env.${environment}`),
   ];
   const examples: string[] = [];
-  for (const { where, value } of places) {
+  for (const { where, value, unread } of places) {
+    if (unread !== undefined) return { own: unread, examples };
     const found = namedIn(variables, value);
     examples.push(...found.examples.map((name) => `${name} ${where}`));
     if (found.own !== undefined) return { own: `${found.own} ${where}`, examples };

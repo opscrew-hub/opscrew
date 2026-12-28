@@ -1,4 +1,5 @@
-import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { cp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { FetchLike } from "@opscrew/contracts";
@@ -505,6 +506,28 @@ describe("runDesign", () => {
     expect(second.priceSource).toBe("static");
     expect(second.warnings.join("\n")).toContain("Could not read live prices from Hetzner");
     expect(second.warnings.join("\n")).not.toContain(TOKEN);
+  });
+
+  it("writes nothing when the user's .dockerignore lets a file through that Git encrypts (116)", async () => {
+    const deps = await setup({ ...nextPostgresFacts(), docker: { dockerignore: ".dockerignore" } });
+    const { root, files } = deps.paths;
+    await writeFile(join(root, ".gitattributes"), "login.txt filter=git-crypt diff=git-crypt\n");
+    await writeFile(join(root, "login.txt"), "do-not-show-this\n");
+    await writeFile(join(root, ".dockerignore"), "*.txt\n!login.txt\n");
+    const listed = () => readdir(root, { recursive: true });
+    const before = await listed();
+    const error = await runDesign(deps, { catalog: euCatalog() }).catch((e) => e);
+    expect(error).toMatchObject({ code: "PHASE_PRECONDITION" });
+    expect(error.message).toContain(".dockerignore lets login.txt into the app's image");
+    expect(`${error.message} ${error.hint} ${deps.reporter.text()}`).not.toContain("do-not-show");
+    expect(existsSync(files.plan)).toBe(false);
+    // Only what every run records of itself (its audit log and state), under .opscrew/.
+    const added = (await listed()).filter((path) => !before.includes(path));
+    expect(added.filter((path) => !path.startsWith(".opscrew"))).toEqual([]);
+
+    await writeFile(join(root, ".dockerignore"), "*.txt\n");
+    const { plan } = await runDesign(deps, { catalog: euCatalog() });
+    expect(plan.codeChanges.map(({ kind }) => kind)).toContain("dockerignore");
   });
 
   it("derives code changes from the repository and the saved scan report", async () => {

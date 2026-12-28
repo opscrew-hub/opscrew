@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { findExecutable } from "@opscrew/core";
-import { fakeSecret } from "@opscrew/core/testing";
+import { fakeSecret, sopsDotenv, sopsValue } from "@opscrew/core/testing";
 import { PORTAINER_STAGE_MARK, serviceSpec } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
@@ -507,6 +507,20 @@ describe.skipIf(!findExecutable("git"))("opscrew drift for the user's Portainer"
     const report = await drift(s);
     expect(report.clean).toBe(true);
     expect(report.notes?.join("\n")).toContain("OPSCREW_APP_ENV_FILE");
+  });
+
+  it("with an encrypted values file says that it can't compare the values, and compares the rest (116)", async () => {
+    const s = await deployed();
+    const value = sopsValue("stripe");
+    await writeFile(join(s.root, "production.env"), sopsDotenv({ STRIPE_SECRET_KEY: value }));
+    const report = await drift(s);
+    expect(titles(report)).toEqual([]);
+    const notes = report.notes?.join("\n");
+    expect(notes).toContain(
+      "production.env, which OPSCREW_APP_ENV_FILE names, is encrypted with SOPS",
+    );
+    expect(notes).toContain("not their values");
+    expect(JSON.stringify(report)).not.toContain(value);
   });
 
   it("a proxy setup without Cloudflare needs no state, and an earlier setup's Cloudflare state shows", async () => {

@@ -116,6 +116,9 @@ describe("BUILTIN_RULE_IDS", () => {
     // The Bun and Deno check runs on every Dockerfile the scan reads (feature 086).
     const js = await readFile(path.join(dir, "../js-runtime/config.ts"), "utf8");
     for (const match of js.matchAll(/"(js-runtime\/[a-z-]+)"/g)) found.add(match[1] ?? "");
+    // The scan itself adds the one about files that git-crypt opened (feature 116).
+    const opened = await readFile(path.join(dir, "../scan/opened.ts"), "utf8");
+    for (const match of opened.matchAll(/ruleId: "([a-z]+\/[a-z-]+)"/g)) found.add(match[1] ?? "");
     for (const platform of GIT_PLATFORMS) {
       for (const rule of platform.credentials.tokenRules) {
         found.add(`secrets/${rule.id}`);

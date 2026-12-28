@@ -2,7 +2,15 @@ import { existsSync } from "node:fs";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { generateAgeIdentity, NodeCommandRunner } from "@opscrew/core";
-import { fakeSecret } from "@opscrew/core/testing";
+import {
+  dotenvxFile,
+  dotenvxValue,
+  fakeSecret,
+  gitCryptBlob,
+  sopsDotenv,
+  sopsValue,
+  sopsYaml,
+} from "@opscrew/core/testing";
 import { afterEach, describe, expect, it } from "vitest";
 import { createTestPhaseDeps } from "../testing/deps";
 import { type TestFolder, testFolder } from "./__fixtures__/repo";
@@ -209,6 +217,37 @@ describe("a folder without a repository", () => {
     }
   });
 
+  it("sends a .env file once SOPS or dotenvx encrypted it, and leaves it out with a plain value", async () => {
+    const password = fakeSecret("generic-password");
+    folder = await testFolder({
+      ".env": sopsDotenv({ DB_PASSWORD: sopsValue("db"), LOG_LEVEL_unencrypted: "info" }),
+      ".env.production": dotenvxFile([`DB_PASSWORD=${dotenvxValue("db")}`, "REGION_PLAIN=eu"]),
+      "prod.env": sopsDotenv({ DB_PASSWORD: password, API_KEY: sopsValue("key") }),
+      "wrong-place.env": sopsDotenv({ DB_PASSWORD_unencrypted: password }),
+      "cut.env": sopsDotenv({ DB_PASSWORD: sopsValue("db") }, { sops_mac: "cut" }),
+      "unread.env": sopsDotenv(
+        { DB_PASSWORD: sopsValue("db") },
+        { sops_encrypted_regex: "(PASSWORD" },
+      ),
+      ".env.keys": `DOTENV_PRIVATE_KEY=${"0f".repeat(32)}\n`,
+      ".env.staging": "A=1\n",
+    });
+    const contents = await read(folder);
+    expect(contents.files.map(({ path }) => path)).toEqual([".env", ".env.production"]);
+    const kinds = Object.fromEntries(contents.leftOut.map(({ path, kind }) => [path, kind]));
+    expect(kinds).toEqual({
+      ".env.keys": "a .env file",
+      ".env.staging": "a .env file",
+      "cut.env": expect.stringContaining("a .env file encrypted with SOPS, but what SOPS writes"),
+      "prod.env": 'a .env file encrypted with SOPS, but with plain text in "DB_PASSWORD"',
+      "unread.env":
+        "a .env file encrypted with SOPS, but OpsCrew can't read its encrypted_regex setting, which says what stays plain",
+      "wrong-place.env":
+        'a .env file encrypted with SOPS, but with plain text in "DB_PASSWORD_unencrypted"',
+    });
+    expect(await check(folder)).toMatchObject({ commits: [], binaries: 0 });
+  });
+
   it("gives the same tree again, and another once a file changes", async () => {
     folder = await testFolder({ "a.txt": "1\n" });
     const first = await read(folder);
@@ -332,6 +371,58 @@ describe("a repository's history", () => {
     const { message } = await refusal(check(folder));
     expect(message).toContain(`- .env, commit ${bad.slice(0, 12)}: a .env file`);
     expect(message).not.toContain(".env.example");
+  });
+
+  it("sends an encrypted .env file only when each version of it is encrypted (FR-11605)", async () => {
+    const encrypted = (seed: string) => sopsDotenv({ DB_PASSWORD: sopsValue(seed) });
+    await repo({ ".env": encrypted("1"), "a.txt": "a\n" });
+    const good = await folder.commit("changed", { ".env": encrypted("2") });
+    expect((await check(folder)).commits).toHaveLength(2);
+
+    const password = fakeSecret("generic-password");
+    const bad = await folder.commit("oops", { ".env": sopsDotenv({ DB_PASSWORD: password }) });
+    await folder.commit("again", { ".env": encrypted("3") });
+    // What the project's own scan leaves out doesn't open this check.
+    await folder.write({
+      "opscrew/scan.yaml": 'ignore:\n  - paths: [".env"]\n    reason: a test\n',
+    });
+    const error = await refusal(check(folder));
+    expect(error.message).toContain(
+      `- .env, commit ${bad.slice(0, 12)}: a .env file encrypted with SOPS, but with plain text in "DB_PASSWORD"`,
+    );
+    expect(error.message + error.hint).not.toContain(password);
+    expect(error.hint).toContain("in each commit that is sent");
+    // Only what the destination doesn't have counts.
+    expect((await refusal(check(folder, good))).message).toContain(bad.slice(0, 12));
+    expect((await check(folder, bad)).commits).toHaveLength(1);
+  });
+
+  it("still holds back a .env file that was plain once, or that git-crypt encrypted", async () => {
+    await repo({ ".env": "A=1\n" });
+    await folder.commit("encrypted", { ".env": dotenvxFile([`A=${dotenvxValue("a")}`]) });
+    expect((await refusal(check(folder))).message).toMatch(/- \.env, commit \w+: a \.env file$/m);
+    await rm(folder.outside, { recursive: true, force: true, maxRetries: 5 });
+    await repo({ "a.txt": "a\n" });
+    await writeFile(join(folder.root, "prod.env"), gitCryptBlob());
+    await folder.commit("git-crypt");
+    expect((await refusal(check(folder))).message).toContain(": a .env file\n");
+  });
+
+  it("names a plain value in another encrypted file, in the commit that has it", async () => {
+    const password = fakeSecret("generic-password");
+    await repo({ "conf/secrets.yaml": sopsYaml([`password: ${sopsValue("p")}`]) });
+    expect((await check(folder)).commits).toHaveLength(1);
+    const bad = await folder.commit("oops", {
+      "conf/secrets.yaml": sopsYaml([`password: ${password}`]),
+    });
+    await folder.commit("again", {
+      "conf/secrets.yaml": sopsYaml([`password: ${sopsValue("q")}`]),
+    });
+    const { message } = await refusal(check(folder));
+    expect(message).toContain(
+      `- conf/secrets.yaml, commit ${bad.slice(0, 12)}: Plain text in a file encrypted with SOPS: "password"`,
+    );
+    expect(message).not.toContain(password);
   });
 
   it("names every committed file the ignore rules match now, with its first commit", async () => {

@@ -15,6 +15,7 @@ import {
 } from "@opscrew/connector-ssh-host";
 import type { PhaseName } from "@opscrew/contracts";
 import {
+  type EncryptionTool,
   exists,
   listText,
   OpsCrewError,
@@ -63,6 +64,7 @@ import { approveAndApplyHostPlan, type HostPlanOutcome } from "../shared/host-pl
 import { appMemoryLimits } from "../shared/memory";
 import type { ServerAddress } from "../shared/server-record";
 import type { KeyPair } from "../shared/ssh-keys";
+import { encryptedValues, encryptedValuesStop } from "../shared/values-file";
 import {
   type PreviewServer,
   previewServerAddress,
@@ -85,6 +87,8 @@ export interface PreviewEnvironment {
   missing: string[];
   /** Variables left to the defaults in the app's code. */
   defaulted: string[];
+  /** What encrypted `.env.<env>`, so that none of its values are here. */
+  encrypted?: EncryptionTool;
   /** The build values (client-exposed), as for any named environment, and their names. */
   build: { env: string; secrets: string; names: string[] };
 }
@@ -123,14 +127,17 @@ export async function requireIgnoredValues(
 /**
  * The env templates of the preview environment's `plan` (`assembleAppEnv` with its preview
  * templates, for `previewTemplatePlan`) and the values its `.env.<env>` gives, which are
- * registered with the redactor. Never stops on a missing value: {@link requirePreviewValues}
- * does, where the values are needed.
+ * registered with the redactor. Never stops on a missing value or an encrypted file, whose values
+ * it leaves out: {@link requirePreviewValues} does, where the values are needed.
  */
 export async function previewEnvironment(
   deps: Pick<PhaseDeps, "paths" | "redactor">,
   plan: DeployPlan,
 ): Promise<PreviewEnvironment> {
-  const dotenvText = await readTextIfExists(join(deps.paths.root, valuesFile(deps)));
+  const file = valuesFile(deps);
+  const text = await readTextIfExists(join(deps.paths.root, file));
+  const encrypted = text === undefined ? undefined : encryptedValues(file, text)?.tool;
+  const dotenvText = encrypted === undefined ? text : undefined;
   const template = previewTemplatePlan(plan);
   const env = await assembleAppEnv({
     plan: template,
@@ -155,20 +162,27 @@ export async function previewEnvironment(
     valueNames: names,
     missing: own.missing,
     defaulted: env.defaulted,
+    ...(encrypted === undefined ? {} : { encrypted }),
     build: { env: env.buildEnv, secrets: env.buildSecrets, names: Object.keys(env.values.build) },
   };
 }
 
 /**
- * Stops (`INVALID_INPUT`, before any change) when `.env.<env>` lacks a value the app needs, and
- * says which variables previews leave to the app's defaults (names only).
+ * Stops (`INVALID_INPUT`, before any change) when `.env.<env>` is encrypted or lacks a value the
+ * app needs, and says which variables previews leave to the app's defaults (names only).
  */
 export function requirePreviewValues(
   deps: Pick<PhaseDeps, "paths" | "reporter">,
-  env: Pick<PreviewEnvironment, "missing" | "defaulted">,
+  env: Pick<PreviewEnvironment, "missing" | "defaulted" | "encrypted">,
   command: string,
 ): void {
   const file = valuesFile(deps);
+  if (env.encrypted !== undefined) {
+    throw encryptedValuesStop(file, env.encrypted, {
+      from: "previews",
+      stopped: "Nothing was changed.",
+    });
+  }
   if (env.missing.length > 0) {
     const one = env.missing.length === 1;
     throw new OpsCrewError(

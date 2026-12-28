@@ -5,7 +5,7 @@ import { FakeZone } from "@opscrew/connector-cloudflare/testing";
 import type { RunnerInfo } from "@opscrew/connector-github";
 import type { ApprovalRequest } from "@opscrew/contracts";
 import { canonicalJson, findExecutable, OpsCrewError, orText, sha256Hex } from "@opscrew/core";
-import { fakeSecret } from "@opscrew/core/testing";
+import { fakeSecret, sopsDotenv, sopsValue } from "@opscrew/core/testing";
 import { DEPLOY_SECRETS, IMAGES } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
@@ -388,6 +388,37 @@ describe.skipIf(!findExecutable("git"))("the server's runner on a server OpsCrew
       await cloudRunnerDrift(s.deps, onRunner(await readPlan(s), "github"), s.services, notes),
     ).toBeUndefined();
     expect(s.host.inspections).toBe(inspections);
+  });
+
+  it("drift says that it can't compare the drill whose values are encrypted, and compares the rest (116)", async () => {
+    const plan = DeployPlanSchema.parse({
+      ...onRunner(testPlan()),
+      snapshots: { schedule: { every: "daily", keep: 2 }, drills: { schedule: "weekly" } },
+    });
+    const s = await cloudProject({ plan });
+    await provision(s);
+    const installed = s.host.facts;
+    expect(installed.drills).toHaveLength(1);
+    s.host.facts = { ...installed, runners: [], drills: [] };
+    const areas = async (notes: string[]) =>
+      (await cloudRunnerDrift(s.deps, await readPlan(s), s.services, notes))?.map(
+        ({ area }) => area,
+      );
+    expect(await areas([])).toEqual(expect.arrayContaining(["github-runner", "drills"]));
+
+    await writeFile(
+      join(s.root, ".env.preview"),
+      sopsDotenv({ STRIPE_SECRET_KEY: sopsValue("preview") }),
+    );
+    // The drill on the server isn't taken for one to remove either.
+    s.host.facts = { ...installed, runners: [] };
+    const notes: string[] = [];
+    expect(await areas(notes)).toEqual(["github-runner"]);
+    expect(notes).toEqual([
+      expect.stringMatching(
+        /could not compare the scheduled restore drills.*\.env\.preview.*encrypted with SOPS/,
+      ),
+    ]);
   });
 
   /**

@@ -9,12 +9,15 @@ import {
   checkValueChange,
   chooseDeployBranch,
   cloudValuesNote,
+  encryptedValues,
+  encryptedValuesStop,
   formatPlainAppValue,
   parseDotenv,
   publishDeploySetup,
   publishPlatformDeployment,
   readAppValues,
   recordedSecretValues,
+  requireDecrypted,
   requireGitRepo,
   setupGitHub,
   setupGitPlatform,
@@ -98,7 +101,7 @@ const refuse = (message: string, hint: string) =>
  * The values of `--from-file`, each registered with the redactor as it is read; `undefined`
  * without it.
  * @throws OpsCrewError `INVALID_INPUT` with names, for an unreadable file, one with no value, and
- * an empty value.
+ * an empty or encrypted value.
  */
 async function fileValues(
   ctx: CliContext,
@@ -122,6 +125,14 @@ async function fileValues(
   }
   const values = Object.fromEntries(parseDotenv(text));
   for (const value of Object.values(values)) ctx.redactor.addLiteral(value, "app-env");
+  requireDecrypted(values, "Nothing was changed.");
+  const encrypted = encryptedValues(file, text);
+  if (encrypted !== undefined) {
+    throw encryptedValuesStop(file, encrypted.tool, {
+      from: "named",
+      stopped: "Nothing was changed.",
+    });
+  }
   if (Object.keys(values).length === 0) {
     throw refuse(
       `${file} holds no value.`,
@@ -142,7 +153,7 @@ async function fileValues(
 /**
  * The one name's value from standard input (a hidden prompt in a terminal), registered with the
  * redactor as it is read.
- * @throws OpsCrewError `INVALID_INPUT` for an empty value; `APPROVAL_REFUSED` when cancelled.
+ * @throws OpsCrewError `INVALID_INPUT` for an empty or encrypted value; `APPROVAL_REFUSED` when cancelled.
  */
 async function inputValueOf(
   ctx: CliContext,
@@ -170,6 +181,7 @@ async function inputValueOf(
       `To remove ${name}, run \`opscrew values unset${givenFlags(flags)} ${name}\`.`,
     );
   }
+  requireDecrypted({ [name]: value }, "Nothing was changed.");
   return value;
 }
 

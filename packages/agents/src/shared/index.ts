@@ -27,6 +27,7 @@ export * from "./secret-files";
 export * from "./server-address";
 export * from "./server-record";
 export * from "./ssh-keys";
+export { encryptedValues, encryptedValuesStop, requireDecrypted } from "./values-file";
 export * from "./vps-target";
 export * from "./wait";
 export * from "./workflow-digest";

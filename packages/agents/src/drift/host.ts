@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { CloudflareClient } from "@opscrew/connector-cloudflare";
 import {
   appDirs,
@@ -37,6 +38,7 @@ import {
   isUserFacingError,
   listText,
   lowerFirst,
+  readTextIfExists,
   sha256Hex,
   upperFirst,
 } from "@opscrew/core";
@@ -86,7 +88,9 @@ import { type CloudRunnerServices, cloudRunnerPlan, runnerPlace, serverRunner } 
 import { namedEnvironmentFlag } from "../runners/words";
 import { committedText, lastHostSetup, passwordLoginChoice, readDeployPublicKey } from "../shared";
 import { connectAndInspectOwnServer, type OwnServerSession } from "../shared/own-server";
+import { encryptedValues } from "../shared/values-file";
 import { servesWeb } from "../shares/first-app";
+import { PREVIEW_VALUES_FILE } from "../snapshot/drill-core";
 import {
   type AppContainer,
   componentStatus,
@@ -121,6 +125,8 @@ export interface HostDifference {
  */
 export interface HostDrift {
   differences: HostDifference[];
+  /** What could not be compared, and why. */
+  notes?: string[];
 }
 
 /** Each host step in plain English, as drift titles its differences. */
@@ -1284,6 +1290,27 @@ async function ownRuntimeFiles(
 }
 
 /**
+ * `plan` as its server can be compared: without the scheduled restore drills when the file with
+ * their values is encrypted, which `note` says. Their step then only looks like one to remove, so
+ * the caller leaves it out.
+ */
+async function comparablePlan(
+  deps: Pick<PhaseDeps, "paths">,
+  plan: DeployPlan,
+): Promise<{ plan: DeployPlan; note?: string }> {
+  const { snapshots } = plan;
+  if (snapshots?.drills?.schedule === undefined) return { plan };
+  const text = await readTextIfExists(join(deps.paths.root, PREVIEW_VALUES_FILE));
+  const encrypted = text === undefined ? undefined : encryptedValues(PREVIEW_VALUES_FILE, text);
+  if (encrypted === undefined) return { plan };
+  const { schedule: _, ...drills } = snapshots.drills;
+  return {
+    plan: { ...plan, snapshots: { ...snapshots, drills } },
+    note: `OpsCrew could not compare the scheduled restore drills on the server: ${PREVIEW_VALUES_FILE}, which holds their values, is encrypted with ${encrypted.tool}, and OpsCrew can't decrypt it. Write the test values there as plain NAME=value lines, keep that file out of Git, then run \`opscrew drift\` again.`,
+  };
+}
+
+/**
  * Host drift of a server the user owns: connects with the pinned host key (`connectOwnServer`;
  * `--host-key` on the first connection from this computer), inspects the server read-only and
  * compares it with OpsCrew's host record and with the setup the plan describes (the same desired
@@ -1332,6 +1359,7 @@ export async function ownHostDrift(
   const home = homeMode(plan)
     ? await driftHome(deps, plan, { session, facts, host: options.own?.host })
     : undefined;
+  const comparable = await comparablePlan(deps, plan);
   const desired = await desiredHost(
     deps,
     {
@@ -1343,7 +1371,7 @@ export async function ownHostDrift(
       ...(home !== undefined ? { home } : {}),
     },
     {
-      plan,
+      plan: comparable.plan,
       deployPublicKey,
       ...(tunnelId !== undefined ? { tunnelId } : {}),
       ...(passwordLogins !== undefined ? { passwordLogins } : {}),
@@ -1368,10 +1396,12 @@ export async function ownHostDrift(
   // A second app's server is one OpsCrew created: cloud-init set it up, and it keeps no host
   // record (/etc/opscrew/host.json) to compare.
   return {
-    differences:
-      sharesOf(plan) === undefined
-        ? differences
-        : differences.filter((difference) => difference.area !== "record"),
+    differences: differences.filter(
+      ({ area }) =>
+        (sharesOf(plan) === undefined || area !== "record") &&
+        (comparable.note === undefined || area !== "drills"),
+    ),
+    ...(comparable.note === undefined ? {} : { notes: [comparable.note] }),
   };
 }
 
@@ -1459,15 +1489,18 @@ export async function cloudRunnerDrift(
   const cannot = "OpsCrew could not compare the server's runner.";
   try {
     // The repository as provision registers the runner with (the repository's check is provision's).
-    const planned = await cloudRunnerPlan(deps, plan, services, () => runnerPlace(deps));
+    const comparable = await comparablePlan(deps, plan);
+    const planned = await cloudRunnerPlan(deps, comparable.plan, services, () => runnerPlace(deps));
     if (planned === undefined) {
       notes.push(
         `${cannot} This computer does not know the server's address or has no deploy key; run \`opscrew drift\` on the computer that created the server.`,
       );
       return undefined;
     }
+    if (comparable.note !== undefined) notes.push(comparable.note);
     return planned.plan.steps
       .filter((step) => step.state === "change")
+      .filter((step) => comparable.note === undefined || step.id !== "drills")
       .map((step) => ({
         area: step.id,
         title: AREA_TITLES[step.id],

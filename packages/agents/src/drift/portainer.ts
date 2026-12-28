@@ -85,6 +85,7 @@ import {
   generatedValuesFile,
   registerAppSecrets,
 } from "../shared/app-secrets";
+import { encryptedValues } from "../shared/values-file";
 import { cloudflareRulesDrift } from "./cloudflare-rules";
 import {
   compareInfrastructure,
@@ -102,6 +103,10 @@ const NO_CLOUDFLARE_NOTE =
 
 /** Said when the app's values cannot be read on this computer without asking for them. */
 const APP_VALUES_NOTE = `OpsCrew compared the names of the app stack's variables in Portainer, not their values: it reads the production values only from the file OPSCREW_APP_ENV_FILE names (as \`opscrew provision\` does in scripts), together with the values it generated on this computer. Set OPSCREW_APP_ENV_FILE and run \`opscrew drift\` again to compare the values too (by keyed fingerprints; no value is shown).`;
+
+/** Said when the file with the app's values is encrypted. */
+const encryptedValuesNote = (file: string, tool: string) =>
+  `OpsCrew compared the names of the app stack's variables in Portainer, not their values: ${file}, which OPSCREW_APP_ENV_FILE names, is encrypted with ${tool}, and OpsCrew can't decrypt it. Decrypt it into a file outside the repository, set OPSCREW_APP_ENV_FILE to that file and run \`opscrew drift\` again to compare the values too (by keyed fingerprints; no value is shown).`;
 
 /**
  * Said on a Docker Swarm when OpsCrew's record of the node that keeps the app's data is missing:
@@ -142,8 +147,8 @@ const UNKNOWN = "__OPSCREW_DRIFT_UNKNOWN__";
  * this computer cannot know is left out, so it compares as Portainer has it): the production
  * values from the file `OPSCREW_APP_ENV_FILE` names, and the values provision generated, read from
  * its record without writing it or anything else (a damaged record adds a note to `notes`), with
- * `storage`, the bucket's key as {@link knownStorageLogin} has it. False when the production values
- * cannot be read without asking for them.
+ * `storage`, the bucket's key as {@link knownStorageLogin} has it. Gives the note to say when the
+ * production values can't be read without asking for them, or at all.
  */
 async function readAppValues(
   deps: PhaseDeps,
@@ -152,12 +157,14 @@ async function readAppValues(
   values: Record<string, string | undefined>,
   notes: string[],
   storage: StorageLogin | undefined,
-): Promise<boolean> {
+): Promise<string | undefined> {
   const envFile = deps.env.OPSCREW_APP_ENV_FILE?.trim();
-  if (!envFile) return false;
+  if (!envFile) return APP_VALUES_NOTE;
   const path = isAbsolute(envFile) ? envFile : join(deps.paths.root, envFile);
   const dotenvText = await readTextIfExists(path);
-  if (dotenvText === undefined) return false;
+  if (dotenvText === undefined) return APP_VALUES_NOTE;
+  const encrypted = encryptedValues(envFile, dotenvText);
+  if (encrypted !== undefined) return encryptedValuesNote(envFile, encrypted.tool);
   const generatedFile = generatedValuesFile(deps);
   const previous = await readValidJson(generatedFile, GeneratedValuesSchema);
   if (previous === undefined && (await exists(generatedFile))) {
@@ -182,7 +189,7 @@ async function readAppValues(
         : {}),
     });
   } catch (error) {
-    if (error instanceof OpsCrewError && error.code === "INVALID_INPUT") return false;
+    if (error instanceof OpsCrewError && error.code === "INVALID_INPUT") return APP_VALUES_NOTE;
     throw error;
   }
   const known = (value: string | undefined) =>
@@ -199,7 +206,7 @@ async function readAppValues(
     values[variable] = known(services[service]?.[secret]);
   }
   await registerAppSecrets(deps, plan, environment);
-  return true;
+  return undefined;
 }
 
 /**
@@ -284,8 +291,8 @@ async function desiredFingerprints(
   // The app stack: the production values only from OPSCREW_APP_ENV_FILE, never asked for, and the
   // values provision generated, read without writing anything.
   const values: Record<string, string | undefined> = {};
-  const appKnown = await readAppValues(deps, plan, keys.app, values, notes, input.storage);
-  if (!appKnown) notes.push(APP_VALUES_NOTE);
+  const unread = await readAppValues(deps, plan, keys.app, values, notes, input.storage);
+  if (unread !== undefined) notes.push(unread);
   if (target.web.mode === "tunnel") {
     const token = stringOutput(outputs, "tunnel_token");
     if (token !== undefined) deps.redactor.addLiteral(token, "tunnel_token");
