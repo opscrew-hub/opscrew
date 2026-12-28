@@ -651,6 +651,24 @@ describe("serversDrift: a native game's admin pages in ufw (feature 120)", () =>
     expect(JSON.stringify([differences, added.differences])).not.toContain(world.prefix);
   });
 
+  it("names the plan's page first, then the ports of no page by number, however ufw lists them", async () => {
+    const more = (rule: string) => [
+      rule,
+      rule.replace("8080", "10090"),
+      rule.replace("8080", "9090"),
+      rule.replace(/\.100 /, ".101 "),
+    ];
+    for (const rules of [more, (rule: string) => more(rule).reverse()]) {
+      const { differences } = await pageWorld({ rules });
+      const text = differences.map((d) => d.detail).join();
+      expect(text.match(/TCP port \d+/g)).toEqual([
+        "TCP port 8080",
+        "TCP port 9090",
+        "TCP port 10090",
+      ]);
+    }
+  });
+
   it("still describes a changed filter as before, alone and beside a missing rule", async () => {
     const { iface, differences } = await pageWorld({ filter: true });
     const filter = {

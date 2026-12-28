@@ -117,7 +117,11 @@ function adminPagesDetail(plan: DeployPlan, name: string, facts: HostFacts, ifac
   const portOf = (rule: string) => Number(/ port (\d+)/.exec(rule)?.[1]);
   const missing = new Set(planned.filter((rule) => !found.includes(rule)).map(portOf));
   const extra = new Set(found.filter((rule) => !planned.includes(rule)).map(portOf));
-  const sentences = [...new Set([...missing, ...extra])].map((port) => {
+  // The plan's own pages first, in its order: their rules may let someone in who has no grant.
+  const pages = adminPortsOf(plan).map((page) => page.port);
+  const unowned = [...extra].filter((port) => !pages.includes(port)).sort((a, b) => a - b);
+  const ports = [...pages.filter((port) => missing.has(port) || extra.has(port)), ...unowned];
+  const sentences = ports.map((port) => {
     const page = adminPortsOf(plan).find((one) => one.port === port);
     if (page === undefined) {
       return `OpsCrew's firewall rule for TCP port ${port} belongs to no admin page of the plan.`;
