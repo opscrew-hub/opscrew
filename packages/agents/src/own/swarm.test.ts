@@ -19,7 +19,7 @@ import {
   swarmCopiesWarnings,
   swarmEncryptionWarnings,
 } from "./swarm";
-import { swarmHealthyMinutes } from "./swarm-stages";
+import { swarmHealthyMinutes, swarmReplaceMinutes } from "./swarm-stages";
 
 const NODE_A = "aaaaaaaaaaaaaaaaaaaaaaaaa";
 const NODE_B = "bbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -117,6 +117,19 @@ describe("how long provision waits for the Swarm's services (#619)", () => {
     // Each may take as long to start as the app's check gives it.
     const slow = { ...twenty, deploy: { ...plan.deploy, healthTimeoutSeconds: 120 } };
     expect(swarmHealthyMinutes(slow)).toBe(10 + 4 + 19 * 3);
+  });
+
+  it("counts every copy's time the same way for how long a rotation's switch takes (113)", async () => {
+    const plan = await makeOwnSwarmPlan();
+    expect(swarmReplaceMinutes(plan)).toBe(1);
+    const twenty = { ...plan, app: { ...plan.app, replicas: 20 } };
+    expect(swarmReplaceMinutes(twenty)).toBe(20);
+    const slow = { ...twenty, deploy: { ...plan.deploy, healthTimeoutSeconds: 120 } };
+    expect(swarmReplaceMinutes(slow)).toBe(20 * 3);
+    // The wait never ends before it.
+    for (const each of [plan, twenty, slow]) {
+      expect(swarmHealthyMinutes(each)).toBeGreaterThan(swarmReplaceMinutes(each));
+    }
   });
 });
 

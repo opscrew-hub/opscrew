@@ -953,13 +953,13 @@ describe.skipIf(!findExecutable("git"))("rotatePortainerServices on a Docker Swa
       "cache (Valkey, password): it accepts the old and the new value while the app's copies switch, and is started again with its new value once every copy of the app runs on it",
     );
     expect(details).toContain(
-      "db (PostgreSQL, password): a short swap; from its change on, a copy of the app not yet replaced can't open a new connection to it, for about 3 minutes until every copy is replaced.",
+      "db (PostgreSQL, password): a short swap; from its change on, a copy of the app not yet replaced can't open a new connection to it; replacing every copy takes up to about 3 minutes.",
     );
     expect(details).toContain(
       "search (Meilisearch, master-key): started again with its new value before the app's copies switch to it",
     );
     expect(details).toContain(
-      "its open connections close. From then on, a copy of the app not yet replaced can't open a new connection to it, for about 3 minutes until every copy is replaced.",
+      "its open connections close. From then on, a copy of the app not yet replaced can't open a new connection to it; replacing every copy takes up to about 3 minutes.",
     );
 
     // Each round's variables: the services that start anew, then the app, then the rest.

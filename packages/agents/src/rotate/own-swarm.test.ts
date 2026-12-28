@@ -56,16 +56,17 @@ function service(name: string, kind: PlanService["kind"]) {
 }
 
 /**
- * The app on the user's own Swarm with three copies and a worker with two; PostgreSQL (a swap, with
- * a one-time setup, so every deploy has a run number), Valkey (both values for a while) and
- * Meilisearch (a restart). Without `extensions` it has no such setup, and no run number.
+ * The app on the user's own Swarm with three copies, which may take two minutes to start, and a
+ * worker with two; PostgreSQL (a swap, with a one-time setup, so every deploy has a run number),
+ * Valkey (both values for a while) and Meilisearch (a restart). Without `extensions` it has no such
+ * setup, and no run number.
  */
 function plan(env: DeployPlan["app"]["env"] = [], extensions = ["pg_trgm"]): DeployPlan {
   const base = ownSwarmPlan();
   return DeployPlanSchema.parse({
     ...base,
     app: { ...base.app, replicas: 3, env: [...base.app.env, ...env] },
-    deploy: { ...base.deploy, strategy: "rolling" },
+    deploy: { ...base.deploy, strategy: "rolling", healthTimeoutSeconds: 120 },
     services: [
       ...base.services.map((each) =>
         each.kind === "postgres" ? { ...each, options: { extensions } } : each,
@@ -487,12 +488,12 @@ describe("rotateServices on the user's own Docker Swarm (#631)", () => {
       "cache (Valkey, password): it accepts the old and the new value while the app's copies switch, and is started again with its new value once every copy of the app runs on it",
     );
 
-    // Three copies, replaced one after another, for a swap and for a restart.
+    // Three copies, replaced one after another, a minute each and the two it may take to start.
     expect(details).toContain(
-      "db (PostgreSQL, password): a short swap; from its change on, a copy of the app not yet replaced can't open a new connection to it, for about 3 minutes until every copy is replaced.",
+      "db (PostgreSQL, password): a short swap; from its change on, a copy of the app not yet replaced can't open a new connection to it; replacing every copy takes up to about 9 minutes.",
     );
     expect(details).toContain(
-      "its open connections close. From then on, a copy of the app not yet replaced can't open a new connection to it, for about 3 minutes until every copy is replaced.",
+      "its open connections close. From then on, a copy of the app not yet replaced can't open a new connection to it; replacing every copy takes up to about 9 minutes.",
     );
 
     // Each round's values: the services that start anew, then the app, then the rest.
