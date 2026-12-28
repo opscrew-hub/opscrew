@@ -230,6 +230,10 @@ the computer that began it; if that one is gone, see
 [below](#when-the-computer-that-began-it-is-gone).
 `docker stack ps opscrew-<app>` on the manager shows which copy doesn't run and why.
 
+**It ends only once the stack has the new values.** When someone gave the stack the old ones again
+meanwhile, by hand with Docker or in Portainer, OpsCrew stops and says so. Run the same command again:
+once you approve it, it sends the new values once more.
+
 On your own Swarm, a service's one-time setup (`db-init`) runs again during a rotation. It can fail
 with a wrong password until the last step, where it succeeds; that changes nothing in the database.
 
@@ -374,8 +378,8 @@ comes twice the longest that a service may take to start, since a version that S
 to start again too: [`deploy.healthTimeoutSeconds`](zero-downtime.md#an-app-that-starts-slowly), the
 start period and tries of a [health check of your own](apps-without-web.md), or 5 minutes for an app
 with [companions](companions.md), more when their health checks need it. Each further copy of the app
-or a worker adds a minute and its own time to start, since Swarm replaces them one after another. When
-a service doesn't get there, it names the service and what Docker says of it.
+or a worker adds a minute and the app's time to start, since Swarm replaces them one after another.
+When a service doesn't get there, it names the service and what Docker says of it.
 
 ### Moving between Docker Compose and your Swarm
 
