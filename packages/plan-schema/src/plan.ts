@@ -5,6 +5,7 @@ import {
 } from "@opscrew/contracts";
 import { listText, orText } from "@opscrew/core";
 import { z } from "zod";
+import { AdminPortsSchema, checkAdminPorts } from "./admin-ports";
 import { AppKeySchema, infraDirFor, workflowPathFor } from "./apps";
 import { AwsTargetSchema, isAwsGravitonInstanceType } from "./aws";
 import { AzureTargetSchema } from "./azure";
@@ -3643,6 +3644,11 @@ const DeployPlanFieldsSchema = z.strictObject({
    * container's. Taking one out puts back what was there before.
    */
   tuning: TuningSchema.optional(),
+  /**
+   * Pages for admins on a port of their own (feature 120), closed until `opscrew vpn grant` lets a
+   * device in.
+   */
+  adminPorts: AdminPortsSchema.optional(),
 });
 
 /** A parsed plan before its cross-field rules and its defaults that depend on other fields. */
@@ -3833,6 +3839,7 @@ const DeployPlanObjectSchema = DeployPlanFieldsSchema.superRefine((plan, ctx) =>
   checkSharedPorts(plan, ctx);
   checkSharedWeb(plan, ctx);
   checkCompanions(plan, ctx);
+  checkAdminPorts(plan, ctx);
   if (environment !== undefined) checkEnvironment(environment, plan, ctx);
   if (environment?.previews !== undefined) {
     checkPreviews(environment, environment.previews, plan, ctx);

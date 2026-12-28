@@ -135,6 +135,7 @@ const REFUSED_BY_SCHEMA = [
   "mailServer.**",
   "dataEncryption.**",
   "tuning[].**",
+  "adminPorts[].**",
   "app.healthCheck.installSeconds",
   // Each names one of `servers`.
   "app.servers",

@@ -6,6 +6,7 @@
 import { CLOUD_PROVIDER_DECLARATIONS } from "@opscrew/contracts";
 import { MeshControlUrlSchema, MeshTagSchema, orText, TAILSCALE_INTERFACE } from "@opscrew/core";
 import { z } from "zod";
+import type { AdminPort } from "./admin-ports";
 import { APP_SERVER, ComponentNameSchema, type PlanService } from "./components";
 import {
   CLOUD_TARGET_PROVIDER_IDS,
@@ -204,13 +205,16 @@ export const NetworkSchema = z.strictObject({
       }),
     )
     .default(() => []),
-  /** A device's own login to a database or cache. */
+  /**
+   * What a device may open: a database or cache, with a login of its own, or an admin page
+   * (`adminPorts`, whose name `service` is, `access: admin`), without one.
+   */
   grants: z
     .array(
       z.strictObject({
         device: DeviceNameSchema,
         service: ComponentNameSchema,
-        access: z.enum(["read-only", "full"]),
+        access: z.enum(["read-only", "full", "admin"]),
       }),
     )
     .default(() => []),
@@ -551,6 +555,7 @@ interface PlacementFields extends StorageServerFields {
   retarget?: unknown;
   deployment?: { replicas?: Readonly<Record<string, ReplicaRecord>> | undefined };
   observability?: { monitoring?: MonitoringSettings | undefined } | undefined;
+  adminPorts?: readonly AdminPort[] | undefined;
 }
 
 /** How a refusal names a target that cannot run extra servers or a non-web app. */
@@ -1260,6 +1265,20 @@ function checkNetwork(
       );
     }
     const service = plan.services.find((s) => s.enabled && s.name === grant.service);
+    const page = plan.adminPorts?.some(({ name }) => name === grant.service) === true;
+    if (page && grant.access !== "admin") {
+      issue(
+        ["network", "grants", i, "access"],
+        `must be admin: "${grant.service}" is an admin page (adminPorts), which has no login to limit`,
+      );
+    } else if (!page && grant.access === "admin") {
+      issue(
+        ["network", "grants", i, "access"],
+        `can't be admin: "${grant.service}" is no page in adminPorts; use read-only or full for a database or cache, or for a page you took out, list it again and close it first (opscrew vpn revoke ${grant.device} ${grant.service})`,
+      );
+      continue;
+    }
+    if (page) continue;
     if (service === undefined) {
       const instead =
         grantable.length > 0
