@@ -379,6 +379,8 @@ export async function rotateOwnSwarmServices(
             begun,
           );
         }
+        // A run that ended inside its first `begin` may have changed a login without recording it: the
+        // app is then unhealthy until this rotation goes on, or is undone.
         if (begun) return;
         await requireSteadyStack(watch({}), plan);
         const versions = await swarmServiceVersions(remote, stack);

@@ -291,6 +291,8 @@ export async function rotatePortainerServices(
       async check(_steps, _values, _hash, begun) {
         const { client, recorded } = await portainer();
         await requireWholeData(deps, plan, client, provision, recorded);
+        // A run that ended inside its first `begin` may have changed a login without recording it: the
+        // app is then unhealthy until this rotation goes on, or is undone.
         if (swarm === true && !begun) await requireSteadyStack(watch(), plan);
       },
       ...(swarm === true ? { rounds } : {}),
