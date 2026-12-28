@@ -7,10 +7,16 @@ import {
 import type { RemoteExec } from "@opscrew/contracts";
 import { OpsCrewError, sha256Hex } from "@opscrew/core";
 import { renderServerCompose } from "@opscrew/iac-templates";
-import { DeployPlanSchema } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  DeployPlanSchema,
+  type Network,
+  networkInterface,
+} from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { networkSteps, serverNetworkInputs, wireGuardPresharedKey } from "../network";
 import { recordGeneratedEntries } from "../shared/app-secrets";
+import { nativeWorld } from "../status/__fixtures__/native";
 import { APP_HOST, DATA_HOST, splitWorld } from "../status/__fixtures__/split";
 import { freshFacts } from "../testing";
 import { serversDrift } from "./servers";
@@ -29,6 +35,51 @@ function serverFacts(extra: Partial<HostFacts> = {}): HostFacts {
     dirs: [{ path: "/srv/apps/shop", kind: "dir", owner: "deploy", group: "deploy", mode: "750" }],
     network: NO_NETWORK,
     ...extra,
+  };
+}
+
+/** `facts` with the server's network, filter and ufw rules exactly as provision plans them. */
+function inPlace(plan: DeployPlan, name: string, facts: HostFacts): HostFacts {
+  const { published, localPorts } = serverNetworkInputs(plan, name, true);
+  const steps = networkSteps(plan, name, {
+    endpoints: { app: APP_HOST, data: DATA_HOST },
+    wireguardInterfaces: facts.wireguardInterfaces,
+    published,
+    sshPort: 22,
+  });
+  const network = { ...steps.network, localPorts };
+  const files = networkFileHashes(network);
+  const filter = networkFilterFileHashes(steps.filter);
+  return {
+    ...facts,
+    webFilter: { ...facts.webFilter, backend: "iptables" },
+    firewall: { ...facts.firewall, ufw: "active", ufwRules: networkUfwRules(network) },
+    network: {
+      dropIn: files.dropIn,
+      interfaces: [
+        {
+          name: network.interface,
+          config: files.config,
+          publicKey: network.publicKey,
+          enabled: true,
+          active: true,
+          addresses: [network.address],
+          peers: network.peers.map((peer) => peer.publicKey),
+        },
+      ],
+      filterUnit: filter.unit,
+      filters: [
+        {
+          name: network.interface,
+          script: filter.script,
+          dropIn: filter.dropIn,
+          enabled: true,
+          active: true,
+          jump: true,
+          rules: steps.filter.rules,
+        },
+      ],
+    },
   };
 }
 
@@ -207,50 +258,6 @@ describe("serversDrift: every server of a split app (US2 #4)", () => {
   it("finds no difference when every server's network and filter are as the plan wants", async () => {
     const world = await splitWorld();
     const plan = world.plan;
-    /** `facts` with the server's network, filter and ufw rules exactly as provision plans them. */
-    const inPlace = (name: string, facts: HostFacts): HostFacts => {
-      const { published, localPorts } = serverNetworkInputs(plan, name, true);
-      const steps = networkSteps(plan, name, {
-        endpoints: { app: APP_HOST, data: DATA_HOST },
-        wireguardInterfaces: facts.wireguardInterfaces,
-        published,
-        sshPort: 22,
-      });
-      const network = { ...steps.network, localPorts };
-      const files = networkFileHashes(network);
-      const filter = networkFilterFileHashes(steps.filter);
-      return {
-        ...facts,
-        webFilter: { ...facts.webFilter, backend: "iptables" },
-        firewall: { ...facts.firewall, ufw: "active", ufwRules: networkUfwRules(network) },
-        network: {
-          dropIn: files.dropIn,
-          interfaces: [
-            {
-              name: network.interface,
-              config: files.config,
-              publicKey: network.publicKey,
-              enabled: true,
-              active: true,
-              addresses: [network.address],
-              peers: network.peers.map((peer) => peer.publicKey),
-            },
-          ],
-          filterUnit: filter.unit,
-          filters: [
-            {
-              name: network.interface,
-              script: filter.script,
-              dropIn: filter.dropIn,
-              enabled: true,
-              active: true,
-              jump: true,
-              rules: steps.filter.rules,
-            },
-          ],
-        },
-      };
-    };
     const compose = renderServerCompose(plan, "data");
     const notes: string[] = [];
     const differences = await serversDrift(world.deps, plan, notes, {
@@ -258,6 +265,7 @@ describe("serversDrift: every server of a split app (US2 #4)", () => {
       inspect: async (remote) =>
         remote.host === DATA_HOST
           ? inPlace(
+              plan,
               "data",
               serverFacts({
                 runtimeFiles: [
@@ -280,7 +288,7 @@ describe("serversDrift: every server of a split app (US2 #4)", () => {
                 containers: [{ name: "shop-db-1", project: "shop", ports: "", running: true }],
               }),
             )
-          : inPlace("app", serverFacts()),
+          : inPlace(plan, "app", serverFacts()),
     });
     expect(notes).toEqual([]);
     expect(differences).toEqual([]);
@@ -559,5 +567,107 @@ describe("serversDrift: every server of a split app (US2 #4)", () => {
       }),
     });
     expect(differences.some((d) => d.title.includes("Storage volume"))).toBe(true);
+  });
+});
+
+describe("serversDrift: a native game's admin pages in ufw (feature 120)", () => {
+  /** The game with the page `dashboard` on 8080, granted to the laptop, and its drift. */
+  async function pageWorld(change: { rules?: (rule: string) => string[]; filter?: boolean }) {
+    const world = await nativeWorld({ game: "mcserver" });
+    const plan = DeployPlanSchema.parse({
+      ...world.plan,
+      adminPorts: [{ name: "dashboard", port: 8080 }],
+      network: {
+        ...world.plan.network,
+        grants: [{ device: "laptop", service: "dashboard", access: "admin" }],
+      },
+    });
+    const iface = networkInterface(plan.network as Network);
+    const rule = `allow in on ${iface} from ${world.prefix}.100 to ${world.prefix}.1 port 8080 proto tcp`;
+    const differences = await serversDrift(world.deps, plan, [], {
+      services: { remote: world.remote },
+      inspect: async (remote) => {
+        if (remote.host !== APP_HOST) return serverFacts({ network: null });
+        const facts = inPlace(plan, "app", serverFacts());
+        return {
+          ...facts,
+          firewall: {
+            ...facts.firewall,
+            ufwDefaults: { incoming: "deny", outgoing: "allow", routed: "disabled" },
+            ufwRules: [
+              ...facts.firewall.ufwRules,
+              ...(change.rules?.(rule) ?? [rule]).map((one) => ({
+                rule: one,
+                comment: "opscrew-admin-page",
+              })),
+            ],
+          },
+          ...(change.filter === true && facts.network
+            ? {
+                network: {
+                  ...facts.network,
+                  filters: facts.network.filters.map((one) => ({
+                    ...one,
+                    script: sha256Hex("edited"),
+                  })),
+                },
+              }
+            : {}),
+        };
+      },
+    });
+    return {
+      world,
+      iface,
+      differences: differences.filter((d) => d.title.startsWith("Server app: ")),
+    };
+  }
+
+  const TITLE = "Server app: The game's admin pages (only granted devices, in ufw)";
+  const RESTORE = "Run `opscrew provision` to put back the plan's rules.";
+  const MISSING = `A firewall rule for the admin page dashboard (TCP port 8080) is missing, so a device granted it can't open it. ${RESTORE}`;
+
+  it("finds nothing while the rule is the plan's", async () => {
+    expect((await pageWorld({})).differences).toEqual([]);
+  });
+
+  it("names the page whose rule is missing", async () => {
+    const { differences } = await pageWorld({ rules: () => [] });
+    expect(differences).toEqual([
+      { area: "admin-ports", title: TITLE, detail: MISSING, restoredByProvision: true },
+    ]);
+  });
+
+  it("names the page whose rule was changed or added, and never an address", async () => {
+    const { world, differences } = await pageWorld({
+      rules: (rule) => [rule.replace(/from \S+/, "from any")],
+    });
+    expect(differences.map((d) => `${d.title}: ${d.detail}`)).toEqual([
+      `${TITLE}: A firewall rule for the admin page dashboard (TCP port 8080) was changed: a device granted it can't open it, and the rule there isn't in the plan. ${RESTORE}`,
+    ]);
+    const added = await pageWorld({
+      rules: (rule) => [rule, rule.replace(/\.100 /, ".101 "), rule.replace("8080", "9090")],
+    });
+    expect(added.differences.map((d) => d.detail)).toEqual([
+      `The firewall has a rule for the admin page dashboard (TCP port 8080) that isn't in the plan, so a device without a grant may open it. OpsCrew's firewall rule for TCP port 9090 belongs to no admin page of the plan. ${RESTORE}`,
+    ]);
+    expect(JSON.stringify([differences, added.differences])).not.toContain(world.prefix);
+  });
+
+  it("still describes a changed filter as before, alone and beside a missing rule", async () => {
+    const { iface, differences } = await pageWorld({ filter: true });
+    const filter = {
+      area: "network-filter",
+      title:
+        "Server app: The private network's filter (only the app's servers and granted devices)",
+      detail: `The private network's filter on ${iface} differs from the plan: its rules, unit or Docker's drop-in were changed, or the plan's grants changed since the last provision.`,
+      restoredByProvision: true,
+    };
+    expect(differences).toEqual([filter]);
+    const both = await pageWorld({ filter: true, rules: () => [] });
+    expect(both.differences).toEqual([
+      { area: "admin-ports", title: TITLE, detail: MISSING, restoredByProvision: true },
+      filter,
+    ]);
   });
 });
