@@ -40,9 +40,9 @@ export interface ServerNetworkFacts {
   wireguardInterfaces: readonly string[];
   /**
    * Each port published on this server's private address (iac-templates' `publishedOnNetwork`);
-   * `dashboard` marks a dashboard's (Beszel's, Portainer's).
+   * `dashboard` marks a dashboard's (Beszel's, Portainer's), `page` names an admin page's.
    */
-  published: readonly { service: string; port: number; dashboard?: boolean }[];
+  published: readonly { service: string; port: number; dashboard?: boolean; page?: string }[];
   /** The port sshd listens on, from the server's facts (`networkSshPort`). */
   sshPort: number;
   /** Peer names that have a recorded 256-bit preshared key for this server (#196). */
@@ -98,7 +98,8 @@ function onNetwork(plan: NetworkPlan, server: string) {
 
 /**
  * The `network-filter` rules of the server `server`: a service's published port admits the app's
- * server and the devices granted that service; a dashboard's, every device. On a server without a
+ * server and the devices granted that service; a dashboard's, every device; an admin page's, the
+ * devices granted that page and nothing else, not even the app's server. On a server without a
  * public address no device is admitted: none can reach it. On the server the monitoring stack runs
  * on (`monitoringServerName`; for a plan that sends to another environment's, its interface for
  * this network), the stack's front admits the network's other servers, which push to it, and
@@ -134,8 +135,13 @@ export function networkFilterRules(
     if (replica.server === server) return undefined;
     return network.members.find((m) => m.name === replica.server)?.address;
   };
-  const rules = published.map(({ service, port, dashboard }) => {
+  const grantedTo = (name: string) =>
+    network.grants.filter((g) => g.service === name).map((g) => deviceAddress(g.device));
+  const rules = published.map(({ service, port, dashboard, page }) => {
     if (dashboard === true) return { port, sources: devices() };
+    if (page !== undefined) {
+      return { port, sources: grantedTo(page).filter((a): a is string => a !== undefined) };
+    }
     if (service === APP_KAMAL_PROXY_SERVICE) {
       // Only the front server (`app`), plus `previous` during an active retarget move while it still proxies.
       const sources = [...new Set([app, previous?.address])].filter(
@@ -143,12 +149,9 @@ export function networkFilterRules(
       );
       return { port, sources };
     }
-    const granted = network.grants
-      .filter((g) => g.service === service)
-      .map((g) => deviceAddress(g.device));
     const standby = standbyAddress(service);
     const sources = [
-      ...new Set([app, ...copyAddresses, previous?.address, ...granted, standby]),
+      ...new Set([app, ...copyAddresses, previous?.address, ...grantedTo(service), standby]),
     ].filter((a): a is string => a !== undefined);
     return { port, sources };
   });
@@ -169,7 +172,9 @@ function otherInterfaces(wireguardInterfaces: readonly string[], iface: string):
 
 /** Whether a server publishes a service that a copy of the app uses. */
 export function servesCopies(published: ServerNetworkFacts["published"]): boolean {
-  return published.some((p) => p.dashboard !== true && p.service !== APP_KAMAL_PROXY_SERVICE);
+  return published.some(
+    (p) => p.dashboard !== true && p.page === undefined && p.service !== APP_KAMAL_PROXY_SERVICE,
+  );
 }
 
 /**

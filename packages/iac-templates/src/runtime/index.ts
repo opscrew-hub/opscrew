@@ -105,7 +105,7 @@ import {
 } from "./game-agent";
 import { appHealthcheck } from "./healthcheck";
 import { servicesRunningOn } from "./move";
-import { publishablePrivateAddress } from "./network";
+import { pagePorts, publishablePrivateAddress } from "./network";
 
 export { cloudProcesses } from "./cloud-processes";
 export {
@@ -113,6 +113,7 @@ export {
   CRON_ROUTE_MEMORY_MB,
   callsHttpsWith,
   callsRoutesWith,
+  checkAdminPagePorts,
   cronMemoryMb,
   FILES_VOLUME,
   hostSettingsServices,
@@ -158,6 +159,7 @@ import {
   releaseNote,
 } from "./services";
 
+export { type PublishedPage, publishedPages } from "./network";
 export { shellQuote } from "./services";
 
 /** The app's Compose project on this computer: `opscrew-<app>`, apart from the user's own. */
@@ -353,18 +355,17 @@ export function renderCompose(
     env_file: ["app.env", ...files],
     ...(Object.keys(envMap).length > 0 ? { environment: { ...envMap } } : {}),
   });
-  const publicPorts = publicPortsOf(plan);
+  const ports = [
+    ...publicPortsOf(plan).map(
+      (entry) => `${entry.port}:${entry.containerPort ?? entry.port}/${entry.protocol}`,
+    ),
+    ...pagePorts(plan, "app"),
+  ];
   const app: Record<string, unknown> = {
     image,
     ...pull,
     restart: "unless-stopped",
-    ...(publicPorts.length > 0
-      ? {
-          ports: publicPorts.map(
-            (entry) => `${entry.port}:${entry.containerPort ?? entry.port}/${entry.protocol}`,
-          ),
-        }
-      : {}),
+    ...(ports.length > 0 ? { ports } : {}),
     ...(gameConsoleOf(plan) === "attach" ? { stdin_open: true } : {}),
     ...environment(),
     ...appVolumes(plan, gameAgentAppVolumes(plan)),

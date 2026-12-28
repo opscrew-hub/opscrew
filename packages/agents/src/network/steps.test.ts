@@ -10,7 +10,13 @@ import { withCreatedCopies } from "../testing/on-demand";
 import { monitoredPlan, senderPlan, splitPlan, withNetwork } from "./__fixtures__/plans";
 import { allocateNetwork, type NetworkHostFacts } from "./allocate";
 import { deviceConfig } from "./device";
-import { networkFilterRules, networkRemovalSteps, networkSteps, wireGuardEndpoint } from "./steps";
+import {
+  networkFilterRules,
+  networkRemovalSteps,
+  networkSteps,
+  servesCopies,
+  wireGuardEndpoint,
+} from "./steps";
 
 const APP_IP = "203.0.113.10";
 const DATA_IP = "203.0.113.20";
@@ -48,6 +54,28 @@ function member(plan: DeployPlan, name: string) {
   if (found === undefined) throw new Error(name);
   return found;
 }
+
+describe("an admin page's filter rule (feature 120)", () => {
+  it("admits only the device granted the page: no other device, server or copy", () => {
+    const { plan, prefix } = planWithDevices();
+    const network = plan.network;
+    if (network === undefined) throw new Error("no network");
+    const granted: DeployPlan = {
+      ...plan,
+      adminPorts: [{ name: "dashboard", port: 8080 }],
+      network: {
+        ...network,
+        grants: [...network.grants, { device: "phone", service: "dashboard", access: "admin" }],
+      },
+    };
+    const page = { service: "app", port: 8080, page: "dashboard" };
+    expect(networkFilterRules(granted, "app", [page])).toEqual([
+      { port: 8080, sources: [`${prefix}.101`] },
+    ]);
+    // A page is no service a copy of the app uses.
+    expect(servesCopies([page])).toBe(false);
+  });
+});
 
 describe("networkSteps", () => {
   it("links a server with a public address to the other servers and every device", () => {
