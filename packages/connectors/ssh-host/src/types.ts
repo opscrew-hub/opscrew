@@ -701,6 +701,10 @@ const WebAutoscaleSchema = z.strictObject({
   drainSeconds: z.number().int().min(0).max(3600).default(15),
   healthCheckPath: z.string().startsWith("/").default("/"),
   healthCheckIntervalSeconds: z.number().int().min(5).max(300).default(10),
+  /** Unhealthy check retries on a provider load balancer (Feature 112, plan.md D3). */
+  healthCheckRetries: z.number().int().min(1).max(10).optional(),
+  /** Load balancer kind when `"provider"` (omitted for `"edge"`, SC-11203). */
+  loadBalancerKind: z.enum(["edge", "provider"]).optional(),
   /** The plan's `deploy.healthTimeoutSeconds`: how long a started copy may take (#617). */
   healthTimeoutSeconds: HealthTimeoutSecondsSchema.optional(),
   primaryHost: z.string().min(1).optional(),

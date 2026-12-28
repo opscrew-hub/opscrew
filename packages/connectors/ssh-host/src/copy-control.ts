@@ -16,6 +16,27 @@
 import { closedTest, holdTest, OpsCrewError, sha256Hex } from "@opscrew/core";
 import { z } from "zod";
 import { appDirs } from "./constants";
+import {
+  COPY_GATE_DIR_REL,
+  COPY_GATE_OUT_REL,
+  COPY_SELF_START_LAST_CONTACT_REL,
+  COPY_SELF_START_MARKER_REL,
+  COPY_SELF_START_SCRIPT,
+  COPY_SELF_START_SERVICE_TEXT,
+  COPY_SELF_START_SERVICE_UNIT,
+  COPY_SELF_START_SILENCE_SEC,
+  COPY_SELF_START_TIMER_TEXT,
+  COPY_SELF_START_TIMER_UNIT,
+  type CopySelfStartConfigInput,
+  CopySelfStartConfigSchema,
+  copySelfStartDropInDir,
+  copySelfStartDropInPath,
+  copySelfStartDropInText,
+  copySelfStartFileHashes,
+  copySelfStartService,
+  copySelfStartTimer,
+  renderCopySelfStartScript,
+} from "./copy-self-start";
 import { type HostFacts, otherActiveApps } from "./facts";
 import { APT_FUNCTIONS, buildScript } from "./shell";
 import type { StepScripts } from "./steps";
@@ -34,6 +55,9 @@ export const COPY_CONTROL_VERSION = 5;
 
 /** The version installed on a server whose key line names workers (feature 100). */
 export const COPY_CONTROL_WORKERS_VERSION = 6;
+
+/** The version installed on a kept web copy behind a provider load balancer (feature 112). */
+export const COPY_CONTROL_GATE_VERSION = 7;
 
 /**
  * In an app's folder on a copy server: an empty file per worker the controller stopped there. A
@@ -159,6 +183,10 @@ export const CopyControlStatusSchema = z.strictObject({
     "unknown",
   ]),
   restarts: z.number().int().nonnegative(),
+  /** Health-check gate state on kept copies behind a provider load balancer (feature 112). */
+  gate: z.enum(["open", "closed"]).optional(),
+  /** UTC epoch seconds of the latest self-start recorded on this copy (feature 112). */
+  selfStartedAt: z.number().int().nonnegative().nullable().optional(),
 });
 export type CopyControlStatus = z.infer<typeof CopyControlStatusSchema>;
 
@@ -320,13 +348,96 @@ fi
  * workers accepts ONLY `worker-status`, `worker-start` and `worker-stop`, each with one of those
  * names; without the option the text is version {@link COPY_CONTROL_VERSION}'s.
  */
-export function renderCopyControlScript(o: { workers?: boolean } = {}): string {
+export function renderCopyControlScript(o: { workers?: boolean; gate?: boolean } = {}): string {
   const w = o.workers === true;
+  const g = o.gate === true;
+  const version = g
+    ? COPY_CONTROL_GATE_VERSION
+    : w
+      ? COPY_CONTROL_WORKERS_VERSION
+      : COPY_CONTROL_VERSION;
+  const takeLock = g
+    ? `take_lock() {
+  if [ -L "$APP_DIR/.start.lock" ] || [ -L "$APP_DIR/.snapshots" ]; then refuse symlink 2; fi
+  if [ "\${OPSCREW_COPY_CONTROL_LOCKED:-}" = 1 ] && [ -z "\${SSH_CONNECTION:-}" ]; then
+    if ${holdTest("$APP_DIR")} || ${closedTest("$APP_DIR")}; then
+      printf '{"app":"%s",%s"action":"busy"}\\n' "$APP" "$1"
+      exit ${COPY_CONTROL_BUSY_EXIT}
+    fi
+    return 0
+  fi
+  exec 9>"$APP_DIR/.start.lock"
+  if ! flock -n 9 || ${holdTest("$APP_DIR")} || ${closedTest("$APP_DIR")}; then
+    printf '{"app":"%s",%s"action":"busy"}\\n' "$APP" "$1"
+    exit ${COPY_CONTROL_BUSY_EXIT}
+  fi
+}
+`
+    : TAKE_LOCK;
+  const cmdAllow = g
+    ? `case "$cmd $#" in
+  "status 1" | "stats 1" | "start 2" | "stop 1" | "gate-open 1" | "gate-close 1") ;;
+  "status "* | "stats "* | "start "* | "stop "* | "gate-open "* | "gate-close "*) refuse args 2 ;;
+  *) refuse command 2 ;;
+esac`
+    : `case "$cmd $#" in
+  "status 1" | "stats 1" | "start 2" | "stop 1") ;;
+  "status "* | "stats "* | "start "* | "stop "*) refuse args 2 ;;
+  *) refuse command 2 ;;
+esac`;
+  const statusSuffix = g
+    ? `    if [ -L "$APP_DIR/.controllers" ] || [ -L "$APP_DIR/${COPY_SELF_START_LAST_CONTACT_REL}" ] || [ -L "$APP_DIR/${COPY_GATE_DIR_REL}" ] || [ -L "$APP_DIR/${COPY_GATE_OUT_REL}" ] || [ -L "$APP_DIR/${COPY_SELF_START_MARKER_REL}" ]; then
+      refuse symlink 2
+    fi
+    mkdir -p "$APP_DIR/.controllers"
+    _now_contact=$(date -u +%s 2>/dev/null || true)
+    case "$_now_contact" in
+      "" | *[!0-9]*) ;;
+      *)
+        _lc_tmp=$(mktemp "$APP_DIR/.controllers/.last-contact.XXXXXX")
+        printf '%s\\n' "$_now_contact" > "$_lc_tmp"
+        chmod 0644 "$_lc_tmp" 2>/dev/null || true
+        mv -f "$_lc_tmp" "$APP_DIR/${COPY_SELF_START_LAST_CONTACT_REL}"
+        ;;
+    esac
+    gate=open
+    if [ -e "$APP_DIR/${COPY_GATE_OUT_REL}" ]; then gate=closed; fi
+    self_started=null
+    if [ -f "$APP_DIR/${COPY_SELF_START_MARKER_REL}" ]; then
+      _ss_raw=$(head -n 1 "$APP_DIR/${COPY_SELF_START_MARKER_REL}" 2>/dev/null | tr -d ' \\t\\r\\n')
+      case "$_ss_raw" in "" | *[!0-9]*) ;; *) self_started="$_ss_raw" ;; esac
+    fi
+    printf '{"app":"%s","running":%s,"status":"%s","restarts":%s,"gate":"%s","selfStartedAt":%s}\\n' "$APP" "$running" "$cstatus" "$restarts" "$gate" "$self_started"`
+    : `    printf '{"app":"%s","running":%s,"status":"%s","restarts":%s}\\n' "$APP" "$running" "$cstatus" "$restarts"`;
+  const gateBranches = g
+    ? `
+
+  gate-open)
+    take_lock ""
+    if [ -L "$APP_DIR/.controllers" ] || [ -L "$APP_DIR/${COPY_GATE_DIR_REL}" ] || [ -L "$APP_DIR/${COPY_GATE_OUT_REL}" ]; then
+      refuse symlink 2
+    fi
+    rm -f "$APP_DIR/${COPY_GATE_OUT_REL}"
+    printf '{"app":"%s","action":"gate-open"}\\n' "$APP"
+    ;;
+
+  gate-close)
+    take_lock ""
+    if [ -L "$APP_DIR/.controllers" ] || [ -L "$APP_DIR/${COPY_GATE_DIR_REL}" ] || [ -L "$APP_DIR/${COPY_GATE_OUT_REL}" ]; then
+      refuse symlink 2
+    fi
+    mkdir -p "$APP_DIR/${COPY_GATE_DIR_REL}"
+    chmod 0755 "$APP_DIR/${COPY_GATE_DIR_REL}" 2>/dev/null || true
+    : > "$APP_DIR/${COPY_GATE_OUT_REL}"
+    chmod 0644 "$APP_DIR/${COPY_GATE_OUT_REL}" 2>/dev/null || true
+    printf '{"app":"%s","action":"gate-close"}\\n' "$APP"
+    ;;`
+    : "";
   return `#!/bin/sh
-# opscrew-copy-control version ${w ? COPY_CONTROL_WORKERS_VERSION : COPY_CONTROL_VERSION}
+# opscrew-copy-control version ${version}
 # Managed by OpsCrew (ADR 0042 D4/D6): forced SSH command on copy servers.
 # Bound per app via authorized_keys: restrict,command="${COPY_CONTROL_SCRIPT} <app>".
-# Accepts only: status, stats, start <image>@sha256:<digest>, stop.
+# Accepts only: status, stats, start <image>@sha256:<digest>, stop${g ? ", gate-open, gate-close" : ""}.
 ${w ? WORKERS_HEADER : ""}# Never touches volumes, databases, or any other app.
 set -euf
 umask 022
@@ -384,11 +495,7 @@ if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
 fi
 
 cmd="$1"
-${w ? WORKERS_COMMAND : ""}case "$cmd $#" in
-  "status 1" | "stats 1" | "start 2" | "stop 1") ;;
-  "status "* | "stats "* | "start "* | "stop "*) refuse args 2 ;;
-  *) refuse command 2 ;;
-esac
+${w ? WORKERS_COMMAND : ""}${cmdAllow}
 
 valid_hex64() {
   case "$1" in
@@ -422,7 +529,7 @@ compose() {
   docker compose -p "$APP" -f "$COMPOSE_FILE" "$@"
 }
 
-${TAKE_LOCK}
+${takeLock}
 cd "$APP_DIR"
 
 ${w ? WORKERS_RUN : ""}case "$cmd" in
@@ -453,7 +560,7 @@ ${w ? WORKERS_RUN : ""}case "$cmd" in
         esac
       fi
     done
-    printf '{"app":"%s","running":%s,"status":"%s","restarts":%s}\\n' "$APP" "$running" "$cstatus" "$restarts"
+${statusSuffix}
     ;;
 
   stats)
@@ -502,13 +609,13 @@ ${w ? WORKERS_RUN : ""}case "$cmd" in
     take_lock ""
     compose stop app >/dev/null 9>&-
     printf '{"app":"%s","action":"stop"}\\n' "$APP"
-    ;;
+    ;;${gateBranches}
 esac
 `;
 }
 
 /** SHA-256 of the rendered {@link renderCopyControlScript} output. */
-export function copyControlScriptSha256(o: { workers?: boolean } = {}): string {
+export function copyControlScriptSha256(o: { workers?: boolean; gate?: boolean } = {}): string {
   return sha256Hex(renderCopyControlScript(o));
 }
 
@@ -528,6 +635,13 @@ export interface DesiredCopyControlInput {
    * is stopped.
    */
   planWorkers?: readonly string[] | undefined;
+  /**
+   * Self-start configuration for a kept web copy behind a provider load balancer (Feature 112):
+   * enables gate verbs in `opscrew-copy-control` (v7) and installs the 10-minute fail-open
+   * `opscrew-copy-self-start@<app>.timer` on this copy server. Absent for edge load balancers
+   * (keeping edge host plans byte-identical, SC-11203).
+   */
+  selfStart?: CopySelfStartConfigInput | undefined;
 }
 
 /** Validated `copy-control` install step parameters (all bound into `hostPlanHash`). */
@@ -548,6 +662,14 @@ const CopyControlInstallParamsSchema = z
       .string()
       .regex(/^([a-z][a-z0-9-]*(,[a-z][a-z0-9-]*)*)?$/)
       .optional(),
+    /** Feature 112: gate verbs + fail-open self-start timer on kept copies behind a provider LB. */
+    gate: z.literal(true).optional(),
+    selfStartJson: z.string().min(2).optional(),
+    selfStartSilenceSec: z.literal(COPY_SELF_START_SILENCE_SEC).optional(),
+    selfStartScriptSha256: Sha256Schema.optional(),
+    selfStartServiceSha256: Sha256Schema.optional(),
+    selfStartTimerSha256: Sha256Schema.optional(),
+    selfStartDropInSha256: Sha256Schema.optional(),
   })
   .refine((p) => sha256Hex(p.publicKey) === p.publicKeySha256, {
     path: ["publicKeySha256"],
@@ -751,12 +873,24 @@ export function buildCopyControlStep(
 
   const bare = normalizeCopyControlPublicKey(desired.publicKey);
   const workers = desired.workers === undefined ? undefined : [...desired.workers];
-  const forWorkers = { workers: workers !== undefined };
+  const selfStart =
+    desired.selfStart === undefined
+      ? undefined
+      : CopySelfStartConfigSchema.parse(desired.selfStart);
+  const forGate = selfStart !== undefined;
+  const forWorkers = { workers: workers !== undefined, gate: forGate };
   const scriptVersion =
     desired.scriptVersion ??
-    (forWorkers.workers ? COPY_CONTROL_WORKERS_VERSION : COPY_CONTROL_VERSION);
+    (forGate
+      ? COPY_CONTROL_GATE_VERSION
+      : forWorkers.workers
+        ? COPY_CONTROL_WORKERS_VERSION
+        : COPY_CONTROL_VERSION);
   const scriptSha256 = desired.scriptSha256 ?? copyControlScriptSha256(forWorkers);
   const publicKeySha256 = sha256Hex(bare);
+  const selfStartHashes = forGate ? copySelfStartFileHashes() : undefined;
+  const selfStartDropInSha256 =
+    selfStart !== undefined ? sha256Hex(copySelfStartDropInText(app, selfStart)) : undefined;
 
   const parsed = CopyControlInstallParamsSchema.safeParse({
     app,
@@ -766,6 +900,19 @@ export function buildCopyControlStep(
     publicKeySha256,
     ...(workers === undefined ? {} : { workers: workers.join(",") }),
     ...(desired.planWorkers === undefined ? {} : { planWorkers: desired.planWorkers.join(",") }),
+    ...(selfStart !== undefined &&
+    selfStartHashes !== undefined &&
+    selfStartDropInSha256 !== undefined
+      ? {
+          gate: true as const,
+          selfStartJson: JSON.stringify(selfStart),
+          selfStartSilenceSec: COPY_SELF_START_SILENCE_SEC,
+          selfStartScriptSha256: selfStartHashes.script,
+          selfStartServiceSha256: selfStartHashes.service,
+          selfStartTimerSha256: selfStartHashes.timer,
+          selfStartDropInSha256,
+        }
+      : {}),
   });
   if (!parsed.success) {
     const issue = parsed.error.issues[0];
@@ -836,6 +983,8 @@ export type PlanCopyControlOptions =
       workers?: readonly string[] | undefined;
       /** The workers the plan has there ({@link DesiredCopyControlInput.planWorkers}). */
       planWorkers?: readonly string[] | undefined;
+      /** Self-start config for a kept web copy behind a provider load balancer (Feature 112). */
+      selfStart?: CopySelfStartConfigInput | undefined;
       facts?:
         | Pick<HostFacts, "apps" | "deployUser" | "copyControl" | "previews" | "runners">
         | undefined;
@@ -892,6 +1041,7 @@ export function planCopyControl(options: PlanCopyControlOptions): HostPlan {
       scriptSha256: options.scriptSha256,
       workers: options.workers,
       planWorkers: options.planWorkers,
+      selfStart: options.selfStart,
     },
     options.facts,
     options.otherApps ?? [],
@@ -929,9 +1079,17 @@ export function copyControlStepScripts(step: HostStep): StepScripts {
     }
     const scriptParams = {
       USER_NAME: "deploy",
+      APP: parsed.data.app,
       SCRIPT_PATH: COPY_CONTROL_SCRIPT,
       KEY_RE: commentRe(copyControlKeyComment(parsed.data.app)),
       REMOVE_SCRIPT: parsed.data.removeScript ? "yes" : "no",
+      SS_SCRIPT: COPY_SELF_START_SCRIPT,
+      SS_SERVICE_UNIT: COPY_SELF_START_SERVICE_UNIT,
+      SS_TIMER_UNIT: COPY_SELF_START_TIMER_UNIT,
+      SS_TIMER_NAME: copySelfStartTimer(parsed.data.app),
+      SS_SERVICE_NAME: copySelfStartService(parsed.data.app),
+      SS_DROPIN_DIR: copySelfStartDropInDir(parsed.data.app),
+      GATE_OUT: `${appDirs(parsed.data.app).app}/${COPY_GATE_OUT_REL}`,
     };
     const helpers = `${APT_FUNCTIONS}
 keys_file() { printf '%s/.ssh/authorized_keys' "$(getent passwd "$USER_NAME" | cut -d: -f6)"; }
@@ -951,7 +1109,11 @@ key_gone=yes
 if [ -f "$k" ] && grep -qE "$KEY_RE" "$k"; then key_gone=no; fi
 script_gone=yes
 if [ "$REMOVE_SCRIPT" = yes ] && [ -e "$SCRIPT_PATH" ]; then script_gone=no; fi
-if [ "$key_gone" = yes ] && [ "$script_gone" = yes ]; then
+ss_gone=yes
+if [ -d "$SS_DROPIN_DIR" ] || [ -e "$GATE_OUT" ]; then ss_gone=no; fi
+if systemctl is-enabled --quiet "$SS_TIMER_NAME" 2>/dev/null || systemctl is-active --quiet "$SS_TIMER_NAME" 2>/dev/null; then ss_gone=no; fi
+if [ "$REMOVE_SCRIPT" = yes ] && { [ -e "$SS_SCRIPT" ] || [ -e "$SS_SERVICE_UNIT" ] || [ -e "$SS_TIMER_UNIT" ]; }; then ss_gone=no; fi
+if [ "$key_gone" = yes ] && [ "$script_gone" = yes ] && [ "$ss_gone" = yes ]; then
   echo state=in-place
   exit 0
 fi
@@ -961,6 +1123,10 @@ echo state=change`,
         "copy-control.remove.apply",
         scriptParams,
         `${helpers}
+systemctl disable --now --quiet "$SS_TIMER_NAME" 2>/dev/null || true
+systemctl stop "$SS_SERVICE_NAME" 2>/dev/null || true
+rm -rf "$SS_DROPIN_DIR"
+if [ -e "$GATE_OUT" ] && [ ! -L "$GATE_OUT" ]; then rm -f "$GATE_OUT"; fi
 if getent passwd "$USER_NAME" >/dev/null 2>&1; then
   k=$(keys_file)
   if [ -L "$k" ]; then fail "$k is a symbolic link; OpsCrew does not follow it."; fi
@@ -970,8 +1136,9 @@ if getent passwd "$USER_NAME" >/dev/null 2>&1; then
   fi
 fi
 if [ "$REMOVE_SCRIPT" = yes ]; then
-  rm -f "$SCRIPT_PATH"
-fi`,
+  rm -f "$SCRIPT_PATH" "$SS_SCRIPT" "$SS_SERVICE_UNIT" "$SS_TIMER_UNIT"
+fi
+systemctl daemon-reload 2>/dev/null || true`,
       ),
       verify: buildScript(
         "copy-control.remove.verify",
@@ -983,8 +1150,14 @@ if getent passwd "$USER_NAME" >/dev/null 2>&1; then
     fail "The copy-control key is still in the deploy user's authorized_keys." 5
   fi
 fi
+if [ -d "$SS_DROPIN_DIR" ]; then
+  fail "The copy self-start drop-in $SS_DROPIN_DIR still exists." 5
+fi
 if [ "$REMOVE_SCRIPT" = yes ] && [ -e "$SCRIPT_PATH" ]; then
   fail "The copy-control script $SCRIPT_PATH still exists." 5
+fi
+if [ "$REMOVE_SCRIPT" = yes ] && [ -e "$SS_SCRIPT" ]; then
+  fail "The copy self-start script $SS_SCRIPT still exists." 5
 fi`,
       ),
       doing: `removing copy-control command and key for ${parsed.data.app}`,
@@ -1001,15 +1174,40 @@ fi`,
     );
   }
   const forWorkers = parsed.data.workers !== undefined;
-  const scriptBody = renderCopyControlScript({ workers: forWorkers });
+  const forGate = parsed.data.gate === true;
+  const expectedVersion = forGate
+    ? COPY_CONTROL_GATE_VERSION
+    : forWorkers
+      ? COPY_CONTROL_WORKERS_VERSION
+      : COPY_CONTROL_VERSION;
+  const scriptBody = renderCopyControlScript({ workers: forWorkers, gate: forGate });
   const renderedSha = sha256Hex(scriptBody);
-  if (
-    parsed.data.scriptSha256 !== renderedSha ||
-    parsed.data.scriptVersion !== (forWorkers ? COPY_CONTROL_WORKERS_VERSION : COPY_CONTROL_VERSION)
-  ) {
+  if (parsed.data.scriptSha256 !== renderedSha || parsed.data.scriptVersion !== expectedVersion) {
     throw new OpsCrewError(
       "INVALID_INPUT",
       "The host plan's copy-control script hash or version does not match this OpsCrew release.",
+    );
+  }
+  const selfStart =
+    forGate && parsed.data.selfStartJson !== undefined
+      ? CopySelfStartConfigSchema.parse(JSON.parse(parsed.data.selfStartJson))
+      : undefined;
+  const ssHashes = selfStart !== undefined ? copySelfStartFileHashes() : undefined;
+  const ssScriptText = selfStart !== undefined ? renderCopySelfStartScript() : "";
+  const ssDropInText =
+    selfStart !== undefined ? copySelfStartDropInText(parsed.data.app, selfStart) : "";
+  const ssDropInSha = selfStart !== undefined ? sha256Hex(ssDropInText) : "";
+  if (
+    selfStart !== undefined &&
+    ssHashes !== undefined &&
+    (parsed.data.selfStartScriptSha256 !== ssHashes.script ||
+      parsed.data.selfStartServiceSha256 !== ssHashes.service ||
+      parsed.data.selfStartTimerSha256 !== ssHashes.timer ||
+      parsed.data.selfStartDropInSha256 !== ssDropInSha)
+  ) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      "The host plan's copy self-start script, unit, or drop-in SHA-256 does not match this OpsCrew release.",
     );
   }
   const keyLine = copyControlKeyLine(
@@ -1031,6 +1229,28 @@ fi`,
     WORKERS: parsed.data.workers ?? "",
     PLAN_WORKERS: parsed.data.planWorkers ?? "",
     PLAN_KNOWN: parsed.data.planWorkers === undefined ? "no" : "yes",
+    ...(selfStart !== undefined && ssHashes !== undefined
+      ? {
+          WITH_SELF_START: "yes",
+          SS_LIB_DIR: "/usr/local/lib/opscrew",
+          SS_SCRIPT: COPY_SELF_START_SCRIPT,
+          SS_SCRIPT_B64: Buffer.from(ssScriptText, "utf8").toString("base64"),
+          SS_SCRIPT_SHA: ssHashes.script,
+          SS_SERVICE_UNIT: COPY_SELF_START_SERVICE_UNIT,
+          SS_SERVICE_B64: Buffer.from(COPY_SELF_START_SERVICE_TEXT, "utf8").toString("base64"),
+          SS_SERVICE_SHA: ssHashes.service,
+          SS_TIMER_UNIT: COPY_SELF_START_TIMER_UNIT,
+          SS_TIMER_B64: Buffer.from(COPY_SELF_START_TIMER_TEXT, "utf8").toString("base64"),
+          SS_TIMER_SHA: ssHashes.timer,
+          SS_DROPIN_DIR: copySelfStartDropInDir(parsed.data.app),
+          SS_DROPIN_FILE: copySelfStartDropInPath(parsed.data.app),
+          SS_DROPIN_B64: Buffer.from(ssDropInText, "utf8").toString("base64"),
+          SS_DROPIN_SHA: ssDropInSha,
+          SS_TIMER_NAME: copySelfStartTimer(parsed.data.app),
+          SS_CTRL_DIR: `${appDirs(parsed.data.app).app}/.controllers`,
+          SS_LAST_CONTACT: `${appDirs(parsed.data.app).app}/${COPY_SELF_START_LAST_CONTACT_REL}`,
+        }
+      : { WITH_SELF_START: "no" }),
   };
   const helpers = `${APT_FUNCTIONS}
 keys_file() { printf '%s/.ssh/authorized_keys' "$(getent passwd "$USER_NAME" | cut -d: -f6)"; }
@@ -1040,6 +1260,44 @@ read_others() {
     others=$(grep -vE "$KEY_RE" "$1") || [ $? -eq 1 ] || fail "OpsCrew could not read $1, so it changed nothing."
   fi
 }`;
+  const ssCheck =
+    selfStart !== undefined
+      ? `
+ss_ok=no
+if [ -f "$SS_SCRIPT" ] && [ ! -L "$SS_SCRIPT" ] && [ "$(sha256sum "$SS_SCRIPT" | cut -d ' ' -f 1)" = "$SS_SCRIPT_SHA" ] && [ "$(stat -c '%u:%g:%a' "$SS_SCRIPT" 2>/dev/null || echo '')" = "0:0:755" ] && [ -f "$SS_SERVICE_UNIT" ] && [ "$(sha256sum "$SS_SERVICE_UNIT" | cut -d ' ' -f 1)" = "$SS_SERVICE_SHA" ] && [ -f "$SS_TIMER_UNIT" ] && [ "$(sha256sum "$SS_TIMER_UNIT" | cut -d ' ' -f 1)" = "$SS_TIMER_SHA" ] && [ -f "$SS_DROPIN_FILE" ] && [ "$(sha256sum "$SS_DROPIN_FILE" | cut -d ' ' -f 1)" = "$SS_DROPIN_SHA" ] && systemctl is-enabled --quiet "$SS_TIMER_NAME" 2>/dev/null && systemctl is-active --quiet "$SS_TIMER_NAME" 2>/dev/null; then
+  ss_ok=yes
+fi`
+      : "\nss_ok=yes";
+  const ssApply =
+    selfStart !== undefined
+      ? `
+if [ -L "$SS_LIB_DIR" ] || [ -L "$SS_SCRIPT" ] || [ -L "$SS_SERVICE_UNIT" ] || [ -L "$SS_TIMER_UNIT" ] || [ -L "$SS_DROPIN_DIR" ] || [ -L "$SS_DROPIN_FILE" ]; then
+  fail "A copy self-start path is a symbolic link; OpsCrew does not follow it."
+fi
+install -d -m 0755 -o root -g root "$SS_LIB_DIR" "$SS_DROPIN_DIR"
+printf '%s' "$SS_SCRIPT_B64" | base64 -d | write_file "$SS_SCRIPT" 0755 root:root
+printf '%s' "$SS_SERVICE_B64" | base64 -d | write_file "$SS_SERVICE_UNIT" 0644 root:root
+printf '%s' "$SS_TIMER_B64" | base64 -d | write_file "$SS_TIMER_UNIT" 0644 root:root
+printf '%s' "$SS_DROPIN_B64" | base64 -d | write_file "$SS_DROPIN_FILE" 0644 root:root
+if [ -d "$(dirname "$SS_CTRL_DIR")" ] && [ ! -L "$SS_CTRL_DIR" ]; then
+  install -d -m 0755 -o "$USER_NAME" -g "$USER_NAME" "$SS_CTRL_DIR"
+  if [ ! -f "$SS_LAST_CONTACT" ] && [ ! -L "$SS_LAST_CONTACT" ]; then
+    printf '%s\\n' "$(date -u +%s)" | write_file "$SS_LAST_CONTACT" 0644 "$USER_NAME:$USER_NAME"
+  fi
+fi
+systemctl daemon-reload
+systemctl enable --now "$SS_TIMER_NAME"`
+      : "";
+  const ssVerify =
+    selfStart !== undefined
+      ? `
+[ -f "$SS_SCRIPT" ] && [ ! -L "$SS_SCRIPT" ] || fail "Copy self-start script $SS_SCRIPT is missing." 5
+[ "$(sha256sum "$SS_SCRIPT" | cut -d ' ' -f 1)" = "$SS_SCRIPT_SHA" ] || fail "Copy self-start script SHA-256 mismatch." 5
+[ -f "$SS_DROPIN_FILE" ] && [ ! -L "$SS_DROPIN_FILE" ] || fail "Copy self-start drop-in $SS_DROPIN_FILE is missing." 5
+[ "$(sha256sum "$SS_DROPIN_FILE" | cut -d ' ' -f 1)" = "$SS_DROPIN_SHA" ] || fail "Copy self-start drop-in SHA-256 mismatch." 5
+systemctl is-enabled --quiet "$SS_TIMER_NAME" || fail "$SS_TIMER_NAME is not enabled." 5
+systemctl is-active --quiet "$SS_TIMER_NAME" || fail "$SS_TIMER_NAME is not active." 5`
+      : "";
   return {
     check: buildScript(
       "copy-control.install.check",
@@ -1060,8 +1318,8 @@ if getent passwd "$USER_NAME" >/dev/null 2>&1; then
   if [ -f "$k" ] && [ ! -L "$k" ] && [ "$(grep -cE "$KEY_RE" "$k" 2>/dev/null || echo 0)" = 1 ] && grep -qxF -- "$LINE" "$k" && ! (grep -F -- "$KEY_BLOB" "$k" 2>/dev/null | grep -vxF -- "$LINE" >/dev/null 2>&1); then
     key_ok=yes
   fi
-fi
-if [ "$script_ok" = yes ] && [ "$key_ok" = yes ]; then
+fi${ssCheck}
+if [ "$script_ok" = yes ] && [ "$key_ok" = yes ] && [ "$ss_ok" = yes ]; then
   echo state=in-place
   exit 0
 fi
@@ -1099,7 +1357,7 @@ fi
   if [ -n "$others" ]; then printf '%s\\n' "$others"; fi
   printf '%s\\n' "$LINE"
 } | write_file "$k" 0600 "$USER_NAME:$USER_NAME"
-${CHECK_LEFT_COPIES}`,
+${CHECK_LEFT_COPIES}${ssApply}`,
     ),
     verify: buildScript(
       "copy-control.install.verify",
@@ -1116,7 +1374,7 @@ k=$(keys_file)
 grep -qxF -- "$LINE" "$k" || fail "The copy-control key line in $k does not match the approved plan." 5
 if grep -F -- "$KEY_BLOB" "$k" 2>/dev/null | grep -vxF -- "$LINE" >/dev/null 2>&1; then
   fail "The copy-control public key appears on a line of $k other than the approved forced command." 5
-fi`,
+fi${ssVerify}`,
     ),
     doing: `installing copy-control command and forced key for ${parsed.data.app}`,
     timeoutMs: 120_000,
