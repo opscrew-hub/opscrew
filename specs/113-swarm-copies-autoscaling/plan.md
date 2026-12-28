@@ -126,13 +126,16 @@
     - `@opscrew/connector-ssh-host` (`execSwarmService` / `findSwarmTaskContainer` over SSH on
       `dataNodeId`, running `SWARM_GUARD` first and passing all secret inputs on stdin/env only,
       never argv).
-- **3-phase zero-downtime flow (both Own Swarm & Portainer Swarm):**
+- **3-phase flow (both Own Swarm & Portainer Swarm):**
   1. **Check & pause:** verify Swarm cluster/node pin, acquire deploy hold (`.swarm.lock` +
      `.snapshots/.held` with `rotation <hash>` on Own Swarm; `OPSCREW_DEPLOY_PAUSED` on
      Portainer Swarm).
   2. **`begin`:** exec the service catalog's `begin` command inside the running `dataNodeId` task
-     container (activates new password alongside old password for dual-login engines like
-     PostgreSQL/MySQL/MongoDB).
+     container. As built, it follows the catalog's mode: `dual` keeps both passwords valid until
+     `finish`; `swap` (PostgreSQL, MariaDB's app password, MongoDB and others) changes the one
+     password, so copies not yet replaced can't open new connections until the `switch` reaches
+     them. Two valid passwords on PostgreSQL would take a second login role, which isn't worth it for
+     that window; the approval and the guide give its length.
   3. **`switch`:** apply the hash-approved `SwarmHostPlan` (Own Swarm, streaming new env on stdin)
      or `StackPlan` (Portainer Swarm, updating Stack `Env`) with `release` kept **idle** (no
      migrations re-run). Wait until every affected service completes its rolling update

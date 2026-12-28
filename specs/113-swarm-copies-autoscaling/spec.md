@@ -86,13 +86,16 @@ the audit log, and alerts."
   Backing-service containers are located on `dataNodeId` by Swarm labels
   (`com.docker.stack.namespace=<stack>`, `com.docker.swarm.service.name=<stack>_<service>`,
   running), never Compose project labels.
-- **FR-11307 (zero-downtime 3-phase rotation & undo):** Swarm service rotation executes the
+- **FR-11307 (3-phase rotation & undo):** Swarm service rotation executes the
   3-phase `begin` (`docker exec` into the `dataNodeId` task container with secrets on stdin/env
   only, never argv) → `switch` (hash-approved `SwarmHostPlan` on Own Swarm or `StackPlan` on
   Portainer Swarm, keeping `release` idle so migrations never re-run, and waiting until all `app`
   and worker tasks finish rolling onto the new spec) → `finish` (revoke old password once old
   tasks exit), while holding deploys paused/locked throughout. `opscrew rotate <service> --undo`
-  recovers an interrupted rotation cleanly.
+  recovers an interrupted rotation cleanly. Copies keep working throughout only where the service
+  accepts both passwords at once (`dual` in the catalog). Where it takes one at a time (`swap`:
+  PostgreSQL, MariaDB's app password, MongoDB and others), a copy not yet replaced can't open a new
+  connection until Swarm has replaced it; the approval and the guide say so, with the expected time.
 - **FR-11308 (remove obsolete warning):** Once `#631` lands for both Own Swarm and Portainer
   Swarm, `swarmPasswordLines` no longer warns that OpsCrew cannot rotate service passwords on a
   Swarm, and retains the ADR 0012 disclosure about Docker's `Service.PreviousSpec` / task history.
