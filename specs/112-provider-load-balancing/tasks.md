@@ -2,24 +2,24 @@
 
 Read `spec.md`, `plan.md`, `research.md` and ADR 0042 with its last amendment first. One pull request. Test first.
 
-- [ ] T11201 (shared: plan-schema) The combination is allowed for kept servers
+- [x] T11201 (shared: plan-schema) The combination is allowed for kept servers
   - **Owns:** `packages/plan-schema/src/{placement,controller-policies}.ts` and their tests
   - **Accept:** FR-11201, FR-11207. Each refusal that stays has its test and its reason.
   - **Effort:** medium.
-- [ ] T11202 The gate
+- [x] T11202 The gate
   - **Owns:** `packages/iac-templates/src/runtime/**` and `src/workflow/switch.ts` (the proxy's files),
     `packages/providers/{hetzner,digitalocean}/{load-balancer,module}/**`, and their tests
   - **Depends:** T11201
   - **Accept:** FR-11202, D2, SC-11203. A container test shows 200 while in, 503 while out, and no answer to another
     source.
   - **Effort:** xhigh.
-- [ ] T11203 In, out and self-start
+- [x] T11203 In, out and self-start
   - **Owns:** `packages/connectors/ssh-host/src/{autoscale,copy-control,plan}.ts` and new files beside them, and tests
   - **Depends:** T11202
   - **Accept:** FR-11203 to FR-11205, D3, D4, SC-11201, SC-11202. One test for each marker that forbids a self-start, and
     one for a program that comes back while a copy is starting.
   - **Effort:** xhigh.
-- [ ] T11204 Provision, design, status and the guide
+- [x] T11204 Provision, design, status and the guide
   - **Owns:** `packages/agents/src/{provision,design,status}/**` (the parts for scaling), `docs/guide/scaling.md`,
     `docs/e2e-coverage.md`
   - **Depends:** T11203
