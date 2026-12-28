@@ -73,6 +73,7 @@ import {
 import {
   type HeldServiceState,
   leavingValues,
+  presentSides,
   requireSteadyStack,
   roundSides,
   runInService,
@@ -80,7 +81,6 @@ import {
   type SwitchRound,
   sideValues,
   switchRounds,
-  undoSides,
   waitForRound,
 } from "./swarm-switch";
 import { serviceValues, swapAppRecord } from "./values";
@@ -395,8 +395,13 @@ export async function rotateOwnSwarmServices(
           );
         }
       },
-      prepare: (values, identity, untouched, switched) =>
-        planRounds(values, switchRounds(plan, values, "new").slice(switched), identity, !untouched),
+      prepare: (values, identity, untouched, switched, dropped) =>
+        planRounds(
+          values,
+          switchRounds(plan, values, "new", 0, dropped).slice(switched),
+          identity,
+          !untouched,
+        ),
       prepareUndo: (values, identity, begun) =>
         planRounds(values, switchRounds(plan, values, "old", begun), identity, true),
       async switchedTo(values) {
@@ -452,12 +457,16 @@ export async function rotateOwnSwarmServices(
       },
       // The values reach the services with the stack alone.
       async writeValues() {},
-      rounds: (to, values, begun) =>
-        switchRounds(plan, values, to, begun).map((round) => ({
+      rounds: (to, values, begun, dropped) =>
+        switchRounds(plan, values, to, begun, dropped).map((round) => ({
           what: round.what,
           async run(approval) {
             const wait = watch(leavingValues(values, to));
-            const on = to === "new" ? roundSides(plan, round) : await undoSides(wait, plan, round);
+            // Sent again, only some of the stack may have the old values.
+            const on =
+              to === "new" && !dropped
+                ? roundSides(plan, round)
+                : await presentSides(wait, plan, round);
             await send(round, on, approval);
             await waitForRound(
               wait,

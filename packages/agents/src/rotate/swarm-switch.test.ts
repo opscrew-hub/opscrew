@@ -7,6 +7,7 @@ import { swarmPlan } from "../portainer/__fixtures__/swarm";
 import {
   type HeldServiceState,
   leavingValues,
+  presentSides,
   requireReleaseAtRest,
   requireSteadyStack,
   roundSides,
@@ -14,7 +15,6 @@ import {
   type SwitchRound,
   sideValues,
   switchRounds,
-  undoSides,
   waitForRound,
 } from "./swarm-switch";
 import type { RotationValues } from "./values-pending";
@@ -90,6 +90,18 @@ describe("switchRounds", () => {
     ]);
   });
 
+  it("switches the app last once an old value was dropped, as its new copies have to log in (113)", () => {
+    const rounds = switchRounds(plan(), VALUES, "new", 0, true);
+    expect(rounds.map(({ what }) => what)).toEqual([
+      "starting db again with the new value",
+      "switching the app to the new values",
+    ]);
+    expect(rounds.map(({ sides }) => [sides.app, sides.last])).toEqual([
+      ["old", "new"],
+      ["new", "new"],
+    ]);
+  });
+
   it("has the app's round alone for the app's own secrets", () => {
     const values: RotationValues = {
       names: ["app:SESSION_SECRET"],
@@ -102,14 +114,14 @@ describe("switchRounds", () => {
   });
 });
 
-describe("undoSides", () => {
+describe("presentSides", () => {
   /** What the undo's rounds send while the app and PostgreSQL have those sides on the Swarm. */
   async function sent(app: "old" | "new", db: "old" | "new") {
     const holds = (side: string) => (side === "new" ? ["db's password"] : []);
     const state = [running("app", holds(app)), running("db", holds(db))];
     return Promise.all(
       switchRounds(plan(), VALUES, "old", 2).map(async (round) => {
-        const { app, services } = await undoSides(wait(state), plan(), round);
+        const { app, services } = await presentSides(wait(state), plan(), round);
         return [app, services.db];
       }),
     );
@@ -127,13 +139,27 @@ describe("undoSides", () => {
     ]);
   });
 
+  it("leaves the app on the new values when only a service got its old one back (113)", async () => {
+    const [first] = switchRounds(plan(), VALUES, "new", 0, true);
+    if (first === undefined) throw new Error("Two rounds were expected.");
+    const db = running("db", ["db's password"]);
+    const app = async (holds: string[]) =>
+      (await presentSides(wait([running("app", holds), db]), plan(), first)).app;
+    expect(await app([])).toBe("new");
+    expect(await app(["db's password"])).toBe("old");
+  });
+
   it("leaves the app on the old values until its round when the rotation never switched it", async () => {
     const [first] = switchRounds(plan(true), VALUES, "old", 2);
     if (first === undefined) throw new Error("Two rounds were expected.");
     const db = running("db", ["db's password"]);
-    const before = await undoSides(wait([running("app"), db]), plan(true), first);
+    const before = await presentSides(wait([running("app"), db]), plan(true), first);
     expect([before.app, before.services.db]).toEqual(["old", "old"]);
-    const after = await undoSides(wait([running("app", ["db's password"]), db]), plan(true), first);
+    const after = await presentSides(
+      wait([running("app", ["db's password"]), db]),
+      plan(true),
+      first,
+    );
     expect([after.app, after.services.db]).toEqual(["new", "old"]);
   });
 });

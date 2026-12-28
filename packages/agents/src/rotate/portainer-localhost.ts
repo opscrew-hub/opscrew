@@ -146,21 +146,29 @@ export interface DockerRotationTarget {
   /**
    * On a Docker Swarm, the switch in parts instead of {@link switchApp}'s one: each a unit of its
    * own, in this order. An undo's (`old`) are those that take back the first `begun` of the
-   * rotation's.
+   * rotation's. `dropped`: the new values are sent again after an old one was dropped, in as many
+   * parts, the app's last.
    */
-  rounds?(which: keyof ValuePair, values: RotationValues, begun: number): DockerRound[];
+  rounds?(
+    which: keyof ValuePair,
+    values: RotationValues,
+    begun: number,
+    dropped: boolean,
+  ): DockerRound[];
   /**
    * Plans, shows and keeps what the app's switch to the new values applies (Portainer's stack
    * plan, bound to them), before the approval: its hash is bound into the rotation's
    * (`boundHash(identity, hash)`, `identity` the hash of the rotation's own plan). `untouched`: the
    * switch has not begun, so what it applies must hold nothing else than the rotation's values.
-   * `switched`: how many of the {@link rounds} are done, which it applies nothing of.
+   * `switched`: how many of the {@link rounds} are done, which it applies nothing of; `dropped` as
+   * there.
    */
   prepare?(
     values: RotationValues,
     identity: string,
     untouched: boolean,
     switched: number,
+    dropped: boolean,
   ): Promise<{ hash: string; what: string }>;
   /**
    * {@link prepare} for an undo whose {@link rounds} take back the first `begun` of the rotation's:
@@ -321,7 +329,7 @@ function planHash(
   values: RotationValues,
   steps: readonly ServiceStep[],
 ): string {
-  const rounds = target.rounds?.("new", values, 0).map(({ what }) => what);
+  const rounds = target.rounds?.("new", values, 0, false).map(({ what }) => what);
   return sha256Hex(
     canonicalJson({
       rotation: "services",
@@ -410,7 +418,7 @@ async function runCommand(
 /**
  * The rotation's units in rotate.sh's order, its undo's units once `done` of them were done,
  * `switching` (the app's switch, or its first round) and `limit`: the unit once done an old value
- * may be gone, so undo is refused.
+ * may be gone, so undo is refused. `dropped`: one is gone, as for {@link DockerRotationTarget.rounds}.
  */
 function rotationUnits(
   target: DockerRotationTarget,
@@ -418,6 +426,7 @@ function rotationUnits(
   values: RotationValues,
   hash: string,
   done: number,
+  dropped: boolean,
   approval?: ApprovalRecord,
   generations?: ReadonlyMap<string, number>,
 ) {
@@ -457,7 +466,7 @@ function rotationUnits(
   const written = units.length;
   units.push({ what: "writing the new values", run: () => target.writeValues("new", values) });
   const switching = units.length;
-  const rounds = target.rounds?.("new", values, 0);
+  const rounds = target.rounds?.("new", values, 0, dropped);
   units.push(
     ...(rounds?.map(({ what, run }) => ({
       what,
@@ -539,12 +548,14 @@ function rotationUnits(
         ];
   // The round the rotation stopped at may have run in part, so it is taken back too.
   const begunRounds = Math.max(0, Math.min(limit, done + 1) - switching);
-  const back: UndoUnit[] = target.rounds?.("old", values, begunRounds).map(({ what, run }) => ({
-    what,
-    after: switching,
-    run: () => run(approval),
-    part: "round" as const,
-  })) ?? [
+  const back: UndoUnit[] = target
+    .rounds?.("old", values, begunRounds, false)
+    .map(({ what, run }) => ({
+      what,
+      after: switching,
+      run: () => run(approval),
+      part: "round" as const,
+    })) ?? [
     {
       what: "switching the app back to the old values",
       after: Math.min(firstChange ?? switching, switching),
@@ -720,10 +731,10 @@ export async function rotateThroughDocker(
   await requireCurrentStart(target, plan, steps, { again, flags, step: began?.step });
   // What the switch applies, planned now and bound into the hash, unless the switch is done.
   let done = began?.done ?? 0;
-  const { switching, limit } = rotationUnits(target, steps, values, identity, done);
+  const dropped = began?.step === "switched";
+  const { switching, limit } = rotationUnits(target, steps, values, identity, done, dropped);
   // After the switch, the stack may have the old values again: then the app switches once more.
   const has = began !== undefined && done >= limit ? await target.switchedTo?.(values) : undefined;
-  const dropped = began?.step === "switched";
   if (has === "other") {
     const undo = dropped ? "" : `, or \`${again} --undo\` to put the old values back`;
     throw continued(changedSince(target, has), {
@@ -732,11 +743,9 @@ export async function rotateThroughDocker(
     });
   }
   if (has === "old") {
-    // Round by round only while no old value was dropped. Else the last round alone, which gives the
-    // app and all its services the new values at once.
-    done = dropped ? limit - 1 : switching;
+    done = switching;
     deps.reporter.warn(
-      `The app's stack ${target.where} has the old values again, so the rotation sends the new ones once more${dropped ? ", to the app and its services at once, since it has begun to drop the old ones" : ""}.`,
+      `The app's stack ${target.where} has the old values again, so the rotation sends the new ones once more${dropped && services.length > 0 ? ", to its services first and then to the app, since it has begun to drop the old ones" : ""}.`,
     );
   }
   const stack =
@@ -744,7 +753,13 @@ export async function rotateThroughDocker(
       ? began.stackPlanHash === undefined
         ? undefined
         : { hash: began.stackPlanHash, what: "" }
-      : await target.prepare?.(values, identity, done < switching, Math.max(0, done - switching));
+      : await target.prepare?.(
+          values,
+          identity,
+          done < switching,
+          Math.max(0, done - switching),
+          dropped,
+        );
   const hash = boundHash(identity, stack?.hash);
   // A rotation not begun is kept before the approval, so a run approved by the hash shown reuses
   // the same values; one that began keeps the hash it began with until its new one is approved.
@@ -953,6 +968,7 @@ async function runRotation(
     pending,
     hash,
     done,
+    pending.step === "switched",
     approval,
     await nextGenerations(deps, pending.names),
   );
@@ -974,9 +990,9 @@ async function runRotation(
       throw stopped(error, unit.what, undo, again);
     }
   };
-  // Once an old value was dropped, the only round left gives every service the new one in its
-  // settings, so no `begin` has to run again: a service that takes its login from them at each
-  // start (Valkey, Redis, Dragonfly) starts with it, and one that keeps it in its data has it
+  // Once an old value was dropped, the rounds give every service the new one in its settings
+  // before the app, so no `begin` has to run again: a service that takes its login from them at
+  // each start (Valkey, Redis, Dragonfly) starts with it, and one that keeps it in its data has it
   // already. For Garage, `begin` would rename the key in use.
   if (pending.step !== "switched") {
     for (const unit of beginsAgain(units, done)) await run(unit);
@@ -1020,7 +1036,7 @@ async function undoRotation(
 ): Promise<DockerUndo> {
   const { hash } = pending;
   const done = pending.done ?? 0;
-  const { limit, begunRounds } = rotationUnits(target, steps, pending, hash, done);
+  const { limit, begunRounds } = rotationUnits(target, steps, pending, hash, done, false);
   if (pending.step === "switched" || done > limit) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
@@ -1048,7 +1064,7 @@ async function undoRotation(
     },
   });
   const generations = await nextGenerations(deps, pending.names);
-  const { undo } = rotationUnits(target, steps, pending, hash, done, approval, generations);
+  const { undo } = rotationUnits(target, steps, pending, hash, done, false, approval, generations);
   return target.locked(
     async () => {
       let undone = pending.undone ?? 0;

@@ -76,17 +76,19 @@ function rotatedIn(plan: DeployPlan, values: RotationValues, part: Part): string
 
 /**
  * The rounds that switch the stack of `plan` to the new side of `values`, or back to the old one
- * from its first `begun` rounds.
+ * from its first `begun` rounds. Once an old value was `dropped`, the app goes last: a service that
+ * started again with its old value takes the new one only from its next start on, and a new copy of
+ * the app that can't log in to it makes Swarm put the app's settings back.
  */
 export function switchRounds(
   plan: DeployPlan,
   values: RotationValues,
   to: Side,
   begun = 0,
+  dropped = false,
 ): SwitchRound[] {
-  const parts = (["first", "app", "last"] as const).filter(
-    (part) => part === "app" || rotatedIn(plan, values, part).length > 0,
-  );
+  const order: readonly Part[] = dropped ? ["first", "last", "app"] : ["first", "app", "last"];
+  const parts = order.filter((part) => part === "app" || rotatedIn(plan, values, part).length > 0);
   const changed = to === "new" ? parts : parts.slice(0, begun);
   // A part no round changes counts as there already.
   const sides: Record<Part, Side> = { first: to, app: to, last: to };
@@ -117,25 +119,28 @@ export function roundSides(plan: DeployPlan, round: SwitchRound): StackSides {
 }
 
 /**
- * What an undo's `round` sends: what it takes back, and the rest as the stack that `wait` looks at
- * (for the values {@link leavingValues} names) has it now. The rotation may have stopped before the
- * round that would have switched it: sent the new value then, a service would start again and
- * forget the old login that the undo has just added, while the app's copies move back to it.
+ * What `round` sends where the stack may have either side: what it switches, and the rest as the
+ * stack that `wait` looks at (for the values {@link leavingValues} names) has it now. For an undo,
+ * the rotation may have stopped before the round that would have switched it: sent the new value
+ * then, a service would start again and forget the old login that the undo has just added, while
+ * the app's copies move back to it.
  */
-export async function undoSides(
+export async function presentSides(
   wait: SwarmWait<HeldServiceState>,
   plan: DeployPlan,
   round: SwitchRound,
 ): Promise<StackSides> {
+  const { to } = round;
+  const from: Side = to === "new" ? "old" : "new";
   const { app, services } = roundSides(plan, round);
   const running = await runningServices(wait, plan);
-  const now = (name: string): Side => ((running.get(name)?.holds.length ?? 0) > 0 ? "new" : "old");
+  const now = (name: string): Side => ((running.get(name)?.holds.length ?? 0) > 0 ? from : to);
   const data = swarmDataServices(plan);
-  const switched = [...running.keys()].some((name) => !data.includes(name) && now(name) === "new");
+  const left = [...running.keys()].some((name) => !data.includes(name) && now(name) === from);
   return {
-    app: app === "new" && switched ? "new" : "old",
+    app: app === from && left ? from : to,
     services: Object.fromEntries(
-      Object.entries(services).map(([name, side]) => [name, side === "new" ? now(name) : side]),
+      Object.entries(services).map(([name, side]) => [name, side === from ? now(name) : side]),
     ),
   };
 }

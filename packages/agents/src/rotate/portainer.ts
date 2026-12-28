@@ -55,6 +55,7 @@ import {
 import {
   type HeldServiceState,
   leavingValues,
+  presentSides,
   requireReleaseAtRest,
   requireSteadyStack,
   roundSides,
@@ -64,7 +65,6 @@ import {
   type SwitchRound,
   sideValues,
   switchRounds,
-  undoSides,
   waitForRound,
 } from "./swarm-switch";
 import { type ServiceValues, serviceSides, swapAppRecord } from "./values";
@@ -254,8 +254,13 @@ export async function rotatePortainerServices(
     await mine.setup.stacks.apply(mine.planned, approval);
   };
   /** The rounds of a Swarm's switch to `to`; an undo's stack plans ask their own approvals. */
-  const rounds = (to: Side, values: RotationValues, begun: number): DockerRound[] =>
-    switchRounds(plan, values, to, begun).map((round) => ({
+  const rounds = (
+    to: Side,
+    values: RotationValues,
+    begun: number,
+    dropped: boolean,
+  ): DockerRound[] =>
+    switchRounds(plan, values, to, begun, dropped).map((round) => ({
       what: round.what,
       async run(approval) {
         const wait = watch(leavingValues(values, to));
@@ -263,7 +268,7 @@ export async function rotatePortainerServices(
           await applyPrepared(approval, round);
         } else {
           const sides = await serviceSides(deps, plan, values, "new");
-          const on = await undoSides(wait, plan, round);
+          const on = await presentSides(wait, plan, round);
           const setup = await stacksFor((environment) =>
             withNewValues(plan, environment, values, sides, on),
           );
@@ -296,7 +301,7 @@ export async function rotatePortainerServices(
         if (swarm === true && step === undefined) await requireSteadyStack(watch(), plan);
       },
       ...(swarm === true ? { rounds } : {}),
-      async prepare(values, identity, untouched, switched) {
+      async prepare(values, identity, untouched, switched, dropped) {
         // Before the switch began: with the old values the stack plan is empty, or it holds
         // changes the rotation did not make, which its approval must not carry.
         if (untouched) {
@@ -334,7 +339,7 @@ export async function rotatePortainerServices(
           return { hash, what: `Its stack plan's hash: ${plannedText(only.planned)}.` };
         }
         const stacks: Prepared[] = [];
-        for (const round of switchRounds(plan, values, "new").slice(switched)) {
+        for (const round of switchRounds(plan, values, "new", 0, dropped).slice(switched)) {
           deps.reporter.step(`Planning the stack for ${round.what}`);
           stacks.push(await planFor(round));
         }

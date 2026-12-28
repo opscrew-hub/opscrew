@@ -751,9 +751,9 @@ describe("rotateServices on the user's own Docker Swarm (#631)", () => {
         await w.rotate(["db", "cache"]);
         expectOn(w, next, old);
         expect(await current(w)).toEqual(new Map([...old, ...next]));
-        // The app's round and then the services', but one with every new value once an old one was
+        // The app's round and then the services', or the other way round once an old value was
         // dropped.
-        expect(manager.deploys.length - deploys).toBe(!back ? 0 : done === 5 ? 2 : 1);
+        expect(manager.deploys.length - deploys).toBe(back ? 2 : 0);
         expect(manager.execs.slice(execs).map(({ service }) => service)).toEqual([
           ...(back && done === 5 ? ["db", "cache"] : []),
           ...(back || done === 5 ? ["cache"] : []),
