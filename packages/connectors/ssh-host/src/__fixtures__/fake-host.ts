@@ -2280,13 +2280,14 @@ export class FakeHost implements RemoteExec {
         return this.verify(this.adminPortsOk(p), p);
       case "admin-ports.apply": {
         const want = (p.WANT ?? "").split(";").filter(Boolean);
-        if (want.length > 0) {
+        const own = this.adminPortRules(p);
+        const add = p.CLOSING === "true" ? [] : want.filter((one) => !own.some((rule) => rule.rule === `allow ${one}`));
+        if (add.length > 0) {
           if (!this.installed("ufw") || !this.ufwActive) return fail("ufw is off on this server, so nothing keeps everyone else away from the admin page. Nothing was changed.");
           if (this.ufwDefaults.incoming === "allow") return fail("ufw does not deny incoming traffic by default on this server, so everyone can reach the admin page. Nothing was changed.");
         }
-        const own = this.adminPortRules(p);
         this.ufwRules = this.ufwRules.filter((rule) => !own.includes(rule) || want.some((one) => rule.rule === `allow ${one}`));
-        for (const rule of want) {
+        for (const rule of add) {
           if (!this.hasRule(rule)) this.ufwRules.push({ rule: `allow ${rule}`, comment: p.COMMENT ?? null });
         }
         this.ufwLog.push(`admin pages ${want.length}`);
@@ -3298,10 +3299,8 @@ export class FakeHost implements RemoteExec {
   /** The `admin-ports` step's end state holds (see its `verify_state`). */
   private adminPortsOk(p: Record<string, string>): boolean {
     const want = (p.WANT ?? "").split(";").filter(Boolean).map((rule) => `allow ${rule}`);
-    if (!this.installed("ufw")) return want.length === 0;
-    if (want.length > 0 && (!this.ufwActive || this.ufwDefaults.incoming === "allow")) return false;
     const own = this.adminPortRules(p).map(({ rule }) => rule);
-    return own.sort().join() === want.sort().join();
+    return own.every((rule) => want.includes(rule)) && (p.CLOSING === "true" || want.every((rule) => own.includes(rule)));
   }
 
   /** The `public-ssh` step's end state holds (see its `verify_state`). */

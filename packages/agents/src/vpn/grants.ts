@@ -481,7 +481,13 @@ export async function vpnRevoke(
   const target = await networkServer(deps, plan, server, options.services ?? {});
   const outcomes: HostPlanOutcome[] = [
     ...(
-      await applyNetworkPlans(deps, { plan, servers: [target], command, phase: VPN_PHASE })
+      await applyNetworkPlans(deps, {
+        plan,
+        servers: [target],
+        command,
+        phase: VPN_PHASE,
+        closing: true,
+      })
     ).values(),
   ];
   if (!declared(service)) {

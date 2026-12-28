@@ -120,6 +120,11 @@ function pageRule(plan: NetworkPlan, page: Pick<AdminPort, "name" | "port">): Ne
   };
 }
 
+/** True when the plan lists an admin page of a game that runs without Docker on `server` (120). */
+export function hasNativePage(plan: NetworkPlan, server: string): boolean {
+  return server === APP_SERVER && adminPortsOf(plan).some((page) => isNativeGamePage(plan, page));
+}
+
 /**
  * The granted admin pages of a game that runs without Docker (120), which `planNetwork` opens in
  * ufw on the app's server; undefined when no device has one.

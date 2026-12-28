@@ -4,7 +4,8 @@
  * bridge named as the app's WireGuard interface, and a third is a visitor on another interface. A
  * web server on every address is the game's admin page. With the step applied, the granted device
  * reaches the page, and neither the other device nor the visitor does; after the removal nobody
- * does, and the user's own rules are as they were. The step refuses to run while ufw is off. It
+ * does, and the user's own rules are as they were. The step refuses to open the page while ufw is
+ * off, and still takes a device's rule away then. It
  * pulls the image and installs packages, so it runs only with OPSCREW_DOCKER_TESTS=1.
  */
 import { spawnSync } from "node:child_process";
@@ -97,6 +98,11 @@ sh /t/remove-apply.sh && echo "remove: ok"
 sh /t/remove-verify.sh && echo "removed: ok"
 everyone revoked
 ufw show added | cmp -s - /tmp/rules && echo "other rules: as they were"
+sh /t/apply.sh && echo "apply again: ok"
+ufw --force disable >/dev/null
+sh /t/closing-apply.sh && echo "closed with ufw off: ok"
+sh /t/closing-verify.sh && echo "verified with ufw off: ok"
+ufw show added | cmp -s - /tmp/rules && echo "other rules with ufw off: as they were"
 `;
 
 describe.skipIf(reason !== undefined)("an admin page's rules on ubuntu:24.04 with ufw", () => {
@@ -111,6 +117,12 @@ describe.skipIf(reason !== undefined)("an admin page's rules on ubuntu:24.04 wit
       }),
     );
     const removal = scriptsOf({ interface: IFACE, remove: true });
+    const closing = scriptsOf({
+      interface: IFACE,
+      address: "10.200.4.1",
+      rules: "",
+      closing: true,
+    });
     const dir = mkdtempSync(join(tmpdir(), "opscrew-ufw-"));
     try {
       writeFileSync(join(dir, "check.sh"), setup.check);
@@ -118,6 +130,8 @@ describe.skipIf(reason !== undefined)("an admin page's rules on ubuntu:24.04 wit
       writeFileSync(join(dir, "verify.sh"), setup.verify);
       writeFileSync(join(dir, "remove-apply.sh"), removal.apply);
       writeFileSync(join(dir, "remove-verify.sh"), removal.verify);
+      writeFileSync(join(dir, "closing-apply.sh"), closing.apply);
+      writeFileSync(join(dir, "closing-verify.sh"), closing.verify);
       writeFileSync(join(dir, "run.sh"), SCRIPT);
       const run = spawnSync(
         "docker",
@@ -151,6 +165,10 @@ describe.skipIf(reason !== undefined)("an admin page's rules on ubuntu:24.04 wit
       expect(out).toContain("remove: ok");
       expect(out).toContain("removed: ok");
       expect(out).toContain("other rules: as they were");
+      expect(out).toContain("apply again: ok");
+      expect(out).toContain("closed with ufw off: ok");
+      expect(out).toContain("verified with ufw off: ok");
+      expect(out).toContain("other rules with ufw off: as they were");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

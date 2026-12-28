@@ -191,10 +191,11 @@ async function pageStep(
   server: NetworkServer,
   command: string,
   text: { title: string; applying: string },
+  closing = false,
 ): Promise<HostPlanStep> {
   const inputs = await networkPlanInputs(deps, plan);
   return {
-    ...networkPlanStep(deps, plan, server, inputs, { command, phase: VPN_PHASE }),
+    ...networkPlanStep(deps, plan, server, inputs, { command, phase: VPN_PHASE, closing }),
     ...text,
   };
 }
@@ -326,10 +327,17 @@ export async function vpnRevokePage(
   const server = await networkServer(deps, plan, APP_SERVER, options.services ?? {});
   const outcome = await approveAndApplyHostPlan(
     deps,
-    await pageStep(deps, plan, server, command, {
-      title: `Close ${pageText(page)} to device ${device}`,
-      applying: `Closing ${pageText(page)} to device ${device}`,
-    }),
+    await pageStep(
+      deps,
+      plan,
+      server,
+      command,
+      {
+        title: `Close ${pageText(page)} to device ${device}`,
+        applying: `Closing ${pageText(page)} to device ${device}`,
+      },
+      true,
+    ),
   );
   await writePlanIfChanged(deps, withApprovals(plan, [outcome]));
   deps.reporter.success(`Device ${device} may no longer open the admin page ${page.name}.`);

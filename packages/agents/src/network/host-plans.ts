@@ -10,6 +10,7 @@ import { defaultMeshServerTag } from "@opscrew/iac-templates";
 import { type DeployPlan, networkSshInterface } from "@opscrew/plan-schema";
 import { serverNetworkInputs } from "./inputs";
 import {
+  hasNativePage,
   meshNetworkFilterParams,
   nativePageRules,
   networkSteps,
@@ -29,7 +30,11 @@ export function networkHostPlan(
   plan: DeployPlan,
   name: string,
   facts: HostFacts,
-  input: Pick<ServerNetworkFacts, "endpoints" | "sshPort" | "presharedPeers"> & { alone: boolean },
+  input: Pick<ServerNetworkFacts, "endpoints" | "sshPort" | "presharedPeers"> & {
+    alone: boolean;
+    /** The plan only takes access away (`planNetwork`). */
+    closing?: boolean | undefined;
+  },
   command: string,
 ): HostPlan {
   const { published, localPorts } = serverNetworkInputs(plan, name, input.alone);
@@ -46,7 +51,13 @@ export function networkHostPlan(
       app: plan.app.name,
       network: { ...steps.network, localPorts },
       filter: steps.filter,
-      adminPorts: nativePageRules(plan, name),
+      // A game's last grant went and the server's rules couldn't be read: its script looks for them.
+      adminPorts:
+        nativePageRules(plan, name) ??
+        (input.closing === true && facts.network === null && hasNativePage(plan, name)
+          ? []
+          : undefined),
+      closing: input.closing,
     },
     command,
   );

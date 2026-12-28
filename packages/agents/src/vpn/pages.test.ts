@@ -9,7 +9,13 @@ import {
 } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
-import { type DeployPlan, type Network, readArtifact, writeArtifact } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  DeployPlanSchema,
+  type Network,
+  readArtifact,
+  writeArtifact,
+} from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { networked, splitPlan, withNetwork } from "../network/__fixtures__/plans";
 import { nativeServersPlan } from "../provision/__fixtures__/native-servers";
@@ -423,6 +429,96 @@ describe("opscrew vpn revoke for an admin page", () => {
     const step = stepOf(w.applies[0]?.plan, "admin-ports");
     expect(step).toMatchObject({ state: "change", params: { rules: "" } });
     expect(await w.grants()).toEqual([]);
+  });
+
+  describe.each([
+    ["ufw off", { ufw: "inactive" as const, more: [] }],
+    ["a rule it can't read", { ufw: "active" as const, more: ["allow 'My Panel'"] }],
+  ])("with %s, where no page could be opened", (_, { ufw, more }) => {
+    /** The native game, whose server has the page's rule for each device in `opened`. */
+    async function spoiled(base: Base, opened: string[]) {
+      const fresh = freshFacts({ user: "deploy", privilege: "sudo" });
+      const prefix = prefixOf(base.plan);
+      return world(base, {
+        facts: {
+          privilege: "sudo",
+          firewall: {
+            ...fresh.firewall,
+            ufw,
+            ufwRules: [
+              ...opened.map((last) => ({
+                rule: `allow in on wg-opscrew0 from ${prefix}.${last} to ${prefix}.1 port 8080 proto tcp`,
+                comment: "opscrew-admin-page",
+              })),
+              ...more.map((rule) => ({ rule, comment: null })),
+            ],
+          },
+        },
+      });
+    }
+
+    it("still refuses to open the page", async () => {
+      const w = await spoiled(native("ut99server"), []);
+      await refused(w, () => vpnGrantPage(w.deps, "laptop", "dashboard", { services: w.services }));
+    });
+
+    it("revokes the page from one of two devices, and from the last", async () => {
+      const base = native("ut99server", [LAPTOP, PHONE]);
+      const w = await spoiled(base, ["100", "101"]);
+      await vpnRevokePage(w.deps, "phone", "dashboard", { services: w.services });
+      expect(stepOf(w.applies[0]?.plan, "admin-ports")).toMatchObject({
+        state: "change",
+        params: { rules: `8080=${prefixOf(base.plan)}.100`, closing: true },
+      });
+      await vpnRevokePage(w.deps, "laptop", "dashboard", { services: w.services });
+      expect(stepOf(w.applies[1]?.plan, "admin-ports")).toMatchObject({
+        state: "change",
+        params: { rules: "", closing: true },
+      });
+      expect(await w.grants()).toEqual([]);
+    });
+
+    it("removes a device from the network", async () => {
+      const w = await spoiled(native("ut99server", [LAPTOP]), ["100"]);
+      await vpnRemove(w.deps, "phone", { services: w.services });
+      expect(w.applies.map((a) => a.server)).toEqual(["app", "data"]);
+      expect(stepOf(w.applies[0]?.plan, "admin-ports")).toMatchObject({
+        state: "in-place",
+        params: { closing: true },
+      });
+      const after = await readArtifact("plan", w.deps.paths.files.plan);
+      expect(after.network?.devices.map((d) => d.name)).toEqual(["laptop"]);
+    });
+
+    it("revokes a database on the game's own server", async () => {
+      const login: Grant = { device: "phone", service: "mysql", access: "read-only" };
+      const { plan, privateKeys } = native("ut99server", [LAPTOP]);
+      const network = plan.network as Network;
+      const local = DeployPlanSchema.parse({
+        ...plan,
+        servers: undefined,
+        services: plan.services.map(({ server: _server, ...rest }) => rest),
+        network: {
+          ...network,
+          members: network.members.filter((member) => member.name === "app"),
+          grants: [LAPTOP, login],
+        },
+      });
+      const w = await spoiled({ plan: local, privateKeys }, ["100"]);
+      await vpnRevoke(w.deps, "phone", "mysql", { services: w.services });
+      expect(w.applies.map((a) => a.server)).toEqual(["app", "app"]);
+      expect(stepOf(w.applies[1]?.plan, "grant")?.params).toMatchObject({ remove: true });
+      expect(await w.grants()).toEqual([LAPTOP]);
+    });
+  });
+
+  it("looks for the rules on a server they couldn't be read from", async () => {
+    const w = await world(native("ut99server", [LAPTOP]), { facts: { network: null } });
+    await vpnRevokePage(w.deps, "laptop", "dashboard", { services: w.services });
+    expect(stepOf(w.applies[0]?.plan, "admin-ports")).toMatchObject({
+      state: "change",
+      params: { rules: "", closing: true },
+    });
   });
 
   it("refuses a device without the grant, and a device can't leave with one", async () => {

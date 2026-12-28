@@ -63,6 +63,12 @@ async function planPages(fake: FakeHost, adminPorts?: NetworkFilterRule[], rootI
   return planNetwork(facts, { app: "shop", network, adminPorts }, COMMAND);
 }
 
+/** The plan of a command that only takes access away, leaving `adminPorts`. */
+async function planClosing(fake: FakeHost, adminPorts: NetworkFilterRule[], rootImage?: string) {
+  const facts = await inspectHost(fake, rootImage === undefined ? {} : { rootImage });
+  return planNetwork(facts, { app: "shop", network, adminPorts, closing: true }, COMMAND);
+}
+
 const pageStep = (plan: HostPlan) => plan.steps.find((step) => step.id === "admin-ports");
 const pageRules = (fake: FakeHost) =>
   fake.ufwRules.filter(({ comment }) => comment === UFW_ADMIN_PAGE_COMMENT).map(({ rule }) => rule);
@@ -270,6 +276,82 @@ describe("planning a native game's admin pages", () => {
     );
   });
 
+  const BOTH = dashboard({ laptop: "10.200.4.100", phone: "10.200.4.101" });
+  const opened = async (rules: NetworkFilterRule) => {
+    const fake = await ownServer();
+    await applyApproved(fake, await planPages(fake, [rules]), {
+      command: COMMAND,
+      secrets: { wireguardKey: KEY },
+    });
+    return fake;
+  };
+  /** What each firewall that is no good for opening a page has. */
+  const SPOILED: [string, { active?: boolean; incoming?: string; rule?: string }][] = [
+    ["ufw off", { active: false }],
+    ["incoming allowed", { incoming: "allow" }],
+    ["an unknown rule", { rule: "allow 'My Panel'" }],
+    ["an open rule", { rule: "allow 8080/tcp" }],
+  ];
+  const spoil = (fake: FakeHost, how: (typeof SPOILED)[number][1]) => {
+    if (how.active === false) fake.ufwActive = false;
+    if (how.incoming !== undefined) {
+      fake.ufwDefaults = { ...fake.ufwDefaults, incoming: how.incoming };
+    }
+    if (how.rule !== undefined) fake.ufwRules.push({ rule: how.rule, comment: null });
+  };
+
+  it.each(SPOILED)(
+    "takes a device's access away with %s, and keeps the finding for the rest",
+    async (_, how) => {
+      const fake = await opened(BOTH);
+      spoil(fake, how);
+      const others = structuredClone(otherRules(fake));
+      expectBlocked(await planPages(fake, [LAPTOP]), /dashboard/);
+
+      const closing = await planClosing(fake, [LAPTOP]);
+      expect(closing.findings).toEqual([]);
+      expect(pageStep(closing)).toMatchObject({
+        state: "change",
+        title: "Close the game's admin pages on 10.200.4.1 to every device that isn't granted them",
+      });
+      expect(pageStep(closing)?.reason).toContain(`ufw ${OWN("10.200.4.101")}`);
+      await applyApproved(fake, closing, { command: COMMAND });
+      expect(pageRules(fake)).toEqual([OWN("10.200.4.100")]);
+
+      expect(pageStep(await planClosing(fake, [LAPTOP]))?.state).toBe("in-place");
+      await applyApproved(fake, await planClosing(fake, []), { command: COMMAND });
+      expect(pageRules(fake)).toEqual([]);
+      expect(otherRules(fake)).toEqual(others);
+    },
+  );
+
+  it.each(SPOILED)("never opens a page while taking access away with %s", async (_, how) => {
+    // The laptop is granted the page, but its rule isn't on the server.
+    const fake = await opened(dashboard({ phone: "10.200.4.101" }));
+    spoil(fake, how);
+    const closing = await planClosing(fake, [LAPTOP]);
+    expect(pageStep(closing)?.reason).toContain("None is added.");
+    await applyApproved(fake, closing, { command: COMMAND });
+    expect(pageRules(fake)).toEqual([]);
+  });
+
+  it("on a server OpsCrew created, takes access away with ufw off", async () => {
+    const fake = cloudServer();
+    fake.dockerAccess = true;
+    fake.ufwActive = true;
+    await applyApproved(fake, await planPages(fake, [BOTH], IMAGE), {
+      command: COMMAND,
+      secrets: { wireguardKey: KEY },
+      rootImage: IMAGE,
+    });
+    fake.ufwActive = false;
+    await applyApproved(fake, await planClosing(fake, [LAPTOP], IMAGE), {
+      command: COMMAND,
+      rootImage: IMAGE,
+    });
+    expect(pageRules(fake)).toEqual([OWN("10.200.4.100")]);
+  });
+
   it("on a server OpsCrew created, leaves ufw being on to the script, which changes nothing when it's off", async () => {
     const fake = cloudServer();
     fake.dockerAccess = true;
@@ -386,10 +468,30 @@ esac`;
     const h = harness([...USER, own("10.200.4.100"), own("10.200.4.101")]);
     try {
       h.run(`rm -f '${h.root}/state/ufw-active'`);
+      // One device's rule goes, the other's stays: nothing is added, so ufw needn't be on.
+      const fewer = scriptsOf([LAPTOP]);
+      expect(h.run(fewer.apply).status).toBe(0);
+      expect(rules(h)).toEqual([...USER, own("10.200.4.100")]);
+      expect(h.run(fewer.verify).status).toBe(0);
       const scripts = scriptsFor({ interface: IFACE, remove: true });
       expect(h.run(scripts.apply).status).toBe(0);
       expect(rules(h)).toEqual(USER);
       expect(h.run(scripts.verify).status).toBe(0);
+    } finally {
+      h.dispose();
+    }
+  });
+
+  it("adds nothing when it only takes access away", () => {
+    const h = harness([...USER, own("10.200.4.101")]);
+    try {
+      const fields = networkFilterFields({ interface: IFACE, address: ADDRESS, rules: [LAPTOP] });
+      const scripts = scriptsFor({ ...fields, closing: true });
+      expect(h.run(scripts.check).stdout).toContain("state=change");
+      expect(h.run(scripts.apply).status).toBe(0);
+      expect(rules(h)).toEqual(USER);
+      expect(h.run(scripts.verify).status).toBe(0);
+      expect(h.run(scripts.check).stdout).toContain("state=in-place");
     } finally {
       h.dispose();
     }

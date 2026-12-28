@@ -421,6 +421,7 @@ export async function vpnRemove(
     servers: monitoring === undefined ? servers : [...servers, monitoring.server],
     command: `opscrew vpn remove ${device}${flag}`,
     phase: VPN_PHASE,
+    closing: true,
   });
   await writePlanIfChanged(deps, withApprovals(after, outcomes.values()));
   const existingPsks =

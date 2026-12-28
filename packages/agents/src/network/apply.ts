@@ -120,7 +120,16 @@ export function networkPlanStep(
   plan: DeployPlan,
   server: NetworkServer,
   inputs: NetworkPlanInputs,
-  run: { command: string; phase: PhaseName; planOnly?: boolean },
+  run: {
+    command: string;
+    phase: PhaseName;
+    planOnly?: boolean;
+    /**
+     * The command only takes access away: a firewall that is no good for opening an admin page
+     * doesn't stop it, and no page is opened (`planNetwork`).
+     */
+    closing?: boolean | undefined;
+  },
 ): HostPlanStep {
   const { name, facts } = server;
   if (isMeshOnlyNetwork(plan.network)) {
@@ -171,6 +180,7 @@ export function networkPlanStep(
       endpoints: inputs.endpoints,
       sshPort: server.sshPort,
       alone: server.alone,
+      closing: run.closing,
       ...(hasPeerPsks ? { presharedPeers: new Set(Object.keys(peerPsks)) } : {}),
     },
     run.command,

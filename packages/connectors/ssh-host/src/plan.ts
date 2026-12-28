@@ -4126,15 +4126,28 @@ function networkFilterStep(
 
 /**
  * The `admin-ports` step of `planNetwork` (120): the devices' ufw rules to a native game's pages;
- * without a rule left, OpsCrew's own go.
+ * without a rule left, OpsCrew's own go. With `closing` it only takes rules away and adds none.
  */
 function adminPortsStep(
   facts: HostFacts,
   p: AdminPortsParams,
   blocker: HostFinding | undefined,
+  closing: boolean,
 ): HostStep {
   const wanted = adminPortRules(p);
-  const inPlace = facts.network !== null && sameList(adminPortRulesOn(facts, p.interface), wanted);
+  const found = adminPortRulesOn(facts, p.interface);
+  if (closing) {
+    const gone = found.filter((rule) => !wanted.includes(rule));
+    return networkStep(
+      "admin-ports",
+      `Close the game's admin pages on ${p.address} to every device that isn't granted them`,
+      { ...networkFilterFields({ ...p, rules: [...p.rules] }), closing: true },
+      blocker,
+      facts.network !== null && gone.length === 0,
+      `OpsCrew's own ufw rules for devices no longer granted a page are removed${gone.length === 0 ? "" : ` (${gone.map((rule) => `ufw allow ${rule}`).join("; ")})`}. None is added. Your own rules stay.`,
+    );
+  }
+  const inPlace = facts.network !== null && sameList(found, wanted);
   return networkStep(
     "admin-ports",
     wanted.length === 0
@@ -4166,7 +4179,8 @@ function adminPortsStep(
  *
  * With `adminPorts`, who may open each admin page of a game that runs without Docker (120), or
  * when the server still has such a rule of OpsCrew's on the interface, the `admin-ports` step comes
- * first: a firewall that wouldn't keep others out stops the plan before anything changes.
+ * first: a firewall that wouldn't keep others out stops the plan before anything changes. A plan
+ * that only takes access away (`closing`) isn't stopped by that, and its step adds no rule.
  */
 export function planNetwork(
   facts: HostFacts,
@@ -4175,6 +4189,7 @@ export function planNetwork(
     network: NetworkStepParams;
     filter?: NetworkFilterParams;
     adminPorts?: NetworkFilterRule[] | undefined;
+    closing?: boolean | undefined;
   },
   command: string,
 ): HostPlan {
@@ -4226,7 +4241,8 @@ export function planNetwork(
           "The admin pages' ports for this server are not valid",
           "Check adminPorts in the plan, then run the command again.",
         );
-  if (found.length === 0 && adminPorts !== undefined) {
+  const closing = input.closing === true;
+  if (found.length === 0 && adminPorts !== undefined && !closing) {
     const blocker = adminPortsBlocker(f, adminPorts, findings);
     if (blocker !== undefined) found.push(blocker);
   }
@@ -4241,7 +4257,7 @@ export function planNetwork(
     `Installs wireguard-tools when it is missing. The server's private key reaches it only while this plan is applied, on standard input (never in this plan), into ${networkKeyPath(p.interface)}, which only root can read; the configuration ${networkConfigPath(p.interface)} holds no key. ${networkUnit(p.interface)} starts at boot, and Docker starts after it (a drop-in that wants it without requiring it), so the services published on the private address come up after a reboot. Peers change without dropping the link. ufw opens UDP port ${p.port} to every address (WireGuard answers nothing without a valid key) and SSH (port ${p.sshPort}) on ${p.interface}${p.localPorts.length > 0 ? `, and lets this server's own Docker networks (${listText([...DOCKER_POOLS])}) reach the services published on the private address (TCP ${listText([...new Set(p.localPorts)].sort((a, b) => a - b).map(String))})` : ""}, marked "${UFW_NETWORK_COMMENT}", "${UFW_NETWORK_SSH_COMMENT}" and "${UFW_NETWORK_LOCAL_COMMENT}".`,
   );
   const steps = [
-    ...(adminPorts === undefined ? [] : [adminPortsStep(f, adminPorts, found[0])]),
+    ...(adminPorts === undefined ? [] : [adminPortsStep(f, adminPorts, found[0], closing)]),
     item,
     ...(filter === undefined ? [] : [networkFilterStep(f, filter, found[0])]),
   ];
