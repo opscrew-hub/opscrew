@@ -3,9 +3,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SwarmHostFacts } from "@opscrew/connector-ssh-host";
 import { OpsCrewError, resolveProjectPaths } from "@opscrew/core";
-import { DeployPlanSchema, parseArtifact } from "@opscrew/plan-schema";
+import { type DeployPlan, DeployPlanSchema, parseArtifact } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  formatOwnSwarmDeployTag,
   isOwnSwarmPlan,
   ownSwarmPinFile,
   ownSwarmPublishedPorts,
@@ -351,5 +352,15 @@ describe("what a Swarm's copies and encrypted networks need (feature 113)", () =
       },
     });
     expect(swarmCloudflareAccessWarnings(tunnelWithAccess)).toEqual([]);
+  });
+
+  it("formats Own Swarm deploy tags in UTC matching GitHub Actions (T11311, FR-11317)", () => {
+    const at = new Date("2026-12-28T09:05:07.000Z");
+    expect(formatOwnSwarmDeployTag({ app: { name: "shop" } as DeployPlan["app"] }, at)).toBe(
+      "deploy-20261228-090507",
+    );
+    expect(
+      formatOwnSwarmDeployTag({ app: { name: "shop", key: "admin" } as DeployPlan["app"] }, at),
+    ).toBe("deploy-admin-20261228-090507");
   });
 });

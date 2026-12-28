@@ -123,8 +123,6 @@ const REFUSED = [
   "gameServer.agent.**",
   "environment.previews.**",
   "target.edge",
-  "storage.objectStorage.**",
-  ...under("cicd.deployTags", "enabled release"),
 ];
 
 /** Refused by the plan's schema on a Swarm, or without a meaning once {@link REFUSED} is out. */
@@ -185,6 +183,10 @@ const COMMANDS = [
   "security.basicAuth.username",
   // Wired into the optional Cloudflare Access IaC root on Own Swarm and Portainer Swarm (FR-11313).
   "security.cloudflareAccess.**",
+  // Own Swarm provisions OpsCrew-created buckets via applyStorage and streams S3 vars on stdin (FR-11316).
+  "storage.objectStorage.**",
+  // Own Swarm creates annotated deploy tags via GitHub API after waitSwarmHealthy succeeds (FR-11317).
+  ...under("cicd.deployTags", "enabled release"),
   // Not set up on the user's own Swarm yet: provision and the guide say so.
   ...under("observability.check", "enabled intervalMinutes webhook credentials runner"),
 ];
@@ -418,16 +420,13 @@ describe("the fields of a plan on a Docker Swarm (#670)", () => {
     }
   });
 
-  it("refuses on the user's own Swarm what provision does only for one in Portainer", () => {
-    const fields: [Record<string, unknown>, RegExp][] = [
-      [
-        { storage: { objectStorage: { provider: "r2", bucket: "shop-files" } } },
-        /a storage bucket \(storage\.objectStorage\)/,
-      ],
-      [{ cicd: { ...own().cicd, deployTags: { enabled: true } } }, /\(cicd\.deployTags\)/],
+  it("allows storage.objectStorage and cicd.deployTags on Own Swarm while keeping non-Caddy edge refused (T11311)", () => {
+    const allowed: Record<string, unknown>[] = [
+      { storage: { objectStorage: { provider: "r2", bucket: "shop-files" } } },
+      { cicd: { ...own().cicd, deployTags: { enabled: true } } },
     ];
-    for (const [more, named] of fields) {
-      expect(refusal({ ...own(), ...more } as DeployPlan)).toMatch(named);
+    for (const more of allowed) {
+      expect(refusal({ ...own(), ...more } as DeployPlan)).toBe("");
       expect(refusal({ ...portainer(), ...more } as DeployPlan)).toBe("");
     }
     const nginx = { ...own(), target: { ...OWN, edge: "nginx" } } as DeployPlan;

@@ -29,7 +29,9 @@ import {
 import {
   PORTAINER_STACK_VARIABLES,
   portainerSecretVariables,
+  type RenderContext,
   renderInfra,
+  renderStorage,
   secretVariables,
   swarmAppVariable,
   swarmOneShots,
@@ -67,6 +69,7 @@ import {
   type GeneratedValues,
   randomPassword,
   readValidJson,
+  type StorageLogin,
   writePlanIfChanged,
 } from "../shared";
 import type { AppEnvironment } from "../shared/app-env";
@@ -92,6 +95,13 @@ import { clearDestroyedAt } from "./plan-apply";
 import type { PublishResult } from "./publish";
 import { applySharedCloudflare, planSharedCloudflare } from "./shared-cloudflare";
 import { deploymentRecord, provisionEngine } from "./steps";
+import {
+  applyStorage,
+  providerBucket,
+  requireR2Cloudflare,
+  requireStorageKey,
+  storageLogin,
+} from "./storage";
 import type { PlanToCome, ProvisionOptions, ProvisionResult } from "./types";
 
 /** The services of a stack file OpsCrew rendered. */
@@ -203,6 +213,8 @@ async function assembleOwnSwarmValues(
   plan: DeployPlan,
   /** The generated values the app runs with that this computer keeps none of. */
   running: GeneratedValues,
+  /** Derived S3 login for an OpsCrew-created bucket (`storage.objectStorage`, FR-11316). */
+  storage?: StorageLogin,
 ): Promise<{
   app: Record<string, string>;
   appNames: string[];
@@ -246,6 +258,7 @@ async function assembleOwnSwarmValues(
     dotenvText,
     password: () => randomPassword(32),
     kept,
+    ...(storage === undefined ? {} : { storage }),
     previous: {
       ...running,
       ...(previous?.dbPassword !== undefined ? { dbPassword: previous.dbPassword } : {}),
@@ -630,6 +643,67 @@ export async function provisionOwnSwarm(
     );
   }
 
+  // OpsCrew-created object storage bucket (`storage.objectStorage`, FR-11316): plan/apply the
+  // `storage` root first and pass the derived S3 login into `assembleOwnSwarmValues` so S3
+  // credentials stream to the Swarm manager on stdin.
+  const bucket = providerBucket(plan);
+  let storage: StorageLogin | undefined;
+  let storagePlanHash: string | undefined;
+  if (bucket !== undefined) {
+    const provisionServices = options.services ?? {};
+    const account =
+      bucket.provider === "r2" ? await setupCloudflare(deps, plan, provisionServices) : undefined;
+    requireR2Cloudflare(plan, account);
+    const storageKey =
+      bucket.provider !== "r2"
+        ? await requireStorageKey(deps, plan, provisionServices, {
+            command: rerun,
+            ...(options.rotateStorageKey === true ? { rotate: true } : {}),
+          })
+        : undefined;
+    const storageCtx: RenderContext = {
+      opscrewVersion: deps.version,
+      github: { owner: "", repo: "" },
+      deploySshPublicKey: "",
+      ...(account !== undefined
+        ? { cloudflare: { zoneId: account.zoneId, accountId: account.accountId } }
+        : {}),
+    };
+    const storageFiles = renderStorage(plan, storageCtx);
+    if (options.planOnly !== true) {
+      await approveAndWriteRenderedFiles(deps, deps.paths.root, storageFiles);
+    }
+    const { engine, env: engineEnv } = await provisionEngine(deps, plan, options);
+    const appliedStorage = await applyStorage(deps, {
+      engine,
+      env: engineEnv,
+      plan,
+      files: storageFiles,
+      key: storageKey,
+      ...(options.planOnly ? { planOnly: true } : {}),
+      command: rerun,
+      phase: "provision",
+      ...(provisionServices.sleep !== undefined ? { sleep: provisionServices.sleep } : {}),
+    });
+    if (appliedStorage.plan !== undefined && appliedStorage.plan.changes.length > 0) {
+      storagePlanHash = appliedStorage.planHash;
+    }
+    const bucketPending =
+      !appliedStorage.applied && storagePlanHash !== undefined && options.planOnly === true;
+    const finalKey = bucketPending
+      ? storageKey
+      : (storageKey ??
+        (await requireStorageKey(deps, plan, provisionServices, {
+          command: rerun,
+          already: `The bucket ${bucket.bucket} exists; nothing on your Docker Swarm was changed.`,
+          ...(account?.accountId === undefined ? {} : { account: account.accountId }),
+          ...(options.rotateStorageKey === true ? { rotate: true } : {}),
+        })));
+    if (finalKey !== undefined) {
+      storage = storageLogin(plan, finalKey, account);
+    }
+  }
+
   // Required env keys (including CLOUDFLARE_TUNNEL_TOKEN) are validated BEFORE saving/approval, and
   // a stack that runs keeps its values.
   let running: GeneratedValues = {};
@@ -643,7 +717,7 @@ export async function provisionOwnSwarm(
       planOnly: options.planOnly === true,
     });
   }
-  const values = await assembleOwnSwarmValues(deps, plan, running);
+  const values = await assembleOwnSwarmValues(deps, plan, running, storage);
   // With the previous values a rotation kept (`APP_PREVIOUS_KEYS`), which the stack only names.
   const env = ownSwarmStackEnv(rendered, values, heldPreviousValues(plan, values.app));
   // Kept before anything leaves this computer: the next deploy sends the same values, also after an
@@ -705,6 +779,7 @@ export async function provisionOwnSwarm(
     );
     return {
       swarmPlanHash: hash,
+      ...(storagePlanHash === undefined ? {} : { storagePlanHash }),
       applied: false,
       stackApplied: false,
       outputs,
@@ -865,6 +940,20 @@ export async function provisionOwnSwarm(
       },
     );
   }
+  // Create the annotated deploy tag (and optional GitHub Release) ONLY after waitSwarmHealthy
+  // confirms the new digest is running cleanly (FR-11317).
+  if (plan.cicd.deployTags.enabled && repository.tagDeploy !== undefined) {
+    const tagged = await repository.tagDeploy({
+      image,
+      release: plan.cicd.deployTags.release,
+      now: deps.clock.now(),
+    });
+    if (tagged !== undefined) {
+      deps.reporter.info(
+        `Tagged the deployed commit as \`${tagged.tag}\`${tagged.releaseUrl === undefined ? "" : ` (${tagged.releaseUrl})`}.`,
+      );
+    }
+  }
   const published = await repository.publish(values.environment, deployed);
   if (published.storedNow && published.prUrl === undefined && !published.published) {
     // No file changed, so no push starts a build with them.
@@ -876,6 +965,7 @@ export async function provisionOwnSwarm(
 
   return {
     swarmPlanHash: hash,
+    ...(storagePlanHash === undefined ? {} : { storagePlanHash }),
     applied: true,
     stackApplied: true,
     outputs,

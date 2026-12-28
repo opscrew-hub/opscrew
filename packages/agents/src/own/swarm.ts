@@ -648,3 +648,22 @@ export function ownSwarmStackEnv(
   }
   return env;
 }
+
+/**
+ * Formats an Own Swarm deploy tag name matching the GitHub Actions deploy-tag convention
+ * (`deploy-<UTC yyyymmdd-hhmmss>`, or `deploy-<app.key>-<UTC yyyymmdd-hhmmss>`, FR-11317).
+ */
+export function formatOwnSwarmDeployTag(plan: Pick<DeployPlan, "app">, now: Date): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const stamp = [
+    now.getUTCFullYear(),
+    pad(now.getUTCMonth() + 1),
+    pad(now.getUTCDate()),
+    "-",
+    pad(now.getUTCHours()),
+    pad(now.getUTCMinutes()),
+    pad(now.getUTCSeconds()),
+  ].join("");
+  const key = plan.app.key;
+  return `deploy-${key === undefined ? "" : `${key}-`}${stamp}`;
+}

@@ -1,6 +1,6 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type {
   ApprovalRecord,
   ApprovalRequest,
@@ -9,7 +9,7 @@ import type {
   RemoteExec,
 } from "@opscrew/contracts";
 import { type OpsCrewError, ProjectStateStore, Redactor, resolveProjectPaths } from "@opscrew/core";
-import { dotenvxFile, dotenvxValue } from "@opscrew/core/testing";
+import { dotenvxFile, dotenvxValue, fakeSecret } from "@opscrew/core/testing";
 import { serviceSpec } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
@@ -31,7 +31,7 @@ import {
   requireNoOwnSwarmPin,
   requireNoOwnSwarmStackOnHost,
 } from "../own/swarm";
-import { recordOwnServer } from "../shared";
+import { recordOwnServer, storageStateFile } from "../shared";
 import { changeGenerated } from "../shared/app-secrets";
 import { fakeCloudflare, fakeSharedCloudflare } from "../testing";
 import { writeAppValues } from "../values/record";
@@ -1511,5 +1511,237 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
         (r) => r.address === "module.access.cloudflare_zero_trust_access_application.app[0]",
       ),
     ).toBe(true);
+  });
+
+  it("provisions storage.objectStorage via applyStorage, streams derived S3 env vars on stdin, and destroys on --delete-data (T11311, FR-11316)", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "opscrew-own-swarm-storage-"));
+    dirs.push(dir);
+    const deps = await makeDeps(dir);
+    const accessKey = fakeSecret("generic-password", "r2-access-key-id");
+    const secretKey = fakeSecret("generic-password", "r2-secret-access-key");
+    deps.env = {
+      OPSCREW_STORAGE_ACCESS_KEY_ID: accessKey,
+      OPSCREW_STORAGE_SECRET_ACCESS_KEY: secretKey,
+    };
+
+    const base = await makeOwnSwarmPlan();
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      app: {
+        ...base.app,
+        env: [
+          { name: "S3_BUCKET", secret: false, source: "derived", optional: false },
+          { name: "S3_ENDPOINT", secret: false, source: "derived", optional: false },
+          { name: "AWS_ACCESS_KEY_ID", secret: true, source: "derived", optional: false },
+          { name: "AWS_SECRET_ACCESS_KEY", secret: true, source: "derived", optional: false },
+        ],
+      },
+      storage: {
+        ...base.storage,
+        objectStorage: {
+          provider: "r2",
+          bucket: "shop-uploads",
+          region: "auto",
+          cors: false,
+          expected: { storageGb: 5, egressGbPerMonth: 10 },
+          price: {
+            monthly: 0,
+            currency: "USD",
+            source: "Cloudflare R2",
+            checkedOn: "2026-12-01",
+          },
+        },
+      },
+    });
+
+    const engineCalls: string[] = [];
+    const storagePlanHash = "d".repeat(64);
+    const fakeEngine = {
+      info: { name: "tofu" as const, version: "1.8.0", binary: "tofu" },
+      async init(d: string) {
+        engineCalls.push(`init:${d}`);
+      },
+      async validate() {
+        return { valid: true, diagnostics: [] };
+      },
+      async plan(_d: string, planFile: string, opts?: { destroy?: boolean }) {
+        engineCalls.push(opts?.destroy ? "plan:destroy" : "plan:apply");
+        return {
+          engine: { name: "tofu" as const, version: "1.8.0", binary: "tofu" },
+          dir: _d,
+          planFile,
+          planHash: storagePlanHash,
+          createdAt: "2026-12-28T12:00:00.000Z",
+          changes: [
+            {
+              address: "cloudflare_r2_bucket.app",
+              type: "cloudflare_r2_bucket",
+              name: "app",
+              provider: "cloudflare",
+              action: opts?.destroy ? ("delete" as const) : ("create" as const),
+            },
+          ],
+          counts: {
+            create: opts?.destroy ? 0 : 1,
+            update: 0,
+            delete: opts?.destroy ? 1 : 0,
+            replace: 0,
+            noop: 0,
+          },
+          hasDestroy: opts?.destroy === true,
+          planJson: {},
+        };
+      },
+      async apply(_d: string, _pf: string, approval: { approvedPlanHash: string }) {
+        engineCalls.push(`apply:${approval.approvedPlanHash}`);
+        const statePath = storageStateFile(deps.paths);
+        await mkdir(dirname(statePath), { recursive: true });
+        await writeFile(
+          statePath,
+          JSON.stringify({ resources: [{ type: "cloudflare_r2_bucket" }] }),
+        );
+        return { ok: true, outputs: {}, log: "" };
+      },
+      async output() {
+        return {};
+      },
+      async providerSchemas() {
+        return {};
+      },
+      async listState() {
+        return [];
+      },
+      async removeFromState() {},
+      async importResource() {},
+    } as unknown as IacEngine;
+
+    const { remote, calls } = makeFakeRemote(swarmInspectStdout({}));
+    const res = await provisionOwnSwarm(deps, plan, {
+      services: {
+        own: { remote: () => remote },
+        cloudflare: fakeCloudflare(),
+        engine: async () => fakeEngine,
+      },
+    });
+    expect(res.applied).toBe(true);
+    expect(res.storagePlanHash).toBe(storagePlanHash);
+    expect(engineCalls).toContain("plan:apply");
+    expect(engineCalls).toContain(`apply:${storagePlanHash}`);
+
+    // Derived S3 env vars are streamed on stdin to swarm-deploy (never in argv).
+    const deployedEnv = sent(calls);
+    expect(deployedEnv.S3_BUCKET).toBe("shop-uploads");
+    expect(deployedEnv.S3_ENDPOINT).toMatch(/^https:\/\/.+\.r2\.cloudflarestorage\.com$/);
+    expect(deployedEnv.AWS_ACCESS_KEY_ID).toBe(accessKey);
+    expect(deployedEnv.AWS_SECRET_ACCESS_KEY).toBe(secretKey);
+    expect(calls.map((c) => c.cmd).join("\n")).not.toContain(secretKey);
+
+    // Without --delete-data, destroyOwnSwarm leaves the bucket intact and lists it in remaining.
+    const { remote: keepRemote } = makeFakeRemote(
+      swarmInspectStdout({ stacks: [{ Name: "opscrew-example-app", Services: 2 }] }),
+    );
+    const keptDestroy = await destroyOwnSwarm(deps, plan, {
+      services: {
+        own: { remote: () => keepRemote },
+        engine: async () => fakeEngine,
+      },
+    });
+    expect(engineCalls).not.toContain("plan:destroy");
+    expect(keptDestroy.remaining.some((line) => line.includes("shop-uploads"))).toBe(true);
+
+    // With --delete-data, destroyOwnSwarm plans and deletes the storage bucket root.
+    await recordOwnSwarmPin(deps.paths, { clusterId: CLUSTER_1, dataNodeId: NODE_A });
+    const { remote: deleteRemote } = makeFakeRemote(
+      swarmInspectStdout({ stacks: [{ Name: "opscrew-example-app", Services: 2 }] }),
+    );
+    const deletedDestroy = await destroyOwnSwarm(deps, plan, {
+      deleteData: true,
+      services: {
+        own: { remote: () => deleteRemote },
+        engine: async () => fakeEngine,
+      },
+    });
+    expect(engineCalls).toContain("plan:destroy");
+    expect(deletedDestroy.destroyed.some((r) => r.address === "cloudflare_r2_bucket.app")).toBe(
+      true,
+    );
+  });
+
+  it("creates the deploy tag ONLY after waitSwarmHealthy succeeds, and never on failed deploys (T11311, FR-11317)", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "opscrew-own-swarm-tags-"));
+    dirs.push(dir);
+    const deps = await makeDeps(dir);
+    const base = await makeOwnSwarmPlan();
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      cicd: { ...base.cicd, deployTags: { enabled: true, release: true } },
+    });
+
+    // 1. Healthy deploy -> tagDeploy runs AFTER swarm-deploy and swarm-state.
+    const events: string[] = [];
+    const { remote: healthyBase } = makeFakeRemote(swarmInspectStdout({}));
+    const healthyRemote: RemoteExec = {
+      ...healthyBase,
+      run: async (command, options) => {
+        if (command.includes("swarm-deploy")) events.push("swarm-deploy");
+        if (command.includes("swarm-state")) events.push("swarm-state");
+        return healthyBase.run(command, options);
+      },
+    };
+    const taggedInputs: { image: string; release: boolean; now: Date }[] = [];
+    const { repository: healthyRepo } = fakeRepository({
+      tagDeploy: async (input) => {
+        events.push("tagDeploy");
+        taggedInputs.push(input);
+        return {
+          tag: "deploy-20261214-000000",
+          releaseUrl: "https://github.com/acme/shop/releases/tag/deploy-20261214-000000",
+        };
+      },
+    });
+    const ok = await provisionWith(
+      deps,
+      plan,
+      { services: { own: { remote: () => healthyRemote } } },
+      healthyRepo,
+    );
+    expect(ok.applied).toBe(true);
+    expect(taggedInputs).toEqual([
+      { image: IMAGE, release: true, now: new Date("2026-12-14T00:00:00Z") },
+    ]);
+    expect(events.indexOf("swarm-deploy")).toBeLessThan(events.indexOf("swarm-state"));
+    expect(events.indexOf("swarm-state")).toBeLessThan(events.indexOf("tagDeploy"));
+
+    // 2. Unhealthy deploy -> waitSwarmHealthy fails and tagDeploy is NEVER called.
+    const dir2 = await mkdtemp(join(tmpdir(), "opscrew-own-swarm-tags-fail-"));
+    dirs.push(dir2);
+    const deps2 = await makeDeps(dir2);
+    const { remote: failBase } = makeFakeRemote(swarmInspectStdout({}));
+    const failingRemote: RemoteExec = {
+      ...failBase,
+      run: async (command, options) => {
+        if (command.includes("swarm-state")) {
+          const line = JSON.stringify({
+            service: `opscrew-${plan.app.name}_app`,
+            replicas: "0/1",
+            update: { state: "rollback_completed", message: "healthcheck failed" },
+            tasks: [{ id: "t1", state: "failed", desired: "shutdown", error: "non-zero exit" }],
+          });
+          return { exitCode: 0, stdout: `${line}\n`, stderr: "", timedOut: false };
+        }
+        return failBase.run(command, options);
+      },
+    };
+    let failedTagCalls = 0;
+    const { repository: failRepo } = fakeRepository({
+      tagDeploy: async () => {
+        failedTagCalls += 1;
+        return { tag: "should-never-happen" };
+      },
+    });
+    await expect(
+      provisionWith(deps2, plan, { services: { own: { remote: () => failingRemote } } }, failRepo),
+    ).rejects.toThrow(/doesn't run as it should/i);
+    expect(failedTagCalls).toBe(0);
   });
 });

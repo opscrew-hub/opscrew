@@ -5,9 +5,7 @@
  */
 import { listText } from "@opscrew/core";
 import { companionsOf, type DeployPlan, linuxGsmOf, type PublicPort } from "@opscrew/plan-schema";
-import { providerBucket } from "../infra/storage";
 import { planFilePath } from "../workflow/shared";
-import { isOwnSwarmPlan } from "./own";
 
 /** One thing the plan asks for that the stack doesn't do, and what to do about it. */
 export interface SwarmRefusal {
@@ -119,22 +117,6 @@ export function ignoredByStack(plan: DeployPlan): SwarmRefusal[] {
     found.push({
       problem: `the web server ${plan.target.edge} (target.edge) in front of the app, where a Swarm stack always has Caddy`,
       fix: `set target.edge to caddy in ${file}`,
-    });
-  }
-  if (!isOwnSwarmPlan(plan)) return found;
-  // What provision does for a Swarm in Portainer, and for the user's own does not.
-  if (providerBucket(plan) !== undefined) {
-    found.push({
-      problem:
-        "a storage bucket (storage.objectStorage), which OpsCrew doesn't create for an app on your own Swarm",
-      fix: `create the bucket yourself, list its settings as variables of the app (app.env) and remove storage.objectStorage from ${file}`,
-    });
-  }
-  if (plan.cicd.deployTags.enabled) {
-    found.push({
-      problem:
-        "a tag for each deploy (cicd.deployTags), as GitHub doesn't learn when your own Swarm runs a version",
-      fix: `set cicd.deployTags.enabled to false in ${file}`,
     });
   }
   return found;
