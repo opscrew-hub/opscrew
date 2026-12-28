@@ -4742,7 +4742,9 @@ async function requireReadableFiles(
     ((onServer || isServerlessProvider(target.provider)) && options.secrets === false);
   // These read a file of their own, before they change anything.
   const readsItsOwn = plan.environment?.previews !== undefined || isOwnSwarmPlan(plan);
-  if (!readsNone && !readsItsOwn) await requireReadableValues(deps, options.services ?? {});
+  if (!readsNone && !readsItsOwn) {
+    await requireReadableValues(deps, options.services ?? {}, plan);
+  }
 }
 
 /** Runs the shared flow and records the phase outcome (`ok`, or `failed` with the reason). */

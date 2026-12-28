@@ -1,5 +1,4 @@
 import { createHash, randomBytes } from "node:crypto";
-import { join } from "node:path";
 import type {
   BranchPolicy,
   EnvironmentCapability,
@@ -96,7 +95,12 @@ import {
   secretStored,
   storeDated,
 } from "../shared/secret-dates";
-import { readValuesFile, requireDecrypted } from "../shared/values-file";
+import {
+  readEncryptedEnvNames,
+  readValuesFile,
+  requireDecrypted,
+  sameProjectFile,
+} from "../shared/values-file";
 import { readAppValues, recordStoredValues } from "../values/record";
 import type { GitHubSetup } from "./credentials";
 import { requireOwnSecretPlaces } from "./shared-secrets";
@@ -225,9 +229,17 @@ function givenValuesFile(
 export async function requireReadableValues(
   deps: Pick<PhaseDeps, "paths" | "env" | "interactive">,
   services: ProvisionServices,
+  plan?: Pick<DeployPlan, "environment">,
 ): Promise<void> {
+  const encrypted =
+    plan === undefined
+      ? undefined
+      : await readEncryptedEnvNames(deps, plan, "Nothing was changed.");
   const given = givenValuesFile(deps, services);
   if (given === undefined) return;
+  if (encrypted !== undefined && sameProjectFile(deps.paths.root, given.file, encrypted.file)) {
+    return;
+  }
   await readValuesFile(deps, given.file, { from: given.from, stopped: "Nothing was changed." });
 }
 
@@ -295,12 +307,17 @@ export async function buildAppEnvironment(
   const ask = deps.interactive ? services.askEnv : undefined;
   const askBatch = deps.interactive ? services.askEnvBatch : undefined;
   const name = deps.paths.environment;
+  const encryptedEnv = await readEncryptedEnvNames(deps, plan, stopped);
   const given = givenValuesFile(deps, services);
+  const givenIsEncrypted =
+    given !== undefined &&
+    encryptedEnv !== undefined &&
+    sameProjectFile(deps.paths.root, given.file, encryptedEnv.file);
   const dotenvText =
-    given === undefined
+    given === undefined || givenIsEncrypted
       ? undefined
       : await readValuesFile(deps, given.file, { from: given.from, stopped });
-  if (given !== undefined && dotenvText === undefined) {
+  if (given !== undefined && !givenIsEncrypted && dotenvText === undefined) {
     if (given.from === "script") {
       throw new OpsCrewError(
         "INVALID_INPUT",
@@ -312,6 +329,11 @@ export async function buildAppEnvironment(
         `There is no ${given.file}, so OpsCrew offers none of your own values for the ${name} environment and asks for each one. It never offers prod's .env there; put the ${name} environment's values in ${given.file} to have them offered.`,
       );
     }
+  }
+  if (encryptedEnv !== undefined) {
+    deps.reporter.info(
+      `Values in ${encryptedEnv.file} stay encrypted on the Git host and are decrypted on the runner at deploy time; change them with \`sops edit ${encryptedEnv.file}\`.`,
+    );
   }
   const previous = (await readGenerated(deps)) as
     | (GeneratedValues & Partial<Record<(typeof KEPT_VALUES)[number], unknown>>)
@@ -329,6 +351,7 @@ export async function buildAppEnvironment(
     ...(options.storage !== undefined ? { storage: options.storage } : {}),
     ...(options.storageServer !== undefined ? { storageServer: options.storageServer } : {}),
     ...(options.store !== undefined ? { store: options.store } : {}),
+    ...(encryptedEnv !== undefined ? { encryptedEnv } : {}),
     ...(recorded !== undefined
       ? { kept: { ...recorded.app, ...recorded.build }, hasRecordedValues: true }
       : {}),

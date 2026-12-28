@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { OpsCrewError } from "@opscrew/core";
+import { listText, OpsCrewError } from "@opscrew/core";
 import {
   appRoot,
   appVariables,
@@ -798,6 +798,12 @@ export interface AssembleAppEnvOptions {
    * read.
    */
   previewTemplates?: boolean;
+  /**
+   * Variable names owned by `plan.environment.encryptedEnvFile` (feature 116, FR-11610, D6):
+   * non-build user variables in this set are never asked for or placed in `appEnv` (the runner
+   * decrypts them at deploy time), and any collision with OpsCrew-managed variables stops the run.
+   */
+  encryptedEnv?: { file: string; names: ReadonlySet<string> };
 }
 
 /** Generated values to keep between runs (stored privately, never committed or logged). */
@@ -861,6 +867,8 @@ export interface AppEnvironment {
   held?: string[];
   /** What the approval of the deploy secrets says of where the values came from, without them. */
   notes?: readonly string[];
+  /** Variable names left to `plan.environment.encryptedEnvFile` (never put into `appEnv`). */
+  encryptedEnvNames?: string[];
 }
 
 /**
@@ -938,6 +946,27 @@ export async function assembleAppEnv(options: AssembleAppEnvOptions): Promise<Ap
   for (const [name, value] of serviceAppVariables(plan, secret)) app.set(name, value);
   for (const [name, value] of Object.entries(options.storageServer ?? {})) app.set(name, value);
 
+  const encryptedEnv = options.encryptedEnv;
+  const encryptedOwned: string[] = [];
+  if (encryptedEnv !== undefined) {
+    const managed = new Set<string>([...app.keys(), ...serviceFilledNames(plan)]);
+    for (const variable of plan.app.env) {
+      if (variable.source === "generated" || variable.source === "derived") {
+        managed.add(variable.name);
+      }
+    }
+    const colliding = [...encryptedEnv.names].filter((name) => managed.has(name)).sort();
+    if (colliding.length > 0) {
+      throw new OpsCrewError(
+        "INVALID_INPUT",
+        `Both ${encryptedEnv.file} and OpsCrew define ${listText(colliding)} (values OpsCrew manages itself). Nothing was changed.`,
+        {
+          hint: `Remove ${listText(colliding)} from ${encryptedEnv.file} with \`sops edit ${encryptedEnv.file}\` so OpsCrew supplies its own values, then run the command again.`,
+        },
+      );
+    }
+  }
+
   const interactive = options.ask !== undefined || options.askBatch !== undefined;
   const applyResolvedValue = (
     variable: DeployPlan["app"]["env"][number],
@@ -965,6 +994,15 @@ export async function assembleAppEnv(options: AssembleAppEnvOptions): Promise<Ap
 
   for (const variable of plan.app.env) {
     if (app.has(variable.name) || variable.name === "PORT") continue;
+    if (
+      encryptedEnv !== undefined &&
+      variable.source === "user" &&
+      !isBuildValue(variable) &&
+      encryptedEnv.names.has(variable.name)
+    ) {
+      encryptedOwned.push(variable.name);
+      continue;
+    }
     const optional = variable.optional === true;
     const derived = variable.source === "derived";
     const hostList = derived ? hostListKind(variable.name) : undefined;
@@ -1120,6 +1158,12 @@ export async function assembleAppEnv(options: AssembleAppEnvOptions): Promise<Ap
   const sorted = (entries: Iterable<[string, string]>) =>
     Object.fromEntries([...entries].sort(([a], [b]) => a.localeCompare(b)));
   const allBuild = [...build.entries(), ...buildSecrets.entries()];
+  const encryptedNotes =
+    encryptedEnv === undefined
+      ? undefined
+      : [
+          `${encryptedEnv.file} holds ${encryptedOwned.length > 0 ? listText([...encryptedOwned].sort()) : "your encrypted values"} (decrypted on the runner at deploy time, never sent to the Git host); change them with \`sops edit ${encryptedEnv.file}\`.`,
+        ];
   return {
     appEnv: appEnvText(Object.fromEntries(app)),
     buildEnv: buildLinesText(Object.fromEntries(build)),
@@ -1136,5 +1180,7 @@ export async function assembleAppEnv(options: AssembleAppEnvOptions): Promise<Ap
     },
     ...(templates ? { preview: { values: sorted(own.entries()), missing } } : {}),
     ...(options.store === undefined ? {} : { missing, held }),
+    ...(encryptedNotes === undefined ? {} : { notes: encryptedNotes }),
+    ...(encryptedEnv === undefined ? {} : { encryptedEnvNames: [...encryptedOwned].sort() }),
   };
 }

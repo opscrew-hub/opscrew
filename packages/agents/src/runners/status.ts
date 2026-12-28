@@ -304,7 +304,8 @@ export async function runnerChecks(
       ),
     );
   }
-  if (!onGitHub(plan.cicd)) {
+  const encryptedFile = plan.environment?.encryptedEnvFile;
+  if (encryptedFile !== undefined || !onGitHub(plan.cicd)) {
     const safe = status.visibility === "private";
     results.push(
       checkResult(
@@ -314,10 +315,17 @@ export async function runnerChecks(
         safe ? "pass" : "fail",
         safe
           ? "The repository is private."
-          : `The repository is ${status.visibility} on ${platform}: ${status.visibility === "internal" ? "anyone with an account there" : "anyone"} could propose a change whose jobs run on ${runnerMachine(plan)}.`,
+          : encryptedFile !== undefined
+            ? `The repository is ${status.visibility} on ${platform}, and this environment decrypts ${encryptedFile} on ${runnerMachine(plan)}: anyone who can run a job on that runner could read its age key.`
+            : `The repository is ${status.visibility} on ${platform}: ${status.visibility === "internal" ? "anyone with an account there" : "anyone"} could propose a change whose jobs run on ${runnerMachine(plan)}.`,
         safe
           ? {}
-          : { remediation: "Make the repository private, or set environment.runner to github." },
+          : {
+              remediation:
+                encryptedFile !== undefined
+                  ? `Make the repository private, or clear environment.encryptedEnvFile and rotate the runner's age key and every value in ${encryptedFile}.`
+                  : "Make the repository private, or set environment.runner to github.",
+            },
       ),
     );
   } else if (status.visibility === "public") {
@@ -370,14 +378,22 @@ export async function runnerStatusLines(
       `  version ${status.version}${status.latest !== undefined ? ` (GitHub's newest: ${status.latest})` : ""}${status.behind === true ? `, over ${BEHIND_DAYS} days behind: run ${fix}` : ""}`,
     );
   }
+  const encryptedFile = plan.environment?.encryptedEnvFile;
+  if (encryptedFile !== undefined) {
+    lines.push(
+      `  encrypted values: ${encryptedFile} (decrypted on the runner; change with \`sops edit ${encryptedFile}\`)`,
+    );
+  }
   lines.push(
-    !onGitHub(plan.cicd) && status.visibility !== "private"
-      ? `  repository: ${status.visibility}, which a self-hosted runner must not serve: make it private, or set environment.runner to github`
-      : status.visibility === "public"
-        ? status.forkPrApproval === SAFE_FORK_PR_POLICY
-          ? "  repository: public; outside contributors' workflow runs need your approval"
-          : `  repository: public, and outside contributors' workflow runs need no approval: run ${fix} to require it`
-        : `  repository: ${status.visibility}`,
+    encryptedFile !== undefined && status.visibility !== "private"
+      ? `  repository: ${status.visibility}, which must be private when decrypting ${encryptedFile} on the runner: make it private and rotate the runner's key`
+      : !onGitHub(plan.cicd) && status.visibility !== "private"
+        ? `  repository: ${status.visibility}, which a self-hosted runner must not serve: make it private, or set environment.runner to github`
+        : status.visibility === "public"
+          ? status.forkPrApproval === SAFE_FORK_PR_POLICY
+            ? "  repository: public; outside contributors' workflow runs need your approval"
+            : `  repository: public, and outside contributors' workflow runs need no approval: run ${fix} to require it`
+          : `  repository: ${status.visibility}`,
   );
   return lines.map((line) => deps.redactor.redact(line));
 }
