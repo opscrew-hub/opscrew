@@ -9,7 +9,10 @@ import type {
 } from "@opscrew/connector-github";
 import type { PhaseName } from "@opscrew/contracts";
 import {
+  type EncryptedFile,
+  encryptedFile,
   errorText,
+  isEncryptedValue,
   listText,
   OpsCrewError,
   readTextIfExists,
@@ -200,6 +203,29 @@ export async function monitoringPassword(
   return password;
 }
 
+/** The stop for a values file that `tool` encrypted: OpsCrew has no key and never decrypts it. */
+function encryptedValuesFile(
+  file: string,
+  tool: EncryptedFile["tool"],
+  interactive: boolean,
+  stopped: string,
+): OpsCrewError {
+  const script =
+    "Decrypt it into a file outside the repository, set OPSCREW_APP_ENV_FILE to that file and run the command in a script, without a terminal. Delete the decrypted file afterwards.";
+  return new OpsCrewError(
+    "INVALID_INPUT",
+    `${file} is encrypted with ${tool}, and OpsCrew can't decrypt it, so the app would get the encrypted text as its values. ${stopped}`,
+    {
+      hint:
+        tool === "git-crypt"
+          ? "Open the repository's files with `git-crypt unlock`, then run the command again."
+          : interactive
+            ? `Move ${file} out of the project while the command runs, type the values when it asks, then put it back. To type nothing: ${script}`
+            : script,
+    },
+  );
+}
+
 /**
  * Production environment for the deploy secrets. Interactive runs offer each value from the
  * environment's own local file (only after the user confirms it), `.env` for prod and
@@ -219,7 +245,9 @@ export async function monitoringPassword(
  * environment uses (`tokenFirstSeen`, by fingerprint). A value OpsCrew recorded when it last stored
  * the app's settings (`app_values.json`, 048: {@link setDeploySecrets}) is offered to keep in a
  * terminal (unless the local file has one) and fills one the values file of a script lacks.
- * @throws OpsCrewError `PHASE_PRECONDITION` for either stop.
+ * Ciphertext is never a value: an encrypted values file stops it, and so does one encrypted value
+ * from anywhere else (typed, or recorded by an earlier run).
+ * @throws OpsCrewError `PHASE_PRECONDITION` for either stop, `INVALID_INPUT` for ciphertext.
  */
 export async function buildAppEnvironment(
   deps: PhaseDeps,
@@ -285,6 +313,15 @@ export async function buildAppEnvironment(
       }
     }
   }
+  if (dotenvText !== undefined) {
+    const terminal = ask !== undefined || askBatch !== undefined;
+    const source = terminal ? file : (deps.env.OPSCREW_APP_ENV_FILE?.trim() ?? file);
+    // Its lines are read as a dotenv file's, whatever its name is.
+    const encrypted = encryptedFile(source, dotenvText) ?? encryptedFile(".env", dotenvText);
+    if (encrypted !== undefined) {
+      throw encryptedValuesFile(source, encrypted.tool, terminal, stopped);
+    }
+  }
   const previous = (await readGenerated(deps)) as
     | (GeneratedValues & Partial<Record<(typeof KEPT_VALUES)[number], unknown>>)
     | undefined;
@@ -305,6 +342,16 @@ export async function buildAppEnvironment(
       ? { kept: { ...recorded.app, ...recorded.build }, hasRecordedValues: true }
       : {}),
   });
+  const ciphertext = Object.entries({ ...environment.values.app, ...environment.values.build })
+    .filter(([, value]) => isEncryptedValue(value))
+    .map(([name]) => name);
+  if (ciphertext.length > 0) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `The app would get ${listText(ciphertext)} still encrypted, which it can't use. ${stopped}`,
+      { hint: "Give the decrypted value when you run the command again." },
+    );
+  }
   // The origin TLS values stay as provision's Cloudflare step left them, and the network's keys
   // and the device logins' passwords as design and `vpn` made them.
   const kept = Object.fromEntries(
