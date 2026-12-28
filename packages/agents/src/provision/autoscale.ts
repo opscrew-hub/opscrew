@@ -19,6 +19,7 @@ import {
   autoscaleRecipeText,
   COPY_CONTROL_KEY_COMMENT,
   COPY_CONTROL_PRIVATE_KEY_REL,
+  COPY_SELF_START_SILENCE_SEC,
   copyControlPublicKeySha256,
   type DesiredAutoscale,
   type DesiredPool,
@@ -46,10 +47,14 @@ import { listText, OpsCrewError, readTextIfExists, sha256Hex } from "@opscrew/co
 import {
   ACTIVE_COPIES_NOTICE_PREFIX,
   ACTIVE_WORKERS_NOTICE_PREFIX,
+  APP_COPY_HEALTH_GATE_PORT,
   IMAGES,
   KEPT_START_SCRIPT,
+  LB_HEALTH_CHECK_RETRIES,
+  loadBalancerHealthIntervalSeconds,
   oneOffStart,
   shellQuote,
+  usesProviderBalancerGate,
 } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
@@ -57,6 +62,7 @@ import {
   onOneServer,
   poolMonthlyMost,
   poolServers,
+  requireWebProcess,
 } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
 import type { PhaseDeps } from "../context";
@@ -414,6 +420,11 @@ export function autoscaleApprovalDetails(
     ...(policy.billing === "kept" ? [AUTOSCALE_V1_NO_SAVINGS_NOTICE] : []),
     `Autoscaler bounds for ${policy.app} (${policy.environment}) on server "${APP_SERVER}": minCopies=${policy.minCopies}, maxCopies=${policy.maxCopies}, statelessCopies=[${policy.statelessCopies.join(", ")}], triggers=[${triggersSummary}], cooldownSeconds=${policy.cooldownSeconds}s, monthlyBudgetCap=${policy.monthlyBudgetCap.amount} ${policy.monthlyBudgetCap.currency}/mo, allowScaleInRemoval=${policy.allowScaleInRemoval}, timerInterval=${interval}s, pricing=${priceSummary}.`,
   ];
+  if (usesProviderBalancerGate(plan)) {
+    lines.push(
+      `Provider load balancer gate and fail-open self-start (ADR 0042): each kept web copy answers the balancer's health check on its gate port (${APP_COPY_HEALTH_GATE_PORT}, reachable only by the balancer) with no provider API key on any server. If a kept copy has not heard from the autoscaler on "${APP_SERVER}" for ${COPY_SELF_START_SILENCE_SEC / 60} minutes, its self-start timer starts this app's web service on the release it holds and opens its gate (within the approved copies and monthly budget cap). It does not self-start while the app is held, stopped, closed, locked, paused, or in a canary, and it never stops anything by itself.`,
+    );
+  }
   lines.push(...workerLines);
   if (allowsScaleIn(plan)) lines.push(destructive);
   return lines;
@@ -576,11 +587,13 @@ export function desiredAutoscaleOf(
   }
 
   const primaryHost = plan.dns.domain;
-  const healthCheckPath = plan.app.healthPath ?? "/";
-  const healthCheckIntervalSeconds = Math.max(
-    5,
-    Math.min(300, plan.scaling?.loadBalancer?.healthCheckIntervalSeconds ?? 10),
-  );
+  const providerGate = usesProviderBalancerGate(plan);
+  const healthCheckPath = providerGate
+    ? requireWebProcess(plan, "autoscaling").healthPath
+    : (plan.app.healthPath ?? "/");
+  const healthCheckIntervalSeconds = providerGate
+    ? Math.max(5, Math.min(300, loadBalancerHealthIntervalSeconds(plan)))
+    : Math.max(5, Math.min(300, plan.scaling?.loadBalancer?.healthCheckIntervalSeconds ?? 10));
   return {
     environment: policy.environment,
     server: APP_SERVER,
@@ -601,6 +614,12 @@ export function desiredAutoscaleOf(
     drainSeconds: 15,
     healthCheckPath,
     healthCheckIntervalSeconds,
+    ...(providerGate
+      ? {
+          loadBalancerKind: "provider" as const,
+          healthCheckRetries: LB_HEALTH_CHECK_RETRIES,
+        }
+      : {}),
     ...(plan.deploy.healthTimeoutSeconds === undefined
       ? {}
       : { healthTimeoutSeconds: plan.deploy.healthTimeoutSeconds }),
@@ -1450,9 +1469,14 @@ export async function applyAutoscaleController(
     }
     throw error;
   };
+  const providerGate = usesProviderBalancerGate(plan);
   for (const { name: copyServer, workers } of copies) {
     const copyRemote = copyRemotes.get(copyServer);
     if (copyRemote === undefined) continue;
+    const memberAddress =
+      providerGate && workers === undefined
+        ? plan.network?.members.find((m) => m.name === copyServer)?.address
+        : undefined;
     // The planner doesn't know what is on the server: the step's own check does, so nobody
     // approves again what changes nothing.
     const copyPlan: HostPlan = await settleHostPlan(
@@ -1462,6 +1486,20 @@ export async function applyAutoscaleController(
         enabled: true,
         publicKey: copyKey.publicKey,
         ...(workers !== undefined ? { workers } : {}),
+        ...(memberAddress !== undefined
+          ? {
+              selfStart: {
+                proxyAddress: memberAddress,
+                healthCheckPath: requireWebProcess(plan, "autoscaling").healthPath,
+                ...(plan.dns.domain !== undefined && plan.dns.domain !== ""
+                  ? { primaryHost: plan.dns.domain }
+                  : {}),
+                ...(plan.deploy.healthTimeoutSeconds !== undefined
+                  ? { healthTimeoutSeconds: plan.deploy.healthTimeoutSeconds }
+                  : {}),
+              },
+            }
+          : {}),
         planWorkers: planned.filter(([, on]) => on.includes(copyServer)).map(([name]) => name),
       }),
       { rootImage },
@@ -1471,7 +1509,10 @@ export async function applyAutoscaleController(
       remote: copyRemote,
       apply,
       verifyLogin: async () => true,
-      title: `Install copy-control command on server "${copyServer}" for "${plan.app.name}"`,
+      title:
+        memberAddress !== undefined
+          ? `Install copy-control command and 10-minute fail-open self-start timer on server "${copyServer}" for "${plan.app.name}"`
+          : `Install copy-control command on server "${copyServer}" for "${plan.app.name}"`,
       server: `server "${copyServer}"`,
       planOf: `copy-control on "${copyServer}"`,
       upToDate: `Copy-control on server "${copyServer}" for "${plan.app.name}" is already up to date.`,
@@ -1479,7 +1520,10 @@ export async function applyAutoscaleController(
       phase: input.phase,
       ...(input.planOnly === true ? { planOnly: true } : {}),
       secrets: async () => ({}),
-      applying: `Installing copy-control on server "${copyServer}"`,
+      applying:
+        memberAddress !== undefined
+          ? `Installing copy-control and 10-minute self-start timer on server "${copyServer}"`
+          : `Installing copy-control on server "${copyServer}"`,
     }).catch(stillEarlier);
     outcomes.push(copyOutcome);
   }

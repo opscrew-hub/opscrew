@@ -4716,16 +4716,30 @@ export function planMeshNetworkFilter(
  */
 export function planLoadBalancerPrivateFilter(
   facts: HostFacts,
-  input: { app: string; address: string; loadBalancerIp: string; port?: number },
+  input: {
+    app: string;
+    address: string;
+    loadBalancerIp: string;
+    port?: number;
+    healthPort?: number;
+  },
   command: string,
 ): HostPlan {
   const { f, findings, found } = networkPlanStart(facts, input.app, command);
+  const targetPort = input.port ?? 18090;
+  const rules =
+    input.healthPort !== undefined && input.healthPort !== targetPort
+      ? [
+          { port: targetPort, sources: [input.loadBalancerIp] },
+          { port: input.healthPort, sources: [input.loadBalancerIp] },
+        ]
+      : [{ port: targetPort, sources: [input.loadBalancerIp] }];
   const filter = parseInput(
     NetworkFilterParamsSchema,
     {
       interface: LB_PRIVATE_INTERFACE,
       address: input.address,
-      rules: [{ port: input.port ?? 18090, sources: [input.loadBalancerIp] }],
+      rules,
     },
     "The load balancer private-network filter for this server is not valid",
     "Run opscrew provision again to refresh the load balancer private-network filter.",

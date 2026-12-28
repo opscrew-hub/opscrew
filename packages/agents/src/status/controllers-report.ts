@@ -172,6 +172,16 @@ export async function syncControllerActionsToAudit(
         decision: isControllerAlertAction(entry) ? "deny" : "allow",
         detail: `[target holder=${meta.holder} recipe=${meta.recipeHash.slice(0, 12)}] ${decision.reason}`,
       });
+    } else if (entry.action === "self-start") {
+      await deps.audit.append({
+        at: meta.at,
+        kind: "provider-call",
+        actor: "opscrew",
+        action: `autoscale:${decision.action}`,
+        target: `${policy.app}:${policy.environment}`,
+        decision: "allow",
+        detail: `[target holder=${meta.holder} recipe=${meta.recipeHash.slice(0, 12)}] ${decision.reason}`,
+      });
     } else {
       await recordAutoscaleAudit(deps.audit, policy, decision, meta);
     }
@@ -291,6 +301,12 @@ export function controllerStatusLines(
         );
       }
       lines.push(`    ${parts.join("; ")}`);
+    }
+
+    if (ctrl.lastSelfStart !== undefined) {
+      lines.push(
+        `    Self-start: ${formatUtc(ctrl.lastSelfStart.at)} — ${ctrl.lastSelfStart.reason}`,
+      );
     }
 
     for (const w of ctrl.workers ?? []) {

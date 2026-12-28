@@ -50,6 +50,12 @@ variable "target_port" {
   default     = 18090
 }
 
+variable "health_port" {
+  description = "Optional private HTTP port probed for target health checks (defaults to target_port; set to 18091 when the health gate is enabled)."
+  type        = number
+  default     = null
+}
+
 variable "health_path" {
   description = "HTTP path probed on target_port for target health checks (expects 2xx)."
   type        = string

@@ -318,6 +318,37 @@ price line in `plan.cost` before you approve any plan):
        removes Hetzner's `lb-private` filter, and deletes the uploaded origin certificate from your
        provider.
 
+- **What still stops if `app` fails:** Moving visitors behind a managed load balancer keeps web
+  requests flowing to surviving copy servers, but deploys, scheduled jobs (cron and single
+  workers), scaling, and every backing service placed on `app` still stop while `app` is down. If
+  your database runs on `app`, your app will not survive losing `app` — place databases and caches
+  on another server (`services[].server`), and note that a PostgreSQL standby is promoted by hand
+  (`npx opscrew db promote`). Replacing a lost `app` behind a provider's balancer and deploying
+  while `app` is down are not built yet.
+- **Autoscaling kept servers behind a managed load balancer:** `scaling.loadBalancer.kind: provider`
+  works together with kept-server web autoscaling (`scaling.autoscale` with `poolMode: kept`) on
+  Hetzner and DigitalOcean, with **no provider API key on any server** and no OpenTofu state drift:
+  - **Health-check gate (`:18091`):** every web server's `app-proxy` runs a small second listener
+    on port `18091` (restricted to the load balancer by Hetzner's `DOCKER-USER` filter or
+    DigitalOcean's cloud firewall) that passes the app's own health check while the copy is in and
+    answers `503` while it is out. Visitor traffic stays on port `18090`.
+  - **Safe in and out:** a copy opens its gate only after passing its health check. Before scaling
+    in, its gate closes first, the autoscaler waits for the balancer's checks
+    (`healthCheckIntervalSeconds × 3`) plus `drainSeconds` while open requests finish on `:18090`,
+    and only then stops the container.
+  - **Fail-open self-start (10 minutes):** each kept copy records the autoscaler's last `status`
+    check. If it has not heard from `app` for 10 minutes, its local timer starts the app's web
+    container on the release it holds, checks its health, and opens its gate (within the approved
+    copies and monthly budget cap). It never self-starts while the app is held, stopped, closed,
+    locked, paused, or in a canary, and it never stops anything by itself. `npx opscrew status`
+    shows when a self-start happened, and when `app` returns the autoscaler adopts the running
+    copies and honors its usual cooldown before scaling in.
+  - **Still refused:** servers on demand (`poolMode: on-demand`) behind a provider's load balancer,
+    canary rollouts, and apps on a shared server (`target.shares`).
+  - **Not yet proved on a live provider balancer:** what Hetzner and DigitalOcean do with open
+    connections (including WebSockets) when a target fails its health check, and what each provider
+    does when every target is unhealthy, await a live balancer test.
+
 ```yaml
 security:
   httpAllowedFrom: any  # required on Hetzner (Hetzner LBs cannot filter public sources);
@@ -488,8 +519,9 @@ When a `promote` stopped before every server was done, or before its deploy fini
 ## Bounded autoscaling (version 1: kept server pool)
 
 When your app already runs stateless web copies in `app.servers` behind the front server's edge
-load balancer (`scaling.loadBalancer.kind: edge`), you can opt into OpsCrew's bounded autoscaling
-controller (`scaling.autoscale` in `opscrew/plan.yaml`).
+load balancer (`scaling.loadBalancer.kind: edge`) or a managed provider load balancer
+(`scaling.loadBalancer.kind: provider` on Hetzner or DigitalOcean), you can opt into OpsCrew's
+bounded autoscaling controller (`scaling.autoscale` in `opscrew/plan.yaml`).
 
 > **Version 1 saves no money:** Version 1 starts and stops app containers on the copy servers you
 > already provisioned and keep paying for, so it saves no money on cloud server bills — it frees
@@ -549,7 +581,8 @@ until then the old one keeps running.
   and every server in `statelessCopies` host only this app (no `target.shares`, no other apps, no
   PR previews, no other app's deploy runner, and no misplaced copy-control key), that an alert path
   (the scheduled check key or uptime reports) is installed, that the full kept pool's monthly cost
-  fits within `monthlyBudgetCap`, that `scaling.loadBalancer.kind` is `edge`, and that your
+  fits within `monthlyBudgetCap`, that `scaling.loadBalancer.kind` is `edge` or (for kept servers)
+  `provider`, and that your
   deploy workflow respects `.controllers/active-copies` (so deploys keep stopped copies stopped).
 - **Tamper-evident recipe and isolated decision program:** Every bound, price figure, and date is
   hashed into the plan's SHA-256 approval hash and pinned into a root-owned systemd drop-in. Before
@@ -560,11 +593,14 @@ until then the old one keeps running.
   copy, waits for its HTTP health check on `app-proxy:18090` (holding `.start.lock` for up to about
   3½ minutes — 30 checks × 5 s timeout + 2 s sleep, or for
   [`deploy.healthTimeoutSeconds`](zero-downtime.md#an-app-that-starts-slowly) when the plan sets it —
-  so a deploy arriving concurrently waits until the check finishes or times out), adds it to `.controllers/active-copies`, and reloads front
-  upstreams (`start.sh upstreams`). On `scale-in` (only when `allowScaleInRemoval: true`), it
-  removes the copy from `active-copies` and reloads front upstreams **first**, waits
-  `drainSeconds + 2 × healthCheckIntervalSeconds` for in-flight requests to drain, and only then
-  stops the copy container.
+  so a deploy arriving concurrently waits until the check finishes or times out), and then either
+  adds it to `.controllers/active-copies` and reloads front upstreams (`start.sh upstreams`, for
+  `kind: edge`) or opens its health-check gate (`gate-open`, for `kind: provider`). On `scale-in`
+  (only when `allowScaleInRemoval: true`), it removes the copy from load **first** (updating front
+  upstreams for `kind: edge`, or closing its gate with `gate-close` for `kind: provider`), waits for
+  health checks and in-flight requests to drain (`drainSeconds + 2 × healthCheckIntervalSeconds` for
+  `edge`, or `healthCheckIntervalSeconds × 3 + drainSeconds` for `provider`), and only then stops
+  the copy container.
 - **Approvals and removal:** Installing or changing `scaling.autoscale` requires typing `<app>-<env>`
   against the plan's SHA-256 hash; enabling `allowScaleInRemoval: true` additionally requires
   destructive confirmation (`allowDestroy`). Removing `scaling.autoscale` from `opscrew/plan.yaml`

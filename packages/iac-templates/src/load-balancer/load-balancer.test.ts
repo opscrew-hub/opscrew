@@ -225,7 +225,7 @@ describe("Feature 058 Wave A: managed cloud load balancers (Hetzner & DigitalOce
     expect(lbMain).toContain("redirect_http = false");
     expect(lbMain).toContain("use_private_ip   = true");
     expect(lbMain).toContain('protocol = "http"');
-    expect(lbMain).toContain("port     = var.target_port");
+    expect(lbMain).toContain("port     = coalesce(var.health_port, var.target_port)");
     expect(lbMain).toContain("path         = var.health_path");
     expect(lbMain).toContain("tls          = false");
 
@@ -332,7 +332,9 @@ describe("Feature 058 Wave A: managed cloud load balancers (Hetzner & DigitalOce
     expect(lbMain).toContain("target_port      = var.target_port");
     expect(lbMain).toContain('target_protocol  = "http"');
     expect(lbMain).toContain('protocol                 = "http"');
-    expect(lbMain).toContain("port                     = var.target_port");
+    expect(lbMain).toContain(
+      "port                     = coalesce(var.health_port, var.target_port)",
+    );
     expect(lbMain).toContain("path                     = var.health_path");
     expect(main).toMatch(
       /allowed_cidrs\s+=\s+concat\(var\.http_allowed_cidrs,\s+var\.lb_probe_cidrs\)/,
