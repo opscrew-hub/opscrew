@@ -1,6 +1,7 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { findExecutable } from "@opscrew/core";
+import { sopsDotenv, sopsValue } from "@opscrew/core/testing";
 import {
   ACTIONS,
   checkEnvironmentKey,
@@ -388,6 +389,29 @@ describe.skipIf(!findExecutable("git"))("the deploy secrets of the other kind of
     for (const name of portainerOnly) expect(h.github.secrets.has(name)).toBe(false);
     expect(h.github.secrets.get(DEPLOY_SECRETS.host)).toBe(NEW_IPV4);
     expect(h.github.secrets.has(DEPLOY_SECRETS.buildEnv)).toBe(true);
+  });
+
+  it("says what to do about an encrypted values file, and names the move's command for a missing value (116)", async () => {
+    const h = await pairHarness("hetzner", "own", { step: "created" });
+    h.deps.interactive = false;
+    const file = join(h.root, "production.env");
+    await writeFile(file, sopsDotenv({ STRIPE_SECRET_KEY: sopsValue("stripe") }));
+    await expect(storeDeploySecrets(h.session, "new")).rejects.toMatchObject({
+      message: expect.stringContaining("production.env is encrypted with SOPS"),
+      hint: expect.stringContaining("Decrypt it into a file outside the repository"),
+    });
+    await writeFile(file, "OTHER=1\n");
+    await expect(storeDeploySecrets(h.session, "new")).rejects.toMatchObject({
+      message: expect.stringContaining("Production values are missing for: STRIPE_SECRET_KEY"),
+      hint: `Add them to the file in OPSCREW_APP_ENV_FILE, or run \`${h.session.command}\` in a terminal to type them in.`,
+    });
+    // An error without a hint of its own gets the general one.
+    await rm(file);
+    await expect(storeDeploySecrets(h.session, "new")).rejects.toMatchObject({
+      message: expect.stringContaining("production.env, which does not exist"),
+      hint: `Correct the file named by OPSCREW_APP_ENV_FILE, or run \`${h.session.command}\` in a terminal to type the values in.`,
+    });
+    expect(h.github.secrets.size).toBe(0);
   });
 
   it("a move from a server to Portainer deletes the server's secrets once they point to Portainer, so a finished move leaves none", async () => {
