@@ -568,7 +568,11 @@ COPIES_TABLE=$(awk '
 
 copy_ssh() {
   _cs_addr=$1 _cs_port=$2 _cs_cmd=$3
-  timeout 20 ssh -n -o ServerAliveInterval=5 -o ServerAliveCountMax=2 -i "$COPY_KEY" \\
+  # A copy that hangs on a question must not keep the next ones waiting. A start or a stop may take
+  # as long as the app needs (stop_grace_period), so nothing cuts it off here.
+  _cs_limit=""
+  case "$_cs_cmd" in status|stats) _cs_limit="timeout 20" ;; esac
+  $_cs_limit ssh -n -o ServerAliveInterval=5 -o ServerAliveCountMax=2 -i "$COPY_KEY" \\
     -o BatchMode=yes \\
     -o StrictHostKeyChecking=yes \\
     -o UserKnownHostsFile="$KNOWN_HOSTS" \\

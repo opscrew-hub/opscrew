@@ -1041,9 +1041,23 @@ describe("feature 112 (T11203): autoscale.sh behind a provider load balancer (in
     "enforces copy_ssh timeout 20 and still refreshes later copies when an earlier sibling is unreachable (B1, L10)",
     async () => {
       const lbScriptText = renderAutoscaleScript({ providerLb: true });
-      expect(lbScriptText).toContain(
-        'timeout 20 ssh -n -o ServerAliveInterval=5 -o ServerAliveCountMax=2 -i "$COPY_KEY"',
-      );
+      // Run on its own: a question is cut off after 20 seconds, a start or a stop never is.
+      const copySsh = /^copy_ssh\(\) \{\n[\s\S]*?\n\}$/m.exec(lbScriptText)?.[0] ?? "";
+      const limited = (command: string) =>
+        spawnSync(
+          "sh",
+          [
+            "-c",
+            `timeout() { echo "limit $1"; }\nssh() { echo "no limit"; }\n${copySsh}\ncopy_ssh 10.99.0.12 22 "$1"`,
+            "sh",
+            command,
+          ],
+          { encoding: "utf8", env: { ...process.env, COPY_KEY: "key", KNOWN_HOSTS: "hosts" } },
+        ).stdout.trim();
+      for (const command of ["status", "stats"]) expect(limited(command)).toBe("limit 20");
+      for (const command of ["start ghcr.io/acme/shop:1", "stop", "gate-open", "gate-close"]) {
+        expect(limited(command)).toBe("no limit");
+      }
       const twoCopyDesired: DesiredWebAutoscale = {
         ...PROVIDER_LB_DESIRED,
         statelessCopies: ["web-2", "web-3"],
