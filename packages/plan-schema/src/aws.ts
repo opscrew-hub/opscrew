@@ -30,6 +30,25 @@ export const AwsComputeKindSchema = z.enum([
 ]);
 export type AwsComputeKind = z.infer<typeof AwsComputeKindSchema>;
 
+/** Wave 1 EC2 + EBS container database service identifiers (Feature 114). */
+export const AWS_EC2_EBS_DB_SERVICES = [
+  "ec2-ebs-postgres",
+  "ec2-ebs-mysql",
+  "ec2-ebs-mariadb",
+] as const;
+export type AwsEc2EbsDatabaseService = (typeof AWS_EC2_EBS_DB_SERVICES)[number];
+
+/** Whether `service` is one of OpsCrew's EC2 + EBS container database services. */
+export function isAwsEc2EbsDatabaseService(service: string): service is AwsEc2EbsDatabaseService {
+  return (AWS_EC2_EBS_DB_SERVICES as readonly string[]).includes(service);
+}
+
+/** Valid placement modes for an EC2 + EBS container database (Feature 114, D1). */
+export const AwsEc2EbsDatabasePlacementSchema = z.enum(["colocated", "dedicated"]);
+export type AwsEc2EbsDatabasePlacement = z.infer<typeof AwsEc2EbsDatabasePlacementSchema>;
+
+const AWS_EC2_INSTANCE_TYPE = /^[a-z][a-z0-9-]*\.[a-z0-9]+$/;
+
 /** Valid CloudWatch Logs retention values in days (explicit retention required — never Never Expire). */
 export const AWS_LOG_RETENTION_DAYS = [
   1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288,
@@ -260,6 +279,96 @@ export const AwsTargetSchema = z
         ["components", "database", "service"],
         "refuses Fargate for databases: use RDS, Aurora Serverless v2, a compatible managed database, or EC2 + EBS instead",
       );
+    }
+
+    // Wave 1 EC2 + EBS container database validation (Feature 114, D1).
+    if (dbComponent !== undefined && isAwsEc2EbsDatabaseService(dbComponent.service)) {
+      const cfg = dbComponent.config;
+      if (target.compute === "lightsail-containers" || target.compute === "lambda-web") {
+        issue(
+          ["components", "database", "service"],
+          `refuses ${dbComponent.service} on ${target.compute}: an EC2 + EBS database is private in the app's VPC and reachable only from ec2-compose, ecs-fargate, or ecs-ec2`,
+        );
+      }
+      if (cfg.placement !== undefined) {
+        const placement = AwsEc2EbsDatabasePlacementSchema.safeParse(cfg.placement);
+        if (!placement.success) {
+          issue(
+            ["components", "database", "config", "placement"],
+            `must be "colocated" or "dedicated" (got ${JSON.stringify(cfg.placement)})`,
+          );
+        } else if (placement.data === "colocated" && target.compute !== "ec2-compose") {
+          issue(
+            ["components", "database", "config", "placement"],
+            `placement "colocated" requires compute "ec2-compose" (got "${target.compute}")`,
+          );
+        } else if (placement.data === "dedicated") {
+          if (target.compute !== "ecs-fargate" && target.compute !== "ecs-ec2") {
+            issue(
+              ["components", "database", "config", "placement"],
+              `placement "dedicated" requires compute "ecs-fargate" or "ecs-ec2" behind a NAT Gateway (got "${target.compute}")`,
+            );
+          } else if (
+            target.pins.noNat === true ||
+            target.components.network?.config.natGateway !== true
+          ) {
+            issue(
+              ["components", "database", "config", "placement"],
+              'placement "dedicated" requires an existing NAT Gateway (network.natGateway: true and pins.noNat not true): OpsCrew never gives a database machine a public address or adds SSM Interface Endpoints',
+            );
+          }
+        }
+      }
+      if (cfg.instanceType !== undefined) {
+        if (typeof cfg.instanceType !== "string" || !AWS_EC2_INSTANCE_TYPE.test(cfg.instanceType)) {
+          issue(
+            ["components", "database", "config", "instanceType"],
+            `must be a valid EC2 instance type such as t4g.micro or t4g.small (got ${JSON.stringify(cfg.instanceType)})`,
+          );
+        }
+      }
+      if (cfg.storageGb !== undefined) {
+        if (
+          typeof cfg.storageGb !== "number" ||
+          !Number.isInteger(cfg.storageGb) ||
+          cfg.storageGb < 20 ||
+          cfg.storageGb > 16_384
+        ) {
+          issue(
+            ["components", "database", "config", "storageGb"],
+            `must be a whole number from 20 to 16384 GB (got ${JSON.stringify(cfg.storageGb)})`,
+          );
+        }
+      }
+      if (cfg.backupRetentionDays !== undefined) {
+        if (
+          typeof cfg.backupRetentionDays !== "number" ||
+          !Number.isInteger(cfg.backupRetentionDays) ||
+          cfg.backupRetentionDays < 1 ||
+          cfg.backupRetentionDays > 1000
+        ) {
+          issue(
+            ["components", "database", "config", "backupRetentionDays"],
+            `must be a whole number from 1 to 1000 days (got ${JSON.stringify(cfg.backupRetentionDays)})`,
+          );
+        }
+      }
+      if (
+        cfg.publicIp === true ||
+        cfg.associatePublicIpAddress === true ||
+        cfg.publicSubnet === true
+      ) {
+        issue(
+          ["components", "database", "config"],
+          "a database machine must never have a public address or stand in a public subnet",
+        );
+      }
+      if (cfg.ssmInterfaceEndpoints === true) {
+        issue(
+          ["components", "database", "config", "ssmInterfaceEndpoints"],
+          "SSM Interface Endpoints ($14.60-$21.90/mo) are never enabled for EC2 + EBS databases: use a co-located disk on ec2-compose, a dedicated host behind an existing NAT Gateway, or RDS ($14.00/mo)",
+        );
+      }
     }
 
     // Pin consistency: if pins.region is set, target.region must match it.

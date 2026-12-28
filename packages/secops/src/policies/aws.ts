@@ -12,7 +12,7 @@
 import type { PlannedResourceJson, PolicyResult, Severity } from "@opscrew/contracts";
 import { isRecord } from "@opscrew/core";
 import type { DeployPlan } from "@opscrew/plan-schema";
-import { plannedResources } from "./plan";
+import { type PlanKind, plannedResources } from "./plan";
 import { configResourceExpressions } from "./plan-json";
 
 const DANGEROUS_MANAGED_POLICIES = [
@@ -448,7 +448,9 @@ function checkStorageAndSecrets(
 function sshOpenAsPlanned(
   deployPlan: DeployPlan,
   rule: { protocol: unknown; fromPort: unknown; toPort: unknown; openCidrs: readonly string[] },
+  isDbSecurityGroup = false,
 ): boolean {
+  if (isDbSecurityGroup) return false;
   const { target } = deployPlan;
   if (target.provider !== "aws" || target.compute !== "ec2-compose") return false;
   if (rule.protocol !== "tcp" || rule.fromPort !== 22 || rule.toPort !== 22) return false;
@@ -471,9 +473,11 @@ function sshAsPlannedResult(address: string, openCidrs: readonly string[]): Poli
 /**
  * Checks AWS security groups for publicly exposed DB/cache/SSH ports (`0.0.0.0/0` or `::/0`),
  * except ec2-compose's SSH where the plan allows it ({@link sshOpenAsPlanned}).
+ * `aws_security_group.db` is never allowed to admit any port from `0.0.0.0/0` or `::/0`.
  */
 function checkSecurityGroups(
   resources: readonly PlannedResourceJson[],
+  configExprs: ReadonlyMap<string, Record<string, unknown>>,
   deployPlan: DeployPlan,
 ): PolicyResult[] {
   const out: PolicyResult[] = [];
@@ -483,16 +487,34 @@ function checkSecurityGroups(
     }
     return undefined;
   };
+  const dbSgIds = new Set(
+    resources
+      .filter((r) => r.type === "aws_security_group" && r.address === "aws_security_group.db")
+      .flatMap((r) => (typeof r.values.id === "string" ? [r.values.id] : [])),
+  );
+  const targetsDbSg = (r: PlannedResourceJson): boolean => {
+    if (r.address === "aws_security_group.db") return true;
+    if (typeof r.values.security_group_id === "string" && dbSgIds.has(r.values.security_group_id)) {
+      return true;
+    }
+    return referencedAddresses(configExprs.get(r.address), "security_group_id").includes(
+      "aws_security_group.db",
+    );
+  };
 
   for (const r of resources) {
     if (r.type === "aws_security_group" && Array.isArray(r.values.ingress)) {
+      const isDbSg = targetsDbSg(r);
       for (const rule of r.values.ingress) {
         if (!isRecord(rule)) continue;
         const cidrs = [...stringList(rule.cidr_blocks), ...stringList(rule.ipv6_cidr_blocks)];
         if (!cidrs.some((c) => OPEN_CIDRS.has(c))) continue;
         const fromPort = typeof rule.from_port === "number" ? rule.from_port : 0;
         const toPort = typeof rule.to_port === "number" ? rule.to_port : 65535;
-        const exposed = rule.protocol === "-1" ? 5432 : portHitsSensitive(fromPort, toPort);
+        const exposed =
+          rule.protocol === "-1"
+            ? 5432
+            : (portHitsSensitive(fromPort, toPort) ?? (isDbSg ? fromPort : undefined));
         const openCidrs = cidrs.filter((c) => OPEN_CIDRS.has(c));
         const ssh = {
           protocol: rule.protocol,
@@ -500,7 +522,7 @@ function checkSecurityGroups(
           toPort: rule.to_port,
           openCidrs,
         };
-        if (exposed !== undefined && sshOpenAsPlanned(deployPlan, ssh)) {
+        if (exposed !== undefined && sshOpenAsPlanned(deployPlan, ssh, isDbSg)) {
           out.push(sshAsPlannedResult(r.address, openCidrs));
         } else if (exposed !== undefined) {
           out.push(
@@ -509,7 +531,7 @@ function checkSecurityGroups(
               "AWS security group does not expose database/cache/SSH ports to the internet",
               "critical",
               false,
-              `${r.address} exposes port ${exposed} (range ${fromPort}-${toPort}) to ${cidrs.filter((c) => OPEN_CIDRS.has(c)).join(", ")}.`,
+              `${r.address} exposes port ${exposed} (range ${fromPort}-${toPort}) to ${openCidrs.join(", ")}.`,
               r.address,
             ),
           );
@@ -520,6 +542,7 @@ function checkSecurityGroups(
       (r.type === "aws_security_group_rule" && r.values.type === "ingress") ||
       r.type === "aws_vpc_security_group_ingress_rule"
     ) {
+      const isDbSg = targetsDbSg(r);
       const cidrs = [
         ...stringList(r.values.cidr_blocks),
         ...stringList(r.values.ipv6_cidr_blocks),
@@ -530,7 +553,10 @@ function checkSecurityGroups(
       const fromPort = typeof r.values.from_port === "number" ? r.values.from_port : 0;
       const toPort = typeof r.values.to_port === "number" ? r.values.to_port : 65535;
       const proto = r.values.protocol ?? r.values.ip_protocol;
-      const exposed = proto === "-1" ? 5432 : portHitsSensitive(fromPort, toPort);
+      const exposed =
+        proto === "-1"
+          ? 5432
+          : (portHitsSensitive(fromPort, toPort) ?? (isDbSg ? fromPort : undefined));
       const openCidrs = cidrs.filter((c) => OPEN_CIDRS.has(c));
       const ssh = {
         protocol: proto,
@@ -538,7 +564,7 @@ function checkSecurityGroups(
         toPort: r.values.to_port,
         openCidrs,
       };
-      if (exposed !== undefined && sshOpenAsPlanned(deployPlan, ssh)) {
+      if (exposed !== undefined && sshOpenAsPlanned(deployPlan, ssh, isDbSg)) {
         out.push(sshAsPlannedResult(r.address, openCidrs));
       } else if (exposed !== undefined) {
         out.push(
@@ -547,7 +573,7 @@ function checkSecurityGroups(
             "AWS security group rule does not expose database/cache/SSH ports to the internet",
             "critical",
             false,
-            `${r.address} exposes port ${exposed} (range ${fromPort}-${toPort}) to ${cidrs.filter((c) => OPEN_CIDRS.has(c)).join(", ")}.`,
+            `${r.address} exposes port ${exposed} (range ${fromPort}-${toPort}) to ${openCidrs.join(", ")}.`,
             r.address,
           ),
         );
@@ -1037,16 +1063,253 @@ function checkCloudFrontOrigin(
   return out;
 }
 
+/** Tags on an EC2 instance or EBS volume that mark it as OpsCrew's database host or data volume. */
+function isDbTagged(values: Record<string, unknown>, key: "host" | "volume"): boolean {
+  const tags = isRecord(values.tags)
+    ? values.tags
+    : isRecord(values.tags_all)
+      ? values.tags_all
+      : undefined;
+  if (tags === undefined) return false;
+  if (key === "host") {
+    return tags.OpsCrewRole === "database" || tags.OpsCrewDbHost === "true";
+  }
+  return tags.OpsCrewDbVolume === "true" || tags.OpsCrewRole === "database";
+}
+
+function isDbInstanceAddressOrTags(address: string, values: Record<string, unknown>): boolean {
+  return address === "aws_instance.db" || isDbTagged(values, "host");
+}
+
+function isDbVolumeAddressOrTags(address: string, values: Record<string, unknown>): boolean {
+  return address === "aws_ebs_volume.db" || isDbTagged(values, "volume");
+}
+
+/**
+ * Secret-shaped or plaintext password literal patterns forbidden in EC2 `user_data` (Constitution IV).
+ * Safe references (empty `""`, shell variables `$VAR`/`${VAR}`, command substitutions `$(...)`) are allowed.
+ */
+const USER_DATA_SECRET_ASSIGNMENT =
+  /\b(?:POSTGRES_PASSWORD|MYSQL_ROOT_PASSWORD|MYSQL_PASSWORD|MARIADB_ROOT_PASSWORD|MARIADB_PASSWORD|DB_PASSWORD|DATABASE_PASSWORD|REDIS_PASSWORD|AWS_SECRET_ACCESS_KEY|SMTP_PASS|SMTP_PASSWORD|API_SECRET|APP_SECRET|MASTER_PASSWORD)\s*[:=]\s*(['"]?)([^'"\s\r\n]+)\1/gi;
+
+const USER_DATA_CREDENTIAL_URI =
+  /\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?):\/\/[^:@/\s\r\n]+:([^@/\s\r\n]+)@/gi;
+
+const USER_DATA_AWS_KEY_LITERAL = /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/;
+const USER_DATA_PRIVATE_KEY_LITERAL = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/;
+
+function isDynamicShellRef(rawValue: string): boolean {
+  const trimmed = rawValue.trim();
+  return (
+    trimmed === "" ||
+    trimmed.startsWith("$") ||
+    trimmed.startsWith("`") ||
+    trimmed.startsWith("/var/lib/") ||
+    trimmed.startsWith("/run/") ||
+    trimmed.startsWith("/etc/")
+  );
+}
+
+/** Returns a short redacted description if `text` contains a secret/password literal; else `undefined`. */
+function findUserDataSecretViolation(text: string): string | undefined {
+  if (USER_DATA_PRIVATE_KEY_LITERAL.test(text)) {
+    return "embeds a private key block";
+  }
+  if (USER_DATA_AWS_KEY_LITERAL.test(text)) {
+    return "embeds an AWS access key ID literal";
+  }
+  for (const match of text.matchAll(USER_DATA_SECRET_ASSIGNMENT)) {
+    const val = match[2] ?? "";
+    if (!isDynamicShellRef(val)) {
+      const key = match[0].split(/[:=]/)[0]?.trim() ?? "credential";
+      return `embeds a plaintext literal for ${key}`;
+    }
+  }
+  for (const match of text.matchAll(USER_DATA_CREDENTIAL_URI)) {
+    const pw = match[1] ?? "";
+    if (!isDynamicShellRef(pw)) {
+      return "embeds a database/cache URI with an inline password literal";
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Checks Wave 1 EC2 + EBS container database policies (Feature 114, T11401):
+ * - `aws-ebs-encrypted`: every `aws_ebs_volume` must set `encrypted = true` (fail closed);
+ * - `aws-ec2-db-private`: a database EC2 machine must never have a public IPv4/EIP or public subnet;
+ * - `aws-ec2-db-no-unintended-replace`: outside `destroy`, a plan must not replace or delete the DB
+ *   EC2 machine or its EBS data volume;
+ * - `aws-ec2-user-data-no-secrets`: no EC2 `user_data` / `user_data_base64` may embed secret or
+ *   password literals.
+ */
+function checkEc2EbsDatabases(
+  planJson: unknown,
+  resources: readonly PlannedResourceJson[],
+  configExprs: ReadonlyMap<string, Record<string, unknown>>,
+  deployPlan: DeployPlan,
+  planKind: PlanKind,
+): PolicyResult[] {
+  const out: PolicyResult[] = [];
+  const allowUnencrypted =
+    deployPlan.target.provider === "aws" && deployPlan.target.guardrails.encryptionAtRest === false;
+
+  // 1. Every aws_ebs_volume must have encrypted = true (fail closed on false, undefined, or unknown).
+  for (const r of resources) {
+    if (r.type !== "aws_ebs_volume") continue;
+    const isUnknown = r.unknown?.encrypted === true;
+    const encrypted = !isUnknown && r.values.encrypted === true;
+    out.push(
+      policy(
+        "aws-ebs-encrypted",
+        "EBS volume is encrypted at rest",
+        "high",
+        encrypted || (!isUnknown && r.values.encrypted === false && allowUnencrypted),
+        encrypted
+          ? `${r.address} sets encrypted = true.`
+          : !isUnknown && r.values.encrypted === false && allowUnencrypted
+            ? `${r.address} disables EBS encryption under a recorded guardrail exception.`
+            : `${r.address} must set encrypted = true at plan time (fail-closed: got ${isUnknown ? "unknown" : String(r.values.encrypted)}).`,
+        r.address,
+      ),
+    );
+  }
+
+  // 2. Database EC2 instances must have no public address, no EIP, and no public subnet.
+  const dbInstanceIds = new Set<string>();
+  const dbInstanceAddresses = new Set<string>();
+  for (const r of resources) {
+    if (r.type !== "aws_instance") continue;
+    if (!isDbInstanceAddressOrTags(r.address, r.values)) continue;
+    dbInstanceAddresses.add(r.address);
+    if (typeof r.values.id === "string" && r.values.id !== "") dbInstanceIds.add(r.values.id);
+
+    const pubUnknown = r.unknown?.associate_public_ip_address === true;
+    const noPublicIp = !pubUnknown && r.values.associate_public_ip_address === false;
+    const subnetRefs = referencedAddresses(configExprs.get(r.address), "subnet_id");
+    const inPublicSubnet = subnetRefs.some((ref) => /public_subnet/i.test(ref));
+
+    out.push(
+      policy(
+        "aws-ec2-db-private",
+        "Database EC2 machine has no public address",
+        "critical",
+        noPublicIp && !inPublicSubnet,
+        !noPublicIp
+          ? `${r.address} must set associate_public_ip_address = false at plan time (got ${pubUnknown ? "unknown" : String(r.values.associate_public_ip_address)}): a database machine must never have a public address.`
+          : inPublicSubnet
+            ? `${r.address} is placed in a public subnet (${subnetRefs.join(", ")}): a database machine must stand only in a private subnet.`
+            : `${r.address} sets associate_public_ip_address = false in a private subnet.`,
+        r.address,
+      ),
+    );
+  }
+
+  // Also fail closed if any aws_eip or aws_eip_association attaches to a database EC2 instance.
+  for (const r of resources) {
+    if (r.type !== "aws_eip" && r.type !== "aws_eip_association") continue;
+    const refField = r.type === "aws_eip" ? "instance" : "instance_id";
+    const refs = referencedAddresses(configExprs.get(r.address), refField);
+    const val = typeof r.values[refField] === "string" ? (r.values[refField] as string) : undefined;
+    const attachesToDb =
+      refs.some((ref) => dbInstanceAddresses.has(ref) || ref === "aws_instance.db") ||
+      (val !== undefined && dbInstanceIds.has(val));
+    if (attachesToDb) {
+      out.push(
+        policy(
+          "aws-ec2-db-private",
+          "Database EC2 machine has no public Elastic IP",
+          "critical",
+          false,
+          `${r.address} attaches a public Elastic IP to a database EC2 machine; a database machine must never have a public address.`,
+          r.address,
+        ),
+      );
+    }
+  }
+
+  // 3. Outside destroy, fail closed if a plan would replace or delete a DB machine or its EBS volume.
+  if (planKind !== "removal" && isRecord(planJson) && Array.isArray(planJson.resource_changes)) {
+    for (const entry of planJson.resource_changes) {
+      if (!isRecord(entry) || typeof entry.address !== "string" || !isRecord(entry.change))
+        continue;
+      const type = typeof entry.type === "string" ? entry.type : "";
+      if (type !== "aws_instance" && type !== "aws_ebs_volume") continue;
+      const actions = Array.isArray(entry.change.actions)
+        ? entry.change.actions.filter((a): a is string => typeof a === "string")
+        : [];
+      if (!actions.includes("delete")) continue;
+      const before = isRecord(entry.change.before) ? entry.change.before : {};
+      const after = isRecord(entry.change.after) ? entry.change.after : {};
+      const isDbMachine =
+        type === "aws_instance" &&
+        (isDbInstanceAddressOrTags(entry.address, before) ||
+          isDbInstanceAddressOrTags(entry.address, after));
+      const isDbVol =
+        type === "aws_ebs_volume" &&
+        (isDbVolumeAddressOrTags(entry.address, before) ||
+          isDbVolumeAddressOrTags(entry.address, after));
+      if (!isDbMachine && !isDbVol) continue;
+      const verb = actions.includes("create") ? "replace" : "delete";
+      out.push(
+        policy(
+          "aws-ec2-db-no-unintended-replace",
+          "Database EC2 machine and EBS volume are not replaced or deleted outside destroy",
+          "critical",
+          false,
+          `${entry.address} would ${verb} the database ${isDbVol ? "EBS data volume" : "EC2 machine"} outside \`opscrew destroy\` (actions: ${actions.join(", ")}). A newer AMI or user_data must never replace the database machine unasked.`,
+          entry.address,
+        ),
+      );
+    }
+  }
+
+  // 4. EC2 user_data / user_data_base64 must never contain secret-shaped or password literals.
+  for (const r of resources) {
+    if (r.type !== "aws_instance") continue;
+    const rawText = typeof r.values.user_data === "string" ? r.values.user_data : undefined;
+    const rawB64 =
+      typeof r.values.user_data_base64 === "string" ? r.values.user_data_base64 : undefined;
+    const decoded =
+      rawB64 !== undefined ? Buffer.from(rawB64, "base64").toString("utf8") : undefined;
+    const texts = [rawText, decoded].filter((t): t is string => t !== undefined && t.length > 0);
+    for (const text of texts) {
+      const violation = findUserDataSecretViolation(text);
+      if (violation !== undefined) {
+        out.push(
+          policy(
+            "aws-ec2-user-data-no-secrets",
+            "EC2 user_data contains no secret or password literals",
+            "critical",
+            false,
+            `${r.address} user_data ${violation}, which would persist in .tfstate and IMDS (Constitution IV); pass database passwords out-of-band after apply.`,
+            r.address,
+          ),
+        );
+        break;
+      }
+    }
+  }
+
+  return out;
+}
+
 /** Evaluates all deterministic AWS SecOps policies against Terraform/OpenTofu plan JSON. */
-export function evaluateAwsPlanPolicies(planJson: unknown, deployPlan: DeployPlan): PolicyResult[] {
+export function evaluateAwsPlanPolicies(
+  planJson: unknown,
+  deployPlan: DeployPlan,
+  options?: { readonly planKind?: PlanKind },
+): PolicyResult[] {
   const resources = plannedResources(planJson);
   const configExprs = configResourceExpressions(planJson);
+  const planKind = options?.planKind ?? "app-root";
   return [
     ...checkIamLeastPrivilege(resources),
     ...checkOidcTrust(resources),
     ...checkDatabases(resources, deployPlan),
+    ...checkEc2EbsDatabases(planJson, resources, configExprs, deployPlan, planKind),
     ...checkStorageAndSecrets(resources, configExprs, deployPlan),
-    ...checkSecurityGroups(resources, deployPlan),
+    ...checkSecurityGroups(resources, configExprs, deployPlan),
     ...checkEcsAutoscale(resources, deployPlan),
     ...checkCloudFrontOrigin(resources, configExprs, deployPlan),
   ];
