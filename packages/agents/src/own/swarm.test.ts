@@ -16,6 +16,7 @@ import {
   requireOwnSwarmDeploys,
   requireOwnSwarmStack,
   resolveOwnSwarmNode,
+  swarmCompanionTmpfsWarnings,
   swarmCopiesWarnings,
   swarmEncryptionWarnings,
 } from "./swarm";
@@ -304,5 +305,25 @@ describe("what a Swarm's copies and encrypted networks need (feature 113)", () =
     ]);
     expect(swarmCopiesWarnings(built("none"))).toEqual([]);
     expect(swarmCopiesWarnings(built("node", 3))).toEqual([]);
+  });
+
+  it("warns when a companion uses tmpfs on a Swarm that tmpfs counts toward memoryMb (FR-11315)", async () => {
+    const plan = await makeOwnSwarmPlan();
+    expect(swarmCompanionTmpfsWarnings(plan)).toEqual([]);
+    const withTmpfs = {
+      ...plan,
+      companions: [
+        {
+          name: "worker-cache",
+          image: { repository: "example/cache", tag: "1", digest: `sha256:${"a".repeat(64)}` },
+          memoryMb: 256,
+          enabled: true,
+          tmpfs: ["/tmp", "/var/cache"],
+        },
+      ],
+    } as typeof plan;
+    expect(swarmCompanionTmpfsWarnings(withTmpfs)).toEqual([
+      expect.stringMatching(/worker-cache.*tmpfs.*memoryMb.*deploy\.resources\.limits\.memory/),
+    ]);
   });
 });

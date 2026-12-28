@@ -348,6 +348,20 @@ export function swarmCopiesWarnings(plan: DeployPlan): string[] {
 }
 
 /**
+ * Warns when any enabled companion mounts `tmpfs` folders on a Swarm: tmpfs data lives in memory
+ * and counts against the companion's `memoryMb` (`deploy.resources.limits.memory`) cgroup limit.
+ */
+export function swarmCompanionTmpfsWarnings(plan: Pick<DeployPlan, "companions">): string[] {
+  const withTmpfs = companionsOf(plan).filter((c) => (c.tmpfs ?? []).length > 0);
+  if (withTmpfs.length === 0) return [];
+  const names = listText(withTmpfs.map((c) => c.name));
+  const one = withTmpfs.length === 1;
+  return [
+    `Companion ${names} ${one ? "mounts" : "mount"} in-memory tmpfs folders on the Swarm. Files written to tmpfs count against ${one ? "its" : "each companion's"} memory limit (memoryMb / deploy.resources.limits.memory), so size memoryMb to cover both process RAM and tmpfs usage.`,
+  ];
+}
+
+/**
  * The refusal when the stack's `networks`, as the Swarm has them now, are not as
  * `target.overlayEncrypted` asks: `docker stack deploy` leaves a network that exists as it is, and
  * says nothing. `steps`: how to have them made again on this target. `undefined` when they are.

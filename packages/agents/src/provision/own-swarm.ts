@@ -73,6 +73,7 @@ import {
   GeneratedValuesSchema,
   generatedValuesFile,
   registerAppSecrets,
+  requireBasicAuthSecret,
   withLeftPasswords,
 } from "../shared/app-secrets";
 import { approvalEntry } from "../shared/approvals";
@@ -177,6 +178,10 @@ async function assembleOwnSwarmValues(
     const token = deps.env.CLOUDFLARE_TUNNEL_TOKEN?.trim();
     if (token) deps.redactor.addLiteral(token, "CLOUDFLARE_TUNNEL_TOKEN");
     opscrew[PORTAINER_STACK_VARIABLES.tunnelToken] = token;
+  }
+  const basicAuthEntry = await requireBasicAuthSecret(deps, plan);
+  if (basicAuthEntry !== undefined) {
+    opscrew[PORTAINER_STACK_VARIABLES.basicAuth] = basicAuthEntry;
   }
   return {
     app: environment.values.app,

@@ -591,6 +591,28 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
     expect((await deployed(deps, plan, false)).SESSION_SECRET).toBe("from-the-file");
   });
 
+  it("streams OPSCREW_BASIC_AUTH on stdin when security.basicAuth is enabled and refuses when missing (T11308)", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "opscrew-own-swarm-basicauth-"));
+    dirs.push(dir);
+    const deps = await makeDeps(dir);
+    const base = await swarmPlanWith([]);
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      security: {
+        ...base.security,
+        basicAuth: { username: "ops", realm: "Preview Area" },
+      },
+    });
+    // Missing local secret -> refuses before touching the Swarm.
+    await expect(deployed(deps, plan, false)).rejects.toThrow(/HTTP Basic Auth for "ops"/);
+
+    // With local secret stored -> streamed on stdin via OPSCREW_BASIC_AUTH.
+    const entry = `ops:$2b$10$${"a".repeat(53)}`;
+    await changeGenerated(deps, () => ({ basicAuth: entry }));
+    const sent = await deployed(deps, plan, false);
+    expect(sent.OPSCREW_BASIC_AUTH).toBe(entry);
+  });
+
   it("stops at an encrypted values file, and sends nothing (116)", async () => {
     const dir = await mkdtemp(join(tmpdir(), "opscrew-own-swarm-encrypted-"));
     dirs.push(dir);

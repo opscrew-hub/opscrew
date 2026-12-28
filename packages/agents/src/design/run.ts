@@ -172,7 +172,12 @@ import {
 import { githubRegistry, type LocalRegistry } from "../localhost/image";
 import type { LocalhostServices } from "../localhost/services";
 import type { NetworkHostFacts } from "../network";
-import { requireOwnSwarmDeploys, swarmCopiesWarnings, swarmEncryptionWarnings } from "../own/swarm";
+import {
+  requireOwnSwarmDeploys,
+  swarmCompanionTmpfsWarnings,
+  swarmCopiesWarnings,
+  swarmEncryptionWarnings,
+} from "../own/swarm";
 import { requireSwarmStack } from "../portainer/swarm";
 import { refusedBeforeChange, sharedPreviewsLimit } from "../previews/host";
 import {
@@ -3340,7 +3345,11 @@ async function design(
     await commandFlags(paths.root, name, paths.app),
   ).map(say);
   for (const line of snapshotLines) reporter.info(line);
-  for (const warning of [...swarmEncryptionWarnings(plan), ...swarmCopiesWarnings(plan)]) {
+  for (const warning of [
+    ...swarmEncryptionWarnings(plan),
+    ...swarmCopiesWarnings(plan),
+    ...swarmCompanionTmpfsWarnings(plan),
+  ]) {
     warn(warning);
   }
   // Each server, the total, each hop's delay, what has no login and a move's window.
@@ -5167,7 +5176,8 @@ function withCaddyMemory(plan: DeployPlan, caddyMb: number | undefined): DeployP
 function runsCaddy(
   target: DeployTarget,
 ): target is CloudDeployTarget | OwnDeployTarget | PortainerDeployTarget | LocalhostDeployTarget {
-  return "edge" in target ? target.edge === "caddy" : target.provider === "portainer";
+  if (target.provider === "portainer") return (target.edge ?? "caddy") === "caddy";
+  return "edge" in target && target.edge === "caddy";
 }
 
 /**
@@ -5196,7 +5206,12 @@ function keptTarget(
   if (isCloudServer(fresh) && isCloudServer(previous) && fresh.provider === previous.provider) {
     return { ...fresh, image: previous.image, edge: previous.edge };
   }
-  const target = "edge" in fresh && "edge" in previous ? { ...fresh, edge: previous.edge } : fresh;
+  const canKeepEdge = fresh.provider === "portainer" ? fresh.swarm === true : "edge" in fresh;
+  const previousEdge = "edge" in previous ? previous.edge : undefined;
+  const target =
+    canKeepEdge && previousEdge !== undefined
+      ? ({ ...fresh, edge: previousEdge } as DeployTarget)
+      : fresh;
   return onSwarm({ target }) && swarmOverlayEncrypted({ target: previous })
     ? ({ ...target, overlayEncrypted: true } as DeployTarget)
     : target;

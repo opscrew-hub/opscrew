@@ -85,12 +85,13 @@ const RENDERED = [
   "storage.files.dir",
   ...under("storage.volumes[]", "name dir"),
   ...under("companions[]", "name memoryMb enabled user command entrypoint env.* envFrom"),
-  ...under("companions[]", "readOnlyRoot shmSizeMb capAdd"),
+  ...under("companions[]", "readOnlyRoot shmSizeMb tmpfs capAdd"),
   ...under("companions[].image", "repository tag digest"),
   ...under("companions[].volumes[]", "volume target readOnly"),
   ...under("companions[].healthCheck", "command intervalSeconds timeoutSeconds retries"),
   "companions[].healthCheck.startPeriodSeconds",
   ...under("dns", "domain www"),
+  "security.basicAuth.realm",
   ...under("target", "provider swarm overlayEncrypted access caddyMemoryMb web.mode web.port"),
   "environment.name",
 ];
@@ -107,9 +108,7 @@ const SERVICE_OPTIONS = [
 const REFUSED = [
   "app.publicPorts[].**",
   "companions[].publicPorts[].**",
-  "companions[].tmpfs",
   "servers[].**",
-  "security.basicAuth.**",
   "security.cloudflareAccess.**",
   "security.sshAllowedCidrs",
   "snapshots.**",
@@ -184,6 +183,8 @@ const COMMANDS = [
   // Provision waits that long on the user's own Swarm; in a Portainer the release command has it.
   "deploy.releaseTimeoutMinutes",
   "externalServices",
+  // Checked against the local OPSCREW_BASIC_AUTH secret at provision time.
+  "security.basicAuth.username",
   // Not set up on the user's own Swarm yet: provision and the guide say so.
   ...under("observability.check", "enabled intervalMinutes webhook credentials runner"),
 ];
@@ -319,10 +320,12 @@ describe("the fields of a plan on a Docker Swarm (#670)", () => {
             memoryMb: 256,
             envFrom: ["API_URL"],
             env: { MODE: "fast" },
+            tmpfs: ["/tmp"],
             volumes: [{ volume: "index", target: "/data" }],
             healthCheck: { command: ["true"] },
           },
         ],
+        security: { basicAuth: { username: "ops", realm: "Restricted" } },
         services: withServices([{ name: "cache", kind: "valkey", enabled: true }]).services,
       }),
     );
@@ -377,10 +380,6 @@ describe("the fields of a plan on a Docker Swarm (#670)", () => {
   it("refuses what else a Swarm stack has nothing for, by its name", () => {
     /** Fields as a plan holds them, and what the refusal names. */
     const fields: [Record<string, unknown>, RegExp][] = [
-      [
-        { companions: [{ name: "index", enabled: true, tmpfs: ["/run"] }] },
-        /folders in memory \(tmpfs\) of the companion index/,
-      ],
       [{ servers: [{ name: "data" }] }, /extra servers \(servers\)/],
       [{ scaling: { canary: { enabled: true } } }, /scaling\.canary/],
       [{ scaling: { crashLoopRollback: {} } }, /scaling\.crashLoopRollback/],
@@ -400,7 +399,6 @@ describe("the fields of a plan on a Docker Swarm (#670)", () => {
     ];
     const security: [Record<string, unknown>, RegExp][] = [
       [{ cloudflareAccess: {} }, /a Cloudflare Access login \(security\.cloudflareAccess\)/],
-      [{ basicAuth: {} }, /HTTP Basic Auth \(security\.basicAuth\)/],
       [{ sshAllowedCidrs: ["203.0.113.4/32"] }, /\(security\.sshAllowedCidrs\)/],
     ];
     for (const plan of [own(), portainer()]) {

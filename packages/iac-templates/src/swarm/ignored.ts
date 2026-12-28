@@ -73,13 +73,6 @@ export function ignoredByStack(plan: DeployPlan): SwarmRefusal[] {
       fix: `remove publicPorts from the companion ${name} in ${file} if it works without ${publicPorts.length === 1 ? "it" : "them"}`,
     });
   }
-  const inMemory = companions.filter(({ tmpfs = [] }) => tmpfs.length > 0).map(({ name }) => name);
-  if (inMemory.length > 0) {
-    found.push({
-      problem: `folders in memory (tmpfs) of the ${inMemory.length === 1 ? "companion" : "companions"} ${listText(inMemory)}, which \`docker stack deploy\` ignores`,
-      fix: `remove tmpfs from ${listText(inMemory)} in ${file}, and readOnlyRoot with it when it writes there`,
-    });
-  }
   if (plan.security.cloudflareAccess !== undefined) {
     found.push({
       problem:
