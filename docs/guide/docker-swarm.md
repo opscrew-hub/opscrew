@@ -56,7 +56,8 @@ Swarm stack in the environment you picked") with `target.swarm: true` in `opscre
 - **Two overlay networks:** `edge`, with a way out to the internet, carries the app, its workers,
   cron, companions and the way in (Caddy, the Cloudflare Tunnel's connector); `internal`, with no
   way out, carries the backing services and the services that talk to them. Plain containers
-  can't join either one.
+  can't join either one. What crosses them from one node to another is
+  [not encrypted unless you turn that on](#encrypting-the-traffic-between-the-nodes).
 - **Every service has a memory limit and a restart policy,** as on a single Docker host.
 - **No secret in the stack file.** The values are only in the stack's environment in Portainer;
   the stack file names them as `${VARIABLE}`. OpsCrew refuses to deploy a stack whose variable has
@@ -103,12 +104,129 @@ domain at the Swarm yourself; the plan's DNS records and Cloudflare firewall rul
 (`security.wafCustomRules`, `security.probeRule`, `security.wordpressXmlrpc`) aren't made there, and
 `security.httpAllowedFrom` limits nobody.
 
-**A service's password can't be changed through OpsCrew on a Swarm yet,** in your Portainer or on your
-own, not even after it leaked: `npx opscrew rotate <service>` refuses there. If you need that, choose a
-server without Swarm.
-
 Each refusal above comes before anything changes: `npx opscrew design` checks the plan before it
 writes it, and `npx opscrew provision` before its first call to Cloudflare or Portainer.
+
+## Several copies of the web app
+
+An app on a Swarm runs one web copy. To run more, on your own Swarm or on one in your Portainer, set
+`app.replicas` (1 to 50) in `opscrew/plan.yaml`, then run `npx opscrew design` and
+`npx opscrew provision`:
+
+```yaml
+app:
+  replicas: 3
+```
+
+Swarm spreads the copies over the nodes that can run them, and the connections that come in over the
+copies. With more copies than nodes, some nodes run several. An update replaces them one at a time,
+each new copy started before an old one stops. `app.replicas` is for the web process only: a worker
+has its own [`count`](workers-and-cron.md). The number stays when you run design again.
+
+**The copies must not keep anything of their own,** since a visitor's next request can reach another
+copy. OpsCrew refuses `app.replicas` above 1, and says what to do instead, for an app:
+
+- that keeps its data in SQLite (`storage.sqlite`), or files in a folder or volumes of its own
+  (`storage.files`, `storage.volumes`);
+- that must never run twice (`app.single: true`), or stops before its new version starts
+  (`deploy.strategy: recreate`);
+- without a web process (`app.healthCheck`), with public ports of its own (`app.publicPorts`), or with
+  a game server (`gameServer`).
+
+[Companions](companions.md) don't stand in the way: each runs once, and every copy reaches it over the
+stack's network.
+
+Design also checks three things that it only warns about, or changes in the plan:
+
+- **Sessions and uploads kept in the copy itself.** When `npx opscrew analyze` found them in your code,
+  design names the file and the fix, [as for several servers](scaling.md#before-you-add-a-second-web-server-stateless-readiness).
+- **PostgreSQL's connections.** Every copy opens its own, so design turns
+  [PgBouncer](scaling.md#postgresql-connection-pooling-with-pgbouncer) on in the plan, or says why it
+  can't for your database.
+- **An image that Swarm can't ask whether it answers,** one without a shell and `wget` or `curl`. A new
+  copy then counts as good once its process has run for 30 seconds, so an update that starts but can't
+  serve visitors would replace every copy.
+
+## Encrypting the traffic between the nodes
+
+**The traffic between containers on different nodes is not encrypted by default.** That includes what
+the app and its database send each other when they run on different nodes, passwords too. On a Swarm
+with one node nothing leaves the node. With several, have the Swarm's own traffic go over a private
+connection between them (a network of your provider's that only they are on, or WireGuard), or let
+Docker encrypt it with `target.overlayEncrypted: true` in `opscrew/plan.yaml`:
+
+```yaml
+target:
+  overlayEncrypted: true
+```
+
+It is off unless you set it, because it asks something of the nodes, which OpsCrew never changes:
+
+- **Every firewall between the nodes must let IP protocol 50 (ESP) through,** the nodes' own and your
+  provider's in front of them, besides the ports a Swarm needs anyway (TCP 2377, TCP and UDP 7946 and
+  UDP 4789). ESP is a protocol of its own, not a port: a firewall that knows only TCP and UDP drops it.
+  Then services on different nodes can't reach each other.
+- **Linux nodes only.** On a Windows node, containers on an encrypted network lose their connection
+  without an error.
+- **It costs CPU time and about 100 bytes of every packet,** so large transfers between nodes get slower.
+
+Design and provision say this before you approve anything. To stop using it, remove the line; `false`
+isn't accepted.
+
+**Set it before the first deploy if you can.** Docker can't change a network that exists, and a deploy
+leaves it as it is without a word. So when the app's networks differ from the plan, in either direction,
+`npx opscrew provision` stops before it changes anything and gives the steps for your Swarm: you remove
+the stack (in Portainer its services and networks, not the stack itself), then run it again. The
+volumes, and so your data, stay. The app is down until that deploy has finished.
+
+## Changing a password or secret
+
+`npx opscrew rotate <service>` (such as `db`) gives a service new passwords, and `npx opscrew rotate app`
+the app its own secrets, on your own Swarm and on one in your Portainer. The plan, the approval and the
+names are those of [every other target](credential-rotation.md). What differs is how the app gets to the
+new values, since a Swarm replaces its copies one by one:
+
+1. **The service takes the new password while it runs,** if it can. Some then accept the old one too
+   until the end.
+2. **The stack is sent again, in up to three steps under the one approval,** with the image that runs
+   now: a service that takes a password only when it starts, then the app with its workers and
+   companions, then the other services. OpsCrew goes on only when every copy, on every node, is healthy
+   on the step's values and none from before is left. The release command doesn't run again.
+3. **The old password is dropped** last.
+
+**What you notice:** each service whose password changes starts again once, so it answers no one for a
+few seconds, and its open connections close. MySQL, Valkey, Redis and Dragonfly accept both passwords
+until every copy of the app has moved. PostgreSQL, MongoDB, MariaDB and the others of the
+[short swap](credential-rotation.md#services) don't: from the change on, a copy can't open a new
+connection until it is replaced. Swarm replaces one copy after another and watches each for 30
+seconds, so with several copies that takes longer. For PostgreSQL behind PgBouncer, or a service that
+takes its password only at its start (Meilisearch, Typesense), the app's old copies can't use the
+service at all until they are replaced. Choose a quiet moment.
+
+**Before it starts,** the app must run as its last deploy left it, with every copy healthy and no release
+command running. On your own Swarm, also as this computer last deployed it. OpsCrew says what differs
+and changes nothing.
+
+**Until it has ended, nothing else deploys the app.** For a Portainer, its deploys in GitHub are paused.
+On your own Swarm, `npx opscrew provision` stops before it changes anything there, on every computer.
+
+**When it stops partway,** for example because a copy doesn't get healthy, run the same command again
+and it goes on, or add `--undo` to go back to the old values. Undoing works until the old password
+begins to be dropped. Deploys stay stopped until one of the two has run to its end.
+`docker stack ps opscrew-<app>` on the manager shows which copy doesn't run and why.
+
+On your own Swarm, a service's one-time setup (`db-init`) runs again during a rotation. It can fail
+with a wrong password until the last step, where it succeeds; that changes nothing in the database.
+
+**The old value stays in Docker for a while.** Docker keeps a service's settings from before its last
+update (`PreviousSpec`) until the next one, and those of ended tasks until Swarm drops them from its
+history (five for each copy by default). Only someone who can use Docker on a manager, also through
+Portainer, can read them, and they see the present values there too. Once the rotation has ended, the
+old password opens nothing. The previous key that Laravel and Better Auth keep on purpose is
+[still in use](credential-rotation.md#the-apps-own-secrets).
+
+A secret you gave the app yourself, such as a payment provider's key, isn't rotated here: make the new
+one at the provider, change it in your file of values and run `npx opscrew provision`.
 
 ## Variables named like OpsCrew's own
 
@@ -313,9 +431,7 @@ managers), **your own Swarm over SSH supports multi-manager clusters (`managers 
 - `npx opscrew stop`, `start` and `restart` don't work on your own Swarm yet. They stop before they
   change anything and name the command to run on the manager: `docker service scale` or
   `docker service update --force`, with the app's services, its workers' and `cron`'s.
-- `npx opscrew rotate` doesn't work there yet either. For a secret you gave the app yourself, change it
-  in your file of values and run `npx opscrew provision`. For a service's password there is no way
-  through OpsCrew.
+- `npx opscrew rotate` gives a service or the app [new passwords and secrets](#changing-a-password-or-secret).
 
 ## Reading logs
 
