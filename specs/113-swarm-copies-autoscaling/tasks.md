@@ -119,7 +119,17 @@ Built one after another: `T11301` (shared `plan-schema`), `T11302`, `T11303`, th
 - [ ] T11305 Service password rotation (`#631`) on Own Swarm and remove obsolete warning
   - **Owns:** `packages/connectors/ssh-host/src/{swarm,swarm.test}.ts`,
     `packages/agents/src/rotate/{server,server.test,own-swarm,own-swarm.test}.ts`,
-    `packages/agents/src/own/swarm.ts`
+    `packages/agents/src/own/swarm.ts`;
+    `packages/connectors/ssh-host/src/index.ts` (exports);
+    `packages/agents/src/provision/{own-swarm.ts,own-swarm-run.test.ts}` (no deploy during a
+    rotation, and the previous values a rotation kept);
+    `packages/agents/src/rotate/{portainer-localhost,values,values-pending}.ts` (the shared flow with
+    an undo that plans, a stack's app values, the new target);
+    `packages/agents/src/rotate/{portainer,portainer.test,swarm-switch,swarm-switch.test}.ts`,
+    `packages/agents/src/rotate/__fixtures__/swarm-stack.ts` (an undo sends only what the rotation
+    switched, on both kinds of Swarm);
+    `packages/agents/src/design/run.ts`, `packages/agents/src/design/portainer.test.ts` (the warning
+    is gone)
   - **Reads:** `plan.md` D3; `research.md` R4; ADR 0045
   - **Depends:** T11304
   - **Accept:** FR-11306, FR-11307, FR-11308.
@@ -137,7 +147,8 @@ Built one after another: `T11301` (shared `plan-schema`), `T11302`, `T11303`, th
   - **Effort:** xhigh. **Size:** L.
 
 - [ ] T11306 Wave 1 documentation and runbook updates
-  - **Owns:** `docs/guide/docker-swarm.md`, `packages/iac-templates/src/runbook/own.ts`
+  - **Owns:** `docs/guide/docker-swarm.md`, `packages/iac-templates/src/runbook/own.ts`;
+    `docs/guide/credential-rotation.md` (it says that a rotation refuses on a Swarm)
   - **Reads:** `plan.md` D1–D3; `research.md` R2, R4
   - **Depends:** T11303, T11304, T11305
   - **Accept:** FR-11304, FR-11308.
