@@ -97,7 +97,7 @@ listens on:
 ```yaml
 adminPorts:
   - { name: dashboard, port: 8080 }
-  - { name: mail-admin, port: 8443, companion: mailer } # a companion container's page
+  - { name: mail-admin, port: 8025, companion: mailer } # a companion container's page
 ```
 
 Listing a page opens nothing. `opscrew design` keeps it and says who may open it. OpsCrew refuses a
