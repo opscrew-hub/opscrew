@@ -37,9 +37,15 @@ encrypted, do one of these:
 
 ## Plain values in an encrypted file
 
-SOPS and dotenvx let you leave a setting readable on purpose: SOPS by its `unencrypted_suffix` (such
-as `LOG_LEVEL_unencrypted`) or `unencrypted_regex`, dotenvx by a name that ends in `_PLAIN`. OpsCrew
-accepts such a value while neither its name nor the value looks like a secret, so
+SOPS and dotenvx let you leave a setting readable on purpose:
+
+- **SOPS, by what stays plain:** `unencrypted_suffix` (such as `LOG_LEVEL_unencrypted`) or
+  `unencrypted_regex`.
+- **SOPS, by what gets encrypted:** `encrypted_suffix` or `encrypted_regex`. Every name that doesn't
+  match, and isn't inside one that does, is plain on purpose.
+- **dotenvx:** a name that ends in `_PLAIN`.
+
+OpsCrew accepts such a value while neither its name nor the value looks like a secret, so
 `DB_PASSWORD_unencrypted` is still a finding.
 
 Any other plain value is a finding too (`secrets/plain-in-encrypted-file`): it was probably added by
@@ -49,8 +55,10 @@ hand and never encrypted. Everyone with the repository can read it, so:
 2. With SOPS, take its line out of the file and add the new value with `sops edit <file>`. With
    dotenvx, write the new value and run `dotenvx encrypt -f <file>`.
 
-When SOPS encrypts only a part of a file, by `encrypted_regex` or `encrypted_suffix`, the rest of the
-file is reported as well. If nothing there is a secret, list the file in
+A pattern that OpsCrew can't read, or that would take too long, is reported with its file: no value
+there counts as plain on purpose.
+
+If nothing in a reported file is a secret, list the file in
 [`opscrew/scan.yaml`](security.md#what-the-scan-leaves-out). `publish` follows that list too, except
 for `.env` files.
 
@@ -66,12 +74,25 @@ them away from:
   `.dockerignore` brings one back with a line that starts with `!`, both stop and name the file. Take
   that line out, and give the app what it needs from the file as an environment variable.
 
+`scan` doesn't report the secrets in a file that git-crypt opened here as committed, as long as Git
+holds it encrypted. It says once for each that the file is open on this computer. When Git holds the
+file in plain, as it does for one committed before git-crypt was set up, its secrets are reported.
+
 Buildpacks don't read `.dockerignore`. Your pipeline builds from a fresh copy of the repository, where
 these files are encrypted or missing, unless a step of your own opens them there.
 
 `publish` stops before a **first commit** that should go through git-crypt or another Git filter,
 because it can't run that filter. Make that commit yourself, then publish. It never sends a `.env` file
 that git-crypt encrypts: push such a repository with `git push`.
+
+## What OpsCrew doesn't recognise
+
+- **SOPS values without what SOPS writes about its keys** (the `sops` part), except in a dotenv file:
+  each value is still left out of the findings, but the file doesn't count as encrypted.
+- **dotenvx values in another form than `encrypted:…`**, such as `DOTENV-CIPHERTEXT-3`.
+- **git-crypt set up outside the repository**, in the file that Git's `core.attributesFile` names. Put
+  the lines in the repository's `.gitattributes`, so that OpsCrew keeps the opened files away from
+  models and images.
 
 ## Keep the keys out of the repository
 
