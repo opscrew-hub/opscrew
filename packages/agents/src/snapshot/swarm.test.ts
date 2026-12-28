@@ -246,8 +246,12 @@ describe("Swarm snapshots, crash-safe scale-to-0, restore, and drills (T11309)",
     expect(res.restored).toEqual({ app: 2 });
     expect(live.app).toBe(2);
     expect(recordOnHost).toBeUndefined();
-    expect(cmds.some((c) => c.includes("docker service scale --detach=true 'opscrew-shop_app=0'"))).toBe(true);
-    expect(cmds.some((c) => c.includes("docker service scale --detach=true 'opscrew-shop_app=2'"))).toBe(true);
+    expect(
+      cmds.some((c) => c.includes("docker service scale --detach=true 'opscrew-shop_app=0'")),
+    ).toBe(true);
+    expect(
+      cmds.some((c) => c.includes("docker service scale --detach=true 'opscrew-shop_app=2'")),
+    ).toBe(true);
     expect(cmds.every((c) => !c.includes("docker stop"))).toBe(true);
   });
 
@@ -290,7 +294,11 @@ describe("Swarm snapshots, crash-safe scale-to-0, restore, and drills (T11309)",
       async getStack(id: number) {
         return stacks.get(id);
       },
-      async createSwarmStringStack(_envId: number, _swarmId: string, input: { name: string; compose: string }) {
+      async createSwarmStringStack(
+        _envId: number,
+        _swarmId: string,
+        input: { name: string; compose: string },
+      ) {
         swarmStackCreated = true;
         capturedCompose = input.compose;
         const created = {

@@ -84,7 +84,8 @@ describe("Own Swarm snapshots SSH connector (T11309, FR-11309..11311)", () => {
       if (cmd.includes("docker service ps")) {
         polls += 1;
         return {
-          stdout: polls < 2 ? "Running 1m ago\nShutdown 5m ago\n" : "Shutdown 2s ago\nShutdown 5m ago\n",
+          stdout:
+            polls < 2 ? "Running 1m ago\nShutdown 5m ago\n" : "Shutdown 2s ago\nShutdown 5m ago\n",
         };
       }
       return { exitCode: 0 };
@@ -98,7 +99,9 @@ describe("Own Swarm snapshots SSH connector (T11309, FR-11309..11311)", () => {
       serviceName: "app",
       replicas: 0,
     });
-    expect(calls.some((c) => c.cmd.includes("docker service scale --detach=true 'opscrew-shop_app=0'"))).toBe(true);
+    expect(
+      calls.some((c) => c.cmd.includes("docker service scale --detach=true 'opscrew-shop_app=0'")),
+    ).toBe(true);
     expect(calls.every((c) => !c.cmd.includes("docker stop"))).toBe(true);
 
     await waitSwarmTasksStopped(remote, {
@@ -207,6 +210,8 @@ describe("Own Swarm snapshots SSH connector (T11309, FR-11309..11311)", () => {
       allowDestroy: true,
       confirmStackName: "opscrew-shop",
     });
-    expect(calls.at(-1)?.cmd).toContain("systemctl disable --now 'opscrew-swarm-snapshot-shop.timer'");
+    expect(calls.at(-1)?.cmd).toContain(
+      "systemctl disable --now 'opscrew-swarm-snapshot-shop.timer'",
+    );
   });
 });

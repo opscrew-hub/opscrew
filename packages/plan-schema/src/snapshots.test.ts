@@ -187,7 +187,11 @@ describe("storage.volumes[].snapshot (#617)", () => {
       DeployPlanSchema.safeParse({
         ...portainerSwarm,
         deploy: { ...portainerSwarm.deploy, snapshots: true, snapshotStop: ["mq"] },
-        snapshots: { schedule: { every: "daily", keep: 4 }, offsite, drills: { schedule: "weekly" } },
+        snapshots: {
+          schedule: { every: "daily", keep: 4 },
+          offsite,
+          drills: { schedule: "weekly" },
+        },
       }).success,
     ).toBe(true);
     // Scheduled snapshots on Portainer Swarm have no Docker socket, so schedule.stop stays refused.
@@ -208,7 +212,10 @@ describe("storage.volumes[].snapshot (#617)", () => {
     const ownSwarm: Loose = {
       ...own,
       target: { ...own.target, swarm: true },
-      services: [...own.services, { ...own.services[0], name: "mq", kind: "rabbitmq", options: {} }],
+      services: [
+        ...own.services,
+        { ...own.services[0], name: "mq", kind: "rabbitmq", options: {} },
+      ],
     };
     expect(
       DeployPlanSchema.safeParse({

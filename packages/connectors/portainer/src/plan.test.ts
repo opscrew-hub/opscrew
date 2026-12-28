@@ -1239,13 +1239,19 @@ describe("planSwarmScheduleStack (T11309, FR-11311)", () => {
     expect(created.changes[0]).toMatchObject({
       id: "snapshot-schedule-stack",
       state: "change",
-      params: { action: "create", name: "opscrew-shop-snapshots", envKeys: ["OPSCREW_DB_PASSWORD"] },
+      params: {
+        action: "create",
+        name: "opscrew-shop-snapshots",
+        envKeys: ["OPSCREW_DB_PASSWORD"],
+      },
     });
     expect(stackPlanHash(created)).toMatch(/^[0-9a-f]{64}$/);
 
     const blocked = planSwarmScheduleStack(
       {
-        stacks: [{ id: 9, name: "opscrew-shop-snapshots", gitConfig: { url: "https://example.com" } }],
+        stacks: [
+          { id: 9, name: "opscrew-shop-snapshots", gitConfig: { url: "https://example.com" } },
+        ],
       },
       {
         app: "shop",

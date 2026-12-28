@@ -2,7 +2,6 @@ import { DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { testContext } from "../__fixtures__/plans";
-import { withServices } from "../catalog/__fixtures__/plans";
 import { portainerTestPlan } from "../portainer-target/__fixtures__/plans";
 import {
   portainerSwarmScheduleRefusal,
@@ -165,7 +164,7 @@ describe("Swarm snapshots, schedules, and drills templates (T11309, FR-11309..11
     expect(units.script).toContain("com.docker.swarm.service.name=opscrew-shop_db");
     expect(units.timerUnit).toContain("OnCalendar=daily");
     expect(units.drill?.serviceName).toBe("opscrew-swarm-drill-shop.service");
-    expect(units.drill?.script).toContain("DRILL_STACK=\"opscrew-shop-drill\"");
+    expect(units.drill?.script).toContain('DRILL_STACK="opscrew-shop-drill"');
   });
 
   it("renders isolated Swarm restore-drill stack with internal network, no ports, and read-only snapshots", () => {

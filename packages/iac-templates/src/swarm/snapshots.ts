@@ -15,22 +15,18 @@
  *   every exit via trap/recovery.
  */
 import { listText, OpsCrewError, sha256Hex } from "@opscrew/core";
-import {
-  type DeployPlan,
-  snapshotScheduleOf,
-  storageVolumesCopied,
-} from "@opscrew/plan-schema";
+import { type DeployPlan, snapshotScheduleOf, storageVolumesCopied } from "@opscrew/plan-schema";
 import { stringify } from "yaml";
 import { enabledServices, serviceImageRef } from "../catalog";
 import { DRILL_RECORD_PREFIX } from "../drill/record";
 import { drillScheduleHours } from "../drill/script";
 import { IMAGES } from "../pins";
+import { SNAPSHOTS_VOLUME } from "../portainer-target/snapshots";
 import {
   PORTAINER_STACK_VARIABLES,
   portainerServiceEnvironment,
   portainerStackName,
 } from "../portainer-target/stack";
-import { SNAPSHOTS_VOLUME } from "../portainer-target/snapshots";
 import { composeLiteral, serviceLogging } from "../runtime/services";
 import {
   databaseCount,
@@ -206,7 +202,9 @@ export function renderPortainerSwarmScheduleStack(
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       "No online backing service is enabled to schedule on this Portainer Swarm.",
-      { hint: "Take snapshots of local volumes or stop-only services by hand with `opscrew snapshot`." },
+      {
+        hint: "Take snapshots of local volumes or stop-only services by hand with `opscrew snapshot`.",
+      },
     );
   }
 
@@ -235,7 +233,7 @@ export function renderPortainerSwarmScheduleStack(
       `    size="$(stat -c %s "$dir/${part.file}")"`,
       `    printf '{"id":"%s","kind":"scheduled","taken":"%s","version":"","services":[{"name":"${part.name}","kind":"${part.kind}","file":"${part.file}","size":%s}]}\\n' "$id" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$size" > "$dir/about.json"`,
       '    mv "$dir" "/snapshots/$id"',
-      '    ls -1d /snapshots/[0-9]* 2>/dev/null | sort -r | tail -n +$((KEEP + 1)) | xargs -r rm -rf',
+      "    ls -1d /snapshots/[0-9]* 2>/dev/null | sort -r | tail -n +$((KEEP + 1)) | xargs -r rm -rf",
       "  else",
       '    rm -rf "$dir"',
       "  fi",
@@ -267,19 +265,19 @@ export function renderPortainerSwarmScheduleStack(
         `EVERY=${drillEverySeconds}`,
         "while true; do",
         '  latest=""',
-        '  for d in /snapshots/[0-9]*; do',
+        "  for d in /snapshots/[0-9]*; do",
         `    if [ -f "$d/about.json" ] && [ -f "$d/${part.file}" ]; then latest="$d"; fi`,
         "  done",
         '  if [ -n "$latest" ]; then',
         `    dump="$latest/${part.file}"`,
         '    start="$(date -u +%Y-%m-%dT%H:%M:%SZ)"',
-        '    rm -rf /scratch/*',
+        "    rm -rf /scratch/*",
         `    if [ -s "$dump" ] && (${restoreCmd === undefined ? "true" : `${restoreCmd} < "$dump"`}) >/dev/null 2>&1; then`,
         `      echo "${DRILL_RECORD_PREFIX}$(date -u +%Y-%m-%dT%H:%M:%SZ) scheduled healthy id=\${latest##*/} start=$start part=${part.name} cleaned=true"`,
         "    else",
         `      echo "${DRILL_RECORD_PREFIX}$(date -u +%Y-%m-%dT%H:%M:%SZ) scheduled failed id=\${latest##*/} start=$start part=${part.name} cleaned=true"`,
         "    fi",
-        '    rm -rf /scratch/*',
+        "    rm -rf /scratch/*",
         "  fi",
         '  sleep "$EVERY"',
         "done",
@@ -305,9 +303,7 @@ export function renderPortainerSwarmScheduleStack(
         name: `${stack}_internal`,
         external: true,
       },
-      ...(drillParts.length > 0
-        ? { drill_isolated: { driver: "overlay", internal: true } }
-        : {}),
+      ...(drillParts.length > 0 ? { drill_isolated: { driver: "overlay", internal: true } } : {}),
     },
     volumes: {
       [SNAPSHOTS_VOLUME]: {
@@ -418,7 +414,7 @@ export function renderOwnSwarmSnapshotUnits(
     `STOP_SERVICES="${uniqueStop.join(" ")}"`,
     "",
     "# SWARM_GUARD: verify active manager and pinned cluster + dataNodeId",
-    '_info="$(docker info --format \'{{.Swarm.LocalNodeState}} {{.Swarm.ControlAvailable}} {{if .Swarm.Cluster}}{{.Swarm.Cluster.ID}}{{end}} {{.Swarm.NodeID}}\')"',
+    "_info=\"$(docker info --format '{{.Swarm.LocalNodeState}} {{.Swarm.ControlAvailable}} {{if .Swarm.Cluster}}{{.Swarm.Cluster.ID}}{{end}} {{.Swarm.NodeID}}')\"",
     '[ "$_info" = "active true $CLUSTER_ID $DATA_NODE_ID" ] || { echo "Swarm manager/node guard failed" >&2; exit 3; }',
     "",
     'mkdir -p "$(dirname "$SCALE_RECORD")"',
@@ -452,18 +448,18 @@ export function renderOwnSwarmSnapshotUnits(
     "# Stop-only services: record replica counts to disk BEFORE scaling to 0",
     'if [ -n "$STOP_SERVICES" ]; then',
     '  : > "$SCALE_RECORD.tmp"',
-    '  for _svc in $STOP_SERVICES; do',
+    "  for _svc in $STOP_SERVICES; do",
     '    _rep="$(docker service inspect --format \'{{.Spec.Mode.Replicated.Replicas}}\' "${STACK_NAME}_${_svc}" 2>/dev/null || echo 1)"',
     '    printf "%s=%s\\n" "$_svc" "$_rep" >> "$SCALE_RECORD.tmp"',
     "  done",
     '  mv -f "$SCALE_RECORD.tmp" "$SCALE_RECORD"',
-    '  for _svc in $STOP_SERVICES; do',
+    "  for _svc in $STOP_SERVICES; do",
     '    docker service scale --detach=true "${STACK_NAME}_${_svc}=0" >/dev/null',
     "  done",
-    '  for _svc in $STOP_SERVICES; do',
-    '    _tries=60',
+    "  for _svc in $STOP_SERVICES; do",
+    "    _tries=60",
     '    while [ "$_tries" -gt 0 ]; do',
-    '      _live="$(docker service ps --format \'{{.CurrentState}}\' "${STACK_NAME}_${_svc}" | grep -Ec \'^(New|Pending|Assigned|Accepted|Ready|Preparing|Starting|Running)\' || true)"',
+    "      _live=\"$(docker service ps --format '{{.CurrentState}}' \"${STACK_NAME}_${_svc}\" | grep -Ec '^(New|Pending|Assigned|Accepted|Ready|Preparing|Starting|Running)' || true)\"",
     '      [ "$_live" = "0" ] && break',
     "      _tries=$((_tries - 1))",
     "      sleep 1",
@@ -516,7 +512,7 @@ export function renderOwnSwarmSnapshotUnits(
       `CLUSTER_ID="${options.clusterId}"`,
       `DATA_NODE_ID="${options.dataNodeId}"`,
       `DRILL_STACK="${drillStack}"`,
-      '_info="$(docker info --format \'{{.Swarm.LocalNodeState}} {{.Swarm.ControlAvailable}} {{if .Swarm.Cluster}}{{.Swarm.Cluster.ID}}{{end}} {{.Swarm.NodeID}}\')"',
+      "_info=\"$(docker info --format '{{.Swarm.LocalNodeState}} {{.Swarm.ControlAvailable}} {{if .Swarm.Cluster}}{{.Swarm.Cluster.ID}}{{end}} {{.Swarm.NodeID}}')\"",
       '[ "$_info" = "active true $CLUSTER_ID $DATA_NODE_ID" ] || { echo "Swarm manager/node guard failed" >&2; exit 3; }',
       'cleanup() { docker stack rm "$DRILL_STACK" >/dev/null 2>&1 || true; }',
       "trap cleanup EXIT INT TERM",

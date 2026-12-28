@@ -32,7 +32,7 @@ const NON_TERMINAL_TASK_STATE_RE =
 
 const SWARM_GUARD_SCRIPT = (clusterId: string, dataNodeId: string) =>
   [
-    '_info="$(docker info --format \'{{.Swarm.LocalNodeState}} {{.Swarm.ControlAvailable}} {{if .Swarm.Cluster}}{{.Swarm.Cluster.ID}}{{end}} {{.Swarm.NodeID}}\')"',
+    "_info=\"$(docker info --format '{{.Swarm.LocalNodeState}} {{.Swarm.ControlAvailable}} {{if .Swarm.Cluster}}{{.Swarm.Cluster.ID}}{{end}} {{.Swarm.NodeID}}')\"",
     `if [ "$_info" != ${shellQuote(`active true ${clusterId} ${dataNodeId}`)} ]; then`,
     '  echo "This server is no longer the pinned manager node for the approved Swarm." >&2',
     "  exit 3",
@@ -125,7 +125,9 @@ export async function writeSwarmScaleRecord(
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       `An unfinished Swarm scale-to-0 record already exists at ${path}. OpsCrew will not overwrite it.`,
-      { hint: "Run with `--resume` (or run the next snapshot/restore) to restore the recorded replica counts first." },
+      {
+        hint: "Run with `--resume` (or run the next snapshot/restore) to restore the recorded replica counts first.",
+      },
     );
   }
   if (res.exitCode !== 0) {
@@ -545,13 +547,23 @@ export async function applySwarmSnapshotSchedule(
     ...(valid.drill !== undefined && files.drill !== undefined
       ? [
           ...writeB64(valid.drill.scriptPath, files.drill.script, "0755"),
-          ...writeB64(`/etc/systemd/system/${valid.drill.serviceName}`, files.drill.serviceUnit, "0644"),
-          ...writeB64(`/etc/systemd/system/${valid.drill.timerName}`, files.drill.timerUnit, "0644"),
+          ...writeB64(
+            `/etc/systemd/system/${valid.drill.serviceName}`,
+            files.drill.serviceUnit,
+            "0644",
+          ),
+          ...writeB64(
+            `/etc/systemd/system/${valid.drill.timerName}`,
+            files.drill.timerUnit,
+            "0644",
+          ),
         ]
       : []),
     "systemctl daemon-reload",
     `systemctl enable --now ${shellQuote(valid.timerName)}`,
-    ...(valid.drill === undefined ? [] : [`systemctl enable --now ${shellQuote(valid.drill.timerName)}`]),
+    ...(valid.drill === undefined
+      ? []
+      : [`systemctl enable --now ${shellQuote(valid.drill.timerName)}`]),
   ].join("\n");
 
   const res = await remote.run(script, { timeoutMs: 30_000 });

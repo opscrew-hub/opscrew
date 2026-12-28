@@ -56,6 +56,7 @@ import {
 import { jsRuntimeEnvironment } from "../js/server";
 import { PHP_DEPLOY_TIMEOUT_SECONDS, phpRuntimeOf } from "../php/server";
 import { IMAGES } from "../pins";
+import { SNAPSHOTS_VOLUME } from "../portainer-target/snapshots";
 import {
   limitedRelease,
   PORTAINER_IMAGE_PLACEHOLDER,
@@ -100,11 +101,9 @@ import { runtimeDir } from "../runtime-dir";
 import { CONNECTOR_MEMORY_MB } from "../tunnel";
 import type { RenderedFile } from "../types";
 import { DIGEST_REF_PATTERN, hasCronJobs, planFilePath } from "../workflow/shared";
-import type { ServiceInitStep } from "../workflow/switch";
-import { SNAPSHOTS_VOLUME } from "../portainer-target/snapshots";
 import { snapshotParts } from "../workflow/snapshots";
+import type { ServiceInitStep } from "../workflow/switch";
 import { ignoredByStack, type SwarmRefusal } from "./ignored";
-import { portainerSwarmScheduleRefusal } from "./snapshots";
 import {
   SWARM_NEW_COMPANION,
   SWARM_RELEASE_SERVICE,
@@ -114,6 +113,7 @@ import {
   swarmReleaseIdle,
 } from "./one-shot";
 import { isOwnSwarmPlan, swarmOverlayEncrypted } from "./own";
+import { portainerSwarmScheduleRefusal } from "./snapshots";
 import {
   type StageServices,
   stageFunctions,

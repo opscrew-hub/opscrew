@@ -157,9 +157,13 @@ export async function snapshotScheduleOn(
     snapshots: { ...plan.snapshots, schedule: {} },
   });
   if (swarmRefusal !== undefined) {
-    throw new OpsCrewError("PHASE_PRECONDITION", `OpsCrew refuses ${swarmRefusal.problem}. ${NOTHING_CHANGED}`, {
-      hint: swarmRefusal.fix,
-    });
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `OpsCrew refuses ${swarmRefusal.problem}. ${NOTHING_CHANGED}`,
+      {
+        hint: swarmRefusal.fix,
+      },
+    );
   }
   const current = snapshotScheduleOf(plan);
   const stop = options.stop === undefined ? (current?.stop ?? []) : [...new Set(options.stop)];
