@@ -209,9 +209,9 @@ function ofParsed(
   const values = own.filter((leaf) => !keys.includes(leaf));
   const goodKey = keys.length > 0 && keys.every(({ value }) => PUBLIC_KEY.test(value));
   const names = readable(parsed, values, ([name = ""]) => name.endsWith("_PLAIN"));
-  const recognised = written("encrypted:")
-    ? envName || goodKey
-    : goodKey && names.plain.every(({ onPurpose }) => onPurpose);
+  const recognised = goodKey
+    ? written("encrypted:") || names.plain.every(({ onPurpose }) => onPurpose)
+    : envName && values.some(({ value }) => isEncryptedValue(value));
   if (!recognised) return undefined;
   return {
     tool: "dotenvx",

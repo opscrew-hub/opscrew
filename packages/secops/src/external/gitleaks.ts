@@ -1,5 +1,6 @@
 import type { Finding } from "@opscrew/contracts";
 import { maskSecret } from "@opscrew/core";
+import { isCiphertextLine } from "../scan/encrypted";
 import { findingId } from "../scan/finding";
 import {
   asNumber,
@@ -28,7 +29,8 @@ const REPORT_ARGS = [
 /**
  * gitleaks secret scanning (`gitleaks dir`, falling back to `gitleaks detect --no-git` on versions
  * before 8.19). Only files OpsCrew scans are reported (ignored files such as `node_modules` or a
- * git-ignored `.env` are dropped); findings in git-tracked files are critical.
+ * git-ignored `.env` are dropped), and no ciphertext, which gitleaks doesn't tell from a secret;
+ * findings in git-tracked files are critical.
  */
 export function createGitleaksScanner(options: ExternalScannerOptions = {}): ExternalScanner {
   return externalScanner(
@@ -46,6 +48,14 @@ export function createGitleaksScanner(options: ExternalScannerOptions = {}): Ext
         if (!Array.isArray(report)) throw new Error("gitleaks printed an unexpected report.");
 
         const scanned = new Set(context.files);
+        const texts = new Map<string, string | undefined>();
+        const isCiphertext = async (file: string, line: number) => {
+          if (!texts.has(file)) {
+            texts.set(file, await context.readFile(file).catch(() => undefined));
+          }
+          const text = texts.get(file);
+          return text !== undefined && isCiphertextLine(file, text, line);
+        };
         const findings: Finding[] = [];
         for (const item of report) {
           const leak = asRecord(item);
@@ -55,6 +65,7 @@ export function createGitleaksScanner(options: ExternalScannerOptions = {}): Ext
           const file = relativePath(context.rootDir, path);
           if (!scanned.has(file)) continue;
           const line = asNumber(leak.StartLine);
+          if (line !== undefined && (await isCiphertext(file, line))) continue;
           const secret = asString(leak.Secret);
           const tracked = context.gitTracked?.has(file) ?? false;
           const ruleId = `gitleaks/${rule}`;

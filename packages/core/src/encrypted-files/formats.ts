@@ -15,13 +15,13 @@ export interface Leaf {
 
 export interface ParsedFile {
   values: Leaf[];
-  /** What comments hold that reads like a name and a value. */
+  /** The values comments hold, such as a line someone took out; not in YAML or JSON. */
   comments: Leaf[];
   /** Whether a line is there that this format doesn't have. */
   stray: boolean;
 }
 
-const COMMENT = /^\s*[#;]+\s*(?:export\s+)?([\w.-]+)\s*[=:]\s*(\S.*)$/;
+const COMMENT = /^\s*[#;]+\s*(?:export\s+)?([\w.-]+)\s*=\s*(\S+)\s*$/;
 
 function comment(text: string, line: number): Leaf[] {
   const match = COMMENT.exec(text);
@@ -152,11 +152,7 @@ export function parseYaml(text: string): ParsedFile {
     const written = lines[i] ?? "";
     const line = i + 1;
     let rest = written.trim();
-    if (rest === "" || rest === "---" || rest === "...") continue;
-    if (rest.startsWith("#")) {
-      parsed.comments.push(...comment(written, line));
-      continue;
-    }
+    if (rest === "" || rest === "---" || rest === "..." || rest.startsWith("#")) continue;
     let column = written.length - written.trimStart().length;
     let item: number | undefined;
     for (let dash = /^-(?:\s+|$)/.exec(rest); dash !== null; dash = /^-(?:\s+|$)/.exec(rest)) {

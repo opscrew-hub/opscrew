@@ -1,8 +1,17 @@
 import type { Finding, ScanContext, Scanner, Severity } from "@opscrew/contracts";
-import { maskSecret, shannonEntropy, TOKEN_PATTERNS } from "@opscrew/core";
+import {
+  type EncryptedFile,
+  encryptedFile,
+  maskSecret,
+  type PlainValue,
+  shannonEntropy,
+  shownValueName,
+  TOKEN_PATTERNS,
+} from "@opscrew/core";
 import { GIT_PLATFORMS } from "@opscrew/git-platforms";
 import { CLOUD_PROVIDERS } from "@opscrew/providers";
 import { discoverSupabaseCandidates } from "../scan/candidates";
+import { encryptedSpans, type Span } from "../scan/encrypted";
 import { createFinding } from "../scan/finding";
 import {
   BINARY_EXTENSION,
@@ -153,6 +162,23 @@ const TOKEN_RULES: readonly TokenRule[] = [
     description:
       "A Cloudflare API token is written in this file. Depending on its scope it can change your DNS, TLS and firewall settings.",
   },
+  {
+    id: "age-private-key",
+    title: "age private key",
+    severity: "critical",
+    pattern: /(?<![A-Za-z0-9_])AGE-SECRET-KEY-(?:PQ-)?1[A-Z0-9]{50,}/g,
+    description:
+      "An age private key is written in this file. It opens every file encrypted to it, in this repository and its history.",
+  },
+  {
+    id: "dotenvx-private-key",
+    title: "dotenvx private key",
+    severity: "critical",
+    pattern: /DOTENV_PRIVATE_KEY\w*["']?\s*[=:]\s*["']?([0-9a-f]{64})(?![0-9a-f])/gi,
+    group: 1,
+    description:
+      "A dotenvx private key is written in this file. It opens the .env file it belongs to, in this repository and its history.",
+  },
   // The cloud server providers' token formats, from their definitions (ADR 0029).
   ...CLOUD_PROVIDERS.flatMap((provider) => provider.credentials.tokenRules),
 ];
@@ -236,13 +262,10 @@ function looksRandom(value: string): boolean {
   return total > 0 && inWords / total < MAX_WORD_SHARE;
 }
 
-interface Span {
-  start: number;
-  end: number;
-}
-
 const overlaps = (spans: readonly Span[], span: Span) =>
   spans.some((other) => span.start < other.end && other.start < span.end);
+const isInside = (spans: readonly Span[], span: Span) =>
+  spans.some((other) => span.start >= other.start && span.end <= other.end);
 
 function tokenFinding(rule: TokenRule, file: string, line: number, secret: string): Finding {
   const severity = typeof rule.severity === "function" ? rule.severity(secret) : rule.severity;
@@ -271,6 +294,7 @@ function scanLines(file: string, text: string): Finding[] {
     if (lineText.length > MAX_LINE_LENGTH || lineText.length < 8) continue;
     const line = index + 1;
     const spans: Span[] = [];
+    const encrypted = encryptedSpans(lineText);
     for (const rule of TOKEN_RULES) {
       const pattern = new RegExp(rule.pattern.source, rule.pattern.flags);
       for (let match = pattern.exec(lineText); match !== null; match = pattern.exec(lineText)) {
@@ -278,7 +302,7 @@ function scanLines(file: string, text: string): Finding[] {
         if (!secret) continue;
         const start = match.index + match[0].lastIndexOf(secret);
         const span = { start, end: start + secret.length };
-        if (overlaps(spans, span)) continue;
+        if (overlaps(spans, span) || isInside(encrypted, span)) continue;
         if (isPlaceholderValue(secret, rule.minLength ?? 1)) continue;
         if (rule.validate && !rule.validate(secret, match)) continue;
         spans.push(span);
@@ -294,7 +318,7 @@ function scanLines(file: string, text: string): Finding[] {
       if (!isGenericSecret(value, quotedValue !== undefined, envFile)) continue;
       const start = (match.index ?? 0) + match[0].lastIndexOf(value);
       const span = { start, end: start + value.length };
-      if (overlaps(spans, span)) continue;
+      if (overlaps(spans, span) || isInside(encrypted, span)) continue;
       spans.push(span);
       findings.push(
         createFinding({
@@ -424,6 +448,49 @@ function envFinding(context: ScanContext, file: string, text: string): Finding |
   });
 }
 
+/** What SOPS and dotenvx call a value they leave plain on purpose, at the end of its name. */
+const PLAIN_MARK = /_(?:PLAIN|unencrypted)$/;
+
+/**
+ * Whether a plain value doesn't belong in an encrypted file: every one the file doesn't leave plain
+ * on purpose, and one it does when its name or the value looks like a secret (116 D2).
+ */
+function isMisplaced({ name, value, onPurpose }: PlainValue): boolean {
+  if (!onPurpose) return true;
+  if (isPlaceholderValue(value)) return false;
+  const own = name.replace(PLAIN_MARK, "");
+  return (
+    (SECRET_NAME.test(own) && !NON_SECRET_NAME_SUFFIX.test(own)) ||
+    isGenericSecret(value, true, true)
+  );
+}
+
+function plainFinding(file: string, encrypted: EncryptedFile): Finding | undefined {
+  const plain = encrypted.plain.filter(isMisplaced);
+  const first = plain[0];
+  if (first === undefined) return undefined;
+  const names = [
+    ...new Set(
+      plain.map(({ name, line }) => (name === "" ? `line ${line}` : `"${shownValueName(name)}"`)),
+    ),
+  ];
+  const shown = names.slice(0, 5).join(", ");
+  const evidence = names.length > 5 ? `${shown} (+${names.length - 5} more)` : shown;
+  return createFinding({
+    ruleId: "secrets/plain-in-encrypted-file",
+    title: `Plain text in a file encrypted with ${encrypted.tool}: ${evidence}`,
+    severity: "high",
+    category: "secret",
+    file,
+    line: first.line,
+    evidence,
+    description: `"${basename(file)}" is encrypted with ${encrypted.tool}, but ${evidence} can be read by anyone who has the file.`,
+    remediation: `Change each value that is a secret at its service, then ${encrypted.tool === "SOPS" ? "take its line out and add it again with `sops edit <file>`" : "run `dotenvx encrypt -f <file>`"}. A setting anyone may read can stay plain: give it a name that ${encrypted.tool} leaves plain on purpose (${encrypted.tool === "SOPS" ? "`_unencrypted` at its end" : "`_PLAIN` at its end"}), or list the file in opscrew/scan.yaml.`,
+    source: SOURCE,
+    rawMatch: `${file}\n${names.join("\n")}`,
+  });
+}
+
 /**
  * Files to inspect: the project's files plus committed dotenv and package registry settings files
  * hidden by `.gitignore`.
@@ -452,14 +519,20 @@ function keyStoreFinding(file: string): Finding {
   });
 }
 
-/** The private keys, registry tokens and other secrets of `text`'s lines, for a file named `file`. */
+/**
+ * The private keys, registry tokens and other secrets of `text`'s lines, for a file named `file`,
+ * and the plain values of an encrypted one.
+ */
 function scanText(file: string, text: string, untracked = false): Finding[] {
+  const encrypted = encryptedFile(file, text);
+  const plain = encrypted === undefined ? undefined : plainFinding(file, encrypted);
   const tokens = isNpmSettingsFile(file) ? npmTokens(file, text) : [];
   const lineFindings = scanLines(file, text);
   const guess = (finding: Finding) => finding.ruleId === "secrets/generic-high-entropy";
   const tokenLines = new Set(tokens.map((token) => token.line));
   const known = new Set(lineFindings.filter((found) => !guess(found)).map(({ line }) => line));
   return [
+    ...(plain === undefined ? [] : [plain]),
     ...scanPrivateKeys(file, text),
     // One finding for a token's line: a known token's own (a GitHub token's), with its severity,
     // else the registry's; never the generic guess beside it.
@@ -524,7 +597,8 @@ async function scanFile(
       ? []
       : scanSupabaseKeys(file, text, supabaseShape, tracked, SOURCE)),
   ];
-  if (isEnvFile(file)) {
+  // An encrypted dotenv file is meant to be committed; its plain values have their own finding.
+  if (isEnvFile(file) && encryptedFile(file, text) === undefined) {
     const env = envFinding(context, file, text);
     if (env) findings.push(env);
   }
@@ -536,7 +610,8 @@ const READ_CONCURRENCY = 16;
 /**
  * Built-in secret scanner (`opscrew-secrets`): FR-007 token families (GitHub, Anthropic, OpenAI,
  * AWS, Stripe, Slack, Google, labelled Cloudflare tokens, the cloud server providers' tokens, URL passwords), generic
- * high-entropy values assigned to secret-like names, npm and Yarn registry tokens, PEM private keys and key stores, and dotenv
+ * high-entropy values assigned to secret-like names, npm and Yarn registry tokens, PEM, age and
+ * dotenvx private keys and key stores, plain values in files that are otherwise encrypted, and dotenv
  * files with values (git-tracked → critical `secrets/committed-env`; present but not ignored → high
  * `secrets/env-not-ignored`). When `opscrew-supabase` skips as not applicable, this scanner also
  * runs `scanSupabaseKeys` so leaked `service_role` JWTs and `sb_secret_` keys are still caught with

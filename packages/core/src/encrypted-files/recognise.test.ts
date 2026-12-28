@@ -122,7 +122,6 @@ describe("SOPS", () => {
       ["block", 3, false],
       ["list", 6, false],
       ["tokens.0", 8, false],
-      ["old_password", 10, true],
     ]);
   });
 
@@ -307,6 +306,7 @@ it("leaves documents, code and ordinary files that show an example alone", () =>
   expect(encryptedFile("values.yaml", `copied: ${enc}\nport: 80\n`)).toBeUndefined();
   expect(encryptedFile("notes.toml", 'hash = "encrypted:abc"\n')).toBeUndefined();
   expect(encryptedFile(".env", "KEY=value\n")).toBeUndefined();
+  expect(encryptedFile(".env", "MODE=encrypted:yes\nKEY=value\n")).toBeUndefined();
   expect(encryptedFile(".env.example", "DOTENV_PUBLIC_KEY=\nKEY=\n")).toBeUndefined();
 });
 
