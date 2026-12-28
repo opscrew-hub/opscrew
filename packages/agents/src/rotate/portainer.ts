@@ -343,6 +343,16 @@ export async function rotatePortainerServices(
         const said = stacks.map(({ planned }) => plannedText(planned)).join(", ");
         return { hash, what: `The stack plans' hashes, in that order: ${said}.` };
       },
+      async switchedTo(values) {
+        const sides = await serviceSides(deps, plan, values, "new");
+        const now = await stacksFor((environment) =>
+          withNewValues(plan, environment, values, sides),
+        );
+        if ((await now.stacks.plan(now.outputs)).changes === 0) return "new";
+        // The values this computer keeps are the old ones until the rotation's end.
+        const before = await stacksFor();
+        return (await before.stacks.plan(before.outputs)).changes === 0 ? "old" : "other";
+      },
       async locked(fn, rotation) {
         // Deploys stay paused after a failure, until the rotation or its undo is run to its end.
         const github = await setupGitHub(deps, gitClient(deps), provision);

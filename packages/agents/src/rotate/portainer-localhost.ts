@@ -171,6 +171,11 @@ export interface DockerRotationTarget {
     identity: string,
     begun: number,
   ): Promise<{ hash: string; what: string }>;
+  /**
+   * Which side of `values` the app's stack has after its switch, which someone may have changed
+   * since (Portainer): `other` when it has changes that aren't the rotation's.
+   */
+  switchedTo?(values: RotationValues): Promise<keyof ValuePair | "other">;
 }
 
 /** One part of the switch on a Docker Swarm ({@link DockerRotationTarget.rounds}). */
@@ -640,9 +645,11 @@ function recordGenerations(
  * and approved by its hash (`remote-exec`, `--approve <hash>` in a script); then, under the
  * target's lock or pause, its units, each recorded once done: the hold, each service's `begin` (a
  * `restart` service's own restart on this computer), the new values written, the app's switch,
- * each `finish`. Then the hold released, the new values made the services' own and the rotation
- * forgotten (`completePendingRotation`), the rotation recorded and the recovery copy refreshed. A
- * failure says the unit and how to go on or undo. With `options.undo`: a rotation never approved is
+ * each `finish`. Then the stack looked at once more (Portainer's, `switchedTo`), the hold released,
+ * the new values made the services' own and the rotation forgotten (`completePendingRotation`), the
+ * rotation recorded and the recovery copy refreshed. One resumed after its switch, whose stack has
+ * the old values again, first switches once more. A failure says the unit and how to go on or
+ * undo. With `options.undo`: a rotation never approved is
  * forgotten; one approved is undone after its own approval, before any old value was dropped.
  * @throws OpsCrewError `INVALID_INPUT` or `PHASE_PRECONDITION` before anything changes;
  * `APPROVAL_REFUSED` when the plan is not approved; the failed unit's error, saying how to go on.
@@ -710,8 +717,22 @@ export async function rotateThroughDocker(
   await target.check(steps, values, began?.hash ?? identity, began !== undefined);
   await requireCurrentStart(target, plan, steps, { again, flags, begun: began !== undefined });
   // What the switch applies, planned now and bound into the hash, unless the switch is done.
-  const done = began?.done ?? 0;
+  let done = began?.done ?? 0;
   const { switching, limit } = rotationUnits(target, steps, values, identity, done);
+  // After the switch, the stack may have the old values again: then the app switches once more.
+  const has = began !== undefined && done >= limit ? await target.switchedTo?.(values) : undefined;
+  if (has === "other") {
+    throw continued(changedSince(target, has), {
+      said: "OpsCrew doesn't end the rotation yet. Nothing was changed.",
+      next: `Then run \`${again}\` again to finish it.`,
+    });
+  }
+  if (has === "old") {
+    done = switching;
+    deps.reporter.warn(
+      `The app's stack ${target.where} has the old values again, so the rotation sends the new ones once more.`,
+    );
+  }
   const stack =
     began !== undefined && done >= limit
       ? began.stackPlanHash === undefined
@@ -726,7 +747,7 @@ export async function rotateThroughDocker(
     services: values.services,
     ...(values.app === undefined ? {} : { app: values.app }),
     hash,
-    step: began?.step ?? "planned",
+    step: has === "old" ? "started" : (began?.step ?? "planned"),
     target: target.target,
     ...(stack === undefined ? {} : { stackPlanHash: stack.hash }),
     done,
@@ -944,6 +965,16 @@ async function runRotation(
       step: done > limit ? "switched" : pending.step,
     });
   }
+  // Never recorded as done: no run ends without it.
+  if (target.switchedTo !== undefined) {
+    await run({
+      what: "checking that the app has the new values",
+      async run() {
+        const has = await target.switchedTo?.(pending);
+        if (has === "old" || has === "other") throw changedSince(target, has);
+      },
+    });
+  }
   await target.release?.(hash);
   await completePendingRotation(deps, plan, pending);
   await audit(deps, target, pending, hash, "rotation finished", "approved");
@@ -1023,6 +1054,26 @@ async function undoRotation(
     },
     { command: `${again} --undo`, hash },
   );
+}
+
+/** The app's stack doesn't have the new values that the rotation switched it to, but `has`. */
+function changedSince(
+  { where }: Pick<DockerRotationTarget, "where">,
+  has: "old" | "other",
+): OpsCrewError {
+  return has === "old"
+    ? new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `The app's stack ${where} got the old values back after its switch to the new ones.`,
+        { hint: "Make sure that nobody else changes the stack." },
+      )
+    : new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `The app's stack ${where} has changes besides the rotation's (the stack plan is shown above).`,
+        {
+          hint: "Give this computer the values and the plan that the app runs with, or change them back there.",
+        },
+      );
 }
 
 /**

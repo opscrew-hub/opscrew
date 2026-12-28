@@ -435,6 +435,13 @@ function stackValue(w: World, name: string): string | undefined {
   return app?.Env.find((pair) => pair.name === name)?.value;
 }
 
+/** The app's stack in Portainer. */
+function appStack(w: World) {
+  const app = w.portainer.stacks.find((stack) => stack.Name === portainerStackName(w.plan));
+  if (app === undefined) throw new Error("The app has no stack in Portainer.");
+  return app;
+}
+
 async function failure(promise: Promise<unknown>): Promise<OpsCrewError> {
   const error = await promise.then(
     () => undefined,
@@ -681,9 +688,29 @@ describe.skipIf(!findExecutable("git"))("rotatePortainerServices", () => {
     const undo = await failure(w.rotate(["cache"], { undo: true }));
     expect(undo.message).toContain("can no longer be undone");
     const result = await w.rotate(["cache"]);
-    // The switch was done: the same hash, the stack plan not planned again.
+    // The switch was done, and the stack still has its values: the same hash.
     expect(rotationRequests(w).map((r) => r.planHash)).toEqual([result.hash, result.hash]);
     expect(await exists(pendingRotationFile(w.deps))).toBe(false);
+  });
+
+  it("switches once more when the stack got the old values back after the switch (113)", async () => {
+    const w = await world();
+    const before = appStack(w).Env;
+    let execs = 0;
+    const begins = commandsOf(w.plan, "db", "begin") + commandsOf(w.plan, "cache", "begin");
+    w.docker.answer = () => (++execs === begins + 1 ? 7 : 0);
+    const error = await failure(w.rotate(["db", "cache"]));
+    expect(error.message).toContain("while dropping the old value of cache");
+    const next = await pendingNew(w);
+    appStack(w).Env = before;
+    const sent = w.portainer.mutations().length;
+    await w.rotate(["db", "cache"]);
+    expect(w.portainer.mutations().length).toBeGreaterThan(sent);
+    for (const [key, value] of next) {
+      expect(stackValues(w)).toContain(value);
+      expect(stackValues(w)).not.toContain(w.old.get(key));
+    }
+    expect(await current(w)).toEqual(new Map([...w.old, ...next]));
   });
 
   it("undoes a rotation whose stack apply failed: the stack plan with the old values, by its own approval", async () => {
@@ -1248,6 +1275,112 @@ describe.skipIf(!findExecutable("git"))("rotatePortainerServices on a Docker Swa
         way === "with its own values" ? STRIPE : stripe,
       );
     }
+  });
+
+  /**
+   * Someone gives the app's stack the values of `env` after the switch, on another computer or in
+   * Portainer, and Swarm replaces what that changes.
+   */
+  function sendBack(w: SwarmWorld, env: { name: string; value: string }[]) {
+    appStack(w).Env = env;
+    w.stack.deploy(Object.fromEntries(env.map(({ name, value }) => [name, value])));
+    for (let i = 0; i < 5; i += 1) w.stack.tick();
+    // What that cost the app's copies is not the rotation's doing.
+    w.stack.dropped.length = 0;
+  }
+  const redeploys = (w: SwarmWorld) =>
+    w.portainer.mutations().filter((call) => call.includes("/git/redeploy")).length;
+
+  it("after the app's last switch, ends only with the new values in the stack, sent again when it has the old ones (113)", async () => {
+    for (const { done, at } of [
+      { done: 5, at: "Starting to drop the old values in your Portainer" },
+      // The old value of cache is dropped already.
+      { done: 7, at: "Checking that the app has the new values in your Portainer" },
+    ]) {
+      for (const back of [true, false]) {
+        const w = await swarmWorld();
+        const before = appStack(w).Env;
+        const killed = kill(w, done);
+        await expect(w.rotate(["db", "cache"])).rejects.toThrow("killed");
+        expect(killed.at).toBe(at);
+        const next = await pendingNew(w);
+        if (back) sendBack(w, before);
+        const sent = redeploys(w);
+        await w.rotate(["db", "cache"]);
+        expectOn(w, next, w.old);
+        expect(await current(w)).toEqual(new Map([...w.old, ...next]));
+        // One approval, which names the stack plans it sends again: the app's round, then the services'.
+        expect(redeploys(w) - sent).toBe(back ? 2 : 0);
+        const requests = rotationRequests(w);
+        expect(requests.map(({ kind }) => kind)).toEqual(["remote-exec", "remote-exec"]);
+        expect(requests[1]?.planHash === requests[0]?.planHash).toBe(!back);
+        expect(requests[1]?.details?.includes("The stack plans' hashes, in that order:")).toBe(
+          back,
+        );
+      }
+    }
+  });
+
+  it("after the app's last switch, refuses to end while the stack has other changes (113)", async () => {
+    for (const done of [5, 7]) {
+      const w = await swarmWorld();
+      const stripe = fakeSecret("stripe-live-key", "rotation elsewhere");
+      const before = appStack(w).Env.map((pair) =>
+        pair.name === "STRIPE_SECRET_KEY" ? { ...pair, value: stripe } : pair,
+      );
+      kill(w, done);
+      await expect(w.rotate(["db", "cache"])).rejects.toThrow("killed");
+      const next = await pendingNew(w);
+      sendBack(w, before);
+      const kept = await readFile(pendingRotationFile(w.deps), "utf8");
+      const sent = w.portainer.mutations().length;
+      const execs = w.docker.execs.length;
+      const error = await failure(w.rotate(["db", "cache"]));
+      expect(error.code).toBe("PHASE_PRECONDITION");
+      expect(error.message).toBe(
+        "The app's stack in your Portainer has changes besides the rotation's (the stack plan is shown above). OpsCrew doesn't end the rotation yet. Nothing was changed.",
+      );
+      expect(error.hint).toBe(
+        "Give this computer the values and the plan that the app runs with, or change them back there. Then run `opscrew rotate db cache` again to finish it.",
+      );
+      expect(rotationRequests(w)).toHaveLength(1);
+      expect(w.portainer.mutations()).toHaveLength(sent);
+      expect(w.docker.execs).toHaveLength(execs);
+      expect(await readFile(pendingRotationFile(w.deps), "utf8")).toBe(kept);
+      expect(w.github.variables.get(DEPLOY_PAUSED_VARIABLE)).toContain("rotation");
+
+      const env = PRODUCTION_ENV.replace(STRIPE, stripe);
+      await writeFile(join(w.root, "production.env"), `${env}\n`);
+      await w.rotate(["db", "cache"]);
+      expectOn(w, next, w.old);
+      expect(stackValue(w, "STRIPE_SECRET_KEY")).toBe(stripe);
+    }
+  });
+
+  it("reports no success when the stack got the old values back while the old ones were dropped (113)", async () => {
+    const w = await swarmWorld();
+    const before = appStack(w).Env;
+    const exec = w.docker.containerExec.bind(w.docker);
+    w.docker.containerExec = async (...input) => {
+      const code = await exec(...input);
+      // The changes of db and cache, then the drop of cache's old value.
+      if (w.docker.execs.length === 3) sendBack(w, before);
+      return code;
+    };
+    const error = await failure(w.rotate(["db", "cache"]));
+    expect(error.message).toBe(
+      "The app's stack in your Portainer got the old values back after its switch to the new ones. The rotation stopped while checking that the app has the new values; the old and new values stay on this computer.",
+    );
+    expect(error.hint).toBe(
+      "Make sure that nobody else changes the stack. Then run `opscrew rotate db cache` again to finish it: it has begun to drop the old values, so it can no longer be undone.",
+    );
+    expect(w.deps.reporter.text()).not.toContain("Rotated the generated secrets");
+    expect(await current(w)).toEqual(w.old);
+    expect(w.github.variables.get(DEPLOY_PAUSED_VARIABLE)).toContain("rotation");
+
+    const next = await pendingNew(w);
+    await w.rotate(["db", "cache"]);
+    expectOn(w, next, w.old);
   });
 
   it("goes back when the undo comes before Swarm began to replace a service", async () => {
