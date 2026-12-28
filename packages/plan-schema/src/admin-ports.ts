@@ -77,7 +77,7 @@ interface AdminPortsPlanFields {
 /** The ports the server keeps for SSH and the web edge. */
 const RESERVED_PORTS: ReadonlySet<number> = new Set([22, 80, 443]);
 
-/** 7 Days to Die's Telnet port in LinuxGSM's settings, for a game whose plan lists no ports. */
+/** 7 Days to Die's Telnet port in LinuxGSM's settings, before `portOffset` moves it. */
 const SDTD_TELNET_PORT = 8081;
 
 /** Multi Theft Auto's `httpport` in LinuxGSM's settings: its players download the game's files there. */
@@ -145,9 +145,8 @@ function portProblem(plan: AdminPortsPlanFields, page: AdminPort): string | unde
   );
   const lists = game.ports !== undefined;
   if (
-    entry !== undefined
-      ? isConsolePort(entry, game.serverScript)
-      : !lists && game.serverScript === "sdtdserver" && port === SDTD_TELNET_PORT
+    (game.serverScript === "sdtdserver" && port - offset === SDTD_TELNET_PORT) ||
+    (entry !== undefined && isConsolePort(entry, game.serverScript))
   ) {
     return consoleProblem;
   }

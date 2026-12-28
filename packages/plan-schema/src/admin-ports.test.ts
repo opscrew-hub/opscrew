@@ -1,7 +1,13 @@
 import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
-import { adminPortsOf, DeclaredAppSchema, DeployPlanSchema, isNativeGamePage } from "./index";
+import {
+  type AdminPort,
+  adminPortsOf,
+  DeclaredAppSchema,
+  DeployPlanSchema,
+  isNativeGamePage,
+} from "./index";
 
 const FIXTURES = new URL("./__fixtures__/", import.meta.url);
 type Fields = Record<string, unknown>;
@@ -16,7 +22,7 @@ const issuesOf = (plan: unknown) =>
     (issue) => `${issue.path.join(".")}: ${issue.message}`,
   );
 
-const PAGE = { name: "dashboard", port: 8080 };
+const PAGE: AdminPort = { name: "dashboard", port: 8080 };
 const COMPANION = {
   name: "search",
   image: { repository: "example/search", tag: "1", digest: `sha256:${"a".repeat(64)}` },
@@ -122,7 +128,13 @@ describe("adminPorts (feature 120)", () => {
     expect(issuesOf(await webPlan({ target: { ...target, sharedPorts } }))).toEqual([
       "adminPorts.0.port: 8080/tcp is a public port of shop, another app on this server; move the page to another port",
     ]);
-    const gitea = { enabled: true, ssh: { enabled: true, port: 8080 } };
+    const gitea = {
+      enabled: true,
+      version: "28.4.0",
+      hostname: "git.example.com",
+      adminEmail: "ops@example.com",
+      ssh: { enabled: true, port: 8080 },
+    };
     expect(issuesOf(await webPlan({ gitea }))).toContain(
       "adminPorts.0.port: 8080/tcp is the public SSH port of self-hosted Gitea (gitea.ssh.port); move the page to another port",
     );
@@ -218,22 +230,27 @@ describe("a native game's page", () => {
     expect(issuesOf(await gamePlan("sdtdserver", { ...PAGE, port: 8081 }))).toEqual([
       `adminPorts.0.port: 8081/tcp ${CONSOLE}`,
     ]);
-    const console = {
-      ...page,
-      name: "admin",
-      default: 8081,
-      set: [
-        {
-          file: "sdtdserver.xml",
-          format: "xml",
-          pointer: "/ServerSettings/property[@name=TelnetPort]/@value",
-        },
-      ],
-    };
+    // Listed under a name that doesn't say it is the console.
+    const console = { ...page, name: "admin", default: 8081 };
     const linuxgsm = { ports: [game, console], portOffset: 10 };
     expect(
       issuesOf(await gamePlan("sdtdserver", { ...PAGE, port: 8091 }, linuxgsm, [udp(26910)])),
     ).toEqual([`adminPorts.0.port: 8091/tcp ${CONSOLE}`]);
+  });
+
+  it("refuses a listed port that is written where the game reads its console's port", async () => {
+    const console = {
+      ...page,
+      name: "admin",
+      default: 21026,
+      set: [
+        { file: "storage/starbound_server.config", format: "json", pointer: "/rconServerPort" },
+      ],
+    };
+    const linuxgsm = { ports: [game, console] };
+    expect(issuesOf(await gamePlan("sbserver", { ...PAGE, port: 21026 }, linuxgsm))).toEqual([
+      `adminPorts.0.port: 21026/tcp ${CONSOLE}`,
+    ]);
   });
 
   it("refuses the port of the agent's RCON", async () => {
