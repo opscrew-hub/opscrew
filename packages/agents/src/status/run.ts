@@ -7,6 +7,7 @@ import {
   portainerStackName,
   portainerTarget,
   publishedOnNetwork,
+  publishedPages,
 } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
@@ -806,16 +807,18 @@ async function extraServerReport(
 }
 
 /**
- * What the app's server should publish on its private address (the services a device was granted)
- * and does not, read over its shell; nothing to read without such a service, and a note when it
- * cannot be read.
+ * What the app's server should publish on its private address (the services and the containers'
+ * admin pages a device was granted) and does not, read over its shell; nothing to read without
+ * one, and a note when it cannot be read.
  */
 async function appServerPorts(
   deps: PhaseDeps,
   plan: DeployPlan,
   options: ComponentStatusOptions,
 ): Promise<{ unpublished: ServerStatus["unpublished"]; note: string[] }> {
-  if (publishedOnNetwork(plan, APP_SERVER).length === 0) return { unpublished: [], note: [] };
+  if (publishedOnNetwork(plan, APP_SERVER).length === 0 && publishedPages(plan).length === 0) {
+    return { unpublished: [], note: [] };
+  }
   try {
     const { docker } = await serverShell(deps, plan, APP_SERVER, options.services);
     const published = await readPublishedPorts(docker, plan.app.name);

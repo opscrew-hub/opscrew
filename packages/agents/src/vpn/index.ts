@@ -28,4 +28,11 @@ export {
   type VpnMeshResult,
   vpnMesh,
 } from "./mesh";
+export {
+  adminPageNamed,
+  type VpnPageGrantOptions,
+  type VpnPageGrantResult,
+  vpnGrantPage,
+  vpnRevokePage,
+} from "./pages";
 export type { VpnServices } from "./servers";

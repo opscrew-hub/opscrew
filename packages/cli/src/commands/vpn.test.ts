@@ -16,7 +16,7 @@ import type {
 } from "@opscrew/contracts";
 import { resolveProjectPaths } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
-import { readArtifact } from "@opscrew/plan-schema";
+import { readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
 import { withServices } from "../deps";
 import { writeProjectPlan } from "../ui/__fixtures__/deploy";
@@ -108,6 +108,7 @@ describe("opscrew vpn", () => {
     expect(ctx.output).toContain("--env <name>");
     expect(ctx.output).toContain("--approve <hash>");
     expect(ctx.output).toContain("--yes-full-access");
+    expect(ctx.output).toContain("--password-set");
   });
 
   it("adds a device, writes its configuration and draws it as a QR code without printing its key", async () => {
@@ -172,6 +173,32 @@ describe("opscrew vpn", () => {
 
     expect(await run(ctx, "vpn", "revoke", "laptop", "db"), ctx.errors).toBe(0);
     expect(await run(ctx, "vpn", "remove", "laptop"), ctx.errors).toBe(0);
+  });
+
+  it("lets a device open an admin page in a script with --password-set, printing no password", async () => {
+    const { ctx, paths, applies } = await setup({ approvals: new ApproveAll() });
+    const plan = await readArtifact("plan", paths.files.plan);
+    await writeArtifact("plan", paths.files.plan, {
+      ...plan,
+      deploy: { ...plan.deploy, strategy: "recreate" },
+      adminPorts: [{ name: "dashboard", port: 8080 }],
+    });
+    expect(await run(ctx, "vpn", "add", "laptop"), ctx.errors).toBe(0);
+    expect(await run(ctx, "vpn", "grant", "laptop", "dashboard")).toBe(1);
+    expect(ctx.errors).toContain("opscrew vpn grant laptop dashboard --password-set");
+    expect(applies).toHaveLength(1);
+
+    const args = ["vpn", "grant", "laptop", "dashboard"];
+    expect(await run(ctx, ...args, "--password-set"), ctx.errors).toBe(0);
+    expect(ctx.output).toMatch(/http:\/\/10\.\d+\.\d+\.1:8080/);
+    expect(ctx.output).toContain("OpsCrew made no login for this page");
+    expect(ctx.output).not.toContain("Password:");
+    expect((await readArtifact("plan", paths.files.plan)).network?.grants).toEqual([
+      { device: "laptop", service: "dashboard", access: "admin" },
+    ]);
+
+    expect(await run(ctx, "vpn", "revoke", "laptop", "dashboard"), ctx.errors).toBe(0);
+    expect((await readArtifact("plan", paths.files.plan)).network?.grants).toEqual([]);
   });
 
   it("refuses grant in event mode before any change, naming the terminal command", async () => {

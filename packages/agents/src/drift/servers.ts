@@ -5,6 +5,8 @@
  * never its address. Read-only.
  */
 import {
+  adminPortRules,
+  adminPortRulesOn,
   type DataVolumeFacts,
   type HostFacts,
   type HostStep,
@@ -29,6 +31,7 @@ import {
 } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
+  adminPortsOf,
   appCopyServers,
   type DeployPlan,
   isMeshOnlyNetwork,
@@ -41,6 +44,7 @@ import {
   hasPublicAddress,
   meshNetworkFilterHostPlan,
   missingLoadedPresharedPeers,
+  nativePageRules,
   networkHostPlan,
   peerPresharedKeys,
   publicEndpoints,
@@ -101,6 +105,38 @@ function networkDetail(facts: HostFacts, step: HostStep): string {
     : `The private network's filter on ${iface} differs from the plan: its rules, unit or Docker's drop-in were changed, or the plan's grants changed since the last provision.`;
 }
 
+/** The admin pages whose firewall rules on `facts` differ from the plan's, by name (feature 120). */
+function adminPagesDetail(plan: DeployPlan, name: string, facts: HostFacts, iface: string): string {
+  const address = plan.network?.members.find((m) => m.name === name)?.address ?? "";
+  const planned = adminPortRules({
+    interface: iface,
+    address,
+    rules: nativePageRules(plan, name) ?? [],
+  });
+  const found = adminPortRulesOn(facts, iface);
+  const portOf = (rule: string) => Number(/ port (\d+)/.exec(rule)?.[1]);
+  const missing = new Set(planned.filter((rule) => !found.includes(rule)).map(portOf));
+  const extra = new Set(found.filter((rule) => !planned.includes(rule)).map(portOf));
+  // The plan's own pages first, in its order: their rules may let someone in who has no grant.
+  const pages = adminPortsOf(plan).map((page) => page.port);
+  const unowned = [...extra].filter((port) => !pages.includes(port)).sort((a, b) => a - b);
+  const ports = [...pages.filter((port) => missing.has(port) || extra.has(port)), ...unowned];
+  const sentences = ports.map((port) => {
+    const page = adminPortsOf(plan).find((one) => one.port === port);
+    if (page === undefined) {
+      return `OpsCrew's firewall rule for TCP port ${port} belongs to no admin page of the plan.`;
+    }
+    const what = `the admin page ${page.name} (TCP port ${port})`;
+    if (!extra.has(port)) {
+      return `A firewall rule for ${what} is missing, so a device granted it can't open it.`;
+    }
+    return missing.has(port)
+      ? `A firewall rule for ${what} was changed: a device granted it can't open it, and the rule there isn't in the plan.`
+      : `The firewall has a rule for ${what} that isn't in the plan, so a device without a grant may open it.`;
+  });
+  return `${sentences.join(" ")} Run \`opscrew provision\` to put back the plan's rules.`;
+}
+
 /**
  * The private network's host steps on the server `name`, as provision plans them from the same
  * plan and facts (`networkHostPlan` with the endpoints and its SSH port; alone on a server OpsCrew
@@ -142,7 +178,10 @@ function networkDifferences(
       .map((step) => ({
         area: step.id,
         title: AREA_TITLES[step.id],
-        detail: networkDetail(facts, step),
+        detail:
+          step.id === "admin-ports"
+            ? adminPagesDetail(plan, name, facts, String(step.params.interface))
+            : networkDetail(facts, step),
         restoredByProvision: true,
       })),
     ...(missingPsks.length > 0

@@ -149,6 +149,7 @@ describe("ownServerHostChecks", () => {
     const ports = byId(only2222, "listening-ports");
     expect(ports.status).toBe("fail");
     expect(ports.message).toContain("public addresses: 22 (SSH uses 2222)");
+    expect(ports.remediation).toContain("the admin page of a game that runs without Docker");
   });
 
   it("leaves the checks of servers OpsCrew creates unchanged", async () => {

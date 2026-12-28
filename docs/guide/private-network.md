@@ -82,7 +82,79 @@ With [self-hosted monitoring](monitoring.md) on, `npx opscrew addon open monitor
 you [Grafana](https://grafana.com/oss/grafana/)'s private address on the monitoring server.
 
 A device reaches the servers' SSH and these dashboards, nothing else: the app's databases and
-caches answer a device only when you [grant it access](database-access.md).
+caches answer a device only when you [grant it access](database-access.md), and an app's own admin
+page only when you [open it to that device](#an-apps-own-admin-page).
+
+## An app's own admin page
+
+Some apps and games have a page for their admins on a port of its own, such as 7 Days to Die's
+dashboard. OpsCrew can open such a page to the devices you choose, and to nobody else. Whoever gets
+into the page controls the app or the game, so OpsCrew never opens it to the internet.
+
+**1. List the page** in `opscrew/plan.yaml`, with a name of your choice and the TCP port the page
+listens on:
+
+```yaml
+adminPorts:
+  - { name: dashboard, port: 8080 }
+  - { name: mail-admin, port: 8025, companion: mailer } # a companion container's page
+```
+
+Listing a page opens nothing. `opscrew design` keeps it and says who may open it. OpsCrew refuses a
+port that is public too, a port the server needs itself (22, 80 and 443), a game's console (RCON or
+Telnet), and a name a service has. A page needs a server OpsCrew created or
+[one you already have](own-server.md), without Docker Swarm. For a page in the app's own container,
+also set `deploy.strategy` to `recreate` in the same file: two copies can't hold the page's port at
+once, so each deploy stops the old version before it starts the new one.
+
+**2. Set the page's admin password.** OpsCrew makes no login for a page: you sign in with the app's
+own. For the games OpsCrew knows, the guide says
+[how to turn the page on and set the first login](game-server-agent.md#a-games-admin-page).
+
+**3. Open it to a device** that is [on the network](#add-a-device):
+
+```bash
+npx opscrew vpn grant laptop dashboard
+```
+
+OpsCrew asks whether the page has an admin password of your own. Without a terminal, add
+`--password-set` to say that it has. For some games it reads the game's settings on the server
+instead, and stops while the password is empty or the one the game ships with. Then it shows the
+host plan, which names the page and the device, and changes the server only after you approve it. It
+prints the address, such as `http://10.200.4.1:8080`.
+
+- **"Not secure" in the browser:** the address is plain HTTP, but the VPN encrypts everything
+  between your device and the server. Some browser features work only over HTTPS, so parts of a page
+  may not work.
+- **A page in a container** answers after the next deploy: run `npx opscrew provision`, and let the
+  deploy of its pull request run. A game that runs without Docker answers once the host plan is
+  applied.
+- **A game without Docker** listens on every address of the server, so only the server's firewall
+  keeps others out. The grant stops before any change unless
+  [ufw](https://help.ubuntu.com/community/UFW) is on and denies incoming traffic, and also when a
+  rule of yours opens the page's port to anyone, even only to your home network or another VPN.
+  OpsCrew names that rule and never removes it. A Tailscale you installed yourself with its default
+  settings [may accept its own traffic before ufw sees it](https://tailscale.com/kb/1593/netfilter-modes),
+  so its machines may reach the page, and OpsCrew's check can't see that.
+
+Close the page to the device again with
+
+```bash
+npx opscrew vpn revoke laptop dashboard
+```
+
+It removes only the rule OpsCrew added for that device. A connection that is already open goes on
+until it closes. When you no longer trust the device, take it off the network, which ends it at once:
+`npx opscrew vpn remove laptop`. Closing works also while the firewall is off or has a rule OpsCrew
+can't read: OpsCrew's rule goes, but the page of a game without Docker stays open to others until you
+fix the firewall. The command then warns you and says what to fix.
+
+`npx opscrew status` lists who may open each page. `npx opscrew secure` checks that a container's
+page answers only on the private address. `npx opscrew drift` names the page of a game without Docker
+whose firewall rule was changed.
+
+An app that has only a [mesh network](#optional-mesh-network-tailscale-and-self-hosted-headscale)
+needs the device on OpsCrew's own network first.
 
 ## List and remove devices
 
@@ -99,7 +171,8 @@ npx opscrew vpn remove phone
 
 takes the device off every server through a host plan you approve. Its tunnel can't connect to any
 server afterwards. Remove a lost or stolen device this way at once. A device that still has a
-[database login](database-access.md) is refused until you revoke it.
+[database login](database-access.md) or an [admin page](#an-apps-own-admin-page) is refused until you
+revoke it.
 
 ## When a server is added
 

@@ -2274,6 +2274,26 @@ export class FakeHost implements RemoteExec {
         this.wireguardLog.push(`remove filter ${p.IFACE}`);
         return result();
 
+      case "admin-ports.check":
+        return this.check(this.adminPortsOk(p));
+      case "admin-ports.verify":
+        return this.verify(this.adminPortsOk(p), p);
+      case "admin-ports.apply": {
+        const want = (p.WANT ?? "").split(";").filter(Boolean);
+        const own = this.adminPortRules(p);
+        const add = p.CLOSING === "true" ? [] : want.filter((one) => !own.some((rule) => rule.rule === `allow ${one}`));
+        if (add.length > 0) {
+          if (!this.installed("ufw") || !this.ufwActive) return fail("ufw is off on this server, so nothing keeps everyone else away from the admin page. Nothing was changed.");
+          if (this.ufwDefaults.incoming === "allow") return fail("ufw does not deny incoming traffic by default on this server, so everyone can reach the admin page. Nothing was changed.");
+        }
+        this.ufwRules = this.ufwRules.filter((rule) => !own.includes(rule) || want.some((one) => rule.rule === `allow ${one}`));
+        for (const rule of add) {
+          if (!this.hasRule(rule)) this.ufwRules.push({ rule: `allow ${rule}`, comment: p.COMMENT ?? null });
+        }
+        this.ufwLog.push(`admin pages ${want.length}`);
+        return result(p.SAY_UFW_OFF === "true" && !this.ufwActive ? "opscrew.note=The firewall ufw is off on this server.\n" : "");
+      }
+
       case "public-ssh.check":
         return this.check(this.publicSshOk(p));
       case "public-ssh.verify":
@@ -3269,6 +3289,18 @@ export class FakeHost implements RemoteExec {
           (p.CLOUD === "true" && rule.comment === null && rule.rule === `allow ${p.PORT}/tcp`)) &&
         !want.includes(rule.rule.slice("allow ".length)),
     );
+  }
+
+  /** OpsCrew's rules for admin pages on the interface. */
+  private adminPortRules(p: Record<string, string>): UfwRule[] {
+    return this.ufwRules.filter((rule) => rule.comment === p.COMMENT && rule.rule.startsWith(`allow in on ${p.IFACE} from `));
+  }
+
+  /** The `admin-ports` step's end state holds (see its `verify_state`). */
+  private adminPortsOk(p: Record<string, string>): boolean {
+    const want = (p.WANT ?? "").split(";").filter(Boolean).map((rule) => `allow ${rule}`);
+    const own = this.adminPortRules(p).map(({ rule }) => rule);
+    return own.every((rule) => want.includes(rule)) && (p.CLOSING === "true" || want.every((rule) => own.includes(rule)));
   }
 
   /** The `public-ssh` step's end state holds (see its `verify_state`). */

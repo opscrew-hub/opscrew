@@ -6,8 +6,12 @@
 import { OpsCrewError, sha256Hex } from "@opscrew/core";
 import {
   APP_SERVER,
+  adminPortsOf,
   type DeployPlan,
   hasRemoteAppCopies,
+  MONITORING_GRAFANA_PORT,
+  MONITORING_PUSH_PORT,
+  monitoringServerName,
   type PlanService,
   poolerName,
   postgresPooler,
@@ -345,7 +349,7 @@ function sysctlService(plan: DeployPlan, server: string): object {
  * pooler beside it. Both are in the Compose profile `standby`, so only the deploy's own rule
  * (`standbyStart`) starts them, and nothing waits for them.
  * @throws OpsCrewError `INVALID_INPUT` for a version OpsCrew does not pin, a kind it cannot run, or
- * two services published on one address with the same port.
+ * two services, or a service and an admin page ({@link checkAdminPagePorts}), on the same port.
  */
 export function renderServices(
   plan: DeployPlan,
@@ -360,6 +364,7 @@ export function renderServices(
     configs: {},
     files: [],
   };
+  if (target.kind === "server" && server === APP_SERVER) checkAdminPagePorts(plan);
   const sysctl = target.kind === "server" && hostSettingsServices(plan, server).length > 0;
   if (sysctl) rendered.services[SYSCTL_SERVICE] = sysctlService(plan, server);
   /** The service published on each address:port binding. */
@@ -559,6 +564,43 @@ function poolerService(
   };
 }
 
+/**
+ * Refuses an admin page (`adminPorts`, feature 120) on the port of a service or dashboard of the
+ * app (FR-12006), which the server's private address publishes too.
+ * @throws OpsCrewError `INVALID_INPUT`.
+ */
+export function checkAdminPagePorts(plan: DeployPlan): void {
+  const services = plan.services.filter((service) => service.enabled);
+  const { beszel } = plan.observability ?? {};
+  const taken = new Map<number, string>([
+    ...services.map(
+      ({ name, kind }) => [serviceSpec(kind).port, `the service ${name}'s port`] as const,
+    ),
+    ...services
+      .filter((service) => postgresPooler(service))
+      .map(({ name }) => [POOLER_PORT, `the port of the service ${name}'s pooler`] as const),
+    ...(beszel?.enabled && beszel.mode === "hub" ? [[BESZEL_PORT, "Beszel's port"] as const] : []),
+    ...(plan.portainer?.enabled ? [[PORTAINER_PORT, "Portainer's port"] as const] : []),
+    ...(monitoringServerName(plan) === APP_SERVER
+      ? [
+          [MONITORING_GRAFANA_PORT, "Grafana's port"] as const,
+          [MONITORING_PUSH_PORT, "the monitoring's port"] as const,
+        ]
+      : []),
+  ]);
+  for (const page of adminPortsOf(plan)) {
+    const what = taken.get(page.port);
+    if (what === undefined) continue;
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `The admin page ${page.name} can't use port ${page.port}: it is ${what}.`,
+      {
+        hint: `Move the page to another port in the app's own settings, then set the same port in adminPorts in ${planFilePath(plan)}.`,
+      },
+    );
+  }
+}
+
 /** Refuses `services`, both listening on `port`, published at `address` on `server`. */
 function portTaken(
   plan: DeployPlan,
@@ -726,6 +768,9 @@ export function containerTuning(
       ? [
           webProcessOf(plan)?.port ?? 0,
           ...(plan.app.publicPorts ?? []).map((entry) => entry.containerPort ?? entry.port),
+          ...adminPortsOf(plan).flatMap((page) =>
+            page.companion === undefined ? [page.port] : [],
+          ),
         ].filter((port) => port >= low && port <= high && range !== undefined)
       : [];
   const sysctls = {

@@ -10,7 +10,14 @@ import { withCreatedCopies } from "../testing/on-demand";
 import { monitoredPlan, senderPlan, splitPlan, withNetwork } from "./__fixtures__/plans";
 import { allocateNetwork, type NetworkHostFacts } from "./allocate";
 import { deviceConfig } from "./device";
-import { networkFilterRules, networkRemovalSteps, networkSteps, wireGuardEndpoint } from "./steps";
+import {
+  nativePageRules,
+  networkFilterRules,
+  networkRemovalSteps,
+  networkSteps,
+  servesCopies,
+  wireGuardEndpoint,
+} from "./steps";
 
 const APP_IP = "203.0.113.10";
 const DATA_IP = "203.0.113.20";
@@ -48,6 +55,66 @@ function member(plan: DeployPlan, name: string) {
   if (found === undefined) throw new Error(name);
   return found;
 }
+
+describe("an admin page's filter rule (feature 120)", () => {
+  it("admits only the device granted the page: no other device, server or copy", () => {
+    const { plan, prefix } = planWithDevices();
+    const network = plan.network;
+    if (network === undefined) throw new Error("no network");
+    const granted: DeployPlan = {
+      ...plan,
+      adminPorts: [{ name: "dashboard", port: 8080 }],
+      network: {
+        ...network,
+        grants: [...network.grants, { device: "phone", service: "dashboard", access: "admin" }],
+      },
+    };
+    const page = { service: "app", port: 8080, page: "dashboard" };
+    expect(networkFilterRules(granted, "app", [page])).toEqual([
+      {
+        port: 8080,
+        sources: [`${prefix}.101`],
+        page: { name: "dashboard", devices: ["phone"] },
+      },
+    ]);
+    // Published through Docker, it needs no rule in the host's own firewall.
+    expect(nativePageRules(granted, "app")).toBeUndefined();
+    // A page is no service a copy of the app uses.
+    expect(servesCopies([page])).toBe(false);
+  });
+});
+
+describe("a native game's admin pages (feature 120)", () => {
+  it("name the granted devices, on the app's server alone, and are absent without a grant", () => {
+    const { plan, prefix } = planWithDevices();
+    const network = plan.network;
+    if (network === undefined) throw new Error("no network");
+    const game: DeployPlan = {
+      ...plan,
+      gameServer: { runtime: "linuxgsm", linuxgsm: { serverScript: "sdtdserver" } },
+      adminPorts: [
+        { name: "dashboard", port: 8080 },
+        { name: "stats", port: 8082 },
+      ],
+    };
+    expect(nativePageRules(game, "app")).toBeUndefined();
+    const granted: DeployPlan = {
+      ...game,
+      network: {
+        ...network,
+        grants: [...network.grants, { device: "phone", service: "dashboard", access: "admin" }],
+      },
+    };
+    expect(nativePageRules(granted, "app")).toEqual([
+      {
+        port: 8080,
+        sources: [`${prefix}.101`],
+        page: { name: "dashboard", devices: ["phone"] },
+      },
+    ]);
+    expect(nativePageRules(granted, "data")).toBeUndefined();
+  });
+});
 
 describe("networkSteps", () => {
   it("links a server with a public address to the other servers and every device", () => {

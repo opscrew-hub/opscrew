@@ -6,8 +6,8 @@
 import { probePrivilege } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
-import { publishedOnNetwork, shellQuote } from "@opscrew/iac-templates";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { publishedOnNetwork, publishedPages, shellQuote } from "@opscrew/iac-templates";
+import { APP_SERVER, type DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { type NetworkLink, type ReadNetworkServices, readNetwork } from "../network";
 import type { ProvisionServices } from "../provision/types";
@@ -131,13 +131,19 @@ export function isPublished(
   );
 }
 
-/** What the server `server` should publish on its private address and does not (`published`). */
+/**
+ * What the server `server` should publish on its private address and does not (`published`): the
+ * services' ports, and on the app's server the granted admin pages' (feature 120).
+ */
 export function unpublishedOnNetwork(
   plan: DeployPlan,
   server: string,
   published: readonly PublishedPort[],
-): ReturnType<typeof publishedOnNetwork> {
-  return publishedOnNetwork(plan, server).filter((expected) => !isPublished(published, expected));
+): (PublishedPort & { page?: string })[] {
+  return [
+    ...publishedOnNetwork(plan, server),
+    ...(server === APP_SERVER ? publishedPages(plan) : []),
+  ].filter((expected) => !isPublished(published, expected));
 }
 
 /**

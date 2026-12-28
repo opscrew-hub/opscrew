@@ -78,6 +78,7 @@ import {
   isHostingTarget,
   isManagedCloudProvider,
   isManagedCloudTarget,
+  isNativeGamePage,
   isServerlessProvider,
   isServerlessTarget,
   type LinuxGsmPort,
@@ -226,6 +227,7 @@ import type { OtherAppsServices } from "../shares/guard";
 import type { ServingThere } from "../shares/serving";
 import { siteServing, webPortsBeside } from "../shares/web-ports";
 import { vercelAdditions } from "./additions";
+import { adminPageLines } from "./admin-pages";
 import { backgroundJobsWarning } from "./background-jobs";
 import { backupsOnOrderPage, orderPageBackupsText } from "./backups";
 import { besideOtherApps } from "./beside";
@@ -3458,6 +3460,9 @@ async function design(
           ...sharedGameLines.lines.map(say),
         ];
   for (const line of linuxGsmLines) reporter.info(line);
+  // Feature 120: who may open each admin page.
+  const adminLines = adminPageLines(plan, flags).map(say);
+  for (const line of adminLines) reporter.info(line);
   const gameAgentLines = [
     ...(gameServerAgentOf(plan) === undefined ? [] : [say(gameServerBoundsDisclosure(plan))]),
     ...sharedGameLines.warnings.map(say),
@@ -3517,6 +3522,7 @@ async function design(
       ...checkLines,
       ...cryptLines,
       ...linuxGsmLines,
+      ...adminLines,
       ...gameAgentLines,
     ],
   };
@@ -4503,8 +4509,8 @@ function movedAgentPorts(
 
 /**
  * `plan`, a native game with `linuxgsm.ports`, with `portOffset` `offset` and its ports moved there
- * from where its plan's offset put them (spec FR-9413): `app.publicPorts`, `agent.query.port` and
- * `agent.rcon.port`.
+ * from where its plan's offset put them (spec FR-9413): `app.publicPorts`, `agent.query.port`,
+ * `agent.rcon.port` and the game's own `adminPorts` (feature 120).
  */
 function withPortOffset(plan: DeployPlan, offset: number): DeployPlan {
   const { gameServer } = plan;
@@ -4526,6 +4532,15 @@ function withPortOffset(plan: DeployPlan, offset: number): DeployPlan {
             })),
           }),
     },
+    ...(plan.adminPorts === undefined
+      ? {}
+      : {
+          adminPorts: plan.adminPorts.map((page) =>
+            isNativeGamePage(plan, page)
+              ? { ...page, port: movedGamePort(page.port, ports, from, offset, "tcp") }
+              : page,
+          ),
+        }),
     gameServer: {
       ...gameServer,
       linuxgsm: { ...linuxgsm, portOffset: offset },
