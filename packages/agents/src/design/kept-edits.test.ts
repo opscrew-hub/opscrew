@@ -211,6 +211,55 @@ describe("keptEdits: app.publicPorts (067, FR-6705)", () => {
   });
 });
 
+describe("keptEdits: adminPorts (feature 120)", () => {
+  const pages = [
+    { name: "dashboard", port: 8080 },
+    { name: "metrics", port: 9090 },
+  ];
+
+  /** A server plan with the pages. */
+  function withPages(): DeployPlan {
+    const base = plan();
+    return {
+      ...base,
+      adminPorts: pages,
+      deploy: { ...base.deploy, strategy: "recreate" },
+    };
+  }
+
+  it("keeps the environment's own pages, says so, and stops the old copy first", () => {
+    const { plan: kept, lines } = keptEdits(plan(), withPages(), undefined);
+    expect(kept.adminPorts).toEqual(pages);
+    expect(kept.deploy).toMatchObject({
+      strategy: "recreate",
+      reason: expect.stringContaining("the app's admin page holds its port"),
+    });
+    expect(lines).toEqual([
+      "Kept adminPorts (dashboard on TCP port 8080, metrics on TCP port 9090) from opscrew/plan.yaml. To remove a page, remove it from adminPorts in opscrew/plan.yaml.",
+    ]);
+  });
+
+  it("leaves the deploy strategy as it was for a companion's page", () => {
+    const own = { ...withPages(), adminPorts: [{ ...pages[0], companion: "panel" }] } as DeployPlan;
+    expect(keptEdits(plan(), own, undefined).plan.deploy).toEqual(plan().deploy);
+  });
+
+  it("never takes another environment's pages, and adds nothing without one", () => {
+    const { plan: kept, lines } = keptEdits(plan(), plan(), withPages());
+    expect(kept.adminPorts).toBeUndefined();
+    expect(lines.join("\n")).not.toContain("adminPorts");
+    expect("adminPorts" in kept).toBe(false);
+  });
+
+  it("leaves them out, and says so, where the target has no server", () => {
+    const { plan: site, lines } = keptEdits(sitePlan(), withPages(), undefined);
+    expect(site.adminPorts).toBeUndefined();
+    expect(lines).toContain(
+      "Left out adminPorts (dashboard on TCP port 8080, metrics on TCP port 9090) from opscrew/plan.yaml: an admin page opens only over the private network of a server OpsCrew creates or your own server.",
+    );
+  });
+});
+
 describe("keptEdits: storage.volumes (069, FR-6905)", () => {
   const volumes = [
     { name: "vmail", dir: "/var/vmail", purpose: "Mailboxes" },

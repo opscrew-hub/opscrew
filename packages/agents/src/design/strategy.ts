@@ -29,6 +29,9 @@ export const SQLITE_RECREATE_NOTE = `Each deploy stops the old version before th
 /** FR-6705: why an app with public host ports stops its old copy before starting the new one. */
 export const PUBLIC_PORTS_RECREATE_NOTE = `Each deploy stops the old version before the new one starts, because the app binds public host ports outside the web edge, which two copies cannot bind at once. ${RECREATE_PAUSE}`;
 
+/** Why an app with an admin page of its own stops its old copy first (feature 120, D4). */
+export const ADMIN_PORTS_RECREATE_NOTE = `Each deploy stops the old version before the new one starts, because the app's admin page holds its port on the server's private address, which two copies cannot hold at once. ${RECREATE_PAUSE}`;
+
 /**
  * Why an app whose web process must never run twice stops its old copy first (#623), also where
  * another reason would do.
