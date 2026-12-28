@@ -487,6 +487,14 @@ describe("rotateServices on the user's own Docker Swarm (#631)", () => {
       "cache (Valkey, password): it accepts the old and the new value while the app's copies switch, and is started again with its new value once every copy of the app runs on it",
     );
 
+    // Three copies, replaced one after another, for a swap and for a restart.
+    expect(details).toContain(
+      "db (PostgreSQL, password): a short swap; from its change on, a copy of the app not yet replaced can't open a new connection to it, for about 3 minutes until every copy is replaced.",
+    );
+    expect(details).toContain(
+      "its open connections close. From then on, a copy of the app not yet replaced can't open a new connection to it, for about 3 minutes until every copy is replaced.",
+    );
+
     // Each round's values: the services that start anew, then the app, then the rest.
     const now = await current(w);
     const side = (text: string | undefined, key: string) =>

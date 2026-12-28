@@ -27,6 +27,7 @@ import {
 import type { DeployPlan, PlanService } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
+import { mostSwarmCopies, SWARM_COPY_SECONDS } from "../own/swarm-stages";
 import { type RefreshRecoveryResult, refreshRecoveryCopy } from "../secrets/copy";
 import { requestApproval } from "../shared/approvals";
 import { continued } from "../shared/errors";
@@ -259,6 +260,7 @@ function stepsOf(
 
 /** How the step rotates, in the plan's words. */
 function stepText(
+  plan: DeployPlan,
   step: ServiceStep,
   { target, rounds }: Pick<DockerRotationTarget, "target" | "rounds">,
 ): string {
@@ -270,13 +272,15 @@ function stepText(
       ? "before the app's copies switch to it"
       : "once every copy of the app runs on it";
     const started = `started again with its new value ${when}, about ${seconds} seconds; its open connections close`;
+    const minutes = Math.ceil((mostSwarmCopies(plan) * SWARM_COPY_SECONDS) / 60);
+    const without = `a copy of the app not yet replaced can't open a new connection to it, for about ${minutes === 1 ? "a minute" : `${minutes} minutes`} until every copy is replaced`;
     switch (step.rotation.mode) {
       case "dual":
         return `${head}: it accepts the old and the new value while the app's copies switch, and is ${started}.`;
       case "swap":
-        return `${head}: a short swap; from its change on, a copy of the app can't open a new connection to it until that copy runs on the new value. It is ${started}.`;
+        return `${head}: a short swap; from its change on, ${without}. It is ${started}.`;
       case "restart":
-        return `${head}: ${started}, and a copy of the app can't use it until that copy runs on the new value.`;
+        return `${head}: ${started}. From then on, ${without}.`;
     }
   }
   // In Portainer the stack's env names every service's values, so the stack plan's apply creates
@@ -826,7 +830,7 @@ async function approve(
   const details = [
     ...(consequence === undefined ? [] : [consequence.line]),
     `New values made on this computer replace ${services.length === 0 ? "" : `the generated secrets of ${listText(services)}${secrets.length === 0 ? "" : " and "}`}${secrets.length === 0 ? "" : "the app's own secrets"} in the ${deps.paths.environment} environment ${target.where}${resumed}:`,
-    ...steps.map((step) => `  ${stepText(step, target)}`),
+    ...steps.map((step) => `  ${stepText(plan, step, target)}`),
     ...secrets.map((line) => `  ${line}`),
     ...actions.map((line, i) => `${i + 1}. ${line}`),
     services.length === 0

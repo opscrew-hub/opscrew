@@ -202,10 +202,11 @@ new values, since a Swarm replaces its copies one by one:
 few seconds, and its open connections close. MySQL, Valkey, Redis and Dragonfly accept both passwords
 until every copy of the app has moved. PostgreSQL, MongoDB, MariaDB and the others of the
 [short swap](credential-rotation.md#services) don't: from the change on, a copy can't open a new
-connection until it is replaced. Swarm replaces one copy after another and watches each for 30
-seconds, so with several copies that takes longer. For PostgreSQL behind PgBouncer, or a service that
-takes its password only at its start (Meilisearch, Typesense), the app's old copies can't use the
-service at all until they are replaced. Choose a quiet moment.
+connection until it is replaced. Swarm replaces one copy after another, about a minute each, so with
+five copies the last one waits about five minutes. The approval names the figure for your app. For
+PostgreSQL behind PgBouncer, or a service that takes its password only at its start (Meilisearch,
+Typesense), the app's old copies can't use the service at all until they are replaced. Choose a quiet
+moment.
 
 **Before it starts,** the app must run as its last deploy left it, with every copy healthy and no release
 command running. On your own Swarm, also as this computer last deployed it. OpsCrew says what differs
