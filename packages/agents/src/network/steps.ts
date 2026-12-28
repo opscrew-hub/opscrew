@@ -1,16 +1,20 @@
 import { isIP } from "node:net";
 import {
   type NetworkFilterParams,
+  type NetworkFilterRule,
   type NetworkStepParams,
   TAILSCALE_INTERFACE,
 } from "@opscrew/connector-ssh-host";
 import { APP_KAMAL_PROXY_SERVICE } from "@opscrew/iac-templates";
 import {
+  type AdminPort,
   APP_SERVER,
+  adminPortsOf,
   appCopies,
   appCopyServers,
   type DeployPlan,
   isMeshOnlyNetwork,
+  isNativeGamePage,
   MONITORING_GRAFANA_PORT,
   MONITORING_PUSH_PORT,
   monitoringServerName,
@@ -40,9 +44,9 @@ export interface ServerNetworkFacts {
   wireguardInterfaces: readonly string[];
   /**
    * Each port published on this server's private address (iac-templates' `publishedOnNetwork`);
-   * `dashboard` marks a dashboard's (Beszel's, Portainer's).
+   * `dashboard` marks a dashboard's (Beszel's, Portainer's), `page` names an admin page's.
    */
-  published: readonly { service: string; port: number; dashboard?: boolean }[];
+  published: readonly { service: string; port: number; dashboard?: boolean; page?: string }[];
   /** The port sshd listens on, from the server's facts (`networkSshPort`). */
   sshPort: number;
   /** Peer names that have a recorded 256-bit preshared key for this server (#196). */
@@ -54,7 +58,9 @@ const OPSCREW_INTERFACE = /^wg-opscrew\d+$/;
 
 /** What the network's steps read of a plan. */
 type NetworkPlan = Pick<DeployPlan, "network" | "target" | "observability" | "retarget"> &
-  Partial<Pick<DeployPlan, "app" | "processes" | "services" | "scaling">>;
+  Partial<
+    Pick<DeployPlan, "app" | "processes" | "services" | "scaling" | "adminPorts" | "gameServer">
+  >;
 
 /** Every server beside `app` that may run a copy of the app, but `server`. */
 function copiesBut(plan: NetworkPlan, server: string): string[] {
@@ -97,8 +103,48 @@ function onNetwork(plan: NetworkPlan, server: string) {
 }
 
 /**
+ * Who may open an admin page of the app's server (120): the devices granted it, and nothing else.
+ * Its name and theirs go into the host plan's text.
+ */
+function pageRule(plan: NetworkPlan, page: Pick<AdminPort, "name" | "port">): NetworkFilterRule {
+  const granted = new Set(
+    plan.network?.grants.filter((g) => g.service === page.name).map((g) => g.device),
+  );
+  const devices = hasPublicAddress(plan, APP_SERVER)
+    ? (plan.network?.devices.filter((d) => granted.has(d.name)) ?? [])
+    : [];
+  return {
+    port: page.port,
+    sources: devices.map((d) => d.address),
+    page: { name: page.name, devices: devices.map((d) => d.name) },
+  };
+}
+
+/** True when the plan lists an admin page of a game that runs without Docker on `server` (120). */
+export function hasNativePage(plan: NetworkPlan, server: string): boolean {
+  return server === APP_SERVER && adminPortsOf(plan).some((page) => isNativeGamePage(plan, page));
+}
+
+/**
+ * The granted admin pages of a game that runs without Docker (120), which `planNetwork` opens in
+ * ufw on the app's server; undefined when no device has one.
+ */
+export function nativePageRules(
+  plan: NetworkPlan,
+  server: string,
+): NetworkFilterRule[] | undefined {
+  if (server !== APP_SERVER) return undefined;
+  const rules = adminPortsOf(plan)
+    .filter((page) => isNativeGamePage(plan, page))
+    .map((page) => pageRule(plan, page))
+    .filter((rule) => rule.sources.length > 0);
+  return rules.length > 0 ? rules : undefined;
+}
+
+/**
  * The `network-filter` rules of the server `server`: a service's published port admits the app's
- * server and the devices granted that service; a dashboard's, every device. On a server without a
+ * server and the devices granted that service; a dashboard's, every device; an admin page's, the
+ * devices granted that page and nothing else, not even the app's server. On a server without a
  * public address no device is admitted: none can reach it. On the server the monitoring stack runs
  * on (`monitoringServerName`; for a plan that sends to another environment's, its interface for
  * this network), the stack's front admits the network's other servers, which push to it, and
@@ -134,8 +180,11 @@ export function networkFilterRules(
     if (replica.server === server) return undefined;
     return network.members.find((m) => m.name === replica.server)?.address;
   };
-  const rules = published.map(({ service, port, dashboard }) => {
+  const grantedTo = (name: string) =>
+    network.grants.filter((g) => g.service === name).map((g) => deviceAddress(g.device));
+  const rules = published.map(({ service, port, dashboard, page }) => {
     if (dashboard === true) return { port, sources: devices() };
+    if (page !== undefined) return pageRule(plan, { name: page, port });
     if (service === APP_KAMAL_PROXY_SERVICE) {
       // Only the front server (`app`), plus `previous` during an active retarget move while it still proxies.
       const sources = [...new Set([app, previous?.address])].filter(
@@ -143,12 +192,9 @@ export function networkFilterRules(
       );
       return { port, sources };
     }
-    const granted = network.grants
-      .filter((g) => g.service === service)
-      .map((g) => deviceAddress(g.device));
     const standby = standbyAddress(service);
     const sources = [
-      ...new Set([app, ...copyAddresses, previous?.address, ...granted, standby]),
+      ...new Set([app, ...copyAddresses, previous?.address, ...grantedTo(service), standby]),
     ].filter((a): a is string => a !== undefined);
     return { port, sources };
   });
@@ -169,7 +215,9 @@ function otherInterfaces(wireguardInterfaces: readonly string[], iface: string):
 
 /** Whether a server publishes a service that a copy of the app uses. */
 export function servesCopies(published: ServerNetworkFacts["published"]): boolean {
-  return published.some((p) => p.dashboard !== true && p.service !== APP_KAMAL_PROXY_SERVICE);
+  return published.some(
+    (p) => p.dashboard !== true && p.page === undefined && p.service !== APP_KAMAL_PROXY_SERVICE,
+  );
 }
 
 /**

@@ -906,6 +906,7 @@ async function registerPlatformRunner(
 
 /** The steps that say in `opscrew.note=` lines what they left undone (`ApplyResult.notes`). */
 const NOTED_STEPS: ReadonlySet<HostStepId> = new Set([
+  "admin-ports",
   "autoscale",
   "copy-control",
   "pool-rehearsal",

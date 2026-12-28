@@ -1438,6 +1438,13 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
           if ("dataEncryption" in node && key === "tuning") continue;
           if ("running" in node && key === "tuning") continue;
           if ("generatedBy" in node && key === "tuned") continue;
+          // Feature 120: `adminPorts`, and a page's grant to a device (`access: admin`).
+          if (key === "adminPorts" && "schemaVersion" in node) continue;
+          if (key === "access" && "device" in node && "service" in node) {
+            const access = value as { enum: string[] };
+            out[key] = { ...access, enum: access.enum.filter((name) => name !== "admin") };
+            continue;
+          }
           // Issue #599: the names an edge has its certificates for.
           if ("generatedBy" in node && key === "edgeNames") continue;
           // Feature 105: `retarget.lost`, a move off a server that is gone.

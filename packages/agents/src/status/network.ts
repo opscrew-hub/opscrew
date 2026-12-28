@@ -6,7 +6,14 @@
  */
 import { plural } from "@opscrew/core";
 import { APP_KAMAL_PROXY_SERVICE, serviceSpec } from "@opscrew/iac-templates";
-import { APP_SERVER, type DeployPlan, isMeshOnlyNetwork } from "@opscrew/plan-schema";
+import {
+  type AdminPort,
+  APP_SERVER,
+  adminPortsOf,
+  type DeployPlan,
+  isMeshOnlyNetwork,
+  type Network,
+} from "@opscrew/plan-schema";
 import type { NetworkLink } from "../network";
 
 /** A service a server should publish on its private address and does not. */
@@ -15,6 +22,8 @@ export interface UnpublishedPort {
   service: string;
   port: number;
   address: string;
+  /** The admin page's name (feature 120), when the port is a page's. */
+  page?: string;
 }
 
 /** `5 seconds ago`, `3 minutes ago`, `2 hours ago` or `4 days ago`. */
@@ -53,6 +62,22 @@ export function serviceWords(plan: DeployPlan, name: string): string {
   if (name === APP_KAMAL_PROXY_SERVICE) return "The app proxy";
   const service = plan.services.find((s) => s.name === name);
   return service === undefined ? name : `${serviceSpec(service.kind).title} (${name})`;
+}
+
+/** `the admin page dashboard (TCP port 8080)`. */
+export function pageWords(page: Pick<AdminPort, "name" | "port">): string {
+  return `the admin page ${page.name} (TCP port ${page.port})`;
+}
+
+/**
+ * What a grant lets its device do: `device laptop to PostgreSQL (db), full`, or of an admin page
+ * (feature 120) `device laptop may open the admin page dashboard (TCP port 8080)`.
+ */
+export function grantWords(plan: DeployPlan, grant: Network["grants"][number]): string {
+  const page = adminPortsOf(plan).find(({ name }) => name === grant.service);
+  return page === undefined
+    ? `device ${grant.device} to ${serviceWords(plan, grant.service)}, ${grant.access}`
+    : `device ${grant.device} may open ${pageWords(page)}`;
 }
 
 /**
@@ -110,13 +135,13 @@ export function networkStatusLines(
     );
   }
   if (!meshOnly && network.devices.length === 0) lines.push("  Devices: none");
-  for (const grant of network.grants) {
-    lines.push(
-      `  Access: device ${grant.device} to ${serviceWords(plan, grant.service)}, ${grant.access}`,
-    );
-  }
-  if (!meshOnly && network.grants.length === 0) {
+  for (const grant of network.grants) lines.push(`  Access: ${grantWords(plan, grant)}`);
+  if (!meshOnly && network.grants.every((grant) => grant.access === "admin")) {
     lines.push("  Access to databases and caches: none");
+  }
+  for (const page of adminPortsOf(plan)) {
+    if (network.grants.some((grant) => grant.service === page.name)) continue;
+    lines.push(`  Access to ${pageWords(page)}: no device`);
   }
   lines.push(
     network.publicSsh
@@ -124,6 +149,12 @@ export function networkStatusLines(
       : "  Public SSH: closed on every server (SSH answers only on the private network)",
   );
   for (const port of unpublished) {
+    if (port.page !== undefined) {
+      lines.push(
+        `  Warning: ${pageWords({ name: port.page, port: port.port })} doesn't answer yet: server ${port.server} doesn't publish it on its private address ${port.address}:${port.port}. Run \`opscrew provision${flag}\`, and let the deploy of its pull request run.`,
+      );
+      continue;
+    }
     const who = port.server === APP_SERVER ? "the devices granted it" : "the app";
     lines.push(
       `  Warning: ${serviceWords(plan, port.service)} on server ${port.server} is not published on its private address ${port.address}:${port.port}, so ${who} can't reach it. Run \`opscrew provision${flag}\` to fix it.`,

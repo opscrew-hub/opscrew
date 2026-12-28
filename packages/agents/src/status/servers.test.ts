@@ -5,6 +5,7 @@ import { OpsCrewError } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { splitPlan } from "../network/__fixtures__/plans";
 import { recordServerAddress } from "../shared";
 import { writePoolRecord } from "../shared/pool-record";
 import { createTestPhaseDeps, SERVER_IPV4, testPlan } from "../testing";
@@ -256,6 +257,47 @@ describe("status of an app on two servers", () => {
     expect(report.servers?.[1]?.unpublished).toEqual([
       { service: "db", port: 5432, address: `${w.prefix}.2` },
     ]);
+  });
+
+  it("lists who may open each admin page, and warns of one that isn't published yet (feature 120)", async () => {
+    const w = await splitWorld({
+      network: (network) => ({
+        ...network,
+        grants: [{ device: "laptop", service: "dashboard", access: "admin" }],
+      }),
+      base: {
+        ...splitPlan(),
+        adminPorts: [
+          { name: "dashboard", port: 8080 },
+          { name: "metrics", port: 9090 },
+        ],
+        deploy: { ...splitPlan().deploy, strategy: "recreate" },
+      },
+    });
+    const read = async (ports: string) => {
+      const app = w.servers[APP_HOST];
+      if (app !== undefined) app.ports = ports;
+      const report = await componentStatusReport(w.deps, w.plan, {
+        services: { remote: w.remote },
+        network: w.network,
+      });
+      return { report, lines: withoutDeploys(report.lines) };
+    };
+
+    const open = await read(`app|${w.prefix}.1:8080->8080/tcp\n`);
+    const at = open.lines.findIndex((line) => line.startsWith("  Access: "));
+    expect(open.lines.slice(at, at + 4)).toEqual([
+      "  Access: device laptop may open the admin page dashboard (TCP port 8080)",
+      "  Access to databases and caches: none",
+      "  Access to the admin page metrics (TCP port 9090): no device",
+      "  Public SSH: open on every server",
+    ]);
+    expect(open.report.servers?.[0]?.unpublished).toEqual([]);
+
+    const waiting = await read("app|\n");
+    expect(waiting.lines).toContain(
+      `  Warning: the admin page dashboard (TCP port 8080) doesn't answer yet: server app doesn't publish it on its private address ${w.prefix}.1:8080. Run \`opscrew provision\`, and let the deploy of its pull request run.`,
+    );
   });
 
   it("names a server it cannot reach, and its links as not read", async () => {

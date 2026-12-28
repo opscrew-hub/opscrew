@@ -325,6 +325,21 @@ describe("credentialInventory", () => {
     ]);
     const alone = await credentialInventory(deps, testPlan());
     expect(names(alone)).not.toContain("network");
+
+    // An admin page (120) has no login of OpsCrew's: beside the cache's, nothing more to rotate.
+    const withPage = DeployPlanSchema.parse({
+      ...plan,
+      deploy: { ...plan.deploy, strategy: "recreate" },
+      adminPorts: [{ name: "dashboard", port: 8080 }],
+      network: {
+        ...plan.network,
+        grants: [
+          { device: "laptop", service: "dashboard", access: "admin" },
+          ...(plan.network?.grants ?? []),
+        ],
+      },
+    });
+    expect(names(await credentialInventory(deps, withPage))).toEqual(names(list));
   });
 
   it("lists the Access and Tunnel tokens of a server behind the tunnel, and the Cloudflare token", async () => {

@@ -13,6 +13,7 @@ import {
 } from "@opscrew/plan-schema";
 import { companionFolders } from "./companion-folders";
 import { memoryLimit } from "./components";
+import { pagePorts } from "./network";
 import { composeLiteral, hardened } from "./services";
 
 /** Where companion services are rendered. */
@@ -181,8 +182,8 @@ export function companionsInOrder(plan: Pick<DeployPlan, "companions">): Compani
  * Renders every enabled companion in `plan.companions` with non-negotiable container hardening
  * (`no-new-privileges:true`, `cap_drop: [ALL]`, strictly allowlisted `cap_add`, isolated `internal`
  * network, bounded `json-file` logging, explicit memory limits, `restart: unless-stopped`,
- * exec-form command/entrypoint/healthcheck, declared `storage.volumes` mounts, and optional public
- * ports on server targets).
+ * exec-form command/entrypoint/healthcheck, declared `storage.volumes` mounts, and on server targets
+ * optional public ports and the admin pages a device is granted).
  */
 export function renderCompanions(
   plan: DeployPlan,
@@ -203,9 +204,12 @@ export function renderCompanions(
     });
     const ports =
       options.kind === "server"
-        ? (companion.publicPorts ?? []).map(
-            (entry) => `${entry.port}:${entry.containerPort ?? entry.port}/${entry.protocol}`,
-          )
+        ? [
+            ...(companion.publicPorts ?? []).map(
+              (entry) => `${entry.port}:${entry.containerPort ?? entry.port}/${entry.protocol}`,
+            ),
+            ...pagePorts(plan, companion.name),
+          ]
         : [];
     const dependsOn = companionDependsOn(companion, companionsByName, options);
     const healthcheck =

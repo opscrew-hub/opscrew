@@ -72,8 +72,11 @@ function grantedService(
 ): { service: PlanService; access: VpnGrantResult["access"] } {
   const grants = plan.network?.grants ?? [];
   const grant = grants.find((g) => g.device === device && g.service === serviceName);
-  if (grant === undefined) {
-    const others = grants.filter((g) => g.device === device).map((g) => g.service);
+  // An admin page's grant (120) has no login of OpsCrew's.
+  if (grant === undefined || grant.access === "admin") {
+    const others = grants
+      .filter((g) => g.device === device && g.access !== "admin")
+      .map((g) => g.service);
     throw new OpsCrewError(
       "INVALID_INPUT",
       `Device ${device} has no login to ${serviceName}, so there is none to rotate. Nothing was changed.`,
