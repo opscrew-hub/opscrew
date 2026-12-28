@@ -360,8 +360,9 @@ minutes and the same containers stay up for 30 seconds, before it says that the 
 comes twice the longest that a service may take to start, since a version that Swarm goes back to has
 to start again too: [`deploy.healthTimeoutSeconds`](zero-downtime.md#an-app-that-starts-slowly), the
 start period and tries of a [health check of your own](apps-without-web.md), or 5 minutes for an app
-with [companions](companions.md), more when their health checks need it. When one doesn't,
-it names the service and what Docker says of it.
+with [companions](companions.md), more when their health checks need it. Each further copy of the app
+or a worker adds a minute and its own time to start, since Swarm replaces them one after another. When
+a service doesn't get there, it names the service and what Docker says of it.
 
 ### Moving between Docker Compose and your Swarm
 

@@ -100,7 +100,12 @@ Built one after another: `T11301` (shared `plan-schema`), `T11302`, `T11303`, th
     `packages/agents/src/rotate/portainer-localhost.ts` (takes one stack plan per round);
     `packages/agents/src/own/swarm-stages.ts`, `packages/agents/src/provision/own-swarm.ts` (the
     wait for replaced copies, shared with a Portainer's Swarm);
-    `packages/agents/src/move/deploys.ts` (a refusal under the deploy hold releases it)
+    `packages/agents/src/move/deploys.ts` (a refusal under the deploy hold releases it);
+    `packages/agents/src/own/swarm.test.ts` (the test of that wait);
+    `packages/agents/src/provision/{portainer-flow,portainer.test}.ts`,
+    `packages/agents/src/portainer/__fixtures__/swarm.ts` (provision's apply refuses once a rotation
+    began or changed the stack after its plan, and says how an app starts again whose networks were
+    removed)
   - **Reads:** `plan.md` D3; `research.md` R4
   - **Depends:** T11303
   - **Accept:** FR-11306, FR-11307.
