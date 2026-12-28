@@ -9,7 +9,7 @@ import {
 } from "@opscrew/connector-ssh-host";
 import type { ApprovalRequest } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
-import { fakeSecret } from "@opscrew/core/testing";
+import { dotenvxFile, dotenvxValue, fakeSecret } from "@opscrew/core/testing";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { runDns } from "../dns/run";
@@ -213,6 +213,20 @@ describe("the Steam login a native game needs (#636)", () => {
     expect(await readSteamLogin(s.deps)).toEqual({});
     await install(s);
     expect(await readSteamLogin(s.deps)).toEqual(login);
+  });
+
+  it("stops at an encrypted OPSCREW_APP_ENV_FILE, and keeps nothing of it (116)", async () => {
+    const s = await setup({ env: { OPSCREW_APP_ENV_FILE: "values.env" } });
+    const value = dotenvxValue("steam");
+    await writeFile(
+      join(s.deps.paths.root, "values.env"),
+      dotenvxFile([`OPSCREW_GAME_STEAM_USER=${USER}`, `OPSCREW_GAME_STEAM_PASSWORD=${value}`]),
+    );
+    const error = await errorOf(requireSteamLogin(s.deps, s.plan));
+    expect(said(error)).toContain("values.env is encrypted with dotenvx");
+    expect(said(error)).toContain("Decrypt it into a file outside the repository");
+    expect(said(error)).not.toContain(value);
+    expect(await readSteamLogin(s.deps)).toEqual({});
   });
 
   it("takes the login off the server when the game leaves native LinuxGSM and its files stay", async () => {
