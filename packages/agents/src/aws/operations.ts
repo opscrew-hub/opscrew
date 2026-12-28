@@ -21,6 +21,7 @@ import {
   AwsTargetSchema,
   awsCloudFrontLiveNames,
   type DeployPlan,
+  isAwsEc2EbsDatabaseService,
   type ProjectFacts,
   readArtifact,
   requireWebProcess,
@@ -125,6 +126,58 @@ function statusInput(deps: Pick<PhaseDeps, "paths">, plan: DeployPlan, target: A
 const serviceLine = (s: ManagedCloudStatusSummary["services"][number]) =>
   `Service ${s.name} (${s.service}): ${s.status}${s.detail === undefined ? "" : ` — ${s.detail}`}`;
 
+/** Resolves the database identifier: `database_instance` output for EC2+EBS, else canonical RDS id. */
+async function resolveAwsDbInstance(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  target: AwsTarget,
+  engine?: IacEngine,
+): Promise<string> {
+  const service = target.components.database?.service ?? "";
+  if (isAwsEc2EbsDatabaseService(service) && engine !== undefined) {
+    const infraDir = path.resolve(deps.paths.root, plan.infra.dir);
+    const outputs = await previousOutputs(engine, infraDir, deps.env).catch(
+      (): Record<string, unknown> => ({}),
+    );
+    if (typeof outputs.database_instance === "string" && outputs.database_instance !== "") {
+      return outputs.database_instance;
+    }
+  }
+  return awsDbIdentifier(plan.app.name, deps.paths.environment);
+}
+
+/** Formats EC2+EBS database status lines (instance, EBS volume, DLM daily snapshot schedule). */
+async function ec2DbStatusLines(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  target: AwsTarget,
+  connector: ManagedCloudConnector,
+  engine?: IacEngine,
+): Promise<string[]> {
+  const db = target.components.database;
+  if (db === undefined || !isAwsEc2EbsDatabaseService(db.service)) return [];
+  const instance = await resolveAwsDbInstance(deps, plan, target, engine);
+  const retentionRaw = db.config.backupRetentionDays;
+  const retentionDays =
+    typeof retentionRaw === "number" && Number.isInteger(retentionRaw) && retentionRaw >= 1
+      ? retentionRaw
+      : 7;
+  const dlmText = target.guardrails.automatedBackups
+    ? `DLM daily snapshots: enabled (retain ${retentionDays} days)`
+    : "DLM daily snapshots: off";
+  if (instance.startsWith("ec2-ebs:") && connector.readDatabase !== undefined) {
+    const facts = await connector
+      .readDatabase({ region: target.region, service: db.service, instance })
+      .catch(() => undefined);
+    if (facts !== undefined) {
+      return [
+        `Database (${db.service}): instance ${facts.instanceId ?? "unknown"} (${facts.size}), EBS volume ${facts.volumeId ?? "unknown"} (${facts.storageGb} GiB gp3, encrypted), ${dlmText}.`,
+      ];
+    }
+  }
+  return [`Database (${db.service}): ${dlmText}.`];
+}
+
 /**
  * `opscrew status` for AWS targets: compute health, the app's address (`app_endpoint`), managed
  * services, and CloudWatch alarms.
@@ -142,6 +195,7 @@ export async function runAwsStatus(
   const plugin = await loadAwsPlugin(deps, options);
   const connector = resolveAwsConnector(plugin, deps, options);
   const files = await bucketStatusLines(deps, { plan, connector, region: target.region });
+  const ec2DbLines = await ec2DbStatusLines(deps, plan, target, connector, options.engine);
   if (!readsCompute(target)) {
     await requireManagedAccess(deps, plugin, connector);
     const address = await readManagedAddress(deps, plan, ADDRESS_OUTPUTS, options.engine);
@@ -154,6 +208,7 @@ export async function runAwsStatus(
       `AWS ${target.preset} (${target.compute}) in ${target.region}: your AWS access works. OpsCrew doesn't read whether this compute runs; \`opscrew verify\` checks that the app answers.`,
       ...(address === undefined ? [] : [`App address: ${address}`]),
       ...services.map(serviceLine),
+      ...ec2DbLines,
       ...files,
     ].map((line) => deps.redactor.redact(line));
     return { lines, ...(address === undefined ? {} : { address }) };
@@ -165,6 +220,7 @@ export async function runAwsStatus(
     ...(address === undefined ? [] : [`App address: ${address}`]),
     `Compute: ${status.compute.kind} — ${status.compute.status}${status.compute.runningCount === undefined ? "" : ` (${status.compute.runningCount}/${status.compute.desiredCount ?? status.compute.runningCount} running)`}`,
     ...status.services.map(serviceLine),
+    ...ec2DbLines,
     ...(status.alarms ?? []).map(
       (a) => `Alarm ${a.name}: ${a.state}${a.reason === undefined ? "" : ` — ${a.reason}`}`,
     ),
@@ -385,21 +441,27 @@ function awsDbIdentifier(appName: string, environment: string): string {
 /** Lists managed RDS/AWS snapshots for the app. */
 export async function runAwsSnapshotList(
   deps: PhaseDeps,
-  options: AwsPlanInput = {},
+  options: AwsPlanInput & { readonly engine?: IacEngine } = {},
 ): Promise<readonly ManagedCloudSnapshotEntry[]> {
   const { plan, target } = await resolvePlanAndTarget(deps, options);
   const plugin = await loadAwsPlugin(deps, options);
   const connector = resolveAwsConnector(plugin, deps, options);
+  const service = target.components.database?.service;
   return connector.listSnapshots({
     region: target.region,
-    identifierPrefix: awsDbIdentifier(plan.app.name, deps.paths.environment),
+    identifierPrefix: await resolveAwsDbInstance(deps, plan, target, options.engine),
+    ...(service === undefined ? {} : { service }),
   });
 }
 
-/** Takes a manual RDS snapshot for the app's database. */
+/** Takes a manual RDS or EC2+EBS snapshot for the app's database. */
 export async function runAwsSnapshotTake(
   deps: PhaseDeps,
-  options: AwsPlanInput & { readonly instanceId?: string; readonly snapshotId?: string } = {},
+  options: AwsPlanInput & {
+    readonly engine?: IacEngine;
+    readonly instanceId?: string;
+    readonly snapshotId?: string;
+  } = {},
 ): Promise<ManagedCloudSnapshotEntry> {
   const { plan, target } = await resolvePlanAndTarget(deps, options);
   const plugin = await loadAwsPlugin(deps, options);
@@ -409,7 +471,8 @@ export async function runAwsSnapshotTake(
     plugin,
     connector,
     region: target.region,
-    instanceId: options.instanceId ?? awsDbIdentifier(plan.app.name, deps.paths.environment),
+    instanceId:
+      options.instanceId ?? (await resolveAwsDbInstance(deps, plan, target, options.engine)),
     ...(options.snapshotId === undefined ? {} : { snapshotId: options.snapshotId }),
   });
 }
@@ -431,10 +494,10 @@ export async function awsApp(deps: PhaseDeps, options: AwsPlanInput = {}): Promi
   };
 }
 
-/** The app's RDS database, for what OpsCrew does with its backups. */
+/** The app's RDS or EC2+EBS database, for what OpsCrew does with its backups. */
 export async function awsDatabase(
   deps: PhaseDeps,
-  options: AwsPlanInput = {},
+  options: AwsPlanInput & { readonly engine?: IacEngine } = {},
 ): Promise<ManagedDatabaseAt> {
   const { plan, target } = await resolvePlanAndTarget(deps, options);
   const plugin = await loadAwsPlugin(deps, options);
@@ -443,7 +506,7 @@ export async function awsDatabase(
     connector: resolveAwsConnector(plugin, deps, options),
     region: target.region,
     service: target.components.database?.service ?? "rds-postgres",
-    instance: awsDbIdentifier(plan.app.name, deps.paths.environment),
+    instance: await resolveAwsDbInstance(deps, plan, target, options.engine),
   };
 }
 
@@ -851,14 +914,23 @@ async function destroy(
     if (planSummary.changes.length === 0) {
       return { planSummary, destroyed: false, recordsLeft: await bucket.alone() };
     }
-    await requireNoCopies(deps, plan, () => awsDatabase(deps, { ...options, plan }));
+    await requireNoCopies(deps, plan, () =>
+      awsDatabase(deps, { ...options, plan, engine: options.engine }),
+    );
     // The outputs that name the domain's records, read before the destroy removes them.
     const outputs = await outputsBeforeDestroy(deps, options.engine, plan);
+    const dbService = target.components.database?.service ?? "";
+    const isEc2Db = isAwsEc2EbsDatabaseService(dbService);
+    const ec2DbDestroyHint = isEc2Db
+      ? options.deleteData === true
+        ? " Skips the final EBS snapshot and deletes tagged DLM EBS snapshots."
+        : " Takes a final EBS snapshot ($0.05/GB-mo incremental) before stopping the DB instance and destroying resources."
+      : "";
 
     const decision = await deps.approvals.request({
       kind: "iac-apply",
       title: `Destroy AWS deployment ${plan.app.name} in ${target.region}`,
-      details: `Destroys ${planSummary.counts.delete} AWS resource(s) permanently.${bucket.text} Type "${plan.app.name}" to confirm.`,
+      details: `Destroys ${planSummary.counts.delete} AWS resource(s) permanently.${ec2DbDestroyHint}${bucket.text} Type "${plan.app.name}" to confirm.`,
       planHash: planSummary.planHash,
       allowDestroy: true,
       confirmPhrase: plan.app.name,
@@ -873,6 +945,36 @@ async function destroy(
     await bucket.approve();
     await bucket.letGo();
     await forgetDatabaseLogin(deps, plan);
+
+    // For EC2+EBS databases: take final snapshot (or clean up DLM snapshots under --delete-data)
+    // and stop the DB instance cleanly before Terraform detaches aws_volume_attachment.db.
+    const ec2DbWarnings: string[] = [];
+    if (
+      isEc2Db &&
+      typeof outputs.database_instance === "string" &&
+      outputs.database_instance !== ""
+    ) {
+      const plugin = await loadAwsPlugin(deps, options);
+      const connector = resolveAwsConnector(plugin, deps, options);
+      if (connector.prepareDatabaseDestroy !== undefined) {
+        const prep = await connector.prepareDatabaseDestroy({
+          region: target.region,
+          service: dbService,
+          instance: outputs.database_instance,
+          deleteData: options.deleteData === true,
+        });
+        for (const w of prep.warnings ?? []) {
+          const redacted = deps.redactor.redact(w);
+          ec2DbWarnings.push(redacted);
+          deps.reporter.warn(redacted);
+        }
+        if ((prep.deletedSnapshots ?? []).length > 0) {
+          deps.reporter.info(
+            `Deleted ${prep.deletedSnapshots?.length} tagged EBS snapshot(s) under --delete-data.`,
+          );
+        }
+      }
+    }
 
     const applyResult = await options.engine.apply(
       infraDir,
@@ -916,7 +1018,7 @@ async function destroy(
         provider: "AWS",
         ...written,
       });
-    const recordsLeft = await endDestroy(deps, records, bucket);
+    const recordsLeft = [...(await endDestroy(deps, records, bucket)), ...ec2DbWarnings];
     return { planSummary, destroyed: true, recordsLeft };
   } finally {
     await bucket.close();

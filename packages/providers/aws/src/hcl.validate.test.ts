@@ -310,6 +310,26 @@ const VARIANTS: ReadonlyArray<{
       "pins.budgetCapUsd=250",
     ],
   },
+  {
+    name: "ec2-compose with co-located EC2+EBS PostgreSQL (114 Wave 1)",
+    preset: "lean",
+    sets: ["compute.service=ec2-compose", "database.service=ec2-ebs-postgres"],
+  },
+  {
+    name: "ec2-compose with co-located EC2+EBS MariaDB (114 Wave 1)",
+    preset: "lean",
+    sets: ["compute.service=ec2-compose", "database.service=ec2-ebs-mariadb"],
+  },
+  {
+    name: "ecs-fargate production-ha with dedicated private EC2+EBS PostgreSQL (114 Wave 1)",
+    preset: "production-ha",
+    sets: ["database.service=ec2-ebs-postgres"],
+  },
+  {
+    name: "ecs-fargate production-ha with dedicated private EC2+EBS MySQL (114 Wave 1)",
+    preset: "production-ha",
+    sets: ["database.service=ec2-ebs-mysql", "database.instanceType=t4g.small"],
+  },
 ];
 
 describe.skipIf(!IT_ENABLED)("034 AWS HCL passes tofu validate on every compute (#87)", () => {

@@ -168,8 +168,26 @@ approval names the account, subscription or project.
 | `snapshot delete <id>` | Deletes one you took, after you type its id. The daily ones stay: OpsCrew says until when the cloud keeps them. Azure can't delete a single backup of a MySQL database, so there yours stay as long, too |
 | `snapshot schedule on --keep <days>` | Sets how many days the cloud keeps its daily backups, in the plan; `npx opscrew provision` then sets it. Without `--keep` it says how long now |
 
-The days `--keep` takes: 1 to 35 for RDS and Azure's MySQL, 7 to 35 for Azure's PostgreSQL, and 1 to
-365 for Cloud SQL. The daily backups can't be turned off there, or taken more or less often.
+The days `--keep` takes: 1 to 35 for RDS and Azure's MySQL, 7 to 35 for Azure's PostgreSQL, 1 to
+365 for Cloud SQL, and 1 to 1000 for AWS EC2 + EBS container databases (`ec2-ebs-postgres`,
+`ec2-ebs-mysql`, `ec2-ebs-mariadb`, scheduled by Amazon DLM). On managed RDS/Azure/Cloud SQL, the
+daily backups can't be turned off or taken more or less often.
+
+### EC2 + EBS container databases on AWS (`ec2-ebs-*`)
+
+For an AWS app using `ec2-ebs-postgres`, `ec2-ebs-mysql`, or `ec2-ebs-mariadb`:
+
+- **Snapshots:** Amazon DLM schedules daily EBS snapshots of the dedicated encrypted data volume
+  (holding both data files and WAL/redo logs together for crash consistency; `$0.05/GB-mo` incremental).
+  `opscrew snapshot`, `snapshot list`, and `snapshot delete` manage on-demand EC2 EBS snapshots.
+- **Restore (`opscrew restore <id>`) and drill (`opscrew restore --drill`):** run directly on the
+  database machine (never launching a public throwaway instance). OpsCrew checks free memory on the
+  machine first and refuses before any change if memory is too low. It takes a safety snapshot (for
+  restore), creates and attaches a temporary encrypted `gp3` volume from `<id>` mounted strictly by its
+  NVMe volume ID (never by UUID), starts a second container of the exact same pinned image with
+  `--network none` and bounded memory, verifies or copies into the live container through standard
+  streams without changing the live machine, private IP, or Terraform state, and removes the container
+  and volume on every outcome. `opscrew destroy` refuses while any copy volume or container remains.
 
 **On Azure, `--keep` counts for the snapshots you took by hand too:** Azure keeps both kinds equally
 long. A lower number deletes the older ones of both once `npx opscrew provision` has set it. On AWS and

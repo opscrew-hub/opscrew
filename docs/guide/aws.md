@@ -161,8 +161,36 @@ variables.
   plans anything and asks you to name it.
 - **Migrations:** each deploy runs them with [the release command](#the-release-command).
 
-Design doesn't offer what OpsCrew can't set up and connect: Aurora, DocumentDB, Keyspaces, a
-database on the instance's own disk, SES, and a database or cache
+Design also offers an opt-in **database in a container on EC2 + EBS** (`ec2-ebs-postgres`,
+`ec2-ebs-mysql`, or `ec2-ebs-mariadb`, chosen with `--set database.service=ec2-ebs-postgres`) when a
+valid private placement exists:
+
+- **Co-located separate encrypted EBS disk on `ec2-compose`:** attaches a dedicated encrypted `gp3`
+  volume (`+$1.60/mo` for 20 GiB, `$0` extra EC2, `$0` VPC endpoints, `$0` extra public IPv4) to the
+  app's EC2 host for both data files and WAL/redo logs.
+- **Dedicated private EC2 + EBS behind an existing NAT Gateway (`production-ha`):** runs a Graviton
+  (`t4g.*`) database machine in a private subnet with **no public address** (`associate_public_ip_address = false`)
+  and zero public security-group ingress (`~$8.62–$9.37/mo` on `t4g.micro` + 20 GiB `gp3` + DLM
+  snapshots, `$0` extra VPC endpoints).
+- **No NAT Gateway and no `ec2-compose`:** `design` offers RDS (`$14.00/mo`) and explains why. OpsCrew
+  never puts a database machine in a public subnet and never enables SSM Interface Endpoints
+  (`+$14.60–$21.90/mo`, which would bring EC2+EBS to `~$23.22–$31.27/mo`, more than RDS).
+- **Disk safety:** the EBS volume is located and mounted in `/etc/fstab` strictly by its NVMe volume ID
+  path (`/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_<id>`), never by `/dev/xvdf` or filesystem
+  UUID (because a restore copy carries the live disk's UUID). A volume that already holds a filesystem
+  or signature is never formatted again, and a newer AMI or `user_data` never replaces the database
+  machine unasked.
+- **Zero secrets in state or `user_data`:** passwords are set and rotated out-of-band over SSM Run
+  Command via an ephemeral SSM `SecureString` parameter (deleted immediately after), without restarting
+  the container; PostgreSQL uses ADR 0037 non-superuser logins (`app_owner` and `app_runtime`).
+- **Backups and `destroy`:** Amazon Data Lifecycle Manager (`aws_dlm_lifecycle_policy`) takes daily
+  EBS snapshots (`$0` DLM fee, `$0.05/GB-mo` incremental). `opscrew destroy` takes a final EBS snapshot
+  by default (or deletes tagged DLM snapshots under `--delete-data` + typed confirmation), stops the
+  dedicated DB instance before detaching the volume, and warns about any DLM snapshots remaining outside
+  Terraform state.
+
+Design doesn't offer what OpsCrew can't set up and connect yet: Aurora, DocumentDB, Keyspaces, SES,
+and a database or cache
 beside Lambda or Lightsail, which don't reach the private network. A plan that names one is refused
 before the apply, and the message says what to do. For mail, use a service of your own and give the
 app its settings. OpsCrew also runs the app's [workers and cron jobs](#workers-and-cron-jobs).
