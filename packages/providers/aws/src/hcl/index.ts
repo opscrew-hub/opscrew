@@ -28,8 +28,10 @@ import {
   type AwsAppSecrets,
   awsAppSecrets,
   hclParameterArn,
+  hclReleaseSecretDescribeStatement,
   hclSecretDescribeStatement,
   hclSecretsReadStatement,
+  isAwsDatabaseSecretName,
 } from "../app-secrets";
 import {
   AWS_DATABASE_NAME,
@@ -77,7 +79,7 @@ import {
   renderCloudFrontTf,
 } from "./cloudfront";
 import { renderDataTask } from "./data-task";
-import { ec2ComposeNeedsDbProfile, renderEc2DbTf } from "./ec2-db";
+import { renderEc2DbTf } from "./ec2-db";
 import {
   bucketNameAttribute,
   ec2AppRole,
@@ -744,14 +746,21 @@ ${hclSecretsReadStatement(secrets, "ReadAppSecretsForDeployment")}`
   );
   const role = (suffix: string) =>
     `"arn:\${local.partition}:iam::\${local.account_id}:role/\${local.resource_name}${suffix}"`;
-  // With a bucket the tasks also run as the app's own role.
+  const hasReleaseDbOwner =
+    ctx.target.components.database?.service === "ec2-ebs-postgres" &&
+    ctx.release !== undefined &&
+    secrets.names.some(isAwsDatabaseSecretName);
+  // With a bucket the tasks also run as the app's own role; with ec2-ebs-postgres + release,
+  // the release task uses its own execution role to read the database owner login (ADR 0037).
+  const passedRoles = [
+    role("-ecs-exec"),
+    ...(hasReleaseDbOwner ? [role("-ecs-release-exec")] : []),
+    ...(awsAppBucket(ctx.target) === undefined ? [] : [role(ECS_APP_ROLE_SUFFIX)]),
+  ];
   const passed =
-    awsAppBucket(ctx.target) === undefined
-      ? role("-ecs-exec")
-      : `[
-          ${role("-ecs-exec")},
-          ${role(ECS_APP_ROLE_SUFFIX)}
-        ]`;
+    passedRoles.length === 1
+      ? passedRoles[0]
+      : `[\n${passedRoles.map((r) => `          ${r}`).join(",\n")}\n        ]`;
   return `,
       {
         Sid    = "DeployRollout"
@@ -777,7 +786,11 @@ ${hclSecretsReadStatement(secrets, "ReadAppSecretsForDeployment")}`
         // The task definition names the secret by its full ARN, whose suffix AWS picks.
         secrets.store === "secrets-manager" && secrets.names.length > 0
           ? `,
-${hclSecretDescribeStatement("DescribeAppSecret")}`
+${hclSecretDescribeStatement("DescribeAppSecret")}${
+              hasReleaseDbOwner
+                ? `,\n${hclReleaseSecretDescribeStatement("DescribeReleaseDbSecret")}`
+                : ""
+            }`
           : ""
       }${ctx.release === undefined ? "" : hclReleaseStatements()}${(ctx.jobs ?? []).length === 0 ? "" : hclMoveJobsStatements()}`;
 }
@@ -1635,8 +1648,7 @@ resource "aws_ecr_repository_policy" "lightsail_pull" {
     const amiArch = awsComputeArchitecture(ctx.target) === "arm64" ? "arm64" : "amd64";
     const cloudFront = cloudFrontLive(ctx);
     const route53Dns01 = hostHasDnsRole(ctx.target);
-    const profile =
-      ec2Profile(ctx.target) ?? (ec2ComposeNeedsDbProfile(ctx.target) ? "db" : undefined);
+    const profile = ec2Profile(ctx.target);
     const webIngress = cloudFront ? "" : ec2WebIngress(ctx.webAllowedCidrs, ctx.sshAllowedCidrs);
     const route53RoleTf = route53Dns01
       ? `

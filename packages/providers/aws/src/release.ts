@@ -119,14 +119,14 @@ if not until(lambda: earlier() == [], 5):
     stop("The release command of an earlier deploy still runs, or AWS didn't say whether it does.", ran=False)`;
 
 /** The step's program; with `appRole`, the end of the name of the role the app has, it gets that. */
-const run = (appRole: string | undefined) => `
+const run = (appRole: string | undefined, execRoleSuffix = "-ecs-exec") => `
 image, group = os.environ["IMAGE_URI"], os.environ["LOG_GROUP"]
 identity = aws("sts", "get-caller-identity")
 account, partition = identity["Account"], identity["Arn"].split(":")[1]
 names = os.environ["SECRET_NAMES"].split()
 words, clean = release_words(image, json.loads(os.environ["RELEASE_COMMAND"]), names)
 task = json.loads(os.environ["TASK_DEFINITION"])
-task["executionRoleArn"] = f"arn:{partition}:iam::{account}:role/{service}-ecs-exec"${
+task["executionRoleArn"] = f"arn:{partition}:iam::{account}:role/{service}${execRoleSuffix}"${
   appRole === undefined
     ? ""
     : `
@@ -136,12 +136,21 @@ task["taskRoleArn"] = f"arn:{partition}:iam::{account}:role/{service}${appRole}"
 container = task["containerDefinitions"][0]
 container.update(image=image, entryPoint=words[:1], command=words[1:])
 secret = os.environ.get("APP_SECRET_ID")
+release_db_secret = os.environ.get("RELEASE_DB_SECRET_ID")
+release_db_ssm_prefix = os.environ.get("RELEASE_DB_SSM_PREFIX")
+release_db_names = set(os.environ.get("RELEASE_DB_SECRET_NAMES", "").split())
 if secret:
     start = aws("secretsmanager", "describe-secret", "--secret-id", secret)["ARN"]
 else:
     start = f"arn:{partition}:ssm:{region}:{account}:"
+release_start = aws("secretsmanager", "describe-secret", "--secret-id", release_db_secret)["ARN"] if release_db_secret else None
 for one in container.get("secrets", []):
-    one["valueFrom"] = start + one["valueFrom"]
+    if one["name"] in release_db_names and release_start:
+        one["valueFrom"] = f"{release_start}:{one['name']}::"
+    elif one["name"] in release_db_names and release_db_ssm_prefix:
+        one["valueFrom"] = f"arn:{partition}:ssm:{region}:{account}:parameter{release_db_ssm_prefix}/{one['name']}"
+    else:
+        one["valueFrom"] = start + one["valueFrom"]
 
 made = aws("ecs", "register-task-definition", "--cli-input-json", json.dumps(task))
 # Where the app itself runs, as the infrastructure has it.
@@ -219,6 +228,12 @@ export function awsReleaseSteps(input: {
   readonly secretNames: readonly string[];
   /** The Secrets Manager secret of the app's values, where that is their store. */
   readonly secretName: string | undefined;
+  /** Optional separate DB owner login override for `ec2-ebs-postgres` migrations (ADR 0037). */
+  readonly releaseDbOwner?: {
+    readonly secretNames: readonly string[];
+    readonly secretName?: string;
+    readonly ssmPrefix?: string;
+  };
   /** The end of the name of the app's own role, when it has one. */
   readonly appRole: string | undefined;
   /** The step that signs in to AWS once more. */
@@ -228,6 +243,13 @@ export function awsReleaseSteps(input: {
     `\n          ${name}: ${JSON.stringify(value).replaceAll("${{", "${{ '${{' }}")}`;
   const place = `${line("SERVICE_NAME", input.serviceName)}${line("AWS_REGION", input.region)}`;
   const { program } = input.release;
+  const owner = input.releaseDbOwner;
+  const ownerEnv =
+    owner === undefined || owner.secretNames.length === 0
+      ? ""
+      : `${line("RELEASE_DB_SECRET_NAMES", owner.secretNames.join(" "))}${owner.secretName === undefined ? "" : line("RELEASE_DB_SECRET_ID", owner.secretName)}${owner.ssmPrefix === undefined ? "" : line("RELEASE_DB_SSM_PREFIX", owner.ssmPrefix)}`;
+  const execSuffix =
+    owner !== undefined && owner.secretNames.length > 0 ? "-ecs-release-exec" : "-ecs-exec";
   return `      # A sign-in lasts an hour, and the image's build can take most of it, as can each step below.
 ${input.signIn}
       - name: Wait for the release command of an earlier deploy
@@ -240,9 +262,9 @@ ${input.signIn}
       # In the new image, with the app's own settings. The service still runs the version before it.
       - name: Run the release command (app.releaseCommand)
         shell: python3 -u {0}
-        env:${place}${line("LOG_GROUP", input.logGroup)}${line("RELEASE_COMMAND", JSON.stringify(input.release.command))}${line("SECRET_NAMES", input.secretNames.join(" "))}${input.secretName === undefined ? "" : line("APP_SECRET_ID", input.secretName)}${line("TASK_DEFINITION", JSON.stringify(input.taskDefinition))}
+        env:${place}${line("LOG_GROUP", input.logGroup)}${line("RELEASE_COMMAND", JSON.stringify(input.release.command))}${line("SECRET_NAMES", input.secretNames.join(" "))}${input.secretName === undefined ? "" : line("APP_SECRET_ID", input.secretName)}${ownerEnv}${line("TASK_DEFINITION", JSON.stringify(input.taskDefinition))}
         run: |
-${block(`${program}${ASKING}${run(input.appRole)}`)}
+${block(`${program}${ASKING}${run(input.appRole, execSuffix)}`)}
 
 ${input.signIn}
 `;
