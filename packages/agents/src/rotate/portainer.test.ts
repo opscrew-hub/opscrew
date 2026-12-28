@@ -1420,6 +1420,12 @@ describe.skipIf(!findExecutable("git"))("rotatePortainerServices on a Docker Swa
         steps.push(again.at ?? "");
         const undo = await failure(w.rotate(["db", "cache"], { undo: true }));
         expect(undo.message).toContain("can no longer be undone");
+        // Nor does the hint for another version of OpsCrew offer it.
+        w.docker.stale.add("cache");
+        expect((await failure(w.rotate(["db", "cache"]))).hint).toBe(
+          "Put the plan back as it was when the rotation began and use the same version of OpsCrew, then run `opscrew rotate db cache` to finish it.",
+        );
+        w.docker.stale.clear();
         await w.rotate(["db", "cache"]);
       }
       expectOn(w, next, old);

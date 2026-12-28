@@ -797,6 +797,10 @@ describe("rotateServices on the user's own Docker Swarm (#631)", () => {
         expect(refused.message).toBe(
           "cache runs on your Docker Swarm with another password than this computer keeps, so OpsCrew does not go on with the rotation. Nothing was changed.",
         );
+        // It can no longer be undone.
+        expect(refused.hint).toBe(
+          "Put the plan back as it was when the rotation began and use the same version of OpsCrew, then run `opscrew rotate db cache` to finish it.",
+        );
         sendByHand(w, before);
       }
       const next = await pendingNew(w);

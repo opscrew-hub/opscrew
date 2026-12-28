@@ -90,13 +90,14 @@ export interface DockerRotationTarget {
   valuesText: string;
   /**
    * Stops before the approval when the target can't take the rotation of `hash` (with what to
-   * do); also before an undo. `begun` is false while nothing of the rotation was changed yet.
+   * do); also before an undo. `step` is how far the rotation got, undefined while it changed
+   * nothing yet.
    */
   check(
     steps: readonly ServiceStep[],
     values: RotationValues,
     hash: string,
-    begun: boolean,
+    step: PendingRotation["step"] | undefined,
   ): Promise<void>;
   /**
    * Runs the rotation's (or its undo's) units under the target's own lock or pause; `rotation`
@@ -712,11 +713,11 @@ export async function rotateThroughDocker(
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       `The plan of the unfinished rotation of ${listText(began.names)} changed since it was approved (as ${began.hash}), so OpsCrew does not go on with it. Nothing was changed.`,
-      { hint: asItBegan(again) },
+      { hint: asItBegan(again, began.step) },
     );
   }
-  await target.check(steps, values, began?.hash ?? identity, began !== undefined);
-  await requireCurrentStart(target, plan, steps, { again, flags, begun: began !== undefined });
+  await target.check(steps, values, began?.hash ?? identity, began?.step);
+  await requireCurrentStart(target, plan, steps, { again, flags, step: began?.step });
   // What the switch applies, planned now and bound into the hash, unless the switch is done.
   let done = began?.done ?? 0;
   const { switching, limit } = rotationUnits(target, steps, values, identity, done);
@@ -779,14 +780,18 @@ export async function rotateThroughDocker(
   });
 }
 
-/** How to go on with a rotation that began with another plan or version of OpsCrew. */
-export function asItBegan(again: string): string {
-  return `Put the plan back as it was when the rotation began and use the same version of OpsCrew, then run \`${again}\` to finish it or \`${again} --undo\` to put the old values back.`;
+/**
+ * How to go on with a rotation that began with another plan or version of OpsCrew and got to
+ * `step`: from "switched" on, it can no longer be undone.
+ */
+export function asItBegan(again: string, step: PendingRotation["step"]): string {
+  const undo = step === "switched" ? "" : ` or \`${again} --undo\` to put the old values back`;
+  return `Put the plan back as it was when the rotation began and use the same version of OpsCrew, then run \`${again}\` to finish it${undo}.`;
 }
 
 /**
  * Refuses, before anything changes, a service a step runs commands in that does not run on the
- * target (the commands run in its container) while the rotation has not `begun` (one that began
+ * target (the commands run in its container) while the rotation has no `step` yet (one that began
  * goes on, and its switch starts the service again; provision refuses while it is unfinished), or
  * whose container still runs another start command than the catalog's (one from before 025, or a
  * plan change not deployed yet): only the catalog's start writes the container file of its current
@@ -798,9 +803,9 @@ async function requireCurrentStart(
   target: DockerRotationTarget,
   plan: DeployPlan,
   steps: readonly ServiceStep[],
-  run: { again: string; flags: string; begun: boolean },
+  run: { again: string; flags: string; step: PendingRotation["step"] | undefined },
 ): Promise<void> {
-  const { again, flags, begun } = run;
+  const { again, flags, step } = run;
   const services = [
     ...new Set(
       steps
@@ -811,7 +816,7 @@ async function requireCurrentStart(
   for (const service of services) {
     const running = await target.startCommand(service.name);
     if (running === undefined) {
-      if (begun) continue;
+      if (step !== undefined) continue;
       throw new OpsCrewError(
         "PHASE_PRECONDITION",
         `${service.name} (${serviceSpec(service.kind).title}) is not running ${target.where}, so OpsCrew can't change its value. Nothing was changed.`,
@@ -826,9 +831,10 @@ async function requireCurrentStart(
       `${service.name} ${target.where} still runs on a start command from before this version of OpsCrew (or one the plan changed since it was last deployed), so its container has no file of its current value for the rotation to change. Nothing was changed.`,
       {
         // Provision refuses while a rotation is unfinished.
-        hint: begun
-          ? asItBegan(again)
-          : `Run \`opscrew provision${flags}\` first: it creates ${service.name} again on the plan's start command. Then run the command again.`,
+        hint:
+          step !== undefined
+            ? asItBegan(again, step)
+            : `Run \`opscrew provision${flags}\` first: it creates ${service.name} again on the plan's start command. Then run the command again.`,
       },
     );
   }
@@ -1022,7 +1028,7 @@ async function undoRotation(
       { hint: `Run \`${again}\` to finish it.` },
     );
   }
-  await target.check(steps, pending, hash, true);
+  await target.check(steps, pending, hash, pending.step);
   const identity = undoHash(hash);
   const stack =
     begunRounds === 0 ? undefined : await target.prepareUndo?.(pending, identity, begunRounds);

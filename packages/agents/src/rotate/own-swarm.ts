@@ -84,7 +84,7 @@ import {
   waitForRound,
 } from "./swarm-switch";
 import { serviceValues, swapAppRecord } from "./values";
-import { type RotationValues, rotateCommand } from "./values-pending";
+import { type PendingRotation, type RotationValues, rotateCommand } from "./values-pending";
 
 /** Where it runs, in the plan's and the reporter's words. */
 const WHERE = "on your Docker Swarm";
@@ -105,8 +105,8 @@ interface Manager {
   /** The stack file of a run, and what else the deploy sends. */
   render: (run: number) => ReturnType<typeof ownSwarmStack>;
   hold: SwarmHold;
-  /** An earlier run of the command changed something already. */
-  begun: boolean;
+  /** How far an earlier run of the command got; undefined while nothing was changed yet. */
+  step: PendingRotation["step"] | undefined;
 }
 
 /** The Swarm plan the approval covers, with the values its rounds send. */
@@ -162,14 +162,15 @@ export async function rotateOwnSwarmServices(
     return found;
   };
   /** The refusal of an app that doesn't run as this computer's last deploy left it. */
-  const notAsDeployed = (why: string, begun: boolean) =>
+  const notAsDeployed = (why: string, step: Manager["step"]) =>
     new OpsCrewError(
       "PHASE_PRECONDITION",
-      `${why}, so OpsCrew does not ${begun ? "go on with the rotation" : "rotate yet"}. Nothing was changed.`,
+      `${why}, so OpsCrew does not ${step === undefined ? "rotate yet" : "go on with the rotation"}. Nothing was changed.`,
       {
-        hint: begun
-          ? asItBegan(command)
-          : `Run \`opscrew provision${flags}\` first, then \`${again}\` again.`,
+        hint:
+          step === undefined
+            ? `Run \`opscrew provision${flags}\` first, then \`${again}\` again.`
+            : asItBegan(command, step),
       },
     );
   /** The stack's variables of the services' secrets that `values` changes. */
@@ -206,7 +207,7 @@ export async function rotateOwnSwarmServices(
     identity: string,
     sent: boolean,
   ): Promise<{ hash: string; what: string }> => {
-    const { remote, facts, running, run, render, begun } = manager();
+    const { remote, facts, running, run, render, step } = manager();
     const { rendered, configFiles, ports } = render(run);
     // The whole stack alone: the release command stays at rest.
     const whole = { stack: rendered.stack, configs: rendered.configs };
@@ -225,7 +226,7 @@ export async function rotateOwnSwarmServices(
     ) {
       throw notAsDeployed(
         "The app's stack files on your Docker Swarm differ from what the plan and this version of OpsCrew write there",
-        begun,
+        step,
       );
     }
     const swarmPlan = planSwarmDeploy(facts, {
@@ -334,7 +335,7 @@ export async function rotateOwnSwarmServices(
       where: WHERE,
       valuesText:
         "The app's stack gets the new values through one Swarm plan, sent again for each step under this approval (the values over SSH's standard input, never in a file or on a command line). Docker Swarm replaces the copies of the services a step changes, and OpsCrew goes on once every copy runs on it and none from before is left.",
-      async check(_steps, values, _hash, begun) {
+      async check(_steps, values, _hash, step) {
         await registerAppSecrets(deps, plan);
         deps.reporter.step("Connecting to your Docker Swarm manager over SSH");
         const { remote } = await connectOwnServer(deps, { services: options.services?.own });
@@ -355,7 +356,7 @@ export async function rotateOwnSwarmServices(
         ) {
           throw notAsDeployed(
             "The app has no finished deploy to your Docker Swarm from this computer",
-            begun,
+            step,
           );
         }
         const { image } = pin;
@@ -369,7 +370,7 @@ export async function rotateOwnSwarmServices(
         const running = runningStackValues(render(run).rendered, stack, services);
         const hold = { clusterId, stackName: stack, holder: holderOf(values) };
         const app = services.get(`${stack}_app`) ?? new Map<string, string>();
-        found = { remote, facts, dataNodeId, app, running, run, rotated, render, hold, begun };
+        found = { remote, facts, dataNodeId, app, running, run, rotated, render, hold, step };
         // Before the approval: another computer's rotation, or a release command that runs.
         const turn = { run, started: false, again, holder: hold.holder, rotated };
         await requireSwarmTurn(remote, stack, turn);
@@ -379,18 +380,18 @@ export async function rotateOwnSwarmServices(
           if (has !== undefined && (has === pair?.old || has === pair?.new)) continue;
           throw notAsDeployed(
             `${service} runs on your Docker Swarm with another ${secret} than this computer keeps`,
-            begun,
+            step,
           );
         }
         // A run that ended inside its first `begin` may have changed a login without recording it: the
         // app is then unhealthy until this rotation goes on, or is undone.
-        if (begun) return;
+        if (step !== undefined) return;
         await requireSteadyStack(watch({}), plan);
         const versions = await swarmServiceVersions(remote, stack);
         if (versions.find(({ name }) => name === `${stack}_app`)?.image !== image) {
           throw notAsDeployed(
             "The app runs another version on your Docker Swarm than the last one deployed from this computer",
-            begun,
+            step,
           );
         }
       },

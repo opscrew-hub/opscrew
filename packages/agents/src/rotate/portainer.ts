@@ -288,12 +288,12 @@ export async function rotatePortainerServices(
         swarm === true
           ? "The app's stack gets the new values through the stack plans shown above, applied in that order under this approval (the values by their fingerprints only). Docker Swarm replaces the copies of the services each one changes, and OpsCrew goes on once every copy runs on it and none from before is left."
           : "The app's stack gets the new values through its stack plan, shown above and applied under this approval (the values by their fingerprints only); Portainer creates the containers whose values changed again, the app's among them.",
-      async check(_steps, _values, _hash, begun) {
+      async check(_steps, _values, _hash, step) {
         const { client, recorded } = await portainer();
         await requireWholeData(deps, plan, client, provision, recorded);
         // A run that ended inside its first `begin` may have changed a login without recording it: the
         // app is then unhealthy until this rotation goes on, or is undone.
-        if (swarm === true && !begun) await requireSteadyStack(watch(), plan);
+        if (swarm === true && step === undefined) await requireSteadyStack(watch(), plan);
       },
       ...(swarm === true ? { rounds } : {}),
       async prepare(values, identity, untouched, switched) {
