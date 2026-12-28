@@ -3,7 +3,7 @@
  * files, the commits, what never leaves, and the check of all of them for secrets.
  */
 import { existsSync } from "node:fs";
-import { lstat, mkdtemp, rm } from "node:fs/promises";
+import { lstat, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import {
@@ -15,9 +15,8 @@ import {
   plainGitEnv,
 } from "@opscrew/connector-github";
 import type { Finding } from "@opscrew/contracts";
-import { isAgeRecipient, OpsCrewError } from "@opscrew/core";
+import { encryptedFile, OpsCrewError, recoveryCopyProblem } from "@opscrew/core";
 import { applyIgnores, findSecrets, isUncheckedBinary, readScanIgnores } from "@opscrew/secops";
-import { z } from "zod";
 import type { PhaseDeps } from "../context";
 
 type SourceDeps = Pick<PhaseDeps, "paths" | "runner" | "env" | "redactor">;
@@ -101,13 +100,35 @@ const ENV_FILE = /(?:^|\/)(?:\.env(?:[.-][^/]*)?|\.envrc|[^/]+\.env(?:\.[^/]*)?)
  */
 const PUBLIC_ENV_FILE =
   /(?:example|sample|template)[^/]*\.env$|\.env[.-](?:[^/]*[.-])?(?:example|sample|template)$|(?:^|\/)\.env\.vault$|(?:^|\/)\.env\.d\.ts$|[^/]\.env\.(?:[^/]*\.)?(?:[cm]?[jt]sx?|vue|svelte|astro|py|rb|php|go|rs|java|kt|cs|mdx?)$/i;
+/** The finding of `opscrew scan` on a value that an encrypted file holds as plain text. */
+const PLAIN_VALUE_RULE = "secrets/plain-in-encrypted-file";
 /** OpsCrew's recovery copy of the secrets: committed by design, once every value is encrypted. */
 const SOPS_COPY = /(?:^|\/)secrets\.sops\.json$/i;
 const AGE_KEY = /(?<![A-Za-z0-9_])AGE-SECRET-KEY-(?:PQ-)?1[A-Z0-9]{50,}/;
 
-/** What `path` is when it is one of the files that never leave this computer (FR-10204). */
-export function neverSent(path: string): string | undefined {
-  if (ENV_FILE.test(path) && !PUBLIC_ENV_FILE.test(path)) return "a .env file";
+const ENV_KIND = "a .env file";
+const ENCRYPTED_ENV_KIND = `${ENV_KIND} encrypted with`;
+
+/** Why the .env file `text` stays here; undefined once SOPS or dotenvx encrypted its secrets. */
+function envFileKind(path: string, text: string): string | undefined {
+  const file = encryptedFile(path, text);
+  if (file?.tool !== "SOPS" && file?.tool !== "dotenvx") return ENV_KIND;
+  // The rules below read no value of a binary file.
+  if (isUncheckedBinary(path, text)) return ENV_KIND;
+  if (file.damage !== undefined) return `${ENCRYPTED_ENV_KIND} ${file.tool}, but ${file.damage}`;
+  const plain = findSecrets(path, text).find(({ ruleId }) => ruleId === PLAIN_VALUE_RULE);
+  if (plain === undefined) return undefined;
+  return `${ENCRYPTED_ENV_KIND} ${file.tool}, but with plain text in ${shownPath(plain.evidence ?? "it")}`;
+}
+
+/**
+ * What `path` is when it is one of the files that never leave this computer (FR-10204). A .env file
+ * may leave once `text`, its content, shows that SOPS or dotenvx encrypted its secrets (FR-11605).
+ */
+export function neverSent(path: string, text?: string): string | undefined {
+  if (ENV_FILE.test(path) && !PUBLIC_ENV_FILE.test(path)) {
+    return text === undefined ? ENV_KIND : envFileKind(path, text);
+  }
   if (PUBLIC_KEY_STORE.test(path)) return undefined;
   return NEVER_SENT.find(({ pattern }) => pattern.test(path))?.kind;
 }
@@ -219,7 +240,10 @@ async function firstCommit(
   const leftOut: PublishContents["leftOut"] = [];
   const paths: string[] = [];
   for (const path of found) {
-    const kind = neverSent(path);
+    let kind = neverSent(path);
+    if (kind === ENV_KIND && (await lstat(join(root, path))).isFile()) {
+      kind = neverSent(path, await readFile(join(root, path), "utf8"));
+    }
     if (kind !== undefined) leftOut.push({ path, kind });
     else paths.push(path);
   }
@@ -308,6 +332,26 @@ function problemLines(problems: readonly Problem[]): string {
 const REWRITE =
   "Deleting a file in a new commit isn't enough: the old commits still hold it. Remove it from the history with git filter-repo (https://github.com/newren/git-filter-repo), or copy the folder without its .git folder and publish the copy.";
 
+/** The text of each version of a .env file, by its object. */
+async function envFileTexts(
+  isolated: GitClient,
+  versions: readonly GitTreeEntry[],
+  history: boolean,
+): Promise<Map<string, string>> {
+  const shas = versions
+    .filter((version) => neverSent(version.path) === ENV_KIND && !isSubmodule(version))
+    .map(({ sha }) => sha);
+  const texts = new Map<string, string>();
+  if (shas.length === 0) return texts;
+  const sizes = await isolated.objectSizes([...new Set(shas)]);
+  const bytes = [...sizes.values()].reduce((sum, size) => sum + size, 0);
+  requireCheckable(sizes.size, bytes, history);
+  for (const batch of batches(sizes)) {
+    for (const [sha, text] of await isolated.objectTexts(batch)) texts.set(sha, text);
+  }
+  return texts;
+}
+
 /**
  * Checks everything that would be sent to a destination whose branch is at `base` (absent for an
  * empty one): every file of `contents`, every version in every commit the destination doesn't
@@ -331,17 +375,23 @@ export async function checkContents(
   ];
 
   const forbidden = new Map<string, Problem>();
-  for (const { path, commit: at } of versions) {
-    const kind = neverSent(path);
+  const envTexts = await envFileTexts(isolated, versions, commit !== undefined);
+  for (const { path, sha, commit: at } of versions) {
+    const kind = neverSent(path, envTexts.get(sha));
     if (kind !== undefined && !forbidden.has(path)) {
       forbidden.set(path, { file: path, commit: at, kind });
     }
   }
   if (forbidden.size > 0) {
+    const encrypted = [...forbidden.values()].some(({ kind }) =>
+      kind.startsWith(ENCRYPTED_ENV_KIND),
+    );
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       `These files never leave your computer with OpsCrew, but they are committed:\n${problemLines([...forbidden.values()])}\n${NOTHING_SENT}`,
-      { hint: `${REWRITE} Add them to .gitignore too.` },
+      {
+        hint: `${REWRITE} Add them to .gitignore too.${encrypted ? " An encrypted .env file may be sent once every secret value in it is encrypted, in each commit that is sent." : ""}`,
+      },
     );
   }
   const firstCommitOf = new Map<string, string | undefined>();
@@ -407,17 +457,18 @@ export async function checkContents(
     const guessed = problems.some(
       ({ finding }) => finding.ruleId === "secrets/generic-high-entropy",
     );
+    const plain = problems.some(({ finding }) => finding.ruleId === PLAIN_VALUE_RULE);
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       `OpsCrew found what look like secrets in what would be sent:\n${problemLines(
         problems.map(({ finding, commit: at }) => ({
           file: finding.file ?? "",
           commit: at,
-          kind: finding.title.replace(/ in (?:source|the repository)$/, ""),
+          kind: shownPath(finding.title.replace(/ in (?:source|the repository)$/, "")),
         })),
       )}\n${NOTHING_SENT}`,
       {
-        hint: `Replace each one where it is used, and take it out of the file (\`opscrew scan\` shows the lines).${commit === undefined ? "" : ` ${REWRITE}`}${guessed ? ' A "Hard-coded secret" is a guess from its name: if it isn\'t one, list the file in opscrew/scan.yaml.' : ""}`,
+        hint: `Replace each one where it is used, and take it out of the file (\`opscrew scan\` shows the lines).${commit === undefined ? "" : ` ${REWRITE}`}${guessed ? ' A "Hard-coded secret" is a guess from its name: if it isn\'t one, list the file in opscrew/scan.yaml.' : ""}${plain ? " Plain text in an encrypted file can stay if it isn't a secret: list that file in opscrew/scan.yaml." : ""}`,
       },
     );
   }
@@ -432,15 +483,9 @@ export async function checkContents(
 
 function secretsIn(path: string, text: string): Finding[] {
   const copy = SOPS_COPY.test(path);
-  const lines = copy ? text.split("\n") : [];
-  // Encrypted values look random, so the guess by name would stop every such copy.
+  // The copy's own, stricter check below names its plain values.
   const findings = findSecrets(path, text).filter(
-    ({ ruleId, line }) =>
-      !(
-        copy &&
-        ruleId === "secrets/generic-high-entropy" &&
-        ENCRYPTED_LINE.test(lines[(line ?? 0) - 1] ?? "")
-      ),
+    ({ ruleId }) => !(copy && ruleId === PLAIN_VALUE_RULE),
   );
   const own = (id: string, title: string, description: string, remediation: string): Finding => ({
     id: `publish-${id}`,
@@ -463,107 +508,18 @@ function secretsIn(path: string, text: string): Finding[] {
       ),
     );
   }
-  const readable = copy ? readablePart(text) : undefined;
+  const readable = copy ? recoveryCopyProblem(text) : undefined;
   if (readable !== undefined) {
     findings.push(
       own(
         "recovery-copy",
-        `recovery copy that isn't encrypted (${readable})`,
+        `recovery copy that isn't encrypted (${shownPath(readable)})`,
         "Not every value in this recovery copy is encrypted.",
         "Replace the secrets in it, and let OpsCrew write the file again.",
       ),
     );
   }
   return findings;
-}
-
-const BASE64 = "(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{4}|[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)";
-/** A value as SOPS encrypts it. */
-const ENCRYPTED = `ENC\\[AES256_GCM,data:${BASE64},iv:${BASE64},tag:${BASE64},type:(?:str|int|float|bool|bytes|comment)\\]`;
-const ENCRYPTED_VALUE = new RegExp(`^${ENCRYPTED}$`);
-const ENCRYPTED_LINE = new RegExp(`^\\s*"[^"]*":\\s*"${ENCRYPTED}",?\\s*$`);
-
-/** What SOPS writes about a file encrypted to age keys, and nothing else. */
-const SopsSectionSchema = z.strictObject({
-  mac: z.string().regex(ENCRYPTED_VALUE),
-  version: z.string().regex(/^\d+\.\d+\.\d+$/),
-  lastmodified: z.iso.datetime({ offset: true }),
-  age: z
-    .array(
-      z.strictObject({
-        recipient: z.string().refine(isAgeRecipient),
-        enc: z
-          .string()
-          .regex(
-            /^-----BEGIN AGE ENCRYPTED FILE-----\n[A-Za-z0-9+/=\n]+\n-----END AGE ENCRYPTED FILE-----\n?$/,
-          ),
-      }),
-    )
-    .min(1),
-  unencrypted_suffix: z.literal("_unencrypted").optional(),
-  ...Object.fromEntries(
-    ["kms", "gcp_kms", "azure_kv", "hc_vault", "hckms", "pgp"].map((name) => [
-      name,
-      z.union([z.null(), z.array(z.never())]).optional(),
-    ]),
-  ),
-});
-
-/** Words run together in one case with a number in them, such as `AUTH0CLIENTSECRET`. */
-const NUMBERED_WORDS = /^(?:[A-Z]*\d{1,4}[A-Z]*|[a-z]*\d{1,4}[a-z]*)\d{0,2}$/;
-
-/** Whether `name` has a long part of mixed letters and digits, as keys and tokens have. */
-function isSecretShaped(name: string): boolean {
-  return (name.match(/[A-Za-z0-9]{16,}/g) ?? []).some(
-    (part) => /\d/.test(part) && /[A-Za-z]/.test(part) && !NUMBERED_WORDS.test(part),
-  );
-}
-
-/** `name` for a message: only the start of one that could be a secret itself. */
-function shownName(name: string): string {
-  return isSecretShaped(name) ? `${shownPath(name.slice(0, 4))}…` : shownPath(name.slice(0, 80));
-}
-
-/**
- * What keeps `text` from being a file SOPS encrypted to age keys, with nothing readable in it but
- * the names (SOPS leaves empty values empty); undefined when it is one.
- */
-function readablePart(text: string): string | undefined {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text);
-  } catch {
-    parsed = undefined;
-  }
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-    return "it isn't a JSON object";
-  }
-  const { sops, ...values } = parsed as Record<string, unknown>;
-  if (!SopsSectionSchema.safeParse(sops).success) {
-    return 'its "sops" part isn\'t what SOPS writes for age keys';
-  }
-  // Of two equal names only the last is parsed, so the first could hold anything.
-  const written = [...text.matchAll(/"(?:[^"\\]|\\.)*"(\s*:)?/g)].filter(([, colon]) => colon);
-  let names = 0;
-  const readable = (value: unknown, at: string): string | undefined => {
-    if (typeof value === "string" && (value === "" || ENCRYPTED_VALUE.test(value)))
-      return undefined;
-    if (typeof value !== "object" || value === null) return `the value of "${at}"`;
-    for (const [name, inner] of Object.entries(value)) {
-      const path = at === "" ? shownName(name) : `${at} > ${shownName(name)}`;
-      if (isSecretShaped(name)) return `the name "${path}" looks like a secret`;
-      const found = readable(inner, path);
-      if (found !== undefined) return found;
-    }
-    return undefined;
-  };
-  const count = (value: unknown): void => {
-    if (typeof value !== "object" || value === null) return;
-    if (!Array.isArray(value)) names += Object.keys(value).length;
-    Object.values(value).forEach(count);
-  };
-  count(parsed);
-  return names === written.length ? readable(values, "") : "a name is in it twice";
 }
 
 /** `sizes` in parts small enough to hold in memory; a larger object is a part of its own. */
