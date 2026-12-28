@@ -19,7 +19,10 @@ only by their names. It never decrypts one and never asks for your key.
 - **`analyze` and `design`:** the names in a dotenv file (`.env`, `.env.production`, `prod.env`) that
   SOPS or dotenvx encrypted count as your app's variables. An encrypted value is never read as a
   setting. Names in encrypted YAML, JSON and INI files don't count.
-- **`provision`:** stops when the file with your app's values is encrypted, and says what to do.
+- **`provision`:** stops before it changes anything when the file with your app's values is encrypted,
+  and says what to do. The file with the test values of previews and restore drills counts too.
+- **`drift`:** says that it can't compare the values in an encrypted file, and compares the rest.
+- **`values set`:** refuses a value that is still encrypted.
 - **`publish`:** sends a `.env` file only when SOPS or dotenvx encrypted every secret value in it, in
   every commit it sends.
 
