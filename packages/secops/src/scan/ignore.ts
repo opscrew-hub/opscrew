@@ -54,6 +54,7 @@ export const BUILTIN_RULE_IDS: readonly string[] = [
   "secrets/npm-registry-token",
   "secrets/openai-api-key",
   "secrets/plain-in-encrypted-file",
+  "secrets/plain-on-purpose-in-encrypted-file",
   "secrets/private-key",
   "secrets/slack-token",
   "secrets/stripe-secret-key",
@@ -76,11 +77,11 @@ const SECRET_VALUE_RULES = new Set(["supabase/service-role-in-client"]);
 
 /**
  * The guesses at a secret, not a known shape: a random-looking value under a secret-like name, and
- * a plain value in a file that is otherwise encrypted, which can be a setting anyone may read.
+ * a value that an encrypted file leaves plain on purpose.
  */
 const GUESSED_SECRET_RULES = new Set([
   "secrets/generic-high-entropy",
-  "secrets/plain-in-encrypted-file",
+  "secrets/plain-on-purpose-in-encrypted-file",
 ]);
 
 /** A secret the scan recognises: a known token shape, a private key, a committed `.env`, gitleaks. */

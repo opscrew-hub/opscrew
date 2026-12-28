@@ -100,8 +100,10 @@ const ENV_FILE = /(?:^|\/)(?:\.env(?:[.-][^/]*)?|\.envrc|[^/]+\.env(?:\.[^/]*)?)
  */
 const PUBLIC_ENV_FILE =
   /(?:example|sample|template)[^/]*\.env$|\.env[.-](?:[^/]*[.-])?(?:example|sample|template)$|(?:^|\/)\.env\.vault$|(?:^|\/)\.env\.d\.ts$|[^/]\.env\.(?:[^/]*\.)?(?:[cm]?[jt]sx?|vue|svelte|astro|py|rb|php|go|rs|java|kt|cs|mdx?)$/i;
-/** The finding of `opscrew scan` on a value that an encrypted file holds as plain text. */
-const PLAIN_VALUE_RULE = "secrets/plain-in-encrypted-file";
+/** The finding of `opscrew scan` on a value that an encrypted file leaves plain on purpose: a guess. */
+const PLAIN_ON_PURPOSE_RULE = "secrets/plain-on-purpose-in-encrypted-file";
+/** Its findings on any value that an encrypted file holds as plain text. */
+const PLAIN_VALUE_RULES = ["secrets/plain-in-encrypted-file", PLAIN_ON_PURPOSE_RULE];
 /** OpsCrew's recovery copy of the secrets: committed by design, once every value is encrypted. */
 const SOPS_COPY = /(?:^|\/)secrets\.sops\.json$/i;
 const AGE_KEY = /(?<![A-Za-z0-9_])AGE-SECRET-KEY-(?:PQ-)?1[A-Z0-9]{50,}/;
@@ -119,7 +121,7 @@ function envFileKind(path: string, text: string): string | undefined {
   if (file.unread !== undefined) {
     return `${ENCRYPTED_ENV_KIND} ${file.tool}, but OpsCrew can't read its ${file.unread} setting, which says what stays plain`;
   }
-  const plain = findSecrets(path, text).find(({ ruleId }) => ruleId === PLAIN_VALUE_RULE);
+  const plain = findSecrets(path, text).find(({ ruleId }) => PLAIN_VALUE_RULES.includes(ruleId));
   if (plain === undefined) return undefined;
   return `${ENCRYPTED_ENV_KIND} ${file.tool}, but with plain text in ${shownPath(plain.evidence ?? "it")}`;
 }
@@ -460,7 +462,7 @@ export async function checkContents(
     const guessed = problems.some(
       ({ finding }) => finding.ruleId === "secrets/generic-high-entropy",
     );
-    const plain = problems.some(({ finding }) => finding.ruleId === PLAIN_VALUE_RULE);
+    const plain = problems.some(({ finding }) => finding.ruleId === PLAIN_ON_PURPOSE_RULE);
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       `OpsCrew found what look like secrets in what would be sent:\n${problemLines(
@@ -471,7 +473,7 @@ export async function checkContents(
         })),
       )}\n${NOTHING_SENT}`,
       {
-        hint: `Replace each one where it is used, and take it out of the file (\`opscrew scan\` shows the lines).${commit === undefined ? "" : ` ${REWRITE}`}${guessed ? ' A "Hard-coded secret" is a guess from its name: if it isn\'t one, list the file in opscrew/scan.yaml.' : ""}${plain ? " Plain text in an encrypted file can stay if it isn't a secret: list that file in opscrew/scan.yaml." : ""}`,
+        hint: `Replace each one where it is used, and take it out of the file (\`opscrew scan\` shows the lines).${commit === undefined ? "" : ` ${REWRITE}`}${guessed ? ' A "Hard-coded secret" is a guess from its name: if it isn\'t one, list the file in opscrew/scan.yaml.' : ""}${plain ? " A value that an encrypted file leaves plain on purpose can stay if it isn't a secret: list that file in opscrew/scan.yaml." : ""}`,
       },
     );
   }
@@ -488,7 +490,7 @@ function secretsIn(path: string, text: string): Finding[] {
   const copy = SOPS_COPY.test(path);
   // The copy's own, stricter check below names its plain values.
   const findings = findSecrets(path, text).filter(
-    ({ ruleId }) => !(copy && ruleId === PLAIN_VALUE_RULE),
+    ({ ruleId }) => !(copy && PLAIN_VALUE_RULES.includes(ruleId)),
   );
   const own = (id: string, title: string, description: string, remediation: string): Finding => ({
     id: `publish-${id}`,

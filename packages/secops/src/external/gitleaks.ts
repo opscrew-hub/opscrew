@@ -1,6 +1,6 @@
 import type { Finding } from "@opscrew/contracts";
 import { maskSecret } from "@opscrew/core";
-import { isCiphertextLine } from "../scan/encrypted";
+import { ciphertextLines } from "../scan/encrypted";
 import { findingId } from "../scan/finding";
 import {
   asNumber,
@@ -48,13 +48,15 @@ export function createGitleaksScanner(options: ExternalScannerOptions = {}): Ext
         if (!Array.isArray(report)) throw new Error("gitleaks printed an unexpected report.");
 
         const scanned = new Set(context.files);
-        const texts = new Map<string, string | undefined>();
+        const read = new Map<string, (line: number) => boolean>();
         const isCiphertext = async (file: string, line: number) => {
-          if (!texts.has(file)) {
-            texts.set(file, await context.readFile(file).catch(() => undefined));
+          let holds = read.get(file);
+          if (holds === undefined) {
+            const text = await context.readFile(file).catch(() => undefined);
+            holds = text === undefined ? () => false : ciphertextLines(file, text);
+            read.set(file, holds);
           }
-          const text = texts.get(file);
-          return text !== undefined && isCiphertextLine(file, text, line);
+          return holds(line);
         };
         const findings: Finding[] = [];
         for (const item of report) {

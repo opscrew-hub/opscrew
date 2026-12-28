@@ -493,11 +493,12 @@ function scanClientExposed(file: string, text: string): Finding[] {
 
 async function scanEnvIgnored(context: ScanContext): Promise<Finding[]> {
   // `context.files` is gitignore-aware: a real dotenv file listed there is not ignored. An encrypted
-  // one is meant to be committed, also when git-crypt opened it here.
+  // one is meant to be committed, unless it is damaged, also when git-crypt opened it here.
   const plain: string[] = [];
   for (const file of context.files.filter(isEnvFile)) {
     const text = await context.readFile(file).catch(() => "");
-    if (encryptedFile(file, text) === undefined) plain.push(file);
+    const encrypted = encryptedFile(file, text);
+    if (encrypted === undefined || encrypted.damage !== undefined) plain.push(file);
   }
   const opened = await openedByGitCrypt(context, plain);
   const envFiles = plain.filter((file) => !opened.has(file));

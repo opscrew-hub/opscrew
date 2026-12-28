@@ -2,6 +2,7 @@ import type { Finding, ScanContext, Scanner, Severity } from "@opscrew/contracts
 import {
   type EncryptedFile,
   encryptedFile,
+  isEncryptedValue,
   maskSecret,
   type PlainValue,
   shannonEntropy,
@@ -400,7 +401,7 @@ interface EnvAssignment {
   line: number;
 }
 
-/** Variables in a dotenv file that have a real (non-placeholder) value. */
+/** Variables in a dotenv file that have a real value: no placeholder, and not encrypted. */
 function envAssignments(text: string): EnvAssignment[] {
   const assignments: EnvAssignment[] = [];
   for (const [index, lineText] of splitLines(text).entries()) {
@@ -414,7 +415,7 @@ function envAssignments(text: string): EnvAssignment[] {
     } else {
       value = value.replace(/\s+#.*$/, "");
     }
-    if (value === "" || isPlaceholderValue(value)) continue;
+    if (value === "" || isPlaceholderValue(value) || isEncryptedValue(value)) continue;
     assignments.push({ name: match[1] ?? "", line: index + 1 });
   }
   return assignments;
@@ -448,6 +449,11 @@ function envFinding(context: ScanContext, file: string, text: string): Finding |
   });
 }
 
+/** A plain value in an encrypted file, which was never encrypted. */
+const PLAIN_RULE = "secrets/plain-in-encrypted-file";
+/** One the file leaves plain on purpose, although it looks like a secret: a guess. */
+const PLAIN_ON_PURPOSE_RULE = "secrets/plain-on-purpose-in-encrypted-file";
+
 /** What SOPS and dotenvx call a value they leave plain on purpose, at the end of its name. */
 const PLAIN_MARK = /_(?:PLAIN|unencrypted)$/;
 
@@ -468,7 +474,7 @@ function isMisplaced({ name, value, onPurpose }: PlainValue): boolean {
 /** An encrypted file whose setting for plain values OpsCrew can't read, with no plain value in it. */
 function unreadSettingFinding(file: string, tool: string, setting: string): Finding {
   return createFinding({
-    ruleId: "secrets/plain-in-encrypted-file",
+    ruleId: PLAIN_ON_PURPOSE_RULE,
     title: `OpsCrew can't tell what ${tool} leaves plain in this file: ${setting}`,
     severity: "medium",
     category: "secret",
@@ -495,8 +501,9 @@ function plainFinding(file: string, encrypted: EncryptedFile): Finding | undefin
   ];
   const shown = names.slice(0, 5).join(", ");
   const evidence = names.length > 5 ? `${shown} (+${names.length - 5} more)` : shown;
+  const onPurpose = plain.every((value) => value.onPurpose);
   return createFinding({
-    ruleId: "secrets/plain-in-encrypted-file",
+    ruleId: onPurpose ? PLAIN_ON_PURPOSE_RULE : PLAIN_RULE,
     title: `Plain text in a file encrypted with ${encrypted.tool}: ${evidence}`,
     severity: "high",
     category: "secret",
@@ -504,7 +511,7 @@ function plainFinding(file: string, encrypted: EncryptedFile): Finding | undefin
     line: first.line,
     evidence,
     description: `"${basename(file)}" is encrypted with ${encrypted.tool}, but ${evidence} can be read by anyone who has the file.${unread === undefined ? "" : ` OpsCrew can't read the file's ${unread} setting, so it can't tell which of them are plain on purpose.`}`,
-    remediation: `Change each value that is a secret at its service, then ${encrypted.tool === "SOPS" ? "take its line out and add it again with `sops edit <file>`" : "run `dotenvx encrypt -f <file>`"}. A setting anyone may read can stay plain: give it a name that ${encrypted.tool} leaves plain on purpose (${encrypted.tool === "SOPS" ? "`_unencrypted` at its end" : "`_PLAIN` at its end"}), or list the file in opscrew/scan.yaml.`,
+    remediation: `Change each value that is a secret at its service, then ${encrypted.tool === "SOPS" ? "take its line out and add it again with `sops edit <file>`" : "run `dotenvx encrypt -f <file>`"}. A setting anyone may read can stay plain: give it a name that ${encrypted.tool} leaves plain on purpose (${encrypted.tool === "SOPS" ? "`_unencrypted` at its end" : "`_PLAIN` at its end"}).${onPurpose ? " If none of these is a secret, list the file in opscrew/scan.yaml." : ""}`,
     source: SOURCE,
     rawMatch: `${file}\n${names.join("\n")}`,
   });
@@ -540,10 +547,14 @@ function keyStoreFinding(file: string): Finding {
 
 /**
  * The private keys, registry tokens and other secrets of `text`'s lines, for a file named `file`,
- * and the plain values of an encrypted one.
+ * and the plain values of one that is `encrypted`.
  */
-function scanText(file: string, text: string, untracked = false): Finding[] {
-  const encrypted = encryptedFile(file, text);
+function scanText(
+  file: string,
+  text: string,
+  encrypted: EncryptedFile | undefined,
+  untracked = false,
+): Finding[] {
   const plain = encrypted === undefined ? undefined : plainFinding(file, encrypted);
   const tokens = isNpmSettingsFile(file) ? npmTokens(file, text) : [];
   const lineFindings = scanLines(file, text);
@@ -587,7 +598,10 @@ export function findSecrets(file: string, raw: string): Finding[] {
   const text = BINARY_EXTENSION.test(name) ? undefined : plainText(raw);
   if (text === undefined) return [];
   const shape = { packages: new Map(), nextPackages: new Set<string>(), usesSupabase: false };
-  return [...scanText(file, text), ...scanSupabaseKeys(file, text, shape, true, SOURCE)];
+  return [
+    ...scanText(file, text, encryptedFile(file, text)),
+    ...scanSupabaseKeys(file, text, shape, true, SOURCE),
+  ];
 }
 
 async function scanFile(
@@ -610,18 +624,20 @@ async function scanFile(
     isNpmSettingsFile(file) &&
     holdsNpmToken(file, text) &&
     (await untrackedFiles(context.runner, context.rootDir, [file])).length > 0;
-  const findings = [
-    ...scanText(file, text, untracked),
+  const encrypted = encryptedFile(file, text);
+  // An encrypted dotenv file is meant to be committed; its plain values have their own finding. A
+  // damaged one may never have been encrypted, so it is reported as any other.
+  const env =
+    isEnvFile(file) && (encrypted === undefined || encrypted.damage !== undefined)
+      ? envFinding(context, file, text)
+      : undefined;
+  return [
+    ...scanText(file, text, env === undefined ? encrypted : undefined, untracked),
     ...(supabaseShape === undefined
       ? []
       : scanSupabaseKeys(file, text, supabaseShape, tracked, SOURCE)),
+    ...(env === undefined ? [] : [env]),
   ];
-  // An encrypted dotenv file is meant to be committed; its plain values have their own finding.
-  if (isEnvFile(file) && encryptedFile(file, text) === undefined) {
-    const env = envFinding(context, file, text);
-    if (env) findings.push(env);
-  }
-  return findings;
 }
 
 const READ_CONCURRENCY = 16;

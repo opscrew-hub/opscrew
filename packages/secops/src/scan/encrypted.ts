@@ -7,7 +7,7 @@ export interface Span {
   end: number;
 }
 
-const CANDIDATE = /ENC\[AES256_GCM,[^\]]*\]|encrypted:[A-Za-z0-9+/]+={0,2}/g;
+const CANDIDATE = /ENC\[AES256_GCM,[^\][]*\]|encrypted:[A-Za-z0-9+/]+={0,2}/g;
 
 /** The values in `line` that SOPS or dotenvx encrypted. */
 export function encryptedSpans(line: string): Span[] {
@@ -17,26 +17,35 @@ export function encryptedSpans(line: string): Span[] {
 }
 
 /** What is left of a line whose value is ciphertext: a name, quotes and separators. */
-const ONLY_A_NAME = /^[\w\s./"'-]*[:=]?[\s"'`,]*$/;
+const ONLY_A_NAME = /^[\w\s./"'-]*(?:[:=`,][\s"'`,]*)?$/;
 /** A line the tool wrote about itself in a dotenv file. */
 const OWN_FIELD = /^\s*(?:sops_\w+|DOTENV_PUBLIC_KEY\w*)\s*=/;
+/** A line of the text that age and OpenPGP write their bytes as: base64 and nothing else. */
+const ARMOR_LINE =
+  /^(?:[A-Za-z0-9+/]{4}){0,18}(?:[A-Za-z0-9+/]{4}|[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)$/;
 
 /**
- * Whether line `line` (from 1) of `text`, the content of the file at `path`, holds nothing but
+ * Whether a line (from 1) of `text`, the content of the file at `path`, holds nothing but
  * ciphertext, its name, or what the tool that encrypted the file writes about itself.
  */
-export function isCiphertextLine(path: string, text: string, line: number): boolean {
-  const written = text.split(/\r?\n/)[line - 1] ?? "";
-  const spans = encryptedSpans(written);
-  if (spans.length > 0) {
-    const rest = spans.reduceRight(
-      (left, { start, end }) => left.slice(0, start) + left.slice(end),
-      written,
-    );
-    return ONLY_A_NAME.test(rest);
-  }
+export function ciphertextLines(path: string, text: string): (line: number) => boolean {
+  const lines = text.split(/\r?\n/);
   const file = encryptedFile(path, text);
-  if (file === undefined || file.damage !== undefined) return false;
-  if (file.format === undefined) return file.plain.length === 0;
-  return file.format === "dotenv" && OWN_FIELD.test(written);
+  const read = (written: string): boolean => {
+    const spans = encryptedSpans(written);
+    if (spans.length > 0) {
+      const around = [...spans, { start: written.length, end: written.length }];
+      const rest = around.map(({ start }, i) => written.slice(spans[i - 1]?.end ?? 0, start));
+      return ONLY_A_NAME.test(rest.join(""));
+    }
+    if (file === undefined || file.damage !== undefined) return false;
+    if (file.format === undefined) return ARMOR_LINE.test(written);
+    return file.format === "dotenv" && OWN_FIELD.test(written);
+  };
+  const known = new Map<number, boolean>();
+  return (line) => {
+    const answer = known.get(line) ?? read(lines[line - 1] ?? "");
+    known.set(line, answer);
+    return answer;
+  };
 }
