@@ -37,6 +37,39 @@ export {
   designAwsTarget,
 } from "./design";
 export {
+  AWS_EBS_SNAPSHOT_GB_MONTHLY_USD,
+  AWS_INTERFACE_ENDPOINT_MONTHLY_USD,
+  buildEc2DbDecision,
+  EC2_DB_ALLOWED_INSTANCE_TYPES,
+  EC2_DB_CONTAINER_NAME,
+  EC2_DB_COPY_CONTAINER_MEMORY_MB,
+  EC2_DB_COPY_INSTANCE_PREFIX,
+  EC2_DB_COPY_MIN_FREE_MEMORY_MB,
+  EC2_DB_COPY_MOUNT_BASE,
+  EC2_DB_DEFAULT_INSTANCE_TYPE,
+  EC2_DB_DEFAULT_RETENTION_DAYS,
+  EC2_DB_DEFAULT_STORAGE_GB,
+  EC2_DB_INSTANCE_PREFIX,
+  EC2_DB_MOUNT_PATH,
+  EC2_DB_POSTGRES_ADMIN,
+  EC2_DB_POSTGRES_OWNER,
+  EC2_DB_POSTGRES_RUNTIME,
+  EC2_DB_PRICES_AS_OF,
+  EC2_DB_ROOT_VOLUME_GB,
+  EC2_DB_SPECS,
+  type Ec2DbEngineSpec,
+  type Ec2DbMonthlyPrice,
+  type Ec2DbPriceComparisonRow,
+  ebsVolumeByIdPath,
+  ec2DbMonthlyUsd,
+  ec2DbPlacementFor,
+  ec2DbPriceComparison,
+  ec2DbSpec,
+  isEc2DbInstanceId,
+  type ParsedEc2DbInstance,
+  parseEc2DbInstanceId,
+} from "./ec2-db";
+export {
   type AwsEcsAutoscaleConfig,
   type AwsEcsAutoscaleMaxCost,
   checkEcsAutoscaleBudget,
@@ -52,6 +85,11 @@ export {
   type RenderAwsHclContext,
   renderAwsHcl,
 } from "./hcl";
+export {
+  ec2DbPasswordParamName,
+  renderEc2DbMountScript,
+  renderEc2DbUserData,
+} from "./hcl/ec2-db";
 export {
   type AwsOverrideEntry,
   type AwsOverrideResult,
@@ -120,9 +158,10 @@ export const AWS_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
         monthlyUsd: c.monthlyCostUsd,
       })),
       costTrapWarnings: res.warnings,
-      notes: Object.entries(res.target.components).map(
-        ([component, c]) => `${component}: ${c.why}`,
-      ),
+      notes: [
+        ...Object.entries(res.target.components).map(([component, c]) => `${component}: ${c.why}`),
+        ...(res.notes ?? []),
+      ],
     };
   },
   applyOverrides: ({ target, setFlags, wafCustomRules }) => {

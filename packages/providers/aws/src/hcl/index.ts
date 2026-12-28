@@ -23,7 +23,7 @@ import type {
   ManagedCloudWorker,
   MIN_FILE_VERSION_DAYS,
 } from "@opscrew/contracts";
-import type { AwsTarget } from "@opscrew/plan-schema";
+import { type AwsTarget, isAwsEc2EbsDatabaseService } from "@opscrew/plan-schema";
 import {
   type AwsAppSecrets,
   awsAppSecrets,
@@ -77,6 +77,7 @@ import {
   renderCloudFrontTf,
 } from "./cloudfront";
 import { renderDataTask } from "./data-task";
+import { ec2ComposeNeedsDbProfile, renderEc2DbTf } from "./ec2-db";
 import {
   bucketNameAttribute,
   ec2AppRole,
@@ -1634,7 +1635,8 @@ resource "aws_ecr_repository_policy" "lightsail_pull" {
     const amiArch = awsComputeArchitecture(ctx.target) === "arm64" ? "arm64" : "amd64";
     const cloudFront = cloudFrontLive(ctx);
     const route53Dns01 = hostHasDnsRole(ctx.target);
-    const profile = ec2Profile(ctx.target);
+    const profile =
+      ec2Profile(ctx.target) ?? (ec2ComposeNeedsDbProfile(ctx.target) ? "db" : undefined);
     const webIngress = cloudFront ? "" : ec2WebIngress(ctx.webAllowedCidrs, ctx.sshAllowedCidrs);
     const route53RoleTf = route53Dns01
       ? `
@@ -2008,6 +2010,7 @@ function renderDatabaseTf(ctx: RenderAwsHclContext): string | undefined {
   const db = ctx.target.components.database;
   const engine = awsDatabaseEngine(ctx.target);
   if (db === undefined || engine === undefined) return undefined;
+  if (isAwsEc2EbsDatabaseService(db.service)) return renderEc2DbTf(ctx);
   const publiclyAccessible = ctx.target.guardrails.privateDatabase ? "false" : "true";
   const storageEncrypted = ctx.target.guardrails.encryptionAtRest ? "true" : "false";
   const { backupRetentionDays } = db.config;
@@ -2535,7 +2538,9 @@ export function renderAwsHcl(ctx: RenderAwsHclContext): ManagedCloudRenderedFile
   const dbTf = renderDatabaseTf(ctx);
   if (dbTf !== undefined) {
     files.push({ path: `${dir}/database.tf`, content: dbTf, kind: "iac" });
-    files.push(...renderDataTask(ctx, dir));
+    if (!isAwsEc2EbsDatabaseService(ctx.target.components.database?.service ?? "")) {
+      files.push(...renderDataTask(ctx, dir));
+    }
   }
   const cacheTf = renderCacheTf(ctx);
   if (cacheTf !== undefined) {

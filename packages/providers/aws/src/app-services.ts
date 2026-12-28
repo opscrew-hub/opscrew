@@ -3,8 +3,15 @@
  * the app to, where they can be reached from, and the infrastructure outputs with their addresses.
  */
 import type { ManagedCloudAppServices } from "@opscrew/contracts";
-import type { AwsTarget } from "@opscrew/plan-schema";
+import { type AwsTarget, isAwsEc2EbsDatabaseService } from "@opscrew/plan-schema";
 import { AwsProviderError } from "./connector";
+import {
+  EC2_DB_ALLOWED_INSTANCE_TYPES,
+  EC2_DB_DEFAULT_INSTANCE_TYPE,
+  EC2_DB_INSTANCE_PREFIX,
+  ec2DbPlacementFor,
+  ec2DbSpec,
+} from "./ec2-db";
 import { requireBucketSignIn } from "./file-access";
 import { awsReleaseRefusal } from "./release";
 
@@ -18,9 +25,12 @@ export const AWS_CACHE_SERVICE = "elasticache-valkey-node";
 const ENGINES: Readonly<Record<string, "postgres" | "mysql">> = {
   "rds-postgres": "postgres",
   "rds-mysql": "mysql",
+  "ec2-ebs-postgres": "postgres",
+  "ec2-ebs-mysql": "mysql",
+  "ec2-ebs-mariadb": "mysql",
 };
 
-/** The engine of the RDS database OpsCrew makes for `target`, if it makes one. */
+/** The engine of the database OpsCrew makes for `target` (RDS or EC2+EBS), if it makes one. */
 export function awsDatabaseEngine(
   target: Pick<AwsTarget, "components">,
 ): "postgres" | "mysql" | undefined {
@@ -55,7 +65,7 @@ export function requireAwsAppServices(target: AwsTarget): void {
   if (unknown.length > 0) {
     throw new AwsProviderError(
       "INVALID_INPUT",
-      `The plan names ${unknown.join(" and ")}, which OpsCrew doesn't set up on AWS: it makes RDS for PostgreSQL or MySQL (rds-postgres, rds-mysql) and an ElastiCache node (${AWS_CACHE_SERVICE}).`,
+      `The plan names ${unknown.join(" and ")}, which OpsCrew doesn't set up on AWS: it makes RDS for PostgreSQL or MySQL (rds-postgres, rds-mysql), EC2 + EBS container databases (ec2-ebs-postgres, ec2-ebs-mysql, ec2-ebs-mariadb), and an ElastiCache node (${AWS_CACHE_SERVICE}).`,
       {
         hint: "Run `opscrew design` again: it picks from what OpsCrew sets up. If the app uses one you already have, remove it from target.components in opscrew/plan.yaml and give the app its address.",
       },
@@ -69,21 +79,68 @@ export function requireAwsAppServices(target: AwsTarget): void {
     );
   }
   awsDatabaseDiskGb(target);
-  const { nodeType = "cache.t4g.micro" } = cache?.config ?? {};
-  for (const [size, sizes, set] of [
-    [
-      awsDatabaseEngine(target) === undefined ? "db.t4g.micro" : instanceClass,
-      DATABASE_SIZES,
-      "database.instanceClass",
-    ],
-    [nodeType, CACHE_SIZES, "cache.nodeType"],
-  ] as const) {
-    if (sizes.includes(size)) continue;
-    throw new AwsProviderError(
-      "INVALID_INPUT",
-      `OpsCrew has no price for ${String(size)}, so it doesn't plan one.`,
-      { hint: `Set ${set} to ${sizes.join(" or ")}.` },
-    );
+
+  const isEc2Db = database !== undefined && isAwsEc2EbsDatabaseService(database.service);
+  if (isEc2Db) {
+    if (target.compute === "lambda-web" || target.compute === "lightsail-containers") {
+      throw new AwsProviderError(
+        "INVALID_INPUT",
+        `An app on ${target.compute} can't reach ${database.service}, which runs privately in the app's own VPC.`,
+        {
+          hint: "Run `opscrew design --set compute.service=ec2-compose` (co-located EBS disk) or `--set compute.service=ecs-fargate` / `ecs-ec2` behind a NAT Gateway.",
+        },
+      );
+    }
+    const placement = ec2DbPlacementFor(target);
+    if (placement === undefined) {
+      throw new AwsProviderError(
+        "INVALID_INPUT",
+        `${database.service} has no viable placement on ${target.compute} without a NAT Gateway: OpsCrew never puts a database machine in a public subnet or adds $14.60-$21.90/mo SSM Interface Endpoints.`,
+        {
+          hint: "Use RDS (`--set database.service=rds-postgres` or `rds-mysql`, $14.00/mo), switch compute to `ec2-compose` for a co-located EBS disk (+$1.60/mo), or enable a NAT Gateway (`production-ha`).",
+        },
+      );
+    }
+    if (placement === "dedicated") {
+      const dbType =
+        typeof database.config.instanceType === "string"
+          ? database.config.instanceType
+          : EC2_DB_DEFAULT_INSTANCE_TYPE;
+      if (!EC2_DB_ALLOWED_INSTANCE_TYPES.includes(dbType)) {
+        throw new AwsProviderError(
+          "INVALID_INPUT",
+          `OpsCrew has no price for ${dbType}, so it doesn't plan one.`,
+          { hint: `Set database.instanceType to ${EC2_DB_ALLOWED_INSTANCE_TYPES.join(", ")}.` },
+        );
+      }
+    }
+  } else {
+    const { nodeType = "cache.t4g.micro" } = cache?.config ?? {};
+    for (const [size, sizes, set] of [
+      [
+        awsDatabaseEngine(target) === undefined ? "db.t4g.micro" : instanceClass,
+        DATABASE_SIZES,
+        "database.instanceClass",
+      ],
+      [nodeType, CACHE_SIZES, "cache.nodeType"],
+    ] as const) {
+      if (sizes.includes(size)) continue;
+      throw new AwsProviderError(
+        "INVALID_INPUT",
+        `OpsCrew has no price for ${String(size)}, so it doesn't plan one.`,
+        { hint: `Set ${set} to ${sizes.join(" or ")}.` },
+      );
+    }
+  }
+  if (isEc2Db && cache !== undefined) {
+    const { nodeType = "cache.t4g.micro" } = cache.config ?? {};
+    if (!CACHE_SIZES.includes(nodeType)) {
+      throw new AwsProviderError(
+        "INVALID_INPUT",
+        `OpsCrew has no price for ${String(nodeType)}, so it doesn't plan one.`,
+        { hint: `Set cache.nodeType to ${CACHE_SIZES.join(" or ")}.` },
+      );
+    }
   }
   requireBucketSignIn(target);
   const services = awsAppServices(target);
@@ -99,57 +156,123 @@ export function requireAwsAppServices(target: AwsTarget): void {
   }
 }
 
-/** The disk in GB that RDS makes the database with: gp3 takes 20 to 65,536. */
+/** The disk in GB that RDS or EC2+EBS makes the database with: gp3 takes 20 to 65,536 (16,384 on EBS). */
 export function awsDatabaseDiskGb(target: Pick<AwsTarget, "components">): number {
   const { storageGb = 20 } = target.components.database?.config ?? {};
+  const isEc2Db = isAwsEc2EbsDatabaseService(target.components.database?.service ?? "");
+  const maxGb = isEc2Db ? 16_384 : 65_536;
   if (
     typeof storageGb === "number" &&
     Number.isInteger(storageGb) &&
     storageGb >= 20 &&
-    storageGb <= 65_536
+    storageGb <= maxGb
   ) {
     return storageGb;
   }
   throw new AwsProviderError(
     "INVALID_INPUT",
-    `database.storageGb is ${JSON.stringify(storageGb)}, and it can only be a whole number from 20 to 65536, in GB.`,
+    `database.storageGb is ${JSON.stringify(storageGb)}, and it can only be a whole number from 20 to ${maxGb}, in GB.`,
   );
 }
 
 /** The database and cache OpsCrew connects the app to. */
 export function awsAppServices(
-  target: Pick<AwsTarget, "components"> & Partial<Pick<AwsTarget, "compute">>,
+  target: Pick<AwsTarget, "components"> & Partial<Pick<AwsTarget, "compute" | "pins">>,
 ): ManagedCloudAppServices {
   const engine = awsDatabaseEngine(target);
   const { compute } = target;
   const releaseCommand = compute === undefined ? undefined : awsReleaseRefusal({ compute });
+  const dbService = target.components.database?.service;
+  const isEc2Db = dbService !== undefined && isAwsEc2EbsDatabaseService(dbService);
+  const placement =
+    isEc2Db && compute !== undefined
+      ? ec2DbPlacementFor({ compute, components: target.components, pins: target.pins })
+      : isEc2Db &&
+          (target.components.database?.config.placement === "colocated" ||
+            target.components.database?.config.placement === "dedicated")
+        ? target.components.database.config.placement
+        : undefined;
   return {
-    ...(engine === undefined ? {} : { database: { engine } }),
+    ...(engine === undefined
+      ? {}
+      : isEc2Db
+        ? {
+            database: {
+              engine,
+              kind: "ec2-ebs" as const,
+              ...(placement === undefined ? {} : { placement }),
+            },
+          }
+        : { database: { engine } }),
     ...(target.components.cache?.service === AWS_CACHE_SERVICE ? { cache: { tls: true } } : {}),
     ...(releaseCommand === undefined ? {} : { releaseCommand }),
   };
 }
 
 /** Their addresses, and what OpsCrew does after the apply, as HCL outputs; none is secret. */
-export function awsAppServiceOutputs(target: Pick<AwsTarget, "components">): string {
+export function awsAppServiceOutputs(
+  target: Pick<AwsTarget, "components"> & Partial<Pick<AwsTarget, "compute" | "pins">>,
+): string {
   const { database, cache } = awsAppServices(target);
   const output = (name: string, value: string) => `\noutput "${name}" {\n  value = ${value}\n}\n`;
+  const ec2Spec = ec2DbSpec(target.components.database?.service);
+  const ec2Placement =
+    ec2Spec !== undefined
+      ? target.components.database?.config.placement === "colocated" ||
+        target.components.database?.config.placement === "dedicated"
+        ? target.components.database.config.placement
+        : target.compute === "ec2-compose"
+          ? "colocated"
+          : "dedicated"
+      : undefined;
+  const ec2HostRef = ec2Placement === "colocated" ? "aws_instance.app" : "aws_instance.db";
+
   return [
     ...(database === undefined
       ? []
-      : [
-          output("database_host", "aws_db_instance.app.address"),
-          output("database_port", "aws_db_instance.app.port"),
-          output("database_name", "aws_db_instance.app.db_name"),
-          output("database_user", "aws_db_instance.app.username"),
-          output("database_instance", "aws_db_instance.app.identifier"),
-          `
+      : ec2Spec !== undefined
+        ? [
+            output("database_host", `${ec2HostRef}.private_ip`),
+            output("database_port", String(ec2Spec.port)),
+            output("database_name", `"${AWS_DATABASE_NAME}"`),
+            output("database_user", `"${ec2Spec.appUser}"`),
+            output(
+              "database_instance",
+              `"${EC2_DB_INSTANCE_PREFIX}\${${ec2HostRef}.id}:\${aws_ebs_volume.db.id}"`,
+            ),
+            `
+output "data_task" {
+  value = {
+    mode              = "ec2-ebs"
+    instance_id       = ${ec2HostRef}.id
+    volume_id         = aws_ebs_volume.db.id
+    availability_zone = aws_ebs_volume.db.availability_zone
+    placement         = "${ec2Placement}"
+    engine            = "${ec2Spec.engine}"
+    service           = "${ec2Spec.service}"
+    image             = "${ec2Spec.image}"
+  }
+}
+
+# Not done by this apply: OpsCrew does it right after over the private SSM channel, so no password is ever in the state or user_data.
+output "opscrew_after_apply" {
+  value = "OpsCrew sets a password of its own for the database user ${ec2Spec.appUser} over SSM (never in user_data or state), and writes the app's settings to its secret store."
+}
+`,
+          ]
+        : [
+            output("database_host", "aws_db_instance.app.address"),
+            output("database_port", "aws_db_instance.app.port"),
+            output("database_name", "aws_db_instance.app.db_name"),
+            output("database_user", "aws_db_instance.app.username"),
+            output("database_instance", "aws_db_instance.app.identifier"),
+            `
 # Not done by this apply: OpsCrew does it right after, so no password is ever in the state.
 output "opscrew_after_apply" {
   value = "OpsCrew sets a password of its own for the database user \${aws_db_instance.app.username}, and writes the app's settings to its secret store."
 }
 `,
-        ]),
+          ]),
     ...(cache === undefined
       ? []
       : [

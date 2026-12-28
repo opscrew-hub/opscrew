@@ -18,6 +18,7 @@ import {
   DeployPlanSchema,
   type DesignOption,
   infraDirFor,
+  isAwsEc2EbsDatabaseService,
   type ProjectFacts,
   type Requirements,
   readArtifact,
@@ -457,12 +458,15 @@ export async function runAwsDesign(
   }
   lines.push(...server.lines);
   warnings.push(...server.warnings);
+  const ec2Db = isAwsEc2EbsDatabaseService(finalTarget.components.database?.service ?? "");
   const tls = withDatabaseTls(finalTarget, {
     services: managedAppServices(plugin, finalTarget),
     facts,
     deployed,
     sha2: true,
-    set: "RDS reads it from a parameter group, which a running database takes only at a restart. For connections without TLS, attach a parameter group with rds.force_ssl (PostgreSQL) or require_secure_transport (MySQL) set to 0 to the database in the AWS console, and restart it when it suits you. Leave database.requireTls out of opscrew design.",
+    set: ec2Db
+      ? "The EC2 + EBS database container starts with TLS enabled on its private VPC port. Leave database.requireTls out of opscrew design unless you explicitly need non-TLS connections inside the private VPC."
+      : "RDS reads it from a parameter group, which a running database takes only at a restart. For connections without TLS, attach a parameter group with rds.force_ssl (PostgreSQL) or require_secure_transport (MySQL) set to 0 to the database in the AWS console, and restart it when it suits you. Leave database.requireTls out of opscrew design.",
   });
   finalTarget = tls.target;
   warnings.push(...tls.warnings);
