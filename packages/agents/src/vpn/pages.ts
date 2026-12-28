@@ -341,6 +341,9 @@ export async function vpnRevokePage(
   );
   await writePlanIfChanged(deps, withApprovals(plan, [outcome]));
   deps.reporter.success(`Device ${device} may no longer open the admin page ${page.name}.`);
+  deps.reporter.info(
+    `A connection it already has open goes on until it closes. \`opscrew vpn remove ${device}${flag}\` takes the device off the network and ends it at once.`,
+  );
   if (published(before, page) && !published(plan, page)) {
     deps.reporter.info(
       `No device may open ${page.name} now. Run \`opscrew provision${flag}\`: it opens the pull request whose deploy takes it off the server's private address.`,

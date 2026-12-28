@@ -143,8 +143,10 @@ Close the page to the device again with
 npx opscrew vpn revoke laptop dashboard
 ```
 
-It removes only the rule OpsCrew added for that device. A connection that is already open can last
-until it closes, so restart the app when you no longer trust the device.
+It removes only the rule OpsCrew added for that device. A connection that is already open goes on
+until it closes. When you no longer trust the device, take it off the network, which ends it at once:
+`npx opscrew vpn remove laptop`. Closing works also while the firewall is off or has a rule OpsCrew
+can't read.
 
 `npx opscrew status` lists who may open each page. `npx opscrew secure` checks that a container's
 page answers only on the private address. `npx opscrew drift` names the page of a game without Docker

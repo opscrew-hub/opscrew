@@ -400,6 +400,8 @@ describe("opscrew vpn revoke for an admin page", () => {
       `8080=${prefixOf(base.plan)}.101`,
     );
     expect(await w.grants()).toEqual([PHONE]);
+    expect(w.deps.reporter.text()).toContain("already has open goes on until it closes");
+    expect(w.deps.reporter.text()).toContain("`opscrew vpn remove laptop`");
     expect(w.deps.reporter.text()).not.toContain("opscrew provision");
 
     await vpnRevokePage(w.deps, "phone", "dashboard", { services: w.services });
