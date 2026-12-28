@@ -1,6 +1,6 @@
 // Feature 025 (T2507): services' secrets rotated in the user's Portainer, through Docker's exec on
 // its proxy and the app's stack plan, which the rotation's one approval covers.
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   type ContainerSummary,
@@ -1057,6 +1057,46 @@ describe.skipIf(!findExecutable("git"))("rotatePortainerServices on a Docker Swa
       const going = await pendingNew(w);
       await w.rotate(NAMES);
       expectOn(w, going, before);
+    }
+  });
+
+  it("ends on the new password though another computer deployed after its first change (113)", async () => {
+    for (const stopped of [false, true]) {
+      const w = await swarmWorld();
+      const file = pendingRotationFile(w.deps);
+      let next = new Map<string, string>();
+      /** Another computer, which knows nothing of the rotation, deploys a new value of the user's. */
+      const deployElsewhere = async () => {
+        next = await pendingNew(w);
+        expect([...(w.stack.accepts.get("db") ?? [])]).toEqual([next.get("db/password")]);
+        await rename(file, `${file}.there`);
+        const stripe = fakeSecret("stripe-live-key", "rotation elsewhere");
+        const env = PRODUCTION_ENV.replace(STRIPE, stripe);
+        await writeFile(join(w.root, "production.env"), `${env}\n`);
+        w.github.openPull = { number: 7, url: "https://github.com/acme/shop/pull/7" };
+        const { stackApplied } = await runProvision(w.deps, { services: w.services });
+        await rename(`${file}.there`, file);
+        // Its approved stack plan sent the old password, which db takes no more.
+        expect(stackApplied).toBe(true);
+        expect(stackValue(w, "STRIPE_SECRET_KEY")).toBe(stripe);
+        expect(stackValue(w, "OPSCREW_DB_PASSWORD")).toBe(w.old.get("db/password"));
+      };
+      if (stopped) {
+        kill(w, 1);
+        await expect(w.rotate(["db"])).rejects.toThrow("killed");
+        await deployElsewhere();
+      } else {
+        const exec = w.docker.containerExec.bind(w.docker);
+        w.docker.containerExec = async (...input) => {
+          w.docker.containerExec = exec;
+          const code = await exec(...input);
+          await deployElsewhere();
+          return code;
+        };
+      }
+      await w.rotate(["db"]);
+      expect((await current(w)).get("db/password")).toBe(next.get("db/password"));
+      expectOn(w, next, w.old);
     }
   });
 
