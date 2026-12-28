@@ -1,0 +1,96 @@
+/**
+ * Encrypted dotenv file setting on an environment (`environment.encryptedEnvFile`, feature 116,
+ * FR-11607): names the SOPS-encrypted dotenv file decrypted on the environment's own runner
+ * (`server` or `host`) during deploy. Hosted runners and targets without a runner deploy job are
+ * refused so the Git host never receives the decryption key or decrypted values.
+ */
+import { z } from "zod";
+
+/**
+ * A repo-relative POSIX path to a SOPS-encrypted dotenv file, such as `.env.production` or
+ * `config/prod.env`. Refuses absolute paths, drive letters, backslashes, whitespace, control
+ * characters, trailing slashes, `.`/`..`/empty/`-`-prefixed segments, and paths inside `.git/` or
+ * `.opscrew/`.
+ */
+export const EncryptedEnvFileSchema = z
+  .string()
+  .regex(/^(?!\/)(?![A-Za-z]:)(?!.*\\)[^\s\0\r\n]+$/, {
+    message:
+      "must be a repo-relative path to an encrypted dotenv file such as `.env.production` or `config/prod.env` (no leading `/`, drive letter, backslash or whitespace)",
+  })
+  .refine(
+    (value) => {
+      if (value.endsWith("/")) return false;
+      const segments = value.split("/");
+      return (
+        segments.length > 0 &&
+        segments.every(
+          (segment) =>
+            segment.length > 0 && segment !== "." && segment !== ".." && !segment.startsWith("-"),
+        ) &&
+        segments[0] !== ".git" &&
+        segments[0] !== ".opscrew"
+      );
+    },
+    {
+      message:
+        "must be a file path in the repository without `.`, `..`, empty or `-`-prefixed segments, and not inside `.git/` or `.opscrew/`",
+    },
+  );
+
+/** What {@link checkEncryptedEnvFile} reads of a plan. */
+export interface EncryptedEnvFileFields {
+  environment?:
+    | {
+        runner: "github" | "server" | "local" | "host";
+        previews?: unknown;
+        encryptedEnvFile?: string | undefined;
+      }
+    | undefined;
+  target: {
+    provider: string;
+    swarm?: boolean | undefined;
+  };
+  mailServer?: unknown;
+}
+
+/**
+ * Cross-field rules for `environment.encryptedEnvFile` (FR-11607):
+ * - Needs a runner of the user's own (`server` or `host`), never a hosted runner (`github`) or
+ *   this computer's `local` runner.
+ * - Refused in preview environments, on mail servers, and on own Docker Swarms (which deploy from
+ *   `opscrew provision` rather than a runner deploy job).
+ */
+export function checkEncryptedEnvFile(plan: EncryptedEnvFileFields, ctx: z.RefinementCtx): void {
+  const { environment } = plan;
+  if (environment?.encryptedEnvFile === undefined) return;
+  const path = ["environment", "encryptedEnvFile"];
+  const issue = (message: string) => ctx.addIssue({ code: "custom", path, message });
+
+  if (environment.previews !== undefined) {
+    issue(
+      "is refused in a preview environment: previews run pull requests' code on hosted runners, never with a runner key; remove environment.encryptedEnvFile",
+    );
+    return;
+  }
+  if (plan.mailServer !== undefined) {
+    issue(
+      "is refused on a mail server: a mail server has no deploy workflow to decrypt it; remove environment.encryptedEnvFile",
+    );
+    return;
+  }
+  if (plan.target.provider === "own" && plan.target.swarm === true) {
+    issue(
+      "is refused on your own Docker Swarm: pushes only build images there and `opscrew provision` deploys, so no deploy job runs on a runner; remove environment.encryptedEnvFile",
+    );
+    return;
+  }
+  const { runner } = environment;
+  if (runner !== "server" && runner !== "host") {
+    issue(
+      runner === "local"
+        ? 'requires environment.runner "server" or "host", not "local": the local runner deploys to this computer\'s Docker and has no runner key for encrypted deploy files; set environment.runner to "server" or "host", or remove environment.encryptedEnvFile'
+        : 'requires environment.runner "server" or "host", not "github": hosted runners belong to the Git host, which must never hold the decryption key or decrypted values; set environment.runner to "server" or "host" on a private repository, or remove environment.encryptedEnvFile',
+    );
+  }
+}

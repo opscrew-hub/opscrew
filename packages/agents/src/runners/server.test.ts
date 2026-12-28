@@ -127,6 +127,36 @@ describe("planServerRunner", () => {
     api.policy = "all_external_contributors";
     expect(await checkRunnerRepository(repository(api))).toEqual({});
   });
+
+  it("refuses any non-private repository when environment.encryptedEnvFile is set (FR-11607)", async () => {
+    const api = new FakeRunnerGitHub();
+    api.visibility = "public";
+    api.policy = "all_external_contributors";
+    const encryptedPlan = DeployPlanSchema.parse({
+      ...ownPlan(),
+      environment: { runner: "server", encryptedEnvFile: ".env.production" },
+    });
+    const pub = await expectError(
+      planServerRunner(repository(api), encryptedPlan, SERVER),
+      "PHASE_PRECONDITION",
+    );
+    expect(pub.message).toContain("public");
+    expect(pub.message).toContain(".env.production");
+    expect(pub.message).toContain("private repository");
+
+    api.visibility = "internal";
+    const internal = await expectError(
+      planServerRunner(repository(api), encryptedPlan, SERVER),
+      "PHASE_PRECONDITION",
+    );
+    expect(internal.message).toContain("internal");
+    expect(internal.message).toContain("private repository");
+
+    api.visibility = "private";
+    const ok = await planServerRunner(repository(api), encryptedPlan, SERVER);
+    expect(ok.step).toBeDefined();
+    expect(ok.settings).toBeUndefined();
+  });
 });
 
 describe("applyRunnerSettings", () => {
