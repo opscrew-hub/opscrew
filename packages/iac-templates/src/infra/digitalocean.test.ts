@@ -198,6 +198,10 @@ describe("digitalocean-droplet module", () => {
         'protocol = "tcp" port_range = inbound_rule.value source_load_balancer_uids = var.load_balancer_uids',
       ],
       [
+        "length(var.load_balancer_uids) > 0 && var.load_balancer_health_port != null ? [tostring(var.load_balancer_health_port)] : []",
+        'protocol = "tcp" port_range = inbound_rule.value source_load_balancer_uids = var.load_balancer_uids',
+      ],
+      [
         "var.wireguard_port[*]",
         'protocol = "udp" port_range = tostring(inbound_rule.value) source_addresses = ["0.0.0.0/0", "::/0"]',
       ],

@@ -103,6 +103,15 @@ import {
   gameConsoleOf,
   renderGameAgentFiles,
 } from "./game-agent";
+import {
+  APP_COPY_HEALTH_GATE_CONTAINER_PORT,
+  APP_COPY_HEALTH_GATE_PORT,
+  HEALTH_GATE_CONTAINER_DIR,
+  HEALTH_GATE_DIR_REL,
+  HEALTH_GATE_MEMORY_MB,
+  kamalProxyWithGateBase,
+  usesProviderBalancerGate,
+} from "./health-gate";
 import { appHealthcheck } from "./healthcheck";
 import { servicesRunningOn } from "./move";
 import { publishablePrivateAddress } from "./network";
@@ -147,6 +156,19 @@ export {
   drillDataRoot,
   postgresDataFolder,
 } from "./data-root";
+export {
+  APP_COPY_HEALTH_GATE_CONTAINER_PORT,
+  APP_COPY_HEALTH_GATE_PORT,
+  HEALTH_GATE_CONTAINER_DIR,
+  HEALTH_GATE_CONTAINER_OUT_FILE,
+  HEALTH_GATE_DIR_REL,
+  HEALTH_GATE_MEMORY_MB,
+  HEALTH_GATE_OUT_FILE_REL,
+  healthGatePerlScript,
+  kamalProxyWithGateBase,
+  LB_HEALTH_CHECK_RETRIES,
+  usesProviderBalancerGate,
+} from "./health-gate";
 
 import {
   type CaddySite,
@@ -386,11 +408,26 @@ export function renderCompose(
     ...(Object.keys(backing.dependsOn).length > 0 ? { depends_on: backing.dependsOn } : {}),
   };
   const lbBind = loadBalancerPrivateBind(plan, APP_SERVER, o.loadBalancerStage);
+  const withGate = lbBind !== undefined && usesProviderBalancerGate(plan);
   const kamalProxy: Record<string, unknown> = {
-    ...kamalProxyBase(),
-    ...(lbBind === undefined ? {} : { ports: [`${lbBind.bindAddress}:${lbBind.port}:80`] }),
-    volumes: ["kamal-proxy-config:/home/kamal-proxy/.config/kamal-proxy"],
-    ...memoryLimit(KAMAL_PROXY_MEMORY_MB),
+    ...(withGate ? kamalProxyWithGateBase() : kamalProxyBase()),
+    ...(lbBind === undefined
+      ? {}
+      : {
+          ports: [
+            `${lbBind.bindAddress}:${lbBind.port}:80`,
+            ...(withGate
+              ? [
+                  `${lbBind.bindAddress}:${APP_COPY_HEALTH_GATE_PORT}:${APP_COPY_HEALTH_GATE_CONTAINER_PORT}`,
+                ]
+              : []),
+          ],
+        }),
+    volumes: [
+      "kamal-proxy-config:/home/kamal-proxy/.config/kamal-proxy",
+      ...(withGate ? [`./${HEALTH_GATE_DIR_REL}:${HEALTH_GATE_CONTAINER_DIR}:ro`] : []),
+    ],
+    ...memoryLimit(withGate ? HEALTH_GATE_MEMORY_MB : KAMAL_PROXY_MEMORY_MB),
     ...hardened({ noCapabilities: true }),
     networks: {
       internal: {},
@@ -586,15 +623,24 @@ export function renderServerCompose(
       services.canary = canaryServiceOf(services.app as Record<string, unknown>, canaryImage);
     }
     const lbBind = loadBalancerPrivateBind(plan, name, o.loadBalancerStage);
+    const withGate = lbBind !== undefined && usesProviderBalancerGate(plan);
     const proxyPorts = [
       ...(wgIp !== undefined ? [`${wgIp}:${APP_COPY_PROXY_PORT}:80`] : []),
       ...(lbBind === undefined ? [] : [`${lbBind.bindAddress}:${lbBind.port}:80`]),
+      ...(withGate
+        ? [
+            `${lbBind.bindAddress}:${APP_COPY_HEALTH_GATE_PORT}:${APP_COPY_HEALTH_GATE_CONTAINER_PORT}`,
+          ]
+        : []),
     ];
     services[APP_KAMAL_PROXY_SERVICE] = {
-      ...kamalProxyBase(),
+      ...(withGate ? kamalProxyWithGateBase() : kamalProxyBase()),
       ...(proxyPorts.length > 0 ? { ports: proxyPorts } : {}),
-      volumes: ["kamal-proxy-config:/home/kamal-proxy/.config/kamal-proxy"],
-      ...memoryLimit(KAMAL_PROXY_MEMORY_MB),
+      volumes: [
+        "kamal-proxy-config:/home/kamal-proxy/.config/kamal-proxy",
+        ...(withGate ? [`./${HEALTH_GATE_DIR_REL}:${HEALTH_GATE_CONTAINER_DIR}:ro`] : []),
+      ],
+      ...memoryLimit(withGate ? HEALTH_GATE_MEMORY_MB : KAMAL_PROXY_MEMORY_MB),
       ...hardened({ noCapabilities: true, internal: true }),
     };
     volumes.unshift("kamal-proxy-config");

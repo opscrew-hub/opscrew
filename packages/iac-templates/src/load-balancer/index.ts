@@ -18,6 +18,7 @@ import {
 import { cloudProvider } from "@opscrew/providers";
 import { APP_COPY_PROXY_PORT } from "../edge";
 import { besideInfraDir, moduleBlock, output, type VariableSpec } from "../infra/hcl";
+import { APP_COPY_HEALTH_GATE_PORT, usesProviderBalancerGate } from "../runtime/health-gate";
 import type { RenderContext, RenderedFile } from "../types";
 
 /** Baseline monthly cost shown in `opscrew design` before approving a managed load balancer. */
@@ -268,8 +269,12 @@ export interface ManagedLoadBalancerRoot {
   dnsIpv6Record?: string;
   /** Optional firewall argument passed to every web server module (e.g. DigitalOcean `load_balancer_uids`). */
   serverFirewallArg?: readonly [string, string];
+  /** Additional firewall arguments passed to every web server module (e.g. DigitalOcean `load_balancer_health_port` for the gate). */
+  serverFirewallExtraArgs?: readonly (readonly [string, string])[];
   /** Private HTTP port the load balancer forwards to on every web server (`18090`). */
   targetPort: number;
+  /** Private HTTP port probed for target health checks (`18091` with the gate, else `18090`). */
+  healthPort?: number;
   /** Web server names included as LB origins (always includes `"app"` + `plan.app.servers`). */
   origins: readonly string[];
 }
@@ -356,6 +361,7 @@ export function managedLoadBalancerRoot(
   const hasIpv6 = mod.hasIpv6Output === true;
   const includeProbeCidrs =
     stage === "prepare" && cap.sourceFiltering === true && plan.security.httpAllowedFrom !== "any";
+  const withGate = usesProviderBalancerGate(plan);
 
   return {
     kind: "provider",
@@ -370,18 +376,21 @@ export function managedLoadBalancerRoot(
       ],
       name: "load_balancer",
       source: mod.name,
-      args: mod.arguments({
-        webServerModules,
-        policy,
-        size,
-        healthPath: requireWebProcess(plan, "the managed load balancer").healthPath,
-        healthIntervalSeconds: interval,
-        domains,
-        certificateName,
-        ...(serverPrivateIps !== undefined ? { serverPrivateIps } : {}),
-        targetPort: APP_COPY_PROXY_PORT,
-        ...(includeProbeCidrs ? { includeProbeCidrs: true } : {}),
-      }),
+      args: [
+        ...mod.arguments({
+          webServerModules,
+          policy,
+          size,
+          healthPath: requireWebProcess(plan, "the managed load balancer").healthPath,
+          healthIntervalSeconds: interval,
+          domains,
+          certificateName,
+          ...(serverPrivateIps !== undefined ? { serverPrivateIps } : {}),
+          targetPort: APP_COPY_PROXY_PORT,
+          ...(includeProbeCidrs ? { includeProbeCidrs: true } : {}),
+        }),
+        ...(withGate ? ([["health_port", String(APP_COPY_HEALTH_GATE_PORT)]] as const) : []),
+      ],
     }),
     variables: includeProbeCidrs
       ? [
@@ -409,7 +418,15 @@ export function managedLoadBalancerRoot(
         }
       : {}),
     ...(mod.serverFirewallArg !== undefined ? { serverFirewallArg: mod.serverFirewallArg } : {}),
+    ...(mod.serverFirewallArg !== undefined && withGate
+      ? {
+          serverFirewallExtraArgs: [
+            ["load_balancer_health_port", String(APP_COPY_HEALTH_GATE_PORT)],
+          ],
+        }
+      : {}),
     targetPort: APP_COPY_PROXY_PORT,
+    ...(withGate ? { healthPort: APP_COPY_HEALTH_GATE_PORT } : {}),
     origins,
   };
 }
