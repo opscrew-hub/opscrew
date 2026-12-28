@@ -185,7 +185,7 @@ class Manager {
         const [from = "", to = ""] = input
           .split("\n")
           .map((line) => Buffer.from(line, "base64").toString("utf8"));
-        const line = /"\$_id" ([\s\S]*) < \/dev\/null > \/dev\/null/.exec(script)?.[1] ?? "";
+        const line = /^docker exec .*?"\$_id" ([\s\S]*) < \/dev\/null /m.exec(script)?.[1] ?? "";
         this.execs.push({ service: container.name, id: container.id, held: this.held });
         const env = { OPSCREW_OLD: from, OPSCREW_NEW: to };
         return said(`exit ${this.stack.exec(container.id, wordsOf(line), env)}\n`);
