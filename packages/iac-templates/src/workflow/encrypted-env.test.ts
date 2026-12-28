@@ -1,0 +1,442 @@
+// biome-ignore-all lint/suspicious/noTemplateCurlyInString: shell syntax in workflow tests.
+// Feature 116: runner-side SOPS dotenv decryption in deploy workflows (T11609, FR-11609, D6, D8, SC-11602, SC-11603).
+import { execFileSync } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fakeSecret, sopsDotenv, sopsValue } from "@opscrew/core/testing";
+import { CICD_HOSTS, type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
+import { afterEach, describe, expect, it } from "vitest";
+import { testContext, testPlan } from "../__fixtures__/plans";
+import { GRAFANA_CLOUD } from "../addons/__fixtures__/plans";
+import { appDir } from "../edge";
+import { runSh, shWorks, write } from "./__fixtures__/sh";
+import { decryptEncryptedEnvLines } from "./encrypted-env";
+import { APP_ENV_FILE, HERE, maskFileWrite } from "./env-files";
+import { renderGitLabPipeline } from "./gitlab";
+import { renderWorkflowFiles } from "./index";
+import { DEPLOY_SECRETS } from "./shared";
+
+const tmpDirs: string[] = [];
+function makeTmp(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tmpDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tmpDirs.length > 0) {
+    const dir = tmpDirs.pop();
+    if (dir !== undefined) rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function runnerPlan(
+  overrides: {
+    runner?: "server" | "host";
+    encryptedEnvFile?: string;
+    cicdProvider?: "github-actions" | "gitlab-ci" | "forgejo-actions" | "gitea-actions";
+    monitoring?: boolean;
+  } = {},
+): DeployPlan {
+  const base = testPlan();
+  const runner = overrides.runner ?? "server";
+  const provider = overrides.cicdProvider ?? "github-actions";
+  const workflowPath =
+    provider === "gitlab-ci"
+      ? ".gitlab-ci.yml"
+      : provider === "forgejo-actions"
+        ? ".forgejo/workflows/opscrew-deploy.yml"
+        : provider === "gitea-actions"
+          ? ".gitea/workflows/opscrew-deploy.yml"
+          : base.cicd.workflowPath;
+  const registry = CICD_HOSTS[provider].registry;
+  return DeployPlanSchema.parse({
+    ...base,
+    cicd: { ...base.cicd, provider, registry, workflowPath },
+    environment: {
+      ...base.environment,
+      runner,
+      ...(runner === "host" ? { runnerHost: { name: "box", arch: "amd64" } } : {}),
+      ...(overrides.encryptedEnvFile !== undefined
+        ? { encryptedEnvFile: overrides.encryptedEnvFile }
+        : {}),
+    },
+    ...(overrides.monitoring === true
+      ? { observability: { ...base.observability, grafanaCloud: GRAFANA_CLOUD } }
+      : {}),
+  });
+}
+
+function toPosix(path: string): string {
+  return path.replaceAll("\\", "/");
+}
+
+/**
+ * Installs a stub `sops` binary in `sopsDir` that verifies exact D8 flags (`decrypt`,
+ * `--input-type dotenv`, `--output-type dotenv`, `--filename-override <file>`), checks that
+ * `SOPS_AGE_KEY_FILE` matches `<sopsDir>/age.key` and ambient `SOPS_AGE_KEY` was stripped, and
+ * emits the plaintext mapped for the received ciphertext.
+ */
+function installStubSops(
+  sopsDir: string,
+  options: {
+    expectKey?: string;
+    plaintextByMarker?: Record<string, string>;
+    failDecrypt?: boolean;
+  } = {},
+): string {
+  mkdirSync(sopsDir, { recursive: true });
+  const keyFile = join(sopsDir, "age.key");
+  writeFileSync(keyFile, options.expectKey ?? "AGE-SECRET-KEY-1STUBKEYSTUBKEY\n", { mode: 0o600 });
+  const sopsBin = join(sopsDir, "sops");
+  const argsLog = join(sopsDir, "sops.args");
+  const cases = Object.entries(options.plaintextByMarker ?? {})
+    .map(
+      ([marker, plain]) =>
+        `  *${marker}*)\n    cat <<'OPSCREW_PLAIN_EOF'\n${plain}\nOPSCREW_PLAIN_EOF\n    exit 0\n    ;;`,
+    )
+    .join("\n");
+  const script = [
+    "#!/bin/sh",
+    "set -eu",
+    `printf '%s\\n' "$*" > ${JSON.stringify(toPosix(argsLog))}`,
+    'if [ -n "${SOPS_AGE_KEY:-}" ]; then echo "ambient SOPS_AGE_KEY was not cleared" >&2; exit 91; fi',
+    'if [ -z "${SOPS_AGE_KEY_FILE:-}" ] || [ ! -f "$SOPS_AGE_KEY_FILE" ]; then echo "missing SOPS_AGE_KEY_FILE" >&2; exit 92; fi',
+    'if [ "$1" != decrypt ] || [ "$2" != --input-type ] || [ "$3" != dotenv ] || [ "$4" != --output-type ] || [ "$5" != dotenv ] || [ "$6" != --filename-override ]; then',
+    '  echo "unexpected sops args: $*" >&2; exit 93',
+    "fi",
+    'stdin_text="$(cat)"',
+    ...(options.failDecrypt === true
+      ? ['echo "could not decrypt data key with age" >&2', "exit 128"]
+      : [
+          'case "$stdin_text" in',
+          cases,
+          '  *) echo "unexpected ciphertext" >&2; exit 94 ;;',
+          "esac",
+        ]),
+  ].join("\n");
+  writeFileSync(sopsBin, `${script}\n`, { mode: 0o755 });
+  chmodSync(sopsBin, 0o755);
+  return argsLog;
+}
+
+describe("encrypted-env deploy workflow rendering (116, FR-11609, SC-11603)", () => {
+  it("renders byte-identical workflows when environment.encryptedEnvFile is absent (SC-11603)", () => {
+    for (const cicdProvider of [
+      "github-actions",
+      "gitlab-ci",
+      "forgejo-actions",
+      "gitea-actions",
+    ] as const) {
+      const a = runnerPlan({ cicdProvider });
+      const b = runnerPlan({ cicdProvider });
+      expect(
+        decryptEncryptedEnvLines(a, { baseVar: DEPLOY_SECRETS.appEnv, rollback: { kind: "tag" } }),
+      ).toEqual([]);
+      const ctx = testContext();
+      if (cicdProvider === "gitlab-ci") {
+        const renderedA = renderGitLabPipeline(a, ctx);
+        const renderedB = renderGitLabPipeline(b, ctx);
+        expect(renderedA.content).toBe(renderedB.content);
+        expect(renderedA.content).not.toContain("_opscrew_sops");
+        expect(renderedA.content).not.toContain("GIT_DEPTH");
+      } else {
+        const renderedA = renderWorkflowFiles(a, ctx);
+        const renderedB = renderWorkflowFiles(b, ctx);
+        expect(renderedA).toEqual(renderedB);
+        const allText = renderedA.map((f) => f.content).join("\n");
+        expect(allText).not.toContain("_opscrew_sops");
+        expect(allText).not.toContain("fetch-depth: 0");
+      }
+    }
+  });
+
+  it("wires fetch-depth: 0, pipe decryption (never exec-file), and rollback commit lookup on GitHub, Forgejo, Gitea, and GitLab", () => {
+    for (const cicdProvider of ["github-actions", "forgejo-actions", "gitea-actions"] as const) {
+      const plan = runnerPlan({
+        cicdProvider,
+        runner: "host",
+        encryptedEnvFile: ".env.production",
+      });
+      const files = renderWorkflowFiles(plan, testContext());
+      const allText = files.map((f) => f.content).join("\n");
+      expect(allText).toContain("fetch-depth: 0");
+      expect(allText).toContain("'.env.production'");
+      expect(allText).toContain("'/srv/runners/shop/.sops/sops'");
+      expect(allText).toContain("'/srv/runners/shop/.sops/age.key'");
+      expect(allText).toContain(
+        "decrypt --input-type dotenv --output-type dotenv --filename-override",
+      );
+      expect(allText).toContain('git show "${_opscrew_commit}:${_opscrew_enc_file}"');
+      expect(allText).not.toContain("exec-file");
+    }
+
+    const gitlab = renderGitLabPipeline(
+      runnerPlan({
+        cicdProvider: "gitlab-ci",
+        runner: "server",
+        encryptedEnvFile: ".env.production",
+      }),
+      testContext(),
+    );
+    expect(gitlab.content).toContain('GIT_DEPTH: "0"');
+    expect(gitlab.content).toContain("'/srv/runners/shop/.sops/sops'");
+    expect(gitlab.content).toContain(
+      "decrypt --input-type dotenv --output-type dotenv --filename-override",
+    );
+    expect(gitlab.content).toContain('git show "${_opscrew_commit}:${_opscrew_enc_file}"');
+    expect(gitlab.content).not.toContain("exec-file");
+  });
+});
+
+describe.skipIf(!shWorks())(
+  "encrypted-env real shell execution (FR-11609, D6, D8, SC-11602)",
+  () => {
+    it("decrypts through a pipe, joins with OpsCrew's values, masks them in Alloy's mask.re, and never logs decrypted values", () => {
+      const work = makeTmp("opscrew-enc-env-ok-");
+      mkdirSync(join(work, "bin"), { recursive: true });
+      const repo = join(work, "repo");
+      mkdirSync(repo, { recursive: true });
+      const sopsDir = join(work, "sops");
+      const appFolder = join(work, "app");
+      mkdirSync(appFolder, { recursive: true });
+
+      const stripeVal = fakeSecret("stripe-live-key", "enc-deploy");
+      const dbVal = `postgres://app:${fakeSecret("generic-password", "enc-db")}@db:5432/app`;
+      const encText = sopsDotenv({ STRIPE_SECRET_KEY: sopsValue("stripe-enc") });
+      write(join(repo, ".env.production"), encText);
+
+      const argsLog = installStubSops(sopsDir, {
+        plaintextByMarker: {
+          sops_mac: `STRIPE_SECRET_KEY=${stripeVal}`,
+        },
+      });
+
+      const plan = runnerPlan({
+        runner: "server",
+        encryptedEnvFile: ".env.production",
+        monitoring: true,
+      });
+      const script = [
+        "set -euo pipefail",
+        `cd ${JSON.stringify(toPosix(repo))}`,
+        ...decryptEncryptedEnvLines(plan, {
+          baseVar: DEPLOY_SECRETS.appEnv,
+          rollback: { kind: "tag" },
+          sopsDir: toPosix(sopsDir),
+        }),
+        `printf '%s\\n' "$OPSCREW_APP_ENV" > ${JSON.stringify(toPosix(join(appFolder, "app.env")))}`,
+        ...maskFileWrite(plan, "app", [APP_ENV_FILE], toPosix(appFolder), HERE),
+      ];
+
+      const res = runSh(
+        script,
+        [],
+        {
+          WORK: work,
+          OPSCREW_APP_ENV: `DATABASE_URL=${dbVal}`,
+          SOPS_AGE_KEY: "AGE-SECRET-KEY-1AMBIENTSHOULDBECLEARED",
+          MODE: "deploy",
+        },
+        "bash",
+      );
+      expect(res.status, res.output).toBe(0);
+      // SC-11602: no decrypted value appears in stdout/stderr!
+      expect(res.output).not.toContain(stripeVal);
+      expect(res.output).not.toContain(dbVal);
+      // Exact D8 sops flags with non-.env filename override:
+      expect(readFileSync(argsLog, "utf8").trim()).toBe(
+        "decrypt --input-type dotenv --output-type dotenv --filename-override .env.production",
+      );
+      // Joined app.env holds both OpsCrew's value and the decrypted value:
+      const written = readFileSync(join(appFolder, "app.env"), "utf8");
+      expect(written).toContain(`DATABASE_URL=${dbVal}`);
+      expect(written).toContain(`STRIPE_SECRET_KEY=${stripeVal}`);
+      // Grafana Alloy mask.re masks BOTH values:
+      const mask = readFileSync(join(appFolder, "mask.re"), "utf8");
+      expect(mask).toContain(stripeVal);
+      expect(mask).toContain(dbVal);
+      expect(appDir(plan)).toBe("/srv/apps/shop");
+    });
+
+    it("refuses missing key, plain value, unopenable file, and duplicate variable BEFORE touching anything (FR-11609, D6)", () => {
+      const plan = runnerPlan({ runner: "server", encryptedEnvFile: ".env.production" });
+      const leaked = fakeSecret("stripe-live-key", "never-echoed");
+
+      const runCase = (
+        setup: (repo: string, sopsDir: string) => void,
+        env: Record<string, string>,
+      ) => {
+        const work = makeTmp("opscrew-enc-env-fail-");
+        mkdirSync(join(work, "bin"), { recursive: true });
+        const repo = join(work, "repo");
+        const sopsDir = join(work, "sops");
+        mkdirSync(repo, { recursive: true });
+        setup(repo, sopsDir);
+        const marker = join(work, "touched");
+        const script = [
+          "set -eu",
+          `cd ${JSON.stringify(toPosix(repo))}`,
+          ...decryptEncryptedEnvLines(plan, {
+            baseVar: DEPLOY_SECRETS.appEnv,
+            rollback: { kind: "tag" },
+            sopsDir: toPosix(sopsDir),
+          }),
+          `touch ${JSON.stringify(toPosix(marker))}`,
+        ];
+        const res = runSh(script, [], { WORK: work, ...env }, "sh");
+        return {
+          res,
+          touched: (() => {
+            try {
+              readFileSync(marker);
+              return true;
+            } catch {
+              return false;
+            }
+          })(),
+        };
+      };
+
+      // 1. Missing runner age key
+      const missingKey = runCase(
+        (repo, sopsDir) => {
+          write(join(repo, ".env.production"), sopsDotenv({ STRIPE_SECRET_KEY: sopsValue("a") }));
+          installStubSops(sopsDir);
+          rmSync(join(sopsDir, "age.key"));
+        },
+        { OPSCREW_APP_ENV: "" },
+      );
+      expect(missingKey.res.status).not.toBe(0);
+      expect(missingKey.touched).toBe(false);
+      expect(missingKey.res.output).toContain("age key");
+
+      // 2. Plain value inside encrypted file — names variable, NEVER echoes its value!
+      const plainValue = runCase(
+        (repo, sopsDir) => {
+          write(
+            join(repo, ".env.production"),
+            sopsDotenv({
+              STRIPE_SECRET_KEY: sopsValue("a"),
+              LEAKED_API_KEY: leaked,
+            }),
+          );
+          installStubSops(sopsDir);
+        },
+        { OPSCREW_APP_ENV: "" },
+      );
+      expect(plainValue.res.status).not.toBe(0);
+      expect(plainValue.touched).toBe(false);
+      expect(plainValue.res.output).toContain("LEAKED_API_KEY");
+      expect(plainValue.res.output).not.toContain(leaked);
+
+      // 3. Unopenable / wrong key (sops decrypt fails)
+      const wrongKey = runCase(
+        (repo, sopsDir) => {
+          write(join(repo, ".env.production"), sopsDotenv({ STRIPE_SECRET_KEY: sopsValue("a") }));
+          installStubSops(sopsDir, { failDecrypt: true });
+        },
+        { OPSCREW_APP_ENV: "" },
+      );
+      expect(wrongKey.res.status).not.toBe(0);
+      expect(wrongKey.touched).toBe(false);
+      expect(wrongKey.res.output).toContain("sops updatekeys .env.production");
+
+      // 4. Duplicate variable between encrypted file and OPSCREW_APP_ENV (D6) — names variable, NEVER echoes value!
+      const duplicate = runCase(
+        (repo, sopsDir) => {
+          write(join(repo, ".env.production"), sopsDotenv({ DATABASE_URL: sopsValue("dup") }));
+          installStubSops(sopsDir, {
+            plaintextByMarker: { sops_mac: `DATABASE_URL=${leaked}` },
+          });
+        },
+        { OPSCREW_APP_ENV: `DATABASE_URL=postgres://opscrew:${leaked}@db/app` },
+      );
+      expect(duplicate.res.status).not.toBe(0);
+      expect(duplicate.touched).toBe(false);
+      expect(duplicate.res.output).toContain("DATABASE_URL");
+      expect(duplicate.res.output).not.toContain(leaked);
+    });
+
+    it("on rollback reads the encrypted file from the rolled-back commit (git show <sha>:<path>)", () => {
+      const work = makeTmp("opscrew-enc-env-rb-");
+      mkdirSync(join(work, "bin"), { recursive: true });
+      const repo = join(work, "repo");
+      const sopsDir = join(work, "sops");
+      mkdirSync(repo, { recursive: true });
+
+      const git = (args: string[]) =>
+        execFileSync("git", args, {
+          cwd: repo,
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            GIT_AUTHOR_NAME: "Test",
+            GIT_AUTHOR_EMAIL: "test@example.com",
+            GIT_COMMITTER_NAME: "Test",
+            GIT_COMMITTER_EMAIL: "test@example.com",
+          },
+        }).trim();
+
+      git(["init", "-q"]);
+      const v1Secret = fakeSecret("stripe-live-key", "v1-rollback");
+      const v2Secret = fakeSecret("stripe-live-key", "v2-current");
+      const v1Cipher = sopsDotenv({ STRIPE_SECRET_KEY: sopsValue("v1") }).replace(
+        "sops_version=3.13.3",
+        "sops_version=3.13.3\nsops_v1_marker=1",
+      );
+      const v2Cipher = sopsDotenv({ STRIPE_SECRET_KEY: sopsValue("v2") }).replace(
+        "sops_version=3.13.3",
+        "sops_version=3.13.3\nsops_v2_marker=1",
+      );
+      write(join(repo, ".env.production"), v1Cipher);
+      git(["add", ".env.production"]);
+      git(["commit", "-q", "-m", "v1"]);
+      const v1Commit = git(["rev-parse", "HEAD"]);
+
+      write(join(repo, ".env.production"), v2Cipher);
+      git(["add", ".env.production"]);
+      git(["commit", "-q", "-m", "v2"]);
+
+      installStubSops(sopsDir, {
+        plaintextByMarker: {
+          sops_v1_marker: `STRIPE_SECRET_KEY=${v1Secret}`,
+          sops_v2_marker: `STRIPE_SECRET_KEY=${v2Secret}`,
+        },
+      });
+
+      const plan = runnerPlan({ runner: "server", encryptedEnvFile: ".env.production" });
+      const outFile = join(work, "rolled-back.env");
+      const script = [
+        "set -eu",
+        `cd ${JSON.stringify(toPosix(repo))}`,
+        ...decryptEncryptedEnvLines(plan, {
+          baseVar: DEPLOY_SECRETS.appEnv,
+          rollback: { kind: "tag" },
+          sopsDir: toPosix(sopsDir),
+        }),
+        `printf '%s\\n' "$OPSCREW_APP_ENV" > ${JSON.stringify(toPosix(outFile))}`,
+      ];
+
+      const res = runSh(
+        script,
+        [],
+        {
+          WORK: work,
+          MODE: "rollback",
+          TAG: `ghcr.io/acme/shop:${v1Commit}`,
+          OPSCREW_APP_ENV: "APP_URL=https://shop.example.com",
+        },
+        "sh",
+      );
+      expect(res.status, res.output).toBe(0);
+      expect(res.output).not.toContain(v1Secret);
+      expect(res.output).not.toContain(v2Secret);
+      const written = readFileSync(outFile, "utf8");
+      expect(written).toContain(`STRIPE_SECRET_KEY=${v1Secret}`);
+      expect(written).not.toContain(v2Secret);
+      expect(written).toContain("APP_URL=https://shop.example.com");
+    });
+  },
+);

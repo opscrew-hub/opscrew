@@ -84,6 +84,11 @@ import {
 } from "./deployed-line";
 import { edgeCheckStep } from "./edge-check";
 import {
+  decryptEncryptedEnvLines,
+  encryptedEnvCheckoutWith,
+  encryptedEnvStepEnv,
+} from "./encrypted-env";
+import {
   APP_ENV_FILE,
   appEnvFiles,
   copyServerEnvFiles,
@@ -116,7 +121,12 @@ import {
   PORTAINER_DEPLOY_SECRETS_NEW,
   renderPortainerWorkflow,
 } from "./portainer";
-import { publicSshClosed, serverDeploySecrets, storageVolumeCheck } from "./servers";
+import {
+  copyServerEnvSecrets,
+  publicSshClosed,
+  serverDeploySecrets,
+  storageVolumeCheck,
+} from "./servers";
 import {
   appFlag,
   block,
@@ -1529,9 +1539,14 @@ function sshDeploy(plan: DeployPlan, ctx: RuntimeContext, upload: Upload): Deplo
     ...hostEnv,
     ...upload.env,
     ...(upload.held ? [modeEnv(plan), ...valuesOnlyEnv(plan)] : []),
+    ...encryptedEnvStepEnv(plan, { hasMode: upload.held, modeLine: modeEnv(plan) }),
     "  run: |",
     "    set -euo pipefail",
     ...releaseDbEnvCheck(plan),
+    ...decryptEncryptedEnvLines(plan, {
+      baseVar: DEPLOY_SECRETS.appEnv,
+      rollback: { kind: "tag" },
+    }).map((line) => `    ${line}`),
     sshOpts,
     ...(upload.held
       ? [
@@ -2115,6 +2130,7 @@ function extraServerSteps(
           : isCopy
             ? [`    IMAGE: ${imageOutput(plan, "image")}`]
             : []),
+        ...(isCopy ? encryptedEnvStepEnv(plan, { hasMode: release, modeLine: modeEnv(plan) }) : []),
         "  run: |",
         "    set -euo pipefail",
         // The server's shell reads the arguments again: only checked words reach it.
@@ -2132,6 +2148,12 @@ function extraServerSteps(
           : isCopy
             ? block(CHECK_IMAGE, 4)
             : []),
+        ...(isCopy
+          ? decryptEncryptedEnvLines(plan, {
+              baseVar: copyServerEnvSecrets(server.name).appEnv,
+              rollback: { kind: "tag" },
+            }).map((line) => `    ${line}`)
+          : []),
         `    ssh_opts=(-i ${serversFile("key")} -o UserKnownHostsFile=${serversFile("known_hosts")} -F ${serversFile("config")} ${SSH_OPTS_BASE}${portOption(port)})`,
         // The storage server's volume first: nothing changes there without it.
         ...(storage.length === 0
@@ -2252,11 +2274,20 @@ function copyPrepullSteps(
       "  env:",
       `    HOST: ${extraServerHost(plan, server)}`,
       ...envFileEnv(plan, envFiles),
+      ...(hasServices
+        ? []
+        : encryptedEnvStepEnv(plan, { hasMode: false, modeLine: modeEnv(plan) })),
       `    IMAGE: ${imageOutput(plan, "image")}`,
       "    REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}",
       "  run: |",
       "    set -euo pipefail",
       ...block(CHECK_IMAGE, 4),
+      ...(hasServices
+        ? []
+        : decryptEncryptedEnvLines(plan, {
+            baseVar: copyServerEnvSecrets(name).appEnv,
+            rollback: { kind: "tag" },
+          }).map((line) => `    ${line}`)),
       `    ssh_opts=(-i ${serversFile("key")} -o UserKnownHostsFile=${serversFile("known_hosts")} -F ${serversFile("config")} ${SSH_OPTS_BASE}${portOption(port)})`,
       ...(hasServices
         ? []
@@ -2487,6 +2518,7 @@ function localDeploy(plan: DeployPlan, upload: Upload): Deploy {
     "  env:",
     ...upload.env,
     ...(upload.held ? [modeEnv(plan), ...valuesOnlyEnv(plan)] : []),
+    ...encryptedEnvStepEnv(plan, { hasMode: upload.held, modeLine: modeEnv(plan) }),
     "  run: |",
     "    set -euo pipefail",
     ...(local
@@ -2498,6 +2530,10 @@ function localDeploy(plan: DeployPlan, upload: Upload): Deploy {
         ]
       : []),
     ...releaseDbEnvCheck(plan),
+    ...decryptEncryptedEnvLines(plan, {
+      baseVar: DEPLOY_SECRETS.appEnv,
+      rollback: { kind: "tag" },
+    }).map((line) => `    ${line}`),
     dir,
     ...(upload.held
       ? [
@@ -2873,7 +2909,9 @@ function renderVpsFiles(
       : []),
     `- uses: ${ACTIONS.checkout}`,
     // A self-hosted runner keeps its workspace: the job's token stays out of its git settings.
-    ...(selfHosted(plan) ? ["  with:", "    persist-credentials: false"] : []),
+    ...(selfHosted(plan)
+      ? ["  with:", "    persist-credentials: false", ...encryptedEnvCheckoutWith(plan)]
+      : []),
     ...edgeCheckStep(plan, edgeFiles),
     ...(early
       ? [...releaseDbEnvPreflightStep(plan), ...connect, ...outgoingStep(plan, reach)]
@@ -2930,6 +2968,9 @@ function renderVpsFiles(
   const reads = [
     ...buildReads(plan, ctx),
     ...uploadReads(plan, upload.files, ctx.serverAgent),
+    ...(plan.environment?.encryptedEnvFile === undefined
+      ? []
+      : [plan.environment.encryptedEnvFile]),
     ...(plan.servers ?? []).map((server) => serverComposePath(plan, server.name)),
     ...(moved.files.length > 0 ? [inFolder(stepsFolder)] : []),
   ];
@@ -3152,6 +3193,10 @@ function gameLoginStep(plan: DeployPlan, reach: Reach): string[] {
     ...envFileEnv(plan, [APP_ENV_FILE]),
     "  run: |",
     "    set -euo pipefail",
+    ...decryptEncryptedEnvLines(plan, {
+      baseVar: DEPLOY_SECRETS.appEnv,
+      rollback: { kind: "none" },
+    }).map((line) => `    ${line}`),
     ...reach.prelude,
     `    ${on(`mkdir -p ${dir}`)}`,
     ...envFileWrites([APP_ENV_FILE], dir, on),
