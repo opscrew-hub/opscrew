@@ -162,6 +162,16 @@ describe("encrypted files in a scan (116)", () => {
     expect(kept({ PORT: "80" })).toEqual([PLAIN]);
     // One finding for the file, with a value nobody left plain on purpose in it.
     expect(kept({ PUBLIC_TOKEN_unencrypted: "on", PORT: "80" })).toEqual([PLAIN]);
+
+    // Nor can OpsCrew tell by a setting it can't read, so there the user may.
+    const manifest = sopsYaml(
+      ["kind: Secret", "data:", `  token: ${enc}`],
+      ["    encrypted_regex: (?i)^data$"],
+    );
+    const found = findSecrets("k8s.yaml", manifest);
+    expect(found.map(({ ruleId }) => ruleId)).toEqual([ON_PURPOSE]);
+    const ignores = [{ paths: ["k8s.yaml"], reason: "no secret" }];
+    expect(applyIgnores(found, ignores, (shown) => shown).findings).toEqual([]);
   });
 
   it("reports a committed .env as before when what encrypted it is damaged or made up", async () => {

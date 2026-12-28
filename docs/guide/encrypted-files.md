@@ -59,7 +59,7 @@ hand and never encrypted. Everyone with the repository can read it, so:
    dotenvx, write the new value and run `dotenvx encrypt -f <file>`.
 
 A pattern that OpsCrew can't read, or that would take too long, is reported with its file: no value
-there counts as plain on purpose.
+there counts as plain on purpose. If none of them is a secret, list the file in `opscrew/scan.yaml`.
 
 Such a value can't be left out of the findings. If it is a setting anyone may read, give it a name
 that the tool leaves plain on purpose.
@@ -98,7 +98,8 @@ whether that program really is git-crypt, or whether the plain file still has wh
 folder you got as an archive instead of cloning it, someone else may have written the settings.
 
 To find these files, OpsCrew reads only regular files inside the project (and Git's own
-`info/attributes`), up to 256 KB each. A list that is larger, a link or a pipe counts as
+`info/attributes`), up to 256 KB each. When git-secret's list is larger, a link or a pipe, every file
+with a `.secret` file beside it counts as opened instead. A `.gitattributes` like that counts as
 missing, so its files aren't kept away from models and images.
 
 Buildpacks don't read `.dockerignore`. Your pipeline builds from a fresh copy of the repository, where

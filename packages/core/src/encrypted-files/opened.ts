@@ -237,6 +237,9 @@ const NOT_A_LINE =
 const lineFor = (file: string): string =>
   file.replace(/[*?[\]\\\p{C}\p{Zl}\p{Zp}]/gu, "?").replace(/^[!#\s]|\s$/g, "?");
 
+/** Where git-secret lists the files it encrypts. */
+const SECRET_LIST = ".gitsecret/paths/mapping.cfg";
+
 /** The folder `root` without links on the way to it. */
 function realFolder(root: string): string {
   try {
@@ -274,17 +277,23 @@ export function readOpenedFiles(root: string): OpenedFiles {
     ),
     ...attributeRules((git && read(git, "info/attributes")) ?? "", "", macros),
   ];
+  const list = read(top, SECRET_LIST);
   const listed = new Set(
-    (read(top, ".gitsecret/paths/mapping.cfg") ?? "")
+    (list ?? "")
       .split(/\r?\n/)
       .map((line) => line.trim().replace(/:[0-9a-f]*$/i, ""))
       .map((file) => file.toLowerCase()),
   );
+  // git-secret itself reads a list that is a link: then each file with a `.secret` beside it counts.
+  const unread = list === undefined && exists(path.join(top, SECRET_LIST));
   // Only files that are there, by the names they have: a line of the list could be anything.
   const secret = new Map(
     files
-      .flatMap((file) => (/.\.secret$/i.test(file) ? [file, file.slice(0, -7)] : [file]))
-      .filter((file) => listed.has(file.toLowerCase()))
+      .flatMap((file) => {
+        const plain = /.\.secret$/i.test(file) ? file.slice(0, -7) : undefined;
+        const named = plain === undefined ? [file] : [file, plain];
+        return named.filter((name) => listed.has(name.toLowerCase()) || (unread && name === plain));
+      })
       .map((file) => [file.toLowerCase(), file]),
   );
 

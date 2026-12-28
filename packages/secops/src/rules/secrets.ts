@@ -501,7 +501,8 @@ function plainFinding(file: string, encrypted: EncryptedFile): Finding | undefin
   ];
   const shown = names.slice(0, 5).join(", ");
   const evidence = names.length > 5 ? `${shown} (+${names.length - 5} more)` : shown;
-  const onPurpose = plain.every((value) => value.onPurpose);
+  // With a setting OpsCrew can't read, any of them may be: then only the user can tell.
+  const onPurpose = unread !== undefined || plain.every((value) => value.onPurpose);
   return createFinding({
     ruleId: onPurpose ? PLAIN_ON_PURPOSE_RULE : PLAIN_RULE,
     title: `Plain text in a file encrypted with ${encrypted.tool}: ${evidence}`,

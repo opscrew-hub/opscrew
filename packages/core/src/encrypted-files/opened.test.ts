@@ -143,6 +143,26 @@ describe("a hostile project", () => {
     expect(readOpenedFiles(folder)).toMatchObject(none);
   });
 
+  it.runIf(posix)(
+    "keeps the files of a git-secret list it can't read, by their `.secret`",
+    async () => {
+      const root = await project({
+        ".git/HEAD": "",
+        ".gitsecret/paths/x": "",
+        "a.txt": "",
+        "conf/keys.json": "",
+        "conf/keys.json.secret": "",
+        "login.txt.secret": "",
+      });
+      expect(readOpenedFiles(root)).toMatchObject(none);
+      await symlink(join(root, "a.txt"), join(root, ".gitsecret/paths/mapping.cfg"));
+      const opened = readOpenedFiles(root);
+      expect(opened.files).toEqual(["conf/keys.json"]);
+      expect(opened.has("login.txt")).toBe(true);
+      expect(opened.ignorePatterns).toEqual(["conf/keys.json", "login.txt"]);
+    },
+  );
+
   it.runIf(posix)("waits for no pipe", async () => {
     const root = await project({ "a.txt": "", ".gitsecret/paths/x": "", "conf/x": "" });
     for (const file of [".gitsecret/paths/mapping.cfg", ".gitattributes", ".git"]) {
