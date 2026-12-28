@@ -724,7 +724,7 @@ describe("feature 033: scaling across servers (plan-schema)", () => {
     });
   });
 
-  it("refuses scaling.autoscale for undeclared copy, stateful copy, an unmeasured metric, servers on demand without a pool, provider LB, or app/env mismatch", async () => {
+  it("refuses scaling.autoscale for undeclared copy, stateful copy, an unmeasured metric, servers on demand without a pool, on-demand behind a provider LB, canary behind a provider LB, shared server, or app/env mismatch", async () => {
     const plan = await basePlan();
     const multiCopy = {
       ...plan,
@@ -797,15 +797,170 @@ describe("feature 033: scaling across servers (plan-schema)", () => {
       ["scaling.pool", expect.stringMatching(/^is required with poolMode: "on-demand"/)],
     ]);
 
-    expect(() =>
-      DeployPlanSchema.parse({
-        ...multiCopy,
-        dns: { provider: "cloudflare", domain: "shop.example.com", proxied: true, www: false },
-        scaling: {
-          loadBalancer: { kind: "provider" },
-          autoscale: validAutoscale,
+    // FR-11207: servers on demand behind a provider's balancer stay refused with the reason.
+    const onDemandBehindProviderLb = DeployPlanSchema.safeParse({
+      ...plan,
+      dns: { provider: "cloudflare", domain: "shop.example.com", proxied: true, www: false },
+      security: { httpAllowedFrom: "any" },
+      network: networkFor([]),
+      scaling: {
+        loadBalancer: { kind: "provider" },
+        autoscale: {
+          ...validAutoscale,
+          poolMode: "on-demand",
+          billing: "per-copy",
+          statelessCopies: ["pool-1"],
         },
-      }),
-    ).toThrow(/version 1 autoscaling only supports/);
+        pool: {
+          provider: "hetzner",
+          location: "nbg1",
+          sizes: [
+            {
+              runs: "app",
+              serverType: "cpx22",
+              hourlyPrice: { amount: 0.01, currency: "EUR", asOf: "2026-12-27T10:00:00Z" },
+            },
+          ],
+          slots: [{ name: "pool-1", address: "10.200.4.20" }],
+        },
+      },
+    });
+    expect(onDemandBehindProviderLb.success).toBe(false);
+    expect(
+      onDemandBehindProviderLb.error?.issues.some(
+        (i) =>
+          i.path.join(".") === "scaling.autoscale" &&
+          /on-demand/i.test(i.message) &&
+          /provider/i.test(i.message),
+      ),
+    ).toBe(true);
+
+    // FR-11207: canary releases stay refused behind a provider's balancer with kept autoscaling.
+    const canaryBehindProviderLb = DeployPlanSchema.safeParse({
+      ...multiCopy,
+      dns: { provider: "cloudflare", domain: "shop.example.com", proxied: true, www: false },
+      security: { httpAllowedFrom: "any" },
+      scaling: {
+        loadBalancer: { kind: "provider" },
+        canary: { enabled: true },
+        autoscale: validAutoscale,
+      },
+    });
+    expect(canaryBehindProviderLb.success).toBe(false);
+    expect(
+      canaryBehindProviderLb.error?.issues.some(
+        (i) => i.path.join(".") === "scaling.canary.enabled" && /provider/i.test(i.message),
+      ),
+    ).toBe(true);
+
+    // FR-11207: an app on a shared server stays refused for autoscaling.
+    const sharedServer = DeployPlanSchema.safeParse({
+      ...plan,
+      target: {
+        provider: "own",
+        mode: "vps-compose",
+        arch: "amd64",
+        access: "public",
+        shares: { app: "first-app", provider: "hetzner" },
+        edge: "caddy",
+      },
+      app: { ...plan.app, servers: ["web-2"] },
+      servers: [
+        {
+          name: "web-2",
+          target: {
+            provider: "own",
+            mode: "vps-compose",
+            arch: "amd64",
+            access: "public",
+            edge: "caddy",
+          },
+        },
+      ],
+      network: networkFor(["web-2"]),
+      scaling: { autoscale: validAutoscale },
+    });
+    expect(sharedServer.success).toBe(false);
+    expect(
+      sharedServer.error?.issues.some(
+        (i) => i.path.join(".") === "scaling.autoscale" && /shared server/i.test(i.message),
+      ),
+    ).toBe(true);
+  });
+
+  it("accepts scaling.loadBalancer.kind provider with kept-server web autoscaling on Hetzner and DigitalOcean (FR-11201)", async () => {
+    const plan = await basePlan();
+    const validAutoscale = {
+      app: plan.app.name,
+      environment: "prod",
+      poolMode: "kept" as const,
+      billing: "kept" as const,
+      statelessCopies: ["web-2"],
+      minCopies: 1,
+      maxCopies: 2,
+      triggers: [{ metric: "cpu_percent" as const, scaleOutAbove: 75, scaleInBelow: 25 }],
+      monthlyBudgetCap: { amount: 50, currency: "EUR" as const },
+    };
+
+    const hetzner = DeployPlanSchema.parse({
+      ...plan,
+      dns: { provider: "cloudflare", domain: "shop.example.com", proxied: true, www: false },
+      security: { httpAllowedFrom: "any" },
+      app: { ...plan.app, servers: ["web-2"] },
+      servers: [
+        {
+          name: "web-2",
+          target: {
+            provider: "hetzner",
+            mode: "vps-compose",
+            location: "nbg1",
+            serverType: "cpx22",
+            backups: false,
+          },
+        },
+      ],
+      network: networkFor(["web-2"]),
+      scaling: {
+        loadBalancer: { kind: "provider", size: "lb11" },
+        autoscale: validAutoscale,
+      },
+    });
+    expect(hetzner.scaling?.loadBalancer?.kind).toBe("provider");
+    expect(hetzner.scaling?.autoscale?.poolMode).toBe("kept");
+
+    const digitalocean = DeployPlanSchema.parse({
+      ...plan,
+      target: {
+        provider: "digitalocean",
+        mode: "vps-compose",
+        location: "fra1",
+        serverType: "s-2vcpu-4gb",
+        backups: false,
+      },
+      dns: { provider: "cloudflare", domain: "shop.example.com", proxied: true, www: false },
+      app: { ...plan.app, servers: ["web-2"] },
+      servers: [
+        {
+          name: "web-2",
+          target: {
+            provider: "digitalocean",
+            mode: "vps-compose",
+            location: "fra1",
+            serverType: "s-2vcpu-4gb",
+            backups: false,
+          },
+        },
+      ],
+      network: networkFor(["web-2"]),
+      scaling: {
+        loadBalancer: { kind: "provider", size: "1" },
+        autoscale: {
+          ...validAutoscale,
+          monthlyBudgetCap: { amount: 60, currency: "USD" },
+        },
+      },
+    });
+    expect(digitalocean.scaling?.loadBalancer?.kind).toBe("provider");
+    expect(digitalocean.scaling?.autoscale?.poolMode).toBe("kept");
   });
 });

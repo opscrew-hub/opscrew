@@ -618,7 +618,8 @@ function poolInstallIssues(
  * - D7 verified alert path required;
  * - policy `app` and `environment` match the plan;
  * - D7 crash-loop policy valid (`recorded-digest` only);
- * - D3/D8/point 4 autoscaler policy valid against plan, `plan.scaling.loadBalancer.kind === "edge"`,
+ * - D3/D8/point 4 & 2026-12-27 amendment: autoscaler policy valid against plan,
+ *   `plan.scaling.loadBalancer.kind` is `"edge"` (or `"provider"` for kept servers without canary),
  *   and full kept pool monthly cost within `monthlyBudgetCap`.
  *
  * Returns an empty array when installation is allowed, or one plain-English refusal per issue.
@@ -760,9 +761,22 @@ export function controllerInstallIssues(
       }
       const lbKind = plan.scaling?.loadBalancer?.kind as string | undefined;
       if (lbKind !== undefined && lbKind !== "edge") {
-        issues.push(
-          `Version 1 autoscaling only supports the edge load balancer (not ${lbKind}), because ${lbKind} load balancer members are managed in OpenTofu state.`,
-        );
+        if (lbKind === "provider") {
+          if (policy.poolMode === "on-demand") {
+            issues.push(
+              'Autoscaling with poolMode "on-demand" is refused behind a provider load balancer: created servers live in a project of their own that the balancer can\'t reach; use poolMode "kept" or the edge load balancer.',
+            );
+          }
+          if (plan.scaling?.canary?.enabled === true) {
+            issues.push(
+              "Canary releases are refused behind a provider load balancer: the balancer forwards directly to each server's app-proxy and skips the front server's reverse proxy that assigns the sticky kamal-rollout cookie.",
+            );
+          }
+        } else {
+          issues.push(
+            `Autoscaling only supports the edge or provider load balancer (not ${lbKind}), because ${lbKind} load balancer members are managed in OpenTofu state.`,
+          );
+        }
       }
       if (policy.poolMode === "on-demand") {
         issues.push(...poolInstallIssues(plan, facts));

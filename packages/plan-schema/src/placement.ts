@@ -807,14 +807,21 @@ export function checkPlacement(plan: PlacementFields, ctx: z.RefinementCtx): voi
           "cannot autoscale an app with local persistent volumes (storage.volumes)",
         );
       }
-      if (
-        plan.scaling.loadBalancer?.kind !== undefined &&
-        plan.scaling.loadBalancer.kind !== "edge"
-      ) {
-        issue(
-          ["scaling", "autoscale"],
-          `version 1 autoscaling only supports scaling.loadBalancer.kind "edge" (not "${plan.scaling.loadBalancer.kind}")`,
-        );
+      const autoscaleLbKind = plan.scaling.loadBalancer?.kind;
+      if (autoscaleLbKind !== undefined && autoscaleLbKind !== "edge") {
+        if (autoscaleLbKind === "provider") {
+          if (autoscale.poolMode === "on-demand") {
+            issue(
+              ["scaling", "autoscale"],
+              'servers on demand (poolMode: "on-demand") are refused with scaling.loadBalancer.kind "provider": created servers live in a project of their own that the provider\'s balancer can\'t reach; use poolMode: "kept" or scaling.loadBalancer.kind "edge"',
+            );
+          }
+        } else {
+          issue(
+            ["scaling", "autoscale"],
+            `autoscaling only supports scaling.loadBalancer.kind "edge" or "provider" (not "${autoscaleLbKind}")`,
+          );
+        }
       }
       const webCopies = new Set(plan.app.servers ?? []);
       const persistentServers = new Set((plan.servers ?? []).map((s) => s.name));
