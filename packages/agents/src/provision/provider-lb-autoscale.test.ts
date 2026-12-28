@@ -175,11 +175,23 @@ describe("feature 112 (T11204): provision, design, and status", () => {
       { healthCheckIntervalSeconds: 25 },
     );
 
-    // L4: when app.healthPath is omitted, desiredAutoscaleOf defaults to "/health" (matching LB).
+    // L4 + L9: when app.healthPath is undefined, provider LB autoscaler falls back via
+    // requireWebProcess to "/health" (matching the balancer), while an edge autoscaler keeps "/"
+    // so existing edge recipe hashes stay untouched.
     const { healthPath: _omit, ...appWithoutHealthPath } = plan.app;
-    const defaultPathPlan = DeployPlanSchema.parse({ ...plan, app: appWithoutHealthPath });
-    expect(desiredAutoscaleOf(defaultPathPlan, { copyKeySha256: COPY_KEY_SHA })).toMatchObject({
+    const providerWithoutPath = { ...plan, app: appWithoutHealthPath };
+    expect(desiredAutoscaleOf(providerWithoutPath, { copyKeySha256: COPY_KEY_SHA })).toMatchObject({
       healthCheckPath: "/health",
+    });
+    const edgeWithoutPath = {
+      ...providerWithoutPath,
+      scaling: {
+        ...providerWithoutPath.scaling,
+        loadBalancer: { kind: "edge" as const, policy: "round_robin" as const },
+      },
+    };
+    expect(desiredAutoscaleOf(edgeWithoutPath, { copyKeySha256: COPY_KEY_SHA })).toMatchObject({
+      healthCheckPath: "/",
     });
 
     const details = autoscaleApprovalDetails(plan).join("\n");
@@ -238,33 +250,58 @@ describe("feature 112 (T11204): provision, design, and status", () => {
     expect(recorded).toBeDefined();
     if (!recorded) return;
 
-    // Refuses to switch LB health check if web2 is not yet listening on :18091.
-    await expect(
-      verifyLoadBalancerGateReady(
-        deps,
-        readyForRun2,
-        recorded,
-        {
-          checkLoadBalancerPortBound: async (server, _ip, port) =>
-            port === APP_COPY_HEALTH_GATE_PORT && server === APP_SERVER,
-        },
-        "opscrew provision",
-      ),
-    ).rejects.toThrow(/not listening on port 18091 on web2/i);
+    // L11: verifyLoadBalancerGateReady probes HTTP GET on :18091<healthPath> and requires HTTP 200.
+    // Refuses 503 (gate closed), 404 (broken/wrong path), and 0 (unreachable/not listening).
+    for (const badStatus of [503, 404, 0]) {
+      await expect(
+        verifyLoadBalancerGateReady(
+          deps,
+          readyForRun2,
+          recorded,
+          {
+            probeLoadBalancerGateHttp: async (server, _ip, port, healthPath) =>
+              port === APP_COPY_HEALTH_GATE_PORT &&
+              healthPath === "/api/health" &&
+              server === APP_SERVER
+                ? 200
+                : badStatus,
+          },
+          "opscrew provision",
+        ),
+      ).rejects.toThrow(/did not answer HTTP 200 on web2/i);
+    }
 
-    // Passes once every web server is listening on :18091.
+    // Passes once every web server answers HTTP 200 on :18091/api/health.
+    const probedServers: string[] = [];
     await expect(
       verifyLoadBalancerGateReady(
         deps,
         readyForRun2,
         recorded,
         {
-          checkLoadBalancerPortBound: async (_server, _ip, port) =>
-            port === APP_COPY_HEALTH_GATE_PORT,
+          probeLoadBalancerGateHttp: async (server, _ip, port, healthPath, host) => {
+            probedServers.push(`${server}:${port}${healthPath}@${host}`);
+            return 200;
+          },
         },
         "opscrew provision",
       ),
     ).resolves.toBeUndefined();
+    expect(probedServers).toEqual([
+      `app:${APP_COPY_HEALTH_GATE_PORT}/api/health@shop.example.com`,
+      `web2:${APP_COPY_HEALTH_GATE_PORT}/api/health@shop.example.com`,
+    ]);
+
+    // N4: even when healthGate: "active" is already recorded (or set by hand), stage stays "active"
+    // so runProvision still re-runs verifyLoadBalancerGateReady idempotently.
+    const handMarkedActive = DeployPlanSchema.parse({
+      ...existingActiveLb,
+      deployment: {
+        ...existingActiveLb.deployment,
+        loadBalancer: { ...recorded, healthGate: "active" },
+      },
+    });
+    expect(loadBalancerHealthGateStageForRun(handMarkedActive)).toBe("active");
   });
 
   it("tells plainly what still stops with app and warns when a database sits on app (FR-11206)", () => {

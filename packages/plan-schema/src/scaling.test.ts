@@ -1032,5 +1032,23 @@ describe("feature 033: scaling across servers (plan-schema)", () => {
       },
     });
     expect(twoCopiesFullCap.scaling?.autoscale?.maxCopies).toBe(3);
+
+    // L12: behind a provider LB with autoscaling, unsafe app.healthPath values (?, %, spaces)
+    // are refused upfront in plan-schema before render/systemd generation.
+    for (const badHealthPath of ["/health?check=1", "/health%i", "/health check"]) {
+      const badPathPlan = DeployPlanSchema.safeParse({
+        ...digitalocean,
+        app: { ...digitalocean.app, healthPath: badHealthPath },
+      });
+      expect(badPathPlan.success, badHealthPath).toBe(false);
+      if (!badPathPlan.success) {
+        expect(
+          badPathPlan.error.issues.some(
+            (i) => i.path.join(".") === "app.healthPath" && i.message.includes("health-check gate"),
+          ),
+          badHealthPath,
+        ).toBe(true);
+      }
+    }
   });
 });

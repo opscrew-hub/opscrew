@@ -857,6 +857,11 @@ describe("feature 112 (T11203): autoscale.sh behind a provider load balancer (in
         "esac",
       ].join("\n"),
     );
+    writeShim(
+      binDir,
+      "timeout",
+      ['t="$1"; shift', `echo "timeout:$t" >> "${logP}"`, 'exec "$@"'].join("\n"),
+    );
     writeShim(binDir, "flock", opts.lockBusy === true ? "exit 1" : "exit 0");
     writeShim(binDir, "sleep", `echo "sleep:$1" >> "${logP}"`);
     writeShim(
@@ -995,9 +1000,8 @@ describe("feature 112 (T11203): autoscale.sh behind a provider load balancer (in
   );
 
   it.skipIf(!SH_AVAILABLE)(
-    "refreshes every copy's contact even when app is held, paused, locked, has an unreachable sibling, or drains for 10+ minutes (B1)",
+    "refreshes every copy's contact even when app is held, paused, or locked (B1)",
     async () => {
-      // (a) Hold, pause, and busy lock on app still refresh last-contact on every copy.
       for (const scenario of [
         {
           label: "held",
@@ -1030,8 +1034,16 @@ describe("feature 112 (T11203): autoscale.sh behind a provider load balancer (in
         expect(res.events, scenario.label).toContain("ssh-host:deploy@10.99.0.12:status");
         expect(res.events.some((e) => e.startsWith("ssh:start "))).toBe(false);
       }
+    },
+  );
 
-      // (b) One unreachable copy does NOT prevent later copies from getting status contact.
+  it.skipIf(!SH_AVAILABLE)(
+    "enforces copy_ssh timeout 20 and still refreshes later copies when an earlier sibling is unreachable (B1, L10)",
+    async () => {
+      const lbScriptText = renderAutoscaleScript({ providerLb: true });
+      expect(lbScriptText).toContain(
+        'timeout 20 ssh -n -o ServerAliveInterval=5 -o ServerAliveCountMax=2 -i "$COPY_KEY"',
+      );
       const twoCopyDesired: DesiredWebAutoscale = {
         ...PROVIDER_LB_DESIRED,
         statelessCopies: ["web-2", "web-3"],
@@ -1051,9 +1063,14 @@ describe("feature 112 (T11203): autoscale.sh behind a provider load balancer (in
         unreachableAddresses: ["10.99.0.12"],
       });
       expect(withOneDown.res.status, withOneDown.res.stderr).toBe(0);
+      expect(withOneDown.events).toContain("timeout:20");
       expect(withOneDown.events).toContain("ssh-host:deploy@10.99.0.13:status");
+    },
+  );
 
-      // (c) Long drain (drainSeconds: 600 -> 645s) refreshes contact every 60s and starts nothing.
+  it.skipIf(!SH_AVAILABLE)(
+    "refreshes copy contact every 60s during a 10+ minute drain without starting anything (B1)",
+    async () => {
       const longDrain = await runProviderAutoscale({
         desired: { ...PROVIDER_LB_DESIRED, drainSeconds: 600 },
         nowSec: 1_700_000_000,
@@ -1126,11 +1143,21 @@ describe("feature 112 (T11203): autoscale.sh behind a provider load balancer (in
     },
   );
 
-  it("keeps edge autoscale script/plan identical and includes gate-open in provider LB removal (SC-11203)", () => {
+  it("keeps non-provider-LB v17/v18/v19 autoscale scripts byte-identical to main and includes gate-open in provider LB removal (SC-11203, B4)", () => {
     expect(renderAutoscaleScript()).toContain(
       `# opscrew-autoscale version ${AUTOSCALE_SCRIPT_VERSION}`,
     );
     expect(renderAutoscaleScript()).not.toContain("gate-open");
+    // B4: exact SHA-256 hashes of v17 (web), v18 (workers), and v19 (pool) on main before Feature 112.
+    expect(sha256Hex(renderAutoscaleScript())).toBe(
+      "f372d07c1227b4809f1014570fb97426a5aa091bfdd717785ebd3902bc500705",
+    );
+    expect(sha256Hex(renderAutoscaleScript({ workers: true }))).toBe(
+      "26a928935789897689a671bd08d10bdb3df912630b8c7130b10ddfcf25b53116",
+    );
+    expect(sha256Hex(renderAutoscaleScript({ pool: true }))).toBe(
+      "9fb99b94a7adee545975dea503b443c63cedbb1dc3a1d92a29980054978bd537",
+    );
     expect(renderAutoscaleScript({ providerLb: true })).toContain(
       `# opscrew-autoscale version ${AUTOSCALE_PROVIDER_LB_SCRIPT_VERSION}`,
     );

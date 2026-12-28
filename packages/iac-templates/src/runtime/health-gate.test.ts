@@ -3,6 +3,9 @@
  * Feature 112 (T11202): Health-check gate inside each web server's `app-proxy` behind a provider's
  * managed load balancer (FR-11202, D2, D3, SC-11203).
  */
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { CLOUD_PROVIDER_DECLARATIONS } from "@opscrew/contracts";
 import { APP_SERVER, type CloudProvider, DeployPlanSchema } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
@@ -329,13 +332,29 @@ describe("feature 112 (T11202): health-check gate inside app-proxy", () => {
     expect(entry).toContain(`my $$hp = '\\''${plan.app.healthPath ?? "/health"}'\\'';`);
   });
 
-  it("pins every managed load balancer module's retry count to LB_HEALTH_CHECK_RETRIES and shares one interval helper (L5, N3)", () => {
+  it("pins every managed load balancer module's retry count (source HCL and generated bundle) to LB_HEALTH_CHECK_RETRIES and shares one interval helper (L5, N3)", () => {
+    const repoRoot = resolve(fileURLToPath(new URL("../../../../", import.meta.url)));
     expect(LB_PROVIDERS.length).toBeGreaterThanOrEqual(2);
     for (const entry of LB_PROVIDERS) {
-      const lbMain = entry.def.terraform.loadBalancerModule?.files["main.tf"] ?? "";
-      expect(lbMain).toMatch(
-        new RegExp(`(retries|unhealthy_threshold)\\s*=\\s*${LB_HEALTH_CHECK_RETRIES}`),
+      const retryRe = /\b(retries|unhealthy_threshold)\s*=\s*(\d+)/;
+      const generatedMain = entry.def.terraform.loadBalancerModule?.files["main.tf"] ?? "";
+      const genMatch = retryRe.exec(generatedMain);
+      expect(genMatch, `${entry.id} generated loadBalancerModule main.tf`).not.toBeNull();
+      expect(Number(genMatch?.[2])).toBe(LB_HEALTH_CHECK_RETRIES);
+
+      const sourceTfPath = resolve(
+        repoRoot,
+        "packages",
+        "providers",
+        entry.id,
+        "load-balancer",
+        "main.tf",
       );
+      const sourceTf = readFileSync(sourceTfPath, "utf8");
+      const srcMatch = retryRe.exec(sourceTf);
+      expect(srcMatch, `${entry.id} source load-balancer/main.tf`).not.toBeNull();
+      expect(Number(srcMatch?.[2])).toBe(LB_HEALTH_CHECK_RETRIES);
+
       const basePlan = providerPlan(entry.id, { withAutoscale: true, stage: "active" });
       expect(loadBalancerHealthIntervalSeconds(basePlan)).toBe(
         Math.max(15, entry.lb.minHealthIntervalSeconds),

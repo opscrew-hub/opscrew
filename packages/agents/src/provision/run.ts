@@ -1919,7 +1919,7 @@ async function provisionFlow(
     const lbIpv4 = stringOutput(lbOutputs, "load_balancer_ipv4");
     await verifyLoadBalancerHealthy(deps, plan, previousLb, lbIpv4, services, command);
   }
-  if (lbStage === "active" && lbHealthGate === "active" && previousLb?.healthGate === "prepare") {
+  if (lbStage === "active" && lbHealthGate === "active" && previousLb?.stage === "active") {
     await verifyLoadBalancerGateReady(deps, plan, previousLb, services, command);
   }
   if (lbStage === "edge" && previousLb !== undefined) {

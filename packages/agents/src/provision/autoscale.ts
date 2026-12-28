@@ -587,8 +587,10 @@ export function desiredAutoscaleOf(
   }
 
   const primaryHost = plan.dns.domain;
-  const healthCheckPath = requireWebProcess(plan, "autoscaling").healthPath;
   const providerGate = usesProviderBalancerGate(plan);
+  const healthCheckPath = providerGate
+    ? requireWebProcess(plan, "autoscaling").healthPath
+    : (plan.app.healthPath ?? "/");
   const healthCheckIntervalSeconds = providerGate
     ? Math.max(5, Math.min(300, loadBalancerHealthIntervalSeconds(plan)))
     : Math.max(5, Math.min(300, plan.scaling?.loadBalancer?.healthCheckIntervalSeconds ?? 10));

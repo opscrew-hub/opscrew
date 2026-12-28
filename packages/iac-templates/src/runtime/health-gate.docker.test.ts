@@ -279,22 +279,102 @@ describe.skipIf(SKIP !== undefined)("feature 112 (T11202): health-gate container
       const otherPathRes = await get(gatePort, "/orders", "shop.example.com");
       expect(otherPathRes.status).toBe(404);
 
-      // 2. Out under steady load (SC-11202, L7): writing gate/out switches gate to 503 while
-      //    continuous concurrent requests to the main traffic port keep returning 200 with 0 drops.
-      const outFile = path.join(gateDir, "out");
-      await writeFile(outFile, "", { mode: 0o644 });
-      const outRes = await get(gatePort, "/api/health", "shop.example.com");
-      expect(outRes.status).toBe(503);
-      const steadyResults = await Promise.all(
-        Array.from({ length: 30 }, (_, i) => get(proxyPort, `/orders?n=${i}`, "shop.example.com")),
-      );
-      expect(steadyResults.every((r) => r.status === 200 && r.body === "served")).toBe(true);
+      // 2. Out under steady load through a health-polling mock LB (SC-11202, L7):
+      //    Start a steady stream of requests across [copy (proxyPort), standby]. Write gate/out,
+      //    wait for 3 consecutive 503 health-check failures to drain the copy from the mock LB,
+      //    stop the copy's app container completely, and verify zero failed/dropped requests.
+      const standby = http.createServer((_req, res) => {
+        res.writeHead(200, { "content-type": "text/plain" });
+        res.end("standby");
+      });
+      await new Promise<void>((resolve) => standby.listen(0, "127.0.0.1", () => resolve()));
+      const standbyAddr = standby.address();
+      if (typeof standbyAddr !== "object" || standbyAddr === null) {
+        throw new Error("standby server did not bind");
+      }
+      const standbyPort = standbyAddr.port;
+      try {
+        let copyHealthy = true;
+        let consecutiveFails = 0;
+        let copyServed = 0;
+        let standbyServed = 0;
+        let errors = 0;
+        let stopped = false;
 
-      // 3. Back in: removing gate/out returns 200 again.
-      await rm(outFile);
-      const backInRes = await get(gatePort, "/api/health", "shop.example.com");
-      expect(backInRes.status).toBe(200);
-      expect(backInRes.body).toBe("healthy");
+        // Health-check poller matching the balancer's 3-failure threshold.
+        const poller = setInterval(async () => {
+          try {
+            const hc = await get(gatePort, "/api/health", "shop.example.com");
+            if (hc.status === 200) {
+              consecutiveFails = 0;
+              copyHealthy = true;
+            } else {
+              consecutiveFails += 1;
+              if (consecutiveFails >= 3) copyHealthy = false;
+            }
+          } catch {
+            consecutiveFails += 1;
+            if (consecutiveFails >= 3) copyHealthy = false;
+          }
+        }, 150);
+
+        // Steady concurrent request loop hitting active backends.
+        let reqSeq = 0;
+        const loadLoop = (async () => {
+          while (!stopped) {
+            const idx = reqSeq++;
+            const targetPort = copyHealthy && idx % 2 === 0 ? proxyPort : standbyPort;
+            try {
+              const r = await get(targetPort, `/orders?n=${idx}`, "shop.example.com");
+              if (r.status !== 200) errors += 1;
+              else if (targetPort === proxyPort) copyServed += 1;
+              else standbyServed += 1;
+            } catch {
+              errors += 1;
+            }
+            await new Promise((r) => setTimeout(r, 25));
+          }
+        })();
+
+        // Ensure traffic actually hits the copy while in.
+        await until("steady traffic hits copy", async () => (copyServed >= 3 ? true : undefined));
+
+        // Close the gate -> poller marks copy out after 3 x 503.
+        const outFile = path.join(gateDir, "out");
+        await writeFile(outFile, "", { mode: 0o644 });
+        const outRes = await get(gatePort, "/api/health", "shop.example.com");
+        expect(outRes.status).toBe(503);
+        await until("mock LB drains copy after 3x503", async () =>
+          !copyHealthy ? true : undefined,
+        );
+
+        // Drain brief in-flight window, then stop the copy's app container completely.
+        await new Promise((r) => setTimeout(r, 300));
+        compose("stop", "app");
+        const standbyBefore = standbyServed;
+        await until("standby serves after copy stops", async () =>
+          standbyServed >= standbyBefore + 5 ? true : undefined,
+        );
+
+        stopped = true;
+        clearInterval(poller);
+        await loadLoop;
+
+        expect(errors).toBe(0);
+        expect(copyServed).toBeGreaterThanOrEqual(3);
+        expect(standbyServed).toBeGreaterThanOrEqual(5);
+
+        // Restart app + open gate -> gate returns 200 again.
+        compose("start", "app");
+        await rm(outFile);
+        const backInRes = await until("gate back in 200", async () => {
+          const res = await get(gatePort, "/api/health", "shop.example.com");
+          return res.status === 200 ? res : undefined;
+        });
+        expect(backInRes.body).toBe("healthy");
+      } finally {
+        standby.close();
+      }
 
       // 4. Another source (isolated network) cannot reach the gate port at all.
       const outsiderProbe = spawnSync(

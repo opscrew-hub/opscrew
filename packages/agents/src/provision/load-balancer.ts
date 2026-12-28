@@ -808,9 +808,42 @@ async function defaultCheckLoadBalancerPortBound(
 }
 
 /**
+ * Sends an HTTP `GET` probe over SSH to `server`'s health-check gate (`:18091<healthPath>`) and
+ * returns the numeric HTTP status code (`0` when unreachable or not listening) (Feature 112, L11).
+ */
+async function defaultProbeLoadBalancerGateHttp(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  server: string,
+  ip: string,
+  port: number,
+  healthPath: string,
+  host: string | undefined,
+  services: ProvisionServices,
+): Promise<number> {
+  const { remote } = await loginShell(deps, plan, server, services);
+  const hostFlag = host !== undefined && host !== "" ? ` -H 'Host: ${host}'` : "";
+  const probeCmd =
+    ip === "*"
+      ? `addr=$(ss -H -ltn "sport = :${port}" 2>/dev/null | awk '{ print $4 }' | head -n 1 | sed 's/:[0-9]*$//; s/^\\[//; s/\\]$//'); [ -n "$addr" ] || { echo 0; exit 0; }; curl -sS -o /dev/null -w '%{http_code}' --max-time 5${hostFlag} "http://\${addr}:${port}${healthPath}" 2>/dev/null || echo 0`
+      : `curl -sS -o /dev/null -w '%{http_code}' --max-time 5${hostFlag} "http://${ip}:${port}${healthPath}" 2>/dev/null || echo 0`;
+  const result = await remote.run(probeCmd);
+  if (result.exitCode !== 0) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `Could not probe the health-check gate on server "${server}" (${ip}:${port}${healthPath}).`,
+      { hint: `Ensure SSH access to "${server}" works and run \`opscrew provision\` again.` },
+    );
+  }
+  const code = Number(result.stdout.trim().split(/\r?\n/).at(-1) ?? "0");
+  return Number.isFinite(code) ? code : 0;
+}
+
+/**
  * Pre-switch gate before moving an ALREADY-ACTIVE provider load balancer's health check from
- * `:18090` to the health-check gate on `:18091` (Feature 112, L8): verifies that every web server
- * is already listening on port `18091` so switching the balancer can never make a live app go dark.
+ * `:18090` to the health-check gate on `:18091` (Feature 112, L8, L11, N4): sends an HTTP GET
+ * probe to every web server's gate (`:18091<healthPath>`) and requires HTTP 200 so a broken or
+ * unpublished gate can never make a live app go dark.
  */
 export async function verifyLoadBalancerGateReady(
   deps: PhaseDeps,
@@ -820,26 +853,34 @@ export async function verifyLoadBalancerGateReady(
   command: string,
 ): Promise<void> {
   const serverIps = recorded.serverPrivateIps ?? allocateLoadBalancerPrivateIps(plan) ?? {};
-  const checkBound =
-    services.checkLoadBalancerPortBound ??
-    ((server, ip, port) =>
-      defaultCheckLoadBalancerPortBound(deps, plan, server, ip, port, services));
-  const notListening: string[] = [];
+  const { healthPath } = requireWebProcess(plan, "the managed load balancer");
+  const host = plan.dns.domain;
+  const probe =
+    services.probeLoadBalancerGateHttp ??
+    ((server, ip, port, path, h) =>
+      defaultProbeLoadBalancerGateHttp(deps, plan, server, ip, port, path, h, services));
+  const failed: string[] = [];
   for (const server of webServers(plan)) {
     const ip = serverIps[server] ?? "*";
-    const bound = await checkBound(server, ip, APP_COPY_HEALTH_GATE_PORT);
-    if (!bound) {
-      notListening.push(
-        `${server} (${ip === "*" ? `:${APP_COPY_HEALTH_GATE_PORT}` : `${ip}:${APP_COPY_HEALTH_GATE_PORT}`})`,
+    const status = await probe(server, ip, APP_COPY_HEALTH_GATE_PORT, healthPath, host);
+    if (status !== 200) {
+      const target =
+        ip === "*"
+          ? `:${APP_COPY_HEALTH_GATE_PORT}${healthPath}`
+          : `${ip}:${APP_COPY_HEALTH_GATE_PORT}${healthPath}`;
+      failed.push(
+        status === 0
+          ? `${server} (${target}: not reachable)`
+          : `${server} (${target}: HTTP ${status})`,
       );
     }
   }
-  if (notListening.length > 0) {
+  if (failed.length > 0) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
-      `Cannot switch the active load balancer's health check to port ${APP_COPY_HEALTH_GATE_PORT} yet because app-proxy is not listening on port ${APP_COPY_HEALTH_GATE_PORT} on ${notListening.join(", ")}.`,
+      `Cannot switch the active load balancer's health check to port ${APP_COPY_HEALTH_GATE_PORT} yet because the health-check gate did not answer HTTP 200 on ${failed.join(", ")}.`,
       {
-        hint: `Wait for the deploy workflow to finish publishing port ${APP_COPY_HEALTH_GATE_PORT} on every web server, then run \`${command}\` again.`,
+        hint: `Wait for the deploy workflow to publish the health-check gate on port ${APP_COPY_HEALTH_GATE_PORT} on every web server (and ensure the app answers HTTP 200 on ${healthPath}), then run \`${command}\` again.`,
       },
     );
   }

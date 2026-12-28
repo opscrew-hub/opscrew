@@ -568,7 +568,7 @@ COPIES_TABLE=$(awk '
 
 copy_ssh() {
   _cs_addr=$1 _cs_port=$2 _cs_cmd=$3
-  ssh -n -i "$COPY_KEY" \\
+  timeout 20 ssh -n -o ServerAliveInterval=5 -o ServerAliveCountMax=2 -i "$COPY_KEY" \\
     -o BatchMode=yes \\
     -o StrictHostKeyChecking=yes \\
     -o UserKnownHostsFile="$KNOWN_HOSTS" \\
@@ -652,8 +652,7 @@ COPIES_TABLE=$(awk '
   in_c && /"name":/ { v=$0; sub(/^.*:[ \\t]*"/, "", v); sub(/",?[ \\t]*$/, "", v); name=v }
   in_c && /"address":/ { v=$0; sub(/^.*:[ \\t]*"/, "", v); sub(/",?[ \\t]*$/, "", v); addr=v }
   in_c && /"sshPort":/ { v=$0; sub(/^.*:[ \\t]*/, "", v); sub(/,?[ \\t]*$/, "", v); port=v; if (name != "" && addr != "") { print name " " addr " " port; name=""; addr=""; port="" } }
-' "$RECIPE_FILE")
-`
+' "$RECIPE_FILE")`
 }
 
 # Extract triggers table: lines of "metric scaleOutAbove scaleInBelow"
@@ -714,8 +713,7 @@ ${p ? POOL_HOST_KEYS : ""}  # -n: ssh would read the list the callers' loops sti
     -o ConnectTimeout=10 \\
     -p "$_cs_port" \\
     "deploy@$_cs_addr" "$_cs_cmd"
-}
-`
+}`
 }
 
 # Helper to read prior state fields from STATE_FILE.
