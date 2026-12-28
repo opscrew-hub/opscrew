@@ -75,27 +75,21 @@ export class FakeSwarmStack {
     this.#variables = portainerSecretVariables(plan);
     this.#dataServices = swarmDataServices(plan);
     this.#oneShots = swarmOneShots(plan);
-    for (const [name, service] of Object.entries((parse(file) as StackFile).services)) {
-      this.services.set(name, {
-        template: service.environment ?? {},
-        env: {},
-        replicas: service.deploy.replicas,
-        copies: [],
-      });
-    }
+    this.#read(file);
   }
 
-  /** `docker stack deploy` with `values` as the stack's environment. */
-  deploy(values: Env): void {
+  /** `docker stack deploy` with `values` as the stack's environment, of `file` when it changed. */
+  deploy(values: Env, file?: string): void {
+    if (file !== undefined) this.#read(file);
     for (const { service, variable } of this.#variables) this.#know(service, values[variable]);
     for (const [name, service] of this.services) {
       const env = Object.fromEntries(
-        Object.entries(service.template).map(([key, text]) => [
-          key,
-          text === null
-            ? (values[key] ?? "")
-            : String(text).replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (_, used) => values[used] ?? ""),
-        ]),
+        Object.entries(service.template).flatMap(([key, text]): [string, string][] => {
+          // A variable passed on alone stays unset without a value.
+          if (text === null) return values[key] === undefined ? [] : [[key, values[key]]];
+          const used = /\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g;
+          return [[key, String(text).replace(used, (_, variable) => values[variable] ?? "")]];
+        }),
       );
       if (service.copies.length === 0) {
         service.env = env;
@@ -226,6 +220,17 @@ export class FakeSwarmStack {
       .map(({ env }) => env);
   }
 
+  /** The services of the stack file `file`, beside those the stack has. */
+  #read(file: string): void {
+    for (const [name, service] of Object.entries((parse(file) as StackFile).services)) {
+      const template = service.environment ?? {};
+      const { replicas } = service.deploy;
+      const known = this.services.get(name);
+      if (known === undefined) this.services.set(name, { template, env: {}, replicas, copies: [] });
+      else known.template = template;
+    }
+  }
+
   #data(name: string): boolean {
     return this.#dataServices.includes(name);
   }
@@ -262,7 +267,7 @@ export class FakeSwarmStack {
 
   /** Whether a copy of `name` with `env` can't log in to a data service. */
   #lockedOut(name: string, env: Env): boolean {
-    if (this.#data(name)) return false;
+    if (this.#data(name) || this.#oneShots.includes(name)) return false;
     return [...this.accepts].some(([service, accepted]) =>
       this.#logins(env, service).some((value) => !accepted.has(value)),
     );

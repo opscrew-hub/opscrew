@@ -461,7 +461,8 @@ describe("runDesign on a Docker Swarm in Portainer (FR-7513)", () => {
     expect(plan.deploy.snapshots).toBe(false);
     const said = deps.reporter.text();
     expect(said).toContain(SWARM_SNAPSHOTS_LINE);
-    expect(said).toContain("OpsCrew can't change the password of a service (db) on a Docker Swarm");
+    // `opscrew rotate` changes a service's password there too (#631).
+    expect(said).not.toContain("the password of a service");
     expect(said).toContain(PORTAINER_SWARM_NOTE);
     expect(said).not.toContain("opscrew snapshot");
     // Swarm starts the new version beside the old one; a single Docker host can't.

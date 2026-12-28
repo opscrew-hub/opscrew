@@ -57,6 +57,7 @@ import {
   swarmHealthyMinutes,
   waitSwarmHealthy,
 } from "../own/swarm-stages";
+import { readPendingRotation, unfinishedRotation } from "../rotate/values-pending";
 import {
   assembleAppEnv,
   type GeneratedValues,
@@ -75,6 +76,7 @@ import {
 import { approvalEntry } from "../shared/approvals";
 import { checkDockerFor32Bit, readDockerVersion } from "../shared/docker-32bit";
 import { connectOwnServer } from "../shared/own-server";
+import { heldPreviousValues } from "../shared/portainer-stacks";
 import { readAppValues } from "../values/record";
 import { type GeneratedValue, keptGeneratedValues, requireSameValues } from "./known-values";
 import type { OwnSwarmRepository } from "./own-swarm-repository";
@@ -421,6 +423,16 @@ export async function provisionOwnSwarm(
   const { image } = repository;
   const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
   const rerun = `opscrew provision${flags}`;
+  // An unfinished rotation gave the stack other values than this computer keeps, or will.
+  const rotation = await readPendingRotation(deps);
+  if (rotation !== undefined) {
+    throw unfinishedRotation(
+      rotation,
+      deps.paths.environment,
+      flags,
+      "and provision would give the app values the rotation is replacing. Nothing was changed.",
+    );
+  }
 
   deps.reporter.step("Connecting to your Docker Swarm manager over SSH");
   const session = await connectOwnServer(deps, {
@@ -512,7 +524,8 @@ export async function provisionOwnSwarm(
     });
   }
   const values = await assembleOwnSwarmValues(deps, plan, running);
-  const env = ownSwarmStackEnv(rendered, values);
+  // With the previous values a rotation kept (`APP_PREVIOUS_KEYS`), which the stack only names.
+  const env = ownSwarmStackEnv(rendered, values, heldPreviousValues(plan, values.app));
   // Kept before anything leaves this computer: the next deploy sends the same values, also after an
   // apply that is cut (#580).
   const keepGenerated = () =>

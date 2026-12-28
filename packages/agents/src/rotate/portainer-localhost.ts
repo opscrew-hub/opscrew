@@ -1,9 +1,10 @@
 /**
  * The rotation of services' generated secrets that runs from this computer through Docker (025
- * plan.md 4.), shared by the user's Portainer (`./portainer`) and this computer (`./localhost`). It
- * keeps the order of the servers' `rotate.sh` (plan 3.): each service's `begin` in its running
- * container (the values only in the command's environment), the new values where the app reads
- * them and the app switched to them, then each service's `finish`. One plan approved by its hash
+ * plan.md 4.), shared by the user's Portainer (`./portainer`), this computer (`./localhost`) and
+ * the user's own Docker Swarm (`./own-swarm`). It keeps the order of the servers' `rotate.sh`
+ * (plan 3.): each service's `begin` in its running container (the values only in the command's
+ * environment), the new values where the app reads them and the app switched to them, then each
+ * service's `finish`. One plan approved by its hash
  * (`remote-exec`). The values are the server path's: made by `newRotationValues`, kept in the
  * environment's unfinished rotation (`./values-pending`, with this path's progress) until it is
  * done (`completePendingRotation`) or undone, so a run again goes on after the last unit done
@@ -60,8 +61,8 @@ import {
   type ValuePair,
 } from "./values-pending";
 
-/** Where a rotation through Docker runs: the user's Portainer, or this computer's Docker. */
-export type DockerTarget = "portainer" | "localhost";
+/** Where a rotation through Docker runs: the user's Portainer, this computer or their own Swarm. */
+export type DockerTarget = "portainer" | "localhost" | "own-swarm";
 
 /** One secret rotation of a service, from the catalog, with its commands and its values. */
 export interface ServiceStep {
@@ -159,13 +160,23 @@ export interface DockerRotationTarget {
     untouched: boolean,
     switched: number,
   ): Promise<{ hash: string; what: string }>;
+  /**
+   * {@link prepare} for an undo whose {@link rounds} take back the first `begun` of the rotation's:
+   * its hash is bound into the undo's one approval. Without it each of them asks its own
+   * (Portainer).
+   */
+  prepareUndo?(
+    values: RotationValues,
+    identity: string,
+    begun: number,
+  ): Promise<{ hash: string; what: string }>;
 }
 
 /** One part of the switch on a Docker Swarm ({@link DockerRotationTarget.rounds}). */
 export interface DockerRound {
   /** What it does, for the reporter and a failure. */
   what: string;
-  /** Runs it: the rotation's under its `approval`, an undo's without one. */
+  /** Runs it under the `approval` of the rotation or its undo. */
   run(approval?: ApprovalRecord): Promise<void>;
 }
 
@@ -500,7 +511,7 @@ function rotationUnits(
   const begunRounds = Math.max(0, Math.min(limit, done + 1) - switching);
   const back: UndoUnit[] = target
     .rounds?.("old", values, begunRounds)
-    .map(({ what, run }) => ({ what, after: switching, run: () => run() })) ?? [
+    .map(({ what, run }) => ({ what, after: switching, run: () => run(approval) })) ?? [
     {
       what: "switching the app back to the old values",
       after: Math.min(firstChange ?? switching, switching),
@@ -532,7 +543,7 @@ function rotationUnits(
       written,
     });
   }
-  return { units, undo, limit, switching };
+  return { units, undo, limit, switching, begunRounds };
 }
 
 /**
@@ -715,7 +726,7 @@ export async function rotateThroughDocker(
 }
 
 /** How to go on with a rotation that began with another plan or version of OpsCrew. */
-function asItBegan(again: string): string {
+export function asItBegan(again: string): string {
   return `Put the plan back as it was when the rotation began and use the same version of OpsCrew, then run \`${again}\` to finish it or \`${again} --undo\` to put the old values back.`;
 }
 
@@ -922,15 +933,7 @@ async function undoRotation(
 ): Promise<DockerUndo> {
   const { hash } = pending;
   const done = pending.done ?? 0;
-  const { undo, limit } = rotationUnits(
-    target,
-    steps,
-    pending,
-    hash,
-    done,
-    undefined,
-    await nextGenerations(deps, pending.names),
-  );
+  const { limit, begunRounds } = rotationUnits(target, steps, pending, hash, done);
   if (pending.step === "switched" || done > limit) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
@@ -939,11 +942,15 @@ async function undoRotation(
     );
   }
   await target.check(steps, pending, hash, true);
-  const undoing = undoHash(hash);
-  await requestApproval(deps, {
+  const identity = undoHash(hash);
+  const stack =
+    begunRounds === 0 ? undefined : await target.prepareUndo?.(pending, identity, begunRounds);
+  const undoing = boundHash(identity, stack?.hash);
+  const approval = await requestApproval(deps, {
     title: `Put back the old values of ${listText(pending.names)} in ${deps.paths.environment}`,
     details: [
       `The rotation ${hash} stopped before it dropped any old value. Undoing it puts the old values back ${target.where}: where the app and its services read them, in each service that took its new value, and in the app, which switches back to them.`,
+      ...(stack === undefined ? [] : [stack.what]),
       `Undo hash: ${undoing}`,
     ].join("\n"),
     hash: undoing,
@@ -953,6 +960,8 @@ async function undoRotation(
       again: `${again} --undo`,
     },
   });
+  const generations = await nextGenerations(deps, pending.names);
+  const { undo } = rotationUnits(target, steps, pending, hash, done, approval, generations);
   return target.locked(
     async () => {
       let undone = pending.undone ?? 0;

@@ -21,7 +21,6 @@ import {
   COMPANION_FOLDERS_SERVICE,
   isOwnSwarmPlan,
   oldCompanions,
-  portainerSecretVariables,
   type RenderedSwarmStack,
   type RuntimeContext,
   renderSwarmStack,
@@ -323,17 +322,6 @@ export function refuseOnOwnSwarm(
     `${plan.app.name} runs on your own Docker Swarm, where OpsCrew can't ${what} yet. Nothing was changed.`,
     { hint },
   );
-}
-
-/** What design says of the services' passwords in a stack on a Docker Swarm; none without any. */
-export function swarmPasswordLines(plan: DeployPlan): string[] {
-  const { target } = plan;
-  if (!("swarm" in target) || target.swarm !== true) return [];
-  const services = [...new Set(portainerSecretVariables(plan).map(({ service }) => service))];
-  if (services.length === 0) return [];
-  return [
-    `OpsCrew can't change the password of a service (${services.join(", ")}) on a Docker Swarm yet, not even after it leaked: \`opscrew rotate <service>\` refuses there. If you need that, choose a server without Swarm.`,
-  ];
 }
 
 /**

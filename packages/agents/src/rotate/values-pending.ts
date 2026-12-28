@@ -52,16 +52,17 @@ const PendingRotationSchema = RotationValuesSchema.extend({
   hash: z.string().regex(/^[0-9a-f]{64}$/),
   step: z.enum(["planned", "started", "switched"]),
   /**
-   * Where it runs when not on the servers: the user's Portainer or this computer (T2507), whose
-   * rotation keeps its own progress here, or a server-less site's GitHub secrets (T2509).
+   * Where it runs when not on the servers: the user's Portainer, this computer (T2507) or the
+   * user's own Docker Swarm (T11305), whose rotation keeps its own progress here, or a server-less
+   * site's GitHub secrets (T2509).
    */
-  target: z.enum(["portainer", "localhost", "site"]).optional(),
-  /** Portainer: the hash of the stack plan the rotation's approval covers, bound into `hash`. */
+  target: z.enum(["portainer", "localhost", "own-swarm", "site"]).optional(),
+  /** The hash of the stack plan the rotation's approval covers, bound into `hash`. */
   stackPlanHash: z
     .string()
     .regex(/^[0-9a-f]{64}$/)
     .optional(),
-  /** Portainer and this computer: the rotation's units done, and while undone, its undo's. */
+  /** Through Docker: the rotation's units done, and while undone, its undo's. */
   done: z.int().min(0).optional(),
   undone: z.int().min(0).optional(),
 });
@@ -166,6 +167,7 @@ export const TARGET_WORDS: Readonly<Record<RotationTarget, string>> = {
   server: "on the servers",
   portainer: "in your Portainer",
   localhost: "on this computer",
+  "own-swarm": "on your Docker Swarm",
   site: "in the site's GitHub secrets",
 };
 
