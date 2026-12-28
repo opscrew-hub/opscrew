@@ -108,6 +108,8 @@ describe("how long provision waits for the Swarm's services (#619)", () => {
       enabled: name === "mail",
       count: name === "mail" ? 4 : 9,
       single: false,
+      stopGraceSeconds: 30,
+      memoryMb: 256,
     }));
     const processes = { ...plan.processes, workers };
     expect(swarmHealthyMinutes({ ...plan, processes })).toBe(10 + 3);
