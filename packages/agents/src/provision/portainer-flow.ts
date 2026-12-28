@@ -335,6 +335,13 @@ export interface PortainerStacksInput {
    * its settings files `external` configs the plan creates first.
    */
   swarm?: PortainerSwarm;
+  /**
+   * Provision's: refuses while a rotation of the environment is unfinished on this computer. Asked
+   * after a stack plan's approval, before its first change, together with whether the app's stack
+   * still runs with the values this run saw there: a rotation may have ended while the approval
+   * waited, from any computer, and the plan would put the old values back.
+   */
+  requireNoRotation?: () => Promise<void>;
 }
 
 /** {@link PortainerStacksInput.transport} from provision's services. */
@@ -602,6 +609,20 @@ export function preparePortainerStacks(
     registryToken: valueFingerprint(valueKey, "registryToken", stack.registryToken ?? ""),
   });
 
+  /** The app stack's values by fingerprint, as this run read them, or sent them itself since. */
+  let seen = recordedStack(connection, facts, "app")?.envFingerprints;
+  const requireSeenValues = async (): Promise<void> => {
+    const app = connection.created.stacks.find(({ role }) => role === "app");
+    if (app === undefined || seen === undefined) return;
+    const now = (await client.getStack(app.id))?.envFingerprints;
+    if (Object.entries(seen).every(([name, value]) => now?.[name] === value)) return;
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "The values that the app's stack runs with in your Portainer changed since OpsCrew read them, for example in a rotation of its credentials, and this stack plan would put the ones from before back. OpsCrew did not apply it.",
+      { hint: `Run \`${input.command}\` again: it plans from what runs there now.` },
+    );
+  };
+
   let stale = false;
   let shownHash: string | undefined;
   /** The values each planned stack plan sends, by the plan (never in the plan itself). */
@@ -723,6 +744,10 @@ export function preparePortainerStacks(
         "A stack plan with changes is applied only under an approval its caller holds.",
       );
     }
+    if (input.requireNoRotation !== undefined) {
+      await input.requireNoRotation();
+      await requireSeenValues();
+    }
     const sends = sentTokens(stackPlan);
     const secrets: ApplySecrets = {
       env: stack.env,
@@ -775,6 +800,7 @@ export function preparePortainerStacks(
         }
       },
     });
+    if (result.applied.includes("app-stack")) seen = fingerprints(stack).app;
     deps.reporter.success(
       `Changed your Portainer (${plural(result.applied.length, "change")} applied).`,
     );
@@ -1329,15 +1355,17 @@ export async function provisionPortainer(
     facts.stacks.find((stack) => stack.name === portainerStackName(plan))
   )?.envFingerprints;
   // An unfinished rotation gave the stack other values than this computer keeps, or will.
-  const rotation = await readPendingRotation(deps);
-  if (rotation !== undefined) {
+  const requireNoRotation = async (unchanged: string) => {
+    const rotation = await readPendingRotation(deps);
+    if (rotation === undefined) return;
     throw unfinishedRotation(
       rotation,
       deps.paths.environment,
       await commandFlags(root, deps.paths.environment, deps.paths.app),
-      "and provision would give the app values the rotation is replacing. Nothing was changed.",
+      `and provision would give the app values the rotation is replacing. ${unchanged}`,
     );
-  }
+  };
+  await requireNoRotation("Nothing was changed.");
   const sets = await requireStackValues(deps, plan, {
     running,
     valueKey,
@@ -1528,6 +1556,7 @@ export async function provisionPortainer(
     docker: hostDocker,
     ...hostTransport(services),
     ...(swarm === undefined ? {} : { swarm }),
+    requireNoRotation: () => requireNoRotation("OpsCrew did not apply the stack plan."),
   });
   const createsAppStack = stacks.preliminary.changes.some(
     (change) =>

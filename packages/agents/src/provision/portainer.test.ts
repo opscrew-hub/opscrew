@@ -792,6 +792,62 @@ describe.skipIf(!findExecutable("git"))("opscrew provision for the user's Portai
     expect(s.handler.requests).toEqual([]);
   });
 
+  it("stops a stack plan whose approval waited through a rotation (113)", async () => {
+    const onSwarm = () => ({
+      plan: swarmPlan(),
+      fake: swarmPortainer({ token: PORTAINER_TOKEN }),
+    });
+    for (const [where, elsewhere] of [
+      [onSwarm, true],
+      [onSwarm, false],
+      [() => ({}), true],
+    ] as const) {
+      const s = await setup({ ...where(), changes: APP_TUNNEL });
+      await s.run();
+      s.github.openPull = OPEN_PULL;
+      s.engine.scenario.changes = [];
+      // Another change of the user's, so that there is a stack plan to approve.
+      const stripe = fakeSecret("stripe-live-key", "another");
+      await writeFile(join(s.root, "production.env"), `STRIPE_SECRET_KEY=${stripe}\n`);
+      const env = () => s.fake.stacks.find((stack) => stack.Name === "opscrew-shop")?.Env ?? [];
+      const password = env().find((pair) => pair.name === "OPSCREW_DB_PASSWORD");
+      if (password === undefined) throw new Error("The stack has no database password.");
+      const mutations = s.fake.mutations().length;
+      const ask = s.handler.request.bind(s.handler);
+      s.handler.request = async (request) => {
+        if (request.kind === "stack-apply") {
+          // Another computer's rotation shows only in the stack; this computer's is unfinished.
+          if (elsewhere) password.value = fakeSecret("generic-password", "rotated");
+          else {
+            await keepPendingRotation(s.deps, {
+              names: ["db"],
+              services: {},
+              hash: "b".repeat(64),
+              step: "started",
+            });
+          }
+        }
+        return ask(request);
+      };
+      const error = await s.run().then(
+        () => undefined,
+        (e: unknown) => e as OpsCrewError,
+      );
+      expect(kinds(s).filter((kind) => kind === "stack-apply")).toHaveLength(2);
+      expect(error).toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringContaining(
+          elsewhere
+            ? "changed since OpsCrew read them, for example in a rotation of its credentials"
+            : "The rotation of db in prod is unfinished",
+        ),
+        hint: expect.stringContaining(elsewhere ? "`opscrew provision`" : "`opscrew rotate db`"),
+      });
+      expect(s.fake.mutations()).toHaveLength(mutations);
+      expect(env().find((pair) => pair.value === stripe)).toBeUndefined();
+    }
+  });
+
   it("stops when GitHub got the build's values from elsewhere since (#580)", async () => {
     const base = portainerPlan();
     const env = [...base.app.env, { name: "VITE_SITE", secret: false, source: "user" as const }];
