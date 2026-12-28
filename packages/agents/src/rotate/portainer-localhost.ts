@@ -721,16 +721,17 @@ export async function rotateThroughDocker(
   const { switching, limit } = rotationUnits(target, steps, values, identity, done);
   // After the switch, the stack may have the old values again: then the app switches once more.
   const has = began !== undefined && done >= limit ? await target.switchedTo?.(values) : undefined;
+  const dropped = began?.step === "switched";
   if (has === "other") {
+    const undo = dropped ? "" : `, or \`${again} --undo\` to put the old values back`;
     throw continued(changedSince(target, has), {
       said: "OpsCrew doesn't end the rotation yet. Nothing was changed.",
-      next: `Then run \`${again}\` again to finish it.`,
+      next: `Then run \`${again}\` again to finish it${undo}.`,
     });
   }
   if (has === "old") {
     // Round by round only while no old value was dropped. Else the last round alone, which gives the
     // app and all its services the new values at once.
-    const dropped = began?.step === "switched";
     done = dropped ? limit - 1 : switching;
     deps.reporter.warn(
       `The app's stack ${target.where} has the old values again, so the rotation sends the new ones once more${dropped ? ", to the app and its services at once, since it has begun to drop the old ones" : ""}.`,
@@ -763,7 +764,7 @@ export async function rotateThroughDocker(
     names: values.names,
     app: values.app,
     resumed: done > 0,
-    dropped: pending.step === "switched",
+    dropped,
     ...(stack === undefined ? {} : { stack }),
   });
   const started: PendingRotation = {

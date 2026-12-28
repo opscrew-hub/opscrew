@@ -1404,7 +1404,11 @@ describe.skipIf(!findExecutable("git"))("rotatePortainerServices on a Docker Swa
   });
 
   it("after the app's last switch, refuses to end while the stack has other changes (113)", async () => {
-    for (const done of [5, 7]) {
+    for (const { done, undo } of [
+      { done: 5, undo: false },
+      { done: 5, undo: true },
+      { done: 7, undo: false },
+    ]) {
       const w = await swarmWorld();
       const stripe = fakeSecret("stripe-live-key", "rotation elsewhere");
       const before = appStack(w).Env.map((pair) =>
@@ -1423,7 +1427,7 @@ describe.skipIf(!findExecutable("git"))("rotatePortainerServices on a Docker Swa
         "The app's stack in your Portainer has changes besides the rotation's (the stack plan is shown above). OpsCrew doesn't end the rotation yet. Nothing was changed.",
       );
       expect(error.hint).toBe(
-        "Give this computer the values and the plan that the app runs with, or change them back there. Then run `opscrew rotate db cache` again to finish it.",
+        `Give this computer the values and the plan that the app runs with, or change them back there. Then run \`opscrew rotate db cache\` again to finish it${done === 5 ? ", or `opscrew rotate db cache --undo` to put the old values back" : ""}.`,
       );
       expect(rotationRequests(w)).toHaveLength(1);
       expect(w.portainer.mutations()).toHaveLength(sent);
@@ -1431,6 +1435,14 @@ describe.skipIf(!findExecutable("git"))("rotatePortainerServices on a Docker Swa
       expect(await readFile(pendingRotationFile(w.deps), "utf8")).toBe(kept);
       expect(w.github.variables.get(DEPLOY_PAUSED_VARIABLE)).toContain("rotation");
 
+      if (undo) {
+        // Its stack plan, which has its own approval, sends all that this computer keeps.
+        await w.rotate(["db", "cache"], { undo });
+        expectOn(w, w.old, next);
+        expect(rotationRequests(w).map(({ kind }) => kind)).toContain("stack-apply");
+        expect(stackValue(w, "STRIPE_SECRET_KEY")).toBe(STRIPE);
+        continue;
+      }
       const env = PRODUCTION_ENV.replace(STRIPE, stripe);
       await writeFile(join(w.root, "production.env"), `${env}\n`);
       await w.rotate(["db", "cache"]);
