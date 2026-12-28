@@ -266,12 +266,7 @@ export async function waitForRound(
   const names = [...(await runningServices(wait, plan)).keys()].filter(
     (name) => switched || data.includes(name),
   );
-  // Swarm replaces one copy at a time, 10 seconds apart, and watches each for 30 seconds.
-  const copies = Math.max(
-    plan.app.replicas ?? 1,
-    ...plan.processes.workers.filter((worker) => worker.enabled).map((worker) => worker.count),
-  );
-  const minutes = swarmHealthyMinutes(plan) + copies - 1;
+  const minutes = swarmHealthyMinutes(plan);
   const wrong = await waitSwarmHealthy(wait, names, minutes, true);
   if (wrong !== undefined) {
     throw new OpsCrewError(

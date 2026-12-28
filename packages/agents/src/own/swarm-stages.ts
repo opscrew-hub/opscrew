@@ -41,21 +41,36 @@ const STOP_MINUTES = 2;
 /** How long the app's services may take to run and pass their health checks. */
 const HEALTHY_MINUTES = 10;
 /**
- * How long provision waits for `plan`'s services: on top comes the longest that one of them may
- * take, whether `deploy.healthTimeoutSeconds`, the start period and tries of a check of the app's
- * own (`app.healthCheck`) or a companion's. It counts twice, since Swarm goes back to the version
- * before only once the new one failed, and that version has to pass its check again.
+ * How long Swarm may take to replace one of a service's copies: the new one starts, passes its
+ * first health check and is watched, then come the 10 seconds before the next one.
+ */
+export const SWARM_COPY_SECONDS = 60;
+
+/** The most copies one service of `plan`'s stack has, which Swarm replaces one after another. */
+export function mostSwarmCopies(plan: Pick<DeployPlan, "app" | "processes">): number {
+  return Math.max(
+    plan.app.replicas ?? 1,
+    ...plan.processes.workers.filter(({ enabled }) => enabled).map(({ count }) => count),
+  );
+}
+
+/**
+ * How long to wait for `plan`'s services after a deploy or a step of a rotation: on top comes the
+ * longest that one of them may take, whether `deploy.healthTimeoutSeconds`, the start period and
+ * tries of a check of the app's own (`app.healthCheck`) or a companion's. It counts twice, since
+ * Swarm goes back to the version before only once the new one failed, and that version has to pass
+ * its check again. Then each further copy, with the time the app's check gives it to start.
  */
 export function swarmHealthyMinutes(plan: DeployPlan): number {
   const check = plan.app.healthCheck;
   const { healthTimeoutSeconds = 0 } = plan.deploy;
-  const own = Math.max(
+  const app =
     check?.kind === "command"
       ? commandHealthWaitSeconds(check, healthTimeoutSeconds)
-      : healthTimeoutSeconds,
-    companionsOf(plan).length === 0 ? 0 : companionWaitSeconds(plan),
-  );
-  return HEALTHY_MINUTES + Math.ceil((2 * own) / 60);
+      : healthTimeoutSeconds;
+  const longest = Math.max(app, companionsOf(plan).length === 0 ? 0 : companionWaitSeconds(plan));
+  const further = (mostSwarmCopies(plan) - 1) * (SWARM_COPY_SECONDS + app);
+  return HEALTHY_MINUTES + Math.ceil((2 * longest + further) / 60);
 }
 
 /**

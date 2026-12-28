@@ -95,6 +95,27 @@ describe("how long provision waits for the Swarm's services (#619)", () => {
     expect(swarmHealthyMinutes(beside)).toBe(20);
     expect(swarmHealthyMinutes({ ...beside, deploy: slow.deploy })).toBe(40);
   });
+
+  it("gives each further copy of the app, or of the worker with the most, its own time (113)", async () => {
+    const plan = await makeOwnSwarmPlan();
+    const twenty = { ...plan, app: { ...plan.app, replicas: 20 } };
+    // Swarm replaces them one after another, a minute each.
+    expect(swarmHealthyMinutes(twenty)).toBe(10 + 19);
+    const workers = ["mail", "video"].map((name) => ({
+      name,
+      command: "bin/worker",
+      source: "library" as const,
+      enabled: name === "mail",
+      count: name === "mail" ? 4 : 9,
+      single: false,
+    }));
+    const processes = { ...plan.processes, workers };
+    expect(swarmHealthyMinutes({ ...plan, processes })).toBe(10 + 3);
+    expect(swarmHealthyMinutes({ ...twenty, processes })).toBe(10 + 19);
+    // Each may take as long to start as the app's check gives it.
+    const slow = { ...twenty, deploy: { ...plan.deploy, healthTimeoutSeconds: 120 } };
+    expect(swarmHealthyMinutes(slow)).toBe(10 + 4 + 19 * 3);
+  });
 });
 
 describe("own Swarm helpers (T7507 / ADR 0045)", () => {
