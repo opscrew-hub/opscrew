@@ -1,4 +1,4 @@
-import { OpsCrewError } from "@opscrew/core";
+import { canonicalJson, OpsCrewError } from "@opscrew/core";
 import { z } from "zod";
 
 /** One line of a container's or Swarm service's log (`containerLogs` / `serviceLogs`). */
@@ -216,4 +216,102 @@ export function containerFigures(stats: z.output<typeof dockerStatsSchema>): Con
   const usage = memory.usage ?? 0;
   const reclaimable = memory.stats?.cache ?? memory.stats?.inactive_file ?? 0;
   return { cpuPercent, memoryUsedBytes: reclaimable < usage ? usage - reclaimable : usage };
+}
+
+/** One task of a Swarm stack's service: a container Swarm made for it, on any node. */
+export interface StackTask {
+  id: string;
+  /** Swarm's `Status.State`: `running` only once its health check passed, `complete`, `failed`, … */
+  state: string;
+  /** The command's exit code, once it ended. */
+  exitCode?: number;
+  /** What Docker says of a task that didn't start or failed, redacted. */
+  error?: string;
+  /** Whether it was made from the service's settings as they are now, not from earlier ones. */
+  current: boolean;
+}
+
+/** How one service of a Swarm stack is doing (`PortainerClient.swarmStackState`). */
+export interface StackServiceState {
+  /** `<stack>_<service>`. */
+  name: string;
+  /** The tasks it should have. */
+  replicas: number;
+  /** Swarm's `UpdateStatus.State`; absent before its first update. */
+  update?: string;
+  /** Its `OPSCREW_RELEASE`: `run` while it holds the release command, `skip` at rest. */
+  release?: string;
+  /** The names of the values asked for that one of its variables holds now. */
+  holds: string[];
+  tasks: StackTask[];
+}
+
+const containerSpecSchema = z.looseObject({ Env: z.array(z.string()).nullish() });
+
+/** One service of Docker's `GET /services`, reduced to what {@link stackServices} needs. */
+export const stackServiceSchema = z.object({
+  ID: z.string().min(1),
+  Spec: z.object({
+    Name: z.string().min(1),
+    TaskTemplate: z.object({ ContainerSpec: containerSpecSchema.optional() }),
+    Mode: z
+      .object({ Replicated: z.object({ Replicas: z.int().nonnegative().nullish() }).nullish() })
+      .nullish(),
+  }),
+  UpdateStatus: z.object({ State: z.string().optional() }).nullish(),
+});
+
+/** One task of Docker's `GET /tasks`, reduced to what {@link stackServices} needs. */
+export const stackTaskSchema = z.object({
+  ID: z.string().min(1),
+  ServiceID: z.string().min(1),
+  Spec: z.object({ ContainerSpec: containerSpecSchema.optional() }),
+  Status: z.object({
+    State: z.string().min(1),
+    Err: z.string().optional(),
+    ContainerStatus: z.object({ ExitCode: z.int().nullish() }).nullish(),
+  }),
+});
+
+/**
+ * The state of each of `services` and its `tasks`. A task's settings are compared with its
+ * service's here, and of `values` only the names of those a service holds are kept: none of the
+ * settings themselves go further.
+ */
+export function stackServices(
+  services: readonly z.output<typeof stackServiceSchema>[],
+  tasks: readonly z.output<typeof stackTaskSchema>[],
+  values: Readonly<Record<string, string>>,
+  redact: (text: string) => string,
+): StackServiceState[] {
+  const named = Object.entries(values).filter(([, value]) => value !== "");
+  return services.map(({ ID, Spec, UpdateStatus }) => {
+    const settings = Spec.TaskTemplate.ContainerSpec;
+    const now = canonicalJson(settings ?? null);
+    const env = (settings?.Env ?? []).map((entry): [string, string] => {
+      const at = entry.indexOf("=");
+      return at < 0 ? [entry, ""] : [entry.slice(0, at), entry.slice(at + 1)];
+    });
+    const release = env.find(([name]) => name === "OPSCREW_RELEASE")?.[1];
+    return {
+      name: Spec.Name,
+      replicas: Spec.Mode?.Replicated?.Replicas ?? 1,
+      ...(UpdateStatus?.State ? { update: UpdateStatus.State } : {}),
+      ...(release ? { release } : {}),
+      holds: named
+        .filter(([, value]) => env.some(([, held]) => held.includes(value)))
+        .map(([name]) => name),
+      tasks: tasks
+        .filter((task) => task.ServiceID === ID)
+        .map(({ ID: id, Spec: made, Status }) => ({
+          id,
+          state: Status.State,
+          ...(typeof Status.ContainerStatus?.ExitCode === "number"
+            ? { exitCode: Status.ContainerStatus.ExitCode }
+            : {}),
+          ...(Status.Err ? { error: redact(Status.Err) } : {}),
+          current: canonicalJson(made.ContainerSpec ?? null) === now,
+        })),
+    };
+  });
 }

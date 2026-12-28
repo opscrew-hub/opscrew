@@ -167,7 +167,8 @@ export function onAppServer<T extends Pick<DeployPlan, "services">>(plan: T): T 
  *
  * Its lines show each server (provider, location, size, price, its services' memory), the total,
  * each hop's estimated delay, which services have no login, and a move's maintenance window. A
- * plan without placement comes back as it is.
+ * plan without placement comes back as it is, but for the PgBouncer several web copies on a Docker
+ * Swarm need.
  * @throws OpsCrewError, before plan.yaml changes, for what cannot be placed (see
  * `designCloudServer`, `designOwnServer`, `designMove`, `requireMoveServersKept`) and a plan the
  * schema refuses.
@@ -237,8 +238,16 @@ async function placeServices(
   if (!hasPlacement(edits)) {
     // A service the deployment runs on another server still can't lose it unnoticed.
     designMove({ services: baseWithEdits.services, servers: [] }, input.previous, undefined);
-    const plan = edits.monitoring === undefined ? baseWithEdits : placedPlan(baseWithEdits);
-    return { plan, privateKeys: {}, presharedKeys: {}, lines: [], warnings: [] };
+    // A Swarm's web copies (`app.replicas`) are on no server of the plan's.
+    const pooled = pgBouncerScaling(baseWithEdits, applied(input.previous));
+    const plan = edits.monitoring === undefined ? pooled.plan : placedPlan(pooled.plan);
+    return {
+      plan,
+      privateKeys: {},
+      presharedKeys: {},
+      lines: pooled.lines,
+      warnings: [...pooled.warnings, ...statelessReadinessWarnings(plan, input.facts)],
+    };
   }
   const placedServices = baseWithEdits.services.map((service) => {
     const server = edits.placed[service.name];

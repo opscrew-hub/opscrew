@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { dockerFrames } from "./__fixtures__/fake-portainer";
-import { containerFigures, logLines, serviceLogLines, sinceAfter } from "./docker";
+import { containerFigures, logLines, serviceLogLines, sinceAfter, stackServices } from "./docker";
 
 const T1 = "2026-10-28T09:00:01.000000001Z";
 const T2 = "2026-10-28T09:00:02.500000000Z";
@@ -157,5 +157,82 @@ describe("containerFigures", () => {
       cpuPercent: 0,
       memoryUsedBytes: 0,
     });
+  });
+});
+
+describe("stackServices", () => {
+  const settings = (value: string, more: object = {}) => ({
+    ContainerSpec: { Image: "app@sha256:1", Env: ["PORT=3000", `DB_PASSWORD=${value}`], ...more },
+  });
+  const service = (ID: string, Name: string, TaskTemplate: object, more: object = {}) => ({
+    ID,
+    Spec: { Name, TaskTemplate, Mode: { Replicated: { Replicas: 2 } } },
+    ...more,
+  });
+  const task = (ID: string, ServiceID: string, Spec: object, Status: object) => ({
+    ID,
+    ServiceID,
+    Spec,
+    Status: { State: "running", ...Status },
+  });
+  const read = (services: object[], tasks: object[], values: Record<string, string> = {}) =>
+    stackServices(services as never, tasks as never, values, (text) => text);
+
+  it("tells the tasks of a service's present settings from those of earlier ones", () => {
+    const [app, db] = read(
+      [
+        service("s1", "opscrew-shop_app", settings("new"), {
+          UpdateStatus: { State: "updating" },
+        }),
+        service("s2", "opscrew-shop_db", settings("new")),
+      ],
+      [
+        task("t1", "s1", settings("old"), {}),
+        // Docker's answer may name the settings in another order.
+        task(
+          "t2",
+          "s1",
+          {
+            ContainerSpec: { Env: ["PORT=3000", "DB_PASSWORD=new"], Image: "app@sha256:1" },
+          },
+          { State: "starting" },
+        ),
+        task("t3", "s2", settings("new"), {
+          State: "failed",
+          Err: "task: non-zero exit (1)",
+          ContainerStatus: { ExitCode: 1 },
+        }),
+      ],
+    );
+    expect(app).toEqual({
+      name: "opscrew-shop_app",
+      replicas: 2,
+      update: "updating",
+      holds: [],
+      tasks: [
+        { id: "t1", state: "running", current: false },
+        { id: "t2", state: "starting", current: true },
+      ],
+    });
+    expect(db?.tasks).toEqual([
+      { id: "t3", state: "failed", error: "task: non-zero exit (1)", exitCode: 1, current: true },
+    ]);
+  });
+
+  it("names the values a service holds, inside an address too, and says if a release runs", () => {
+    const url = { ContainerSpec: { Env: ["DATABASE_URL=postgres://app:old1@db:5432/app"] } };
+    const release = { ContainerSpec: { Env: ["OPSCREW_RELEASE=run", "OPSCREW_RUN=4"] } };
+    const [app, idle, bare] = read(
+      [
+        service("s1", "opscrew-shop_app", url),
+        service("s2", "opscrew-shop_release", release),
+        { ID: "s3", Spec: { Name: "opscrew-shop_x", TaskTemplate: {}, Mode: { Global: {} } } },
+      ],
+      [],
+      { "db/password": "old1", "cache/password": "old2", "app:EMPTY": "" },
+    );
+    expect(app?.holds).toEqual(["db/password"]);
+    expect(idle).toMatchObject({ release: "run", holds: [] });
+    expect(bare).toEqual({ name: "opscrew-shop_x", replicas: 1, holds: [], tasks: [] });
   });
 });

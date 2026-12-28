@@ -3,19 +3,29 @@ import { setTimeout } from "node:timers/promises";
 import {
   applySwarmPlan,
   inspectSwarmHost,
+  lastSwarmRotation,
   planSwarmDeploy,
   requireSwarmTurn,
   type SwarmHostPlan,
   type SwarmStageName,
   swarmImageAccess,
+  swarmNetworks,
   swarmPlanHash,
   swarmServiceEnv,
   swarmServiceUses,
   swarmStackName,
+  swarmStackState,
   swarmStageFilePath,
 } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
-import { errorText, OpsCrewError, toPosixRelative, writeFileAtomic } from "@opscrew/core";
+import {
+  errorText,
+  OpsCrewError,
+  readTextIfExists,
+  sha256Hex,
+  toPosixRelative,
+  writeFileAtomic,
+} from "@opscrew/core";
 import {
   PORTAINER_STACK_VARIABLES,
   portainerSecretVariables,
@@ -37,6 +47,8 @@ import {
   requireOwnSwarmStack,
   resolveOwnSwarmNode,
   runningStackValues,
+  swarmEncryptionRefusal,
+  swarmEncryptionWarnings,
   usedCompanions,
 } from "../own/swarm";
 import {
@@ -47,6 +59,7 @@ import {
   swarmHealthyMinutes,
   waitSwarmHealthy,
 } from "../own/swarm-stages";
+import { readPendingRotation, unfinishedRotation } from "../rotate/values-pending";
 import {
   assembleAppEnv,
   type GeneratedValues,
@@ -65,6 +78,7 @@ import {
 import { approvalEntry } from "../shared/approvals";
 import { checkDockerFor32Bit, readDockerVersion } from "../shared/docker-32bit";
 import { connectOwnServer } from "../shared/own-server";
+import { heldPreviousValues } from "../shared/portainer-stacks";
 import { readValuesFile, requireDecrypted } from "../shared/values-file";
 import { readAppValues } from "../values/record";
 import { type GeneratedValue, keptGeneratedValues, requireSameValues } from "./known-values";
@@ -80,6 +94,10 @@ const StackServicesSchema = z.object({ services: z.record(z.string(), z.unknown(
 function swarmPlanFile(deps: Pick<PhaseDeps, "paths">, hash: string): string {
   return join(deps.paths.stateDir, "plans", `swarm-${hash}.json`);
 }
+
+/** The SHA-256 of the generated values this computer keeps, as their file has them now. */
+const generatedDigest = async (deps: Pick<PhaseDeps, "paths">) =>
+  sha256Hex((await readTextIfExists(generatedValuesFile(deps))) ?? "");
 
 async function assembleOwnSwarmValues(
   deps: PhaseDeps,
@@ -331,6 +349,16 @@ async function requireImageAccess(
       );
 }
 
+/** How the user has the networks of the stack `stack` made again ({@link swarmEncryptionRefusal}). */
+function encryptionSteps(stack: string, rerun: string, planOnly = false): string {
+  const label = `label=com.docker.stack.namespace=${stack}`;
+  return `${
+    planOnly
+      ? `To change it, first run \`${rerun}\` without --plan-only: it stops here too, and keeps the passwords the stack runs with on this computer. Then remove`
+      : "To change it, remove"
+  } the stack on the Swarm manager with \`docker stack rm ${stack}\`. Its volumes, and so the app's data, stay; the app is down until the next deploy has finished. Wait until \`docker network ls --filter ${label}\` lists nothing, then run \`${rerun}\` again.`;
+}
+
 /** What is left while no image is built yet: the plan of the run after the workflow built one. */
 const NO_IMAGE_YET: PlanToCome = {
   plan: "the plan that deploys the app's image to your Swarm",
@@ -402,6 +430,18 @@ export async function provisionOwnSwarm(
   const { image } = repository;
   const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
   const rerun = `opscrew provision${flags}`;
+  // An unfinished rotation gave the stack other values than this computer keeps, or will.
+  const requireNoRotation = async () => {
+    const rotation = await readPendingRotation(deps);
+    if (rotation === undefined) return;
+    throw unfinishedRotation(
+      rotation,
+      deps.paths.environment,
+      flags,
+      "and provision would give the app values the rotation is replacing. Nothing was changed.",
+    );
+  };
+  await requireNoRotation();
 
   deps.reporter.step("Connecting to your Docker Swarm manager over SSH");
   const session = await connectOwnServer(deps, {
@@ -428,11 +468,15 @@ export async function provisionOwnSwarm(
   if (resolved.multiManagerNote !== undefined) {
     deps.reporter.info(resolved.multiManagerNote);
   }
+  for (const warning of swarmEncryptionWarnings(plan)) deps.reporter.warn(warning);
 
   const runtimeCtx = requirements?.contactEmail ? { acmeEmail: requirements.contactEmail } : {};
   // Read from a stack of OpsCrew's own only; the plan below refuses another's of the same name.
   const stackName = swarmStackName(plan.app.name);
   const runs = resolved.pinned && facts.stacks.some(({ name }) => name === stackName);
+  // Before any value is read, here or there: what a rotation changes after it stops this deploy.
+  const rotated = await lastSwarmRotation(session.remote, stackName);
+  const generatedBefore = await generatedDigest(deps);
   const services = runs
     ? await swarmServiceEnv(session.remote, stackName)
     : new Map<string, ReadonlyMap<string, string>>();
@@ -492,7 +536,8 @@ export async function provisionOwnSwarm(
     });
   }
   const values = await assembleOwnSwarmValues(deps, plan, running);
-  const env = ownSwarmStackEnv(rendered, values);
+  // With the previous values a rotation kept (`APP_PREVIOUS_KEYS`), which the stack only names.
+  const env = ownSwarmStackEnv(rendered, values, heldPreviousValues(plan, values.app));
   // Kept before anything leaves this computer: the next deploy sends the same values, also after an
   // apply that is cut (#580).
   const keepGenerated = () =>
@@ -520,6 +565,16 @@ export async function provisionOwnSwarm(
       ownSwarmNextVersion(published, rerun, swarmPlan.replacingExisting ? "untagged" : "first"),
     );
     return { applied: false, stackApplied: false, outputs, ...publishedFields(published) };
+  }
+  const encryption = swarmEncryptionRefusal(
+    plan,
+    resolved.pinned ? await swarmNetworks(session.remote, stackName) : [],
+    encryptionSteps(stackName, rerun, options.planOnly),
+  );
+  if (encryption !== undefined) {
+    // The stack the user removes next may be the only place that has its passwords.
+    if (options.planOnly !== true) await keepGenerated();
+    throw encryption;
   }
   await requireImageAccess(deps, session.remote, image, rerun);
 
@@ -566,8 +621,17 @@ export async function provisionOwnSwarm(
     );
   }
 
-  // The approval may have waited long: nothing is kept or sent once another deploy began (#619).
-  const turn = { run: Number(run), again: rerun };
+  // The approval may have waited long: nothing is kept or sent once a rotation began or ended here,
+  // or another deploy or another computer's rotation did (#619, 113).
+  await requireNoRotation();
+  if ((await generatedDigest(deps)) !== generatedBefore) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "The passwords and keys that OpsCrew keeps on this computer for the app changed since this deploy was planned, and it would give the app the ones from before. Nothing on your Docker Swarm was changed.",
+      { hint: `Run \`${rerun}\` again: it plans the deploy with the values as they are now.` },
+    );
+  }
+  const turn = { run: Number(run), again: rerun, rotated };
   await requireSwarmTurn(session.remote, stackName, { ...turn, started: false });
 
   await keepGenerated();
@@ -605,6 +669,7 @@ export async function provisionOwnSwarm(
   const watch: SwarmWatch = {
     remote: session.remote,
     stack: stackName,
+    state: () => swarmStackState(session.remote, stackName),
     clock: deps.clock,
     sleep: options.services?.sleep ?? ((ms) => setTimeout(ms)),
     redact: (text) => deps.redactor.redact(text),

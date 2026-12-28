@@ -8,13 +8,19 @@ import {
   dockerStatsSchema,
   logLines,
   type ServiceLogResult,
+  type StackServiceState,
   serviceLogLines,
+  stackServiceSchema,
+  stackServices,
+  stackTaskSchema,
 } from "./docker";
 import {
   COMPOSE_ONEOFF_LABEL,
   COMPOSE_PROJECT_LABEL,
   COMPOSE_SERVICE_LABEL,
   OPSCREW_APP_LABEL,
+  SWARM_NODE_LABEL,
+  SWARM_SERVICE_LABEL,
   SWARM_STACK_LABEL,
   SwarmConfigNameSchema,
   VolumeNameSchema,
@@ -127,6 +133,11 @@ export interface ContainerSummary {
   project?: string;
   /** Its Compose service; absent for a one-off container (`docker compose run`). */
   service?: string;
+  /**
+   * For a Swarm stack's task: the stack, the service (`<stack>_<service>`) and the id of the node
+   * it runs on.
+   */
+  swarm?: { stack: string; service: string; node: string };
   running: boolean;
   publishedPorts: number[];
 }
@@ -154,6 +165,8 @@ export interface NetworkInspection {
   name: string;
   /** `Internal`: the network has no route out of the Docker host. */
   internal: boolean;
+  /** `true` for a Swarm's network that encrypts the traffic between the nodes; absent otherwise. */
+  encrypted?: true;
 }
 
 /** A Docker volume, reduced to its name and its Compose project or Swarm stack. */
@@ -261,6 +274,17 @@ export interface PortainerClient {
   swarmInfo(environmentId: number): Promise<{ id: string }>;
   /** `GET /api/endpoints/{id}/docker/services` (Swarm manager only). */
   listSwarmServices(environmentId: number): Promise<SwarmServiceSummary[]>;
+  /**
+   * How each service of the Swarm stack `stack` and its tasks do (Swarm manager only), from
+   * `GET …/docker/services` and `…/docker/tasks`. Which of `values` (by a name each, registered
+   * with the redactor) a service's variables hold is answered by name: no variable of a service
+   * leaves the client but its `OPSCREW_RELEASE`.
+   */
+  swarmStackState(
+    environmentId: number,
+    stack: string,
+    values: Readonly<Record<string, string>>,
+  ): Promise<StackServiceState[]>;
   /**
    * `GET …/docker/services/{id}/logs?stdout=1&stderr=1&timestamps=1&tail=N[&since=S]` (Swarm
    * manager only): the last `tail` lines across all tasks of the service (all nodes, the finished
@@ -703,6 +727,24 @@ export function portainerClient(
         };
       });
     },
+    async swarmStackState(environmentId, stack, values) {
+      for (const [name, value] of Object.entries(values)) {
+        if (value !== "") redactor.addLiteral(value, name);
+      }
+      const filters = encodeURIComponent(
+        JSON.stringify({ label: [`${SWARM_STACK_LABEL}=${stack}`] }),
+      );
+      const read = <S extends z.ZodType>(what: "services" | "tasks", schema: S) =>
+        get(
+          `/api/endpoints/${id(environmentId)}/docker/${what}?filters=${filters}`,
+          z.array(schema),
+          `read the Swarm ${what} of the app's stack`,
+          "list the environment's containers",
+        );
+      const services = await read("services", stackServiceSchema);
+      const tasks = await read("tasks", stackTaskSchema);
+      return stackServices(services, tasks, values, redactor.redact);
+    },
     async serviceLogs(environmentId, serviceId, options) {
       if (!Number.isSafeInteger(options.tail) || options.tail <= 0) {
         throw new OpsCrewError("INTERNAL", "The log tail is a positive whole number of lines.");
@@ -793,6 +835,9 @@ export function portainerClient(
         const project = container.Labels?.[COMPOSE_PROJECT_LABEL];
         const oneOff = container.Labels?.[COMPOSE_ONEOFF_LABEL] === "True";
         const service = oneOff ? undefined : container.Labels?.[COMPOSE_SERVICE_LABEL];
+        const stack = container.Labels?.[SWARM_STACK_LABEL];
+        const swarmService = container.Labels?.[SWARM_SERVICE_LABEL];
+        const node = container.Labels?.[SWARM_NODE_LABEL];
         const ports = new Set<number>();
         for (const port of container.Ports ?? []) {
           if (port.PublicPort !== undefined && port.PublicPort > 0) ports.add(port.PublicPort);
@@ -801,6 +846,9 @@ export function portainerClient(
           id: container.Id,
           ...(project !== undefined && { project }),
           ...(service !== undefined && { service }),
+          ...(stack !== undefined &&
+            swarmService !== undefined &&
+            node !== undefined && { swarm: { stack, service: swarmService, node } }),
           running: container.State === "running",
           publishedPorts: [...ports].sort((a, b) => a - b),
         };
@@ -872,7 +920,12 @@ export function portainerClient(
         notFound: "absent",
       });
       if (details === "absent" || details === undefined) return undefined;
-      return { name: details.Name, internal: details.Internal };
+      return {
+        name: details.Name,
+        internal: details.Internal,
+        // The overlay driver looks only for the option's name.
+        ...(Object.hasOwn(details.Options ?? {}, "encrypted") ? { encrypted: true } : {}),
+      };
     },
     async containerExec(environmentId, containerId, input) {
       if (input.command.length === 0) {
@@ -1507,7 +1560,11 @@ const inspectSchema = z.object({
     })
     .optional(),
 });
-const networkSchema = z.object({ Name: z.string(), Internal: z.boolean() });
+const networkSchema = z.object({
+  Name: z.string(),
+  Internal: z.boolean(),
+  Options: z.record(z.string(), z.string()).nullish(),
+});
 const execCreatedSchema = z.object({ Id: z.string().regex(/^[0-9a-f]{64}$/) });
 const execStateSchema = z.object({ Running: z.boolean(), ExitCode: z.int().nullable() });
 const volumesSchema = z.object({

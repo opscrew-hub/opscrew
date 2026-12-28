@@ -501,6 +501,10 @@
         "servers": {
           "description": "Set by design, not declared.",
           "not": {}
+        },
+        "replicas": {
+          "description": "Set by design, not declared.",
+          "not": {}
         }
       },
       "additionalProperties": false

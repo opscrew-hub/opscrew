@@ -52,7 +52,7 @@ and doesn't wait for its end, so check that it passes.
 
 While a deploy, a move or a snapshot runs, a rotation is refused, and they refuse a rotation in
 turn. On servers and in your Portainer, a rotation of services pauses the app's deploys in GitHub
-until it ends; on this computer it holds the app's deploys there.
+until it ends; on this computer and on your own Docker Swarm it holds the app's deploys there.
 
 While something else pauses the deploys in GitHub (a rollback, a database's promotion, a move or
 another rotation), these rotations are refused before anything is made or changed, and the message
@@ -106,13 +106,14 @@ its change there, and the app's server the new address. A service that is off ch
 OpsCrew's files and starts with the new value.
 
 This works on a cloud server, on a server you own, in your Portainer (through its Docker API and
-the stack plan) and on this computer (through Docker). On a [Docker Swarm](docker-swarm.md), in your
-Portainer or your own, it doesn't work yet: `npx opscrew rotate <service>` refuses there before it
-changes anything, and OpsCrew has no other way to change a service's password.
+the stack plan), on this computer (through Docker) and on a
+[Docker Swarm](docker-swarm.md#changing-a-password-or-secret), in your Portainer or your own. A Swarm
+replaces the app's copies one by one, so there the order after the service's own change is another, and
+the old value goes only once no copy uses it.
 
-In your Portainer, the stack holds every service's values, so the stack plan's apply creates each
-service of the stack again, seamless ones included: each restarts with its new value and closes
-its open connections, and the app with them. The site can fail requests meanwhile, for about as
+In your Portainer without a Swarm, the stack holds every service's values, so the stack plan's apply
+creates each service of the stack again, seamless ones included: each restarts with its new value and
+closes its open connections, and the app with them. The site can fail requests meanwhile, for about as
 long as the plan says, usually half a minute.
 
 Kafka and Redpanda without their login have nothing to rotate; the list says so.
@@ -148,8 +149,8 @@ Kafka and Redpanda without their login have nothing to rotate; the list says so.
   [Consoles on the game's public port](game-server-agent.md#consoles-on-the-games-public-port)). When the app has
   other secrets too, rotate this one by its own name.
 - **`CRON_SECRET`** changes for the app and its cron jobs in one switch, with no confirmation.
-- **On a server, in your Portainer and on this computer**, the app switches to the new values as
-  a services' rotation does. **A site on [Cloudflare's hosting](cloudflare-hosting.md) or
+- **On a server, in your Portainer, on a Docker Swarm and on this computer**, the app switches to the
+  new values as a services' rotation does. **A site on [Cloudflare's hosting](cloudflare-hosting.md) or
   [GitHub Pages](github-pages.md)** gets them through its GitHub secrets and a deploy, which
   OpsCrew starts and follows to its end.
 
@@ -311,13 +312,14 @@ at that one:
 
 1. Start it: on the server, in the app's folder (`/srv/apps/<app>`), run
    `docker compose up -d <service>`. On this computer, OpsCrew names the folder. In Portainer, start
-   the app's stack.
-2. If it doesn't stay up, `docker compose logs <service>` in the same folder says why.
+   the app's stack. A Docker Swarm starts it again by itself.
+2. If it doesn't stay up, `docker compose logs <service>` in the same folder says why, on a Swarm
+   `docker service logs opscrew-<app>_<service>` on the manager.
 3. Run the same command again, with `--undo` if you were undoing. It goes on from where it stopped.
 
-The app's deploys stay paused (or held, on this computer) until the rotation or its undo is run
-to its end. While a rotation holds the app, a snapshot you take is refused and a scheduled one is
-skipped, with a line in its log.
+The app's deploys stay paused (or held, on this computer and on your own Docker Swarm) until the
+rotation or its undo is run to its end. While a rotation holds the app, a snapshot you take is refused
+and a scheduled one is skipped, with a line in its log.
 
 ## Where the old values live until it's done
 
@@ -330,6 +332,8 @@ Until a rotation completes, the old values stay only here:
   public half (`<key>.previous.pub`). Each file is readable only by you.
 - **On each server**, the app's folder keeps the old env files as `.previous` until the rotation
   is done.
+- **On a Docker Swarm**, Docker itself keeps a service's earlier settings
+  [for a while](docker-swarm.md#changing-a-password-or-secret), also after the rotation.
 
 Nothing else holds an unfinished rotation's old values: not GitHub or the record. When the
 rotation completes, the new values become the current ones and those files are removed.

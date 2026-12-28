@@ -64,7 +64,7 @@ import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import { requireNoUnmigratedRuntimeSwitch } from "../game-migrate/guard";
 import { requireNoOtherPause, withDeploysPausedUntilDone } from "../move/deploys";
-import { refuseOnOwnSwarm } from "../own/swarm";
+import { isOwnSwarmPlan, refuseOnOwnSwarm, SWARM_SHOWS } from "../own/swarm";
 import type { GitHubSetup } from "../provision/credentials";
 import { requireNoCloudflareMove } from "../provision/guard";
 import { requireNewestValues } from "../provision/known-values";
@@ -84,6 +84,7 @@ import { serverShell } from "../status/servers";
 import { recordAppEnvText } from "../values/record";
 import { passwordKey } from "../vpn/grants";
 import { appSecretNames, appSuccessNote, isAppName, newAppValues, withAppEnv } from "./app-values";
+import { rotateOwnSwarmServices } from "./own-swarm";
 import {
   approveRotation,
   approveUndo,
@@ -149,6 +150,8 @@ export interface RotateServicesOptions {
   undo?: boolean;
   /** Tests: a server's shell, given its address (default: ssh with the login `opscrew logs` uses). */
   remote?: ProvisionServices["remote"];
+  /** Tests: how the user's own Docker Swarm is reached (default: the login provision uses). */
+  own?: ProvisionServices["own"];
   /** Tests: the wait for a running deploy. */
   sleep?: ProvisionServices["sleep"];
   now?: ProvisionServices["now"];
@@ -1063,7 +1066,8 @@ export async function rotateBesidesApp(
  * `rotate.sh begin`, the app's server's `rotate.sh`, each extra server's `rotate.sh finish`, each
  * after its one-time approval, all with the env files and values on stdin. Then the new values
  * become the services' own (the old kept by generation), the rotation is recorded and the recovery
- * copy refreshed. An off service changes on this computer only.
+ * copy refreshed. An off service changes on this computer only. On the user's own Docker Swarm it
+ * is `rotateOwnSwarmServices`, which GitHub has no part in.
  * @throws OpsCrewError `INVALID_INPUT`, `PHASE_PRECONDITION` for the refusals, `APPROVAL_REFUSED`,
  * and the failed step's error, saying how to go on or undo.
  */
@@ -1074,6 +1078,12 @@ export async function rotateServices(
   options: RotateServicesOptions,
 ): Promise<ServicesRotation> {
   requireNoCloudflareMove(plan);
+  if (isOwnSwarmPlan(plan)) {
+    const { undo = false, own, sleep } = options;
+    const services = { ...(own && { own }), ...(sleep && { sleep }) };
+    const done = await rotateOwnSwarmServices(deps, plan, names, { undo, services });
+    return { hash: done.hash, copy: "copy" in done ? done.copy : { changed: false } };
+  }
   const { root, environment, app: key } = deps.paths;
   const flags = await commandFlags(root, environment, key);
   await requireNoUnmigratedRuntimeSwitch(deps, plan, `opscrew rotate${flags}`, { flags });
@@ -1129,6 +1139,7 @@ export async function rotateDeviceLogin(
   options: RotateServicesOptions,
 ): Promise<DeviceLoginRotation> {
   requireNoCloudflareMove(plan);
+  refuseOnOwnSwarm(plan, "give a device its own login to a service", SWARM_SHOWS);
   const { root, environment, app } = deps.paths;
   const flags = await commandFlags(root, environment, app);
   await requireNoUnmigratedRuntimeSwitch(deps, plan, `opscrew rotate${flags}`, { flags });
@@ -1156,12 +1167,6 @@ async function runRotation(
   flags: string,
   options: RotateServicesOptions,
 ): Promise<ServicesRotation & { values: RotationValues }> {
-  // Its containers aren't Compose's, and a deploy goes on with the values the stack runs with.
-  refuseOnOwnSwarm(
-    plan,
-    "rotate a service's password or the app's own secrets",
-    `A secret you gave the app yourself: change it in the file OPSCREW_APP_ENV_FILE names, then run \`opscrew provision${flags}\`. For the others there is no way through OpsCrew yet.`,
-  );
   requireRotationOnGitHub(plan, flags);
   const { environment } = deps.paths;
   const { services, grants, app = [] } = request;

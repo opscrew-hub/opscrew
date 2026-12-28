@@ -27,6 +27,7 @@ import {
   SWARM_STATUS_SERVICE,
   type SwarmStackOptions,
   swarmBeforeMinutes,
+  swarmChecksHealthPath,
   swarmReleaseCompanions,
   swarmStackEnvKeys,
 } from "./index";
@@ -58,6 +59,17 @@ function render(plan: DeployPlan, options: Partial<SwarmStackOptions> = {}) {
   return { ...rendered, doc: parse(rendered.stack.content) as SwarmDoc };
 }
 
+/** `plan` on a Swarm in the user's Portainer, with `target` over it. */
+function onSwarmPlan(plan: DeployPlan, target: Record<string, unknown> = {}): DeployPlan {
+  return DeployPlanSchema.parse({ ...plan, target: { ...plan.target, swarm: true, ...target } });
+}
+
+/** `plan` with that many copies of its web process, which only a Swarm's plan may have. */
+function withReplicas(plan: DeployPlan, replicas: number): DeployPlan {
+  const swarm = onSwarmPlan({ ...plan, deploy: { ...plan.deploy, strategy: "rolling" } });
+  return DeployPlanSchema.parse({ ...swarm, app: { ...swarm.app, replicas } });
+}
+
 /** A non-web `shop` (process health check by default, recreate) on a Hetzner plan with Postgres. */
 function nonWebPlan(healthCheck: DeployPlan["app"]["healthCheck"] = { kind: "process" }) {
   const base = testPlan();
@@ -74,8 +86,8 @@ function nonWebPlan(healthCheck: DeployPlan["app"]["healthCheck"] = { kind: "pro
 
 describe("renderSwarmStack", () => {
   it("renders a valid v3.8 Swarm stack with start-first rolling updates, deploy.resources, and no unsupported Compose keys", () => {
-    const plan = swarmPlan({ web: { mode: "caddy" }, postgres: true });
-    const { stack, doc } = render(plan, { replicas: 2 });
+    const plan = withReplicas(swarmPlan({ web: { mode: "caddy" }, postgres: true }), 2);
+    const { stack, doc } = render(plan);
 
     expect(stack.path).toBe("opscrew/runtime/swarm-stack.yaml");
     expect(doc.version).toBe("3.8");
@@ -105,6 +117,75 @@ describe("renderSwarmStack", () => {
     expect(doc.services.caddy?.ports).toEqual(["80:80", "443:443", "443:443/udp"]);
   });
 
+  it("runs app.replicas copies anywhere on the Swarm, or one (FR-11301)", () => {
+    const plan = swarmPlan({ web: { mode: "caddy" }, postgres: true });
+    const one = render(withReplicas(plan, 1));
+    expect(render(onSwarmPlan(plan)).stack.content).toBe(one.stack.content);
+    const three = render(withReplicas(plan, 3));
+    expect(three.doc.services.app?.deploy).toMatchObject({
+      replicas: 3,
+      update_config: { order: "start-first" },
+      rollback_config: { order: "start-first" },
+    });
+    // A Swarm of fewer nodes than copies still runs them all.
+    expect(three.stack.content).not.toContain("max_replicas_per_node");
+    expect(three.doc.services.app?.deploy).not.toHaveProperty("placement");
+    expect(three.stack.content.replace("replicas: 3", "replicas: 1")).toBe(one.stack.content);
+  });
+
+  it("encrypts every overlay network only when the plan asks for it (FR-11304)", () => {
+    const plan = swarmPlan({ web: { mode: "caddy" }, postgres: true });
+    const off = render(onSwarmPlan(plan), { image: IMAGE }).doc.networks;
+    expect(off).toEqual({
+      edge: { driver: "overlay" },
+      internal: { driver: "overlay", internal: true },
+      status: { driver: "overlay", internal: true },
+    });
+    const encrypted = onSwarmPlan(plan, { overlayEncrypted: true });
+    const driver_opts = { encrypted: "true" };
+    expect(render(encrypted, { image: IMAGE }).doc.networks).toEqual({
+      edge: { ...off.edge, driver_opts },
+      internal: { ...off.internal, driver_opts },
+      status: { ...off.status, driver_opts },
+    });
+  });
+
+  it("gives Caddy its folders in memory as volumes, since Swarm ignores a service's tmpfs", () => {
+    for (const web of [
+      { mode: "caddy" },
+      { mode: "tunnel" },
+      { mode: "proxy", port: 8080 },
+    ] as const) {
+      const { doc } = render(swarmPlan({ web, postgres: true }), { image: IMAGE });
+      for (const [name, service] of Object.entries(doc.services)) {
+        expect(service, `${web.mode} ${name}`).not.toHaveProperty("tmpfs");
+      }
+      const memory = ((doc.services.caddy?.volumes ?? []) as unknown[]).filter(
+        (volume) => typeof volume !== "string",
+      );
+      expect(memory, web.mode).toEqual(
+        web.mode === "caddy"
+          ? []
+          : [
+              { type: "tmpfs", target: "/data" },
+              { type: "tmpfs", target: "/config" },
+            ],
+      );
+      expect(doc.services.caddy?.read_only, web.mode).toBe(web.mode === "caddy" ? undefined : true);
+    }
+  });
+
+  it("says when a Swarm can't ask the image for the health path (FR-11305)", () => {
+    const plan = swarmPlan({ web: { mode: "caddy" } });
+    expect(swarmChecksHealthPath(plan)).toBe(true);
+    const built = withBuild(plan, "railpack");
+    const bare = { ...built.app.build, probe: "none" } as DeployPlan["app"]["build"];
+    const compiled = { ...built, app: { ...built.app, build: bare } } as DeployPlan;
+    expect(swarmChecksHealthPath(compiled)).toBe(false);
+    expect(render(compiled).doc.services.app).not.toHaveProperty("healthcheck");
+    expect(swarmChecksHealthPath(nonWebPlan())).toBe(false);
+  });
+
   it("pins every service that keeps data to the inspected node by its id, never by its role", () => {
     const plan = swarmPlan({ web: { mode: "caddy" }, postgres: true });
     const { stack, doc } = render(plan);
@@ -132,7 +213,7 @@ describe("renderSwarmStack", () => {
     const sqlite = withSqlite(withBuild(swarmPlan({ web: { mode: "caddy" } }), "railpack"), {
       dir: "data",
     });
-    const pinnedApp = render(sqlite, { replicas: 3 });
+    const pinnedApp = render(sqlite);
     expect(pinnedApp.doc.services.app?.deploy).toMatchObject({
       replicas: 1,
       update_config: { order: "stop-first", failure_action: "pause" },
@@ -294,9 +375,12 @@ describe("renderSwarmStack", () => {
       expect(doc.services["swarm-status"], web.mode).toEqual({
         image: IMAGES.caddy.ref,
         configs: [{ source: "swarm-status", target: "/etc/caddy/Caddyfile" }],
-        volumes: ["/var/run/docker.sock:/var/run/docker.sock"],
+        volumes: [
+          "/var/run/docker.sock:/var/run/docker.sock",
+          { type: "tmpfs", target: "/data" },
+          { type: "tmpfs", target: "/config" },
+        ],
         read_only: true,
-        tmpfs: ["/data", "/config"],
         cap_drop: ["ALL"],
         // Caddy's binary carries this file capability; without it Caddy does not start at all.
         cap_add: ["NET_BIND_SERVICE"],
@@ -332,8 +416,13 @@ describe("renderSwarmStack", () => {
     });
     const status = doc.services[SWARM_STATUS_SERVICE] ?? {};
     expect(isSwarmStatusService(status)).toBe(true);
+    // As a stack deployed before 0.2.18 has it, with the `tmpfs:` Swarm ignored.
+    const socket = ["/var/run/docker.sock:/var/run/docker.sock"];
+    const before = { ...status, volumes: socket, tmpfs: ["/data", "/config"] };
+    expect(isSwarmStatusService(before)).toBe(true);
     for (const [change, spec] of [
-      ["another volume", { volumes: [...(status.volumes as string[]), "/etc:/host-etc"] }],
+      ["another volume", { volumes: [...(status.volumes as unknown[]), "/etc:/host-etc"] }],
+      ["no socket", { volumes: [{ type: "tmpfs", target: "/data" }] }],
       ["a port", { ports: ["8080:8080"] }],
       ["another image", { image: "caddy:latest" }],
       ["another config", { configs: [...(status.configs as unknown[]), { source: "caddyfile" }] }],

@@ -16,8 +16,10 @@ import {
   requireOwnSwarmDeploys,
   requireOwnSwarmStack,
   resolveOwnSwarmNode,
+  swarmCopiesWarnings,
+  swarmEncryptionWarnings,
 } from "./swarm";
-import { swarmHealthyMinutes } from "./swarm-stages";
+import { swarmHealthyMinutes, swarmReplaceMinutes } from "./swarm-stages";
 
 const NODE_A = "aaaaaaaaaaaaaaaaaaaaaaaaa";
 const NODE_B = "bbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -92,6 +94,42 @@ describe("how long provision waits for the Swarm's services (#619)", () => {
     });
     expect(swarmHealthyMinutes(beside)).toBe(20);
     expect(swarmHealthyMinutes({ ...beside, deploy: slow.deploy })).toBe(40);
+  });
+
+  it("gives each further copy of the app, or of the worker with the most, its own time (113)", async () => {
+    const plan = await makeOwnSwarmPlan();
+    const twenty = { ...plan, app: { ...plan.app, replicas: 20 } };
+    // Swarm replaces them one after another, a minute each.
+    expect(swarmHealthyMinutes(twenty)).toBe(10 + 19);
+    const workers = ["mail", "video"].map((name) => ({
+      name,
+      command: "bin/worker",
+      source: "library" as const,
+      enabled: name === "mail",
+      count: name === "mail" ? 4 : 9,
+      single: false,
+      stopGraceSeconds: 30,
+      memoryMb: 256,
+    }));
+    const processes = { ...plan.processes, workers };
+    expect(swarmHealthyMinutes({ ...plan, processes })).toBe(10 + 3);
+    expect(swarmHealthyMinutes({ ...twenty, processes })).toBe(10 + 19);
+    // Each may take as long to start as the app's check gives it.
+    const slow = { ...twenty, deploy: { ...plan.deploy, healthTimeoutSeconds: 120 } };
+    expect(swarmHealthyMinutes(slow)).toBe(10 + 4 + 19 * 3);
+  });
+
+  it("counts every copy's time the same way for how long a rotation's switch takes (113)", async () => {
+    const plan = await makeOwnSwarmPlan();
+    expect(swarmReplaceMinutes(plan)).toBe(1);
+    const twenty = { ...plan, app: { ...plan.app, replicas: 20 } };
+    expect(swarmReplaceMinutes(twenty)).toBe(20);
+    const slow = { ...twenty, deploy: { ...plan.deploy, healthTimeoutSeconds: 120 } };
+    expect(swarmReplaceMinutes(slow)).toBe(20 * 3);
+    // The wait never ends before it.
+    for (const each of [plan, twenty, slow]) {
+      expect(swarmHealthyMinutes(each)).toBeGreaterThan(swarmReplaceMinutes(each));
+    }
   });
 });
 
@@ -229,5 +267,42 @@ describe("own Swarm helpers (T7507 / ADR 0045)", () => {
       deploy: { ...publicPlan.deploy, strategy: "recreate" },
     });
     expect(() => requireOwnSwarmStack(withPorts)).toThrow(/25565\/tcp \(app\.publicPorts\)/);
+  });
+});
+
+describe("what a Swarm's copies and encrypted networks need (feature 113)", () => {
+  it("says what target.overlayEncrypted needs of the nodes, and nothing without it (FR-11304)", async () => {
+    const plan = await makeOwnSwarmPlan();
+    expect(swarmEncryptionWarnings(plan)).toEqual([]);
+    const encrypted = { target: { ...plan.target, overlayEncrypted: true } } as typeof plan;
+    const [warning, ...more] = swarmEncryptionWarnings(encrypted);
+    expect(more).toEqual([]);
+    for (const said of [
+      "IP protocol 50 (ESP)",
+      "TCP 2377, TCP and UDP 7946 and UDP 4789",
+      "Linux nodes only",
+      "CPU time and about 100 bytes of every packet",
+      "the app is down until the next deploy has finished",
+    ]) {
+      expect(warning).toContain(said);
+    }
+  });
+
+  it("warns of several copies of an image the Swarm can't ask for the health path (FR-11305)", async () => {
+    const plan = await makeOwnSwarmPlan();
+    const built = (probe: string, replicas?: number) =>
+      ({
+        ...plan,
+        app: {
+          ...plan.app,
+          build: { builder: "railpack", chosen: "auto", reason: "A Go app.", probe },
+          ...(replicas === undefined ? {} : { replicas }),
+        },
+      }) as typeof plan;
+    expect(swarmCopiesWarnings(built("none", 3))).toEqual([
+      expect.stringMatching(/\/api\/health with.*30 seconds.*all 3 copies/),
+    ]);
+    expect(swarmCopiesWarnings(built("none"))).toEqual([]);
+    expect(swarmCopiesWarnings(built("node", 3))).toEqual([]);
   });
 });

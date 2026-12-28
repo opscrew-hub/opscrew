@@ -9,7 +9,6 @@ import {
   type SwarmStageName,
   type SwarmTask,
   swarmOvertaken,
-  swarmStackState,
   swarmTaskLogs,
 } from "@opscrew/connector-ssh-host";
 import type { Clock, RemoteExec, Reporter } from "@opscrew/contracts";
@@ -42,21 +41,55 @@ const STOP_MINUTES = 2;
 /** How long the app's services may take to run and pass their health checks. */
 const HEALTHY_MINUTES = 10;
 /**
- * How long provision waits for `plan`'s services: on top comes the longest that one of them may
- * take, whether `deploy.healthTimeoutSeconds`, the start period and tries of a check of the app's
- * own (`app.healthCheck`) or a companion's. It counts twice, since Swarm goes back to the version
- * before only once the new one failed, and that version has to pass its check again.
+ * How long Swarm may take to replace one of a service's copies: the new one starts, passes its
+ * first health check and is watched, then come the 10 seconds before the next one.
  */
-export function swarmHealthyMinutes(plan: DeployPlan): number {
+const COPY_SECONDS = 60;
+
+/** The most copies one service of `plan`'s stack has, which Swarm replaces one after another. */
+function mostCopies(plan: DeployPlan): number {
+  return Math.max(
+    plan.app.replicas ?? 1,
+    ...plan.processes.workers.filter(({ enabled }) => enabled).map(({ count }) => count),
+  );
+}
+
+/** How long a new copy of the app may take to start, as its health check gives it. */
+function appStartSeconds(plan: DeployPlan): number {
   const check = plan.app.healthCheck;
   const { healthTimeoutSeconds = 0 } = plan.deploy;
-  const own = Math.max(
-    check?.kind === "command"
-      ? commandHealthWaitSeconds(check, healthTimeoutSeconds)
-      : healthTimeoutSeconds,
+  return check?.kind === "command"
+    ? commandHealthWaitSeconds(check, healthTimeoutSeconds)
+    : healthTimeoutSeconds;
+}
+
+/**
+ * How long Swarm may take to replace `copies` copies of the app or a worker of `plan`, as many as
+ * its service with the most has: each {@link COPY_SECONDS} and the time it may take to start.
+ */
+function replaceSeconds(plan: DeployPlan, copies: number): number {
+  return copies * (COPY_SECONDS + appStartSeconds(plan));
+}
+
+/** The minutes until Swarm has replaced every copy of the app and its workers. */
+export function swarmReplaceMinutes(plan: DeployPlan): number {
+  return Math.ceil(replaceSeconds(plan, mostCopies(plan)) / 60);
+}
+
+/**
+ * How long to wait for `plan`'s services after a deploy or a step of a rotation: on top comes the
+ * longest that one of them may take, whether `deploy.healthTimeoutSeconds`, the start period and
+ * tries of a check of the app's own (`app.healthCheck`) or a companion's. It counts twice, since
+ * Swarm goes back to the version before only once the new one failed, and that version has to pass
+ * its check again. Then each further copy, as {@link swarmReplaceMinutes} counts it.
+ */
+export function swarmHealthyMinutes(plan: DeployPlan): number {
+  const longest = Math.max(
+    appStartSeconds(plan),
     companionsOf(plan).length === 0 ? 0 : companionWaitSeconds(plan),
   );
-  return HEALTHY_MINUTES + Math.ceil((2 * own) / 60);
+  const further = replaceSeconds(plan, mostCopies(plan) - 1);
+  return HEALTHY_MINUTES + Math.ceil((2 * longest + further) / 60);
 }
 
 /**
@@ -70,13 +103,19 @@ const PAUSED_POLLS = 12;
 /** How many of a failed task's last lines are shown. */
 const OUTPUT_LINES = 60;
 
-/** What waiting on the Swarm needs. */
-export interface SwarmWatch {
-  remote: RemoteExec;
+/** What waiting on a stack's services needs, on the user's own Swarm and one in Portainer. */
+export interface SwarmWait<S extends SwarmServiceState = SwarmServiceState> {
   /** `opscrew-<app>`. */
   stack: string;
   clock: Clock;
   sleep: (ms: number) => Promise<void>;
+  /** How the stack's services do now; `undefined` when the manager gave no whole answer. */
+  state: () => Promise<S[] | undefined>;
+}
+
+/** What the stages of a deploy need: {@link SwarmWait} on a manager reached over SSH. */
+export interface SwarmWatch extends SwarmWait {
+  remote: RemoteExec;
   /** Takes known secrets out of a command's output. */
   redact: (text: string) => string;
 }
@@ -92,17 +131,17 @@ export function lastSwarmRun(services: ReadonlyMap<string, ReadonlyMap<string, s
  * when time is up. A read that fails is only asked again: SSH may drop during a long command.
  */
 async function waitFor<T>(
-  watch: SwarmWatch,
+  watch: SwarmWait,
   minutes: number,
-  look: (services: Map<string, SwarmServiceState>) => T | undefined,
+  look: (services: Map<string, SwarmServiceState>) => T | undefined | Promise<T | undefined>,
 ): Promise<T | undefined> {
   const deadline = watch.clock.now().getTime() + minutes * 60_000;
   const polls = Math.ceil((minutes * 60_000) / POLL_MS);
   for (let poll = 0; poll <= polls; poll += 1) {
     if (poll > 0) await watch.sleep(POLL_MS);
-    const state = await swarmStackState(watch.remote, watch.stack).catch(() => undefined);
+    const state = await watch.state().catch(() => undefined);
     if (state !== undefined) {
-      const answer = look(
+      const answer = await look(
         new Map(state.map((service) => [service.name.slice(watch.stack.length + 1), service])),
       );
       if (answer !== undefined) return answer;
@@ -112,19 +151,21 @@ async function waitFor<T>(
   return undefined;
 }
 
+/** Swarm's states of a task that hasn't ended. */
+const LIVE = [
+  "new",
+  "pending",
+  "assigned",
+  "accepted",
+  "ready",
+  "preparing",
+  "starting",
+  "running",
+];
+
 /** The task of this deploy of the one-shot `service` that ended, or undefined while none did. */
 function ended(service: SwarmServiceState): SwarmTask | undefined {
-  const running = [
-    "new",
-    "pending",
-    "assigned",
-    "accepted",
-    "ready",
-    "preparing",
-    "starting",
-    "running",
-  ];
-  return service.tasks.find((task) => task.current && !running.includes(task.state));
+  return service.tasks.find((task) => task.current && !LIVE.includes(task.state));
 }
 
 /** The tasks of `service` that run its present settings, healthy where it has a health check. */
@@ -176,7 +217,7 @@ function notHealthy(
  * undefined when all is well. Swarm going back to the version before ends the wait at once.
  */
 export async function waitSwarmHealthy(
-  watch: SwarmWatch,
+  watch: SwarmWait,
   names: readonly string[],
   minutes: number,
   steady = false,
@@ -233,6 +274,50 @@ export async function waitSwarmHealthy(
     restarts.join(" ") ||
     "OpsCrew couldn't read the stack's state from the Swarm manager, so it doesn't know whether it runs."
   );
+}
+
+/**
+ * Runs `attempt` at each look at which the service `name` has a container on its present settings,
+ * `healthy` or still starting, until it answers true. Answers what is wrong once `minutes` are up,
+ * or undefined when all is well. How the service's last update went doesn't matter.
+ */
+export async function waitInSwarmService(
+  watch: SwarmWait,
+  name: string,
+  minutes: number,
+  attempt: (healthy: boolean) => Promise<boolean>,
+): Promise<string | undefined> {
+  let last: ReadonlyMap<string, SwarmServiceState> = new Map();
+  const done = await waitFor<true>(watch, minutes, async (services) => {
+    const found = services.get(name);
+    if (found === undefined) return undefined;
+    const { update: _update, ...service } = found;
+    last = new Map([[name, service]]);
+    const up = healthy(service);
+    const starts = service.tasks.some((task) => task.current && task.state === "starting");
+    return (up || starts) && (await attempt(up)) ? true : undefined;
+  });
+  return done === true ? undefined : notHealthy([name], last);
+}
+
+/**
+ * Waits until no task of earlier settings of the services `names` is left, which
+ * {@link waitSwarmHealthy} says nothing of: Swarm starts the new copies before the old ones have
+ * ended. Answers the services that still have one after `minutes`.
+ */
+export async function waitSwarmReplaced(
+  watch: SwarmWait,
+  names: readonly string[],
+  minutes: number,
+): Promise<string[]> {
+  let left = [...names];
+  await waitFor(watch, minutes, (services) => {
+    left = names.filter((name) =>
+      services.get(name)?.tasks.some((task) => !task.current && LIVE.includes(task.state)),
+    );
+    return left.length === 0 ? true : undefined;
+  });
+  return left;
 }
 
 /** Sends one stack file of the approved plan. */

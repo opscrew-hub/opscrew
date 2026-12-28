@@ -14,7 +14,7 @@ import { environmentDeployed, listEnvironments } from "../environments/list";
 import { requireMonitoringTarget } from "../monitoring/settings";
 import { readOwnSwarmPin, recordOwnSwarmPin } from "../own/swarm";
 import { rollback } from "../rollback";
-import { rotateServices } from "../rotate/server";
+import { rotateDeviceLogin } from "../rotate/server";
 import { recordOwnServer } from "../shared";
 import { componentStatusReport } from "../status/run";
 import {
@@ -189,12 +189,12 @@ describe("provision onto the user's own Swarm, from the repository to the stack 
     s.manager.calls.length = 0;
     const { github } = s;
     const git = { github, repo: { owner: "acme", repo: "shop" }, api: github };
-    for (const names of [["db"], ["app"]]) {
-      const rotate = await refusal(rotateServices(s.deps, plan, names, { github: git } as never));
-      expect(rotate).toMatchObject({ code: "PHASE_PRECONDITION" });
-      expect(rotate.message).toContain("on your own Docker Swarm");
-      expect(rotate.hint).toContain("OPSCREW_APP_ENV_FILE");
-    }
+    const device = { device: "laptop", service: plan.services[0] };
+    const login = await refusal(
+      rotateDeviceLogin(s.deps, plan, device as never, { github: git } as never),
+    );
+    expect(login).toMatchObject({ code: "PHASE_PRECONDITION" });
+    expect(login.message).toContain("on your own Docker Swarm");
     for (const [verb, way] of [
       ["stop", "docker service scale opscrew-shop_app=0`"],
       ["start", "docker service scale opscrew-shop_app=1`"],

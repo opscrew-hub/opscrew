@@ -35,7 +35,7 @@ import {
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { runDns } from "../dns";
-import { swarmPortainer } from "../portainer/__fixtures__/swarm";
+import { swarmPlan, swarmPortainer } from "../portainer/__fixtures__/swarm";
 import { keepPendingRotation } from "../rotate/values-pending";
 import { planAndCopyFiles } from "../secrets/__fixtures__/world";
 import { knownRecipients, sopsConfigFile } from "../secrets/store";
@@ -790,6 +790,62 @@ describe.skipIf(!findExecutable("git"))("opscrew provision for the user's Portai
       hint: expect.stringContaining("`opscrew rotate db`"),
     });
     expect(s.handler.requests).toEqual([]);
+  });
+
+  it("stops a stack plan whose approval waited through a rotation (113)", async () => {
+    const onSwarm = () => ({
+      plan: swarmPlan(),
+      fake: swarmPortainer({ token: PORTAINER_TOKEN }),
+    });
+    for (const [where, elsewhere] of [
+      [onSwarm, true],
+      [onSwarm, false],
+      [() => ({}), true],
+    ] as const) {
+      const s = await setup({ ...where(), changes: APP_TUNNEL });
+      await s.run();
+      s.github.openPull = OPEN_PULL;
+      s.engine.scenario.changes = [];
+      // Another change of the user's, so that there is a stack plan to approve.
+      const stripe = fakeSecret("stripe-live-key", "another");
+      await writeFile(join(s.root, "production.env"), `STRIPE_SECRET_KEY=${stripe}\n`);
+      const env = () => s.fake.stacks.find((stack) => stack.Name === "opscrew-shop")?.Env ?? [];
+      const password = env().find((pair) => pair.name === "OPSCREW_DB_PASSWORD");
+      if (password === undefined) throw new Error("The stack has no database password.");
+      const mutations = s.fake.mutations().length;
+      const ask = s.handler.request.bind(s.handler);
+      s.handler.request = async (request) => {
+        if (request.kind === "stack-apply") {
+          // Another computer's rotation shows only in the stack; this computer's is unfinished.
+          if (elsewhere) password.value = fakeSecret("generic-password", "rotated");
+          else {
+            await keepPendingRotation(s.deps, {
+              names: ["db"],
+              services: {},
+              hash: "b".repeat(64),
+              step: "started",
+            });
+          }
+        }
+        return ask(request);
+      };
+      const error = await s.run().then(
+        () => undefined,
+        (e: unknown) => e as OpsCrewError,
+      );
+      expect(kinds(s).filter((kind) => kind === "stack-apply")).toHaveLength(2);
+      expect(error).toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringContaining(
+          elsewhere
+            ? "changed since OpsCrew read them, for example in a rotation of its credentials"
+            : "The rotation of db in prod is unfinished",
+        ),
+        hint: expect.stringContaining(elsewhere ? "`opscrew provision`" : "`opscrew rotate db`"),
+      });
+      expect(s.fake.mutations()).toHaveLength(mutations);
+      expect(env().find((pair) => pair.value === stripe)).toBeUndefined();
+    }
   });
 
   it("stops when GitHub got the build's values from elsewhere since (#580)", async () => {
@@ -2615,6 +2671,83 @@ describe.skipIf(!findExecutable("git"))(
       expect(s.handler.requests).toEqual([]);
       expect(s.fake.mutations()).toEqual([]);
       expect(await readOriginTlsValues(s.deps)).toEqual({});
+    });
+
+    it("on a Docker Swarm, stops before anything changes when its networks aren't encrypted as the plan asks (FR-11304)", async () => {
+      const network = "opscrew-shop_internal";
+      const provision = async (wanted: boolean, live: boolean) => {
+        const plan = swarmPlan();
+        const target = { ...plan.target, ...(wanted ? { overlayEncrypted: true } : {}) };
+        const fake = swarmPortainer({ token: PORTAINER_TOKEN, networks: { [network]: live } });
+        const s = await setup({
+          plan: DeployPlanSchema.parse({ ...plan, target }),
+          fake,
+          changes: APP_TUNNEL,
+        });
+        const error = await s.run().then(
+          () => undefined,
+          (e: unknown) => e as OpsCrewError,
+        );
+        return { s, error };
+      };
+      for (const wanted of [true, false]) {
+        const { s, error } = await provision(wanted, !wanted);
+        expect(error?.code).toBe("PHASE_PRECONDITION");
+        expect(error?.message).toContain(
+          `(${network}) are ${wanted ? "not encrypted" : "encrypted"}`,
+        );
+        expect(error?.hint).toContain("remove the app's services (opscrew-shop_…)");
+        expect(error?.hint).toContain("Keep the stack itself");
+        expect(s.fake.mutations()).toEqual([]);
+        expect(s.handler.requests).toEqual([]);
+      }
+      const { s, error } = await provision(true, true);
+      expect(error).toBeUndefined();
+      expect(s.deps.reporter.text()).toContain("IP protocol 50 (ESP)");
+    });
+
+    it("on a Docker Swarm, says how the app starts once its networks were removed by hand (113)", async () => {
+      const plan = swarmPlan();
+      const network = "opscrew-shop_internal";
+      const networks: Record<string, boolean> = { [network]: true };
+      const fake = swarmPortainer({ token: PORTAINER_TOKEN, networks });
+      const target = { ...plan.target, overlayEncrypted: true };
+      const s = await setup({
+        plan: DeployPlanSchema.parse({ ...plan, target }),
+        fake,
+        changes: APP_TUNNEL,
+      });
+      await s.run();
+      s.github.openPull = OPEN_PULL;
+      s.engine.scenario.changes = [];
+      const mutations = fake.mutations().length;
+
+      // The stack is as planned, and only its network from before is not.
+      networks[network] = false;
+      await expect(s.run()).rejects.toMatchObject({
+        code: "PHASE_PRECONDITION",
+        hint: expect.stringContaining(
+          'open Stacks → opscrew-shop in Portainer and choose "Pull and redeploy"',
+        ),
+      });
+
+      // The user does as it says: the services and the networks go, the stack stays.
+      fake.emptied.add("opscrew-shop");
+      delete networks[network];
+      s.deps.reporter.lines.length = 0;
+      await s.run();
+      const said = s.deps.reporter.text();
+      expect(said).toContain("none of its services is on the Docker Swarm, so the app is down");
+      expect(said).toContain('choose "Pull and redeploy" instead');
+      expect(said).not.toContain("already set up as planned");
+      expect(fake.mutations()).toHaveLength(mutations);
+
+      // A redeploy brings its services back.
+      fake.emptied.clear();
+      networks[network] = true;
+      s.deps.reporter.lines.length = 0;
+      await s.run();
+      expect(s.deps.reporter.text()).toContain("already set up as planned");
     });
 
     it("web mode caddy behind Cloudflare's proxy: Cloudflare first, then the stack holds the certificates in one variable", async () => {
