@@ -1320,10 +1320,15 @@ describe.skipIf(!findExecutable("git"))("rotatePortainerServices on a Docker Swa
         ]);
         const requests = rotationRequests(w);
         expect(requests.map(({ kind }) => kind)).toEqual(["remote-exec", "remote-exec"]);
-        expect(requests[1]?.planHash === requests[0]?.planHash).toBe(!back);
-        expect(requests[1]?.details?.includes("The stack plans' hashes, in that order:")).toBe(
-          back,
-        );
+        // The hashes of the stack plans each approval shows: the same change has the same ones.
+        const [first = [], second] = requests.map(({ details = "" }) => {
+          const shown =
+            /The stack plans' hashes, in that order: ([^.]*)\./.exec(details)?.[1] ?? "";
+          return shown.match(/[0-9a-f]{64}/g) ?? [];
+        });
+        expect(first).toHaveLength(2);
+        expect(second).toEqual(!back ? [] : done === 5 ? first : first.slice(1));
+        expect(requests[1]?.planHash === requests[0]?.planHash).toBe(!back || done === 5);
       }
     }
   });
