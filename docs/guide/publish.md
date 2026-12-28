@@ -39,7 +39,8 @@ There is no `--yes` for it. An assistant can tell you the command, but you run i
 - files your `.gitignore` leaves out, unless a commit already holds them (see below);
 - `.opscrew/`, OpsCrew's own folder;
 - `.env` files, `.envrc` and `.env-*` (examples such as `.env.example` are sent, and so is source
-  code or a document such as `config.env.ts` or `prod.env.md`);
+  code or a document such as `config.env.ts` or `prod.env.md`), unless SOPS or dotenvx
+  [encrypted every secret value](encrypted-files.md) in the file;
 - private keys, key stores, `.der` files, age keys and KeePass databases (`.kdbx`);
 - `.git-credentials`, where Git can save passwords;
 - Terraform state and saved plans (`tfplan`, `*.tfplan`).
