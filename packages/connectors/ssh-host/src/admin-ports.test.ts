@@ -233,6 +233,9 @@ describe("planning a native game's admin pages", () => {
       },
       { rule: "allow in on tailscale0 to any port 22 proto tcp", comment: null },
       { rule: "allow from 192.168.1.0/24 to any port 9443", comment: null },
+      // Only the server itself.
+      { rule: "allow in on lo", comment: null },
+      { rule: "allow in on lo to any port 8080 proto tcp", comment: null },
     );
     const plan = await planPages(fake, [LAPTOP]);
     expect(plan.findings).toEqual([]);

@@ -97,8 +97,8 @@ function forEveryone(rule: string): string {
 /**
  * Why the pages of `params` can't be opened to a device on this server (D6), or `undefined`: ufw
  * must be on, deny incoming traffic, and have no rule but OpsCrew's own for admin pages that covers
- * a page's port, whoever it lets in, or whose ports OpsCrew can't read. Without a page to open
- * nothing is needed.
+ * a page's port, whoever it lets in, or whose ports OpsCrew can't read. A rule on `lo` lets in only
+ * the server itself. Without a page to open nothing is needed.
  *
  * On a server OpsCrew created the login can't read whether ufw is on: there only the step's script
  * checks that, before it changes anything.
@@ -120,7 +120,7 @@ export function adminPortsBlocker(
     return findings.adminPageUfwAllows(pages);
   }
   const others = ufwRules
-    .filter((rule) => adminPageInterface(rule) === undefined)
+    .filter((rule) => adminPageInterface(rule) === undefined && !/ in on lo(?: |$)/.test(rule.rule))
     .map(({ rule }) => rule);
   const open = others.filter((rule) =>
     rules.some(({ port }) => ufwRuleCovers(rule, port, "tcp").covers),
