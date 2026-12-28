@@ -31,6 +31,7 @@ import { portainerStacksFor } from "../provision/portainer-flow";
 import { runProvision } from "../provision/run";
 import type { ProvisionServices } from "../provision/types";
 import { generatedValuesFile } from "../shared/app-secrets";
+import { accessTokenPauseHash } from "../shared/deploy-pause";
 import { recordPortainerConnection } from "../shared/server-record";
 import { markedDocker, STOPPED } from "../snapshot/__fixtures__/portainer";
 import { SH_AVAILABLE } from "../snapshot/__fixtures__/server";
@@ -441,6 +442,40 @@ async function failure(promise: Promise<unknown>): Promise<OpsCrewError> {
   );
   expect(error).toBeInstanceOf(OpsCrewError);
   return error as OpsCrewError;
+}
+
+/** `run` as on another computer: it has no unfinished rotation, and a `production.env` of its own. */
+async function elsewhere<T>(w: World, run: () => Promise<T>): Promise<T> {
+  const rotation = pendingRotationFile(w.deps);
+  const own = join(w.root, "production.env");
+  const env = await readFile(own, "utf8");
+  await rename(rotation, `${rotation}.there`);
+  try {
+    return await run();
+  } finally {
+    await rename(`${rotation}.there`, rotation);
+    await writeFile(own, env);
+  }
+}
+
+/** `opscrew provision` with `stripe` as the user's new value of the app's `STRIPE_SECRET_KEY`. */
+async function provisionWith(w: World, stripe: string) {
+  await writeFile(join(w.root, "production.env"), `${PRODUCTION_ENV.replace(STRIPE, stripe)}\n`);
+  w.github.openPull = { number: 7, url: "https://github.com/acme/shop/pull/7" };
+  return runProvision(w.deps, { services: w.services });
+}
+
+/** `error` is provision's refusal for the rotation another computer began, saying `unchanged`. */
+function expectHeld(w: World, error: OpsCrewError, unchanged: string) {
+  const pauses = JSON.parse(w.github.variables.get(DEPLOY_PAUSED_VARIABLE) ?? "{}");
+  const { since, hash } = pauses["shop/prod"] as { since: string; hash: string };
+  expect(error.code).toBe("PHASE_PRECONDITION");
+  expect(error.message).toBe(
+    `The deploys of shop/prod are paused since ${since} for a credential rotation's window, begun on another computer: \`opscrew rotate\` with its services, or with \`--undo\`, ends it there, and provision would give the app values that rotation (${hash.slice(0, 12)}) is replacing. ${unchanged}`,
+  );
+  expect(error.hint).toBe(
+    "Finish or undo the rotation first, then run `opscrew provision` again. If that computer is gone, end the rotation by hand: https://docs.opscrew.dev/docker-swarm/#when-the-computer-that-began-it-is-gone",
+  );
 }
 
 /** The approvals the rotations asked (after provision's). */
@@ -878,6 +913,32 @@ describe.skipIf(!findExecutable("git"))("rotatePortainerServices", () => {
     expect(other.message).toContain("The rotation of db in prod is unfinished");
     expect(other.hint).toContain("`opscrew rotate db --undo`");
   });
+
+  it("stops another computer's provision until the rotation has ended (113)", async () => {
+    const w = await world();
+    w.docker.answer = () => 1;
+    await failure(w.rotate(["db"]));
+    const stripe = fakeSecret("stripe-live-key", "rotation elsewhere");
+    const sent = w.portainer.mutations().length;
+    const asked = w.handler.requests.length;
+    const error = await elsewhere(w, () => failure(provisionWith(w, stripe)));
+    expectHeld(w, error, "Nothing was changed.");
+    expect(w.portainer.mutations()).toHaveLength(sent);
+    expect(w.handler.requests).toHaveLength(asked);
+
+    w.docker.answer = () => 0;
+    await w.rotate(["db"]);
+    // The Access token's rotation gives the app no value, so its pause stops no provision.
+    const pause = {
+      reason: "rotation",
+      since: "2026-11-08T09:00:00Z",
+      hash: accessTokenPauseHash("prod", "shop"),
+    };
+    w.github.variables.set(DEPLOY_PAUSED_VARIABLE, JSON.stringify({ "shop/prod": pause }));
+    expect(await provisionWith(w, stripe)).toMatchObject({ stackApplied: true });
+    expect(stackValue(w, "STRIPE_SECRET_KEY")).toBe(stripe);
+    expect(stackValue(w, "OPSCREW_DB_PASSWORD")).toBe((await current(w)).get("db/password"));
+  });
 });
 
 describe.skipIf(!findExecutable("git"))("rotatePortainerServices on a Docker Swarm (#631)", () => {
@@ -1060,43 +1121,96 @@ describe.skipIf(!findExecutable("git"))("rotatePortainerServices on a Docker Swa
     }
   });
 
-  it("ends on the new password though another computer deployed after its first change (113)", async () => {
-    for (const stopped of [false, true]) {
+  it("stops another computer's provision until the rotation or its undo has ended (113)", async () => {
+    for (const undo of [false, true]) {
       const w = await swarmWorld();
-      const file = pendingRotationFile(w.deps);
-      let next = new Map<string, string>();
-      /** Another computer, which knows nothing of the rotation, deploys a new value of the user's. */
-      const deployElsewhere = async () => {
-        next = await pendingNew(w);
-        expect([...(w.stack.accepts.get("db") ?? [])]).toEqual([next.get("db/password")]);
-        await rename(file, `${file}.there`);
-        const stripe = fakeSecret("stripe-live-key", "rotation elsewhere");
-        const env = PRODUCTION_ENV.replace(STRIPE, stripe);
-        await writeFile(join(w.root, "production.env"), `${env}\n`);
-        w.github.openPull = { number: 7, url: "https://github.com/acme/shop/pull/7" };
-        const { stackApplied } = await runProvision(w.deps, { services: w.services });
-        await rename(`${file}.there`, file);
-        // Its approved stack plan sent the old password, which db takes no more.
-        expect(stackApplied).toBe(true);
-        expect(stackValue(w, "STRIPE_SECRET_KEY")).toBe(stripe);
-        expect(stackValue(w, "OPSCREW_DB_PASSWORD")).toBe(w.old.get("db/password"));
-      };
-      if (stopped) {
+      kill(w, 1);
+      await expect(w.rotate(["db"])).rejects.toThrow("killed");
+      const next = await pendingNew(w);
+      // The database takes the new password alone: the old one would lock the app out.
+      expect([...(w.stack.accepts.get("db") ?? [])]).toEqual([next.get("db/password")]);
+      const stripe = fakeSecret("stripe-live-key", "rotation elsewhere");
+      const sent = w.portainer.mutations().length;
+      const asked = w.handler.requests.length;
+      const error = await elsewhere(w, () => failure(provisionWith(w, stripe)));
+      expectHeld(w, error, "Nothing was changed.");
+      expect(w.portainer.mutations()).toHaveLength(sent);
+      expect(w.handler.requests).toHaveLength(asked);
+
+      await w.rotate(["db"], { undo });
+      const values = undo ? w.old : next;
+      expectOn(w, values, undo ? next : w.old);
+      expect(await provisionWith(w, stripe)).toMatchObject({ stackApplied: true });
+      expect(stackValue(w, "STRIPE_SECRET_KEY")).toBe(stripe);
+      expect(stackValue(w, "OPSCREW_DB_PASSWORD")).toBe(values.get("db/password"));
+    }
+  });
+
+  it("stops a provision whose approval waited while another computer's rotation began (113)", async () => {
+    const w = await swarmWorld();
+    const file = pendingRotationFile(w.deps);
+    const sent = w.portainer.mutations().length;
+    const ask = w.handler.request.bind(w.handler);
+    w.handler.request = async (request) => {
+      if (request.kind === "stack-apply") {
+        w.handler.request = ask;
+        await writeFile(join(w.root, "production.env"), `${PRODUCTION_ENV}\n`);
         kill(w, 1);
         await expect(w.rotate(["db"])).rejects.toThrow("killed");
-        await deployElsewhere();
-      } else {
-        const exec = w.docker.containerExec.bind(w.docker);
-        w.docker.containerExec = async (...input) => {
-          w.docker.containerExec = exec;
-          const code = await exec(...input);
-          await deployElsewhere();
-          return code;
-        };
+        await rename(file, `${file}.there`);
       }
+      return ask(request);
+    };
+    const stripe = fakeSecret("stripe-live-key", "rotation elsewhere");
+    const error = await failure(provisionWith(w, stripe));
+    expectHeld(w, error, "OpsCrew did not apply the stack plan.");
+    expect(w.portainer.mutations()).toHaveLength(sent);
+
+    await rename(`${file}.there`, file);
+    const next = await pendingNew(w);
+    await w.rotate(["db"]);
+    expectOn(w, next, w.old);
+  });
+
+  it("says before a provision's approval that GitHub didn't tell of a rotation, which still ends on the new password (113)", async () => {
+    for (const refused of [
+      new OpsCrewError("CREDENTIALS_INVALID", "GitHub refused to read the repository variable."),
+      new OpsCrewError("PROVIDER_ERROR", "GitHub did not answer within 30 seconds."),
+    ]) {
+      const w = await swarmWorld();
+      kill(w, 1);
+      await expect(w.rotate(["db"])).rejects.toThrow("killed");
+      const next = await pendingNew(w);
+      const stripe = fakeSecret("stripe-live-key", "rotation elsewhere");
+      const read = w.github.getRepoVariable.bind(w.github);
+      w.github.getRepoVariable = async (owner, repo, name) => {
+        // GitHub answers again once the stack plan was applied; the token's rights stay.
+        const again =
+          refused.code === "PROVIDER_ERROR" && stackValue(w, "STRIPE_SECRET_KEY") === stripe;
+        if (name === DEPLOY_PAUSED_VARIABLE && !again) throw refused;
+        return read(owner, repo, name);
+      };
+      const ask = w.handler.request.bind(w.handler);
+      let said = "";
+      w.handler.request = async (request) => {
+        if (request.kind === "stack-apply") said = w.deps.reporter.text();
+        return ask(request);
+      };
+      const provisioned = await elsewhere(w, () => provisionWith(w, stripe));
+      expect(said).toContain(
+        `warn: OpsCrew couldn't tell whether \`opscrew rotate\` is changing one of the app's passwords on another computer, or stopped partway there: ${refused.message} If so, this stack plan gives the app the old password again, which can lock the app out until that rotation ends`,
+      );
+      // Its approved stack plan sent the old password, which db takes no more.
+      expect(provisioned.stackApplied).toBe(true);
+      expect(stackValue(w, "STRIPE_SECRET_KEY")).toBe(stripe);
+      expect(stackValue(w, "OPSCREW_DB_PASSWORD")).toBe(w.old.get("db/password"));
+
+      w.github.getRepoVariable = read;
+      w.handler.request = ask;
       await w.rotate(["db"]);
-      expect((await current(w)).get("db/password")).toBe(next.get("db/password"));
       expectOn(w, next, w.old);
+      // It sends the values of its own computer, as the warning said.
+      expect(stackValue(w, "STRIPE_SECRET_KEY")).toBe(STRIPE);
     }
   });
 

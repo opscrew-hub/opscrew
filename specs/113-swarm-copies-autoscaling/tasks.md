@@ -103,9 +103,9 @@ Built one after another: `T11301` (shared `plan-schema`), `T11302`, `T11303`, th
     `packages/agents/src/move/deploys.ts` (a refusal under the deploy hold releases it);
     `packages/agents/src/own/swarm.test.ts` (the test of that wait);
     `packages/agents/src/provision/{portainer-flow,portainer.test}.ts`,
-    `packages/agents/src/portainer/__fixtures__/swarm.ts` (provision's apply refuses once a rotation
-    began or changed the stack after its plan, and says how an app starts again whose networks were
-    removed)
+    `packages/agents/src/portainer/__fixtures__/swarm.ts` (provision refuses while a rotation is
+    unfinished, on any computer, and once one changed the stack after its plan; it says how an app
+    starts again whose networks were removed)
   - **Reads:** `plan.md` D3; `research.md` R4
   - **Depends:** T11303
   - **Accept:** FR-11306, FR-11307.

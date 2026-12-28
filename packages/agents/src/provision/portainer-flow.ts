@@ -19,6 +19,7 @@ import {
 import type { ApprovalRecord, DockerTransport, PhaseName } from "@opscrew/contracts";
 import { listText, OpsCrewError, plural, tfstateFile, writeFileAtomic } from "@opscrew/core";
 import {
+  checkEnvironmentKey,
   DRILL_LIMIT_SECONDS,
   deploysInStages,
   drillName,
@@ -55,6 +56,7 @@ import { provisionUptime, type UptimeStep } from "../check/uptime";
 import type { PhaseDeps } from "../context";
 import { portainerNotes } from "../design/portainer";
 import { requirePostgisArch } from "../design/postgres-extensions";
+import { failureReason } from "../destroy/deletion";
 import { builderBranch } from "../environments/branches";
 import { commandFlags } from "../environments/choice";
 import { swarmEncryptionRefusal, swarmEncryptionWarnings } from "../own/swarm";
@@ -99,8 +101,14 @@ import {
 } from "../shared";
 import { requireBasicAuthSecret } from "../shared/app-secrets";
 import { STACK_FOLLOWS, STACK_PLAN } from "../shared/apply-command";
+import {
+  accessTokenPauseHash,
+  type DeployPause,
+  deployPauseOf,
+  rotationPauseRefusal,
+} from "../shared/deploy-pause";
 import { checkDockerFor32Bit, PORTAINER_DOCKER_HINT } from "../shared/docker-32bit";
-import { reasonOf } from "../shared/errors";
+import { codeOf, reasonOf } from "../shared/errors";
 import { gitClient } from "../shared/github";
 import { connectorFirst, tunnelChange } from "../shared/tunnel-connections";
 import { placeOf, settleStopped } from "../snapshot/portainer";
@@ -237,6 +245,14 @@ const ALREADY_SET_UP = "Your Portainer is already set up as planned; nothing in 
 const startsAgain = (stack: string) =>
   `Merge the pull request that OpsCrew opens: its deploy starts the app. When it opens none, open Stacks → ${stack} in Portainer and choose "Pull and redeploy" instead.`;
 
+/** How a rotation ends whose computer is gone, in OpsCrew's guide. */
+const ROTATION_GUIDE =
+  "https://docs.opscrew.dev/docker-swarm/#when-the-computer-that-began-it-is-gone";
+
+/** Said when GitHub didn't tell whether another computer's rotation holds the deploys. */
+const rotationUnread = (reason: string) =>
+  `OpsCrew couldn't tell whether \`opscrew rotate\` is changing one of the app's passwords on another computer, or stopped partway there: ${reason}. If so, this stack plan gives the app the old password again, which can lock the app out until that rotation ends, and the rotation can put back what this plan changes of the app's values. Make sure first that none is under way.`;
+
 /** Said with the stack plan when this run's Cloudflare apply changed the stack Caddy's origin TLS. */
 const ORIGIN_STACK_NOTE =
   "The Cloudflare plan applied in this run changed the origin protection of the stack's Caddy (its certificates), so the stack plan for your Portainer changed with it and needs its own approval (in scripts: run again with `--approve` and the stack plan's hash).";
@@ -340,10 +356,10 @@ export interface PortainerStacksInput {
    */
   swarm?: PortainerSwarm;
   /**
-   * Provision's: refuses while a rotation of the environment is unfinished on this computer. Asked
-   * after a stack plan's approval, before its first change, together with whether the app's stack
-   * still runs with the values this run saw there: a rotation may have ended while the approval
-   * waited, from any computer, and the plan would put the old values back.
+   * Provision's: refuses while a rotation of the environment is unfinished, on this computer or
+   * another. Asked after a stack plan's approval, before its first change, together with whether the
+   * app's stack still runs with the values this run saw there: a rotation may have ended while the
+   * approval waited, from any computer, and the plan would put the old values back.
    */
   requireNoRotation?: () => Promise<void>;
 }
@@ -434,12 +450,12 @@ export interface PortainerStacks {
    */
   apply(planned: PlannedStacks, approval?: ApprovalRecord): Promise<StackStepResult>;
   /**
-   * The stack step: {@link plan} → with `planOnly`, nothing more; else `note` → `stack-apply`
-   * approval by its hash → {@link apply}.
+   * The stack step: {@link plan} → with `planOnly`, nothing more; else `note` and `warning` →
+   * `stack-apply` approval by its hash → {@link apply}.
    */
   step(
     outputs: Record<string, unknown>,
-    options: { planOnly: boolean; note?: string },
+    options: { planOnly: boolean; note?: string; warning?: string },
   ): Promise<StackStepResult>;
 }
 
@@ -840,7 +856,7 @@ export function preparePortainerStacks(
     shownHash: () => shownHash,
     plan: planStep,
     apply: applyStep,
-    async step(outputs, { planOnly, note }) {
+    async step(outputs, { planOnly, note, warning }) {
       const planned = await planStep(outputs);
       const { hash } = planned;
       // Scheduled dump drills the run adds or changes, or their scratch volumes it removes: the
@@ -866,6 +882,7 @@ export function preparePortainerStacks(
         return { plan: planned.plan, hash, applied: false };
       }
       if (note !== undefined) deps.reporter.info(note);
+      if (warning !== undefined) deps.reporter.warn(warning);
       const typedText = [
         ...(loops.length > 0 ? [drillLoopsText(plan, loops)] : []),
         ...(scratch.length > 0
@@ -1374,16 +1391,46 @@ export async function provisionPortainer(
     recordedStack(connection, facts, "app") ??
     facts.stacks.find((stack) => stack.name === portainerStackName(plan))
   )?.envFingerprints;
-  // An unfinished rotation gave the stack other values than this computer keeps, or will.
+  /** Why GitHub didn't tell whether another computer's rotation holds the deploys, if it didn't. */
+  let unread: string | undefined;
+  // An unfinished rotation gave the stack other values than this computer keeps, or will: one of
+  // this computer's, or another's, which pauses the deploys in GitHub from before its first change.
+  // The Cloudflare Access token's pauses them too, but gives the app no value, and may need a
+  // provision before it can go on.
   const requireNoRotation = async (unchanged: string) => {
+    const { environment } = deps.paths;
+    const flags = await commandFlags(root, environment, deps.paths.app);
     const rotation = await readPendingRotation(deps);
-    if (rotation === undefined) return;
-    throw unfinishedRotation(
-      rotation,
-      deps.paths.environment,
-      await commandFlags(root, deps.paths.environment, deps.paths.app),
-      `and provision would give the app values the rotation is replacing. ${unchanged}`,
-    );
+    if (rotation !== undefined) {
+      throw unfinishedRotation(
+        rotation,
+        environment,
+        flags,
+        `and provision would give the app values the rotation is replacing. ${unchanged}`,
+      );
+    }
+    let pause: DeployPause | undefined;
+    try {
+      pause = await deployPauseOf(github, plan);
+    } catch (error) {
+      // A token that may not read it, or a GitHub that doesn't answer, is only warned about.
+      const code = codeOf(error);
+      if (code !== "PROVIDER_ERROR" && !code.startsWith("CREDENTIALS_")) throw error;
+      unread ??= failureReason(error);
+    }
+    if (pause?.reason !== "rotation") return;
+    if (pause.hash === accessTokenPauseHash(environment, plan.app.name)) return;
+    const refusal = await rotationPauseRefusal(deps, {
+      plan,
+      environment: checkEnvironmentKey(plan),
+      pause,
+      flags,
+      why: `and provision would give the app values that rotation (${pause.hash.slice(0, 12)}) is replacing. ${unchanged}`,
+      command: `${command}${flags}`,
+    });
+    throw new OpsCrewError("PHASE_PRECONDITION", refusal.message, {
+      hint: `${refusal.hint} If that computer is gone, end the rotation by hand: ${ROTATION_GUIDE}`,
+    });
   };
   await requireNoRotation("Nothing was changed.");
   const sets = await requireStackValues(deps, plan, {
@@ -1576,7 +1623,11 @@ export async function provisionPortainer(
     docker: hostDocker,
     ...hostTransport(services),
     ...(swarm === undefined ? {} : { swarm }),
-    requireNoRotation: () => requireNoRotation("OpsCrew did not apply the stack plan."),
+    requireNoRotation: async () => {
+      const said = unread !== undefined;
+      await requireNoRotation("OpsCrew did not apply the stack plan.");
+      if (!said && unread !== undefined) deps.reporter.warn(rotationUnread(unread));
+    },
   });
   const createsAppStack = stacks.preliminary.changes.some(
     (change) =>
@@ -1724,7 +1775,11 @@ export async function provisionPortainer(
   // The stack step: plan (bound to the values) → show and save → stop on blockers or missing
   // tokens → stack-apply approval by its hash → apply → record what OpsCrew created.
   const stackStep = (outputs: Record<string, unknown>, planOnly: boolean) =>
-    stacks.step(outputs, { planOnly, ...(originChanged ? { note: ORIGIN_STACK_NOTE } : {}) });
+    stacks.step(outputs, {
+      planOnly,
+      ...(originChanged ? { note: ORIGIN_STACK_NOTE } : {}),
+      ...(unread === undefined ? {} : { warning: rotationUnread(unread) }),
+    });
 
   // 4. The infrastructure (Cloudflare only): plan → policies → iac-apply approval → apply. A plan
   // that deletes a tunnel whose connector runs in Portainer is applied after the stack change
