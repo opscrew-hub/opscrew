@@ -1,24 +1,50 @@
+import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { promisify } from "node:util";
 import type { FetchLike } from "@opscrew/contracts";
 import { describe, expect, it } from "vitest";
 import { DATA_TASK } from "./__fixtures__/data-task";
+import { RELEASE } from "./__fixtures__/release";
 import { createAwsConnector } from "./connector";
 import {
-  AWS_MANAGED_PROVIDER,
   applyAwsOverrides,
+  AWS_MANAGED_PROVIDER,
+  buildEc2DbDataTaskScript,
+  buildEc2DbPasswordScript,
   designAwsTarget,
   EC2_DB_COPY_MIN_FREE_MEMORY_MB,
   EC2_DB_SPECS,
   ebsVolumeByIdPath,
   ec2DbMonthlyUsd,
   ec2DbPriceComparison,
+  renderAwsDeployWorkflow,
   renderAwsHcl,
   renderEc2DbMountScript,
   renderEc2DbUserData,
+  sanitizeCopySlug,
 } from "./index";
+
+const execFileAsync = promisify(execFile);
 
 const SYNTHETIC_PW = ["Synthetic", "Wave1", "DbPass", "9876"].join("-");
 
 const env = { AWS_ACCESS_KEY_ID: "test-id", AWS_SECRET_ACCESS_KEY: "test-synthetic-key" };
+
+function resolveBashBin(): string {
+  if (process.platform === "win32") {
+    for (const candidate of [
+      "C:\\Program Files\\Git\\bin\\bash.exe",
+      "C:\\Program Files\\Git\\usr\\bin\\bash.exe",
+    ]) {
+      if (existsSync(candidate)) return candidate;
+    }
+  }
+  return "bash";
+}
 
 function makeRedactor(literals: string[] = []) {
   return {
@@ -57,7 +83,10 @@ function designApp(
   });
 }
 
-function renderFiles(target: ReturnType<typeof designApp>["target"]) {
+function renderFiles(
+  target: ReturnType<typeof designApp>["target"],
+  extra: { readonly release?: typeof RELEASE; readonly secretNames?: readonly string[] } = {},
+) {
   const files = renderAwsHcl({
     appName: "shop",
     environment: "prod",
@@ -65,13 +94,18 @@ function renderFiles(target: ReturnType<typeof designApp>["target"]) {
     target,
     github: { owner: "acme", repo: "shop", environmentName: "prod" },
     sshAllowedCidrs: ["0.0.0.0/0"],
+    secretNames: extra.secretNames ?? ["API_KEY", "DATABASE_URL"],
     dataTask: DATA_TASK,
+    ...(extra.release === undefined ? {} : { release: extra.release }),
   });
-  return (name: string) => files.find((f) => f.path === `infra/${name}`)?.content;
+  return {
+    files,
+    file: (name: string) => files.find((f) => f.path === `infra/${name}`)?.content,
+  };
 }
 
-describe("114 Wave 1 — all-in endpoint-inclusive pricing & placement (T11402, SC-11402)", () => {
-  it("compares all 4 options with VPC endpoints and public IPv4 included, and never offers SSM endpoints", () => {
+describe("114 Wave 1 — all-in endpoint-inclusive pricing & placement (T11402, B1, L10)", () => {
+  it("compares all 4 options with VPC endpoints, snapshots, NAT traffic, and public IPv4 included", () => {
     const cmp = ec2DbPriceComparison({
       region: "us-east-1",
       compute: "ecs-fargate",
@@ -82,80 +116,69 @@ describe("114 Wave 1 — all-in endpoint-inclusive pricing & placement (T11402, 
     expect(cmp.rdsFallbackReason).toMatch(/never puts a database machine in a public subnet/i);
 
     const byId = Object.fromEntries(cmp.rows.map((r) => [r.id, r]));
-    // 1. Co-located EBS disk on ec2-compose: +$1.60/mo
-    expect(byId["ec2-ebs-colocated"]?.lowMonthlyUsd).toBe(1.6);
-    expect(byId["ec2-ebs-colocated"]?.endpointsMonthlyUsd).toBe(0);
-    expect(byId["ec2-ebs-colocated"]?.publicIpv4MonthlyUsd).toBe(0);
-    expect(byId["ec2-ebs-colocated"]?.offered).toBe(true);
+    expect(byId["ec2-ebs-colocated"]?.lowMonthlyUsd).toBe(1.85);
+    expect(byId["ec2-ebs-colocated"]?.highMonthlyUsd).toBe(2.6);
+    expect(byId["ec2-ebs-colocated"]?.offered).toBe(false);
+    expect(byId["ec2-ebs-colocated"]?.notes).toContain("1.60");
+    expect(byId["ec2-ebs-colocated"]?.notes).toContain("DLM snapshots");
 
-    // 2. Dedicated EC2+EBS behind existing NAT: $8.62-$9.37/mo
     expect(byId["ec2-ebs-dedicated-nat"]?.lowMonthlyUsd).toBe(8.62);
     expect(byId["ec2-ebs-dedicated-nat"]?.highMonthlyUsd).toBe(9.37);
     expect(byId["ec2-ebs-dedicated-nat"]?.endpointsMonthlyUsd).toBe(0);
     expect(byId["ec2-ebs-dedicated-nat"]?.publicIpv4MonthlyUsd).toBe(0);
     expect(byId["ec2-ebs-dedicated-nat"]?.offered).toBe(true);
+    expect(byId["ec2-ebs-dedicated-nat"]?.notes).toContain("$0.045/GB");
 
-    // 3. SSM Interface Endpoints cost trap: +$14.60-$21.90/mo -> $23.22-$31.27/mo, NEVER offered
     expect(byId["ec2-ebs-ssm-endpoints-trap"]?.lowMonthlyUsd).toBe(23.22);
     expect(byId["ec2-ebs-ssm-endpoints-trap"]?.highMonthlyUsd).toBe(31.27);
     expect(byId["ec2-ebs-ssm-endpoints-trap"]?.endpointsMonthlyUsd).toBe(14.6);
     expect(byId["ec2-ebs-ssm-endpoints-trap"]?.offered).toBe(false);
     expect(byId["ec2-ebs-ssm-endpoints-trap"]?.viableForCurrentTarget).toBe(false);
 
-    // 4. Managed RDS db.t4g.micro Single-AZ: $14.00/mo
     expect(byId["rds-micro"]?.lowMonthlyUsd).toBe(14);
 
-    // designAwsTarget includes the full comparison summary in notes
     const balanced = designApp(["postgres"], "balanced");
     expect(balanced.target.components.database?.service).toBe("rds-postgres");
-    expect(balanced.notes?.join("\n")).toContain("1.60");
     expect(balanced.notes?.join("\n")).toContain("8.62");
     expect(balanced.notes?.join("\n")).toContain("14.60");
     expect(balanced.notes?.join("\n")).toContain("14.00");
+    expect(balanced.notes?.join("\n")).toContain("$0.045/GB");
   });
 
-  it("refuses EC2+EBS without a valid placement (balanced Fargate without NAT, Lightsail, Lambda)", () => {
-    const balanced = designApp(["postgres"], "balanced");
-    expect(() => applyAwsOverrides(balanced.target, ["database.service=ec2-ebs-postgres"])).toThrow(
-      /no viable placement.*NAT Gateway/i,
+  it("refuses EC2+EBS on ec2-compose (B1 split), balanced Fargate without NAT, Lightsail, and Lambda", () => {
+    const lean = designApp(["postgres"], "lean");
+    expect(lean.target.compute).toBe("ec2-compose");
+    expect(() => applyAwsOverrides(lean.target, ["database.service=ec2-ebs-postgres"])).toThrow(
+      /not supported yet/i,
     );
 
-    const lean = designApp(["postgres"], "lean");
-    const colocated = applyAwsOverrides(lean.target, ["database.service=ec2-ebs-postgres"]).target;
-    expect(colocated.components.database?.config.placement).toBe("colocated");
-    expect(colocated.components.database?.monthlyCostUsd).toBe(1.6);
+    const balanced = designApp(["postgres"], "balanced");
+    expect(() =>
+      applyAwsOverrides(balanced.target, ["database.service=ec2-ebs-postgres"]),
+    ).toThrow(/no viable placement.*NAT Gateway/i);
 
     for (const compute of ["lightsail-containers", "lambda-web"] as const) {
-      expect(() => applyAwsOverrides(colocated, [`compute.service=${compute}`])).toThrow(
-        /can't reach|private in the app's VPC/i,
-      );
+      expect(() =>
+        applyAwsOverrides(balanced.target, [
+          `compute.service=${compute}`,
+          "database.service=ec2-ebs-postgres",
+        ]),
+      ).toThrow(/no viable placement|can't reach/i);
     }
   });
 
-  it("supports colocated on ec2-compose and dedicated behind existing NAT on production-ha for postgres, mysql, and mariadb", () => {
-    const lean = designApp(["postgres"], "lean");
-    for (const svc of ["ec2-ebs-postgres", "ec2-ebs-mysql", "ec2-ebs-mariadb"] as const) {
-      const col = applyAwsOverrides(lean.target, [`database.service=${svc}`]).target;
-      expect(col.components.database?.service).toBe(svc);
-      expect(col.components.database?.config.placement).toBe("colocated");
-      expect(col.components.database?.monthlyCostUsd).toBe(1.6);
-    }
-
+  it("accepts dedicated EC2+EBS behind existing NAT Gateway on ecs-fargate and ecs-ec2 and re-prices overrides", () => {
     const prodHa = designApp(["postgres"], "production-ha");
-    for (const svc of ["ec2-ebs-postgres", "ec2-ebs-mysql", "ec2-ebs-mariadb"] as const) {
-      const ded = applyAwsOverrides(prodHa.target, [`database.service=${svc}`]).target;
-      expect(ded.components.database?.service).toBe(svc);
-      expect(ded.components.database?.config.placement).toBe("dedicated");
-      expect(ded.components.database?.monthlyCostUsd).toBe(8.62);
-    }
-
-    // Repricing when disk or instance type changes
-    const bigger = applyAwsOverrides(prodHa.target, [
+    const dedicated = applyAwsOverrides(prodHa.target, [
       "database.service=ec2-ebs-postgres",
       "database.instanceType=t4g.small",
       "database.storageGb=50",
-    ]).target;
-    expect(bigger.components.database?.monthlyCostUsd).toBe(
+    ]);
+    expect(dedicated.target.components.database?.service).toBe("ec2-ebs-postgres");
+    expect(dedicated.target.components.database?.config.placement).toBe("dedicated");
+    expect(dedicated.target.components.database?.config.instanceType).toBe("t4g.small");
+    expect(dedicated.target.components.database?.config.storageGb).toBe(50);
+    expect(dedicated.target.components.database?.monthlyCostUsd).toBe(
       ec2DbMonthlyUsd({
         placement: "dedicated",
         instanceType: "t4g.small",
@@ -163,50 +186,67 @@ describe("114 Wave 1 — all-in endpoint-inclusive pricing & placement (T11402, 
         region: "us-east-1",
       }).monthlyUsd,
     );
+
+    const ecsEc2 = applyAwsOverrides(prodHa.target, [
+      "compute.service=ecs-ec2",
+      "database.service=ec2-ebs-mariadb",
+    ]);
+    expect(ecsEc2.target.components.database?.service).toBe("ec2-ebs-mariadb");
+    expect(ecsEc2.target.components.database?.config.placement).toBe("dedicated");
   });
 });
 
-describe("114 Wave 1 — Core Lead Watchpoints & HCL invariants (T11402)", () => {
-  it("Watchpoint #1: dedicated DB server has NO public address, stands in private subnet, and opens DB port only to app SG", () => {
+describe("114 Wave 1 — HCL invariants, least-privilege IAM, and ADR 0037 release role (B2, B8, B9, L4, L11)", () => {
+  it("Watchpoint #1 + B2 + B9 + L4: private DB server, HTTP+HTTPS egress, scoped SSM inline policy (no AmazonSSMManagedInstanceCore), resizable EBS", () => {
     const prodHa = designApp(["postgres"], "production-ha");
     const target = applyAwsOverrides(prodHa.target, ["database.service=ec2-ebs-postgres"]).target;
-    const file = renderFiles(target);
+    const { file } = renderFiles(target, { release: RELEASE });
     const dbTf = file("database.tf") ?? "";
+    const iamTf = file("iam-oidc.tf") ?? "";
     const outputsTf = file("outputs.tf") ?? "";
 
-    // No public IPv4 on DB machine
     expect(dbTf).toContain("associate_public_ip_address = false");
     expect(dbTf).toContain("subnet_id                   = local.private_subnet_ids[0]");
     expect(dbTf).not.toContain("aws_eip");
     expect(dbTf).not.toContain("public_subnet_ids");
 
-    // DB security group admits port 5432 ONLY from aws_security_group.app.id (zero 0.0.0.0/0 ingress)
     const sgMatch = /resource "aws_security_group" "db" \{[\s\S]*?\n\}/.exec(dbTf);
     expect(sgMatch?.[0]).toBeDefined();
-    const ingressMatch = /ingress \{[\s\S]*?\n {2}\}/.exec(sgMatch?.[0] ?? "");
+    const ingressMatch = /ingress \{[\s\S]*?\n  \}/.exec(sgMatch?.[0] ?? "");
     expect(ingressMatch?.[0]).toContain("from_port       = 5432");
     expect(ingressMatch?.[0]).toContain("security_groups = [aws_security_group.app.id]");
     expect(ingressMatch?.[0]).not.toContain("0.0.0.0/0");
     expect(ingressMatch?.[0]).not.toContain("::/0");
 
-    // No SSM Interface Endpoints ever rendered
-    expect(dbTf).not.toContain("aws_vpc_endpoint");
+    expect(sgMatch?.[0]).toContain("from_port   = 80");
+    expect(sgMatch?.[0]).toContain("from_port   = 443");
 
-    // Encrypted gp3 data volume + DLM daily snapshot policy + stop_instance_before_detaching
-    expect(dbTf).toContain('type              = "gp3"');
-    expect(dbTf).toContain("encrypted         = true");
-    expect(dbTf).toContain('resource "aws_dlm_lifecycle_policy" "db"');
-    expect(dbTf).toContain("stop_instance_before_detaching = true");
+    expect(dbTf).not.toContain("AmazonSSMManagedInstanceCore");
+    expect(dbTf).toContain('"ssm:UpdateInstanceInformation"');
+    expect(dbTf).toContain('"ec2messages:GetMessages"');
+    expect(dbTf).toContain('"ssmmessages:OpenDataChannel"');
+    expect(dbTf).toContain(
+      'Resource = "arn:${local.partition}:ssm:${var.aws_region}:${local.account_id}:parameter/opscrew-db/${var.app_name}/${var.environment}/password"',
+    );
 
-    // Newer AMI or changed user_data never replaces DB machine unasked
+    expect(dbTf).toContain('OpsCrewDbEngine = "ec2-ebs-postgres"');
+
+    const volBlock = /resource "aws_ebs_volume" "db" \{[\s\S]*?\n\}/.exec(dbTf)?.[0] ?? "";
+    expect(volBlock).toContain('type              = "gp3"');
+    expect(volBlock).toContain("encrypted         = true");
+    expect(volBlock).not.toContain("ignore_changes");
+
     expect(dbTf).toContain("ignore_changes = [ami, user_data]");
+    expect(dbTf).toContain("stop_instance_before_detaching = true");
+    expect(dbTf).toContain('resource "aws_dlm_lifecycle_policy" "db"');
 
-    // Bash expansions inside HCL user_data heredoc are escaped as $${...} while keeping ${aws_ebs_volume.db.id}
     expect(dbTf).toContain('VOLUME_ID="${aws_ebs_volume.db.id}"');
     expect(dbTf).toContain("nvme-Amazon_Elastic_Block_Store_$${VOL_ID_CLEAN}");
-    expect(dbTf).toContain("blkid=$${BLKID_TYPE:-none}, wipefs=$${WIPEFS_SIG:-none}");
 
-    // Outputs: ec2-ebs:* instance, private_ip host, ADR 0037 app_runtime user, on-host data_task, no ECS data-task.tf
+    expect(dbTf).toContain('resource "aws_iam_role" "ecs_release_execution"');
+    expect(dbTf).toContain('resource "aws_iam_role_policy" "ecs_release_secrets"');
+    expect(iamTf).toContain("-ecs-release-exec");
+
     expect(outputsTf).toContain("value = aws_instance.db.private_ip");
     expect(outputsTf).toContain('value = "app_runtime"');
     expect(outputsTf).toContain('value = "ec2-ebs:${aws_instance.db.id}:${aws_ebs_volume.db.id}"');
@@ -215,703 +255,640 @@ describe("114 Wave 1 — Core Lead Watchpoints & HCL invariants (T11402)", () =>
     expect(AWS_MANAGED_PROVIDER.appServices?.({ target })).toEqual({
       database: { engine: "postgres", kind: "ec2-ebs", placement: "dedicated" },
     });
+
+    const wf = renderAwsDeployWorkflow({
+      appName: "shop",
+      environment: "prod",
+      target,
+      branch: "main",
+      containerPort: 3000,
+      secretNames: ["API_KEY", "DATABASE_URL"],
+      release: RELEASE,
+    });
+    expect(wf.content).toContain("-ecs-release-exec");
+    expect(wf.content).toContain('RELEASE_DB_SECRET_NAMES: "DATABASE_URL"');
+    expect(wf.content).toContain('RELEASE_DB_SECRET_ID: "opscrew/shop/prod/release-db"');
   });
 
-  it("Watchpoint #2: volume is ALWAYS found and mounted by NVMe volume ID — NEVER by UUID, LABEL, or /dev/xvdf", () => {
-    expect(ebsVolumeByIdPath("vol-0a1b2c3d4e5f67890")).toBe(
-      "/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_vol0a1b2c3d4e5f67890",
-    );
-
-    const mountScript = renderEc2DbMountScript({ volumeIdExpr: '"vol-0123456789abcdef0"' });
-    expect(mountScript).toContain(
-      "/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_${VOL_ID_CLEAN}",
-    );
-    expect(mountScript).toContain('FSTAB_LINE="$DEV /var/lib/opscrew-db ext4 defaults,nofail 0 2"');
-    // NEVER mounts by UUID, LABEL, or /dev/xvdf (a restore copy shares the live disk's UUID!)
-    expect(mountScript).not.toMatch(/UUID=/i);
-    expect(mountScript).not.toMatch(/LABEL=/i);
-    expect(mountScript).not.toContain("/dev/xvdf");
-  });
-
-  it("Watchpoint #3: a volume that already has a filesystem or signature is NEVER formatted again", () => {
-    const mountScript = renderEc2DbMountScript({ volumeIdExpr: '"vol-0123456789abcdef0"' });
-    // Checks BOTH blkid AND wipefs --no-act before mkfs.ext4
-    expect(mountScript).toContain('BLKID_TYPE="$(blkid -o value -s TYPE "$DEV"');
-    expect(mountScript).toContain(
-      'WIPEFS_SIG="$(wipefs --no-act --output TYPE --noheadings "$DEV"',
-    );
-    expect(mountScript).toContain('if [ -z "$BLKID_TYPE" ] && [ -z "$WIPEFS_SIG" ]; then');
-    expect(mountScript).toContain('  mkfs.ext4 -F "$DEV"');
-    // Refuses to format any unrecognized existing filesystem
-    expect(mountScript).toContain('elif [ "$BLKID_TYPE" != "ext4" ]; then');
-    expect(mountScript).toContain("Refusing to format $DEV");
-    expect(mountScript).toContain("exit 1");
-  });
-
-  it("embeds ZERO passwords or secrets in user_data and keeps data + WAL on the single EBS volume", () => {
+  it("Watchpoint #2 & #3 + B5: zero secrets in user_data, truncates .bootstrap instead of unlinking, MySQL/MariaDB socket init", () => {
     for (const service of ["ec2-ebs-postgres", "ec2-ebs-mysql", "ec2-ebs-mariadb"] as const) {
       const userData = renderEc2DbUserData({
         service,
         volumeIdExpr: '"vol-0123456789abcdef0"',
         requireTls: true,
       });
-      // Ephemeral local bootstrap generated on first boot only; zero literal passwords
-      expect(userData).toContain("openssl rand -hex 24");
-      expect(userData).toContain("/var/lib/opscrew-db/.bootstrap");
       expect(userData).toContain(EC2_DB_SPECS[service].image);
-      expect(userData).not.toMatch(/POSTGRES_PASSWORD=/);
-      expect(userData).not.toMatch(/MYSQL_ROOT_PASSWORD=/);
-      expect(userData).not.toMatch(/MARIADB_ROOT_PASSWORD=/);
-      if (service === "ec2-ebs-postgres") {
-        expect(userData).toContain("PGDATA=/var/lib/postgresql/data/pgdata");
-        expect(userData).toContain("ssl=on");
-      } else {
-        expect(userData).toContain("--require-secure-transport=ON");
+      expect(userData).not.toContain(SYNTHETIC_PW);
+      expect(userData).not.toMatch(/UUID=/i);
+      expect(userData).not.toMatch(/LABEL=/i);
+      expect(userData).toContain(': > "/var/lib/opscrew-db/.bootstrap"');
+      expect(userData).not.toContain("rm -f");
+      if (service === "ec2-ebs-mysql") {
+        expect(userData).toContain("INSTALL PLUGIN auth_socket SONAME 'auth_socket.so';");
+      }
+      if (service === "ec2-ebs-mariadb") {
+        expect(userData).toContain("ALTER USER 'root'@'localhost' IDENTIFIED VIA unix_socket;");
       }
     }
   });
 
-  it("renders colocated ec2-compose DB volume attached to aws_instance.app with IAM profile and zero extra EC2", () => {
-    const lean = designApp(["mariadb"], "lean");
-    const target = applyAwsOverrides(lean.target, ["database.service=ec2-ebs-mariadb"]).target;
-    const file = renderFiles(target);
-    const dbTf = file("database.tf") ?? "";
-    const computeTf = file("compute.tf") ?? "";
-    const outputsTf = file("outputs.tf") ?? "";
+  it("L11: existing RDS PostgreSQL and RDS MySQL plans render 100% byte-identical files to main", () => {
+    const MAIN_RDS_DIGESTS: Record<"postgres" | "mysql", Record<string, string>> = {
+      postgres: {
+        "infra/providers.tf": "537952f586955c788b04dfbfb23eed01b252f88e2eb4496bcfd02df7b11bd86d",
+        "infra/variables.tf": "d0f5a7b1207971a9d71082e923cc74ff67577045a564247a1c898dc812ce5ded",
+        "infra/vpc.tf": "5c4393b4a467e7aad950478f740f6481773470a7aac43b4b18a12dd51a60dd03",
+        "infra/iam-oidc.tf": "63417fb08aa97af63cef08da1a5d3e48f0ff5669f523c9a19c5c4f0eaf1c42e4",
+        "infra/compute.tf": "e28175e0f29a77712e118eca9c9823b990f3e01215b58c624789339307968d85",
+        "infra/secrets.tf": "c9bc9dc767f040dc35c77806f85b087909adecfcca1d4a097f709ca971e678c9",
+        "infra/observability.tf":
+          "7094e68562457c05644eea99a6ef8d602b4abf79177d2583e25d59d35a9be298",
+        "infra/outputs.tf": "6b50f05373c45c1c3dc5af3d9dc423c2cbba10e984b011f63139cc822944719f",
+        "infra/database.tf": "bf916b167328e7086622f0392d5b296f76e3857498668b595e500e0669087c7f",
+        "infra/data-task.tf": "9e32a603bf34a67225d098a679af3e9d13e4da94293961e937cf71673692dea0",
+        "infra/data-task.sh": "409b39f7449bed2840cdb1c625f4c3d439f62232a293c244c17b4d9fc1c68d97",
+      },
+      mysql: {
+        "infra/providers.tf": "537952f586955c788b04dfbfb23eed01b252f88e2eb4496bcfd02df7b11bd86d",
+        "infra/variables.tf": "d0f5a7b1207971a9d71082e923cc74ff67577045a564247a1c898dc812ce5ded",
+        "infra/vpc.tf": "5c4393b4a467e7aad950478f740f6481773470a7aac43b4b18a12dd51a60dd03",
+        "infra/iam-oidc.tf": "63417fb08aa97af63cef08da1a5d3e48f0ff5669f523c9a19c5c4f0eaf1c42e4",
+        "infra/compute.tf": "e28175e0f29a77712e118eca9c9823b990f3e01215b58c624789339307968d85",
+        "infra/secrets.tf": "c9bc9dc767f040dc35c77806f85b087909adecfcca1d4a097f709ca971e678c9",
+        "infra/observability.tf":
+          "7094e68562457c05644eea99a6ef8d602b4abf79177d2583e25d59d35a9be298",
+        "infra/outputs.tf": "6b50f05373c45c1c3dc5af3d9dc423c2cbba10e984b011f63139cc822944719f",
+        "infra/database.tf": "0b408b0b1c73413b2ff58620d637a8da5da80114193ff10547cf2d8ae18de17c",
+        "infra/data-task.tf": "c2e87303b4d3593ffd38bea55ad3ddd3ce8d1c27ebe08a9883a2af8d9c8819cd",
+        "infra/data-task.sh": "409b39f7449bed2840cdb1c625f4c3d439f62232a293c244c17b4d9fc1c68d97",
+      },
+    };
 
-    expect(dbTf).not.toContain('resource "aws_instance" "db"');
-    expect(dbTf).toContain("availability_zone = aws_instance.app.availability_zone");
-    expect(dbTf).toContain("instance_id                    = aws_instance.app.id");
-    expect(dbTf).toContain('resource "aws_dlm_lifecycle_policy" "db"');
-    expect(computeTf).toContain("iam_instance_profile        = aws_iam_instance_profile.db.name");
-    expect(outputsTf).toContain("value = aws_instance.app.private_ip");
-    expect(outputsTf).toContain('value = "ec2-ebs:${aws_instance.app.id}:${aws_ebs_volume.db.id}"');
-  });
-
-  it("keeps existing RDS HCL rendering byte-identical", () => {
-    const balanced = designApp(["postgres"], "balanced");
-    const file = renderFiles(balanced.target);
-    const dbTf = file("database.tf") ?? "";
-    expect(dbTf).toContain('resource "aws_db_instance" "app"');
-    expect(dbTf).not.toContain("aws_ebs_volume");
-    expect(dbTf).not.toContain("aws_dlm_lifecycle_policy");
-    expect(file("data-task.tf")).toBeDefined();
-    expect(file("outputs.tf")).toContain("value = aws_db_instance.app.identifier");
+    for (const engine of ["postgres", "mysql"] as const) {
+      const designed = designApp([engine], "balanced");
+      const { files } = renderFiles(designed.target, {
+        release: RELEASE,
+        secretNames: ["API_KEY", "DATABASE_URL"],
+      });
+      const actual = Object.fromEntries(
+        files.map((f) => [f.path, createHash("sha256").update(f.content).digest("hex")]),
+      );
+      expect(actual).toEqual(MAIN_RDS_DIGESTS[engine]);
+    }
   });
 });
 
-/** Stateful fake AWS endpoint covering EC2 (volumes, snapshots, instances) + SSM (params, Run Command). */
-function createStatefulEc2DbFake(
-  options: { freeMemoryMb?: number; failSsmPassword?: boolean } = {},
-) {
-  const state = {
-    liveVolumeId: "vol-live1111111111111",
-    liveInstanceId: "i-db111111111111111",
-    instanceState: "running",
-    freeMemoryMb: options.freeMemoryMb ?? 768,
-    ssmParams: new Map<string, string>(),
-    ssmCommands: [] as Array<{ instanceId: string; commands: string[]; comment: string }>,
-    volumes: new Map<
-      string,
-      {
-        volumeId: string;
-        sizeGb: number;
-        az: string;
-        state: string;
-        attachedTo?: string;
-        tags: Record<string, string>;
-      }
-    >([
-      [
-        "vol-live1111111111111",
-        {
-          volumeId: "vol-live1111111111111",
-          sizeGb: 20,
-          az: "us-east-1a",
-          state: "in-use",
-          attachedTo: "i-db111111111111111",
-          tags: {
-            OpsCrewApp: "shop",
-            OpsCrewEnv: "prod",
-            OpsCrewDbVolume: "true",
-            OpsCrewDbEngine: "ec2-ebs-postgres",
-          },
-        },
-      ],
-    ]),
-    snapshots: new Map<
-      string,
-      {
-        snapshotId: string;
-        volumeId: string;
-        sizeGb: number;
-        status: string;
-        startTime: string;
-        tags: Record<string, string>;
-      }
-    >([
-      [
-        "snap-dlm0001",
-        {
-          snapshotId: "snap-dlm0001",
-          volumeId: "vol-live1111111111111",
-          sizeGb: 20,
-          status: "completed",
-          startTime: "2026-12-27T03:00:00Z",
-          tags: {
-            Name: "dlm-daily-1",
-            OpsCrewApp: "shop",
-            OpsCrewEnv: "prod",
-            OpsCrewDbVolume: "true",
-            OpsCrewSnapshot: "dlm",
-            OpsCrewDbEngine: "ec2-ebs-postgres",
-          },
-        },
-      ],
-    ]),
-    copyContainers: new Map<
-      string,
-      { name: string; copyId: string; copyOf: string; copyFor: string }
-    >(),
-    nextId: 1,
-    cmdResults: new Map<string, { stdout: string; stderr: string; exitCode: number }>(),
-  };
+describe("114 Wave 1 — B10 & L1 offline execution of disk mount script against stand-in blkid/wipefs/mkfs.ext4", () => {
+  async function runMountScriptScenario(input: {
+    readonly volumeId: string;
+    readonly extraVolumeId?: string;
+    readonly blkidRc: number;
+    readonly blkidOut: string;
+    readonly wipefsRc: number;
+    readonly wipefsOut: string;
+  }) {
+    const tmp = await mkdtemp(path.join(process.env.OPSCREW_TEST_TMP || os.tmpdir(), "ec2-mount-"));
+    try {
+      const binDir = path.join(tmp, "bin");
+      const byIdDir = path.join(tmp, "by-id");
+      const mountPath = path.join(tmp, "mnt-db");
+      const fstabFile = path.join(tmp, "fstab");
+      const logFile = path.join(tmp, "calls.log");
+      await mkdir(binDir, { recursive: true });
+      await mkdir(byIdDir, { recursive: true });
+      await writeFile(fstabFile, "", "utf8");
+      await writeFile(logFile, "", "utf8");
 
-  const tagXml = (tags: Record<string, string>) =>
-    `<tagSet>${Object.entries(tags)
-      .map(([k, v]) => `<item><key>${k}</key><value>${v}</value></item>`)
-      .join("")}</tagSet>`;
-
-  const ok = (text: string) =>
-    ({
-      ok: true,
-      status: 200,
-      headers: { get: () => null },
-      text: async () => text,
-      json: async () => JSON.parse(text),
-    }) as never;
-
-  const fetch: FetchLike = async (_url, init) => {
-    const headers = new Headers(init?.headers as Record<string, string>);
-    const target = headers.get("x-amz-target") ?? "";
-    const bodyText = String(init?.body ?? "");
-
-    // SSM JSON API
-    if (target.startsWith("AmazonSSM.")) {
-      const op = target.split(".")[1] ?? "";
-      const payload = JSON.parse(bodyText) as Record<string, unknown>;
-      if (op === "PutParameter") {
-        state.ssmParams.set(String(payload.Name), String(payload.Value));
-        return ok(JSON.stringify({ Version: 1 }));
-      }
-      if (op === "DeleteParameter") {
-        state.ssmParams.delete(String(payload.Name));
-        return ok(JSON.stringify({}));
-      }
-      if (op === "SendCommand") {
-        const cmdId = `cmd-${state.nextId++}`;
-        const instanceId = (payload.InstanceIds as string[])[0] ?? "";
-        const commands = (payload.Parameters as { commands?: string[] })?.commands ?? [];
-        const comment = String(payload.Comment ?? "");
-        state.ssmCommands.push({ instanceId, commands, comment });
-        const script = commands.join("\n");
-
-        if (script.includes("free -m")) {
-          state.cmdResults.set(cmdId, {
-            stdout: `${state.freeMemoryMb}\n`,
-            stderr: "",
-            exitCode: 0,
-          });
-        } else if (script.includes("docker ps -a --filter")) {
-          const lines = [...state.copyContainers.values()]
-            .map((c) => `${c.name}\t${c.copyId}\t${c.copyOf}\t${c.copyFor}\trunning`)
-            .join("\n");
-          state.cmdResults.set(cmdId, { stdout: lines, stderr: "", exitCode: 0 });
-        } else if (script.includes("ALTER ROLE") || script.includes("ALTER USER")) {
-          state.cmdResults.set(cmdId, {
-            stdout: "",
-            stderr: options.failSsmPassword ? "simulated psql error" : "",
-            exitCode: options.failSsmPassword ? 1 : 0,
-          });
-        } else if (script.includes("docker run -d --name") && script.includes("--network none")) {
-          const copyIdMatch = /opscrew-copy=([^']+)/.exec(script);
-          const copyOfMatch = /opscrew-copy-of=([^']+)/.exec(script);
-          const copyForMatch = /opscrew-copy-for=([^']+)/.exec(script);
-          const nameMatch = /--name '([^']+)'/.exec(script);
-          if (copyIdMatch?.[1] && nameMatch?.[1]) {
-            state.copyContainers.set(copyIdMatch[1], {
-              name: nameMatch[1],
-              copyId: copyIdMatch[1],
-              copyOf: copyOfMatch?.[1] ?? "",
-              copyFor: copyForMatch?.[1] ?? "",
-            });
-          }
-          state.cmdResults.set(cmdId, { stdout: "started\n", stderr: "", exitCode: 0 });
-        } else if (script.includes("docker rm -f")) {
-          for (const [key, c] of state.copyContainers) {
-            if (script.includes(c.name)) state.copyContainers.delete(key);
-          }
-          state.cmdResults.set(cmdId, { stdout: "", stderr: "", exitCode: 0 });
-        } else if (script.includes("OPSCREW_DATA done at=none")) {
-          state.cmdResults.set(cmdId, {
-            stdout: "OPSCREW_DATA done at=none app=in back=yes free=yes bytes=1048576\n",
-            stderr: "",
-            exitCode: 0,
-          });
-        } else if (script.includes("OPSCREW_DATA count database=")) {
-          state.cmdResults.set(cmdId, {
-            stdout:
-              "OPSCREW_DATA count database=app tables=4 rows=120\nOPSCREW_DATA done databases=1 tables=4 rows=120\n",
-            stderr: "",
-            exitCode: 0,
-          });
-        } else if (
-          script.includes("pg_dump") ||
-          script.includes("mysqldump") ||
-          script.includes("mariadb-dump")
-        ) {
-          state.cmdResults.set(cmdId, {
-            stdout:
-              "OPSCREW_DATA count of=source tables=4 rows=120\nOPSCREW_DATA done tables=4 rows=120\n",
-            stderr: "",
-            exitCode: 0,
-          });
-        } else {
-          state.cmdResults.set(cmdId, { stdout: "OPSCREW_DATA done\n", stderr: "", exitCode: 0 });
-        }
-        return ok(JSON.stringify({ Command: { CommandId: cmdId } }));
-      }
-      if (op === "GetCommandInvocation") {
-        const res = state.cmdResults.get(String(payload.CommandId)) ?? {
-          stdout: "",
-          stderr: "",
-          exitCode: 0,
-        };
-        return ok(
-          JSON.stringify({
-            Status: res.exitCode === 0 ? "Success" : "Failed",
-            ResponseCode: res.exitCode,
-            StandardOutputContent: res.stdout,
-            StandardErrorContent: res.stderr,
-          }),
+      const cleanVol = input.volumeId.replace(/-/g, "");
+      await writeFile(path.join(byIdDir, `nvme-Amazon_Elastic_Block_Store_${cleanVol}`), "", "utf8");
+      if (input.extraVolumeId !== undefined) {
+        const cleanExtra = input.extraVolumeId.replace(/-/g, "");
+        await writeFile(
+          path.join(byIdDir, `nvme-Amazon_Elastic_Block_Store_${cleanExtra}`),
+          "",
+          "utf8",
         );
       }
-    }
 
-    // EC2 Query XML API
-    const params = new URLSearchParams(bodyText);
-    const action = params.get("Action") ?? "";
-    if (action === "DescribeVolumes") {
-      const volId = params.get("VolumeId.1");
-      const filterName = params.get("Filter.1.Name");
-      const filterVal = params.get("Filter.1.Value.1");
-      const matched = [...state.volumes.values()].filter((v) => {
-        if (volId) return v.volumeId === volId;
-        if (filterName === "tag-key" && filterVal) return Object.hasOwn(v.tags, filterVal);
-        if (filterName?.startsWith("tag:") && filterVal) {
-          return v.tags[filterName.slice(4)] === filterVal;
-        }
-        return true;
-      });
-      const items = matched
-        .map(
-          (v) =>
-            `<item><volumeId>${v.volumeId}</volumeId><size>${v.sizeGb}</size><availabilityZone>${v.az}</availabilityZone><status>${v.state}</status><createTime>2026-12-27T12:00:00Z</createTime><attachmentSet>${v.attachedTo ? `<item><instanceId>${v.attachedTo}</instanceId></item>` : ""}</attachmentSet>${tagXml(v.tags)}</item>`,
-        )
-        .join("");
-      return ok(
-        `<DescribeVolumesResponse><volumeSet>${items}</volumeSet></DescribeVolumesResponse>`,
+      const toPosix = (p: string) => p.replace(/\\/g, "/");
+      const writeBin = async (name: string, body: string) => {
+        const p = path.join(binDir, name);
+        await writeFile(p, `#!/usr/bin/env bash\n${body}\n`, "utf8");
+        await chmod(p, 0o755);
+      };
+
+      await writeBin(
+        "blkid",
+        `echo "blkid $*" >> "${toPosix(logFile)}"\n${input.blkidOut ? `printf '%s\\n' ${JSON.stringify(input.blkidOut)}\n` : ""}exit ${input.blkidRc}`,
       );
-    }
-    if (action === "CreateVolume") {
-      const id = `vol-copy${String(state.nextId++).padStart(12, "0")}`;
-      const tags: Record<string, string> = {};
-      for (let i = 1; i <= 20; i++) {
-        const k = params.get(`TagSpecification.1.Tag.${i}.Key`);
-        const v = params.get(`TagSpecification.1.Tag.${i}.Value`);
-        if (k && v) tags[k] = v;
-      }
-      state.volumes.set(id, {
-        volumeId: id,
-        sizeGb: 20,
-        az: params.get("AvailabilityZone") ?? "us-east-1a",
-        state: "available",
-        tags,
-      });
-      return ok(
-        `<CreateVolumeResponse><volumeId>${id}</volumeId><status>available</status></CreateVolumeResponse>`,
+      await writeBin(
+        "wipefs",
+        `echo "wipefs $*" >> "${toPosix(logFile)}"\n${input.wipefsOut ? `printf '%s\\n' ${JSON.stringify(input.wipefsOut)}\n` : ""}exit ${input.wipefsRc}`,
       );
-    }
-    if (action === "AttachVolume") {
-      const v = state.volumes.get(params.get("VolumeId") ?? "");
-      if (v) {
-        v.state = "in-use";
-        v.attachedTo = params.get("InstanceId") ?? undefined;
-      }
-      return ok("<AttachVolumeResponse><status>attached</status></AttachVolumeResponse>");
-    }
-    if (action === "DetachVolume") {
-      const v = state.volumes.get(params.get("VolumeId") ?? "");
-      if (v) {
-        v.state = "available";
-        v.attachedTo = undefined;
-      }
-      return ok("<DetachVolumeResponse><status>detached</status></DetachVolumeResponse>");
-    }
-    if (action === "DeleteVolume") {
-      state.volumes.delete(params.get("VolumeId") ?? "");
-      return ok("<DeleteVolumeResponse><return>true</return></DeleteVolumeResponse>");
-    }
-    if (action === "DescribeInstances") {
-      return ok(
-        `<DescribeInstancesResponse><reservationSet><item><instancesSet><item><instanceId>${state.liveInstanceId}</instanceId><instanceType>t4g.micro</instanceType><instanceState><name>${state.instanceState}</name></instanceState>${tagXml({ OpsCrewDbHost: "true", OpsCrewRole: "database" })}</item></instancesSet></item></reservationSet></DescribeInstancesResponse>`,
-      );
-    }
-    if (action === "StopInstances") {
-      state.instanceState = "stopped";
-      return ok("<StopInstancesResponse></StopInstancesResponse>");
-    }
-    if (action === "DescribeSnapshots") {
-      const filterVol =
-        params.get("Filter.1.Name") === "volume-id" ? params.get("Filter.1.Value.1") : undefined;
-      const items = [...state.snapshots.values()]
-        .filter((s) => (filterVol ? s.volumeId === filterVol : true))
-        .map(
-          (s) =>
-            `<item><snapshotId>${s.snapshotId}</snapshotId><volumeId>${s.volumeId}</volumeId><volumeSize>${s.sizeGb}</volumeSize><status>${s.status}</status><startTime>${s.startTime}</startTime>${tagXml(s.tags)}</item>`,
-        )
-        .join("");
-      return ok(
-        `<DescribeSnapshotsResponse><snapshotSet>${items}</snapshotSet></DescribeSnapshotsResponse>`,
-      );
-    }
-    if (action === "CreateSnapshot") {
-      const id = `snap-created${state.nextId++}`;
-      const tags: Record<string, string> = {};
-      for (let i = 1; i <= 20; i++) {
-        const k = params.get(`TagSpecification.1.Tag.${i}.Key`);
-        const v = params.get(`TagSpecification.1.Tag.${i}.Value`);
-        if (k && v) tags[k] = v;
-      }
-      state.snapshots.set(id, {
-        snapshotId: id,
-        volumeId: params.get("VolumeId") ?? state.liveVolumeId,
-        sizeGb: 20,
-        status: "completed",
-        startTime: "2026-12-27T15:00:00Z",
-        tags,
-      });
-      return ok(
-        `<CreateSnapshotResponse><snapshotId>${id}</snapshotId><status>completed</status><startTime>2026-12-27T15:00:00Z</startTime></CreateSnapshotResponse>`,
-      );
-    }
-    if (action === "DeleteSnapshot") {
-      const id = params.get("SnapshotId") ?? "";
-      if (!state.snapshots.has(id)) {
-        return new Response("<Error><Code>InvalidSnapshot.NotFound</Code></Error>", {
-          status: 400,
+      await writeBin("mkfs.ext4", `echo "mkfs.ext4 $*" >> "${toPosix(logFile)}"\nexit 0`);
+      await writeBin("mountpoint", `echo "mountpoint $*" >> "${toPosix(logFile)}"\nexit 1`);
+      await writeBin("mount", `echo "mount $*" >> "${toPosix(logFile)}"\nexit 0`);
+      await writeBin("resize2fs", `echo "resize2fs $*" >> "${toPosix(logFile)}"\nexit 0`);
+
+      const script = `set -euo pipefail\n${renderEc2DbMountScript({
+        volumeIdExpr: `"${input.volumeId}"`,
+        mountPath: toPosix(mountPath),
+      })}\n`;
+      const scriptPath = path.join(tmp, "mount.sh");
+      await writeFile(scriptPath, script, "utf8");
+
+      let exitCode = 0;
+      let stderr = "";
+      try {
+        await execFileAsync(resolveBashBin(), [toPosix(scriptPath)], {
+          env: {
+            ...process.env,
+            PATH: `${toPosix(binDir)}${path.delimiter}${process.env.PATH ?? ""}`,
+            OPSCREW_BY_ID_DIR: toPosix(byIdDir),
+            OPSCREW_FSTAB_FILE: toPosix(fstabFile),
+            OPSCREW_WAIT_MAX_SECS: "2",
+          },
         });
+      } catch (err) {
+        const e = err as { code?: number; stderr?: string };
+        exitCode = typeof e.code === "number" ? e.code : 1;
+        stderr = e.stderr ?? "";
       }
-      state.snapshots.delete(id);
-      return ok("<DeleteSnapshotResponse><return>true</return></DeleteSnapshotResponse>");
+
+      const calls = (await readFile(logFile, "utf8"))
+        .split(/\r?\n/)
+        .filter((l) => l.trim() !== "");
+      const fstab = await readFile(fstabFile, "utf8");
+      return {
+        exitCode,
+        stderr,
+        calls,
+        fstab,
+        expectedDev: `${toPosix(byIdDir)}/nvme-Amazon_Elastic_Block_Store_${cleanVol}`,
+      };
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
     }
+  }
 
-    throw new Error(`Unexpected fake AWS call: target=${target} action=${action}`);
-  };
-
-  return { state, fetch };
-}
-
-describe("114 Wave 1 — stateful fake lifecycle: rotate, snapshots, restore, drill, destroy (T11403 & T11404)", () => {
-  const INSTANCE = "ec2-ebs:i-db111111111111111:vol-live1111111111111";
-
-  it("rotates password in-container over SSM without restart or CLI password, enforces ADR 0037 roles, and cleans up ephemeral SSM param even on error", async () => {
-    const literals: string[] = [];
-    const fake = createStatefulEc2DbFake();
-    const connector = createAwsConnector({
-      fetch: fake.fetch,
-      env,
-      redactor: makeRedactor(literals),
-      sleep: async () => undefined,
+  it("formats a genuinely empty disk (blkid -p rc=2 AND wipefs rc=0 empty), writes by-ID fstab (never UUID), and mounts only the live volume ID", async () => {
+    const res = await runMountScriptScenario({
+      volumeId: "vol-0123456789abcdef0",
+      extraVolumeId: "vol-09999999999999999",
+      blkidRc: 2,
+      blkidOut: "",
+      wipefsRc: 0,
+      wipefsOut: "",
     });
+    expect(res.exitCode).toBe(0);
+    expect(res.calls.some((c) => c.startsWith(`mkfs.ext4 -F ${res.expectedDev}`))).toBe(true);
+    expect(res.calls.some((c) => c.includes("vol09999999999999999"))).toBe(false);
+    expect(res.fstab).toContain(res.expectedDev);
+    expect(res.fstab).not.toMatch(/UUID=|LABEL=|\/dev\/xvdf/i);
+    expect(res.calls.some((c) => c.startsWith("mount "))).toBe(true);
+    expect(res.calls.some((c) => c.startsWith(`resize2fs ${res.expectedDev}`))).toBe(true);
+  });
 
-    await connector.setDatabasePassword?.({
+  it("never formats an existing ext4 volume (blkid -p rc=0 ext4) and mounts it by ID", async () => {
+    const res = await runMountScriptScenario({
+      volumeId: "vol-0123456789abcdef0",
+      blkidRc: 0,
+      blkidOut: "ext4",
+      wipefsRc: 0,
+      wipefsOut: "ext4",
+    });
+    expect(res.exitCode).toBe(0);
+    expect(res.calls.some((c) => c.startsWith("mkfs.ext4"))).toBe(false);
+    expect(res.fstab).toContain(res.expectedDev);
+    expect(res.calls.some((c) => c.startsWith("mount "))).toBe(true);
+  });
+
+  it("L1: refuses to format on blkid read error (rc=4), wipefs error (rc=1), non-ext4 filesystem, or residual disk signature", async () => {
+    const blkidErr = await runMountScriptScenario({
+      volumeId: "vol-0123456789abcdef0",
+      blkidRc: 4,
+      blkidOut: "",
+      wipefsRc: 0,
+      wipefsOut: "",
+    });
+    expect(blkidErr.exitCode).not.toBe(0);
+    expect(blkidErr.calls.some((c) => c.startsWith("mkfs.ext4"))).toBe(false);
+    expect(blkidErr.stderr).toContain("Refusing to format");
+
+    const wipefsErr = await runMountScriptScenario({
+      volumeId: "vol-0123456789abcdef0",
+      blkidRc: 2,
+      blkidOut: "",
+      wipefsRc: 1,
+      wipefsOut: "",
+    });
+    expect(wipefsErr.exitCode).not.toBe(0);
+    expect(wipefsErr.calls.some((c) => c.startsWith("mkfs.ext4"))).toBe(false);
+
+    const xfs = await runMountScriptScenario({
+      volumeId: "vol-0123456789abcdef0",
+      blkidRc: 0,
+      blkidOut: "xfs",
+      wipefsRc: 0,
+      wipefsOut: "xfs",
+    });
+    expect(xfs.exitCode).not.toBe(0);
+    expect(xfs.calls.some((c) => c.startsWith("mkfs.ext4"))).toBe(false);
+
+    const gpt = await runMountScriptScenario({
+      volumeId: "vol-0123456789abcdef0",
+      blkidRc: 2,
+      blkidOut: "",
+      wipefsRc: 0,
+      wipefsOut: "gpt",
+    });
+    expect(gpt.exitCode).not.toBe(0);
+    expect(gpt.calls.some((c) => c.startsWith("mkfs.ext4"))).toBe(false);
+  });
+
+  it("ebsVolumeByIdPath strips hyphens and never produces UUID or /dev/xvdf", () => {
+    expect(ebsVolumeByIdPath("vol-0a1b2c3d4e5f67890")).toBe(
+      "/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_vol0a1b2c3d4e5f67890",
+    );
+  });
+});
+
+describe("114 Wave 1 — scripts & connector invariants (B2, B3, B4, B5, B6, B7, B8, L2, L5, L6, L7, L9)", () => {
+  it("B2 + B3 + B4 + B5 + L6: password script uses Python 3 SigV4 (no aws CLI), -e NEW_PW (no value in argv), stdin sh -s for MySQL/MariaDB, truncates .bootstrap, waits for .initialized", () => {
+    const pgScript = buildEc2DbPasswordScript({
       region: "us-east-1",
-      instance: INSTANCE,
+      paramName: "/opscrew-db/shop/prod/password",
       user: "app_runtime",
-      password: SYNTHETIC_PW,
+      isPostgres: true,
+      isMariaDb: false,
     });
+    expect(pgScript).not.toContain("aws ssm get-parameter");
+    expect(pgScript).toContain("python3 -");
+    expect(pgScript).toContain("export NEW_PW");
+    expect(pgScript).toContain("docker exec -i -e NEW_PW 'opscrew-db'");
+    expect(pgScript).not.toContain('NEW_PW="$NEW_PW"');
+    expect(pgScript).toContain(".initialized");
+    expect(pgScript).toContain(": > '/var/lib/opscrew-db/.bootstrap'");
+    expect(pgScript).not.toContain("rm -f");
 
-    expect(literals).toContain(SYNTHETIC_PW);
-    // Ephemeral SSM parameter deleted immediately after command
-    expect(fake.state.ssmParams.size).toBe(0);
-    // SSM command text NEVER contains the password literal, never restarts the container, and sets ADR 0037 roles
-    const cmdText = fake.state.ssmCommands.map((c) => c.commands.join("\n")).join("\n");
-    expect(cmdText).not.toContain(SYNTHETIC_PW);
-    expect(cmdText).not.toContain("docker restart");
-    expect(cmdText).toContain("\\getenv pw NEW_PW");
-    expect(cmdText).toContain("CREATE ROLE app_owner");
-    expect(cmdText).toContain("CREATE ROLE app_runtime");
-    expect(cmdText).toContain("ALTER ROLE app_runtime WITH PASSWORD :'pw'");
-
-    // Even when SSM command fails, ephemeral SSM parameter is STILL deleted
-    const failingFake = createStatefulEc2DbFake({ failSsmPassword: true });
-    const failingConnector = createAwsConnector({
-      fetch: failingFake.fetch,
-      env,
-      redactor: makeRedactor(),
-      sleep: async () => undefined,
+    const mariaScript = buildEc2DbPasswordScript({
+      region: "us-east-1",
+      paramName: "/opscrew-db/shop/prod/password",
+      user: "opscrew",
+      isPostgres: false,
+      isMariaDb: true,
     });
-    await expect(
-      failingConnector.setDatabasePassword?.({
-        region: "us-east-1",
-        instance: INSTANCE,
-        user: "app_runtime",
-        password: SYNTHETIC_PW,
-      }),
-    ).rejects.toThrow(/Failed to update password/);
-    expect(failingFake.state.ssmParams.size).toBe(0);
+    expect(mariaScript).toContain("docker exec -i -e NEW_PW -e DB_USER 'opscrew-db' sh -s <<'EOSH'");
+    expect(mariaScript).toContain("mariadb --protocol=socket -u root");
+    expect(mariaScript).not.toContain("'''%s'''");
   });
 
-  it("manages EBS snapshots (list DLM + manual, take, delete, already gone)", async () => {
-    const fake = createStatefulEc2DbFake();
-    const connector = createAwsConnector({
-      fetch: fake.fetch,
-      env,
-      redactor: makeRedactor(),
-      sleep: async () => undefined,
-    });
-
-    const initial = await connector.listSnapshots({
-      region: "us-east-1",
-      identifierPrefix: INSTANCE,
-      service: "ec2-ebs-postgres",
-    });
-    expect(initial).toHaveLength(1);
-    expect(initial[0]?.automatic).toBe(true);
-
-    const taken = await connector.takeSnapshot({
-      region: "us-east-1",
-      service: "ec2-ebs-postgres",
-      instanceId: INSTANCE,
-      snapshotId: "manual-1",
-    });
-    expect(taken.id).toMatch(/^snap-/);
-
-    const listed = await connector.listSnapshots({
-      region: "us-east-1",
-      identifierPrefix: INSTANCE,
-      service: "ec2-ebs-postgres",
-    });
-    expect(listed).toHaveLength(2);
-
-    expect(
-      await connector.deleteSnapshot?.({
-        region: "us-east-1",
-        service: "ec2-ebs-postgres",
-        instance: INSTANCE,
-        snapshotId: taken.id,
+  it("B7 + B8 + L9: data task requires exact copy label (never falls back to live), restores PG as app_owner, and uses exact COUNT(*)", () => {
+    expect(() =>
+      buildEc2DbDataTaskScript({
+        engine: "postgres",
+        isMariaDb: false,
+        job: "check",
+        dbName: "app",
+        targetIsCopy: true,
       }),
-    ).toBe("deleted");
-    expect(
-      await connector.deleteSnapshot?.({
-        region: "us-east-1",
-        service: "ec2-ebs-postgres",
-        instance: INSTANCE,
-        snapshotId: taken.id,
-      }),
-    ).toBe("already gone");
-  });
+    ).toThrow(/exact copy identifier/i);
 
-  it("refuses on-machine restore/drill copy BEFORE creating any volume when host free memory is too low", async () => {
-    const fake = createStatefulEc2DbFake({ freeMemoryMb: EC2_DB_COPY_MIN_FREE_MEMORY_MB - 100 });
-    const connector = createAwsConnector({
-      fetch: fake.fetch,
-      env,
-      redactor: makeRedactor(),
-      sleep: async () => undefined,
-    });
-
-    const facts = await connector.readDatabase?.({
-      region: "us-east-1",
-      service: "ec2-ebs-postgres",
-      instance: INSTANCE,
-    });
-    expect(facts?.freeMemoryMb).toBe(EC2_DB_COPY_MIN_FREE_MEMORY_MB - 100);
-    expect(facts?.requiredCopyMemoryMb).toBe(EC2_DB_COPY_MIN_FREE_MEMORY_MB);
-
-    await expect(
-      connector.makeDatabaseCopy?.({
-        region: "us-east-1",
-        service: "ec2-ebs-postgres",
-        instance: INSTANCE,
-        snapshotId: "snap-dlm0001",
-        takenAt: "2026-12-27T03:00:00Z",
-        copyId: "copy-1",
-        marks: {
-          "opscrew-copy": "copy-1",
-          "opscrew-copy-of": INSTANCE,
-          "opscrew-copy-for": "drill",
-        },
-        task: {
-          mode: "ec2-ebs",
-          instance_id: "i-db111111111111111",
-          volume_id: "vol-live1111111111111",
-        },
-      }),
-    ).rejects.toThrow(/Not enough free memory/);
-
-    // ZERO copy volume created!
-    expect(fake.state.volumes.size).toBe(1);
-  });
-
-  it("runs on-machine drill & restore copy (mount by volume ID, --network none, stdio copy, cleanup, orphan detection)", async () => {
-    const fake = createStatefulEc2DbFake({ freeMemoryMb: 1024 });
-    const connector = createAwsConnector({
-      fetch: fake.fetch,
-      env,
-      redactor: makeRedactor(),
-      sleep: async () => undefined,
-    });
-
-    const marks = {
-      "opscrew-copy": "copy-drill-1",
-      "opscrew-copy-of": INSTANCE,
-      "opscrew-copy-for": "drill",
-    };
-    const taskOutput = {
-      mode: "ec2-ebs",
-      instance_id: "i-db111111111111111",
-      volume_id: "vol-live1111111111111",
+    const checkCopy = buildEc2DbDataTaskScript({
       engine: "postgres",
-      service: "ec2-ebs-postgres",
-    };
-
-    const copy = await connector.makeDatabaseCopy?.({
-      region: "us-east-1",
-      service: "ec2-ebs-postgres",
-      instance: INSTANCE,
-      snapshotId: "snap-dlm0001",
-      takenAt: "2026-12-27T03:00:00Z",
-      copyId: "copy-drill-1",
-      marks,
-      task: taskOutput,
+      isMariaDb: false,
+      job: "check",
+      dbName: "app",
+      copyId: "drill-abc123",
+      targetIsCopy: true,
     });
-    expect(copy?.instance).toMatch(/^ec2-ebs-copy:i-db111111111111111:vol-copy/);
+    expect(checkCopy).toContain("label=opscrew-copy=drill-abc123");
+    expect(checkCopy).toContain("OPSCREW_DATA failed reason=unreachable");
+    expect(checkCopy).not.toContain('TARGET="${COPY_CTR:-opscrew-db}"');
+    expect(checkCopy).toContain("SELECT count(*) FROM %I.%I");
+    expect(checkCopy).not.toContain("n_live_tup");
 
-    // Verify mount command used NVMe by-ID path (never UUID!) and started zero-network container of exact pinned image
-    const mountCmd = fake.state.ssmCommands.find((c) => c.comment.includes("mount copy volume"));
-    const mountScript = mountCmd?.commands.join("\n") ?? "";
-    expect(mountScript).toContain("/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_volcopy");
-    expect(mountScript).not.toMatch(/UUID=/i);
-    expect(mountScript).toContain("--network none");
-    expect(mountScript).toContain(EC2_DB_SPECS["ec2-ebs-postgres"].image);
-
-    // listDatabaseCopies sees the copy volume
-    const listed = await connector.listDatabaseCopies?.({
-      region: "us-east-1",
-      service: "ec2-ebs-postgres",
-      instance: INSTANCE,
-      marks,
+    const restorePg = buildEc2DbDataTaskScript({
+      engine: "postgres",
+      isMariaDb: false,
+      job: "copy",
+      dbName: "app",
+      copyId: "restore-xyz",
     });
-    expect(listed?.map((c) => c.id)).toEqual(["copy-drill-1"]);
-
-    // Drill check + Restore stdio copy
-    const checkEnd = await connector.runDataTask?.({
-      region: "us-east-1",
-      appName: "shop",
-      environment: "prod",
-      task: taskOutput,
-      run: "drill-1",
-      variables: { DATA_JOB: "check", DATA_NAME: "app" },
-      password: SYNTHETIC_PW,
-    });
-    expect(checkEnd?.lines.some((l) => l.includes("OPSCREW_DATA done databases=1"))).toBe(true);
-
-    const copyEnd = await connector.runDataTask?.({
-      region: "us-east-1",
-      appName: "shop",
-      environment: "prod",
-      task: taskOutput,
-      run: "restore-1",
-      variables: { DATA_JOB: "copy", DATA_NAME: "app" },
-      password: SYNTHETIC_PW,
-    });
-    expect(copyEnd?.lines.some((l) => l.includes("OPSCREW_DATA done tables=4 rows=120"))).toBe(
-      true,
+    expect(restorePg).toContain("label=opscrew-copy=restore-xyz");
+    expect(restorePg).toContain("psql -U app_owner -d 'app'");
+    expect(restorePg).not.toContain("pg_dump -U opscrew --clean");
+    expect(restorePg).toContain("CREATE SCHEMA public AUTHORIZATION app_owner;");
+    expect(restorePg).toContain(
+      "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO app_runtime;",
     );
 
-    // Cleanup removes container AND volume
-    await connector.deleteDatabaseCopy?.({
-      region: "us-east-1",
-      service: "ec2-ebs-postgres",
-      instance: INSTANCE,
-      copyId: "copy-drill-1",
-      marks,
+    const checkMaria = buildEc2DbDataTaskScript({
+      engine: "mysql",
+      isMariaDb: true,
+      job: "check",
+      dbName: "app",
+      copyId: "drill-maria",
+      targetIsCopy: true,
     });
-    expect(fake.state.volumes.size).toBe(1);
-    expect(fake.state.copyContainers.size).toBe(0);
-
-    // Orphaned container without a volume is STILL detected by listDatabaseCopies
-    fake.state.copyContainers.set("orphan-1", {
-      name: "opscrew-copy-orphan-1",
-      copyId: "orphan-1",
-      copyOf: INSTANCE,
-      copyFor: "drill",
-    });
-    const orphans = await connector.listDatabaseCopies?.({
-      region: "us-east-1",
-      service: "ec2-ebs-postgres",
-      instance: INSTANCE,
-      marks: { "opscrew-copy-of": INSTANCE, "opscrew-copy-for": "drill" },
-    });
-    expect(orphans?.map((c) => c.id)).toEqual(["orphan-1"]);
-    expect(orphans?.[0]?.kind).toBe("container");
+    expect(checkMaria).toContain("SELECT COUNT(*) FROM");
+    expect(checkMaria).not.toContain("table_rows");
   });
 
-  it("prepares destroy: default takes final snapshot + warns about DLM snapshots + stops DB instance; --delete-data deletes DLM snapshots", async () => {
-    const fakeKeep = createStatefulEc2DbFake();
-    const keepConnector = createAwsConnector({
-      fetch: fakeKeep.fetch,
-      env,
-      redactor: makeRedactor(),
-      sleep: async () => undefined,
-    });
+  it("L7: sanitizeCopySlug prevents collisions for long copy IDs with the same prefix", () => {
+    const a = sanitizeCopySlug(
+      "ec2-ebs-i-0123456789abcdef0-vol-0123456789abcdef0-restore-snap-00000001",
+    );
+    const b = sanitizeCopySlug(
+      "ec2-ebs-i-0123456789abcdef0-vol-0123456789abcdef0-restore-snap-00000002",
+    );
+    expect(a).not.toBe(b);
+    expect(a.length).toBeLessThanOrEqual(48);
+    expect(b.length).toBeLessThanOrEqual(48);
+  });
 
-    const keepPrep = await keepConnector.prepareDatabaseDestroy?.({
+  function makeEc2SsmFake(handlers: {
+    readonly freeMemMb?: number | "unreadable";
+    readonly snapshotXml?: string;
+    readonly finalSnapshotStatus?: "completed" | "error";
+    readonly describeVolumeFails?: boolean;
+    readonly ssmListFails?: boolean;
+    readonly ssmSendInvalidOnce?: boolean;
+    readonly copyVolumeXml?: string;
+    readonly copyContainersOut?: string;
+    readonly engineTag?: string;
+  }) {
+    const calls: Array<{ service: string; action: string; body: string }> = [];
+    let ssmInvocations = 0;
+    let sendAttempts = 0;
+    const redactorLiterals: string[] = [];
+
+    const fetchMock: FetchLike = async (url, init) => {
+      const target = String(
+        (init?.headers as Record<string, string> | undefined)?.["x-amz-target"] ?? "",
+      );
+      const body = typeof init?.body === "string" ? init.body : "";
+      const u = String(url);
+
+      if (target.startsWith("AmazonSSM.")) {
+        const action = target.replace("AmazonSSM.", "");
+        calls.push({ service: "ssm", action, body });
+        if (action === "PutParameter" || action === "DeleteParameter") {
+          return new Response("{}", { status: 200 });
+        }
+        if (action === "SendCommand") {
+          sendAttempts += 1;
+          if (handlers.ssmSendInvalidOnce && sendAttempts === 1) {
+            return new Response(
+              JSON.stringify({ __type: "InvalidInstanceId", message: "not online" }),
+              { status: 400 },
+            );
+          }
+          if (handlers.ssmListFails && body.includes("list restore/drill copy containers")) {
+            return new Response(
+              JSON.stringify({ __type: "InternalServerError", message: "ssm down" }),
+              { status: 500 },
+            );
+          }
+          ssmInvocations += 1;
+          return new Response(
+            JSON.stringify({ Command: { CommandId: `cmd-${ssmInvocations}` } }),
+            { status: 200 },
+          );
+        }
+        if (action === "GetCommandInvocation") {
+          const lastSend = [...calls].reverse().find((c) => c.action === "SendCommand");
+          const sentBody = lastSend?.body ?? "";
+          let stdout = "ok";
+          let exitCode = 0;
+          if (sentBody.includes("free -m")) {
+            if (handlers.freeMemMb === "unreadable") {
+              stdout = "";
+              exitCode = 1;
+            } else {
+              stdout = String(handlers.freeMemMb ?? 512);
+            }
+          } else if (sentBody.includes("docker ps -a")) {
+            stdout = handlers.copyContainersOut ?? "";
+          } else if (sentBody.includes("OPSCREW_DATA")) {
+            stdout =
+              "OPSCREW_DATA count database=app tables=3 rows=42\nOPSCREW_DATA done databases=1 tables=3 rows=42\n";
+          }
+          return new Response(
+            JSON.stringify({
+              Status: exitCode === 0 ? "Success" : "Failed",
+              ResponseCode: exitCode,
+              StandardOutputContent: stdout,
+              StandardErrorContent: exitCode === 0 ? "" : "command error",
+            }),
+            { status: 200 },
+          );
+        }
+      }
+
+      const params = new URLSearchParams(body);
+      const action = params.get("Action") ?? u;
+      calls.push({ service: "ec2", action, body });
+
+      if (action === "DescribeVolumes") {
+        if (handlers.describeVolumeFails) {
+          return new Response(
+            `<Response><Errors><Error><Code>InvalidVolume.NotFound</Code><Message>volume unreadable</Message></Error></Errors></Response>`,
+            { status: 400 },
+          );
+        }
+        if (
+          params.get("Filter.1.Name") === "tag-key" ||
+          params.get("Filter.1.Name") === "tag:opscrew-copy"
+        ) {
+          return new Response(
+            handlers.copyVolumeXml ??
+              `<DescribeVolumesResponse><volumeSet/></DescribeVolumesResponse>`,
+            { status: 200 },
+          );
+        }
+        const volId = params.get("VolumeId.1") ?? "vol-0live1234";
+        const engineXml =
+          handlers.engineTag === ""
+            ? ""
+            : `<item><key>OpsCrewDbEngine</key><value>${handlers.engineTag ?? "ec2-ebs-postgres"}</value></item>`;
+        return new Response(
+          `<DescribeVolumesResponse><volumeSet><item><volumeId>${volId}</volumeId><size>20</size><availabilityZone>us-east-1a</availabilityZone><status>${volId.includes("copy") ? "available" : "in-use"}</status><tagSet><item><key>OpsCrewApp</key><value>shop</value></item><item><key>OpsCrewEnv</key><value>prod</value></item>${engineXml}</tagSet></item></volumeSet></DescribeVolumesResponse>`,
+          { status: 200 },
+        );
+      }
+      if (action === "DescribeInstances") {
+        return new Response(
+          `<DescribeInstancesResponse><reservationSet><item><instancesSet><item><instanceId>i-0db1234</instanceId><instanceType>t4g.micro</instanceType><instanceState><name>running</name></instanceState><tagSet><item><key>OpsCrewDbHost</key><value>true</value></item></tagSet></item></instancesSet></item></reservationSet></DescribeInstancesResponse>`,
+          { status: 200 },
+        );
+      }
+      if (action === "DescribeSnapshots") {
+        if (params.get("SnapshotId.1")) {
+          const snapId = params.get("SnapshotId.1");
+          const status = handlers.finalSnapshotStatus ?? "completed";
+          return new Response(
+            `<DescribeSnapshotsResponse><snapshotSet><item><snapshotId>${snapId}</snapshotId><status>${status}</status></item></snapshotSet></DescribeSnapshotsResponse>`,
+            { status: 200 },
+          );
+        }
+        return new Response(
+          handlers.snapshotXml ??
+            `<DescribeSnapshotsResponse><snapshotSet><item><snapshotId>snap-0dlm111</snapshotId><status>completed</status><startTime>2026-12-27T03:00:00Z</startTime><volumeSize>20</volumeSize><tagSet><item><key>OpsCrewSnapshot</key><value>dlm</value></item><item><key>OpsCrewApp</key><value>shop</value></item><item><key>OpsCrewEnv</key><value>prod</value></item><item><key>OpsCrewDbEngine</key><value>ec2-ebs-postgres</value></item></tagSet></item></snapshotSet></DescribeSnapshotsResponse>`,
+          { status: 200 },
+        );
+      }
+      if (action === "CreateSnapshot") {
+        return new Response(
+          `<CreateSnapshotResponse><snapshotId>snap-0final999</snapshotId><status>pending</status><startTime>2026-12-27T12:00:00Z</startTime></CreateSnapshotResponse>`,
+          { status: 200 },
+        );
+      }
+      if (action === "CreateVolume") {
+        return new Response(
+          `<CreateVolumeResponse><volumeId>vol-0copy9999</volumeId><status>creating</status></CreateVolumeResponse>`,
+          { status: 200 },
+        );
+      }
+      if (
+        action === "AttachVolume" ||
+        action === "DetachVolume" ||
+        action === "DeleteVolume" ||
+        action === "DeleteSnapshot" ||
+        action === "StopInstances"
+      ) {
+        return new Response(`<${action}Response/>`, { status: 200 });
+      }
+      return new Response("{}", { status: 200 });
+    };
+
+    const connector = createAwsConnector({
+      env,
+      fetch: fetchMock,
+      redactor: makeRedactor(redactorLiterals),
+      sleep: async () => undefined,
+      maxPollAttempts: 3,
+    });
+    return { connector, calls, redactorLiterals };
+  }
+
+  it("B3 + L6: setDatabasePassword retries SSM registration, reads OpsCrewDbEngine from volume (MariaDB vs Postgres), and fails if tag missing", async () => {
+    const ok = makeEc2SsmFake({ ssmSendInvalidOnce: true, engineTag: "ec2-ebs-mariadb" });
+    await ok.connector.setDatabasePassword?.({
+      region: "us-east-1",
+      instance: "ec2-ebs:i-0db1234:vol-0live1234",
+      user: "opscrew",
+      password: SYNTHETIC_PW,
+    });
+    const sendCalls = ok.calls.filter((c) => c.action === "SendCommand");
+    expect(sendCalls.length).toBe(2);
+    expect(sendCalls[1]?.body).toContain("mariadb --protocol=socket -u root");
+    expect(sendCalls[1]?.body).not.toContain(SYNTHETIC_PW);
+
+    const missingTag = makeEc2SsmFake({ engineTag: "" });
+    await expect(
+      missingTag.connector.setDatabasePassword?.({
+        region: "us-east-1",
+        instance: "ec2-ebs:i-0db1234:vol-0live1234",
+        user: "opscrew",
+        password: SYNTHETIC_PW,
+      }),
+    ).rejects.toThrow(/OpsCrewDbEngine/i);
+  });
+
+  it("L2: refuses makeDatabaseCopy when free memory is unreadable OR below 384 MiB before creating any volume", async () => {
+    for (const freeMemMb of ["unreadable", 128] as const) {
+      const { connector, calls } = makeEc2SsmFake({ freeMemMb });
+      await expect(
+        connector.makeDatabaseCopy?.({
+          region: "us-east-1",
+          service: "ec2-ebs-postgres",
+          instance: "ec2-ebs:i-0db1234:vol-0live1234",
+          snapshotId: "snap-0dlm111",
+          takenAt: "2026-12-27T03:00:00Z",
+          copyId: "copy-low-mem",
+          marks: { "opscrew-copy": "copy-low-mem", "opscrew-copy-for": "drill" },
+          task: { mode: "ec2-ebs", instance_id: "i-0db1234", volume_id: "vol-0live1234" },
+        }),
+      ).rejects.toThrow(
+        freeMemMb === "unreadable"
+          ? /Could not read free memory/i
+          : new RegExp(`${EC2_DB_COPY_MIN_FREE_MEMORY_MB} MiB`),
+      );
+      expect(calls.some((c) => c.action === "CreateVolume")).toBe(false);
+    }
+  });
+
+  it("L5: listSnapshots strictly filters by volume-id + OpsCrewApp + OpsCrewEnv and stops if instance ID is missing", async () => {
+    const { connector, calls } = makeEc2SsmFake({
+      snapshotXml: `<DescribeSnapshotsResponse><snapshotSet>
+        <item><snapshotId>snap-0mine</snapshotId><status>completed</status><startTime>2026-12-27T03:00:00Z</startTime><volumeSize>20</volumeSize><tagSet><item><key>OpsCrewApp</key><value>shop</value></item><item><key>OpsCrewEnv</key><value>prod</value></item><item><key>OpsCrewSnapshot</key><value>dlm</value></item></tagSet></item>
+        <item><snapshotId>snap-0otherapp</snapshotId><status>completed</status><startTime>2026-12-27T04:00:00Z</startTime><volumeSize>20</volumeSize><tagSet><item><key>OpsCrewApp</key><value>other</value></item><item><key>OpsCrewEnv</key><value>prod</value></item></tagSet></item>
+      </snapshotSet></DescribeSnapshotsResponse>`,
+    });
+    const list = await connector.listSnapshots({
+      region: "us-east-1",
+      identifierPrefix: "ec2-ebs:i-0db1234:vol-0live1234",
+      service: "ec2-ebs-postgres",
+    });
+    expect(list.map((s) => s.id)).toEqual(["snap-0mine"]);
+    const descCall = calls.find((c) => c.action === "DescribeSnapshots");
+    expect(descCall?.body).toContain("tag%3AOpsCrewApp");
+    expect(descCall?.body).toContain("tag%3AOpsCrewEnv");
+
+    await expect(
+      connector.listSnapshots({
+        region: "us-east-1",
+        identifierPrefix: "",
+        service: "ec2-ebs-postgres",
+      }),
+    ).rejects.toThrow(/refusing to list snapshots/i);
+  });
+
+  it("L7: listDatabaseCopies throws on SSM failure instead of pretending zero copy containers exist", async () => {
+    const { connector } = makeEc2SsmFake({ ssmListFails: true });
+    await expect(
+      connector.listDatabaseCopies?.({
+        region: "us-east-1",
+        service: "ec2-ebs-postgres",
+        instance: "ec2-ebs:i-0db1234:vol-0live1234",
+        marks: { "opscrew-copy-for": "drill" },
+      }),
+    ).rejects.toThrow(/ssm down|500/i);
+  });
+
+  it("B6: prepareDatabaseDestroy fails closed if volume cannot be read or final snapshot fails, and waits for completed snapshot otherwise", async () => {
+    const volErr = makeEc2SsmFake({ describeVolumeFails: true });
+    await expect(
+      volErr.connector.prepareDatabaseDestroy?.({
+        region: "us-east-1",
+        service: "ec2-ebs-postgres",
+        instance: "ec2-ebs:i-0db1234:vol-0live1234",
+        deleteData: false,
+      }),
+    ).rejects.toThrow();
+
+    const snapErr = makeEc2SsmFake({ finalSnapshotStatus: "error" });
+    await expect(
+      snapErr.connector.prepareDatabaseDestroy?.({
+        region: "us-east-1",
+        service: "ec2-ebs-postgres",
+        instance: "ec2-ebs:i-0db1234:vol-0live1234",
+        deleteData: false,
+      }),
+    ).rejects.toThrow(/failed in AWS/i);
+
+    const ok = makeEc2SsmFake({ finalSnapshotStatus: "completed" });
+    const res = await ok.connector.prepareDatabaseDestroy?.({
       region: "us-east-1",
       service: "ec2-ebs-postgres",
-      instance: INSTANCE,
+      instance: "ec2-ebs:i-0db1234:vol-0live1234",
       deleteData: false,
     });
-    expect(keepPrep?.finalSnapshotId).toMatch(/^snap-/);
-    expect(keepPrep?.finalSnapshotMonthlyUsd).toBe(1);
-    expect(keepPrep?.stoppedInstanceId).toBe("i-db111111111111111");
-    expect(fakeKeep.state.instanceState).toBe("stopped");
-    expect(keepPrep?.remainingSnapshots?.length).toBe(1);
-    expect(keepPrep?.warnings?.join("\n")).toContain("DLM");
-    expect(keepPrep?.warnings?.join("\n")).toContain("$0.05/GB-mo");
-
-    // --delete-data skips final snapshot, deletes tagged DLM snapshots, stops DB instance
-    const fakeDelete = createStatefulEc2DbFake();
-    const deleteConnector = createAwsConnector({
-      fetch: fakeDelete.fetch,
-      env,
-      redactor: makeRedactor(),
-      sleep: async () => undefined,
-    });
-
-    const delPrep = await deleteConnector.prepareDatabaseDestroy?.({
-      region: "us-east-1",
-      service: "ec2-ebs-postgres",
-      instance: INSTANCE,
-      deleteData: true,
-    });
-    expect(delPrep?.finalSnapshotId).toBeUndefined();
-    expect(delPrep?.deletedSnapshots).toEqual(["snap-dlm0001"]);
-    expect(delPrep?.remainingSnapshots).toBeUndefined();
-    expect(delPrep?.stoppedInstanceId).toBe("i-db111111111111111");
-    expect(fakeDelete.state.snapshots.size).toBe(0);
-    expect(fakeDelete.state.instanceState).toBe("stopped");
+    expect(res?.finalSnapshotId).toBe("snap-0final999");
+    expect(res?.stoppedInstanceId).toBe("i-0db1234");
+    expect(
+      ok.calls.some((c) => c.action === "DescribeSnapshots" && c.body.includes("snap-0final999")),
+    ).toBe(true);
   });
 });

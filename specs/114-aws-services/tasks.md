@@ -22,7 +22,7 @@ request per wave.
 Goal: ship `ec2-ebs-postgres`, `ec2-ebs-mysql`, and `ec2-ebs-mariadb` end-to-end (connection,
 `rotate`, restore, drill, `destroy`, and whole-monthly-price comparison with endpoints included).
 
-- [x] T11401 (shared: contracts, plan-schema) Wave 1 contracts, schema validation, and SecOps policies
+- [ ] T11401 (shared: contracts, plan-schema) Wave 1 contracts, schema validation, and SecOps policies
   - **Owns:** `packages/contracts/src/managed-provider.ts`, `packages/plan-schema/src/aws.ts`,
     `packages/plan-schema/schemas/plan.schema.json`, `packages/secops/src/policies/aws.ts`,
     and their unit tests
@@ -38,7 +38,7 @@ Goal: ship `ec2-ebs-postgres`, `ec2-ebs-mysql`, and `ec2-ebs-mariadb` end-to-end
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/contracts --filter=@opscrew/plan-schema --filter=@opscrew/secops`
   - **Effort:** high. **Size:** M.
 
-- [x] T11402 Wave 1 EC2 + EBS container DB design, all-in price comparison (endpoints included), HCL, and connection
+- [ ] T11402 Wave 1 EC2 + EBS container DB design, all-in price comparison (endpoints included), HCL, and connection
   - **Owns:** `packages/providers/aws/src/{pricing,design,overrides,app-services,ec2-db}.ts`,
     `packages/providers/aws/src/hcl/{index,ec2-db}.ts`,
     `packages/agents/src/aws/{design,provision}.ts`,
@@ -60,7 +60,7 @@ Goal: ship `ec2-ebs-postgres`, `ec2-ebs-mysql`, and `ec2-ebs-mariadb` end-to-end
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/provider-aws && pnpm --filter @opscrew/agents exec vitest run src/aws src/provision`
   - **Effort:** xhigh. **Size:** L.
 
-- [x] T11403 Wave 1 EC2 + EBS container DB `rotate`, snapshots, restore, and ADR 0034 drill
+- [ ] T11403 Wave 1 EC2 + EBS container DB `rotate`, snapshots, restore, and ADR 0034 drill
   - **Owns:** `packages/providers/aws/src/{connector,ec2-db-copy}.ts`,
     `packages/agents/src/rotate/cloud-database.ts`,
     `packages/agents/src/snapshot/{cloud,cloud-restore,cloud-drill,cloud-copy}.ts`,
@@ -79,7 +79,7 @@ Goal: ship `ec2-ebs-postgres`, `ec2-ebs-mysql`, and `ec2-ebs-mariadb` end-to-end
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/provider-aws && pnpm --filter @opscrew/agents exec vitest run src/rotate/cloud src/snapshot/cloud`
   - **Effort:** xhigh. **Size:** L.
 
-- [x] T11404 Wave 1 EC2 + EBS container DB `destroy`, `status`, docs, and 6-dimension gate
+- [ ] T11404 Wave 1 EC2 + EBS container DB `destroy`, `status`, docs, and 6-dimension gate
   - **Owns:** `packages/agents/src/aws/operations.ts`, `packages/providers/aws/src/app-services.ts`
     (enable Wave 1 service IDs once gate passes), `packages/providers/aws/src/hcl.validate.test.ts`,
     `docs/guide/aws.md`, `docs/guide/snapshots.md`, and their unit tests

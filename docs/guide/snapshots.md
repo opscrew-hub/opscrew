@@ -177,17 +177,19 @@ daily backups can't be turned off or taken more or less often.
 
 For an AWS app using `ec2-ebs-postgres`, `ec2-ebs-mysql`, or `ec2-ebs-mariadb`:
 
-- **Snapshots:** Amazon DLM schedules daily EBS snapshots of the dedicated encrypted data volume
-  (holding both data files and WAL/redo logs together for crash consistency; `$0.05/GB-mo` incremental).
-  `opscrew snapshot`, `snapshot list`, and `snapshot delete` manage on-demand EC2 EBS snapshots.
+- **Snapshots:** Amazon Data Lifecycle Manager schedules daily EBS snapshots of the dedicated
+  encrypted data disk (holding both data files and write-ahead/redo logs on one disk so snapshots
+  recover cleanly after a sudden stop; `$0.05/GB-mo` incremental). `opscrew snapshot`, `snapshot list`,
+  and `snapshot delete` manage on-demand EC2 EBS snapshots scoped to this app and environment.
 - **Restore (`opscrew restore <id>`) and drill (`opscrew restore --drill`):** run directly on the
   database machine (never launching a public throwaway instance). OpsCrew checks free memory on the
-  machine first and refuses before any change if memory is too low. It takes a safety snapshot (for
-  restore), creates and attaches a temporary encrypted `gp3` volume from `<id>` mounted strictly by its
-  NVMe volume ID (never by UUID), starts a second container of the exact same pinned image with
-  `--network none` and bounded memory, verifies or copies into the live container through standard
-  streams without changing the live machine, private IP, or Terraform state, and removes the container
-  and volume on every outcome. `opscrew destroy` refuses while any copy volume or container remains.
+  machine first and refuses before any change if free memory is unreadable or too low. It takes a
+  safety snapshot (for restore), creates and attaches a temporary encrypted `gp3` volume from `<id>`
+  mounted strictly by its EBS volume ID (never by UUID), starts a second container of the exact same
+  pinned image with no network access and a memory limit, counts every table's rows or restores into
+  the live container (keeping PostgreSQL table ownership on `app_owner`) without changing the live
+  machine, private IP, or Terraform state, and removes the container and volume on every outcome.
+  `opscrew destroy` refuses while any copy volume or container remains.
 
 **On Azure, `--keep` counts for the snapshots you took by hand too:** Azure keeps both kinds equally
 long. A lower number deletes the older ones of both once `npx opscrew provision` has set it. On AWS and

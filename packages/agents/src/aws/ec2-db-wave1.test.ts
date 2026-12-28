@@ -1,328 +1,402 @@
-/**
- * Wave 1 6-dimension end-to-end gate tests in `@opscrew/agents` (Feature 114, T11402–T11404):
- * proves design pricing comparison, status, rotate, snapshots, on-machine drill/restore memory
- * guard & orphan check, and destroy final-snapshot / --delete-data DLM cleanup all work together.
- */
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import type {
-  IacApplyResult,
-  IacEngine,
-  ManagedCloudConnector,
-  ManagedCloudDatabaseCopy,
-  ManagedCloudDatabaseFacts,
-  ManagedCloudSnapshotEntry,
-  PlanSummary,
-} from "@opscrew/contracts";
-import { type ProjectFacts, type Requirements, RequirementsSchema } from "@opscrew/plan-schema";
+import type { IacEngine, ManagedCloudConnector } from "@opscrew/contracts";
+import { type DeployPlan, type ProjectFacts, RequirementsSchema } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
-import { rotateCloudDatabase } from "../rotate/cloud-database";
-import { requireNoCopies } from "../snapshot/cloud-copy";
+import { storeManagedValues } from "../provision/managed-values";
 import { requireEnoughCopyMemory } from "../snapshot/cloud-drill";
-import { createTestPhaseDeps } from "../testing";
+import { createTestPhaseDeps } from "../testing/deps";
+import { readAppValues, writeAppValues } from "../values/record";
 import { runAwsDesign } from "./design";
-import { loadAwsPlugin } from "./loader";
-import { runAwsDestroy, runAwsStatus } from "./operations";
+import { runAwsDestroy, runAwsSnapshotList, runAwsStatus } from "./operations";
+import { awsValueStore } from "./provision";
 
-const tmpDirs: string[] = [];
+const cleanupDirs: string[] = [];
 
 afterEach(async () => {
-  while (tmpDirs.length > 0) {
-    const dir = tmpDirs.pop();
+  while (cleanupDirs.length > 0) {
+    const dir = cleanupDirs.pop();
     if (dir) await rm(dir, { recursive: true, force: true });
   }
 });
 
-function makeFakeEngine(outputs: Record<string, unknown>): IacEngine {
-  return {
-    name: "tofu",
-    init: async () => undefined,
-    validate: async () => ({ valid: true, diagnostics: [] }),
-    plan: async (_dir: string, planFile: string) =>
-      ({
-        planFile,
-        planHash: "a".repeat(64),
-        counts: { create: 0, update: 0, delete: 3, replace: 0 },
-        hasDestroy: true,
-        changes: [
-          { address: "aws_instance.db", type: "aws_instance", name: "db", action: "delete" },
-          { address: "aws_ebs_volume.db", type: "aws_ebs_volume", name: "db", action: "delete" },
-          {
-            address: "aws_dlm_lifecycle_policy.db",
-            type: "aws_dlm_lifecycle_policy",
-            name: "db",
-            action: "delete",
-          },
-        ],
-        planJson: { resource_changes: [] },
-      }) as unknown as PlanSummary,
-    apply: async () =>
-      ({
-        ok: true,
-        outputs,
-        rawOutput: "",
-        durationMs: 10,
-      }) as unknown as IacApplyResult,
-    output: async () => outputs,
-    stateResources: async () => ["aws_instance.db", "aws_ebs_volume.db"],
-  } as unknown as IacEngine;
+async function makeWorkspace() {
+  const root = await mkdtemp(path.join(process.env.OPSCREW_TEST_TMP || os.tmpdir(), "ec2-db-w1-"));
+  cleanupDirs.push(root);
+  await mkdir(path.join(root, "infra"), { recursive: true });
+  const deps = await createTestPhaseDeps({ root });
+  return { root, deps };
 }
 
-const baseFacts: ProjectFacts = {
-  name: "shop",
-  appKind: "fullstack",
-  languages: ["typescript"],
-  frameworks: [{ name: "nextjs", path: "." }],
-  platformExport: { platform: "none", evidence: [] },
-  build: {},
-  docker: {},
-  port: 3000,
-  runtimeVersions: { node: "22" },
-  packageManager: "pnpm",
-  healthEndpoint: "/health",
-  monorepo: false,
-  appDir: ".",
-  services: [{ kind: "postgres", evidence: ["dependency:pg"], variable: "DATABASE_URL" }],
-  envVars: [
-    {
-      name: "DATABASE_URL",
-      files: ["src/db.ts"],
-      clientExposed: false,
-      secretLikely: true,
-      urlScheme: "postgres",
-    },
-  ],
-  git: { owner: "acme", repo: "shop", defaultBranch: "main" },
-};
+function makeFakeEngine(outputs: Record<string, unknown>, destroyCount = 3): IacEngine {
+  return {
+    binary: "tofu",
+    version: async () => "1.9.0",
+    init: async () => undefined,
+    validate: async () => ({ valid: true, errors: [] }),
+    plan: async (_dir, planFile) => ({
+      planFile,
+      planHash: "a".repeat(64),
+      changes:
+        destroyCount > 0
+          ? [
+              {
+                address: "aws_instance.db",
+                type: "aws_instance",
+                name: "db",
+                action: "delete" as const,
+              },
+              {
+                address: "aws_ebs_volume.db",
+                type: "aws_ebs_volume",
+                name: "db",
+                action: "delete" as const,
+              },
+            ]
+          : [],
+      counts: { create: 0, update: 0, delete: destroyCount, replace: 0 },
+      hasDestroy: destroyCount > 0,
+      planJson: { resource_changes: [] },
+    }),
+    apply: async () => ({ ok: true, rawOutput: "", outputs, durationMs: 10 }),
+    output: async () => outputs,
+    stateList: async () => [],
+  };
+}
 
-const baseRequirements: Requirements = RequirementsSchema.parse({
-  schemaVersion: 1,
-  answeredAt: "2026-12-27T12:00:00.000Z",
-  expectedMonthlyUsers: "1k-10k",
-  budgetMonthly: { amount: 200, currency: "USD" },
-  provider: "aws",
-  region: "us-east",
-  uptime: "high",
-  dataCriticality: "important",
-  dnsProvider: "none",
-});
+function makeFakeConnector(overrides: Partial<ManagedCloudConnector> = {}): ManagedCloudConnector {
+  return {
+    verifyCredentials: async () => ({ ok: true, accountId: "123456789012" }),
+    readStatus: async ({ region, computeKind }) => ({
+      region,
+      healthy: true,
+      compute: { kind: computeKind, status: "ACTIVE", runningCount: 2, desiredCount: 2 },
+      services: [],
+    }),
+    readLogs: async () => [],
+    writeSecrets: async ({ writes }) => writes.map((w) => w.name),
+    listSnapshots: async () => [],
+    takeSnapshot: async ({ service, snapshotId }) => ({
+      id: snapshotId,
+      service,
+      engine: "postgres",
+      createdAt: "2026-12-27T00:00:00Z",
+      status: "available",
+    }),
+    listDatabaseCopies: async () => [],
+    readDatabase: async ({ instance }) => ({
+      size: "t4g.micro",
+      storageGb: 20,
+      keepsDays: 7,
+      monthlyUsd: 8.62,
+      placement: "dedicated",
+      instanceId: instance.split(":")[1] ?? "i-0db1234",
+      volumeId: instance.split(":")[2] ?? "vol-0live1234",
+      freeMemoryMb: 512,
+      requiredCopyMemoryMb: 384,
+    }),
+    ...overrides,
+  };
+}
 
-describe("114 Wave 1 — agents 6-dimension gate (design, status, rotate, drill/restore guards, destroy)", () => {
-  it("design shows all-in endpoint-inclusive price comparison and supports --set database.service=ec2-ebs-postgres", async () => {
-    const root = await mkdtemp(path.join(os.tmpdir(), "opscrew-114-design-"));
-    tmpDirs.push(root);
-    const deps = await createTestPhaseDeps({ root });
-
-    const res = await runAwsDesign(deps, {
-      preview: true,
-      optionId: "aws-production-ha",
-      setFlags: ["database.service=ec2-ebs-postgres"],
-      facts: baseFacts,
-      requirements: baseRequirements,
-      allowWorkspaceFallback: true,
+describe("114 Wave 1 — Agent integration & 6-dimension gate (T11404, B1, B6, B8, L2, L5, L8)", () => {
+  it("designs dedicated EC2+EBS behind NAT Gateway, refuses colocated on ec2-compose (B1), and reports all-in price", async () => {
+    const { deps } = await makeWorkspace();
+    const facts: ProjectFacts = {
+      appKind: "fullstack",
+      languages: ["typescript"],
+      services: [{ kind: "postgres", evidence: ["pg"] }],
+      cronJobs: [],
+      envVars: [{ name: "DATABASE_URL", secret: true, required: true, evidence: [] }],
+      ports: [3000],
+      healthPaths: ["/health"],
+      platformExports: [],
+      warnings: [],
+    };
+    const requirements = RequirementsSchema.parse({
+      answeredAt: "2026-12-27T00:00:00Z",
+      region: "us-east",
+      expectedMonthlyUsers: "1k-10k",
+      uptime: "high",
+      dataCriticality: "important",
+      budgetMonthly: { amount: 200, currency: "USD" },
     });
 
-    expect(res.target.components.database?.service).toBe("ec2-ebs-postgres");
-    expect(res.target.components.database?.config.placement).toBe("dedicated");
-    expect(res.target.components.database?.monthlyCostUsd).toBe(8.62);
-    const allLines = res.lines.join("\n");
-    expect(allLines).toContain("1.60");
-    expect(allLines).toContain("8.62");
-    expect(allLines).toContain("14.60");
-    expect(allLines).toContain("14.00");
+    const dedicated = await runAwsDesign(deps, {
+      facts,
+      requirements,
+      preset: "production-ha",
+      setFlags: ["database.service=ec2-ebs-postgres"],
+      allowWorkspaceFallback: true,
+    });
+    expect(dedicated.target.components.database?.service).toBe("ec2-ebs-postgres");
+    expect(dedicated.target.components.database?.config.placement).toBe("dedicated");
+    expect(dedicated.plan.cost.monthly.amount).toBeGreaterThan(0);
+
+    await expect(
+      runAwsDesign(deps, {
+        facts,
+        requirements: RequirementsSchema.parse({
+          answeredAt: "2026-12-27T00:00:00Z",
+          region: "us-east",
+          expectedMonthlyUsers: "1k-10k",
+          uptime: "standard",
+          dataCriticality: "important",
+          budgetMonthly: { amount: 200, currency: "USD" },
+        }),
+        preset: "lean",
+        setFlags: ["database.service=ec2-ebs-postgres"],
+        allowWorkspaceFallback: true,
+      }),
+    ).rejects.toThrow(/not supported yet/i);
   });
 
-  it("status reports DB instance, EBS volume, and DLM daily snapshot schedule", async () => {
-    const root = await mkdtemp(path.join(os.tmpdir(), "opscrew-114-status-"));
-    tmpDirs.push(root);
-    const deps = await createTestPhaseDeps({ root });
+  it("B8: awsValueStore sets BOTH app_runtime AND app_owner passwords and writes separate release-db secret on provision and rotate", async () => {
+    const { deps } = await makeWorkspace();
     const designed = await runAwsDesign(deps, {
-      optionId: "aws-production-ha",
+      facts: {
+        appKind: "fullstack",
+        languages: ["typescript"],
+        services: [{ kind: "postgres", evidence: ["pg"] }],
+        cronJobs: [],
+        envVars: [{ name: "DATABASE_URL", secret: true, required: true, evidence: [] }],
+        ports: [3000],
+        healthPaths: ["/health"],
+        platformExports: [],
+        warnings: [],
+      },
+      requirements: RequirementsSchema.parse({
+        answeredAt: "2026-12-27T00:00:00Z",
+        region: "us-east",
+        expectedMonthlyUsers: "1k-10k",
+        uptime: "high",
+        dataCriticality: "important",
+        budgetMonthly: { amount: 200, currency: "USD" },
+      }),
+      preset: "production-ha",
       setFlags: ["database.service=ec2-ebs-postgres"],
-      facts: baseFacts,
-      requirements: baseRequirements,
       allowWorkspaceFallback: true,
     });
 
-    const infraDir = path.resolve(root, designed.plan.infra.dir);
-    await mkdir(infraDir, { recursive: true });
-    await writeFile(
-      path.join(infraDir, "terraform.tfstate"),
-      '{"version":4,"resources":[]}',
-      "utf8",
-    );
+    const setPwCalls: Array<{ user: string; password: string; instance: string }> = [];
+    const secretWrites: Array<{ store: string; name: string; value: string }> = [];
+    const connector = makeFakeConnector({
+      setDatabasePassword: async (input) => {
+        setPwCalls.push({ user: input.user, password: input.password, instance: input.instance });
+      },
+      writeSecrets: async ({ writes }) => {
+        secretWrites.push(...writes);
+        return writes.map((w) => w.name);
+      },
+    });
 
-    const dbInstance = "ec2-ebs:i-db123:vol-db456";
-    const connector: Partial<ManagedCloudConnector> = {
-      verifyCredentials: async () => ({ ok: true, accountId: "123456789012" }),
-      readStatus: async () => ({
-        healthy: true,
-        region: "us-east-1",
-        accountId: "123456789012",
-        compute: { kind: "ecs-fargate", status: "ACTIVE", desiredCount: 2, runningCount: 2 },
-        services: [],
-      }),
-      readDatabase: async (): Promise<ManagedCloudDatabaseFacts> => ({
-        size: "t4g.micro",
-        storageGb: 20,
-        keepsDays: 7,
-        placement: "dedicated",
-        instanceId: "i-db123",
-        volumeId: "vol-db456",
-        freeMemoryMb: 600,
-        requiredCopyMemoryMb: 384,
-      }),
+    const outputs = {
+      database_host: "10.0.10.5",
+      database_port: "5432",
+      database_name: "app",
+      database_user: "app_runtime",
+      database_instance: "ec2-ebs:i-0db1234:vol-0live1234",
     };
+    const runtimePw = ["Synthetic", "Runtime", "Pw123"].join("-");
+    const store = awsValueStore(deps, {
+      plan: designed.plan,
+      target: designed.target,
+      connector,
+    });
+
+    await storeManagedValues(deps, {
+      ...store,
+      outputs,
+      hash: "h".repeat(64),
+      action: "aws-secrets-write",
+      again: "opscrew provision",
+      values: {
+        names: ["DATABASE_URL"],
+        buildArgs: {},
+        connected: { database: true },
+        changes: async () => ({
+          values: [
+            {
+              name: "DATABASE_URL",
+              value: `postgresql://app_runtime:${runtimePw}@10.0.10.5:5432/app?sslmode=require`,
+            },
+          ],
+          waiting: [],
+          password: {
+            user: "app_runtime",
+            instance: "ec2-ebs:i-0db1234:vol-0live1234",
+            password: runtimePw,
+          },
+        }),
+        keep: async () => undefined,
+        record: async () => undefined,
+      },
+    });
+
+    expect(setPwCalls.map((c) => c.user)).toEqual(["app_runtime", "app_owner"]);
+    const ownerPw1 = setPwCalls.find((c) => c.user === "app_owner")?.password ?? "";
+    expect(ownerPw1).not.toBe("");
+    expect(ownerPw1).not.toBe(runtimePw);
+
+    const releaseWrite = secretWrites.find((w) => w.name.includes("release"));
+    expect(releaseWrite).toBeDefined();
+    expect(releaseWrite?.value).toContain(`postgresql://app_owner:${ownerPw1}@10.0.10.5:5432/app`);
+    const appWrite = secretWrites.find((w) => !w.name.includes("release"));
+    expect(appWrite?.value).toContain(`app_runtime:${runtimePw}`);
+    expect(appWrite?.value).not.toContain("app_owner");
+  });
+
+  it("status shows DB instance, EBS volume, and DLM daily snapshots; L5 snapshot list requires known database_instance", async () => {
+    const { deps } = await makeWorkspace();
+    const designed = await runAwsDesign(deps, {
+      facts: {
+        appKind: "fullstack",
+        languages: ["typescript"],
+        services: [{ kind: "postgres", evidence: ["pg"] }],
+        cronJobs: [],
+        envVars: [],
+        ports: [3000],
+        healthPaths: ["/health"],
+        platformExports: [],
+        warnings: [],
+      },
+      requirements: RequirementsSchema.parse({
+        answeredAt: "2026-12-27T00:00:00Z",
+        region: "us-east",
+        expectedMonthlyUsers: "1k-10k",
+        uptime: "high",
+        dataCriticality: "important",
+        budgetMonthly: { amount: 200, currency: "USD" },
+      }),
+      preset: "production-ha",
+      setFlags: ["database.service=ec2-ebs-postgres"],
+      allowWorkspaceFallback: true,
+    });
+
+    const outputs = { database_instance: "ec2-ebs:i-0db1234:vol-0live1234" };
+    const engine = makeFakeEngine(outputs);
+    let capturedPrefix = "";
+    const connector = makeFakeConnector({
+      listSnapshots: async ({ identifierPrefix }) => {
+        capturedPrefix = identifierPrefix;
+        return [];
+      },
+    });
 
     const status = await runAwsStatus(deps, {
       plan: designed.plan,
-      engine: makeFakeEngine({ database_instance: dbInstance }),
+      engine,
+      connector,
       allowWorkspaceFallback: true,
-      connector: connector as ManagedCloudConnector,
     });
-    const text = status.lines.join("\n");
-    expect(text).toContain("ec2-ebs-postgres");
-    expect(text).toContain("i-db123");
-    expect(text).toContain("vol-db456");
-    expect(text).toContain("DLM daily snapshots: enabled (retain 7 days)");
+    expect(status.lines.join("\n")).toMatch(
+      /Database \(ec2-ebs-postgres\): instance i-0db1234 \(t4g\.micro\), EBS volume vol-0live1234 \(20 GiB gp3, encrypted\), DLM daily snapshots: enabled \(retain 7 days\)\./,
+    );
+
+    await runAwsSnapshotList(deps, {
+      plan: designed.plan,
+      engine,
+      connector,
+      allowWorkspaceFallback: true,
+    });
+    expect(capturedPrefix).toBe("ec2-ebs:i-0db1234:vol-0live1234");
+
+    await runAwsSnapshotList(deps, {
+      plan: designed.plan,
+      engine: makeFakeEngine({}),
+      connector,
+      allowWorkspaceFallback: true,
+    });
+    expect(capturedPrefix).toBe("");
   });
 
-  it("refuses drill/restore before any change when host free memory is below minimum, and requireNoCopies blocks destroy on orphaned copy volume or container", async () => {
+  it("B6 + L8: destroy fails closed if database_instance is missing or final snapshot fails, keeping local DB login intact", async () => {
+    const { deps } = await makeWorkspace();
+    const designed = await runAwsDesign(deps, {
+      facts: {
+        appKind: "fullstack",
+        languages: ["typescript"],
+        services: [{ kind: "postgres", evidence: ["pg"] }],
+        cronJobs: [],
+        envVars: [],
+        ports: [3000],
+        healthPaths: ["/health"],
+        platformExports: [],
+        warnings: [],
+      },
+      requirements: RequirementsSchema.parse({
+        answeredAt: "2026-12-27T00:00:00Z",
+        region: "us-east",
+        expectedMonthlyUsers: "1k-10k",
+        uptime: "high",
+        dataCriticality: "important",
+        budgetMonthly: { amount: 200, currency: "USD" },
+      }),
+      preset: "production-ha",
+      setFlags: ["database.service=ec2-ebs-postgres"],
+      allowWorkspaceFallback: true,
+    });
+
+    let applied = false;
+    const missingOutputEngine: IacEngine = {
+      ...makeFakeEngine({}),
+      apply: async () => {
+        applied = true;
+        return { ok: true, rawOutput: "", outputs: {}, durationMs: 1 };
+      },
+    };
+    await expect(
+      runAwsDestroy(deps, {
+        plan: designed.plan as DeployPlan,
+        engine: missingOutputEngine,
+        connector: makeFakeConnector(),
+        allowWorkspaceFallback: true,
+      }),
+    ).rejects.toThrow(/database_instance/i);
+    expect(applied).toBe(false);
+
+    await writeAppValues(deps, designed.plan, {
+      app: { DATABASE_URL: "postgresql://app_runtime:keptpw@10.0.10.5:5432/app" },
+      build: {},
+    });
+    const outputs = { database_instance: "ec2-ebs:i-0db1234:vol-0live1234" };
+    await expect(
+      runAwsDestroy(deps, {
+        plan: designed.plan as DeployPlan,
+        engine: makeFakeEngine(outputs),
+        connector: makeFakeConnector({
+          prepareDatabaseDestroy: async () => {
+            throw new Error("snapshot failed");
+          },
+        }),
+        allowWorkspaceFallback: true,
+      }),
+    ).rejects.toThrow(/snapshot failed/i);
+    const stillRecorded = await readAppValues(deps);
+    expect(stillRecorded?.app.DATABASE_URL).toContain("keptpw");
+  });
+
+  it("L2: requireEnoughCopyMemory refuses when freeMemoryMb is unreadable OR below threshold", () => {
     expect(() =>
       requireEnoughCopyMemory({
         size: "t4g.micro",
         storageGb: 20,
         keepsDays: 7,
-        instanceId: "i-db123",
+        instanceId: "i-0db1234",
+        requiredCopyMemoryMb: 384,
+      }),
+    ).toThrow(/Could not read free memory/i);
+
+    expect(() =>
+      requireEnoughCopyMemory({
+        size: "t4g.micro",
+        storageGb: 20,
+        keepsDays: 7,
+        instanceId: "i-0db1234",
         freeMemoryMb: 128,
         requiredCopyMemoryMb: 384,
       }),
-    ).toThrow(/Not enough free memory.*128 MiB free.*384 MiB/);
-
-    const root = await mkdtemp(path.join(os.tmpdir(), "opscrew-114-orphans-"));
-    tmpDirs.push(root);
-    const deps = await createTestPhaseDeps({ root });
-    const plugin = await loadAwsPlugin(deps, { allowWorkspaceFallback: true });
-    const dbInstance = "ec2-ebs:i-db123:vol-db456";
-    const orphanCopy: ManagedCloudDatabaseCopy = {
-      id: "copy-leftover-1",
-      kind: "container",
-      marks: {
-        "opscrew-copy": "copy-leftover-1",
-        "opscrew-copy-of": dbInstance,
-        "opscrew-copy-for": "drill",
-      },
-    };
-    const fakePlan = {
-      target: {
-        provider: "aws",
-        mode: "aws-managed",
-        components: { database: { service: "ec2-ebs-postgres" } },
-      },
-    } as never;
-
-    await expect(
-      requireNoCopies(deps, fakePlan, async () => ({
-        plugin,
-        region: "us-east-1",
-        service: "ec2-ebs-postgres",
-        instance: dbInstance,
-        connector: {
-          listDatabaseCopies: async () => [orphanCopy],
-        } as unknown as ManagedCloudConnector,
-      })),
-    ).rejects.toThrow(/copy-leftover-1/);
-  });
-
-  it("destroy takes final EBS snapshot + warns on DLM snapshots by default, and deletes DLM snapshots with --delete-data", async () => {
-    const root = await mkdtemp(path.join(os.tmpdir(), "opscrew-114-destroy-"));
-    tmpDirs.push(root);
-    const deps = await createTestPhaseDeps({ root });
-    const designed = await runAwsDesign(deps, {
-      optionId: "aws-production-ha",
-      setFlags: ["database.service=ec2-ebs-postgres"],
-      facts: baseFacts,
-      requirements: baseRequirements,
-      allowWorkspaceFallback: true,
-    });
-
-    const infraDir = path.resolve(root, designed.plan.infra.dir);
-    await mkdir(infraDir, { recursive: true });
-    await writeFile(
-      path.join(infraDir, "terraform.tfstate"),
-      '{"version":4,"resources":[]}',
-      "utf8",
-    );
-
-    const dbInstance = "ec2-ebs:i-db123:vol-db456";
-    const prepCalls: Array<{ deleteData?: boolean }> = [];
-    const remaining: ManagedCloudSnapshotEntry[] = [
-      {
-        id: "snap-dlm-1",
-        service: "ec2-ebs-postgres",
-        engine: "postgres",
-        createdAt: "2026-12-27T03:00:00Z",
-        status: "available",
-        automatic: true,
-      },
-    ];
-    const connector: Partial<ManagedCloudConnector> = {
-      verifyCredentials: async () => ({ ok: true, accountId: "123456789012" }),
-      listDatabaseCopies: async () => [],
-      prepareDatabaseDestroy: async (input) => {
-        prepCalls.push({ deleteData: input.deleteData });
-        return input.deleteData === true
-          ? { stoppedInstanceId: "i-db123", deletedSnapshots: ["snap-dlm-1"] }
-          : {
-              finalSnapshotId: "snap-final-1",
-              finalSnapshotMonthlyUsd: 1,
-              stoppedInstanceId: "i-db123",
-              remainingSnapshots: remaining,
-              warnings: [
-                "Final EBS snapshot snap-final-1 was taken before destroy ($0.05/GB-mo).",
-                "1 EBS snapshot(s) (1 scheduled by DLM) remain outside Terraform state.",
-              ],
-            };
-      },
-    };
-
-    const keepRes = await runAwsDestroy(deps, {
-      plan: designed.plan,
-      engine: makeFakeEngine({ database_instance: dbInstance }),
-      allowWorkspaceFallback: true,
-      connector: connector as ManagedCloudConnector,
-    });
-    expect(keepRes.destroyed).toBe(true);
-    expect(prepCalls[0]?.deleteData).toBe(false);
-    expect(keepRes.recordsLeft.join("\n")).toContain("snap-final-1");
-    expect(keepRes.recordsLeft.join("\n")).toContain("DLM");
-
-    const delRes = await runAwsDestroy(deps, {
-      plan: designed.plan,
-      deleteData: true,
-      engine: makeFakeEngine({ database_instance: dbInstance }),
-      allowWorkspaceFallback: true,
-      connector: connector as ManagedCloudConnector,
-    });
-    expect(delRes.destroyed).toBe(true);
-    expect(prepCalls[1]?.deleteData).toBe(true);
-    expect(delRes.recordsLeft).toEqual([]);
-  });
-
-  it("wires DATABASE_URL for EC2+EBS PostgreSQL so rotateCloudDatabase can rotate out-of-band", async () => {
-    const root = await mkdtemp(path.join(os.tmpdir(), "opscrew-114-rotate-"));
-    tmpDirs.push(root);
-    const deps = await createTestPhaseDeps({ root });
-    const designed = await runAwsDesign(deps, {
-      optionId: "aws-production-ha",
-      setFlags: ["database.service=ec2-ebs-postgres"],
-      facts: baseFacts,
-      requirements: baseRequirements,
-      allowWorkspaceFallback: true,
-    });
-
-    expect(typeof rotateCloudDatabase).toBe("function");
-    expect(designed.plan.app.env.some((v) => v.name === "DATABASE_URL")).toBe(true);
+    ).toThrow(/Not enough free memory.*128 MiB free.*384 MiB/i);
   });
 });
