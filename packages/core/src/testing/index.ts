@@ -1,4 +1,5 @@
 export { AGE_VERSION } from "../crypto/age";
+export * from "../encrypted-files/fixtures";
 export * from "./age";
 export * from "./comparisons";
 export * from "./fake-fetch";

@@ -1,0 +1,324 @@
+import { describe, expect, it } from "vitest";
+import {
+  ageArmor,
+  dotenvxFile,
+  dotenvxValue,
+  gitCryptBlob,
+  openPgpMessage,
+  sopsDotenv,
+  sopsSection,
+  sopsValue,
+  sopsYaml,
+} from "./fixtures";
+import { encryptedFile, isEncryptedValue, recoveryCopyProblem } from "./recognise";
+
+const enc = sopsValue("one");
+const plainOf = (path: string, text: string) =>
+  encryptedFile(path, text)?.plain.map(({ name, line, onPurpose }) => [name, line, onPurpose]);
+
+describe("isEncryptedValue", () => {
+  it("takes whole values of SOPS and dotenvx only", () => {
+    expect(isEncryptedValue(enc)).toBe(true);
+    expect(isEncryptedValue(sopsValue("two", "int"))).toBe(true);
+    expect(isEncryptedValue(dotenvxValue("one"))).toBe(true);
+    for (const value of [
+      "",
+      "hunter-two",
+      `${enc}x`,
+      `x${enc}`,
+      enc.replace(/,tag:[^,]+/, ""),
+      "ENC[AES256_GCM,plain words]",
+      "encrypted:hunter",
+      `encrypted:${"plain words ".repeat(20)}`,
+      `${dotenvxValue("one")} and more`,
+    ]) {
+      expect(isEncryptedValue(value), value).toBe(false);
+    }
+  });
+});
+
+describe("SOPS", () => {
+  it("reads a dotenv file's names, under any name", () => {
+    const text = sopsDotenv({ DATABASE_URL: enc, API_KEY: sopsValue("two"), EMPTY: "" });
+    for (const path of [".env", ".env.production", "config/prod.env", "deploy/settings"]) {
+      expect(encryptedFile(path, text), path).toEqual({
+        tool: "SOPS",
+        format: "dotenv",
+        names: ["DATABASE_URL", "API_KEY", "EMPTY"],
+        plain: [],
+      });
+    }
+  });
+
+  it("names the plain values of a dotenv file, and what comments hold", () => {
+    const text = `# OLD_KEY=was-here\n#${sopsValue("note", "comment")}\n${sopsDotenv({
+      DATABASE_URL: enc,
+      ADDED: "later",
+      QUOTED: '"later too"',
+      HASH: "#not-a-comment",
+    })}just words\n`;
+    expect(encryptedFile(".env", text)?.plain).toEqual([
+      { name: "ADDED", value: "later", line: 4, onPurpose: false },
+      { name: "QUOTED", value: "later too", line: 5, onPurpose: false },
+      { name: "HASH", value: "#not-a-comment", line: 6, onPurpose: false },
+      { name: "", value: "just words", line: text.split("\n").length - 1, onPurpose: false },
+      { name: "OLD_KEY", value: "was-here", line: 1, onPurpose: true },
+    ]);
+  });
+
+  it("reads YAML with lists, blocks and nested names", () => {
+    const text = sopsYaml([
+      `#${sopsValue("note", "comment")}`,
+      "db:",
+      `    password: ${enc}`,
+      `    port: ${sopsValue("port", "int")}`,
+      "    nothing: null",
+      `    "quoted name": '${enc}'`,
+      "hosts:",
+      `    - ${enc}`,
+      `    - name: ${enc}`,
+      `      url: ${enc}`,
+      "same_column:",
+      `- ${enc}`,
+      `- ${enc}`,
+      `last: ${enc}`,
+    ]);
+    const file = encryptedFile("secrets.yaml", text);
+    expect(file).toEqual({
+      tool: "SOPS",
+      format: "yaml",
+      names: [
+        "db.password",
+        "db.port",
+        "db.nothing",
+        "db.quoted name",
+        "hosts.0",
+        "hosts.1.name",
+        "hosts.1.url",
+        "same_column.0",
+        "same_column.1",
+        "last",
+      ],
+      plain: [],
+    });
+    expect(encryptedFile("secrets/prod", text)).toEqual(file);
+  });
+
+  it("names every plain value of a YAML file, however it is written", () => {
+    const lines = [
+      `password: ${enc}`,
+      "port: 5432",
+      "block: |",
+      "  two",
+      "  lines",
+      "list: [a, b]",
+      "tokens:",
+      "  - first",
+      `after: ${enc}`,
+      "# old_password: gone",
+    ];
+    expect(plainOf("a.yaml", sopsYaml(lines))).toEqual([
+      ["port", 2, false],
+      ["block", 3, false],
+      ["list", 6, false],
+      ["tokens.0", 8, false],
+      ["old_password", 10, true],
+    ]);
+  });
+
+  it("reads JSON, also on one line, and both values of a name that is there twice", () => {
+    const text = JSON.stringify({ a: { b: enc, c: [enc, enc] }, none: null, sops: sopsSection() });
+    expect(encryptedFile("secrets.json", text)).toEqual({
+      tool: "SOPS",
+      format: "json",
+      names: ["a.b", "a.c.0", "a.c.1", "none"],
+      plain: [],
+    });
+    const twice = JSON.stringify({ a: enc, port: 1, sops: sopsSection() }, null, 2);
+    expect(plainOf("x.json", twice.replace("{", '{\n  "a": "shadowed",'))).toEqual([
+      ["a", 2, false],
+      ["port", 4, false],
+    ]);
+  });
+
+  it("reads INI", () => {
+    const fields = sopsDotenv({}).replace(/^sops_([^=]+)=/gm, "$1 = ");
+    const text = `top = ${enc}\n[db]\npassword = ${enc}\nport = 5432\n\n[sops]\n${fields}`;
+    expect(encryptedFile("app.ini", text)).toMatchObject({
+      tool: "SOPS",
+      format: "ini",
+      names: ["top", "db.password", "db.port"],
+      plain: [{ name: "db.port", value: "5432", line: 4 }],
+    });
+  });
+
+  it("says that a wrapped file's names can't be read", () => {
+    const text = JSON.stringify({ data: enc, sops: sopsSection() });
+    expect(encryptedFile(".env.production", text)).toEqual({ tool: "SOPS", names: [], plain: [] });
+  });
+
+  it("knows the values its settings leave plain", () => {
+    const suffix = sopsDotenv({ KEY: enc, REGION_unencrypted: "eu", OTHER: "x" });
+    expect(plainOf(".env", suffix)).toEqual([
+      ["REGION_unencrypted", 2, true],
+      ["OTHER", 3, false],
+    ]);
+    const regex = sopsYaml(
+      ["public_part:", "  port: 1", "region: eu", `key: ${enc}`],
+      ["    unencrypted_regex: ^public_"],
+    );
+    expect(plainOf("a.yaml", regex)).toEqual([
+      ["public_part.port", 2, true],
+      ["region", 3, false],
+    ]);
+    // Go's syntax, which JavaScript refuses: nothing counts as left plain by it.
+    const other = sopsYaml(["public: 1"], ["    unencrypted_regex: (?P<x>public)"]);
+    expect(plainOf("a.yaml", other)).toEqual([["public", 1, false]]);
+  });
+
+  it("says when what it writes about its keys is damaged or missing", () => {
+    for (const text of [
+      sopsDotenv({ KEY: enc }, { sops_mac: "gone" }),
+      sopsDotenv({ KEY: enc }, { sops_note: "hidden" }),
+      sopsDotenv({ KEY: enc }, { sops_age__list_0__map_enc: "not a key" }),
+      sopsDotenv({ KEY: enc }).replace(/^sops_version.*\n/m, ""),
+      `KEY=${enc}\n`,
+    ]) {
+      expect(encryptedFile(".env", text)?.damage).toMatch(/what SOPS writes about its keys/);
+    }
+    expect(encryptedFile("a.json", `{"KEY": "${enc}", "sops": {`)?.damage).toBe(
+      "it isn't valid JSON",
+    );
+  });
+
+  it("takes keys of every kind", () => {
+    const kms = [{ arn: "arn:aws:kms:x", context: { App: "shop" }, created_at: "", enc: "AQIC==" }];
+    const pgp = [
+      {
+        created_at: "2026-12-01T10:00:00Z",
+        enc: "-----BEGIN PGP MESSAGE-----\n\nhQIM\n=abcd\n-----END PGP MESSAGE-----",
+        fp: "0A",
+      },
+    ];
+    for (const more of [
+      { age: null, kms, pgp: [] },
+      { age: [], pgp },
+      { age: undefined, key_groups: [{ hc_vault: [], pgp }], shamir_threshold: 1 },
+    ]) {
+      const text = JSON.stringify({ a: enc, sops: sopsSection(more) });
+      expect(encryptedFile("a.json", text)?.damage, text).toBeUndefined();
+    }
+  });
+});
+
+describe("dotenvx", () => {
+  const value = dotenvxValue("one");
+
+  it("reads the names, without its own", () => {
+    const text = dotenvxFile([`DATABASE_URL="${value}"`, `API_KEY=${value}`, 'EMPTY=""']);
+    expect(encryptedFile(".env.production", text)).toEqual({
+      tool: "dotenvx",
+      format: "dotenv",
+      names: ["DATABASE_URL", "API_KEY", "EMPTY"],
+      plain: [],
+    });
+    expect(encryptedFile("settings", text)?.tool).toBe("dotenvx");
+    // The public key can be kept elsewhere.
+    expect(encryptedFile(".env", `KEY=${value}\n`)).toEqual({
+      tool: "dotenvx",
+      format: "dotenv",
+      names: ["KEY"],
+      plain: [],
+    });
+  });
+
+  it("names the plain values, with those it leaves plain on purpose", () => {
+    const text = dotenvxFile([
+      `KEY="${value}"`,
+      "ADDED=later",
+      "REGION_PLAIN=eu",
+      "CUT=encrypted:BASE",
+      'MANY="two',
+      'lines"',
+      "LAST=x",
+    ]);
+    expect(plainOf(".env", text)).toEqual([
+      ["ADDED", 9, false],
+      ["REGION_PLAIN", 10, true],
+      ["CUT", 11, false],
+      ["MANY", 12, false],
+      ["LAST", 14, false],
+    ]);
+  });
+
+  it("says when the public key is damaged, and leaves a file it didn't encrypt alone", () => {
+    const text = dotenvxFile([`KEY="${value}"`]);
+    expect(encryptedFile(".env", text.replace(/"02.{9}/, '"02'))?.damage).toBe(
+      "its public key is damaged",
+    );
+    expect(encryptedFile(".env", dotenvxFile(["KEY=plain"]))).toBeUndefined();
+  });
+});
+
+describe("files encrypted as a whole", () => {
+  const read = (bytes: Buffer) => bytes.toString("utf8");
+
+  it("tells a git-crypt blob from another binary by its first bytes", () => {
+    const blob = gitCryptBlob();
+    expect(encryptedFile("conf/keys.yaml", read(blob))).toEqual({
+      tool: "git-crypt",
+      names: [],
+      plain: [],
+    });
+    expect(encryptedFile("conf/keys.yaml", read(blob.subarray(1)))).toBeUndefined();
+    expect(encryptedFile("a.bin", read(Buffer.from([0, 1, 2, 0, 3])))).toBeUndefined();
+    expect(encryptedFile("conf/keys.yaml", read(blob.subarray(0, 10)))?.damage).toBeDefined();
+  });
+
+  it("recognises age, binary and armored", () => {
+    const armored = ageArmor("file");
+    expect(encryptedFile("backup", armored)).toEqual({ tool: "age", names: [], plain: [] });
+    expect(encryptedFile("backup", armored.replaceAll("\n", "\r\n"))?.damage).toBeUndefined();
+    expect(encryptedFile("backup", armored.slice(0, 90))?.damage).toBeDefined();
+    expect(encryptedFile("backup", `${armored}KEY=plain\n`)?.damage).toBeDefined();
+    const header = "age-encryption.org/v1\n-> X25519 abc\ndef\n--- ghi\n";
+    expect(encryptedFile("a.age", `${header}\ufffd\ufffd`)).toMatchObject({ tool: "age" });
+    expect(encryptedFile("a.age", header.slice(0, 30))?.damage).toBeDefined();
+  });
+
+  it("recognises git-secret's files, but not a plain one with their name", () => {
+    expect(encryptedFile("keys.json.secret", read(openPgpMessage()))?.tool).toBe("git-secret");
+    const armored = "-----BEGIN PGP MESSAGE-----\n\nhQIM\n=abcd\n-----END PGP MESSAGE-----\n";
+    expect(encryptedFile("keys.json.secret", armored)).toEqual({
+      tool: "git-secret",
+      names: [],
+      plain: [],
+    });
+    expect(encryptedFile("keys.json.secret", armored.slice(0, 40))?.damage).toBeDefined();
+    expect(encryptedFile("keys.json.secret", '{"key": "plain"}')).toBeUndefined();
+  });
+});
+
+it("leaves documents, code and ordinary files that show an example alone", () => {
+  const yaml = sopsYaml([`password: ${enc}`]);
+  const fenced = `Encrypt it:\n\n\`\`\`yaml\n${yaml}\`\`\`\n`;
+  expect(encryptedFile("docs/secrets.md", fenced)).toBeUndefined();
+  expect(encryptedFile("src/x.test.ts", `const a = \`\n${yaml}\`;\n`)).toBeUndefined();
+  expect(encryptedFile("values.yaml", `copied: ${enc}\nport: 80\n`)).toBeUndefined();
+  expect(encryptedFile("notes.toml", 'hash = "encrypted:abc"\n')).toBeUndefined();
+  expect(encryptedFile(".env", "KEY=value\n")).toBeUndefined();
+  expect(encryptedFile(".env.example", "DOTENV_PUBLIC_KEY=\nKEY=\n")).toBeUndefined();
+});
+
+it("holds a recovery copy to more than any other file", () => {
+  const copy = (values: object, more: Record<string, unknown> = {}) =>
+    JSON.stringify({ ...values, sops: sopsSection(more) });
+  expect(
+    recoveryCopyProblem(copy({ files: { "home/deploy_key": enc }, EMPTY: "" })),
+  ).toBeUndefined();
+  expect(recoveryCopyProblem(copy({ PORT_unencrypted: 1 }))).toBe(
+    'the value of "PORT_unencrypted"',
+  );
+  expect(recoveryCopyProblem(copy({ NONE: null }))).toBe('the value of "NONE"');
+  expect(recoveryCopyProblem(copy({}, { unencrypted_regex: "x" }))).toMatch(/its "sops" part/);
+});
