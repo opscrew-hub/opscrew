@@ -260,7 +260,7 @@ describe("own Swarm helpers (T7507 / ADR 0045)", () => {
     expect(ownSwarmPublishedPorts(tunnelPlan)).toEqual([]);
 
     const withSnapshots = await makeOwnSwarmPlan({ snapshots: true });
-    expect(() => requireOwnSwarmStack(withSnapshots)).toThrow(/snapshots/i);
+    expect(() => requireOwnSwarmStack(withSnapshots)).not.toThrow();
 
     const withPorts = DeployPlanSchema.parse({
       ...publicPlan,

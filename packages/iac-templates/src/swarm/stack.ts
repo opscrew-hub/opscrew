@@ -30,6 +30,7 @@ import {
   type DeployPlan,
   type PlanService,
   type PortainerWeb,
+  snapshotOffsiteOf,
   snapshotsOn,
   webProcessOf,
 } from "@opscrew/plan-schema";
@@ -100,7 +101,10 @@ import { CONNECTOR_MEMORY_MB } from "../tunnel";
 import type { RenderedFile } from "../types";
 import { DIGEST_REF_PATTERN, hasCronJobs, planFilePath } from "../workflow/shared";
 import type { ServiceInitStep } from "../workflow/switch";
+import { SNAPSHOTS_VOLUME } from "../portainer-target/snapshots";
+import { snapshotParts } from "../workflow/snapshots";
 import { ignoredByStack, type SwarmRefusal } from "./ignored";
+import { portainerSwarmScheduleRefusal } from "./snapshots";
 import {
   SWARM_NEW_COMPANION,
   SWARM_RELEASE_SERVICE,
@@ -416,12 +420,8 @@ function unsupported(
       fix: "serve the app through a Cloudflare Tunnel (`opscrew interview`)",
     });
   }
-  if (snapshotsOn(plan) || plan.snapshots !== undefined) {
-    found.push({
-      problem: "snapshots of the app's data (deploy.snapshots, snapshots)",
-      fix: `back the data up yourself, set deploy.snapshots: false and remove snapshots from ${file}`,
-    });
-  }
+  const scheduleRefusal = portainerSwarmScheduleRefusal(plan);
+  if (scheduleRefusal !== undefined) found.push(scheduleRefusal);
   found.push(...ignoredByStack(plan));
   const own = swarmOwnVariables(plan);
   const setTwice = swarmAppEnvKeys(plan).filter((name) => own.includes(name));
@@ -1273,6 +1273,12 @@ export function renderSwarmStack(
   };
 
   // 8. Top-level named volumes
+  if (
+    (snapshotsOn(plan) || plan.snapshots !== undefined) &&
+    (snapshotParts(plan).length > 0 || snapshotOffsiteOf(plan) !== undefined)
+  ) {
+    extraVolumes.push(SNAPSHOTS_VOLUME);
+  }
   const seenVolumes = new Set<string>();
   const volumes: Record<string, Record<string, never>> = {};
   for (const vol of [...backing.volumes, ...companions.volumes, ...extraVolumes]) {

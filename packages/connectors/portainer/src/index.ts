@@ -85,12 +85,15 @@ export {
   CreatedRecordSchema,
   type DesiredNextStacks,
   type DesiredStacks,
+  type DesiredSwarmScheduleStack,
   type DesiredValueFingerprints,
   planNextStacks,
   planStacks,
   planStackTeardown,
+  planSwarmScheduleStack,
   type StackChange,
   type StackPlan,
   stackPlanHash,
+  swarmScheduleStackName,
 } from "./plan";
 export { valueFingerprint, valueFingerprints } from "./values";

@@ -111,7 +111,6 @@ const REFUSED = [
   "servers[].**",
   "security.cloudflareAccess.**",
   "security.sshAllowedCidrs",
-  "snapshots.**",
   "scaling.**",
   "network.**",
   "portainer.**",
@@ -143,9 +142,6 @@ const REFUSED_BY_SCHEMA = [
   "services[].server",
   "services[].replica.**",
   ...under("services[].variables", "replicaUrl replicaHost replicaPort"),
-  // Of the snapshots, which are off.
-  ...under("deploy", "keepSnapshots snapshotStop"),
-  "storage.volumes[].snapshot",
   // nginx's alone (`target.edge`): Caddy has no limit.
   "app.maxBodyMb",
 ];
@@ -182,6 +178,9 @@ const COMMANDS = [
   "credentials.maxAgeDays",
   // Provision waits that long on the user's own Swarm; in a Portainer the release command has it.
   "deploy.releaseTimeoutMinutes",
+  ...under("deploy", "keepSnapshots snapshotStop"),
+  "storage.volumes[].snapshot",
+  "snapshots.**",
   "externalServices",
   // Checked against the local OPSCREW_BASIC_AUTH secret at provision time.
   "security.basicAuth.username",
@@ -395,7 +394,6 @@ describe("the fields of a plan on a Docker Swarm (#670)", () => {
       [{ gameServer: { agent: { enabled: true } } }, /a game server's settings \(gameServer\)/],
       [{ gameServer: { runtime: "linuxgsm", linuxgsm: {} } }, /\(gameServer\)/],
       [{ environment: { name: "preview", previews: {} } }, /previews of pull requests/],
-      [{ snapshots: {} }, /snapshots of the app's data/],
     ];
     const security: [Record<string, unknown>, RegExp][] = [
       [{ cloudflareAccess: {} }, /a Cloudflare Access login \(security\.cloudflareAccess\)/],

@@ -126,3 +126,26 @@ deploying and removing an app's Docker Swarm stack over SSH on an existing Swarm
   project of a server, which a Swarm doesn't have. Each names the way that works.
 - **Rollback and promotion** are refused: both start from GitHub, which doesn't know what this Swarm
   runs. The way back is an earlier image through `opscrew provision`.
+
+## Amendment (2026-12-28, feature 113 T11309): snapshots, schedules, restore, and restore drills
+
+The snapshot refusal in section 5 ends here for the user's own Docker Swarm:
+
+- **Online dumps without `attachable: true`.** The stack's `internal` overlay network stays
+  non-attachable. Online database and cache dumps execute inside the running backing-service task
+  container on `dataNodeId` (found by `com.docker.stack.namespace` and
+  `com.docker.swarm.service.name`), reading credentials from the container's own environment (never
+  command arguments) and writing to `<stack>_snapshots` on `dataNodeId`.
+- **Crash-safe scale-to-0 for stop-only services and restores.** OpsCrew never runs `docker stop`
+  on a Swarm task container (Swarm immediately respawns it). Instead, OpsCrew acquires `.swarm.lock`
+  and `.snapshots/.held`, writes every affected service's desired replica count to
+  `/srv/apps/<app>/.snapshots/.swarm-scale.json` **before** the first `docker service scale ...=0`,
+  waits until all tasks reach terminal states, archives or restores the volume on `dataNodeId` with
+  `--network none`, and scales every service back to its recorded count on every exit. A new run
+  never overwrites an existing scale record; the next run or `--resume` restores those counts first
+  so a crash never strands an app at 0 copies.
+- **Scheduled snapshots and ADR 0034 restore drills.** Installed on `dataNodeId` as systemd service
+  and timer units (`opscrew-swarm-snapshot-<app>.*` and optional `opscrew-swarm-drill-<app>.*`)
+  through a SHA-256 hash-bound `SwarmSnapshotSchedulePlan` (with `SWARM_GUARD` and `allowDestroy` +
+  typed stack confirmation on removal). Scheduled drills restore into an isolated throwaway stack
+  (`opscrew-<app>-drill`) with `internal: true`, zero published ports, and cleanup on every exit.

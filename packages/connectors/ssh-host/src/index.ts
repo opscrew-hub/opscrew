@@ -1022,6 +1022,26 @@ export {
   swarmTaskLogs,
 } from "./swarm";
 export {
+  applySwarmSnapshotSchedule,
+  clearSwarmScaleRecord,
+  inspectSwarmServiceReplicas,
+  planSwarmSnapshotSchedule,
+  readSwarmScaleRecord,
+  SWARM_SNAPSHOT_SCHEDULE_PLAN_VERSION,
+  type SwarmScaleRecord,
+  SwarmScaleRecordSchema,
+  type SwarmSnapshotScheduleFiles,
+  type SwarmSnapshotSchedulePlan,
+  SwarmSnapshotSchedulePlanSchema,
+  scaleSwarmService,
+  swarmOnlineDump,
+  swarmScaleRecordPath,
+  swarmSnapshotScheduleHash,
+  swarmVolumeArchive,
+  waitSwarmTasksStopped,
+  writeSwarmScaleRecord,
+} from "./swarm-snapshots";
+export {
   DEFAULT_HEADSCALE_POLICY_PATH,
   MeshControlUrlSchema,
   MeshTagSchema,

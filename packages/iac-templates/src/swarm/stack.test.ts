@@ -953,8 +953,8 @@ describe("renderSwarmStack", () => {
         testContext({ originTls: { hostnames: ["shop.example.com"] } } as never),
       ),
     ).toBe("rendered");
-    // A plan with Postgres snapshots before each release unless it says otherwise.
-    expect(refusal(portainerTestPlan({ postgres: true }))).toMatch(/snapshots of the app's data/);
+    // Snapshots are enabled on Swarm (T11309); stop-required scheduled snapshots stay refused on Portainer Swarm.
+    expect(refusal(portainerTestPlan({ postgres: true }))).toBe("rendered");
     expect(
       refusal(
         DeployPlanSchema.parse({
@@ -962,7 +962,7 @@ describe("renderSwarmStack", () => {
           snapshots: { schedule: { every: "daily" } },
         }),
       ),
-    ).toMatch(/snapshots of the app's data/);
+    ).toBe("rendered");
     expect(
       refusal(
         swarmPlan({

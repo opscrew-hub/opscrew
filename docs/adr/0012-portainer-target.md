@@ -119,3 +119,29 @@ end here, with one exception below.
 Rejected: the updater reporting the state (another stack, with a way out to the internet), a
 Portainer API key in GitHub Actions (Portainer CE has no read-only role), and a one-shot container
 that asks Docker's API to run the command (it would need write access to the manager's Docker).
+
+## Addendum (2026-12-28, feature 113 T11309): snapshots, schedules, restore, and restore drills on a Swarm
+
+The snapshot refusal of the 2026-12-26 Swarm addendum ends here:
+
+- **Online dumps without `attachable: true`.** The app stack's `internal` overlay network stays
+  non-attachable. Manual snapshots and restores locate Swarm task containers on `dataNodeId` by
+  Swarm stack/service labels (`com.docker.stack.namespace`, `com.docker.swarm.service.name`).
+- **Crash-safe scale-to-0 for manual stop-only snapshots and restores.** OpsCrew never runs
+  `docker stop` on Swarm task containers. Before scaling any service to `0` through Portainer's
+  Docker service update API, OpsCrew writes the recorded replica counts to `.opscrew/swarm-scale.json`
+  on the operator's computer (refusing to overwrite an existing unfinished record), waits until all
+  tasks reach terminal state, archives/restores the volume on `dataNodeId`, and restores every
+  recorded replica count on every exit (with `--resume` or the next run recovering any interrupted
+  run).
+- **Scheduled snapshots and ADR 0034 restore drills in a separate static stack.** Scheduled
+  snapshots and drills run in a separate static (string-created, non-Git, non-webhook) stack
+  `opscrew-<app>-snapshots` pinned to `node.id == <dataNodeId>` and bound into `StackPlan` by hash.
+  It holds **no `PORTAINER_API_KEY`**, mounts **no Docker socket**, and publishes **no ports**. Its
+  dump services join `<stack>_internal` as an `external` overlay network (which Swarm services can
+  join without `attachable: true`) and dump with each database's own client; scheduled drills run
+  on a separate `drill_isolated` (`internal: true`) network mounting `<stack>_snapshots` read-only.
+  Because this static stack has no Docker socket, any schedule that would have to stop a service
+  (SQLite, `storage.files`, `deploy.snapshotStop`, `snapshots.schedule.stop`, or
+  `storage.volumes[].snapshot: "stopped"`) stays refused on Portainer Swarm, with instructions to
+  take those snapshots by hand with `opscrew snapshot`.
