@@ -7,23 +7,28 @@ import { ShellHarness } from "./__fixtures__/shell-harness";
 import {
   applySwarmPlan,
   followSwarmServiceLogs,
+  holdSwarmApp,
   inspectSwarmHost,
   parseSwarmInspectOutput,
   parseSwarmPublishedPorts,
   planSwarmDeploy,
   planSwarmRemove,
   readSwarmServiceLogs,
+  releaseSwarmApp,
   requireSwarmTurn,
   SWARM_INSPECT_SCRIPT,
   type SwarmHostPlan,
   type SwarmTurn,
+  swarmFileDigests,
   swarmImageAccess,
   swarmNetworks,
   swarmPlanHash,
   swarmServiceEnv,
+  swarmServiceExec,
   swarmServiceLogsArgs,
   swarmServiceLogsCommand,
   swarmServiceName,
+  swarmServiceStart,
   swarmServiceUses,
   swarmServiceVersions,
   swarmStackFilePath,
@@ -1037,6 +1042,9 @@ esac`,
   esac ;;
   "service ps") case "$3" in --quiet) cat "$S/made" ;; *) cat "$S/$5.tasks" ;; esac ;;
   "inspect --type") [ "$6" = gone ] && exit 1; echo "{\\"$6\\":1}" ;;
+  "ps --quiet") cat "$S/containers" ;;
+  "exec -e") env > "$S/exec-env"; echo a value; exit "$(cat "$S/exec-code")" ;;
+  "inspect --format") echo '[["server","--now"],null]' ;;
 esac`,
       );
       // Each task is named after the settings it was made with: `now` or an earlier one.
@@ -1204,6 +1212,205 @@ esac`,
       } finally {
         h.dispose();
       }
+    });
+
+    describe("while a credential rotation holds the app (#631)", () => {
+      const MINE = `rotation ${"1".repeat(64)}`;
+      const THEIRS = `rotation ${"2".repeat(64)}`;
+      const HELD_FILE = "/srv/apps/shop/.snapshots/.held";
+      const STACK_FILE = swarmStackFilePath("shop");
+      const hold = { clusterId: CLUSTER_ID, stackName: "opscrew-shop", holder: MINE };
+      const turn = { run: 3, again: "opscrew rotate db" };
+      const files = new Map([[STACK_FILE, sha256Hex(SAMPLE_YAML)]]);
+      const heldBy = (another: string) => ({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringContaining("Another credential rotation of this app is unfinished"),
+        hint: expect.stringContaining(`\`${another}\``),
+      });
+      /** The app after its deploy of run 2, with its stack file on the manager. */
+      function deployed(): ShellHarness {
+        const h = busy(idle("2"));
+        h.write(STACK_FILE, SAMPLE_YAML);
+        return h;
+      }
+
+      it("lets only the rotation's own changes through, until it ends its hold", async () => {
+        const h = deployed();
+        const remote = shellRemote(h);
+        const change = (holder?: string) => {
+          const again = holder === undefined ? "opscrew provision" : "opscrew rotate cache";
+          const mine = { run: 3, started: false, again, ...(holder && { holder }) };
+          return [
+            () => staged(h).send("before", undefined, mine),
+            () => requireSwarmTurn(remote, "opscrew-shop", mine),
+          ];
+        };
+        try {
+          await holdSwarmApp(remote, hold, turn, files);
+          expect(h.read(HELD_FILE)).toBe(`${MINE}\n`);
+          // The same rotation run again keeps it.
+          await holdSwarmApp(remote, hold, turn, files);
+          for (const refused of change()) {
+            await expect(refused()).rejects.toMatchObject(heldBy("opscrew provision"));
+          }
+          for (const refused of change(THEIRS)) {
+            await expect(refused()).rejects.toMatchObject(heldBy("opscrew rotate cache"));
+          }
+          await expect(
+            holdSwarmApp(remote, { ...hold, holder: THEIRS }, turn, files),
+          ).rejects.toMatchObject(heldBy("opscrew rotate db"));
+          expect(changed(h)).toBe(false);
+          expect(h.exists(swarmStageFilePath("shop", "before"))).toBe(false);
+          for (const allowed of change(MINE)) await allowed();
+          expect(changed(h)).toBe(true);
+
+          await releaseSwarmApp(remote, { ...hold, holder: THEIRS });
+          expect(h.read(HELD_FILE)).toBe(`${MINE}\n`);
+          await releaseSwarmApp(remote, hold);
+          expect(h.exists(HELD_FILE)).toBe(false);
+          await releaseSwarmApp(remote, hold);
+          for (const allowed of change()) await allowed();
+        } finally {
+          h.dispose();
+        }
+      });
+
+      it("holds nothing once a deploy changed the stack, or while a release command runs", async () => {
+        const another = "The app's stack on your Docker Swarm changed meanwhile";
+        const refusals: [string, (h: ShellHarness) => void][] = [
+          [another, (h) => h.write(STACK_FILE, `${SAMPLE_YAML}\n# another\n`)],
+          [another, (h) => h.write("/state/init.run", "3\n")],
+          [
+            "still runs on your Docker Swarm",
+            (h) => {
+              h.write("/state/release.release", "run\n");
+              h.write("/state/release.tasks", "Running Running 1 minute ago\n");
+            },
+          ],
+        ];
+        for (const [message, meanwhile] of refusals) {
+          const h = deployed();
+          try {
+            meanwhile(h);
+            await expect(holdSwarmApp(shellRemote(h), hold, turn, files)).rejects.toMatchObject({
+              code: "PHASE_PRECONDITION",
+              message: expect.stringContaining(message),
+              hint: expect.stringContaining("`opscrew rotate db`"),
+            });
+            expect(h.exists(HELD_FILE)).toBe(false);
+          } finally {
+            h.dispose();
+          }
+        }
+      });
+
+      it("goes with the stack when the app is removed", async () => {
+        const h = deployed();
+        const facts = managerFacts([{ Name: "opscrew-shop", Services: "3" }]);
+        const plan = planSwarmRemove(facts, { app: "shop", ownedByOpsCrew: true });
+        try {
+          await holdSwarmApp(shellRemote(h), hold, turn, files);
+          await applySwarmPlan(shellRemote(h), plan, {
+            approvedHash: swarmPlanHash(plan),
+            allowDestroy: true,
+            confirmStackName: "opscrew-shop",
+          });
+          expect(h.exists(HELD_FILE)).toBe(false);
+        } finally {
+          h.dispose();
+        }
+      });
+
+      const db = { stackName: "opscrew-shop", service: "db", nodeId: NODE_ID };
+      const command = ["sh", "-c", `printf "SET '%s'" "$OPSCREW_NEW" | client`];
+      const pair = { old: `it's "${sha256Hex("old")}"`, new: `$HOME ${sha256Hex("new")}` };
+
+      it("runs a command in the container Swarm labels, the values never on a command line", async () => {
+        const h = deployed();
+        h.write(HELD_FILE, `${MINE}\n`);
+        h.write("/state/containers", "c1\nc2\n");
+        h.write("/state/exec-code", "3");
+        const sent: string[] = [];
+        const remote: RemoteExec = {
+          ...shellRemote(h),
+          run: (script, options) => {
+            sent.push(script);
+            return shellRemote(h).run(script, options);
+          },
+        };
+        try {
+          expect(await swarmServiceExec(remote, hold, db, command, pair)).toBe(3);
+          expect(h.calls().filter((call) => /^docker (ps|exec)/.test(call))).toEqual([
+            `docker ps --quiet --no-trunc --filter status=running --filter label=com.docker.stack.namespace=opscrew-shop --filter label=com.docker.swarm.service.name=opscrew-shop_db --filter label=com.docker.swarm.node.id=${NODE_ID}`,
+            `docker exec -e OPSCREW_OLD -e OPSCREW_NEW c1 ${command.join(" ")}`,
+          ]);
+          const env = h.read("/state/exec-env") ?? "";
+          expect(env).toContain(`OPSCREW_OLD=${pair.old}\n`);
+          expect(env).toContain(`OPSCREW_NEW=${pair.new}\n`);
+          for (const value of [sha256Hex("old"), sha256Hex("new")]) {
+            expect([...h.calls(), ...sent].join("\n")).not.toContain(value);
+          }
+
+          // Looked up again each time: none runs now.
+          h.clearCalls();
+          h.write("/state/containers", "");
+          expect(await swarmServiceExec(remote, hold, db, command, pair)).toBeUndefined();
+          expect(h.calls().some((call) => call.startsWith("docker exec"))).toBe(false);
+        } finally {
+          h.dispose();
+        }
+      });
+
+      it("runs none without its hold, or with values that arrive cut", async () => {
+        const h = deployed();
+        h.write("/state/containers", "c1\n");
+        h.write("/state/exec-code", "0");
+        const cut: RemoteExec = {
+          ...shellRemote(h),
+          run: (script, options) =>
+            shellRemote(h).run(script, {
+              ...options,
+              input: String(options?.input ?? "").replace(/\.\n$/, ""),
+            }),
+        };
+        const gone = {
+          message: expect.stringContaining("hold of the app on your Docker Swarm is gone"),
+        };
+        try {
+          const run = (remote: RemoteExec) => swarmServiceExec(remote, hold, db, command, pair);
+          await expect(run(shellRemote(h))).rejects.toMatchObject(gone);
+          h.write(HELD_FILE, `${THEIRS}\n`);
+          await expect(run(shellRemote(h))).rejects.toMatchObject(gone);
+          h.write(HELD_FILE, `${MINE}\n`);
+          await expect(run(cut)).rejects.toMatchObject({ code: "COMMAND_FAILED" });
+          expect(h.calls().some((call) => call.startsWith("docker exec"))).toBe(false);
+          expect(await run(shellRemote(h))).toBe(0);
+        } finally {
+          h.dispose();
+        }
+      });
+
+      it("reads how a service started, and the digests of the app's files", async () => {
+        const h = deployed();
+        const remote = shellRemote(h);
+        try {
+          h.write("/state/containers", "c1\n");
+          expect(await swarmServiceStart(remote, db)).toEqual({ command: ["server", "--now"] });
+          h.write("/state/containers", "");
+          expect(await swarmServiceStart(remote, db)).toBeUndefined();
+          const digests = await swarmFileDigests(remote, [
+            STACK_FILE,
+            "/srv/apps/shop/configs/caddyfile",
+          ]);
+          expect([...digests]).toEqual([[h.posix(STACK_FILE), sha256Hex(SAMPLE_YAML)]]);
+          h.stub("docker", "exit 1");
+          await expect(swarmServiceStart(remote, db)).rejects.toMatchObject({
+            code: "COMMAND_FAILED",
+          });
+        } finally {
+          h.dispose();
+        }
+      });
     });
   });
 

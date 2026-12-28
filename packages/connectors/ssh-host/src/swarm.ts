@@ -14,9 +14,19 @@
  *   never written to disk as `stack.env` and never in CLI arguments), and executes
  *   `docker stack deploy -c <path> --with-registry-auth --prune --resolve-image always <stack>`.
  * - Teardown (`action: "remove"`) requires `allowDestroy: true` and typed `confirmStackName`.
+ * - A credential rotation holds the app (`holdSwarmApp`, `.snapshots/.held`), which stops every
+ *   other change of its stack, and runs its commands in the service's own container
+ *   (`swarmServiceExec`), found by Swarm's labels each time, the values on stdin alone.
  */
 import type { CommandResult, RemoteExec } from "@opscrew/contracts";
-import { canonicalJson, isPlanHash, OpsCrewError, sha256Hex, zodIssues } from "@opscrew/core";
+import {
+  canonicalJson,
+  HOLD_FILE,
+  isPlanHash,
+  OpsCrewError,
+  sha256Hex,
+  zodIssues,
+} from "@opscrew/core";
 import { z } from "zod";
 import { APPS_DIR } from "./constants";
 import { buildScript, shellQuote } from "./shell";
@@ -38,6 +48,8 @@ const MAX_ENV_VALUE_BYTES = 64 * 1024;
 const INSPECT_TIMEOUT_MS = 30_000;
 const LOGS_TIMEOUT_MS = 60_000;
 const DEPLOY_TIMEOUT_MS = 5 * 60_000;
+/** How long one command of a rotation may take in a service's container. */
+const EXEC_TIMEOUT_MS = 2 * 60_000;
 /** How often a deploy is sent while Swarm refuses it as "update out of sequence". */
 const DEPLOY_TRIES = 5;
 
@@ -58,6 +70,8 @@ const ANOTHER_DEPLOY = 4;
 const RELEASE_RUNS = 5;
 /** Exit status of a script that never got the lock ({@link TURN_LOCK}). */
 const LOCKED = 6;
+/** Exit status of a script that found the app held by a rotation other than its own. */
+const HELD = 7;
 /** How long a script waits for that lock, well within what SSH gives it. */
 const LOCK_SECONDS = 60;
 /** The line that ends the values on a deploy's input; no variable has such a name. */
@@ -91,6 +105,16 @@ _digest() {
 `;
 
 /**
+ * Goes on only while no credential rotation holds the app (`HOLD_FILE`), or the one `HOLDER` names
+ * does (#631): a deploy between its steps would give the app the values that it replaces.
+ */
+const HOLD_GUARD = `
+if [ -e "$HOLD_FILE" ]; then
+  if [ -z "$HOLDER" ] || [ "$(cat "$HOLD_FILE")" != "$HOLDER" ]; then exit ${HELD}; fi
+fi
+`;
+
+/**
  * Goes on only while it is this deploy's turn (#619): the highest `OPSCREW_RUN` of the stack is
  * `LAST_RUN`, and, before the deploy's first change (`STARTED` is `false`), no release command of
  * another deploy runs or is about to, which any new stack file would stop halfway: a `release` that
@@ -98,7 +122,7 @@ _digest() {
  * scaled to none. Read-only; the values it looks at stay on the manager, and a read that fails stops
  * the script.
  */
-const TURN_GUARD = `${DIGEST}
+const TURN_GUARD = `${DIGEST}${HOLD_GUARD}
 _ids="$(docker service ls --quiet --filter "label=com.docker.stack.namespace=$STACK_NAME")"
 _last=0
 for _id in $_ids; do
@@ -148,6 +172,15 @@ if command -v flock > /dev/null 2>&1; then
     sleep 1
   done
 fi
+`;
+
+/** Goes on only while each of `FILES` (`<sha256> <path> …`) is as OpsCrew wrote or read it. */
+const SAME_FILES = `
+set -- $FILES
+while [ $# -gt 1 ]; do
+  [ "$(sha256sum < "$2" | cut -d ' ' -f 1)" = "$1" ] || exit ${ANOTHER_DEPLOY}
+  shift 2
+done
 `;
 
 /**
@@ -830,13 +863,16 @@ function parseServiceEnv(line: string): z.output<typeof SwarmServiceEnvSchema> {
   }
 }
 
+/** What an app's stack name starts with; the app's name follows. */
+const STACK_PREFIX = "opscrew-";
+
 /** Canonical Swarm stack name for an OpsCrew app (`opscrew-<app>`). */
 export function swarmStackName(app: string): string {
   const parsed = SwarmAppNameSchema.safeParse(app);
   if (!parsed.success) {
     throw new OpsCrewError("INVALID_INPUT", `Invalid app name "${app}" for a Swarm stack.`);
   }
-  return `opscrew-${parsed.data}`;
+  return `${STACK_PREFIX}${parsed.data}`;
 }
 
 /**
@@ -1270,6 +1306,8 @@ export interface SwarmTurn {
   started: boolean;
   /** The command that runs the deploy again, for a refusal's hint. */
   again: string;
+  /** The rotation that holds the app, for its own changes of the stack ({@link SwarmHold}). */
+  holder?: string;
 }
 
 export interface ApplySwarmDeployOptions {
@@ -1363,17 +1401,42 @@ export function swarmOvertaken(again: string): OpsCrewError {
   );
 }
 
+/** The folder of the app whose stack is `stackName`, on the manager. */
+const appFolder = (stackName: string) => `${APPS_DIR}/${stackName.slice(STACK_PREFIX.length)}`;
+
+/** Where the hold of the app whose stack is `stackName` lies on the manager. */
+const holdFile = (stackName: string) => `${appFolder(stackName)}/${HOLD_FILE}`;
+
 /** What {@link TURN_GUARD} gets of `turn`. */
 const turnParams = (stackName: string, turn: SwarmTurn) => ({
   STACK_NAME: stackName,
   LAST_RUN: turn.started ? turn.run : turn.run - 1,
   STARTED: turn.started,
+  HOLD_FILE: holdFile(stackName),
+  HOLDER: turn.holder ?? "",
 });
 
 /** Throws the refusal {@link TURN_GUARD} ended with, if it did. */
 function checkTurn(result: CommandResult, stackName: string, turn: SwarmTurn | undefined): void {
   if (turn === undefined || result.timedOut === true) return;
-  if (result.exitCode === ANOTHER_DEPLOY) throw swarmOvertaken(turn.again);
+  if (result.exitCode === HELD) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "Another credential rotation of this app is unfinished and holds its stack on your Docker Swarm, so OpsCrew stopped before its next change.",
+      {
+        hint: `Finish that rotation with \`opscrew rotate <name>\` on the computer that began it, or put the old values back with --undo. Then run \`${turn.again}\` again.`,
+      },
+    );
+  }
+  if (result.exitCode === ANOTHER_DEPLOY) {
+    throw turn.holder === undefined
+      ? swarmOvertaken(turn.again)
+      : new OpsCrewError(
+          "PHASE_PRECONDITION",
+          "The app's stack on your Docker Swarm changed meanwhile, so OpsCrew did not go on with the rotation.",
+          { hint: `Run \`${turn.again}\` again: it goes on from what runs there now.` },
+        );
+  }
   if (result.exitCode === LOCKED) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
@@ -1418,7 +1481,7 @@ export async function requireSwarmTurn(
 /** Runs one script that changes the Swarm; the guards' refusals and failures become errors. */
 async function runChange(
   remote: RemoteExec,
-  plan: SwarmHostPlan,
+  plan: Pick<SwarmHostPlan, "clusterId" | "stackName">,
   script: string,
   input: string,
   what: string,
@@ -1445,6 +1508,213 @@ async function runChange(
       { hint: `Check \`docker stack ps ${plan.stackName}\` on the Swarm manager for task errors.` },
     );
   }
+}
+
+/** A credential rotation's hold of an app on the user's own Swarm (#631). */
+export interface SwarmHold {
+  /** The Swarm the rotation was approved for. */
+  clusterId: string;
+  stackName: string;
+  /** What the hold says: `rotation <hash>`. */
+  holder: string;
+}
+
+/**
+ * Holds the app for the rotation `hold` names, so that no other deploy changes its stack until
+ * {@link releaseSwarmApp}; one that holds it already keeps it. Under the lock the deploys take, and
+ * only while it is `turn`'s and the manager's `files` (SHA-256 by path) are as they were read.
+ * @throws OpsCrewError `PHASE_PRECONDITION` when another rotation holds the app, a deploy changed
+ * the stack since, or its release command still runs. Nothing was changed then.
+ */
+export async function holdSwarmApp(
+  remote: RemoteExec,
+  hold: SwarmHold,
+  turn: Pick<SwarmTurn, "run" | "again">,
+  files: ReadonlyMap<string, string>,
+): Promise<void> {
+  const { clusterId, stackName, holder } = hold;
+  const mine: SwarmTurn = { ...turn, started: false, holder };
+  const script = buildScript(
+    "swarm-hold",
+    {
+      CLUSTER_ID: clusterId,
+      ...turnParams(stackName, mine),
+      LOCK_FILE: `${appFolder(stackName)}/${LOCK_NAME}`,
+      FILES: [...files].map(([path, sha256]) => `${sha256} ${path}`).join(" "),
+    },
+    `${SWARM_GUARD}${TURN_LOCK}${TURN_GUARD}${SAME_FILES}
+mkdir -p "$(dirname "$HOLD_FILE")"
+printf '%s\\n' "$HOLDER" > "$HOLD_FILE.tmp.$$"
+mv "$HOLD_FILE.tmp.$$" "$HOLD_FILE"
+`,
+  );
+  await runChange(remote, hold, script, "", "hold the app's deploys for the rotation", mine);
+}
+
+/** Ends the hold of the rotation `hold` names; another one's stays. */
+export async function releaseSwarmApp(remote: RemoteExec, hold: SwarmHold): Promise<void> {
+  const { clusterId, stackName, holder } = hold;
+  const script = buildScript(
+    "swarm-unhold",
+    { CLUSTER_ID: clusterId, HOLD_FILE: holdFile(stackName), HOLDER: holder },
+    `${SWARM_GUARD}
+if [ -e "$HOLD_FILE" ] && [ "$(cat "$HOLD_FILE")" = "$HOLDER" ]; then rm -f "$HOLD_FILE"; fi
+`,
+  );
+  await runChange(remote, hold, script, "", "end the rotation's hold of the app's deploys");
+}
+
+/** The SHA-256 of each of the app's stack files `paths` on the manager, without those it lacks. */
+export async function swarmFileDigests(
+  remote: RemoteExec,
+  paths: readonly string[],
+): Promise<Map<string, string>> {
+  const script = buildScript(
+    "swarm-files",
+    { FILES: paths.join(" ") },
+    `
+for _file in $FILES; do
+  [ -e "$_file" ] || continue
+  _sum="$(sha256sum < "$_file")"
+  printf '%s %s\\n' "\${_sum%% *}" "$_file"
+done
+`,
+  );
+  const result = await remote.run(`sh -c ${shellQuote(script)}`, { timeoutMs: INSPECT_TIMEOUT_MS });
+  if (result.timedOut || result.exitCode !== 0) {
+    throw new OpsCrewError(
+      "COMMAND_FAILED",
+      "OpsCrew could not read the app's stack files on the Swarm manager. Nothing was changed.",
+      { hint: "Check the SSH connection to the Swarm manager and that its login can read them." },
+    );
+  }
+  return new Map(
+    [...result.stdout.matchAll(/^([0-9a-f]{64}) (\S+)$/gm)].map((match) => [
+      match[2] as string,
+      match[1] as string,
+    ]),
+  );
+}
+
+/** A service of a stack whose container stays on one node: `service` is its name in the stack. */
+export interface SwarmPinnedService {
+  stackName: string;
+  service: string;
+  /** The node its data is on, the one OpsCrew is connected to. */
+  nodeId: string;
+}
+
+/** What {@link FIND_CONTAINER} gets of `pinned`. */
+const containerParams = ({ stackName, service, nodeId }: SwarmPinnedService) => ({
+  STACK_NAME: stackName,
+  SERVICE: swarmServiceName(stackName, service),
+  NODE_ID: nodeId,
+});
+
+/**
+ * Finds the service's running container by the labels Swarm gives it, as `_id` (empty when none
+ * runs): every start of a task makes another container.
+ */
+const FIND_CONTAINER = `
+_ids="$(docker ps --quiet --no-trunc --filter status=running --filter "label=com.docker.stack.namespace=$STACK_NAME" --filter "label=com.docker.swarm.service.name=$SERVICE" --filter "label=com.docker.swarm.node.id=$NODE_ID")"
+_id="$(printf '%s\\n' "$_ids" | head -n 1)"
+`;
+
+/** `docker inspect` of a container's command and entrypoint, never of its environment. */
+const ContainerStartSchema = z.tuple([
+  z.array(z.string()).nullable(),
+  z.array(z.string()).nullable(),
+]);
+
+/**
+ * The command and entrypoint the running container of `pinned` started with, strictly read-only;
+ * `undefined` when none runs.
+ */
+export async function swarmServiceStart(
+  remote: RemoteExec,
+  pinned: SwarmPinnedService,
+): Promise<{ command?: string[]; entrypoint?: string[] } | undefined> {
+  const script = buildScript(
+    "swarm-start-command",
+    containerParams(pinned),
+    `${FIND_CONTAINER}
+[ -n "$_id" ] || exit 0
+docker inspect --format '[{{json .Config.Cmd}},{{json .Config.Entrypoint}}]' "$_id"
+`,
+  );
+  const result = await remote.run(`sh -c ${shellQuote(script)}`, { timeoutMs: INSPECT_TIMEOUT_MS });
+  try {
+    if (result.timedOut || result.exitCode !== 0) throw new Error("not read");
+    if (result.stdout.trim() === "") return undefined;
+    const [command, entrypoint] = ContainerStartSchema.parse(JSON.parse(result.stdout));
+    return {
+      ...(command === null ? {} : { command }),
+      ...(entrypoint === null ? {} : { entrypoint }),
+    };
+  } catch {
+    throw new OpsCrewError(
+      "COMMAND_FAILED",
+      `OpsCrew could not read how ${pinned.service} started on your Docker Swarm. Nothing was changed.`,
+      { hint: "Check SSH connectivity and that the login can run `docker ps`." },
+    );
+  }
+}
+
+/**
+ * Runs a command of the rotation `hold` names in the running container of `pinned`, only while its
+ * hold is in place, and answers its exit code; `undefined` when no container runs. The values
+ * reach it as `OPSCREW_OLD` and `OPSCREW_NEW` of its environment: over stdin to the manager, never
+ * on a command line. Its output is dropped there, since it can quote one.
+ */
+export async function swarmServiceExec(
+  remote: RemoteExec,
+  hold: SwarmHold,
+  pinned: SwarmPinnedService,
+  command: readonly string[],
+  values: { old: string; new: string },
+): Promise<number | undefined> {
+  const script = buildScript(
+    "swarm-exec",
+    {
+      CLUSTER_ID: hold.clusterId,
+      HOLD_FILE: holdFile(hold.stackName),
+      HOLDER: hold.holder,
+      ...containerParams(pinned),
+    },
+    `${SWARM_GUARD}
+[ "$(cat "$HOLD_FILE")" = "$HOLDER" ] || exit ${HELD}
+IFS= read -r _old
+IFS= read -r _new
+IFS= read -r _end
+[ "$_end" = "${VALUES_END}" ] || exit 1
+${FIND_CONTAINER}
+if [ -z "$_id" ]; then echo none; exit 0; fi
+OPSCREW_OLD="$(printf '%s' "$_old" | base64 -d)"
+OPSCREW_NEW="$(printf '%s' "$_new" | base64 -d)"
+export OPSCREW_OLD OPSCREW_NEW
+_code=0
+docker exec -e OPSCREW_OLD -e OPSCREW_NEW "$_id" ${command.map(shellQuote).join(" ")} < /dev/null > /dev/null 2>&1 || _code=$?
+echo "exit $_code"
+`,
+  );
+  const encoded = [values.old, values.new].map((v) => Buffer.from(v, "utf8").toString("base64"));
+  const result = await remote.run(`sh -c ${shellQuote(script)}`, {
+    input: `${[...encoded, VALUES_END].join("\n")}\n`,
+    timeoutMs: EXEC_TIMEOUT_MS,
+  });
+  const said = result.stdout.trim();
+  if (!result.timedOut && result.exitCode === 0) {
+    if (said === "none") return undefined;
+    const code = /^exit (\d+)$/.exec(said)?.[1];
+    if (code !== undefined) return Number(code);
+  }
+  throw new OpsCrewError(
+    "COMMAND_FAILED",
+    result.exitCode === HELD && !result.timedOut
+      ? "The rotation's hold of the app on your Docker Swarm is gone, so OpsCrew changed nothing in its services."
+      : `OpsCrew could not run a command in ${pinned.service} on your Docker Swarm (${result.timedOut ? "timed out" : `exit code ${result.exitCode}`}).`,
+    { hint: "Check that this server is still a manager of the Swarm and answers over SSH." },
+  );
 }
 
 /**
@@ -1497,11 +1767,12 @@ export async function applySwarmPlan(
         BEFORE_FILE: swarmStageFilePath(valid.app, "before"),
         RELEASE_FILE: swarmStageFilePath(valid.app, "release"),
         LOCK_FILE: `${APPS_DIR}/${valid.app}/${LOCK_NAME}`,
+        HOLD_FILE: holdFile(valid.stackName),
         CONFIGS_DIR: `${APPS_DIR}/${valid.app}/configs`,
       },
       `${SWARM_GUARD}
 docker stack rm "$STACK_NAME"
-rm -f "$STACK_FILE" "$BEFORE_FILE" "$RELEASE_FILE" "$LOCK_FILE"
+rm -f "$STACK_FILE" "$BEFORE_FILE" "$RELEASE_FILE" "$LOCK_FILE" "$HOLD_FILE"
 rm -rf "$CONFIGS_DIR"
 `,
     );
@@ -1573,13 +1844,7 @@ rm -rf "$CONFIGS_DIR"
       FILES: written.map(([file, content]) => `${sha256Hex(content)} ${file}`).join(" "),
     },
     `${SWARM_GUARD}
-${turnGuard}
-set -- $FILES
-while [ $# -gt 1 ]; do
-  [ "$(sha256sum < "$2" | cut -d ' ' -f 1)" = "$1" ] || exit ${ANOTHER_DEPLOY}
-  shift 2
-done
-_whole=false
+${turnGuard}${SAME_FILES}_whole=false
 while IFS='	' read -r _k _b64; do
   [ -n "$_k" ] || continue
   if [ "$_k" = "${VALUES_END}" ]; then _whole=true; break; fi
