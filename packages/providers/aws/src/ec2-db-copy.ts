@@ -53,7 +53,7 @@ const SSM_POLL_MS = 3_000;
 const SSM_POLLS = 240;
 const EC2_POLL_MS = 5_000;
 const EC2_POLLS = 180;
-const DATA_TASK_MARK = "OPSCREW_DATA";
+const DATA_TASK_MARK = "opscrew-data";
 
 export type Ec2QueryFn = (
   service: "ec2",
@@ -342,8 +342,8 @@ const PYTHON_SSM_GET_PARAMETER = `python3 - "$SSM_REGION" "$SSM_PARAM" <<'PY'
 import datetime, hashlib, hmac, json, os, sys, urllib.request
 
 region, param = sys.argv[1], sys.argv[2]
-imds = os.environ.get("OPSCREW_IMDS_URL", "http://169.254.169.254").rstrip("/")
-ssm_url = os.environ.get("OPSCREW_SSM_URL", f"https://ssm.{region}.amazonaws.com/")
+imds = os.environ.get("EC2_DB_IMDS_URL", "http://169.254.169.254").rstrip("/")
+ssm_url = os.environ.get("EC2_DB_SSM_URL", f"https://ssm.{region}.amazonaws.com/")
 
 tok_req = urllib.request.Request(f"{imds}/latest/api/token", method="PUT", headers={"X-aws-ec2-metadata-token-ttl-seconds": "60"})
 token = urllib.request.urlopen(tok_req, timeout=10).read().decode()
@@ -409,7 +409,7 @@ export function buildEc2DbPasswordScript(input: {
 
   const waitInit = [
     "set -euo pipefail",
-    'INIT_WAIT_MAX="${OPSCREW_INIT_WAIT_SECS:-180}"',
+    'INIT_WAIT_MAX="${EC2_DB_INIT_WAIT_SECS:-180}"',
     "INIT_SECS=0",
     `while [ ! -f ${shellSingleQuote(`${mountPath}/.initialized`)} ] && [ "$INIT_SECS" -lt "$INIT_WAIT_MAX" ]; do`,
     "  sleep 2",

@@ -1179,28 +1179,78 @@ function expressionStrings(expr: unknown): string[] {
 }
 
 /**
+ * Extracts EC2 `user_data` and `user_data_base64` literal/heredoc bodies from rendered Terraform HCL.
+ * Scanning only `user_data*` bodies avoids false positives on ECS/SSM ARN maps in `compute.tf`
+ * (e.g. `APP_SECRET = "arn:${local.partition}:ssm:..."`) while catching plaintext secrets that the
+ * AWS Terraform provider replaces with a SHA-1 hash in plan JSON.
+ */
+function extractHclUserDataTexts(hcl: string): string[] {
+  const texts: string[] = [];
+
+  // 1. Heredocs: `user_data = <<-EOF ... EOF` or `user_data_base64 = base64encode(<<-EOF ... EOF)`
+  const heredocRe =
+    /\buser_data(?:_base64)?\s*=\s*(?:base64encode\(\s*)?<<-?([A-Za-z_][A-Za-z0-9_]*)[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*\1(?:\s*\))?(?=\r?\n|$)/g;
+  for (const m of hcl.matchAll(heredocRe)) {
+    const body = m[2];
+    if (body !== undefined && body.length > 0) texts.push(body);
+  }
+
+  // 2. Quoted single-line literals: `user_data = "..."` or `user_data_base64 = base64encode("...")`
+  const quotedUserDataRe = /\buser_data\s*=\s*"((?:[^"\\]|\\.)*)"/g;
+  for (const m of hcl.matchAll(quotedUserDataRe)) {
+    const body = m[1];
+    if (body !== undefined && body.length > 0) {
+      texts.push(body.replace(/\\n/g, "\n").replace(/\\"/g, '"'));
+    }
+  }
+  const b64EncodeQuotedRe = /\buser_data_base64\s*=\s*base64encode\(\s*"((?:[^"\\]|\\.)*)"\s*\)/g;
+  for (const m of hcl.matchAll(b64EncodeQuotedRe)) {
+    const body = m[1];
+    if (body !== undefined && body.length > 0) {
+      texts.push(body.replace(/\\n/g, "\n").replace(/\\"/g, '"'));
+    }
+  }
+  const rawB64Re = /\buser_data_base64\s*=\s*"([A-Za-z0-9+/=\r\n]+)"/g;
+  for (const m of hcl.matchAll(rawB64Re)) {
+    const b64 = m[1];
+    if (b64 !== undefined && b64.length > 0) {
+      texts.push(Buffer.from(b64, "base64").toString("utf8"));
+    }
+  }
+
+  return texts;
+}
+
+/**
  * Evaluates rendered AWS HCL files directly for secret/password literals in EC2 `user_data` (L3).
  * AWS Terraform provider stores only a SHA-1 hash of `user_data` in plan/state values after apply,
- * so scanning rendered HCL text guarantees plaintext secrets in `user_data` are always caught.
+ * so scanning rendered `user_data` / `user_data_base64` text guarantees plaintext secrets are caught.
  */
 export function evaluateAwsRenderedFilesPolicies(
   files: readonly { readonly path: string; readonly content: string }[],
 ): PolicyResult[] {
   const out: PolicyResult[] = [];
   for (const file of files) {
-    if (!file.path.endsWith(".tf")) continue;
-    const violation = findUserDataSecretViolation(file.content);
-    if (violation !== undefined) {
-      out.push(
-        policy(
-          "aws-ec2-user-data-no-secrets",
-          "Rendered AWS HCL contains no secret or password literals in user_data",
-          "critical",
-          false,
-          `${file.path} ${violation}, which would persist in .tfstate and IMDS (Constitution IV); pass database passwords out-of-band after apply.`,
-          file.path,
-        ),
-      );
+    const candidates = file.path.endsWith(".tf")
+      ? extractHclUserDataTexts(file.content)
+      : file.path.endsWith(".sh") || /cloud-?init/i.test(file.path)
+        ? [file.content]
+        : [];
+    for (const text of candidates) {
+      const violation = findUserDataSecretViolation(text);
+      if (violation !== undefined) {
+        out.push(
+          policy(
+            "aws-ec2-user-data-no-secrets",
+            "Rendered AWS HCL contains no secret or password literals in user_data",
+            "critical",
+            false,
+            `${file.path} ${violation}, which would persist in .tfstate and IMDS (Constitution IV); pass database passwords out-of-band after apply.`,
+            file.path,
+          ),
+        );
+        break;
+      }
     }
   }
   return out;

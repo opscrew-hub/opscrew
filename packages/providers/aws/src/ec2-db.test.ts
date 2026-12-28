@@ -414,9 +414,9 @@ describe("114 Wave 1 — B10 & L1 offline execution of disk mount script against
         await execFileAsync(resolveBashBin(), [toPosix(scriptPath)], {
           env: {
             ...process.env,
-            OPSCREW_BY_ID_DIR: toPosix(byIdDir),
-            OPSCREW_FSTAB_FILE: toPosix(fstabFile),
-            OPSCREW_WAIT_MAX_SECS: "2",
+            EC2_DB_BY_ID_DIR: toPosix(byIdDir),
+            EC2_DB_FSTAB_FILE: toPosix(fstabFile),
+            EC2_DB_WAIT_MAX_SECS: "2",
           },
         });
       } catch (err) {
@@ -573,7 +573,7 @@ describe("114 Wave 1 — scripts & connector invariants (B2, B3, B4, B5, B6, B7,
       targetIsCopy: true,
     });
     expect(checkCopy).toContain("label=opscrew-copy=drill-abc123");
-    expect(checkCopy).toContain("OPSCREW_DATA failed reason=unreachable");
+    expect(checkCopy).toContain("opscrew-data failed reason=unreachable");
     expect(checkCopy).not.toContain('TARGET="${COPY_CTR:-opscrew-db}"');
     expect(checkCopy).toContain("SELECT count(*) FROM %I.%I");
     expect(checkCopy).not.toContain("n_live_tup");
@@ -679,9 +679,9 @@ describe("114 Wave 1 — scripts & connector invariants (B2, B3, B4, B5, B6, B7,
             }
           } else if (sentBody.includes("docker ps -a")) {
             stdout = handlers.copyContainersOut ?? "";
-          } else if (sentBody.includes("OPSCREW_DATA")) {
+          } else if (sentBody.includes("opscrew-data")) {
             stdout =
-              "OPSCREW_DATA count database=app tables=3 rows=42\nOPSCREW_DATA done databases=1 tables=3 rows=42\n";
+              "opscrew-data count database=app tables=3 rows=42\nopscrew-data done databases=1 tables=3 rows=42\n";
           }
           return new Response(
             JSON.stringify({

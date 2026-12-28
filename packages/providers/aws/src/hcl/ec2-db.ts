@@ -65,9 +65,9 @@ export function renderEc2DbMountScript(input: {
   return [
     `VOLUME_ID=${input.volumeIdExpr}`,
     "VOL_ID_CLEAN=\"$(printf '%s' \"$VOLUME_ID\" | tr -d '-')\"",
-    'BY_ID_DIR="${OPSCREW_BY_ID_DIR:-/dev/disk/by-id}"',
-    'FSTAB_FILE="${OPSCREW_FSTAB_FILE:-/etc/fstab}"',
-    'WAIT_MAX_SECS="${OPSCREW_WAIT_MAX_SECS:-120}"',
+    'BY_ID_DIR="${EC2_DB_BY_ID_DIR:-/dev/disk/by-id}"',
+    'FSTAB_FILE="${EC2_DB_FSTAB_FILE:-/etc/fstab}"',
+    'WAIT_MAX_SECS="${EC2_DB_WAIT_MAX_SECS:-120}"',
     'DEV="${BY_ID_DIR}/nvme-Amazon_Elastic_Block_Store_${VOL_ID_CLEAN}"',
     "WAIT_SECS=0",
     'while [ ! -e "$DEV" ] && [ "$WAIT_SECS" -lt "$WAIT_MAX_SECS" ]; do',

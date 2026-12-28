@@ -238,8 +238,8 @@ describe.skipIf(!DOCKER_TESTS)(
         targetIsCopy: true,
       });
       const drillOut = await runBash(drillScript);
-      expect(drillOut.stdout).toContain("OPSCREW_DATA count database=app tables=1 rows=3");
-      expect(drillOut.stdout).toContain("OPSCREW_DATA done databases=1 tables=1 rows=3");
+      expect(drillOut.stdout).toContain("opscrew-data count database=app tables=1 rows=3");
+      expect(drillOut.stdout).toContain("opscrew-data done databases=1 tables=1 rows=3");
 
       // B7: Asking to check a nonexistent copyId MUST fail (never fall back to live container!)
       const missingCopyScript = buildEc2DbDataTaskScript({
@@ -268,8 +268,8 @@ describe.skipIf(!DOCKER_TESTS)(
         copyId,
       });
       const restoreOut = await runBash(restoreScript);
-      expect(restoreOut.stdout).toContain("OPSCREW_DATA count of=source tables=1 rows=3");
-      expect(restoreOut.stdout).toContain("OPSCREW_DATA done tables=1 rows=3");
+      expect(restoreOut.stdout).toContain("opscrew-data count of=source tables=1 rows=3");
+      expect(restoreOut.stdout).toContain("opscrew-data done tables=1 rows=3");
 
       // Verify ownership is app_owner (NOT opscrew!) and app_runtime still reads/writes
       const ownerCheck = await pgTcpQuery(
@@ -439,8 +439,8 @@ describe.skipIf(!DOCKER_TESTS)(
           targetIsCopy: true,
         });
         const drillOut = await runBash(drillScript);
-        expect(drillOut.stdout).toContain("OPSCREW_DATA count database=app tables=1 rows=3");
-        expect(drillOut.stdout).toContain("OPSCREW_DATA done databases=1 tables=1 rows=3");
+        expect(drillOut.stdout).toContain("opscrew-data count database=app tables=1 rows=3");
+        expect(drillOut.stdout).toContain("opscrew-data done databases=1 tables=1 rows=3");
 
         // 7. Mutate live DB -> restore (`copy`) -> verify exact rows restored
         await tcpQuery(pw2, "DELETE FROM items;");
@@ -455,8 +455,8 @@ describe.skipIf(!DOCKER_TESTS)(
           copyId,
         });
         const restoreOut = await runBash(restoreScript);
-        expect(restoreOut.stdout).toContain("OPSCREW_DATA count of=source tables=1 rows=3");
-        expect(restoreOut.stdout).toContain("OPSCREW_DATA done tables=1 rows=3");
+        expect(restoreOut.stdout).toContain("opscrew-data count of=source tables=1 rows=3");
+        expect(restoreOut.stdout).toContain("opscrew-data done tables=1 rows=3");
         expect((await tcpQuery(pw2, "SELECT COUNT(*) FROM items;")).stdout.trim()).toBe("3");
       }, 240_000);
     }

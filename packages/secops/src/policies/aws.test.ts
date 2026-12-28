@@ -1289,9 +1289,23 @@ describe("114 Wave 1 EC2 + EBS container database SecOps policies (T11401)", () 
         path: "infra/database.tf",
         content: `resource "aws_instance" "db" {\n  user_data = <<-EOF\nPOSTGRES_PASSWORD=${literalPw}\nEOF\n}\n`,
       },
+      {
+        path: "infra/compute.tf",
+        content: `locals {\n  app_secret_arns = {\n    APP_SECRET = "arn:\${local.partition}:ssm:us-east-1:123456789012:parameter/opscrew/app/prod/APP_SECRET"\n  }\n}\n`,
+      },
+    ]);
+    expect(blockingPolicyFailures(renderedBad).map((f) => [f.policyId, f.resource])).toEqual([
+      ["aws-ec2-user-data-no-secrets", "infra/database.tf"],
+    ]);
+
+    const renderedB64Bad = evaluateAwsRenderedFilesPolicies([
+      {
+        path: "infra/database.tf",
+        content: `resource "aws_instance" "db" {\n  user_data_base64 = "${Buffer.from(`MYSQL_ROOT_PASSWORD=${literalPw}\n`).toString("base64")}"\n}\n`,
+      },
     ]);
     expect(
-      blockingPolicyFailures(renderedBad).some(
+      blockingPolicyFailures(renderedB64Bad).some(
         (f) => f.policyId === "aws-ec2-user-data-no-secrets",
       ),
     ).toBe(true);
