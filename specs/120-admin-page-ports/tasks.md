@@ -38,10 +38,10 @@ Read `spec.md`, `plan.md` and `research.md` first. One pull request for wave 1. 
   - **Accept:** FR-12004, FR-12007. The guide marks what research R8 to R11 couldn't confirm.
   - **Effort:** medium.
 
-## Wave 2: public (on hold until the founder decides, `plan.md`)
+## Wave 2: public (approved by the founder, 2026-12-28)
 
-- [ ] T12006 (**on hold**) `public` with its hostname and gate, in the schema, design and the approval
-- [ ] T12007 (**on hold**) The edge in front of a page, on Docker and on a game's host, with the port closed around it
+- [ ] T12006 `public` with its hostname and gate, in the schema, design and the approval
+- [ ] T12007 The edge in front of a page, on Docker and on a game's host, with the port closed around it
 
 ## Later, after the release
 

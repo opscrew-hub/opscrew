@@ -18,7 +18,9 @@ governs every specification, plan, task and line of code in this repository.
   Portainer adapter; for Cloudflare resources several OpsCrew apps share, such as a zone's rules
   or the account's Zero Trust organization, OpsCrew's Cloudflare shared-resources adapter; for a
   repository's GitHub Pages site, OpsCrew's GitHub Pages adapter; for a shared hosting account,
-  OpsCrew's hosting adapter, the panel's connector) refuses to apply a plan whose hash differs.
+  OpsCrew's hosting adapter, the panel's connector; for changes in a namespace of a Kubernetes
+  cluster the user already runs, OpsCrew's Kubernetes adapter) refuses to apply a plan whose hash
+  differs.
 - Destructive operations (destroy, delete, replace with data loss, DNS zone deletion, server
   rebuild) are denied by default. They require an approval flagged `allowDestroy` plus a typed
   confirmation of the affected resource name.
@@ -76,6 +78,18 @@ governs every specification, plan, task and line of code in this repository.
   log, and require a newly approved plan for any change to the bounds. The plan, design
   summary and guide MUST state where each controller's credential is held, what it can
   reach, and who could use that credential to exceed the recipe's limits.
+- On a Docker Swarm the user already runs (over SSH or in Portainer), a standing scaling recipe
+  MAY scale the approved app's allowlisted replicated web and worker services within its approved
+  minimum and maximum replica counts through a dedicated, hash-approved scale-gate on the Swarm
+  manager (a local systemd unit or forced-command helper on an own Swarm, or a separate static,
+  non-Git, non-webhook stack on Portainer). The scale-gate MUST hold no Portainer, cloud, GitHub
+  or registry credential, MUST verify its immutable recipe hash on every run, and MUST mutate
+  only `Replicas` on allowlisted services carrying `com.docker.stack.namespace = opscrew-<app>`
+  within `[min, max]`. Because Docker Engine has no per-service access control, the scale-gate
+  reaches the manager's Docker socket; it MUST NEVER run inside a Git-deployed or
+  webhook-updatable stack, and the plan, design summary and guide MUST state plainly that anyone
+  with root on the Swarm manager, in its `docker` group or with Portainer administrator access
+  can use that socket beyond the recipe's limits and across other stacks on the Swarm.
 - A project owner MAY approve a standing game-server action agent for one app and environment by the
   hash of the plan that installs it (ADR 0043). The agent runs on the server with no inbound
   listening port and MAY execute only the day-to-day actions declared in the installing plan
@@ -209,8 +223,13 @@ human sees and approves every change.
   justified in the feature's plan.
 - External scanners (gitleaks, OSV-Scanner, Trivy, Conftest) are optional enhancers; built-in
   checks provide a useful baseline without them.
-- YAGNI: no Kubernetes, multi-region or service mesh in v1. Start with the simplest topology that
-  meets the user's stated requirements.
+- YAGNI: start with the simplest topology that meets the user's stated requirements; no multi-region
+  or service mesh in v1. OpsCrew MAY deploy an application into a Kubernetes cluster the user
+  already runs, confined to a single namespace of the app's own, with permissions limited to that
+  namespace and a manifest plan approved by its hash (Principle I). The cluster's own autoscaler MAY
+  change the number of copies within the fewest and most the user approved. OpsCrew MUST NOT create,
+  upgrade or manage Kubernetes clusters, request cluster-wide permissions, or install cluster-wide
+  operators, CRDs, Argo CD or Flux.
 
 ## Technology and Security Constraints
 
@@ -268,4 +287,4 @@ human sees and approves every change.
 - Every plan includes a Constitution Check; violations are either fixed or justified in the plan's
   Complexity Tracking table. Every reviewer pass checks constitution compliance.
 
-**Version**: 1.17.1 | **Ratified**: 2026-10-11 | **Last Amended**: 2026-12-23
+**Version**: 1.18.0 | **Ratified**: 2026-10-11 | **Last Amended**: 2026-12-28

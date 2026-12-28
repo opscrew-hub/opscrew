@@ -1,7 +1,7 @@
 # Specification: Copies and autoscaling on a Docker Swarm (113)
 
 **Feature:** `113` · **Status:** planned for `0.2.18` · **Research:**
-[research.md](research.md) · **Amends (Wave 4, pending founder approval):**
+[research.md](research.md) · **Amends (Wave 4, approved 2026-12-28):**
 [ADR 0042](../../docs/adr/0042-scaling-controllers.md),
 [Constitution Principle I](../../.specify/memory/constitution.md)
 
@@ -40,7 +40,7 @@ service needs public TCP/UDP ports with real client source IPs preserved. OpsCre
 Swarm using `mode: host` (with `stop-first` on the pinned data node) or `mode: ingress` when I
 choose it, and lets me run containerized game servers on my Swarm."
 
-**US5 (P2 — HOLD until ADR 0042 & founder approval): Bounded web and worker autoscaling on a
+**US5 (P2): Bounded web and worker autoscaling on a
 Swarm.** "Under traffic spikes or growing job queues, OpsCrew scales my Swarm web and worker
 services between my approved minimum and maximum replica counts, enforces every bound on the
 Swarm manager without holding a Portainer API token or trusting CI-editable stack YAML, preserves
@@ -139,7 +139,7 @@ the audit log, and alerts."
   accepts only a pull request number and an image digest, never a stack file, an option or a path.
   On Portainer Swarm previews stay refused, and the message says why: a preview gate there would hold
   the manager's Docker socket behind one token, a new standing right ADR 0026 doesn't cover (held
-  for the founder, T11327).
+  for after 0.2.18, T11327).
 - **FR-11315 (companion `tmpfs`):** `companions[].tmpfs` renders each declared path as a
   long-syntax Swarm mount `{ type: "tmpfs", target: path }`, with design warning that tmpfs usage
   counts against `deploy.resources.limits.memory`.
@@ -191,11 +191,9 @@ the audit log, and alerts."
   connect to `dataNodeId`'s address on multi-node Swarms. `gameServer.runtime: "linuxgsm"` and
   `gameServer.agent` remain clearly refused on Swarm with next steps.
 
-### Wave 4 (HOLD — BLOCKED ON ADR 0042 AMENDMENT & FOUNDER APPROVAL): Swarm autoscaler
+### Wave 4: Swarm autoscaler
 
-> **HOLD:** No implementation task in Wave 4 may start until the proposed ADR 0042 amendment and
-> Constitution Principle I wording in [plan.md](plan.md) are approved by the founder (Mihailo)
-> and merged.
+The founder approved ADR 0042's amendment and the constitution's wording on 2026-12-28.
 
 - **FR-11324 (Swarm autoscaling policy & approval):** A Swarm plan opts into autoscaling via
   `scaling.swarmAutoscale` naming web (`minCopies`, `maxCopies`, `cooldownSeconds`, `triggers`:
@@ -261,7 +259,7 @@ the audit log, and alerts."
 - **SC-11304:** `app.publicPorts` and `companions[].publicPorts` render long-syntax `ports:` with
   `mode: host` (default, pinned `stop-first`) or `mode: ingress`, detect TCP vs UDP conflicts
   accurately, and unlock containerized game servers on Swarm.
-- **SC-11305 (Wave 4, after founder approval):** Swarm autoscaling scales web and worker services
+- **SC-11305 (Wave 4):** Swarm autoscaling scales web and worker services
   within `[minCopies, maxCopies]` across overlapping/crashed runs, refuses tampered recipes or
   out-of-stack services, holds no `PORTAINER_API_KEY`, preserves replicas across Own Swarm
   deploys, and updates `opscrew status` and the audit log.
@@ -270,7 +268,7 @@ the audit log, and alerts."
 
 ## Not in this feature
 
-- **Pull-request previews on a Portainer Swarm:** held for the founder (T11327), see FR-11314.
+- **Pull-request previews on a Portainer Swarm:** after 0.2.18 (T11327), see FR-11314.
 - **Adding or removing Swarm worker nodes on demand:** covered in research only
   ([research.md R1.6](research.md)); out of scope for v1.
 - **Portainer multi-manager Swarms (`managers > 1`):** stays single-manager until Portainer Swarm

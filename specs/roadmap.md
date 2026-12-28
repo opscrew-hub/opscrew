@@ -75,8 +75,8 @@ Docker Swarm in Portainer.
     undo each other's changes. Handing a user's existing Argo CD the rendered manifests through a
     Git repository can follow, once it is clear how an approval by hash holds when Argo CD applies
     whatever is in Git.
-  - **Before it is built:** Principle X of the constitution excludes Kubernetes from v1, and needs
-    an amendment.
+  - **Approved:** the founder approved the constitution's wording on 2026-12-28 (`1.18.0`), for 0.2.18.
+    Research: [specs/111-kubernetes-apps/](111-kubernetes-apps/).
 - **`112` Load balancing that survives the front server** (the founder, 2026-12-26: the version after
   0.2.18; no issue yet). Today the app's own server balances the load for free, and it always runs
   the first web copy and the autoscaler too, so everything stops with it. A provider's load
@@ -141,6 +141,9 @@ Docker Swarm in Portainer.
   organization keeps the pool's key away from the user's other servers, as DigitalOcean needs a
   separate team. Until then an app there can use a pool at another provider. Kamatera stays out while
   it documents no way to limit a key.
+  - **Linode, in 0.2.18** (the founder, 2026-12-28): the user opens a second Akamai account for the pool.
+    Akamai allows it. Research: [specs/117-on-demand-linode-vultr/](117-on-demand-linode-vultr/).
+  - **Vultr, later:** only once a live test shows that the pool's key can't make another key.
 - **`118` An own server's host key in a CI job** (#403's third part; the founder, 2026-12-26: the version
   after 0.2.18; no issue yet). The user passes the fingerprint they confirmed (`--host-key`), and a
   job stops when the server shows another one. Nothing is trusted on first contact.
