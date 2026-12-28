@@ -13,6 +13,7 @@ import {
   COMPOSE_HELPERS,
   IDS_HELPER,
 } from "./addon-helpers";
+import { AdminPortsRemoveParams, adminPortRules } from "./admin-ports";
 import { sharedAlloyRemoveScripts, sharedAlloyScripts } from "./alloy-shared";
 import { autoscaleStepScripts } from "./autoscale";
 import { autoscalePoolStepScripts } from "./autoscale-pool";
@@ -99,6 +100,7 @@ import {
   sshdDropIn,
   tunnelDir,
   tunnelProject,
+  UFW_ADMIN_PAGE_COMMENT,
   UFW_NETWORK_COMMENT,
   UFW_NETWORK_LOCAL_COMMENT,
   UFW_NETWORK_SSH_COMMENT,
@@ -2066,6 +2068,55 @@ systemctl enable "$SERVICE" >/dev/null 2>&1
 systemctl start "$SERVICE"`,
     failed: "OpsCrew's network filter is not in effect.",
     doing: "setting up the private network's filter",
+    timeoutMs: 2 * MINUTE,
+  });
+}
+
+/**
+ * `admin-ports` (120): the devices' ufw rules to a native game's pages, OpsCrew's own by their
+ * comment on the interface. Before anything changes, a rule to add needs ufw on and denying
+ * incoming traffic, and no rule of the user's that is the same: ufw would only change its comment,
+ * and a later removal would then take the user's away. The rules to take away go first.
+ */
+function adminPortsScripts(step: HostStep): StepScripts {
+  const p =
+    step.params.remove === true
+      ? { ...params(step, AdminPortsRemoveParams), address: "", rules: [] }
+      : params(step, NetworkFilterFieldsSchema);
+  return scripts({
+    name: "admin-ports",
+    params: {
+      IFACE: p.interface,
+      WANT: adminPortRules(p).join(";"),
+      COMMENT: UFW_ADMIN_PAGE_COMMENT,
+    },
+    helpers: `${UFW_HELPERS}
+# The rules to have, and OpsCrew's on the interface now (from ufw_added), as "ufw allow" takes them.
+want() { printf '%s\\n' "$WANT" | tr ';' '\\n' | sed '/^$/d' | sort; }
+own() { printf '%s\\n' "$ADDED" | sed -n "s/^ufw allow \\(in on $IFACE from .*\\) comment '$COMMENT'\\$/\\1/p" | sort; }
+is_in() { printf '%s\\n' "$2" | grep -qxF "$1"; }
+missing() { want | while IFS= read -r rule; do is_in "$rule" "$(own)" || echo "$rule"; done; }
+extra() { own | while IFS= read -r rule; do is_in "$rule" "$(want)" || echo "$rule"; done; }
+denies_incoming() { case "$(ufw_policy INPUT)" in deny|reject) return 0 ;; *) return 1 ;; esac; }`,
+    verify: `  if ! command -v ufw >/dev/null 2>&1; then [ -z "$WANT" ]; return; fi
+  if [ -n "$WANT" ]; then ufw_active && denies_incoming || return 1; fi
+  ADDED=$(ufw_added)
+  [ "$(own)" = "$(want)" ]`,
+    apply: `if [ -n "$WANT" ]; then
+  command -v ufw >/dev/null 2>&1 || fail 'ufw is not installed on this server, so nothing would keep everyone else away from the admin page. Nothing was changed.'
+  ufw_active || fail 'ufw is off on this server, so nothing keeps everyone else away from the admin page. Turn it on ("sudo ufw enable", with SSH allowed first), then run the command again. Nothing was changed.'
+  denies_incoming || fail 'ufw does not deny incoming traffic by default on this server, so everyone can reach the admin page. Run "sudo ufw default deny incoming", then run the command again. Nothing was changed.'
+fi
+if command -v ufw >/dev/null 2>&1; then
+  ADDED=$(ufw_added)
+  taken=$(missing | while IFS= read -r rule; do if has_rule "$rule"; then echo "$rule"; fi; done)
+  [ -z "$taken" ] || fail "This server already has your own ufw rule for the same: $taken. Delete it (sudo ufw delete allow $(printf '%s\\n' "$taken" | head -n 1)), then run the command again. Nothing was changed."
+  # The rules' words are split on purpose.
+  extra | while IFS= read -r rule; do ufw --force delete allow $rule >/dev/null; done
+  missing | while IFS= read -r rule; do ufw allow $rule comment "$COMMENT" >/dev/null; done
+fi`,
+    failed: "The devices that may open the game's admin pages are not as planned in ufw.",
+    doing: "setting who may open the game's admin pages",
     timeoutMs: 2 * MINUTE,
   });
 }
@@ -6317,6 +6368,8 @@ export function stepScripts(plan: HostPlan, step: HostStep): StepScripts {
       return networkScripts(plan, step);
     case "network-filter":
       return networkFilterScripts(plan, step);
+    case "admin-ports":
+      return adminPortsScripts(step);
     case "tailscale-mesh":
       return tailscaleMeshStepScripts(step);
     case "public-ssh":

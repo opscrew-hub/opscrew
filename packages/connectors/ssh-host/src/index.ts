@@ -855,6 +855,7 @@ export {
   readNetworkFilter,
 } from "./network-filter";
 export { dropNetworkPeers, type NetworkPeers } from "./network-peers";
+export { type PagePassword, pagePasswordOf, readPagePassword } from "./page-password";
 export {
   canonicalSshSource,
   dockerStops32Bit,

@@ -354,6 +354,36 @@ export function hostFindings(command: string) {
       message: `The game "${app}" on this server keeps ${ports.length === 1 ? "port" : "ports"} ${listText(ports)} for itself, not open to the public, and a port belongs to one app, also while the game is stopped.`,
       hint: `Choose different ports for this app (\`opscrew design\` moves the ports of a native game that isn't installed yet), remove "${app}" first, or run this app on its own server, ${rerun}.`,
     }),
+    adminPageUnread: (pages: string): HostFinding => ({
+      code: "admin-page-open",
+      message: `OpsCrew could not read the server's firewall rules as root, so it can't tell whether ${pages} is closed to everyone else, and opens nothing.`,
+      hint: `Check that the server is reachable and that the login can become root, ${rerun}.`,
+    }),
+    adminPageUfwOff: (pages: string, absent: boolean): HostFinding => ({
+      code: "admin-page-open",
+      message: `The firewall ufw is ${absent ? "not installed" : "off"} on this server, so nothing keeps everyone else away from ${pages}: the game listens on every address.`,
+      hint: `Set the firewall up with "opscrew provision" (or, with your own rules in place, "sudo ufw enable"), ${rerun}.`,
+    }),
+    adminPageUfwAllows: (pages: string): HostFinding => ({
+      code: "admin-page-open",
+      message: `The firewall ufw doesn't deny incoming traffic by default on this server, so everyone can reach ${pages}.`,
+      hint: `Set it with "sudo ufw default deny incoming" (allow SSH first), ${rerun}.`,
+    }),
+    adminPageOpen: (pages: string, rules: readonly string[]): HostFinding => ({
+      code: "admin-page-open",
+      message: `The server's firewall already lets others reach ${pages}: ${rules.map((rule) => `"${rule}"`).join(", ")}. Only the devices you grant may open it, and OpsCrew never removes your own rules.`,
+      hint: `Delete ${rules.length === 1 ? "that rule" : "those rules"} with "sudo ufw delete ${rules[0] ?? ""}"${rules.length === 1 ? "" : " and so on"}, ${rerun}.`,
+    }),
+    adminPageRuleUnclear: (pages: string, rules: readonly string[]): HostFinding => ({
+      code: "admin-page-open",
+      message: `OpsCrew can't tell which ports ${rules.length === 1 ? "this firewall rule opens" : "these firewall rules open"}: ${rules.map((rule) => `"${rule}"`).join(", ")}. ${upperFirst(pages)} may be among them.`,
+      hint: `Replace ${rules.length === 1 ? "it" : "them"} with rules that name ports, such as "sudo ufw allow 8443/tcp" ("sudo ufw app info <name>" lists a profile's ports), ${rerun}.`,
+    }),
+    adminPageOpenOverIpv6: (pages: string): HostFinding => ({
+      code: "admin-page-open",
+      message: `This server has a public IPv6 address, and its firewall doesn't filter IPv6 (IPV6=no in /etc/default/ufw), so everyone can reach ${pages} there.`,
+      hint: `Set IPV6=yes in /etc/default/ufw and run "sudo ufw reload", ${rerun}.`,
+    }),
     rconPortOpen: (port: string, rules: readonly string[]): HostFinding => ({
       code: "public-port-conflict",
       message: `The server's firewall lets every address reach ${port}, the port of the game's RCON (${listText(rules)}). RCON is for this server alone, and where a game listens for it on every address, only the firewall keeps the internet from trying its password.`,
