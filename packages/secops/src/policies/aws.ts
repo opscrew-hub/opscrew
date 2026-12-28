@@ -27,6 +27,26 @@ const SENSITIVE_DB_AND_SSH_PORTS = new Set([22, 3306, 5432, 6379, 27017]);
 const SEVERAL_BUCKETS = /^arn:[^:]*:s3:::[^/]*[*?]/;
 const OPEN_CIDRS = new Set(["0.0.0.0/0", "::/0"]);
 
+/**
+ * AWS IAM actions that AWS itself requires `Resource: "*"` for (no resource-level ARN exists in
+ * AWS IAM): ECR auth token and the minimal SSM Agent / EC2Messages / SSMMessages control channel
+ * actions (explicitly NEVER `ssm:GetParameter*`, `ssm:PutParameter`, or `ssm:SendCommand`).
+ */
+const STAR_RESOURCE_ALLOWED_ACTIONS = new Set([
+  "ecr:GetAuthorizationToken",
+  "ssm:UpdateInstanceInformation",
+  "ssmmessages:CreateControlChannel",
+  "ssmmessages:CreateDataChannel",
+  "ssmmessages:OpenControlChannel",
+  "ssmmessages:OpenDataChannel",
+  "ec2messages:AcknowledgeMessage",
+  "ec2messages:DeleteMessage",
+  "ec2messages:FailMessage",
+  "ec2messages:GetEndpoint",
+  "ec2messages:GetMessages",
+  "ec2messages:SendReply",
+]);
+
 function policy(
   policyId: string,
   title: string,
@@ -69,10 +89,13 @@ function checkPolicyStatementsForWildcards(doc: Record<string, unknown>): string
     const res = stringList(stmt.Resource);
     const hasStarAction = actions.some((a) => a === "*" || a.endsWith(":*"));
     const hasStarResource = res.includes("*");
-    // `ecr:GetAuthorizationToken` requires Resource: "*" per AWS IAM design.
-    const onlyEcrAuth =
-      actions.length === 1 && actions[0] === "ecr:GetAuthorizationToken" && hasStarResource;
-    if (hasStarAction || (hasStarResource && !onlyEcrAuth)) {
+    // Only exact AWS actions that lack resource-level ARN support (e.g. ecr:GetAuthorizationToken
+    // and the minimal SSM agent channel actions) may use Resource: "*".
+    const allStarResourceAllowed =
+      actions.length > 0 &&
+      actions.every((a) => STAR_RESOURCE_ALLOWED_ACTIONS.has(a)) &&
+      hasStarResource;
+    if (hasStarAction || (hasStarResource && !allStarResourceAllowed)) {
       return `Statement "${String(stmt.Sid ?? "unnamed")}" allows broad wildcard Action/Resource (${actions.join(", ")} on ${res.join(", ")}).`;
     }
     const buckets = res.filter((one) => SEVERAL_BUCKETS.test(one));
@@ -150,11 +173,16 @@ function checkIamLeastPrivilege(resources: readonly PlannedResourceJson[]): Poli
 
     if (r.type === "aws_iam_role_policy_attachment") {
       const arn = typeof r.values.policy_arn === "string" ? r.values.policy_arn : "";
+      const role = typeof r.values.role === "string" ? r.values.role : "";
       const isUnknown = r.unknown?.policy_arn === true;
       const dangerous = DANGEROUS_MANAGED_POLICIES.find(
         (suffix) => arn.endsWith(`/${suffix}`) || arn.includes(suffix),
       );
-      if (isUnknown || dangerous !== undefined) {
+      // AmazonSSMManagedInstanceCore grants ssm:GetParameter on * across the whole account (B9).
+      const broadSsmOnDb =
+        arn.endsWith("/AmazonSSMManagedInstanceCore") &&
+        (r.address.includes("db") || role.endsWith("-db-host"));
+      if (isUnknown || dangerous !== undefined || broadSsmOnDb) {
         out.push(
           policy(
             "aws-iam-least-privilege",
@@ -163,7 +191,9 @@ function checkIamLeastPrivilege(resources: readonly PlannedResourceJson[]): Poli
             false,
             isUnknown
               ? `${r.address} attaches an unknown policy_arn at plan time (fail-closed).`
-              : `${r.address} attaches broad managed policy "${arn}" (${dangerous}); replace with a least-privilege custom policy.`,
+              : broadSsmOnDb
+                ? `${r.address} attaches AmazonSSMManagedInstanceCore to a database role, which grants ssm:GetParameter on every parameter in the account; use a least-privilege inline policy scoped to this app's single SSM parameter instead.`
+                : `${r.address} attaches broad managed policy "${arn}" (${dangerous}); replace with a least-privilege custom policy.`,
             r.address,
           ),
         );
@@ -1134,6 +1164,48 @@ function findUserDataSecretViolation(text: string): string | undefined {
   return undefined;
 }
 
+/** Extracts string literals from a Terraform configuration expression node (e.g. `user_data`). */
+function expressionStrings(expr: unknown): string[] {
+  if (typeof expr === "string") return [expr];
+  if (Array.isArray(expr)) return expr.flatMap(expressionStrings);
+  if (!isRecord(expr)) return [];
+  const out: string[] = [];
+  if (typeof expr.constant_value === "string") out.push(expr.constant_value);
+  for (const [k, v] of Object.entries(expr)) {
+    if (k === "references" || k === "constant_value") continue;
+    out.push(...expressionStrings(v));
+  }
+  return out;
+}
+
+/**
+ * Evaluates rendered AWS HCL files directly for secret/password literals in EC2 `user_data` (L3).
+ * AWS Terraform provider stores only a SHA-1 hash of `user_data` in plan/state values after apply,
+ * so scanning rendered HCL text guarantees plaintext secrets in `user_data` are always caught.
+ */
+export function evaluateAwsRenderedFilesPolicies(
+  files: readonly { readonly path: string; readonly content: string }[],
+): PolicyResult[] {
+  const out: PolicyResult[] = [];
+  for (const file of files) {
+    if (!file.path.endsWith(".tf")) continue;
+    const violation = findUserDataSecretViolation(file.content);
+    if (violation !== undefined) {
+      out.push(
+        policy(
+          "aws-ec2-user-data-no-secrets",
+          "Rendered AWS HCL contains no secret or password literals in user_data",
+          "critical",
+          false,
+          `${file.path} ${violation}, which would persist in .tfstate and IMDS (Constitution IV); pass database passwords out-of-band after apply.`,
+          file.path,
+        ),
+      );
+    }
+  }
+  return out;
+}
+
 /**
  * Checks Wave 1 EC2 + EBS container database policies (Feature 114, T11401):
  * - `aws-ebs-encrypted`: every `aws_ebs_volume` must set `encrypted = true` (fail closed);
@@ -1264,7 +1336,8 @@ function checkEc2EbsDatabases(
     }
   }
 
-  // 4. EC2 user_data / user_data_base64 must never contain secret-shaped or password literals.
+  // 4. EC2 user_data / user_data_base64 must never contain secret-shaped or password literals
+  //    (check both planned values and raw configuration expressions in case the provider hashed user_data).
   for (const r of resources) {
     if (r.type !== "aws_instance") continue;
     const rawText = typeof r.values.user_data === "string" ? r.values.user_data : undefined;
@@ -1272,7 +1345,16 @@ function checkEc2EbsDatabases(
       typeof r.values.user_data_base64 === "string" ? r.values.user_data_base64 : undefined;
     const decoded =
       rawB64 !== undefined ? Buffer.from(rawB64, "base64").toString("utf8") : undefined;
-    const texts = [rawText, decoded].filter((t): t is string => t !== undefined && t.length > 0);
+    const exprs = configExprs.get(r.address);
+    const exprTexts = [
+      ...expressionStrings(exprs?.user_data),
+      ...expressionStrings(exprs?.user_data_base64).map((s) =>
+        Buffer.from(s, "base64").toString("utf8"),
+      ),
+    ];
+    const texts = [rawText, decoded, ...exprTexts].filter(
+      (t): t is string => t !== undefined && t.length > 0,
+    );
     for (const text of texts) {
       const violation = findUserDataSecretViolation(text);
       if (violation !== undefined) {

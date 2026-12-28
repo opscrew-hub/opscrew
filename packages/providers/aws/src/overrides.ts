@@ -250,9 +250,14 @@ export function applyAwsOverrides(
           if (placement === undefined) {
             throw new AwsProviderError(
               "INVALID_INPUT",
-              `${entry.value} has no viable placement on ${draft.compute}${draft.components.network?.config.natGateway === true ? "" : " without a NAT Gateway"}: OpsCrew never puts a database machine in a public subnet or enables $14.60-$21.90/mo SSM Interface Endpoints.`,
+              draft.compute === "ec2-compose"
+                ? `${entry.value} on ec2-compose (co-located placement) is not supported yet.`
+                : `${entry.value} has no viable placement on ${draft.compute}${draft.components.network?.config.natGateway === true ? "" : " without a NAT Gateway"}: OpsCrew never puts a database machine in a public subnet or enables $14.60-$21.90/mo SSM Interface Endpoints.`,
               {
-                hint: "Use RDS (`rds-postgres` / `rds-mysql`, $14.00/mo), switch compute to `ec2-compose` for a co-located EBS disk (+$1.60/mo), or enable a NAT Gateway (`production-ha`).",
+                hint:
+                  draft.compute === "ec2-compose"
+                    ? "Use RDS (`rds-postgres` / `rds-mysql`, $14.00/mo) on ec2-compose, or use dedicated EC2+EBS on `ecs-fargate` / `ecs-ec2` behind a NAT Gateway (`production-ha`)."
+                    : "Use RDS (`rds-postgres` / `rds-mysql`, $14.00/mo), or enable a NAT Gateway (`production-ha`) on `ecs-fargate` / `ecs-ec2`.",
               },
             );
           }

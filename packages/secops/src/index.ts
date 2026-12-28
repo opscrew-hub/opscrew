@@ -83,6 +83,7 @@ export {
   type EvaluatePlanPoliciesOptions,
   type ExistingOwnFirewallServer,
   evaluateAwsPlanPolicies,
+  evaluateAwsRenderedFilesPolicies,
   evaluateAzurePlanPolicies,
   evaluateCompanionPolicies,
   evaluateDataEncryptionPolicies,

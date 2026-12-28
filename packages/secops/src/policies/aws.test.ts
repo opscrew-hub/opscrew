@@ -1,6 +1,6 @@
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
-import { evaluateAwsPlanPolicies } from "./aws";
+import { evaluateAwsPlanPolicies, evaluateAwsRenderedFilesPolicies } from "./aws";
 import { blockingPolicyFailures } from "./plan";
 
 function awsPlan(overrides: { privateDatabase?: boolean } = {}): DeployPlan {
@@ -1264,5 +1264,96 @@ describe("114 Wave 1 EC2 + EBS container database SecOps policies (T11401)", () 
         (f) => f.policyId === "aws-ec2-user-data-no-secrets",
       ),
     ).toBe(true);
+
+    // L3: even when planned_values only carries a SHA-1 hash of user_data, configuration expression
+    // and rendered HCL file checks still catch plaintext password literals.
+    const hashedValueWithExpr = cleanEc2DbPlanJson();
+    hashedValueWithExpr.planned_values.root_module.resources[0]!.values.user_data =
+      "da39a3ee5e6b4b0d3255bfef95601890afd80709";
+    (
+      hashedValueWithExpr.configuration.root_module.resources[0]!.expressions as Record<
+        string,
+        unknown
+      >
+    ).user_data = {
+      constant_value: `#!/usr/bin/env bash\nMYSQL_ROOT_PASSWORD=${literalPw}\n`,
+    };
+    expect(
+      blockingPolicyFailures(evaluateAwsPlanPolicies(hashedValueWithExpr, awsPlan())).some(
+        (f) => f.policyId === "aws-ec2-user-data-no-secrets",
+      ),
+    ).toBe(true);
+
+    const renderedBad = evaluateAwsRenderedFilesPolicies([
+      {
+        path: "infra/database.tf",
+        content: `resource "aws_instance" "db" {\n  user_data = <<-EOF\nPOSTGRES_PASSWORD=${literalPw}\nEOF\n}\n`,
+      },
+    ]);
+    expect(
+      blockingPolicyFailures(renderedBad).some(
+        (f) => f.policyId === "aws-ec2-user-data-no-secrets",
+      ),
+    ).toBe(true);
+  });
+
+  it("B9: forbids AmazonSSMManagedInstanceCore on DB role while allowing minimal SSM agent channel inline policy + single-ARN GetParameter", () => {
+    const broadSsm = cleanEc2DbPlanJson();
+    broadSsm.planned_values.root_module.resources.push({
+      address: "aws_iam_role_policy_attachment.db_ssm",
+      type: "aws_iam_role_policy_attachment",
+      name: "db_ssm",
+      mode: "managed",
+      values: {
+        role: "opscrew-shop-prod-db-host",
+        policy_arn: "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore",
+      },
+    } as never);
+    expect(
+      blockingPolicyFailures(evaluateAwsPlanPolicies(broadSsm, awsPlan())).some(
+        (f) => f.policyId === "aws-iam-least-privilege",
+      ),
+    ).toBe(true);
+
+    const scopedSsm = cleanEc2DbPlanJson();
+    scopedSsm.planned_values.root_module.resources.push({
+      address: "aws_iam_role_policy.db_admin",
+      type: "aws_iam_role_policy",
+      name: "db_admin",
+      mode: "managed",
+      values: {
+        role: "opscrew-shop-prod-db-host",
+        policy: JSON.stringify({
+          Version: "2012-10-17",
+          Statement: [
+            {
+              Sid: "SsmAgentChannel",
+              Effect: "Allow",
+              Action: [
+                "ssm:UpdateInstanceInformation",
+                "ssmmessages:CreateControlChannel",
+                "ssmmessages:CreateDataChannel",
+                "ssmmessages:OpenControlChannel",
+                "ssmmessages:OpenDataChannel",
+                "ec2messages:AcknowledgeMessage",
+                "ec2messages:DeleteMessage",
+                "ec2messages:FailMessage",
+                "ec2messages:GetEndpoint",
+                "ec2messages:GetMessages",
+                "ec2messages:SendReply",
+              ],
+              Resource: "*",
+            },
+            {
+              Sid: "ReadEphemeralDbPassword",
+              Effect: "Allow",
+              Action: ["ssm:GetParameter"],
+              Resource: "arn:aws:ssm:us-east-1:123456789012:parameter/opscrew-db/shop/prod/password",
+            },
+          ],
+        }),
+      },
+    } as never);
+    expect(blockingPolicyFailures(evaluateAwsPlanPolicies(scopedSsm, awsPlan()))).toEqual([]);
   });
 });

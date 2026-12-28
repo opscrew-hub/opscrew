@@ -287,7 +287,12 @@ export const AwsTargetSchema = z
       if (target.compute === "lightsail-containers" || target.compute === "lambda-web") {
         issue(
           ["components", "database", "service"],
-          `refuses ${dbComponent.service} on ${target.compute}: an EC2 + EBS database is private in the app's VPC and reachable only from ec2-compose, ecs-fargate, or ecs-ec2`,
+          `refuses ${dbComponent.service} on ${target.compute}: an EC2 + EBS database is private in the app's VPC and reachable only from ecs-fargate or ecs-ec2 behind a NAT Gateway`,
+        );
+      } else if (target.compute === "ec2-compose") {
+        issue(
+          ["components", "database", "service"],
+          `refuses ${dbComponent.service} on ec2-compose: co-located EC2 + EBS container databases on ec2-compose are not supported yet; use RDS (rds-postgres / rds-mysql) on ec2-compose, or a dedicated EC2 + EBS database on ecs-fargate / ecs-ec2 behind a NAT Gateway`,
         );
       }
       if (cfg.placement !== undefined) {
@@ -295,12 +300,12 @@ export const AwsTargetSchema = z
         if (!placement.success) {
           issue(
             ["components", "database", "config", "placement"],
-            `must be "colocated" or "dedicated" (got ${JSON.stringify(cfg.placement)})`,
+            `must be "dedicated" (got ${JSON.stringify(cfg.placement)})`,
           );
-        } else if (placement.data === "colocated" && target.compute !== "ec2-compose") {
+        } else if (placement.data === "colocated") {
           issue(
             ["components", "database", "config", "placement"],
-            `placement "colocated" requires compute "ec2-compose" (got "${target.compute}")`,
+            'placement "colocated" is not supported yet; use RDS on ec2-compose or placement "dedicated" on ecs-fargate / ecs-ec2 behind a NAT Gateway',
           );
         } else if (placement.data === "dedicated") {
           if (target.compute !== "ecs-fargate" && target.compute !== "ecs-ec2") {

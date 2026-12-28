@@ -178,16 +178,17 @@ export function ebsVolumeByIdPath(volumeId: string): string {
 }
 
 /**
- * Determines the allowed EC2+EBS database placement for `target`, or `undefined` when neither
- * valid placement is possible (no `ec2-compose` host and no existing NAT Gateway).
+ * Determines the allowed EC2+EBS database placement for `target`, or `undefined` when no viable
+ * placement is supported.
  *
- * A database machine NEVER stands in a public subnet and NEVER gets a public IPv4 address, and
- * SSM Interface Endpoints are NEVER enabled.
+ * Wave 1 ships the dedicated private EC2+EBS host behind an existing NAT Gateway (`ecs-fargate` or
+ * `ecs-ec2` with `network.natGateway: true` and `pins.noNat !== true`). Co-located placement on
+ * `ec2-compose` is deferred to a follow-up PR. A database machine NEVER stands in a public subnet,
+ * NEVER gets a public IPv4 address, and SSM Interface Endpoints are NEVER enabled.
  */
 export function ec2DbPlacementFor(
   target: Pick<AwsTarget, "compute" | "components"> & { readonly pins?: AwsTarget["pins"] },
 ): AwsEc2EbsDatabasePlacement | undefined {
-  if (target.compute === "ec2-compose") return "colocated";
   if (
     (target.compute === "ecs-fargate" || target.compute === "ecs-ec2") &&
     awsBehindNat(target) &&
@@ -233,7 +234,7 @@ export function ec2DbMonthlyUsd(input: {
   );
   if (input.placement === "colocated") {
     return {
-      monthlyUsd: dataMonthlyUsd,
+      monthlyUsd: roundUsd(dataMonthlyUsd + snapshotLowMonthlyUsd),
       highMonthlyUsd: roundUsd(dataMonthlyUsd + snapshotHighMonthlyUsd),
       computeMonthlyUsd: 0,
       rootMonthlyUsd: 0,
@@ -326,23 +327,21 @@ export function ec2DbPriceComparison(input: {
   );
 
   const placement: AwsEc2EbsDatabasePlacement | undefined =
-    input.compute === "ec2-compose"
-      ? "colocated"
-      : (input.compute === "ecs-fargate" || input.compute === "ecs-ec2") && input.behindNat
-        ? "dedicated"
-        : undefined;
+    (input.compute === "ecs-fargate" || input.compute === "ecs-ec2") && input.behindNat
+      ? "dedicated"
+      : undefined;
 
   const rows: Ec2DbPriceComparisonRow[] = [
     {
       id: "ec2-ebs-colocated",
-      label: `Co-located encrypted EBS data disk on ec2-compose (${storageGb} GiB gp3)`,
+      label: `Co-located encrypted EBS data disk on ec2-compose (${storageGb} GiB gp3 — not yet supported)`,
       lowMonthlyUsd: colocated.monthlyUsd,
       highMonthlyUsd: colocated.highMonthlyUsd,
       endpointsMonthlyUsd: 0,
       publicIpv4MonthlyUsd: 0,
-      offered: true,
-      viableForCurrentTarget: placement === "colocated",
-      notes: `+$${colocated.monthlyUsd.toFixed(2)}/mo (${storageGb} GiB gp3 data volume, $0 extra EC2, $0 VPC endpoints, $0 extra public IPv4; DLM snapshots ~$${colocated.snapshotLowMonthlyUsd.toFixed(2)}-$${colocated.snapshotHighMonthlyUsd.toFixed(2)}/mo).`,
+      offered: false,
+      viableForCurrentTarget: false,
+      notes: `+$${colocated.monthlyUsd.toFixed(2)}-$${colocated.highMonthlyUsd.toFixed(2)}/mo (+$${colocated.dataMonthlyUsd.toFixed(2)}/mo ${storageGb} GiB gp3 volume + ~$${colocated.snapshotLowMonthlyUsd.toFixed(2)}-$${colocated.snapshotHighMonthlyUsd.toFixed(2)}/mo DLM snapshots, $0 extra EC2, $0 VPC endpoints, $0 extra public IPv4; planned in a follow-up PR).`,
     },
     {
       id: "ec2-ebs-dedicated-nat",
@@ -353,7 +352,7 @@ export function ec2DbPriceComparison(input: {
       publicIpv4MonthlyUsd: 0,
       offered: true,
       viableForCurrentTarget: placement === "dedicated",
-      notes: `~$${dedicated.monthlyUsd.toFixed(2)}-$${dedicated.highMonthlyUsd.toFixed(2)}/mo (${instanceType} + 8 GiB root + ${storageGb} GiB gp3 + DLM snapshots, $0 extra VPC endpoints, $0 public IPv4).`,
+      notes: `~$${dedicated.monthlyUsd.toFixed(2)}-$${dedicated.highMonthlyUsd.toFixed(2)}/mo (${instanceType} + 8 GiB root + ${storageGb} GiB gp3 + DLM snapshots, $0 extra VPC endpoints, $0 public IPv4; existing NAT Gateway also bills $0.045/GB processed for outbound traffic such as image pulls and OS packages).`,
     },
     {
       id: "ec2-ebs-ssm-endpoints-trap",
@@ -385,7 +384,9 @@ export function ec2DbPriceComparison(input: {
 
   const rdsFallbackReason =
     placement === undefined
-      ? `RDS ($${rdsUsd.toFixed(2)}/mo) is offered here because ${input.compute}${input.behindNat ? "" : " has no NAT Gateway"}: SSM Interface Endpoints for a private DB host would add $${endpoints2.toFixed(2)}-$${endpoints3.toFixed(2)}/mo (total ~$${trapLow.toFixed(2)}-$${trapHigh.toFixed(2)}/mo), and OpsCrew never puts a database machine in a public subnet or gives it a public IPv4 address.`
+      ? input.compute === "ec2-compose"
+        ? `RDS ($${rdsUsd.toFixed(2)}/mo) is offered on ec2-compose because co-located EC2+EBS container databases on ec2-compose are not supported yet, SSM Interface Endpoints for a separate private DB host would add $${endpoints2.toFixed(2)}-$${endpoints3.toFixed(2)}/mo (total ~$${trapLow.toFixed(2)}-$${trapHigh.toFixed(2)}/mo), and OpsCrew never puts a database machine in a public subnet or gives it a public IPv4 address.`
+        : `RDS ($${rdsUsd.toFixed(2)}/mo) is offered here because ${input.compute}${input.behindNat ? "" : " has no NAT Gateway"}: SSM Interface Endpoints for a private DB host would add $${endpoints2.toFixed(2)}-$${endpoints3.toFixed(2)}/mo (total ~$${trapLow.toFixed(2)}-$${trapHigh.toFixed(2)}/mo), and OpsCrew never puts a database machine in a public subnet or gives it a public IPv4 address.`
       : undefined;
 
   const summary = [

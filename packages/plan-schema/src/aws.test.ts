@@ -337,7 +337,7 @@ describe("114 Wave 1 EC2 + EBS container database schema validation (T11401)", (
     expect(isAwsEc2EbsDatabaseService("rds-postgres")).toBe(false);
   });
 
-  it("accepts co-located EC2+EBS database on ec2-compose and dedicated behind an existing NAT Gateway", () => {
+  it("accepts dedicated EC2+EBS database behind an existing NAT Gateway and refuses colocated on ec2-compose until supported", () => {
     const colocated = AwsTargetSchema.safeParse(
       baseAwsTarget({
         compute: "ec2-compose",
@@ -362,7 +362,7 @@ describe("114 Wave 1 EC2 + EBS container database schema validation (T11401)", (
         },
       }),
     );
-    expect(colocated.success).toBe(true);
+    expect(colocated.success).toBe(false);
 
     const dedicated = AwsTargetSchema.safeParse(
       baseAwsTarget({
@@ -394,6 +394,22 @@ describe("114 Wave 1 EC2 + EBS container database schema validation (T11401)", (
   });
 
   it("refuses invalid placement, dedicated without NAT, small disk, zero retention, public IP, SSM endpoints, and Lightsail/Lambda", () => {
+    const validDedicatedBase = (dbConfig: Record<string, string | number | boolean>) =>
+      baseAwsTarget({
+        preset: "production-ha",
+        compute: "ecs-fargate",
+        components: {
+          compute: { service: "ecs-fargate", why: "ecs", monthlyCostUsd: 35, config: {} },
+          database: ec2DbComponent("ec2-ebs-postgres", dbConfig),
+          network: {
+            service: "vpc-private-nat-endpoints",
+            why: "nat",
+            monthlyCostUsd: 36.5,
+            config: { natGateway: true },
+          },
+        },
+      });
+
     // Dedicated without NAT Gateway
     const noNat = AwsTargetSchema.safeParse(
       baseAwsTarget({
@@ -417,82 +433,36 @@ describe("114 Wave 1 EC2 + EBS container database schema validation (T11401)", (
     );
     expect(noNat.success).toBe(false);
 
-    // Colocated on non-ec2-compose
+    // Colocated on ecs-fargate
     const badColocated = AwsTargetSchema.safeParse(
-      baseAwsTarget({
-        compute: "ecs-fargate",
-        components: {
-          compute: { service: "ecs-fargate", why: "ecs", monthlyCostUsd: 30, config: {} },
-          database: ec2DbComponent("ec2-ebs-mysql", {
-            placement: "colocated",
-            storageGb: 20,
-            backupRetentionDays: 7,
-          }),
-        },
-      }),
+      validDedicatedBase({ placement: "colocated", storageGb: 20, backupRetentionDays: 7 }),
     );
     expect(badColocated.success).toBe(false);
 
     // storageGb < 20
     const smallDisk = AwsTargetSchema.safeParse(
-      baseAwsTarget({
-        compute: "ec2-compose",
-        components: {
-          compute: { service: "ec2-compose", why: "host", monthlyCostUsd: 10, config: {} },
-          database: ec2DbComponent("ec2-ebs-postgres", {
-            placement: "colocated",
-            storageGb: 10,
-            backupRetentionDays: 7,
-          }),
-        },
-      }),
+      validDedicatedBase({ placement: "dedicated", storageGb: 10, backupRetentionDays: 7 }),
     );
     expect(smallDisk.success).toBe(false);
 
     // backupRetentionDays < 1
     const zeroRetention = AwsTargetSchema.safeParse(
-      baseAwsTarget({
-        compute: "ec2-compose",
-        components: {
-          compute: { service: "ec2-compose", why: "host", monthlyCostUsd: 10, config: {} },
-          database: ec2DbComponent("ec2-ebs-postgres", {
-            placement: "colocated",
-            storageGb: 20,
-            backupRetentionDays: 0,
-          }),
-        },
-      }),
+      validDedicatedBase({ placement: "dedicated", storageGb: 20, backupRetentionDays: 0 }),
     );
     expect(zeroRetention.success).toBe(false);
 
     // Public IP on DB machine refused unconditionally
     const publicDb = AwsTargetSchema.safeParse(
-      baseAwsTarget({
-        compute: "ec2-compose",
-        components: {
-          compute: { service: "ec2-compose", why: "host", monthlyCostUsd: 10, config: {} },
-          database: ec2DbComponent("ec2-ebs-postgres", {
-            placement: "colocated",
-            storageGb: 20,
-            publicIp: true,
-          }),
-        },
-      }),
+      validDedicatedBase({ placement: "dedicated", storageGb: 20, publicIp: true }),
     );
     expect(publicDb.success).toBe(false);
 
     // SSM Interface Endpoints refused
     const ssmEndpoints = AwsTargetSchema.safeParse(
-      baseAwsTarget({
-        compute: "ec2-compose",
-        components: {
-          compute: { service: "ec2-compose", why: "host", monthlyCostUsd: 10, config: {} },
-          database: ec2DbComponent("ec2-ebs-postgres", {
-            placement: "colocated",
-            storageGb: 20,
-            ssmInterfaceEndpoints: true,
-          }),
-        },
+      validDedicatedBase({
+        placement: "dedicated",
+        storageGb: 20,
+        ssmInterfaceEndpoints: true,
       }),
     );
     expect(ssmEndpoints.success).toBe(false);

@@ -91,13 +91,22 @@ export function requireAwsAppServices(target: AwsTarget): void {
         },
       );
     }
+    if (target.compute === "ec2-compose") {
+      throw new AwsProviderError(
+        "INVALID_INPUT",
+        `${database.service} on ec2-compose (co-located placement) is not supported yet.`,
+        {
+          hint: "Use RDS (`--set database.service=rds-postgres` or `rds-mysql`, $14.00/mo) on ec2-compose, or use dedicated EC2+EBS on `ecs-fargate` / `ecs-ec2` behind a NAT Gateway (`production-ha`).",
+        },
+      );
+    }
     const placement = ec2DbPlacementFor(target);
     if (placement === undefined) {
       throw new AwsProviderError(
         "INVALID_INPUT",
         `${database.service} has no viable placement on ${target.compute} without a NAT Gateway: OpsCrew never puts a database machine in a public subnet or adds $14.60-$21.90/mo SSM Interface Endpoints.`,
         {
-          hint: "Use RDS (`--set database.service=rds-postgres` or `rds-mysql`, $14.00/mo), switch compute to `ec2-compose` for a co-located EBS disk (+$1.60/mo), or enable a NAT Gateway (`production-ha`).",
+          hint: "Use RDS (`--set database.service=rds-postgres` or `rds-mysql`, $14.00/mo), or enable a NAT Gateway (`production-ha`) on `ecs-fargate` / `ecs-ec2`.",
         },
       );
     }
@@ -216,16 +225,7 @@ export function awsAppServiceOutputs(
   const { database, cache } = awsAppServices(target);
   const output = (name: string, value: string) => `\noutput "${name}" {\n  value = ${value}\n}\n`;
   const ec2Spec = ec2DbSpec(target.components.database?.service);
-  const ec2Placement =
-    ec2Spec !== undefined
-      ? target.components.database?.config.placement === "colocated" ||
-        target.components.database?.config.placement === "dedicated"
-        ? target.components.database.config.placement
-        : target.compute === "ec2-compose"
-          ? "colocated"
-          : "dedicated"
-      : undefined;
-  const ec2HostRef = ec2Placement === "colocated" ? "aws_instance.app" : "aws_instance.db";
+  const ec2HostRef = "aws_instance.db";
 
   return [
     ...(database === undefined
@@ -247,7 +247,7 @@ output "data_task" {
     instance_id       = ${ec2HostRef}.id
     volume_id         = aws_ebs_volume.db.id
     availability_zone = aws_ebs_volume.db.availability_zone
-    placement         = "${ec2Placement}"
+    placement         = "dedicated"
     engine            = "${ec2Spec.engine}"
     service           = "${ec2Spec.service}"
     image             = "${ec2Spec.image}"
