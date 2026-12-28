@@ -217,8 +217,11 @@ first, which adds its own restart. Choose a quiet moment.
 command running. On your own Swarm, also as this computer last deployed it. OpsCrew says what differs
 and changes nothing.
 
-**Until it has ended, nothing else deploys the app.** For a Portainer, its deploys in GitHub are paused.
-On your own Swarm, `npx opscrew provision` stops before it changes anything there, on every computer.
+**Until it has ended, nothing else deploys the app.** `npx opscrew provision` stops on every computer
+before it changes anything there. For a Portainer, the app's deploys in GitHub are paused, and that
+pause is also how another computer's provision knows of the rotation. When GitHub doesn't tell, for
+example because your token can't read the repository's variables, provision says so before you
+approve its stack plan.
 
 **When it stops partway,** for example because a copy doesn't get healthy, run the same command again
 and it goes on, or add `--undo` to go back to the old values. Undoing works until the old password
@@ -243,19 +246,24 @@ one at the provider, change it in your file of values and run `npx opscrew provi
 ### When the computer that began it is gone
 
 The new passwords of an unfinished rotation are only on the computer that began it. When that
-computer is lost, no other one can finish or undo the rotation, and on your own Swarm its hold goes on
-stopping every deploy. End it by hand:
+computer is lost, no other one can finish or undo the rotation, and its hold on your own Swarm, or for
+a Portainer its pause in GitHub, goes on stopping every deploy. That is the same for a Portainer
+without a Swarm, whose stack shows there whether every container runs (step 2). End it by hand:
 
 1. Make sure that nobody runs the rotation any more.
 2. **Look at the app** on the manager: `docker stack ps opscrew-<app>` shows whether every copy runs.
    Then open the app and try something that reads its data. `npx opscrew logs` shows a login that
    failed.
-3. **Delete the hold** on the manager: `rm /srv/apps/<app>/.snapshots/.held`.
+3. **Delete the hold** on the manager: `rm /srv/apps/<app>/.snapshots/.held`. For a Portainer, end the
+   pause instead: in the GitHub repository, open Settings → Secrets and variables → Actions →
+   Variables, and take the app's entry (`<app>/<environment>`, such as `shop/prod`) out of
+   `OPSCREW_DEPLOY_PAUSED`. Delete the variable when that is its only entry.
 4. **Run `npx opscrew provision`** on the computer you deploy from now. Passwords it doesn't have yet,
    it takes over from the Swarm. If it says that it keeps another one than the app has, the app already
    runs on the new one: take that service's old password out of `generated_values.json`
    ([where it is](builders.md#an-installer-that-asks-for-the-databases-password); PostgreSQL's is
-   `dbPassword`) and run it again.
+   `dbPassword`) and run it again. For a Portainer, it takes none over: it names those that
+   this computer doesn't have or has another one of, and says how to bring the app's here.
 5. **Rotate a service again when the app can't log in to it,** also when that shows only now: the lost
    rotation had changed its password, and the Swarm's settings don't have the new one.
    `npx opscrew rotate <service>` gives both another. PostgreSQL takes it without the lost one. For a
