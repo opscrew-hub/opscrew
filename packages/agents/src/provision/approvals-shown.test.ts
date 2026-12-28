@@ -212,6 +212,8 @@ const APPROVALS: Record<string, Partial<Record<Shown, number>>> = {
   "values/index.ts": { elsewhere: 2 },
   "vpn/grants.ts": { elsewhere: 1 },
   "vpn/mesh.ts": { elsewhere: 3 },
+  // Granting and revoking an admin page are `opscrew vpn`'s; provision plans its rules in network/.
+  "vpn/pages.ts": { elsewhere: 2 },
   "wordpress/install.ts": { elsewhere: 1 },
 };
 

@@ -7,12 +7,7 @@ import {
 import type { RemoteExec } from "@opscrew/contracts";
 import { OpsCrewError, sha256Hex } from "@opscrew/core";
 import { renderServerCompose } from "@opscrew/iac-templates";
-import {
-  type DeployPlan,
-  DeployPlanSchema,
-  type Network,
-  networkInterface,
-} from "@opscrew/plan-schema";
+import { type DeployPlan, DeployPlanSchema, networkInterface } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { networkSteps, serverNetworkInputs, wireGuardPresharedKey } from "../network";
 import { recordGeneratedEntries } from "../shared/app-secrets";
@@ -582,7 +577,9 @@ describe("serversDrift: a native game's admin pages in ufw (feature 120)", () =>
         grants: [{ device: "laptop", service: "dashboard", access: "admin" }],
       },
     });
-    const iface = networkInterface(plan.network as Network);
+    const member = plan.network?.members.find(({ name }) => name === "app");
+    if (member === undefined) throw new Error("the fixture's network has no app server");
+    const iface = networkInterface(member);
     const rule = `allow in on ${iface} from ${world.prefix}.100 to ${world.prefix}.1 port 8080 proto tcp`;
     const differences = await serversDrift(world.deps, plan, [], {
       services: { remote: world.remote },

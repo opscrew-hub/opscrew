@@ -114,7 +114,7 @@ describe("planning a native game's admin pages", () => {
     expect(pageStep(plan)?.title).toBe(
       "Open the admin page dashboard (TCP port 8080) on 10.200.4.1 to the device laptop",
     );
-    expect(pageStep(plan)?.detail).toContain(`ufw ${OWN("10.200.4.100")}`);
+    expect(pageStep(plan)?.reason).toContain(`ufw ${OWN("10.200.4.100")}`);
     await applyApproved(fake, plan, { command: COMMAND, secrets: { wireguardKey: KEY } });
     expect(pageRules(fake)).toEqual([OWN("10.200.4.100")]);
 
