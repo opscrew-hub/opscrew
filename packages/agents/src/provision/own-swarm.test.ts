@@ -1482,6 +1482,21 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
     const sharedCloudflare = fakeSharedCloudflare();
     const cfApi = fakeCloudflare();
 
+    // --plan-only plans Cloudflare Access and returns its hash without mutating anything.
+    const planned = await provisionOwnSwarm(deps, plan, {
+      planOnly: true,
+      services: {
+        own: { remote: () => remote },
+        cloudflare: cfApi,
+        sharedCloudflare,
+        engine: async () => fakeEngine,
+      },
+    });
+    expect(planned.applied).toBe(false);
+    expect(planned.swarmPlanHash).toBeTruthy();
+    expect(planned.cloudflarePlanHash ?? planned.planHash).toBeTruthy();
+    expect(engineCalls.some((c) => c.startsWith("apply:"))).toBe(false);
+
     const res = await provisionOwnSwarm(deps, plan, {
       services: {
         own: { remote: () => remote },
@@ -1690,6 +1705,16 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
     };
     const taggedInputs: { image: string; release: boolean; now: Date }[] = [];
     const { repository: healthyRepo } = fakeRepository({
+      publish: async () => {
+        events.push("publish");
+        return {
+          branch: "opscrew/deploy-setup",
+          base: "main",
+          published: true,
+          pushed: true,
+          storedNow: false,
+        };
+      },
       tagDeploy: async (input) => {
         events.push("tagDeploy");
         taggedInputs.push(input);
@@ -1709,8 +1734,31 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
     expect(taggedInputs).toEqual([
       { image: IMAGE, release: true, now: new Date("2026-12-14T00:00:00Z") },
     ]);
+    // L2: tagDeploy runs AFTER swarm-deploy, swarm-state, AND repository.publish.
     expect(events.indexOf("swarm-deploy")).toBeLessThan(events.indexOf("swarm-state"));
-    expect(events.indexOf("swarm-state")).toBeLessThan(events.indexOf("tagDeploy"));
+    expect(events.indexOf("swarm-state")).toBeLessThan(events.indexOf("publish"));
+    expect(events.indexOf("publish")).toBeLessThan(events.indexOf("tagDeploy"));
+
+    // L2: if deploy tagging throws after a healthy deploy, provision STILL succeeds and warns!
+    const warnings: string[] = [];
+    const dirWarn = await mkdtemp(join(tmpdir(), "opscrew-own-swarm-tags-warn-"));
+    dirs.push(dirWarn);
+    const depsWarn = await makeDeps(dirWarn);
+    depsWarn.reporter = { ...depsWarn.reporter, warn: (m: string) => warnings.push(m) };
+    const { remote: warnRemote } = makeFakeRemote(swarmInspectStdout({}));
+    const { repository: warnRepo } = fakeRepository({
+      tagDeploy: async () => {
+        throw new Error("GitHub 500 on tag");
+      },
+    });
+    const warnRes = await provisionWith(
+      depsWarn,
+      plan,
+      { services: { own: { remote: () => warnRemote } } },
+      warnRepo,
+    );
+    expect(warnRes.applied).toBe(true);
+    expect(warnings.some((w) => /could not create the deploy tag/i.test(w))).toBe(true);
 
     // 2. Unhealthy deploy -> waitSwarmHealthy fails and tagDeploy is NEVER called.
     const dir2 = await mkdtemp(join(tmpdir(), "opscrew-own-swarm-tags-fail-"));
@@ -1743,5 +1791,163 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
       provisionWith(deps2, plan, { services: { own: { remote: () => failingRemote } } }, failRepo),
     ).rejects.toThrow(/doesn't run as it should/i);
     expect(failedTagCalls).toBe(0);
+  });
+
+  it("stops before repository.write() when Cloudflare Access was NOT applied (B5) and destroys stale Access when removed from plan (L3)", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "opscrew-own-swarm-b5-"));
+    dirs.push(dir);
+    const deps = await makeDeps(dir);
+    const base = await makeOwnSwarmPlan();
+    const withAccess = DeployPlanSchema.parse({
+      ...base,
+      dns: {
+        ...base.dns,
+        provider: "cloudflare",
+        domain: "shop.example.com",
+        zone: "example.com",
+        proxied: true,
+      },
+      security: {
+        ...base.security,
+        httpAllowedFrom: "edge",
+        cloudflareAccess: { allowedEmails: ["ops@example.com"] },
+      },
+    });
+
+    // B5: simulate Cloudflare Access returning applied: false (e.g. cloudflare setup returns undefined via missing zone/token) -> MUST stop BEFORE repository.write().
+    const { remote } = makeFakeRemote(swarmInspectStdout({}));
+    const { repository, calls: repoCalls } = fakeRepository();
+    const cfWithoutZone = {
+      ...fakeCloudflare(),
+      verifyToken: async () => ({ ok: true as const, id: "t", message: "ok" }),
+      findZone: async () => undefined,
+    };
+    await expect(
+      provisionWith(
+        deps,
+        withAccess,
+        { services: { own: { remote: () => remote }, cloudflare: cfWithoutZone } },
+        repository,
+      ),
+    ).rejects.toThrow();
+    expect(repoCalls).toEqual([]);
+
+    // L3: destroyOwnSwarm tears down existing Cloudflare Access state even when security.cloudflareAccess was dropped from plan.yaml.
+    const dir3 = await mkdtemp(join(tmpdir(), "opscrew-own-swarm-l3-"));
+    dirs.push(dir3);
+    const deps3 = await makeDeps(dir3);
+    await recordOwnSwarmPin(deps3.paths, { clusterId: CLUSTER_1, dataNodeId: NODE_A });
+    await mkdir(join(deps3.paths.root, base.infra.dir), { recursive: true });
+    await writeFile(join(deps3.paths.root, base.infra.dir, "main.tf"), "# access\n");
+    const engineCalls: string[] = [];
+    const fakeEngine = {
+      info: { name: "tofu" as const, version: "1.8.0", binary: "tofu" },
+      async init() {},
+      async validate() {
+        return { valid: true, diagnostics: [] };
+      },
+      async plan(_d: string, planFile: string, opts?: { destroy?: boolean }) {
+        engineCalls.push(opts?.destroy ? "plan:destroy" : "plan:apply");
+        return {
+          engine: { name: "tofu" as const, version: "1.8.0", binary: "tofu" },
+          dir: _d,
+          planFile,
+          planHash: "e".repeat(64),
+          createdAt: "2026-12-28T12:00:00.000Z",
+          changes: [
+            {
+              address: "module.access.cloudflare_zero_trust_access_application.app[0]",
+              type: "cloudflare_zero_trust_access_application",
+              name: "app",
+              provider: "cloudflare",
+              action: "delete" as const,
+            },
+          ],
+          counts: { create: 0, update: 0, delete: 1, replace: 0, noop: 0 },
+          hasDestroy: true,
+          planJson: {},
+        };
+      },
+      async apply() {
+        engineCalls.push("apply:destroy");
+        return { ok: true, outputs: {}, log: "" };
+      },
+      async output() {
+        return {};
+      },
+      async providerSchemas() {
+        return {};
+      },
+      async listState() {
+        return [];
+      },
+      async removeFromState() {},
+      async importResource() {},
+    } as unknown as IacEngine;
+
+    const { remote: destroyRemote } = makeFakeRemote(
+      swarmInspectStdout({ stacks: [{ Name: `opscrew-${base.app.name}`, Services: 2 }] }),
+    );
+    // Notice `baseNoAccess` has NO `security.cloudflareAccess`!
+    const baseNoAccess = DeployPlanSchema.parse({
+      ...base,
+      infra: { ...base.infra, stateEncryption: false },
+    });
+    const destroyed = await destroyOwnSwarm(deps3, baseNoAccess, {
+      services: { own: { remote: () => destroyRemote }, engine: async () => fakeEngine },
+    });
+    expect(engineCalls).toContain("plan:destroy");
+    expect(engineCalls).toContain("apply:destroy");
+    expect(
+      destroyed.destroyed.some(
+        (r) => r.address === "module.access.cloudflare_zero_trust_access_application.app[0]",
+      ),
+    ).toBe(true);
+  });
+
+  it("installs Own Swarm snapshot & drill systemd timers in provisionOwnSwarm and removes them in destroyOwnSwarm (B1)", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "opscrew-own-swarm-sched-"));
+    dirs.push(dir);
+    const deps = await makeDeps(dir);
+    const base = await makeOwnSwarmPlan();
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      snapshots: {
+        schedule: { every: "daily", keep: 4 },
+        drills: { schedule: "weekly" },
+      },
+    });
+    const { remote, calls } = makeFakeRemote(swarmInspectStdout({}));
+    const res = await provisionOwnSwarm(deps, plan, {
+      services: { own: { remote: () => remote } },
+    });
+    expect(res.applied).toBe(true);
+    expect(
+      calls.some((c) =>
+        c.cmd.includes(`systemctl enable --now 'opscrew-swarm-snapshot-${plan.app.name}.timer'`),
+      ),
+    ).toBe(true);
+    expect(
+      calls.some((c) =>
+        c.cmd.includes(`systemctl enable --now 'opscrew-swarm-drill-${plan.app.name}.timer'`),
+      ),
+    ).toBe(true);
+
+    const { remote: destroyRemote, calls: destroyCalls } = makeFakeRemote(
+      swarmInspectStdout({ stacks: [{ Name: `opscrew-${plan.app.name}`, Services: 2 }] }),
+    );
+    const destroyed = await destroyOwnSwarm(deps, plan, {
+      services: { own: { remote: () => destroyRemote } },
+    });
+    expect(
+      destroyCalls.some((c) =>
+        c.cmd.includes(`systemctl disable --now 'opscrew-swarm-snapshot-${plan.app.name}.timer'`),
+      ),
+    ).toBe(true);
+    expect(
+      destroyed.destroyed.some(
+        (r) => r.address === `systemd_timer.opscrew-swarm-snapshot-${plan.app.name}`,
+      ),
+    ).toBe(true);
   });
 });

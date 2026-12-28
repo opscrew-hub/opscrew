@@ -131,21 +131,31 @@ deploying and removing an app's Docker Swarm stack over SSH on an existing Swarm
 
 The snapshot refusal in section 5 ends here for the user's own Docker Swarm:
 
-- **Online dumps without `attachable: true`.** The stack's `internal` overlay network stays
-  non-attachable. Online database and cache dumps execute inside the running backing-service task
-  container on `dataNodeId` (found by `com.docker.stack.namespace` and
-  `com.docker.swarm.service.name`), reading credentials from the container's own environment (never
-  command arguments) and writing to `<stack>_snapshots` on `dataNodeId`.
-- **Crash-safe scale-to-0 for stop-only services and restores.** OpsCrew never runs `docker stop`
-  on a Swarm task container (Swarm immediately respawns it). Instead, OpsCrew acquires `.swarm.lock`
-  and `.snapshots/.held`, writes every affected service's desired replica count to
-  `/srv/apps/<app>/.snapshots/.swarm-scale.json` **before** the first `docker service scale ...=0`,
-  waits until all tasks reach terminal states, archives or restores the volume on `dataNodeId` with
-  `--network none`, and scales every service back to its recorded count on every exit. A new run
-  never overwrites an existing scale record; the next run or `--resume` restores those counts first
-  so a crash never strands an app at 0 copies.
-- **Scheduled snapshots and ADR 0034 restore drills.** Installed on `dataNodeId` as systemd service
-  and timer units (`opscrew-swarm-snapshot-<app>.*` and optional `opscrew-swarm-drill-<app>.*`)
-  through a SHA-256 hash-bound `SwarmSnapshotSchedulePlan` (with `SWARM_GUARD` and `allowDestroy` +
-  typed stack confirmation on removal). Scheduled drills restore into an isolated throwaway stack
-  (`opscrew-<app>-drill`) with `internal: true`, zero published ports, and cleanup on every exit.
+- **Online dumps and restores without `attachable: true` or passwords on argv.** The stack's
+  `internal` overlay network stays non-attachable. Online database and cache dumps and restores
+  execute inside the running backing-service task container on `dataNodeId` (found by
+  `com.docker.stack.namespace` and `com.docker.swarm.service.name`), reading credentials only from
+  container environment variables (`PGPASSWORD`, `MYSQL_PWD`, `REDISCLI_AUTH`) or a mode-600
+  temporary config file (`/tmp/opscrew-mongo.yaml`) — never command-line arguments — and writing
+  atomically to `/srv/apps/<app>/.snapshots/<id>/` on `dataNodeId`.
+- **Crash-safe scale-to-0 under `.swarm.lock` and `.snapshots/.held`.** OpsCrew never runs
+  `docker stop` on a Swarm task container (Swarm immediately respawns it). Both manual commands
+  (`opscrew snapshot`, `opscrew restore`) and the scheduled script acquire `.swarm.lock` (`flock`)
+  and `.snapshots/.held`, validate exact integer replica counts (never defaulting unreadable counts
+  to `1`), write every affected service's desired count to `/srv/apps/<app>/.snapshots/.swarm-scale`
+  (one canonical `# key=value` + `service=N` format shared by TypeScript and POSIX shell) **before**
+  the first `docker service scale ...=0`, wait for all tasks to reach terminal states (failing
+  closed on timeout), archive or restore each volume on `dataNodeId` with `--network none`, verify
+  every service scales back to its recorded count, and only then clear `.swarm-scale` and release
+  `.snapshots/.held`. Backups write to `.tmp`, verify archive integrity, and move atomically;
+  restores verify archive integrity **before** emptying the volume and keep services at `0` if
+  extraction fails mid-restore rather than starting half-restored data. A new run never overwrites
+  an existing `.swarm-scale` record; the next run or `--resume` restores those counts first.
+- **Scheduled snapshots and ADR 0034 restore drills.** Provision installs (and `destroy` removes)
+  systemd service and timer units on `dataNodeId` (`opscrew-swarm-snapshot-<app>.*` and optional
+  `opscrew-swarm-drill-<app>.*`) through a SHA-256 hash-bound `SwarmSnapshotSchedulePlan` (with
+  `SWARM_GUARD` and `allowDestroy` + typed stack confirmation on removal). Both manual
+  (`opscrew restore --drill`) and scheduled drills restore the latest snapshot into isolated
+  `--network none` throwaway containers on `dataNodeId`, verify database table/collection counts
+  (and archive integrity for stop-only volumes), remove every throwaway container on exit, and
+  record the outcome in `/srv/apps/<app>/.snapshots/drills.log` (reported by `opscrew status`).

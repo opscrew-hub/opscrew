@@ -81,6 +81,7 @@ export {
   type TlsConnect,
 } from "./pinned";
 export {
+  applySwarmScheduleStack,
   type CreatedRecord,
   CreatedRecordSchema,
   type DesiredNextStacks,
@@ -93,6 +94,7 @@ export {
   planSwarmScheduleStack,
   type StackChange,
   type StackPlan,
+  SWARM_SCHEDULE_MANAGED_MARKER,
   stackPlanHash,
   swarmScheduleStackName,
 } from "./plan";

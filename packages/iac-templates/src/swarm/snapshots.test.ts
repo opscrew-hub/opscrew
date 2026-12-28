@@ -4,13 +4,18 @@ import { parse } from "yaml";
 import { testContext } from "../__fixtures__/plans";
 import { portainerTestPlan } from "../portainer-target/__fixtures__/plans";
 import {
+  formatSwarmScaleRecord,
+  parseSwarmScaleRecord,
   portainerSwarmScheduleRefusal,
   renderOwnSwarmSnapshotUnits,
   renderPortainerSwarmScheduleStack,
   renderSwarmDrillStack,
   renderSwarmStack,
   requireSwarmStackSupport,
+  SWARM_SCALE_RECORD_FILE,
+  SWARM_SCHEDULE_MANAGED_MARKER,
   swarmOnlineExecDumpCommand,
+  swarmOnlineExecRestoreCommand,
 } from "./index";
 
 const NODE = "x7g2m9k4p1q8r5t3v6w0y2z4a";
@@ -71,9 +76,13 @@ describe("Swarm snapshots, schedules, and drills templates (T11309, FR-11309..11
     expect(rendered.stackName).toBe("opscrew-shop-snapshots");
     expect(rendered.parts).toEqual(["db"]);
     expect(rendered.drillParts).toEqual(["db"]);
+    expect(rendered.compose).toContain(SWARM_SCHEDULE_MANAGED_MARKER);
     expect(rendered.compose).not.toContain("docker.sock");
     expect(rendered.compose).not.toContain("PORTAINER_API_KEY");
     expect(rendered.compose).not.toMatch(/^\s*ports\s*:/m);
+    // Scheduled drill starts an ephemeral local Postgres on /scratch and verifies table count (B2).
+    expect(rendered.compose).toContain("initdb -D /scratch/pgdata");
+    expect(rendered.compose).toContain("information_schema.tables");
 
     const doc = parse(rendered.compose) as {
       services: Record<string, Record<string, unknown>>;
@@ -158,13 +167,34 @@ describe("Swarm snapshots, schedules, and drills templates (T11309, FR-11309..11
     expect(units.timerName).toBe("opscrew-swarm-snapshot-shop.timer");
     expect(units.script).toContain(`CLUSTER_ID="${CLUSTER}"`);
     expect(units.script).toContain(`DATA_NODE_ID="${NODE}"`);
-    expect(units.script).toContain("trap restore_scaled EXIT INT TERM");
+    expect(units.script).toContain(
+      `SCALE_RECORD="/srv/apps/shop/.snapshots/${SWARM_SCALE_RECORD_FILE}"`,
+    );
+    expect(units.script).toContain("trap on_exit EXIT INT TERM");
     expect(units.script).toContain("docker service scale --detach=true");
     expect(units.script).not.toContain("docker stop");
+    // B2: never default unreadable replica count to 1, fail on wait timeout, archive stopped volumes, record real services.
+    expect(units.script).not.toContain("|| echo 1");
+    expect(units.script).toContain("Could not read integer replica count");
+    expect(units.script).toContain("Timed out waiting for");
+    expect(units.script).toContain("Expected running container for opscrew-shop_db was not found");
+    expect(units.script).toContain("opscrew-shop_files:/data:ro");
+    expect(units.script).toContain(
+      "Keeping $SCALE_RECORD because one or more services did not scale back",
+    );
+    expect(units.script).not.toContain('"services":[]');
+    // B4: acquires .swarm.lock and .snapshots/.held before scaling down.
+    expect(units.script).toContain('HOLD_FILE="/srv/apps/shop/.snapshots/.held"');
+    expect(units.script).toContain('mv -f "$HOLD_FILE.tmp.$$" "$HOLD_FILE"');
     expect(units.script).toContain("com.docker.swarm.service.name=opscrew-shop_db");
     expect(units.timerUnit).toContain("OnCalendar=daily");
     expect(units.drill?.serviceName).toBe("opscrew-swarm-drill-shop.service");
     expect(units.drill?.script).toContain('DRILL_STACK="opscrew-shop-drill"');
+    // B2: Own Swarm drill restores into an isolated --network none container and counts tables before logging healthy.
+    expect(units.drill?.script).toContain("docker run -d --network none --name");
+    expect(units.drill?.script).toContain("pg_restore");
+    expect(units.drill?.script).toContain("information_schema.tables");
+    expect(units.drill?.script).toContain("scheduled failed");
   });
 
   it("renders isolated Swarm restore-drill stack with internal network, no ports, and read-only snapshots", () => {
@@ -183,16 +213,50 @@ describe("Swarm snapshots, schedules, and drills templates (T11309, FR-11309..11
     expect(doc.services.db?.volumes).toContain("snapshots:/snapshots:ro");
   });
 
-  it("provides online exec dump commands reading secrets from container env only", () => {
+  it("provides secret-safe online exec dump & restore commands with ZERO passwords on command lines (B6)", () => {
     for (const kind of ["postgres", "mysql", "mariadb", "mongodb", "valkey", "redis"] as const) {
-      const cmd = swarmOnlineExecDumpCommand({
+      const dump = swarmOnlineExecDumpCommand({
         name: "db",
         kind,
         file: "db.dump",
         online: true,
       });
-      expect(cmd, kind).toBeDefined();
-      expect(cmd).not.toContain("--password=secret");
+      expect(dump, `dump ${kind}`).toBeDefined();
+      expect(dump, `dump ${kind}`).not.toMatch(/--password(?:=|\s)|-p["'$]/);
+      const restore = swarmOnlineExecRestoreCommand({
+        name: "db",
+        kind,
+        file: "db.dump",
+        online: true,
+      });
+      if (restore !== undefined) {
+        expect(restore, `restore ${kind}`).not.toMatch(/--password(?:=|\s)|-p["'$]/);
+      }
     }
+  });
+
+  it("round-trips the single canonical .swarm-scale format shared between TypeScript and shell (B3)", () => {
+    const formatted = formatSwarmScaleRecord({
+      version: 1,
+      stack: "opscrew-shop",
+      clusterId: CLUSTER,
+      dataNodeId: NODE,
+      recordedAt: "2026-12-28T12:00:00.000Z",
+      reason: "snapshot",
+      services: { worker: 2, app: 3 },
+    });
+    expect(formatted).toContain("# version=1\n# stack=opscrew-shop\n");
+    expect(formatted).toContain("app=3\nworker=2\n");
+    expect(parseSwarmScaleRecord(formatted)).toEqual({
+      version: 1,
+      stack: "opscrew-shop",
+      clusterId: CLUSTER,
+      dataNodeId: NODE,
+      recordedAt: "2026-12-28T12:00:00.000Z",
+      reason: "snapshot",
+      services: { app: 3, worker: 2 },
+    });
+    expect(() => parseSwarmScaleRecord("# only comments\n")).toThrow(/lists no services/i);
+    expect(() => parseSwarmScaleRecord("app=notanumber\n")).toThrow(/invalid entry/i);
   });
 });

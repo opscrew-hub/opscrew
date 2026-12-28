@@ -1,11 +1,14 @@
 import type { CommandResult, RemoteExec } from "@opscrew/contracts";
 import { describe, expect, it } from "vitest";
 import {
+  acquireSwarmSnapshotHold,
   applySwarmSnapshotSchedule,
   clearSwarmScaleRecord,
   inspectSwarmServiceReplicas,
   planSwarmSnapshotSchedule,
   readSwarmScaleRecord,
+  releaseSwarmSnapshotHold,
+  SwarmVolumePartialRestoreError,
   scaleSwarmService,
   swarmOnlineDump,
   swarmScaleRecordPath,
@@ -53,7 +56,7 @@ describe("Own Swarm snapshots SSH connector (T11309, FR-11309..11311)", () => {
       return { exitCode: 0, stdout: onDisk ?? "" };
     });
 
-    expect(swarmScaleRecordPath("shop")).toBe("/srv/apps/shop/.snapshots/.swarm-scale.json");
+    expect(swarmScaleRecordPath("shop")).toBe("/srv/apps/shop/.snapshots/.swarm-scale");
     expect(await readSwarmScaleRecord(remote, "shop")).toBeUndefined();
 
     const record = {
@@ -66,6 +69,9 @@ describe("Own Swarm snapshots SSH connector (T11309, FR-11309..11311)", () => {
       services: { app: 3, mq: 1 },
     };
     await writeSwarmScaleRecord(remote, "shop", record);
+    // Canonical line format shared with swarm-snapshot.sh (B3).
+    expect(onDisk).toContain("# version=1\n# stack=opscrew-shop\n");
+    expect(onDisk).toContain("app=3\nmq=1\n");
     expect(await readSwarmScaleRecord(remote, "shop")).toEqual(record);
 
     // Refuses to overwrite an existing unfinished scale record.
@@ -75,6 +81,37 @@ describe("Own Swarm snapshots SSH connector (T11309, FR-11309..11311)", () => {
 
     await clearSwarmScaleRecord(remote, "shop", { clusterId: CLUSTER, dataNodeId: NODE });
     expect(await readSwarmScaleRecord(remote, "shop")).toBeUndefined();
+  });
+
+  it("acquires and releases .swarm.lock and .snapshots/.held and refuses foreign holders (B4)", async () => {
+    const { remote, calls } = fakeRemote(() => ({ exitCode: 0 }));
+    await acquireSwarmSnapshotHold(remote, {
+      app: "shop",
+      clusterId: CLUSTER,
+      dataNodeId: NODE,
+      holder: "snapshot-20261228",
+    });
+    expect(calls[0]?.cmd).toContain(".swarm.lock");
+    expect(calls[0]?.cmd).toContain(".snapshots/.held");
+    expect(calls[0]?.cmd).toContain("flock -w 60 9");
+
+    const { remote: busyRemote } = fakeRemote(() => ({ exitCode: 7, stderr: "held" }));
+    await expect(
+      acquireSwarmSnapshotHold(busyRemote, {
+        app: "shop",
+        clusterId: CLUSTER,
+        dataNodeId: NODE,
+        holder: "snapshot-20261228",
+      }),
+    ).rejects.toThrow(/currently holding "shop"/);
+
+    await releaseSwarmSnapshotHold(remote, {
+      app: "shop",
+      clusterId: CLUSTER,
+      dataNodeId: NODE,
+      holder: "snapshot-20261228",
+    });
+    expect(calls.at(-1)?.cmd).toContain("rm -f");
   });
 
   it("scales Swarm services (never docker stop) and waits until all tasks are terminal", async () => {
@@ -129,19 +166,69 @@ describe("Own Swarm snapshots SSH connector (T11309, FR-11309..11311)", () => {
     expect(calls[0]?.cmd).not.toContain("attachable");
   });
 
-  it("archives and restores volumes with --network none", async () => {
-    const { remote, calls } = fakeRemote(() => ({ exitCode: 0 }));
-    await swarmVolumeArchive(remote, {
+  it("archives atomically (.tmp -> integrity check -> mv) and checks archive integrity before emptying on restore (L1)", async () => {
+    const { remote, calls } = fakeRemote(() => ({ exitCode: 0, stdout: "4096\n" }));
+    const backed = await swarmVolumeArchive(remote, {
       clusterId: CLUSTER,
       dataNodeId: NODE,
       stackName: "opscrew-shop",
       volumeKey: "files",
       mode: "backup",
-      archivePath: "/srv/apps/shop/.snapshots/20261228T120000Z/files.tar",
+      archivePath: "/srv/apps/shop/.snapshots/20261228T120000Z/files.tar.gz",
       busyboxImage: "busybox:1.36",
     });
+    expect(backed.size).toBe(4096);
     expect(calls[0]?.cmd).toContain("docker run --rm --network none");
     expect(calls[0]?.cmd).toContain("opscrew-shop_files:/data:ro");
+    expect(calls[0]?.cmd).toContain("files.tar.gz.tmp");
+    expect(calls[0]?.cmd).toContain("tar -tzf");
+    expect(calls[0]?.cmd).toContain("mv -f");
+
+    // Restore verifies integrity BEFORE emptying /data and never swallows delete errors.
+    const { remote: restoreRemote, calls: restoreCalls } = fakeRemote(() => ({ exitCode: 0 }));
+    await swarmVolumeArchive(restoreRemote, {
+      clusterId: CLUSTER,
+      dataNodeId: NODE,
+      stackName: "opscrew-shop",
+      volumeKey: "files",
+      mode: "restore",
+      archivePath: "/srv/apps/shop/.snapshots/20261228T120000Z/files.tar.gz",
+      busyboxImage: "busybox:1.36",
+    });
+    const restoreCmd = restoreCalls[0]?.cmd ?? "";
+    expect(restoreCmd.indexOf("tar -tzf")).toBeGreaterThan(-1);
+    expect(restoreCmd.indexOf("tar -tzf")).toBeLessThan(
+      restoreCmd.indexOf("find /data -mindepth 1 -delete"),
+    );
+    expect(restoreCmd).not.toContain("2>/dev/null || true");
+
+    // Corrupt archive (exit 10) fails BEFORE emptying the volume.
+    const { remote: corruptRemote } = fakeRemote(() => ({ exitCode: 10 }));
+    await expect(
+      swarmVolumeArchive(corruptRemote, {
+        clusterId: CLUSTER,
+        dataNodeId: NODE,
+        stackName: "opscrew-shop",
+        volumeKey: "files",
+        mode: "restore",
+        archivePath: "/srv/apps/shop/.snapshots/20261228T120000Z/files.tar.gz",
+        busyboxImage: "busybox:1.36",
+      }),
+    ).rejects.toThrow(/live volume was not modified/i);
+
+    // Failed extraction after emptying (exit 11) throws SwarmVolumePartialRestoreError (keepScaledDown).
+    const { remote: partialRemote } = fakeRemote(() => ({ exitCode: 11 }));
+    await expect(
+      swarmVolumeArchive(partialRemote, {
+        clusterId: CLUSTER,
+        dataNodeId: NODE,
+        stackName: "opscrew-shop",
+        volumeKey: "files",
+        mode: "restore",
+        archivePath: "/srv/apps/shop/.snapshots/20261228T120000Z/files.tar.gz",
+        busyboxImage: "busybox:1.36",
+      }),
+    ).rejects.toBeInstanceOf(SwarmVolumePartialRestoreError);
   });
 
   it("enforces SHA-256 plan hash and allowDestroy on systemd schedule & drill unit plans", async () => {

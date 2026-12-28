@@ -182,7 +182,9 @@ export async function ownSwarmRepository(
     },
     async tagDeploy(tagInput) {
       if (github.api.createAnnotatedTag === undefined) return undefined;
-      const sha = build?.commit ?? (await github.api.branchHead?.(owner, repo, plan.cicd.branch));
+      // L2: only tag when we know the exact built commit SHA from image provenance; never guess
+      // with branch HEAD (which may have moved since the image was built).
+      const sha = build?.commit;
       if (sha === undefined) return undefined;
       const tag = formatOwnSwarmDeployTag(plan, tagInput.now);
       await github.api.createAnnotatedTag({

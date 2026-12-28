@@ -4,6 +4,7 @@ import { type DockerClient, dockerClient } from "@opscrew/connector-docker";
 import type { GitClient } from "@opscrew/connector-github";
 import {
   type ApplySecrets,
+  applySwarmScheduleStack,
   DEPLOY_COMPOSE_FILE,
   type DesiredStacks,
   type DesiredValueFingerprints,
@@ -11,8 +12,10 @@ import {
   type PortainerClient,
   type PortainerFacts,
   planStacks,
+  planSwarmScheduleStack,
   type StackPlan,
   stackPlanHash,
+  swarmScheduleStackName,
   valueFingerprint,
   valueFingerprints,
 } from "@opscrew/connector-portainer";
@@ -37,6 +40,7 @@ import {
   type RuntimeContext,
   releaseLimitMinutes,
   renderBackups,
+  renderPortainerSwarmScheduleStack,
   renderStorage,
   siteHosts,
   snapshotParts,
@@ -49,6 +53,7 @@ import {
   type DeployPlan,
   type Requirements,
   snapshotOffsiteOf,
+  snapshotScheduleOf,
 } from "@opscrew/plan-schema";
 import { parse } from "yaml";
 import { deploySetupCheck, provisionCheck, resumeCheck } from "../check/provision";
@@ -2010,6 +2015,76 @@ export async function provisionPortainer(
   const stackApplied = stack.applied || earlyApplied;
   plan = record(stackApplied);
   await writePlanIfChanged(deps, plan);
+
+  // 7b. B1 & L5: Portainer Swarm separate static non-Git scheduled snapshot & drill stack
+  // (`opscrew-<app>-snapshots`, no PORTAINER_API_KEY, no Docker socket, ownership verified).
+  if (swarm !== undefined && snapshotScheduleOf(plan) !== undefined) {
+    const swarmId = facts.environment?.swarm?.id;
+    if (swarmId !== undefined) {
+      const renderedSchedule = renderPortainerSwarmScheduleStack(plan, {
+        dataNodeId: swarm.dataNodeId,
+      });
+      const existingStacks = await client.listStacks(target.environmentId);
+      const existingSched = existingStacks.find(
+        (s) => s.name.toLowerCase() === swarmScheduleStackName(plan.app.name),
+      );
+      const existingCompose =
+        existingSched !== undefined && existingSched.gitConfig === undefined
+          ? await client.getStackFile(existingSched.id).catch(() => "")
+          : undefined;
+      const schedulePlan = planSwarmScheduleStack(
+        {
+          stacks: existingStacks,
+          ...(existingCompose === undefined ? {} : { existingCompose }),
+        },
+        {
+          app: plan.app.name,
+          environmentId: target.environmentId,
+          swarmId,
+          action: "install",
+          compose: renderedSchedule.compose,
+        },
+      );
+      const blocked = schedulePlan.changes.find((c) => c.state === "blocked");
+      if (blocked !== undefined) {
+        throw new OpsCrewError(
+          "PHASE_PRECONDITION",
+          blocked.reason ?? `Cannot manage ${renderedSchedule.stackName} in Portainer.`,
+        );
+      }
+      const scheduleHash = stackPlanHash(schedulePlan);
+      const schedApproval = await deps.approvals.request({
+        kind: "stack-apply",
+        planHash: scheduleHash,
+        title: `Deploy static Swarm snapshot schedule stack "${renderedSchedule.stackName}" in Portainer`,
+        details: schedulePlan.changes.map((c) => c.title).join("\n"),
+      });
+      if (schedApproval.approved) {
+        const env = await appEnvironment();
+        const secretsMap: Record<string, string> = {};
+        if (env.values.db !== undefined) {
+          secretsMap[PORTAINER_STACK_VARIABLES.dbUser] = env.values.db.user;
+          secretsMap[PORTAINER_STACK_VARIABLES.dbName] = env.values.db.name;
+        }
+        for (const { service, secret, variable } of portainerSecretVariables(plan)) {
+          const val = env.values.services[service]?.[secret];
+          if (val !== undefined) secretsMap[variable] = val;
+        }
+        await applySwarmScheduleStack(client, schedulePlan, {
+          approvedHash: scheduleHash,
+          compose: renderedSchedule.compose,
+          env: secretsMap,
+        });
+        await deps.audit.append({
+          kind: "provider-call",
+          actor: "opscrew",
+          action: `deploy static Swarm snapshot schedule stack ${renderedSchedule.stackName} (${scheduleHash.slice(0, 12)})`,
+          target: "portainer",
+          decision: "allow",
+        });
+      }
+    }
+  }
 
   // 8. The deploy secrets: the build's values, and the webhook through Cloudflare Access.
   const secretsStored = await deploySecretsStep(deps, {

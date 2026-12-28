@@ -14,6 +14,7 @@ import type { PhaseDeps } from "../context";
 import { requireUnlockedHost } from "../crypt";
 import { requireNoUnmigratedRuntimeSwitch } from "../game-migrate";
 import { takeHostingSnapshot } from "../hosting/snapshot";
+import { isOwnSwarmPlan } from "../own/swarm";
 import { STOP_SECONDS } from "../retarget/sides/types";
 import { MAINTENANCE_WINDOW_TITLE, sizeText } from "../retarget/texts";
 import { serverWords } from "../shared/server-address";
@@ -51,6 +52,7 @@ import {
   unseenDeployLines,
 } from "./run";
 import { SNAPSHOT_ID, snapshotIdAt, versionLine } from "./store";
+import { takeOnOwnSwarm } from "./swarm";
 import type { SnapshotService, TakenSnapshot, TakeSnapshotOptions } from "./types";
 
 /** How long the copies of one machine's parts may take. */
@@ -458,8 +460,9 @@ export async function takeSnapshot(
   const skip = new Set(options.skip ?? []);
   const places = placesOf(run, skip);
   await requireNoDeployOrMove(run, "take a snapshot");
-  const taken =
-    snapshotTarget(run) === "portainer"
+  const taken = isOwnSwarmPlan(run.plan)
+    ? await takeOnOwnSwarm(run, (places[0] as Place).take, () => approveSummary(run, places, skip))
+    : snapshotTarget(run) === "portainer"
       ? await takeInPortainer(run, places[0] as Place, skip)
       : await takeOnHosts(run, places, skip);
   deps.reporter.success(`Took the snapshot ${taken.id} of ${run.environment} ${taken.where}.`);

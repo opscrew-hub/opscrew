@@ -1,10 +1,13 @@
-import { join, posix } from "node:path";
+import { mkdir, rm, writeFile } from "node:fs/promises";
+import { basename, join, posix } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import {
   applySwarmPlan,
+  applySwarmSnapshotSchedule,
   inspectSwarmHost,
   lastSwarmRotation,
   planSwarmDeploy,
+  planSwarmSnapshotSchedule,
   requireSwarmTurn,
   type SwarmHostPlan,
   type SwarmStageName,
@@ -13,6 +16,7 @@ import {
   swarmPlanHash,
   swarmServiceEnv,
   swarmServiceUses,
+  swarmSnapshotScheduleHash,
   swarmStackName,
   swarmStackState,
   swarmStageFilePath,
@@ -20,6 +24,7 @@ import {
 import type { RemoteExec } from "@opscrew/contracts";
 import {
   errorText,
+  exists,
   OpsCrewError,
   readTextIfExists,
   sha256Hex,
@@ -31,12 +36,18 @@ import {
   portainerSecretVariables,
   type RenderContext,
   renderInfra,
+  renderOwnSwarmSnapshotUnits,
   renderStorage,
   secretVariables,
   swarmAppVariable,
   swarmOneShots,
 } from "@opscrew/iac-templates";
-import { companionsOf, type DeployPlan, type Requirements } from "@opscrew/plan-schema";
+import {
+  companionsOf,
+  type DeployPlan,
+  type Requirements,
+  snapshotScheduleOf,
+} from "@opscrew/plan-schema";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
@@ -66,7 +77,9 @@ import {
 import { readPendingRotation, unfinishedRotation } from "../rotate/values-pending";
 import {
   assembleAppEnv,
+  existingStateEngine,
   type GeneratedValues,
+  hasState,
   randomPassword,
   readValidJson,
   type StorageLogin,
@@ -124,7 +137,7 @@ async function applyOwnSwarmCloudflareAccess(
   plan: DeployPlan,
   options: ProvisionOptions,
   rerun: string,
-): Promise<{ planHash?: string; applied: boolean }> {
+): Promise<{ planHash?: string; cloudflarePlanHash?: string; applied: boolean }> {
   const services = options.services ?? {};
   const cloudflare = await setupCloudflare(deps, plan, services);
   if (cloudflare === undefined) return { applied: false };
@@ -143,11 +156,10 @@ async function applyOwnSwarmCloudflareAccess(
           phase: "provision",
           planOnly: options.planOnly === true,
         });
+  const cloudflarePlanHash = sharedResult?.fields.cloudflarePlanHash;
   if (sharedResult?.infrastructureWaits) {
     return {
-      ...(sharedResult.fields.cloudflarePlanHash === undefined
-        ? {}
-        : { planHash: sharedResult.fields.cloudflarePlanHash }),
+      ...(cloudflarePlanHash === undefined ? {} : { cloudflarePlanHash }),
       applied: false,
     };
   }
@@ -162,46 +174,73 @@ async function applyOwnSwarmCloudflareAccess(
       ...(oneTimePinIdentityProviderId === undefined ? {} : { oneTimePinIdentityProviderId }),
     },
   });
+  const infraDir = join(deps.paths.root, plan.infra.dir);
+  let planDir = infraDir;
+  let previewDir: string | undefined;
   if (options.planOnly !== true) {
     await approveAndWriteRenderedFiles(deps, deps.paths.root, infraFiles);
+  } else if (!(await exists(infraDir))) {
+    previewDir = join(deps.paths.stateDir, "plans", "own-swarm-cf-access-preview");
+    await rm(previewDir, { recursive: true, force: true });
+    await mkdir(previewDir, { recursive: true });
+    for (const file of infraFiles) {
+      await writeFile(join(previewDir, basename(file.path)), file.content);
+    }
+    planDir = previewDir;
   }
-  const { engine, env } = await provisionEngine(deps, plan, options);
-  const infraDir = join(deps.paths.root, plan.infra.dir);
-  await engine.init(infraDir, { env });
-  const planFile = join(deps.paths.stateDir, "plans", `own-swarm-cf-access.tfplan`);
-  const summary = await engine.plan(infraDir, planFile, { env });
-  if (summary.changes.length === 0) return { applied: true };
-  if (options.planOnly === true) {
-    return { planHash: summary.planHash, applied: false };
-  }
-  const decision = await deps.approvals.request({
-    kind: "iac-apply",
-    planHash: summary.planHash,
-    title: `Apply Cloudflare Access for "${plan.app.name}" on your own Docker Swarm`,
-    details: summary.changes.map((c) => `${c.action}: ${c.address}`).join("\n"),
-    ...(summary.hasDestroy ? { allowDestroy: true, confirmPhrase: plan.app.name } : {}),
-  });
-  if (!decision.approved) {
-    throw new OpsCrewError(
-      "APPROVAL_REFUSED",
-      "Cloudflare Access plan was not approved. Nothing on your Docker Swarm was changed.",
-      { hint: `Run \`${rerun} --approve ${summary.planHash}\` when ready.` },
+  try {
+    const { engine, env } = await provisionEngine(deps, plan, options);
+    await engine.init(planDir, { env });
+    const planFile = join(deps.paths.stateDir, "plans", `own-swarm-cf-access.tfplan`);
+    const summary = await engine.plan(planDir, planFile, { env });
+    if (summary.changes.length === 0) {
+      return {
+        ...(cloudflarePlanHash === undefined ? {} : { cloudflarePlanHash }),
+        applied: true,
+      };
+    }
+    if (options.planOnly === true) {
+      return {
+        planHash: summary.planHash,
+        ...(cloudflarePlanHash === undefined ? {} : { cloudflarePlanHash }),
+        applied: false,
+      };
+    }
+    const decision = await deps.approvals.request({
+      kind: "iac-apply",
+      planHash: summary.planHash,
+      title: `Apply Cloudflare Access for "${plan.app.name}" on your own Docker Swarm`,
+      details: summary.changes.map((c) => `${c.action}: ${c.address}`).join("\n"),
+      ...(summary.hasDestroy ? { allowDestroy: true, confirmPhrase: plan.app.name } : {}),
+    });
+    if (!decision.approved) {
+      throw new OpsCrewError(
+        "APPROVAL_REFUSED",
+        "Cloudflare Access plan was not approved. Nothing on your Docker Swarm was changed.",
+        { hint: `Run \`${rerun} --approve ${summary.planHash}\` when ready.` },
+      );
+    }
+    await engine.apply(
+      planDir,
+      planFile,
+      { approvedPlanHash: summary.planHash, allowDestroy: summary.hasDestroy },
+      { env },
     );
+    await deps.audit.append({
+      kind: "iac",
+      actor: "opscrew",
+      action: `apply Cloudflare Access for Own Swarm "${plan.app.name}" (${summary.planHash.slice(0, 12)})`,
+      target: "cloudflare",
+      decision: "allow",
+    });
+    return {
+      planHash: summary.planHash,
+      ...(cloudflarePlanHash === undefined ? {} : { cloudflarePlanHash }),
+      applied: true,
+    };
+  } finally {
+    if (previewDir !== undefined) await rm(previewDir, { recursive: true, force: true });
   }
-  await engine.apply(
-    infraDir,
-    planFile,
-    { approvedPlanHash: summary.planHash, allowDestroy: summary.hasDestroy },
-    { env },
-  );
-  await deps.audit.append({
-    kind: "iac",
-    actor: "opscrew",
-    action: `apply Cloudflare Access for Own Swarm "${plan.app.name}" (${summary.planHash.slice(0, 12)})`,
-    target: "cloudflare",
-    decision: "allow",
-  });
-  return { planHash: summary.planHash, applied: true };
 }
 
 /** The SHA-256 of the generated values this computer keeps, as their file has them now. */
@@ -772,13 +811,77 @@ export async function provisionOwnSwarm(
     resolved.multiManagerNote,
   );
 
+  // Optional Cloudflare Access IaC root when dns.provider === "cloudflare" and security.cloudflareAccess is set (FR-11313).
+  // Planned on `--plan-only` too so every approval in this file is shown with its hash before apply.
+  const cfAccess = ownSwarmNeedsCloudflareAccess(plan)
+    ? await applyOwnSwarmCloudflareAccess(deps, plan, options, rerun)
+    : undefined;
+
+  // Own Swarm scheduled snapshot & ADR 0034 restore drill systemd units (B1, FR-11311).
+  const scheduleUnits =
+    snapshotScheduleOf(plan) !== undefined
+      ? renderOwnSwarmSnapshotUnits(plan, {
+          clusterId: resolved.clusterId,
+          dataNodeId: resolved.dataNodeId,
+        })
+      : undefined;
+  const schedulePlan =
+    scheduleUnits === undefined
+      ? undefined
+      : planSwarmSnapshotSchedule({
+          action: "install",
+          app: plan.app.name,
+          clusterId: resolved.clusterId,
+          dataNodeId: resolved.dataNodeId,
+          serviceName: scheduleUnits.serviceName,
+          timerName: scheduleUnits.timerName,
+          scriptPath: scheduleUnits.scriptPath,
+          files: {
+            script: scheduleUnits.script,
+            serviceUnit: scheduleUnits.serviceUnit,
+            timerUnit: scheduleUnits.timerUnit,
+            ...(scheduleUnits.drill === undefined
+              ? {}
+              : {
+                  drill: {
+                    script: scheduleUnits.drill.script,
+                    serviceUnit: scheduleUnits.drill.serviceUnit,
+                    timerUnit: scheduleUnits.drill.timerUnit,
+                  },
+                }),
+          },
+          ...(scheduleUnits.drill === undefined
+            ? {}
+            : {
+                drillMeta: {
+                  serviceName: scheduleUnits.drill.serviceName,
+                  timerName: scheduleUnits.drill.timerName,
+                  scriptPath: scheduleUnits.drill.scriptPath,
+                },
+              }),
+        });
+  const scheduleHash =
+    schedulePlan === undefined ? undefined : swarmSnapshotScheduleHash(schedulePlan);
+
   // Constitution Principle I: --plan-only NEVER mutates, even if approveHashes is also passed.
   if (options.planOnly === true) {
     deps.reporter.info(
-      `${details}\nSaved Swarm host plan (${toPosixRelative(deps.paths.root, savedFile)}). Approve it with \`${rerun} --approve ${hash}\`.`,
+      [
+        details,
+        `Saved Swarm host plan (${toPosixRelative(deps.paths.root, savedFile)}). Approve it with \`${rerun} --approve ${hash}\`.`,
+        ...(scheduleHash === undefined
+          ? []
+          : [
+              `Planned Swarm snapshot schedule systemd units (${scheduleUnits?.timerName}). Approve with \`${rerun} --approve ${scheduleHash}\`.`,
+            ]),
+      ].join("\n"),
     );
     return {
       swarmPlanHash: hash,
+      ...(cfAccess?.planHash === undefined ? {} : { planHash: cfAccess.planHash }),
+      ...(cfAccess?.cloudflarePlanHash === undefined
+        ? {}
+        : { cloudflarePlanHash: cfAccess.cloudflarePlanHash }),
       ...(storagePlanHash === undefined ? {} : { storagePlanHash }),
       applied: false,
       stackApplied: false,
@@ -786,9 +889,64 @@ export async function provisionOwnSwarm(
     };
   }
 
-  // Optional Cloudflare Access IaC root when dns.provider === "cloudflare" and security.cloudflareAccess is set (FR-11313).
-  if (ownSwarmNeedsCloudflareAccess(plan)) {
-    await applyOwnSwarmCloudflareAccess(deps, plan, options, rerun);
+  // B5: fail closed if Cloudflare Access was required by the plan but was NOT applied (e.g.
+  // missing Cloudflare credentials or shared rules waiting on approval), so the app never goes
+  // live unprotected.
+  if (ownSwarmNeedsCloudflareAccess(plan) && cfAccess?.applied !== true) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `Cloudflare Access for "${plan.app.name}" was not applied, so OpsCrew stopped before writing the workflow or deploying the app without protection. Nothing on your Docker Swarm was changed.`,
+      {
+        hint:
+          cfAccess?.cloudflarePlanHash !== undefined
+            ? `Approve the Cloudflare plan (${cfAccess.cloudflarePlanHash}) and run \`${rerun}\` again.`
+            : `Ensure Cloudflare credentials are configured and run \`${rerun}\` again.`,
+      },
+    );
+  }
+
+  // L3: if the plan dropped security.cloudflareAccess while a previous Access IaC state exists,
+  // tear down the stale Access resources cleanly.
+  if (!ownSwarmNeedsCloudflareAccess(plan) && (await hasState(deps.paths))) {
+    const infraDir = join(deps.paths.root, plan.infra.dir);
+    if (await exists(infraDir)) {
+      const { engine, env: destroyEnv } = await existingStateEngine(deps, plan, {
+        command: rerun,
+        ...(options.services === undefined ? {} : { services: options.services }),
+      });
+      await engine.init(infraDir, { env: destroyEnv });
+      const planFile = join(deps.paths.stateDir, "plans", "own-swarm-cf-access-remove.tfplan");
+      const summary = await engine.plan(infraDir, planFile, { destroy: true, env: destroyEnv });
+      if (summary.changes.length > 0) {
+        const removal = await deps.approvals.request({
+          kind: "iac-apply",
+          planHash: summary.planHash,
+          title: `Remove Cloudflare Access for "${plan.app.name}" (removed from plan)`,
+          details: summary.changes.map((c) => `${c.action}: ${c.address}`).join("\n"),
+          allowDestroy: true,
+          confirmPhrase: plan.app.name,
+        });
+        if (!removal.approved) {
+          throw new OpsCrewError(
+            "APPROVAL_REFUSED",
+            `Removing stale Cloudflare Access for "${plan.app.name}" was not approved. Nothing on your Docker Swarm was changed.`,
+          );
+        }
+        await engine.apply(
+          infraDir,
+          planFile,
+          { approvedPlanHash: summary.planHash, allowDestroy: true },
+          { env: destroyEnv },
+        );
+        await deps.audit.append({
+          kind: "iac",
+          actor: "opscrew",
+          action: `remove stale Cloudflare Access for Own Swarm "${plan.app.name}" (${summary.planHash.slice(0, 12)})`,
+          target: "cloudflare",
+          decision: "allow",
+        });
+      }
+    }
   }
 
   // The workflow first, as with every target: a refusal changes nothing on the Swarm.
@@ -940,21 +1098,80 @@ export async function provisionOwnSwarm(
       },
     );
   }
-  // Create the annotated deploy tag (and optional GitHub Release) ONLY after waitSwarmHealthy
-  // confirms the new digest is running cleanly (FR-11317).
-  if (plan.cicd.deployTags.enabled && repository.tagDeploy !== undefined) {
-    const tagged = await repository.tagDeploy({
-      image,
-      release: plan.cicd.deployTags.release,
-      now: deps.clock.now(),
+  // B1: install hash-approved Own Swarm snapshot & ADR 0034 restore drill systemd timers once
+  // the stack is deployed and healthy.
+  if (schedulePlan !== undefined && scheduleUnits !== undefined && scheduleHash !== undefined) {
+    const scheduleDecision = await deps.approvals.request({
+      kind: "host-apply",
+      planHash: scheduleHash,
+      title: `Install Swarm snapshot schedule systemd timer (${scheduleUnits.timerName}) on node ${resolved.dataNodeId}`,
+      details: [
+        `Snapshot timer: ${scheduleUnits.timerName} (${scheduleUnits.scriptPath})`,
+        ...(scheduleUnits.drill === undefined
+          ? []
+          : [
+              `Restore drill timer: ${scheduleUnits.drill.timerName} (${scheduleUnits.drill.scriptPath})`,
+            ]),
+      ].join("\n"),
     });
-    if (tagged !== undefined) {
-      deps.reporter.info(
-        `Tagged the deployed commit as \`${tagged.tag}\`${tagged.releaseUrl === undefined ? "" : ` (${tagged.releaseUrl})`}.`,
+    if (scheduleDecision.approved) {
+      await applySwarmSnapshotSchedule(session.remote, schedulePlan, {
+        approvedHash: scheduleHash,
+        files: {
+          script: scheduleUnits.script,
+          serviceUnit: scheduleUnits.serviceUnit,
+          timerUnit: scheduleUnits.timerUnit,
+          ...(scheduleUnits.drill === undefined
+            ? {}
+            : {
+                drill: {
+                  script: scheduleUnits.drill.script,
+                  serviceUnit: scheduleUnits.drill.serviceUnit,
+                  timerUnit: scheduleUnits.drill.timerUnit,
+                },
+              }),
+        },
+      });
+      await deps.audit.append({
+        kind: "remote-exec",
+        actor: "opscrew",
+        action: `install Swarm snapshot schedule ${scheduleUnits.timerName} (${scheduleHash.slice(0, 12)})`,
+        target: "own server",
+        decision: "allow",
+      });
+    } else {
+      deps.reporter.warn(
+        `Swarm snapshot schedule (${scheduleUnits.timerName}) was not approved; run \`${rerun} --approve ${scheduleHash}\` to install it.`,
       );
     }
   }
   const published = await repository.publish(values.environment, deployed);
+  // L2: create the annotated deploy tag (and optional GitHub Release) AFTER repository.publish
+  // and waitSwarmHealthy succeed, and warn instead of failing the healthy deploy if tagging fails.
+  if (plan.cicd.deployTags.enabled && repository.tagDeploy !== undefined) {
+    try {
+      const tagged = await repository.tagDeploy({
+        image,
+        release: plan.cicd.deployTags.release,
+        now: deps.clock.now(),
+      });
+      if (tagged !== undefined) {
+        deps.reporter.info(
+          `Tagged the deployed commit as \`${tagged.tag}\`${tagged.releaseUrl === undefined ? "" : ` (${tagged.releaseUrl})`}.`,
+        );
+      } else {
+        deps.reporter.warn(
+          "Skipped creating a deploy tag because no build commit SHA was recorded for this image.",
+        );
+      }
+    } catch (error) {
+      deps.reporter.warn(
+        deps.redactor.redact(
+          `The Swarm stack is deployed and healthy, but OpsCrew could not create the deploy tag on GitHub: ${errorText(error)}`,
+        ),
+      );
+    }
+  }
   if (published.storedNow && published.prUrl === undefined && !published.published) {
     // No file changed, so no push starts a build with them.
     deps.reporter.info(

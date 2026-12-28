@@ -42,6 +42,7 @@ import {
   snapshotParts,
 } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
+import { readSwarmDataNode } from "../portainer/swarm";
 import { requirePortainerConnection, requirePortainerToken } from "../provision/portainer";
 import { STOP_SECONDS } from "../retarget/sides/types";
 import { pollUntil, portainerClientFor, readValidJson } from "../shared";
@@ -50,6 +51,11 @@ import { type Disk, diskCommand, readDisk } from "./disk";
 import { HELD, HELD_LINES } from "./marks";
 import type { SnapshotRun } from "./run";
 import { type Listing, offsiteLines, readListing, SNAPSHOT_ID, versionLine } from "./store";
+import {
+  createPortainerSwarmScaler,
+  portainerSwarmScaleTransport,
+  runSwarmScaledOperation,
+} from "./swarm";
 
 /** Where every container of a snapshot mounts the snapshots volume. */
 export const DIR = "/snapshots";
@@ -76,6 +82,8 @@ const NOTHING = 3;
 
 /** The app's snapshots volume in the user's Portainer, and the Docker API that reaches it. */
 export interface PortainerPlace {
+  client?: PortainerClient;
+  environmentId?: number;
   docker: DockerClient;
   plan: DeployPlan;
   /** The app's stack: its containers' Compose project. */
@@ -141,6 +149,8 @@ export function placeOf(
   const stack = portainerStackName(of.plan);
   return {
     ...of,
+    client,
+    environmentId: portainerTarget(of.plan.target).environmentId,
     docker,
     stack,
     volume: portainerSnapshotsVolume(of.plan),
@@ -935,6 +945,41 @@ async function stopAndTar(
       `Your Portainer has no container of ${part.name} with its data in the stack ${place.stack}, so OpsCrew could not copy it.`,
       { hint: "Run `opscrew status` to see what runs there, then try again." },
     );
+  }
+  const isSwarm = portainerTarget(place.plan.target).swarm === true;
+  if (isSwarm && place.client !== undefined) {
+    // B1 & FR-11310: on Portainer Swarm NEVER call docker stopContainer (Swarm respawns it).
+    // Scale affected Swarm services to 0 safely with persisted .swarm-scale counts and scale back.
+    const dataNodeId = (await readSwarmDataNode(run.deps.paths)) ?? "aaaaaaaaaaaaaaaaaaaaaaaaa";
+    const serviceNames = [part.stopsApp === true ? "app" : part.name];
+    const scaler = createPortainerSwarmScaler(place.client, {
+      environmentId: place.environmentId ?? portainerTarget(place.plan.target).environmentId,
+      stackName: place.stack,
+      ...(run.services.portainer?.wait?.sleep === undefined
+        ? {}
+        : { sleep: run.services.portainer.wait.sleep }),
+    });
+    const transport = portainerSwarmScaleTransport(run.deps.paths, scaler);
+    const dirs = volumes.map((mount) => shellQuote(mount.target.replace(/^\//, ""))).join(" ");
+    await runSwarmScaledOperation(
+      transport,
+      {
+        stack: place.stack,
+        clusterId: "portainer-swarm",
+        dataNodeId,
+        reason: "snapshot",
+        services: serviceNames,
+      },
+      async () => {
+        const tarred = await box(
+          place,
+          `umask 077 && tar -C / -cf ${folder}/${part.file}.tmp ${dirs} && tar -tf ${folder}/${part.file}.tmp >/dev/null && mv -f ${folder}/${part.file}.tmp ${folder}/${part.file}`,
+          { mounts: volumes },
+        );
+        if (tarred.exitCode !== 0) throw failed(`copy the files of ${part.name}`, tarred.exitCode);
+      },
+    );
+    return;
   }
   const ran = containers.filter(isUp);
   const again = containers.filter(

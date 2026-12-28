@@ -14,6 +14,7 @@ import type { GitHubClient } from "@opscrew/connector-github";
 import { COMPOSE_SERVICE_LABEL } from "@opscrew/connector-portainer";
 import { errorMessage, listText, OpsCrewError } from "@opscrew/core";
 import {
+  companionsInOrder,
   FILES_VOLUME,
   loginsLoadNotes,
   NO_VERSION_MARK,
@@ -21,6 +22,7 @@ import {
   partRestore,
   portainerDeployBranch,
   portainerServiceEnvironment,
+  portainerTarget,
   RESTORED_IMAGE_FILE,
   type SnapshotPart,
   SQLITE_VOLUME,
@@ -28,6 +30,7 @@ import {
 } from "@opscrew/iac-templates";
 import { APP_SERVER, type DeployPlan } from "@opscrew/plan-schema";
 import { appFlag } from "../apps/choice";
+import { readSwarmDataNode } from "../portainer/swarm";
 import { NOTHING_CHANGED } from "../promote/shared";
 import { STOP_SECONDS } from "../retarget/sides/types";
 import { shortDigest } from "../rollback/versions";
@@ -84,6 +87,11 @@ import {
 } from "./restore-offsite";
 import type { SnapshotRun } from "./run";
 import { aboutOf, emptyParts, snapshotIdAt } from "./store";
+import {
+  createPortainerSwarmScaler,
+  portainerSwarmScaleTransport,
+  runSwarmScaledOperation,
+} from "./swarm";
 
 /**
  * The mark a rollback leaves on data it restored ({@link RESTORED_IMAGE_FILE}, 024 plan.md D19):
@@ -239,20 +247,51 @@ export async function putBack(
         ? [{ type: "volume", source: `${place.stack}_${appVolume}`, target: "/data" }]
         : volumesOf(containers).map((mount) => ({ ...mount, readOnly: false }));
     const started = containers.filter((container) => ran.has(container.id));
-    if (restore.stop) {
-      const running = containers.filter(isUp);
-      await rememberStop(place, stopped, running);
-      await stopCleanly(place, part, running, "restore its files");
-    }
-    if (restore.put !== undefined) {
+    const isSwarm = portainerTarget(plan.target).swarm === true;
+    if (isSwarm && place.client !== undefined && restore.stop && restore.put !== undefined) {
+      // B1 & FR-11310: on Portainer Swarm NEVER call docker stopContainer; scale service to 0 safely.
+      const dataNodeId = (await readSwarmDataNode(run.deps.paths)) ?? "aaaaaaaaaaaaaaaaaaaaaaaaa";
+      const scaler = createPortainerSwarmScaler(place.client, {
+        environmentId: place.environmentId ?? portainerTarget(plan.target).environmentId,
+        stackName: place.stack,
+        ...(run.services.portainer?.wait?.sleep === undefined
+          ? {}
+          : { sleep: run.services.portainer.wait.sleep }),
+      });
+      const transport = portainerSwarmScaleTransport(run.deps.paths, scaler);
       const files = empty.has(part.name)
         ? "find /data -mindepth 1 -delete"
         : `${there}${restore.put(file)}`;
-      const put = await box(place, files, { readOnly: true, mounts });
-      if (put.exitCode !== 0) throw failed(`put back the files of ${part.name}`, put.exitCode);
-    }
-    if (restore.stop) {
-      await startAgain(run, place, part, started, stopped);
+      await runSwarmScaledOperation(
+        transport,
+        {
+          stack: place.stack,
+          clusterId: "portainer-swarm",
+          dataNodeId,
+          reason: "restore",
+          services: [part.stopsApp === true ? "app" : part.name],
+        },
+        async () => {
+          const put = await box(place, files, { readOnly: true, mounts });
+          if (put.exitCode !== 0) throw failed(`put back the files of ${part.name}`, put.exitCode);
+        },
+      );
+    } else {
+      if (restore.stop) {
+        const running = containers.filter(isUp);
+        await rememberStop(place, stopped, running);
+        await stopCleanly(place, part, running, "restore its files");
+      }
+      if (restore.put !== undefined) {
+        const files = empty.has(part.name)
+          ? "find /data -mindepth 1 -delete"
+          : `${there}${restore.put(file)}`;
+        const put = await box(place, files, { readOnly: true, mounts });
+        if (put.exitCode !== 0) throw failed(`put back the files of ${part.name}`, put.exitCode);
+      }
+      if (restore.stop) {
+        await startAgain(run, place, part, started, stopped);
+      }
     }
     if (restore.load !== undefined) {
       const service = plan.services.find((each) => each.name === part.name);
@@ -403,6 +442,54 @@ export async function stopAndSave(
       ? { app: "the app runs again", started: true }
       : { app: "the app stays stopped, as it was", started: false };
   };
+  const isSwarm = portainerTarget(place.plan.target).swarm === true;
+  if (isSwarm && place.client !== undefined) {
+    // B1 & FR-11310: on Portainer Swarm NEVER call docker.stopContainer on the app/companions.
+    // Scale app (+ companions) to 0 using the crash-safe scaler and restore them in startApp().
+    const dataNodeId = (await readSwarmDataNode(run.deps.paths)) ?? "aaaaaaaaaaaaaaaaaaaaaaaaa";
+    const swarmServices = ["app", ...companionsInOrder(place.plan).map((c) => c.name)];
+    const scaler = createPortainerSwarmScaler(place.client, {
+      environmentId: place.environmentId ?? portainerTarget(place.plan.target).environmentId,
+      stackName: place.stack,
+      ...(run.services.portainer?.wait?.sleep === undefined
+        ? {}
+        : { sleep: run.services.portainer.wait.sleep }),
+    });
+    const transport = portainerSwarmScaleTransport(run.deps.paths, scaler);
+    const recorded: Record<string, number> = {};
+    for (const svc of swarmServices) recorded[svc] = await scaler.getReplicas(svc);
+    await transport.writeRecord({
+      version: 1,
+      stack: place.stack,
+      clusterId: "portainer-swarm",
+      dataNodeId,
+      recordedAt: run.deps.clock.now().toISOString(),
+      reason: "restore",
+      services: recorded,
+    });
+    const swarmStartApp = async (): Promise<AppAgain> => {
+      for (const [svc, count] of Object.entries(recorded)) {
+        await scaler.setReplicas(svc, count);
+      }
+      await transport.clearRecord();
+      return { app: "the app runs again", started: true };
+    };
+    try {
+      for (const svc of swarmServices) await scaler.setReplicas(svc, 0);
+      for (const svc of swarmServices) await scaler.waitStopped(svc);
+      const take = { id: saved, version: input.version, parts, stopped };
+      const { left, empty } = await portainerTake(run, place, take);
+      await input.mark?.();
+      return { ran, before, left, empty: new Set(empty), startApp: swarmStartApp };
+    } catch (error) {
+      const again = await swarmStartApp();
+      throw new OpsCrewError(
+        error instanceof OpsCrewError ? error.code : "COMMAND_FAILED",
+        `${errorMessage(error)} ${input.failure(again.app)}${heldText(again)}`,
+        error instanceof OpsCrewError && error.hint !== undefined ? { hint: error.hint } : {},
+      );
+    }
+  }
   try {
     await rememberStop(place, stopped, [...appRan, ...companionsRan]);
     for (const container of appRan) await place.docker.stopContainer(container.id);

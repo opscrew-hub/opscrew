@@ -52,6 +52,7 @@ import type { PhaseDeps } from "../context";
 import { requireNoUnfinishedMove, requireUnlockedHost } from "../crypt";
 import { requireNoUnmigratedRuntimeSwitch } from "../game-migrate";
 import { restoreHostingSnapshot } from "../hosting/snapshot";
+import { isOwnSwarmPlan } from "../own/swarm";
 import { NOTHING_CHANGED } from "../promote/shared";
 import { APPROVAL_SECONDS } from "../rollback/database";
 import { ON_DEMAND_FIELDS } from "../shared/created-copies";
@@ -109,6 +110,7 @@ import {
 import { restoreInPortainer } from "./restore-portainer";
 import { requireNoDeployOrMove, type SnapshotRun, snapshotRun, snapshotTarget } from "./run";
 import { type About, aboutOf, requireSnapshotId, versionLine } from "./store";
+import { restoreOnOwnSwarm } from "./swarm";
 import {
   compactTime,
   earlierUnfinished,
@@ -1027,6 +1029,7 @@ export async function restoreSnapshot(
   if (run.plan.mailServer !== undefined) {
     return restoreMailServer(run, run.plan.mailServer, services, id, options);
   }
+  if (isOwnSwarmPlan(run.plan)) return restoreOnOwnSwarm(run, id, options);
   if (target === "portainer") return restoreInPortainer(run, services, id, options);
   return restoreOnHosts(run, services, id, options, target === "computer");
 }

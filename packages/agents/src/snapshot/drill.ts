@@ -50,6 +50,7 @@ import { parse } from "yaml";
 import type { PhaseDeps } from "../context";
 import { requireUnlockedHost } from "../crypt";
 import { requireNoUnmigratedRuntimeSwitch } from "../game-migrate";
+import { isOwnSwarmPlan } from "../own/swarm";
 import { NOTHING_CHANGED } from "../promote/shared";
 import { APPROVAL_SECONDS } from "../rollback/database";
 import { shortDigest } from "../rollback/versions";
@@ -81,6 +82,7 @@ import {
   unseenDeployLines,
 } from "./run";
 import { type About, KIND_WORDS, requireSnapshotId } from "./store";
+import { drillOnOwnSwarm } from "./swarm";
 import type { DrillReport, DrillRequest, DrillSnapshotOptions } from "./types";
 
 /** How long the machine's drill may take: its own limit and the time to remove the copy. */
@@ -821,6 +823,10 @@ export async function drillSnapshot(
   if (target === "portainer") {
     refuseOptions(run, "portainer", request);
     return drillInPortainer(run, request);
+  }
+  if (isOwnSwarmPlan(plan)) {
+    await requireNoDeployOrMove(run, "run a restore drill");
+    return drillOnOwnSwarm(run, request);
   }
   await requireNoDeployOrMove(run, "run a restore drill");
   const storageServer = storageServerOf(plan);
