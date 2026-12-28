@@ -1,5 +1,6 @@
 import {
   APP_SERVER,
+  adminPortsOf,
   type DeployPlan,
   isMeshOnlyNetwork,
   linuxGsmOf,
@@ -142,13 +143,31 @@ export function networkSection(plan: DeployPlan, environments?: readonly string[
     );
   }
   lines.push("");
-  if (network.grants.length > 0) {
+  const pages = adminPortsOf(plan);
+  const logins = network.grants.filter((g) => g.access !== "admin");
+  if (logins.length > 0) {
     lines.push(
       "Database and cache access, each with its own login (never the app's):",
       "",
-      ...network.grants.map((g) => `- \`${g.device}\` to \`${g.service}\`, ${g.access}`),
+      ...logins.map((g) => `- \`${g.device}\` to \`${g.service}\`, ${g.access}`),
       "",
       `${run("vpn revoke <device> <service>")} removes a login and its rule.`,
+      "",
+    );
+  }
+  if (pages.length > 0) {
+    const server = member(APP_SERVER);
+    lines.push(
+      "Admin pages, each with the app's own login, not one from OpsCrew:",
+      "",
+      ...pages.map((page) => {
+        const devices = network.grants.filter((g) => g.service === page.name);
+        const where = server === undefined ? "" : `, at \`http://${server.address}:${page.port}\``;
+        return `- \`${page.name}\` (TCP port ${page.port}): ${devices.length === 0 ? "closed to every device" : `open to ${devices.map((g) => `\`${g.device}\``).join(", ")}${where}`}`;
+      }),
+      "",
+      `${run("vpn grant <device> <page>")} opens a page to one device and ${run("vpn revoke <device> <page>")} closes it again. The browser says`,
+      '"not secure" because a page is plain HTTP; the private network encrypts it all the way to the server.',
       "",
     );
   }

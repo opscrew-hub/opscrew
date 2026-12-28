@@ -7,16 +7,18 @@
 
 import { probePrivilege } from "@opscrew/connector-ssh-host";
 import type { CheckResult, RemoteExec } from "@opscrew/contracts";
-import { errorText, isUserFacingError, listText } from "@opscrew/core";
+import { errorText, isUserFacingError, listText, upperFirst } from "@opscrew/core";
 import {
   createsServers,
   IMAGES,
   NATIVE_GAME_LOOPBACK,
   nativeLocalServices,
   publishedOnNetwork,
+  publishedPages,
 } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
+  adminPortsOf,
   allPublicPortsOf,
   type DeployPlan,
   networkInterface,
@@ -34,14 +36,14 @@ import {
   type TcpConnect,
 } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
-import { networkFilterRules } from "../network";
+import { networkFilterRules, type serverNetworkInputs } from "../network";
 import { providerProfile } from "../providers";
 
 import { checkResult } from "../shared";
 import { lastServerSetup } from "../shared/host-plan";
 import { type ServerLogin, serverLogin } from "../shared/server-address";
 import { extraServers } from "../shared/servers";
-import { serviceWords } from "../status/network";
+import { grantWords, pageWords, serviceWords } from "../status/network";
 import { readPublishedPorts, serverShell } from "../status/servers";
 import { storageServerSecurityChecks } from "../storage-server/status";
 import { ownServerHardening } from "./own";
@@ -274,15 +276,15 @@ function nativeLoopbackServiceNames(plan: DeployPlan): Set<string> {
 }
 
 /**
- * {@link privateAddressChecks} on the server `member` of the network, for the services `expected`
- * on its private address: its shell reads what the app's containers publish there and, as root,
+ * {@link privateAddressChecks} on the server `member` of the network, for the services and admin
+ * pages `expected` on its private address: its shell reads what the app's containers publish there and, as root,
  * the network's filter.
  */
 async function privateAddressChecksOn(
   deps: PhaseDeps,
   plan: DeployPlan,
   member: NonNullable<DeployPlan["network"]>["members"][number],
-  expected: ReturnType<typeof publishedOnNetwork>,
+  expected: ReturnType<typeof serverNetworkInputs>["published"],
   options: ServerSecurityOptions,
 ): Promise<CheckResult[]> {
   const network = plan.network as NonNullable<DeployPlan["network"]>;
@@ -303,9 +305,17 @@ async function privateAddressChecksOn(
     : undefined;
   const loopbackServices = server === APP_SERVER ? nativeLoopbackServiceNames(plan) : new Set();
   return expected.map((entry) => {
-    const what = `${serviceWords(plan, entry.service)} on server ${server}`;
+    const { page } = entry;
+    const name =
+      page === undefined
+        ? serviceWords(plan, entry.service)
+        : upperFirst(pageWords({ name: page, port: entry.port }));
+    const what = `${name} on server ${server}`;
     const where = `${entry.address}:${entry.port}`;
-    const bindings = published.filter((p) => p.service === entry.service);
+    // A page shares its container with the app's public ports, which may answer everywhere.
+    const bindings = published.filter(
+      (p) => p.service === entry.service && (page === undefined || p.port === entry.port),
+    );
     const allowLoopback = loopbackServices.has(entry.service);
     const elsewhere = bindings.filter(
       (p) =>
@@ -314,7 +324,7 @@ async function privateAddressChecksOn(
     );
     const check = (status: CheckResult["status"], message: string, remediation?: string) =>
       checkResult(
-        `service-${entry.service}-private`,
+        page === undefined ? `service-${entry.service}-private` : `admin-page-${page}-private`,
         `${what} answers only on the private network`,
         "critical",
         status,
@@ -324,7 +334,7 @@ async function privateAddressChecksOn(
           ...(remediation !== undefined ? { remediation } : {}),
         },
       );
-    const provision = `Run \`opscrew provision\`: it shows the host plans for server ${server} and the files that publish ${entry.service} only on ${where}.`;
+    const provision = `Run \`opscrew provision\`: it shows the host plans for server ${server} and the files that publish ${page ?? entry.service} only on ${where}.`;
     if (elsewhere.length > 0) {
       const list = listText(elsewhere.map((p) => `${p.address}:${p.port}`));
       return check(
@@ -384,7 +394,8 @@ async function privateAddressChecksOn(
  * For each service published on a server's private address (`publishedOnNetwork`), that it answers
  * only there (FR-1805): its container's every published address is that address, and the
  * network's filter admits on its port exactly the app's server and the devices granted it
- * (`networkFilterRules`). A finding for each that does not.
+ * (`networkFilterRules`). The same for each granted admin page of a container (`publishedPages`,
+ * 120), by its own port and with its granted devices alone. A finding for each that does not.
  */
 export async function privateAddressChecks(
   deps: PhaseDeps,
@@ -396,7 +407,10 @@ export async function privateAddressChecks(
   const checks: CheckResult[] = [];
   for (const member of network.members) {
     const server = member.name;
-    const expected = publishedOnNetwork(plan, server);
+    const expected = [
+      ...publishedOnNetwork(plan, server),
+      ...(server === APP_SERVER ? publishedPages(plan) : []),
+    ];
     if (expected.length === 0) continue;
     try {
       checks.push(...(await privateAddressChecksOn(deps, plan, member, expected, options)));
@@ -513,17 +527,18 @@ export async function nativeLoopbackChecks(
 export function networkListing(plan: DeployPlan): CheckResult[] {
   const network = plan.network;
   if (network === undefined) return [];
-  const grants = network.grants.map(
-    (grant) => `device ${grant.device} to ${serviceWords(plan, grant.service)}, ${grant.access}`,
-  );
+  const grants = network.grants.map((grant) => grantWords(plan, grant));
+  const pages = adminPortsOf(plan).length > 0;
   return [
     checkResult(
       "network-grants",
-      "Device access to the app's databases and caches",
+      pages
+        ? "Device access to the app's databases, caches and admin pages"
+        : "Device access to the app's databases and caches",
       "info",
       "pass",
       grants.length === 0
-        ? "No device has access to a database or cache."
+        ? `No device has access to a database${pages ? ", cache or admin page" : " or cache"}.`
         : `${grants.join("; ")}.`,
     ),
     checkResult(
