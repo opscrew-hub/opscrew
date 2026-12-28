@@ -11,6 +11,7 @@ import { monitoredPlan, senderPlan, splitPlan, withNetwork } from "./__fixtures_
 import { allocateNetwork, type NetworkHostFacts } from "./allocate";
 import { deviceConfig } from "./device";
 import {
+  nativePageRules,
   networkFilterRules,
   networkRemovalSteps,
   networkSteps,
@@ -70,10 +71,48 @@ describe("an admin page's filter rule (feature 120)", () => {
     };
     const page = { service: "app", port: 8080, page: "dashboard" };
     expect(networkFilterRules(granted, "app", [page])).toEqual([
-      { port: 8080, sources: [`${prefix}.101`] },
+      {
+        port: 8080,
+        sources: [`${prefix}.101`],
+        page: { name: "dashboard", devices: ["phone"] },
+      },
     ]);
+    // Published through Docker, it needs no rule in the host's own firewall.
+    expect(nativePageRules(granted, "app")).toBeUndefined();
     // A page is no service a copy of the app uses.
     expect(servesCopies([page])).toBe(false);
+  });
+});
+
+describe("a native game's admin pages (feature 120)", () => {
+  it("name the granted devices, on the app's server alone, and are absent without a grant", () => {
+    const { plan, prefix } = planWithDevices();
+    const network = plan.network;
+    if (network === undefined) throw new Error("no network");
+    const game: DeployPlan = {
+      ...plan,
+      gameServer: { runtime: "linuxgsm", linuxgsm: { serverScript: "sdtdserver" } },
+      adminPorts: [
+        { name: "dashboard", port: 8080 },
+        { name: "stats", port: 8082 },
+      ],
+    };
+    expect(nativePageRules(game, "app")).toBeUndefined();
+    const granted: DeployPlan = {
+      ...game,
+      network: {
+        ...network,
+        grants: [...network.grants, { device: "phone", service: "dashboard", access: "admin" }],
+      },
+    };
+    expect(nativePageRules(granted, "app")).toEqual([
+      {
+        port: 8080,
+        sources: [`${prefix}.101`],
+        page: { name: "dashboard", devices: ["phone"] },
+      },
+    ]);
+    expect(nativePageRules(granted, "data")).toBeUndefined();
   });
 });
 

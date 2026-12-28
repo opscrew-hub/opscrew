@@ -458,6 +458,8 @@ export async function credentialInventory(
      */
     const inSettings = (name: string) => plan.services.some((s) => s.name === name && declared(s));
     for (const grant of network.grants) {
+      // An admin page keeps its own login (120): OpsCrew made none.
+      if (grant.access === "admin") continue;
       made.push({
         name: `grant:${grant.device}/${grant.service}`,
         kind: "device-login",

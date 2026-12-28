@@ -692,6 +692,29 @@ describe("opscrew rotate grant:<device>/<service>", () => {
     expect(text).not.toContain(OLD_GRANT);
   });
 
+  it("rotates it beside an admin page's grant, which has no login to rotate (120)", async () => {
+    const base = splitPlan();
+    const { plan, privateKeys } = networked(
+      {
+        ...base,
+        deploy: { ...base.deploy, strategy: "recreate" },
+        adminPorts: [{ name: "dashboard", port: 8080 }],
+      },
+      [{ device: "laptop", service: "dashboard", access: "admin" }, grant],
+    );
+    const w = await world({ plan, privateKeys, grants: { "laptop/db": OLD_GRANT } });
+    const services = { services: w.services, servers: w.servers };
+
+    const error = await failure(rotateGrant(w.deps, plan, "laptop", "dashboard", services));
+    expect(error.message).toContain("no login to dashboard");
+    expect(error.hint).toContain("It has logins to db;");
+    expect(w.handler.requests).toEqual([]);
+
+    const result = await rotateGrant(w.deps, plan, "laptop", "db", services);
+    expect(result).toMatchObject({ device: "laptop", service: "db", access: "read-only" });
+    expect(result.connection?.password).not.toBe(OLD_GRANT);
+  });
+
   it("keeps the old password when the grant's host plan is not approved", async () => {
     const { plan, privateKeys } = networked(splitPlan(), [grant]);
     const w = await world({

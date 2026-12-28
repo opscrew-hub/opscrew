@@ -22,8 +22,8 @@ export interface NetworkPort {
  * - `published`: each port published on the server's private address (`publishedOnNetwork`), then
  *   each PostgreSQL standby's there and its pooler's (`standbysPublished`, 057), then on the app's
  *   server each admin page's a device is granted (`publishedPages`, 120);
- * - `localPorts`: the services' TCP ports among them (not the dashboards' or pages'), which the server's own
- *   Docker networks may reach.
+ * - `localPorts`: the services' TCP ports among them (not the dashboards' or pages'), which the
+ *   server's own Docker networks may reach.
  */
 export function serverNetworkInputs(
   plan: DeployPlan,

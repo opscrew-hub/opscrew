@@ -1,16 +1,20 @@
 import { isIP } from "node:net";
 import {
   type NetworkFilterParams,
+  type NetworkFilterRule,
   type NetworkStepParams,
   TAILSCALE_INTERFACE,
 } from "@opscrew/connector-ssh-host";
 import { APP_KAMAL_PROXY_SERVICE } from "@opscrew/iac-templates";
 import {
+  type AdminPort,
   APP_SERVER,
+  adminPortsOf,
   appCopies,
   appCopyServers,
   type DeployPlan,
   isMeshOnlyNetwork,
+  isNativeGamePage,
   MONITORING_GRAFANA_PORT,
   MONITORING_PUSH_PORT,
   monitoringServerName,
@@ -54,7 +58,9 @@ const OPSCREW_INTERFACE = /^wg-opscrew\d+$/;
 
 /** What the network's steps read of a plan. */
 type NetworkPlan = Pick<DeployPlan, "network" | "target" | "observability" | "retarget"> &
-  Partial<Pick<DeployPlan, "app" | "processes" | "services" | "scaling">>;
+  Partial<
+    Pick<DeployPlan, "app" | "processes" | "services" | "scaling" | "adminPorts" | "gameServer">
+  >;
 
 /** Every server beside `app` that may run a copy of the app, but `server`. */
 function copiesBut(plan: NetworkPlan, server: string): string[] {
@@ -94,6 +100,40 @@ function onNetwork(plan: NetworkPlan, server: string) {
     ...(previous === undefined ? [] : [{ ...previous, name: PREVIOUS_MEMBER }]),
   ];
   return { network, self, others, previous };
+}
+
+/**
+ * Who may open an admin page of the app's server (120): the devices granted it, and nothing else.
+ * Its name and theirs go into the host plan's text.
+ */
+function pageRule(plan: NetworkPlan, page: Pick<AdminPort, "name" | "port">): NetworkFilterRule {
+  const granted = new Set(
+    plan.network?.grants.filter((g) => g.service === page.name).map((g) => g.device),
+  );
+  const devices = hasPublicAddress(plan, APP_SERVER)
+    ? (plan.network?.devices.filter((d) => granted.has(d.name)) ?? [])
+    : [];
+  return {
+    port: page.port,
+    sources: devices.map((d) => d.address),
+    page: { name: page.name, devices: devices.map((d) => d.name) },
+  };
+}
+
+/**
+ * The granted admin pages of a game that runs without Docker (120), which `planNetwork` opens in
+ * ufw on the app's server; undefined when no device has one.
+ */
+export function nativePageRules(
+  plan: NetworkPlan,
+  server: string,
+): NetworkFilterRule[] | undefined {
+  if (server !== APP_SERVER) return undefined;
+  const rules = adminPortsOf(plan)
+    .filter((page) => isNativeGamePage(plan, page))
+    .map((page) => pageRule(plan, page))
+    .filter((rule) => rule.sources.length > 0);
+  return rules.length > 0 ? rules : undefined;
 }
 
 /**
@@ -139,9 +179,7 @@ export function networkFilterRules(
     network.grants.filter((g) => g.service === name).map((g) => deviceAddress(g.device));
   const rules = published.map(({ service, port, dashboard, page }) => {
     if (dashboard === true) return { port, sources: devices() };
-    if (page !== undefined) {
-      return { port, sources: grantedTo(page).filter((a): a is string => a !== undefined) };
-    }
+    if (page !== undefined) return pageRule(plan, { name: page, port });
     if (service === APP_KAMAL_PROXY_SERVICE) {
       // Only the front server (`app`), plus `previous` during an active retarget move while it still proxies.
       const sources = [...new Set([app, previous?.address])].filter(

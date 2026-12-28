@@ -38,7 +38,8 @@ import {
 } from "../shared/app-secrets";
 import { networkServer, requireServers, VPN_PHASE, type VpnServices } from "./servers";
 
-type Access = Network["grants"][number]["access"];
+/** A login's access; an admin page's grant has none (`./pages`). */
+type Access = Exclude<Network["grants"][number]["access"], "admin">;
 
 /** `opscrew vpn grant <device> <service>`'s flags. */
 export interface VpnGrantOptions {
@@ -107,7 +108,7 @@ export function memberAddress(plan: DeployPlan, server: string): string {
 }
 
 /** The network, when `device` is on it. */
-function requireDevice(plan: DeployPlan, device: string, flag: string): Network {
+export function requireDevice(plan: DeployPlan, device: string, flag: string): Network {
   const network = plan.network;
   if (network?.devices.some((d) => d.name === device) === true) return network;
   throw new OpsCrewError(
@@ -453,9 +454,11 @@ export async function vpnRevoke(
   const flag = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
   const command = `opscrew vpn revoke ${device} ${serviceName}${flag}`;
   const network = before.network;
-  const grant = network?.grants.find((g) => g.device === device && g.service === serviceName);
+  // An admin page's grant is no login (`vpnRevokePage` takes it back).
+  const logins = network?.grants.filter((g) => g.device === device && g.access !== "admin") ?? [];
+  const grant = logins.find((g) => g.service === serviceName);
   if (network === undefined || grant === undefined) {
-    const others = network?.grants.filter((g) => g.device === device).map((g) => g.service) ?? [];
+    const others = logins.map((g) => g.service);
     throw new OpsCrewError(
       "INVALID_INPUT",
       `Device ${device} has no login to ${serviceName}. Nothing was changed.`,

@@ -9,14 +9,20 @@ import {
 import { defaultMeshServerTag } from "@opscrew/iac-templates";
 import { type DeployPlan, networkSshInterface } from "@opscrew/plan-schema";
 import { serverNetworkInputs } from "./inputs";
-import { meshNetworkFilterParams, networkSteps, type ServerNetworkFacts } from "./steps";
+import {
+  meshNetworkFilterParams,
+  nativePageRules,
+  networkSteps,
+  type ServerNetworkFacts,
+} from "./steps";
 
 /**
  * The private network's host plan of the server `name` (`planNetwork`), as provision and drift
  * plan it from the server's facts: its `network` step from `networkSteps` (peers with `endpoints`,
  * SSH let in on `sshPort`), whose `localPorts` are the TCP ports the app's services publish on its
  * private address, and its `network-filter` step for each port published there, the dashboards'
- * too on the app's server when it hosts this app `alone` (`serverNetworkInputs`).
+ * too on the app's server when it hosts this app `alone` (`serverNetworkInputs`). The granted admin
+ * pages of a game that runs without Docker get its `admin-ports` step (`nativePageRules`, 120).
  * @throws Error when the plan has no network or the server is not on it.
  */
 export function networkHostPlan(
@@ -36,7 +42,12 @@ export function networkHostPlan(
   });
   return planNetwork(
     facts,
-    { app: plan.app.name, network: { ...steps.network, localPorts }, filter: steps.filter },
+    {
+      app: plan.app.name,
+      network: { ...steps.network, localPorts },
+      filter: steps.filter,
+      adminPorts: nativePageRules(plan, name),
+    },
     command,
   );
 }

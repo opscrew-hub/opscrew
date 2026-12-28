@@ -396,11 +396,12 @@ export async function vpnRemove(
       },
     );
   }
-  const granted = network.grants.filter((g) => g.device === device).map((g) => g.service);
+  const grants = network.grants.filter((g) => g.device === device);
+  const granted = grants.map((g) => g.service);
   if (granted.length > 0) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
-      `Device ${device} still has its own login to ${listText(granted)}. Nothing was changed.`,
+      `Device ${device} still has ${grants.some((g) => g.access === "admin") ? "access" : "its own login"} to ${listText(granted)}. Nothing was changed.`,
       {
         hint: `Revoke it first (${granted.map((s) => `\`opscrew vpn revoke ${device} ${s}${flag}\``).join(", ")}), then remove the device.`,
       },
