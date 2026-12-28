@@ -1172,22 +1172,28 @@ describe.skipIf(!findExecutable("git"))("rotatePortainerServices on a Docker Swa
     expectOn(w, next, w.old);
   });
 
-  it("says before a provision's approval that GitHub didn't tell of a rotation, which still ends on the new password (113)", async () => {
-    for (const refused of [
-      new OpsCrewError("CREDENTIALS_INVALID", "GitHub refused to read the repository variable."),
-      new OpsCrewError("PROVIDER_ERROR", "GitHub did not answer within 30 seconds."),
+  it("says before a provision's approval that GitHub didn't tell of a rotation, which then ends by --undo or with the values it gave (113)", async () => {
+    const refused = new OpsCrewError(
+      "CREDENTIALS_INVALID",
+      "GitHub refused to read the repository variable.",
+    );
+    const silent = new OpsCrewError("PROVIDER_ERROR", "GitHub did not answer within 30 seconds.");
+    for (const { unread, done, way } of [
+      { unread: refused, done: 1, way: "undo" },
+      { unread: silent, done: 1, way: "with the app's values" },
+      // Stopped at the app's switch: it goes on, and sends the values of its own computer.
+      { unread: silent, done: 2, way: "with its own values" },
     ]) {
       const w = await swarmWorld();
-      kill(w, 1);
+      kill(w, done);
       await expect(w.rotate(["db"])).rejects.toThrow("killed");
       const next = await pendingNew(w);
       const stripe = fakeSecret("stripe-live-key", "rotation elsewhere");
       const read = w.github.getRepoVariable.bind(w.github);
       w.github.getRepoVariable = async (owner, repo, name) => {
         // GitHub answers again once the stack plan was applied; the token's rights stay.
-        const again =
-          refused.code === "PROVIDER_ERROR" && stackValue(w, "STRIPE_SECRET_KEY") === stripe;
-        if (name === DEPLOY_PAUSED_VARIABLE && !again) throw refused;
+        const again = unread === silent && stackValue(w, "STRIPE_SECRET_KEY") === stripe;
+        if (name === DEPLOY_PAUSED_VARIABLE && !again) throw unread;
         return read(owner, repo, name);
       };
       const ask = w.handler.request.bind(w.handler);
@@ -1198,19 +1204,49 @@ describe.skipIf(!findExecutable("git"))("rotatePortainerServices on a Docker Swa
       };
       const provisioned = await elsewhere(w, () => provisionWith(w, stripe));
       expect(said).toContain(
-        `warn: OpsCrew couldn't tell whether \`opscrew rotate\` is changing one of the app's passwords on another computer, or stopped partway there: ${refused.message} If so, this stack plan gives the app the old password again, which can lock the app out until that rotation ends`,
+        `warn: OpsCrew couldn't tell whether \`opscrew rotate\` is changing one of the app's passwords on another computer, or stopped partway there: ${unread.message} If so, this stack plan gives the app the old password again, which can lock the app out until that rotation ends on its own computer: with \`--undo\`, or by going on there with the values this plan gives the app.`,
       );
       // Its approved stack plan sent the old password, which db takes no more.
       expect(provisioned.stackApplied).toBe(true);
       expect(stackValue(w, "STRIPE_SECRET_KEY")).toBe(stripe);
       expect(stackValue(w, "OPSCREW_DB_PASSWORD")).toBe(w.old.get("db/password"));
-
       w.github.getRepoVariable = read;
       w.handler.request = ask;
-      await w.rotate(["db"]);
-      expectOn(w, next, w.old);
-      // It sends the values of its own computer, as the warning said.
-      expect(stackValue(w, "STRIPE_SECRET_KEY")).toBe(STRIPE);
+
+      if (done === 1) {
+        // The other computer's value is no part of the rotation, whose approval can't carry it.
+        const shown = w.deps.reporter.text().length;
+        const sent = w.portainer.mutations().length;
+        const asked = w.handler.requests.length;
+        const error = await failure(w.rotate(["db"]));
+        expect(error.code).toBe("PHASE_PRECONDITION");
+        expect(error.message).toBe(
+          "The app's stacks in your Portainer have changes besides the rotation's (1 change with the values this computer keeps; the stack plan is shown above), so OpsCrew doesn't go on with the rotation yet. Nothing was changed.",
+        );
+        expect(w.deps.reporter.text().slice(shown)).toContain("the value of STRIPE_SECRET_KEY");
+        expect(error.hint).toBe(
+          "Run `opscrew rotate db --undo` to put the old values back, which leaves the stacks as they are. Or give this computer what the app got elsewhere since the rotation began (the values the stack plan names, a newer plan), then run `opscrew rotate db` again to go on.",
+        );
+        expect(w.portainer.mutations()).toHaveLength(sent);
+        expect(w.handler.requests).toHaveLength(asked);
+        expect([...(w.stack.accepts.get("db") ?? [])]).toEqual([next.get("db/password")]);
+      }
+      if (way === "undo") {
+        const sent = w.portainer.mutations().length;
+        await w.rotate(["db"], { undo: true });
+        expectOn(w, w.old, next);
+        expect(w.portainer.mutations()).toHaveLength(sent);
+      } else {
+        if (way === "with the app's values") {
+          const env = PRODUCTION_ENV.replace(STRIPE, stripe);
+          await writeFile(join(w.root, "production.env"), `${env}\n`);
+        }
+        await w.rotate(["db"]);
+        expectOn(w, next, w.old);
+      }
+      expect(stackValue(w, "STRIPE_SECRET_KEY")).toBe(
+        way === "with its own values" ? STRIPE : stripe,
+      );
     }
   });
 

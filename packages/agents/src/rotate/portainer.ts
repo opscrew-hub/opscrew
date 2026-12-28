@@ -68,7 +68,7 @@ import {
   waitForService,
 } from "./swarm-switch";
 import { type ServiceValues, serviceSides, swapAppRecord } from "./values";
-import { type RotationValues, rotateCommand } from "./values-pending";
+import { type RotationValues, readPendingRotation, rotateCommand } from "./values-pending";
 
 /** What a rotation in Portainer reaches; each defaults to the real one. */
 export interface PortainerRotationServices {
@@ -304,11 +304,16 @@ export async function rotatePortainerServices(
           const planned = await current.stacks.plan(current.outputs);
           if (planned.changes > 0) {
             const { root, environment, app } = deps.paths;
+            // Provision refuses while a rotation is unfinished.
+            const begun = ((await readPendingRotation(deps))?.step ?? "planned") !== "planned";
+            const again = await command();
             throw new OpsCrewError(
               "PHASE_PRECONDITION",
-              `The app's stacks in your Portainer have changes besides the rotation's (${planned.changes} ${planned.changes === 1 ? "change" : "changes"} with the values this computer keeps; the stack plan is shown above), so OpsCrew doesn't rotate yet. Nothing was changed.`,
+              `The app's stacks in your Portainer have changes besides the rotation's (${planned.changes} ${planned.changes === 1 ? "change" : "changes"} with the values this computer keeps; the stack plan is shown above), so OpsCrew doesn't ${begun ? "go on with the rotation" : "rotate"} yet. Nothing was changed.`,
               {
-                hint: `Run \`opscrew provision${await commandFlags(root, environment, app)}\` first so the stacks are as the plan says, then run the command again.`,
+                hint: begun
+                  ? `Run \`${again} --undo\` to put the old values back, which leaves the stacks as they are. Or give this computer what the app got elsewhere since the rotation began (the values the stack plan names, a newer plan), then run \`${again}\` again to go on.`
+                  : `Run \`opscrew provision${await commandFlags(root, environment, app)}\` first so the stacks are as the plan says, then run the command again.`,
               },
             );
           }

@@ -251,7 +251,7 @@ const ROTATION_GUIDE =
 
 /** Said when GitHub didn't tell whether another computer's rotation holds the deploys. */
 const rotationUnread = (reason: string) =>
-  `OpsCrew couldn't tell whether \`opscrew rotate\` is changing one of the app's passwords on another computer, or stopped partway there: ${reason}. If so, this stack plan gives the app the old password again, which can lock the app out until that rotation ends, and the rotation can put back what this plan changes of the app's values. Make sure first that none is under way.`;
+  `OpsCrew couldn't tell whether \`opscrew rotate\` is changing one of the app's passwords on another computer, or stopped partway there: ${reason}. If so, this stack plan gives the app the old password again, which can lock the app out until that rotation ends on its own computer: with \`--undo\`, or by going on there with the values this plan gives the app. Without them it stops, or puts back what this plan changes. Make sure first that none is under way.`;
 
 /** Said with the stack plan when this run's Cloudflare apply changed the stack Caddy's origin TLS. */
 const ORIGIN_STACK_NOTE =
