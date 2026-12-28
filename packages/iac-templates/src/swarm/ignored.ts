@@ -73,13 +73,6 @@ export function ignoredByStack(plan: DeployPlan): SwarmRefusal[] {
       fix: `remove publicPorts from the companion ${name} in ${file} if it works without ${publicPorts.length === 1 ? "it" : "them"}`,
     });
   }
-  if (plan.security.cloudflareAccess !== undefined) {
-    found.push({
-      problem:
-        "a Cloudflare Access login (security.cloudflareAccess), which OpsCrew doesn't set up for an app on a Swarm, and it never serves the app without the login the plan asks for",
-      fix: `protect the app another way, then remove security.cloudflareAccess from ${file}`,
-    });
-  }
   if (!ANYWHERE.every((range) => plan.security.sshAllowedCidrs.includes(range))) {
     found.push({
       problem:

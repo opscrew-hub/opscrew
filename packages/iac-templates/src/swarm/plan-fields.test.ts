@@ -109,7 +109,6 @@ const REFUSED = [
   "app.publicPorts[].**",
   "companions[].publicPorts[].**",
   "servers[].**",
-  "security.cloudflareAccess.**",
   "security.sshAllowedCidrs",
   "scaling.**",
   "network.**",
@@ -184,6 +183,8 @@ const COMMANDS = [
   "externalServices",
   // Checked against the local OPSCREW_BASIC_AUTH secret at provision time.
   "security.basicAuth.username",
+  // Wired into the optional Cloudflare Access IaC root on Own Swarm and Portainer Swarm (FR-11313).
+  "security.cloudflareAccess.**",
   // Not set up on the user's own Swarm yet: provision and the guide say so.
   ...under("observability.check", "enabled intervalMinutes webhook credentials runner"),
 ];
@@ -396,7 +397,6 @@ describe("the fields of a plan on a Docker Swarm (#670)", () => {
       [{ environment: { name: "preview", previews: {} } }, /previews of pull requests/],
     ];
     const security: [Record<string, unknown>, RegExp][] = [
-      [{ cloudflareAccess: {} }, /a Cloudflare Access login \(security\.cloudflareAccess\)/],
       [{ sshAllowedCidrs: ["203.0.113.4/32"] }, /\(security\.sshAllowedCidrs\)/],
     ];
     for (const plan of [own(), portainer()]) {

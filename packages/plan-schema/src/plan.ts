@@ -3961,7 +3961,7 @@ function checkEnvironmentProtection(plan: DeployPlanFields, ctx: z.RefinementCtx
       });
       return;
     }
-    if (target.provider === "portainer") {
+    if (target.provider === "portainer" && target.swarm !== true) {
       ctx.addIssue({
         code: "custom",
         path: ["security", "cloudflareAccess"],
@@ -4006,7 +4006,9 @@ function checkEnvironmentProtection(plan: DeployPlanFields, ctx: z.RefinementCtx
       }
       return;
     }
-    const usesServerTunnel = target.provider === "own" && target.access === "tunnel";
+    const usesServerTunnel =
+      (target.provider === "own" && target.access === "tunnel") ||
+      (target.provider === "portainer" && target.web.mode === "tunnel");
     const proxiedOnCloudflare =
       dns.provider === "cloudflare" &&
       dns.edge === undefined &&

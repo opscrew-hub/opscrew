@@ -77,10 +77,10 @@ function appAccessHealthPath(plan: DeployPlan): string | undefined {
 }
 
 /**
- * Standalone `module "access"` for a Cloudflare-proxied server or preview environment that opts
- * into `security.cloudflareAccess` without a Cloudflare Tunnel.
+ * Standalone `module "access"` for a Cloudflare-proxied server, Own Swarm, or preview environment
+ * that opts into `security.cloudflareAccess` without a Cloudflare Tunnel.
  */
-function standaloneAppAccessPieces(plan: DeployPlan, ctx: RenderContext): TunnelPieces {
+export function standaloneAppAccessPieces(plan: DeployPlan, ctx: RenderContext): TunnelPieces {
   const account = accountId(ctx);
   const pin = ctx.cloudflare?.oneTimePinIdentityProviderId;
   if (pin === undefined) {

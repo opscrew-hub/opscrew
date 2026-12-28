@@ -330,4 +330,19 @@ describe("the app's stacks in a Swarm Portainer (FR-7513, FR-7514)", () => {
       code: "INTERNAL",
     });
   });
+
+  it("prepares a Portainer Swarm stack with security.cloudflareAccess enabled (T11310, FR-11313)", async () => {
+    const base = swarmPlan();
+    const plan: DeployPlan = {
+      ...base,
+      security: {
+        ...base.security,
+        cloudflareAccess: { allowedEmails: ["ops@example.com"] },
+      },
+    };
+    const { stacks, fake } = await prepared(plan, { dataNodeId: NODE_ID });
+    const result = await stacks.step({ tunnel_token: TUNNEL_TOKEN }, { planOnly: false });
+    expect(result.applied).toBe(true);
+    expect(fake.swarmIds.get(`opscrew-${plan.app.name}`)).toBe(SWARM_ID);
+  });
 });

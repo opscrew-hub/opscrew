@@ -1308,8 +1308,13 @@ export async function provisionPortainer(
     webhook: false,
     originTls: false,
     records: false,
+    appAccess: false,
   };
-  const hasRoot = cloudflareRoot.appTunnel || cloudflareRoot.webhook || cloudflareRoot.records;
+  const hasRoot =
+    cloudflareRoot.appTunnel ||
+    cloudflareRoot.webhook ||
+    cloudflareRoot.records ||
+    cloudflareRoot.appAccess;
   // The app's bucket at a provider, and the off-server copies' bucket (`snapshots.offsite`): one on
   // R2 needs the plan's Cloudflare account.
   const bucket = providerBucket(plan);

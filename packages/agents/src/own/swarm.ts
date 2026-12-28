@@ -362,6 +362,27 @@ export function swarmCompanionTmpfsWarnings(plan: Pick<DeployPlan, "companions">
 }
 
 /**
+ * Warns when a public Swarm app enables `security.cloudflareAccess`: OpsCrew does not edit Swarm
+ * node firewalls, so the user must restrict origin ports 80/443 to Cloudflare IPs (or use Tunnel
+ * mode) to prevent direct origin bypass (FR-11313).
+ */
+export function swarmCloudflareAccessWarnings(
+  plan: Pick<DeployPlan, "target" | "security">,
+): string[] {
+  if (plan.security.cloudflareAccess === undefined) return [];
+  const publicOwnSwarm =
+    plan.target.provider === "own" && plan.target.swarm === true && plan.target.access === "public";
+  const publicPortainerSwarm =
+    plan.target.provider === "portainer" &&
+    plan.target.swarm === true &&
+    plan.target.web.mode !== "tunnel";
+  if (!publicOwnSwarm && !publicPortainerSwarm) return [];
+  return [
+    "security.cloudflareAccess is enabled on a public Docker Swarm, and OpsCrew does not modify your Swarm nodes' firewalls. Restrict inbound traffic on ports 80 and 443 on your Swarm nodes to Cloudflare IP ranges only (or switch to Cloudflare Tunnel mode), otherwise direct requests to your nodes' public IP can bypass Cloudflare Access.",
+  ];
+}
+
+/**
  * The refusal when the stack's `networks`, as the Swarm has them now, are not as
  * `target.overlayEncrypted` asks: `docker stack deploy` leaves a network that exists as it is, and
  * says nothing. `steps`: how to have them made again on this target. `undefined` when they are.

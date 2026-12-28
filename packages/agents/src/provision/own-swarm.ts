@@ -29,6 +29,7 @@ import {
 import {
   PORTAINER_STACK_VARIABLES,
   portainerSecretVariables,
+  renderInfra,
   secretVariables,
   swarmAppVariable,
   swarmOneShots,
@@ -47,6 +48,7 @@ import {
   requireOwnSwarmStack,
   resolveOwnSwarmNode,
   runningStackValues,
+  swarmCloudflareAccessWarnings,
   swarmEncryptionRefusal,
   swarmEncryptionWarnings,
   usedCompanions,
@@ -78,15 +80,18 @@ import {
 } from "../shared/app-secrets";
 import { approvalEntry } from "../shared/approvals";
 import { checkDockerFor32Bit, readDockerVersion } from "../shared/docker-32bit";
+import { approveAndWriteRenderedFiles } from "../shared/files";
 import { connectOwnServer } from "../shared/own-server";
 import { heldPreviousValues } from "../shared/portainer-stacks";
 import { readValuesFile, requireDecrypted } from "../shared/values-file";
 import { readAppValues } from "../values/record";
+import { setupCloudflare } from "./credentials";
 import { type GeneratedValue, keptGeneratedValues, requireSameValues } from "./known-values";
 import type { OwnSwarmRepository } from "./own-swarm-repository";
 import { clearDestroyedAt } from "./plan-apply";
 import type { PublishResult } from "./publish";
-import { deploymentRecord } from "./steps";
+import { applySharedCloudflare, planSharedCloudflare } from "./shared-cloudflare";
+import { deploymentRecord, provisionEngine } from "./steps";
 import type { PlanToCome, ProvisionOptions, ProvisionResult } from "./types";
 
 /** The services of a stack file OpsCrew rendered. */
@@ -94,6 +99,99 @@ const StackServicesSchema = z.object({ services: z.record(z.string(), z.unknown(
 
 function swarmPlanFile(deps: Pick<PhaseDeps, "paths">, hash: string): string {
   return join(deps.paths.stateDir, "plans", `swarm-${hash}.json`);
+}
+
+function ownSwarmNeedsCloudflareAccess(plan: DeployPlan): boolean {
+  return plan.dns.provider === "cloudflare" && plan.security.cloudflareAccess !== undefined;
+}
+
+/**
+ * Applies (or plans in `--plan-only`) the optional Cloudflare Access IaC root for an Own Swarm app
+ * when `dns.provider === "cloudflare"` and `security.cloudflareAccess` is enabled (FR-11313).
+ */
+async function applyOwnSwarmCloudflareAccess(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  options: ProvisionOptions,
+  rerun: string,
+): Promise<{ planHash?: string; applied: boolean }> {
+  const services = options.services ?? {};
+  const cloudflare = await setupCloudflare(deps, plan, services);
+  if (cloudflare === undefined) return { applied: false };
+  const plannedShared = await planSharedCloudflare(deps, {
+    services,
+    plan,
+    cloudflare,
+    command: rerun,
+  });
+  const sharedResult =
+    plannedShared === undefined
+      ? undefined
+      : await applySharedCloudflare(deps, plannedShared, {
+          app: plan.app.name,
+          command: rerun,
+          phase: "provision",
+          planOnly: options.planOnly === true,
+        });
+  if (sharedResult?.infrastructureWaits) {
+    return {
+      ...(sharedResult.fields.cloudflarePlanHash === undefined
+        ? {}
+        : { planHash: sharedResult.fields.cloudflarePlanHash }),
+      applied: false,
+    };
+  }
+  const oneTimePinIdentityProviderId = sharedResult?.oneTimePinId;
+  const infraFiles = renderInfra(plan, {
+    opscrewVersion: deps.version,
+    github: { owner: "", repo: "" },
+    deploySshPublicKey: "",
+    cloudflare: {
+      zoneId: cloudflare.zoneId,
+      accountId: cloudflare.accountId,
+      ...(oneTimePinIdentityProviderId === undefined ? {} : { oneTimePinIdentityProviderId }),
+    },
+  });
+  if (options.planOnly !== true) {
+    await approveAndWriteRenderedFiles(deps, deps.paths.root, infraFiles);
+  }
+  const { engine, env } = await provisionEngine(deps, plan, options);
+  const infraDir = join(deps.paths.root, plan.infra.dir);
+  await engine.init(infraDir, { env });
+  const planFile = join(deps.paths.stateDir, "plans", `own-swarm-cf-access.tfplan`);
+  const summary = await engine.plan(infraDir, planFile, { env });
+  if (summary.changes.length === 0) return { applied: true };
+  if (options.planOnly === true) {
+    return { planHash: summary.planHash, applied: false };
+  }
+  const decision = await deps.approvals.request({
+    kind: "iac-apply",
+    planHash: summary.planHash,
+    title: `Apply Cloudflare Access for "${plan.app.name}" on your own Docker Swarm`,
+    details: summary.changes.map((c) => `${c.action}: ${c.address}`).join("\n"),
+    ...(summary.hasDestroy ? { allowDestroy: true, confirmPhrase: plan.app.name } : {}),
+  });
+  if (!decision.approved) {
+    throw new OpsCrewError(
+      "APPROVAL_REFUSED",
+      "Cloudflare Access plan was not approved. Nothing on your Docker Swarm was changed.",
+      { hint: `Run \`${rerun} --approve ${summary.planHash}\` when ready.` },
+    );
+  }
+  await engine.apply(
+    infraDir,
+    planFile,
+    { approvedPlanHash: summary.planHash, allowDestroy: summary.hasDestroy },
+    { env },
+  );
+  await deps.audit.append({
+    kind: "iac",
+    actor: "opscrew",
+    action: `apply Cloudflare Access for Own Swarm "${plan.app.name}" (${summary.planHash.slice(0, 12)})`,
+    target: "cloudflare",
+    decision: "allow",
+  });
+  return { planHash: summary.planHash, applied: true };
 }
 
 /** The SHA-256 of the generated values this computer keeps, as their file has them now. */
@@ -473,7 +571,12 @@ export async function provisionOwnSwarm(
   if (resolved.multiManagerNote !== undefined) {
     deps.reporter.info(resolved.multiManagerNote);
   }
-  for (const warning of swarmEncryptionWarnings(plan)) deps.reporter.warn(warning);
+  for (const warning of [
+    ...swarmEncryptionWarnings(plan),
+    ...swarmCloudflareAccessWarnings(plan),
+  ]) {
+    deps.reporter.warn(warning);
+  }
 
   const runtimeCtx = requirements?.contactEmail ? { acmeEmail: requirements.contactEmail } : {};
   // Read from a stack of OpsCrew's own only; the plan below refuses another's of the same name.
@@ -607,6 +710,12 @@ export async function provisionOwnSwarm(
       outputs,
     };
   }
+
+  // Optional Cloudflare Access IaC root when dns.provider === "cloudflare" and security.cloudflareAccess is set (FR-11313).
+  if (ownSwarmNeedsCloudflareAccess(plan)) {
+    await applyOwnSwarmCloudflareAccess(deps, plan, options, rerun);
+  }
+
   // The workflow first, as with every target: a refusal changes nothing on the Swarm.
   await repository.write();
 

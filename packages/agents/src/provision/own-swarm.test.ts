@@ -5,6 +5,7 @@ import type {
   ApprovalRecord,
   ApprovalRequest,
   CommandResult,
+  IacEngine,
   RemoteExec,
 } from "@opscrew/contracts";
 import { type OpsCrewError, ProjectStateStore, Redactor, resolveProjectPaths } from "@opscrew/core";
@@ -32,6 +33,7 @@ import {
 } from "../own/swarm";
 import { recordOwnServer } from "../shared";
 import { changeGenerated } from "../shared/app-secrets";
+import { fakeCloudflare, fakeSharedCloudflare } from "../testing";
 import { writeAppValues } from "../values/record";
 import { verifyOwnSwarmStack } from "../verify/own-swarm";
 import { followingPlans } from "./more-plans";
@@ -233,6 +235,28 @@ async function makeDeps(dir: string, approve = true): Promise<PhaseDeps> {
           ...(approve ? {} : { reason: "refused" }),
         };
       },
+      async assertApprovedPlan(planHash: string): Promise<ApprovalRecord> {
+        return {
+          id: "test-approval",
+          kind: "iac-apply",
+          title: "approved",
+          approved: true,
+          approver: "test",
+          decidedAt: "2026-12-14T00:00:00Z",
+          planHash,
+        };
+      },
+      async assertApprovedCloudflarePlan(planHash: string): Promise<ApprovalRecord> {
+        return {
+          id: "test-approval",
+          kind: "cloudflare-apply",
+          title: "approved",
+          approved: true,
+          approver: "test",
+          decidedAt: "2026-12-14T00:00:00Z",
+          planHash,
+        };
+      },
     } as unknown as PhaseDeps["approvals"],
     reporter: {
       step() {},
@@ -336,11 +360,10 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
     ).toThrow(/server\.swarm/i);
   });
 
-  it("design disables snapshots and refuses dataEncryption on own Swarm", async () => {
+  it("design enables scheduled snapshots and still refuses dataEncryption on own Swarm (T11309)", async () => {
     const plan = await makeOwnSwarmPlan();
     const withSnaps = withDesignedSnapshots(plan, undefined, { dataCriticality: "important" });
-    expect(withSnaps.deploy.snapshots).toBe(false);
-    expect(withSnaps.snapshots).toBeUndefined();
+    expect(withSnaps.snapshots?.schedule).toEqual({ every: "weekly", keep: 4 });
 
     expect(() =>
       requireDataEncryptionSupported({
@@ -1372,5 +1395,121 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
         hint: expect.stringContaining(`docker stack rm ${stackName}`),
       }),
     );
+  });
+
+  it("applies and destroys the optional Cloudflare Access IaC root on Own Swarm and warns on public access (T11310, FR-11313)", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "opscrew-own-swarm-cfaccess-"));
+    dirs.push(dir);
+    const deps = await makeDeps(dir);
+    const base = await makeOwnSwarmPlan();
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      dns: {
+        ...base.dns,
+        provider: "cloudflare",
+        domain: "shop.example.com",
+        zone: "example.com",
+        proxied: true,
+      },
+      security: {
+        ...base.security,
+        httpAllowedFrom: "edge",
+        cloudflareAccess: { allowedEmails: ["ops@example.com"] },
+      },
+    });
+    const warnings: string[] = [];
+    deps.reporter = {
+      ...deps.reporter,
+      warn: (msg: string) => warnings.push(msg),
+    };
+
+    const engineCalls: string[] = [];
+    const cfPlanHash = "c".repeat(64);
+    const fakeEngine = {
+      info: { name: "tofu" as const, version: "1.8.0", binary: "tofu" },
+      async init(d: string) {
+        engineCalls.push(`init:${d}`);
+      },
+      async validate() {
+        return { valid: true, diagnostics: [] };
+      },
+      async plan(_d: string, planFile: string, opts?: { destroy?: boolean }) {
+        engineCalls.push(opts?.destroy ? "plan:destroy" : "plan:apply");
+        return {
+          engine: { name: "tofu" as const, version: "1.8.0", binary: "tofu" },
+          dir: _d,
+          planFile,
+          planHash: cfPlanHash,
+          createdAt: "2026-12-28T12:00:00.000Z",
+          changes: [
+            {
+              address: "module.access.cloudflare_zero_trust_access_application.app[0]",
+              type: "cloudflare_zero_trust_access_application",
+              name: "app",
+              provider: "cloudflare",
+              action: opts?.destroy ? ("delete" as const) : ("create" as const),
+            },
+          ],
+          counts: {
+            create: opts?.destroy ? 0 : 1,
+            update: 0,
+            delete: opts?.destroy ? 1 : 0,
+            replace: 0,
+            noop: 0,
+          },
+          hasDestroy: opts?.destroy === true,
+          planJson: {},
+        };
+      },
+      async apply(_d: string, _pf: string, approval: { approvedPlanHash: string }) {
+        engineCalls.push(`apply:${approval.approvedPlanHash}`);
+        return { ok: true, outputs: {}, log: "" };
+      },
+      async output() {
+        return {};
+      },
+      async providerSchemas() {
+        return {};
+      },
+      async listState() {
+        return [];
+      },
+      async removeFromState() {},
+      async importResource() {},
+    } as unknown as IacEngine;
+
+    const { remote } = makeFakeRemote(swarmInspectStdout({}));
+    const sharedCloudflare = fakeSharedCloudflare();
+    const cfApi = fakeCloudflare();
+
+    const res = await provisionOwnSwarm(deps, plan, {
+      services: {
+        own: { remote: () => remote },
+        cloudflare: cfApi,
+        sharedCloudflare,
+        engine: async () => fakeEngine,
+      },
+    });
+    expect(res.applied).toBe(true);
+    expect(warnings.some((w) => /ports 80 and 443.*Cloudflare IP/i.test(w))).toBe(true);
+    expect(engineCalls).toContain("plan:apply");
+    expect(engineCalls).toContain(`apply:${cfPlanHash}`);
+
+    // Now destroyOwnSwarm also tears down the optional Cloudflare Access IaC root.
+    const { remote: destroyRemote } = makeFakeRemote(
+      swarmInspectStdout({ stacks: [{ Name: "opscrew-example-app", Services: 2 }] }),
+    );
+    const destroyed = await destroyOwnSwarm(deps, plan, {
+      services: {
+        own: { remote: () => destroyRemote },
+        engine: async () => fakeEngine,
+      },
+    });
+    expect(engineCalls).toContain("plan:destroy");
+    expect(
+      destroyed.destroyed.some(
+        (r) => r.address === "module.access.cloudflare_zero_trust_access_application.app[0]",
+      ),
+    ).toBe(true);
   });
 });

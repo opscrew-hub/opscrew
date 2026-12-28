@@ -16,6 +16,7 @@ import {
   requireOwnSwarmDeploys,
   requireOwnSwarmStack,
   resolveOwnSwarmNode,
+  swarmCloudflareAccessWarnings,
   swarmCompanionTmpfsWarnings,
   swarmCopiesWarnings,
   swarmEncryptionWarnings,
@@ -325,5 +326,30 @@ describe("what a Swarm's copies and encrypted networks need (feature 113)", () =
     expect(swarmCompanionTmpfsWarnings(withTmpfs)).toEqual([
       expect.stringMatching(/worker-cache.*tmpfs.*memoryMb.*deploy\.resources\.limits\.memory/),
     ]);
+  });
+
+  it("warns when security.cloudflareAccess is enabled on a public Swarm and not in tunnel mode (FR-11313)", async () => {
+    const publicPlan = await makeOwnSwarmPlan({ access: "public", proxied: true });
+    const withAccess = DeployPlanSchema.parse({
+      ...publicPlan,
+      security: {
+        ...publicPlan.security,
+        httpAllowedFrom: "edge",
+        cloudflareAccess: { allowedEmails: ["ops@example.com"] },
+      },
+    });
+    expect(swarmCloudflareAccessWarnings(withAccess)).toEqual([
+      expect.stringMatching(/ports 80 and 443.*Cloudflare IP/i),
+    ]);
+
+    const tunnelPlan = await makeOwnSwarmPlan({ access: "tunnel", proxied: true });
+    const tunnelWithAccess = DeployPlanSchema.parse({
+      ...tunnelPlan,
+      security: {
+        ...tunnelPlan.security,
+        cloudflareAccess: { allowedEmails: ["ops@example.com"] },
+      },
+    });
+    expect(swarmCloudflareAccessWarnings(tunnelWithAccess)).toEqual([]);
   });
 });

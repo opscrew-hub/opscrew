@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import {
   applySwarmPlan,
   inspectSwarmHost,
@@ -11,7 +12,7 @@ import { DEPLOY_SECRETS, deploySecretName } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { readOwnSwarmPin, removeOwnSwarmPin, resolveOwnSwarmNode } from "../own/swarm";
-import { hasDeployment } from "../shared";
+import { existingStateEngine, hasDeployment, hasState } from "../shared";
 import { connectOwnServer } from "../shared/own-server";
 import { recordTeardown } from "./common";
 import type { DestroyOptions, DestroyResult } from "./types";
@@ -33,6 +34,62 @@ async function staysOnGitHub(deps: Pick<PhaseDeps, "paths">, plan: DeployPlan): 
         ]
       : []),
   ];
+}
+
+/**
+ * Destroys the optional Cloudflare Access IaC root of an Own Swarm app when present (FR-11313).
+ */
+async function destroyOwnSwarmCloudflareAccess(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  options: DestroyOptions,
+): Promise<{ destroyed: ResourceChange[]; approvals: ApprovalRecord[] }> {
+  if (plan.dns.provider !== "cloudflare" || plan.security.cloudflareAccess === undefined) {
+    return { destroyed: [], approvals: [] };
+  }
+  const infraDir = join(deps.paths.root, plan.infra.dir);
+  const statePresent =
+    (await hasState(deps.paths)) ||
+    (options.services?.engine !== undefined && (await exists(infraDir)));
+  if (!statePresent) return { destroyed: [], approvals: [] };
+
+  const { engine, env } = await existingStateEngine(deps, plan, {
+    command: "opscrew destroy",
+    ...(options.engine === undefined ? {} : { engine: options.engine }),
+    ...(options.services === undefined ? {} : { services: options.services }),
+  });
+  await engine.init(infraDir, { env });
+  const planFile = join(deps.paths.stateDir, "plans", "own-swarm-cf-access-destroy.tfplan");
+  const summary = await engine.plan(infraDir, planFile, { destroy: true, env });
+  if (summary.changes.length === 0) return { destroyed: [], approvals: [] };
+  const decision = await deps.approvals.request({
+    kind: "iac-apply",
+    planHash: summary.planHash,
+    title: `Destroy Cloudflare Access for "${plan.app.name}" on your own Docker Swarm`,
+    details: summary.changes.map((c) => `${c.action}: ${c.address}`).join("\n"),
+    allowDestroy: true,
+    confirmPhrase: plan.app.name,
+  });
+  if (!decision.approved) {
+    throw new OpsCrewError(
+      "DESTROY_NOT_APPROVED",
+      `Destroying Cloudflare Access for "${plan.app.name}" was not approved with typed confirmation "${plan.app.name}". Nothing in Cloudflare was changed.`,
+    );
+  }
+  await engine.apply(
+    infraDir,
+    planFile,
+    { approvedPlanHash: summary.planHash, allowDestroy: true },
+    { env },
+  );
+  await deps.audit.append({
+    kind: "iac",
+    actor: "opscrew",
+    action: `destroy Cloudflare Access for Own Swarm "${plan.app.name}" (${summary.planHash.slice(0, 12)})`,
+    target: "cloudflare",
+    decision: "allow",
+  });
+  return { destroyed: summary.changes, approvals: [decision] };
 }
 
 /**
@@ -80,22 +137,25 @@ export async function destroyOwnSwarm(
       forgetAddress: false,
     });
   if (existing === undefined) {
-    if (hasDeployment(plan)) await record([]);
+    const cf = await destroyOwnSwarmCloudflareAccess(deps, plan, options);
+    if (hasDeployment(plan)) await record(cf.approvals);
     await removeOwnSwarmPin(deps.paths);
     deps.reporter.info(`Swarm stack "${stackName}" is already absent on the manager.`);
     return {
-      destroyed:
-        pin !== undefined
+      destroyed: [
+        ...(pin !== undefined
           ? [
               {
                 address: "own_swarm_pin.local",
-                action: "delete",
+                action: "delete" as const,
                 type: "own_swarm_pin",
                 name: "local",
                 provider: "own",
               },
             ]
-          : [],
+          : []),
+        ...cf.destroyed,
+      ],
       secretsRemoved: [],
       remaining,
     };
@@ -150,7 +210,8 @@ export async function destroyOwnSwarm(
     decision: "allow",
   });
 
-  await record([decision]);
+  const cf = await destroyOwnSwarmCloudflareAccess(deps, plan, options);
+  await record([decision, ...cf.approvals]);
   await removeOwnSwarmPin(deps.paths);
   deps.reporter.success(`Removed Swarm stack "${stackName}".`);
   deps.reporter.info(["What remains:", ...remaining.map((item) => `  - ${item}`)].join("\n"));
@@ -181,6 +242,7 @@ export async function destroyOwnSwarm(
           },
         ]
       : []),
+    ...cf.destroyed,
   ];
 
   return {

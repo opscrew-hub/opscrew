@@ -174,6 +174,7 @@ import type { LocalhostServices } from "../localhost/services";
 import type { NetworkHostFacts } from "../network";
 import {
   requireOwnSwarmDeploys,
+  swarmCloudflareAccessWarnings,
   swarmCompanionTmpfsWarnings,
   swarmCopiesWarnings,
   swarmEncryptionWarnings,
@@ -3349,6 +3350,7 @@ async function design(
     ...swarmEncryptionWarnings(plan),
     ...swarmCopiesWarnings(plan),
     ...swarmCompanionTmpfsWarnings(plan),
+    ...swarmCloudflareAccessWarnings(plan),
   ]) {
     warn(warning);
   }
