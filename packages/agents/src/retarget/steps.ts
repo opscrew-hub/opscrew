@@ -644,7 +644,10 @@ export async function storeDeploySecrets(session: MoveSession, which: MoveServer
   } catch (error) {
     if (error instanceof OpsCrewError && error.code === "INVALID_INPUT") {
       throw new OpsCrewError(error.code, error.message, {
-        hint: `Add them to the file named by OPSCREW_APP_ENV_FILE, or run \`${session.command}\` in a terminal to type them in.`,
+        // Some name provision, which can't run during a move.
+        hint:
+          error.hint?.replace("`opscrew provision`", `\`${session.command}\``) ??
+          `Correct the file named by OPSCREW_APP_ENV_FILE, or run \`${session.command}\` in a terminal to type the values in.`,
       });
     }
     throw error;

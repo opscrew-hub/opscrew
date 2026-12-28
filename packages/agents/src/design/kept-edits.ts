@@ -1,11 +1,13 @@
 import { canonicalJson } from "@opscrew/core";
 import {
+  adminPortsOf,
   type CompanionService,
   type DeployPlan,
   formatPublicPort,
   type HealthCheck,
   isHostingTarget,
   isManagedCloudProvider,
+  isNativeGamePage,
   isServerlessTarget,
   type Migrations,
   onOneServer,
@@ -15,7 +17,12 @@ import {
   webProcessOf,
 } from "@opscrew/plan-schema";
 import { planFile } from "../runners/words";
-import { PUBLIC_PORTS_RECREATE_NOTE, SQLITE_RECREATE_NOTE, singleWebDeploy } from "./strategy";
+import {
+  ADMIN_PORTS_RECREATE_NOTE,
+  PUBLIC_PORTS_RECREATE_NOTE,
+  SQLITE_RECREATE_NOTE,
+  singleWebDeploy,
+} from "./strategy";
 
 /**
  * `fresh` with the values the user set where design sets them from what analyze detects. The
@@ -26,8 +33,9 @@ import { PUBLIC_PORTS_RECREATE_NOTE, SQLITE_RECREATE_NOTE, singleWebDeploy } fro
  * without one is said). The site's own settings come from the environment's `previous` plan:
  * `target.notFound` (Cloudflare, while the site renders the same way), `target.site.command` and
  * `outputDir` (while it is the same kind of site: tool, package manager, server rendering and
- * folder). `lines` say each value kept, with what analyze found and the file to change, and each
- * one taken from analysis instead because the kept one no longer applies. A release command and
+ * folder), and `adminPorts` on a server that can have the private network (feature 120). `lines`
+ * say each value kept, with what analyze found and the file to change, and each one taken from
+ * analysis instead because the kept one no longer applies. A release command and
  * down migrations analyze finds are set when the plan had none, and said so; a site without a
  * server has neither. The Node.js version follows the runtime rules instead (`resolveRuntime`),
  * which keep the recorded one or say why not. Without a port that analyze found (`portFound`), the
@@ -263,10 +271,34 @@ export function keptEdits(
     }
   }
 
+  // An environment's own, never prod's: its pages open to the devices of its own network.
+  const pages = previous === undefined ? [] : adminPortsOf(previous);
+  const keepPages = pages.length > 0 && onOneServer(fresh.target.provider);
+  if (previous !== undefined && pages.length > 0) {
+    const file = planFile(previous);
+    const names = pages.map(({ name, port }) => `${name} on TCP port ${port}`).join(", ");
+    if (keepPages) {
+      const holdsPort = pages.some(
+        (page) => page.companion === undefined && !isNativeGamePage(previous, page),
+      );
+      if (holdsPort && deploy.strategy !== "recreate") {
+        deploy = { ...deploy, strategy: "recreate", reason: ADMIN_PORTS_RECREATE_NOTE };
+      }
+      lines.push(
+        `Kept adminPorts (${names}) from ${file}. To remove a page, remove it from adminPorts in ${file}.`,
+      );
+    } else {
+      lines.push(
+        `Left out adminPorts (${names}) from ${file}: an admin page opens only over the private network of a server OpsCrew creates or your own server.`,
+      );
+    }
+  }
+
   const withStorage = (plan: DeployPlan): DeployPlan => ({
     ...plan,
     app,
     deploy,
+    ...(keepPages ? { adminPorts: [...pages] } : {}),
     ...(storage === undefined ? {} : { storage }),
     ...(companions === undefined ? {} : { companions }),
   });

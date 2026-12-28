@@ -730,6 +730,7 @@ export const DeclaredAppSchema = z
       "move",
       "dataEncryption",
       "tuning",
+      "adminPorts",
     ),
   })
   .superRefine((declared, ctx) => {

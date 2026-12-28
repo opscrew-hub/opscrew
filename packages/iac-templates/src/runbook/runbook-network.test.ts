@@ -88,6 +88,38 @@ describe("the runbook's servers and private network", () => {
     expect(text).toMatchSnapshot();
   });
 
+  it("names the admin pages with the app's own login, apart from the logins OpsCrew made (feature 120)", () => {
+    const base = splitPlan({ servers: [{ name: "db", provider: "hetzner" }], device: true });
+    const network = base.network as NonNullable<DeployPlan["network"]>;
+    const login = { device: "laptop", service: "db", access: "read-only" } as const;
+    const granted: DeployPlan = { ...base, network: { ...network, grants: [login] } };
+    const text = section({
+      ...granted,
+      adminPorts: [
+        { name: "dashboard", port: 8080 },
+        { name: "metrics", port: 9090 },
+      ],
+      network: {
+        ...network,
+        grants: [login, { device: "laptop", service: "dashboard", access: "admin" }],
+      },
+    });
+    const pages = [
+      "Admin pages, each with the app's own login, not one from OpsCrew:",
+      "",
+      "- `dashboard` (TCP port 8080): open to `laptop`, at `http://10.200.4.1:8080`",
+      "- `metrics` (TCP port 9090): closed to every device",
+      "",
+      "`opscrew vpn grant <device> <page>` opens a page to one device and `opscrew vpn revoke <device> <page>` closes it again. The browser says",
+      '"not secure" because a page is plain HTTP; the private network encrypts it all the way to the server.',
+      "",
+      "",
+    ].join("\n");
+    expect(text).toContain(pages);
+    // The databases' logins read as before, and so does the whole section without a page.
+    expect(text.replace(pages, "")).toBe(section(granted));
+  });
+
   it("names the environment on every command, and covers a network on the user's own server", () => {
     const text = networkSection(splitPlan({ device: true }), ["prod", "staging"]).join("\n");
     expect(text).toContain("`opscrew vpn list --env prod`");

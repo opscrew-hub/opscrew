@@ -3083,6 +3083,10 @@
     "tuning": {
       "description": "Set by design, not declared.",
       "not": {}
+    },
+    "adminPorts": {
+      "description": "Set by design, not declared.",
+      "not": {}
     }
   },
   "required": ["schemaVersion"],

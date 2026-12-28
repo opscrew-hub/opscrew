@@ -3,8 +3,7 @@
  * the user's Portainer (029 plan.md 19., research R16, R17, R27): the snapshot and its parts, the
  * version the copy runs, the approval's shared lines, and the copy's env files.
  */
-import { join } from "node:path";
-import { durationText, listText, OpsCrewError, readTextIfExists } from "@opscrew/core";
+import { durationText, listText, OpsCrewError } from "@opscrew/core";
 import {
   companionsInOrder,
   DRILL_RUNNING_SECONDS,
@@ -25,6 +24,7 @@ import { NOTHING_CHANGED } from "../promote/shared";
 import { serviceEnvFiles } from "../provision/secrets";
 import { appImageName } from "../shared";
 import { assembleAppEnv, dotenvLine } from "../shared/app-env";
+import { readValuesFile } from "../shared/values-file";
 import { recordOf } from "./restore";
 import { partWords } from "./restore-checks";
 import type { BucketAbout } from "./restore-offsite";
@@ -248,7 +248,10 @@ export function drillApprovalLines(c: {
  * of its `values.env` with their names, each value known to the redactor from here on.
  */
 export async function drillEnvFor(deps: Pick<PhaseDeps, "paths" | "redactor">, drill: DeployPlan) {
-  const dotenvText = await readTextIfExists(join(deps.paths.root, PREVIEW_VALUES_FILE));
+  const dotenvText = await readValuesFile(deps, PREVIEW_VALUES_FILE, {
+    from: "previews",
+    stopped: NOTHING_CHANGED,
+  });
   const env = await assembleAppEnv({
     plan: drill,
     ...(dotenvText === undefined ? {} : { dotenvText }),

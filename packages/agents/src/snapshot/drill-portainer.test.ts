@@ -1,3 +1,5 @@
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { Readable } from "node:stream";
 import type { TarEntry } from "@opscrew/connector-docker";
 import { type FakeContainer, parseTar } from "@opscrew/connector-docker/testing";
@@ -7,6 +9,7 @@ import {
   portainerClient,
 } from "@opscrew/connector-portainer";
 import { OpsCrewError } from "@opscrew/core";
+import { sopsDotenv, sopsValue } from "@opscrew/core/testing";
 import type { DrillRecord } from "@opscrew/iac-templates";
 import { IMAGES, loginsLoad } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
@@ -509,6 +512,16 @@ describe.skipIf(!SH_AVAILABLE)("opscrew restore --drill in the user's Portainer"
     expect(report.summary).not.toContain("The backup is bad");
     expect(ranWith(world, "pg_restore")).toEqual([]);
     expect(world.portainer.stacks.map((stack) => stack.Name)).toEqual([STACK]);
+  });
+
+  it("stops at an encrypted .env.preview, before Portainer or Docker changes (116)", async () => {
+    const world = await drillWorld();
+    const file = join(world.deps.paths.root, ".env.preview");
+    await writeFile(file, sopsDotenv({ STRIPE_SECRET_KEY: sopsValue("preview") }));
+    const error = await failure(drillSnapshot(world.deps, ID, { services: world.services }));
+    expect(error.code).toBe("INVALID_INPUT");
+    expect(error.message).toContain(".env.preview is encrypted with SOPS");
+    expect(changes(world)).toEqual([]);
   });
 
   it("removes what an earlier drill left first", async () => {

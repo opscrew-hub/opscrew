@@ -2,6 +2,13 @@ import { randomBytes } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  dotenvxFile,
+  dotenvxValue,
+  gitCryptBlob,
+  sopsDotenv,
+  sopsValue,
+} from "@opscrew/core/testing";
 import { ProjectFactsSchema } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
 import { detectProject, detectProjectDetails } from "./index";
@@ -246,6 +253,55 @@ describe("detectProject scenarios", () => {
         secretLikely: false,
       },
     ]);
+  });
+
+  it("counts the names in an encrypted env file, never its ciphertext or the tool's own fields", async () => {
+    const encrypted = {
+      sops: sopsDotenv({
+        APP_KEY: sopsValue("key"),
+        DATABASE_URL: sopsValue("url"),
+        DB_CONNECTION: sopsValue("driver"),
+      }),
+      dotenvx: dotenvxFile([
+        `APP_KEY=${dotenvxValue("key")}`,
+        "# DB_CONNECTION=mysql",
+        `DATABASE_URL="${dotenvxValue("url")}"`,
+        `DB_CONNECTION=${dotenvxValue("driver")}`,
+      ]),
+    };
+    for (const text of Object.values(encrypted)) {
+      for (const file of [".env", ".env.production", "config/prod.env"]) {
+        const facts = await detectProject(
+          await tree({ "package.json": JSON.stringify({ name: "x" }), [file]: text }),
+        );
+        expect(facts.envVars.map(({ name, files, urlScheme }) => [name, files, urlScheme])).toEqual(
+          ["APP_KEY", "DATABASE_URL", "DB_CONNECTION"].map((name) => [name, [file], undefined]),
+        );
+        // From the name DATABASE_URL alone, as with an example file: no ciphertext chose it.
+        expect(facts.services.map(({ kind }) => kind)).toEqual(["postgres"]);
+        expect(JSON.stringify(facts)).not.toMatch(/ENC\[|encrypted:/);
+      }
+    }
+  });
+
+  it("reads the plain settings of an encrypted env file", async () => {
+    const text = dotenvxFile([
+      `DB_PASSWORD=${dotenvxValue("password")}`,
+      "CACHE_URL=redis://cache:6379/0",
+    ]);
+    const facts = await detectProject(
+      await tree({ "package.json": JSON.stringify({ name: "x" }), ".env.production": text }),
+    );
+    expect(facts.envVars.find(({ name }) => name === "CACHE_URL")?.urlScheme).toBe("redis");
+  });
+
+  it("still leaves out a local env file that is plain, or encrypted whole", async () => {
+    const root = await tree({
+      "package.json": JSON.stringify({ name: "x" }),
+      ".env": "LOCAL_ONLY=1\n",
+      ".env.production": gitCryptBlob().toString("utf8"),
+    });
+    expect((await detectProject(root)).envVars).toEqual([]);
   });
 
   it("records a default only when every read in the code has one", async () => {

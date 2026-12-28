@@ -2,8 +2,16 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { FakeZone } from "@opscrew/connector-cloudflare/testing";
-import { findExecutable, sha256Hex } from "@opscrew/core";
-import { fakeSecret } from "@opscrew/core/testing";
+import { findExecutable, OpsCrewError, sha256Hex } from "@opscrew/core";
+import {
+  dotenvxFile,
+  dotenvxValue,
+  fakeSecret,
+  gitCryptBlob,
+  openPgpMessage,
+  sopsDotenv,
+  sopsValue,
+} from "@opscrew/core/testing";
 import {
   CLOUDFLARE_DEPLOY_SECRETS,
   contentDigest,
@@ -982,6 +990,53 @@ describe("each environment's own app values (FR-1538)", () => {
     const environment = await buildAppEnvironment(deps, testPlan(), {});
     expect(environment.values.app.STRIPE_SECRET_KEY).toBe(STAGING_KEY);
     expect(deps.reporter.text()).not.toContain("There is no");
+  });
+
+  const NAME = "STRIPE_SECRET_KEY";
+  it.each([
+    { tool: "SOPS", content: sopsDotenv({ [NAME]: sopsValue("stripe") }) },
+    { tool: "SOPS", content: `OTHER=1\n${NAME}=${sopsValue("stripe")}\n` },
+    { tool: "dotenvx", content: dotenvxFile([`${NAME}=${dotenvxValue("stripe")}`]) },
+    { tool: "git-crypt", content: gitCryptBlob() },
+  ])("stops at a values file encrypted with $tool, and says what to do", async (encrypted) => {
+    const { tool, content } = encrypted;
+    const stop = async (interactive: boolean, file: string, services: ProvisionServices) => {
+      const deps = await withFiles("prod", {}, interactive);
+      await writeFile(join(deps.paths.root, file), content);
+      if (!interactive) deps.env.OPSCREW_APP_ENV_FILE = file;
+      const error = await buildAppEnvironment(deps, testPlan(), services).catch((e) => e);
+      expect(error).toBeInstanceOf(OpsCrewError);
+      expect(error.message).toContain(`${file} is encrypted with ${tool}`);
+      expect(error.message).toContain("neither was changed");
+      expect(`${error.message} ${error.hint}`).not.toMatch(/ENC\[|encrypted:/);
+      expect(error.hint).toContain(
+        tool === "git-crypt" ? "git-crypt unlock" : "OPSCREW_APP_ENV_FILE",
+      );
+      await expect(readFile(generatedValuesFile(deps), "utf8")).rejects.toThrow();
+    };
+    await stop(true, ".env", { askEnv: () => Promise.reject(new Error("asked")) });
+    await stop(false, "values.txt", {});
+  });
+
+  it("stops at git-secret's encrypted file", async () => {
+    const deps = await withFiles("prod", {}, false);
+    await writeFile(join(deps.paths.root, ".env.secret"), openPgpMessage());
+    deps.env.OPSCREW_APP_ENV_FILE = ".env.secret";
+    await expect(buildAppEnvironment(deps, testPlan(), {})).rejects.toThrow(
+      ".env.secret is encrypted with git-secret",
+    );
+  });
+
+  it("stops at an encrypted value that is typed", async () => {
+    const deps = await withFiles("prod", {});
+    const value = dotenvxValue("stripe");
+    const services: ProvisionServices = {
+      askEnv: async ({ name }) => (name === NAME ? { value } : { skip: true }),
+    };
+    const error = await buildAppEnvironment(deps, testPlan(), services).catch((e) => e);
+    expect(error).toBeInstanceOf(OpsCrewError);
+    expect(error.message).toContain(`${NAME} still encrypted`);
+    expect(error.message).not.toContain(value);
   });
 });
 

@@ -25,6 +25,7 @@ export const BUILTIN_RULE_IDS: readonly string[] = [
   "config/dockerfile-unpinned-digest",
   "config/env-not-gitignored",
   "config/flask-debug",
+  "config/git-crypt-file-open",
   "firebase/open-rules",
   "firebase/public-read",
   "firebase/rtdb-open",
@@ -36,12 +37,14 @@ export const BUILTIN_RULE_IDS: readonly string[] = [
   "js-runtime/node-env",
   "js-runtime/uncached-imports",
   "js-runtime/unfrozen-install",
+  "secrets/age-private-key",
   "secrets/anthropic-api-key",
   "secrets/aws-access-key-id",
   "secrets/aws-secret-access-key",
   "secrets/cloudflare-api-token",
   "secrets/committed-env",
   "secrets/dnssrv-token",
+  "secrets/dotenvx-private-key",
   "secrets/env-not-ignored",
   "secrets/generic-high-entropy",
   ...GIT_PLATFORMS.flatMap((platform) =>
@@ -50,6 +53,8 @@ export const BUILTIN_RULE_IDS: readonly string[] = [
   "secrets/google-api-key",
   "secrets/npm-registry-token",
   "secrets/openai-api-key",
+  "secrets/plain-in-encrypted-file",
+  "secrets/plain-on-purpose-in-encrypted-file",
   "secrets/private-key",
   "secrets/slack-token",
   "secrets/stripe-secret-key",
@@ -70,12 +75,18 @@ const OPEN_RULE_PREFIXES = ["deps/", "gitleaks/", "trivy/"];
 /** Not of category `secret`, but it carries the key itself. */
 const SECRET_VALUE_RULES = new Set(["supabase/service-role-in-client"]);
 
-/** The guess at a secret: a random-looking value under a secret-like name, not a known shape. */
-const GUESSED_SECRET_RULE = "secrets/generic-high-entropy";
+/**
+ * The guesses at a secret, not a known shape: a random-looking value under a secret-like name, and
+ * a value that an encrypted file leaves plain on purpose.
+ */
+const GUESSED_SECRET_RULES = new Set([
+  "secrets/generic-high-entropy",
+  "secrets/plain-on-purpose-in-encrypted-file",
+]);
 
 /** A secret the scan recognises: a known token shape, a private key, a committed `.env`, gitleaks. */
 const isRecognisedSecret = (finding: Finding) =>
-  (finding.category === "secret" && finding.ruleId !== GUESSED_SECRET_RULE) ||
+  (finding.category === "secret" && !GUESSED_SECRET_RULES.has(finding.ruleId)) ||
   SECRET_VALUE_RULES.has(finding.ruleId);
 
 const isKnownRule = (id: string) =>

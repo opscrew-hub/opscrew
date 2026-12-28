@@ -4715,7 +4715,7 @@
               },
               "access": {
                 "type": "string",
-                "enum": ["read-only", "full"]
+                "enum": ["read-only", "full", "admin"]
               }
             },
             "required": ["device", "service", "access"],
@@ -9284,6 +9284,35 @@
         "required": ["setting", "value"],
         "additionalProperties": false
       }
+    },
+    "adminPorts": {
+      "minItems": 1,
+      "maxItems": 16,
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]*$",
+            "description": "The page's name, for opscrew vpn grant; no service or other page has it."
+          },
+          "port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535,
+            "description": "The TCP port the page listens on, the same on the server."
+          },
+          "companion": {
+            "description": "The companion whose page it is; absent for the app's or the game's own.",
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]*$"
+          }
+        },
+        "required": ["name", "port"],
+        "additionalProperties": false
+      },
+      "description": "Pages for admins on a port of their own, closed until a device is granted."
     }
   },
   "required": [

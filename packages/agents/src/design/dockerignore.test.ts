@@ -7,7 +7,10 @@ import { describe, expect, it } from "vitest";
 import { collectCodeChangeSignals, deriveCodeChanges } from "./code-changes";
 import {
   analyzeDockerignore,
+  analyzeOpenedFiles,
+  keepOpenedOut,
   missingEnvExampleNames,
+  openedFilesError,
   PROTECTIVE_SAMPLE_PATHS,
   patchDockerignore,
   patchEnvExample,
@@ -300,5 +303,74 @@ describe("further files to keep out (085)", () => {
     const again = patchDockerignore(content, undefined, ["web/.npmrc", "a[b]/.npmrc"]);
     expect(again.changed).toBe(false);
     expect(analyzeDockerignore(content).missing).toEqual([]);
+  });
+});
+
+describe("files Git keeps encrypted (feature 116)", () => {
+  const opened = {
+    files: ["conf/a.yaml", "secrets/deep/b.json"],
+    ignorePatterns: ["conf/a.yaml", "secrets/**", "**/*.keys"],
+  };
+
+  it("adds the patterns the file says nothing about, below its own lines, once", () => {
+    const first = keepOpenedOut("node_modules\nsecrets", opened);
+    expect(first.missing).toEqual(["conf/a.yaml", "**/*.keys"]);
+    expect(first.content).toMatch(/^node_modules\nsecrets\n# .+\nconf\/a\.yaml\n\*\*\/\*\.keys\n$/);
+    expect(keepOpenedOut(first.content, opened)).toEqual({ content: first.content, missing: [] });
+    expect(keepOpenedOut("*\n!src\n", opened).missing).toEqual([]);
+    // A file without them stays as it is, to the byte.
+    expect(keepOpenedOut("a\r\nb", { files: [], ignorePatterns: [] }).content).toBe("a\r\nb");
+  });
+
+  it("names what a `!` line lets into the image", () => {
+    expect(analyzeOpenedFiles("*\n!conf\n", opened).letThrough).toEqual(["conf/a.yaml"]);
+    expect(analyzeOpenedFiles("*\n!conf\nconf/*.yaml\n", opened).letThrough).toEqual([]);
+    const { message } = openedFilesError(".dockerignore", ["conf/a\u001b[2K\n.yaml"]);
+    expect(message).toContain("conf/a\\u001b[2K\\u000a.yaml");
+  });
+
+  async function changesOf(files: Record<string, string>, ignore: string) {
+    const root = await mkdtemp(join(tmpdir(), "opscrew-ignore-"));
+    try {
+      for (const [path, text] of Object.entries({ ...files, ".dockerignore": ignore })) {
+        await mkdir(dirname(join(root, path)), { recursive: true });
+        await writeFile(join(root, path), text);
+      }
+      const facts = baseFacts({ docker: { dockerignore: ".dockerignore" } });
+      const signals = await collectCodeChangeSignals(root, facts);
+      return deriveCodeChanges(facts, "generated-dockerfile", undefined, signals);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+  const complete = `${DOCKERIGNORE_PROTECTIVE_RULES.join("\n")}\n`;
+  const value = "do-not-show-this";
+  const repo = {
+    ".gitattributes": "conf/** filter=git-crypt diff=git-crypt\n",
+    "conf/a.yaml": `password: ${value}\n`,
+  };
+
+  it("has design propose the missing patterns", async () => {
+    const change = (await changesOf(repo, complete)).find(({ kind }) => kind === "dockerignore");
+    expect(change?.reason).toContain("missing protective exclusions (conf/**)");
+    expect(JSON.stringify(change)).not.toContain(value);
+  });
+
+  it("stops design when the user's file lets one through, by its path only", async () => {
+    const error = await changesOf(repo, `${complete}*\n!conf\n`).catch((e) => e);
+    expect(error).toMatchObject({ code: "PHASE_PRECONDITION" });
+    expect(error.message).toContain(".dockerignore lets conf/a.yaml into the app's image");
+    expect(error.hint).toContain("starts with `!`");
+    expect(error.message + error.hint).not.toContain(value);
+  });
+
+  it("changes nothing for a repository without encrypted files", async () => {
+    const plain = { "conf/a.yaml": "a: b\n" };
+    const ignores = [complete, `${complete}*\n!conf\n`, "node_modules\n"];
+    for (const ignore of ignores) {
+      const without = await changesOf(plain, ignore);
+      const textOnly = await changesOf({ ...plain, ".gitattributes": "* text=auto\n" }, ignore);
+      expect(textOnly).toEqual(without);
+    }
   });
 });

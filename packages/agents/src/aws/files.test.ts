@@ -4,6 +4,7 @@
  */
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { gitCryptBlob, sopsDotenv, sopsValue } from "@opscrew/core/testing";
 import {
   type DeployPlan,
   type ProjectFacts,
@@ -146,6 +147,24 @@ describe("109 opscrew design offers an app that keeps files a bucket on AWS", ()
     expect(said).toMatch(/keeps its files where it stores them now \(S3_\w+ in \.env\)/);
     expect(said).toContain("keepExternalServices.s3: false");
     expect(said).not.toMatch(/acme-uploads|cloudflarestorage/);
+  });
+
+  it.each([
+    [
+      "S3_BUCKET in .env, which is encrypted with SOPS",
+      sopsDotenv({ S3_BUCKET: sopsValue("bucket") }),
+    ],
+    [".env, which is encrypted with git-crypt", gitCryptBlob()],
+  ])("leaves the app at the storage it may have: %s (116)", async (where, content) => {
+    const { deps } = await project();
+    await writeFile(join(deps.paths.root, ".env"), content);
+    // As the first design: nothing planned before.
+    await rm(deps.paths.files.plan);
+    const { plan, warnings } = await design(deps);
+    expect(bucketOf(plan)).toBeUndefined();
+    const said = warnings.join("\n");
+    expect(said).toContain(`keeps its files where it stores them now (${where})`);
+    expect(said).not.toContain("ENC[");
   });
 
   it("counts no storage on the developer's own computer as the app's", async () => {

@@ -1,9 +1,10 @@
 import type { Finding, ScanContext, Scanner } from "@opscrew/contracts";
-import { maskSecret } from "@opscrew/core";
+import { encryptedFile, maskSecret } from "@opscrew/core";
 import { isClientExposed, isSecretLikely } from "@opscrew/detect";
 import { CLIENT_ENV_PREFIXES } from "@opscrew/plan-schema";
 import { checkJsRuntimeConfig } from "../js-runtime/config";
 import { createFinding, type FindingInput } from "../scan/finding";
+import { openedByGitCrypt } from "../scan/opened";
 import {
   basename,
   isEnvFile,
@@ -490,9 +491,17 @@ function scanClientExposed(file: string, text: string): Finding[] {
 // ---------------------------------------------------------------------------------------------
 // .env not ignored
 
-function scanEnvIgnored(context: ScanContext): Finding[] {
-  // `context.files` is gitignore-aware: a real dotenv file listed there is not ignored.
-  const envFiles = context.files.filter(isEnvFile);
+async function scanEnvIgnored(context: ScanContext): Promise<Finding[]> {
+  // `context.files` is gitignore-aware: a real dotenv file listed there is not ignored. An encrypted
+  // one is meant to be committed, unless it is damaged, also when git-crypt opened it here.
+  const plain: string[] = [];
+  for (const file of context.files.filter(isEnvFile)) {
+    const text = await context.readFile(file).catch(() => "");
+    const encrypted = encryptedFile(file, text);
+    if (encrypted === undefined || encrypted.damage !== undefined) plain.push(file);
+  }
+  const opened = await openedByGitCrypt(context, plain);
+  const envFiles = plain.filter((file) => !opened.has(file));
   if (envFiles.length === 0) return [];
   const hasGitignore = context.files.includes(".gitignore");
   const shown = envFiles.slice(0, 5).join(", ");
@@ -539,7 +548,7 @@ async function scanFile(context: ScanContext, file: string): Promise<Finding[]> 
  * and starts Bun or Deno (`checkJsRuntimeConfig`); Django
  * `DEBUG = True` and Flask debug mode (high); CORS `*` combined with credentials (medium);
  * client-exposed env names containing `SECRET`, `SERVICE_ROLE`, `PRIVATE` or `PASSWORD`
- * (critical); and `.env` files that `.gitignore` does not exclude (medium).
+ * (critical); and `.env` files that `.gitignore` does not exclude, unless they are encrypted (medium).
  */
 export function createConfigScanner(): Scanner {
   return {
@@ -550,7 +559,7 @@ export function createConfigScanner(): Scanner {
       const results = await mapConcurrent(context.files, READ_CONCURRENCY, (file) =>
         scanFile(context, file),
       );
-      return [...results.flat(), ...scanEnvIgnored(context)];
+      return [...results.flat(), ...(await scanEnvIgnored(context))];
     },
   };
 }

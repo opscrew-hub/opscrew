@@ -5,6 +5,7 @@
  * app's key, and the non-persisted interview question and design option shapes.
  */
 export type { Currency, Money, PhaseName } from "@opscrew/contracts";
+export { type AdminPort, adminPortsOf, isNativeGamePage } from "./admin-ports";
 export * from "./apps";
 export * from "./architecture";
 export * from "./aws";

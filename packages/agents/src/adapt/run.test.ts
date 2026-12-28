@@ -1248,6 +1248,47 @@ describe.skipIf(GIT === undefined)("runAdapt (real git repository)", () => {
     expect(third.notes.dockerignore).toContain("remove the `!` line if they hold secrets");
   });
 
+  describe("files Git keeps encrypted (feature 116)", () => {
+    const dockerignore = {
+      id: "dockerignore",
+      kind: "dockerignore" as const,
+      path: ".dockerignore",
+      reason: "Update .dockerignore.",
+      status: "pending" as const,
+    };
+    const run = async (files: Record<string, string>, facts = nextFacts()) => {
+      const repo = await setup({ agent: null, facts, files, changes: [dockerignore] });
+      const result = await runAdapt(repo.deps, { ai: false, push: false });
+      return { repo, result, text: await readFile(join(repo.root, ".dockerignore"), "utf8") };
+    };
+    const ATTRIBUTES = "conf/** filter=git-crypt diff=git-crypt\n";
+    const encrypted = { ".gitattributes": ATTRIBUTES, "conf/a.yaml": "a: b\n" };
+
+    it("keeps them out of the image in a new .dockerignore and in the user's own", async () => {
+      const plain = await run({ "conf/a.yaml": "a: b\n" });
+      const created = await run(encrypted);
+      expect(created.text.startsWith(plain.text)).toBe(true);
+      expect(created.text.slice(plain.text.length)).toMatch(/^# .+\nconf\/\*\*\n$/);
+
+      const own = await run({ ...encrypted, ".dockerignore": plain.text });
+      expect(own.text).toBe(created.text);
+      expect(own.result.editedFiles).toEqual([".dockerignore"]);
+      expect(await statusOf(own.repo)).toEqual({ dockerignore: "applied" });
+    });
+
+    it("stops before the branch when the user's own lets one through", async () => {
+      const repo = await setup({
+        files: { ...encrypted, ".dockerignore": "*\n!conf\n" },
+        changes: [dockerignore],
+      });
+      await expect(runAdapt(repo.deps, { ai: false, push: false })).rejects.toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringContaining(".dockerignore lets conf/a.yaml into the app's image"),
+      });
+      expect(await git(repo.env, repo.root, "branch", "--show-current")).toBe("main");
+    });
+  });
+
   it("requires the plan", async () => {
     const repo = await setup();
     await writeFile(repo.deps.paths.files.plan, "");

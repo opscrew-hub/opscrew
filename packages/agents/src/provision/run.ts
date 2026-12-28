@@ -278,6 +278,7 @@ import {
 import { privateReach, serverRemote } from "../shared/server-address";
 import { extraCloudProviders, serversToMake } from "../shared/servers";
 import { connectorFirst, type HostChangeResult, tunnelChange } from "../shared/tunnel-connections";
+import { readValuesFile } from "../shared/values-file";
 import { keysFor, knownHostsName } from "../shared/wait";
 import { servesWeb } from "../shares/first-app";
 import {
@@ -296,6 +297,7 @@ import {
   requireNoUnfinishedFiles,
   requireNoUnfinishedRestore,
 } from "../snapshot/cloud-restore-record";
+import { PREVIEW_VALUES_FILE } from "../snapshot/drill-core";
 import { neverRan } from "../snapshot/never-ran";
 import { takeSnapshot } from "../snapshot/take";
 import { deployShell } from "../status/certificates";
@@ -529,6 +531,7 @@ import {
   buildAppEnvironment,
   deploySecrets,
   placeDeploySecrets,
+  requireReadableValues,
   type ServerReach,
   setDeploySecrets,
 } from "./secrets";
@@ -4713,6 +4716,35 @@ function afterRebuild(
   return later;
 }
 
+/**
+ * Stops when a values file this run reads later is encrypted, before anything changes (feature
+ * 116). A run that reads none goes on: one that only plans, or that stores no deploy secrets.
+ * @throws OpsCrewError `INVALID_INPUT` naming the file and what to do.
+ */
+async function requireReadableFiles(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  options: ProvisionOptions,
+): Promise<void> {
+  if (options.planOnly === true && (options.approveHashes ?? []).length === 0) return;
+  const { target } = plan;
+  const onServer = isCloudTarget(target) || target.provider === "own";
+  if (onServer && plan.snapshots?.drills?.schedule !== undefined) {
+    await readValuesFile(deps, PREVIEW_VALUES_FILE, {
+      from: "previews",
+      stopped: "Nothing was changed.",
+    });
+  }
+  const readsNone =
+    plan.mailServer !== undefined ||
+    (isHostingTarget(target) && target.app === "static") ||
+    (target.provider === "github-pages" && plan.app.env.length === 0) ||
+    ((onServer || isServerlessProvider(target.provider)) && options.secrets === false);
+  // These read a file of their own, before they change anything.
+  const readsItsOwn = plan.environment?.previews !== undefined || isOwnSwarmPlan(plan);
+  if (!readsNone && !readsItsOwn) await requireReadableValues(deps, options.services ?? {});
+}
+
 /** Runs the shared flow and records the phase outcome (`ok`, or `failed` with the reason). */
 export async function runPhaseFlow(
   deps: PhaseDeps,
@@ -4734,6 +4766,11 @@ export async function runPhaseFlow(
     const lastFiles: LastRootFiles = {};
     try {
       const { beforeSwitch } = logins;
+      await requireReadableFiles(
+        deps,
+        extras.plan ?? (await readArtifact("plan", deps.paths.files.plan)),
+        logins.options,
+      );
       const result = await provisionFlow(
         deps,
         logins.options,
@@ -5004,6 +5041,7 @@ async function provisionManagedCloud(
   options: RunProvisionOptions,
 ): Promise<ProvisionResult> {
   let plan = designed;
+  await requireReadableFiles(deps, plan, options);
   const chosen = await chooseEngine(deps, plan.infra.engine, options.services?.engine);
   await requireOwnPlace(deps, plan, { command: "provision", engine: chosen });
   if (options.planOnly !== true && (await managedDeployed(deps.paths, plan))) {

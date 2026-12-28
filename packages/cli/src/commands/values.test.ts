@@ -4,7 +4,7 @@ import path from "node:path";
 import { FAKE_SOPS, FakeGitHub, FakeSops, testPlan } from "@opscrew/agents/testing";
 import type { ApprovalDecision, ApprovalHandler, ApprovalRequest } from "@opscrew/contracts";
 import { resolveProjectPaths } from "@opscrew/core";
-import { fakeSecret } from "@opscrew/core/testing";
+import { dotenvxValue, fakeSecret, gitCryptBlob, sopsValue } from "@opscrew/core/testing";
 import { readArtifact, setCurrentOpscrewVersion } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
 import { type DeployProject, DeployRunner, deployProject } from "../ui/__fixtures__/deploy";
@@ -171,6 +171,39 @@ describe.skipIf(!GIT)("opscrew values", () => {
     expect(blank.ctx.errors).toContain("gives OTHER an empty value.");
     expect(blank.ctx.errors).not.toContain(NEW_KEY);
     expect(blank.github.secrets.size).toBe(0);
+  });
+
+  it("refuses a value that is still encrypted, by name and without showing it (116)", async () => {
+    const p = await setup();
+    for (const value of [sopsValue("stripe"), dotenvxValue("stripe")]) {
+      const c = context(p, { stdin: `${value}\n` });
+      expect(await run(c.ctx, "values", "set", "STRIPE_SECRET_KEY")).toBe(2);
+      expect(c.ctx.errors).toContain("The app would get STRIPE_SECRET_KEY still encrypted");
+      expect(await everything(p, c)).not.toContain(value);
+      expect(c.github.secrets.size).toBe(0);
+    }
+    const value = dotenvxValue("tls");
+    await writeFile(
+      path.join(p.root, "mixed.env"),
+      `STRIPE_SECRET_KEY=${NEW_KEY}\nTLS_KEY=${value}\n`,
+    );
+    const mixed = context(p);
+    expect(await run(mixed.ctx, "values", "set", "--from-file", "mixed.env")).toBe(2);
+    expect(mixed.ctx.errors).toContain("The app would get TLS_KEY still encrypted");
+    for (const each of [value, NEW_KEY]) expect(await everything(p, mixed)).not.toContain(each);
+    expect(mixed.github.secrets.size).toBe(0);
+    await writeFile(path.join(p.root, "closed.env"), gitCryptBlob());
+    const closed = context(p);
+    expect(await run(closed.ctx, "values", "set", "--from-file", "closed.env")).toBe(2);
+    expect(closed.ctx.errors).toContain("closed.env is encrypted with git-crypt");
+    expect(closed.github.secrets.size).toBe(0);
+  });
+
+  it("sets an ordinary value that only looks like an encrypted one (116)", async () => {
+    const p = await setup();
+    const c = context(p, { stdin: "encrypted:yes\n" });
+    expect(await run(c.ctx, "values", "set", "STRIPE_SECRET_KEY"), c.ctx.errors).toBe(0);
+    expect(c.github.secrets.get("OPSCREW_APP_ENV")).toContain("STRIPE_SECRET_KEY=encrypted:yes");
   });
 
   it("refuses unset NAME=value without echoing it", async () => {
