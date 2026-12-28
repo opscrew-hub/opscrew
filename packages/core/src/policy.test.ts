@@ -977,7 +977,7 @@ describe("DefaultToolPolicy: files Git keeps encrypted (feature 116)", () => {
     ]) {
       expect(grep(input).decision).toBe("deny");
     }
-    expect(grep({}).reason).toContain("git-crypt");
+    expect(grep({})).toMatchObject({ reason: expect.stringContaining("git-crypt") });
     expect(grep({ glob: "*.js" }).decision).toBe("allow");
     expect(grep({ path: "src", glob: "*.ts" }).decision).toBe("allow");
   });
