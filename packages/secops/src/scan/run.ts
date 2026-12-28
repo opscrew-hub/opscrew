@@ -13,6 +13,7 @@ import { defaultScanners } from "../scanners";
 import { createScanContext, type ScanContextOptions } from "./context";
 import { countFindings, SEVERITY_RANK, sortFindings } from "./finding";
 import { applyIgnores, readScanIgnores } from "./ignore";
+import { withoutOpenedSecrets } from "./opened";
 import { mapConcurrent } from "./text";
 
 /**
@@ -227,7 +228,8 @@ async function runOne(
  * stops the scan), findings deduplicated, sanitized (repo-relative paths, secret-shaped text
  * masked) and sorted, counts per severity, and `project` = the directory name. Findings in test
  * code and in the paths `opscrew/scan.yaml` ignores are left out and counted in `ignored`; a
- * secret the scan recognises stays (a guessed one is left out too).
+ * secret the scan recognises stays (a guessed one is left out too). So are the secrets in files
+ * that Git holds encrypted by git-crypt, with one finding that lists those open on this computer.
  * @throws ArtifactError when `opscrew/scan.yaml` is invalid.
  */
 export async function runScan(root: string, options: RunScanOptions): Promise<ScanReport> {
@@ -267,9 +269,11 @@ export async function runScan(root: string, options: RunScanOptions): Promise<Sc
     return outcome;
   });
 
-  const raw = outcomes.flatMap((outcome) => outcome.findings);
+  const raw = outcomes
+    .flatMap((outcome) => outcome.findings)
+    .map((finding) => sanitizeFinding(finding, context.rootDir, sanitize));
   const { findings: kept, ignored } = applyIgnores(
-    dedupeFindings(raw.map((finding) => sanitizeFinding(finding, context.rootDir, sanitize))),
+    dedupeFindings(await withoutOpenedSecrets(context, raw)),
     ignores,
     sanitize,
   );

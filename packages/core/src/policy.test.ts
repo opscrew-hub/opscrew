@@ -1,4 +1,6 @@
 import { readFileSync } from "node:fs";
+import { symlink, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   CLOUD_PROVIDER_DECLARATIONS,
@@ -10,10 +12,12 @@ import { describe, expect, it } from "vitest";
 import {
   DefaultToolPolicy,
   isSecretPath,
+  nodeRealpath,
   PROFILE_TOOLS,
   STRUCTURED_OUTPUT_TOOL,
   splitShellCommand,
 } from "./policy";
+import { tempDir } from "./testing/temp-dir";
 
 const PROFILES: ToolProfile[] = ["none", "read-only", "edit-repo"];
 
@@ -922,5 +926,113 @@ describe("DefaultToolPolicy: file tools", () => {
     expect(policy.evaluate(call("Read", { file_path: "src/a.ts" }, "read-only", root))).toEqual({
       decision: "allow",
     });
+  });
+});
+
+describe("DefaultToolPolicy: files Git keeps encrypted (feature 116)", () => {
+  const files = ["conf/prod.yaml", "conf/team/keys.ts", "login.txt"];
+  const opened = {
+    has: (file: string) => files.includes(file.toLowerCase()) || file === "conf/later.yaml",
+    files,
+    ignorePatterns: [],
+  };
+  const reads: string[] = [];
+  const policyFor = (platform: "linux" | "win32") =>
+    new DefaultToolPolicy({
+      platform,
+      openedFiles: (root) => {
+        reads.push(root);
+        return opened;
+      },
+    });
+  const policies = { linux: policyFor("linux"), win32: policyFor("win32") };
+  const run = (tool: string, input: Record<string, unknown>, env: HostEnv = POSIX) =>
+    policies[env.platform].evaluate(call(tool, input, "edit-repo", env.root));
+  const command = (text: string) => run("Bash", { command: text }).decision;
+
+  it.each(PLATFORMS)("keeps them from the file tools on $platform, whatever their name", (env) => {
+    for (const file of [
+      "conf/prod.yaml",
+      "./conf/../conf/PROD.yaml",
+      "login.txt",
+      "conf/later.yaml",
+    ]) {
+      expect(run("Read", { file_path: file }, env).decision).toBe("deny");
+      expect(run("Edit", { file_path: file }, env).decision).toBe("deny");
+      expect(run("Grep", { pattern: "x", path: file, glob: "*.ts" }, env).decision).toBe("deny");
+    }
+    expect(run("Read", { file_path: "conf/open.yaml" }, env).decision).toBe("allow");
+    expect(run("Glob", { pattern: "**/*" }, env).decision).toBe("allow");
+  });
+
+  it("denies a search that would read one, never asks for it", () => {
+    const grep = (input: Record<string, unknown>) => run("Grep", { pattern: "x", ...input });
+    for (const input of [
+      {},
+      { path: "conf" },
+      { path: "conf/team", glob: "*.ts" },
+      { glob: "*.ts" },
+      { glob: "conf/**/*.{js,yaml}" },
+      { glob: "!*.md" },
+    ]) {
+      expect(grep(input).decision).toBe("deny");
+    }
+    expect(grep({})).toMatchObject({ reason: expect.stringContaining("git-crypt") });
+    expect(grep({ glob: "*.js" }).decision).toBe("allow");
+    expect(grep({ path: "src", glob: "*.ts" }).decision).toBe("allow");
+  });
+
+  it("denies a command that names one or would show it", () => {
+    for (const text of [
+      "cat conf/prod.yaml",
+      "cat ./conf/prod.yaml",
+      "cat conf/*",
+      "head -n 5 conf/{prod,open}.yaml",
+      "awk 1 login.txt",
+      "sort < login.txt",
+      "git show HEAD:conf/prod.yaml",
+      "git diff",
+      "git log -p",
+      "git show --no-textconv --textconv HEAD",
+      "git grep key",
+      "grep -rn key .",
+      "rg key",
+      "echo x > .gitattributes",
+      "echo x > .gitsecret/paths/mapping.cfg",
+    ]) {
+      expect(command(text), text).toBe("deny");
+    }
+    for (const text of [
+      "ls conf",
+      "cat conf/open.yaml",
+      "git status",
+      "git diff --no-textconv",
+      "git log --no-textconv --oneline",
+      "grep key src/index.ts",
+    ]) {
+      expect(command(text), text).toBe("allow");
+    }
+    expect(run("Write", { file_path: ".gitattributes", content: "" }).decision).toBe("deny");
+  });
+
+  it("reads the project once, and changes nothing without such files", () => {
+    expect(new Set(reads).size).toBe(reads.length);
+    expect(bash("git diff").decision).toBe("allow");
+    expect(bash("grep -rn key .").decision).toBe("ask");
+    expect(decide("Grep", { pattern: "x" }).decision).toBe("ask");
+    expect(decide("Write", { file_path: ".gitattributes", content: "" }).decision).toBe("allow");
+  });
+
+  it("reads them from the project's folder by default", async () => {
+    const root = await tempDir("opscrew-policy-");
+    await writeFile(join(root, ".gitattributes"), "*.yaml filter=git-crypt diff=git-crypt\n");
+    await writeFile(join(root, "prod.yaml"), "a: b\n");
+    await symlink("prod.yaml", join(root, "link.txt"));
+    const policy = new DefaultToolPolicy({ realpath: nodeRealpath });
+    const read = (file: string) =>
+      policy.evaluate(call("Read", { file_path: file }, "read-only", root)).decision;
+    expect(read("prod.yaml")).toBe("deny");
+    expect(read("link.txt")).toBe("deny");
+    expect(read("other.txt")).toBe("allow");
   });
 });

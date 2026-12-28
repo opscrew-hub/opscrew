@@ -13,8 +13,10 @@ import { APP_HOST, DATA_HOST, splitWorld } from "../status/__fixtures__/split";
 import { HOST_KEY, ScriptedRunner } from "../testing";
 import { type RunSecureOptions, runSecure } from "./run";
 import {
+  hostChecksFor,
   type NetworkFilterReader,
   nativeLoopbackChecks,
+  networkListing,
   onDemandServersNote,
   privateAddressChecks,
 } from "./servers";
@@ -343,6 +345,84 @@ describe("secure across an app's servers", () => {
     expect(find(result.settings, "network-grants").message).toBe(
       "device laptop to PostgreSQL (db), full.",
     );
+  });
+
+  it("holds an admin page to the private address and its granted devices (feature 120)", async () => {
+    const w = await secureWorld();
+    const plan = DeployPlanSchema.parse({
+      ...w.plan,
+      app: {
+        ...w.plan.app,
+        publicPorts: [{ port: 25565, protocol: "tcp", purpose: "Game traffic" }],
+      },
+      adminPorts: [
+        { name: "dashboard", port: 8080 },
+        { name: "metrics", port: 9090 },
+      ],
+      deploy: { ...w.plan.deploy, strategy: "recreate" },
+      network: {
+        ...w.plan.network,
+        grants: [{ device: "laptop", service: "dashboard", access: "admin" }],
+      },
+    });
+    const page = `${w.prefix}.1:8080`;
+    const check = async (ports: string, sources: string[] = [`${w.prefix}.100`]) => {
+      const appServer = w.servers[APP_HOST];
+      if (appServer !== undefined) appServer.ports = `app|${ports}\n`;
+      const checks = await privateAddressChecks(w.deps, plan, {
+        hostChecks: true,
+        connect: outside,
+        timeoutMs: 5_000,
+        appRemote: w.remote(APP_HOST),
+        remote: w.remote,
+        readNetworkFilter: async () => [
+          { port: 5432, sources: [`${w.prefix}.1`] },
+          { port: 8080, sources },
+        ],
+      });
+      // A page no device is granted is published nowhere, so there is nothing to hold it to.
+      expect(checks.map((c) => c.id)).not.toContain("admin-page-metrics-private");
+      return find(checks, "admin-page-dashboard-private");
+    };
+
+    // The app's own public port, in the same container, is meant to answer everywhere.
+    expect(await check(`0.0.0.0:25565->25565/tcp, ${page}->8080/tcp`)).toMatchObject({
+      status: "pass",
+      message: `The admin page dashboard (TCP port 8080) on server app is published only on ${page}, and the network's filter admits only device laptop (${w.prefix}.100).`,
+    });
+    for (const address of ["0.0.0.0", "[::]"]) {
+      expect(await check(`${page}->8080/tcp, ${address}:8080->8080/tcp`)).toMatchObject({
+        status: "fail",
+        severity: "critical",
+        message: `The admin page dashboard (TCP port 8080) on server app is published on ${address}:8080, so it can be reached outside the private network.`,
+      });
+    }
+    expect(await check(`${page}->8080/tcp`, [`${w.prefix}.1`, `${w.prefix}.100`])).toMatchObject({
+      status: "fail",
+      message: expect.stringContaining(`also admits server app (${w.prefix}.1) on port 8080`),
+    });
+    expect((await check("0.0.0.0:25565->25565/tcp")).status).toBe("warn");
+
+    // The host's own list of listening ports: the page on the private address is no finding, on a
+    // public one it is.
+    const listening = hostChecksFor(plan, APP_SERVER, undefined).find(
+      (c) => c.id === "listening-ports",
+    );
+    const heard = (address: string) =>
+      listening?.evaluate({
+        exitCode: 0,
+        stdout: `LISTEN 0 4096 0.0.0.0:25565 0.0.0.0:*\nLISTEN 0 4096 ${address}:8080 0.0.0.0:*\n`,
+        stderr: "",
+      });
+    expect(heard(`${w.prefix}.1`)?.status).toBe("pass");
+    expect(heard("0.0.0.0")).toMatchObject({
+      status: "fail",
+      message: "Unexpected ports listen on public addresses: 8080.",
+    });
+
+    const grants = find(networkListing(plan), "network-grants");
+    expect(grants.title).toBe("Device access to the app's databases, caches and admin pages");
+    expect(grants.message).toBe("device laptop may open the admin page dashboard (TCP port 8080).");
   });
 
   it("verifies default no-grant native LinuxGSM game-host services stay on 127.0.0.1 only (#423)", async () => {

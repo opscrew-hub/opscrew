@@ -64,6 +64,11 @@ describe.skipIf(!findExecutable("git"))(
       facts.firewall.ufwRules = [
         ...facts.firewall.ufwRules.filter((rule) => !/22\/tcp|port 22 /.test(rule.rule)),
         { rule: `allow in on ${iface} to any port 22 proto tcp`, comment: "opscrew-network-ssh" },
+        // A native game's admin page a device was granted (feature 120).
+        {
+          rule: `allow in on ${iface} from ${prefix}.100 to ${prefix}.1 port 8080 proto tcp`,
+          comment: "opscrew-admin-page",
+        },
       ];
       s.host.facts = HostFactsSchema.parse(facts);
       const before = s.host.applies.length;
@@ -90,7 +95,9 @@ describe.skipIf(!findExecutable("git"))(
       // Opened to the allow-list the plan held before public SSH closed.
       expect(s.host.applies[before]?.plan.steps[0]?.params.allowedCidrs).toBe("198.51.100.0/24");
       expect(applied[1]?.purpose).toBe("teardown");
-      expect(applied[1]?.steps).toEqual(expect.arrayContaining(["network-filter", "network"]));
+      expect(applied[1]?.steps).toEqual(
+        expect.arrayContaining(["admin-ports", "network-filter", "network"]),
+      );
       const removal = s.host.applies[before + 1]?.plan.steps.filter(
         (step) => step.id === "network",
       );

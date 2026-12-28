@@ -5,6 +5,7 @@ import {
 } from "@opscrew/contracts";
 import { listText, orText } from "@opscrew/core";
 import { z } from "zod";
+import { AdminPortsSchema, checkAdminPorts } from "./admin-ports";
 import { AppKeySchema, infraDirFor, workflowPathFor } from "./apps";
 import { AwsTargetSchema, isAwsGravitonInstanceType } from "./aws";
 import { AzureTargetSchema } from "./azure";
@@ -120,6 +121,7 @@ import { checkServiceVariablesUnique, serviceVariableEntries } from "./service-v
 import { checkSingleWeb, SingleWebSchema } from "./single-web";
 import { StorageServerSchema } from "./storage-server";
 import { storageDirsOverlap, storageVolumeSnapshotOf, storageVolumesOf } from "./storage-volumes";
+import { checkSwarmCopies } from "./swarm-copies";
 import { TuningSchema, tuningIssues } from "./tuning";
 
 /** Services that conflict with a self-hosted Postgres container. */
@@ -368,6 +370,12 @@ export const OwnTargetSchema = z
      * refused).
      */
     swarm: z.literal(true).optional(),
+    /**
+     * Encrypts the traffic between the Swarm's nodes (IPsec on the stack's overlay networks,
+     * feature 113). Only with `swarm`. Every node's firewall must let IP protocol 50 (ESP) through,
+     * and a running stack must be removed first to change it. Absent means off (`false` is refused).
+     */
+    overlayEncrypted: z.literal(true).optional(),
     edge: EdgeSchema,
     caddyMemoryMb: CaddyMemoryMbSchema.optional(),
   })
@@ -508,6 +516,8 @@ export const PortainerTargetSchema = z.strictObject({
    * Docker environment.
    */
   swarm: z.literal(true).optional(),
+  /** As on a server of the user's own: encrypts the traffic between the Swarm's nodes. */
+  overlayEncrypted: z.literal(true).optional(),
 });
 
 /**
@@ -3277,6 +3287,11 @@ const DeployPlanFieldsSchema = z.strictObject({
      * (033). Absent: runs on `app` only.
      */
     servers: z.array(ServerNameSchema).min(1).optional(),
+    /**
+     * How many copies of the web process a Docker Swarm runs, spread over its nodes (113). Only on
+     * a Swarm, and more than one only for an app that keeps nothing on its own disk. Absent: one.
+     */
+    replicas: z.int().min(1).max(50).optional(),
   }),
   target: DeployTargetSchema,
   /**
@@ -3650,6 +3665,11 @@ const DeployPlanFieldsSchema = z.strictObject({
    * container's. Taking one out puts back what was there before.
    */
   tuning: TuningSchema.optional(),
+  /**
+   * Pages for admins on a port of their own (feature 120), closed until `opscrew vpn grant` lets a
+   * device in.
+   */
+  adminPorts: AdminPortsSchema.optional(),
 });
 
 /** A parsed plan before its cross-field rules and its defaults that depend on other fields. */
@@ -3837,9 +3857,11 @@ const DeployPlanObjectSchema = DeployPlanFieldsSchema.superRefine((plan, ctx) =>
   checkHealthCheck(plan, ctx);
   checkPublicPorts(plan, ctx);
   checkSingleWeb(plan, ctx);
+  checkSwarmCopies(plan, ctx);
   checkSharedPorts(plan, ctx);
   checkSharedWeb(plan, ctx);
   checkCompanions(plan, ctx);
+  checkAdminPorts(plan, ctx);
   if (environment !== undefined) checkEnvironment(environment, plan, ctx);
   if (environment?.previews !== undefined) {
     checkPreviews(environment, environment.previews, plan, ctx);

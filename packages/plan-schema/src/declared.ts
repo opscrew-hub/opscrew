@@ -302,7 +302,7 @@ const DeclaredWebSchema = z
       .optional()
       .describe("The app's variables, merged by name with the ones detection finds."),
     build: DeclaredBuildSchema.optional().describe("How the app's image is built."),
-    ...byDesign("name", "key", "sharedPaths", "migrations", "servers"),
+    ...byDesign("name", "key", "sharedPaths", "migrations", "servers", "replicas"),
   })
   .superRefine((app, ctx) => {
     if (
@@ -730,6 +730,7 @@ export const DeclaredAppSchema = z
       "move",
       "dataEncryption",
       "tuning",
+      "adminPorts",
     ),
   })
   .superRefine((declared, ctx) => {

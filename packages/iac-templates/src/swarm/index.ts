@@ -4,7 +4,7 @@ export {
   SWARM_RUN_VARIABLE,
   swarmInitService,
 } from "./one-shot";
-export { isOwnSwarmPlan, onSwarm, ownSwarmImageTag } from "./own";
+export { isOwnSwarmPlan, onSwarm, ownSwarmImageTag, swarmOverlayEncrypted } from "./own";
 export {
   hasSwarmCaddyCapabilities,
   isSwarmStatusService,
@@ -18,6 +18,7 @@ export {
   type SwarmStackOptions,
   type SwarmStages,
   swarmBeforeMinutes,
+  swarmChecksHealthPath,
   swarmDataServices,
   swarmOneShots,
   swarmReleaseCompanions,

@@ -1,7 +1,6 @@
 import {
   abortRetarget,
   finishRetarget,
-  HOST_KEY_FINGERPRINT,
   LOST_NAME,
   type MoveCloudId,
   type MoveTargetId,
@@ -9,11 +8,13 @@ import {
   type RetargetResult,
   type RetargetServices,
   readEnvironmentRequirements,
+  readHostKeys,
   runRetarget,
 } from "@opscrew/agents";
 import type { ApprovalDecision, ApprovalHandler, ApprovalRequest, Clock } from "@opscrew/contracts";
 import {
   approvalDecision,
+  errorMessage,
   isPlanHash,
   isUserFacingError,
   OpsCrewError,
@@ -228,11 +229,10 @@ export function flagProblems(flags: RetargetFlags): string[] {
       "--approve expects the 64-character SHA-256 plan hash that an earlier `opscrew retarget` run printed.",
     );
   }
-  const hostKey = flags.hostKey?.trim();
-  if (hostKey !== undefined && !HOST_KEY_FINGERPRINT.test(hostKey)) {
-    problems.push(
-      "--host-key expects the new server's SHA-256 host key fingerprint: SHA256: followed by 43 letters, digits, + or /.",
-    );
+  try {
+    readHostKeys(flags.hostKey, undefined);
+  } catch (error) {
+    problems.push(errorMessage(error));
   }
   const to = flags.to;
   if (to !== undefined) {

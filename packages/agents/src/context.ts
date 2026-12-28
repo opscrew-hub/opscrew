@@ -48,6 +48,11 @@ export interface PhaseDeps {
   env: Record<string, string | undefined>;
   clock: Clock;
   redactor: Redactor;
+  /**
+   * `--host-key` as given to a command that takes it: every connection to a server the user owns
+   * reads it with `OPSCREW_HOST_KEY` (`givenHostKeys`).
+   */
+  hostKey?: string | undefined;
   /** True when a human can answer prompts (TTY, not CI). */
   interactive: boolean;
   /** OpsCrew version, written into generated files and reports. */

@@ -28,6 +28,7 @@ import {
   type GameServerWritableConfig,
   gameControlHandlerParams,
   gameRconPermission,
+  gameRconZeroId,
   gameServerAgentOf,
   gameServerDataDirIssue,
   gameServerPathIssue,
@@ -779,6 +780,11 @@ export function gameAgentControlsLine(
         `${rcon.dialect === undefined ? "" : ` with the ${rcon.dialect} dialect`}, reached ${where}. ` +
         `Each reply that uses it says whether the command reached the game, and the agent never sends a command twice.${native ? ` ${refusedLine("password")}` : ""}${setting}`,
     );
+    if (gameRconZeroId(rcon)) {
+      lines.push(
+        "This game's answers don't say which command they belong to (zeroId), so the agent opens a new connection for each command and takes what the game sends there, up to a short pause, as its answer.",
+      );
+    }
   }
   const commandsOverRcon = gameCommandsOverRcon(plan);
   if (commandsOverRcon) {
@@ -976,7 +982,8 @@ function rconFilesOf(game: LinuxGsmRconGame): LinuxGsmRconFiles {
  * RCON's settings for the bounds: the plan's, and natively in the new mode (feature 091, spec
  * FR-9113, FR-9156) the game's config file, `<serverScript>_config.json` in `serverfiles`, and the
  * permission {@link gameRconPermission} derives, which the native agent's sync writes there. In
- * Docker the game's image sets the permission, so the bounds carry none.
+ * Docker the game's image sets the permission, so the bounds carry none, and `zeroId` is there for a
+ * dialect that implies it too.
  */
 function rconBounds(
   plan: DeployPlan,
@@ -984,7 +991,9 @@ function rconBounds(
   rcon: GameServerRcon,
 ): GameAgentRconBounds {
   const linuxGsm = linuxGsmOf(plan);
-  if (linuxGsm === undefined || !usesControls(agent, true)) return { ...rcon };
+  if (linuxGsm === undefined || !usesControls(agent, true)) {
+    return { ...rcon, ...(gameRconZeroId(rcon) ? { zeroId: true } : {}) };
+  }
   const own =
     agent.console === "rcon" || rcon.dialect !== undefined
       ? linuxGsmRconGame(linuxGsm.serverScript)
@@ -1160,6 +1169,7 @@ export function renderGameAgentFiles(plan: DeployPlan): RenderedFile[] {
       controls: usesControls(agent),
       rconCommands: agent.rcon?.commands === true,
       ...(rconClient === undefined ? {} : { rconClient }),
+      ...(gameRconZeroId(agent.rcon) ? { rconZeroId: true } : {}),
       ...(agent.rcon?.dialect === undefined ? {} : { dialect: agent.rcon.dialect }),
     }),
     kind: "runtime",

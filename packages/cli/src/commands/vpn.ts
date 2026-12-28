@@ -1,13 +1,16 @@
 import {
+  adminPageNamed,
   type PhaseDeps,
   shellWord,
   type VpnGrantResult,
   vpnAdd,
   vpnGrant,
+  vpnGrantPage,
   vpnList,
   vpnMesh,
   vpnRemove,
   vpnRevoke,
+  vpnRevokePage,
 } from "@opscrew/agents";
 import { approvalDecision, isPlanHash, OpsCrewError } from "@opscrew/core";
 import { readArtifact } from "@opscrew/plan-schema";
@@ -113,6 +116,13 @@ interface AddFlags extends VpnFlags {
 interface GrantFlags extends VpnFlags {
   full?: boolean;
   yesFullAccess?: boolean;
+  /** `--password-set`: an admin page's password is set, without a question. */
+  passwordSet?: boolean;
+}
+
+/** True when `name` is an admin page of the plan (120), which has no login of OpsCrew's. */
+async function isAdminPage(deps: PhaseDeps, name: string): Promise<boolean> {
+  return adminPageNamed(await readArtifact("plan", deps.paths.files.plan), name) !== undefined;
 }
 
 interface MeshFlags extends VpnFlags {
@@ -130,7 +140,8 @@ interface MeshFlags extends VpnFlags {
 
 /**
  * `opscrew vpn add|remove|list|grant|revoke` (feature 018, FR-1813, FR-1817): the user's devices on
- * the app's private network, and a device's own login to a database or cache. Every change to a
+ * the app's private network, a device's own login to a database or cache, and the admin pages
+ * it may open. Every change to a
  * server is a host plan shown and approved by its hash (in a script `--approve <hash>`, one per
  * server). A device's private key is made on this computer and written only to its configuration
  * file (and, with `--qr`, drawn as a QR code); a grant's password is printed once.
@@ -194,7 +205,7 @@ export function register(program: Command, ctx: CliContext): void {
     vpn
       .command("grant <device> <service>")
       .description(
-        "Give a device its own login to a database or cache (Postgres, MySQL, MariaDB, MongoDB, Valkey, Redis, Dragonfly), read-only unless --full; prints the connection details once",
+        "Give a device its own login to a database or cache (Postgres, MySQL, MariaDB, MongoDB, Valkey, Redis, Dragonfly), read-only unless --full, and print the connection details once; or let it open an admin page of the app (adminPorts in the plan), which keeps its own login",
       )
       .option(
         "--full",
@@ -203,10 +214,17 @@ export function register(program: Command, ctx: CliContext): void {
       .option(
         "--yes-full-access",
         "With --full in a script: confirm full access without a question",
+      )
+      .option(
+        "--password-set",
+        "For an admin page in a script: confirm that its admin password is set",
       ),
   ).action(async (device: string, service: string, flags: GrantFlags) => {
+    const deps = await vpnDeps(ctx, flags, `vpn grant ${device} ${service}`);
+    const services = servicesOf(ctx).vpn ?? {};
+    const page = await isAdminPage(deps, service);
     // The new password is shown once, in a terminal: never made for a client that can't show it.
-    if (ctx.ui === "events") {
+    if (ctx.ui === "events" && !page) {
       throw new OpsCrewError(
         "INTERACTIVE_REQUIRED",
         "`opscrew vpn grant` shows the device's new password only once, and event mode never sends a new password to a client. Nothing was changed.",
@@ -215,16 +233,25 @@ export function register(program: Command, ctx: CliContext): void {
         },
       );
     }
-    const deps = await vpnDeps(ctx, flags, `vpn grant ${device} ${service}`);
     const prompts = promptsOf(ctx);
+    const confirm = async (question: string) => {
+      const answer = await prompts.confirm({ message: question, initialValue: false });
+      return !prompts.isCancel(answer) && answer === true;
+    };
+    if (page) {
+      await vpnGrantPage(deps, device, service, {
+        ...(flags.full === true ? { full: true } : {}),
+        ...(flags.passwordSet === true ? { passwordSet: true } : {}),
+        confirmPasswordSet: confirm,
+        services,
+      });
+      return;
+    }
     const result = await vpnGrant(deps, device, service, {
       ...(flags.full === true ? { full: true } : {}),
       ...(flags.yesFullAccess === true ? { yesFullAccess: true } : {}),
-      confirmFull: async (question) => {
-        const answer = await prompts.confirm({ message: question, initialValue: false });
-        return !prompts.isCancel(answer) && answer === true;
-      },
-      services: servicesOf(ctx).vpn ?? {},
+      confirmFull: confirm,
+      services,
     });
     printConnection(ctx, result);
   });
@@ -232,10 +259,13 @@ export function register(program: Command, ctx: CliContext): void {
   addVpnOptions(
     vpn
       .command("revoke <device> <service>")
-      .description("Remove a device's login to a database or cache, and its access to the port"),
+      .description(
+        "Remove a device's login to a database or cache, or its access to an admin page, and close the port to it",
+      ),
   ).action(async (device: string, service: string, flags: VpnFlags) => {
     const deps = await vpnDeps(ctx, flags, `vpn revoke ${device} ${service}`);
-    await vpnRevoke(deps, device, service, { services: servicesOf(ctx).vpn ?? {} });
+    const revoke = (await isAdminPage(deps, service)) ? vpnRevokePage : vpnRevoke;
+    await revoke(deps, device, service, { services: servicesOf(ctx).vpn ?? {} });
   });
 
   addVpnOptions(

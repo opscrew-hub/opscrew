@@ -8,6 +8,7 @@ import {
   inspectHost,
   otherActiveApps,
   type readHeadscalePolicy,
+  type readPagePassword,
   type TailscaleStatus,
 } from "@opscrew/connector-ssh-host";
 import type { PhaseName, RemoteExec } from "@opscrew/contracts";
@@ -51,6 +52,8 @@ export interface VpnServices {
   readWireGuard?: ReadNetworkServices["readWireGuard"];
   /** Reads Tailscale/Headscale status on the servers (default `readTailscaleStatus`). */
   readTailscaleStatus?: ReadNetworkServices["readTailscaleStatus"];
+  /** Asks a server whether a game's admin page has a password (default `readPagePassword`). */
+  readPagePassword?: typeof readPagePassword;
   /** Reads the existing Headscale policy on a server before merging (default `readHeadscalePolicy`). */
   readHeadscalePolicy?: typeof readHeadscalePolicy;
   /** Reads this computer's local Tailscale/Headscale status (default runs `tailscale status --json` locally). */

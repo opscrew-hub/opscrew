@@ -48,6 +48,7 @@ export {
 export {
   KEEPALIVE_SECONDS,
   meshNetworkFilterParams,
+  nativePageRules,
   networkFilterRules,
   networkRemovalSteps,
   networkSteps,

@@ -6,7 +6,7 @@ import {
   linuxGsmRconTransport,
 } from "@opscrew/plan-schema";
 import { GAME_RCON_SCRIPT } from "@opscrew/server-agent";
-import { FIVEM_SILENT } from "./game-agent-script";
+import { FIVEM_SILENT, RUST_CLOSED, TELNET_SILENT } from "./game-agent-script";
 
 /**
  * RCON for the bare-metal games of plan-schema's `LINUXGSM_RCON_GAMES` (#600, #601, ADR 0043's
@@ -565,8 +565,9 @@ export const linuxGsmRconConsole = (
       ? "The game refused the token of its console. If it was revoked, " + NEW_TOKEN + "."
       : "The game refused RCON's password. OpsCrew writes the settings again now: restart the game, then try again.",
     "login-timeout": () => "The game's RCON on port " + bounds.rcon.port + " didn't answer the login. " +
-      (bounds.rcon.protocol === "goldsrc" ? "After five wrong passwords it ignores an address until it starts again. " : "") + "Check the game's console log.",
-    unreachable: () => "The agent couldn't reach the game's RCON on port " + bounds.rcon.port + ". The game may still be starting.",
+      (bounds.rcon.protocol === "goldsrc" ? "After five wrong passwords it ignores an address until it starts again. " : bounds.rcon.protocol === "telnet" ? ${JSON.stringify(TELNET_SILENT)} : "") + "Check the game's console log.",
+    unreachable: () => "The agent couldn't reach the game's RCON on port " + bounds.rcon.port + ". " +
+      (bounds.rcon.protocol === "webrcon" ? ${JSON.stringify(RUST_CLOSED)} : "") + "The game may still be starting.",
   };
 ${RCON_ADDRESS_LOOKUP}  // One login and the command once. ok only when the game answered it; never the tmux session in
   // its place. Its receipt goes to the reply and the audit, the answer only to the reply.

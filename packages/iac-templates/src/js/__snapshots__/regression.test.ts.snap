@@ -26,7 +26,7 @@ exports[`JavaScript apps without a jsRuntime render as before feature 086 (SC-86
   ".dockerignore": "fe1cdcd6d60bcf9f9f86c70b27fcc3070436f7cd53123715acf27848d2e2d972",
   ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
   "Dockerfile": "421433b99b6736bbe513506c52bc55c8d28485e5592c4347654a8b401d9cc72a",
-  "opscrew/runtime/swarm-stack.yaml": "a2b4dc8a42c17e561098a2bcd6324976b33c8e445c05b89923d29abd78e173f1",
+  "opscrew/runtime/swarm-stack.yaml": "e1fec4969099ece9d60e849b0c5894c1116fb16163babbf77daec4c1bcdbafb5",
 }
 `;
 

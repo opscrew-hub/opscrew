@@ -12,7 +12,7 @@ import { type DeployPlan, type PlanService, postgresReplica } from "@opscrew/pla
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
 import { serviceEnvFiles, withGrantHashes } from "../provision/secrets";
-import { dotenvLine, newSecretValue, serviceAppVariables } from "../shared/app-env";
+import { dotenvLine, newSecretValue, parseDotenv, serviceAppVariables } from "../shared/app-env";
 import { changeGenerated, GeneratedValuesSchema, generatedValuesFile } from "../shared/app-secrets";
 import { randomPassword } from "../shared/ssh-keys";
 import { passwordKey } from "../vpn/grants";
@@ -270,6 +270,30 @@ export function swapAppEnv(
     }
   }
   return swapped;
+}
+
+/**
+ * The app's values by name (a stack's) with `values` on their `side`: the addresses and passwords
+ * of the services ({@link swapAppEnv}, from `sides`' `from` to its `to`) and the app's own secrets.
+ * @throws OpsCrewError `PHASE_PRECONDITION` as {@link swapAppEnv} and `withAppRecord`.
+ */
+export function swapAppRecord(
+  plan: DeployPlan,
+  app: Readonly<Record<string, string>>,
+  values: RotationValues,
+  sides: { from: ServiceValues; to: ServiceValues },
+  side: "old" | "new",
+): Record<string, string> {
+  // One value at a time: a value the swap leaves as it is stays byte for byte (a dotenv line does
+  // not read back every value as written); a swapped one is OpsCrew's own address or key.
+  const swapped = Object.fromEntries(
+    Object.entries(app).map(([name, value]) => {
+      const line = `${dotenvLine(name, value)}\n`;
+      const next = swapAppEnv(plan, line, values, sides.from, sides.to);
+      return [name, next === line ? value : (parseDotenv(next).get(name) ?? value)];
+    }),
+  );
+  return withAppRecord(swapped, values.app, side);
 }
 
 /**

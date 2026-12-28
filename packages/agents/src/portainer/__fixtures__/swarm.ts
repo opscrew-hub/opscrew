@@ -41,6 +41,8 @@ export interface SwarmPortainerOptions extends FakePortainerOptions {
   managers?: number;
   /** Configs the Swarm has already, by name (made elsewhere: no app label). */
   configs?: Record<string, string>;
+  /** The Swarm's networks by name, and whether each is encrypted (default none). */
+  networks?: Record<string, boolean>;
   /** Configs a service uses: Docker refuses to remove them (400, "… is in use …"). */
   inUse?: readonly string[];
 }
@@ -55,13 +57,15 @@ export interface SwarmPortainer extends FakePortainer {
   readonly swarmCalls: string[];
   /** The `SwarmID` each Swarm stack was created with, by name. */
   readonly swarmIds: Map<string, string>;
+  /** The Swarm stacks whose services someone removed by hand, by name. */
+  readonly emptied: Set<string>;
 }
 
 /**
  * The agents' fake Portainer ({@link fakePortainer}) as a Docker Swarm with one manager: Docker's
  * info says so, the Swarm's configs can be listed, created (with their app label) and removed
- * (but not those `inUse`), it has no services, a Swarm stack is created as the fake creates any
- * stack (research R2, R3), and a Swarm stack's volumes carry its namespace label.
+ * (but not those `inUse`), a Swarm stack is created as the fake creates any stack (research R2, R3)
+ * and has one service until it is `emptied`, and its volumes carry its namespace label.
  */
 export function swarmPortainer(options: SwarmPortainerOptions): SwarmPortainer {
   const fake = fakePortainer(options);
@@ -80,6 +84,7 @@ export function swarmPortainer(options: SwarmPortainerOptions): SwarmPortainer {
   };
   const swarmCalls: string[] = [];
   const swarmIds = new Map<string, string>();
+  const emptied = new Set<string>();
   const json = (status: number, body?: unknown) => ({
     status,
     body: body === undefined ? "" : JSON.stringify(body),
@@ -143,7 +148,25 @@ export function swarmPortainer(options: SwarmPortainerOptions): SwarmPortainer {
       configApps.delete(name);
       return json(204);
     }
-    if (authorized && init.method === "GET" && path === `${docker}/services`) return json(200, []);
+    if (authorized && init.method === "GET" && path === `${docker}/services`) {
+      const running = fake.stacks.filter(({ Name }) => swarmIds.has(Name) && !emptied.has(Name));
+      return json(
+        200,
+        running.map(({ Name }) => ({
+          ID: sha256Hex(Name).slice(0, 25),
+          Spec: { Name: `${Name}_app`, Labels: { [STACK_NAMESPACE_LABEL]: Name } },
+        })),
+      );
+    }
+    const network = path.startsWith(`${docker}/networks/`) ? path.split("/").at(-1) : undefined;
+    const encrypted = options.networks?.[network ?? ""];
+    if (authorized && init.method === "GET" && encrypted !== undefined) {
+      return json(200, {
+        Name: network,
+        Internal: false,
+        Options: encrypted ? { encrypted: "true" } : {},
+      });
+    }
     const created = /^\/api\/stacks\/create\/swarm\/(repository|string)$/.exec(path);
     if (authorized && init.method === "POST" && created !== null) {
       const { SwarmID, ...body } = JSON.parse(init.body ?? "{}") as Record<string, unknown>;
@@ -160,5 +183,5 @@ export function swarmPortainer(options: SwarmPortainerOptions): SwarmPortainer {
     relabel();
     return response;
   };
-  return { ...fake, request, configs, configApps, swarmCalls, swarmIds };
+  return { ...fake, request, configs, configApps, swarmCalls, swarmIds, emptied };
 }

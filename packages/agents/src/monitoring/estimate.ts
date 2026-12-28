@@ -16,6 +16,7 @@ import { CountSchema, serverReadCommand } from "../addons/estimate";
 import { ADDON_PHASE } from "../addons/settings";
 import { appPaths } from "../apps/list";
 import type { PhaseDeps } from "../context";
+import { elsewhere } from "../shared/host-keys";
 import { serverWords } from "../shared/server-address";
 import { appServers } from "../shared/servers";
 import { serverShell } from "../status/servers";
@@ -205,7 +206,7 @@ export type FiguresRemote = (server: string, plan: DeployPlan) => Promise<Remote
 /** The shell on `plan`'s server `server` that reaches Docker, with that plan's environment's paths. */
 async function figuresShell(deps: PhaseDeps, plan: DeployPlan, server: string) {
   const paths = appPaths(deps.paths, plan.app.key, plan.environment?.name);
-  return (await serverShell({ ...deps, paths }, plan, server)).docker;
+  return (await serverShell(elsewhere(deps, paths), plan, server)).docker;
 }
 
 /** A server's load, with what its read found (none for the stack's own server). */

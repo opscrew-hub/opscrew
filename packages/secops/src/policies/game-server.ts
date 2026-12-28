@@ -209,6 +209,14 @@ function rconCombinationPolicy(
       'gameServer.agent.rcon.commands takes only true, and only with console: linuxgsm and runtime: "docker"; remove it',
     );
   }
+  if (
+    rcon.zeroId !== undefined &&
+    (rcon.zeroId !== true || native || protocol !== "source" || dialectId !== undefined)
+  ) {
+    issues.push(
+      'gameServer.agent.rcon.zeroId takes only true, and only with protocol: source, no dialect and runtime: "docker"; remove it',
+    );
+  }
   if (native) {
     const lgsm =
       gameServer.linuxgsm !== null && typeof gameServer.linuxgsm === "object"
@@ -1073,6 +1081,7 @@ export function evaluateGameServerPolicies(
     (rcon.protocol !== undefined ||
       rcon.dialect !== undefined ||
       rcon.commands !== undefined ||
+      rcon.zeroId !== undefined ||
       agent.console !== "rcon")
   ) {
     results.push(rconCombinationPolicy(agent, rcon, rawGameServer));

@@ -48,8 +48,10 @@ import {
   KAMAL_PROXY_MEMORY_MB,
   nativeLocalServices,
   nativeRemoteServices,
+  onSwarm,
   type RubyBuiltApp,
   serviceSpec,
+  swarmOverlayEncrypted,
   webOnlyFromCloudflare,
 } from "@opscrew/iac-templates";
 import {
@@ -78,6 +80,7 @@ import {
   isHostingTarget,
   isManagedCloudProvider,
   isManagedCloudTarget,
+  isNativeGamePage,
   isServerlessProvider,
   isServerlessTarget,
   type LinuxGsmPort,
@@ -169,7 +172,7 @@ import {
 import { githubRegistry, type LocalRegistry } from "../localhost/image";
 import type { LocalhostServices } from "../localhost/services";
 import type { NetworkHostFacts } from "../network";
-import { requireOwnSwarmDeploys, swarmPasswordLines } from "../own/swarm";
+import { requireOwnSwarmDeploys, swarmCopiesWarnings, swarmEncryptionWarnings } from "../own/swarm";
 import { requireSwarmStack } from "../portainer/swarm";
 import { refusedBeforeChange, sharedPreviewsLimit } from "../previews/host";
 import {
@@ -226,6 +229,7 @@ import type { OtherAppsServices } from "../shares/guard";
 import type { ServingThere } from "../shares/serving";
 import { siteServing, webPortsBeside } from "../shares/web-ports";
 import { vercelAdditions } from "./additions";
+import { adminPageLines } from "./admin-pages";
 import { backgroundJobsWarning } from "./background-jobs";
 import { backupsOnOrderPage, orderPageBackupsText } from "./backups";
 import { besideOtherApps } from "./beside";
@@ -3331,11 +3335,14 @@ async function design(
         ]),
   ].map(say);
   for (const line of componentLines) reporter.info(line);
-  const snapshotLines = [
-    ...snapshotDesignLines(plan, await commandFlags(paths.root, name, paths.app)),
-    ...swarmPasswordLines(plan),
-  ].map(say);
+  const snapshotLines = snapshotDesignLines(
+    plan,
+    await commandFlags(paths.root, name, paths.app),
+  ).map(say);
   for (const line of snapshotLines) reporter.info(line);
+  for (const warning of [...swarmEncryptionWarnings(plan), ...swarmCopiesWarnings(plan)]) {
+    warn(warning);
+  }
   // Each server, the total, each hop's delay, what has no login and a move's window.
   const placementLines = placement.lines.map(say);
   for (const line of placementLines) reporter.info(line);
@@ -3458,6 +3465,9 @@ async function design(
           ...sharedGameLines.lines.map(say),
         ];
   for (const line of linuxGsmLines) reporter.info(line);
+  // Feature 120: who may open each admin page.
+  const adminLines = adminPageLines(plan, flags).map(say);
+  for (const line of adminLines) reporter.info(line);
   const gameAgentLines = [
     ...(gameServerAgentOf(plan) === undefined ? [] : [say(gameServerBoundsDisclosure(plan))]),
     ...sharedGameLines.warnings.map(say),
@@ -3517,6 +3527,7 @@ async function design(
       ...checkLines,
       ...cryptLines,
       ...linuxGsmLines,
+      ...adminLines,
       ...gameAgentLines,
     ],
   };
@@ -3787,7 +3798,7 @@ function newPlanBasis(
 /**
  * The environment the shared parts come from (`sharedPartsSource`), with its services not placed
  * on its servers: each environment places its services on servers of its own (`services[].server`
- * from its own plan.yaml).
+ * from its own plan.yaml), and has its own number of web copies on a Docker Swarm (`app.replicas`).
  */
 async function unplacedSource(
   paths: Parameters<typeof sharedPartsSource>[0],
@@ -3796,7 +3807,7 @@ async function unplacedSource(
   const source = await sharedPartsSource(paths, plan);
   if (source === undefined) return undefined;
   const services = source.plan.services.map(({ server: _server, ...service }) => service);
-  const { servers: _appServers, ...app } = source.plan.app;
+  const { servers: _appServers, replicas: _replicas, ...app } = source.plan.app;
   const workers = source.plan.processes.workers.map(
     ({ servers: _workerServers, ...worker }) => worker,
   );
@@ -4503,8 +4514,8 @@ function movedAgentPorts(
 
 /**
  * `plan`, a native game with `linuxgsm.ports`, with `portOffset` `offset` and its ports moved there
- * from where its plan's offset put them (spec FR-9413): `app.publicPorts`, `agent.query.port` and
- * `agent.rcon.port`.
+ * from where its plan's offset put them (spec FR-9413): `app.publicPorts`, `agent.query.port`,
+ * `agent.rcon.port` and the game's own `adminPorts` (feature 120).
  */
 function withPortOffset(plan: DeployPlan, offset: number): DeployPlan {
   const { gameServer } = plan;
@@ -4526,6 +4537,15 @@ function withPortOffset(plan: DeployPlan, offset: number): DeployPlan {
             })),
           }),
     },
+    ...(plan.adminPorts === undefined
+      ? {}
+      : {
+          adminPorts: plan.adminPorts.map((page) =>
+            isNativeGamePage(plan, page)
+              ? { ...page, port: movedGamePort(page.port, ports, from, offset, "tcp") }
+              : page,
+          ),
+        }),
     gameServer: {
       ...gameServer,
       linuxgsm: { ...linuxgsm, portOffset: offset },
@@ -4959,6 +4979,9 @@ function keepPlanSettings(
       ...(previous.app.capAdd === undefined || serverless || isManagedCloudTarget(fresh.target)
         ? {}
         : { capAdd: previous.app.capAdd }),
+      ...(previous.app.replicas === undefined || !onSwarm(fresh)
+        ? {}
+        : { replicas: previous.app.replicas }),
       ...(userDockerfile ? { dockerfile: previous.app.dockerfile } : {}),
       ...(sharedPaths.length > 0 ? { sharedPaths } : {}),
       env: withRconPassword(
@@ -5053,6 +5076,7 @@ function keepPlanSettings(
             "security.wafCustomRules is turned on: where the app was planned before, no probe rule could guard it.",
           ]
         : [];
+    notes.push(...droppedSwarmSettings(previous, fresh));
     notes.push(...droppedRconCommands(previous, gameServer, declaredFile(previous.app.key)));
     // `declared.yaml`'s own time is taken after this, whatever the plan had.
     const release =
@@ -5086,6 +5110,18 @@ function keepPlanSettings(
       hint: "Change your answers with `opscrew interview`, or fix the field shown above in opscrew/plan.yaml, then run `opscrew design` again.",
     },
   );
+}
+
+/** What design says of the settings only a Docker Swarm has when `fresh` runs on none. */
+function droppedSwarmSettings({ app, target }: DeployPlan, fresh: DeployPlan): string[] {
+  if (onSwarm(fresh)) return [];
+  const settings = [
+    ...(app.replicas === undefined ? [] : [`app.replicas (${app.replicas})`]),
+    ...(swarmOverlayEncrypted({ target }) ? ["target.overlayEncrypted"] : []),
+  ];
+  if (settings.length === 0) return [];
+  const [are, they] = settings.length === 1 ? ["is", "it is"] : ["are", "they are"];
+  return [`${listText(settings)} ${are} left out: ${they} only for a Docker Swarm.`];
 }
 
 /**
@@ -5136,8 +5172,9 @@ function runsCaddy(
 
 /**
  * `fresh` with what the user may set on the same kind of target kept from `previous`: on a server
- * OpsCrew creates (the same provider) its image, between server targets their proxy (`edge`), and
- * on Cloudflare's hosting the Worker's name, its `workers.dev` address and its preview URLs. A
+ * OpsCrew creates (the same provider) its image, between server targets their proxy (`edge`),
+ * between Docker Swarms the encryption of their networks (`overlayEncrypted`), and on Cloudflare's
+ * hosting the Worker's name, its `workers.dev` address and its preview URLs. A
  * Worker new to the plan is named after the app's kept name, `name`.
  */
 function keptTarget(
@@ -5159,7 +5196,10 @@ function keptTarget(
   if (isCloudServer(fresh) && isCloudServer(previous) && fresh.provider === previous.provider) {
     return { ...fresh, image: previous.image, edge: previous.edge };
   }
-  return "edge" in fresh && "edge" in previous ? { ...fresh, edge: previous.edge } : fresh;
+  const target = "edge" in fresh && "edge" in previous ? { ...fresh, edge: previous.edge } : fresh;
+  return onSwarm({ target }) && swarmOverlayEncrypted({ target: previous })
+    ? ({ ...target, overlayEncrypted: true } as DeployTarget)
+    : target;
 }
 
 /**

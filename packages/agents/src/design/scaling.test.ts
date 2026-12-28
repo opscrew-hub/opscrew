@@ -8,6 +8,7 @@ import {
   type ProjectFacts,
   type Requirements,
   readArtifact,
+  serviceOf,
   writeArtifact,
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
@@ -108,6 +109,21 @@ function multiCopyPlan(overrides: Partial<DeployPlan> = {}): DeployPlan {
   });
 }
 
+/** {@link testPlan} with a PostgreSQL 17 on a Swarm, with that many web copies. */
+function swarmCopies(replicas: number): DeployPlan {
+  const base = testPlan();
+  const services = base.services.map((service) =>
+    service.kind === "postgres" ? { ...service, version: "17", options: {} } : service,
+  );
+  const target = { provider: "own", mode: "vps-compose", arch: "amd64", access: "public" };
+  return {
+    ...base,
+    app: { ...base.app, replicas },
+    target: { ...target, edge: "caddy", swarm: true },
+    services,
+  } as DeployPlan;
+}
+
 describe("copyServerLimits", () => {
   it("counts the web process plus app-proxy (32 MB) on a web copy server", () => {
     const plan = multiCopyPlan();
@@ -194,6 +210,13 @@ describe("statelessReadinessWarnings", () => {
     expect(warnings[1]).toContain("multer.diskStorage()");
   });
 
+  it("warns of a Swarm's web copies too (113)", () => {
+    const [first] = statelessReadinessWarnings(swarmCopies(3), { statelessIssues: issues });
+    expect(first).toBe(
+      "Web copies on a Docker Swarm (local sessions, laravel in .env.example): SESSION_DRIVER=file stores sessions on local disk. Across 3 copies, visitors routed to different copies can see inconsistent state. Set SESSION_DRIVER=redis or database.",
+    );
+  });
+
   it("stays silent on single-copy plans", () => {
     expect(statelessReadinessWarnings(testPlan(), { statelessIssues: issues })).toEqual([]);
   });
@@ -236,6 +259,20 @@ describe("pgBouncerScaling", () => {
     const legacyResult = pgBouncerScaling(deployedLegacy, true);
     expect(legacyResult.warnings).toHaveLength(1);
     expect(legacyResult.warnings[0]).toContain("pooler: pgbouncer");
+  });
+
+  it("counts a Swarm's web copies as several servers' (113), and one copy as none", () => {
+    const several = pgBouncerScaling(swarmCopies(3));
+    expect(serviceOf(several.plan, "postgres")?.options).toMatchObject({
+      logins: "separate",
+      pooler: "pgbouncer",
+    });
+    expect(several.lines).toEqual([expect.stringContaining("running 3 web copies multiplies")]);
+    expect(pgBouncerScaling(swarmCopies(3), true).warnings).toEqual([
+      expect.stringContaining("has no connection pooler while 3 web copies are planned"),
+    ]);
+    const one = swarmCopies(1);
+    expect(pgBouncerScaling(one)).toEqual({ plan: one, lines: [], warnings: [] });
   });
 
   it("does nothing on single-server plans", () => {
@@ -309,6 +346,22 @@ describe("checkPoolSize (100, FR-10022)", () => {
     expect(refused?.hint).toBe(
       "Set poolSize under the options of db in opscrew/plan.yaml to 89 or less, or run fewer worker copies (count or servers under processes.workers), then run `opscrew design` again.",
     );
+  });
+
+  it("counts no web copy of a Swarm: they reach PostgreSQL through PgBouncer (113)", () => {
+    const pooled = (poolSize: number) => {
+      const { plan } = pgBouncerScaling(swarmCopies(50));
+      const services = plan.services.map((service) =>
+        service.kind === "postgres"
+          ? { ...service, options: { ...service.options, poolSize } }
+          : service,
+      );
+      const { releaseCommand: _release, ...app } = plan.app;
+      return { ...plan, app, services, processes: { workers: [], cron: [] } } as DeployPlan;
+    };
+    const at = { planFile: "opscrew/plan.yaml", flags: "" };
+    expect(() => checkPoolSize(pooled(97), at)).not.toThrow();
+    expect(() => checkPoolSize(pooled(98), at)).toThrow(/too large/);
   });
 
   it("counts the pool alone without a release command or workers", () => {

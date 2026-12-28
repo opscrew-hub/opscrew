@@ -429,7 +429,7 @@ export function createBattlEyeDialect({ adapter, redact }: RconDialectOptions): 
         ) {
           return {
             ok: false,
-            receipt: writeRes?.receipt ?? "unknown",
+            receipt: results[1]?.receipt ?? "unknown",
             code: "ambiguous",
             error:
               "The ban command was sent, but writeBans did not confirm saving bans; refresh the ban list.",

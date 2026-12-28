@@ -46,6 +46,7 @@ import {
   gameControlDialectIssue,
   gamePathsOverlap,
   gameRconPermission,
+  gameRconZeroId,
   gameServerAgentOf,
   gameServerMigrationOf,
   isSecretGameConfigKey,
@@ -1262,6 +1263,8 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
       const migrations: unknown[] = [];
       const declaredConfigs: unknown[] = [];
       const declaredBuildMarkers: unknown[] = [];
+      const webCopies: unknown[] = [];
+      const encryptedNetworks: unknown[] = [];
       /**
        * The schema with each `writableConfigs` union put back to its legacy branch, each
        * agent's optional `query` (feature 090) and `controls` and each `rcon`'s optional
@@ -1270,7 +1273,8 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
        * left out, feature 088's optional compiled build fields and feature 086's `jsRuntime` and
        * `denoPermissions` left out, and each linuxgsm's optional `diskGb`, `ports` and
        * `portOffset` and each cloud target's optional `sharedPorts` (feature 094) and
-       * `sharedWeb`, and the deployment's `webPortsOpenTo` (feature 108) left out, and
+       * `sharedWeb`, and the deployment's `webPortsOpenTo` (feature 108) left out, the web app's
+       * optional `replicas` and each Swarm target's `overlayEncrypted` (feature 113) left out, and
        * the declared app's optional `game.writableConfigs` (#559), `game.buildMarkerPath` (#635)
        * and each linuxgsm's optional `startScript` (#609) left out.
        */
@@ -1379,6 +1383,8 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
             rconCommands.push(value);
             continue;
           }
+          // Feature 091's rcon.zeroId (#505).
+          if (rconProperties && key === "zeroId") continue;
           if (buildProperties && laterBuildKeys.has(key)) {
             continue;
           }
@@ -1435,6 +1441,13 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
           if ("dataEncryption" in node && key === "tuning") continue;
           if ("running" in node && key === "tuning") continue;
           if ("generatedBy" in node && key === "tuned") continue;
+          // Feature 120: `adminPorts`, and a page's grant to a device (`access: admin`).
+          if (key === "adminPorts" && "schemaVersion" in node) continue;
+          if (key === "access" && "device" in node && "service" in node) {
+            const access = value as { enum: string[] };
+            out[key] = { ...access, enum: access.enum.filter((name) => name !== "admin") };
+            continue;
+          }
           // Issue #599: the names an edge has its certificates for.
           if ("generatedBy" in node && key === "edgeNames") continue;
           // Feature 105: `retarget.lost`, a move off a server that is gone.
@@ -1482,6 +1495,16 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
             key === "releaseTimeoutMinutes" &&
             ("drainSeconds" in node || "releaseCommand" in node)
           ) {
+            continue;
+          }
+          // Feature 113: how many copies of the web app a Docker Swarm runs (`deployment.replicas`,
+          // the database's standby servers, is not it), and its networks' encryption.
+          if (key === "replicas" && "releaseCommand" in node) {
+            webCopies.push(value);
+            continue;
+          }
+          if (key === "overlayEncrypted" && "swarm" in node) {
+            encryptedNetworks.push(value);
             continue;
           }
           // Issue #623: `app.single`, a web process that must never run twice.
@@ -1698,6 +1721,12 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
         { type: "string", enum: ["any", "cloudflare", "bunny", "gcore", "fastly"] },
         { type: "string", enum: ["cloudflare"] },
       ]);
+      // Feature 113: the plan's app.replicas, which the declared app names only to refuse it, and
+      // overlayEncrypted of the two targets that can be a Swarm (each also where the app moved from).
+      expect(webCopies).toHaveLength(2);
+      expect(webCopies).toContainEqual({ type: "integer", minimum: 1, maximum: 50 });
+      expect(webCopies).toContainEqual({ description: "Set by design, not declared.", not: {} });
+      expect(encryptedNetworks).toEqual(Array(4).fill({ type: "boolean", const: true }));
       // Issue #632: optional deployment.gameRuntime for games.
       expect(gameRuntimeRecords).toEqual([{ type: "string", enum: ["docker", "linuxgsm"] }]);
       expect(sharedPorts).toHaveLength(2);
@@ -2804,6 +2833,63 @@ describe("gameServer.agent.controls and rcon.protocol (feature 091, ADR 0043 Ame
           ]);
         }
       }
+    });
+  });
+
+  describe("rcon.zeroId (#505)", () => {
+    const rcon = { port: 25575, passwordVar: "RCON_PASSWORD", zeroId: true };
+
+    it("goes with source, named or left out, in the plan and in the declared app", () => {
+      for (const [console, own] of [
+        ["rcon", rcon],
+        ["rcon", { ...rcon, protocol: "source" }],
+        ["linuxgsm", { ...rcon, protocol: "source", commands: true }],
+      ] as const) {
+        const given = agent({ console, rcon: own });
+        expect(GameServerSchema.parse({ agent: given }).agent?.rcon).toEqual(own);
+        expect(
+          DeclaredAppSchema.parse({ schemaVersion: 1, game: { console, rcon: own } }).game?.rcon,
+        ).toEqual(own);
+      }
+      const { zeroId: _zeroId, ...without } = rcon;
+      expect(GameServerRconSchema.parse(without)).toEqual(without);
+    });
+
+    it("is refused as anything but true, with another protocol, and with a dialect", () => {
+      expect(issuesOf(agent({ console: "rcon", rcon: { ...rcon, zeroId: false } }))).toEqual([
+        expect.stringMatching(/^rcon\.zeroId: must be true, or left out: /),
+      ]);
+      expect(issuesOf(agent({ console: "rcon", rcon: { ...rcon, protocol: "bercon" } }))).toEqual([
+        "rcon.zeroId: is only for protocol: source, and this one is bercon; remove zeroId, or set protocol: source",
+      ]);
+      expect(
+        issuesOf(
+          agent({ console: "linuxgsm", rcon: { ...rcon, protocol: "source", dialect: "ark" } }),
+        ),
+      ).toEqual([
+        "rcon.zeroId: can't be set with dialect ark, which already says how its game answers; remove zeroId",
+      ]);
+    });
+
+    it("is refused on bare metal, where the game's entry says it", () => {
+      const given = agent({ console: "rcon", rcon: { ...rcon, protocol: "source" } });
+      const palworld = { runtime: "linuxgsm", linuxgsm: { serverScript: "pwserver" } };
+      for (const result of [
+        GameServerSchema.safeParse({ ...palworld, agent: given }),
+        DeclaredAppSchema.safeParse({ schemaVersion: 1, game: { ...palworld, agent: given } }),
+      ]) {
+        expect(result.error?.issues.map((issue) => issue.message)).toEqual([
+          expect.stringMatching(/^works only in Docker .* Remove zeroId$/),
+        ]);
+      }
+    });
+
+    it("follows from the dialects whose games LINUXGSM_RCON_GAMES marks, and from no other", () => {
+      const own = GAME_RCON_DIALECT_IDS.filter((dialect) => gameRconZeroId({ dialect }));
+      expect(own).toEqual(["conan", "palworld"]);
+      expect(gameRconZeroId({ zeroId: true })).toBe(true);
+      expect(gameRconZeroId({})).toBe(false);
+      expect(gameRconZeroId(undefined)).toBe(false);
     });
   });
 

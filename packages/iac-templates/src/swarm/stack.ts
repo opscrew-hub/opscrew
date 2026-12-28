@@ -102,7 +102,7 @@ import {
   swarmRelease,
   swarmReleaseIdle,
 } from "./one-shot";
-import { isOwnSwarmPlan } from "./own";
+import { isOwnSwarmPlan, swarmOverlayEncrypted } from "./own";
 import {
   type StageServices,
   stageFunctions,
@@ -134,8 +134,6 @@ export interface SwarmStackOptions {
    * {@link PORTAINER_IMAGE_PLACEHOLDER} so CI/deploy workflows can substitute the immutable ref.
    */
   image?: string;
-  /** Number of `app` replicas for stateless web apps (default `1`). */
-  replicas?: number;
   /**
    * Ingress mode for web apps: `caddy` (ports 80/443), `proxy` (publish `proxyPort:80`),
    * `tunnel` (cloudflared), or `none` (non-web app). Defaults to the plan's Portainer web mode
@@ -628,6 +626,24 @@ function isBuiltImage(plan: DeployPlan): boolean {
   return builder !== undefined && builder !== "own-dockerfile";
 }
 
+/**
+ * Whether a Swarm asks the web app of `plan` for its health path. Without that, all a Swarm knows of
+ * a new copy is that its process stays up.
+ */
+export function swarmChecksHealthPath(plan: DeployPlan): boolean {
+  return (
+    webProcessOf(plan) !== undefined && (imageProbe(plan) !== undefined || !isBuiltImage(plan))
+  );
+}
+
+/**
+ * Folders in a service's memory. As `volumes` of type tmpfs: `docker stack deploy` ignores a
+ * service's `tmpfs:` (docker/cli cli/compose/convert/service.go).
+ */
+function memoryFolders(...targets: string[]): { type: "tmpfs"; target: string }[] {
+  return targets.map((target) => ({ type: "tmpfs", target }));
+}
+
 function resolveSwarmWeb(
   plan: DeployPlan,
   override: SwarmStackOptions["web"],
@@ -731,6 +747,9 @@ function statusCaddyfile(stack: string, stage: StageServices | undefined): strin
   ].join("\n");
 }
 
+/** Docker's socket, as the volume of the one service that has it. */
+const DOCKER_SOCKET = "/var/run/docker.sock:/var/run/docker.sock";
+
 /**
  * The service `swarm-status`: Caddy as root (Docker's socket is root's), the only service of the
  * stack that mounts the socket, with a read-only root, no capability but the one Caddy's binary
@@ -741,9 +760,8 @@ function statusService(): Record<string, unknown> {
   return {
     image: IMAGES.caddy.ref,
     configs: [{ source: SWARM_STATUS_SERVICE, target: "/etc/caddy/Caddyfile" }],
-    volumes: ["/var/run/docker.sock:/var/run/docker.sock"],
+    volumes: [DOCKER_SOCKET, ...memoryFolders("/data", "/config")],
     read_only: true,
-    tmpfs: ["/data", "/config"],
     cap_drop: ["ALL"],
     cap_add: CADDY_CAPABILITIES,
   };
@@ -753,13 +771,18 @@ function statusService(): Record<string, unknown> {
  * Whether `spec`, a service of a Swarm stack file as parsed, is {@link SWARM_STATUS_SERVICE} as
  * OpsCrew renders it: Caddy's pinned image, Docker's socket as its only volume, its Caddyfile as its
  * only config, a read-only root, every capability dropped but Caddy's one, no published port, only
- * the `status` network, and not privileged.
+ * the `status` network, and not privileged. Folders in memory reach nothing outside the container,
+ * so they don't count: a stack deployed before 0.2.18 has none.
  */
 export function isSwarmStatusService(spec: Record<string, unknown>): boolean {
   const rendered = statusService();
   return (
     hasSwarmCaddyCapabilities(spec) &&
-    isDeepStrictEqual(spec.volumes, rendered.volumes) &&
+    Array.isArray(spec.volumes) &&
+    isDeepStrictEqual(
+      spec.volumes.filter((volume) => volume?.type !== "tmpfs"),
+      [DOCKER_SOCKET],
+    ) &&
     isDeepStrictEqual(spec.configs, rendered.configs) &&
     spec.read_only === true &&
     spec.ports === undefined &&
@@ -956,7 +979,7 @@ export function renderSwarmStack(
     ...appCapAdd(plan),
     logging: serviceLogging(),
     ...(noWebCheck === undefined ? {} : { healthcheck: noWebCheck }),
-    ...(appWeb === undefined || (probe === undefined && isBuiltImage(plan))
+    ...(appWeb === undefined || !swarmChecksHealthPath(plan)
       ? {}
       : {
           healthcheck: swarmAppHealthcheck(
@@ -978,7 +1001,8 @@ export function renderSwarmStack(
   services.app = toSwarmService(appBase, {
     fallbackMemoryMb: plan.app.memoryMb,
     placement: {
-      replicas: recreate ? 1 : Math.max(1, options.replicas ?? 1),
+      // The plan's schema refuses more than one for an app that keeps data or stops first.
+      replicas: plan.app.replicas ?? 1,
       stopFirst: recreate,
       pinned: appHasLocalVolumes || singleWeb,
       // Both stop the old copy first, so going back never runs two either.
@@ -1120,8 +1144,9 @@ export function renderSwarmStack(
       volumes: [
         ...(web.mode === "caddy" ? ["caddy_data:/data", "caddy_config:/config"] : []),
         `${VERSION_VOLUME}:${CADDY_VERSION_DIR}:ro`,
+        ...(web.mode === "caddy" ? [] : memoryFolders("/data", "/config")),
       ],
-      ...(web.mode === "caddy" ? {} : { read_only: true, tmpfs: ["/data", "/config"] }),
+      ...(web.mode === "caddy" ? {} : { read_only: true }),
       cap_drop: ["ALL"],
       cap_add: CADDY_CAPABILITIES,
       logging: serviceLogging(),
@@ -1178,12 +1203,14 @@ export function renderSwarmStack(
   }
 
   // 7. Top-level overlay networks: `edge` has a way out, `internal` and `status` none.
+  const overlay = () => ({
+    driver: "overlay",
+    ...(swarmOverlayEncrypted(plan) ? { driver_opts: { encrypted: "true" } } : {}),
+  });
   const networks: Record<string, Record<string, unknown>> = {
-    edge: { driver: "overlay" },
-    internal: { driver: "overlay", internal: true },
-    ...(services.stamp === undefined
-      ? {}
-      : { [STATUS_NETWORK]: { driver: "overlay", internal: true } }),
+    edge: overlay(),
+    internal: { ...overlay(), internal: true },
+    ...(services.stamp === undefined ? {} : { [STATUS_NETWORK]: { ...overlay(), internal: true } }),
   };
 
   // 8. Top-level named volumes

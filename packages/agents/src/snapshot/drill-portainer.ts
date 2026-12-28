@@ -32,7 +32,6 @@ import {
   listText,
   OpsCrewError,
   type ProjectPaths,
-  readTextIfExists,
   realSleep,
   writeFileAtomic,
 } from "@opscrew/core";
@@ -65,11 +64,13 @@ import type { DeployPlan } from "@opscrew/plan-schema";
 import { formatUtc } from "@opscrew/secops";
 import { parse } from "yaml";
 import { z } from "zod";
+import { NOTHING_CHANGED } from "../promote/shared";
 import { requirePortainerConnection, requirePortainerToken } from "../provision/portainer";
 import { requireNoStackBlockers } from "../provision/stack-plan";
 import { shortDigest } from "../rollback/versions";
 import { pollUntil, portainerClientFor, readValidJson } from "../shared";
 import { assembleAppEnv, parseDotenv } from "../shared/app-env";
+import { readValuesFile } from "../shared/values-file";
 import {
   drillApprovalLines,
   drillCommandText,
@@ -245,7 +246,10 @@ interface DrillValues {
  */
 async function drillValues(run: SnapshotRun, drill: DeployPlan): Promise<DrillValues> {
   const { deps } = run;
-  const dotenvText = await readTextIfExists(join(deps.paths.root, PREVIEW_VALUES_FILE));
+  const dotenvText = await readValuesFile(deps, PREVIEW_VALUES_FILE, {
+    from: "previews",
+    stopped: NOTHING_CHANGED,
+  });
   const preview = parseDotenv(dotenvText ?? "");
   const env = await assembleAppEnv({
     plan: drill,

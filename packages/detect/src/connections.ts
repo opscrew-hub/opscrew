@@ -5,6 +5,7 @@
  * prefix (`app.config.from_prefixed_env()`). Pure functions over text.
  */
 
+import { encryptedFile } from "@opscrew/core";
 import type { EnvUrlScheme, ServiceKind } from "@opscrew/plan-schema";
 import { isEnvExampleFile } from "./env";
 import { isExampleHost } from "./examples";
@@ -20,6 +21,31 @@ export function isCommittedEnvFile(path: string): boolean {
   const name = basenameRel(path);
   if (/(?:^|\/)docker\/(?:.+\/)?\.env(?:\.[\w-]+)*$/.test(path)) return true;
   return /^[\w-][\w.-]*\.env$/.test(name);
+}
+
+/** True for the name of any dotenv file, a local one (`.env`, `.env.production`) included. */
+export function isDotenvName(path: string): boolean {
+  return /\.env(?:\.[\w-]+)*$/.test(basenameRel(path));
+}
+
+/**
+ * What is readable in an env file that SOPS, dotenvx or another tool encrypted: one line for each
+ * variable, empty for an encrypted value, without the tool's own fields. Undefined for a file that
+ * isn't encrypted.
+ */
+export function encryptedEnvText(path: string, text: string): string | undefined {
+  const file = encryptedFile(path, text);
+  if (file === undefined) return undefined;
+  const lines = text.split(/\r?\n/);
+  const plain = new Map(
+    file.plain
+      .map(({ name, line }) => [name, lines[line - 1] ?? ""] as const)
+      .filter(
+        // A comment's value isn't the variable's.
+        ([, line]) => !line.trimStart().startsWith("#"),
+      ),
+  );
+  return file.names.map((name) => plain.get(name) ?? `${name}=`).join("\n");
 }
 
 /** True for Docker Compose files (`compose.yaml`, `docker-compose.dev.yml`). */

@@ -3,7 +3,7 @@ import { readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { HostFactsSchema } from "@opscrew/connector-ssh-host";
 import { findExecutable, OpsCrewError, sha256Hex } from "@opscrew/core";
-import { fakeSecret } from "@opscrew/core/testing";
+import { fakeSecret, sopsDotenv, sopsValue } from "@opscrew/core/testing";
 import { renderEdgeSite } from "@opscrew/iac-templates";
 import { DeployPlanSchema, readArtifact, serviceOf, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
@@ -142,6 +142,36 @@ describe.skipIf(!findExecutable("git"))("runDrift: the scheduled restore drill (
     expect(old.drills).toHaveLength(1);
     expect(old.drills[0]).toContain("The scheduled restore drill's recipe");
     expect(driftNextSteps(old.report, plan).join("\n")).toContain("`opscrew provision`");
+  });
+
+  it("says that it can't compare the drill whose values are encrypted, and compares the rest (116)", async () => {
+    const plan = DeployPlanSchema.parse({
+      ...ownPlan({ access: "public" }),
+      snapshots: { schedule: { every: "daily", keep: 2 }, drills: { schedule: "weekly" } },
+    });
+    const s = await ownProject({ plan });
+    await provisionOwn(s);
+    edit(s, (f) => {
+      f.drills = [];
+      f.firewall.ufw = "inactive";
+    });
+    const areas = async () => {
+      const report = await runDrift(s.deps, { services: s.services });
+      return { report, areas: (report.host?.differences ?? []).map(({ area }) => area) };
+    };
+    const plain = await areas();
+    expect(plain.areas).toContain("drills");
+    expect(plain.areas).toContain("ufw");
+
+    await writeFile(
+      join(s.deps.paths.root, ".env.preview"),
+      sopsDotenv({ STRIPE_SECRET_KEY: sopsValue("preview") }),
+    );
+    const encrypted = await areas();
+    expect(encrypted.areas).toEqual(plain.areas.filter((area) => area !== "drills"));
+    expect(encrypted.report.notes?.join("\n")).toMatch(
+      /could not compare the scheduled restore drills.*\.env\.preview.*encrypted with SOPS/,
+    );
   });
 });
 

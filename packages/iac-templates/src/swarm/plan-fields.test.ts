@@ -71,7 +71,8 @@ const under = (at: string, names: string) => names.split(" ").map((name) => `${a
 
 /** `renderSwarmStack` reads it, proven below. */
 const RENDERED = [
-  ...under("app", "name port healthPath single releaseCommand dependsOn capAdd memoryMb"),
+  ...under("app", "name port healthPath single replicas releaseCommand dependsOn capAdd"),
+  "app.memoryMb",
   ...under("app.healthCheck", "kind command startPeriodSeconds"),
   ...under("app.env[]", "name buildArg buildSecret"),
   ...under("app.build", "builder probe phpRuntime pythonRuntime rubyRuntime jsRuntime"),
@@ -90,7 +91,7 @@ const RENDERED = [
   ...under("companions[].healthCheck", "command intervalSeconds timeoutSeconds retries"),
   "companions[].healthCheck.startPeriodSeconds",
   ...under("dns", "domain www"),
-  ...under("target", "provider swarm access caddyMemoryMb web.mode web.port"),
+  ...under("target", "provider swarm overlayEncrypted access caddyMemoryMb web.mode web.port"),
   "environment.name",
 ];
 
@@ -135,6 +136,7 @@ const REFUSED_BY_SCHEMA = [
   "mailServer.**",
   "dataEncryption.**",
   "tuning[].**",
+  "adminPorts[].**",
   "app.healthCheck.installSeconds",
   // Each names one of `servers`.
   "app.servers",

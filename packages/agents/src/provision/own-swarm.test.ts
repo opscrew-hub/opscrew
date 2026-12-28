@@ -8,6 +8,7 @@ import type {
   RemoteExec,
 } from "@opscrew/contracts";
 import { type OpsCrewError, ProjectStateStore, Redactor, resolveProjectPaths } from "@opscrew/core";
+import { dotenvxFile, dotenvxValue } from "@opscrew/core/testing";
 import { serviceSpec } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
@@ -590,6 +591,28 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
     expect((await deployed(deps, plan, false)).SESSION_SECRET).toBe("from-the-file");
   });
 
+  it("stops at an encrypted values file, and sends nothing (116)", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "opscrew-own-swarm-encrypted-"));
+    dirs.push(dir);
+    const deps = await makeDeps(dir);
+    deps.env = { OPSCREW_APP_ENV_FILE: "production.env" };
+    const value = dotenvxValue("session");
+    await writeFile(join(dir, "production.env"), dotenvxFile([`SESSION_SECRET=${value}`]));
+    const plan = await swarmPlanWith(
+      [],
+      [{ name: "SESSION_SECRET", secret: true, source: "generated" as const }],
+    );
+    const { remote, calls } = makeFakeRemote(swarmInspectStdout({}));
+    const error = await provisionOwnSwarm(deps, plan, {
+      services: { own: { remote: () => remote } },
+    }).catch((e: unknown) => e as OpsCrewError);
+    expect(error).toMatchObject({
+      code: "INVALID_INPUT",
+      message: expect.stringContaining("production.env is encrypted with dotenvx"),
+    });
+    expect(JSON.stringify(calls)).not.toMatch(/swarm-write-file|swarm-deploy|encrypted:/);
+  });
+
   it("sends the same generated values with every deploy (#580)", async () => {
     const dir = await mkdtemp(join(tmpdir(), "opscrew-own-swarm-again-"));
     dirs.push(dir);
@@ -612,6 +635,74 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
     await rm(file);
     const error = (await provision(true).catch((e: unknown) => e)) as Error;
     expect(error.message).toMatch(/password of db.*Nothing was changed/s);
+  });
+
+  it("stops before anything changes when the live networks aren't encrypted as the plan asks (FR-11304)", async () => {
+    const { deps, asked, said, plan } = await fresh();
+    const wanted = DeployPlanSchema.parse({
+      ...plan,
+      target: { ...plan.target, overlayEncrypted: true },
+    });
+    await recordOwnSwarmPin(deps.paths, { clusterId: CLUSTER_1, dataNodeId: NODE_A });
+    const stack = `opscrew-${plan.app.name}`;
+    const provision = async (of: DeployPlan, encrypted: boolean, planOnly = false) => {
+      const { remote, calls } = makeFakeRemote(
+        swarmInspectStdout({ stacks: [{ Name: stack, Services: 2 }] }),
+      );
+      const live: RemoteExec = {
+        ...remote,
+        run: async (command, options) => {
+          const answer = await remote.run(command, options);
+          if (command.includes("swarm-service-env")) {
+            const db = { name: `${stack}_db`, env: ["POSTGRES_PASSWORD=the-running-one"] };
+            return { ...answer, stdout: JSON.stringify(db) };
+          }
+          if (!command.includes("swarm-networks")) return answer;
+          const network = {
+            name: `${stack}_internal`,
+            options: encrypted ? { encrypted: "true" } : {},
+          };
+          return { ...answer, stdout: JSON.stringify(network) };
+        },
+      };
+      const error = await provisionOwnSwarm(deps, of, {
+        planOnly,
+        services: { own: { remote: () => live } },
+      }).then(
+        () => undefined,
+        (e: unknown) => e as OpsCrewError,
+      );
+      return { error, deploys: calls.filter(({ cmd }) => cmd.includes("swarm-deploy")).length };
+    };
+
+    // With --plan-only nothing is kept, so the user first runs it without.
+    const planned = await provision(wanted, false, true);
+    expect(planned.error?.hint).toContain("without --plan-only");
+    const kept = join(deps.paths.projectHomeDir, "generated_values.json");
+    await expect(readFile(kept, "utf8")).rejects.toThrow();
+
+    const on = await provision(wanted, false);
+    expect(on.error?.code).toBe("PHASE_PRECONDITION");
+    expect(on.error?.message).toContain(`(${stack}_internal) are not encrypted`);
+    expect(on.error?.hint).toContain(`docker stack rm ${stack}`);
+    // The stack may be the only place that had the password.
+    expect(await readFile(kept, "utf8")).toContain("the-running-one");
+
+    const off = await provision(plan, true);
+    expect(off.error?.message).toContain(`(${stack}_internal) are encrypted`);
+    expect(off.error?.hint).toContain("set target.overlayEncrypted to true");
+    expect([planned, on, off].map(({ deploys }) => deploys)).toEqual([0, 0, 0]);
+    expect(asked).toEqual([]);
+
+    for (const [of, encrypted] of [
+      [wanted, true],
+      [plan, false],
+    ] as const) {
+      const same = await provision(of, encrypted);
+      expect(same.error).toBeUndefined();
+      expect(same.deploys).toBeGreaterThan(0);
+    }
+    expect(said.join("\n")).toContain("warn: target.overlayEncrypted encrypts");
   });
 
   it("provisions with --plan-only then applies, streams secrets via stdin, and records .opscrew/own-swarm.json", async () => {

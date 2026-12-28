@@ -1,4 +1,5 @@
 import { officialPluginSpec } from "@opscrew/core";
+import { onSwarm } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
   type DesignOption,
@@ -12,7 +13,7 @@ import {
 } from "@opscrew/plan-schema";
 import { cloudFacts } from "../clouds/facts";
 
-/** FR-1217: what a redeploy in the user's Portainer does. */
+/** FR-1217: what a redeploy in the user's Portainer does on a Docker host without Swarm. */
 export const PORTAINER_RECREATE_NOTE =
   "Portainer recreates the app on each redeploy; Caddy holds requests while the new version starts, so visitors see a short pause, not an error.";
 
@@ -28,6 +29,9 @@ export const SQLITE_RECREATE_NOTE = `Each deploy stops the old version before th
 
 /** FR-6705: why an app with public host ports stops its old copy before starting the new one. */
 export const PUBLIC_PORTS_RECREATE_NOTE = `Each deploy stops the old version before the new one starts, because the app binds public host ports outside the web edge, which two copies cannot bind at once. ${RECREATE_PAUSE}`;
+
+/** Why an app with an admin page of its own stops its old copy first (feature 120, D4). */
+export const ADMIN_PORTS_RECREATE_NOTE = `Each deploy stops the old version before the new one starts, because the app's admin page holds its port on the server's private address, which two copies cannot hold at once. ${RECREATE_PAUSE}`;
 
 /**
  * Why an app whose web process must never run twice stops its old copy first (#623), also where
@@ -50,7 +54,8 @@ const ROLLING_MIN_MEMORY_GB = 1;
 
 /**
  * How a new version replaces the running one (FR-1215, FR-1217, FR-1313): `recreate` in a
- * Portainer, which recreates the stack, for an app on SQLite (`sqlite`), and on a server with less
+ * Portainer, which recreates the stack (on a Docker Swarm, `swarm`, Swarm updates it one copy at a
+ * time instead), for an app on SQLite (`sqlite`), and on a server with less
  * than 1 GiB of memory (the provider's server type, or what inspection read on the user's own
  * server); `rolling` otherwise, also on this computer and on a server-less target, whose host
  * activates each new version itself. The reason is present only for `recreate`. An app whose web
@@ -60,16 +65,20 @@ export function deployStrategyFor(
   option: Pick<DesignOption, "target">,
   sqlite = false,
   single = false,
+  swarm = false,
 ): Pick<DeployPlan["deploy"], "strategy" | "reason"> {
   const { target } = option;
   if (single) return singleWebDeploy(target, {});
   if (isServerlessProvider(target.provider)) return { strategy: "rolling" };
-  if (target.provider === "portainer") {
+  if (target.provider === "portainer" && !swarm) {
     return { strategy: "recreate", reason: PORTAINER_RECREATE_NOTE };
   }
   if (sqlite) return { strategy: "recreate", reason: SQLITE_RECREATE_NOTE };
-  // This computer runs the stack as production does; the preflight checks Docker's memory.
-  if (target.provider === "localhost") return { strategy: "rolling" };
+  // This computer runs the stack as production does; the preflight checks Docker's memory. Nothing
+  // reads the memory of a Swarm in Portainer.
+  if (target.provider === "localhost" || target.provider === "portainer") {
+    return { strategy: "rolling" };
+  }
   if (target.memoryGb >= ROLLING_MIN_MEMORY_GB) return { strategy: "rolling" };
   const mb = Math.round(target.memoryGb * 1024);
   // The own-server option records a placeholder when inspection could not read the memory.
@@ -189,13 +198,13 @@ export function healthTimeoutSentence(
  * and the previous strategy when the user changed it, that is when it differs from the fresh one
  * on the same server (the user's own server counts as the same one whatever its memory). A
  * recreate with the reason design wrote is design's own and gives way to the fresh strategy. A
- * Portainer, an app on SQLite and one with `app.single` always recreate.
+ * Portainer without a Swarm, an app on SQLite and one with `app.single` always recreate.
  */
 export function keptDeploy(fresh: PlanDeploy, previous: PlanDeploy): DeployPlan["deploy"] {
   const before = previous.deploy;
   const designWrote = before.strategy === "recreate" && before.reason !== undefined;
   const userStrategy =
-    fresh.target.provider !== "portainer" &&
+    (fresh.target.provider !== "portainer" || onSwarm(fresh)) &&
     fresh.storage?.sqlite === undefined &&
     fresh.app?.single === undefined &&
     !designWrote &&

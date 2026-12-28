@@ -501,6 +501,10 @@
         "servers": {
           "description": "Set by design, not declared.",
           "not": {}
+        },
+        "replicas": {
+          "description": "Set by design, not declared.",
+          "not": {}
         }
       },
       "additionalProperties": false
@@ -2130,6 +2134,10 @@
                     "commands": {
                       "type": "boolean",
                       "const": true
+                    },
+                    "zeroId": {
+                      "type": "boolean",
+                      "const": true
                     }
                   },
                   "required": ["port", "passwordVar"],
@@ -2877,6 +2885,10 @@
             "commands": {
               "type": "boolean",
               "const": true
+            },
+            "zeroId": {
+              "type": "boolean",
+              "const": true
             }
           },
           "required": ["port", "passwordVar"],
@@ -3069,6 +3081,10 @@
       "not": {}
     },
     "tuning": {
+      "description": "Set by design, not declared.",
+      "not": {}
+    },
+    "adminPorts": {
       "description": "Set by design, not declared.",
       "not": {}
     }

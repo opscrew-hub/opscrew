@@ -23,7 +23,13 @@ import { hasPublicAddress } from "../network/endpoints";
 import { portainerCloudflare } from "../provision/credentials";
 import { type EngineDeps, infrastructureOutputs, type OutputsOptions } from "./engine";
 import { lastHostSetup, lastServerSetup } from "./host-plan";
-import { deployKeyStop, ownServerKeyFile, requireServerKey } from "./own-server";
+import {
+  confirmHostKey,
+  deployKeyStop,
+  type OwnServerDeps,
+  ownServerKeyFile,
+  requireServerKey,
+} from "./own-server";
 import { SshRemoteExec, type SshRemoteExecOptions } from "./remote";
 import {
   isUnmade,
@@ -490,7 +496,8 @@ async function requireDeployKey(paths: EngineDeps["paths"], name: string): Promi
 
 /**
  * A shell on the server `name` (`app` or an extra server), with its {@link serverLogin} and the
- * host key pinned in the project's known_hosts. It connects to the public address, or, once
+ * host key pinned in the project's known_hosts, which the first connection to a server the user
+ * owns confirms first (`confirmHostKey`). It connects to the public address, or, once
  * public SSH is closed, to the server's private address on the port sshd listens on there
  * ({@link privateReach}), with the same host key, pinned under that address as well. Then, when
  * this computer is a device on the network (`thisDevice`), a connection that fails says this
@@ -500,7 +507,7 @@ async function requireDeployKey(paths: EngineDeps["paths"], name: string): Promi
  * this computer.
  */
 export async function serverRemote(
-  deps: EngineDeps,
+  deps: EngineDeps & OwnServerDeps,
   plan: DeployPlan,
   name: string,
   options: Pick<SshRemoteExecOptions, "fresh" | "keepAliveSeconds"> = {},
@@ -523,6 +530,7 @@ export async function serverRemote(
         runner: deps.runner,
         ...options,
       }),
+    {},
   );
 }
 
@@ -535,7 +543,7 @@ export async function serverRemote(
  * @throws OpsCrewError `PHASE_PRECONDITION` before connecting when that key is not on this computer.
  */
 export async function appServerShell(
-  deps: Pick<EngineDeps, "paths" | "runner">,
+  deps: OwnServerDeps,
   plan: DeployPlan,
   login: SshReach,
   options: { remote?: (host: string) => RemoteExec; keepAliveSeconds?: number } = {},
@@ -559,6 +567,7 @@ export async function appServerShell(
           ? { keepAliveSeconds: options.keepAliveSeconds }
           : {}),
       }),
+    options.remote === undefined ? { deploy: deps.paths.files.deployKey } : undefined,
   );
 }
 
@@ -581,7 +590,7 @@ export interface NetworkReach extends SshReach {
  * pinned yet (OpsCrew is creating it), which provision waits for at its public address.
  */
 export async function networkReach(
-  deps: Pick<EngineDeps, "paths" | "runner">,
+  deps: OwnServerDeps,
   plan: DeployPlan,
   name: string,
   ipv4: string,
@@ -614,16 +623,19 @@ export async function networkReach(
  * The shell `ssh` opens on the server `name` at `login`, or, once public SSH is closed, at its
  * private address ({@link privateReach}) with the host key pinned there too; then, when this
  * computer is a device on the network (or on a mesh-only tailnet), a connection that fails says
- * its tunnel or mesh looks down.
+ * its tunnel or mesh looks down. The host key of a server the user owns is confirmed first with
+ * `confirm` (the deploy user's key file for its shell), absent for a fake shell.
  */
 async function remoteAt(
-  deps: Pick<EngineDeps, "paths">,
+  deps: OwnServerDeps,
   plan: DeployPlan,
   name: string,
   login: SshReach & Pick<ServerLogin, "own">,
   ssh: (at: SshReach) => RemoteExec,
+  confirm: { deploy?: string } | undefined,
 ): Promise<RemoteExec> {
   const reach = await privateReach(deps, plan, name, login);
+  if (confirm !== undefined) await confirmHostKey(deps, plan, name, login, { ...confirm, reach });
   if (reach === undefined) return ssh(login);
   await pinPrivateName(
     deps.paths.files.knownHosts,

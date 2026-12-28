@@ -19,6 +19,7 @@ import type { PhaseDeps } from "../context";
 import { mailcowSecretsFile, readMailcowSecrets } from "../provision/mailcow-secrets";
 import type { ProvisionServices } from "../provision/types";
 import type { HostAdapterApi } from "../shared";
+import type { OwnServerDeps } from "../shared/own-server";
 import { deployShell } from "./certificates";
 
 /** A shell on the mail server, and how a script becomes root there. */
@@ -61,7 +62,7 @@ export function unfinishedRestoreText(
 
 /** The deploy login's shell, root through Docker; none while no server is recorded. */
 export async function deployMailShell(
-  deps: Pick<PhaseDeps, "paths" | "runner">,
+  deps: OwnServerDeps,
   plan: DeployPlan,
   services: Pick<ProvisionServices, "remote" | "own"> = {},
 ): Promise<MailServerShell | undefined> {

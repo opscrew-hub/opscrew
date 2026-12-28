@@ -5,10 +5,12 @@
  */
 import {
   APP_SERVER,
+  adminPortsOf,
   type DeployPlan,
   hasRemoteAppCopies,
   isMeshNodeFiltered,
   isMeshOnlyNetwork,
+  isNativeGamePage,
   linuxGsmOf,
   networkMemberAddress,
   type PlanService,
@@ -79,6 +81,42 @@ export function publishedAddress(
   }
   const granted = plan.network?.grants.some((grant) => grant.service === service.name);
   return granted ? publishablePrivateAddress(plan, APP_SERVER, options) : undefined;
+}
+
+/** An admin page (`adminPorts`, feature 120) as a container on the app's server publishes it. */
+export interface PublishedPage {
+  /** The page's name. */
+  page: string;
+  /** The Compose service whose page it is: `app` or a companion's name. */
+  service: string;
+  port: number;
+  address: string;
+}
+
+/**
+ * The admin pages the app's containers publish, each on the app's server's private address alone
+ * and only once a device is granted it (FR-12002, D3). A native game's own page isn't here: the
+ * game listens on the host. `publishedOnNetwork` leaves pages out, so the deploy's repair of
+ * a service's port, which runs before the release command, never replaces the app's container.
+ */
+export function publishedPages(plan: DeployPlan): PublishedPage[] {
+  const grants = plan.network?.grants ?? [];
+  return adminPortsOf(plan)
+    .filter((page) => !isNativeGamePage(plan, page))
+    .filter((page) => grants.some((grant) => grant.service === page.name))
+    .map((page) => ({
+      page: page.name,
+      service: page.companion ?? "app",
+      port: page.port,
+      address: privateAddress(plan, APP_SERVER),
+    }));
+}
+
+/** The Compose `ports` of the admin pages of `service` ({@link publishedPages}). */
+export function pagePorts(plan: DeployPlan, service: string): string[] {
+  return publishedPages(plan)
+    .filter((page) => page.service === service)
+    .map(({ address, port }) => `${address}:${port}:${port}`);
 }
 
 /**

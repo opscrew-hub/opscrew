@@ -101,7 +101,10 @@ describe("runHostChecks", () => {
         ),
       }),
     );
-    expect(results.find((r) => r.id === "listening-ports")?.message).toContain("2375, 5432");
+    const ports = results.find((r) => r.id === "listening-ports");
+    expect(ports?.status).toBe("fail");
+    expect(ports?.message).toContain("2375, 5432");
+    expect(ports?.remediation).toContain("the admin page of a game that runs without Docker");
     expect(results.find((r) => r.id === "docker-socket-not-exposed")).toMatchObject({
       status: "fail",
       severity: "critical",

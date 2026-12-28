@@ -627,6 +627,7 @@ describe("DeployPlan target on a server the user owns", () => {
           }
         | undefined;
       swarm?: true | undefined;
+      overlayEncrypted?: true | undefined;
       edge: "caddy" | "nginx" | "openlitespeed";
       caddyMemoryMb?: number | undefined;
     }>();
@@ -1092,6 +1093,7 @@ describe("DeployPlan target on an existing Portainer", () => {
         | { mode: "caddy"; records?: boolean | undefined };
       caddyMemoryMb?: number | undefined;
       swarm?: true | undefined;
+      overlayEncrypted?: true | undefined;
     }>();
     for (const variant of [
       target({ arch: "arm64", redeploy: "cloudflare" }),

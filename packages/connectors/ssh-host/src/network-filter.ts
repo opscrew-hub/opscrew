@@ -80,6 +80,11 @@ export interface NetworkFilterRule {
   port: number;
   /** The private addresses that may open it (the app's server, granted devices). */
   sources: string[];
+  /**
+   * For an admin page's port (feature 120), the page's name and the devices granted it: the plan's
+   * text names both. The rules themselves hold only addresses.
+   */
+  page?: { name: string; devices: string[] } | undefined;
 }
 
 /**
@@ -95,6 +100,7 @@ export const NetworkFilterParamsSchema = z
       z.strictObject({
         port: z.int().min(1).max(65535),
         sources: z.array(Ipv4AddressSchema),
+        page: z.strictObject({ name: z.string(), devices: z.array(z.string()) }).optional(),
       }),
     ),
   })
@@ -110,7 +116,11 @@ export type NetworkFilterParams = z.infer<typeof NetworkFilterParamsSchema>;
 export function sortedRules(rules: readonly NetworkFilterRule[]): NetworkFilterRule[] {
   return [...rules]
     .sort((a, b) => a.port - b.port)
-    .map((rule) => ({ port: rule.port, sources: [...new Set(rule.sources)].sort() }));
+    .map(({ port, sources, page }) => ({
+      port,
+      sources: [...new Set(sources)].sort(),
+      ...(page === undefined ? {} : { page }),
+    }));
 }
 
 /**

@@ -7,7 +7,7 @@ import {
   hostPlanHash,
 } from "@opscrew/connector-ssh-host";
 import { generateP256 } from "@opscrew/core";
-import { fakeSecret } from "@opscrew/core/testing";
+import { fakeSecret, gitCryptBlob, sopsDotenv, sopsValue } from "@opscrew/core/testing";
 import { renderPreviewRecipe } from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
@@ -16,7 +16,12 @@ import { generatedValuesFile } from "../shared/app-secrets";
 import { freshFacts, type ScriptedApprovalHandler, type TestPhaseDeps } from "../testing";
 import { previewProject } from "./__fixtures__/plan";
 import { ensurePreviewKey } from "./keys";
-import { applyPreviewsHostPlan, previewDeploySecrets, previewEnvironment } from "./setup";
+import {
+  applyPreviewsHostPlan,
+  previewDeploySecrets,
+  previewEnvironment,
+  requirePreviewValues,
+} from "./setup";
 
 const STRIPE = fakeSecret("stripe-live-key", "preview");
 
@@ -206,5 +211,26 @@ describe("previewDeploySecrets", () => {
       OPSCREW_BUILD_ENV: "NEXT_PUBLIC_X=1\n",
       OPSCREW_BUILD_SECRETS: "\n",
     });
+  });
+});
+
+describe("an encrypted .env.preview (116)", () => {
+  it.each([
+    { tool: "SOPS", content: sopsDotenv({ STRIPE_SECRET_KEY: sopsValue("preview") }) },
+    { tool: "git-crypt", content: gitCryptBlob() },
+  ])("gives previews none of its values, and stops where $tool's are needed", async (file) => {
+    const { deps, plan, root } = await previewProject();
+    await writeFile(join(root, ".env.preview"), `STRIPE_SECRET_KEY=${STRIPE}\n`);
+    const plain = await previewEnvironment(deps, plan);
+    expect(() => requirePreviewValues(deps, plain, "opscrew provision")).not.toThrow();
+
+    await writeFile(join(root, ".env.preview"), file.content);
+    const env = await previewEnvironment(deps, plan);
+    expect(env.encrypted).toBe(file.tool);
+    expect(env.valueNames).toEqual([]);
+    expect(JSON.stringify(env)).not.toContain("ENC[");
+    expect(() => requirePreviewValues(deps, env, "opscrew provision")).toThrow(
+      `.env.preview is encrypted with ${file.tool}`,
+    );
   });
 });

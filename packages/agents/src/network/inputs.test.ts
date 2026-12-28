@@ -39,6 +39,38 @@ describe("serverNetworkInputs", () => {
     expect(shared.published).toEqual([]);
   });
 
+  it("adds a granted admin page on the app's server, and no local port for it (feature 120)", () => {
+    const base = plan();
+    const network = base.network;
+    if (network === undefined) throw new Error("no network");
+    const listed = {
+      ...base,
+      adminPorts: [
+        { name: "dashboard", port: 8080 },
+        { name: "stats", port: 8081 },
+      ],
+    };
+    // Listed but granted to nobody: as if it weren't there.
+    expect(serverNetworkInputs(listed, "app", true)).toEqual(
+      serverNetworkInputs(base, "app", true),
+    );
+    const grant = { device: "laptop", service: "dashboard", access: "admin" as const };
+    const granted = { ...listed, network: { ...network, grants: [...network.grants, grant] } };
+    const app = serverNetworkInputs(granted, "app", false);
+    expect(app.published).toEqual([
+      {
+        page: "dashboard",
+        service: "app",
+        port: 8080,
+        address: network.members.find((member) => member.name === "app")?.address,
+      },
+    ]);
+    expect(app.localPorts).toEqual([]);
+    expect(serverNetworkInputs(granted, "data", true)).toEqual(
+      serverNetworkInputs(base, "data", true),
+    );
+  });
+
   it("gives an extra server its services' ports, never dashboards", () => {
     const data = serverNetworkInputs(plan(), "data", true);
     expect(data.dashboardsOnNetwork).toBe(false);

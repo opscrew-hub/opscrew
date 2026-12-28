@@ -8,9 +8,9 @@
  * game's own server, when an approved host plan writes them there.
  */
 import { rm } from "node:fs/promises";
-import { isAbsolute, join } from "node:path";
+import { join } from "node:path";
 import { type SteamLogin, steamValueIssue } from "@opscrew/connector-ssh-host";
-import { listText, OpsCrewError, readTextIfExists, writeFileAtomic } from "@opscrew/core";
+import { listText, OpsCrewError, writeFileAtomic } from "@opscrew/core";
 import {
   type DeployPlan,
   GAME_STEAM_LOGIN_NAMES,
@@ -25,6 +25,7 @@ import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import { parseDotenv } from "../shared/app-env";
 import { readValidJson } from "../shared/files";
+import { readValuesFile } from "../shared/values-file";
 import type { AppValueRow } from "../values";
 
 type LoginName = (typeof GAME_STEAM_LOGIN_NAMES)[number];
@@ -65,11 +66,17 @@ async function writeSteamLogin(
   await writeFileAtomic(file, `${JSON.stringify(login)}\n`);
 }
 
-/** The values a script gives in the file `OPSCREW_APP_ENV_FILE` names, which win over the kept ones. */
+/**
+ * The values a script gives in the file `OPSCREW_APP_ENV_FILE` names, which win over the kept ones.
+ * @throws OpsCrewError `INVALID_INPUT` when that file is encrypted.
+ */
 async function givenLogin(deps: LoginDeps): Promise<StoredSteamLogin> {
   const file = deps.env.OPSCREW_APP_ENV_FILE?.trim();
   if (deps.interactive || !file) return {};
-  const text = await readTextIfExists(isAbsolute(file) ? file : join(deps.paths.root, file));
+  const text = await readValuesFile(deps, file, {
+    from: "script",
+    stopped: "Nothing was changed.",
+  });
   const values = parseDotenv(text ?? "");
   const given: StoredSteamLogin = {};
   for (const name of GAME_STEAM_LOGIN_NAMES) {

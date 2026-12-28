@@ -22,8 +22,8 @@ export const HOST_PLAN_SCHEMA_VERSION = 1;
  * `edge` only appears in a teardown (the edge goes with the last app). `drills` is the app's own
  * too, planned from `DesiredHost.drills` (and removed by a teardown). `check-key`, `monitoring`,
  * `beszel` and `alloy` are planned by `planAddon` (and removed by a teardown), `previews` by
- * `planAddon` alone, `network` and `network-filter` by `planNetwork` (and removed by a teardown or
- * an undo), `public-ssh` by `planPublicSsh`, `grant` by `planGrant`, and `uptime-report` by
+ * `planAddon` alone, `network`, `network-filter` and, before them, `admin-ports` (a native game's
+ * admin pages) by `planNetwork` (and removed by a teardown or an undo), `public-ssh` by `planPublicSsh`, `grant` by `planGrant`, and `uptime-report` by
  * `planUptimeReport` (and removed by a teardown or an undo). `data-volume` is planned by
  * `planDataVolume` alone: a storage server's volume, or the user's folder for it (feature 076);
  * `storage` by `planStorage` alone: the storage server's SFTP login and storage edge, after it.
@@ -41,6 +41,7 @@ export const HOST_STEP_IDS = [
   "web-filter",
   "network",
   "network-filter",
+  "admin-ports",
   "tailscale-mesh",
   "public-ssh",
   "fail2ban",

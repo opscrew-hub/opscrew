@@ -323,4 +323,23 @@ describe("createBattlEyeDialect (T9128)", () => {
       ),
     ).toMatchObject({ ok: true });
   });
+
+  it("never says nothing was sent when only saving the ban fails", async () => {
+    for (const save of ["none", "unknown"] as const) {
+      const { adapter, commands } = fakeAdapter((cmd) => {
+        if (cmd === "players") return { receipt: "answered", answer: BE_PLAYERS_TWO };
+        if (cmd === "writeBans") return { receipt: save, code: "unreachable" };
+        return { receipt: "acknowledged" };
+      });
+      const dialect = createBattlEyeDialect({ adapter, redact });
+      expect(
+        await dialect.run(
+          "players.ban-permanent",
+          { playerId: BE_GUID_ALICE, playerName: "Alice" },
+          { password: PASSWORD },
+        ),
+      ).toMatchObject({ ok: false, receipt: "acknowledged", code: "ambiguous" });
+      expect(commands.at(-1)).toBe("writeBans");
+    }
+  });
 });

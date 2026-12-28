@@ -614,7 +614,9 @@ For each port:
   - `agent` is for the port of the agent's `rcon`. The agent writes it into the game's config,
     together with [RCON's password](#the-rcon-password).
 - `public: false` marks a port only the server itself uses, such as RCON. OpsCrew keeps it apart
-  from the other games' ports and never opens it. Leave it out of `app.publicPorts`.
+  from the other games' ports and never opens it to the internet. Leave it out of `app.publicPorts`.
+  The port of [an admin page](#a-games-admin-page) is one too, and opens only to the devices you
+  choose.
 
 ### How OpsCrew picks the ports
 
@@ -710,6 +712,59 @@ But **every game's agent runs as the same login, `deploy`**, and so do the deplo
 the server. That login can become root through Docker. So a person who can change one game's deploy
 workflow, or has its deploy key, can reach every other game on the server: its worlds, its passwords
 and its agent's token. Put games on one server only when the same people look after all of them.
+
+## A game's admin page
+
+Some games have a web page for their admins. OpsCrew opens it to your own devices over the
+[private network](private-network.md#an-apps-own-admin-page), and never to the internet. List the
+page in `opscrew/plan.yaml`, then open it to a device:
+
+```yaml
+adminPorts:
+  - { name: dashboard, port: 8080 }
+```
+
+```bash
+npx opscrew vpn grant laptop dashboard
+```
+
+When you list the game's ports under [`linuxgsm.ports`](#tell-opscrew-about-the-games-ports), the
+page needs an entry there too, with `protocol: tcp` and `public: false`. When OpsCrew moves the
+game's ports, it moves the page with them. In `adminPorts`, write the port the page has now, so the
+moved one if the game's ports were already moved.
+
+Turn the page on and set its login first. For a game LinuxGSM runs without Docker, change the file
+in `/srv/gamesrv/<app>/serverfiles` on the server, then restart the game with
+`systemctl restart opscrew-gamesrv-<app>.service` or the agent's `restart`. If the game puts the old
+value back, [stop it before you change the file](#restarts-and-files-the-game-rewrites).
+
+| Game | Port | Turn the page on | The first login |
+|---|---|---|---|
+| 7 Days to Die (`sdtdserver`) | 8080, `WebDashboardPort` | `WebDashboardEnabled` to `true` in `sdtdserver.xml` | Join the game and enter `createwebuser` in its console |
+| Killing Floor 2 (`kf2server`) | 8080, `ListenPort` | `bEnabled=true` under `[IpDrv.WebServer]` in `KFGame/Config/kf2server/KFWeb.ini` | The user `Admin`, with `AdminPassword` under `[Engine.AccessControl]` in `KFGame/Config/kf2server/LinuxServer-KFGame.ini`. It is empty at first, so set it |
+| Killing Floor (`kfserver`) | 8075, `ListenPort` | It is on (`bEnabled` in `System/kfserver.ini`) | `AdminName`, which is `admin`, and `AdminPassword` under `[Engine.AccessControl]` in the same file. LinuxGSM writes a random password there when it installs the game |
+| Red Orchestra (`roserver`) | 8075, `ListenPort` | `bEnabled=True` in `system/roserver.ini` | `AdminName` and `AdminPassword` under `[Engine.AccessControl]` in the same file. Set both |
+| Unreal Tournament 99 (`ut99server`) | 8076, `ListenPort` | It is on (`bEnabled` in `System/ut99server.ini`) | `AdminUsername` and `AdminPassword` under `[UTServerAdmin.UTServerAdmin]` in the same file. Both are `admin` at first, so **change the password** |
+
+For the last four, `opscrew vpn grant` reads the password's line on the server. It stops while the
+password is empty or the one the game ships with, and never shows it. For 7 Days to Die and every
+other game it asks you.
+
+**What we couldn't confirm.** The table comes from the settings files LinuxGSM's project keeps for
+these games, and from community pages. We haven't tried any of these pages on a running server:
+
+- **7 Days to Die:** that the dashboard speaks plain HTTP, whether the server's console or Telnet can
+  make the first user too, and what a web user made by an ordinary player sees. A community wiki says
+  the game lets every player use `createwebuser`. Check who may use it in the game's
+  `serveradmin.xml`.
+- **Killing Floor 2:** the folder of `KFWeb.ini`, that the user is `Admin`, and that nobody can sign
+  in while the password is empty.
+- **Red Orchestra:** the values the game ships with. Read the file before you rely on the table.
+- **Killing Floor, Red Orchestra and Unreal Tournament 99:** how the page asks for the login. It may
+  be your browser's own login window.
+
+**Multi Theft Auto is not on the list.** Its admin page shares a port with the files its players
+download, so that port has to stay open to everyone.
 
 ## Moving a game server between Docker and native LinuxGSM
 
@@ -1858,7 +1913,7 @@ Which one an image takes:
 - **An image with RCON:** `rcon`. Most native game server images have it, such as itzg's Minecraft
   server (`itzg/minecraft-server`, RCON on port 25575 with its password in `RCON_PASSWORD`), and
   the servers of Source-engine games, ARK, Palworld, Factorio, Conan Exiles, Project Zomboid and
-  Squad.
+  Squad. Palworld and Conan Exiles also need [`rcon.zeroId`](#palworld-conan-exiles-and-humanitz-rconzeroid).
 - **A LinuxGSM image:** `linuxgsm`, with [`rcon.commands`](#answers-from-a-linuxgsm-image-rconcommands)
   when the game has RCON and you want its answers. (For a game LinuxGSM runs without Docker, see
   [RCON on bare metal](#rcon-on-bare-metal).)
@@ -1973,6 +2028,33 @@ the reach `console-command` already gives. And through the game container's insp
 the game's environment, RCON's password included, as redaction already requires; it still mounts
 none of the app's env files.
 
+### Palworld, Conan Exiles and HumanitZ (`rcon.zeroId`)
+
+A Source RCON answer normally has the number of the command it belongs to. These three games send 0 or
+the login's number instead, so in Docker every command runs but its reply says that no answer came. For
+them, set `zeroId: true`:
+
+```yaml
+rcon:
+  port: 25575
+  passwordVar: ADMIN_PASSWORD
+  protocol: source
+  zeroId: true
+```
+
+- **Only for these games.** Others, such as ARK, send messages nobody asked for with the number 0, and
+  with `zeroId` one of them could pass for an answer. It is off unless you set it.
+- **Where it works:** in Docker, with `protocol: source` or none, beside `console: rcon` or
+  [`rcon.commands`](#answers-from-a-linuxgsm-image-rconcommands). With a `dialect` or on bare metal the
+  plan is refused: there OpsCrew knows how the game answers. These games' player lists and kicks work
+  only on [bare metal](#rcon-on-bare-metal).
+- **What changes:** the agent opens a new connection for each command, waits up to 10 seconds for the
+  answer and takes everything the game sends until a pause of 0.4 seconds, up to 16 KiB. A late answer
+  to one command never counts as the next one's. The reply says `truncated: true` when the answer was
+  longer, or was cut off before that pause.
+- **Tried so far:** a real Palworld server in Docker answers this way. For Conan Exiles and HumanitZ it
+  rests on programs made for them.
+
 ### Answers from a LinuxGSM image (`rcon.commands`)
 
 With `console: linuxgsm` a command is typed into the game's console, and the reply only says that it
@@ -1997,7 +2079,7 @@ gameServer:
 
   | `protocol` | Games |
   |---|---|
-  | `source`, or left out | Source RCON over TCP: Source engine games, Minecraft, ARK, Palworld and others |
+  | `source`, or left out | Source RCON over TCP: Source engine games, Minecraft, ARK and others. Palworld, Conan Exiles and HumanitZ also need [`zeroId: true`](#palworld-conan-exiles-and-humanitz-rconzeroid) |
   | `bercon` | BattlEye's RCON over UDP: Arma 3, DayZ |
   | `webrcon` | Rust, a WebSocket over TCP |
   | `telnet` | 7 Days to Die, its Telnet console over TCP |
@@ -2516,11 +2598,11 @@ the game.
 | `name-shared` | More than one player on the roster or entry on the ban list matches that name under the game's rules (exact, without case, or by part), so nothing was sent | Refresh the list, or use the game's console directly if the plan grants it |
 | `ambiguous` | The game's answer wasn't one the agent knows | See `receipt`. With `none`, nothing changed. With `answered`, the command was sent: check before you try again |
 | `login-refused` | The game refused the password just now | Restart the game |
-| `login-timeout` | The game didn't answer the login | Check that the game has finished starting and that its RCON is on |
+| `login-timeout` | The game didn't answer the login. 7 Days to Die does this with a wrong password too, after refusing a first one | Check that the game has finished starting and that its RCON is on; for 7 Days to Die the password too |
 | `rcon-not-listening` | On bare metal: the game doesn't listen for RCON yet, so nothing was sent | Wait until the game has finished starting |
 | `rcon-port-taken` | On bare metal: a program of another user holds RCON's port, so the password wasn't sent | Stop that program, then restart the game |
 | `rcon-port-unknown` | On bare metal: the agent couldn't tell who holds RCON's port, so the password wasn't sent | Restart the agent's service (`opscrew-game-agent-<app>.service`) on the server |
-| `unreachable` | Nothing listens on RCON's port | Check that the game is running and uses the plan's port |
+| `unreachable` | Nothing listens on RCON's port. With a wrong password Rust closes the connection, which looks the same | Check that the game is running and uses the plan's port; for Rust the password too |
 | `refused-or-limited` | QuakeWorld's one answer for a wrong password and for too many commands at once, or Xonotic's for a wrong password and for a login a flood pushed out. Anyone on the internet can cause it | It most likely didn't run: check, then try again; restart the game if it stays |
 | `timeout-after-send`, `closed-after-send` | The command left, and no answer came back | It may have run: check before you try again |
 | `command-failed` | Satisfactory answered that the command failed | Read the error, which has the game's reason |

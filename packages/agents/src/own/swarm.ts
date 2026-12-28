@@ -4,6 +4,7 @@ import {
   type HostFacts,
   type SwarmConfigFile,
   type SwarmHostFacts,
+  type SwarmNetwork,
   type SwarmServiceUse,
   type SwarmServiceVersion,
   swarmStackName,
@@ -20,14 +21,15 @@ import {
   COMPANION_FOLDERS_SERVICE,
   isOwnSwarmPlan,
   oldCompanions,
-  portainerSecretVariables,
   type RenderedSwarmStack,
   type RuntimeContext,
   renderSwarmStack,
   SWARM_NEW_COMPANION,
   SWARM_RELEASE_SERVICE,
   swarmAppVariable,
+  swarmChecksHealthPath,
   swarmOneShots,
+  swarmOverlayEncrypted,
   swarmStackEnvKeys,
 } from "@opscrew/iac-templates";
 import { companionsOf, type DeployPlan, onGitHub, webProcessOf } from "@opscrew/plan-schema";
@@ -322,15 +324,51 @@ export function refuseOnOwnSwarm(
   );
 }
 
-/** What design says of the services' passwords in a stack on a Docker Swarm; none without any. */
-export function swarmPasswordLines(plan: DeployPlan): string[] {
-  const { target } = plan;
-  if (!("swarm" in target) || target.swarm !== true) return [];
-  const services = [...new Set(portainerSecretVariables(plan).map(({ service }) => service))];
-  if (services.length === 0) return [];
+/**
+ * What must be true of the Swarm's nodes for `target.overlayEncrypted`, said by design and before a
+ * deploy; none without it.
+ */
+export function swarmEncryptionWarnings(plan: Pick<DeployPlan, "target">): string[] {
+  if (!swarmOverlayEncrypted(plan)) return [];
   return [
-    `OpsCrew can't change the password of a service (${services.join(", ")}) on a Docker Swarm yet, not even after it leaked: \`opscrew rotate <service>\` refuses there. If you need that, choose a server without Swarm.`,
+    "target.overlayEncrypted encrypts the app's traffic between the Swarm's nodes (IPsec). The firewall of every node, and a cloud's own in front of it, must let IP protocol 50 (ESP) through between all of them, besides TCP 2377, TCP and UDP 7946 and UDP 4789; without it, services on different nodes can't reach each other. It works between Linux nodes only: on a Windows node, containers lose the network without an error. It costs CPU time and about 100 bytes of every packet. To turn it on or off for a stack that runs, its services and networks must be removed and made again: the app is down until the next deploy has finished.",
   ];
+}
+
+/**
+ * What a Swarm can't see of a new copy of the app when there are several and it can't ask the image
+ * for the health path (a minimal image without a shell or a program that fetches a page).
+ */
+export function swarmCopiesWarnings(plan: DeployPlan): string[] {
+  const copies = plan.app.replicas ?? 1;
+  if (copies === 1 || swarmChecksHealthPath(plan)) return [];
+  return [
+    `The app's image has nothing to check ${webProcessOf(plan)?.healthPath} with, so on the Swarm a new copy counts as good once its process has run for 30 seconds, whether or not it answers. An update that starts but can't serve visitors would replace all ${copies} copies. With your own Dockerfile and wget or curl in the image, the Swarm asks each copy first.`,
+  ];
+}
+
+/**
+ * The refusal when the stack's `networks`, as the Swarm has them now, are not as
+ * `target.overlayEncrypted` asks: `docker stack deploy` leaves a network that exists as it is, and
+ * says nothing. `steps`: how to have them made again on this target. `undefined` when they are.
+ */
+export function swarmEncryptionRefusal(
+  plan: Pick<DeployPlan, "app" | "target" | "environment">,
+  networks: readonly SwarmNetwork[],
+  steps: string,
+): OpsCrewError | undefined {
+  const wanted = swarmOverlayEncrypted(plan);
+  const other = networks.filter(({ encrypted }) => encrypted !== wanted).map(({ name }) => name);
+  if (other.length === 0) return undefined;
+  const file = planFile(plan);
+  const [are, asks, back] = wanted
+    ? ["not encrypted", "asks for encryption", `remove target.overlayEncrypted from ${file}`]
+    : ["encrypted", "doesn't ask for it", `set target.overlayEncrypted to true in ${file}`];
+  return new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `The app's networks on the Docker Swarm (${listText(other)}) are ${are}, and ${file} ${asks} (target.overlayEncrypted). Docker can't change a network that exists: a deploy would leave them as they are and not say so. Nothing on the Swarm was changed.`,
+    { hint: `${steps} To leave them as they are, ${back}.` },
+  );
 }
 
 /** Swarm's words for the state of a service's last update, where it says more than "done". */

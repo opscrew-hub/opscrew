@@ -37,6 +37,7 @@ import {
 } from "@opscrew/core";
 import { runnerLabel } from "@opscrew/iac-templates";
 import {
+  APP_SERVER,
   type DeployPlan,
   environmentsOf,
   RUNNER_HOST_NAME_MESSAGE,
@@ -58,6 +59,7 @@ import {
   SshLoginSchema,
   withKeyPath,
 } from "../shared";
+import { type GivenHostKey, readHostKeys } from "../shared/host-keys";
 import { refuseMailServer } from "../shared/mail-server";
 import {
   connectPinnedLogin,
@@ -301,8 +303,8 @@ function machineArch(facts: HostFacts, name: string): "amd64" | "arm64" {
 }
 
 /**
- * Connects to the machine with its recorded login, the pinned host key (asked for, or given with
- * `hostKey`, at first contact; {@link connectPinnedLogin}), then inspects it read-only, audited
+ * Connects to the machine with its recorded login, the pinned host key (asked for, or `given` with
+ * `--host-key`, at first contact; {@link connectPinnedLogin}), then inspects it read-only, audited
  * without its address. `pin` records a newly confirmed key.
  */
 async function connectMachine(
@@ -310,7 +312,7 @@ async function connectMachine(
   machine: { name: string; login: SshLogin },
   options: {
     pin: (hostKey: string) => Promise<void>;
-    hostKey?: string | undefined;
+    given?: GivenHostKey | undefined;
     services?: RunnerHostServices | undefined;
     phase?: PhaseName;
   },
@@ -326,7 +328,7 @@ async function connectMachine(
       pin: options.pin,
       words,
     },
-    { hostKey: options.hostKey, services: options.services },
+    { given: options.given, services: options.services },
   );
   const facts = await inspectOwnHost(deps, session, {
     services: options.services,
@@ -334,6 +336,20 @@ async function connectMachine(
     machine: { noun: words.noun, target: `runner machine ${name}` },
   });
   return { session, facts };
+}
+
+/** The fingerprint `flag` (`--host-key`) gives for the runner machine `name`: one, with no server. */
+function machineHostKey(flag: string, name: string): GivenHostKey | undefined {
+  const keys = readHostKeys(flag, undefined);
+  const other = [...keys.keys()].find((server) => server !== APP_SERVER);
+  if (other !== undefined) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `--host-key names the server ${other}, but this command connects only to the runner machine ${name}. OpsCrew did not connect.`,
+      { hint: "Pass the machine's own fingerprint alone: --host-key SHA256:…" },
+    );
+  }
+  return keys.get(APP_SERVER);
 }
 
 /** {@link connectMachine} for a recorded machine; a newly confirmed key is written to its record. */
@@ -577,6 +593,7 @@ export async function addRunnerHost(
     sameAddress && earlier.login.hostKey !== undefined
       ? { ...login, hostKey: earlier.login.hostKey }
       : login;
+  const given = input.hostKey === undefined ? undefined : machineHostKey(input.hostKey, name);
   const url = checkedRepositoryUrl(await runnerPlace(deps));
   let pinned = known.hostKey;
   const { session, facts } = await connectMachine(
@@ -587,7 +604,7 @@ export async function addRunnerHost(
       pin: async (hostKey) => {
         pinned = hostKey;
       },
-      hostKey: input.hostKey,
+      given,
       services: input.services,
       phase: "provision",
     },

@@ -273,4 +273,29 @@ describe("createRustDialect (T9121, T9132)", () => {
     expect(removeTooBig.error).toContain("too many entries");
     expect(big.commands).toEqual(["banlistex", "banlistex"]);
   });
+
+  it("never says nothing was sent when only saving the bans fails", async () => {
+    for (const save of ["none", "unknown"] as const) {
+      const { adapter, commands } = fakeAdapter((cmd) => {
+        if (cmd === "playerlist") return { receipt: "answered", answer: RUST_PLAYERLIST_TWO };
+        if (cmd === "banlistex") return { receipt: "answered", answer: RUST_BANLISTEX_TWO };
+        if (cmd.startsWith("banid ")) return { receipt: "answered", answer: RUST_BAN_OK };
+        if (cmd.startsWith("unban ")) return { receipt: "answered", answer: RUST_UNBAN_OK };
+        return { receipt: save, code: "unreachable" };
+      });
+      const dialect = createRustDialect({ adapter, redact });
+      expect(
+        await dialect.run(
+          "players.ban-permanent",
+          { playerId: RUST_STEAM_ALICE, playerName: "Alice" },
+          { password: PASSWORD },
+        ),
+      ).toMatchObject({ ok: false, receipt: "answered", code: "ambiguous" });
+      expect(commands.at(-1)).toBe("server.writecfg");
+      expect(
+        await dialect.run("bans.remove", { identityId: RUST_STEAM_ALICE }, { password: PASSWORD }),
+      ).toMatchObject({ ok: false, receipt: "answered", code: "ambiguous" });
+      expect(commands.at(-1)).toBe("server.writecfg");
+    }
+  });
 });

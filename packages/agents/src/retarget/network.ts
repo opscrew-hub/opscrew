@@ -48,6 +48,7 @@ import {
   generatedValuesFile,
   recordGeneratedEntries,
 } from "../shared/app-secrets";
+import { elsewhere } from "../shared/host-keys";
 import { connectAndInspectOwnServer } from "../shared/own-server";
 import { networkSshPort } from "../shared/server-address";
 import { extraServers } from "../shared/servers";
@@ -245,7 +246,7 @@ async function otherServers(session: MoveSession, plan: DeployPlan): Promise<Net
     const ownerPlan = await readArtifact("plan", owner.paths.files.plan);
     servers.push(
       await serverForNetwork(
-        { ...deps, paths: owner.paths },
+        elsewhere(deps, owner.paths),
         { ...reach, plan: ownerPlan },
         owner.server,
       ),

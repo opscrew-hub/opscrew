@@ -24,6 +24,7 @@ import { ownEngineEnv, ownTarget } from "../provision/own";
 import { previewDeploymentFiles } from "../provision/render";
 import { requireStorageKey } from "../provision/storage";
 import { hasDeployment, stringOutput } from "../shared";
+import { withHostKey } from "../shared/host-keys";
 import { stateHoldsNothing } from "../shared/infra-state";
 import { leftPoolLine, unreadPoolLine } from "../shared/pool-record";
 import { appDeployed } from "../status/run";
@@ -100,7 +101,8 @@ const NO_CLOUD_RESOURCES_NOTE =
  * In a preview environment it also compares the recipe on the preview server with the committed
  * one (`previewRecipeDrift`).
  */
-export async function runDrift(deps: PhaseDeps, options: DriftOptions = {}): Promise<DriftReport> {
+export async function runDrift(given: PhaseDeps, options: DriftOptions = {}): Promise<DriftReport> {
+  const deps = await withHostKey(given, options.hostKey);
   const plan = await readArtifact("plan", deps.paths.files.plan);
   try {
     return await driftOf(deps, plan, options);
@@ -261,6 +263,7 @@ async function driftOf(
       ...(tunnelId !== undefined ? { tunnelId } : {}),
       ...(services.cloudflare !== undefined ? { cloudflare: services.cloudflare } : {}),
     });
+    notes.push(...(host.notes ?? []));
   } else {
     // A mail server's containers are mailcow's own (compared below).
     const components =

@@ -1,5 +1,14 @@
 import { connect, createServer, type Server, type Socket } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
+import { CONAN_LIST_TWO } from "../game-rcon/__fixtures__/conan/answers";
+import {
+  PALWORLD_LIST_AFTER_KICK_BOB,
+  PALWORLD_LIST_TWO,
+  PALWORLD_STEAM_BOB,
+} from "../game-rcon/__fixtures__/palworld/answers";
+import { createCommandSessionAdapter } from "../game-rcon/adapter";
+import { createConanDialect } from "../game-rcon/dialects/conan";
+import { createPalworldDialect } from "../game-rcon/dialects/palworld";
 import { runSourceCommand, SOURCE_CONSOLE_LIMITS, type SourceConsoleOptions } from "./console";
 
 /** One console command over Source RCON against a fake game (#600). */
@@ -198,6 +207,135 @@ describe("runSourceCommand", () => {
       socket.write(packet(2, 2, "login"));
     });
     expect(await other.run("status")).toMatchObject({ receipt: "unknown" });
+  });
+
+  it("takes nothing that came before the command as its answer, whole or in part", async () => {
+    const early = packet(0, 0, "Welcome, admin");
+    for (const here of [early.length, 9]) {
+      const { run } = await game(
+        (socket) => {
+          socket.write(early.subarray(here));
+          socket.write(packet(0, 0, "players: 0"));
+        },
+        (socket) => socket.write(Buffer.concat([packet(0, 2, ""), early.subarray(0, here)])),
+      );
+      expect(await run("Info", PASSWORD, { zeroId: true })).toEqual({
+        receipt: "answered",
+        answer: "players: 0",
+      });
+    }
+  });
+
+  it("says that an answer is cut unless a pause or the game's close after a packet ends it", async () => {
+    const part = packet(0, 0, "one ");
+    const limits = { ...SOURCE_CONSOLE_LIMITS, answerMs: 400, quietMs: 100, totalMs: 600 };
+    const cut = { receipt: "answered", answer: "one ", truncated: true };
+    const answering = async (rest: (socket: Socket) => void) => {
+      const { run } = await game((socket) => {
+        socket.write(part);
+        rest(socket);
+      });
+      return run("Info", PASSWORD, { zeroId: true, limits });
+    };
+    const next = packet(0, 0, "two");
+    // Half a packet, then nothing more or the end; and a packet that is none.
+    expect(await answering((socket) => socket.write(next.subarray(0, 14)))).toEqual(cut);
+    expect(await answering((socket) => socket.end(next.subarray(0, 14)))).toEqual(cut);
+    expect(await answering((socket) => socket.write(Buffer.alloc(8)))).toEqual(cut);
+    // The rest of a packet may take longer than the pause.
+    expect(
+      await answering((socket) => {
+        socket.write(next.subarray(0, 14));
+        setTimeout(() => socket.write(next.subarray(14)), 250);
+      }),
+    ).toEqual({ receipt: "answered", answer: "one two" });
+    // A game that never stops sending.
+    const endless = await answering((socket) => {
+      const timer = setInterval(() => socket.write(part), 50);
+      socket.on("close", () => clearInterval(timer));
+    });
+    expect(endless).toMatchObject({ receipt: "answered", truncated: true });
+  });
+
+  it("never takes a late answer to one command of a session as the next one's", async () => {
+    const { run, commands } = await game((socket, _id, command) => {
+      socket.write(packet(0, 0, `${command}: first`));
+      setTimeout(() => {
+        if (!socket.destroyed) socket.write(packet(0, 0, `${command}: late`));
+      }, 300);
+    });
+    const adapter = createCommandSessionAdapter("source", (command, password) =>
+      run(command, password, { zeroId: true }),
+    );
+    expect(
+      await adapter.runSession([{ command: "Info" }, { command: "Save" }], { password: PASSWORD }),
+    ).toEqual([
+      { receipt: "answered", answer: "Info: first" },
+      { receipt: "answered", answer: "Save: first" },
+    ]);
+    // Without an answer to the first command, the second never leaves.
+    const silent = await game((socket) =>
+      setTimeout(() => {
+        if (!socket.destroyed) socket.write(packet(0, 0, "late"));
+      }, 600),
+    );
+    const slow = createCommandSessionAdapter("source", (command, password) =>
+      silent.run(command, password, { zeroId: true }),
+    );
+    expect(
+      await slow.runSession([{ command: "Info" }, { command: "Save" }], { password: PASSWORD }),
+    ).toEqual([
+      { receipt: "unknown", code: "timeout-after-send" },
+      { receipt: "none", code: "timeout-after-send" },
+    ]);
+    expect(silent.commands).toEqual(["Info"]);
+    expect(commands).toEqual(["Info", "Save"]);
+  });
+
+  it("carries Palworld's and Conan Exiles' player lists and kicks", async () => {
+    let kicked = false;
+    const palworld = await game((socket, _id, command) => {
+      if (command.startsWith("KickPlayer")) kicked = true;
+      const roster = kicked ? PALWORLD_LIST_AFTER_KICK_BOB : PALWORLD_LIST_TWO;
+      socket.write(packet(0, 0, command === "ShowPlayers" ? roster : "Kicked."));
+    });
+    const dialect = createPalworldDialect({
+      adapter: createCommandSessionAdapter("source", (command, password) =>
+        palworld.run(command, password, { zeroId: true }),
+      ),
+      redact: (text) => text,
+    });
+    const [, bob] = PALWORLD_LIST_TWO.split("\n").slice(1);
+    const playerName = bob?.split(",")[0] ?? "";
+    expect(await dialect.run("players.list", {}, { password: PASSWORD })).toMatchObject({
+      ok: true,
+    });
+    expect(
+      await dialect.run(
+        "players.kick",
+        { playerId: PALWORLD_STEAM_BOB, playerName },
+        { password: PASSWORD },
+      ),
+    ).toMatchObject({ ok: true });
+    expect(palworld.commands).toEqual([
+      "ShowPlayers",
+      "ShowPlayers",
+      `KickPlayer ${PALWORLD_STEAM_BOB}`,
+      "ShowPlayers",
+    ]);
+
+    // Conan Exiles: the login has id 0, and an answer the login's id and type.
+    const conan = await game(
+      (socket) => socket.write(packet(1, 2, CONAN_LIST_TWO)),
+      (socket) => socket.write(packet(0, 2, "Authenticated.")),
+    );
+    const own = createConanDialect({
+      adapter: createCommandSessionAdapter("source", (command, password) =>
+        conan.run(command, password, { zeroId: true }),
+      ),
+      redact: (text) => text,
+    });
+    expect(await own.run("players.list", {}, { password: PASSWORD })).toMatchObject({ ok: true });
   });
 
   it("masks the answer before it cuts it", async () => {

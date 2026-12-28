@@ -137,6 +137,10 @@ const ufwEnabled: HostCheck = {
   },
 };
 
+/** What to know of a native game's admin page (feature 120), which stays a finding. */
+const GAME_PAGE_REMEDIATION =
+  "If it is the admin page of a game that runs without Docker, there is no container to change: the game listens on every address, and the firewall (ufw) keeps the port closed to everyone but the devices you grant.";
+
 function listeningPortsCheck(publicTcpPorts: readonly number[] = []): HostCheck {
   const extra = [...new Set(publicTcpPorts)].sort((a, b) => a - b);
   const allowed = new Set([22, 80, 443, ...extra]);
@@ -156,7 +160,7 @@ function listeningPortsCheck(publicTcpPorts: readonly number[] = []): HostCheck 
             this,
             "fail",
             `Unexpected ports listen on public addresses: ${unexpected.join(", ")}.`,
-            "Do not publish container ports other than Caddy's 80/443 or ports declared in app.publicPorts; reach databases over the internal Docker network.",
+            `Do not publish container ports other than Caddy's 80/443 or ports declared in app.publicPorts; reach databases over the internal Docker network. ${GAME_PAGE_REMEDIATION}`,
           );
     },
   };
@@ -379,7 +383,7 @@ function ownListeningPorts(own: OwnServerHardening): HostCheck {
             this,
             "fail",
             `Unexpected ports listen on public addresses: ${unexpected.join(", ")} (SSH uses ${ssh.join(", ")}).`,
-            "Do not publish container ports other than Caddy's or ports declared in app.publicPorts; reach databases over the internal Docker network. If it is a service of yours that must be reachable, make sure the firewall (ufw) lets in only what it should.",
+            `Do not publish container ports other than Caddy's or ports declared in app.publicPorts; reach databases over the internal Docker network. If it is a service of yours that must be reachable, make sure the firewall (ufw) lets in only what it should. ${GAME_PAGE_REMEDIATION}`,
           );
     },
   };

@@ -641,6 +641,40 @@ describe("the network's devices and grants", () => {
     ).toBe(true);
   });
 
+  it("grants a page with access admin, and nothing else with it (feature 120)", async () => {
+    const withGrant = async (change: Record<string, unknown>) => ({
+      ...(await withNetwork((n) => ({ ...n, grants: [{ ...n.grants[0], ...change }] }))),
+      companions: [
+        {
+          name: "search",
+          image: { repository: "example/search", tag: "1", digest: `sha256:${"a".repeat(64)}` },
+          memoryMb: 256,
+        },
+      ],
+      adminPorts: [{ name: "search-admin", port: 9001, companion: "search" }],
+    });
+    const page = { service: "search-admin", access: "admin" };
+    expect(DeployPlanSchema.safeParse(await withGrant(page)).success).toBe(true);
+    expect(
+      issues(DeployPlanSchema.safeParse(await withGrant({ ...page, access: "full" }))),
+    ).toEqual([
+      {
+        path: "network.grants.0.access",
+        message:
+          'must be admin: "search-admin" is an admin page (adminPorts), which has no login to limit',
+      },
+    ]);
+    expect(
+      issues(DeployPlanSchema.safeParse(await withGrant({ service: "db", access: "admin" }))),
+    ).toEqual([
+      {
+        path: "network.grants.0.access",
+        message:
+          'can\'t be admin: "db" is no page in adminPorts; use read-only or full for a database or cache, or for a page you took out, list it again and close it first (opscrew vpn revoke laptop db)',
+      },
+    ]);
+  });
+
   it("allows devices and grants on a network with no extra server", async () => {
     const plan = await splitPlan();
     const result = DeployPlanSchema.safeParse({

@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ApprovalRequest } from "@opscrew/contracts";
 import { findExecutable, NodeCommandRunner, OpsCrewError } from "@opscrew/core";
+import { gitCryptBlob } from "@opscrew/core/testing";
 import { DEPLOY_PAUSED_VARIABLE } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
@@ -208,6 +209,18 @@ describe.skipIf(!git)("an app whose own server is lost with its data", () => {
     const error = await caught(w.move(w.lose));
     expect(error.message).toContain("STRIPE_SECRET_KEY");
     expect(error.hint).toContain("opscrew secrets restore");
+    expect(w.asked).toEqual([]);
+    await expectUntouched(w, before);
+  });
+
+  it("stops at an encrypted values file, before it asks the server (116)", async () => {
+    const w = await lostWorld();
+    await writeFile(join(w.root, "production.env"), gitCryptBlob());
+    const before = await snapshot(w);
+    const error = await caught(w.move(w.lose));
+    expect(error.code).toBe("INVALID_INPUT");
+    expect(error.message).toContain("production.env is encrypted with git-crypt");
+    expect(error.hint).toContain("git-crypt unlock");
     expect(w.asked).toEqual([]);
     await expectUntouched(w, before);
   });

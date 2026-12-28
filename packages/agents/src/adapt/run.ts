@@ -14,12 +14,13 @@ import {
   isUserFacingError,
   OpsCrewError,
   plural,
+  readOpenedFiles,
   readTextIfExists,
   toPosixRelative,
   writeFileAtomic,
 } from "@opscrew/core";
 import { detectSite, listProjectFiles } from "@opscrew/detect";
-import type { RenderedFile } from "@opscrew/iac-templates";
+import { dockerignore, type RenderedFile } from "@opscrew/iac-templates";
 import {
   appBranch,
   type CodeChangeKind,
@@ -36,7 +37,14 @@ import { appFlag } from "../apps/choice";
 import type { PhaseDeps } from "../context";
 import { backgroundJobsWarning } from "../design/background-jobs";
 import { type CodeChange, readScanReport } from "../design/code-changes";
-import { filesInBuildContext, patchDockerignore, patchEnvExample } from "../design/dockerignore";
+import {
+  analyzeOpenedFiles,
+  filesInBuildContext,
+  keepOpenedOut,
+  openedFilesError,
+  patchDockerignore,
+  patchEnvExample,
+} from "../design/dockerignore";
 import { imageNpmTokens } from "../design/npm-tokens";
 import { releaseCommandNote } from "../design/release";
 import { scanSecrets } from "../provision/checklist";
@@ -405,6 +413,16 @@ async function adapt(deps: PhaseDeps, options: RunAdaptOptions): Promise<AdaptRe
     }
   }
 
+  // Files Git keeps encrypted that are plain text here stay out of the image (feature 116).
+  const opened = readOpenedFiles(join(paths.root, plan.app.buildContext));
+  for (const change of plan.codeChanges) {
+    if (change.kind !== "dockerignore" || change.status !== "pending") continue;
+    const existing = await readTextIfExists(join(paths.root, change.path));
+    if (existing === undefined) continue;
+    const { letThrough } = analyzeOpenedFiles(existing, opened);
+    if (letThrough.length > 0) throw openedFilesError(change.path, letThrough);
+  }
+
   const baseBranch = original === "HEAD" ? await git.defaultBranch() : original;
   const { branch, originChecked } = await pickBranch(git, key, originCheck);
   await git.createBranch(branch);
@@ -457,7 +475,12 @@ async function adapt(deps: PhaseDeps, options: RunAdaptOptions): Promise<AdaptRe
   for (const change of templated) {
     // Written at the change's path, which design sets to where the plan's build expects it. Only
     // the Dockerfile is rendered for the analysed app's folder.
-    const template = templateFor(change, rendered);
+    const template =
+      templateFor(change, rendered) ??
+      // The Code-change agent never writes the file that keeps the opened files out.
+      (change.kind === "dockerignore" && opened.ignorePatterns.length > 0
+        ? { path: ".dockerignore", content: dockerignore(facts, false), kind: "docker" as const }
+        : undefined);
     if (change.kind === "dockerfile" && template !== undefined && template.path !== change.path) {
       warn(
         `The plan puts the ${change.kind} at ${change.path}, but OpsCrew would render it at ${template.path} for the analysed app. If you changed which app to deploy, run \`opscrew design\` again.`,
@@ -474,18 +497,20 @@ async function adapt(deps: PhaseDeps, options: RunAdaptOptions): Promise<AdaptRe
         const tokens = await imageNpmTokens(paths.root, facts, plan.app.build);
         const keepOut = tokens?.use === "ignored" ? tokens.files : undefined;
         const patched = patchDockerignore(existing, contextFiles, keepOut);
+        const kept = keepOpenedOut(patched.content, opened);
+        const added = patched.missing.length + kept.missing.length;
         const conflictNote =
           patched.conflicts.length > 0
             ? `${change.path} has custom negation rules that conflict with OpsCrew's protective exclusions (${patched.conflicts.join(", ")}); OpsCrew left those untouched. Those files still go into the image; remove the \`!\` line if they hold secrets.`
             : undefined;
         if (conflictNote !== undefined) warn(conflictNote);
-        if (patched.changed) {
-          await writeFileAtomic(join(paths.root, change.path), patched.content);
+        if (added > 0) {
+          await writeFileAtomic(join(paths.root, change.path), kept.content);
           editedFiles.push(change.path);
           set(
             change,
             "applied",
-            `Updated ${change.path} with ${plural(patched.missing.length, "missing protective exclusion")} while preserving existing rules.${conflictNote === undefined ? "" : ` ${conflictNote}`}`,
+            `Updated ${change.path} with ${plural(added, "missing protective exclusion")} while preserving existing rules.${conflictNote === undefined ? "" : ` ${conflictNote}`}`,
           );
           byOpsCrew.add(change.id);
         } else {
@@ -521,7 +546,11 @@ async function adapt(deps: PhaseDeps, options: RunAdaptOptions): Promise<AdaptRe
         set(change, "skipped", `${change.path} already exists; OpsCrew left it as it is.`);
       }
     } else {
-      toWrite.push({ ...template, path: change.path });
+      const content =
+        change.kind === "dockerignore"
+          ? keepOpenedOut(template.content, opened).content
+          : template.content;
+      toWrite.push({ ...template, path: change.path, content });
       set(change, "applied", "Written by OpsCrew from its template for this stack.");
       byOpsCrew.add(change.id);
     }

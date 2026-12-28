@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { hostPlanHash } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
 import { findExecutable } from "@opscrew/core";
-import { fakeSecret } from "@opscrew/core/testing";
+import { fakeSecret, sopsDotenv, sopsValue } from "@opscrew/core/testing";
 import {
   type DeployPlan,
   DeployPlanSchema,
@@ -390,6 +390,48 @@ describe.skipIf(!findExecutable("git"))(
     });
   },
 );
+
+describe.skipIf(!findExecutable("git"))("provision with an encrypted values file (116)", () => {
+  const encrypted = sopsDotenv({ STRIPE_SECRET_KEY: sopsValue("stripe") });
+
+  it("stops before anything changes or is asked, and still plans", async () => {
+    const s = await deployed(testPlan({ deployed: true }));
+    await writeFile(join(s.root, "production.env"), encrypted);
+    await expect(runProvision(s.deps, { services: s.services })).rejects.toMatchObject({
+      code: "INVALID_INPUT",
+      message: expect.stringMatching(
+        /^production\.env is encrypted with SOPS.*Nothing was changed\.$/,
+      ),
+    });
+    expect(s.handler.requests).toEqual([]);
+    expect(s.engine.calls).toEqual([]);
+    expect(s.host.applies).toEqual([]);
+    expect(s.ran.filter((text) => /opscrew-host: \S*apply/.test(text))).toEqual([]);
+
+    await runProvision(s.deps, { services: s.services, planOnly: true });
+    expect(s.engine.calls).toContain("plan");
+  });
+
+  it("goes on with --no-secrets, which reads no values file", async () => {
+    const s = await deployed(testPlan({ deployed: true }));
+    await writeFile(join(s.root, "production.env"), encrypted);
+    await runProvision(s.deps, { services: s.services, secrets: false });
+    expect(s.engine.calls).toContain("plan");
+  });
+
+  it("stops at the scheduled drill's encrypted .env.preview too", async () => {
+    const plan = DeployPlanSchema.parse({
+      ...testPlan({ deployed: true }),
+      snapshots: { schedule: { every: "daily", keep: 2 }, drills: { schedule: "weekly" } },
+    });
+    const s = await deployed(plan);
+    await writeFile(join(s.root, ".env.preview"), encrypted);
+    await expect(runProvision(s.deps, { services: s.services })).rejects.toThrow(
+      ".env.preview is encrypted with SOPS",
+    );
+    expect(s.engine.calls).toEqual([]);
+  });
+});
 
 describe("what a plan-only run says is unfinished", () => {
   it("names a move until it switched", () => {

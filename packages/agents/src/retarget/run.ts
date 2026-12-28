@@ -23,6 +23,7 @@ import { lostWritesNote, requireNoCopiesElsewhere, requireNoRemovedServers } fro
 import { requireNoSharedPreviews } from "../previews/host";
 import { requireNoCloudflareMove } from "../provision/guard";
 import { platformBesideGitHub } from "../shared/git-platform";
+import { withMoveHostKeys } from "../shared/host-keys";
 import { refuseMailServer } from "../shared/mail-server";
 import { managedDeployed } from "../shared/managed-cloud";
 import { runPhase } from "../shared/phase-status";
@@ -286,9 +287,10 @@ async function requireOnGitHub(deps: PhaseDeps, plan: DeployPlan): Promise<void>
  * services has its own steps too (`runCloudMove`), and so has one from there to a server (`runBackMove`).
  */
 export async function runRetarget(
-  deps: PhaseDeps,
+  given: PhaseDeps,
   options: RetargetOptions = {},
 ): Promise<RetargetResult> {
+  const deps = await withMoveHostKeys(given, options.hostKey);
   const plan = await readArtifact("plan", deps.paths.files.plan);
   if (options.confirmOff !== undefined && plan.retarget === undefined) {
     requireConfirmOff(options.confirmOff, options.serverLost !== undefined);

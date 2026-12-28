@@ -24,6 +24,7 @@ import {
 } from "../scaling/copies";
 import { checkResult } from "../shared";
 import { createdCopiesLeftOut } from "../shared/created-copies";
+import { HostKeyStop } from "../shared/host-keys";
 import { appServers } from "../shared/servers";
 import { handshakeText, notReadText, serviceWords } from "../status/network";
 import {
@@ -183,7 +184,7 @@ export async function serverChecks(
       running.set(server, read.services);
       reads.set(server, read);
     } catch (error) {
-      if (!isUserFacingError(error)) throw error;
+      if (!isUserFacingError(error) || error instanceof HostKeyStop) throw error;
       unreachable.add(server);
       reads.set(server, { error: errorText(error) });
     }

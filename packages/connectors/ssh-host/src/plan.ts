@@ -12,6 +12,13 @@ import {
 } from "@opscrew/core";
 import { z } from "zod";
 import { addonTaken, alloyLegacyBlocked, keyFingerprint, ownerGone } from "./addons";
+import {
+  type AdminPortsParams,
+  adminPortRules,
+  adminPortRulesOn,
+  adminPortsBlocker,
+  pagesOpened,
+} from "./admin-ports";
 import { needsEnvOf, type SharedAlloyMeta, SharedAlloyMetaSchema } from "./alloy-shared";
 import { autoscaleStep, autoscaleTeardownStep, autoscaleUndoStep, poolStepOf } from "./autoscale";
 import {
@@ -70,6 +77,7 @@ import {
   TUNNEL_APP_PORT,
   tunnelDir,
   tunnelProject,
+  UFW_ADMIN_PAGE_COMMENT,
   UFW_NETWORK_COMMENT,
   UFW_NETWORK_LOCAL_COMMENT,
   UFW_NETWORK_SSH_COMMENT,
@@ -145,6 +153,7 @@ import {
   LB_PRIVATE_INTERFACE,
   type NetworkFilterParams,
   NetworkFilterParamsSchema,
+  type NetworkFilterRule,
   networkFilterChain,
   networkFilterFields,
   networkFilterScriptPath,
@@ -344,6 +353,7 @@ const APP_STEPS: ReadonlySet<HostStepId> = new Set([
   "tunnel-connector",
   "network",
   "network-filter",
+  "admin-ports",
   "grant",
 ]);
 
@@ -3897,7 +3907,8 @@ export function planUndo(
 
 /**
  * Steps that remove the private networks of the interfaces `ifaces` (named in the host record):
- * each interface's filter, then the interface, leaving Docker's drop-in for the recorded
+ * OpsCrew's ufw rules for admin pages on it when there are any (120), each interface's filter, then
+ * the interface, leaving Docker's drop-in for the recorded
  * interfaces that stay.
  */
 function networkRemovals(
@@ -3908,7 +3919,24 @@ function networkRemovals(
   const staying = Object.keys(facts.record?.networks ?? {})
     .filter((iface) => !ifaces.includes(iface))
     .sort();
-  return [...ifaces].sort().flatMap((iface) => interfaceRemoval(iface, staying, scope));
+  return [...ifaces].sort().flatMap((iface) => {
+    const pages = adminPortRulesOn(facts, iface);
+    return [
+      ...(pages.length === 0
+        ? []
+        : [
+            step(
+              "admin-ports",
+              `Close the game's admin pages to every device on ${iface}`,
+              "change",
+              { interface: iface, remove: true },
+              `OpsCrew's own ufw rules go (${pages.map((rule) => `ufw allow ${rule}`).join("; ")}). Your own rules stay.`,
+              scope,
+            ),
+          ]),
+      ...interfaceRemoval(iface, staying, scope),
+    ];
+  });
 }
 
 /**
@@ -4068,10 +4096,20 @@ function networkFilterStep(
 ): HostStep {
   const rules = sortedRules(p.rules);
   const ports = rules.map((rule) => String(rule.port));
+  // An admin page's port (120) is named with its page and devices, apart from the services'.
+  const services = rules.flatMap((rule) => (rule.page === undefined ? [String(rule.port)] : []));
+  const pages = pagesOpened(rules, p.address);
   const title =
     ports.length === 0
       ? `Drop every new connection to ${p.address} on the private network: nothing is published there`
-      : `Let only the app's servers and the devices granted access reach TCP ${ports.length === 1 ? "port" : "ports"} ${listText(ports)} on ${p.address}`;
+      : [
+          ...(services.length === 0
+            ? []
+            : [
+                `Let only the app's servers and the devices granted access reach TCP ${services.length === 1 ? "port" : "ports"} ${listText(services)} on ${p.address}`,
+              ]),
+          ...(pages === "" ? [] : [pages]),
+        ].join(". ");
   const who = rules
     .map(
       (rule) => `${rule.port} from ${rule.sources.length > 0 ? listText(rule.sources) : "no one"}`,
@@ -4084,6 +4122,49 @@ function networkFilterStep(
     blocker,
     networkFilterInPlace(facts, p),
     `OpsCrew's chain ${networkFilterChain(p.interface)}, jumped to from Docker's DOCKER-USER, ${ports.length === 0 ? "drops every" : `admits new connections to ${p.address} only from the addresses listed per port (${who}) and drops every other`} new connection to ${p.address}, on any port, whichever interface it arrives on. ${networkFilterScriptPath(p.interface)} rebuilds it in one change; ${networkFilterService(p.interface)} runs it at boot before Docker, and Docker requires that unit, so Docker never publishes a port on the private address without the filter.`,
+  );
+}
+
+/**
+ * The `admin-ports` step of `planNetwork` (120): the devices' ufw rules to a native game's pages;
+ * without a rule left, OpsCrew's own go. With `closing` it only takes rules away and adds none, and
+ * its script says when ufw is off on a server OpsCrew created, which the facts don't show.
+ */
+function adminPortsStep(
+  facts: HostFacts,
+  p: AdminPortsParams,
+  blocker: HostFinding | undefined,
+  closing: boolean,
+): HostStep {
+  const wanted = adminPortRules(p);
+  const found = adminPortRulesOn(facts, p.interface);
+  if (closing) {
+    const gone = found.filter((rule) => !wanted.includes(rule));
+    return networkStep(
+      "admin-ports",
+      `Close the game's admin pages on ${p.address} to every device that isn't granted them`,
+      {
+        ...networkFilterFields({ ...p, rules: [...p.rules] }),
+        closing: true,
+        ...(facts.privilege === "docker" ? { sayUfwOff: true } : {}),
+      },
+      blocker,
+      facts.network !== null && gone.length === 0,
+      `OpsCrew's own ufw rules for devices no longer granted a page are removed${gone.length === 0 ? "" : ` (${gone.map((rule) => `ufw allow ${rule}`).join("; ")})`}. None is added. Your own rules stay.`,
+    );
+  }
+  const inPlace = facts.network !== null && sameList(found, wanted);
+  return networkStep(
+    "admin-ports",
+    wanted.length === 0
+      ? `Let no device open an admin page of the game on ${p.address}`
+      : pagesOpened(p.rules, p.address),
+    networkFilterFields({ ...p, rules: [...p.rules] }),
+    blocker,
+    inPlace,
+    wanted.length === 0
+      ? `OpsCrew's ufw rules for admin pages on ${p.interface} ("${UFW_ADMIN_PAGE_COMMENT}") are removed. Your own rules stay.`
+      : `One ufw rule per device, marked "${UFW_ADMIN_PAGE_COMMENT}", lets in only connections that arrive on ${p.interface} from the device's own address (${wanted.map((rule) => `ufw allow ${rule}`).join("; ")}). ufw keeps the port closed to everyone else, and OpsCrew's rules for a device no longer granted are removed. Your own rules stay.`,
   );
 }
 
@@ -4101,10 +4182,21 @@ function networkFilterStep(
  * image) is the plan's; without that state it is planned as a change, and its check on the server
  * skips it when all is in place. The server's private key is never in the plan; apply passes it
  * as the `wireguardKey` secret. Findings say to run `command` again once fixed.
+ *
+ * With `adminPorts`, who may open each admin page of a game that runs without Docker (120), or
+ * when the server still has such a rule of OpsCrew's on the interface, the `admin-ports` step comes
+ * first: a firewall that wouldn't keep others out stops the plan before anything changes. A plan
+ * that only takes access away (`closing`) isn't stopped by that, and its step adds no rule.
  */
 export function planNetwork(
   facts: HostFacts,
-  input: { app: string; network: NetworkStepParams; filter?: NetworkFilterParams },
+  input: {
+    app: string;
+    network: NetworkStepParams;
+    filter?: NetworkFilterParams;
+    adminPorts?: NetworkFilterRule[] | undefined;
+    closing?: boolean | undefined;
+  },
   command: string,
 ): HostPlan {
   const { f, findings, found } = networkPlanStart(facts, input.app, command);
@@ -4145,6 +4237,21 @@ export function planNetwork(
   if (found.length === 0 && filter !== undefined && backend !== "iptables") {
     found.push(findings.networkFilterBackend(backend));
   }
+  const address = hostAddress(p.address);
+  const adminPorts =
+    input.adminPorts === undefined && adminPortRulesOn(f, p.interface).length === 0
+      ? undefined
+      : parseInput(
+          NetworkFilterParamsSchema,
+          { interface: p.interface, address, rules: input.adminPorts ?? [] },
+          "The admin pages' ports for this server are not valid",
+          "Check adminPorts in the plan, then run the command again.",
+        );
+  const closing = input.closing === true;
+  if (found.length === 0 && adminPorts !== undefined && !closing) {
+    const blocker = adminPortsBlocker(f, adminPorts, findings);
+    if (blocker !== undefined) found.push(blocker);
+  }
   const peers = p.peers.map((peer) => peer.name).sort();
   const title = `Join the private network as ${p.address} on WireGuard interface ${p.interface} (UDP port ${p.port})${peers.length > 0 ? `, linked to ${listText(peers)}` : ""}`;
   const item = networkStep(
@@ -4155,7 +4262,11 @@ export function planNetwork(
     networkInPlace(f, p),
     `Installs wireguard-tools when it is missing. The server's private key reaches it only while this plan is applied, on standard input (never in this plan), into ${networkKeyPath(p.interface)}, which only root can read; the configuration ${networkConfigPath(p.interface)} holds no key. ${networkUnit(p.interface)} starts at boot, and Docker starts after it (a drop-in that wants it without requiring it), so the services published on the private address come up after a reboot. Peers change without dropping the link. ufw opens UDP port ${p.port} to every address (WireGuard answers nothing without a valid key) and SSH (port ${p.sshPort}) on ${p.interface}${p.localPorts.length > 0 ? `, and lets this server's own Docker networks (${listText([...DOCKER_POOLS])}) reach the services published on the private address (TCP ${listText([...new Set(p.localPorts)].sort((a, b) => a - b).map(String))})` : ""}, marked "${UFW_NETWORK_COMMENT}", "${UFW_NETWORK_SSH_COMMENT}" and "${UFW_NETWORK_LOCAL_COMMENT}".`,
   );
-  const steps = filter === undefined ? [item] : [item, networkFilterStep(f, filter, found[0])];
+  const steps = [
+    ...(adminPorts === undefined ? [] : [adminPortsStep(f, adminPorts, found[0], closing)]),
+    item,
+    ...(filter === undefined ? [] : [networkFilterStep(f, filter, found[0])]),
+  ];
   return networkPlan(input.app, steps, found);
 }
 

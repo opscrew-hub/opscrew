@@ -318,6 +318,32 @@ describe("design of a native game beside other apps (094 T9411)", () => {
     expect(await readArtifact("plan", world.deps.paths.files.plan)).toEqual(moved.plan);
   });
 
+  it("keeps the game's admin page and moves its port with the game (feature 120, D7)", async () => {
+    const query = "      - { name: query, protocol: udp, default: 2457, set: derived }";
+    const web = "      - { name: web, protocol: tcp, default: 8085, public: false, set: derived }";
+    const world = await sharedWorld({
+      declared: declaredWorld().replace(query, `${query}\n${web}`),
+    });
+    const { plan } = await design(world);
+    expect(plan.gameServer?.linuxgsm?.portOffset).toBe(10);
+    await writeArtifact(
+      "plan",
+      world.deps.paths.files.plan,
+      DeployPlanSchema.parse({ ...plan, adminPorts: [{ name: "dashboard", port: 8095 }] }),
+    );
+    const kept = await design(world);
+    expect(kept.plan.adminPorts).toEqual([{ name: "dashboard", port: 8095 }]);
+    expect(kept.lines).toContain(
+      "The admin page dashboard (TCP port 8095) is closed to everyone. `opscrew vpn grant <device> dashboard` lets one device open it over the private network.",
+    );
+
+    // The first app moves away: the game goes back to its own ports, and the page with it.
+    await writeArtifact("plan", world.first.files.plan, valheim("shop", 100));
+    const moved = await design(world);
+    expect(moved.plan.gameServer?.linuxgsm?.portOffset).toBe(0);
+    expect(moved.plan.adminPorts).toEqual([{ name: "dashboard", port: 8085 }]);
+  });
+
   it("stops an installed game whose port another program took, naming it, and keeps plan.yaml", async () => {
     const world = await sharedWorld();
     await design(world);

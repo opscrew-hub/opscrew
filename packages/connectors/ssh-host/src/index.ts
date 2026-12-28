@@ -64,6 +64,7 @@
  */
 
 export { alloyLegacyBlocked, keyFingerprint } from "./addons";
+export { adminPageExposed, adminPortRules, adminPortRulesOn } from "./admin-ports";
 export {
   needsEnvOf,
   type SharedAlloyMeta,
@@ -883,6 +884,7 @@ export {
   readNetworkFilter,
 } from "./network-filter";
 export { dropNetworkPeers, type NetworkPeers } from "./network-peers";
+export { type PagePassword, pagePasswordOf, readPagePassword } from "./page-password";
 export {
   canonicalSshSource,
   dockerStops32Bit,
@@ -992,13 +994,16 @@ export {
   applySwarmPlan,
   composeAppRunningFinding,
   followSwarmServiceLogs,
+  holdSwarmApp,
   inspectSwarmHost,
+  lastSwarmRotation,
   type PlanSwarmDeployInput,
   parseSwarmInspectOutput,
   parseSwarmPublishedPorts,
   planSwarmDeploy,
   planSwarmRemove,
   readSwarmServiceLogs,
+  releaseSwarmApp,
   requireSwarmTurn,
   SWARM_HOST_PLAN_VERSION,
   SWARM_INSPECT_SCRIPT,
@@ -1007,10 +1012,13 @@ export {
   type SwarmFindingCode,
   SwarmFindingCodeSchema,
   SwarmFindingSchema,
+  type SwarmHold,
   type SwarmHostFacts,
   SwarmHostFactsSchema,
   type SwarmHostPlan,
   SwarmHostPlanSchema,
+  type SwarmNetwork,
+  type SwarmPinnedService,
   type SwarmServiceEntry,
   SwarmServiceEntrySchema,
   type SwarmServiceLogsQuery,
@@ -1022,13 +1030,17 @@ export {
   type SwarmStageName,
   type SwarmTask,
   type SwarmTurn,
+  swarmFileDigests,
   swarmImageAccess,
+  swarmNetworks,
   swarmOvertaken,
   swarmPlanHash,
   swarmServiceEnv,
+  swarmServiceExec,
   swarmServiceLogsArgs,
   swarmServiceLogsCommand,
   swarmServiceName,
+  swarmServiceStart,
   swarmServiceUses,
   swarmServiceVersions,
   swarmStackFilePath,

@@ -35,6 +35,8 @@ export interface NetworkPlansInput {
   /** The app's servers in order, `app` first. */
   servers: readonly NetworkServer[];
   planOnly?: boolean;
+  /** The command only takes access away (`networkPlanStep`). */
+  closing?: boolean;
   command: string;
   phase: PhaseName;
 }
@@ -62,6 +64,7 @@ export async function applyNetworkPlans(
     const step = networkPlanStep(deps, plan, server, inputs, {
       command,
       phase: input.phase,
+      closing: input.closing,
       ...(input.planOnly === true ? { planOnly: true } : {}),
     });
     outcomes.set(server.name, await approveAndApplyHostPlan(deps, step));

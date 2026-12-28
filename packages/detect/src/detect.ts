@@ -14,12 +14,14 @@ import {
   composeRedisEngines,
   composeUsesRedis,
   type EnvUrl,
+  encryptedEnvText,
   envFileSchemes,
   envFileUrls,
   envFileValue,
   hostedService,
   isCommittedEnvFile,
   isComposeFile,
+  isDotenvName,
   prefixedConfigNames,
 } from "./connections";
 import {
@@ -512,13 +514,18 @@ export async function detectProjectDetails(
     return owner ? relativeTo(owner, file) : file;
   };
   const envFiles: { path: string; text: string }[] = [];
+  const encryptedEnvFiles = new Set<string>();
   for (const path of scopedFiles.filter(
     (file) =>
-      isCommittedEnvFile(file) &&
+      (isCommittedEnvFile(file) || isDotenvName(file)) &&
       !isNonAppEnvDir(relToOwn(file)) &&
       (isOwn(file) || (rootFiles && dirnameRel(file) === ".")),
   )) {
-    envFiles.push({ path, text: (await read(path)) ?? "" });
+    const text = (await read(path)) ?? "";
+    const readable = encryptedEnvText(path, text);
+    if (readable !== undefined) encryptedEnvFiles.add(path);
+    else if (!isCommittedEnvFile(path)) continue;
+    envFiles.push({ path, text: readable ?? text });
   }
   const envTexts = envFiles.map((file) => file.text);
   const ownSignals = new Map([...signals].filter(([file]) => isOwn(file)));
@@ -539,7 +546,7 @@ export async function detectProjectDetails(
     }
   }
   const viteReads = await viteConfigReads(appDir, filesIn, fileSet, read);
-  const collected = collectEnvVars(envSignals, viteReads, envFiles, phpReads);
+  const collected = collectEnvVars(envSignals, viteReads, envFiles, encryptedEnvFiles, phpReads);
   const { configUrlSchemes, envUrls } = collected;
   // Laravel Sail's development settings (the container user's ids) are never asked.
   const sail =
@@ -1217,9 +1224,10 @@ async function viteConfigReads(
 }
 
 /**
- * The app's environment variables: the names the code reads, every name of an example env file,
- * and the names Flask loads by prefix (`app.config.from_prefixed_env()`) from the other committed
- * env files. Values are only looked at for their URL scheme and host (`configUrlSchemes`, each
+ * The app's environment variables: the names the code reads, every name of an example env file and
+ * of an encrypted one (`encryptedEnvFiles`, which hold the app's real settings), and the names
+ * Flask loads by prefix (`app.config.from_prefixed_env()`) from the other committed env files.
+ * Values are only looked at for their URL scheme and host (`configUrlSchemes`, each
  * variable's `urlScheme`, and `envUrls`, the first file's URL per variable), never kept. The
  * `loadEnv` settings of the Vite config (`viteReads`, per file) count as reads in the code. PHP
  * code's reads (`phpReads`) add no name: they only give a default to a name found otherwise.
@@ -1228,6 +1236,7 @@ function collectEnvVars(
   signals: ReadonlyMap<string, SourceSignals>,
   viteReads: ReadonlyMap<string, readonly EnvRead[]>,
   committedEnvFiles: readonly { path: string; text: string }[],
+  encryptedEnvFiles: ReadonlySet<string>,
   phpReads: readonly EnvRead[],
 ): {
   envVars: ProjectFacts["envVars"];
@@ -1269,7 +1278,10 @@ function collectEnvVars(
       envSchemes.set(name, known === undefined || known === scheme ? scheme : "other");
     }
     const names = parseEnvExampleKeys(text);
-    const wanted = isEnvExampleFile(file) ? names : prefixedConfigNames(names, configPrefixes);
+    const wanted =
+      isEnvExampleFile(file) || encryptedEnvFiles.has(file)
+        ? names
+        : prefixedConfigNames(names, configPrefixes);
     for (const name of wanted) addEnv(name, file);
   }
   for (const envRead of phpReads) if (envFiles.has(envRead.name)) addRead(envRead);
