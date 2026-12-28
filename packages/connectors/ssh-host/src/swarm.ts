@@ -16,7 +16,8 @@
  * - Teardown (`action: "remove"`) requires `allowDestroy: true` and typed `confirmStackName`.
  * - A credential rotation holds the app (`holdSwarmApp`, `.snapshots/.held`), which stops every
  *   other change of its stack, and runs its commands in the service's own container
- *   (`swarmServiceExec`), found by Swarm's labels each time, the values on stdin alone.
+ *   (`swarmServiceExec`), found by Swarm's labels each time, the values on stdin alone. Its end is
+ *   written down (`releaseSwarmApp`, `.snapshots/.rotated`), which stops a deploy planned before it.
  */
 import type { CommandResult, RemoteExec } from "@opscrew/contracts";
 import {
@@ -115,6 +116,16 @@ fi
 `;
 
 /**
+ * Goes on only while the last rotation that ended is still the one the deploy saw (`ROTATED`, see
+ * {@link lastSwarmRotation}): its values are from before a newer one.
+ */
+const ROTATED_GUARD = `
+_rotated=""
+[ ! -e "$ROTATED_FILE" ] || _rotated="$(cat "$ROTATED_FILE")"
+[ "$_rotated" = "$ROTATED" ] || exit ${ANOTHER_DEPLOY}
+`;
+
+/**
  * Goes on only while it is this deploy's turn (#619): the highest `OPSCREW_RUN` of the stack is
  * `LAST_RUN`, and, before the deploy's first change (`STARTED` is `false`), no release command of
  * another deploy runs or is about to, which any new stack file would stop halfway: a `release` that
@@ -122,7 +133,7 @@ fi
  * scaled to none. Read-only; the values it looks at stay on the manager, and a read that fails stops
  * the script.
  */
-const TURN_GUARD = `${DIGEST}${HOLD_GUARD}
+const TURN_GUARD = `${DIGEST}${HOLD_GUARD}${ROTATED_GUARD}
 _ids="$(docker service ls --quiet --filter "label=com.docker.stack.namespace=$STACK_NAME")"
 _last=0
 for _id in $_ids; do
@@ -1308,6 +1319,8 @@ export interface SwarmTurn {
   again: string;
   /** The rotation that holds the app, for its own changes of the stack ({@link SwarmHold}). */
   holder?: string;
+  /** {@link lastSwarmRotation} from before its values were read; without it, none had ended. */
+  rotated?: string;
 }
 
 export interface ApplySwarmDeployOptions {
@@ -1392,11 +1405,11 @@ mv "$TMP_FILE" "$FILE"
 trap - EXIT
 `;
 
-/** The refusal of a deploy once another one of the same app changed its stack. */
+/** The refusal of a deploy once another one, or a rotation, of the same app changed its stack. */
 export function swarmOvertaken(again: string): OpsCrewError {
   return new OpsCrewError(
     "PHASE_PRECONDITION",
-    "Another deploy of this app to your Docker Swarm started meanwhile, so OpsCrew stopped this one before its new version.",
+    "Another deploy of this app to your Docker Swarm started, or a rotation of its credentials ended, meanwhile, so OpsCrew stopped this one before its new version.",
     { hint: `Let the other one finish, then run \`${again}\` again.` },
   );
 }
@@ -1407,6 +1420,9 @@ const appFolder = (stackName: string) => `${APPS_DIR}/${stackName.slice(STACK_PR
 /** Where the hold of the app whose stack is `stackName` lies on the manager. */
 const holdFile = (stackName: string) => `${appFolder(stackName)}/${HOLD_FILE}`;
 
+/** Where the last rotation of that app that ended is written down, beside the hold. */
+const rotatedFile = (stackName: string) => `${appFolder(stackName)}/.snapshots/.rotated`;
+
 /** What {@link TURN_GUARD} gets of `turn`. */
 const turnParams = (stackName: string, turn: SwarmTurn) => ({
   STACK_NAME: stackName,
@@ -1414,6 +1430,8 @@ const turnParams = (stackName: string, turn: SwarmTurn) => ({
   STARTED: turn.started,
   HOLD_FILE: holdFile(stackName),
   HOLDER: turn.holder ?? "",
+  ROTATED_FILE: rotatedFile(stackName),
+  ROTATED: turn.rotated ?? "",
 });
 
 /** Throws the refusal {@link TURN_GUARD} ended with, if it did. */
@@ -1529,7 +1547,7 @@ export interface SwarmHold {
 export async function holdSwarmApp(
   remote: RemoteExec,
   hold: SwarmHold,
-  turn: Pick<SwarmTurn, "run" | "again">,
+  turn: Pick<SwarmTurn, "run" | "again" | "rotated">,
   files: ReadonlyMap<string, string>,
 ): Promise<void> {
   const { clusterId, stackName, holder } = hold;
@@ -1551,17 +1569,53 @@ mv "$HOLD_FILE.tmp.$$" "$HOLD_FILE"
   await runChange(remote, hold, script, "", "hold the app's deploys for the rotation", mine);
 }
 
-/** Ends the hold of the rotation `hold` names; another one's stays. */
+/**
+ * Ends the hold of the rotation `hold` names, and writes down that it ended and when
+ * ({@link lastSwarmRotation}); another one's stays.
+ */
 export async function releaseSwarmApp(remote: RemoteExec, hold: SwarmHold): Promise<void> {
   const { clusterId, stackName, holder } = hold;
   const script = buildScript(
     "swarm-unhold",
-    { CLUSTER_ID: clusterId, HOLD_FILE: holdFile(stackName), HOLDER: holder },
+    {
+      CLUSTER_ID: clusterId,
+      HOLD_FILE: holdFile(stackName),
+      HOLDER: holder,
+      ROTATED_FILE: rotatedFile(stackName),
+    },
     `${SWARM_GUARD}
-if [ -e "$HOLD_FILE" ] && [ "$(cat "$HOLD_FILE")" = "$HOLDER" ]; then rm -f "$HOLD_FILE"; fi
+if [ -e "$HOLD_FILE" ] && [ "$(cat "$HOLD_FILE")" = "$HOLDER" ]; then
+  printf '%s %s\\n' "$HOLDER" "$(date +%s)" > "$ROTATED_FILE.tmp.$$"
+  mv "$ROTATED_FILE.tmp.$$" "$ROTATED_FILE"
+  rm -f "$HOLD_FILE"
+fi
 `,
   );
   await runChange(remote, hold, script, "", "end the rotation's hold of the app's deploys");
+}
+
+/**
+ * The last credential rotation of the app that ended, on any computer (its holder and when), as the
+ * manager has it; empty when none did. Strictly read-only. A deploy reads it before the values it
+ * sends ({@link SwarmTurn.rotated}).
+ */
+export async function lastSwarmRotation(remote: RemoteExec, stackName: string): Promise<string> {
+  const script = buildScript(
+    "swarm-rotated",
+    { ROTATED_FILE: rotatedFile(stackName) },
+    '[ ! -e "$ROTATED_FILE" ] || cat "$ROTATED_FILE"',
+  );
+  const result = await remote.run(`sh -c ${shellQuote(script)}`, { timeoutMs: INSPECT_TIMEOUT_MS });
+  if (result.timedOut || result.exitCode !== 0) {
+    throw new OpsCrewError(
+      "COMMAND_FAILED",
+      "OpsCrew could not read on the Swarm manager when the app's credentials were last rotated. Nothing was changed.",
+      {
+        hint: "Check the SSH connection to the Swarm manager and that its login can read the file.",
+      },
+    );
+  }
+  return result.stdout.trim();
 }
 
 /** The SHA-256 of each of the app's stack files `paths` on the manager, without those it lacks. */
@@ -1768,11 +1822,12 @@ export async function applySwarmPlan(
         RELEASE_FILE: swarmStageFilePath(valid.app, "release"),
         LOCK_FILE: `${APPS_DIR}/${valid.app}/${LOCK_NAME}`,
         HOLD_FILE: holdFile(valid.stackName),
+        ROTATED_FILE: rotatedFile(valid.stackName),
         CONFIGS_DIR: `${APPS_DIR}/${valid.app}/configs`,
       },
       `${SWARM_GUARD}
 docker stack rm "$STACK_NAME"
-rm -f "$STACK_FILE" "$BEFORE_FILE" "$RELEASE_FILE" "$LOCK_FILE" "$HOLD_FILE"
+rm -f "$STACK_FILE" "$BEFORE_FILE" "$RELEASE_FILE" "$LOCK_FILE" "$HOLD_FILE" "$ROTATED_FILE"
 rm -rf "$CONFIGS_DIR"
 `,
     );

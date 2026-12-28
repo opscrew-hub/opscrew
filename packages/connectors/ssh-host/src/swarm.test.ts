@@ -9,6 +9,7 @@ import {
   followSwarmServiceLogs,
   holdSwarmApp,
   inspectSwarmHost,
+  lastSwarmRotation,
   parseSwarmInspectOutput,
   parseSwarmPublishedPorts,
   planSwarmDeploy,
@@ -1237,9 +1238,9 @@ esac`,
       it("lets only the rotation's own changes through, until it ends its hold", async () => {
         const h = deployed();
         const remote = shellRemote(h);
-        const change = (holder?: string) => {
+        const change = (holder?: string, rotated = "") => {
           const again = holder === undefined ? "opscrew provision" : "opscrew rotate cache";
-          const mine = { run: 3, started: false, again, ...(holder && { holder }) };
+          const mine = { run: 3, started: false, again, rotated, ...(holder && { holder }) };
           return [
             () => staged(h).send("before", undefined, mine),
             () => requireSwarmTurn(remote, "opscrew-shop", mine),
@@ -1269,7 +1270,53 @@ esac`,
           await releaseSwarmApp(remote, hold);
           expect(h.exists(HELD_FILE)).toBe(false);
           await releaseSwarmApp(remote, hold);
-          for (const allowed of change()) await allowed();
+          const ended = await lastSwarmRotation(remote, "opscrew-shop");
+          for (const allowed of change(undefined, ended)) await allowed();
+        } finally {
+          h.dispose();
+        }
+      });
+
+      it("stops a deploy planned before a rotation that has ended since (113)", async () => {
+        const h = deployed();
+        const remote = shellRemote(h);
+        const last = () => lastSwarmRotation(remote, "opscrew-shop");
+        const send = (rotated: string, started: boolean) => {
+          const mine = { run: 3, started, again: "opscrew provision", rotated };
+          return staged(h).send("before", undefined, mine);
+        };
+        try {
+          const before = await last();
+          expect(before).toBe("");
+          await holdSwarmApp(remote, hold, turn, files);
+          // Another rotation's release ends nothing, and leaves no trace.
+          await releaseSwarmApp(remote, { ...hold, holder: THEIRS });
+          expect(await last()).toBe("");
+          await releaseSwarmApp(remote, hold);
+          const after = await last();
+          expect(after).toMatch(new RegExp(`^${MINE} \\d+$`));
+
+          const overtaken = {
+            code: "PHASE_PRECONDITION",
+            message: expect.stringContaining("a rotation of its credentials ended"),
+            hint: expect.stringContaining("`opscrew provision`"),
+          };
+          const mine = { run: 3, started: false, again: "opscrew provision", rotated: before };
+          await expect(requireSwarmTurn(remote, "opscrew-shop", mine)).rejects.toMatchObject(
+            overtaken,
+          );
+          await expect(send(before, false)).rejects.toMatchObject(overtaken);
+          // A rotation planned before it holds nothing either.
+          await expect(
+            holdSwarmApp(remote, { ...hold, holder: THEIRS }, { ...turn, rotated: before }, files),
+          ).rejects.toMatchObject({ code: "PHASE_PRECONDITION" });
+          expect(changed(h)).toBe(false);
+          expect(h.exists(HELD_FILE)).toBe(false);
+
+          await send(after, false);
+          expect(changed(h)).toBe(true);
+          h.write("/state/init.run", "3\n");
+          await expect(send(before, true)).rejects.toMatchObject(overtaken);
         } finally {
           h.dispose();
         }
@@ -1310,12 +1357,14 @@ esac`,
         const plan = planSwarmRemove(facts, { app: "shop", ownedByOpsCrew: true });
         try {
           await holdSwarmApp(shellRemote(h), hold, turn, files);
+          h.write("/srv/apps/shop/.snapshots/.rotated", `${THEIRS} 1\n`);
           await applySwarmPlan(shellRemote(h), plan, {
             approvedHash: swarmPlanHash(plan),
             allowDestroy: true,
             confirmStackName: "opscrew-shop",
           });
           expect(h.exists(HELD_FILE)).toBe(false);
+          expect(h.exists("/srv/apps/shop/.snapshots/.rotated")).toBe(false);
         } finally {
           h.dispose();
         }

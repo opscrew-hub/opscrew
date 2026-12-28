@@ -17,6 +17,7 @@ import {
   applySwarmPlan,
   holdSwarmApp,
   inspectSwarmHost,
+  lastSwarmRotation,
   planSwarmDeploy,
   releaseSwarmApp,
   requireSwarmTurn,
@@ -99,6 +100,8 @@ interface Manager {
   running: ReadonlyMap<string, string>;
   /** The run this command sends the stack as: the next one. */
   run: number;
+  /** The last rotation that ended there, from before the values were read. */
+  rotated: string;
   /** The stack file of a run, and what else the deploy sends. */
   render: (run: number) => ReturnType<typeof ownSwarmStack>;
   hold: SwarmHold;
@@ -289,7 +292,7 @@ export async function rotateOwnSwarmServices(
   };
   /** Sends `round` with the values of `on`, only under the rotation's (or its undo's) `approval`. */
   const send = async (round: SwitchRound, on: StackSides, approval: ApprovalRecord | undefined) => {
-    const { remote, hold, run } = manager();
+    const { remote, hold, run, rotated } = manager();
     if (prepared === undefined) {
       throw new OpsCrewError("INTERNAL", "The rotation's Swarm plan was not planned before it.");
     }
@@ -303,7 +306,7 @@ export async function rotateOwnSwarmServices(
     await deps.approvals.assertApprovedRemoteExec(prepared.bound);
     await applySwarmPlan(remote, prepared.plan, {
       approvedHash: prepared.hash,
-      turn: { run, started: prepared.started, again, holder: hold.holder },
+      turn: { run, started: prepared.started, again, holder: hold.holder, rotated },
       stackContent: prepared.stackContent,
       configFiles: prepared.configFiles,
       env: prepared.envOf(on),
@@ -353,6 +356,7 @@ export async function rotateOwnSwarmServices(
           );
         }
         const { image } = pin;
+        const rotated = await lastSwarmRotation(remote, stack);
         const services = await swarmServiceEnv(remote, stack);
         const run = lastSwarmRun(services) + 1;
         const contactEmail = (await readRequirements(deps))?.contactEmail;
@@ -362,9 +366,10 @@ export async function rotateOwnSwarmServices(
         const running = runningStackValues(render(run).rendered, stack, services);
         const hold = { clusterId, stackName: stack, holder: holderOf(values) };
         const app = services.get(`${stack}_app`) ?? new Map<string, string>();
-        found = { remote, facts, dataNodeId, app, running, run, render, hold, begun };
+        found = { remote, facts, dataNodeId, app, running, run, rotated, render, hold, begun };
         // Before the approval: another computer's rotation, or a release command that runs.
-        await requireSwarmTurn(remote, stack, { run, started: false, again, holder: hold.holder });
+        const turn = { run, started: false, again, holder: hold.holder, rotated };
+        await requireSwarmTurn(remote, stack, turn);
         for (const { service, secret, variable } of rotatedVariables(values)) {
           const pair = values.services[service]?.[secret];
           const has = running.get(variable);
@@ -389,8 +394,8 @@ export async function rotateOwnSwarmServices(
       prepareUndo: (values, identity, begun) =>
         planRounds(values, switchRounds(plan, values, "old", begun), identity, true),
       async locked(fn) {
-        const { remote, hold, run } = manager();
-        await holdSwarmApp(remote, hold, { run, again }, prepared?.files ?? new Map());
+        const { remote, hold, run, rotated } = manager();
+        await holdSwarmApp(remote, hold, { run, again, rotated }, prepared?.files ?? new Map());
         return fn();
       },
       release: () => releaseSwarmApp(manager().remote, manager().hold),

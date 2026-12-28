@@ -966,6 +966,7 @@ export {
   followSwarmServiceLogs,
   holdSwarmApp,
   inspectSwarmHost,
+  lastSwarmRotation,
   type PlanSwarmDeployInput,
   parseSwarmInspectOutput,
   parseSwarmPublishedPorts,

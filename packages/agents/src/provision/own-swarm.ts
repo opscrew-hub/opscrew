@@ -3,6 +3,7 @@ import { setTimeout } from "node:timers/promises";
 import {
   applySwarmPlan,
   inspectSwarmHost,
+  lastSwarmRotation,
   planSwarmDeploy,
   requireSwarmTurn,
   type SwarmHostPlan,
@@ -21,6 +22,7 @@ import {
   errorText,
   OpsCrewError,
   readTextIfExists,
+  sha256Hex,
   toPosixRelative,
   writeFileAtomic,
 } from "@opscrew/core";
@@ -91,6 +93,10 @@ const StackServicesSchema = z.object({ services: z.record(z.string(), z.unknown(
 function swarmPlanFile(deps: Pick<PhaseDeps, "paths">, hash: string): string {
   return join(deps.paths.stateDir, "plans", `swarm-${hash}.json`);
 }
+
+/** The SHA-256 of the generated values this computer keeps, as their file has them now. */
+const generatedDigest = async (deps: Pick<PhaseDeps, "paths">) =>
+  sha256Hex((await readTextIfExists(generatedValuesFile(deps))) ?? "");
 
 async function assembleOwnSwarmValues(
   deps: PhaseDeps,
@@ -424,15 +430,17 @@ export async function provisionOwnSwarm(
   const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
   const rerun = `opscrew provision${flags}`;
   // An unfinished rotation gave the stack other values than this computer keeps, or will.
-  const rotation = await readPendingRotation(deps);
-  if (rotation !== undefined) {
+  const requireNoRotation = async () => {
+    const rotation = await readPendingRotation(deps);
+    if (rotation === undefined) return;
     throw unfinishedRotation(
       rotation,
       deps.paths.environment,
       flags,
       "and provision would give the app values the rotation is replacing. Nothing was changed.",
     );
-  }
+  };
+  await requireNoRotation();
 
   deps.reporter.step("Connecting to your Docker Swarm manager over SSH");
   const session = await connectOwnServer(deps, {
@@ -465,6 +473,9 @@ export async function provisionOwnSwarm(
   // Read from a stack of OpsCrew's own only; the plan below refuses another's of the same name.
   const stackName = swarmStackName(plan.app.name);
   const runs = resolved.pinned && facts.stacks.some(({ name }) => name === stackName);
+  // Before any value is read, here or there: what a rotation changes after it stops this deploy.
+  const rotated = await lastSwarmRotation(session.remote, stackName);
+  const generatedBefore = await generatedDigest(deps);
   const services = runs
     ? await swarmServiceEnv(session.remote, stackName)
     : new Map<string, ReadonlyMap<string, string>>();
@@ -609,8 +620,17 @@ export async function provisionOwnSwarm(
     );
   }
 
-  // The approval may have waited long: nothing is kept or sent once another deploy began (#619).
-  const turn = { run: Number(run), again: rerun };
+  // The approval may have waited long: nothing is kept or sent once a rotation began or ended here,
+  // or another deploy or another computer's rotation did (#619, 113).
+  await requireNoRotation();
+  if ((await generatedDigest(deps)) !== generatedBefore) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "The passwords and keys that OpsCrew keeps on this computer for the app changed since this deploy was planned, and it would give the app the ones from before. Nothing on your Docker Swarm was changed.",
+      { hint: `Run \`${rerun}\` again: it plans the deploy with the values as they are now.` },
+    );
+  }
+  const turn = { run: Number(run), again: rerun, rotated };
   await requireSwarmTurn(session.remote, stackName, { ...turn, started: false });
 
   await keepGenerated();

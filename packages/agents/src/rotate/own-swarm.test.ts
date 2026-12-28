@@ -1,6 +1,6 @@
 // Feature 113, T11305 (#631): the services' and the app's own secrets rotated on the user's own
 // Docker Swarm over SSH, against a manager that runs the stack the last deploy sent it.
-import { readFile, rm } from "node:fs/promises";
+import { readFile, rm, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import type { CommandResult, RemoteExec } from "@opscrew/contracts";
 import { exists, OpsCrewError, sha256Hex } from "@opscrew/core";
@@ -58,9 +58,9 @@ function service(name: string, kind: PlanService["kind"]) {
 /**
  * The app on the user's own Swarm with three copies and a worker with two; PostgreSQL (a swap, with
  * a one-time setup, so every deploy has a run number), Valkey (both values for a while) and
- * Meilisearch (a restart).
+ * Meilisearch (a restart). Without `extensions` it has no such setup, and no run number.
  */
-function plan(env: DeployPlan["app"]["env"] = []): DeployPlan {
+function plan(env: DeployPlan["app"]["env"] = [], extensions = ["pg_trgm"]): DeployPlan {
   const base = ownSwarmPlan();
   return DeployPlanSchema.parse({
     ...base,
@@ -68,7 +68,7 @@ function plan(env: DeployPlan["app"]["env"] = []): DeployPlan {
     deploy: { ...base.deploy, strategy: "rolling" },
     services: [
       ...base.services.map((each) =>
-        each.kind === "postgres" ? { ...each, options: { extensions: ["pg_trgm"] } } : each,
+        each.kind === "postgres" ? { ...each, options: { extensions } } : each,
       ),
       service("cache", "valkey"),
       service("search", "meilisearch"),
@@ -105,6 +105,8 @@ class Manager {
   readonly base = new FakeSwarmManager();
   /** What the hold on the app says; undefined without one. */
   held: string | undefined;
+  /** The last rotation that ended, as its release wrote it down. */
+  rotated = "";
   /** Each command run in a container, and the hold then. */
   readonly execs: { service: string; id: string; held: string | undefined }[] = [];
   /** Each stack file sent, with its values and the hold then. */
@@ -149,6 +151,7 @@ class Manager {
     if (param("LAST_RUN") !== undefined && this.held !== undefined && this.held !== holder) {
       return said("", HELD);
     }
+    if ((param("ROTATED") ?? this.rotated) !== this.rotated) return said("", ANOTHER_DEPLOY);
     const file = (path: string) => this.base.files.get(path);
     const stack = this.#stack;
     switch (/^# opscrew-host: (\S+)$/m.exec(script)?.[1]) {
@@ -168,8 +171,13 @@ class Manager {
         return same ? undefined : said("", ANOTHER_DEPLOY);
       }
       case "swarm-unhold":
-        if (this.held === holder) this.held = undefined;
+        if (this.held !== undefined && this.held === holder) {
+          this.rotated = `${holder} ${this.deploys.length}`;
+          this.held = undefined;
+        }
         return said("");
+      case "swarm-rotated":
+        return said(this.rotated === "" ? "" : `${this.rotated}\n`);
       case "swarm-state":
         return stack && said(this.#state(stack));
       case "swarm-service-env":
@@ -758,6 +766,60 @@ describe("rotateServices on the user's own Docker Swarm (#631)", () => {
     expect(there.message).toContain("Another credential rotation of this app is unfinished");
     expect(there.hint).toContain("`opscrew provision`");
     expect(manager.deploys).toHaveLength(deploys);
+  });
+
+  it("stops a deploy whose approval waited through a whole rotation (113)", async () => {
+    for (const elsewhere of [false, true]) {
+      // No service says which deploy sent it, so the runs on the Swarm tell nothing.
+      const w = await world(plan([], []));
+      const { handler, manager } = w;
+      const settings = [...manager.stack.services.values()].flatMap(({ env }) => Object.keys(env));
+      expect(settings).not.toContain("OPSCREW_RUN");
+      const file = generatedValuesFile(w.deps);
+      const before = await readFile(file, "utf8");
+      const ask = handler.request.bind(handler);
+      let deploys = 0;
+      let next = new Map<string, string>();
+      handler.request = async (request) => {
+        handler.request = ask;
+        await w.rotate(NAMES);
+        next = await current(w);
+        deploys = manager.deploys.length;
+        // Another computer's rotation leaves the values from before on this one.
+        if (elsewhere) await writeFile(file, before);
+        return ask(request);
+      };
+      const error = await failure(w.provision());
+      expect(error.code).toBe("PHASE_PRECONDITION");
+      expect(error.message).toContain(
+        elsewhere
+          ? "a rotation of its credentials ended"
+          : "keeps on this computer for the app changed since this deploy was planned",
+      );
+      expect(error.hint).toContain("`opscrew provision`");
+      expect(manager.deploys).toHaveLength(deploys);
+      expect(await current(w)).toEqual(elsewhere ? w.old : next);
+      expectOn(w, next, w.old);
+    }
+  });
+
+  it("stops a deploy whose approval waited while a rotation here began (113)", async () => {
+    const w = await world(plan([], []));
+    const { handler, manager } = w;
+    const ask = handler.request.bind(handler);
+    handler.request = async (request) => {
+      handler.request = ask;
+      kill(w, 2);
+      await expect(w.rotate(["db"])).rejects.toThrow("killed");
+      return ask(request);
+    };
+    const before = await current(w);
+    const deploys = manager.deploys.length;
+    const error = await failure(w.provision());
+    expect(error.message).toContain("The rotation of db in prod is unfinished");
+    expect(error.hint).toContain("`opscrew rotate db --undo`");
+    expect(manager.deploys).toHaveLength(deploys);
+    expect(await current(w)).toEqual(before);
   });
 
   it("switches the app alone for its own secrets, and keeps a signing key's old value", async () => {
