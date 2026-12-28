@@ -57,11 +57,15 @@ import {
   leavingValues,
   requireReleaseAtRest,
   requireSteadyStack,
-  roundServices,
+  roundSides,
   type Side,
+  type StackSides,
   type SwitchRound,
+  sideValues,
   switchRounds,
+  undoSides,
   waitForRound,
+  waitForService,
 } from "./swarm-switch";
 import { type ServiceValues, serviceSides, swapAppRecord } from "./values";
 import { type RotationValues, rotateCommand } from "./values-pending";
@@ -113,21 +117,21 @@ const WHERE = "in your Portainer";
 /**
  * `environment` with the new side of `values`: the services' secrets (`to`), and the app's settings
  * swapped as on a server (`swapAppRecord`, which stops on a value of the user's own that quotes one).
- * With `round`, only where that round of a Swarm's switch has the new side.
+ * With `on`, only where a round of a Swarm's switch has the new side.
  */
 function withNewValues(
   plan: DeployPlan,
   environment: AppEnvironment,
   values: RotationValues,
   sides: { from: ServiceValues; to: ServiceValues },
-  round?: SwitchRound,
+  on?: StackSides,
 ): AppEnvironment {
   const { from, to } = sides;
   const services = {
     ...environment.values.services,
-    ...(round === undefined ? to : roundServices(plan, round, { old: from, new: to })),
+    ...(on === undefined ? to : sideValues(on, { old: from, new: to })),
   };
-  if (round?.sides.app === "old") {
+  if (on?.app === "old") {
     return { ...environment, values: { ...environment.values, services } };
   }
   const app = swapAppRecord(plan, environment.values.app, values, sides, "new");
@@ -254,17 +258,19 @@ export async function rotatePortainerServices(
     switchRounds(plan, values, to, begun).map((round) => ({
       what: round.what,
       async run(approval) {
+        const wait = watch(leavingValues(values, to));
         if (to === "new") {
           await applyPrepared(approval, round);
         } else {
           const sides = await serviceSides(deps, plan, values, "new");
+          const on = await undoSides(wait, plan, round);
           const setup = await stacksFor((environment) =>
-            withNewValues(plan, environment, values, sides, round),
+            withNewValues(plan, environment, values, sides, on),
           );
           await setup.stacks.step(setup.outputs, { planOnly: false });
         }
         await waitForRound(
-          watch(leavingValues(values, to)),
+          wait,
           plan,
           round,
           `If Docker Swarm went back to the settings before, send the stack again too: in Portainer, open Stacks → ${stack} and choose "Pull and redeploy".`,
@@ -307,8 +313,9 @@ export async function rotatePortainerServices(
         }
         const sides = await serviceSides(deps, plan, values, "new");
         const planFor = async (round?: SwitchRound): Promise<Prepared> => {
+          const on = round && roundSides(plan, round);
           const setup = await stacksFor((environment) =>
-            withNewValues(plan, environment, values, sides, round),
+            withNewValues(plan, environment, values, sides, on),
           );
           const planned = await setup.stacks.plan(setup.outputs);
           return { setup, planned, ...(round === undefined ? {} : { round }) };
@@ -352,6 +359,7 @@ export async function rotatePortainerServices(
         };
       },
       async exec(service, words, values) {
+        if (swarm === true) await waitForService(watch(), plan, service);
         const container = await containerOf(service);
         if (container === undefined) {
           throw new OpsCrewError(

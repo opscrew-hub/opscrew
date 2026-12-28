@@ -8,10 +8,13 @@ import {
   leavingValues,
   requireReleaseAtRest,
   requireSteadyStack,
-  roundServices,
+  roundSides,
   type SwitchRound,
+  sideValues,
   switchRounds,
+  undoSides,
   waitForRound,
+  waitForService,
 } from "./swarm-switch";
 import type { RotationValues } from "./values-pending";
 
@@ -62,8 +65,9 @@ describe("switchRounds", () => {
     expect(app.what).toBe("switching the app to the new values");
     expect(last.what).toBe("starting db again with the new value");
     const sides = { old: { db: { password: DB.old } }, new: { db: { password: DB.new } } };
-    expect(roundServices(plan(), app, sides).db).toEqual({ password: DB.old });
-    expect(roundServices(plan(), last, sides).db).toEqual({ password: DB.new });
+    const sent = (round: SwitchRound) => sideValues(roundSides(plan(), round), sides).db;
+    expect(sent(app)).toEqual({ password: DB.old });
+    expect(sent(last)).toEqual({ password: DB.new });
   });
 
   it("starts PostgreSQL's PgBouncer again before the app, which logs in through it", () => {
@@ -94,6 +98,54 @@ describe("switchRounds", () => {
     expect(switchRounds(plan(), values, "new").map(({ what }) => what)).toEqual([
       "switching the app to the new values",
     ]);
+  });
+});
+
+describe("undoSides", () => {
+  /** What the undo's rounds send while the app and PostgreSQL have those sides on the Swarm. */
+  async function sent(app: "old" | "new", db: "old" | "new") {
+    const holds = (side: string) => (side === "new" ? ["db's password"] : []);
+    const state = [running("app", holds(app)), running("db", holds(db))];
+    return Promise.all(
+      switchRounds(plan(), VALUES, "old", 2).map(async (round) => {
+        const { app, services } = await undoSides(wait(state), plan(), round);
+        return [app, services.db];
+      }),
+    );
+  }
+
+  it("sends what a round has not taken back yet as the Swarm has it now", async () => {
+    // Stopped before PostgreSQL's round was sent, or after: it isn't started with the new value.
+    expect(await sent("new", "old")).toEqual([
+      ["old", "old"],
+      ["old", "old"],
+    ]);
+    expect(await sent("new", "new")).toEqual([
+      ["old", "new"],
+      ["old", "old"],
+    ]);
+  });
+
+  it("leaves the app on the old values until its round when the rotation never switched it", async () => {
+    const [first] = switchRounds(plan(true), VALUES, "old", 2);
+    if (first === undefined) throw new Error("Two rounds were expected.");
+    const db = running("db", ["db's password"]);
+    const before = await undoSides(wait([running("app"), db]), plan(true), first);
+    expect([before.app, before.services.db]).toEqual(["old", "old"]);
+    const after = await undoSides(wait([running("app", ["db's password"]), db]), plan(true), first);
+    expect([after.app, after.services.db]).toEqual(["new", "old"]);
+  });
+});
+
+describe("waitForService", () => {
+  it("waits for the container Swarm still replaces, however its last update went", async () => {
+    const before = { ...running("db"), tasks: [{ id: "a", state: "running", current: false }] };
+    await expect(waitForService(wait([before]), plan(), "db")).rejects.toMatchObject({
+      code: "COMMAND_FAILED",
+      message: expect.stringContaining("OpsCrew could not change the value of db"),
+    });
+    const back: HeldServiceState = { ...running("db"), update: "rollback_completed" };
+    await expect(waitForService(wait([back]), plan(), "db")).resolves.toBeUndefined();
   });
 });
 

@@ -37,7 +37,13 @@ export interface HeldServiceState extends SwarmServiceState {
 /** The parts of a stack a rotation changes, in the order they switch. */
 type Part = "first" | "app" | "last";
 
-/** One update of the stack: the values each part of it has from then on. */
+/** The side of a rotation's values the app (its workers and companions too) and each service have. */
+export interface StackSides {
+  app: Side;
+  services: Readonly<Record<string, Side>>;
+}
+
+/** One update of the stack: the values each part of it has once it is done. */
 export interface SwitchRound {
   /** What it does, for the reporter and a failure. */
   what: string;
@@ -96,16 +102,49 @@ export function switchRounds(
   });
 }
 
-/** Each running service's values in `round`, from both `sides` of the rotation. */
-export function roundServices(
+/** What a rotation's `round` sends. */
+export function roundSides(plan: DeployPlan, round: SwitchRound): StackSides {
+  return {
+    app: round.sides.app,
+    services: Object.fromEntries(
+      plan.services
+        .filter((service) => service.enabled)
+        .map((service) => [service.name, round.sides[partOf(service)]]),
+    ),
+  };
+}
+
+/**
+ * What an undo's `round` sends: what it takes back, and the rest as the stack that `wait` looks at
+ * (for the values {@link leavingValues} names) has it now. The rotation may have stopped before the
+ * round that would have switched it: sent the new value then, a service would start again and
+ * forget the old login that the undo has just added, while the app's copies move back to it.
+ */
+export async function undoSides(
+  wait: SwarmWait<HeldServiceState>,
   plan: DeployPlan,
   round: SwitchRound,
-  sides: Readonly<Record<Side, ServiceValues>>,
+): Promise<StackSides> {
+  const { app, services } = roundSides(plan, round);
+  const running = await runningServices(wait, plan);
+  const now = (name: string): Side => ((running.get(name)?.holds.length ?? 0) > 0 ? "new" : "old");
+  const data = swarmDataServices(plan);
+  const switched = [...running.keys()].some((name) => !data.includes(name) && now(name) === "new");
+  return {
+    app: app === "new" && switched ? "new" : "old",
+    services: Object.fromEntries(
+      Object.entries(services).map(([name, side]) => [name, side === "new" ? now(name) : side]),
+    ),
+  };
+}
+
+/** Each running service's values on `sides`, from those of `values`. */
+export function sideValues(
+  sides: StackSides,
+  values: Readonly<Record<Side, ServiceValues>>,
 ): ServiceValues {
   return Object.fromEntries(
-    plan.services
-      .filter((service) => service.enabled)
-      .map((service) => [service.name, sides[round.sides[partOf(service)]][service.name] ?? {}]),
+    Object.entries(sides.services).map(([name, side]) => [name, values[side][name] ?? {}]),
   );
 }
 
@@ -184,6 +223,28 @@ export async function requireSteadyStack(
     "PHASE_PRECONDITION",
     `The app doesn't run on the Docker Swarm as its last deploy meant it to, so OpsCrew does not rotate yet. ${wrong} Nothing was changed.`,
     { hint: "Deploy a version that runs, then run the command again." },
+  );
+}
+
+/**
+ * Waits until the data service `name` runs on its present settings: a login changed in a container
+ * that Swarm is about to replace can end with it.
+ * @throws OpsCrewError `COMMAND_FAILED` when it doesn't start.
+ */
+export async function waitForService(
+  wait: SwarmWait<HeldServiceState>,
+  plan: DeployPlan,
+  name: string,
+): Promise<void> {
+  const minutes = swarmHealthyMinutes(plan);
+  const wrong = await waitSwarmHealthy(wait, [name], minutes, false, [name]);
+  if (wrong === undefined) return;
+  throw new OpsCrewError(
+    "COMMAND_FAILED",
+    `OpsCrew could not change the value of ${name} on the Docker Swarm. ${wrong}`,
+    {
+      hint: `Look at its logs (\`docker service logs ${wait.stack}_${name}\` on a manager) and fix what stops it.`,
+    },
   );
 }
 

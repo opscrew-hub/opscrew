@@ -54,6 +54,8 @@ export class FakeSwarmStack {
   unreachable: string | undefined;
   /** A service whose new copies don't start, whatever their settings. */
   broken: string | undefined;
+  /** Swarm hasn't begun yet to replace the copies of the services it updates. */
+  waiting = false;
   readonly name: string;
   readonly #plan: DeployPlan;
   readonly #nodes: readonly [data: string, other: string];
@@ -114,6 +116,7 @@ export class FakeSwarmStack {
 
   /** Swarm goes one copy further with each service it updates. */
   tick(): void {
+    if (this.waiting) return;
     for (const [name, service] of this.services) {
       for (const copy of service.copies) {
         if (copy.ends && copy.node !== this.unreachable) copy.state = "shutdown";

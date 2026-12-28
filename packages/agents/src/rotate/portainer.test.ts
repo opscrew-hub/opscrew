@@ -1057,6 +1057,26 @@ describe.skipIf(!findExecutable("git"))("rotatePortainerServices on a Docker Swa
     }
   });
 
+  it("goes back when the undo comes before Swarm began to replace a service", async () => {
+    const w = await swarmWorld();
+    const { reporter } = w.deps;
+    const step = reporter.step.bind(reporter);
+    reporter.step = (message) => {
+      if (message.startsWith("Starting db and cache again with the new")) w.stack.waiting = true;
+      step(message);
+    };
+    kill(w, 5, true);
+    await expect(w.rotate(NAMES)).rejects.toThrow("killed");
+    expect(w.stack.waiting).toBe(true);
+    const next = await pendingNew(w);
+    // The old login has to be added in the container that comes, which starts with the new alone.
+    w.services.sleep = async () => {
+      w.stack.waiting = false;
+    };
+    await w.rotate(NAMES, { undo: true });
+    expectOn(w, w.old, next);
+  });
+
   it("goes on with an undo stopped before any of its steps", async () => {
     const w = await swarmWorld();
     const before = await current(w);
