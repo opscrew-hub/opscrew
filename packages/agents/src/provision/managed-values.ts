@@ -8,7 +8,6 @@
  * A run that stops between the apply and the store is finished by the next one: a value that isn't
  * in OpsCrew's record of what it wrote is written again, and `DATABASE_URL` with the password first.
  */
-import { resolve } from "node:path";
 import type {
   ManagedCloudAppServices,
   ManagedCloudConnector,
@@ -16,14 +15,7 @@ import type {
   ManagedCloudSecretWrite,
   PlanSummary,
 } from "@opscrew/contracts";
-import {
-  canonicalJson,
-  errorText,
-  listText,
-  OpsCrewError,
-  readTextIfExists,
-  upperFirst,
-} from "@opscrew/core";
+import { canonicalJson, errorText, listText, OpsCrewError, upperFirst } from "@opscrew/core";
 import { isStorageKeyName } from "@opscrew/detect";
 import { isBuildValue, serviceUrlKind } from "@opscrew/iac-templates";
 import {
@@ -65,6 +57,7 @@ import {
   managedPlanServices,
   withManagedServices,
 } from "../shared/managed-services";
+import { readValuesFile } from "../shared/values-file";
 import { type RecordedValues, readAppValues, writeAppValues } from "../values/record";
 import {
   type RunningVariables,
@@ -407,7 +400,10 @@ export function storeVariables(plan: DeployPlan) {
 async function valuesFileNames(deps: PhaseDeps): Promise<ReadonlySet<string>> {
   const named = deps.interactive ? undefined : deps.env.OPSCREW_APP_ENV_FILE?.trim();
   if (!named) return new Set();
-  const text = await readTextIfExists(resolve(deps.paths.root, named));
+  const text = await readValuesFile(deps, named, {
+    from: "script",
+    stopped: "Nothing was changed.",
+  });
   return new Set(parseDotenv(text ?? "").keys());
 }
 

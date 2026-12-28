@@ -1,4 +1,4 @@
-import { isAbsolute, join, posix } from "node:path";
+import { join, posix } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import {
   applySwarmPlan,
@@ -15,13 +15,7 @@ import {
   swarmStageFilePath,
 } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
-import {
-  errorText,
-  OpsCrewError,
-  readTextIfExists,
-  toPosixRelative,
-  writeFileAtomic,
-} from "@opscrew/core";
+import { errorText, OpsCrewError, toPosixRelative, writeFileAtomic } from "@opscrew/core";
 import {
   PORTAINER_STACK_VARIABLES,
   portainerSecretVariables,
@@ -71,6 +65,7 @@ import {
 import { approvalEntry } from "../shared/approvals";
 import { checkDockerFor32Bit, readDockerVersion } from "../shared/docker-32bit";
 import { connectOwnServer } from "../shared/own-server";
+import { readValuesFile, requireDecrypted } from "../shared/values-file";
 import { readAppValues } from "../values/record";
 import { type GeneratedValue, keptGeneratedValues, requireSameValues } from "./known-values";
 import type { OwnSwarmRepository } from "./own-swarm-repository";
@@ -111,12 +106,11 @@ async function assembleOwnSwarmValues(
     }
   }
 
+  const stopped = "Nothing was changed.";
   const envFile = deps.env.OPSCREW_APP_ENV_FILE?.trim();
-  const dotenvText =
-    envFile !== undefined && envFile !== ""
-      ? ((await readTextIfExists(isAbsolute(envFile) ? envFile : join(deps.paths.root, envFile))) ??
-        "")
-      : "";
+  const dotenvText = envFile
+    ? ((await readValuesFile(deps, envFile, { from: "script", stopped })) ?? "")
+    : "";
   const generatedFile = generatedValuesFile(deps);
   const previous = await readValidJson(generatedFile, GeneratedValuesSchema);
   // The app's record has a generated value that a values file gave where the app ran before; the
@@ -149,6 +143,7 @@ async function assembleOwnSwarmValues(
       ),
     },
   });
+  requireDecrypted({ ...environment.values.app, ...environment.values.build }, stopped);
   await registerAppSecrets(deps, plan, environment);
 
   const opscrew: Record<string, string | undefined> = {};

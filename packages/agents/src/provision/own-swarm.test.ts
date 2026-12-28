@@ -8,6 +8,7 @@ import type {
   RemoteExec,
 } from "@opscrew/contracts";
 import { type OpsCrewError, ProjectStateStore, Redactor, resolveProjectPaths } from "@opscrew/core";
+import { dotenvxFile, dotenvxValue } from "@opscrew/core/testing";
 import { serviceSpec } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
@@ -588,6 +589,28 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
     await writeFile(join(dir, "production.env"), "SESSION_SECRET=from-the-file\n");
     const plan = await swarmPlanWith([], env);
     expect((await deployed(deps, plan, false)).SESSION_SECRET).toBe("from-the-file");
+  });
+
+  it("stops at an encrypted values file, and sends nothing (116)", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "opscrew-own-swarm-encrypted-"));
+    dirs.push(dir);
+    const deps = await makeDeps(dir);
+    deps.env = { OPSCREW_APP_ENV_FILE: "production.env" };
+    const value = dotenvxValue("session");
+    await writeFile(join(dir, "production.env"), dotenvxFile([`SESSION_SECRET=${value}`]));
+    const plan = await swarmPlanWith(
+      [],
+      [{ name: "SESSION_SECRET", secret: true, source: "generated" as const }],
+    );
+    const { remote, calls } = makeFakeRemote(swarmInspectStdout({}));
+    const error = await provisionOwnSwarm(deps, plan, {
+      services: { own: { remote: () => remote } },
+    }).catch((e: unknown) => e as OpsCrewError);
+    expect(error).toMatchObject({
+      code: "INVALID_INPUT",
+      message: expect.stringContaining("production.env is encrypted with dotenvx"),
+    });
+    expect(JSON.stringify(calls)).not.toMatch(/swarm-write-file|swarm-deploy|encrypted:/);
   });
 
   it("sends the same generated values with every deploy (#580)", async () => {

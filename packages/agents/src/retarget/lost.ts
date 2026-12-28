@@ -13,7 +13,6 @@
  * (`lost-provider.ts`), and its replacement may be on that provider again. The user's own server may
  * be set up anew at the address of the lost one ({@link inPlace}).
  */
-import { isAbsolute, join } from "node:path";
 import {
   appDirs,
   drillScheduleTag,
@@ -27,7 +26,6 @@ import {
   isUserFacingError,
   listText,
   OpsCrewError,
-  readTextIfExists,
   sha256Hex,
   upperFirst,
 } from "@opscrew/core";
@@ -61,6 +59,7 @@ import { readValidJson } from "../shared/files";
 import { requireOwnServerRecord } from "../shared/own-server";
 import { mayGoBack } from "../shared/running-release";
 import { serverWords } from "../shared/server-address";
+import { readValuesFile } from "../shared/values-file";
 import { typedApprovalRefused } from "../snapshot/restore-checks";
 import { bucketKeyVariable, readAppValues } from "../values/record";
 import { edgeMove } from "./edge";
@@ -421,7 +420,7 @@ async function missingValues(deps: PhaseDeps, plan: DeployPlan): Promise<string[
   const dotenvText =
     file === undefined
       ? undefined
-      : await readTextIfExists(isAbsolute(file) ? file : join(deps.paths.root, file));
+      : await readValuesFile(deps, file, { from: "script", stopped: "Nothing was changed." });
   const previous = await readValidJson(generatedValuesFile(deps), GeneratedValuesSchema);
   const recorded = await readAppValues(deps);
   const missing: string[] = [];
