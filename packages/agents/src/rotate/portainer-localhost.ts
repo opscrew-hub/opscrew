@@ -728,9 +728,12 @@ export async function rotateThroughDocker(
     });
   }
   if (has === "old") {
-    done = switching;
+    // Round by round only while no old value was dropped. Else the last round alone, which gives the
+    // app and all its services the new values at once.
+    const dropped = began?.step === "switched";
+    done = dropped ? limit - 1 : switching;
     deps.reporter.warn(
-      `The app's stack ${target.where} has the old values again, so the rotation sends the new ones once more.`,
+      `The app's stack ${target.where} has the old values again, so the rotation sends the new ones once more${dropped ? ", to the app and its services at once, since it has begun to drop the old ones" : ""}.`,
     );
   }
   const stack =
@@ -963,7 +966,13 @@ async function runRotation(
       throw stopped(error, unit.what, undo, again);
     }
   };
-  for (const unit of beginsAgain(units, done)) await run(unit);
+  // Once an old value was dropped, the only round left gives every service the new one in its
+  // settings, so no `begin` has to run again: a service that takes its login from them at each
+  // start (Valkey, Redis, Dragonfly) starts with it, and one that keeps it in its data has it
+  // already. For Garage, `begin` would rename the key in use.
+  if (pending.step !== "switched") {
+    for (const unit of beginsAgain(units, done)) await run(unit);
+  }
   for (const unit of units.slice(done)) {
     await run(unit);
     done += 1;

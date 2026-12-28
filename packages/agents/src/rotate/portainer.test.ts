@@ -1306,11 +1306,18 @@ describe.skipIf(!findExecutable("git"))("rotatePortainerServices on a Docker Swa
         const next = await pendingNew(w);
         if (back) sendBack(w, before);
         const sent = redeploys(w);
+        const execs = w.docker.execs.length;
         await w.rotate(["db", "cache"]);
         expectOn(w, next, w.old);
         expect(await current(w)).toEqual(new Map([...w.old, ...next]));
-        // One approval, which names the stack plans it sends again: the app's round, then the services'.
-        expect(redeploys(w) - sent).toBe(back ? 2 : 0);
+        // One approval, which names the stack plans it sends again: the app's round and then the
+        // services', but one with every new value once an old one was dropped.
+        expect(redeploys(w) - sent).toBe(!back ? 0 : done === 5 ? 2 : 1);
+        // A drop leaves nothing to change again: Garage's change would rename the key in use.
+        expect(w.docker.execs.slice(execs).map(({ service }) => service)).toEqual([
+          ...(back && done === 5 ? ["db", "cache"] : []),
+          ...(back || done === 5 ? ["cache"] : []),
+        ]);
         const requests = rotationRequests(w);
         expect(requests.map(({ kind }) => kind)).toEqual(["remote-exec", "remote-exec"]);
         expect(requests[1]?.planHash === requests[0]?.planHash).toBe(!back);
@@ -1388,7 +1395,12 @@ describe.skipIf(!findExecutable("git"))("rotatePortainerServices on a Docker Swa
       }
       expectOn(w, next, old);
     }
-    expect(steps.at(-1)).toBe("Checking that the app has the new values in your Portainer");
+    expect(steps).toEqual([
+      "Starting db and cache again with the new value in your Portainer",
+      "Starting to drop the old values in your Portainer",
+      "Dropping the old value of cache in your Portainer",
+      "Checking that the app has the new values in your Portainer",
+    ]);
   });
 
   it("after the app's last switch, refuses to end while the stack has other changes (113)", async () => {
