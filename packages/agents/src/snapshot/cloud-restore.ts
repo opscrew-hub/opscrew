@@ -65,6 +65,7 @@ import {
   named,
   outputsWithTask,
   pickBackup,
+  requireEnoughCopyMemory,
   requireLastingSignIn,
   settled,
   signInLine,
@@ -233,6 +234,7 @@ async function session(run: SnapshotRun, at: CopyPlace): Promise<Session> {
     deps.reporter.warn(unmarkedText(copies.unmarked, plan.target.provider));
   }
   const facts = await connector.readDatabase({ region, service, instance });
+  requireEnoughCopyMemory(facts);
   const sleep = services.sleep ?? realSleep;
   await waitUntilFree({ run, at, outputs, sleep }, begun);
   deps.reporter.step(
