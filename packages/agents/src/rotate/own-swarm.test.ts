@@ -628,6 +628,36 @@ describe("rotateServices on the user's own Docker Swarm (#631)", () => {
     ]);
   });
 
+  it("goes on though a service has started again since it was changed (113)", async () => {
+    const w = await world();
+    const { stack } = w.manager;
+    const { reporter } = w.deps;
+    const accepted = () => [...(stack.accepts.get("cache") ?? [])];
+    for (const units of [3, 4]) {
+      const before = await current(w);
+      const first = kill(w, units);
+      await expect(w.rotate(NAMES)).rejects.toThrow("killed");
+      expect(first.at).toBe(ROUNDS[units - 3]);
+      const next = await pendingNew(w);
+      // The settings of cache have the old value alone until the last round.
+      stack.restart("cache");
+      expect(accepted()).toEqual([before.get("cache/password")]);
+
+      const seen: string[][] = [];
+      const step = reporter.step.bind(reporter);
+      reporter.step = (message) => {
+        if (ROUNDS.includes(message)) seen.push(accepted());
+        step(message);
+      };
+      await w.rotate(NAMES);
+      reporter.step = step;
+      // It takes both from before the next round until the last one, which starts it with the new.
+      const both = [before.get("cache/password"), next.get("cache/password")];
+      expect(seen).toEqual(ROUNDS.slice(units - 3).map(() => both));
+      expectOn(w, next, before);
+    }
+  });
+
   it("goes on with an undo though a service has started again since it was changed back", async () => {
     const w = await world();
     const { stack } = w.manager;

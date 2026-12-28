@@ -351,6 +351,8 @@ interface Unit {
   /** What it does, for the reporter and a failure. */
   what: string;
   run(): Promise<void>;
+  /** Where the app switches in rounds: one of them, or a `begin` command from before them. */
+  part?: "begin" | "round";
 }
 
 /** A unit of the undo, run once the rotation's units done reached `after`. */
@@ -360,8 +362,16 @@ interface UndoUnit extends Unit {
   before?: number;
   /** The service whose data it changes back, if one. */
   service?: string;
-  /** Where the app switches in rounds: one of them, or a `begin` command from before them. */
-  part?: "begin" | "round";
+}
+
+/**
+ * The `begin` commands among the first `done` of `units`, which run again while the app still has a
+ * round to go: a service that has started again since takes the values of its settings alone, not
+ * what the command gave it, and has to take that before the app does.
+ */
+function beginsAgain<U extends Unit>(units: readonly U[], done: number): U[] {
+  if (!units.slice(done).some(({ part }) => part === "round")) return [];
+  return units.slice(0, done).filter(({ part }) => part === "begin");
 }
 
 /** One of a step's commands, as its conditions allow (a failed check is no failure). */
@@ -407,6 +417,7 @@ function rotationUnits(
   const units: Unit[] = [];
   const runs = steps.filter((step) => step.runs);
   const { hold } = target;
+  const beginPart = target.rounds === undefined ? {} : { part: "begin" as const };
   if (hold !== undefined) units.push({ what: "holding the app's deploys", run: () => hold(hash) });
   /** Each running step's begin units, in its commands' order. */
   const begun = new Map<ServiceStep, number[]>();
@@ -430,6 +441,7 @@ function rotationUnits(
       units.push({
         what: `changing ${step.service.name} to its new value`,
         run: () => runCommand(target, step, command, false),
+        ...beginPart,
       });
       return units.length - 1;
     });
@@ -440,7 +452,11 @@ function rotationUnits(
   const switching = units.length;
   const rounds = target.rounds?.("new", values, 0);
   units.push(
-    ...(rounds?.map(({ what, run }) => ({ what, run: () => run(approval) })) ?? [
+    ...(rounds?.map(({ what, run }) => ({
+      what,
+      run: () => run(approval),
+      part: "round" as const,
+    })) ?? [
       {
         what: "switching the app to the new values",
         run: () => target.switchApp("new", approval),
@@ -486,7 +502,7 @@ function rotationUnits(
             after: unit,
             run: () => runCommand(target, step, step.begin[i] as RotationStep, true),
             service: step.service.name,
-            ...(rounds === undefined ? {} : { part: "begin" as const }),
+            ...beginPart,
           }))
           .reverse(),
   );
@@ -908,7 +924,7 @@ async function runRotation(
     done === 0 ? "rotation started" : "rotation resumed",
     "approved",
   );
-  for (const unit of units.slice(done)) {
+  const run = async (unit: Unit) => {
     deps.reporter.step(`${upperFirst(unit.what)} ${target.where}`);
     try {
       await unit.run();
@@ -916,6 +932,10 @@ async function runRotation(
       await audit(deps, target, pending, hash, `rotation stopped while ${unit.what}`, "refused");
       throw stopped(error, unit.what, done <= limit ? `${again} --undo` : undefined, again);
     }
+  };
+  for (const unit of beginsAgain(units, done)) await run(unit);
+  for (const unit of units.slice(done)) {
+    await run(unit);
     done += 1;
     // Once an old value may be gone, the rotation only goes forward.
     await keepPendingRotation(deps, {
@@ -987,13 +1007,8 @@ async function undoRotation(
           throw stopped(error, unit.what, undefined, `${again} --undo`, true);
         }
       };
-      const left = undo.slice(undone);
-      // A service that has started again since an earlier undo changed it back takes the value of
-      // its settings alone, which may be the new one: it takes the old one again before the app does.
-      if (left.some(({ part }) => part === "round")) {
-        for (const unit of undo.slice(0, undone)) if (unit.part === "begin") await run(unit);
-      }
-      for (const unit of left) {
+      for (const unit of beginsAgain(undo, undone)) await run(unit);
+      for (const unit of undo.slice(undone)) {
         await run(unit);
         undone += 1;
         await keepPendingRotation(deps, { ...pending, undone });
