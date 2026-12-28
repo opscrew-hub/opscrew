@@ -181,7 +181,9 @@ volumes, and so your data, stay. The app is down until the next deploy has finis
 
 - **On your own Swarm,** that run deploys the app.
 - **In a Portainer,** merge the pull request that run opens, whose deploy starts the app. When it opens
-  none, open **Stacks** → `opscrew-<app>` in Portainer and choose **Pull and redeploy**.
+  none, open **Stacks** → `opscrew-<app>` in Portainer and choose **Pull and redeploy**. Do that before
+  you change any of the app's values or provision again: until then, a changed value makes Portainer
+  deploy the stack's file from before, which brings the old networks back.
 
 ## Changing a password or secret
 
