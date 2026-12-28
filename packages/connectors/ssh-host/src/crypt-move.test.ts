@@ -145,6 +145,8 @@ function createMoveHarness(
 
   stub("flock", "exit 0", { log: false });
   stub("sleep", "exit 0", { log: false });
+  // The real one writes out every disk of the test machine, and can wait for a busy one for minutes.
+  stub("sync", "exit 0", { log: false });
   stub("mountpoint", `name="\${2##*/}"; [ -f "$S/mounted-$name" ]`, { log: false });
   stub(
     "docker",
