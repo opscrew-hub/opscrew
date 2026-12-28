@@ -225,6 +225,10 @@ describe("a folder without a repository", () => {
       "prod.env": sopsDotenv({ DB_PASSWORD: password, API_KEY: sopsValue("key") }),
       "wrong-place.env": sopsDotenv({ DB_PASSWORD_unencrypted: password }),
       "cut.env": sopsDotenv({ DB_PASSWORD: sopsValue("db") }, { sops_mac: "cut" }),
+      "unread.env": sopsDotenv(
+        { DB_PASSWORD: sopsValue("db") },
+        { sops_encrypted_regex: "(PASSWORD" },
+      ),
       ".env.keys": `DOTENV_PRIVATE_KEY=${"0f".repeat(32)}\n`,
       ".env.staging": "A=1\n",
     });
@@ -236,6 +240,8 @@ describe("a folder without a repository", () => {
       ".env.staging": "a .env file",
       "cut.env": expect.stringContaining("a .env file encrypted with SOPS, but what SOPS writes"),
       "prod.env": 'a .env file encrypted with SOPS, but with plain text in "DB_PASSWORD"',
+      "unread.env":
+        "a .env file encrypted with SOPS, but OpsCrew can't read its encrypted_regex setting, which says what stays plain",
       "wrong-place.env":
         'a .env file encrypted with SOPS, but with plain text in "DB_PASSWORD_unencrypted"',
     });

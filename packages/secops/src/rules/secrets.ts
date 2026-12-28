@@ -465,10 +465,29 @@ function isMisplaced({ name, value, onPurpose }: PlainValue): boolean {
   );
 }
 
+/** An encrypted file whose setting for plain values OpsCrew can't read, with no plain value in it. */
+function unreadSettingFinding(file: string, tool: string, setting: string): Finding {
+  return createFinding({
+    ruleId: "secrets/plain-in-encrypted-file",
+    title: `OpsCrew can't tell what ${tool} leaves plain in this file: ${setting}`,
+    severity: "medium",
+    category: "secret",
+    file,
+    evidence: setting,
+    description: `"${basename(file)}" says in ${setting} which values stay plain. The pattern there isn't valid, takes too long, or is written in a way OpsCrew doesn't read. No value is plain now, but one added later could be.`,
+    remediation: `Write ${setting} as a short pattern, such as \`^(data|stringData)$\`, in .sops.yaml, then encrypt the file again. Or list the file in opscrew/scan.yaml.`,
+    source: SOURCE,
+    rawMatch: `${file}\n${setting}`,
+  });
+}
+
 function plainFinding(file: string, encrypted: EncryptedFile): Finding | undefined {
   const plain = encrypted.plain.filter(isMisplaced);
+  const { unread } = encrypted;
   const first = plain[0];
-  if (first === undefined) return undefined;
+  if (first === undefined) {
+    return unread === undefined ? undefined : unreadSettingFinding(file, encrypted.tool, unread);
+  }
   const names = [
     ...new Set(
       plain.map(({ name, line }) => (name === "" ? `line ${line}` : `"${shownValueName(name)}"`)),
@@ -484,7 +503,7 @@ function plainFinding(file: string, encrypted: EncryptedFile): Finding | undefin
     file,
     line: first.line,
     evidence,
-    description: `"${basename(file)}" is encrypted with ${encrypted.tool}, but ${evidence} can be read by anyone who has the file.`,
+    description: `"${basename(file)}" is encrypted with ${encrypted.tool}, but ${evidence} can be read by anyone who has the file.${unread === undefined ? "" : ` OpsCrew can't read the file's ${unread} setting, so it can't tell which of them are plain on purpose.`}`,
     remediation: `Change each value that is a secret at its service, then ${encrypted.tool === "SOPS" ? "take its line out and add it again with `sops edit <file>`" : "run `dotenvx encrypt -f <file>`"}. A setting anyone may read can stay plain: give it a name that ${encrypted.tool} leaves plain on purpose (${encrypted.tool === "SOPS" ? "`_unencrypted` at its end" : "`_PLAIN` at its end"}), or list the file in opscrew/scan.yaml.`,
     source: SOURCE,
     rawMatch: `${file}\n${names.join("\n")}`,

@@ -170,9 +170,44 @@ describe("SOPS", () => {
       ["public_part.port", 2, true],
       ["region", 3, false],
     ]);
-    // Go's syntax, which JavaScript refuses: nothing counts as left plain by it.
-    const other = sopsYaml(["public: 1"], ["    unencrypted_regex: (?P<x>public)"]);
-    expect(plainOf("a.yaml", other)).toEqual([["public", 1, false]]);
+  });
+
+  it("takes what encrypted_regex and encrypted_suffix leave out for plain on purpose", () => {
+    const lines = ["kind: Secret", "data:", "  password: added", `  token: ${enc}`];
+    const regex = sopsYaml(lines, ["    encrypted_regex: ^(data|stringData)$"]);
+    expect(plainOf("a.yaml", regex)).toEqual([
+      ["kind", 1, true],
+      ["data.password", 3, false],
+    ]);
+    const text = JSON.stringify({
+      port: 1,
+      key_secret: "added",
+      sops: sopsSection({ unencrypted_suffix: undefined, encrypted_suffix: "_secret" }),
+    });
+    expect(plainOf("a.json", text)).toEqual([
+      ["port", 1, true],
+      ["key_secret", 1, false],
+    ]);
+    expect(encryptedFile("a.yaml", regex)?.unread).toBeUndefined();
+  });
+
+  it("names a setting it can't read, and takes no value for plain on purpose by it", () => {
+    const slow = "a".repeat(40);
+    for (const [setting, pattern] of [
+      ["encrypted_regex", "(data"],
+      ["encrypted_regex", "(?i)data"],
+      ["encrypted_regex", "[[:alpha:]]"],
+      ["encrypted_regex", "'it''s'"],
+      ["encrypted_regex", "^(a+)+$"],
+      ["unencrypted_regex", "(?P<x>public)"],
+      ["encrypted_suffix", '"\\x5f"'],
+    ] as const) {
+      const text = sopsYaml(["public: 1", `${slow}_: ${enc}`], [`    ${setting}: ${pattern}`]);
+      expect(encryptedFile("a.yaml", text)?.unread, pattern).toBe(setting);
+      expect(plainOf("a.yaml", text), pattern).toEqual([["public", 1, false]]);
+    }
+    const twice = sopsYaml([`a: ${enc}`], ["    encrypted_regex: ^a", "      |^b"]);
+    expect(encryptedFile("a.yaml", twice)?.unread).toBe("encrypted_regex");
   });
 
   it("says when what it writes about its keys is damaged or missing", () => {

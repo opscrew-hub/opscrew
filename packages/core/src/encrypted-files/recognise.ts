@@ -2,6 +2,7 @@
  * Which tool encrypted a file, from its content (feature 116): what is readable in it, and which of
  * its values are plain text. Never decrypts anything.
  */
+import { runInNewContext } from "node:vm";
 import { z } from "zod";
 import { isAgeRecipient } from "../crypto/age";
 import { type Leaf, type ParsedFile, parseJson, parseLines, parseYaml } from "./formats";
@@ -16,8 +17,9 @@ export interface PlainValue {
   /** Its line, from 1. */
   line: number;
   /**
-   * The file leaves it plain on purpose: by SOPS's `unencrypted_suffix` or `unencrypted_regex`, by
-   * dotenvx's `_PLAIN`, or as a comment. It can still be a secret put in the wrong place.
+   * The file leaves it plain on purpose: by SOPS's settings (`unencrypted_suffix`,
+   * `unencrypted_regex`, `encrypted_suffix`, `encrypted_regex`), by dotenvx's `_PLAIN`, or as a
+   * comment. It can still be a secret put in the wrong place.
    */
   onPurpose: boolean;
 }
@@ -30,6 +32,11 @@ export interface EncryptedFile {
   /** The names in it, without the tool's own fields. */
   names: string[];
   plain: PlainValue[];
+  /**
+   * The setting of SOPS's that says which values stay plain, when OpsCrew can't read it: then no
+   * value counts as plain on purpose.
+   */
+  unread?: string;
   /** Why the tool can't open it as it is, when that shows. */
   damage?: string;
 }
@@ -138,20 +145,60 @@ function isSopsSection(fields: readonly Leaf[]): boolean {
 /** A value without content; SOPS leaves these as they are. */
 const isEmpty = (value: string) => /^(?:|null|~|\[\]|\{\})$/.test(value);
 
-/** Whether SOPS's settings in `fields` leave a value at `path` plain. */
-function sopsLeavesPlain(fields: readonly Leaf[]): (path: readonly string[]) => boolean {
-  const setting = (name: string) =>
-    fields.find(({ path }) => path.length === 2 && path[1] === name)?.value;
-  const suffix = setting("unencrypted_suffix");
-  const written = setting("unencrypted_regex");
-  let regex: RegExp | undefined;
+/** Longest that a pattern may take for all of a file's names; Go's own never takes long. */
+const PATTERN_MS = 1000;
+/**
+ * What Go and JavaScript read differently, or Go refuses, that `u` doesn't make an error of; and what
+ * {@link parseYaml} leaves of a pattern in quotes with escapes, or on several lines.
+ */
+const UNREADABLE_PATTERN = /\[:\^?\w+:\]|\(\?<?[=!]|\\[\\1-9]|^["']|\n/;
+
+/** Those of `names` that `pattern`, in Go's syntax, matches; undefined when that can't be told. */
+function matching(pattern: string, names: readonly string[]): ReadonlySet<string> | undefined {
+  if (UNREADABLE_PATTERN.test(pattern)) return undefined;
   try {
-    if (written) regex = new RegExp(written);
+    // Only a script of its own can be stopped when the pattern takes too long.
+    const found: unknown = runInNewContext(
+      `const regex = new RegExp(pattern, "u");
+      JSON.stringify(JSON.parse(names).filter((name) => regex.test(name)));`,
+      { pattern, names: JSON.stringify(names) },
+      { timeout: PATTERN_MS },
+    );
+    return new Set(z.array(z.string()).parse(JSON.parse(String(found))));
   } catch {
-    // Go's syntax has forms JavaScript's doesn't: no value counts as left plain by it.
+    return undefined;
   }
-  return (path) =>
-    path.some((name) => (suffix && name.endsWith(suffix)) || regex?.test(name) === true);
+}
+
+/** Which of `values` SOPS's settings in `fields` leave plain, and the setting that can't be read. */
+function sopsSettings(
+  fields: readonly Leaf[],
+  values: readonly Leaf[],
+): { leavesPlain: (path: readonly string[]) => boolean; unread?: string } {
+  const names = [...new Set(values.flatMap(({ path }) => path))];
+  let unread: string | undefined;
+  /** Whether a name matches the setting; undefined without the setting. */
+  const matches = (
+    setting: string,
+    find: (written: string) => ReadonlySet<string> | undefined,
+  ): ((path: readonly string[]) => boolean) | undefined => {
+    const [first, ...more] = fields.filter(({ path }) => path.length === 2 && path[1] === setting);
+    if (first === undefined || (more.length === 0 && isEmpty(first.value))) return undefined;
+    const found = more.length === 0 ? find(first.value) : undefined;
+    if (found === undefined) unread ??= setting;
+    return (path) => path.some((name) => found?.has(name));
+  };
+  const suffix = (written: string) =>
+    /["'\\\n]/.test(written) ? undefined : new Set(names.filter((name) => name.endsWith(written)));
+  const regex = (written: string) => matching(written, names);
+  const plain = [matches("unencrypted_suffix", suffix), matches("unencrypted_regex", regex)];
+  const encrypted = [matches("encrypted_suffix", suffix), matches("encrypted_regex", regex)];
+  return {
+    leavesPlain: (path) =>
+      unread === undefined &&
+      (plain.some((match) => match?.(path)) || encrypted.some((match) => match?.(path) === false)),
+    ...(unread === undefined ? {} : { unread }),
+  };
 }
 
 const PUBLIC_KEY_NAME = /^DOTENV_PUBLIC_KEY(?:_|$)/;
@@ -186,10 +233,12 @@ function ofParsed(
   const own = parsed.values.filter((leaf) => !fields.includes(leaf));
   const written = (prefix: string) => own.some(({ value }) => value.startsWith(prefix));
   if (fields.some(({ path }) => /^(?:mac|version|lastmodified)$/.test(path[1] ?? ""))) {
+    const { leavesPlain, unread } = sopsSettings(fields, own);
     return {
       tool: "SOPS",
       format,
-      ...readable(parsed, own, sopsLeavesPlain(fields)),
+      ...readable(parsed, own, leavesPlain),
+      ...(unread === undefined ? {} : { unread }),
       ...(isSopsSection(fields)
         ? {}
         : { damage: "what SOPS writes about its keys is damaged or not complete" }),

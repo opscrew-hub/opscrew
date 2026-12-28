@@ -116,6 +116,9 @@ function envFileKind(path: string, text: string): string | undefined {
   // The rules below read no value of a binary file.
   if (isUncheckedBinary(path, text)) return ENV_KIND;
   if (file.damage !== undefined) return `${ENCRYPTED_ENV_KIND} ${file.tool}, but ${file.damage}`;
+  if (file.unread !== undefined) {
+    return `${ENCRYPTED_ENV_KIND} ${file.tool}, but OpsCrew can't read its ${file.unread} setting, which says what stays plain`;
+  }
   const plain = findSecrets(path, text).find(({ ruleId }) => ruleId === PLAIN_VALUE_RULE);
   if (plain === undefined) return undefined;
   return `${ENCRYPTED_ENV_KIND} ${file.tool}, but with plain text in ${shownPath(plain.evidence ?? "it")}`;
