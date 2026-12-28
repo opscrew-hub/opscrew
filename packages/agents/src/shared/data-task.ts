@@ -70,6 +70,10 @@ export function dataTaskText(
 export interface DataTaskServer {
   readonly host: string;
   readonly port: string;
+  /** Optional OpsCrew copy identifier (e.g. `opscrew-copy` label for EC2+EBS copies, B7). */
+  readonly id?: string;
+  /** Optional provider instance identifier (e.g. `ec2-ebs-copy:...`, B7). */
+  readonly instance?: string;
 }
 
 /** What one run does. `at` is the app's own database unless it names a restored copy. */
@@ -478,6 +482,12 @@ function variables(
   database: { host: string; port: string; name: string; user: string },
 ): Record<string, string> {
   const at = "at" in job && job.at !== undefined ? job.at : database;
+  const copyServer =
+    "at" in job && job.at !== undefined
+      ? job.at
+      : "source" in job
+        ? job.source
+        : undefined;
   return {
     DATA_JOB: job.job,
     DATA_HOST: at.host,
@@ -487,6 +497,8 @@ function variables(
     ...("source" in job
       ? { DATA_SOURCE_HOST: job.source.host, DATA_SOURCE_PORT: job.source.port }
       : {}),
+    ...(copyServer?.id === undefined ? {} : { DATA_COPY_ID: copyServer.id }),
+    ...(copyServer?.instance === undefined ? {} : { DATA_COPY_INSTANCE: copyServer.instance }),
     ...("diskBytes" in job ? { DATA_DISK_BYTES: String(job.diskBytes) } : {}),
     ...("sourceBytes" in job ? { DATA_SOURCE_BYTES: String(job.sourceBytes) } : {}),
     ...("file" in job ? { DATA_FILE: job.file } : {}),

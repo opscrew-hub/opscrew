@@ -1,15 +1,21 @@
 /**
  * Wave 1 EC2 + EBS container database runtime operations (Feature 114, D1.5, T11403 & T11404):
- * - Out-of-band password set & rotation via ephemeral SSM SecureString + SSM Run Command
- *   (zero password in CLI args, zero password in SSM command history, zero container restart;
- *   ADR 0037 `app_owner` / `app_runtime` non-superuser roles for PostgreSQL).
- * - EBS snapshots (`CreateSnapshot`, `DescribeSnapshots`, `DeleteSnapshot`) and DLM metadata.
- * - On-machine restore & ADR 0034 drill: free-memory check first, encrypted gp3 copy volume
- *   from snapshot, NVMe by-ID mount (never UUID, never formatted), second container of the exact
- *   same pinned image with `--network none`, stdio copy into live DB, and guaranteed cleanup.
- * - Destroy preparation: final EBS snapshot (default) or DLM snapshot cleanup (`--delete-data`),
- *   stopping the dedicated DB instance before detachment, and warning about out-of-state snapshots.
+ * - Out-of-band password set & rotation via ephemeral SSM SecureString + SSM Run Command using
+ *   pure Python 3 stdlib SigV4 + IMDSv2 (no AWS CLI required on the DB host, B2), exported env
+ *   vars passed by name only (`-e NEW_PW`, B4), stdin SQL for MySQL/MariaDB (B3), `.bootstrap`
+ *   truncated rather than deleted (B5), and ADR 0037 `app_owner` / `app_runtime` roles for
+ *   PostgreSQL (B8).
+ * - EBS snapshots (`CreateSnapshot`, `DescribeSnapshots`, `DeleteSnapshot`) strictly scoped to
+ *   the app's volume + app/env tags (L5).
+ * - On-machine restore & ADR 0034 drill: fails closed if host free memory is unreadable or too low
+ *   (L2), mounts encrypted copy volume by volume ID (never UUID), starts an isolated `--network none`
+ *   copy container, targets ONLY `label=opscrew-copy=<id>` with no fallback to live (B7), restores
+ *   PostgreSQL logging in as `app_owner` (B8), counts exact rows via `COUNT(*)` (L9), and cleans up
+ *   reliably on every outcome (L7).
+ * - Destroy preparation: fails closed if volume cannot be read or final snapshot does not reach
+ *   `completed` before `apply` (B6), or cleans up tagged snapshots under `--delete-data`.
  */
+import { createHash } from "node:crypto";
 import type {
   ManagedCloudConnectorDeps,
   ManagedCloudDatabase,
@@ -81,11 +87,6 @@ interface VolumeInfo {
   readonly tags: Readonly<Record<string, string>>;
 }
 
-/**
- * Extracts top-level `<item>...</item>` blocks from an EC2 XML set (such as `<volumeSet>` or
- * `<snapshotSet>`), properly handling nested `<tagSet><item>...</item></tagSet>` and
- * `<attachmentSet><item>...</item></attachmentSet>` elements.
- */
 function topLevelXmlItems(xml: string): string[] {
   const out: string[] = [];
   const tokenRe = /<\/?item\b[^>]*>/g;
@@ -108,7 +109,6 @@ function topLevelXmlItems(xml: string): string[] {
   return out;
 }
 
-/** Extracts the inner contents of the first `<tag>...</tag>` (handling nested tags of other names). */
 function firstXmlSection(xml: string, tag: string): string {
   const open = `<${tag}>`;
   const close = `</${tag}>`;
@@ -148,12 +148,19 @@ function parseVolumeBlock(block: string): VolumeInfo | undefined {
   };
 }
 
-function sanitizeCopySlug(copyId: string): string {
-  const cleaned = copyId.replace(/[^A-Za-z0-9_.-]/g, "-").slice(0, 60);
+/**
+ * Collision-safe Docker container / mount slug for `copyId` (L7): short IDs stay readable, and
+ * long IDs carry a deterministic SHA-256 suffix so two distinct IDs with the same prefix never
+ * map to the same container or mount path.
+ */
+export function sanitizeCopySlug(copyId: string): string {
+  const cleaned = copyId.replace(/[^A-Za-z0-9_.-]/g, "-");
   if (cleaned === "") {
     throw new AwsProviderError("INVALID_INPUT", `Invalid copy identifier "${copyId}".`);
   }
-  return cleaned;
+  if (cleaned.length <= 48 && cleaned === copyId) return cleaned;
+  const hash = createHash("sha256").update(copyId).digest("hex").slice(0, 12);
+  return `${cleaned.slice(0, 35)}-${hash}`;
 }
 
 function copyContainerName(copyId: string): string {
@@ -164,10 +171,6 @@ function shellSingleQuote(value: string): string {
   return `'${value.replace(/'/g, "'\\''")}'`;
 }
 
-/**
- * Runs a shell command on an EC2 instance via AWS Systems Manager (`AWS-RunShellScript`) and waits
- * for completion. Output is always redacted before returning or throwing.
- */
 async function runSsmShell(
   tools: Ec2DbTools,
   input: {
@@ -175,20 +178,40 @@ async function runSsmShell(
     readonly instanceId: string;
     readonly commands: readonly string[];
     readonly comment: string;
+    readonly waitForInstanceOnline?: boolean;
     readonly stop?: AbortSignal;
   },
 ): Promise<{ readonly stdout: string; readonly stderr: string; readonly exitCode: number }> {
-  const send = await tools.callJson({
-    service: "ssm",
-    region: input.region,
-    target: "AmazonSSM.SendCommand",
-    payload: {
-      InstanceIds: [input.instanceId],
-      DocumentName: "AWS-RunShellScript",
-      Comment: input.comment,
-      Parameters: { commands: [...input.commands] },
-    },
-  });
+  const maxPolls = tools.deps.maxPollAttempts ?? SSM_POLLS;
+  let send: Record<string, unknown> | undefined;
+  const sendAttempts = input.waitForInstanceOnline === true ? maxPolls : 1;
+  for (let attempt = 0; attempt < sendAttempts; attempt++) {
+    if (input.stop?.aborted === true) {
+      throw new AwsProviderError("COMMAND_FAILED", "Stopped waiting for SSM command on DB host.");
+    }
+    try {
+      send = await tools.callJson({
+        service: "ssm",
+        region: input.region,
+        target: "AmazonSSM.SendCommand",
+        payload: {
+          InstanceIds: [input.instanceId],
+          DocumentName: "AWS-RunShellScript",
+          Comment: input.comment,
+          Parameters: { commands: [...input.commands] },
+        },
+      });
+      break;
+    } catch (error) {
+      const retryable =
+        input.waitForInstanceOnline === true &&
+        attempt + 1 < sendAttempts &&
+        error instanceof Error &&
+        /InvalidInstanceId|not in a valid state/i.test(error.message);
+      if (!retryable) throw error;
+      await tools.sleep(SSM_POLL_MS);
+    }
+  }
   const cmd = send?.Command as Record<string, unknown> | undefined;
   const commandId = typeof cmd?.CommandId === "string" ? cmd.CommandId : undefined;
   if (commandId === undefined) {
@@ -197,7 +220,6 @@ async function runSsmShell(
       `AWS SSM SendCommand returned no CommandId for ${input.instanceId}.`,
     );
   }
-  const maxPolls = tools.deps.maxPollAttempts ?? SSM_POLLS;
   for (let poll = 0; poll < maxPolls; poll++) {
     if (input.stop?.aborted === true) {
       throw new AwsProviderError("COMMAND_FAILED", "Stopped waiting for SSM command on DB host.");
@@ -247,7 +269,6 @@ export async function readHostFreeMemoryMb(
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined;
 }
 
-/** Describes one EBS volume by ID. */
 async function describeVolume(
   tools: Ec2DbTools,
   region: string,
@@ -266,7 +287,6 @@ async function describeVolume(
   return vol;
 }
 
-/** Describes all EBS volumes matching `filters`. */
 async function describeVolumesByFilter(
   tools: Ec2DbTools,
   region: string,
@@ -293,7 +313,6 @@ async function describeVolumesByFilter(
   return out;
 }
 
-/** Describes an EC2 instance's type and state. */
 async function describeInstance(
   tools: Ec2DbTools,
   region: string,
@@ -316,10 +335,56 @@ async function describeInstance(
 }
 
 /**
- * Builds the in-container password update script run over SSM Run Command.
- * Never receives the password as a CLI argument or command text: reads it from `SSM_PARAM` via
- * `aws ssm get-parameter --with-decryption` into an env var passed into `docker exec` and uses
- * PostgreSQL `\getenv` / MySQL stdin SQL with statement logging off. Never restarts the container.
+ * Self-contained Python 3 stdlib snippet that fetches an SSM SecureString parameter over SigV4
+ * using the EC2 instance's IMDSv2 role credentials — zero AWS CLI required (B2).
+ */
+const PYTHON_SSM_GET_PARAMETER = `python3 - "$SSM_REGION" "$SSM_PARAM" <<'PY'
+import datetime, hashlib, hmac, json, os, sys, urllib.request
+
+region, param = sys.argv[1], sys.argv[2]
+imds = os.environ.get("OPSCREW_IMDS_URL", "http://169.254.169.254").rstrip("/")
+ssm_url = os.environ.get("OPSCREW_SSM_URL", f"https://ssm.{region}.amazonaws.com/")
+
+tok_req = urllib.request.Request(f"{imds}/latest/api/token", method="PUT", headers={"X-aws-ec2-metadata-token-ttl-seconds": "60"})
+token = urllib.request.urlopen(tok_req, timeout=10).read().decode()
+role = urllib.request.urlopen(urllib.request.Request(f"{imds}/latest/meta-data/iam/security-credentials/", headers={"X-aws-ec2-metadata-token": token}), timeout=10).read().decode().strip().splitlines()[0]
+creds = json.loads(urllib.request.urlopen(urllib.request.Request(f"{imds}/latest/meta-data/iam/security-credentials/{role}", headers={"X-aws-ec2-metadata-token": token}), timeout=10).read().decode())
+
+body = json.dumps({"Name": param, "WithDecryption": True}).encode()
+now = datetime.datetime.now(datetime.timezone.utc)
+amz_date = now.strftime("%Y%m%dT%H%M%SZ")
+date_stamp = now.strftime("%Y%m%d")
+host = urllib.request.urlparse(ssm_url).netloc
+payload_hash = hashlib.sha256(body).hexdigest()
+target = "AmazonSSM.GetParameter"
+ctype = "application/x-amz-json-1.1"
+canon_headers = f"content-type:{ctype}\\nhost:{host}\\nx-amz-date:{amz_date}\\nx-amz-security-token:{creds['Token']}\\nx-amz-target:{target}\\n"
+signed_headers = "content-type;host;x-amz-date;x-amz-security-token;x-amz-target"
+canon_req = f"POST\\n/\\n\\n{canon_headers}\\n{signed_headers}\\n{payload_hash}"
+scope = f"{date_stamp}/{region}/ssm/aws4_request"
+sts = f"AWS4-HMAC-SHA256\\n{amz_date}\\n{scope}\\n{hashlib.sha256(canon_req.encode()).hexdigest()}"
+def sign(key, msg): return hmac.new(key, msg.encode(), hashlib.sha256).digest()
+k = sign(sign(sign(sign(("AWS4" + creds["SecretAccessKey"]).encode(), date_stamp), region), "ssm"), "aws4_request")
+sig = hmac.new(k, sts.encode(), hashlib.sha256).hexdigest()
+auth = f"AWS4-HMAC-SHA256 Credential={creds['AccessKeyId']}/{scope}, SignedHeaders={signed_headers}, Signature={sig}"
+
+req = urllib.request.Request(ssm_url, data=body, method="POST", headers={
+    "Content-Type": ctype, "X-Amz-Date": amz_date, "X-Amz-Target": target,
+    "X-Amz-Security-Token": creds["Token"], "Authorization": auth,
+})
+resp = json.loads(urllib.request.urlopen(req, timeout=15).read().decode())
+sys.stdout.write(resp["Parameter"]["Value"])
+PY`;
+
+/**
+ * Builds the in-container password update script run over SSM Run Command:
+ * - Waits for first-boot initialization (`.initialized` + container ready, L6).
+ * - Reads the password via pure Python 3 stdlib SigV4 + IMDSv2 (no AWS CLI needed, B2).
+ * - Exports `NEW_PW` and passes ONLY `-e NEW_PW` to `docker exec` (never in argv, B4).
+ * - Uses PostgreSQL `\getenv` (ADR 0037 `app_owner`/`app_runtime` roles, B8) or MySQL/MariaDB
+ *   stdin `sh -s` over `auth_socket`/`unix_socket` (no nested quoting bug, no root password, B3).
+ * - Truncates `.bootstrap` in place (never unlinks it) so restarts keep a valid bind mount (B5).
+ * - Never restarts the container.
  */
 export function buildEc2DbPasswordScript(input: {
   readonly region: string;
@@ -327,25 +392,60 @@ export function buildEc2DbPasswordScript(input: {
   readonly user: string;
   readonly isPostgres: boolean;
   readonly isMariaDb: boolean;
+  readonly mountPath?: string;
+  readonly containerName?: string;
+  readonly passwordFetchCmd?: string;
 }): string {
-  const region = shellSingleQuote(input.region);
-  const param = shellSingleQuote(input.paramName);
   const user = input.user.replace(/[^A-Za-z0-9_]/g, "");
   if (user === "") {
     throw new AwsProviderError("INVALID_INPUT", `Invalid database user name "${input.user}".`);
   }
+  const mountPath = input.mountPath ?? EC2_DB_MOUNT_PATH;
+  const containerName = input.containerName ?? EC2_DB_CONTAINER_NAME;
+  const clientBin = input.isMariaDb ? "mariadb" : "mysql";
+  const readyCheck = input.isPostgres
+    ? `docker exec ${shellSingleQuote(containerName)} psql -U ${EC2_DB_POSTGRES_ADMIN} -d app -tAc "SELECT 1" >/dev/null 2>&1`
+    : `docker exec ${shellSingleQuote(containerName)} ${clientBin} --protocol=socket -u root -Nse "SELECT 1" >/dev/null 2>&1`;
 
-  const fetchPw = [
+  const waitInit = [
     "set -euo pipefail",
-    `NEW_PW="$(aws ssm get-parameter --region ${region} --name ${param} --with-decryption --query Parameter.Value --output text)"`,
-    'if [ -z "$NEW_PW" ]; then echo "Failed to read database password from SSM." >&2; exit 1; fi',
+    'INIT_WAIT_MAX="${OPSCREW_INIT_WAIT_SECS:-180}"',
+    "INIT_SECS=0",
+    `while [ ! -f ${shellSingleQuote(`${mountPath}/.initialized`)} ] && [ "$INIT_SECS" -lt "$INIT_WAIT_MAX" ]; do`,
+    "  sleep 2",
+    "  INIT_SECS=$((INIT_SECS + 2))",
+    "done",
+    `if [ ! -f ${shellSingleQuote(`${mountPath}/.initialized`)} ]; then echo "Database first boot did not finish within \${INIT_WAIT_MAX}s." >&2; exit 1; fi`,
+    "READY=0",
+    "for _i in $(seq 1 60); do",
+    `  if ${readyCheck}; then READY=1; break; fi`,
+    "  sleep 2",
+    "done",
+    'if [ "$READY" -ne 1 ]; then echo "Database container is not ready." >&2; exit 1; fi',
   ].join("\n");
 
+  const fetchPw =
+    input.passwordFetchCmd !== undefined
+      ? [
+          `NEW_PW="$(${input.passwordFetchCmd})"`,
+          "export NEW_PW",
+          'if [ -z "$NEW_PW" ]; then echo "Failed to read database password." >&2; exit 1; fi',
+        ].join("\n")
+      : [
+          `SSM_REGION=${shellSingleQuote(input.region)}`,
+          `SSM_PARAM=${shellSingleQuote(input.paramName)}`,
+          `NEW_PW="$(${PYTHON_SSM_GET_PARAMETER})"`,
+          "export NEW_PW",
+          'if [ -z "$NEW_PW" ]; then echo "Failed to read database password from SSM." >&2; exit 1; fi',
+        ].join("\n");
+
+  const truncateBootstrap = `if [ -f ${shellSingleQuote(`${mountPath}/.bootstrap`)} ]; then umask 077 && : > ${shellSingleQuote(`${mountPath}/.bootstrap`)} && chmod 600 ${shellSingleQuote(`${mountPath}/.bootstrap`)}; fi`;
+
   if (input.isPostgres) {
-    // ADR 0037: non-superuser app_owner + app_runtime logins; password bound via psql \getenv; zero container restart.
     return [
+      waitInit,
       fetchPw,
-      `docker exec -i -e NEW_PW="$NEW_PW" ${EC2_DB_CONTAINER_NAME} psql -U ${EC2_DB_POSTGRES_ADMIN} -d app -v ON_ERROR_STOP=1 <<'SQL'`,
+      `docker exec -i -e NEW_PW ${shellSingleQuote(containerName)} psql -U ${EC2_DB_POSTGRES_ADMIN} -d app -v ON_ERROR_STOP=1 <<'SQL'`,
       "SET log_statement = 'none';",
       "\\getenv pw NEW_PW",
       "DO $$",
@@ -368,27 +468,24 @@ export function buildEc2DbPasswordScript(input: {
       `ALTER DEFAULT PRIVILEGES FOR ROLE ${EC2_DB_POSTGRES_OWNER} IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO ${EC2_DB_POSTGRES_RUNTIME};`,
       `ALTER ROLE ${user} WITH PASSWORD :'pw';`,
       "SQL",
-      `rm -f "${EC2_DB_MOUNT_PATH}/.bootstrap"`,
+      truncateBootstrap,
     ].join("\n");
   }
 
-  const clientBin = input.isMariaDb ? "mariadb" : "mysql";
-  // Escapes single quotes inside SQL using env var passed into python/shell inside container without CLI arg exposure.
   return [
+    waitInit,
     fetchPw,
-    `docker exec -i -e NEW_PW="$NEW_PW" -e DB_USER=${shellSingleQuote(user)} ${EC2_DB_CONTAINER_NAME} sh -c '`,
-    "  set -eu",
-    '  ESCAPED="$(printf "%s" "$NEW_PW" | sed "s/\\x27/\\x27\\x27/g")"',
-    `  printf "SET sql_log_bin = 0; ALTER USER '''%s'''@'''%%''' IDENTIFIED BY '''%s'''; FLUSH PRIVILEGES;\\n" "$DB_USER" "$ESCAPED" | ${clientBin} --protocol=socket -u root`,
-    "'",
-    `rm -f "${EC2_DB_MOUNT_PATH}/.bootstrap"`,
+    `DB_USER=${shellSingleQuote(user)}`,
+    "export DB_USER",
+    `docker exec -i -e NEW_PW -e DB_USER ${shellSingleQuote(containerName)} sh -s <<'EOSH'`,
+    "set -eu",
+    `ESCAPED="$(printf '%s' "$NEW_PW" | sed "s/'/''/g")"`,
+    `printf "SET SESSION sql_mode = CONCAT(@@sql_mode, ',NO_BACKSLASH_ESCAPES'); SET sql_log_bin = 0; ALTER USER '%s'@'%%' IDENTIFIED BY '%s'; FLUSH PRIVILEGES;\\n" "$DB_USER" "$ESCAPED" | ${clientBin} --protocol=socket -u root`,
+    "EOSH",
+    truncateBootstrap,
   ].join("\n");
 }
 
-/**
- * Out-of-band password setup and rotation for an EC2+EBS container database.
- * Uses an ephemeral SSM SecureString parameter (deleted immediately in `finally`) + SSM Run Command.
- */
 export async function setEc2DbPassword(
   tools: Ec2DbTools,
   input: {
@@ -406,18 +503,27 @@ export async function setEc2DbPassword(
       `Invalid EC2+EBS database identifier "${input.instance}".`,
     );
   }
-  // An on-machine copy container runs with `--network none` and local socket access only.
   if (parsed.isCopy) return;
 
   const vol = await describeVolume(tools, input.region, parsed.volumeId);
-  const appName = vol.tags.OpsCrewApp ?? vol.tags.App ?? "app";
-  const environment = vol.tags.OpsCrewEnv ?? vol.tags.Environment ?? "prod";
-  const engineTag = vol.tags.OpsCrewDbEngine ?? "";
-  const isPostgres =
-    input.user === EC2_DB_POSTGRES_RUNTIME ||
-    input.user === EC2_DB_POSTGRES_OWNER ||
-    engineTag === "ec2-ebs-postgres";
-  const isMariaDb = engineTag === "ec2-ebs-mariadb";
+  const appName = vol.tags.OpsCrewApp ?? vol.tags.App;
+  const environment = vol.tags.OpsCrewEnv ?? vol.tags.Environment;
+  if (!appName || !environment) {
+    throw new AwsProviderError(
+      "PROVIDER_ERROR",
+      `EBS volume ${parsed.volumeId} is missing OpsCrewApp/OpsCrewEnv tags; refusing to set database password.`,
+    );
+  }
+  const engineTag = vol.tags.OpsCrewDbEngine;
+  const spec = ec2DbSpec(engineTag);
+  if (spec === undefined) {
+    throw new AwsProviderError(
+      "PROVIDER_ERROR",
+      `EBS volume ${parsed.volumeId} has missing or unrecognized OpsCrewDbEngine tag (${String(engineTag ?? "unset")}); cannot determine whether the container is PostgreSQL, MySQL, or MariaDB.`,
+    );
+  }
+  const isPostgres = spec.engine === "postgres";
+  const isMariaDb = spec.isMariaDb;
   const paramName = ec2DbPasswordParamName(appName, environment);
 
   await tools.callJson({
@@ -445,6 +551,7 @@ export async function setEc2DbPassword(
       instanceId: parsed.instanceId,
       comment: "OpsCrew: set database role password without container restart",
       commands: [script],
+      waitForInstanceOnline: true,
     });
     if (res.exitCode !== 0) {
       throw new AwsProviderError(
@@ -465,25 +572,40 @@ export async function setEc2DbPassword(
   }
 }
 
-/** Lists EBS snapshots belonging to an EC2+EBS database volume (manual + DLM scheduled). */
 export async function listEc2DbSnapshots(
   tools: Ec2DbTools,
   input: { readonly region: string; readonly instance: string; readonly service?: string },
 ): Promise<readonly ManagedCloudSnapshotEntry[]> {
   const parsed = parseEc2DbInstanceId(input.instance);
-  const params: Record<string, string> = {
+  if (parsed === undefined) {
+    throw new AwsProviderError(
+      "PHASE_PRECONDITION",
+      `Could not identify this app's EC2+EBS database volume from "${input.instance}"; refusing to list snapshots across the AWS account.`,
+      {
+        hint: "Run `opscrew provision` from the computer that holds this environment's state so the database volume ID is known.",
+      },
+    );
+  }
+  const vol = await describeVolume(tools, input.region, parsed.volumeId);
+  const appName = vol.tags.OpsCrewApp ?? vol.tags.App;
+  const environment = vol.tags.OpsCrewEnv ?? vol.tags.Environment;
+  if (!appName || !environment) {
+    throw new AwsProviderError(
+      "PHASE_PRECONDITION",
+      `EBS volume ${parsed.volumeId} is missing OpsCrewApp/OpsCrewEnv tags; refusing to list snapshots without app and environment scope.`,
+    );
+  }
+  const xml = await tools.query("ec2", input.region, {
     Action: "DescribeSnapshots",
     Version: "2016-11-15",
     "Owner.1": "self",
-  };
-  if (parsed !== undefined) {
-    params["Filter.1.Name"] = "volume-id";
-    params["Filter.1.Value.1"] = parsed.volumeId;
-  } else {
-    params["Filter.1.Name"] = "tag:OpsCrewDbVolume";
-    params["Filter.1.Value.1"] = "true";
-  }
-  const xml = await tools.query("ec2", input.region, params);
+    "Filter.1.Name": "volume-id",
+    "Filter.1.Value.1": parsed.volumeId,
+    "Filter.2.Name": "tag:OpsCrewApp",
+    "Filter.2.Value.1": appName,
+    "Filter.3.Name": "tag:OpsCrewEnv",
+    "Filter.3.Value.1": environment,
+  });
   const snapSet = firstXmlSection(xml, "snapshotSet") || xml;
   const entries: ManagedCloudSnapshotEntry[] = [];
   for (const block of topLevelXmlItems(snapSet)) {
@@ -491,10 +613,12 @@ export async function listEc2DbSnapshots(
     if (!id) continue;
     const tagSet = xmlBlocks(block, "tagSet")[0] ?? "";
     const tags = parseTags(tagSet);
+    if (tags.OpsCrewApp !== appName || tags.OpsCrewEnv !== environment) continue;
     const sizeRaw = xmlTag(block, "volumeSize");
     const statusRaw = xmlTag(block, "status") ?? "completed";
     const status = statusRaw === "completed" ? "available" : statusRaw;
-    const engineTag = tags.OpsCrewDbEngine ?? input.service ?? "ec2-ebs-postgres";
+    const engineTag =
+      tags.OpsCrewDbEngine ?? input.service ?? vol.tags.OpsCrewDbEngine ?? "ec2-ebs-postgres";
     const engine =
       engineTag.includes("mysql") || engineTag.includes("mariadb") ? "mysql" : "postgres";
     entries.push({
@@ -511,7 +635,6 @@ export async function listEc2DbSnapshots(
   return entries.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
-/** Creates an on-demand EBS snapshot of the EC2+EBS database data volume. */
 export async function takeEc2DbSnapshot(
   tools: Ec2DbTools,
   input: {
@@ -530,8 +653,14 @@ export async function takeEc2DbSnapshot(
     );
   }
   const vol = await describeVolume(tools, input.region, parsed.volumeId);
-  const appName = vol.tags.OpsCrewApp ?? vol.tags.App ?? "app";
-  const environment = vol.tags.OpsCrewEnv ?? vol.tags.Environment ?? "prod";
+  const appName = vol.tags.OpsCrewApp ?? vol.tags.App;
+  const environment = vol.tags.OpsCrewEnv ?? vol.tags.Environment;
+  if (!appName || !environment) {
+    throw new AwsProviderError(
+      "PROVIDER_ERROR",
+      `EBS volume ${parsed.volumeId} is missing OpsCrewApp/OpsCrewEnv tags; cannot tag snapshot safely.`,
+    );
+  }
   const spec = ec2DbSpec(input.service);
   const xml = await tools.query("ec2", input.region, {
     Action: "CreateSnapshot",
@@ -565,7 +694,36 @@ export async function takeEc2DbSnapshot(
   };
 }
 
-/** Deletes a manual EBS snapshot by snapshot ID. */
+async function waitForSnapshotCompleted(
+  tools: Ec2DbTools,
+  region: string,
+  snapshotId: string,
+): Promise<void> {
+  const maxPolls = tools.deps.maxPollAttempts ?? EC2_POLLS;
+  for (let poll = 0; poll < maxPolls; poll++) {
+    const xml = await tools.query("ec2", region, {
+      Action: "DescribeSnapshots",
+      Version: "2016-11-15",
+      "SnapshotId.1": snapshotId,
+    });
+    const snapSet = firstXmlSection(xml, "snapshotSet") || xml;
+    const item = topLevelXmlItems(snapSet)[0] ?? snapSet;
+    const status = xmlTag(item, "status");
+    if (status === "completed") return;
+    if (status === "error") {
+      throw new AwsProviderError(
+        "PROVIDER_ERROR",
+        `Final EBS snapshot ${snapshotId} failed in AWS (status: error). Stopping destroy before deleting the volume.`,
+      );
+    }
+    await tools.sleep(EC2_POLL_MS);
+  }
+  throw new AwsProviderError(
+    "PROVIDER_ERROR",
+    `Timed out waiting for final EBS snapshot ${snapshotId} to reach completed status. Stopping destroy before deleting the volume.`,
+  );
+}
+
 export async function deleteEc2DbSnapshot(
   tools: Ec2DbTools,
   input: { readonly region: string; readonly snapshotId: string },
@@ -585,7 +743,6 @@ export async function deleteEc2DbSnapshot(
   }
 }
 
-/** Reads live facts of an EC2+EBS database (volume, instance, DLM retention, and live free RAM). */
 export async function readEc2DbFacts(
   tools: Ec2DbTools,
   input: ManagedCloudDatabase,
@@ -602,21 +759,20 @@ export async function readEc2DbFacts(
     describeInstance(tools, input.region, parsed.instanceId),
     readHostFreeMemoryMb(tools, input.region, parsed.instanceId).catch(() => undefined),
   ]);
-  const placement = inst.tags.OpsCrewDbHost === "true" ? "dedicated" : "colocated";
   const spec = ec2DbSpec(input.service);
   const price = ec2DbMonthlyUsd({
-    placement,
+    placement: "dedicated",
     instanceType: inst.instanceType,
     storageGb: vol.sizeGb,
     region: input.region,
   });
   return {
-    size: placement === "colocated" ? `colocated (${inst.instanceType})` : inst.instanceType,
+    size: inst.instanceType,
     storageGb: vol.sizeGb,
     keepsDays: EC2_DB_DEFAULT_RETENTION_DAYS,
     monthlyUsd: price.monthlyUsd,
     ...(spec === undefined ? {} : { version: spec.version }),
-    placement,
+    placement: "dedicated",
     volumeId: parsed.volumeId,
     instanceId: parsed.instanceId,
     ...(freeMemoryMb === undefined ? {} : { freeMemoryMb }),
@@ -624,11 +780,6 @@ export async function readEc2DbFacts(
   };
 }
 
-/**
- * Lists all restore/drill copy artifacts for an EC2+EBS database:
- * 1. Tagged EBS copy volumes (attached OR detached);
- * 2. Tagged on-host copy containers (catches orphaned containers even if their volume was deleted).
- */
 export async function listEc2DbCopies(
   tools: Ec2DbTools,
   input: ManagedCloudDatabase & {
@@ -641,7 +792,6 @@ export async function listEc2DbCopies(
 
   const copiesById = new Map<string, ManagedCloudDatabaseCopy>();
 
-  // 1. EBS copy volumes tagged with `opscrew-copy-of` (or `opscrew-copy`).
   const volumes = await describeVolumesByFilter(tools, input.region, [
     { name: "tag-key", values: ["opscrew-copy"] },
   ]);
@@ -663,17 +813,22 @@ export async function listEc2DbCopies(
     });
   }
 
-  // 2. On-host copy containers labelled `opscrew-copy` (read-only SSM inspect).
   const ps = await runSsmShell(tools, {
     region: input.region,
     instanceId: parsed.instanceId,
     comment: "OpsCrew: list restore/drill copy containers",
     commands: [
-      'docker ps -a --filter "label=opscrew-copy" --format \'{{.Names}}\\t{{.Label "opscrew-copy"}}\\t{{.Label "opscrew-copy-of"}}\\t{{.Label "opscrew-copy-for"}}\\t{{.State}}\' 2>/dev/null || true',
+      'docker ps -a --filter "label=opscrew-copy" --format \'{{.Names}}\\t{{.Label "opscrew-copy"}}\\t{{.Label "opscrew-copy-of"}}\\t{{.Label "opscrew-copy-for"}}\\t{{.State}}\'',
     ],
-  }).catch(() => ({ stdout: "", stderr: "", exitCode: 1 }));
+  });
+  if (ps.exitCode !== 0) {
+    throw new AwsProviderError(
+      "PROVIDER_ERROR",
+      `Could not list copy containers on database host ${parsed.instanceId}: ${ps.stderr || ps.stdout || `exit code ${ps.exitCode}`}.`,
+    );
+  }
 
-  if (ps.exitCode === 0 && ps.stdout.trim() !== "") {
+  if (ps.stdout.trim() !== "") {
     for (const line of ps.stdout.trim().split(/\r?\n/)) {
       const [_name, copyId, copyOf, copyFor, state] = line.split("\t");
       if (!copyId || copiesById.has(copyId)) continue;
@@ -699,14 +854,46 @@ export async function listEc2DbCopies(
   return [...copiesById.values()];
 }
 
-/**
- * Creates an on-machine restore/drill copy for an EC2+EBS database (plan.md D1.5):
- * 1. Checks free memory on the DB host FIRST and refuses cleanly with figures if insufficient.
- * 2. Creates an encrypted gp3 EBS volume from `snapshotId` in the same AZ, tagged with `marks`.
- * 3. Attaches the copy volume, locates it by its NVMe by-ID path (NEVER UUID, NEVER formatted),
- *    mounts it at `/var/lib/opscrew-db-copy/<copyId>`, and starts a second container of the exact
- *    same pinned image with `--network none`, bounded memory, and zero app env vars.
- */
+export function buildEc2DbCopyStartScript(input: {
+  readonly service: string;
+  readonly containerName: string;
+  readonly mountDir: string;
+  readonly marks: ManagedCloudMarks;
+}): string {
+  const spec = ec2DbSpec(input.service) ?? EC2_DB_SPECS["ec2-ebs-postgres"];
+  const labelFlags = Object.entries(input.marks)
+    .map(([k, v]) => `--label ${shellSingleQuote(`${k}=${v}`)}`)
+    .join(" ");
+
+  if (spec.engine === "postgres") {
+    return [
+      `docker run -d --name ${shellSingleQuote(input.containerName)} --network none --memory ${EC2_DB_COPY_CONTAINER_MEMORY_MB}m ${labelFlags} \\`,
+      `  -e PGDATA=/var/lib/postgresql/data/pgdata \\`,
+      `  -v ${shellSingleQuote(`${input.mountDir}/data:/var/lib/postgresql/data`)} \\`,
+      `  ${shellSingleQuote(spec.image)}`,
+      "READY=0",
+      "for _i in $(seq 1 60); do",
+      `  if docker exec ${shellSingleQuote(input.containerName)} psql -U ${EC2_DB_POSTGRES_ADMIN} -d app -tAc "SELECT 1" >/dev/null 2>&1; then READY=1; break; fi`,
+      "  sleep 2",
+      "done",
+      'if [ "$READY" -ne 1 ]; then echo "Copy database container did not become ready." >&2; exit 1; fi',
+    ].join("\n");
+  }
+
+  const cliBin = spec.isMariaDb ? "mariadb" : "mysql";
+  return [
+    `docker run -d --name ${shellSingleQuote(input.containerName)} --network none --memory ${EC2_DB_COPY_CONTAINER_MEMORY_MB}m ${labelFlags} \\`,
+    `  -v ${shellSingleQuote(`${input.mountDir}/data/mysql:/var/lib/mysql`)} \\`,
+    `  ${shellSingleQuote(spec.image)}`,
+    "READY=0",
+    "for _i in $(seq 1 60); do",
+    `  if docker exec ${shellSingleQuote(input.containerName)} ${cliBin} --protocol=socket -u root -Nse "SELECT 1" >/dev/null 2>&1; then READY=1; break; fi`,
+    "  sleep 2",
+    "done",
+    'if [ "$READY" -ne 1 ]; then echo "Copy database container did not become ready." >&2; exit 1; fi',
+  ].join("\n");
+}
+
 export async function makeEc2DbCopy(
   tools: Ec2DbTools,
   input: ManagedCloudDatabase & {
@@ -733,14 +920,22 @@ export async function makeEc2DbCopy(
   }
   const spec = ec2DbSpec(input.service) ?? EC2_DB_SPECS["ec2-ebs-postgres"];
 
-  // 1. Check free memory on the DB machine BEFORE creating any volume or changing anything.
   const freeMb = await readHostFreeMemoryMb(tools, input.region, parsed.instanceId);
-  if (freeMb !== undefined && freeMb < EC2_DB_COPY_MIN_FREE_MEMORY_MB) {
+  if (freeMb === undefined) {
+    throw new AwsProviderError(
+      "PHASE_PRECONDITION",
+      `Could not read free memory on database host ${parsed.instanceId}; refusing to start a restore/drill copy container without verifying at least ${EC2_DB_COPY_MIN_FREE_MEMORY_MB} MiB is free. Nothing was changed.`,
+      {
+        hint: "Check that the database EC2 instance is running and reachable over SSM, then try again.",
+      },
+    );
+  }
+  if (freeMb < EC2_DB_COPY_MIN_FREE_MEMORY_MB) {
     throw new AwsProviderError(
       "PHASE_PRECONDITION",
       `Not enough free memory on database host ${parsed.instanceId} to start a restore/drill copy container: ${freeMb} MiB free, need at least ${EC2_DB_COPY_MIN_FREE_MEMORY_MB} MiB (copy container limit ${EC2_DB_COPY_CONTAINER_MEMORY_MB} MiB). Nothing was changed.`,
       {
-        hint: "Retry at a quieter time or resize the database instance (`opscrew design --set database.instanceType=t4g.small` or larger for dedicated; `compute.instanceType=t4g.small` for co-located).",
+        hint: "Retry at a quieter time or resize the database instance (`opscrew design --set database.instanceType=t4g.small` or larger).",
       },
     );
   }
@@ -755,7 +950,6 @@ export async function makeEc2DbCopy(
     );
   }
 
-  // 2. Create encrypted gp3 volume from snapshot in the same AZ, tagged with OpsCrew marks.
   checkStop();
   input.onRequest?.("sent");
   const tagEntries = [
@@ -794,7 +988,6 @@ export async function makeEc2DbCopy(
     );
   }
 
-  // 3. Wait for copy volume available, then attach it to the live DB machine.
   const maxPolls = tools.deps.maxPollAttempts ?? EC2_POLLS;
   for (let poll = 0; poll < maxPolls; poll++) {
     checkStop();
@@ -824,30 +1017,15 @@ export async function makeEc2DbCopy(
     await tools.sleep(EC2_POLL_MS);
   }
 
-  // 4. Mount copy volume by its NVMe by-ID path (NEVER UUID — snapshot shares live disk's UUID!)
-  //    and start a second container of the exact same pinned image with `--network none`.
   const container = copyContainerName(input.copyId);
   const mountDir = `${EC2_DB_COPY_MOUNT_BASE}/${sanitizeCopySlug(input.copyId)}`;
   const copyByIdDev = ebsVolumeByIdPath(copyVolumeId);
-  const labelFlags = Object.entries(input.marks)
-    .map(([k, v]) => `--label ${shellSingleQuote(`${k}=${v}`)}`)
-    .join(" ");
-
-  const startCmd =
-    spec.engine === "postgres"
-      ? [
-          `docker run -d --name ${shellSingleQuote(container)} --network none --memory ${EC2_DB_COPY_CONTAINER_MEMORY_MB}m ${labelFlags} \\`,
-          `  -e PGDATA=/var/lib/postgresql/data/pgdata \\`,
-          `  -v ${shellSingleQuote(`${mountDir}/data:/var/lib/postgresql/data`)} \\`,
-          `  ${shellSingleQuote(spec.image)}`,
-          `for i in $(seq 1 60); do docker exec ${shellSingleQuote(container)} pg_isready -U ${EC2_DB_POSTGRES_ADMIN} >/dev/null 2>&1 && break; sleep 2; done`,
-        ].join("\n")
-      : [
-          `docker run -d --name ${shellSingleQuote(container)} --network none --memory ${EC2_DB_COPY_CONTAINER_MEMORY_MB}m ${labelFlags} \\`,
-          `  -v ${shellSingleQuote(`${mountDir}/data/mysql:/var/lib/mysql`)} \\`,
-          `  ${shellSingleQuote(spec.image)}`,
-          `for i in $(seq 1 60); do docker exec ${shellSingleQuote(container)} ${spec.isMariaDb ? "mariadb-admin" : "mysqladmin"} --protocol=socket ping >/dev/null 2>&1 && break; sleep 2; done`,
-        ].join("\n");
+  const startCmd = buildEc2DbCopyStartScript({
+    service: input.service,
+    containerName: container,
+    mountDir,
+    marks: input.marks,
+  });
 
   const mountAndStartScript = [
     "set -euo pipefail",
@@ -880,10 +1058,6 @@ export async function makeEc2DbCopy(
   };
 }
 
-/**
- * Deletes an EC2+EBS copy container and its copy EBS volume (only if tagged with `marks`).
- * Safe and idempotent across retries if interrupted mid-cleanup.
- */
 export async function deleteEc2DbCopy(
   tools: Ec2DbTools,
   input: ManagedCloudDatabase & { readonly copyId: string; readonly marks: ManagedCloudMarks },
@@ -893,7 +1067,6 @@ export async function deleteEc2DbCopy(
   const container = copyContainerName(input.copyId);
   const mountDir = `${EC2_DB_COPY_MOUNT_BASE}/${sanitizeCopySlug(input.copyId)}`;
 
-  // 1. Stop/remove copy container and unmount its mount point on the DB machine (idempotent).
   await runSsmShell(tools, {
     region: input.region,
     instanceId: parsed.instanceId,
@@ -906,7 +1079,6 @@ export async function deleteEc2DbCopy(
     ],
   }).catch(() => undefined);
 
-  // 2. Find matching tagged copy volume (never touch unmarked volumes or the live volume!).
   const volumes = await describeVolumesByFilter(tools, input.region, [
     { name: "tag:opscrew-copy", values: [input.copyId] },
   ]);
@@ -966,11 +1138,171 @@ export function isEc2DbTask(task: unknown): task is Ec2DbTaskPlacement {
   );
 }
 
-/**
- * Runs an on-machine EC2+EBS data job (`look`, `check`, `copy`, `finish`, `undo`, `open`) over
- * SSM Run Command, streaming between the zero-network copy container and the live container without
- * changing the live machine, private address, or Terraform state.
- */
+function pgExactCountSnippet(containerExpr: string, dbName: string, outPrefix: string): string {
+  const dbQ = shellSingleQuote(dbName);
+  return [
+    `${outPrefix}_COUNTS="$(docker exec -i ${containerExpr} psql -U ${EC2_DB_POSTGRES_ADMIN} -d ${dbQ} -v ON_ERROR_STOP=1 -tAc "`,
+    "DO \\$\\$ DECLARE r record; t int := 0; rows bigint := 0; c bigint; BEGIN",
+    "  FOR r IN SELECT table_schema, table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE' LOOP",
+    "    t := t + 1;",
+    "    EXECUTE format('SELECT count(*) FROM %I.%I', r.table_schema, r.table_name) INTO c;",
+    "    rows := rows + c;",
+    "  END LOOP;",
+    "  PERFORM set_config('opscrew.t', t::text, true);",
+    "  PERFORM set_config('opscrew.r', rows::text, true);",
+    "END \\$\\$;",
+    `SELECT current_setting('opscrew.t') || ' ' || current_setting('opscrew.r');" | tail -n 1 | tr -s ' ')"`,
+    `${outPrefix}_TABLES="$(printf '%s' "$${outPrefix}_COUNTS" | awk '{print $1}')"`,
+    `${outPrefix}_ROWS="$(printf '%s' "$${outPrefix}_COUNTS" | awk '{print $2}')"`,
+  ].join("\n");
+}
+
+function mysqlExactCountSnippet(
+  containerExpr: string,
+  cliBin: "mysql" | "mariadb",
+  dbName: string,
+  outPrefix: string,
+): string {
+  const safeDb = dbName.replace(/[^A-Za-z0-9_]/g, "");
+  return [
+    `${outPrefix}_TABLES=0`,
+    `${outPrefix}_ROWS=0`,
+    `while IFS= read -r _tbl; do`,
+    `  [ -z "$_tbl" ] && continue`,
+    `  ${outPrefix}_TABLES=$((${outPrefix}_TABLES + 1))`,
+    `  _c="$(docker exec ${containerExpr} ${cliBin} --protocol=socket -u root -Nse "SELECT COUNT(*) FROM \\\`${safeDb}\\\`.\\\`$_tbl\\\`" | tr -d '[:space:]')"`,
+    `  ${outPrefix}_ROWS=$((${outPrefix}_ROWS + \${_c:-0}))`,
+    `done <<EOF_TBLS`,
+    `$(docker exec ${containerExpr} ${cliBin} --protocol=socket -u root -Nse "SELECT table_name FROM information_schema.tables WHERE table_schema = '${safeDb}' AND table_type = 'BASE TABLE'")`,
+    `EOF_TBLS`,
+  ].join("\n");
+}
+
+export function buildEc2DbDataTaskScript(input: {
+  readonly engine: "postgres" | "mysql";
+  readonly isMariaDb: boolean;
+  readonly job: string;
+  readonly dbName: string;
+  readonly liveContainer?: string;
+  readonly copyId?: string;
+  readonly copyContainer?: string;
+  readonly targetIsCopy?: boolean;
+}): string {
+  const { engine, isMariaDb, job, dbName } = input;
+  const liveContainer = input.liveContainer ?? EC2_DB_CONTAINER_NAME;
+  const liveQ = shellSingleQuote(liveContainer);
+  const safeDb = dbName.replace(/[^A-Za-z0-9_]/g, "");
+  const cliBin: "mysql" | "mariadb" = isMariaDb ? "mariadb" : "mysql";
+  const dumpBin = isMariaDb ? "mariadb-dump" : "mysqldump";
+
+  const resolveExactCopy = (): string => {
+    const filter =
+      input.copyId !== undefined && input.copyId !== ""
+        ? `docker ps -q --filter ${shellSingleQuote(`label=opscrew-copy=${input.copyId}`)}`
+        : input.copyContainer !== undefined && input.copyContainer !== ""
+          ? `docker ps -q --filter ${shellSingleQuote(`name=^/${input.copyContainer}$`)}`
+          : undefined;
+    if (filter === undefined) {
+      throw new AwsProviderError(
+        "INVALID_INPUT",
+        `Refusing to run ${job} against a copy without an exact copy identifier (DATA_COPY_ID or DATA_COPY_INSTANCE).`,
+      );
+    }
+    return [
+      `COPY_CTR="$(${filter} | head -n 1)"`,
+      `if [ -z "$COPY_CTR" ]; then echo "${DATA_TASK_MARK} failed reason=unreachable text=copy-container-missing"; exit 1; fi`,
+    ].join("\n");
+  };
+
+  if (job === "look") {
+    return engine === "postgres"
+      ? [
+          "set -euo pipefail",
+          `BYTES="$(docker exec ${liveQ} psql -U ${EC2_DB_POSTGRES_ADMIN} -d ${shellSingleQuote(dbName)} -tAc "SELECT pg_database_size(current_database())" | tr -d '[:space:]')"`,
+          `echo "${DATA_TASK_MARK} done at=none app=in back=yes free=yes bytes=\${BYTES:-0}"`,
+        ].join("\n")
+      : [
+          "set -euo pipefail",
+          `BYTES="$(docker exec ${liveQ} ${cliBin} --protocol=socket -u root -Nse "SELECT COALESCE(SUM(data_length + index_length), 0) FROM information_schema.tables WHERE table_schema = '${safeDb}'" | tr -d '[:space:]')"`,
+          `echo "${DATA_TASK_MARK} done at=none app=in back=yes free=yes bytes=\${BYTES:-0}"`,
+        ].join("\n");
+  }
+
+  if (job === "check") {
+    const isCopyCheck =
+      input.targetIsCopy === true ||
+      (input.copyId !== undefined && input.copyId !== "") ||
+      (input.copyContainer !== undefined && input.copyContainer !== "");
+    const targetSetup = isCopyCheck
+      ? `${resolveExactCopy()}\nTARGET="$COPY_CTR"`
+      : `TARGET=${liveQ}`;
+    const countSnippet =
+      engine === "postgres"
+        ? pgExactCountSnippet('"$TARGET"', dbName, "CHK")
+        : mysqlExactCountSnippet('"$TARGET"', cliBin, dbName, "CHK");
+    return [
+      "set -euo pipefail",
+      targetSetup,
+      countSnippet,
+      `echo "${DATA_TASK_MARK} count database=${dbName} tables=\${CHK_TABLES:-0} rows=\${CHK_ROWS:-0}"`,
+      `echo "${DATA_TASK_MARK} done databases=1 tables=\${CHK_TABLES:-0} rows=\${CHK_ROWS:-0}"`,
+    ].join("\n");
+  }
+
+  if (job === "copy") {
+    const copySetup = resolveExactCopy();
+    if (engine === "postgres") {
+      return [
+        "set -euo pipefail",
+        copySetup,
+        pgExactCountSnippet('"$COPY_CTR"', dbName, "SRC"),
+        `echo "${DATA_TASK_MARK} count of=source tables=\${SRC_TABLES:-0} rows=\${SRC_ROWS:-0}"`,
+        `docker exec -i ${liveQ} psql -U ${EC2_DB_POSTGRES_ADMIN} -d ${shellSingleQuote(dbName)} -v ON_ERROR_STOP=1 <<'SQL'`,
+        "DO $$",
+        "BEGIN",
+        `  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${EC2_DB_POSTGRES_OWNER}') THEN`,
+        `    CREATE ROLE ${EC2_DB_POSTGRES_OWNER} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS;`,
+        "  END IF;",
+        `  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${EC2_DB_POSTGRES_RUNTIME}') THEN`,
+        `    CREATE ROLE ${EC2_DB_POSTGRES_RUNTIME} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS;`,
+        "  END IF;",
+        "END$$;",
+        `ALTER DATABASE ${safeDb} OWNER TO ${EC2_DB_POSTGRES_OWNER};`,
+        "DROP SCHEMA IF EXISTS public CASCADE;",
+        `CREATE SCHEMA public AUTHORIZATION ${EC2_DB_POSTGRES_OWNER};`,
+        "REVOKE CREATE ON SCHEMA public FROM PUBLIC;",
+        `GRANT USAGE ON SCHEMA public TO ${EC2_DB_POSTGRES_RUNTIME};`,
+        `ALTER DEFAULT PRIVILEGES FOR ROLE ${EC2_DB_POSTGRES_OWNER} IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO ${EC2_DB_POSTGRES_RUNTIME};`,
+        `ALTER DEFAULT PRIVILEGES FOR ROLE ${EC2_DB_POSTGRES_OWNER} IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO ${EC2_DB_POSTGRES_RUNTIME};`,
+        "SQL",
+        `docker exec "$COPY_CTR" pg_dump -U ${EC2_DB_POSTGRES_ADMIN} --no-owner --no-privileges --schema=public ${shellSingleQuote(dbName)} | docker exec -i ${liveQ} psql -U ${EC2_DB_POSTGRES_OWNER} -d ${shellSingleQuote(dbName)} -v ON_ERROR_STOP=1 >/dev/null`,
+        `docker exec -i ${liveQ} psql -U ${EC2_DB_POSTGRES_ADMIN} -d ${shellSingleQuote(dbName)} -v ON_ERROR_STOP=1 <<'SQL'`,
+        `GRANT USAGE ON SCHEMA public TO ${EC2_DB_POSTGRES_RUNTIME};`,
+        `GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO ${EC2_DB_POSTGRES_RUNTIME};`,
+        `GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO ${EC2_DB_POSTGRES_RUNTIME};`,
+        "SQL",
+        pgExactCountSnippet(liveQ, dbName, "DST"),
+        `echo "${DATA_TASK_MARK} done tables=\${DST_TABLES:-0} rows=\${DST_ROWS:-0}"`,
+      ].join("\n");
+    }
+
+    return [
+      "set -euo pipefail",
+      copySetup,
+      mysqlExactCountSnippet('"$COPY_CTR"', cliBin, dbName, "SRC"),
+      `echo "${DATA_TASK_MARK} count of=source tables=\${SRC_TABLES:-0} rows=\${SRC_ROWS:-0}"`,
+      `docker exec ${liveQ} ${cliBin} --protocol=socket -u root -e "DROP DATABASE IF EXISTS \\\`${safeDb}\\\`; CREATE DATABASE \\\`${safeDb}\\\`;"`,
+      `docker exec "$COPY_CTR" ${dumpBin} --protocol=socket -u root --single-transaction ${shellSingleQuote(dbName)} | docker exec -i ${liveQ} ${cliBin} --protocol=socket -u root ${shellSingleQuote(dbName)}`,
+      mysqlExactCountSnippet(liveQ, cliBin, dbName, "DST"),
+      `echo "${DATA_TASK_MARK} done tables=\${DST_TABLES:-0} rows=\${DST_ROWS:-0}"`,
+    ].join("\n");
+  }
+
+  if (job === "finish" || job === "open") return `echo "${DATA_TASK_MARK} done"`;
+  if (job === "undo") return `echo "${DATA_TASK_MARK} done back=no"`;
+  throw new AwsProviderError("INVALID_INPUT", `Unsupported ec2-ebs data job "${job}".`);
+}
+
 export async function runEc2DbDataTask(
   tools: Ec2DbTools,
   input: ManagedCloudDataTaskRun,
@@ -985,90 +1317,26 @@ export async function runEc2DbDataTask(
   const isMariaDb = service === "ec2-ebs-mariadb";
   const job = input.variables.DATA_JOB ?? "";
   const dbName = input.variables.DATA_NAME ?? "app";
-  const copySlug = input.variables.DATA_COPY_ID ?? input.run;
-  // Find active copy container on host when checking or copying from a restored snapshot.
-  const findCopyContainer = 'COPY_CTR="$(docker ps -q --filter "label=opscrew-copy" | head -n 1)"';
+  const copyId = input.variables.DATA_COPY_ID;
+  const parsedCopy =
+    input.variables.DATA_COPY_INSTANCE !== undefined
+      ? parseEc2DbInstanceId(input.variables.DATA_COPY_INSTANCE)
+      : undefined;
+  const targetIsCopy =
+    input.variables.DATA_HOST === "127.0.0.1" ||
+    input.variables.DATA_SOURCE_HOST === "127.0.0.1" ||
+    copyId !== undefined ||
+    parsedCopy?.isCopy === true;
 
-  let script: string;
-  if (job === "look") {
-    script =
-      engine === "postgres"
-        ? [
-            "set -euo pipefail",
-            `BYTES="$(docker exec ${EC2_DB_CONTAINER_NAME} psql -U ${EC2_DB_POSTGRES_ADMIN} -d ${shellSingleQuote(dbName)} -tAc "SELECT pg_database_size(current_database())" | tr -d '[:space:]')"`,
-            `echo "${DATA_TASK_MARK} done at=none app=in back=yes free=yes bytes=\${BYTES:-0}"`,
-          ].join("\n")
-        : [
-            "set -euo pipefail",
-            `BYTES="$(docker exec ${EC2_DB_CONTAINER_NAME} ${isMariaDb ? "mariadb" : "mysql"} --protocol=socket -u root -Nse "SELECT COALESCE(SUM(data_length + index_length), 0) FROM information_schema.tables WHERE table_schema = '${dbName.replace(/'/g, "")}'" | tr -d '[:space:]')"`,
-            `echo "${DATA_TASK_MARK} done at=none app=in back=yes free=yes bytes=\${BYTES:-0}"`,
-          ].join("\n");
-  } else if (job === "check") {
-    script =
-      engine === "postgres"
-        ? [
-            "set -euo pipefail",
-            findCopyContainer,
-            'TARGET="${COPY_CTR:-' + EC2_DB_CONTAINER_NAME + '}"',
-            `TABLES="$(docker exec "$TARGET" psql -U ${EC2_DB_POSTGRES_ADMIN} -d ${shellSingleQuote(dbName)} -tAc "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public'" | tr -d '[:space:]')"`,
-            `ROWS="$(docker exec "$TARGET" psql -U ${EC2_DB_POSTGRES_ADMIN} -d ${shellSingleQuote(dbName)} -tAc "SELECT COALESCE(SUM(n_live_tup), 0) FROM pg_stat_user_tables" | tr -d '[:space:]')"`,
-            `echo "${DATA_TASK_MARK} count database=${dbName} tables=\${TABLES:-0} rows=\${ROWS:-0}"`,
-            `echo "${DATA_TASK_MARK} done databases=1 tables=\${TABLES:-0} rows=\${ROWS:-0}"`,
-          ].join("\n")
-        : [
-            "set -euo pipefail",
-            findCopyContainer,
-            'TARGET="${COPY_CTR:-' + EC2_DB_CONTAINER_NAME + '}"',
-            `BIN=${isMariaDb ? "mariadb" : "mysql"}`,
-            `TABLES="$(docker exec "$TARGET" "$BIN" --protocol=socket -u root -Nse "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = '${dbName.replace(/'/g, "")}'" | tr -d '[:space:]')"`,
-            `ROWS="$(docker exec "$TARGET" "$BIN" --protocol=socket -u root -Nse "SELECT COALESCE(SUM(table_rows), 0) FROM information_schema.tables WHERE table_schema = '${dbName.replace(/'/g, "")}'" | tr -d '[:space:]')"`,
-            `echo "${DATA_TASK_MARK} count database=${dbName} tables=\${TABLES:-0} rows=\${ROWS:-0}"`,
-            `echo "${DATA_TASK_MARK} done databases=1 tables=\${TABLES:-0} rows=\${ROWS:-0}"`,
-          ].join("\n");
-  } else if (job === "copy") {
-    // Stream from zero-network copy container into live container through standard streams, then verify counts!
-    script =
-      engine === "postgres"
-        ? [
-            "set -euo pipefail",
-            findCopyContainer,
-            'if [ -z "$COPY_CTR" ]; then echo "' +
-              DATA_TASK_MARK +
-              ' failed reason=unreachable"; exit 1; fi',
-            `SRC_TABLES="$(docker exec "$COPY_CTR" psql -U ${EC2_DB_POSTGRES_ADMIN} -d ${shellSingleQuote(dbName)} -tAc "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public'" | tr -d '[:space:]')"`,
-            `SRC_ROWS="$(docker exec "$COPY_CTR" psql -U ${EC2_DB_POSTGRES_ADMIN} -d ${shellSingleQuote(dbName)} -tAc "SELECT COALESCE(SUM(n_live_tup), 0) FROM pg_stat_user_tables" | tr -d '[:space:]')"`,
-            `echo "${DATA_TASK_MARK} count of=source tables=\${SRC_TABLES:-0} rows=\${SRC_ROWS:-0}"`,
-            `docker exec "$COPY_CTR" pg_dump -U ${EC2_DB_POSTGRES_ADMIN} --clean --if-exists --no-owner ${shellSingleQuote(dbName)} | docker exec -i ${EC2_DB_CONTAINER_NAME} psql -U ${EC2_DB_POSTGRES_ADMIN} -d ${shellSingleQuote(dbName)} -v ON_ERROR_STOP=1 >/dev/null`,
-            `DST_TABLES="$(docker exec ${EC2_DB_CONTAINER_NAME} psql -U ${EC2_DB_POSTGRES_ADMIN} -d ${shellSingleQuote(dbName)} -tAc "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public'" | tr -d '[:space:]')"`,
-            `DST_ROWS="$(docker exec ${EC2_DB_CONTAINER_NAME} psql -U ${EC2_DB_POSTGRES_ADMIN} -d ${shellSingleQuote(dbName)} -tAc "SELECT COALESCE(SUM(n_live_tup), 0) FROM pg_stat_user_tables" | tr -d '[:space:]')"`,
-            `echo "${DATA_TASK_MARK} done tables=\${DST_TABLES:-0} rows=\${DST_ROWS:-0}"`,
-          ].join("\n")
-        : [
-            "set -euo pipefail",
-            findCopyContainer,
-            'if [ -z "$COPY_CTR" ]; then echo "' +
-              DATA_TASK_MARK +
-              ' failed reason=unreachable"; exit 1; fi',
-            `DUMP_BIN=${isMariaDb ? "mariadb-dump" : "mysqldump"}`,
-            `CLI_BIN=${isMariaDb ? "mariadb" : "mysql"}`,
-            `SRC_TABLES="$(docker exec "$COPY_CTR" "$CLI_BIN" --protocol=socket -u root -Nse "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = '${dbName.replace(/'/g, "")}'" | tr -d '[:space:]')"`,
-            `SRC_ROWS="$(docker exec "$COPY_CTR" "$CLI_BIN" --protocol=socket -u root -Nse "SELECT COALESCE(SUM(table_rows), 0) FROM information_schema.tables WHERE table_schema = '${dbName.replace(/'/g, "")}'" | tr -d '[:space:]')"`,
-            `echo "${DATA_TASK_MARK} count of=source tables=\${SRC_TABLES:-0} rows=\${SRC_ROWS:-0}"`,
-            `docker exec "$COPY_CTR" "$DUMP_BIN" --protocol=socket -u root --single-transaction ${shellSingleQuote(dbName)} | docker exec -i ${EC2_DB_CONTAINER_NAME} "$CLI_BIN" --protocol=socket -u root ${shellSingleQuote(dbName)}`,
-            `DST_TABLES="$(docker exec ${EC2_DB_CONTAINER_NAME} "$CLI_BIN" --protocol=socket -u root -Nse "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = '${dbName.replace(/'/g, "")}'" | tr -d '[:space:]')"`,
-            `DST_ROWS="$(docker exec ${EC2_DB_CONTAINER_NAME} "$CLI_BIN" --protocol=socket -u root -Nse "SELECT COALESCE(SUM(table_rows), 0) FROM information_schema.tables WHERE table_schema = '${dbName.replace(/'/g, "")}'" | tr -d '[:space:]')"`,
-            `echo "${DATA_TASK_MARK} done tables=\${DST_TABLES:-0} rows=\${DST_ROWS:-0}"`,
-          ].join("\n");
-  } else if (job === "finish" || job === "open") {
-    script = `echo "${DATA_TASK_MARK} done"`;
-  } else if (job === "undo") {
-    script = `echo "${DATA_TASK_MARK} done back=no"`;
-  } else {
-    throw new AwsProviderError(
-      "INVALID_INPUT",
-      `Unsupported ec2-ebs data job "${job}" (${copySlug}).`,
-    );
-  }
+  const script = buildEc2DbDataTaskScript({
+    engine,
+    isMariaDb,
+    job,
+    dbName,
+    ...(copyId === undefined ? {} : { copyId }),
+    ...(parsedCopy?.copyContainer === undefined ? {} : { copyContainer: parsedCopy.copyContainer }),
+    targetIsCopy,
+  });
 
   const res = await runSsmShell(tools, {
     region: input.region,
@@ -1087,14 +1355,6 @@ export async function runEc2DbDataTask(
   return { lines };
 }
 
-/**
- * Prepares an EC2+EBS database for `opscrew destroy` (plan.md D1.5, T11404):
- * - By default (`deleteData !== true`): takes a final EBS snapshot, reports its ID and
- *   `$0.05/GB-mo` cost, and warns about any DLM-created EBS snapshots outside Terraform state.
- * - With `deleteData === true`: skips the final snapshot and deletes tagged DLM/manual EBS
- *   snapshots of that data volume.
- * - Stops the dedicated DB EC2 instance before Terraform detaches `aws_volume_attachment.db`.
- */
 export async function prepareEc2DbDestroy(
   tools: Ec2DbTools,
   input: ManagedCloudDatabase & {
@@ -1103,7 +1363,18 @@ export async function prepareEc2DbDestroy(
   },
 ): Promise<ManagedCloudDatabaseDestroyResult> {
   const parsed = parseEc2DbInstanceId(input.instance);
-  if (parsed === undefined) return {};
+  if (parsed === undefined) {
+    if (input.deleteData !== true) {
+      throw new AwsProviderError(
+        "PHASE_PRECONDITION",
+        `Could not determine the EC2+EBS database volume ID from "${input.instance}" to take the final snapshot before destroy. Stopping before deleting any resources.`,
+        {
+          hint: "Run `opscrew destroy --delete-data` if you intend to delete the database without a final snapshot.",
+        },
+      );
+    }
+    return {};
+  }
 
   const warnings: string[] = [];
   const deletedSnapshots: string[] = [];
@@ -1111,18 +1382,23 @@ export async function prepareEc2DbDestroy(
   let finalSnapshotMonthlyUsd: number | undefined;
   let stoppedInstanceId: string | undefined;
 
-  const vol = await describeVolume(tools, input.region, parsed.volumeId).catch(() => undefined);
+  const vol =
+    input.deleteData === true
+      ? await describeVolume(tools, input.region, parsed.volumeId).catch(() => undefined)
+      : await describeVolume(tools, input.region, parsed.volumeId);
   const inst = await describeInstance(tools, input.region, parsed.instanceId).catch(
     () => undefined,
   );
-  const existingSnapshots = await listEc2DbSnapshots(tools, {
-    region: input.region,
-    instance: input.instance,
-    service: input.service,
-  }).catch((): readonly ManagedCloudSnapshotEntry[] => []);
+  const existingSnapshots =
+    vol === undefined
+      ? []
+      : await listEc2DbSnapshots(tools, {
+          region: input.region,
+          instance: input.instance,
+          service: input.service,
+        }).catch((): readonly ManagedCloudSnapshotEntry[] => []);
 
   if (input.deleteData === true) {
-    // Delete tagged DLM and manual snapshots for this volume so they don't accrue $0.05/GB-mo.
     for (const snap of existingSnapshots) {
       const outcome = await deleteEc2DbSnapshot(tools, {
         region: input.region,
@@ -1132,7 +1408,13 @@ export async function prepareEc2DbDestroy(
         deletedSnapshots.push(snap.id);
       }
     }
-  } else if (vol !== undefined) {
+  } else {
+    if (vol === undefined) {
+      throw new AwsProviderError(
+        "PROVIDER_ERROR",
+        `Could not read EBS volume ${parsed.volumeId} before destroy; refusing to continue without taking a final snapshot.`,
+      );
+    }
     const stamp = tools
       .now()
       .toISOString()
@@ -1146,13 +1428,14 @@ export async function prepareEc2DbDestroy(
       snapshotId: snapName,
       snapshotKind: "final",
     });
+    await waitForSnapshotCompleted(tools, input.region, taken.id);
     finalSnapshotId = taken.id;
     finalSnapshotMonthlyUsd = regionalUsd(
       vol.sizeGb * AWS_EBS_SNAPSHOT_GB_MONTHLY_USD,
       input.region,
     );
     warnings.push(
-      `Final EBS snapshot ${taken.id} was taken before destroy (up to ~$${finalSnapshotMonthlyUsd.toFixed(2)}/mo at $0.05/GB-mo incremental until you delete it in EC2 Snapshots).`,
+      `Final EBS snapshot ${taken.id} completed before destroy (up to ~$${finalSnapshotMonthlyUsd.toFixed(2)}/mo at $0.05/GB-mo incremental until you delete it in EC2 Snapshots).`,
     );
   }
 
@@ -1167,7 +1450,6 @@ export async function prepareEc2DbDestroy(
     );
   }
 
-  // Stop the dedicated DB EC2 instance cleanly before detaching aws_volume_attachment.db.
   if (inst !== undefined && inst.tags.OpsCrewDbHost === "true" && inst.state === "running") {
     await tools.query("ec2", input.region, {
       Action: "StopInstances",

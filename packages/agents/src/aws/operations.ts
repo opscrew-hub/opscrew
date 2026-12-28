@@ -126,7 +126,7 @@ function statusInput(deps: Pick<PhaseDeps, "paths">, plan: DeployPlan, target: A
 const serviceLine = (s: ManagedCloudStatusSummary["services"][number]) =>
   `Service ${s.name} (${s.service}): ${s.status}${s.detail === undefined ? "" : ` — ${s.detail}`}`;
 
-/** Resolves the database identifier: `database_instance` output for EC2+EBS, else canonical RDS id. */
+/** Resolves the database identifier: `database_instance` output for EC2+EBS (never RDS fallback, L5), else canonical RDS id. */
 async function resolveAwsDbInstance(
   deps: PhaseDeps,
   plan: DeployPlan,
@@ -134,14 +134,17 @@ async function resolveAwsDbInstance(
   engine?: IacEngine,
 ): Promise<string> {
   const service = target.components.database?.service ?? "";
-  if (isAwsEc2EbsDatabaseService(service) && engine !== undefined) {
-    const infraDir = path.resolve(deps.paths.root, plan.infra.dir);
-    const outputs = await previousOutputs(engine, infraDir, deps.env).catch(
-      (): Record<string, unknown> => ({}),
-    );
-    if (typeof outputs.database_instance === "string" && outputs.database_instance !== "") {
-      return outputs.database_instance;
+  if (isAwsEc2EbsDatabaseService(service)) {
+    if (engine !== undefined) {
+      const infraDir = path.resolve(deps.paths.root, plan.infra.dir);
+      const outputs = await previousOutputs(engine, infraDir, deps.env).catch(
+        (): Record<string, unknown> => ({}),
+      );
+      if (typeof outputs.database_instance === "string" && outputs.database_instance !== "") {
+        return outputs.database_instance;
+      }
     }
+    return "";
   }
   return awsDbIdentifier(plan.app.name, deps.paths.environment);
 }
@@ -944,37 +947,53 @@ async function destroy(
     await deps.approvals.assertApprovedPlan(planSummary.planHash, { allowDestroy: true });
     await bucket.approve();
     await bucket.letGo();
-    await forgetDatabaseLogin(deps, plan);
 
-    // For EC2+EBS databases: take final snapshot (or clean up DLM snapshots under --delete-data)
-    // and stop the DB instance cleanly before Terraform detaches aws_volume_attachment.db.
     const ec2DbWarnings: string[] = [];
-    if (
-      isEc2Db &&
-      typeof outputs.database_instance === "string" &&
-      outputs.database_instance !== ""
-    ) {
-      const plugin = await loadAwsPlugin(deps, options);
-      const connector = resolveAwsConnector(plugin, deps, options);
-      if (connector.prepareDatabaseDestroy !== undefined) {
-        const prep = await connector.prepareDatabaseDestroy({
-          region: target.region,
-          service: dbService,
-          instance: outputs.database_instance,
-          deleteData: options.deleteData === true,
-        });
-        for (const w of prep.warnings ?? []) {
-          const redacted = deps.redactor.redact(w);
-          ec2DbWarnings.push(redacted);
-          deps.reporter.warn(redacted);
-        }
-        if ((prep.deletedSnapshots ?? []).length > 0) {
-          deps.reporter.info(
-            `Deleted ${prep.deletedSnapshots?.length} tagged EBS snapshot(s) under --delete-data.`,
+    if (isEc2Db) {
+      const dbInstance =
+        typeof outputs.database_instance === "string" ? outputs.database_instance : "";
+      if (dbInstance === "" || !dbInstance.startsWith("ec2-ebs:")) {
+        if (options.deleteData !== true) {
+          throw new OpsCrewError(
+            "PHASE_PRECONDITION",
+            "Could not read the EC2+EBS database volume ID (`database_instance` output) to take the final snapshot before destroy. Nothing was deleted.",
+            {
+              hint: "Run `opscrew destroy` from the computer that holds this environment's state, take a manual EBS snapshot in AWS first, or pass `--delete-data` if you intend to delete the database without a final snapshot.",
+            },
           );
+        }
+      } else {
+        const plugin = await loadAwsPlugin(deps, options);
+        const connector = resolveAwsConnector(plugin, deps, options);
+        if (connector.prepareDatabaseDestroy === undefined) {
+          if (options.deleteData !== true) {
+            throw new OpsCrewError(
+              "PHASE_PRECONDITION",
+              "This AWS plugin version cannot take a final EBS snapshot before destroy. Nothing was deleted.",
+              { hint: "Update the AWS plugin (`opscrew plugin add aws`) and try again." },
+            );
+          }
+        } else {
+          const prep = await connector.prepareDatabaseDestroy({
+            region: target.region,
+            service: dbService,
+            instance: dbInstance,
+            deleteData: options.deleteData === true,
+          });
+          for (const w of prep.warnings ?? []) {
+            const redacted = deps.redactor.redact(w);
+            ec2DbWarnings.push(redacted);
+            deps.reporter.warn(redacted);
+          }
+          if ((prep.deletedSnapshots ?? []).length > 0) {
+            deps.reporter.info(
+              `Deleted ${prep.deletedSnapshots?.length} tagged EBS snapshot(s) under --delete-data.`,
+            );
+          }
         }
       }
     }
+    await forgetDatabaseLogin(deps, plan);
 
     const applyResult = await options.engine.apply(
       infraDir,

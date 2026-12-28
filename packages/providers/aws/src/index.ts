@@ -17,6 +17,7 @@ import { applyAwsOverrides, parseAwsSetFlag } from "./overrides";
 import { AWS_REGIONS } from "./pricing";
 import { renderAwsDeployWorkflow } from "./workflow";
 
+export { awsReleaseDbSecretName, isAwsDatabaseSecretName } from "./app-secrets";
 export { type AwsCpuArchitecture, awsComputeArchitecture } from "./architecture";
 export {
   type AwsCredentials,
@@ -70,6 +71,12 @@ export {
   parseEc2DbInstanceId,
 } from "./ec2-db";
 export {
+  buildEc2DbCopyStartScript,
+  buildEc2DbDataTaskScript,
+  buildEc2DbPasswordScript,
+  sanitizeCopySlug,
+} from "./ec2-db-copy";
+export {
   type AwsEcsAutoscaleConfig,
   type AwsEcsAutoscaleMaxCost,
   checkEcsAutoscaleBudget,
@@ -87,6 +94,7 @@ export {
 } from "./hcl";
 export {
   ec2DbPasswordParamName,
+  renderEc2DbContainerStartScript,
   renderEc2DbMountScript,
   renderEc2DbUserData,
 } from "./hcl/ec2-db";

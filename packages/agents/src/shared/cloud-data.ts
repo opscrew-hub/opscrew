@@ -196,6 +196,14 @@ const NOT_IN_PLACE: Readonly<
       ? { why: "AWS turns a database's encryption on or off only for a new one." }
       : {};
   },
+  aws_ebs_volume: ({ size }, target) => {
+    const wanted = target.components.database?.config.storageGb;
+    return typeof size === "number" && typeof wanted === "number" && wanted < size
+      ? {
+          refuses: `AWS cannot shrink an EBS database volume in place (currently ${size} GB, requested ${wanted} GB), so shrinking would replace the disk and delete its data. Keep \`database.storageGb\` at ${size} GB or larger.`,
+        }
+      : {};
+  },
   google_sql_database_instance: ({ database_version: version }, target) => {
     const [had, gets] = [engineOf(version), engineOf(target.components.database?.service)];
     return had === undefined || had === gets

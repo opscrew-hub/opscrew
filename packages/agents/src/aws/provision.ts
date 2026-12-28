@@ -48,7 +48,11 @@ import {
   readArtifact,
   requireWebProcess,
 } from "@opscrew/plan-schema";
-import { blockingPolicyFailures, evaluatePlanPolicies } from "@opscrew/secops";
+import {
+  blockingPolicyFailures,
+  evaluateAwsRenderedFilesPolicies,
+  evaluatePlanPolicies,
+} from "@opscrew/secops";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
 import { requireCronInImage } from "../design/cloud-processes";
@@ -66,6 +70,7 @@ import {
   type ManagedStore,
   type ManagedValue,
   managedBuildInputs,
+  managedDatabaseValues,
   managedValuesText,
   type StoreRefusal,
   storeManagedValues,
@@ -80,13 +85,19 @@ import type { LaterPlan, ProvisionServices } from "../provision/types";
 import { ensureDeployKey, writePlanIfChanged } from "../shared";
 import { addedProcesses, keepProcesses, mergeFirstText } from "../shared/added-processes";
 import type { AppEnvironment } from "../shared/app-env";
+import {
+  changeGenerated,
+  GeneratedValuesSchema,
+  generatedValuesFile,
+} from "../shared/app-secrets";
 import { findKeptBucket, requireBucketKept, switchApprovalText } from "../shared/cloud-bucket-life";
 import { deletedDataTexts, resizedServerTexts } from "../shared/cloud-data";
 import { cloudWorkerAndJobNames, cloudWorkersAndJobs, withRunJobs } from "../shared/cloud-jobs";
 import { provisionOfStopped } from "../shared/cloud-parts";
 import { dataTaskInput, dataTaskText } from "../shared/data-task";
 import { deployedDatabaseInput } from "../shared/deployed-database";
-import { approveAndWriteRenderedFiles } from "../shared/files";
+import { approveAndWriteRenderedFiles, readValidJson } from "../shared/files";
+import { randomPassword } from "../shared/ssh-keys";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import {
   beforeChanges,
@@ -1029,6 +1040,7 @@ export function awsValueStore(
   const { plan, target, connector } = input;
   const { region } = target;
   const { environment } = deps.paths;
+  const isEc2Pg = target.components.database?.service === "ec2-ebs-postgres";
   return {
     provider: "aws",
     connector,
@@ -1046,6 +1058,55 @@ export function awsValueStore(
         : undefined;
       return awsSecretWrites(plan, target, environment, list, current, names);
     },
+    ...(isEc2Pg && connector.setDatabasePassword !== undefined
+      ? {
+          syncOwnerLogin: async ({ instance, runtimePassword, outputs, rotate }) => {
+            const setPw = connector.setDatabasePassword;
+            if (setPw === undefined) return;
+            const kept = await readValidJson(
+              generatedValuesFile(deps),
+              GeneratedValuesSchema,
+            ).catch(() => undefined);
+            const existing = kept?.services?.["database-owner"]?.password;
+            let ownerPassword = !rotate && existing ? existing : randomPassword();
+            if (ownerPassword === runtimePassword) ownerPassword = randomPassword();
+            deps.redactor.addLiteral(ownerPassword, "database-owner-password");
+            await changeGenerated(deps, (cur) => ({
+              ...cur,
+              services: {
+                ...cur.services,
+                "database-owner": { ...cur.services?.["database-owner"], password: ownerPassword },
+              },
+            }));
+            await setPw({ region, instance, user: "app_owner", password: ownerPassword });
+            const ownerValues = await managedDatabaseValues(plan, {
+              managed: {
+                database: { engine: "postgres", kind: "ec2-ebs", placement: "dedicated" },
+              },
+              facts: undefined,
+              outputs: { ...outputs, database_user: "app_owner" },
+              password: ownerPassword,
+            });
+            if (ownerValues.length === 0) return;
+            const writes: ManagedCloudSecretWrite[] = awsSecretsBundled(target)
+              ? [
+                  {
+                    store: "secrets-manager",
+                    name: `opscrew/${plan.app.name}/${environment}/release-db`,
+                    value: JSON.stringify(
+                      Object.fromEntries(ownerValues.map(({ name, value }) => [name, value])),
+                    ),
+                  },
+                ]
+              : ownerValues.map(({ name, value }) => ({
+                  store: "ssm-parameter",
+                  name: `/opscrew/${plan.app.name}/${environment}/release/${name}`,
+                  value,
+                }));
+            await connector.writeSecrets({ region, writes });
+          },
+        }
+      : {}),
   };
 }
 
@@ -1810,7 +1871,10 @@ async function provision(
     );
   }
 
-  const policyResults = evaluatePlanPolicies(planSummary.planJson, plan);
+  const policyResults = [
+    ...evaluatePlanPolicies(planSummary.planJson, plan),
+    ...evaluateAwsRenderedFilesPolicies(infraFiles),
+  ];
   const failures = blockingPolicyFailures(policyResults);
   if (failures.length > 0) {
     const details = failures.map((f) => `[${f.policyId}] ${f.message}`).join("; ");
