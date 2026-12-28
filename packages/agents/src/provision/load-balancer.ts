@@ -42,11 +42,13 @@ import {
   sha256Hex,
 } from "@opscrew/core";
 import {
+  APP_COPY_HEALTH_GATE_PORT,
   APP_COPY_PROXY_PORT,
   allocateLoadBalancerPrivateIps,
   loadBalancerCertificateName,
   siteHosts,
   usesManagedLoadBalancer,
+  usesProviderBalancerGate,
 } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
@@ -890,6 +892,9 @@ export async function applyLoadBalancerPrivateFilters(
                 address,
                 loadBalancerIp: lbPrivateIp,
                 port: APP_COPY_PROXY_PORT,
+                ...(usesProviderBalancerGate(plan)
+                  ? { healthPort: APP_COPY_HEALTH_GATE_PORT }
+                  : {}),
               },
               input.command,
             );

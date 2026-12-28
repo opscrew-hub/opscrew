@@ -240,6 +240,8 @@ export interface ControllerStateSummary {
   cooldownLeftSeconds?: number;
   /** When the autoscaler last started or stopped a web copy. */
   lastScaleAt?: string;
+  /** Latest fail-open self-start recorded on a kept copy behind a provider load balancer (FR-11204). */
+  lastSelfStart?: { at: string; reason: string; copies?: string[] };
   /** The servers it created that run now; absent when it only uses servers that are kept. */
   onDemand?: ServersOnDemand;
   /** The autoscaler's workers (feature 100); absent without them. */
@@ -647,6 +649,7 @@ export function parseControllersOutput(
       };
     });
     const openAlert = openControllerAlert(autoscaleEntries, "autoscale");
+    const lastSelfStartEntry = autoscaleEntries.findLast((entry) => entry.action === "self-start");
     const lastScaleAtMs = autoscaleState?.lastScaleAtMs;
     const onDemand =
       autoscaleRecipe === undefined ||
@@ -681,6 +684,17 @@ export function parseControllersOutput(
       ...(cooldownLeftSeconds !== undefined ? { cooldownLeftSeconds } : {}),
       ...(lastScaleAtMs !== undefined && lastScaleAtMs > 0 && lastScaleAtMs <= MAX_DATE_MS
         ? { lastScaleAt: new Date(lastScaleAtMs).toISOString() }
+        : {}),
+      ...(lastSelfStartEntry !== undefined
+        ? {
+            lastSelfStart: {
+              at: lastSelfStartEntry.time,
+              reason: lastSelfStartEntry.reason,
+              ...(lastSelfStartEntry.copies !== undefined
+                ? { copies: lastSelfStartEntry.copies }
+                : {}),
+            },
+          }
         : {}),
       ...(onDemand !== undefined ? { onDemand } : {}),
       ...(workers !== undefined ? { workers } : {}),
