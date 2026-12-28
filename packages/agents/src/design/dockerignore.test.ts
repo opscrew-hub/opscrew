@@ -10,6 +10,7 @@ import {
   analyzeOpenedFiles,
   keepOpenedOut,
   missingEnvExampleNames,
+  openedFilesError,
   PROTECTIVE_SAMPLE_PATHS,
   patchDockerignore,
   patchEnvExample,
@@ -324,6 +325,8 @@ describe("files Git keeps encrypted (feature 116)", () => {
   it("names what a `!` line lets into the image", () => {
     expect(analyzeOpenedFiles("*\n!conf\n", opened).letThrough).toEqual(["conf/a.yaml"]);
     expect(analyzeOpenedFiles("*\n!conf\nconf/*.yaml\n", opened).letThrough).toEqual([]);
+    const { message } = openedFilesError(".dockerignore", ["conf/a\u001b[2K\n.yaml"]);
+    expect(message).toContain("conf/a\\u001b[2K\\u000a.yaml");
   });
 
   async function changesOf(files: Record<string, string>, ignore: string) {

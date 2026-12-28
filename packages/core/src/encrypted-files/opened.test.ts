@@ -1,6 +1,7 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { mkdir, symlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { tempDir } from "../testing/temp-dir";
 import { readOpenedFiles } from "./opened";
 
@@ -96,6 +97,7 @@ it("reads git-secret's list, also for files that aren't opened now", async () =>
     ".gitsecret/paths/mapping.cfg": `conf/keys.json:${"a1".repeat(32)}\nlogin.txt\n`,
     "conf/keys.json": "{}",
     "conf/keys.json.secret": "",
+    "login.txt.secret": "",
   });
   const opened = readOpenedFiles(root);
   expect(opened.files).toEqual(["conf/keys.json"]);
@@ -111,11 +113,127 @@ it("counts what the folders above a project's own say", async () => {
     ".gitsecret/paths/mapping.cfg": "apps/shop/login.txt\napps/other/login.txt\n",
     "apps/shop/conf/a.yaml": "",
     "apps/shop/x.keys": "",
+    "apps/shop/login.txt.secret": "",
   });
   const opened = readOpenedFiles(join(root, "apps", "shop"));
   expect([...opened.files].sort()).toEqual(["conf/a.yaml", "x.keys"]);
   expect(opened.has("login.txt")).toBe(true);
   expect([...opened.ignorePatterns].sort()).toEqual(["conf/a.yaml", "login.txt", "x.keys"]);
+});
+
+describe("a hostile project", () => {
+  const none = { files: [], ignorePatterns: [] };
+  const posix = process.platform !== "win32";
+
+  it.runIf(posix)("reads no list through a link out of it", async () => {
+    const outside = await project({
+      "keys.txt": "a.txt\n",
+      "paths/mapping.cfg": "a.txt\n",
+      attributes: "a.txt filter=git-crypt\n",
+    });
+    const file = await project({ "a.txt": "", ".gitsecret/paths/x": "", ".git/info/x": "" });
+    await symlink(join(outside, "keys.txt"), join(file, ".gitsecret/paths/mapping.cfg"));
+    await symlink(join(outside, "attributes"), join(file, ".gitattributes"));
+    await symlink(join(outside, "attributes"), join(file, ".git/info/attributes"));
+    expect(readOpenedFiles(file)).toMatchObject(none);
+
+    const folder = await project({ "a.txt": "", ".git/HEAD": "" });
+    await symlink(outside, join(folder, ".gitsecret"));
+    await symlink(outside, join(folder, ".git/info"));
+    expect(readOpenedFiles(folder)).toMatchObject(none);
+  });
+
+  it.runIf(posix)("waits for no pipe", async () => {
+    const root = await project({ "a.txt": "", ".gitsecret/paths/x": "", "conf/x": "" });
+    for (const file of [".gitsecret/paths/mapping.cfg", ".gitattributes", ".git"]) {
+      execFileSync("mkfifo", [join(root, file)]);
+    }
+    expect(readOpenedFiles(root)).toMatchObject(none);
+    expect(readOpenedFiles(join(root, "conf"))).toMatchObject(none);
+  });
+
+  it("reads no list of an unusual size", async () => {
+    const list = (lines: number) =>
+      project({
+        "a.txt": "",
+        ".gitsecret/paths/mapping.cfg": `a.txt\n${"another/name.txt\n".repeat(lines)}`,
+      });
+    expect(readOpenedFiles(await list(1000)).files).toEqual(["a.txt"]);
+    expect(readOpenedFiles(await list(20_000))).toMatchObject(none);
+  });
+
+  it("takes from git-secret's list only files that are there", async () => {
+    const root = await project({
+      ".gitsecret/paths/mapping.cfg": [
+        "!.env",
+        "#src",
+        "*",
+        "/etc/passwd",
+        "../other/a.txt",
+        "conf/../a.txt",
+        "token = not-a-file",
+        "b\u001b[2K.txt",
+        "A.TXT",
+        "!b.txt",
+      ].join("\n"),
+      ".env": "",
+      "a.txt.secret": "",
+      "!b.txt": "",
+    });
+    const opened = readOpenedFiles(root);
+    expect(opened.files).toEqual(["!b.txt"]);
+    expect(opened.ignorePatterns).toEqual(["?b.txt", "a.txt"]);
+    expect(opened.has(".env")).toBe(false);
+  });
+
+  it("writes no pattern that brings files back, is a comment or can't be read", async () => {
+    const root = await project({
+      ".gitattributes": [
+        "!conf/* filter=git-crypt",
+        '"#conf/*" filter=git-crypt',
+        '" conf/*" filter=git-crypt',
+        "conf/[ab filter=git-crypt",
+        "conf/[z-a].txt filter=git-crypt",
+        "conf\\a.txt filter=git-crypt",
+        "../conf/* filter=git-crypt",
+        `${"*a".repeat(60)}*b filter=git-crypt`,
+        "conf/a.txt filter=git-crypt",
+      ].join("\n"),
+      "conf/a.txt": "",
+      "!x/.gitattributes": "*.key filter=git-crypt\n",
+      "!x/a.key": "",
+      ["a".repeat(200)]: "",
+    });
+    const opened = readOpenedFiles(root);
+    expect([...opened.files].sort()).toEqual(["!x/a.key", "conf/a.txt"]);
+    expect([...opened.ignorePatterns].sort()).toEqual(["?x/a.key", "conf/a.txt"]);
+  });
+
+  it.runIf(posix)("writes a name with a line end as one pattern", async () => {
+    const name = "conf/a\n!.env ";
+    const root = await project({
+      ".gitattributes": "conf/* filter=git-crypt\nconf/b -filter\n",
+      [name]: "",
+      "conf/b": "",
+    });
+    const opened = readOpenedFiles(root);
+    expect(opened.files).toEqual([name]);
+    expect(opened.ignorePatterns).toEqual(["conf/a?!.env?"]);
+  });
+});
+
+it("reads the settings of the repository that a linked worktree belongs to", async () => {
+  const main = await project({ "a.txt": "" });
+  const git = (...args: string[]) =>
+    execFileSync("git", ["-C", main, "-c", "user.name=t", "-c", "user.email=t@t.invalid", ...args]);
+  git("init", "-q");
+  git("add", ".");
+  git("commit", "-qm", "first");
+  const linked = join(await tempDir("opscrew-linked-"), "tree");
+  git("worktree", "add", "-q", linked);
+  await mkdir(join(main, ".git", "info"), { recursive: true });
+  await writeFile(join(main, ".git", "info", "attributes"), "a.txt filter=git-crypt\n");
+  expect(readOpenedFiles(linked).files).toEqual(["a.txt"]);
 });
 
 it("finds nothing in a project without such files, or a folder that isn't there", async () => {

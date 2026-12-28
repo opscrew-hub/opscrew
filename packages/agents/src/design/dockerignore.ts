@@ -16,6 +16,7 @@ import {
   ignorePattern,
   SECRET_FILE_PATTERNS,
 } from "@opscrew/iac-templates";
+import { shownPath } from "../publish/contents";
 
 /** OpsCrew's own `!` exception targets from {@link SECRET_FILE_PATTERNS} (always files, never folders). */
 const STARTER_EXCEPTION_TARGETS = new Set(
@@ -256,7 +257,7 @@ export function keepOpenedOut(
 export function openedFilesError(path: string, files: readonly string[]): OpsCrewError {
   const shown = files.slice(0, 5);
   const more = files.length - shown.length;
-  const names = listText([...shown, ...(more > 0 ? [`${more} more`] : [])]);
+  const names = listText([...shown.map(shownPath), ...(more > 0 ? [`${more} more`] : [])]);
   const one = files.length === 1;
   return new OpsCrewError(
     "PHASE_PRECONDITION",
