@@ -105,8 +105,8 @@ describe.skipIf(Boolean(reason))(
           rollback: { kind: "tag" },
           sopsDir: "/srv/runners/shop/.sops",
         }),
-        "printf '%s\\n' \"$OPSCREW_APP_ENV\" > /work/out/app.env",
-        ...maskFileWrite(plan, "app", [APP_ENV_FILE], "/work/out", HERE),
+        "printf '%s\\n' \"$OPSCREW_APP_ENV\" > /work/app/app.env",
+        ...maskFileWrite(plan, "app", [APP_ENV_FILE], "/work/app", HERE),
       ].join("\n");
       writeFileSync(join(scriptsDir, "deploy.sh"), `${deployScript}\n`, { mode: 0o755 });
       chmodSync(join(scriptsDir, "deploy.sh"), 0o755);
@@ -114,7 +114,9 @@ describe.skipIf(Boolean(reason))(
       const driver = [
         "#!/bin/bash",
         "set -euo pipefail",
-        "mkdir -p /srv/runners/shop/.sops /work/repo /work/out",
+        // Allow the non-root host test runner to read captured output files on Linux bind mounts.
+        "trap 'chmod -R a+rX /work/out 2>/dev/null || true' EXIT",
+        "mkdir -p /srv/runners/shop/.sops /work/repo /work/app /work/out",
         "cp /usr/local/bin/sops /srv/runners/shop/.sops/sops",
         "chmod 0755 /srv/runners/shop/.sops/sops",
         "printf '%s\\n' \"$RUNNER_IDENTITY\" > /srv/runners/shop/.sops/age.key",
@@ -130,13 +132,14 @@ describe.skipIf(Boolean(reason))(
         // Commit v2 encrypted .env.production
         'printf \'STRIPE_SECRET_KEY=%s\\n\' "$V2_STRIPE" | /usr/local/bin/sops encrypt --input-type dotenv --output-type dotenv --filename-override .env.production --age "$RUNNER_RECIPIENT" > .env.production',
         "git add .env.production && git commit -q -m v2",
-        // 1. Normal deploy
+        // 1. Normal deploy (verify mask.re stays owner-only 0600 in container-local /work/app)
         'MODE=deploy OPSCREW_APP_ENV="DATABASE_URL=$DB_URL" /scripts/deploy.sh',
-        "cp /work/out/app.env /work/out/v2.app.env",
-        "cp /work/out/mask.re /work/out/v2.mask.re",
+        '[ "$(stat -c %a /work/app/mask.re)" = 600 ]',
+        "cp /work/app/app.env /work/out/v2.app.env",
+        "cp /work/app/mask.re /work/out/v2.mask.re",
         // 2. Rollback to v1 commit
         'MODE=rollback TAG="ghcr.io/acme/shop:$V1_SHA" OPSCREW_APP_ENV="DATABASE_URL=$DB_URL" /scripts/deploy.sh',
-        "cp /work/out/app.env /work/out/v1.app.env",
+        "cp /work/app/app.env /work/out/v1.app.env",
         // 3. Wrong age key must fail closed
         "printf '%s\\n' \"$WRONG_IDENTITY\" > /srv/runners/shop/.sops/age.key",
         'if MODE=deploy OPSCREW_APP_ENV="DATABASE_URL=$DB_URL" /scripts/deploy.sh 2>/work/out/wrong.err; then echo "WRONG_KEY_PASSED" >&2; exit 1; fi',
