@@ -962,5 +962,75 @@ describe("feature 033: scaling across servers (plan-schema)", () => {
     });
     expect(digitalocean.scaling?.loadBalancer?.kind).toBe("provider");
     expect(digitalocean.scaling?.autoscale?.poolMode).toBe("kept");
+
+    // B2: behind a provider load balancer, maxCopies MUST equal 1 + statelessCopies.length so
+    // independent 10-minute fail-open self-start timers can never exceed maxCopies.
+    const twoCopiesUnderCap = DeployPlanSchema.safeParse({
+      ...digitalocean,
+      app: { ...digitalocean.app, servers: ["web-2", "web-3"] },
+      servers: [
+        ...(digitalocean.servers ?? []),
+        {
+          name: "web-3",
+          target: {
+            provider: "digitalocean",
+            mode: "vps-compose",
+            location: "fra1",
+            serverType: "s-2vcpu-4gb",
+            backups: false,
+          },
+        },
+      ],
+      network: networkFor(["web-2", "web-3"]),
+      scaling: {
+        loadBalancer: { kind: "provider", size: "1" },
+        autoscale: {
+          ...validAutoscale,
+          statelessCopies: ["web-2", "web-3"],
+          maxCopies: 2,
+          monthlyBudgetCap: { amount: 90, currency: "USD" },
+        },
+      },
+    });
+    expect(twoCopiesUnderCap.success).toBe(false);
+    if (!twoCopiesUnderCap.success) {
+      expect(
+        twoCopiesUnderCap.error.issues.some(
+          (i) =>
+            i.path.join(".") === "scaling.autoscale.maxCopies" &&
+            i.message.includes("1 + statelessCopies.length (3)") &&
+            i.message.includes("self-start"),
+        ),
+      ).toBe(true);
+    }
+
+    const twoCopiesFullCap = DeployPlanSchema.parse({
+      ...digitalocean,
+      app: { ...digitalocean.app, servers: ["web-2", "web-3"] },
+      servers: [
+        ...(digitalocean.servers ?? []),
+        {
+          name: "web-3",
+          target: {
+            provider: "digitalocean",
+            mode: "vps-compose",
+            location: "fra1",
+            serverType: "s-2vcpu-4gb",
+            backups: false,
+          },
+        },
+      ],
+      network: networkFor(["web-2", "web-3"]),
+      scaling: {
+        loadBalancer: { kind: "provider", size: "1" },
+        autoscale: {
+          ...validAutoscale,
+          statelessCopies: ["web-2", "web-3"],
+          maxCopies: 3,
+          monthlyBudgetCap: { amount: 90, currency: "USD" },
+        },
+      },
+    });
+    expect(twoCopiesFullCap.scaling?.autoscale?.maxCopies).toBe(3);
   });
 });

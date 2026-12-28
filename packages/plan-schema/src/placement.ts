@@ -540,6 +540,7 @@ interface PlacementFields extends StorageServerFields {
               poolMode?: string;
               billing?: string;
               statelessCopies: readonly string[];
+              maxCopies?: number;
               triggers: readonly { metric: string }[];
             }
           | undefined;
@@ -814,6 +815,14 @@ export function checkPlacement(plan: PlacementFields, ctx: z.RefinementCtx): voi
             issue(
               ["scaling", "autoscale"],
               'servers on demand (poolMode: "on-demand") are refused with scaling.loadBalancer.kind "provider": created servers live in a project of their own that the provider\'s balancer can\'t reach; use poolMode: "kept" or scaling.loadBalancer.kind "edge"',
+            );
+          } else if (
+            autoscale.maxCopies !== undefined &&
+            autoscale.maxCopies !== 1 + autoscale.statelessCopies.length
+          ) {
+            issue(
+              ["scaling", "autoscale", "maxCopies"],
+              `behind a provider load balancer, maxCopies (${autoscale.maxCopies}) must equal 1 + statelessCopies.length (${1 + autoscale.statelessCopies.length}): each kept copy's 10-minute fail-open self-start timer acts independently when server "app" is unreachable, so a lower maxCopies could be exceeded`,
             );
           }
         } else {

@@ -410,7 +410,7 @@ export function renderCompose(
   const lbBind = loadBalancerPrivateBind(plan, APP_SERVER, o.loadBalancerStage);
   const withGate = lbBind !== undefined && usesProviderBalancerGate(plan);
   const kamalProxy: Record<string, unknown> = {
-    ...(withGate ? kamalProxyWithGateBase() : kamalProxyBase()),
+    ...(withGate ? kamalProxyWithGateBase(web?.healthPath ?? "/health") : kamalProxyBase()),
     ...(lbBind === undefined
       ? {}
       : {
@@ -634,7 +634,7 @@ export function renderServerCompose(
         : []),
     ];
     services[APP_KAMAL_PROXY_SERVICE] = {
-      ...(withGate ? kamalProxyWithGateBase() : kamalProxyBase()),
+      ...(withGate ? kamalProxyWithGateBase(web?.healthPath ?? "/health") : kamalProxyBase()),
       ...(proxyPorts.length > 0 ? { ports: proxyPorts } : {}),
       volumes: [
         "kamal-proxy-config:/home/kamal-proxy/.config/kamal-proxy",

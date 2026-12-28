@@ -500,6 +500,24 @@ describe("058 controller policy schemas (plan-schema)", () => {
         match: /on-demand.*provider load balancer/i,
       },
       {
+        name: "provider load balancer kind with maxCopies below 1 + statelessCopies.length (B2)",
+        plan: {
+          ...validPlan,
+          app: { ...validPlan.app, servers: ["web-2", "web-3"] },
+          scaling: { loadBalancer: { kind: "provider" } },
+        } as unknown as typeof validPlan,
+        facts: {
+          ...CLEAN_ISOLATION,
+          autoscale: {
+            ...validAutoscale,
+            statelessCopies: ["web-2", "web-3"],
+            maxCopies: 2,
+          },
+          fullPoolMonthlyCost: { amount: 40, currency: "EUR" },
+        },
+        match: /maxCopies \(2\) must equal 1 \+ statelessCopies\.length \(3\).*self-start/i,
+      },
+      {
         name: "provider load balancer kind with canary enabled",
         plan: {
           ...validPlan,

@@ -952,20 +952,32 @@ export function buildCopyControlStep(
     facts?.copyControl?.version === parsed.data.scriptVersion;
   const inPlace = keyInPlace && scriptInPlace;
 
+  const selfStartTitle =
+    desired.selfStart !== undefined
+      ? `, forced key, and 10-minute fail-open self-start timer for "${app}"`
+      : ` and forced key for "${app}"`;
+  const reasonParts = [
+    ...(desired.selfStart !== undefined
+      ? [
+          "Installs /usr/local/sbin/opscrew-copy-control and the opscrew-copy-self-start timer so this kept copy may start itself on its current release and open its health gate after 10 minutes without contact from the autoscaling program (never while held, stopped, closed, locked, paused, or in a canary; never stops anything).",
+        ]
+      : []),
+    ...(desired.planWorkers !== undefined && !inPlace
+      ? [
+          "If an earlier plan scaled a worker here that this plan no longer has on this server, its copy stops after its current job.",
+        ]
+      : []),
+  ];
+
   return {
     step: {
       id: "copy-control",
       title: inPlace
-        ? `Keep copy-control command (v${parsed.data.scriptVersion}) and forced key for "${app}"`
-        : `Install copy-control command (v${parsed.data.scriptVersion}) and forced key for "${app}"`,
+        ? `Keep copy-control command (v${parsed.data.scriptVersion})${selfStartTitle}`
+        : `Install copy-control command (v${parsed.data.scriptVersion})${selfStartTitle}`,
       state: inPlace ? "in-place" : "change",
       scope: "app",
-      ...(desired.planWorkers !== undefined && !inPlace
-        ? {
-            reason:
-              "If an earlier plan scaled a worker here that this plan no longer has on this server, its copy stops after its current job.",
-          }
-        : {}),
+      ...(reasonParts.length > 0 ? { reason: reasonParts.join(" ") } : {}),
       params: parsed.data,
     },
     findings: [],
@@ -1229,24 +1241,27 @@ fi`,
     WORKERS: parsed.data.workers ?? "",
     PLAN_WORKERS: parsed.data.planWorkers ?? "",
     PLAN_KNOWN: parsed.data.planWorkers === undefined ? "no" : "yes",
+    SS_SCRIPT: COPY_SELF_START_SCRIPT,
+    SS_SERVICE_UNIT: COPY_SELF_START_SERVICE_UNIT,
+    SS_TIMER_UNIT: COPY_SELF_START_TIMER_UNIT,
+    SS_DROPIN_DIR: copySelfStartDropInDir(parsed.data.app),
+    SS_TIMER_NAME: copySelfStartTimer(parsed.data.app),
+    SS_SERVICE_NAME: copySelfStartService(parsed.data.app),
+    SS_GATE_OUT: `${appDirs(parsed.data.app).app}/${COPY_GATE_OUT_REL}`,
+    SS_SELF_STARTED: `${appDirs(parsed.data.app).app}/${COPY_SELF_START_MARKER_REL}`,
     ...(selfStart !== undefined && ssHashes !== undefined
       ? {
           WITH_SELF_START: "yes",
           SS_LIB_DIR: "/usr/local/lib/opscrew",
-          SS_SCRIPT: COPY_SELF_START_SCRIPT,
           SS_SCRIPT_B64: Buffer.from(ssScriptText, "utf8").toString("base64"),
           SS_SCRIPT_SHA: ssHashes.script,
-          SS_SERVICE_UNIT: COPY_SELF_START_SERVICE_UNIT,
           SS_SERVICE_B64: Buffer.from(COPY_SELF_START_SERVICE_TEXT, "utf8").toString("base64"),
           SS_SERVICE_SHA: ssHashes.service,
-          SS_TIMER_UNIT: COPY_SELF_START_TIMER_UNIT,
           SS_TIMER_B64: Buffer.from(COPY_SELF_START_TIMER_TEXT, "utf8").toString("base64"),
           SS_TIMER_SHA: ssHashes.timer,
-          SS_DROPIN_DIR: copySelfStartDropInDir(parsed.data.app),
           SS_DROPIN_FILE: copySelfStartDropInPath(parsed.data.app),
           SS_DROPIN_B64: Buffer.from(ssDropInText, "utf8").toString("base64"),
           SS_DROPIN_SHA: ssDropInSha,
-          SS_TIMER_NAME: copySelfStartTimer(parsed.data.app),
           SS_CTRL_DIR: `${appDirs(parsed.data.app).app}/.controllers`,
           SS_LAST_CONTACT: `${appDirs(parsed.data.app).app}/${COPY_SELF_START_LAST_CONTACT_REL}`,
         }
@@ -1267,7 +1282,14 @@ ss_ok=no
 if [ -f "$SS_SCRIPT" ] && [ ! -L "$SS_SCRIPT" ] && [ "$(sha256sum "$SS_SCRIPT" | cut -d ' ' -f 1)" = "$SS_SCRIPT_SHA" ] && [ "$(stat -c '%u:%g:%a' "$SS_SCRIPT" 2>/dev/null || echo '')" = "0:0:755" ] && [ -f "$SS_SERVICE_UNIT" ] && [ "$(sha256sum "$SS_SERVICE_UNIT" | cut -d ' ' -f 1)" = "$SS_SERVICE_SHA" ] && [ -f "$SS_TIMER_UNIT" ] && [ "$(sha256sum "$SS_TIMER_UNIT" | cut -d ' ' -f 1)" = "$SS_TIMER_SHA" ] && [ -f "$SS_DROPIN_FILE" ] && [ "$(sha256sum "$SS_DROPIN_FILE" | cut -d ' ' -f 1)" = "$SS_DROPIN_SHA" ] && systemctl is-enabled --quiet "$SS_TIMER_NAME" 2>/dev/null && systemctl is-active --quiet "$SS_TIMER_NAME" 2>/dev/null; then
   ss_ok=yes
 fi`
-      : "\nss_ok=yes";
+      : `
+ss_ok=yes
+if [ -d "$SS_DROPIN_DIR" ] || [ -e "$SS_GATE_OUT" ] || [ -e "$SS_SELF_STARTED" ]; then
+  ss_ok=no
+fi
+if systemctl is-enabled --quiet "$SS_TIMER_NAME" 2>/dev/null || systemctl is-active --quiet "$SS_TIMER_NAME" 2>/dev/null; then
+  ss_ok=no
+fi`;
   const ssApply =
     selfStart !== undefined
       ? `
@@ -1287,7 +1309,23 @@ if [ -d "$(dirname "$SS_CTRL_DIR")" ] && [ ! -L "$SS_CTRL_DIR" ]; then
 fi
 systemctl daemon-reload
 systemctl enable --now "$SS_TIMER_NAME"`
-      : "";
+      : `
+# Remove any leftover fail-open self-start timer when switching away from a provider load balancer (B3).
+if [ -d "$SS_DROPIN_DIR" ] || [ -e "$SS_GATE_OUT" ] || [ -e "$SS_SELF_STARTED" ] || systemctl is-enabled --quiet "$SS_TIMER_NAME" 2>/dev/null || systemctl is-active --quiet "$SS_TIMER_NAME" 2>/dev/null; then
+  systemctl disable --now --quiet "$SS_TIMER_NAME" 2>/dev/null || true
+  systemctl stop "$SS_SERVICE_NAME" 2>/dev/null || true
+  rm -rf "$SS_DROPIN_DIR"
+  if [ -e "$SS_GATE_OUT" ] && [ ! -L "$SS_GATE_OUT" ]; then rm -f "$SS_GATE_OUT"; fi
+  if [ -e "$SS_SELF_STARTED" ] && [ ! -L "$SS_SELF_STARTED" ]; then rm -f "$SS_SELF_STARTED"; fi
+  _other_ss=no
+  for _d in /etc/systemd/system/opscrew-copy-self-start@*.service.d; do
+    if [ -d "$_d" ]; then _other_ss=yes; break; fi
+  done
+  if [ "$_other_ss" = no ]; then
+    rm -f "$SS_SCRIPT" "$SS_SERVICE_UNIT" "$SS_TIMER_UNIT"
+  fi
+  systemctl daemon-reload 2>/dev/null || true
+fi`;
   const ssVerify =
     selfStart !== undefined
       ? `
@@ -1297,7 +1335,11 @@ systemctl enable --now "$SS_TIMER_NAME"`
 [ "$(sha256sum "$SS_DROPIN_FILE" | cut -d ' ' -f 1)" = "$SS_DROPIN_SHA" ] || fail "Copy self-start drop-in SHA-256 mismatch." 5
 systemctl is-enabled --quiet "$SS_TIMER_NAME" || fail "$SS_TIMER_NAME is not enabled." 5
 systemctl is-active --quiet "$SS_TIMER_NAME" || fail "$SS_TIMER_NAME is not active." 5`
-      : "";
+      : `
+[ ! -d "$SS_DROPIN_DIR" ] || fail "Leftover copy self-start drop-in $SS_DROPIN_DIR still exists." 5
+if systemctl is-active --quiet "$SS_TIMER_NAME" 2>/dev/null || systemctl is-enabled --quiet "$SS_TIMER_NAME" 2>/dev/null; then
+  fail "Leftover copy self-start timer $SS_TIMER_NAME is still enabled or active." 5
+fi`;
   return {
     check: buildScript(
       "copy-control.install.check",

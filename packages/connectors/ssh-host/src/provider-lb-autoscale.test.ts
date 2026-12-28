@@ -38,6 +38,7 @@ import {
   COPY_SELF_START_LOG_REL,
   COPY_SELF_START_MARKER_REL,
   COPY_SELF_START_SILENCE_SEC,
+  CopySelfStartConfigSchema,
   renderCopySelfStartScript,
 } from "./copy-self-start";
 import { hostPlanHash } from "./hash";
@@ -179,9 +180,38 @@ describe("feature 112 (T11203): copy-control v7 gate verbs, last-contact stamp, 
     const gatedStep = gatedPlan.steps[0];
     expect(gatedStep).toBeDefined();
     if (!gatedStep) return;
+    // L6: host plan step explicitly names the 10-minute fail-open self-start timer.
+    expect(gatedStep.title).toContain("10-minute fail-open self-start timer");
+    expect(gatedStep.reason).toContain("10 minutes without contact");
+    expect(gatedStep.reason).toContain("never stops anything");
     const scripts = copyControlStepScripts(gatedStep);
     expect(scripts.apply).toContain("opscrew-copy-self-start@shop.timer");
     expect(scripts.verify).toContain("opscrew-copy-self-start@shop.timer");
+
+    // B3: installing copy-control WITHOUT selfStart (switching from provider LB back to edge)
+    // still detects leftover self-start timer/drop-in/gate-out files and removes them.
+    const plainStep = plainPlan.steps[0];
+    expect(plainStep).toBeDefined();
+    if (!plainStep) return;
+    const plainScripts = copyControlStepScripts(plainStep);
+    expect(plainScripts.check).toContain("SS_DROPIN_DIR");
+    expect(plainScripts.check).toContain("SS_TIMER_NAME");
+    expect(plainScripts.apply).toContain('systemctl disable --now --quiet "$SS_TIMER_NAME"');
+    expect(plainScripts.apply).toContain('rm -rf "$SS_DROPIN_DIR"');
+    expect(plainScripts.verify).toContain('! -d "$SS_DROPIN_DIR"');
+
+    // L4: strict healthCheckPath validation (rejects %, whitespace, quotes; defaults to /health).
+    expect(CopySelfStartConfigSchema.parse({ proxyAddress: "10.99.0.12" }).healthCheckPath).toBe(
+      "/health",
+    );
+    for (const badPath of ["/health%i", "/a b", "/h'x", "health"]) {
+      expect(
+        CopySelfStartConfigSchema.safeParse({
+          proxyAddress: "10.99.0.12",
+          healthCheckPath: badPath,
+        }).success,
+      ).toBe(false);
+    }
 
     const removePlan = planCopyControl({ app: "shop", enabled: false, currentPresent: true });
     const removeStep = removePlan.steps[0];
@@ -270,6 +300,145 @@ describe("feature 112 (T11203): copy-control v7 gate verbs, last-contact stamp, 
       expect(CopyControlStatusSchema.parse(JSON.parse(s3.stdout)).gate).toBe("open");
     },
   );
+
+  it.skipIf(!SH_AVAILABLE)(
+    "removes leftover self-start timer and gate-out when switching back from provider LB to edge (B3)",
+    async () => {
+      const root = await tempDir("opscrew-cc-b3-");
+      const binDir = join(root, "bin");
+      const dropInDir = join(root, "etc/systemd/system/opscrew-copy-self-start@shop.service.d");
+      const ssScript = join(root, "usr/local/lib/opscrew/copy-self-start.sh");
+      const ssSvc = join(root, "etc/systemd/system/opscrew-copy-self-start@.service");
+      const ssTmr = join(root, "etc/systemd/system/opscrew-copy-self-start@.timer");
+      const ccScript = join(root, "usr/local/sbin/opscrew-copy-control");
+      const gateOut = join(root, "srv/apps/shop/.controllers/gate/out");
+      const selfStarted = join(root, "srv/apps/shop/.controllers/self-started");
+      const homeDeploy = join(root, "home/deploy");
+      const sshDir = join(homeDeploy, ".ssh");
+      const authKeys = join(sshDir, "authorized_keys");
+      const ctlLog = join(root, "systemctl.log");
+      const timerActiveFlag = join(root, "timer.active");
+
+      mkdirSync(binDir, { recursive: true });
+      mkdirSync(dropInDir, { recursive: true });
+      mkdirSync(join(root, "usr/local/lib/opscrew"), { recursive: true });
+      mkdirSync(join(root, "usr/local/sbin"), { recursive: true });
+      mkdirSync(join(root, "srv/apps/shop/.controllers/gate"), { recursive: true });
+      mkdirSync(sshDir, { recursive: true });
+
+      const v5Body = renderCopyControlScript();
+      writeFileSync(ccScript, v5Body, "utf8");
+      chmodSync(ccScript, 0o755);
+      writeFileSync(join(dropInDir, "self-start.conf"), "[Service]\n", "utf8");
+      writeFileSync(ssScript, "#!/bin/sh\n", "utf8");
+      writeFileSync(ssSvc, "[Unit]\n", "utf8");
+      writeFileSync(ssTmr, "[Timer]\n", "utf8");
+      writeFileSync(gateOut, "", "utf8");
+      writeFileSync(selfStarted, "1700000600\n", "utf8");
+      writeFileSync(timerActiveFlag, "1\n", "utf8");
+
+      const plainPlan = planCopyControl({ app: "shop", enabled: true, publicKey: PUB_KEY });
+      const plainStep = plainPlan.steps[0];
+      expect(plainStep).toBeDefined();
+      if (!plainStep) return;
+      const scripts = copyControlStepScripts(plainStep);
+
+      const ctlLogP = toPosixPath(ctlLog);
+      const timerFlagP = toPosixPath(timerActiveFlag);
+      writeShim(binDir, "getent", `echo "deploy:x:1000:1000::${toPosixPath(homeDeploy)}:/bin/sh"`);
+      writeShim(binDir, "chown", "exit 0");
+      writeShim(
+        binDir,
+        "install",
+        [
+          "skip=0",
+          'for a in "$@"; do',
+          '  if [ "$skip" = 1 ]; then skip=0; continue; fi',
+          '  case "$a" in -m|-o|-g) skip=1 ;; -*) ;; *) mkdir -p "$a" ;; esac',
+          "done",
+        ].join("\n"),
+      );
+      writeShim(binDir, "stat", 'echo "0:0:755"');
+      writeShim(
+        binDir,
+        "systemctl",
+        [
+          `echo "systemctl:$*" >> "${ctlLogP}"`,
+          'case "$1" in',
+          `  is-enabled|is-active) [ -f "${timerFlagP}" ] && exit 0 || exit 3 ;;`,
+          `  disable) rm -f "${timerFlagP}"; exit 0 ;;`,
+          "  *) exit 0 ;;",
+          "esac",
+        ].join("\n"),
+      );
+
+      const rewrite = (script: string) =>
+        script
+          .replace(
+            "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+            `PATH='${toPosixPath(binDir)}':/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`,
+          )
+          .replaceAll("'/usr/local/sbin'", `'${toPosixPath(join(root, "usr/local/sbin"))}'`)
+          .replaceAll("'/usr/local/sbin/opscrew-copy-control'", `'${toPosixPath(ccScript)}'`)
+          .replaceAll("'/usr/local/lib/opscrew/copy-self-start.sh'", `'${toPosixPath(ssScript)}'`)
+          .replaceAll(
+            "'/etc/systemd/system/opscrew-copy-self-start@.service'",
+            `'${toPosixPath(ssSvc)}'`,
+          )
+          .replaceAll(
+            "'/etc/systemd/system/opscrew-copy-self-start@.timer'",
+            `'${toPosixPath(ssTmr)}'`,
+          )
+          .replaceAll(
+            "'/etc/systemd/system/opscrew-copy-self-start@shop.service.d'",
+            `'${toPosixPath(dropInDir)}'`,
+          )
+          .replaceAll(
+            "/etc/systemd/system/opscrew-copy-self-start@*.service.d",
+            `${toPosixPath(join(root, "etc/systemd/system"))}/opscrew-copy-self-start@*.service.d`,
+          )
+          .replaceAll("'/srv/apps/shop/.controllers/gate/out'", `'${toPosixPath(gateOut)}'`)
+          .replaceAll(
+            "'/srv/apps/shop/.controllers/self-started'",
+            `'${toPosixPath(selfStarted)}'`,
+          );
+
+      // Write matching authorized_keys so ONLY the leftover self-start files trigger state=change!
+      const keyLineMatch = scripts.apply.match(/LINE='([^']+)'/);
+      writeFileSync(authKeys, `${keyLineMatch?.[1] ?? ""}\n`, "utf8");
+
+      const checkBefore = spawnSync("sh", ["-s"], {
+        input: rewrite(scripts.check),
+        encoding: "utf8",
+      });
+      expect(checkBefore.status, checkBefore.stderr).toBe(0);
+      expect(checkBefore.stdout).toContain("state=change");
+
+      const applyRes = spawnSync("sh", ["-s"], {
+        input: rewrite(scripts.apply),
+        encoding: "utf8",
+      });
+      expect(applyRes.status, applyRes.stderr).toBe(0);
+      expect(existsSync(dropInDir)).toBe(false);
+      expect(existsSync(gateOut)).toBe(false);
+      expect(existsSync(selfStarted)).toBe(false);
+      expect(existsSync(ssScript)).toBe(false);
+      expect(existsSync(timerActiveFlag)).toBe(false);
+
+      const verifyRes = spawnSync("sh", ["-s"], {
+        input: rewrite(scripts.verify),
+        encoding: "utf8",
+      });
+      expect(verifyRes.status, verifyRes.stderr).toBe(0);
+
+      const checkAfter = spawnSync("sh", ["-s"], {
+        input: rewrite(scripts.check),
+        encoding: "utf8",
+      });
+      expect(checkAfter.status, checkAfter.stderr).toBe(0);
+      expect(checkAfter.stdout).toContain("state=in-place");
+    },
+  );
 });
 
 describe("feature 112 (T11203): copy-self-start.sh silence bound, every forbidden marker, and concurrent controller return", () => {
@@ -284,6 +453,7 @@ describe("feature 112 (T11203): copy-self-start.sh silence bound, every forbidde
     setupMarkers?: (appDir: string, unlockedDir: string) => void;
     canaryContainer?: boolean;
     canaryRollout?: boolean;
+    uptimeSec?: number;
   }
 
   async function runSelfStart(opts: SelfStartHarnessOptions) {
@@ -328,6 +498,8 @@ describe("feature 112 (T11203): copy-self-start.sh silence bound, every forbidde
     );
     chmodSync(ccScript, 0o755);
 
+    const uptimeFile = join(root, "proc-uptime");
+    writeFileSync(uptimeFile, `${opts.uptimeSec ?? 3600}.00 7200.00\n`, "utf8");
     const ssScript = join(root, "self-start.sh");
     writeFileSync(ssScript, renderCopySelfStartScript(), "utf8");
     chmodSync(ssScript, 0o755);
@@ -341,7 +513,7 @@ describe("feature 112 (T11203): copy-self-start.sh silence bound, every forbidde
       "date",
       `case "$*" in *+%s*) echo "${opts.nowSec}" ;; *) echo "2026-12-27T12:10:00Z" ;; esac`,
     );
-    writeShim(binDir, "sleep", 'echo "sleep:$1" >> "' + logP + '"');
+    writeShim(binDir, "sleep", `echo "sleep:$1" >> "${logP}"`);
     writeShim(
       binDir,
       "flock",
@@ -388,6 +560,7 @@ describe("feature 112 (T11203): copy-self-start.sh silence bound, every forbidde
         OPSCREW_SELF_START_PROXY_PORT: "18090",
         OPSCREW_SELF_START_HEALTH_PATH: "/healthz",
         OPSCREW_SELF_START_PRIMARY_HOST: "shop.example.com",
+        OPSCREW_SELF_START_UPTIME_FILE: toPosixPath(uptimeFile),
         OPSCREW_UNLOCKED_DIR: toPosixPath(unlockedDir),
       },
     });
@@ -433,6 +606,26 @@ describe("feature 112 (T11203): copy-self-start.sh silence bound, every forbidde
           (c) => c.startsWith("curl:ok:") && c.includes("http://10.99.0.12:18090/healthz"),
         ),
       ).toBe(true);
+
+      // L3: after a reboot (uptime < 600s), an old last-contact MUST NOT trigger self-start.
+      const justBooted = await runSelfStart({
+        nowSec: 1_700_002_000,
+        lastContactSec: 1_700_000_000,
+        uptimeSec: 120,
+      });
+      expect(justBooted.res.status, justBooted.res.stderr).toBe(0);
+      expect(justBooted.started).toBe(false);
+      expect(justBooted.gateOpen).toBe(false);
+
+      // Once uptime reaches 600s, self-start proceeds normally.
+      const bootedEnough = await runSelfStart({
+        nowSec: 1_700_002_000,
+        lastContactSec: 1_700_000_000,
+        uptimeSec: 600,
+      });
+      expect(bootedEnough.res.status, bootedEnough.res.stderr).toBe(0);
+      expect(bootedEnough.started).toBe(true);
+      expect(bootedEnough.gateOpen).toBe(true);
 
       // Never opens gate if health check fails.
       const unhealthy = await runSelfStart({
@@ -598,6 +791,9 @@ describe("feature 112 (T11203): autoscale.sh behind a provider load balancer (in
     priorStateJson?: string;
     copyHealthy?: boolean;
     copyActionExit?: number;
+    lockBusy?: boolean;
+    setupAppMarkers?: (appDir: string) => void;
+    unreachableAddresses?: readonly string[];
   }
 
   async function runProviderAutoscale(opts: ProviderAutoscaleRunOptions) {
@@ -625,6 +821,7 @@ describe("feature 112 (T11203): autoscale.sh behind a provider load balancer (in
     if (opts.priorStateJson !== undefined) {
       writeFileSync(join(ctrlDir, "autoscale.state.json"), opts.priorStateJson, "utf8");
     }
+    opts.setupAppMarkers?.(appDir);
 
     const bundlePath = join(root, "controller-decision.mjs");
     writeFileSync(bundlePath, CONTROLLER_DECISION_SCRIPT, "utf8");
@@ -660,7 +857,7 @@ describe("feature 112 (T11203): autoscale.sh behind a provider load balancer (in
         "esac",
       ].join("\n"),
     );
-    writeShim(binDir, "flock", "exit 0");
+    writeShim(binDir, "flock", opts.lockBusy === true ? "exit 1" : "exit 0");
     writeShim(binDir, "sleep", `echo "sleep:$1" >> "${logP}"`);
     writeShim(
       binDir,
@@ -669,13 +866,20 @@ describe("feature 112 (T11203): autoscale.sh behind a provider load balancer (in
         ? `echo "curl:fail:$*" >> "${logP}"\nexit 1`
         : `echo "curl:ok:$*" >> "${logP}"\nexit 0`,
     );
+    const unreachCheck =
+      opts.unreachableAddresses && opts.unreachableAddresses.length > 0
+        ? `case "$target" in ${opts.unreachableAddresses.map((a) => `deploy@${a}`).join("|")}) echo "ssh:$target:$cmd:unreachable" >> "${logP}"; exit 255 ;; esac`
+        : "";
     writeShim(
       binDir,
       "ssh",
       [
+        'target=""',
         'cmd=""',
-        'for a in "$@"; do cmd="$a"; done',
+        'for a in "$@"; do case "$a" in deploy@*) target="$a" ;; esac; cmd="$a"; done',
+        unreachCheck,
         `echo "ssh:$cmd" >> "${logP}"`,
+        `echo "ssh-host:$target:$cmd" >> "${logP}"`,
         'case "$cmd" in',
         `  status) echo '${statusJson}'; exit 0 ;;`,
         `  stats) echo '${statsJson}'; exit 0 ;;`,
@@ -774,22 +978,104 @@ describe("feature 112 (T11203): autoscale.sh behind a provider load balancer (in
       });
       expect(out.res.status, out.res.stderr).toBe(0);
       const closeIdx = out.events.indexOf("ssh:gate-close");
-      // D3: healthCheckIntervalSeconds (15) * healthCheckRetries (3) + drainSeconds (30) = 75s.
-      const sleepIdx = out.events.indexOf("sleep:75");
+      // D3 + B1: healthCheckIntervalSeconds (15) * healthCheckRetries (3) + drainSeconds (30) = 75s
+      // (chunked in <=60s steps so touch_all_copies refreshes last-contact during long drains).
       const stopIdx = out.events.indexOf("ssh:stop");
       expect(closeIdx).toBeGreaterThan(-1);
-      expect(sleepIdx).toBeGreaterThan(closeIdx);
-      expect(stopIdx).toBeGreaterThan(sleepIdx);
+      expect(stopIdx).toBeGreaterThan(closeIdx);
+      const drainSlice = out.events.slice(closeIdx + 1, stopIdx);
+      const totalSlept = drainSlice
+        .filter((e) => e.startsWith("sleep:"))
+        .reduce((sum, e) => sum + Number(e.slice("sleep:".length)), 0);
+      expect(totalSlept).toBe(75);
+      expect(drainSlice).toContain("ssh:status");
       expect(out.activeCopies).toBe("");
       expect(out.actionsLog.some((a) => a.action === "scale-in")).toBe(true);
     },
   );
 
   it.skipIf(!SH_AVAILABLE)(
-    "adopts a self-started copy on recovery, logs self-start once, and honors cooldown before scaling in (FR-11204, FR-11205)",
+    "refreshes every copy's contact even when app is held, paused, locked, has an unreachable sibling, or drains for 10+ minutes (B1)",
     async () => {
-      // Copy self-started while app was down: active-copies is empty, but status reports running + gate open + selfStartedAt.
-      // Even though CPU is cool (10%), the autoscaler must adopt web-2, log self-start, and NOT scale it in before cooldownSeconds.
+      // (a) Hold, pause, and busy lock on app still refresh last-contact on every copy.
+      for (const scenario of [
+        {
+          label: "held",
+          setupAppMarkers: (appDir: string) => {
+            mkdirSync(join(appDir, ".snapshots"), { recursive: true });
+            writeFileSync(join(appDir, ".snapshots/.held"), "restore\n", "utf8");
+          },
+        },
+        {
+          label: "paused",
+          setupAppMarkers: (appDir: string) => {
+            writeFileSync(join(appDir, ".controllers/paused"), "paused\n", "utf8");
+          },
+        },
+        {
+          label: "busy-lock",
+          lockBusy: true,
+        },
+      ]) {
+        const res = await runProviderAutoscale({
+          nowSec: 1_700_000_000,
+          appCpu: 90,
+          copyRunning: false,
+          copyGate: "closed",
+          activeCopiesFile: "",
+          lockBusy: scenario.lockBusy,
+          setupAppMarkers: scenario.setupAppMarkers,
+        });
+        expect(res.res.status, `${scenario.label}: ${res.res.stderr}`).toBe(0);
+        expect(res.events, scenario.label).toContain("ssh-host:deploy@10.99.0.12:status");
+        expect(res.events.some((e) => e.startsWith("ssh:start "))).toBe(false);
+      }
+
+      // (b) One unreachable copy does NOT prevent later copies from getting status contact.
+      const twoCopyDesired: DesiredWebAutoscale = {
+        ...PROVIDER_LB_DESIRED,
+        statelessCopies: ["web-2", "web-3"],
+        maxCopies: 3,
+        copies: [
+          { name: "web-2", address: "10.99.0.12", sshPort: 22, hostKey: HOST_KEY },
+          { name: "web-3", address: "10.99.0.13", sshPort: 22, hostKey: HOST_KEY },
+        ],
+      };
+      const withOneDown = await runProviderAutoscale({
+        desired: twoCopyDesired,
+        nowSec: 1_700_000_000,
+        appCpu: 50,
+        copyRunning: false,
+        copyGate: "closed",
+        activeCopiesFile: "",
+        unreachableAddresses: ["10.99.0.12"],
+      });
+      expect(withOneDown.res.status, withOneDown.res.stderr).toBe(0);
+      expect(withOneDown.events).toContain("ssh-host:deploy@10.99.0.13:status");
+
+      // (c) Long drain (drainSeconds: 600 -> 645s) refreshes contact every 60s and starts nothing.
+      const longDrain = await runProviderAutoscale({
+        desired: { ...PROVIDER_LB_DESIRED, drainSeconds: 600 },
+        nowSec: 1_700_000_000,
+        appCpu: 10,
+        copyRunning: true,
+        copyGate: "open",
+        copyCpu: 10,
+        activeCopiesFile: "web-2\n",
+      });
+      expect(longDrain.res.status, longDrain.res.stderr).toBe(0);
+      const closeIdx = longDrain.events.indexOf("ssh:gate-close");
+      const stopIdx = longDrain.events.indexOf("ssh:stop");
+      const drainEvents = longDrain.events.slice(closeIdx + 1, stopIdx);
+      const statusTouches = drainEvents.filter((e) => e === "ssh:status").length;
+      expect(statusTouches).toBeGreaterThanOrEqual(10);
+      expect(longDrain.events.some((e) => e.startsWith("ssh:start "))).toBe(false);
+    },
+  );
+
+  it.skipIf(!SH_AVAILABLE)(
+    "adopts a self-started copy on recovery, logs its selfStartedAt once, honors cooldown, and prunes selfStartSeen (FR-11204, FR-11205, N1, N2)",
+    async () => {
       const out = await runProviderAutoscale({
         nowSec: 1_700_001_000,
         appCpu: 10,
@@ -802,7 +1088,10 @@ describe("feature 112 (T11203): autoscale.sh behind a provider load balancer (in
       expect(out.res.status, out.res.stderr).toBe(0);
       expect(out.activeCopies).toBe("web-2");
       expect(out.events.some((e) => e === "ssh:gate-close" || e === "ssh:stop")).toBe(false);
-      expect(out.actionsLog.filter((a) => a.action === "self-start")).toHaveLength(1);
+      const selfStartLogs = out.actionsLog.filter((a) => a.action === "self-start");
+      expect(selfStartLogs).toHaveLength(1);
+      // N1: records the copy's own selfStartedAt epoch, distinct from controller recovery time.
+      expect(selfStartLogs[0]?.selfStartedAt).toBe(1_700_000_600);
       expect(out.state?.lastScaleAtMs).toBe(1_700_001_000_000);
       expect(out.state?.selfStartSeen).toBe("web-2:1700000600");
 
@@ -820,6 +1109,20 @@ describe("feature 112 (T11203): autoscale.sh behind a provider load balancer (in
       expect(second.res.status, second.res.stderr).toBe(0);
       expect(second.events.some((e) => e === "ssh:gate-close" || e === "ssh:stop")).toBe(false);
       expect(second.actionsLog.filter((a) => a.action === "self-start")).toHaveLength(0);
+
+      // N2: once the copy no longer reports selfStartedAt, selfStartSeen is pruned from state.
+      const pruned = await runProviderAutoscale({
+        nowSec: 1_700_001_120,
+        appCpu: 50,
+        copyRunning: true,
+        copyGate: "open",
+        copySelfStartedAt: null,
+        copyCpu: 50,
+        activeCopiesFile: "web-2\n",
+        priorStateJson: JSON.stringify(second.state),
+      });
+      expect(pruned.res.status, pruned.res.stderr).toBe(0);
+      expect(pruned.state?.selfStartSeen).toBeUndefined();
     },
   );
 

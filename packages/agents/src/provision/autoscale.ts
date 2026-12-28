@@ -42,7 +42,6 @@ import {
   settleHostPlan,
 } from "@opscrew/connector-ssh-host";
 import type { PhaseName, RemoteExec } from "@opscrew/contracts";
-import { CLOUD_PROVIDER_DECLARATIONS } from "@opscrew/contracts";
 import { type ControllerInstallFacts, controllerInstallIssues } from "@opscrew/controllers";
 import { listText, OpsCrewError, readTextIfExists, sha256Hex } from "@opscrew/core";
 import {
@@ -52,6 +51,7 @@ import {
   IMAGES,
   KEPT_START_SCRIPT,
   LB_HEALTH_CHECK_RETRIES,
+  loadBalancerHealthIntervalSeconds,
   oneOffStart,
   shellQuote,
   usesProviderBalancerGate,
@@ -59,10 +59,10 @@ import {
 import {
   APP_SERVER,
   type DeployPlan,
-  isCloudProvider,
   onOneServer,
   poolMonthlyMost,
   poolServers,
+  requireWebProcess,
 } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
 import type { PhaseDeps } from "../context";
@@ -587,21 +587,10 @@ export function desiredAutoscaleOf(
   }
 
   const primaryHost = plan.dns.domain;
-  const healthCheckPath = plan.app.healthPath ?? "/";
+  const healthCheckPath = requireWebProcess(plan, "autoscaling").healthPath;
   const providerGate = usesProviderBalancerGate(plan);
-  const lbCap =
-    providerGate && isCloudProvider(plan.target.provider)
-      ? CLOUD_PROVIDER_DECLARATIONS.find((d) => d.id === plan.target.provider)?.loadBalancer
-      : undefined;
   const healthCheckIntervalSeconds = providerGate
-    ? Math.max(
-        5,
-        Math.min(
-          300,
-          plan.scaling?.loadBalancer?.healthCheckIntervalSeconds ??
-            Math.max(15, lbCap?.minHealthIntervalSeconds ?? 15),
-        ),
-      )
+    ? Math.max(5, Math.min(300, loadBalancerHealthIntervalSeconds(plan)))
     : Math.max(5, Math.min(300, plan.scaling?.loadBalancer?.healthCheckIntervalSeconds ?? 10));
   return {
     environment: policy.environment,
@@ -1499,7 +1488,7 @@ export async function applyAutoscaleController(
           ? {
               selfStart: {
                 proxyAddress: memberAddress,
-                healthCheckPath: plan.app.healthPath ?? "/",
+                healthCheckPath: requireWebProcess(plan, "autoscaling").healthPath,
                 ...(plan.dns.domain !== undefined && plan.dns.domain !== ""
                   ? { primaryHost: plan.dns.domain }
                   : {}),
@@ -1518,7 +1507,10 @@ export async function applyAutoscaleController(
       remote: copyRemote,
       apply,
       verifyLogin: async () => true,
-      title: `Install copy-control command on server "${copyServer}" for "${plan.app.name}"`,
+      title:
+        memberAddress !== undefined
+          ? `Install copy-control command and 10-minute fail-open self-start timer on server "${copyServer}" for "${plan.app.name}"`
+          : `Install copy-control command on server "${copyServer}" for "${plan.app.name}"`,
       server: `server "${copyServer}"`,
       planOf: `copy-control on "${copyServer}"`,
       upToDate: `Copy-control on server "${copyServer}" for "${plan.app.name}" is already up to date.`,
@@ -1526,7 +1518,10 @@ export async function applyAutoscaleController(
       phase: input.phase,
       ...(input.planOnly === true ? { planOnly: true } : {}),
       secrets: async () => ({}),
-      applying: `Installing copy-control on server "${copyServer}"`,
+      applying:
+        memberAddress !== undefined
+          ? `Installing copy-control and 10-minute self-start timer on server "${copyServer}"`
+          : `Installing copy-control on server "${copyServer}"`,
     }).catch(stillEarlier);
     outcomes.push(copyOutcome);
   }

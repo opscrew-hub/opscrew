@@ -57,11 +57,20 @@ export const COPY_SELF_START_LOG_REL = ".controllers/self-start.log";
 export const COPY_GATE_DIR_REL = ".controllers/gate";
 export const COPY_GATE_OUT_REL = `${COPY_GATE_DIR_REL}/out`;
 
+/** Strict validation pattern for health-check paths written into systemd drop-in units (L4). */
+export const COPY_SELF_START_HEALTH_PATH_RE = /^\/[A-Za-z0-9._~/-]*$/;
+
 /** Validated configuration baked into the root-owned systemd drop-in on each kept copy server. */
 export const CopySelfStartConfigSchema = z.strictObject({
   proxyAddress: z.string().regex(/^\d{1,3}(?:\.\d{1,3}){3}$/),
   proxyPort: z.number().int().min(1).max(65535).default(AUTOSCALE_COPY_PROXY_PORT),
-  healthCheckPath: z.string().startsWith("/").default("/"),
+  healthCheckPath: z
+    .string()
+    .regex(
+      COPY_SELF_START_HEALTH_PATH_RE,
+      'Health check path must start with "/" and contain only [A-Za-z0-9._~/-] (no "%" or spaces).',
+    )
+    .default("/health"),
   primaryHost: z
     .string()
     .regex(/^[A-Za-z0-9][A-Za-z0-9.-]*$/)
@@ -184,9 +193,10 @@ APPS_DIR="\${OPSCREW_APPS_DIR:-${APPS_DIR}}"
 COPY_CONTROL="\${OPSCREW_COPY_CONTROL_BIN:-/usr/local/sbin/opscrew-copy-control}"
 PROXY_ADDR="\${OPSCREW_SELF_START_PROXY_ADDR:-}"
 PROXY_PORT="\${OPSCREW_SELF_START_PROXY_PORT:-${AUTOSCALE_COPY_PROXY_PORT}}"
-HEALTH_PATH="\${OPSCREW_SELF_START_HEALTH_PATH:-/}"
+HEALTH_PATH="\${OPSCREW_SELF_START_HEALTH_PATH:-/health}"
 PRIMARY_HOST="\${OPSCREW_SELF_START_PRIMARY_HOST:-}"
 HEALTH_TIMEOUT_SEC="\${OPSCREW_SELF_START_HEALTH_TIMEOUT_SEC:-}"
+UPTIME_FILE="\${OPSCREW_SELF_START_UPTIME_FILE:-/proc/uptime}"
 SILENCE_SEC=${COPY_SELF_START_SILENCE_SEC}
 
 case "$APP" in
@@ -218,6 +228,16 @@ read_contact() {
   printf '%s' "$_rc"
 }
 
+# After a reboot, .controllers/last-contact can look old before the autoscaler polls again (L3).
+# Never self-start until the server itself has been up for at least SILENCE_SEC (10 minutes).
+uptime_ready() {
+  if [ ! -r "$UPTIME_FILE" ] || [ -L "$UPTIME_FILE" ]; then return 0; fi
+  _up=$(cut -d ' ' -f 1 "$UPTIME_FILE" 2>/dev/null | cut -d '.' -f 1)
+  case "$_up" in "" | *[!0-9]*) return 0 ;; esac
+  [ "$_up" -ge "$SILENCE_SEC" ]
+}
+
+uptime_ready || exit 0
 LAST_CONTACT=$(read_contact) || exit 0
 NOW_SEC=$(date -u +%s)
 case "$NOW_SEC" in "" | *[!0-9]*) exit 1 ;; esac
@@ -234,7 +254,8 @@ if ! flock -n 9; then
   exit 0
 fi
 
-# Re-check controller contact under the lock in case status arrived just before we locked.
+# Re-check uptime and controller contact under the lock in case status arrived just before we locked.
+uptime_ready || exit 0
 LAST_CONTACT=$(read_contact) || exit 0
 NOW_SEC=$(date -u +%s)
 case "$NOW_SEC" in "" | *[!0-9]*) exit 1 ;; esac

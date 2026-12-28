@@ -13,9 +13,24 @@
  * `.controllers/gate/out` exists ("out"), it immediately answers `503 Service Unavailable` so the
  * provider's balancer drains the copy while `:18090` keeps serving open requests.
  */
+import { OpsCrewError } from "@opscrew/core";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { IMAGES } from "../pins";
 import { composeLiteral, shellQuote } from "./services";
+
+/** Strict validation pattern for health check paths embedded in gate scripts and systemd units. */
+export const HEALTH_GATE_PATH_RE = /^\/[A-Za-z0-9._~/-]*$/;
+
+/** Validates a health-check path before embedding it in the gate listener or systemd units. */
+export function validateHealthGatePath(healthPath: string): string {
+  if (!HEALTH_GATE_PATH_RE.test(healthPath)) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `Health check path "${healthPath}" contains unsupported characters; only leading "/" and [A-Za-z0-9._~/-] are allowed.`,
+    );
+  }
+  return healthPath;
+}
 
 /**
  * Host port on each web server's provider-private IP where the health-check gate listens
@@ -76,12 +91,14 @@ export function usesProviderBalancerGate(plan: Pick<DeployPlan, "scaling">): boo
  */
 export function healthGatePerlScript(
   options: {
+    healthPath?: string;
     listenPort?: number;
     upstreamPort?: number;
     outFile?: string;
     listenAddr?: string;
   } = {},
 ): string {
+  const healthPath = validateHealthGatePath(options.healthPath ?? "/health");
   const listenPort = options.listenPort ?? APP_COPY_HEALTH_GATE_CONTAINER_PORT;
   const upstreamPort = options.upstreamPort ?? 80;
   const outFile = options.outFile ?? HEALTH_GATE_CONTAINER_OUT_FILE;
@@ -92,6 +109,7 @@ export function healthGatePerlScript(
     "use IO::Socket::INET;",
     "$SIG{PIPE} = 'IGNORE';",
     `my $out = '${outFile}';`,
+    `my $hp = '${healthPath}';`,
     "sub w {",
     "  my ($fh, $d) = @_;",
     "  my $o = 0;",
@@ -102,7 +120,12 @@ export function healthGatePerlScript(
     "  }",
     "}",
     `my $srv = IO::Socket::INET->new(LocalAddr => '${listenAddr}', LocalPort => ${listenPort}, Proto => 'tcp', Listen => 16, ReuseAddr => 1) or die "gate bind failed: $!\\n";`,
-    "while (my $c = $srv->accept) {",
+    "while (1) {",
+    "  my $c = $srv->accept;",
+    "  if (!defined $c) {",
+    "    select(undef, undef, undef, 0.1);",
+    "    next;",
+    "  }",
     "  eval {",
     "    $c->timeout(5);",
     '    local $SIG{ALRM} = sub { die "timeout\\n" };',
@@ -116,23 +139,27 @@ export function healthGatePerlScript(
     "    }",
     "    if (-e $out) {",
     '      w($c, "HTTP/1.1 503 Service Unavailable\\r\\nContent-Type: text/plain\\r\\nContent-Length: 4\\r\\nConnection: close\\r\\n\\r\\nout\\n");',
-    "    } elsif ($req =~ /^((?:GET|HEAD)\\s+\\/\\S*\\s+HTTP\\/1\\.[01])\\r\\n(.*?)\\r\\n\\r\\n/s) {",
-    "      my ($rl, $hdrs) = ($1, $2);",
-    "      my $host = '';",
-    "      for my $line (split /\\r\\n/, $hdrs) {",
-    '        if ($line =~ /^Host:\\s*([^\\r\\n]+)$/i) { $host = "Host: $1\\r\\n"; last; }',
-    "      }",
-    `      my $up = IO::Socket::INET->new(PeerAddr => '127.0.0.1', PeerPort => ${upstreamPort}, Proto => 'tcp', Timeout => 3);`,
-    "      if (!$up) {",
-    '        w($c, "HTTP/1.1 503 Service Unavailable\\r\\nContent-Type: text/plain\\r\\nContent-Length: 12\\r\\nConnection: close\\r\\n\\r\\nunavailable\\n");',
+    "    } elsif ($req =~ /^((GET|HEAD)\\s+(\\/\\S*)\\s+HTTP\\/1\\.[01])\\r\\n(.*?)\\r\\n\\r\\n/s) {",
+    "      my ($rl, $target, $hdrs) = ($1, $3, $4);",
+    "      if ($target ne $hp) {",
+    '        w($c, "HTTP/1.1 404 Not Found\\r\\nContent-Length: 0\\r\\nConnection: close\\r\\n\\r\\n");',
     "      } else {",
-    '        w($up, "$rl\\r\\n${host}Connection: close\\r\\n\\r\\n");',
-    "        my $buf;",
-    "        while (my $n = sysread($up, $buf, 8192)) {",
-    "          last unless $n > 0;",
-    "          w($c, $buf);",
+    "        my $host = '';",
+    "        for my $line (split /\\r\\n/, $hdrs) {",
+    '          if ($line =~ /^Host:\\s*([^\\r\\n]+)$/i) { $host = "Host: $1\\r\\n"; last; }',
     "        }",
-    "        close $up;",
+    `        my $up = IO::Socket::INET->new(PeerAddr => '127.0.0.1', PeerPort => ${upstreamPort}, Proto => 'tcp', Timeout => 3);`,
+    "        if (!$up) {",
+    '          w($c, "HTTP/1.1 503 Service Unavailable\\r\\nContent-Type: text/plain\\r\\nContent-Length: 12\\r\\nConnection: close\\r\\n\\r\\nunavailable\\n");',
+    "        } else {",
+    '          w($up, "$rl\\r\\n${host}Connection: close\\r\\n\\r\\n");',
+    "          my $buf;",
+    "          while (my $n = sysread($up, $buf, 8192)) {",
+    "            last unless $n > 0;",
+    "            w($c, $buf);",
+    "          }",
+    "          close $up;",
+    "        }",
     "      }",
     "    } else {",
     '      w($c, "HTTP/1.1 400 Bad Request\\r\\nContent-Length: 0\\r\\nConnection: close\\r\\n\\r\\n");',
@@ -145,14 +172,15 @@ export function healthGatePerlScript(
   ].join("\n");
 }
 
-const KAMAL_PROXY_LOG_FILTER = String.raw`s/"query":"[^"].*$/"query":"<opscrew:query>"}/`;
+const KAMAL_PROXY_LOG_FILTER = 's/"query":"[^"].*$/"query":"<opscrew:query>"}/';
 
 /**
  * `app-proxy` Compose base with the health-check gate listener started beside the query-masking
  * log filter before `exec kamal-proxy run > "$fifo"` (keeping `kamal-proxy` as PID 1 so graceful
- * draining on SIGTERM stays intact).
+ * draining on SIGTERM stays intact). A lightweight subshell restart loop restarts the gate
+ * listener if it ever exits unexpectedly.
  */
-export function kamalProxyWithGateBase(): {
+export function kamalProxyWithGateBase(healthPath = "/health"): {
   image: string;
   restart: "unless-stopped";
   entrypoint: string[];
@@ -161,7 +189,7 @@ export function kamalProxyWithGateBase(): {
     "fifo=/tmp/opscrew-kamal-proxy.log",
     'rm -f "$fifo" && mkfifo -m 600 "$fifo" || exit 1',
     `LC_ALL=C stdbuf -oL sed -E ${shellQuote(KAMAL_PROXY_LOG_FILTER)} < "$fifo" &`,
-    `perl -e ${shellQuote(healthGatePerlScript())} &`,
+    `(while true; do perl -e ${shellQuote(healthGatePerlScript({ healthPath }))}; sleep 1; done) &`,
     'exec kamal-proxy run > "$fifo"',
   ].join("\n");
   return {

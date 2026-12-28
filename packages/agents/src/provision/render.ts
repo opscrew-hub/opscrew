@@ -253,6 +253,8 @@ export async function deploymentRenderContext(
     hadGameAgent?: boolean;
     /** Ordered cutover stage for managed provider load balancers (058 Wave A). */
     loadBalancerStage?: RuntimeContext["loadBalancerStage"];
+    /** Health-check gate cutover stage when adding autoscaling to an active provider LB (Feature 112). */
+    loadBalancerHealthGate?: RuntimeContext["loadBalancerHealthGate"];
     /** This computer's records alone: Cloudflare isn't asked, and no infrastructure is rendered. */
     recordsOnly?: boolean;
   },
@@ -297,6 +299,9 @@ export async function deploymentRenderContext(
     ...(wordpress ? { wordpress: true } : {}),
     ...(input.loadBalancerStage !== undefined
       ? { loadBalancerStage: input.loadBalancerStage }
+      : {}),
+    ...(input.loadBalancerHealthGate !== undefined
+      ? { loadBalancerHealthGate: input.loadBalancerHealthGate }
       : {}),
     ...(input.thirdPartyEdge?.dnsZoneId !== undefined ||
     input.thirdPartyEdge?.dnsZoneName !== undefined

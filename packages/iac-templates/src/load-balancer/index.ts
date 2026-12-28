@@ -280,6 +280,40 @@ export interface ManagedLoadBalancerRoot {
 }
 
 /**
+ * Single source of truth for a managed cloud load balancer's effective health-check interval
+ * (seconds), shared between the Terraform LB module and the autoscaler's drain wait (L5).
+ * Prefers the plan's configured interval, then the recorded interval on `deployment.loadBalancer`,
+ * then the provider's declared minimum (at least 15s) from `@opscrew/providers`.
+ */
+export function loadBalancerHealthIntervalSeconds(plan: DeployPlan): number {
+  const lb = plan.scaling?.loadBalancer;
+  const recorded = plan.deployment.loadBalancer;
+  const cap = isCloudProvider(plan.target.provider)
+    ? CLOUD_PROVIDER_DECLARATIONS.find((d) => d.id === plan.target.provider)?.loadBalancer
+    : undefined;
+  return (
+    (lb?.kind === "provider" ? lb.healthCheckIntervalSeconds : undefined) ??
+    recorded?.healthCheckIntervalSeconds ??
+    Math.max(15, cap?.minHealthIntervalSeconds ?? 15)
+  );
+}
+
+/**
+ * True when the provider load balancer module itself should probe the gate port (`18091`):
+ * true for provider LB + kept autoscale EXCEPT while `healthGate === "prepare"` on an
+ * already-active LB upgrade (L8: keeps the live LB checking `:18090` until the deploy publishes
+ * `:18091` on every web server).
+ */
+export function loadBalancerHealthPortActive(
+  plan: DeployPlan,
+  override?: RenderContext["loadBalancerHealthGate"],
+): boolean {
+  if (!usesProviderBalancerGate(plan)) return false;
+  const gateStage = override ?? plan.deployment.loadBalancer?.healthGate;
+  return gateStage !== "prepare";
+}
+
+/**
  * Renders the root module wiring (`module "load_balancer"`, DNS cutover expressions, variables,
  * outputs, and tfvars) when `effectiveLoadBalancerStage(plan, ctx.loadBalancerStage)` is
  * `"prepare"`, `"active"`, or `"rollback"`. Returns `undefined` for `"edge"`.
@@ -347,10 +381,7 @@ export function managedLoadBalancerRoot(
   }
   const policy =
     (lb?.kind === "provider" ? lb.policy : undefined) ?? recorded?.policy ?? "round_robin";
-  const interval =
-    (lb?.kind === "provider" ? lb.healthCheckIntervalSeconds : undefined) ??
-    recorded?.healthCheckIntervalSeconds ??
-    Math.max(15, cap.minHealthIntervalSeconds);
+  const interval = loadBalancerHealthIntervalSeconds(plan);
 
   const webServerModules = webServers(plan).map((name) => ({
     name,
@@ -361,7 +392,7 @@ export function managedLoadBalancerRoot(
   const hasIpv6 = mod.hasIpv6Output === true;
   const includeProbeCidrs =
     stage === "prepare" && cap.sourceFiltering === true && plan.security.httpAllowedFrom !== "any";
-  const withGate = usesProviderBalancerGate(plan);
+  const withGate = loadBalancerHealthPortActive(plan, ctx.loadBalancerHealthGate);
 
   return {
     kind: "provider",
@@ -418,7 +449,7 @@ export function managedLoadBalancerRoot(
         }
       : {}),
     ...(mod.serverFirewallArg !== undefined ? { serverFirewallArg: mod.serverFirewallArg } : {}),
-    ...(mod.serverFirewallArg !== undefined && withGate
+    ...(mod.serverFirewallArg !== undefined && usesProviderBalancerGate(plan)
       ? {
           serverFirewallExtraArgs: [
             ["load_balancer_health_port", String(APP_COPY_HEALTH_GATE_PORT)],

@@ -3,12 +3,19 @@
  * Feature 112 (T11202): Health-check gate inside each web server's `app-proxy` behind a provider's
  * managed load balancer (FR-11202, D2, D3, SC-11203).
  */
-import { APP_SERVER, DeployPlanSchema } from "@opscrew/plan-schema";
+import { CLOUD_PROVIDER_DECLARATIONS } from "@opscrew/contracts";
+import { APP_SERVER, type CloudProvider, DeployPlanSchema } from "@opscrew/plan-schema";
+import { cloudProvider } from "@opscrew/providers";
 import { describe, expect, it } from "vitest";
 import { parse as parseYaml } from "yaml";
 import { testCloudflare, testContext, testPlan } from "../__fixtures__/plans";
 import { APP_COPY_PROXY_PORT, APP_KAMAL_PROXY_SERVICE } from "../edge";
 import { renderInfra } from "../infra";
+import {
+  loadBalancerHealthIntervalSeconds,
+  loadBalancerHealthPortActive,
+  loadBalancerPrivateBind,
+} from "../load-balancer";
 import { renderWorkflowFiles } from "../workflow";
 import {
   ACTIVE_COPIES_NOTICE_PREFIX,
@@ -29,35 +36,41 @@ import {
 import { renderCompose, renderServerCompose } from "./index";
 
 const WG_KEY = (n: number) => `${"A".repeat(42)}${"AEIMQUYcgkosw048"[n % 16]}=`;
+const LB_PROVIDERS = CLOUD_PROVIDER_DECLARATIONS.flatMap((decl) =>
+  decl.loadBalancer === undefined
+    ? []
+    : [
+        {
+          id: decl.id as CloudProvider,
+          lb: decl.loadBalancer,
+          def: cloudProvider(decl.id as CloudProvider),
+        },
+      ],
+);
 
 function providerPlan(
-  provider: "hetzner" | "digitalocean",
+  provider: CloudProvider,
   options: { withAutoscale?: boolean; stage?: "prepare" | "active" } = {},
 ) {
   const base = testPlan({ domain: "shop.example.com" });
-  const target =
-    provider === "hetzner"
-      ? {
-          provider: "hetzner" as const,
-          mode: "vps-compose" as const,
-          location: "nbg1",
-          serverType: "cpx22",
-          backups: false,
-        }
-      : {
-          provider: "digitalocean" as const,
-          mode: "vps-compose" as const,
-          location: "fra1",
-          serverType: "s-2vcpu-4gb",
-          backups: false,
-        };
+  const entry = LB_PROVIDERS.find((p) => p.id === provider);
+  if (entry === undefined) throw new Error(`Provider ${provider} has no managed load balancer`);
+  const { lb: lbDecl, def } = entry;
+  const target = {
+    provider,
+    mode: "vps-compose" as const,
+    location: def.samples.location,
+    serverType: def.samples.serverType,
+    backups: false,
+  };
+  const privateNet = def.terraform.loadBalancerModule?.privateNetwork;
   return DeployPlanSchema.parse({
     ...base,
     target,
     dns: { provider: "cloudflare", domain: "shop.example.com", proxied: true, www: false },
     security: {
       ...base.security,
-      httpAllowedFrom: provider === "hetzner" ? "any" : "edge",
+      httpAllowedFrom: lbDecl.sourceFiltering ? "edge" : "any",
     },
     app: { ...base.app, servers: ["web2"] },
     servers: [{ name: "web2", target }],
@@ -72,7 +85,7 @@ function providerPlan(
       loadBalancer: {
         kind: "provider",
         policy: "round_robin",
-        size: provider === "hetzner" ? "lb11" : "1",
+        size: lbDecl.defaultSize,
       },
       ...(options.withAutoscale
         ? {
@@ -87,7 +100,7 @@ function providerPlan(
               triggers: [{ metric: "cpu_percent" as const, scaleOutAbove: 75, scaleInBelow: 25 }],
               monthlyBudgetCap: {
                 amount: 60,
-                currency: provider === "hetzner" ? ("EUR" as const) : ("USD" as const),
+                currency: lbDecl.currency,
               },
               allowScaleInRemoval: true,
             },
@@ -101,8 +114,13 @@ function providerPlan(
             loadBalancer: {
               id: "lb-42",
               stage: "active",
-              ...(provider === "hetzner"
-                ? { serverPrivateIps: { app: "10.10.1.10", web2: "10.10.1.11" } }
+              ...(privateNet !== undefined
+                ? {
+                    serverPrivateIps: {
+                      app: privateNet.serverIp(0),
+                      web2: privateNet.serverIp(1),
+                    },
+                  }
                 : {}),
             },
           }
@@ -111,8 +129,10 @@ function providerPlan(
 }
 
 describe("feature 112 (T11202): health-check gate inside app-proxy", () => {
-  it("renders the gate listener inside app-proxy on Hetzner and DigitalOcean only when provider LB + kept autoscale are combined (FR-11202, D2)", () => {
-    for (const provider of ["hetzner", "digitalocean"] as const) {
+  it("renders the gate listener inside app-proxy on every provider with a managed LB only when provider LB + kept autoscale are combined (FR-11202, D2)", () => {
+    expect(LB_PROVIDERS.length).toBeGreaterThanOrEqual(2);
+    for (const entry of LB_PROVIDERS) {
+      const { id: provider, def } = entry;
       const plan = providerPlan(provider, { withAutoscale: true, stage: "active" });
       expect(usesProviderBalancerGate(plan)).toBe(true);
 
@@ -132,14 +152,10 @@ describe("feature 112 (T11202): health-check gate inside app-proxy", () => {
       // D2: no new container — gate is a second listener inside app-proxy.
       expect(Object.keys(copyCompose.services)).toEqual(["app", APP_KAMAL_PROXY_SERVICE]);
 
-      const expectedAppAddr =
-        provider === "hetzner"
-          ? "10.10.1.10"
-          : "${OPSCREW_PRIVATE_IPV4:?OPSCREW_PRIVATE_IPV4 is not set}";
-      const expectedCopyAddr =
-        provider === "hetzner"
-          ? "10.10.1.11"
-          : "${OPSCREW_PRIVATE_IPV4:?OPSCREW_PRIVATE_IPV4 is not set}";
+      const expectedAppAddr = loadBalancerPrivateBind(plan, APP_SERVER)?.bindAddress;
+      const expectedCopyAddr = loadBalancerPrivateBind(plan, "web2")?.bindAddress;
+      expect(expectedAppAddr).toBeTruthy();
+      expect(expectedCopyAddr).toBeTruthy();
 
       expect(appCompose.services[APP_KAMAL_PROXY_SERVICE]?.ports).toEqual([
         `${expectedAppAddr}:${APP_COPY_PROXY_PORT}:80`,
@@ -168,24 +184,22 @@ describe("feature 112 (T11202): health-check gate inside app-proxy", () => {
       }
 
       // Root Terraform passes health_port = 18091 to the LB module (and load_balancer_health_port
-      // to each web server firewall on DigitalOcean).
+      // to each web server firewall on providers whose server firewall admits the LB).
       const infra = renderInfra(plan, testContext({ cloudflare: testCloudflare() }));
       const main = infra.find((f) => f.path.endsWith("/main.tf"))?.content ?? "";
       expect(main).toMatch(new RegExp(`health_port\\s+=\\s+${APP_COPY_HEALTH_GATE_PORT}`));
-      if (provider === "digitalocean") {
+      if (def.terraform.loadBalancerModule?.serverFirewallArg !== undefined) {
         const matches = main.match(
           new RegExp(`load_balancer_health_port\\s+=\\s+${APP_COPY_HEALTH_GATE_PORT}`, "g"),
         );
         expect(matches).toHaveLength(2); // app + web2
       }
 
-      // Both providers' LB modules configure retries = LB_HEALTH_CHECK_RETRIES (D3).
+      // Every managed LB module configures retries / unhealthy_threshold = LB_HEALTH_CHECK_RETRIES (D3).
       const lbMain = infra.find((f) => f.path.endsWith("-load-balancer/main.tf"))?.content ?? "";
-      if (provider === "hetzner") {
-        expect(lbMain).toContain(`retries  = ${LB_HEALTH_CHECK_RETRIES}`);
-      } else {
-        expect(lbMain).toContain(`unhealthy_threshold      = ${LB_HEALTH_CHECK_RETRIES}`);
-      }
+      expect(lbMain).toMatch(
+        new RegExp(`(retries|unhealthy_threshold)\\s*=\\s*${LB_HEALTH_CHECK_RETRIES}`),
+      );
 
       // Deploy scripts create .controllers/gate (0755) before starting app-proxy and preserve
       // inactive scaled-in copies across deploys.
@@ -206,8 +220,8 @@ describe("feature 112 (T11202): health-check gate inside app-proxy", () => {
   });
 
   it("renders byte-identical Compose, root Terraform, and workflows for plans without provider LB + autoscale (SC-11203)", () => {
-    for (const provider of ["hetzner", "digitalocean"] as const) {
-      const lbOnly = providerPlan(provider, { withAutoscale: false, stage: "active" });
+    for (const def of LB_PROVIDERS) {
+      const lbOnly = providerPlan(def.id, { withAutoscale: false, stage: "active" });
       expect(usesProviderBalancerGate(lbOnly)).toBe(false);
 
       const appCompose = renderCompose(lbOnly).content;
@@ -281,14 +295,94 @@ describe("feature 112 (T11202): health-check gate inside app-proxy", () => {
     expect(renderServerCompose(edgeAutoscale, "web2").content).not.toContain("opscrew-gate");
   });
 
-  it("embeds a strict Perl gate listener that only allows GET/HEAD and forces Connection: close", () => {
-    const script = healthGatePerlScript();
+  it("embeds a resilient Perl gate listener that restarts on exit, only forwards the exact healthPath, and rejects invalid paths (L1, L2, L4)", () => {
+    const script = healthGatePerlScript({ healthPath: "/api/health" });
     expect(script).toContain("use IO::Socket::INET;");
+    expect(script).toContain("while (1) {");
+    expect(script).toContain("if (!defined $c)");
+    expect(script).toContain("my $hp = '/api/health';");
+    expect(script).toContain("if ($target ne $hp)");
+    expect(script).toContain("404 Not Found");
     expect(script).toContain("sysread");
     expect(script).toContain("syswrite");
-    expect(script).toContain("GET|HEAD");
+    expect(script).toContain("(GET|HEAD)");
     expect(script).toContain("Connection: close");
     expect(script).toContain("503 Service Unavailable");
     expect(script).toContain("400 Bad Request");
+
+    // Rejects invalid/unsafe healthPath characters (quotes, %, whitespace).
+    for (const bad of ["health", "/health%i", "/health;rm", "/a b", "/h'x"]) {
+      expect(() => healthGatePerlScript({ healthPath: bad })).toThrow(/unsupported characters/i);
+    }
+
+    // Entrypoint wraps Perl in a shell restart loop while keeping kamal-proxy PID 1 (L1).
+    const firstLb = LB_PROVIDERS[0];
+    expect(firstLb).toBeDefined();
+    if (!firstLb) return;
+    const plan = providerPlan(firstLb.id, { withAutoscale: true, stage: "active" });
+    const appCompose = parseYaml(renderCompose(plan).content) as {
+      services: Record<string, { entrypoint?: string[] }>;
+    };
+    const entry = appCompose.services[APP_KAMAL_PROXY_SERVICE]?.entrypoint?.[2] ?? "";
+    expect(entry).toContain("(while true; do perl -e ");
+    expect(entry).toContain("; sleep 1; done) &");
+    expect(entry).toContain(`my $$hp = '\\''${plan.app.healthPath ?? "/health"}'\\'';`);
+  });
+
+  it("pins every managed load balancer module's retry count to LB_HEALTH_CHECK_RETRIES and shares one interval helper (L5, N3)", () => {
+    expect(LB_PROVIDERS.length).toBeGreaterThanOrEqual(2);
+    for (const entry of LB_PROVIDERS) {
+      const lbMain = entry.def.terraform.loadBalancerModule?.files["main.tf"] ?? "";
+      expect(lbMain).toMatch(
+        new RegExp(`(retries|unhealthy_threshold)\\s*=\\s*${LB_HEALTH_CHECK_RETRIES}`),
+      );
+      const basePlan = providerPlan(entry.id, { withAutoscale: true, stage: "active" });
+      expect(loadBalancerHealthIntervalSeconds(basePlan)).toBe(
+        Math.max(15, entry.lb.minHealthIntervalSeconds),
+      );
+      const prevLb = basePlan.deployment.loadBalancer;
+      expect(prevLb).toBeDefined();
+      if (!prevLb) return;
+      const recordedPlan = DeployPlanSchema.parse({
+        ...basePlan,
+        deployment: {
+          ...basePlan.deployment,
+          loadBalancer: {
+            ...prevLb,
+            healthCheckIntervalSeconds: 25,
+          },
+        },
+      });
+      expect(loadBalancerHealthIntervalSeconds(recordedPlan)).toBe(25);
+    }
+  });
+
+  it("keeps module.load_balancer on :18090 during healthGate prepare while opening firewalls and Compose :18091 (L8)", () => {
+    for (const entry of LB_PROVIDERS) {
+      const plan = providerPlan(entry.id, { withAutoscale: true, stage: "active" });
+      expect(loadBalancerHealthPortActive(plan, "prepare")).toBe(false);
+      expect(loadBalancerHealthPortActive(plan, "active")).toBe(true);
+
+      const prepareInfra = renderInfra(
+        plan,
+        testContext({ cloudflare: testCloudflare(), loadBalancerHealthGate: "prepare" }),
+      );
+      const prepareMain = prepareInfra.find((f) => f.path.endsWith("/main.tf"))?.content ?? "";
+      expect(prepareMain).not.toMatch(/^\s*health_port\s*=/m);
+      if (entry.def.terraform.loadBalancerModule?.serverFirewallArg !== undefined) {
+        expect(prepareMain).toMatch(
+          new RegExp(`load_balancer_health_port\\s+=\\s+${APP_COPY_HEALTH_GATE_PORT}`),
+        );
+      }
+      // Compose STILL publishes :18091 during prepare so the user's deploy starts the gate first.
+      expect(renderCompose(plan).content).toContain(`:${APP_COPY_HEALTH_GATE_PORT}:`);
+
+      const activeInfra = renderInfra(
+        plan,
+        testContext({ cloudflare: testCloudflare(), loadBalancerHealthGate: "active" }),
+      );
+      const activeMain = activeInfra.find((f) => f.path.endsWith("/main.tf"))?.content ?? "";
+      expect(activeMain).toMatch(new RegExp(`health_port\\s+=\\s+${APP_COPY_HEALTH_GATE_PORT}`));
+    }
   });
 });

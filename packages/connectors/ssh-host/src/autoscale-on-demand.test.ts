@@ -11,6 +11,7 @@ import { Fleet, IMAGE, posix, T0, WEB, workersOf } from "./__fixtures__/fleet";
 import { SH_AVAILABLE, shSyntax } from "./__fixtures__/helpers";
 import {
   AUTOSCALE_POOL_SCRIPT_VERSION,
+  AUTOSCALE_PROVIDER_LB_SCRIPT_VERSION,
   AUTOSCALE_WORKERS_SCRIPT_VERSION,
   autoscaleRecipeText,
   autoscaleServiceDropInText,
@@ -1543,9 +1544,9 @@ describe("the controller of a pool on demand in a host plan", () => {
     const facts = (version: number) =>
       parseAutoscaleFacts(`version ${version}\nscript 755 root ${"9".repeat(64)}`);
     expect(autoscaleStep(facts(AUTOSCALE_POOL_SCRIPT_VERSION), "shop", kept)?.state).toBe("change");
-    expect(autoscaleStep(facts(AUTOSCALE_POOL_SCRIPT_VERSION + 1), "shop", kept)?.state).toBe(
-      "blocked",
-    );
+    expect(
+      autoscaleStep(facts(AUTOSCALE_PROVIDER_LB_SCRIPT_VERSION + 1), "shop", kept)?.state,
+    ).toBe("blocked");
   });
 
   it("refuses copies on demand without their pool, and a copy the pool doesn't have", () => {

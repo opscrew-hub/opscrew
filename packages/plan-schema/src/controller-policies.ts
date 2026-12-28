@@ -766,6 +766,10 @@ export function controllerInstallIssues(
             issues.push(
               'Autoscaling with poolMode "on-demand" is refused behind a provider load balancer: created servers live in a project of their own that the balancer can\'t reach; use poolMode "kept" or the edge load balancer.',
             );
+          } else if (policy.maxCopies !== 1 + policy.statelessCopies.length) {
+            issues.push(
+              `Behind a provider load balancer, maxCopies (${policy.maxCopies}) must equal 1 + statelessCopies.length (${1 + policy.statelessCopies.length}): each kept copy's 10-minute fail-open self-start timer acts independently when server "app" is unreachable, so a lower maxCopies could be exceeded.`,
+            );
           }
           if (plan.scaling?.canary?.enabled === true) {
             issues.push(

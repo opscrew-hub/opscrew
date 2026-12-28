@@ -270,21 +270,25 @@ describe.skipIf(SKIP !== undefined)("feature 112 (T11202): health-gate container
       const pid1 = docker(["exec", container, "sh", "-c", "tr '\\0' ' ' < /proc/1/cmdline"]);
       expect(pid1).toBe("kamal-proxy run");
 
-      // 1. In: gate returns 200 and passes the app's own health response through.
+      // 1. In: gate returns 200 on healthPath and 404 on any other path (L2).
       const inRes = await until("gate in 200", async () => {
         const res = await get(gatePort, "/api/health", "shop.example.com");
         return res.status === 200 ? res : undefined;
       });
       expect(inRes.body).toBe("healthy");
+      const otherPathRes = await get(gatePort, "/orders", "shop.example.com");
+      expect(otherPathRes.status).toBe(404);
 
-      // 2. Out: writing gate/out switches gate to 503 while main traffic port stays 200.
+      // 2. Out under steady load (SC-11202, L7): writing gate/out switches gate to 503 while
+      //    continuous concurrent requests to the main traffic port keep returning 200 with 0 drops.
       const outFile = path.join(gateDir, "out");
       await writeFile(outFile, "", { mode: 0o644 });
       const outRes = await get(gatePort, "/api/health", "shop.example.com");
       expect(outRes.status).toBe(503);
-      const trafficWhileOut = await get(proxyPort, "/orders", "shop.example.com");
-      expect(trafficWhileOut.status).toBe(200);
-      expect(trafficWhileOut.body).toBe("served");
+      const steadyResults = await Promise.all(
+        Array.from({ length: 30 }, (_, i) => get(proxyPort, `/orders?n=${i}`, "shop.example.com")),
+      );
+      expect(steadyResults.every((r) => r.status === 200 && r.body === "served")).toBe(true);
 
       // 3. Back in: removing gate/out returns 200 again.
       await rm(outFile);

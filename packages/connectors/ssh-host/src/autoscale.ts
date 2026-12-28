@@ -460,7 +460,7 @@ json_escape() {
 }
 
 log_action() {
-  _aa_action=$1 _aa_reason=$2 _aa_copies_json=$3 _aa_alert=$4 _aa_hash=$5
+  _aa_action=$1 _aa_reason=$2 _aa_copies_json=$3 _aa_alert=$4 _aa_hash=$5${lb ? " _aa_extra=${6:-}" : ""}
   [ -d "$CTRL_DIR" ] && [ ! -L "$CTRL_DIR" ] || return 0
   [ ! -L "$ACTIONS_LOG" ] || return 0
   _aa_esc_reason=$(json_escape "$_aa_reason")
@@ -475,8 +475,8 @@ log_action() {
   fi
   (
     umask 027
-    printf '{"time":"%s","controller":"autoscale","recipeHash":"%s","action":"%s","reason":"%s"%s,"holder":"%s"%s}\\n' \\
-      "$NOW_ISO" "$_aa_hash" "$_aa_action" "$_aa_esc_reason" "$_aa_copies_part" "$_aa_esc_holder" "$_aa_alert_part" >> "$ACTIONS_LOG"
+    printf '{"time":"%s","controller":"autoscale","recipeHash":"%s","action":"%s","reason":"%s"%s,"holder":"%s"%s${lb ? "%s" : ""}}\\n' \\
+      "$NOW_ISO" "$_aa_hash" "$_aa_action" "$_aa_esc_reason" "$_aa_copies_part" "$_aa_esc_holder" "$_aa_alert_part"${lb ? ' "$_aa_extra"' : ""} >> "$ACTIONS_LOG"
     chmod 0640 "$ACTIONS_LOG" 2>/dev/null || true
   )
 }
@@ -553,7 +553,45 @@ fi
 
 ${APP_WAITS_FNS}
 paused() { deploys_paused "$APP_DIR" && RUN=paused; }
-${p ? POOL_ROUND : ""}${w ? workersBeforeLock(p) : ""}# 2. Coordinate with deploys, snapshots, drills, and crash-loop on .start.lock (ADR 0042 D6).
+${
+  lb
+    ? `# Extract copies table and contact-refresh helper before locking or wait checks (B1):
+# keeps every reachable kept copy's .controllers/last-contact fresh even while app is busy,
+# held, paused, or draining so copies never self-start while this controller is still alive.
+COPIES_TABLE=$(awk '
+  /^  "copies": \\[/ { in_c = 1; next }
+  in_c && /^  \\]/ { in_c = 0; next }
+  in_c && /"name":/ { v=$0; sub(/^.*:[ \\t]*"/, "", v); sub(/",?[ \\t]*$/, "", v); name=v }
+  in_c && /"address":/ { v=$0; sub(/^.*:[ \\t]*"/, "", v); sub(/",?[ \\t]*$/, "", v); addr=v }
+  in_c && /"sshPort":/ { v=$0; sub(/^.*:[ \\t]*/, "", v); sub(/,?[ \\t]*$/, "", v); port=v; if (name != "" && addr != "") { print name " " addr " " port; name=""; addr=""; port="" } }
+' "$RECIPE_FILE")
+
+copy_ssh() {
+  _cs_addr=$1 _cs_port=$2 _cs_cmd=$3
+  ssh -n -i "$COPY_KEY" \\
+    -o BatchMode=yes \\
+    -o StrictHostKeyChecking=yes \\
+    -o UserKnownHostsFile="$KNOWN_HOSTS" \\
+    -o ConnectTimeout=10 \\
+    -p "$_cs_port" \\
+    "deploy@$_cs_addr" "$_cs_cmd"
+}
+
+touch_all_copies() {
+  if [ ! -f "$COPY_KEY" ] || [ ! -f "$KNOWN_HOSTS" ]; then return 0; fi
+  _tc_tmp=$(mktemp "$CTRL_DIR/.touch.XXXXXX") || return 0
+  printf '%s\\n' "$COPIES_TABLE" > "$_tc_tmp"
+  while IFS=' ' read -r _tc_name _tc_addr _tc_port || [ -n "$_tc_name" ]; do
+    [ -n "$_tc_name" ] || continue
+    copy_ssh "$_tc_addr" "$_tc_port" status >/dev/null 2>&1 || true
+  done < "$_tc_tmp"
+  rm -f "$_tc_tmp"
+}
+
+touch_all_copies
+`
+    : ""
+}${p ? POOL_ROUND : ""}${w ? workersBeforeLock(p) : ""}# 2. Coordinate with deploys, snapshots, drills, and crash-loop on .start.lock (ADR 0042 D6).
 exec 9>"$LOCK_FILE"
 if ! flock -n 9; then
   RUN=busy
@@ -604,7 +642,10 @@ ${w ? 'if [ "$WEB" = yes ]; then\n' : ""}case "$MIN_COPIES" in ''|*[!0-9]*) appe
 case "$MAX_COPIES" in ''|*[!0-9]*) append_action "refused-state" "Recipe is missing a valid maxCopies bound." "" true "$EXPECTED_RECIPE_SHA"; exit 1 ;; esac
 ${w ? "fi\n" : ""}[ -n "$HEALTH_PATH" ] || HEALTH_PATH="/"
 
-# Extract copies list: lines of "name address sshPort"
+${
+  lb
+    ? ""
+    : `# Extract copies list: lines of "name address sshPort"
 COPIES_TABLE=$(awk '
   /^  "copies": \\[/ { in_c = 1; next }
   in_c && /^  \\]/ { in_c = 0; next }
@@ -612,6 +653,8 @@ COPIES_TABLE=$(awk '
   in_c && /"address":/ { v=$0; sub(/^.*:[ \\t]*"/, "", v); sub(/",?[ \\t]*$/, "", v); addr=v }
   in_c && /"sshPort":/ { v=$0; sub(/^.*:[ \\t]*/, "", v); sub(/,?[ \\t]*$/, "", v); port=v; if (name != "" && addr != "") { print name " " addr " " port; name=""; addr=""; port="" } }
 ' "$RECIPE_FILE")
+`
+}
 
 # Extract triggers table: lines of "metric scaleOutAbove scaleInBelow"
 TRIGGERS_TABLE=$(awk '
@@ -657,7 +700,10 @@ is_declared_copy() {
   [ -n "$_found" ]
 }
 
-# Helper to call opscrew-copy-control on a copy server over WireGuard SSH.
+${
+  lb
+    ? ""
+    : `# Helper to call opscrew-copy-control on a copy server over WireGuard SSH.
 copy_ssh() {
   _cs_addr=$1 _cs_port=$2 _cs_cmd=$3
 ${p ? POOL_HOST_KEYS : ""}  # -n: ssh would read the list the callers' loops still go through.
@@ -668,6 +714,8 @@ ${p ? POOL_HOST_KEYS : ""}  # -n: ssh would read the list the callers' loops sti
     -o ConnectTimeout=10 \\
     -p "$_cs_port" \\
     "deploy@$_cs_addr" "$_cs_cmd"
+}
+`
 }
 
 # Helper to read prior state fields from STATE_FILE.
@@ -827,17 +875,22 @@ ${
     ? POOL_WEB_LOOK
     : lb
       ? `ADOPTED_SELF_START=no
-SELF_STARTED_COPIES=""
+SELF_STARTED_ENTRIES=""
+CURRENT_SELF_START_SEEN=""
 while IFS=' ' read -r _c_name _c_addr _c_port || [ -n "$_c_name" ]; do
   [ -n "$_c_name" ] || continue
-  _c_out=$(copy_ssh "$_c_addr" "$_c_port" status 2>/dev/null) || { UNREACHABLE_COPY="$_c_name"; break; }
+  _c_out=$(copy_ssh "$_c_addr" "$_c_port" status 2>/dev/null) || { if [ -z "$UNREACHABLE_COPY" ]; then UNREACHABLE_COPY="$_c_name"; fi; continue; }
   _c_running=$(printf '%s' "$_c_out" | awk '{ if ($0 ~ /"running"[ \\t]*:[ \\t]*true/) print "true"; else if ($0 ~ /"running"[ \\t]*:[ \\t]*false/) print "false" }')
   if [ "$_c_running" != true ] && [ "$_c_running" != false ]; then
-    UNREACHABLE_COPY="$_c_name"
-    break
+    if [ -z "$UNREACHABLE_COPY" ]; then UNREACHABLE_COPY="$_c_name"; fi
+    continue
   fi
   _c_gate=$(printf '%s' "$_c_out" | awk '{ if ($0 ~ /"gate"[ \\t]*:[ \\t]*"closed"/) print "closed"; else print "open" }')
   _c_self_at=$(printf '%s' "$_c_out" | awk '{ if (match($0, /"selfStartedAt"[ \\t]*:[ \\t]*[0-9]+/)) { m=substr($0, RSTART, RLENGTH); sub(/^[^:]*:[ \\t]*/, "", m); print m } }')
+  if [ -n "$_c_self_at" ]; then
+    _ss_tok="$_c_name:$_c_self_at"
+    CURRENT_SELF_START_SEEN="\${CURRENT_SELF_START_SEEN:+$CURRENT_SELF_START_SEEN }$_ss_tok"
+  fi
   if [ "$_c_running" = true ] && [ "$_c_gate" = open ]; then
     OBSERVED_ACTIVE="\${OBSERVED_ACTIVE:+$OBSERVED_ACTIVE }$_c_name"
     if [ "$ACTIVE_LIST_FILE_PRESENT" = yes ]; then
@@ -848,11 +901,10 @@ while IFS=' ' read -r _c_name _c_addr _c_port || [ -n "$_c_name" ]; do
     fi
     if [ -n "$_c_self_at" ]; then
       _ss_tok="$_c_name:$_c_self_at"
-      case " $NEW_SELF_START_SEEN " in
+      case " $PREV_SELF_START_SEEN " in
         *" $_ss_tok "*) ;;
         *)
-          NEW_SELF_START_SEEN="\${NEW_SELF_START_SEEN:+$NEW_SELF_START_SEEN }$_ss_tok"
-          SELF_STARTED_COPIES="\${SELF_STARTED_COPIES:+$SELF_STARTED_COPIES }$_c_name"
+          SELF_STARTED_ENTRIES="\${SELF_STARTED_ENTRIES:+$SELF_STARTED_ENTRIES }$_ss_tok"
           ADOPTED_SELF_START=yes
           ;;
       esac
@@ -861,6 +913,9 @@ while IFS=' ' read -r _c_name _c_addr _c_port || [ -n "$_c_name" ]; do
     LEFT_COPY=$_c_name
   fi
 done < "$_copies_tmp"
+if [ -z "$UNREACHABLE_COPY" ]; then
+  NEW_SELF_START_SEEN="$CURRENT_SELF_START_SEEN"
+fi
 `
       : `while IFS=' ' read -r _c_name _c_addr _c_port || [ -n "$_c_name" ]; do
   [ -n "$_c_name" ] || continue
@@ -908,8 +963,10 @@ if [ "$ADOPTED_SELF_START" = yes ]; then
     PREV_LAST_SCALE_MS="$NOW_MS"
   fi
   _ss_obs_json=$(names_to_json_array "$OBSERVED_ACTIVE")
-  for _ss_name in $SELF_STARTED_COPIES; do
-    append_action "self-start" "Copy $_ss_name started itself after 10 minutes without controller contact." "$_ss_obs_json" false "$EXPECTED_RECIPE_SHA"
+  for _ss_entry in $SELF_STARTED_ENTRIES; do
+    _ss_name=\${_ss_entry%%:*}
+    _ss_at=\${_ss_entry#*:}
+    append_action "self-start" "Copy $_ss_name started itself after 10 minutes without controller contact." "$_ss_obs_json" false "$EXPECTED_RECIPE_SHA" ",\\"selfStartedAt\\":$_ss_at"
   done
 fi`
       : ""
@@ -1100,10 +1157,10 @@ scaling_due() {
 # A long wait leaves its mark in between, so it isn't taken for a controller that stopped.
 wait_marked() {
   _wm_left=$1
-  while [ "$_wm_left" -gt 300 ]; do
-    sleep 300
-    _wm_left=$((_wm_left - 300))
-    mark_run 0 || true
+  while [ "$_wm_left" -gt ${lb ? "60" : "300"} ]; do
+    sleep ${lb ? "60" : "300"}
+    _wm_left=$((_wm_left - ${lb ? "60" : "300"}))
+    mark_run 0 || true${lb ? "\n    touch_all_copies" : ""}
   done
   if [ "$_wm_left" -gt 0 ]; then sleep "$_wm_left"; fi
 }
@@ -1192,7 +1249,9 @@ ${p ? "    fi\n" : ""}    if [ "$_start_code" = ${COPY_CONTROL_BUSY_EXIT} ]; the
         if curl -fsS --max-time 5 "$_health_url" >/dev/null 2>&1; then _healthy=1; break; fi
       fi
       _attempt=$((_attempt + 1))
-      if [ $((_attempt % 40)) -eq 0 ]; then mark_run 0 || true; fi
+      if [ $((_attempt % 40)) -eq 0 ]; then mark_run 0 || true; fi${
+        lb ? "\n      if [ $((_attempt % 30)) -eq 0 ]; then touch_all_copies; fi" : ""
+      }
       sleep 2
     done
     if [ "$_healthy" -ne 1 ]; then

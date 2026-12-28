@@ -70,6 +70,7 @@ export const ControllerActionEntrySchema = z.object({
   to: z.string().max(256).optional(),
   holder: z.string().min(1).max(128).transform(stripControlChars),
   alertOwner: z.boolean().optional(),
+  selfStartedAt: z.number().int().nonnegative().optional(),
 });
 export type ControllerActionEntry = z.infer<typeof ControllerActionEntrySchema>;
 
@@ -688,7 +689,11 @@ export function parseControllersOutput(
       ...(lastSelfStartEntry !== undefined
         ? {
             lastSelfStart: {
-              at: lastSelfStartEntry.time,
+              at:
+                lastSelfStartEntry.selfStartedAt !== undefined &&
+                lastSelfStartEntry.selfStartedAt * 1000 <= MAX_DATE_MS
+                  ? new Date(lastSelfStartEntry.selfStartedAt * 1000).toISOString()
+                  : lastSelfStartEntry.time,
               reason: lastSelfStartEntry.reason,
               ...(lastSelfStartEntry.copies !== undefined
                 ? { copies: lastSelfStartEntry.copies }
