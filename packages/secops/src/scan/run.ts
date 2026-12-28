@@ -228,8 +228,8 @@ async function runOne(
  * stops the scan), findings deduplicated, sanitized (repo-relative paths, secret-shaped text
  * masked) and sorted, counts per severity, and `project` = the directory name. Findings in test
  * code and in the paths `opscrew/scan.yaml` ignores are left out and counted in `ignored`; a
- * secret the scan recognises stays (a guessed one is left out too). So are the secrets in a file
- * that Git holds encrypted by git-crypt, with one finding that says it is open on this computer.
+ * secret the scan recognises stays (a guessed one is left out too). So are the secrets in files
+ * that Git holds encrypted by git-crypt, with one finding that lists those open on this computer.
  * @throws ArtifactError when `opscrew/scan.yaml` is invalid.
  */
 export async function runScan(root: string, options: RunScanOptions): Promise<ScanReport> {
