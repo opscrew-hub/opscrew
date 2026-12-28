@@ -9265,7 +9265,6 @@
       }
     },
     "adminPorts": {
-      "description": "Pages for admins on a port of their own, closed until a device is granted.",
       "minItems": 1,
       "maxItems": 16,
       "type": "array",
@@ -9273,15 +9272,15 @@
         "type": "object",
         "properties": {
           "name": {
-            "description": "The page's name, for opscrew vpn grant; no service or other page has it.",
             "type": "string",
-            "pattern": "^[a-z][a-z0-9-]*$"
+            "pattern": "^[a-z][a-z0-9-]*$",
+            "description": "The page's name, for opscrew vpn grant; no service or other page has it."
           },
           "port": {
-            "description": "The TCP port the page listens on, the same on the server.",
             "type": "integer",
             "minimum": 1,
-            "maximum": 65535
+            "maximum": 65535,
+            "description": "The TCP port the page listens on, the same on the server."
           },
           "companion": {
             "description": "The companion whose page it is; absent for the app's or the game's own.",
@@ -9291,7 +9290,8 @@
         },
         "required": ["name", "port"],
         "additionalProperties": false
-      }
+      },
+      "description": "Pages for admins on a port of their own, closed until a device is granted."
     }
   },
   "required": [
