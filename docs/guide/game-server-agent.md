@@ -614,7 +614,9 @@ For each port:
   - `agent` is for the port of the agent's `rcon`. The agent writes it into the game's config,
     together with [RCON's password](#the-rcon-password).
 - `public: false` marks a port only the server itself uses, such as RCON. OpsCrew keeps it apart
-  from the other games' ports and never opens it. Leave it out of `app.publicPorts`.
+  from the other games' ports and never opens it to the internet. Leave it out of `app.publicPorts`.
+  The port of [an admin page](#a-games-admin-page) is one too, and opens only to the devices you
+  choose.
 
 ### How OpsCrew picks the ports
 
@@ -710,6 +712,59 @@ But **every game's agent runs as the same login, `deploy`**, and so do the deplo
 the server. That login can become root through Docker. So a person who can change one game's deploy
 workflow, or has its deploy key, can reach every other game on the server: its worlds, its passwords
 and its agent's token. Put games on one server only when the same people look after all of them.
+
+## A game's admin page
+
+Some games have a web page for their admins. OpsCrew opens it to your own devices over the
+[private network](private-network.md#an-apps-own-admin-page), and never to the internet. List the
+page in `opscrew/plan.yaml`, then open it to a device:
+
+```yaml
+adminPorts:
+  - { name: dashboard, port: 8080 }
+```
+
+```bash
+npx opscrew vpn grant laptop dashboard
+```
+
+When you list the game's ports under [`linuxgsm.ports`](#tell-opscrew-about-the-games-ports), the
+page needs an entry there too, with `protocol: tcp` and `public: false`. When OpsCrew moves the
+game's ports, it moves the page with them. In `adminPorts`, write the port the page has now, so the
+moved one if the game's ports were already moved.
+
+Turn the page on and set its login first. For a game LinuxGSM runs without Docker, change the file
+in `/srv/gamesrv/<app>/serverfiles` on the server, then restart the game with
+`systemctl restart opscrew-gamesrv-<app>.service` or the agent's `restart`. If the game puts the old
+value back, [stop it before you change the file](#restarts-and-files-the-game-rewrites).
+
+| Game | Port | Turn the page on | The first login |
+|---|---|---|---|
+| 7 Days to Die (`sdtdserver`) | 8080, `WebDashboardPort` | `WebDashboardEnabled` to `true` in `sdtdserver.xml` | Join the game and enter `createwebuser` in its console |
+| Killing Floor 2 (`kf2server`) | 8080, `ListenPort` | `bEnabled=true` under `[IpDrv.WebServer]` in `KFGame/Config/kf2server/KFWeb.ini` | The user `Admin`, with `AdminPassword` under `[Engine.AccessControl]` in `KFGame/Config/kf2server/LinuxServer-KFGame.ini`. It is empty at first, so set it |
+| Killing Floor (`kfserver`) | 8075, `ListenPort` | It is on (`bEnabled` in `System/kfserver.ini`) | `AdminName`, which is `admin`, and `AdminPassword` under `[Engine.AccessControl]` in the same file. LinuxGSM writes a random password there when it installs the game |
+| Red Orchestra (`roserver`) | 8075, `ListenPort` | `bEnabled=True` in `system/roserver.ini` | `AdminName` and `AdminPassword` under `[Engine.AccessControl]` in the same file. Set both |
+| Unreal Tournament 99 (`ut99server`) | 8076, `ListenPort` | It is on (`bEnabled` in `System/ut99server.ini`) | `AdminUsername` and `AdminPassword` under `[UTServerAdmin.UTServerAdmin]` in the same file. Both are `admin` at first, so **change the password** |
+
+For the last four, `opscrew vpn grant` reads the password's line on the server. It stops while the
+password is empty or the one the game ships with, and never shows it. For 7 Days to Die and every
+other game it asks you.
+
+**What we couldn't confirm.** The table comes from the settings files LinuxGSM's project keeps for
+these games, and from community pages. We haven't tried any of these pages on a running server:
+
+- **7 Days to Die:** that the dashboard speaks plain HTTP, whether the server's console or Telnet can
+  make the first user too, and what a web user made by an ordinary player sees. A community wiki says
+  the game lets every player use `createwebuser`. Check who may use it in the game's
+  `serveradmin.xml`.
+- **Killing Floor 2:** the folder of `KFWeb.ini`, that the user is `Admin`, and that nobody can sign
+  in while the password is empty.
+- **Red Orchestra:** the values the game ships with. Read the file before you rely on the table.
+- **Killing Floor, Red Orchestra and Unreal Tournament 99:** how the page asks for the login. It may
+  be your browser's own login window.
+
+**Multi Theft Auto is not on the list.** Its admin page shares a port with the files its players
+download, so that port has to stay open to everyone.
 
 ## Moving a game server between Docker and native LinuxGSM
 
