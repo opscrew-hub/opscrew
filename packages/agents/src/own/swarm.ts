@@ -331,7 +331,7 @@ export function refuseOnOwnSwarm(
 export function swarmEncryptionWarnings(plan: Pick<DeployPlan, "target">): string[] {
   if (!swarmOverlayEncrypted(plan)) return [];
   return [
-    "target.overlayEncrypted encrypts the app's traffic between the Swarm's nodes (IPsec). The firewall of every node, and a cloud's own in front of it, must let IP protocol 50 (ESP) through between all of them, besides TCP 2377, TCP and UDP 7946 and UDP 4789; without it, services on different nodes can't reach each other. It works between Linux nodes only: on a Windows node, containers lose the network without an error. It costs CPU time and about 100 bytes of every packet. To turn it on or off for a stack that runs, its networks must be made again, with a short outage.",
+    "target.overlayEncrypted encrypts the app's traffic between the Swarm's nodes (IPsec). The firewall of every node, and a cloud's own in front of it, must let IP protocol 50 (ESP) through between all of them, besides TCP 2377, TCP and UDP 7946 and UDP 4789; without it, services on different nodes can't reach each other. It works between Linux nodes only: on a Windows node, containers lose the network without an error. It costs CPU time and about 100 bytes of every packet. To turn it on or off for a stack that runs, its services and networks must be removed and made again: the app is down until the next deploy has finished.",
   ];
 }
 
