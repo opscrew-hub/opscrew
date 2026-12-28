@@ -187,12 +187,20 @@ export function readOpenedFiles(root: string): OpenedFiles {
   }
   const mapped = listed.filter((file) => file.startsWith(prefix));
   for (const file of [...now, ...mapped.map((name) => name.slice(prefix.length))]) {
-    if ([...patterns.values()].some((pattern) => left(pattern, file))) continue;
+    // An image's patterns heed case, whatever Git does on this computer.
+    if ([...patterns.values()].some(({ source }) => left(new RegExp(source), file))) continue;
     const line = file.replace(/[*?[\]\\]/g, "?");
     patterns.set(line, patternRegex(line));
   }
+  // A pattern such as `*` matches a folder's name too, but only files have a filter.
+  const folders = new Set(
+    ["", ...inProject].flatMap((file) => {
+      const names = file.toLowerCase().split("/");
+      return names.map((_, depth) => names.slice(0, depth).join("/"));
+    }),
+  );
   return {
-    has: (file) => opened(`${prefix}${file}`),
+    has: (file) => !folders.has(file.toLowerCase()) && opened(`${prefix}${file}`),
     files: now,
     ignorePatterns: [...patterns.keys()],
   };

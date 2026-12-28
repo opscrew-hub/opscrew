@@ -9,6 +9,7 @@
  * For an existing `.env.example`, reports missing detected variable names and appends only
  * `NAME=` lines (names only, never values) without overwriting existing lines.
  */
+import { listText, type OpenedFiles, OpsCrewError } from "@opscrew/core";
 import {
   DOCKERIGNORE_PROTECTIVE_RULES,
   dockerIgnoreRules,
@@ -201,6 +202,69 @@ export function patchDockerignore(
     missing,
     conflicts,
   };
+}
+
+/** The files of a build context that Git keeps encrypted and this computer has as plain text. */
+export type OpenedContextFiles = Pick<OpenedFiles, "files" | "ignorePatterns">;
+
+/** A path `pattern` matches, for one that no file matches yet. */
+const samplePathOf = (pattern: string) =>
+  pattern.replace(/(?:\*\*\/)+/g, "").replace(/\[[^\]]*\]|[*?]+/g, "x");
+
+/**
+ * What the ignore file `content` does with the opened files: those a `!` line of it brings back
+ * into the image (`letThrough`), and the patterns to add for those it says nothing about.
+ */
+export function analyzeOpenedFiles(
+  content: string,
+  opened: OpenedContextFiles,
+): { missing: string[]; letThrough: string[] } {
+  const rules = dockerIgnoreRules(content, ".");
+  if (rules === undefined) {
+    // A line OpsCrew can't read: the patterns go below it, where nothing brings a file back.
+    const lines = new Set(content.split(/\r?\n/));
+    return { missing: opened.ignorePatterns.filter((one) => !lines.has(one)), letThrough: [] };
+  }
+  const lastRule = (path: string) => rules.findLast(({ re }) => new RegExp(re).test(path));
+  const missing = opened.ignorePatterns.filter((pattern) => {
+    const own = new RegExp(dockerIgnoreRules(pattern, ".")?.[0]?.re ?? "^");
+    const matched = opened.files.filter((file) => own.test(file));
+    const paths = matched.length > 0 ? matched : [samplePathOf(pattern)];
+    return paths.some((path) => lastRule(path) === undefined);
+  });
+  return { missing, letThrough: opened.files.filter((file) => lastRule(file)?.exclude === false) };
+}
+
+/** `content` with the patterns {@link analyzeOpenedFiles} misses below its own lines. */
+export function keepOpenedOut(
+  content: string,
+  opened: OpenedContextFiles,
+): { content: string; missing: string[] } {
+  const { missing } = analyzeOpenedFiles(content, opened);
+  if (missing.length === 0) return { content, missing };
+  const eol = content.includes("\r\n") ? "\r\n" : "\n";
+  const gap = content === "" || content.endsWith("\n") ? "" : eol;
+  const block = [
+    "# Encrypted in Git, but plain text on a computer with the key (added by OpsCrew):",
+    ...missing,
+    "",
+  ].join(eol);
+  return { content: `${content}${gap}${block}`, missing };
+}
+
+/** The stop for the ignore file at `path` that brings opened `files` back into the image. */
+export function openedFilesError(path: string, files: readonly string[]): OpsCrewError {
+  const shown = files.slice(0, 5);
+  const more = files.length - shown.length;
+  const names = listText([...shown, ...(more > 0 ? [`${more} more`] : [])]);
+  const one = files.length === 1;
+  return new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `${path} lets ${names} into the app's image. Git keeps ${one ? "that file" : "these files"} encrypted (git-crypt or git-secret), but ${one ? "it is" : "they are"} plain text on a computer with the key, and anyone with the image could read ${one ? "it" : "them"}. Nothing was changed.`,
+    {
+      hint: `Take out the line of ${path} that starts with \`!\` and brings ${one ? "it" : "them"} back, then run the command again. If the app needs a value from ${one ? "it" : "them"}, give it that value as an environment variable.`,
+    },
+  );
 }
 
 /** Pattern matching a variable declaration line in `.env.example` (names only). */

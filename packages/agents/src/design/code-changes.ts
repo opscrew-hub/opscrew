@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { type Finding, SEVERITIES } from "@opscrew/contracts";
-import { plural } from "@opscrew/core";
+import { plural, readOpenedFiles } from "@opscrew/core";
 import {
   DJANGO_SETTINGS,
   detectTrustedProxy,
@@ -26,7 +26,14 @@ import {
 import { z } from "zod";
 import { readValidJson } from "../shared/files";
 import { runtimeLanguageOf } from "./builder";
-import { analyzeDockerignore, filesInBuildContext, missingEnvExampleNames } from "./dockerignore";
+import {
+  analyzeDockerignore,
+  analyzeOpenedFiles,
+  filesInBuildContext,
+  missingEnvExampleNames,
+  type OpenedContextFiles,
+  openedFilesError,
+} from "./dockerignore";
 
 /** One entry of `plan.codeChanges`. */
 export type CodeChange = DeployPlan["codeChanges"][number];
@@ -61,6 +68,11 @@ export interface CodeChangeSignals {
   trustedProxy?: readonly TrustedProxyFinding[];
   /** Existing `.dockerignore` and `<Dockerfile>.dockerignore` contents keyed by repo-relative path (#374). */
   dockerignores?: Readonly<Record<string, string>>;
+  /**
+   * The files that git-crypt or git-secret opened on this computer, by the folder an image can be
+   * built from (the repository's root or the app's own); absent when there are none.
+   */
+  openedFiles?: Readonly<Record<string, OpenedContextFiles>>;
   /**
    * Files that hold a package registry's token, which `.dockerignore` keeps out of the image of
    * OpsCrew's Dockerfile (`imageNpmTokens`); design sets them.
@@ -293,6 +305,10 @@ export async function collectCodeChangeSignals(
     }
     signals.dockerignores = dockerignores;
   }
+  const opened = [...new Set([".", appDir])]
+    .map((folder) => [folder, readOpenedFiles(join(root, folder))] as const)
+    .filter(([, { ignorePatterns }]) => ignorePatterns.length > 0);
+  if (opened.length > 0) signals.openedFiles = Object.fromEntries(opened);
   // Look for `.env.example` (or sample/template) in the app's own folder first, then the
   // repository root; never pick a sibling app's file in a multi-app repository.
   const examplePath =
@@ -364,6 +380,8 @@ function hasEnvExample(facts: ProjectFacts, signals: CodeChangeSignals): boolean
  * user's own Dockerfile need none. The `.dockerignore` goes to the root of the build context
  * ({@link buildContextFor}). With no image (`builder` undefined, a server-less target) only
  * `.env.example` and the secret removals apply.
+ * @throws OpsCrewError `PHASE_PRECONDITION` when the user's ignore file lets a file into the image
+ * that Git keeps encrypted and this computer has as plain text (feature 116).
  */
 export function deriveCodeChanges(
   facts: ProjectFacts,
@@ -421,6 +439,12 @@ export function deriveCodeChanges(
           contextFiles,
           signals.npmTokenFiles,
         );
+        const opened = signals.openedFiles?.[buildContextFor(facts, builder)];
+        if (opened !== undefined) {
+          const kept = analyzeOpenedFiles(existingContent, opened);
+          if (kept.letThrough.length > 0) throw openedFilesError(effectiveIgnore, kept.letThrough);
+          missing.push(...kept.missing);
+        }
         if (missing.length > 0) {
           const preview = missing.slice(0, 4).join(", ");
           const more = missing.length > 4 ? `, +${missing.length - 4} more` : "";

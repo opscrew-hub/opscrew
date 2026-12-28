@@ -70,6 +70,14 @@ it("names files by their path where the pattern would take others out of an imag
   expect(opened.ignorePatterns).toEqual(["conf/a.yaml", "config.json"]);
 });
 
+it("counts files, not folders, for a pattern that has every name", async () => {
+  const root = await project({ ".gitattributes": "* filter=git-crypt\n", "conf/a.yaml": "" });
+  const opened = readOpenedFiles(root);
+  expect(opened.has("conf/a.yaml")).toBe(true);
+  expect(opened.has("Conf")).toBe(false);
+  expect(opened.has("")).toBe(false);
+});
+
 it("reads macros and the repository's own attributes, the last line first", async () => {
   const root = await project({
     ".git/info/attributes": "b.txt -filter\nc.txt filter=git-crypt\n",

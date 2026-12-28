@@ -4,7 +4,8 @@
  *
  * The policy fails closed: unknown tools, unparseable input and anything it cannot verify are
  * denied (or, for Bash commands that are not clearly dangerous, sent to a human as `ask`).
- * It is pure and synchronous; the host platform only decides how paths are compared.
+ * It is synchronous. The host platform only decides how paths are compared, and the project's folder
+ * says which of its files git-crypt or git-secret opened on this computer (feature 116).
  */
 import { lstatSync, realpathSync } from "node:fs";
 import path from "node:path";
@@ -17,6 +18,7 @@ import {
   type ToolPolicy,
   type ToolProfile,
 } from "@opscrew/contracts";
+import { type OpenedFiles, readOpenedFiles } from "./encrypted-files";
 import {
   ANTHROPIC_FEDERATION_CACHE_DIR_PREFIX,
   ANTHROPIC_IDENTITY_TOKEN_FILE_PREFIX,
@@ -344,6 +346,8 @@ interface PathContext {
   realpath?: (absolute: string) => string | undefined;
   /** The project root with links resolved. */
   realRoot?: string;
+  /** Files Git keeps encrypted that are plain text here: secret, whatever their name. */
+  opened: OpenedFiles;
 }
 
 /**
@@ -363,6 +367,7 @@ const WIN_SHORT_NAME = /~\d/;
 function makePathContext(
   projectRoot: unknown,
   win: boolean,
+  openedFiles: (root: string) => OpenedFiles,
   realpath?: (absolute: string) => string | undefined,
 ): PathContext | undefined {
   if (typeof projectRoot !== "string" || projectRoot === "" || projectRoot.includes("\0")) {
@@ -372,8 +377,9 @@ function makePathContext(
   if (!api.isAbsolute(projectRoot)) return undefined;
   if (win && !/^([a-zA-Z]:[\\/]|[\\/]{2}[^\\/?.])/.test(projectRoot)) return undefined;
   const root = api.resolve(projectRoot);
-  if (realpath === undefined) return { win, api, root };
-  return { win, api, root, realpath, realRoot: realpath(root) ?? root };
+  const opened = openedFiles(root);
+  if (realpath === undefined) return { win, api, root, opened };
+  return { win, api, root, opened, realpath, realRoot: realpath(root) ?? root };
 }
 
 /**
@@ -423,10 +429,27 @@ function dotDotAfterLink(ctx: PathContext, raw: string): boolean {
   return false;
 }
 
-function withSecrets(location: Resolution): Resolution {
-  return location.status === "inside" && isSecretPath(location.rel)
+/** `rel` with `/` between its names. */
+const slashed = (ctx: PathContext, rel: string) => rel.split(ctx.api.sep).join("/");
+
+function withSecrets(ctx: PathContext, location: Resolution): Resolution {
+  return location.status === "inside" &&
+    (isSecretPath(location.rel) || ctx.opened.has(slashed(ctx, location.rel)))
     ? { status: "secret" }
     : location;
+}
+
+/** Whether `value`, a path or a wildcard in a command, is one of the opened files that are there. */
+function namesOpened(ctx: PathContext, value: string): boolean {
+  if (ctx.opened.files.length === 0) return false;
+  const rel = slashed(ctx, ctx.api.relative(ctx.root, ctx.api.resolve(ctx.root, value)));
+  const names = rel.split("/").map(segmentRegex);
+  return ctx.opened.files.some((file) => {
+    const segments = file.split("/");
+    return (
+      segments.length === names.length && names.every((name, i) => name.test(segments[i] as string))
+    );
+  });
 }
 
 /**
@@ -443,7 +466,7 @@ function resolvePath(ctx: PathContext, raw: string): Resolution {
   }
   const absolute = ctx.api.resolve(ctx.root, raw);
   const lexical = locate(ctx, absolute);
-  if (lexical.status !== "inside" || ctx.realpath === undefined) return withSecrets(lexical);
+  if (lexical.status !== "inside" || ctx.realpath === undefined) return withSecrets(ctx, lexical);
   // A link inside the project may lead anywhere (a cloned repository can commit one pointing at
   // ~/.aws/credentials), so the checks apply to where the path really leads.
   let real: string | undefined;
@@ -460,12 +483,12 @@ function resolvePath(ctx: PathContext, raw: string): Resolution {
       why: "is a link whose target does not exist or cannot be resolved",
     };
   }
-  if (real === undefined) return withSecrets(lexical);
+  if (real === undefined) return withSecrets(ctx, lexical);
   const resolved = locate({ ...ctx, root: ctx.realRoot ?? ctx.root }, real);
   if (resolved.status === "outside") {
     return { status: "unknown", why: "is a link that leads outside the project" };
   }
-  return withSecrets(resolved);
+  return withSecrets(ctx, resolved);
 }
 
 /**
@@ -491,9 +514,10 @@ const ACTION_NAMES = new Set(["action.yml", "action.yaml"]);
  * Project-relative locations agents may never write, and CI files ({@link ACTIONS_FILE}, GitHub
  * Actions' and the other git platforms'), which they may write only with the user's approval
  * (`ask`): once pushed, the platform runs them with the repository's secrets, and the commit
- * approval shows only their names.
+ * approval shows only their names. With `encrypts`, Git keeps files of the project encrypted, and
+ * the settings that say which ones are never written either.
  */
-function writeRule(rel: string): { ask: boolean; reason: string } | undefined {
+function writeRule(rel: string, encrypts: boolean): { ask: boolean; reason: string } | undefined {
   const segments = rel
     .split(/[\\/]+/)
     .filter((s) => s !== "")
@@ -505,6 +529,9 @@ function writeRule(rel: string): { ask: boolean; reason: string } | undefined {
   }
   if (segments[0] === "opscrew") {
     return never("OpsCrew artefacts (opscrew/) are written by validated code, not by agents");
+  }
+  if (encrypts && (segments.at(-1) === ".gitattributes" || segments[0] === ".gitsecret")) {
+    return never("it says which files Git keeps encrypted");
   }
   const joined = segments.join("/");
   if (DEPLOY_WORKFLOW.test(joined)) {
@@ -1292,6 +1319,37 @@ const PROJECT_CODE_RUNNERS = new Set([
   "just",
 ]);
 
+/** Whether grep's `args` make it read every file of a folder. */
+function searchesFolders(args: string[]): boolean {
+  return args.some(
+    (t, i) =>
+      isRecursiveFlag(t) ||
+      t === "--dereference-recursive" ||
+      t === "--directories=recurse" ||
+      (t === "-d" && args[i + 1] === "recurse"),
+  );
+}
+
+/**
+ * Why a command would show the opened files without naming one. git-crypt sets Git to decrypt what
+ * `git diff`, `log` and `show` print, unless they are told not to (`--no-textconv`).
+ */
+function openedRule(name: string, args: string[]): string | undefined {
+  const git = name === "git" ? parseGit(args) : undefined;
+  if (git?.sub === "diff" || git?.sub === "log" || git?.sub === "show") {
+    const plain =
+      !git.rest.includes("--no-textconv") || git.rest.some((t) => t.startsWith("--textc"));
+    return plain ? "it can show files that Git keeps encrypted; add `--no-textconv`" : undefined;
+  }
+  const searches =
+    git?.sub === "grep" ||
+    ["rg", "ag", "ack"].includes(name) ||
+    (/^[ef]?grep$/.test(name) && searchesFolders(args));
+  return searches
+    ? "it reads every file of a folder, also those that Git keeps encrypted; use the Grep tool with a `path` or `glob` that leaves them out"
+    : undefined;
+}
+
 function isAllowListed(name: string, args: string[]): boolean {
   const [first, second] = [args[0], args[1]];
   switch (name) {
@@ -1319,13 +1377,7 @@ function isAllowListed(name: string, args: string[]): boolean {
       // it reaches, inside an option cluster too (`-ao <file>`, `-aR`).
       return !args.some((t) => /^-[^-]/.test(t) && /[oR]/.test(t));
     case "grep":
-      return !args.some(
-        (t, i) =>
-          isRecursiveFlag(t) ||
-          t === "--dereference-recursive" ||
-          t === "--directories=recurse" ||
-          (t === "-d" && args[i + 1] === "recurse"),
-      );
+      return !searchesFolders(args);
     case "docker":
       return (
         first === "build" &&
@@ -1398,7 +1450,7 @@ function writeVerdict(ctx: PathContext, word: Word, raw: string, what: string): 
   if (location.status === "secret") {
     return { kind: "deny", reason: `${what} \`${raw}\` leads to a file that may contain secrets.` };
   }
-  const rule = writeRule(location.rel);
+  const rule = writeRule(location.rel, ctx.opened.files.length > 0);
   if (rule?.ask) return { kind: "ask", reason: `it writes \`${raw}\`: ${rule.reason}` };
   if (rule !== undefined) {
     return { kind: "deny", reason: `${what} \`${raw}\` is protected: ${rule.reason}.` };
@@ -1457,7 +1509,9 @@ function evaluateSegment(segment: string, ctx: PathContext): Verdict {
 
   // Secret references anywhere in the segment.
   for (const word of [...words, ...redirects.map((r) => r.target)]) {
-    const hit = secretCandidates(word.value).find((candidate) => isSecretPath(candidate));
+    const hit = secretCandidates(word.value).find(
+      (candidate) => isSecretPath(candidate) || namesOpened(ctx, candidate),
+    );
     if (hit !== undefined) {
       return {
         kind: "deny",
@@ -1526,6 +1580,13 @@ function evaluateSegment(segment: string, ctx: PathContext): Verdict {
 
   const denied = denyRule(name, args, segment);
   if (denied !== undefined) return { kind: "deny", reason: `Blocked \`${name}\`: ${denied}.` };
+  if (ctx.opened.files.length > 0) {
+    const shows = openedRule(
+      name,
+      args.map((w) => w.value),
+    );
+    if (shows !== undefined) return { kind: "deny", reason: `Blocked \`${name}\`: ${shows}.` };
+  }
 
   if (name === "rm") {
     const verdict = rmVerdict(ctx, args);
@@ -1683,7 +1744,7 @@ function evaluateFilePath(
   }
   if (mode === "write") {
     if (location.rel === "") return deny("Agents cannot write the project root itself.");
-    const rule = writeRule(location.rel);
+    const rule = writeRule(location.rel, ctx.opened.files.length > 0);
     if (rule?.ask) {
       return { decision: "ask", reason: `Needs approval: it writes \`${raw}\`: ${rule.reason}.` };
     }
@@ -1728,6 +1789,21 @@ function globAvoidsSecrets(glob: string): boolean {
   });
 }
 
+/** Whether a Grep of the folder `rel` with `glob` reads one of the opened files. */
+function grepReachesOpened(ctx: PathContext, rel: string, glob: string | undefined): boolean {
+  const folder = rel === "" ? "" : `${slashed(ctx, rel).toLowerCase()}/`;
+  const inside = ctx.opened.files.filter((file) => file.toLowerCase().startsWith(folder));
+  if (inside.length === 0 || glob === undefined) return inside.length > 0;
+  const alternatives = expandBraces(glob);
+  // As in globAvoidsSecrets: these select more than their last name says.
+  if (alternatives === undefined) return true;
+  return alternatives.some((alternative) => {
+    if (/^!|[\\{}]/.test(alternative)) return true;
+    const name = segmentRegex(alternative.split("/").at(-1) ?? "");
+    return inside.some((file) => name.test(file.split("/").at(-1) as string));
+  });
+}
+
 function evaluateFileTool(
   tool: string,
   input: Record<string, unknown>,
@@ -1759,6 +1835,13 @@ function evaluateFileTool(
       const globDecision =
         glob === undefined ? undefined : evaluatePattern(ctx, glob, "glob", true);
       if (globDecision !== undefined) return globDecision;
+      const folder = typeof input.path === "string" ? resolvePath(ctx, input.path) : undefined;
+      const rel = folder?.status === "inside" ? folder.rel : "";
+      if (grepReachesOpened(ctx, rel, glob)) {
+        return deny(
+          "This search would read files that Git keeps encrypted (git-crypt or git-secret), which agents cannot read. Search a `path` without them, or add a `glob` that leaves them out.",
+        );
+      }
       // The SDK's Grep runs ripgrep with `--hidden`, so it reads secret files Read refuses: in
       // content mode it returns their lines, and even the names or counts of matching files tell
       // whether `^DB_PASSWORD=a` is in .env. Only a glob that keeps them out makes it safe.
@@ -1798,6 +1881,11 @@ export interface DefaultToolPolicyOptions {
    * it really leads, and such a link is refused; without it, paths are checked as written.
    */
   realpath?: (absolute: string) => string | undefined;
+  /**
+   * Which files of a project git-crypt or git-secret opened on this computer (default: read from
+   * its folder, once for each project). Agents may never read one, whatever its name.
+   */
+  openedFiles?: (projectRoot: string) => OpenedFiles;
 }
 
 /**
@@ -1828,10 +1916,19 @@ export function nodeRealpath(absolute: string): string | undefined {
 export class DefaultToolPolicy implements ToolPolicy {
   readonly #win: boolean;
   readonly #realpath: ((absolute: string) => string | undefined) | undefined;
+  readonly #openedFiles: (projectRoot: string) => OpenedFiles;
 
   constructor(options: DefaultToolPolicyOptions = {}) {
     this.#win = (options.platform ?? process.platform) === "win32";
     this.#realpath = options.realpath;
+    const read = options.openedFiles ?? readOpenedFiles;
+    // Read once, so that no edit of an agent changes the answer.
+    const known = new Map<string, OpenedFiles>();
+    this.#openedFiles = (root) => {
+      const opened = known.get(root) ?? read(root);
+      known.set(root, opened);
+      return opened;
+    };
   }
 
   evaluate(call: ToolCall): ToolDecision {
@@ -1863,7 +1960,7 @@ export class DefaultToolPolicy implements ToolPolicy {
       return deny(`${tool} is not allowed in the ${profile} profile.`);
     }
 
-    const ctx = makePathContext(call.projectRoot, this.#win, this.#realpath);
+    const ctx = makePathContext(call.projectRoot, this.#win, this.#openedFiles, this.#realpath);
     if (ctx === undefined) return deny("The project root is not an absolute path.");
     const input = isRecord(call.input) ? call.input : {};
 
