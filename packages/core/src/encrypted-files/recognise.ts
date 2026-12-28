@@ -58,7 +58,8 @@ export function isEncryptedValue(value: string): boolean {
 
 const AGE_ARMOR =
   /^-----BEGIN AGE ENCRYPTED FILE-----\n[A-Za-z0-9+/=\n]+\n-----END AGE ENCRYPTED FILE-----\n?$/;
-const PGP_ARMOR = /^-----BEGIN PGP MESSAGE-----\n[\w+/=:.() \n-]+\n-----END PGP MESSAGE-----\n?$/;
+const PGP_ARMOR =
+  /^-----BEGIN PGP MESSAGE-----\n(?:[\w-]+: [^\n]*\n)*\n?(?:[A-Za-z0-9+/]{1,76}={0,2}\n)+(?:=[A-Za-z0-9+/]{4}\n)?-----END PGP MESSAGE-----\n?$/;
 
 const GIT_CRYPT_HEADER = "\0GITCRYPT\0";
 /**
@@ -204,19 +205,30 @@ function sopsSettings(
 const PUBLIC_KEY_NAME = /^DOTENV_PUBLIC_KEY(?:_|$)/;
 const PUBLIC_KEY = /^(?:0[23][0-9a-f]{64}|04[0-9a-f]{128})$/i;
 
+/** The longest name that a value is given, with the names it is inside of. */
+const MAX_NAME = 300;
+
+function fullName(path: readonly string[]): string {
+  let name = "";
+  for (const [depth, part] of path.entries()) {
+    if (name.length > MAX_NAME) break;
+    name += `${depth === 0 ? "" : "."}${part.slice(0, MAX_NAME)}`;
+  }
+  return name;
+}
+
 /** The names and the plain values of `values` and `comments`. */
 function readable(
   parsed: ParsedFile,
   values: readonly Leaf[],
   leftPlain: (path: readonly string[]) => boolean,
 ): Pick<EncryptedFile, "names" | "plain"> {
-  const name = (path: readonly string[]) => path.join(".");
   const plain = (leaf: Leaf, onPurpose: boolean): PlainValue[] =>
     isEmpty(leaf.value) || isEncryptedValue(leaf.value)
       ? []
-      : [{ name: name(leaf.path), value: leaf.value, line: leaf.line, onPurpose }];
+      : [{ name: fullName(leaf.path), value: leaf.value, line: leaf.line, onPurpose }];
   return {
-    names: [...new Set(values.map(({ path }) => name(path)))].filter((found) => found !== ""),
+    names: [...new Set(values.map(({ path }) => fullName(path)))].filter((found) => found !== ""),
     plain: [
       ...values.flatMap((leaf) => plain(leaf, leftPlain(leaf.path))),
       ...parsed.comments.flatMap((leaf) => plain(leaf, true)),
@@ -224,24 +236,33 @@ function readable(
   };
 }
 
+const isSopsField = ({ path }: Leaf) => path[0] === "sops" && path.length > 1;
+const isPublicKey = ({ path }: Leaf) => PUBLIC_KEY_NAME.test(path[0] ?? "");
+
 function ofParsed(
   parsed: ParsedFile,
   format: NonNullable<EncryptedFile["format"]>,
   envName: boolean,
 ): EncryptedFile | undefined {
-  const fields = parsed.values.filter(({ path }) => path[0] === "sops" && path.length > 1);
-  const own = parsed.values.filter((leaf) => !fields.includes(leaf));
+  const fields = parsed.values.filter(isSopsField);
+  const own = parsed.values.filter((leaf) => !isSopsField(leaf));
   const written = (prefix: string) => own.some(({ value }) => value.startsWith(prefix));
   if (fields.some(({ path }) => /^(?:mac|version|lastmodified)$/.test(path[1] ?? ""))) {
+    // Settings that SOPS didn't write say nothing about what is plain on purpose.
+    if (!isSopsSection(fields)) {
+      return {
+        tool: "SOPS",
+        format,
+        ...readable(parsed, own, () => false),
+        damage: "what SOPS writes about its keys is damaged or not complete",
+      };
+    }
     const { leavesPlain, unread } = sopsSettings(fields, own);
     return {
       tool: "SOPS",
       format,
       ...readable(parsed, own, leavesPlain),
       ...(unread === undefined ? {} : { unread }),
-      ...(isSopsSection(fields)
-        ? {}
-        : { damage: "what SOPS writes about its keys is damaged or not complete" }),
     };
   }
   // In a dotenv file every value is a variable, so one that is encrypted counts without them too.
@@ -254,25 +275,31 @@ function ofParsed(
       damage: "what SOPS writes about its keys is missing",
     };
   }
-  const keys = own.filter(({ path }) => PUBLIC_KEY_NAME.test(path[0] ?? ""));
-  const values = own.filter((leaf) => !keys.includes(leaf));
+  const keys = own.filter(isPublicKey);
+  const values = own.filter((leaf) => !isPublicKey(leaf));
   const goodKey = keys.length > 0 && keys.every(({ value }) => PUBLIC_KEY.test(value));
   const names = readable(parsed, values, ([name = ""]) => name.endsWith("_PLAIN"));
   const recognised = goodKey
     ? written("encrypted:") || names.plain.every(({ onPurpose }) => onPurpose)
     : envName && values.some(({ value }) => isEncryptedValue(value));
   if (!recognised) return undefined;
-  return {
-    tool: "dotenvx",
-    format,
-    ...names,
-    ...(keys.length > 0 && !goodKey ? { damage: "its public key is damaged" } : {}),
-  };
+  // The key can be kept elsewhere, but a file with plain values too may never have had one.
+  const missing = keys.length === 0 && names.plain.some(({ onPurpose }) => !onPurpose);
+  const damage =
+    keys.length > 0 && !goodKey
+      ? "its public key is damaged"
+      : missing
+        ? "its public key is missing"
+        : undefined;
+  return { tool: "dotenvx", format, ...names, ...(damage === undefined ? {} : { damage }) };
 }
 
 /** Something that every file SOPS or dotenvx encrypted has. */
 const MARK = /ENC\[AES256_GCM,|encrypted:|DOTENV_PUBLIC_KEY/;
 const ENV_NAME = /(?:^|\/)\.env(?:[.-][^/]*)?$|\.env(?:\.[^/]*)?$/i;
+/** The end of a name that says another format, such as `config.env.ts` or `secrets.env.yaml`. */
+const OTHER_FORMAT =
+  /\.(?:[cm]?[jt]sx?|vue|svelte|astro|py|rb|php|go|rs|java|kt|cs|mdx?|ya?ml|json|ini|toml)$/i;
 
 /**
  * What encrypted `text`, the content of the file at `path` read as UTF-8; undefined for a file that
@@ -293,10 +320,10 @@ export function encryptedFile(path: string, text: string): EncryptedFile | undef
     const { format: _, ...rest } = file;
     return { ...rest, names: [] };
   }
-  const envName = ENV_NAME.test(path);
+  const envName = ENV_NAME.test(path) && !OTHER_FORMAT.test(path);
   if (envName) return ofParsed(parseLines(text), "dotenv", true);
   if (/\.ya?ml$/i.test(path)) return ofParsed(parseYaml(text), "yaml", false);
-  if (/\.ini$/i.test(path)) return ofParsed(parseLines(text, true), "ini", false);
+  if (/\.ini$/i.test(path)) return ofParsed(parseLines(text, { ini: true }), "ini", false);
   if (/\.json$/i.test(path)) {
     return /"sops"\s*:/.test(text)
       ? { tool: "SOPS", format: "json", names: [], plain: [], damage: "it isn't valid JSON" }
@@ -304,11 +331,12 @@ export function encryptedFile(path: string, text: string): EncryptedFile | undef
   }
   // Another name: only a file that is this format from its first line to its last, so that a
   // document or code that shows an example isn't taken for an encrypted file.
-  for (const [format, parsed] of [
-    ["dotenv", parseLines(text)],
-    ["yaml", parseYaml(text)],
-    ["ini", parseLines(text, true)],
+  for (const [format, parse] of [
+    ["dotenv", () => parseLines(text, { strict: true })],
+    ["yaml", () => parseYaml(text, { strict: true })],
+    ["ini", () => parseLines(text, { ini: true, strict: true })],
   ] as const) {
+    const parsed = parse();
     const file = parsed.stray ? undefined : ofParsed(parsed, format, false);
     if (file !== undefined) return file;
   }
@@ -347,9 +375,13 @@ function isSecretShaped(name: string): boolean {
   );
 }
 
-/** `name` for a message: only the start of one that could be a secret itself. */
+/**
+ * `name` for a message: only the start of one that could be a secret itself, and `?` for a character
+ * that could change what a terminal shows.
+ */
 export function shownValueName(name: string): string {
-  return isSecretShaped(name) ? `${name.slice(0, 4)}…` : name.slice(0, 80);
+  const shown = isSecretShaped(name) ? `${name.slice(0, 4)}…` : name.slice(0, 80);
+  return shown.replace(/[\p{C}\p{Zl}\p{Zp}]/gu, "?");
 }
 
 /**

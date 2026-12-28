@@ -21,6 +21,12 @@ export interface ParsedFile {
   stray: boolean;
 }
 
+/**
+ * The names a value can be inside of; those further in are left out of its path. No file that SOPS
+ * writes comes near, and without an end a crafted one would fill the memory.
+ */
+const MAX_DEPTH = 100;
+
 const COMMENT = /^\s*[#;]+\s*(?:export\s+)?([\w.-]+)\s*=\s*(\S+)\s*$/;
 
 function comment(text: string, line: number): Leaf[] {
@@ -32,7 +38,7 @@ function comment(text: string, line: number): Leaf[] {
 function scalar(raw: string): string {
   const text = raw.trim();
   const quote = /^(?:"""|["'`])/.exec(text)?.[0];
-  if (quote === undefined) return text.replace(/\s#.*$/, "").trim();
+  if (quote === undefined) return text.replace(/\s#[^\n]*$/, "").trim();
   const end = text.indexOf(quote, quote.length);
   if (end < 0) return text;
   const after = text.slice(end + quote.length).trim();
@@ -45,8 +51,11 @@ const unflattened = (name: string) => name.split(/__(?:list_|map_)/);
 const DOTENV_LINE = /^\s*(?:export\s+)?([\w.-]+)\s*=(.*)$/;
 const INI_LINE = /^\s*([^\s=[][^=]*)=(.*)$/;
 
-/** A dotenv file, or with `ini` an INI file. SOPS's own fields are under `sops`. */
-export function parseLines(text: string, ini = false): ParsedFile {
+/**
+ * A dotenv file, or with `ini` an INI file. SOPS's own fields are under `sops`. With `strict` it
+ * stops at the first stray line.
+ */
+export function parseLines(text: string, { ini = false, strict = false } = {}): ParsedFile {
   const lines = text.split(/\r?\n/);
   const parsed: ParsedFile = { values: [], comments: [], stray: false };
   let section: string[] = [];
@@ -66,6 +75,7 @@ export function parseLines(text: string, ini = false): ParsedFile {
     const match = (ini ? INI_LINE : DOTENV_LINE).exec(written);
     if (match === null) {
       parsed.stray = true;
+      if (strict) return parsed;
       parsed.values.push({ path: section, value: written.trim(), line });
       continue;
     }
@@ -73,8 +83,9 @@ export function parseLines(text: string, ini = false): ParsedFile {
     let value = (match[2] ?? "").trim();
     const quote = /^(?:"""|["'`])/.exec(value)?.[0];
     if (quote !== undefined && value.indexOf(quote, quote.length) < 0) {
-      const end = lines.findIndex((later, at) => at > i && later.includes(quote));
-      if (end > 0) {
+      let end = i + 1;
+      while (end < lines.length && !lines[end]?.includes(quote)) end++;
+      if (end < lines.length) {
         value = [value, ...lines.slice(i + 1, end + 1)].join("\n");
         i = end;
       }
@@ -93,8 +104,9 @@ export function parseLines(text: string, ini = false): ParsedFile {
 const JSON_TOKEN = /\n|"[^"\\]*(?:\\.[^"\\]*)*"|[{}[\],:]|[^\s{}[\],:"]+/g;
 
 /**
- * A JSON object; undefined for anything else. When a name is in one object twice, both of its values
- * are here, although JSON readers see only the last.
+ * A JSON object; undefined for anything else, and for one with more inside each other than any real
+ * file has. When a name is in one object twice, both of its values are here, although JSON readers
+ * see only the last.
  */
 export function parseJson(text: string): (ParsedFile & { twice: boolean }) | undefined {
   try {
@@ -115,6 +127,7 @@ export function parseJson(text: string): (ParsedFile & { twice: boolean }) | und
   };
   for (const [token] of text.matchAll(JSON_TOKEN)) {
     const top = around.at(-1);
+    if (around.length > MAX_DEPTH) return undefined;
     if (token === "\n") line++;
     else if (token === "{") around.push({ names: new Set(), at: undefined, empty: true });
     else if (token === "[") around.push({ at: "0", empty: true });
@@ -137,10 +150,13 @@ export function parseJson(text: string): (ParsedFile & { twice: boolean }) | und
 }
 
 const YAML_KEY =
-  /^("[^"\\]*(?:\\.[^"\\]*)*"|'(?:[^']|'')*'|[^\s"'[\]{},#&*!|>%@`][^\n]*?):(?:\s+(.*))?$/;
+  /^("[^"\\]*(?:\\.[^"\\]*)*"|'(?:[^']|'')*'|[^\s"'[\]{},#&*!|>%@`][^\n]*?):(?:\s+([^\n]*))?$/;
 
-/** A YAML file as SOPS writes it; anything else in it (flow lists, anchors) is a plain value. */
-export function parseYaml(text: string): ParsedFile {
+/**
+ * A YAML file as SOPS writes it; anything else in it (flow lists, anchors) is a plain value. With
+ * `strict` it stops at the first stray line.
+ */
+export function parseYaml(text: string, { strict = false } = {}): ParsedFile {
   const lines = text.split(/\r?\n/);
   const parsed: ParsedFile = { values: [], comments: [], stray: false };
   /** The names and list places around the current line, each with its column. */
@@ -159,6 +175,7 @@ export function parseYaml(text: string): ParsedFile {
       leave((top) => top.column > column);
       const last = around.at(-1);
       const next = last?.item && last.column === column ? Number(around.pop()?.name) + 1 : 0;
+      if (around.length >= MAX_DEPTH) break;
       around.push({ column, name: String(next), item: true });
       item = column;
       column += dash[0].length;
@@ -169,10 +186,15 @@ export function parseYaml(text: string): ParsedFile {
     let raw = rest;
     if (key !== null) {
       leave((top) => top.column >= column);
-      around.push({ column, name: scalar(key[1] ?? ""), item: false });
+      if (around.length < MAX_DEPTH) {
+        around.push({ column, name: scalar(key[1] ?? ""), item: false });
+      }
       raw = key[2] ?? "";
       if (raw === "" || raw.startsWith("#")) continue;
-    } else if (item === undefined) parsed.stray = true;
+    } else if (item === undefined) {
+      parsed.stray = true;
+      if (strict) return parsed;
+    }
     let value = scalar(raw);
     if (/^[|>][-+\d]*(?:\s+#.*)?$/.test(raw)) {
       const inside = key === null ? (item ?? 0) : column;

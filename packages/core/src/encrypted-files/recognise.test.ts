@@ -10,7 +10,7 @@ import {
   sopsValue,
   sopsYaml,
 } from "./fixtures";
-import { encryptedFile, isEncryptedValue, recoveryCopyProblem } from "./recognise";
+import { encryptedFile, isEncryptedValue, recoveryCopyProblem, shownValueName } from "./recognise";
 
 const enc = sopsValue("one");
 const plainOf = (path: string, text: string) =>
@@ -225,6 +225,21 @@ describe("SOPS", () => {
     );
   });
 
+  it("follows no setting of a file whose keys part is damaged or made up", () => {
+    const text = sopsDotenv(
+      { KEY: enc, DB_PASSWORD: "hunter", REGION_unencrypted: "eu" },
+      { sops_mac: "gone", sops_encrypted_regex: "(" },
+    );
+    expect(plainOf(".env", text)).toEqual([
+      ["DB_PASSWORD", 2, false],
+      ["REGION_unencrypted", 3, false],
+    ]);
+    expect(encryptedFile(".env", text)?.unread).toBeUndefined();
+    const made = `# encrypted: yes\nDB_PASSWORD=hunter\nsops_version=3.9.0\nsops_encrypted_regex=^x\n`;
+    expect(encryptedFile(".env", made)?.damage).toBeDefined();
+    expect(plainOf(".env", made)).toEqual([["DB_PASSWORD", 2, false]]);
+  });
+
   it("takes keys of every kind", () => {
     const kms = [{ arn: "arn:aws:kms:x", context: { App: "shop" }, created_at: "", enc: "AQIC==" }];
     const pgp = [
@@ -285,6 +300,12 @@ describe("dotenvx", () => {
     ]);
   });
 
+  it("says when a file with plain values has no public key", () => {
+    const file = encryptedFile(".env", `KEY=${value}\nDB_PASSWORD=hunter\n`);
+    expect(file?.damage).toBe("its public key is missing");
+    expect(encryptedFile(".env", `KEY=${value}\nREGION_PLAIN=eu\n`)?.damage).toBeUndefined();
+  });
+
   it("says when the public key is damaged, and leaves a file it didn't encrypt alone", () => {
     const text = dotenvxFile([`KEY="${value}"`]);
     expect(encryptedFile(".env", text.replace(/"02.{9}/, '"02'))?.damage).toBe(
@@ -328,8 +349,59 @@ describe("files encrypted as a whole", () => {
       names: [],
       plain: [],
     });
+    const version = armored.replace("\n\n", "\nVersion: GnuPG v2\n\n");
+    expect(encryptedFile("keys.json.secret", version)?.damage).toBeUndefined();
     expect(encryptedFile("keys.json.secret", armored.slice(0, 40))?.damage).toBeDefined();
+    const filled = armored.replace("hQIM", "DB_PASSWORD= hunter");
+    expect(encryptedFile("keys.json.secret", filled)?.damage).toBeDefined();
     expect(encryptedFile("keys.json.secret", '{"key": "plain"}')).toBeUndefined();
+  });
+});
+
+it("reads a name such as config.env.ts by the format at its end", () => {
+  const code = `export const key = "${dotenvxValue("one")}";\nKEY=${dotenvxValue("one")}\n`;
+  expect(encryptedFile("src/config.env.ts", code)).toBeUndefined();
+  expect(encryptedFile("src/.env.mjs", code)).toBeUndefined();
+  const yaml = sopsYaml([`password: ${enc}`]);
+  expect(encryptedFile("secrets.env.yaml", yaml)).toMatchObject({
+    format: "yaml",
+    names: ["password"],
+  });
+  for (const path of [".env.local", "prod.env.enc", ".env-prod"]) {
+    expect(encryptedFile(path, sopsDotenv({ KEY: enc }))?.format, path).toBe("dotenv");
+  }
+});
+
+describe("a large file made to take long", () => {
+  const many = (line: string, count = 200_000) => `${line}\n`.repeat(count);
+  // Each of these took minutes, or all memory, when something was read again for every line.
+  it.each([
+    ["quotes that open and close", ".env", `KEY=${enc}\n${many(`A="x\nB='y`, 100_000)}`],
+    ["one quote that never closes", ".env", `KEY=${enc}\nB="x\n${many("A='x'")}`],
+    ["SOPS's own fields", ".env", `KEY=${enc}\nsops_version=1.0.0\n${many("sops_x=1")}`],
+    ["an open value over and over", "a.yaml", `k: ${"ENC[AES256_GCM,".repeat(60_000)}\n`],
+    [
+      "list marks on one line",
+      "a.yaml",
+      `sops: ${enc}\n${"- ".repeat(200_000)}\n${many("x", 100_000)}`,
+    ],
+    ["names on one line", "a.yaml", `sops: ${enc}\n${"a: ".repeat(200_000)}\u2028z\n`],
+    ["comments on one line", "a.yaml", `sops: ${enc}\nk: a${" #".repeat(200_000)}\u2028z\n`],
+    [
+      "lists in lists",
+      "a.json",
+      `{"k":"${enc}","l":${"[".repeat(100_000)}${"1,".repeat(100_000)}1${"]".repeat(100_000)}}`,
+    ],
+    [
+      "values below a long name",
+      "a.json",
+      `{"sops":{"version":"1"},"k":"${enc}","${"n".repeat(300_000)}":[${"1,".repeat(100_000)}1]}`,
+    ],
+    ["a document", "notes.txt", `Words.\n${many(`A="${enc}`)}`],
+  ])("%s", { timeout: 60_000 }, (_what, path, text) => {
+    const started = performance.now();
+    encryptedFile(path, text);
+    expect(performance.now() - started).toBeLessThan(20_000);
   });
 });
 
@@ -343,6 +415,11 @@ it("leaves documents, code and ordinary files that show an example alone", () =>
   expect(encryptedFile(".env", "KEY=value\n")).toBeUndefined();
   expect(encryptedFile(".env", "MODE=encrypted:yes\nKEY=value\n")).toBeUndefined();
   expect(encryptedFile(".env.example", "DOTENV_PUBLIC_KEY=\nKEY=\n")).toBeUndefined();
+});
+
+it("shows a name without what could change a terminal", () => {
+  expect(shownValueName("db.password")).toBe("db.password");
+  expect(shownValueName("a\u001b[2K\n\u202eb")).toBe("a?[2K??b");
 });
 
 it("holds a recovery copy to more than any other file", () => {
