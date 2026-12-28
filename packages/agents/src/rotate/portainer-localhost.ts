@@ -173,7 +173,8 @@ export interface DockerRotationTarget {
   ): Promise<{ hash: string; what: string }>;
   /**
    * Which side of `values` the app's stack has after its switch, which someone may have changed
-   * since (Portainer): `other` when it has changes that aren't the rotation's.
+   * since (Portainer, their own Swarm): `old` when it has old values again, `other` when it has
+   * changes that aren't the rotation's.
    */
   switchedTo?(values: RotationValues): Promise<keyof ValuePair | "other">;
 }
@@ -645,7 +646,7 @@ function recordGenerations(
  * and approved by its hash (`remote-exec`, `--approve <hash>` in a script); then, under the
  * target's lock or pause, its units, each recorded once done: the hold, each service's `begin` (a
  * `restart` service's own restart on this computer), the new values written, the app's switch,
- * each `finish`. Then the stack looked at once more (Portainer's, `switchedTo`), the hold released,
+ * each `finish`. Then the stack looked at once more (`switchedTo`), the hold released,
  * the new values made the services' own and the rotation forgotten (`completePendingRotation`), the
  * rotation recorded and the recovery copy refreshed. One resumed after its switch, whose stack has
  * the old values again, first switches once more. A failure says the unit and how to go on or
@@ -1077,7 +1078,7 @@ async function undoRotation(
 
 /** The app's stack doesn't have the new values that the rotation switched it to, but `has`. */
 function changedSince(
-  { where }: Pick<DockerRotationTarget, "where">,
+  { target, where }: Pick<DockerRotationTarget, "target" | "where">,
   has: "old" | "other",
 ): OpsCrewError {
   return has === "old"
@@ -1088,7 +1089,7 @@ function changedSince(
       )
     : new OpsCrewError(
         "PHASE_PRECONDITION",
-        `The app's stack ${where} has changes besides the rotation's (the stack plan is shown above).`,
+        `The app's stack ${where} has changes besides the rotation's${target === "portainer" ? " (the stack plan is shown above)" : ""}.`,
         {
           hint: "Give this computer the values and the plan that the app runs with, or change them back there.",
         },

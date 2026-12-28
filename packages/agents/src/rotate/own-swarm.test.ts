@@ -461,6 +461,18 @@ function kill(w: World, units: number, inside = false): { at?: string } {
   return killed;
 }
 
+/** The values the stack was last sent with, by its variables. */
+const lastSent = (w: World) => w.manager.deploys.at(-1)?.values ?? {};
+
+/** Someone sends the stack by hand with `values`, and Swarm replaces what that changes. */
+function sendByHand(w: World, values: Record<string, string>) {
+  const { stack } = w.manager;
+  stack.deploy(values);
+  for (let i = 0; i < 5; i += 1) stack.tick();
+  // What that cost the app's copies is not the rotation's doing.
+  stack.dropped.length = 0;
+}
+
 describe("rotateServices on the user's own Docker Swarm (#631)", () => {
   const NAMES = ["db", "cache", "search"];
   /** The rounds, as the reporter names them. */
@@ -682,6 +694,120 @@ describe("rotateServices on the user's own Docker Swarm (#631)", () => {
       await w.rotate(NAMES, { undo: true });
       expectOn(w, before, next);
       expect(await current(w)).toEqual(before);
+    }
+  });
+
+  it("after the app's last switch, ends only with the new values on the Swarm, sent again when it has the old ones (113)", async () => {
+    // Without a service that runs once, the stack file has no run number.
+    for (const numbered of [true, false]) {
+      const w = await world(numbered ? plan() : plan([], []));
+      const { manager } = w;
+      for (const { done, back } of [
+        { done: 5, back: true },
+        { done: 5, back: false },
+        // The old value of cache is dropped already.
+        { done: 7, back: true },
+        { done: 7, back: false },
+      ]) {
+        const old = await current(w);
+        const before = lastSent(w);
+        const killed = kill(w, done);
+        await expect(w.rotate(["db", "cache"])).rejects.toThrow("killed");
+        expect(killed.at).toBe(
+          `${done === 5 ? "Starting to drop the old values" : "Checking that the app has the new values"} on your Docker Swarm`,
+        );
+        const next = await pendingNew(w);
+        if (back) sendByHand(w, before);
+        const deploys = manager.deploys.length;
+        const execs = manager.execs.length;
+        const asked = w.handler.requests.length;
+        await w.rotate(["db", "cache"]);
+        expectOn(w, next, old);
+        expect(await current(w)).toEqual(new Map([...old, ...next]));
+        // The app's round and then the services', but one with every new value once an old one was
+        // dropped.
+        expect(manager.deploys.length - deploys).toBe(!back ? 0 : done === 5 ? 2 : 1);
+        expect(manager.execs.slice(execs).map(({ service }) => service)).toEqual([
+          ...(back && done === 5 ? ["db", "cache"] : []),
+          ...(back || done === 5 ? ["cache"] : []),
+        ]);
+        // One approval, whose hash is the first one's when it sends the same again.
+        const [first, second, ...more] = w.handler.requests.slice(asked - 1);
+        expect(more).toEqual([]);
+        expect(second?.details?.includes("The Swarm plan's hash:")).toBe(back);
+        expect(second?.planHash === first?.planHash).toBe(!back || (done === 5 && !numbered));
+      }
+    }
+  });
+
+  it("reports no success when the stack got other values while the old ones were dropped (113)", async () => {
+    for (const other of [false, true]) {
+      const w = await world();
+      const { manager } = w;
+      const { stack } = manager;
+      const before = lastSent(w);
+      const exec = stack.exec.bind(stack);
+      stack.exec = (...input) => {
+        const code = exec(...input);
+        // The changes of db and cache, then the drop of cache's old value.
+        if (manager.execs.length === 3) {
+          const changed = { OPSCREW_SVC_CACHE_PASSWORD: "changed-by-hand" };
+          sendByHand(w, { ...before, ...(other ? changed : {}) });
+        }
+        return code;
+      };
+      const error = await failure(w.rotate(["db", "cache"]));
+      expect(error.message).toBe(
+        `The app's stack on your Docker Swarm ${other ? "has changes besides the rotation's" : "got the old values back after its switch to the new ones"}. The rotation stopped while checking that the app has the new values; the old and new values stay on this computer.`,
+      );
+      expect(error.hint).toContain("so it can no longer be undone");
+      expect(w.deps.reporter.text()).not.toContain("Rotated the generated secrets");
+      expect(await current(w)).toEqual(w.old);
+      expect(manager.held).toMatch(HOLD);
+
+      if (other) {
+        const refused = await failure(w.rotate(["db", "cache"]));
+        expect(refused.message).toBe(
+          "cache runs on your Docker Swarm with another password than this computer keeps, so OpsCrew does not go on with the rotation. Nothing was changed.",
+        );
+        sendByHand(w, before);
+      }
+      const next = await pendingNew(w);
+      await w.rotate(["db", "cache"]);
+      expectOn(w, next, w.old);
+    }
+  });
+
+  it("after the app's switch, ends only with the app's own new secret on the Swarm (113)", async () => {
+    const w = await world(plan([{ name: "APP_KEY", secret: true, source: "generated" }]));
+    const { manager } = w;
+    const { stack } = manager;
+    const of = (name: string) => new Set(stack.running("app").map((env) => env[name]));
+    for (const done of [2, 3]) {
+      const before = lastSent(w);
+      const [key] = of("APP_KEY");
+      kill(w, done);
+      await expect(w.rotate(["app:APP_KEY"])).rejects.toThrow("killed");
+      const next = of("APP_KEY");
+      expect(next).not.toEqual(new Set([key]));
+
+      sendByHand(w, { ...before, [swarmAppVariable("APP_KEY")]: "changed-by-hand" });
+      const deploys = manager.deploys.length;
+      const error = await failure(w.rotate(["app:APP_KEY"]));
+      expect(error.message).toBe(
+        "The app's stack on your Docker Swarm has changes besides the rotation's. OpsCrew doesn't end the rotation yet. Nothing was changed.",
+      );
+      expect(error.hint?.includes("`opscrew rotate app:APP_KEY --undo`")).toBe(done === 2);
+      expect(manager.deploys).toHaveLength(deploys);
+      expect(manager.held).toMatch(HOLD);
+
+      sendByHand(w, before);
+      expect(of("APP_KEY")).toEqual(new Set([key]));
+      await w.rotate(["app:APP_KEY"]);
+      expect(manager.deploys).toHaveLength(deploys + 1);
+      expect(of("APP_KEY")).toEqual(next);
+      expect([...of("APP_PREVIOUS_KEYS")]).toEqual([expect.stringContaining(key as string)]);
+      expect(manager.held).toBeUndefined();
     }
   });
 

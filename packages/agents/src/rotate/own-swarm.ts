@@ -398,6 +398,34 @@ export async function rotateOwnSwarmServices(
         planRounds(values, switchRounds(plan, values, "new").slice(switched), identity, !untouched),
       prepareUndo: (values, identity, begun) =>
         planRounds(values, switchRounds(plan, values, "old", begun), identity, true),
+      async switchedTo(values) {
+        const { remote, render, run } = manager();
+        const services = await swarmServiceEnv(remote, stack);
+        const running = runningStackValues(render(run).rendered, stack, services);
+        const app = services.get(`${stack}_app`);
+        const has = [
+          ...rotatedVariables(values).map(({ service, secret, variable }) => ({
+            value: running.get(variable),
+            pair: values.services[service]?.[secret],
+          })),
+          ...Object.entries(values.app ?? {}).map(([name, pair]) => ({
+            value: app?.get(name) ?? "",
+            pair,
+          })),
+        ];
+        if (has.some(({ value, pair }) => value !== pair?.old && value !== pair?.new)) {
+          return "other";
+        }
+        // The app and its workers hold the services' values within others, such as an address.
+        const leaving = Object.values(leavingValues(values, "new"));
+        const once = swarmOneShots(plan).map((name) => `${stack}_${name}`);
+        const held = [...services].some(
+          ([name, env]) =>
+            !once.includes(name) &&
+            [...env.values()].some((text) => leaving.some((value) => text.includes(value))),
+        );
+        return held || has.some(({ value, pair }) => value !== pair?.new) ? "old" : "new";
+      },
       async locked(fn) {
         const { remote, hold, run, rotated } = manager();
         await holdSwarmApp(remote, hold, { run, again, rotated }, prepared?.files ?? new Map());
