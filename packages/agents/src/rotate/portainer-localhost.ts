@@ -747,7 +747,8 @@ export async function rotateThroughDocker(
     services: values.services,
     ...(values.app === undefined ? {} : { app: values.app }),
     hash,
-    step: has === "old" ? "started" : (began?.step ?? "planned"),
+    // Kept as it is when the switch goes on once more: a dropped value doesn't come back.
+    step: began?.step ?? "planned",
     target: target.target,
     ...(stack === undefined ? {} : { stackPlanHash: stack.hash }),
     done,
@@ -759,6 +760,7 @@ export async function rotateThroughDocker(
     names: values.names,
     app: values.app,
     resumed: done > 0,
+    dropped: pending.step === "switched",
     ...(stack === undefined ? {} : { stack }),
   });
   const started: PendingRotation = {
@@ -841,6 +843,8 @@ async function approve(
     /** The app's own secrets that change (`./app-values`). */
     app: AppValues | undefined;
     resumed: boolean;
+    /** An old value may be gone, so the rotation only goes forward. */
+    dropped: boolean;
     /** What the switch applies under this approval, planned and shown before it. */
     stack?: { hash: string; what: string };
   },
@@ -853,6 +857,7 @@ async function approve(
   const resumed = input.resumed
     ? " (this rotation began earlier: it goes on after its last step done, with the same values)"
     : "";
+  const back = `\`${again} --undo\` puts the old values back.`;
   const actions = [
     ...(services.length === 0
       ? []
@@ -864,15 +869,18 @@ async function approve(
       ? []
       : ["Once the app runs on the new values, each service's old value is dropped."]),
   ];
+  const undo = input.dropped
+    ? ". It has begun to drop the old values, so it can no longer be undone."
+    : services.length === 0
+      ? `, and ${back}`
+      : `, and before step ${actions.length} ${back}`;
   const details = [
     ...(consequence === undefined ? [] : [consequence.line]),
     `New values made on this computer replace ${services.length === 0 ? "" : `the generated secrets of ${listText(services)}${secrets.length === 0 ? "" : " and "}`}${secrets.length === 0 ? "" : "the app's own secrets"} in the ${deps.paths.environment} environment ${target.where}${resumed}:`,
     ...steps.map((step) => `  ${stepText(plan, step, target)}`),
     ...secrets.map((line) => `  ${line}`),
     ...actions.map((line, i) => `${i + 1}. ${line}`),
-    services.length === 0
-      ? `If a step fails, the old and new values stay on this computer: \`${again}\` goes on from that step, and \`${again} --undo\` puts the old values back.`
-      : `If a step fails, the old and new values stay on this computer: \`${again}\` goes on from that step, and before step ${actions.length} \`${again} --undo\` puts the old values back.`,
+    `If a step fails, the old and new values stay on this computer: \`${again}\` goes on from that step${undo}`,
     `Rotation hash: ${hash}`,
   ].join("\n");
   return requestApproval(deps, {
@@ -951,7 +959,8 @@ async function runRotation(
       await unit.run();
     } catch (error) {
       await audit(deps, target, pending, hash, `rotation stopped while ${unit.what}`, "refused");
-      throw stopped(error, unit.what, done <= limit ? `${again} --undo` : undefined, again);
+      const undo = pending.step !== "switched" && done <= limit ? `${again} --undo` : undefined;
+      throw stopped(error, unit.what, undo, again);
     }
   };
   for (const unit of beginsAgain(units, done)) await run(unit);

@@ -1321,6 +1321,76 @@ describe.skipIf(!findExecutable("git"))("rotatePortainerServices on a Docker Swa
     }
   });
 
+  it("sent the old values back, offers and takes an undo only while no old value was dropped (113)", async () => {
+    for (const { done, dropped } of [
+      { done: 5, dropped: false },
+      { done: 7, dropped: true },
+    ]) {
+      const w = await swarmWorld();
+      const before = appStack(w).Env;
+      kill(w, done);
+      await expect(w.rotate(["db", "cache"])).rejects.toThrow("killed");
+      const next = await pendingNew(w);
+      sendBack(w, before);
+      // The new values go out again, and Portainer refuses the last of it, before it saves any.
+      const refused = "the stack could not be saved";
+      const { reporter } = w.deps;
+      const step = reporter.step.bind(reporter);
+      reporter.step = (message) => {
+        if (message.startsWith("Starting db and cache again with the new")) {
+          w.portainerOptions.failures = {
+            "POST /api/stacks/": refused,
+            "PUT /api/stacks/": refused,
+          };
+        }
+        step(message);
+      };
+      const error = await failure(w.rotate(["db", "cache"]));
+      reporter.step = step;
+      w.portainerOptions.failures = {};
+      expect(error.message).toContain("The rotation stopped while starting db and cache again");
+      const ways = [error.hint, rotationRequests(w).at(-1)?.details].join("\n");
+      expect(ways.includes("--undo")).toBe(!dropped);
+      expect(ways.includes("it can no longer be undone")).toBe(dropped);
+      if (dropped) {
+        const undo = await failure(w.rotate(["db", "cache"], { undo: true }));
+        expect(undo.message).toContain("can no longer be undone");
+        expect(undo.hint).toBe("Run `opscrew rotate db cache` to finish it.");
+        await w.rotate(["db", "cache"]);
+        expectOn(w, next, w.old);
+      } else {
+        await w.rotate(["db", "cache"], { undo: true });
+        expectOn(w, w.old, next);
+      }
+    }
+  });
+
+  it("goes only forward once an old value was dropped, wherever sending the new ones again stops (113)", async () => {
+    const w = await swarmWorld();
+    const steps: string[] = [];
+    for (let units = 0, stopped = true; stopped; units += 1) {
+      const old = await current(w);
+      const before = appStack(w).Env;
+      kill(w, 7);
+      await expect(w.rotate(["db", "cache"])).rejects.toThrow("killed");
+      const next = await pendingNew(w);
+      sendBack(w, before);
+      const again = kill(w, units);
+      stopped = await w.rotate(["db", "cache"]).then(
+        () => false,
+        (error: Error) => error.message === "killed",
+      );
+      if (stopped) {
+        steps.push(again.at ?? "");
+        const undo = await failure(w.rotate(["db", "cache"], { undo: true }));
+        expect(undo.message).toContain("can no longer be undone");
+        await w.rotate(["db", "cache"]);
+      }
+      expectOn(w, next, old);
+    }
+    expect(steps.at(-1)).toBe("Checking that the app has the new values in your Portainer");
+  });
+
   it("after the app's last switch, refuses to end while the stack has other changes (113)", async () => {
     for (const done of [5, 7]) {
       const w = await swarmWorld();
