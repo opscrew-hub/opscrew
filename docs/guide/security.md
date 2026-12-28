@@ -135,7 +135,8 @@ A secret the scan recognises is never left out: a token in a provider's own form
 a committed `.env` with values, or a gitleaks hit keeps its severity wherever it sits. Use a fake
 value in a test fixture, or remove the secret and rotate it. A guess, a random-looking value under
 a name like `password` (`secrets/generic-high-entropy`), is left out there like any other finding,
-and counted. So is a plain value in a file that is otherwise encrypted
+and counted. So is a value that an encrypted file leaves plain on purpose
+(`secrets/plain-on-purpose-in-encrypted-file`), but not one that was never encrypted
 (`secrets/plain-in-encrypted-file`).
 
 An encrypted value is no finding: see [Repositories with encrypted files](encrypted-files.md) for

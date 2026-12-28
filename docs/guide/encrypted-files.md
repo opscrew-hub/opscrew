@@ -61,9 +61,16 @@ hand and never encrypted. Everyone with the repository can read it, so:
 A pattern that OpsCrew can't read, or that would take too long, is reported with its file: no value
 there counts as plain on purpose.
 
-If nothing in a reported file is a secret, list the file in
+Such a value can't be left out of the findings. If it is a setting anyone may read, give it a name
+that the tool leaves plain on purpose.
+
+A value that is plain on purpose, and still looks like a secret, is only a guess
+(`secrets/plain-on-purpose-in-encrypted-file`). If it isn't one, list the file in
 [`opscrew/scan.yaml`](security.md#what-the-scan-leaves-out). `publish` follows that list too, except
 for `.env` files.
+
+When what the tool writes about its keys is damaged or missing, nothing in the file counts as plain on
+purpose, and a committed `.env` with plain values is reported like one that was never encrypted.
 
 ## Files that are plain text on your computer
 
@@ -77,9 +84,22 @@ them away from:
   `.dockerignore` brings one back with a line that starts with `!`, both stop and name the file. Take
   that line out, and give the app what it needs from the file as an environment variable.
 
-`scan` doesn't report the secrets in a file that git-crypt opened here as committed, as long as Git
-holds it encrypted. It says once for each that the file is open on this computer. When Git holds the
-file in plain, as it does for one committed before git-crypt was set up, its secrets are reported.
+`scan` doesn't report the secrets in a file that git-crypt opened here as committed. One finding lists
+all the files that are open on this computer. The scan leaves a file's secrets out only when all of
+this is true, and reports them otherwise:
+
+- Git holds the file encrypted, both in the last commit and in what is staged for the next one. A file
+  committed before git-crypt was set up isn't.
+- git-crypt is set up in this copy of the repository, as `git-crypt unlock` does it, so that Git
+  encrypts the file again when you commit it.
+
+OpsCrew reads these settings and never runs git-crypt or any other program they name. So it can't tell
+whether that program really is git-crypt, or whether the plain file still has what Git holds. In a
+folder you got as an archive instead of cloning it, someone else may have written the settings.
+
+To find these files, OpsCrew reads only regular files inside the project (and Git's own
+`info/attributes`), up to 256 KB each. A list that is larger, a link or a pipe counts as
+missing, so its files aren't kept away from models and images.
 
 Buildpacks don't read `.dockerignore`. Your pipeline builds from a fresh copy of the repository, where
 these files are encrypted or missing, unless a step of your own opens them there.
