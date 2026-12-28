@@ -277,8 +277,8 @@ function nativeLoopbackServiceNames(plan: DeployPlan): Set<string> {
 
 /**
  * {@link privateAddressChecks} on the server `member` of the network, for the services and admin
- * pages `expected` on its private address: its shell reads what the app's containers publish there and, as root,
- * the network's filter.
+ * pages `expected` on its private address: its shell reads what the app's containers publish there
+ * and, as root, the network's filter.
  */
 async function privateAddressChecksOn(
   deps: PhaseDeps,
