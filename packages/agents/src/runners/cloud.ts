@@ -32,7 +32,13 @@ import {
   type RunnerRepository,
   runnerRepository,
 } from "./repository";
-import { desiredRunner, removeKeptRegistrations, runnerCalls } from "./server";
+import {
+  desiredRunner,
+  desiredRunnerSops,
+  removeKeptRegistrations,
+  reportRunnerSopsOutcome,
+  runnerCalls,
+} from "./server";
 import { planWhere } from "./words";
 
 /** The host adapter calls for the runner on a server OpsCrew created (the connector, or a fake). */
@@ -124,14 +130,12 @@ export async function cloudRunnerPlan(
   const read = await readCloudRunners(deps, plan, services);
   if (read === undefined) return undefined;
   const { facts, remote } = read;
+  const arch = facts.arch === "arm64" ? "arm64" : "amd64";
   const runner =
     plan.environment?.runner === "server"
-      ? await desiredRunner(
-          plan,
-          { arch: facts.arch === "arm64" ? "arm64" : "amd64", host: remote.host },
-          await repository(),
-        )
+      ? await desiredRunner(plan, { arch, host: remote.host }, await repository())
       : undefined;
+  const sops = runner !== undefined ? desiredRunnerSops(plan, arch) : undefined;
   const drills = await desiredDrills(deps, plan);
   return {
     ...read,
@@ -139,6 +143,7 @@ export async function cloudRunnerPlan(
       app: plan.app.name,
       drillImage: IMAGES.busybox.ref,
       ...(runner !== undefined ? { runner } : {}),
+      ...(sops !== undefined ? { sops } : {}),
       ...(drills !== undefined ? { drills } : {}),
     }),
   };
@@ -221,7 +226,9 @@ export async function applyCloudRunner(
   const changes = planned.plan.steps.filter((step) => step.state === "change");
   const drillsStep = changes.find((step) => step.id === "drills");
   const removesDrills = drillsStep?.params.remove === true;
-  const runnerStep = changes.some((s) => s.id === "github-runner" || s.id === "platform-runner");
+  const runnerStep = changes.some(
+    (s) => s.id === "github-runner" || s.id === "platform-runner" || s.id === "runner-sops",
+  );
   const { runner } = plannedWording(plan);
   const parts = [
     ...(runnerStep ? [installs ? `install the ${runner}` : `remove the ${runner}`] : []),
@@ -286,6 +293,7 @@ export async function applyCloudRunner(
         : "The server's runner is removed; the deploy job no longer runs on the server.",
     );
   }
+  reportRunnerSopsOutcome(deps, outcome, plan);
   if (outcome.steps.includes("drills")) {
     deps.reporter.success(
       removesDrills

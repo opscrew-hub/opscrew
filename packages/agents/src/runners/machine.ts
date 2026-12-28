@@ -83,7 +83,14 @@ import {
   runnerRepository,
   runnerWording,
 } from "./repository";
-import { desiredRunner, removeKeptRegistrations, runnerCalls, serverRunnerName } from "./server";
+import {
+  desiredRunner,
+  desiredRunnerSops,
+  removeKeptRegistrations,
+  reportRunnerSopsOutcome,
+  runnerCalls,
+  serverRunnerName,
+} from "./server";
 import { planWhere } from "./words";
 
 /**
@@ -830,6 +837,7 @@ export async function removeRunnerHost(
       `GitHub may still list the runners of ${listText(outcome.stillRegistered)} that OpsCrew removed from ${machine}. Remove them under the repository's Settings → Actions → Runners.`,
     );
   }
+  reportRunnerSopsOutcome(deps, outcome);
   await forgetRecord(deps.paths, name);
   deps.reporter.success(
     `Removed the runner machine ${name}; this computer no longer keeps its login.`,
@@ -1098,12 +1106,13 @@ export async function applyMachineRunner(
   if (arch !== record.arch) await updateRunnerHost(deps.paths, name, (r) => ({ ...r, arch }));
   await requirePlannedArch(deps.paths.root, plan, arch);
   const runner = await desiredRunner(plan, { arch, host: record.login.host }, repository);
+  const sops = desiredRunnerSops(plan, arch);
   const app = plan.app.name;
   const hostPlan = planRunnerHost(
     facts,
     {
       repositoryUrl: repositoryUrl(repository),
-      runners: [{ app, runner }],
+      runners: [{ app, runner, ...(sops !== undefined ? { sops } : {}) }],
       ...hardeningOf(record.harden, session),
     },
     command,
@@ -1129,6 +1138,7 @@ export async function applyMachineRunner(
     deps.reporter.success(
       `The runner of ${app} is installed on ${machine}; the deploy job runs there now and reaches the server over SSH.`,
     );
+    reportRunnerSopsOutcome(deps, outcome, plan);
   }
   return outcome;
 }
@@ -1199,6 +1209,7 @@ async function removeRunnerFrom(
     });
   }
   deps.reporter.success(`Removed the runner of ${app} from ${machine}.`);
+  reportRunnerSopsOutcome(deps, outcome, plan);
   return outcome;
 }
 

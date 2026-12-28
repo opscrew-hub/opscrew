@@ -184,6 +184,12 @@ import {
   publicSshRules,
 } from "./public-ssh";
 import {
+  blockedRunnerSopsStep,
+  hasRunnerSops,
+  runnerSopsRemovalStep,
+  runnerSopsStep,
+} from "./runner-sops";
+import {
   SERVER_FIREWALL_NETWORKS_FILE,
   SERVER_FIREWALL_RULES,
   SERVER_FIREWALL_SERVICE,
@@ -252,6 +258,8 @@ import {
   type DesiredRunner,
   type DesiredRunnerHost,
   DesiredRunnerHostSchema,
+  type DesiredRunnerSops,
+  DesiredRunnerSopsSchema,
   DesiredUptimeReportSchema,
   EnvNameSchema,
   HOST_PLAN_SCHEMA_VERSION,
@@ -2569,6 +2577,7 @@ function allBlocked(desired: DesiredHost): HostStep[] {
       : []),
   ];
   if (desired.runner !== undefined) steps.push(blockedRunnerStep(desired.runner, reason));
+  if (desired.sops !== undefined) steps.push(blockedRunnerSopsStep(desired.sops, reason));
   if (desired.tunnel !== undefined) {
     steps.push(step("tunnel-connector", TITLES.tunnel, "blocked", {}, reason));
   }
@@ -2778,7 +2787,15 @@ export function planHost(
     d.autoscaleApart === true
       ? undefined
       : autoscaleStep(ctx.facts.autoscale, d.app, d.autoscale, d.planCopies),
-    ownRunnerStep(ctx, d.app, d.runner, d.repositoryUrl),
+    ...(d.runner === undefined
+      ? [
+          runnerSopsStep(f, d.app, d.sops, "root"),
+          ownRunnerStep(ctx, d.app, d.runner, d.repositoryUrl),
+        ]
+      : [
+          ownRunnerStep(ctx, d.app, d.runner, d.repositoryUrl),
+          runnerSopsStep(f, d.app, d.sops, "root"),
+        ]),
     tunnelStep(ctx),
     portainerStep(ctx),
   ].filter((item): item is HostStep => item !== undefined);
@@ -2920,6 +2937,7 @@ function secondAppBlocked(desired: DesiredHost): HostStep[] {
         ]
       : []),
     ...(desired.runner !== undefined ? [blockedRunnerStep(desired.runner, reason)] : []),
+    ...(desired.sops !== undefined ? [blockedRunnerSopsStep(desired.sops, reason)] : []),
   ];
 }
 
@@ -3065,7 +3083,15 @@ function secondAppPlan(
     // The settings are the server's, but each app asks for them itself, so no other app's plan has
     // to change for this one.
     tuning?.step,
-    runner === undefined ? undefined : ownedRunner(ctx, runner, d.repositoryUrl),
+    ...(d.runner === undefined
+      ? [
+          runnerSopsStep(f, d.app, d.sops, "login"),
+          runner === undefined ? undefined : ownedRunner(ctx, runner, d.repositoryUrl),
+        ]
+      : [
+          runner === undefined ? undefined : ownedRunner(ctx, runner, d.repositoryUrl),
+          runnerSopsStep(f, d.app, d.sops, "login"),
+        ]),
   ].filter((item): item is HostStep => item !== undefined);
   return setup(steps, found);
 }
@@ -3189,6 +3215,11 @@ export function planTeardown(
   // The runner goes first, so no deploy job runs while the app is removed.
   const runner = runnerOf(f, app);
   if (runner !== undefined) {
+    if (hasRunnerSops(runner.sops) && repository !== undefined) {
+      steps.push(
+        runnerSopsRemovalStep(app, image === undefined ? {} : { runAs: "login" }, "", "app"),
+      );
+    }
     steps.push(
       repository === undefined
         ? keptRunner(runner, command, "app")
@@ -3666,15 +3697,19 @@ export function planUndo(
   // Each app's teardown removes its runner; one left behind goes here. Another repository's
   // runner blocks the undo, whether OpsCrew's record lists the runners or not; with the
   // repository unknown, each runner stays and is named.
-  const runners = f.runners.map((runner) =>
-    repository === undefined
-      ? keptRunner(runner, command, "shared")
-      : ownedRunner(
-          { facts: f, found, findings },
-          runnerRemovalStep(runner, { removeParent: runnersDirMade(f) }, "", "shared"),
-          repository,
-        ),
-  );
+  const runners = f.runners.flatMap((runner) => {
+    const remove =
+      repository === undefined
+        ? keptRunner(runner, command, "shared")
+        : ownedRunner(
+            { facts: f, found, findings },
+            runnerRemovalStep(runner, { removeParent: runnersDirMade(f) }, "", "shared"),
+            repository,
+          );
+    return repository !== undefined && hasRunnerSops(runner.sops)
+      ? [runnerSopsRemovalStep(runner.app, {}, "", "shared"), remove]
+      : [remove];
+  });
   if (repository === undefined || entry("github-runner") || entry("platform-runner")) {
     steps.push(...runners);
   }
@@ -5971,6 +6006,7 @@ export function planRunner(
   input: {
     app: string;
     runner?: AnyRunner;
+    sops?: DesiredRunnerSops;
     drills?: DesiredDrills;
     drillsStorageRoot?: string;
     drillImage: string;
@@ -5979,6 +6015,7 @@ export function planRunner(
   const f = RunnerFactsSchema.safeParse(facts);
   const app = AppNameSchema.safeParse(input.app);
   const runner = input.runner === undefined ? undefined : AnyRunnerSchema.safeParse(input.runner);
+  const sops = input.sops === undefined ? undefined : DesiredRunnerSopsSchema.safeParse(input.sops);
   const drills =
     input.drills === undefined ? undefined : DesiredDrillsSchema.safeParse(input.drills);
   const storageRootValid =
@@ -5989,6 +6026,7 @@ export function planRunner(
     !f.success ||
     !app.success ||
     runner?.success === false ||
+    sops?.success === false ||
     drills?.success === false ||
     !storageRootValid ||
     !PINNED_IMAGE_RE.test(input.drillImage)
@@ -5997,6 +6035,8 @@ export function planRunner(
       hint: "Inspect the server again with OpsCrew before planning.",
     });
   }
+  const runnerInstall = runnerStep(f.data, app.data, runner?.data, "login");
+  const sopsStep = runnerSopsStep(f.data, app.data, sops?.data, "login");
   const steps = [
     drillsFor(
       f.data.drills,
@@ -6005,7 +6045,8 @@ export function planRunner(
       { image: input.drillImage },
       input.drillsStorageRoot,
     ),
-    runnerStep(f.data, app.data, runner?.data, "login"),
+    // When removing both runner and sops, remove sops first so it can emit the removed recipient before rm -rf.
+    ...(runner?.data === undefined ? [sopsStep, runnerInstall] : [runnerInstall, sopsStep]),
   ].filter((item): item is HostStep => item !== undefined);
   const plan: HostPlan = {
     schemaVersion: HOST_PLAN_SCHEMA_VERSION,
@@ -6083,7 +6124,11 @@ export function planRunnerHost(
         ? []
         : [packageRepairStep(f), dockerStep(ctx), deployUserStep(ctx, d.repositoryUrl)]),
       ...hardening,
-      ...runners.map(({ app, runner }) => ownRunnerStep(ctx, app, runner, d.repositoryUrl)),
+      ...runners.flatMap(({ app, runner, sops }) => {
+        const runnerSt = ownRunnerStep(ctx, app, runner, d.repositoryUrl);
+        const sopsSt = runnerSopsStep(f, app, sops, "root");
+        return runner === undefined ? [sopsSt, runnerSt] : [runnerSt, sopsSt];
+      }),
     ],
     ctx.found,
   );

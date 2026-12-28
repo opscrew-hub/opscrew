@@ -569,6 +569,7 @@ export {
   otherActiveApps,
   type RunnerFact,
   type RunnerFacts,
+  type RunnerSopsFact,
   readableRecords,
   runnerOf,
   type StorageDevice,
@@ -923,6 +924,14 @@ export {
   PublicSshParamsSchema,
 } from "./public-ssh";
 export {
+  hasRunnerSops,
+  parseRemovedRunnerAgeRecipient,
+  parseRunnerAgeRecipient,
+  RUNNER_SOPS_DIR_NAME,
+  runnerSopsDir,
+  runnerSopsPaths,
+} from "./runner-sops";
+export {
   readServerFirewallNetworks,
   SERVER_FIREWALL_NETWORKS_FILE,
   SERVER_FIREWALL_RULES,
@@ -1083,6 +1092,8 @@ export {
   DesiredPoolSchema,
   type DesiredRunner,
   type DesiredRunnerHost,
+  type DesiredRunnerSops,
+  DesiredRunnerSopsSchema,
   type DesiredUptimeReport,
   type DesiredWebAutoscale,
   type DesiredWorkerScaling,
