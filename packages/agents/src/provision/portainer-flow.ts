@@ -65,6 +65,7 @@ import {
   snapshotScheduleOf,
 } from "@opscrew/plan-schema";
 import { parse } from "yaml";
+import { resolveSwarmAddonEnv } from "../addons/swarm-env";
 import { deploySetupCheck, provisionCheck, resumeCheck } from "../check/provision";
 import { provisionUptime, type UptimeStep } from "../check/uptime";
 import type { PhaseDeps } from "../context";
@@ -2414,9 +2415,11 @@ export async function reconcilePortainerSwarmAddons(
         allowDestroy: true,
       });
     } else if (rendered !== undefined) {
+      const addonEnv = await resolveSwarmAddonEnv(deps, plan, rendered.kind, rendered.envKeys);
       await applySwarmAddonStack(client, addonPlan, {
         approvedHash: addonHash,
         compose: rendered.compose,
+        env: addonEnv,
       });
     }
     await deps.audit.append({

@@ -2222,10 +2222,11 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
     });
     const withoutBeszel = DeployPlanSchema.parse({ ...base, observability: undefined });
 
-    const deployedAddons: string[] = [];
+    const deployedAddons: { command: string; input?: string }[] = [];
     const removedAddons: string[] = [];
     const deployedApps = new Set<string>();
     let beszelPresent = false;
+    let beszelSpecHash = "";
     let serviceLabelLines: string[] = [];
 
     const makeAddonRemote = (): RemoteExec => {
@@ -2241,15 +2242,33 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
         host: "203.0.113.10",
         async run(command, options) {
           if (command.includes('index .Spec.Labels "com.docker.stack.namespace"')) {
+            const lines = [
+              ...serviceLabelLines,
+              ...(beszelPresent
+                ? [
+                    `opscrew-beszel dev.opscrew.addon-stack=beszel${beszelSpecHash ? ` dev.opscrew.addon-spec-sha256=${beszelSpecHash}` : ""}`,
+                  ]
+                : []),
+            ];
             return {
               exitCode: 0,
-              stdout: serviceLabelLines.join("\n"),
+              stdout: lines.join("\n"),
               stderr: "",
               timedOut: false,
             };
           }
+          if (command.includes("swarm-addon-write") && command.includes("opscrew-beszel")) {
+            const m = /dev\.opscrew\.addon-spec-sha256:\s*"?([0-9a-f]{64})"?/.exec(
+              options?.input ?? "",
+            );
+            if (m?.[1]) beszelSpecHash = m[1];
+            return { exitCode: 0, stdout: "", stderr: "", timedOut: false };
+          }
           if (command.includes("docker stack deploy") && command.includes("'opscrew-beszel'")) {
-            deployedAddons.push(command);
+            deployedAddons.push({
+              command,
+              ...(options?.input === undefined ? {} : { input: options.input }),
+            });
             beszelPresent = true;
             return { exitCode: 0, stdout: "", stderr: "", timedOut: false };
           }
@@ -2270,12 +2289,30 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
       };
     };
 
-    // 1. First provision deploys dedicated `opscrew-beszel` stack.
+    // 1. First provision deploys dedicated `opscrew-beszel` stack with real non-empty secrets streamed on stdin (B3).
     await provisionOwnSwarm(deps, withBeszel, {
       services: { own: { remote: makeAddonRemote } },
     });
     expect(deployedAddons).toHaveLength(1);
     expect(beszelPresent).toBe(true);
+    const stdinMap = Object.fromEntries(
+      (deployedAddons[0]?.input ?? "")
+        .split("\n")
+        .filter((l) => l.includes("\t"))
+        .map((l) => {
+          const [k, v = ""] = l.split("\t");
+          return [k, Buffer.from(v, "base64").toString("utf8")];
+        }),
+    );
+    expect(stdinMap.BESZEL_KEY).toMatch(/^ssh-ed25519 /);
+    expect(stdinMap.BESZEL_TOKEN).toMatch(/^[0-9a-f]{48}$/);
+    expect(stdinMap.BESZEL_PASSWORD?.length).toBeGreaterThanOrEqual(24);
+    expect(stdinMap.BESZEL_USER_EMAIL).toBe("admin@opscrew.invalid");
+    // Secrets were registered with the redactor and never leaked into command text.
+    expect(deployedAddons[0]?.command).not.toContain(stdinMap.BESZEL_TOKEN ?? "");
+    expect(deps.redactor.redact(`tok=${stdinMap.BESZEL_TOKEN}`)).not.toContain(
+      stdinMap.BESZEL_TOKEN ?? "",
+    );
 
     // 2. Second app on the same Swarm enables Beszel -> reuses existing `opscrew-beszel`.
     const dir2 = await mkdtemp(join(tmpdir(), "opscrew-own-swarm-addons2-"));

@@ -142,11 +142,23 @@ stateful preview services, isolated `edge`/`internal` overlay networks):
 
 - **Target-enforced bounds (no raw Docker credentials in CI):** `opscrew provision` installs a
   dedicated forced-command SSH key (`restrict,command="/usr/local/libexec/opscrew-swarm-preview <app>"`)
-  and a SHA-256 hashed preview recipe on the preview Swarm manager through a hash-bound host plan.
-- **Strict input validation:** the forced command renders the preview stack itself from the approved
-  recipe and accepts **only** a pull request number and a digest-pinned image reference. Stack
-  files, flags, paths, tags, out-of-prefix stack names, tampered recipes, and requests exceeding the
-  configured preview cap are refused on the target, and production stacks are never touched.
+  and a SHA-256 hashed preview recipe on the preview Swarm manager through a hash-bound host plan
+  (installed as root using `sudo -n` / root login, with `authorized_keys` installed for the
+  recorded SSH login user via `getent` + symlink checks).
+- **Per-app preview edge stack and routing:** `opscrew provision` deploys a dedicated
+  `opscrew-<app>-preview-edge` stack (Caddy pinned to `dataNodeId`, joined to the
+  `opscrew-<app>-preview-edge` overlay network, mounting the preview `sites/` folder and optional
+  Cloudflare Origin CA cert or `cloudflared` tunnel connector) and manages wildcard DNS
+  (`*.<preview-domain>`) or the Cloudflare Tunnel route when Cloudflare credentials are configured.
+  The forced command reloads the preview edge Caddy on every `up` and `down`, cleans up preview
+  named volumes when stacks are removed, and `opscrew destroy` tears down both the preview edge
+  stack and its overlay network.
+- **Strict input validation and bounds:** the forced command renders the preview stack itself from
+  the approved recipe, parses env files safely without shell sourcing, enforces `MEMORY_CAP_MB`
+  against the stack's service limits, and accepts **only** a pull request number and a
+  digest-pinned image reference. Stack files, flags, paths, tags, out-of-prefix stack names,
+  tampered recipes, and requests exceeding the configured preview cap are refused on the target,
+  and production stacks are never touched.
 - **Why Portainer Swarm stays refused for now:** Portainer's stack webhook only redeploys one
   pre-existing stack, and creating per-PR stacks from GitHub Actions would require exposing
   `PORTAINER_API_KEY` to CI, which ADR 0026 and OpsCrew's safety model forbid. Previews on a
@@ -159,20 +171,35 @@ Self-hosted monitoring (`observability.monitoring`), Beszel (`observability.besz
 only — Portainer (`portainer`) each deploy as a **dedicated Swarm stack** (`opscrew-<addon>`),
 separate from your app stack so add-on updates never restart your app:
 
-- **Global monitoring agents without `network_mode: host`:** Grafana Alloy and the Beszel agent run
-  with `deploy.mode: global`, constrained to `node.platform.os == linux`, with read-only `/proc` and
-  `/sys` bind mounts and no `network_mode: host` (which `docker stack deploy` does not support).
-- **Never a raw Docker socket — allowlist proxy only:** no monitoring or add-on agent mounts
-  `/var/run/docker.sock`, not even `:ro`. Each agent reads Docker metrics through a dedicated
-  per-node allowlist proxy service that permits only the exact read endpoints that agent requires
-  and publishes no port.
-- **Pinned stateful hubs:** Grafana, Prometheus, Loki, Beszel hub, Gitea, Headscale, and Portainer
-  run with `replicas: 1`, `order: stop-first`, pinned to `dataNodeId`.
-- **Shared across multiple apps with safe teardown:** an app that enables an add-on adds the label
-  `dev.opscrew.addon.<addon>` to its `app` service. A second app on the same Swarm reuses the
-  existing `opscrew-<addon>` stack as-is. Turning an add-on off or destroying an app removes the
-  add-on stack only when no other app stack on the Swarm still carries that label; otherwise the
-  stack stays and the plan names the apps still using it.
+- **Global monitoring agents with Swarm configs and no `network_mode: host`:** Grafana Alloy and
+  the Beszel agent run with `deploy.mode: global`, constrained to `node.platform.os == linux`, with
+  read-only `/proc` and `/sys` bind mounts and no `network_mode: host` (which `docker stack deploy`
+  does not support). On your own Swarm, agent and proxy configs are distributed to worker nodes via
+  content-hashed top-level Swarm `configs:` (never relative host bind mounts). Outbound-pushing
+  agents (`grafana-cloud` Alloy and external-hub `beszel` agent) join a non-internal `egress`
+  overlay network so they can reach external endpoints while `docker-proxy` stays internal-only.
+- **Never a raw Docker socket — allowlist proxy only:** no monitoring or add-on service mounts
+  `/var/run/docker.sock`, not even `:ro`. Each agent (and Own Swarm's `opscrew-portainer`) reads
+  Docker strictly through a dedicated allowlist proxy service (`docker-proxy`) that permits only
+  the read endpoints required and publishes no port.
+- **Pinned stateful hubs and UI access:** Grafana (`dataNodeId:3000`), Beszel hub
+  (`dataNodeId:8090`), Gitea (`dataNodeId:3000`, plus optional SSH port), Headscale
+  (`dataNodeId:8080`, with rendered `config.yaml` via Swarm `configs:` / tmpfs), and Portainer
+  (`dataNodeId:9443`, backed by the read-only `docker-proxy`) run with `replicas: 1`,
+  `order: stop-first`, pinned to `dataNodeId` with host-mode port publishing. Because Docker Swarm
+  ignores `host_ip` bindings, restrict these ports in your data node's firewall and access them
+  over SSH port-forwarding, a private network, or a reverse proxy / Cloudflare Tunnel.
+- **Managed secrets and fail-closed env validation:** add-on credentials (`OPSCREW_GRAFANA_PASSWORD`,
+  `GITEA_SECRET_KEY`, Beszel hub/agent secrets, `GRAFANA_API_KEY`) are generated or loaded from
+  OpsCrew's local `0600` secret store (redacted from all output) and streamed at deploy time; if
+  any required variable is missing or empty, OpsCrew refuses to deploy the stack.
+- **Shared across multiple apps, managed markers, and in-place updates:** every OpsCrew-managed
+  add-on service carries `dev.opscrew.addon-stack=<addon>` and `dev.opscrew.addon-spec-sha256`
+  labels, so OpsCrew never mistakes a user's app stack (such as an app named `monitoring`) for an
+  add-on. A second app reuses an unchanged add-on stack as-is, and updates pins, memory limits, or
+  configs in place when the spec hash changes. Turning an add-on off or destroying an app removes
+  the add-on stack only when no other app stack on the Swarm still carries
+  `dev.opscrew.addon.<addon>`; otherwise the stack stays and the plan names the apps still using it.
 - **Portainer Swarm permissions note:** add-on stacks that mount host paths (`/proc`, `/sys`, or the
   allowlist proxy's Docker socket) require a Portainer Admin API token or Portainer's
   `AllowBindMountsForRegularUsers` setting enabled on the environment.

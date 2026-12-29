@@ -4,6 +4,7 @@ import {
   applySwarmPlan,
   applySwarmSnapshotSchedule,
   inspectOwnSwarmSnapshotSchedule,
+  inspectSwarmAddonState,
   inspectSwarmHost,
   planSwarmAddonRemove,
   planSwarmRemove,
@@ -12,7 +13,6 @@ import {
   type SwarmAddonName,
   swarmAddonPlanHash,
   swarmAddonStackName,
-  swarmAddonUsers,
   swarmPlanHash,
   swarmSnapshotScheduleHash,
   swarmStackName,
@@ -240,10 +240,11 @@ export async function destroyOwnSwarm(
   const existingAddonStacks = SWARM_ADDON_NAMES.filter((addon) =>
     facts.stacks.some((s) => s.name === swarmAddonStackName(addon)),
   );
-  const initialAddonUsers =
+  const initialAddonState =
     existingAddonStacks.length > 0
-      ? await swarmAddonUsers(session.remote)
-      : ({} as Record<string, string[]>);
+      ? await inspectSwarmAddonState(session.remote)
+      : { users: {} as Record<string, string[]>, managedStacks: {} };
+  const initialAddonUsers = initialAddonState.users;
   const enabledAddons = new Set<SwarmAddonName>(enabledSwarmAddons(plan));
 
   const removeUnusedAddons = async (): Promise<{
@@ -255,10 +256,13 @@ export async function destroyOwnSwarm(
     for (const addon of existingAddonStacks) {
       const users = initialAddonUsers[addon] ?? [];
       if (!enabledAddons.has(addon) && !users.includes(stackName)) continue;
+      // L2: never remove a stack named `opscrew-<addon>` that lacks OpsCrew's managed add-on marker.
+      if (initialAddonState.managedStacks[swarmAddonStackName(addon)]?.addon !== addon) continue;
       const addonPlan = planSwarmAddonRemove(facts, {
         addon,
         ownerStack: stackName,
         users,
+        managedStacks: initialAddonState.managedStacks,
       });
       if (addonPlan.action === "keep") {
         deps.reporter.info(

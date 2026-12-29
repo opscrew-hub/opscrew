@@ -1494,4 +1494,82 @@ describe("planSwarmAddonStack & applySwarmAddonStack (Feature 113, T11313, FR-11
     expect(blocked.changes[0]?.state).toBe("blocked");
     expect(blocked.changes[0]?.reason).toContain("not created by OpsCrew");
   });
+
+  it("fails closed on missing/empty add-on envKeys (B3) and updates existing managed stacks in place when compose changes (L3)", async () => {
+    const WITH_ENV = `${SWARM_ADDON_MANAGED_MARKER}\nversion: "3.8"\nservices:\n  grafana:\n    image: grafana/grafana:13.3.0\n    environment:\n      GF_SECURITY_ADMIN_PASSWORD: "\${OPSCREW_GRAFANA_PASSWORD}"\n`;
+    const UPDATED_ENV = `${SWARM_ADDON_MANAGED_MARKER}\nversion: "3.8"\nservices:\n  grafana:\n    image: grafana/grafana:13.4.0\n    environment:\n      GF_SECURITY_ADMIN_PASSWORD: "\${OPSCREW_GRAFANA_PASSWORD}"\n`;
+
+    const createPlan = planSwarmAddonStack(
+      { stacks: [] },
+      {
+        app: "shop",
+        addon: "monitoring",
+        environmentId: 3,
+        swarmId: "swarm-1",
+        action: "install",
+        compose: WITH_ENV,
+      },
+    );
+    const updated: { id: number; env: readonly { name: string; value: string }[] }[] = [];
+    const client = {
+      createSwarmStringStack: async () => ({ id: 99, name: "opscrew-monitoring" }) as never,
+      updateStringStack: async (
+        id: number,
+        _eid: number,
+        input: { env: readonly { name: string; value: string }[] },
+      ) => {
+        updated.push({ id, env: input.env });
+        return { id, name: "opscrew-monitoring" } as never;
+      },
+      removeStack: async () => "removed" as const,
+    };
+
+    // B3: refuses missing or empty OPSCREW_GRAFANA_PASSWORD
+    await expect(
+      applySwarmAddonStack(client, createPlan, {
+        approvedHash: stackPlanHash(createPlan),
+        compose: WITH_ENV,
+        env: {},
+      }),
+    ).rejects.toThrow(/missing required environment value \(OPSCREW_GRAFANA_PASSWORD\)/);
+    await expect(
+      applySwarmAddonStack(client, createPlan, {
+        approvedHash: stackPlanHash(createPlan),
+        compose: WITH_ENV,
+        env: { OPSCREW_GRAFANA_PASSWORD: "" },
+      }),
+    ).rejects.toThrow(/OPSCREW_GRAFANA_PASSWORD/);
+
+    // L3: when compose changes on an existing managed stack, plans action "update" and calls updateStringStack
+    const updatePlan = planSwarmAddonStack(
+      {
+        stacks: [
+          { id: 99, name: "opscrew-monitoring", status: 1, envKeys: [], deploymentStatus: [] },
+        ],
+        existingCompose: WITH_ENV,
+      },
+      {
+        app: "shop",
+        addon: "monitoring",
+        environmentId: 3,
+        swarmId: "swarm-1",
+        action: "install",
+        compose: UPDATED_ENV,
+      },
+    );
+    expect(updatePlan.changes[0]).toMatchObject({
+      id: "addon-stack",
+      state: "change",
+      params: { action: "update", name: "opscrew-monitoring", stackId: 99 },
+    });
+    const res = await applySwarmAddonStack(client, updatePlan, {
+      approvedHash: stackPlanHash(updatePlan),
+      compose: UPDATED_ENV,
+      env: { OPSCREW_GRAFANA_PASSWORD: "real-secret-value" },
+    });
+    expect(res).toEqual({ applied: true, stackId: 99 });
+    expect(updated).toEqual([
+      { id: 99, env: [{ name: "OPSCREW_GRAFANA_PASSWORD", value: "real-secret-value" }] },
+    ]);
+  });
 });

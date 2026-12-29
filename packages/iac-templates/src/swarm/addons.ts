@@ -20,7 +20,12 @@
  * - `portainer` add-on stays refused on `target.provider === "portainer"`.
  */
 import { OpsCrewError, sha256Hex } from "@opscrew/core";
-import { ADDON_MEMORY_DEFAULTS, type DeployPlan } from "@opscrew/plan-schema";
+import {
+  ADDON_MEMORY_DEFAULTS,
+  type DeployPlan,
+  type HeadscaleSettings,
+  MONITORING_GRAFANA_PORT,
+} from "@opscrew/plan-schema";
 import { stringify } from "yaml";
 import {
   allowedPathPattern,
@@ -29,8 +34,11 @@ import {
   PROXY_VOLUME,
   renderProxyCaddyfile,
 } from "../addons/proxy";
+import { GITEA_HTTP_PORT, GITEA_SSH_CONTAINER_PORT } from "../gitea/compose";
+import { HEADSCALE_HTTP_PORT, renderHeadscaleAddonConfig } from "../headscale/compose";
 import { IMAGES } from "../pins";
 import { composeLiteral, serviceLogging } from "../runtime/services";
+import { BESZEL_PORT, PORTAINER_PORT } from "../tunnel";
 import { planFilePath } from "../workflow/shared";
 import type { SwarmRefusal } from "./ignored";
 import { swarmStackEnvKeys } from "./stack";
@@ -52,11 +60,18 @@ export const SWARM_ADDON_LABEL_PREFIX = "dev.opscrew.addon.";
 /** Header marker proving a Swarm add-on stack was created and is managed by OpsCrew. */
 export const SWARM_ADDON_MANAGED_MARKER = "# OpsCrew-Managed: swarm-addon";
 
+/** Service label proving a Swarm stack belongs to an OpsCrew-managed add-on (L2). */
+export const SWARM_ADDON_STACK_LABEL = "dev.opscrew.addon-stack";
+
+/** Service label recording the content hash of a managed add-on stack so updates apply in place (L3). */
+export const SWARM_ADDON_SPEC_HASH_LABEL = "dev.opscrew.addon-spec-sha256";
+
 /** Add-ons whose global agent or proxy mounts host paths (`/proc`, `/sys`, `/var/run/docker.sock`). */
 export const SWARM_BIND_MOUNT_ADDONS: ReadonlySet<SwarmAddonKind> = new Set([
   "monitoring",
   "beszel",
   "grafana-cloud",
+  "portainer",
 ]);
 
 const NODE_ID_RE = /^[a-z0-9]{25}$/;
@@ -142,12 +157,26 @@ export interface RenderedSwarmAddonStack {
   /** v3.8 Swarm stack YAML prefixed with {@link SWARM_ADDON_MANAGED_MARKER}. */
   compose: string;
   composeSha256: string;
+  /** Content hash stamped as `dev.opscrew.addon-spec-sha256` on every add-on service (L3). */
+  specSha256: string;
   /** Non-secret config files written beside the stack file when `configs === "file"`. */
   configFiles: { path: string; content: string; sha256: string }[];
   /** Sorted environment variable names interpolated by `compose` (never values). */
   envKeys: string[];
   /** Whether the stack includes host bind mounts (`/proc`, `/sys`, or proxy socket). */
   usesHostBindMounts: boolean;
+}
+
+/** Content-hashed Swarm config name (max 64 chars) matching `stack.ts` (B4). */
+function addonSwarmConfigName(kind: SwarmAddonKind, key: string, content: string): string {
+  const hash = sha256Hex(content).slice(0, 12);
+  const prefix = `opscrew-${kind}-${key}`.slice(0, 64 - hash.length - 1);
+  return `${prefix}-${hash}`;
+}
+
+/** Compose v3.8 host-mode port publishing entry pinned to `dataNodeId` (B5). */
+function hostPort(published: number, target = published): Record<string, unknown> {
+  return { target, published, protocol: "tcp", mode: "host" };
 }
 
 function pinnedStatefulDeploy(memoryMb: number, dataNodeId: string): Record<string, unknown> {
@@ -195,6 +224,7 @@ function swarmDockerProxyService(
   memoryMb: number,
   configsMode: "file" | "inline",
   caddyfileContent: string,
+  deployOverride?: Record<string, unknown>,
 ): Record<string, unknown> {
   const baseVolumes: unknown[] = [
     "/var/run/docker.sock:/var/run/docker.sock",
@@ -202,16 +232,18 @@ function swarmDockerProxyService(
     { type: "tmpfs", target: "/data" },
     { type: "tmpfs", target: "/config" },
   ];
+  const deploy = deployOverride ?? globalLinuxDeploy(memoryMb);
   if (configsMode === "file") {
     return {
       image: IMAGES.caddy.ref,
-      volumes: [`./configs/proxy-caddyfile:/etc/caddy/Caddyfile:ro`, ...baseVolumes],
+      configs: [{ source: "proxy_caddyfile", target: "/etc/caddy/Caddyfile" }],
+      volumes: baseVolumes,
       read_only: true,
       cap_drop: ["ALL"],
       cap_add: ["NET_BIND_SERVICE"],
       logging: serviceLogging(),
       networks: ["internal"],
-      deploy: globalLinuxDeploy(memoryMb),
+      deploy,
     };
   }
   const b64 = Buffer.from(caddyfileContent, "utf8").toString("base64");
@@ -230,7 +262,7 @@ function swarmDockerProxyService(
     cap_add: ["NET_BIND_SERVICE"],
     logging: serviceLogging(),
     networks: ["internal"],
-    deploy: globalLinuxDeploy(memoryMb),
+    deploy,
   };
 }
 
@@ -282,6 +314,7 @@ function swarmAlloyAgentService(
   configsMode: "file" | "inline",
   alloyConfig: string,
   extraEnv: Record<string, string>,
+  networks: readonly string[] = ["internal"],
 ): Record<string, unknown> {
   const baseVolumes: unknown[] = [
     "/proc:/host/proc:ro",
@@ -297,10 +330,11 @@ function swarmAlloyAgentService(
       image: IMAGES.alloy.ref,
       command: ["run", "/etc/alloy/config.alloy", "--disable-reporting"],
       environment: env,
-      volumes: ["./configs/config.alloy:/etc/alloy/config.alloy:ro", ...baseVolumes],
+      configs: [{ source: "alloy_config", target: "/etc/alloy/config.alloy" }],
+      volumes: baseVolumes,
       cap_drop: ["ALL"],
       logging: serviceLogging(),
-      networks: ["internal"],
+      networks: [...networks],
       deploy: globalLinuxDeploy(memoryMb),
     };
   }
@@ -318,7 +352,7 @@ function swarmAlloyAgentService(
     volumes: [{ type: "tmpfs", target: "/run/opscrew-alloy" }, ...baseVolumes],
     cap_drop: ["ALL"],
     logging: serviceLogging(),
-    networks: ["internal"],
+    networks: [...networks],
     deploy: globalLinuxDeploy(memoryMb),
   };
 }
@@ -354,9 +388,15 @@ export function renderSwarmAddonStack(
 
   const stackName = swarmAddonStackName(kind);
   const configFiles: { path: string; content: string; sha256: string }[] = [];
-  const addConfig = (key: string, content: string) => {
+  const configsDoc: Record<string, { name: string; file: string }> = {};
+  const addConfig = (sourceKey: string, fileKey: string, content: string) => {
     if (options.configs === "file") {
-      configFiles.push({ path: `configs/${key}`, content, sha256: sha256Hex(content) });
+      const path = `configs/${fileKey}`;
+      configFiles.push({ path, content, sha256: sha256Hex(content) });
+      configsDoc[sourceKey] = {
+        name: addonSwarmConfigName(kind, sourceKey, content),
+        file: `./${path}`,
+      };
     }
   };
 
@@ -372,8 +412,8 @@ export function renderSwarmAddonStack(
     const mem = plan.observability?.monitoring?.memoryMb ?? ADDON_MEMORY_DEFAULTS.monitoring;
     const proxyCaddy = renderProxyCaddyfile("grafana-cloud");
     const alloyCfg = swarmAlloyConfig("monitoring");
-    addConfig("proxy-caddyfile", proxyCaddy);
-    addConfig("config.alloy", alloyCfg);
+    addConfig("proxy_caddyfile", "proxy-caddyfile", proxyCaddy);
+    addConfig("alloy_config", "config.alloy", alloyCfg);
 
     services.prometheus = {
       image: IMAGES.prometheus.ref,
@@ -399,6 +439,7 @@ export function renderSwarmAddonStack(
     };
     services.grafana = {
       image: IMAGES.grafana.ref,
+      ports: [hostPort(MONITORING_GRAFANA_PORT)],
       environment: {
         GF_SECURITY_ADMIN_USER: "admin",
         GF_SECURITY_ADMIN_PASSWORD: "${OPSCREW_GRAFANA_PASSWORD}",
@@ -420,6 +461,7 @@ export function renderSwarmAddonStack(
       options.configs,
       alloyCfg,
       {},
+      ["internal"],
     );
     volumes.prometheus_data = {};
     volumes.loki_data = {};
@@ -430,12 +472,19 @@ export function renderSwarmAddonStack(
     const beszel = plan.observability?.beszel;
     const mem = beszel?.memoryMb ?? ADDON_MEMORY_DEFAULTS.beszel;
     const proxyCaddy = renderProxyCaddyfile("beszel");
-    addConfig("proxy-caddyfile", proxyCaddy);
+    addConfig("proxy_caddyfile", "proxy-caddyfile", proxyCaddy);
 
     const hubMode = beszel?.mode !== "agent";
     if (hubMode) {
       services.beszel = {
         image: IMAGES.beszel.ref,
+        ports: [hostPort(BESZEL_PORT)],
+        environment: {
+          USER_EMAIL: "${BESZEL_USER_EMAIL}",
+          USER_PASSWORD: "${BESZEL_PASSWORD}",
+          CONTAINER_DETAILS: "false",
+          DISABLE_SSH: "true",
+        },
         volumes: ["beszel_data:/beszel_data"],
         cap_drop: ["ALL"],
         logging: serviceLogging(),
@@ -443,20 +492,25 @@ export function renderSwarmAddonStack(
         deploy: pinnedStatefulDeploy(mem.hub, options.dataNodeId),
       };
       volumes.beszel_data = {};
+    } else {
+      // External hub: agent needs outbound internet egress to reach the external Beszel hub (B5).
+      networks.egress = { driver: "overlay" };
     }
     services["docker-proxy"] = swarmDockerProxyService(mem.proxy, options.configs, proxyCaddy);
     services["beszel-agent"] = {
       image: IMAGES.beszelAgent.ref,
       environment: {
         DOCKER_HOST: PROXY_SOCKET,
-        HUB_URL: hubMode ? "http://beszel:8090" : (beszel?.hubUrl ?? "${BESZEL_HUB_URL}"),
+        HUB_URL: hubMode ? `http://beszel:${BESZEL_PORT}` : (beszel?.hubUrl ?? "${BESZEL_HUB_URL}"),
         KEY: "${BESZEL_KEY}",
         TOKEN: "${BESZEL_TOKEN}",
+        DISABLE_SSH: "true",
+        DOCKER_IMAGE_CHECK: "false",
       },
       volumes: ["/proc:/host/proc:ro", "/sys:/host/sys:ro", `${PROXY_VOLUME}:${PROXY_SOCKET_DIR}`],
       cap_drop: ["ALL"],
       logging: serviceLogging(),
-      networks: ["internal"],
+      networks: hubMode ? ["internal"] : ["internal", "egress"],
       deploy: globalLinuxDeploy(mem.agent),
     };
     volumes[PROXY_VOLUME] = {};
@@ -466,57 +520,146 @@ export function renderSwarmAddonStack(
     const mem = gc?.memoryMb ?? ADDON_MEMORY_DEFAULTS.grafanaCloud;
     const proxyCaddy = renderProxyCaddyfile("grafana-cloud");
     const alloyCfg = swarmAlloyConfig("grafana-cloud");
-    addConfig("proxy-caddyfile", proxyCaddy);
-    addConfig("config.alloy", alloyCfg);
+    addConfig("proxy_caddyfile", "proxy-caddyfile", proxyCaddy);
+    addConfig("alloy_config", "config.alloy", alloyCfg);
 
+    // Outbound metrics/logs push requires a non-internal overlay network for internet egress (B5).
+    networks.egress = { driver: "overlay" };
     services["docker-proxy"] = swarmDockerProxyService(mem.proxy, options.configs, proxyCaddy);
-    services.alloy = swarmAlloyAgentService(mem.alloy, options.configs, alloyCfg, {
-      GRAFANA_METRICS_URL: gc?.metrics?.url ?? "${GRAFANA_METRICS_URL}",
-      GRAFANA_METRICS_USER: gc?.metrics?.user ?? "${GRAFANA_METRICS_USER}",
-      GRAFANA_LOGS_URL: gc?.logs?.url ?? "${GRAFANA_LOGS_URL}",
-      GRAFANA_LOGS_USER: gc?.logs?.user ?? "${GRAFANA_LOGS_USER}",
-      GRAFANA_API_KEY: "${GRAFANA_API_KEY}",
-    });
+    services.alloy = swarmAlloyAgentService(
+      mem.alloy,
+      options.configs,
+      alloyCfg,
+      {
+        GRAFANA_METRICS_URL: gc?.metrics?.url ?? "${GRAFANA_METRICS_URL}",
+        GRAFANA_METRICS_USER: gc?.metrics?.user ?? "${GRAFANA_METRICS_USER}",
+        GRAFANA_LOGS_URL: gc?.logs?.url ?? "${GRAFANA_LOGS_URL}",
+        GRAFANA_LOGS_USER: gc?.logs?.user ?? "${GRAFANA_LOGS_USER}",
+        GRAFANA_API_KEY: "${GRAFANA_API_KEY}",
+      },
+      ["internal", "egress"],
+    );
     volumes[PROXY_VOLUME] = {};
   } else if (kind === "gitea") {
-    const memoryMb = plan.gitea?.memoryMb?.gitea ?? 512;
+    const gitea = plan.gitea;
+    const memoryMb = gitea?.memoryMb?.gitea ?? 512;
+    networks.egress = { driver: "overlay" };
+    const ports: Record<string, unknown>[] = [hostPort(GITEA_HTTP_PORT)];
+    if (gitea?.ssh?.enabled === true) {
+      ports.push(hostPort(gitea.ssh.port, GITEA_SSH_CONTAINER_PORT));
+    }
     services.gitea = {
       image: IMAGES.gitea.ref,
+      ports,
       environment: {
+        GITEA__security__INSTALL_LOCK: "true",
         GITEA__server__ROOT_URL: "${GITEA_ROOT_URL}",
         GITEA__security__SECRET_KEY: "${GITEA_SECRET_KEY}",
       },
       volumes: ["gitea_data:/var/lib/gitea"],
       cap_drop: ["ALL"],
       logging: serviceLogging(),
-      networks: ["internal"],
+      networks: ["internal", "egress"],
       deploy: pinnedStatefulDeploy(memoryMb, options.dataNodeId),
     };
     volumes.gitea_data = {};
   } else if (kind === "headscale") {
-    const memoryMb = plan.headscale?.memoryMb ?? 128;
-    services.headscale = {
+    const hs: HeadscaleSettings = plan.headscale ?? {
+      enabled: true,
+      version: "0.29.8",
+      hostname: `mesh.${plan.dns.domain ?? "example.com"}`,
+      baseDomain: "mesh.internal",
+      adminUsers: [],
+      memoryMb: 128,
+    };
+    const headscaleConfig = renderHeadscaleAddonConfig(hs);
+    addConfig("headscale_config", "headscale-config.yaml", headscaleConfig);
+    networks.egress = { driver: "overlay" };
+    const baseHeadscale: Record<string, unknown> = {
       image: IMAGES.headscale.ref,
-      command: ["serve"],
-      volumes: ["headscale_data:/var/lib/headscale"],
+      ports: [hostPort(HEADSCALE_HTTP_PORT)],
+      volumes: [
+        "headscale_data:/var/lib/headscale",
+        { type: "tmpfs", target: "/var/run/headscale" },
+      ],
       cap_drop: ["ALL"],
       logging: serviceLogging(),
-      networks: ["internal"],
-      deploy: pinnedStatefulDeploy(memoryMb, options.dataNodeId),
+      networks: ["internal", "egress"],
+      deploy: pinnedStatefulDeploy(hs.memoryMb, options.dataNodeId),
     };
+    if (options.configs === "file") {
+      services.headscale = {
+        ...baseHeadscale,
+        command: ["serve", "-c", "/etc/headscale/config.yaml"],
+        configs: [{ source: "headscale_config", target: "/etc/headscale/config.yaml" }],
+      };
+    } else {
+      const b64 = Buffer.from(headscaleConfig, "utf8").toString("base64");
+      services.headscale = {
+        ...baseHeadscale,
+        entrypoint: [
+          "/bin/sh",
+          "-c",
+          composeLiteral(
+            `printf '%s' '${b64}' | base64 -d > /run/opscrew-headscale/config.yaml && exec headscale serve -c /run/opscrew-headscale/config.yaml`,
+          ),
+        ],
+        volumes: [
+          { type: "tmpfs", target: "/run/opscrew-headscale" },
+          ...(baseHeadscale.volumes as unknown[]),
+        ],
+      };
+    }
     volumes.headscale_data = {};
   } else if (kind === "portainer") {
-    // Own Swarm only: Portainer CE hub pinned to dataNodeId; never mounts raw /var/run/docker.sock.
+    // Own Swarm only: Portainer CE hub pinned to dataNodeId, backed by OpsCrew's allowlist
+    // docker-proxy on the same dataNodeId (never mounting raw /var/run/docker.sock on portainer).
+    usesHostBindMounts = true;
+    const proxyCaddy = renderProxyCaddyfile("grafana-cloud");
+    addConfig("proxy_caddyfile", "proxy-caddyfile", proxyCaddy);
+    services["docker-proxy"] = swarmDockerProxyService(
+      ADDON_MEMORY_DEFAULTS.grafanaCloud.proxy,
+      options.configs,
+      proxyCaddy,
+      pinnedStatefulDeploy(ADDON_MEMORY_DEFAULTS.grafanaCloud.proxy, options.dataNodeId),
+    );
     services.portainer = {
       image: IMAGES.portainer.ref,
-      command: ["--http-disabled"],
-      volumes: ["portainer_data:/data"],
+      ports: [hostPort(PORTAINER_PORT)],
+      command: ["--http-disabled", "-H", PROXY_SOCKET],
+      volumes: ["portainer_data:/data", `${PROXY_VOLUME}:${PROXY_SOCKET_DIR}`],
       cap_drop: ["ALL"],
       logging: serviceLogging(),
       networks: ["internal"],
       deploy: pinnedStatefulDeploy(256, options.dataNodeId),
     };
     volumes.portainer_data = {};
+    volumes[PROXY_VOLUME] = {};
+  }
+
+  // Compute specSha256 before stamping service labels so updates to pins/memory/configs are detected (L3).
+  const specBasis = stringify(
+    {
+      version: "3.8",
+      services,
+      networks,
+      ...(Object.keys(volumes).length > 0 ? { volumes } : {}),
+      ...(Object.keys(configsDoc).length > 0 ? { configs: configsDoc } : {}),
+      configFiles: configFiles.map(({ path, sha256 }) => ({ path, sha256 })),
+    },
+    { lineWidth: 0 },
+  );
+  const specSha256 = sha256Hex(specBasis);
+
+  // Stamp managed marker & spec hash labels on every add-on service (L2, L3).
+  for (const svc of Object.values(services)) {
+    const deploy = (svc.deploy as Record<string, unknown> | undefined) ?? {};
+    deploy.labels = {
+      ...((deploy.labels as Record<string, string> | undefined) ?? {}),
+      [SWARM_ADDON_STACK_LABEL]: kind,
+      [SWARM_ADDON_SPEC_HASH_LABEL]: specSha256,
+    };
+    svc.deploy = deploy;
   }
 
   const doc: Record<string, unknown> = {
@@ -524,6 +667,7 @@ export function renderSwarmAddonStack(
     services,
     networks,
     ...(Object.keys(volumes).length > 0 ? { volumes } : {}),
+    ...(Object.keys(configsDoc).length > 0 ? { configs: configsDoc } : {}),
   };
   const header = [
     SWARM_ADDON_MANAGED_MARKER,
@@ -535,6 +679,7 @@ export function renderSwarmAddonStack(
     stackName,
     compose,
     composeSha256: sha256Hex(compose),
+    specSha256,
     configFiles,
     envKeys: swarmStackEnvKeys(compose),
     usesHostBindMounts,

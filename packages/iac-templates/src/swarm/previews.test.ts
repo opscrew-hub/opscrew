@@ -13,12 +13,14 @@ import { portainerTestPlan } from "../portainer-target/__fixtures__/plans";
 import { withBuild } from "../workflow/__fixtures__/plans";
 import {
   portainerSwarmPreviewsRefusal,
+  renderSwarmPreviewEdgeStack,
   renderSwarmPreviewHelperScript,
   renderSwarmPreviewRecipe,
   renderSwarmPreviewWorkflow,
   SWARM_PREVIEW_HELPER_PATH,
   SWARM_PREVIEW_MANIFEST_DIR,
   swarmPreviewEdgeNetwork,
+  swarmPreviewEdgeStackName,
   swarmPreviewKeyLine,
   swarmPreviewStackName,
   swarmPreviewStackPrefix,
@@ -144,7 +146,7 @@ class SwarmPreviewHarness {
       imageName: IMAGE_NAME,
       clusterId: CLUSTER,
       dataNodeId: NODE,
-      memoryCapMb: 512,
+      memoryCapMb: 2048,
       env: {
         app: "APP_SECRET=@SECRET:app-secret:hex32@\n",
         services: { db: "OPSCREW_DB_PASSWORD=@SECRET:db-password:hex32@\n" },
@@ -161,7 +163,7 @@ class SwarmPreviewHarness {
     chmodSync(this.helperPath, 0o755);
 
     const statePosix = toPosix(this.stateDir);
-    // Fake `docker` tracking stacks, deploys, removals, and cluster info.
+    // Fake `docker` tracking stacks, deploys, removals, volume cleanup, caddy reloads, and env vars.
     const dockerStub = `#!/bin/sh
 S="${statePosix}"
 echo "docker $*" >> "$S/docker.log"
@@ -185,6 +187,9 @@ case "$1 $2" in
       echo "$_last" >> "$S/stacks"
     fi
     echo "$_last" >> "$S/deployed.log"
+    if [ -n "\${LITERAL_TEST_VAL:-}" ]; then
+      printf '%s\\n' "$LITERAL_TEST_VAL" > "$S/deploy-env-literal"
+    fi
     exit 0
     ;;
   "stack rm")
@@ -194,6 +199,32 @@ case "$1 $2" in
       grep -Fxv "$_target" "$S/stacks" > "$S/stacks.tmp" || true
       mv "$S/stacks.tmp" "$S/stacks"
     fi
+    exit 0
+    ;;
+  "ps -q")
+    case "$*" in
+      *"preview-edge_caddy"*) echo "edge-caddy-cid" ;;
+    esac
+    exit 0
+    ;;
+  "ps -aq")
+    exit 0
+    ;;
+  "exec edge-caddy-cid")
+    echo "$*" >> "$S/reloads.log"
+    exit 0
+    ;;
+  "volume ls")
+    case "$*" in
+      *"com.docker.stack.namespace=opscrew-${this.app}-pr-"*)
+        echo "\${5#label=com.docker.stack.namespace=}_db_data"
+        ;;
+    esac
+    exit 0
+    ;;
+  "volume rm")
+    shift 2
+    echo "$*" >> "$S/volumes-removed.log"
     exit 0
     ;;
   "login ghcr.io")
@@ -293,7 +324,7 @@ describe("Own Swarm pull-request previews renderer (T11312, FR-11314)", () => {
       imageName: IMAGE_NAME,
       clusterId: CLUSTER,
       dataNodeId: NODE,
-      memoryCapMb: 512,
+      memoryCapMb: 2048,
       env: {
         app: "APP_SECRET=@SECRET:app-secret:hex32@\n",
         services: { db: "OPSCREW_DB_PASSWORD=@SECRET:db-password:hex32@\n" },
@@ -335,7 +366,7 @@ describe("Own Swarm pull-request previews renderer (T11312, FR-11314)", () => {
     expect(rendered.recipeFiles["settings.env"]).toContain("STACK_PREFIX=opscrew-shop-preview-pr-");
     expect(rendered.recipeFiles["settings.env"]).toContain("CAP=2");
     expect(rendered.recipeFiles["settings.env"]).toContain("LIFETIME_DAYS=7");
-    expect(rendered.recipeFiles["settings.env"]).toContain("MEMORY_CAP_MB=512");
+    expect(rendered.recipeFiles["settings.env"]).toContain("MEMORY_CAP_MB=2048");
     expect(rendered.recipeFiles["template/site.caddy"]).toContain(
       'X-Robots-Tag "noindex, nofollow"',
     );
@@ -378,14 +409,61 @@ describe("Own Swarm pull-request previews renderer (T11312, FR-11314)", () => {
     expect(() => renderSwarmPreviewWorkflow(plan, testContext())).toThrow(/Portainer Swarm/);
   });
 
-  it("renders Own Swarm preview workflow sending only PR number and sha256 digest", () => {
-    const wf = renderSwarmPreviewWorkflow(ownSwarmPreviewPlan(), testContext());
+  it("renders Own Swarm preview workflow sending only PR number and sha256 digest, matching configured sshUser (B2)", () => {
+    const wf = renderSwarmPreviewWorkflow(ownSwarmPreviewPlan(), testContext(), {
+      sshUser: "ubuntu",
+    });
     expect(wf.path).toBe(".github/workflows/opscrew-preview.yml");
     expect(wf.content).toContain('DIGEST="${IMAGE#*@}"');
-    expect(wf.content).toContain('"up $NUMBER $DIGEST"');
-    expect(wf.content).toContain('"down $NUMBER"');
+    expect(wf.content).toContain('"ubuntu@${HOST}" "up $NUMBER $DIGEST"');
+    expect(wf.content).toContain('"ubuntu@${HOST}" "down $NUMBER"');
     expect(wf.content).not.toContain("pull_request_target");
     expect(wf.content).toContain("opscrew-swarm-preview: ");
+  });
+
+  it("renders per-app preview edge stack pinned to dataNodeId with sites mount, origin-ca TLS, and tunnel mode (B1)", () => {
+    const plan = ownSwarmPreviewPlan();
+    const edge = renderSwarmPreviewEdgeStack(plan, { dataNodeId: NODE, tlsMode: "origin-ca" });
+    expect(edge.stackName).toBe(swarmPreviewEdgeStackName("shop-preview"));
+    expect(edge.caddyfile).toContain("import /etc/caddy/sites/*.caddy");
+    const doc = parse(edge.stackYaml) as {
+      services: Record<string, Record<string, unknown>>;
+      networks: Record<string, Record<string, unknown>>;
+      configs: Record<string, { name: string; file: string }>;
+    };
+    expect(doc.services.caddy?.ports).toEqual(["80:80", "443:443", "443:443/udp"]);
+    expect(doc.services.caddy?.volumes).toContain(
+      "/srv/apps/shop-preview/previews/sites:/etc/caddy/sites:ro",
+    );
+    expect(doc.services.caddy?.volumes).toContain(
+      "/srv/apps/shop-preview/previews/edge/tls:/etc/caddy/tls/shop-preview:ro",
+    );
+    expect(
+      (doc.services.caddy?.deploy as { placement?: { constraints?: string[] } } | undefined)
+        ?.placement?.constraints,
+    ).toEqual([`node.id == ${NODE}`]);
+    expect(doc.networks.preview_edge).toEqual({
+      external: true,
+      name: swarmPreviewEdgeNetwork("shop-preview"),
+    });
+    expect(doc.configs.caddyfile?.name).toMatch(
+      /^opscrew-shop-preview-preview-caddy-[0-9a-f]{12}$/,
+    );
+
+    // Tunnel mode disables auto_https and adds cloudflared on preview_edge.
+    const tunnelPlan = {
+      ...plan,
+      target: { ...plan.target, access: "tunnel" },
+    } as DeployPlan;
+    const tunnelEdge = renderSwarmPreviewEdgeStack(tunnelPlan, { dataNodeId: NODE });
+    expect(tunnelEdge.tunnelMode).toBe(true);
+    expect(tunnelEdge.caddyfile).toContain("auto_https off");
+    const tDoc = parse(tunnelEdge.stackYaml) as {
+      services: Record<string, Record<string, unknown>>;
+    };
+    expect(tDoc.services.caddy?.ports).toBeUndefined();
+    expect(tDoc.services.cloudflared).toBeDefined();
+    expect(tDoc.services.cloudflared?.networks).toEqual(["preview_edge"]);
   });
 
   it("pins stateful companions/SQLite to dataNodeId in preview stack template", () => {
@@ -401,7 +479,7 @@ describe("Own Swarm pull-request previews renderer (T11312, FR-11314)", () => {
       imageName: IMAGE_NAME,
       clusterId: CLUSTER,
       dataNodeId: NODE,
-      memoryCapMb: 512,
+      memoryCapMb: 2048,
       env: { app: "", services: { cache: "OPSCREW_SVC_CACHE_PASSWORD=@SECRET:c:hex32@\n" } },
     });
     const doc = parse(rendered.recipeFiles["template/swarm-stack.yaml"] ?? "") as {
@@ -453,13 +531,52 @@ describe.skipIf(!SH_WORKS)("opscrew-swarm-preview forced-command helper (real sh
     expect(listed.stdout).toContain(`42 running `);
     expect(listed.stdout).toContain("opscrew-swarm-preview: listed 1/2");
 
-    // down removes ONLY opscrew-shop-preview-pr-42, never opscrew-shop.
+    // down removes ONLY opscrew-shop-preview-pr-42, reloads edge Caddy (B1), and prunes named volumes (B6).
     const down = h.run({ sshOriginalCommand: "down 42" });
     expect(down.status).toBe(0);
     expect(down.stdout).toBe("opscrew-swarm-preview: removed 42\n");
     expect(h.readState("removed.log").trim()).toBe("opscrew-shop-preview-pr-42");
     expect(h.readState("stacks")).toContain("opscrew-shop");
     expect(h.readState("stacks")).not.toContain("opscrew-shop-preview-pr-42");
+    expect(h.readState("reloads.log").trim().split("\n")).toHaveLength(2);
+    expect(h.readState("reloads.log")).toContain("caddy reload");
+    expect(h.readState("volumes-removed.log")).toContain("opscrew-shop-preview-pr-42_db_data");
+  });
+
+  it("enforces MEMORY_CAP_MB against the preview stack template memory limits (L4)", () => {
+    const h = createHarness();
+    const lowCap = readFileSync(join(h.recipeDir, "settings.env"), "utf8").replace(
+      /MEMORY_CAP_MB=\d+/,
+      "MEMORY_CAP_MB=64",
+    );
+    writeFileSync(join(h.recipeDir, "settings.env"), lowCap, "utf8");
+    const { createHash } = require("node:crypto") as typeof import("node:crypto");
+    const newHash = createHash("sha256").update(lowCap).digest("hex");
+    const oldManifest = readFileSync(h.manifestPath, "utf8");
+    writeFileSync(
+      h.manifestPath,
+      oldManifest.replace(/^[0-9a-f]{64} {2}settings\.env$/m, `${newHash}  settings.env`),
+      "utf8",
+    );
+    const res = h.run({ sshOriginalCommand: `up 42 ${DIGEST_A}` });
+    expect(res.status).toBe(2);
+    expect(res.stdout).toBe("opscrew-swarm-preview: refused memory\n");
+    expect(h.readState("deployed.log")).toBe("");
+  });
+
+  it("parses env files safely without shell sourcing so $ and backticks are never expanded or executed (L5)", () => {
+    const h = createHarness();
+    const pwnFile = toPosix(join(h.stateDir, "pwned"));
+    const trickyValue = `cost=$HOME$$_\`touch ${pwnFile}\`_$(touch ${pwnFile})`;
+    writeFileSync(
+      join(h.recipeDir, "values.env"),
+      `STRIPE_KEY=${h.secretVal}\nLITERAL_TEST_VAL=${trickyValue}\n`,
+      "utf8",
+    );
+    const res = h.run({ sshOriginalCommand: `up 42 ${DIGEST_A}` });
+    expect(res.status, res.stderr).toBe(0);
+    expect(h.readState("pwned")).toBe("");
+    expect(h.readState("deploy-env-literal").trim()).toBe(trickyValue);
   });
 
   it("refuses a stack file, an option, a path, and a tag before calling Docker", () => {

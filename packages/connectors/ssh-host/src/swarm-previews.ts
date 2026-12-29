@@ -21,6 +21,7 @@ import type { RemoteExec } from "@opscrew/contracts";
 import { canonicalJson, isPlanHash, OpsCrewError, sha256Hex, zodIssues } from "@opscrew/core";
 import { z } from "zod";
 import { APPS_DIR } from "./constants";
+import { runAsRoot } from "./privilege";
 import { shellQuote } from "./shell";
 import { PublicKeyLineSchema } from "./types";
 
@@ -39,6 +40,7 @@ const SWARM_PREVIEW_STACK_RE = /^opscrew-[a-z0-9][a-z0-9-]{0,30}-pr-[1-9][0-9]{0
 const SWARM_EDGE_NET_RE = /^opscrew-[a-z0-9][a-z0-9-]{0,30}-preview-edge$/;
 const SWARM_NODE_RE = /^[a-z0-9]{25}$/;
 const SWARM_UNIT_RE = /^opscrew-swarm-preview-gc-[a-z0-9][a-z0-9-]{0,30}\.(service|timer)$/;
+const SSH_USER_RE = /^[a-z_][a-z0-9_-]{0,31}$/;
 const SHA256_RE = /^[0-9a-f]{64}$/;
 const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const REPOSITORY_RE = /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/;
@@ -100,26 +102,46 @@ export interface SwarmPreviewsHostFacts {
   nodeId?: string;
   /** Active stacks strictly matching `opscrew-<app>-pr-<N>`. */
   previewStacks: string[];
-  /** All other stacks currently present on the Swarm (e.g., production stacks). */
+  /** All other stacks currently present on the Swarm (excluding this app's preview edge stack). */
   otherStacks: string[];
   hasHelper: boolean;
   hasManifest: boolean;
   hasGcTimer: boolean;
+  hasEdgeStack: boolean;
+  hasEdgeNetwork: boolean;
+  hasKeyLine: boolean;
+  helperSha256?: string;
+  manifestSha256?: string;
+  gcServiceSha256?: string;
+  gcTimerSha256?: string;
+  edgeStackSha256?: string;
+  edgeCaddyfileSha256?: string;
 }
 
 /**
  * Inspects an Own Swarm manager read-only for existing preview stacks (`opscrew-<app>-pr-<N>`),
- * non-preview stacks (for production-isolation checks), and installed preview helper/manifest/GC.
+ * non-preview stacks (for production-isolation checks), and installed preview helper/manifest/GC/edge digests.
  */
 export async function inspectSwarmPreviewsHost(
   remote: RemoteExec,
   app: string,
+  options: { sshUser?: string } = {},
 ): Promise<SwarmPreviewsHostFacts> {
   if (!SWARM_PREVIEW_APP_RE.test(app)) {
     throw new OpsCrewError("INVALID_INPUT", `Invalid Swarm preview app name "${app}".`);
   }
+  const sshUser = options.sshUser ?? "deploy";
+  if (!SSH_USER_RE.test(sshUser)) {
+    throw new OpsCrewError("INVALID_INPUT", `Invalid SSH login user "${sshUser}".`);
+  }
   const manifest = `${SWARM_PREVIEW_MANIFEST_DIR}/${app}.sha256`;
+  const gcService = `/etc/systemd/system/opscrew-swarm-preview-gc-${app}.service`;
   const gcTimer = `/etc/systemd/system/opscrew-swarm-preview-gc-${app}.timer`;
+  const edgeDir = `${APPS_DIR}/${app}/previews/edge`;
+  const edgeStack = `opscrew-${app}-preview-edge`;
+  const keyMarker = `opscrew-swarm-preview:[^ ]*:${app}$`;
+  const shaLine = (label: string, path: string) =>
+    `[ -f ${shellQuote(path)} ] && printf '${label}=%s\\n' "$(sha256sum ${shellQuote(path)} 2>/dev/null | awk '{print $1}')" || echo "${label}="`;
   const script = [
     'echo "---SWARM---"',
     "docker info --format '{{.Swarm.LocalNodeState}} {{.Swarm.ControlAvailable}} {{if .Swarm.Cluster}}{{.Swarm.Cluster.ID}}{{end}} {{.Swarm.NodeID}}' 2>/dev/null || true",
@@ -129,6 +151,15 @@ export async function inspectSwarmPreviewsHost(
     `[ -f ${shellQuote(SWARM_PREVIEW_HELPER_PATH)} ] && echo "HELPER=1" || echo "HELPER=0"`,
     `[ -f ${shellQuote(manifest)} ] && echo "MANIFEST=1" || echo "MANIFEST=0"`,
     `[ -f ${shellQuote(gcTimer)} ] && echo "GC_TIMER=1" || echo "GC_TIMER=0"`,
+    `docker network ls --format '{{.Name}}' 2>/dev/null | grep -Fxq ${shellQuote(edgeStack)} && echo "EDGE_NET=1" || echo "EDGE_NET=0"`,
+    `_h="$(getent passwd ${shellQuote(sshUser)} 2>/dev/null | cut -d: -f6 || true)"`,
+    `if [ -n "$_h" ] && [ -f "$_h/.ssh/authorized_keys" ] && grep -Eq ${shellQuote(keyMarker)} "$_h/.ssh/authorized_keys" 2>/dev/null; then echo "KEY_LINE=1"; else echo "KEY_LINE=0"; fi`,
+    shaLine("HELPER_SHA", SWARM_PREVIEW_HELPER_PATH),
+    shaLine("MANIFEST_SHA", manifest),
+    shaLine("GC_SVC_SHA", gcService),
+    shaLine("GC_TMR_SHA", gcTimer),
+    shaLine("EDGE_STACK_SHA", `${edgeDir}/swarm-stack.yaml`),
+    shaLine("EDGE_CADDY_SHA", `${edgeDir}/Caddyfile`),
   ].join("\n");
   const res = await remote.run(script, { timeoutMs: 20_000 });
   if (res.exitCode !== 0) {
@@ -158,9 +189,20 @@ export async function inspectSwarmPreviewsHost(
     .map((s) => s.trim())
     .filter(Boolean);
   const previewStacks = allStacks.filter((s) => s.startsWith(prefix) && exactRe.test(s)).sort();
-  const otherStacks = allStacks.filter((s) => !previewStacks.includes(s)).sort();
+  const hasEdgeStack = allStacks.includes(edgeStack);
+  const otherStacks = allStacks.filter((s) => !previewStacks.includes(s) && s !== edgeStack).sort();
 
   const filesOut = section("FILES");
+  const readSha = (label: string): string | undefined => {
+    const match = new RegExp(`^${label}=([0-9a-f]{64})$`, "m").exec(filesOut);
+    return match?.[1];
+  };
+  const helperSha256 = readSha("HELPER_SHA");
+  const manifestSha256 = readSha("MANIFEST_SHA");
+  const gcServiceSha256 = readSha("GC_SVC_SHA");
+  const gcTimerSha256 = readSha("GC_TMR_SHA");
+  const edgeStackSha256 = readSha("EDGE_STACK_SHA");
+  const edgeCaddyfileSha256 = readSha("EDGE_CADDY_SHA");
   return {
     active,
     controlAvailable,
@@ -171,6 +213,15 @@ export async function inspectSwarmPreviewsHost(
     hasHelper: filesOut.includes("HELPER=1"),
     hasManifest: filesOut.includes("MANIFEST=1"),
     hasGcTimer: filesOut.includes("GC_TIMER=1"),
+    hasEdgeStack,
+    hasEdgeNetwork: filesOut.includes("EDGE_NET=1"),
+    hasKeyLine: filesOut.includes("KEY_LINE=1"),
+    ...(helperSha256 === undefined ? {} : { helperSha256 }),
+    ...(manifestSha256 === undefined ? {} : { manifestSha256 }),
+    ...(gcServiceSha256 === undefined ? {} : { gcServiceSha256 }),
+    ...(gcTimerSha256 === undefined ? {} : { gcTimerSha256 }),
+    ...(edgeStackSha256 === undefined ? {} : { edgeStackSha256 }),
+    ...(edgeCaddyfileSha256 === undefined ? {} : { edgeCaddyfileSha256 }),
   };
 }
 
@@ -180,8 +231,12 @@ export const SwarmPreviewsHostPlanSchema = z.discriminatedUnion("action", [
     schemaVersion: z.literal(SWARM_PREVIEWS_PLAN_VERSION),
     action: z.literal("install"),
     app: z.string().regex(SWARM_PREVIEW_APP_RE),
+    sshUser: z.string().regex(SSH_USER_RE),
     stackPrefix: z.string().regex(SWARM_STACK_PREFIX_RE),
     edgeNetwork: z.string().regex(SWARM_EDGE_NET_RE),
+    edgeStackName: z.string().regex(SWARM_EDGE_NET_RE),
+    edgeStackSha256: z.string().regex(SHA256_RE).optional(),
+    edgeCaddyfileSha256: z.string().regex(SHA256_RE).optional(),
     clusterId: z.string().regex(/^[A-Za-z0-9._-]{1,128}$/),
     dataNodeId: z.string().regex(SWARM_NODE_RE),
     repository: z.string().regex(REPOSITORY_RE),
@@ -204,8 +259,10 @@ export const SwarmPreviewsHostPlanSchema = z.discriminatedUnion("action", [
     schemaVersion: z.literal(SWARM_PREVIEWS_PLAN_VERSION),
     action: z.literal("remove"),
     app: z.string().regex(SWARM_PREVIEW_APP_RE),
+    sshUser: z.string().regex(SSH_USER_RE),
     stackPrefix: z.string().regex(SWARM_STACK_PREFIX_RE),
     edgeNetwork: z.string().regex(SWARM_EDGE_NET_RE),
+    edgeStackName: z.string().regex(SWARM_EDGE_NET_RE),
     clusterId: z.string().regex(/^[A-Za-z0-9._-]{1,128}$/),
     dataNodeId: z.string().regex(SWARM_NODE_RE),
     gcServiceName: z.string().regex(SWARM_UNIT_RE),
@@ -218,6 +275,8 @@ export type SwarmPreviewsHostPlan = z.output<typeof SwarmPreviewsHostPlanSchema>
 
 export interface PlanSwarmPreviewsInstallInput {
   app: string;
+  /** SSH login user whose `authorized_keys` receives the forced-command key (default `"deploy"`, B2). */
+  sshUser?: string;
   clusterId: string;
   dataNodeId: string;
   repository: string;
@@ -234,6 +293,11 @@ export interface PlanSwarmPreviewsInstallInput {
   gcServiceUnit: string;
   gcTimerName: string;
   gcTimerUnit: string;
+  /** Per-app preview edge stack YAML & Caddyfile (B1). */
+  edgeStack?: {
+    stackYaml: string;
+    caddyfile: string;
+  };
 }
 
 /** Builds a deterministic, hash-bound plan to install Own Swarm PR previews on the manager. */
@@ -272,8 +336,16 @@ export function planSwarmPreviewsInstall(
     schemaVersion: SWARM_PREVIEWS_PLAN_VERSION,
     action: "install",
     app: input.app,
+    sshUser: input.sshUser ?? "deploy",
     stackPrefix: `opscrew-${input.app}-pr-`,
     edgeNetwork: `opscrew-${input.app}-preview-edge`,
+    edgeStackName: `opscrew-${input.app}-preview-edge`,
+    ...(input.edgeStack === undefined
+      ? {}
+      : {
+          edgeStackSha256: sha256Hex(input.edgeStack.stackYaml),
+          edgeCaddyfileSha256: sha256Hex(input.edgeStack.caddyfile),
+        }),
     clusterId: input.clusterId,
     dataNodeId: input.dataNodeId,
     repository: input.repository,
@@ -304,6 +376,7 @@ export function planSwarmPreviewsInstall(
 /** Builds a deterministic, hash-bound plan to tear down Own Swarm PR previews on the manager. */
 export function planSwarmPreviewsRemove(input: {
   app: string;
+  sshUser?: string;
   clusterId: string;
   dataNodeId: string;
   activePreviewStacks: readonly string[];
@@ -325,8 +398,10 @@ export function planSwarmPreviewsRemove(input: {
     schemaVersion: SWARM_PREVIEWS_PLAN_VERSION,
     action: "remove",
     app: input.app,
+    sshUser: input.sshUser ?? "deploy",
     stackPrefix: expectedPrefix,
     edgeNetwork: `opscrew-${input.app}-preview-edge`,
+    edgeStackName: `opscrew-${input.app}-preview-edge`,
     clusterId: input.clusterId,
     dataNodeId: input.dataNodeId,
     gcServiceName: `opscrew-swarm-preview-gc-${input.app}.service`,
@@ -396,9 +471,19 @@ export interface ApplySwarmPreviewsOptions {
     recipeFiles: Readonly<Record<string, string>>;
     gcServiceUnit: string;
     gcTimerUnit: string;
+    edgeStack?: {
+      stackYaml: string;
+      caddyfile: string;
+    };
   };
   /** Preview `values.env` content streamed strictly on stdin (install only; empty string when no values). */
   valuesEnv?: string;
+  /** Optional origin-ca TLS cert & key streamed on stdin (install only, when edge uses origin-ca). */
+  originTls?: { certPem: string; keyPem: string };
+  /** Optional Cloudflare Tunnel token streamed on stdin (install only, when edge uses tunnel mode). */
+  tunnelToken?: string;
+  /** Optional pinned Docker image for root execution when login uses Docker-group root privilege. */
+  rootImage?: string;
 }
 
 /**
@@ -475,15 +560,46 @@ export async function applySwarmPreviewsPlan(
     }
     const valuesEnv = options.valuesEnv ?? "";
     validatePreviewValuesEnv(valuesEnv, plan.valueNames);
+    if (plan.edgeStackSha256 !== undefined || plan.edgeCaddyfileSha256 !== undefined) {
+      if (
+        files.edgeStack === undefined ||
+        sha256Hex(files.edgeStack.stackYaml) !== plan.edgeStackSha256 ||
+        sha256Hex(files.edgeStack.caddyfile) !== plan.edgeCaddyfileSha256
+      ) {
+        throw new OpsCrewError(
+          "PLAN_HASH_MISMATCH",
+          "Swarm preview edge stack files do not match the approved SHA-256 digests.",
+        );
+      }
+    }
 
     const keyLine = swarmPreviewKeyLine(plan.publicKey, plan.repository, plan.app);
-    // Stream values.env first as one base64 line on stdin, followed by each non-secret file payload.
+    const hasEdgeStack = files.edgeStack !== undefined;
+    const hasOriginTls = options.originTls !== undefined;
+    const hasTunnelToken = options.tunnelToken !== undefined && options.tunnelToken !== "";
+    const edgeDir = `${recipeDir}/edge`;
+    // Stream values.env first as one base64 line on stdin, followed by each payload.
     const stdinLines: string[] = [
       Buffer.from(valuesEnv, "utf8").toString("base64"),
       Buffer.from(files.helperScript, "utf8").toString("base64"),
       Buffer.from(files.manifest, "utf8").toString("base64"),
       Buffer.from(files.gcServiceUnit, "utf8").toString("base64"),
       Buffer.from(files.gcTimerUnit, "utf8").toString("base64"),
+      ...(hasEdgeStack
+        ? [
+            Buffer.from(files.edgeStack?.stackYaml ?? "", "utf8").toString("base64"),
+            Buffer.from(files.edgeStack?.caddyfile ?? "", "utf8").toString("base64"),
+          ]
+        : []),
+      ...(hasOriginTls
+        ? [
+            Buffer.from(options.originTls?.certPem ?? "", "utf8").toString("base64"),
+            Buffer.from(options.originTls?.keyPem ?? "", "utf8").toString("base64"),
+          ]
+        : []),
+      ...(hasTunnelToken
+        ? [Buffer.from(options.tunnelToken ?? "", "utf8").toString("base64")]
+        : []),
       ...planPaths.map((p) => Buffer.from(files.recipeFiles[p] ?? "", "utf8").toString("base64")),
     ];
 
@@ -491,8 +607,9 @@ export async function applySwarmPreviewsPlan(
       const dest = `${recipeDir}/${rel}`;
       return [
         `IFS= read -r _b64`,
-        `mkdir -p "$(dirname ${shellQuote(dest)})"`,
+        `install -d -m 0755 -o root -g root "$(dirname ${shellQuote(dest)})"`,
         `printf '%s' "$_b64" | base64 -d > ${shellQuote(`${dest}.tmp`)}`,
+        `chown root:root ${shellQuote(`${dest}.tmp`)}`,
         `chmod 0644 ${shellQuote(`${dest}.tmp`)}`,
         `mv -f ${shellQuote(`${dest}.tmp`)} ${shellQuote(dest)}`,
       ];
@@ -501,47 +618,104 @@ export async function applySwarmPreviewsPlan(
     const script = [
       "set -eu",
       SWARM_GUARD(plan.clusterId, plan.dataNodeId),
+      `SSH_USER=${shellQuote(plan.sshUser)}`,
+      '_h="$(getent passwd "$SSH_USER" | cut -d: -f6)"',
+      'if [ -z "$_h" ] || [ "$_h" = / ]; then echo "The $SSH_USER user has no home directory." >&2; exit 1; fi',
+      'if [ -L "$_h/.ssh" ]; then echo "$_h/.ssh is a symbolic link; OpsCrew does not follow it." >&2; exit 1; fi',
+      `if [ -L ${shellQuote(SWARM_PREVIEW_HELPER_PATH)} ] || [ -L ${shellQuote(manifestPath)} ]; then echo "Preview helper or manifest path must not be a symbolic link." >&2; exit 1; fi`,
       `if ! docker network ls --format '{{.Name}}' | grep -Fxq ${shellQuote(plan.edgeNetwork)}; then`,
       `  docker network create --driver overlay ${shellQuote(plan.edgeNetwork)} >/dev/null`,
       "fi",
-      `mkdir -p ${shellQuote(recipeDir)} ${shellQuote(`${recipeDir}/template`)} ${shellQuote(`${recipeDir}/state`)} ${shellQuote(`${recipeDir}/sites`)} ${shellQuote(SWARM_PREVIEW_MANIFEST_DIR)} "$(dirname ${shellQuote(SWARM_PREVIEW_HELPER_PATH)})"`,
+      `install -d -m 0755 -o root -g root ${shellQuote(recipeDir)} ${shellQuote(`${recipeDir}/template`)} ${shellQuote(SWARM_PREVIEW_MANIFEST_DIR)} "$(dirname ${shellQuote(SWARM_PREVIEW_HELPER_PATH)})"`,
+      `install -d -m 0755 -o "$SSH_USER" -g "$SSH_USER" ${shellQuote(`${recipeDir}/state`)} ${shellQuote(`${recipeDir}/sites`)}`,
       // Clean stale template files before writing the approved set.
       `rm -rf ${shellQuote(`${recipeDir}/template`)}`,
-      `mkdir -p ${shellQuote(`${recipeDir}/template`)}`,
-      // Line 1: values.env (0600, streamed on stdin only)
+      `install -d -m 0755 -o root -g root ${shellQuote(`${recipeDir}/template`)}`,
+      // Line 1: values.env (0600, owned by SSH_USER, streamed on stdin only)
       "IFS= read -r _values_b64",
       `(umask 077 && printf '%s' "$_values_b64" | base64 -d > ${shellQuote(`${recipeDir}/values.env.tmp`)})`,
+      `chown "$SSH_USER:$SSH_USER" ${shellQuote(`${recipeDir}/values.env.tmp`)}`,
       `chmod 0600 ${shellQuote(`${recipeDir}/values.env.tmp`)}`,
       `mv -f ${shellQuote(`${recipeDir}/values.env.tmp`)} ${shellQuote(`${recipeDir}/values.env`)}`,
-      // Line 2: helper script (0755)
+      // Line 2: root-owned helper script (0755)
       "IFS= read -r _helper_b64",
       `printf '%s' "$_helper_b64" | base64 -d > ${shellQuote(`${SWARM_PREVIEW_HELPER_PATH}.tmp`)}`,
+      `chown root:root ${shellQuote(`${SWARM_PREVIEW_HELPER_PATH}.tmp`)}`,
       `chmod 0755 ${shellQuote(`${SWARM_PREVIEW_HELPER_PATH}.tmp`)}`,
       `mv -f ${shellQuote(`${SWARM_PREVIEW_HELPER_PATH}.tmp`)} ${shellQuote(SWARM_PREVIEW_HELPER_PATH)}`,
       // Line 3: root-owned SHA-256 manifest (0644)
       "IFS= read -r _manifest_b64",
       `printf '%s' "$_manifest_b64" | base64 -d > ${shellQuote(`${manifestPath}.tmp`)}`,
+      `chown root:root ${shellQuote(`${manifestPath}.tmp`)}`,
       `chmod 0644 ${shellQuote(`${manifestPath}.tmp`)}`,
       `mv -f ${shellQuote(`${manifestPath}.tmp`)} ${shellQuote(manifestPath)}`,
-      // Lines 4-5: GC systemd service & timer
+      // Lines 4-5: root-owned GC systemd service & timer
       "IFS= read -r _svc_b64",
       `printf '%s' "$_svc_b64" | base64 -d > ${shellQuote(`${gcServicePath}.tmp`)}`,
+      `chown root:root ${shellQuote(`${gcServicePath}.tmp`)}`,
       `chmod 0644 ${shellQuote(`${gcServicePath}.tmp`)}`,
       `mv -f ${shellQuote(`${gcServicePath}.tmp`)} ${shellQuote(gcServicePath)}`,
       "IFS= read -r _tmr_b64",
       `printf '%s' "$_tmr_b64" | base64 -d > ${shellQuote(`${gcTimerPath}.tmp`)}`,
+      `chown root:root ${shellQuote(`${gcTimerPath}.tmp`)}`,
       `chmod 0644 ${shellQuote(`${gcTimerPath}.tmp`)}`,
       `mv -f ${shellQuote(`${gcTimerPath}.tmp`)} ${shellQuote(gcTimerPath)}`,
-      // Remaining lines: approved recipe files
+      // Optional preview edge stack (B1): write stack YAML, Caddyfile, optional origin-ca TLS, and deploy.
+      ...(hasEdgeStack
+        ? [
+            `install -d -m 0755 -o root -g root ${shellQuote(edgeDir)}`,
+            "IFS= read -r _edge_yaml_b64",
+            `printf '%s' "$_edge_yaml_b64" | base64 -d > ${shellQuote(`${edgeDir}/swarm-stack.yaml.tmp`)}`,
+            `chown root:root ${shellQuote(`${edgeDir}/swarm-stack.yaml.tmp`)}`,
+            `chmod 0644 ${shellQuote(`${edgeDir}/swarm-stack.yaml.tmp`)}`,
+            `mv -f ${shellQuote(`${edgeDir}/swarm-stack.yaml.tmp`)} ${shellQuote(`${edgeDir}/swarm-stack.yaml`)}`,
+            "IFS= read -r _edge_caddy_b64",
+            `printf '%s' "$_edge_caddy_b64" | base64 -d > ${shellQuote(`${edgeDir}/Caddyfile.tmp`)}`,
+            `chown root:root ${shellQuote(`${edgeDir}/Caddyfile.tmp`)}`,
+            `chmod 0644 ${shellQuote(`${edgeDir}/Caddyfile.tmp`)}`,
+            `mv -f ${shellQuote(`${edgeDir}/Caddyfile.tmp`)} ${shellQuote(`${edgeDir}/Caddyfile`)}`,
+          ]
+        : []),
+      ...(hasOriginTls
+        ? [
+            `install -d -m 0700 -o root -g root ${shellQuote(`${edgeDir}/tls`)}`,
+            "IFS= read -r _cert_b64",
+            `(umask 077 && printf '%s' "$_cert_b64" | base64 -d > ${shellQuote(`${edgeDir}/tls/origin.pem.tmp`)})`,
+            `chown root:root ${shellQuote(`${edgeDir}/tls/origin.pem.tmp`)} && chmod 0644 ${shellQuote(`${edgeDir}/tls/origin.pem.tmp`)}`,
+            `mv -f ${shellQuote(`${edgeDir}/tls/origin.pem.tmp`)} ${shellQuote(`${edgeDir}/tls/origin.pem`)}`,
+            "IFS= read -r _key_b64",
+            `(umask 077 && printf '%s' "$_key_b64" | base64 -d > ${shellQuote(`${edgeDir}/tls/origin.key.tmp`)})`,
+            `chown root:root ${shellQuote(`${edgeDir}/tls/origin.key.tmp`)} && chmod 0600 ${shellQuote(`${edgeDir}/tls/origin.key.tmp`)}`,
+            `mv -f ${shellQuote(`${edgeDir}/tls/origin.key.tmp`)} ${shellQuote(`${edgeDir}/tls/origin.key`)}`,
+          ]
+        : []),
+      ...(hasTunnelToken
+        ? [
+            "IFS= read -r _tunnel_b64",
+            'CLOUDFLARE_TUNNEL_TOKEN="$(printf \'%s\' "$_tunnel_b64" | base64 -d)"',
+            "export CLOUDFLARE_TUNNEL_TOKEN",
+          ]
+        : []),
+      // Remaining lines: approved root-owned recipe files
       ...writeRecipeLines,
-      // Install forced-command SSH key line for the current login user's authorized_keys (preserving other keys).
-      '_ssh_dir="$HOME/.ssh"',
-      '_keys="$_ssh_dir/authorized_keys"',
-      'mkdir -p "$_ssh_dir" && chmod 700 "$_ssh_dir"',
-      'touch "$_keys" && chmod 600 "$_keys"',
-      `grep -Ev ${shellQuote(keyMarker)} "$_keys" > "$_keys.tmp" || true`,
+      // Deploy the per-app preview edge stack (B1)
+      ...(hasEdgeStack
+        ? [
+            `docker stack deploy -c ${shellQuote(`${edgeDir}/swarm-stack.yaml`)} --prune --resolve-image always ${shellQuote(plan.edgeStackName)} >/dev/null`,
+          ]
+        : []),
+      ...(hasTunnelToken ? ["unset CLOUDFLARE_TUNNEL_TOKEN _tunnel_b64"] : []),
+      // Install forced-command SSH key line for SSH_USER via getent + install -o + symlink check (B2).
+      'install -d -m 0700 -o "$SSH_USER" -g "$SSH_USER" "$_h/.ssh"',
+      '_keys="$_h/.ssh/authorized_keys"',
+      'if [ -L "$_keys" ]; then echo "$_keys is a symbolic link; OpsCrew does not follow it." >&2; exit 1; fi',
+      'if [ -f "$_keys" ]; then',
+      `  grep -Ev ${shellQuote(keyMarker)} "$_keys" > "$_keys.tmp" || true`,
+      "else",
+      '  : > "$_keys.tmp"',
+      "fi",
       `printf '%s\\n' ${shellQuote(keyLine)} >> "$_keys.tmp"`,
-      'chmod 600 "$_keys.tmp" && mv -f "$_keys.tmp" "$_keys"',
+      'chown "$SSH_USER:$SSH_USER" "$_keys.tmp" && chmod 0600 "$_keys.tmp" && mv -f "$_keys.tmp" "$_keys"',
       // Enable hourly GC timer if systemd is available.
       "if command -v systemctl >/dev/null 2>&1; then",
       "  systemctl daemon-reload",
@@ -549,9 +723,12 @@ export async function applySwarmPreviewsPlan(
       "fi",
     ].join("\n");
 
-    const res = await remote.run(script, {
+    const res = await runAsRoot(remote, script, {
       input: `${stdinLines.join("\n")}\n`,
       timeoutMs: 60_000,
+      ...(options.rootImage === undefined ? {} : { rootImage: options.rootImage }),
+      privilegeError:
+        "OpsCrew cannot become root on this Swarm manager, so it cannot install the root-owned preview helper and manifest there.",
     });
     if (res.exitCode !== 0) {
       throw new OpsCrewError(
@@ -562,7 +739,8 @@ export async function applySwarmPreviewsPlan(
     return;
   }
 
-  // action === "remove": revoke key FIRST, stop GC timer, remove ONLY opscrew-<app>-pr-<N> stacks, delete recipe/manifest.
+  // action === "remove": revoke key FIRST, stop GC timer, remove ONLY opscrew-<app>-pr-<N> stacks + volumes,
+  // remove preview edge stack + volumes + overlay network (B6), and delete recipe/manifest.
   const removeStackLines = [
     `for _s in $(docker stack ls --format '{{.Name}}' 2>/dev/null || true); do`,
     `  case "$_s" in`,
@@ -571,6 +749,15 @@ export async function applySwarmPreviewsPlan(
     '      case "$_n" in "" | 0* | *[!0-9]*) continue ;; esac',
     '      [ "${#_n}" -le 6 ] || continue',
     '      docker stack rm "$_s" >/dev/null || true',
+    "      _w=0",
+    '      while [ "$_w" -lt 30 ]; do',
+    '        _left="$(docker ps -aq --filter "label=com.docker.stack.namespace=$_s" 2>/dev/null || true)"',
+    '        if [ -z "$_left" ]; then break; fi',
+    "        sleep 1",
+    "        _w=$((_w + 1))",
+    "      done",
+    '      _vols="$(docker volume ls -q --filter "label=com.docker.stack.namespace=$_s" 2>/dev/null || true)"',
+    '      if [ -n "$_vols" ]; then docker volume rm $_vols >/dev/null 2>&1 || true; fi',
     "      ;;",
     "  esac",
     "done",
@@ -578,11 +765,13 @@ export async function applySwarmPreviewsPlan(
   const script = [
     "set -eu",
     SWARM_GUARD(plan.clusterId, plan.dataNodeId),
-    // 1. Revoke forced-command key first so no new CI request can arrive.
-    '_keys="$HOME/.ssh/authorized_keys"',
-    'if [ -f "$_keys" ]; then',
+    `SSH_USER=${shellQuote(plan.sshUser)}`,
+    // 1. Revoke forced-command key first via getent + symlink check so no new CI request can arrive.
+    '_h="$(getent passwd "$SSH_USER" 2>/dev/null | cut -d: -f6 || true)"',
+    'if [ -n "$_h" ] && [ "$_h" != / ] && [ ! -L "$_h/.ssh" ] && [ -f "$_h/.ssh/authorized_keys" ] && [ ! -L "$_h/.ssh/authorized_keys" ]; then',
+    '  _keys="$_h/.ssh/authorized_keys"',
     `  grep -Ev ${shellQuote(keyMarker)} "$_keys" > "$_keys.tmp" || true`,
-    '  chmod 600 "$_keys.tmp" && mv -f "$_keys.tmp" "$_keys"',
+    '  chown "$SSH_USER:$SSH_USER" "$_keys.tmp" && chmod 0600 "$_keys.tmp" && mv -f "$_keys.tmp" "$_keys"',
     "fi",
     // 2. Disable & remove GC timer/service.
     "if command -v systemctl >/dev/null 2>&1; then",
@@ -592,14 +781,35 @@ export async function applySwarmPreviewsPlan(
     "else",
     `  rm -f ${shellQuote(gcTimerPath)} ${shellQuote(gcServicePath)}`,
     "fi",
-    // 3. Remove ONLY preview stacks matching opscrew-<app>-pr-<N>.
+    // 3. Remove ONLY preview stacks matching opscrew-<app>-pr-<N> and their named volumes (B6).
     ...removeStackLines,
-    // 4. Remove approved manifest and recipe folder.
+    // 4. Remove the per-app preview edge stack, its volumes, and the preview edge overlay network (B6).
+    `if docker stack ls --format '{{.Name}}' 2>/dev/null | grep -Fxq ${shellQuote(plan.edgeStackName)}; then`,
+    `  docker stack rm ${shellQuote(plan.edgeStackName)} >/dev/null || true`,
+    "  _ew=0",
+    '  while [ "$_ew" -lt 30 ]; do',
+    `    _eleft="$(docker ps -aq --filter ${shellQuote(`label=com.docker.stack.namespace=${plan.edgeStackName}`)} 2>/dev/null || true)"`,
+    '    if [ -z "$_eleft" ]; then break; fi',
+    "    sleep 1",
+    "    _ew=$((_ew + 1))",
+    "  done",
+    `  _evols="$(docker volume ls -q --filter ${shellQuote(`label=com.docker.stack.namespace=${plan.edgeStackName}`)} 2>/dev/null || true)"`,
+    '  if [ -n "$_evols" ]; then docker volume rm $_evols >/dev/null 2>&1 || true; fi',
+    "fi",
+    `if docker network ls --format '{{.Name}}' 2>/dev/null | grep -Fxq ${shellQuote(plan.edgeNetwork)}; then`,
+    `  docker network rm ${shellQuote(plan.edgeNetwork)} >/dev/null 2>&1 || true`,
+    "fi",
+    // 5. Remove approved manifest and recipe folder.
     `rm -f ${shellQuote(manifestPath)}`,
     `rm -rf ${shellQuote(recipeDir)}`,
   ].join("\n");
 
-  const res = await remote.run(script, { timeoutMs: 120_000 });
+  const res = await runAsRoot(remote, script, {
+    timeoutMs: 120_000,
+    ...(options.rootImage === undefined ? {} : { rootImage: options.rootImage }),
+    privilegeError:
+      "OpsCrew cannot become root on this Swarm manager, so it cannot remove the root-owned preview helper and manifest there.",
+  });
   if (res.exitCode !== 0) {
     throw new OpsCrewError(
       "COMMAND_FAILED",

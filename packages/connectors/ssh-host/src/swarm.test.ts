@@ -9,6 +9,7 @@ import {
   applySwarmPlan,
   followSwarmServiceLogs,
   holdSwarmApp,
+  inspectSwarmAddonState,
   inspectSwarmHost,
   lastSwarmRotation,
   parseSwarmInspectOutput,
@@ -1998,5 +1999,90 @@ describe("Own Swarm shared add-on stacks (Feature 113, T11313, FR-11318)", () =>
       }),
     ).toEqual({ action: "remove", stackName: "opscrew-beszel" });
     expect(rmRemote.calls.some((c) => c.command.includes("docker stack rm"))).toBe(true);
+  });
+
+  it("fails closed on missing/empty add-on envKeys (B3), enforces managed marker (L2), and updates in place when specSha256 changes (L3)", async () => {
+    const emptyFacts = parseSwarmInspectOutput(inspectOutput({ swarm: MANAGER, stacks: [] }));
+    const withMonFacts = parseSwarmInspectOutput(
+      inspectOutput({
+        swarm: MANAGER,
+        stacks: [{ Name: "opscrew-monitoring", Services: "5" }],
+      }),
+    );
+
+    // B3: missing or empty required envKeys refuse to deploy before touching remote.
+    const deployPlan = planSwarmAddonDeploy(emptyFacts, {
+      addon: "monitoring",
+      dataNodeId: NODE_ID,
+      stackContent: ADDON_YAML,
+      envKeys: ["OPSCREW_GRAFANA_PASSWORD"],
+    });
+    const { remote, calls } = fakeRemote(() => ({ exitCode: 0, stdout: "" }));
+    await expect(
+      applySwarmAddonPlan(remote, deployPlan, {
+        approvedHash: swarmAddonPlanHash(deployPlan),
+        stackContent: ADDON_YAML,
+        env: {},
+      }),
+    ).rejects.toThrow(/missing required environment value \(OPSCREW_GRAFANA_PASSWORD\)/);
+    await expect(
+      applySwarmAddonPlan(remote, deployPlan, {
+        approvedHash: swarmAddonPlanHash(deployPlan),
+        stackContent: ADDON_YAML,
+        env: { OPSCREW_GRAFANA_PASSWORD: "" },
+      }),
+    ).rejects.toThrow(/OPSCREW_GRAFANA_PASSWORD/);
+    expect(calls).toEqual([]);
+
+    // L2: inspectSwarmAddonState parses managed markers & spec hashes; unmanaged stack is refused.
+    const stateRemote = fakeRemote(() => ({
+      exitCode: 0,
+      stdout: [
+        "opscrew-shop dev.opscrew.addon.monitoring=true",
+        `opscrew-monitoring dev.opscrew.addon-stack=monitoring dev.opscrew.addon-spec-sha256=${"a".repeat(64)}`,
+      ].join("\n"),
+    }));
+    const state = await inspectSwarmAddonState(stateRemote.remote);
+    expect(state.users).toEqual({ monitoring: ["opscrew-shop"] });
+    expect(state.managedStacks).toEqual({
+      "opscrew-monitoring": { addon: "monitoring", specSha256: "a".repeat(64) },
+    });
+
+    expect(() =>
+      planSwarmAddonDeploy(withMonFacts, {
+        addon: "monitoring",
+        dataNodeId: NODE_ID,
+        stackContent: ADDON_YAML,
+        specSha256: "a".repeat(64),
+        managedStacks: {},
+      }),
+    ).toThrow(/managed add-on marker/);
+    expect(() =>
+      planSwarmAddonRemove(withMonFacts, {
+        addon: "monitoring",
+        ownerStack: "opscrew-shop",
+        users: [],
+        managedStacks: {},
+      }),
+    ).toThrow(/managed add-on marker/);
+
+    // L3: managed stack with matching specSha256 reuses; changed specSha256 plans an in-place deploy update.
+    expect(
+      planSwarmAddonDeploy(withMonFacts, {
+        addon: "monitoring",
+        dataNodeId: NODE_ID,
+        stackContent: ADDON_YAML,
+        specSha256: "a".repeat(64),
+        managedStacks: state.managedStacks,
+      }).action,
+    ).toBe("reuse");
+    const updatePlan = planSwarmAddonDeploy(withMonFacts, {
+      addon: "monitoring",
+      dataNodeId: NODE_ID,
+      stackContent: ADDON_YAML,
+      specSha256: "b".repeat(64),
+      managedStacks: state.managedStacks,
+    });
+    expect(updatePlan).toMatchObject({ action: "deploy", replacingExisting: true });
   });
 });

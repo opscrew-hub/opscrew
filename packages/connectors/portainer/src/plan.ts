@@ -2179,8 +2179,37 @@ export function planSwarmAddonStack(
     };
   }
 
-  // action === "install": reuse existing OpsCrew-managed stack for a second app.
+  // action === "install": reuse existing OpsCrew-managed stack when compose matches, or update in place (L3).
+  if (d.compose === undefined) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `Creating shared Swarm add-on stack ${name} requires compose content.`,
+    );
+  }
+  const envKeys = composeVariables(d.compose).sort();
   if (existing !== undefined) {
+    const unchanged =
+      found.existingCompose !== undefined && found.existingCompose.trim() === d.compose.trim();
+    if (unchanged) {
+      return {
+        schemaVersion: STACK_PLAN_SCHEMA_VERSION,
+        purpose: "addon",
+        app: d.app,
+        environmentId: d.environmentId,
+        swarmId: d.swarmId,
+        changes: [
+          {
+            id: "addon-stack",
+            title: `Reuse existing shared Swarm add-on stack ${name}`,
+            state: "in-place",
+            reason: `Shared Swarm add-on stack ${name} already runs on this Swarm with the latest configuration; reusing it as-is.`,
+            params: { action: "reuse", name, stackId: existing.id },
+          },
+        ],
+        findings: [],
+        record: { stacks: [], volumes: [] },
+      };
+    }
     return {
       schemaVersion: STACK_PLAN_SCHEMA_VERSION,
       purpose: "addon",
@@ -2190,24 +2219,21 @@ export function planSwarmAddonStack(
       changes: [
         {
           id: "addon-stack",
-          title: `Reuse existing shared Swarm add-on stack ${name}`,
-          state: "in-place",
-          reason: `Shared Swarm add-on stack ${name} already runs on this Swarm; reusing it as-is.`,
-          params: { action: "reuse", name, stackId: existing.id },
+          title: `Update static shared Swarm add-on stack ${name}`,
+          state: "change",
+          params: {
+            action: "update",
+            name,
+            stackId: existing.id,
+            composeSha256: sha256Hex(d.compose),
+            envKeys,
+          },
         },
       ],
       findings: [],
       record: { stacks: [], volumes: [] },
     };
   }
-
-  if (d.compose === undefined) {
-    throw new OpsCrewError(
-      "INVALID_INPUT",
-      `Creating shared Swarm add-on stack ${name} requires compose content.`,
-    );
-  }
-  const envKeys = composeVariables(d.compose).sort();
   return {
     schemaVersion: STACK_PLAN_SCHEMA_VERSION,
     purpose: "addon",
@@ -2234,7 +2260,8 @@ export function planSwarmAddonStack(
 
 /** Applies a hash-approved {@link planSwarmAddonStack} plan against Portainer (FR-11318). */
 export async function applySwarmAddonStack(
-  client: Pick<import("./client").PortainerClient, "createSwarmStringStack" | "removeStack">,
+  client: Pick<import("./client").PortainerClient, "createSwarmStringStack" | "removeStack"> &
+    Partial<Pick<import("./client").PortainerClient, "updateStringStack">>,
   plan: StackPlan,
   options: {
     approvedHash: string;
@@ -2278,11 +2305,40 @@ export async function applySwarmAddonStack(
       "The Swarm add-on stack compose text does not match the approved plan digest.",
     );
   }
+  const envKeys = Array.isArray(change.params.envKeys) ? (change.params.envKeys as string[]) : [];
+  // B3: fail closed if any required env key is missing or empty.
+  const missingEnv = envKeys.filter((key) => {
+    const val = options.env?.[key];
+    return val === undefined || val === "";
+  });
+  if (missingEnv.length > 0) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `Cannot deploy Swarm add-on stack "${name}" in Portainer: missing required environment ${missingEnv.length === 1 ? "value" : "values"} (${missingEnv.join(", ")}). Nothing in Portainer was changed.`,
+      {
+        hint: "Provide the add-on's required secrets or configuration values and run the command again.",
+      },
+    );
+  }
+  const env = envKeys.map((key) => ({ name: key, value: options.env?.[key] as string }));
+  if (action === "update") {
+    const stackId = Number(change.params.stackId);
+    if (client.updateStringStack === undefined) {
+      throw new OpsCrewError(
+        "INTERNAL",
+        `Portainer client cannot update Swarm add-on stack "${name}" (updateStringStack unavailable).`,
+      );
+    }
+    await client.updateStringStack(stackId, plan.environmentId, {
+      compose,
+      env,
+      prune: true,
+    });
+    return { applied: true, stackId };
+  }
   if (!plan.swarmId) {
     throw new OpsCrewError("INVALID_INPUT", "Creating a Swarm add-on stack requires swarmId.");
   }
-  const envKeys = Array.isArray(change.params.envKeys) ? (change.params.envKeys as string[]) : [];
-  const env = envKeys.map((key) => ({ name: key, value: options.env?.[key] ?? "" }));
   const created = await client.createSwarmStringStack(plan.environmentId, plan.swarmId, {
     name,
     compose,

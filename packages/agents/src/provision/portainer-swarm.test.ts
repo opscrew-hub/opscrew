@@ -450,7 +450,7 @@ describe("the app's stacks in a Swarm Portainer (FR-7513, FR-7514)", () => {
       { redactor: deps.redactor, valueKey, request: fake.request },
     );
 
-    // 1. First app enables Beszel -> deploys dedicated `opscrew-beszel` and warns about bind mounts.
+    // 1. First app enables Beszel -> deploys dedicated `opscrew-beszel` with non-empty redacted secrets (B3) and warns about bind mounts.
     const first = await reconcilePortainerSwarmAddons(deps, {
       plan: withBeszel,
       client,
@@ -461,8 +461,18 @@ describe("the app's stacks in a Swarm Portainer (FR-7513, FR-7514)", () => {
     expect(first.actions).toEqual([
       expect.objectContaining({ addon: "beszel", action: "installed" }),
     ]);
-    expect(fake.stacks.some((s) => s.Name === "opscrew-beszel")).toBe(true);
+    const beszelStack = fake.stacks.find((s) => s.Name === "opscrew-beszel");
+    expect(beszelStack).toBeDefined();
+    const beszelEnv = Object.fromEntries((beszelStack?.Env ?? []).map((e) => [e.name, e.value]));
+    expect(beszelEnv.BESZEL_KEY).toMatch(/^ssh-ed25519 /);
+    expect(beszelEnv.BESZEL_TOKEN).toMatch(/^[0-9a-f]{48}$/);
+    expect(beszelEnv.BESZEL_PASSWORD?.length).toBeGreaterThanOrEqual(24);
+    expect(beszelEnv.BESZEL_USER_EMAIL).toBe("admin@opscrew.invalid");
     expect(deps.reporter.text()).toContain("AllowBindMountsForRegularUsers");
+    expect(deps.reporter.text()).not.toContain(beszelEnv.BESZEL_TOKEN ?? "");
+    expect(deps.redactor.redact(`tok=${beszelEnv.BESZEL_TOKEN}`)).not.toContain(
+      beszelEnv.BESZEL_TOKEN ?? "",
+    );
 
     // 2. Second app on the same Swarm enables Beszel -> reuses `opscrew-beszel` without recreating.
     fake.serviceAddonLabels.set("opscrew-shop2", ["beszel"]);

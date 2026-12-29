@@ -6,6 +6,7 @@ import {
   applySwarmPlan,
   applySwarmSnapshotSchedule,
   inspectOwnSwarmSnapshotSchedule,
+  inspectSwarmAddonState,
   inspectSwarmHost,
   lastSwarmRotation,
   planSwarmAddonDeploy,
@@ -20,7 +21,6 @@ import {
   type SwarmStageName,
   swarmAddonPlanHash,
   swarmAddonStackName,
-  swarmAddonUsers,
   swarmImageAccess,
   swarmNetworks,
   swarmPlanHash,
@@ -63,6 +63,7 @@ import {
 } from "@opscrew/plan-schema";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
+import { resolveSwarmAddonEnv } from "../addons/swarm-env";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import {
@@ -920,10 +921,11 @@ export async function provisionOwnSwarm(
   const existingAddonStacks = SWARM_ADDON_NAMES.filter((addon) =>
     facts.stacks.some((s) => s.name === swarmAddonStackName(addon)),
   );
-  const addonUsers =
+  const addonState =
     enabledAddons.length > 0 || existingAddonStacks.length > 0
-      ? await swarmAddonUsers(session.remote)
-      : ({} as Record<string, string[]>);
+      ? await inspectSwarmAddonState(session.remote)
+      : { users: {} as Record<string, string[]>, managedStacks: {} };
+  const addonUsers = addonState.users;
   const addonPlans: Array<{
     addon: SwarmAddonName;
     plan: SwarmAddonPlan;
@@ -941,6 +943,8 @@ export async function provisionOwnSwarm(
       stackContent: renderedAddon.compose,
       configFiles: renderedAddon.configFiles.map((c) => ({ path: c.path, content: c.content })),
       envKeys: renderedAddon.envKeys,
+      specSha256: renderedAddon.specSha256,
+      managedStacks: addonState.managedStacks,
     });
     addonPlans.push({
       addon,
@@ -953,10 +957,13 @@ export async function provisionOwnSwarm(
     if (enabledAddons.includes(addon)) continue;
     const users = addonUsers[addon] ?? [];
     if (!users.includes(stackName)) continue;
+    // L2: never touch a stack named `opscrew-<addon>` that lacks OpsCrew's managed add-on marker.
+    if (addonState.managedStacks[swarmAddonStackName(addon)]?.addon !== addon) continue;
     const addonPlan = planSwarmAddonRemove(facts, {
       addon,
       ownerStack: stackName,
       users,
+      managedStacks: addonState.managedStacks,
     });
     addonPlans.push({
       addon,
@@ -1324,10 +1331,17 @@ export async function provisionOwnSwarm(
           confirmStackName: addonPlan.stackName,
         });
       } else if (renderedAddon !== undefined) {
+        const addonEnv = await resolveSwarmAddonEnv(
+          deps,
+          plan,
+          renderedAddon.kind,
+          addonPlan.envKeys,
+        );
         await applySwarmAddonPlan(session.remote, addonPlan, {
           approvedHash: addonHash,
           stackContent: renderedAddon.compose,
           configFiles: renderedAddon.configFiles.map((c) => ({ path: c.path, content: c.content })),
+          env: addonEnv,
         });
       }
       await deps.audit.append({

@@ -11,6 +11,8 @@ import {
   renderSwarmAddonStack,
   SWARM_ADDON_KINDS,
   SWARM_ADDON_MANAGED_MARKER,
+  SWARM_ADDON_SPEC_HASH_LABEL,
+  SWARM_ADDON_STACK_LABEL,
   type SwarmAddonKind,
   swarmAddonLabel,
   swarmAddonProxyPattern,
@@ -51,6 +53,7 @@ type SwarmDoc = {
   services: Record<string, Record<string, unknown>>;
   networks: Record<string, Record<string, unknown>>;
   volumes?: Record<string, unknown>;
+  configs?: Record<string, { name: string; file?: string }>;
 };
 
 function parseAddon(plan: DeployPlan, kind: SwarmAddonKind, configs: "file" | "inline" = "file") {
@@ -332,5 +335,123 @@ describe("Swarm add-on dedicated stacks (Feature 113, T11313, FR-11318)", () => 
         }),
       ),
     ).toBeUndefined();
+  });
+
+  it("uses top-level content-hashed Swarm configs instead of relative host bind mounts on Own Swarm (B4)", () => {
+    const plan = ownSwarmPlan({
+      headscale: HEADSCALE_ON,
+      portainer: { enabled: true, version: "2.45.2", access: "local" },
+      observability: {
+        beszel: { enabled: true, version: "0.21.1", mode: "hub", access: "local" },
+        grafanaCloud: {
+          enabled: true,
+          version: "1.21.3",
+          metrics: { url: "https://prom.example.com/api/prom/push", user: "123" },
+          logs: { url: "https://logs.example.com/loki/api/v1/push", user: "456" },
+        },
+        monitoring: MONITORING_ON,
+      },
+    });
+    for (const kind of [
+      "monitoring",
+      "beszel",
+      "grafana-cloud",
+      "headscale",
+      "portainer",
+    ] as const) {
+      const { doc } = parseAddon(plan, kind, "file");
+      expect(doc.configs, `${kind} top-level configs`).toBeDefined();
+      for (const [cfgKey, cfgVal] of Object.entries(doc.configs ?? {})) {
+        expect(cfgVal.name, `${kind}/${cfgKey}`).toMatch(/^opscrew-[a-z0-9_-]+-[0-9a-f]{12}$/);
+        expect(cfgVal.file, `${kind}/${cfgKey}`).toMatch(/^\.\/configs\//);
+      }
+      for (const [svcName, svc] of Object.entries(doc.services)) {
+        const vols = Array.isArray(svc.volumes) ? svc.volumes : [];
+        const hasRelativeBind = vols.some((v) => typeof v === "string" && v.startsWith("./"));
+        expect(hasRelativeBind, `${kind}/${svcName} must not use relative bind mount`).toBe(false);
+      }
+    }
+  });
+
+  it("gives outbound agents egress overlay, UI add-ons host ports, Headscale valid config, and Portainer socket-proxy access (B5)", () => {
+    const plan = ownSwarmPlan({
+      portainer: { enabled: true, version: "2.45.2", access: "local" },
+      gitea: GITEA_ON,
+      headscale: HEADSCALE_ON,
+      observability: {
+        beszel: {
+          enabled: true,
+          version: "0.21.1",
+          mode: "agent",
+          hubUrl: "https://beszel.example.com",
+          hubKey: `ssh-ed25519 AAAAC3NzaC1lZDI1NTE5${"A".repeat(48)}`,
+        },
+        grafanaCloud: {
+          enabled: true,
+          version: "1.21.3",
+          metrics: { url: "https://prom.example.com/api/prom/push", user: "123" },
+          logs: { url: "https://logs.example.com/loki/api/v1/push", user: "456" },
+        },
+        monitoring: MONITORING_ON,
+      },
+    });
+
+    // Outbound agents get non-internal egress overlay while docker-proxy stays internal-only.
+    for (const [kind, agentSvc] of [
+      ["grafana-cloud", "alloy"],
+      ["beszel", "beszel-agent"],
+    ] as const) {
+      const { doc } = parseAddon(plan, kind, "file");
+      expect(doc.networks.egress).toEqual({ driver: "overlay" });
+      expect(doc.services[agentSvc]?.networks).toEqual(["internal", "egress"]);
+      expect(doc.services["docker-proxy"]?.networks).toEqual(["internal"]);
+    }
+
+    // UI add-ons publish host-mode ports on pinned dataNodeId.
+    const mon = parseAddon(plan, "monitoring", "file").doc;
+    expect(mon.services.grafana?.ports).toEqual([
+      { target: 3000, published: 3000, protocol: "tcp", mode: "host" },
+    ]);
+    const git = parseAddon(plan, "gitea", "file").doc;
+    expect(git.services.gitea?.ports).toEqual([
+      { target: 3000, published: 3000, protocol: "tcp", mode: "host" },
+    ]);
+    expect(git.services.gitea?.networks).toEqual(["internal", "egress"]);
+
+    // Headscale has valid config.yaml and host port 8080.
+    const hs = parseAddon(plan, "headscale", "file");
+    expect(hs.doc.services.headscale?.ports).toEqual([
+      { target: 8080, published: 8080, protocol: "tcp", mode: "host" },
+    ]);
+    expect(hs.doc.services.headscale?.configs).toEqual([
+      { source: "headscale_config", target: "/etc/headscale/config.yaml" },
+    ]);
+    const hsCfg = hs.rendered.configFiles.find((c) => c.path === "configs/headscale-config.yaml");
+    expect(hsCfg?.content).toContain("server_url: https://mesh.example.com");
+    expect(hsCfg?.content).toContain("listen_addr: 0.0.0.0:8080");
+
+    // Portainer connects through allowlist docker-proxy and publishes HTTPS 9443 on dataNodeId.
+    const pt = parseAddon(plan, "portainer", "file").doc;
+    expect(pt.services.portainer?.ports).toEqual([
+      { target: 9443, published: 9443, protocol: "tcp", mode: "host" },
+    ]);
+    expect(pt.services.portainer?.command).toEqual([
+      "--http-disabled",
+      "-H",
+      "unix:///run/opscrew-docker-ro/docker.sock",
+    ]);
+    expect(pt.services["docker-proxy"]).toBeDefined();
+  });
+
+  it("stamps managed marker and spec hash labels onto every add-on service and changes specSha256 on config change (L2, L3)", () => {
+    const planA = ownSwarmPlan({ gitea: GITEA_ON });
+    const planB = ownSwarmPlan({ gitea: { ...GITEA_ON, memoryMb: { gitea: 768, postgres: 256 } } });
+    const a = parseAddon(planA, "gitea", "file");
+    const b = parseAddon(planB, "gitea", "file");
+    const labelsA = (a.doc.services.gitea?.deploy as { labels?: Record<string, string> })?.labels;
+    expect(labelsA?.[SWARM_ADDON_STACK_LABEL]).toBe("gitea");
+    expect(labelsA?.[SWARM_ADDON_SPEC_HASH_LABEL]).toBe(a.rendered.specSha256);
+    expect(a.rendered.specSha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(b.rendered.specSha256).not.toBe(a.rendered.specSha256);
   });
 });

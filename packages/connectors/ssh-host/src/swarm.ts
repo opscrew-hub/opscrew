@@ -1992,6 +1992,8 @@ export const SWARM_ADDON_NAMES = [
 export type SwarmAddonName = (typeof SWARM_ADDON_NAMES)[number];
 
 const SWARM_ADDON_LABEL_PREFIX = "dev.opscrew.addon.";
+const SWARM_ADDON_STACK_LABEL = "dev.opscrew.addon-stack";
+const SWARM_ADDON_SPEC_HASH_LABEL = "dev.opscrew.addon-spec-sha256";
 const SWARM_ADDON_NODE_RE = /^[a-z0-9]{25}$/;
 const SWARM_ADDON_SHA_RE = /^[0-9a-f]{64}$/;
 
@@ -2005,11 +2007,24 @@ export function swarmAddonStackDir(addon: SwarmAddonName): string {
   return `${APPS_DIR}/_addons/${addon}`;
 }
 
+/** Live ownership & content-hash state of an existing Swarm add-on stack (L2, L3). */
+export interface SwarmAddonLiveMeta {
+  /** Value of `dev.opscrew.addon-stack` label if present on the stack's services. */
+  addon?: string;
+  /** Value of `dev.opscrew.addon-spec-sha256` label if present on the stack's services. */
+  specSha256?: string;
+}
+
 /**
- * Read-only query returning which Swarm stacks currently have a service labelled
- * `dev.opscrew.addon.<addon>` (FR-11318): maps addon name -> sorted stack names.
+ * Read-only inspection returning both:
+ * - `users`: map of addon name -> sorted app stacks carrying `dev.opscrew.addon.<addon>`
+ * - `managedStacks`: map of stack name -> `{ addon, specSha256 }` from `dev.opscrew.addon-stack`
+ *   and `dev.opscrew.addon-spec-sha256` labels (L2, L3).
  */
-export async function swarmAddonUsers(remote: RemoteExec): Promise<Record<string, string[]>> {
+export async function inspectSwarmAddonState(remote: RemoteExec): Promise<{
+  users: Record<string, string[]>;
+  managedStacks: Record<string, SwarmAddonLiveMeta>;
+}> {
   const script = buildScript(
     "swarm-addon-users",
     {},
@@ -2026,28 +2041,46 @@ done
     );
   }
   const usage = new Map<string, Set<string>>();
+  const managed = new Map<string, SwarmAddonLiveMeta>();
   for (const rawLine of res.stdout.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (line === "") continue;
     const [stack, ...rest] = line.split(/\s+/);
     if (!stack) continue;
     for (const pair of rest) {
-      if (!pair.startsWith(SWARM_ADDON_LABEL_PREFIX)) continue;
       const eq = pair.indexOf("=");
       const key = eq > 0 ? pair.slice(0, eq) : pair;
-      const addon = key.slice(SWARM_ADDON_LABEL_PREFIX.length);
-      if (!addon) continue;
-      let set = usage.get(addon);
-      if (set === undefined) {
-        set = new Set();
-        usage.set(addon, set);
+      const val = eq > 0 ? pair.slice(eq + 1) : "";
+      if (key === SWARM_ADDON_STACK_LABEL && val !== "") {
+        managed.set(stack, { ...managed.get(stack), addon: val });
+      } else if (key === SWARM_ADDON_SPEC_HASH_LABEL && val !== "") {
+        managed.set(stack, { ...managed.get(stack), specSha256: val });
+      } else if (key.startsWith(SWARM_ADDON_LABEL_PREFIX)) {
+        const addon = key.slice(SWARM_ADDON_LABEL_PREFIX.length);
+        if (!addon) continue;
+        let set = usage.get(addon);
+        if (set === undefined) {
+          set = new Set();
+          usage.set(addon, set);
+        }
+        set.add(stack);
       }
-      set.add(stack);
     }
   }
-  return Object.fromEntries(
-    [...usage.entries()].map(([addon, stacks]) => [addon, [...stacks].sort()]),
-  );
+  return {
+    users: Object.fromEntries(
+      [...usage.entries()].map(([addon, stacks]) => [addon, [...stacks].sort()]),
+    ),
+    managedStacks: Object.fromEntries([...managed.entries()]),
+  };
+}
+
+/**
+ * Read-only query returning which Swarm stacks currently have a service labelled
+ * `dev.opscrew.addon.<addon>` (FR-11318): maps addon name -> sorted stack names.
+ */
+export async function swarmAddonUsers(remote: RemoteExec): Promise<Record<string, string[]>> {
+  return (await inspectSwarmAddonState(remote)).users;
 }
 
 /** Hash-bound plan for managing a shared Own Swarm add-on stack (`opscrew-<addon>`). */
@@ -2068,6 +2101,7 @@ export const SwarmAddonPlanSchema = z.discriminatedUnion("action", [
       }),
     ),
     envKeys: z.array(z.string().regex(ENV_KEY_RE)),
+    replacingExisting: z.boolean().optional(),
   }),
   z.strictObject({
     schemaVersion: z.literal(SWARM_HOST_PLAN_VERSION),
@@ -2096,8 +2130,12 @@ export const SwarmAddonPlanSchema = z.discriminatedUnion("action", [
 export type SwarmAddonPlan = z.output<typeof SwarmAddonPlanSchema>;
 
 /**
- * Plans installing a shared Own Swarm add-on stack (`opscrew-<addon>`): if the stack already
- * exists on the Swarm, returns `action: "reuse"` so a second app reuses it as-is (FR-11318).
+ * Plans installing or updating a shared Own Swarm add-on stack (`opscrew-<addon>`):
+ * - L2: if `opscrew-<addon>` exists on the Swarm without OpsCrew's `dev.opscrew.addon-stack=<addon>`
+ *   managed marker (e.g., a user app named `monitoring`), refuses instead of reusing or overwriting.
+ * - L3: if the managed stack already runs with the same `specSha256`, returns `action: "reuse"`;
+ *   if its `specSha256` changed (pin, memory, or config update), returns `action: "deploy"` with
+ *   `replacingExisting: true` so it updates in place.
  */
 export function planSwarmAddonDeploy(
   facts: SwarmHostFacts,
@@ -2107,6 +2145,10 @@ export function planSwarmAddonDeploy(
     stackContent: string;
     configFiles?: readonly SwarmConfigFile[];
     envKeys?: readonly string[];
+    /** Content hash of the desired add-on spec (`dev.opscrew.addon-spec-sha256`, L3). */
+    specSha256?: string;
+    /** Live managed stack markers from {@link inspectSwarmAddonState} (L2, L3). */
+    managedStacks?: Readonly<Record<string, SwarmAddonLiveMeta>>;
   },
 ): SwarmAddonPlan {
   if (!facts.active || !facts.controlAvailable || !facts.clusterId) {
@@ -2118,13 +2160,29 @@ export function planSwarmAddonDeploy(
   const stackName = swarmAddonStackName(input.addon);
   const exists = facts.stacks.some((s) => s.name === stackName);
   if (exists) {
-    return SwarmAddonPlanSchema.parse({
-      schemaVersion: SWARM_HOST_PLAN_VERSION,
-      action: "reuse",
-      addon: input.addon,
-      stackName,
-      clusterId: facts.clusterId,
-    });
+    const live = input.managedStacks?.[stackName];
+    if (input.managedStacks !== undefined && live?.addon !== input.addon) {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `A Swarm stack named "${stackName}" already exists without OpsCrew's managed add-on marker (${SWARM_ADDON_STACK_LABEL}=${input.addon}). OpsCrew refuses to reuse or overwrite a user-owned stack.`,
+        {
+          hint: `Rename or remove the existing "${stackName}" stack on your Swarm manager before enabling the ${input.addon} add-on.`,
+        },
+      );
+    }
+    const specChanged =
+      input.specSha256 !== undefined &&
+      live?.specSha256 !== undefined &&
+      live.specSha256 !== input.specSha256;
+    if (!specChanged) {
+      return SwarmAddonPlanSchema.parse({
+        schemaVersion: SWARM_HOST_PLAN_VERSION,
+        action: "reuse",
+        addon: input.addon,
+        stackName,
+        clusterId: facts.clusterId,
+      });
+    }
   }
   const dir = swarmAddonStackDir(input.addon);
   const configs = [...(input.configFiles ?? [])]
@@ -2142,13 +2200,15 @@ export function planSwarmAddonDeploy(
     stackSha256: sha256Hex(input.stackContent),
     configFiles: configs,
     envKeys,
+    ...(exists ? { replacingExisting: true } : {}),
   });
 }
 
 /**
- * Plans removing a shared Own Swarm add-on stack (`opscrew-<addon>`): if any OTHER stack still
- * carries `dev.opscrew.addon.<addon>`, returns `action: "keep"` naming those stacks so turning an
- * add-on off or destroying one app never removes a stack another app still uses (FR-11318).
+ * Plans removing a shared Own Swarm add-on stack (`opscrew-<addon>`):
+ * - L2: refuses to remove a stack lacking `dev.opscrew.addon-stack=<addon>` (never touches user apps).
+ * - If any OTHER stack still carries `dev.opscrew.addon.<addon>`, returns `action: "keep"` naming
+ *   those stacks so turning an add-on off or destroying one app never removes a shared stack (FR-11318).
  */
 export function planSwarmAddonRemove(
   facts: SwarmHostFacts,
@@ -2158,6 +2218,8 @@ export function planSwarmAddonRemove(
     ownerStack: string;
     /** Stacks currently carrying `dev.opscrew.addon.<addon>` (from {@link swarmAddonUsers}). */
     users: readonly string[];
+    /** Live managed stack markers from {@link inspectSwarmAddonState} (L2). */
+    managedStacks?: Readonly<Record<string, SwarmAddonLiveMeta>>;
   },
 ): SwarmAddonPlan {
   if (!facts.active || !facts.controlAvailable || !facts.clusterId) {
@@ -2169,6 +2231,19 @@ export function planSwarmAddonRemove(
   const stackName = swarmAddonStackName(input.addon);
   const otherUsers = [...new Set(input.users.filter((s) => s !== input.ownerStack))].sort();
   const exists = facts.stacks.some((s) => s.name === stackName);
+  if (
+    exists &&
+    input.managedStacks !== undefined &&
+    input.managedStacks[stackName]?.addon !== input.addon
+  ) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `Swarm stack "${stackName}" does not carry OpsCrew's managed add-on marker (${SWARM_ADDON_STACK_LABEL}=${input.addon}), so OpsCrew refuses to remove it.`,
+      {
+        hint: `Inspect "${stackName}" on your Swarm manager before removing it manually.`,
+      },
+    );
+  }
   if (!exists || otherUsers.length > 0) {
     return SwarmAddonPlanSchema.parse({
       schemaVersion: SWARM_HOST_PLAN_VERSION,
@@ -2272,6 +2347,20 @@ rm -rf "$STACK_DIR"
       `Swarm add-on config files for "${plan.stackName}" do not match the approved digests.`,
     );
   }
+  // B3: fail closed if any required env key interpolated by the stack is missing or empty.
+  const missingEnv = plan.envKeys.filter((k) => {
+    const val = options.env?.[k];
+    return val === undefined || val === "";
+  });
+  if (missingEnv.length > 0) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `Cannot deploy Swarm add-on stack "${plan.stackName}": missing required environment ${missingEnv.length === 1 ? "value" : "values"} (${missingEnv.join(", ")}). Nothing was changed.`,
+      {
+        hint: "Provide the add-on's required secrets or configuration values and run the command again.",
+      },
+    );
+  }
   const dir = swarmAddonStackDir(plan.addon);
   const written: [string, string][] = [
     [plan.stackFilePath, stackContent],
@@ -2291,7 +2380,7 @@ rm -rf "$STACK_DIR"
   }
   const envLines = [
     ...plan.envKeys.map(
-      (k) => `${k}\t${Buffer.from(options.env?.[k] ?? "", "utf8").toString("base64")}`,
+      (k) => `${k}\t${Buffer.from(options.env?.[k] as string, "utf8").toString("base64")}`,
     ),
     VALUES_END,
   ].join("\n");

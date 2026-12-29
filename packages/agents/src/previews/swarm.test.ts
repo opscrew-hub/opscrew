@@ -1,14 +1,15 @@
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { SWARM_PREVIEW_HELPER_PATH } from "@opscrew/connector-ssh-host";
-import type { CommandResult, RemoteExec } from "@opscrew/contracts";
+import type { CommandResult, IacEngine, RemoteExec } from "@opscrew/contracts";
+import { sha256Hex } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { type DeployPlan, DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { environmentPaths } from "../environments/paths";
 import { readOwnSwarmPin } from "../own/swarm";
 import { recordOwnServer } from "../shared";
-import { ownPlan, portainerPlan, previewTestPlan } from "../testing";
+import { fakeCloudflare, ownPlan, portainerPlan, previewTestPlan } from "../testing";
 import { previewProject } from "./__fixtures__/plan";
 import { destroyPreview } from "./destroy";
 import { listPreviews } from "./list";
@@ -59,13 +60,31 @@ function portainerSwarmPreviewPlan(base: DeployPlan): DeployPlan {
   } as DeployPlan;
 }
 
-function makeFakeSwarmRemote(opts: { stacks?: string[] } = {}) {
+function makeFakeSwarmRemote(
+  opts: {
+    app?: string;
+    stacks?: string[];
+    installed?: {
+      helperSha256: string;
+      manifestSha256: string;
+      gcServiceSha256: string;
+      gcTimerSha256: string;
+      edgeStackSha256: string;
+      edgeCaddyfileSha256: string;
+    };
+    privilege?: "root" | "sudo";
+  } = {},
+) {
   const calls: { cmd: string; input?: string }[] = [];
   const stacks = opts.stacks ?? [];
+  const priv = opts.privilege ?? "root";
   const remote: RemoteExec = {
     host: HOST,
     async run(cmd, runOpts): Promise<CommandResult> {
       calls.push({ cmd, ...(runOpts?.input === undefined ? {} : { input: runOpts.input }) });
+      if (cmd.includes("opscrew:privilege") || cmd.includes("sudo-password")) {
+        return { exitCode: 0, stdout: `${priv}\n`, stderr: "" };
+      }
       if (cmd.includes("---OPSCREW_SWARM_INFO---")) {
         return {
           exitCode: 0,
@@ -88,6 +107,7 @@ function makeFakeSwarmRemote(opts: { stacks?: string[] } = {}) {
         };
       }
       if (cmd.includes("---SWARM---") && cmd.includes("---STACKS---")) {
+        const inst = opts.installed;
         return {
           exitCode: 0,
           stdout: [
@@ -95,10 +115,23 @@ function makeFakeSwarmRemote(opts: { stacks?: string[] } = {}) {
             `active true ${CLUSTER} ${NODE}`,
             "---STACKS---",
             ...stacks,
+            ...(inst === undefined ? [] : [`opscrew-${opts.app ?? "shop-preview"}-preview-edge`]),
             "---FILES---",
-            "HELPER=0",
-            "MANIFEST=0",
-            "GC_TIMER=0",
+            `HELPER=${inst === undefined ? 0 : 1}`,
+            `MANIFEST=${inst === undefined ? 0 : 1}`,
+            `GC_TIMER=${inst === undefined ? 0 : 1}`,
+            `EDGE_NET=${inst === undefined ? 0 : 1}`,
+            `KEY_LINE=${inst === undefined ? 0 : 1}`,
+            ...(inst === undefined
+              ? []
+              : [
+                  `HELPER_SHA=${inst.helperSha256}`,
+                  `MANIFEST_SHA=${inst.manifestSha256}`,
+                  `GC_SVC_SHA=${inst.gcServiceSha256}`,
+                  `GC_TMR_SHA=${inst.gcTimerSha256}`,
+                  `EDGE_STACK_SHA=${inst.edgeStackSha256}`,
+                  `EDGE_CADDY_SHA=${inst.edgeCaddyfileSha256}`,
+                ]),
           ].join("\n"),
           stderr: "",
         };
@@ -256,7 +289,7 @@ describe("Own Swarm pull-request previews (Feature 113, T11312, FR-11314)", () =
       ),
     ).rejects.toThrow(/production stack "opscrew-shop"/);
 
-    // 4. Destroy tears down active PR stacks, revokes key first, and removes pin.
+    // 4. Destroy tears down active PR stacks, preview edge stack & network (B6), revokes key first, and removes pin.
     const destroyRemote = makeFakeSwarmRemote({
       stacks: ["opscrew-shop-preview-pr-42", "opscrew-shop-preview-pr-7"],
     });
@@ -267,6 +300,7 @@ describe("Own Swarm pull-request previews (Feature 113, T11312, FR-11314)", () =
     expect(destroyed.destroyed.map((r) => r.name)).toEqual([
       "opscrew-shop-preview-pr-42",
       "opscrew-shop-preview-pr-7",
+      "opscrew-shop-preview-preview-edge",
       "shop-preview",
     ]);
     const removeCall = destroyRemote.calls.find((c) => c.cmd.includes("docker stack rm"));
@@ -274,7 +308,146 @@ describe("Own Swarm pull-request previews (Feature 113, T11312, FR-11314)", () =
     expect(removeCall?.cmd.indexOf("authorized_keys")).toBeLessThan(
       removeCall?.cmd.indexOf("docker stack rm") ?? 0,
     );
+    expect(removeCall?.cmd).toContain("docker network rm");
+    expect(removeCall?.cmd).toContain("docker volume rm");
     expect(await readOwnSwarmPin(deps.paths)).toBeUndefined();
+  });
+
+  it("provisions Cloudflare wildcard DNS, settles second provision to in-place with 0 approvals (B1, L1), and matches recorded SSH user (B2)", async () => {
+    const { deps, plan: base, root } = await previewProject();
+    const plan = ownSwarmPreviewPlan(base);
+    await writeArtifact("plan", deps.paths.files.plan, plan);
+    await writeFile(join(root, ".env.preview"), `STRIPE_SECRET_KEY=${STRIPE}\n`);
+    await recordOwnServer(deps.paths, {
+      host: HOST,
+      port: 22,
+      user: "ubuntu",
+      keyPath: deps.paths.files.deployKey,
+      agent: false,
+    });
+    await writeFile(deps.paths.files.knownHosts, `${HOST_KEY_LINE}\n`);
+    deps.runner = {
+      async run(cmd, args) {
+        if (cmd === "ssh-keyscan") {
+          return { exitCode: 0, stdout: `${HOST_KEY_LINE}\n`, stderr: "", timedOut: false };
+        }
+        if (cmd === "ssh-keygen" && args.includes("-lf")) {
+          return {
+            exitCode: 0,
+            stdout: `256 ${HOST_KEY_FP} ${HOST} (ED25519)\n`,
+            stderr: "",
+            timedOut: false,
+          };
+        }
+        return { exitCode: 0, stdout: "", stderr: "", timedOut: false };
+      },
+    };
+
+    const cfPlanHash = sha256Hex("preview-wildcard-dns");
+    const engineCalls: string[] = [];
+    let cfPending = true;
+    const fakeEngine = {
+      info: { name: "tofu" as const, version: "1.8.0", binary: "tofu" },
+      async init() {},
+      async validate() {
+        return { valid: true, diagnostics: [] };
+      },
+      async plan(_d: string, planFile: string) {
+        engineCalls.push("plan");
+        const changes = cfPending
+          ? [
+              {
+                address: "module.records.cloudflare_dns_record.wildcard[0]",
+                type: "cloudflare_dns_record",
+                name: "wildcard",
+                provider: "cloudflare",
+                action: "create" as const,
+              },
+            ]
+          : [];
+        return {
+          engine: { name: "tofu" as const, version: "1.8.0", binary: "tofu" },
+          dir: _d,
+          planFile,
+          planHash: cfPlanHash,
+          createdAt: "2026-12-29T00:00:00.000Z",
+          changes,
+          counts: { create: changes.length, update: 0, delete: 0, replace: 0, noop: 0 },
+          hasDestroy: false,
+          planJson: {},
+        };
+      },
+      async apply(_d: string, _pf: string, approval: { approvedPlanHash: string }) {
+        engineCalls.push(`apply:${approval.approvedPlanHash}`);
+        cfPending = false;
+        return { ok: true, outputs: {}, log: "" };
+      },
+      async output() {
+        return {};
+      },
+    } as unknown as IacEngine;
+
+    const firstRemote = makeFakeSwarmRemote({ privilege: "sudo" });
+    const first = await provisionOwnSwarmPreviews(
+      deps,
+      plan,
+      {
+        secrets: false,
+        hostKey: HOST_KEY_FP,
+        services: {
+          own: firstRemote.own,
+          cloudflare: fakeCloudflare(),
+          engine: async () => fakeEngine,
+        },
+      },
+      { repository: { owner: "acme", repo: "shop" } },
+    );
+    expect(first.applied).toBe(true);
+    expect(engineCalls).toContain(`apply:${cfPlanHash}`);
+
+    // B2: install wrapped in sudo -n and uses ubuntu for both authorized_keys and workflow.
+    const installCall = firstRemote.calls.find((c) => c.input !== undefined);
+    expect(installCall?.cmd.startsWith("sudo -n ")).toBe(true);
+    expect(installCall?.cmd).toMatch(/SSH_USER=(?:'|'\\'')ubuntu(?:'|'\\'')/);
+    const stdinParts = (installCall?.input ?? "").split("\n");
+    const installed = {
+      helperSha256: sha256Hex(Buffer.from(stdinParts[1] ?? "", "base64").toString("utf8")),
+      manifestSha256: sha256Hex(Buffer.from(stdinParts[2] ?? "", "base64").toString("utf8")),
+      gcServiceSha256: sha256Hex(Buffer.from(stdinParts[3] ?? "", "base64").toString("utf8")),
+      gcTimerSha256: sha256Hex(Buffer.from(stdinParts[4] ?? "", "base64").toString("utf8")),
+      edgeStackSha256: sha256Hex(Buffer.from(stdinParts[5] ?? "", "base64").toString("utf8")),
+      edgeCaddyfileSha256: sha256Hex(Buffer.from(stdinParts[6] ?? "", "base64").toString("utf8")),
+    };
+
+    // L1: second provision with matching installed digests & repo files settles to in-place with ZERO approval prompts!
+    let approvalCalls = 0;
+    const origRequest = deps.approvals.request.bind(deps.approvals);
+    deps.approvals.request = (async (req) => {
+      approvalCalls += 1;
+      return origRequest(req);
+    }) as typeof deps.approvals.request;
+    const secondRemote = makeFakeSwarmRemote({
+      app: plan.app.name,
+      installed,
+      privilege: "sudo",
+    });
+    const second = await provisionOwnSwarmPreviews(
+      deps,
+      plan,
+      {
+        secrets: false,
+        hostKey: HOST_KEY_FP,
+        services: {
+          own: secondRemote.own,
+          cloudflare: fakeCloudflare(),
+          engine: async () => fakeEngine,
+        },
+      },
+      { repository: { owner: "acme", repo: "shop" } },
+    );
+    expect(second.applied).toBe(false);
+    expect(approvalCalls).toBe(0);
+    expect(deps.reporter.text()).toContain("already in place");
   });
 
   it("routes listPreviews, previewLogs, and destroyPreview through /usr/local/libexec/opscrew-swarm-preview on Own Swarm", async () => {
