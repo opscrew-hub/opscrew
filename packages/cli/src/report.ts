@@ -317,7 +317,9 @@ export class ReportCollector {
                 ? "pages-apply"
                 : item.label.includes("hosting")
                   ? "hosting-apply"
-                  : "iac-apply",
+                  : item.label.includes("Kubernetes") || item.label.includes("k8s")
+                    ? "k8s-apply"
+                    : "iac-apply",
         title: item.label,
         details: `Saved plan awaiting approval (${item.label}).`,
         planHash: item.hash,

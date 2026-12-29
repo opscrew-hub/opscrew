@@ -502,6 +502,54 @@ describe("NonInteractiveApprovalHandler with hosting plans (a hosting account)",
   });
 });
 
+describe("NonInteractiveApprovalHandler with Kubernetes plans (k8s-apply)", () => {
+  const K8S = "7c".repeat(32);
+  const OTHER = "7d".repeat(32);
+  const handler = (hashes: string[], assumeYes = false) =>
+    new NonInteractiveApprovalHandler({
+      approvePlanHashes: hashes,
+      ...(assumeYes ? { assumeYes: true } : {}),
+      approver: assumeYes ? "--yes flag" : "--approve flag",
+      clock,
+    });
+  const k8sApply = (planHash: string, overrides: Partial<ApprovalRequest> = {}) =>
+    ({
+      kind: "k8s-apply",
+      title: "Apply Kubernetes plan to namespace prod-app (4 manifests)",
+      details: `Kubernetes plan hash: ${planHash}`,
+      planHash,
+      ...overrides,
+    }) satisfies ApprovalRequest;
+
+  it("grants k8s-apply only when its exact hash is listed with --approve", async () => {
+    expect((await handler([K8S.toUpperCase()]).request(k8sApply(K8S))).approved).toBe(true);
+    const refused = await handler([OTHER]).request(k8sApply(K8S));
+    expect(refused.approved).toBe(false);
+    expect(refused.reason).toContain("The Kubernetes plan's hash does not match --approve");
+    expect((await handler([K8S]).request(k8sApply(K8S, { planHash: undefined }))).approved).toBe(
+      false,
+    );
+  });
+
+  it("never grants a Kubernetes plan through --yes", async () => {
+    const yes = new NonInteractiveApprovalHandler({ assumeYes: true, approver: "--yes", clock });
+    const refused = await yes.request(k8sApply(K8S));
+    expect(refused.approved).toBe(false);
+    expect(refused.reason).toContain("No plan hash was approved");
+    expect((await handler([OTHER], true).request(k8sApply(K8S))).approved).toBe(false);
+  });
+
+  it("refuses a destructive Kubernetes plan even when its hash is listed", async () => {
+    for (const assumeYes of [false, true]) {
+      const decision = await handler([K8S], assumeYes).request(
+        k8sApply(K8S, { allowDestroy: true, confirmPhrase: "prod-app" }),
+      );
+      expect(decision.approved).toBe(false);
+      expect(decision.reason).toMatch(/typed confirmation/);
+    }
+  });
+});
+
 describe("NonInteractiveApprovalHandler with --yes", () => {
   const handler = new NonInteractiveApprovalHandler({
     assumeYes: true,

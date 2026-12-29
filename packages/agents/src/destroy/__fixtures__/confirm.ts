@@ -16,6 +16,7 @@ export function scriptedConfirm(name: string): (request: ApprovalRequest) => boo
       case "stack-apply":
       case "cloudflare-apply":
       case "pages-apply":
+      case "k8s-apply":
         return request.allowDestroy === true && request.confirmPhrase === name;
       case "github-secrets":
         return true;

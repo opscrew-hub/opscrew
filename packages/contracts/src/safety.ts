@@ -66,6 +66,12 @@ export const APPROVAL_KINDS = [
    */
   "pages-apply",
   /**
+   * Applying a Kubernetes manifest plan (`K8sPlan`) to a single namespace in a cluster the user
+   * already runs (ADR 0046); bound to the plan's SHA-256 hash (`k8sPlanHash`), never granted by
+   * `--yes`.
+   */
+  "k8s-apply",
+  /**
    * Deploying the image another environment runs to the next one (a promotion, or a rollback);
    * bound to the SHA-256 hash of the target environment's plan hash, the image digest and both
    * environments, never granted by `--yes`.
@@ -99,7 +105,8 @@ export interface ApprovalRequest {
   details: string;
   /**
    * SHA-256 hex of the plan file. Required for `iac-apply`, `host-apply`, `stack-apply`,
-   * `cloudflare-apply`, `pages-apply` and `promote` (the promotion's own hash).
+   * `cloudflare-apply`, `pages-apply`, `hosting-apply`, `k8s-apply` and `promote` (the promotion's
+   * own hash).
    */
   planHash?: string;
   /** True when the change deletes or replaces anything. Requires `confirmPhrase`. */

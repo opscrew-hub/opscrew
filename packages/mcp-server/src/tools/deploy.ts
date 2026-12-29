@@ -1716,14 +1716,20 @@ function refusalWithNextStep(
   }
   const hostRefused = handler.decisions.some((d) => d.kind === "host-apply" && !d.approved);
   const stackRefused = handler.decisions.some((d) => d.kind === "stack-apply" && !d.approved);
-  if (stackRefused || hostRefused) {
-    // The user's Portainer, own server, runner machine or computer: Cloudflare may already be
-    // changed; the declined plan's target is not. A host plan's refusal names its machine.
+  const k8sRefused = handler.decisions.some((d) => d.kind === "k8s-apply" && !d.approved);
+  if (stackRefused || hostRefused || k8sRefused) {
+    // The user's Portainer, own server, runner machine, Kubernetes cluster or computer: Cloudflare
+    // may already be changed; the declined plan's target is not. A host plan's refusal names its
+    // machine.
     const declined = stackRefused
       ? applyApproved
         ? "The user declined the stack plan. The Cloudflare changes are applied; nothing in the user's Portainer was changed."
         : "The user declined the stack plan; nothing in the user's Portainer was changed."
-      : `${error.message}${applyApproved ? " The Cloudflare changes are applied." : ""}`;
+      : k8sRefused
+        ? applyApproved
+          ? "The user declined the Kubernetes plan. The external infrastructure changes are applied; nothing in the Kubernetes cluster was changed."
+          : "The user declined the Kubernetes plan; nothing in the Kubernetes cluster was changed."
+        : `${error.message}${applyApproved ? " The Cloudflare changes are applied." : ""}`;
     return new OpsCrewError("APPROVAL_REFUSED", declined, {
       hint: `When the user is ready, call opscrew_plan again (it shows what is still missing) and opscrew_apply with its hashes, or ask them to run \`opscrew provision${flag}\` in a terminal in the project directory.`,
       cause: error,
