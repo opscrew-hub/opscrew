@@ -279,6 +279,32 @@ export async function provisionKubernetes(
     stringOutput(externalOutputs, "tunnel_token") ??
     k8sServices?.tunnelToken ??
     deps.env.OPSCREW_TUNNEL_TOKEN;
+  // S1: On a fresh `--plan-only` with `target.tunnel === "cloudflare"` before the external
+  // Cloudflare Tunnel infrastructure plan has been applied, return the external `planHash`
+  // cleanly and defer the Kubernetes plan until the tunnel token exists.
+  if (
+    target.tunnel === "cloudflare" &&
+    (tunnelToken === undefined || tunnelToken.trim() === "") &&
+    options.planOnly === true &&
+    externalPlanHash !== undefined &&
+    !externalApplied
+  ) {
+    deps.reporter.info(
+      `Saved the external infrastructure plan (${externalPlanHash}). The Kubernetes plan for namespace "${target.namespace}" will follow once the external Cloudflare Tunnel plan is applied and produces its tunnel token.`,
+    );
+    return {
+      applied: false,
+      planHash: externalPlanHash,
+      k8sApplied: false,
+      outputs: externalOutputs,
+      later: [
+        {
+          plan: `Kubernetes plan for namespace "${target.namespace}"`,
+          why: "the Cloudflare Tunnel token is created when the external infrastructure plan is applied",
+        },
+      ],
+    };
+  }
   const builtSecrets = await buildK8sSecrets(deps, plan, valueKey, services, {
     ...(tunnelToken !== undefined && { tunnelToken }),
   });

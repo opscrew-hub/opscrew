@@ -467,6 +467,39 @@ describe("provision/kubernetes", () => {
         services: { kubernetes: k8sSvc },
       }),
     ).rejects.toMatchObject({ code: "PHASE_PRECONDITION" });
+
+    // S1: On a fresh first `--plan-only` with an external Cloudflare IaC engine (before the
+    // tunnel exists), return the external `planHash` + `later` cleanly instead of throwing.
+    const freshDeps = await createTestPhaseDeps({
+      approvalHandler: new ScriptedApprovalHandler(() => true),
+    });
+    await writeArtifact("plan", freshDeps.paths.files.plan, plan);
+    await mkdir(join(freshDeps.paths.root, plan.infra.dir), { recursive: true });
+    await writeFile(join(freshDeps.paths.root, plan.infra.dir, "main.tf"), "# test\n");
+    const freshEngine = new FakeEngine({
+      changes: [
+        {
+          address: "module.tunnel.cloudflare_zero_trust_tunnel_cloudflared.main",
+          type: "cloudflare_zero_trust_tunnel_cloudflared",
+          name: "main",
+          provider: "registry.opentofu.org/cloudflare/cloudflare",
+          action: "create",
+        },
+      ],
+      outputs: {},
+    });
+    const deferred = await provisionKubernetes(freshDeps, plan, {
+      planOnly: true,
+      services: {
+        engine: async () => freshEngine,
+        kubernetes: k8sSvc,
+      },
+    });
+    expect(deferred.planHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(deferred.k8sPlanHash).toBeUndefined();
+    expect(deferred.k8sApplied).toBe(false);
+    expect(deferred.later).toHaveLength(1);
+    expect(deferred.later?.[0]?.why).toMatch(/tunnel token/i);
   });
 
   it("binds deterministic releaseRunId into the release Job name on provision (B3)", async () => {

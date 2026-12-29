@@ -23,7 +23,7 @@ import {
   renderWorkflow,
   renderWorkflowFiles,
 } from "./index";
-import { K8S_CLI_PACKAGE_SPEC } from "./kubernetes";
+import { opscrewCliPackageSpec } from "./kubernetes";
 
 type GhaStep = {
   id?: string;
@@ -179,8 +179,9 @@ describe("Kubernetes CI/CD workflows (T11108)", () => {
 
       const deploy = doc.jobs.deploy;
       expect(deploy).toBeDefined();
+      const expectedSpec = opscrewCliPackageSpec(testContext().opscrewVersion);
       const deployStep = deploy?.steps.find((s) => s.id === "deploy");
-      expect(deployStep?.run).toContain(`npx --yes ${K8S_CLI_PACKAGE_SPEC} k8s ci-deploy`);
+      expect(deployStep?.run).toContain(`npx --yes ${expectedSpec} k8s ci-deploy`);
       expect(deployStep?.run).not.toContain("npx --yes opscrew k8s");
       expect(deployStep?.run).toContain(`--field-manager ${K8S_CI_FIELD_MANAGER}`);
       expect(deployStep?.run).toContain("--force-image-only");
@@ -249,9 +250,10 @@ describe("Kubernetes CI/CD workflows (T11108)", () => {
       expect(deploy).toBeDefined();
       expect(rollback).toBeDefined();
 
+      const expectedSpec = opscrewCliPackageSpec(testContext().opscrewVersion);
       const deployScript = (deploy.script as string[]).join("\n");
       const rollbackScript = (rollback.script as string[]).join("\n");
-      expect(deployScript).toContain(`npx --yes ${K8S_CLI_PACKAGE_SPEC} k8s ci-deploy`);
+      expect(deployScript).toContain(`npx --yes ${expectedSpec} k8s ci-deploy`);
       expect(deployScript).not.toContain("npx --yes opscrew k8s");
       expect(deployScript).toContain(`--field-manager ${K8S_CI_FIELD_MANAGER}`);
       expect(deployScript).toContain("--force-image-only");
@@ -259,7 +261,7 @@ describe("Kubernetes CI/CD workflows (T11108)", () => {
       expect(deployScript).toContain("--release-job 'opscrew/k8s/release-job.yaml'");
 
       // Rollback job uses --mode rollback and omits --release-job.
-      expect(rollbackScript).toContain(`npx --yes ${K8S_CLI_PACKAGE_SPEC} k8s ci-deploy`);
+      expect(rollbackScript).toContain(`npx --yes ${expectedSpec} k8s ci-deploy`);
       expect(rollbackScript).not.toContain("npx --yes opscrew k8s");
       expect(rollbackScript).toContain(`--field-manager ${K8S_CI_FIELD_MANAGER}`);
       expect(rollbackScript).toContain("--mode rollback");
@@ -429,5 +431,13 @@ describe("Kubernetes CI/CD workflows (T11108)", () => {
     expect(cronContainerAfter?.envFrom).toEqual(cronContainerBefore?.envFrom);
     expect(cronAfter.spec?.timeZone).toBe("Etc/UTC");
     expect(cronAfter.spec?.concurrencyPolicy).toBe("Forbid");
+  });
+
+  it("pins rendered CI workflows to ctx.opscrewVersion when supplied (S2)", () => {
+    const customCtx = { ...testContext(), opscrewVersion: "0.2.19" };
+    const gha = renderWorkflow(k8sPlan("k3s"), customCtx);
+    expect(gha.content).toContain("npx --yes opscrew@0.2.19 k8s ci-deploy");
+    const gl = renderGitLabPipeline(k8sGitLabPlan("k3s"), customCtx);
+    expect(gl.content).toContain("npx --yes opscrew@0.2.19 k8s ci-deploy");
   });
 });

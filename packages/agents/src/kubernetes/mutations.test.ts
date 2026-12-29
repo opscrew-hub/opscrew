@@ -5,11 +5,13 @@ import {
   OPSCREW_FIELD_MANAGER,
   OPSCREW_SECRET_HASH_ANNOTATION,
 } from "@opscrew/connector-kubernetes";
+import { exists } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import {
   KUBERNETES_DB_MIGRATION_WARNING,
+  k8sPendingRotateFile,
   k8sPlanFile,
   provisionKubernetes,
   rollback,
@@ -396,8 +398,8 @@ describe("Kubernetes mutations: rollback, rotate, destroy (T11111)", () => {
     });
   });
 
-  describe("rotate with generated secrets and Cloudflare tunnel (L3)", () => {
-    it("generates fresh values for generated secrets and includes tunnel Secret in aggregate hash", async () => {
+  describe("rotate with generated secrets and Cloudflare tunnel (L3, B1-R2, B2-R2, S3)", () => {
+    it("stages non-constant generated values across --plan-only -> --approve, persists them so next provision keeps them, and reads live tunnel Secret without OPSCREW_TUNNEL_TOKEN", async () => {
       const tunnelToken = fakeSecret("cloudflare-token", "l3-rotate");
       const plan = testKubernetesPlan({
         namespace: "shop-prod",
@@ -412,6 +414,7 @@ describe("Kubernetes mutations: rollback, rotate, destroy (T11111)", () => {
           },
         ],
       });
+      // Initial provision uses OPSCREW_TUNNEL_TOKEN to create `<app>-cloudflared-token`.
       const deps = await createTestPhaseDeps({
         approvalHandler: new ScriptedApprovalHandler(() => true),
         env: { OPSCREW_TUNNEL_TOKEN: tunnelToken },
@@ -433,27 +436,78 @@ describe("Kubernetes mutations: rollback, rotate, destroy (T11111)", () => {
       const secretBefore = (cluster.get("v1", "Secret", "shop-env")?.data as Record<string, string>)
         ?.SESSION_SECRET;
 
-      let callNum = 0;
-      const rotated = await rotateKubernetesSecrets(deps, plan, {
+      // S3: Drop OPSCREW_TUNNEL_TOKEN from env — rotate MUST read `<app>-cloudflared-token` from
+      // the live cluster Secret automatically without requiring manual env configuration.
+      const rotateDeps = { ...deps, env: {} };
+
+      // B2-R2: Use a NON-CONSTANT counter-based randomBytes generator so every uncached call
+      // produces distinct bytes — `--plan-only` → `--approve <hash>` MUST still reproduce the
+      // exact same `k8sPlanHash` via the local mode-0600 staged pending file!
+      let counter = 1;
+      const nonConstantRandomBytes = (size: number) => {
+        const fill = (0x20 + counter++) & 0xff;
+        return new Uint8Array(size).fill(fill);
+      };
+
+      const planned = await rotateKubernetesSecrets(rotateDeps, plan, {
+        planOnly: true,
         services: {
           kubernetes: {
-            client: cluster.createClient(deps.redactor),
+            client: cluster.createClient(rotateDeps.redactor),
             image: TEST_K8S_IMAGE,
-            randomBytes: () => {
-              callNum += 1;
-              return new Uint8Array(32).fill(callNum === 1 ? 0x99 : 0xaa);
-            },
+            randomBytes: nonConstantRandomBytes,
+            wait: { intervalMs: 1, timeoutMs: 5_000 },
+          },
+        },
+      });
+      expect(planned.applied).toBe(false);
+      expect(planned.planHash).toMatch(/^[0-9a-f]{64}$/);
+      expect(await exists(k8sPendingRotateFile(rotateDeps.paths))).toBe(true);
+
+      const rotated = await rotateKubernetesSecrets(rotateDeps, plan, {
+        approveHash: planned.planHash,
+        services: {
+          kubernetes: {
+            client: cluster.createClient(rotateDeps.redactor),
+            image: TEST_K8S_IMAGE,
+            randomBytes: nonConstantRandomBytes,
             wait: { intervalMs: 1, timeoutMs: 5_000 },
           },
         },
       });
 
       expect(rotated.applied).toBe(true);
+      expect(rotated.planHash).toBe(planned.planHash);
       expect(rotated.secretsRotated).toEqual(["shop-cloudflared-token", "shop-env"]);
       expect(rotated.secretHash).not.toBe(hashBefore);
-      const secretAfter = (cluster.get("v1", "Secret", "shop-env")?.data as Record<string, string>)
-        ?.SESSION_SECRET;
-      expect(secretAfter).not.toBe(secretBefore);
+      // Pending staging file is deleted immediately after applyK8s succeeds.
+      expect(await exists(k8sPendingRotateFile(rotateDeps.paths))).toBe(false);
+
+      const secretAfterRotate = (
+        cluster.get("v1", "Secret", "shop-env")?.data as Record<string, string>
+      )?.SESSION_SECRET;
+      expect(secretAfterRotate).not.toBe(secretBefore);
+
+      // B1-R2: A subsequent `provisionKubernetes` MUST preserve the rotated `SESSION_SECRET`
+      // (and keep the same `opscrew.dev/secret-hash`) instead of reverting to the pre-rotation value!
+      const reprovisioned = await provisionKubernetes(deps, plan, {
+        services: {
+          kubernetes: {
+            client: cluster.createClient(deps.redactor),
+            image: TEST_K8S_IMAGE,
+            randomBytes: () => TEST_VALUE_KEY,
+            wait: { intervalMs: 1, timeoutMs: 5_000 },
+          },
+        },
+      });
+      expect(reprovisioned.k8sApplied).toBe(true);
+      const secretAfterReprovision = (
+        cluster.get("v1", "Secret", "shop-env")?.data as Record<string, string>
+      )?.SESSION_SECRET;
+      expect(secretAfterReprovision).toBe(secretAfterRotate);
+      expect(podAnnotationOf(cluster, "shop-web", OPSCREW_SECRET_HASH_ANNOTATION)).toBe(
+        rotated.secretHash,
+      );
     });
   });
 });

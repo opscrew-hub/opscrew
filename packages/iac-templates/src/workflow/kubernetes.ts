@@ -74,9 +74,15 @@ export const AKS_AAD_SERVER_APP_ID = "6dae42f8-4368-4678-94ff-3960e28e3630";
 /** Dedicated SSA field manager used exclusively by CI workflows for `containers[].image`. */
 export const K8S_CI_FIELD_MANAGER = "opscrew-ci";
 
-/** Pinned OpsCrew CLI package version invoked in Kubernetes CI workflows (L6). */
+/** Fallback OpsCrew CLI package version when `ctx.opscrewVersion` is not supplied (L6, S2). */
 export const K8S_CLI_VERSION = "0.2.18";
 export const K8S_CLI_PACKAGE_SPEC = `opscrew@${K8S_CLI_VERSION}`;
+
+/** Returns the pinned `opscrew@<version>` npm spec derived from `opscrewVersion` (S2). */
+export function opscrewCliPackageSpec(opscrewVersion?: string): string {
+  const trimmed = opscrewVersion?.trim();
+  return `opscrew@${trimmed !== undefined && trimmed.length > 0 ? trimmed : K8S_CLI_VERSION}`;
+}
 
 /** Namespace-scoped ServiceAccount token secrets used by DOKS, k3s, and other clusters. */
 export const K8S_DEPLOY_SECRETS = {
@@ -366,7 +372,9 @@ function githubClusterEnv(plan: DeployPlan, clusterKind: KubernetesClusterKind):
  */
 export function renderKubernetesWorkflow(
   plan: DeployPlan,
-  ctx: Pick<RenderContext, "builderBranch" | "otherAppDirs" | "buildIgnore" | "railpackConfig">,
+  ctx: Pick<RenderContext, "builderBranch" | "otherAppDirs" | "buildIgnore" | "railpackConfig"> & {
+    readonly opscrewVersion?: string;
+  },
 ): RenderedFile {
   requireKubernetesSupport(plan);
   const target = kubernetesTarget(plan);
@@ -375,6 +383,7 @@ export function renderKubernetesWorkflow(
   const hasRelease = plan.app.releaseCommand !== undefined;
   const releaseManifest = `${dir}/release-job.yaml`;
   const workloads = workloadFlags(plan);
+  const cliSpec = opscrewCliPackageSpec(ctx.opscrewVersion);
 
   const permissions = oidc
     ? ["contents: read", "packages: read", "id-token: write"]
@@ -407,7 +416,7 @@ export function renderKubernetesWorkflow(
           "fi",
         ]
       : []),
-    `out="$(npx --yes ${K8S_CLI_PACKAGE_SPEC} k8s ci-deploy "\${args[@]}")"`,
+    `out="$(npx --yes ${cliSpec} k8s ci-deploy "\${args[@]}")"`,
     "printf '%s\\n' \"$out\"",
     "previous=\"$(printf '%s\\n' \"$out\" | sed -n 's/^previous_image=//p' | tail -n 1)\"",
     'echo "previous=$previous" >> "$GITHUB_OUTPUT"',
@@ -603,7 +612,7 @@ function gitlabAuthConfig(clusterKind: KubernetesClusterKind): {
  */
 export function renderKubernetesGitLabPipeline(
   plan: DeployPlan,
-  _ctx: RuntimeContext,
+  ctx: RuntimeContext,
 ): RenderedFile {
   requireKubernetesSupport(plan);
   const target = kubernetesTarget(plan);
@@ -674,10 +683,11 @@ export function renderKubernetesGitLabPipeline(
     },
   };
 
+  const cliSpec = opscrewCliPackageSpec(ctx.opscrewVersion);
   const k8sAdapterCmd = (mode: "deploy" | "rollback", imageVar: string) => {
     const releaseFlag =
       mode === "deploy" && hasRelease ? ` --release-job ${shellQuote(releaseManifest)}` : "";
-    return `npx --yes ${K8S_CLI_PACKAGE_SPEC} k8s ci-deploy --namespace ${shellQuote(target.namespace)} --app ${shellQuote(app)} --env ${shellQuote(environmentName(plan))} --image "${imageVar}" --mode ${mode} --field-manager ${K8S_CI_FIELD_MANAGER} --force-image-only --workloads ${shellQuote(workloads)}${releaseFlag}`;
+    return `npx --yes ${cliSpec} k8s ci-deploy --namespace ${shellQuote(target.namespace)} --app ${shellQuote(app)} --env ${shellQuote(environmentName(plan))} --image "${imageVar}" --mode ${mode} --field-manager ${K8S_CI_FIELD_MANAGER} --force-image-only --workloads ${shellQuote(workloads)}${releaseFlag}`;
   };
 
   const k8sDeployJob: Record<string, unknown> = {

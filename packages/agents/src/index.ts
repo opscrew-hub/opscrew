@@ -139,6 +139,7 @@ export {
   type SshKeyServices,
 } from "./rotate/keys";
 export {
+  k8sPendingRotateFile,
   type RotateKubernetesOptions,
   type RotateKubernetesResult,
   rotateKubernetesSecrets,

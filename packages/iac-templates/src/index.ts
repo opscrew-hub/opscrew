@@ -330,6 +330,7 @@ export {
   K8S_CLI_VERSION,
   K8S_DEPLOY_SECRETS,
   K8S_OIDC_VARS,
+  opscrewCliPackageSpec,
   renderKubernetesGitLabPipeline,
   renderKubernetesWorkflow,
 } from "./workflow/kubernetes";
