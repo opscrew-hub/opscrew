@@ -8,11 +8,20 @@ import {
   AWS_CLOUDFRONT_VALIDATED_NAMES,
   type AwsTarget,
   AwsTargetSchema,
+  isAwsEc2EbsDatabaseService,
 } from "@opscrew/plan-schema";
 import { requireAwsAppServices } from "./app-services";
 import { awsComputeArchitecture, FIXED_ARCHITECTURE_COMPUTES } from "./architecture";
 import { AwsProviderError } from "./connector";
 import { awsEdgeDecision } from "./design";
+import {
+  buildEc2DbDecision,
+  EC2_DB_DEFAULT_INSTANCE_TYPE,
+  EC2_DB_DEFAULT_RETENTION_DAYS,
+  EC2_DB_DEFAULT_STORAGE_GB,
+  ec2DbMonthlyUsd,
+  ec2DbPlacementFor,
+} from "./ec2-db";
 import {
   checkEcsAutoscaleBudget,
   ecsAutoscaleConfig,
@@ -111,6 +120,14 @@ function repriceComponent(
     const more = typeof storageGb === "number" ? Math.max(0, storageGb - 20) : 0;
     const disk = more * AWS_UNIT_RATES_USD.rdsGp3GbMonthly;
     return regionalUsd((base + disk) * (config.multiAz === true ? 2 : 1), region);
+  }
+  if (name === "database" && isAwsEc2EbsDatabaseService(service)) {
+    const placement = config.placement === "colocated" ? "colocated" : "dedicated";
+    const storageGb =
+      typeof config.storageGb === "number" ? config.storageGb : EC2_DB_DEFAULT_STORAGE_GB;
+    const instanceType =
+      typeof config.instanceType === "string" ? config.instanceType : EC2_DB_DEFAULT_INSTANCE_TYPE;
+    return ec2DbMonthlyUsd({ placement, instanceType, storageGb, region }).monthlyUsd;
   }
   return currentUsd;
 }
@@ -228,6 +245,41 @@ export function applyAwsOverrides(
         const prev = comp.service;
         if (head === "compute") {
           switchCompute(draft, entry.value, target);
+        } else if (head === "database" && isAwsEc2EbsDatabaseService(entry.value)) {
+          const placement = ec2DbPlacementFor(draft);
+          if (placement === undefined) {
+            throw new AwsProviderError(
+              "INVALID_INPUT",
+              draft.compute === "ec2-compose"
+                ? `${entry.value} on ec2-compose (co-located placement) is not supported yet.`
+                : `${entry.value} has no viable placement on ${draft.compute}${draft.components.network?.config.natGateway === true ? "" : " without a NAT Gateway"}: OpsCrew never puts a database machine in a public subnet or enables $14.60-$21.90/mo SSM Interface Endpoints.`,
+              {
+                hint:
+                  draft.compute === "ec2-compose"
+                    ? "Use RDS (`rds-postgres` / `rds-mysql`, $14.00/mo) on ec2-compose, or use dedicated EC2+EBS on `ecs-fargate` / `ecs-ec2` behind a NAT Gateway (`production-ha`)."
+                    : "Use RDS (`rds-postgres` / `rds-mysql`, $14.00/mo), or enable a NAT Gateway (`production-ha`) on `ecs-fargate` / `ecs-ec2`.",
+              },
+            );
+          }
+          const built = buildEc2DbDecision({
+            service: entry.value,
+            placement,
+            region: draft.region,
+            storageGb:
+              typeof comp.config.storageGb === "number"
+                ? comp.config.storageGb
+                : EC2_DB_DEFAULT_STORAGE_GB,
+            backupRetentionDays:
+              typeof comp.config.backupRetentionDays === "number"
+                ? comp.config.backupRetentionDays
+                : EC2_DB_DEFAULT_RETENTION_DAYS,
+            ...(typeof comp.config.instanceType === "string"
+              ? { instanceType: comp.config.instanceType }
+              : {}),
+          });
+          draft.components.database = built;
+          changes.push(`${head}.service: ${prev} → ${entry.value}`);
+          continue;
         } else {
           comp.service = entry.value;
         }
@@ -280,6 +332,39 @@ export function applyAwsOverrides(
         ? { [AWS_CLOUDFRONT_VALIDATED_NAMES]: names }
         : {};
     draft.components.edge = { ...rebuilt, config: { ...kept, ...validated, ...rebuilt.config } };
+  }
+
+  // Keep an EC2+EBS database's placement and price aligned if compute or network changed.
+  const dbComp = draft.components.database;
+  if (dbComp !== undefined && isAwsEc2EbsDatabaseService(dbComp.service)) {
+    const inferred = ec2DbPlacementFor(draft);
+    if (inferred !== undefined && dbComp.config.placement !== inferred) {
+      const rebuilt = buildEc2DbDecision({
+        service: dbComp.service,
+        placement: inferred,
+        region: draft.region,
+        storageGb:
+          typeof dbComp.config.storageGb === "number"
+            ? dbComp.config.storageGb
+            : EC2_DB_DEFAULT_STORAGE_GB,
+        backupRetentionDays:
+          typeof dbComp.config.backupRetentionDays === "number"
+            ? dbComp.config.backupRetentionDays
+            : EC2_DB_DEFAULT_RETENTION_DAYS,
+        ...(typeof dbComp.config.instanceType === "string"
+          ? { instanceType: dbComp.config.instanceType }
+          : {}),
+      });
+      draft.components.database = {
+        ...rebuilt,
+        config: {
+          ...rebuilt.config,
+          ...(typeof dbComp.config.requireTls === "boolean"
+            ? { requireTls: dbComp.config.requireTls }
+            : {}),
+        },
+      };
+    }
   }
 
   const parsed = AwsTargetSchema.safeParse(draft);

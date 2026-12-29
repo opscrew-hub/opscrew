@@ -140,6 +140,10 @@
           },
           "required": ["domain"],
           "additionalProperties": false
+        },
+        "encryptedEnvFile": {
+          "type": "string",
+          "pattern": "^(?!\\/)(?![A-Za-z]:)(?!.*\\\\)[^\\s\\0\\r\\n]+$"
         }
       },
       "additionalProperties": false

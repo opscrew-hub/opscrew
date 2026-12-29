@@ -247,6 +247,7 @@ export {
   changePlatformAppValues,
   checkValueChange,
   cloudValuesNote,
+  encryptedValuesNote,
   formatPlainAppValue,
   isBuildValue,
   type RecordedValues,

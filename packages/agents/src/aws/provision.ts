@@ -48,7 +48,11 @@ import {
   readArtifact,
   requireWebProcess,
 } from "@opscrew/plan-schema";
-import { blockingPolicyFailures, evaluatePlanPolicies } from "@opscrew/secops";
+import {
+  blockingPolicyFailures,
+  evaluateAwsRenderedFilesPolicies,
+  evaluatePlanPolicies,
+} from "@opscrew/secops";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
 import { requireCronInImage } from "../design/cloud-processes";
@@ -66,6 +70,7 @@ import {
   type ManagedStore,
   type ManagedValue,
   managedBuildInputs,
+  managedDatabaseValues,
   managedValuesText,
   type StoreRefusal,
   storeManagedValues,
@@ -80,13 +85,14 @@ import type { LaterPlan, ProvisionServices } from "../provision/types";
 import { ensureDeployKey, writePlanIfChanged } from "../shared";
 import { addedProcesses, keepProcesses, mergeFirstText } from "../shared/added-processes";
 import type { AppEnvironment } from "../shared/app-env";
+import { changeGenerated, GeneratedValuesSchema, generatedValuesFile } from "../shared/app-secrets";
 import { findKeptBucket, requireBucketKept, switchApprovalText } from "../shared/cloud-bucket-life";
 import { deletedDataTexts, resizedServerTexts } from "../shared/cloud-data";
 import { cloudWorkerAndJobNames, cloudWorkersAndJobs, withRunJobs } from "../shared/cloud-jobs";
 import { provisionOfStopped } from "../shared/cloud-parts";
 import { dataTaskInput, dataTaskText } from "../shared/data-task";
 import { deployedDatabaseInput } from "../shared/deployed-database";
-import { approveAndWriteRenderedFiles } from "../shared/files";
+import { approveAndWriteRenderedFiles, readValidJson } from "../shared/files";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import {
   beforeChanges,
@@ -111,6 +117,7 @@ import { AWS_RENDERED_FILES, removedText, removeUnrendered } from "../shared/man
 import { deployedResources } from "../shared/managed-place";
 import { releaseTaskText, serverReleaseText } from "../shared/release-task";
 import { type RunEnd, sayingAtTheEnd } from "../shared/run-end";
+import { randomPassword } from "../shared/ssh-keys";
 import { siteForProbeRule } from "../shared/wordpress-site";
 import { fileRulesInput } from "../snapshot/cloud-files-rules";
 import { deletesOldVersions, fileVersionsText } from "../snapshot/cloud-files-text";
@@ -1029,6 +1036,7 @@ export function awsValueStore(
   const { plan, target, connector } = input;
   const { region } = target;
   const { environment } = deps.paths;
+  const isEc2Pg = target.components.database?.service === "ec2-ebs-postgres";
   return {
     provider: "aws",
     connector,
@@ -1046,6 +1054,59 @@ export function awsValueStore(
         : undefined;
       return awsSecretWrites(plan, target, environment, list, current, names);
     },
+    ...(isEc2Pg && connector.setDatabasePassword !== undefined
+      ? {
+          syncOwnerLogin: async ({ instance, runtimePassword, outputs, rotate }) => {
+            const setPw = connector.setDatabasePassword;
+            if (setPw === undefined) return;
+            const kept = await readValidJson(
+              generatedValuesFile(deps),
+              GeneratedValuesSchema,
+            ).catch(() => undefined);
+            const existing = kept?.services?.["database-owner"]?.password;
+            let ownerPassword = !rotate && existing ? existing : randomPassword();
+            if (ownerPassword === runtimePassword) ownerPassword = randomPassword();
+            deps.redactor.addLiteral(ownerPassword, "database-owner-password");
+            await changeGenerated(deps, (cur) => ({
+              ...cur,
+              services: {
+                ...cur.services,
+                "database-owner": { ...cur.services?.["database-owner"], password: ownerPassword },
+              },
+            }));
+            await setPw({ region, instance, user: "app_owner", password: ownerPassword });
+            // Only write release-db secret(s) when app.releaseCommand is configured, matching
+            // needsReleaseOwnerRole in @opscrew/provider-aws (otherwise Secrets Manager bundle
+            // aws_secretsmanager_secret.release_db is not created, R3).
+            if (plan.app.releaseCommand === undefined) return;
+            const ownerValues = await managedDatabaseValues(plan, {
+              managed: {
+                database: { engine: "postgres", kind: "ec2-ebs", placement: "dedicated" },
+              },
+              facts: undefined,
+              outputs: { ...outputs, database_user: "app_owner" },
+              password: ownerPassword,
+            });
+            if (ownerValues.length === 0) return;
+            const writes: ManagedCloudSecretWrite[] = awsSecretsBundled(target)
+              ? [
+                  {
+                    store: "secrets-manager",
+                    name: `opscrew/${plan.app.name}/${environment}/release-db`,
+                    value: JSON.stringify(
+                      Object.fromEntries(ownerValues.map(({ name, value }) => [name, value])),
+                    ),
+                  },
+                ]
+              : ownerValues.map(({ name, value }) => ({
+                  store: "ssm-parameter",
+                  name: `/opscrew/${plan.app.name}/${environment}/release/${name}`,
+                  value,
+                }));
+            await connector.writeSecrets({ region, secrets: writes });
+          },
+        }
+      : {}),
   };
 }
 
@@ -1080,6 +1141,56 @@ function safeRepoPath(root: string, rel: string): string {
     );
   }
   return resolved;
+}
+
+/**
+ * Detects an in-place `aws_ebs_volume.db` storage growth (`after.size > before.size`) in the plan
+ * and explains that the running database machine's mounted ext4 filesystem must still be grown
+ * (either by rebooting the database server, which runs `resize2fs` on boot, or running `resize2fs`
+ * over SSM, R5).
+ */
+export function grownEc2DbVolumeTexts(
+  planSummary: Pick<PlanSummary, "changes" | "planJson">,
+  outputs?: Readonly<Record<string, unknown>>,
+): string[] {
+  const updatesDbVol = planSummary.changes.some(
+    (c) => c.address === "aws_ebs_volume.db" && c.action === "update",
+  );
+  if (!updatesDbVol) return [];
+  const rawChanges =
+    typeof planSummary.planJson === "object" &&
+    planSummary.planJson !== null &&
+    "resource_changes" in planSummary.planJson &&
+    Array.isArray((planSummary.planJson as { resource_changes?: unknown }).resource_changes)
+      ? (planSummary.planJson as { resource_changes: unknown[] }).resource_changes
+      : [];
+  const dbChange = rawChanges.find(
+    (entry): entry is { address?: unknown; change?: { before?: unknown; after?: unknown } } =>
+      typeof entry === "object" &&
+      entry !== null &&
+      (entry as { address?: unknown }).address === "aws_ebs_volume.db",
+  );
+  const beforeSize =
+    typeof dbChange?.change?.before === "object" && dbChange.change.before !== null
+      ? (dbChange.change.before as Record<string, unknown>).size
+      : undefined;
+  const afterSize =
+    typeof dbChange?.change?.after === "object" && dbChange.change.after !== null
+      ? (dbChange.change.after as Record<string, unknown>).size
+      : undefined;
+  if (typeof beforeSize !== "number" || typeof afterSize !== "number" || afterSize <= beforeSize) {
+    return [];
+  }
+  const dbInstance =
+    typeof outputs?.database_instance === "string" ? outputs.database_instance : undefined;
+  const volId = dbInstance?.startsWith("ec2-ebs:") ? dbInstance.split(":")[2] : undefined;
+  const devPath =
+    volId !== undefined && volId !== ""
+      ? `/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_${volId.replace(/-/g, "")}`
+      : "/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_<volume-id-without-hyphens>";
+  return [
+    `The database EBS volume grew from ${beforeSize} GiB to ${afterSize} GiB, but the mounted ext4 filesystem on the running database server still uses ${beforeSize} GiB. Reboot the database server (which runs resize2fs automatically at boot) or run \`sudo resize2fs ${devPath}\` over SSM to claim the new space.`,
+  ];
 }
 
 /**
@@ -1810,7 +1921,10 @@ async function provision(
     );
   }
 
-  const policyResults = evaluatePlanPolicies(planSummary.planJson, plan);
+  const policyResults = [
+    ...evaluatePlanPolicies(planSummary.planJson, plan),
+    ...evaluateAwsRenderedFilesPolicies(infraFiles),
+  ];
   const failures = blockingPolicyFailures(policyResults);
   if (failures.length > 0) {
     const details = failures.map((f) => `[${f.policyId}] ${f.message}`).join("; ");
@@ -1846,10 +1960,12 @@ async function provision(
     });
     if (old !== undefined) deps.reporter.warn(old);
   }
+  const volumeGrowthWarnings = grownEc2DbVolumeTexts(planSummary);
   const effects = [
     ...(mergeFirst === undefined ? [] : [mergeFirst]),
     ...deletedDataTexts(planSummary.changes),
     ...resizedServerTexts(planSummary),
+    ...volumeGrowthWarnings,
     ...stop.texts,
   ];
 
@@ -2048,6 +2164,9 @@ async function provision(
   });
 
   await keepProcesses(deps, withRunJobs(plan), true);
+  for (const warning of grownEc2DbVolumeTexts(planSummary, applyResult.outputs)) {
+    deps.reporter.warn(warning);
+  }
   deps.reporter.success(
     `Applied AWS plan for ${plan.app.name} in ${target.region} (plan hash ${planSummary.planHash.slice(0, 12)}).`,
   );

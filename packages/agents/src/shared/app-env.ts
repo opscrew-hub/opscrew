@@ -1,9 +1,12 @@
 import { randomBytes } from "node:crypto";
-import { OpsCrewError } from "@opscrew/core";
+import { listText, OpsCrewError } from "@opscrew/core";
 import {
+  appDir,
   appRoot,
   appVariables,
+  composeEnvironmentNames,
   type DatabaseSettings,
+  ENCRYPTED_ENV_NAMES_FILE,
   type GeneratedSecret,
   isBuildValue,
   PREVIOUS_VALUES,
@@ -36,6 +39,7 @@ import {
 import type { PhaseDeps } from "../context";
 import { connectedBucketValue } from "./cloud-bucket";
 import { randomPassword } from "./ssh-keys";
+import { readEncryptedEnvNames } from "./values-file";
 
 /** Parses a dotenv file (quotes, `export` prefixes, `#` comments, escaped newlines). */
 export function parseDotenv(text: string): Map<string, string> {
@@ -106,6 +110,94 @@ export function appEnvText(values: Readonly<Record<string, string>>): string {
   return `${sortedEntries(values)
     .map(([name, value]) => dotenvLine(name, value))
     .join("\n")}\n`;
+}
+
+const NO_ENCRYPTED_NAMES_EXIT = 44;
+
+/**
+ * Reads the deployed encrypted variable names file (`${appRoot(plan)}/.encrypted-env-names`) from
+ * the app's server when `plan.environment.encryptedEnvFile` is set (feature 116, M1). Returns
+ * `undefined` when `encryptedEnvFile` is absent so non-encrypted plans run no extra command.
+ * @throws OpsCrewError `PHASE_PRECONDITION` when `encryptedEnvFile` is set but the server has no
+ * names file yet (stops before changing anything and asks for a deploy first).
+ * @throws OpsCrewError `INVALID_INPUT` or `COMMAND_FAILED` if the file cannot be read or is invalid.
+ */
+export async function readServerEncryptedEnvNames(
+  remote: {
+    run(
+      command: string,
+      options?: { timeoutMs?: number },
+    ): Promise<{ exitCode: number; stdout: string; stderr: string }>;
+  },
+  plan: DeployPlan,
+  stopped = "Nothing was changed.",
+): Promise<ReadonlySet<string> | undefined> {
+  const file = plan.environment?.encryptedEnvFile;
+  if (file === undefined) return undefined;
+  const path = `${appDir(plan)}/${ENCRYPTED_ENV_NAMES_FILE}`;
+  const result = await remote.run(
+    `if [ -f ${path} ] && [ ! -L ${path} ]; then cat ${path}; else exit ${NO_ENCRYPTED_NAMES_EXIT}; fi`,
+    { timeoutMs: 60_000 },
+  );
+  if (result.exitCode === NO_ENCRYPTED_NAMES_EXIT) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `The app's server does not have ${path} yet, so OpsCrew cannot tell which variables in app.env came from ${file}. Deploy the app first so OpsCrew writes the encrypted variable names beside app.env on the server, then try again. ${stopped}`,
+      {
+        hint: "Deploy the app first so OpsCrew writes the encrypted variable names beside app.env on the server, then try again.",
+      },
+    );
+  }
+  if (result.exitCode !== 0) {
+    throw new OpsCrewError(
+      "COMMAND_FAILED",
+      `OpsCrew could not read ${path} on the app's server (exit code ${result.exitCode}). ${stopped}`,
+      {
+        hint: "Check that the app's server is reachable (`opscrew status`), then try again.",
+      },
+    );
+  }
+  const names = new Set<string>();
+  for (const raw of result.stdout.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (line.length === 0) continue;
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(line)) {
+      throw new OpsCrewError(
+        "INVALID_INPUT",
+        `${path} on the app's server contains an unexpected entry, so OpsCrew cannot safely tell which variables came from ${file}. ${stopped}`,
+        {
+          hint: "Deploy the app again so OpsCrew rewrites the encrypted variable names file cleanly, then try again.",
+        },
+      );
+    }
+    names.add(line);
+  }
+  return names;
+}
+
+/**
+ * Removes every variable declared in `plan.environment.encryptedEnvFile` (both on this computer and
+ * in the deployed names file read from the server when provided) from an `app.env` string before
+ * it is stored in a Git host's secret (`OPSCREW_APP_ENV` or a copy server's `app.env`) or recorded
+ * locally (`app_values.json`) (feature 116, FR-11609, SC-11602, M1). Returns `text` unchanged when
+ * `encryptedEnvFile` is absent.
+ * @throws OpsCrewError `INVALID_INPUT` when `encryptedEnvFile` is set and cannot be read or fails
+ * SOPS dotenv validation, stopping before any secret is stored on the Git host.
+ */
+export async function stripEncryptedEnvText(
+  deps: Pick<PhaseDeps, "paths">,
+  plan: Pick<DeployPlan, "environment">,
+  text: string,
+  stopped = "Nothing was changed.",
+  serverNames?: ReadonlySet<string>,
+): Promise<string> {
+  const encrypted = await readEncryptedEnvNames(deps, plan, stopped);
+  if (encrypted === undefined) return text;
+  const kept: Record<string, string> = {};
+  for (const [name, value] of readAppEnvText(text)) {
+    if (!encrypted.names.has(name) && !serverNames?.has(name)) kept[name] = value;
+  }
+  return Object.keys(kept).length === 0 ? "" : appEnvText(kept);
 }
 
 /** The build values' lines (`OPSCREW_BUILD_ENV`, `OPSCREW_BUILD_SECRETS`): `NAME=value`, sorted. */
@@ -798,6 +890,12 @@ export interface AssembleAppEnvOptions {
    * read.
    */
   previewTemplates?: boolean;
+  /**
+   * Variable names owned by `plan.environment.encryptedEnvFile` (feature 116, FR-11610, D6):
+   * non-build user variables in this set are never asked for or placed in `appEnv` (the runner
+   * decrypts them at deploy time), and any collision with OpsCrew-managed variables stops the run.
+   */
+  encryptedEnv?: { file: string; names: ReadonlySet<string> };
 }
 
 /** Generated values to keep between runs (stored privately, never committed or logged). */
@@ -861,6 +959,8 @@ export interface AppEnvironment {
   held?: string[];
   /** What the approval of the deploy secrets says of where the values came from, without them. */
   notes?: readonly string[];
+  /** Variable names left to `plan.environment.encryptedEnvFile` (never put into `appEnv`). */
+  encryptedEnvNames?: string[];
 }
 
 /**
@@ -938,6 +1038,31 @@ export async function assembleAppEnv(options: AssembleAppEnvOptions): Promise<Ap
   for (const [name, value] of serviceAppVariables(plan, secret)) app.set(name, value);
   for (const [name, value] of Object.entries(options.storageServer ?? {})) app.set(name, value);
 
+  const encryptedEnv = options.encryptedEnv;
+  const encryptedOwned: string[] = [];
+  if (encryptedEnv !== undefined) {
+    const managed = new Set<string>([
+      ...app.keys(),
+      ...serviceFilledNames(plan),
+      ...composeEnvironmentNames(plan),
+    ]);
+    for (const variable of plan.app.env) {
+      if (variable.source === "generated" || variable.source === "derived") {
+        managed.add(variable.name);
+      }
+    }
+    const colliding = [...encryptedEnv.names].filter((name) => managed.has(name)).sort();
+    if (colliding.length > 0) {
+      throw new OpsCrewError(
+        "INVALID_INPUT",
+        `Both ${encryptedEnv.file} and OpsCrew define ${listText(colliding)} (values OpsCrew manages itself). Nothing was changed.`,
+        {
+          hint: `Remove ${listText(colliding)} from ${encryptedEnv.file} with \`sops edit ${encryptedEnv.file}\` so OpsCrew supplies its own values, then run the command again.`,
+        },
+      );
+    }
+  }
+
   const interactive = options.ask !== undefined || options.askBatch !== undefined;
   const applyResolvedValue = (
     variable: DeployPlan["app"]["env"][number],
@@ -965,6 +1090,15 @@ export async function assembleAppEnv(options: AssembleAppEnvOptions): Promise<Ap
 
   for (const variable of plan.app.env) {
     if (app.has(variable.name) || variable.name === "PORT") continue;
+    if (
+      encryptedEnv !== undefined &&
+      variable.source === "user" &&
+      !isBuildValue(variable) &&
+      encryptedEnv.names.has(variable.name)
+    ) {
+      encryptedOwned.push(variable.name);
+      continue;
+    }
     const optional = variable.optional === true;
     const derived = variable.source === "derived";
     const hostList = derived ? hostListKind(variable.name) : undefined;
@@ -1120,6 +1254,12 @@ export async function assembleAppEnv(options: AssembleAppEnvOptions): Promise<Ap
   const sorted = (entries: Iterable<[string, string]>) =>
     Object.fromEntries([...entries].sort(([a], [b]) => a.localeCompare(b)));
   const allBuild = [...build.entries(), ...buildSecrets.entries()];
+  const encryptedNotes =
+    encryptedEnv === undefined
+      ? undefined
+      : [
+          `${encryptedEnv.file} holds ${encryptedOwned.length > 0 ? listText([...encryptedOwned].sort()) : "your encrypted values"} (decrypted on the runner at deploy time, never sent to the Git host); change them with \`sops edit ${encryptedEnv.file}\`.`,
+        ];
   return {
     appEnv: appEnvText(Object.fromEntries(app)),
     buildEnv: buildLinesText(Object.fromEntries(build)),
@@ -1136,5 +1276,7 @@ export async function assembleAppEnv(options: AssembleAppEnvOptions): Promise<Ap
     },
     ...(templates ? { preview: { values: sorted(own.entries()), missing } } : {}),
     ...(options.store === undefined ? {} : { missing, held }),
+    ...(encryptedNotes === undefined ? {} : { notes: encryptedNotes }),
+    ...(encryptedEnv === undefined ? {} : { encryptedEnvNames: [...encryptedOwned].sort() }),
   };
 }

@@ -49,6 +49,7 @@ import {
   requireRootImage,
   rootCall,
 } from "./privilege";
+import { parseRemovedRunnerAgeRecipient, parseRunnerAgeRecipient } from "./runner-sops";
 import { asDeployUser, asLogin } from "./shell";
 import {
   armScript,
@@ -483,6 +484,10 @@ interface Context {
   droppedWorkers: string[];
   /** Base64 LUKS2 header backup captured from a `data-crypt` step, when applied. */
   cryptHeaderBackup: string | undefined;
+  /** Public age recipients created or confirmed by `runner-sops`, keyed by app name. */
+  runnerAgeRecipients: Record<string, string>;
+  /** Public age recipients removed by `runner-sops`, keyed by app name. */
+  removedRunnerAgeRecipients: Record<string, string>;
   /** The add-on removals whose check found a history (`data/`) that stays on the server. */
   historyKept: Set<string>;
   /** Written to the host record as `opscrewVersion`. */
@@ -985,6 +990,15 @@ async function runStep(ctx: Context, step: HostStep, scripts: StepScripts): Prom
       const header = parseCryptHeaderBackup(result.stdout);
       if (header !== undefined) ctx.cryptHeaderBackup = header;
     }
+    if (step.id === "runner-sops") {
+      const appName = String(step.params.app ?? "");
+      const recipient = parseRunnerAgeRecipient(result.stdout);
+      if (recipient !== undefined && appName !== "") ctx.runnerAgeRecipients[appName] = recipient;
+      const removed = parseRemovedRunnerAgeRecipient(result.stdout);
+      if (removed !== undefined && appName !== "") {
+        ctx.removedRunnerAgeRecipients[appName] = removed;
+      }
+    }
   }
   if (scripts.postApply !== undefined) {
     await runOk(ctx, wrap(ctx, step, scripts.postApply), scripts.timeoutMs, scripts.doing);
@@ -1245,6 +1259,8 @@ export async function applyHostPlan(
     notes: [],
     droppedWorkers: [],
     cryptHeaderBackup: undefined,
+    runnerAgeRecipients: {},
+    removedRunnerAgeRecipients: {},
     historyKept: new Set(),
     version: opts.version ?? HOST_ADAPTER_VERSION,
     now: opts.now ?? (() => new Date()),
@@ -1379,7 +1395,14 @@ export async function applyHostPlan(
       throw failure(error, applied, ctx.notes);
     }
   }
-  const { stillRegistered, notes, droppedWorkers, cryptHeaderBackup } = ctx;
+  const {
+    stillRegistered,
+    notes,
+    droppedWorkers,
+    cryptHeaderBackup,
+    runnerAgeRecipients,
+    removedRunnerAgeRecipients,
+  } = ctx;
   return {
     applied,
     skipped,
@@ -1387,5 +1410,7 @@ export async function applyHostPlan(
     ...(notes.length > 0 ? { notes } : {}),
     ...(droppedWorkers.length > 0 ? { droppedWorkers } : {}),
     ...(cryptHeaderBackup !== undefined ? { cryptHeaderBackup } : {}),
+    ...(Object.keys(runnerAgeRecipients).length > 0 ? { runnerAgeRecipients } : {}),
+    ...(Object.keys(removedRunnerAgeRecipients).length > 0 ? { removedRunnerAgeRecipients } : {}),
   };
 }

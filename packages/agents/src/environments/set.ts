@@ -39,6 +39,11 @@ export interface EnvironmentSettings {
    * for one-time PIN login, or `null` to turn it off.
    */
   cloudflareAccess?: CloudflareAccessSettings | null;
+  /**
+   * Repo-relative path to a SOPS-encrypted dotenv file decrypted on the environment's own runner
+   * (`environment.encryptedEnvFile`, feature 116, FR-11607), or `null` to remove it.
+   */
+  encryptedEnvFile?: string | null;
 }
 
 /**
@@ -82,7 +87,30 @@ export async function setEnvironment(
   if (settings.from !== undefined) {
     plan = await withDeploySource(paths, plan, settings.from);
   }
+  if (settings.encryptedEnvFile === null && plan.environment?.encryptedEnvFile !== undefined) {
+    const { encryptedEnvFile: _prevFile, ...restEnv } = plan.environment;
+    plan = { ...plan, environment: restEnv };
+  }
   if (settings.runner !== undefined) plan = await withRunner(paths, plan, settings.runner);
+  if (typeof settings.encryptedEnvFile === "string") {
+    const current = plan.environment ?? {
+      deploySource: { from: "main" as const },
+      runner: "github" as const,
+    };
+    const parsed = DeployPlanSchema.safeParse({
+      ...plan,
+      environment: { ...current, encryptedEnvFile: settings.encryptedEnvFile },
+    });
+    if (!parsed.success) {
+      const first = parsed.error.issues[0];
+      const field = first && first.path.length > 0 ? `${first.path.join(".")} ` : "";
+      throw new OpsCrewError(
+        "INVALID_INPUT",
+        `${field}${first?.message ?? "Invalid encryptedEnvFile setting."} Nothing was changed.`,
+      );
+    }
+    plan = parsed.data;
+  }
   let basicAuthEntry: string | null | undefined;
   if (settings.basicAuth !== undefined || settings.cloudflareAccess !== undefined) {
     const { basicAuth: prevBasic, cloudflareAccess: prevAccess, ...restSecurity } = plan.security;

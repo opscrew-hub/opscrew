@@ -72,16 +72,30 @@ export function repositoryUrl(repository: Pick<RunnerRepository, "owner" | "repo
 }
 
 /**
- * Whether a self-hosted runner may serve the repository (FR-1527): a private or internal one
- * always; a public one only when every outside contributor's workflow runs need an approval.
- * Otherwise `settings` is the change that allows it, and `refusal` says why OpsCrew refuses
- * without it (GitHub's own warning).
+ * Whether a self-hosted runner may serve the repository (FR-1527, FR-11607): a private one always;
+ * when `options.encryptedEnvFile` is set, only a private repository is allowed (whoever can run a
+ * job on the runner can read its decryption key, so a public or internal repository is refused
+ * directly with no fork-PR-policy override). Otherwise, an internal one is allowed, and a public
+ * one only when every outside contributor's workflow runs need an approval (`settings` is the
+ * change that allows it, and `refusal` says why OpsCrew refuses without it).
  */
 export async function checkRunnerRepository(
   repository: RunnerRepository,
+  options: { encryptedEnvFile?: string | undefined } = {},
 ): Promise<{ settings?: GithubSettingsChange; refusal?: string }> {
   const { api, owner, repo } = repository;
-  if ((await api.repositoryVisibility(owner, repo)) !== "public") return {};
+  const visibility = await api.repositoryVisibility(owner, repo);
+  if (options.encryptedEnvFile !== undefined) {
+    if (visibility === "private") return {};
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `${owner}/${repo} is ${visibility}, and deploying from the encrypted file ${options.encryptedEnvFile} requires a private repository: whoever can run a job on the runner can read its decryption key. Nothing was changed.`,
+      {
+        hint: "Make the repository private in its GitHub settings, or remove environment.encryptedEnvFile from the plan, then run the command again.",
+      },
+    );
+  }
+  if (visibility !== "public") return {};
   const policy = await api.forkPrApprovalPolicy(owner, repo);
   if (policy === SAFE_FORK_PR_POLICY) return {};
   return {
@@ -144,9 +158,16 @@ export async function applyRunnerSettings(
 export async function allowRunnerOn(
   deps: PhaseDeps,
   repository: RunnerRepository,
-  run: { phase?: PhaseName; command: string; planOnly?: boolean },
+  run: {
+    phase?: PhaseName;
+    command: string;
+    planOnly?: boolean;
+    encryptedEnvFile?: string | undefined;
+  },
 ): Promise<void> {
-  const { settings, refusal } = await checkRunnerRepository(repository);
+  const { settings, refusal } = await checkRunnerRepository(repository, {
+    encryptedEnvFile: run.encryptedEnvFile,
+  });
   if (settings !== undefined && refusal !== undefined) {
     await applyRunnerSettings(deps, repository, { settings, refusal }, run);
   }

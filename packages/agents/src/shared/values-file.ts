@@ -2,7 +2,7 @@
  * The files the app's values come from, and that ciphertext is never one of them (feature 116):
  * OpsCrew has no key to an encrypted file, and an app can't use the encrypted text.
  */
-import { isAbsolute, join } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import {
   type EncryptedFile,
   type EncryptionTool,
@@ -12,6 +12,7 @@ import {
   OpsCrewError,
   readTextIfExists,
 } from "@opscrew/core";
+import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 
 /** What `text`, the content of the values file `file`, is encrypted with; undefined when it isn't. */
@@ -93,4 +94,69 @@ export function requireDecrypted(values: Readonly<Record<string, string>>, stopp
     `The app would get ${listText(names)} still encrypted, which it can't use. ${stopped}`,
     { hint: "Give the decrypted value when you run the command again." },
   );
+}
+
+/** True when `a` and `b` refer to the same file path under `root`. */
+export function sameProjectFile(root: string, a: string, b: string): boolean {
+  const pathOf = (file: string) => resolve(isAbsolute(file) ? file : join(root, file));
+  return pathOf(a) === pathOf(b);
+}
+
+/** Variable names declared in `plan.environment.encryptedEnvFile` (read without ever decrypting). */
+export interface EncryptedEnvNames {
+  file: string;
+  names: ReadonlySet<string>;
+}
+
+/**
+ * Reads the variable names declared in `plan.environment.encryptedEnvFile` without ever decrypting
+ * it (feature 116, FR-11610, D6). Returns `undefined` when `encryptedEnvFile` is not set.
+ * @throws OpsCrewError `INVALID_INPUT` when the file is missing, is not a SOPS-encrypted dotenv
+ * file, is damaged, or contains any non-empty plain (unencrypted) value.
+ */
+export async function readEncryptedEnvNames(
+  deps: Pick<PhaseDeps, "paths">,
+  plan: Pick<DeployPlan, "environment">,
+  stopped = "Nothing was changed.",
+): Promise<EncryptedEnvNames | undefined> {
+  const file = plan.environment?.encryptedEnvFile;
+  if (file === undefined) return undefined;
+  const text = await readTextIfExists(join(deps.paths.root, file));
+  if (text === undefined) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `${file} does not exist, and opscrew/plan.yaml names it as environment.encryptedEnvFile. ${stopped}`,
+      {
+        hint: `Create and encrypt ${file} with SOPS and age, or clear environment.encryptedEnvFile with \`opscrew env set --no-encrypted-env-file\`.`,
+      },
+    );
+  }
+  const parsed = encryptedValues(file, text);
+  if (parsed === undefined || parsed.tool !== "SOPS" || parsed.format !== "dotenv") {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `${file} is not a SOPS-encrypted dotenv file. ${stopped}`,
+      {
+        hint: `Encrypt ${file} with SOPS and age (\`sops encrypt --input-type dotenv --output-type dotenv\`), then run the command again.`,
+      },
+    );
+  }
+  if (parsed.damage !== undefined) {
+    throw new OpsCrewError("INVALID_INPUT", `${file} is damaged (${parsed.damage}). ${stopped}`, {
+      hint: `Fix or re-encrypt ${file} with SOPS, then run the command again.`,
+    });
+  }
+  const plainNames = [
+    ...new Set(parsed.plain.filter((entry) => entry.value !== "").map((entry) => entry.name)),
+  ].filter((name) => name.length > 0);
+  if (plainNames.length > 0) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `${file} has plain (unencrypted) values for ${listText(plainNames)}. ${stopped}`,
+      {
+        hint: `Encrypt them with \`sops edit ${file}\` and rotate any exposed secret before running the command again.`,
+      },
+    );
+  }
+  return { file, names: new Set(parsed.names) };
 }

@@ -141,6 +141,8 @@ const REFUSED_BY_SCHEMA = [
   ...under("services[].variables", "replicaUrl replicaHost replicaPort"),
   // nginx's alone (`target.edge`): Caddy has no limit.
   "app.maxBodyMb",
+  // Feature 116: needs a self-hosted runner deploy job; refused by schema on Swarms.
+  "environment.encryptedEnvFile",
 ];
 
 /** The app's image, its Dockerfile and the workflow that builds and checks it, as on any target. */

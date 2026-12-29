@@ -7,12 +7,14 @@ import {
   checkValueChange,
   chooseDeployBranch,
   cloudValuesNote,
+  encryptedValuesNote,
   formatPlainAppValue,
   isBuildValue,
   type ProvisionServices,
   publishDeploySetup,
   publishPlatformDeployment,
   readAppValues,
+  readEncryptedEnvNames,
   recordedSecretValues,
   requireGitRepo,
   setupGitHub,
@@ -110,7 +112,8 @@ export function registerValuesTools(
         const record = await readAppValues(phase);
         const listRedactor = makeRecordRedactor(recordedSecretValues(plan, record));
         const steam = await steamLoginRows(phase, plan);
-        const rows = [...appValueRows(plan, record), ...steam].map((row) =>
+        const encryptedEnv = await readEncryptedEnvNames(phase, plan).catch(() => undefined);
+        const rows = [...appValueRows(plan, record, encryptedEnv), ...steam].map((row) =>
           !row.secret && row.value !== undefined
             ? { ...row, value: phase.redactor.redact(listRedactor.redact(row.value)) }
             : row,
@@ -122,9 +125,11 @@ export function registerValuesTools(
           };
         }
         const atCloud = cloudValuesNote(plan, flag);
+        const encryptedNote = encryptedValuesNote(plan);
         const lines = [
           `App values in ${name}:`,
           ...rows.map(formatValueRow),
+          ...(encryptedNote !== undefined ? ["", encryptedNote] : []),
           ...(atCloud !== undefined
             ? ["", atCloud]
             : record === undefined

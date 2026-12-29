@@ -31,6 +31,7 @@ import {
   type DataTaskFound,
   type DataTaskJob,
   type DataTaskResult,
+  type DataTaskServer,
   explained,
   requireDataTask,
   requireFreeDataTask,
@@ -65,6 +66,7 @@ import {
   named,
   outputsWithTask,
   pickBackup,
+  requireEnoughCopyMemory,
   requireLastingSignIn,
   settled,
   signInLine,
@@ -233,6 +235,7 @@ async function session(run: SnapshotRun, at: CopyPlace): Promise<Session> {
     deps.reporter.warn(unmarkedText(copies.unmarked, plan.target.provider));
   }
   const facts = await connector.readDatabase({ region, service, instance });
+  requireEnoughCopyMemory(facts);
   const sleep = services.sleep ?? realSleep;
   await waitUntilFree({ run, at, outputs, sleep }, begun);
   deps.reporter.step(
@@ -640,7 +643,7 @@ export async function restoreAtCloud(
   });
   try {
     if (course !== "end") {
-      let source = { host: "loaded.invalid", port: "1" };
+      let source: DataTaskServer = { host: "loaded.invalid", port: "1" };
       if (loads(course) || course === "swap") {
         source =
           (await prepare(s, { backup, course, server, copyId, leftovers, signal })) ?? source;
@@ -1016,7 +1019,7 @@ async function giveUp(
 async function transfer(
   s: Session,
   o: {
-    source: { readonly host: string; readonly port: string };
+    source: DataTaskServer;
     way: RestoreWay;
     signal: AbortSignal | undefined;
   },
@@ -1053,7 +1056,12 @@ async function transfer(
   );
   const job: DataTaskJob = {
     job: "copy",
-    source: { host: o.source.host, port: o.source.port },
+    source: {
+      host: o.source.host,
+      port: o.source.port,
+      ...(o.source.id === undefined ? {} : { id: o.source.id }),
+      ...(o.source.instance === undefined ? {} : { instance: o.source.instance }),
+    },
     diskBytes: facts.storageGb * 1024 ** 3,
     ...(o.way === "in-place" ? { way: "in-place" as const } : {}),
   };

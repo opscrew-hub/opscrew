@@ -51,9 +51,29 @@ export function awsAppSecrets(
 /** The HCL ARN of the app's Secrets Manager secret, whose last six characters AWS picks. */
 const HCL_SECRET_ARN = `arn:\${local.partition}:secretsmanager:\${var.aws_region}:\${local.account_id}:secret:opscrew/\${var.app_name}/\${var.environment}/app-env-??????`;
 
+/** The HCL ARN of the release command's separate DB owner Secrets Manager secret (ADR 0037). */
+const HCL_RELEASE_DB_SECRET_ARN = `arn:\${local.partition}:secretsmanager:\${var.aws_region}:\${local.account_id}:secret:opscrew/\${var.app_name}/\${var.environment}/release-db-??????`;
+
+/** The Secrets Manager secret holding the release command's database owner variables (ADR 0037). */
+export function awsReleaseDbSecretName(appName: string, environment: string): string {
+  return `opscrew/${appName}/${environment}/release-db`;
+}
+
+/** Whether `name` is a database URL or credential env variable overridden by the release owner login. */
+export function isAwsDatabaseSecretName(name: string): boolean {
+  return /^(?:DATABASE_URL|POSTGRES(?:QL)?_URL|DB_URL|DATABASE_USER|DB_USER|PGUSER|POSTGRES_USER|DATABASE_PASSWORD|DB_PASSWORD|PGPASSWORD|POSTGRES_PASSWORD)$/i.test(
+    name,
+  );
+}
+
 /** The HCL ARN of the app's SSM parameter `name`. */
 export function hclParameterArn(name: string): string {
   return `arn:\${local.partition}:ssm:\${var.aws_region}:\${local.account_id}:parameter/opscrew/\${var.app_name}/\${var.environment}/${name}`;
+}
+
+/** The HCL ARN of the release command's separate DB owner SSM parameter `name` (ADR 0037). */
+export function hclReleaseParameterArn(name: string): string {
+  return `arn:\${local.partition}:ssm:\${var.aws_region}:\${local.account_id}:parameter/opscrew/\${var.app_name}/\${var.environment}/release/${name}`;
 }
 
 /** An IAM statement in HCL: `actions` on the quoted `resources`. */
@@ -100,4 +120,35 @@ export function hclSecretsReadStatement(secrets: AwsAppSecrets, sid: string): st
  */
 export function hclSecretDescribeStatement(sid: string): string {
   return hclStatement(sid, ["secretsmanager:DescribeSecret"], [HCL_SECRET_ARN]);
+}
+
+/**
+ * The IAM statement for the release command's execution role (ADR 0037 on `ec2-ebs-postgres`):
+ * reads the app's own secrets plus the dedicated release DB owner secret(s). The web/worker task
+ * execution role never gets access to the release DB owner secret(s).
+ */
+export function hclReleaseSecretsReadStatement(
+  secrets: AwsAppSecrets,
+  releaseDbNames: readonly string[],
+  sid: string,
+): string {
+  return secrets.store === "secrets-manager"
+    ? hclStatement(
+        sid,
+        ["secretsmanager:GetSecretValue"],
+        [HCL_SECRET_ARN, HCL_RELEASE_DB_SECRET_ARN],
+      )
+    : hclStatement(
+        sid,
+        ["ssm:GetParameter", "ssm:GetParameters"],
+        [...secrets.names.map(hclParameterArn), ...releaseDbNames.map(hclReleaseParameterArn)],
+      );
+}
+
+/**
+ * The IAM statement allowing the deploy role to read the metadata (full ARN) of the separate
+ * release DB owner secret when using the Secrets Manager bundle.
+ */
+export function hclReleaseSecretDescribeStatement(sid: string): string {
+  return hclStatement(sid, ["secretsmanager:DescribeSecret"], [HCL_RELEASE_DB_SECRET_ARN]);
 }
