@@ -103,6 +103,7 @@ import type { RenderedFile } from "../types";
 import { DIGEST_REF_PATTERN, hasCronJobs, planFilePath } from "../workflow/shared";
 import { snapshotParts } from "../workflow/snapshots";
 import type { ServiceInitStep } from "../workflow/switch";
+import { swarmAddonAppLabels } from "./addons";
 import { ignoredByStack, type SwarmRefusal } from "./ignored";
 import {
   SWARM_NEW_COMPANION,
@@ -1024,6 +1025,7 @@ export function renderSwarmStack(
     // and Python/Ruby/Elixir runtimes require a writable `/tmp`.
     stop_grace_period: `${appStopGraceSeconds(plan)}s`,
   };
+  const addonLabels = swarmAddonAppLabels(plan);
   services.app = toSwarmService(appBase, {
     fallbackMemoryMb: plan.app.memoryMb,
     placement: {
@@ -1037,6 +1039,13 @@ export function renderSwarmStack(
     dataNodeId,
     networks: appNetworks,
   });
+  if (Object.keys(addonLabels).length > 0) {
+    const deploy = services.app.deploy as Record<string, unknown>;
+    deploy.labels = {
+      ...((deploy.labels as Record<string, string> | undefined) ?? {}),
+      ...addonLabels,
+    };
+  }
 
   // 2. Workers (each with its count) & cron (it and a `single` worker: one task, never two at once)
   const processes = renderProcesses(plan, {

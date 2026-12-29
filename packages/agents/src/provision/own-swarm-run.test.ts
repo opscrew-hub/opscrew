@@ -176,13 +176,10 @@ describe("provision onto the user's own Swarm, from the repository to the stack 
     expect(back.hint).toContain("git revert <commit>");
     expect(back.hint).toContain("has built the image, then run `opscrew provision");
     const plan = await s.plan();
-    for (const refuse of [
-      () => requireServerTarget(plan, "beszel", "opscrew addon enable beszel"),
-      () => requireMonitoringTarget(plan, "opscrew addon enable monitoring"),
-      () => requireServers(plan),
-    ]) {
-      expect(refuse).toThrow(/on your own Docker Swarm/);
-    }
+    // Monitoring and Beszel add-ons now run on Own Swarm as dedicated stacks (T11313, FR-11318).
+    expect(() => requireServerTarget(plan, "beszel", "opscrew addon enable beszel")).not.toThrow();
+    expect(() => requireMonitoringTarget(plan, "opscrew addon enable monitoring")).not.toThrow();
+    expect(() => requireServers(plan)).toThrow(/on your own Docker Swarm/);
     expect((await refusal(runAdvise(s.deps, plan))).message).toContain("on your own Docker Swarm");
 
     // Both would look for a Compose project on the manager, and stop would find the app "stopped".

@@ -1,4 +1,21 @@
 export {
+  enabledSwarmAddons,
+  portainerSwarmBindMountWarning,
+  portainerSwarmPortainerAddonRefusal,
+  type RenderedSwarmAddonStack,
+  type RenderSwarmAddonOptions,
+  renderSwarmAddonStack,
+  SWARM_ADDON_KINDS,
+  SWARM_ADDON_LABEL_PREFIX,
+  SWARM_ADDON_MANAGED_MARKER,
+  SWARM_BIND_MOUNT_ADDONS,
+  type SwarmAddonKind,
+  swarmAddonAppLabels,
+  swarmAddonLabel,
+  swarmAddonProxyPattern,
+  swarmAddonStackName,
+} from "./addons";
+export {
   SWARM_NEW_COMPANION,
   SWARM_RELEASE_SERVICE,
   SWARM_RUN_VARIABLE,

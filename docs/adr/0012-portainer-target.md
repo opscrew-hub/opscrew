@@ -156,3 +156,29 @@ ADR 0026 and Constitution Principle I forbid because Portainer cannot scope a to
 bounds) or running a Docker-socket preview gate behind a bearer token outside ADR 0026. The refusal
 explains this plainly and directs users to pull-request previews on an Own Docker Swarm over SSH
 (ADR 0045) or on a standalone Docker Compose server outside Portainer.
+
+
+## Addendum (2026-12-29, Feature 113 T11313): Dedicated Swarm add-on stacks and global monitoring agents
+
+Add-ons (`observability.monitoring`, `observability.beszel`, `observability.grafanaCloud`,
+`gitea`, and `headscale`) run on a Portainer Swarm as dedicated static (string-created, non-Git,
+non-webhook) stacks (`opscrew-<addon>`), bound into `StackPlan` by hash and marked with
+`# OpsCrew-Managed: swarm-addon`:
+
+- **Global monitoring agents with allowlist Docker socket proxy.** Alloy and the Beszel agent
+  render with `deploy.mode: global`, `node.platform.os == linux`, read-only `/proc` and `/sys`
+  bind mounts, and no `network_mode: host`. No add-on service mounts `/var/run/docker.sock` (not
+  even `:ro`); monitoring agents reach Docker strictly through the global allowlist proxy
+  (`packages/iac-templates/src/addons/proxy.ts`) scoped to each agent's read-only API calls.
+  Stateful hubs/UIs render with `replicas: 1`, `order: stop-first`, pinned to
+  `node.id == <dataNodeId>`.
+- **Shared-stack reuse, ownership, and safe teardown.** Each app stack labels `services.app` with
+  `dev.opscrew.addon.<addon>: "true"`. A second app reuses an existing OpsCrew-managed
+  `opscrew-<addon>` stack, OpsCrew refuses to overwrite or delete any user-owned or Git-backed
+  stack of that name, and disabling an add-on or destroying an app keeps `opscrew-<addon>`
+  whenever another app stack still carries `dev.opscrew.addon.<addon>`.
+- **Host bind-mount warning and `portainer` refusal.** Design and provision warn that host bind
+  mounts (`/proc`, `/sys`, and the proxy's Docker socket mount) on Portainer Swarm require either
+  an Admin API token or `AllowBindMountsForRegularUsers` enabled on the Portainer environment.
+  The `portainer` add-on remains refused on `target.provider === "portainer"` because the app
+  already runs in the user's Portainer.

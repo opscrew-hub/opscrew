@@ -30,6 +30,7 @@ import {
 } from "../testing";
 import {
   preparePortainerStacks,
+  reconcilePortainerSwarmAddons,
   reconcilePortainerSwarmScheduleStack,
   stagedDeployWords,
   swarmConfigsInUseText,
@@ -410,5 +411,109 @@ describe("the app's stacks in a Swarm Portainer (FR-7513, FR-7514)", () => {
       appEnvironment: appEnv,
     });
     expect(noop.action).toBe("noop");
+  });
+
+  it("deploys, reuses across a second app, keeps while shared, and removes unused Swarm add-on stacks on Portainer Swarm (T11313, FR-11318)", async () => {
+    const base = swarmPlan();
+    const withBeszel: DeployPlan = {
+      ...base,
+      observability: {
+        beszel: {
+          enabled: true,
+          version: "0.21.1",
+          mode: "hub",
+          access: "local",
+          memoryMb: { hub: 192, agent: 64, proxy: 32 },
+        },
+      },
+    };
+    const app2WithBeszel: DeployPlan = {
+      ...withBeszel,
+      app: { ...withBeszel.app, name: "shop2" },
+    };
+    const withoutBeszel: DeployPlan = { ...base, observability: undefined };
+
+    const deps = await createTestPhaseDeps({
+      env: { PORTAINER_API_KEY: TOKEN },
+      approvalHandler: new ScriptedApprovalHandler(() => true),
+    });
+    const fake = swarmPortainer({
+      token: TOKEN,
+      serviceAddonLabels: {
+        "opscrew-shop": ["beszel"],
+      },
+    });
+    const valueKey = new Uint8Array(32).fill(7);
+    const client = portainerClient(
+      { url: PORTAINER_URL, certFingerprint: CERT.fingerprint },
+      TOKEN,
+      { redactor: deps.redactor, valueKey, request: fake.request },
+    );
+
+    // 1. First app enables Beszel -> deploys dedicated `opscrew-beszel` and warns about bind mounts.
+    const first = await reconcilePortainerSwarmAddons(deps, {
+      plan: withBeszel,
+      client,
+      environmentId: 3,
+      swarmId: SWARM_ID,
+      dataNodeId: NODE_ID,
+    });
+    expect(first.actions).toEqual([
+      expect.objectContaining({ addon: "beszel", action: "installed" }),
+    ]);
+    expect(fake.stacks.some((s) => s.Name === "opscrew-beszel")).toBe(true);
+    expect(deps.reporter.text()).toContain("AllowBindMountsForRegularUsers");
+
+    // 2. Second app on the same Swarm enables Beszel -> reuses `opscrew-beszel` without recreating.
+    fake.serviceAddonLabels.set("opscrew-shop2", ["beszel"]);
+    const second = await reconcilePortainerSwarmAddons(deps, {
+      plan: app2WithBeszel,
+      client,
+      environmentId: 3,
+      swarmId: SWARM_ID,
+      dataNodeId: NODE_ID,
+    });
+    expect(second.actions).toEqual([{ addon: "beszel", action: "reused" }]);
+
+    // 3. First app turns Beszel off while `opscrew-shop2` still uses it -> kept!
+    fake.serviceAddonLabels.delete("opscrew-shop");
+    const kept = await reconcilePortainerSwarmAddons(deps, {
+      plan: withoutBeszel,
+      client,
+      environmentId: 3,
+      swarmId: SWARM_ID,
+      dataNodeId: NODE_ID,
+    });
+    expect(kept.actions).toEqual([{ addon: "beszel", action: "kept", usedBy: ["opscrew-shop2"] }]);
+    expect(fake.stacks.some((s) => s.Name === "opscrew-beszel")).toBe(true);
+
+    // 4. Second app also turns Beszel off -> no remaining users -> removed cleanly.
+    fake.serviceAddonLabels.delete("opscrew-shop2");
+    const removed = await reconcilePortainerSwarmAddons(deps, {
+      plan: { ...withoutBeszel, app: { ...withoutBeszel.app, name: "shop2" } },
+      client,
+      environmentId: 3,
+      swarmId: SWARM_ID,
+      dataNodeId: NODE_ID,
+    });
+    expect(removed.actions).toEqual([
+      expect.objectContaining({ addon: "beszel", action: "removed" }),
+    ]);
+    expect(fake.stacks.some((s) => s.Name === "opscrew-beszel")).toBe(false);
+
+    // 5. Portainer add-on stays refused on Portainer Swarm.
+    const withPortainerAddon: DeployPlan = {
+      ...base,
+      portainer: { enabled: true, version: "2.33.7", access: "local" },
+    };
+    await expect(
+      reconcilePortainerSwarmAddons(deps, {
+        plan: withPortainerAddon,
+        client,
+        environmentId: 3,
+        swarmId: SWARM_ID,
+        dataNodeId: NODE_ID,
+      }),
+    ).rejects.toThrow(/already runs in your existing Portainer/i);
   });
 });

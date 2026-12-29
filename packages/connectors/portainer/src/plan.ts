@@ -44,6 +44,7 @@ export const STACK_CHANGE_IDS = [
   "tunnel-connector-next-stack",
   "drill-stack",
   "snapshot-schedule-stack",
+  "addon-stack",
 ] as const;
 export type StackChangeId = (typeof STACK_CHANGE_IDS)[number];
 
@@ -158,7 +159,7 @@ const FindingSchema = z.strictObject({
  */
 export const StackPlanSchema = z.strictObject({
   schemaVersion: z.literal(STACK_PLAN_SCHEMA_VERSION),
-  purpose: z.enum(["setup", "teardown", "drill", "snapshot-schedule"]),
+  purpose: z.enum(["setup", "teardown", "drill", "snapshot-schedule", "addon"]),
   app: AppNameSchema,
   environmentId: z.int().positive(),
   /** Present when the target environment is a Docker Swarm manager (bound by `stackPlanHash`). */
@@ -2020,6 +2021,274 @@ export async function applySwarmScheduleStack(
   const stackId = Number(change.params.stackId);
   await client.updateStringStack(stackId, plan.environmentId, { compose, env, prune: true });
   return { applied: true, stackId };
+}
+
+// --- Shared Swarm add-on stacks on Portainer Swarm (Feature 113, T11313, FR-11318) ---------------
+
+export const PORTAINER_SWARM_ADDON_NAMES = [
+  "monitoring",
+  "beszel",
+  "grafana-cloud",
+  "gitea",
+  "headscale",
+] as const;
+export type PortainerSwarmAddonName = (typeof PORTAINER_SWARM_ADDON_NAMES)[number];
+
+/** Marker proving a Portainer Swarm add-on stack is managed by OpsCrew. */
+export const SWARM_ADDON_MANAGED_MARKER = "# OpsCrew-Managed: swarm-addon";
+
+/** Stack name for a shared Swarm add-on in Portainer: `opscrew-<addon>`. */
+export function swarmAddonStackName(addon: PortainerSwarmAddonName): string {
+  return `opscrew-${addon}`;
+}
+
+export const DesiredSwarmAddonStackSchema = z.strictObject({
+  app: AppNameSchema,
+  addon: z.enum(PORTAINER_SWARM_ADDON_NAMES),
+  environmentId: z.int().positive(),
+  swarmId: z.string().min(1).max(128),
+  action: z.enum(["install", "remove"]),
+  compose: ComposeTextSchema.optional(),
+});
+export type DesiredSwarmAddonStack = z.infer<typeof DesiredSwarmAddonStackSchema>;
+
+/**
+ * Plans creating/reusing or removing a shared static Swarm add-on stack (`opscrew-<addon>`) in
+ * Portainer (FR-11318):
+ * - Reuses an existing OpsCrew-managed stack for a second app (`state: "in-place"`, `action: "reuse"`).
+ * - Never overwrites or removes a Git stack or user-owned stack missing `SWARM_ADDON_MANAGED_MARKER`.
+ * - Never removes a stack while `found.usedByOtherStacks` is non-empty (`state: "in-place"`,
+ *   `action: "keep"`, naming the stacks still using it).
+ */
+export function planSwarmAddonStack(
+  found: {
+    stacks: readonly PortainerStackFacts[];
+    existingCompose?: string;
+    /** Other stacks whose services still carry `dev.opscrew.addon.<addon>`. */
+    usedByOtherStacks?: readonly string[];
+  },
+  desired: DesiredSwarmAddonStack,
+): StackPlan {
+  const d = DesiredSwarmAddonStackSchema.parse(desired);
+  const name = swarmAddonStackName(d.addon);
+  const existing = found.stacks.find((s) => s.name.toLowerCase() === name);
+
+  if (existing !== undefined && existing.gitConfig !== undefined) {
+    return {
+      schemaVersion: STACK_PLAN_SCHEMA_VERSION,
+      purpose: "addon",
+      app: d.app,
+      environmentId: d.environmentId,
+      swarmId: d.swarmId,
+      changes: [
+        {
+          id: "addon-stack",
+          title: `Manage shared Swarm add-on stack ${name}`,
+          state: "blocked",
+          reason: `Your Portainer has a Git stack named ${name}, which OpsCrew refuses to overwrite (Swarm add-on stacks must be static non-Git stacks).`,
+          params: { action: d.action, name, stackId: existing.id },
+        },
+      ],
+      findings: [],
+      record: { stacks: [], volumes: [] },
+    };
+  }
+
+  const isForeignOwner =
+    existing !== undefined &&
+    found.existingCompose !== undefined &&
+    !found.existingCompose.includes(SWARM_ADDON_MANAGED_MARKER);
+  if (existing !== undefined && isForeignOwner) {
+    return {
+      schemaVersion: STACK_PLAN_SCHEMA_VERSION,
+      purpose: "addon",
+      app: d.app,
+      environmentId: d.environmentId,
+      swarmId: d.swarmId,
+      changes: [
+        {
+          id: "addon-stack",
+          title: `Manage shared Swarm add-on stack ${name}`,
+          state: "blocked",
+          reason: `Your Portainer already has a stack named ${name} that was not created by OpsCrew. OpsCrew refuses to overwrite or remove a user-owned stack; rename or remove it first.`,
+          params: { action: d.action, name, stackId: existing.id },
+        },
+      ],
+      findings: [],
+      record: { stacks: [], volumes: [] },
+    };
+  }
+
+  if (d.action === "remove") {
+    const usedBy = [...new Set(found.usedByOtherStacks ?? [])].sort();
+    if (existing === undefined) {
+      return {
+        schemaVersion: STACK_PLAN_SCHEMA_VERSION,
+        purpose: "addon",
+        app: d.app,
+        environmentId: d.environmentId,
+        swarmId: d.swarmId,
+        changes: [
+          {
+            id: "addon-stack",
+            title: `Shared Swarm add-on stack ${name} is already absent`,
+            state: "in-place",
+            params: { action: "remove", name },
+          },
+        ],
+        findings: [],
+        record: { stacks: [], volumes: [] },
+      };
+    }
+    if (usedBy.length > 0) {
+      return {
+        schemaVersion: STACK_PLAN_SCHEMA_VERSION,
+        purpose: "addon",
+        app: d.app,
+        environmentId: d.environmentId,
+        swarmId: d.swarmId,
+        changes: [
+          {
+            id: "addon-stack",
+            title: `Keep shared Swarm add-on stack ${name} (still used by ${usedBy.join(", ")})`,
+            state: "in-place",
+            reason: `Shared Swarm add-on stack ${name} is still used by ${usedBy.join(", ")}, so OpsCrew keeps it running.`,
+            params: { action: "keep", name, stackId: existing.id, usedBy },
+          },
+        ],
+        findings: [],
+        record: { stacks: [], volumes: [] },
+      };
+    }
+    return {
+      schemaVersion: STACK_PLAN_SCHEMA_VERSION,
+      purpose: "addon",
+      app: d.app,
+      environmentId: d.environmentId,
+      swarmId: d.swarmId,
+      changes: [
+        {
+          id: "addon-stack",
+          title: `Remove shared Swarm add-on stack ${name}`,
+          state: "change",
+          params: { action: "remove", name, stackId: existing.id },
+        },
+      ],
+      findings: [],
+      record: { stacks: [], volumes: [] },
+    };
+  }
+
+  // action === "install": reuse existing OpsCrew-managed stack for a second app.
+  if (existing !== undefined) {
+    return {
+      schemaVersion: STACK_PLAN_SCHEMA_VERSION,
+      purpose: "addon",
+      app: d.app,
+      environmentId: d.environmentId,
+      swarmId: d.swarmId,
+      changes: [
+        {
+          id: "addon-stack",
+          title: `Reuse existing shared Swarm add-on stack ${name}`,
+          state: "in-place",
+          reason: `Shared Swarm add-on stack ${name} already runs on this Swarm; reusing it as-is.`,
+          params: { action: "reuse", name, stackId: existing.id },
+        },
+      ],
+      findings: [],
+      record: { stacks: [], volumes: [] },
+    };
+  }
+
+  if (d.compose === undefined) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `Creating shared Swarm add-on stack ${name} requires compose content.`,
+    );
+  }
+  const envKeys = composeVariables(d.compose).sort();
+  return {
+    schemaVersion: STACK_PLAN_SCHEMA_VERSION,
+    purpose: "addon",
+    app: d.app,
+    environmentId: d.environmentId,
+    swarmId: d.swarmId,
+    changes: [
+      {
+        id: "addon-stack",
+        title: `Create static shared Swarm add-on stack ${name}`,
+        state: "change",
+        params: {
+          action: "create",
+          name,
+          composeSha256: sha256Hex(d.compose),
+          envKeys,
+        },
+      },
+    ],
+    findings: [],
+    record: { stacks: [], volumes: [] },
+  };
+}
+
+/** Applies a hash-approved {@link planSwarmAddonStack} plan against Portainer (FR-11318). */
+export async function applySwarmAddonStack(
+  client: Pick<import("./client").PortainerClient, "createSwarmStringStack" | "removeStack">,
+  plan: StackPlan,
+  options: {
+    approvedHash: string;
+    compose?: string;
+    env?: Readonly<Record<string, string>>;
+    allowDestroy?: boolean;
+  },
+): Promise<{ applied: boolean; stackId?: number; removed?: boolean }> {
+  const expected = stackPlanHash(plan);
+  if (options.approvedHash !== expected) {
+    throw new OpsCrewError(
+      "PLAN_HASH_MISMATCH",
+      "The Swarm add-on stack plan does not match the approved hash. Nothing in Portainer was changed.",
+    );
+  }
+  const change = plan.changes.find((c) => c.id === "addon-stack");
+  if (change === undefined || change.state === "in-place") return { applied: false };
+  if (change.state === "blocked") {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      change.reason ?? "The Swarm add-on stack plan is blocked.",
+    );
+  }
+  const action = String(change.params.action ?? "");
+  const name = String(change.params.name ?? "");
+  if (action === "remove") {
+    if (options.allowDestroy !== true) {
+      throw new OpsCrewError(
+        "DESTROY_NOT_APPROVED",
+        `Removing shared Swarm add-on stack ${name} requires allowDestroy.`,
+      );
+    }
+    const stackId = Number(change.params.stackId);
+    await client.removeStack(stackId, plan.environmentId);
+    return { applied: true, stackId, removed: true };
+  }
+  const compose = options.compose;
+  if (compose === undefined || sha256Hex(compose) !== String(change.params.composeSha256 ?? "")) {
+    throw new OpsCrewError(
+      "PLAN_HASH_MISMATCH",
+      "The Swarm add-on stack compose text does not match the approved plan digest.",
+    );
+  }
+  if (!plan.swarmId) {
+    throw new OpsCrewError("INVALID_INPUT", "Creating a Swarm add-on stack requires swarmId.");
+  }
+  const envKeys = Array.isArray(change.params.envKeys) ? (change.params.envKeys as string[]) : [];
+  const env = envKeys.map((key) => ({ name: key, value: options.env?.[key] ?? "" }));
+  const created = await client.createSwarmStringStack(plan.environmentId, plan.swarmId, {
+    name,
+    compose,
+    env,
+  });
+  return { applied: true, stackId: created.id };
 }
 
 // --- Helpers -------------------------------------------------------------------------------------

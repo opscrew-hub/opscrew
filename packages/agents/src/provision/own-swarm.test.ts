@@ -2202,4 +2202,122 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
       ),
     ).toBe(true);
   });
+
+  it("deploys dedicated Swarm add-on stacks, reuses them for a second app, and keeps them on disable/destroy while another app uses them (T11313, FR-11318)", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "opscrew-own-swarm-addons-"));
+    dirs.push(dir);
+    const deps = await makeDeps(dir);
+    const base = await makeOwnSwarmPlan();
+    const withBeszel = DeployPlanSchema.parse({
+      ...base,
+      observability: {
+        beszel: {
+          enabled: true,
+          version: "0.21.1",
+          mode: "hub",
+          access: "local",
+          memoryMb: { hub: 192, agent: 64 },
+        },
+      },
+    });
+    const withoutBeszel = DeployPlanSchema.parse({ ...base, observability: undefined });
+
+    const deployedAddons: string[] = [];
+    const removedAddons: string[] = [];
+    const deployedApps = new Set<string>();
+    let beszelPresent = false;
+    let serviceLabelLines: string[] = [];
+
+    const makeAddonRemote = (): RemoteExec => {
+      const baseFake = makeFakeRemote(
+        swarmInspectStdout({
+          stacks: [
+            ...[...deployedApps].map((name) => ({ Name: name, Services: 1 })),
+            ...(beszelPresent ? [{ Name: "opscrew-beszel", Services: 3 }] : []),
+          ],
+        }),
+      );
+      return {
+        host: "203.0.113.10",
+        async run(command, options) {
+          if (command.includes('index .Spec.Labels "com.docker.stack.namespace"')) {
+            return {
+              exitCode: 0,
+              stdout: serviceLabelLines.join("\n"),
+              stderr: "",
+              timedOut: false,
+            };
+          }
+          if (command.includes("docker stack deploy") && command.includes("'opscrew-beszel'")) {
+            deployedAddons.push(command);
+            beszelPresent = true;
+            return { exitCode: 0, stdout: "", stderr: "", timedOut: false };
+          }
+          if (command.includes("docker stack rm") && command.includes("'opscrew-beszel'")) {
+            removedAddons.push(command);
+            beszelPresent = false;
+            return { exitCode: 0, stdout: "", stderr: "", timedOut: false };
+          }
+          const appDeploy = /STACK_NAME='(opscrew-[^']+)'/.exec(command);
+          if (appDeploy?.[1] !== undefined && command.includes("docker stack deploy")) {
+            deployedApps.add(appDeploy[1]);
+          }
+          if (appDeploy?.[1] !== undefined && command.includes("docker stack rm")) {
+            deployedApps.delete(appDeploy[1]);
+          }
+          return baseFake.remote.run(command, options);
+        },
+      };
+    };
+
+    // 1. First provision deploys dedicated `opscrew-beszel` stack.
+    await provisionOwnSwarm(deps, withBeszel, {
+      services: { own: { remote: makeAddonRemote } },
+    });
+    expect(deployedAddons).toHaveLength(1);
+    expect(beszelPresent).toBe(true);
+
+    // 2. Second app on the same Swarm enables Beszel -> reuses existing `opscrew-beszel`.
+    const dir2 = await mkdtemp(join(tmpdir(), "opscrew-own-swarm-addons2-"));
+    dirs.push(dir2);
+    const deps2 = await makeDeps(dir2);
+    const app2Plan = DeployPlanSchema.parse({
+      ...withBeszel,
+      app: { ...withBeszel.app, name: "shop2" },
+    });
+    serviceLabelLines = [`opscrew-${base.app.name} dev.opscrew.addon.beszel=true`];
+    await provisionOwnSwarm(deps2, app2Plan, {
+      services: { own: { remote: makeAddonRemote } },
+    });
+    expect(deployedAddons).toHaveLength(1); // Reused — NOT redeployed!
+
+    // 3. Turning Beszel off on app1 while `opscrew-shop2` still uses it keeps `opscrew-beszel`.
+    serviceLabelLines = [
+      `opscrew-${base.app.name} dev.opscrew.addon.beszel=true`,
+      "opscrew-shop2 dev.opscrew.addon.beszel=true",
+    ];
+    await provisionOwnSwarm(deps, withoutBeszel, {
+      services: { own: { remote: makeAddonRemote } },
+    });
+    expect(removedAddons).toHaveLength(0);
+    expect(beszelPresent).toBe(true);
+
+    // 4. Destroying app1 while `opscrew-shop2` still uses Beszel also keeps `opscrew-beszel`.
+    await destroyOwnSwarm(deps, withBeszel, {
+      services: { own: { remote: makeAddonRemote } },
+    });
+    expect(removedAddons).toHaveLength(0);
+    expect(beszelPresent).toBe(true);
+
+    // 5. Destroying app2 (the last user of Beszel) removes `opscrew-beszel` cleanly.
+    serviceLabelLines = ["opscrew-shop2 dev.opscrew.addon.beszel=true"];
+    const destroyed2 = await destroyOwnSwarm(deps2, app2Plan, {
+      services: { own: { remote: makeAddonRemote } },
+    });
+    expect(removedAddons).toHaveLength(1);
+    expect(beszelPresent).toBe(false);
+    expect(
+      destroyed2.destroyed.some((r) => r.address === "docker_swarm_stack.opscrew-beszel"),
+    ).toBe(true);
+  });
 });

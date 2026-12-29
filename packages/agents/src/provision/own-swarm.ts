@@ -2,16 +2,25 @@ import { mkdir, rm, writeFile } from "node:fs/promises";
 import { dirname, join, posix } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import {
+  applySwarmAddonPlan,
   applySwarmPlan,
   applySwarmSnapshotSchedule,
   inspectOwnSwarmSnapshotSchedule,
   inspectSwarmHost,
   lastSwarmRotation,
+  planSwarmAddonDeploy,
+  planSwarmAddonRemove,
   planSwarmDeploy,
   planSwarmSnapshotSchedule,
   requireSwarmTurn,
+  SWARM_ADDON_NAMES,
+  type SwarmAddonName,
+  type SwarmAddonPlan,
   type SwarmHostPlan,
   type SwarmStageName,
+  swarmAddonPlanHash,
+  swarmAddonStackName,
+  swarmAddonUsers,
   swarmImageAccess,
   swarmNetworks,
   swarmPlanHash,
@@ -33,12 +42,15 @@ import {
   writeFileAtomic,
 } from "@opscrew/core";
 import {
+  enabledSwarmAddons,
   PORTAINER_STACK_VARIABLES,
   portainerSecretVariables,
   type RenderContext,
+  type RenderedSwarmAddonStack,
   renderInfra,
   renderOwnSwarmSnapshotUnits,
   renderStorage,
+  renderSwarmAddonStack,
   secretVariables,
   swarmAppVariable,
   swarmOneShots,
@@ -889,6 +901,58 @@ export async function provisionOwnSwarm(
   const scheduleHash =
     schedulePlan === undefined ? undefined : swarmSnapshotScheduleHash(schedulePlan);
 
+  // T11313 (FR-11318): dedicated Swarm add-on stacks (`opscrew-<addon>`). Reuses any existing
+  // add-on stack deployed by another app, and when turning an add-on off keeps it whenever
+  // another app stack on this Swarm still labels `dev.opscrew.addon.<addon>`.
+  const enabledAddons = enabledSwarmAddons(plan);
+  const existingAddonStacks = SWARM_ADDON_NAMES.filter((addon) =>
+    facts.stacks.some((s) => s.name === swarmAddonStackName(addon)),
+  );
+  const addonUsers =
+    enabledAddons.length > 0 || existingAddonStacks.length > 0
+      ? await swarmAddonUsers(session.remote)
+      : ({} as Record<string, string[]>);
+  const addonPlans: Array<{
+    addon: SwarmAddonName;
+    plan: SwarmAddonPlan;
+    hash: string;
+    rendered?: RenderedSwarmAddonStack;
+  }> = [];
+  for (const addon of enabledAddons) {
+    const renderedAddon = renderSwarmAddonStack(plan, addon, {
+      dataNodeId: resolved.dataNodeId,
+      configs: "file",
+    });
+    const addonPlan = planSwarmAddonDeploy(facts, {
+      addon,
+      dataNodeId: resolved.dataNodeId,
+      stackContent: renderedAddon.compose,
+      configFiles: renderedAddon.configFiles.map((c) => ({ path: c.path, content: c.content })),
+      envKeys: renderedAddon.envKeys,
+    });
+    addonPlans.push({
+      addon,
+      plan: addonPlan,
+      hash: swarmAddonPlanHash(addonPlan),
+      rendered: renderedAddon,
+    });
+  }
+  for (const addon of existingAddonStacks) {
+    if (enabledAddons.includes(addon)) continue;
+    const users = addonUsers[addon] ?? [];
+    if (!users.includes(stackName)) continue;
+    const addonPlan = planSwarmAddonRemove(facts, {
+      addon,
+      ownerStack: stackName,
+      users,
+    });
+    addonPlans.push({
+      addon,
+      plan: addonPlan,
+      hash: swarmAddonPlanHash(addonPlan),
+    });
+  }
+
   // Constitution Principle I: --plan-only NEVER mutates, even if approveHashes is also passed.
   if (options.planOnly === true) {
     deps.reporter.info(
@@ -902,6 +966,15 @@ export async function provisionOwnSwarm(
                 ? `Planned removal of stale Swarm snapshot & drill systemd timers (${schedulePlan.timerName}, ${drillMetaAll.timerName}). Approve with \`${rerun} --approve ${scheduleHash}\`.`
                 : `Planned Swarm snapshot schedule systemd units (${schedulePlan.timerName}). Approve with \`${rerun} --approve ${scheduleHash}\`.`,
             ]),
+        ...addonPlans.map(({ plan: ap, hash: ah }) =>
+          ap.action === "reuse"
+            ? `Planned Swarm add-on stack "${ap.stackName}": reuse existing stack.`
+            : ap.action === "keep"
+              ? `Planned Swarm add-on stack "${ap.stackName}": keep (still used by ${ap.usedBy.join(", ")}).`
+              : ap.action === "remove"
+                ? `Planned removal of unused Swarm add-on stack "${ap.stackName}". Approve with \`${rerun} --approve ${ah}\`.`
+                : `Planned Swarm add-on stack "${ap.stackName}". Approve with \`${rerun} --approve ${ah}\`.`,
+        ),
       ].join("\n"),
     );
     return {
@@ -1196,6 +1269,65 @@ export async function provisionOwnSwarm(
     } else {
       deps.reporter.warn(
         `Swarm snapshot schedule ${isRemoval ? "removal" : "installation"} (${schedulePlan.timerName}) was not approved; run \`${rerun} --approve ${scheduleHash}\` to apply it.`,
+      );
+    }
+  }
+  // T11313 (FR-11318): deploy, reuse, keep, or remove dedicated Swarm add-on stacks (`opscrew-<addon>`).
+  for (const { plan: addonPlan, hash: addonHash, rendered: renderedAddon } of addonPlans) {
+    if (addonPlan.action === "reuse") {
+      deps.reporter.info(
+        `Reusing existing Swarm add-on stack "${addonPlan.stackName}" on this Swarm.`,
+      );
+      continue;
+    }
+    if (addonPlan.action === "keep") {
+      deps.reporter.info(
+        `Keeping Swarm add-on stack "${addonPlan.stackName}" because ${addonPlan.usedBy.join(", ")} still uses it.`,
+      );
+      continue;
+    }
+    const isRemoval = addonPlan.action === "remove";
+    const addonDecision = await deps.approvals.request({
+      kind: "host-apply",
+      planHash: addonHash,
+      title: isRemoval
+        ? `Remove unused Swarm add-on stack "${addonPlan.stackName}"`
+        : `Deploy dedicated Swarm add-on stack "${addonPlan.stackName}"`,
+      details: isRemoval
+        ? `Remove add-on stack ${addonPlan.stackName} (no other app on this Swarm uses it).`
+        : [
+            `Add-on stack: ${addonPlan.stackName}`,
+            `Stack file: ${addonPlan.stackFilePath}`,
+            ...(addonPlan.configFiles.length > 0
+              ? [`Config files: ${addonPlan.configFiles.map((c) => c.path).join(", ")}`]
+              : []),
+          ].join("\n"),
+      ...(isRemoval ? { allowDestroy: true, confirmPhrase: addonPlan.stackName } : {}),
+    });
+    if (addonDecision.approved) {
+      if (isRemoval) {
+        await applySwarmAddonPlan(session.remote, addonPlan, {
+          approvedHash: addonHash,
+          allowDestroy: true,
+          confirmStackName: addonPlan.stackName,
+        });
+      } else if (renderedAddon !== undefined) {
+        await applySwarmAddonPlan(session.remote, addonPlan, {
+          approvedHash: addonHash,
+          stackContent: renderedAddon.compose,
+          configFiles: renderedAddon.configFiles.map((c) => ({ path: c.path, content: c.content })),
+        });
+      }
+      await deps.audit.append({
+        kind: "remote-exec",
+        actor: "opscrew",
+        action: `${isRemoval ? "remove" : "deploy"} Swarm add-on stack "${addonPlan.stackName}" (${addonHash.slice(0, 12)})`,
+        target: "own server",
+        decision: "allow",
+      });
+    } else {
+      deps.reporter.warn(
+        `Swarm add-on stack ${isRemoval ? "removal" : "deployment"} ("${addonPlan.stackName}") was not approved; run \`${rerun} --approve ${addonHash}\` to apply it.`,
       );
     }
   }

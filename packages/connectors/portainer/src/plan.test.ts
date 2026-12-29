@@ -14,15 +14,18 @@ import {
 import type { PortainerFacts } from "./facts";
 import type { DeployBranch } from "./names";
 import {
+  applySwarmAddonStack,
   applySwarmScheduleStack,
   type CreatedRecord,
   CreatedRecordSchema,
   type DesiredStacks,
   planStacks,
   planStackTeardown,
+  planSwarmAddonStack,
   planSwarmScheduleStack,
   type StackPlan,
   StackPlanSchema,
+  SWARM_ADDON_MANAGED_MARKER,
   SWARM_SCHEDULE_MANAGED_MARKER,
   stackPlanHash,
   swarmScheduleStackName,
@@ -1218,6 +1221,7 @@ describe("planSwarmScheduleStack (T11309, FR-11311)", () => {
     "  snapshot-db:",
     "    image: postgres:17",
     "    environment:",
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: Docker Swarm stack interpolation syntax.
     "      POSTGRES_PASSWORD: ${OPSCREW_DB_PASSWORD}",
     "    deploy:",
     "      placement:",
@@ -1348,5 +1352,146 @@ describe("planSwarmScheduleStack (T11309, FR-11311)", () => {
         String(pattern),
       ).toThrow(pattern);
     }
+  });
+});
+
+describe("planSwarmAddonStack & applySwarmAddonStack (Feature 113, T11313, FR-11318)", () => {
+  const ADDON_COMPOSE = `${SWARM_ADDON_MANAGED_MARKER}\nversion: "3.8"\nservices:\n  gitea:\n    image: gitea/gitea:28.4.0-rootless\n`;
+
+  it("creates opscrew-<addon> for first app, reuses it for second app, and keeps it while another app still labels it", async () => {
+    const createPlan = planSwarmAddonStack(
+      { stacks: [] },
+      {
+        app: "shop",
+        addon: "gitea",
+        environmentId: 3,
+        swarmId: "swarm-1",
+        action: "install",
+        compose: ADDON_COMPOSE,
+      },
+    );
+    expect(createPlan.changes[0]).toMatchObject({
+      id: "addon-stack",
+      state: "change",
+      params: { action: "create", name: "opscrew-gitea" },
+    });
+
+    const created: string[] = [];
+    const removed: number[] = [];
+    const client = {
+      createSwarmStringStack: async (_eid: number, _sid: string, input: { name: string }) => {
+        created.push(input.name);
+        return { id: 77, name: input.name } as never;
+      },
+      removeStack: async (id: number) => {
+        removed.push(id);
+        return "removed" as const;
+      },
+    };
+    const res = await applySwarmAddonStack(client, createPlan, {
+      approvedHash: stackPlanHash(createPlan),
+      compose: ADDON_COMPOSE,
+    });
+    expect(res).toEqual({ applied: true, stackId: 77 });
+    expect(created).toEqual(["opscrew-gitea"]);
+
+    const existingStacks = [
+      { id: 77, name: "opscrew-gitea", status: 1, envKeys: [], deploymentStatus: [] },
+    ];
+    const reusePlan = planSwarmAddonStack(
+      { stacks: existingStacks, existingCompose: ADDON_COMPOSE },
+      {
+        app: "blog",
+        addon: "gitea",
+        environmentId: 3,
+        swarmId: "swarm-1",
+        action: "install",
+        compose: ADDON_COMPOSE,
+      },
+    );
+    expect(reusePlan.changes[0]).toMatchObject({
+      id: "addon-stack",
+      state: "in-place",
+      params: { action: "reuse", name: "opscrew-gitea", stackId: 77 },
+    });
+
+    const keepPlan = planSwarmAddonStack(
+      {
+        stacks: existingStacks,
+        existingCompose: ADDON_COMPOSE,
+        usedByOtherStacks: ["opscrew-blog"],
+      },
+      {
+        app: "shop",
+        addon: "gitea",
+        environmentId: 3,
+        swarmId: "swarm-1",
+        action: "remove",
+      },
+    );
+    expect(keepPlan.changes[0]).toMatchObject({
+      id: "addon-stack",
+      state: "in-place",
+      params: { action: "keep", name: "opscrew-gitea", usedBy: ["opscrew-blog"] },
+    });
+    expect(keepPlan.changes[0]?.reason).toContain("opscrew-blog");
+    expect(
+      await applySwarmAddonStack(client, keepPlan, {
+        approvedHash: stackPlanHash(keepPlan),
+        allowDestroy: true,
+      }),
+    ).toEqual({ applied: false });
+    expect(removed).toEqual([]);
+
+    const removePlan = planSwarmAddonStack(
+      {
+        stacks: existingStacks,
+        existingCompose: ADDON_COMPOSE,
+        usedByOtherStacks: [],
+      },
+      {
+        app: "blog",
+        addon: "gitea",
+        environmentId: 3,
+        swarmId: "swarm-1",
+        action: "remove",
+      },
+    );
+    expect(removePlan.changes[0]).toMatchObject({
+      id: "addon-stack",
+      state: "change",
+      params: { action: "remove", name: "opscrew-gitea", stackId: 77 },
+    });
+    await expect(
+      applySwarmAddonStack(client, removePlan, {
+        approvedHash: stackPlanHash(removePlan),
+        allowDestroy: false,
+      }),
+    ).rejects.toThrow(/allowDestroy/);
+    expect(
+      await applySwarmAddonStack(client, removePlan, {
+        approvedHash: stackPlanHash(removePlan),
+        allowDestroy: true,
+      }),
+    ).toEqual({ applied: true, stackId: 77, removed: true });
+    expect(removed).toEqual([77]);
+  });
+
+  it("blocks overwriting or removing a user-owned stack missing the OpsCrew marker", () => {
+    const blocked = planSwarmAddonStack(
+      {
+        stacks: [{ id: 88, name: "opscrew-beszel", status: 1, envKeys: [], deploymentStatus: [] }],
+        existingCompose: 'version: "3.8"\nservices:\n  custom:\n    image: alpine\n',
+      },
+      {
+        app: "shop",
+        addon: "beszel",
+        environmentId: 3,
+        swarmId: "swarm-1",
+        action: "remove",
+      },
+    );
+    expect(blocked.changes[0]?.state).toBe("blocked");
+    expect(blocked.changes[0]?.reason).toContain("not created by OpsCrew");
   });
 });

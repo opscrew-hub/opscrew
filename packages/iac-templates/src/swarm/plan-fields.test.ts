@@ -112,12 +112,6 @@ const REFUSED = [
   "security.sshAllowedCidrs",
   "scaling.**",
   "network.**",
-  "portainer.**",
-  "gitea.**",
-  "headscale.**",
-  "observability.beszel.**",
-  "observability.grafanaCloud.**",
-  "observability.monitoring.**",
   "gameServer.runtime",
   "gameServer.linuxgsm.**",
   "gameServer.agent.**",
@@ -188,6 +182,13 @@ const COMMANDS = [
   ...under("cicd.deployTags", "enabled release"),
   // Own Swarm supports pull-request previews via forced-command helper (FR-11314); stays refused on Portainer Swarm.
   "environment.previews.**",
+  // Dedicated Swarm add-on stacks (`opscrew-<addon>`) with global agents & allowlist proxies (FR-11318); portainer stays refused on Portainer Swarm.
+  "portainer.**",
+  "gitea.**",
+  "headscale.**",
+  "observability.beszel.**",
+  "observability.grafanaCloud.**",
+  "observability.monitoring.**",
   // Not set up on the user's own Swarm yet: provision and the guide say so.
   ...under("observability.check", "enabled intervalMinutes webhook credentials runner"),
 ];
@@ -387,14 +388,6 @@ describe("the fields of a plan on a Docker Swarm (#670)", () => {
       [{ scaling: { canary: { enabled: true } } }, /scaling\.canary/],
       [{ scaling: { crashLoopRollback: {} } }, /scaling\.crashLoopRollback/],
       [{ network: {} }, /a private network \(network\)/],
-      [{ portainer: { enabled: true } }, /Portainer \(portainer\)/],
-      [{ gitea: { enabled: true } }, /Gitea \(gitea\)/],
-      [{ headscale: { enabled: true } }, /Headscale \(headscale\)/],
-      [{ observability: { beszel: { enabled: true } } }, /Beszel \(observability\.beszel\)/],
-      [
-        { observability: { grafanaCloud: { enabled: true }, monitoring: { enabled: true } } },
-        /Grafana Cloud \(observability\.grafanaCloud\) and self-hosted monitoring \(observability\.monitoring\)/,
-      ],
       [{ gameServer: { agent: { enabled: true } } }, /a game server's settings \(gameServer\)/],
       [{ gameServer: { runtime: "linuxgsm", linuxgsm: {} } }, /\(gameServer\)/],
     ];
@@ -448,5 +441,24 @@ describe("the fields of a plan on a Docker Swarm (#670)", () => {
     expect(portainerRefusal).toMatch(/PORTAINER_API_KEY/);
     expect(portainerRefusal).toMatch(/ADR 0026/);
     expect(portainerRefusal).toMatch(/your own Docker Swarm over SSH/);
+  });
+
+  it("allows Swarm add-ons on both targets except portainer add-on on Portainer Swarm (T11313)", () => {
+    const sharedAddons: Record<string, unknown>[] = [
+      { gitea: { enabled: true } },
+      { headscale: { enabled: true } },
+      { observability: { beszel: { enabled: true } } },
+      { observability: { grafanaCloud: { enabled: true } } },
+      { observability: { monitoring: { enabled: true } } },
+    ];
+    for (const more of sharedAddons) {
+      expect(refusal({ ...own(), ...more } as DeployPlan)).toBe("");
+      expect(refusal({ ...portainer(), ...more } as DeployPlan)).toBe("");
+    }
+    // Portainer add-on is allowed on Own Swarm, refused on Portainer Swarm.
+    expect(refusal({ ...own(), portainer: { enabled: true } } as DeployPlan)).toBe("");
+    expect(refusal({ ...portainer(), portainer: { enabled: true } } as DeployPlan)).toMatch(
+      /Portainer add-on \(portainer\) on a Portainer target/,
+    );
   });
 });

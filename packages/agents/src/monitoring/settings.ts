@@ -11,7 +11,6 @@ import {
   onOneServer,
 } from "@opscrew/plan-schema";
 import { ALLOY_VERSION, pinnedVersion } from "../addons/settings";
-import { refuseOnOwnSwarm, SWARM_SHOWS } from "../own/swarm";
 
 /** The stack's and Alloy's versions OpsCrew pins. */
 export const MONITORING_VERSIONS: MonitoringSettings["versions"] = {
@@ -25,13 +24,13 @@ export const MONITORING_VERSIONS: MonitoringSettings["versions"] = {
 export const DEFAULT_RETENTION = { metricsDays: 15, logsDays: 7 } as const;
 
 /**
- * Stops unless the app runs on a server OpsCrew deploys to (a cloud server or the user's own),
- * saying why the target has no place for the stack (FR-2007).
+ * Stops unless the app runs on a server OpsCrew deploys to (a cloud server, your own server/Swarm,
+ * or Portainer Swarm), saying why the target has no place for the stack (FR-2007, FR-11318).
  */
 export function requireMonitoringTarget(plan: DeployPlan, command: string): void {
   const provider = plan.target.provider;
-  refuseOnOwnSwarm(plan, "add its self-hosted monitoring", SWARM_SHOWS);
   if (onOneServer(provider)) return;
+  if (provider === "portainer" && plan.target.swarm === true) return;
   const where =
     provider === "portainer"
       ? "in your Portainer, where OpsCrew does not add containers of its own"
@@ -40,7 +39,7 @@ export function requireMonitoringTarget(plan: DeployPlan, command: string): void
         : "on a host without a server of its own";
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
-    `Self-hosted monitoring runs on servers OpsCrew deploys to (a cloud server or your own), and this app runs ${where}, so \`${command}\` changes nothing. Nothing was changed.`,
+    `Self-hosted monitoring runs on servers OpsCrew deploys to (a cloud server, your own server/Swarm, or Portainer Swarm), and this app runs ${where}, so \`${command}\` changes nothing. Nothing was changed.`,
     {
       hint: "`opscrew logs` shows the app's log lines and `opscrew status` its figures on every target.",
     },

@@ -6,6 +6,7 @@
 import { listText } from "@opscrew/core";
 import { companionsOf, type DeployPlan, linuxGsmOf, type PublicPort } from "@opscrew/plan-schema";
 import { planFilePath } from "../workflow/shared";
+import { portainerSwarmPortainerAddonRefusal } from "./addons";
 import { portainerSwarmPreviewsRefusal } from "./previews";
 
 /** One thing the plan asks for that the stack doesn't do, and what to do about it. */
@@ -19,27 +20,6 @@ const ANYWHERE = ["0.0.0.0/0", "::/0"];
 
 const portsText = (ports: readonly PublicPort[]) =>
   listText(ports.map(({ port, protocol }) => `${port}/${protocol}`));
-
-/** The add-ons of `plan` that are on, each with its title and its field. */
-function addonsOn(plan: DeployPlan): { title: string; field: string }[] {
-  const { beszel, grafanaCloud, monitoring } = plan.observability ?? {};
-  return [
-    { title: "Portainer", field: "portainer", on: plan.portainer?.enabled },
-    { title: "Gitea", field: "gitea", on: plan.gitea?.enabled },
-    { title: "Headscale", field: "headscale", on: plan.headscale?.enabled },
-    { title: "Beszel", field: "observability.beszel", on: beszel?.enabled },
-    {
-      title: "Grafana Cloud",
-      field: "observability.grafanaCloud",
-      on: grafanaCloud?.enabled,
-    },
-    {
-      title: "self-hosted monitoring",
-      field: "observability.monitoring",
-      on: monitoring?.enabled,
-    },
-  ].filter(({ on }) => on === true);
-}
 
 /** The parts of `scaling` that `plan` turns on. */
 function scalingOn(plan: DeployPlan): string[] {
@@ -79,13 +59,9 @@ export function ignoredByStack(plan: DeployPlan): SwarmRefusal[] {
       fix: `limit SSH in the nodes' own firewall and remove security.sshAllowedCidrs from ${file}`,
     });
   }
-  const addons = addonsOn(plan);
-  if (addons.length > 0) {
-    const fields = addons.map(({ field }) => field);
-    found.push({
-      problem: `${listText(addons.map(({ title, field }) => `${title} (${field})`))}, which OpsCrew runs only beside an app on Docker Compose`,
-      fix: `turn ${listText(fields)} off in ${file} (enabled: false)`,
-    });
+  const portainerAddonRefusal = portainerSwarmPortainerAddonRefusal(plan);
+  if (portainerAddonRefusal !== undefined) {
+    found.push(portainerAddonRefusal);
   }
   if (plan.network !== undefined) {
     found.push({

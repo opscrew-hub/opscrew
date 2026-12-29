@@ -187,3 +187,27 @@ options/flags, paths, image tags, out-of-prefix stack names, tampered recipes, a
 exceeding `CAP`, while never touching production stacks. Teardown revokes the forced-command key
 first, disables the GC timer, removes only `opscrew-<app>-pr-<N>` stacks, and deletes the recipe
 and manifest.
+
+
+## Addendum (2026-12-29, Feature 113 T11313): Dedicated Swarm add-on stacks and global monitoring agents
+
+Add-ons (`observability.monitoring`, `observability.beszel`, `observability.grafanaCloud`,
+`gitea`, `headscale`, and `portainer`) run on an Own Docker Swarm as dedicated stacks
+(`opscrew-<addon>`), separate from every app's own stack (`opscrew-<app>`), installed and removed
+through a SHA-256 hash-bound `SwarmAddonPlan` (with `SWARM_GUARD`, stdin-only environment values,
+and `allowDestroy` + typed `opscrew-<addon>` confirmation on removal):
+
+- **Global monitoring agents with allowlist Docker socket proxy.** Grafana Alloy and the Beszel
+  agent render with `deploy.mode: global` (no `replicas`), `node.platform.os == linux`, read-only
+  `/proc` and `/sys` bind mounts, and no `network_mode: host`. Neither agent nor any other add-on
+  service ever mounts `/var/run/docker.sock` (not even `:ro`); each node's agent reads Docker
+  strictly through a global Linux allowlist proxy (`packages/iac-templates/src/addons/proxy.ts`)
+  on an `internal: true` overlay network exposing only the read-only API calls that agent needs.
+- **Pinned stateful hubs/UIs.** Stateful add-on hubs and UIs (`prometheus`, `loki`, `grafana`,
+  `beszel`, `gitea`, `headscale`, and `portainer`) render with `replicas: 1`, `order: stop-first`,
+  and placement pinned to `node.id == <dataNodeId>`.
+- **Shared-stack reuse and safe teardown.** Each app stack labels its `app` service with
+  `dev.opscrew.addon.<addon>: "true"` for every enabled add-on. A second app on the same Swarm
+  reuses an already-deployed `opscrew-<addon>` stack without redeploying it, and disabling an
+  add-on or destroying an app never removes `opscrew-<addon>` while any other app stack on the
+  Swarm still carries `dev.opscrew.addon.<addon>`.
