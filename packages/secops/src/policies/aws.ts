@@ -106,11 +106,15 @@ function checkPolicyStatementsForWildcards(doc: Record<string, unknown>): string
   return undefined;
 }
 
-/** Checks IAM inline policies, standalone policies, inline_policy blocks, and managed policy attachments. */
+/** Checks IAM inline policies, standalone policies, user policies, inline_policy blocks, and managed policy attachments. */
 function checkIamLeastPrivilege(resources: readonly PlannedResourceJson[]): PolicyResult[] {
   const out: PolicyResult[] = [];
   for (const r of resources) {
-    if (r.type === "aws_iam_role_policy" || r.type === "aws_iam_policy") {
+    if (
+      r.type === "aws_iam_role_policy" ||
+      r.type === "aws_iam_user_policy" ||
+      r.type === "aws_iam_policy"
+    ) {
       const isUnknown = r.unknown?.policy === true;
       const doc = parseJsonDoc(r.values.policy);
       if (isUnknown || doc === undefined) {
@@ -1221,8 +1225,11 @@ function extractHclUserDataTexts(hcl: string): string[] {
   return texts;
 }
 
+const HCL_IAM_ACCESS_KEY_RESOURCE = /\bresource\s+"aws_iam_access_key"\s+"[^"]+"/;
+
 /**
- * Evaluates rendered AWS HCL files directly for secret/password literals in EC2 `user_data` (L3).
+ * Evaluates rendered AWS HCL files directly for secret/password literals in EC2 `user_data` (L3)
+ * and forbidden secret-storing IAM access keys (`aws_iam_access_key`, Feature 114 T11405).
  * AWS Terraform provider stores only a SHA-1 hash of `user_data` in plan/state values after apply,
  * so scanning rendered `user_data` / `user_data_base64` text guarantees plaintext secrets are caught.
  */
@@ -1231,6 +1238,18 @@ export function evaluateAwsRenderedFilesPolicies(
 ): PolicyResult[] {
   const out: PolicyResult[] = [];
   for (const file of files) {
+    if (file.path.endsWith(".tf") && HCL_IAM_ACCESS_KEY_RESOURCE.test(file.content)) {
+      out.push(
+        policy(
+          "aws-no-iam-access-key-in-state",
+          "No aws_iam_access_key resource in rendered AWS HCL",
+          "critical",
+          false,
+          `${file.path} declares an aws_iam_access_key resource, which stores secret and ses_smtp_password_v4 in plaintext in .tfstate (Constitution IV); create IAM access keys out-of-band via OpsCrew's AWS connector.`,
+          file.path,
+        ),
+      );
+    }
     const candidates = file.path.endsWith(".tf")
       ? extractHclUserDataTexts(file.content)
       : file.path.endsWith(".sh") || /cloud-?init/i.test(file.path)
@@ -1250,6 +1269,131 @@ export function evaluateAwsRenderedFilesPolicies(
           ),
         );
         break;
+      }
+    }
+  }
+  return out;
+}
+
+const SES_IDENTITY_ARN = /^arn:[^:]+:ses:[a-z0-9-]+:\d{12}:identity\/[^*?/\s]+$/;
+
+/**
+ * Checks Wave 2 Amazon SES static policies (Feature 114, T11405):
+ * - `aws-no-iam-access-key-in-state`: fails closed if `aws_iam_access_key` appears anywhere in
+ *   the plan (stores `secret` and `ses_smtp_password_v4` plaintext in `.tfstate`, Constitution IV);
+ * - `aws-ses-least-privilege`: fails closed if any SES IAM policy (`aws_iam_user_policy`,
+ *   `aws_iam_role_policy`, `aws_iam_policy`, or `aws_iam_role.inline_policy`) is unknown/unparseable
+ *   at plan time or grants wildcard SES actions/resources instead of scoping strictly to a domain
+ *   identity ARN.
+ */
+function checkSesPolicies(resources: readonly PlannedResourceJson[]): PolicyResult[] {
+  const out: PolicyResult[] = [];
+  for (const r of resources) {
+    if (r.type === "aws_iam_access_key") {
+      out.push(
+        policy(
+          "aws-no-iam-access-key-in-state",
+          "No aws_iam_access_key resource in Terraform plan/state",
+          "critical",
+          false,
+          `${r.address} provisions an aws_iam_access_key via Terraform, which persists secret and ses_smtp_password_v4 in plaintext in .tfstate (Constitution IV); create IAM access keys out-of-band via OpsCrew's AWS connector.`,
+          r.address,
+        ),
+      );
+      continue;
+    }
+
+    const checkSesPolicyDoc = (
+      address: string,
+      rawPolicy: unknown,
+      isUnknown: boolean,
+      addressHintsSes: boolean,
+    ) => {
+      if (isUnknown) {
+        if (addressHintsSes) {
+          out.push(
+            policy(
+              "aws-ses-least-privilege",
+              "Amazon SES IAM policy scopes actions and resources to the domain identity ARN",
+              "critical",
+              false,
+              `${address} has an unknown IAM policy at plan time (fail-closed: cannot verify SES action and identity ARN scoping before apply).`,
+              address,
+            ),
+          );
+        }
+        return;
+      }
+      const doc = parseJsonDoc(rawPolicy);
+      if (doc === undefined) {
+        if (addressHintsSes) {
+          out.push(
+            policy(
+              "aws-ses-least-privilege",
+              "Amazon SES IAM policy scopes actions and resources to the domain identity ARN",
+              "critical",
+              false,
+              `${address} has an unparseable IAM policy at plan time (fail-closed: cannot verify SES action and identity ARN scoping).`,
+              address,
+            ),
+          );
+        }
+        return;
+      }
+      const sesStmts = statementsOf(doc).filter(
+        (stmt) =>
+          stmt.Effect === "Allow" &&
+          stringList(stmt.Action).some((a) => a.toLowerCase().startsWith("ses:")),
+      );
+      if (sesStmts.length === 0 && !addressHintsSes) return;
+
+      let violation: string | undefined;
+      for (const stmt of sesStmts.length > 0 ? sesStmts : statementsOf(doc)) {
+        if (stmt.Effect !== "Allow") continue;
+        const actions = stringList(stmt.Action);
+        const res = stringList(stmt.Resource);
+        const wildcardAction = actions.find((a) => a.includes("*") || a.includes("?"));
+        if (wildcardAction !== undefined) {
+          violation = `${address} grants wildcard SES action "${wildcardAction}"; allow only explicit actions (ses:SendRawEmail or ses:SendEmail).`;
+          break;
+        }
+        const badRes = res.find(
+          (arn) =>
+            arn === "*" || arn.includes("*") || arn.includes("?") || !SES_IDENTITY_ARN.test(arn),
+        );
+        if (res.length === 0 || badRes !== undefined) {
+          violation = `${address} must scope SES Resource strictly to a specific domain identity ARN (got ${res.length === 0 ? "none" : badRes}).`;
+          break;
+        }
+      }
+      out.push(
+        policy(
+          "aws-ses-least-privilege",
+          "Amazon SES IAM policy scopes actions and resources to the domain identity ARN",
+          "critical",
+          violation === undefined,
+          violation ?? `${address} scopes SES sending actions strictly to the domain identity ARN.`,
+          address,
+        ),
+      );
+    };
+
+    const hintsSes = /ses/i.test(r.address) || /ses/i.test(String(r.values.name ?? ""));
+    if (
+      r.type === "aws_iam_user_policy" ||
+      r.type === "aws_iam_role_policy" ||
+      r.type === "aws_iam_policy"
+    ) {
+      checkSesPolicyDoc(r.address, r.values.policy, r.unknown?.policy === true, hintsSes);
+    } else if (r.type === "aws_iam_role" && Array.isArray(r.values.inline_policy)) {
+      for (const inline of r.values.inline_policy) {
+        if (!isRecord(inline)) continue;
+        checkSesPolicyDoc(
+          r.address,
+          inline.policy,
+          false,
+          hintsSes || /ses/i.test(String(inline.name ?? "")),
+        );
       }
     }
   }
@@ -1441,6 +1585,7 @@ export function evaluateAwsPlanPolicies(
     ...checkDatabases(resources, deployPlan),
     ...checkEc2EbsDatabases(planJson, resources, configExprs, deployPlan, planKind),
     ...checkStorageAndSecrets(resources, configExprs, deployPlan),
+    ...checkSesPolicies(resources),
     ...checkSecurityGroups(resources, configExprs, deployPlan),
     ...checkEcsAutoscale(resources, deployPlan),
     ...checkCloudFrontOrigin(resources, configExprs, deployPlan),

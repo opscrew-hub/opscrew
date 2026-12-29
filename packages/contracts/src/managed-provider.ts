@@ -168,8 +168,64 @@ export interface ManagedCloudAppServices {
     /** Whether the cache is reached over TLS, with a certificate the app's image trusts. */
     readonly tls: boolean;
   };
+  /** Outbound transactional email service managed by the cloud (Feature 114, Wave 2: Amazon SES). */
+  readonly email?: {
+    readonly mode: "smtp" | "api";
+    readonly mailFromSubdomain?: string;
+  };
   /** Why this compute can't run the app's release command, and what to do; absent: it can. */
   readonly releaseCommand?: { readonly refused: string; readonly hint: string };
+}
+
+/** Live read-only transactional email status (e.g., Amazon SES account & domain identity). */
+export interface ManagedCloudEmailStatus {
+  /** Sending domain identity checked (e.g., `example.com` or `staging.example.com`). */
+  readonly domain: string;
+  /** Whether the account×region has production sending access (`ProductionAccessEnabled`). */
+  readonly productionAccess: boolean;
+  /** Whether the domain identity exists in the account and region. */
+  readonly identityExists: boolean;
+  /** Whether the domain identity is verified for sending (`VerifiedForSendingStatus`). */
+  readonly verifiedForSending: boolean;
+  /** Easy DKIM verification status (e.g., `SUCCESS`, `PENDING`, `FAILED`, `NOT_STARTED`). */
+  readonly dkimStatus?: string;
+  /** Custom MAIL FROM domain configured on the identity, when present. */
+  readonly mailFromDomain?: string;
+  /** Custom MAIL FROM MX verification status (e.g., `SUCCESS`, `PENDING`, `FAILED`). */
+  readonly mailFromStatus?: string;
+  /** 24-hour send quota, send rate, and messages sent in the last 24 hours. */
+  readonly sendQuota?: {
+    readonly max24HourSend: number;
+    readonly maxSendRate: number;
+    readonly sentLast24Hours: number;
+  };
+  /** Tags on the SES domain identity, when present (for shared-domain ownership checks). */
+  readonly tags?: Readonly<Record<string, string>>;
+}
+
+/** One IAM access key belonging to an out-of-band SES SMTP IAM user. */
+export interface ManagedCloudEmailSmtpKey {
+  readonly accessKeyId: string;
+  readonly status: "Active" | "Inactive";
+  readonly createdAt?: string;
+}
+
+/** Out-of-band IAM access key manager for SES SMTP credentials (never in Terraform state). */
+export interface ManagedCloudEmailSmtpKeys {
+  /** Lists existing access keys on the SES SMTP IAM user. */
+  list(): Promise<readonly ManagedCloudEmailSmtpKey[]>;
+  /**
+   * Creates a new IAM access key and derives the region-specific SigV4 SMTP password in memory,
+   * registering both raw secret and derived password with core's redactor.
+   */
+  create(): Promise<{
+    readonly accessKeyId: string;
+    readonly smtpPassword: string;
+  }>;
+  /** Deactivates (`Inactive`) an IAM access key. */
+  deactivate?(accessKeyId: string): Promise<void>;
+  /** Deletes an IAM access key; one that is already gone is no error. */
+  remove(accessKeyId: string): Promise<void>;
 }
 
 /** Live status summary returned by a managed-cloud connector (read-only). */
@@ -729,6 +785,22 @@ export interface ManagedCloudConnector {
       readonly finalSnapshotId?: string;
     },
   ): Promise<ManagedCloudDatabaseDestroyResult>;
+  /**
+   * Reads transactional email account status (Sandbox vs Production access, send quota) and domain
+   * identity verification (Easy DKIM and custom MAIL FROM status). Read-only. Optional.
+   */
+  readEmailStatus?(input: {
+    readonly region: string;
+    readonly domain: string;
+  }): Promise<ManagedCloudEmailStatus>;
+  /**
+   * Out-of-band IAM access key operations for an SES SMTP user (`ses-smtp`), keeping raw secret
+   * keys and derived SigV4 SMTP passwords out of Terraform state. Optional.
+   */
+  emailSmtpKeys?(input: {
+    readonly region: string;
+    readonly userName: string;
+  }): ManagedCloudEmailSmtpKeys;
 }
 
 /** An app's file bucket as its cloud shows it. What the cloud didn't say is absent. */
@@ -1249,6 +1321,11 @@ export interface ManagedCloudProviderDefinition {
      * new one gets the version that OpsCrew runs on a server.
      */
     readonly deployedDatabase?: ManagedCloudDeployedDatabase;
+    /**
+     * When true, the SES domain identity already exists in this AWS account and region, so HCL
+     * reads it via a `data` source instead of managing or destroying it (Feature 114, D2.7).
+     */
+    readonly existingEmailIdentity?: boolean;
   }) => readonly ManagedCloudRenderedFile[];
   /** Pure keyless OIDC GitHub Actions deploy workflow renderer. */
   readonly renderWorkflow?: (input: {
