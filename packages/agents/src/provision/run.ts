@@ -3906,7 +3906,11 @@ async function provisionFlow(
       provisionedPlanSha256: provisioned,
       provisionedBy: deps.version,
       ...(plan.gameServer !== undefined ? { gameRuntime: gameServerRuntimeOf(plan) } : {}),
-      ...(publicAdminPages.length > 0 ? { publicAdminPages } : {}),
+      // Keep `publicAdminPages: []` when clearing previously provisioned pages so step 2 of a
+      // two-step gate/hostname change never falls back to stale `HEAD:<planFile>` (Round-2 L2).
+      ...(publicAdminPages.length > 0 || _previousPublicAdminPages !== undefined
+        ? { publicAdminPages }
+        : {}),
     },
   };
 

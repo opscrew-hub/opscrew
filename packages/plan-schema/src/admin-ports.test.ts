@@ -711,13 +711,39 @@ describe("public admin pages (feature 120, wave 2, FR-12008)", () => {
             ...PAGE,
             public: {
               hostname: "admin.example.com",
-              allowedCidrs: ["198.51.0.0/16", "2001:db8::/32"],
+              allowedCidrs: [
+                "198.51.0.0/16",
+                "2001:db8::/32",
+                "::ffff:192.0.2.0/120",
+                "::ffff:203.0.113.10/128",
+              ],
             },
           },
         ],
       }),
     );
     expect(publicAdminPortsOf(boundaryOk)).toHaveLength(1);
+
+    // Round-2 Nit 1: refuse IPv4-mapped IPv6 ranges broader than /112 (including ::ffff:0:0/96).
+    for (const bad of [
+      "::ffff:0:0/96",
+      "::ffff:0.0.0.0/96",
+      "0:0:0:0:0:ffff:0:0/96",
+      "::ffff:10.0.0.0/104",
+      "::FFFF:0:0/111",
+    ]) {
+      expect(
+        issuesOf(
+          await webPlan({
+            dns: baseDns,
+            adminPorts: [
+              { ...PAGE, public: { hostname: "admin.example.com", allowedCidrs: [bad] } },
+            ],
+          }),
+        ),
+        bad,
+      ).toContainEqual(expect.stringContaining("IPv4-mapped IPv6 range broader than IPv4 /16"));
+    }
   });
 
   it("refuses public admin pages in preview environments (L7)", async () => {

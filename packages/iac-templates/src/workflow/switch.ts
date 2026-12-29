@@ -2509,7 +2509,14 @@ function deployAdminPagesToProxy(plan: DeployPlan): string[] {
   const dockerPages = publicAdminPortsOf(plan).filter((page) => !isNativeGamePage(plan, page));
   const app = plan.app.name;
   const wantedRoutes = dockerPages.map((page) => `${app}-admin-${page.name}`).join(" ");
-  const lines: string[] = [];
+  // Prune stale `<app>-admin-*` routes BEFORE deploying new routes (Round-2 B1): renaming a page
+  // while keeping its hostname fails in kamal-proxy ("host settings conflict with another service")
+  // if the old route still holds that hostname during `kamal-proxy deploy`.
+  const lines: string[] = [
+    `for _ap_svc in $(${kamalProxy("list")} 2> /dev/null | awk '{gsub(/\\033\\[[0-9;]*m/, ""); if (NR>1) print $1}' | grep '^${app}-admin-' || true); do`,
+    `  case " ${wantedRoutes} " in *" $_ap_svc "*) ;; *) ${kamalProxy('remove "$_ap_svc"')} > /dev/null 2>&1 || true ;; esac`,
+    "done",
+  ];
   for (const page of dockerPages) {
     const svc = page.companion ?? "app";
     const routeName = `${app}-admin-${page.name}`;
@@ -2525,11 +2532,6 @@ function deployAdminPagesToProxy(plan: DeployPlan): string[] {
       ),
     );
   }
-  lines.push(
-    `for _ap_svc in $(${kamalProxy("list")} 2> /dev/null | awk '{gsub(/\\033\\[[0-9;]*m/, ""); if (NR>1) print $1}' | grep '^${app}-admin-' || true); do`,
-    `  case " ${wantedRoutes} " in *" $_ap_svc "*) ;; *) ${kamalProxy('remove "$_ap_svc"')} > /dev/null 2>&1 || true ;; esac`,
-    "done",
-  );
   return lines;
 }
 
@@ -2822,6 +2824,24 @@ function cryptEdgeMountCommands(initializeEdgeFile: boolean): string[] {
     `  if [ -n "$_edge_crypt" ] && ! grep -Fq ${shellQuote(UNLOCKED_EDGE_MOUNT)} "$_edge_file" 2> /dev/null; then`,
     `    awk '/^[ ]*- \\.\\/tls:.*:ro$/ { print; print "      - ${UNLOCKED_EDGE_MOUNT}"; next } { print }' "$_edge_file" > ${RESOLVED_EDGE}.crypt && mv -f ${RESOLVED_EDGE}.crypt ${RESOLVED_EDGE}`,
     `    if ! grep -Fq ${shellQuote(UNLOCKED_EDGE_MOUNT)} ${RESOLVED_EDGE} 2> /dev/null; then echo "::error::Could not add ${UNLOCKED_EDGE_MOUNT} to the shared edge Compose file." >&2; exit 1; fi`,
+    `    _edge_file=${RESOLVED_EDGE}`,
+    "  fi",
+  ];
+}
+
+/**
+ * Preserves the dedicated `opscrew-edge-host` network on the shared edge proxy service (never
+ * `kamal-proxy` or `certbot`) when another app on the same server deploys without a native public
+ * admin page (feature 120 wave 2, Round-2 L1). Triggers if `opscrew-edge-host` already exists on
+ * Docker or the server's `/srv/edge/compose.yaml` already attaches it.
+ */
+function edgeHostNetworkCommands(proxy: EdgeProxy, initializeEdgeFile: boolean): string[] {
+  const awkProgram = `/^  [a-z0-9-]+:$/ { s = ($1 == "${proxy}:") } /^[^ ]/ { s = 0; n = ($0 == "networks:") } s && /^      - ${EDGE_PROJECT}$/ { print; print "      - ${EDGE_HOST_NETWORK}"; next } n && /^    external: true$/ { print; print "  ${EDGE_HOST_NETWORK}:\\n    external: true"; n = 0; next } { print }`;
+  return [
+    ...(initializeEdgeFile ? ["  _edge_file=edge/compose.yaml"] : []),
+    `  if ! grep -Fq ${shellQuote(EDGE_HOST_NETWORK)} "$_edge_file" 2> /dev/null && { grep -Fq ${shellQuote(EDGE_HOST_NETWORK)} ${EDGE}/compose.yaml 2> /dev/null || [ "$(docker network inspect ${EDGE_HOST_NETWORK} --format '{{(index .IPAM.Config 0).Subnet}}' 2> /dev/null || true)" = ${shellQuote(EDGE_HOST_SUBNET)} ]; }; then`,
+    `    awk ${shellQuote(awkProgram)} "$_edge_file" > ${RESOLVED_EDGE}.hostnet && mv -f ${RESOLVED_EDGE}.hostnet ${RESOLVED_EDGE}`,
+    `    if ! grep -Fq ${shellQuote(EDGE_HOST_NETWORK)} ${RESOLVED_EDGE} 2> /dev/null; then echo "::error::Could not preserve ${EDGE_HOST_NETWORK} in the shared edge Compose file." >&2; exit 1; fi`,
     `    _edge_file=${RESOLVED_EDGE}`,
     "  fi",
   ];
@@ -3120,8 +3140,12 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
     proxy === "openlitespeed" ? publicPages.map((page) => adminPageOlsVhost(app, page.name)) : [];
   const local = plan.target.provider === "localhost";
   const hasCryptEdge = !local && (proxy === "caddy" || proxy === "nginx");
-  /** The edge file the deploy compares and installs: resolved when Caddy limits or shared crypt mounts apply. */
-  const edgeUpload = proxy === "caddy" || hasCryptEdge ? '"$_edge_file"' : "edge/compose.yaml";
+  const hasEdgeHostPreserve = !local;
+  /** The edge file the deploy compares and installs: resolved when Caddy limits, shared crypt mounts, or shared opscrew-edge-host apply. */
+  const edgeUpload =
+    proxy === "caddy" || hasCryptEdge || hasEdgeHostPreserve
+      ? '"$_edge_file"'
+      : "edge/compose.yaml";
   /**
    * OpenLiteSpeed's other site files, the same before and after certbot's first certificate: kept
    * as the server had them as `.site.previous.<file>`.
@@ -3331,6 +3355,9 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
       : []),
     ...(proxy === "caddy" ? caddyLimitCommands(app) : []),
     ...(hasCryptEdge ? cryptEdgeMountCommands(proxy !== "caddy") : []),
+    ...(hasEdgeHostPreserve
+      ? edgeHostNetworkCommands(proxy, proxy !== "caddy" && !hasCryptEdge)
+      : []),
     `  rm -f ${PREVIOUS_EDGE}`,
     `  if [ -n "$proxy" ] && [ "$proxy" != ${proxy} ]; then`,
     `    ${sayFrom(plan, (from) => switchNotice(plan, from))}`,
@@ -3348,7 +3375,9 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
     '  elif [ "$uploaded" -lt "${current:-0}" ]; then',
     `    echo "The server's shared edge (version $current) is newer than this app's ($uploaded), so it stays."`,
     "  fi",
-    ...(proxy === "caddy" || hasCryptEdge ? [`  rm -f ${RESOLVED_EDGE}`] : []),
+    ...(proxy === "caddy" || hasCryptEdge || hasEdgeHostPreserve
+      ? [`  rm -f ${RESOLVED_EDGE}`]
+      : []),
     ...(caddyDnsModule(plan) !== undefined
       ? [
           `  if [ -f edge/Dockerfile.caddy ]; then cp edge/Dockerfile.caddy ${EDGE}/Dockerfile.caddy; fi`,
@@ -4213,10 +4242,18 @@ export function switchCommands(
     ...companionsStartedLines(plan),
     ...(agent ? ["progress start running"] : []),
     ...switching,
-    // B1: no-web Docker apps with Docker public admin pages route them through their own app-proxy.
+    // B1 / L4: no-web Docker apps with Docker public admin pages route them through their own
+    // app-proxy; once all public pages are removed (while adminPorts or history still exists),
+    // prune any leftover `<app>-admin-*` routes if app-proxy is already running.
     ...(!hasWeb && publicAdminPortsOf(plan).some((page) => !isNativeGamePage(plan, page))
       ? [...ensureAppProxy(plan), ...deployAdminPagesToProxy(plan)]
-      : []),
+      : !hasWeb && hasAdminPagesOrHistory(plan)
+        ? [
+            `if [ -n "$(docker compose ps -q ${APP_KAMAL_PROXY_SERVICE} 2> /dev/null || true)" ]; then`,
+            ...deployAdminPagesToProxy(plan).map((line) => `  ${line}`),
+            "fi",
+          ]
+        : []),
     // FR-6808: only once the no-web container passes its checks, remove any earlier web site files
     // from the shared edge under the edge lock and drop its shared route (so a failed migration
     // deploy leaves the previous web app serving).
@@ -4271,20 +4308,31 @@ export function switchCommands(
 
 /**
  * Installs `/srv/edge` and the app's public admin page sites on a native LinuxGSM game host
- * (feature 120 wave 2, T12007), or removes any leftover site files when `public` is removed from
- * `adminPorts` (B3). Empty when the native game has no `adminPorts` (SC-12002).
+ * (feature 120 wave 2, T12007), or removes leftover site files and companion `app-proxy` routes
+ * when previously provisioned public admin pages (`deployment.publicAdminPages`) are removed (B3,
+ * L4). Empty for native games with no public admin pages and no prior public admin pages (SC-12002,
+ * Round-2 Nit 2).
  */
 export function nativeEdgeCommands(plan: DeployPlan, edgeFiles: EdgeFiles): string[] {
   if (linuxGsmOf(plan) === undefined) return [];
   const hasPublic = hasPublicAdminPorts(plan);
-  if (!hasPublic && !hasAdminPagesOrHistory(plan)) return [];
+  const hadPublic = (plan.deployment.publicAdminPages?.length ?? 0) > 0;
+  if (!hasPublic && !hadPublic) return [];
   const dockerPages = publicAdminPortsOf(plan).filter((page) => !isNativeGamePage(plan, page));
   return [
     ...SCRIPT_ROOTS,
     "set -eu",
     hasPublic ? `cd ${appFolder(plan)}` : `[ ! -d ${appFolder(plan)} ] || cd ${appFolder(plan)}`,
     EDGE_FUNCTION,
-    ...(dockerPages.length > 0 ? [...ensureAppProxy(plan), ...deployAdminPagesToProxy(plan)] : []),
+    ...(dockerPages.length > 0
+      ? [...ensureAppProxy(plan), ...deployAdminPagesToProxy(plan)]
+      : hadPublic
+        ? [
+            `if [ -f compose.yaml ] && [ -n "$(docker compose ps -q ${APP_KAMAL_PROXY_SERVICE} 2> /dev/null || true)" ]; then`,
+            ...deployAdminPagesToProxy(plan).map((line) => `  ${line}`),
+            "fi",
+          ]
+        : []),
     ...edgeCommands(plan, edgeFiles),
   ];
 }

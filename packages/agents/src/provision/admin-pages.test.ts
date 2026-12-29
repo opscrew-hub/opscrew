@@ -192,6 +192,36 @@ describe("public admin page safe transitions (B4, L7)", () => {
     expect(provisionedPublicAdminPagesOf(editedEmails)).toEqual([
       { name: "dashboard", hostname: "admin.example.com", gate: "cloudflare-access" },
     ]);
+
+    // Round-2 L2: once step 1 records `deployment.publicAdminPages: []`, step 2 (re-adding `public`
+    // with the new gate) is allowed and does NOT fall back to stale `HEAD:<planFile>`.
+    let gitShowCalled = false;
+    const step2Plan = webWithAdminPage(
+      [
+        {
+          name: "dashboard",
+          port: 8080,
+          public: { hostname: "admin.example.com", allowedCidrs: ["203.0.113.10/32"] },
+        },
+      ],
+      { publicAdminPages: [] },
+    );
+    await expect(
+      requireSafeAdminPageTransition(
+        {
+          paths: deps.paths,
+          runner: {
+            run: async () => {
+              gitShowCalled = true;
+              return { exitCode: 0, stdout: "", stderr: "" };
+            },
+          },
+        },
+        step2Plan,
+        "opscrew provision",
+      ),
+    ).resolves.toBeUndefined();
+    expect(gitShowCalled).toBe(false);
   });
 });
 
@@ -297,6 +327,130 @@ describe("removing a public admin page on a native game, starting from the comma
     });
     expect(second?.applied).toBe(false);
     expect(prompts).toHaveLength(1);
+  });
+
+  it("preserves a native game's companion public admin page site and settles to in-place (Round-2 B2)", async () => {
+    const { root } = await createProject();
+    const prompts: ApprovalRequest[] = [];
+    const deps = await createTestPhaseDeps({
+      root,
+      approvalHandler: new ScriptedApprovalHandler((req) => {
+        prompts.push(req);
+        return true;
+      }),
+    });
+    await ensureDeployKey(deps.paths, deps.redactor);
+    await recordServerAddress(deps.paths, { ipv4: SERVER_IPV4 });
+
+    const base = testPlan();
+    const companionPublicPlan = DeployPlanSchema.parse({
+      ...base,
+      app: {
+        ...base.app,
+        port: undefined,
+        healthPath: undefined,
+        healthCheck: { kind: "process" },
+        publicPorts: [{ port: 26900, protocol: "udp" }],
+      },
+      deploy: { ...base.deploy, strategy: "recreate" },
+      dns: {
+        provider: "cloudflare",
+        zone: "example.com",
+        proxied: true,
+        www: false,
+      },
+      security: { ...base.security, httpAllowedFrom: "edge" },
+      gameServer: {
+        runtime: "linuxgsm",
+        linuxgsm: { serverScript: "sdtdserver" },
+      },
+      companions: [
+        {
+          name: "panel",
+          image: {
+            repository: "ghcr.io/acme/panel",
+            tag: "1.0",
+            digest: `sha256:${"a".repeat(64)}`,
+          },
+          memoryMb: 256,
+        },
+      ],
+      adminPorts: [
+        {
+          name: "panel-ui",
+          companion: "panel",
+          port: 3000,
+          public: {
+            hostname: "panel.example.com",
+            cloudflareAccess: { allowedEmails: ["ops@example.com"] },
+          },
+        },
+      ],
+    });
+    const app = companionPublicPlan.app.name;
+    const baseUnitSha = String(
+      planLinuxGsm({
+        app,
+        enabled: true,
+        serverScript: "sdtdserver",
+        linuxgsmUrl: TOOLS.linuxgsm.url,
+        linuxgsmSha256: TOOLS.linuxgsm.sha256,
+        ufwPublicPorts: ["26900/udp"],
+      }).steps[0]?.params.unitSha256 ?? "",
+    );
+    const serverState: LinuxGsmFacts = {
+      userPresent: true,
+      userIds: "998:997",
+      homePresent: true,
+      homeStat: "998:997:750",
+      tmuxDirPresent: true,
+      tmuxDirStat: "998:997:700",
+      envPresent: false,
+      linuxgsmSha256: TOOLS.linuxgsm.sha256,
+      serverScriptPresent: true,
+      gameFilesPresent: true,
+      unitSha256: baseUnitSha,
+      journalHelperSha256: sha256Hex(renderLinuxGsmJournalHelper(app)),
+      journalSudoersSha256: sha256Hex(renderLinuxGsmJournalSudoers(app)),
+      journalHelperStat: "0:0:755",
+      journalSudoersStat: "0:0:440",
+      unitActive: true,
+      unitEnabled: true,
+      unitFailed: false,
+      ufwOpen: ["26900/udp"],
+      ufwOwn: ["26900/udp"],
+      // No native ufw rules, but `/srv/edge/sites/<app>.caddy` exists for the companion page!
+      adminEdgeOwn: [],
+      adminEdgeSite: true,
+    };
+
+    let applyCalled = false;
+    const outcome = await applyCloudLinuxGsm(deps, {
+      plan: companionPublicPlan,
+      services: {
+        remote: (host) => ({
+          host,
+          run: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
+        }),
+      },
+      phase: "provision",
+      command: "opscrew provision",
+      host: {
+        inspect: async () => ({ ...serverState }),
+        apply: async (_remote, hostPlan) => {
+          applyCalled = true;
+          return {
+            planHash: hostPlanHash(hostPlan),
+            applied: ["linuxgsm" as const],
+            skipped: [],
+            results: [],
+          };
+        },
+      },
+    });
+    expect(outcome?.applied).toBe(false);
+    expect(applyCalled).toBe(false);
+    expect(prompts).toHaveLength(0);
   });
 });
 

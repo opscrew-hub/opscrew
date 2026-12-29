@@ -159,6 +159,11 @@ export const LINUXGSM_PORT_PARAMS = {
    */
   adminEdgePorts: z.string().optional(),
   adminEdgeComment: z.string().optional(),
+  /**
+   * Set when `adminEdgePorts` is `""` (removing stale native ufw rules) while a companion public
+   * admin page still uses `/srv/edge/sites/<app>.*`, so edge site files are preserved (Round-2 B2).
+   */
+  adminEdgeKeepSite: z.literal(true).optional(),
 };
 
 const PortParamsSchema = z.object(LINUXGSM_PORT_PARAMS);
@@ -282,6 +287,12 @@ export function checkLinuxGsmPortParams(
   if (p.adminEdgeComment !== undefined && p.adminEdgeComment !== adminEdgeUfwComment(p.app)) {
     issue("adminEdgeComment", `must be "${adminEdgeUfwComment(p.app)}", the game's own comment`);
   }
+  if (p.adminEdgeKeepSite === true && p.adminEdgePorts !== "") {
+    issue(
+      "adminEdgeKeepSite",
+      "is set only when removing native admin edge ufw rules while keeping companion edge sites",
+    );
+  }
 }
 
 /** Why a removal's `retainPorts` parameter is invalid; undefined when it is valid. */
@@ -329,7 +340,8 @@ export const ADMIN_EDGE_OWN_FUNCTION = `admin_edge_own() {
 
 /**
  * Shell helpers to detect and remove a native game's edge site files in `$EDGE_DIR/sites` (B3, L6)
- * and reload the shared edge proxy when any file was removed.
+ * under the shared `$EDGE_DIR/.lock` and reload the running edge proxy (failing if a running proxy
+ * rejects the reload, Round-2 L3).
  */
 export const ADMIN_EDGE_SITE_FUNCTIONS = `admin_edge_sites_present() {
   for _f in "$EDGE_DIR/sites/$APP".caddy "$EDGE_DIR/sites/$APP".conf "$EDGE_DIR/sites/$APP".vhconf "$EDGE_DIR/sites/$APP".vhost "$EDGE_DIR/sites/$APP".map "$EDGE_DIR/sites/$APP".additions "$EDGE_DIR/sites/$APP"_admin_*.vhconf; do
@@ -339,21 +351,33 @@ export const ADMIN_EDGE_SITE_FUNCTIONS = `admin_edge_sites_present() {
 }
 admin_edge_remove_sites() {
   [ -d "$EDGE_DIR/sites" ] || return 0
-  _had=0
-  for _f in "$EDGE_DIR/sites/$APP".caddy "$EDGE_DIR/sites/$APP".conf "$EDGE_DIR/sites/$APP".vhconf "$EDGE_DIR/sites/$APP".vhost "$EDGE_DIR/sites/$APP".map "$EDGE_DIR/sites/$APP".additions "$EDGE_DIR/sites/$APP"_admin_*.vhconf; do
-    if [ -e "$_f" ] || [ -L "$_f" ]; then
-      rm -f "$_f"
-      _had=1
+  (
+    if command -v flock >/dev/null 2>&1; then flock 9; fi
+    _had=0
+    for _f in "$EDGE_DIR/sites/$APP".caddy "$EDGE_DIR/sites/$APP".conf "$EDGE_DIR/sites/$APP".vhconf "$EDGE_DIR/sites/$APP".vhost "$EDGE_DIR/sites/$APP".map "$EDGE_DIR/sites/$APP".additions "$EDGE_DIR/sites/$APP"_admin_*.vhconf; do
+      if [ -e "$_f" ] || [ -L "$_f" ]; then
+        rm -f "$_f"
+        _had=1
+      fi
+    done
+    if [ "$_had" = 1 ] && [ -f "$EDGE_DIR/compose.yaml" ] && command -v docker >/dev/null 2>&1; then
+      _proxy=$(sed -n 's/^x-opscrew-edge-proxy: //p' "$EDGE_DIR/compose.yaml" 2>/dev/null || true)
+      case "$_proxy" in
+        caddy)
+          if [ -n "$(docker compose -p opscrew-edge -f "$EDGE_DIR/compose.yaml" ps -q --status running caddy 2>/dev/null || true)" ]; then
+            docker compose -p opscrew-edge -f "$EDGE_DIR/compose.yaml" exec -T caddy curl -sS --fail-with-body -H Content-Type:text/caddyfile --data-binary @/etc/caddy/Caddyfile http://127.0.0.1:2019/load </dev/null >/dev/null || fail "Removed $APP's edge site files from $EDGE_DIR/sites, but reloading Caddy failed."
+          fi ;;
+        nginx)
+          if [ -n "$(docker compose -p opscrew-edge -f "$EDGE_DIR/compose.yaml" ps -q --status running nginx 2>/dev/null || true)" ]; then
+            docker compose -p opscrew-edge -f "$EDGE_DIR/compose.yaml" exec -T nginx sh -c 'nginx -t -q && nginx -s reload' </dev/null >/dev/null || fail "Removed $APP's edge site files from $EDGE_DIR/sites, but reloading nginx failed."
+          fi ;;
+        openlitespeed)
+          if [ -n "$(docker compose -p opscrew-edge -f "$EDGE_DIR/compose.yaml" ps -q --status running openlitespeed 2>/dev/null || true)" ]; then
+            docker compose -p opscrew-edge -f "$EDGE_DIR/compose.yaml" exec -T openlitespeed sh /etc/opscrew/reload.sh </dev/null >/dev/null || fail "Removed $APP's edge site files from $EDGE_DIR/sites, but reloading OpenLiteSpeed failed."
+          fi ;;
+      esac
     fi
-  done
-  if [ "$_had" = 1 ] && [ -f "$EDGE_DIR/compose.yaml" ] && command -v docker >/dev/null 2>&1; then
-    _proxy=$(sed -n 's/^x-opscrew-edge-proxy: //p' "$EDGE_DIR/compose.yaml" 2>/dev/null || true)
-    case "$_proxy" in
-      caddy) docker compose -p opscrew-edge -f "$EDGE_DIR/compose.yaml" exec -T caddy curl -sS --fail-with-body -H Content-Type:text/caddyfile --data-binary @/etc/caddy/Caddyfile http://127.0.0.1:2019/load </dev/null >/dev/null 2>&1 || true ;;
-      nginx) docker compose -p opscrew-edge -f "$EDGE_DIR/compose.yaml" exec -T nginx sh -c 'nginx -t -q && nginx -s reload' </dev/null >/dev/null 2>&1 || true ;;
-      openlitespeed) docker compose -p opscrew-edge -f "$EDGE_DIR/compose.yaml" exec -T openlitespeed sh /etc/opscrew/reload.sh </dev/null >/dev/null 2>&1 || true ;;
-    esac
-  fi
+  ) 9>"$EDGE_DIR/.lock"
 }`;
 
 export const LINUXGSM_ADMIN_EDGE_UFW_REMOVAL = `admin_edge_own | while IFS= read -r rule; do
@@ -438,6 +462,11 @@ export function linuxGsmPortParams(input: {
   adminEdgePorts?: readonly number[] | undefined;
   adminEdgeOwn?: readonly string[] | undefined;
   adminEdgeSite?: boolean | undefined;
+  /**
+   * True when the app still has a companion public admin page (so `/srv/edge/sites/<app>.*` is
+   * live and must not be treated as stale or deleted when removing native ufw rules, Round-2 B2).
+   */
+  keepAdminEdgeSite?: boolean | undefined;
   agentBringsNodejs: boolean;
 }): LinuxGsmPortParams {
   const variables = input.ports?.variables ?? [];
@@ -452,9 +481,10 @@ export function linuxGsmPortParams(input: {
   const ufw = input.ufwPublicPorts ?? [];
   const stale = input.ufwPublicPorts !== undefined && (input.ufwOwn ?? []).length > 0;
   const adminEdge = input.adminEdgePorts ?? [];
+  const keepSite = input.keepAdminEdgeSite === true;
   const staleAdminEdge =
     input.adminEdgePorts !== undefined &&
-    ((input.adminEdgeOwn ?? []).length > 0 || input.adminEdgeSite === true);
+    ((input.adminEdgeOwn ?? []).length > 0 || (!keepSite && input.adminEdgeSite === true));
   return {
     ...(variables.length > 0 ? { portVariables: portVariablesParam(variables) } : {}),
     ...(files.length > 0 && helper !== undefined
@@ -472,6 +502,7 @@ export function linuxGsmPortParams(input: {
       ? {
           adminEdgePorts: [...new Set(adminEdge)].sort((a, b) => a - b).join(" "),
           adminEdgeComment: adminEdgeUfwComment(input.app),
+          ...(adminEdge.length === 0 && keepSite ? { adminEdgeKeepSite: true as const } : {}),
         }
       : {}),
   };
@@ -647,11 +678,12 @@ export function linuxGsmPortScripts(p: LinuxGsmPortParams): LinuxGsmPortScripts 
   const ufw = p.ufwPublicPorts !== undefined;
   const adminEdge = p.adminEdgePorts !== undefined;
   const adminEdgeRemoving = p.adminEdgePorts === "";
+  const adminEdgeRemoveSites = adminEdgeRemoving && p.adminEdgeKeepSite !== true;
   const adminEdgeHelpers = `admin_edge_subnet() {
   docker network inspect "$EDGE_HOST_NETWORK" --format '{{(index .IPAM.Config 0).Subnet}}' 2>/dev/null || true
 }
 ${ADMIN_EDGE_OWN_FUNCTION}
-${adminEdgeRemoving ? ADMIN_EDGE_SITE_FUNCTIONS : ""}`.trim();
+${adminEdgeRemoveSites ? ADMIN_EDGE_SITE_FUNCTIONS : ""}`.trim();
   const functions = [
     ...(vars ? [BLOCK_FUNCTIONS] : []),
     ...(files ? [HELPER_FUNCTIONS] : []),
@@ -665,8 +697,10 @@ ports_block_ok || ok=0`;
 for r in $UFW_PORTS; do case "$open " in *" $r "*) ;; *) ok=0 ;; esac; done
 for r in $(ufw_rules own); do case " $UFW_PORTS " in *" $r "*) ;; *) ok=0 ;; esac; done`;
   const adminEdgeCheck = adminEdgeRemoving
-    ? `[ -z "$(admin_edge_own)" ] || ok=0
-! admin_edge_sites_present || ok=0`
+    ? [
+        '[ -z "$(admin_edge_own)" ] || ok=0',
+        ...(adminEdgeRemoveSites ? ["! admin_edge_sites_present || ok=0"] : []),
+      ].join("\n")
     : `subnet=$(admin_edge_subnet)
 if [ "$subnet" != "$EDGE_HOST_SUBNET" ]; then
   ok=0
@@ -774,9 +808,13 @@ done`
     : "";
   const applyAdminEdge = adminEdge
     ? adminEdgeRemoving
-      ? `# Remove stale admin page edge-bridge ufw rules and edge site files after public was removed (B3).
-${LINUXGSM_ADMIN_EDGE_UFW_REMOVAL}
-admin_edge_remove_sites`
+      ? [
+          adminEdgeRemoveSites
+            ? "# Remove stale admin page edge-bridge ufw rules and edge site files after public was removed (B3)."
+            : "# Remove stale native admin page edge-bridge ufw rules while preserving companion edge site files (B2).",
+          LINUXGSM_ADMIN_EDGE_UFW_REMOVAL,
+          ...(adminEdgeRemoveSites ? ["admin_edge_remove_sites"] : []),
+        ].join("\n")
       : `# Allow only the dedicated opscrew-edge-host Docker network (fixed subnet, joined ONLY by the front edge proxy — never other containers and never the internet) to reach this game's public admin page ports (FR-12009, B2).
 command -v ufw >/dev/null 2>&1 ||
   fail "ufw is not installed on this server, so OpsCrew cannot keep the game's admin page port closed around the edge. Install ufw, then run the command again."
@@ -818,7 +856,10 @@ for r in $(ufw_rules own); do case " $UFW_PORTS " in *" $r "*) ;; *) fail "ufw s
       : []),
     ...(adminEdge
       ? adminEdgeRemoving
-        ? [LINUXGSM_ADMIN_EDGE_UFW_VERIFY, LINUXGSM_ADMIN_EDGE_SITE_VERIFY]
+        ? [
+            LINUXGSM_ADMIN_EDGE_UFW_VERIFY,
+            ...(adminEdgeRemoveSites ? [LINUXGSM_ADMIN_EDGE_SITE_VERIFY] : []),
+          ]
         : [
             `edge_subnet=$(admin_edge_subnet)
 [ "$edge_subnet" = "$EDGE_HOST_SUBNET" ] || fail "The $EDGE_HOST_NETWORK Docker network subnet does not match $EDGE_HOST_SUBNET." 5
@@ -993,7 +1034,8 @@ export function linuxGsmPortState(
     p.adminEdgePorts === undefined
       ? true
       : p.adminEdgePorts === ""
-        ? (haveAdminEdge?.length ?? 0) === 0 && current?.adminEdgeSite !== true
+        ? (haveAdminEdge?.length ?? 0) === 0 &&
+          (p.adminEdgeKeepSite === true || current?.adminEdgeSite !== true)
         : haveAdminEdge !== undefined &&
           wantedAdminEdge.length === haveAdminEdge.length &&
           wantedAdminEdge.every((rule) => haveAdminEdge.includes(rule));
@@ -1079,7 +1121,9 @@ export function linuxGsmPortTitle(
     p.adminEdgePorts === undefined
       ? ""
       : p.adminEdgePorts === ""
-        ? `, remove the game's admin page ufw edge-bridge rules (comment "${p.adminEdgeComment}") and its edge site files from ${EDGE_DIR}/sites`
+        ? p.adminEdgeKeepSite === true
+          ? `, remove the game's admin page ufw edge-bridge rules (comment "${p.adminEdgeComment}")`
+          : `, remove the game's admin page ufw edge-bridge rules (comment "${p.adminEdgeComment}") and its edge site files from ${EDGE_DIR}/sites`
         : `, allow only the ${EDGE_HOST_NETWORK} Docker network (${EDGE_HOST_SUBNET}, never the internet) to reach admin page TCP ${p.adminEdgePorts.includes(" ") ? "ports" : "port"} ${listText(p.adminEdgePorts.split(" "))} in ufw (comment "${p.adminEdgeComment}")`;
   return `${ports}${restarts}${ufw}${adminEdge}`;
 }

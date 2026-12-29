@@ -3,6 +3,10 @@
  * wave 2, B4): changing a public admin page's gate (e.g. Cloudflare Access -> `allowedCidrs`) or
  * its hostname in one step would remove Cloudflare Access before the server's edge site receives
  * the new address allowlist or hostname, leaving the page open if the deploy waits or fails.
+ *
+ * Step 1 (`opscrew provision` with `public` removed) records `deployment.publicAdminPages: []` so
+ * step 2 never falsely falls back to stale `HEAD:<planFile>` (Round-2 L2); operators must still
+ * let step 1's deploy workflow finish removing the old edge site before running step 2.
  */
 import { OpsCrewError } from "@opscrew/core";
 import {

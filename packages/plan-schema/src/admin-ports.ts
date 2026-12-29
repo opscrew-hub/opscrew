@@ -51,18 +51,69 @@ export const AdminPortCloudflareAccessSchema = z.strictObject({
 });
 export type AdminPortCloudflareAccess = z.output<typeof AdminPortCloudflareAccessSchema>;
 
+/** Narrowest allowed prefix length for IPv4-mapped IPv6 (`::ffff:0:0/96`, equivalent to IPv4 /16). */
+export const MIN_ADMIN_PORT_IPV4_MAPPED_PREFIX = 96 + MIN_ADMIN_PORT_IPV4_PREFIX;
+
+/** Expands an IPv6 address literal (including dotted-quad IPv4 tail) into 8 16-bit groups, or `undefined`. */
+function parseIpv6Groups(address: string): number[] | undefined {
+  let raw = address.toLowerCase();
+  const lastColon = raw.lastIndexOf(":");
+  if (lastColon !== -1 && raw.slice(lastColon + 1).includes(".")) {
+    const octets = raw
+      .slice(lastColon + 1)
+      .split(".")
+      .map(Number);
+    if (octets.length !== 4 || octets.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+      return undefined;
+    }
+    const [a = 0, b = 0, c = 0, d = 0] = octets;
+    raw = `${raw.slice(0, lastColon)}:${((a << 8) | b).toString(16)}:${((c << 8) | d).toString(16)}`;
+  }
+  const halves = raw.split("::");
+  if (halves.length > 2) return undefined;
+  const parsePart = (part: string): number[] | undefined => {
+    if (part === "") return [];
+    const groups = part.split(":").map((g) => (/^[0-9a-f]{1,4}$/.test(g) ? parseInt(g, 16) : -1));
+    return groups.some((n) => n < 0) ? undefined : groups;
+  };
+  const head = parsePart(halves[0] ?? "");
+  const tail = halves.length === 2 ? parsePart(halves[1] ?? "") : [];
+  if (head === undefined || tail === undefined) return undefined;
+  const missing = 8 - head.length - tail.length;
+  if (halves.length === 1 ? missing !== 0 : missing < 1) return undefined;
+  return [...head, ...Array<number>(missing).fill(0), ...tail];
+}
+
+/** True when `address` is inside the IPv4-mapped IPv6 prefix `::ffff:0:0/96`. */
+function isIpv4MappedIpv6(address: string): boolean {
+  const groups = parseIpv6Groups(address);
+  return (
+    groups !== undefined &&
+    groups[0] === 0 &&
+    groups[1] === 0 &&
+    groups[2] === 0 &&
+    groups[3] === 0 &&
+    groups[4] === 0 &&
+    groups[5] === 0xffff
+  );
+}
+
 /** Plain-English reason a CIDR is too broad for an admin page allowlist, or `undefined` when narrow enough. */
 function cidrTooBroadReason(cidr: string): string | undefined {
   const slash = cidr.lastIndexOf("/");
   if (slash === -1) return undefined;
+  const address = cidr.slice(0, slash);
   const prefix = Number(cidr.slice(slash + 1));
   if (!Number.isInteger(prefix)) return undefined;
   if (prefix === 0) {
     return `${cidr} opens the admin page to the whole internet; list only specific IPv4 (/${MIN_ADMIN_PORT_IPV4_PREFIX} to /32) or IPv6 (/${MIN_ADMIN_PORT_IPV6_PREFIX} to /128) CIDR ranges`;
   }
-  const isV6 = cidr.includes(":");
+  const isV6 = address.includes(":");
   if (!isV6 && prefix < MIN_ADMIN_PORT_IPV4_PREFIX) {
     return `${cidr} is too broad for an admin page allowlist (IPv4 ranges must be /${MIN_ADMIN_PORT_IPV4_PREFIX} or more specific, up to /32); list only the specific IPv4 or IPv6 CIDR ranges that should reach it`;
+  }
+  if (isV6 && isIpv4MappedIpv6(address) && prefix < MIN_ADMIN_PORT_IPV4_MAPPED_PREFIX) {
+    return `${cidr} is an IPv4-mapped IPv6 range broader than IPv4 /${MIN_ADMIN_PORT_IPV4_PREFIX} (::ffff:0:0/96 covers the whole IPv4 internet); use an IPv4 CIDR (/${MIN_ADMIN_PORT_IPV4_PREFIX} to /32) or an IPv4-mapped IPv6 range of /${MIN_ADMIN_PORT_IPV4_MAPPED_PREFIX} to /128`;
   }
   if (isV6 && prefix < MIN_ADMIN_PORT_IPV6_PREFIX) {
     return `${cidr} is too broad for an admin page allowlist (IPv6 ranges must be /${MIN_ADMIN_PORT_IPV6_PREFIX} or more specific, up to /128); list only the specific IPv4 or IPv6 CIDR ranges that should reach it`;

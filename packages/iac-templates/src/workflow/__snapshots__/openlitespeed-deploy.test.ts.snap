@@ -11,20 +11,27 @@ exports[`the deploy on the OpenLiteSpeed edge > matches the snapshots of the fir
   current="$(sed -n 's/^x-opscrew-edge-version: //p' "$EDGE_DIR"/compose.yaml 2> /dev/null || true)"
   proxy="$(sed -n 's/^x-opscrew-edge-proxy: //p' "$EDGE_DIR"/compose.yaml 2> /dev/null || true)"
   case "$proxy" in caddy) from='Caddy' ;; nginx) from='nginx' ;; *) from="$proxy" ;; esac
+  _edge_file=edge/compose.yaml
+  if ! grep -Fq 'opscrew-edge-host' "$_edge_file" 2> /dev/null && { grep -Fq 'opscrew-edge-host' "$EDGE_DIR"/compose.yaml 2> /dev/null || [ "$(docker network inspect opscrew-edge-host --format '{{(index .IPAM.Config 0).Subnet}}' 2> /dev/null || true)" = '172.30.254.0/28' ]; }; then
+    awk '/^  [a-z0-9-]+:$/ { s = ($1 == "openlitespeed:") } /^[^ ]/ { s = 0; n = ($0 == "networks:") } s && /^      - opscrew-edge$/ { print; print "      - opscrew-edge-host"; next } n && /^    external: true$/ { print; print "  opscrew-edge-host:\\n    external: true"; n = 0; next } { print }' "$_edge_file" > .edge.resolved.hostnet && mv -f .edge.resolved.hostnet .edge.resolved
+    if ! grep -Fq 'opscrew-edge-host' .edge.resolved 2> /dev/null; then echo "::error::Could not preserve opscrew-edge-host in the shared edge Compose file." >&2; exit 1; fi
+    _edge_file=.edge.resolved
+  fi
   rm -f .edge.previous
   if [ -n "$proxy" ] && [ "$proxy" != openlitespeed ]; then
     printf '::notice::OpsCrew switches this server'\\''s proxy from %s to OpenLiteSpeed (target.edge in opscrew/plan.yaml). kamal-proxy and the apps keep running; the sites stop for a few seconds while OpenLiteSpeed starts, and hostnames not proxied by Cloudflare have no HTTPS for under a minute while certbot gets their certificates.\\n' "$from"
     cp "$EDGE_DIR"/compose.yaml .edge.previous
-    cp edge/compose.yaml "$EDGE_DIR"/compose.yaml
+    cp "$_edge_file" "$EDGE_DIR"/compose.yaml
   elif [ "$uploaded" -gt "\${current:-0}" ]; then
-    cp edge/compose.yaml "$EDGE_DIR"/compose.yaml
+    cp "$_edge_file" "$EDGE_DIR"/compose.yaml
     echo "OpsCrew's shared edge on this server is now version $uploaded."
-  elif [ "$uploaded" -eq "\${current:-0}" ] && ! cmp -s edge/compose.yaml "$EDGE_DIR"/compose.yaml; then
-    cp edge/compose.yaml "$EDGE_DIR"/compose.yaml
+  elif [ "$uploaded" -eq "\${current:-0}" ] && ! cmp -s "$_edge_file" "$EDGE_DIR"/compose.yaml; then
+    cp "$_edge_file" "$EDGE_DIR"/compose.yaml
     echo "OpsCrew's shared edge on this server now has this app's settings (its ports, and the Cloudflare addresses it trusts)."
   elif [ "$uploaded" -lt "\${current:-0}" ]; then
     echo "The server's shared edge (version $current) is newer than this app's ($uploaded), so it stays."
   fi
+  rm -f .edge.resolved
   for f in origin.pem origin.key pull.pem; do
     if [ -f "$EDGE_DIR"/tls/shop/$f ]; then mv -f "$EDGE_DIR"/tls/shop/$f "$EDGE_DIR"/tls/shop/$f.previous; else rm -f "$EDGE_DIR"/tls/shop/$f.previous; fi
   done
@@ -215,20 +222,27 @@ exports[`the deploy on the OpenLiteSpeed edge > matches the snapshots of the fir
   current="$(sed -n 's/^x-opscrew-edge-version: //p' "$EDGE_DIR"/compose.yaml 2> /dev/null || true)"
   proxy="$(sed -n 's/^x-opscrew-edge-proxy: //p' "$EDGE_DIR"/compose.yaml 2> /dev/null || true)"
   case "$proxy" in caddy) from='Caddy' ;; nginx) from='nginx' ;; *) from="$proxy" ;; esac
+  _edge_file=edge/compose.yaml
+  if ! grep -Fq 'opscrew-edge-host' "$_edge_file" 2> /dev/null && { grep -Fq 'opscrew-edge-host' "$EDGE_DIR"/compose.yaml 2> /dev/null || [ "$(docker network inspect opscrew-edge-host --format '{{(index .IPAM.Config 0).Subnet}}' 2> /dev/null || true)" = '172.30.254.0/28' ]; }; then
+    awk '/^  [a-z0-9-]+:$/ { s = ($1 == "openlitespeed:") } /^[^ ]/ { s = 0; n = ($0 == "networks:") } s && /^      - opscrew-edge$/ { print; print "      - opscrew-edge-host"; next } n && /^    external: true$/ { print; print "  opscrew-edge-host:\\n    external: true"; n = 0; next } { print }' "$_edge_file" > .edge.resolved.hostnet && mv -f .edge.resolved.hostnet .edge.resolved
+    if ! grep -Fq 'opscrew-edge-host' .edge.resolved 2> /dev/null; then echo "::error::Could not preserve opscrew-edge-host in the shared edge Compose file." >&2; exit 1; fi
+    _edge_file=.edge.resolved
+  fi
   rm -f .edge.previous
   if [ -n "$proxy" ] && [ "$proxy" != openlitespeed ]; then
     printf '::notice::OpsCrew switches this server'\\''s proxy from %s to OpenLiteSpeed (target.edge in opscrew/plan.yaml). kamal-proxy and the apps keep running; the sites stop for a few seconds while OpenLiteSpeed starts, and hostnames not proxied by Cloudflare have no HTTPS for under a minute while certbot gets their certificates.\\n' "$from"
     cp "$EDGE_DIR"/compose.yaml .edge.previous
-    cp edge/compose.yaml "$EDGE_DIR"/compose.yaml
+    cp "$_edge_file" "$EDGE_DIR"/compose.yaml
   elif [ "$uploaded" -gt "\${current:-0}" ]; then
-    cp edge/compose.yaml "$EDGE_DIR"/compose.yaml
+    cp "$_edge_file" "$EDGE_DIR"/compose.yaml
     echo "OpsCrew's shared edge on this server is now version $uploaded."
-  elif [ "$uploaded" -eq "\${current:-0}" ] && ! cmp -s edge/compose.yaml "$EDGE_DIR"/compose.yaml; then
-    cp edge/compose.yaml "$EDGE_DIR"/compose.yaml
+  elif [ "$uploaded" -eq "\${current:-0}" ] && ! cmp -s "$_edge_file" "$EDGE_DIR"/compose.yaml; then
+    cp "$_edge_file" "$EDGE_DIR"/compose.yaml
     echo "OpsCrew's shared edge on this server now has this app's settings (its ports, and the Cloudflare addresses it trusts)."
   elif [ "$uploaded" -lt "\${current:-0}" ]; then
     echo "The server's shared edge (version $current) is newer than this app's ($uploaded), so it stays."
   fi
+  rm -f .edge.resolved
   cp edge/tls/pull.pem "$EDGE_DIR"/tls/shop/pull.pem.new
   for f in origin.pem origin.key pull.pem; do
     if [ -f "$EDGE_DIR"/tls/shop/$f.new ]; then

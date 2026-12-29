@@ -1065,9 +1065,14 @@ export type PlanLinuxGsmOptions =
       ufwPublicPorts?: readonly string[] | undefined;
       /**
        * Public admin page TCP ports on a native LinuxGSM game host (feature 120 wave 2):
-       * allowed in ufw ONLY from the `opscrew-edge` Docker bridge subnet (never the internet).
+       * allowed in ufw ONLY from the `opscrew-edge-host` fixed-subnet Docker network (never the internet).
        */
       adminEdgePorts?: readonly number[] | undefined;
+      /**
+       * True when a companion public admin page still uses `/srv/edge/sites/<app>.*` even though no
+       * native game page is public, so B3 cleanup removes only ufw rules and preserves site files.
+       */
+      keepAdminEdgeSite?: boolean | undefined;
       /** The repository's script that runs before each start (issue #609). */
       startScript?: DesiredStartScript | undefined;
       /** Steam gives the game's files only to an account that owns it (#636): the step has a login. */
@@ -1244,6 +1249,7 @@ export function planLinuxGsm(options: PlanLinuxGsmOptions): HostPlan {
       adminEdgePorts: options.adminEdgePorts,
       adminEdgeOwn: current?.adminEdgeOwn,
       adminEdgeSite: current?.adminEdgeSite,
+      keepAdminEdgeSite: options.keepAdminEdgeSite,
       // The agent's step installs Node.js after this one: only one already there brings it.
       agentBringsNodejs: options.nativeAgent !== undefined && current?.nativeAgentPresent === true,
     }),

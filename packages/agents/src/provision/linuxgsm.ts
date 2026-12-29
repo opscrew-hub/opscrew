@@ -278,9 +278,11 @@ export function cloudLinuxGsmPlan(
     const bounds = renderGameAgentBounds(plan);
     const ports = linuxGsmPortsOf(plan);
     const ufwPublicPorts = gameUfwPorts(plan);
-    const adminEdgePorts = publicAdminPortsOf(plan)
+    const publicPages = publicAdminPortsOf(plan);
+    const adminEdgePorts = publicPages
       .filter((page) => isNativeGamePage(plan, page))
       .map((page) => page.port);
+    const keepAdminEdgeSite = publicPages.length > 0 && adminEdgePorts.length === 0;
     const { startScript } = options;
     const steamLogin = gameNeedsSteamLogin(plan);
     if (lgsm.startScript !== undefined && startScript === undefined) {
@@ -310,9 +312,10 @@ export function cloudLinuxGsmPlan(
       ...(ports === undefined ? {} : { ports }),
       ...(ufwPublicPorts === undefined ? {} : { ufwPublicPorts }),
       // Always pass `adminEdgePorts` (even when empty) so `planLinuxGsm` detects and removes stale
-      // `opscrew-admin-edge-<app>` ufw rules and `/srv/edge/sites/<app>.*` files after `public` is
-      // removed (B3), while omitting params on clean servers with none (SC-12002).
+      // `opscrew-admin-edge-<app>` ufw rules (and `/srv/edge/sites/<app>.*` only when no companion
+      // public admin page remains, Round-2 B2) while omitting params on clean servers (SC-12002).
       adminEdgePorts,
+      ...(keepAdminEdgeSite ? { keepAdminEdgeSite: true } : {}),
       ...(steamLogin ? { steamLogin: true } : {}),
       current,
     });

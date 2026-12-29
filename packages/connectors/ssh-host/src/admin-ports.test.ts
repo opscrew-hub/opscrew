@@ -15,7 +15,6 @@ import {
 import { ShellHarness } from "./__fixtures__/shell-harness";
 import { adminPageExposed, adminPortRules } from "./admin-ports";
 import {
-  EDGE_HOST_GATEWAY,
   EDGE_HOST_NETWORK,
   EDGE_HOST_SUBNET,
   UFW_ADMIN_EDGE_COMMENT_PREFIX,
@@ -824,7 +823,7 @@ case "$1" in
   is-failed) exit 1 ;;
 esac`,
         );
-        // Fake docker storing per-network subnets in $S/net-<name>.
+        // Fake docker storing per-network subnets in $S/net-<name> and handling edge compose reloads.
         h.stub(
           "docker",
           `case "$1 $2" in
@@ -843,6 +842,17 @@ esac`,
     done
     net="$1"
     printf '%s\\n' "$sub" > "$S/net-$net"
+    exit 0 ;;
+  "compose -p")
+    case "$*" in
+      *" ps -q --status running "*)
+        [ -f "$S/edge-running" ] && echo "edge-cid-1"
+        exit 0 ;;
+      *" exec -T "*)
+        [ -f "$S/edge-reload-fail" ] && exit 1
+        echo "reloaded" > "$S/edge-reloaded"
+        exit 0 ;;
+    esac
     exit 0 ;;
   *) exit 0 ;;
 esac`,
@@ -1052,6 +1062,74 @@ esac`,
           expect(h2.run(tdScripts.verify).status).toBe(0);
         } finally {
           h2.dispose();
+        }
+      });
+
+      it("preserves companion edge site files while settling or removing stale native ufw rules (Round-2 B2) and fails loudly on edge reload failure under lock (Round-2 L3)", async () => {
+        const { h, run, ufwRules, inspect } = gameShell();
+        try {
+          // Setup: stale native ufw rule on 8080 AND live companion edge site `/srv/edge/sites/sdtd.caddy`.
+          const openStep = planLinuxGsm({ ...baseOptions, adminEdgePorts: [8080] }).steps[0];
+          if (!openStep) throw new Error("Expected install step");
+          expect(run(linuxGsmStepScripts(openStep).apply).status).toBe(0);
+          h.write("/srv/edge/sites/sdtd.caddy", "companion.example.com {}\n");
+
+          // With keepAdminEdgeSite: true (a companion public admin page still exists), removing the
+          // native page removes ONLY the ufw rule and keeps `/srv/edge/sites/sdtd.caddy` intact.
+          const before = await inspect();
+          const removeUfwOnly = planLinuxGsm({
+            ...baseOptions,
+            adminEdgePorts: [],
+            keepAdminEdgeSite: true,
+            current: before,
+          });
+          expect(removeUfwOnly.steps[0]?.state).toBe("change");
+          expect(removeUfwOnly.steps[0]?.params).toMatchObject({
+            adminEdgePorts: "",
+            adminEdgeKeepSite: true,
+          });
+          expect(removeUfwOnly.steps[0]?.title).not.toContain("edge site files");
+
+          const scripts = linuxGsmStepScripts(removeUfwOnly.steps[0] as HostStep);
+          expect(run(scripts.check).stdout).toContain("state=change");
+          const applied = run(scripts.apply);
+          expect(applied.stderr).toBe("");
+          expect(applied.status).toBe(0);
+          expect(ufwRules()).toEqual([]);
+          expect(h.exists("/srv/edge/sites/sdtd.caddy")).toBe(true);
+          expect(run(scripts.verify).status).toBe(0);
+          expect(run(scripts.check).stdout).toContain("state=in-place");
+
+          // Next inspect + plan settles cleanly to in-place even though `/srv/edge/sites/sdtd.caddy` exists!
+          const after = await inspect();
+          expect(after.adminEdgeOwn).toEqual([]);
+          expect(after.adminEdgeSite).toBe(true);
+          const settled = planLinuxGsm({
+            ...baseOptions,
+            adminEdgePorts: [],
+            keepAdminEdgeSite: true,
+            current: after,
+          });
+          expect(settled.steps[0]?.state).toBe("in-place");
+          expect(settled.steps[0]?.params).not.toHaveProperty("adminEdgePorts");
+
+          // Round-2 L3: when all public pages are removed and a running edge proxy rejects the
+          // reload, apply fails loudly instead of swallowing the error, and acquires `/srv/edge/.lock`.
+          h.write("/srv/edge/compose.yaml", "name: opscrew-edge\nx-opscrew-edge-proxy: caddy\n");
+          h.write("/state/edge-running", "1\n");
+          h.write("/state/edge-reload-fail", "1\n");
+          const removeAll = planLinuxGsm({
+            ...baseOptions,
+            adminEdgePorts: [],
+            current: after,
+          });
+          const removeAllScripts = linuxGsmStepScripts(removeAll.steps[0] as HostStep);
+          expect(removeAllScripts.apply).toContain('9>"$EDGE_DIR/.lock"');
+          const failedReload = run(removeAllScripts.apply);
+          expect(failedReload.status).not.toBe(0);
+          expect(failedReload.stderr).toContain("reloading Caddy failed");
+        } finally {
+          h.dispose();
         }
       });
     },

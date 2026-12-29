@@ -260,7 +260,7 @@ export function adminPageDnsModules(
 ): string[] {
   const pages = publicAdminPortsOf(plan);
   if (plan.dns.provider !== "cloudflare" || pages.length === 0) return [];
-  const edge = "edge" in plan.target ? plan.target.edge : "caddy";
+  const edge = ("edge" in plan.target ? plan.target.edge : undefined) ?? "caddy";
   const zone = plan.dns.zone;
   const optional = (name: string, value: string | undefined) =>
     value === undefined ? [] : [[name, value] as const];
