@@ -6,7 +6,7 @@ import { errorText, isUserFacingError } from "@opscrew/core";
 import { kubernetesTarget } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
-import { resolveK8sClient } from "../provision/kubernetes";
+import { resolveK8sClient } from "../provision/kubernetes-client";
 import type { ProvisionServices } from "../provision/types";
 
 /** Formats a {@link NamespaceStatusSnapshot} into plain-English lines (all redacted). */

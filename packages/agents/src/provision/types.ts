@@ -49,7 +49,7 @@ import type { TypedApproval } from "../shared/host-plan";
 import type { ProviderBackupsApis } from "../shared/provider-backups";
 import type { PublicAddressLookup } from "../shared/public-dns";
 import type { OtherAppsServices } from "../shares/guard";
-import type { KubernetesServices } from "./kubernetes";
+import type { KubernetesServices } from "./kubernetes-client";
 import type { LoadBalancerHttpsProbeInput } from "./load-balancer";
 import type { LoginsSnapshot } from "./postgres-logins";
 import type { PostgresRebuildSummary } from "./postgres-rebuild";

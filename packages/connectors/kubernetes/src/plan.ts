@@ -646,19 +646,22 @@ export async function planK8s(client: K8sClient, input: PlanK8sInput): Promise<P
     { includeJobs: input.action === "destroy" },
   );
 
-  const prune: K8sResourceRef[] = sortResourceRefs(
-    liveOwned
-      .filter((item) => {
-        if (item.kind === "Namespace") return false;
-        const key = `${item.apiVersion}|${item.kind}|${item.metadata.name}`;
-        return !desiredKeys.has(key);
-      })
-      .map((item) => ({
-        apiVersion: item.apiVersion,
-        kind: item.kind,
-        name: item.metadata.name,
-      })),
-  );
+  const prune: K8sResourceRef[] =
+    input.action === "rollback" || input.action === "rotate"
+      ? []
+      : sortResourceRefs(
+          liveOwned
+            .filter((item) => {
+              if (item.kind === "Namespace") return false;
+              const key = `${item.apiVersion}|${item.kind}|${item.metadata.name}`;
+              return !desiredKeys.has(key);
+            })
+            .map((item) => ({
+              apiVersion: item.apiVersion,
+              kind: item.kind,
+              name: item.metadata.name,
+            })),
+        );
 
   for (const ref of prune) {
     diffs.push({ ref, change: "delete", changedPaths: ["(deleted)"] });

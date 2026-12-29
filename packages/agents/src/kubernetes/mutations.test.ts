@@ -1,0 +1,397 @@
+import { readFile } from "node:fs/promises";
+import {
+  createK8sClient,
+  OPSCREW_CI_FIELD_MANAGER,
+  OPSCREW_FIELD_MANAGER,
+  OPSCREW_SECRET_HASH_ANNOTATION,
+} from "@opscrew/connector-kubernetes";
+import { fakeSecret } from "@opscrew/core/testing";
+import { writeArtifact } from "@opscrew/plan-schema";
+import { describe, expect, it } from "vitest";
+import {
+  KUBERNETES_DB_MIGRATION_WARNING,
+  k8sPlanFile,
+  provisionKubernetes,
+  rollback,
+  rotateKubernetesSecrets,
+  runDestroy,
+} from "..";
+import {
+  createTestPhaseDeps,
+  FakeK8sCluster,
+  ScriptedApprovalHandler,
+  TEST_K8S_IMAGE,
+  TEST_K8S_IMAGE_CI,
+  TEST_K8S_IMAGE_PREV,
+  testKubernetesPlan,
+} from "../testing";
+
+const TEST_VALUE_KEY = new Uint8Array(32).fill(0x77);
+
+function podAnnotationOf(
+  cluster: FakeK8sCluster,
+  depName: string,
+  key: string,
+): string | undefined {
+  const dep = cluster.get("apps/v1", "Deployment", depName);
+  const spec = dep?.spec as Record<string, unknown> | undefined;
+  const tpl = spec?.template as Record<string, unknown> | undefined;
+  const meta = tpl?.metadata as Record<string, unknown> | undefined;
+  const annotations = meta?.annotations as Record<string, string> | undefined;
+  return annotations?.[key];
+}
+
+function webImageOf(cluster: FakeK8sCluster, depName: string): string | undefined {
+  const dep = cluster.get("apps/v1", "Deployment", depName);
+  const spec = dep?.spec as Record<string, unknown> | undefined;
+  const tpl = spec?.template as Record<string, unknown> | undefined;
+  const podSpec = tpl?.spec as Record<string, unknown> | undefined;
+  const containers = podSpec?.containers as Array<Record<string, unknown>> | undefined;
+  return containers?.find((c) => c.name === "web")?.image as string | undefined;
+}
+
+describe("Kubernetes mutations: rollback, rotate, destroy (T11111)", () => {
+  describe("rollback", () => {
+    it("reclaims containers[].image from opscrew-ci under k8s-apply, preserves secret-hash, and warns about external DB migrations", async () => {
+      const plan = testKubernetesPlan({ namespace: "shop-prod" });
+      const approvals = new ScriptedApprovalHandler(() => true);
+      const deps = await createTestPhaseDeps({ approvalHandler: approvals });
+      await writeArtifact("plan", deps.paths.files.plan, plan);
+
+      const cluster = new FakeK8sCluster({ namespace: "shop-prod" });
+      // 1. Initial provision on TEST_K8S_IMAGE_PREV, then provision on TEST_K8S_IMAGE, then CI deploy to TEST_K8S_IMAGE_CI.
+      await provisionKubernetes(deps, plan, {
+        services: {
+          kubernetes: {
+            client: cluster.createClient(deps.redactor),
+            image: TEST_K8S_IMAGE_PREV,
+            randomBytes: () => TEST_VALUE_KEY,
+            wait: { intervalMs: 1, timeoutMs: 5_000 },
+          },
+        },
+      });
+      const initialSecretHash = podAnnotationOf(
+        cluster,
+        "shop-web",
+        OPSCREW_SECRET_HASH_ANNOTATION,
+      );
+      expect(initialSecretHash).toMatch(/^[0-9a-f]{64}$/);
+
+      // Simulate CI deploy updating containers[].image with fieldManager=opscrew-ci.
+      cluster.simulateCiImageDeploy("shop-web", "web", TEST_K8S_IMAGE_CI);
+      expect(webImageOf(cluster, "shop-web")).toBe(TEST_K8S_IMAGE_CI);
+
+      // List versions before rollback.
+      const listed = await rollback(deps, {
+        list: true,
+        services: {
+          kubernetes: { client: cluster.createClient(deps.redactor) },
+        },
+      });
+      expect(listed.kind).toBe("list");
+      if (listed.kind === "list") {
+        expect(listed.versions[0]?.digest).toBe(TEST_K8S_IMAGE_CI);
+      }
+
+      // Roll back to TEST_K8S_IMAGE_PREV via k8s-apply.
+      const patchCountBefore = cluster.patchCalls.length;
+      const result = await rollback(deps, {
+        to: TEST_K8S_IMAGE_PREV,
+        services: {
+          kubernetes: {
+            client: cluster.createClient(deps.redactor),
+            wait: { intervalMs: 1, timeoutMs: 5_000 },
+          },
+        },
+      });
+
+      expect(result.kind).toBe("rolled-back");
+      if (result.kind === "rolled-back") {
+        expect(result.target.digest).toBe(TEST_K8S_IMAGE_PREV);
+        expect(result.from?.digest).toBe(TEST_K8S_IMAGE_CI);
+      }
+
+      // Image reclaimed to TEST_K8S_IMAGE_PREV, secret-hash untouched, Secret not pruned!
+      expect(webImageOf(cluster, "shop-web")).toBe(TEST_K8S_IMAGE_PREV);
+      expect(podAnnotationOf(cluster, "shop-web", OPSCREW_SECRET_HASH_ANNOTATION)).toBe(
+        initialSecretHash,
+      );
+      expect(cluster.get("v1", "Secret", "shop-env")).toBeDefined();
+
+      // Verify rollback used an image-only force=true patch with fieldManager=opscrew,
+      // and force=false for the full Deployment manifest.
+      const rollbackPatches = cluster.patchCalls.slice(patchCountBefore);
+      const liveForcePatch = rollbackPatches.find(
+        (p) =>
+          p.query?.dryRun === undefined &&
+          p.query?.force === true &&
+          p.query?.fieldManager === OPSCREW_FIELD_MANAGER,
+      );
+      expect(liveForcePatch).toBeDefined();
+      expect(Object.keys((liveForcePatch?.body.spec as Record<string, unknown>) ?? {})).toEqual([
+        "template",
+      ]);
+
+      // Approval request was k8s-apply and carried the external DB migration warning.
+      const rollbackApproval = approvals.requests.at(-1);
+      expect(rollbackApproval?.kind).toBe("k8s-apply");
+      expect(rollbackApproval?.details).toContain(KUBERNETES_DB_MIGRATION_WARNING);
+      expect(deps.reporter.text()).toContain(KUBERNETES_DB_MIGRATION_WARNING);
+    });
+
+    it("refuses --database snapshot on Kubernetes targets", async () => {
+      const plan = testKubernetesPlan({ namespace: "shop-prod", deployed: true });
+      const deps = await createTestPhaseDeps();
+      await writeArtifact("plan", deps.paths.files.plan, plan);
+
+      await expect(
+        rollback(deps, {
+          to: TEST_K8S_IMAGE_PREV,
+          database: "snapshot",
+        }),
+      ).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    });
+
+    it("does not override another manager's non-image fields during rollback", async () => {
+      const plan = testKubernetesPlan({ namespace: "shop-prod" });
+      const deps = await createTestPhaseDeps({
+        approvalHandler: new ScriptedApprovalHandler(() => true),
+      });
+      await writeArtifact("plan", deps.paths.files.plan, plan);
+
+      const cluster = new FakeK8sCluster({ namespace: "shop-prod" });
+      await provisionKubernetes(deps, plan, {
+        services: {
+          kubernetes: {
+            client: cluster.createClient(deps.redactor),
+            image: TEST_K8S_IMAGE,
+            randomBytes: () => TEST_VALUE_KEY,
+            wait: { intervalMs: 1, timeoutMs: 5_000 },
+          },
+        },
+      });
+
+      // Wrap transport so force=false Deployment patch returns a 409 conflict on a non-image field.
+      const baseTransport = cluster.createTransport();
+      const conflictingTransport = {
+        ...baseTransport,
+        async request(req: Parameters<typeof baseTransport.request>[0]) {
+          if (
+            req.method === "PATCH" &&
+            req.path.includes("/deployments/shop-web") &&
+            req.query?.force !== true
+          ) {
+            return {
+              status: 409,
+              headers: {},
+              body: JSON.stringify({
+                reason: "Conflict",
+                message:
+                  'Apply failed with 1 conflict: conflict with "platform-team" on .spec.template.spec.containers[name="web"].resources',
+                details: {
+                  causes: [
+                    {
+                      reason: "FieldManagerConflict",
+                      field: '.spec.template.spec.containers[name="web"].resources',
+                    },
+                  ],
+                },
+              }),
+            };
+          }
+          return baseTransport.request(req);
+        },
+      };
+
+      await expect(
+        rollback(deps, {
+          to: TEST_K8S_IMAGE_PREV,
+          services: {
+            kubernetes: {
+              client: createK8sClient(conflictingTransport, { redactor: deps.redactor }),
+            },
+          },
+        }),
+      ).rejects.toThrow(/field-manager conflict/i);
+    });
+  });
+
+  describe("rotate", () => {
+    it("updates Secrets in memory, bumps keyed opscrew.dev/secret-hash under k8s-apply, preserves opscrew-ci image, and leaks zero secrets", async () => {
+      const oldSecret = fakeSecret("stripe-live-key", "old");
+      const newSecret = fakeSecret("stripe-live-key", "new");
+      const plan = testKubernetesPlan({ namespace: "shop-prod" });
+      const approvals = new ScriptedApprovalHandler(() => true);
+      const deps = await createTestPhaseDeps({ approvalHandler: approvals });
+      await writeArtifact("plan", deps.paths.files.plan, plan);
+
+      const cluster = new FakeK8sCluster({ namespace: "shop-prod" });
+      await provisionKubernetes(deps, plan, {
+        services: {
+          kubernetes: {
+            client: cluster.createClient(deps.redactor),
+            image: TEST_K8S_IMAGE,
+            randomBytes: () => TEST_VALUE_KEY,
+            wait: { intervalMs: 1, timeoutMs: 5_000 },
+          },
+        },
+      });
+      const hashBefore = podAnnotationOf(cluster, "shop-web", OPSCREW_SECRET_HASH_ANNOTATION);
+
+      // Simulate CI deploy owning containers[].image before rotation.
+      cluster.simulateCiImageDeploy("shop-web", "web", TEST_K8S_IMAGE_CI);
+
+      const rotated = await rotateKubernetesSecrets(deps, plan, {
+        appSecrets: { API_SECRET: newSecret, PREV_REF: oldSecret },
+        services: {
+          kubernetes: {
+            client: cluster.createClient(deps.redactor),
+            randomBytes: () => TEST_VALUE_KEY,
+            wait: { intervalMs: 1, timeoutMs: 5_000 },
+          },
+        },
+      });
+
+      expect(rotated.applied).toBe(true);
+      expect(rotated.secretsRotated).toEqual(["shop-env"]);
+      expect(rotated.rolledDeployments).toEqual(["shop-web"]);
+      expect(rotated.secretHash).not.toBe(hashBefore);
+
+      // Deployment annotation updated to trigger RollingUpdate, while opscrew-ci image stays intact!
+      expect(podAnnotationOf(cluster, "shop-web", OPSCREW_SECRET_HASH_ANNOTATION)).toBe(
+        rotated.secretHash,
+      );
+      expect(webImageOf(cluster, "shop-web")).toBe(TEST_K8S_IMAGE_CI);
+      expect(
+        cluster
+          .get("apps/v1", "Deployment", "shop-web")
+          ?.metadata.managedFields?.some((m) => m.manager === OPSCREW_CI_FIELD_MANAGER),
+      ).toBe(true);
+
+      // Secret updated in cluster memory with new base64-encoded value.
+      const liveSecret = cluster.get("v1", "Secret", "shop-env");
+      const secretData = liveSecret?.data as Record<string, string> | undefined;
+      const decoded = Buffer.from(secretData?.API_SECRET ?? "", "base64").toString("utf8");
+      expect(decoded).toBe(newSecret);
+
+      // Zero plaintext secrets in saved K8sPlan, approval details, or reporter logs!
+      const savedPlanText = await readFile(k8sPlanFile(deps.paths, rotated.planHash), "utf8");
+      expect(savedPlanText).not.toContain(newSecret);
+      expect(savedPlanText).not.toContain(oldSecret);
+      const rotateApproval = approvals.requests.at(-1);
+      expect(rotateApproval?.kind).toBe("k8s-apply");
+      expect(rotateApproval?.details).not.toContain(newSecret);
+      expect(deps.reporter.text()).not.toContain(newSecret);
+    });
+  });
+
+  describe("destroy", () => {
+    it("deletes ONLY OpsCrew-labeled resources under allowDestroy + typed confirmation and NEVER deletes the Namespace or user objects", async () => {
+      const plan = testKubernetesPlan({ namespace: "shop-prod" });
+      const approvals = new ScriptedApprovalHandler(() => true);
+      const deps = await createTestPhaseDeps({ approvalHandler: approvals });
+      await writeArtifact("plan", deps.paths.files.plan, plan);
+
+      const cluster = new FakeK8sCluster({ namespace: "shop-prod" });
+      await provisionKubernetes(deps, plan, {
+        services: {
+          kubernetes: {
+            client: cluster.createClient(deps.redactor),
+            image: TEST_K8S_IMAGE,
+            randomBytes: () => TEST_VALUE_KEY,
+            wait: { intervalMs: 1, timeoutMs: 5_000 },
+          },
+        },
+      });
+
+      // Add a user-owned ConfigMap (no OpsCrew ownership labels) and a Namespace object.
+      cluster.put({
+        apiVersion: "v1",
+        kind: "ConfigMap",
+        metadata: { name: "user-owned-cm", namespace: "shop-prod" },
+      });
+      cluster.put({
+        apiVersion: "v1",
+        kind: "Namespace",
+        metadata: { name: "shop-prod" },
+      });
+
+      let confirmCalled = false;
+      const result = await runDestroy(deps, {
+        confirm: async (preview) => {
+          confirmCalled = true;
+          expect(preview.provider).toBe("kubernetes");
+          expect(preview.name).toBe("shop");
+          expect(preview.confirmPrompt).toContain("Namespace");
+          return true;
+        },
+        services: {
+          kubernetes: {
+            client: cluster.createClient(deps.redactor),
+            wait: { intervalMs: 1, timeoutMs: 5_000 },
+          },
+        },
+      });
+
+      expect(confirmCalled).toBe(true);
+      expect(result.k8sPlan).toMatch(/^[0-9a-f]{64}$/);
+      expect(result.destroyed.length).toBeGreaterThan(0);
+
+      // Every OpsCrew-labeled resource is deleted.
+      expect(cluster.get("apps/v1", "Deployment", "shop-web")).toBeUndefined();
+      expect(cluster.get("v1", "Service", "shop-web")).toBeUndefined();
+      expect(cluster.get("v1", "Secret", "shop-env")).toBeUndefined();
+
+      // User-owned ConfigMap and the Namespace itself MUST survive untouched!
+      expect(cluster.get("v1", "ConfigMap", "user-owned-cm")).toBeDefined();
+      expect(cluster.get("v1", "Namespace", "shop-prod")).toBeDefined();
+      expect(
+        cluster.deleteCalls.some(
+          (c) =>
+            c.path.includes("/namespaces/shop-prod") && !c.path.includes("/namespaces/shop-prod/"),
+        ),
+      ).toBe(false);
+
+      // Approval requested k8s-apply with allowDestroy + confirmPhrase = app name.
+      const destroyApproval = approvals.requests.at(-1);
+      expect(destroyApproval?.kind).toBe("k8s-apply");
+      expect(destroyApproval?.allowDestroy).toBe(true);
+      expect(destroyApproval?.confirmPhrase).toBe("shop");
+      expect(result.remaining.join("\n")).toContain(
+        "kubectl delete -f opscrew/k8s/bootstrap-rbac.yaml",
+      );
+    });
+
+    it("deletes nothing when confirmation is declined", async () => {
+      const plan = testKubernetesPlan({ namespace: "shop-prod" });
+      const deps = await createTestPhaseDeps({
+        approvalHandler: new ScriptedApprovalHandler(() => true),
+      });
+      await writeArtifact("plan", deps.paths.files.plan, plan);
+
+      const cluster = new FakeK8sCluster({ namespace: "shop-prod" });
+      await provisionKubernetes(deps, plan, {
+        services: {
+          kubernetes: {
+            client: cluster.createClient(deps.redactor),
+            image: TEST_K8S_IMAGE,
+            randomBytes: () => TEST_VALUE_KEY,
+            wait: { intervalMs: 1, timeoutMs: 5_000 },
+          },
+        },
+      });
+
+      await expect(
+        runDestroy(deps, {
+          confirm: async () => false,
+          services: {
+            kubernetes: { client: cluster.createClient(deps.redactor) },
+          },
+        }),
+      ).rejects.toMatchObject({ code: "APPROVAL_REFUSED" });
+
+      expect(cluster.get("apps/v1", "Deployment", "shop-web")).toBeDefined();
+      expect(cluster.deleteCalls).toHaveLength(0);
+    });
+  });
+});

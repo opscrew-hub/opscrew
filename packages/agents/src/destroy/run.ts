@@ -129,6 +129,7 @@ import {
   snapshotKeptNote,
 } from "./deletion";
 import { removeDeploymentRecords, removeNamesBeforeEdge, withoutNames } from "./dnssrv";
+import { destroyKubernetes } from "./kubernetes";
 import { mailDnsRemovalText, planMailDnsRemoval, removeMailDns, withoutMailDns } from "./mail-dns";
 import { leaveSharedMonitoring, requireNoMonitoringSenders } from "./monitoring";
 import { destroyOwnServer, offsiteCopiesStay } from "./own";
@@ -762,6 +763,7 @@ async function destroyDeployment(
   if (plan.target.provider === "own") return destroyOwnServer(deps, plan, options);
   if (plan.target.provider === "portainer") return destroyPortainer(deps, plan, options);
   if (plan.target.provider === "hosting") return destroyHosting(deps, plan, options);
+  if (plan.target.provider === "kubernetes") return destroyKubernetes(deps, plan, options);
   const name = plan.app.name;
   const provider = planProvider(plan);
   const profile = providerProfile(provider);

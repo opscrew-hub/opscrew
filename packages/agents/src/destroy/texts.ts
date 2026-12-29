@@ -125,6 +125,9 @@ export function destroyConfirmPrompt(
   if (provider === "portainer") {
     return `Type ${name} (the app's name) to remove the app as listed above; your Portainer and its other stacks stay (anything else cancels)`;
   }
+  if (provider === "kubernetes") {
+    return `Type ${name} (the app's name) to delete OpsCrew-managed resources listed above; the Namespace itself and non-OpsCrew resources stay (anything else cancels)`;
+  }
   if (isServerlessProvider(provider)) {
     return `Type ${name} (the app's name) to remove the app as listed above (anything else cancels)`;
   }

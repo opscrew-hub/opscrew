@@ -10,7 +10,7 @@ import { K8S_LABELS, kubernetesTarget, sanitizeK8sName } from "@opscrew/iac-temp
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { formatUtc } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
-import { type KubernetesServices, resolveK8sClient } from "../provision/kubernetes";
+import { type KubernetesServices, resolveK8sClient } from "../provision/kubernetes-client";
 import { parseSince } from "./commands";
 import { type LogLine, type LogRead, lineMasker, logRead, maskedLines } from "./lines";
 

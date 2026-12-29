@@ -78,7 +78,20 @@ export async function rollbackRun(deps: PhaseDeps, options: RollbackOptions): Pr
       },
     );
   }
-  requireOnGitHub(plan, "rollback");
+  if (plan.target.provider !== "kubernetes") {
+    requireOnGitHub(plan, "rollback");
+  }
+  if (
+    options.database !== undefined &&
+    options.database !== "keep" &&
+    plan.target.provider === "kubernetes"
+  ) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `${environment} deploys to Kubernetes with an external database: OpsCrew does not snapshot or migrate down external databases during a Kubernetes rollback. ${NOTHING_CHANGED}`,
+      { hint: `Leave --database out (or pass --database keep), then run \`${command}\` again.` },
+    );
+  }
   if (
     options.database !== undefined &&
     options.database !== "keep" &&

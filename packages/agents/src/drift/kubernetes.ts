@@ -14,7 +14,7 @@ import {
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { renderKubernetesBootstrapFile } from "../design/kubernetes";
-import { resolveK8sClient } from "../provision/kubernetes";
+import { resolveK8sClient } from "../provision/kubernetes-client";
 import type { DriftOptions, DriftReport, KubernetesDrift } from "./types";
 
 /**
