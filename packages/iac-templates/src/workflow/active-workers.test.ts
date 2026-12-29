@@ -238,12 +238,14 @@ describe("the workflow", () => {
     expect(all).toContain('echo "active_workers=${_aw_line#opscrew-active-workers:}"');
     // biome-ignore lint/suspicious/noTemplateCurlyInString: a GitHub Actions expression, not a template
     expect(all).toContain("COPY_WORKERS: ${{ steps.start.outputs.active_workers }}");
-    expect(all).toContain(`sh -s -- "$IMAGE" "$COPY_WORKERS" "$COPY_MARKER" <<'REMOTE'`);
     expect(all).toContain(
-      `sh -s -- "$IMAGE" "$COPY_MODE" "$COPY_WORKERS" "$COPY_MARKER" <<'REMOTE'`,
+      `sh -s -- "$IMAGE" "$COPY_WORKERS" "$COPY_MARKER" < "$RUNNER_TEMP/opscrew-copy-start.sh"`,
+    );
+    expect(all).toContain(
+      `sh -s -- "$IMAGE" "$COPY_MODE" "$COPY_WORKERS" "$COPY_MARKER" < "$RUNNER_TEMP/opscrew-copy-start.sh"`,
     );
     expect(text(plan({ canary: true }))).toContain(
-      `sh -s -- "$IMAGE" "$COPY_MODE" "$COPY_WORKERS" "$COPY_MARKER" "$CANARY_PERCENT" "$GITHUB_RUN_ID.\${GITHUB_RUN_ATTEMPT:-1}" <<'REMOTE'`,
+      `sh -s -- "$IMAGE" "$COPY_MODE" "$COPY_WORKERS" "$COPY_MARKER" "$CANARY_PERCENT" "$GITHUB_RUN_ID.\${GITHUB_RUN_ATTEMPT:-1}" < "$RUNNER_TEMP/opscrew-copy-start.sh"`,
     );
   });
 
