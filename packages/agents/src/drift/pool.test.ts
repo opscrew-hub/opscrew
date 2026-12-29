@@ -29,6 +29,17 @@ describe("poolProjectDrift", () => {
       'The token can reach resources outside the pool: server "other" (id 0). Remove the foreign resource(s) from the pool project or rotate the token with `opscrew rotate controller-token`.',
     );
   });
+
+  it("uses account phrasing when place is account (Linode)", () => {
+    expect(poolProjectDrift({ status: "ok", place: "account" }, "").notes).toEqual([
+      "The pool's account holds nothing outside this app's pool. `opscrew status` says how many of its servers run.",
+    ]);
+    const detail = 'The token reaches Linode "other" (id 12).';
+    const { difference } = poolProjectDrift({ status: "failed", detail, place: "account" }, "");
+    expect(difference?.detail).toBe(
+      'The token reaches Linode "other" (id 12). Remove the foreign resource(s) from the pool account or rotate the token with `opscrew rotate controller-token`.',
+    );
+  });
 });
 
 describe("containerDifferences with autoscaled web copies", () => {
